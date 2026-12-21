@@ -1,0 +1,760 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package rebalancer
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/norca/drainer"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/hashicorp/go-hclog"
+	metrics "github.com/hashicorp/go-metrics"
+)
+
+// maxStatusSkips is the number of skips Status keeps.
+const maxStatusSkips = 1000
+
+// The reasons of the skips the controller adds to those of the view and
+// the planner.
+const (
+	reasonMaxConcurrent       = "max_concurrent_drains reached"
+	reasonRestoreOperator     = "not restored: the eligibility of the node changed since its rebalance drain started"
+	reasonRestoreNoCompletion = "not restored: the node events no longer show the completion of its rebalance drain"
+	reasonDryRunRestore       = "not restored in dry_run"
+	reasonDryRunCancel        = "not canceled in dry_run: "
+)
+
+// Applier writes the decisions of a pass to the region. It writes no
+// allocation and sets no placement hint: the drainer sets the hint of a
+// rebalance drain from its meta.
+type Applier interface {
+	// StartDrain starts a drain of the node with the meta, never forced
+	// and leaving the system jobs.
+	StartDrain(nodeID string, meta map[string]string) error
+
+	// CancelDrain cancels the drain of the node, makes it eligible and
+	// replaces the meta of the drain with meta.
+	CancelDrain(nodeID string, meta map[string]string) error
+
+	// MarkEligible makes the node eligible.
+	MarkEligible(nodeID string) error
+}
+
+// Deps are the dependencies of the controller.
+type Deps struct {
+	// Snapshot returns the state a pass of the loop reads. It must return
+	// a state snapshot, never the live store: BuildView reads each
+	// StateReader method in its own read transaction, and only a snapshot
+	// gives the pass one consistent cut of the region.
+	Snapshot func() (StateReader, error)
+
+	// Applier writes the decisions.
+	Applier Applier
+
+	// Publish publishes an event of the topic Rebalance. Nil publishes
+	// nothing.
+	Publish func(eventType string, ev *structs.RebalanceEvent)
+
+	// Now is the clock of the decisions. Nil is time.Now.
+	Now func() time.Time
+}
+
+// Status is what the controller knows after its last pass.
+type Status struct {
+	// Enabled, DryRun and Scope are those of the configuration of the pass.
+	Enabled, DryRun bool
+	Scope           string
+
+	// LastPass is when the last pass ran, by the clock of Deps.Now, and
+	// LastPassDuration how long it took.
+	LastPass         time.Time
+	LastPassDuration time.Duration
+
+	// LastError is the error of the last pass, "" for none.
+	LastError string
+
+	// Fragmentation is the fragmentation of every pool x datacenter that
+	// has a node, by pool and datacenter.
+	Fragmentation []UnitFragmentation
+
+	// Plans are the plans of the pass, best first.
+	Plans []*Plan
+
+	// Skips are the units and nodes the pass made no plan or write for,
+	// in the order of the pass: the restores, the units of the view, the
+	// skips of the planner by unit, then the plans over
+	// max_concurrent_drains. At most maxStatusSkips; SkipsDropped counts
+	// the rest.
+	Skips        []Skip
+	SkipsDropped int
+
+	// Drains are the running rebalance drains, by node ID, then those the
+	// pass started.
+	Drains []DrainStatus
+
+	// Cooldowns are the nodes in their cooldown, by node ID.
+	Cooldowns []Cooldown
+}
+
+// UnitFragmentation is the fragmentation of a pool x datacenter.
+type UnitFragmentation struct {
+	NodePool, Datacenter string
+	Frag
+}
+
+// DrainStatus is a running rebalance drain.
+type DrainStatus struct {
+	NodeID, NodeName string
+	StartedAt        time.Time
+	Meta             map[string]string
+}
+
+// Cooldown is a node the rebalancer does not drain before Until.
+type Cooldown struct {
+	NodeID string
+	Until  time.Time
+}
+
+// Copy returns a deep copy of the status.
+func (s *Status) Copy() *Status {
+	if s == nil {
+		return nil
+	}
+	c := *s
+	c.Fragmentation = slices.Clone(s.Fragmentation)
+	c.Skips = slices.Clone(s.Skips)
+	c.Cooldowns = slices.Clone(s.Cooldowns)
+	c.Plans = nil
+	for _, p := range s.Plans {
+		pc := *p
+		pc.Moves = slices.Clone(p.Moves)
+		pc.Hints = maps.Clone(p.Hints)
+		c.Plans = append(c.Plans, &pc)
+	}
+	c.Drains = nil
+	for _, d := range s.Drains {
+		d.Meta = maps.Clone(d.Meta)
+		c.Drains = append(c.Drains, d)
+	}
+	return &c
+}
+
+// Rebalancer is the controller of the rebalancer. On the leader, while it
+// is enabled, its loop takes a state snapshot every interval and runs
+// Reconcile on it: it supervises the rebalance drains, restores the nodes
+// whose drain completed, and starts the drains of the best plans.
+//
+// The rebalancer touches only its own drains: those whose last drain has
+// the accessor "rebalancer" and the meta norca.rebalance = "true".
+//
+// Dry run writes nothing at all: a pass decides and publishes, but starts,
+// cancels and restores nothing. A reload that turns dry_run on while a
+// rebalance drain runs therefore also suspends the cancel of that drain
+// (after drain_timeout or a blocked evaluation) and its restore, until
+// dry_run is off again.
+type Rebalancer struct {
+	logger hclog.Logger
+	deps   Deps
+
+	// pass serializes the passes and guards prevSkips and prevEpoch: the
+	// skips of the previous pass, and the epoch of the loop it ran in.
+	pass      sync.Mutex
+	prevSkips map[Skip]struct{}
+	prevEpoch uint64
+
+	// l guards the fields below.
+	l      sync.Mutex
+	cfg    *Config
+	leader bool
+	cancel context.CancelFunc
+	doneCh chan struct{}
+	status *Status
+
+	// epoch counts the starts of the loop. A pass of another epoch than
+	// the previous one publishes every skip again.
+	epoch uint64
+}
+
+// New returns the controller of cfg, not running: SetLeader starts it.
+// A nil cfg is DefaultConfig.
+func New(logger hclog.Logger, cfg *Config, deps *Deps) (*Rebalancer, error) {
+	if deps == nil || deps.Snapshot == nil {
+		return nil, errors.New("rebalancer: Deps.Snapshot is required")
+	}
+	if deps.Applier == nil {
+		return nil, errors.New("rebalancer: Deps.Applier is required")
+	}
+	if logger == nil {
+		logger = hclog.NewNullLogger()
+	}
+	if cfg == nil {
+		cfg = DefaultConfig()
+	}
+	d := *deps
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	return &Rebalancer{logger: logger.Named("rebalancer"), deps: d, cfg: cfg.Copy()}, nil
+}
+
+// SetLeader starts the loop when the server becomes the leader and the
+// rebalancer is enabled, and stops it when the server loses leadership.
+// Stopping waits for a running pass to end.
+func (r *Rebalancer) SetLeader(leader bool) {
+	r.l.Lock()
+	r.leader = leader
+	stopped := r.reconcileLocked(false)
+	r.l.Unlock()
+
+	if stopped != nil {
+		<-stopped
+	}
+}
+
+// SetConfig applies a reloaded configuration: the loop restarts when the
+// configuration changed, and stops when the rebalancer is disabled.
+// Stopping waits for a running pass to end. A nil cfg is ignored.
+func (r *Rebalancer) SetConfig(cfg *Config) {
+	if cfg == nil {
+		return
+	}
+
+	r.l.Lock()
+	changed := !configEqual(r.cfg, cfg)
+	r.cfg = cfg.Copy()
+	stopped := r.reconcileLocked(changed)
+	r.l.Unlock()
+
+	if stopped != nil {
+		<-stopped
+	}
+}
+
+// Status returns a copy of the status of the last pass, nil before the
+// first.
+func (r *Rebalancer) Status() *Status {
+	r.l.Lock()
+	defer r.l.Unlock()
+	return r.status.Copy()
+}
+
+// reconcileLocked starts or stops the loop to match the leadership and the
+// configuration, and returns the done channel of a loop it stopped, which
+// the caller waits on after releasing the lock. The lock must be held.
+func (r *Rebalancer) reconcileLocked(restart bool) <-chan struct{} {
+	shouldRun := r.leader && r.cfg.Enabled
+
+	var stopped chan struct{}
+	if r.cancel != nil && (!shouldRun || restart) {
+		r.logger.Info("stopping the rebalancer")
+		r.cancel()
+		stopped = r.doneCh
+		r.cancel, r.doneCh = nil, nil
+	}
+
+	if shouldRun && r.cancel == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		r.cancel, r.doneCh = cancel, done
+		r.epoch++
+		go r.run(ctx, r.cfg.Interval, done)
+	}
+	return stopped
+}
+
+// run is the loop: a pass over a fresh snapshot every interval, until ctx
+// is canceled.
+func (r *Rebalancer) run(ctx context.Context, interval time.Duration, done chan<- struct{}) {
+	defer close(done)
+
+	if interval <= 0 {
+		r.logger.Error("the rebalancer does not run: its interval is not positive", "interval", interval)
+		return
+	}
+	r.logger.Info("starting the rebalancer", "interval", interval)
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+
+		snap, err := r.deps.Snapshot()
+		if err != nil {
+			r.logger.Error("failed to take a state snapshot", "error", err)
+			continue
+		}
+		if _, err := r.Reconcile(ctx, snap); err != nil && ctx.Err() == nil {
+			r.logger.Error("the rebalancer pass failed", "error", err)
+		}
+	}
+}
+
+// Reconcile runs one pass over s, in the order of the drain life cycle:
+// supervise the rebalance drains, restore the nodes whose drain completed,
+// then measure, plan and start drains. It never runs two passes at once,
+// and it makes no write once ctx is canceled: it returns ctx.Err() then.
+// Errors of single writes do not stop the pass; they are returned joined.
+// s should be a state snapshot (see Deps.Snapshot).
+func (r *Rebalancer) Reconcile(ctx context.Context, s StateReader) (*Status, error) {
+	r.pass.Lock()
+	defer r.pass.Unlock()
+
+	wall := time.Now()
+	defer metrics.MeasureSince([]string{"rebalancer", "reconcile"}, wall)
+
+	r.l.Lock()
+	cfg := r.cfg.Copy()
+	epoch := r.epoch
+	r.l.Unlock()
+
+	p := &pass{r: r, ctx: ctx, s: s, cfg: cfg, now: r.deps.Now()}
+	err := p.run()
+
+	if p.complete {
+		r.publishSkips(p, epoch)
+	}
+
+	st := p.status()
+	st.LastPassDuration = time.Since(wall)
+	if err != nil {
+		st.LastError = err.Error()
+	}
+
+	r.l.Lock()
+	r.status = st.Copy()
+	r.l.Unlock()
+	return st, err
+}
+
+// publishSkips publishes the skips of p that the previous pass of the same
+// epoch did not have, and remembers them. The lock pass must be held.
+func (r *Rebalancer) publishSkips(p *pass, epoch uint64) {
+	if epoch != r.prevEpoch {
+		r.prevSkips = nil
+	}
+	current := make(map[Skip]struct{}, len(p.skips))
+	for _, s := range p.skips {
+		current[s] = struct{}{}
+		if _, ok := r.prevSkips[s]; ok {
+			continue
+		}
+		ev := p.event(s.NodePool, s.Datacenter, s.NodeID)
+		ev.Reason = s.Reason
+		p.publish(structs.TypeRebalanceSkipped, ev)
+	}
+	r.prevSkips, r.prevEpoch = current, epoch
+}
+
+// configEqual returns whether two configurations are the same.
+func configEqual(a, b *Config) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	x, y := *a, *b
+	x.NodePools, y.NodePools = nil, nil
+	return reflect.DeepEqual(x, y) && slices.Equal(a.NodePools, b.NodePools)
+}
+
+// ownDrain returns whether the last drain of n is the rebalancer's.
+func ownDrain(n *structs.Node) bool {
+	return n.LastDrain != nil && n.LastDrain.AccessorID == structs.RebalancerAccessorID &&
+		n.LastDrain.Meta[structs.DrainMetaRebalance] == "true"
+}
+
+// pass is the work of one Reconcile.
+type pass struct {
+	r   *Rebalancer
+	ctx context.Context
+	s   StateReader
+	cfg *Config
+	now time.Time
+
+	view  *View
+	nodes map[string]*structs.Node
+
+	// canceled counts the drains this pass canceled; they no longer count
+	// against max_concurrent_drains.
+	canceled int
+
+	frags  []UnitFragmentation
+	plans  []*Plan
+	skips  []Skip
+	drains []DrainStatus
+
+	// started holds the node IDs of the drains this pass started.
+	started map[string]bool
+
+	// errs are the failed writes.
+	errs []error
+
+	// complete is set when the pass ran to its end.
+	complete bool
+}
+
+// run runs the pass. It stops at the first read error or when the context
+// is canceled before a write; the errors of writes are joined.
+func (p *pass) run() error {
+	v, err := BuildView(p.s, p.cfg, p.now)
+	if err != nil {
+		return err
+	}
+	p.view = v
+	p.nodes = make(map[string]*structs.Node, len(v.Nodes))
+	for _, n := range v.Nodes {
+		p.nodes[n.ID] = n
+	}
+	p.started = map[string]bool{}
+
+	if err := p.supervise(); err != nil {
+		return err
+	}
+	if err := p.restore(); err != nil {
+		return err
+	}
+	p.skips = append(p.skips, v.Skips...)
+	if err := p.planAndStart(); err != nil {
+		return err
+	}
+	p.complete = true
+	return errors.Join(p.errs...)
+}
+
+// supervise cancels the rebalance drains that met a blocked evaluation of a
+// moved job or ran past drain_timeout.
+func (p *pass) supervise() error {
+	for _, n := range p.view.Nodes {
+		if n.DrainStrategy == nil || !ownDrain(n) {
+			continue
+		}
+		reason, err := p.cancelReason(n)
+		if err != nil {
+			return err
+		}
+		if reason == "" {
+			p.drains = append(p.drains, drainStatus(n))
+			continue
+		}
+		if p.cfg.DryRun {
+			p.skips = append(p.skips, nodeSkip(n, reasonDryRunCancel+reason))
+			p.drains = append(p.drains, drainStatus(n))
+			continue
+		}
+
+		if err := p.ctx.Err(); err != nil {
+			return err
+		}
+		meta := maps.Clone(n.LastDrain.Meta)
+		meta[structs.DrainMetaRebalanceCancelReason] = reason
+		if err := p.r.deps.Applier.CancelDrain(n.ID, meta); err != nil {
+			p.errs = append(p.errs, fmt.Errorf("rebalancer: canceling the drain of node %s: %w", n.ID, err))
+			p.drains = append(p.drains, drainStatus(n))
+			continue
+		}
+		p.canceled++
+		metrics.IncrCounter([]string{"rebalancer", "drains_canceled"}, 1)
+		p.r.logger.Info("canceled a rebalance drain", "node_id", n.ID, "reason", reason)
+		ev := p.event(n.NodePool, n.Datacenter, n.ID)
+		ev.Scope = meta[structs.DrainMetaRebalanceScope]
+		ev.Reason = reason
+		p.publish(structs.TypeRebalanceCanceled, ev)
+	}
+	return nil
+}
+
+// cancelReason returns why the rebalance drain of n is to be canceled, ""
+// when it may go on.
+func (p *pass) cancelReason(n *structs.Node) (string, error) {
+	started := n.DrainStrategy.StartedAt
+	if p.cfg.CancelOnBlockedEvals {
+		job, err := p.blockedJob(n.ID, started)
+		if err != nil {
+			return "", err
+		}
+		if job != "" {
+			return "blocked evaluation of job " + job, nil
+		}
+	}
+	if p.now.Sub(started) > p.cfg.DrainTimeout {
+		return fmt.Sprintf("drain_timeout %s exceeded", p.cfg.DrainTimeout), nil
+	}
+	return "", nil
+}
+
+// blockedJob returns "<namespace>/<job>" of the first job, by namespace and
+// ID, that has an allocation on the node, is not a system or sysbatch job,
+// and has a blocked evaluation created at or after since; "" for none.
+func (p *pass) blockedJob(nodeID string, since time.Time) (string, error) {
+	allocs, err := p.s.AllocsByNode(nil, nodeID)
+	if err != nil {
+		return "", fmt.Errorf("rebalancer: reading the allocations of node %s: %w", nodeID, err)
+	}
+	jobs := map[[2]string]struct{}{}
+	for _, a := range allocs {
+		if a.Job != nil && (a.Job.Type == structs.JobTypeSystem || a.Job.Type == structs.JobTypeSysBatch) {
+			continue
+		}
+		jobs[[2]string{a.Namespace, a.JobID}] = struct{}{}
+	}
+	keys := slices.SortedFunc(maps.Keys(jobs), func(a, b [2]string) int {
+		return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]))
+	})
+	for _, k := range keys {
+		evals, err := p.s.EvalsByJob(nil, k[0], k[1])
+		if err != nil {
+			return "", fmt.Errorf("rebalancer: reading the evaluations of job %s/%s: %w", k[0], k[1], err)
+		}
+		for _, e := range evals {
+			if e.Status == structs.EvalStatusBlocked && !time.Unix(0, e.CreateTime).Before(since) {
+				return k[0] + "/" + k[1], nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// restore makes the nodes eligible again whose rebalance drain completed,
+// with after_drain = "eligible", unless the eligibility changed since the
+// drain started (the rule of the shutdown drain of a client).
+func (p *pass) restore() error {
+	if p.cfg.AfterDrain != AfterDrainEligible {
+		return nil
+	}
+	for _, n := range p.view.Nodes {
+		if n.DrainStrategy != nil || !ownDrain(n) || n.LastDrain.Status != structs.DrainStatusComplete ||
+			n.SchedulingEligibility != structs.NodeSchedulingIneligible {
+			continue
+		}
+		if reason := restoreBlock(n); reason != "" {
+			p.skips = append(p.skips, nodeSkip(n, reason))
+			continue
+		}
+		if p.cfg.DryRun {
+			p.skips = append(p.skips, nodeSkip(n, reasonDryRunRestore))
+			continue
+		}
+
+		if err := p.ctx.Err(); err != nil {
+			return err
+		}
+		if err := p.r.deps.Applier.MarkEligible(n.ID); err != nil {
+			p.errs = append(p.errs, fmt.Errorf("rebalancer: making node %s eligible: %w", n.ID, err))
+			continue
+		}
+		metrics.IncrCounter([]string{"rebalancer", "drains_restored"}, 1)
+		p.r.logger.Info("made a rebalanced node eligible again", "node_id", n.ID)
+		ev := p.event(n.NodePool, n.Datacenter, n.ID)
+		ev.Scope = n.LastDrain.Meta[structs.DrainMetaRebalanceScope]
+		p.publish(structs.TypeRebalanceRestored, ev)
+	}
+	return nil
+}
+
+// restoreBlock returns why the node of a completed rebalance drain is not
+// made eligible, "" when it is: the node events since the drain started
+// must hold its completion and no change of eligibility. LastDrain.StartedAt
+// is truncated to the second, so a change in the second the drain started
+// blocks the restore too.
+func restoreBlock(n *structs.Node) string {
+	started := n.LastDrain.StartedAt
+	completed := false
+	for _, e := range n.Events {
+		if e == nil || e.Timestamp.Before(started) {
+			continue
+		}
+		switch {
+		case e.Subsystem == structs.NodeEventSubsystemCluster &&
+			(e.Message == structs.NodeEligibilityEventEligible || e.Message == structs.NodeEligibilityEventIneligible):
+			return reasonRestoreOperator
+		case e.Subsystem == structs.NodeEventSubsystemDrain && e.Message == drainer.NodeDrainEventComplete:
+			completed = true
+		}
+	}
+	if !completed {
+		return reasonRestoreNoCompletion
+	}
+	return ""
+}
+
+// planAndStart measures every pool x datacenter, plans every unit, and
+// starts the best plans while max_concurrent_drains allows.
+func (p *pass) planAndStart() error {
+	keys := slices.SortedFunc(maps.Keys(p.view.Measured), func(a, b [2]string) int {
+		return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]))
+	})
+	for _, k := range keys {
+		f := p.view.Measured[k]
+		metrics.SetGaugeWithLabels([]string{"rebalancer", "fragmentation"}, float32(f.Max()),
+			[]metrics.Label{{Name: "node_pool", Value: k[0]}, {Name: "datacenter", Value: k[1]}})
+		p.frags = append(p.frags, UnitFragmentation{NodePool: k[0], Datacenter: k[1], Frag: f})
+	}
+
+	planner := &Planner{Config: p.cfg}
+	for _, u := range p.view.Units {
+		plan, skips := planner.Plan(u)
+		p.skips = append(p.skips, skips...)
+		if plan == nil {
+			continue
+		}
+		p.plans = append(p.plans, plan)
+		p.publish(structs.TypeRebalancePlanned, p.planEvent(plan))
+	}
+	slices.SortFunc(p.plans, func(a, b *Plan) int {
+		return cmp.Or(
+			cmp.Compare(b.Improvement, a.Improvement),
+			strings.Compare(a.NodePool, b.NodePool),
+			strings.Compare(a.Datacenter, b.Datacenter),
+			strings.Compare(a.NodeID, b.NodeID),
+		)
+	})
+
+	draining, started := p.view.Draining-p.canceled, 0
+	for _, plan := range p.plans {
+		if draining+started >= p.cfg.MaxConcurrentDrains {
+			p.skips = append(p.skips, Skip{NodePool: plan.NodePool, Datacenter: plan.Datacenter, NodeID: plan.NodeID, Reason: reasonMaxConcurrent})
+			continue
+		}
+		if p.cfg.DryRun {
+			// The plan would start: it takes its slot.
+			started++
+			continue
+		}
+
+		if err := p.ctx.Err(); err != nil {
+			return err
+		}
+		meta := startMeta(plan)
+		if err := p.r.deps.Applier.StartDrain(plan.NodeID, meta); err != nil {
+			p.errs = append(p.errs, fmt.Errorf("rebalancer: starting the drain of node %s: %w", plan.NodeID, err))
+			continue
+		}
+		started++
+		p.started[plan.NodeID] = true
+		metrics.IncrCounter([]string{"rebalancer", "drains_started"}, 1)
+		p.r.logger.Info("started a rebalance drain", "node_id", plan.NodeID, "reason", meta[structs.DrainMetaRebalanceReason])
+		p.publish(structs.TypeRebalanceStarted, p.planEvent(plan))
+		p.drains = append(p.drains, DrainStatus{NodeID: plan.NodeID, NodeName: plan.NodeName, StartedAt: p.now, Meta: meta})
+	}
+	return nil
+}
+
+// planReason is the reason of the drain of a plan.
+func planReason(plan *Plan) string {
+	return fmt.Sprintf("pool %s, datacenter %s, fragmentation %.3f -> %.3f, utilization %.2f, %d allocations",
+		plan.NodePool, plan.Datacenter, plan.Before.Max(), plan.After.Max(), plan.Utilization, len(plan.Moves))
+}
+
+// startMeta returns the meta of the drain of a plan.
+func startMeta(plan *Plan) map[string]string {
+	return map[string]string{
+		structs.DrainMetaRebalance:              "true",
+		structs.DrainMetaRebalanceReason:        planReason(plan),
+		structs.DrainMetaRebalanceFragmentation: fmt.Sprintf("%.3f->%.3f", plan.Before.Max(), plan.After.Max()),
+		structs.DrainMetaRebalanceScope:         plan.Scope,
+	}
+}
+
+// event returns an event of the pass about a node, or about a unit when
+// nodeID is "".
+func (p *pass) event(pool, datacenter, nodeID string) *structs.RebalanceEvent {
+	ev := &structs.RebalanceEvent{Time: p.now, NodePool: pool, Datacenter: datacenter, NodeID: nodeID, DryRun: p.cfg.DryRun}
+	if n := p.nodes[nodeID]; n != nil {
+		ev.NodeName = n.Name
+	}
+	return ev
+}
+
+// planEvent returns the event of a plan, with the datacenter of its node.
+func (p *pass) planEvent(plan *Plan) *structs.RebalanceEvent {
+	datacenter := plan.Datacenter
+	if n := p.nodes[plan.NodeID]; n != nil {
+		datacenter = n.Datacenter
+	}
+	ev := p.event(plan.NodePool, datacenter, plan.NodeID)
+	ev.NodeName = plan.NodeName
+	ev.Scope = plan.Scope
+	ev.Fragmentation = plan.Before.Max()
+	ev.ExpectedFragmentation = plan.After.Max()
+	ev.Utilization = plan.Utilization
+	for _, m := range plan.Moves {
+		ev.Allocs = append(ev.Allocs, m.AllocID)
+	}
+	ev.Reason = planReason(plan)
+	return ev
+}
+
+// publish publishes an event when Deps.Publish is set.
+func (p *pass) publish(eventType string, ev *structs.RebalanceEvent) {
+	if p.r.deps.Publish != nil {
+		p.r.deps.Publish(eventType, ev)
+	}
+}
+
+// status returns the status of the pass.
+func (p *pass) status() *Status {
+	st := &Status{
+		Enabled:       p.cfg.Enabled,
+		DryRun:        p.cfg.DryRun,
+		Scope:         p.cfg.Scope,
+		LastPass:      p.now,
+		Fragmentation: p.frags,
+		Plans:         p.plans,
+		Drains:        p.drains,
+	}
+	st.Skips = p.skips
+	if len(st.Skips) > maxStatusSkips {
+		st.SkipsDropped = len(st.Skips) - maxStatusSkips
+		st.Skips = st.Skips[:maxStatusSkips:maxStatusSkips]
+	}
+	if p.view != nil {
+		st.Cooldowns = p.cooldowns()
+	}
+	return st
+}
+
+// cooldowns returns the nodes in their cooldown, by node ID: those whose
+// last drain is the rebalancer's, and those the pass started.
+func (p *pass) cooldowns() []Cooldown {
+	if p.cfg.NodeCooldown <= 0 {
+		return nil
+	}
+	var out []Cooldown
+	for _, n := range p.view.Nodes {
+		var until time.Time
+		switch {
+		case p.started[n.ID]:
+			until = p.now.Add(p.cfg.NodeCooldown)
+		case ownDrain(n):
+			until = n.LastDrain.StartedAt.Add(p.cfg.NodeCooldown)
+		default:
+			continue
+		}
+		if p.now.Before(until) {
+			out = append(out, Cooldown{NodeID: n.ID, Until: until})
+		}
+	}
+	return out
+}
+
+// nodeSkip returns a skip of the node n.
+func nodeSkip(n *structs.Node, reason string) Skip {
+	return Skip{NodePool: n.NodePool, Datacenter: n.Datacenter, NodeID: n.ID, Reason: reason}
+}
+
+// drainStatus returns the status of the running drain of n.
+func drainStatus(n *structs.Node) DrainStatus {
+	return DrainStatus{NodeID: n.ID, NodeName: n.Name, StartedAt: n.DrainStrategy.StartedAt, Meta: maps.Clone(n.LastDrain.Meta)}
+}

@@ -195,3 +195,15 @@ func TestTaskGroup_RebalancePins(t *testing.T) {
 		})
 	}
 }
+
+func TestRebalanceEvent_Keys(t *testing.T) {
+	ci.Parallel(t)
+
+	node := &RebalanceEvent{NodePool: "default", Datacenter: "dc1", NodeID: "n1"}
+	must.Eq(t, "n1", node.EventKey())
+	must.Eq(t, []string{"default", "dc1"}, node.EventFilterKeys())
+
+	unit := &RebalanceEvent{NodePool: "default", Datacenter: "*"}
+	must.Eq(t, "default/*", unit.EventKey())
+	must.Eq(t, []string{"default", "*"}, unit.EventFilterKeys())
+}

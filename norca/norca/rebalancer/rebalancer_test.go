@@ -1,0 +1,905 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package rebalancer
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/drainer"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/hashicorp/go-hclog"
+	metrics "github.com/hashicorp/go-metrics"
+	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
+)
+
+// testClock is the injected clock of a controller test.
+type testClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *testClock) Set(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = t
+}
+
+// applierCall is one call of the fake applier.
+type applierCall struct {
+	Method, NodeID string
+	Meta           map[string]string
+}
+
+// fakeApplier records its calls and applies them to the store of the
+// harness as the node endpoints would, with the accessor "rebalancer" and
+// the time of the clock.
+type fakeApplier struct {
+	h     *viewHarness
+	clock *testClock
+
+	mu    sync.Mutex
+	calls []applierCall
+
+	// block, when set, makes the first StartDrain signal entered and wait
+	// for release before it records the call. Nothing is written then.
+	block    bool
+	entered  chan struct{}
+	release  chan struct{}
+	blockOne sync.Once
+}
+
+func (f *fakeApplier) record(method, nodeID string, meta map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, applierCall{Method: method, NodeID: nodeID, Meta: maps.Clone(meta)})
+}
+
+func (f *fakeApplier) Calls() []applierCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+// CallsOf returns the calls of a method.
+func (f *fakeApplier) CallsOf(method string) []applierCall {
+	return slices.DeleteFunc(f.Calls(), func(c applierCall) bool { return c.Method != method })
+}
+
+func (f *fakeApplier) StartDrain(nodeID string, meta map[string]string) error {
+	if f.block {
+		f.blockOne.Do(func() {
+			close(f.entered)
+			<-f.release
+		})
+		f.record("StartDrain", nodeID, meta)
+		return nil
+	}
+	f.record("StartDrain", nodeID, meta)
+	now := f.clock.Now()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.h.store.UpdateNodeDrain(structs.MsgTypeTestSetup, f.h.next(), nodeID,
+		&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: 0, IgnoreSystemJobs: true}, StartedAt: now},
+		false, now.Unix(), nodeEvent(structs.NodeEventSubsystemDrain, "Node drain strategy set", now),
+		meta, structs.RebalancerAccessorID)
+}
+
+func (f *fakeApplier) CancelDrain(nodeID string, meta map[string]string) error {
+	f.record("CancelDrain", nodeID, meta)
+	now := f.clock.Now()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.h.store.UpdateNodeDrain(structs.MsgTypeTestSetup, f.h.next(), nodeID, nil, true, now.Unix(),
+		nodeEvent(structs.NodeEventSubsystemDrain, "Node drain disabled", now), meta, structs.RebalancerAccessorID)
+}
+
+func (f *fakeApplier) MarkEligible(nodeID string) error {
+	f.record("MarkEligible", nodeID, nil)
+	now := f.clock.Now()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.h.store.UpdateNodeEligibility(structs.MsgTypeTestSetup, f.h.next(), nodeID,
+		structs.NodeSchedulingEligible, now.Unix(),
+		nodeEvent(structs.NodeEventSubsystemCluster, structs.NodeEligibilityEventEligible, now))
+}
+
+// published is one event of the fake Publish.
+type published struct {
+	Type  string
+	Event *structs.RebalanceEvent
+}
+
+// fakePublisher records the events; hook, when set, runs on each.
+type fakePublisher struct {
+	mu     sync.Mutex
+	events []published
+	hook   func(eventType string, ev *structs.RebalanceEvent)
+}
+
+func (p *fakePublisher) Publish(eventType string, ev *structs.RebalanceEvent) {
+	p.mu.Lock()
+	p.events = append(p.events, published{Type: eventType, Event: ev})
+	hook := p.hook
+	p.mu.Unlock()
+	if hook != nil {
+		hook(eventType, ev)
+	}
+}
+
+// Of returns the events of a type, and forgets nothing.
+func (p *fakePublisher) Of(eventType string) []*structs.RebalanceEvent {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []*structs.RebalanceEvent
+	for _, e := range p.events {
+		if e.Type == eventType {
+			out = append(out, e.Event)
+		}
+	}
+	return out
+}
+
+// All returns every event.
+func (p *fakePublisher) All() []published {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.events)
+}
+
+// Reset forgets the events.
+func (p *fakePublisher) Reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.events = nil
+}
+
+// ctlHarness is a controller over a real state store, with the fake applier
+// and publisher and the injected clock.
+type ctlHarness struct {
+	*viewHarness
+	clock   *testClock
+	applier *fakeApplier
+	pub     *fakePublisher
+	r       *Rebalancer
+}
+
+func newCtlHarness(t *testing.T) *ctlHarness {
+	t.Helper()
+	h := newViewHarness(t)
+	clock := &testClock{now: viewNow}
+	return &ctlHarness{
+		viewHarness: h,
+		clock:       clock,
+		applier:     &fakeApplier{h: h, clock: clock},
+		pub:         &fakePublisher{},
+	}
+}
+
+// start builds the controller from the configuration of the harness.
+func (c *ctlHarness) start() *Rebalancer {
+	c.t.Helper()
+	r, err := New(hclog.NewNullLogger(), c.cfg, &Deps{
+		Snapshot: func() (StateReader, error) { return c.store.Snapshot() },
+		Applier:  c.applier,
+		Publish:  c.pub.Publish,
+		Now:      c.clock.Now,
+	})
+	must.NoError(c.t, err)
+	c.r = r
+	c.t.Cleanup(func() { r.SetLeader(false) })
+	return r
+}
+
+// pass runs one pass over a snapshot of the store.
+func (c *ctlHarness) pass() *Status {
+	c.t.Helper()
+	snap, err := c.store.Snapshot()
+	must.NoError(c.t, err)
+	st, err := c.r.Reconcile(context.Background(), snap)
+	must.NoError(c.t, err)
+	return st
+}
+
+// node returns the stored node named name.
+func (c *ctlHarness) node(name string) *structs.Node {
+	c.t.Helper()
+	n, err := c.store.NodeByID(nil, uid(name))
+	must.NoError(c.t, err)
+	must.NotNil(c.t, n)
+	return n
+}
+
+// fragmentedUnit stores the nodes <prefix>-1 to <prefix>-3 in pool x dc and
+// the job job-<prefix>. <prefix>-2 and <prefix>-3 hold an allocation of
+// 1700 MHz and 3400 MB each (no candidates: utilization above 0.4), and
+// <prefix>-1 one of cpu MHz and 500 MB, the only candidate. With cpu 1000
+// the unit is at 0.603 and the drain of <prefix>-1 takes it to 0.519; a
+// larger cpu gives a larger improvement.
+func (c *ctlHarness) fragmentedUnit(pool, dc, prefix string, cpu int64) *structs.Job {
+	c.t.Helper()
+	for i := 1; i <= 3; i++ {
+		c.addNode(fmt.Sprintf("%s-%d", prefix, i), pool, dc)
+	}
+	job := c.addJob("job-"+prefix, func(j *structs.Job) { j.Datacenters = []string{dc} })
+	c.addAlloc(prefix+"-a1", prefix+"-1", job, allocRes(cpu, 500))
+	c.addAlloc(prefix+"-a2", prefix+"-2", job, allocRes(1700, 3400))
+	c.addAlloc(prefix+"-a3", prefix+"-3", job, allocRes(1700, 3400))
+	return job
+}
+
+// allocRes sets the CPU and memory of the task "web" of an allocation.
+func allocRes(cpu, mem int64) func(*structs.Allocation) {
+	return func(a *structs.Allocation) {
+		a.AllocatedResources.Tasks["web"].Cpu.CpuShares = cpu
+		a.AllocatedResources.Tasks["web"].Memory.MemoryMB = mem
+	}
+}
+
+// operatorDrain starts a drain of the node named name as accessor, with
+// meta, at the time of the clock.
+func (c *ctlHarness) operatorDrain(name, accessor string, meta map[string]string) {
+	c.t.Helper()
+	now := c.clock.Now()
+	must.NoError(c.t, c.store.UpdateNodeDrain(structs.MsgTypeTestSetup, c.next(), uid(name),
+		&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}, StartedAt: now}, false, now.Unix(),
+		nodeEvent(structs.NodeEventSubsystemDrain, "Node drain strategy set", now), meta, accessor))
+}
+
+// completeDrain completes the drain of the node named name as the drainer
+// does, at the time of the clock.
+func (c *ctlHarness) completeDrain(name string) {
+	c.t.Helper()
+	now := c.clock.Now()
+	must.NoError(c.t, c.store.BatchUpdateNodeDrain(structs.MsgTypeTestSetup, c.next(), now.Unix(),
+		map[string]*structs.DrainUpdate{uid(name): {}},
+		map[string]*structs.NodeEvent{uid(name): nodeEvent(structs.NodeEventSubsystemDrain, drainer.NodeDrainEventComplete, now)}))
+}
+
+// setEligibility changes the eligibility of the node named name as an
+// operator does, at the time of the clock.
+func (c *ctlHarness) setEligibility(name, eligibility string) {
+	c.t.Helper()
+	now := c.clock.Now()
+	msg := structs.NodeEligibilityEventIneligible
+	if eligibility == structs.NodeSchedulingEligible {
+		msg = structs.NodeEligibilityEventEligible
+	}
+	must.NoError(c.t, c.store.UpdateNodeEligibility(structs.MsgTypeTestSetup, c.next(), uid(name), eligibility,
+		now.Unix(), nodeEvent(structs.NodeEventSubsystemCluster, msg, now)))
+}
+
+// blockedEval stores a blocked evaluation of job created at.
+func (c *ctlHarness) blockedEval(job *structs.Job, at time.Time) {
+	c.t.Helper()
+	e := mock.Eval()
+	e.Namespace = job.Namespace
+	e.JobID = job.ID
+	e.Status = structs.EvalStatusBlocked
+	e.CreateTime = at.UnixNano()
+	e.ModifyTime = at.UnixNano()
+	must.NoError(c.t, c.store.UpsertEvals(structs.MsgTypeTestSetup, c.next(), []*structs.Evaluation{e}))
+}
+
+// advance moves the clock by d.
+func (c *ctlHarness) advance(d time.Duration) {
+	c.clock.Set(c.clock.Now().Add(d))
+}
+
+func nodeEvent(subsystem, msg string, at time.Time) *structs.NodeEvent {
+	return &structs.NodeEvent{Subsystem: subsystem, Message: msg, Timestamp: at}
+}
+
+// skipOf returns the skips of the node named name.
+func skipOf(st *Status, name string) []string {
+	var reasons []string
+	for _, s := range st.Skips {
+		if s.NodeID == uid(name) {
+			reasons = append(reasons, s.Reason)
+		}
+	}
+	return reasons
+}
+
+func TestReconcile_DryRunWritesNothing(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.DryRun = true
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.start()
+
+	st := c.pass()
+
+	must.SliceEmpty(t, c.applier.Calls())
+	planned := c.pub.Of(structs.TypeRebalancePlanned)
+	must.Len(t, 1, planned)
+	must.Eq(t, uid("n-1"), planned[0].NodeID)
+	must.True(t, planned[0].DryRun)
+	for _, e := range c.pub.All() {
+		must.True(t, e.Event.DryRun, must.Sprintf("event %s", e.Type))
+	}
+	must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceStarted))
+	must.Nil(t, c.node("n-1").DrainStrategy)
+	must.Len(t, 1, st.Plans)
+	must.Eq(t, uid("n-1"), st.Plans[0].NodeID)
+	must.Eq(t, st.Plans, c.r.Status().Plans)
+	must.True(t, st.DryRun)
+}
+
+var fragmentationMeta = regexp.MustCompile(`^\d\.\d{3}->\d\.\d{3}$`)
+
+func TestReconcile_StartsDrain(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.start()
+
+	st := c.pass()
+
+	calls := c.applier.Calls()
+	must.Len(t, 1, calls)
+	must.Eq(t, "StartDrain", calls[0].Method)
+	must.Eq(t, uid("n-1"), calls[0].NodeID)
+	meta := calls[0].Meta
+	must.MapLen(t, 4, meta)
+	must.Eq(t, "true", meta[structs.DrainMetaRebalance])
+	must.Eq(t, "datacenter", meta[structs.DrainMetaRebalanceScope])
+	must.Eq(t, "0.603->0.519", meta[structs.DrainMetaRebalanceFragmentation])
+	must.RegexMatch(t, fragmentationMeta, meta[structs.DrainMetaRebalanceFragmentation])
+	must.Eq(t, "pool default, datacenter dc1, fragmentation 0.603 -> 0.519, utilization 0.26, 1 allocations",
+		meta[structs.DrainMetaRebalanceReason])
+
+	started := c.pub.Of(structs.TypeRebalanceStarted)
+	must.Len(t, 1, started)
+	must.Eq(t, uid("n-1"), started[0].NodeID)
+	must.Eq(t, "n-1", started[0].NodeName)
+	must.Eq(t, "default", started[0].NodePool)
+	must.Eq(t, "dc1", started[0].Datacenter)
+	must.Eq(t, []string{uid("n-a1")}, started[0].Allocs)
+	must.False(t, started[0].DryRun)
+	must.Eq(t, viewNow, started[0].Time)
+	must.Len(t, 1, c.pub.Of(structs.TypeRebalancePlanned))
+
+	must.Len(t, 1, st.Drains)
+	must.Eq(t, DrainStatus{NodeID: uid("n-1"), NodeName: "n-1", StartedAt: viewNow, Meta: meta}, st.Drains[0])
+	must.Eq(t, []Cooldown{{NodeID: uid("n-1"), Until: viewNow.Add(6 * time.Hour)}}, st.Cooldowns)
+	must.Eq(t, []UnitFragmentation{{NodePool: "default", Datacenter: "dc1", Frag: st.Plans[0].Before}}, st.Fragmentation)
+}
+
+func TestReconcile_MaxConcurrentDrains(t *testing.T) {
+	ci.Parallel(t)
+
+	setup := func(t *testing.T, limit int) *ctlHarness {
+		c := newCtlHarness(t)
+		c.cfg.MaxConcurrentDrains = limit
+		c.fragmentedUnit("default", "dc1", "a", 1000)
+		c.fragmentedUnit("default", "dc2", "b", 1200)
+		c.addNode("o-1", "other", "dc1")
+		c.operatorDrain("o-1", "ops", map[string]string{"reason": "maintenance"})
+		c.start()
+		return c
+	}
+
+	t.Run("limit reached", func(t *testing.T) {
+		c := setup(t, 1)
+		st := c.pass()
+		must.SliceEmpty(t, c.applier.Calls())
+		must.Len(t, 2, st.Plans)
+		must.Eq(t, []string{reasonMaxConcurrent}, skipOf(st, "a-1"))
+		must.Eq(t, []string{reasonMaxConcurrent}, skipOf(st, "b-1"))
+	})
+
+	t.Run("one slot left", func(t *testing.T) {
+		c := setup(t, 2)
+		st := c.pass()
+		calls := c.applier.Calls()
+		must.Len(t, 1, calls)
+		must.Eq(t, uid("b-1"), calls[0].NodeID, must.Sprint("b-1 has the larger improvement"))
+		must.Eq(t, uid("b-1"), st.Plans[0].NodeID)
+		must.Eq(t, []string{reasonMaxConcurrent}, skipOf(st, "a-1"))
+		must.SliceEmpty(t, skipOf(st, "b-1"))
+	})
+}
+
+func TestReconcile_CancelOnBlockedEval(t *testing.T) {
+	ci.Parallel(t)
+
+	setup := func(t *testing.T, cancelOnBlocked bool) (*ctlHarness, *structs.Job) {
+		c := newCtlHarness(t)
+		c.cfg.CancelOnBlockedEvals = cancelOnBlocked
+		job := c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.start()
+		c.pass()
+		must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+		return c, job
+	}
+
+	t.Run("blocked after the start", func(t *testing.T) {
+		c, job := setup(t, true)
+		start := c.applier.CallsOf("StartDrain")[0].Meta
+		c.advance(time.Minute)
+		c.blockedEval(job, c.clock.Now())
+		c.advance(time.Minute)
+
+		st := c.pass()
+
+		cancels := c.applier.CallsOf("CancelDrain")
+		must.Len(t, 1, cancels)
+		must.Eq(t, uid("n-1"), cancels[0].NodeID)
+		want := maps.Clone(start)
+		want[structs.DrainMetaRebalanceCancelReason] = "blocked evaluation of job default/job-n"
+		must.Eq(t, want, cancels[0].Meta)
+
+		canceled := c.pub.Of(structs.TypeRebalanceCanceled)
+		must.Len(t, 1, canceled)
+		must.Eq(t, uid("n-1"), canceled[0].NodeID)
+		must.Eq(t, "blocked evaluation of job default/job-n", canceled[0].Reason)
+		must.SliceEmpty(t, st.Drains)
+
+		n := c.node("n-1")
+		must.Nil(t, n.DrainStrategy)
+		must.Eq(t, structs.NodeSchedulingEligible, n.SchedulingEligibility)
+		must.Eq(t, structs.DrainStatusCanceled, n.LastDrain.Status)
+	})
+
+	t.Run("off", func(t *testing.T) {
+		c, job := setup(t, false)
+		c.advance(time.Minute)
+		c.blockedEval(job, c.clock.Now())
+		c.advance(time.Minute)
+
+		st := c.pass()
+
+		must.SliceEmpty(t, c.applier.CallsOf("CancelDrain"))
+		must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceCanceled))
+		must.Len(t, 1, st.Drains)
+	})
+
+	t.Run("blocked before the start", func(t *testing.T) {
+		c, job := setup(t, true)
+		c.blockedEval(job, viewNow.Add(-time.Second))
+		c.advance(time.Minute)
+
+		c.pass()
+
+		must.SliceEmpty(t, c.applier.CallsOf("CancelDrain"))
+	})
+}
+
+func TestReconcile_CancelOnTimeout(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.start()
+	c.pass()
+
+	c.advance(59 * time.Minute)
+	c.pass()
+	must.SliceEmpty(t, c.applier.CallsOf("CancelDrain"))
+
+	c.advance(2 * time.Minute)
+	c.pass()
+	cancels := c.applier.CallsOf("CancelDrain")
+	must.Len(t, 1, cancels)
+	must.Eq(t, "drain_timeout 1h0m0s exceeded", cancels[0].Meta[structs.DrainMetaRebalanceCancelReason])
+	must.Eq(t, "true", cancels[0].Meta[structs.DrainMetaRebalance])
+	must.Len(t, 1, c.pub.Of(structs.TypeRebalanceCanceled))
+
+	st := c.pass()
+	must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+	must.Eq(t, []string{"not a candidate: in cooldown until 2026-12-21T18:00:00Z"}, skipOf(st, "n-1"))
+}
+
+func TestReconcile_RestoreAfterCompletion(t *testing.T) {
+	ci.Parallel(t)
+
+	setup := func(t *testing.T, afterDrain string) *ctlHarness {
+		c := newCtlHarness(t)
+		c.cfg.AfterDrain = afterDrain
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.start()
+		c.pass()
+		must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+		c.advance(10 * time.Minute)
+		c.completeDrain("n-1")
+		c.advance(time.Minute)
+		return c
+	}
+
+	t.Run("eligible", func(t *testing.T) {
+		c := setup(t, AfterDrainEligible)
+		c.pass()
+
+		must.Eq(t, []applierCall{{Method: "MarkEligible", NodeID: uid("n-1")}}, c.applier.CallsOf("MarkEligible"))
+		restored := c.pub.Of(structs.TypeRebalanceRestored)
+		must.Len(t, 1, restored)
+		must.Eq(t, uid("n-1"), restored[0].NodeID)
+		must.Eq(t, structs.NodeSchedulingEligible, c.node("n-1").SchedulingEligibility)
+
+		// Restored once.
+		c.pass()
+		must.Len(t, 1, c.applier.CallsOf("MarkEligible"))
+	})
+
+	t.Run("ineligible", func(t *testing.T) {
+		c := setup(t, AfterDrainIneligible)
+		st := c.pass()
+
+		must.SliceEmpty(t, c.applier.CallsOf("MarkEligible"))
+		must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceRestored))
+		must.SliceEmpty(t, skipOf(st, "n-1"))
+	})
+}
+
+func TestReconcile_RestoreRespectsOperator(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name   string
+		mutate func(c *ctlHarness)
+		reason string
+	}{
+		{
+			name: "marked ineligible during the drain",
+			mutate: func(c *ctlHarness) {
+				c.advance(time.Minute)
+				c.setEligibility("n-1", structs.NodeSchedulingIneligible)
+				c.advance(time.Minute)
+				c.completeDrain("n-1")
+			},
+			reason: reasonRestoreOperator,
+		},
+		{
+			name: "marked eligible and then ineligible after it",
+			mutate: func(c *ctlHarness) {
+				c.advance(time.Minute)
+				c.completeDrain("n-1")
+				c.advance(time.Minute)
+				c.setEligibility("n-1", structs.NodeSchedulingEligible)
+				c.advance(time.Minute)
+				c.setEligibility("n-1", structs.NodeSchedulingIneligible)
+			},
+			reason: reasonRestoreOperator,
+		},
+		{
+			name: "completion event pushed out",
+			mutate: func(c *ctlHarness) {
+				c.advance(time.Minute)
+				c.completeDrain("n-1")
+				c.advance(time.Minute)
+				events := make([]*structs.NodeEvent, 0, structs.MaxRetainedNodeEvents)
+				for range structs.MaxRetainedNodeEvents {
+					events = append(events, nodeEvent(structs.NodeEventSubsystemDriver, "driver healthy", c.clock.Now()))
+				}
+				must.NoError(c.t, c.store.UpsertNodeEvents(structs.MsgTypeTestSetup, c.next(),
+					map[string][]*structs.NodeEvent{uid("n-1"): events}))
+			},
+			reason: reasonRestoreNoCompletion,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCtlHarness(t)
+			c.fragmentedUnit("default", "dc1", "n", 1000)
+			c.start()
+			c.pass()
+			must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+			tc.mutate(c)
+			n := c.node("n-1")
+			must.Nil(t, n.DrainStrategy)
+			must.Eq(t, structs.NodeSchedulingIneligible, n.SchedulingEligibility)
+
+			c.advance(time.Minute)
+			st := c.pass()
+
+			must.SliceEmpty(t, c.applier.CallsOf("MarkEligible"))
+			must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceRestored))
+			must.Eq(t, []string{tc.reason}, skipOf(st, "n-1"))
+		})
+	}
+}
+
+func TestReconcile_IgnoresForeignDrains(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.fragmentedUnit("default", "dc2", "b", 1000)
+	c.operatorDrain("n-1", "ops", map[string]string{structs.DrainMetaRebalance: "true"})
+	c.start()
+
+	c.advance(2 * time.Hour)
+	st := c.pass()
+	must.SliceEmpty(t, c.applier.Calls(), must.Sprint("no cancel after drain_timeout, and the slot is taken"))
+	must.Eq(t, []string{reasonMaxConcurrent}, skipOf(st, "b-1"))
+	must.SliceEmpty(t, st.Drains)
+	must.SliceEmpty(t, st.Cooldowns)
+
+	c.completeDrain("n-1")
+	c.advance(time.Minute)
+	c.pass()
+	must.SliceEmpty(t, c.applier.CallsOf("MarkEligible"))
+	must.SliceEmpty(t, c.applier.CallsOf("CancelDrain"))
+	must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceRestored))
+	must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceCanceled))
+	must.Eq(t, structs.NodeSchedulingIneligible, c.node("n-1").SchedulingEligibility)
+}
+
+func TestReconcile_ContextCancelledBeforeWrite(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.start()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.pub.hook = func(eventType string, _ *structs.RebalanceEvent) {
+		if eventType == structs.TypeRebalancePlanned {
+			cancel()
+		}
+	}
+
+	snap, err := c.store.Snapshot()
+	must.NoError(t, err)
+	_, err = c.r.Reconcile(ctx, snap)
+
+	must.ErrorIs(t, err, context.Canceled)
+	must.SliceEmpty(t, c.applier.Calls())
+	must.Nil(t, c.node("n-1").DrainStrategy)
+}
+
+func TestReconcile_Metrics(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	sink := metrics.NewInmemSink(time.Minute, time.Hour)
+	cfg := metrics.DefaultConfig("norca")
+	cfg.EnableHostname = false
+	cfg.EnableRuntimeMetrics = false
+	_, err := metrics.NewGlobal(cfg, sink)
+	must.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = metrics.NewGlobal(cfg, &metrics.BlackholeSink{})
+	})
+
+	c := newCtlHarness(t)
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.start()
+	c.pass()
+
+	data := sink.Data()
+	must.SliceNotEmpty(t, data)
+	gauge, counter, sample := false, 0, false
+	for _, in := range data {
+		if g, ok := in.Gauges["norca.rebalancer.fragmentation;node_pool=default;datacenter=dc1"]; ok {
+			gauge = true
+			must.Eq(t, []metrics.Label{{Name: "node_pool", Value: "default"}, {Name: "datacenter", Value: "dc1"}}, g.Labels)
+		}
+		if ct, ok := in.Counters["norca.rebalancer.drains_started"]; ok {
+			counter += ct.Count
+		}
+		if _, ok := in.Samples["norca.rebalancer.reconcile"]; ok {
+			sample = true
+		}
+	}
+	must.True(t, gauge, must.Sprint("the fragmentation gauge"))
+	must.Eq(t, 1, counter)
+	must.True(t, sample, must.Sprint("the reconcile timer"))
+}
+
+func TestRebalancer_SetLeaderFalseWaitsForPass(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.Enabled = true
+	c.cfg.Interval = 20 * time.Millisecond
+	c.cfg.MaxConcurrentDrains = 2
+	c.fragmentedUnit("default", "dc1", "a", 1000)
+	c.fragmentedUnit("default", "dc2", "b", 1200)
+	c.applier.block = true
+	c.applier.entered = make(chan struct{})
+	c.applier.release = make(chan struct{})
+	r := c.start()
+
+	r.SetLeader(true)
+	select {
+	case <-c.applier.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the pass made no StartDrain call")
+	}
+
+	returned := make(chan struct{})
+	go func() {
+		r.SetLeader(false)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+		t.Fatal("SetLeader(false) returned while the pass was blocked in a write")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(c.applier.release)
+	select {
+	case <-returned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("SetLeader(false) did not return after the pass ended")
+	}
+
+	time.Sleep(5 * c.cfg.Interval)
+	must.Len(t, 1, c.applier.Calls())
+	must.Eq(t, uid("b-1"), c.applier.Calls()[0].NodeID)
+}
+
+func TestReconcile_SkipEventsOnChange(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.Enabled = true
+	c.cfg.Interval = time.Hour
+	c.cfg.DryRun = true
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.addNodes("q", "small", "dc1", 2)
+	r := c.start()
+	r.SetLeader(true)
+
+	skipped := func() []Skip {
+		var out []Skip
+		for _, e := range c.pub.Of(structs.TypeRebalanceSkipped) {
+			out = append(out, Skip{NodePool: e.NodePool, Datacenter: e.Datacenter, NodeID: e.NodeID, Reason: e.Reason})
+		}
+		c.pub.Reset()
+		return out
+	}
+
+	st := c.pass()
+	must.SliceNotEmpty(t, st.Skips)
+	must.Eq(t, st.Skips, skipped())
+
+	c.pass()
+	must.SliceEmpty(t, skipped())
+
+	n := c.node("n-1").Copy()
+	n.Meta[structs.NodeMetaRebalanceProtect] = "true"
+	must.NoError(t, c.store.UpsertNode(structs.MsgTypeTestSetup, c.next(), n))
+	st = c.pass()
+	must.Eq(t, []Skip{{NodePool: "default", Datacenter: "dc1", NodeID: uid("n-1"), Reason: "not a candidate: protected"}}, skipped())
+
+	r.SetLeader(false)
+	r.SetLeader(true)
+	st2 := c.pass()
+	must.Eq(t, st.Skips, st2.Skips)
+	must.Eq(t, st2.Skips, skipped())
+}
+
+func TestReconcile_StatusSkipsCapped(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	for i := range maxStatusSkips + 1 {
+		c.addNode(fmt.Sprintf("n-%04d", i), "default", "dc1")
+	}
+	c.start()
+
+	st := c.pass()
+
+	must.Len(t, maxStatusSkips, st.Skips)
+	must.Eq(t, 1, st.SkipsDropped)
+	must.Eq(t, uid("n-0000"), st.Skips[0].NodeID)
+	must.Eq(t, uid("n-0999"), st.Skips[maxStatusSkips-1].NodeID)
+	must.Eq(t, st.Skips, c.r.Status().Skips)
+	must.Eq(t, 1, c.r.Status().SkipsDropped)
+}
+
+func TestNew_Deps(t *testing.T) {
+	ci.Parallel(t)
+
+	h := newViewHarness(t)
+	h.addNodes("n", "default", "dc1", 3)
+	applier := &fakeApplier{h: h, clock: &testClock{now: viewNow}}
+	snapshot := func() (StateReader, error) { return h.store.Snapshot() }
+	pub := &fakePublisher{}
+
+	r, err := New(hclog.NewNullLogger(), DefaultConfig(), &Deps{Snapshot: snapshot, Applier: applier, Publish: pub.Publish})
+	must.NoError(t, err)
+	must.Nil(t, r.Status())
+	snap, err := snapshot()
+	must.NoError(t, err)
+	st, err := r.Reconcile(context.Background(), snap)
+	must.NoError(t, err)
+	must.False(t, st.LastPass.IsZero())
+	must.NotNil(t, r.Status())
+
+	_, err = New(hclog.NewNullLogger(), DefaultConfig(), &Deps{Applier: applier})
+	must.EqError(t, err, "rebalancer: Deps.Snapshot is required")
+	_, err = New(hclog.NewNullLogger(), DefaultConfig(), &Deps{Snapshot: snapshot})
+	must.EqError(t, err, "rebalancer: Deps.Applier is required")
+
+	// A nil Publish publishes nothing.
+	r, err = New(hclog.NewNullLogger(), DefaultConfig(), &Deps{Snapshot: snapshot, Applier: applier})
+	must.NoError(t, err)
+	_, err = r.Reconcile(context.Background(), snap)
+	must.NoError(t, err)
+}
+
+func TestRebalancer_OffRunsNothing(t *testing.T) {
+	ci.Parallel(t)
+
+	h := newViewHarness(t)
+	h.addNodes("n", "default", "dc1", 3)
+	var snapshots atomic.Int32
+	cfg := DefaultConfig()
+	cfg.Interval = 20 * time.Millisecond
+	r, err := New(hclog.NewNullLogger(), cfg, &Deps{
+		Snapshot: func() (StateReader, error) {
+			snapshots.Add(1)
+			return h.store.Snapshot()
+		},
+		Applier: &fakeApplier{h: h, clock: &testClock{now: viewNow}},
+	})
+	must.NoError(t, err)
+	r.SetLeader(true)
+	t.Cleanup(func() { r.SetLeader(false) })
+
+	time.Sleep(3*cfg.Interval + 20*time.Millisecond)
+	must.Eq(t, int32(0), snapshots.Load())
+	must.Nil(t, r.Status())
+
+	// Turned on, the loop runs; turned off, it stops.
+	on := cfg.Copy()
+	on.Enabled = true
+	r.SetConfig(on)
+	must.Wait(t, waitUntil(func() bool { return snapshots.Load() > 0 }))
+	r.SetConfig(cfg)
+	stopped := snapshots.Load()
+	time.Sleep(3 * cfg.Interval)
+	must.Eq(t, stopped, snapshots.Load())
+}
+
+func TestRebalancer_StatusIsCopy(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.start()
+	c.pass()
+
+	before := c.r.Status()
+	must.SliceNotEmpty(t, before.Plans)
+	must.SliceNotEmpty(t, before.Drains)
+	must.SliceNotEmpty(t, before.Skips)
+
+	changed := c.r.Status()
+	changed.Plans[0].Moves[0].AllocID = "changed"
+	changed.Plans[0].Hints["x"] = "changed"
+	changed.Drains[0].Meta["x"] = "changed"
+	changed.Skips[0].Reason = "changed"
+	changed.Fragmentation[0].CPU = 42
+	changed.Cooldowns[0].NodeID = "changed"
+	changed.LastError = "changed"
+
+	must.Eq(t, before, c.r.Status())
+}
+
+// waitUntil polls cond for up to 10 seconds.
+func waitUntil(cond func() bool) *wait.Constraint {
+	return wait.InitialSuccess(wait.BoolFunc(cond), wait.Timeout(10*time.Second), wait.Gap(5*time.Millisecond))
+}

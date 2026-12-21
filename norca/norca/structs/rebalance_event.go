@@ -1,0 +1,76 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package structs
+
+import "time"
+
+const (
+	// TopicRebalance is the event stream topic of the decisions of the
+	// rebalancer. The events are not written to Raft: the leader that runs
+	// the rebalancer publishes them.
+	TopicRebalance Topic = "Rebalance"
+
+	// TypeRebalancePlanned is a drain the planner chose.
+	TypeRebalancePlanned = "RebalancePlanned"
+	// TypeRebalanceSkipped is a unit or a node the rebalancer left alone,
+	// with the reason. It is published when the skip is new.
+	TypeRebalanceSkipped = "RebalanceSkipped"
+	// TypeRebalanceStarted is a rebalance drain that was started.
+	TypeRebalanceStarted = "RebalanceStarted"
+	// TypeRebalanceCanceled is a rebalance drain that was canceled.
+	TypeRebalanceCanceled = "RebalanceCanceled"
+	// TypeRebalanceRestored is a node made eligible again after its
+	// rebalance drain completed.
+	TypeRebalanceRestored = "RebalanceRestored"
+)
+
+// RebalanceEvent is the payload of the events of TopicRebalance.
+type RebalanceEvent struct {
+	// Time is when the pass that made the decision ran.
+	Time time.Time
+
+	// NodePool and Datacenter are those of the node, or of the unit for a
+	// skip without a node; Datacenter is "*" for a unit with the region
+	// scope.
+	NodePool, Datacenter string
+
+	// NodeID and NodeName name the node, "" for a skip of a whole unit.
+	NodeID, NodeName string
+
+	// Scope is the scope of the drain: "datacenter" or "region".
+	Scope string
+
+	// Fragmentation is the fragmentation of the unit now, and
+	// ExpectedFragmentation the one the planner expects after the drain.
+	Fragmentation, ExpectedFragmentation float64
+
+	// Utilization is the utilization of the node.
+	Utilization float64
+
+	// Allocs are the IDs of the allocations the drain moves.
+	Allocs []string
+
+	// Reason explains the decision: the reason of the drain, of the skip or
+	// of the cancel.
+	Reason string
+
+	// DryRun is set when the rebalancer runs in dry-run mode and wrote
+	// nothing.
+	DryRun bool
+}
+
+// EventKey returns the key of the event: the node ID, or
+// "<pool>/<datacenter>" for a skip without a node.
+func (e *RebalanceEvent) EventKey() string {
+	if e.NodeID != "" {
+		return e.NodeID
+	}
+	return e.NodePool + "/" + e.Datacenter
+}
+
+// EventFilterKeys returns the filter keys of the event: the pool and the
+// datacenter.
+func (e *RebalanceEvent) EventFilterKeys() []string {
+	return []string{e.NodePool, e.Datacenter}
+}

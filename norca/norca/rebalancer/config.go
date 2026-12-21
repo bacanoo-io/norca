@@ -30,8 +30,11 @@ type Config struct {
 	// Enabled starts the rebalancer on the leader.
 	Enabled bool
 
-	// DryRun makes the rebalancer decide and publish its decisions without
-	// draining a node.
+	// DryRun makes the rebalancer decide and publish its decisions while
+	// it writes nothing at all: it starts, cancels and restores no drain.
+	// A reload that turns it on while a rebalance drain runs therefore also
+	// suspends the cancel and the restore of that drain until it is off
+	// again.
 	DryRun bool
 
 	// Interval is how often the rebalancer looks at the pools.

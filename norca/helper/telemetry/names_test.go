@@ -33,6 +33,7 @@ var metricFamilies = map[string][]string{
 	"state":      {"norca/"},
 	"scheduler":  {"scheduler/"},
 	"autoscaler": {"norca/autoscaler/"},
+	"rebalancer": {"norca/rebalancer/"},
 	"badger":     {"helper/badgerdb/"},
 	"agent":      {"command/agent/", "helper/telemetry/"},
 	"http":       {"command/agent/"},
