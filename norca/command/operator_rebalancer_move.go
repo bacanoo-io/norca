@@ -43,7 +43,8 @@ Usage: norca operator rebalancer move -node <node ID> [options]
   changed before the drain started. The kind and the reason are printed.
 
   Unlike a pass, a move skips the cooldown, the fragmentation threshold,
-  max_candidate_utilization, min_improvement and the skips of a whole unit
+  max_candidate_utilization, the acceptance of the plan (min_improvement, and
+  that the fragmentation of no dimension grows) and the skips of a whole unit
   (node_pools, min_pool_nodes, the spread algorithm, node groups).
 
   A move whose write outcome is unknown is an error (exit code 1), and a
