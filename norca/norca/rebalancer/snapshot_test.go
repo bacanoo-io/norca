@@ -1,0 +1,875 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package rebalancer
+
+import (
+	"encoding/hex"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/state"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/shoenig/test/must"
+)
+
+// viewNow is the time every view of these tests is built at.
+var viewNow = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+
+// viewHarness is a real state store and the configuration a view is built
+// from.
+type viewHarness struct {
+	t     *testing.T
+	store *state.StateStore
+	index uint64
+	cfg   *Config
+}
+
+func newViewHarness(t *testing.T) *viewHarness {
+	t.Helper()
+	return &viewHarness{t: t, store: state.TestStateStore(t), index: 1000, cfg: DefaultConfig()}
+}
+
+func (h *viewHarness) next() uint64 {
+	h.index++
+	return h.index
+}
+
+// addNode stores a ready, eligible node named name, with the ID uid(name),
+// in pool x dc. Its
+// capacity is that of mock.Node: 4000-100 MHz and 8192-256 MB.
+func (h *viewHarness) addNode(name, pool, dc string, mut ...func(*structs.Node)) *structs.Node {
+	h.t.Helper()
+	n := mock.Node()
+	n.ID = uid(name)
+	n.Name = name
+	n.NodePool = pool
+	n.Datacenter = dc
+	for _, m := range mut {
+		m(n)
+	}
+	must.NoError(h.t, h.store.UpsertNode(structs.MsgTypeTestSetup, h.next(), n, state.NodeUpsertWithNodePool))
+	return n
+}
+
+// addNodes stores the nodes <prefix>-1 to <prefix>-<count> in pool x dc.
+func (h *viewHarness) addNodes(prefix, pool, dc string, count int) {
+	h.t.Helper()
+	for i := 1; i <= count; i++ {
+		h.addNode(prefix+"-"+string(rune('0'+i)), pool, dc)
+	}
+}
+
+// addJob stores a service job with the ID id whose group "web" opted in,
+// changed by mut, and returns the stored version.
+func (h *viewHarness) addJob(id string, mut ...func(*structs.Job)) *structs.Job {
+	h.t.Helper()
+	j := mock.Job()
+	j.ID = id
+	j.Name = id
+	j.TaskGroups[0].Migrate.Rebalance = true
+	for _, m := range mut {
+		m(j)
+	}
+	must.NoError(h.t, h.store.UpsertJob(structs.MsgTypeTestSetup, h.next(), nil, j))
+	stored, err := h.store.JobByID(nil, j.Namespace, j.ID)
+	must.NoError(h.t, err)
+	return stored
+}
+
+// updateJob stores a new version of the stored job, changed by mut.
+func (h *viewHarness) updateJob(job *structs.Job, mut func(*structs.Job)) *structs.Job {
+	h.t.Helper()
+	j := job.Copy()
+	// TaskGroup.Copy shares Migrate; give the new version its own, so that
+	// mut does not change the version the allocations run.
+	for _, tg := range j.TaskGroups {
+		if tg.Migrate != nil {
+			m := *tg.Migrate
+			tg.Migrate = &m
+		}
+	}
+	mut(j)
+	must.NoError(h.t, h.store.UpsertJob(structs.MsgTypeTestSetup, h.next(), nil, j))
+	stored, err := h.store.JobByID(nil, j.Namespace, j.ID)
+	must.NoError(h.t, err)
+	must.Eq(h.t, job.Version+1, stored.Version)
+	return stored
+}
+
+// addAlloc stores a running allocation with the ID uid(name) of the first
+// group of job on the node named nodeName, changed by mut. It uses 500 MHz
+// and 256 MB. The allocation is stored pending first, as the scheduler
+// places it; then its server fields are stored, and its client status as
+// the client reports it.
+func (h *viewHarness) addAlloc(name, nodeName string, job *structs.Job, mut ...func(*structs.Allocation)) *structs.Allocation {
+	h.t.Helper()
+	a := mock.Alloc()
+	a.ID = uid(name)
+	a.NodeID = uid(nodeName)
+	a.Namespace = job.Namespace
+	a.Job = job
+	a.JobID = job.ID
+	a.TaskGroup = job.TaskGroups[0].Name
+	a.Name = structs.AllocName(job.ID, a.TaskGroup, 0)
+	a.DesiredStatus = structs.AllocDesiredStatusRun
+	must.NoError(h.t, h.store.UpsertAllocs(structs.MsgTypeTestSetup, h.next(), []*structs.Allocation{a.Copy()}))
+
+	a.ClientStatus = structs.AllocClientStatusRunning
+	for _, m := range mut {
+		m(a)
+	}
+	must.NoError(h.t, h.store.UpsertAllocs(structs.MsgTypeTestSetup, h.next(), []*structs.Allocation{a.Copy()}))
+	must.NoError(h.t, h.store.UpdateAllocsFromClient(structs.MsgTypeTestSetup, h.next(), []*structs.Allocation{a.Copy()}))
+	return a
+}
+
+// addNodeGroup stores a norca.io/NodeGroup object with the given spec.
+func (h *viewHarness) addNodeGroup(name string, spec map[string]any, mut ...func(*structs.CustomObject)) {
+	h.t.Helper()
+	kind, err := h.store.ObjectKindByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind)
+	must.NoError(h.t, err)
+	if kind == nil {
+		must.NoError(h.t, h.store.UpsertObjectKind(structs.MsgTypeTestSetup, h.next(), &structs.ObjectKind{
+			Group: structs.NodeScalingGroup, Kind: structs.NodeGroupKind, Schema: `{"type":"object"}`,
+		}))
+	}
+	obj := &structs.CustomObject{
+		ID: "ng-" + name, Group: structs.NodeScalingGroup, Kind: structs.NodeGroupKind, Name: name,
+		Generation: 1, Spec: spec,
+	}
+	for _, m := range mut {
+		m(obj)
+	}
+	must.NoError(h.t, h.store.UpsertCustomObject(structs.MsgTypeTestSetup, h.next(), obj, 0))
+}
+
+// view builds the view of the store at viewNow.
+func (h *viewHarness) view() *View {
+	h.t.Helper()
+	v, err := BuildView(h.store, h.cfg, viewNow)
+	must.NoError(h.t, err)
+	return v
+}
+
+// uid returns a UUID made of the bytes of name (at most 16), so that the
+// IDs sort as the names do.
+func uid(name string) string {
+	var b [16]byte
+	copy(b[:], name)
+	h := hex.EncodeToString(b[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}
+
+// unitKeys returns "<pool>/<datacenter>" of every unit, in their order.
+func unitKeys(v *View) []string {
+	keys := make([]string, 0, len(v.Units))
+	for _, u := range v.Units {
+		keys = append(keys, u.Pool+"/"+u.Datacenter)
+	}
+	return keys
+}
+
+// nodeNames returns the names of the nodes of u, in their order.
+func nodeNames(u *Unit) []string {
+	names := make([]string, 0, len(u.Nodes))
+	for _, n := range u.Nodes {
+		names = append(names, n.Name)
+	}
+	return names
+}
+
+// viewNode returns the node named name of a unit of v.
+func viewNode(t *testing.T, v *View, name string) *Node {
+	t.Helper()
+	for _, u := range v.Units {
+		for _, n := range u.Nodes {
+			if n.ID == uid(name) {
+				return n
+			}
+		}
+	}
+	t.Fatalf("node %s is in no unit of the view", name)
+	return nil
+}
+
+// pinnedHarness stores the nodes n-1 to n-3 of default x dc1.
+func pinnedHarness(t *testing.T) *viewHarness {
+	h := newViewHarness(t)
+	h.addNodes("n", "default", "dc1", 3)
+	return h
+}
+
+func TestBuildView_UnitsPerPoolAndDatacenter(t *testing.T) {
+	ci.Parallel(t)
+
+	h := newViewHarness(t)
+	h.addNodes("d1", "default", "dc1", 3)
+	h.addNodes("d2", "default", "dc2", 3)
+	h.addNodes("w1", "web", "dc1", 3)
+	wantMeasured := []string{"default/dc1", "default/dc2", "web/dc1"}
+	measuredKeys := func(v *View) []string {
+		var keys []string
+		for k := range v.Measured {
+			keys = append(keys, k[0]+"/"+k[1])
+		}
+		slices.Sort(keys)
+		return keys
+	}
+
+	v := h.view()
+	must.Eq(t, []string{"default/dc1", "default/dc2", "web/dc1"}, unitKeys(v))
+	must.SliceEmpty(t, v.Skips)
+	must.Eq(t, []string{"d1-1", "d1-2", "d1-3"}, nodeNames(v.Units[0]))
+	for _, u := range v.Units {
+		must.Eq(t, ScopeDatacenter, u.Scope)
+		must.Eq(t, Fragmentation(u.Nodes), v.Measured[[2]string{u.Pool, u.Datacenter}])
+	}
+	must.Eq(t, wantMeasured, measuredKeys(v))
+	must.Len(t, 9, v.Nodes)
+	must.True(t, slices.IsSortedFunc(v.Nodes, func(a, b *structs.Node) int { return strings.Compare(a.ID, b.ID) }))
+
+	h.cfg.Scope = ScopeRegion
+	v = h.view()
+	must.Eq(t, []string{"default/*", "web/*"}, unitKeys(v))
+	must.Eq(t, []string{"d1-1", "d1-2", "d1-3", "d2-1", "d2-2", "d2-3"}, nodeNames(v.Units[0]))
+	for _, u := range v.Units {
+		must.Eq(t, ScopeRegion, u.Scope)
+	}
+	must.Eq(t, wantMeasured, measuredKeys(v))
+}
+
+func TestBuildView_UnitSkips(t *testing.T) {
+	ci.Parallel(t)
+
+	skip := func(pool, dc, reason string) Skip { return Skip{NodePool: pool, Datacenter: dc, Reason: reason} }
+
+	t.Run("node pool not in node_pools", func(t *testing.T) {
+		h := newViewHarness(t)
+		h.addNodes("d", "default", "dc1", 3)
+		h.addNodes("w", "web", "dc1", 3)
+		h.cfg.NodePools = []string{"web"}
+
+		v := h.view()
+		must.Eq(t, []Skip{skip("default", "dc1", "node pool not in node_pools")}, v.Skips)
+		must.Eq(t, []string{"web/dc1"}, unitKeys(v))
+	})
+
+	t.Run("fewer schedulable nodes than min_pool_nodes", func(t *testing.T) {
+		h := newViewHarness(t)
+		h.addNodes("d", "default", "dc1", 2)
+		h.addNode("d-ineligible", "default", "dc1", func(n *structs.Node) {
+			n.SchedulingEligibility = structs.NodeSchedulingIneligible
+		})
+		h.addNode("d-down", "default", "dc1", func(n *structs.Node) { n.Status = structs.NodeStatusDown })
+
+		v := h.view()
+		must.Eq(t, []Skip{skip("default", "dc1", "2 schedulable nodes, fewer than min_pool_nodes 3")}, v.Skips)
+		must.SliceEmpty(t, v.Units)
+	})
+
+	t.Run("pool uses the spread algorithm", func(t *testing.T) {
+		h := newViewHarness(t)
+		h.addNodes("d", "default", "dc1", 3)
+		h.addNodes("w", "web", "dc1", 3)
+		must.NoError(t, h.store.UpsertNodePools(structs.MsgTypeTestSetup, h.next(), []*structs.NodePool{{
+			Name: "web",
+			SchedulerConfiguration: &structs.NodePoolSchedulerConfiguration{
+				SchedulerAlgorithm: structs.SchedulerAlgorithmSpread,
+			},
+		}}))
+
+		v := h.view()
+		must.Eq(t, []Skip{skip("web", "dc1", "the pool uses the spread algorithm")}, v.Skips)
+		must.Eq(t, []string{"default/dc1"}, unitKeys(v))
+	})
+
+	t.Run("region uses the spread algorithm", func(t *testing.T) {
+		h := newViewHarness(t)
+		h.addNodes("d", "default", "dc1", 3)
+		h.addNodes("w", "web", "dc1", 3)
+		must.NoError(t, h.store.SchedulerSetConfig(h.next(), &structs.SchedulerConfiguration{
+			SchedulerAlgorithm: structs.SchedulerAlgorithmSpread,
+		}))
+		must.NoError(t, h.store.UpsertNodePools(structs.MsgTypeTestSetup, h.next(), []*structs.NodePool{{
+			Name: "web",
+			SchedulerConfiguration: &structs.NodePoolSchedulerConfiguration{
+				SchedulerAlgorithm: structs.SchedulerAlgorithmBinpack,
+			},
+		}}))
+
+		v := h.view()
+		must.Eq(t, []Skip{skip("default", "dc1", "the pool uses the spread algorithm")}, v.Skips)
+		must.Eq(t, []string{"web/dc1"}, unitKeys(v))
+	})
+
+	t.Run("covered by node group", func(t *testing.T) {
+		h := newViewHarness(t)
+		h.addNodes("a", "default", "dc1", 3)
+		h.addNodes("b", "default", "dc2", 3)
+		h.addNodes("c", "default", "dc3", 3)
+		h.addNodeGroup("workers-a", map[string]any{"pool": "default", "datacenter": "dc1", "max": float64(3)})
+		h.addNodeGroup("workers-b", map[string]any{"pool": "default", "datacenter": "dc2", "max": float64(3), "enabled": false})
+		h.addNodeGroup("workers-c", map[string]any{"pool": "default", "datacenter": "dc3", "max": float64(3)},
+			func(o *structs.CustomObject) { o.DeletionTime = viewNow.UnixNano() })
+
+		v := h.view()
+		must.Eq(t, []Skip{skip("default", "dc1", "covered by node group workers-a")}, v.Skips)
+		must.Eq(t, []string{"default/dc2", "default/dc3"}, unitKeys(v))
+
+		h.cfg.Scope = ScopeRegion
+		v = h.view()
+		must.Eq(t, []Skip{skip("default", "*", "covered by node group workers-a")}, v.Skips)
+		must.SliceEmpty(t, v.Units)
+	})
+
+	t.Run("node of the unit draining", func(t *testing.T) {
+		h := newViewHarness(t)
+		h.addNodes("d", "default", "dc1", 3)
+		h.addNode("d-9", "default", "dc1", func(n *structs.Node) {
+			n.DrainStrategy = &structs.DrainStrategy{}
+			n.SchedulingEligibility = structs.NodeSchedulingIneligible
+		})
+
+		v := h.view()
+		must.Eq(t, []Skip{skip("default", "dc1", "node "+uid("d-9")+" of the unit is draining")}, v.Skips)
+		must.SliceEmpty(t, v.Units)
+	})
+}
+
+func TestBuildView_DrainingCountsEverywhere(t *testing.T) {
+	ci.Parallel(t)
+
+	h := newViewHarness(t)
+	h.addNodes("d", "default", "dc1", 3)
+	h.addNodes("w", "web", "dc1", 4)
+	must.NoError(t, h.store.UpdateNodeDrain(structs.MsgTypeTestSetup, h.next(), uid("w-2"),
+		&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}, false, viewNow.Unix(),
+		nil, map[string]string{"reason": "maintenance"}, "ops"))
+
+	v := h.view()
+	must.Eq(t, 1, v.Draining)
+	must.Eq(t, []Skip{{NodePool: "web", Datacenter: "dc1", Reason: "node " + uid("w-2") + " of the unit is draining"}}, v.Skips)
+	must.Eq(t, []string{"default/dc1"}, unitKeys(v))
+
+	h.cfg.Scope = ScopeRegion
+	v = h.view()
+	must.Eq(t, 1, v.Draining)
+	must.Eq(t, []Skip{{NodePool: "web", Datacenter: "*", Reason: "node " + uid("w-2") + " of the unit is draining"}}, v.Skips)
+	must.Eq(t, []string{"default/*"}, unitKeys(v))
+}
+
+func TestBuildView_Pins(t *testing.T) {
+	ci.Parallel(t)
+
+	csi := func(source string, mode structs.CSIVolumeAccessMode) func(*structs.Job) {
+		return func(j *structs.Job) {
+			j.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"data": {
+				Name: "data", Type: structs.VolumeTypeCSI, Source: source, AccessMode: mode,
+				AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
+			}}
+		}
+	}
+	distinct := func(operand string) *structs.Constraint {
+		return &structs.Constraint{Operand: operand, LTarget: "${meta.rack}"}
+	}
+
+	cases := []struct {
+		name   string
+		job    func(*structs.Job)
+		volume *structs.CSIVolume // stored when set
+		alloc  func(*structs.Allocation)
+		pin    string // "" for no pin
+	}{
+		{
+			name: "static ports",
+			job: func(j *structs.Job) {
+				j.TaskGroups[0].Networks[0].ReservedPorts = []structs.Port{{Label: "http", Value: 8080}}
+			},
+			pin: "static ports",
+		},
+		{
+			name: "devices",
+			job: func(j *structs.Job) {
+				j.TaskGroups[0].Tasks[0].Resources.Devices = structs.ResourceDevices{{Name: "nvidia/gpu", Count: 1}}
+			},
+			pin: "devices",
+		},
+		{
+			name: "host volumes",
+			job: func(j *structs.Job) {
+				j.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"data": {
+					Name: "data", Type: structs.VolumeTypeHost, Source: "data",
+				}}
+			},
+			pin: "host volumes",
+		},
+		{
+			name: "sticky ephemeral disk without migrate",
+			job:  func(j *structs.Job) { j.TaskGroups[0].EphemeralDisk.Sticky = true },
+			pin:  "a sticky ephemeral disk that does not migrate",
+		},
+		{
+			name: "CSI volume with single-node access",
+			job:  csi("vol", structs.CSIVolumeAccessModeSingleNodeWriter),
+			pin:  "a CSI volume with single-node access",
+		},
+		{
+			name:   "CSI volume with topologies",
+			job:    csi("vol", structs.CSIVolumeAccessModeMultiNodeMultiWriter),
+			volume: &structs.CSIVolume{ID: "vol", Topologies: []*structs.CSITopology{{Segments: map[string]string{"zone": "a"}}}},
+			pin:    "a CSI volume with topology",
+		},
+		{
+			name: "CSI volume with requested topologies",
+			job:  csi("vol", structs.CSIVolumeAccessModeMultiNodeMultiWriter),
+			volume: &structs.CSIVolume{ID: "vol", RequestedTopologies: &structs.CSITopologyRequest{
+				Required: []*structs.CSITopology{{Segments: map[string]string{"zone": "a"}}},
+			}},
+			pin: "a CSI volume with topology",
+		},
+		{
+			name: "per-alloc CSI volume with topologies",
+			job: func(j *structs.Job) {
+				csi("vol", structs.CSIVolumeAccessModeMultiNodeMultiWriter)(j)
+				j.TaskGroups[0].Volumes["data"].PerAlloc = true
+			},
+			volume: &structs.CSIVolume{ID: "vol[0]", Topologies: []*structs.CSITopology{{Segments: map[string]string{"zone": "a"}}}},
+			pin:    "a CSI volume with topology",
+		},
+		{
+			name:   "CSI volume without topology and multi-node access",
+			job:    csi("vol", structs.CSIVolumeAccessModeMultiNodeMultiWriter),
+			volume: &structs.CSIVolume{ID: "vol"},
+		},
+		{
+			name: "distinct_hosts of the job",
+			job: func(j *structs.Job) {
+				j.Constraints = append(j.Constraints, distinct(structs.ConstraintDistinctHosts))
+			},
+			pin: "a distinct_hosts constraint",
+		},
+		{
+			name: "distinct_hosts of the group",
+			job: func(j *structs.Job) {
+				j.TaskGroups[0].Constraints = append(j.TaskGroups[0].Constraints, distinct(structs.ConstraintDistinctHosts))
+			},
+			pin: "a distinct_hosts constraint",
+		},
+		{
+			name: "distinct_property of the task",
+			job: func(j *structs.Job) {
+				j.TaskGroups[0].Tasks[0].Constraints = append(j.TaskGroups[0].Tasks[0].Constraints,
+					distinct(structs.ConstraintDistinctProperty))
+			},
+			pin: "a distinct_property constraint",
+		},
+		{
+			name: "required separate",
+			job: func(j *structs.Job) {
+				j.TaskGroups[0].Separate = []*structs.AllocAffinity{{
+					Selector: map[string]string{"app": "db"}, Scope: "${node.unique.id}", Required: true,
+				}}
+			},
+			pin: "a required separate rule",
+		},
+		{
+			name: "required colocate",
+			job: func(j *structs.Job) {
+				j.TaskGroups[0].Colocate = []*structs.AllocAffinity{{
+					Selector: map[string]string{"app": "db"}, Scope: "${node.unique.id}", Required: true,
+				}}
+			},
+			pin: "a required colocate rule",
+		},
+		{
+			name: "preferred separate",
+			job: func(j *structs.Job) {
+				j.TaskGroups[0].Separate = []*structs.AllocAffinity{{
+					Selector: map[string]string{"app": "db"}, Scope: "${node.unique.id}", Weight: 50,
+				}}
+			},
+		},
+		{
+			name:  "client status unknown",
+			alloc: func(a *structs.Allocation) { a.ClientStatus = structs.AllocClientStatusUnknown },
+			pin:   "client status unknown",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := pinnedHarness(t)
+			if tc.volume != nil {
+				vol := mock.CSIVolume(mock.CSIPlugin())
+				vol.ID, vol.Topologies, vol.RequestedTopologies = tc.volume.ID, tc.volume.Topologies, tc.volume.RequestedTopologies
+				must.NoError(t, h.store.UpsertCSIVolume(h.next(), []*structs.CSIVolume{vol}))
+			}
+			var jobMut []func(*structs.Job)
+			if tc.job != nil {
+				jobMut = append(jobMut, tc.job)
+			}
+			job := h.addJob("web", jobMut...)
+			var allocMut []func(*structs.Allocation)
+			if tc.alloc != nil {
+				allocMut = append(allocMut, tc.alloc)
+			}
+			h.addAlloc("a-1", "n-1", job, allocMut...)
+
+			v := h.view()
+			want := ""
+			if tc.pin != "" {
+				want = "allocation " + uid("a-1") + " of default/web group web is pinned: " + tc.pin
+			}
+			must.Eq(t, want, viewNode(t, v, "n-1").NotCandidate)
+			must.Eq(t, []string{"n-1", "n-2", "n-3"}, nodeNames(v.Units[0]), must.Sprint("a pinned node is still a target"))
+		})
+	}
+
+	t.Run("pin of the current version only", func(t *testing.T) {
+		h := pinnedHarness(t)
+		job := h.addJob("web")
+		h.addAlloc("a-1", "n-1", job)
+		h.updateJob(job, func(j *structs.Job) {
+			j.TaskGroups[0].Networks[0].ReservedPorts = []structs.Port{{Label: "http", Value: 8080}}
+		})
+
+		must.Eq(t, "allocation "+uid("a-1")+" of default/web group web is pinned: static ports",
+			viewNode(t, h.view(), "n-1").NotCandidate)
+	})
+}
+
+func TestBuildView_OptInBothVersions(t *testing.T) {
+	ci.Parallel(t)
+
+	optIn := func(on bool) func(*structs.Job) {
+		return func(j *structs.Job) { j.TaskGroups[0].Migrate.Rebalance = on }
+	}
+	refused := "allocation " + uid("a-1") + " of default/web group web does not allow rebalancing"
+
+	cases := []struct {
+		name             string
+		running, current bool
+		want             string
+	}{
+		{name: "running version opted in, current not", running: true, current: false, want: refused},
+		{name: "current version opted in, running not", running: false, current: true, want: refused},
+		{name: "both opted in", running: true, current: true, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := pinnedHarness(t)
+			job := h.addJob("web", optIn(tc.running))
+			h.addAlloc("a-1", "n-1", job)
+			h.updateJob(job, optIn(tc.current))
+
+			must.Eq(t, tc.want, viewNode(t, h.view(), "n-1").NotCandidate)
+		})
+	}
+
+	t.Run("job gone", func(t *testing.T) {
+		h := pinnedHarness(t)
+		job := h.addJob("web")
+		h.addAlloc("a-1", "n-1", job)
+		must.NoError(t, h.store.DeleteJob(h.next(), job.Namespace, job.ID))
+
+		must.Eq(t, refused, viewNode(t, h.view(), "n-1").NotCandidate)
+	})
+}
+
+func TestBuildView_Cooldown(t *testing.T) {
+	ci.Parallel(t)
+
+	lastDrain := func(accessor string, meta map[string]string, startedAt time.Time) func(*structs.Node) {
+		return func(n *structs.Node) {
+			n.LastDrain = &structs.DrainMetadata{
+				StartedAt: startedAt, UpdatedAt: startedAt, Status: structs.DrainStatusComplete,
+				AccessorID: accessor, Meta: meta,
+			}
+		}
+	}
+	rebalance := map[string]string{structs.DrainMetaRebalance: "true"}
+
+	cases := []struct {
+		name string
+		node func(*structs.Node)
+		want string
+	}{
+		{
+			name: "own drain an hour ago",
+			node: lastDrain("rebalancer", rebalance, viewNow.Add(-time.Hour)),
+			want: "in cooldown until 2026-12-21T17:00:00Z",
+		},
+		{
+			name: "operator drain",
+			node: lastDrain("operator", rebalance, viewNow.Add(-time.Hour)),
+		},
+		{
+			name: "rebalancer accessor without the meta",
+			node: lastDrain("rebalancer", map[string]string{"reason": "x"}, viewNow.Add(-time.Hour)),
+		},
+		{
+			name: "cooldown over",
+			node: lastDrain("rebalancer", rebalance, viewNow.Add(-6*time.Hour)),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newViewHarness(t)
+			h.cfg.NodeCooldown = 6 * time.Hour
+			h.addNode("n-1", "default", "dc1", tc.node)
+			h.addNodes("o", "default", "dc1", 2)
+			job := h.addJob("web")
+			h.addAlloc("a-1", "n-1", job)
+
+			must.Eq(t, tc.want, viewNode(t, h.view(), "n-1").NotCandidate)
+		})
+	}
+}
+
+func TestBuildView_ProtectedAndDeployment(t *testing.T) {
+	ci.Parallel(t)
+
+	t.Run("protected", func(t *testing.T) {
+		h := newViewHarness(t)
+		h.addNode("n-1", "default", "dc1", func(n *structs.Node) {
+			n.Meta[structs.NodeMetaRebalanceProtect] = "true"
+		})
+		h.addNodes("o", "default", "dc1", 2)
+
+		must.Eq(t, "protected", viewNode(t, h.view(), "n-1").NotCandidate)
+	})
+
+	deployment := func(h *viewHarness, job *structs.Job, status string) {
+		d := mock.Deployment()
+		d.JobID, d.Namespace, d.JobVersion, d.Status = job.ID, job.Namespace, job.Version, status
+		must.NoError(t, h.store.UpsertDeployment(h.next(), d))
+	}
+
+	t.Run("active deployment", func(t *testing.T) {
+		h := pinnedHarness(t)
+		job := h.addJob("web")
+		h.addAlloc("a-1", "n-1", job)
+		deployment(h, job, structs.DeploymentStatusRunning)
+
+		must.Eq(t, "job default/web has an active deployment", viewNode(t, h.view(), "n-1").NotCandidate)
+	})
+
+	t.Run("finished deployment", func(t *testing.T) {
+		h := pinnedHarness(t)
+		job := h.addJob("web")
+		h.addAlloc("a-1", "n-1", job)
+		deployment(h, job, structs.DeploymentStatusSuccessful)
+
+		must.Eq(t, "", viewNode(t, h.view(), "n-1").NotCandidate)
+	})
+}
+
+func TestBuildView_SysbatchAndSystem(t *testing.T) {
+	ci.Parallel(t)
+
+	jobType := func(typ string) func(*structs.Job) { return func(j *structs.Job) { j.Type = typ } }
+
+	t.Run("running sysbatch allocation", func(t *testing.T) {
+		h := pinnedHarness(t)
+		h.addAlloc("a-1", "n-1", h.addJob("batch", jobType(structs.JobTypeSysBatch)))
+
+		must.Eq(t, "a sysbatch allocation runs", viewNode(t, h.view(), "n-1").NotCandidate)
+	})
+
+	t.Run("complete sysbatch allocation", func(t *testing.T) {
+		h := pinnedHarness(t)
+		h.addAlloc("a-1", "n-1", h.addJob("batch", jobType(structs.JobTypeSysBatch)),
+			func(a *structs.Allocation) { a.ClientStatus = structs.AllocClientStatusComplete })
+
+		n := viewNode(t, h.view(), "n-1")
+		must.Eq(t, "", n.NotCandidate)
+		must.SliceEmpty(t, n.Allocs)
+	})
+
+	t.Run("system and plugin allocations stay", func(t *testing.T) {
+		h := pinnedHarness(t)
+		sys := h.addJob("sys", jobType(structs.JobTypeSystem), func(j *structs.Job) {
+			j.TaskGroups[0].Migrate = nil
+		})
+		plugin := h.addJob("plugin", func(j *structs.Job) {
+			j.TaskGroups[0].Migrate.Rebalance = false
+			j.TaskGroups[0].Tasks[0].CSIPluginConfig = &structs.TaskCSIPluginConfig{
+				ID: "ebs", Type: structs.CSIPluginTypeNode, MountDir: "/csi",
+			}
+		})
+		web := h.addJob("web")
+		h.addAlloc("a-1", "n-1", sys)
+		h.addAlloc("a-2", "n-1", plugin)
+		h.addAlloc("a-3", "n-1", web)
+
+		n := viewNode(t, h.view(), "n-1")
+		must.Eq(t, "", n.NotCandidate)
+		must.Len(t, 3, n.Allocs)
+		must.Eq(t, []bool{true, true, false}, []bool{n.Allocs[0].Stays, n.Allocs[1].Stays, n.Allocs[2].Stays})
+	})
+}
+
+func TestBuildView_ReasonOrder(t *testing.T) {
+	ci.Parallel(t)
+
+	staticPorts := func(j *structs.Job) {
+		j.TaskGroups[0].Networks[0].ReservedPorts = []structs.Port{{Label: "http", Value: 8080}}
+	}
+	// setup stores n-1 with a pinned allocation a-1 of the job "pin" and an
+	// allocation a-2 of the job "dep" with an active deployment.
+	setup := func(t *testing.T, protect bool) *viewHarness {
+		h := newViewHarness(t)
+		h.addNode("n-1", "default", "dc1", func(n *structs.Node) {
+			if protect {
+				n.Meta[structs.NodeMetaRebalanceProtect] = "true"
+			}
+		})
+		h.addNodes("o", "default", "dc1", 2)
+		h.addAlloc("a-1", "n-1", h.addJob("pin", staticPorts))
+		dep := h.addJob("dep")
+		h.addAlloc("a-2", "n-1", dep)
+		d := mock.Deployment()
+		d.JobID, d.Namespace, d.JobVersion = dep.ID, dep.Namespace, dep.Version
+		must.NoError(t, h.store.UpsertDeployment(h.next(), d))
+		return h
+	}
+
+	t.Run("protected first", func(t *testing.T) {
+		must.Eq(t, "protected", viewNode(t, setup(t, true).view(), "n-1").NotCandidate)
+	})
+
+	t.Run("deployment before a pin of a lower alloc ID", func(t *testing.T) {
+		must.Eq(t, "job default/dep has an active deployment", viewNode(t, setup(t, false).view(), "n-1").NotCandidate)
+	})
+
+	t.Run("the lower alloc ID of two pinned", func(t *testing.T) {
+		h := pinnedHarness(t)
+		h.addAlloc("a-3", "n-1", h.addJob("late", staticPorts))
+		h.addAlloc("a-1", "n-1", h.addJob("early", func(j *structs.Job) { j.TaskGroups[0].EphemeralDisk.Sticky = true }))
+
+		must.Eq(t, "allocation "+uid("a-1")+" of default/early group web is pinned: a sticky ephemeral disk that does not migrate",
+			viewNode(t, h.view(), "n-1").NotCandidate)
+	})
+
+	t.Run("sysbatch before an opt-out of a lower alloc ID", func(t *testing.T) {
+		h := pinnedHarness(t)
+		h.addAlloc("a-1", "n-1", h.addJob("web", func(j *structs.Job) { j.TaskGroups[0].Migrate.Rebalance = false }))
+		h.addAlloc("a-2", "n-1", h.addJob("batch", func(j *structs.Job) { j.Type = structs.JobTypeSysBatch }))
+
+		must.Eq(t, "a sysbatch allocation runs", viewNode(t, h.view(), "n-1").NotCandidate)
+	})
+}
+
+func TestBuildView_Capacity(t *testing.T) {
+	ci.Parallel(t)
+
+	h := pinnedHarness(t)
+	job := h.addJob("web")
+	h.addAlloc("a-1", "n-1", job)
+	h.addAlloc("a-2", "n-1", job, func(a *structs.Allocation) {
+		a.ClientStatus = structs.AllocClientStatusPending
+		a.AllocatedResources.Tasks["web"].Cpu.CpuShares = 1000
+		a.AllocatedResources.Tasks["web"].Memory.MemoryMB = 1024
+	})
+	h.addAlloc("a-3", "n-1", job, func(a *structs.Allocation) { a.ClientStatus = structs.AllocClientStatusComplete })
+	h.addAlloc("a-4", "n-1", job, func(a *structs.Allocation) { a.DesiredStatus = structs.AllocDesiredStatusStop })
+	h.addAlloc("a-5", "n-2", job, func(a *structs.Allocation) { a.ClientStatus = structs.AllocClientStatusFailed })
+
+	v := h.view()
+	n := viewNode(t, v, "n-1")
+	must.Eq(t, Resources{CPU: 4000 - 100, MemoryMB: 8192 - 256}, n.Capacity)
+	must.Eq(t, Resources{CPU: 1500, MemoryMB: 1280}, n.Used)
+	must.Eq(t, []string{uid("a-1"), uid("a-2")}, []string{n.Allocs[0].ID, n.Allocs[1].ID})
+	must.Len(t, 2, n.Allocs)
+	must.Eq(t, Resources{CPU: 1000, MemoryMB: 1024}, n.Allocs[1].Resources)
+	must.Eq(t, Resources{}, viewNode(t, v, "n-2").Used)
+
+	for _, u := range v.Units {
+		for _, n := range u.Nodes {
+			var sum Resources
+			for _, a := range n.Allocs {
+				sum.CPU += a.Resources.CPU
+				sum.MemoryMB += a.Resources.MemoryMB
+			}
+			must.Eq(t, sum, n.Used, must.Sprintf("node %s", n.ID))
+		}
+	}
+}
+
+func TestBuildView_AllocDatacenters(t *testing.T) {
+	ci.Parallel(t)
+
+	datacenters := func(dcs ...string) func(*structs.Job) {
+		return func(j *structs.Job) { j.Datacenters = dcs }
+	}
+
+	t.Run("current version", func(t *testing.T) {
+		h := pinnedHarness(t)
+		job := h.addJob("web", datacenters("dc1"), func(j *structs.Job) {
+			j.TaskGroups[0].Migrate.RebalanceScope = structs.RebalanceScopeDatacenter
+		})
+		stored := h.addAlloc("a-1", "n-1", job)
+		h.updateJob(job, func(j *structs.Job) {
+			j.Datacenters = []string{"dc1", "dc2"}
+			j.TaskGroups[0].Migrate.RebalanceScope = ""
+		})
+
+		n := viewNode(t, h.view(), "n-1")
+		must.Eq(t, uid("n-1"), n.Raw.ID)
+		must.Eq(t, "default", n.Pool)
+		must.Eq(t, "dc1", n.Datacenter)
+		must.Eq(t, "n-1", n.Name)
+		a := n.Allocs[0]
+		must.Eq(t, []string{"dc1", "dc2"}, a.Datacenters)
+		must.True(t, a.Narrow, must.Sprint("the running version narrows"))
+		must.Eq(t, stored.ID, a.Raw.ID)
+		must.Eq(t, uint64(0), a.Raw.Job.Version)
+		must.Eq(t, "default", a.Namespace)
+		must.Eq(t, "web", a.JobID)
+		must.Eq(t, "web", a.Group)
+	})
+
+	t.Run("job gone", func(t *testing.T) {
+		h := pinnedHarness(t)
+		job := h.addJob("web", datacenters("dc1", "dc3"))
+		h.addAlloc("a-1", "n-1", job)
+		must.NoError(t, h.store.DeleteJob(h.next(), job.Namespace, job.ID))
+
+		must.Eq(t, []string{"dc1", "dc3"}, viewNode(t, h.view(), "n-1").Allocs[0].Datacenters)
+	})
+
+	t.Run("region targets in the datacenters of the job", func(t *testing.T) {
+		h := newViewHarness(t)
+		h.cfg.Scope = ScopeRegion
+		h.addNodes("a", "default", "dc1", 2)
+		h.addNodes("b", "default", "dc2", 2)
+		job := h.addJob("web", datacenters("dc1"))
+		h.addAlloc("x-1", "a-1", job)
+		h.updateJob(job, datacenters("dc2"))
+
+		v := h.view()
+		must.Eq(t, []string{"default/*"}, unitKeys(v))
+		// b-1 and b-2 fit alike, so the lower ID wins; a-2 would fit as
+		// well, but the current version allows only dc2.
+		plan, _ := (&Planner{Config: h.cfg}).Evaluate(v.Units[0], viewNode(t, v, "a-1"))
+		must.NotNil(t, plan)
+		must.Eq(t, []Move{{AllocID: uid("x-1"), TargetNodeID: uid("b-1")}}, plan.Moves)
+	})
+}
+
+func TestBuildView_StateSnapshot(t *testing.T) {
+	ci.Parallel(t)
+
+	h := pinnedHarness(t)
+	h.addAlloc("a-1", "n-1", h.addJob("web"))
+	snap, err := h.store.Snapshot()
+	must.NoError(t, err)
+
+	v, err := BuildView(snap, h.cfg, viewNow)
+	must.NoError(t, err)
+	must.Eq(t, h.view().Units, v.Units)
+}

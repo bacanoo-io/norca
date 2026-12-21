@@ -1,0 +1,616 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package rebalancer
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/norca/state"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/hashicorp/go-memdb"
+)
+
+// StateReader is the part of the server state a pass reads. The state store
+// and its snapshots meet it.
+type StateReader interface {
+	Nodes(ws memdb.WatchSet) (memdb.ResultIterator, error)
+	AllocsByNode(ws memdb.WatchSet, node string) ([]*structs.Allocation, error)
+	EvalsByJob(ws memdb.WatchSet, namespace, jobID string) ([]*structs.Evaluation, error)
+	LatestDeploymentByJobID(ws memdb.WatchSet, namespace, jobID string) (*structs.Deployment, error)
+	JobByID(ws memdb.WatchSet, namespace, id string) (*structs.Job, error)
+	NodePoolByName(ws memdb.WatchSet, name string) (*structs.NodePool, error)
+	SchedulerConfig() (uint64, *structs.SchedulerConfiguration, error)
+	CustomObjects(ws memdb.WatchSet, group, kind, namespace string, sort state.SortOption) (memdb.ResultIterator, error)
+	CSIVolumeByID(ws memdb.WatchSet, namespace, id string) (*structs.CSIVolume, error)
+}
+
+var (
+	_ StateReader = (*state.StateStore)(nil)
+	_ StateReader = (*state.StateSnapshot)(nil)
+)
+
+// regionDatacenter is the datacenter of a unit with the region scope.
+const regionDatacenter = "*"
+
+// The skips of a unit with a fixed text.
+const (
+	skipNodePools = "node pool not in node_pools"
+	skipSpread    = "the pool uses the spread algorithm"
+)
+
+// The reasons of a node that is no candidate with a fixed text.
+const (
+	reasonProtected = "protected"
+	reasonSysbatch  = "a sysbatch allocation runs"
+)
+
+// The pins the snapshot adds to structs.TaskGroup.RebalancePins.
+const (
+	pinCSISingleNode    = "a CSI volume with single-node access"
+	pinCSITopology      = "a CSI volume with topology"
+	pinDistinctHosts    = "a distinct_hosts constraint"
+	pinDistinctProperty = "a distinct_property constraint"
+	pinRequiredSeparate = "a required separate rule"
+	pinRequiredColocate = "a required colocate rule"
+	pinClientUnknown    = "client status unknown"
+)
+
+// singleNodeAccessMode is the prefix of the CSI access modes that allow a
+// single node only.
+const singleNodeAccessMode = "single-node-"
+
+// View is what one pass sees of the region.
+type View struct {
+	// Units are the units to plan, by pool and datacenter.
+	Units []*Unit
+
+	// Skips are the units that are not planned, with the reason, by pool
+	// and datacenter. Their NodeID is "".
+	Skips []Skip
+
+	// Draining counts the draining nodes of the region, whoever drains
+	// them.
+	Draining int
+
+	// Measured is the fragmentation of the schedulable nodes of every pool
+	// x datacenter that has a node, keyed by {pool, datacenter}. It is
+	// measured in both scopes, for skipped units as well.
+	Measured map[[2]string]Frag
+
+	// Nodes are all nodes of the state, by ID.
+	Nodes []*structs.Node
+}
+
+// BuildView reads the units of the region from s: the schedulable nodes of
+// each unit with their non-terminal allocations, why a node is no
+// candidate, and why a unit is skipped. The result depends only on s, cfg
+// and now: units are sorted by pool and datacenter, nodes and allocations
+// by ID.
+func BuildView(s StateReader, cfg *Config, now time.Time) (*View, error) {
+	b := &viewBuilder{
+		s:           s,
+		cfg:         cfg,
+		now:         now,
+		jobs:        map[[2]string]*structs.Job{},
+		deployments: map[[2]string]*structs.Deployment{},
+		volumes:     map[[2]string]*structs.CSIVolume{},
+		spread:      map[string]bool{},
+	}
+	return b.build()
+}
+
+// viewBuilder builds one view. It reads each job, deployment, volume and
+// pool once.
+type viewBuilder struct {
+	s   StateReader
+	cfg *Config
+	now time.Time
+
+	jobs        map[[2]string]*structs.Job
+	deployments map[[2]string]*structs.Deployment
+	volumes     map[[2]string]*structs.CSIVolume
+	spread      map[string]bool
+
+	sched      *structs.SchedulerConfiguration
+	schedRead  bool
+	nodeGroups []nodeGroup
+	groupsRead bool
+}
+
+// nodeGroup is a NodeGroup object that covers its pool x datacenter.
+type nodeGroup struct{ name, pool, datacenter string }
+
+// unitNodes are the nodes of a unit, or of a pool x datacenter, before the
+// skips.
+type unitNodes struct {
+	pool, datacenter string
+
+	// all are the nodes in any status, by ID.
+	all []*structs.Node
+
+	// schedulable are the ready nodes, by ID.
+	schedulable []*Node
+}
+
+func (b *viewBuilder) build() (*View, error) {
+	nodes, err := b.readNodes()
+	if err != nil {
+		return nil, err
+	}
+	v := &View{Nodes: nodes, Measured: map[[2]string]Frag{}}
+
+	pairs := map[[2]string]*unitNodes{}
+	units := map[[2]string]*unitNodes{}
+	group := func(m map[[2]string]*unitNodes, key [2]string) *unitNodes {
+		if m[key] == nil {
+			m[key] = &unitNodes{pool: key[0], datacenter: key[1]}
+		}
+		return m[key]
+	}
+	for _, n := range nodes {
+		if n.DrainStrategy != nil {
+			v.Draining++
+		}
+		pairKey := [2]string{n.NodePool, n.Datacenter}
+		unitKey := pairKey
+		if b.cfg.Scope == ScopeRegion {
+			unitKey[1] = regionDatacenter
+		}
+		pair, unit := group(pairs, pairKey), group(units, unitKey)
+		pair.all = append(pair.all, n)
+		unit.all = append(unit.all, n)
+		if !n.Ready() {
+			continue
+		}
+		mn, err := b.node(n)
+		if err != nil {
+			return nil, err
+		}
+		pair.schedulable = append(pair.schedulable, mn)
+		unit.schedulable = append(unit.schedulable, mn)
+	}
+
+	for key, pair := range pairs {
+		v.Measured[key] = Fragmentation(pair.schedulable)
+	}
+
+	keys := slices.SortedFunc(maps.Keys(units), func(a, b [2]string) int {
+		return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]))
+	})
+	for _, key := range keys {
+		u := units[key]
+		reason, err := b.unitSkip(u)
+		if err != nil {
+			return nil, err
+		}
+		if reason != "" {
+			v.Skips = append(v.Skips, Skip{NodePool: u.pool, Datacenter: u.datacenter, Reason: reason})
+			continue
+		}
+		for _, n := range u.schedulable {
+			if n.NotCandidate, err = b.notCandidate(n); err != nil {
+				return nil, err
+			}
+		}
+		v.Units = append(v.Units, &Unit{Pool: u.pool, Datacenter: u.datacenter, Scope: b.cfg.Scope, Nodes: u.schedulable})
+	}
+	return v, nil
+}
+
+// readNodes returns every node of the state, by ID.
+func (b *viewBuilder) readNodes() ([]*structs.Node, error) {
+	iter, err := b.s.Nodes(nil)
+	if err != nil {
+		return nil, fmt.Errorf("rebalancer: reading the nodes: %w", err)
+	}
+	var nodes []*structs.Node
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		nodes = append(nodes, raw.(*structs.Node))
+	}
+	slices.SortFunc(nodes, func(a, b *structs.Node) int { return strings.Compare(a.ID, b.ID) })
+	return nodes, nil
+}
+
+// node builds the model of a schedulable node: its capacity, and its
+// non-terminal allocations by ID, whose sum is Used.
+func (b *viewBuilder) node(n *structs.Node) (*Node, error) {
+	allocs, err := b.s.AllocsByNode(nil, n.ID)
+	if err != nil {
+		return nil, fmt.Errorf("rebalancer: reading the allocations of node %s: %w", n.ID, err)
+	}
+	slices.SortFunc(allocs, func(a, b *structs.Allocation) int { return strings.Compare(a.ID, b.ID) })
+
+	mn := &Node{
+		ID:         n.ID,
+		Name:       n.Name,
+		Datacenter: n.Datacenter,
+		Pool:       n.NodePool,
+		Capacity:   nodeCapacity(n),
+		Raw:        n,
+	}
+	for _, a := range allocs {
+		if a.TerminalStatus() {
+			continue
+		}
+		ma, err := b.alloc(a)
+		if err != nil {
+			return nil, err
+		}
+		mn.Allocs = append(mn.Allocs, ma)
+		mn.Used.CPU += ma.Resources.CPU
+		mn.Used.MemoryMB += ma.Resources.MemoryMB
+	}
+	return mn, nil
+}
+
+// alloc builds the model of an allocation. Its datacenters are those of
+// the current version of the job, because the scheduler places the
+// replacement with it; those of the version it runs only when the job is
+// gone.
+func (b *viewBuilder) alloc(a *structs.Allocation) (*Alloc, error) {
+	current, err := b.job(a.Namespace, a.JobID)
+	if err != nil {
+		return nil, err
+	}
+	var datacenters []string
+	switch {
+	case current != nil:
+		datacenters = current.Datacenters
+	case a.Job != nil:
+		datacenters = a.Job.Datacenters
+	}
+	return &Alloc{
+		ID:          a.ID,
+		Namespace:   a.Namespace,
+		JobID:       a.JobID,
+		Group:       a.TaskGroup,
+		Resources:   allocResources(a),
+		Stays:       a.Job != nil && (a.Job.Type == structs.JobTypeSystem || a.Job.IsPlugin()),
+		Narrow:      a.RebalanceNarrowed(current),
+		Datacenters: datacenters,
+		Raw:         a,
+	}, nil
+}
+
+// nodeCapacity returns the resources of n minus its reserved resources.
+func nodeCapacity(n *structs.Node) Resources {
+	if n.NodeResources == nil && n.Resources == nil {
+		return Resources{}
+	}
+	total := n.ComparableResources()
+	r := Resources{CPU: total.Flattened.Cpu.CpuShares, MemoryMB: total.Flattened.Memory.MemoryMB}
+	if reserved := n.ComparableReservedResources(); reserved != nil {
+		r.CPU -= reserved.Flattened.Cpu.CpuShares
+		r.MemoryMB -= reserved.Flattened.Memory.MemoryMB
+	}
+	return r
+}
+
+// allocResources returns the CPU and memory a uses.
+func allocResources(a *structs.Allocation) Resources {
+	if a.AllocatedResources == nil && a.Resources == nil && a.TaskResources == nil {
+		return Resources{}
+	}
+	c := a.ComparableResources()
+	return Resources{CPU: c.Flattened.Cpu.CpuShares, MemoryMB: c.Flattened.Memory.MemoryMB}
+}
+
+// unitSkip returns why u is not planned, "" when it is. The first reason
+// that applies wins.
+func (b *viewBuilder) unitSkip(u *unitNodes) (string, error) {
+	if len(b.cfg.NodePools) > 0 && !slices.Contains(b.cfg.NodePools, u.pool) {
+		return skipNodePools, nil
+	}
+	if len(u.schedulable) < b.cfg.MinPoolNodes {
+		return fmt.Sprintf("%d schedulable nodes, fewer than min_pool_nodes %d", len(u.schedulable), b.cfg.MinPoolNodes), nil
+	}
+	spread, err := b.usesSpread(u.pool)
+	if err != nil {
+		return "", err
+	}
+	if spread {
+		return skipSpread, nil
+	}
+	name, err := b.coveringNodeGroup(u.pool, u.datacenter)
+	if err != nil {
+		return "", err
+	}
+	if name != "" {
+		return "covered by node group " + name, nil
+	}
+	for _, n := range u.all {
+		if n.DrainStrategy != nil {
+			return fmt.Sprintf("node %s of the unit is draining", n.ID), nil
+		}
+	}
+	return "", nil
+}
+
+// usesSpread returns whether the effective scheduler algorithm of the pool
+// is spread.
+func (b *viewBuilder) usesSpread(pool string) (bool, error) {
+	if spread, ok := b.spread[pool]; ok {
+		return spread, nil
+	}
+	if !b.schedRead {
+		_, sched, err := b.s.SchedulerConfig()
+		if err != nil {
+			return false, fmt.Errorf("rebalancer: reading the scheduler configuration: %w", err)
+		}
+		if sched == nil {
+			// WithNodePool needs a configuration to apply the pool to.
+			sched = &structs.SchedulerConfiguration{}
+		}
+		b.sched, b.schedRead = sched, true
+	}
+	np, err := b.s.NodePoolByName(nil, pool)
+	if err != nil {
+		return false, fmt.Errorf("rebalancer: reading node pool %s: %w", pool, err)
+	}
+	spread := b.sched.WithNodePool(np).EffectiveSchedulerAlgorithm() == structs.SchedulerAlgorithmSpread
+	b.spread[pool] = spread
+	return spread, nil
+}
+
+// coveringNodeGroup returns the name of the first NodeGroup, by name, that
+// covers the unit, "" when none does. A NodeGroup covers its pool x
+// datacenter unless it is being deleted or spec.enabled is false. With the
+// region scope a NodeGroup of the pool covers the unit, whatever its
+// datacenter.
+func (b *viewBuilder) coveringNodeGroup(pool, datacenter string) (string, error) {
+	if !b.groupsRead {
+		groups, err := b.readNodeGroups()
+		if err != nil {
+			return "", err
+		}
+		b.nodeGroups, b.groupsRead = groups, true
+	}
+	for _, g := range b.nodeGroups {
+		if g.pool == pool && (b.cfg.Scope == ScopeRegion || g.datacenter == datacenter) {
+			return g.name, nil
+		}
+	}
+	return "", nil
+}
+
+// readNodeGroups returns the NodeGroup objects that cover their pool x
+// datacenter, by name. It reads spec.pool and spec.datacenter as the node
+// scaler does.
+func (b *viewBuilder) readNodeGroups() ([]nodeGroup, error) {
+	iter, err := b.s.CustomObjects(nil, structs.NodeScalingGroup, structs.NodeGroupKind,
+		structs.AllNamespacesSentinel, state.SortDefault)
+	if err != nil {
+		return nil, fmt.Errorf("rebalancer: reading the node groups: %w", err)
+	}
+	var groups []nodeGroup
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		obj := raw.(*structs.CustomObject)
+		if obj.Deleting() {
+			continue
+		}
+		if enabled, ok := obj.Spec["enabled"].(bool); ok && !enabled {
+			continue
+		}
+		pool, _ := obj.Spec["pool"].(string)
+		datacenter, _ := obj.Spec["datacenter"].(string)
+		groups = append(groups, nodeGroup{name: obj.Name, pool: pool, datacenter: datacenter})
+	}
+	slices.SortFunc(groups, func(a, b nodeGroup) int { return strings.Compare(a.name, b.name) })
+	return groups, nil
+}
+
+// notCandidate returns why n may not be drained, "" for a candidate. The
+// checks run in a fixed order and the first that applies wins; each check
+// visits all allocations of n by ID before the next starts. The
+// allocations that stay on the node (system, CSI plugin) give no reason.
+func (b *viewBuilder) notCandidate(n *Node) (string, error) {
+	if n.Raw.Meta[structs.NodeMetaRebalanceProtect] == "true" {
+		return reasonProtected, nil
+	}
+	if until, ok := b.cooldownUntil(n.Raw); ok {
+		return "in cooldown until " + until.UTC().Format(time.RFC3339), nil
+	}
+
+	moving := slices.DeleteFunc(slices.Clone(n.Allocs), func(a *Alloc) bool { return a.Stays })
+
+	for _, a := range moving {
+		d, err := b.deployment(a.Namespace, a.JobID)
+		if err != nil {
+			return "", err
+		}
+		if d != nil && d.Active() {
+			return fmt.Sprintf("job %s/%s has an active deployment", a.Namespace, a.JobID), nil
+		}
+	}
+	for _, a := range moving {
+		if a.Raw.Job != nil && a.Raw.Job.Type == structs.JobTypeSysBatch {
+			return reasonSysbatch, nil
+		}
+	}
+	for _, a := range moving {
+		pin, err := b.pin(a)
+		if err != nil {
+			return "", err
+		}
+		if pin != "" {
+			return fmt.Sprintf("allocation %s of %s/%s group %s is pinned: %s", a.ID, a.Namespace, a.JobID, a.Group, pin), nil
+		}
+	}
+	for _, a := range moving {
+		current, err := b.job(a.Namespace, a.JobID)
+		if err != nil {
+			return "", err
+		}
+		if !a.Raw.AllowsRebalance() || !current.AllowsRebalance(a.Group) {
+			return fmt.Sprintf("allocation %s of %s/%s group %s does not allow rebalancing", a.ID, a.Namespace, a.JobID, a.Group), nil
+		}
+	}
+	return "", nil
+}
+
+// cooldownUntil returns the end of the cooldown of n after a drain of the
+// rebalancer, and whether it is still running.
+func (b *viewBuilder) cooldownUntil(n *structs.Node) (time.Time, bool) {
+	d := n.LastDrain
+	if d == nil || d.AccessorID != structs.RebalancerAccessorID || d.Meta[structs.DrainMetaRebalance] != "true" {
+		return time.Time{}, false
+	}
+	until := d.StartedAt.Add(b.cfg.NodeCooldown)
+	return until, b.now.Before(until)
+}
+
+// pin returns the first thing that ties a to its node, "" for none: the
+// pins of its group in the version it runs, then in the current version,
+// then a client status of unknown. Within a version: RebalancePins, CSI
+// volumes by volume name, distinct_* constraints of the job, group and
+// tasks, then required separate and colocate rules.
+func (b *viewBuilder) pin(a *Alloc) (string, error) {
+	current, err := b.job(a.Namespace, a.JobID)
+	if err != nil {
+		return "", err
+	}
+	for _, job := range []*structs.Job{a.Raw.Job, current} {
+		if job == nil {
+			continue
+		}
+		tg := job.LookupTaskGroup(a.Group)
+		if tg == nil {
+			continue
+		}
+		if pins := tg.RebalancePins(); len(pins) > 0 {
+			return pins[0], nil
+		}
+		pin, err := b.csiPin(a, tg)
+		if err != nil {
+			return "", err
+		}
+		if pin != "" {
+			return pin, nil
+		}
+		if pin := constraintPin(job, tg); pin != "" {
+			return pin, nil
+		}
+		if pin := affinityPin(tg); pin != "" {
+			return pin, nil
+		}
+	}
+	if a.Raw.ClientStatus == structs.AllocClientStatusUnknown {
+		return pinClientUnknown, nil
+	}
+	return "", nil
+}
+
+// csiPin returns the pin of the CSI volumes of tg: a request with a
+// single-node access mode, or a volume with topologies, requested or
+// returned by the storage provider.
+func (b *viewBuilder) csiPin(a *Alloc, tg *structs.TaskGroup) (string, error) {
+	for _, name := range slices.Sorted(maps.Keys(tg.Volumes)) {
+		req := tg.Volumes[name]
+		if req == nil || req.Type != structs.VolumeTypeCSI {
+			continue
+		}
+		if strings.HasPrefix(string(req.AccessMode), singleNodeAccessMode) {
+			return pinCSISingleNode, nil
+		}
+		source := req.Source
+		if req.PerAlloc {
+			source += structs.AllocSuffix(a.Raw.Name)
+		}
+		vol, err := b.volume(a.Namespace, source)
+		if err != nil {
+			return "", err
+		}
+		if vol != nil && (len(vol.Topologies) > 0 ||
+			vol.RequestedTopologies != nil && len(vol.RequestedTopologies.Required)+len(vol.RequestedTopologies.Preferred) > 0) {
+			return pinCSITopology, nil
+		}
+	}
+	return "", nil
+}
+
+// constraintPin returns the pin of a distinct_hosts or distinct_property
+// constraint of the job, the group or one of its tasks.
+func constraintPin(job *structs.Job, tg *structs.TaskGroup) string {
+	levels := [][]*structs.Constraint{job.Constraints, tg.Constraints}
+	for _, t := range tg.Tasks {
+		if t != nil {
+			levels = append(levels, t.Constraints)
+		}
+	}
+	for _, constraints := range levels {
+		for _, c := range constraints {
+			switch {
+			case c == nil:
+			case c.Operand == structs.ConstraintDistinctHosts:
+				return pinDistinctHosts
+			case c.Operand == structs.ConstraintDistinctProperty:
+				return pinDistinctProperty
+			}
+		}
+	}
+	return ""
+}
+
+// affinityPin returns the pin of a required separate or colocate rule of
+// the group.
+func affinityPin(tg *structs.TaskGroup) string {
+	for _, r := range tg.Separate {
+		if r != nil && r.Required {
+			return pinRequiredSeparate
+		}
+	}
+	for _, r := range tg.Colocate {
+		if r != nil && r.Required {
+			return pinRequiredColocate
+		}
+	}
+	return ""
+}
+
+// job returns the current version of the job, nil when it is gone.
+func (b *viewBuilder) job(namespace, id string) (*structs.Job, error) {
+	key := [2]string{namespace, id}
+	if j, ok := b.jobs[key]; ok {
+		return j, nil
+	}
+	j, err := b.s.JobByID(nil, namespace, id)
+	if err != nil {
+		return nil, fmt.Errorf("rebalancer: reading job %s/%s: %w", namespace, id, err)
+	}
+	b.jobs[key] = j
+	return j, nil
+}
+
+// deployment returns the latest deployment of the job, nil for none.
+func (b *viewBuilder) deployment(namespace, jobID string) (*structs.Deployment, error) {
+	key := [2]string{namespace, jobID}
+	if d, ok := b.deployments[key]; ok {
+		return d, nil
+	}
+	d, err := b.s.LatestDeploymentByJobID(nil, namespace, jobID)
+	if err != nil {
+		return nil, fmt.Errorf("rebalancer: reading the deployment of job %s/%s: %w", namespace, jobID, err)
+	}
+	b.deployments[key] = d
+	return d, nil
+}
+
+// volume returns the CSI volume, nil when it does not exist.
+func (b *viewBuilder) volume(namespace, id string) (*structs.CSIVolume, error) {
+	key := [2]string{namespace, id}
+	if v, ok := b.volumes[key]; ok {
+		return v, nil
+	}
+	v, err := b.s.CSIVolumeByID(nil, namespace, id)
+	if err != nil {
+		return nil, fmt.Errorf("rebalancer: reading CSI volume %s/%s: %w", namespace, id, err)
+	}
+	b.volumes[key] = v
+	return v, nil
+}
