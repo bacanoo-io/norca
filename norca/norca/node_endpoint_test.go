@@ -24,6 +24,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/state"
+	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	memdb "github.com/hashicorp/go-memdb"
@@ -1752,6 +1753,119 @@ func TestClientEndpoint_UpdateDrain_WorkloadIdentity(t *testing.T) {
 	must.NoError(t, err)
 	must.Nil(t, out.DrainStrategy)
 	must.Eq(t, structs.NodeSchedulingEligible, out.SchedulingEligibility)
+}
+
+// TestClientEndpoint_UpdateDrain_SelfDrainMark checks that a node's own drain
+// carries the mark node:<ID>, with ACLs on and off: only a request with the
+// secret of the drained node gets it, and the meta norca_self_drain of an
+// operator does not. An update by anyone else replaces the mark.
+func TestClientEndpoint_UpdateDrain_SelfDrainMark(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, aclsOn := range []bool{true, false} {
+		t.Run(fmt.Sprintf("acls %t", aclsOn), func(t *testing.T) {
+			var s *Server
+			var operatorToken, operatorAccessor string
+			if aclsOn {
+				var root *structs.ACLToken
+				var cleanup func()
+				s, root, cleanup = TestACLServer(t, nil)
+				t.Cleanup(cleanup)
+				operatorToken, operatorAccessor = root.SecretID, root.AccessorID
+			} else {
+				var cleanup func()
+				s, cleanup = TestServer(t, nil)
+				t.Cleanup(cleanup)
+			}
+			codec := rpcClient(t, s)
+			testutil.WaitForLeader(t, s.RPC)
+			store := s.fsm.State()
+
+			self, other, operated := mock.Node(), mock.Node(), mock.Node()
+			must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1000, self))
+			must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1001, other))
+			must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1002, operated))
+			sub := subscribeAll(t, s, structs.TopicNode)
+
+			// drain sends a drain of nodeID as client/drain.go does, with
+			// the meta norca_self_drain and the token; forged also sets
+			// the field UpdatedBy to the mark, which the endpoint
+			// overwrites.
+			drain := func(nodeID, token string, forged bool) error {
+				req := &structs.NodeUpdateDrainRequest{
+					NodeID: nodeID,
+					DrainStrategy: &structs.DrainStrategy{
+						DrainSpec: structs.DrainSpec{Deadline: time.Minute},
+					},
+					Meta:         map[string]string{"norca_self_drain": "rec-1"},
+					WriteRequest: structs.WriteRequest{Region: "global", AuthToken: token},
+				}
+				if forged {
+					req.UpdatedBy = structs.SelfDrainAccessor(nodeID)
+				}
+				var resp structs.NodeDrainUpdateResponse
+				return msgpackrpc.CallWithCodec(codec, "Node.UpdateDrain", req, &resp)
+			}
+			lastDrain := func(nodeID string) *structs.DrainMetadata {
+				out, err := store.NodeByID(nil, nodeID)
+				must.NoError(t, err)
+				must.NotNil(t, out)
+				return out.LastDrain
+			}
+
+			// The node's own drain, with its secret.
+			must.NoError(t, drain(self.ID, self.SecretID, false))
+			must.NotNil(t, lastDrain(self.ID))
+			must.Eq(t, "node:"+self.ID, lastDrain(self.ID).AccessorID)
+			must.Eq(t, "rec-1", lastDrain(self.ID).Meta["norca_self_drain"])
+			waitForNodeDrainEvent(t, sub, self.ID, "node:"+self.ID)
+
+			// The secret of one node on a drain of another gives no mark.
+			err := drain(other.ID, self.SecretID, true)
+			if aclsOn {
+				must.EqError(t, err, structs.ErrPermissionDenied.Error())
+				must.Nil(t, lastDrain(other.ID))
+			} else {
+				must.NoError(t, err)
+				must.NotNil(t, lastDrain(other.ID))
+				must.Eq(t, "", lastDrain(other.ID).AccessorID)
+			}
+
+			// An operator with the meta of a self drain, and the mark in
+			// UpdatedBy, gets its own accessor, "" with ACLs off.
+			must.NoError(t, drain(operated.ID, operatorToken, true))
+			must.NotNil(t, lastDrain(operated.ID))
+			must.Eq(t, operatorAccessor, lastDrain(operated.ID).AccessorID)
+			must.Eq(t, "rec-1", lastDrain(operated.ID).Meta["norca_self_drain"])
+
+			// An operator's update of the node's own drain replaces the
+			// mark.
+			must.NoError(t, drain(self.ID, operatorToken, false))
+			must.Eq(t, operatorAccessor, lastDrain(self.ID).AccessorID)
+			waitForNodeDrainEvent(t, sub, self.ID, operatorAccessor)
+		})
+	}
+}
+
+// waitForNodeDrainEvent reads sub until it saw a node drain event of nodeID
+// whose last drain carries accessor, and fails after 10 seconds.
+func waitForNodeDrainEvent(t *testing.T, sub *stream.Subscription, nodeID, accessor string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for {
+		events, err := sub.Next(ctx)
+		must.NoError(t, err, must.Sprintf("no drain event of node %s with accessor %q", nodeID, accessor))
+		for _, e := range events.Events {
+			if e.Type != structs.TypeNodeDrain || e.Key != nodeID {
+				continue
+			}
+			payload, ok := e.Payload.(*structs.NodeStreamEvent)
+			if ok && payload.Node.LastDrain != nil && payload.Node.LastDrain.AccessorID == accessor {
+				return
+			}
+		}
+	}
 }
 
 // This test ensures that Nomad marks client state of allocations which are in

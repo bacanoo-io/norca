@@ -587,36 +587,89 @@ func TestBuildView_OptInBothVersions(t *testing.T) {
 	})
 }
 
+// TestBuildView_Cooldown checks the cooldown rule: a drain of the
+// rebalancer or of anyone else counts, a rebalance drain an operator took
+// over too, with ACLs on and off; only the node's own shutdown drain does
+// not.
 func TestBuildView_Cooldown(t *testing.T) {
 	ci.Parallel(t)
 
 	rebalance := map[string]string{structs.DrainMetaRebalance: "true"}
+	const inCooldown = "in cooldown until 2026-12-21T17:00:00Z"
 
 	cases := []struct {
 		name string
 		// accessor, meta and startedAt are those of the last drain of n-1,
-		// which completed and left the node eligible.
+		// which completed and left the node eligible; self marks the drain
+		// as the node's own instead of accessor.
 		accessor  string
+		self      bool
 		meta      map[string]string
 		startedAt time.Time
-		want      string
+		// takeover updates the drain by takeoverBy before it completes.
+		takeover   bool
+		takeoverBy string
+		// noDrain leaves n-1 without a LastDrain.
+		noDrain bool
+		want    string
 	}{
 		{
 			name:     "own drain an hour ago",
 			accessor: "rebalancer", meta: rebalance, startedAt: viewNow.Add(-time.Hour),
-			want: "in cooldown until 2026-12-21T17:00:00Z",
+			want: inCooldown,
 		},
 		{
 			name:     "operator drain",
+			accessor: "operator", startedAt: viewNow.Add(-time.Hour),
+			want: inCooldown,
+		},
+		{
+			name:     "operator drain with the rebalance meta",
 			accessor: "operator", meta: rebalance, startedAt: viewNow.Add(-time.Hour),
+			want: inCooldown,
+		},
+		{
+			name:     "operator drain with ACLs off",
+			accessor: "", startedAt: viewNow.Add(-time.Hour),
+			want: inCooldown,
+		},
+		{
+			name:     "rebalance drain taken over by an operator",
+			accessor: "rebalancer", meta: rebalance, startedAt: viewNow.Add(-time.Hour),
+			takeover: true, takeoverBy: "ops",
+			want: inCooldown,
+		},
+		{
+			name:     "rebalance drain taken over with ACLs off",
+			accessor: "rebalancer", meta: rebalance, startedAt: viewNow.Add(-time.Hour),
+			takeover: true, takeoverBy: "",
+			want: inCooldown,
 		},
 		{
 			name:     "rebalancer accessor without the meta",
 			accessor: "rebalancer", meta: map[string]string{"reason": "x"}, startedAt: viewNow.Add(-time.Hour),
+			want: inCooldown,
+		},
+		{
+			name:     "mark of another node",
+			accessor: structs.SelfDrainAccessor(uid("o-1")), startedAt: viewNow.Add(-time.Hour),
+			want: inCooldown,
+		},
+		{
+			name: "own shutdown drain",
+			self: true, meta: map[string]string{"norca_self_drain": "rec-1"}, startedAt: viewNow.Add(-time.Hour),
 		},
 		{
 			name:     "cooldown over",
 			accessor: "rebalancer", meta: rebalance, startedAt: viewNow.Add(-6 * time.Hour),
+		},
+		{
+			name:     "drain seven hours ago",
+			accessor: "operator", startedAt: viewNow.Add(-7 * time.Hour),
+		},
+		{
+			name:    "no last drain",
+			noDrain: true,
 		},
 	}
 	for _, tc := range cases {
@@ -630,12 +683,31 @@ func TestBuildView_Cooldown(t *testing.T) {
 
 			// The drain is written as the endpoint and the drainer write it:
 			// a node that registers cannot bring a drain of the rebalancer.
-			must.NoError(t, h.store.UpdateNodeDrain(structs.MsgTypeTestSetup, h.next(), n.ID,
-				&structs.DrainStrategy{}, false, tc.startedAt.Unix(), nil, tc.meta, tc.accessor))
-			must.NoError(t, h.store.BatchUpdateNodeDrain(structs.MsgTypeTestSetup, h.next(), tc.startedAt.Unix(),
-				map[string]*structs.DrainUpdate{n.ID: {MarkEligible: true}}, nil))
+			accessor := tc.accessor
+			if tc.self {
+				accessor = structs.SelfDrainAccessor(n.ID)
+			}
+			if !tc.noDrain {
+				must.NoError(t, h.store.UpdateNodeDrain(structs.MsgTypeTestSetup, h.next(), n.ID,
+					&structs.DrainStrategy{}, false, tc.startedAt.Unix(), nil, tc.meta, accessor))
+				if tc.takeover {
+					must.NoError(t, h.store.UpdateNodeDrain(structs.MsgTypeTestSetup, h.next(), n.ID,
+						&structs.DrainStrategy{}, false, tc.startedAt.Add(10*time.Minute).Unix(), nil, nil, tc.takeoverBy))
+				}
+				must.NoError(t, h.store.BatchUpdateNodeDrain(structs.MsgTypeTestSetup, h.next(), tc.startedAt.Unix(),
+					map[string]*structs.DrainUpdate{n.ID: {MarkEligible: true}}, nil))
+			}
 
-			must.Eq(t, tc.want, viewNode(t, h.view(), "n-1").NotCandidate)
+			got := viewNode(t, h.view(), "n-1")
+			must.Eq(t, tc.want, got.NotCandidate)
+			if tc.want != "" {
+				must.Eq(t, KindCooldown, got.NotCandidateKind)
+			}
+			if tc.takeover {
+				must.Eq(t, tc.takeoverBy, got.Raw.LastDrain.AccessorID)
+				must.MapEmpty(t, got.Raw.LastDrain.Meta, must.Sprint("the takeover strips the rebalance meta"))
+				must.Eq(t, tc.startedAt, got.Raw.LastDrain.StartedAt, must.Sprint("the takeover keeps the start"))
+			}
 		})
 	}
 }

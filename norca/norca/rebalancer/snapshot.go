@@ -457,11 +457,11 @@ func (b *viewBuilder) notCandidate(n *Node) (SkipKind, string, error) {
 	return "", "", nil
 }
 
-// cooldownUntil returns the end of the cooldown of n after a drain of the
-// rebalancer, and whether it is still running.
+// cooldownUntil returns the end of the cooldown of n after its last drain
+// that counts (cooldownEnd), and whether the cooldown still runs.
 func (b *viewBuilder) cooldownUntil(n *structs.Node) (time.Time, bool) {
-	until, own := cooldownEnd(n, b.cfg.NodeCooldown)
-	return until, own && b.now.Before(until)
+	until, counts := cooldownEnd(n, b.cfg.NodeCooldown)
+	return until, counts && b.now.Before(until)
 }
 
 // pin returns the first thing that ties a to its node, "" for none: the

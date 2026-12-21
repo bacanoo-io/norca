@@ -1070,8 +1070,10 @@ func upsertNodeTxn(txn *txn, index uint64, node *structs.Node, opts ...NodeUpser
 		// The mark is the server's, like the events: a client cannot set it.
 		node.Resync = nil
 		// Norca: nor can a client bring a drain marked as the rebalancer's,
-		// which only the rebalancer's own request writes.
-		if node.LastDrain != nil && node.LastDrain.AccessorID == structs.RebalancerAccessorID {
+		// which only the rebalancer's own request writes, or as a node's
+		// own drain, which Node.UpdateDrain writes from the node's secret.
+		if node.LastDrain != nil && (node.LastDrain.AccessorID == structs.RebalancerAccessorID ||
+			strings.HasPrefix(node.LastDrain.AccessorID, structs.SelfDrainAccessorPrefix)) {
 			node.LastDrain = nil
 		}
 		node.CreateIndex = index
@@ -1316,16 +1318,22 @@ func (s *StateStore) updateNodeDrainImpl(txn *txn, index uint64, nodeID string,
 			updatedNode.LastDrain.AccessorID = accessorId
 		}
 
-		// Norca: anyone else who updates a drain of the rebalancer takes it
-		// over, also without an accessor (ACLs off): the drain no longer
-		// carries the accessor "rebalancer" or the rebalance meta, so the
-		// drainer gives it no placement hint and the rebalancer neither
-		// cancels nor restores it. Its completion keeps both.
-		if !startedDraining && !drainCompleted && accessorId != structs.RebalancerAccessorID &&
-			existingNode.LastDrain != nil && existingNode.LastDrain.AccessorID == structs.RebalancerAccessorID {
-			updatedNode.LastDrain.AccessorID = accessorId
-			if len(drainMeta) == 0 {
-				updatedNode.LastDrain.Meta = withoutRebalanceMeta(updatedNode.LastDrain.Meta)
+		// Norca: anyone else who updates a drain carrying a built-in mark
+		// (the rebalancer's, or node:<ID> of the node's own drain) takes it
+		// over, also without an accessor (ACLs off), and the drain carries
+		// the updater's accessor from then on. A drain of the rebalancer
+		// loses its rebalance meta too, so the drainer gives it no
+		// placement hint and the rebalancer neither cancels nor restores
+		// it; a node's own drain that someone else took over starts a
+		// cooldown of the rebalancer. The completion keeps the mark and the
+		// meta.
+		if !startedDraining && !drainCompleted && existingNode.LastDrain != nil {
+			builtIn := existingNode.LastDrain.AccessorID
+			if (builtIn == structs.RebalancerAccessorID || existingNode.LastDrainIsSelf()) && accessorId != builtIn {
+				updatedNode.LastDrain.AccessorID = accessorId
+				if builtIn == structs.RebalancerAccessorID && len(drainMeta) == 0 {
+					updatedNode.LastDrain.Meta = withoutRebalanceMeta(updatedNode.LastDrain.Meta)
+				}
 			}
 		}
 

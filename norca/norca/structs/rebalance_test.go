@@ -114,6 +114,32 @@ func TestRebalanceHintApplies(t *testing.T) {
 	must.False(t, RebalanceHintApplies("region", false))
 }
 
+func TestNode_LastDrainIsSelf(t *testing.T) {
+	ci.Parallel(t)
+
+	const id = "8a1e3f0c-5b2d-4c6e-9f7a-1d2c3b4a5e6f"
+	must.Eq(t, "node:"+id, SelfDrainAccessor(id))
+
+	cases := []struct {
+		name      string
+		lastDrain *DrainMetadata
+		want      bool
+	}{
+		{name: "own mark", lastDrain: &DrainMetadata{AccessorID: "node:" + id}, want: true},
+		{name: "bare node ID", lastDrain: &DrainMetadata{AccessorID: id}},
+		{name: "no accessor", lastDrain: &DrainMetadata{AccessorID: ""}},
+		{name: "rebalancer", lastDrain: &DrainMetadata{AccessorID: RebalancerAccessorID}},
+		{name: "mark of another node", lastDrain: &DrainMetadata{AccessorID: "node:9b2f4e1d-6c3e-4d7f-8a8b-2e3d4c5b6f70"}},
+		{name: "no last drain"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n := &Node{ID: id, LastDrain: tc.lastDrain}
+			must.Eq(t, tc.want, n.LastDrainIsSelf())
+		})
+	}
+}
+
 func TestNode_RebalanceDrainScope(t *testing.T) {
 	ci.Parallel(t)
 
@@ -233,8 +259,8 @@ func TestNode_CheckRebalanceRestore(t *testing.T) {
 			reason: RebalanceRestoreReasonOperator,
 		},
 		{
-			name: "a change in the second the drain started",
-			node: completedNode(event(NodeEventSubsystemCluster, NodeEligibilityEventEligible, started), set, completed),
+			name:   "a change in the second the drain started",
+			node:   completedNode(event(NodeEventSubsystemCluster, NodeEligibilityEventEligible, started), set, completed),
 			reason: RebalanceRestoreReasonOperator,
 		},
 		{

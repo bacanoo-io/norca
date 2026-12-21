@@ -874,9 +874,13 @@ func TestRebalancer_MarkCannotBeForged(t *testing.T) {
 		must.ErrorContains(t, err, "is reserved for a built-in identity", must.Sprint(id))
 	}
 
+	// Neither the rebalancer's mark nor the mark of a node's own drain comes
+	// from an identity: Node.UpdateDrain sets both from a secret.
 	for name, identity := range map[string]*structs.AuthenticatedIdentity{
-		"client node": {ClientID: structs.RebalancerAccessorID},
-		"acl token":   {ACLToken: &structs.ACLToken{AccessorID: structs.RebalancerAccessorID}},
+		"client node":                {ClientID: structs.RebalancerAccessorID},
+		"acl token":                  {ACLToken: &structs.ACLToken{AccessorID: structs.RebalancerAccessorID}},
+		"acl token with a node mark": {ACLToken: &structs.ACLToken{AccessorID: "node:x"}},
+		"client node with a mark":    {ClientID: "node:x"},
 	} {
 		must.Eq(t, "", drainUpdatedBy(identity), must.Sprint(name))
 	}

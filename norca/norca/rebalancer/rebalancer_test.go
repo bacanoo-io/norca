@@ -434,7 +434,8 @@ func TestReconcile_StartsDrain(t *testing.T) {
 
 	must.Len(t, 1, st.Drains)
 	must.Eq(t, DrainStatus{NodeID: uid("n-1"), NodeName: "n-1", StartedAt: viewNow, Meta: meta}, st.Drains[0])
-	must.Eq(t, []Cooldown{{NodeID: uid("n-1"), Until: viewNow.Add(6 * time.Hour)}}, st.Cooldowns)
+	must.Eq(t, []Cooldown{{NodeID: uid("n-1"), NodeName: "n-1", Until: viewNow.Add(6 * time.Hour), DrainBy: "rebalancer"}},
+		st.Cooldowns)
 	must.Eq(t, []UnitFragmentation{{NodePool: "default", Datacenter: "dc1", Frag: st.Plans[0].Before}}, st.Fragmentation)
 }
 
@@ -600,6 +601,150 @@ func TestReconcile_CancelOnTimeout(t *testing.T) {
 	st := c.pass()
 	must.Len(t, 1, c.applier.CallsOf("StartDrain"))
 	must.Eq(t, []string{"not a candidate: in cooldown until 2026-12-21T18:00:00Z"}, skipOf(st, "n-1"))
+}
+
+// protect sets (on) or removes the protection of the node named name in its
+// meta, as a node that registers again with a changed meta does; the node
+// keeps its drain.
+func (c *ctlHarness) protect(name string, on bool) {
+	c.t.Helper()
+	n := c.node(name).Copy()
+	if on {
+		n.Meta[structs.NodeMetaRebalanceProtect] = "true"
+	} else {
+		delete(n.Meta, structs.NodeMetaRebalanceProtect)
+	}
+	must.NoError(c.t, c.store.UpsertNode(structs.MsgTypeTestSetup, c.next(), n))
+}
+
+// counterOf returns the sum of the counter name in sink.
+func counterOf(sink *metrics.InmemSink, name string) int {
+	count := 0
+	for _, in := range sink.Data() {
+		if ct, ok := in.Counters[name]; ok {
+			count += ct.Count
+		}
+	}
+	return count
+}
+
+// TestReconcile_ProtectCancelsOwnDrain checks that a node protected while
+// the rebalancer drains it gets its drain canceled at the next pass, with
+// the reason of the protection.
+func TestReconcile_ProtectCancelsOwnDrain(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	sink := inmemGlobalMetrics(t)
+
+	c := newCtlHarness(t)
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.start()
+	c.pass()
+	must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+	startMeta := c.node("n-1").LastDrain.Meta
+
+	c.advance(time.Minute)
+	c.protect("n-1", true)
+	c.pass()
+
+	cancels := c.applier.CallsOf("CancelDrain")
+	must.Len(t, 1, cancels)
+	must.Eq(t, uid("n-1"), cancels[0].NodeID)
+	want := maps.Clone(startMeta)
+	want[structs.DrainMetaRebalanceCancelReason] = `node protected: norca.rebalance.protect = "true"`
+	must.MapEq(t, want, cancels[0].Meta, must.Sprint("the start keys are kept"))
+
+	canceled := c.pub.Of(structs.TypeRebalanceCanceled)
+	must.Len(t, 1, canceled)
+	must.Eq(t, uid("n-1"), canceled[0].NodeID)
+	must.Eq(t, "protected", canceled[0].ReasonKind)
+	must.Eq(t, `node protected: norca.rebalance.protect = "true"`, canceled[0].Reason)
+	must.Eq(t, 1, counterOf(sink, "norca.rebalancer.drains_canceled"))
+	must.Nil(t, c.node("n-1").DrainStrategy)
+}
+
+// TestReconcile_ProtectCancelsOwnDrainOnly checks that only a running drain
+// of the rebalancer whose node is protected at the pass is canceled, and
+// that the protection is the first reason.
+func TestReconcile_ProtectCancelsOwnDrainOnly(t *testing.T) {
+	ci.Parallel(t)
+
+	t.Run("foreign drain on a protected node", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.operatorDrain("n-1", "ops", map[string]string{structs.DrainMetaRebalance: "true"})
+		c.protect("n-1", true)
+		c.start()
+		c.advance(time.Minute)
+
+		c.pass()
+
+		must.SliceEmpty(t, c.applier.CallsOf("CancelDrain"))
+		must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceCanceled))
+		must.NotNil(t, c.node("n-1").DrainStrategy)
+	})
+
+	t.Run("protection removed before the pass", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.start()
+		c.pass()
+		c.protect("n-1", true)
+		c.protect("n-1", false)
+		c.advance(time.Minute)
+
+		c.pass()
+
+		must.SliceEmpty(t, c.applier.CallsOf("CancelDrain"))
+		must.NotNil(t, c.node("n-1").DrainStrategy)
+	})
+
+	t.Run("protection before a blocked evaluation", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.cfg.CancelOnBlockedEvals = true
+		job := c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.start()
+		c.pass()
+		c.advance(time.Minute)
+		c.blockedEval(job, c.clock.Now())
+		c.protect("n-1", true)
+		c.advance(time.Minute)
+
+		c.pass()
+
+		cancels := c.applier.CallsOf("CancelDrain")
+		must.Len(t, 1, cancels)
+		must.Eq(t, `node protected: norca.rebalance.protect = "true"`,
+			cancels[0].Meta[structs.DrainMetaRebalanceCancelReason])
+		canceled := c.pub.Of(structs.TypeRebalanceCanceled)
+		must.Len(t, 1, canceled)
+		must.Eq(t, "protected", canceled[0].ReasonKind)
+	})
+}
+
+// TestReconcile_ProtectDryRun checks that in dry run the drain of a
+// protected node is not canceled, and the pass says so.
+func TestReconcile_ProtectDryRun(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.start()
+	c.pass()
+	must.Len(t, 1, c.applier.Calls())
+	dry := c.cfg.Copy()
+	dry.DryRun = true
+	c.r.SetConfig(dry)
+	c.protect("n-1", true)
+	c.advance(time.Minute)
+
+	st := c.pass()
+
+	must.Len(t, 1, c.applier.Calls(), must.Sprint("no applier call after the start"))
+	s := skipNode(st, "n-1")
+	must.Eq(t, KindDryRunCancel, s.Kind)
+	must.Eq(t, `not canceled in dry_run: node protected: norca.rebalance.protect = "true"`, s.Reason)
+	must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceCanceled))
+	must.NotNil(t, c.node("n-1").DrainStrategy)
 }
 
 func TestReconcile_RestoreAfterCompletion(t *testing.T) {
@@ -816,7 +961,8 @@ func TestReconcile_IgnoresForeignDrains(t *testing.T) {
 	must.SliceEmpty(t, c.applier.Calls(), must.Sprint("no cancel after drain_timeout, and the slot is taken"))
 	must.Eq(t, []string{reasonMaxConcurrent}, skipOf(st, "b-1"))
 	must.SliceEmpty(t, st.Drains)
-	must.SliceEmpty(t, st.Cooldowns)
+	must.Eq(t, []Cooldown{{NodeID: uid("n-1"), NodeName: "n-1", Until: viewNow.Add(6 * time.Hour), DrainBy: "ops"}},
+		st.Cooldowns, must.Sprint("the running drain of an operator starts a cooldown"))
 
 	c.completeDrain("n-1")
 	c.advance(time.Minute)
@@ -826,6 +972,74 @@ func TestReconcile_IgnoresForeignDrains(t *testing.T) {
 	must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceRestored))
 	must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceCanceled))
 	must.Eq(t, structs.NodeSchedulingIneligible, c.node("n-1").SchedulingEligibility)
+}
+
+// TestReconcile_ShutdownDrainNoCooldown checks that the node's own shutdown
+// drain starts no cooldown: the node, eligible again, is planned and
+// drained at the next pass.
+func TestReconcile_ShutdownDrainNoCooldown(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.clock.Set(viewNow.Add(-10 * time.Minute))
+	c.operatorDrain("n-1", structs.SelfDrainAccessor(uid("n-1")), map[string]string{"norca_self_drain": "rec-1"})
+	c.advance(5 * time.Minute)
+	c.completeDrain("n-1")
+	c.setEligibility("n-1", structs.NodeSchedulingEligible)
+	c.clock.Set(viewNow)
+	must.True(t, c.node("n-1").LastDrainIsSelf())
+	c.start()
+
+	st := c.pass()
+
+	starts := c.applier.CallsOf("StartDrain")
+	must.Len(t, 1, starts)
+	must.Eq(t, uid("n-1"), starts[0].NodeID)
+	must.SliceEmpty(t, skipOf(st, "n-1"))
+}
+
+// TestReconcile_CooldownsInStatus checks the cooldowns of the status: who
+// drained the node, and whether the rebalancer backed off its own drain and
+// why.
+func TestReconcile_CooldownsInStatus(t *testing.T) {
+	ci.Parallel(t)
+
+	t.Run("after a timeout cancel", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.start()
+		c.pass()
+		c.advance(61 * time.Minute)
+
+		st := c.pass()
+
+		must.Len(t, 1, c.applier.CallsOf("CancelDrain"))
+		want := []Cooldown{{
+			NodeID: uid("n-1"), NodeName: "n-1", Until: viewNow.Add(6 * time.Hour),
+			DrainBy: "rebalancer", BackedOff: true, CancelReason: "drain_timeout 1h0m0s exceeded",
+		}}
+		must.Eq(t, want, st.Cooldowns)
+		must.Eq(t, want, c.r.Status().Cooldowns)
+	})
+
+	t.Run("after an operator drain", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.operatorDrain("n-1", "ops", nil)
+		c.advance(10 * time.Minute)
+		c.completeDrain("n-1")
+		c.setEligibility("n-1", structs.NodeSchedulingEligible)
+		c.advance(time.Minute)
+		c.start()
+
+		st := c.pass()
+
+		must.SliceEmpty(t, c.applier.Calls())
+		must.Eq(t, []Cooldown{{NodeID: uid("n-1"), NodeName: "n-1", Until: viewNow.Add(6 * time.Hour), DrainBy: "ops"}},
+			c.r.Status().Cooldowns)
+		must.Eq(t, []string{"not a candidate: in cooldown until 2026-12-21T18:00:00Z"}, skipOf(st, "n-1"))
+	})
 }
 
 func TestReconcile_ContextCancelledBeforeWrite(t *testing.T) {

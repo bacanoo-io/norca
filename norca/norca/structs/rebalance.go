@@ -21,6 +21,26 @@ const (
 // RebalancerAccessorID is the identity the rebalancer acts as.
 const RebalancerAccessorID = "rebalancer"
 
+// SelfDrainAccessorPrefix starts the accessor of a node's own drain
+// (SelfDrainAccessor).
+const SelfDrainAccessorPrefix = "node:"
+
+// SelfDrainAccessor returns the accessor that marks the drain of the node
+// nodeID as its own (drain_on_shutdown): "node:<node ID>". Node.UpdateDrain
+// sets it when the request carries the secret of the drained node, with
+// ACLs on and off; no caller can set it, and any other update of the drain
+// replaces it.
+func SelfDrainAccessor(nodeID string) string {
+	return SelfDrainAccessorPrefix + nodeID
+}
+
+// LastDrainIsSelf returns whether the last drain of n is the node's own
+// drain: its accessor is the mark of n (SelfDrainAccessor), not the mark of
+// another node and not the bare node ID.
+func (n *Node) LastDrainIsSelf() bool {
+	return n.LastDrain != nil && n.LastDrain.AccessorID == SelfDrainAccessor(n.ID)
+}
+
 // ErrRebalanceDrainChanged refuses a start or a cancel of a drain by the
 // rebalancer, or its restore of the eligibility, when the node changed since
 // the rebalancer read it: a start applies only to an eligible, unprotected
@@ -136,8 +156,10 @@ func (n *Node) CheckRebalanceRestore() error {
 
 // IsReservedAccessorID returns whether id is the accessor of a built-in
 // identity of the servers: the rebalancer, the built-in autoscaler, the
-// leader and the anonymous token. No node may register with such an ID: a
-// node that drains itself marks the drain with its ID.
+// leader and the anonymous token. No node may register with such an ID, so
+// that no node takes the name of a built-in identity. A node that drains
+// itself marks the drain node:<ID> (SelfDrainAccessor), not with its bare
+// ID.
 func IsReservedAccessorID(id string) bool {
 	switch id {
 	case RebalancerAccessorID, AutoscalerAccessorID, LeaderACLToken.AccessorID, AnonymousACLToken.AccessorID:

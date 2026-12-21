@@ -137,7 +137,7 @@ func (n *Node) Register(args *structs.NodeRegisterRequest, reply *structs.NodeUp
 		return fmt.Errorf("missing node ID for client registration")
 	}
 	if structs.IsReservedAccessorID(args.Node.ID) {
-		// A node that drains itself marks the drain with its ID.
+		// No node takes the name of a built-in identity of the servers.
 		return fmt.Errorf("node ID %q is reserved for a built-in identity of the servers", args.Node.ID)
 	}
 	if args.Node.Datacenter == "" {
@@ -951,12 +951,17 @@ func (n *Node) UpdateDrain(args *structs.NodeUpdateDrainRequest,
 		args.NodeEvent = nil
 	}
 
-	// Record who made the request, and keep the token out of the raft log.
-	// A request of the rebalancer is its own by its secret, also with ACLs
-	// off, when no token resolves.
-	if n.srv.isRebalancerRequest(args) {
+	// Record who made the request, and keep the token out of the raft log;
+	// the caller's UpdatedBy is overwritten. A request of the rebalancer is
+	// its own by its secret, and a node's own drain (drain_on_shutdown) is
+	// marked node:<ID> by the secret of the drained node, both also with
+	// ACLs off, when no token resolves.
+	switch {
+	case n.srv.isRebalancerRequest(args):
 		args.UpdatedBy = structs.RebalancerAccessorID
-	} else {
+	case node.SecretID != "" && constantTimeEqual(args.AuthToken, node.SecretID):
+		args.UpdatedBy = structs.SelfDrainAccessor(node.ID)
+	default:
 		args.UpdatedBy = drainUpdatedBy(args.GetIdentity())
 	}
 	args.AuthToken = ""
@@ -1001,15 +1006,18 @@ func (n *Node) UpdateDrain(args *structs.NodeUpdateDrainRequest,
 }
 
 // drainUpdatedBy is who made a drain update, for Node.LastDrain.AccessorID:
-// the accessor ID of an ACL token, the ID of a client node draining itself, or
-// "alloc:<ID>" for a workload identity. Empty without ACLs. It is never
-// "rebalancer": only a request with the rebalancer's secret carries that
-// mark, and Node.UpdateDrain recognizes it by the secret.
+// the accessor ID of an ACL token, the ID of a client node, or "alloc:<ID>"
+// for a workload identity. Empty without ACLs. It is never "rebalancer" and
+// never starts with "node:", the mark of a node's own drain: only a request
+// with the rebalancer's secret, or with the secret of the drained node,
+// carries those marks, and Node.UpdateDrain recognizes them by the secret
+// before it calls this.
 func drainUpdatedBy(identity *structs.AuthenticatedIdentity) string {
-	if id := drainIdentity(identity); id != structs.RebalancerAccessorID {
-		return id
+	id := drainIdentity(identity)
+	if id == structs.RebalancerAccessorID || strings.HasPrefix(id, structs.SelfDrainAccessorPrefix) {
+		return ""
 	}
-	return ""
+	return id
 }
 
 // drainIdentity is the identity drainUpdatedBy reads.

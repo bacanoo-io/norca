@@ -1879,6 +1879,97 @@ func TestStateStore_UpdateNodeDrain_TakesOverRebalanceDrain(t *testing.T) {
 	}
 }
 
+// TestStateStore_UpdateNodeDrain_SelfDrainTakeover checks that the mark of
+// a node's own drain (node:<ID>) holds only while no one else updates the
+// drain: an update by another accessor, also without one (ACLs off),
+// replaces it, and the drain then counts for the cooldown of the
+// rebalancer. The completion keeps the mark, and the meta of a self drain is
+// never stripped, as only a drain of the rebalancer loses its meta.
+func TestStateStore_UpdateNodeDrain_SelfDrainTakeover(t *testing.T) {
+	ci.Parallel(t)
+
+	// The rebalance key shows that the meta of a self drain is kept as it
+	// is; the client sends only norca_self_drain.
+	selfMeta := map[string]string{"norca_self_drain": "rec-1", structs.DrainMetaRebalance: "true"}
+	drain := &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}
+
+	cases := []struct {
+		name string
+		// drain and accessor are those of the update; complete completes
+		// the drain as the drainer does instead.
+		drain    *structs.DrainStrategy
+		accessor string
+		// selfUpdate updates the drain as the node itself instead.
+		selfUpdate bool
+		complete   bool
+
+		// wantSelf is whether the accessor afterwards is the node's mark;
+		// wantAccessor is the accessor otherwise.
+		wantSelf     bool
+		wantAccessor string
+	}{
+		{name: "update by an operator", drain: drain, accessor: "ops", wantAccessor: "ops"},
+		{name: "update without an accessor", drain: drain, accessor: "", wantAccessor: ""},
+		{name: "cancel by an operator", drain: nil, accessor: "ops", wantAccessor: "ops"},
+		{name: "cancel without an accessor", drain: nil, accessor: "", wantAccessor: ""},
+		{name: "update by the node itself", drain: drain, selfUpdate: true, wantSelf: true},
+		{name: "completion", complete: true, wantSelf: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := testStateStore(t)
+			node := mock.Node()
+			must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+			started := time.Now().Add(-time.Hour).Unix()
+			must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1001, node.ID, drain.Copy(), false,
+				started, nil, maps.Clone(selfMeta), structs.SelfDrainAccessor(node.ID)))
+
+			accessor := tc.accessor
+			if tc.selfUpdate {
+				accessor = structs.SelfDrainAccessor(node.ID)
+			}
+			if tc.complete {
+				must.NoError(t, store.BatchUpdateNodeDrain(structs.MsgTypeTestSetup, 1002, time.Now().Unix(),
+					map[string]*structs.DrainUpdate{node.ID: {MarkEligible: false}}, nil))
+			} else {
+				must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1002, node.ID, tc.drain.Copy(),
+					tc.drain == nil, time.Now().Unix(), nil, nil, accessor))
+			}
+
+			out, err := store.NodeByID(nil, node.ID)
+			must.NoError(t, err)
+			must.NotNil(t, out.LastDrain)
+			if tc.wantSelf {
+				must.Eq(t, structs.SelfDrainAccessor(node.ID), out.LastDrain.AccessorID)
+			} else {
+				must.Eq(t, tc.wantAccessor, out.LastDrain.AccessorID)
+			}
+			must.Eq(t, tc.wantSelf, out.LastDrainIsSelf())
+			must.MapEq(t, selfMeta, out.LastDrain.Meta)
+			must.Eq(t, time.Unix(started, 0), out.LastDrain.StartedAt, must.Sprint("the start is kept"))
+		})
+	}
+
+	// The node's own drain takes over a drain of the rebalancer as anyone
+	// else does: the rebalance meta goes, and the node's mark replaces the
+	// rebalancer's.
+	t.Run("rebalance drain updated by the node", func(t *testing.T) {
+		store := testStateStore(t)
+		node := mock.Node()
+		must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+		must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1001, node.ID, drain.Copy(), false,
+			time.Now().Unix(), nil, map[string]string{structs.DrainMetaRebalance: "true", "message": "x"},
+			structs.RebalancerAccessorID))
+		must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1002, node.ID, drain.Copy(), false,
+			time.Now().Unix(), nil, nil, structs.SelfDrainAccessor(node.ID)))
+
+		out, err := store.NodeByID(nil, node.ID)
+		must.NoError(t, err)
+		must.True(t, out.LastDrainIsSelf())
+		must.MapEq(t, map[string]string{"message": "x"}, out.LastDrain.Meta)
+	})
+}
+
 // TestStateStore_UpdateNodeDrain_RebalancerGuard checks that a start of a
 // drain by the rebalancer applies only to a node that is not draining, and
 // its cancel only to a node that still drains under its drain: a drain that
@@ -2161,6 +2252,17 @@ func TestStateStore_UpsertNode_DropsRebalanceLastDrain(t *testing.T) {
 	must.NoError(t, err)
 	must.NotNil(t, out.LastDrain)
 	must.Eq(t, structs.RebalancerAccessorID, out.LastDrain.AccessorID)
+
+	// A node that registers for the first time cannot bring the mark of a
+	// node's own drain either: only Node.UpdateDrain writes it, from the
+	// node's secret.
+	self := mock.Node()
+	self.DrainStrategy = drain.Copy()
+	self.LastDrain = &structs.DrainMetadata{AccessorID: structs.SelfDrainAccessor(self.ID), Status: structs.DrainStatusDraining}
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1005, self))
+	out, err = store.NodeByID(nil, self.ID)
+	must.NoError(t, err)
+	must.Nil(t, out.LastDrain)
 }
 
 func TestStateStore_AddSingleNodeEvent(t *testing.T) {

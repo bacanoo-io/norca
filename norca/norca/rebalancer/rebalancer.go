@@ -34,6 +34,7 @@ const (
 	reasonDryRunCancel        = "not canceled in dry_run: "
 	reasonStartChanged        = "not started: the node started draining, became ineligible or was protected since the pass read it"
 	reasonCancelChanged       = "not canceled: the drain completed or changed since the pass read it"
+	reasonProtectedCancel     = `node protected: ` + structs.NodeMetaRebalanceProtect + ` = "true"`
 )
 
 // Applier writes the decisions of a pass to the region. It writes no
@@ -129,8 +130,18 @@ type DrainStatus struct {
 
 // Cooldown is a node the rebalancer does not drain before Until.
 type Cooldown struct {
-	NodeID string
-	Until  time.Time
+	NodeID, NodeName string
+	Until            time.Time
+
+	// DrainBy is the accessor of the drain that started the cooldown
+	// (LastDrain.AccessorID): "rebalancer" for a drain of the rebalancer,
+	// a drain the pass started too, "" for a drain with ACLs off.
+	DrainBy string
+
+	// BackedOff is set when the drain is the rebalancer's and it canceled
+	// the drain itself; CancelReason is why.
+	BackedOff    bool
+	CancelReason string
 }
 
 // Copy returns a deep copy of the status.
@@ -428,10 +439,14 @@ func ownDrain(n *structs.Node) bool {
 }
 
 // cooldownEnd returns the end of the cooldown of n after its last drain,
-// measured from the start of that drain, and whether that drain is the
-// rebalancer's. Only a drain of the rebalancer starts a cooldown.
+// measured from the start of that drain, and whether that drain counts.
+// Every drain counts, running or done, except the node's own shutdown drain
+// (structs.Node.LastDrainIsSelf): a drain of the rebalancer, of an
+// operator, of the node scaler or of a workload identity, with ACLs off
+// too, and a drain of the rebalancer that an operator took over, which
+// keeps its start and carries the operator's accessor.
 func cooldownEnd(n *structs.Node, cooldown time.Duration) (time.Time, bool) {
-	if !ownDrain(n) {
+	if n.LastDrain == nil || n.LastDrainIsSelf() {
 		return time.Time{}, false
 	}
 	return n.LastDrain.StartedAt.Add(cooldown), true
@@ -522,8 +537,8 @@ func (p *pass) setView(v *View) {
 	}
 }
 
-// supervise cancels the rebalance drains that met a blocked evaluation of a
-// moved job or ran past drain_timeout.
+// supervise cancels the rebalance drains whose node was protected, that met
+// a blocked evaluation of a moved job or ran past drain_timeout.
 func (p *pass) supervise() error {
 	for _, n := range p.view.Nodes {
 		if n.DrainStrategy == nil || !ownDrain(n) {
@@ -575,8 +590,13 @@ func (p *pass) supervise() error {
 }
 
 // cancelReason returns the kind and the text of why the rebalance drain of n
-// is to be canceled, an empty kind when it may go on.
+// is to be canceled, an empty kind when it may go on. The reasons are
+// checked in this order: the node is protected, a moved job has a blocked
+// evaluation, the drain ran past drain_timeout.
 func (p *pass) cancelReason(n *structs.Node) (SkipKind, string, error) {
+	if n.Meta[structs.NodeMetaRebalanceProtect] == "true" {
+		return KindProtected, reasonProtectedCancel, nil
+	}
 	started := n.DrainStrategy.StartedAt
 	if p.cfg.CancelOnBlockedEvals {
 		job, err := p.blockedJob(n.ID, started)
@@ -852,20 +872,31 @@ func (p *pass) status() *Status {
 }
 
 // cooldowns returns the nodes in their cooldown, by node ID: those whose
-// last drain is the rebalancer's, and those the pass started.
+// last drain counts (cooldownEnd) and started less than node_cooldown ago,
+// running drains included, and those the pass started.
 func (p *pass) cooldowns() []Cooldown {
 	if p.cfg.NodeCooldown <= 0 {
 		return nil
 	}
 	var out []Cooldown
 	for _, n := range p.view.Nodes {
-		until, own := cooldownEnd(n, p.cfg.NodeCooldown)
 		if p.started[n.ID] {
-			until, own = p.now.Add(p.cfg.NodeCooldown), true
+			out = append(out, Cooldown{
+				NodeID: n.ID, NodeName: n.Name, Until: p.now.Add(p.cfg.NodeCooldown),
+				DrainBy: structs.RebalancerAccessorID,
+			})
+			continue
 		}
-		if own && p.now.Before(until) {
-			out = append(out, Cooldown{NodeID: n.ID, Until: until})
+		until, counts := cooldownEnd(n, p.cfg.NodeCooldown)
+		if !counts || !p.now.Before(until) {
+			continue
 		}
+		c := Cooldown{NodeID: n.ID, NodeName: n.Name, Until: until, DrainBy: n.LastDrain.AccessorID}
+		if reason, ok := n.LastDrain.Meta[structs.DrainMetaRebalanceCancelReason]; ok &&
+			n.RebalanceOwnsLastDrain() && n.LastDrain.Status == structs.DrainStatusCanceled {
+			c.BackedOff, c.CancelReason = true, reason
+		}
+		out = append(out, c)
 	}
 	return out
 }
