@@ -6844,6 +6844,15 @@ func DefaultMigrateStrategy() *MigrateStrategy {
 	}
 }
 
+// Copy returns a copy of the strategy; nil for nil. Every field is a value.
+func (m *MigrateStrategy) Copy() *MigrateStrategy {
+	if m == nil {
+		return nil
+	}
+	nm := *m
+	return &nm
+}
+
 func (m *MigrateStrategy) Validate() error {
 	var mErr multierror.Error
 
@@ -6989,6 +6998,7 @@ func (tg *TaskGroup) Copy() *TaskGroup {
 	ntg := new(TaskGroup)
 	*ntg = *tg
 	ntg.Update = ntg.Update.Copy()
+	ntg.Migrate = ntg.Migrate.Copy()
 	ntg.Disruption = ntg.Disruption.Copy()
 	ntg.Constraints = CopySliceConstraints(ntg.Constraints)
 	ntg.RestartPolicy = ntg.RestartPolicy.Copy()

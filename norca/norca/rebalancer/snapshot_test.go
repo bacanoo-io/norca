@@ -85,14 +85,6 @@ func (h *viewHarness) addJob(id string, mut ...func(*structs.Job)) *structs.Job 
 func (h *viewHarness) updateJob(job *structs.Job, mut func(*structs.Job)) *structs.Job {
 	h.t.Helper()
 	j := job.Copy()
-	// TaskGroup.Copy shares Migrate; give the new version its own, so that
-	// mut does not change the version the allocations run.
-	for _, tg := range j.TaskGroups {
-		if tg.Migrate != nil {
-			m := *tg.Migrate
-			tg.Migrate = &m
-		}
-	}
 	mut(j)
 	must.NoError(h.t, h.store.UpsertJob(structs.MsgTypeTestSetup, h.next(), nil, j))
 	stored, err := h.store.JobByID(nil, j.Namespace, j.ID)
@@ -536,6 +528,19 @@ func TestBuildView_Pins(t *testing.T) {
 		h.updateJob(job, func(j *structs.Job) {
 			j.TaskGroups[0].Networks[0].ReservedPorts = []structs.Port{{Label: "http", Value: 8080}}
 		})
+
+		must.Eq(t, "allocation "+uid("a-1")+" of default/web group web is pinned: static ports",
+			viewNode(t, h.view(), "n-1").NotCandidate)
+	})
+
+	t.Run("pin of the running version only", func(t *testing.T) {
+		h := pinnedHarness(t)
+		job := h.addJob("web", func(j *structs.Job) {
+			j.TaskGroups[0].Networks[0].ReservedPorts = []structs.Port{{Label: "http", Value: 8080}}
+		})
+		h.addAlloc("a-1", "n-1", job)
+		current := h.updateJob(job, func(j *structs.Job) { j.TaskGroups[0].Networks[0].ReservedPorts = nil })
+		must.SliceEmpty(t, current.TaskGroups[0].RebalancePins())
 
 		must.Eq(t, "allocation "+uid("a-1")+" of default/web group web is pinned: static ports",
 			viewNode(t, h.view(), "n-1").NotCandidate)

@@ -32,6 +32,25 @@ func TestMigrateStrategy_ValidateRebalanceScope(t *testing.T) {
 	must.False(t, DefaultMigrateStrategy().Rebalance)
 }
 
+func TestTaskGroup_CopyMigrate(t *testing.T) {
+	ci.Parallel(t)
+
+	m := DefaultMigrateStrategy()
+	m.Rebalance = true
+	m.RebalanceScope = RebalanceScopeDatacenter
+	job := rebalanceJob(JobTypeService, m)
+
+	cp := job.Copy()
+	must.Eq(t, job.TaskGroups[0].Migrate, cp.TaskGroups[0].Migrate)
+	cp.TaskGroups[0].Migrate.Rebalance = false
+	cp.TaskGroups[0].Migrate.RebalanceScope = RebalanceScopeRegion
+
+	must.True(t, job.AllowsRebalance("g"), must.Sprint("the copy changed the opt-in of the original"))
+	must.True(t, job.RebalanceNarrowed("g"), must.Sprint("the copy changed the scope of the original"))
+	must.Nil(t, (&TaskGroup{Name: "g"}).Copy().Migrate)
+	must.Nil(t, (*MigrateStrategy)(nil).Copy())
+}
+
 func TestDesiredTransition_MergeKeepsMigrateHint(t *testing.T) {
 	ci.Parallel(t)
 
