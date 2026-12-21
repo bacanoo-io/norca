@@ -49,12 +49,17 @@ func TestConfig_ParseRebalancer(t *testing.T) {
 	must.Eq(t, want, got)
 }
 
+// TestConfig_ParseRebalancer_UnknownKey checks that the parse refuses an
+// unknown key of the block through ExtraKeysHCL, with the text of the
+// unexpected keys check (its path lists the blocks innermost first).
 func TestConfig_ParseRebalancer_UnknownKey(t *testing.T) {
 	ci.Parallel(t)
 
 	_, err := parseRebalancerFile(t, `intervall = "1m"`)
-	must.Error(t, err)
-	must.StrContains(t, err.Error(), "intervall")
+	must.EqError(t, err, "rebalancer.server unexpected keys intervall")
+
+	_, err = parseRebalancerFile(t, "interval = \"1m\"\n    max_drains = 2")
+	must.EqError(t, err, "rebalancer.server unexpected keys max_drains")
 }
 
 func TestConfig_ParseRebalancer_NoBlock(t *testing.T) {
