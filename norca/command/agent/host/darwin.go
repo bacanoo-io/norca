@@ -1,8 +1,8 @@
 // Copyright (c) HashiCorp, Inc.
 // SPDX-License-Identifier: MPL-2.0
 
-//go:build darwin
-// +build darwin
+//go:build darwin || freebsd
+// +build darwin freebsd
 
 package host
 

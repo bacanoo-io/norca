@@ -68,5 +68,15 @@ func (d *df) total() uint64 {
 }
 
 func (d *df) available() uint64 {
-	return d.s.Bavail * uint64(d.s.Bsize)
+	return nonNegative(d.s.Bavail) * uint64(d.s.Bsize)
+}
+
+// nonNegative converts a block count of Statfs_t to uint64. Bavail is signed on
+// FreeBSD, where it goes negative once a filesystem is filled into its reserve,
+// and unsigned on Linux and Darwin.
+func nonNegative[T ~int64 | ~uint64](v T) uint64 {
+	if v < 0 {
+		return 0
+	}
+	return uint64(v)
 }
