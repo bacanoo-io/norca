@@ -20,6 +20,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
+	"github.com/hashicorp/raft"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
 )
@@ -323,21 +324,31 @@ func TestRebalancer_SystemIdentity(t *testing.T) {
 }
 
 // TestRebalancer_OwnershipWithoutACLs checks that the drains of the
-// rebalancer are its own with ACLs off too, and that an anonymous update of
-// the drain takes it over.
+// rebalancer are its own with ACLs off too, audited as its own, and that an
+// anonymous update of the drain takes it over.
 func TestRebalancer_OwnershipWithoutACLs(t *testing.T) {
 	ci.Parallel(t)
 
-	s, cleanup := TestServer(t, testRebalancerConfig(time.Hour))
+	sink := &auditSink{}
+	s, cleanup := TestServer(t, func(c *Config) {
+		testRebalancerConfig(time.Hour)(c)
+		withAuditSink(sink)(c)
+	})
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
 
 	nodes, _ := rebalanceFragmentedPool(t, s)
 	sub := subscribeAll(t, s, structs.TopicRebalance, structs.TopicNode)
 
+	sink.take()
 	st := rebalancePass(t, s)
 	must.Len(t, 1, st.Drains)
 	checkRebalanceDrain(t, s, nodes[0].ID)
+	records := sink.take()
+	must.Len(t, 1, records)
+	must.Eq[any](t, "Node.UpdateDrain", records[0]["operation"])
+	must.Eq[any](t, structs.RebalancerAccessorID, records[0]["accessor_id"])
+	must.Eq[any](t, "success", records[0]["result"])
 	waitForEvents(t, sub, nodes[0].ID, structs.TypeRebalancePlanned, structs.TypeRebalanceStarted, structs.TypeNodeDrain)
 
 	simulateClients(t, s, nodes[1], nodes[2])
@@ -430,6 +441,7 @@ func TestRebalancer_SecretOnlyOnLeader(t *testing.T) {
 			node := rebalanceNode(t, s, "n-1")
 
 			// The loop runs on the leader.
+			must.True(t, s.rebalancer.Running())
 			must.Wait(t, wait.InitialSuccess(
 				wait.BoolFunc(func() bool { return s.rebalancer.Status() != nil }),
 				wait.Timeout(10*time.Second),
@@ -441,10 +453,8 @@ func TestRebalancer_SecretOnlyOnLeader(t *testing.T) {
 			must.NoError(t, s.revokeLeadership())
 			must.Eq(t, "", s.getRebalancerSecret())
 
-			// The loop stopped: no pass runs any more.
-			last := s.rebalancer.Status().LastPass
-			time.Sleep(3 * interval)
-			must.Eq(t, last, s.rebalancer.Status().LastPass)
+			// The loop stopped.
+			must.False(t, s.rebalancer.Running())
 
 			// The old secret is no identity: refused with ACLs, anonymous
 			// without.
@@ -519,11 +529,12 @@ func TestRebalancerApplier_NotLeader(t *testing.T) {
 	must.Eq(t, structs.NodeSchedulingEligible, out.SchedulingEligibility)
 }
 
-// TestRebalancerApplier_CancelDrain checks that CancelDrain cancels a
-// running drain of the rebalancer and makes the node eligible, and writes
-// nothing for a drain that completed since, or that is not the
-// rebalancer's.
-func TestRebalancerApplier_CancelDrain(t *testing.T) {
+// TestRebalancerApplier_DrainGuard checks that the servers apply a start
+// of the rebalancer only to a node that is not draining, and a cancel only
+// to a node that still drains under the rebalancer's drain: a drain that
+// started, completed or was taken over since the snapshot of the pass is
+// refused with ErrRebalanceDrainChanged, and nothing is written.
+func TestRebalancerApplier_DrainGuard(t *testing.T) {
 	ci.Parallel(t)
 
 	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
@@ -537,12 +548,41 @@ func TestRebalancerApplier_CancelDrain(t *testing.T) {
 		must.NoError(t, err)
 		return out
 	}
+	// withAlloc registers a node with a running allocation, so that its
+	// drain does not complete.
+	withAlloc := func(name string) *structs.Node {
+		n := rebalanceNode(t, s, name)
+		rebalanceJob(t, s, 1, func(job *structs.Job) []*structs.Allocation {
+			return []*structs.Allocation{rebalanceAlloc(job, 0, n, 500, 256)}
+		})
+		return n
+	}
+	operatorDrain := func(nodeID string) {
+		must.NoError(t, s.RPC("Node.UpdateDrain", &structs.NodeUpdateDrainRequest{
+			NodeID:        nodeID,
+			DrainStrategy: &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}},
+			Meta:          map[string]string{"message": "maintenance"},
+			WriteRequest:  structs.WriteRequest{Region: "global"},
+		}, &structs.NodeDrainUpdateResponse{}))
+	}
 
-	// A running drain: its allocation keeps running.
-	running := rebalanceNode(t, s, "running")
-	rebalanceJob(t, s, 1, func(job *structs.Job) []*structs.Allocation {
-		return []*structs.Allocation{rebalanceAlloc(job, 0, running, 500, 256)}
-	})
+	// endpointRefuses sends a start or a cancel as the rebalancer and checks
+	// that the endpoint refuses it at its snapshot, before Raft: the FSM
+	// would name the node in its error.
+	endpointRefuses := func(nodeID string, start bool) {
+		t.Helper()
+		args := &structs.NodeUpdateDrainRequest{NodeID: nodeID, MarkEligible: !start, Meta: startMeta,
+			WriteRequest: structs.WriteRequest{Region: "global", AuthToken: s.getRebalancerSecret()}}
+		if start {
+			args.DrainStrategy = &structs.DrainStrategy{DrainSpec: structs.DrainSpec{IgnoreSystemJobs: true}}
+		}
+		err := s.RPC("Node.UpdateDrain", args, &structs.NodeDrainUpdateResponse{})
+		must.EqError(t, err, structs.ErrRebalanceDrainChanged.Error())
+	}
+
+	// A running drain of the rebalancer is canceled and the node made
+	// eligible.
+	running := withAlloc("running")
 	must.NoError(t, applier.StartDrain(running.ID, startMeta))
 	must.NoError(t, applier.CancelDrain(running.ID, cancelMeta))
 	out := node(running.ID)
@@ -552,7 +592,23 @@ func TestRebalancerApplier_CancelDrain(t *testing.T) {
 	must.Eq(t, structs.RebalancerAccessorID, out.LastDrain.AccessorID)
 	must.MapEq(t, cancelMeta, out.LastDrain.Meta)
 
-	// A drain of a node without allocations completes at once.
+	// A start on a node that someone else drained since the snapshot.
+	drained := withAlloc("drained")
+	operatorDrain(drained.ID)
+	must.ErrorIs(t, applier.StartDrain(drained.ID, startMeta), structs.ErrRebalanceDrainChanged)
+	endpointRefuses(drained.ID, true)
+	out = node(drained.ID)
+	must.NotNil(t, out.DrainStrategy)
+	must.Eq(t, time.Hour, out.DrainStrategy.Deadline)
+	must.Eq(t, "", out.LastDrain.AccessorID)
+	must.MapEq(t, map[string]string{"message": "maintenance"}, out.LastDrain.Meta)
+
+	// A start on a node the rebalancer drains already.
+	must.NoError(t, applier.StartDrain(running.ID, startMeta))
+	must.ErrorIs(t, applier.StartDrain(running.ID, startMeta), structs.ErrRebalanceDrainChanged)
+
+	// A cancel of a drain that completed since: a drain of a node without
+	// allocations completes at once.
 	completed := rebalanceNode(t, s, "completed")
 	must.NoError(t, applier.StartDrain(completed.ID, startMeta))
 	must.Wait(t, wait.InitialSuccess(
@@ -563,26 +619,124 @@ func TestRebalancerApplier_CancelDrain(t *testing.T) {
 		wait.Timeout(10*time.Second),
 		wait.Gap(20*time.Millisecond),
 	))
-	must.ErrorContains(t, applier.CancelDrain(completed.ID, cancelMeta), "no longer under its rebalance drain")
+	must.ErrorIs(t, applier.CancelDrain(completed.ID, cancelMeta), structs.ErrRebalanceDrainChanged)
+	endpointRefuses(completed.ID, false)
 	out = node(completed.ID)
 	must.Eq(t, structs.NodeSchedulingIneligible, out.SchedulingEligibility)
 	must.Eq(t, structs.DrainStatusComplete, out.LastDrain.Status)
 	must.MapEq(t, startMeta, out.LastDrain.Meta)
 
-	// An operator's drain.
-	operator := rebalanceNode(t, s, "operator")
-	rebalanceJob(t, s, 1, func(job *structs.Job) []*structs.Allocation {
-		return []*structs.Allocation{rebalanceAlloc(job, 0, operator, 500, 256)}
-	})
-	must.NoError(t, s.RPC("Node.UpdateDrain", &structs.NodeUpdateDrainRequest{
-		NodeID:        operator.ID,
-		DrainStrategy: &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}},
-		WriteRequest:  structs.WriteRequest{Region: "global"},
-	}, &structs.NodeDrainUpdateResponse{}))
-	must.ErrorContains(t, applier.CancelDrain(operator.ID, cancelMeta), "no longer under its rebalance drain")
-	out = node(operator.ID)
+	// A cancel of a drain an operator took over since.
+	takenOver := withAlloc("taken-over")
+	must.NoError(t, applier.StartDrain(takenOver.ID, startMeta))
+	operatorDrain(takenOver.ID)
+	must.ErrorIs(t, applier.CancelDrain(takenOver.ID, cancelMeta), structs.ErrRebalanceDrainChanged)
+	endpointRefuses(takenOver.ID, false)
+	out = node(takenOver.ID)
 	must.NotNil(t, out.DrainStrategy)
 	must.Eq(t, structs.NodeSchedulingIneligible, out.SchedulingEligibility)
+	must.Eq(t, "", out.LastDrain.AccessorID)
+}
+
+// TestRebalancerApplier_MarkEligible checks that the rebalancer makes a
+// node eligible through Node.UpdateEligibility as itself, audited, and that
+// neither its drains nor its eligibility changes put its secret into the
+// Raft log.
+func TestRebalancerApplier_MarkEligible(t *testing.T) {
+	ci.Parallel(t)
+
+	sink := &auditSink{}
+	s, root, cleanup := TestACLServer(t, withAuditSink(sink))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	secret := s.getRebalancerSecret()
+	must.NotEq(t, "", secret)
+
+	n := rebalanceNode(t, s, "n-1")
+	must.NoError(t, s.RPC("Node.UpdateEligibility", &structs.NodeUpdateEligibilityRequest{
+		NodeID: n.ID, Eligibility: structs.NodeSchedulingIneligible,
+		WriteRequest: structs.WriteRequest{Region: "global", AuthToken: root.SecretID},
+	}, &structs.NodeEligibilityUpdateResponse{}))
+
+	applier := &rebalancerApplier{srv: s}
+	sink.take()
+	must.NoError(t, applier.MarkEligible(n.ID))
+	out, err := s.State().NodeByID(nil, n.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.NodeSchedulingEligible, out.SchedulingEligibility)
+	records := sink.take()
+	must.Len(t, 1, records)
+	must.Eq[any](t, "Node.UpdateEligibility", records[0]["operation"])
+	must.Eq[any](t, structs.RebalancerAccessorID, records[0]["accessor_id"])
+	must.Eq[any](t, "success", records[0]["result"])
+
+	must.NoError(t, applier.StartDrain(n.ID, map[string]string{structs.DrainMetaRebalance: "true"}))
+
+	// The Raft log holds no request with the secret.
+	var store raft.LogStore = s.raftInmem
+	if store == nil {
+		store = s.raftStore
+	}
+	first, err := store.FirstIndex()
+	must.NoError(t, err)
+	last, err := store.LastIndex()
+	must.NoError(t, err)
+	seen := map[structs.MessageType]int{}
+	for i := first; i <= last; i++ {
+		var entry raft.Log
+		must.NoError(t, store.GetLog(i, &entry))
+		if entry.Type != raft.LogCommand || len(entry.Data) == 0 {
+			continue
+		}
+		msgType := structs.MessageType(entry.Data[0])
+		var wr structs.WriteRequest
+		switch msgType {
+		case structs.NodeUpdateEligibilityRequestType:
+			var req structs.NodeUpdateEligibilityRequest
+			must.NoError(t, structs.Decode(entry.Data[1:], &req))
+			wr = req.WriteRequest
+		case structs.NodeUpdateDrainRequestType:
+			var req structs.NodeUpdateDrainRequest
+			must.NoError(t, structs.Decode(entry.Data[1:], &req))
+			wr = req.WriteRequest
+		default:
+			continue
+		}
+		seen[msgType]++
+		must.NotEq(t, secret, wr.AuthToken, must.Sprintf("log %d", i))
+		must.Eq(t, "", wr.AuthToken, must.Sprintf("log %d", i))
+	}
+	must.Eq(t, 2, seen[structs.NodeUpdateEligibilityRequestType])
+	must.Eq(t, 1, seen[structs.NodeUpdateDrainRequestType])
+}
+
+// TestRebalancer_MarkCannotBeForged checks that nobody but the rebalancer
+// can mark a drain "rebalancer": no node may register with a reserved
+// accessor as its ID, and the accessor of a drain is never "rebalancer" for
+// a request without the secret.
+func TestRebalancer_MarkCannotBeForged(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, nil)
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+
+	for _, id := range []string{structs.RebalancerAccessorID, "autoscaler", "leader", "anonymous"} {
+		n := mock.Node()
+		n.ID = id
+		err := s.RPC("Node.Register", &structs.NodeRegisterRequest{
+			Node: n, WriteRequest: structs.WriteRequest{Region: "global"},
+		}, &structs.NodeUpdateResponse{})
+		must.ErrorContains(t, err, "is reserved for a built-in identity", must.Sprint(id))
+	}
+
+	for name, identity := range map[string]*structs.AuthenticatedIdentity{
+		"client node": {ClientID: structs.RebalancerAccessorID},
+		"acl token":   {ACLToken: &structs.ACLToken{AccessorID: structs.RebalancerAccessorID}},
+	} {
+		must.Eq(t, "", drainUpdatedBy(identity), must.Sprint(name))
+	}
+	must.Eq(t, "node-1", drainUpdatedBy(&structs.AuthenticatedIdentity{ClientID: "node-1"}))
 }
 
 // TestCallWithTimeout checks that a write of the rebalancer that hangs
@@ -601,7 +755,7 @@ func TestCallWithTimeout(t *testing.T) {
 		<-release
 		return nil
 	})
-	must.ErrorContains(t, err, "Node.UpdateDrain: no answer within 50ms")
+	must.ErrorContains(t, err, "Node.UpdateDrain: no answer within 50ms, the outcome of the write is unknown")
 	must.Less(t, 5*time.Second, time.Since(start))
 }
 
@@ -618,7 +772,7 @@ func TestServer_ShutdownWithoutRebalancer(t *testing.T) {
 }
 
 // TestRebalancer_ReloadEnables checks that a reload switches the loop on
-// and off.
+// with its interval, and off.
 func TestRebalancer_ReloadEnables(t *testing.T) {
 	ci.Parallel(t)
 
@@ -626,12 +780,17 @@ func TestRebalancer_ReloadEnables(t *testing.T) {
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
 	must.False(t, s.config.Rebalancer.Enabled)
+	must.False(t, s.rebalancer.Running())
 
 	// One node: the pool is skipped, which the first pass publishes.
 	rebalanceNode(t, s, "n-1")
 	sub := subscribeAll(t, s, structs.TopicRebalance)
 
 	const interval = 100 * time.Millisecond
+	// The ticker of the loop may fire a few microseconds before a full
+	// interval by the clock of time.Now (99.97ms was seen): the bounds
+	// allow a tenth of the interval.
+	const minGap = interval - interval/10
 	reload := func(enabled bool) {
 		cfg := s.GetConfig().Copy()
 		cfg.Rebalancer = rebalancer.DefaultConfig()
@@ -639,22 +798,36 @@ func TestRebalancer_ReloadEnables(t *testing.T) {
 		cfg.Rebalancer.Interval = interval
 		must.NoError(t, s.Reload(cfg))
 	}
-
-	must.Nil(t, s.rebalancer.Status())
-	reload(true)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*interval)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	skipped := false
-	for !skipped {
-		events, err := sub.Next(ctx)
-		must.NoError(t, err, must.Sprint("no RebalanceSkipped within two intervals"))
-		for _, e := range events.Events {
-			skipped = skipped || e.Type == structs.TypeRebalanceSkipped
+	nextSkip := func() *structs.RebalanceEvent {
+		for {
+			events, err := sub.Next(ctx)
+			must.NoError(t, err, must.Sprint("no RebalanceSkipped"))
+			for _, e := range events.Events {
+				if e.Type == structs.TypeRebalanceSkipped {
+					return e.Payload.(*structs.RebalanceEvent)
+				}
+			}
 		}
 	}
 
+	must.Nil(t, s.rebalancer.Status())
+	reloaded := time.Now()
+	reload(true)
+	must.True(t, s.rebalancer.Running())
+	first := nextSkip()
+	must.StrContains(t, first.Reason, "1 schedulable nodes")
+	must.GreaterEq(t, minGap, first.Time.Sub(reloaded), must.Sprint("the first pass waits one interval"))
+
+	// A second node changes the skip, which the next pass publishes.
+	rebalanceNode(t, s, "n-2")
+	second := nextSkip()
+	must.StrContains(t, second.Reason, "2 schedulable nodes")
+	gap := second.Time.Sub(first.Time)
+	must.GreaterEq(t, minGap, gap)
+	must.Less(t, 10*time.Second, gap, must.Sprint("the interval is the reloaded one, not the default of 5m"))
+
 	reload(false)
-	last := s.rebalancer.Status().LastPass
-	time.Sleep(3 * interval)
-	must.Eq(t, last, s.rebalancer.Status().LastPass)
+	must.False(t, s.rebalancer.Running())
 }

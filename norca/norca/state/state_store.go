@@ -1069,6 +1069,11 @@ func upsertNodeTxn(txn *txn, index uint64, node *structs.Node, opts ...NodeUpser
 		node.Events = []*structs.NodeEvent{nodeEvent}
 		// The mark is the server's, like the events: a client cannot set it.
 		node.Resync = nil
+		// Norca: nor can a client bring a drain marked as the rebalancer's,
+		// which only the rebalancer's own request writes.
+		if node.LastDrain != nil && node.LastDrain.AccessorID == structs.RebalancerAccessorID {
+			node.LastDrain = nil
+		}
 		node.CreateIndex = index
 		node.ModifyIndex = index
 	}
@@ -1247,6 +1252,16 @@ func (s *StateStore) updateNodeDrainImpl(txn *txn, index uint64, nodeID string,
 
 	// Copy the existing node
 	existingNode := existing.(*structs.Node)
+
+	// Norca: a start or a cancel of the rebalancer applies only to the
+	// drain it read; the endpoint checked its snapshot, this check closes
+	// the window up to the apply.
+	if accessorId == structs.RebalancerAccessorID && !drainCompleted {
+		if err := existingNode.CheckRebalanceDrainUpdate(drain != nil); err != nil {
+			return fmt.Errorf("node %s: %w", nodeID, err)
+		}
+	}
+
 	updatedNode := existingNode.Copy()
 	updatedNode.StatusUpdatedAt = updatedAt
 

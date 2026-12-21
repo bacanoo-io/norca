@@ -121,6 +121,12 @@ var _ rebalancer.Applier = (*rebalancerApplier)(nil)
 
 // StartDrain starts a drain of the node with the meta, never forced and
 // leaving the system jobs.
+//
+// Node.UpdateDrain applies a start of the rebalancer only to a node that is
+// not draining, and a cancel only to a node that still drains under the
+// rebalancer's drain, at its snapshot and again at the Raft apply. A drain
+// that started, completed or was taken over since the pass read the node
+// gives structs.ErrRebalanceDrainChanged, and nothing is written.
 func (a *rebalancerApplier) StartDrain(nodeID string, meta map[string]string) error {
 	args := &structs.NodeUpdateDrainRequest{
 		NodeID: nodeID,
@@ -133,23 +139,8 @@ func (a *rebalancerApplier) StartDrain(nodeID string, meta map[string]string) er
 }
 
 // CancelDrain cancels the drain of the node, makes it eligible and replaces
-// the meta of the drain with meta. It writes nothing, and returns an error,
-// unless the node is still draining under the drain of the rebalancer: a
-// drain that completed or was taken over since the snapshot of the pass is
-// not the rebalancer's to cancel.
+// the meta of the drain with meta.
 func (a *rebalancerApplier) CancelDrain(nodeID string, meta map[string]string) error {
-	if _, err := a.leaderSecret(); err != nil {
-		return err
-	}
-	node, err := a.srv.State().NodeByID(nil, nodeID)
-	if err != nil {
-		return err
-	}
-	if node == nil || node.DrainStrategy == nil || node.LastDrain == nil ||
-		node.LastDrain.AccessorID != structs.RebalancerAccessorID {
-		return fmt.Errorf("node %s is no longer under its rebalance drain, nothing written", nodeID)
-	}
-
 	args := &structs.NodeUpdateDrainRequest{
 		NodeID:        nodeID,
 		DrainStrategy: nil,
@@ -190,14 +181,19 @@ func (a *rebalancerApplier) write(method string, args any, wr *structs.WriteRequ
 	wr.Region = a.srv.Region()
 	wr.AuthToken = secret
 
-	return callWithTimeout(rebalancerWriteTimeout, method, func() error {
+	err = callWithTimeout(rebalancerWriteTimeout, method, func() error {
 		return a.srv.RPC(method, args, reply)
 	})
+	// The error of an RPC keeps only its text.
+	if structs.IsErrRebalanceDrainChanged(err) {
+		return structs.ErrRebalanceDrainChanged
+	}
+	return err
 }
 
 // callWithTimeout runs call and returns its error, or an error once timeout
-// passed. A call that times out goes on in the background; its result is
-// dropped.
+// passed. A call that times out goes on in the background and may still
+// apply; its result is dropped.
 func callWithTimeout(timeout time.Duration, method string, call func() error) error {
 	done := make(chan error, 1)
 	go func() { done <- call() }()
@@ -208,7 +204,7 @@ func callWithTimeout(timeout time.Duration, method string, call func() error) er
 	case err := <-done:
 		return err
 	case <-timer.C:
-		return fmt.Errorf("%s: no answer within %s", method, timeout)
+		return fmt.Errorf("%s: no answer within %s, the outcome of the write is unknown", method, timeout)
 	}
 }
 

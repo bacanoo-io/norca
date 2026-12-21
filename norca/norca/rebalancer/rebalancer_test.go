@@ -924,6 +924,7 @@ func TestRebalancer_OffRunsNothing(t *testing.T) {
 	must.NoError(t, err)
 	r.SetLeader(true)
 	t.Cleanup(func() { r.SetLeader(false) })
+	must.False(t, r.Running())
 
 	time.Sleep(3*cfg.Interval + 20*time.Millisecond)
 	must.Eq(t, int32(0), snapshots.Load())
@@ -933,11 +934,19 @@ func TestRebalancer_OffRunsNothing(t *testing.T) {
 	on := cfg.Copy()
 	on.Enabled = true
 	r.SetConfig(on)
+	must.True(t, r.Running())
 	must.Wait(t, waitUntil(func() bool { return snapshots.Load() > 0 }))
 	r.SetConfig(cfg)
+	must.False(t, r.Running())
 	stopped := snapshots.Load()
 	time.Sleep(3 * cfg.Interval)
 	must.Eq(t, stopped, snapshots.Load())
+
+	// Losing leadership stops it as well.
+	r.SetConfig(on)
+	must.True(t, r.Running())
+	r.SetLeader(false)
+	must.False(t, r.Running())
 }
 
 func TestRebalancer_StatusIsCopy(t *testing.T) {
@@ -1045,6 +1054,60 @@ func TestReconcile_FailedStartKeepsSlot(t *testing.T) {
 	must.Eq(t, []string{reasonMaxConcurrent}, skipOf(st, "a-1"), must.Sprint("the failed start may have applied: it keeps its slot"))
 	must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceStarted))
 	must.Eq(t, "rebalancer: starting the drain of node "+uid("b-1")+": raft apply timed out", c.r.Status().LastError)
+}
+
+// TestReconcile_DrainChangedIsSkip checks that a start or a cancel the
+// servers refuse because the drain of the node changed since the snapshot
+// of the pass is a skip of the node, not an error of the pass.
+func TestReconcile_DrainChangedIsSkip(t *testing.T) {
+	ci.Parallel(t)
+
+	changed := fmt.Errorf("rpc: %w", structs.ErrRebalanceDrainChanged)
+	skipsOf := func(c *ctlHarness, name string) []string {
+		var reasons []string
+		for _, ev := range c.pub.Of(structs.TypeRebalanceSkipped) {
+			if ev.NodeID == uid(name) {
+				reasons = append(reasons, ev.Reason)
+			}
+		}
+		return reasons
+	}
+
+	t.Run("start", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.fragmentedUnit("default", "dc1", "a", 1000)
+		c.applier.fail = map[string]error{"StartDrain": changed}
+		c.start()
+
+		st := c.pass()
+
+		must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+		must.Eq(t, "", st.LastError)
+		must.Eq(t, "", c.r.Status().LastError)
+		must.Eq(t, []string{reasonStartChanged}, skipOf(st, "a-1"))
+		must.SliceEmpty(t, st.Drains)
+		must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceStarted))
+		must.Eq(t, []string{reasonStartChanged}, skipsOf(c, "a-1"))
+	})
+
+	t.Run("cancel", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.fragmentedUnit("default", "dc1", "a", 1000)
+		c.start()
+		c.pass()
+		must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+
+		c.applier.fail = map[string]error{"CancelDrain": changed}
+		c.advance(2 * time.Hour)
+		st := c.pass()
+
+		must.Len(t, 1, c.applier.CallsOf("CancelDrain"))
+		must.Eq(t, "", st.LastError)
+		must.Eq(t, []string{reasonCancelChanged}, skipOf(st, "a-1"))
+		must.SliceEmpty(t, st.Drains, must.Sprint("the drain is no longer the rebalancer's running drain"))
+		must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceCanceled))
+		must.Eq(t, []string{reasonCancelChanged}, skipsOf(c, "a-1"))
+	})
 }
 
 func TestReconcile_WriteErrorPassGoesOn(t *testing.T) {

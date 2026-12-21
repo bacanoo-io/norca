@@ -3,6 +3,9 @@
 
 package structs
 
+// AutoscalerAccessorID is the identity the built-in autoscaler acts as.
+const AutoscalerAccessorID = "autoscaler"
+
 const (
 	// TopicScaling is the event stream topic of the decisions of the
 	// built-in autoscaler. Its events are not written to Raft; they are

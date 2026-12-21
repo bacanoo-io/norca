@@ -588,47 +588,50 @@ func TestBuildView_OptInBothVersions(t *testing.T) {
 func TestBuildView_Cooldown(t *testing.T) {
 	ci.Parallel(t)
 
-	lastDrain := func(accessor string, meta map[string]string, startedAt time.Time) func(*structs.Node) {
-		return func(n *structs.Node) {
-			n.LastDrain = &structs.DrainMetadata{
-				StartedAt: startedAt, UpdatedAt: startedAt, Status: structs.DrainStatusComplete,
-				AccessorID: accessor, Meta: meta,
-			}
-		}
-	}
 	rebalance := map[string]string{structs.DrainMetaRebalance: "true"}
 
 	cases := []struct {
 		name string
-		node func(*structs.Node)
-		want string
+		// accessor, meta and startedAt are those of the last drain of n-1,
+		// which completed and left the node eligible.
+		accessor  string
+		meta      map[string]string
+		startedAt time.Time
+		want      string
 	}{
 		{
-			name: "own drain an hour ago",
-			node: lastDrain("rebalancer", rebalance, viewNow.Add(-time.Hour)),
+			name:     "own drain an hour ago",
+			accessor: "rebalancer", meta: rebalance, startedAt: viewNow.Add(-time.Hour),
 			want: "in cooldown until 2026-12-21T17:00:00Z",
 		},
 		{
-			name: "operator drain",
-			node: lastDrain("operator", rebalance, viewNow.Add(-time.Hour)),
+			name:     "operator drain",
+			accessor: "operator", meta: rebalance, startedAt: viewNow.Add(-time.Hour),
 		},
 		{
-			name: "rebalancer accessor without the meta",
-			node: lastDrain("rebalancer", map[string]string{"reason": "x"}, viewNow.Add(-time.Hour)),
+			name:     "rebalancer accessor without the meta",
+			accessor: "rebalancer", meta: map[string]string{"reason": "x"}, startedAt: viewNow.Add(-time.Hour),
 		},
 		{
-			name: "cooldown over",
-			node: lastDrain("rebalancer", rebalance, viewNow.Add(-6*time.Hour)),
+			name:     "cooldown over",
+			accessor: "rebalancer", meta: rebalance, startedAt: viewNow.Add(-6 * time.Hour),
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newViewHarness(t)
 			h.cfg.NodeCooldown = 6 * time.Hour
-			h.addNode("n-1", "default", "dc1", tc.node)
+			n := h.addNode("n-1", "default", "dc1")
 			h.addNodes("o", "default", "dc1", 2)
 			job := h.addJob("web")
 			h.addAlloc("a-1", "n-1", job)
+
+			// The drain is written as the endpoint and the drainer write it:
+			// a node that registers cannot bring a drain of the rebalancer.
+			must.NoError(t, h.store.UpdateNodeDrain(structs.MsgTypeTestSetup, h.next(), n.ID,
+				&structs.DrainStrategy{}, false, tc.startedAt.Unix(), nil, tc.meta, tc.accessor))
+			must.NoError(t, h.store.BatchUpdateNodeDrain(structs.MsgTypeTestSetup, h.next(), tc.startedAt.Unix(),
+				map[string]*structs.DrainUpdate{n.ID: {MarkEligible: true}}, nil))
 
 			must.Eq(t, tc.want, viewNode(t, h.view(), "n-1").NotCandidate)
 		})

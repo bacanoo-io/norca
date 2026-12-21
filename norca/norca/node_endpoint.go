@@ -136,6 +136,10 @@ func (n *Node) Register(args *structs.NodeRegisterRequest, reply *structs.NodeUp
 	if args.Node.ID == "" {
 		return fmt.Errorf("missing node ID for client registration")
 	}
+	if structs.IsReservedAccessorID(args.Node.ID) {
+		// A node that drains itself marks the drain with its ID.
+		return fmt.Errorf("node ID %q is reserved for a built-in identity of the servers", args.Node.ID)
+	}
 	if args.Node.Datacenter == "" {
 		return fmt.Errorf("missing datacenter for client registration")
 	}
@@ -957,6 +961,15 @@ func (n *Node) UpdateDrain(args *structs.NodeUpdateDrainRequest,
 	}
 	args.AuthToken = ""
 
+	// The rebalancer starts a drain only on a node that is not draining and
+	// cancels only its own running drain, as it read them; the FSM checks
+	// the same at the apply.
+	if args.UpdatedBy == structs.RebalancerAccessorID {
+		if err := node.CheckRebalanceDrainUpdate(args.DrainStrategy != nil); err != nil {
+			return err
+		}
+	}
+
 	// Commit this update via Raft
 	_, index, err := n.srv.raftApply(structs.NodeUpdateDrainRequestType, args)
 	if err != nil {
@@ -985,8 +998,18 @@ func (n *Node) UpdateDrain(args *structs.NodeUpdateDrainRequest,
 
 // drainUpdatedBy is who made a drain update, for Node.LastDrain.AccessorID:
 // the accessor ID of an ACL token, the ID of a client node draining itself, or
-// "alloc:<ID>" for a workload identity. Empty without ACLs.
+// "alloc:<ID>" for a workload identity. Empty without ACLs. It is never
+// "rebalancer": only a request with the rebalancer's secret carries that
+// mark, and Node.UpdateDrain recognizes it by the secret.
 func drainUpdatedBy(identity *structs.AuthenticatedIdentity) string {
+	if id := drainIdentity(identity); id != structs.RebalancerAccessorID {
+		return id
+	}
+	return ""
+}
+
+// drainIdentity is the identity drainUpdatedBy reads.
+func drainIdentity(identity *structs.AuthenticatedIdentity) string {
 	switch {
 	case identity == nil:
 		return ""
@@ -1082,6 +1105,9 @@ func (n *Node) UpdateEligibility(args *structs.NodeUpdateEligibilityRequest,
 		n.logger.Info("node transitioning to ineligible state", "node_id", node.ID)
 		args.NodeEvent.SetMessage(NodeEligibilityEventIneligible)
 	}
+
+	// Keep the token out of the raft log.
+	args.AuthToken = ""
 
 	// Commit this update via Raft
 	outErr, index, err := n.srv.raftApply(structs.NodeUpdateEligibilityRequestType, args)

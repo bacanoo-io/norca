@@ -3,6 +3,11 @@
 
 package structs
 
+import (
+	"errors"
+	"strings"
+)
+
 const (
 	// RebalanceScopeDatacenter narrows the replacements of a group to the
 	// datacenter of the drained node.
@@ -14,6 +19,49 @@ const (
 
 // RebalancerAccessorID is the identity the rebalancer acts as.
 const RebalancerAccessorID = "rebalancer"
+
+// ErrRebalanceDrainChanged refuses a start or a cancel of a drain by the
+// rebalancer when the drain of the node changed since the rebalancer read
+// it: a start applies only to a node that is not draining, a cancel only to
+// a node that still drains under the rebalancer's drain.
+var ErrRebalanceDrainChanged = errors.New("the drain of the node changed since the rebalancer read it")
+
+// IsErrRebalanceDrainChanged returns whether err is, or carries the text
+// of, ErrRebalanceDrainChanged; an error that crossed an RPC keeps only its
+// text.
+func IsErrRebalanceDrainChanged(err error) bool {
+	return err != nil && (errors.Is(err, ErrRebalanceDrainChanged) ||
+		strings.Contains(err.Error(), ErrRebalanceDrainChanged.Error()))
+}
+
+// CheckRebalanceDrainUpdate returns ErrRebalanceDrainChanged unless a drain
+// update by the rebalancer applies to n as it is: a start (start true) only
+// when n is not draining, a cancel only while n drains under the
+// rebalancer's drain.
+func (n *Node) CheckRebalanceDrainUpdate(start bool) error {
+	if start {
+		if n.DrainStrategy != nil {
+			return ErrRebalanceDrainChanged
+		}
+		return nil
+	}
+	if n.DrainStrategy == nil || n.LastDrain == nil || n.LastDrain.AccessorID != RebalancerAccessorID {
+		return ErrRebalanceDrainChanged
+	}
+	return nil
+}
+
+// IsReservedAccessorID returns whether id is the accessor of a built-in
+// identity of the servers: the rebalancer, the built-in autoscaler, the
+// leader and the anonymous token. No node may register with such an ID: a
+// node that drains itself marks the drain with its ID.
+func IsReservedAccessorID(id string) bool {
+	switch id {
+	case RebalancerAccessorID, AutoscalerAccessorID, LeaderACLToken.AccessorID, AnonymousACLToken.AccessorID:
+		return true
+	}
+	return false
+}
 
 // NodeMetaRebalanceProtect is the node meta key that keeps the rebalancer
 // from draining a node ("true").

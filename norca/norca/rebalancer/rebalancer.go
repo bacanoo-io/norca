@@ -32,6 +32,8 @@ const (
 	reasonRestoreNoCompletion = "not restored: the node events no longer cover its rebalance drain from its start to its completion"
 	reasonDryRunRestore       = "not restored in dry_run"
 	reasonDryRunCancel        = "not canceled in dry_run: "
+	reasonStartChanged        = "not started: the node started draining since the pass read it"
+	reasonCancelChanged       = "not canceled: the drain completed or changed since the pass read it"
 )
 
 // Applier writes the decisions of a pass to the region. It writes no
@@ -239,6 +241,14 @@ func (r *Rebalancer) SetConfig(cfg *Config) {
 	if stopped != nil {
 		<-stopped
 	}
+}
+
+// Running returns whether the loop runs. SetLeader and SetConfig change it
+// before they return.
+func (r *Rebalancer) Running() bool {
+	r.l.Lock()
+	defer r.l.Unlock()
+	return r.cancel != nil
 }
 
 // Status returns a copy of the status of the last pass, nil before the
@@ -491,7 +501,15 @@ func (p *pass) supervise() error {
 		}
 		meta := maps.Clone(n.LastDrain.Meta)
 		meta[structs.DrainMetaRebalanceCancelReason] = reason
-		if err := p.r.deps.Applier.CancelDrain(n.ID, meta); err != nil {
+		err = p.r.deps.Applier.CancelDrain(n.ID, meta)
+		if errors.Is(err, structs.ErrRebalanceDrainChanged) {
+			// The drain completed or was taken over since the snapshot:
+			// nothing was written, and it is no running drain of ours.
+			p.r.logger.Info("did not cancel a rebalance drain that changed since the pass read it", "node_id", n.ID)
+			p.skip(nodeSkip(n, reasonCancelChanged))
+			continue
+		}
+		if err != nil {
 			p.errs = append(p.errs, fmt.Errorf("rebalancer: canceling the drain of node %s: %w", n.ID, err))
 			p.drains = append(p.drains, drainStatus(n))
 			continue
@@ -683,8 +701,14 @@ func (p *pass) planAndStart() error {
 		meta := startMeta(plan)
 		err := p.r.deps.Applier.StartDrain(plan.NodeID, meta)
 		// A failed start keeps its slot: an ambiguous error of Raft or the
-		// RPC may still have started the drain.
+		// RPC may still have started the drain, and a node that started
+		// draining since the snapshot drains now.
 		started++
+		if errors.Is(err, structs.ErrRebalanceDrainChanged) {
+			p.r.logger.Info("did not start a rebalance drain: the node started draining since the pass read it", "node_id", plan.NodeID)
+			p.skip(Skip{NodePool: plan.NodePool, Datacenter: plan.Datacenter, NodeID: plan.NodeID, Reason: reasonStartChanged})
+			continue
+		}
 		if err != nil {
 			p.errs = append(p.errs, fmt.Errorf("rebalancer: starting the drain of node %s: %w", plan.NodeID, err))
 			continue

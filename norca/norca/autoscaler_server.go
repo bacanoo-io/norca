@@ -27,7 +27,7 @@ var (
 	// It is never stored in the state store; the leader recognizes it by the
 	// in-memory secret generated when leadership is established.
 	autoscalerACLToken = &structs.ACLToken{
-		AccessorID: "autoscaler",
+		AccessorID: structs.AutoscalerAccessorID,
 		Name:       "Built-in autoscaler",
 		Type:       structs.ACLClientToken,
 	}

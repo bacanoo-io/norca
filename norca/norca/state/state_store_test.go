@@ -1879,6 +1879,163 @@ func TestStateStore_UpdateNodeDrain_TakesOverRebalanceDrain(t *testing.T) {
 	}
 }
 
+// TestStateStore_UpdateNodeDrain_RebalancerGuard checks that a start of a
+// drain by the rebalancer applies only to a node that is not draining, and
+// its cancel only to a node that still drains under its drain: a drain that
+// started, completed or was taken over since the rebalancer read the node
+// refuses the update with ErrRebalanceDrainChanged and keeps the node as it
+// is.
+func TestStateStore_UpdateNodeDrain_RebalancerGuard(t *testing.T) {
+	ci.Parallel(t)
+
+	startMeta := map[string]string{structs.DrainMetaRebalance: "true"}
+	cancelMeta := map[string]string{structs.DrainMetaRebalance: "true", structs.DrainMetaRebalanceCancelReason: "timeout"}
+	rebalanceDrain := &structs.DrainStrategy{DrainSpec: structs.DrainSpec{IgnoreSystemJobs: true}}
+	operatorDrain := &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}
+
+	cases := []struct {
+		name string
+		// setup brings the node into its state before the update.
+		setup func(t *testing.T, store *StateStore, nodeID string)
+		// start or cancel by the rebalancer.
+		start   bool
+		refused bool
+	}{
+		{name: "start on a node that does not drain", start: true},
+		{
+			name: "start on a node an operator drains",
+			setup: func(t *testing.T, store *StateStore, nodeID string) {
+				must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1001, nodeID, operatorDrain.Copy(), false,
+					time.Now().Unix(), nil, nil, "ops"))
+			},
+			start: true, refused: true,
+		},
+		{
+			name: "start on a node the rebalancer drains",
+			setup: func(t *testing.T, store *StateStore, nodeID string) {
+				must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1001, nodeID, rebalanceDrain.Copy(), false,
+					time.Now().Unix(), nil, startMeta, structs.RebalancerAccessorID))
+			},
+			start: true, refused: true,
+		},
+		{
+			name: "cancel of a running drain of the rebalancer",
+			setup: func(t *testing.T, store *StateStore, nodeID string) {
+				must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1001, nodeID, rebalanceDrain.Copy(), false,
+					time.Now().Unix(), nil, startMeta, structs.RebalancerAccessorID))
+			},
+		},
+		{
+			name: "cancel of a completed drain of the rebalancer",
+			setup: func(t *testing.T, store *StateStore, nodeID string) {
+				must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1001, nodeID, rebalanceDrain.Copy(), false,
+					time.Now().Unix(), nil, startMeta, structs.RebalancerAccessorID))
+				must.NoError(t, store.BatchUpdateNodeDrain(structs.MsgTypeTestSetup, 1002, time.Now().Unix(),
+					map[string]*structs.DrainUpdate{nodeID: {}}, nil))
+			},
+			refused: true,
+		},
+		{
+			name: "cancel of a drain an operator took over",
+			setup: func(t *testing.T, store *StateStore, nodeID string) {
+				must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1001, nodeID, rebalanceDrain.Copy(), false,
+					time.Now().Unix(), nil, startMeta, structs.RebalancerAccessorID))
+				must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1002, nodeID, operatorDrain.Copy(), false,
+					time.Now().Unix(), nil, nil, "ops"))
+			},
+			refused: true,
+		},
+		{name: "cancel on a node that does not drain", refused: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := testStateStore(t)
+			node := mock.Node()
+			must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+			if tc.setup != nil {
+				tc.setup(t, store, node.ID)
+			}
+			before, err := store.NodeByID(nil, node.ID)
+			must.NoError(t, err)
+
+			if tc.start {
+				err = store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1010, node.ID, rebalanceDrain.Copy(), false,
+					time.Now().Unix(), nil, startMeta, structs.RebalancerAccessorID)
+			} else {
+				err = store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1010, node.ID, nil, true,
+					time.Now().Unix(), nil, cancelMeta, structs.RebalancerAccessorID)
+			}
+
+			after, lookupErr := store.NodeByID(nil, node.ID)
+			must.NoError(t, lookupErr)
+			if tc.refused {
+				must.ErrorIs(t, err, structs.ErrRebalanceDrainChanged)
+				must.Eq(t, before, after)
+				return
+			}
+			must.NoError(t, err)
+			must.Eq(t, structs.RebalancerAccessorID, after.LastDrain.AccessorID)
+			if tc.start {
+				must.NotNil(t, after.DrainStrategy)
+				must.MapEq(t, startMeta, after.LastDrain.Meta)
+			} else {
+				must.Nil(t, after.DrainStrategy)
+				must.Eq(t, structs.NodeSchedulingEligible, after.SchedulingEligibility)
+				must.MapEq(t, cancelMeta, after.LastDrain.Meta)
+			}
+		})
+	}
+}
+
+// TestStateStore_UpsertNode_DropsRebalanceLastDrain checks that a node that
+// registers for the first time cannot bring a drain marked as the
+// rebalancer's: its LastDrain is dropped. Other drain state stays as the
+// node sent it, and a node that registers again keeps the drain of the
+// state.
+func TestStateStore_UpsertNode_DropsRebalanceLastDrain(t *testing.T) {
+	ci.Parallel(t)
+
+	store := testStateStore(t)
+	drain := &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}
+
+	forged := mock.Node()
+	forged.DrainStrategy = drain.Copy()
+	forged.LastDrain = &structs.DrainMetadata{
+		AccessorID: structs.RebalancerAccessorID,
+		Meta:       map[string]string{structs.DrainMetaRebalance: "true", structs.DrainMetaRebalanceScope: "datacenter"},
+		Status:     structs.DrainStatusDraining,
+	}
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1000, forged))
+	out, err := store.NodeByID(nil, forged.ID)
+	must.NoError(t, err)
+	must.Nil(t, out.LastDrain)
+	must.Eq(t, drain, out.DrainStrategy)
+	must.Eq(t, "", out.RebalanceDrainScope())
+
+	other := mock.Node()
+	other.DrainStrategy = drain.Copy()
+	other.LastDrain = &structs.DrainMetadata{AccessorID: "ops", Meta: map[string]string{"message": "mine"}}
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1001, other))
+	out, err = store.NodeByID(nil, other.ID)
+	must.NoError(t, err)
+	must.NotNil(t, out.LastDrain)
+	must.Eq(t, "ops", out.LastDrain.AccessorID)
+	must.MapEq(t, map[string]string{"message": "mine"}, out.LastDrain.Meta)
+
+	// A node of the state keeps its drain, a drain of the rebalancer too.
+	own := mock.Node()
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1002, own))
+	must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1003, own.ID, drain.Copy(), false,
+		time.Now().Unix(), nil, map[string]string{structs.DrainMetaRebalance: "true"}, structs.RebalancerAccessorID))
+	again := own.Copy()
+	again.DrainStrategy, again.LastDrain = nil, nil
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1004, again))
+	out, err = store.NodeByID(nil, own.ID)
+	must.NoError(t, err)
+	must.NotNil(t, out.LastDrain)
+	must.Eq(t, structs.RebalancerAccessorID, out.LastDrain.AccessorID)
+}
+
 func TestStateStore_AddSingleNodeEvent(t *testing.T) {
 	ci.Parallel(t)
 	require := require.New(t)

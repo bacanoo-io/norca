@@ -39,6 +39,12 @@ func (s *Server) Authenticate(ctx *RPCContext, args structs.RequestWithIdentity)
 
 	switch {
 	case err == nil:
+		// With ACLs disabled no token resolves; the rebalancer's secret
+		// still names its identity, so that its writes are audited as its
+		// own. It grants nothing: ResolveACL returns no ACL then.
+		if aclToken == nil && s.isRebalancerSecret(secretID) {
+			aclToken = rebalancerACLToken
+		}
 		// If ACLs are disabled or we have a non-anonymous token, return that.
 		if aclToken == nil || aclToken != structs.AnonymousACLToken {
 			args.SetIdentity(&structs.AuthenticatedIdentity{ACLToken: aclToken})
