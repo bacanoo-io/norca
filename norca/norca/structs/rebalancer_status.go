@@ -128,3 +128,30 @@ type RebalancerCooldown struct {
 	BackedOff        bool
 	CancelReason     string
 }
+
+// RebalancerMoveRequest asks the leader to move the work off one node by
+// hand. Scope "" is the configured scope.
+type RebalancerMoveRequest struct {
+	NodeID, Scope string
+	DryRun        bool
+	WriteRequest
+}
+
+// RebalancerMoveResponse is the answer to RebalancerMoveRequest.
+type RebalancerMoveResponse struct {
+	Result *RebalancerMoveResult
+	WriteMeta
+}
+
+// RebalancerMoveResult is the outcome of a manual move. Started is set when
+// the drain started; RefusalKind and Refusal are set when the move was
+// refused, "" otherwise. Plan is the simulated drain, nil when the move was
+// refused before the simulation or by it. RequestedBy is the identity that
+// asked, "anonymous" without one.
+type RebalancerMoveResult struct {
+	NodeID, NodeName, Scope string
+	DryRun, Started         bool
+	RequestedBy             string
+	Plan                    *RebalancerPlan
+	RefusalKind, Refusal    string
+}

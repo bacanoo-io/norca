@@ -83,8 +83,9 @@ type Status struct {
 	Enabled, DryRun bool
 	Scope           string
 
-	// Supervising is set when the pass ran with the loop off, only to
-	// supervise the drains of manual moves.
+	// Supervising is set when the pass ran with the rebalancer disabled,
+	// only to supervise and restore its drains, those of manual moves and
+	// those left from before it was disabled.
 	Supervising bool
 
 	// LastPass is when the last pass ran, by the clock of Deps.Now, and
@@ -182,6 +183,13 @@ func (s *Status) Copy() *Status {
 // Reconcile on it: it supervises the rebalance drains, restores the nodes
 // whose drain completed, and starts the drains of the best plans.
 //
+// Disabled, the loop supervises: it runs while drains of the rebalancer
+// exist (a manual move starts one, see Move), cancels and restores them as
+// above, plans and starts nothing, and stops itself once no work of the
+// rebalancer is left (OwnWork). It probes for such work when the server
+// becomes the leader and at a reload, so that a new leader takes over the
+// drains of the old one.
+//
 // The rebalancer touches only its own drains: those whose last drain has
 // the accessor "rebalancer" and the meta norca.rebalance = "true".
 //
@@ -194,8 +202,11 @@ type Rebalancer struct {
 	logger hclog.Logger
 	deps   Deps
 
-	// pass serializes the passes and guards prevSkips and prevEpoch: the
-	// skips of the previous pass, and the epoch of the loop it ran in.
+	// pass serializes the passes and the manual moves, and guards prevSkips
+	// and prevEpoch: the skips of the previous pass, and the epoch of the
+	// loop it ran in. A pass of the loop and a move take their snapshot
+	// while they hold it, so that each sees the drains the other started
+	// (R7). It is taken before l, never while l is held.
 	pass      sync.Mutex
 	prevSkips map[skipKey]struct{}
 	prevEpoch uint64
@@ -211,6 +222,16 @@ type Rebalancer struct {
 	// epoch counts the starts of the loop. A pass of another epoch than
 	// the previous one publishes every skip again.
 	epoch uint64
+
+	// pending asks the loop of a disabled rebalancer to run: set by the
+	// leadership, a reload into disabled and a move that started a drain,
+	// cleared by the loss of leadership and the self-stop of the loop.
+	pending bool
+
+	// moves counts the drains started by manual moves. A loop that found no
+	// work stops itself only when no move started a drain since it read
+	// the count.
+	moves uint64
 }
 
 // New returns the controller of cfg, not running: SetLeader starts it.
@@ -235,22 +256,31 @@ func New(logger hclog.Logger, cfg *Config, deps *Deps) (*Rebalancer, error) {
 	return &Rebalancer{logger: logger.Named("rebalancer"), deps: d, cfg: cfg.Copy()}, nil
 }
 
-// SetLeader starts the loop when the server becomes the leader and the
-// rebalancer is enabled, and stops it when the server loses leadership.
-// Stopping waits for a running pass to end.
+// SetLeader starts the loop when the server becomes the leader, and stops
+// it when the server loses leadership. Disabled, the loop first probes for
+// drains of the rebalancer, and stops itself when there are none. Stopping
+// waits for a running pass and a move in flight to end.
 func (r *Rebalancer) SetLeader(leader bool) {
 	r.l.Lock()
 	r.leader = leader
+	r.pending = leader
 	stopped := r.reconcileLocked(false)
 	r.l.Unlock()
 
 	if stopped != nil {
 		<-stopped
 	}
+	if !leader {
+		// A barrier: a move in flight holds pass until it ends. A move
+		// that sees leader false afterwards refuses.
+		r.pass.Lock()
+		r.pass.Unlock() //nolint:staticcheck // SA2001: an empty critical section on purpose, the barrier
+	}
 }
 
 // SetConfig applies a reloaded configuration: the loop restarts when the
-// configuration changed, and stops when the rebalancer is disabled.
+// configuration changed. Disabled, the loop probes for drains of the
+// rebalancer and supervises them, and stops itself when there are none.
 // Stopping waits for a running pass to end. A nil cfg is ignored.
 func (r *Rebalancer) SetConfig(cfg *Config) {
 	if cfg == nil {
@@ -260,6 +290,9 @@ func (r *Rebalancer) SetConfig(cfg *Config) {
 	r.l.Lock()
 	changed := !configEqual(r.cfg, cfg)
 	r.cfg = cfg.Copy()
+	if !cfg.Enabled {
+		r.pending = true
+	}
 	stopped := r.reconcileLocked(changed)
 	r.l.Unlock()
 
@@ -276,8 +309,13 @@ func (r *Rebalancer) Leader() bool {
 	return r.leader
 }
 
-// Running returns whether the loop runs. SetLeader and SetConfig change it
-// before they return.
+// Running returns whether the loop runs. SetLeader and SetConfig start or
+// stop it before they return. With enabled = false the loop also runs while
+// drains of the rebalancer exist, and for the probe after SetLeader(true)
+// and a reload; it stops itself after the probe or a pass that leaves no
+// such work. So right after SetLeader(true) or SetConfig with the
+// rebalancer disabled, Running may be true for a moment: wait for the
+// self-stop rather than expect false at once.
 func (r *Rebalancer) Running() bool {
 	r.l.Lock()
 	defer r.l.Unlock()
@@ -292,11 +330,12 @@ func (r *Rebalancer) Status() *Status {
 	return r.status.Copy()
 }
 
-// reconcileLocked starts or stops the loop to match the leadership and the
-// configuration, and returns the done channel of a loop it stopped, which
-// the caller waits on after releasing the lock. The lock must be held.
+// reconcileLocked starts or stops the loop to match the leadership, the
+// configuration and pending, and returns the done channel of a loop it
+// stopped, which the caller waits on after releasing the lock. The lock l
+// must be held.
 func (r *Rebalancer) reconcileLocked(restart bool) <-chan struct{} {
-	shouldRun := r.leader && r.cfg.Enabled
+	shouldRun := r.leader && (r.cfg.Enabled || r.pending)
 
 	var stopped chan struct{}
 	if r.cancel != nil && (!shouldRun || restart) {
@@ -311,21 +350,31 @@ func (r *Rebalancer) reconcileLocked(restart bool) <-chan struct{} {
 		done := make(chan struct{})
 		r.cancel, r.doneCh = cancel, done
 		r.epoch++
-		go r.run(ctx, r.cfg.Interval, done)
+		go r.run(ctx, r.cfg.Interval, r.cfg.Enabled, done)
 	}
 	return stopped
 }
 
 // run is the loop: a pass over a fresh snapshot every interval, until ctx
-// is canceled.
-func (r *Rebalancer) run(ctx context.Context, interval time.Duration, done chan<- struct{}) {
+// is canceled. With enabled false the loop supervises: it probes for work
+// of the rebalancer at once, and stops itself after the probe or a pass
+// that leaves none (stopIdle). The configuration of the loop never changes
+// while it runs: a reload that changes it restarts the loop.
+func (r *Rebalancer) run(ctx context.Context, interval time.Duration, enabled bool, done chan struct{}) {
 	defer close(done)
 
 	if interval <= 0 {
 		r.logger.Error("the rebalancer does not run: its interval is not positive", "interval", interval)
 		return
 	}
-	r.logger.Info("starting the rebalancer", "interval", interval)
+	if enabled {
+		r.logger.Info("starting the rebalancer", "interval", interval)
+	} else {
+		r.logger.Info("starting the rebalancer to supervise its drains", "interval", interval)
+		if r.probe(done) {
+			return
+		}
+	}
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -336,16 +385,88 @@ func (r *Rebalancer) run(ctx context.Context, interval time.Duration, done chan<
 		case <-ticker.C:
 		}
 
-		snap, err := r.deps.Snapshot()
-		if err != nil {
-			r.logger.Error("failed to take a state snapshot", "error", err)
-			r.setError(fmt.Errorf("rebalancer: taking a state snapshot: %w", err))
-			continue
-		}
-		if _, err := r.Reconcile(ctx, snap); err != nil && ctx.Err() == nil {
-			r.logger.Error("the rebalancer pass failed", "error", err)
+		moves := r.moveCount()
+		work := r.loopPass(ctx)
+		if !enabled && !work && ctx.Err() == nil && r.stopIdle(done, moves) {
+			return
 		}
 	}
+}
+
+// loopPass runs one pass of the loop. It takes the snapshot only once it
+// holds pass, so that it sees the drain of a move that ran just before it
+// (R7). It returns whether work of the rebalancer is left after the pass,
+// true when the pass did not find out.
+func (r *Rebalancer) loopPass(ctx context.Context) bool {
+	r.pass.Lock()
+	defer r.pass.Unlock()
+
+	snap, err := r.deps.Snapshot()
+	if err != nil {
+		r.logger.Error("failed to take a state snapshot", "error", err)
+		r.setError(fmt.Errorf("rebalancer: taking a state snapshot: %w", err))
+		return true
+	}
+	_, work, err := r.reconcilePass(ctx, snap)
+	if err != nil && ctx.Err() == nil {
+		r.logger.Error("the rebalancer pass failed", "error", err)
+	}
+	return work
+}
+
+// probe looks for work of the rebalancer when the loop of a disabled
+// rebalancer starts, and stops the loop when there is none. It returns
+// whether the loop is to end. It holds no pass: it writes nothing, and a
+// move that starts a drain after its snapshot raises the move count, which
+// keeps the loop up.
+func (r *Rebalancer) probe(done chan struct{}) bool {
+	moves := r.moveCount()
+	snap, err := r.deps.Snapshot()
+	if err != nil {
+		r.logger.Error("failed to take a state snapshot", "error", err)
+		r.setError(fmt.Errorf("rebalancer: taking a state snapshot: %w", err))
+		return false
+	}
+	r.l.Lock()
+	cfg := r.cfg.Copy()
+	r.l.Unlock()
+	work, err := OwnWork(snap, cfg)
+	if err != nil {
+		r.logger.Error("failed to look for drains of the rebalancer", "error", err)
+		return false
+	}
+	return !work && r.stopIdle(done, moves)
+}
+
+// moveCount returns the count of the drains started by manual moves.
+func (r *Rebalancer) moveCount() uint64 {
+	r.l.Lock()
+	defer r.l.Unlock()
+	return r.moves
+}
+
+// stopIdle stops the loop of a disabled rebalancer that found no work, when
+// no move started a drain since the loop read the count moves, and returns
+// whether the loop is to end. It stops the loop only while done is still
+// the loop's channel: it clears pending, cancels the loop and clears its
+// cancel and done channel, and the deferred close of done in run follows.
+// When done is another loop's, this loop was stopped or replaced: it
+// changes nothing and the loop ends.
+func (r *Rebalancer) stopIdle(done chan struct{}, moves uint64) bool {
+	r.l.Lock()
+	defer r.l.Unlock()
+
+	if r.moves != moves {
+		return false
+	}
+	if r.doneCh != done {
+		return true
+	}
+	r.logger.Info("stopping the rebalancer: no drain of the rebalancer is left to supervise")
+	r.pending = false
+	r.cancel()
+	r.cancel, r.doneCh = nil, nil
+	return true
 }
 
 // setError records an error of the loop outside a pass in the status.
@@ -369,10 +490,22 @@ func (r *Rebalancer) setError(err error) {
 // s should be a state snapshot (see Deps.Snapshot). After a cancel or a
 // restore that succeeded, the pass plans from a fresh Deps.Snapshot; when
 // that fails it plans nothing and returns the error.
+//
+// With the rebalancer disabled the pass only supervises and restores: it
+// plans, starts, measures and skips no unit (Status.Supervising).
 func (r *Rebalancer) Reconcile(ctx context.Context, s StateReader) (*Status, error) {
 	r.pass.Lock()
 	defer r.pass.Unlock()
 
+	st, _, err := r.reconcilePass(ctx, s)
+	return st, err
+}
+
+// reconcilePass is Reconcile with pass held. It also returns whether work of
+// the rebalancer is left after a pass of a disabled rebalancer (ownWork);
+// it is true with the rebalancer enabled and when the pass did not find
+// out.
+func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader) (*Status, bool, error) {
 	wall := time.Now()
 	defer metrics.MeasureSince([]string{"rebalancer", "reconcile"}, wall)
 
@@ -381,10 +514,10 @@ func (r *Rebalancer) Reconcile(ctx context.Context, s StateReader) (*Status, err
 	epoch := r.epoch
 	r.l.Unlock()
 
-	p := &pass{r: r, ctx: ctx, s: s, cfg: cfg, now: r.deps.Now()}
+	p := &pass{r: r, ctx: ctx, s: s, cfg: cfg, now: r.deps.Now(), ownWork: true}
 	err := p.run()
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr
+		return nil, true, ctxErr
 	}
 
 	if p.complete {
@@ -400,7 +533,7 @@ func (r *Rebalancer) Reconcile(ctx context.Context, s StateReader) (*Status, err
 	r.l.Lock()
 	r.status = st.Copy()
 	r.l.Unlock()
-	return st, err
+	return st, p.ownWork, err
 }
 
 // skipKey identifies a skip from one pass to the next: the unit or node and
@@ -500,13 +633,19 @@ type pass struct {
 
 	// complete is set when the pass ran to its end.
 	complete bool
+
+	// ownWork is whether work of the rebalancer is left after a pass of a
+	// disabled rebalancer (see OwnWork); it stays true otherwise.
+	ownWork bool
 }
 
 // run runs the pass. It stops at the first read error, when the context
 // is canceled before a write, or when the snapshot after a cancel or a
-// restore fails; the errors of writes are joined.
+// restore fails; the errors of writes are joined. With the rebalancer
+// disabled it supervises and restores only, and sets ownWork from the state
+// after its writes.
 func (p *pass) run() error {
-	v, err := BuildView(p.s, p.cfg, p.now)
+	v, err := p.buildView(p.s)
 	if err != nil {
 		return err
 	}
@@ -531,11 +670,16 @@ func (p *pass) run() error {
 			p.errs = append(p.errs, fmt.Errorf("rebalancer: taking a state snapshot after the writes of the pass: %w", err))
 			return errors.Join(p.errs...)
 		}
-		fresh, err := BuildView(snap, p.cfg, p.now)
+		fresh, err := p.buildView(snap)
 		if err != nil {
 			return err
 		}
 		p.setView(fresh)
+	}
+	if !p.cfg.Enabled {
+		p.ownWork = ownWork(p.view.Nodes, p.cfg)
+		p.complete = true
+		return errors.Join(p.errs...)
 	}
 	p.skip(p.view.Skips...)
 	if err := p.planAndStart(); err != nil {
@@ -546,6 +690,19 @@ func (p *pass) run() error {
 	}
 	p.complete = true
 	return errors.Join(p.errs...)
+}
+
+// buildView builds the view of s the pass reads: the whole view with the
+// rebalancer enabled; disabled, only the nodes, as the pass plans nothing.
+func (p *pass) buildView(s StateReader) (*View, error) {
+	if p.cfg.Enabled {
+		return BuildView(s, p.cfg, p.now)
+	}
+	nodes, err := (&viewBuilder{s: s}).readNodes()
+	if err != nil {
+		return nil, err
+	}
+	return &View{Nodes: nodes}, nil
 }
 
 // setView makes v the view the pass reads.
@@ -842,6 +999,13 @@ func (p *pass) planEvent(plan *Plan) *structs.RebalanceEvent {
 		datacenter = n.Datacenter
 	}
 	ev := p.event(plan.NodePool, datacenter, plan.NodeID)
+	fillPlanEvent(ev, plan)
+	return ev
+}
+
+// fillPlanEvent sets the fields of the event of a plan: the node name, the
+// scope, the numbers, the allocations and the reason.
+func fillPlanEvent(ev *structs.RebalanceEvent, plan *Plan) {
 	ev.NodeName = plan.NodeName
 	ev.Scope = plan.Scope
 	ev.Fragmentation = plan.Before.Max()
@@ -851,7 +1015,6 @@ func (p *pass) planEvent(plan *Plan) *structs.RebalanceEvent {
 		ev.Allocs = append(ev.Allocs, m.AllocID)
 	}
 	ev.Reason = planReason(plan)
-	return ev
 }
 
 // publish publishes an event when Deps.Publish is set. A canceled pass
@@ -875,6 +1038,7 @@ func (p *pass) status() *Status {
 		Enabled:       p.cfg.Enabled,
 		DryRun:        p.cfg.DryRun,
 		Scope:         p.cfg.Scope,
+		Supervising:   !p.cfg.Enabled,
 		LastPass:      p.now,
 		Fragmentation: p.frags,
 		Plans:         p.plans,

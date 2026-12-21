@@ -175,10 +175,7 @@ func (p *Planner) Plan(u *Unit) (*Plan, []Skip) {
 // kind for a candidate.
 func (p *Planner) candidacy(n *Node) (SkipKind, string) {
 	if n.NotCandidate != "" {
-		// The text decides; a node without a kind must not become drainable.
-		// KindProtected is the fallback: the node is withheld from drains.
-		kind := cmp.Or(n.NotCandidateKind, KindProtected)
-		return kind, "not a candidate: " + n.NotCandidate
+		return notCandidateRefusal(n)
 	}
 	if used := utilization(n); used > p.Config.MaxCandidateUtilization {
 		return KindUtilization, fmt.Sprintf("utilization %.2f above max_candidate_utilization %.2f", used, p.Config.MaxCandidateUtilization)
@@ -187,6 +184,17 @@ func (p *Planner) candidacy(n *Node) (SkipKind, string) {
 		return KindNoAllocation, reasonNoAlloc
 	}
 	return "", ""
+}
+
+// notCandidatePrefix starts the text of a node that is no candidate.
+const notCandidatePrefix = "not a candidate: "
+
+// notCandidateRefusal returns the kind and the text of a node whose
+// NotCandidate is set, the skip of a pass and the refusal of a move. The
+// text decides; a node without a kind must not become drainable, so
+// KindProtected is the fallback: the node is withheld from drains.
+func notCandidateRefusal(n *Node) (SkipKind, string) {
+	return cmp.Or(n.NotCandidateKind, KindProtected), notCandidatePrefix + n.NotCandidate
 }
 
 // Evaluate simulates the drain of candidate, a node of u (see Simulate), and

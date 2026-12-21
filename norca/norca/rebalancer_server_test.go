@@ -929,7 +929,11 @@ func TestRebalancer_ReloadEnables(t *testing.T) {
 	testutil.WaitForLeader(t, s.RPC)
 	waitForRebalancerLeader(t, s)
 	must.False(t, s.config.Rebalancer.Enabled)
-	must.False(t, s.rebalancer.Running())
+	// The probe of the leadership finds no drain of the rebalancer, and
+	// the loop stops itself.
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return !s.rebalancer.Running() }),
+		wait.Timeout(10*time.Second), wait.Gap(5*time.Millisecond)))
 
 	// One node: the pool is skipped, which the first pass publishes.
 	rebalanceNode(t, s, "n-1")
@@ -983,6 +987,10 @@ func TestRebalancer_ReloadEnables(t *testing.T) {
 	must.GreaterEq(t, minGap, gap)
 	must.Less(t, 10*time.Second, gap, must.Sprint("the interval is the reloaded one, not the default of 5m"))
 
+	// Turned off, the loop probes for drains of the rebalancer once, finds
+	// none and stops itself.
 	reload(false)
-	must.False(t, s.rebalancer.Running())
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return !s.rebalancer.Running() }),
+		wait.Timeout(10*time.Second), wait.Gap(5*time.Millisecond)))
 }

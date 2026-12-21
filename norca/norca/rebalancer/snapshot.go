@@ -5,6 +5,7 @@ package rebalancer
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -93,7 +94,110 @@ type View struct {
 // and now: units are sorted by pool and datacenter, nodes and allocations
 // by ID.
 func BuildView(s StateReader, cfg *Config, now time.Time) (*View, error) {
-	b := &viewBuilder{
+	return newViewBuilder(s, cfg, now).build()
+}
+
+// ErrNodeNotFound is the error of a node that is not in the state. The
+// error returned wraps it as "node <ID> not found".
+var ErrNodeNotFound = errors.New("node not found")
+
+// nodeNotFoundError is ErrNodeNotFound for a node ID.
+type nodeNotFoundError struct{ id string }
+
+func (e *nodeNotFoundError) Error() string { return "node " + e.id + " not found" }
+
+func (e *nodeNotFoundError) Unwrap() error { return ErrNodeNotFound }
+
+// NodeView is what a manual move sees of one node and its unit.
+type NodeView struct {
+	// Unit is the unit of the node by cfg.Scope, with its schedulable
+	// nodes; nil when the node is not ready. No skip of the unit applies.
+	Unit *Unit
+
+	// Candidate is the node in Unit, nil when the node is not ready. Its
+	// NotCandidate is set without the cooldown, which a move skips.
+	Candidate *Node
+
+	// Node is the node of the state.
+	Node *structs.Node
+
+	// Draining counts the draining nodes of the region, whoever drains
+	// them.
+	Draining int
+
+	// UnitDraining is the ID of a draining node of the unit, the lowest,
+	// "" for none.
+	UnitDraining string
+}
+
+// BuildNodeView reads the node nodeID and its unit from s, as BuildView
+// groups the units: by pool x datacenter, or by pool with the region scope.
+// It returns an error wrapping ErrNodeNotFound when the node is not in s.
+// Only the nodes of the unit are modeled, and why a node is no candidate is
+// computed for the node only.
+func BuildNodeView(s StateReader, cfg *Config, now time.Time, nodeID string) (*NodeView, error) {
+	b := newViewBuilder(s, cfg, now)
+	b.manual = true
+	nodes, err := b.readNodes()
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(nodes, func(n *structs.Node) bool { return n.ID == nodeID })
+	if i < 0 {
+		return nil, &nodeNotFoundError{id: nodeID}
+	}
+	target := nodes[i]
+
+	key := b.unitKey(target)
+	g, err := b.group(nodes, &key)
+	if err != nil {
+		return nil, err
+	}
+	u := g.units[key]
+	nv := &NodeView{Node: target, Draining: g.draining, UnitDraining: firstDraining(u)}
+	if !target.Ready() {
+		return nv, nil
+	}
+	j := slices.IndexFunc(u.schedulable, func(n *Node) bool { return n.ID == nodeID })
+	candidate := u.schedulable[j]
+	if candidate.NotCandidateKind, candidate.NotCandidate, err = b.notCandidate(candidate); err != nil {
+		return nil, err
+	}
+	nv.Unit = &Unit{Pool: u.pool, Datacenter: u.datacenter, Scope: cfg.Scope, Nodes: u.schedulable}
+	nv.Candidate = candidate
+	return nv, nil
+}
+
+// OwnWork returns whether the rebalancer has work left in s with the loop
+// off: a node drains under the rebalancer's drain, or, with after_drain =
+// "eligible" and dry_run off, a node waits for its restore and the restore
+// rule lets it. Under dry_run a restore never happens, so a pending restore
+// is no work. It reads only the nodes.
+func OwnWork(s StateReader, cfg *Config) (bool, error) {
+	nodes, err := (&viewBuilder{s: s}).readNodes()
+	if err != nil {
+		return false, err
+	}
+	return ownWork(nodes, cfg), nil
+}
+
+// ownWork is OwnWork over the nodes of a state.
+func ownWork(nodes []*structs.Node, cfg *Config) bool {
+	restores := cfg.AfterDrain == AfterDrainEligible && !cfg.DryRun
+	for _, n := range nodes {
+		if n.DrainStrategy != nil && ownDrain(n) {
+			return true
+		}
+		if restores && n.RebalanceRestorePending() && n.RebalanceRestoreBlock() == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// newViewBuilder returns the builder of a view of s.
+func newViewBuilder(s StateReader, cfg *Config, now time.Time) *viewBuilder {
+	return &viewBuilder{
 		s:           s,
 		cfg:         cfg,
 		now:         now,
@@ -102,7 +206,6 @@ func BuildView(s StateReader, cfg *Config, now time.Time) (*View, error) {
 		volumes:     map[[2]string]*structs.CSIVolume{},
 		spread:      map[string]bool{},
 	}
-	return b.build()
 }
 
 // viewBuilder builds one view. It reads each job, deployment, volume and
@@ -111,6 +214,10 @@ type viewBuilder struct {
 	s   StateReader
 	cfg *Config
 	now time.Time
+
+	// manual is set for the view of a manual move, which skips the
+	// cooldown of a node.
+	manual bool
 
 	jobs        map[[2]string]*structs.Job
 	deployments map[[2]string]*structs.Deployment
@@ -143,48 +250,21 @@ func (b *viewBuilder) build() (*View, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &View{Nodes: nodes, Measured: map[[2]string]Frag{}}
-
-	pairs := map[[2]string]*unitNodes{}
-	units := map[[2]string]*unitNodes{}
-	group := func(m map[[2]string]*unitNodes, key [2]string) *unitNodes {
-		if m[key] == nil {
-			m[key] = &unitNodes{pool: key[0], datacenter: key[1]}
-		}
-		return m[key]
+	g, err := b.group(nodes, nil)
+	if err != nil {
+		return nil, err
 	}
-	for _, n := range nodes {
-		if n.DrainStrategy != nil {
-			v.Draining++
-		}
-		pairKey := [2]string{n.NodePool, n.Datacenter}
-		unitKey := pairKey
-		if b.cfg.Scope == ScopeRegion {
-			unitKey[1] = regionDatacenter
-		}
-		pair, unit := group(pairs, pairKey), group(units, unitKey)
-		pair.all = append(pair.all, n)
-		unit.all = append(unit.all, n)
-		if !n.Ready() {
-			continue
-		}
-		mn, err := b.node(n)
-		if err != nil {
-			return nil, err
-		}
-		pair.schedulable = append(pair.schedulable, mn)
-		unit.schedulable = append(unit.schedulable, mn)
-	}
+	v := &View{Nodes: nodes, Measured: map[[2]string]Frag{}, Draining: g.draining}
 
-	for key, pair := range pairs {
+	for key, pair := range g.pairs {
 		v.Measured[key] = Fragmentation(pair.schedulable)
 	}
 
-	keys := slices.SortedFunc(maps.Keys(units), func(a, b [2]string) int {
+	keys := slices.SortedFunc(maps.Keys(g.units), func(a, b [2]string) int {
 		return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]))
 	})
 	for _, key := range keys {
-		u := units[key]
+		u := g.units[key]
 		kind, reason, err := b.unitSkip(u)
 		if err != nil {
 			return nil, err
@@ -201,6 +281,75 @@ func (b *viewBuilder) build() (*View, error) {
 		v.Units = append(v.Units, &Unit{Pool: u.pool, Datacenter: u.datacenter, Scope: b.cfg.Scope, Nodes: u.schedulable})
 	}
 	return v, nil
+}
+
+// grouping is the nodes of a state grouped by pool x datacenter (pairs) and
+// by unit, with the count of the draining nodes of the region.
+type grouping struct {
+	pairs, units map[[2]string]*unitNodes
+	draining     int
+}
+
+// unitKey returns the key of the unit of n: {pool, datacenter}, or
+// {pool, "*"} with the region scope.
+func (b *viewBuilder) unitKey(n *structs.Node) [2]string {
+	key := [2]string{n.NodePool, n.Datacenter}
+	if b.cfg.Scope == ScopeRegion {
+		key[1] = regionDatacenter
+	}
+	return key
+}
+
+// group groups nodes, sorted by ID, by pool x datacenter and by unit, and
+// models their ready nodes. With only set, it groups the nodes of that unit
+// only; the draining nodes of the whole region are counted either way.
+func (b *viewBuilder) group(nodes []*structs.Node, only *[2]string) (*grouping, error) {
+	g := &grouping{pairs: map[[2]string]*unitNodes{}, units: map[[2]string]*unitNodes{}}
+	get := func(m map[[2]string]*unitNodes, key [2]string) *unitNodes {
+		if m[key] == nil {
+			m[key] = &unitNodes{pool: key[0], datacenter: key[1]}
+		}
+		return m[key]
+	}
+	for _, n := range nodes {
+		if n.DrainStrategy != nil {
+			g.draining++
+		}
+		unitKey := b.unitKey(n)
+		if only != nil && unitKey != *only {
+			continue
+		}
+		pair, unit := get(g.pairs, [2]string{n.NodePool, n.Datacenter}), get(g.units, unitKey)
+		pair.all = append(pair.all, n)
+		unit.all = append(unit.all, n)
+		if !n.Ready() {
+			continue
+		}
+		mn, err := b.node(n)
+		if err != nil {
+			return nil, err
+		}
+		pair.schedulable = append(pair.schedulable, mn)
+		unit.schedulable = append(unit.schedulable, mn)
+	}
+	return g, nil
+}
+
+// firstDraining returns the ID of the first draining node of u by ID, ""
+// for none.
+func firstDraining(u *unitNodes) string {
+	for _, n := range u.all {
+		if n.DrainStrategy != nil {
+			return n.ID
+		}
+	}
+	return ""
+}
+
+// unitDrainingReason is the text of a unit with a draining node, the skip of
+// a pass and the refusal of a move.
+func unitDrainingReason(nodeID string) string {
+	return fmt.Sprintf("node %s of the unit is draining", nodeID)
 }
 
 // readNodes returns every node of the state, by ID.
@@ -324,10 +473,8 @@ func (b *viewBuilder) unitSkip(u *unitNodes) (SkipKind, string, error) {
 	if name != "" {
 		return KindNodeGroup, "covered by node group " + name, nil
 	}
-	for _, n := range u.all {
-		if n.DrainStrategy != nil {
-			return KindUnitDraining, fmt.Sprintf("node %s of the unit is draining", n.ID), nil
-		}
+	if id := firstDraining(u); id != "" {
+		return KindUnitDraining, unitDrainingReason(id), nil
 	}
 	return "", "", nil
 }
@@ -416,7 +563,7 @@ func (b *viewBuilder) notCandidate(n *Node) (SkipKind, string, error) {
 	if n.Raw.Meta[structs.NodeMetaRebalanceProtect] == "true" {
 		return KindProtected, reasonProtected, nil
 	}
-	if until, ok := b.cooldownUntil(n.Raw); ok {
+	if until, ok := b.cooldownUntil(n.Raw); ok && !b.manual {
 		return KindCooldown, "in cooldown until " + until.UTC().Format(time.RFC3339), nil
 	}
 

@@ -70,11 +70,14 @@ type fakeApplier struct {
 	during map[string]func()
 
 	// block, when set, makes the first StartDrain signal entered and wait
-	// for release before it records the call. Nothing is written then.
-	block    bool
-	entered  chan struct{}
-	release  chan struct{}
-	blockOne sync.Once
+	// for release before it records the call. Nothing is written then,
+	// unless blockWrite is set: then the call writes as usual after the
+	// release.
+	block      bool
+	blockWrite bool
+	entered    chan struct{}
+	release    chan struct{}
+	blockOne   sync.Once
 }
 
 // record records a call and returns the error the call is to fail with.
@@ -106,7 +109,9 @@ func (f *fakeApplier) StartDrain(nodeID string, meta map[string]string) error {
 			close(f.entered)
 			<-f.release
 		})
-		return f.record("StartDrain", nodeID, meta)
+		if !f.blockWrite {
+			return f.record("StartDrain", nodeID, meta)
+		}
 	}
 	if err := f.record("StartDrain", nodeID, meta); err != nil {
 		return err
@@ -205,6 +210,14 @@ type ctlHarness struct {
 
 	// snapshotErr, when set, is the error of Deps.Snapshot.
 	snapshotErr atomic.Pointer[error]
+
+	// snapshots counts the calls of Deps.Snapshot.
+	snapshots atomic.Int32
+
+	// afterSnapshot, when set before start, runs in each call of
+	// Deps.Snapshot with the number of the call, after the snapshot was
+	// taken and before it is returned.
+	afterSnapshot func(call int32)
 }
 
 // syncBuffer is a log output tests read while a loop may write.
@@ -228,6 +241,9 @@ func (b *syncBuffer) String() string {
 func newCtlHarness(t *testing.T) *ctlHarness {
 	t.Helper()
 	h := newViewHarness(t)
+	// The phase 1 tests call Reconcile with planning on; a pass with the
+	// loop off supervises only. A test of the loop off disables it itself.
+	h.cfg.Enabled = true
 	clock := &testClock{now: viewNow}
 	return &ctlHarness{
 		viewHarness: h,
@@ -244,10 +260,15 @@ func (c *ctlHarness) start() *Rebalancer {
 	logger := hclog.New(&hclog.LoggerOptions{Output: c.logs, Level: hclog.Info})
 	r, err := New(logger, c.cfg, &Deps{
 		Snapshot: func() (StateReader, error) {
+			call := c.snapshots.Add(1)
 			if err := c.snapshotErr.Load(); err != nil {
 				return nil, *err
 			}
-			return c.store.Snapshot()
+			snap, err := c.store.Snapshot()
+			if c.afterSnapshot != nil {
+				c.afterSnapshot(call)
+			}
+			return snap, err
 		},
 		Applier: c.applier,
 		Publish: c.pub.Publish,
@@ -1289,20 +1310,22 @@ func TestRebalancer_OffRunsNothing(t *testing.T) {
 	r.SetLeader(true)
 	t.Cleanup(func() { r.SetLeader(false) })
 	must.True(t, r.Leader())
-	must.False(t, r.Running())
+	// Without a drain of the rebalancer, the probe of the leadership finds
+	// no work and the loop stops itself: one snapshot, no pass.
+	must.Wait(t, waitUntil(func() bool { return !r.Running() }))
 
 	time.Sleep(3*cfg.Interval + 20*time.Millisecond)
-	must.Eq(t, int32(0), snapshots.Load())
+	must.Eq(t, int32(1), snapshots.Load())
 	must.Nil(t, r.Status())
 
-	// Turned on, the loop runs; turned off, it stops.
+	// Turned on, the loop runs; turned off, it probes once and stops.
 	on := cfg.Copy()
 	on.Enabled = true
 	r.SetConfig(on)
 	must.True(t, r.Running())
-	must.Wait(t, waitUntil(func() bool { return snapshots.Load() > 0 }))
+	must.Wait(t, waitUntil(func() bool { return snapshots.Load() > 1 }))
 	r.SetConfig(cfg)
-	must.False(t, r.Running())
+	must.Wait(t, waitUntil(func() bool { return !r.Running() }))
 	stopped := snapshots.Load()
 	time.Sleep(3 * cfg.Interval)
 	must.Eq(t, stopped, snapshots.Load())
@@ -1970,4 +1993,292 @@ func TestReconcile_CancelKinds(t *testing.T) {
 		must.Len(t, 1, canceled)
 		must.Eq(t, "drain_timeout", canceled[0].ReasonKind)
 	})
+}
+
+// ownDrainMeta is the meta of a drain of the rebalancer.
+var ownDrainMeta = map[string]string{
+	structs.DrainMetaRebalance:      "true",
+	structs.DrainMetaRebalanceScope: ScopeDatacenter,
+}
+
+// offHarness is a harness with the loop off, the interval and the fragmented
+// unit n-1 to n-3 of default x dc1.
+func offHarness(t *testing.T, interval time.Duration) *ctlHarness {
+	t.Helper()
+	c := newCtlHarness(t)
+	c.cfg.Enabled = false
+	c.cfg.Interval = interval
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	return c
+}
+
+// waitStopped waits until the loop of r stopped itself.
+func waitStopped(t *testing.T, r *Rebalancer) {
+	t.Helper()
+	must.Wait(t, waitUntil(func() bool { return !r.Running() }), must.Sprint("the loop did not stop itself"))
+}
+
+// TestRebalancer_SupervisingRestoresAndStops checks that the loop off
+// supervises the drain of a manual move, restores the node after it
+// completed, then stops itself, and that it plans and measures nothing.
+func TestRebalancer_SupervisingRestoresAndStops(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	sink := inmemGlobalMetrics(t)
+
+	const interval = 100 * time.Millisecond
+	c := offHarness(t, interval)
+	r := c.leader()
+	waitStopped(t, r)
+
+	res := c.move("n-1")
+	must.True(t, res.Started)
+	must.True(t, r.Running())
+	must.Eq(t, structs.RebalancerModeSupervising, r.Report("s1").Mode)
+
+	c.advance(10 * time.Minute)
+	c.completeDrain("n-1")
+	c.advance(time.Minute)
+
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return len(c.pub.Of(structs.TypeRebalanceRestored)) == 1 }),
+		wait.Timeout(2*interval+time.Second), wait.Gap(5*time.Millisecond)),
+		must.Sprint("no restore within two intervals"))
+	must.Eq(t, []applierCall{{Method: "MarkEligible", NodeID: uid("n-1")}}, c.applier.CallsOf("MarkEligible"))
+	must.Eq(t, structs.NodeSchedulingEligible, c.node("n-1").SchedulingEligibility)
+	waitStopped(t, r)
+
+	st := r.Status()
+	must.NotNil(t, st)
+	must.True(t, st.Supervising)
+	must.False(t, st.Enabled)
+	must.SliceEmpty(t, st.Plans)
+	must.SliceEmpty(t, st.Fragmentation)
+	must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+	must.Len(t, 1, c.pub.Of(structs.TypeRebalancePlanned), must.Sprint("only the move planned"))
+	must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceSkipped), must.Sprint("no unit skip"))
+	for _, in := range sink.Data() {
+		for key := range in.Gauges {
+			must.False(t, strings.HasPrefix(key, "norca.rebalancer.fragmentation"), must.Sprintf("gauge %s", key))
+		}
+	}
+	must.Eq(t, structs.RebalancerModeOff, r.Report("s1").Mode)
+}
+
+// TestRebalancer_SupervisingCancelsTimeout checks that the loop off cancels
+// the drain of a manual move past drain_timeout.
+func TestRebalancer_SupervisingCancelsTimeout(t *testing.T) {
+	ci.Parallel(t)
+
+	c := offHarness(t, 50*time.Millisecond)
+	r := c.leader()
+	waitStopped(t, r)
+
+	must.True(t, c.move("n-1").Started)
+	c.advance(2 * time.Hour)
+
+	must.Wait(t, waitUntil(func() bool { return len(c.pub.Of(structs.TypeRebalanceCanceled)) == 1 }))
+	cancels := c.applier.CallsOf("CancelDrain")
+	must.Len(t, 1, cancels)
+	must.Eq(t, uid("n-1"), cancels[0].NodeID)
+	must.Eq(t, "drain_timeout 1h0m0s exceeded", cancels[0].Meta[structs.DrainMetaRebalanceCancelReason])
+	must.Eq(t, "acc-1", cancels[0].Meta[structs.DrainMetaRebalanceRequestedBy])
+	canceled := c.pub.Of(structs.TypeRebalanceCanceled)[0]
+	must.Eq(t, string(KindDrainTimeout), canceled.ReasonKind)
+	must.Eq(t, "drain_timeout 1h0m0s exceeded", canceled.Reason)
+	waitStopped(t, r)
+	must.Nil(t, c.node("n-1").DrainStrategy)
+}
+
+// TestRebalancer_SupervisingProbe checks the probe of the loop off at
+// leadership: a new leader finds a running drain of the rebalancer and
+// supervises it to its restore; without such work it takes one snapshot and
+// stops.
+func TestRebalancer_SupervisingProbe(t *testing.T) {
+	ci.Parallel(t)
+
+	const interval = 50 * time.Millisecond
+
+	t.Run("own running drain", func(t *testing.T) {
+		c := offHarness(t, interval)
+		c.operatorDrain("n-1", structs.RebalancerAccessorID, ownDrainMeta)
+		r := c.leader()
+		must.True(t, r.Running())
+
+		must.Wait(t, waitUntil(func() bool {
+			st := r.Status()
+			return st != nil && st.Supervising && len(st.Drains) == 1
+		}))
+		must.True(t, r.Running(), must.Sprint("the probe found the drain"))
+
+		c.advance(10 * time.Minute)
+		c.completeDrain("n-1")
+		c.advance(time.Minute)
+		must.Wait(t, waitUntil(func() bool { return len(c.applier.CallsOf("MarkEligible")) == 1 }))
+		must.Len(t, 1, c.pub.Of(structs.TypeRebalanceRestored))
+		waitStopped(t, r)
+		must.SliceEmpty(t, c.applier.CallsOf("StartDrain"))
+	})
+
+	t.Run("no own work", func(t *testing.T) {
+		c := offHarness(t, interval)
+		// A drain of an operator is no work of the rebalancer.
+		c.operatorDrain("n-3", "ops", nil)
+		r := c.leader()
+		waitStopped(t, r)
+
+		time.Sleep(3 * interval)
+		must.Eq(t, int32(1), c.snapshots.Load())
+		must.Nil(t, r.Status())
+		must.SliceEmpty(t, c.pub.All())
+	})
+
+	t.Run("blocked restore", func(t *testing.T) {
+		c := offHarness(t, interval)
+		c.operatorDrain("n-1", structs.RebalancerAccessorID, ownDrainMeta)
+		c.advance(time.Minute)
+		c.setEligibility("n-1", structs.NodeSchedulingIneligible)
+		c.advance(time.Minute)
+		c.completeDrain("n-1")
+		n := c.node("n-1")
+		must.True(t, n.RebalanceRestorePending())
+		must.Eq(t, reasonRestoreOperator, n.RebalanceRestoreBlock())
+
+		r := c.leader()
+		waitStopped(t, r)
+		time.Sleep(3 * interval)
+		must.Eq(t, int32(1), c.snapshots.Load())
+		must.SliceEmpty(t, c.applier.Calls())
+	})
+}
+
+// TestRebalancer_SupervisingDryRunStops checks that under dry_run a pending
+// restore is no work: a restore never happens there, and the loop would
+// never stop.
+func TestRebalancer_SupervisingDryRunStops(t *testing.T) {
+	ci.Parallel(t)
+
+	const interval = 50 * time.Millisecond
+	c := offHarness(t, interval)
+	c.cfg.DryRun = true
+	c.operatorDrain("n-1", structs.RebalancerAccessorID, ownDrainMeta)
+	c.advance(10 * time.Minute)
+	c.completeDrain("n-1")
+	c.advance(time.Minute)
+	n := c.node("n-1")
+	must.True(t, n.RebalanceRestorePending())
+	must.Eq(t, "", n.RebalanceRestoreBlock())
+
+	r := c.leader()
+	waitStopped(t, r)
+	time.Sleep(3 * interval)
+	must.Eq(t, int32(1), c.snapshots.Load())
+	must.SliceEmpty(t, c.applier.Calls())
+}
+
+// TestRebalancer_DisableKeepsSupervising checks that turning the rebalancer
+// off while its drain runs keeps the loop supervising until the restore.
+func TestRebalancer_DisableKeepsSupervising(t *testing.T) {
+	ci.Parallel(t)
+
+	const interval = 50 * time.Millisecond
+	c := newCtlHarness(t)
+	c.cfg.Interval = interval
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	r := c.leader()
+	must.Wait(t, waitUntil(func() bool { return len(c.applier.CallsOf("StartDrain")) == 1 }))
+
+	off := c.cfg.Copy()
+	off.Enabled = false
+	r.SetConfig(off)
+	must.True(t, r.Running())
+	must.Wait(t, waitUntil(func() bool {
+		st := r.Status()
+		return st != nil && st.Supervising
+	}))
+	time.Sleep(3 * interval)
+	must.True(t, r.Running(), must.Sprint("the drain of the rebalancer still runs"))
+
+	c.advance(10 * time.Minute)
+	c.completeDrain("n-1")
+	c.advance(time.Minute)
+	must.Wait(t, waitUntil(func() bool { return len(c.applier.CallsOf("MarkEligible")) == 1 }))
+	waitStopped(t, r)
+	must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+}
+
+// TestRebalancer_MoveDuringSelfStop checks the window of the self-stop: the
+// probe reads a state without the drain of a move that starts meanwhile.
+// The move counter keeps the loop up.
+func TestRebalancer_MoveDuringSelfStop(t *testing.T) {
+	ci.Parallel(t)
+
+	c := offHarness(t, time.Hour)
+	moved := make(chan *structs.RebalancerMoveResult, 1)
+	c.afterSnapshot = func(call int32) {
+		if call != 1 {
+			return
+		}
+		// The probe took its snapshot; the move starts its drain before
+		// the probe decides.
+		res, err := c.r.Move(context.Background(), MoveRequest{NodeID: uid("n-1"), RequestedBy: "acc-1"})
+		if err != nil {
+			res = &structs.RebalancerMoveResult{Refusal: err.Error()}
+		}
+		moved <- res
+	}
+	r := c.leader()
+
+	select {
+	case res := <-moved:
+		must.True(t, res.Started, must.Sprint(res.Refusal))
+	case <-time.After(10 * time.Second):
+		t.Fatal("no move in the probe")
+	}
+	time.Sleep(200 * time.Millisecond)
+	must.True(t, r.Running(), must.Sprint("the loop stopped with the drain of the move running"))
+	must.Eq(t, int32(2), c.snapshots.Load())
+}
+
+// TestRebalancer_SetLeaderFalseWaitsForMove checks that losing leadership
+// waits for a move in flight.
+func TestRebalancer_SetLeaderFalseWaitsForMove(t *testing.T) {
+	ci.Parallel(t)
+
+	c := offHarness(t, time.Hour)
+	c.applier.block = true
+	c.applier.entered = make(chan struct{})
+	c.applier.release = make(chan struct{})
+	r := c.leader()
+
+	moved := make(chan error, 1)
+	go func() {
+		_, err := r.Move(context.Background(), MoveRequest{NodeID: uid("n-1"), RequestedBy: "acc-1"})
+		moved <- err
+	}()
+	select {
+	case <-c.applier.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the move made no StartDrain call")
+	}
+
+	returned := make(chan struct{})
+	go func() {
+		r.SetLeader(false)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+		t.Fatal("SetLeader(false) returned while a move was blocked in a write")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(c.applier.release)
+	select {
+	case <-returned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("SetLeader(false) did not return after the move ended")
+	}
+	must.NoError(t, <-moved)
+	must.False(t, r.Leader())
+	must.False(t, r.Running())
 }

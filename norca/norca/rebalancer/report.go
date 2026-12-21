@@ -94,19 +94,7 @@ func reportPass(s *Status) *structs.RebalancerPass {
 		if pl == nil {
 			continue
 		}
-		wp := &structs.RebalancerPlan{
-			NodeID: pl.NodeID, NodeName: pl.NodeName, NodePool: pl.NodePool,
-			Datacenter: pl.Datacenter, Scope: pl.Scope,
-			Before: reportFrag(pl.Before), After: reportFrag(pl.After),
-			Improvement: pl.Improvement, Utilization: pl.Utilization,
-			Moves: make([]*structs.RebalancerPlannedMove, 0, len(pl.Moves)),
-		}
-		for _, m := range pl.Moves {
-			wp.Moves = append(wp.Moves, &structs.RebalancerPlannedMove{
-				AllocID: m.AllocID, TargetNodeID: m.TargetNodeID, HintDatacenter: pl.Hints[m.AllocID],
-			})
-		}
-		p.Plans = append(p.Plans, wp)
+		p.Plans = append(p.Plans, reportPlan(pl))
 	}
 	for _, sk := range s.Skips {
 		p.Skips = append(p.Skips, &structs.RebalancerSkip{
@@ -131,4 +119,21 @@ func reportPass(s *Status) *structs.RebalancerPass {
 		})
 	}
 	return p
+}
+
+// reportPlan converts a plan into the wire plan; Moves is non-nil.
+func reportPlan(pl *Plan) *structs.RebalancerPlan {
+	wp := &structs.RebalancerPlan{
+		NodeID: pl.NodeID, NodeName: pl.NodeName, NodePool: pl.NodePool,
+		Datacenter: pl.Datacenter, Scope: pl.Scope,
+		Before: reportFrag(pl.Before), After: reportFrag(pl.After),
+		Improvement: pl.Improvement, Utilization: pl.Utilization,
+		Moves: make([]*structs.RebalancerPlannedMove, 0, len(pl.Moves)),
+	}
+	for _, m := range pl.Moves {
+		wp.Moves = append(wp.Moves, &structs.RebalancerPlannedMove{
+			AllocID: m.AllocID, TargetNodeID: m.TargetNodeID, HintDatacenter: pl.Hints[m.AllocID],
+		})
+	}
+	return wp
 }

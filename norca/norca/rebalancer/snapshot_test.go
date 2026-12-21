@@ -1099,3 +1099,154 @@ func TestBuildView_SkipKinds(t *testing.T) {
 		must.Eq(t, "", reason)
 	})
 }
+
+func TestBuildNodeView(t *testing.T) {
+	ci.Parallel(t)
+
+	setup := func(t *testing.T) *ctlHarness {
+		c := newCtlHarness(t)
+		c.addNodes("n", "default", "dc1", 3)
+		c.addNode("m-1", "default", "dc2")
+		c.addNode("o-1", "other", "dc1")
+		return c
+	}
+	view := func(t *testing.T, c *ctlHarness, cfg *Config, name string) *NodeView {
+		t.Helper()
+		nv, err := BuildNodeView(c.store, cfg, viewNow, uid(name))
+		must.NoError(t, err)
+		must.NotNil(t, nv)
+		must.Eq(t, uid(name), nv.Node.ID)
+		return nv
+	}
+
+	t.Run("unit by scope", func(t *testing.T) {
+		c := setup(t)
+		nv := view(t, c, c.cfg, "n-1")
+		must.Eq(t, []string{"n-1", "n-2", "n-3"}, nodeNames(nv.Unit))
+		must.Eq(t, "dc1", nv.Unit.Datacenter)
+		must.Eq(t, ScopeDatacenter, nv.Unit.Scope)
+		must.Eq(t, uid("n-1"), nv.Candidate.ID)
+		must.Eq(t, 0, nv.Draining)
+		must.Eq(t, "", nv.UnitDraining)
+
+		region := c.cfg.Copy()
+		region.Scope = ScopeRegion
+		nv = view(t, c, region, "n-1")
+		must.Eq(t, []string{"m-1", "n-1", "n-2", "n-3"}, nodeNames(nv.Unit))
+		must.Eq(t, "*", nv.Unit.Datacenter)
+		must.Eq(t, ScopeRegion, nv.Unit.Scope)
+	})
+
+	t.Run("draining", func(t *testing.T) {
+		c := setup(t)
+		c.operatorDrain("n-3", "ops", nil)
+		c.operatorDrain("n-2", "ops", nil)
+		c.operatorDrain("o-1", "ops", nil)
+		nv := view(t, c, c.cfg, "n-1")
+		must.Eq(t, uid("n-2"), nv.UnitDraining, must.Sprint("the lowest ID"))
+		must.Eq(t, 3, nv.Draining, must.Sprint("the draining nodes of the region"))
+		must.Eq(t, []string{"n-1"}, nodeNames(nv.Unit))
+
+		// A drain in another datacenter is not one of the unit.
+		nv = view(t, c, c.cfg, "m-1")
+		must.Eq(t, "", nv.UnitDraining)
+	})
+
+	t.Run("not ready", func(t *testing.T) {
+		c := setup(t)
+		c.operatorDrain("n-3", "ops", nil)
+		nv := view(t, c, c.cfg, "n-3")
+		must.Nil(t, nv.Unit)
+		must.Nil(t, nv.Candidate)
+		must.Eq(t, uid("n-3"), nv.UnitDraining)
+	})
+
+	t.Run("a cooldown is no refusal", func(t *testing.T) {
+		c := setup(t)
+		c.clock.Set(viewNow.Add(-time.Hour))
+		c.operatorDrain("n-1", "ops", nil)
+		c.completeDrain("n-1")
+		c.setEligibility("n-1", structs.NodeSchedulingEligible)
+		must.Eq(t, KindCooldown, viewNode(t, c.view(), "n-1").NotCandidateKind)
+
+		nv := view(t, c, c.cfg, "n-1")
+		must.Eq(t, "", nv.Candidate.NotCandidate)
+		must.Eq(t, SkipKind(""), nv.Candidate.NotCandidateKind)
+
+		c.protect("n-1", true)
+		nv = view(t, c, c.cfg, "n-1")
+		must.Eq(t, KindProtected, nv.Candidate.NotCandidateKind)
+		must.Eq(t, reasonProtected, nv.Candidate.NotCandidate)
+	})
+
+	t.Run("unknown node", func(t *testing.T) {
+		c := setup(t)
+		_, err := BuildNodeView(c.store, c.cfg, viewNow, uid("x-1"))
+		must.ErrorIs(t, err, ErrNodeNotFound)
+		must.EqError(t, err, "node "+uid("x-1")+" not found")
+	})
+}
+
+func TestOwnWork(t *testing.T) {
+	ci.Parallel(t)
+
+	own := map[string]string{structs.DrainMetaRebalance: "true", structs.DrainMetaRebalanceScope: ScopeDatacenter}
+	completed := func(c *ctlHarness) {
+		c.operatorDrain("n-1", structs.RebalancerAccessorID, own)
+		c.advance(10 * time.Minute)
+		c.completeDrain("n-1")
+		c.advance(time.Minute)
+	}
+	cases := []struct {
+		name  string
+		setup func(c *ctlHarness)
+		want  bool
+	}{
+		{name: "nothing", setup: func(*ctlHarness) {}},
+		{
+			name:  "a running drain of the rebalancer",
+			setup: func(c *ctlHarness) { c.operatorDrain("n-1", structs.RebalancerAccessorID, own) },
+			want:  true,
+		},
+		{
+			name:  "a running drain of an operator",
+			setup: func(c *ctlHarness) { c.operatorDrain("n-1", "ops", own) },
+		},
+		{name: "a pending restore", setup: completed, want: true},
+		{
+			name: "a pending restore the rule blocks",
+			setup: func(c *ctlHarness) {
+				c.operatorDrain("n-1", structs.RebalancerAccessorID, own)
+				c.advance(time.Minute)
+				c.setEligibility("n-1", structs.NodeSchedulingIneligible)
+				c.advance(time.Minute)
+				c.completeDrain("n-1")
+			},
+		},
+		{
+			name: "a pending restore with after_drain ineligible",
+			setup: func(c *ctlHarness) {
+				completed(c)
+				c.cfg.AfterDrain = AfterDrainIneligible
+			},
+		},
+		{
+			name: "a pending restore under dry_run",
+			setup: func(c *ctlHarness) {
+				completed(c)
+				c.cfg.DryRun = true
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCtlHarness(t)
+			c.addNodes("n", "default", "dc1", 3)
+			tc.setup(c)
+
+			got, err := OwnWork(c.store, c.cfg)
+			must.NoError(t, err)
+			must.Eq(t, tc.want, got)
+		})
+	}
+}

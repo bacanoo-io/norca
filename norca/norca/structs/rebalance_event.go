@@ -61,8 +61,12 @@ type RebalanceEvent struct {
 	ReasonKind string
 
 	// DryRun is set when the rebalancer runs in dry-run mode and wrote
-	// nothing.
+	// nothing, and for every event of a manual move asked as a dry run.
 	DryRun bool
+
+	// RequestedBy is the identity that asked for a manual move,
+	// "anonymous" for a request without one; "" for an event of the loop.
+	RequestedBy string
 }
 
 // EventKey returns the key of the event: the node ID, or
