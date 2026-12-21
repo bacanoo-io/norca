@@ -1,0 +1,319 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package rebalancer
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// fragEpsilon absorbs the rounding of the float division, so that an
+// unchanged fragmentation never counts as grown and an improvement equal to
+// min_improvement is enough.
+const fragEpsilon = 1e-9
+
+// reasonNoAlloc is the skip of a node without an allocation that moves.
+const reasonNoAlloc = "no allocation to move"
+
+// Frag is the fragmentation of the free capacity of a set of nodes, per
+// dimension: the share of the free capacity that is not on the node with
+// the most. 0 means all free capacity is on one node.
+type Frag struct{ CPU, Memory float64 }
+
+// Max returns the larger of the two dimensions: the F of the gauge and the
+// threshold.
+func (f Frag) Max() float64 { return max(f.CPU, f.Memory) }
+
+// Fragmentation measures the free capacity of nodes: per dimension
+// 1 - max_i free / sum_i free, and 0 when the sum is 0. The free capacity of
+// a node is Capacity - Used, floored at 0. The sums are integers, so the
+// order of nodes does not change the result.
+func Fragmentation(nodes []*Node) Frag {
+	var maxCPU, sumCPU, maxMem, sumMem int64
+	for _, n := range nodes {
+		cpu := max(n.Capacity.CPU-n.Used.CPU, 0)
+		mem := max(n.Capacity.MemoryMB-n.Used.MemoryMB, 0)
+		maxCPU, sumCPU = max(maxCPU, cpu), sumCPU+cpu
+		maxMem, sumMem = max(maxMem, mem), sumMem+mem
+	}
+	return Frag{CPU: spread(maxCPU, sumCPU), Memory: spread(maxMem, sumMem)}
+}
+
+func spread(most, sum int64) float64 {
+	if sum <= 0 {
+		return 0
+	}
+	return 1 - float64(most)/float64(sum)
+}
+
+// Improvement returns the larger drop of the two dimensions from before to
+// after. It is negative when both grow.
+func Improvement(before, after Frag) float64 {
+	return max(before.CPU-after.CPU, before.Memory-after.Memory)
+}
+
+// Fitter decides whether an allocation fits a target node. target is the
+// planner's working copy: its Used holds the moves planned so far.
+type Fitter interface {
+	Fits(a *Alloc, target *Node) bool
+}
+
+// ResourceFit fits an allocation by CPU and memory: in both dimensions
+// Used + a must stay at most MaxTargetUtilization of the capacity.
+type ResourceFit struct{ MaxTargetUtilization float64 }
+
+// Fits implements Fitter.
+func (f ResourceFit) Fits(a *Alloc, target *Node) bool {
+	return float64(target.Used.CPU+a.Resources.CPU) <= f.MaxTargetUtilization*float64(target.Capacity.CPU) &&
+		float64(target.Used.MemoryMB+a.Resources.MemoryMB) <= f.MaxTargetUtilization*float64(target.Capacity.MemoryMB)
+}
+
+// Move is the planned move of an allocation to a node.
+type Move struct{ AllocID, TargetNodeID string }
+
+// Plan is the drain of one node of a unit, with the moves it expects.
+type Plan struct {
+	// NodeID and NodeName name the node to drain.
+	NodeID, NodeName string
+
+	// NodePool, Datacenter and Scope are those of the unit; Datacenter is
+	// "*" with the region scope.
+	NodePool, Datacenter, Scope string
+
+	// Before and After are the fragmentation of the unit now and after the
+	// drain.
+	Before, After Frag
+
+	// Improvement is Improvement(Before, After).
+	Improvement float64
+
+	// Utilization is the utilization of the node.
+	Utilization float64
+
+	// Moves are the expected moves, in the order they were placed.
+	Moves []Move
+
+	// Hints maps an allocation ID to the datacenter the drainer holds its
+	// replacement in. The planner expects it; the controller writes none.
+	Hints map[string]string
+}
+
+// Skip is a unit or a node the planner made no plan for, and why. NodeID is
+// "" for a skip of the whole unit.
+type Skip struct{ NodePool, Datacenter, NodeID, Reason string }
+
+// Planner chooses the node of a unit it is worth emptying. It reads only
+// its arguments, so the same unit always gives the same plan.
+type Planner struct {
+	Config *Config
+
+	// Fit decides where an allocation fits. Nil means
+	// ResourceFit{Config.MaxTargetUtilization}.
+	Fit Fitter
+}
+
+// Plan returns the drain of the first candidate of u that is accepted, or
+// nil, and the skips: the unit below the threshold, then the nodes that are
+// no candidate by node ID, then the refused candidates in their order.
+func (p *Planner) Plan(u *Unit) (*Plan, []Skip) {
+	skip := func(nodeID, reason string) Skip {
+		return Skip{NodePool: u.Pool, Datacenter: u.Datacenter, NodeID: nodeID, Reason: reason}
+	}
+
+	if f := Fragmentation(u.Nodes).Max(); f < p.Config.FragmentationThreshold {
+		return nil, []Skip{skip("", fmt.Sprintf("fragmentation %.3f below threshold %.3f", f, p.Config.FragmentationThreshold))}
+	}
+
+	nodes := slices.Clone(u.Nodes)
+	slices.SortFunc(nodes, func(a, b *Node) int { return strings.Compare(a.ID, b.ID) })
+
+	type candidate struct {
+		node        *Node
+		utilization float64
+	}
+	var candidates []candidate
+	var skips []Skip
+	for _, n := range nodes {
+		if reason := p.candidacy(n); reason != "" {
+			skips = append(skips, skip(n.ID, reason))
+			continue
+		}
+		candidates = append(candidates, candidate{node: n, utilization: utilization(n)})
+	}
+	slices.SortFunc(candidates, func(a, b candidate) int {
+		return cmp.Or(cmp.Compare(a.utilization, b.utilization), strings.Compare(a.node.ID, b.node.ID))
+	})
+
+	for _, c := range candidates {
+		plan, reason := p.Evaluate(u, c.node)
+		if reason == "" {
+			return plan, skips
+		}
+		skips = append(skips, skip(c.node.ID, reason))
+	}
+	return nil, skips
+}
+
+// candidacy returns why n is no candidate, "" for a candidate.
+func (p *Planner) candidacy(n *Node) string {
+	if n.NotCandidate != "" {
+		return "not a candidate: " + n.NotCandidate
+	}
+	if used := utilization(n); used > p.Config.MaxCandidateUtilization {
+		return fmt.Sprintf("utilization %.2f above max_candidate_utilization %.2f", used, p.Config.MaxCandidateUtilization)
+	}
+	if !slices.ContainsFunc(n.Allocs, func(a *Alloc) bool { return !a.Stays }) {
+		return reasonNoAlloc
+	}
+	return ""
+}
+
+// Evaluate simulates the drain of candidate, a node of u, and accepts or
+// refuses it. It checks neither the threshold of the unit nor the
+// candidacy of the node: Plan does, and a manual move may skip them. A
+// non-empty string is the refusal. A refusal of the acceptance comes with
+// the simulated plan, for its numbers; the other refusals with nil.
+func (p *Planner) Evaluate(u *Unit, candidate *Node) (*Plan, string) {
+	var moving, stays []*Alloc
+	for _, a := range candidate.Allocs {
+		if a.Stays {
+			stays = append(stays, a)
+		} else {
+			moving = append(moving, a)
+		}
+	}
+	if len(moving) == 0 {
+		return nil, reasonNoAlloc
+	}
+	slices.SortFunc(moving, func(a, b *Alloc) int {
+		return cmp.Or(
+			cmp.Compare(b.Resources.MemoryMB, a.Resources.MemoryMB),
+			cmp.Compare(b.Resources.CPU, a.Resources.CPU),
+			strings.Compare(a.ID, b.ID),
+		)
+	})
+
+	// The working copies of the other nodes, by node ID.
+	targets := make([]*Node, 0, len(u.Nodes))
+	for _, n := range u.Nodes {
+		if n.ID != candidate.ID {
+			c := *n
+			targets = append(targets, &c)
+		}
+	}
+	slices.SortFunc(targets, func(a, b *Node) int { return strings.Compare(a.ID, b.ID) })
+
+	fit := p.Fit
+	if fit == nil {
+		fit = ResourceFit{MaxTargetUtilization: p.Config.MaxTargetUtilization}
+	}
+
+	plan := &Plan{
+		NodeID:      candidate.ID,
+		NodeName:    candidate.Name,
+		NodePool:    u.Pool,
+		Datacenter:  u.Datacenter,
+		Scope:       u.Scope,
+		Utilization: utilization(candidate),
+		Hints:       map[string]string{},
+	}
+	rest := *candidate
+	rest.Allocs = stays
+	for _, a := range moving {
+		target := bestFit(u.Scope, candidate, a, targets, fit)
+		if target == nil {
+			return nil, fmt.Sprintf("allocation %s fits no other node", a.ID)
+		}
+		target.Used.CPU += a.Resources.CPU
+		target.Used.MemoryMB += a.Resources.MemoryMB
+		rest.Used.CPU -= a.Resources.CPU
+		rest.Used.MemoryMB -= a.Resources.MemoryMB
+
+		plan.Moves = append(plan.Moves, Move{AllocID: a.ID, TargetNodeID: target.ID})
+		if structs.RebalanceHintApplies(u.Scope, a.Narrow) {
+			plan.Hints[a.ID] = candidate.Datacenter
+		}
+	}
+
+	// The expected state: an eligible node stays in the unit with its
+	// staying allocations, an ineligible one leaves it.
+	expected := targets
+	if p.Config.AfterDrain != AfterDrainIneligible {
+		expected = append(expected, &rest)
+	}
+	plan.Before = Fragmentation(u.Nodes)
+	plan.After = Fragmentation(expected)
+	plan.Improvement = Improvement(plan.Before, plan.After)
+
+	if plan.After.CPU > plan.Before.CPU+fragEpsilon || plan.After.Memory > plan.Before.Memory+fragEpsilon {
+		return plan, "fragmentation would grow"
+	}
+	if p.Config.AfterDrain != AfterDrainIneligible && plan.Improvement+fragEpsilon < p.Config.MinImprovement {
+		return plan, fmt.Sprintf("expected improvement %.3f below min_improvement %.3f", plan.Improvement, p.Config.MinImprovement)
+	}
+	return plan, ""
+}
+
+// bestFit returns the target a takes: of the targets the scope allows and
+// fit accepts, the one with the least memory left after the move, then the
+// least CPU left, then the lowest node ID. targets are sorted by node ID.
+func bestFit(scope string, candidate *Node, a *Alloc, targets []*Node, fit Fitter) *Node {
+	var best *Node
+	var bestMem, bestCPU int64
+	for _, t := range targets {
+		if !allowedTarget(scope, candidate, a, t) || !fit.Fits(a, t) {
+			continue
+		}
+		mem := t.Capacity.MemoryMB - t.Used.MemoryMB - a.Resources.MemoryMB
+		cpu := t.Capacity.CPU - t.Used.CPU - a.Resources.CPU
+		if best == nil || mem < bestMem || (mem == bestMem && cpu < bestCPU) {
+			best, bestMem, bestCPU = t, mem, cpu
+		}
+	}
+	return best
+}
+
+// allowedTarget returns whether the scope lets a move from candidate to t.
+// With the region scope t must be in a datacenter of the job, and in the
+// datacenter of candidate when the group narrows the scope.
+func allowedTarget(scope string, candidate *Node, a *Alloc, t *Node) bool {
+	if scope != ScopeRegion {
+		return true
+	}
+	if !inAnyDC(t, a.Datacenters) {
+		return false
+	}
+	return !a.Narrow || t.Datacenter == candidate.Datacenter
+}
+
+// inAnyDC applies structs.Node.IsInAnyDC to the node of the state, or to
+// the datacenter of n when the snapshot left Raw nil.
+func inAnyDC(n *Node, datacenters []string) bool {
+	raw := n.Raw
+	if raw == nil {
+		raw = &structs.Node{Datacenter: n.Datacenter}
+	}
+	return raw.IsInAnyDC(datacenters)
+}
+
+// utilization returns the larger of the CPU and memory shares of n.
+func utilization(n *Node) float64 {
+	return max(share(n.Used.CPU, n.Capacity.CPU), share(n.Used.MemoryMB, n.Capacity.MemoryMB))
+}
+
+// share returns used / capacity; a dimension without capacity is full when
+// anything uses it and empty otherwise.
+func share(used, capacity int64) float64 {
+	if capacity <= 0 {
+		if used > 0 {
+			return 1
+		}
+		return 0
+	}
+	return float64(used) / float64(capacity)
+}

@@ -1,0 +1,69 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package rebalancer
+
+import "github.com/bacanoo-io/norca/norca/norca/structs"
+
+// Resources are the CPU (MHz) and memory (MB) the planner weighs.
+type Resources struct {
+	CPU, MemoryMB int64
+}
+
+// Node is a schedulable node of a unit, as the snapshot reads it.
+type Node struct {
+	ID, Name, Datacenter, Pool string
+
+	// Capacity is the total of the node minus its reserved resources.
+	Capacity Resources
+
+	// Used is the sum of the resources of Allocs.
+	Used Resources
+
+	// Allocs are the non-terminal allocations of the node.
+	Allocs []*Alloc
+
+	// NotCandidate is the reason the node may not be drained, "" for a
+	// candidate. Such a node may still receive allocations.
+	NotCandidate string
+
+	// Raw is the node of the state.
+	Raw *structs.Node
+}
+
+// Alloc is an allocation of a node of a unit.
+type Alloc struct {
+	ID, Namespace, JobID, Group string
+
+	// Resources are what the allocation uses.
+	Resources Resources
+
+	// Stays is set for the allocations a drain leaves on the node: system
+	// and CSI plugin allocations.
+	Stays bool
+
+	// Narrow is set when the group narrows the scope of the rebalancer to
+	// the datacenter of the allocation.
+	Narrow bool
+
+	// Datacenters are the datacenters of the job.
+	Datacenters []string
+
+	// Raw is the allocation of the state.
+	Raw *structs.Allocation
+}
+
+// Unit is what one pass plans for: a pool x datacenter with the datacenter
+// scope, or a pool over all its datacenters with the region scope.
+type Unit struct {
+	Pool string
+
+	// Datacenter is the datacenter of the unit, "*" with the region scope.
+	Datacenter string
+
+	// Scope is ScopeDatacenter or ScopeRegion.
+	Scope string
+
+	// Nodes are the schedulable nodes of the unit.
+	Nodes []*Node
+}
