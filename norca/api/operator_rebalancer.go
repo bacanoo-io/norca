@@ -1,0 +1,157 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package api
+
+import (
+	"errors"
+	"time"
+)
+
+// The modes of the rebalancer a status reports.
+const (
+	RebalancerModeOff         = "off"
+	RebalancerModeSupervising = "supervising"
+	RebalancerModeDryRun      = "dry_run"
+	RebalancerModeActive      = "active"
+)
+
+// RebalancerStatus is the status of the rebalancer of a region. Config is
+// the live configuration, not the one of the last pass.
+type RebalancerStatus struct {
+	// Server is the name of the server that answered, the leader.
+	Server string
+
+	// Mode is one of the RebalancerMode constants.
+	Mode string
+
+	// Running is whether the loop runs.
+	Running bool
+
+	// Config is the live configuration.
+	Config RebalancerSettings
+
+	// LastPass is the last pass, nil before the first.
+	LastPass *RebalancerPass
+}
+
+// RebalancerSettings are the settings of the rebalancer.
+type RebalancerSettings struct {
+	Enabled, DryRun         bool
+	Interval                time.Duration
+	MaxConcurrentDrains     int
+	DrainTimeout            time.Duration
+	FragmentationThreshold  float64
+	MinImprovement          float64
+	MaxCandidateUtilization float64
+	MaxTargetUtilization    float64
+	NodeCooldown            time.Duration
+	NodePools               []string
+	MinPoolNodes            int
+	CancelOnBlockedEvals    bool
+	AfterDrain, Scope       string
+}
+
+// RebalancerPass is the last pass of the rebalancer. A zero Time with Error
+// set is an error of the loop before any pass.
+type RebalancerPass struct {
+	Time        time.Time
+	Duration    time.Duration
+	Error       string
+	Supervising bool
+	DryRun      bool
+	Scope       string
+
+	Fragmentation []*RebalancerFragmentation
+	Plans         []*RebalancerPlan
+	Skips         []*RebalancerSkip
+	SkipsDropped  int
+	Drains        []*RebalancerDrain
+	Cooldowns     []*RebalancerCooldown
+}
+
+// RebalancerFragmentation is the fragmentation of a pool x datacenter.
+type RebalancerFragmentation struct {
+	NodePool, Datacenter string
+	CPU, Memory, Max     float64
+}
+
+// RebalancerFrag is a fragmentation.
+type RebalancerFrag struct{ CPU, Memory, Max float64 }
+
+// RebalancerPlan is the drain the pass chose for a node.
+type RebalancerPlan struct {
+	NodeID, NodeName, NodePool, Datacenter, Scope string
+	Before, After                                 RebalancerFrag
+	Improvement, Utilization                      float64
+	Moves                                         []*RebalancerPlannedMove
+}
+
+// RebalancerPlannedMove is an expected move of an allocation.
+type RebalancerPlannedMove struct{ AllocID, TargetNodeID, HintDatacenter string }
+
+// RebalancerSkip is a unit or node the pass made no plan for. Kind is the
+// stable part of Reason.
+type RebalancerSkip struct{ NodePool, Datacenter, NodeID, NodeName, Kind, Reason string }
+
+// RebalancerDrain is a running rebalance drain. RequestedBy is "" for a
+// drain of the loop.
+type RebalancerDrain struct {
+	NodeID, NodeName string
+	StartedAt        time.Time
+	RequestedBy      string
+	Meta             map[string]string
+}
+
+// RebalancerCooldown is a node the rebalancer leaves alone until Until.
+type RebalancerCooldown struct {
+	NodeID, NodeName string
+	Until            time.Time
+	DrainBy          string
+	BackedOff        bool
+	CancelReason     string
+}
+
+// RebalancerMoveRequest asks the leader to move the work off one node by
+// hand. Scope "" is the configured scope; DryRun only simulates.
+type RebalancerMoveRequest struct {
+	NodeID, Scope string
+	DryRun        bool
+}
+
+// RebalancerMoveResult is the outcome of a manual move. Started is set when
+// the drain started; RefusalKind and Refusal are set when the move was
+// refused. Plan is the simulated drain, nil when the move was refused before
+// or by the simulation.
+type RebalancerMoveResult struct {
+	NodeID, NodeName, Scope string
+	DryRun, Started         bool
+	RequestedBy             string
+	Plan                    *RebalancerPlan
+	RefusalKind, Refusal    string
+}
+
+// RebalancerStatus returns the status of the rebalancer, answered by the
+// leader. It does not block: poll it rather than use a blocking query.
+func (op *Operator) RebalancerStatus(q *QueryOptions) (*RebalancerStatus, *QueryMeta, error) {
+	var out RebalancerStatus
+	qm, err := op.c.query("/v1/operator/rebalancer", &out, q)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &out, qm, nil
+}
+
+// RebalancerMove moves the work off one node by hand. A refusal is not an
+// error: it comes back in the result.
+func (op *Operator) RebalancerMove(req *RebalancerMoveRequest, q *WriteOptions) (*RebalancerMoveResult, *WriteMeta, error) {
+	if req == nil {
+		return nil, nil, errors.New("missing rebalancer move request")
+	}
+	var out RebalancerMoveResult
+	wm, err := op.c.put("/v1/operator/rebalancer/move", req, &out, q)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &out, wm, nil
+}

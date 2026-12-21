@@ -877,6 +877,21 @@ func Commands(metaPtr *Meta, agentUi cli.Ui) map[string]cli.CommandFactory {
 				Meta: meta,
 			}, nil
 		},
+		"operator rebalancer": func() (cli.Command, error) {
+			return &OperatorRebalancerCommand{
+				Meta: meta,
+			}, nil
+		},
+		"operator rebalancer status": func() (cli.Command, error) {
+			return &OperatorRebalancerStatusCommand{
+				Meta: meta,
+			}, nil
+		},
+		"operator rebalancer move": func() (cli.Command, error) {
+			return &OperatorRebalancerMoveCommand{
+				Meta: meta,
+			}, nil
+		},
 		"operator metrics-store": func() (cli.Command, error) {
 			return &OperatorMetricsStoreCommand{
 				Meta: meta,

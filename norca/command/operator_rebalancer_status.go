@@ -1,0 +1,250 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package command
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/api"
+	"github.com/posener/complete"
+)
+
+// rebalancerSkipsShown is how many skips the status shows without -verbose.
+const rebalancerSkipsShown = 20
+
+type OperatorRebalancerStatusCommand struct {
+	Meta
+}
+
+func (c *OperatorRebalancerStatusCommand) Name() string { return "operator rebalancer status" }
+
+func (c *OperatorRebalancerStatusCommand) Synopsis() string {
+	return "Display the status of the rebalancer"
+}
+
+func (c *OperatorRebalancerStatusCommand) Help() string {
+	helpText := `
+Usage: norca operator rebalancer status [options]
+
+  Displays the status of the rebalancer of the region, answered by the
+  leader: its mode, the settings, the last pass with the fragmentation of
+  the pools, the drains it planned, the running rebalance drains, the nodes
+  in cooldown and the units and nodes it made no plan for.
+
+  The status is a snapshot. To watch it, run the command again.
+
+  If ACLs are enabled, this command requires a token with the 'operator:read'
+  capability.
+
+General Options:
+
+  ` + generalOptionsUsage(usageOptsDefault|usageOptsNoNamespace) + `
+
+Rebalancer Status Options:
+
+  -json
+    Output the status in JSON format.
+
+  -verbose
+    Show all skips of the last pass, not the first 20.
+`
+	return strings.TrimSpace(helpText)
+}
+
+func (c *OperatorRebalancerStatusCommand) AutocompleteFlags() complete.Flags {
+	return mergeAutocompleteFlags(c.Meta.AutocompleteFlags(FlagSetClient),
+		complete.Flags{
+			"-json":    complete.PredictNothing,
+			"-verbose": complete.PredictNothing,
+		})
+}
+
+func (c *OperatorRebalancerStatusCommand) AutocompleteArgs() complete.Predictor {
+	return complete.PredictNothing
+}
+
+func (c *OperatorRebalancerStatusCommand) Run(args []string) int {
+	var jsonOutput, verbose bool
+	flags := c.Meta.FlagSet(c.Name(), FlagSetClient)
+	flags.Usage = func() { c.Ui.Output(c.Help()) }
+	flags.BoolVar(&jsonOutput, "json", false, "")
+	flags.BoolVar(&verbose, "verbose", false, "")
+	if err := flags.Parse(args); err != nil {
+		return 1
+	}
+	if len(flags.Args()) != 0 {
+		c.Ui.Error("This command takes no arguments")
+		c.Ui.Error(commandErrorText(c))
+		return 1
+	}
+
+	client, err := c.Meta.Client()
+	if err != nil {
+		c.Ui.Error(fmt.Sprintf("Error initializing client: %s", err))
+		return 1
+	}
+	status, _, err := client.Operator().RebalancerStatus(nil)
+	if err != nil {
+		c.Ui.Error(fmt.Sprintf("Error querying the rebalancer status: %s", err))
+		return 1
+	}
+
+	if jsonOutput {
+		out, err := rebalancerJSON(status)
+		if err != nil {
+			c.Ui.Error(err.Error())
+			return 1
+		}
+		c.Ui.Output(out)
+		return 0
+	}
+
+	c.Ui.Output(c.Colorize().Color(formatRebalancerStatus(status, verbose, time.Now())))
+	return 0
+}
+
+// rebalancerJSON formats v as JSON.
+func rebalancerJSON(v any) (string, error) {
+	f, err := DataFormat("json", "")
+	if err != nil {
+		return "", fmt.Errorf("Error getting formatter: %w", err)
+	}
+	out, err := f.TransformData(v)
+	if err != nil {
+		return "", fmt.Errorf("Error formatting the data: %w", err)
+	}
+	return out, nil
+}
+
+// rebalancerNodeName is the name of a node, or its ID when it has no name.
+func rebalancerNodeName(id, name string) string {
+	if name != "" {
+		return name
+	}
+	return id
+}
+
+// formatRebalancerStatus renders the status as text with [bold] markup; the
+// age of the last pass is taken against now.
+func formatRebalancerStatus(st *api.RebalancerStatus, verbose bool, now time.Time) string {
+	var b strings.Builder
+	cfg := st.Config
+
+	scope := cfg.Scope
+	if scope == "" {
+		scope = "-"
+	}
+	lastPass, lastErr := "No pass yet", ""
+	pass := st.LastPass
+	if pass != nil {
+		lastErr = pass.Error
+		if !pass.Time.IsZero() {
+			lastPass = fmt.Sprintf("%s (%s ago), took %s",
+				pass.Time.Format(time.RFC3339), prettyTimeDiff(pass.Time, now), pass.Duration.Round(time.Millisecond))
+		}
+	}
+	rows := []string{
+		fmt.Sprintf("Mode|%s", st.Mode),
+		fmt.Sprintf("Server|%s", st.Server),
+		fmt.Sprintf("Scope|%s", scope),
+		fmt.Sprintf("Interval|%s", cfg.Interval),
+		fmt.Sprintf("Max Concurrent Drains|%d", cfg.MaxConcurrentDrains),
+		fmt.Sprintf("Last Pass|%s", lastPass),
+	}
+	if lastErr != "" {
+		rows = append(rows, fmt.Sprintf("Last Error|%s", lastErr))
+	}
+	b.WriteString("[bold]Rebalancer[reset]\n")
+	b.WriteString(formatKV(rows))
+
+	if pass == nil {
+		pass = &api.RebalancerPass{}
+	}
+
+	b.WriteString("\n\n[bold]Fragmentation[reset]\n")
+	if len(pass.Fragmentation) == 0 {
+		b.WriteString("None")
+	} else {
+		rows := []string{"Node Pool|Datacenter|CPU|Memory|F"}
+		for _, f := range pass.Fragmentation {
+			rows = append(rows, fmt.Sprintf("%s|%s|%.3f|%.3f|%.3f", f.NodePool, f.Datacenter, f.CPU, f.Memory, f.Max))
+		}
+		b.WriteString(formatList(rows))
+	}
+
+	b.WriteString("\n\n[bold]Plans[reset]\n")
+	if len(pass.Plans) == 0 {
+		b.WriteString("None")
+	} else {
+		rows := []string{"Node|Pool|Datacenter|Fragmentation|Utilization|Allocations"}
+		for _, p := range pass.Plans {
+			rows = append(rows, fmt.Sprintf("%s|%s|%s|%.3f -> %.3f|%.3f|%d",
+				rebalancerNodeName(p.NodeID, p.NodeName), p.NodePool, p.Datacenter,
+				p.Before.Max, p.After.Max, p.Utilization, len(p.Moves)))
+		}
+		b.WriteString(formatList(rows))
+	}
+
+	b.WriteString("\n\n[bold]Rebalance Drains[reset]\n")
+	if len(pass.Drains) == 0 {
+		b.WriteString("None")
+	} else {
+		rows := []string{"Node|Started|Requested By|Reason"}
+		for _, d := range pass.Drains {
+			requestedBy := d.RequestedBy
+			if requestedBy == "" {
+				requestedBy = "rebalancer"
+			}
+			rows = append(rows, fmt.Sprintf("%s|%s|%s|%s",
+				rebalancerNodeName(d.NodeID, d.NodeName), formatTime(d.StartedAt), requestedBy, d.Meta["norca.rebalance.reason"]))
+		}
+		b.WriteString(formatList(rows))
+	}
+
+	b.WriteString("\n\n[bold]Cooldowns[reset]\n")
+	if len(pass.Cooldowns) == 0 {
+		b.WriteString("None")
+	} else {
+		rows := []string{"Node|Until|Last Drain By|Backed Off"}
+		for _, cd := range pass.Cooldowns {
+			backedOff := "no"
+			if cd.BackedOff {
+				backedOff = "yes"
+			}
+			rows = append(rows, fmt.Sprintf("%s|%s|%s|%s",
+				rebalancerNodeName(cd.NodeID, cd.NodeName), formatTime(cd.Until), cd.DrainBy, backedOff))
+		}
+		b.WriteString(formatList(rows))
+	}
+
+	b.WriteString("\n\n[bold]Skips[reset]\n")
+	if len(pass.Skips) == 0 {
+		b.WriteString("None")
+	} else {
+		skips := pass.Skips
+		more := 0
+		if !verbose && len(skips) > rebalancerSkipsShown {
+			more = len(skips) - rebalancerSkipsShown
+			skips = skips[:rebalancerSkipsShown]
+		}
+		rows := []string{"Pool|Datacenter|Node|Kind|Reason"}
+		for _, s := range skips {
+			node := ""
+			if s.NodeID != "" || s.NodeName != "" {
+				node = rebalancerNodeName(s.NodeID, s.NodeName)
+			}
+			rows = append(rows, fmt.Sprintf("%s|%s|%s|%s|%s", s.NodePool, s.Datacenter, node, s.Kind, s.Reason))
+		}
+		b.WriteString(formatList(rows))
+		if more > 0 {
+			fmt.Fprintf(&b, "\n%d more skips; -verbose shows all", more)
+		}
+	}
+	if pass.SkipsDropped > 0 {
+		fmt.Fprintf(&b, "\n%d skips not kept by the server", pass.SkipsDropped)
+	}
+	return b.String()
+}

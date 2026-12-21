@@ -1,0 +1,87 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package command
+
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+
+	"github.com/bacanoo-io/norca/norca/api"
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/mitchellh/cli"
+	"github.com/shoenig/test/must"
+)
+
+func TestOperatorRebalancerMoveCommand(t *testing.T) {
+	ci.Parallel(t)
+	var _ cli.Command = &OperatorRebalancerMoveCommand{}
+
+	s, client, addr := testServer(t, true, nil)
+	defer s.Shutdown()
+
+	var nodeID string
+	testutil.WaitForResult(func() (bool, error) {
+		nodes, _, err := client.Nodes().List(nil)
+		if err != nil {
+			return false, err
+		}
+		if len(nodes) == 0 || nodes[0].Status != "ready" {
+			return false, fmt.Errorf("node not ready")
+		}
+		nodeID = nodes[0].ID
+		return true, nil
+	}, func(err error) { must.NoError(t, err) })
+
+	ui := cli.NewMockUi()
+	cmd := &OperatorRebalancerMoveCommand{Meta: Meta{Ui: ui}}
+	must.Eq(t, 2, cmd.Run([]string{"-address=" + addr, "-node", nodeID}), must.Sprint(ui.ErrorWriter.String()))
+	must.StrContains(t, ui.OutputWriter.String(), "Refused to move node")
+	must.StrContains(t, ui.OutputWriter.String(), "no allocation to move")
+
+	ui = cli.NewMockUi()
+	cmd = &OperatorRebalancerMoveCommand{Meta: Meta{Ui: ui}}
+	must.Eq(t, 2, cmd.Run([]string{"-address=" + addr, "-node", nodeID, "-json", "-dry-run"}), must.Sprint(ui.ErrorWriter.String()))
+	var res api.RebalancerMoveResult
+	must.NoError(t, json.Unmarshal(ui.OutputWriter.Bytes(), &res))
+	must.Eq(t, "no_allocation", res.RefusalKind)
+	must.Eq(t, nodeID, res.NodeID)
+
+	// No node.
+	ui = cli.NewMockUi()
+	cmd = &OperatorRebalancerMoveCommand{Meta: Meta{Ui: ui}}
+	must.Eq(t, 1, cmd.Run([]string{"-address=" + addr}))
+
+	// A bad scope.
+	ui = cli.NewMockUi()
+	cmd = &OperatorRebalancerMoveCommand{Meta: Meta{Ui: ui}}
+	must.Eq(t, 1, cmd.Run([]string{"-address=" + addr, "-node", nodeID, "-scope", "zone"}))
+	must.StrContains(t, ui.ErrorWriter.String(), `scope must be "datacenter" or "region"`)
+
+	// An unknown prefix.
+	ui = cli.NewMockUi()
+	cmd = &OperatorRebalancerMoveCommand{Meta: Meta{Ui: ui}}
+	must.Eq(t, 1, cmd.Run([]string{"-address=" + addr, "-node", "ffffffff"}))
+}
+
+func TestFormatRebalancerMove(t *testing.T) {
+	ci.Parallel(t)
+
+	plan := &api.RebalancerPlan{
+		Before: api.RebalancerFrag{Max: 0.7}, After: api.RebalancerFrag{Max: 0.565},
+		Moves: []*api.RebalancerPlannedMove{{AllocID: "alloc-1234567", TargetNodeID: "node-7654321", HintDatacenter: "dc1"}},
+	}
+	out := formatRebalancerMove(&api.RebalancerMoveResult{
+		NodeID: "n1", NodeName: "one", Scope: "datacenter", DryRun: true, Plan: plan,
+	})
+	must.StrContains(t, out, "Dry run: would start")
+	must.StrContains(t, out, "0.700 -> 0.565, 1 allocations")
+	must.StrContains(t, out, "Held In")
+
+	out = formatRebalancerMove(&api.RebalancerMoveResult{
+		NodeID: "n1", NodeName: "one", Scope: "region", Started: true, Plan: plan,
+	})
+	must.StrContains(t, out, "Started a rebalance drain of node one (n1), scope region")
+}

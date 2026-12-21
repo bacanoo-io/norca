@@ -1,0 +1,191 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package command
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/bacanoo-io/norca/norca/api"
+	"github.com/posener/complete"
+)
+
+type OperatorRebalancerMoveCommand struct {
+	Meta
+}
+
+func (c *OperatorRebalancerMoveCommand) Name() string { return "operator rebalancer move" }
+
+func (c *OperatorRebalancerMoveCommand) Synopsis() string {
+	return "Move the work off a node by hand"
+}
+
+func (c *OperatorRebalancerMoveCommand) Help() string {
+	helpText := `
+Usage: norca operator rebalancer move -node <node ID> [options]
+
+  Moves the allocations off one node with a rebalance drain, the same drain
+  the rebalancer starts, and returns when the drain has started. The move
+  needs no rebalancer configuration and works with the rebalancer disabled.
+
+  The move is refused, without a drain, when the node is not ready, is
+  draining or ineligible, is protected by the meta key norca.rebalance.protect,
+  is in cooldown, has no allocation to move, when the allocations do not fit
+  on the other nodes or the drain does not improve the fragmentation of the
+  pool, or when the maximum of concurrent drains is reached. The kind and the
+  reason of a refusal are printed.
+
+  A move whose write had an unknown outcome is an error (exit code 1). The
+  drain may be running anyway, and a retry by hand can then be refused with
+  'node_draining' (exit code 2): check 'norca operator rebalancer status' or
+  'norca node status' before retrying.
+
+  Exit codes: 0 when the drain started, or when a dry run would start it;
+  2 when the move was refused; 1 on an error.
+
+  If ACLs are enabled, this command requires a token with the 'node:write'
+  capability.
+
+General Options:
+
+  ` + generalOptionsUsage(usageOptsDefault|usageOptsNoNamespace) + `
+
+Rebalancer Move Options:
+
+  -node=<node ID>
+    The node to move the work off. A prefix of the ID is enough. Required.
+
+  -scope=<scope>
+    Where the allocations may go: "datacenter" or "region". Defaults to the
+    scope of the rebalancer configuration.
+
+  -dry-run
+    Simulate the move and print the plan, without starting the drain.
+
+  -json
+    Output the result in JSON format. The exit code stays.
+`
+	return strings.TrimSpace(helpText)
+}
+
+func (c *OperatorRebalancerMoveCommand) AutocompleteFlags() complete.Flags {
+	return mergeAutocompleteFlags(c.Meta.AutocompleteFlags(FlagSetClient),
+		complete.Flags{
+			"-node":    complete.PredictAnything,
+			"-scope":   complete.PredictSet("datacenter", "region"),
+			"-dry-run": complete.PredictNothing,
+			"-json":    complete.PredictNothing,
+		})
+}
+
+func (c *OperatorRebalancerMoveCommand) AutocompleteArgs() complete.Predictor {
+	return complete.PredictNothing
+}
+
+func (c *OperatorRebalancerMoveCommand) Run(args []string) int {
+	var nodeID, scope string
+	var dryRun, jsonOutput bool
+	flags := c.Meta.FlagSet(c.Name(), FlagSetClient)
+	flags.Usage = func() { c.Ui.Output(c.Help()) }
+	flags.StringVar(&nodeID, "node", "", "")
+	flags.StringVar(&scope, "scope", "", "")
+	flags.BoolVar(&dryRun, "dry-run", false, "")
+	flags.BoolVar(&jsonOutput, "json", false, "")
+	if err := flags.Parse(args); err != nil {
+		return 1
+	}
+	if len(flags.Args()) != 0 {
+		c.Ui.Error("This command takes no arguments")
+		c.Ui.Error(commandErrorText(c))
+		return 1
+	}
+	if nodeID == "" {
+		c.Ui.Error("The -node flag is required")
+		c.Ui.Error(commandErrorText(c))
+		return 1
+	}
+	if scope != "" && scope != "datacenter" && scope != "region" {
+		c.Ui.Error(fmt.Sprintf("The scope must be \"datacenter\" or \"region\", got %q", scope))
+		return 1
+	}
+
+	client, err := c.Meta.Client()
+	if err != nil {
+		c.Ui.Error(fmt.Sprintf("Error initializing client: %s", err))
+		return 1
+	}
+	fullID, err := lookupNodeID(client.Nodes(), nodeID)
+	if err != nil {
+		c.Ui.Error(err.Error())
+		return 1
+	}
+
+	res, _, err := client.Operator().RebalancerMove(&api.RebalancerMoveRequest{
+		NodeID: fullID,
+		Scope:  scope,
+		DryRun: dryRun,
+	}, nil)
+	if err != nil {
+		c.Ui.Error(fmt.Sprintf("Error moving the work off node %q: %s", fullID, err))
+		return 1
+	}
+
+	refused := res.RefusalKind != "" || res.Refusal != ""
+	code := 0
+	if refused {
+		code = 2
+	}
+
+	if jsonOutput {
+		out, err := rebalancerJSON(res)
+		if err != nil {
+			c.Ui.Error(err.Error())
+			return 1
+		}
+		c.Ui.Output(out)
+		return code
+	}
+
+	c.Ui.Output(c.Colorize().Color(formatRebalancerMove(res)))
+	return code
+}
+
+// formatRebalancerMove renders the result of a manual move.
+func formatRebalancerMove(res *api.RebalancerMoveResult) string {
+	name := rebalancerNodeName(res.NodeID, res.NodeName)
+	if res.RefusalKind != "" || res.Refusal != "" {
+		var b strings.Builder
+		fmt.Fprintf(&b, "Refused to move node %s: %s", name, res.Refusal)
+		if res.RefusalKind != "" {
+			fmt.Fprintf(&b, " (%s)", res.RefusalKind)
+		}
+		if p := res.Plan; p != nil {
+			fmt.Fprintf(&b, "\nPlan: fragmentation %.3f -> %.3f, %d allocations",
+				p.Before.Max, p.After.Max, len(p.Moves))
+		}
+		return b.String()
+	}
+
+	verb := "Started a rebalance drain of"
+	if res.DryRun {
+		verb = "Dry run: would start a rebalance drain of"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s node %s (%s), scope %s", verb, name, res.NodeID, res.Scope)
+	p := res.Plan
+	if p == nil {
+		return b.String()
+	}
+	fmt.Fprintf(&b, ": fragmentation %.3f -> %.3f, %d allocations",
+		p.Before.Max, p.After.Max, len(p.Moves))
+	if len(p.Moves) > 0 {
+		rows := []string{"Allocation|Target Node|Held In"}
+		for _, m := range p.Moves {
+			rows = append(rows, fmt.Sprintf("%s|%s|%s", limit(m.AllocID, 8), limit(m.TargetNodeID, 8), m.HintDatacenter))
+		}
+		b.WriteString("\n\n[bold]Moves[reset]\n")
+		b.WriteString(formatList(rows))
+	}
+	return b.String()
+}
