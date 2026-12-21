@@ -118,6 +118,29 @@ func rebalancePass(t *testing.T, s *Server) *rebalancer.Status {
 
 // subscribeAll subscribes to every event of the topics, without an ACL
 // check.
+// waitForRebalancerLeader waits until the leadership of s reached the
+// rebalancer: testutil.WaitForLeader returns once a leader is known, which
+// is before establishLeadership sets the secret of the rebalancer and calls
+// SetLeader. An enabled rebalancer runs its loop then.
+func waitForRebalancerLeader(t *testing.T, s *Server) {
+	t.Helper()
+	must.Wait(t, wait.InitialSuccess(
+		wait.ErrorFunc(func() error {
+			switch {
+			case s.getRebalancerSecret() == "":
+				return errors.New("no secret of the rebalancer yet")
+			case !s.rebalancer.Leader():
+				return errors.New("the rebalancer is not the leader's yet")
+			case s.GetConfig().Rebalancer.Enabled && !s.rebalancer.Running():
+				return errors.New("the loop of the rebalancer does not run yet")
+			}
+			return nil
+		}),
+		wait.Timeout(10*time.Second),
+		wait.Gap(10*time.Millisecond),
+	))
+}
+
 func subscribeAll(t *testing.T, s *Server, topics ...structs.Topic) *stream.Subscription {
 	t.Helper()
 	broker, err := s.State().EventBroker()
@@ -269,6 +292,7 @@ func TestRebalancer_SystemIdentity(t *testing.T) {
 	})
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitForRebalancerLeader(t, s)
 
 	nodes, _ := rebalanceFragmentedPool(t, s)
 	nodeRead := aclTestToken(t, s, root, "node-read", `node { policy = "read" }`)
@@ -336,6 +360,7 @@ func TestRebalancer_OwnershipWithoutACLs(t *testing.T) {
 	})
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitForRebalancerLeader(t, s)
 
 	nodes, _ := rebalanceFragmentedPool(t, s)
 	sub := subscribeAll(t, s, structs.TopicRebalance, structs.TopicNode)
@@ -366,6 +391,7 @@ func TestRebalancer_IdentityIsNodeWriteOnly(t *testing.T) {
 	s, _, cleanup := TestACLServer(t, nil)
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitForRebalancerLeader(t, s)
 
 	secret := s.getRebalancerSecret()
 	must.NotEq(t, "", secret)
@@ -438,6 +464,7 @@ func TestRebalancer_SecretOnlyOnLeader(t *testing.T) {
 			})
 			defer cleanup()
 			testutil.WaitForLeader(t, s.RPC)
+			waitForRebalancerLeader(t, s)
 			node := rebalanceNode(t, s, "n-1")
 
 			// The loop runs on the leader.
@@ -491,6 +518,7 @@ func TestRebalancerApplier_NotLeader(t *testing.T) {
 	}
 	TestJoin(t, servers...)
 	leader := waitForStableLeadership(t, servers)
+	waitForRebalancerLeader(t, leader)
 	var follower *Server
 	for _, s := range servers {
 		if s != leader {
@@ -540,6 +568,7 @@ func TestRebalancerApplier_DrainGuard(t *testing.T) {
 	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitForRebalancerLeader(t, s)
 	applier := &rebalancerApplier{srv: s}
 	startMeta := map[string]string{structs.DrainMetaRebalance: "true", structs.DrainMetaRebalanceScope: "datacenter"}
 	cancelMeta := map[string]string{structs.DrainMetaRebalance: "true", structs.DrainMetaRebalanceCancelReason: "timeout"}
@@ -649,6 +678,7 @@ func TestRebalancerApplier_MarkEligible(t *testing.T) {
 	s, root, cleanup := TestACLServer(t, withAuditSink(sink))
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitForRebalancerLeader(t, s)
 	secret := s.getRebalancerSecret()
 	must.NotEq(t, "", secret)
 
@@ -720,6 +750,7 @@ func TestRebalancer_MarkCannotBeForged(t *testing.T) {
 	s, cleanup := TestServer(t, nil)
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitForRebalancerLeader(t, s)
 
 	for _, id := range []string{structs.RebalancerAccessorID, "autoscaler", "leader", "anonymous"} {
 		n := mock.Node()
@@ -779,6 +810,7 @@ func TestRebalancer_ReloadEnables(t *testing.T) {
 	s, cleanup := TestServer(t, nil)
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitForRebalancerLeader(t, s)
 	must.False(t, s.config.Rebalancer.Enabled)
 	must.False(t, s.rebalancer.Running())
 

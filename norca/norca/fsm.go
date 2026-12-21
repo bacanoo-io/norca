@@ -5,6 +5,7 @@
 package norca
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"reflect"
@@ -614,7 +615,13 @@ func (n *nomadFSM) applyDrainUpdate(reqType structs.MessageType, buf []byte, ind
 	// here failed for a workload identity, whose token is not a secret ID.
 	if err := n.state.UpdateNodeDrain(reqType, index, req.NodeID, req.DrainStrategy, req.MarkEligible, req.UpdatedAt,
 		req.NodeEvent, req.Meta, req.UpdatedBy); err != nil {
-		n.logger.Error("UpdateNodeDrain failed", "error", err)
+		if errors.Is(err, structs.ErrRebalanceDrainChanged) {
+			// The rebalancer's view of the drain is outdated; the pass
+			// skips the node.
+			n.logger.Warn("UpdateNodeDrain refused", "error", err)
+		} else {
+			n.logger.Error("UpdateNodeDrain failed", "error", err)
+		}
 		return err
 	}
 	return nil

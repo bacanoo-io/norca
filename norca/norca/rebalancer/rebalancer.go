@@ -243,6 +243,14 @@ func (r *Rebalancer) SetConfig(cfg *Config) {
 	}
 }
 
+// Leader returns whether the rebalancer is the leader's: SetLeader(true) is
+// in effect.
+func (r *Rebalancer) Leader() bool {
+	r.l.Lock()
+	defer r.l.Unlock()
+	return r.leader
+}
+
 // Running returns whether the loop runs. SetLeader and SetConfig change it
 // before they return.
 func (r *Rebalancer) Running() bool {

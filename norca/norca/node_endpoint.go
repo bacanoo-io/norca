@@ -973,7 +973,11 @@ func (n *Node) UpdateDrain(args *structs.NodeUpdateDrainRequest,
 	// Commit this update via Raft
 	_, index, err := n.srv.raftApply(structs.NodeUpdateDrainRequestType, args)
 	if err != nil {
-		n.logger.Error("drain update failed", "error", err)
+		if structs.IsErrRebalanceDrainChanged(err) {
+			n.logger.Warn("drain update refused", "error", err)
+		} else {
+			n.logger.Error("drain update failed", "error", err)
+		}
 		return err
 	}
 	reply.NodeModifyIndex = index

@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	hclog "github.com/hashicorp/go-hclog"
 	memdb "github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/raft"
 	"github.com/kr/pretty"
@@ -497,6 +498,43 @@ func TestFSM_UpdateNodeDrain(t *testing.T) {
 	require.Nil(err)
 	require.Equal(node.DrainStrategy, strategy)
 	require.Len(node.Events, 2)
+}
+
+// TestFSM_UpdateNodeDrain_RebalancerRefusalIsWarning checks that the FSM
+// logs a drain update of the rebalancer that the state refuses, because the
+// drain changed since the rebalancer read it, as a warning, and other
+// failures of a drain update as errors.
+func TestFSM_UpdateNodeDrain_RebalancerRefusalIsWarning(t *testing.T) {
+	ci.Parallel(t)
+	fsm := testFSM(t)
+	var logs bytes.Buffer
+	fsm.logger = hclog.New(&hclog.LoggerOptions{Output: &logs, Level: hclog.Trace})
+
+	node := mock.Node()
+	buf, err := structs.Encode(structs.NodeRegisterRequestType, structs.NodeRegisterRequest{Node: node})
+	must.NoError(t, err)
+	must.Nil(t, fsm.Apply(makeLog(buf)))
+
+	// A cancel of the rebalancer on a node that does not drain.
+	buf, err = structs.Encode(structs.NodeUpdateDrainRequestType, structs.NodeUpdateDrainRequest{
+		NodeID: node.ID, MarkEligible: true, UpdatedBy: structs.RebalancerAccessorID,
+	})
+	must.NoError(t, err)
+	resp := fsm.Apply(makeLog(buf))
+	respErr, ok := resp.(error)
+	must.True(t, ok)
+	must.ErrorIs(t, respErr, structs.ErrRebalanceDrainChanged)
+	must.StrContains(t, logs.String(), "[WARN]  UpdateNodeDrain refused")
+	must.StrNotContains(t, logs.String(), "[ERROR]")
+
+	// A drain update of a node that does not exist.
+	logs.Reset()
+	buf, err = structs.Encode(structs.NodeUpdateDrainRequestType, structs.NodeUpdateDrainRequest{
+		NodeID: uuid.Generate(), MarkEligible: true,
+	})
+	must.NoError(t, err)
+	must.NotNil(t, fsm.Apply(makeLog(buf)))
+	must.StrContains(t, logs.String(), "[ERROR] UpdateNodeDrain failed")
 }
 
 func TestFSM_UpdateNodeEligibility(t *testing.T) {

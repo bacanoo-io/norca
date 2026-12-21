@@ -922,8 +922,10 @@ func TestRebalancer_OffRunsNothing(t *testing.T) {
 		Applier: &fakeApplier{h: h, clock: &testClock{now: viewNow}},
 	})
 	must.NoError(t, err)
+	must.False(t, r.Leader())
 	r.SetLeader(true)
 	t.Cleanup(func() { r.SetLeader(false) })
+	must.True(t, r.Leader())
 	must.False(t, r.Running())
 
 	time.Sleep(3*cfg.Interval + 20*time.Millisecond)
@@ -946,6 +948,7 @@ func TestRebalancer_OffRunsNothing(t *testing.T) {
 	r.SetConfig(on)
 	must.True(t, r.Running())
 	r.SetLeader(false)
+	must.False(t, r.Leader())
 	must.False(t, r.Running())
 }
 
