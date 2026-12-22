@@ -143,7 +143,8 @@ func TestSampleCapacity_StoppedAllocation(t *testing.T) {
 		must.NoError(t, s.State().DeleteEval(uint64(201+2*i), nil, []string{alloc.ID}, false))
 	}
 
-	// During an update two allocations have the same room. The node counts it once.
+	// During an update a stopped allocation and its replacement both count. Together they
+	// exceed the node, which counts at most what it offers.
 	total := node.ComparableResources()
 	total.Subtract(node.ComparableReservedResources())
 	old, next := mock.Alloc(), mock.Alloc()
