@@ -581,7 +581,7 @@ func TestJobEndpoint_Register_ScalingDocumentTarget_ACL(t *testing.T) {
 		t.Run(engine, func(t *testing.T) {
 			doc := typedPolicyDocument(queryCheck("avg_cpu"))
 			doc["target"] = []interface{}{map[string]interface{}{
-				"nomad": []interface{}{map[string]interface{}{"Namespace": "other", "Job": "billing", "Group": "web"}},
+				"nomad-target": []interface{}{map[string]interface{}{"Namespace": "other", "Job": "billing", "Group": "web"}},
 			}}
 			job := scalingJob(engine, doc)
 

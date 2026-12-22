@@ -258,6 +258,37 @@ func TestJobEndpoint_Register_BoundsOnlyScalingPolicy(t *testing.T) {
 	}
 }
 
+// A target block the built-in autoscaler does not know is refused for a policy
+// of its engine only: an external autoscaler brings targets of its own.
+func TestJobEndpoint_Register_UnknownScalingTarget(t *testing.T) {
+	ci.Parallel(t)
+	for _, defaultEngine := range []string{structs.ScalingPolicyEngineBuiltin, structs.ScalingPolicyEngineExternal} {
+		s1, cleanupS1 := TestServer(t, func(c *Config) {
+			testAutoscalerConfig(c)
+			c.Autoscaler.DefaultEngine = defaultEngine
+		})
+		defer cleanupS1()
+		codec := rpcClient(t, s1)
+		testutil.WaitForLeader(t, s1.RPC)
+
+		for _, engine := range []string{"", structs.ScalingPolicyEngineBuiltin, structs.ScalingPolicyEngineExternal} {
+			doc := typedPolicyDocument(map[string]interface{}{"metric": "norca.cpu", "strategy": "target-value", "target": 70})
+			doc["target"] = []interface{}{map[string]interface{}{"aws-asg": []interface{}{map[string]interface{}{"name": "web"}}}}
+			job := scalingJob(engine, doc)
+			err := msgpackrpc.CallWithCodec(codec, "Job.Register", &structs.JobRegisterRequest{
+				Job:          job,
+				WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace},
+			}, &structs.JobRegisterResponse{})
+			if engine == structs.ScalingPolicyEngineExternal || engine == "" && defaultEngine == structs.ScalingPolicyEngineExternal {
+				must.NoError(t, err, must.Sprintf("engine %q, default %q", engine, defaultEngine))
+				continue
+			}
+			must.ErrorContains(t, err, `policy.target: "aws-asg" is not supported by the built-in autoscaler (available: nomad-target, custom-object)`)
+			must.ErrorContains(t, err, `needs engine = "external"`)
+		}
+	}
+}
+
 func TestScaleBlockedByDeployment(t *testing.T) {
 	ci.Parallel(t)
 

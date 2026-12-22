@@ -148,6 +148,9 @@ func validatePolicy(p *structs.ScalingPolicy, cfg *Config, admission bool) error
 	if _, err := objectTargetFromPolicy(p); err != nil {
 		mErr = multierror.Append(mErr, err)
 	}
+	if err := validateTargetName(p); err != nil {
+		mErr = multierror.Append(mErr, err)
+	}
 
 	if tp.EvaluationInterval < 0 {
 		mErr = multierror.Append(mErr, errors.New("policy.evaluation_interval must not be negative"))
@@ -200,6 +203,21 @@ func validatePolicy(p *structs.ScalingPolicy, cfg *Config, admission bool) error
 	}
 
 	return mErr.ErrorOrNil()
+}
+
+// validateTargetName returns an error for a target block the built-in
+// autoscaler does not scale: a misspelled name, or the target of an external
+// autoscaler, whose policies are not validated here.
+func validateTargetName(p *structs.ScalingPolicy) error {
+	blocks := parseBlocks(normalizeBlocks(p.Policy[keyTarget]))
+	for _, name := range slices.Sorted(maps.Keys(blocks)) {
+		if name != plugins.InternalTargetNomad && name != TargetCustomObject {
+			return fmt.Errorf("policy.target: %q is not supported by the built-in autoscaler (available: %s, %s); "+
+				"a policy with a target of an external autoscaler needs engine = %q",
+				name, plugins.InternalTargetNomad, TargetCustomObject, structs.ScalingPolicyEngineExternal)
+		}
+	}
+	return nil
 }
 
 // validateCheck validates one typed check.

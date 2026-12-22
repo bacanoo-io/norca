@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
-	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	hclog "github.com/hashicorp/go-hclog"
@@ -146,7 +145,7 @@ func TestReviewParser_CooldownOfZero(t *testing.T) {
 	must.Eq(t, 0, c.policy.CooldownOnScaleUp)
 }
 
-// The leader evaluates only policies with the target nomad or custom-object. A
+// The leader evaluates only policies with the target nomad-target or custom-object. A
 // policy with another one (a misspelled name, the target of an external
 // autoscaler) is refused at submission, where the user sees it. Found by
 // FuzzReviewPolicyDocument.
@@ -157,8 +156,13 @@ func TestReviewParser_UnknownTarget(t *testing.T) {
 	must.NoError(t, err)
 	_, err = reviewCompiler(t).compile(p)
 	must.ErrorContains(t, err, "is not supported by the built-in autoscaler")
-	reviewRed(t, "SR8-030", "an unknown target is accepted at submission and the policy is never evaluated")
-	must.Error(t, ValidatePolicy(p, nil))
+	must.ErrorContains(t, ValidatePolicy(p, nil), `policy.target: "custom_object" is not supported by the built-in autoscaler`)
+
+	// Two blocks, one of them unknown, whatever their order in the map.
+	p, err = reviewDoc([]byte(`{"target": [{"nomad-target": [{}]}, {"aws-asg": [{}]}],
+		"check": [{"c": [{"metric": "norca.cpu", "strategy": "target-value", "target": 70}]}]}`))
+	must.NoError(t, err)
+	must.ErrorContains(t, ValidatePolicy(p, nil), `"aws-asg" is not supported`)
 }
 
 // FuzzReviewPolicyDocument gives any JSON object as the document of a policy.
@@ -209,9 +213,6 @@ func FuzzReviewPolicyDocument(f *testing.F) {
 		must.True(t, sort.StringsAreSorted(names))
 		must.Eq(t, len(parseBlocks(p.Policy["check"])), len(names))
 
-		if obj, _ := objectTargetFromPolicy(p); obj == nil && first.Target.Name != "" && first.Target.Name != plugins.InternalTargetNomad {
-			reviewRed(t, "SR8-030", "an unknown target is accepted at submission")
-		}
 		c, err := reviewCompiler(t).compile(p)
 		if err != nil {
 			t.Fatalf("submission accepts what the leader refuses: %v\n%s", err, doc)
