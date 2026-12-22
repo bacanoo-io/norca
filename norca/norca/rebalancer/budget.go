@@ -16,13 +16,17 @@ import "cmp"
 const maxUnitChecks = 100000
 
 // maxPassChecks is how many scheduler checks one pass starts candidates with,
-// over all its units: about twice the time of a unit, however many units the
+// over all its units: those of two units at their limit, however many units the
 // region has. It is more than maxUnitChecks, so a single large unit never keeps
-// the others from their turn. With 5000 nodes in 5 units a pass takes about 8 s
-// when the scheduler refuses every candidate, and about 30 s when the groups have
-// a spread over 1000 nodes (BenchmarkReconcile_LargeRegion).
+// the others from their turn.
 //
-// The checks of CPU and memory only do not count.
+// With 5000 nodes in 5 units a pass takes about 2 s when every unit has a plan,
+// about 8 s when the scheduler refuses every candidate, and about 32 s when the
+// groups have a spread over the 1000 nodes of their unit too. With 5000 nodes in
+// one unit, which stops at maxUnitChecks, it takes about 10 s with every candidate
+// refused: half the checks, but the checks of CPU and memory only do not count,
+// and their time grows with the square of the nodes of a unit
+// (BenchmarkReconcile_LargeRegion).
 //
 // The supervision of the running drains waits for the pass that long. A manual
 // move and a loss of leadership do not: they stop the planning (planContext has

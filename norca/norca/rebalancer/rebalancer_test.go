@@ -3610,6 +3610,64 @@ func TestReconcile_PassBudgetTurns(t *testing.T) {
 		must.Eq(t, []string{"dc1-c1", "dc1-c2", "dc2-c1"}, checkedNodes(c.pass()), must.Sprint("the budget was enough"))
 	})
 
+	// Both kinds of a pass that ends while it plans: the unit it was about to
+	// check, dc2, is still the first of the next one.
+	t.Run("an aborted pass keeps the turn", func(t *testing.T) {
+		setup := func(t *testing.T) *ctlHarness {
+			c := budgetRegion(t, 1, 2, 1)
+			c.r.passChecks = 1
+			must.Eq(t, []string{"dc1-c1"}, checkedNodes(c.pass()))
+			return c
+		}
+		after := func(t *testing.T, c *ctlHarness) {
+			t.Helper()
+			must.Eq(t, unitTurn{unit: unitKey{NodePool: "default", Datacenter: "dc2"}, short: true}, c.r.turn)
+			for i, want := range []string{"dc2-c1", "dc2-c2", "dc3-c1", "dc1-c1"} {
+				must.Eq(t, []string{want}, checkedNodes(c.pass()), must.Sprintf("pass %d after it", i+1))
+			}
+		}
+
+		t.Run("canceled", func(t *testing.T) {
+			c := setup(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			sim := c.hookSimulation(func(int32) { cancel() })
+			snap, err := c.store.Snapshot()
+			must.NoError(t, err)
+			_, err = c.r.Reconcile(ctx, snap)
+			must.ErrorIs(t, err, context.Canceled)
+			must.Positive(t, sim.checked.Load(), must.Sprint("it was checking dc2-c1"))
+			after(t, c)
+		})
+
+		t.Run("stopped by a move", func(t *testing.T) {
+			c := setup(t)
+			endMove := c.waitingMove()
+			snap, err := c.store.Snapshot()
+			must.NoError(t, err)
+			_, _, err = c.r.reconcilePass(context.Background(), snap, true)
+			must.ErrorIs(t, err, errMoveWaiting)
+			endMove()
+			after(t, c)
+		})
+	})
+
+	// dc1 needs three passes at the limit of the unit. Between them the small
+	// units have their turns, and none of its candidates has a second one.
+	t.Run("a large unit beside small ones, both limits", func(t *testing.T) {
+		c := budgetRegion(t, 6, 1, 1, 1)
+		c.r.unitChecks = refusedChecks(6) + 1                      // two candidates of dc1
+		c.r.passChecks = 2*refusedChecks(6) + refusedChecks(1) + 1 // and two small units
+		for i, want := range [][]string{
+			{"dc1-c1", "dc1-c2", "dc2-c1", "dc3-c1"},
+			{"dc1-c3", "dc1-c4", "dc2-c1", "dc4-c1"}, // dc4 first
+			{"dc1-c5", "dc1-c6", "dc3-c1", "dc4-c1"}, // dc3 first
+			{"dc1-c1", "dc2-c1", "dc3-c1", "dc4-c1"}, // dc2 first, and dc1 starts over
+		} {
+			must.Eq(t, want, checkedNodes(c.pass()), must.Sprintf("pass %d", i+1))
+		}
+	})
+
 	t.Run("the unit whose turn it is does not plan", func(t *testing.T) {
 		c := budgetRegion(t, 2, 2, 2)
 		c.r.passChecks = 2*refusedChecks(2) + 1

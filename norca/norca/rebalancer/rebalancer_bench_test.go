@@ -6,6 +6,7 @@ package rebalancer
 import (
 	"context"
 	"fmt"
+	"os"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/norca/mock"
@@ -96,7 +97,8 @@ func largeRegion(b *testing.B, nodes, units int, refused, spread bool) StateRead
 // and with the scheduler checks refusing every candidate, which is the longest a
 // pass takes. The metric is how many candidates the scheduler checked: the
 // budget of a pass ends before the last of 100 units. The build of the state is
-// not in the time. Run it with -benchtime=1x, as a pass takes seconds.
+// not in the time. Run it with -benchtime=1x, as a pass takes seconds. The rows
+// with more than 1000 nodes run only with NORCA_BENCHMARK_LARGE_REGION=1.
 func BenchmarkReconcile_LargeRegion(b *testing.B) {
 	for _, bc := range []struct {
 		nodes, units int
@@ -114,6 +116,9 @@ func BenchmarkReconcile_LargeRegion(b *testing.B) {
 	} {
 		name := fmt.Sprintf("nodes=%d/units=%d/%s", bc.nodes, bc.units, bc.result)
 		b.Run(name, func(b *testing.B) {
+			if bc.nodes > 1000 && os.Getenv("NORCA_BENCHMARK_LARGE_REGION") == "" {
+				b.Skip("set NORCA_BENCHMARK_LARGE_REGION=1 to run it")
+			}
 			found := bc.result == "found"
 			snap := largeRegion(b, bc.nodes, bc.units, !found, bc.result == "refused-spread")
 			cfg := DefaultConfig()
