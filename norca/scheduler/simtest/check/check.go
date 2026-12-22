@@ -53,6 +53,9 @@ const (
 	// RuleUpdate: a rolling update stays within max_parallel.
 	RuleUpdate = "update"
 
+	// RuleReadOnly: a scheduler does not write to an object of the state.
+	RuleReadOnly = "read-only"
+
 	// RuleError: an evaluation or an event ended with an error or a panic.
 	RuleError = "error"
 )

@@ -3519,7 +3519,8 @@ func (n *NodeResources) Copy() *NodeResources {
 
 // Comparable returns a comparable version of the nodes resources. This
 // conversion can be lossy so care must be taken when using it. A value that is
-// out of range is bounded, so the node can report anything.
+// out of range is bounded, so the node can report anything. The networks are
+// copies: Add writes to them, and those of the node belong to the state store.
 func (n *NodeResources) Comparable() *ComparableResources {
 	if n == nil {
 		return nil
@@ -3534,7 +3535,7 @@ func (n *NodeResources) Comparable() *ComparableResources {
 			Memory: AllocatedMemoryResources{
 				MemoryMB: boundResource(n.Memory.MemoryMB, maxNodeResource),
 			},
-			Networks: n.Networks,
+			Networks: n.Networks.Copy(),
 		},
 		Shared: AllocatedSharedResources{
 			DiskMB: boundResource(n.Disk.DiskMB, maxNodeResource),
@@ -4160,6 +4161,8 @@ func (a *AllocatedResources) Comparable() *ComparableResources {
 	c := &ComparableResources{
 		Shared: a.Shared,
 	}
+	// Add appends to the networks: not into the slice of the allocation
+	c.Shared.Networks = slices.Clip(c.Shared.Networks)
 	c.Shared.DiskMB = boundResource(a.Shared.DiskMB, MaxGroupDiskMB)
 	if networks := boundNetworks(a.Shared.Networks); networks != nil {
 		c.Shared.Networks = networks
@@ -4591,13 +4594,15 @@ func (c *ComparableResources) Subtract(delta *ComparableResources) {
 	c.Shared.Subtract(&delta.Shared)
 }
 
+// Copy returns a copy that shares nothing Add or Subtract writes to.
 func (c *ComparableResources) Copy() *ComparableResources {
 	if c == nil {
 		return nil
 	}
-	newR := new(ComparableResources)
-	*newR = *c
-	return newR
+	return &ComparableResources{
+		Flattened: *c.Flattened.Copy(),
+		Shared:    c.Shared.Copy(),
+	}
 }
 
 // Superset checks if one set of resources is a superset of another. This
@@ -11578,9 +11583,11 @@ func (a *Allocation) SetStop(clientStatus, clientDesc string) {
 }
 
 // AppendState creates and appends an AllocState entry recording the time of the state
-// transition. Used to mark the transition to lost
+// transition. Used to mark the transition to lost. A copy of an allocation
+// shares the list with the stored one, so the new entry never goes into the
+// capacity that is left there.
 func (a *Allocation) AppendState(field AllocStateField, value string) {
-	a.AllocStates = append(a.AllocStates, &AllocState{
+	a.AllocStates = append(slices.Clip(a.AllocStates), &AllocState{
 		Field: field,
 		Value: value,
 		Time:  time.Now().UTC(),
@@ -11670,7 +11677,7 @@ func (a *Allocation) ComparableResources() *ComparableResources {
 				MemoryMB:    int64(resources.MemoryMB),
 				MemoryMaxMB: int64(resources.MemoryMaxMB),
 			},
-			Networks: resources.Networks,
+			Networks: resources.Networks.Copy(),
 		},
 		Shared: AllocatedSharedResources{
 			DiskMB: int64(resources.DiskMB),

@@ -64,6 +64,9 @@ type Harness struct {
 	nextIndex     uint64
 	nextIndexLock sync.Mutex
 
+	// guard finds a scheduler that writes to the objects of the state.
+	guard *StateGuard
+
 	optimizePlan              bool
 	serversMeetMinimumVersion bool
 }
@@ -180,8 +183,12 @@ func (h *Harness) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, State, er
 		req.NodePreemptions = preemptedAllocs
 	}
 
-	// Apply the full plan
+	// Apply the full plan. The state store canonicalizes the job of the plan,
+	// here without a copy as the servers make it: that is no write of the
+	// scheduler.
+	h.checkGuard()
 	err := h.State.UpsertPlanResults(structs.MsgTypeTestSetup, index, &req)
+	h.setGuard()
 	return result, nil, err
 }
 
@@ -293,10 +300,36 @@ func (h *Harness) Scheduler(factory Factory) Scheduler {
 }
 
 // Process is used to process an evaluation given a factory
-// function to create the scheduler
+// function to create the scheduler. It fails the test when the scheduler
+// writes to an object of the state.
 func (h *Harness) Process(factory Factory, eval *structs.Evaluation) error {
+	h.t.Helper()
+	h.setGuard()
 	sched := h.Scheduler(factory)
-	return sched.Process(eval)
+	err := sched.Process(eval)
+	h.checkGuard()
+	return err
+}
+
+// setGuard remembers the objects of the state as they are now.
+func (h *Harness) setGuard() {
+	h.t.Helper()
+	guard, err := NewStateGuard(h.State)
+	require.NoError(h.t, err)
+	h.guard = guard
+}
+
+// checkGuard fails the test when an object of the state was written to since
+// setGuard.
+func (h *Harness) checkGuard() {
+	h.t.Helper()
+	if h.guard == nil {
+		return // SubmitPlan without Process
+	}
+	for _, changed := range h.guard.Changed() {
+		h.t.Errorf("the scheduler wrote to an object of the state: %s", changed)
+	}
+	h.guard = nil
 }
 
 func (h *Harness) AssertEvalStatus(t testing.TB, state string) {

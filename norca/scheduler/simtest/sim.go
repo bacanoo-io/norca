@@ -471,6 +471,14 @@ func (s *Sim) process(eval *structs.Evaluation, snap *state.StateSnapshot) {
 	index, err := snap.LatestIndex()
 	s.must(err)
 	w := &worker{sim: s, snap: snap, index: index}
+	w.guard()
+	defer func() {
+		for _, g := range w.guards {
+			for _, changed := range g.Changed() {
+				s.Add(check.Violation{Rule: check.RuleReadOnly, Check: "state", Namespace: eval.Namespace, Job: eval.JobID, Detail: changed})
+			}
+		}
+	}()
 	s.Turn = &Turn{Eval: eval, Snapshot: snap}
 	delete(s.blamed, check.JobKey{Namespace: eval.Namespace, ID: eval.JobID})
 	events := make(chan any, 64)
@@ -681,6 +689,17 @@ type worker struct {
 	plans     int
 	refreshed bool
 	first     Outcome
+
+	// guards hold the objects of the states the scheduler saw.
+	guards []*scheduler.StateGuard
+}
+
+func (w *worker) guard() {
+	g, err := scheduler.NewStateGuard(&w.snap.StateStore)
+	w.sim.must(err)
+	if err == nil {
+		w.guards = append(w.guards, g)
+	}
 }
 
 // maxPlans is far above what one evaluation needs: a scheduler that gets to it
@@ -767,6 +786,7 @@ func (w *worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.
 	if w.snap, err = s.State.Snapshot(); err != nil {
 		return nil, nil, err
 	}
+	w.guard()
 	return result, w.snap, nil
 }
 

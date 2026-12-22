@@ -6,6 +6,7 @@ package scheduler
 
 import (
 	"regexp"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	log "github.com/hashicorp/go-hclog"
@@ -296,7 +297,8 @@ func (e *EvalEligibility) SetJob(job *structs.Job) {
 
 	// Determine the escaped constraints per task group.
 	for _, tg := range job.TaskGroups {
-		constraints := tg.Constraints
+		// The slice belongs to the stored job: append must not write into it
+		constraints := slices.Clip(tg.Constraints)
 		for _, task := range tg.Tasks {
 			constraints = append(constraints, task.Constraints...)
 		}

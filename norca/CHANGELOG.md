@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: Looking for allocations to preempt no longer changes the node in the state of the server. With a `bridge` network on the node, the bandwidth and the ports of the allocations it looked at were added to the network of the node each time, also when nothing was preempted: in the API, in snapshots, and different on each server.
+
 * acl: A workload identity can list and read the policies bound to its job.
 
 * acl: Agent endpoints take workload identity tokens.

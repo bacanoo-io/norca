@@ -66,7 +66,6 @@ func rankOne(t *testing.T, node *structs.Node, job *structs.Job, ask *structs.Re
 // store: ranking must not change it.
 func TestPreemption_NodeUnchanged(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-001: ranking with preemption changes the node in the state store")
 
 	node := mock.Node()
 	node.NodeResources.Networks = append(node.NodeResources.Networks, &structs.NetworkResource{Mode: "bridge"})
