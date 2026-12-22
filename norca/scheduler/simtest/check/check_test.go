@@ -201,6 +201,11 @@ func TestOvercommit(t *testing.T) {
 		{name: "lifecycle phase too large", job: plain, wrong: func(w *world) { phases(w, 1001, false) }, want: []string{"P7/cpu"}},
 		// The sidecar of 700 runs beside the poststop task of 1000
 		{name: "lifecycle sidecar", job: plain, wrong: func(w *world) { phases(w, 1000, true) }, want: []string{"P7/cpu"}},
+		// The core of 500 of the prestart task is held beside the poststop task of 600
+		{name: "lifecycle core", job: plain, wrong: func(w *world) {
+			phases(w, 600, false)
+			w.a0.AllocatedResources.Tasks["before"].Cpu = structs.AllocatedCpuResources{CpuShares: 500, ReservedCores: []uint16{0}}
+		}, want: []string{"P7/cpu"}},
 	}, func(w *world) []check.Violation { return check.Overcommit(w.Cluster) })
 }
 

@@ -4172,9 +4172,18 @@ func (a *AllocatedResources) Comparable() *ComparableResources {
 	prestartEphemeralTasks := &AllocatedTaskResources{}
 	main := &AllocatedTaskResources{}
 	poststopTasks := &AllocatedTaskResources{}
+	// The client takes reserved cores from all other tasks for the whole life
+	// of the allocation, so their MHz count beside every phase
+	var coreShares int64
 
 	for taskName, r := range a.Tasks {
 		r = r.bounded()
+		if r != nil && len(r.Cpu.ReservedCores) > 0 {
+			withoutShares := *r
+			withoutShares.Cpu.CpuShares = 0
+			coreShares += r.Cpu.CpuShares
+			r = &withoutShares
+		}
 		lc := a.TaskLifecycles[taskName]
 		if lc == nil || lc.Hook == "" || lc.Hook == TaskLifecycleHookPoststart {
 			// poststart tasks run beside the main tasks
@@ -4195,6 +4204,7 @@ func (a *AllocatedResources) Comparable() *ComparableResources {
 	prestartEphemeralTasks.Max(poststopTasks)
 	prestartSidecarTasks.Add(prestartEphemeralTasks)
 	c.Flattened.Add(prestartSidecarTasks)
+	c.Flattened.Cpu.CpuShares += coreShares
 
 	// Add network resources that are at the task group level
 	for _, network := range c.Shared.Networks {

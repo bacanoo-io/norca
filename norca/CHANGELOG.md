@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: The MHz of reserved cores (`cores`) count for the whole life of an allocation, on the node and in the quota, as the client holds the cores that long. Before, the cores of a `prestart` or `poststop` task could count nothing, and a node or a quota took too much. A group with such tasks can need more room than before
+
 * servers: An allocation with reserved cores is not placed on a node that reports none any more
 
 * scheduler: A task with `cores` gets no core that the client reserves with `reserved.cores`, also when `reservable_cores` names it. Before, such a core was offered again and again, and the node never took a task with `cores`

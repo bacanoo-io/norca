@@ -289,7 +289,6 @@ func TestAllocsFit_CoresNodeWithout(t *testing.T) {
 // all 4 cores of 1000 MHz each, 4000 MHz, so a task of 2000 MHz has no room.
 func TestAllocsFit_CoresOfTwoPhases(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-006: the cores of all phases are taken, their MHz only of the largest phase")
 
 	n := sumNode()
 	n.ReservedResources = nil
@@ -300,6 +299,51 @@ func TestAllocsFit_CoresOfTwoPhases(t *testing.T) {
 	fit, _, used, _ := AllocsFit(n, []*Allocation{a, sumAlloc("b", 2000, 1, 1)}, nil, true)
 	must.False(t, fit, must.Sprintf("fits: cores %v taken, but only %d MHz counted with the 2000 of b",
 		used.Flattened.Cpu.ReservedCores, used.Flattened.Cpu.CpuShares))
+}
+
+// TestAllocatedResources_Comparable_Cores: the MHz of reserved cores count beside
+// the largest phase of the other tasks, whatever the phase of the task that has
+// them. The memory goes by the phases, also of such a task.
+func TestAllocatedResources_Comparable_Cores(t *testing.T) {
+	ci.Parallel(t)
+
+	pre := &TaskLifecycleConfig{Hook: TaskLifecycleHookPrestart}
+	side := &TaskLifecycleConfig{Hook: TaskLifecycleHookPrestart, Sidecar: true}
+	stop := &TaskLifecycleConfig{Hook: TaskLifecycleHookPoststop}
+	task := func(cpu, mem int64, cores ...uint16) *AllocatedTaskResources {
+		return &AllocatedTaskResources{
+			Cpu: AllocatedCpuResources{CpuShares: cpu, ReservedCores: cores}, Memory: AllocatedMemoryResources{MemoryMB: mem}}
+	}
+	cases := []struct {
+		name     string
+		tasks    map[string]*AllocatedTaskResources
+		hooks    map[string]*TaskLifecycleConfig
+		cpu, mem int64
+	}{
+		// 1000 + max(300, 200); max(30, 10 + 20)
+		{"main with a core, larger prestart", map[string]*AllocatedTaskResources{
+			"a": task(1000, 10, 0), "b": task(200, 20), "init": task(300, 30)},
+			map[string]*TaskLifecycleConfig{"init": pre}, 1300, 30},
+		// 2000 + 200; max(50, 20)
+		{"prestart with two cores", map[string]*AllocatedTaskResources{
+			"main": task(200, 20), "init": task(2000, 50, 0, 1)},
+			map[string]*TaskLifecycleConfig{"init": pre}, 2200, 50},
+		// 1000 + 1000 + 1000; 5 + max(20, 40)
+		{"a core in each phase", map[string]*AllocatedTaskResources{
+			"main": task(1000, 20, 0), "side": task(1000, 5, 1), "stop": task(1000, 40, 2)},
+			map[string]*TaskLifecycleConfig{"side": side, "stop": stop}, 3000, 45},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ar := &AllocatedResources{Tasks: tc.tasks, TaskLifecycles: tc.hooks}
+			got := ar.Comparable().Flattened
+			must.Eq(t, tc.cpu, got.Cpu.CpuShares)
+			must.Eq(t, tc.mem, got.Memory.MemoryMB)
+			quota := AllocQuotaResources(&Allocation{AllocatedResources: ar})
+			must.Eq(t, tc.cpu, quota.CPU)
+			must.Eq(t, tc.mem, quota.MemoryMB)
+		})
+	}
 }
 
 // TestAllocsFit_ReservedCoresTakeCPU: with 2 of 4 cores of 1000 MHz reserved

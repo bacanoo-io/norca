@@ -472,7 +472,7 @@ func (c *Cluster) lacks(n *structs.Node, tg *structs.TaskGroup, skip ignored) st
 		if t.Resources.Cores > 0 {
 			cpu = n.NodeResources.Cpu.CpuShares / int64(max(n.NodeResources.Cpu.TotalCpuCores, 1)) * int64(t.Resources.Cores)
 		}
-		need[t.Name] = usage{cpu: cpu, memory: int64(t.Resources.MemoryMB)}
+		need[t.Name] = usage{cpu: cpu, memory: int64(t.Resources.MemoryMB), cores: t.Resources.Cores > 0}
 		hooks[t.Name] = t.Lifecycle
 		cores += t.Resources.Cores
 		devices = append(devices, t.Resources.Devices...)
@@ -623,7 +623,7 @@ func (c *Cluster) quotaRefusal(n *structs.Node, job *structs.Job, tg *structs.Ta
 				cpu = n.NodeResources.Cpu.CpuShares / int64(max(n.NodeResources.Cpu.TotalCpuCores, 1)) * int64(t.Resources.Cores)
 			}
 			// Without memory oversubscription, which the generator leaves off
-			need[t.Name] = usage{cpu: cpu, memory: int64(t.Resources.MemoryMB), memoryMax: int64(t.Resources.MemoryMB)}
+			need[t.Name] = usage{cpu: cpu, memory: int64(t.Resources.MemoryMB), memoryMax: int64(t.Resources.MemoryMB), cores: t.Resources.Cores > 0}
 			hooks[t.Name] = t.Lifecycle
 		}
 		u := phases(need, hooks)
