@@ -21,6 +21,7 @@ const config = (overrides = {}) => ({
   DrainTimeout: 30 * minute,
   FragmentationThreshold: 0.3,
   Scope: 'datacenter',
+  Trigger: 'fragmentation',
   ...overrides,
 });
 
@@ -94,6 +95,42 @@ const activeStatus = () => ({
     ],
   },
 });
+
+// A time so many minutes from now; the durations above are in nanoseconds.
+const minutesFromNow = (minutes) =>
+  new Date(Date.now() + minutes * 60e3).toISOString();
+
+const blockedWork = (overrides = {}) => ({
+  Namespace: 'prod',
+  JobID: 'api',
+  Group: 'web',
+  JobVersion: 3,
+  Priority: 70,
+  Since: minutesFromNow(-10),
+  State: 'no_fit',
+  NodeID: '',
+  NodeName: '',
+  HeldUntil: null,
+  Reason: '4 nodes checked, memory (4)',
+  ...overrides,
+});
+
+// The status of a rebalancer that drains nodes only for blocked work.
+const blockedStatus = (works, pass = {}) => {
+  const status = activeStatus();
+  status.Config = config({ Trigger: 'blocked' });
+  Object.assign(status.LastPass, {
+    Time: minutesFromNow(-2),
+    BlockedWork: works,
+    BlockedWorkDropped: 0,
+    BlockedWorkChecked: true,
+    ...pass,
+  });
+  return status;
+};
+
+const texts = (selector) =>
+  findAll(selector).map((e) => e.textContent.trim().replace(/\s+/g, ' '));
 
 module('Integration | Component | Rebalancer status card', function (hooks) {
   setupRenderingTest(hooks);
@@ -264,6 +301,264 @@ module('Integration | Component | Rebalancer status card', function (hooks) {
     assert.dom('[data-test-rebalancer-plan-score]').hasText('–');
     assert.dom('[data-test-rebalancer-dc-row]').doesNotExist();
     assert.dom('[data-test-rebalancer-error]').doesNotExist();
+  });
+
+  test('shows the trigger among the settings', async function (assert) {
+    serve(this, activeStatus());
+    await render(hbs`<Rebalancer::StatusCard />`);
+    assert.dom('[data-test-rebalancer-trigger]').hasText('fragmentation');
+    assert.dom('[data-test-rebalancer-threshold]').hasText('0.30');
+
+    serve(this, blockedStatus([]));
+    await click('[data-test-rebalancer-refresh]');
+    assert.dom('[data-test-rebalancer-trigger]').hasText('blocked');
+    assert
+      .dom('[data-test-rebalancer-threshold]')
+      .hasText('0.30 (not used)', 'the threshold decides nothing');
+    assert.dom('[data-test-rebalancer-frag-row]').exists({ count: 2 });
+    assert.dom('[data-test-rebalancer-frag-high]').doesNotExist();
+
+    const older = activeStatus();
+    delete older.Config.Trigger;
+    serve(this, older);
+    await click('[data-test-rebalancer-refresh]');
+    assert.dom('[data-test-rebalancer-trigger]').hasText('–');
+  });
+
+  test('shows blocked work in each state', async function (assert) {
+    const node = { NodeID: 'n-7', NodeName: 'node-7' };
+    const works = [
+      blockedWork({
+        ...node,
+        State: 'planned',
+        Reason: 'the drain was started',
+      }),
+      blockedWork({
+        ...node,
+        State: 'held',
+        HeldUntil: minutesFromNow(180),
+        Reason: 'the node was drained for it',
+      }),
+      blockedWork({
+        NodeID: 'n-8',
+        State: 'fits_now',
+        HeldUntil: '0001-01-01T00:00:00Z',
+        Reason: 'it fits on a node without a drain',
+      }),
+      blockedWork({
+        ...node,
+        State: 'fits_drained',
+        Reason: 'the drain for prod/db/main@2 makes room for it too',
+      }),
+      blockedWork(),
+      blockedWork({
+        State: 'not_checked',
+        Reason: 'a pass checks only 10 works of a unit',
+      }),
+      blockedWork({ State: 'later', Since: null, Reason: '' }),
+    ];
+    serve(this, blockedStatus(works));
+    await render(hbs`<Rebalancer::StatusCard />`);
+
+    const region = find('[data-test-rebalancer-work-row]').closest(
+      '[role="region"]'
+    );
+    assert.dom(region).hasAttribute('aria-label', 'Blocked work');
+    assert.deepEqual(
+      [...region.querySelectorAll('th')].map((e) => e.textContent.trim()),
+      [
+        'Job',
+        'Namespace',
+        'Group',
+        'Priority',
+        'Since',
+        'State',
+        'Node',
+        'Held until',
+      ]
+    );
+
+    assert.deepEqual(texts('[data-test-rebalancer-work-state]'), [
+      'Planned',
+      'Held',
+      'Fits now',
+      'Fits a drained node',
+      'No fit',
+      'Not checked',
+      'later',
+    ]);
+    assert.deepEqual(
+      texts('[data-test-rebalancer-work-reason]'),
+      works.slice(0, 6).map((w) => w.Reason),
+      'the reason is text, and none is left out'
+    );
+    assert.deepEqual(texts('[data-test-rebalancer-work-node]'), [
+      'node-7',
+      'node-7',
+      'n-8',
+      'node-7',
+      '–',
+      '–',
+      '–',
+    ]);
+    assert
+      .dom('[data-test-rebalancer-work-node] a')
+      .hasAttribute('href', /\/clients\/n-7$/);
+    assert.deepEqual(texts('[data-test-rebalancer-work-held-until]'), [
+      '–',
+      'in 3 hours',
+      '–',
+      '–',
+      '–',
+      '–',
+      '–',
+    ]);
+    assert.deepEqual(texts('[data-test-rebalancer-work-since]').slice(5), [
+      '10 minutes ago',
+      '–',
+    ]);
+    assert.dom('[data-test-rebalancer-work-group]').hasText('web');
+    assert.dom('[data-test-rebalancer-work-priority]').hasText('70');
+    assert.dom(region.querySelector('button')).doesNotExist('it only shows');
+  });
+
+  test('links a blocked job in its namespace, also with a slash in its ID', async function (assert) {
+    serve(
+      this,
+      blockedStatus([
+        blockedWork(),
+        blockedWork({ JobID: 'team/api@eu', Namespace: 'dev' }),
+      ])
+    );
+    await render(hbs`<Rebalancer::StatusCard />`);
+
+    const links = findAll('[data-test-rebalancer-work-row] a');
+    assert.dom(links[0]).hasText('api');
+    assert.dom(links[1]).hasText('team/api@eu');
+    assert.deepEqual(
+      links.map((a) =>
+        decodeURIComponent(a.getAttribute('href').split('/').pop())
+      ),
+      ['api@prod', 'team/api@eu@dev'],
+      'the slash is encoded: the last segment is the whole job'
+    );
+    assert.deepEqual(texts('[data-test-rebalancer-work-namespace]'), [
+      'prod',
+      'dev',
+    ]);
+  });
+
+  test('work held past its time waits for the end of its drain', async function (assert) {
+    serve(
+      this,
+      blockedStatus([
+        blockedWork({
+          State: 'held',
+          NodeID: 'drain-node-id',
+          HeldUntil: minutesFromNow(-20),
+          Reason: 'the drain for it runs',
+        }),
+      ])
+    );
+    await render(hbs`<Rebalancer::StatusCard />`);
+
+    assert
+      .dom('[data-test-rebalancer-work-held-until]')
+      .hasText('its drain ends');
+  });
+
+  test('shows ten blocked works, the rest on demand, and how many were not kept', async function (assert) {
+    const works = Array.from({ length: 12 }, (_, i) =>
+      blockedWork({ JobID: `job-${i}` })
+    );
+    serve(this, blockedStatus(works, { BlockedWorkDropped: 5 }));
+    await render(hbs`<Rebalancer::StatusCard />`);
+
+    assert.dom('[data-test-rebalancer-work-row]').exists({ count: 10 });
+    assert.dom('[data-test-rebalancer-work-toggle]').hasText('Show all 12');
+    assert
+      .dom('[data-test-rebalancer-work-dropped]')
+      .hasText('5 more works were not kept.');
+
+    await click('[data-test-rebalancer-work-toggle]');
+    assert.dom('[data-test-rebalancer-work-row]').exists({ count: 12 });
+    assert.dom('[data-test-rebalancer-work-toggle]').hasText('Show fewer');
+    assert
+      .dom('[data-test-rebalancer-skip-row]')
+      .exists({ count: 10 }, 'the skips have a button of their own');
+
+    serve(this, blockedStatus(works.slice(0, 1)));
+    await click('[data-test-rebalancer-refresh]');
+    assert.dom('[data-test-rebalancer-work-row]').exists({ count: 1 });
+    assert.dom('[data-test-rebalancer-work-toggle]').doesNotExist();
+    assert.dom('[data-test-rebalancer-work-dropped]').doesNotExist();
+  });
+
+  test('shows the work a drain is planned for', async function (assert) {
+    const status = blockedStatus([blockedWork({ State: 'planned' })]);
+    const plan = status.LastPass.Plans[0];
+    status.LastPass.Plans = [
+      { ...plan, BlockedWork: 'prod/team/api/web@3' },
+      { ...plan, BlockedWork: '' },
+    ];
+    serve(this, status);
+    await render(hbs`<Rebalancer::StatusCard />`);
+
+    assert.deepEqual(texts('[data-test-rebalancer-plan-work]'), [
+      'prod/team/api/web@3',
+      '–',
+    ]);
+    const headers = find('[data-test-rebalancer-plan-row]')
+      .closest('table')
+      .querySelectorAll('th');
+    const cells = find('[data-test-rebalancer-plan-row]')
+      .closest('tr')
+      .querySelectorAll('td');
+    assert.dom(headers[headers.length - 1]).hasText('Blocked work');
+    assert.strictEqual(headers.length, cells.length, 'a cell per column');
+  });
+
+  test('nothing of blocked work shows with the other trigger', async function (assert) {
+    // The configuration is the live one: the last pass can be older.
+    const status = blockedStatus([blockedWork()]);
+    status.Config.Trigger = 'fragmentation';
+    status.LastPass.Plans[0].BlockedWork = 'prod/api/web@3';
+    serve(this, status);
+    await render(hbs`<Rebalancer::StatusCard />`);
+
+    assert.dom('[data-test-rebalancer-plan-row]').exists({ count: 1 });
+    assert.dom('[data-test-rebalancer-plan-work]').doesNotExist();
+    assert.dom('[data-test-rebalancer-work-row]').doesNotExist();
+    assert
+      .dom('[data-test-rebalancer-card]')
+      .doesNotIncludeText('Blocked work');
+  });
+
+  test('tells no blocked work from blocked work the pass did not look at', async function (assert) {
+    const none = 'No blocked work waits for room.';
+    const notChecked = 'Blocked work was not looked at in this pass.';
+    const empty = '[aria-label="Blocked work"] [data-test-ui-table-empty]';
+
+    serve(this, blockedStatus([]));
+    await render(hbs`<Rebalancer::StatusCard />`);
+    assert.dom(empty).hasText(none);
+    assert.dom('[data-test-rebalancer-work-row]').doesNotExist();
+
+    for (const works of [[], null]) {
+      serve(this, blockedStatus(works, { BlockedWorkChecked: false }));
+      await click('[data-test-rebalancer-refresh]');
+      assert.dom(empty).hasText(notChecked);
+    }
+
+    // Without a pass there is nothing to tell.
+    for (const pass of [null, { Time: '0001-01-01T00:00:00Z', Error: 'x' }]) {
+      const status = blockedStatus([]);
+      status.LastPass = pass;
+      serve(this, status);
+      await click('[data-test-rebalancer-refresh]');
+      assert.dom('[data-test-rebalancer-trigger]').hasText('blocked');
+      assert.dom('[data-test-ui-table]').doesNotExist();
+    }
   });
 
   test('renders who asked for a drain and who drained a node in its cooldown', async function (assert) {
@@ -448,11 +743,25 @@ module('Integration | Component | Rebalancer status card', function (hooks) {
   });
 
   test('it passes an accessibility audit', async function (assert) {
-    assert.expect(1);
+    assert.expect(3);
     const status = activeStatus();
     status.LastPass.DatacenterChanges = [datacenterChange()];
     serve(this, status);
     await render(hbs`<Rebalancer::StatusCard />`);
+    await componentA11yAudit(this.element, assert);
+
+    serve(
+      this,
+      blockedStatus(
+        Array.from({ length: 12 }, () => blockedWork({ NodeID: 'n-7' })),
+        { BlockedWorkDropped: 5 }
+      )
+    );
+    await click('[data-test-rebalancer-refresh]');
+    await componentA11yAudit(this.element, assert);
+
+    serve(this, blockedStatus([], { BlockedWorkChecked: false }));
+    await click('[data-test-rebalancer-refresh]');
     await componentA11yAudit(this.element, assert);
   });
 });

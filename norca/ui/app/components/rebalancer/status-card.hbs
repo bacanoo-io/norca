@@ -31,6 +31,7 @@
               <Ui::Badge @color={{this.mode.color}} data-test-rebalancer-mode>{{this.mode.label}}</Ui::Badge>
             </g.Item>
             <g.Item @title="Server"><span data-test-rebalancer-server>{{this.status.Server}}</span></g.Item>
+            <g.Item @title="Trigger"><span data-test-rebalancer-trigger>{{or this.config.Trigger "–"}}</span></g.Item>
             <g.Item @title="Scope"><span data-test-rebalancer-scope>{{or this.config.Scope "–"}}</span></g.Item>
             <g.Item @title="Interval"><span data-test-rebalancer-interval>{{this.intervalText}}</span></g.Item>
             <g.Item @title="Threshold"><span data-test-rebalancer-threshold>{{this.thresholdText}}</span></g.Item>
@@ -78,21 +79,65 @@
           </Ui::Table>
         {{/if}}
 
+        {{#if this.showsWork}}
+          <Ui::Table
+            @inCard={{true}}
+            @caption="Blocked work"
+            @columns={{array
+              (hash key="job" label="Job")
+              (hash key="namespace" label="Namespace")
+              (hash key="group" label="Group")
+              (hash key="priority" label="Priority")
+              (hash key="since" label="Since")
+              (hash key="state" label="State")
+              (hash key="node" label="Node")
+              (hash key="heldUntil" label="Held until")
+            }}
+            @rows={{this.blockedWork}}
+            @emptyMessage={{this.noWorkMessage}}
+            as |row|
+          >
+            <td data-test-rebalancer-work-row>
+              <LinkTo @route="jobs.job" @model={{concat row.job "@" row.namespace}}>{{row.job}}</LinkTo>
+            </td>
+            <td data-test-rebalancer-work-namespace>{{row.namespace}}</td>
+            <td data-test-rebalancer-work-group>{{row.group}}</td>
+            <td data-test-rebalancer-work-priority>{{row.priority}}</td>
+            <td data-test-rebalancer-work-since>{{row.since}}</td>
+            <td>
+              <Ui::Badge @color={{row.state.color}} data-test-rebalancer-work-state>{{row.state.label}}</Ui::Badge>
+              {{#if row.reason}}
+                <div class="text-secondary small" data-test-rebalancer-work-reason>{{row.reason}}</div>
+              {{/if}}
+            </td>
+            <td data-test-rebalancer-work-node>
+              {{#if row.nodeId}}
+                <LinkTo @route="clients.client" @model={{row.nodeId}}>{{row.node}}</LinkTo>
+              {{else}}
+                –
+              {{/if}}
+            </td>
+            <td data-test-rebalancer-work-held-until>{{row.heldUntil}}</td>
+          </Ui::Table>
+          {{#if (or this.canToggleWork this.workDropped)}}
+            <div class="card-body pt-2">
+              {{#if this.canToggleWork}}
+                <Ui::Button @size="sm" @variant="link" data-test-rebalancer-work-toggle {{on "click" this.toggleWork}}>
+                  {{~#if this.showAllWork}}Show fewer{{else}}Show all {{this.allWork.length}}{{/if~}}
+                </Ui::Button>
+              {{/if}}
+              {{#if this.workDropped}}
+                <span class="text-secondary small" data-test-rebalancer-work-dropped>{{this.workDropped}} more works were not kept.</span>
+              {{/if}}
+            </div>
+          {{/if}}
+        {{/if}}
+
         {{#if this.plans.length}}
           <Ui::Table
             @inCard={{true}}
             @caption="Plans"
-            @columns={{array
-              (hash key="node" label="Node")
-              (hash key="pool" label="Node pool")
-              (hash key="datacenter" label="Datacenter")
-              (hash key="scope" label="Scope")
-              (hash key="fragmentation" label="F before / after")
-              (hash key="improvement" label="Improvement")
-              (hash key="utilization" label="Utilization")
-              (hash key="score" label="Score change")
-              (hash key="moves" label="Moves")
-            }}
+            @columns={{this.planColumns}}
             @rows={{this.plans}}
             as |row|
           >
@@ -105,6 +150,9 @@
             <td>{{row.utilization}}</td>
             <td data-test-rebalancer-plan-score>{{row.score}}</td>
             <td>{{row.moves}}</td>
+            {{#if this.forBlockedWork}}
+              <td data-test-rebalancer-plan-work>{{row.work}}</td>
+            {{/if}}
           </Ui::Table>
         {{/if}}
 

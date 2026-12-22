@@ -19,7 +19,18 @@ const MODES = {
   active: { label: 'Active', color: 'green' },
 };
 
+// What the pass found out about a blocked work.
+const WORK_STATES = {
+  planned: { label: 'Planned', color: 'azure' },
+  held: { label: 'Held', color: 'yellow' },
+  fits_now: { label: 'Fits now', color: 'green' },
+  fits_drained: { label: 'Fits a drained node', color: 'cyan' },
+  no_fit: { label: 'No fit', color: 'orange' },
+  not_checked: { label: 'Not checked', color: 'secondary' },
+};
+
 const SKIPS_SHOWN = 10;
+const WORKS_SHOWN = 10;
 
 const list = (items) => (Array.isArray(items) ? items : []);
 
@@ -49,9 +60,10 @@ const shortId = (id) => (id || '').split('-')[0];
 /**
  * The rebalancer of the region the agent serves: its mode and settings, and
  * what the last pass of the leader measured and decided (the fragmentation of
- * the node pools, the plans, the drains it started, the cooldowns, the
- * replacements that changed datacenter and the skips). It only shows; a move is
- * made with the CLI. The route does not block, so the card asks once on render
+ * the node pools, the blocked work, the plans, the drains it started, the
+ * cooldowns, the replacements that changed datacenter and the skips). The
+ * blocked work is there only with the trigger "blocked", which drains a node to
+ * make room for it. The card only shows; a move is made with the CLI. The route does not block, so the card asks once on render
  * and again on Refresh. Needs operator read; without it the card is left out.
  *
  *   <Rebalancer::StatusCard class="mt-3" />
@@ -63,6 +75,7 @@ export default class RebalancerStatusCard extends Component {
   @tracked state = 'loading'; // loading, ready, forbidden, error
   @tracked errorMessage = '';
   @tracked showAllSkips = false;
+  @tracked showAllWork = false;
 
   constructor() {
     super(...arguments);
@@ -93,6 +106,10 @@ export default class RebalancerStatusCard extends Component {
     this.showAllSkips = !this.showAllSkips;
   }
 
+  @action toggleWork() {
+    this.showAllWork = !this.showAllWork;
+  }
+
   get isShown() {
     return this.state !== 'forbidden';
   }
@@ -106,12 +123,19 @@ export default class RebalancerStatusCard extends Component {
     return this.status?.Config || {};
   }
 
+  // The configuration is the live one, so the last pass can be one of another
+  // trigger.
+  get forBlockedWork() {
+    return this.config.Trigger === 'blocked';
+  }
+
   get threshold() {
     return this.config.FragmentationThreshold;
   }
 
   get thresholdText() {
-    return fixed(this.threshold);
+    const text = fixed(this.threshold);
+    return this.forBlockedWork ? `${text} (not used)` : text;
   }
 
   get intervalText() {
@@ -149,8 +173,83 @@ export default class RebalancerStatusCard extends Component {
       cpu: fixed(f.CPU),
       memory: fixed(f.Memory),
       max: fixed(f.Max),
-      high: this.threshold > 0 && f.Max >= this.threshold,
+      high:
+        !this.forBlockedWork && this.threshold > 0 && f.Max >= this.threshold,
     }));
+  }
+
+  // Unlike the other tables this one shows without a row too: an empty list
+  // can also mean that the pass did not look.
+  get showsWork() {
+    return this.forBlockedWork && this.hasPass;
+  }
+
+  get noWorkMessage() {
+    return this.pass?.BlockedWorkChecked
+      ? 'No blocked work waits for room.'
+      : 'Blocked work was not looked at in this pass.';
+  }
+
+  get allWork() {
+    return this.showsWork ? list(this.pass.BlockedWork) : [];
+  }
+
+  get blockedWork() {
+    const works = this.showAllWork
+      ? this.allWork
+      : this.allWork.slice(0, WORKS_SHOWN);
+    return works.map((w) => ({
+      job: w.JobID,
+      namespace: w.Namespace,
+      group: w.Group,
+      priority: w.Priority,
+      since: realTime(w.Since)?.fromNow() || '–',
+      state: WORK_STATES[w.State] || {
+        label: w.State || '–',
+        color: 'secondary',
+      },
+      reason: w.Reason,
+      nodeId: w.NodeID,
+      node: w.NodeName || w.NodeID,
+      heldUntil: this.heldUntilText(w),
+    }));
+  }
+
+  // Work whose time was over at the pass is held only because its drain still
+  // runs.
+  heldUntilText(work) {
+    const until = realTime(work.HeldUntil);
+    if (!until) {
+      return '–';
+    }
+    const pass = realTime(this.pass?.Time);
+    return pass && !until.isAfter(pass) ? 'its drain ends' : until.fromNow();
+  }
+
+  get canToggleWork() {
+    return this.allWork.length > WORKS_SHOWN;
+  }
+
+  get workDropped() {
+    return this.pass?.BlockedWorkDropped || 0;
+  }
+
+  get planColumns() {
+    const columns = [
+      { key: 'node', label: 'Node' },
+      { key: 'pool', label: 'Node pool' },
+      { key: 'datacenter', label: 'Datacenter' },
+      { key: 'scope', label: 'Scope' },
+      { key: 'fragmentation', label: 'F before / after' },
+      { key: 'improvement', label: 'Improvement' },
+      { key: 'utilization', label: 'Utilization' },
+      { key: 'score', label: 'Score change' },
+      { key: 'moves', label: 'Moves' },
+    ];
+    if (this.forBlockedWork) {
+      columns.push({ key: 'work', label: 'Blocked work' });
+    }
+    return columns;
   }
 
   get plans() {
@@ -165,6 +264,8 @@ export default class RebalancerStatusCard extends Component {
       utilization: fixed(p.Utilization),
       score: signed(p.ScoreChange),
       moves: list(p.Moves).length,
+      // A key to show, not to parse: a job ID may contain a slash.
+      work: p.BlockedWork || '–',
     }));
   }
 

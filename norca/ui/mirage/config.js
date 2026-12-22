@@ -30,8 +30,9 @@ export function filesForPath(allocFiles, filterPath) {
   );
 }
 
-// An active rebalancer after a pass: it planned the drain of one node, and a
-// replacement of an earlier drain runs in another datacenter.
+// An active rebalancer after a pass, with the trigger "blocked": it planned the
+// drain of one node for a blocked work and holds another one, and a replacement
+// of an earlier drain runs in another datacenter.
 function activeRebalancer(schema) {
   const [drained, target, planned] = [0, 1, 2].map(
     (i) => schema.db.nodes[i] || { id: `node-${i}`, name: `node-${i}` }
@@ -40,6 +41,16 @@ function activeRebalancer(schema) {
     (i) => schema.db.allocations[i] || { id: `alloc-${i}` }
   );
   const job = schema.db.jobs[0] || { name: 'api' };
+  const work = {
+    Namespace: job.namespaceId || 'default',
+    JobID: job.name,
+    JobVersion: 0,
+    Priority: 70,
+    Since: new Date(Date.now() - 900e3).toISOString(),
+    NodeID: '',
+    NodeName: '',
+    HeldUntil: null,
+  };
 
   return {
     Server: schema.agents.first()?.name || 'server-1.global',
@@ -54,6 +65,7 @@ function activeRebalancer(schema) {
       FragmentationThreshold: 0.3,
       MaxScoreLoss: 0.5,
       Scope: 'datacenter',
+      Trigger: 'blocked',
     },
     LastPass: {
       Time: new Date(Date.now() - 120e3).toISOString(),
@@ -91,8 +103,37 @@ function activeRebalancer(schema) {
               ScoreAfter: 0.25,
             },
           ],
+          BlockedWork: `${work.Namespace}/${work.JobID}/web@0`,
         },
       ],
+      BlockedWork: [
+        {
+          ...work,
+          Group: 'web',
+          State: 'planned',
+          NodeID: planned.id,
+          NodeName: planned.name,
+          Reason: 'the drain was started',
+        },
+        {
+          ...work,
+          Group: 'worker',
+          State: 'held',
+          NodeID: drained.id,
+          NodeName: drained.name,
+          HeldUntil: new Date(Date.now() + 18000e3).toISOString(),
+          Reason: 'the node was drained for it',
+        },
+        {
+          ...work,
+          Group: 'cache',
+          Priority: 50,
+          State: 'no_fit',
+          Reason: '4 nodes checked, memory (4)',
+        },
+      ],
+      BlockedWorkDropped: 0,
+      BlockedWorkChecked: true,
       DatacenterChanges: [
         {
           AllocID: alloc.id,
@@ -760,6 +801,7 @@ function routes() {
         FragmentationThreshold: 0.3,
         MaxScoreLoss: 0.5,
         Scope: 'datacenter',
+        Trigger: 'fragmentation',
       },
       LastPass: null,
     };
