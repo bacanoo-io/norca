@@ -949,7 +949,8 @@ func (c planChanges) adjustQueuedAllocations(logger log.Logger, result *structs.
 }
 
 // updateNonTerminalAllocsToLost updates the allocations which are in pending/running state
-// on tainted node to lost, but only for allocs already DesiredStatus stop or evict
+// on tainted node to lost, but only for allocs already DesiredStatus stop or evict.
+// On a disconnected node those with max_client_disconnect stay as they are.
 func updateNonTerminalAllocsToLost(plan *structs.Plan, tainted map[string]*structs.Node, allocs []*structs.Allocation) {
 	for _, alloc := range allocs {
 		node, ok := tainted[alloc.NodeID]
@@ -957,8 +958,11 @@ func updateNonTerminalAllocsToLost(plan *structs.Plan, tainted map[string]*struc
 			continue
 		}
 
-		// Only handle down nodes or nodes that are gone (node == nil)
-		if node != nil && node.Status != structs.NodeStatusDown {
+		// Only handle down nodes or nodes that are gone (node == nil), and
+		// (Norca) disconnected ones, which are like down for an allocation
+		// that does not wait for its client
+		if node != nil && node.Status != structs.NodeStatusDown &&
+			(node.Status != structs.NodeStatusDisconnected || alloc.SupportsDisconnectedClients(true)) {
 			continue
 		}
 

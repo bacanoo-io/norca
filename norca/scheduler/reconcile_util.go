@@ -359,7 +359,7 @@ func (a allocSet) filterByTainted(taintedNodes map[string]*structs.Node, serverS
 						lost[alloc.ID] = alloc
 						continue
 					}
-				} else {
+				} else if !alloc.TerminalStatus() {
 					lost[alloc.ID] = alloc
 					continue
 				}

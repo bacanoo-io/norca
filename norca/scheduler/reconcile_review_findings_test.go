@@ -767,3 +767,75 @@ func TestReconciler_Review_ReconnectStopsFailedReplacement(t *testing.T) {
 		must.MapLen(t, 1, r.reconnectUpdates, must.Sprint(name))
 	}
 }
+
+// The client of a node is disconnected, and the group has no
+// max_client_disconnect: a running allocation there is lost. One that ended
+// before is not: a stopped one is left alone, and the work of a batch job that
+// is done is not done again.
+func TestReconciler_Review_EndedOnDisconnectedNode(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(3)
+	job.Type = structs.JobTypeBatch
+	running := rvAlloc(job, 0)
+	done := rvAlloc(job, 1, func(a *structs.Allocation) {
+		a.ClientStatus = structs.AllocClientStatusComplete
+		a.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, FinishedAt: time.Now()}}
+	})
+	stopped, other := rvAlloc(job, 2, rvStoppedLost(time.Now())), rvAlloc(job, 2)
+	r := rvCase{job: job, allocs: []*structs.Allocation{running, done, stopped, other},
+		nodes: rvNodes(structs.NodeStatusDisconnected, running, done, stopped)}.run(t)
+	must.Eq(t, []int{0}, rvStopped(r))
+	must.Eq(t, []int{0}, rvPlaced(r))
+}
+
+// A deployment failed before its canary was promoted, and the canary is
+// stopped. It is not stopped again.
+func TestReconciler_Review_StoppedCanaryLeftAlone(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(1, rvUpdate(1, 1))
+	v2 := rvNext(v1)
+	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 1, DesiredCanaries: 1, PlacedAllocs: 1})
+	d.Status = structs.DeploymentStatusFailed
+	canary := rvAlloc(v2, 0, rvInDeployment(d, pointer.Of(false), true))
+	allocs := []*structs.Allocation{rvAlloc(v1, 0), canary}
+	r := rvCase{job: v2, deployment: d, allocs: allocs}.run(t)
+	must.Len(t, 1, r.stop)
+	must.Eq(t, canary.ID, r.stop[0].alloc.ID)
+
+	canary.DesiredStatus = structs.AllocDesiredStatusStop
+	canary.ClientStatus = structs.AllocClientStatusComplete
+	r = rvCase{job: v2, deployment: d, allocs: allocs}.run(t)
+	must.Len(t, 0, r.stop)
+	must.Eq(t, 0, r.desiredTGUpdates["web"].Stop)
+}
+
+// The servers stopped an allocation, and then its client disconnected before
+// it said that it ended. Without max_client_disconnect it is lost, also when
+// its group is gone from the job.
+func TestServiceSched_Review_StoppedOnDisconnectedNodeIsLost(t *testing.T) {
+	ci.Parallel(t)
+	for _, removed := range []bool{false, true} {
+		h, nodes, job := rvHarness(t, 1, rvJob(1))
+		stopping := rvAlloc(job, 0, func(a *structs.Allocation) { a.DesiredStatus = structs.AllocDesiredStatusStop })
+		stopping.NodeID = nodes[0].ID
+		rvUpsert(t, h, stopping)
+		must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[0].ID,
+			structs.NodeStatusDisconnected, time.Now().UnixNano(), nil))
+		if removed {
+			next := job.Copy()
+			next.TaskGroups[0].Name = "other"
+			must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+		}
+		for range 2 {
+			replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
+			stored, err := h.State.AllocByID(nil, stopping.ID)
+			must.NoError(t, err)
+			must.Eq(t, structs.AllocClientStatusLost, stored.ClientStatus)
+		}
+		stops := 0
+		for _, p := range h.Plans {
+			stops += len(p.NodeUpdate[nodes[0].ID])
+		}
+		must.Eq(t, 1, stops, must.Sprintf("group removed: %t", removed))
+	}
+}

@@ -336,15 +336,15 @@ BUG FIXES:
 
 * scheduler: A scale down stops the allocations with the highest indexes also when one of them is on a lost node or when an index is used twice. Before, a random allocation stopped in its place.
 
-* scheduler: An evaluation always comes to an end. An evaluation whose plan stopped an allocation that was stopped already, and whose placements the servers refused each time, tried again without a limit: it kept its scheduler worker, and each try wrote to the Raft log. Such a stop no longer counts as progress, and one evaluation submits at most ten times as many plans as it has tries.
+* scheduler: An evaluation always comes to an end. An evaluation whose plan stopped an allocation that was stopped already, and whose placements the servers refused each time, tried again without a limit: it kept its scheduler worker, and each try wrote to the Raft log. Such a stop no longer counts as progress, and one evaluation submits at most ten times as many plans as it has tries. One that reaches this limit fails, and another evaluation does the rest: for a service or batch job the blocked one that the servers try again each minute, for a system or sysbatch job a new one after a minute.
 
-* scheduler: The allocations of a task group that a job does not have any more are stopped once. Before, every evaluation of the job stopped them again, wrote a plan for it and counted them in the output of `norca job plan`; a version with an approval gate that changed nothing else waited for an approval. The same goes for the finished allocation of a changed sysbatch job whose replacement finds no room.
+* scheduler: The allocations of a task group that a job does not have any more are stopped once. Before, every evaluation of the job stopped them again, wrote a plan for it and counted them in the output of `norca job plan`; a version with an approval gate that changed nothing else waited for an approval. The same goes for the finished allocation of a changed sysbatch job whose replacement finds no room, for the stopped canaries of a deployment that failed or was replaced, and for a lost allocation without `max_client_disconnect` on a client that is disconnected.
 
 * scheduler: The number of queued allocations of a task group no longer goes below 0. An allocation that was updated in place before anything else changed it counted as a placed one.
 
 * scheduler: An allocation whose update finds no room does not hold up the other ones of its group in the same evaluation: those that fit into the room of the allocation they replace, or into room that the plan made since, are updated. Before, they waited for the next evaluation of the job.
 
-* scheduler: With `max_client_disconnect` an allocation that fails is rescheduled after the delay and within the attempts of its `reschedule` block, and a completed batch allocation is not run again. When a client comes back, a failed replacement of its allocation is stopped
+* scheduler: With `max_client_disconnect` an allocation that fails is rescheduled after the delay and within the attempts of its `reschedule` block, and a completed batch allocation is not run again. When a client comes back, a failed replacement of its allocation is stopped.
 
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
