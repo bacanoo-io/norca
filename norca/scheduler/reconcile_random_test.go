@@ -197,9 +197,14 @@ func (r *randomRun) evaluate() (changed bool) {
 	maxParallel := r.job().TaskGroups[0].Update.MaxParallel
 	notHealthy := map[string]bool{}
 	if d := r.deployment(); d != nil {
+		byID := map[string]*structs.Allocation{}
 		for _, a := range r.allocs() {
-			if a.DeploymentID == d.ID && !a.TerminalStatus() && !a.DeploymentStatus.IsHealthy() &&
-				a.ClientStatus != structs.AllocClientStatusUnknown {
+			byID[a.ID] = a
+		}
+		for _, a := range byID {
+			// One whose client is away has its place until another one takes it
+			replaced := a.ClientStatus == structs.AllocClientStatusUnknown && a.IsReplaced(byID[a.NextAllocation])
+			if a.DeploymentID == d.ID && !a.TerminalStatus() && !a.DeploymentStatus.IsHealthy() && !replaced {
 				notHealthy[a.ID] = true
 			}
 		}
@@ -235,9 +240,7 @@ func (r *randomRun) evaluate() (changed bool) {
 		for _, allocs := range plan.NodeAllocation {
 			placed += len(allocs)
 			for _, a := range allocs {
-				if a.ClientStatus == structs.AllocClientStatusUnknown {
-					delete(notHealthy, a.ID) // the same
-				}
+				delete(notHealthy, a.PreviousAllocation) // the same
 			}
 		}
 		r.logf("  plan: stop %d (updated %d), write %d ->%s", stopped, updated, placed, r.show())

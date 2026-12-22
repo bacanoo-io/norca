@@ -4,7 +4,6 @@
 package scheduler
 
 import (
-	"os"
 	"sort"
 	"testing"
 	"time"
@@ -15,19 +14,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
-
-// openReconcilerFindings makes the tests of open findings run instead of
-// being skipped. They fail until their finding is fixed.
-const openReconcilerFindings = "NORCA_OPEN_FINDINGS"
-
-// skipOpenFinding skips a test that shows an open finding of the review of
-// the reconciler. The fix of the finding removes the call.
-func skipOpenFinding(t *testing.T, id, line string) {
-	t.Helper()
-	if os.Getenv(openReconcilerFindings) == "" {
-		t.Skipf("open finding %s: %s", id, line)
-	}
-}
 
 // rvEvalID is the ID of the evaluation the tests reconcile for, when it does
 // not matter which one it is.
