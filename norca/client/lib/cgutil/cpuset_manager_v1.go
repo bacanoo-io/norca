@@ -34,8 +34,8 @@ const (
 // NewCpusetManagerV1 creates a CpusetManager compatible with cgroups.v1. If
 // the cgroup parent cannot be set up it logs why and returns a manager that
 // does nothing; InitCPUSetManager reports the failure instead.
-func NewCpusetManagerV1(cgroupParent string, reservable []uint16, logger hclog.Logger) CpusetManager {
-	m, err := newCpusetManagerV1(cgroupParent, reservable, logger)
+func NewCpusetManagerV1(cgroupParent string, reservable, host []uint16, logger hclog.Logger) CpusetManager {
+	m, err := newCpusetManagerV1(cgroupParent, reservable, host, logger)
 	if err != nil {
 		logger.Warn("disabling cpuset management", "error", err)
 		return new(NoopCpusetManager)
@@ -44,8 +44,9 @@ func NewCpusetManagerV1(cgroupParent string, reservable []uint16, logger hclog.L
 }
 
 // newCpusetManagerV1 sets up the cgroup parent of the client in the cpuset
-// hierarchy of cgroups.v1 and returns its manager, or the step that failed.
-func newCpusetManagerV1(cgroupParent string, _ []uint16, logger hclog.Logger) (*cpusetManagerV1, error) {
+// hierarchy of cgroups.v1 and returns its manager, or the step that failed. The
+// tasks get no core of host, but what they reserved.
+func newCpusetManagerV1(cgroupParent string, _, host []uint16, logger hclog.Logger) (*cpusetManagerV1, error) {
 	if cgroupParent == "" {
 		cgroupParent = DefaultCgroupV1Parent
 	}
@@ -85,6 +86,7 @@ func newCpusetManagerV1(cgroupParent string, _ []uint16, logger hclog.Logger) (*
 
 	return &cpusetManagerV1{
 		parentCpuset:     parentCpuset,
+		hostCpuset:       cpuset.New(host...),
 		cgroupParent:     cgroupParent,
 		cgroupParentPath: cgroupParentPath,
 		cgroupInfo:       map[string]allocTaskCgroupInfo{},
@@ -103,6 +105,9 @@ type cpusetManagerV1 struct {
 	cgroupParentPath string
 
 	parentCpuset cpuset.CPUSet
+
+	// hostCpuset are the cores that are reserved for the host
+	hostCpuset cpuset.CPUSet
 
 	// all exported functions are synchronized
 	mu sync.Mutex
@@ -195,7 +200,8 @@ type allocTaskCgroupInfo map[string]*TaskCgroupInfo
 func (c *cpusetManagerV1) Init() {
 	c.doneCh = make(chan struct{})
 	c.signalCh = make(chan struct{})
-	c.logger.Info("initialized cpuset cgroup manager", "parent", c.cgroupParent, "cpuset", c.parentCpuset.String())
+	c.logger.Info("initialized cpuset cgroup manager", "parent", c.cgroupParent, "cpuset", c.parentCpuset.String(), "host_cpuset", c.hostCpuset.String())
+	warnNoSharedCores(c.logger, c.parentCpuset, c.hostCpuset)
 	go c.reconcileLoop()
 }
 
@@ -236,6 +242,8 @@ func (c *cpusetManagerV1) reconcileCpusets() {
 			taskCpusets[task.CgroupPath] = task
 		}
 	}
+
+	_, sharedCpuset = sharedCores(sharedCpuset, c.hostCpuset)
 
 	// look for reserved cpusets which we don't know about and remove
 	files, err := os.ReadDir(c.reservedCpusetPath())

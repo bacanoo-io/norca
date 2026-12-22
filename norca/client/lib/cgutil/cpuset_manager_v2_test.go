@@ -39,7 +39,7 @@ func TestCpusetManager_V2_AddAlloc(t *testing.T) {
 	cleanup(t, parent)
 
 	// setup the cpuset manager
-	manager := NewCpusetManagerV2(parent, systemCores, logger)
+	manager := NewCpusetManagerV2(parent, systemCores, nil, logger)
 	manager.Init()
 
 	// add our first alloc, isolating 1 core
@@ -79,7 +79,7 @@ func TestCpusetManager_V2_RemoveAlloc(t *testing.T) {
 	cleanup(t, parent)
 
 	// setup the cpuset manager
-	manager := NewCpusetManagerV2(parent, systemCores, logger)
+	manager := NewCpusetManagerV2(parent, systemCores, nil, logger)
 	manager.Init()
 
 	// alloc1 gets core 0
@@ -110,7 +110,7 @@ func TestCpusetManager_V2_CgroupPathFor_Restores(t *testing.T) {
 	create(t, parent)
 	cleanup(t, parent)
 
-	manager := NewCpusetManagerV2(parent, systemCores, logger)
+	manager := NewCpusetManagerV2(parent, systemCores, nil, logger)
 	manager.Init()
 
 	alloc := mock.Alloc()
@@ -139,4 +139,63 @@ func TestCpusetManager_V2_CgroupPathFor_Restores(t *testing.T) {
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.NoDirExists(t, filepath.Join(CgroupRoot, parent, makeScope(makeID(other, "web"))))
 	})
+}
+
+// TestCpusetManager_V2_HostCores: the tasks get no core of the host, but what they
+// reserved: one that had a core before it was reserved for the host keeps it.
+func TestCpusetManager_V2_HostCores(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		initial   []uint16
+		host      []uint16
+		isolating [][]uint16
+		pool      string
+		shared    string
+	}{
+		{name: "no host cores", initial: []uint16{0, 1, 2, 3}, pool: "0-3", shared: "0-3"},
+		{name: "two", initial: []uint16{0, 1, 2, 3}, host: []uint16{0, 1}, pool: "2-3", shared: "2-3"},
+		{name: "two, and one of a task", initial: []uint16{0, 1, 2, 3}, host: []uint16{0, 1}, isolating: [][]uint16{{2}}, pool: "3", shared: "3"},
+		{name: "a task has one of them", initial: []uint16{0, 1, 2, 3}, host: []uint16{0, 1}, isolating: [][]uint16{{1}}, pool: "2-3", shared: "2-3"},
+		{name: "only those are left", initial: []uint16{0, 1, 2, 3}, host: []uint16{0, 1}, isolating: [][]uint16{{2}, {1, 3}}, shared: "0"},
+		{name: "all", initial: []uint16{0, 1}, host: []uint16{0, 1}, shared: "0-1"},
+		{name: "more than there are", initial: []uint16{0, 1}, host: []uint16{0, 1, 2}, shared: "0-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &cpusetManagerV2{initial: cpuset.New(tc.initial...), host: cpuset.New(tc.host...), isolating: map[identity]cpuset.CPUSet{}}
+			for i, cores := range tc.isolating {
+				m.isolating[makeID("alloc", string(rune('a'+i)))] = cpuset.New(cores...)
+			}
+			m.recalculate()
+			require.Equal(t, tc.pool, m.pool.String())
+			require.Equal(t, tc.shared, m.shared.String())
+		})
+	}
+}
+
+// TestCpusetManager_V2_HostCores_Write is the same in the cgroups, with a restart of
+// the client that reserves a core on which tasks run.
+func TestCpusetManager_V2_HostCores_Write(t *testing.T) {
+	testutil.CgroupsCompatibleV2(t)
+	testutil.MinimumCores(t, 2)
+
+	logger := testlog.HCLogger(t)
+	parent := uuid.Short() + ".scope"
+	create(t, parent)
+	cleanup(t, parent)
+
+	sharing, isolating := mock.Alloc(), mock.Alloc()
+	isolating.AllocatedResources.Tasks["web"].Cpu.ReservedCores = []uint16{0}
+
+	manager := NewCpusetManagerV2(parent, systemCores, nil, logger)
+	manager.Init()
+	manager.AddAlloc(sharing)
+	cpusetIs(t, "0-1", parent, sharing.ID, "web")
+
+	manager = NewCpusetManagerV2(parent, systemCores, []uint16{0}, logger)
+	manager.Init()
+	manager.AddAlloc(sharing)
+	cpusetIs(t, "1", parent, sharing.ID, "web")
+	manager.AddAlloc(isolating)
+	cpusetIs(t, "0-1", parent, isolating.ID, "web")
+	cpusetIs(t, "1", parent, sharing.ID, "web")
 }

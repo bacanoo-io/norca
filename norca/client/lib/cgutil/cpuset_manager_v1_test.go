@@ -47,7 +47,7 @@ func tmpCpusetManagerV1(t *testing.T) (*cpusetManagerV1, func()) {
 	parentPath, err := GetCgroupPathHelperV1("cpuset", parent)
 	require.NoError(t, err)
 
-	manager := NewCpusetManagerV1(parent, nil, testlog.HCLogger(t)).(*cpusetManagerV1)
+	manager := NewCpusetManagerV1(parent, nil, nil, testlog.HCLogger(t)).(*cpusetManagerV1)
 	return manager, func() { require.NoError(t, cgroups.RemovePaths(map[string]string{"cpuset": parentPath})) }
 }
 
@@ -205,4 +205,42 @@ func TestCpusetManager_V1_RemoveAlloc(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, reservedCpus.Equal(alloc2Cpuset))
 
+}
+
+// TestCpusetManager_V1_HostCores: the tasks share no core of the host. A client that
+// restarts with such a core reserved leaves it to the task that has it.
+func TestCpusetManager_V1_HostCores(t *testing.T) {
+	testutil.CgroupsCompatibleV1(t)
+	testutil.MinimumCores(t, 3)
+
+	manager, cleanup := tmpCpusetManagerV1(t)
+	defer cleanup()
+	cores := manager.parentCpuset.ToSlice()
+	read := func(path string) cpuset.CPUSet {
+		raw, err := os.ReadFile(filepath.Join(path, "cpuset.cpus"))
+		require.NoError(t, err)
+		set, err := cpuset.Parse(string(raw))
+		require.NoError(t, err)
+		return set
+	}
+
+	alloc := mock.Alloc()
+	alloc.AllocatedResources.Tasks["web"].Cpu.ReservedCores = cores[:1]
+	manager.AddAlloc(alloc)
+	manager.reconcileCpusets()
+	require.True(t, read(manager.sharedCpusetPath()).Equal(cpuset.New(cores[1:]...)))
+
+	restarted := NewCpusetManagerV1(manager.cgroupParent, nil, cores[:2], testlog.HCLogger(t)).(*cpusetManagerV1)
+	restarted.AddAlloc(alloc)
+	restarted.reconcileCpusets()
+	require.True(t, read(restarted.sharedCpusetPath()).Equal(cpuset.New(cores[2:]...)))
+	require.True(t, read(restarted.cgroupInfo[alloc.ID]["web"].CgroupPath).Equal(cpuset.New(cores[0])))
+
+	// All for the host: the tasks that share run on them
+	all := NewCpusetManagerV1(manager.cgroupParent, nil, cores, testlog.HCLogger(t)).(*cpusetManagerV1)
+	all.AddAlloc(alloc)
+	all.reconcileCpusets()
+	require.True(t, read(all.sharedCpusetPath()).Equal(cpuset.New(cores[1:]...)))
+	all.RemoveAlloc(alloc.ID)
+	all.reconcileCpusets()
 }

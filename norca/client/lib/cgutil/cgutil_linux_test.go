@@ -67,7 +67,7 @@ func TestUtil_CreateCPUSetManager(t *testing.T) {
 		testutil.CgroupsCompatibleV1(t)
 		requireWritableCpusetV1(t)
 		parent := "/" + uuid.Short()
-		manager := CreateCPUSetManager(parent, []uint16{0}, logger)
+		manager := CreateCPUSetManager(parent, []uint16{0}, nil, logger)
 		manager.Init()
 		_, ok := manager.(*cpusetManagerV1)
 		must.True(t, ok)
@@ -81,7 +81,7 @@ func TestUtil_CreateCPUSetManager(t *testing.T) {
 	t.Run("v2", func(t *testing.T) {
 		testutil.CgroupsCompatibleV2(t)
 		parent := uuid.Short() + ".slice"
-		manager := CreateCPUSetManager(parent, []uint16{0}, logger)
+		manager := CreateCPUSetManager(parent, []uint16{0}, nil, logger)
 		manager.Init()
 		_, ok := manager.(*cpusetManagerV2)
 		must.True(t, ok)
@@ -105,7 +105,7 @@ func TestUtil_InitCPUSetManager_Fails(t *testing.T) {
 		parent = "/" + parent
 	}
 	sched := cgroupInitSchedule{base: time.Millisecond, limit: 2 * time.Millisecond, attempts: 3}
-	m, err := initCPUSetManager(parent, []uint16{0}, testlog.HCLogger(t), sched)
+	m, err := initCPUSetManager(parent, []uint16{0}, nil, testlog.HCLogger(t), sched)
 	must.Nil(t, m)
 	must.ErrorContains(t, err, "after 3 tries")
 	must.ErrorContains(t, err, "cgroup.procs/")

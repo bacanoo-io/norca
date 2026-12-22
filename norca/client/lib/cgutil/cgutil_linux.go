@@ -14,6 +14,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/lib/cpuset"
 	"github.com/hashicorp/go-hclog"
 	"github.com/opencontainers/cgroups"
 	lcc "github.com/opencontainers/runc/libcontainer/configs"
@@ -53,13 +54,14 @@ func GetCgroupParent(parent string) string {
 }
 
 // CreateCPUSetManager creates a V1 or V2 CpusetManager depending on system configuration.
-func CreateCPUSetManager(parent string, reservable []uint16, logger hclog.Logger) CpusetManager {
+// The cores of host are not shared with the tasks.
+func CreateCPUSetManager(parent string, reservable, host []uint16, logger hclog.Logger) CpusetManager {
 	parent = GetCgroupParent(parent) // use appropriate default parent if not set in client config
 	switch {
 	case UseV2:
-		return NewCpusetManagerV2(parent, reservable, logger.Named("cpuset.v2"))
+		return NewCpusetManagerV2(parent, reservable, host, logger.Named("cpuset.v2"))
 	default:
-		return NewCpusetManagerV1(parent, reservable, logger.Named("cpuset.v1"))
+		return NewCpusetManagerV1(parent, reservable, host, logger.Named("cpuset.v1"))
 	}
 }
 
@@ -68,16 +70,16 @@ func CreateCPUSetManager(parent string, reservable []uint16, logger hclog.Logger
 // since at boot the hierarchy or the systemd slice may not be ready yet; the
 // error then names the cgroup path, the step and the cause. Unlike
 // CreateCPUSetManager it does not fall back to a manager that does nothing.
-func InitCPUSetManager(parent string, reservable []uint16, logger hclog.Logger) (CpusetManager, error) {
-	return initCPUSetManager(parent, reservable, logger, defaultCgroupInitSchedule)
+func InitCPUSetManager(parent string, reservable, host []uint16, logger hclog.Logger) (CpusetManager, error) {
+	return initCPUSetManager(parent, reservable, host, logger, defaultCgroupInitSchedule)
 }
 
-func initCPUSetManager(parent string, reservable []uint16, logger hclog.Logger, sched cgroupInitSchedule) (CpusetManager, error) {
+func initCPUSetManager(parent string, reservable, host []uint16, logger hclog.Logger, sched cgroupInitSchedule) (CpusetManager, error) {
 	parent = GetCgroupParent(parent)
 	if UseV2 {
 		logger = logger.Named("cpuset.v2")
 		return retryCgroupInit(sched, logger, func() (CpusetManager, error) {
-			m, err := newCpusetManagerV2(parent, reservable, logger)
+			m, err := newCpusetManagerV2(parent, reservable, host, logger)
 			if err != nil {
 				return nil, err
 			}
@@ -86,12 +88,30 @@ func initCPUSetManager(parent string, reservable []uint16, logger hclog.Logger, 
 	}
 	logger = logger.Named("cpuset.v1")
 	return retryCgroupInit(sched, logger, func() (CpusetManager, error) {
-		m, err := newCpusetManagerV1(parent, reservable, logger)
+		m, err := newCpusetManagerV1(parent, reservable, host, logger)
 		if err != nil {
 			return nil, err
 		}
 		return m, nil
 	})
+}
+
+// sharedCores returns the cores that no task has for itself without those of the host,
+// and the cores for the tasks that share. When only cores of the host are left, the
+// tasks run on them: an empty cpuset would give them those of other tasks as well.
+func sharedCores(free, host cpuset.CPUSet) (pool, shared cpuset.CPUSet) {
+	pool = free.Difference(host)
+	if pool.Size() == 0 {
+		return pool, free
+	}
+	return pool, pool
+}
+
+// warnNoSharedCores says at the start when the host has all the cores.
+func warnNoSharedCores(logger hclog.Logger, cores, host cpuset.CPUSet) {
+	if host.Size() > 0 && cores.IsSubsetOf(host) {
+		logger.Warn("all cores are reserved for the host: a task without cores of its own runs on them", "cores", cores)
+	}
 }
 
 // GetCPUsFromCgroup gets the effective cpuset value for the given cgroup.

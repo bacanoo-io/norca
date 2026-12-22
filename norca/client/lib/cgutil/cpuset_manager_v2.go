@@ -51,9 +51,11 @@ type cpusetManagerV2 struct {
 	parent    string        // relative to cgroup root (e.g. "nomad.slice")
 	parentAbs string        // absolute path (e.g. "/sys/fs/cgroup/nomad.slice")
 	initial   cpuset.CPUSet // set of initial cores (never changes)
+	host      cpuset.CPUSet // cores that are reserved for the host (never changes)
 
 	lock      sync.Mutex                 // hold this when managing pool / sharing / isolating
 	pool      cpuset.CPUSet              // pool of cores being shared among all tasks
+	shared    cpuset.CPUSet              // cores of the sharing tasks: the pool, or those of the host when it is empty
 	sharing   map[identity]nothing       // sharing tasks using cores only from the pool
 	isolating map[identity]cpuset.CPUSet // isolating tasks using cores from the pool + reserved cores
 }
@@ -61,8 +63,8 @@ type cpusetManagerV2 struct {
 // NewCpusetManagerV2 creates a CpusetManager compatible with cgroups.v2. If
 // the cgroup parent cannot be set up it logs why and returns a manager that
 // does nothing; InitCPUSetManager reports the failure instead.
-func NewCpusetManagerV2(parent string, reservable []uint16, logger hclog.Logger) CpusetManager {
-	m, err := newCpusetManagerV2(parent, reservable, logger)
+func NewCpusetManagerV2(parent string, reservable, host []uint16, logger hclog.Logger) CpusetManager {
+	m, err := newCpusetManagerV2(parent, reservable, host, logger)
 	if err != nil {
 		logger.Error("disabling cpuset management", "error", err)
 		return new(NoopCpusetManager)
@@ -71,8 +73,9 @@ func NewCpusetManagerV2(parent string, reservable []uint16, logger hclog.Logger)
 }
 
 // newCpusetManagerV2 sets up the cgroup parent of the client in the unified
-// hierarchy of cgroups.v2 and returns its manager, or the step that failed.
-func newCpusetManagerV2(parent string, reservable []uint16, logger hclog.Logger) (*cpusetManagerV2, error) {
+// hierarchy of cgroups.v2 and returns its manager, or the step that failed. The
+// tasks get no core of host, but what they reserved.
+func newCpusetManagerV2(parent string, reservable, host []uint16, logger hclog.Logger) (*cpusetManagerV2, error) {
 	if err := minimumRootControllers(); err != nil {
 		return nil, &CgroupInitError{Path: filepath.Join(CgroupRoot, "cgroup.subtree_control"),
 			Step: "enable the cpuset, cpu, io, memory and pids controllers", Err: err}
@@ -102,6 +105,7 @@ func newCpusetManagerV2(parent string, reservable []uint16, logger hclog.Logger)
 
 	return &cpusetManagerV2{
 		initial:   cpuset.New(reservable...),
+		host:      cpuset.New(host...),
 		parent:    parent,
 		parentAbs: parentAbs,
 		logger:    logger,
@@ -138,7 +142,8 @@ func minimumRootControllers() error {
 }
 
 func (c *cpusetManagerV2) Init() {
-	c.logger.Debug("initializing with", "cores", c.initial)
+	c.logger.Debug("initializing with", "cores", c.initial, "host_cores", c.host)
+	warnNoSharedCores(c.logger, c.initial, c.host)
 }
 
 func (c *cpusetManagerV2) AddAlloc(alloc *structs.Allocation) {
@@ -250,7 +255,7 @@ func (c *cpusetManagerV2) restore(id identity) bool {
 	defer c.lock.Unlock()
 
 	if _, ok := c.sharing[id]; ok {
-		c.write(id, c.pool)
+		c.write(id, c.shared)
 		return true
 	}
 	if set, ok := c.isolating[id]; ok {
@@ -268,7 +273,7 @@ func (c *cpusetManagerV2) recalculate() {
 	for _, set := range c.isolating {
 		remaining = remaining.Difference(set)
 	}
-	c.pool = remaining
+	c.pool, c.shared = sharedCores(remaining, c.host)
 }
 
 // reconcile will actually write the cpuset values for all tracked tasks.
@@ -276,7 +281,7 @@ func (c *cpusetManagerV2) recalculate() {
 // must be called while holding c.lock
 func (c *cpusetManagerV2) reconcile() {
 	for id := range c.sharing {
-		c.write(id, c.pool)
+		c.write(id, c.shared)
 	}
 
 	for id, set := range c.isolating {

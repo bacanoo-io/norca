@@ -29,7 +29,7 @@ func TestCPUFingerprint_Classic(t *testing.T) {
 	clienttest.RequireCgroupsWritable(t)
 
 	// create cpuset manager so we can ensure cgroup tree is correct
-	mgr := cgutil.CreateCPUSetManager("", nil, logger)
+	mgr := cgutil.CreateCPUSetManager("", nil, nil, logger)
 	mgr.Init()
 
 	// create the fingerprinter

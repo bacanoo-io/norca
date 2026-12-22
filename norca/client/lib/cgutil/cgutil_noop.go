@@ -21,13 +21,13 @@ const (
 var UseV2 = false
 
 // CreateCPUSetManager creates a no-op CpusetManager for non-Linux operating systems.
-func CreateCPUSetManager(string, []uint16, hclog.Logger) CpusetManager {
+func CreateCPUSetManager(string, []uint16, []uint16, hclog.Logger) CpusetManager {
 	return new(NoopCpusetManager)
 }
 
 // InitCPUSetManager returns a no-op CpusetManager for non-Linux operating
 // systems, which have no cgroups to set up.
-func InitCPUSetManager(string, []uint16, hclog.Logger) (CpusetManager, error) {
+func InitCPUSetManager(string, []uint16, []uint16, hclog.Logger) (CpusetManager, error) {
 	return new(NoopCpusetManager), nil
 }
 
