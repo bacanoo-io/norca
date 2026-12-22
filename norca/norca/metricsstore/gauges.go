@@ -4,6 +4,7 @@
 package metricsstore
 
 import (
+	"errors"
 	"maps"
 	"math"
 	"slices"
@@ -646,6 +647,33 @@ func (s *Store) QueryGauge(metric string, labels map[string]string, from, to tim
 		return nil, 0, errUnknownMetric(metric)
 	}
 	return s.query(metric, gaugeTSLabels(metric, labels), false, SingleValueGauge(metric), from, to, maxPoints)
+}
+
+// SummarizeGauge returns the summary of a gauge series between from and to from
+// the stored points: each interval counts once, whatever the length of the range
+// is. QueryGauge gives at most MaxPoints steps, which hold different numbers of
+// intervals in a long range.
+func (s *Store) SummarizeGauge(metric string, labels map[string]string, from, to time.Time) (*Summary, error) {
+	if _, ok := gaugeLabelNames(metric); !ok {
+		return nil, errUnknownMetric(metric)
+	}
+	if !from.Before(to) {
+		return nil, errors.New("from must be before to")
+	}
+	tsLabels := gaugeTSLabels(metric, labels)
+	avgName, maxName := metric+".avg", metric+".max"
+	if SingleValueGauge(metric) {
+		avgName, maxName = metric, metric
+	}
+	avg, err := s.selectPoints(avgName, tsLabels, from.Unix(), to.Unix())
+	if err != nil {
+		return nil, err
+	}
+	mx, err := s.selectPoints(maxName, tsLabels, from.Unix(), to.Unix())
+	if err != nil {
+		return nil, err
+	}
+	return summaryOf(avg, mx), nil
 }
 
 // ObjectReportedPrefix starts the metric name of a value an operator reported

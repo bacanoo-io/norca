@@ -398,6 +398,8 @@ BUG FIXES:
 
 * metrics: a query of the metrics store no longer has the newest point when it lies exactly at the end of the range, which is exclusive. The point was left out only once it was written to disk.
 
+* scaling: a check on a cluster metric with a `query_window` above 3 hours gets the mean of the sample intervals. It was the mean of 360 steps, which hold different numbers of intervals.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

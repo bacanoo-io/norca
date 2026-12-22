@@ -180,7 +180,12 @@ func (s *Store) Summarize(key GroupKey, metric string, from, to time.Time) (*Sum
 	if err != nil {
 		return nil, err
 	}
-	avg, mx = addPoints(avg, pendingAvg), addPoints(mx, pendingMax)
+	return summaryOf(addPoints(avg, pendingAvg), addPoints(mx, pendingMax)), nil
+}
+
+// summaryOf returns the summary of the averages and the maxima of the intervals
+// of a series.
+func summaryOf(avg, mx []*tstorage.DataPoint) *Summary {
 	out := &Summary{Samples: len(avg)}
 	if len(avg) > 0 {
 		var sum float64
@@ -200,7 +205,7 @@ func (s *Store) Summarize(key GroupKey, metric string, from, to time.Time) (*Sum
 		rank := int(math.Ceil(0.95*float64(len(values)))) - 1
 		out.P95 = values[max(rank, 0)]
 	}
-	return out, nil
+	return out
 }
 
 // pendingPoints returns the average and the maximum of a metric of a task group

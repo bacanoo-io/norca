@@ -75,7 +75,6 @@ func TestReviewCluster_GaugeHistory(t *testing.T) {
 // (0 + 100 + 100) / 3 = 66.7.
 func TestReviewCluster_GaugeHistoryLongWindow(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-027", "over more than 3 hours the mean of a cluster gauge is that of uneven steps")
 	base := time.Now().Add(-5 * time.Hour).Truncate(2 * time.Minute)
 	values := make([]float64, 480)
 	for i := range values {
@@ -173,14 +172,22 @@ func TestReviewScalingRead_ListFilters(t *testing.T) {
 	must.NoError(t, s.fsm.State().UpsertScalingPolicies(1000, []*structs.ScalingPolicy{a, b}))
 
 	for _, ns := range []string{structs.DefaultNamespace, structs.AllNamespacesSentinel} {
-		if ns == structs.AllNamespacesSentinel {
-			reviewRed(t, "SR8-026", "the list of all namespaces ignores the job filter")
+		list := func(job, typ, prefix string) []string {
+			var resp structs.ScalingPolicyListResponse
+			must.NoError(t, msgpackrpc.CallWithCodec(codec, "Scaling.ListPolicies", &structs.ScalingPolicyListRequest{
+				Job: job, Type: typ, QueryOptions: structs.QueryOptions{Region: "global", Namespace: ns, Prefix: prefix}}, &resp))
+			var ids []string
+			for _, p := range resp.Policies {
+				ids = append(ids, p.ID)
+			}
+			return ids
 		}
-		var resp structs.ScalingPolicyListResponse
-		must.NoError(t, msgpackrpc.CallWithCodec(codec, "Scaling.ListPolicies", &structs.ScalingPolicyListRequest{
-			Job: a.Target[structs.ScalingTargetJob], QueryOptions: structs.QueryOptions{Region: "global", Namespace: ns}}, &resp))
-		must.Len(t, 1, resp.Policies, must.Sprintf("namespace %q", ns))
-		must.Eq(t, a.ID, resp.Policies[0].ID)
+		jobA, note := a.Target[structs.ScalingTargetJob], must.Sprintf("namespace %q", ns)
+		must.Eq(t, []string{a.ID}, list(jobA, "", ""), note)
+		must.Eq(t, []string{a.ID}, list(jobA, a.Type, a.ID[:4]), note)
+		must.SliceEmpty(t, list(jobA, "", b.ID[:4]), note)
+		must.SliceEmpty(t, list("", "vertical", a.ID[:4]), note)
+		must.SliceLen(t, 2, list("", a.Type, ""), note)
 	}
 }
 

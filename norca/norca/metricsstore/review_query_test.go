@@ -78,7 +78,6 @@ func TestReviewStore_Summarize(t *testing.T) {
 // range that ends at 30 s has the point at 0 only.
 func TestReviewStore_EndAtNewestPoint(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-029", "a range that ends at the newest point holds it")
 	s := openTest(t, testConfig(t.TempDir()))
 	defer func() { must.NoError(t, s.Close()) }()
 	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
