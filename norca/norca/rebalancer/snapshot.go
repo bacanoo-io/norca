@@ -142,9 +142,9 @@ type NodeView struct {
 	// them.
 	Draining int
 
-	// UnitDraining is the ID of a draining node of the unit, the lowest,
-	// "" for none.
-	UnitDraining string
+	// UnitDraining is the draining node of the unit with the lowest ID, nil
+	// for none.
+	UnitDraining *structs.Node
 }
 
 // BuildNodeView reads the node nodeID and its unit from s, as BuildView
@@ -372,21 +372,20 @@ func (b *viewBuilder) group(nodes []*structs.Node, only *[2]string) (*grouping, 
 	return g, nil
 }
 
-// firstDraining returns the ID of the first draining node of u by ID, ""
-// for none.
-func firstDraining(u *unitNodes) string {
+// firstDraining returns the first draining node of u by ID, nil for none.
+func firstDraining(u *unitNodes) *structs.Node {
 	for _, n := range u.all {
 		if n.DrainStrategy != nil {
-			return n.ID
+			return n
 		}
 	}
-	return ""
+	return nil
 }
 
 // unitDrainingReason is the text of a unit with a draining node, the skip of
 // a pass and the refusal of a move.
-func unitDrainingReason(nodeID string) string {
-	return fmt.Sprintf("node %s of the unit is draining", nodeID)
+func unitDrainingReason(n *structs.Node) string {
+	return fmt.Sprintf("node %s of the unit is draining", n.Name)
 }
 
 // readNodes returns every node of the state, by ID.
@@ -511,8 +510,8 @@ func (b *viewBuilder) unitSkip(u *unitNodes) (SkipKind, string, error) {
 	if name != "" {
 		return KindNodeGroup, "covered by node group " + name, nil
 	}
-	if id := firstDraining(u); id != "" {
-		return KindUnitDraining, unitDrainingReason(id), nil
+	if n := firstDraining(u); n != nil {
+		return KindUnitDraining, unitDrainingReason(n), nil
 	}
 	return "", "", nil
 }

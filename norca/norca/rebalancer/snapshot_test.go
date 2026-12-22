@@ -341,7 +341,7 @@ func TestBuildView_UnitSkips(t *testing.T) {
 		})
 
 		v := h.view()
-		must.Eq(t, []Skip{skip("default", "dc1", KindUnitDraining, "node "+uid("d-9")+" of the unit is draining")}, v.Skips)
+		must.Eq(t, []Skip{skip("default", "dc1", KindUnitDraining, "node d-9 of the unit is draining")}, v.Skips)
 		must.SliceEmpty(t, v.Units)
 	})
 }
@@ -358,13 +358,13 @@ func TestBuildView_DrainingCountsEverywhere(t *testing.T) {
 
 	v := h.view()
 	must.Eq(t, 1, v.Draining)
-	must.Eq(t, []Skip{{NodePool: "web", Datacenter: "dc1", Kind: KindUnitDraining, Reason: "node " + uid("w-2") + " of the unit is draining"}}, v.Skips)
+	must.Eq(t, []Skip{{NodePool: "web", Datacenter: "dc1", Kind: KindUnitDraining, Reason: "node w-2 of the unit is draining"}}, v.Skips)
 	must.Eq(t, []string{"default/dc1"}, unitKeys(v))
 
 	h.cfg.Scope = ScopeRegion
 	v = h.view()
 	must.Eq(t, 1, v.Draining)
-	must.Eq(t, []Skip{{NodePool: "web", Datacenter: "*", Kind: KindUnitDraining, Reason: "node " + uid("w-2") + " of the unit is draining"}}, v.Skips)
+	must.Eq(t, []Skip{{NodePool: "web", Datacenter: "*", Kind: KindUnitDraining, Reason: "node w-2 of the unit is draining"}}, v.Skips)
 	must.Eq(t, []string{"default/*"}, unitKeys(v))
 }
 
@@ -1318,7 +1318,7 @@ func TestBuildNodeView(t *testing.T) {
 		must.Eq(t, ScopeDatacenter, nv.Unit.Scope)
 		must.Eq(t, uid("n-1"), nv.Candidate.ID)
 		must.Eq(t, 0, nv.Draining)
-		must.Eq(t, "", nv.UnitDraining)
+		must.Nil(t, nv.UnitDraining)
 
 		region := c.cfg.Copy()
 		region.Scope = ScopeRegion
@@ -1334,13 +1334,13 @@ func TestBuildNodeView(t *testing.T) {
 		c.operatorDrain("n-2", "ops", nil)
 		c.operatorDrain("o-1", "ops", nil)
 		nv := view(t, c, c.cfg, "n-1")
-		must.Eq(t, uid("n-2"), nv.UnitDraining, must.Sprint("the lowest ID"))
+		must.Eq(t, uid("n-2"), nv.UnitDraining.ID, must.Sprint("the lowest ID"))
 		must.Eq(t, 3, nv.Draining, must.Sprint("the draining nodes of the region"))
 		must.Eq(t, []string{"n-1"}, nodeNames(nv.Unit))
 
 		// A drain in another datacenter is not one of the unit.
 		nv = view(t, c, c.cfg, "m-1")
-		must.Eq(t, "", nv.UnitDraining)
+		must.Nil(t, nv.UnitDraining)
 	})
 
 	t.Run("not ready", func(t *testing.T) {
@@ -1349,7 +1349,7 @@ func TestBuildNodeView(t *testing.T) {
 		nv := view(t, c, c.cfg, "n-3")
 		must.Nil(t, nv.Unit)
 		must.Nil(t, nv.Candidate)
-		must.Eq(t, uid("n-3"), nv.UnitDraining)
+		must.Eq(t, uid("n-3"), nv.UnitDraining.ID)
 	})
 
 	t.Run("a cooldown is no refusal", func(t *testing.T) {

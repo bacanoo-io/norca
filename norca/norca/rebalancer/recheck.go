@@ -63,7 +63,8 @@ func (c *recheck) refusal(planned *Node, work *BlockedWork) (Refusal, error) {
 	}
 
 	var raw *structs.Node
-	draining, unitDraining := 0, "" // draining is without the attempted nodes
+	var unitDraining *structs.Node
+	draining := 0 // without the attempted nodes
 	for _, n := range nodes {
 		if n.ID == planned.ID {
 			raw = n
@@ -74,8 +75,8 @@ func (c *recheck) refusal(planned *Node, work *BlockedWork) (Refusal, error) {
 		if !c.attempted[n.ID] {
 			draining++
 		}
-		if unitDraining == "" && b.unitKey(n) == b.unitKey(planned.Raw) {
-			unitDraining = n.ID
+		if unitDraining == nil && b.unitKey(n) == b.unitKey(planned.Raw) {
+			unitDraining = n
 		}
 	}
 
@@ -87,7 +88,7 @@ func (c *recheck) refusal(planned *Node, work *BlockedWork) (Refusal, error) {
 		return Refusal{KindStartChanged, reasonStartChanged}, nil
 	case draining+len(c.attempted) >= c.cfg.MaxConcurrentDrains:
 		return Refusal{KindMaxConcurrentDrains, reasonMaxConcurrent}, nil
-	case unitDraining != "":
+	case unitDraining != nil:
 		return Refusal{KindUnitDraining, unitDrainingReason(unitDraining)}, nil
 	case work != nil:
 		return c.workRefusal(b, nodes, planned, raw, work)

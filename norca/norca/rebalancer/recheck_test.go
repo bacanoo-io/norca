@@ -146,7 +146,7 @@ func TestStart_ChecksAgainBeforeTheWrite(t *testing.T) {
 			name:      "a node of the unit started draining",
 			maxDrains: 2,
 			change:    func(c *ctlHarness) { c.operatorDrain("n-2", "ops", nil) },
-			kind:      KindUnitDraining, reason: unitDrainingReason(uid("n-2")),
+			kind:      KindUnitDraining, reason: "node n-2 of the unit is draining",
 		},
 		{
 			name: "a status update of an allocation of the node",

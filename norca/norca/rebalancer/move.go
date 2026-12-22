@@ -195,7 +195,7 @@ func moveRefusal(nv *NodeView, cfg *Config, dryRun bool) (SkipKind, string) {
 		return notCandidateRefusal(nv.Candidate)
 	case nv.Draining >= cfg.MaxConcurrentDrains:
 		return KindMaxConcurrentDrains, reasonMaxConcurrent
-	case nv.UnitDraining != "":
+	case nv.UnitDraining != nil:
 		return KindUnitDraining, unitDrainingReason(nv.UnitDraining)
 	}
 	return "", ""

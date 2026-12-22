@@ -133,7 +133,7 @@ func TestMove_Refusals(t *testing.T) {
 				c.operatorDrain("n-3", "ops", nil)
 			},
 			kind: KindUnitDraining,
-			text: func() string { return fmt.Sprintf("node %s of the unit is draining", uid("n-3")) },
+			text: func() string { return "node n-3 of the unit is draining" },
 		},
 		{
 			name: "no fit",
@@ -650,7 +650,7 @@ func TestMove_SerializedWithPass(t *testing.T) {
 func TestMove_RefusalTextsShared(t *testing.T) {
 	ci.Parallel(t)
 
-	must.Eq(t, fmt.Sprintf("node %s of the unit is draining", "x"), unitDrainingReason("x"))
+	must.Eq(t, "node x of the unit is draining", unitDrainingReason(&structs.Node{ID: uid("x"), Name: "x"}))
 	kind, text := notCandidateRefusal(&Node{NotCandidate: "protected"})
 	must.Eq(t, KindProtected, kind)
 	must.Eq(t, "not a candidate: protected", text)

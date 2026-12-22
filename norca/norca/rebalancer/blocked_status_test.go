@@ -104,7 +104,7 @@ func TestReconcile_BlockedWorkStatus(t *testing.T) {
 		must.Eq(t, "held, n-1, the drain for it runs", workStates(st)["big"])
 		must.Eq(t, viewNow.Add(6*time.Hour), st.BlockedWork[2].HeldUntil)
 		must.Eq(t, uid("n-1"), st.BlockedWork[2].NodeID)
-		must.Eq(t, "not_checked, , unit default/dc1 is skipped: node "+uid("n-1")+" of the unit is draining", workStates(st)["no-fit"])
+		must.Eq(t, "not_checked, , unit default/dc1 is skipped: node n-1 of the unit is draining", workStates(st)["no-fit"])
 
 		c.endAlloc("n-a1")
 		c.completeDrain("n-1")

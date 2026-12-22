@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 * scheduler: With `enabled = false` the rebalancer still supervises and restores the drains it started, by a pass before it was disabled or by a manual move, until none is left, and then stops. A new leader and a reload into `enabled = false` look for such drains once, and `norca operator rebalancer status` shows the mode `supervising` while they run.
 
+* rebalancer: The text of `unit_draining` names the draining node by its name instead of its ID.
+
 BUG FIXES:
 
 * acl: A workload identity can list and read the policies bound to its job.
