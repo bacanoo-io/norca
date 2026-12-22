@@ -72,13 +72,8 @@ func (b *BlockedEvals) UnblockAllocAffinity(namespaces map[string]struct{}, inde
 	}
 
 	unblocked := make(map[*structs.Evaluation]string)
-	escapedUnblocked, numQuotaLimit := 0, 0
-	for _, escaped := range []bool{false, true} {
-		set := b.captured
-		if escaped {
-			set = b.escaped
-		}
-		for id, wrapped := range set {
+	for _, tracked := range []map[string]wrappedEval{b.captured, b.escaped} {
+		for _, wrapped := range tracked {
 			waits := false
 			for _, ns := range colocateTargets(wrapped.eval) {
 				_, placed := namespaces[ns]
@@ -88,23 +83,11 @@ func (b *BlockedEvals) UnblockAllocAffinity(namespaces map[string]struct{}, inde
 				continue
 			}
 			unblocked[wrapped.eval] = wrapped.token
-			delete(set, id)
-			delete(b.jobs, structs.NewNamespacedID(wrapped.eval.JobID, wrapped.eval.Namespace))
-			if escaped {
-				escapedUnblocked++
-			}
-			if wrapped.eval.QuotaLimitReached != "" {
-				numQuotaLimit++
-			}
+			b.remove(wrapped.eval)
 		}
 	}
 	if len(unblocked) == 0 {
 		return
-	}
-	b.stats.TotalEscaped -= escapedUnblocked
-	b.stats.TotalQuotaLimit -= numQuotaLimit
-	for eval := range unblocked {
-		b.stats.Unblock(eval)
 	}
 	b.evalBroker.EnqueueAll(unblocked)
 }

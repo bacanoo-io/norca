@@ -419,6 +419,8 @@ BUG FIXES:
 
 * quota: After the limit of a quota was lowered below what is in use, a job of its namespaces can still be updated and drained as long as it does not need more than now. The scheduler made such an allocation wait, and a drain left the job with fewer.
 
+* metrics: The numbers of the blocked evaluations are right for system jobs too. They could fall below 0, and an evaluation of a system job whose work was placed could run once more for nothing.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

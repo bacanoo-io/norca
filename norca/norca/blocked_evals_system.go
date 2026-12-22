@@ -62,6 +62,9 @@ func (s *systemEvals) Remove(eval *structs.Evaluation) {
 	e, ok := s.byJob[jobID][eval.NodeID]
 	if ok && e == eval.ID {
 		delete(s.byJob[jobID], eval.NodeID)
+		if len(s.byJob[jobID]) == 0 {
+			delete(s.byJob, jobID)
+		}
 	}
 
 	// delete this eval from the node index, and then the map for this node if empty
@@ -83,16 +86,5 @@ func (s *systemEvals) NodeEvals(nodeID string) (map[*structs.Evaluation]string, 
 	}
 
 	ok := len(out) > 0
-	return out, ok
-}
-
-func (s *systemEvals) JobEvals(jobID structs.NamespacedID) ([]*structs.Evaluation, bool) {
-	out := []*structs.Evaluation{}
-	_, ok := s.byJob[jobID]
-	for _, eID := range s.byJob[jobID] {
-		if e, ok := s.Get(eID); ok {
-			out = append(out, e.eval)
-		}
-	}
 	return out, ok
 }

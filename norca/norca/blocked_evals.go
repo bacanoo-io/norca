@@ -258,12 +258,8 @@ func (b *BlockedEvals) processBlockJobDuplicate(eval *structs.Evaluation) (newCa
 	existingW, ok := b.captured[existingID]
 	if ok {
 		if latestEvalIndex(existingW.eval) <= latestEvalIndex(eval) {
-			delete(b.captured, existingID)
 			dup = existingW.eval
-			b.stats.Unblock(dup)
-			if dup.QuotaLimitReached != "" {
-				b.stats.TotalQuotaLimit--
-			}
+			b.remove(dup)
 		} else {
 			dup = eval
 			newCancelled = true
@@ -278,13 +274,8 @@ func (b *BlockedEvals) processBlockJobDuplicate(eval *structs.Evaluation) (newCa
 		}
 
 		if latestEvalIndex(existingW.eval) <= latestEvalIndex(eval) {
-			delete(b.escaped, existingID)
-			b.stats.TotalEscaped--
 			dup = existingW.eval
-			b.stats.Unblock(dup)
-			if dup.QuotaLimitReached != "" {
-				b.stats.TotalQuotaLimit--
-			}
+			b.remove(dup)
 		} else {
 			dup = eval
 			newCancelled = true
@@ -395,18 +386,8 @@ func (b *BlockedEvals) Untrack(jobID, namespace string) {
 		return
 	}
 
-	nsID := structs.NewNamespacedID(jobID, namespace)
-
-	if evals, ok := b.system.JobEvals(nsID); ok {
-		for _, e := range evals {
-			b.system.Remove(e)
-			b.stats.Unblock(e)
-		}
-		return
-	}
-
 	// Get the evaluation ID to cancel
-	evalID, ok := b.jobs[nsID]
+	evalID, ok := b.jobs[structs.NewNamespacedID(jobID, namespace)]
 	if !ok {
 		// No blocked evaluation so exit
 		return
@@ -414,22 +395,32 @@ func (b *BlockedEvals) Untrack(jobID, namespace string) {
 
 	// Attempt to delete the evaluation
 	if w, ok := b.captured[evalID]; ok {
-		delete(b.jobs, nsID)
-		delete(b.captured, evalID)
-		b.stats.Unblock(w.eval)
-		if w.eval.QuotaLimitReached != "" {
-			b.stats.TotalQuotaLimit--
-		}
+		b.remove(w.eval)
+	} else if w, ok := b.escaped[evalID]; ok {
+		b.remove(w.eval)
+	}
+}
+
+// remove takes a tracked evaluation out of every place that holds it, and out
+// of the statistics. It should be called with the lock held.
+func (b *BlockedEvals) remove(eval *structs.Evaluation) {
+	if _, ok := b.captured[eval.ID]; ok {
+		delete(b.captured, eval.ID)
+		b.system.Remove(eval)
+	} else if _, ok := b.escaped[eval.ID]; ok {
+		delete(b.escaped, eval.ID)
+		b.stats.TotalEscaped--
+	} else {
+		return
 	}
 
-	if w, ok := b.escaped[evalID]; ok {
-		delete(b.jobs, nsID)
-		delete(b.escaped, evalID)
-		b.stats.TotalEscaped--
-		b.stats.Unblock(w.eval)
-		if w.eval.QuotaLimitReached != "" {
-			b.stats.TotalQuotaLimit--
-		}
+	job := structs.NewNamespacedID(eval.JobID, eval.Namespace)
+	if b.jobs[job] == eval.ID {
+		delete(b.jobs, job)
+	}
+	b.stats.Unblock(eval)
+	if eval.QuotaLimitReached != "" {
+		b.stats.TotalQuotaLimit--
 	}
 }
 
@@ -547,8 +538,7 @@ func (b *BlockedEvals) UnblockNode(nodeID string, index uint64) {
 	}
 
 	for e := range evals {
-		b.system.Remove(e)
-		b.stats.Unblock(e)
+		b.remove(e)
 	}
 
 	b.evalBroker.EnqueueAll(evals)
@@ -578,7 +568,6 @@ func (b *BlockedEvals) unblock(computedClass, quota string, index uint64) {
 
 	// Every eval that has escaped computed node class has to be unblocked
 	// because any node could potentially be feasible.
-	numQuotaLimit := 0
 	numEscaped := len(b.escaped)
 	unblocked := make(map[*structs.Evaluation]string, max(uint64(numEscaped), 4))
 
@@ -587,21 +576,14 @@ func (b *BlockedEvals) unblock(computedClass, quota string, index uint64) {
 	// evals that escaped the computed classes it frees those that wait for
 	// that quota: without this they stayed blocked until some node changed.
 	quotaOnly := computedClass == "" && quota != ""
-	escapedUnblocked := 0
 
 	if numEscaped != 0 && (computedClass != "" || quotaOnly) {
-		for id, wrapped := range b.escaped {
+		for _, wrapped := range b.escaped {
 			if quotaOnly && wrapped.eval.QuotaLimitReached != quota {
 				continue
 			}
-			escapedUnblocked++
 			unblocked[wrapped.eval] = wrapped.token
-			delete(b.escaped, id)
-			delete(b.jobs, structs.NewNamespacedID(wrapped.eval.JobID, wrapped.eval.Namespace))
-
-			if wrapped.eval.QuotaLimitReached != "" {
-				numQuotaLimit++
-			}
+			b.remove(wrapped.eval)
 		}
 	}
 
@@ -610,7 +592,7 @@ func (b *BlockedEvals) unblock(computedClass, quota string, index uint64) {
 	// when the evaluation was originally run through the scheduler, that it
 	// never saw a node with the given computed class and thus needs to be
 	// unblocked for correctness.
-	for id, wrapped := range b.captured {
+	for _, wrapped := range b.captured {
 		// The quota it waits for has room now, on whatever node that was
 		quotaFreed := quota != "" && wrapped.eval.QuotaLimitReached == quota
 		if quota != "" && !quotaFreed &&
@@ -636,21 +618,10 @@ func (b *BlockedEvals) unblock(computedClass, quota string, index uint64) {
 		// is eligible based on the computed node class, or never seen the
 		// computed node class.
 		unblocked[wrapped.eval] = wrapped.token
-		delete(b.jobs, structs.NewNamespacedID(wrapped.eval.JobID, wrapped.eval.Namespace))
-		delete(b.captured, id)
-		if wrapped.eval.QuotaLimitReached != "" {
-			numQuotaLimit++
-		}
+		b.remove(wrapped.eval)
 	}
 
 	if len(unblocked) != 0 {
-		// Update the counters
-		b.stats.TotalEscaped -= escapedUnblocked
-		b.stats.TotalQuotaLimit -= numQuotaLimit
-		for eval := range unblocked {
-			b.stats.Unblock(eval)
-		}
-
 		// Enqueue all the unblocked evals into the broker.
 		b.evalBroker.EnqueueAll(unblocked)
 	}
@@ -667,37 +638,17 @@ func (b *BlockedEvals) UnblockFailed() {
 		return
 	}
 
-	quotaLimit := 0
 	unblocked := make(map[*structs.Evaluation]string, 4)
-	for id, wrapped := range b.captured {
-		if wrapped.eval.TriggeredBy == structs.EvalTriggerMaxPlans {
-			unblocked[wrapped.eval] = wrapped.token
-			delete(b.captured, id)
-			delete(b.jobs, structs.NewNamespacedID(wrapped.eval.JobID, wrapped.eval.Namespace))
-			if wrapped.eval.QuotaLimitReached != "" {
-				quotaLimit++
-			}
-		}
-	}
-
-	for id, wrapped := range b.escaped {
-		if wrapped.eval.TriggeredBy == structs.EvalTriggerMaxPlans {
-			unblocked[wrapped.eval] = wrapped.token
-			delete(b.escaped, id)
-			delete(b.jobs, structs.NewNamespacedID(wrapped.eval.JobID, wrapped.eval.Namespace))
-			b.stats.TotalEscaped -= 1
-			if wrapped.eval.QuotaLimitReached != "" {
-				quotaLimit++
+	for _, tracked := range []map[string]wrappedEval{b.captured, b.escaped} {
+		for _, wrapped := range tracked {
+			if wrapped.eval.TriggeredBy == structs.EvalTriggerMaxPlans {
+				unblocked[wrapped.eval] = wrapped.token
+				b.remove(wrapped.eval)
 			}
 		}
 	}
 
 	if len(unblocked) > 0 {
-		b.stats.TotalQuotaLimit -= quotaLimit
-		for eval := range unblocked {
-			b.stats.Unblock(eval)
-		}
-
 		b.evalBroker.EnqueueAll(unblocked)
 	}
 }
