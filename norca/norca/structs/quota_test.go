@@ -75,17 +75,17 @@ func TestQuotaSpec_Validate(t *testing.T) {
 		{
 			name:   "default cpu above the limit of a task",
 			modify: func(q *QuotaSpec) { q.TaskDefaults = &Resources{CPU: int(MaxTaskCPU) + 1} },
-			errMsg: "task_defaults: maximum cpu value is 4294967296 MHz; got 4294967297",
+			errMsg: "task_defaults: maximum cpu value is 67108864 MHz; got 67108865",
 		},
 		{
 			name:   "default memory above the limit of a task",
 			modify: func(q *QuotaSpec) { q.TaskDefaults = &Resources{MemoryMB: 1 << 62} },
-			errMsg: "task_defaults: maximum memory value is 4294967296 MB; got 4611686018427387904",
+			errMsg: "task_defaults: maximum memory value is 268435456 MB; got 4611686018427387904",
 		},
 		{
 			name:   "default memory_max above the limit of a task",
 			modify: func(q *QuotaSpec) { q.TaskDefaults = &Resources{MemoryMaxMB: math.MaxInt} },
-			errMsg: "task_defaults: maximum memory_max value is 4294967296 MB; got 9223372036854775807",
+			errMsg: "task_defaults: maximum memory_max value is 268435456 MB; got 9223372036854775807",
 		},
 		{
 			// A limit is compared with a sum, it is not added up.
@@ -285,9 +285,10 @@ func TestTaskGroupQuotaResources(t *testing.T) {
 func TestAllocQuotaResources_OutOfRange(t *testing.T) {
 	ci.Parallel(t)
 
-	for _, tc := range []struct{ value, want int64 }{
-		{0, 0}, {500, 500}, {MaxTaskCPU, MaxTaskCPU}, {MaxTaskCPU + 1, MaxTaskCPU},
-		{1 << 62, MaxTaskCPU}, {math.MaxInt64, MaxTaskCPU}, {-1, 0}, {math.MinInt64, 0},
+	for _, tc := range []struct{ value, cpu, mem int64 }{
+		{0, 0, 0}, {500, 500, 500}, {MaxTaskCPU, MaxTaskCPU, MaxTaskCPU}, {MaxTaskCPU + 1, MaxTaskCPU, MaxTaskCPU + 1},
+		{MaxTaskMemoryMB, MaxTaskCPU, MaxTaskMemoryMB}, {MaxTaskMemoryMB + 1, MaxTaskCPU, MaxTaskMemoryMB},
+		{1 << 62, MaxTaskCPU, MaxTaskMemoryMB}, {math.MaxInt64, MaxTaskCPU, MaxTaskMemoryMB}, {-1, 0, 0}, {math.MinInt64, 0, 0},
 	} {
 		t.Run(fmt.Sprint(tc.value), func(t *testing.T) {
 			task := func() *AllocatedTaskResources {
@@ -304,17 +305,17 @@ func TestAllocQuotaResources_OutOfRange(t *testing.T) {
 				"task resources": {TaskResources: map[string]*Resources{"a": old, "b": old}},
 			} {
 				used := AllocQuotaResources(alloc)
-				must.Eq(t, QuotaResources{CPU: 2 * tc.want, MemoryMB: 2 * tc.want, MemoryMaxMB: 2 * tc.want, Allocations: 1},
+				must.Eq(t, QuotaResources{CPU: 2 * tc.cpu, MemoryMB: 2 * tc.mem, MemoryMaxMB: 2 * tc.mem, Allocations: 1},
 					used, must.Sprint(name))
 				fit := alloc.ComparableResources().Flattened
 				must.Eq(t, used.CPU, fit.Cpu.CpuShares, must.Sprint(name))
 				must.Eq(t, used.MemoryMB, fit.Memory.MemoryMB, must.Sprint(name))
 			}
-			must.Eq(t, QuotaResources{CPU: tc.want, MemoryMB: tc.want, MemoryMaxMB: tc.want, Allocations: 1},
+			must.Eq(t, QuotaResources{CPU: tc.cpu, MemoryMB: tc.mem, MemoryMaxMB: tc.mem, Allocations: 1},
 				AllocQuotaResources(&Allocation{Resources: old}))
 
 			tg := &TaskGroup{Count: 1, Tasks: []*Task{{Name: "a", Resources: old}, {Name: "b", Resources: old}}}
-			must.Eq(t, QuotaResources{CPU: 2 * tc.want, MemoryMB: 2 * tc.want, MemoryMaxMB: 2 * tc.want, Allocations: 1},
+			must.Eq(t, QuotaResources{CPU: 2 * tc.cpu, MemoryMB: 2 * tc.mem, MemoryMaxMB: 2 * tc.mem, Allocations: 1},
 				TaskGroupQuotaResources(tg, 0))
 		})
 	}
@@ -324,7 +325,7 @@ func TestAllocQuotaResources_OutOfRange(t *testing.T) {
 		cores           int
 		perCore, expect int64
 	}{
-		{2, 1500, 3000}, {math.MaxInt, 4000, MaxTaskCores * 4000}, {4, 1 << 62, MaxTaskCPU},
+		{2, 1500, 3000}, {math.MaxInt, 1000, MaxTaskCores * 1000}, {math.MaxInt, 4000, MaxTaskCPU}, {4, 1 << 62, MaxTaskCPU},
 		{math.MaxInt, math.MaxInt64, MaxTaskCPU}, {-1, 1500, 0}, {2, -1500, 0},
 	} {
 		tg := &TaskGroup{Count: 1, Tasks: []*Task{{Name: "a", Resources: &Resources{Cores: tc.cores}}}}
@@ -340,10 +341,10 @@ func TestQuota_SumOverflow(t *testing.T) {
 
 	limits := map[string]*Resources{
 		"cpu": {CPU: 1000}, "memory": {MemoryMB: 1000}, "memory_max": {MemoryMaxMB: 1000}}
-	for _, value := range []int64{1 << 32, 1 << 60, 1 << 61, 1 << 62, math.MaxInt64} {
+	for _, value := range []int64{MaxTaskCPU, 1 << 32, 1 << 60, 1 << 61, 1 << 62, math.MaxInt64} {
 		for _, tasks := range []int{1, 2, 4, 8} {
 			for _, groups := range []int{1, 2, 4} {
-				for _, count := range []int{1, 2, 5, 8, 1 << 24, 1 << 40, math.MaxInt} {
+				for _, count := range []int{1, 2, 5, 8, int(MaxTaskGroupCount), 1 << 40, math.MaxInt} {
 					job := &Job{Type: JobTypeService}
 					for range groups {
 						tg := &TaskGroup{Count: count}

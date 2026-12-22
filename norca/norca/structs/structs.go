@@ -7898,12 +7898,19 @@ func (l *LogConfig) Validate(disk *EphemeralDisk) error {
 	if l.MaxFiles < 1 {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("minimum number of files is 1; got %d", l.MaxFiles))
 	}
+	if int64(l.MaxFiles) > MaxLogFiles {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("maximum number of files is %d; got %d", MaxLogFiles, l.MaxFiles))
+	}
 	if l.MaxFileSizeMB < 1 {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("minimum file size is 1MB; got %d", l.MaxFileSizeMB))
 	}
+	if int64(l.MaxFileSizeMB) > MaxLogFileSizeMB {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("maximum file size is %dMB; got %d", MaxLogFileSizeMB, l.MaxFileSizeMB))
+	}
 	if disk != nil {
-		logUsage := (l.MaxFiles * l.MaxFileSizeMB)
-		if disk.SizeMB <= logUsage {
+		// Bounded, so the product can't wrap to a small one.
+		logUsage := boundResource(int64(l.MaxFiles), MaxLogFiles) * boundResource(int64(l.MaxFileSizeMB), MaxLogFileSizeMB)
+		if int64(disk.SizeMB) <= logUsage {
 			mErr.Errors = append(mErr.Errors,
 				fmt.Errorf("log storage (%d MB) must be less than requested disk capacity (%d MB)",
 					logUsage, disk.SizeMB))

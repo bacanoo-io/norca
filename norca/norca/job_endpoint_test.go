@@ -6543,7 +6543,7 @@ func TestJobEndpoint_Plan_Scaling(t *testing.T) {
 	// Create a plan request
 	job := mock.Job()
 	tg := job.TaskGroups[0]
-	tg.Tasks[0].Resources.MemoryMB = 999999999
+	tg.Tasks[0].Resources.MemoryMB = int(structs.MaxTaskMemoryMB) // more than any node has
 	scaling := &structs.ScalingPolicy{Min: 1, Max: 100, Type: structs.ScalingPolicyTypeHorizontal}
 	tg.Scaling = scaling.TargetTaskGroup(job, tg)
 	planReq := &structs.JobPlanRequest{
@@ -8823,30 +8823,30 @@ func TestJobEndpoint_ResourceLimits(t *testing.T) {
 			job := mock.Job()
 			job.TaskGroups[0].Tasks[0].Resources.CPU = 1 << 62
 			return job
-		}, "maximum cpu value is 4294967296 MHz; got 4611686018427387904"},
+		}, "maximum cpu value is 67108864 MHz; got 4611686018427387904"},
 		"count": {func() *structs.Job {
 			job := mock.Job()
 			job.TaskGroups[0].Count = math.MaxInt
 			return job
-		}, "maximum count is 16777216; got 9223372036854775807"},
+		}, "maximum count is 1048576; got 9223372036854775807"},
 		"sidecar_task": {func() *structs.Job {
 			job := mock.ConnectJob()
 			job.TaskGroups[0].Tasks[0].Services = nil
 			job.TaskGroups[0].Services[0].Connect.SidecarTask = &structs.SidecarTask{
 				Resources: &structs.Resources{CPU: 1 << 62, MemoryMB: 128}}
 			return job
-		}, "maximum cpu value is 4294967296 MHz; got 4611686018427387904"},
+		}, "maximum cpu value is 67108864 MHz; got 4611686018427387904"},
 		"task_defaults": {func() *structs.Job {
 			job := mock.Job()
 			job.Namespace = ns.Name
 			job.TaskGroups[0].Tasks[0].Resources.MemoryMB = 0
 			return job
-		}, "maximum memory value is 4294967296 MB; got 4611686018427387904"},
+		}, "maximum memory value is 268435456 MB; got 4611686018427387904"},
 		"webhook": {func() *structs.Job {
 			job := mock.Job()
 			job.Meta = map[string]string{"patch-the-cpu": "yes"}
 			return job
-		}, "maximum cpu value is 4294967296 MHz; got 4611686018427387904"},
+		}, "maximum cpu value is 67108864 MHz; got 4611686018427387904"},
 	}
 	for name, tc := range jobs {
 		t.Run(name, func(t *testing.T) {
@@ -8883,7 +8883,7 @@ func TestJobEndpoint_ResourceLimits(t *testing.T) {
 		var resp structs.JobRegisterResponse
 		err := msgpackrpc.CallWithCodec(rpcClient(t, s), "Job.Revert", &structs.JobRevertRequest{JobID: job.ID, JobVersion: 0,
 			WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, &resp)
-		must.ErrorContains(t, err, "maximum cpu value is 4294967296 MHz; got 4611686018427387904")
+		must.ErrorContains(t, err, "maximum cpu value is 67108864 MHz; got 4611686018427387904")
 	})
 
 	t.Run("scale", func(t *testing.T) {
@@ -8897,7 +8897,7 @@ func TestJobEndpoint_ResourceLimits(t *testing.T) {
 		}
 		must.NoError(t, scale(structs.MaxTaskGroupCount))
 		for _, count := range []int64{structs.MaxTaskGroupCount + 1, 1 << 62, math.MaxInt64} {
-			must.ErrorContains(t, scale(count), fmt.Sprintf("maximum count is 16777216; got %d", count))
+			must.ErrorContains(t, scale(count), fmt.Sprintf("maximum count is 1048576; got %d", count))
 		}
 	})
 }

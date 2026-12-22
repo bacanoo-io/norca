@@ -416,6 +416,26 @@ func TestKeepScaledCounts(t *testing.T) {
 			expected:    8,
 		},
 		{
+			name:        "preserve brings a count stored before the limits under the largest count",
+			existing:    group("web", 1<<62, false),
+			updated:     group("web", 2, false),
+			preserveAll: true,
+			expected:    int(structs.MaxTaskGroupCount),
+		},
+		{
+			name:        "preserve brings a stored count below zero to zero",
+			existing:    group("web", -1, false),
+			updated:     group("web", 2, false),
+			preserveAll: true,
+			expected:    0,
+		},
+		{
+			name:     "a policy brings a count stored before the limits under its maximum",
+			existing: group("web", 1<<62, true),
+			updated:  with(group("web", 2, true), func(p *structs.ScalingPolicy) { p.Max = 6 }),
+			expected: 6,
+		},
+		{
 			name:     "a group the stored job does not have takes the count of the job spec",
 			existing: group("api", 5, true),
 			updated:  group("web", 2, true),

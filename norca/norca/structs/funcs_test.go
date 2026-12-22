@@ -817,7 +817,7 @@ func TestAllocsFit_SumOverflow(t *testing.T) {
 		}}
 	}
 	sidecar := &TaskLifecycleConfig{Hook: TaskLifecycleHookPrestart, Sidecar: true}
-	for _, value := range []int64{1 << 32, 1 << 40, 1 << 60, 1 << 61, 1 << 62, math.MaxInt64} {
+	for _, value := range []int64{MaxTaskCPU, 1 << 32, 1 << 40, 1 << 60, 1 << 61, 1 << 62, math.MaxInt64} {
 		for _, tasks := range []int{1, 2, 3, 4, 8, 16} {
 			for _, allocs := range []int{1, 2, 4, 8} {
 				for _, lc := range []*TaskLifecycleConfig{nil, sidecar} {

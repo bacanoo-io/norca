@@ -2876,6 +2876,48 @@ func TestTask_Validate_LogConfig(t *testing.T) {
 	require.Error(t, err, "log storage")
 }
 
+// TestLogConfig_Validate: the space for the logs of a task is compared with
+// the disk of the group also when the product of the two values leaves the
+// range of an int64: 2^64 wraps to 0, 2^63 to below 0.
+func TestLogConfig_Validate(t *testing.T) {
+	ci.Parallel(t)
+
+	const storage = "must be less than requested disk capacity"
+	for _, tc := range []struct {
+		name        string
+		files, size int
+		disk        int
+		errs        []string
+	}{
+		{"fits", 10, 10, 101, nil},
+		{"the whole disk", 10, 10, 100, []string{"log storage (100 MB) " + storage + " (100 MB)"}},
+		{"no files", 0, 10, 300, []string{"minimum number of files is 1; got 0"}},
+		{"no size", 10, 0, 300, []string{"minimum file size is 1MB; got 0"}},
+		{"most files on the largest disk", 1<<30 - 1, 1, 1 << 30, nil},
+		{"largest file on the largest disk", 1, 1<<30 - 1, 1 << 30, nil},
+		{"both at the limit", 1 << 30, 1 << 30, 1 << 30, []string{storage}},
+		{"one file more", 1<<30 + 1, 1, 1 << 40, []string{"maximum number of files is 1073741824; got 1073741825"}},
+		{"one MB more", 1, 1<<30 + 1, 1 << 40, []string{"maximum file size is 1073741824MB; got 1073741825"}},
+		{"2^32 x 2^32 is 0", 1 << 32, 1 << 32, 10, []string{"maximum number of files", "maximum file size", storage}},
+		{"2^31 x 2^32 is below 0", 1 << 31, 1 << 32, 10, []string{"maximum number of files", "maximum file size", storage}},
+		{"2 x 2^62 is below 0", 2, 1 << 62, 10, []string{"maximum file size", storage}},
+		{"4 x 2^62 is 0", 4, 1 << 62, 10, []string{"maximum file size", storage}},
+		{"2^62 x 4 is 0", 1 << 62, 4, 10, []string{"maximum number of files", storage}},
+		{"below 0 x below 0", -1 << 32, -1 << 32, 10, []string{"minimum number of files", "minimum file size"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := (&LogConfig{MaxFiles: tc.files, MaxFileSizeMB: tc.size}).Validate(&EphemeralDisk{SizeMB: tc.disk})
+			if tc.errs == nil {
+				must.NoError(t, err)
+				return
+			}
+			for _, want := range tc.errs {
+				must.ErrorContains(t, err, want)
+			}
+		})
+	}
+}
+
 func TestLogConfig_Equals(t *testing.T) {
 	ci.Parallel(t)
 
@@ -8130,9 +8172,9 @@ func TestJobScaleRequest_Validate_Count(t *testing.T) {
 	}{
 		{0, ""},
 		{MaxTaskGroupCount, ""},
-		{MaxTaskGroupCount + 1, "maximum count is 16777216; got 16777217"},
-		{1 << 62, "maximum count is 16777216; got 4611686018427387904"},
-		{math.MaxInt64, "maximum count is 16777216; got 9223372036854775807"},
+		{MaxTaskGroupCount + 1, "maximum count is 1048576; got 1048577"},
+		{1 << 62, "maximum count is 1048576; got 4611686018427387904"},
+		{math.MaxInt64, "maximum count is 1048576; got 9223372036854775807"},
 		{-1, "can't be negative"},
 	} {
 		req := &JobScaleRequest{JobID: "j", Count: &tc.count, Target: map[string]string{ScalingTargetGroup: "web"}}
@@ -8160,10 +8202,11 @@ func TestComparableResources_OutOfRange(t *testing.T) {
 	}{
 		{"zero", 0, 0, 0, 0, 0, 0},
 		{"small", 500, 500, 500, 500, 500, 500},
-		{"limit of the cpu", MaxTaskCPU, 1 << 32, 1 << 32, 1 << 32, 1 << 32, 1 << 32},
-		{"limit of the disk", MaxGroupDiskMB, 1 << 32, 1 << 32, 1 << 40, 1 << 32, 1 << 40},
-		{"2^62", 1 << 62, 1 << 32, 1 << 32, 1 << 40, 1 << 32, 1 << 62},
-		{"largest", math.MaxInt64, 1 << 32, 1 << 32, 1 << 40, 1 << 32, 1 << 62},
+		{"limit of the cpu", 1 << 26, 1 << 26, 1 << 26, 1 << 26, 1 << 26, 1 << 26},
+		{"limit of the memory", 1 << 28, 1 << 26, 1 << 28, 1 << 28, 1 << 26, 1 << 28},
+		{"limit of the disk", 1 << 30, 1 << 26, 1 << 28, 1 << 30, 1 << 26, 1 << 30},
+		{"2^62", 1 << 62, 1 << 26, 1 << 28, 1 << 30, 1 << 26, 1 << 62},
+		{"largest", math.MaxInt64, 1 << 26, 1 << 28, 1 << 30, 1 << 26, 1 << 62},
 		{"negative", -1, 0, 0, 0, 0, 0},
 		{"smallest", math.MinInt64, 0, 0, 0, 0, 0},
 	} {

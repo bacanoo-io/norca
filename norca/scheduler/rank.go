@@ -518,11 +518,19 @@ OUTER:
 					continue OUTER
 				}
 
+				// Without the MHz of a core the task would count nothing,
+				// on the node and in the quota of its namespace.
+				sharesPerCore := option.Node.NodeResources.Cpu.SharesPerCore()
+				if sharesPerCore == 0 {
+					iter.ctx.Metrics().ExhaustedNode(option.Node, "cores")
+					continue OUTER
+				}
+
 				// Set the task's reserved cores
 				taskResources.Cpu.ReservedCores = availableCPUSet.ToSlice()[0:task.Resources.Cores]
 				// Total CPU usage on the node is still tracked by CPUShares. Even though the task will have the entire
 				// core reserved, we still track overall usage by cpu shares.
-				taskResources.Cpu.CpuShares = option.Node.NodeResources.Cpu.SharesPerCore() * int64(task.Resources.Cores)
+				taskResources.Cpu.CpuShares = sharesPerCore * int64(task.Resources.Cores)
 			}
 
 			// Store the task resource

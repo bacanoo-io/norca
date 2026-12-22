@@ -448,6 +448,9 @@ func scaleBlockedByDeployment(deployment *structs.Deployment, job *structs.Job,
 //
 // preserveAll keeps the count of every group that exists in both versions,
 // with or without a policy (PreserveCounts).
+//
+// It runs after the validation, so a count that was stored before the largest
+// count of a group had a limit is brought within it here.
 func keepScaledCounts(existing, updated *structs.Job, preserveAll, reset bool) {
 	if existing == nil || updated == nil {
 		return
@@ -459,7 +462,7 @@ func keepScaledCounts(existing, updated *structs.Job, preserveAll, reset bool) {
 		}
 		switch {
 		case preserveAll:
-			tg.Count = old.Count
+			tg.Count = int(min(max(int64(old.Count), 0), structs.MaxTaskGroupCount))
 		case !reset && isScaledGroup(old) && isScaledGroup(tg):
 			count := min(max(int64(old.Count), tg.Scaling.Min), tg.Scaling.Max)
 			tg.Count = int(count)

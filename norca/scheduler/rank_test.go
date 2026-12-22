@@ -1399,6 +1399,46 @@ func TestBinPackIterator_ReservedCores(t *testing.T) {
 	require.Equal([]uint16{1}, out[0].TaskResources["web"].Cpu.ReservedCores)
 }
 
+// TestBinPackIterator_ReservedCores_NoShares: a node that lists reservable
+// cores but does not tell the MHz of one takes no task with cores. The task
+// would count 0 MHz on the node and in the quota.
+func TestBinPackIterator_ReservedCores_NoShares(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		shares int64
+		total  uint16
+		placed bool
+	}{
+		{"complete", 2048, 2, true},
+		{"no total cores", 2048, 0, false},
+		{"no shares", 0, 2, false},
+		{"shares below zero", -2048, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, ctx := testContext(t)
+			node := &structs.Node{ID: uuid.Generate(), NodeResources: &structs.NodeResources{
+				Cpu:    structs.NodeCpuResources{CpuShares: tc.shares, TotalCpuCores: tc.total, ReservableCpuCores: []uint16{0, 1}},
+				Memory: structs.NodeMemoryResources{MemoryMB: 2048},
+			}}
+			binp := NewBinPackIterator(ctx, NewStaticRankIterator(ctx, []*RankedNode{{Node: node}}), false, 0)
+			binp.SetTaskGroup(&structs.TaskGroup{
+				EphemeralDisk: &structs.EphemeralDisk{},
+				Tasks:         []*structs.Task{{Name: "web", Resources: &structs.Resources{Cores: 1, MemoryMB: 1024}}},
+			})
+			binp.SetSchedulerConfiguration(testSchedulerConfig)
+
+			out := collectRanked(NewScoreNormalizationIterator(ctx, binp))
+			if tc.placed {
+				must.Len(t, 1, out)
+				must.Eq(t, 1024, out[0].TaskResources["web"].Cpu.CpuShares)
+				return
+			}
+			must.Len(t, 0, out)
+			must.Eq(t, 1, ctx.Metrics().DimensionExhausted["cores"])
+		})
+	}
+}
+
 func TestBinPackIterator_ExistingAlloc(t *testing.T) {
 	state, ctx := testContext(t)
 	nodes := []*RankedNode{

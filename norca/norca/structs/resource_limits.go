@@ -13,49 +13,65 @@ import (
 // AllocatedTaskResources.bounded), so also a value that was stored without the
 // validation is added up as one within the limits.
 //
-// They lie far above any machine, and are low enough that no sum of them
-// leaves the range of an int64 (2^63):
+// The values of one task or group are sized by the largest single machine,
+// with a margin of about ten times. The count is sized by a very large region
+// of 10000 clients. They are low enough that no sum of them leaves the range
+// of an int64 (2^63):
 //
 //   - CPU and memory are added up per allocation, per node and, for a quota,
-//     over all allocations of a region. One task adds at most 2^32, so it
-//     takes 2^31 tasks, two thousand million that are not terminal at the
-//     same time, to reach 2^63. Every server holds all of them in memory.
-//   - Disk is added up per node only: 2^40 for an allocation leaves room for
-//     2^23 allocations, eight million, on one node.
-//   - Converted to bytes (times 2^20) the largest memory is 2^52 and the
-//     largest disk 2^60. Only single values are converted, never a sum over a
+//     over all allocations of a region. One task adds at most 2^28, so it
+//     takes 2^35 tasks that are not terminal at the same time to reach 2^63.
+//     A region of 10000 clients with 100 allocations each has 2^20.
+//   - Disk is added up per node only: 2^30 for an allocation leaves room for
+//     2^33 allocations on one node.
+//   - Converted to bytes (times 2^20) the largest memory is 2^48 and the
+//     largest disk 2^50. Only single values are converted, never a sum over a
 //     region.
-//   - The cores of a task times the MHz of a core are at most 2^16 * 2^32.
-//   - A task times the largest count is 2^32 * 2^24 = 2^56. The demand of a
+//   - The cores of a task times the MHz of a core are at most 2^16 * 2^26.
+//   - A task times the largest count is 2^28 * 2^20 = 2^48. The demand of a
 //     job adds that up over any number of tasks and groups before anything is
 //     placed, so JobQuotaDemand stops at a largest value of its own.
 const (
-	// MaxTaskCPU is the largest cpu of a task in MHz: about a million cores
-	// of 4 GHz.
-	MaxTaskCPU int64 = 1 << 32
+	// MaxTaskCPU is the largest cpu of a task in MHz. A machine with 2000
+	// cores of 4 GHz has 8 million MHz, an eighth of it.
+	MaxTaskCPU int64 = 1 << 26
 
 	// MaxTaskCores is the largest number of reserved cores of a task. The
 	// cores of a node are numbered with 16 bits.
 	MaxTaskCores int64 = math.MaxUint16
 
-	// MaxTaskMemoryMB is the largest memory and memory_max of a task: 4 PiB.
-	MaxTaskMemoryMB int64 = 1 << 32
+	// MaxTaskMemoryMB is the largest memory and memory_max of a task: 256
+	// TiB. The largest machines have some 32 TiB.
+	MaxTaskMemoryMB int64 = 1 << 28
 
 	// MaxGroupDiskMB is the largest ephemeral_disk size of a task group:
-	// 1 EiB. It is higher than the memory because the allocation directory
-	// can be on a network file system.
-	MaxGroupDiskMB int64 = 1 << 40
+	// 1 PiB. It is higher than the memory because one machine can hold more
+	// than 100 TB of disk, and the allocation directory can be on a network
+	// file system.
+	MaxGroupDiskMB int64 = 1 << 30
 
-	// MaxDeviceCount is the largest count of a device block.
-	MaxDeviceCount uint64 = 1 << 20
+	// MaxDeviceCount is the largest count of a device block. A machine has
+	// tens of devices of a kind; a plugin can split each into many.
+	MaxDeviceCount uint64 = 1 << 16
 
-	// MaxNetworkMBits is the largest bandwidth of a network block. The
-	// scheduler adds it up per network device of a node.
-	MaxNetworkMBits int64 = 1 << 32
+	// MaxNetworkMBits is the largest bandwidth of a network block, 67 Tbit/s.
+	// The scheduler adds it up per network device of a node.
+	MaxNetworkMBits int64 = 1 << 26
 
 	// MaxTaskGroupCount is the largest count of a task group, also for the
-	// bounds of its scaling policy, a scale request and the canaries.
-	MaxTaskGroupCount int64 = 1 << 24
+	// bounds of its scaling policy, a scale request and the canaries: 10000
+	// clients with about 100 allocations each. The scheduler makes a name and
+	// a placement for each of them in one evaluation, so the count also
+	// limits the time and the memory an evaluation takes.
+	MaxTaskGroupCount int64 = 1 << 20
+
+	// MaxLogFiles and MaxLogFileSizeMB are the largest max_files and
+	// max_file_size of a logs block. Their product must be below the disk of
+	// the group, so neither can be larger than the largest disk. It stays in
+	// range, and so do both in the 32 bits in which the client sends them to
+	// the log collector.
+	MaxLogFiles      = MaxGroupDiskMB
+	MaxLogFileSizeMB = MaxGroupDiskMB
 )
 
 // maxNodeResource is the largest amount a node counts with, of any resource.

@@ -278,7 +278,7 @@ func quotaRun(t *testing.T, h *Harness, job *structs.Job) {
 func TestQuotaIterator_OverflowPassesNothing(t *testing.T) {
 	ci.Parallel(t)
 
-	for _, value := range []int{1 << 32, 1 << 61, 1 << 62, math.MaxInt} {
+	for _, value := range []int{int(structs.MaxTaskCPU), 1 << 61, 1 << 62, math.MaxInt} {
 		for _, tasks := range []int{2, 4, 8} {
 			t.Run(fmt.Sprintf("%d tasks of %d", tasks, value), func(t *testing.T) {
 				h, ns := quotaHarness(t, &structs.QuotaLimit{RegionLimit: &structs.Resources{CPU: 1000, MemoryMB: 1000}})
