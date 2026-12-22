@@ -88,6 +88,10 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* * scheduler: A preemption for devices counts an allocation once when several of its tasks use the same device model. Before, one allocation could look like enough devices, and the node was given up
+
+* * scheduler: A preemption for a static port looks at the host network of the port. An allocation that cannot be stopped and has the same port number on another host network no longer keeps the job off the node
+
 * * scheduler: The servers no longer refuse a plan whose placements a required `colocate` or `separate` rule allowed when they were made. They checked them after all the stops of the plan and in the order of the node IDs, so a rolling update of a group that is colocated with itself, or a group whose neighbour is placed by the same plan, could fail again and again until the evaluation gave up. A replacement of an earlier version of the job is checked with the rules of that version
 
 * scheduler: An update in place leaves the reserved cores (`cores`) of an allocation as they are. Before, the running tasks could change to other cores, and two allocations updated together could get the same core; from then on the servers refused every new allocation on that node.

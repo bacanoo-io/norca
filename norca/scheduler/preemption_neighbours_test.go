@@ -4,6 +4,7 @@
 package scheduler
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -171,4 +172,148 @@ func TestPreemption_KeepsNeighbour(t *testing.T) {
 			}), must.Sprint("a blocked evaluation waits for room"))
 		})
 	}
+}
+
+// TestPreemption_KeepsNeighbour_TwoSteps: a victim for the port cannot be kept for
+// the neighbour, so another one is, whichever of them is older.
+func TestPreemption_KeepsNeighbour_TwoSteps(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, portFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the holder of the port is older: %t", portFirst), func(t *testing.T) {
+			h := NewHarness(t)
+			node := mock.Node()
+			must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+
+			names := map[string]string{}
+			run := func(name, app string, cpu int64, port int) {
+				job := mock.Job()
+				job.Meta = map[string]string{"app": app}
+				alloc := runningAlloc(node, job, 10, cpu)
+				if port != 0 {
+					network := &structs.NetworkResource{Mode: "host", Device: "eth0", IP: "192.168.0.100",
+						ReservedPorts: []structs.Port{{Label: "http", Value: port}}}
+					alloc.AllocatedResources.Shared.Networks = []*structs.NetworkResource{network}
+					alloc.AllocatedResources.Shared.Ports = structs.AllocatedPorts{{Label: "http", Value: port, HostIP: "192.168.0.100"}}
+				}
+				names[alloc.ID] = name
+				must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+				must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{alloc}))
+			}
+			if portFirst {
+				run("db1", "db", 100, 8080)
+			}
+			run("db2", "db", 1500, 0)
+			if !portFirst {
+				run("db1", "db", 100, 8080)
+			}
+			run("web", "web", 2200, 0)
+
+			job := mock.SystemJob()
+			job.Priority = 90
+			job.Constraints = nil
+			tg := job.TaskGroups[0]
+			tg.Networks = []*structs.NetworkResource{{Mode: "host", ReservedPorts: []structs.Port{{Label: "http", Value: 8080}}}}
+			tg.Tasks[0].Resources = &structs.Resources{CPU: 1500, MemoryMB: 64}
+			tg.Colocate = []*structs.AllocAffinity{{Selector: map[string]string{"app": "db"}, Required: true}}
+			job.Canonicalize()
+			must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+
+			eval := mock.Eval()
+			eval.JobID, eval.Namespace = job.ID, job.Namespace
+			eval.Type, eval.Priority = job.Type, job.Priority
+			eval.TriggeredBy = structs.EvalTriggerJobRegister
+			must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+			must.NoError(t, h.Process(NewSystemScheduler, eval))
+
+			must.Len(t, 1, h.Plans)
+			var preempted []string
+			for _, alloc := range h.Plans[0].NodePreemptions[node.ID] {
+				preempted = append(preempted, names[alloc.ID])
+			}
+			slices.Sort(preempted)
+			must.Eq(t, []string{"db1", "web"}, preempted)
+			must.Len(t, 1, h.Plans[0].NodeAllocation[node.ID])
+		})
+	}
+}
+
+// TestPreemptor_PortsOfHostNetworks: a port that cannot be freed is only in the way
+// on its own host network.
+func TestPreemptor_PortsOfHostNetworks(t *testing.T) {
+	ci.Parallel(t)
+
+	node := mock.Node()
+	cases := []struct {
+		name    string
+		network string // of port 80 that stays
+		free    bool
+	}{
+		{name: "another host network", network: "public", free: true},
+		{name: "the same host network", network: "private"},
+	}
+	for _, own := range []bool{true, false} {
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("%s, own allocation: %t", tc.name, own), func(t *testing.T) {
+				_, ctx := testContext(t)
+				holder := func(job *structs.Job, priority, port int, network string) *structs.Allocation {
+					alloc := runningAlloc(node, job, priority, 100)
+					alloc.AllocatedResources.Shared.Networks = []*structs.NetworkResource{{
+						Mode: "host", Device: "eth0", IP: "192.168.0.100",
+						ReservedPorts: []structs.Port{{Label: "p", Value: port, HostNetwork: network}},
+					}}
+					return alloc
+				}
+				placing := mock.Job()
+				other := placing
+				if !own {
+					other = mock.Job()
+				}
+				stays := holder(other, 90, 80, tc.network)
+				goes := holder(mock.Job(), 10, 443, "private")
+
+				p := NewPreemptor(90, ctx, &structs.NamespacedID{ID: placing.ID, Namespace: placing.Namespace})
+				p.SetNode(node)
+				p.SetCandidates([]*structs.Allocation{stays, goes})
+				index := structs.NewNetworkIndex()
+				must.NoError(t, index.SetNode(node))
+				victims := p.PreemptForNetwork(&structs.NetworkResource{ReservedPorts: []structs.Port{
+					{Label: "a", Value: 80, HostNetwork: "private"}, {Label: "b", Value: 443, HostNetwork: "private"},
+				}}, index)
+				if tc.free {
+					must.Eq(t, []*structs.Allocation{goes}, victims)
+				} else {
+					must.SliceEmpty(t, victims)
+				}
+			})
+		}
+	}
+}
+
+// TestPreemptForDevice_TwoTasks: an allocation whose tasks use the same model is one
+// victim.
+func TestPreemptForDevice_TwoTasks(t *testing.T) {
+	ci.Parallel(t)
+
+	node := twoModelNode()
+	model := node.NodeResources.Devices[0]
+	alloc := runningAlloc(node, mock.Job(), 10, 100)
+	uses := func(id string) *structs.AllocatedTaskResources {
+		return &structs.AllocatedTaskResources{Devices: []*structs.AllocatedDeviceResource{
+			{Vendor: model.Vendor, Type: model.Type, Name: model.Name, DeviceIDs: []string{id}},
+		}}
+	}
+	alloc.AllocatedResources.Tasks = map[string]*structs.AllocatedTaskResources{
+		"web": uses(model.Instances[0].ID), "side": uses(model.Instances[1].ID),
+	}
+	_, ctx := testContext(t)
+	p := NewPreemptor(90, ctx, &structs.NamespacedID{ID: "placing", Namespace: "default"})
+	p.SetNode(node)
+	p.SetCandidates([]*structs.Allocation{alloc})
+	devices := newDeviceAllocator(ctx, node)
+	devices.AddAllocs([]*structs.Allocation{alloc})
+	ask := &structs.RequestedDevice{Name: model.ID().String(), Count: 3}
+	must.SliceEmpty(t, p.PreemptForDevice(ask, devices), must.Sprint("the node has two instances"))
+	ask.Count = 2
+	must.Eq(t, []*structs.Allocation{alloc}, p.PreemptForDevice(ask, devices))
 }

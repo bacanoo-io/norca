@@ -176,7 +176,10 @@ func (p *Preemptor) choose(candidates []*structs.Allocation, find func() []*stru
 		return victims
 	}
 
-	needed = slices.Clone(needed)
+	// One that an earlier step chose goes in any case
+	needed = slices.DeleteFunc(slices.Clone(needed), func(alloc *structs.Allocation) bool {
+		return slices.ContainsFunc(p.chosen, func(gone *structs.Allocation) bool { return gone.ID == alloc.ID })
+	})
 	slices.SortFunc(needed, func(a, b *structs.Allocation) int {
 		return cmp.Or(cmp.Compare(b.Job.Priority, a.Job.Priority),
 			cmp.Compare(a.CreateIndex, b.CreateIndex), cmp.Compare(a.ID, b.ID))
@@ -368,19 +371,22 @@ func (p *Preemptor) PreemptForNetwork(networkResourceAsk *structs.NetworkResourc
 	// filteredReservedPorts tracks reserved ports that are
 	// currently used by higher priority allocations that can't
 	// be preempted
-	filteredReservedPorts := make(map[string]map[int]struct{})
+	filteredReservedPorts := make(map[string]map[hostPort]struct{})
+	cannotFree := func(net *structs.NetworkResource) {
+		portMap, ok := filteredReservedPorts[net.Device]
+		if !ok {
+			portMap = make(map[hostPort]struct{})
+			filteredReservedPorts[net.Device] = portMap
+		}
+		for _, port := range net.ReservedPorts {
+			portMap[hostPortOf(port)] = struct{}{}
+		}
+	}
 
 	// The ports of the allocations that stay cannot be freed either
 	for _, resources := range p.staying {
 		for _, net := range resources.Flattened.Networks {
-			portMap, ok := filteredReservedPorts[net.Device]
-			if !ok {
-				portMap = make(map[int]struct{})
-				filteredReservedPorts[net.Device] = portMap
-			}
-			for _, port := range net.ReservedPorts {
-				portMap[port.Value] = struct{}{}
-			}
+			cannotFree(net)
 		}
 	}
 
@@ -405,14 +411,7 @@ func (p *Preemptor) PreemptForNetwork(networkResourceAsk *structs.NetworkResourc
 		if p.jobPriority-alloc.Job.Priority < 10 {
 			// Populate any reserved ports used by
 			// this allocation that cannot be preempted
-			for _, port := range net.ReservedPorts {
-				portMap, ok := filteredReservedPorts[net.Device]
-				if !ok {
-					portMap = make(map[int]struct{})
-					filteredReservedPorts[net.Device] = portMap
-				}
-				portMap[port.Value] = struct{}{}
-			}
+			cannotFree(net)
 			continue
 		}
 
@@ -478,7 +477,7 @@ OUTER:
 				} else {
 					// Check if a higher priority allocation is using this port
 					// It cant be preempted so we skip to the next device
-					_, ok := filteredReservedPorts[device][port.Value]
+					_, ok := filteredReservedPorts[device][hostPortOf(port)]
 					if ok {
 						continue OUTER
 					}
@@ -549,6 +548,17 @@ OUTER:
 	return filteredBestAllocs
 }
 
+// hostPort is a port on a host network. The addresses of two host networks are
+// others, so both can have the same port in use.
+type hostPort struct {
+	network string
+	value   int
+}
+
+func hostPortOf(port structs.Port) hostPort {
+	return hostPort{network: cmp.Or(port.HostNetwork, "default"), value: port.Value}
+}
+
 // deviceGroupAllocs represents a group of allocs that share a device
 type deviceGroupAllocs struct {
 	allocs []*structs.Allocation
@@ -600,7 +610,10 @@ func (p *Preemptor) PreemptForDevice(ask *structs.RequestedDevice, devAlloc *dev
 					allocDeviceGrp = newAllocDeviceGroup()
 					deviceToAllocs[deviceIdTuple] = allocDeviceGrp
 				}
-				allocDeviceGrp.allocs = append(allocDeviceGrp.allocs, alloc)
+				// Another task may use the same model
+				if _, seen := allocDeviceGrp.deviceInstances[alloc.ID]; !seen {
+					allocDeviceGrp.allocs = append(allocDeviceGrp.allocs, alloc)
+				}
 				allocDeviceGrp.deviceInstances[alloc.ID] += len(device.DeviceIDs)
 			}
 		}

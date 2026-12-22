@@ -314,6 +314,9 @@ func (h *Harness) Process(factory Factory, eval *structs.Evaluation) error {
 // setGuard remembers the objects of the state as they are now.
 func (h *Harness) setGuard() {
 	h.t.Helper()
+	if _, ok := h.t.(*testing.B); ok {
+		return // it would be a part of what is measured
+	}
 	guard, err := NewStateGuard(h.State)
 	require.NoError(h.t, err)
 	h.guard = guard
