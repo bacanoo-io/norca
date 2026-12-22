@@ -130,7 +130,7 @@ func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation
 			failed := c == before && a.ClientStatus == "failed" && a.DesiredStatus == "run" && a.NextAllocation == ""
 			if Live(a) && a.ClientStatus != "unknown" || failed {
 				running++
-			} else if holds[a.ID] {
+			} else if holds[a.ID] && int(a.Index()) < tg.Count {
 				held++
 			}
 		}

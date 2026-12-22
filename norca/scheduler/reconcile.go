@@ -538,6 +538,12 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 		}
 	}
 
+	// (Norca) One above the count is not part of the group any more: it holds
+	// nothing, but it is not replaced either.
+	count := a.runningCount(tg, all)
+	waited := held
+	held = held.filterByIndexBelow(count)
+
 	// (Norca) Those that were stopped before have their evaluation already,
 	// unless it does not run any more.
 	unattended := stopping.filterByNoFollowup(a.evalID).union(lostCanaries)
@@ -558,7 +564,6 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	// Create a structure for choosing names. Seed with the taken names
 	// which is the union of untainted, rescheduled, allocs on migrating
 	// nodes, and allocs on down nodes (includes canaries)
-	count := a.runningCount(tg, all)
 	nameIndex := newAllocNameIndex(a.jobID, groupName, count, untainted.union(migrate, rescheduleNow, lost.difference(replacedLost)))
 	a.result.taskGroupAllocNameIndexes[groupName] = nameIndex
 
@@ -639,7 +644,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	// * If there are any canaries that they have been promoted
 	// * The place is not held by a delayed stop_after_client_disconnect alloc
 	// * An alloc was lost
-	place, heldPlaces := a.computePlacements(tg, count, nameIndex, untainted, migrate, rescheduleNow, lost.difference(replacedLost, held), isCanarying, len(held))
+	place, heldPlaces := a.computePlacements(tg, count, nameIndex, untainted, migrate, rescheduleNow, lost.difference(replacedLost, waited), isCanarying, len(held))
 
 	// deploymentPlaceReady tracks whether the deployment is in a state where
 	// placements can be made without any other consideration.
@@ -670,7 +675,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	scaleFirst := -1
 	if existingDeployment && dstate.ScaleAdded > 0 {
 		scaleFirst = tg.Count - dstate.ScaleAdded
-		heldPlaces = min(heldPlaces, held.countBelow(scaleFirst))
+		heldPlaces = min(heldPlaces, len(held.filterByIndexBelow(scaleFirst)))
 	}
 
 	// (Norca) A held place is an allocation that is down, and takes a place of

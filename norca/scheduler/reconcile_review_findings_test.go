@@ -446,6 +446,25 @@ func TestReconciler_Review_DeploymentWaitsForHeldPlace(t *testing.T) {
 	}
 }
 
+// Count 3 to 2 while the client of web[2] may still run it. web[2] is not part of the
+// group any more and holds no place: web[1] is placed. web[2] is not replaced.
+func TestReconciler_Review_LostAboveCountHoldsNothing(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	job := rvJob(2, rvStopAfter(90*time.Second))
+	for _, stored := range []bool{false, true} {
+		lost := rvAlloc(job, 2)
+		if stored {
+			rvStoppedLost(now.Add(-10 * time.Second))(lost)
+			lost.FollowupEvalID = uuid.Generate()
+		}
+		r := rvCase{job: job, now: now, allocs: []*structs.Allocation{rvAlloc(job, 0), lost},
+			nodes: rvNodes(structs.NodeStatusDown, lost)}.run(t)
+		must.Eq(t, []int{1}, rvPlaced(r))
+		must.Nil(t, r.place[0].previousAlloc)
+	}
+}
+
 // Count 3 and max_parallel = 1. The client of web[2] is lost and may still run it:
 // it is down, so no update starts, whether it has the new version or the old one.
 // With max_parallel = 2 one more starts.

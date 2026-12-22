@@ -279,16 +279,16 @@ func (a allocSet) filterByUnplaced(job *structs.Job) map[string]*structs.Allocat
 	return unplaced
 }
 
-// countBelow returns how many allocations of the set have an index below limit
-// (Norca).
-func (a allocSet) countBelow(limit int) int {
-	count := 0
-	for _, alloc := range a {
+// filterByIndexBelow returns the allocations of the set that have an index below
+// limit (Norca).
+func (a allocSet) filterByIndexBelow(limit int) allocSet {
+	below := make(allocSet)
+	for id, alloc := range a {
 		if int(alloc.Index()) < limit {
-			count++
+			below[id] = alloc
 		}
 	}
-	return count
+	return below
 }
 
 // difference returns a new allocSet that has all the existing item except those
