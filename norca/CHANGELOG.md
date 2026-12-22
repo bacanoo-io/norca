@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A port that is added to `reserved_ports` of a client while an allocation has it no longer stops other work on the node. Before, a change of any other job there that is made in place, such as its `restart` block, stopped the allocation of a `system` job without a replacement, and a `service` job stayed on its earlier version. The same held for two running allocations with one port. New allocations still get neither port.
+
 * autoscaler: A blocked `sysbatch` job no longer asks for more nodes, as a `system` job does not: a new node gets an allocation of its own, and the full nodes stay full. It does not count in the `norca.cluster.blocked_*` metrics any more.
 
 * scheduler: A system or sysbatch job that a required `separate` or `colocate` rule keeps off a node waits for that node: it is placed there when the neighbour has gone or has come. Until then the node counts as a failed placement, with the rule as the reason. Before, the node was left out as if a constraint refused it, and the job was not tried again.

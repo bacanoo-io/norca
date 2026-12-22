@@ -696,6 +696,8 @@ func TestBinPackIterator_Network_NodeError(t *testing.T) {
 		ctx.metrics.DimensionExhausted)
 }
 
+// TestBinPackIterator_Network_PortCollision_Alloc: two allocations run with the same
+// port. A third one that does not ask for it is placed beside them.
 func TestBinPackIterator_Network_PortCollision_Alloc(t *testing.T) {
 	state, ctx := testContext(t)
 	eventsCh := make(chan interface{})
@@ -707,10 +709,10 @@ func TestBinPackIterator_Network_PortCollision_Alloc(t *testing.T) {
 				ID: uuid.Generate(),
 				NodeResources: &structs.NodeResources{
 					Cpu: structs.NodeCpuResources{
-						CpuShares: 2048,
+						CpuShares: 4096,
 					},
 					Memory: structs.NodeMemoryResources{
-						MemoryMB: 2048,
+						MemoryMB: 4096,
 					},
 				},
 			},
@@ -790,25 +792,7 @@ func TestBinPackIterator_Network_PortCollision_Alloc(t *testing.T) {
 
 	taskGroup := &structs.TaskGroup{
 		EphemeralDisk: &structs.EphemeralDisk{},
-		Tasks: []*structs.Task{
-			{
-				Name: "web",
-				Resources: &structs.Resources{
-					CPU:      1024,
-					MemoryMB: 1024,
-					Networks: []*structs.NetworkResource{
-						{
-							Device: "eth0",
-						},
-					},
-				},
-			},
-		},
-		Networks: []*structs.NetworkResource{
-			{
-				Device: "eth0",
-			},
-		},
+		Tasks:         []*structs.Task{{Name: "web", Resources: &structs.Resources{CPU: 1024, MemoryMB: 1024}}},
 	}
 	binp := NewBinPackIterator(ctx, static, false, 0)
 	binp.SetTaskGroup(taskGroup)
@@ -817,9 +801,10 @@ func TestBinPackIterator_Network_PortCollision_Alloc(t *testing.T) {
 	scoreNorm := NewScoreNormalizationIterator(ctx, binp)
 	out := collectRanked(scoreNorm)
 
-	// We expect a placement failure due to  port collision.
-	require.Len(t, out, 0)
-	require.Equal(t, 1, ctx.metrics.DimensionExhausted["network: port collision"])
+	// They keep running, and the collision is not one of the new allocation: it
+	// does not ask for the port.
+	require.Len(t, out, 1)
+	require.Empty(t, ctx.metrics.DimensionExhausted)
 }
 
 // Tests bin packing iterator with host network interpolation of task group level ports configuration

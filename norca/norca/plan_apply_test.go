@@ -1108,6 +1108,9 @@ func TestPlanApply_EvalNodePlan_UpdateResources(t *testing.T) {
 			want: "memory"},
 		{name: "the device of the other one", update: func(a, b *structs.AllocatedTaskResources) { a.Devices = b.Devices },
 			want: "device oversubscribed"},
+		{name: "a free port", update: func(a, _ *structs.AllocatedTaskResources) { a.Networks[0].ReservedPorts[0].Value = 9009 }},
+		{name: "the port of the other one", update: func(a, b *structs.AllocatedTaskResources) { a.Networks = b.Networks },
+			want: "port 9001 already in use"},
 	}
 	for _, tc := range cases {
 		for _, eligibility := range []string{structs.NodeSchedulingEligible, structs.NodeSchedulingIneligible} {
@@ -1131,6 +1134,8 @@ func TestPlanApply_EvalNodePlan_UpdateResources(t *testing.T) {
 						Memory: structs.AllocatedMemoryResources{MemoryMB: 64},
 						Devices: []*structs.AllocatedDeviceResource{{Vendor: device.Vendor, Type: device.Type, Name: device.Name,
 							DeviceIDs: []string{device.Instances[i].ID}}},
+						Networks: structs.Networks{{Device: "eth0", IP: "192.168.0.100",
+							ReservedPorts: []structs.Port{{Label: "main", Value: 9000 + i}}}},
 					}}}
 					allocs = append(allocs, alloc)
 				}
@@ -1147,8 +1152,8 @@ func TestPlanApply_EvalNodePlan_UpdateResources(t *testing.T) {
 				plan := &structs.Plan{Job: job, NodeAllocation: map[string][]*structs.Allocation{node.ID: updated}}
 				fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
 				must.NoError(t, err)
-				must.Eq(t, tc.want, reason)
-				must.Eq(t, tc.want == "", fit)
+				must.StrContains(t, reason, tc.want)
+				must.Eq(t, tc.want == "", fit, must.Sprint(reason))
 			})
 		}
 	}

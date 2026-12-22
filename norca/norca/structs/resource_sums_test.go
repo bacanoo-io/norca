@@ -375,8 +375,8 @@ func TestAllocsFit_GroupAndTaskPorts(t *testing.T) {
 }
 
 // TestAllocsFit_RunningInConflict: what runs keeps running, so a port that two
-// running allocations have by their tasks, or a core that the node does not
-// report any more, does not keep others off the node. A new allocation gets neither,
+// running allocations have or that the node reserved later, or a core that the node
+// does not report any more, does not keep others off the node. A new allocation gets neither,
 // in whatever order the allocations come.
 func TestAllocsFit_RunningInConflict(t *testing.T) {
 	ci.Parallel(t)
@@ -393,6 +393,8 @@ func TestAllocsFit_RunningInConflict(t *testing.T) {
 	}
 	noCores := sumNode()
 	noCores.NodeResources.Cpu.ReservableCpuCores = nil
+	reserved := sumNode()
+	reserved.ReservedResources = &NodeReservedResources{Networks: NodeReservedNetworkResources{ReservedHostPorts: "8001"}}
 
 	cases := []struct {
 		name   string
@@ -404,7 +406,11 @@ func TestAllocsFit_RunningInConflict(t *testing.T) {
 		{"running, a group and a task port", sumNode(), []*Allocation{running(taskPort("a", 8001)), running(withPorts(sumAlloc("b", 1, 1, 1), "10.0.0.1", 9000))}, true},
 		{"new with the task port", sumNode(), []*Allocation{running(taskPort("a", 8001)), taskPort("b", 8002)}, false},
 		{"new with the task port as group port", sumNode(), []*Allocation{running(taskPort("a", 8001)), withPorts(sumAlloc("b", 1, 1, 1), "10.0.0.1", 9000)}, false},
-		{"running with one group port", sumNode(), []*Allocation{running(taskPort("a", 8001)), running(taskPort("b", 8001))}, false},
+		{"running with one group port", sumNode(), []*Allocation{running(taskPort("a", 8001)), running(taskPort("b", 8001)), sumAlloc("c", 1, 1, 1)}, true},
+		{"new with the group port", sumNode(), []*Allocation{running(taskPort("a", 8001)), withPorts(sumAlloc("b", 1, 1, 1), "10.0.0.1", 8001)}, false},
+		{"two new with one group port", sumNode(), []*Allocation{withPorts(sumAlloc("a", 1, 1, 1), "10.0.0.1", 8001), withPorts(sumAlloc("b", 1, 1, 1), "10.0.0.1", 8001)}, false},
+		{"running with a port reserved later", reserved, []*Allocation{running(withPorts(sumAlloc("a", 1, 1, 1), "10.0.0.1", 8001)), sumAlloc("b", 1, 1, 1)}, true},
+		{"new with a reserved port", reserved, []*Allocation{withPorts(sumAlloc("a", 1, 1, 1), "10.0.0.1", 8001)}, false},
 		{"running with a lost core", noCores, []*Allocation{running(sumAlloc("a", 1, 1, 1, 1)), sumAlloc("b", 1, 1, 1)}, true},
 		{"new with a lost core", noCores, []*Allocation{running(sumAlloc("a", 1, 1, 1)), sumAlloc("b", 1, 1, 1, 1)}, false},
 	}

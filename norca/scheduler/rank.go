@@ -237,9 +237,9 @@ OUTER:
 		}
 
 		// Index the existing network usage.
-		// This should never collide, since it represents the current state of
-		// the node. If it does collide though, it means we found a bug! So
-		// collect as much information as possible.
+		// This should never collide: what runs does not count, and the ones of
+		// this plan got free ports. If it does collide though, it means we found
+		// a bug! So collect as much information as possible.
 		netIdx := structs.NewNetworkIndex()
 		if err := netIdx.SetNode(option.Node); err != nil {
 			iter.ctx.SendEvent(&PortCollisionEvent{

@@ -4,7 +4,6 @@
 package simtest
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -98,26 +97,6 @@ func OpenFindings() []Finding {
 					}
 				}
 				return false
-			},
-		},
-		{
-			ID:    "SR0-007",
-			What:  "the scheduler counts stopped allocations until the client reports, the plan applier does not",
-			Kinds: []string{"P7/collision-event"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				n := s.Node(v.Node)
-				if n == nil {
-					return false
-				}
-				// The scheduler may have moved on to a newer state than
-				// the one it began with
-				stopping := func(allocs []*structs.Allocation, err error) bool {
-					s.must(err)
-					return slices.ContainsFunc(allocs, func(a *structs.Allocation) bool {
-						return a.ServerTerminalStatus() && !a.ClientTerminalStatus()
-					})
-				}
-				return stopping(s.Turn.Snapshot.AllocsByNode(nil, n.ID)) || stopping(s.State.AllocsByNode(nil, n.ID))
 			},
 		},
 		{

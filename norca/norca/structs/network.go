@@ -365,40 +365,26 @@ func (idx *NetworkIndex) SetNode(node *Node) error {
 // determistic and must not manipulate state outside of UsedPorts as that state
 // would persist between Release calls.
 //
-// A task can have a port by a network of its own beside the ports of its group.
-// It is taken then, but a collision of it counts only for a new allocation, one
-// without a create index: two that run with the same port keep running, and must
-// not keep the updates of others off the node.
+// It returns whether a new allocation, one without a create index, has a port that
+// is taken. What runs keeps running, also with a port that another one has or that the
+// node reserved later: the port is taken, but that must not keep others off the node.
 func (idx *NetworkIndex) AddAllocs(allocs []*Allocation) (collide bool, reason string) {
-	report := func(r string) {
-		if r != "" {
-			collide, reason = true, r
-		}
-	}
-	hasGroupPorts := func(alloc *Allocation) bool {
-		return alloc.AllocatedResources != nil && len(alloc.AllocatedResources.Shared.Ports) > 0
-	}
-
 	// Do not consider the resource impact of terminal allocations. What runs
 	// comes first, so that a collision with it is one of the new allocation.
 	for _, alloc := range allocs {
-		if alloc.ClientTerminalStatus() || alloc.CreateIndex == 0 {
-			continue
-		}
-		report(idx.addGroupNetworks(alloc))
-		if !hasGroupPorts(alloc) {
-			report(idx.addTaskNetworks(alloc))
-		}
-	}
-	for _, alloc := range allocs {
-		if !alloc.ClientTerminalStatus() && alloc.CreateIndex != 0 && hasGroupPorts(alloc) {
+		if !alloc.ClientTerminalStatus() && alloc.CreateIndex != 0 {
+			idx.addGroupNetworks(alloc)
 			idx.addTaskNetworks(alloc)
 		}
 	}
 	for _, alloc := range allocs {
-		if !alloc.ClientTerminalStatus() && alloc.CreateIndex == 0 {
-			report(idx.addGroupNetworks(alloc))
-			report(idx.addTaskNetworks(alloc))
+		if alloc.ClientTerminalStatus() || alloc.CreateIndex != 0 {
+			continue
+		}
+		for _, r := range []string{idx.addGroupNetworks(alloc), idx.addTaskNetworks(alloc)} {
+			if r != "" {
+				collide, reason = true, r
+			}
 		}
 	}
 	return collide, reason

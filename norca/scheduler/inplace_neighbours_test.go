@@ -4,6 +4,7 @@
 package scheduler
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/shoenig/test/must"
@@ -14,7 +15,8 @@ import (
 )
 
 // TestInplaceUpdate_NeighboursInConflict: two allocations of other jobs run with the
-// same port, or with cores that their node does not report any more. They keep
+// same port or core, with a port that the node reserved later, or with cores that
+// their node does not report any more. They keep
 // running, and an update in place of a third job on the node stays one: it must
 // not stop the third allocation. New work does not get the port.
 func TestInplaceUpdate_NeighboursInConflict(t *testing.T) {
@@ -38,6 +40,26 @@ func TestInplaceUpdate_NeighboursInConflict(t *testing.T) {
 		{"a task port and a group port", func(node *structs.Node, a, b *structs.Allocation) {
 			taskPort(a, node, 8001)
 			taskPort(b, node, 9000)
+		}},
+		{"one group port twice", func(node *structs.Node, a, b *structs.Allocation) {
+			taskPort(a, node, 9000)
+			taskPort(b, node, 9000)
+			a.AllocatedResources.Tasks["web"].Networks, b.AllocatedResources.Tasks["web"].Networks = nil, nil
+		}},
+		{"one task port twice, no group ports", func(node *structs.Node, a, b *structs.Allocation) {
+			taskPort(a, node, 0)
+			taskPort(b, node, 0)
+			a.AllocatedResources.Shared.Ports, b.AllocatedResources.Shared.Ports = nil, nil
+		}},
+		{"a group port reserved later", func(node *structs.Node, a, _ *structs.Allocation) {
+			taskPort(a, node, 9000)
+			a.AllocatedResources.Tasks["web"].Networks = nil
+			node.ReservedResources.Networks.ReservedHostPorts = "22,9000"
+		}},
+		{"a task port reserved later", func(node *structs.Node, a, _ *structs.Allocation) {
+			taskPort(a, node, 0)
+			a.AllocatedResources.Shared.Ports = nil
+			node.ReservedResources.Networks.ReservedHostPorts = "22,9000"
 		}},
 		{"all cores gone", func(node *structs.Node, a, b *structs.Allocation) {
 			node.NodeResources.Cpu.ReservableCpuCores = nil
@@ -75,7 +97,7 @@ func TestInplaceUpdate_NeighboursInConflict(t *testing.T) {
 				must.Len(t, 1, h.Plans[1].NodeAllocation[node.ID])
 				must.Eq(t, ran[0].ID, h.Plans[1].NodeAllocation[node.ID][0].ID)
 
-				if len(a.AllocatedResources.Shared.Ports) > 0 {
+				if strings.Contains(tc.name, "port") {
 					other := affinityJob("other", 1)
 					other.TaskGroups[0].Networks = []*structs.NetworkResource{{
 						Mode: "host", ReservedPorts: []structs.Port{{Label: "p", Value: 9000}}}}

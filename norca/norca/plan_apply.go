@@ -897,7 +897,15 @@ func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID stri
 		remove = append(remove, updated...)
 	}
 	proposed := structs.RemoveAllocs(existingAlloc, remove)
-	proposed = append(proposed, plan.NodeAllocation[nodeID]...)
+	for _, alloc := range plan.NodeAllocation[nodeID] {
+		// An update that takes something else than before is checked like a new
+		// allocation: what it takes must be free
+		if alloc.CreateIndex != 0 && !structs.AllocsUseNoMore(existingAlloc, []*structs.Allocation{alloc}) {
+			alloc = alloc.CopySkipJob()
+			alloc.CreateIndex = 0
+		}
+		proposed = append(proposed, alloc)
+	}
 
 	// Check if these allocations fit
 	fit, reason, _, err := structs.AllocsFit(node, proposed, nil, true)
