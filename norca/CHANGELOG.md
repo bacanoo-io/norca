@@ -302,6 +302,8 @@ BUG FIXES:
 
 * scheduler: The score of an even `spread` no longer depends on chance when one value of the attribute has no allocation left, for example because the only one there is being replaced. The scheduler could then take the next value for the emptiest one, and gave its nodes sometimes the highest score and sometimes the lowest.
 
+* rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
+
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.
 
 * server: At shutdown the server waits for its scheduling workers, so a worker can nack the evaluation it holds before raft and the server connections close. The new server option `worker_shutdown_timeout` sets how long it waits (default `30s`; `0` does not wait).

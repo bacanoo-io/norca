@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -228,6 +230,56 @@ func TestFollowOperation_Cancel(t *testing.T) {
 
 	if !strings.Contains(stderr.String(), "cancelling the operation op1") {
 		t.Errorf("stderr %q", stderr.String())
+	}
+}
+
+// An operation that ends while the servers still answer the request to
+// cancel it gives no warning that it could not be cancelled, and nothing
+// writes to stderr after the command returned.
+func TestFollowOperation_EndsDuringCancel(t *testing.T) {
+	t.Parallel()
+
+	var cancelled atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/rigger/operation/op1/cancel":
+			// The server sees the client leave only after the body is read.
+			_, _ = io.Copy(io.Discard, r.Body)
+
+			cancelled.Store(true)
+			<-r.Context().Done()
+		case r.URL.Path == opLogPath:
+			_, _ = fmt.Fprintf(w, `{"Lines":[],"Phase":"Running","Finished":%t}`, cancelled.Load())
+		case r.URL.Path == opObjectPath:
+			_, _ = w.Write([]byte(`{"Namespace":"shop","Name":"op1","Spec":{"stack":"shop","action":"apply"},"Status":{"phase":"Succeeded"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := api.DefaultConfig()
+	cfg.Address = srv.URL
+
+	client, err := api.NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	var stdout, stderr bytes.Buffer
+
+	if err := followOperation(ctx, slog.New(slog.DiscardHandler), &stdout, &stderr, client, "shop", "op1"); err != nil {
+		t.Errorf("followOperation() = %v", err)
+	}
+
+	if got := stderr.String(); !strings.Contains(got, "cancelling the operation op1") || strings.Contains(got, "could not be cancelled") {
+		t.Errorf("stderr %q", got)
 	}
 }
 

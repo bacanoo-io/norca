@@ -418,32 +418,18 @@ func followOperationWith(ctx context.Context, logger *slog.Logger, stderr io.Wri
 	namespace, name string, retry pollRetry,
 ) (*api.RiggerOperation, error) {
 	follow, detach := context.WithCancel(context.Background())
-	defer detach()
+	canceller := make(chan struct{})
+
+	// The goroutine writes to stderr: it ends before the caller goes on.
+	defer func() {
+		detach()
+		<-canceller
+	}()
 
 	go func() {
-		select {
-		case <-follow.Done():
-			return
-		case <-ctx.Done():
-		}
+		defer close(canceller)
 
-		warn(stderr, "cancelling the operation %s: it stops before its next release; Ctrl-C again to leave it running", name)
-
-		// The first Ctrl-C cancelled ctx; the second comes here.
-		interrupt := make(chan os.Signal, 1)
-		signal.Notify(interrupt, os.Interrupt)
-
-		defer signal.Stop(interrupt)
-
-		if _, _, err := client.Rigger().CancelOperation(name, (&api.WriteOptions{}).WithContext(follow)); err != nil {
-			warn(stderr, "the operation %s could not be cancelled: %v", name, err)
-		}
-
-		select {
-		case <-follow.Done():
-		case <-interrupt:
-			detach()
-		}
+		cancelWhenDone(ctx, follow, detach, stderr, client, name)
 	}()
 
 	var (
@@ -493,6 +479,38 @@ func followOperationWith(ctx context.Context, logger *slog.Logger, stderr io.Wri
 	op, _, err := client.Rigger().Operation(name, queryOptions(follow))
 
 	return op, err
+}
+
+// cancelWhenDone asks the servers to cancel the operation when ctx is done
+// (a Ctrl-C), and detaches at a second Ctrl-C. It returns when follow is
+// done.
+func cancelWhenDone(ctx, follow context.Context, detach context.CancelFunc, stderr io.Writer, client *api.Client, name string) {
+	select {
+	case <-follow.Done():
+		return
+	case <-ctx.Done():
+	}
+
+	warn(stderr, "cancelling the operation %s: it stops before its next release; Ctrl-C again to leave it running", name)
+
+	// The first Ctrl-C cancelled ctx; the second comes here.
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt)
+
+	defer signal.Stop(interrupt)
+
+	// Done follow ended the request itself: the operation is over, or the
+	// command left it running and said so.
+	_, _, err := client.Rigger().CancelOperation(name, (&api.WriteOptions{}).WithContext(follow))
+	if err != nil && follow.Err() == nil {
+		warn(stderr, "the operation %s could not be cancelled: %v", name, err)
+	}
+
+	select {
+	case <-follow.Done():
+	case <-interrupt:
+		detach()
+	}
 }
 
 // logLine writes a record of the log of an operation through logger, as
