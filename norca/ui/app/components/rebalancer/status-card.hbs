@@ -117,17 +117,17 @@
                 –
               {{/if}}
             </td>
-            <td data-test-rebalancer-work-held-until>{{row.heldUntil}}</td>
+            <td data-test-rebalancer-work-held-until><span title={{row.heldUntil.title}}>{{row.heldUntil.text}}</span></td>
           </Ui::Table>
           {{#if (or this.canToggleWork this.workDropped)}}
             <div class="card-body pt-2">
               {{#if this.canToggleWork}}
                 <Ui::Button @size="sm" @variant="link" data-test-rebalancer-work-toggle {{on "click" this.toggleWork}}>
-                  {{~#if this.showAllWork}}Show fewer{{else}}Show all {{this.allWork.length}}{{/if~}}
+                  {{~#if this.showAllWork}}Show fewer blocked works{{else}}Show all {{this.allWork.length}} blocked works{{/if~}}
                 </Ui::Button>
               {{/if}}
               {{#if this.workDropped}}
-                <span class="text-secondary small" data-test-rebalancer-work-dropped>{{this.workDropped}} more works were not kept.</span>
+                <span class="text-secondary small" data-test-rebalancer-work-dropped>{{this.workDropped}} more {{if (eq this.workDropped 1) "work was" "works were"}} not kept.</span>
               {{/if}}
             </div>
           {{/if}}
@@ -194,7 +194,7 @@
             <td data-test-rebalancer-cooldown-row>
               <LinkTo @route="clients.client" @model={{row.nodeId}}>{{row.name}}</LinkTo>
             </td>
-            <td>{{row.until}}</td>
+            <td data-test-rebalancer-cooldown-until><span title={{row.until.title}}>{{row.until.text}}</span></td>
             <td data-test-rebalancer-cooldown-by>{{row.by}}</td>
             <td>
               {{#if row.backedOff}}
@@ -265,11 +265,11 @@
           <div class="card-body pt-2">
             {{#if this.canToggleSkips}}
               <Ui::Button @size="sm" @variant="link" data-test-rebalancer-skips-toggle {{on "click" this.toggleSkips}}>
-                {{~#if this.showAllSkips}}Show fewer{{else}}Show all {{this.allSkips.length}}{{/if~}}
+                {{~#if this.showAllSkips}}Show fewer skips{{else}}Show all {{this.allSkips.length}} skips{{/if~}}
               </Ui::Button>
             {{/if}}
             {{#if this.skipsDropped}}
-              <span class="text-secondary small" data-test-rebalancer-skips-dropped>{{this.skipsDropped}} more skips were not kept.</span>
+              <span class="text-secondary small" data-test-rebalancer-skips-dropped>{{this.skipsDropped}} more {{if (eq this.skipsDropped 1) "skip was" "skips were"}} not kept.</span>
             {{/if}}
           </div>
         {{/if}}

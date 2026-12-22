@@ -9,6 +9,7 @@ import { click, find, findAll, render } from '@ember/test-helpers';
 import hbs from 'htmlbars-inline-precompile';
 import startMirage from 'ember-cli-mirage/start-mirage';
 import { Response } from 'miragejs';
+import moment from 'moment';
 import { componentA11yAudit } from 'nomad-ui/tests/helpers/a11y-audit';
 
 const minute = 60e9;
@@ -189,12 +190,18 @@ module('Integration | Component | Rebalancer status card', function (hooks) {
     assert.dom('[data-test-rebalancer-backed-off]').hasText('backed off');
 
     assert.dom('[data-test-rebalancer-skip-row]').exists({ count: 10 });
-    assert.dom('[data-test-rebalancer-skips-toggle]').hasText('Show all 12');
-    assert.dom('[data-test-rebalancer-skips-dropped]').includesText('3');
+    assert
+      .dom('[data-test-rebalancer-skips-toggle]')
+      .hasText('Show all 12 skips');
+    assert
+      .dom('[data-test-rebalancer-skips-dropped]')
+      .hasText('3 more skips were not kept.');
 
     await click('[data-test-rebalancer-skips-toggle]');
     assert.dom('[data-test-rebalancer-skip-row]').exists({ count: 12 });
-    assert.dom('[data-test-rebalancer-skips-toggle]').hasText('Show fewer');
+    assert
+      .dom('[data-test-rebalancer-skips-toggle]')
+      .hasText('Show fewer skips');
 
     assert.dom('[data-test-rebalancer-error]').doesNotExist();
   });
@@ -467,6 +474,32 @@ module('Integration | Component | Rebalancer status card', function (hooks) {
       .hasText('its drain ends');
   });
 
+  test('a time that ran out after the pass is over, not some minutes ago', async function (assert) {
+    // The pass was 2 minutes ago.
+    const [over, ahead] = [minutesFromNow(-1), minutesFromNow(180)];
+    const cooldown = (Until) => ({ NodeID: 'c-1', NodeName: 'c-1', Until });
+    serve(
+      this,
+      blockedStatus(
+        [over, ahead].map((HeldUntil) =>
+          blockedWork({ State: 'held', NodeID: 'n-7', HeldUntil })
+        ),
+        { Cooldowns: [cooldown(over), cooldown(ahead), cooldown(null)] }
+      )
+    );
+    await render(hbs`<Rebalancer::StatusCard />`);
+
+    const held = '[data-test-rebalancer-work-held-until]';
+    const until = '[data-test-rebalancer-cooldown-until]';
+    assert.deepEqual(texts(held), ['over', 'in 3 hours']);
+    assert.deepEqual(texts(until), ['over', 'in 3 hours', '–']);
+    assert.deepEqual(
+      findAll(`${held} span, ${until} span`).map((e) => e.title),
+      [over, ahead, over, ahead].map((t) => moment(t).format()).concat(''),
+      'the time itself is the title'
+    );
+  });
+
   test('shows ten blocked works, the rest on demand, and how many were not kept', async function (assert) {
     const works = Array.from({ length: 12 }, (_, i) =>
       blockedWork({ JobID: `job-${i}` })
@@ -475,17 +508,33 @@ module('Integration | Component | Rebalancer status card', function (hooks) {
     await render(hbs`<Rebalancer::StatusCard />`);
 
     assert.dom('[data-test-rebalancer-work-row]').exists({ count: 10 });
-    assert.dom('[data-test-rebalancer-work-toggle]').hasText('Show all 12');
+    assert
+      .dom('[data-test-rebalancer-work-toggle]')
+      .hasText('Show all 12 blocked works');
     assert
       .dom('[data-test-rebalancer-work-dropped]')
       .hasText('5 more works were not kept.');
 
     await click('[data-test-rebalancer-work-toggle]');
     assert.dom('[data-test-rebalancer-work-row]').exists({ count: 12 });
-    assert.dom('[data-test-rebalancer-work-toggle]').hasText('Show fewer');
+    assert
+      .dom('[data-test-rebalancer-work-toggle]')
+      .hasText('Show fewer blocked works');
     assert
       .dom('[data-test-rebalancer-skip-row]')
       .exists({ count: 10 }, 'the skips have a button of their own');
+
+    serve(
+      this,
+      blockedStatus(works, { BlockedWorkDropped: 1, SkipsDropped: 1 })
+    );
+    await click('[data-test-rebalancer-refresh]');
+    assert
+      .dom('[data-test-rebalancer-work-dropped]')
+      .hasText('1 more work was not kept.');
+    assert
+      .dom('[data-test-rebalancer-skips-dropped]')
+      .hasText('1 more skip was not kept.');
 
     serve(this, blockedStatus(works.slice(0, 1)));
     await click('[data-test-rebalancer-refresh]');

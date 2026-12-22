@@ -40,6 +40,19 @@ function realTime(value) {
   return time && time.isValid() && time.year() > 1 ? time : null;
 }
 
+// The end of a wait, with the time itself as the title. It can run out between
+// the pass and now; the next pass tells what follows.
+function waitEnd(value) {
+  const time = realTime(value);
+  if (!time) {
+    return { text: '–' };
+  }
+  return {
+    text: time.isAfter() ? time.fromNow() : 'over',
+    title: time.format(),
+  };
+}
+
 const fixed = (value) => (Number(value) || 0).toFixed(2);
 
 // A score change with its sign, as the CLI prints it; a value that rounds to
@@ -63,8 +76,9 @@ const shortId = (id) => (id || '').split('-')[0];
  * the node pools, the blocked work, the plans, the drains it started, the
  * cooldowns, the replacements that changed datacenter and the skips). The
  * blocked work is there only with the trigger "blocked", which drains a node to
- * make room for it. The card only shows; a move is made with the CLI. The route does not block, so the card asks once on render
- * and again on Refresh. Needs operator read; without it the card is left out.
+ * make room for it. The card only shows; a move is made with the CLI. The route
+ * does not block, so the card asks once on render and again on Refresh. Needs
+ * operator read; without it the card is left out.
  *
  *   <Rebalancer::StatusCard class="mt-3" />
  */
@@ -211,19 +225,17 @@ export default class RebalancerStatusCard extends Component {
       reason: w.Reason,
       nodeId: w.NodeID,
       node: w.NodeName || w.NodeID,
-      heldUntil: this.heldUntilText(w),
+      heldUntil: this.heldUntil(w),
     }));
   }
 
   // Work whose time was over at the pass is held only because its drain still
   // runs.
-  heldUntilText(work) {
+  heldUntil(work) {
     const until = realTime(work.HeldUntil);
-    if (!until) {
-      return '–';
-    }
-    const pass = realTime(this.pass?.Time);
-    return pass && !until.isAfter(pass) ? 'its drain ends' : until.fromNow();
+    return until && !until.isAfter(realTime(this.pass.Time))
+      ? { text: 'its drain ends' }
+      : waitEnd(work.HeldUntil);
   }
 
   get canToggleWork() {
@@ -294,7 +306,7 @@ export default class RebalancerStatusCard extends Component {
       return {
         nodeId: c.NodeID,
         name: c.NodeName || c.NodeID,
-        until: realTime(c.Until)?.fromNow() || '–',
+        until: waitEnd(c.Until),
         by,
         backedOff: !!c.BackedOff,
         cancelReason: c.CancelReason || '',
