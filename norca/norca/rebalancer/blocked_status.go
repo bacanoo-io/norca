@@ -142,7 +142,8 @@ func (c workChecks) planned(plan *Plan, left bool) {
 }
 
 // blockedWork returns the rows of Status.BlockedWork and how many works have
-// none. They come from the search of every unit, so there are none before it.
+// none. They come from the search of every unit and the order of the plans, so
+// there are none before that.
 //
 // A work has a state in every unit it may run in, and one row. The first of these
 // that applies counts: planned, held, fits_now in a unit, fits_drained in a unit,
@@ -150,7 +151,7 @@ func (c workChecks) planned(plan *Plan, left bool) {
 // at least one unit: its reason counts the candidates of all these units, and
 // after them the units where the work was not checked.
 func (p *pass) blockedWork() ([]BlockedWorkStatus, int) {
-	if p.found == nil {
+	if !p.ordered {
 		return nil, 0
 	}
 	works := p.view.Blocked[:min(len(p.view.Blocked), maxStatusWork)]

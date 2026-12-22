@@ -942,6 +942,10 @@ type pass struct {
 	// found are the results of the units of view, nil before all are planned.
 	found []*unitPlan
 
+	// ordered is whether plans are those of startOrder. Before that a plan may
+	// have no drain, so nothing is told about the blocked work.
+	ordered bool
+
 	// newSimulation starts a simulation with the held works on their nodes
 	// (heldRooms).
 	newSimulation func() Simulation
@@ -1293,7 +1297,7 @@ func (p *pass) planAndStart() error {
 		}
 		p.publish(structs.TypeRebalancePlanned, p.planEvent(plan))
 	}
-	p.plans = order
+	p.plans, p.ordered = order, true
 	for i, u := range p.view.Units {
 		key, found := keyOf(u), p.found[i]
 		planned := found.plan != nil && slices.Contains(order, found.plan)
@@ -1651,7 +1655,7 @@ func (p *pass) status() *Status {
 	}
 	if p.view != nil {
 		st.BlockedWork, st.BlockedWorkDropped = p.blockedWork()
-		st.BlockedWorkChecked = p.found != nil && p.cfg.Trigger == TriggerBlocked
+		st.BlockedWorkChecked = p.ordered && p.cfg.Trigger == TriggerBlocked
 		st.Cooldowns = p.cooldowns()
 	}
 	return st

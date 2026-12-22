@@ -6,6 +6,7 @@ package rebalancer
 import (
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -404,6 +405,51 @@ func TestReconcile_BlockedWorkChecked(t *testing.T) {
 	st, err = c.r.Reconcile(t.Context(), &brokenEvals{StateReader: snap, job: "job-n", err: errors.New("broken")})
 	must.ErrorContains(t, err, "broken")
 	must.False(t, st.BlockedWorkChecked, must.Sprint("a failed pass"))
+}
+
+// orderBreaks is a simulation that fails once the pass orders its plans, the first
+// thing that clones one.
+type orderBreaks struct {
+	Simulation
+	broken *atomic.Bool
+}
+
+func (s *orderBreaks) Clone() Simulation {
+	s.broken.Store(true)
+	return &orderBreaks{Simulation: s.Simulation.Clone(), broken: s.broken}
+}
+
+func (s *orderBreaks) BeginGroup(w *BlockedWork) error {
+	if s.broken.Load() {
+		return errors.New("broken")
+	}
+	return s.Simulation.BeginGroup(w)
+}
+
+// TestReconcile_BlockedWorkCheckedOrder checks that a pass which fails while it
+// orders its plans tells nothing about the works: the plans it has are not those
+// it would have started.
+func TestReconcile_BlockedWorkCheckedOrder(t *testing.T) {
+	ci.Parallel(t)
+
+	c := twoWaitingUnits(t)
+	c.waits("first", 3500, 500, inDatacenters("dc1"))
+	c.waits("second", 3500, 500, inDatacenters("dc2"))
+	c.start()
+	newSimulation, broken := c.r.newSimulation, &atomic.Bool{}
+	c.r.newSimulation = func(s StateReader) Simulation {
+		return &orderBreaks{Simulation: newSimulation(s), broken: broken}
+	}
+	snap, err := c.store.Snapshot()
+	must.NoError(t, err)
+
+	st, err := c.r.Reconcile(t.Context(), snap)
+
+	must.ErrorContains(t, err, "broken")
+	must.True(t, broken.Load())
+	must.False(t, st.BlockedWorkChecked)
+	must.SliceEmpty(t, st.BlockedWork)
+	c.wantStarts()
 }
 
 // TestReconcile_BlockedWorkRows checks the bound of the list.
