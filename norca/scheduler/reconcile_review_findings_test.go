@@ -238,7 +238,6 @@ func TestReconciler_Review_StoppedCanaryIsReplaced(t *testing.T) {
 // the promotion may take days.
 func TestReconciler_Review_LostUnplacedIsPlacedLater(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-006", "a lost allocation without a node at first is not replaced before the promotion")
 	v1 := rvJob(3, rvUpdate(1, 1))
 	v2 := rvNext(v1)
 	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1})
@@ -253,7 +252,6 @@ func TestReconciler_Review_LostUnplacedIsPlacedLater(t *testing.T) {
 // lost allocation is replaced with the version it ran.
 func TestReconciler_Review_LostUnplacedIsPlacedLaterAtGate(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-006", "a lost allocation without a node at first is not replaced before the approval")
 	v1 := rvJob(3, rvUpdate(1, 0))
 	v2 := rvNext(v1)
 	d := rvWaiting(v2)
@@ -261,6 +259,23 @@ func TestReconciler_Review_LostUnplacedIsPlacedLaterAtGate(t *testing.T) {
 		rvAlloc(v1, 0), rvAlloc(v1, 1, rvStoppedLost(time.Now())), rvAlloc(v1, 2),
 	}}.run(t)
 	must.Eq(t, []int{1}, rvPlaced(r))
+}
+
+// Count 2 with a paused deployment. web[1] had to migrate, and no node had room
+// for its replacement. It is placed later, before the deployment goes on. A
+// place that a scale up added waits as before.
+func TestReconciler_Review_MigratedUnplacedIsPlacedLater(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(3, rvUpdate(1, 0))
+	d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 2})
+	d.Status = structs.DeploymentStatusPaused
+	migrated := rvAlloc(job, 1, func(a *structs.Allocation) {
+		a.DesiredStatus, a.ClientStatus = structs.AllocDesiredStatusStop, structs.AllocClientStatusComplete
+		a.DesiredDescription = allocMigrating
+	})
+	r := rvCase{job: job, deployment: d, allocs: []*structs.Allocation{rvAlloc(job, 0), migrated}}.run(t)
+	must.Eq(t, []int{1}, rvPlaced(r))
+	must.Eq(t, migrated, r.place[0].previousAlloc)
 }
 
 // rvWaiting returns the deployment of job that waits for approval.
@@ -726,7 +741,6 @@ func TestReconciler_Review_GateLostWithLowerCount(t *testing.T) {
 // it waited for replaces the lost allocation.
 func TestReconciler_Review_GateLostWithStopAfter(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-022", "with stop_after_client_disconnect a lost allocation is not replaced at the gate")
 	now := time.Now()
 	v1 := rvJob(3, rvUpdate(1, 0), rvStopAfter(90*time.Second))
 	v2 := rvNext(v1)

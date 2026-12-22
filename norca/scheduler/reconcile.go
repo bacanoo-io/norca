@@ -634,6 +634,13 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	// * The place is not held by a delayed stop_after_client_disconnect alloc
 	// * An alloc was lost
 	place, heldPlaces := a.computePlacements(tg, nameIndex, untainted, migrate, rescheduleNow, lost.difference(replacedLost, held), isCanarying, len(held))
+
+	// deploymentPlaceReady tracks whether the deployment is in a state where
+	// placements can be made without any other consideration.
+	deploymentPlaceReady := !a.deploymentPaused && !a.deploymentFailed && !isCanarying
+	if !deploymentPlaceReady {
+		replaceUnplaced(place, all.filterByUnplaced(a.job))
+	}
 	if a.gateHold {
 		keepPreviousVersions(place)
 	}
@@ -646,11 +653,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 		markOutsideDeployment(a.jobID, place, tg.Count-dstate.ScaleAdded)
 	}
 
-	// deploymentPlaceReady tracks whether the deployment is in a state where
-	// placements can be made without any other consideration.
-	deploymentPlaceReady := !a.deploymentPaused && !a.deploymentFailed && !isCanarying
-
-	underProvisionedBy = a.computeReplacements(deploymentPlaceReady, desiredChanges, place, rescheduleNow, lost, underProvisionedBy)
+	underProvisionedBy = a.computeReplacements(deploymentPlaceReady, desiredChanges, place, rescheduleNow, underProvisionedBy)
 
 	if deploymentPlaceReady {
 		a.computeDestructiveUpdates(destructive, underProvisionedBy, desiredChanges, tg)
@@ -933,13 +936,25 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup,
 	return place, max(0, min(held, group.Count-existing))
 }
 
+// replaceUnplaced makes the empty places of the group that had an allocation of
+// unplaced its replacements (Norca). An empty place waits for the deployment, a
+// replacement does not.
+func replaceUnplaced(place []allocPlaceResult, unplaced map[string]*structs.Allocation) {
+	for i := range place {
+		p := &place[i]
+		if old := unplaced[p.name]; old != nil && p.previousAlloc == nil {
+			p.previousAlloc, p.minJobVersion, p.unplaced = old, old.Job.Version, true
+		}
+	}
+}
+
 // computeReplacements either applies the placements calculated by computePlacements,
 // or computes more placements based on whether the deployment is ready for placement
 // and if the placement is already rescheduling or part of a failed deployment.
 // The input deploymentPlaceReady is calculated as the deployment is not paused, failed, or canarying.
 // It returns the number of allocs still needed.
 func (a *allocReconciler) computeReplacements(deploymentPlaceReady bool, desiredChanges *structs.DesiredUpdates,
-	place []allocPlaceResult, rescheduleNow, lost allocSet, underProvisionedBy int) int {
+	place []allocPlaceResult, rescheduleNow allocSet, underProvisionedBy int) int {
 
 	// Disconnecting allocs are not failing, but are included in rescheduleNow.
 	// Create a new set that only includes the actual failures and compute
@@ -976,16 +991,15 @@ func (a *allocReconciler) computeReplacements(deploymentPlaceReady bool, desired
 	// If allocs have been lost, determine the number of replacements that are needed
 	// and add placements to the result for the lost allocs.
 	//
-	// (Norca) They are the placements marked lost. The list starts with the
+	// (Norca) They are the placements marked lost, and those of an earlier
+	// evaluation that found no node. The list starts with the
 	// reschedulings, which the loop below places: a slice of its head placed
 	// a rescheduling twice and a lost allocation not at all (review finding
 	// SCH-3).
-	if len(lost) != 0 {
-		for _, p := range place {
-			if p.lost {
-				desiredChanges.Place++
-				a.result.place = append(a.result.place, p)
-			}
+	for _, p := range place {
+		if p.lost || p.unplaced {
+			desiredChanges.Place++
+			a.result.place = append(a.result.place, p)
 		}
 	}
 
@@ -994,7 +1008,7 @@ func (a *allocReconciler) computeReplacements(deploymentPlaceReady bool, desired
 	// above already.
 	if a.deploymentFailed {
 		for _, p := range outsideDeployment(place, 0) {
-			if !p.lost {
+			if !p.lost && !p.unplaced {
 				desiredChanges.Place++
 				a.result.place = append(a.result.place, p)
 			}

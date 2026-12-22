@@ -386,6 +386,8 @@ BUG FIXES:
 
 * scheduler: A canary that was lost while no node had room is placed when a node has room. The stopped one still counted, and the deployment could not be promoted. A canary whose client disconnects or comes back makes no allocation of the old version stop, and no second canary start.
 
+* scheduler: An allocation that was lost or had to migrate while no node had room is replaced as soon as one has, also while canaries wait for their promotion, the deployment is paused or a version waits for approval. The group ran with fewer allocations until then.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.

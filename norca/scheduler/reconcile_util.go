@@ -13,6 +13,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -83,6 +84,10 @@ type allocPlaceResult struct {
 	reschedule    bool
 	lost          bool
 
+	// unplaced (Norca): the replacement of an allocation that was lost or
+	// migrated before, when no node had room for it.
+	unplaced bool
+
 	downgradeNonCanary bool
 	minJobVersion      uint64
 
@@ -106,7 +111,9 @@ func (a allocPlaceResult) IsRescheduling() bool                    { return a.re
 func (a allocPlaceResult) StopPreviousAlloc() (bool, string)       { return false, "" }
 func (a allocPlaceResult) DowngradeNonCanary() bool                { return a.downgradeNonCanary }
 func (a allocPlaceResult) MinJobVersion() uint64                   { return a.minJobVersion }
-func (a allocPlaceResult) PreviousLost() bool                      { return a.lost }
+func (a allocPlaceResult) PreviousLost() bool {
+	return a.lost || a.unplaced && a.previousAlloc.ClientStatus == structs.AllocClientStatusLost
+}
 
 // allocDestructiveResult contains the information required to do a destructive
 // update. Destructive changes should be applied atomically, as in the old alloc
@@ -249,6 +256,27 @@ func (a allocSet) stopOrder() []*structs.Allocation {
 	allocs := a.nameOrder()
 	slices.Reverse(allocs)
 	return allocs
+}
+
+// filterByUnplaced returns the allocations of the set that were stopped because
+// they were lost or had to migrate, and that no other one replaced, since no node
+// had room (Norca). It is by name, as only the newest one of a name can miss its
+// replacement. Canaries are left out: they are placed anew as canaries.
+func (a allocSet) filterByUnplaced(job *structs.Job) map[string]*structs.Allocation {
+	unplaced := make(map[string]*structs.Allocation)
+	for _, alloc := range a.nameOrder() {
+		if alloc.Job.CreateIndex != job.CreateIndex || alloc.DeploymentStatus.IsCanary() {
+			continue
+		}
+		if newest := unplaced[alloc.Name]; newest == nil || newest.CreateIndex <= alloc.CreateIndex {
+			unplaced[alloc.Name] = alloc
+		}
+	}
+	maps.DeleteFunc(unplaced, func(_ string, alloc *structs.Allocation) bool {
+		return !alloc.ServerTerminalStatus() || alloc.NextAllocation != "" ||
+			alloc.DesiredDescription != allocLost && alloc.DesiredDescription != allocMigrating
+	})
+	return unplaced
 }
 
 // countBelow returns how many allocations of the set have an index below limit
