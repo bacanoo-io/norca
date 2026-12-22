@@ -379,9 +379,11 @@ func (a allocSet) filterByTainted(taintedNodes map[string]*structs.Node, serverS
 		}
 
 		if alloc.TerminalStatus() && !reconnect {
-			// Terminal allocs, if supportsDisconnectedClient and not reconnect,
-			// are probably stopped replacements and should be ignored
-			if supportsDisconnectedClients {
+			// Allocs the servers stopped, if supportsDisconnectedClient and
+			// not reconnect, are probably stopped replacements and should be
+			// ignored. (Norca) One that ended by itself is not: it failed and
+			// is rescheduled, or did the work of its batch job.
+			if supportsDisconnectedClients && alloc.ServerTerminalStatus() {
 				ignore[alloc.ID] = alloc
 				continue
 			}

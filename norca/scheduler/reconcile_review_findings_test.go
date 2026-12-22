@@ -26,7 +26,6 @@ import (
 // seconds.
 func TestReconciler_Review_MaxDisconnectFailedAllocKeepsRescheduleDelay(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-001", "a failed allocation of a group with max_client_disconnect is replaced at once")
 	now := time.Now()
 	job := rvJob(1, rvMaxDisconnect(time.Hour))
 	r := rvCase{job: job, now: now, allocs: []*structs.Allocation{rvAlloc(job, 0, rvFailedAt(now))}}.run(t)
@@ -39,7 +38,6 @@ func TestReconciler_Review_MaxDisconnectFailedAllocKeepsRescheduleDelay(t *testi
 // max_client_disconnect.
 func TestReconciler_Review_MaxDisconnectFailedAllocNoReschedule(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-001", "a group with max_client_disconnect reschedules although rescheduling is disabled")
 	now := time.Now()
 	job := rvJob(1, rvMaxDisconnect(time.Hour), func(tg *structs.TaskGroup) {
 		tg.ReschedulePolicy = &structs.ReschedulePolicy{}
@@ -52,7 +50,6 @@ func TestReconciler_Review_MaxDisconnectFailedAllocNoReschedule(t *testing.T) {
 // again.
 func TestReconciler_Review_MaxDisconnectCompletedBatchNotRunAgain(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-001", "a completed batch allocation of a group with max_client_disconnect runs again")
 	job := rvJob(1, rvMaxDisconnect(time.Hour))
 	job.Type = structs.JobTypeBatch
 	done := rvAlloc(job, 0, func(a *structs.Allocation) {
@@ -747,4 +744,26 @@ func TestServiceSched_Review_BlockedNextToFollowup(t *testing.T) {
 		statuses = append(statuses, e.Status)
 	}
 	must.SliceContains(t, statuses, structs.EvalStatusBlocked)
+}
+
+// Count 1: the client of web[0] was disconnected, and its replacement failed
+// in the meantime. The client comes back with web[0] running: web[0] stays, the
+// failed one stops, also when it is due to be rescheduled, and nothing is
+// placed.
+func TestReconciler_Review_ReconnectStopsFailedReplacement(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	for name, failedAt := range map[string]time.Time{"waits": now, "is due": now.Add(-time.Hour)} {
+		job := rvJob(1, rvMaxDisconnect(2*time.Hour))
+		original := rvAlloc(job, 0, rvUnknownSince(now.Add(-time.Hour)))
+		original.ClientStatus = structs.AllocClientStatusRunning
+		failed := rvAlloc(job, 0, rvFailedAt(failedAt))
+		rvReplacedBy(original, failed)
+		r := rvCase{job: job, now: now, allocs: []*structs.Allocation{original, failed}}.run(t)
+		must.Len(t, 0, r.place, must.Sprint(name))
+		must.Len(t, 1, r.stop, must.Sprint(name))
+		must.Eq(t, failed.ID, r.stop[0].alloc.ID, must.Sprint(name))
+		must.MapLen(t, 0, r.desiredFollowupEvals, must.Sprint(name))
+		must.MapLen(t, 1, r.reconnectUpdates, must.Sprint(name))
+	}
 }

@@ -11,6 +11,7 @@ package scheduler
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -467,6 +468,11 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 		disconnecting = disconnecting.difference(stop)
 		reconnecting = reconnecting.difference(stop)
 		ignore = ignore.difference(stop)
+		rescheduleNow = rescheduleNow.difference(stop)
+		rescheduleLater = slices.DeleteFunc(rescheduleLater, func(later *delayedRescheduleInfo) bool {
+			_, stopped := stop[later.allocID]
+			return stopped
+		})
 
 		// Validate and add reconnecting allocations to the plan so they are
 		// logged.
@@ -1261,14 +1267,13 @@ func (a *allocReconciler) reconcileReconnecting(reconnecting allocSet, all alloc
 				}
 			} else {
 				// The reconnecting allocation is preferred, so stop this
-				// replacement, but avoid re-stopping stopped allocs
-				if replacementAlloc.ClientStatus != structs.AllocClientStatusFailed {
-					stop[replacementAlloc.ID] = replacementAlloc
-					a.result.stop = append(a.result.stop, allocStopResult{
-						alloc:             replacementAlloc,
-						statusDescription: allocReconnected,
-					})
-				}
+				// replacement. (Norca) One that failed as well: it would
+				// be rescheduled, or keep a place of the group.
+				stop[replacementAlloc.ID] = replacementAlloc
+				a.result.stop = append(a.result.stop, allocStopResult{
+					alloc:             replacementAlloc,
+					statusDescription: allocReconnected,
+				})
 			}
 		}
 	}
