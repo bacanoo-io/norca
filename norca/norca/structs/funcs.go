@@ -280,6 +280,13 @@ func AllocsFit(node *Node, allocs []*Allocation, netIdx *NetworkIndex, checkDevi
 		if accounter.AddAllocs(allocs) {
 			return false, "device oversubscribed", used, nil
 		}
+		// A device can fail or go away while an allocation has it. A new
+		// allocation must not get such a one.
+		for _, alloc := range allocs {
+			if alloc.CreateIndex == 0 && !alloc.ClientTerminalStatus() && !accounter.HasDevicesOf(alloc) {
+				return false, "device missing or unhealthy", used, nil
+			}
+		}
 	}
 
 	// Allocations fit!

@@ -336,7 +336,6 @@ func TestAllocsFit_GroupAndTaskPorts(t *testing.T) {
 // device must not pass.
 func TestAllocsFit_UnusableDevice(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-011: unhealthy and missing devices pass the check of the plan applier")
 
 	sick, _, _, _ := AllocsFit(sumNode(), []*Allocation{withDevices(sumAlloc("a", 1, 1, 1), "sick")}, nil, true)
 	gone, _, _, _ := AllocsFit(sumNode(), []*Allocation{withDevices(sumAlloc("a", 1, 1, 1), "gone")}, nil, true)

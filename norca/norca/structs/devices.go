@@ -106,6 +106,28 @@ func (d *DeviceAccounter) AddAllocs(allocs []*Allocation) (collision bool) {
 	return
 }
 
+// HasDevicesOf returns whether the node has every device instance of the allocation,
+// healthy (Norca).
+func (d *DeviceAccounter) HasDevicesOf(alloc *Allocation) bool {
+	if alloc.AllocatedResources == nil {
+		return true
+	}
+	for _, task := range alloc.AllocatedResources.Tasks {
+		for _, device := range task.Devices {
+			model := d.Devices[*device.ID()]
+			for _, id := range device.DeviceIDs {
+				if model == nil {
+					return false
+				}
+				if _, ok := model.Instances[id]; !ok {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // AddReserved marks the device instances in the passed device reservation as
 // used and returns if there is a collision.
 func (d *DeviceAccounter) AddReserved(res *AllocatedDeviceResource) (collision bool) {
