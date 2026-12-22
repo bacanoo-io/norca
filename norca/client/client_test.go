@@ -1488,8 +1488,6 @@ func TestClient_UpdateNodeFromDevicesAccumulates(t *testing.T) {
 
 }
 
-// TestClient_UpdateNodeFromFingerprintKeepsConfig asserts manually configured
-// network interfaces take precedence over fingerprinted ones.
 // TestClient_ReservedCoresTakeCPU: the node reports the MHz of its reserved cores as
 // reserved, or those of reserved.cpu when they are more.
 func TestClient_ReservedCoresTakeCPU(t *testing.T) {
@@ -1530,6 +1528,8 @@ func TestClient_ReservedCoresFollowTheTotal(t *testing.T) {
 	}
 }
 
+// TestClient_UpdateNodeFromFingerprintKeepsConfig asserts manually configured
+// network interfaces take precedence over fingerprinted ones.
 func TestClient_UpdateNodeFromFingerprintKeepsConfig(t *testing.T) {
 	ci.Parallel(t)
 	if runtime.GOOS != "linux" {
