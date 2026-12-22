@@ -48,7 +48,7 @@ func BenchmarkBlockedEvals_NobodyWaits(b *testing.B) {
 }
 
 // BenchmarkBlockedEvals_All is the time for all evaluations of so many jobs to be
-// blocked, as on a new leader, and for a change of capacity to unblock them all.
+// blocked, as on a new leader, and for one change to unblock them all.
 func BenchmarkBlockedEvals_All(b *testing.B) {
 	for _, count := range []int{1000, 10000} {
 		evals := make([]*structs.Evaluation, count)
@@ -61,6 +61,7 @@ func BenchmarkBlockedEvals_All(b *testing.B) {
 				ClassExhausted:     map[string]int{"large": 100},
 				DimensionExhausted: map[string]int{"memory": 100},
 				ResourcesExhausted: map[string]*structs.Resources{"web": {CPU: 500, MemoryMB: 256}},
+				NodesExhausted:     100,
 			}}
 			evals[i] = eval
 		}
@@ -85,7 +86,7 @@ func BenchmarkBlockedEvals_All(b *testing.B) {
 				blockAll()
 				b.StartTimer()
 				// No evaluation is behind the index 0 of this change.
-				blocked.unblock("v1:1", "", 0)
+				blocked.UnblockWaiting([]blockedWait{preemptionWait(evals[0].Type)}, 0)
 				b.StopTimer()
 				if n := blocked.Stats().TotalBlocked; n != 0 {
 					b.Fatalf("%d evaluations still wait", n)
