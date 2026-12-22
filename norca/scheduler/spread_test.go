@@ -708,6 +708,29 @@ func TestEvenSpreadScoreBoost_ZeroCount(t *testing.T) {
 			expected: map[string]float64{"a": 1.0, "b": -1.0, "c": -1.0},
 		},
 		{
+			name:     "one value emptied and one not used yet",
+			existing: map[string]uint64{"a": 1, "b": 2},
+			cleared:  map[string]uint64{"a": 1},
+			expected: map[string]float64{"c": 1.0},
+		},
+		{
+			name:     "every value emptied",
+			existing: map[string]uint64{"a": 1, "b": 1},
+			cleared:  map[string]uint64{"a": 1, "b": 1},
+			expected: map[string]float64{"a": -1.0, "c": -1.0},
+		},
+		{
+			name:     "the only value emptied",
+			existing: map[string]uint64{"a": 1},
+			cleared:  map[string]uint64{"a": 1},
+			expected: map[string]float64{"a": -1.0},
+		},
+		{
+			name:     "even counts and a value not used yet",
+			existing: map[string]uint64{"a": 1, "b": 1},
+			expected: map[string]float64{"c": 1.0},
+		},
+		{
 			name:     "even counts",
 			existing: map[string]uint64{"a": 1, "b": 1},
 			expected: map[string]float64{"a": -1.0, "b": -1.0},
