@@ -6611,13 +6611,9 @@ func TestServiceSched_Migrate_CanaryStatus(t *testing.T) {
 
 	// Now test that all node1 allocs are migrated while preserving Version and Canary info
 	{
-		// FIXME: This is a bug, we ought to reschedule canaries in this case but don't
-		rescheduleCanary := false
-
-		expectedMigrations := 3
-		if rescheduleCanary {
-			expectedMigrations++
-		}
+		// (Norca) The canary is replaced too, although no allocation of the
+		// version before runs any more.
+		expectedMigrations := 4
 
 		ws := memdb.NewWatchSet()
 		allocs, err := h.State.AllocsByJob(ws, job.Namespace, job.ID, true)
@@ -6645,12 +6641,11 @@ func TestServiceSched_Migrate_CanaryStatus(t *testing.T) {
 			require.Equal(t, node2.ID, a.NodeID)
 			require.Equal(t, deployment.ID, a.DeploymentID)
 		}
-		if rescheduleCanary {
-			require.Equal(t, structs.AllocDesiredStatusRun, node2Allocs[3].DesiredStatus)
-			require.Equal(t, uint64(1), node2Allocs[3].Job.Version)
-			require.Equal(t, node2.ID, node2Allocs[3].NodeID)
-			require.Equal(t, updateDeployment, node2Allocs[3].DeploymentID)
-		}
+		require.Equal(t, structs.AllocDesiredStatusRun, node2Allocs[3].DesiredStatus)
+		require.Equal(t, uint64(1), node2Allocs[3].Job.Version)
+		require.True(t, node2Allocs[3].DeploymentStatus.IsCanary())
+		require.Equal(t, node2.ID, node2Allocs[3].NodeID)
+		require.Equal(t, updateDeployment, node2Allocs[3].DeploymentID)
 	}
 }
 

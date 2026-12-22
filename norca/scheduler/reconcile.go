@@ -764,10 +764,12 @@ func (a *allocReconciler) initializeDeploymentState(group string, tg *structs.Ta
 }
 
 // If we have destructive updates, and have fewer canaries than is desired, we need to create canaries.
+// (Norca) One that is lost is placed again also when nothing of the version before is
+// left to update: the deployment waits for its canaries.
 func (a *allocReconciler) requiresCanaries(tg *structs.TaskGroup, dstate *structs.DeploymentState, destructive, canaries allocSet) bool {
 	canariesPromoted := dstate != nil && dstate.Promoted
 	return tg.Update != nil &&
-		len(destructive) != 0 &&
+		(len(destructive) != 0 || hasUnpromotedCanaries(dstate)) &&
 		len(canaries) < tg.Update.Canary &&
 		!canariesPromoted
 }
@@ -1223,13 +1225,13 @@ func (a *allocReconciler) isDeploymentComplete(groupName string, untainted, dest
 
 	// Final check to see if the deployment is complete is to ensure everything is healthy
 	if dstate, ok := a.deployment.TaskGroups[groupName]; ok {
+		partOf, _ := untainted.filterByDeployment(a.deployment.ID)
 		if dstate.HealthyAllocs < max(dstate.DesiredTotal, dstate.DesiredCanaries) || // Make sure we have enough healthy allocs
 			(dstate.DesiredCanaries > 0 && !dstate.Promoted) { // Make sure we are promoted if we have canaries
 			complete = false
 		}
 		// (Norca) The count of the healthy ones holds also those that were
 		// lost or migrated since, so it does not say that all that run are.
-		partOf, _ := untainted.filterByDeployment(a.deployment.ID)
 		for _, alloc := range partOf {
 			if !alloc.DeploymentStatus.IsHealthy() {
 				complete = false

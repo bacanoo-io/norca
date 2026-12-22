@@ -582,3 +582,26 @@ func TestReconciler_Review_UnknownAboveCount(t *testing.T) {
 	r = rvCase{job: job, allocs: []*structs.Allocation{unknown}}.run(t)
 	must.Eq(t, []int{}, rvPlaced(r))
 }
+
+// One of two canaries was lost and had no room, and all of the version before are lost
+// too. When there is room one evaluation places the canary as well.
+func TestReconciler_Review_LostCanaryWithoutOldOnes(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(2, rvUpdate(1, 2))
+	v2 := rvNext(v1)
+	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 2, DesiredCanaries: 2, PlacedAllocs: 2})
+	r := rvCase{job: v2, deployment: d, allocs: []*structs.Allocation{
+		rvAlloc(v1, 0, rvStoppedLost(time.Now())), rvAlloc(v1, 1, rvStoppedLost(time.Now())),
+		rvAlloc(v2, 0, rvInDeployment(d, nil, true)),
+		rvAlloc(v2, 1, rvInDeployment(d, nil, true), rvStoppedLost(time.Now())),
+	}}.run(t)
+	canaries := []int{}
+	for _, p := range r.place {
+		if p.canary {
+			canaries = append(canaries, int(allocNameToIndex(p.name)))
+		}
+	}
+	must.Eq(t, []int{1}, canaries)
+	must.Eq(t, []int{0, 1, 1}, rvPlaced(r))
+	must.Len(t, 0, r.deploymentUpdates)
+}
