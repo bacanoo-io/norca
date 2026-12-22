@@ -12865,6 +12865,12 @@ type Plan struct {
 	// Plan. The leader will wait to evaluate the plan until its StateStore
 	// has reached at least this index.
 	SnapshotIndex uint64
+
+	// Steps are the IDs of the allocations of the plan in the order in which
+	// the scheduler stopped, preempted and placed them. The maps by node do
+	// not tell it, and a colocate or separate rule holds for the allocations
+	// that were there when one was placed (Norca).
+	Steps []string
 }
 
 func (p *Plan) GoString() string {
@@ -12964,6 +12970,7 @@ func (p *Plan) AppendStoppedAlloc(alloc *Allocation, desiredDesc, clientStatus, 
 	node := alloc.NodeID
 	existing := p.NodeUpdate[node]
 	p.NodeUpdate[node] = append(existing, newAlloc)
+	p.Steps = append(p.Steps, alloc.ID)
 }
 
 // AppendPreemptedAlloc is used to append an allocation that's being preempted to the plan.
@@ -12993,6 +13000,7 @@ func (p *Plan) AppendPreemptedAlloc(alloc *Allocation, preemptingAllocID string)
 	node := alloc.NodeID
 	existing := p.NodePreemptions[node]
 	p.NodePreemptions[node] = append(existing, newAlloc)
+	p.Steps = append(p.Steps, alloc.ID)
 }
 
 // AppendUnknownAlloc marks an allocation as unknown.
@@ -13002,6 +13010,7 @@ func (p *Plan) AppendUnknownAlloc(alloc *Allocation) {
 
 	existing := p.NodeAllocation[alloc.NodeID]
 	p.NodeAllocation[alloc.NodeID] = append(existing, alloc)
+	p.Steps = append(p.Steps, alloc.ID)
 }
 
 func (p *Plan) PopUpdate(alloc *Allocation) {
@@ -13013,6 +13022,17 @@ func (p *Plan) PopUpdate(alloc *Allocation) {
 			p.NodeUpdate[alloc.NodeID] = existing
 		} else {
 			delete(p.NodeUpdate, alloc.NodeID)
+		}
+		p.withdrawStep(alloc.ID)
+	}
+}
+
+// withdrawStep takes the last step with the allocation out of the plan.
+func (p *Plan) withdrawStep(allocID string) {
+	for i := len(p.Steps) - 1; i >= 0; i-- {
+		if p.Steps[i] == allocID {
+			p.Steps = slices.Delete(p.Steps, i, i+1)
+			return
 		}
 	}
 }
@@ -13039,6 +13059,7 @@ func (p *Plan) WithdrawStoppedAlloc(alloc *Allocation, desiredDesc string) bool 
 		} else {
 			p.NodeUpdate[alloc.NodeID] = rest
 		}
+		p.withdrawStep(alloc.ID)
 		return true
 	}
 	return false
@@ -13054,6 +13075,7 @@ func (p *Plan) AppendAlloc(alloc *Allocation, job *Job) {
 	alloc.Job = job
 
 	p.NodeAllocation[node] = append(existing, alloc)
+	p.Steps = append(p.Steps, alloc.ID)
 }
 
 // IsNoOp checks if this plan would do nothing

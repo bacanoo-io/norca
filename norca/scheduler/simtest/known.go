@@ -147,15 +147,6 @@ func OpenFindings() []Finding {
 			},
 		},
 		{
-			ID:    "SR0-011",
-			What:  "the plan applier checks required separate and colocate rules after all stops and in the order of the node IDs, not as they were placed",
-			Kinds: []string{"P8/plan"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				p := s.Turn.Plan
-				return len(p.NodeAllocation)+len(p.NodeUpdate) > 1 && hasNeighbourRule(p.Job)
-			},
-		},
-		{
 			ID:    "SR4-006",
 			What:  "a system job with cores that a quota refuses gets no blocked evaluation",
 			Kinds: []string{"P9/forgotten", "P9/unplaced", "P9/restless"},
@@ -246,19 +237,6 @@ func OpenFindings() []Finding {
 
 func perNode(job *structs.Job) bool {
 	return job.Type == structs.JobTypeSystem || job.Type == structs.JobTypeSysBatch
-}
-
-// hasNeighbourRule says whether a group of the job has a required colocate or
-// separate rule.
-func hasNeighbourRule(job *structs.Job) bool {
-	for _, tg := range job.TaskGroups {
-		for _, rule := range slices.Concat(tg.Colocate, tg.Separate) {
-			if rule.Required {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // turnJob returns the job of the last evaluation as the scheduler saw it.

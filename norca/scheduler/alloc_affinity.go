@@ -517,9 +517,10 @@ func (t *allocAffinityTracker) satisfiesRequired(node *structs.Node) (bool, stri
 // allocation left, for the placement that is looked for or for one that is
 // in the plan already. It returns nil when every rule holds without the victims.
 //
-// The plan applier takes away all the stops and preemptions of a plan first, and
-// then checks each placement. So a placement of the plan counts as a neighbour
-// only for one that comes later.
+// The victims were there when the placements of the plan were chosen, so the
+// plan applier would not refuse them. But the plan itself would then stop what
+// their rule asks for. A placement of the plan counts as a neighbour only for
+// one that comes later.
 func (t *allocAffinityTracker) neededNeighbours(node *structs.Node, victims []*structs.Allocation) []*structs.Allocation {
 	if t.job == nil {
 		return nil

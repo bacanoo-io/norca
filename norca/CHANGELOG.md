@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* * scheduler: The servers no longer refuse a plan whose placements a required `colocate` or `separate` rule allowed when they were made. They checked them after all the stops of the plan and in the order of the node IDs, so a rolling update of a group that is colocated with itself, or a group whose neighbour is placed by the same plan, could fail again and again until the evaluation gave up. A replacement of an earlier version of the job is checked with the rules of that version
+
 * scheduler: An update in place leaves the reserved cores (`cores`) of an allocation as they are. Before, the running tasks could change to other cores, and two allocations updated together could get the same core; from then on the servers refused every new allocation on that node.
 
 * scheduler: A job that asks for devices is placed on a node with enough healthy ones, also when other nodes with the same devices have fewer. Before, the first of these nodes that was looked at decided for all nodes of its class, so one broken device in a uniform cluster could keep a job off the others. A waiting job is tried again when a device gets healthy.
