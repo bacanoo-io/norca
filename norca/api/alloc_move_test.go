@@ -80,7 +80,7 @@ func TestAllocations_Move_Request(t *testing.T) {
 		TargetNodeID: "n2", TargetNodeName: "n-2", TargetDatacenter: "dc2",
 		HintDatacenter: "dc2",
 		Scored:         true, ScoreBefore: 0.5, ScoreAfter: -0.25,
-		Forced: true, Moved: true, Warnings: []string{"w"},
+		Forced: true, Moved: true, Warnings: []string{"w"}, Unchecked: []string{"u"},
 		RequestedBy: "me", EvalID: "e1",
 	}
 	bodies := make(chan map[string]any, 2)

@@ -62,6 +62,9 @@ type allocMoveStub struct {
 	stale     *api.Allocation
 	jobAllocs []*api.AllocationListStub
 
+	// failReads is how many reads of single allocations fail.
+	failReads int
+
 	// eval is the evaluation of the move, nextEval the one after it.
 	eval, nextEval *api.Evaluation
 	jobEvals       []*api.Evaluation
@@ -160,6 +163,9 @@ func (s *allocMoveStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(s.result)
+	case strings.HasPrefix(path, "allocation/") && s.failReads > 0:
+		s.failReads--
+		http.Error(w, "No cluster leader", http.StatusInternalServerError)
 	case path == "allocation/"+moveAllocID && s.stale != nil:
 		reply(s.stale)
 		s.stale = nil
@@ -211,6 +217,20 @@ func notPlaced(s *allocMoveStub) {
 	s.allocs[moveAllocID].NextAllocation = ""
 	delete(s.allocs, moveReplacementID)
 	s.jobAllocs = []*api.AllocationListStub{s.allocs[moveAllocID].Stub()}
+}
+
+// oldLink gives the allocation the link to a replacement from before the move,
+// which was placed on the target while the client was disconnected and stopped once
+// it was back.
+func oldLink(s *allocMoveStub) {
+	s.allocs[moveAllocID].NextAllocation = moveLaterID
+	s.allocs[moveLaterID] = &api.Allocation{
+		ID: moveLaterID, Namespace: "team", JobID: "web", TaskGroup: "g", Name: "web.g[0]",
+		NodeID: moveTargetNodeID, NodeName: "n-2", PreviousAllocation: moveAllocID,
+		DesiredStatus: api.AllocDesiredStatusStop, ClientStatus: api.AllocClientStatusComplete,
+		CreateIndex: moveIndex - 50, ModifyIndex: moveIndex - 40,
+	}
+	s.jobAllocs = append(s.jobAllocs, s.allocs[moveLaterID].Stub())
 }
 
 // stillRuns leaves the allocation running, marked or not.
@@ -372,8 +392,7 @@ func TestAllocMoveCommand_Run(t *testing.T) {
 
 // TestAllocMoveCommand_ACL moves an allocation with the rights the help names, on
 // servers with nodes that only the state knows. The group has a CSI volume with
-// requested topologies only, so the text of the servers about it is the one the
-// command looks for.
+// requested topologies only, which the servers cannot check.
 func TestAllocMoveCommand_ACL(t *testing.T) {
 	ci.Parallel(t)
 
@@ -448,6 +467,7 @@ func TestAllocMoveCommand_Moved(t *testing.T) {
 		args  []string
 		body  api.AllocMoveOptions
 		out   []string
+		not   string
 	}{
 		{
 			name: "node, a full ID needs no node:read",
@@ -500,13 +520,13 @@ func TestAllocMoveCommand_Moved(t *testing.T) {
 			name: "forced, with a warning of another kind",
 			setup: func(s *allocMoveStub) {
 				s.result.Forced = true
-				s.result.Warnings = []string{"starts over", "CSI volume v has requested topologies only: the checks cannot tell"}
+				s.result.Warnings, s.result.Unchecked = []string{"starts over"}, []string{"the volume"}
 			},
 			args: []string{"-force"},
 			body: api.AllocMoveOptions{Force: true},
 			out: []string{
 				"Accepted with -force:\n  * starts over\n",
-				"Not checked:\n  * CSI volume v has requested topologies only",
+				"Not checked:\n  * the volume",
 			},
 		},
 		{
@@ -520,9 +540,36 @@ func TestAllocMoveCommand_Moved(t *testing.T) {
 			setup: func(s *allocMoveStub) {
 				replacementOn(moveOldNodeID, "n-1")(s)
 				s.allocs[moveReplacementID].NextAllocation = moveLaterID
-				s.allocs[moveLaterID] = &api.Allocation{ID: moveLaterID, NodeID: moveTargetNodeID, NodeName: "n-2"}
+				s.allocs[moveLaterID] = &api.Allocation{
+					ID: moveLaterID, NodeID: moveTargetNodeID, NodeName: "n-2", CreateIndex: moveIndex + 5,
+				}
 			},
 			out: []string{"replacement c3c3c3c3 is placed on n-2"},
+		},
+		{
+			// The first read of the allocation was older than its link.
+			name: "the link is only in the replacement",
+			setup: func(s *allocMoveStub) {
+				notLinked(s)
+				s.allocs[moveReplacementID].PreviousAllocation = moveAllocID
+			},
+			out: []string{"replacement b2b2b2b2 is placed on n-2"},
+			not: "did not move with it",
+		},
+		{
+			name: "a link from before the move, and a replacement without a link",
+			setup: func(s *allocMoveStub) {
+				notLinked(s)
+				oldLink(s)
+			},
+			out: []string{"replacement b2b2b2b2 is placed on n-2", "the data of its ephemeral disk did not move with it"},
+		},
+		{
+			name: "links in a circle",
+			setup: func(s *allocMoveStub) {
+				s.allocs[moveReplacementID].NextAllocation = moveReplacementID
+			},
+			out: []string{"replacement b2b2b2b2 is placed on n-2"},
 		},
 		{
 			name: "without the link, and replaced since",
@@ -562,6 +609,9 @@ func TestAllocMoveCommand_Moved(t *testing.T) {
 			must.StrContains(t, out, "Monitoring evaluation \"e1e1e1e1\"")
 			for _, want := range tc.out {
 				must.StrContains(t, out, want)
+			}
+			if tc.not != "" {
+				must.StrNotContains(t, out, tc.not)
 			}
 		})
 	}
@@ -604,7 +654,7 @@ func TestAllocMoveCommand_NotOnTarget(t *testing.T) {
 			name:   "back on its node",
 			setup:  replacementOn(moveOldNodeID, "n-1"),
 			args:   []string{"-node", moveTargetNodeID},
-			want:   []string{"moved, but not to the target: placed on n-1 (11111111)", "the node it came from"},
+			want:   []string{"moved, but not to the target: placed on n-1 (11111111)", "the node it came from", "could not take it any more"},
 			placed: true,
 		},
 		{
@@ -691,9 +741,57 @@ func TestAllocMoveCommand_NotOnTarget(t *testing.T) {
 			want: []string{"stopped, but no replacement was found"},
 		},
 		{
+			// The candidate replaces another allocation, which is older than the
+			// move, or gone.
+			name: "replacements of other allocations",
+			setup: func(s *allocMoveStub) {
+				notPlaced(s)
+				add := func(id, previous string, index uint64) {
+					s.allocs[id] = &api.Allocation{
+						ID: id, TaskGroup: "g", Name: "web.g[0]", NodeID: moveTargetNodeID, PreviousAllocation: previous, CreateIndex: index,
+					}
+					s.jobAllocs = append(s.jobAllocs, s.allocs[id].Stub())
+				}
+				const older, first, second, orphan = "d1d1d1d1", "d2d2d2d2", "d3d3d3d3", "d4d4d4d4"
+				add(older, "", moveIndex-5)
+				add(first, older, moveIndex+1)
+				add(second, first, moveIndex+2)
+				add(orphan, "d5d5d5d5", moveIndex+3)
+			},
+			want: []string{"stopped, but no replacement was found"},
+		},
+		{
+			name: "a link from before the move, and blocked",
+			setup: func(s *allocMoveStub) {
+				notPlaced(s)
+				oldLink(s)
+				blockedEval("g")(s)
+			},
+			args: []string{"-node", moveTargetNodeID},
+			want: []string{"stopped, but not placed: evaluation e2e2e2e2 is blocked"},
+		},
+		{
+			name: "a link from before the move, and the mark was lost",
+			setup: func(s *allocMoveStub) {
+				stillRuns(false)(s)
+				oldLink(s)
+			},
+			args: []string{"-node", moveTargetNodeID},
+			want: []string{"still runs on n-1 (11111111) and is not marked any more"},
+		},
+		{
 			name:  "the mark was lost",
 			setup: stillRuns(false),
 			want:  []string{"still runs on n-1 (11111111) and is not marked any more"},
+		},
+		{
+			// No read is newer than the move, so nothing is known about the mark.
+			name: "the servers are behind",
+			setup: func(s *allocMoveStub) {
+				stillRuns(false)(s)
+				s.allocs[moveAllocID].ModifyIndex = moveIndex - 1
+			},
+			want: []string{"the server that answers is behind the move", "norca alloc status a1a1a1a1"},
 		},
 		{
 			name:  "not stopped yet",
@@ -731,21 +829,76 @@ func TestAllocMoveCommand_NotOnTarget(t *testing.T) {
 	}
 }
 
-// TestAllocMoveCommand_MonitorFails checks that an evaluation that cannot be
-// read does not hide where the replacement is.
-func TestAllocMoveCommand_MonitorFails(t *testing.T) {
+// TestAllocMoveCommand_ReadFails checks that a read that fails after the move, as
+// while the leader changes, does not hide where the replacement is.
+func TestAllocMoveCommand_ReadFails(t *testing.T) {
 	ci.Parallel(t)
 
-	s := newAllocMoveStub(t, func(s *allocMoveStub) { s.eval = nil })
-	code, out, _ := runAllocMove(s.URL, moveAllocID)
-	must.Eq(t, 0, code)
-	must.StrContains(t, out, "is placed on n-2")
+	for name, setup := range map[string]func(*allocMoveStub){
+		"the evaluation": func(s *allocMoveStub) { s.eval = nil },
+		"the first reads of the allocations": func(s *allocMoveStub) {
+			s.failReads = 3
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, out, _ := runAllocMove(newAllocMoveStub(t, setup).URL, moveAllocID)
+			must.Eq(t, 0, code)
+			must.StrContains(t, out, "is placed on n-2")
+
+			code, out, _ = runAllocMove(newAllocMoveStub(t, setup).URL, "-json", moveAllocID)
+			must.Eq(t, 0, code)
+			var doc allocMoveOutput
+			must.NoError(t, json.Unmarshal([]byte(out), &doc))
+			must.Eq(t, &allocMoveReplacement{moveReplacementID, moveTargetNodeID, "n-2"}, doc.Replacement)
+		})
+	}
+}
+
+// TestAllocMoveCommand_StrangeAnswer checks that an answer that is no refusal is
+// taken as a move or a dry run only when it says so.
+func TestAllocMoveCommand_StrangeAnswer(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		res  api.AllocMoveResult
+		want string
+	}{
+		{"move", nil, api.AllocMoveResult{AllocID: moveAllocID}, "neither that the move was written"},
+		{"detach", []string{"-detach"}, api.AllocMoveResult{AllocID: moveAllocID}, "neither that the move was written"},
+		{"dry run", []string{"-dry-run"}, api.AllocMoveResult{AllocID: moveAllocID, Moved: true}, "not as to a dry run"},
+	} {
+		for _, format := range [][]string{nil, {"-json"}} {
+			s := newAllocMoveStub(t, func(s *allocMoveStub) { s.result = &tc.res })
+			code, _, errOut := runAllocMove(s.URL, append(append(format, tc.args...), moveAllocID)...)
+			must.Eq(t, 1, code, must.Sprint(tc.name))
+			must.StrContains(t, errOut, tc.want)
+			must.StrContains(t, errOut, "norca alloc status a1a1a1a1")
+		}
+	}
+}
+
+// TestAllocMoveCommand_OldServers checks the error of a leader that does not know
+// the call: nothing was written.
+func TestAllocMoveCommand_OldServers(t *testing.T) {
+	ci.Parallel(t)
+
+	s := newAllocMoveStub(t, func(s *allocMoveStub) {
+		s.move = func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "rpc error: rpc: can't find method Alloc.Move", http.StatusInternalServerError)
+		}
+	})
+	code, _, errOut := runAllocMove(s.URL, moveAllocID)
+	must.Eq(t, 1, code)
+	must.StrContains(t, errOut, "can't find method Alloc.Move")
+	must.StrContains(t, errOut, "Nothing was written: the servers are too old")
+	must.StrNotContains(t, errOut, "may have been written")
 }
 
 func TestAllocMoveCommand_Refused(t *testing.T) {
 	ci.Parallel(t)
 
-	const csi = "CSI volume v has requested topologies only: the checks cannot tell whether the target can reach it"
 	for _, tc := range []struct {
 		name  string
 		setup func(*allocMoveStub)
@@ -767,9 +920,12 @@ func TestAllocMoveCommand_Refused(t *testing.T) {
 		},
 		{
 			// The note about the volume is nothing that force accepts.
-			name:  "force helps, and a volume is not checked",
-			setup: refused("batch_restart", "starts over", "starts over", csi),
-			want:  []string{"-force would accept:\n  * starts over\nNot checked:\n  * " + csi},
+			name: "force helps, and a volume is not checked",
+			setup: func(s *allocMoveStub) {
+				refused("batch_restart", "starts over", "starts over")(s)
+				s.result.Unchecked = []string{"the volume"}
+			},
+			want: []string{"-force would accept:\n  * starts over\nNot checked:\n  * the volume"},
 		},
 		{
 			name:  "dry run",

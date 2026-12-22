@@ -61,9 +61,11 @@ Usage: norca alloc move [options] <allocation>
   with ctrl-c: the move goes on.
 
   Exit codes: 0 when the replacement is on the node or in the datacenter that was
-  asked for, when a dry run passed, or with -detach when the move was written;
-  2 when the move was refused, and nothing was changed; 1 on an error, or when
-  the allocation was stopped and its replacement is elsewhere or not placed.
+  asked for, or without a target on another node of its datacenter, when a dry
+  run passed, or with -detach when the move was written; 2 when the move was
+  refused, and nothing was changed; 1 on an error, when the allocation was
+  stopped and its replacement is elsewhere or not placed, or when it still runs:
+  an update of its job at the same time can take the mark of the move back.
   After an error that leaves the outcome of the move unknown, the command says so:
   check the allocation before you try again.
 
@@ -186,7 +188,11 @@ func (c *AllocMoveCommand) Run(args []string) int {
 	res, wm, err := client.Allocations().Move(alloc.ID, &opts, &api.WriteOptions{Namespace: alloc.Namespace})
 	if err != nil {
 		c.Ui.Error(fmt.Sprintf("Error moving allocation %q: %s", limit(alloc.ID, shortId), err))
-		if !opts.DryRun && !isClientError(err) {
+		switch {
+		case strings.Contains(err.Error(), "can't find method"):
+			// The leader does not know the call.
+			c.Ui.Error("Nothing was written: the servers are too old to move an allocation.")
+		case !opts.DryRun && !isClientError(err):
 			c.Ui.Error(fmt.Sprintf("The move may have been written all the same. "+
 				"Check the allocation with \"norca alloc status %s\" before you try again.", limit(alloc.ID, shortId)))
 		}
@@ -196,6 +202,9 @@ func (c *AllocMoveCommand) Run(args []string) int {
 	code := 0
 	if res.RefusalKind != "" {
 		code = 2
+	} else if err := checkMoveAnswer(res, opts.DryRun); err != nil {
+		c.Ui.Error(fmt.Sprintf("%s\nCheck the allocation with \"norca alloc status %s\".", err, limit(alloc.ID, shortId)))
+		return c.finish(jsonOutput, 1, res, nil)
 	}
 	if !jsonOutput {
 		c.Ui.Output(formatAllocMove(res))
@@ -214,18 +223,17 @@ func (c *AllocMoveCommand) Run(args []string) int {
 		wait:   cmp.Or(c.settleWait, allocMoveSettleWait),
 		poll:   cmp.Or(c.pollInterval, updateWait),
 	}
+	// Whether the evaluation could be read is not used, nor how it ended: what
+	// counts is where the replacement is, and an evaluation that fails for another
+	// group is no failure of the move.
 	if jsonOutput {
-		err = f.waitForEval()
+		if err := f.waitForEval(); err != nil {
+			c.Ui.Error(err.Error())
+		}
 	} else {
-		// Its exit code is not used: what counts is where the replacement is,
-		// and an evaluation that fails for another group is no failure of the
-		// move. It prints its own errors.
 		newMonitor(c.Ui, client, shortId).monitor(res.EvalID)
 	}
-	var out allocMoveOutcome
-	if err == nil {
-		out, err = f.follow()
-	}
+	out, err := f.follow()
 	if err != nil {
 		c.Ui.Error(fmt.Sprintf("The move was written, but what became of it could not be read: %s\n"+
 			"Check the allocation with \"norca alloc status %s\".", err, limit(res.AllocID, shortId)))
@@ -257,6 +265,19 @@ func (c *AllocMoveCommand) finish(jsonOutput bool, code int, res *api.AllocMoveR
 	}
 	c.Ui.Output(out)
 	return code
+}
+
+// checkMoveAnswer returns an error when an answer that is no refusal does not say
+// that it did what was asked for.
+func checkMoveAnswer(res *api.AllocMoveResult, dryRun bool) error {
+	switch {
+	case dryRun && !res.DryRun:
+		return errors.New("The servers answered not as to a dry run: the allocation may have been moved.")
+	case !dryRun && !res.Moved:
+		return errors.New("The servers answered neither that the move was written nor that it was refused.")
+	default:
+		return nil
+	}
 }
 
 // checkMoveTargets returns an error for two targets, and for a target flag
@@ -327,9 +348,14 @@ func hasIDPrefix(id, prefix string) bool {
 }
 
 // isPermissionDenied returns whether the error is a 403 of the API.
-func isPermissionDenied(err error) bool {
+func isPermissionDenied(err error) bool { return hasStatus(err, http.StatusForbidden) }
+
+// isNotFound returns whether the error is a 404 of the API.
+func isNotFound(err error) bool { return hasStatus(err, http.StatusNotFound) }
+
+func hasStatus(err error, status int) bool {
 	var respErr api.UnexpectedResponseError
-	return errors.As(err, &respErr) && respErr.StatusCode() == http.StatusForbidden
+	return errors.As(err, &respErr) && respErr.StatusCode() == status
 }
 
 // isClientError returns whether the error is a 4xx of the API. Such a request was
@@ -344,7 +370,6 @@ func isClientError(err error) bool {
 // formatAllocMove renders the answer of the servers.
 func formatAllocMove(res *api.AllocMoveResult) string {
 	var b strings.Builder
-	accepted, unchecked := splitMoveWarnings(res.Warnings)
 	list := func(title string, lines []string) {
 		if len(lines) > 0 {
 			fmt.Fprintf(&b, "\n%s:\n  * %s", title, strings.Join(lines, "\n  * "))
@@ -354,8 +379,8 @@ func formatAllocMove(res *api.AllocMoveResult) string {
 	if res.RefusalKind != "" {
 		fmt.Fprintf(&b, "Refused to move allocation %s: %s (%s)\nNothing was changed.",
 			limit(res.AllocID, shortId), res.Refusal, res.RefusalKind)
-		list("-force would accept", accepted)
-		list("Not checked", unchecked)
+		list("-force would accept", res.Warnings)
+		list("Not checked", res.Unchecked)
 		return b.String()
 	}
 
@@ -381,27 +406,9 @@ func formatAllocMove(res *api.AllocMoveResult) string {
 		rows = append(rows, "Evaluation|"+res.EvalID)
 	}
 	b.WriteString(formatKV(rows))
-	list("Accepted with -force", accepted)
-	list("Not checked", unchecked)
+	list("Accepted with -force", res.Warnings)
+	list("Not checked", res.Unchecked)
 	return b.String()
-}
-
-// uncheckedTopology is in the warning about a CSI volume whose topology the
-// scheduler does not know (norca/rebalancer, uncheckedTopologies).
-const uncheckedTopology = "has requested topologies only"
-
-// splitMoveWarnings splits the warnings of a move into what -force accepts and
-// what the checks cannot know. The answer does not tell them apart but by their
-// text.
-func splitMoveWarnings(warnings []string) (accepted, unchecked []string) {
-	for _, w := range warnings {
-		if strings.HasPrefix(w, "CSI volume ") && strings.Contains(w, uncheckedTopology) {
-			unchecked = append(unchecked, w)
-		} else {
-			accepted = append(accepted, w)
-		}
-	}
-	return accepted, unchecked
 }
 
 // moveNodeName is the name of a node with its short ID.
@@ -428,8 +435,9 @@ type allocMoveReplacement struct {
 // allocMoveOutcome is what became of a move that was written.
 type allocMoveOutcome struct {
 	// stopped is whether the allocation stopped. While it is not, marked is
-	// whether it is still marked to move.
-	stopped, marked bool
+	// whether it is still marked to move, and behind whether the answer was older
+	// than the move, so that it says nothing about the mark.
+	stopped, marked, behind bool
 
 	// replacement is nil when none was found. linked is whether the servers
 	// know it as the replacement of the allocation, and onTarget whether it is
@@ -482,12 +490,13 @@ func (f *allocMoveFollower) waitForEval() error {
 	return nil
 }
 
-// follow looks for the outcome until it is known or the wait is over.
+// follow looks for the outcome until it is known or the wait is over. A read that
+// fails is tried again, as the leader may change, but for a missing right.
 func (f *allocMoveFollower) follow() (allocMoveOutcome, error) {
 	deadline := time.Now().Add(f.wait)
 	for {
 		out, known, err := f.look()
-		if err != nil || known || time.Now().After(deadline) {
+		if known || isPermissionDenied(err) || time.Now().After(deadline) {
 			return out, err
 		}
 		time.Sleep(f.poll)
@@ -497,40 +506,65 @@ func (f *allocMoveFollower) follow() (allocMoveOutcome, error) {
 // look reads the outcome once, and returns whether it is known: if not, it may
 // still change by itself.
 func (f *allocMoveFollower) look() (out allocMoveOutcome, known bool, err error) {
-	alloc, _, err := f.client.Allocations().Info(f.res.AllocID, f.query())
+	alloc, err := f.alloc(f.res.AllocID)
 	if err != nil {
-		return out, false, fmt.Errorf("reading allocation %s: %w", limit(f.res.AllocID, shortId), err)
+		return out, false, err
 	}
-	if alloc.NextAllocation == "" && alloc.DesiredStatus == api.AllocDesiredStatusRun && !clientTerminal(alloc.ClientStatus) {
+	if alloc.DesiredStatus == api.AllocDesiredStatusRun && !clientTerminal(alloc.ClientStatus) {
 		// An update of the job that was planned before the move writes the old
 		// transition back. Nothing marks the allocation again then.
 		out.marked = alloc.DesiredTransition.ShouldMigrate()
-		return out, !out.marked && alloc.ModifyIndex > f.index, nil
+		out.behind = alloc.ModifyIndex <= f.index
+		return out, !out.marked && !out.behind, nil
 	}
 	out.stopped = true
 
-	next := alloc.NextAllocation
-	out.linked = next != ""
-	if next == "" {
-		if next, err = f.unlinkedReplacement(); err != nil {
-			return out, false, err
-		}
+	replacement, err := f.newest(alloc.NextAllocation)
+	out.linked = replacement != nil
+	if err == nil && replacement == nil {
+		replacement, out.linked, err = f.unlinkedReplacement()
 	}
-	if next == "" {
+	if err != nil {
+		return out, false, err
+	}
+	if replacement == nil {
 		out.blockedEval, err = f.findBlockedEval()
 		return out, out.blockedEval != "", err
 	}
-	// The replacement may have been replaced already.
-	for next != "" {
-		alloc, _, err := f.client.Allocations().Info(next, f.query())
-		if err != nil {
-			return out, false, fmt.Errorf("reading the replacement %s: %w", limit(next, shortId), err)
-		}
-		out.replacement = &allocMoveReplacement{AllocID: alloc.ID, NodeID: alloc.NodeID, NodeName: alloc.NodeName}
-		next = alloc.NextAllocation
+	out.replacement = &allocMoveReplacement{
+		AllocID: replacement.ID, NodeID: replacement.NodeID, NodeName: replacement.NodeName,
 	}
 	out.onTarget, err = f.isOnTarget(out.replacement)
-	return out, true, err
+	return out, err == nil, err
+}
+
+func (f *allocMoveFollower) alloc(id string) (*api.Allocation, error) {
+	alloc, _, err := f.client.Allocations().Info(id, f.query())
+	if err != nil {
+		return nil, fmt.Errorf("reading allocation %s: %w", limit(id, shortId), err)
+	}
+	return alloc, nil
+}
+
+// newest returns the last allocation of the chain of replacements that starts with
+// the allocation id, nil when that is "" or older than the move. A running
+// allocation can have a replacement from before the move: it was placed while its
+// client was disconnected, and stopped when the client came back.
+func (f *allocMoveFollower) newest(id string) (*api.Allocation, error) {
+	var last *api.Allocation
+	seen := map[string]bool{f.res.AllocID: true}
+	for id != "" && !seen[id] {
+		seen[id] = true
+		alloc, err := f.alloc(id)
+		if err != nil {
+			return nil, err
+		}
+		if alloc.CreateIndex <= f.index {
+			break
+		}
+		last, id = alloc, alloc.NextAllocation
+	}
+	return last, nil
 }
 
 // clientTerminal returns whether a client that reports the status runs the
@@ -544,31 +578,60 @@ func clientTerminal(status string) bool {
 	}
 }
 
-// unlinkedReplacement returns the ID of the replacement when the servers do not
-// know it as one, "" when there is none. The scheduler stops the allocation and
-// places its replacement in one plan; when only the target was taken meanwhile,
-// the stop is kept, and the next plan fills the free name of the group. So it is
-// the newest allocation of the same name that was created after the move. A canary
-// can have the same name.
-func (f *allocMoveFollower) unlinkedReplacement() (string, error) {
+// unlinkedReplacement returns the replacement when the allocation has no link to
+// it, nil when there is none. The scheduler stops the allocation and places its
+// replacement in one plan; when only the target was taken meanwhile, the stop is
+// kept, and the next plan fills the free name of the group. So it is the newest
+// allocation of the same name that was created after the move and replaces no other
+// allocation. A canary can have the same name. linked is whether the replacement
+// has the link after all, when the read of the allocation was older.
+func (f *allocMoveFollower) unlinkedReplacement() (replacement *api.Allocation, linked bool, err error) {
+	// The newest comes first.
 	allocs, _, err := f.client.Jobs().Allocations(f.res.JobID, false, f.query())
 	if err != nil {
-		return "", fmt.Errorf("reading the allocations of job %s: %w", f.res.JobID, err)
+		return nil, false, fmt.Errorf("reading the allocations of job %s: %w", f.res.JobID, err)
 	}
-	var newest *api.AllocationListStub
 	for _, a := range allocs {
 		if a.CreateIndex <= f.index || a.TaskGroup != f.res.Group || a.Name != f.name ||
 			a.DeploymentStatus != nil && a.DeploymentStatus.Canary {
 			continue
 		}
-		if newest == nil || a.CreateIndex > newest.CreateIndex {
-			newest = a
+		ours, linked, err := f.origin(a.ID)
+		if err != nil {
+			return nil, false, err
+		}
+		if ours {
+			replacement, err := f.newest(a.ID)
+			return replacement, linked, err
 		}
 	}
-	if newest == nil {
-		return "", nil
+	return nil, false, nil
+}
+
+// origin follows the links of an allocation back to the first one. ours is whether
+// that is the moved allocation, and linked is true then, or one that was created
+// after the move and replaces none.
+func (f *allocMoveFollower) origin(id string) (ours, linked bool, err error) {
+	seen := map[string]bool{}
+	for !seen[id] {
+		seen[id] = true
+		alloc, err := f.alloc(id)
+		switch {
+		case isNotFound(err):
+			// It was garbage collected, so it is older than the move.
+			return false, false, nil
+		case err != nil:
+			return false, false, err
+		case alloc.CreateIndex <= f.index:
+			return false, false, nil
+		case alloc.PreviousAllocation == "":
+			return true, false, nil
+		case alloc.PreviousAllocation == f.res.AllocID:
+			return true, true, nil
+		}
+		id = alloc.PreviousAllocation
 	}
-	return newest.ID, nil
+	return false, false, nil
 }
 
 // findBlockedEval returns the ID of the blocked evaluation of the group, "" when
@@ -621,6 +684,9 @@ func formatAllocMoveOutcome(res *api.AllocMoveResult, out *allocMoveOutcome, wai
 		return fmt.Sprintf("%s still runs on %s: it is marked to move, but did not stop within %s.\n"+
 			"Check its evaluation with \"norca eval status %s\".",
 			name, moveNodeName(res.NodeName, res.NodeID), waited, limit(res.EvalID, shortId)), false
+	case !out.stopped && out.behind:
+		return fmt.Sprintf("%s: what became of the move is not known, because the server that answers is behind the move.\n"+
+			"Check the allocation with \"norca alloc status %s\".", name, limit(res.AllocID, shortId)), false
 	case !out.stopped:
 		return fmt.Sprintf("%s still runs on %s and is not marked any more: "+
 			"an update of its job that was planned before the move took the mark back.\nNothing was moved. Move it again.",
@@ -641,7 +707,7 @@ func formatAllocMoveOutcome(res *api.AllocMoveResult, out *allocMoveOutcome, wai
 		text = fmt.Sprintf("%s moved, but not to the target: placed on %s\nIts replacement is allocation %s.",
 			name, node, limit(r.AllocID, shortId))
 		if r.NodeID == res.NodeID {
-			text += " It is back on the node it came from: the target was taken meanwhile."
+			text += " It is back on the node it came from: the target could not take it any more."
 		}
 	}
 	if !out.linked {

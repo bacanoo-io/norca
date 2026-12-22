@@ -916,7 +916,7 @@ func TestAllocEndpoint_Move_Audit(t *testing.T) {
 }
 
 // TestAllocMoveEvent checks that the event of an accepted move names what Force
-// accepted, and that of a move to a datacenter no node.
+// accepted and what is not checked, and that of a move to a datacenter no node.
 func TestAllocMoveEvent(t *testing.T) {
 	ci.Parallel(t)
 
@@ -926,6 +926,7 @@ func TestAllocMoveEvent(t *testing.T) {
 		NodeID: "n1", NodeName: "one", Datacenter: "dc1",
 		TargetNodeID: "n2", TargetNodeName: "two", TargetDatacenter: "dc2", HintDatacenter: "dc2",
 		Forced: true, Moved: true, Warnings: []string{"it is a batch job", "its data stays"},
+		Unchecked:   []string{"the volume"},
 		RequestedBy: "ops",
 	}
 	typ, ev := allocMoveEvent(result, "gpu", now)
@@ -933,6 +934,6 @@ func TestAllocMoveEvent(t *testing.T) {
 	must.Eq(t, &structs.RebalanceEvent{
 		Time: now, NodePool: "gpu", Datacenter: "dc1", NodeID: "n1", NodeName: "one",
 		Allocs: []string{"a1"}, TargetDatacenter: "dc2", RequestedBy: "ops",
-		Reason: "allocation a1 of prod/web group app moves from node one to datacenter dc2: it is a batch job; its data stays",
+		Reason: "allocation a1 of prod/web group app moves from node one to datacenter dc2: it is a batch job; its data stays; the volume",
 	}, ev)
 }

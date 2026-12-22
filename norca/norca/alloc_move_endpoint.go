@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -139,7 +140,7 @@ func (a *Alloc) writeMove(alloc *structs.Allocation, result *structs.AllocMoveRe
 	// refuse replaces what was accepted: Force does not help here.
 	refuse := func(r rebalancer.Refusal) {
 		result.RefusalKind, result.Refusal = string(r.Kind), r.Reason
-		result.Forced, result.Warnings = false, nil
+		result.Forced, result.Warnings, result.Unchecked = false, nil, nil
 	}
 
 	req := &structs.AllocEvictRequest{AllocID: alloc.ID, Eval: evictionEval(alloc), Move: target}
@@ -256,8 +257,8 @@ func allocMoveEvent(result *structs.AllocMoveResult, pool string, now time.Time)
 
 	ev.Reason = fmt.Sprintf("allocation %s of %s/%s group %s moves from node %s to %s",
 		result.AllocID, result.Namespace, result.JobID, result.Group, result.NodeName, to)
-	if len(result.Warnings) > 0 {
-		ev.Reason += ": " + strings.Join(result.Warnings, "; ")
+	if notes := slices.Concat(result.Warnings, result.Unchecked); len(notes) > 0 {
+		ev.Reason += ": " + strings.Join(notes, "; ")
 	}
 	if result.DryRun {
 		return structs.TypeRebalancePlanned, ev

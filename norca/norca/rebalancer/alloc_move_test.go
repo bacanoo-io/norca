@@ -544,9 +544,9 @@ func TestPlanAllocMove_ForceShowsUnchecked(t *testing.T) {
 	})
 
 	res := h.mustRefuseMove(KindBatchRestart, "a batch job")
-	must.Len(t, 2, res.Warnings)
-	must.Eq(t, res.Refusal, res.Warnings[0])
-	must.StrContains(t, res.Warnings[1], "CSI volume vol has requested topologies only")
+	must.Eq(t, []string{res.Refusal}, res.Warnings)
+	must.Len(t, 1, res.Unchecked)
+	must.StrContains(t, res.Unchecked[0], "CSI volume vol has requested topologies only")
 
 	forced, _ := h.mustMove(force)
 	must.True(t, forced.Forced)
@@ -741,8 +741,9 @@ func TestPlanAllocMove_Feasibility(t *testing.T) {
 		setup  func(h *viewHarness, job *structs.Job)
 		reason string
 
-		// warning is a part of the only warning of the move to n-3, "" for none.
-		warning string
+		// unchecked is a part of the only text of Unchecked for the move to n-3, ""
+		// for none.
+		unchecked string
 	}{
 		{
 			name: "static port",
@@ -810,8 +811,8 @@ func TestPlanAllocMove_Feasibility(t *testing.T) {
 				})
 				h.addNode("n-2", "default", "dc1")
 			},
-			reason:  "CSI plugin foo is missing",
-			warning: "CSI volume vol has requested topologies only",
+			reason:    "CSI plugin foo is missing",
+			unchecked: "CSI volume vol has requested topologies only",
 		},
 	}
 	for _, tc := range cases {
@@ -821,6 +822,7 @@ func TestPlanAllocMove_Feasibility(t *testing.T) {
 
 			res := h.mustRefuseMove(KindNoFit, "the allocation does not fit node n-2: ", toNode("n-2"))
 			must.StrContains(t, res.Refusal, tc.reason)
+			must.SliceEmpty(t, res.Unchecked, must.Sprint("Force does not help"))
 			must.Eq(t, uid("n-2"), res.TargetNodeID)
 			must.Eq(t, "", res.HintNodeID)
 
@@ -828,12 +830,13 @@ func TestPlanAllocMove_Feasibility(t *testing.T) {
 				res, _ = h.mustMove(req)
 				must.Eq(t, uid("n-3"), res.TargetNodeID)
 				must.False(t, res.Forced)
-				if tc.warning == "" {
-					must.SliceEmpty(t, res.Warnings)
+				must.SliceEmpty(t, res.Warnings)
+				if tc.unchecked == "" {
+					must.SliceEmpty(t, res.Unchecked)
 					continue
 				}
-				must.Len(t, 1, res.Warnings)
-				must.StrContains(t, res.Warnings[0], tc.warning)
+				must.Len(t, 1, res.Unchecked)
+				must.StrContains(t, res.Unchecked[0], tc.unchecked)
 			}
 		})
 	}

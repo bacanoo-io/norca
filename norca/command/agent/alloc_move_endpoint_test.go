@@ -72,6 +72,7 @@ func TestHTTP_AllocMove(t *testing.T) {
 			{"GET", http.MethodGet, path, "", http.StatusMethodNotAllowed},
 			{"DELETE", http.MethodDelete, path, "", http.StatusMethodNotAllowed},
 			{"no body", http.MethodPut, path, "", http.StatusBadRequest},
+			{"unknown key", http.MethodPut, path, `{"dry_run": true}`, http.StatusBadRequest},
 			{"no JSON", http.MethodPut, path, "node", http.StatusBadRequest},
 			{"another allocation in the body", http.MethodPut, path, `{"AllocID": "` + uuid.Generate() + `"}`, http.StatusBadRequest},
 			{"two targets", http.MethodPut, path, `{"NodeID": "` + nodes[1].ID + `", "Datacenter": "dc1"}`, http.StatusBadRequest},
@@ -82,6 +83,11 @@ func TestHTTP_AllocMove(t *testing.T) {
 			resp, _ := do(tc.method, tc.path, tc.body)
 			must.Eq(t, tc.status, resp.StatusCode, must.Sprint(tc.name))
 		}
+
+		// The unknown key is named: a dry run that is spelled wrong moves nothing.
+		_, err := s.Client().Raw().Write(path, map[string]any{"NodeID": nodes[1].ID, "dry_run": true}, nil, nil)
+		must.ErrorContains(t, err, `"dry_run"`)
+		must.False(t, marked())
 
 		// A refusal is a 200.
 		resp, res := do(http.MethodPut, path, `{"NodeID": "`+nodes[0].ID+`"}`)

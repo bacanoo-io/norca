@@ -46,10 +46,14 @@ type AllocMoveResult struct {
 	// something, and Moved when the move was written.
 	DryRun, Forced, Moved bool
 
-	// Warnings are what Force accepted, then what the checks cannot know. In a
-	// refused result they are everything Force would have to accept, then what
-	// the checks cannot know, and empty when Force would not help.
+	// Warnings are what Force accepted. In a refused result they are everything
+	// Force would have to accept, and empty when Force would not help.
 	Warnings []string
+
+	// Unchecked is what the checks cannot know, as whether the target can reach
+	// a CSI volume with requested topologies only. It is empty in a refusal that
+	// Force would not help.
+	Unchecked []string
 
 	// RequestedBy is the accessor ID of the caller, "anonymous" without one.
 	RequestedBy string

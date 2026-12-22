@@ -29,7 +29,7 @@ import (
 // The hint is a node, but for a move to another datacenter, where the scheduler
 // chooses the node. It is nil for a refusal, which is in the result: its kind,
 // its text and, when req.Force would help, in Warnings all that it would have to
-// accept, and what the checks cannot know. An error is an unknown allocation
+// accept and in Unchecked what the checks cannot know. An error is an unknown allocation
 // (structs.IsErrUnknownAllocation) or node (ErrNodeNotFound), or a failed read.
 //
 // The operator named the allocation, so the settings of the rebalancer, the
@@ -189,11 +189,9 @@ func (m *allocMove) plan(logger hclog.Logger) (Refusal, error) {
 	for _, r := range forceable {
 		m.res.Warnings = append(m.res.Warnings, r.Reason)
 	}
-	unchecked, err := m.uncheckedTopologies()
-	if err != nil {
+	if m.res.Unchecked, err = m.uncheckedTopologies(); err != nil {
 		return Refusal{}, err
 	}
-	m.res.Warnings = append(m.res.Warnings, unchecked...)
 	if len(forceable) > 0 && !m.req.Force {
 		return forceable[0], nil
 	}
@@ -389,8 +387,8 @@ func (m *allocMove) forceable() []Refusal {
 	return out
 }
 
-// uncheckedTopologies returns a warning for every CSI volume of the replacement
-// whose topology the scheduler does not know.
+// uncheckedTopologies returns a text for every CSI volume of the replacement whose
+// topology the scheduler does not know.
 func (m *allocMove) uncheckedTopologies() ([]string, error) {
 	var out []string
 	volumes := m.job.LookupTaskGroup(m.alloc.TaskGroup).Volumes
