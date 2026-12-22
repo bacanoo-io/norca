@@ -108,6 +108,42 @@ func TestScalingGauges(t *testing.T) {
 	must.MapEmpty(t, prev)
 }
 
+// A stopped allocation holds its room until its client reports the end, for the
+// scheduler and in the gauges of the cluster and the node group.
+func TestSampleCapacity_StoppedAllocation(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanup()
+	node := mock.Node()
+	must.NoError(t, s.State().UpsertNode(structs.MsgTypeTestSetup, 100, node))
+
+	for i, tc := range []struct {
+		desired, client string
+		counts          bool
+	}{
+		{structs.AllocDesiredStatusRun, structs.AllocClientStatusRunning, true},
+		{structs.AllocDesiredStatusStop, structs.AllocClientStatusRunning, true},
+		{structs.AllocDesiredStatusStop, structs.AllocClientStatusComplete, false},
+		{structs.AllocDesiredStatusRun, structs.AllocClientStatusFailed, false},
+	} {
+		alloc := mock.Alloc()
+		alloc.NodeID, alloc.DesiredStatus, alloc.ClientStatus = node.ID, tc.desired, tc.client
+		must.NoError(t, s.State().UpsertAllocs(structs.MsgTypeTestSetup, uint64(200+2*i), []*structs.Allocation{alloc}))
+		snap, err := s.State().Snapshot()
+		must.NoError(t, err)
+		cluster, _, err := s.sampleCapacity(snap, &metricsstore.LiveUsage{})
+		must.NoError(t, err)
+		var want [3]float64
+		if tc.counts {
+			r := alloc.ComparableResources()
+			want = [3]float64{float64(r.Flattened.Cpu.CpuShares), float64(r.Flattened.Memory.MemoryMB), float64(r.Shared.DiskMB)}
+		}
+		got := cluster[[3]string{node.Datacenter, node.NodePool, ""}]
+		must.Eq(t, want, [3]float64{got.allocCPU, got.allocMemory, got.allocDisk}, must.Sprintf("%s/%s", tc.desired, tc.client))
+		must.NoError(t, s.State().DeleteEval(uint64(201+2*i), nil, []string{alloc.ID}, false))
+	}
+}
+
 func mapKeys(m map[string][]string) []string {
 	var out []string
 	for k := range m {

@@ -253,7 +253,8 @@ func (s *Server) sampleCapacity(snap *state.StateSnapshot, live *metricsstore.Li
 			return nil, nil, err
 		}
 		for _, alloc := range allocs {
-			if alloc.ClientTerminalStatus() || alloc.ServerTerminalStatus() {
+			// A stopped one has its room until its client reports the end
+			if alloc.ClientTerminalStatus() {
 				continue
 			}
 			if r := alloc.ComparableResources(); r != nil {
