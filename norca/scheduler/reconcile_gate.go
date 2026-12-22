@@ -105,6 +105,33 @@ func (a *allocReconciler) outdated(alloc *structs.Allocation) bool {
 		(alloc.Job.Version < a.job.Version || alloc.Job.CreateIndex < a.job.CreateIndex)
 }
 
+// previousJob returns the version of the job that runs in all while the gate
+// holds: the newest one before the job. It is nil when there is none.
+func (a *allocReconciler) previousJob(all allocSet) *structs.Job {
+	var previous *structs.Job
+	for _, alloc := range all.nameOrder() {
+		if alloc.Job.CreateIndex == a.job.CreateIndex && alloc.Job.JobModifyIndex < a.job.JobModifyIndex &&
+			(previous == nil || alloc.Job.JobModifyIndex > previous.JobModifyIndex) {
+			previous = alloc.Job
+		}
+	}
+	return previous
+}
+
+// runningCount returns how many allocations the group has now. While the gate
+// holds a lower count, the version before runs with its own.
+func (a *allocReconciler) runningCount(group *structs.TaskGroup, all allocSet) int {
+	if !a.gateHold {
+		return group.Count
+	}
+	if previous := a.previousJob(all); previous != nil {
+		if tg := previous.LookupTaskGroup(group.Name); tg != nil {
+			return max(group.Count, tg.Count)
+		}
+	}
+	return group.Count
+}
+
 // keepPreviousVersions marks the replacements among places to keep the job
 // version of the allocation they replace. A placement that replaces nothing
 // is not placed while the gate holds.

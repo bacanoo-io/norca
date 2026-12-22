@@ -714,7 +714,6 @@ func TestReconciler_Review_CountZeroPlacesNothing(t *testing.T) {
 // the deployment waits for 1.
 func TestReconciler_Review_GateDesiredTotalLowerCount(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-021", "a gated version with a lower count waits for more allocations than it has")
 	v1 := rvJob(3, rvUpdate(1, 0))
 	v2 := rvNext(v1, rvCount(1))
 	v2.Gated = true
@@ -727,7 +726,6 @@ func TestReconciler_Review_GateDesiredTotalLowerCount(t *testing.T) {
 // 3, so a lost allocation of it is replaced.
 func TestReconciler_Review_GateLostWithLowerCount(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-022", "a lost allocation is not replaced while a version with a lower count waits")
 	v1 := rvJob(3, rvUpdate(1, 0))
 	v2 := rvNext(v1, rvCount(1))
 	allocs := rvAllocs(v1, 3)
@@ -735,6 +733,21 @@ func TestReconciler_Review_GateLostWithLowerCount(t *testing.T) {
 		nodes: rvNodes(structs.NodeStatusDown, allocs[1])}.run(t)
 	must.Eq(t, []int{1}, rvPlaced(r))
 	must.True(t, r.place[0].keepPreviousVersion)
+}
+
+// The same for each index, when no node had room for the replacement at first.
+// Nothing else is placed or stopped.
+func TestReconciler_Review_GateUnplacedWithLowerCount(t *testing.T) {
+	ci.Parallel(t)
+	for i := range 3 {
+		v1 := rvJob(3, rvUpdate(1, 0))
+		v2 := rvNext(v1, rvCount(1))
+		allocs := rvAllocs(v1, 3)
+		rvStoppedLost(time.Now())(allocs[i])
+		r := rvCase{job: v2, deployment: rvWaiting(v2), allocs: allocs}.run(t)
+		must.Eq(t, []int{i}, rvPlaced(r))
+		must.Len(t, 0, r.stop)
+	}
 }
 
 // The same with stop_after_client_disconnect: after the delay the evaluation

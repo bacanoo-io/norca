@@ -558,7 +558,8 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	// Create a structure for choosing names. Seed with the taken names
 	// which is the union of untainted, rescheduled, allocs on migrating
 	// nodes, and allocs on down nodes (includes canaries)
-	nameIndex := newAllocNameIndex(a.jobID, groupName, tg.Count, untainted.union(migrate, rescheduleNow, lost.difference(replacedLost)))
+	count := a.runningCount(tg, all)
+	nameIndex := newAllocNameIndex(a.jobID, groupName, count, untainted.union(migrate, rescheduleNow, lost.difference(replacedLost)))
 	a.result.taskGroupAllocNameIndexes[groupName] = nameIndex
 
 	// Stop any unneeded allocations and update the untainted set to not
@@ -571,6 +572,11 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	desiredChanges.Stop += uint64(len(stop) - heldStops)
 	desiredChanges.Ignore += uint64(heldStops)
 	untainted = untainted.difference(stop)
+	if heldStops > 0 {
+		// (Norca) They go on running, with their names
+		nameIndex.hold(stop)
+		count -= heldStops
+	}
 
 	// (Norca) A reconnected allocation that is stopped now is not set to run in
 	// the same plan: applied after the stop, that would undo it.
@@ -591,7 +597,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 
 	// (Norca) What failed waits as well when the places of the group are held,
 	// or it would be stopped without a replacement.
-	waiting := a.surplusFailed(tg, untainted, migrate, rescheduleNow, canaries, isCanarying, len(held))
+	waiting := a.surplusFailed(count, untainted, migrate, rescheduleNow, canaries, isCanarying, len(held))
 	untainted = untainted.union(waiting)
 	rescheduleNow = rescheduleNow.difference(waiting)
 	nameIndex.hold(held)
@@ -633,7 +639,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	// * If there are any canaries that they have been promoted
 	// * The place is not held by a delayed stop_after_client_disconnect alloc
 	// * An alloc was lost
-	place, heldPlaces := a.computePlacements(tg, nameIndex, untainted, migrate, rescheduleNow, lost.difference(replacedLost, held), isCanarying, len(held))
+	place, heldPlaces := a.computePlacements(tg, count, nameIndex, untainted, migrate, rescheduleNow, lost.difference(replacedLost, held), isCanarying, len(held))
 
 	// deploymentPlaceReady tracks whether the deployment is in a state where
 	// placements can be made without any other consideration.
@@ -646,6 +652,11 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	}
 	if !existingDeployment {
 		dstate.DesiredTotal += len(place) + heldPlaces
+		// (Norca) What the version before has beyond the count of the new one
+		// is not the work of the deployment.
+		if a.gateHold {
+			dstate.DesiredTotal = min(dstate.DesiredTotal, tg.Count)
+		}
 	} else if dstate.ScaleAdded > 0 {
 		// (Norca) What a scale up added to the group after its
 		// deployment started is not the work of the deployment: the
@@ -863,12 +874,12 @@ func (a *allocReconciler) computeUnderProvisionedBy(group *structs.TaskGroup, un
 }
 
 // computePlacements returns the set of allocations to place given the group
-// definition, the set of untainted, migrating and reschedule allocations for the group.
+// definition, its count, the set of untainted, migrating and reschedule allocations for the group.
 //
 // Placements will meet or exceed group count, without the places that are held
 // for allocations that their clients may still run (Norca). It also returns how
 // many of those are placed when that is over.
-func (a *allocReconciler) computePlacements(group *structs.TaskGroup,
+func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount int,
 	nameIndex *allocNameIndex, untainted, migrate, reschedule, lost allocSet,
 	isCanarying bool, held int) (place []allocPlaceResult, heldPlaces int) {
 
@@ -900,7 +911,7 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup,
 	}
 
 	// Add replacements for lost
-	count := group.Count - held
+	count := groupCount - held
 	for _, alloc := range lost.nameOrder() {
 		if existing >= count {
 			// Reached desired count, do not replace remaining lost
@@ -933,7 +944,7 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup,
 		existing = count
 	}
 
-	return place, max(0, min(held, group.Count-existing))
+	return place, max(0, min(held, groupCount-existing))
 }
 
 // replaceUnplaced makes the empty places of the group that had an allocation of
@@ -1368,7 +1379,7 @@ func (a *allocReconciler) surplusDisconnected(group *structs.TaskGroup, untainte
 
 // surplusFailed returns the failed allocations of rescheduleNow that have no place
 // beside those that are held, the highest indexes first (Norca).
-func (a *allocReconciler) surplusFailed(group *structs.TaskGroup, untainted, migrate, rescheduleNow, canaries allocSet, isCanarying bool, held int) allocSet {
+func (a *allocReconciler) surplusFailed(count int, untainted, migrate, rescheduleNow, canaries allocSet, isCanarying bool, held int) allocSet {
 	if isCanarying {
 		untainted = untainted.difference(canaries)
 		rescheduleNow = rescheduleNow.difference(canaries)
@@ -1378,7 +1389,7 @@ func (a *allocReconciler) surplusFailed(group *structs.TaskGroup, untainted, mig
 		return surplus
 	}
 	for _, alloc := range rescheduleNow.difference(a.unknown(rescheduleNow)).stopOrder() {
-		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus)+held <= group.Count {
+		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus)+held <= count {
 			break
 		}
 		surplus[alloc.ID] = alloc
