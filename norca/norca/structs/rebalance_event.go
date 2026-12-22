@@ -81,7 +81,10 @@ type RebalanceEvent struct {
 	ReasonKind string
 
 	// DryRun is set when the rebalancer runs in dry-run mode and wrote
-	// nothing, and for every event of a manual move asked as a dry run.
+	// nothing, and for every event of a manual move asked as a dry run. On a
+	// RebalanceDatacenterChanged it is the mode of the pass that reports the
+	// change, not of the drain: it is also set for a replacement of a real
+	// drain when the dry-run mode was turned on after its start.
 	DryRun bool
 
 	// RequestedBy is the identity that asked for a manual move,

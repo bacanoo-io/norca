@@ -18,7 +18,8 @@ const minDatacenterChangeWindow = time.Hour
 // datacenterChangeWindow returns how long after its last change
 // (LastDrain.UpdatedAt, which the completion and a cancel set) a drain that no
 // longer runs is looked at for datacenter changes. It is at least two intervals
-// of the loop, so that a pass after the end of a drain always sees it.
+// of the loop, so that a pass after the end of a drain sees it, unless the loop
+// restarted meanwhile.
 func datacenterChangeWindow(interval time.Duration) time.Duration {
 	return max(minDatacenterChangeWindow, 2*interval)
 }
