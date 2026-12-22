@@ -989,6 +989,10 @@ func (c *JobRestartCommand) stopAlloc(alloc AllocationListStubWithJob) error {
 		}
 		_, _, err := c.client.Jobs().EvaluateWithOpts(*alloc.Job.ID, opts, nil)
 		if err != nil {
+			// A purged job is not found: that is a stopped job as well
+			if stopped, _, stopErr := c.jobStopped(alloc.JobID, nil); stopErr == nil && stopped {
+				return ErrJobRestartJobStopped{JobID: alloc.JobID}
+			}
 			return fmt.Errorf("Failed evaluate job: %w", err)
 		}
 	}

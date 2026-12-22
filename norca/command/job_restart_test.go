@@ -1096,6 +1096,26 @@ func TestJobRestartCommand_monitorSystemPlacement_purged(t *testing.T) {
 	must.False(t, cmd.isErrorRecoverable(err))
 }
 
+// TestJobRestartCommand_stopAlloc_purged: a system job that was purged between two batches
+// is a stopped job, so the command does not go on with each of the other allocations.
+func TestJobRestartCommand_stopAlloc_purged(t *testing.T) {
+	ci.Parallel(t)
+	srv, client, _ := testServer(t, false, nil)
+	defer srv.Shutdown()
+	state := srv.Agent.Server().State()
+	index, err := state.LatestIndex()
+	must.NoError(t, err)
+	alloc := mock.SystemAlloc()
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, index, []*structs.Allocation{alloc}))
+
+	cmd := &JobRestartCommand{Meta: Meta{Ui: cli.NewMockUi()}, client: client, length: fullId}
+	err = cmd.stopAlloc(AllocationListStubWithJob{
+		Job:                &api.Job{ID: pointer.Of(alloc.JobID), Type: pointer.Of(api.JobTypeSystem)},
+		AllocationListStub: &api.AllocationListStub{ID: alloc.ID, JobID: alloc.JobID, TaskGroup: alloc.TaskGroup}})
+	must.ErrorIs(t, err, ErrJobRestartJobStopped{})
+	must.False(t, cmd.isErrorRecoverable(err))
+}
+
 func TestJobRestartCommand_Run_rescheduleNotSupported(t *testing.T) {
 	ci.Parallel(t)
 
