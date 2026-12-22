@@ -9,6 +9,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
@@ -332,9 +333,10 @@ func TestTaskGroupUsageAggregator_ThrottleCacheOOM(t *testing.T) {
 		return structs.NewTaskEvent(structs.TaskTerminated).SetOOMKilled(true)
 	}
 	e1, e2 := oom(1), oom(2)
-	e1.Time, e2.Time = 100, 200
+	now := time.Now().UnixNano()
+	e1.Time, e2.Time = now, now+100
 	other := structs.NewTaskEvent(structs.TaskStarted)
-	other.Time = 300
+	other.Time = now + 200
 	states := map[string]*structs.TaskState{"web": {Events: []*structs.TaskEvent{e1, other, e2}}}
 	agg.ObserveTaskStates(a, states)
 	agg.ObserveTaskStates(a, states) // counted once
@@ -350,7 +352,7 @@ func TestTaskGroupUsageAggregator_ThrottleCacheOOM(t *testing.T) {
 
 	// A new kill in the next window; a restarted task resets the counter.
 	e3 := oom(3)
-	e3.Time = 400
+	e3.Time = now + 300
 	states["web"].Events = append(states["web"].Events, e3)
 	agg.ObserveTaskStates(a, states)
 	agg.Observe(a, measure(13*second, 0, 16))
@@ -359,8 +361,14 @@ func TestTaskGroupUsageAggregator_ThrottleCacheOOM(t *testing.T) {
 	must.Eq(t, 1, g.OOMKills)
 	must.Eq(t, 25.0, g.CPUThrottledPercent.Avg)
 
-	// An allocation not seen in a window is forgotten.
+	// An allocation not seen in a window is remembered until it is gone; its
+	// throttling starts over.
 	must.Nil(t, agg.Flush())
+	agg.Observe(a, measure(30*second, uint64(20*second), 16))
+	must.Eq(t, 0, agg.Flush()[0].CPUThrottledPercent.Avg)
+	agg.Forget(func(id string) bool { return id != a.ID })
+	must.MapLen(t, 1, agg.allocs)
+	agg.Forget(func(id string) bool { return id == a.ID })
 	must.MapEmpty(t, agg.allocs)
 }
 

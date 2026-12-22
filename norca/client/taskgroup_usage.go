@@ -236,7 +236,8 @@ func (c *Client) collectTaskGroupUsage() {
 		if c.appScrapes != nil {
 			running = make(map[string]struct{})
 		}
-		for _, ar := range c.getAllocRunners() {
+		runners := c.getAllocRunners()
+		for _, ar := range runners {
 			st := ar.AllocState()
 			if st == nil || st.ClientStatus != structs.AllocClientStatusRunning {
 				continue
@@ -252,6 +253,10 @@ func (c *Client) collectTaskGroupUsage() {
 			}
 			c.taskGroupUsage.agg.Observe(ar.Alloc(), usage)
 		}
+		c.taskGroupUsage.agg.Forget(func(id string) bool {
+			_, ok := runners[id]
+			return !ok
+		})
 		if c.appScrapes != nil {
 			c.appScrapes.forget(running)
 		}

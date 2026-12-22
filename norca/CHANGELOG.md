@@ -376,6 +376,8 @@ BUG FIXES:
 
 * scaling: A check on `group.allocs_running` or `group.allocs_queued` with the default `query_window` of one minute gets the mean over the window, as documented, and no longer the count of the moment: the metrics store left out its newest minute. With `query_window = "instant"` it is the current count. The usage summary of a task group has the newest minute too.
 
+* client: `group.oom_kills` counts each task killed for running out of memory once. A kill was counted again when its task ran again after a restart delay longer than `client_metrics_interval`, and when the client started again.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

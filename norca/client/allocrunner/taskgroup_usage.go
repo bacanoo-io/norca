@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"time"
 
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -26,11 +27,17 @@ type TaskGroupUsageAggregator struct {
 	groups map[taskGroupUsageKey]*taskGroupUsageAcc
 
 	// allocs is the previous measurement of each allocation, for the
-	// throttling between two measurements and the OOM kills seen.
+	// throttling between two measurements and the OOM kills seen. An
+	// allocation stays until it is gone (Forget): one that waits for the
+	// restart of its task is not observed meanwhile.
 	allocs map[string]*allocUsagePrev
-	// seen are the allocations observed in the window; the others are
-	// forgotten at Flush.
+	// seen are the allocations observed in the window; the throttling of the
+	// others starts over at Flush.
 	seen map[string]struct{}
+
+	// since is when the aggregator started (ns): older OOM kills are not
+	// counted, they are of before the client started.
+	since int64
 }
 
 // allocUsagePrev is what the aggregator remembers of an allocation.
@@ -100,6 +107,7 @@ func NewTaskGroupUsageAggregator() *TaskGroupUsageAggregator {
 		groups: map[taskGroupUsageKey]*taskGroupUsageAcc{},
 		allocs: map[string]*allocUsagePrev{},
 		seen:   map[string]struct{}{},
+		since:  time.Now().UnixNano(),
 	}
 }
 
@@ -119,7 +127,7 @@ func (a *TaskGroupUsageAggregator) prev(alloc *structs.Allocation) *allocUsagePr
 	a.seen[alloc.ID] = struct{}{}
 	p := a.allocs[alloc.ID]
 	if p == nil {
-		p = &allocUsagePrev{}
+		p = &allocUsagePrev{lastOOM: a.since - 1}
 		a.allocs[alloc.ID] = p
 	}
 	return p
@@ -127,7 +135,7 @@ func (a *TaskGroupUsageAggregator) prev(alloc *structs.Allocation) *allocUsagePr
 
 // ObserveTaskStates counts the OOM kills among the task events of a running
 // allocation that are newer than those counted before. The first call for
-// an allocation counts the kills of its whole history still in the events.
+// an allocation counts its kills since the aggregator started.
 func (a *TaskGroupUsageAggregator) ObserveTaskStates(alloc *structs.Allocation, states map[string]*structs.TaskState) {
 	if alloc == nil {
 		return
@@ -293,9 +301,9 @@ func (a *TaskGroupUsageAggregator) Flush() []*structs.TaskGroupUsage {
 	a.l.Lock()
 	groups := a.groups
 	a.groups = make(map[taskGroupUsageKey]*taskGroupUsageAcc, len(groups))
-	for id := range a.allocs {
+	for id, p := range a.allocs {
 		if _, ok := a.seen[id]; !ok {
-			delete(a.allocs, id) // stopped or gone
+			p.timestamp, p.throttledTime = 0, 0
 		}
 	}
 	a.seen = make(map[string]struct{}, len(a.allocs))
@@ -343,6 +351,18 @@ func (a *TaskGroupUsageAggregator) Flush() []*structs.TaskGroupUsage {
 	return out
 }
 
+// Forget drops what the aggregator remembers of the allocations that are gone
+// from the client.
+func (a *TaskGroupUsageAggregator) Forget(gone func(allocID string) bool) {
+	a.l.Lock()
+	defer a.l.Unlock()
+	for id := range a.allocs {
+		if gone(id) {
+			delete(a.allocs, id)
+		}
+	}
+}
+
 // Reset drops the samples of the current window and what it remembers of
 // the allocations.
 func (a *TaskGroupUsageAggregator) Reset() {
@@ -351,6 +371,7 @@ func (a *TaskGroupUsageAggregator) Reset() {
 	a.groups = map[taskGroupUsageKey]*taskGroupUsageAcc{}
 	a.allocs = map[string]*allocUsagePrev{}
 	a.seen = map[string]struct{}{}
+	a.since = time.Now().UnixNano()
 }
 
 // allocUsage returns the CPU (MHz) and memory (MiB) usage of an allocation.

@@ -5,7 +5,6 @@ package allocrunner
 
 import (
 	"math/rand"
-	"os"
 	"testing"
 	"time"
 
@@ -13,15 +12,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 )
-
-// reviewRed skips a test that shows an open finding of the scheduler review.
-// NORCA_REVIEW_RED=1 runs it.
-func reviewRed(t *testing.T, id, line string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skipf("open finding %s: %s", id, line)
-	}
-}
 
 // The usage of one window by hand. An allocation has 500 MHz and 256 MiB.
 func TestReviewUsage_Table(t *testing.T) {
@@ -103,7 +93,6 @@ func reviewKill(at time.Time) *structs.TaskEvent {
 // of the delay, 1 in the window of the second kill.
 func TestReviewUsage_KillsAcrossRestartDelay(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-022", "the OOM kills of an allocation are counted again after a window in which it did not run")
 	agg := NewTaskGroupUsageAggregator()
 	a := usageAlloc("api", "web")
 	now := time.Now()
@@ -125,7 +114,6 @@ func TestReviewUsage_KillsAcrossRestartDelay(t *testing.T) {
 // its allocation. It is no kill of this window.
 func TestReviewUsage_KillsAfterClientRestart(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-022", "a client that starts again counts the old OOM kills of its allocations")
 	agg := NewTaskGroupUsageAggregator()
 	a := usageAlloc("api", "web")
 	agg.ObserveTaskStates(a, map[string]*structs.TaskState{"web": {Events: []*structs.TaskEvent{reviewKill(time.Now().Add(-time.Hour))}}})
