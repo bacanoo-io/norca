@@ -727,10 +727,9 @@ func TestQuota_BlockedDemandOfTheOtherGroup(t *testing.T) {
 		"quota": {QuotaExhausted: []string{"cpu exhausted"}, NodesAvailable: map[string]int{"dc1": 1}}}, "q"))
 }
 
-// Red: a prestart task of 1000 MHz and a main task of 500 never run together:
+// A prestart task of 1000 MHz and a main task of 500 never run together:
 // the scheduler and the quota count max(1000, 500) = 1000.
 func TestQuota_LifecycleOfTheBlockedDemand(t *testing.T) {
-	quotaOpenFinding(t, "SR4-007", "the blocked demand adds up tasks that never run together")
 	job := mock.Job()
 	tg := job.TaskGroups[0]
 	tg.Tasks[0].Resources.CPU = 500

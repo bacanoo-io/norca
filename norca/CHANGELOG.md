@@ -409,6 +409,8 @@ BUG FIXES:
 
 * scaling: Node scaling and the `norca.cluster.blocked_*` metrics count a task group that waits for a node also when another group of the same job waits for the quota.
 
+* scaling: The demand of blocked work, by which node scaling adds nodes, counts the CPU and memory of tasks that never run together, such as a prestart task and the main task, as the scheduler does: the largest, not the sum.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

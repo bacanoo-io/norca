@@ -75,10 +75,12 @@ func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[
 				u.Unverifiable = filteredForNewNodes(job, tg, metric)
 			}
 			u.IneligibleGroups = ineligibleNodeGroups(eval, groupClasses)
+			// Tasks that never run together share the CPU and the memory, as
+			// for the scheduler, but each has its own reserved cores.
+			size := structs.TaskGroupQuotaResources(tg, 0)
+			u.CPU, u.Memory = float64(size.CPU), float64(size.MemoryMB)
 			for _, task := range tg.Tasks {
 				if task.Resources != nil {
-					u.CPU += float64(task.Resources.CPU)
-					u.Memory += float64(task.Resources.MemoryMB)
 					u.Cores += task.Resources.Cores
 				}
 			}
