@@ -209,12 +209,13 @@ func newViewBuilder(s StateReader, cfg *Config, now time.Time) *viewBuilder {
 		jobs:        map[[2]string]*structs.Job{},
 		deployments: map[[2]string]*structs.Deployment{},
 		volumes:     map[[2]string]*structs.CSIVolume{},
+		blocked:     map[[2]string]map[string]string{},
 		spread:      map[string]bool{},
 	}
 }
 
-// viewBuilder builds one view. It reads each job, deployment, volume and
-// pool once.
+// viewBuilder builds one view. It reads each job with its deployment and its
+// blocked evaluations, each volume and each pool once.
 type viewBuilder struct {
 	s   StateReader
 	cfg *Config
@@ -227,6 +228,7 @@ type viewBuilder struct {
 	jobs        map[[2]string]*structs.Job
 	deployments map[[2]string]*structs.Deployment
 	volumes     map[[2]string]*structs.CSIVolume
+	blocked     map[[2]string]map[string]string // blockedGroups by job
 	spread      map[string]bool
 
 	sched      *structs.SchedulerConfiguration
@@ -559,12 +561,16 @@ func (b *viewBuilder) readNodeGroups() ([]nodeGroup, error) {
 }
 
 // notCandidate returns the kind and the text of why n may not be drained,
-// an empty kind for a candidate. The
-// checks run in a fixed order and the first that applies wins; each check
-// visits all allocations of n by ID before the next starts. The
-// allocations that stay on the node, those of system jobs (their CSI
-// plugins included), give no reason. A CSI plugin of any other job moves
-// and needs the opt-in.
+// an empty kind for a candidate. The checks run in a fixed order and the first
+// that applies wins; each check visits all allocations of n by ID before the next
+// starts. The allocations that stay on the node, those of system jobs (their CSI
+// plugins included), give no reason. A CSI plugin of any other job moves and needs
+// the opt-in.
+//
+// A group that a blocked evaluation could not place keeps the node out: the
+// scheduler gives up on a group at its first failure, so it would stop the
+// allocation of the drain and not try its replacement, wherever that one fits.
+// The other groups of the job are placed as always.
 func (b *viewBuilder) notCandidate(n *Node) (SkipKind, string, error) {
 	if n.Raw.Meta[structs.NodeMetaRebalanceProtect] == "true" {
 		return KindProtected, reasonProtected, nil
@@ -582,6 +588,15 @@ func (b *viewBuilder) notCandidate(n *Node) (SkipKind, string, error) {
 		}
 		if d != nil && d.Active() {
 			return KindDeployment, fmt.Sprintf("job %s/%s has an active deployment", a.Namespace, a.JobID), nil
+		}
+	}
+	for _, a := range moving {
+		blocked, err := b.blockedGroups(a.Namespace, a.JobID)
+		if err != nil {
+			return "", "", err
+		}
+		if _, ok := blocked[a.Group]; ok {
+			return KindBlockedGroup, fmt.Sprintf("group %s/%s/%s is blocked: its replacement would not be tried", a.Namespace, a.JobID, a.Group), nil
 		}
 	}
 	for _, a := range moving {
@@ -736,6 +751,20 @@ func (b *viewBuilder) deployment(namespace, jobID string) (*structs.Deployment, 
 	}
 	b.deployments[key] = d
 	return d, nil
+}
+
+// blockedGroups is the function blockedGroups for the job.
+func (b *viewBuilder) blockedGroups(namespace, jobID string) (map[string]string, error) {
+	key := [2]string{namespace, jobID}
+	if groups, ok := b.blocked[key]; ok {
+		return groups, nil
+	}
+	groups, err := blockedGroups(b.s, namespace, jobID)
+	if err != nil {
+		return nil, err
+	}
+	b.blocked[key] = groups
+	return groups, nil
 }
 
 // volume returns the CSI volume, nil when it does not exist.

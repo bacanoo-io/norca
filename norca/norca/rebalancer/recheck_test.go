@@ -94,6 +94,11 @@ func TestStart_ChecksAgainBeforeTheWrite(t *testing.T) {
 			kind: KindStartChanged, reason: reasonStartChanged,
 		},
 		{
+			name:   "a group of the node was blocked",
+			change: func(c *ctlHarness) { c.blocked(c.storedJob("job-n"), "web") },
+			kind:   KindStartChanged, reason: reasonStartChanged,
+		},
+		{
 			name:   "the node was protected",
 			change: func(c *ctlHarness) { c.protect("n-1", true) },
 			kind:   KindStartChanged, reason: reasonStartChanged,

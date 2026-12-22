@@ -36,6 +36,11 @@ const (
 	KindWouldGrow      SkipKind = "would_grow"
 	KindNotInUnit      SkipKind = "not_in_unit"
 
+	// KindBlockedGroup is a node that runs an allocation of a group with a
+	// blocked evaluation: the scheduler would stop it and not try its
+	// replacement. The move of such an allocation is refused with it too.
+	KindBlockedGroup SkipKind = "blocked_group"
+
 	// KindScoreLoss is a candidate one allocation of which would lose more of
 	// its score than max_score_loss.
 	KindScoreLoss SkipKind = "score_loss"
@@ -74,14 +79,13 @@ const (
 )
 
 // The kinds of the refusals of the move of an allocation (PlanAllocMove).
-// KindDeployment and KindNoFit are such kinds too.
+// KindDeployment, KindBlockedGroup and KindNoFit are such kinds too.
 const (
 	KindNotRunning    SkipKind = "not_running"
 	KindAlreadyMoving SkipKind = "already_moving"
 	KindClientUnknown SkipKind = "client_unknown"
 	KindJobType       SkipKind = "job_type"
 	KindNoPlacement   SkipKind = "no_placement"
-	KindBlockedGroup  SkipKind = "blocked_group"
 	KindSameNode      SkipKind = "same_node"
 
 	// The kinds the request may force.

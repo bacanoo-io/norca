@@ -905,6 +905,53 @@ func TestReconcile_CancelOnBlockedEval_Scheduler(t *testing.T) {
 	})
 }
 
+// TestReconcile_BlockedGroupNotStopped checks that a drain does not take down an
+// allocation whose group is blocked. Every allocation of the group has a volume
+// of its own, and that of index 0 is missing. The simulation finds room for
+// index 1 on another node, but the scheduler gives up on the group at index 0.
+func TestReconcile_BlockedGroupNotStopped(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	addCSINodes(c.viewHarness)
+	const mode = structs.CSIVolumeAccessModeMultiNodeMultiWriter
+	vol := structs.NewCSIVolume("vol[1]", c.next())
+	vol.PluginID, vol.Namespace = "foo", structs.DefaultNamespace
+	vol.RequestedCapabilities = []*structs.CSIVolumeCapability{{
+		AccessMode: mode, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
+	}}
+	must.NoError(t, c.store.UpsertCSIVolume(c.next(), []*structs.CSIVolume{vol}))
+	job := c.addJob("app", csiJob, func(j *structs.Job) {
+		j.Update = structs.UpdateStrategy{}
+		web := j.TaskGroups[0]
+		web.Update, web.Count = nil, 2
+		web.Volumes["data"].PerAlloc, web.Volumes["data"].AccessMode = true, mode
+	})
+	c.addAlloc("n-a1", "n-1", job, allocRes(1000, 500), func(a *structs.Allocation) {
+		a.Name = structs.AllocName(job.ID, "web", 1)
+	})
+	filler := c.addJob("filler")
+	c.addAlloc("n-a2", "n-2", filler, allocRes(1700, 3400))
+	c.addAlloc("n-a3", "n-3", filler, allocRes(1700, 3400))
+	c.schedule(job, structs.EvalTriggerJobRegister)
+	must.Eq(t, []string{"web"}, c.blockedGroups(job, viewNow))
+	c.start()
+
+	st := c.pass()
+
+	must.SliceEmpty(t, c.applier.Calls())
+	skip := skipNode(st, "n-1")
+	must.Eq(t, KindBlockedGroup, skip.Kind)
+	must.Eq(t, "not a candidate: group default/app/web is blocked: its replacement would not be tried", skip.Reason)
+
+	// What the drain would have done.
+	c.migrate(job, "n-a1")
+	allocs, err := c.store.AllocsByJob(nil, job.Namespace, job.ID, true)
+	must.NoError(t, err)
+	must.Len(t, 1, allocs, must.Sprint("no replacement"))
+	must.Eq(t, structs.AllocDesiredStatusStop, allocs[0].DesiredStatus)
+}
+
 func TestReconcile_CancelOnTimeout(t *testing.T) {
 	ci.Parallel(t)
 

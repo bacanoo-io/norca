@@ -694,9 +694,8 @@ func csiTopology(node string) *structs.CSITopology {
 	return &structs.CSITopology{Segments: map[string]string{"node": node}}
 }
 
-// addCSIVolume stores the volume vol, changed by mut, whose only write claim a-1
-// holds, and the nodes n-1 to n-3 with its plugin.
-func addCSIVolume(h *viewHarness, mut func(*structs.CSIVolume)) {
+// addCSINodes stores the nodes n-1 to n-3 with the CSI plugin foo.
+func addCSINodes(h *viewHarness) {
 	h.t.Helper()
 	for _, name := range []string{"n-1", "n-2", "n-3"} {
 		h.addNode(name, "default", "dc1", func(n *structs.Node) {
@@ -706,6 +705,13 @@ func addCSIVolume(h *viewHarness, mut func(*structs.CSIVolume)) {
 			}}
 		})
 	}
+}
+
+// addCSIVolume stores the volume vol, changed by mut, whose only write claim a-1
+// holds, and the nodes n-1 to n-3 with its plugin.
+func addCSIVolume(h *viewHarness, mut func(*structs.CSIVolume)) {
+	h.t.Helper()
+	addCSINodes(h)
 	vol := structs.NewCSIVolume("vol", h.next())
 	vol.PluginID, vol.Namespace = "foo", structs.DefaultNamespace
 	vol.RequestedCapabilities = []*structs.CSIVolumeCapability{{

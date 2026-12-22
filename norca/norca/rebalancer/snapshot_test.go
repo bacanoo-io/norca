@@ -798,6 +798,85 @@ func TestBuildView_ProtectedAndDeployment(t *testing.T) {
 	})
 }
 
+// TestBuildView_BlockedGroup checks that a node is no candidate when it runs an
+// allocation of a group that a blocked evaluation could not place, and only of
+// that group.
+func TestBuildView_BlockedGroup(t *testing.T) {
+	ci.Parallel(t)
+
+	// setup stores a job with the groups web, which runs on n-1, and big.
+	setup := func(t *testing.T, mut ...func(*structs.Job)) (*viewHarness, *structs.Job) {
+		h := pinnedHarness(t)
+		job := h.addJob("app", append([]func(*structs.Job){func(j *structs.Job) {
+			big := j.TaskGroups[0].Copy()
+			big.Name = "big"
+			j.TaskGroups = append(j.TaskGroups, big)
+		}}, mut...)...)
+		h.addAlloc("a-1", "n-1", job)
+		return h, job
+	}
+	const text = "group default/app/web is blocked: its replacement would not be tried"
+	check := func(t *testing.T, h *viewHarness, kind SkipKind, reason string) {
+		t.Helper()
+		n := viewNode(t, h.view(), "n-1")
+		must.Eq(t, reason, n.NotCandidate)
+		must.Eq(t, kind, n.NotCandidateKind)
+		nv, err := BuildNodeView(h.store, h.cfg, viewNow, uid("n-1"))
+		must.NoError(t, err)
+		must.Eq(t, reason, nv.Candidate.NotCandidate, must.Sprint("a manual move"))
+		must.Eq(t, kind, nv.Candidate.NotCandidateKind)
+	}
+
+	t.Run("its own group", func(t *testing.T) {
+		h, job := setup(t)
+		h.blocked(job, "big", "web")
+		check(t, h, KindBlockedGroup, text)
+	})
+
+	t.Run("another group of the job", func(t *testing.T) {
+		h, job := setup(t)
+		h.blocked(job, "big")
+		check(t, h, "", "")
+	})
+
+	t.Run("the same group of another job", func(t *testing.T) {
+		h, _ := setup(t)
+		h.blocked(h.addJob("other"), "web")
+		check(t, h, "", "")
+	})
+
+	t.Run("an evaluation that is not blocked any more", func(t *testing.T) {
+		h, job := setup(t)
+		e, err := h.store.EvalByID(nil, h.blocked(job, "web"))
+		must.NoError(t, err)
+		e = e.Copy()
+		e.Status = structs.EvalStatusCancelled
+		must.NoError(t, h.store.UpsertEvals(structs.MsgTypeTestSetup, h.next(), []*structs.Evaluation{e}))
+		check(t, h, "", "")
+	})
+
+	t.Run("an allocation that stays", func(t *testing.T) {
+		h, _ := setup(t)
+		sys := h.addJob("sys", func(j *structs.Job) { j.Type = structs.JobTypeSystem })
+		h.addAlloc("a-2", "n-1", sys)
+		h.blocked(sys, "web")
+		check(t, h, "", "")
+	})
+
+	t.Run("after the deployment", func(t *testing.T) {
+		h, job := setup(t)
+		h.blocked(job, "web")
+		h.deployment(job, structs.DeploymentStatusRunning)
+		check(t, h, KindDeployment, "job default/app has an active deployment")
+	})
+
+	t.Run("before a pin", func(t *testing.T) {
+		h, job := setup(t, hostVolume)
+		h.blocked(job, "web")
+		check(t, h, KindBlockedGroup, text)
+	})
+}
+
 func TestBuildView_SysbatchAndSystem(t *testing.T) {
 	ci.Parallel(t)
 

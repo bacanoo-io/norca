@@ -106,6 +106,18 @@ func TestMove_Refusals(t *testing.T) {
 			},
 		},
 		{
+			name: "blocked group",
+			setup: func(c *ctlHarness) {
+				job := c.addJob("job-b")
+				c.addAlloc("n-b", "n-1", job, allocRes(10, 10))
+				c.blocked(job, "web")
+			},
+			kind: KindBlockedGroup,
+			text: func() string {
+				return "not a candidate: group default/job-b/web is blocked: its replacement would not be tried"
+			},
+		},
+		{
 			name: "max_concurrent_drains with an operator drain elsewhere",
 			setup: func(c *ctlHarness) {
 				c.addNode("o-1", "other", "dc2")

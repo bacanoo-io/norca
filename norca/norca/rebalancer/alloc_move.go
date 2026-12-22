@@ -264,7 +264,7 @@ func (m *allocMove) unplaceable(placeErr error) (Refusal, error) {
 			m.jobName(), m.job.Version)}, nil
 	}
 
-	blocked, err := blockedGroups(m.b.s, m.alloc.Namespace, m.alloc.JobID)
+	blocked, err := m.b.blockedGroups(m.alloc.Namespace, m.alloc.JobID)
 	if err != nil {
 		return Refusal{}, err
 	}
