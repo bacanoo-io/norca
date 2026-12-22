@@ -605,6 +605,19 @@ func filterByTerminal(untainted allocSet) (nonTerminal allocSet) {
 	return
 }
 
+// filterByServerTerminal filters out the allocations that are stopped already.
+// Those that ended by themselves stay: only one that is stopped is garbage
+// collected while its job lives, whatever the reschedule policy says.
+func filterByServerTerminal(allocs allocSet) allocSet {
+	remaining := make(allocSet)
+	for id, alloc := range allocs {
+		if !alloc.ServerTerminalStatus() {
+			remaining[id] = alloc
+		}
+	}
+	return remaining
+}
+
 // filterByDeployment filters allocations into two sets, those that match the
 // given deployment ID and those that don't
 func (a allocSet) filterByDeployment(id string) (match, nonmatch allocSet) {

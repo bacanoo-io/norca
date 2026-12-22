@@ -617,9 +617,8 @@ type Turn struct {
 	Eval     *structs.Evaluation
 	Snapshot *state.StateSnapshot
 
-	// Again says that the last plan stops an allocation that was stopped
-	// before, and Partial that the applier took only a part of it.
-	Again, Partial bool
+	// Partial says that the applier took only a part of the last plan.
+	Partial bool
 
 	// First is the first plan it submitted, made on Snapshot, nil if none.
 	First *structs.Plan
@@ -720,10 +719,9 @@ func (w *worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.
 	if err != nil {
 		return nil, nil, err
 	}
-	again := stoppedAgain(w.snap, plan)
 	full, asked, got := result.FullCommit(plan)
-	s.Turn.Again, s.Turn.Partial = len(again) > 0, !full && !result.IsNoOp()
-	s.Add(again...)
+	s.Turn.Partial = !full && !result.IsNoOp()
+	s.Add(stoppedAgain(w.snap, plan)...)
 	s.Report.Placed += got
 	if result.RefreshIndex != 0 {
 		s.Report.Rejected++

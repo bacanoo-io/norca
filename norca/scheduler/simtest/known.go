@@ -126,15 +126,6 @@ func OpenFindings() []Finding {
 			},
 		},
 		{
-			ID:    "SR0-008",
-			What:  "the allocations of a removed group are stopped again by every evaluation",
-			Kinds: []string{"P9/stopped-again"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				job := s.turnJob()
-				return job != nil && job.LookupTaskGroup(v.Group) == nil
-			},
-		},
-		{
 			ID:    "SR0-010",
 			What:  "a stop in the plan makes distinct_property count too few allocations",
 			Kinds: []string{"placement/distinct"},
@@ -266,15 +257,6 @@ func OpenFindings() []Finding {
 			},
 		},
 		{
-			ID:    "SR0-017",
-			What:  "a changed sysbatch job stops an allocation that ended again, in every evaluation until it is replaced",
-			Kinds: []string{"P9/stopped-again"},
-			Applies: func(s *Sim, _ check.Violation) bool {
-				job := s.turnJob()
-				return job != nil && job.Type == structs.JobTypeSysBatch
-			},
-		},
-		{
 			ID:    "SR0-018",
 			What:  "nodes that differ in the number of their devices share a class, and the first of them decides for all",
 			Kinds: []string{"P9/unplaced", "P9/outdated", "P9/forgotten", "P9/restless"},
@@ -340,19 +322,6 @@ func (s *Sim) turnJob() *structs.Job {
 	job, err := s.Turn.Snapshot.JobByID(nil, s.Turn.Eval.Namespace, s.Turn.Eval.JobID)
 	s.must(err)
 	return job
-}
-
-// hasOldGroups says whether the job had allocations of a group that it does
-// not have any more.
-func (s *Sim) hasOldGroups(job *structs.Job) bool {
-	allocs, err := s.Turn.Snapshot.AllocsByJob(nil, job.Namespace, job.ID, true)
-	s.must(err)
-	for _, a := range allocs {
-		if job.LookupTaskGroup(a.TaskGroup) == nil {
-			return true
-		}
-	}
-	return false
 }
 
 // places says whether the last plan places an allocation of the group.

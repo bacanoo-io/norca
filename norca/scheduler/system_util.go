@@ -378,7 +378,11 @@ func evictAndPlace(ctx Context, diff *diffResult, allocs []allocTuple, desc stri
 	n := len(allocs)
 	for i := 0; i < n && i < *limit; i++ {
 		a := allocs[i]
-		ctx.Plan().AppendStoppedAlloc(a.Alloc, desc, "", "")
+		// A finished allocation of a sysbatch job is an update until its
+		// replacement is placed. It is stopped once, not in every evaluation.
+		if !a.Alloc.ServerTerminalStatus() {
+			ctx.Plan().AppendStoppedAlloc(a.Alloc, desc, "", "")
+		}
 		diff.place = append(diff.place, a)
 	}
 	if n <= *limit {

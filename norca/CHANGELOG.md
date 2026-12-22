@@ -338,6 +338,8 @@ BUG FIXES:
 
 * scheduler: An evaluation always comes to an end. An evaluation whose plan stopped an allocation that was stopped already, and whose placements the servers refused each time, tried again without a limit: it kept its scheduler worker, and each try wrote to the Raft log. Such a stop no longer counts as progress, and one evaluation submits at most ten times as many plans as it has tries.
 
+* scheduler: The allocations of a task group that a job does not have any more are stopped once. Before, every evaluation of the job stopped them again, wrote a plan for it and counted them in the output of `norca job plan`; a version with an approval gate that changed nothing else waited for an approval. The same goes for the finished allocation of a changed sysbatch job whose replacement finds no room.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.

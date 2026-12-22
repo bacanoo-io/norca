@@ -429,7 +429,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 			desiredChanges.Ignore += uint64(len(all))
 			return true
 		}
-		desiredChanges.Stop = a.filterAndStopAll(all)
+		desiredChanges.Stop = a.filterAndStopAll(filterByServerTerminal(all))
 		return true
 	}
 

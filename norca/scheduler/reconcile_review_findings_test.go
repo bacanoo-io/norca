@@ -417,11 +417,11 @@ func TestReconciler_Review_LostHealthyNotCountedTwice(t *testing.T) {
 	must.Len(t, 0, r.deploymentUpdates)
 }
 
-// The group of the allocations was removed and they are stopped. There is
-// nothing left to do.
+// The group of the allocations was removed. The one that is stopped is left
+// alone; the one that failed is stopped, or it would never be garbage
+// collected.
 func TestReconciler_Review_RemovedGroupConverges(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-019", "the stopped allocations of a removed group are stopped again")
 	job := rvJob(1)
 	next := rvNext(job)
 	next.TaskGroups[0].Name = "other"
@@ -430,8 +430,13 @@ func TestReconciler_Review_RemovedGroupConverges(t *testing.T) {
 		a.DesiredStatus = structs.AllocDesiredStatusStop
 		a.ClientStatus = structs.AllocClientStatusComplete
 	})
-	r := rvCase{job: next, allocs: []*structs.Allocation{stopped}}.run(t)
-	must.Len(t, 0, r.stop)
+	failed := rvAlloc(job, 1, rvFailedAt(time.Now()))
+	r := rvCase{job: next, allocs: []*structs.Allocation{stopped, failed}}.run(t)
+	must.Eq(t, []int{1}, rvStopped(r))
+	must.Eq(t, 1, r.desiredTGUpdates["web"].Stop)
+
+	allocs := rvApply(next, []*structs.Allocation{stopped, failed}, r)
+	must.Len(t, 0, rvCase{job: next, allocs: allocs}.run(t).stop)
 }
 
 // Count 0: nothing is placed, neither as an update nor as a canary. An
