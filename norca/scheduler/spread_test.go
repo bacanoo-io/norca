@@ -765,6 +765,67 @@ func TestEvenSpreadScoreBoost_ZeroCount(t *testing.T) {
 	}
 }
 
+// TestSpreadIterator_ZeroTarget: the score of a value with a target of 0 is the lowest
+// one, whichever node comes first, and does not keep that of an earlier placement.
+func TestSpreadIterator_ZeroTarget(t *testing.T) {
+	ci.Parallel(t)
+
+	store, ctx := testContext(t)
+	nodes := map[string]*structs.Node{}
+	for i, dc := range []string{"dc1", "dc2", "dc3"} {
+		node := mock.Node()
+		node.Datacenter = dc
+		must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, uint64(100+i), node))
+		nodes[dc] = node
+	}
+	job := mock.Job()
+	tg := job.TaskGroups[0]
+	tg.Count = 10
+	tg.Spreads = []*structs.Spread{{Attribute: "${node.datacenter}", Weight: 100, SpreadTarget: []*structs.SpreadTarget{
+		{Value: "dc1", Percent: 90}, {Value: "dc2", Percent: 10}, {Value: "dc3", Percent: 0},
+	}}}
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 110, nil, job))
+	plan := ctx.Plan()
+	plan.Job = job
+
+	source := NewStaticRankIterator(ctx, nil)
+	iter := NewSpreadIterator(ctx, source)
+	iter.SetJob(job)
+	iter.SetTaskGroup(tg)
+	scores := func(order ...string) map[string]float64 {
+		var ranked []*RankedNode
+		for _, dc := range order {
+			ranked = append(ranked, &RankedNode{Node: nodes[dc]})
+		}
+		source.nodes = ranked
+		iter.Reset()
+		out := map[string]float64{}
+		for _, option := range collectRanked(iter) {
+			sum := 0.0
+			for _, score := range option.Scores {
+				sum += score
+			}
+			out[option.Node.Datacenter] = sum
+		}
+		return out
+	}
+
+	// Three allocations in dc2, where one is wanted
+	var placed []*structs.Allocation
+	for range 3 {
+		alloc := runningAlloc(nodes["dc2"], job, 50, 100)
+		plan.AppendAlloc(alloc, nil)
+		placed = append(placed, alloc)
+	}
+	want := map[string]float64{"dc1": 8.0 / 9.0, "dc2": -3, "dc3": -3}
+	must.Eq(t, want, scores("dc1", "dc2", "dc3"))
+	must.Eq(t, want, scores("dc3", "dc2", "dc1"))
+
+	// Without them, no value is as bad any more
+	delete(plan.NodeAllocation, placed[0].NodeID)
+	must.Eq(t, map[string]float64{"dc1": 8.0 / 9.0, "dc2": 0, "dc3": -1}, scores("dc2", "dc1", "dc3"))
+}
+
 // TestSpreadOnLargeCluster exercises potentially quadratic
 // performance cases with spread scheduling when we have a large
 // number of eligible nodes unless we limit the number that each

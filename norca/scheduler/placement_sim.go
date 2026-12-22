@@ -717,10 +717,8 @@ type placementSimStack struct {
 // selectNode runs the stack on the node, and returns nil if it is refused.
 func (s *placementSimStack) selectNode(node *structs.Node) *RankedNode {
 	// The answer must not depend on which nodes were asked about before. The
-	// spread iterator remembers the lowest score of them. The eligibility
-	// remembers the result of their computed class, which does not cover
-	// everything the checks look at, such as the health of a driver.
-	s.stack.spread.lowestSpreadBoost = -1.0
+	// eligibility remembers the result of their computed class, which does
+	// not cover everything the checks look at, such as the health of a driver.
 	s.ctx.eligibility = nil
 	s.stack.SetNodes([]*structs.Node{node})
 	return s.stack.Select(s.tg, s.options)

@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: The `spread` score of a value with a target of 0 percent no longer depends on the nodes looked at before it, or on an earlier placement of the same evaluation
+
 * scheduler: `distinct_property` and `spread` count the allocations of a value right when the same plan stops some and places others there. Before, a plan that replaced several allocations could place more on a value than `distinct_property` allows, and the replacement of a failed allocation or an update in place was counted wrong
 
 * scheduler: A preemption for devices counts an allocation once when several of its tasks use the same device model. Before, one allocation could look like enough devices, and the node was given up
