@@ -434,7 +434,7 @@ func (s *GenericScheduler) computeJobAllocs() error {
 		s.batch, s.eval.JobID, s.job, s.deployment, allocs, tainted, s.eval.ID,
 		s.eval.Priority, s.planner.ServersMeetMinimumVersion(minVersionMaxClientDisconnect, true))
 
-	if reconciler.previous, err = s.versionBeforeGate(allocs); err != nil {
+	if reconciler.previous, reconciler.beforePrevious, err = s.versionBeforeGate(allocs); err != nil {
 		return err
 	}
 

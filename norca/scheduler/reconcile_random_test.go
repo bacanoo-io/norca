@@ -45,7 +45,8 @@ type randomRun struct {
 	nodes   []*structs.Node
 	version int
 
-	runningCount int    // count of the version that ran before a gated one
+	runningCount int    // how many ran at least when a version began to wait
+	runningMost  int    // and how many may
 	lastSettled  int    // allocations after the last event
 	lastVersion  uint64 // the version of the job at that time
 	createEvals  int    // evaluations of the harness that are stored
@@ -359,7 +360,7 @@ func (r *randomRun) settle(event string) {
 	gate := d != nil && d.WaitsForApproval()
 	limit := want
 	if gate {
-		limit = max(want, r.runningCount)
+		limit = max(want, r.runningMost)
 	}
 	if running > limit {
 		r.fail("over", "%d run, at most %d may:%s", running, limit, r.show())
@@ -369,7 +370,7 @@ func (r *randomRun) settle(event string) {
 	switch {
 	case !r.room():
 	case gate && all < r.runningCount:
-		r.fail("under-gate", "%d of the %d of the version that runs:%s", all, r.runningCount, r.show())
+		r.fail("under-gate", "%d of the %d of what runs:%s", all, r.runningCount, r.show())
 	case holds && r.lastVersion == job.Version && all < min(want, r.lastSettled):
 		r.fail("held-under", "%d, there were %d:%s", all, r.lastSettled, r.show())
 	case !gate && !holds && all < want:
@@ -470,6 +471,31 @@ func (r *randomRun) some() []*structs.Allocation {
 	return some
 }
 
+// register stores a new version of the job, and returns what it is. While a version
+// waits for its approval the next one waits too.
+func (r *randomRun) register(gated bool) string {
+	d := r.deployment()
+	waits := d != nil && d.WaitsForApproval()
+	job := r.job().Copy()
+	if !waits {
+		group := r.job().TaskGroups[0]
+		r.runningCount, r.runningMost = group.Count, group.Count
+		// During a deployment the version may not have all of its count yet, or
+		// still more of the version before
+		if d != nil && d.Active() || d != nil && d.Status == structs.DeploymentStatusFailed {
+			r.runningCount, r.runningMost = min(group.Count, r.lastSettled), max(group.Count, r.lastSettled)
+		}
+	}
+	r.version++
+	job.TaskGroups[0].Tasks[0].Env = map[string]string{"V": strconv.Itoa(r.version)}
+	if r.rng.Intn(2) == 0 {
+		job.TaskGroups[0].Count = 1 + r.rng.Intn(5)
+	}
+	job.Gated = waits || r.mode != "plain" && gated
+	must.NoError(r.t, r.h.State.UpsertJob(structs.MsgTypeTestSetup, r.h.NextIndex(), nil, job))
+	return fmt.Sprintf("new version, count %d, gated %v", job.TaskGroups[0].Count, job.Gated)
+}
+
 // event lets one random thing happen and returns what it was, "" for nothing.
 func (r *randomRun) event() string {
 	d, group := r.deployment(), r.job().TaskGroups[0]
@@ -482,7 +508,7 @@ func (r *randomRun) event() string {
 				down++
 			}
 		}
-		if down > 3 {
+		if down > 3 || down > len(r.nodes)-2 {
 			return ""
 		}
 		n := r.nodes[r.rng.Intn(len(r.nodes))]
@@ -551,22 +577,14 @@ func (r *randomRun) event() string {
 		must.NoError(r.t, err)
 		return fmt.Sprintf("scale to %d", count)
 	case 11, 12:
-		job := r.job().Copy()
-		if !waits {
-			r.runningCount = group.Count
-		}
-		r.version++
-		job.TaskGroups[0].Tasks[0].Env = map[string]string{"V": strconv.Itoa(r.version)}
-		if r.rng.Intn(2) == 0 {
-			job.TaskGroups[0].Count = 1 + r.rng.Intn(5)
-		}
 		gated := r.rng.Intn(2) == 0
-		// Without a deployment that is over it is not clear which count
-		// runs, so such a version is not gated.
-		isOver := d == nil || d.Status == structs.DeploymentStatusSuccessful
-		job.Gated = waits || r.mode != "plain" && gated && isOver
-		must.NoError(r.t, r.h.State.UpsertJob(structs.MsgTypeTestSetup, r.h.NextIndex(), nil, job))
-		return fmt.Sprintf("new version, count %d, gated %v", job.TaskGroups[0].Count, job.Gated)
+		if gated && r.mode != "plain" && !waits && r.rng.Intn(2) == 0 {
+			// The gated version comes in the middle of a rollout
+			r.settle(r.register(false))
+			r.healthy(60)
+			r.settle("some healthy")
+		}
+		return r.register(gated)
 	default:
 		if !waits {
 			return ""

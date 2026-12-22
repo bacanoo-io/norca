@@ -225,3 +225,81 @@ func TestServiceSched_Gate_UnplacedAfterRejection(t *testing.T) {
 	g.room()
 	g.runs(0, 1)
 }
+
+// The rollout of version 1 is at web[0], and web[1] and web[2] still have version 0. A
+// version waits, and web[1] is lost: it is replaced when a node has room.
+func TestServiceSched_Gate_OlderVersionIsReplaced(t *testing.T) {
+	ci.Parallel(t)
+	g := newGatePrevious(t, 4, 3)
+	g.register(destructiveChange)
+	g.eval()
+	g.runs(0, 1, 2)
+	versions := rvLive(t, g.h, g.job)
+	must.MapLen(t, 2, versions)
+	g.gated(3)
+	g.eval()
+	for _, n := range g.nodes {
+		allocs, err := g.h.State.AllocsByNodeTerminal(nil, n.ID, false)
+		must.NoError(t, err)
+		if len(allocs) == 0 {
+			g.node(n.ID, structs.NodeStatusDown)
+		}
+	}
+	g.lose(1)
+	g.runs(0, 2)
+	g.room()
+	must.Eq(t, versions, rvLive(t, g.h, g.job))
+}
+
+// The same with one of the older version that failed while its client was away.
+func TestReconciler_Gate_OlderVersionFailedAway(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(3, rvUpdate(1, 0), rvMaxDisconnect(time.Hour))
+	v2 := rvNext(v1)
+	v3 := rvNext(v2)
+	failed := rvAlloc(v1, 2, rvUnknownSince(time.Now().Add(-time.Minute)), rvFailedAt(time.Now()))
+	r := rvCase{job: v3, deployment: rvWaiting(v3), allocs: []*structs.Allocation{rvAlloc(v2, 0), rvAlloc(v1, 1), failed}}.run(t)
+	must.Eq(t, []int{2}, rvStopped(r))
+	must.Eq(t, []int{2}, rvPlaced(r))
+	must.Eq(t, failed, r.place[0].previousAlloc)
+}
+
+// web[0] of version 0 was lost and had no room. The job was stopped, or did not have the
+// group or the index for a version, and then runs again without room. Its own web[0]
+// waits for the approval, and nothing of version 0 starts.
+func TestServiceSched_Gate_NotPastAStop(t *testing.T) {
+	ci.Parallel(t)
+	for name, change := range map[string]func(*structs.Job){
+		"stopped":       func(j *structs.Job) { j.Stop = true },
+		"group removed": func(j *structs.Job) { j.TaskGroups[0].Name = "other" },
+		"count 0":       func(j *structs.Job) { j.TaskGroups[0].Count = 0 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGatePrevious(t, 1, 1)
+			g.lose(0)
+			g.register(change)
+			g.eval()
+			g.register(func(j *structs.Job) { j.Stop, j.TaskGroups[0].Name, j.TaskGroups[0].Count = false, "web", 1 })
+			g.eval()
+			g.gated(1)
+			g.eval()
+			g.room()
+			g.runs()
+		})
+	}
+}
+
+// The version that runs is not stored any more, and its allocations have it with the
+// count from before a scaling and after it: the larger one runs.
+func TestReconciler_Gate_CollectedVersionAfterScaling(t *testing.T) {
+	ci.Parallel(t)
+	before := rvJob(2, rvUpdate(1, 0))
+	after := before.Copy()
+	after.TaskGroups[0].Count = 4
+	next := rvNext(after)
+	for range 5 {
+		allocs := append(rvAllocs(before, 2), rvAlloc(after, 2), rvAlloc(after, 3, rvStoppedLost(time.Now())))
+		r := rvCase{job: next, deployment: rvWaiting(next), allocs: allocs}.run(t)
+		must.Eq(t, []int{3}, rvPlaced(r))
+	}
+}

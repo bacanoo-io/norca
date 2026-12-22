@@ -87,6 +87,9 @@ type allocReconciler struct {
 	// it. Without it the reconciler takes the one of the allocations.
 	previous *structs.Job
 
+	// beforePrevious holds the versions that ran before previous.
+	beforePrevious []*structs.Job
+
 	// heldInplace counts the in-place updates held at the gate; they still
 	// make the version one that creates a deployment.
 	heldInplace int
