@@ -492,17 +492,21 @@ func (s *Store) run() {
 	}
 }
 
-// flush writes the windows that ended before until.
+// flush writes the windows that ended before until. A window leaves pending
+// once its points are in the database, so a reader that looks at pending first
+// finds it in one of them; written keeps later reports out of it meanwhile.
 func (s *Store) flush(until time.Time) error {
 	interval := int64(s.cfg.SampleInterval / time.Second)
 	limit := until.Unix()
 
 	s.mu.Lock()
 	var rows []tstorage.Row
+	var done []int64
 	for start, groups := range s.pending {
 		if start+interval > limit {
 			continue
 		}
+		done = append(done, start)
 		for key, w := range groups {
 			labels := key.labels()
 			for i, d := range groupMetricDefs {
@@ -538,13 +542,19 @@ func (s *Store) flush(until time.Time) error {
 						DataPoint: tstorage.DataPoint{Timestamp: start, Value: a.max}})
 			}
 		}
-		delete(s.pending, start)
 	}
 	rows = append(rows, s.gaugeRowsLocked(limit, interval)...)
 	if aligned := limit - limit%interval; aligned > s.written {
 		s.written = aligned
 	}
 	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, start := range done {
+			delete(s.pending, start)
+		}
+	}()
 
 	if len(rows) == 0 {
 		return nil

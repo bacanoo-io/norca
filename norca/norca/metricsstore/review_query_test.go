@@ -154,6 +154,40 @@ func TestReviewStore_LastMinute(t *testing.T) {
 	}
 }
 
+// A summary read while the intervals are written has each of them once.
+func TestReviewStore_SummarizeWhileWriting(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+	const intervals = 200
+	base := time.Now().Add(-3 * time.Hour).Truncate(30 * time.Second)
+	for i := range intervals {
+		s.Ingest(usage("api", 1, 20, 30), base.Add(time.Duration(i)*30*time.Second))
+	}
+	end := base.Add(intervals * 30 * time.Second)
+	done := make(chan error, 1)
+	go func() {
+		for i := range intervals {
+			if err := s.flush(base.Add(time.Duration(i+1) * 30 * time.Second)); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	for writing := true; writing; {
+		select {
+		case err := <-done:
+			must.NoError(t, err)
+			writing = false
+		default:
+		}
+		sum, err := s.Summarize(web, MetricCPU, base, end)
+		must.NoError(t, err)
+		must.Eq(t, intervals, sum.Samples)
+	}
+}
+
 // What a new leader is given: the averages and the maxima of the intervals,
 // written or not, from the start of the range.
 func TestReviewStore_UsageSince(t *testing.T) {
