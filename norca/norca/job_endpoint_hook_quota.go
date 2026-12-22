@@ -160,7 +160,13 @@ func validateQuotaTaskMax(task *structs.Task, maxRes *structs.Resources) error {
 	check(structs.QuotaDimensionCPU, r.CPU, maxRes.CPU)
 	check("cores", r.Cores, maxRes.Cores)
 	check(structs.QuotaDimensionMemory, r.MemoryMB, maxRes.MemoryMB)
-	check(structs.QuotaDimensionMemoryMax, r.MemoryMaxMB, maxRes.MemoryMaxMB)
+	if r.MemoryMaxMB != 0 {
+		check(structs.QuotaDimensionMemoryMax, r.MemoryMaxMB, maxRes.MemoryMaxMB)
+	} else if limit := maxRes.MemoryMaxMB; limit > 0 && r.MemoryMB > limit {
+		// Without memory_max the memory is the most the task gets, as in the
+		// limit of the quota.
+		mErr = multierror.Append(mErr, fmt.Errorf("%s %d > %d (task_max.memory_max)", structs.QuotaDimensionMemory, r.MemoryMB, limit))
+	}
 	return mErr.ErrorOrNil()
 }
 

@@ -516,11 +516,31 @@ func TestQuotaTaskDefaults_MemoryAboveMemoryMax(t *testing.T) {
 	must.Eq(t, 400, task.Resources.MemoryMB)
 }
 
-// Red: a task without memory_max counts with its memory in that dimension:
-// 2000 MB are over a maximum of 1000.
+// A task without memory_max counts with its memory in that dimension: 2000 MB are
+// over a maximum of 1000. The message names the value that the job has.
 func TestQuotaTaskMax_MemoryMaxNotSet(t *testing.T) {
-	quotaOpenFinding(t, "SR4-010", "task_max.memory_max does not see a task without memory_max")
-	must.Error(t, validateQuotaTaskMax(&structs.Task{Resources: &structs.Resources{MemoryMB: 2000}}, &structs.Resources{MemoryMaxMB: 1000}))
+	const memory = "memory 2000 > 1000 (task_max.memory_max)"
+	for _, tc := range []struct {
+		name          string
+		task, maximum structs.Resources
+		want, not     string
+	}{
+		{"not set", structs.Resources{MemoryMB: 2000}, structs.Resources{MemoryMaxMB: 1000}, memory, "memory_max 2000"},
+		{"not set, at the maximum", structs.Resources{MemoryMB: 1000}, structs.Resources{MemoryMaxMB: 1000}, "", ""},
+		{"not set, no maximum", structs.Resources{MemoryMB: 2000}, structs.Resources{CPU: 1000}, "", ""},
+		{"set", structs.Resources{MemoryMB: 500, MemoryMaxMB: 2000}, structs.Resources{MemoryMaxMB: 1000}, "memory_max 2000 > 1000", "task_max"},
+		{"both maxima", structs.Resources{MemoryMB: 2000}, structs.Resources{MemoryMB: 1500, MemoryMaxMB: 1000}, "memory 2000 > 1500", ""},
+	} {
+		err := validateQuotaTaskMax(&structs.Task{Resources: &tc.task}, &tc.maximum)
+		if tc.want == "" {
+			must.NoError(t, err, must.Sprint(tc.name))
+			continue
+		}
+		must.ErrorContains(t, err, tc.want, must.Sprint(tc.name))
+		if tc.not != "" {
+			must.StrNotContains(t, err.Error(), tc.not, must.Sprint(tc.name))
+		}
+	}
 }
 
 // quotaBlockedFSM returns an FSM with two nodes of different classes, a quota,

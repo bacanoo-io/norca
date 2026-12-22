@@ -456,6 +456,8 @@ BUG FIXES:
 
 * autoscaling: The usage of less than half of the running allocations of a task group does not lower its count any more: after a pause of all reports the first node that reported stood for the whole group. The policy is held for `few reports`, its status names both numbers. A hold that lasts for `hold_warn` is told with a `ScalingHeld` event and a record in the audit log of the leader, once an hour while it lasts, and when it ends; at most 100 policies are named in an hour. A group where most allocations never report usage, such as with a task driver without statistics, is not scaled down on its usage.
 
+* quota: `task_max.memory_max` holds for a task without `memory_max` too: its `memory` is compared, as in the limit of the quota. A job that was accepted before can be refused at its next submission; what runs is not touched.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
