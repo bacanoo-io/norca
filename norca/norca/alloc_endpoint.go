@@ -366,9 +366,8 @@ func (a *Alloc) UpdateDesiredTransition(args *structs.AllocUpdateDesiredTransiti
 	}
 
 	// The placement hint is written only by the servers, next to Migrate. A
-	// hint written here would stay on the allocation and bind the replacement
-	// of a later drain, and MigrateHintSoft would make the hint of that drain
-	// a soft one.
+	// hint written here would bind the replacement without the checks of a
+	// move, and a later drain could not write its own: the first marker wins.
 	for id, transition := range args.Allocs {
 		if transition != nil && (transition.MigrateDatacenter != nil || transition.MigrateNode != nil ||
 			transition.MigrateHintSoft != nil) {

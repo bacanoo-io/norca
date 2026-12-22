@@ -90,6 +90,61 @@ func waitForReplacement(t *testing.T, s *Server, id string) *structs.Allocation 
 	return replacement
 }
 
+// startSchedulers starts the scheduler of a server that was started without one:
+// until then its evaluations wait.
+func startSchedulers(t *testing.T, s *Server) {
+	t.Helper()
+	args := s.GetSchedulerWorkerConfig()
+	args.NumSchedulers = 2
+	must.Eq(t, 2, s.SetSchedulerWorkerConfig(args).NumSchedulers)
+}
+
+// rebalanceDrain drains the node as the rebalancer does with the scope of the
+// datacenter: the drainer writes the datacenter of the node as a hard hint. A
+// negative deadline stops everything at once. The returned function waits until
+// the drain is complete.
+func rebalanceDrain(t *testing.T, s *Server, nodes []*structs.Node, drained *structs.Node, deadline time.Duration) func() {
+	t.Helper()
+	errCh := make(chan error, len(nodes))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	for _, n := range nodes {
+		go allocClientStateSimulator(t, errCh, ctx, s, n.ID, s.logger)
+	}
+	_, _, err := s.raftApply(structs.NodeUpdateDrainRequestType, &structs.NodeUpdateDrainRequest{
+		NodeID: drained.ID,
+		DrainStrategy: &structs.DrainStrategy{
+			DrainSpec: structs.DrainSpec{Deadline: deadline, IgnoreSystemJobs: true},
+			StartedAt: time.Now().UTC(),
+		},
+		UpdatedAt: time.Now().Unix(),
+		Meta: map[string]string{
+			structs.DrainMetaRebalance:      "true",
+			structs.DrainMetaRebalanceScope: structs.RebalanceScopeDatacenter,
+		},
+		UpdatedBy:    structs.RebalancerAccessorID,
+		WriteRequest: structs.WriteRequest{Region: "global"},
+	})
+	must.NoError(t, err)
+	return func() {
+		t.Helper()
+		must.Wait(t, wait.InitialSuccess(
+			wait.ErrorFunc(func() error {
+				if err := checkAllocPromoter(errCh); err != nil {
+					return err
+				}
+				n, err := s.State().NodeByID(nil, drained.ID)
+				if err == nil && n.DrainStrategy != nil {
+					return errors.New("the node still drains")
+				}
+				return err
+			}),
+			wait.Timeout(20*time.Second),
+			wait.Gap(20*time.Millisecond),
+		))
+	}
+}
+
 // notMoved asserts that nothing was written for the allocation.
 func notMoved(t *testing.T, s *Server, alloc *structs.Allocation) {
 	t.Helper()
@@ -172,7 +227,7 @@ func TestAllocEndpoint_Move(t *testing.T) {
 func TestAllocEndpoint_Move_TargetTaken(t *testing.T) {
 	ci.Parallel(t)
 
-	s, cleanup := TestServer(t, nil)
+	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
 	waitForKeyringReplicated(t, []*Server{s})
@@ -184,16 +239,7 @@ func TestAllocEndpoint_Move_TargetTaken(t *testing.T) {
 		WriteRequest: structs.WriteRequest{Region: "global"},
 	})
 	must.NoError(t, err)
-	pause := func(paused bool) {
-		req := &structs.SchedulerSetConfigRequest{
-			Config:       structs.SchedulerConfiguration{PauseEvalBroker: paused},
-			WriteRequest: structs.WriteRequest{Region: "global"},
-		}
-		must.NoError(t, msgpackrpc.CallWithCodec(rpcClient(t, s), "Operator.SchedulerSetConfiguration", req,
-			&structs.SchedulerSetConfigurationResponse{}))
-	}
 
-	pause(true)
 	res, err := allocMove(t, s, "", &structs.AllocMoveRequest{AllocID: alloc.ID, NodeID: nodes[2].ID})
 	must.NoError(t, err)
 	must.True(t, res.Moved, must.Sprint(res.Refusal))
@@ -201,7 +247,7 @@ func TestAllocEndpoint_Move_TargetTaken(t *testing.T) {
 		return []*structs.Allocation{rebalanceAlloc(job, 0, nodes[2], 3800, 256)}
 	})
 	must.Eq(t, "", storedAlloc(t, s, alloc.ID).NextAllocation)
-	pause(false)
+	startSchedulers(t, s)
 
 	replacement := waitForReplacement(t, s, alloc.ID)
 	must.Eq(t, nodes[1].ID, replacement.NodeID)
@@ -210,6 +256,106 @@ func TestAllocEndpoint_Move_TargetTaken(t *testing.T) {
 	for _, e := range evals {
 		must.NotEq(t, structs.EvalStatusBlocked, e.Status)
 	}
+}
+
+// TestAllocEndpoint_Move_ThenDrain drains the node of an allocation that is
+// being moved to another datacenter: the drainer marks it once more, the
+// replacement still goes to the target of the move, and the drain completes.
+func TestAllocEndpoint_Move_ThenDrain(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	waitForKeyringReplicated(t, []*Server{s})
+
+	nodes, alloc := allocMoveUnit(t, s, func(j *structs.Job) { j.Datacenters = []string{"dc1", "dc2"} })
+	target := rebalanceNode(t, s, "e-1", func(n *structs.Node) { n.Datacenter = "dc2" })
+
+	res, err := allocMove(t, s, "", &structs.AllocMoveRequest{AllocID: alloc.ID, NodeID: target.ID})
+	must.NoError(t, err)
+	must.True(t, res.Moved, must.Sprint(res.Refusal))
+	moved := storedAlloc(t, s, alloc.ID)
+
+	// A drain with a deadline that is over marks every allocation, also one
+	// that is marked.
+	waitForDrain := rebalanceDrain(t, s, append(nodes, target), nodes[0], -1)
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return storedAlloc(t, s, alloc.ID).ModifyIndex > moved.ModifyIndex }),
+		wait.Timeout(20*time.Second),
+		wait.Gap(20*time.Millisecond),
+	))
+	must.Eq(t, moved.DesiredTransition, storedAlloc(t, s, alloc.ID).DesiredTransition)
+	startSchedulers(t, s)
+
+	must.Eq(t, target.ID, waitForReplacement(t, s, alloc.ID).NodeID)
+	waitForDrain()
+}
+
+// TestAllocEndpoint_Move_AfterDrain moves the two allocations of a node that
+// drains one at a time: the one the drainer marked is refused and stays in the
+// datacenter, the other one goes to its target, and the drain completes.
+func TestAllocEndpoint_Move_AfterDrain(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	waitForKeyringReplicated(t, []*Server{s})
+
+	nodes := []*structs.Node{rebalanceNode(t, s, "n-1"), rebalanceNode(t, s, "n-2")}
+	target := rebalanceNode(t, s, "e-1", func(n *structs.Node) { n.Datacenter = "dc2" })
+	job := registerRebalanceJob(t, s, 2, false, func(job *structs.Job) []*structs.Allocation {
+		return []*structs.Allocation{
+			rebalanceAlloc(job, 0, nodes[0], 500, 256),
+			rebalanceAlloc(job, 1, nodes[0], 500, 256),
+		}
+	}, func(j *structs.Job) {
+		j.Datacenters = []string{"dc1", "dc2"}
+		j.TaskGroups[0].Migrate.MaxParallel = 1
+	})
+
+	waitForDrain := rebalanceDrain(t, s, append(nodes, target), nodes[0], 0)
+	var marked, unmarked *structs.Allocation
+	must.Wait(t, wait.InitialSuccess(
+		wait.ErrorFunc(func() error {
+			allocs, err := s.State().AllocsByJob(nil, job.Namespace, job.ID, false)
+			if err != nil {
+				return err
+			}
+			marked, unmarked = nil, nil
+			for _, a := range allocs {
+				if a.DesiredTransition.ShouldMigrate() {
+					marked = a
+				} else {
+					unmarked = a
+				}
+			}
+			if marked == nil || unmarked == nil {
+				return errors.New("not one allocation is marked")
+			}
+			return nil
+		}),
+		wait.Timeout(20*time.Second),
+		wait.Gap(20*time.Millisecond),
+	))
+
+	res, err := allocMove(t, s, "", &structs.AllocMoveRequest{AllocID: marked.ID, NodeID: target.ID})
+	must.NoError(t, err)
+	must.False(t, res.Moved)
+	must.Eq(t, string(rebalancer.KindAlreadyMoving), res.RefusalKind)
+	must.Eq(t, structs.DesiredTransition{
+		Migrate: pointer.Of(true), MigrateDatacenter: pointer.Of("dc1"),
+	}, storedAlloc(t, s, marked.ID).DesiredTransition)
+
+	res, err = allocMove(t, s, "", &structs.AllocMoveRequest{AllocID: unmarked.ID, NodeID: target.ID})
+	must.NoError(t, err)
+	must.True(t, res.Moved, must.Sprint(res.Refusal))
+	startSchedulers(t, s)
+
+	must.Eq(t, nodes[1].ID, waitForReplacement(t, s, marked.ID).NodeID)
+	must.Eq(t, target.ID, waitForReplacement(t, s, unmarked.ID).NodeID)
+	waitForDrain()
 }
 
 // TestAllocEndpoint_Move_Datacenter checks the write and the event of a move to

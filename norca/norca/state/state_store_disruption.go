@@ -60,8 +60,7 @@ func (s *StateStore) EvictAlloc(msgType structs.MessageType, index uint64, req *
 		NoShutdownDelay: pointer.Of(req.NoShutdownDelay),
 	}
 	if req.Move != nil {
-		// Every field is written, the unused hint as "": Merge would keep
-		// what an earlier marker left in a field that is nil here.
+		// Every field is written, the unused hint as "", which is none.
 		transition.NoShutdownDelay = pointer.Of(false)
 		transition.MigrateNode = pointer.Of(req.Move.NodeID)
 		transition.MigrateDatacenter = pointer.Of(req.Move.Datacenter)

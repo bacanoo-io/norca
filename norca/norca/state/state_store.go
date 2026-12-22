@@ -4255,9 +4255,11 @@ func (s *StateStore) UpdateAllocsDesiredTransitions(msgType structs.MessageType,
 // allocations desired transition
 //
 // The first marker of an allocation decides where its replacement goes: while
-// the allocation is marked for migration and not terminal, the migrate hint of
-// an update is dropped, so a move and a drain never mix their hints. The rest
-// of the update applies.
+// the allocation is marked for migration, the migrate hint of an update is
+// dropped, so a move and a drain never mix their hints. That holds for a
+// terminal allocation too, whose hint the scheduler still reads. A marker of an
+// allocation that is not marked, or not any more, replaces the whole hint. The
+// rest of the update applies.
 func (s *StateStore) UpdateAllocDesiredTransitionTxn(
 	txn *txn, index uint64, allocID string,
 	transition *structs.DesiredTransition) error {
@@ -4277,13 +4279,20 @@ func (s *StateStore) UpdateAllocDesiredTransitionTxn(
 	// Copy everything from the existing allocation
 	copyAlloc := exist.Copy()
 
-	if !exist.TerminalStatus() && exist.DesiredTransition.ShouldMigrate() {
+	switch {
+	case exist.DesiredTransition.ShouldMigrate():
 		// A copy: the transition belongs to the caller
 		withoutHint := *transition
 		withoutHint.MigrateDatacenter = nil
 		withoutHint.MigrateNode = nil
 		withoutHint.MigrateHintSoft = nil
 		transition = &withoutHint
+	case transition.ShouldMigrate():
+		// Merge keeps what is nil in the update: without this, the hint of a
+		// mark that was taken back would mix with that of the new one.
+		copyAlloc.DesiredTransition.MigrateDatacenter = nil
+		copyAlloc.DesiredTransition.MigrateNode = nil
+		copyAlloc.DesiredTransition.MigrateHintSoft = nil
 	}
 
 	// Merge the desired transitions

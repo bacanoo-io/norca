@@ -536,6 +536,26 @@ func TestStateStore_DesiredTransition_FirstMarkerWins(t *testing.T) {
 		must.NotNil(t, stored)
 	})
 
+	t.Run("a marked allocation that ended", func(t *testing.T) {
+		s := testStateStore(t)
+		_, allocs := disruptionTestJob(t, s, 100, 1, nil)
+		drain := structs.DesiredTransition{Migrate: pointer.Of(true), MigrateDatacenter: pointer.Of("dc1")}
+		update(t, s, 200, allocs[0].ID, &drain)
+		failed := mustAlloc(t, s, allocs[0].ID).Copy()
+		failed.ClientStatus = structs.AllocClientStatusFailed
+		must.NoError(t, s.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 201, []*structs.Allocation{failed}))
+
+		// The scheduler reads the hint of an allocation that failed as well.
+		// A forced reschedule is written, and changes no hint.
+		update(t, s, 202, allocs[0].ID, &structs.DesiredTransition{
+			Migrate: pointer.Of(true), ForceReschedule: pointer.Of(true), MigrateNode: pointer.Of("other"),
+			MigrateDatacenter: pointer.Of("dc2"), MigrateHintSoft: pointer.Of(true),
+		})
+		want := drain
+		want.ForceReschedule = pointer.Of(true)
+		must.Eq(t, want, mustAlloc(t, s, allocs[0].ID).DesiredTransition)
+	})
+
 	t.Run("not marked", func(t *testing.T) {
 		s := testStateStore(t)
 		_, allocs := disruptionTestJob(t, s, 100, 1, nil)
@@ -543,4 +563,59 @@ func TestStateStore_DesiredTransition_FirstMarkerWins(t *testing.T) {
 		update(t, s, 200, allocs[0].ID, &drain)
 		must.Eq(t, drain, mustAlloc(t, s, allocs[0].ID).DesiredTransition)
 	})
+}
+
+// TestStateStore_DesiredTransition_NewMarker asserts that a marker of an
+// allocation whose earlier mark was taken back starts without its hint.
+func TestStateStore_DesiredTransition_NewMarker(t *testing.T) {
+	ci.Parallel(t)
+
+	drain := func(transition *structs.DesiredTransition) func(*StateStore, string) error {
+		return func(s *StateStore, allocID string) error {
+			return s.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, 202,
+				map[string]*structs.DesiredTransition{allocID: transition}, nil)
+		}
+	}
+	cases := []struct {
+		name string
+		mark func(s *StateStore, allocID string) error
+		// want is the datacenter of the hint, nil for none
+		want *string
+	}{
+		{
+			name: "drain with a datacenter",
+			mark: drain(&structs.DesiredTransition{Migrate: pointer.Of(true), MigrateDatacenter: pointer.Of("dc1")}),
+			want: pointer.Of("dc1"),
+		},
+		{
+			name: "drain without a hint",
+			mark: drain(&structs.DesiredTransition{Migrate: pointer.Of(true)}),
+		},
+		{
+			name: "eviction",
+			mark: func(s *StateStore, allocID string) error {
+				_, err := s.EvictAlloc(structs.AllocEvictRequestType, 202, &structs.AllocEvictRequest{AllocID: allocID})
+				return err
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testStateStore(t)
+			_, allocs := disruptionTestJob(t, s, 100, 1, nil)
+			node := moveTestNode(t, s, 110)
+			moved, err := s.EvictAlloc(structs.AllocEvictRequestType, 200, moveTestRequest(t, s, allocs[0], node.ID, ""))
+			must.NoError(t, err)
+			must.True(t, moved)
+			must.NoError(t, s.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, 201,
+				map[string]*structs.DesiredTransition{allocs[0].ID: {Migrate: pointer.Of(false)}}, nil))
+
+			must.NoError(t, tc.mark(s, allocs[0].ID))
+			must.Eq(t, structs.DesiredTransition{
+				Migrate:           pointer.Of(true),
+				NoShutdownDelay:   pointer.Of(false),
+				MigrateDatacenter: tc.want,
+			}, mustAlloc(t, s, allocs[0].ID).DesiredTransition)
+		})
+	}
 }
