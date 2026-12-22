@@ -68,7 +68,9 @@ func TestBlockedDemand_SpecialCases(t *testing.T) {
 	system := newJob(func(j *structs.Job) { j.Type = structs.JobTypeSystem })
 	block(system, here(), func(e *structs.Evaluation) { e.Type = structs.JobTypeSystem })
 	quota := newJob(nil)
-	block(quota, here(), func(e *structs.Evaluation) { e.QuotaLimitReached = "q" })
+	atQuota := here()
+	atQuota.QuotaExhausted = []string{"cpu exhausted (1500 > 1000)"}
+	block(quota, atQuota, func(e *structs.Evaluation) { e.QuotaLimitReached = "q" })
 	must.MapEmpty(t, demand())
 
 	// A job with a wildcard datacenter and no node to name: its work has no

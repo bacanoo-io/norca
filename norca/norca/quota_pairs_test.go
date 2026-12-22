@@ -712,10 +712,9 @@ func quotaDemand(t *testing.T, job *structs.Job, metrics map[string]*structs.All
 	return cpu
 }
 
-// Red: group "node" waits for room on a node, group "quota" for the quota. Two
+// Group "node" waits for room on a node, group "quota" for the quota. Two
 // allocations of 500 MHz need nodes; the quota does not hold them.
 func TestQuota_BlockedDemandOfTheOtherGroup(t *testing.T) {
-	quotaOpenFinding(t, "SR4-005", "a group at the quota hides the demand of the other groups from node scaling")
 	job := mock.Job()
 	job.TaskGroups[0].Name = "node"
 	job.TaskGroups[0].Tasks[0].Resources.CPU = 500

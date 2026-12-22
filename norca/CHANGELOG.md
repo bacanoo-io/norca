@@ -407,6 +407,8 @@ BUG FIXES:
 
 * metrics: The numbers of the blocked evaluations (`blocked_evals.total_blocked`, `total_quota_limit`, `job.cpu` and so on, and `norca.sched.blocked_quota_limit`) no longer grow each time a job that waits is evaluated again.
 
+* scaling: Node scaling and the `norca.cluster.blocked_*` metrics count a task group that waits for a node also when another group of the same job waits for the quota.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

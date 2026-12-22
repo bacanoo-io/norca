@@ -25,11 +25,11 @@ type blockedDemand struct {
 // collectBlocked returns the demand of the blocked evaluations by datacenter
 // and node pool.
 //
-// An evaluation counts when it waits for capacity: one blocked by the quota
-// of its namespace would not be helped by more nodes, so it does not. The
-// unplaced allocations of a task group are the one that failed and those
-// coalesced into it. The demand of a job that can use several datacenters is
-// counted in each of them.
+// A task group counts when it waits for capacity: one blocked by the quota of
+// its namespace would not be helped by more nodes, so it does not. The unplaced
+// allocations of a task group are the one that failed and those coalesced into
+// it. The demand of a job that can use several datacenters is counted in each of
+// them.
 //
 // The scheduler blocks an evaluation for any placement that failed, whatever
 // the reason. Work that every node was filtered out for by a check a new node
@@ -41,9 +41,6 @@ func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[
 	demand := map[[2]string]*blockedDemand{}
 	groupClasses := nodeGroupClasses(snap)
 	for _, eval := range evals {
-		if eval.QuotaLimitReached != "" {
-			continue
-		}
 		job, err := snap.JobByID(nil, eval.Namespace, eval.JobID)
 		if err != nil || job == nil || job.Stopped() {
 			continue
@@ -55,7 +52,7 @@ func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[
 		counted := map[[2]string]bool{} // where this evaluation is counted
 		for name, metric := range eval.FailedTGAllocs {
 			tg := job.LookupTaskGroup(name)
-			if tg == nil || metric == nil {
+			if tg == nil || metric == nil || len(metric.QuotaExhausted) > 0 {
 				continue
 			}
 			u := autoscaler.Unplaced{

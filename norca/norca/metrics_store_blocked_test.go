@@ -61,6 +61,9 @@ func TestMetricsStore_BlockedGauges(t *testing.T) {
 	})
 	quota := blocked(1003, nil)
 	quota.QuotaLimitReached = "q"
+	for _, metric := range quota.FailedTGAllocs {
+		metric.QuotaExhausted = []string{"cpu exhausted (1500 > 1000)"}
+	}
 
 	gauges, err := s.sampleGauges(time.Now())
 	must.NoError(t, err)
