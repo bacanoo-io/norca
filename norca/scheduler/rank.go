@@ -476,8 +476,11 @@ OUTER:
 			if task.Resources.Cores > 0 {
 				// set of reservable CPUs for the node
 				nodeCPUSet := cpuset.New(option.Node.NodeResources.Cpu.ReservableCpuCores...)
-				// set of all reserved CPUs on the node
+				// set of all reserved CPUs on the node, those of the host too
 				allocatedCPUSet := cpuset.New()
+				if reserved := option.Node.ReservedResources; reserved != nil {
+					allocatedCPUSet = cpuset.New(reserved.Cpu.ReservedCpuCores...)
+				}
 				for _, alloc := range proposed {
 					allocatedCPUSet = allocatedCPUSet.Union(cpuset.New(alloc.ComparableResources().Flattened.Cpu.ReservedCores...))
 				}

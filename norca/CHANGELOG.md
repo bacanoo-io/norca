@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A task with `cores` gets no core that the client reserves with `reserved.cores`, also when `reservable_cores` names it. Before, such a core was offered again and again, and the node never took a task with `cores`
+
 * client: The error for a port range such as `8-7` names the two values in the right order
 
 * jobs: A negative static port is refused when the job is submitted. Before, the job was accepted and never placed

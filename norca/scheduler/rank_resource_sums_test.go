@@ -99,7 +99,6 @@ func TestPreemption_NodeUnchanged(t *testing.T) {
 // reserved for the host, a task gets one of the cores 1-3.
 func TestBinPackIterator_ReservedCoreOfNode(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-005: the ranker offers the core of the host, the fit refuses it, the node stays empty")
 
 	node := mock.Node()
 	node.NodeResources.Cpu = structs.NodeCpuResources{CpuShares: 4000, TotalCpuCores: 4, ReservableCpuCores: []uint16{0, 1, 2, 3}}
