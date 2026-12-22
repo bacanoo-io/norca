@@ -79,14 +79,19 @@ func timestampedMetricsToProto(input sdk.TimestampedMetrics) []*proto.Timestampe
 }
 
 // protoToTimestampedMetrics converts the input proto TimestampedMetric
-// objects and returns the Autoscaler equivalent. Nil entries are skipped.
+// objects and returns the Autoscaler equivalent. Nil entries are skipped. A
+// missing timestamp is the zero time: AsTime makes 1970 of it.
 func protoToTimestampedMetrics(input []*proto.TimestampedMetric) sdk.TimestampedMetrics {
 	out := make(sdk.TimestampedMetrics, 0, len(input))
 	for _, m := range input {
 		if m == nil {
 			continue
 		}
-		out = append(out, sdk.TimestampedMetric{Timestamp: m.GetTimestamp().AsTime(), Value: m.GetValue()})
+		metric := sdk.TimestampedMetric{Value: m.GetValue()}
+		if ts := m.GetTimestamp(); ts != nil {
+			metric.Timestamp = ts.AsTime()
+		}
+		out = append(out, metric)
 	}
 	return out
 }
