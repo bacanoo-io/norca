@@ -9,6 +9,8 @@ import (
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -90,4 +92,29 @@ func TestSchedulers_KeepStoredSlices(t *testing.T) {
 	plan.AppendStoppedAlloc(alloc, "a reason", structs.AllocClientStatusLost, "")
 	alloc.Copy().AppendState(structs.AllocStateFieldClientStatus, structs.AllocClientStatusUnknown)
 	must.SliceEmpty(t, guard.Changed())
+}
+
+// TestHarness_WithoutTest: the servers plan with a harness that has no test, for the
+// plan of a job and for the summaries of the jobs.
+func TestHarness_WithoutTest(t *testing.T) {
+	ci.Parallel(t)
+
+	store, _ := testContext(t)
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 100, mock.Node()))
+	job := mock.Job()
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 101, nil, job))
+	eval := &structs.Evaluation{
+		ID: uuid.Generate(), Namespace: job.Namespace, JobID: job.ID, Type: job.Type, Priority: job.Priority,
+		TriggeredBy: structs.EvalTriggerJobRegister, Status: structs.EvalStatusPending, AnnotatePlan: true,
+	}
+	must.NoError(t, store.UpsertEvals(structs.MsgTypeTestSetup, 102, []*structs.Evaluation{eval}))
+	snap, err := store.Snapshot()
+	must.NoError(t, err)
+
+	planner := &Harness{State: &snap.StateStore}
+	sched, err := NewScheduler(job.Type, testlog.HCLogger(t), nil, snap, planner)
+	must.NoError(t, err)
+	must.NoError(t, sched.Process(eval))
+	must.Len(t, 1, planner.Plans)
+	must.MapNotEmpty(t, planner.Plans[0].NodeAllocation)
 }

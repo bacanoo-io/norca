@@ -313,6 +313,9 @@ func (h *Harness) Process(factory Factory, eval *structs.Evaluation) error {
 
 // setGuard remembers the objects of the state as they are now.
 func (h *Harness) setGuard() {
+	if h.t == nil {
+		return // the servers plan with a harness too, and that is no test
+	}
 	h.t.Helper()
 	if _, ok := h.t.(*testing.B); ok {
 		return // it would be a part of what is measured
@@ -325,10 +328,10 @@ func (h *Harness) setGuard() {
 // checkGuard fails the test when an object of the state was written to since
 // setGuard.
 func (h *Harness) checkGuard() {
-	h.t.Helper()
 	if h.guard == nil {
-		return // SubmitPlan without Process
+		return // SubmitPlan without Process, or no test
 	}
+	h.t.Helper()
 	for _, changed := range h.guard.Changed() {
 		h.t.Errorf("the scheduler wrote to an object of the state: %s", changed)
 	}
