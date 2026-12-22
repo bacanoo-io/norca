@@ -1284,8 +1284,8 @@ func (p *pass) plan() error {
 
 // planReason is the reason of the drain of a plan.
 func planReason(plan *Plan) string {
-	return fmt.Sprintf("pool %s, datacenter %s, fragmentation %.3f -> %.3f, utilization %.2f, %d allocations",
-		plan.NodePool, plan.Datacenter, plan.Before.Max(), plan.After.Max(), plan.Utilization, len(plan.Moves))
+	return fmt.Sprintf("pool %s, datacenter %s, fragmentation %.3f -> %.3f, utilization %.2f, %d allocations, score %+.2f",
+		plan.NodePool, plan.Datacenter, plan.Before.Max(), plan.After.Max(), plan.Utilization, len(plan.Moves), plan.ScoreChange)
 }
 
 // startMeta returns the meta of the drain of a plan.
@@ -1327,6 +1327,8 @@ func fillPlanEvent(ev *structs.RebalanceEvent, plan *Plan) {
 	ev.Fragmentation = plan.Before.Max()
 	ev.ExpectedFragmentation = plan.After.Max()
 	ev.Utilization = plan.Utilization
+	ev.ExpectedScoreChange = plan.ScoreChange
+	ev.MaxScoreLoss = plan.MaxScoreLoss
 	for _, m := range plan.Moves {
 		ev.Allocs = append(ev.Allocs, m.AllocID)
 	}

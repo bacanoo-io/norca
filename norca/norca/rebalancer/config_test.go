@@ -4,6 +4,7 @@
 package rebalancer
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ func TestConfig_Defaults(t *testing.T) {
 		MinImprovement:          0.1,
 		MaxCandidateUtilization: 0.4,
 		MaxTargetUtilization:    0.85,
+		MaxScoreLoss:            0.5,
 		NodeCooldown:            6 * time.Hour,
 		NodePools:               []string{},
 		MinPoolNodes:            3,
@@ -61,6 +63,9 @@ func TestConfig_Validate(t *testing.T) {
 		{"max_target_utilization low", func(c *Config) { c.MaxTargetUtilization = -0.1 }, "rebalancer.max_target_utilization must be between 0 and 1, not -0.1"},
 		{"max_target_utilization high", func(c *Config) { c.MaxTargetUtilization = 1.1 }, "rebalancer.max_target_utilization must be between 0 and 1, not 1.1"},
 		{"candidate vs target", func(c *Config) { c.MaxCandidateUtilization, c.MaxTargetUtilization = 0.85, 0.85 }, "rebalancer.max_candidate_utilization must be less than rebalancer.max_target_utilization, not 0.85 >= 0.85"},
+		{"max_score_loss low", func(c *Config) { c.MaxScoreLoss = -0.1 }, "rebalancer.max_score_loss must be a number of at least 0, not -0.1"},
+		{"max_score_loss no number", func(c *Config) { c.MaxScoreLoss = math.NaN() }, "rebalancer.max_score_loss must be a number of at least 0, not NaN"},
+		{"max_score_loss infinite", func(c *Config) { c.MaxScoreLoss = math.Inf(1) }, "rebalancer.max_score_loss must be a number of at least 0, not +Inf"},
 		{"node_cooldown", func(c *Config) { c.NodeCooldown = -time.Second }, "rebalancer.node_cooldown must not be negative, not -1s"},
 		{"min_pool_nodes", func(c *Config) { c.MinPoolNodes = 1 }, `rebalancer.min_pool_nodes must be at least 2, not 1`},
 		{"after_drain", func(c *Config) { c.AfterDrain = "delete" }, `rebalancer.after_drain must be "eligible" or "ineligible", not "delete"`},
@@ -77,14 +82,27 @@ func TestConfig_Validate(t *testing.T) {
 		})
 	}
 
+	// It is no ratio.
+	for _, v := range []float64{0, 10} {
+		c := DefaultConfig()
+		c.MaxScoreLoss = v
+		must.NoError(t, c.Validate())
+	}
+
 	// Several faults are listed in the order of the table, every time.
 	for range 20 {
 		c := DefaultConfig()
 		c.Scope = "zone"
 		c.Interval = 0
 		c.MinPoolNodes = 0
+		c.MaxCandidateUtilization = c.MaxTargetUtilization
+		c.MaxScoreLoss = -1
+		c.NodeCooldown = -time.Second
 		err := c.Validate()
 		must.EqError(t, err, "rebalancer.interval must be greater than 0, not 0s\n"+
+			"rebalancer.max_candidate_utilization must be less than rebalancer.max_target_utilization, not 0.85 >= 0.85\n"+
+			"rebalancer.max_score_loss must be a number of at least 0, not -1\n"+
+			"rebalancer.node_cooldown must not be negative, not -1s\n"+
 			"rebalancer.min_pool_nodes must be at least 2, not 0\n"+
 			`rebalancer.scope must be "datacenter" or "region", not "zone"`)
 	}

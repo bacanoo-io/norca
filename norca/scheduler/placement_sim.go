@@ -19,8 +19,9 @@ const (
 	// stack seeds its shuffle with the ID, so it must be there and fixed.
 	placementSimEvalID = "00000000-0000-0000-0000-000000000000"
 
-	// binPackScorerName is the name of the score of BinPackIterator.
-	binPackScorerName = "binpack"
+	// BinPackScorer is the name of the score of BinPackIterator in
+	// Placement.Parts.
+	BinPackScorer = "binpack"
 )
 
 // The reasons of PlacementCheck.On for a node the scheduler never gives to its
@@ -455,7 +456,7 @@ func (s *placementSimStack) check(node *structs.Node) Placement {
 		p.Parts = meta.Scores
 		// Several scorers report a 0 when they have nothing to say.
 		maps.DeleteFunc(p.Parts, func(scorer string, score float64) bool {
-			return score == 0 && scorer != binPackScorerName
+			return score == 0 && scorer != BinPackScorer
 		})
 	}
 	return p
@@ -497,7 +498,7 @@ func (p Placement) Preference() float64 {
 	sum := 0.0
 	// In a fixed order: the last digits of a sum of floats depend on it.
 	for _, scorer := range slices.Sorted(maps.Keys(p.Parts)) {
-		if scorer != binPackScorerName {
+		if scorer != BinPackScorer {
 			sum += p.Parts[scorer]
 		}
 	}

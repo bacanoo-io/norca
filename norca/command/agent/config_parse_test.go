@@ -156,6 +156,7 @@ var basicConfig = &Config{
 			MinImprovement:          pointer.Of(0.2),
 			MaxCandidateUtilization: pointer.Of(0.3),
 			MaxTargetUtilization:    pointer.Of(0.8),
+			MaxScoreLoss:            pointer.Of(0.7),
 			NodeCooldown:            "2h",
 			NodePools:               []string{"web", "batch"},
 			MinPoolNodes:            pointer.Of(4),

@@ -35,9 +35,13 @@ const maxUnitChecks = 100000
 // of a pass with such rules too, and a candidate refused before its first check
 // is not free.
 //
-// Without rules Begin takes about 50 us and this counts too much. That matters
-// in a small unit: with 10 targets an allocation costs 110 checks instead of
-// 10, so the budget ends after about 900 allocations, long before the 3 s. The
+// The score where the allocation runs now (Simulation.Current) counts the same,
+// for the same reason: it starts the checks again on the state without the
+// moves, and takes as long.
+//
+// Without rules each takes about 50 us and this counts too much. That matters
+// in a small unit: with 10 targets an allocation costs 210 checks instead of
+// 10, so the budget ends after about 480 allocations, long before the 3 s. The
 // candidates after that have their turn in the next passes (Planner.Last).
 const beginChecks = 100
 
@@ -115,8 +119,8 @@ type Simulation interface {
 	Place(p scheduler.Placement)
 }
 
-// countedSimulation counts the checks of a simulation, each Begin as
-// beginChecks.
+// countedSimulation counts the checks of a simulation, each Begin and Current
+// as beginChecks.
 type countedSimulation struct {
 	Simulation
 	checks int
@@ -128,6 +132,12 @@ func (s *countedSimulation) Begin(a *Alloc) error {
 	return s.Simulation.Begin(a)
 }
 
+// Current implements Simulation.
+func (s *countedSimulation) Current() (scheduler.Placement, error) {
+	s.checks += beginChecks
+	return s.Simulation.Current()
+}
+
 // On implements Simulation.
 func (s *countedSimulation) On(target *Node) scheduler.Placement {
 	s.checks++
@@ -135,7 +145,18 @@ func (s *countedSimulation) On(target *Node) scheduler.Placement {
 }
 
 // Move is the planned move of an allocation to a node.
-type Move struct{ AllocID, TargetNodeID string }
+type Move struct {
+	AllocID, TargetNodeID string
+
+	// Scored is whether the scores are set. They are not when the node the
+	// allocation runs on is not feasible for it today, and without the
+	// scheduler checks.
+	Scored bool
+
+	// ScoreBefore and ScoreAfter are the scheduler.Placement.Preference of the
+	// allocation where it runs now and on the target.
+	ScoreBefore, ScoreAfter float64
+}
 
 // Plan is the drain of one node of a unit, with the moves it expects.
 type Plan struct {
@@ -158,6 +179,13 @@ type Plan struct {
 
 	// Moves are the expected moves, in the order they were placed.
 	Moves []Move
+
+	// ScoreChange is the sum of ScoreAfter - ScoreBefore over the scored moves.
+	ScoreChange float64
+
+	// MaxScoreLoss is the largest loss of score of one move, 0 for none. The
+	// limit of it is Config.MaxScoreLoss.
+	MaxScoreLoss float64
 
 	// Hints maps an allocation ID to the datacenter the drainer holds its
 	// replacement in. The planner expects it; the controller writes none.
@@ -191,9 +219,9 @@ type Planner struct {
 	NewSimulation func() Simulation
 
 	// Budget is how many scheduler checks Plan may start with; 0 is
-	// maxUnitChecks. The start of the checks of an allocation counts as
-	// beginChecks. A candidate starts only while budget is left, and then
-	// finishes; the first always starts.
+	// maxUnitChecks. The start of the checks of an allocation and its score
+	// where it runs count as beginChecks each. A candidate starts only while
+	// budget is left, and then finishes; the first always starts.
 	Budget int
 
 	// Last are the nodes Plan tries after the others.
@@ -328,15 +356,18 @@ func notCandidateRefusal(n *Node) (SkipKind, string) {
 // accepts or refuses it. It checks neither the threshold of the unit nor the
 // candidacy of the node: its caller does, as Plan does, and a manual move runs
 // the candidacy checks of a pass too. A refusal of the acceptance
-// (KindWouldGrow, then KindLowImprovement) comes with the simulated plan, for
-// its numbers; the refusals of Simulate with nil.
+// (KindWouldGrow, then KindLowImprovement, then KindScoreLoss) comes with the
+// simulated plan, for its numbers; the refusals of Simulate with nil.
+//
+// max_score_loss is about each allocation by itself: the gain of one does not
+// pay for the loss of another. An allocation without scores loses nothing.
 func (p *Planner) Evaluate(ctx context.Context, u *Unit, candidate *Node) (*Plan, Refusal, error) {
 	return p.evaluate(ctx, u, candidate, p.newSimulation())
 }
 
 // evaluate is Evaluate with sim, nil to check CPU and memory only.
 func (p *Planner) evaluate(ctx context.Context, u *Unit, candidate *Node, sim Simulation) (*Plan, Refusal, error) {
-	plan, refusal, err := p.simulate(ctx, u, candidate, sim)
+	plan, worst, refusal, err := p.simulate(ctx, u, candidate, sim)
 	if err != nil || refusal.Refused() {
 		return nil, refusal, err
 	}
@@ -346,29 +377,34 @@ func (p *Planner) evaluate(ctx context.Context, u *Unit, candidate *Node, sim Si
 	if p.Config.AfterDrain != AfterDrainIneligible && plan.Improvement+fragEpsilon < p.Config.MinImprovement {
 		return plan, Refusal{KindLowImprovement, fmt.Sprintf("expected improvement %.3f below min_improvement %.3f", plan.Improvement, p.Config.MinImprovement)}, nil
 	}
+	if plan.MaxScoreLoss > p.Config.MaxScoreLoss+scoreEpsilon {
+		return plan, worst.refusal(p.Config.MaxScoreLoss), nil
+	}
 	return plan, Refusal{}, nil
 }
 
 // Simulate simulates the drain of candidate, a node of u: where each
 // allocation that moves fits, the hints, and the fragmentation before and
 // after. It never refuses on the acceptance: a plan that would grow the
-// fragmentation or improve it too little is returned without a refusal. It
-// refuses a node that is not one of u (KindNotInUnit), a node without an
-// allocation that moves (KindNoAllocation), an allocation that fits no other
-// node (KindNoFit) and one of a job that does not place its current version
-// yet (KindDeployment), with a nil plan.
+// fragmentation, improve it too little or cost an allocation too much of its
+// score is returned without a refusal. It refuses a node that is not one of u
+// (KindNotInUnit), a node without an allocation that moves (KindNoAllocation),
+// an allocation that fits no other node (KindNoFit) and one of a job that does
+// not place its current version yet (KindDeployment), with a nil plan.
 //
 // An allocation goes to the target the scheduler scores highest, of those it
 // could be placed on within max_target_utilization. An error is that of ctx,
 // checked before each allocation, or of a read of the state.
 func (p *Planner) Simulate(ctx context.Context, u *Unit, candidate *Node) (*Plan, Refusal, error) {
-	return p.simulate(ctx, u, candidate, p.newSimulation())
+	plan, _, refusal, err := p.simulate(ctx, u, candidate, p.newSimulation())
+	return plan, refusal, err
 }
 
-// simulate is Simulate with sim, nil to check CPU and memory only.
-func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Simulation) (*Plan, Refusal, error) {
+// simulate is Simulate with sim, nil to check CPU and memory only. It also
+// returns the move with the largest loss of score, nil when none loses.
+func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Simulation) (*Plan, *scoreLoss, Refusal, error) {
 	if !slices.ContainsFunc(u.Nodes, func(n *Node) bool { return n.ID == candidate.ID }) {
-		return nil, Refusal{KindNotInUnit, fmt.Sprintf("node %s is not a node of the unit %s/%s", candidate.ID, u.Pool, u.Datacenter)}, nil
+		return nil, nil, Refusal{KindNotInUnit, fmt.Sprintf("node %s is not a node of the unit %s/%s", candidate.ID, u.Pool, u.Datacenter)}, nil
 	}
 	var moving, stays []*Alloc
 	for _, a := range candidate.Allocs {
@@ -379,7 +415,7 @@ func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Si
 		}
 	}
 	if len(moving) == 0 {
-		return nil, Refusal{KindNoAllocation, reasonNoAlloc}, nil
+		return nil, nil, Refusal{KindNoAllocation, reasonNoAlloc}, nil
 	}
 	slices.SortFunc(moving, func(a, b *Alloc) int {
 		return cmp.Or(
@@ -408,16 +444,17 @@ func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Si
 		Utilization: utilization(candidate),
 		Hints:       map[string]string{},
 	}
+	var worst *scoreLoss
 	rest := *candidate
 	rest.Allocs = stays
 	for _, a := range moving {
 		if err := ctx.Err(); err != nil {
-			return nil, Refusal{}, err
+			return nil, nil, Refusal{}, err
 		}
 		if sim != nil {
 			if err := sim.Begin(a); err != nil {
 				refusal, err := beginRefusal(a, err)
-				return nil, refusal, err
+				return nil, nil, refusal, err
 			}
 		}
 		target, placement, reasons := p.pickTarget(u.Scope, candidate, a, targets, sim)
@@ -426,17 +463,32 @@ func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Si
 			if sim != nil {
 				reason += ": " + noFitDetail(reasons)
 			}
-			return nil, Refusal{KindNoFit, reason}, nil
+			return nil, nil, Refusal{KindNoFit, reason}, nil
 		}
+		move := Move{AllocID: a.ID, TargetNodeID: target.ID}
 		if sim != nil {
+			// Before Place, which ends the checks of the allocation.
+			current, err := sim.Current()
+			if err != nil {
+				return nil, nil, Refusal{}, fmt.Errorf("rebalancer: scoring allocation %s on its node: %w", a.ID, err)
+			}
 			sim.Place(placement)
+			if current.Feasible {
+				move.Scored = true
+				move.ScoreBefore, move.ScoreAfter = current.Preference(), placement.Preference()
+				plan.ScoreChange += move.ScoreAfter - move.ScoreBefore
+				if loss := move.ScoreBefore - move.ScoreAfter; loss > plan.MaxScoreLoss {
+					plan.MaxScoreLoss = loss
+					worst = &scoreLoss{alloc: a, target: target.Name, loss: loss, before: current.Parts, after: placement.Parts}
+				}
+			}
 		}
 		target.Used.CPU += a.Resources.CPU
 		target.Used.MemoryMB += a.Resources.MemoryMB
 		rest.Used.CPU -= a.Resources.CPU
 		rest.Used.MemoryMB -= a.Resources.MemoryMB
 
-		plan.Moves = append(plan.Moves, Move{AllocID: a.ID, TargetNodeID: target.ID})
+		plan.Moves = append(plan.Moves, move)
 		if structs.RebalanceHintApplies(u.Scope, a.Narrow) {
 			plan.Hints[a.ID] = candidate.Datacenter
 		}
@@ -451,7 +503,37 @@ func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Si
 	plan.Before = Fragmentation(u.Nodes)
 	plan.After = Fragmentation(expected)
 	plan.Improvement = Improvement(plan.Before, plan.After)
-	return plan, Refusal{}, nil
+	return plan, worst, Refusal{}, nil
+}
+
+// scoreLoss is a move that costs the allocation loss of its score. before and
+// after are the parts of its score where it runs and on the target.
+type scoreLoss struct {
+	alloc         *Alloc
+	target        string // the name of the node
+	loss          float64
+	before, after map[string]float64
+}
+
+// refusal returns the refusal of the move for the limit max_score_loss.
+func (l *scoreLoss) refusal(limit float64) Refusal {
+	part := l.part()
+	return Refusal{KindScoreLoss, fmt.Sprintf("allocation %s of %s/%s group %s would lose %.2f of its score on node %s, more than max_score_loss %.2f: %s %.2f -> %.2f",
+		l.alloc.ID, l.alloc.Namespace, l.alloc.JobID, l.alloc.Group, l.loss, l.target, limit, part, l.before[part], l.after[part])}
+}
+
+// part returns the part of the score that lost most, the first by name of equal
+// ones. How full the node is counts in no loss (scheduler.Placement.Preference).
+func (l *scoreLoss) part() string {
+	names := slices.Concat(slices.Collect(maps.Keys(l.before)), slices.Collect(maps.Keys(l.after)))
+	slices.Sort(names)
+	worst, most := "", 0.0
+	for _, name := range names {
+		if loss := l.before[name] - l.after[name]; name != scheduler.BinPackScorer && loss > most {
+			worst, most = name, loss
+		}
+	}
+	return worst
 }
 
 // beginRefusal returns the refusal of a candidate whose allocation a the

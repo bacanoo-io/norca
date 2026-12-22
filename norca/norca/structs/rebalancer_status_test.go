@@ -23,7 +23,7 @@ func TestRebalancerStatus_MsgpackRoundTrip(t *testing.T) {
 			Config: RebalancerSettings{
 				Enabled: true, DryRun: true, Interval: time.Minute, MaxConcurrentDrains: 2,
 				DrainTimeout: time.Hour, FragmentationThreshold: 0.5, MinImprovement: 0.1,
-				MaxCandidateUtilization: 0.4, MaxTargetUtilization: 0.85, NodeCooldown: 6 * time.Hour,
+				MaxCandidateUtilization: 0.4, MaxTargetUtilization: 0.85, MaxScoreLoss: 0.5, NodeCooldown: 6 * time.Hour,
 				NodePools: []string{"default"}, MinPoolNodes: 3, CancelOnBlockedEvals: true,
 				AfterDrain: "eligible", Scope: "datacenter",
 			},
@@ -33,8 +33,10 @@ func TestRebalancerStatus_MsgpackRoundTrip(t *testing.T) {
 				Plans: []*RebalancerPlan{{
 					NodeID: "n", NodeName: "nn", NodePool: "p", Datacenter: "dc1", Scope: "region",
 					Before: RebalancerFrag{CPU: 0.1, Memory: 0.2, Max: 0.2}, After: RebalancerFrag{CPU: 0.1, Memory: 0.1, Max: 0.1},
-					Improvement: 0.1, Utilization: 0.3,
-					Moves: []*RebalancerPlannedMove{{AllocID: "a", TargetNodeID: "t", HintDatacenter: "dc2"}},
+					Improvement: 0.1, Utilization: 0.3, ScoreChange: -0.7, MaxScoreLoss: 1,
+					Moves: []*RebalancerPlannedMove{{
+						AllocID: "a", TargetNodeID: "t", HintDatacenter: "dc2", Scored: true, ScoreBefore: 0.9, ScoreAfter: -0.1,
+					}},
 				}},
 				Skips:        []*RebalancerSkip{{NodePool: "p", Datacenter: "dc1", NodeID: "n", NodeName: "nn", Kind: "cooldown", Reason: "r"}},
 				SkipsDropped: 2,

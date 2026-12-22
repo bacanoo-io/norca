@@ -30,6 +30,7 @@ func TestConfig_ParseRebalancer(t *testing.T) {
     dry_run                 = true
     interval                = "30s"
     fragmentation_threshold = 0.6
+    max_score_loss          = 0
     node_pools              = ["web"]
     scope                   = "region"
 `)
@@ -44,6 +45,7 @@ func TestConfig_ParseRebalancer(t *testing.T) {
 	want.DryRun = true
 	want.Interval = 30 * time.Second
 	want.FragmentationThreshold = 0.6
+	want.MaxScoreLoss = 0
 	want.NodePools = []string{"web"}
 	want.Scope = rebalancer.ScopeRegion
 	must.Eq(t, want, got)
@@ -70,6 +72,7 @@ func TestConfig_ParseRebalancer_NoBlock(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, rebalancer.DefaultConfig(), got)
 	must.False(t, got.Enabled)
+	must.Eq(t, 0.5, got.MaxScoreLoss)
 
 	blocks, err := convertNorcaServerBlocks(&ServerConfig{}, nil)
 	must.NoError(t, err)
@@ -102,6 +105,7 @@ func TestConfig_MergeRebalancer(t *testing.T) {
 		Enabled:             pointer.Of(true),
 		DryRun:              pointer.Of(true),
 		MinImprovement:      pointer.Of(0.2),
+		MaxScoreLoss:        pointer.Of(0.7),
 		NodePools:           []string{"web"},
 		NodeCooldown:        "1h",
 		AfterDrain:          "ineligible",
@@ -110,10 +114,13 @@ func TestConfig_MergeRebalancer(t *testing.T) {
 	b := &RebalancerConfig{
 		DryRun:         pointer.Of(false),
 		MinImprovement: pointer.Of(0.0),
+		MaxScoreLoss:   pointer.Of(0.0),
 	}
 	m := a.Merge(b)
 	must.False(t, *m.DryRun)
 	must.Eq(t, 0.0, *m.MinImprovement)
+	must.Eq(t, 0.0, *m.MaxScoreLoss)
+	must.Eq(t, 0.7, *a.Merge(&RebalancerConfig{}).MaxScoreLoss)
 	// Not set in the second file: kept.
 	must.True(t, *m.Enabled)
 	must.Eq(t, []string{"web"}, m.NodePools)
@@ -123,6 +130,11 @@ func TestConfig_MergeRebalancer(t *testing.T) {
 	// The inputs are not changed.
 	must.True(t, *a.DryRun)
 	must.Eq(t, 0.2, *a.MinImprovement)
+
+	// Copy is deep.
+	cp := a.Copy()
+	*cp.MaxScoreLoss = 9
+	must.Eq(t, 0.7, *a.MaxScoreLoss)
 
 	// The server config merges the block too.
 	sa := &ServerConfig{Rebalancer: a}

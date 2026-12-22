@@ -165,6 +165,7 @@ server {
     min_improvement           = 0.2
     max_candidate_utilization = 0.3
     max_target_utilization    = 0.8
+    max_score_loss            = 0.7
     node_cooldown             = "2h"
     node_pools                = ["web", "batch"]
     min_pool_nodes            = 4

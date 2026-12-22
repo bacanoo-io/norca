@@ -54,6 +54,7 @@ func reportSettings(c *Config) structs.RebalancerSettings {
 		MinImprovement:          c.MinImprovement,
 		MaxCandidateUtilization: c.MaxCandidateUtilization,
 		MaxTargetUtilization:    c.MaxTargetUtilization,
+		MaxScoreLoss:            c.MaxScoreLoss,
 		NodeCooldown:            c.NodeCooldown,
 		NodePools:               append([]string{}, c.NodePools...),
 		MinPoolNodes:            c.MinPoolNodes,
@@ -128,11 +129,13 @@ func reportPlan(pl *Plan) *structs.RebalancerPlan {
 		Datacenter: pl.Datacenter, Scope: pl.Scope,
 		Before: reportFrag(pl.Before), After: reportFrag(pl.After),
 		Improvement: pl.Improvement, Utilization: pl.Utilization,
+		ScoreChange: pl.ScoreChange, MaxScoreLoss: pl.MaxScoreLoss,
 		Moves: make([]*structs.RebalancerPlannedMove, 0, len(pl.Moves)),
 	}
 	for _, m := range pl.Moves {
 		wp.Moves = append(wp.Moves, &structs.RebalancerPlannedMove{
 			AllocID: m.AllocID, TargetNodeID: m.TargetNodeID, HintDatacenter: pl.Hints[m.AllocID],
+			Scored: m.Scored, ScoreBefore: m.ScoreBefore, ScoreAfter: m.ScoreAfter,
 		})
 	}
 	return wp

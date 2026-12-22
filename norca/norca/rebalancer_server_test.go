@@ -25,12 +25,15 @@ import (
 	"github.com/shoenig/test/wait"
 )
 
-// testRebalancerConfig enables the rebalancer with the interval.
+// testRebalancerConfig enables the rebalancer with the interval. The drain of
+// rebalanceFragmentedPool puts two allocations of a group of three on one node,
+// which costs more than the default max_score_loss, so that is higher.
 func testRebalancerConfig(interval time.Duration) func(*Config) {
 	return func(c *Config) {
 		c.Rebalancer = rebalancer.DefaultConfig()
 		c.Rebalancer.Enabled = true
 		c.Rebalancer.Interval = interval
+		c.Rebalancer.MaxScoreLoss = 10
 	}
 }
 
@@ -352,6 +355,29 @@ func TestRebalancer_SystemIdentity(t *testing.T) {
 	waitForRebalanceHint(t, s, nodes[0])
 
 	operatorTakesOver(t, s, nodes[0].ID, root.SecretID, root.AccessorID)
+}
+
+// TestRebalancer_Events checks that the events of a drain on the event stream
+// carry the change of the scores the plan expects.
+func TestRebalancer_Events(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, testRebalancerConfig(time.Hour))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	waitForRebalancerLeader(t, s)
+	nodes, _ := rebalanceFragmentedPool(t, s)
+	sub := subscribeAll(t, s, structs.TopicRebalance)
+
+	st := rebalancePass(t, s)
+
+	must.Len(t, 1, st.Plans)
+	events := rebalanceEvents(t, sub, nodes[0].ID, structs.TypeRebalancePlanned, structs.TypeRebalanceStarted)
+	for typ, ev := range events {
+		// Two allocations of the group of three on the target.
+		must.InDelta(t, -2.0/3, ev.ExpectedScoreChange, 1e-9, must.Sprint(typ))
+		must.InDelta(t, 2.0/3, ev.MaxScoreLoss, 1e-9, must.Sprint(typ))
+	}
 }
 
 // TestRebalancer_OwnershipWithoutACLs checks that the drains of the

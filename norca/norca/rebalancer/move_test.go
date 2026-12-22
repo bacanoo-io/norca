@@ -291,8 +291,9 @@ func TestMove_DryRun(t *testing.T) {
 	must.True(t, res.DryRun)
 	must.Eq(t, "", res.RefusalKind)
 	must.NotNil(t, res.Plan)
-	must.Eq(t, []*structs.RebalancerPlannedMove{{AllocID: uid("n-a1"), TargetNodeID: uid("n-2"), HintDatacenter: "dc1"}},
-		res.Plan.Moves)
+	must.Eq(t, []*structs.RebalancerPlannedMove{{
+		AllocID: uid("n-a1"), TargetNodeID: uid("n-2"), HintDatacenter: "dc1", Scored: true, ScoreAfter: -0.2,
+	}}, res.Plan.Moves)
 	must.Eq(t, "0.603", fmt.Sprintf("%.3f", res.Plan.Before.Max))
 	must.Eq(t, "0.519", fmt.Sprintf("%.3f", res.Plan.After.Max))
 
@@ -330,7 +331,7 @@ func TestMove_Starts(t *testing.T) {
 				structs.DrainMetaRebalance:              "true",
 				structs.DrainMetaRebalanceScope:         ScopeDatacenter,
 				structs.DrainMetaRebalanceFragmentation: "0.603->0.519",
-				structs.DrainMetaRebalanceReason:        "pool default, datacenter dc1, fragmentation 0.603 -> 0.519, utilization 0.26, 1 allocations",
+				structs.DrainMetaRebalanceReason:        "pool default, datacenter dc1, fragmentation 0.603 -> 0.519, utilization 0.26, 1 allocations, score -0.20",
 				structs.DrainMetaRebalanceRequestedBy:   tc.want,
 			}, calls[0].Meta)
 
@@ -346,6 +347,32 @@ func TestMove_Starts(t *testing.T) {
 			}
 			must.True(t, r.Running(), must.Sprint("the loop supervises the drain"))
 		})
+	}
+}
+
+// TestMove_ScoreLossReported checks a move that a pass refuses with score_loss:
+// it starts, and its result and events show the loss.
+func TestMove_ScoreLossReported(t *testing.T) {
+	ci.Parallel(t)
+
+	c := scoredUnit(t, prefersNode("n-1"))
+	c.leader()
+
+	res := c.move("n-1")
+
+	must.True(t, res.Started, must.Sprint(res.Refusal))
+	must.Eq(t, 1.0, res.Plan.MaxScoreLoss)
+	must.Eq(t, -1.0, res.Plan.ScoreChange)
+	must.Eq(t, []*structs.RebalancerPlannedMove{{
+		AllocID: uid("a-1"), TargetNodeID: uid("n-2"), HintDatacenter: "dc1", Scored: true, ScoreBefore: 1,
+	}}, res.Plan.Moves)
+	must.StrHasSuffix(t, ", score -1.00", c.applier.CallsOf("StartDrain")[0].Meta[structs.DrainMetaRebalanceReason])
+
+	events := c.pub.All()
+	must.Len(t, 2, events)
+	for _, e := range events {
+		must.Eq(t, -1.0, e.Event.ExpectedScoreChange)
+		must.Eq(t, 1.0, e.Event.MaxScoreLoss)
 	}
 }
 
@@ -377,8 +404,8 @@ func TestMove_ScopeRegion(t *testing.T) {
 	must.Eq(t, ScopeRegion, res.Plan.Scope)
 	must.Eq(t, "*", res.Plan.Datacenter)
 	must.Eq(t, []*structs.RebalancerPlannedMove{
-		{AllocID: uid("a-1"), TargetNodeID: uid("m-1")},
-		{AllocID: uid("b-1"), TargetNodeID: uid("n-2"), HintDatacenter: "dc1"},
+		{AllocID: uid("a-1"), TargetNodeID: uid("m-1"), Scored: true, ScoreAfter: -0.2},
+		{AllocID: uid("b-1"), TargetNodeID: uid("n-2"), HintDatacenter: "dc1", Scored: true},
 	}, res.Plan.Moves)
 	calls := c.applier.CallsOf("StartDrain")
 	must.Len(t, 1, calls)

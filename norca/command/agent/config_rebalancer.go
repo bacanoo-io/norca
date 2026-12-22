@@ -50,6 +50,10 @@ type RebalancerConfig struct {
 	// taking over drained work.
 	MaxTargetUtilization *float64 `hcl:"max_target_utilization"`
 
+	// MaxScoreLoss is the most one allocation may lose of the score the
+	// scheduler gives it for its preferences.
+	MaxScoreLoss *float64 `hcl:"max_score_loss"`
+
 	// NodeCooldown is how long a drained node is left alone.
 	NodeCooldown string `hcl:"node_cooldown"`
 
@@ -88,6 +92,7 @@ func (r *RebalancerConfig) Copy() *RebalancerConfig {
 	nr.MinImprovement = pointer.Copy(r.MinImprovement)
 	nr.MaxCandidateUtilization = pointer.Copy(r.MaxCandidateUtilization)
 	nr.MaxTargetUtilization = pointer.Copy(r.MaxTargetUtilization)
+	nr.MaxScoreLoss = pointer.Copy(r.MaxScoreLoss)
 	nr.NodePools = slices.Clone(r.NodePools)
 	nr.MinPoolNodes = pointer.Copy(r.MinPoolNodes)
 	nr.CancelOnBlockedEvals = pointer.Copy(r.CancelOnBlockedEvals)
@@ -118,6 +123,7 @@ func (r *RebalancerConfig) Merge(b *RebalancerConfig) *RebalancerConfig {
 	result.MinImprovement = pointer.Merge(result.MinImprovement, b.MinImprovement)
 	result.MaxCandidateUtilization = pointer.Merge(result.MaxCandidateUtilization, b.MaxCandidateUtilization)
 	result.MaxTargetUtilization = pointer.Merge(result.MaxTargetUtilization, b.MaxTargetUtilization)
+	result.MaxScoreLoss = pointer.Merge(result.MaxScoreLoss, b.MaxScoreLoss)
 	if b.NodeCooldown != "" {
 		result.NodeCooldown = b.NodeCooldown
 	}
@@ -164,6 +170,9 @@ func (r *RebalancerConfig) toServerConfig() (*rebalancer.Config, error) {
 	}
 	if r.MaxTargetUtilization != nil {
 		cfg.MaxTargetUtilization = *r.MaxTargetUtilization
+	}
+	if r.MaxScoreLoss != nil {
+		cfg.MaxScoreLoss = *r.MaxScoreLoss
 	}
 	if r.MinPoolNodes != nil {
 		cfg.MinPoolNodes = *r.MinPoolNodes

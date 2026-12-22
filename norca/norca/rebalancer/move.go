@@ -50,9 +50,9 @@ type MoveRequest struct {
 // drains beyond max_concurrent_drains (R7).
 //
 // A move skips the cooldown, the fragmentation threshold,
-// max_candidate_utilization, min_improvement and the skips of the unit; it
-// keeps every other check of a pass, also the one right before the write
-// (recheck). It returns an error, and publishes
+// max_candidate_utilization, min_improvement, max_score_loss and the skips of
+// the unit; it keeps every other check of a pass, also the one right before the
+// write (recheck). The plan shows the loss of score. It returns an error, and publishes
 // nothing, when the rebalancer is not the leader's, the scope is not valid
 // or the node is not found (ErrNodeNotFound). Otherwise it returns the
 // result: a refusal (RefusalKind, Refusal) with one RebalanceSkipped, the

@@ -61,6 +61,7 @@ type RebalancerSettings struct {
 	MinImprovement          float64
 	MaxCandidateUtilization float64
 	MaxTargetUtilization    float64
+	MaxScoreLoss            float64
 	NodeCooldown            time.Duration
 	NodePools               []string
 	MinPoolNodes            int
@@ -96,16 +97,26 @@ type RebalancerFragmentation struct {
 // RebalancerFrag is a fragmentation.
 type RebalancerFrag struct{ CPU, Memory, Max float64 }
 
-// RebalancerPlan is the drain the pass chose for a node.
+// RebalancerPlan is the drain the pass chose for a node. ScoreChange is the sum
+// of the score changes of the scored moves, and MaxScoreLoss the largest loss of
+// one move, 0 for none; the limit of it is RebalancerSettings.MaxScoreLoss.
 type RebalancerPlan struct {
 	NodeID, NodeName, NodePool, Datacenter, Scope string
 	Before, After                                 RebalancerFrag
 	Improvement, Utilization                      float64
+	ScoreChange, MaxScoreLoss                     float64
 	Moves                                         []*RebalancerPlannedMove
 }
 
-// RebalancerPlannedMove is an expected move of an allocation.
-type RebalancerPlannedMove struct{ AllocID, TargetNodeID, HintDatacenter string }
+// RebalancerPlannedMove is an expected move of an allocation. ScoreBefore and
+// ScoreAfter are what the scheduler gives the allocation for its preferences
+// where it runs and on the target. Scored is false, and both are 0, when the
+// node it runs on is not feasible for it today.
+type RebalancerPlannedMove struct {
+	AllocID, TargetNodeID, HintDatacenter string
+	Scored                                bool
+	ScoreBefore, ScoreAfter               float64
+}
 
 // RebalancerSkip is a unit or node the pass made no plan for. Kind is the
 // stable part of Reason.

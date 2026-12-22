@@ -106,10 +106,21 @@ type fakeSimulation struct {
 	// begin are the errors of Begin by allocation ID.
 	begin map[string]error
 
+	// current are the parts of the score of an allocation where it runs, by
+	// its ID. An allocation without them is not feasible there.
+	current map[string]map[string]float64
+
+	// currentErr is the error of Current.
+	currentErr error
+
+	// parts are the parts of the score on a target by node ID.
+	parts map[string]map[string]float64
+
 	// onCheck, when set, runs in every On.
 	onCheck func()
 
 	alloc  string // the allocation of the last Begin
+	moved  bool   // whether it was placed: its check is not valid any more
 	checks []Move // the calls of On
 	placed []Move // the calls of Place
 }
@@ -121,12 +132,16 @@ func (f *fakeSimulation) use(p *Planner) *Planner {
 }
 
 func (f *fakeSimulation) Begin(a *Alloc) error {
-	f.alloc = a.ID
+	f.alloc, f.moved = a.ID, false
 	return f.begin[a.ID]
 }
 
 func (f *fakeSimulation) Current() (scheduler.Placement, error) {
-	return scheduler.Placement{}, nil
+	if f.moved {
+		return scheduler.Placement{}, errors.New("Current after Place")
+	}
+	parts, ok := f.current[f.alloc]
+	return scheduler.Placement{Feasible: ok, Parts: parts}, f.currentErr
 }
 
 func (f *fakeSimulation) On(target *Node) scheduler.Placement {
@@ -139,10 +154,11 @@ func (f *fakeSimulation) On(target *Node) scheduler.Placement {
 			return scheduler.Placement{NodeID: target.ID, Reason: reason}
 		}
 	}
-	return scheduler.Placement{NodeID: target.ID, Feasible: true, Score: f.scores[target.ID]}
+	return scheduler.Placement{NodeID: target.ID, Feasible: true, Score: f.scores[target.ID], Parts: f.parts[target.ID]}
 }
 
 func (f *fakeSimulation) Place(p scheduler.Placement) {
+	f.moved = true
 	f.placed = append(f.placed, Move{AllocID: f.alloc, TargetNodeID: p.NodeID})
 }
 
@@ -1010,10 +1026,10 @@ func TestPlan_SimulationLimit(t *testing.T) {
 		must.Eq(t, refused, skips[len(skips)-1])
 	})
 
-	// n4 costs the 8 checks and the start of the checks of a1 and a2, 100
-	// checks each.
+	// n4 costs the 8 checks, and 100 each for the start of the checks of a1
+	// and a2 and for the score of a1 on n4.
 	t.Run("the start of the checks of an allocation counts", func(t *testing.T) {
-		for budget, want := range map[int]string{208: "", 209: "n5"} {
+		for budget, want := range map[int]string{308: "", 309: "n5"} {
 			sim := &fakeSimulation{refuse: refuse}
 			p := sim.use(testPlanner(nil))
 			p.Budget = budget
@@ -1025,6 +1041,29 @@ func TestPlan_SimulationLimit(t *testing.T) {
 				got = plan.NodeID
 			}
 			must.Eq(t, want, got, must.Sprintf("budget %d", budget))
+		}
+	})
+
+	// The score of a1 on n4 is asked for once it has a target; a2 has none.
+	t.Run("the score on the node counts", func(t *testing.T) {
+		for budget, want := range map[int]Refusal{
+			308: {KindSimulationLimit, reasonSimulationLimit},
+			309: {KindNoFit, "allocation b2 fits no other node: 4 nodes checked, memory (4)"},
+		} {
+			sim := &fakeSimulation{refuse: func(allocID, _ string) string {
+				if allocID == "a2" || allocID == "b2" {
+					return "memory"
+				}
+				return ""
+			}}
+			p := sim.use(testPlanner(nil))
+			p.Budget = budget
+
+			_, skips := mustPlan(t, p, twoCandidates())
+
+			last := skips[len(skips)-1]
+			must.Eq(t, "n5", last.NodeID)
+			must.Eq(t, want, Refusal{last.Kind, last.Reason}, must.Sprintf("budget %d", budget))
 		}
 	})
 
@@ -1065,4 +1104,160 @@ func TestPlan_LastTriedLast(t *testing.T) {
 			must.Len(t, 8, sim.checks, must.Sprint("the other candidate is not tried"))
 		})
 	}
+}
+
+// TestEvaluate_ScoreLoss checks the limit of what one allocation may lose of its
+// score, on perDimensionUnit: a1 and a2 move from n4 to n1.
+func TestEvaluate_ScoreLoss(t *testing.T) {
+	ci.Parallel(t)
+
+	type parts = map[string]float64
+	cases := []struct {
+		name    string
+		a1, a2  parts // on n4
+		target  parts // on n1
+		cfg     func(*Config)
+		refusal Refusal
+		change  float64
+		loss    float64
+	}{
+		{name: "none"},
+		{name: "at the limit", a1: parts{"node-affinity": 0.5}, change: -0.5, loss: 0.5},
+		{name: "above by rounding", a1: parts{"node-affinity": 0.5 + 5e-10}, change: -0.5, loss: 0.5},
+		{
+			name: "above the limit",
+			a1:   parts{"node-affinity": 0.51},
+			refusal: Refusal{KindScoreLoss, "allocation a1 of default/web group web would lose 0.51 of its score on node n1-name, " +
+				"more than max_score_loss 0.50: node-affinity 0.51 -> 0.00"},
+			change: -0.51, loss: 0.51,
+		},
+		{
+			name: "a gain does not pay for a loss",
+			a1:   parts{"job-anti-affinity": -1}, a2: parts{"node-affinity": 0.6},
+			refusal: Refusal{KindScoreLoss, "allocation a2 of default/web group web would lose 0.60 of its score on node n1-name, " +
+				"more than max_score_loss 0.50: node-affinity 0.60 -> 0.00"},
+			change: 0.4, loss: 0.6,
+		},
+		{
+			name: "the largest loss is named",
+			a1:   parts{"node-affinity": 0.6}, a2: parts{"node-affinity": 0.9},
+			refusal: Refusal{KindScoreLoss, "allocation a2 of default/web group web would lose 0.90 of its score on node n1-name, " +
+				"more than max_score_loss 0.50: node-affinity 0.90 -> 0.00"},
+			change: -1.5, loss: 0.9,
+		},
+		{
+			name: "the largest loss comes first",
+			a1:   parts{"node-affinity": 0.9}, a2: parts{"node-affinity": 0.6},
+			refusal: Refusal{KindScoreLoss, "allocation a1 of default/web group web would lose 0.90 of its score on node n1-name, " +
+				"more than max_score_loss 0.50: node-affinity 0.90 -> 0.00"},
+			change: -1.5, loss: 0.9,
+		},
+		{
+			name:   "the part that lost most is named, and never binpack",
+			a1:     parts{"binpack": 1, "node-affinity": 0.9, "allocation-spread": 0.5},
+			target: parts{"binpack": 0, "node-affinity": 0.7, "allocation-spread": -0.4},
+			refusal: Refusal{KindScoreLoss, "allocation a1 of default/web group web would lose 1.10 of its score on node n1-name, " +
+				"more than max_score_loss 0.50: allocation-spread 0.50 -> -0.40"},
+			change: -1.1, loss: 1.1,
+		},
+		{
+			name: "a part only the target has",
+			a1:   parts{"binpack": 1}, target: parts{"binpack": 1, "job-anti-affinity": -1},
+			refusal: Refusal{KindScoreLoss, "allocation a1 of default/web group web would lose 1.00 of its score on node n1-name, " +
+				"more than max_score_loss 0.50: job-anti-affinity 0.00 -> -1.00"},
+			change: -1, loss: 1,
+		},
+		{name: "how full the nodes are does not count", a1: parts{"binpack": 1}, target: parts{"binpack": 0}},
+		{name: "not scored", target: parts{"node-affinity": -1}},
+		{
+			name: "a limit of 0", a1: parts{"node-affinity": 0.01}, cfg: func(c *Config) { c.MaxScoreLoss = 0 },
+			refusal: Refusal{KindScoreLoss, "allocation a1 of default/web group web would lose 0.01 of its score on node n1-name, " +
+				"more than max_score_loss 0.00: node-affinity 0.01 -> 0.00"},
+			change: -0.01, loss: 0.01,
+		},
+		{
+			name: "after low_improvement", a1: parts{"node-affinity": 1}, cfg: func(c *Config) { c.MinImprovement = 0.9 },
+			refusal: Refusal{KindLowImprovement, "expected improvement 0.135 below min_improvement 0.900"},
+			change:  -1, loss: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sim := &fakeSimulation{current: map[string]parts{}, parts: map[string]parts{"n1": tc.target}}
+			for id, p := range map[string]parts{"a1": tc.a1, "a2": tc.a2} {
+				if p != nil {
+					sim.current[id] = p
+				}
+			}
+			p := sim.use(testPlanner(tc.cfg))
+			u := perDimensionUnit()
+
+			plan, refusal := mustEvaluate(t, p, u, u.Nodes[3])
+
+			must.Eq(t, tc.refusal, refusal)
+			must.NotNil(t, plan, must.Sprint("the plan comes with the refusal"))
+			must.InDelta(t, tc.change, plan.ScoreChange, 1e-9)
+			must.InDelta(t, tc.loss, plan.MaxScoreLoss, 1e-9)
+
+			simulated, refusal := mustSimulate(t, p, u, u.Nodes[3])
+			must.Eq(t, Refusal{}, refusal, must.Sprint("Simulate never refuses on the scores"))
+			must.Eq(t, plan, simulated)
+		})
+	}
+
+	t.Run("after would_grow", func(t *testing.T) {
+		sim := &fakeSimulation{current: map[string]parts{"m4": {"node-affinity": 1}}}
+		u := growsUnit()
+
+		plan, refusal := mustEvaluate(t, sim.use(testPlanner(nil)), u, u.Nodes[3])
+
+		must.Eq(t, KindWouldGrow, refusal.Kind)
+		must.Eq(t, 1.0, plan.MaxScoreLoss)
+	})
+}
+
+func TestSimulate_MoveScores(t *testing.T) {
+	ci.Parallel(t)
+
+	sim := &fakeSimulation{
+		current: map[string]map[string]float64{"a1": {"binpack": 0.3, "node-affinity": 1}},
+		parts:   map[string]map[string]float64{"n1": {"binpack": 0.8, "job-anti-affinity": -0.25}},
+	}
+	u := perDimensionUnit()
+
+	plan, _ := mustSimulate(t, sim.use(testPlanner(nil)), u, u.Nodes[3])
+
+	must.Eq(t, []Move{
+		{AllocID: "a1", TargetNodeID: "n1", Scored: true, ScoreBefore: 1, ScoreAfter: -0.25},
+		{AllocID: "a2", TargetNodeID: "n1"},
+	}, plan.Moves)
+
+	t.Run("a failed read", func(t *testing.T) {
+		boom := errors.New("boom")
+		sim := &fakeSimulation{currentErr: boom}
+
+		plan, refusal, err := sim.use(testPlanner(nil)).Simulate(context.Background(), u, u.Nodes[3])
+
+		must.ErrorIs(t, err, boom)
+		must.StrContains(t, err.Error(), "allocation a1")
+		must.Nil(t, plan)
+		must.Eq(t, Refusal{}, refusal)
+	})
+}
+
+// TestPlan_ScoreLossTriesTheNext checks that a loss of score is a refusal of the
+// scheduler checks like the others: the next candidate has its turn.
+func TestPlan_ScoreLossTriesTheNext(t *testing.T) {
+	ci.Parallel(t)
+
+	sim := &fakeSimulation{current: map[string]map[string]float64{"a1": {"node-affinity": 1}}}
+
+	plan, skips := mustPlan(t, sim.use(testPlanner(nil)), twoCandidates())
+
+	must.NotNil(t, plan)
+	must.Eq(t, "n5", plan.NodeID)
+	last := skips[len(skips)-1]
+	must.Eq(t, "n4", last.NodeID)
+	must.Eq(t, KindScoreLoss, last.Kind)
+	must.True(t, last.Simulated)
 }

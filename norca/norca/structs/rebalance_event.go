@@ -48,6 +48,13 @@ type RebalanceEvent struct {
 	// Utilization is the utilization of the node.
 	Utilization float64
 
+	// ExpectedScoreChange is the sum of the changes of the scores the scheduler
+	// gives the moving allocations for their preferences, negative for a loss.
+	ExpectedScoreChange float64
+
+	// MaxScoreLoss is the largest loss of score of one allocation, 0 for none.
+	MaxScoreLoss float64
+
 	// Allocs are the IDs of the allocations the drain moves.
 	Allocs []string
 

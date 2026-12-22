@@ -8,6 +8,7 @@ package rebalancer
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
@@ -64,6 +65,12 @@ type Config struct {
 	// receiving the work of a drained one.
 	MaxTargetUtilization float64
 
+	// MaxScoreLoss is the most one allocation may lose, by a drain, of the
+	// score the scheduler gives it for its own preferences: affinity, spread,
+	// not sharing a node with others of its group. It is a limit and not a
+	// share, so it may be above 1.
+	MaxScoreLoss float64
+
 	// NodeCooldown is how long a node is left alone after a rebalance drain.
 	NodeCooldown time.Duration
 
@@ -97,6 +104,7 @@ func DefaultConfig() *Config {
 		MinImprovement:          0.1,
 		MaxCandidateUtilization: 0.4,
 		MaxTargetUtilization:    0.85,
+		MaxScoreLoss:            0.5,
 		NodeCooldown:            6 * time.Hour,
 		NodePools:               []string{},
 		MinPoolNodes:            3,
@@ -146,6 +154,10 @@ func (c *Config) Validate() error {
 	if c.MaxCandidateUtilization >= c.MaxTargetUtilization {
 		errs = append(errs, fmt.Errorf("rebalancer.max_candidate_utilization must be less than rebalancer.max_target_utilization, not %g >= %g",
 			c.MaxCandidateUtilization, c.MaxTargetUtilization))
+	}
+	// Written so that NaN fails too.
+	if !(c.MaxScoreLoss >= 0) || math.IsInf(c.MaxScoreLoss, 1) {
+		errs = append(errs, fmt.Errorf("rebalancer.max_score_loss must be a number of at least 0, not %g", c.MaxScoreLoss))
 	}
 	if c.NodeCooldown < 0 {
 		errs = append(errs, fmt.Errorf("rebalancer.node_cooldown must not be negative, not %s", c.NodeCooldown))

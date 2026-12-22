@@ -445,7 +445,8 @@ func TestReconcile_StartsDrain(t *testing.T) {
 	must.Eq(t, "datacenter", meta[structs.DrainMetaRebalanceScope])
 	must.Eq(t, "0.603->0.519", meta[structs.DrainMetaRebalanceFragmentation])
 	must.RegexMatch(t, fragmentationMeta, meta[structs.DrainMetaRebalanceFragmentation])
-	must.Eq(t, "pool default, datacenter dc1, fragmentation 0.603 -> 0.519, utilization 0.26, 1 allocations",
+	// The target runs another allocation of the job, which has a count of 10.
+	must.Eq(t, "pool default, datacenter dc1, fragmentation 0.603 -> 0.519, utilization 0.26, 1 allocations, score -0.20",
 		meta[structs.DrainMetaRebalanceReason])
 
 	started := c.pub.Of(structs.TypeRebalanceStarted)
@@ -1367,6 +1368,27 @@ func TestRebalancer_StatusIsCopy(t *testing.T) {
 	changed.LastError = "changed"
 
 	must.Eq(t, before, c.r.Status())
+}
+
+// TestStatus_Copy checks that the plans of a copy, with their scores, are its
+// own.
+func TestStatus_Copy(t *testing.T) {
+	ci.Parallel(t)
+
+	build := func() *Status {
+		return &Status{Plans: []*Plan{{
+			NodeID: "n1", ScoreChange: -1.5, MaxScoreLoss: 1,
+			Moves: []Move{{AllocID: "a1", TargetNodeID: "n2", Scored: true, ScoreBefore: 1, ScoreAfter: 0}},
+		}}}
+	}
+	s := build()
+	c := s.Copy()
+	must.Eq(t, s, c)
+
+	c.Plans[0].ScoreChange, c.Plans[0].MaxScoreLoss = 9, 9
+	c.Plans[0].Moves[0].Scored, c.Plans[0].Moves[0].ScoreBefore, c.Plans[0].Moves[0].ScoreAfter = false, 9, 9
+
+	must.Eq(t, build(), s)
 }
 
 // waitUntil polls cond for up to 10 seconds.
@@ -2563,7 +2585,7 @@ func TestReconcile_PlansOnTheFreshSnapshot(t *testing.T) {
 	must.Len(t, 1, c.applier.CallsOf("MarkEligible"))
 	must.Len(t, 1, st.Plans, must.Sprintf("skips: %+v", st.Skips))
 	must.Eq(t, uid("n-1"), st.Plans[0].NodeID)
-	must.Eq(t, []Move{{AllocID: uid("n-a1"), TargetNodeID: uid("x-1")}}, st.Plans[0].Moves)
+	must.Eq(t, []Move{{AllocID: uid("n-a1"), TargetNodeID: uid("x-1"), Scored: true}}, st.Plans[0].Moves)
 	must.Len(t, 1, c.applier.CallsOf("StartDrain"))
 	must.Len(t, 1, sim.readers)
 	restored, err := sim.readers[0].NodeByID(nil, uid("x-1"))
@@ -2650,7 +2672,7 @@ func TestReconcile_LiftedPins(t *testing.T) {
 		st := c.pass()
 
 		must.Len(t, 1, st.Plans, must.Sprintf("skips: %+v", st.Skips))
-		must.SliceContains(t, st.Plans[0].Moves, Move{AllocID: uid("n-p1"), TargetNodeID: uid("n-3")})
+		must.SliceContains(t, st.Plans[0].Moves, Move{AllocID: uid("n-p1"), TargetNodeID: uid("n-3"), Scored: true})
 		must.Len(t, 1, c.applier.CallsOf("StartDrain"))
 		must.Eq(t, uid("n-1"), c.applier.CallsOf("StartDrain")[0].NodeID)
 	})
@@ -2690,6 +2712,106 @@ func TestReconcile_LiftedPins(t *testing.T) {
 		must.MapLen(t, 3, targets)
 		must.NotEq(t, targets[uid("n-p1")], targets[uid("n-p2")])
 	})
+}
+
+// scoredUnit stores the nodes n-1 to n-3 and the job "scored", changed by mut,
+// with an allocation on n-1, the only candidate: n-2 and n-3 run one of the job
+// "filler" each.
+func scoredUnit(t *testing.T, mut ...func(*structs.Job)) *ctlHarness {
+	t.Helper()
+	c := newCtlHarness(t)
+	c.addNodes("n", "default", "dc1", 3)
+	c.addAlloc("a-1", "n-1", c.addJob("scored", mut...), allocRes(1000, 500))
+	filler := c.addJob("filler")
+	c.addAlloc("f-2", "n-2", filler, allocRes(1700, 3400))
+	c.addAlloc("f-3", "n-3", filler, allocRes(1700, 3400))
+	return c
+}
+
+// prefersNode gives the group of a job an affinity to the node named name.
+func prefersNode(name string) func(*structs.Job) {
+	return func(j *structs.Job) {
+		j.TaskGroups[0].Affinities = []*structs.Affinity{{
+			LTarget: "${node.unique.name}", RTarget: name, Operand: "=", Weight: 100,
+		}}
+	}
+}
+
+// TestReconcile_ScoreLoss checks max_score_loss with the scores of the
+// scheduler.
+func TestReconcile_ScoreLoss(t *testing.T) {
+	ci.Parallel(t)
+
+	groupCount := func(count int) func(*structs.Job) {
+		return func(j *structs.Job) { j.TaskGroups[0].Count = count }
+	}
+	cases := []struct {
+		name  string
+		setup func(t *testing.T) *ctlHarness
+		want  string // the reason of the refusal, "" when n-1 drains
+	}{
+		{
+			name:  "an affinity to the node",
+			setup: func(t *testing.T) *ctlHarness { return scoredUnit(t, prefersNode("n-1")) },
+			want: "allocation " + uid("a-1") + " of default/scored group web would lose 1.00 of its score on node n-2, " +
+				"more than max_score_loss 0.50: node-affinity 1.00 -> 0.00",
+		},
+		{
+			name: "an affinity to the node and a high limit",
+			setup: func(t *testing.T) *ctlHarness {
+				c := scoredUnit(t, prefersNode("n-1"))
+				c.cfg.MaxScoreLoss = 10
+				return c
+			},
+		},
+		{
+			name: "an even spread over the nodes",
+			setup: func(t *testing.T) *ctlHarness {
+				c := scoredUnit(t, groupCount(3), func(j *structs.Job) {
+					j.TaskGroups[0].Spreads = []*structs.Spread{{Attribute: "${node.unique.name}", Weight: 100}}
+				})
+				c.addAlloc("a-2", "n-2", c.storedJob("scored"), allocRes(100, 100))
+				c.addAlloc("a-3", "n-3", c.storedJob("scored"), allocRes(100, 100))
+				return c
+			},
+			want: "allocation-spread",
+		},
+		{
+			// n-3 has no room for the allocation.
+			name: "the only target runs the other one of the group",
+			setup: func(t *testing.T) *ctlHarness {
+				c := scoredUnit(t, groupCount(2))
+				c.addAlloc("a-2", "n-2", c.storedJob("scored"), allocRes(100, 100))
+				c.addAlloc("f-4", "n-3", c.storedJob("filler"), allocRes(1000, 100))
+				return c
+			},
+			want: "allocation " + uid("a-1") + " of default/scored group web would lose 1.00 of its score on node n-2, " +
+				"more than max_score_loss 0.50: job-anti-affinity 0.00 -> -1.00",
+		},
+		{
+			name:  "no preferences",
+			setup: func(t *testing.T) *ctlHarness { return scoredUnit(t) },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.setup(t)
+			c.start()
+
+			st := c.pass()
+
+			if tc.want == "" {
+				must.Len(t, 1, st.Drains, must.Sprintf("skips: %+v", st.Skips))
+				must.Eq(t, uid("n-1"), st.Drains[0].NodeID)
+				return
+			}
+			must.SliceEmpty(t, st.Plans)
+			must.SliceEmpty(t, c.applier.Calls())
+			skip := skipNode(st, "n-1")
+			must.Eq(t, KindScoreLoss, skip.Kind, must.Sprint(skip.Reason))
+			must.StrContains(t, skip.Reason, tc.want)
+		})
+	}
 }
 
 // limitedUnit stores the candidates c-1 to c-3, in this order, whose only
@@ -2789,6 +2911,17 @@ func TestReconcile_SimulationLimitTurns(t *testing.T) {
 		}
 		c.r.unitChecks = 1
 		must.Eq(t, []string{"c-1", "c-2"}, turns(t, c, 2))
+	})
+
+	t.Run("a loss of score is a turn too", func(t *testing.T) {
+		c := setup(t)
+		c.updateJob(c.storedJob("job-1"), func(j *structs.Job) {
+			j.Constraints = nil
+			prefersNode("c-1")(j)
+		})
+		st := c.pass()
+		must.Eq(t, KindScoreLoss, skipNode(st, "c-1").Kind)
+		must.Eq(t, []string{"c-2", "c-3", "c-1"}, turns(t, c, 3))
 	})
 
 	t.Run("a gone candidate is forgotten", func(t *testing.T) {

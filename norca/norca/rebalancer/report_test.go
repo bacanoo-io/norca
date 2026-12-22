@@ -39,6 +39,7 @@ func TestReport_LiveConfig(t *testing.T) {
 
 	rep := r.Report("srv-1")
 	must.Eq(t, "srv-1", rep.Server)
+	must.Eq(t, 0.5, rep.Config.MaxScoreLoss)
 	must.False(t, rep.Config.Enabled)
 	must.False(t, rep.Running)
 	must.Eq(t, structs.RebalancerModeOff, rep.Mode)
@@ -214,6 +215,32 @@ func TestReport_Conversion(t *testing.T) {
 		NodeID: "n6", NodeName: "node-6", Until: now.Add(time.Hour), DrainBy: "rebalancer",
 		BackedOff: true, CancelReason: "slow",
 	}, *p.Cooldowns[0])
+}
+
+func TestReport_Plan(t *testing.T) {
+	ci.Parallel(t)
+
+	plan := &Plan{
+		NodeID: "n1", NodeName: "node-1", NodePool: "default", Datacenter: "dc1", Scope: ScopeDatacenter,
+		ScoreChange: -0.75, MaxScoreLoss: 1,
+		Moves: []Move{
+			{AllocID: "a1", TargetNodeID: "n2", Scored: true, ScoreBefore: 1, ScoreAfter: 0},
+			{AllocID: "a2", TargetNodeID: "n2", Scored: true, ScoreBefore: -0.5, ScoreAfter: -0.25},
+			{AllocID: "a3", TargetNodeID: "n2"},
+		},
+	}
+
+	wp := reportPlan(plan)
+
+	must.Eq(t, &structs.RebalancerPlan{
+		NodeID: "n1", NodeName: "node-1", NodePool: "default", Datacenter: "dc1", Scope: ScopeDatacenter,
+		ScoreChange: -0.75, MaxScoreLoss: 1,
+		Moves: []*structs.RebalancerPlannedMove{
+			{AllocID: "a1", TargetNodeID: "n2", Scored: true, ScoreBefore: 1, ScoreAfter: 0},
+			{AllocID: "a2", TargetNodeID: "n2", Scored: true, ScoreBefore: -0.5, ScoreAfter: -0.25},
+			{AllocID: "a3", TargetNodeID: "n2"},
+		},
+	}, wp)
 }
 
 func TestReport_IsCopy(t *testing.T) {

@@ -36,6 +36,10 @@ const (
 	KindWouldGrow      SkipKind = "would_grow"
 	KindNotInUnit      SkipKind = "not_in_unit"
 
+	// KindScoreLoss is a candidate one allocation of which would lose more of
+	// its score than max_score_loss.
+	KindScoreLoss SkipKind = "score_loss"
+
 	// KindSimulationLimit is a candidate the pass did not check: it used up
 	// its scheduler checks for the unit on the candidates before it.
 	KindSimulationLimit SkipKind = "simulation_limit"
