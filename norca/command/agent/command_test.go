@@ -480,6 +480,33 @@ func TestIsValidConfig(t *testing.T) {
 			err: `host_network["test"].reserved_ports "3-2147483647" invalid: port must be < 65536 but found 2147483647`,
 		},
 		{
+			name: "FirstInvalidReservedPort",
+			conf: Config{
+				Client: &ClientConfig{
+					Enabled: true,
+					Reserved: &Resources{
+						ReservedPorts: "22,65536",
+					},
+				},
+			},
+			err: `reserved.reserved_ports "22,65536" invalid: port must be < 65536 but found 65536`,
+		},
+		{
+			name: "FirstInvalidHostNetworkReservedPort",
+			conf: Config{
+				Client: &ClientConfig{
+					Enabled: true,
+					HostNetworks: []*structs.ClientHostNetworkConfig{
+						{
+							Name:          "test",
+							ReservedPorts: "60000-65536",
+						},
+					},
+				},
+			},
+			err: `host_network["test"].reserved_ports "60000-65536" invalid: port must be < 65536 but found 65536`,
+		},
+		{
 			name: "BadArtifact",
 			conf: Config{
 				Client: &ClientConfig{

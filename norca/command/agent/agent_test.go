@@ -1964,3 +1964,46 @@ func TestAgent_ServerConfig_NumSchedulers(t *testing.T) {
 		})
 	}
 }
+
+// TestAgent_reservePortsForClient asserts the port range of the plugins is
+// added to the reserved ports of the node, and refused when it is not valid:
+// the servers place nothing on a node whose reserved ports do not parse.
+func TestAgent_reservePortsForClient(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name     string
+		reserved string
+		min, max int
+		want     string
+		err      string
+	}{
+		{name: "alone", min: 14000, max: 14512, want: "14000-14512"},
+		{name: "with reserved ports", reserved: "22", min: 14000, max: 65535, want: "22,14000-65535"},
+		{
+			name: "out of range", min: 14000, max: 65536,
+			err: "invalid plugin port range: client_min_port=14000 and client_max_port=65536: port must be < 65536 but found 65536",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			conf := DefaultConfig()
+			conf.DevMode = true
+			conf.Client.Reserved.ReservedPorts = tc.reserved
+			conf.Client.ClientMinPort = tc.min
+			conf.Client.ClientMaxPort = tc.max
+
+			a := &Agent{config: conf}
+			c, err := a.clientConfig()
+			must.NoError(t, err)
+
+			err = a.reservePortsForClient(c)
+			if tc.err != "" {
+				must.EqError(t, err, tc.err)
+				return
+			}
+			must.NoError(t, err)
+			must.Eq(t, tc.want, c.Node.ReservedResources.Networks.ReservedHostPorts)
+		})
+	}
+}

@@ -1265,3 +1265,47 @@ func TestPlanApply_EvalNodePlan_Node_Disconnected(t *testing.T) {
 		})
 	}
 }
+
+// TestPlanApply_EvalPlan_InvalidReservedPort evaluates a plan made before one
+// of its nodes registered again, still ready, with a reserved port of 65536.
+// The plan applier must reject that node alone: a panic in its worker pool
+// stops the leader.
+func TestPlanApply_EvalPlan_InvalidReservedPort(t *testing.T) {
+	ci.Parallel(t)
+
+	state := testStateStore(t)
+	good, bad := mock.Node(), mock.Node()
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 1000, good))
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 1001, bad))
+
+	allocGood, allocBad := mock.Alloc(), mock.Alloc()
+	allocGood.NodeID, allocBad.NodeID = good.ID, bad.ID
+	plan := &structs.Plan{
+		Job: allocGood.Job,
+		NodeAllocation: map[string][]*structs.Allocation{
+			good.ID: {allocGood},
+			bad.ID:  {allocBad},
+		},
+	}
+
+	again := bad.Copy()
+	again.ReservedResources.Networks.ReservedHostPorts = "22,65536"
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 1002, again))
+
+	snap, err := state.Snapshot()
+	must.NoError(t, err)
+
+	pool := NewEvaluatePool(workerPoolSize, workerPoolBufferSize)
+	defer pool.Shutdown()
+
+	result, err := evaluatePlan(pool, snap, plan, testlog.HCLogger(t))
+	must.NoError(t, err)
+	must.MapContainsKey(t, result.NodeAllocation, good.ID)
+	must.MapNotContainsKey(t, result.NodeAllocation, bad.ID)
+	must.Eq(t, []string{bad.ID}, result.RejectedNodes)
+
+	fit, reason, err := evaluateNodePlan(snap, plan, bad.ID)
+	must.NoError(t, err)
+	must.False(t, fit)
+	must.StrContains(t, reason, "port must be < 65536 but found 65536")
+}

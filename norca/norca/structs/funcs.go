@@ -543,7 +543,7 @@ func ParsePortRanges(spec string) ([]uint64, error) {
 					return nil, err
 				}
 
-				if port > MaxValidPort {
+				if port >= MaxValidPort {
 					return nil, fmt.Errorf("port must be < %d but found %d", MaxValidPort, port)
 				}
 				ports[port] = struct{}{}
@@ -566,7 +566,7 @@ func ParsePortRanges(spec string) ([]uint64, error) {
 
 			// Full range validation is below but prevent creating
 			// arbitrarily large arrays here
-			if end > MaxValidPort {
+			if end >= MaxValidPort {
 				return nil, fmt.Errorf("port must be < %d but found %d", MaxValidPort, end)
 			}
 
@@ -583,7 +583,7 @@ func ParsePortRanges(spec string) ([]uint64, error) {
 		if port == 0 {
 			return nil, fmt.Errorf("port must be > 0")
 		}
-		if port > MaxValidPort {
+		if port >= MaxValidPort {
 			return nil, fmt.Errorf("port must be < %d but found %d", MaxValidPort, port)
 		}
 		results = append(results, port)

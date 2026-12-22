@@ -1215,6 +1215,21 @@ func TestParsePortRanges(t *testing.T) {
 			err:  "port must be < 65536 but found 65537",
 		},
 		{
+			name: "FirstInvalid",
+			spec: "65536",
+			err:  "port must be < 65536 but found 65536",
+		},
+		{
+			name: "FirstInvalidRangeEnd",
+			spec: "60000-65536",
+			err:  "port must be < 65536 but found 65536",
+		},
+		{
+			name: "FirstInvalidRangeStartAndEnd",
+			spec: "65536-65536",
+			err:  "port must be < 65536 but found 65536",
+		},
+		{
 			name: "WayTooBig",           // would OOM if not caught early enough
 			spec: "9223372036854775807", // (2**63)-1
 			err:  "port must be < 65536 but found 9223372036854775807",
@@ -1227,6 +1242,28 @@ func TestParsePortRanges(t *testing.T) {
 			results, err := ParsePortRanges(tc.spec)
 			require.Nil(t, results)
 			require.EqualError(t, err, tc.err)
+		})
+	}
+}
+
+// TestParsePortRanges_LastValidPort asserts the last port of the range, 65535,
+// is accepted.
+func TestParsePortRanges_LastValidPort(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		spec string
+		want []uint64
+	}{
+		{spec: "65535", want: []uint64{65535}},
+		{spec: "65534-65535", want: []uint64{65534, 65535}},
+		{spec: "65535-65535", want: []uint64{65535}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.spec, func(t *testing.T) {
+			got, err := ParsePortRanges(tc.spec)
+			must.NoError(t, err)
+			must.Eq(t, tc.want, got)
 		})
 	}
 }

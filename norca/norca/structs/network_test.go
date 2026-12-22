@@ -1096,3 +1096,67 @@ func TestNetworkIndex_SetNode_HostNets(t *testing.T) {
 	require.False(t, idx.UsedPorts["192.168.0.1"].Check(80))
 	require.True(t, idx.UsedPorts["192.168.1.1"].Check(80))
 }
+
+// TestNetworkIndex_SetNode_ReservedPortOutOfRange asserts a node with a
+// reserved port of 65536 is refused with an error, wherever the port is given,
+// and does not make SetNode panic.
+func TestNetworkIndex_SetNode_ReservedPortOutOfRange(t *testing.T) {
+	ci.Parallel(t)
+
+	const ip = "192.168.0.100"
+	resources := func(hostNetworkPorts string) *NodeResources {
+		return &NodeResources{
+			Networks: []*NetworkResource{{Device: "eth0", CIDR: ip + "/32", IP: ip, MBits: 1000}},
+			NodeNetworks: []*NodeNetworkResource{{
+				Mode:   "host",
+				Device: "eth0",
+				Addresses: []NodeNetworkAddress{
+					{Alias: "default", Address: ip, ReservedPorts: hostNetworkPorts},
+				},
+			}},
+		}
+	}
+
+	cases := []struct {
+		name string
+		node *Node
+		err  string
+	}{
+		{
+			name: "reserved",
+			node: &Node{
+				NodeResources: resources(""),
+				ReservedResources: &NodeReservedResources{
+					Networks: NodeReservedNetworkResources{ReservedHostPorts: "22,65536"},
+				},
+			},
+			err: "error parsing reserved_ports: port must be < 65536 but found 65536",
+		},
+		{
+			name: "host network",
+			node: &Node{NodeResources: resources("60000-65536")},
+			err:  `error parsing reserved_ports for network "default": port must be < 65536 but found 65536`,
+		},
+		{
+			name: "old layout",
+			node: &Node{
+				NodeResources: resources(""),
+				Reserved: &Resources{
+					Networks: []*NetworkResource{{
+						Device:        "eth0",
+						IP:            ip,
+						ReservedPorts: []Port{{Label: "last", Value: MaxValidPort}},
+					}},
+				},
+			},
+			err: "invalid port 65536 for reserved_ports",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			idx := NewNetworkIndex()
+			defer idx.Release()
+			must.EqError(t, idx.SetNode(tc.node), tc.err)
+		})
+	}
+}

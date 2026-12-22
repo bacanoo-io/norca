@@ -1331,11 +1331,17 @@ func (a *Agent) reservePortsForClient(conf *clientconfig.Config) error {
 		conf.Node.ReservedResources = &structs.NodeReservedResources{}
 	}
 
+	pluginPorts := fmt.Sprintf("%d-%d", conf.ClientMinPort, conf.ClientMaxPort)
+	if _, err := structs.ParsePortRanges(pluginPorts); err != nil {
+		return fmt.Errorf("invalid plugin port range: client_min_port=%d and client_max_port=%d: %w",
+			conf.ClientMinPort, conf.ClientMaxPort, err)
+	}
+
 	res := conf.Node.ReservedResources.Networks.ReservedHostPorts
 	if res == "" {
-		res = fmt.Sprintf("%d-%d", conf.ClientMinPort, conf.ClientMaxPort)
+		res = pluginPorts
 	} else {
-		res += fmt.Sprintf(",%d-%d", conf.ClientMinPort, conf.ClientMaxPort)
+		res += "," + pluginPorts
 	}
 	conf.Node.ReservedResources.Networks.ReservedHostPorts = res
 	return nil

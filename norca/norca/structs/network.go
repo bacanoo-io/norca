@@ -26,7 +26,8 @@ const (
 	// to assign a random port
 	maxRandPortAttempts = 20
 
-	// MaxValidPort is the max valid port number
+	// MaxValidPort is the number of ports, and so the first number that is not
+	// a valid port: a valid port is less than MaxValidPort.
 	MaxValidPort = 65536
 )
 
@@ -256,7 +257,7 @@ func (idx *NetworkIndex) SetNode(node *Node) error {
 			used := idx.getUsedPortsFor(n.IP)
 			for _, ports := range [][]Port{n.ReservedPorts, n.DynamicPorts} {
 				for _, p := range ports {
-					if p.Value > MaxValidPort || p.Value < 0 {
+					if p.Value >= MaxValidPort || p.Value < 0 {
 						// This is a fatal error that
 						// should have been prevented
 						// by validation upstream.
