@@ -245,32 +245,6 @@ func TestQuotaIterator_SystemJob(t *testing.T) {
 	must.Eq(t, ns.Quota, h.CreateEvals[0].QuotaLimitReached)
 }
 
-func quotaUsedNow(t *testing.T, h *Harness, ns *structs.Namespace) structs.QuotaResources {
-	t.Helper()
-	usage, err := h.State.QuotaUsageByName(nil, ns.Quota)
-	must.NoError(t, err)
-	return usage.RegionUsage("global").UsageResources()
-}
-
-// quotaSmallJob is a service job of 500 MHz and 256 MB for each allocation,
-// without ports and constraints.
-func quotaSmallJob(ns *structs.Namespace, count int) *structs.Job {
-	job := mock.Job()
-	job.Namespace = ns.Name
-	job.Constraints, job.Update = nil, structs.UpdateStrategy{}
-	tg := job.TaskGroups[0]
-	tg.Count, tg.Networks, tg.Update, tg.Constraints = count, nil, nil, nil
-	tg.Tasks[0].Services = nil
-	tg.Tasks[0].Resources = &structs.Resources{CPU: 500, MemoryMB: 256}
-	return job
-}
-
-func quotaRun(t *testing.T, h *Harness, job *structs.Job) {
-	t.Helper()
-	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
-	must.NoError(t, h.Process(NewServiceScheduler, quotaRegisterEval(t, h, job)))
-}
-
 // TestQuotaIterator_OverflowPassesNothing: a job that was stored without the
 // limits of the validation, with values whose sum does not fit an int64, is
 // not placed. Without a bound two tasks of 2^62 count 0 for the quota and for
@@ -294,7 +268,7 @@ func TestQuotaIterator_OverflowPassesNothing(t *testing.T) {
 						task.Name = fmt.Sprint("task", i)
 						tg.Tasks = append(tg.Tasks, task)
 					}
-					quotaRun(t, h, job)
+					quotaRun(t, h, NewServiceScheduler, job)
 					must.Eq(t, structs.QuotaResources{}, quotaUsedNow(t, h, ns))
 				}
 			})
@@ -310,7 +284,7 @@ func TestQuotaIterator_OverflowHidesNoUsage(t *testing.T) {
 	ci.Parallel(t)
 
 	h, ns := quotaHarness(t, &structs.QuotaLimit{RegionLimit: &structs.Resources{CPU: 1000}})
-	quotaRun(t, h, quotaSmallJob(ns, 2)) // 2 * 500
+	quotaRun(t, h, NewServiceScheduler, quotaSmallJob(ns, 2)) // 2 * 500
 	must.Eq(t, 1000, quotaUsedNow(t, h, ns).CPU)
 
 	job := quotaSmallJob(ns, 1)
@@ -321,8 +295,8 @@ func TestQuotaIterator_OverflowHidesNoUsage(t *testing.T) {
 		side.Lifecycle = &structs.TaskLifecycleConfig{Hook: structs.TaskLifecycleHookPrestart, Sidecar: true}
 		tg.Tasks = append(tg.Tasks, side)
 	}
-	quotaRun(t, h, job)
-	quotaRun(t, h, quotaSmallJob(ns, 4))
+	quotaRun(t, h, NewServiceScheduler, job)
+	quotaRun(t, h, NewServiceScheduler, quotaSmallJob(ns, 4))
 	used := quotaUsedNow(t, h, ns)
 	must.Eq(t, 2, used.Allocations)
 	must.Eq(t, 1000, used.CPU)

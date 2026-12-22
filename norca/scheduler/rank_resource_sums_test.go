@@ -114,7 +114,6 @@ func TestBinPackIterator_ReservedCoreOfNode(t *testing.T) {
 // whose number of cores was not detected, must not end the evaluation.
 func TestBinPackIterator_CoresWithoutCoreCount(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-009: MHz per core divides by a core count of 0")
 
 	node := mock.Node()
 	node.NodeResources.Cpu = structs.NodeCpuResources{CpuShares: 4000, ReservableCpuCores: []uint16{0, 1}}

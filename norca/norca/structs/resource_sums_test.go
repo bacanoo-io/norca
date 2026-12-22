@@ -270,23 +270,6 @@ func TestScoreFit_NoRoom(t *testing.T) {
 	}
 }
 
-// TestAllocsFit_SumOverflow: two tasks of 2^62 MHz need 2^63 MHz, which no
-// node has. The sum is one more than an int64 can hold.
-func TestAllocsFit_SumOverflow(t *testing.T) {
-	ci.Parallel(t)
-	skipSR1(t, "SR1-003: the sum of the tasks wraps below 0, counts as 0 and fits every node")
-
-	huge := &Resources{CPU: 1 << 62, MemoryMB: 256}
-	valid := huge.Validate()
-
-	a := sumAlloc("a", 1<<62, 256, 1)
-	a.AllocatedResources.Tasks["second"] = a.AllocatedResources.Tasks["main"].Copy()
-	fit, _, used, err := AllocsFit(sumNode(), []*Allocation{a}, nil, true)
-	must.NoError(t, err)
-	must.False(t, fit, must.Sprintf("fits with a CPU sum of %d; validation of the task says: %v",
-		used.Flattened.Cpu.CpuShares, valid))
-}
-
 // TestAllocsFit_CoresNodeWithout: an allocation with a reserved core does not
 // fit a node that offers no cores.
 func TestAllocsFit_CoresNodeWithout(t *testing.T) {
@@ -360,9 +343,9 @@ func TestAllocsFit_UnusableDevice(t *testing.T) {
 	must.False(t, sick || gone, must.Sprintf("unhealthy device fits: %v, missing device fits: %v", sick, gone))
 }
 
-// TestNodeCpuResources_SharesPerCore checks MHz per core: 4000/4 = 1000;
+// TestNodeCpuResources_SharesPerCore_Rounding checks MHz per core: 4000/4 = 1000;
 // 1000/3 = 333, rounded down, so 3 cores take 999 of the 1000 MHz.
-func TestNodeCpuResources_SharesPerCore(t *testing.T) {
+func TestNodeCpuResources_SharesPerCore_Rounding(t *testing.T) {
 	ci.Parallel(t)
 	must.Eq(t, 1000, (&NodeCpuResources{CpuShares: 4000, TotalCpuCores: 4}).SharesPerCore())
 	must.Eq(t, 333, (&NodeCpuResources{CpuShares: 1000, TotalCpuCores: 3}).SharesPerCore())

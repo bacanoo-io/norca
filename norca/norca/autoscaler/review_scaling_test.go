@@ -380,7 +380,6 @@ func TestReviewScaling_QuotaCeilingWhileMissing(t *testing.T) {
 // to it "is a safety net".
 func TestReviewScaling_MissingCheckDoesNotLower(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-001", "a check without a value lets another check scale the group down")
 	h, apms := reviewHarness(t, []*structs.ScalingCheck{
 		reviewCheck("app", "", "target-value", target50),
 		reviewCheck("cpu", "", "target-value", target50),
@@ -438,7 +437,6 @@ func TestReviewScaling_ThresholdOnBuiltinMetric(t *testing.T) {
 			"lower_bound": "70", "upper_bound": "100", "delta": "1", "within_bounds_trigger": "1"}))
 	})
 	t.Run("default trigger", func(t *testing.T) {
-		reviewRed(t, "SR8-003", "a threshold check on a built-in metric never fires with the default trigger")
 		must.Eq(t, []int64{3}, run(map[string]string{
 			"lower_bound": "70", "upper_bound": "100", "delta": "1"}))
 	})
@@ -627,7 +625,6 @@ func TestReviewScaling_ShortenedCooldown(t *testing.T) {
 // same and the other check decides the same.
 func TestReviewScaling_FailedStrategyIsLeftOut(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-012", "a check whose strategy failed votes none instead of being left out")
 	run := func(failQuery bool) (string, []int64) {
 		h, apms := reviewHarness(t, []*structs.ScalingCheck{
 			reviewCheck("backlog", "", "backlog", target50),

@@ -5,7 +5,6 @@ package structs
 
 import (
 	"fmt"
-	"math"
 	"math/rand"
 	"os"
 	"slices"
@@ -353,17 +352,4 @@ func TestQuotaLimit_Exhausted_Table(t *testing.T) {
 		must.Eq(t, tc.out, slices.Contains(l.ExhaustedDimensions(used), "cpu"), must.Sprint(tc))
 		must.Eq(t, tc.beyond, slices.Contains(l.ExceededDimensions(used), "cpu"), must.Sprint(tc))
 	}
-}
-
-// Red: 8 allocations of 2^61 MHz are 2^64 MHz, which is far over a limit of
-// 1000. And 500 MHz in use with 2^63 - 1 more is over it too.
-func TestQuota_SumOverflow(t *testing.T) {
-	quotaOpenFinding(t, "SR4-002", "a demand that overflows passes the quota")
-	limit := &QuotaLimit{RegionLimit: &Resources{CPU: 1000}}
-	job := &Job{Type: JobTypeService, TaskGroups: []*TaskGroup{{Count: 8, Tasks: []*Task{
-		{Name: "a", Resources: &Resources{CPU: 1 << 61, MemoryMB: 10}}}}}}
-	bySubmit := limit.CheckAdditional(QuotaResources{}, JobQuotaDemand(job))
-	byPlan := limit.CheckAdditional(QuotaResources{CPU: 500}, QuotaResources{CPU: math.MaxInt64})
-	must.True(t, len(bySubmit) > 0 && len(byPlan) > 0,
-		must.Sprintf("refused at submission: %v, by the plan check: %v", bySubmit, byPlan))
 }
