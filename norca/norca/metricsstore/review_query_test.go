@@ -246,6 +246,45 @@ func TestReviewStore_UsageSince(t *testing.T) {
 	must.Len(t, 1, got)
 }
 
+// A new leader is given how many samples an interval comes from, for as long as its
+// window is. An older interval, and one of before the start of the server, counts as
+// one sample. A new report of an interval that is written changes nothing.
+func TestReviewStore_UsageSinceSamples(t *testing.T) {
+	ci.Parallel(t)
+	cfg := testConfig(t.TempDir())
+	s := openTest(t, cfg)
+	s.KeepSamples(2 * time.Minute)
+	base := time.Now().Add(-20 * time.Minute).Truncate(30 * time.Second)
+	for i := range 10 {
+		at := base.Add(time.Duration(i) * 30 * time.Second)
+		for range 2 {
+			r := usage("api", i+1, 20, 50)
+			r.Groups[0].App = map[string]structs.AppUsageValue{"inflight": {Avg: 1, Max: 1, Samples: 3}}
+			s.Ingest(r, at)
+		}
+		must.NoError(t, s.flush(at.Add(30*time.Second)))
+	}
+	samples := func(s *Store) (usage, app []int) {
+		windows, err := s.UsageSince(base)
+		must.NoError(t, err)
+		for _, w := range windows {
+			usage, app = append(usage, w.Usage.Samples), append(app, w.Usage.App["inflight"].Samples)
+		}
+		return usage, app
+	}
+	s.Ingest(usage("api", 500, 20, 50), base.Add(9*30*time.Second))
+	got, app := samples(s)
+	// 2 minutes are 4 intervals, and the one in which they start.
+	must.Eq(t, []int{1, 1, 1, 1, 1, 12, 14, 16, 18, 20}, got)
+	must.Eq(t, []int{1, 1, 1, 1, 1, 6, 6, 6, 6, 6}, app)
+	must.NoError(t, s.Close())
+
+	s = openTest(t, cfg)
+	defer func() { must.NoError(t, s.Close()) }()
+	got, _ = samples(s)
+	must.Eq(t, []int{1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, got)
+}
+
 // The nodes report every 10 seconds. The store tells since when it has their
 // reports without a gap, also after a restart in which none was lost.
 func TestReviewStore_UnbrokenSince(t *testing.T) {

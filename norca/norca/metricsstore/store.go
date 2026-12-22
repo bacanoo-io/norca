@@ -137,6 +137,9 @@ type Store struct {
 	appNames int
 	// reportedNames is the same for the names of the reported values.
 	reportedNames int
+	// keepSamples is how long the samples of the written windows are kept
+	// (KeepSamples), in seconds.
+	keepSamples int64
 	// written is the end of the windows written so far: a later report of
 	// such a window is dropped rather than written twice.
 	written int64
@@ -245,6 +248,7 @@ func Open(cfg *Config, logger hclog.Logger) (*Store, error) {
 		live:         map[string]*nodeLive{},
 		stopCh:       make(chan struct{}),
 		doneCh:       make(chan struct{}),
+		keepSamples:  int64(defaultKeepSamples / time.Second),
 	}
 	if err := s.loadSeries(); err != nil {
 		s.logger.Warn("the list of the task groups with series is lost; they appear again with their next report", "error", err)
@@ -544,6 +548,7 @@ func (s *Store) flush(until time.Time) error {
 		}
 		done = append(done, start)
 		for key, w := range groups {
+			s.noteSamplesLocked(key, start, w)
 			labels := key.labels()
 			for i, d := range groupMetricDefs {
 				avg, mx, ok := w.value(i)
@@ -870,7 +875,8 @@ func (s *Store) Reload(cfg *Config) error {
 }
 
 // UsageWindow is the usage of a task group in one sample interval, as the
-// store keeps it: one sample per interval.
+// store keeps it. Its samples are those the interval had, or one when the store
+// does not know them (KeepSamples).
 type UsageWindow struct {
 	Start time.Time
 	Usage *structs.TaskGroupUsage
@@ -909,8 +915,8 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 		start int64
 	}
 	found := map[wkey]*structs.TaskGroupUsage{}
-	// get returns the usage of a window. A window with usage counts one
-	// sample; one with application values only has none, like the report
+	// get returns the usage of a window. A window with usage counts at least
+	// one sample; one with application values only has none, like the report
 	// that carried them.
 	get := func(k GroupKey, start int64, withUsage bool) *structs.TaskGroupUsage {
 		g := found[wkey{k, start}]
@@ -919,7 +925,7 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 			found[wkey{k, start}] = g
 		}
 		if withUsage {
-			g.Samples = 1
+			g.Samples = max(g.Samples, 1)
 		}
 		return g
 	}
@@ -929,7 +935,7 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 			g.App = map[string]structs.AppUsageValue{}
 		}
 		v := g.App[name]
-		v.Samples = 1
+		v.Samples = max(v.Samples, 1)
 		set(&v)
 		g.App[name] = v
 	}
@@ -973,6 +979,7 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 					setApp(k, start, name, func(v *structs.AppUsageValue) { v.Avg, v.Max = avg, mx })
 				}
 			}
+			samplesOf(start, w).set(get(k, start, false))
 			for name, a := range w.reported {
 				if a.weight > 0 {
 					avg, mx := a.sum/a.weight, a.max
@@ -1051,6 +1058,11 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 	out := make([]UsageWindow, 0, len(found))
 	s.mu.Lock()
 	for k, g := range found {
+		if gs := s.series[k.group]; gs != nil {
+			if i := slices.IndexFunc(gs.samples, func(n windowSamples) bool { return n.start == k.start }); i >= 0 {
+				gs.samples[i].set(g)
+			}
+		}
 		out = append(out, UsageWindow{Start: time.Unix(k.start, 0), Usage: g, Reported: reported[k],
 			ReportedLast: s.reportedLastLocked(reportedLastKey{group: k.group}, reported[k])})
 	}

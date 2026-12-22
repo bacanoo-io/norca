@@ -1129,6 +1129,7 @@ func (s *Server) Reload(newConfig *Config) error {
 	// off at runtime.
 	if s.autoscaler != nil && newConfig.Autoscaler != nil {
 		s.autoscaler.SetConfig(newConfig.Autoscaler)
+		s.keepUsageSamples()
 	}
 
 	// Apply the rebalancer configuration; it can be switched on and off at

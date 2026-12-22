@@ -83,6 +83,15 @@ func (s *Server) setupAutoscaler() {
 			return ServersMeetMinimumNorcaVersion(s.Members(), s.Region(), false)
 		},
 	})
+	s.keepUsageSamples()
+}
+
+// keepUsageSamples tells the metrics store how long to keep what the autoscaler
+// needs when this server becomes the leader (seedAutoscalerUsage).
+func (s *Server) keepUsageSamples() {
+	if s.metricsStore != nil {
+		s.metricsStore.KeepSamples(s.autoscaler.MetricsWindow())
+	}
 }
 
 // setAutoscalerSecret sets the secret of the autoscaler's system identity.

@@ -63,6 +63,10 @@ type groupSeries struct {
 	// reported are the names of the values reported for the group, the same
 	// way.
 	reported map[string]int64
+
+	// samples are the samples of the newest written windows (KeepSamples), in
+	// memory only.
+	samples []windowSamples
 }
 
 // nameIndex is where the names of one kind of value of a group are kept and

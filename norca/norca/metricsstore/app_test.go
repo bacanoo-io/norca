@@ -357,9 +357,9 @@ func TestStore_UsageSinceApp(t *testing.T) {
 		must.NoError(t, err, must.Sprint(label))
 		must.Len(t, 1, windows, must.Sprint(label))
 		u := windows[0].Usage
-		must.Eq(t, 1, u.Samples, must.Sprint(label))
+		must.Eq(t, 2, u.Samples, must.Sprint(label))
 		must.Eq(t, 10.0, u.CPUPercent.Avg, must.Sprint(label))
-		must.Eq(t, map[string]structs.AppUsageValue{"inflight": {Avg: 30, Max: 50, Samples: 1}}, u.App, must.Sprint(label))
+		must.Eq(t, map[string]structs.AppUsageValue{"inflight": {Avg: 30, Max: 50, Samples: 8}}, u.App, must.Sprint(label))
 	}
 	check("pending")
 	must.NoError(t, s.flush(base.Add(30*time.Second)))
@@ -382,7 +382,7 @@ func TestStore_AppOnlyReport(t *testing.T) {
 	must.NoError(t, err)
 	must.Len(t, 2, windows)
 	must.Eq(t, 0, windows[1].Usage.Samples)
-	must.Eq(t, map[string]structs.AppUsageValue{"inflight": {Avg: 7, Max: 9, Samples: 1}}, windows[1].Usage.App)
+	must.Eq(t, map[string]structs.AppUsageValue{"inflight": {Avg: 7, Max: 9, Samples: 3}}, windows[1].Usage.App)
 
 	must.NoError(t, s.flush(base.Add(time.Minute)))
 	for _, metric := range []string{MetricCPU, MetricMemoryMB, MetricOOMKills} {

@@ -341,7 +341,8 @@ func TestStore_UsageSince(t *testing.T) {
 	must.Eq(t, 20.0, windows[0].Usage.CPUPercent.Max)
 	must.Eq(t, 100.0, windows[0].Usage.MemoryMB.Avg)
 	must.Eq(t, 30.0, windows[1].Usage.CPUPercent.Avg)
-	must.Eq(t, 1, windows[1].Usage.Samples)
+	must.Eq(t, 2, windows[0].Usage.Samples)
+	must.Eq(t, 2, windows[1].Usage.Samples)
 
 	windows, err = s.UsageSince(base.Add(time.Minute))
 	must.NoError(t, err)

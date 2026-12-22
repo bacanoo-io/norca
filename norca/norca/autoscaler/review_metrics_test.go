@@ -218,7 +218,7 @@ func TestReviewMetrics_Properties(t *testing.T) {
 
 // reviewSeeds are what the metrics store gives a new leader for 10 allocations
 // that used 40% for the last 5 minutes: one seed an interval of 30 s, each
-// with the one sample Store.UsageSince gives it.
+// with the samples Store.UsageSince gives it: 100 every 10 s.
 func reviewSeeds(now time.Time) []UsageSeed {
 	var seeds []UsageSeed
 	// The server asks for one interval more than the window: the first one is
@@ -229,7 +229,7 @@ func reviewSeeds(now time.Time) []UsageSeed {
 		first = first.Add(30 * time.Second) // UsageSince starts at its from
 	}
 	for at := first; at.Before(now); at = at.Add(30 * time.Second) {
-		seeds = append(seeds, UsageSeed{At: at, End: at.Add(30 * time.Second), Usage: usageReport("api", "web", 1, 40, 100).Groups[0]})
+		seeds = append(seeds, UsageSeed{At: at, End: at.Add(30 * time.Second), Usage: usageReport("api", "web", 300, 40, 100).Groups[0]})
 	}
 	return seeds
 }
@@ -262,8 +262,8 @@ func TestReviewMetrics_SeedWeight(t *testing.T) {
 		return agg.avg
 	}
 	must.InDelta(t, 25000.0/610, run(false), 1e-9)
-	reviewRed(t, "SR8-017", "a seed of 30 s and all allocations weighs as much as one sample of one of them")
-	must.InDelta(t, 25000.0/610, run(true), 5)
+	// The two seeds of the last minute hold 300 samples each.
+	must.InDelta(t, 25000.0/610, run(true), 1e-9)
 }
 
 // "After a leader change the new leader fills it from its metrics store, so
