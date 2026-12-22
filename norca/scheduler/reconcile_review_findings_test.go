@@ -725,3 +725,24 @@ func TestServiceSched_Review_CountZeroWithUnknown(t *testing.T) {
 	replProcess(t, h, next, structs.EvalTriggerJobRegister)
 	must.Eq(t, []int(nil), rvLive(t, h, v1)[v1.Version+1])
 }
+
+// Count 2. web[0] has just failed and is rescheduled in an hour, web[1] is
+// missing, and no node has room. When a node joins 1 minute later, web[1] is
+// placed there: a blocked evaluation has to wait for the node.
+func TestServiceSched_Review_BlockedNextToFollowup(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-033", "a follow-up evaluation takes the place of the blocked one, however late it is")
+	h, _, job := rvHarness(t, 0, rvJob(2, func(tg *structs.TaskGroup) { tg.ReschedulePolicy.Delay = time.Hour }))
+	n := mock.Node()
+	n.SchedulingEligibility = structs.NodeSchedulingIneligible
+	must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+	failed := rvAlloc(job, 0, rvFailedAt(time.Now()))
+	failed.NodeID = n.ID
+	rvUpsert(t, h, failed)
+	replProcess(t, h, job, structs.EvalTriggerScaling)
+	statuses := []string{}
+	for _, e := range h.CreateEvals {
+		statuses = append(statuses, e.Status)
+	}
+	must.SliceContains(t, statuses, structs.EvalStatusBlocked)
+}
