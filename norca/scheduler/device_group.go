@@ -5,7 +5,6 @@ package scheduler
 
 import (
 	"cmp"
-	"errors"
 	"slices"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -218,10 +217,6 @@ func (d *deviceAllocator) release(offer deviceOffer) {
 	}
 }
 
-// errNoDeviceVictims is the error of a group that gets no devices, not with a
-// preemption either.
-var errNoDeviceVictims = errors.New("preemption not possible")
-
 // groupDevices assigns devices of the node to the requests of the task group,
 // beside the proposed allocations. With preemption it returns the allocations
 // that have to go for it.
@@ -235,6 +230,7 @@ func (iter *BinPackIterator) groupDevices(node *structs.Node, preemptor *Preempt
 		return offers, nil, err
 	}
 
+	refused := err
 	logger := iter.ctx.Logger().Named("binpack")
 	offers = make([]deviceOffer, len(asks))
 	var victims []*structs.Allocation
@@ -248,7 +244,7 @@ func (iter *BinPackIterator) groupDevices(node *structs.Node, preemptor *Preempt
 			})
 			if len(more) == 0 {
 				logger.Debug("preemption not possible", "requested_device", ask)
-				return nil, nil, errNoDeviceVictims
+				return nil, nil, refused
 			}
 			victims = append(victims, more...)
 			proposed = structs.RemoveAllocs(proposed, more)
@@ -258,7 +254,7 @@ func (iter *BinPackIterator) groupDevices(node *structs.Node, preemptor *Preempt
 			assigned, weights, err = devices.AssignDevices(ask)
 			if err != nil {
 				logger.Debug("unexpected error, unable to create device offer after considering preemption", "error", err)
-				return nil, nil, errNoDeviceVictims
+				return nil, nil, refused
 			}
 		}
 		offers[i] = deviceOffer{devices: assigned, matchedWeights: weights}
