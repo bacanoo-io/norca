@@ -505,7 +505,7 @@ func TestStateStore_DesiredTransition_FirstMarkerWins(t *testing.T) {
 
 	t.Run("a mark that is taken back", func(t *testing.T) {
 		s := testStateStore(t)
-		_, allocs := disruptionTestJob(t, s, 100, 2, nil)
+		_, allocs := disruptionTestJob(t, s, 100, 3, nil)
 		marked := structs.DesiredTransition{
 			Migrate: pointer.Of(true), MigrateDatacenter: pointer.Of("dc7"), MigrateNode: pointer.Of("n"),
 			MigrateHintSoft: pointer.Of(true), NoShutdownDelay: pointer.Of(true),
@@ -523,6 +523,10 @@ func TestStateStore_DesiredTransition_FirstMarkerWins(t *testing.T) {
 			must.Eq(t, want, mustAlloc(t, s, allocs[i].ID).DesiredTransition)
 			must.Eq(t, back, given)
 		}
+
+		// Without a mark there is nothing to take back, and no hint to keep.
+		update(t, s, 203, allocs[2].ID, &structs.DesiredTransition{Migrate: pointer.Of(false), MigrateNode: pointer.Of("n")})
+		must.Eq(t, structs.DesiredTransition{Migrate: pointer.Of(false)}, mustAlloc(t, s, allocs[2].ID).DesiredTransition)
 	})
 
 	t.Run("a marker without a hint", func(t *testing.T) {
