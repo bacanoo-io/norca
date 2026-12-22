@@ -8,6 +8,7 @@ SPDX-License-Identifier: MPL-2.0
 Status: plan, not started. Written 2026-12-20 against `origin/main` d100d4dcf.
 The maintainer decided the open questions on 2026-12-20 (section 12). The UI track is deferred: it comes last, on a separate request.
 Updated 2026-12-21: the rebalancer is in the plan (decision D12): block B25, link block K2, links N21 and N22, and its files in the blocks of section 3.4. Its numbers are from `origin/main` 2cc276d95 with the branch of rebalancer phase 2; the numbers of the other blocks are still from d100d4dcf and are counted again before the review starts (section 13).
+Updated 2026-12-22: the review of the scheduler and of the calculations around it runs **first**, by its own plan: [scheduler-review-plan.md](scheduler-review-plan.md). It covers B18 as a whole, and the calculations in B07, B09, B15, B16, B19, B21, B25 and S3 to S6. When these blocks are reviewed here, the covered formulas are taken as given (contracts used) and only read again where the code changed since; the rest of the blocks is reviewed as planned. Which files are covered and what is left for each block is in section 8 of that plan. The session numbers below do not contain this yet.
 
 This plan covers a full, bottom-up review of the `norca` directory. The review looks for logic defects, code defects and runtime defects. It moves block by block, from the foundations up. A block is reviewed only on stable code, and every block is read together with its links to the earlier blocks.
 
@@ -121,7 +122,7 @@ A link that is not an import (an RPC, a Raft log entry, an event, a config value
 
 A session is one reviewer with one fresh working context. In one session a reviewer reads about 5,000 hand-written non-test lines with their tests and links, runs the block's tools and writes the findings. That is about half a day of focused work, or one agent run with a clean context. The size is checked again after stage 1 (decision D6).
 
-**The reviewer:** every review session runs as an agent on Fable (`claude-fable-5-2`) at medium effort (decision D10). A session that needs more, for example a block with cryptography or a hard concurrency question, asks the maintainer first.
+**The reviewer:** every review session runs as an agent on Opus 5.6 (`claude-opus-5-6`) at medium effort (decision D10). A session that needs more, for example a block with cryptography or a hard concurrency question, asks the maintainer first.
 
 A block gets one extra session when it is a link hub, needs a generated-code check, holds cryptography, is a leader-side controller with hard concurrency (B25), or has weak tests (at least 2,000 non-test lines and fewer test lines than 40 % of them).
 
@@ -968,7 +969,7 @@ The maintainer's decisions of 2026-12-20 on the open questions of the first draf
 - **D7. The server track (stage 7) and the client track (stages 6 and 8) run in parallel,** with two reviewers. K1 joins them.
 - **D8. The test helpers in the release binary are a finding to investigate.** The release build links `norca/mock`, `testutil`, `ci` and `helper/testlog`; this is probably not intended. B14 traces which non-test files pull them in, and proposes how to keep them out.
 - **D9. Fixes come after each block,** as section 2.3 says, so that the next block rests on stable code.
-- **D10. The review runs on Fable at medium effort.** Every review session is an agent run on Fable (`claude-fable-5-2`) with medium effort (section 2.6).
+- **D10. The review runs on Opus 5.6 at medium effort.** Every review session is an agent run on Opus 5.6 (`claude-opus-5-6`) with medium effort (section 2.6). Changed from Fable on 2026-12-22.
 - **D11. Every fix in a low-level block gets an impact check.** Before it is merged, the fix is checked for what it changes in the blocks above it: the changed contract, its callers, the links, the tests of the dependent packages (section 2.7).
 - **D12. The rebalancer is in the plan (maintainer, 2026-12-21).** Its package is block B25 in stage 5, its other files are read in the blocks of their packages (section 3.4), and link block K2 reads the feature as one after both tracks. Links N21 (drain ownership) and N22 (allocation data migration) are added. The code under review is the merged state at the time the block starts, so the phases built until then are in it.
 
