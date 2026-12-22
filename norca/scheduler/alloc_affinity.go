@@ -5,9 +5,9 @@ package scheduler
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
-	memdb "github.com/hashicorp/go-memdb"
 )
 
 // This file implements the colocate and separate (cross-job affinity and
@@ -23,9 +23,8 @@ import (
 //   - AllocAffinityRankIterator applies the preferred rules as a score.
 //
 // The cost of a placement check is a map lookup per rule and node; the
-// collection cost is proportional to the number of jobs in the target
-// namespace and to the number of matching allocations, not to the number of
-// nodes.
+// collection cost is proportional to the number of allocations in the target
+// namespace, not to the number of nodes.
 
 const (
 	// allocAffinityScorerName is the name of the score in the AllocMetric.
@@ -54,6 +53,14 @@ type allocAffinityTracker struct {
 
 	// nodes caches node lookups for the allocations of the state and plan.
 	nodes map[string]*structs.Node
+
+	// live caches the non-terminal allocations by namespace.
+	live map[string][]*structs.Allocation
+
+	// versions are the versions of the job that a plan which is still to come
+	// has placements of, for the plan applier. Those of the plan and the job
+	// that is set need not be among them.
+	versions []*structs.Job
 }
 
 // allocAffinityGroup is the state of the rules of a single task group.
@@ -67,9 +74,9 @@ type allocAffinityGroup struct {
 	// sumWeight is the sum of the absolute weights of the preferred rules.
 	sumWeight float64
 
-	// planDependent is true if any rule selects a task group of the job
-	// being evaluated, in which case placements and stops of the plan
-	// change the counts. Otherwise only preemptions do.
+	// planDependent is true if any rule selects an allocation or a task group of
+	// a version of the job being evaluated, in which case placements and
+	// stops of the plan change the counts. Otherwise only preemptions do.
 	planDependent bool
 
 	// planNodes is the contribution of each node of the plan to the counts,
@@ -94,9 +101,9 @@ type allocAffinityRule struct {
 	// placed when nothing matches yet.
 	selfMatch bool
 
-	// ownGroups is the set of task groups of the evaluated job selected by
-	// the rule.
-	ownGroups map[string]struct{}
+	// ownNamespace is true if the rule is about the namespace of the evaluated
+	// job, and so about its placements in the plan.
+	ownNamespace bool
 
 	// existing is the number of matching allocations in the state by
 	// domain, and existingIDs the set of their IDs.
@@ -131,6 +138,7 @@ func newAllocAffinityTracker(ctx Context) *allocAffinityTracker {
 		ctx:    ctx,
 		groups: make(map[string]*allocAffinityGroup),
 		nodes:  make(map[string]*structs.Node),
+		live:   make(map[string][]*structs.Allocation),
 	}
 }
 
@@ -176,6 +184,8 @@ func (t *allocAffinityTracker) buildGroup(tg *structs.TaskGroup) *allocAffinityG
 		name:      tg.Name,
 		planNodes: make(map[string]*allocAffinityPlanNode),
 	}
+	versions := append(planJobs(t.ctx.Plan()), t.job)
+	versions = append(versions, t.versions...)
 
 	add := func(a *structs.AllocAffinity, colocate bool) {
 		kind := structs.AllocAffinityKindSeparate
@@ -186,21 +196,18 @@ func (t *allocAffinityTracker) buildGroup(tg *structs.TaskGroup) *allocAffinityG
 			rule:        a,
 			colocate:    colocate,
 			name:        kind + " " + a.String(),
-			ownGroups:   make(map[string]struct{}),
 			existing:    make(map[string]int),
 			existingIDs: make(map[string]struct{}),
 			proposed:    make(map[string]int),
 		}
 		if a.TargetNamespace(t.job.Namespace) == t.job.Namespace {
-			for _, own := range t.job.TaskGroups {
-				if a.Matches(t.job.Meta, own.Meta) {
-					r.ownGroups[own.Name] = struct{}{}
+			r.ownNamespace = true
+			r.selfMatch = a.Matches(t.job.Meta, tg.Meta)
+			for _, job := range versions {
+				for _, own := range job.TaskGroups {
+					g.planDependent = g.planDependent || a.Matches(job.Meta, own.Meta)
 				}
 			}
-			_, r.selfMatch = r.ownGroups[tg.Name]
-		}
-		if len(r.ownGroups) > 0 {
-			g.planDependent = true
 		}
 		if a.Required {
 			g.hasRequired = true
@@ -221,19 +228,9 @@ func (t *allocAffinityTracker) buildGroup(tg *structs.TaskGroup) *allocAffinityG
 		add(a, false)
 	}
 
-	// Collect per target namespace, so that rules sharing a namespace share
-	// the scan of its jobs and the lookup of their allocations.
-	byNamespace := make(map[string][]*allocAffinityRule)
-	var namespaces []string
 	for _, r := range g.rules {
 		ns := r.rule.TargetNamespace(t.job.Namespace)
-		if _, ok := byNamespace[ns]; !ok {
-			namespaces = append(namespaces, ns)
-		}
-		byNamespace[ns] = append(byNamespace[ns], r)
-	}
-	for _, ns := range namespaces {
-		if err := t.collect(ns, byNamespace[ns]); err != nil {
+		if err := t.collect(g, ns, r); err != nil {
 			g.err = err
 			t.ctx.Logger().Named("alloc_affinity").Error(
 				"failed to collect allocations for colocate/separate rules",
@@ -245,80 +242,128 @@ func (t *allocAffinityTracker) buildGroup(tg *structs.TaskGroup) *allocAffinityG
 }
 
 // collect counts the non-terminal allocations of the namespace selected by
-// the rules by domain.
-func (t *allocAffinityTracker) collect(namespace string, rules []*allocAffinityRule) error {
-	ws := memdb.NewWatchSet()
-	iter, err := t.ctx.State().JobsByNamespace(ws, namespace)
+// the rule by domain. An allocation is selected by the job it carries: it can run
+// an older version of its job, or a job that was purged or registered again.
+func (t *allocAffinityTracker) collect(g *allocAffinityGroup, namespace string, r *allocAffinityRule) error {
+	allocs, err := t.selectedAllocs(namespace, r.rule)
 	if err != nil {
-		return fmt.Errorf("failed to list jobs: %v", err)
+		return err
 	}
-
-	matchedJobs := make([]int, len(rules))
-	matched := make([]map[string]struct{}, len(rules))
-	for raw := iter.Next(); raw != nil; raw = iter.Next() {
-		job := raw.(*structs.Job)
-		if job.Namespace == t.job.Namespace && job.ID == t.job.ID {
-			// Use the version being evaluated for the job's own groups.
-			job = t.job
+	jobs := make(map[string]struct{})
+	for _, alloc := range allocs {
+		jobs[alloc.JobID] = struct{}{}
+		if r.ownNamespace && alloc.JobID == t.job.ID {
+			g.planDependent = true
 		}
-
-		selected := false
-		for i, r := range rules {
-			matched[i] = nil
-			for _, tg := range job.TaskGroups {
-				if r.rule.Matches(job.Meta, tg.Meta) {
-					if matched[i] == nil {
-						matched[i] = make(map[string]struct{})
-					}
-					matched[i][tg.Name] = struct{}{}
-				}
-			}
-			if matched[i] != nil {
-				matchedJobs[i]++
-				selected = true
-			}
+		node, err := t.node(alloc.NodeID)
+		if err != nil {
+			return err
 		}
-		if !selected {
+		domain, ok := getProperty(node, r.rule.Scope)
+		if !ok {
 			continue
 		}
-
-		allocs, err := t.ctx.State().AllocsByJob(ws, namespace, job.ID, false)
-		if err != nil {
-			return fmt.Errorf("failed to get allocations of job %q: %v", job.ID, err)
-		}
-		for _, alloc := range allocs {
-			if alloc.TerminalStatus() {
-				continue
-			}
-			var node *structs.Node
-			for i, r := range rules {
-				if _, ok := matched[i][alloc.TaskGroup]; !ok {
-					continue
-				}
-				if node == nil {
-					if node, err = t.node(alloc.NodeID); err != nil {
-						return err
-					}
-				}
-				domain, ok := getProperty(node, r.rule.Scope)
-				if !ok {
-					continue
-				}
-				r.existing[domain]++
-				r.existingIDs[alloc.ID] = struct{}{}
-				r.total++
-			}
-		}
+		r.existing[domain]++
+		r.existingIDs[alloc.ID] = struct{}{}
+		r.total++
 	}
-
-	for i, r := range rules {
-		if matchedJobs[i] > allocAffinityManyJobs {
-			t.ctx.Logger().Named("alloc_affinity").Warn(
-				"colocate/separate rule selects a large number of jobs",
-				"rule", r.name, "jobs", matchedJobs[i])
-		}
+	if len(jobs) > allocAffinityManyJobs {
+		t.ctx.Logger().Named("alloc_affinity").Warn(
+			"colocate/separate rule selects a large number of jobs",
+			"rule", r.name, "jobs", len(jobs))
 	}
 	return nil
+}
+
+// selectedAllocsReader is a state that knows the allocations a rule selects.
+type selectedAllocsReader interface {
+	selectedAllocs(namespace string, rule *structs.AllocAffinity) ([]*structs.Allocation, error)
+}
+
+// selectedAllocs returns the non-terminal allocations of the namespace that the
+// rule selects.
+func (t *allocAffinityTracker) selectedAllocs(namespace string, rule *structs.AllocAffinity) ([]*structs.Allocation, error) {
+	if reader, ok := t.ctx.State().(selectedAllocsReader); ok {
+		return reader.selectedAllocs(namespace, rule)
+	}
+	live, ok := t.live[namespace]
+	if !ok {
+		var err error
+		if live, err = liveAllocs(t.ctx.State(), namespace); err != nil {
+			return nil, err
+		}
+		t.live[namespace] = live
+	}
+	return selectAllocs(live, rule), nil
+}
+
+// liveAllocs returns the non-terminal allocations of the namespace.
+func liveAllocs(state State, namespace string) ([]*structs.Allocation, error) {
+	iter, err := state.AllocsByNamespace(nil, namespace)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list allocations: %v", err)
+	}
+	var live []*structs.Allocation
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		if alloc := raw.(*structs.Allocation); !alloc.TerminalStatus() {
+			live = append(live, alloc)
+		}
+	}
+	return live, nil
+}
+
+// selectAllocs returns those of the allocations that the rule selects.
+func selectAllocs(allocs []*structs.Allocation, rule *structs.AllocAffinity) []*structs.Allocation {
+	var out []*structs.Allocation
+	for _, alloc := range allocs {
+		if ruleSelects(rule, alloc.Job, alloc.TaskGroup) {
+			out = append(out, alloc)
+		}
+	}
+	return out
+}
+
+// ruleSelects returns whether the rule selects the task group of the job.
+func ruleSelects(rule *structs.AllocAffinity, job *structs.Job, group string) bool {
+	if job == nil {
+		return false
+	}
+	tg := job.LookupTaskGroup(group)
+	return tg != nil && rule.Matches(job.Meta, tg.Meta)
+}
+
+// selectsPlanned returns whether the rule selects an allocation that the plan
+// places or updates. One without a job is of the job of the plan.
+func (t *allocAffinityTracker) selectsPlanned(r *allocAffinityRule, alloc *structs.Allocation) bool {
+	job := alloc.Job
+	if job == nil {
+		if job = t.ctx.Plan().Job; job == nil {
+			job = t.job
+		}
+	}
+	return r.ownNamespace && !alloc.TerminalStatus() && ruleSelects(r.rule, job, alloc.TaskGroup)
+}
+
+// planJobs returns the versions of the job that the placements of the plan are of.
+func planJobs(plan *structs.Plan) []*structs.Job {
+	if plan == nil {
+		return nil
+	}
+	var jobs []*structs.Job
+	add := func(job *structs.Job) {
+		if job != nil && !slices.ContainsFunc(jobs, func(j *structs.Job) bool { return j.Version == job.Version }) {
+			jobs = append(jobs, job)
+		}
+	}
+	add(plan.Job)
+	for _, allocs := range plan.NodeAllocation {
+		for _, alloc := range allocs {
+			if alloc != nil {
+				add(alloc.Job)
+			}
+		}
+	}
+	return jobs
 }
 
 // node returns the node by ID, from the cache if possible. A node that does
@@ -400,7 +445,8 @@ func (t *allocAffinityTracker) refreshPlan(g *allocAffinityGroup) {
 
 // computePlanNode computes the contribution of a node of the plan to the
 // count of each rule: matching placements count, stopped and preempted
-// matching allocations of the state are discounted.
+// matching allocations of the state are discounted. An allocation that is updated
+// in place counts by its new version.
 func (t *allocAffinityTracker) computePlanNode(g *allocAffinityGroup, pn *allocAffinityPlanNode, nodeID string, plan *structs.Plan) {
 	if pn.domains == nil {
 		pn.domains = make([]string, len(g.rules))
@@ -421,12 +467,11 @@ func (t *allocAffinityTracker) computePlanNode(g *allocAffinityGroup, pn *allocA
 		delta := 0
 		if g.planDependent {
 			for _, alloc := range plan.NodeAllocation[nodeID] {
-				if _, existing := r.existingIDs[alloc.ID]; existing {
-					// in-place update of a counted allocation
-					continue
-				}
-				if _, ok := r.ownGroups[alloc.TaskGroup]; ok {
+				_, counted := r.existingIDs[alloc.ID]
+				if selected := t.selectsPlanned(r, alloc); selected && !counted {
 					delta++
+				} else if counted && !selected {
+					delta--
 				}
 			}
 			for _, alloc := range plan.NodeUpdate[nodeID] {
@@ -560,7 +605,7 @@ func (t *allocAffinityTracker) holdsWithout(g *allocAffinityGroup, r *allocAffin
 	if g == t.current && !holds(left, total) {
 		return false
 	}
-	if left > 0 && len(r.ownGroups) == 0 {
+	if left > 0 && !g.planDependent {
 		return true
 	}
 
@@ -580,7 +625,7 @@ func (t *allocAffinityTracker) holdsWithout(g *allocAffinityGroup, r *allocAffin
 			if _, existing := r.existingIDs[alloc.ID]; existing {
 				continue
 			}
-			if _, own := r.ownGroups[alloc.TaskGroup]; own {
+			if t.selectsPlanned(r, alloc) {
 				total--
 				if other == domain {
 					left--

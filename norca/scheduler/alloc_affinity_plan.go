@@ -41,6 +41,7 @@ func AllocAffinityViolations(state State, plan *structs.Plan, logger log.Logger)
 	ctx := NewEvalContext(nil, state, made, logger)
 
 	// A placement can be of an earlier version of the job, with other rules
+	versions := planJobs(plan)
 	trackers := make(map[uint64]*allocAffinityTracker, 1)
 	trackerOf := func(alloc *structs.Allocation) *allocAffinityTracker {
 		job := plan.Job
@@ -50,6 +51,7 @@ func AllocAffinityViolations(state State, plan *structs.Plan, logger log.Logger)
 		tracker, ok := trackers[job.Version]
 		if !ok {
 			tracker = newAllocAffinityTracker(ctx)
+			tracker.versions = versions
 			tracker.SetJob(job)
 			trackers[job.Version] = tracker
 		}

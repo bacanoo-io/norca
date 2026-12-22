@@ -86,3 +86,31 @@ func TestServiceSched_SingleNodeMultiWriterVolumeOneNode(t *testing.T) {
 	must.ErrorContains(t, err, structs.ErrCSIVolumeClaimedOnOtherNode.Error())
 	must.StrNotContains(t, err.Error(), structs.ErrCSIVolumeMaxClaims.Error())
 }
+
+// TestCSIVolumeChecker_SingleNodeVolumeRegisteredAgain: an allocation of an earlier
+// registration of the job pins the volume to its node until the plan stops it.
+func TestCSIVolumeChecker_SingleNodeVolumeRegisteredAgain(t *testing.T) {
+	ci.Parallel(t)
+
+	state, ctx := testContext(t)
+	node := mock.Node()
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 100, node))
+	job := mock.Job()
+	volumes := map[string]*structs.VolumeRequest{"data": {
+		Name: "data", Type: structs.VolumeTypeCSI, Source: "vol",
+		AccessMode: structs.CSIVolumeAccessModeSingleNodeMultiWriter,
+	}}
+	job.TaskGroups[0].Volumes = volumes
+	must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 101, nil, job))
+	alloc := runningAlloc(node, job, 50, 100)
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 102, []*structs.Allocation{alloc}))
+	must.NoError(t, state.DeleteJob(103, job.Namespace, job.ID))
+	must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 104, nil, job.Copy()))
+
+	checker := NewCSIVolumeChecker(ctx)
+	checker.SetNamespace(job.Namespace)
+	checker.SetJobID(job.ID)
+	must.Eq(t, map[string]string{"vol": node.ID}, checker.singleNodeVolumeNodes(volumes))
+	ctx.Plan().AppendStoppedAlloc(alloc, "", "", "")
+	must.MapEmpty(t, checker.singleNodeVolumeNodes(volumes))
+}

@@ -79,3 +79,31 @@ func TestPropertySet_Plan(t *testing.T) {
 		})
 	}
 }
+
+// TestPropertySet_RegisteredAgain: the allocations of an earlier registration of the
+// job count until they are stopped.
+func TestPropertySet_RegisteredAgain(t *testing.T) {
+	ci.Parallel(t)
+
+	state, ctx := testContext(t)
+	node := mock.Node()
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 100, node))
+	job := mock.Job()
+	must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 101, nil, job))
+	alloc := runningAlloc(node, job, 50, 100)
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 102, []*structs.Allocation{alloc}))
+	must.NoError(t, state.DeleteJob(103, job.Namespace, job.ID))
+	again := job.Copy()
+	must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 104, nil, again))
+	ctx.Plan().Job = again
+
+	pset := NewPropertySet(ctx, again)
+	pset.SetJobConstraint(&structs.Constraint{LTarget: "${node.datacenter}", Operand: structs.ConstraintDistinctProperty})
+	ok, _ := pset.SatisfiesDistinctProperties(node, "web")
+	must.False(t, ok)
+
+	ctx.Plan().AppendStoppedAlloc(alloc, "", "", "")
+	pset.PopulateProposed()
+	ok, reason := pset.SatisfiesDistinctProperties(node, "web")
+	must.True(t, ok, must.Sprint(reason))
+}

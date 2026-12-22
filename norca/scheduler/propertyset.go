@@ -148,9 +148,10 @@ func (p *propertySet) SetTargetValues(values []string) {
 // populateExisting is a helper shared when setting the constraint to populate
 // the existing values.
 func (p *propertySet) populateExisting() {
-	// Retrieve all previously placed allocations
+	// Retrieve all previously placed allocations, also those of an earlier
+	// registration of the job: they run until they are stopped
 	ws := memdb.NewWatchSet()
-	allocs, err := p.ctx.State().AllocsByJob(ws, p.namespace, p.jobID, false)
+	allocs, err := p.ctx.State().AllocsByJob(ws, p.namespace, p.jobID, true)
 	if err != nil {
 		p.errorBuilding = fmt.Errorf("failed to get job's allocations: %v", err)
 		p.logger.Error("failed to get job's allocations", "job_id", p.jobID, "namespace", p.namespace, "error", err)

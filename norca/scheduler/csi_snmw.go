@@ -66,7 +66,7 @@ func (c *CSIVolumeChecker) singleNodeVolumeNodes(volumes map[string]*structs.Vol
 		}
 	}
 
-	allocs, err := c.ctx.State().AllocsByJob(nil, c.namespace, c.jobID, false)
+	allocs, err := c.ctx.State().AllocsByJob(nil, c.namespace, c.jobID, true)
 	if err != nil {
 		return out
 	}
