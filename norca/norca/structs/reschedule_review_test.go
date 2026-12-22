@@ -136,7 +136,6 @@ func TestAllocation_Review_DelayResetBelowCeiling(t *testing.T) {
 // new series is 5 s, not 40 + 5 = 45 s.
 func TestAllocation_Review_FibonacciAfterReset(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenRescheduleFinding(t, "SR5-029", "a fibonacci series that starts again adds a delay of the old one")
 	now := time.Now()
 	policy := &ReschedulePolicy{Unlimited: true, DelayFunction: "fibonacci", Delay: 5 * time.Second, MaxDelay: 50 * time.Second}
 	var events []*RescheduleEvent

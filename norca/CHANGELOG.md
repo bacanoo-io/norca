@@ -412,6 +412,8 @@ BUG FIXES:
 
 * scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
 
+* scheduler: With `delay_function = "fibonacci"` the series of delays starts again with the first two delays after a long run. The second one was the sum of the first and the last delay before the run
+
 * scheduler: A new canary does not get the name of one that runs, when there are more canaries than the `count` of the group
 
 * scheduler: In a group with `per_alloc` volumes one missing volume does not hold up the allocations of the others any more
