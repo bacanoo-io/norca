@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -1300,8 +1301,12 @@ func (p *pass) plan() error {
 
 // planReason is the reason of the drain of a plan.
 func planReason(plan *Plan) string {
+	score := plan.ScoreChange
+	if math.Abs(score) < 0.005 {
+		score = 0 // the rest of a sum of floats would print as -0.00
+	}
 	return fmt.Sprintf("pool %s, datacenter %s, fragmentation %.3f -> %.3f, utilization %.2f, %d allocations, score %+.2f",
-		plan.NodePool, plan.Datacenter, plan.Before.Max(), plan.After.Max(), plan.Utilization, len(plan.Moves), plan.ScoreChange)
+		plan.NodePool, plan.Datacenter, plan.Before.Max(), plan.After.Max(), plan.Utilization, len(plan.Moves), score)
 }
 
 // startMeta returns the meta of the drain of a plan.

@@ -1392,6 +1392,20 @@ func TestStatus_Copy(t *testing.T) {
 	must.Eq(t, build(), s)
 }
 
+func TestPlanReason_Score(t *testing.T) {
+	ci.Parallel(t)
+
+	for change, want := range map[float64]string{
+		0:      ", score +0.00",
+		-1e-10: ", score +0.00", // the rest of a sum of floats
+		-0.005: ", score -0.01",
+		0.25:   ", score +0.25",
+		-1:     ", score -1.00",
+	} {
+		must.StrHasSuffix(t, want, planReason(&Plan{ScoreChange: change}))
+	}
+}
+
 // waitUntil polls cond for up to 10 seconds.
 func waitUntil(cond func() bool) *wait.Constraint {
 	return wait.InitialSuccess(wait.BoolFunc(cond), wait.Timeout(10*time.Second), wait.Gap(5*time.Millisecond))

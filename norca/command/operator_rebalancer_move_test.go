@@ -100,12 +100,20 @@ func TestFormatRebalancerMove(t *testing.T) {
 			Moves: []*api.RebalancerPlannedMove{{
 				AllocID: "alloc-1234567", TargetNodeID: "node-7654321",
 				Scored: true, ScoreBefore: 1, ScoreAfter: 0,
+			}, {
+				AllocID: "noise-1234567", TargetNodeID: "node-7654321",
+				Scored: true, ScoreBefore: -1e-10, ScoreAfter: -1e-10,
+			}, {
+				AllocID: "small-1234567", TargetNodeID: "node-7654321",
+				Scored: true, ScoreBefore: 0.005, ScoreAfter: -0.005,
 			}},
 		},
 	})
 	must.StrContains(t, out, "Started a rebalance drain of")
 	must.StrNotContains(t, out, "Refused")
 	must.RegexMatch(t, regexp.MustCompile(`(?m)^alloc-12\s+node-765\s+<none>\s+1\.00 -> 0\.00$`), out)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^noise-12\s+node-765\s+<none>\s+0\.00 -> 0\.00$`), out)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^small-12\s+node-765\s+<none>\s+0\.01 -> -0\.01$`), out)
 }
 
 func TestOperatorRebalancerMoveCommand_RPCError(t *testing.T) {

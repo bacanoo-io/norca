@@ -200,7 +200,7 @@ func formatRebalancerMove(res *api.RebalancerMoveResult) string {
 		for _, m := range p.Moves {
 			score := "-"
 			if m.Scored {
-				score = fmt.Sprintf("%.2f -> %.2f", m.ScoreBefore, m.ScoreAfter)
+				score = fmt.Sprintf("%.2f -> %.2f", shownScore(m.ScoreBefore), shownScore(m.ScoreAfter))
 			}
 			rows = append(rows, fmt.Sprintf("%s|%s|%s|%s",
 				limit(m.AllocID, shortId), limit(m.TargetNodeID, shortId), m.HintDatacenter, score))

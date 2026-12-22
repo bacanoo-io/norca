@@ -96,6 +96,9 @@ func TestFormatRebalancerStatus(t *testing.T) {
 			}, {
 				NodeID: "n6", NodeName: "node-six", NodePool: "default", Datacenter: "dc1",
 				ScoreChange: -0.25,
+			}, {
+				NodeID: "n7", NodeName: "node-seven", NodePool: "default", Datacenter: "dc1",
+				ScoreChange: -1e-10, // the rest of a sum of floats
 			}},
 			DatacenterChanges: []*api.RebalancerDatacenterChange{{
 				AllocID: "aaaaaaaa-1111", Namespace: "default", JobID: "web", Datacenter: "dc1",
@@ -122,9 +125,10 @@ func TestFormatRebalancerStatus(t *testing.T) {
 	must.RegexMatch(t, regexp.MustCompile(`(?m)^Node\s+Pool\s+Datacenter\s+Fragmentation\s+Utilization\s+Score\s+Allocations$`), out)
 	must.RegexMatch(t, regexp.MustCompile(`(?m)^node-one\s.*\s\+0\.00\s+1$`), out)
 	must.RegexMatch(t, regexp.MustCompile(`(?m)^node-six\s.*\s-0\.25\s+0$`), out)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^node-seven\s.*\s\+0\.00\s+0$`), out)
 	must.StrContains(t, out, "Moved To Another Datacenter")
 	must.RegexMatch(t, regexp.MustCompile(`(?m)^Allocation\s+Job\s+From\s+To\s+Replacement$`), out)
-	must.RegexMatch(t, regexp.MustCompile(`(?m)^aaaaaaaa\s+web\s+dc1\s+dc2\s+bbbbbbbb$`), out)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^aaaaaaaa\s+default/web\s+dc1\s+dc2\s+bbbbbbbb$`), out)
 	must.StrContains(t, out, "0.700 -> 0.565")
 	must.StrContains(t, out, "node-one")
 	must.StrContains(t, out, "alice")
@@ -141,7 +145,7 @@ func TestFormatRebalancerStatus(t *testing.T) {
 	out = formatRebalancerStatus(st, true, now)
 	must.StrNotContains(t, out, "more skips")
 	must.StrContains(t, out, "id24")
-	must.RegexMatch(t, regexp.MustCompile(`(?m)^aaaaaaaa-1111\s+web\s+dc1\s+dc2\s+bbbbbbbb-2222$`), out)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^aaaaaaaa-1111\s+default/web\s+dc1\s+dc2\s+bbbbbbbb-2222$`), out)
 
 	// A drain without a requester is a drain of the loop; a cooldown
 	// without an identity shows "-", as node status does.

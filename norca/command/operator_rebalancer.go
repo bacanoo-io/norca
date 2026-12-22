@@ -4,6 +4,7 @@
 package command
 
 import (
+	"math"
 	"strings"
 
 	"github.com/mitchellh/cli"
@@ -42,4 +43,13 @@ Usage: norca operator rebalancer <subcommand> [options]
   Please see the individual subcommand help for detailed usage information.
   `
 	return strings.TrimSpace(helpText)
+}
+
+// shownScore returns v, or 0 when v has no digit to show with two decimals, so
+// that the rest of a sum of floats does not print as -0.00.
+func shownScore(v float64) float64 {
+	if math.Abs(v) < 0.005 {
+		return 0
+	}
+	return v
 }

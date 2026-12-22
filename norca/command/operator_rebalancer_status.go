@@ -36,7 +36,8 @@ Usage: norca operator rebalancer status [options]
   datacenter and the units and nodes it made no plan for.
 
   The score of a plan is the change of the scheduler's scores of its
-  allocations for their preferences, negative for a loss.
+  allocations for their preferences, negative for a loss. An allocation
+  without a score counts nothing in it.
 
   The status is a snapshot. To watch it, run the command again.
 
@@ -189,7 +190,7 @@ func formatRebalancerStatus(st *api.RebalancerStatus, verbose bool, now time.Tim
 		for _, p := range pass.Plans {
 			rows = append(rows, fmt.Sprintf("%s|%s|%s|%.3f -> %.3f|%.3f|%+.2f|%d",
 				rebalancerNodeName(p.NodeID, p.NodeName), p.NodePool, p.Datacenter,
-				p.Before.Max, p.After.Max, p.Utilization, p.ScoreChange, len(p.Moves)))
+				p.Before.Max, p.After.Max, p.Utilization, shownScore(p.ScoreChange), len(p.Moves)))
 		}
 		b.WriteString(formatList(rows))
 	}
@@ -243,8 +244,8 @@ func formatRebalancerStatus(st *api.RebalancerStatus, verbose bool, now time.Tim
 		}
 		rows := []string{"Allocation|Job|From|To|Replacement"}
 		for _, c := range pass.DatacenterChanges {
-			rows = append(rows, fmt.Sprintf("%s|%s|%s|%s|%s",
-				limit(c.AllocID, length), c.JobID, c.Datacenter, c.ReplacementDatacenter, limit(c.ReplacementAllocID, length)))
+			rows = append(rows, fmt.Sprintf("%s|%s/%s|%s|%s|%s",
+				limit(c.AllocID, length), c.Namespace, c.JobID, c.Datacenter, c.ReplacementDatacenter, limit(c.ReplacementAllocID, length)))
 		}
 		b.WriteString(formatList(rows))
 	}
