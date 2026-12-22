@@ -183,6 +183,10 @@ func Replacements(c *Cluster) []Violation {
 		if old.ClientStatus != "failed" || endedAway(old) {
 			continue
 		}
+		// It was replaced while its client was away, and failed after the return
+		if _, returned := old.LastReconnect(); returned && created.Before(endedAt(old)) {
+			continue
+		}
 		policy := groupOf(old.Job, old.TaskGroup).ReschedulePolicy
 		if !policy.Unlimited && policy.Attempts == 0 {
 			add("reschedule", "its predecessor failed, and rescheduling is disabled")

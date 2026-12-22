@@ -1463,3 +1463,24 @@ func TestServiceSched_Review_StoppedPendingIsNotReplaced(t *testing.T) {
 	must.Eq(t, structs.AllocClientStatusLost, stored.ClientStatus)
 	must.Eq(t, "", stored.NextAllocation)
 }
+
+// The client of web[0] was away, came back, and then web[0] failed. It still names
+// the evaluation from the time when the client was away. The delay of the
+// reschedule block counts from the failure, so it is not replaced yet, and an
+// evaluation waits for it: whichever evaluation runs.
+func TestReconciler_Review_FailedAfterReturnWaitsItsDelay(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "N-A11", "an allocation that failed after its client was back names an evaluation from before")
+	now := time.Now()
+	for _, followup := range []string{rvEvalID, uuid.Generate()} {
+		job := rvJob(1, rvMaxDisconnect(time.Hour))
+		job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Delay: time.Minute, DelayFunction: "constant", Unlimited: true}
+		failed := rvAlloc(job, 0, rvUnknownSince(now.Add(-10*time.Minute)))
+		rvReturned(failed, now.Add(-5*time.Minute))
+		rvFailedAt(now.Add(-time.Second))(failed)
+		failed.FollowupEvalID = followup
+		r := rvCase{job: job, now: now, allocs: []*structs.Allocation{failed}}.run(t)
+		must.Len(t, 0, r.place)
+		must.MapLen(t, 1, r.attributeUpdates)
+	}
+}
