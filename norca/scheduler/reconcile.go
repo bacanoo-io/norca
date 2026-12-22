@@ -1087,7 +1087,7 @@ func (a *allocReconciler) computeReplacements(deploymentPlaceReady bool, desired
 			desiredChanges.Place++
 
 			_, prevIsDisconnecting := a.result.disconnectUpdates[prev.ID]
-			if prevIsDisconnecting {
+			if prevIsDisconnecting || prev.ClientStatus == structs.AllocClientStatusUnknown {
 				continue
 			}
 

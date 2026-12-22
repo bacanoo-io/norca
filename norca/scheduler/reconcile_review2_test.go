@@ -477,3 +477,36 @@ func TestReconciler_Review_GateReturnIsRecorded(t *testing.T) {
 	must.Eq(t, []int{}, rvStopped(r))
 	must.MapContainsKey(t, r.reconnectUpdates, back.ID)
 }
+
+// The client of web[2] is away, and the delay of its rescheduling is over while places
+// wait. It gets a replacement and is not stopped, so that it can go on when its client
+// is back.
+func TestReconciler_Review_UnknownRescheduledWhileDeploymentWaits(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(3, rvUpdate(1, 1), rvMaxDisconnect(time.Hour))
+	v2 := rvNext(v1)
+	canary := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1, PlacedAllocs: 1})
+	paused := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1, Promoted: true})
+	paused.Status = structs.DeploymentStatusPaused
+
+	for name, tc := range map[string]struct {
+		job        *structs.Job
+		deployment *structs.Deployment
+		more       []*structs.Allocation
+	}{
+		"none":   {job: v1},
+		"gate":   {job: v2, deployment: rvWaiting(v2)},
+		"canary": {job: v2, deployment: canary, more: rvAllocs(v2, 1, rvInDeployment(canary, nil, true))},
+		"paused": {job: v2, deployment: paused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			unknown := rvAlloc(v1, 2, rvUnknownSince(time.Now().Add(-10*time.Minute)))
+			unknown.FollowupEvalID = "followup"
+			allocs := append(rvAllocs(v1, 2), unknown)
+			r := rvCase{job: tc.job, deployment: tc.deployment, evalID: "followup", allocs: append(allocs, tc.more...)}.run(t)
+			must.Eq(t, []int{}, rvStopped(r))
+			must.Eq(t, []int{2}, rvPlaced(r))
+			must.Eq(t, unknown, r.place[0].previousAlloc)
+		})
+	}
+}
