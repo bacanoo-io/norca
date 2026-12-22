@@ -319,13 +319,15 @@ func TestAllocNameIndex_Review_UnsetIndexManyDuplicates(t *testing.T) {
 // becomes unknown with a timeout of an hour, whatever the other one does.
 func TestReconciler_Review_ZeroMaxDisconnectOfOneAlloc(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-013", "one allocation with max_client_disconnect = 0 drops the timeouts of the group")
 	v1 := rvJob(2, rvMaxDisconnect(0))
 	v2 := rvNext(v1, rvMaxDisconnect(time.Hour))
 	older, newer := rvAlloc(v1, 0), rvAlloc(v2, 1)
 	r := rvCase{job: v2, allocs: []*structs.Allocation{older, newer},
 		nodes: rvNodes(structs.NodeStatusDisconnected, older, newer)}.run(t)
 	must.MapContainsKey(t, r.disconnectUpdates, newer.ID)
+	must.MapLen(t, 1, r.disconnectUpdates)
+	must.Eq(t, []int{0}, rvStopped(r))
+	must.SliceContains(t, rvPlaced(r), 0)
 }
 
 // expiry = time of the change to unknown + max_client_disconnect. The

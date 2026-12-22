@@ -350,8 +350,14 @@ func (a allocSet) filterByTainted(taintedNodes map[string]*structs.Node, serverS
 				if supportsDisconnectedClients {
 
 					// Filter running allocs on a node that is disconnected to be marked as unknown.
+					// (Norca) With a max_client_disconnect of 0 there is
+					// no time to wait for the client: it is lost at once.
 					if alloc.ClientStatus == structs.AllocClientStatusRunning {
-						disconnecting[alloc.ID] = alloc
+						if alloc.DisconnectTimeout(now).After(now) {
+							disconnecting[alloc.ID] = alloc
+						} else {
+							lost[alloc.ID] = alloc
+						}
 						continue
 					}
 					// Filter pending allocs on a node that is disconnected to be marked as lost.
