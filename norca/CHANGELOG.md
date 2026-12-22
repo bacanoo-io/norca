@@ -410,6 +410,8 @@ BUG FIXES:
 
 * scheduler: An updated allocation that migrates before it is healthy keeps its place in `max_parallel`. The next update started together with its replacement.
 
+* scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.

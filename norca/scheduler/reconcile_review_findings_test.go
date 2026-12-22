@@ -762,7 +762,6 @@ func TestReconciler_Review_MigratingUpdateHoldsMaxParallel(t *testing.T) {
 // the deployment says 3, because it counts the lost one too.
 func TestReconciler_Review_LostHealthyNotCountedTwice(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-018", "a deployment succeeds before its last allocation is healthy")
 	job := rvJob(3, rvUpdate(1, 0))
 	d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 3, PlacedAllocs: 4, HealthyAllocs: 3})
 	healthy := rvInDeployment(d, pointer.Of(true), false)
@@ -772,6 +771,19 @@ func TestReconciler_Review_LostHealthyNotCountedTwice(t *testing.T) {
 		lost, replacement, rvAlloc(job, 1, healthy), rvAlloc(job, 2, rvInDeployment(d, nil, false)),
 	}}.run(t)
 	must.Len(t, 0, r.deploymentUpdates)
+
+	// It ends when web[2] is healthy, and also when a scale down takes web[2]
+	last := rvAlloc(job, 2, healthy)
+	d.TaskGroups["web"].HealthyAllocs = 4
+	r = rvCase{job: job, deployment: d, allocs: []*structs.Allocation{lost, replacement, rvAlloc(job, 1, healthy), last}}.run(t)
+	must.Len(t, 1, r.deploymentUpdates)
+	must.Eq(t, structs.DeploymentStatusSuccessful, r.deploymentUpdates[0].Status)
+	scaled := job.Copy()
+	scaled.TaskGroups[0].Count = 2
+	r = rvCase{job: scaled, deployment: d, allocs: []*structs.Allocation{lost, replacement, rvAlloc(job, 1, healthy),
+		rvAlloc(job, 2, rvInDeployment(d, nil, false))}}.run(t)
+	must.Eq(t, []int{2}, rvStopped(r))
+	must.Len(t, 1, r.deploymentUpdates)
 }
 
 // The group of the allocations was removed. The one that is stopped is left

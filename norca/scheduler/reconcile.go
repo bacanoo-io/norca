@@ -704,7 +704,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 		a.result.deployment = a.deployment
 	}
 
-	deploymentComplete := a.isDeploymentComplete(groupName, destructive, inplace,
+	deploymentComplete := a.isDeploymentComplete(groupName, untainted, destructive, inplace,
 		migrate, rescheduleNow, place, rescheduleLater, requiresCanaries) && heldPlaces == 0
 
 	return deploymentComplete
@@ -1163,7 +1163,7 @@ func (a *allocReconciler) createDeployment(groupName string, strategy *structs.U
 	a.deployment.TaskGroups[groupName] = dstate
 }
 
-func (a *allocReconciler) isDeploymentComplete(groupName string, destructive, inplace, migrate, rescheduleNow allocSet,
+func (a *allocReconciler) isDeploymentComplete(groupName string, untainted, destructive, inplace, migrate, rescheduleNow allocSet,
 	place []allocPlaceResult, rescheduleLater []*delayedRescheduleInfo, requiresCanaries bool) bool {
 
 	// (Norca) The deployment does not wait for the allocations a scale up
@@ -1180,6 +1180,14 @@ func (a *allocReconciler) isDeploymentComplete(groupName string, destructive, in
 		if dstate.HealthyAllocs < max(dstate.DesiredTotal, dstate.DesiredCanaries) || // Make sure we have enough healthy allocs
 			(dstate.DesiredCanaries > 0 && !dstate.Promoted) { // Make sure we are promoted if we have canaries
 			complete = false
+		}
+		// (Norca) The count of the healthy ones holds also those that were
+		// lost or migrated since, so it does not say that all that run are.
+		partOf, _ := untainted.filterByDeployment(a.deployment.ID)
+		for _, alloc := range partOf {
+			if !alloc.DeploymentStatus.IsHealthy() {
+				complete = false
+			}
 		}
 	}
 
