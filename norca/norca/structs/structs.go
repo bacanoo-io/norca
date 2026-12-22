@@ -10877,9 +10877,10 @@ type DesiredTransition struct {
 
 	// MigrateDatacenter and MigrateNode are placement hints for the
 	// replacement of a migrating allocation: the scheduler places it only
-	// on a node of that datacenter, and only on that node. The node drainer
-	// writes them for a drain of the rebalancer, and it never sets
-	// MigrateNode; a move writes both, "" for the one it does not use.
+	// on a node of that datacenter, and only on that node, unless
+	// MigrateHintSoft lets it drop them. The node drainer writes them for a
+	// drain of the rebalancer, and it never sets MigrateNode; an operator's
+	// move (Alloc.Move) writes both, "" for the one it does not use.
 	// Alloc.UpdateDesiredTransition refuses them. While an allocation is
 	// marked, the state store keeps the hint of its first marker.
 	MigrateDatacenter *string

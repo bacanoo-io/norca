@@ -558,14 +558,14 @@ type DesiredTransition struct {
 
 	// MigrateDatacenter and MigrateNode are placement hints for the
 	// replacement of a migrating allocation. Only the servers write them,
-	// for a drain the rebalancer started or a move asked by an operator; a
+	// for a drain the rebalancer started or for an operator's move; a
 	// request of Alloc.UpdateDesiredTransition that sets them is refused.
 	MigrateDatacenter *string
 	MigrateNode       *string
 
 	// MigrateHintSoft is true when the replacement may be placed on any
-	// node if none meets the hint. Only the servers write it, for a move
-	// asked by an operator.
+	// node if none meets the hint. Only the servers write it, for an
+	// operator's move.
 	MigrateHintSoft *bool
 }
 

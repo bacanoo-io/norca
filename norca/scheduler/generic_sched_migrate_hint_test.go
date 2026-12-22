@@ -482,6 +482,39 @@ func TestServiceSched_MigrateHint_SoftBlocked(t *testing.T) {
 	must.Eq(t, 0, metrics.CoalescedFailures)
 }
 
+// TestServiceSched_MigrateHint_SoftTwoBlocked asserts that two replacements of
+// a group with a soft hint and no room anywhere are one failure that counts the
+// second one and names no hint, and one blocked evaluation.
+func TestServiceSched_MigrateHint_SoftTwoBlocked(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	old := migrateHintDrainNode(t, h, "dc1")
+	target := migrateHintNode(t, h, "dc1")
+	migrateHintFill(t, h, target)
+	other := migrateHintNode(t, h, "dc1")
+	migrateHintFill(t, h, other)
+
+	job := mock.Job()
+	job.TaskGroups[0].Count = 2
+	plan := processMigrateHint(t, h, job, old.ID,
+		migrateHintAlloc(job, old, 0, migrateHintSoftNode(target.ID)),
+		migrateHintAlloc(job, old, 1, migrateHintSoftNode(other.ID)))
+
+	must.MapEmpty(t, migrateHintPlaced(plan))
+	must.Len(t, 2, plan.NodeUpdate[old.ID])
+
+	must.Len(t, 1, h.CreateEvals)
+	must.Eq(t, structs.EvalStatusBlocked, h.CreateEvals[0].Status)
+
+	must.MapLen(t, 1, h.Evals[0].FailedTGAllocs)
+	metrics := h.Evals[0].FailedTGAllocs[job.TaskGroups[0].Name]
+	must.NotNil(t, metrics)
+	must.MapEmpty(t, metrics.ConstraintFiltered)
+	must.Eq(t, 2, metrics.NodesExhausted)
+	must.Eq(t, 1, metrics.CoalescedFailures)
+}
+
 // TestServiceSched_MigrateHint_HardUnchanged asserts that a hint without
 // MigrateHintSoft, or with it false, is never dropped: the allocation is
 // stopped and its replacement blocked, although another node has room.
