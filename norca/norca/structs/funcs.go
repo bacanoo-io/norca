@@ -643,7 +643,7 @@ func ParsePortRanges(spec string) ([]uint64, error) {
 			}
 
 			if end < start {
-				return nil, fmt.Errorf("invalid range: starting value (%v) less than ending (%v) value", end, start)
+				return nil, fmt.Errorf("invalid range: starting value (%v) greater than ending (%v) value", start, end)
 			}
 
 			// Full range validation is below but prevent creating

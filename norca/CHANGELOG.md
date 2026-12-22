@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: The error for a port range such as `8-7` names the two values in the right order
+
 * jobs: A negative static port is refused when the job is submitted. Before, the job was accepted and never placed
 
 * scheduler: A task group that asks for the same static port on two host networks with one address waits with the reason "reserved port collision". Before, it was placed and refused again and again

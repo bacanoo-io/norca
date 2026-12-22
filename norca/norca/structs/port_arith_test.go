@@ -62,7 +62,6 @@ func TestParsePortRanges_Table(t *testing.T) {
 
 func TestParsePortRanges_ReversedMessage(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-017: the message of a reversed range says the opposite")
 
 	_, err := ParsePortRanges("8-7")
 	must.ErrorContains(t, err, "starting value (8) greater than ending (7)")
