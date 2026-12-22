@@ -11,6 +11,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -673,4 +674,59 @@ func TestServiceSched_Review_CanaryBesideTwoOfOneIndex(t *testing.T) {
 	live := rvLive(t, h, job)
 	must.Eq(t, []int{0, 1, 2, 3}, live[next.Version])
 	must.Len(t, 0, live[job.Version])
+}
+
+// An allocation of a batch job did its work while its client was disconnected, and it was
+// replaced before the client came back. Its replacement does the work once more, so it is
+// stopped, also one that waits to be rescheduled. When the replacement did the work too,
+// nothing is stopped. Nothing is placed in any case.
+func TestReconciler_Review_BatchFinishedWhileAway(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	finished := func(a *structs.Allocation) {
+		a.ClientStatus = structs.AllocClientStatusComplete
+		a.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, StartedAt: now.Add(-time.Hour), FinishedAt: now}}
+	}
+	for _, c := range []struct {
+		name         string
+		original     func(*structs.Allocation)
+		replacements []func(*structs.Allocation)
+		stopped      int
+	}{
+		{name: "one runs", original: finished, replacements: []func(*structs.Allocation){func(*structs.Allocation) {}}, stopped: 1},
+		{name: "one waits for its reschedule", original: finished, replacements: []func(*structs.Allocation){rvFailedAt(now)}, stopped: 1},
+		{name: "the second one runs", original: finished, replacements: []func(*structs.Allocation){
+			func(a *structs.Allocation) { a.DesiredStatus = structs.AllocDesiredStatusStop; rvFailedAt(now)(a) }, func(*structs.Allocation) {},
+		}, stopped: 1},
+		{name: "both finished", original: finished, replacements: []func(*structs.Allocation){finished}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			job := rvJob(2, rvMaxDisconnect(time.Hour))
+			job.Type = structs.JobTypeBatch
+			original := rvAlloc(job, 0, rvUnknownSince(now.Add(-time.Minute)), c.original)
+			allocs := []*structs.Allocation{original, rvAlloc(job, 1)}
+			last := original
+			for _, change := range c.replacements {
+				next := rvAlloc(job, 0, change)
+				last.NextAllocation, next.PreviousAllocation = next.ID, last.ID
+				allocs = append(allocs, next)
+				last = next
+			}
+			reconcile := func() *reconcileResults {
+				return NewAllocReconciler(testlog.HCLogger(t), allocUpdateFnIgnore, true, job.ID, job,
+					nil, allocs, nil, "", 50, true).Compute()
+			}
+			r := reconcile()
+			must.Len(t, c.stopped, r.stop)
+			must.Len(t, 0, r.place)
+			must.MapEmpty(t, r.desiredFollowupEvals)
+			for _, s := range r.stop {
+				must.Eq(t, last.ID, s.alloc.ID)
+				s.alloc.DesiredStatus, s.alloc.DesiredDescription = structs.AllocDesiredStatusStop, s.statusDescription
+			}
+			r = reconcile()
+			must.Len(t, 0, r.stop)
+			must.Len(t, 0, r.place)
+		})
+	}
 }

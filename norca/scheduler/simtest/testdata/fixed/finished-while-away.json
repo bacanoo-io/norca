@@ -1,0 +1,98 @@
+{
+  "Seed": 193162969840,
+  "Cluster": {
+    "Quota": {}
+  },
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "dc1",
+        "CPU": 1772,
+        "MemoryMB": 8192,
+        "DiskMB": 1000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job1",
+        "Type": "batch",
+        "Priority": 50,
+        "App": "app2",
+        "Pool": "default",
+        "DCs": [
+          "dc1"
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 2,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 256
+              }
+            ],
+            "DiskMB": 800,
+            "DynamicPorts": 1,
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "is_set"
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 50
+              }
+            ],
+            "Reschedule": {
+              "Delay": 0,
+              "Function": "",
+              "Off": true
+            },
+            "StopAfter": 90000000000
+          },
+          {
+            "Name": "g2",
+            "Count": 5,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 256
+              }
+            ],
+            "DynamicPorts": 1,
+            "MaxDisconnect": 3600000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "clients",
+      "Share": 100
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node1"
+    },
+    {
+      "Kind": "pass",
+      "Wait": 6000000000
+    },
+    {
+      "Kind": "node-return",
+      "Name": "node1"
+    },
+    {
+      "Kind": "alloc-finish",
+      "Share": 30,
+      "Workers": 4
+    }
+  ]
+}
