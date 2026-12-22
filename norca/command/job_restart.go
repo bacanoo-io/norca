@@ -101,6 +101,10 @@ type JobRestartCommand struct {
 	// creates one if there is none, so that its allocations share it.
 	evalLock sync.Mutex
 
+	// jobStop is closed when the job is stopped while the command reschedules
+	// its allocations.
+	jobStop <-chan struct{}
+
 	// Configuration values read and parsed from command flags and args.
 	allTasks         bool
 	autoYes          bool
@@ -367,6 +371,15 @@ func (c *JobRestartCommand) Run(args []string) int {
 
 	// restartErr accumulates the errors that happen in each batch.
 	var restartErr *multierror.Error
+
+	// An allocation is not replaced any more when the job is stopped. One watcher
+	// tells all that wait: each request that waits holds a connection, and the
+	// agent limits those of a client.
+	if c.reschedule {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		c.jobStop = c.watchJobStop(ctx, c.jobID)
+	}
 
 	// Restart allocations in batches.
 	batch := multierror.Group{}
@@ -996,7 +1009,6 @@ func (c *JobRestartCommand) stopAlloc(alloc AllocationListStubWithJob) error {
 		go c.monitorPlacementFailures(ctx, alloc, resp.LastIndex, errCh)
 	}
 	go c.monitorReplacementAlloc(ctx, alloc, errCh)
-	go c.monitorJobStop(ctx, alloc.JobID, errCh)
 
 	// This process may take a while, so ping user from time to time to
 	// indicate the command is still alive.
@@ -1013,6 +1025,13 @@ func (c *JobRestartCommand) stopAlloc(alloc AllocationListStubWithJob) error {
 			))
 		case err := <-errCh:
 			return err
+		case <-c.jobStop:
+			select {
+			case err := <-errCh:
+				return err // it was replaced just before
+			default:
+				return ErrJobRestartJobStopped{JobID: alloc.JobID}
+			}
 		}
 	}
 }
@@ -1167,24 +1186,29 @@ func (c *JobRestartCommand) jobStopped(jobID string, q *api.QueryOptions) (bool,
 	return job.Stop != nil && *job.Stop, qm, nil
 }
 
-// monitorJobStop returns an error in errCh when the job is stopped: an allocation that is
-// not replaced by then never is.
-func (c *JobRestartCommand) monitorJobStop(ctx context.Context, jobID string, errCh chan<- error) {
-	q := (&api.QueryOptions{}).WithContext(ctx)
-	for {
-		stopped, qm, err := c.jobStopped(jobID, q)
-		switch {
-		case ctx.Err() != nil:
-			return
-		case stopped:
-			errCh <- ErrJobRestartJobStopped{JobID: jobID}
-			return
-		case err != nil:
-			errCh <- fmt.Errorf("Failed to retrieve job %q: %w", jobID, err)
-			return
+// watchJobStop returns a channel that is closed when the job is stopped or gone. An error
+// does not end the watch: the allocations that wait have requests of their own to fail.
+func (c *JobRestartCommand) watchJobStop(ctx context.Context, jobID string) <-chan struct{} {
+	stopCh := make(chan struct{})
+	go func() {
+		q := (&api.QueryOptions{}).WithContext(ctx)
+		for ctx.Err() == nil {
+			stopped, qm, err := c.jobStopped(jobID, q)
+			if stopped {
+				close(stopCh)
+				return
+			}
+			if err != nil {
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Second):
+				}
+				continue
+			}
+			q.WaitIndex = qm.LastIndex
 		}
-		q.WaitIndex = qm.LastIndex
-	}
+	}()
+	return stopCh
 }
 
 // systemEvaluationAfter waits for a complete evaluation of the system job that was created

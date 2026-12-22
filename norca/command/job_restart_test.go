@@ -993,6 +993,43 @@ func TestJobRestartCommand_monitorSystemPlacement(t *testing.T) {
 	}
 }
 
+// TestJobRestartCommand_Run_largeBatch: an agent takes 100 connections of one client. The
+// allocations of a batch of 40 that wait at the same time stay below that.
+func TestJobRestartCommand_Run_largeBatch(t *testing.T) {
+	ci.Parallel(t)
+	const count = 40
+	srv, client, url := testServer(t, true, func(c *agent.Config) { c.Limits.HTTPMaxConnsPerClient = pointer.Of(100) })
+	defer srv.Shutdown()
+	waitForNodes(t, client)
+
+	task := api.NewTask("task", "mock_driver").SetConfig("run_for", "10m").SetConfig("kill_after", "3s").
+		Require(&api.Resources{CPU: pointer.Of(20), MemoryMB: pointer.Of(10)})
+	task.LogConfig = &api.LogConfig{Disabled: pointer.Of(true), MaxFiles: pointer.Of(1), MaxFileSizeMB: pointer.Of(1)} // no log plugin for each
+	group := api.NewTaskGroup("group", count).AddTask(task).RequireDisk(&api.EphemeralDisk{SizeMB: pointer.Of(10)})
+	job := api.NewServiceJob("test", "test", "global", 50).AddDatacenter("dc1").AddTaskGroup(group)
+	job.Update = &api.UpdateStrategy{MaxParallel: pointer.Of(0)} // no deployment to wait for
+	_, _, err := client.Jobs().Register(job, nil)
+	must.NoError(t, err)
+	must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+		allocs, _, err := client.Jobs().Allocations("test", true, nil)
+		running := 0
+		for _, a := range allocs {
+			if a.ClientStatus == api.AllocClientStatusRunning {
+				running++
+			}
+		}
+		if err == nil && running != count {
+			err = fmt.Errorf("%d allocations run", running)
+		}
+		return err
+	}), wait.Timeout(time.Minute), wait.Gap(200*time.Millisecond)))
+
+	ui := cli.NewMockUi()
+	cmd := &JobRestartCommand{Meta: Meta{Ui: &cli.ConcurrentUi{Ui: ui}}}
+	code := cmd.Run([]string{"-address", url, "-yes", "-reschedule", "-batch-size", fmt.Sprint(count), "test"})
+	must.Zero(t, code, must.Sprint(ui.ErrorWriter.String()))
+}
+
 func TestJobRestartCommand_Run_rescheduleNotSupported(t *testing.T) {
 	ci.Parallel(t)
 
