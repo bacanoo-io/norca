@@ -390,6 +390,8 @@ BUG FIXES:
 
 * scaling: checks on built-in metrics wait for one full `metrics_window` after all servers were down, or with a new metrics store. They could scale on the reports of the first few nodes, which the metrics store of the new leader already had.
 
+* scaling: The quota ceiling of a `batch` group counts the allocations that finished: they keep their place in the count, and use nothing of the quota.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

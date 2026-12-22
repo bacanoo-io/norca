@@ -18,7 +18,8 @@ import (
 // still fits.
 func TestAutoscaler_QuotaCeiling(t *testing.T) {
 	ci.Parallel(t)
-	const pending, running, failed = structs.AllocClientStatusPending, structs.AllocClientStatusRunning, structs.AllocClientStatusFailed
+	const pending, running, failed, complete = structs.AllocClientStatusPending, structs.AllocClientStatusRunning,
+		structs.AllocClientStatusFailed, structs.AllocClientStatusComplete
 
 	for _, tt := range []struct {
 		name    string
@@ -26,6 +27,9 @@ func TestAutoscaler_QuotaCeiling(t *testing.T) {
 		quota   int
 		// The harness has 2 running allocations; these come on top.
 		more []string
+		// batch makes the job a batch job, and newVersion registers it again
+		// after the allocations.
+		batch, newVersion bool
 		// want is the count the scale up is cut to, and told what the event
 		// says of it; 0 for a scale up that is held.
 		want, told int64
@@ -45,13 +49,42 @@ func TestAutoscaler_QuotaCeiling(t *testing.T) {
 		// 4 exist, 2 of them are about to stop: 2 + (5 - 4), too low until
 		// they have stopped.
 		{name: "more than desired exist", desired: 2, quota: 5, more: []string{running, running}, want: 3, told: 3},
+		// 3 are done and 2 run, which leaves room for 2: 5 + (4 - 2).
+		{name: "finished ones of a batch job", desired: 5, quota: 4, batch: true,
+			more: []string{complete, complete, complete}, want: 7, told: 7},
+		{name: "finished and failed ones of a batch job", desired: 5, quota: 6, batch: true,
+			more: []string{complete, complete, failed}, want: 8, told: 8}, // 4 + (6 - 2)
+		// The new version runs all 5 again: 2 + (4 - 2) is less.
+		{name: "finished ones of an older version", desired: 5, quota: 4, batch: true, newVersion: true,
+			more: []string{complete, complete, complete}, told: 5},
+		// The scheduler replaces a completed allocation of a service job.
+		{name: "completed ones of a service job", desired: 5, quota: 4,
+			more: []string{complete, complete, complete}, told: 5},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h, rec := newEventHarness(t)
+			register := func() {
+				stored, err := h.store.JobByID(nil, h.job.Namespace, h.job.ID)
+				must.NoError(t, err)
+				h.job = stored.Copy()
+				if tt.batch {
+					h.job.Type = structs.JobTypeBatch
+				}
+				h.index++
+				must.NoError(t, h.store.UpsertJob(structs.MsgTypeTestSetup, h.index, nil, h.job))
+			}
+			if tt.batch {
+				register()
+			}
 			for _, status := range tt.more {
 				h.addAlloc(status)
 			}
-			h.setCount(tt.desired)
+			h.index++
+			_, err := h.store.ScaleJob(structs.MsgTypeTestSetup, h.index, h.job.Namespace, h.job.ID, h.job.TaskGroups[0].Name, tt.desired, 0)
+			must.NoError(t, err)
+			if tt.newVersion {
+				register()
+			}
 			h.setQuota(tt.quota)
 			compiled := h.runner.handles[h.policyID()].compiled
 			target, err := readTarget(h.store, compiled.key)
