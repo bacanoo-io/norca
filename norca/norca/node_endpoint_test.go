@@ -1787,6 +1787,20 @@ func TestClientEndpoint_UpdateDrain_SelfDrainMark(t *testing.T) {
 			must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1002, operated))
 			sub := subscribeAll(t, s, structs.TopicNode)
 
+			// hold puts a running allocation of a batch job on n. The
+			// drainer waits for it until the deadline, so a drain of n
+			// stays running; the drain of a node without allocations
+			// completes at once.
+			hold := func(n *structs.Node) {
+				alloc := mock.BatchAlloc()
+				alloc.NodeID = n.ID
+				alloc.ClientStatus = structs.AllocClientStatusRunning
+				must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 1003, nil, alloc.Job))
+				must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 1004, []*structs.Allocation{alloc}))
+			}
+			// The operator's update below needs self still draining.
+			hold(self)
+
 			// drain sends a drain of nodeID as client/drain.go does, with
 			// the meta norca_self_drain and the token; forged also sets
 			// the field UpdatedBy to the mark, which the endpoint
@@ -1854,6 +1868,7 @@ func TestClientEndpoint_UpdateDrain_SelfDrainMark(t *testing.T) {
 				if accessor == "self" {
 					accessor = structs.SelfDrainAccessor(n.ID)
 				}
+				hold(n)
 				must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1004, n.ID,
 					&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}, false,
 					time.Now().Unix(), nil, meta, accessor))
