@@ -720,7 +720,7 @@ func inplaceUpdate(ctx Context, eval *structs.Evaluation, job *structs.Job,
 
 		// Attempt to match the task group
 		option := stack.Select(update.TaskGroup,
-			&SelectOptions{AllocName: update.Alloc.Name})
+			&SelectOptions{AllocName: update.Alloc.Name, Update: update.Alloc})
 
 		// Pop the allocation
 		ctx.Plan().PopUpdate(update.Alloc)
@@ -974,7 +974,7 @@ func genericAllocUpdateFn(ctx Context, stack Stack, evalID string) allocUpdateTy
 		ctx.Plan().AppendStoppedAlloc(existing, allocInPlace, "", "")
 
 		// Attempt to match the task group
-		option := stack.Select(newTG, &SelectOptions{AllocName: existing.Name})
+		option := stack.Select(newTG, &SelectOptions{AllocName: existing.Name, Update: existing})
 
 		// Pop the allocation
 		ctx.Plan().PopUpdate(existing)

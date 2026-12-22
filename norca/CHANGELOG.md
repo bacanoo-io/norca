@@ -92,6 +92,8 @@ BUG FIXES:
 
 * scheduler: With preemption, a placement failure names the reason also for the nodes on which no allocation can be stopped for a port or a device. Before, such a node was counted as evaluated only.
 
+* scheduler: A change of a job that is made in place, such as its `restart` block, stays in place on a node that has less than its allocations use, or that lost the device or the core of the allocation. Before, the allocation of a `system` job was stopped without a replacement, and a `service` job stayed on its earlier version. The constraints of the job are still checked.
+
 * scheduler: A port that is added to `reserved_ports` of a client while an allocation has it no longer stops other work on the node. Before, a change of any other job there that is made in place, such as its `restart` block, stopped the allocation of a `system` job without a replacement, and a `service` job stayed on its earlier version. The same held for two running allocations with one port, one core or one device. New allocations still get none of them.
 
 * autoscaler: A blocked `sysbatch` job no longer asks for more nodes, as a `system` job does not: a new node gets an allocation of its own, and the full nodes stay full. It does not count in the `norca.cluster.blocked_*` metrics any more.

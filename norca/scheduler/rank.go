@@ -165,6 +165,69 @@ type BinPackIterator struct {
 	// allocAffinity knows the neighbours that must not be preempted. It is nil
 	// without a stack.
 	allocAffinity *allocAffinityTracker
+
+	// update is the allocation that is updated in place (SelectOptions.Update).
+	update *structs.Allocation
+}
+
+// updateInPlace returns the resources of the updated allocation: what the group asks
+// for, with the ports, cores and devices that the allocation has. It returns nil when
+// that is more than it has, by the rule of the plan applier.
+func (iter *BinPackIterator) updateInPlace() *structs.AllocatedResources {
+	if iter.update == nil || iter.update.AllocatedResources == nil {
+		return nil
+	}
+	before := iter.update.AllocatedResources
+	after := &structs.AllocatedResources{
+		Tasks:          make(map[string]*structs.AllocatedTaskResources, len(iter.taskGroup.Tasks)),
+		TaskLifecycles: make(map[string]*structs.TaskLifecycleConfig, len(iter.taskGroup.Tasks)),
+		Shared: structs.AllocatedSharedResources{
+			DiskMB:   int64(iter.taskGroup.EphemeralDisk.SizeMB),
+			Networks: before.Shared.Networks,
+			Ports:    before.Shared.Ports,
+		},
+	}
+	for _, task := range iter.taskGroup.Tasks {
+		has := before.Tasks[task.Name]
+		if has == nil {
+			return nil
+		}
+		resources := iter.askOf(task)
+		resources.Networks, resources.Devices = has.Networks, has.Devices
+		if task.Resources.Cores > 0 {
+			resources.Cpu = has.Cpu
+		}
+		after.Tasks[task.Name] = resources
+		after.TaskLifecycles[task.Name] = task.Lifecycle
+	}
+	updated := &structs.Allocation{ID: iter.update.ID, AllocatedResources: after}
+	if !structs.AllocsUseNoMore([]*structs.Allocation{iter.update}, []*structs.Allocation{updated}) {
+		return nil
+	}
+	return after
+}
+
+// askOf returns the CPU and the memory that a task asks for.
+func (iter *BinPackIterator) askOf(task *structs.Task) *structs.AllocatedTaskResources {
+	resources := &structs.AllocatedTaskResources{
+		Cpu: structs.AllocatedCpuResources{
+			CpuShares: int64(task.Resources.CPU),
+		},
+		Memory: structs.AllocatedMemoryResources{
+			MemoryMB: int64(task.Resources.MemoryMB),
+		},
+	}
+	if iter.memoryOversubscription {
+		resources.Memory.MemoryMaxMB = int64(task.Resources.MemoryMaxMB)
+	}
+	return resources
+}
+
+// score adds the score of the node with the resources in use on it.
+func (iter *BinPackIterator) score(option *RankedNode, util *structs.ComparableResources) {
+	normalizedFit := iter.scoreFit(option.Node, util) / binPackingMaxFitScore
+	option.Scores = append(option.Scores, normalizedFit)
+	iter.ctx.Metrics().ScoreNode(option.Node, "binpack", normalizedFit)
 }
 
 // deviceAllocatorAfterPreemption returns a device allocator of node for a
@@ -234,6 +297,18 @@ OUTER:
 		if err != nil {
 			iter.ctx.Logger().Named("binpack").Error("failed retrieving proposed allocations", "error", err)
 			continue
+		}
+
+		// What is updated in place and uses no more than before fits where it
+		// runs, also on a node that has less by now
+		if resources := iter.updateInPlace(); resources != nil {
+			for _, task := range iter.taskGroup.Tasks {
+				option.SetTaskResources(task, resources.Tasks[task.Name])
+			}
+			_, _, util, _ := structs.AllocsFit(option.Node,
+				append(proposed, &structs.Allocation{AllocatedResources: resources}), nil, false)
+			iter.score(option, util)
+			return option
 		}
 
 		// Index the existing network usage.
@@ -386,17 +461,7 @@ OUTER:
 
 		for _, task := range iter.taskGroup.Tasks {
 			// Allocate the resources
-			taskResources := &structs.AllocatedTaskResources{
-				Cpu: structs.AllocatedCpuResources{
-					CpuShares: int64(task.Resources.CPU),
-				},
-				Memory: structs.AllocatedMemoryResources{
-					MemoryMB: int64(task.Resources.MemoryMB),
-				},
-			}
-			if iter.memoryOversubscription {
-				taskResources.Memory.MemoryMaxMB = int64(task.Resources.MemoryMaxMB)
-			}
+			taskResources := iter.askOf(task)
 
 			// Check if we need a network resource
 			if len(task.Resources.Networks) > 0 {
@@ -565,10 +630,7 @@ OUTER:
 		}
 
 		// Score the fit normally otherwise
-		fitness := iter.scoreFit(option.Node, util)
-		normalizedFit := fitness / binPackingMaxFitScore
-		option.Scores = append(option.Scores, normalizedFit)
-		iter.ctx.Metrics().ScoreNode(option.Node, "binpack", normalizedFit)
+		iter.score(option, util)
 
 		// Score the device affinity
 		if totalDeviceAffinityWeight != 0 {

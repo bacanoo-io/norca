@@ -41,6 +41,11 @@ type SelectOptions struct {
 	Preempt        bool
 	AllocName      string
 
+	// Update is the allocation that is updated in place on the node of the
+	// stack. As long as it uses no more than before, it is not asked whether
+	// the node has room for it: it runs there. The constraints are checked.
+	Update *structs.Allocation
+
 	// NodeFilter, when set, is a hard filter on the nodes of the stack and
 	// on PreferredNodes: only a node it admits is selected. The nodes it
 	// excludes are reported under NodeFilterName when no node is found. The
@@ -48,6 +53,12 @@ type SelectOptions struct {
 	// allocations are never moved (Norca, placement hint of the rebalancer).
 	NodeFilter     func(*structs.Node) bool
 	NodeFilterName string
+}
+
+// holdsDevices returns whether the devices of the group are those that the updated
+// allocation has: other requests are no update in place.
+func (o *SelectOptions) holdsDevices() bool {
+	return o != nil && o.Update != nil && o.Update.AllocatedResources != nil
 }
 
 // GenericStack is the Stack used for the Generic scheduler. It is
@@ -178,6 +189,8 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 	s.taskGroupConstraint.SetConstraints(tgConstr.constraints)
 	s.taskGroupDeviceKinds.SetTaskGroup(tg)
 	s.taskGroupDevices.SetTaskGroup(tg)
+	s.taskGroupDeviceKinds.held = options.holdsDevices()
+	s.taskGroupDevices.held = options.holdsDevices()
 	s.taskGroupHostVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	if len(tg.Networks) > 0 {
@@ -192,8 +205,10 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 	s.taskGroupNetPolicy.SetTaskGroup(tg)
 	s.wrappedChecks.SetTaskGroup(tg.Name)
 	s.binPack.SetTaskGroup(tg)
+	s.binPack.update = nil
 	if options != nil {
 		s.binPack.evict = options.Preempt
+		s.binPack.update = options.Update
 	}
 	s.jobAntiAff.SetTaskGroup(tg)
 	if options != nil {
@@ -440,6 +455,8 @@ func (s *SystemStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ran
 	s.taskGroupConstraint.SetConstraints(tgConstr.constraints)
 	s.taskGroupDeviceKinds.SetTaskGroup(tg)
 	s.taskGroupDevices.SetTaskGroup(tg)
+	s.taskGroupDeviceKinds.held = options.holdsDevices()
+	s.taskGroupDevices.held = options.holdsDevices()
 	s.taskGroupHostVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	if len(tg.Networks) > 0 {
@@ -455,6 +472,10 @@ func (s *SystemStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ran
 	s.allocAffinityTracker.SetTaskGroup(tg)
 	s.allocAffinityConstraint.SetTaskGroup(tg)
 	s.binPack.SetTaskGroup(tg)
+	s.binPack.update = nil
+	if options != nil {
+		s.binPack.update = options.Update
+	}
 
 	if contextual, ok := s.quota.(ContextualIterator); ok {
 		contextual.SetTaskGroup(tg)

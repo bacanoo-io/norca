@@ -1313,6 +1313,10 @@ type DeviceKindChecker struct {
 	// kinds are the requested devices, without the constraints on what the
 	// computed class does not contain
 	kinds []*structs.RequestedDevice
+
+	// held says that the group is updated in place and has its devices, also
+	// when the node does not report them any more
+	held bool
 }
 
 // NewDeviceKindChecker creates a DeviceKindChecker
@@ -1334,6 +1338,9 @@ func (c *DeviceKindChecker) SetTaskGroup(tg *structs.TaskGroup) {
 }
 
 func (c *DeviceKindChecker) Feasible(option *structs.Node) bool {
+	if c.held {
+		return true
+	}
 	for _, kind := range c.kinds {
 		if option.NodeResources == nil || !slices.ContainsFunc(option.NodeResources.Devices, func(d *structs.NodeDeviceResource) bool {
 			return nodeDeviceMatches(c.ctx, d, kind)
@@ -1367,6 +1374,10 @@ type DeviceChecker struct {
 	// the requests of group: several requests can take long to match.
 	answers map[string]deviceAnswer
 	group   *structs.TaskGroup
+
+	// held says that the group is updated in place and has its devices, also
+	// when they are not healthy any more
+	held bool
 }
 
 type deviceAnswer struct {
@@ -1420,6 +1431,9 @@ func offerKey(node *structs.Node) string {
 }
 
 func (c *DeviceChecker) Feasible(option *structs.Node) bool {
+	if c.held {
+		return true
+	}
 	ok, reason := c.hasDevices(option)
 	if c.requiresDevices {
 		c.ctx.Eligibility().SetDevices(ok, c.group.Name, option.ComputedClass)
