@@ -1315,6 +1315,10 @@ func (n *nomadFSM) applyPlanResults(msgType structs.MessageType, buf []byte, ind
 	// before the plan
 	reduced := n.quotasReducedInPlace(&req)
 
+	// The allocations that go on with other meta, as a separate rule selected them
+	// before the plan
+	metaChanged := n.metaChangedInPlace(&req)
+
 	if err := n.state.UpsertPlanResults(msgType, index, &req); err != nil {
 		n.logger.Error("ApplyPlan failed", "error", err)
 		return err
@@ -1332,7 +1336,7 @@ func (n *nomadFSM) applyPlanResults(msgType structs.MessageType, buf []byte, ind
 	// (Norca) Unblock evals waiting for a required colocate rule on the
 	// namespaces the plan placed allocations in.
 	n.unblockAllocAffinityForPlanResults(&req, index)
-	n.unblockSeparateForPlanResults(&req, index)
+	n.unblockSeparateForPlanResults(&req, metaChanged, index)
 	return nil
 }
 

@@ -466,6 +466,8 @@ BUG FIXES:
 
 * scheduler: A job with a required `colocate` or `separate` rule whose selector has a key with a slash, such as `example.com/role`, is tried again when an allocation is placed or ends in the namespace of the rule. The part before the slash was taken for the namespace. When a key could be read as one, as in `team/role`, the placement metrics show the rule with a slash before it.
 
+* scheduler: A job that a required `separate` rule keeps from being placed is tried again when an update in place takes away the meta by which the rule selects the neighbour. It waited until the neighbour ended or something unrelated changed.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

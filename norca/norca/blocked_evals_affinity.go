@@ -5,6 +5,7 @@ package norca
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 
@@ -134,14 +135,57 @@ func (b *BlockedEvals) UnblockSeparated(ended []*structs.Allocation, index uint6
 	}
 }
 
+// metaChangedInPlace returns the allocations that the plan updates in place to a job
+// with other meta, as they are before the plan. For a rule that selected one by the meta
+// it had, this is its end. It has to be called before the plan is written.
+func (n *nomadFSM) metaChangedInPlace(req *structs.ApplyPlanResultsRequest) []*structs.Allocation {
+	if !n.blockedEvals.Enabled() {
+		return nil
+	}
+	var changed []*structs.Allocation
+	for _, allocs := range [][]*structs.Allocation{req.AllocsUpdated, req.Alloc} {
+		for _, alloc := range allocs {
+			if alloc == nil || alloc.TerminalStatus() {
+				continue // unblockSeparateForPlanResults has those that end
+			}
+			existing, err := n.state.AllocByID(nil, alloc.ID)
+			if err != nil {
+				n.logger.Error("looking up an updated allocation failed", "alloc_id", alloc.ID, "error", err)
+				continue
+			}
+			if existing == nil || existing.TerminalStatus() {
+				continue
+			}
+			job := alloc.Job
+			if job == nil {
+				job = req.Job
+			}
+			if !sameSelectedMeta(existing.Job, job, alloc.TaskGroup) {
+				changed = append(changed, existing)
+			}
+		}
+	}
+	return changed
+}
+
+// sameSelectedMeta reports whether the group has the same meta in both jobs, and the jobs
+// have too. What is not known is not the same.
+func sameSelectedMeta(a, b *structs.Job, group string) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	groupA, groupB := a.LookupTaskGroup(group), b.LookupTaskGroup(group)
+	return groupA != nil && groupB != nil && maps.Equal(a.Meta, b.Meta) && maps.Equal(groupA.Meta, groupB.Meta)
+}
+
 // unblockSeparateForPlanResults unblocks the evaluations waiting for a required
-// separate rule on the allocations that the plan stops, preempts or marks lost. No
-// client reports the end of a lost one.
-func (n *nomadFSM) unblockSeparateForPlanResults(req *structs.ApplyPlanResultsRequest, index uint64) {
+// separate rule on the allocations that the plan stops, preempts or marks lost, and on
+// those that changed their meta in place. No client reports the end of a lost one.
+func (n *nomadFSM) unblockSeparateForPlanResults(req *structs.ApplyPlanResultsRequest, metaChanged []*structs.Allocation, index uint64) {
 	if !n.blockedEvals.Enabled() {
 		return
 	}
-	var ended []*structs.Allocation
+	ended := metaChanged
 	for _, id := range allocsEndedByPlan(req) {
 		alloc, err := n.state.AllocByID(nil, id)
 		if err != nil {

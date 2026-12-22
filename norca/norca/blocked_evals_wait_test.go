@@ -390,11 +390,12 @@ func TestBlockedEvals_MissedWakeUp(t *testing.T) {
 
 // A job is kept out of a rack by a required separate rule: the neighbour runs there
 // on a node of a class that the job excludes. Its end changes no node that the job
-// can use. The neighbour ends, or its node is lost and a plan marks it so.
+// can use. The neighbour ends, or its node is lost and a plan marks it so, or an update
+// in place takes away what the rule selects it by.
 func TestBlockedEvals_WokenByEndOfNeighbour(t *testing.T) {
 	ci.Parallel(t)
 	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeSystem} {
-		for _, end := range []string{"ended", "lost"} {
+		for _, end := range []string{"ended", "lost", "updated"} {
 			t.Run(jobType+" "+end, func(t *testing.T) {
 				ci.Parallel(t)
 				w := newWaitServer(t)
@@ -411,6 +412,9 @@ func TestBlockedEvals_WokenByEndOfNeighbour(t *testing.T) {
 				}
 				db := on(affJob("db"), "db")
 				db.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{}
+				for _, task := range db.TaskGroups[0].Tasks {
+					task.Meta = map[string]string{"app": "task"} // not touched by the meta of the job
+				}
 				w.register(db)
 				w.placed(db)
 
@@ -431,11 +435,19 @@ func TestBlockedEvals_WokenByEndOfNeighbour(t *testing.T) {
 				}
 				must.Eq(t, 1, w.s.blockedEvals.Stats().TotalBlocked)
 
-				if end == "ended" {
-					done := affLiveAllocs(t, w.s, db)[0].Copy()
+				neighbour := affLiveAllocs(t, w.s, db)[0]
+				switch end {
+				case "ended":
+					done := neighbour.Copy()
 					done.ClientStatus = structs.AllocClientStatusComplete
 					w.apply(structs.AllocClientUpdateRequestType, &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{done}})
-				} else {
+				case "updated":
+					next := db.Copy()
+					next.Meta = map[string]string{"app": "other"}
+					w.register(next)
+					w.settled(next)
+					must.Eq(t, neighbour.ID, affLiveAllocs(t, w.s, db)[0].ID)
+				default:
 					must.NoError(t, w.s.RPC("Node.UpdateStatus", &structs.NodeUpdateStatusRequest{NodeID: other.ID, Status: structs.NodeStatusDown,
 						WriteRequest: structs.WriteRequest{Region: "global", AuthToken: other.SecretID}}, &structs.NodeUpdateResponse{}))
 				}
@@ -467,6 +479,17 @@ func TestFSM_EndOfNeighbour_Unblocks(t *testing.T) {
 			req.AllocsStopped = []*structs.AllocationDiff{{ID: a.ID, ClientStatus: status, DesiredDescription: "test"}}
 		})
 	}
+	// The plan has the job once, not in each allocation.
+	update := func(change func(*structs.Job)) func(*structs.Allocation) (structs.MessageType, any) {
+		return plan(func(req *structs.ApplyPlanResultsRequest, a *structs.Allocation) {
+			req.Job = a.Job.Copy()
+			req.Job.Version++
+			req.Job.JobModifyIndex++
+			change(req.Job)
+			a.Job = nil
+			req.AllocsUpdated = []*structs.Allocation{a}
+		})
+	}
 	const rule, elsewhere = "separate {app=db} by ${meta.rack}", "separate {data/app=db} by ${meta.rack}"
 	const others = "separate {app=web} by ${meta.rack}"
 	for _, tc := range []struct {
@@ -493,9 +516,11 @@ func TestFSM_EndOfNeighbour_Unblocks(t *testing.T) {
 		{"preempted", rule, "running", plan(func(req *structs.ApplyPlanResultsRequest, a *structs.Allocation) {
 			req.AllocsPreempted = []*structs.AllocationDiff{{ID: a.ID, PreemptedByAllocation: "other"}}
 		}), true},
-		{"updated by a plan", rule, "running", plan(func(req *structs.ApplyPlanResultsRequest, a *structs.Allocation) {
-			req.AllocsUpdated = []*structs.Allocation{a}
-		}), false},
+		{"updated by a plan", rule, "running", update(func(*structs.Job) {}), false},
+		{"updated by a plan, the meta of the job", rule, "running", update(func(j *structs.Job) { j.Meta["app"] = "x" }), true},
+		{"updated by a plan, the meta of the group", rule, "running", update(func(j *structs.Job) { j.TaskGroups[0].Meta["app"] = "x" }), true},
+		{"updated by a plan, another selector", others, "running", update(func(j *structs.Job) { delete(j.Meta, "app") }), false},
+		{"ended before the update", rule, "complete", update(func(j *structs.Job) { delete(j.Meta, "app") }), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fsm := testFSM(t)
