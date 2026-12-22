@@ -5,6 +5,7 @@ package check
 
 import (
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -55,14 +56,23 @@ func succeeded(a *structs.Allocation) bool {
 
 // done returns how many allocations of the group are not live and need no
 // replacement: the work of a batch job that is done, and what failed as often
-// as the reschedule block allows.
+// as the reschedule block allows. One that gave up stays so in a newer version
+// with the same tasks, also when the job was purged in between.
 func (c *Cluster) done(job *structs.Job, tg *structs.TaskGroup) (finished, gaveUp int) {
 	for _, a := range c.Allocs {
-		if a.Namespace != job.Namespace || a.JobID != job.ID || a.TaskGroup != tg.Name || !sameVersion(a, job) {
+		if a.Namespace != job.Namespace || a.JobID != job.ID || a.TaskGroup != tg.Name {
+			continue
+		}
+		same := sameVersion(a, job)
+		old := groupOf(a.Job, tg.Name)
+		if !same && (old == nil || !reflect.DeepEqual(old.Tasks, tg.Tasks)) {
 			continue
 		}
 		switch {
 		case succeeded(a):
+			if !same {
+				continue
+			}
 			finished++
 		case a.ClientStatus == "failed" && a.DesiredStatus == "run" && a.NextAllocation == "" && !tg.ReschedulePolicy.Unlimited:
 			gaveUp++

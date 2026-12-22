@@ -138,6 +138,10 @@ type Sim struct {
 	// finding: what follows from it is not another defect.
 	blamed map[check.JobKey]string
 
+	// refused maps a job to the last known finding for which the applier
+	// refused a plan of it, for the rest of the run.
+	refused map[check.JobKey]string
+
 	// unwatched maps the nodes on which a job is missing without an
 	// evaluation that waits for them to why it is missing.
 	unwatched map[unwatched]string
@@ -162,7 +166,7 @@ func newSim(r *Runner, s Scenario) *Sim {
 	}
 	sim := &Sim{
 		State: store, Scenario: s, Config: r.Config, t: r.t, trace: r.Trace, applier: r.NewApplier(), index: 10,
-		evals: map[string]int{}, blamed: map[check.JobKey]string{}, unwatched: map[unwatched]string{}, movedCores: map[string]bool{}, Report: Report{Known: map[string]int{}},
+		evals: map[string]int{}, blamed: map[check.JobKey]string{}, refused: map[check.JobKey]string{}, unwatched: map[unwatched]string{}, movedCores: map[string]bool{}, Report: Report{Known: map[string]int{}},
 	}
 	sim.must(store.SchedulerSetConfig(sim.Next(), &structs.SchedulerConfiguration{
 		SchedulerAlgorithm: structs.SchedulerAlgorithm(cmp.Or(s.Cluster.Algorithm, "binpack")),
@@ -202,7 +206,8 @@ func (s *Sim) Add(violations ...check.Violation) {
 			id := s.Config.Known[i].ID
 			s.Report.Known[id]++
 			if v.Rule == check.RuleAccepted {
-				s.blamed[check.JobKey{Namespace: v.Namespace, ID: v.Job}] = id
+				key := check.JobKey{Namespace: v.Namespace, ID: v.Job}
+				s.blamed[key], s.refused[key] = id, id
 			}
 			continue
 		}
@@ -758,7 +763,10 @@ func (w *worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.
 		s.Add(check.QuotaGrowth(before, after)...)
 		s.Add(check.Placements(before, after)...)
 		s.Add(check.Updates(before, after, plan.Job)...)
-		s.Add(check.Places(before, after, plan.Job, time.Now())...)
+		if full {
+			// Else the new one may be there and the stop of the old one refused
+			s.Add(check.Places(before, after, plan.Job, time.Now())...)
+		}
 	}
 
 	if result.RefreshIndex == 0 {

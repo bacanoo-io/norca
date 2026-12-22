@@ -1,0 +1,176 @@
+{
+  "Seed": 75,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node0",
+        "DC": "",
+        "CPU": 400,
+        "MemoryMB": 1024,
+        "DiskMB": 78
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "dc3",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "arm64",
+          "zone.level": "2"
+        },
+        "Meta": {
+          "rack": "r4"
+        },
+        "CPU": 1000,
+        "Cores": 1,
+        "MemoryMB": 1024,
+        "DiskMB": 10000
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node3",
+        "DC": "dc3",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "arm64",
+          "zone.level": "6"
+        },
+        "Meta": {
+          "rack": "r3"
+        },
+        "CPU": 3000,
+        "Cores": 3,
+        "MemoryMB": 1536,
+        "DiskMB": 10000,
+        "MinDynamicPort": 21000,
+        "MaxDynamicPort": 21005
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app2",
+        "Pool": "default",
+        "DCs": [
+          "dc3"
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 512
+              }
+            ]
+          },
+          {
+            "Name": "g2",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 512
+              }
+            ],
+            "MaxDisconnect": 10000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job1",
+        "Type": "batch",
+        "Priority": 50,
+        "App": "app2",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 5,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64
+              },
+              {
+                "Name": "side",
+                "Hook": "prestart",
+                "Sidecar": true,
+                "CPU": 100,
+                "MemoryMB": 64
+              }
+            ],
+            "MaxDisconnect": 60000000000
+          },
+          {
+            "Name": "g2",
+            "Count": 4,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 128
+              }
+            ],
+            "StaticPorts": [
+              8000
+            ],
+            "Colocate": [
+              {
+                "App": "app2"
+              }
+            ],
+            "Reschedule": {
+              "Delay": 0,
+              "Function": "",
+              "Off": true
+            }
+          },
+          {
+            "Name": "g3",
+            "Count": 2,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 128
+              }
+            ],
+            "StopAfter": 90000000000
+          }
+        ]
+      },
+      "Hold": true
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node1"
+    },
+    {
+      "Kind": "clients",
+      "Share": 100
+    },
+    {
+      "Kind": "alloc-fail",
+      "Share": 100
+    }
+  ]
+}
