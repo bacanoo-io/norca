@@ -1006,7 +1006,7 @@ func (a *allocNameIndex) NextCanaries(n uint, existing, destructive allocSet) []
 
 	// Create a name index
 	existingNames := existing.nameSet()
-	used := structs.Bitmap(slices.Clone(a.b))
+	used := slices.Clone(a.b)
 
 	// First select indexes from the allocations that are undergoing
 	// destructive updates. This way we avoid duplicate names as they will get
