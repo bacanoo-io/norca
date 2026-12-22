@@ -147,7 +147,6 @@ func TestReconciler_Review_SecondDisconnectWaitsAgain(t *testing.T) {
 // canary is disconnected: the three old allocations stay.
 func TestReconciler_Review_DisconnectedCanaryStopsNoOther(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-004", "a canary on a disconnected client makes an old allocation stop")
 	v1 := rvJob(3, rvMaxDisconnect(time.Hour), rvUpdate(1, 1))
 	v2 := rvNext(v1)
 	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1})
@@ -160,7 +159,6 @@ func TestReconciler_Review_DisconnectedCanaryStopsNoOther(t *testing.T) {
 // The same when the client of the canary comes back.
 func TestReconciler_Review_ReconnectingCanaryStopsNoOther(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-004", "a canary that reconnects makes an old allocation stop")
 	v1 := rvJob(3, rvMaxDisconnect(time.Hour), rvUpdate(1, 1))
 	v2 := rvNext(v1)
 	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1})
@@ -175,7 +173,6 @@ func TestReconciler_Review_ReconnectingCanaryStopsNoOther(t *testing.T) {
 // is placed. Without it the deployment can not be promoted.
 func TestReconciler_Review_StoppedCanaryIsReplaced(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-005", "a stopped canary still counts as one, and no other is placed")
 	v1 := rvJob(3, rvUpdate(1, 1))
 	v2 := rvNext(v1)
 	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1})
@@ -811,7 +808,6 @@ func TestServiceSched_Review_CancelledFollowupOfUnknown(t *testing.T) {
 // has 1 canary again.
 func TestServiceSched_Review_CanaryAfterLackOfNodes(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-005", "a canary that found no node is not placed when a node joins")
 	h, nodes, v1 := rvHarness(t, 2, rvJob(1, rvUpdate(1, 1)))
 	old := rvAlloc(v1, 0)
 	old.NodeID = nodes[0].ID

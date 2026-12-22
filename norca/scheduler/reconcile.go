@@ -481,6 +481,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 		lost = lost.difference(stop)
 		disconnecting = disconnecting.difference(stop)
 		reconnecting = reconnecting.difference(stop)
+		canaries = canaries.difference(stop)
 		ignore = ignore.difference(stop)
 		rescheduleNow = rescheduleNow.difference(stop)
 		rescheduleLater = slices.DeleteFunc(rescheduleLater, func(later *delayedRescheduleInfo) bool {
@@ -771,14 +772,17 @@ func (a *allocReconciler) cancelUnneededCanaries(original allocSet, desiredChang
 		}
 
 		canaries = all.fromKeys(canaryIDs)
-		untainted, migrate, lost, _, _, _ := canaries.filterByTainted(a.taintedNodes, a.supportsDisconnectedClients, a.now)
+		untainted, migrate, lost, disconnecting, reconnecting, _ := canaries.filterByTainted(a.taintedNodes, a.supportsDisconnectedClients, a.now)
 		// We don't add these stops to desiredChanges because the deployment is
 		// still active. DesiredChanges is used to report deployment progress/final
 		// state. These transient failures aren't meaningful.
 		a.markStop(migrate, "", allocMigrating)
 		a.markStop(lost, structs.AllocClientStatusLost, allocLost)
 
-		canaries = untainted
+		// (Norca) One that is stopped does not count any more, or no other one
+		// would take its place. One whose client has just been disconnected, or
+		// is back, does.
+		canaries = filterByServerTerminal(untainted).union(disconnecting, reconnecting)
 		all = all.difference(migrate, lost)
 	}
 
