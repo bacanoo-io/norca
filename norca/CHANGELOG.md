@@ -448,6 +448,8 @@ BUG FIXES:
 
 * autoscaling: A check with a query window longer than `metrics_window` reads the average over the allocations, as one with a short window does. It read the average over the intervals of 30 seconds, which was too high after a scale up: the few allocations of before counted as much as the many after it.
 
+* autoscaling: The `sum` of a usage is the average multiplied by the average number of allocations that ran in the query window. It was multiplied by the number that runs now, so with a cooldown shorter than the query window one scale up asked for the next one.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

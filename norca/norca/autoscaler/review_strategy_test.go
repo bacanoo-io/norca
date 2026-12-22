@@ -287,7 +287,6 @@ func TestReviewMetrics_Table(t *testing.T) {
 // allocations that started a moment ago add no usage to it.
 func TestReviewMetrics_SumAfterScaleUp(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-014", "a sum multiplies the average of the window with the allocations that run now")
 	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
 	c := newUsageCollector()
 	c.setActive(true, time.Minute, h.clock.Now())
@@ -299,6 +298,32 @@ func TestReviewMetrics_SumAfterScaleUp(t *testing.T) {
 	apm := &usageAPM{collector: c, state: h.deps.State, target: key, now: h.clock.Now}
 	r := sdk.TimeRange{From: h.clock.Now().Add(-time.Minute), To: h.clock.Now()}
 	must.Eq(t, 200.0, queryValue(t, apm, r, "taskgroup_sum_cpu-allocated"))
-	aliasSetRunning(h, 10)
-	must.Eq(t, 200.0, queryValue(t, apm, r, "taskgroup_sum_cpu-allocated"))
+	for range 8 {
+		h.addAllocSince(h.clock.Now().Add(-6 * time.Second))
+	}
+	// 2 ran the whole minute, 8 for a tenth of it.
+	must.InDelta(t, 280, queryValue(t, apm, r, "taskgroup_sum_cpu-allocated"), 1e-9)
+	// The range of a check with an offset ended before they started.
+	before := sdk.TimeRange{From: r.From.Add(-10 * time.Second), To: r.To.Add(-10 * time.Second)}
+	must.Eq(t, 200.0, queryValue(t, apm, before, "taskgroup_sum_cpu-allocated"))
+	// So did an instant of before, while one of now sees them all.
+	instant := sdk.TimeRange{From: before.To, To: before.To}
+	must.Eq(t, 200.0, queryValue(t, apm, instant, "taskgroup_sum_cpu-allocated"))
+	instant = sdk.TimeRange{From: r.To, To: r.To}
+	must.Eq(t, 1000.0, queryValue(t, apm, instant, "taskgroup_sum_cpu-allocated"))
+	// How many ran in a range above 15 minutes is not known: those of now.
+	long := sdk.TimeRange{From: r.To.Add(-time.Hour), To: r.To}
+	must.Eq(t, 1000.0, queryValue(t, apm, long, "taskgroup_sum_cpu-allocated"))
+}
+
+// addAllocSince adds an allocation that runs since the time.
+func (h *harness) addAllocSince(start time.Time) {
+	h.t.Helper()
+	id := h.addAlloc(structs.AllocClientStatusRunning)
+	alloc, err := h.store.AllocByID(nil, id)
+	must.NoError(h.t, err)
+	alloc = alloc.Copy()
+	alloc.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateRunning, StartedAt: start}}
+	h.index++
+	must.NoError(h.t, h.store.UpdateAllocsFromClient(structs.MsgTypeTestSetup, h.index, []*structs.Allocation{alloc}))
 }

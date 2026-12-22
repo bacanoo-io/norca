@@ -6,6 +6,7 @@ package autoscaler
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -140,11 +141,11 @@ func (u *usageAPM) Query(q string, r sdk.TimeRange) (sdk.TimestampedMetrics, err
 	case usageOpMax:
 		value = agg.max
 	case usageOpSum:
-		n, err := u.runningAllocs(query.key)
+		n, err := u.averageAllocs(query.key, r)
 		if err != nil {
 			return nil, err
 		}
-		value = agg.avg * float64(n)
+		value = agg.avg * n
 	default:
 		value = agg.avg
 	}
@@ -351,23 +352,52 @@ func (u *usageAPM) parseQuery(q string) (*usageQuery, error) {
 	return query, nil
 }
 
-// runningAllocs counts the running allocations of a task group.
-func (u *usageAPM) runningAllocs(key targetKey) (int, error) {
-	store := u.state()
-	if store == nil {
-		return 0, fmt.Errorf("state store not available")
-	}
-	allocs, err := store.AllocsByJob(nil, key.namespace, key.job, false)
+// averageAllocs returns the average number of allocations of a task group that
+// ran in the range, which its usage was measured on; of an instant query those that
+// ran at that moment. When that is not known (averageRunning, or the allocations
+// were removed from the state) it is the number that runs now.
+func (u *usageAPM) averageAllocs(key targetKey, r sdk.TimeRange) (float64, error) {
+	allocs, err := u.allocs(key)
 	if err != nil {
 		return 0, err
 	}
+	from := r.From
+	if !from.Before(r.To) {
+		from = r.To.Add(-time.Nanosecond)
+	}
+	if avg, ok := averageRunning(allocs, from, r.To); ok && avg > 0 {
+		return avg, nil
+	}
+	return float64(countRunning(allocs)), nil
+}
+
+// runningAllocs counts the running allocations of a task group.
+func (u *usageAPM) runningAllocs(key targetKey) (int, error) {
+	allocs, err := u.allocs(key)
+	return countRunning(allocs), err
+}
+
+func countRunning(allocs []*structs.Allocation) int {
 	n := 0
 	for _, a := range allocs {
-		if a.TaskGroup == key.group && a.ClientStatus == structs.AllocClientStatusRunning {
+		if a.ClientStatus == structs.AllocClientStatusRunning {
 			n++
 		}
 	}
-	return n, nil
+	return n
+}
+
+// allocs returns the allocations of a task group.
+func (u *usageAPM) allocs(key targetKey) ([]*structs.Allocation, error) {
+	store := u.state()
+	if store == nil {
+		return nil, fmt.Errorf("state store not available")
+	}
+	allocs, err := store.AllocsByJob(nil, key.namespace, key.job, false)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(allocs, func(a *structs.Allocation) bool { return a.TaskGroup != key.group }), nil
 }
 
 // queuedAllocs counts the instances of a task group that wait for a

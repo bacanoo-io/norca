@@ -284,12 +284,22 @@ const maxRunningAverageWindow = 15 * time.Minute
 // belongs to. It is false when it cannot be told: an object target, an empty
 // range or one longer than maxRunningAverageWindow.
 func (t *targetState) runningAverage(from, to time.Time) (float64, bool) {
+	if t.instances == nil {
+		return 0, false
+	}
+	return averageRunning(t.instances, from, to)
+}
+
+// averageRunning returns how many of the allocations ran on average over
+// [from, to]; it is false for an empty range or one longer than
+// maxRunningAverageWindow.
+func averageRunning(allocs []*structs.Allocation, from, to time.Time) (float64, bool) {
 	window := to.Sub(from)
-	if t.instances == nil || window <= 0 || window > maxRunningAverageWindow {
+	if window <= 0 || window > maxRunningAverageWindow {
 		return 0, false
 	}
 	var total time.Duration
-	for _, alloc := range t.instances {
+	for _, alloc := range allocs {
 		start, end, ok := runningInterval(alloc, from, to)
 		if !ok {
 			continue
