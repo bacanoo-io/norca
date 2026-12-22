@@ -387,7 +387,6 @@ func TestReviewCluster_QueryTable(t *testing.T) {
 // "no data", as one on a group or on an operator's value is.
 func TestReviewCluster_NoSamplesIsNoData(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-024", "a cluster gauge without samples is a failed query, not a lack of data")
 	var calls []gaugeCall
 	apm := &clusterAPM{history: fakeGauges(0, 0, 0, &calls)}
 	_, err := apm.Query("cluster.cpu_used?dc=a&pool=p", reviewLastMinute(reviewStart))

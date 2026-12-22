@@ -32,6 +32,7 @@ var (
 	// does not exist or is unavailable.
 	errTargetNotFound = errors.New("target not found")
 	errNoMetrics      = errors.New("no metrics available")
+	errNoSamples      = errors.New("no samples")
 )
 
 type checker interface {

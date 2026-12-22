@@ -121,8 +121,8 @@ func (c *clusterAPM) Query(q string, r sdk.TimeRange) (sdk.TimestampedMetrics, e
 		return nil, fmt.Errorf("%s: %w", q, err)
 	}
 	if samples == 0 {
-		return nil, fmt.Errorf("%s: no samples for %s (is the metrics store enabled, and is there a ready node there?)",
-			q, describeSeries(query))
+		return nil, fmt.Errorf("%s: %w for %s (is the metrics store enabled, and is there a ready node there?)",
+			q, errNoSamples, describeSeries(query))
 	}
 	value := avg
 	if query.max {

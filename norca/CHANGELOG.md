@@ -392,6 +392,8 @@ BUG FIXES:
 
 * scaling: The quota ceiling of a `batch` group counts the allocations that finished: they keep their place in the count, and use nothing of the quota.
 
+* scaling: a check on a cluster metric (`source = "norca"`) without samples counts as a check without data: it is shown as `no data`, and the `ScalingCheckNoData` event is published for it.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

@@ -158,7 +158,7 @@ func TestEvaluator_NoDataOnFailRecorded(t *testing.T) {
 func TestIsNoData(t *testing.T) {
 	ci.Parallel(t)
 
-	for _, err := range []error{errNoUsage, errNoMetrics, errNoReportedValue, fmt.Errorf("x: %w", errNoMetrics)} {
+	for _, err := range []error{errNoUsage, errNoMetrics, errNoReportedValue, errNoSamples, fmt.Errorf("x: %w", errNoMetrics)} {
 		must.True(t, isNoData(err))
 	}
 	for _, err := range []error{nil, ErrInsufficientData, errors.New("boom")} {
