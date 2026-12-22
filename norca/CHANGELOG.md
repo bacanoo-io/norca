@@ -438,6 +438,8 @@ BUG FIXES:
 
 * autoscaler: Work with reserved `cores` that its quota can take on some nodes, which have no room, asks for new nodes. A quota counts reserved cores with the MHz they have on a node, and such work was taken for work that waits for the quota.
 
+* client: The agent does not start with a negative `cpu`, `memory` or `disk` in the `reserved` block of its client configuration. Such a value was accepted and counted as 0.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

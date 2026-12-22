@@ -507,6 +507,30 @@ func TestIsValidConfig(t *testing.T) {
 			err: `reserved.reserved_ports "3-2147483647" invalid: port must be < 65536 but found 2147483647`,
 		},
 		{
+			name: "NegativeReservedCPU",
+			conf: Config{
+				DataDir: dataDir,
+				Client:  &ClientConfig{Enabled: true, Reserved: &Resources{CPU: -1}},
+			},
+			err: "reserved.cpu must not be negative, but is -1",
+		},
+		{
+			name: "NegativeReservedMemory",
+			conf: Config{
+				DataDir: dataDir,
+				Client:  &ClientConfig{Enabled: true, Reserved: &Resources{MemoryMB: -1}},
+			},
+			err: "reserved.memory must not be negative, but is -1",
+		},
+		{
+			name: "NegativeReservedDisk",
+			conf: Config{
+				DataDir: dataDir,
+				Client:  &ClientConfig{Enabled: true, Reserved: &Resources{DiskMB: -1}},
+			},
+			err: "reserved.disk must not be negative, but is -1",
+		},
+		{
 			name: "BadHostNetworkReservedPorts",
 			conf: Config{
 				Client: &ClientConfig{

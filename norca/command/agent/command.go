@@ -436,6 +436,20 @@ func (c *Command) IsValidConfig(config, cmdConfig *Config) bool {
 		return false
 	}
 
+	for _, r := range []struct {
+		name  string
+		value int
+	}{
+		{"cpu", config.Client.Reserved.CPU},
+		{"memory", config.Client.Reserved.MemoryMB},
+		{"disk", config.Client.Reserved.DiskMB},
+	} {
+		if r.value < 0 {
+			c.Ui.Error(fmt.Sprintf("reserved.%s must not be negative, but is %d", r.name, r.value))
+			return false
+		}
+	}
+
 	if ports := config.Client.Reserved.ReservedPorts; ports != "" {
 		if _, err := structs.ParsePortRanges(ports); err != nil {
 			c.Ui.Error(fmt.Sprintf("reserved.reserved_ports %q invalid: %v", ports, err))
