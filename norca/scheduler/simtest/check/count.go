@@ -204,12 +204,20 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 		}
 	}
 
-	excused := 0
+	// A new allocation takes the lowest free index. When a higher one was free too, that
+	// one is missing in place of the index that was left out.
+	excused, unplaced, filled := 0, 0, 0
 	for index := range tg.Count {
-		if names[index] == 0 && c.leftOut(job, tg, index) {
+		switch leftOut, waits, was := c.leftOut(job, tg, index); {
+		case names[index] > 0 && was:
+			filled++
+		case names[index] == 0 && leftOut:
 			excused++
+		case names[index] == 0 && waits:
+			unplaced++
 		}
 	}
+	excused += min(unplaced, filled)
 	for _, a := range above[min(excused, len(above)):] {
 		add("index", "%s is live, the count is %d", a.Name, tg.Count)
 	}
@@ -245,19 +253,28 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 // leftOut returns whether an index of the group may be missing while a higher one
 // is live: its last allocation failed and was stopped as one too many, it did its work
 // in an older version of a batch job, or it was lost or had to migrate before the job
-// changed, when nothing could replace it. Or it had none when the job changed.
-func (c *Cluster) leftOut(job *structs.Job, tg *structs.TaskGroup, index int) bool {
+// changed, when nothing could replace it. Or it had none when the job changed. waits is
+// whether the last allocation was lost or had to migrate and has no replacement, and was
+// whether the index was missing in this way at a change of the job.
+func (c *Cluster) leftOut(job *structs.Job, tg *structs.TaskGroup, index int) (leftOut, waits, was bool) {
 	var last *structs.Allocation
+	never := c.Stopped[job.Namespace+"/"+structs.AllocName(job.ID, tg.Name, uint(index))]
+	was = never
 	for _, a := range c.Allocs {
-		if a.Namespace == job.Namespace && a.JobID == job.ID && a.TaskGroup == tg.Name && int(a.Index()) == index &&
-			(last == nil || a.CreateIndex > last.CreateIndex) {
-			last = a
+		if a.Namespace == job.Namespace && a.JobID == job.ID && a.TaskGroup == tg.Name && int(a.Index()) == index {
+			was = was || c.Stopped[a.ID]
+			if last == nil || a.CreateIndex > last.CreateIndex {
+				last = a
+			}
 		}
 	}
 	if last == nil {
-		return c.Stopped[job.Namespace+"/"+structs.AllocName(job.ID, tg.Name, uint(index))]
+		return never, false, was
 	}
-	return last.ClientStatus == "failed" || last.ClientStatus == "complete" && !sameVersion(last, job) || c.Stopped[last.ID]
+	waits = last.ServerTerminalStatus() && last.NextAllocation == "" &&
+		(last.ClientStatus == "lost" || last.DesiredDescription == "alloc is being migrated")
+	leftOut = last.ClientStatus == "failed" || last.ClientStatus == "complete" && !sameVersion(last, job) || c.Stopped[last.ID]
+	return leftOut, waits, was
 }
 
 // Unwatched is a node on which a group of a system job is missing, or old, while
