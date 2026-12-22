@@ -5920,6 +5920,24 @@ func TestAllocation_WaitClientStop(t *testing.T) {
 	}
 }
 
+// The client came back and reported that it runs the allocation, and went away
+// again before it stopped it: the wait starts anew.
+func TestAllocation_WaitClientStop_LostTwice(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	job := testJob()
+	job.TaskGroups[0].StopAfterClientDisconnect = pointer.Of(time.Minute)
+	first := &AllocState{Field: AllocStateFieldClientStatus, Value: AllocClientStatusLost, Time: now.Add(-time.Hour)}
+	second := &AllocState{Field: AllocStateFieldClientStatus, Value: AllocClientStatusLost, Time: now.Add(-time.Second)}
+	a := &Allocation{Job: job, TaskGroup: job.TaskGroups[0].Name, ClientStatus: AllocClientStatusLost,
+		DesiredStatus: AllocDesiredStatusStop, AllocStates: []*AllocState{first, second}}
+	must.True(t, a.WaitClientStop().After(now.Add(time.Minute)))
+
+	// It gets lost now for the second time
+	a.ClientStatus, a.AllocStates = AllocClientStatusRunning, []*AllocState{first}
+	must.True(t, a.WaitClientStop().After(now.Add(time.Minute)))
+}
+
 func TestAllocation_DisconnectTimeout(t *testing.T) {
 	type testCase struct {
 		desc          string

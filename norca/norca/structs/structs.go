@@ -11450,13 +11450,15 @@ func (a *Allocation) ShouldClientStop() bool {
 func (a *Allocation) WaitClientStop() time.Time {
 	tg := a.Job.LookupTaskGroup(a.TaskGroup)
 
-	// An alloc can only be marked lost once, so use the first lost transition
+	// (Norca) An alloc is lost again when its client came back and went away
+	// before it stopped the alloc, so use the last lost transition. A stopped
+	// alloc that is not lost now has a client that came back since.
 	var t time.Time
+	returned := a.ServerTerminalStatus() && a.ClientStatus != AllocClientStatusLost
 	for _, s := range a.AllocStates {
-		if s.Field == AllocStateFieldClientStatus &&
+		if !returned && s.Field == AllocStateFieldClientStatus &&
 			s.Value == AllocClientStatusLost {
 			t = s.Time
-			break
 		}
 	}
 

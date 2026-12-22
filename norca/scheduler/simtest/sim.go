@@ -222,7 +222,9 @@ func (s *Sim) Cluster() *check.Cluster {
 	c, err := Load(s.State)
 	s.must(err)
 	for _, a := range c.Allocs {
-		if _, known := s.lost[a.ID]; !known && a.ClientStatus == structs.AllocClientStatusLost {
+		if a.ClientStatus != structs.AllocClientStatusLost {
+			delete(s.lost, a.ID)
+		} else if _, known := s.lost[a.ID]; !known {
 			s.lost[a.ID] = check.Moment{Time: time.Now(), Index: a.ModifyIndex}
 		}
 	}
