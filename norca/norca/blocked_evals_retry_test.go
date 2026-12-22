@@ -165,3 +165,41 @@ func TestBlockedEvals_NotItsOwnDuplicate(t *testing.T) {
 		must.True(t, tracked[eval.ID].eval == again)
 	}
 }
+
+// What a blocked evaluation waits for is stored when it changes, so a new leader
+// knows it, and is not written while it stays.
+func TestBlockedEvals_TriedAgainStored(t *testing.T) {
+	ci.Parallel(t)
+
+	w := newWaitServer(t)
+	w.setQuota("team", 100)
+	filler := cpuJob("filler", "default", 3700)
+	w.register(filler)
+	w.placed(filler)
+	w.register(cpuJob("web", "team", 500))
+	eval := w.retried(func() { w.setQuota("team", 1000) })
+
+	stored := func() *structs.Evaluation {
+		out, err := w.s.State().EvalByID(nil, eval.ID)
+		must.NoError(t, err)
+		return out
+	}
+	// The evaluation is not taken for a duplicate of itself.
+	time.Sleep(300 * time.Millisecond)
+	first := stored()
+	must.Eq(t, structs.EvalStatusBlocked, first.Status, must.Sprint(first.StatusDescription))
+	must.Eq(t, "", first.QuotaLimitReached)
+	must.SliceEmpty(t, first.FailedTGAllocs["a"].QuotaExhausted)
+
+	for i := range 3 {
+		w.retried(func() {
+			node := w.node.Copy()
+			node.ID = "2222222" + string(rune('0'+i)) + "-0000-0000-0000-000000000000"
+			node.NodeResources.Memory.MemoryMB = 300 // of which 256 are reserved
+			must.NoError(t, node.ComputeClass())
+			testRegisterNode(t, w.s, node)
+		})
+	}
+	must.Eq(t, first.ModifyIndex, stored().ModifyIndex)
+	must.Eq(t, structs.EvalStatusBlocked, stored().Status)
+}

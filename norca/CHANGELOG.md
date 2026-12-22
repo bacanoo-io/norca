@@ -434,6 +434,8 @@ BUG FIXES:
 
 * scheduler: A blocked evaluation that was tried again and written, because the number of queued allocations of its job had changed, was cancelled as a duplicate of itself. The job went on waiting, but its status showed no blocked evaluation, and the next try failed.
 
+* scheduler: What a blocked evaluation waits for is stored when it changes. After a change of the leader it waited for what had stopped it first.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

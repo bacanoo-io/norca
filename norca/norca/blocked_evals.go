@@ -378,15 +378,21 @@ func (b *BlockedEvals) missedUnblock(eval *structs.Evaluation) bool {
 }
 
 // waitsForNode reports whether a task group of the evaluation waits for room on
-// a node. A group that the quota stopped does not, unless it is one with
-// reserved cores: the quota can take it on some nodes, which had no room.
+// a node.
 func waitsForNode(eval *structs.Evaluation) bool {
 	for _, metric := range eval.FailedTGAllocs {
-		if metric != nil && (len(metric.QuotaExhausted) == 0 || metric.NodesExhausted > 0) {
+		if metric != nil && groupWaitsForNode(metric) {
 			return true
 		}
 	}
 	return false
+}
+
+// groupWaitsForNode reports whether the task group whose placement failed so
+// waits for room on a node. One that the quota stopped does not, unless it is one
+// with reserved cores: the quota can take it on some nodes, which had no room.
+func groupWaitsForNode(metric *structs.AllocMetric) bool {
+	return len(metric.QuotaExhausted) == 0 || metric.NodesExhausted > 0
 }
 
 // Untrack causes any blocked evaluation for the passed job to be no longer

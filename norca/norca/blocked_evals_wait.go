@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -73,6 +74,24 @@ func blockedWaits(eval *structs.Evaluation) []blockedWait {
 				out = append(out, memoryMaxWait)
 			}
 		}
+	}
+	return out
+}
+
+// waitsFor returns all that decides what wakes the evaluation but for the node
+// classes: a class that it does not know wakes it.
+func waitsFor(eval *structs.Evaluation) map[string]bool {
+	out := map[string]bool{"quota/" + eval.QuotaLimitReached: true}
+	for group, metric := range eval.FailedTGAllocs {
+		if metric != nil {
+			out[fmt.Sprintf("group/%s/%t", group, groupWaitsForNode(metric))] = true
+		}
+	}
+	for _, wait := range blockedWaits(eval) {
+		out[string(wait)] = true
+	}
+	for _, namespace := range colocateTargets(eval) {
+		out["colocate/"+namespace] = true
 	}
 	return out
 }

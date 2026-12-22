@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -857,8 +858,8 @@ func (w *Worker) ReblockEval(eval *structs.Evaluation) error {
 	if err != nil {
 		return fmt.Errorf("couldn't retrieve job summary: %v", err)
 	}
+	var hasChanged bool
 	if summary != nil {
-		var hasChanged bool
 		for tg, summary := range summary.Summary {
 			if queued, ok := eval.QueuedAllocations[tg]; ok {
 				if queued != summary.Queued {
@@ -867,10 +868,20 @@ func (w *Worker) ReblockEval(eval *structs.Evaluation) error {
 				}
 			}
 		}
-		if hasChanged {
-			if err := w.UpdateEval(eval); err != nil {
-				return err
-			}
+	}
+
+	// Or if it waits for something else than what is stored: a new leader
+	// tracks the stored one.
+	if !hasChanged {
+		stored, err := w.srv.fsm.state.EvalByID(ws, eval.ID)
+		if err != nil {
+			return fmt.Errorf("couldn't retrieve evaluation: %v", err)
+		}
+		hasChanged = stored != nil && !maps.Equal(waitsFor(stored), waitsFor(eval))
+	}
+	if hasChanged {
+		if err := w.UpdateEval(eval); err != nil {
+			return err
 		}
 	}
 
