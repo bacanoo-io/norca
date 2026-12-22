@@ -81,8 +81,8 @@ type Config struct {
 	// rebalanced.
 	MinPoolNodes int
 
-	// CancelOnBlockedEvals cancels a rebalance drain when an evaluation is
-	// blocked for the pool.
+	// CancelOnBlockedEvals cancels a rebalance drain when the replacement of
+	// an allocation it moved finds no place.
 	CancelOnBlockedEvals bool
 
 	// AfterDrain is the eligibility of a node once its drain is done:

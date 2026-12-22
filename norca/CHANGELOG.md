@@ -270,6 +270,8 @@ BUG FIXES:
 
 * scaling: Writing a scaling event no longer changes state snapshots.
 
+* scheduler: The rebalancer cancels a drain with `cancel_on_blocked_evals` only when the replacement of an allocation the drain moved finds no place. A job with another group that waited for room before the drain got a new blocked evaluation with every migration, which canceled the drain and put the node into its cooldown.
+
 * scheduler: The resources of a group count poststart tasks and all reserved cores.
 
 * scheduler: A node that matches no affinity no longer ranks above one that matches a low-weight affinity.

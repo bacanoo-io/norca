@@ -1022,8 +1022,8 @@ func (p *pass) supervise() error {
 
 // cancelReason returns the kind and the text of why the rebalance drain of n
 // is to be canceled, an empty kind when it may go on. The reasons are
-// checked in this order: the node is protected, a moved job has a blocked
-// evaluation, the drain ran past drain_timeout.
+// checked in this order: the node is protected, a moved allocation has no place
+// (blockedJob), the drain ran past drain_timeout.
 func (p *pass) cancelReason(n *structs.Node) (SkipKind, string, error) {
 	if n.Meta[structs.NodeMetaRebalanceProtect] == "true" {
 		return KindProtected, reasonProtectedCancel, nil
@@ -1045,23 +1045,30 @@ func (p *pass) cancelReason(n *structs.Node) (SkipKind, string, error) {
 }
 
 // blockedJob returns "<namespace>/<job>" of the first job, by namespace and
-// ID, that has an allocation on the node that concerns the drain, is not a
-// system or sysbatch job, and has a blocked evaluation created at or after
-// since; "" for none.
+// ID, that the drain of the node, started at since, left without a place; ""
+// for none. System and sysbatch jobs do not count.
 //
-// An allocation concerns the drain when it is not terminal (the drain has
-// still to move it) or was modified at or after since. The drain stops an
-// allocation through a plan, which sets its ModifyTime, so every allocation
-// the drain moved counts, and a terminal allocation that left the node
-// before the drain does not, although the GC keeps it for hours. A set
-// DesiredTransition.Migrate adds nothing to this: on a terminal allocation
-// it may be left from an earlier drain.
+// Such a job has an evaluation, blocked and created at or after since, that
+// could not place a group of which the drain stopped an allocation, and that
+// allocation has no replacement (replaced). The groups matter: every
+// evaluation of a job looks at all its groups, so the one that moves an
+// allocation is blocked anew for a group that found no room long before the
+// drain.
+//
+// An evaluation that gave up because its plans were refused does not say what
+// it could not move. It counts for every job that has an allocation on the
+// node that is not terminal (the drain has still to move it) or was modified
+// at or after since. The drain stops an allocation through a plan, which sets
+// its ModifyTime, so a terminal allocation that left the node before the drain
+// does not count, although the GC keeps it for hours.
 func (p *pass) blockedJob(nodeID string, since time.Time) (string, error) {
 	allocs, err := p.s.AllocsByNode(nil, nodeID)
 	if err != nil {
 		return "", fmt.Errorf("rebalancer: reading the allocations of node %s: %w", nodeID, err)
 	}
-	jobs := map[[2]string]struct{}{}
+	// The allocations the drain stopped without a linked replacement, by job
+	// and group.
+	stopped := map[[2]string]map[string][]*structs.Allocation{}
 	for _, a := range allocs {
 		if a.Job != nil && (a.Job.Type == structs.JobTypeSystem || a.Job.Type == structs.JobTypeSysBatch) {
 			continue
@@ -1069,9 +1076,15 @@ func (p *pass) blockedJob(nodeID string, since time.Time) (string, error) {
 		if a.TerminalStatus() && a.ModifyTime < since.UnixNano() {
 			continue
 		}
-		jobs[[2]string{a.Namespace, a.JobID}] = struct{}{}
+		job := [2]string{a.Namespace, a.JobID}
+		if stopped[job] == nil {
+			stopped[job] = map[string][]*structs.Allocation{}
+		}
+		if a.DesiredStatus == structs.AllocDesiredStatusStop && a.DesiredTransition.ShouldMigrate() && a.NextAllocation == "" {
+			stopped[job][a.TaskGroup] = append(stopped[job][a.TaskGroup], a)
+		}
 	}
-	keys := slices.SortedFunc(maps.Keys(jobs), func(a, b [2]string) int {
+	keys := slices.SortedFunc(maps.Keys(stopped), func(a, b [2]string) int {
 		return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]))
 	})
 	for _, k := range keys {
@@ -1080,12 +1093,39 @@ func (p *pass) blockedJob(nodeID string, since time.Time) (string, error) {
 			return "", fmt.Errorf("rebalancer: reading the evaluations of job %s/%s: %w", k[0], k[1], err)
 		}
 		for _, e := range evals {
-			if e.Status == structs.EvalStatusBlocked && !time.Unix(0, e.CreateTime).Before(since) {
+			if e.Status != structs.EvalStatusBlocked || time.Unix(0, e.CreateTime).Before(since) {
+				continue
+			}
+			if e.TriggeredBy == structs.EvalTriggerMaxPlans || len(e.FailedTGAllocs) == 0 {
 				return k[0] + "/" + k[1], nil
+			}
+			for group := range e.FailedTGAllocs {
+				for _, a := range stopped[k][group] {
+					replaced, err := p.replaced(a, since)
+					if err != nil {
+						return "", err
+					}
+					if !replaced {
+						return k[0] + "/" + k[1], nil
+					}
+				}
 			}
 		}
 	}
 	return "", nil
+}
+
+// replaced returns whether an allocation of the name of a, created at or after
+// since, is not terminal. The replacement that a blocked evaluation places once
+// there is room has no link from a, only its name.
+func (p *pass) replaced(a *structs.Allocation, since time.Time) (bool, error) {
+	allocs, err := p.s.AllocsByJob(nil, a.Namespace, a.JobID, true)
+	if err != nil {
+		return false, fmt.Errorf("rebalancer: reading the allocations of job %s/%s: %w", a.Namespace, a.JobID, err)
+	}
+	return slices.ContainsFunc(allocs, func(b *structs.Allocation) bool {
+		return b.Name == a.Name && !b.TerminalStatus() && b.CreateTime >= since.UnixNano()
+	}), nil
 }
 
 // restore makes the nodes eligible again whose rebalance drain completed,

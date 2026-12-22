@@ -5,6 +5,7 @@ package rebalancer
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/drainer"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -25,6 +27,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/scheduler"
 	"github.com/hashicorp/go-hclog"
 	metrics "github.com/hashicorp/go-metrics"
+	"github.com/hashicorp/go-version"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
 )
@@ -364,8 +367,9 @@ func (c *ctlHarness) setEligibility(name, eligibility string) {
 		now.Unix(), nodeEvent(structs.NodeEventSubsystemCluster, msg, now), false))
 }
 
-// blockedEval stores a blocked evaluation of job created at.
-func (c *ctlHarness) blockedEval(job *structs.Job, at time.Time) {
+// blockedEval stores a blocked evaluation of job created at, changed by mut.
+// Without mut it names no failed group.
+func (c *ctlHarness) blockedEval(job *structs.Job, at time.Time, mut ...func(*structs.Evaluation)) {
 	c.t.Helper()
 	e := mock.Eval()
 	e.Namespace = job.Namespace
@@ -373,6 +377,9 @@ func (c *ctlHarness) blockedEval(job *structs.Job, at time.Time) {
 	e.Status = structs.EvalStatusBlocked
 	e.CreateTime = at.UnixNano()
 	e.ModifyTime = at.UnixNano()
+	for _, m := range mut {
+		m(e)
+	}
 	must.NoError(c.t, c.store.UpsertEvals(structs.MsgTypeTestSetup, c.next(), []*structs.Evaluation{e}))
 }
 
@@ -603,6 +610,269 @@ func TestReconcile_CancelOnBlockedEval(t *testing.T) {
 		cancels := c.applier.CallsOf("CancelDrain")
 		must.Len(t, 1, cancels)
 		must.Eq(t, "blocked evaluation of job default/other", cancels[0].Meta[structs.DrainMetaRebalanceCancelReason])
+	})
+}
+
+// TestReconcile_CancelOnBlockedEval_Groups checks which failed group of a
+// blocked evaluation concerns a drain: one of which the drain stopped an
+// allocation that got no replacement.
+func TestReconcile_CancelOnBlockedEval_Groups(t *testing.T) {
+	ci.Parallel(t)
+
+	// moved is an allocation the drain stopped, without a replacement.
+	moved := func(a *structs.Allocation) {
+		a.DesiredStatus = structs.AllocDesiredStatusStop
+		a.ClientStatus = structs.AllocClientStatusComplete
+		a.DesiredTransition.Migrate = pointer.Of(true)
+		a.ModifyTime = viewNow.Add(time.Second).UnixNano()
+	}
+	cases := []struct {
+		name    string
+		alloc   func(*structs.Allocation)
+		groups  []string // the failed groups of the evaluation
+		trigger string
+		cancel  bool
+	}{
+		{name: "moved without a replacement", alloc: moved, groups: []string{"web"}, cancel: true},
+		{name: "one of two failed groups", alloc: moved, groups: []string{"db", "web"}, cancel: true},
+		{name: "another group", alloc: moved, groups: []string{"db"}},
+		{name: "replaced", groups: []string{"web"}, alloc: func(a *structs.Allocation) {
+			moved(a)
+			a.NextAllocation = uid("next")
+		}},
+		{name: "still running", groups: []string{"web"}, alloc: func(a *structs.Allocation) {
+			a.DesiredTransition.Migrate = pointer.Of(true)
+		}},
+		{name: "stopped by a scale down", groups: []string{"web"}, alloc: func(a *structs.Allocation) {
+			moved(a)
+			a.DesiredTransition.Migrate = nil
+		}},
+		{name: "completed by itself", groups: []string{"web"}, alloc: func(a *structs.Allocation) {
+			moved(a)
+			a.DesiredStatus = structs.AllocDesiredStatusRun
+		}},
+		{name: "moved by an earlier drain", groups: []string{"web"}, alloc: func(a *structs.Allocation) {
+			moved(a)
+			a.ModifyTime = viewNow.Add(-time.Hour).UnixNano()
+		}},
+		// The plans of the evaluation were refused: its groups do not say
+		// what it could not move.
+		{name: "too many plans, no failed group", alloc: func(*structs.Allocation) {}, trigger: structs.EvalTriggerMaxPlans, cancel: true},
+		{name: "too many plans, another group", alloc: func(*structs.Allocation) {}, trigger: structs.EvalTriggerMaxPlans, groups: []string{"db"}, cancel: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCtlHarness(t)
+			c.fragmentedUnit("default", "dc1", "n", 1000)
+			c.start()
+			c.pass()
+			must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+
+			job := c.addJob("other")
+			c.addAlloc("n-other", "n-1", job, allocRes(10, 10), tc.alloc)
+			c.advance(time.Minute)
+			c.blockedEval(job, c.clock.Now(), func(e *structs.Evaluation) {
+				e.TriggeredBy = cmp.Or(tc.trigger, structs.EvalTriggerQueuedAllocs)
+				e.FailedTGAllocs = map[string]*structs.AllocMetric{}
+				for _, g := range tc.groups {
+					e.FailedTGAllocs[g] = &structs.AllocMetric{}
+				}
+			})
+			c.advance(time.Minute)
+
+			c.pass()
+
+			want := 0
+			if tc.cancel {
+				want = 1
+			}
+			must.Len(t, want, c.applier.CallsOf("CancelDrain"))
+		})
+	}
+}
+
+// schedulerPlanner applies the plans and the evaluations of a scheduler to the
+// store of the harness as the servers do, at the time of the clock.
+type schedulerPlanner struct{ c *ctlHarness }
+
+func (p *schedulerPlanner) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.State, error) {
+	now := p.c.clock.Now().UnixNano()
+	req := &structs.ApplyPlanResultsRequest{
+		AllocUpdateRequest: structs.AllocUpdateRequest{Job: plan.Job},
+		EvalID:             plan.EvalID,
+	}
+	for _, allocs := range plan.NodeUpdate {
+		for _, a := range allocs {
+			diff := a.AllocationDiff()
+			diff.ModifyTime = now
+			req.AllocsStopped = append(req.AllocsStopped, diff)
+		}
+	}
+	for _, allocs := range plan.NodeAllocation {
+		for _, a := range allocs {
+			a.CreateTime, a.ModifyTime = now, now
+			req.AllocsUpdated = append(req.AllocsUpdated, a)
+		}
+	}
+	index := p.c.next()
+	result := &structs.PlanResult{NodeUpdate: plan.NodeUpdate, NodeAllocation: plan.NodeAllocation, AllocIndex: index}
+	return result, nil, p.c.store.UpsertPlanResults(structs.MsgTypeTestSetup, index, req)
+}
+
+func (p *schedulerPlanner) UpdateEval(e *structs.Evaluation) error { return p.upsert(e) }
+
+func (p *schedulerPlanner) CreateEval(e *structs.Evaluation) error {
+	e.CreateTime = p.c.clock.Now().UnixNano()
+	return p.upsert(e)
+}
+
+func (p *schedulerPlanner) ReblockEval(e *structs.Evaluation) error { return p.upsert(e) }
+
+func (p *schedulerPlanner) ServersMeetMinimumVersion(*version.Version, bool) bool { return true }
+
+func (p *schedulerPlanner) upsert(e *structs.Evaluation) error {
+	return p.c.store.UpsertEvals(structs.MsgTypeTestSetup, p.c.next(), []*structs.Evaluation{e})
+}
+
+// schedule runs the service scheduler over an evaluation of job.
+func (c *ctlHarness) schedule(job *structs.Job, trigger string) {
+	c.t.Helper()
+	e := mock.Eval()
+	e.Namespace, e.JobID, e.Type, e.TriggeredBy = job.Namespace, job.ID, job.Type, trigger
+	e.CreateTime = c.clock.Now().UnixNano()
+	must.NoError(c.t, c.store.UpsertEvals(structs.MsgTypeTestSetup, c.next(), []*structs.Evaluation{e}))
+	h := scheduler.NewHarnessWithState(c.t, c.store)
+	h.Planner = &schedulerPlanner{c: c}
+	must.NoError(c.t, h.Process(scheduler.NewServiceScheduler, e))
+}
+
+// migrate marks allocations of job as the drainer does and runs the scheduler.
+func (c *ctlHarness) migrate(job *structs.Job, names ...string) {
+	c.t.Helper()
+	marks := map[string]*structs.DesiredTransition{}
+	for _, name := range names {
+		marks[uid(name)] = &structs.DesiredTransition{Migrate: pointer.Of(true)}
+	}
+	must.NoError(c.t, c.store.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, c.next(), marks, nil))
+	c.schedule(job, structs.EvalTriggerNodeDrain)
+}
+
+// blockedGroups returns the failed groups of the evaluations of job that are
+// blocked and were created at or after since.
+func (c *ctlHarness) blockedGroups(job *structs.Job, since time.Time) []string {
+	c.t.Helper()
+	evals, err := c.store.EvalsByJob(nil, job.Namespace, job.ID)
+	must.NoError(c.t, err)
+	var groups []string
+	for _, e := range evals {
+		if e.Status == structs.EvalStatusBlocked && e.CreateTime >= since.UnixNano() {
+			groups = slices.AppendSeq(groups, maps.Keys(e.FailedTGAllocs))
+		}
+	}
+	slices.Sort(groups)
+	return groups
+}
+
+// TestReconcile_CancelOnBlockedEval_Scheduler runs a rebalance drain with the
+// scheduler. The job of the drained node has a second group that fits no node,
+// so it was blocked before the drain, and every evaluation of the job blocks
+// it anew: also the one that moves its allocation.
+func TestReconcile_CancelOnBlockedEval_Scheduler(t *testing.T) {
+	ci.Parallel(t)
+
+	setup := func(t *testing.T) (*ctlHarness, *structs.Job, time.Time) {
+		c := newCtlHarness(t)
+		c.addNodes("n", "default", "dc1", 3)
+		job := c.addJob("job-n", func(j *structs.Job) {
+			j.Update = structs.UpdateStrategy{}
+			web := j.TaskGroups[0]
+			web.Update, web.Count = nil, 1
+			huge := web.Copy()
+			huge.Name, huge.Count = "huge", 1
+			huge.Tasks[0].Resources.CPU = 100_000
+			j.TaskGroups = append(j.TaskGroups, huge)
+		})
+		other := c.addJob("other")
+		c.addAlloc("n-a1", "n-1", job, allocRes(1000, 500))
+		c.addAlloc("n-a2", "n-2", other, allocRes(1700, 3400))
+		c.addAlloc("n-a3", "n-3", other, allocRes(1700, 3400))
+		c.schedule(job, structs.EvalTriggerJobRegister)
+		must.Eq(t, []string{"huge"}, c.blockedGroups(job, viewNow))
+
+		c.advance(time.Hour)
+		c.start()
+		st := c.pass()
+		starts := c.applier.CallsOf("StartDrain")
+		must.Len(t, 1, starts, must.Sprintf("skips: %+v", st.Skips))
+		must.Eq(t, uid("n-1"), starts[0].NodeID)
+		started := c.clock.Now()
+		c.advance(time.Minute)
+		return c, job, started
+	}
+
+	t.Run("the drain goes on when only the other group is blocked", func(t *testing.T) {
+		c, job, started := setup(t)
+		c.migrate(job, "n-a1")
+
+		moved, err := c.store.AllocByID(nil, uid("n-a1"))
+		must.NoError(t, err)
+		must.Eq(t, structs.AllocDesiredStatusStop, moved.DesiredStatus)
+		must.NotEq(t, "", moved.NextAllocation, must.Sprint("the replacement is placed"))
+		must.Eq(t, []string{"huge"}, c.blockedGroups(job, started))
+		c.advance(time.Minute)
+
+		st := c.pass()
+
+		must.SliceEmpty(t, c.applier.CallsOf("CancelDrain"))
+		must.Len(t, 1, st.Drains)
+	})
+
+	t.Run("the drain is canceled when the replacement finds no room", func(t *testing.T) {
+		c, job, started := setup(t)
+		filler := c.addJob("filler")
+		c.addAlloc("f-2", "n-2", filler, allocRes(2100, 100))
+		c.addAlloc("f-3", "n-3", filler, allocRes(2100, 100))
+		c.migrate(job, "n-a1")
+
+		moved, err := c.store.AllocByID(nil, uid("n-a1"))
+		must.NoError(t, err)
+		must.Eq(t, structs.AllocDesiredStatusStop, moved.DesiredStatus)
+		must.Eq(t, "", moved.NextAllocation)
+		must.Eq(t, []string{"huge", "web"}, c.blockedGroups(job, started))
+		c.advance(time.Minute)
+
+		c.pass()
+
+		cancels := c.applier.CallsOf("CancelDrain")
+		must.Len(t, 1, cancels)
+		must.Eq(t, "blocked evaluation of job default/job-n", cancels[0].Meta[structs.DrainMetaRebalanceCancelReason])
+	})
+
+	// The blocked evaluation places the allocation once there is room, but
+	// with no link from the old one. A scale up then blocks the group again.
+	t.Run("the drain goes on when the replacement came later", func(t *testing.T) {
+		c, job, started := setup(t)
+		filler := c.addJob("filler")
+		c.addAlloc("f-2", "n-2", filler, allocRes(2100, 100))
+		f3 := c.addAlloc("f-3", "n-3", filler, allocRes(2100, 100))
+		c.migrate(job, "n-a1")
+		c.advance(time.Second)
+		f3.ClientStatus = structs.AllocClientStatusComplete
+		must.NoError(t, c.store.UpdateAllocsFromClient(structs.MsgTypeTestSetup, c.next(), []*structs.Allocation{f3}))
+		c.schedule(job, structs.EvalTriggerQueuedAllocs)
+
+		moved, err := c.store.AllocByID(nil, uid("n-a1"))
+		must.NoError(t, err)
+		must.Eq(t, "", moved.NextAllocation)
+		allocs, err := c.store.AllocsByJob(nil, job.Namespace, job.ID, true)
+		must.NoError(t, err)
+		must.Len(t, 1, slices.DeleteFunc(allocs, func(a *structs.Allocation) bool { return a.TerminalStatus() }))
+		must.Eq(t, []string{"huge", "huge", "web"}, c.blockedGroups(job, started))
+		c.advance(time.Second)
+
+		c.pass()
+
+		must.SliceEmpty(t, c.applier.CallsOf("CancelDrain"))
 	})
 }
 
