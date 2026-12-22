@@ -99,6 +99,8 @@ func (s *HTTPServer) AllocSpecificRequest(resp http.ResponseWriter, req *http.Re
 		return s.allocStop(allocID, resp, req)
 	case "evict":
 		return s.allocEvict(allocID, resp, req)
+	case "move":
+		return s.allocMove(allocID, resp, req)
 	case "services":
 		return s.allocServiceRegistrations(resp, req, allocID)
 	}
