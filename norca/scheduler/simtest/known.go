@@ -139,14 +139,6 @@ func OpenFindings() []Finding {
 			},
 		},
 		{
-			ID:    "SR0-010",
-			What:  "a stop in the plan makes distinct_property count too few allocations",
-			Kinds: []string{"placement/distinct"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				return strings.HasPrefix(v.Detail, "distinct_property") && s.Turn.Plan != nil && len(s.Turn.Plan.NodeUpdate) > 0
-			},
-		},
-		{
 			ID:    "SR4-006",
 			What:  "a system job with cores that a quota refuses gets no blocked evaluation",
 			Kinds: []string{"P9/forgotten", "P9/unplaced", "P9/restless"},

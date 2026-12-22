@@ -50,12 +50,16 @@ type propertySet struct {
 	// times the value has been used by pre-existing allocations.
 	existingValues map[string]uint64
 
+	// existing are the IDs of the allocations counted in existingValues.
+	existing map[string]struct{}
+
 	// proposedValues is a mapping of the values of a property to the number of
-	// times the value has been used by proposed allocations.
+	// times the value has been used by proposed allocations. One that exists and
+	// is updated in place is not among them.
 	proposedValues map[string]uint64
 
 	// clearedValues is a mapping of the values of a property to the number of
-	// times the value has been used by proposed stopped allocations.
+	// times the value has been used by proposed stopped allocations that exist.
 	clearedValues map[string]uint64
 }
 
@@ -67,6 +71,7 @@ func NewPropertySet(ctx Context, job *structs.Job) *propertySet {
 		jobID:          job.ID,
 		namespace:      job.Namespace,
 		existingValues: make(map[string]uint64),
+		existing:       make(map[string]struct{}),
 		targetValues:   set.From([]string{}),
 		logger:         ctx.Logger().Named("property_set"),
 	}
@@ -154,6 +159,9 @@ func (p *propertySet) populateExisting() {
 
 	// Filter to the correct set of allocs
 	allocs = p.filterAllocs(allocs, true)
+	for _, alloc := range allocs {
+		p.existing[alloc.ID] = struct{}{}
+	}
 
 	// Get all the nodes that have been used by the allocs
 	nodes, err := p.buildNodeMap(allocs)
@@ -176,17 +184,27 @@ func (p *propertySet) PopulateProposed() {
 	p.proposedValues = make(map[string]uint64)
 	p.clearedValues = make(map[string]uint64)
 
-	// Gather the set of proposed stops.
+	// Gather the set of proposed stops. One that did not count, as a failed or
+	// lost allocation, leaves no place.
 	var stopping []*structs.Allocation
 	for _, updates := range p.ctx.Plan().NodeUpdate {
-		stopping = append(stopping, updates...)
+		for _, alloc := range updates {
+			if _, ok := p.existing[alloc.ID]; ok {
+				stopping = append(stopping, alloc)
+			}
+		}
 	}
 	stopping = p.filterAllocs(stopping, false)
 
 	// Gather the proposed allocations
 	var proposed []*structs.Allocation
 	for _, pallocs := range p.ctx.Plan().NodeAllocation {
-		proposed = append(proposed, pallocs...)
+		for _, alloc := range pallocs {
+			_, exists := p.existing[alloc.ID]
+			if !exists && alloc.JobID == p.jobID && alloc.Namespace == p.namespace {
+				proposed = append(proposed, alloc)
+			}
+		}
 	}
 	proposed = p.filterAllocs(proposed, true)
 
@@ -206,18 +224,6 @@ func (p *propertySet) PopulateProposed() {
 
 	// Populate the proposed values
 	p.populateProperties(proposed, nodes, p.proposedValues)
-
-	// Remove any cleared value that is now being used by the proposed allocs
-	for value := range p.proposedValues {
-		current, ok := p.clearedValues[value]
-		if !ok {
-			continue
-		} else if current == 0 {
-			delete(p.clearedValues, value)
-		} else if current > 1 {
-			p.clearedValues[value]--
-		}
-	}
 }
 
 // SatisfiesDistinctProperties checks if the option satisfies the
