@@ -189,7 +189,10 @@ func (s *PlacementSim) Group(namespace, jobID, group string) (*PlacementCheck, e
 	}
 	c.alloc.Name = next.placement.Name()
 	c.replaces = next.placement.PreviousAllocation()
-	c.hintFilter, c.hintName = migrateHintFilter(c.replaces)
+	// The scheduler drops a soft hint when no node meets it, so it refuses none.
+	if !migrateHintSoft(c.replaces) {
+		c.hintFilter, c.hintName = migrateHintFilter(c.replaces)
+	}
 	if c.stack, err = c.newStack(s.state); err != nil {
 		return nil, err
 	}
@@ -656,24 +659,27 @@ func (c *PlacementCheck) newSettledTracker(stops []string) {
 	// The allocations of the node it leaves do not count, and those of the
 	// simulation do not count for an added allocation.
 	settled := &placementSimState{PlacementState: c.sim.base, hiddenNode: c.alloc.NodeID}
+	if c.replaces != nil {
+		// An outdated one is stopped right before, and not in stops.
+		stops = append(slices.Clone(stops), c.replaces.ID)
+	}
 	if c.added {
 		settled.movedByID = maps.Clone(c.sim.state.movedByID)
 		settled.vacate(stops...)
-		if c.replaces != nil {
-			// An outdated one is stopped right before, and not in stops.
-			settled.vacate(c.replaces.ID)
-		}
 	}
 	c.settled = c.newColocateTracker(settled)
 
 	// Without any match, a rule that selects its own group lets the
 	// allocation go anywhere, as the first one of its group. That holds only
 	// if nothing that was left out matches either, where it was and where it is.
+	// What the scheduler stops before is no match, and what is vacated is one.
 	first := func(r *allocAffinityRule) bool { return r.rule.Required && r.selfMatch && r.total <= 0 }
 	if !slices.ContainsFunc(c.settled.current.rules, first) {
 		return
 	}
-	all := c.newColocateTracker(&placementSimState{PlacementState: c.sim.base, moved: c.sim.state.moved})
+	everywhere := &placementSimState{PlacementState: c.sim.base, moved: slices.Clone(c.sim.state.moved)}
+	everywhere.vacate(stops...)
+	all := c.newColocateTracker(everywhere)
 	if err := all.current.err; err != nil {
 		c.unsettled = "colocate/separate: " + err.Error()
 		return

@@ -1977,6 +1977,40 @@ func TestPlacementSim_GroupNextPlacement(t *testing.T) {
 	}
 }
 
+// The hint of an operator's move is soft: when no node meets it, the scheduler
+// places the replacement on any other node, so it refuses no node. The hint of a
+// drain is hard.
+func TestPlacementSim_GroupMigrateHint(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, soft := range []bool{true, false} {
+		t.Run(fmt.Sprintf("soft %t", soft), func(t *testing.T) {
+			h := NewHarness(t)
+			home, target := simNode("home"), simNode("target")
+			home.SchedulingEligibility = structs.NodeSchedulingIneligible
+			simUpsertNodes(t, h, home, target)
+			job := affinityJob("web", 1)
+			alloc := affinityAlloc(job, home, 0, 100)
+			alloc.DesiredTransition = structs.DesiredTransition{
+				Migrate: pointer.Of(true), MigrateDatacenter: pointer.Of("dc7"), MigrateHintSoft: pointer.Of(soft),
+			}
+			simUpsertJob(t, h, job)
+			simUpsertAllocs(t, h, alloc)
+
+			check := simGroup(t, newSim(t, h), job)
+			must.Eq(t, alloc.ID, check.replaces.ID)
+			placed := 0
+			if soft {
+				mustFeasible(t, check, target)
+				placed = 1
+			} else {
+				mustRefused(t, check, target, "migrate hint: datacenter dc7")
+			}
+			must.Len(t, placed, simProcess(t, h, job))
+		})
+	}
+}
+
 // The scheduler tries the replacement of a failed allocation before a new one,
 // and leaves the rest of the group alone when it finds no node. So the volume
 // of the replacement counts, although a lower index is free.
@@ -2358,6 +2392,70 @@ func TestPlacementSim_GroupColocate(t *testing.T) {
 		for _, alloc := range placed {
 			must.Eq(t, near.ID, alloc.NodeID)
 		}
+	})
+	// The scheduler stops the outdated allocation right before it places the new
+	// one, so that is the first of its group, and goes anywhere. A check sees the
+	// outdated one where it is, so it allows only the rack of that one.
+	updated := func(t *testing.T, count int, h *Harness, on ...*structs.Node) *structs.Job {
+		job := affinityJob("api", count)
+		colocate(job, simRack)
+		upsertRunning(t, h, job, 100, on...)
+		job = job.Copy()
+		job.TaskGroups[0].Tasks[0].Resources.MemoryMB++
+		return simUpsertJob(t, h, job)
+	}
+	t.Run("self-matching, the only one is updated", func(t *testing.T) {
+		h, home, _, near, _ := lostSetup(t)
+		job := updated(t, 1, h, home)
+
+		sim := newSim(t, h)
+		check := simGroup(t, sim, job)
+		must.NotNil(t, check.replaces)
+		mustFeasible(t, check, near)
+		must.Len(t, 1, simProcess(t, h, job))
+	})
+	t.Run("self-matching, the only one is updated, a partner leaves", func(t *testing.T) {
+		h, home, _, near, _ := lostSetup(t)
+		job := updated(t, 1, h, home)
+		partner := upsertRunning(t, h, affinityJob("api", 1), 100, home)[0]
+		sim := newSim(t, h)
+		mustFeasible(t, simGroup(t, sim, job), near)
+		sim.Vacate(partner)
+		mustRefused(t, simGroup(t, sim, job), near, "colocate")
+	})
+	t.Run("self-matching, the only one is lost", func(t *testing.T) {
+		h, _, down, _, far := lostSetup(t)
+		job := affinityJob("api", 1)
+		colocate(job, simRack)
+		upsertRunning(t, h, job, 100, down)
+
+		sim := newSim(t, h)
+		mustFeasible(t, simGroup(t, sim, job), far)
+		must.Len(t, 1, simProcess(t, h, job))
+	})
+	t.Run("the check keeps the moves of the simulation", func(t *testing.T) {
+		// The scheduler stops the allocation that moved: the other group has one
+		// too many.
+		h, home, _, near, _ := lostSetup(t)
+		job := affinityJob("api", 1)
+		colocate(job, simRack)
+		other := job.TaskGroups[0].Copy()
+		other.Name, other.Meta, other.Colocate = "other", map[string]string{"app": "other"}, nil
+		job.TaskGroups = append(job.TaskGroups, other)
+		var allocs []*structs.Allocation
+		for i := range 2 {
+			alloc := affinityAlloc(job, home, i, 100)
+			alloc.TaskGroup, alloc.Name = other.Name, structs.AllocName(job.ID, other.Name, uint(i))
+			allocs = append(allocs, alloc)
+		}
+		simUpsertJob(t, h, job)
+		simUpsertAllocs(t, h, allocs...)
+
+		sim := newSim(t, h)
+		simMove(t, sim, allocs[1], near)
+		mustFeasible(t, simGroup(t, sim, job), near)
+		must.Len(t, 1, sim.state.moved)
+		must.NotNil(t, sim.state.moved[0])
 	})
 	t.Run("self-matching, the partner leaves", func(t *testing.T) {
 		h, node, job := selfSetup(t)
