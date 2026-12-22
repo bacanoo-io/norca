@@ -384,6 +384,8 @@ BUG FIXES:
 
 * scaling: a shorter `cooldown` or `cooldown_on_scale_up` in a new version of a policy counts at once. The leader that made the last scaling waited for the end of the old one.
 
+* scaling: after a leader change the checks on built-in metrics continue at once. They had no value for up to 30 seconds, although the new leader read the usage of its metrics store.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

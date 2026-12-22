@@ -242,17 +242,21 @@ func (s *Server) seedAutoscalerUsage() {
 	if s.autoscaler == nil || s.metricsStore == nil {
 		return
 	}
-	windows, err := s.metricsStore.UsageSince(time.Now().Add(-s.autoscaler.MetricsWindow()))
+	// The interval in which the window starts belongs to it: a leader is
+	// elected at any time, not at the start of an interval.
+	interval := s.metricsStore.Status().SampleInterval
+	from := time.Now().Add(-s.autoscaler.MetricsWindow() - interval)
+	windows, err := s.metricsStore.UsageSince(from)
 	if err != nil {
 		s.logger.Warn("metrics store: reading the usage for the autoscaler failed", "error", err)
 		return
 	}
 	// The values reported for objects are gauge series of their own.
-	objects, err := s.metricsStore.ObjectReportedSince(time.Now().Add(-s.autoscaler.MetricsWindow()))
+	objects, err := s.metricsStore.ObjectReportedSince(from)
 	if err != nil {
 		s.logger.Warn("metrics store: reading the values reported for objects for the autoscaler failed", "error", err)
 	}
-	seeds := usageSeeds(windows, objects, s.metricsStore.Status().SampleInterval)
+	seeds := usageSeeds(windows, objects, interval)
 	if n := s.autoscaler.SeedUsage(seeds); n > 0 {
 		s.logger.Info("autoscaler: usage window filled from the metrics store", "intervals", n)
 	}

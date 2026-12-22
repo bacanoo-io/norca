@@ -218,8 +218,11 @@ func TestReviewMetrics_Properties(t *testing.T) {
 // with the one sample Store.UsageSince gives it.
 func reviewSeeds(now time.Time) []UsageSeed {
 	var seeds []UsageSeed
-	first := now.Add(-5 * time.Minute).Truncate(30 * time.Second)
-	if first.Before(now.Add(-5 * time.Minute)) {
+	// The server asks for one interval more than the window: the first one is
+	// that in which the window starts.
+	from := now.Add(-5*time.Minute - 30*time.Second)
+	first := from.Truncate(30 * time.Second)
+	if first.Before(from) {
 		first = first.Add(30 * time.Second) // UsageSince starts at its from
 	}
 	for at := first; at.Before(now); at = at.Add(30 * time.Second) {
@@ -266,9 +269,6 @@ func TestReviewMetrics_SeedWeight(t *testing.T) {
 func TestReviewMetrics_SeededAtOnce(t *testing.T) {
 	ci.Parallel(t)
 	for _, late := range []time.Duration{0, time.Second, 17 * time.Second, 29 * time.Second} {
-		if late == time.Second {
-			reviewRed(t, "SR8-018", "a new leader has no built-in value for up to 30 s, although it was seeded")
-		}
 		now := reviewStart.Add(10*time.Minute + late)
 		c := newUsageCollector()
 		c.setActive(true, 5*time.Minute, now)

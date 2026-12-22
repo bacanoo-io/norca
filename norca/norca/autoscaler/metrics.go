@@ -304,9 +304,10 @@ type UsageSeed struct {
 // seed fills the window with usage of before the collector started, and
 // moves its start back to the oldest seed: with a full window of seeds the
 // built-in metrics are available at once instead of after one window. Seeds
-// not older than the start (live reports cover them) or older than the
-// window, and seeds for a bucket holding newer data are left out. Of the
-// window in progress at the start (it ends after it), the usage and
+// not older than the start (live reports cover them), seeds that ended before
+// the window, and seeds for a bucket holding newer data are left out. The
+// seed in which the window starts belongs to a full window. Of the interval
+// in progress at the start (it ends after it), the usage and
 // application values of a group the collector already took a live usage
 // report of are left out, and so are the reported values it took live
 // (seedReported): the store holds those reports too. A live reported value
@@ -351,7 +352,11 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 		if g != nil && (g.Samples <= 0 && len(g.App) == 0 && len(s.Reported) == 0 || g.JobID == "" || g.TaskGroup == "") {
 			g = nil
 		}
-		if (g == nil && len(s.Objects) == 0) || !s.At.Before(c.started) || now.Sub(s.At) > c.window {
+		end := s.End
+		if end.IsZero() {
+			end = s.At
+		}
+		if (g == nil && len(s.Objects) == 0) || !s.At.Before(c.started) || now.Sub(end) > c.window {
 			continue
 		}
 		atNano := s.At.UnixNano()
@@ -361,10 +366,6 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 		// A reported value goes to the bucket of the end of its interval,
 		// never of a time that has not come yet. The interval in progress at
 		// the start of the collector also holds reports it took live.
-		end := s.End
-		if end.IsZero() {
-			end = s.At
-		}
 		inProgress := end.After(c.started)
 		if end.After(now) {
 			end = now
