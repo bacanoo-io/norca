@@ -26,15 +26,23 @@ const fragEpsilon = 1e-9
 const scoreEpsilon = 1e-9
 
 // maxUnitChecks is how many scheduler checks a pass may start a candidate of
-// a unit with, unless Planner.Budget is set: about 3 s of work.
+// a unit with, unless Planner.Budget is set.
+//
+// The time of a check depends on the group. With 1000 nodes it is about 25 us
+// for a plain group, 150 us with a spread over the node name and 200 us with a
+// distinct_property on the node name too, because every check looks at all
+// values of the property. So a full budget takes from about 3 s to about 20 s
+// per unit. The supervision of the running drains waits for the pass that long.
+// A manual move and a loss of leadership do not: they stop the planning
+// (planContext has the limit for moves).
 const maxUnitChecks = 100000
 
 // beginChecks is how many checks of the budget the start of the checks of an
 // allocation counts as. With colocate or separate rules, Simulation.Begin looks
 // through the allocations the rules may select: about 4 ms with 5000
-// allocations, against about 30 us for a check. So the budget bounds the time
-// of a pass with such rules too, and a candidate refused before its first check
-// is not free.
+// allocations, against about 25 us for a check of a plain group. So the budget
+// bounds the time of a pass with such rules too, and a candidate refused before
+// its first check is not free.
 //
 // The score where the allocation runs now (Simulation.Current) counts the same.
 // For the first allocation of a node it is one check, but after an earlier move
@@ -42,8 +50,9 @@ const maxUnitChecks = 100000
 //
 // Without rules each takes at most about 50 us and this counts too much. That matters
 // in a small unit: with 10 targets an allocation costs 210 checks instead of
-// 10, so the budget ends after about 480 allocations, long before the 3 s. The
-// candidates after that have their turn in the next passes (Planner.Last).
+// 10, so the budget ends after about 480 allocations, in much less time than a
+// full budget takes otherwise. The candidates after that have their turn in the
+// next passes (Planner.Last).
 const beginChecks = 100
 
 // maxNoFitReasons is how many reasons the refusal of an allocation that fits
