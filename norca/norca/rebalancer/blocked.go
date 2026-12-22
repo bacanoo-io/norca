@@ -40,9 +40,12 @@ const (
 type BlockedWork struct {
 	Namespace, JobID, Group string
 
-	// JobVersion and Priority are those of the current version of the job.
-	JobVersion uint64
-	Priority   int
+	// JobVersion, JobCreateIndex and Priority are those of the current version of
+	// the job. The create index tells a job from one that was purged and registered
+	// again, whose version numbers start over.
+	JobVersion     uint64
+	JobCreateIndex uint64
+	Priority       int
 
 	// Since is when the evaluation was created, the oldest one of several.
 	Since time.Time
@@ -134,7 +137,7 @@ func (b *viewBuilder) blockedWork() ([]*BlockedWork, error) {
 			}
 			works[key] = &BlockedWork{
 				Namespace: e.Namespace, JobID: e.JobID, Group: group,
-				JobVersion: job.Version, Priority: job.Priority, Since: since,
+				JobVersion: job.Version, JobCreateIndex: job.CreateIndex, Priority: job.Priority, Since: since,
 				NodePool: job.NodePool, Datacenters: job.Datacenters, Ask: leastAsk(tg), Allocs: count,
 			}
 		}

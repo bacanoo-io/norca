@@ -531,7 +531,16 @@ func TestRecheck_BlockedWorkGone(t *testing.T) {
 				must.NoError(c.t, c.store.DeleteJob(c.next(), structs.DefaultNamespace, "big"))
 				c.waits("big", 100, 9000)
 			},
-			kind: KindBlockedWorkNoFit, reason: "not started: default/big group big does not fit any more: memory",
+			kind: KindStartChanged, reason: reasonWorkChanged,
+		},
+		{
+			// Its drain would move work of a higher priority now.
+			name: "the job was purged and registered again, with a lower priority",
+			change: func(c *ctlHarness) {
+				must.NoError(c.t, c.store.DeleteJob(c.next(), structs.DefaultNamespace, "big"))
+				c.waits("big", 3500, 500, priority(10))
+			},
+			kind: KindStartChanged, reason: reasonWorkChanged,
 		},
 		{
 			name: "the group got its allocation, but the evaluation is still there",
@@ -590,6 +599,47 @@ func TestRecheck_BlockedWorkGone(t *testing.T) {
 			}}, st.BlockedWork)
 		})
 	}
+}
+
+// TestRecheck_BlockedWorkNodeHeldAnew checks that a node is not drained for one
+// work when another one, that it was drained for before, waits again since the pass
+// read the state: the drain would end the hold.
+func TestRecheck_BlockedWorkNodeHeldAnew(t *testing.T) {
+	ci.Parallel(t)
+
+	status := func(c *ctlHarness, status string) {
+		c.setEvals("big", func(e *structs.Evaluation) { e.Status = status })
+	}
+	setup := func(t *testing.T) *ctlHarness {
+		c := heldHarness(t, func(c *ctlHarness) {
+			c.cfg.NodeCooldown = 0
+			c.waits("two", 3400, 500, onNode("n-1"))
+		})
+		status(c, structs.EvalStatusComplete)
+		return c
+	}
+
+	t.Run("it waits again", func(t *testing.T) {
+		c := setup(t)
+		c.hookSimulation(func(check int32) {
+			if check == 1 {
+				status(c, structs.EvalStatusBlocked)
+			}
+		})
+		st := c.pass()
+		must.Len(t, 1, st.Plans)
+		must.Eq(t, "default/two/two@0", st.Plans[0].Work.Key())
+		c.wantStarts("n-1")
+		skip := skipNode(st, "n-1")
+		must.Eq(t, KindStartChanged, skip.Kind)
+		must.Eq(t, reasonStartChanged, skip.Reason)
+	})
+
+	t.Run("it does not wait", func(t *testing.T) {
+		c := setup(t)
+		c.pass()
+		c.wantStarts("n-1", "n-1")
+	})
 }
 
 // TestRecheck_BlockedWorkFailedRead checks that a pass starts nothing when it

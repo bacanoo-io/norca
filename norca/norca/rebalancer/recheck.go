@@ -79,7 +79,7 @@ func (c *recheck) refusal(planned *Node, work *BlockedWork) (Refusal, error) {
 		}
 	}
 
-	same, err := c.unchanged(b, planned, raw)
+	same, err := c.unchanged(b, nodes, planned, raw)
 	switch {
 	case err != nil:
 		return Refusal{}, err
@@ -96,8 +96,9 @@ func (c *recheck) refusal(planned *Node, work *BlockedWork) (Refusal, error) {
 }
 
 // unchanged returns whether raw, the node now, nil when it is gone, is still a
-// candidate with the allocations of planned.
-func (c *recheck) unchanged(b *viewBuilder, planned *Node, raw *structs.Node) (bool, error) {
+// candidate with the allocations of planned. nodes are all nodes now. A node that
+// was drained for a work that waits still, or again, is no candidate.
+func (c *recheck) unchanged(b *viewBuilder, nodes []*structs.Node, planned *Node, raw *structs.Node) (bool, error) {
 	if raw == nil || !raw.Ready() || raw.NodePool != planned.Pool || raw.Datacenter != planned.Datacenter {
 		return false, nil
 	}
@@ -107,6 +108,11 @@ func (c *recheck) unchanged(b *viewBuilder, planned *Node, raw *structs.Node) (b
 	}
 	if !slices.EqualFunc(planned.Allocs, n.Allocs, sameAlloc) {
 		return false, nil
+	}
+	if key, _ := raw.LastDrainBlockedWork(); key != "" && c.cfg.Trigger == TriggerBlocked && !c.manual {
+		if _, err := b.readBlocked(nodes); err != nil {
+			return false, err
+		}
 	}
 	if n.NotCandidateKind, n.NotCandidate, err = b.notCandidate(n); err != nil {
 		return false, err

@@ -108,7 +108,7 @@ func TestBuildView_Blocked(t *testing.T) {
 		c.addAlloc("n-b2", "n-1", job, allocRes(10, 10))
 
 		must.Eq(t, []*BlockedWork{{
-			Namespace: "default", JobID: "big", Group: "big", JobVersion: 1, Priority: 70,
+			Namespace: "default", JobID: "big", Group: "big", JobVersion: 1, JobCreateIndex: job.CreateIndex, Priority: 70,
 			Since: viewNow.Add(-time.Minute), NodePool: "default", Datacenters: []string{"dc1", "dc2"},
 			Ask: Resources{CPU: 3600, MemoryMB: 500}, Allocs: 2,
 		}}, c.view().Blocked)

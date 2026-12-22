@@ -69,6 +69,24 @@ func (b *viewBuilder) holdWork(nodes []*structs.Node, works []*BlockedWork) erro
 	return nil
 }
 
+// readBlocked returns the blocked work of the state with its holds, and sets
+// holding. nodes are all nodes, by ID.
+func (b *viewBuilder) readBlocked(nodes []*structs.Node) ([]*BlockedWork, error) {
+	works, err := b.blockedWork()
+	if err != nil {
+		return nil, err
+	}
+	if err := b.holdWork(nodes, works); err != nil {
+		return nil, err
+	}
+	for _, w := range works {
+		if w.HeldBy != "" {
+			b.holding[w.HeldBy] = w
+		}
+	}
+	return works, nil
+}
+
 // unreachable returns whether n lost its room for new allocations with its client.
 func unreachable(n *structs.Node) bool {
 	return n.Status == structs.NodeStatusDown || n.Status == structs.NodeStatusDisconnected
@@ -88,14 +106,15 @@ func (b *viewBuilder) placedSince(n *structs.Node, w *BlockedWork, since time.Ti
 }
 
 // stillWaits returns whether w is blocked as it was when it was read: an
-// evaluation of its job is blocked for the group, the job has the same version,
-// and no drain was started for it. It reads the evaluations of the job only.
+// evaluation of its job is blocked for the group, the job is the same one in the
+// same version, and no drain was started for it. It reads the evaluations of the
+// job only.
 func (b *viewBuilder) stillWaits(nodes []*structs.Node, w *BlockedWork) (bool, error) {
 	job, err := b.job(w.Namespace, w.JobID)
 	if err != nil {
 		return false, err
 	}
-	if job.Stopped() || job.Version != w.JobVersion {
+	if job.Stopped() || job.CreateIndex != w.JobCreateIndex || job.Version != w.JobVersion {
 		return false, nil
 	}
 	blocked, err := b.blockedGroups(w.Namespace, w.JobID)

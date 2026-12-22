@@ -244,7 +244,7 @@ type viewBuilder struct {
 	blocked     map[[2]string]map[string]string // blockedGroups by job
 	misses      map[[3]string]bool              // missesAlloc by job and group
 	spread      map[string]bool
-	holding     map[string]*BlockedWork // the held works by HeldBy, set by build
+	holding     map[string]*BlockedWork // the held works by HeldBy, set by readBlocked
 
 	sched      *structs.SchedulerConfiguration
 	schedRead  bool
@@ -278,16 +278,8 @@ func (b *viewBuilder) build() (*View, error) {
 	}
 	v := &View{Nodes: nodes, Schedulable: g.schedulable, Measured: map[[2]string]Frag{}, Draining: g.draining}
 	if b.cfg.Trigger == TriggerBlocked {
-		if v.Blocked, err = b.blockedWork(); err != nil {
+		if v.Blocked, err = b.readBlocked(nodes); err != nil {
 			return nil, err
-		}
-		if err = b.holdWork(nodes, v.Blocked); err != nil {
-			return nil, err
-		}
-		for _, w := range v.Blocked {
-			if w.HeldBy != "" {
-				b.holding[w.HeldBy] = w
-			}
 		}
 	}
 
