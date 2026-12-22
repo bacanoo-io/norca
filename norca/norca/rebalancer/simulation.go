@@ -54,6 +54,11 @@ func (s *placementSimulation) Vacate(allocs ...*Alloc) {
 	s.sim.Vacate(raw...)
 }
 
+// Clone implements Simulation.
+func (s *placementSimulation) Clone() Simulation {
+	return &placementSimulation{sim: s.sim.Clone()}
+}
+
 // Current implements Simulation.
 func (s *placementSimulation) Current() (scheduler.Placement, error) {
 	return s.check.Current()

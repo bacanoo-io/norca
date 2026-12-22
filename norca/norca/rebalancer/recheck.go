@@ -26,9 +26,9 @@ type recheck struct {
 	// still apply.
 	attempted map[string]bool
 
-	// promised is the room of the drains for other blocked work: the works that
-	// are held, and those of attempted.
-	promised []promisedRoom
+	// promised are the drains for other blocked work: of the works that are held,
+	// and those of attempted.
+	promised []workDrain
 }
 
 // refusal reads the state again and returns why the drain of planned, the node

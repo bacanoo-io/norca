@@ -149,6 +149,8 @@ func (f *fakeSimulation) Vacate(allocs ...*Alloc) {
 	}
 }
 
+func (f *fakeSimulation) Clone() Simulation { return f }
+
 func (f *fakeSimulation) Current() (scheduler.Placement, error) {
 	if f.moved {
 		return scheduler.Placement{}, errors.New("Current after Place")

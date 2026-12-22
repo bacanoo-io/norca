@@ -2966,6 +2966,10 @@ func (r *hookedRun) Begin(a *Alloc) error {
 	return r.Simulation.Begin(a)
 }
 
+func (r *hookedRun) Clone() Simulation {
+	return &hookedRun{Simulation: r.Simulation.Clone(), h: r.h}
+}
+
 func (r *hookedRun) On(target *Node) scheduler.Placement {
 	n := r.h.checked.Add(1)
 	if r.h.onCheck != nil {

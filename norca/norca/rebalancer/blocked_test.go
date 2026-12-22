@@ -104,10 +104,12 @@ func TestBuildView_Blocked(t *testing.T) {
 		job := c.waitingJob("big", 3500, 500, priority(70), func(j *structs.Job) { j.Datacenters = []string{"dc1", "dc2"} })
 		job = c.updateJob(job, func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Resources.CPU = 3600 })
 		c.blockedEval(job, viewNow.Add(-time.Minute), failedGroups("big"))
+		c.addAlloc("n-b1", "n-1", job, allocRes(10, 10))
+		c.addAlloc("n-b2", "n-1", job, allocRes(10, 10))
 
 		must.Eq(t, []*BlockedWork{{
 			Namespace: "default", JobID: "big", Group: "big", JobVersion: 1, Priority: 70,
-			Since: viewNow.Add(-time.Minute), NodePool: "default", Datacenters: []string{"dc1", "dc2"},
+			Since: viewNow.Add(-time.Minute), NodePool: "default", Datacenters: []string{"dc1", "dc2"}, Allocs: 2,
 		}}, c.view().Blocked)
 	})
 
@@ -1023,9 +1025,9 @@ func TestReconcile_BlockedWorkOrder(t *testing.T) {
 	}
 }
 
-// TestReconcile_BlockedTurns checks that a candidate that makes room for work
-// that comes later does not keep the others from their turn: every pass plans it
-// again and goes on with those that had no check yet.
+// TestReconcile_BlockedTurns checks that candidates that make room for work that
+// comes later do not keep the others from their turn: every pass begins with those
+// that had no check yet.
 func TestReconcile_BlockedTurns(t *testing.T) {
 	ci.Parallel(t)
 
@@ -1049,7 +1051,7 @@ func TestReconcile_BlockedTurns(t *testing.T) {
 		plan  string
 		waits int // the candidates the limit skipped
 	}{
-		{"second on n-1", 4}, {"second on n-1", 4}, {"first on n-9", 0}, {"first on n-9", 0},
+		{"second on n-1", 4}, {"second on n-6", 4}, {"first on n-9", 0}, {"first on n-9", 0},
 	} {
 		st := c.pass()
 

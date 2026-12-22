@@ -36,8 +36,8 @@ const (
 	reasonWorkOutranked = "its drain would move work of a higher priority"
 )
 
-// reasonWorkLimit is about a work that has maxUnitWork others before it.
-var reasonWorkLimit = fmt.Sprintf("a pass checks only %d works of a unit", maxUnitWork)
+// reasonWorkLimit is about a work that is not in the window of its unit.
+var reasonWorkLimit = fmt.Sprintf("a pass checks only %d works of a unit, this one in another pass", maxUnitWork)
 
 // BlockedWorkStatus is a blocked work and what the pass found out about it. Its
 // fields are those of structs.RebalancerBlockedWork, the wire type.
@@ -55,14 +55,15 @@ type BlockedWorkStatus struct {
 // workCheck is what the search of a unit found out about one work.
 type workCheck struct {
 	// state is one of the states that are about a unit:
-	// structs.RebalancerWorkFitsNow, RebalancerWorkNoFit or
-	// RebalancerWorkNotChecked.
+	// structs.RebalancerWorkFitsNow, RebalancerWorkFitsDrained,
+	// RebalancerWorkNoFit or RebalancerWorkNotChecked.
 	state string
 
-	// reason is why the work was not checked.
+	// reason is why the work was not checked, or which drain it needs no other
+	// than.
 	reason string
 
-	// node is a node the work fits on now.
+	// node is a node the work fits on now, or after its drain.
 	node *Node
 
 	// refused counts the checked candidates by why their drain makes no room for
@@ -88,6 +89,14 @@ func (c workChecks) notChecked(reason string, works ...*BlockedWork) {
 func (c workChecks) fitsNow(w *BlockedWork, n *Node) {
 	if c != nil {
 		c[w] = &workCheck{state: structs.RebalancerWorkFitsNow, node: n}
+	}
+}
+
+// fitsDrained records that w fits on the node of room, beside the work that node
+// is drained for.
+func (c workChecks) fitsDrained(w *BlockedWork, room *promisedRoom) {
+	if c != nil {
+		c[w] = &workCheck{state: structs.RebalancerWorkFitsDrained, node: room.node, reason: room.besideReason()}
 	}
 }
 
@@ -117,7 +126,7 @@ func (c workChecks) planned(plan *Plan) {
 	}
 	for w, check := range c {
 		if check.state == structs.RebalancerWorkNoFit && w.compare(plan.Work) > 0 {
-			c.notChecked(fmt.Sprintf("a drain for %s comes first in its unit", plan.Work.Key()), w)
+			c.notChecked(fmt.Sprintf("%s comes first in its unit", plan.Work.Key()), w)
 		}
 	}
 }
@@ -126,9 +135,9 @@ func (c workChecks) planned(plan *Plan) {
 // none. They come from the search of every unit, so there are none before it.
 //
 // A work has a state in every unit it may run in, and one row. The first of these
-// that applies counts: planned, held, fits_now in a unit, no_fit in a unit, and
-// not_checked. So no_fit says that it was looked for room in at least one unit,
-// and its reason counts the candidates of all of them.
+// that applies counts: planned, held, fits_now in a unit, fits_drained in a unit,
+// no_fit in a unit, and not_checked. So no_fit says that it was looked for room in
+// at least one unit, and its reason counts the candidates of all of them.
 func (p *pass) blockedWork() ([]BlockedWorkStatus, int) {
 	if p.found == nil {
 		return nil, 0
@@ -165,6 +174,7 @@ func (p *pass) workStatus(w *BlockedWork) BlockedWorkStatus {
 
 	noFit := &workCheck{refused: map[string]int{}}
 	checked, waiting, notChecked := false, 0, ""
+	var drained *workCheck
 	for _, found := range p.found {
 		check := found.works[w]
 		if check == nil {
@@ -175,6 +185,8 @@ func (p *pass) workStatus(w *BlockedWork) BlockedWorkStatus {
 			st.State, st.NodeID, st.NodeName = check.state, check.node.ID, check.node.Name
 			st.Reason = reasonWorkFitsNow
 			return st
+		case structs.RebalancerWorkFitsDrained:
+			drained = check
 		case structs.RebalancerWorkNoFit:
 			checked = true
 			for reason, nodes := range check.refused {
@@ -190,6 +202,11 @@ func (p *pass) workStatus(w *BlockedWork) BlockedWorkStatus {
 				notChecked = check.reason
 			}
 		}
+	}
+	if drained != nil {
+		st.State, st.NodeID, st.NodeName = drained.state, drained.node.ID, drained.node.Name
+		st.Reason = drained.reason
+		return st
 	}
 	if !checked {
 		st.State, st.Reason = structs.RebalancerWorkNotChecked, notChecked

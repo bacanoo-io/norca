@@ -34,11 +34,11 @@ const maxUnitChecks = 100000
 const maxPassChecks = 200000
 
 // beginChecks is how many checks of the budget the start of the checks of an
-// allocation, or of one more allocation of a group, counts as. With colocate or separate rules, Simulation.Begin looks
-// through the allocations the rules may select: about 4 ms with 5000
-// allocations, against about 25 us for a check of a plain group. So the budget
-// bounds the time of a pass with such rules too, and a candidate refused before
-// its first check is not free.
+// allocation, or of one more allocation of a group, counts as. With colocate or
+// separate rules, Simulation.Begin looks through the allocations the rules may
+// select: about 4 ms with 5000 allocations, against about 25 us for a check of a
+// plain group. So the budget bounds the time of a pass with such rules too, and a
+// candidate refused before its first check is not free.
 //
 // The score where the allocation runs now (Simulation.Current) counts the same.
 // For the first allocation of a node it is one check, but after an earlier move
@@ -50,6 +50,16 @@ const maxPassChecks = 200000
 // full budget takes otherwise. The candidates after that have their turn in the
 // next passes (Planner.Last).
 const beginChecks = 100
+
+// allocsPerCheck is how many allocations of the job of a blocked work count as one
+// more check when the checks of the work start (Simulation.BeginGroup). The
+// reconciler looks at all of them, and takes about 9 ms for 1000 allocations of an
+// older version, as long as 350 checks of a plain group. For allocations of the
+// current version it is less, and this counts too much.
+const allocsPerCheck = 4
+
+// groupChecks is what the start of the checks of w counts as.
+func groupChecks(w *BlockedWork) int { return beginChecks + w.Allocs/allocsPerCheck }
 
 // The skips of a candidate that waits for a later pass, all with
 // KindSimulationLimit.
@@ -66,9 +76,13 @@ const (
 // count here. A candidate starts only while neither limit is reached, and then
 // finishes, so a unit and a pass can go over by one candidate.
 //
-// With TriggerBlocked a unit first checks which work waits for room, up to
-// maxUnitWork times all its nodes. That starts under the same rule, and the first
-// candidate always follows it, so that the unit gets on however large it is.
+// With TriggerBlocked a unit first checks which work waits for room: for each of
+// up to maxUnitWork works a groupChecks, and a check on every node of the unit and
+// on every node drained for other work. That starts under the same rule, and the
+// first candidate always follows it, so that the unit gets on however large it is.
+// So a unit that starts right below the limit of the pass goes over it by all of
+// that and one candidate: with 1000 nodes and 10 works of small jobs, by 11000
+// checks and the candidate, about 5 % of maxPassChecks.
 type Budget struct {
 	unitLimit, passLimit int
 

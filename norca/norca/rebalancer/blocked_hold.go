@@ -101,22 +101,11 @@ func (b *viewBuilder) stillWaits(nodes []*structs.Node, w *BlockedWork) (bool, e
 	return now.HeldUntil.IsZero(), nil
 }
 
-// promisedRoom is the room that a drain made, or makes, for a work that is not
-// placed yet.
-type promisedRoom struct {
-	work   *BlockedWork
-	nodeID string
-}
-
 // workRefusal is the part of refusal about the work the drain of planned is for:
 // whether it waits still, and fits on the node still once planned is empty. raw
 // is the node now, nodes are all nodes now, and b reads the same state.
 //
-// The works of promised are placed first, each on its node when it fits there.
-// Their usage is not in the state before the scheduler places them, so two works
-// of one quota that has room for one of them would get a drain each. What the
-// allocations of a node need more than now, when their replacement runs a newer
-// version, is not counted.
+// The rooms of promised are placed first, as the planning does (promisedRoom).
 func (c *recheck) workRefusal(b *viewBuilder, nodes []*structs.Node, planned *Node, raw *structs.Node, work *BlockedWork) (Refusal, error) {
 	waits, err := b.stillWaits(nodes, work)
 	if err != nil {
@@ -127,14 +116,20 @@ func (c *recheck) workRefusal(b *viewBuilder, nodes []*structs.Node, planned *No
 	}
 
 	sim := c.r.newSimulation(b.s)
-	for _, room := range c.promised {
-		i := slices.IndexFunc(nodes, func(n *structs.Node) bool { return n.ID == room.nodeID })
+	var rooms []*promisedRoom
+	for _, drain := range c.promised {
+		i := slices.IndexFunc(nodes, func(n *structs.Node) bool { return n.ID == drain.nodeID })
 		if i < 0 {
 			continue
 		}
-		if err := c.placePromised(b, sim, nodes[i], room.work); err != nil {
+		room, err := b.promisedRoom(drain.work, nodes[i], nodes[i].DrainStrategy != nil || c.attempted[drain.nodeID])
+		if err != nil {
 			return Refusal{}, err
 		}
+		if _, err := room.place(sim); err != nil {
+			return Refusal{}, err
+		}
+		rooms = append(rooms, room)
 	}
 	sim.Vacate(planned.moving()...)
 	reason, err := beginWork(sim, work)
@@ -144,59 +139,13 @@ func (c *recheck) workRefusal(b *viewBuilder, nodes []*structs.Node, planned *No
 	if reason != "" {
 		return Refusal{KindStartChanged, reasonWorkChanged}, nil
 	}
+	if room := roomBeside(sim, rooms); room != nil {
+		return Refusal{KindStartChanged, "not started: " + room.besideReason()}, nil
+	}
 	now := *planned
 	now.Raw = raw
 	if placement := sim.On(&now); !placement.Feasible {
 		return Refusal{KindBlockedWorkNoFit, fmt.Sprintf("not started: %s does not fit any more: %s", work.name(), placement.Reason)}, nil
 	}
 	return Refusal{}, nil
-}
-
-// leaving returns the allocations of n that are gone once its drain is over. They
-// are more than those of Node.moving: an allocation that is stopped has the room
-// until its client ended it.
-func (b *viewBuilder) leaving(n *structs.Node) ([]*Alloc, error) {
-	allocs, err := b.s.AllocsByNode(nil, n.ID)
-	if err != nil {
-		return nil, fmt.Errorf("rebalancer: reading the allocations of node %s: %w", n.ID, err)
-	}
-	var out []*Alloc
-	for _, raw := range allocs {
-		if raw.ClientTerminalStatus() {
-			continue
-		}
-		a, err := b.alloc(raw)
-		if err != nil {
-			return nil, err
-		}
-		if !a.Stays {
-			out = append(out, a)
-		}
-	}
-	return out, nil
-}
-
-// placePromised places w on raw, the node drained for it, as it will be when the
-// drain is over: empty of what moves, and eligible. Nothing is placed when the
-// scheduler has nothing to place for w, or when it does not fit: then other work
-// has the room.
-func (c *recheck) placePromised(b *viewBuilder, sim Simulation, raw *structs.Node, w *BlockedWork) error {
-	if raw.DrainStrategy != nil || c.attempted[raw.ID] {
-		leaving, err := b.leaving(raw)
-		if err != nil {
-			return err
-		}
-		sim.Vacate(leaving...)
-	}
-	restored := *raw
-	restored.DrainStrategy, restored.SchedulingEligibility = nil, structs.NodeSchedulingEligible
-	n := &Node{ID: raw.ID, Name: raw.Name, Datacenter: raw.Datacenter, Pool: raw.NodePool, Raw: &restored}
-	reason, err := beginWork(sim, w)
-	if err != nil || reason != "" {
-		return err
-	}
-	if placement := sim.On(n); placement.Feasible {
-		sim.Place(placement)
-	}
-	return nil
 }

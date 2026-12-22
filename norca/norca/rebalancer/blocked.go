@@ -18,8 +18,8 @@ import (
 	"github.com/bacanoo-io/norca/norca/scheduler"
 )
 
-// maxUnitWork is how many blocked works a pass checks for one unit: the first
-// ones of View.Blocked that are not held and that may run in the unit.
+// maxUnitWork is how many blocked works a pass checks for one unit, of those that
+// are not held and that may run in the unit. See Planner.unitWork.
 const maxUnitWork = 10
 
 const (
@@ -28,6 +28,11 @@ const (
 	// The reasons of work the scheduler has nothing to place for.
 	reasonWorkComplete = "the scheduler has nothing to place"
 	reasonWorkVersion  = "the job does not place its current version yet"
+
+	// reasonWorkMoves is about work whose group has an allocation on a node that
+	// is drained for other work. What the group misses is not known before that
+	// allocation has its new node.
+	reasonWorkMoves = "a drain moves an allocation of its group"
 )
 
 // BlockedWork is a group of a job with a blocked evaluation: the scheduler found
@@ -50,6 +55,10 @@ type BlockedWork struct {
 	// NodePool and Datacenters are those of the job.
 	NodePool    string
 	Datacenters []string
+
+	// Allocs is how many allocations the state has of the job, whatever their
+	// status. The scheduler looks at all of them to place the work.
+	Allocs int
 }
 
 // Key identifies the work: "<namespace>/<job>/<group>@<version>". A new version
@@ -85,6 +94,7 @@ func (b *viewBuilder) blockedWork() ([]*BlockedWork, error) {
 		return nil, fmt.Errorf("rebalancer: reading the evaluations: %w", err)
 	}
 	works := map[[3]string]*BlockedWork{}
+	allocs := map[[2]string]int{} // by job
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
 		e := raw.(*structs.Evaluation)
 		if e.Status != structs.EvalStatusBlocked || e.Type != structs.JobTypeService && e.Type != structs.JobTypeBatch {
@@ -109,10 +119,19 @@ func (b *viewBuilder) blockedWork() ([]*BlockedWork, error) {
 				}
 				continue
 			}
+			count, ok := allocs[[2]string{e.Namespace, e.JobID}]
+			if !ok {
+				ofJob, err := b.s.AllocsByJob(nil, e.Namespace, e.JobID, true)
+				if err != nil {
+					return nil, fmt.Errorf("rebalancer: reading the allocations of job %s/%s: %w", e.Namespace, e.JobID, err)
+				}
+				count = len(ofJob)
+				allocs[[2]string{e.Namespace, e.JobID}] = count
+			}
 			works[key] = &BlockedWork{
 				Namespace: e.Namespace, JobID: e.JobID, Group: group,
 				JobVersion: job.Version, Priority: job.Priority, Since: since,
-				NodePool: job.NodePool, Datacenters: job.Datacenters,
+				NodePool: job.NodePool, Datacenters: job.Datacenters, Allocs: count,
 			}
 		}
 	}
@@ -127,11 +146,44 @@ func (w *BlockedWork) inPool(pool string) bool {
 	return w.NodePool == "" || w.NodePool == structs.NodePoolAll || w.NodePool == pool
 }
 
+// workWindow is which works of a unit a pass checks, when more than maxUnitWork
+// may run in it. Ten works that never fit must not hide the eleventh for ever.
+//
+// A round of the unit is over when every candidate had its turn (simulatedAfter).
+// When it brought no plan, the window moves on, and starts again after the last
+// work. The state is not stored: a new leader starts with the first works.
+type workWindow struct {
+	// after is the last work of the window before, nil for the first window.
+	after *BlockedWork
+
+	// planned is whether the round had a plan.
+	planned bool
+}
+
+// following returns the window of the next pass. found is what this pass found, and
+// planned is whether its plan is left (startOrder).
+func (w workWindow) following(found *unitPlan, planned bool) workWindow {
+	if !found.checkedWork {
+		return w
+	}
+	w.planned = w.planned || planned
+	if found.waits {
+		return w
+	}
+	if !w.planned {
+		w.after = found.lastWork
+	}
+	w.planned = false
+	return w
+}
+
 // unitWork returns the works of Blocked a drain in u could be for, without a
-// check of the scheduler: the first maxUnitWork that are not held, and whose job
-// may run in the pool and a datacenter of u. It records the ones after them in
-// checks.
-func (p *Planner) unitWork(u *Unit, checks workChecks) []*BlockedWork {
+// check of the scheduler: those that are not held, and whose job may run in the
+// pool and a datacenter of u. Of more than maxUnitWork it returns the window: the
+// first one, which is checked in every pass, and the next ones after AfterWork.
+// last is what AfterWork is for the window after it, nil when that is the first
+// one. The works that are left out are recorded in checks.
+func (p *Planner) unitWork(u *Unit, checks workChecks) (works []*BlockedWork, last *BlockedWork) {
 	// One node for each datacenter tells for all.
 	var datacenters []*Node
 	for _, n := range u.Nodes {
@@ -139,24 +191,29 @@ func (p *Planner) unitWork(u *Unit, checks workChecks) []*BlockedWork {
 			datacenters = append(datacenters, n)
 		}
 	}
-	var works []*BlockedWork
 	for _, w := range p.Blocked {
-		if len(works) == maxUnitWork && checks == nil {
-			break
+		if w.HeldUntil.IsZero() && w.inPool(u.Pool) &&
+			slices.ContainsFunc(datacenters, func(n *Node) bool { return inAnyDC(n, w.Datacenters) }) {
+			works = append(works, w)
 		}
-		if !w.HeldUntil.IsZero() || !w.inPool(u.Pool) {
-			continue
-		}
-		if !slices.ContainsFunc(datacenters, func(n *Node) bool { return inAnyDC(n, w.Datacenters) }) {
-			continue
-		}
-		if len(works) == maxUnitWork {
-			checks.notChecked(reasonWorkLimit, w)
-			continue
-		}
-		works = append(works, w)
 	}
-	return works
+	if len(works) <= maxUnitWork {
+		return works, nil
+	}
+
+	first, rest := works[0], works[1:]
+	from := 0
+	if p.AfterWork != nil {
+		// None after it: the works before it may be other ones than they were.
+		from = max(0, slices.IndexFunc(rest, func(w *BlockedWork) bool { return w.compare(p.AfterWork) > 0 }))
+	}
+	to := min(from+maxUnitWork-1, len(rest))
+	checks.notChecked(reasonWorkLimit, rest[:from]...)
+	checks.notChecked(reasonWorkLimit, rest[to:]...)
+	if to < len(rest) {
+		last = rest[to-1]
+	}
+	return append([]*BlockedWork{first}, rest[from:to]...), last
 }
 
 // notOutranked returns the first ones of works that the drain of candidate may be
@@ -198,13 +255,18 @@ func notOutranked(candidate *Node, works []*BlockedWork) ([]*BlockedWork, Refusa
 
 // waitingWork returns those of works that wait for room in u. Work that fits a
 // node of u as it is now only waits for its evaluation, and so does work the
-// scheduler has nothing to place for. sim is a simulation without any move. What
-// it finds out about each work is recorded in checks.
-func waitingWork(ctx context.Context, sim Simulation, u *Unit, works []*BlockedWork, checks workChecks) ([]*BlockedWork, error) {
+// scheduler has nothing to place for. Work that fits on a node of rooms needs no
+// drain of its own. sim is a simulation with the works of rooms on their nodes and
+// no other move. What it finds out about each work is recorded in checks.
+func waitingWork(ctx context.Context, sim Simulation, u *Unit, rooms []*promisedRoom, works []*BlockedWork, checks workChecks) ([]*BlockedWork, error) {
 	var waiting []*BlockedWork
 	for _, w := range works {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if slices.ContainsFunc(rooms, func(r *promisedRoom) bool { return r.moves(w) }) {
+			checks.notChecked(reasonWorkMoves, w)
+			continue
 		}
 		reason, err := beginWork(sim, w)
 		if err != nil {
@@ -216,6 +278,10 @@ func waitingWork(ctx context.Context, sim Simulation, u *Unit, works []*BlockedW
 		}
 		if i := slices.IndexFunc(u.Nodes, func(n *Node) bool { return sim.On(n).Feasible }); i >= 0 {
 			checks.fitsNow(w, u.Nodes[i])
+			continue
+		}
+		if room := roomBeside(sim, rooms); room != nil {
+			checks.fitsDrained(w, room)
 			continue
 		}
 		checks.waits(w)

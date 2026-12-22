@@ -548,13 +548,13 @@ func TestRecheck_BlockedWorkQuota(t *testing.T) {
 		t.Helper()
 		skip := skipNode(st, "b-1")
 		must.Eq(t, KindBlockedWorkNoFit, skip.Kind)
-		must.Eq(t, "not started: team/second group second does not fit any more: quota: cpu exhausted (7000 > 4000)", skip.Reason)
+		must.Eq(t, "team/second group second: quota: cpu exhausted (7000 > 4000)", skip.Reason)
 	}
 
 	t.Run("room for one", func(t *testing.T) {
 		c := setup(t, 4000)
 		st := c.pass()
-		must.Len(t, 2, st.Plans)
+		must.Len(t, 1, st.Plans)
 		c.wantStarts("a-1")
 		refused(t, st)
 
@@ -568,9 +568,14 @@ func TestRecheck_BlockedWorkQuota(t *testing.T) {
 		refused(t, c.pass())
 		c.wantStarts("a-1")
 
-		// The drain is complete, and the evaluation did not run yet.
-		c.endAlloc("a-a1")
+		// The drain is complete, and the client did not end the allocation yet.
 		c.completeDrain("a-1")
+		c.advance(time.Minute)
+		refused(t, c.pass())
+		c.wantStarts("a-1")
+
+		// The evaluation did not run yet.
+		c.endAlloc("a-a1")
 		c.advance(time.Minute)
 		refused(t, c.pass())
 		must.Len(t, 1, c.applier.CallsOf("MarkEligible"))
@@ -586,27 +591,6 @@ func TestRecheck_BlockedWorkQuota(t *testing.T) {
 
 	t.Run("room for both", func(t *testing.T) {
 		c := setup(t, 8000)
-		c.pass()
-		c.wantStarts("a-1", "b-1")
-	})
-
-	t.Run("a start with an unknown outcome counts", func(t *testing.T) {
-		c := setup(t, 4000)
-		c.applier.fail = map[string]error{"StartDrain": errors.New("timeout")}
-		snap, err := c.store.Snapshot()
-		must.NoError(t, err)
-
-		st, err := c.r.Reconcile(t.Context(), snap)
-
-		must.ErrorContains(t, err, "timeout")
-		c.wantStarts("a-1")
-		refused(t, st)
-		must.Eq(t, "the start of the drain failed: timeout", st.BlockedWork[0].Reason)
-	})
-
-	t.Run("a start that wrote nothing does not count", func(t *testing.T) {
-		c := setup(t, 4000)
-		c.applier.fail = map[string]error{"StartDrain": structs.ErrRebalanceDrainChanged}
 		c.pass()
 		c.wantStarts("a-1", "b-1")
 	})

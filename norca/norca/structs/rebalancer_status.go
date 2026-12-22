@@ -34,6 +34,10 @@ const (
 	// RebalancerWorkFitsNow: it fits on a node without a drain.
 	RebalancerWorkFitsNow = "fits_now"
 
+	// RebalancerWorkFitsDrained: it fits on a node that is drained for other
+	// work, beside that work, so no other node is drained for it.
+	RebalancerWorkFitsDrained = "fits_drained"
+
 	// RebalancerWorkNoFit: no drain the pass could start makes room for it.
 	RebalancerWorkNoFit = "no_fit"
 
@@ -126,7 +130,8 @@ type RebalancerPass struct {
 
 // RebalancerBlockedWork is a group of a job with a blocked evaluation, and what
 // the pass found out about it. The state is that of all units together: the first
-// that applies of "planned", "held", "fits_now", "no_fit" and "not_checked".
+// that applies of "planned", "held", "fits_now", "fits_drained", "no_fit" and
+// "not_checked".
 type RebalancerBlockedWork struct {
 	Namespace, JobID, Group string
 
@@ -141,7 +146,8 @@ type RebalancerBlockedWork struct {
 	State string
 
 	// NodeID and NodeName are the node the drain is planned for, the drained
-	// node the work is held by, or the node it fits on now; "" for none.
+	// node the work is held by, or the node it fits on now or after the drain of
+	// that node; "" for none.
 	NodeID, NodeName string
 
 	// HeldUntil is when another drain may be started for held work. While the

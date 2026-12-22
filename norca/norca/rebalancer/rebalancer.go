@@ -241,19 +241,20 @@ type Rebalancer struct {
 	passChecks    int
 
 	// pass serializes the passes and the manual moves, and guards prevSkips,
-	// prevChanges, prevEpoch, simulated and turn: the skips of the previous
-	// pass, the allocations of its datacenter changes, the epoch of the loop it
-	// ran in, by unit the candidates the next pass simulates last
-	// (simulatedAfter), and the unit it begins with. A pass of the loop and a
-	// move take their snapshot while they hold it, so that each sees the drains
-	// the other started (R7). It is taken before l, never while l is held. The
-	// loop waits for it with its context (passLock.LockContext), so that
+	// prevChanges, prevEpoch, simulated, windows and turn: the skips of the
+	// previous pass, the allocations of its datacenter changes, the epoch of the
+	// loop it ran in, by unit the candidates the next pass simulates last
+	// (simulatedAfter) and the blocked works it checks, and the unit it begins
+	// with. A pass of the loop and a move take their snapshot while they hold it,
+	// so that each sees the drains the other started (R7). It is taken before l,
+	// never while l is held. The loop waits for it with its context (passLock.LockContext), so that
 	// stopping or replacing a loop never waits for a move in flight.
 	pass        passLock
 	prevSkips   map[skipKey]struct{}
 	prevChanges map[string]struct{}
 	prevEpoch   uint64
 	simulated   map[unitKey]map[string]bool
+	windows     map[unitKey]workWindow
 	turn        unitTurn
 
 	// l guards the fields below.
@@ -266,7 +267,7 @@ type Rebalancer struct {
 
 	// epoch counts the starts of the loop. A pass of another epoch than
 	// the previous one publishes every skip and datacenter change again and
-	// forgets simulated and turn.
+	// forgets simulated, windows and turn.
 	epoch uint64
 
 	// pending asks the loop of a disabled rebalancer to run: set by the
@@ -702,7 +703,7 @@ func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader, stoppable
 
 	p := &pass{r: r, ctx: ctx, s: s, cfg: cfg, now: r.deps.Now(), stoppable: stoppable, ownWork: true}
 	if epoch == r.prevEpoch {
-		p.simulated, p.turn = r.simulated, r.turn
+		p.simulated, p.windows, p.turn = r.simulated, r.windows, r.turn
 	}
 	err := p.run()
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -713,7 +714,7 @@ func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader, stoppable
 	}
 
 	if p.complete {
-		r.simulated, r.turn = p.simulatedNext, p.turnNext
+		r.simulated, r.windows, r.turn = p.simulatedNext, p.windowsNext, p.turnNext
 		if epoch != r.prevEpoch {
 			r.prevSkips, r.prevChanges = nil, nil
 		}
@@ -807,6 +808,10 @@ type unitTurn struct {
 //     start is refused with KindStartChanged, triedLast adds it. The candidates
 //     it passed over for the plan (unitPlan.passed) are added like the refused
 //     ones, so that the next pass goes on with those that may be better.
+//   - So is the planned node when the plan is for a later work and the limit
+//     skipped a candidate that had no turn yet. Tried first again, it could use
+//     up the unit in every pass that cannot start its drain, and the others would
+//     never have their turn. When all had it, it is tried first again.
 //   - A pass without a plan that reached its limit adds them too, while a
 //     candidate the limit skipped waits for its turn. When none does, the
 //     round is over and the next pass starts a new one.
@@ -842,7 +847,11 @@ func simulatedAfter(u *Unit, simulated map[string]bool, found *unitPlan) (next m
 	if !keep && !waits {
 		return nil, false
 	}
-	if found.plan != nil {
+	switch {
+	case found.plan == nil:
+	case found.beatable && waits:
+		next[found.plan.NodeID] = true
+	default:
 		delete(next, found.plan.NodeID)
 	}
 	return next, waits
@@ -908,6 +917,9 @@ type pass struct {
 	// the pass.
 	simulated, simulatedNext map[unitKey]map[string]bool
 
+	// windows and windowsNext are Rebalancer.windows before and after the pass.
+	windows, windowsNext map[unitKey]workWindow
+
 	// turn and turnNext are Rebalancer.turn before and after the pass.
 	turn, turnNext unitTurn
 
@@ -925,6 +937,10 @@ type pass struct {
 
 	// found are the results of the units of view, nil before all are planned.
 	found []*unitPlan
+
+	// newSimulation starts a simulation with the held works on their nodes
+	// (heldRooms).
+	newSimulation func() Simulation
 
 	// outcomes are what became of the starts, as the reason of a planned work.
 	// A plan the pass did not come to has none.
@@ -1258,7 +1274,10 @@ func (p *pass) planAndStart() error {
 	if err := p.plan(); err != nil {
 		return err
 	}
-	order := p.startOrder(p.plans)
+	order, err := p.startOrder(p.plans)
+	if err != nil {
+		return err
+	}
 	for _, plan := range p.plans {
 		if !slices.Contains(order, plan) {
 			continue
@@ -1271,13 +1290,20 @@ func (p *pass) planAndStart() error {
 		p.publish(structs.TypeRebalancePlanned, p.planEvent(plan))
 	}
 	p.plans = order
+	for i, u := range p.view.Units {
+		key, found := keyOf(u), p.found[i]
+		planned := found.plan != nil && slices.Contains(order, found.plan)
+		if window := p.windows[key].following(found, planned); window != (workWindow{}) {
+			p.windowsNext[key] = window
+		}
+	}
 
 	// attempted are the nodes with a started or failed start.
 	attempted := map[string]bool{}
 	check := &recheck{r: p.r, cfg: p.cfg, now: p.now, attempted: attempted}
 	for _, w := range p.view.Blocked {
 		if !w.HeldUntil.IsZero() {
-			check.promised = append(check.promised, promisedRoom{work: w, nodeID: w.HeldBy})
+			check.promised = append(check.promised, workDrain{work: w, nodeID: w.HeldBy})
 		}
 	}
 	p.outcomes = map[*Plan]string{}
@@ -1328,7 +1354,7 @@ func (p *pass) planAndStart() error {
 			continue
 		}
 		if plan.Work != nil {
-			check.promised = append(check.promised, promisedRoom{work: plan.Work, nodeID: plan.NodeID})
+			check.promised = append(check.promised, workDrain{work: plan.Work, nodeID: plan.NodeID})
 		}
 		if err != nil {
 			// The outcome may be unknown: the write may still apply. Should
@@ -1340,6 +1366,8 @@ func (p *pass) planAndStart() error {
 			continue
 		}
 		p.started[plan.NodeID] = true
+		// The unit begins with its first works again after the drain.
+		delete(p.windowsNext, unitKey{NodePool: plan.NodePool, Datacenter: plan.Datacenter})
 		p.outcomes[plan] = reasonWorkStarted
 		metrics.IncrCounter([]string{"rebalancer", "drains_started"}, 1)
 		p.r.logger.Info("started a rebalance drain", "node_id", plan.NodeID, "reason", meta[structs.DrainMetaRebalanceReason])
@@ -1379,10 +1407,18 @@ func (p *pass) plan() error {
 	planner := p.r.planner(p.cfg, p.s)
 	planner.Blocked = p.view.Blocked
 	planner.Budget = newBudget(p.r.unitChecks, p.r.passChecks)
-	p.simulatedNext = map[unitKey]map[string]bool{}
+	var err error
+	if planner.Rooms, p.newSimulation, err = p.heldRooms(); err != nil {
+		return err
+	}
+	planner.NewSimulation = p.newSimulation
+	p.simulatedNext, p.windowsNext = map[unitKey]map[string]bool{}, map[unitKey]workWindow{}
 	for _, s := range p.view.Skips {
 		// A skipped unit simulates nothing: the turns wait with it.
 		key := unitKey{NodePool: s.NodePool, Datacenter: s.Datacenter}
+		if window, ok := p.windows[key]; ok {
+			p.windowsNext[key] = window
+		}
 		if last := p.simulated[key]; len(last) > 0 {
 			p.simulatedNext[key] = last
 		}
@@ -1395,9 +1431,8 @@ func (p *pass) plan() error {
 	for i := range units {
 		at := (first + i) % len(units)
 		u, key := units[at], keyOf(units[at])
-		planner.Last = p.simulated[key]
+		planner.Last, planner.AfterWork = p.simulated[key], p.windows[key].after
 		planner.HoldLast = p.turn.short && i < len(units)-1
-		var err error
 		if found[at], err = planner.search(ctx, u); err != nil {
 			if errors.Is(err, context.Canceled) && context.Cause(ctx) == errMoveWaiting {
 				return errMoveWaiting
@@ -1408,6 +1443,7 @@ func (p *pass) plan() error {
 		if len(next) > 0 {
 			p.simulatedNext[key] = next
 		}
+		found[at].waits = waits
 		// A unit at its own limit had all it may have: the next pass goes on
 		// with the units after it, or a large one would keep them waiting.
 		if waits && !p.turnNext.short && !planner.Budget.unitReached() {
@@ -1430,9 +1466,15 @@ func (p *pass) plan() error {
 // TriggerBlocked in the order of the work they are for, then those that improve
 // most, and of equal ones that of the least used node.
 //
-// One drain is enough for a work. Of several plans for the same one only the
-// first is left, and the units of the others are skipped with KindNoBlockedWork.
-func (p *pass) startOrder(plans []*Plan) []*Plan {
+// Work gets no drain that the drains before it make needless. Of several plans for
+// the same work only the first is left, and so of the works that fit on one node
+// together: the units of the others are skipped with KindNoBlockedWork. A plan
+// whose work has no room any more with the works of the plans before it on their
+// nodes is refused with KindBlockedWorkNoFit, as with a quota that has room for one
+// of them. Such a unit has no plan in this pass; it is planned with the drains that
+// started in the next one. These checks are not on the budget: they are at most two
+// BeginGroup for each plan, and a check for each two of them.
+func (p *pass) startOrder(plans []*Plan) ([]*Plan, error) {
 	order := slices.Clone(plans)
 	slices.SortFunc(order, func(a, b *Plan) int {
 		return cmp.Or(
@@ -1444,21 +1486,56 @@ func (p *pass) startOrder(plans []*Plan) []*Plan {
 			strings.Compare(a.NodeID, b.NodeID),
 		)
 	})
-	first := map[*BlockedWork]*Plan{}
-	return slices.DeleteFunc(order, func(plan *Plan) bool {
-		if plan.Work == nil {
-			return false
+	if p.cfg.Trigger != TriggerBlocked || len(order) < 2 {
+		return order, nil
+	}
+
+	b := newViewBuilder(p.s, p.cfg, p.now)
+	sim := p.newSimulation()
+	var rooms []*promisedRoom // of the plans that are left
+	var left []*Plan
+	for _, plan := range order {
+		if err := p.ctx.Err(); err != nil {
+			return nil, err
 		}
-		if other := first[plan.Work]; other != nil {
-			p.skip(Skip{
-				NodePool: plan.NodePool, Datacenter: plan.Datacenter, Kind: KindNoBlockedWork,
-				Reason: fmt.Sprintf("a drain for %s was planned on node %s", plan.Work.Key(), other.NodeName),
-			})
-			return true
+		skip := Skip{NodePool: plan.NodePool, Datacenter: plan.Datacenter, Kind: KindNoBlockedWork}
+		if i := slices.IndexFunc(rooms, func(r *promisedRoom) bool { return r.work == plan.Work }); i >= 0 {
+			skip.Reason = fmt.Sprintf("a drain for %s was planned on node %s", plan.Work.Key(), rooms[i].node.Name)
+			p.skip(skip)
+			continue
 		}
-		first[plan.Work] = plan
-		return false
-	})
+		checks := p.found[slices.IndexFunc(p.found, func(f *unitPlan) bool { return f.plan == plan })].works
+		reason, err := beginWork(sim, plan.Work)
+		if err != nil {
+			return nil, err
+		}
+		if reason == "" {
+			if room := roomBeside(sim, rooms); room != nil {
+				checks.fitsDrained(plan.Work, room)
+				skip.Reason = fmt.Sprintf("%s: %s", plan.Work.name(), room.besideReason())
+				p.skip(skip)
+				continue
+			}
+		}
+
+		room, err := b.promisedRoom(plan.Work, p.nodes[plan.NodeID], true)
+		if err != nil {
+			return nil, err
+		}
+		with := sim.Clone()
+		if reason, err = room.place(with); err != nil {
+			return nil, err
+		}
+		if reason != "" {
+			checks.refused(reason, plan.Work)
+			skip.NodeID, skip.NodeName = plan.NodeID, plan.NodeName
+			skip.Kind, skip.Reason = KindBlockedWorkNoFit, plan.Work.name()+": "+reason
+			p.skip(skip)
+			continue
+		}
+		sim, rooms, left = with, append(rooms, room), append(left, plan)
+	}
+	return left, nil
 }
 
 // planReason is the reason of the drain of a plan. It begins with the blocked work

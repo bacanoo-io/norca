@@ -136,10 +136,14 @@ type Simulation interface {
 	// Vacate takes the allocations off their node without a target. The group
 	// of BeginGroup must not have one of them.
 	Vacate(allocs ...*Alloc)
+
+	// Clone returns a simulation with the placements so far. What is placed in
+	// one of the two later the other does not see. It has no checks started.
+	Clone() Simulation
 }
 
-// countedSimulation counts the checks of a simulation on budget, each Begin,
-// BeginGroup and Current as beginChecks.
+// countedSimulation counts the checks of a simulation on budget, each Begin and
+// Current as beginChecks, and BeginGroup as groupChecks. A Clone counts nothing.
 type countedSimulation struct {
 	Simulation
 	budget *Budget
@@ -153,7 +157,7 @@ func (s *countedSimulation) Begin(a *Alloc) error {
 
 // BeginGroup implements Simulation.
 func (s *countedSimulation) BeginGroup(w *BlockedWork) error {
-	s.budget.spend(beginChecks)
+	s.budget.spend(groupChecks(w))
 	return s.Simulation.BeginGroup(w)
 }
 
@@ -252,6 +256,14 @@ type Planner struct {
 	// TriggerBlocked.
 	Blocked []*BlockedWork
 
+	// AfterWork chooses the works of Blocked that are checked, when a unit has
+	// more than maxUnitWork: see unitWork. Nil starts with the first ones.
+	AfterWork *BlockedWork
+
+	// Rooms are the rooms of the held works of Blocked. The simulations of
+	// NewSimulation have these works on their nodes already.
+	Rooms []*promisedRoom
+
 	// NewSimulation starts a simulation on the state of the unit. Nil checks CPU
 	// and memory only, and then nothing is drained with TriggerBlocked.
 	NewSimulation func() Simulation
@@ -291,9 +303,21 @@ type unitPlan struct {
 	// early as, that of the plan. Only with TriggerBlocked.
 	passed []string
 
+	// beatable is whether another candidate could still beat the plan, because it
+	// is not for the first of the works that wait for room.
+	beatable bool
+
 	// works are what was found out about the blocked works that may run in the
 	// unit, without those that are held; nil without TriggerBlocked.
 	works workChecks
+
+	// waits is whether a candidate waits for its turn still (simulatedAfter).
+	waits bool
+
+	// checkedWork is whether the works of the window were checked, and lastWork
+	// the Planner.AfterWork of the window after it.
+	checkedWork bool
+	lastWork    *BlockedWork
 }
 
 // Plan returns the drain of a node of u, or nil, and the skips: the unit when
@@ -345,14 +369,15 @@ func (p *Planner) search(ctx context.Context, u *Unit) (*unitPlan, error) {
 	if p.forBlockedWork() {
 		if p.NewSimulation != nil {
 			found.works = workChecks{}
-			works = p.unitWork(u, found.works)
+			works, found.lastWork = p.unitWork(u, found.works)
 			if limit.Refused() {
 				found.works.notChecked(limit.Reason, works...)
 			} else if len(works) > 0 {
 				var err error
-				if works, err = waitingWork(ctx, newSimulation(), u, works, found.works); err != nil {
+				if works, err = waitingWork(ctx, newSimulation(), u, p.Rooms, works, found.works); err != nil {
 					return nil, err
 				}
+				found.checkedWork = true
 			}
 		}
 		if len(works) == 0 {
@@ -450,7 +475,8 @@ func (p *Planner) search(ctx context.Context, u *Unit) (*unitPlan, error) {
 				found.passed = append(found.passed, found.plan.NodeID)
 			}
 			found.plan = plan
-			if plan.Work == nil || plan.Work == works[0] {
+			found.beatable = plan.Work != nil && plan.Work != works[0]
+			if !found.beatable {
 				return found, nil
 			}
 			// Only room for earlier work beats the plan.
@@ -528,7 +554,8 @@ func (p *Planner) Evaluate(ctx context.Context, u *Unit, candidate *Node) (*Plan
 	if p.NewSimulation == nil {
 		return nil, Refusal{KindNoBlockedWork, reasonNoBlockedWork}, nil
 	}
-	works, err := waitingWork(ctx, p.NewSimulation(), u, p.unitWork(u, nil), nil)
+	works, _ := p.unitWork(u, nil)
+	works, err := waitingWork(ctx, p.NewSimulation(), u, p.Rooms, works, nil)
 	if err != nil {
 		return nil, Refusal{}, err
 	}

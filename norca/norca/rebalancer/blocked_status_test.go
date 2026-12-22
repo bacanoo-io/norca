@@ -44,7 +44,7 @@ func TestReconcile_BlockedWorkStatus(t *testing.T) {
 	others := map[string]string{
 		"fits":    "fits_now, n-1, it fits on a node without a drain",
 		"no-fit":  "no_fit, , 1 nodes checked, ${meta.rack} = none (1)",
-		"later":   "not_checked, , a drain for default/big/big@0 comes first in its unit",
+		"later":   "not_checked, , default/big/big@0 comes first in its unit",
 		"skipped": "not_checked, , unit default/dc2 is skipped: 1 schedulable nodes, fewer than min_pool_nodes 2",
 		"outside": "not_checked, , no ready node is in its node pool and datacenters",
 	}
@@ -243,7 +243,7 @@ func TestReconcile_BlockedWorkUnits(t *testing.T) {
 		c.start()
 		states := workStates(c.pass())
 		must.Eq(t, "no_fit, , 1 nodes checked, ${meta.rack} = none (1)", states["both"])
-		must.Eq(t, "not_checked, , a pass checks only 10 works of a unit", states["eleventh"])
+		must.Eq(t, "not_checked, , a pass checks only 10 works of a unit, this one in another pass", states["eleventh"])
 	})
 
 	t.Run("the budget of the pass", func(t *testing.T) {

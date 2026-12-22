@@ -46,6 +46,8 @@ Usage: norca operator rebalancer status [options]
     held         A node was drained for it already. No other node is drained
                  for it while that drain runs and before "Held Until".
     fits_now     It fits on a node without a drain.
+    fits_drained It fits on a node that is drained for other work, beside that
+                 work, so no other node is drained for it.
     no_fit       No drain makes room for it. The reason counts the checked nodes
                  by what is missing.
     not_checked  The pass did not look for room for it. The reason says why.
