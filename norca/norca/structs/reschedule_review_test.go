@@ -210,7 +210,6 @@ func TestAllocation_Review_NextRescheduleTimeNoPolicy(t *testing.T) {
 // interval X is accepted.
 func TestReschedulePolicy_Review_RecommendedInterval(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenRescheduleFinding(t, "SR5-031", "the interval that the validation asks for is refused too")
 	for _, function := range RescheduleDelayFunctions {
 		for attempts := 1; attempts <= 12; attempts++ {
 			policy := &ReschedulePolicy{

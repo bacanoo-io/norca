@@ -6816,7 +6816,7 @@ func (r *ReschedulePolicy) viableAttempts() (bool, int, time.Duration) {
 			} else {
 				recommendedInterval = nextDelay
 			}
-			if recommendedInterval < r.Interval {
+			if recommendedInterval <= r.Interval {
 				possibleAttempts++
 			}
 		}
