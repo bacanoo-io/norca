@@ -38,8 +38,8 @@ type RebalancerConfig struct {
 	// rebalanced.
 	FragmentationThreshold *float64 `hcl:"fragmentation_threshold"`
 
-	// MinImprovement is the smallest drop of fragmentation a drain must
-	// bring.
+	// MinImprovement is by how much a drain must enlarge the largest free
+	// block of CPU or of memory on one node, as a share of the drained node.
 	MinImprovement *float64 `hcl:"min_improvement"`
 
 	// MaxCandidateUtilization is the highest utilization of a node that

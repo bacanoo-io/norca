@@ -52,6 +52,12 @@ type RebalanceEvent struct {
 	// ExpectedFragmentation the one the planner expects after the drain.
 	Fragmentation, ExpectedFragmentation float64
 
+	// ExpectedImprovement is by how much the drain enlarges the largest free
+	// block of CPU or of memory on one node of the unit, whichever grows
+	// more, as a share of the capacity of the drained node. 0 when the node
+	// stays ineligible after the drain.
+	ExpectedImprovement float64
+
 	// Utilization is the utilization of the node.
 	Utilization float64
 

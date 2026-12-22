@@ -365,7 +365,7 @@ func TestRebalancer_SystemIdentity(t *testing.T) {
 }
 
 // TestRebalancer_Events checks that the events of a drain on the event stream
-// carry the change of the scores the plan expects.
+// carry the improvement and the change of the scores the plan expects.
 func TestRebalancer_Events(t *testing.T) {
 	ci.Parallel(t)
 
@@ -384,6 +384,8 @@ func TestRebalancer_Events(t *testing.T) {
 		// Two allocations of the group of three on the target.
 		must.InDelta(t, -2.0/3, ev.ExpectedScoreChange, 1e-9, must.Sprint(typ))
 		must.InDelta(t, 2.0/3, ev.MaxScoreLoss, 1e-9, must.Sprint(typ))
+		must.Eq(t, st.Plans[0].Improvement, ev.ExpectedImprovement, must.Sprint(typ))
+		must.Greater(t, 0.0, ev.ExpectedImprovement, must.Sprint(typ))
 	}
 }
 

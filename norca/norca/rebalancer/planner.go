@@ -17,10 +17,9 @@ import (
 	"github.com/bacanoo-io/norca/norca/scheduler"
 )
 
-// fragEpsilon absorbs the rounding of the float division, so that an
-// unchanged fragmentation never counts as grown and an improvement equal to
-// min_improvement is enough.
-const fragEpsilon = 1e-9
+// improvementEpsilon absorbs the rounding of the float division, so that an
+// improvement equal to min_improvement is enough.
+const improvementEpsilon = 1e-9
 
 // scoreEpsilon is the largest difference of two scores that count as equal.
 const scoreEpsilon = 1e-9
@@ -104,10 +103,42 @@ func spread(most, sum int64) float64 {
 	return 1 - float64(most)/float64(sum)
 }
 
-// Improvement returns the larger drop of the two dimensions from before to
-// after. It is negative when both grow.
-func Improvement(before, after Frag) float64 {
-	return max(before.CPU-after.CPU, before.Memory-after.Memory)
+// LargestFree returns, per dimension, the largest free capacity of one node.
+// The two may be on different nodes. A node with more used than it has counts
+// as full.
+func LargestFree(nodes []*Node) Resources {
+	var largest Resources
+	for _, n := range nodes {
+		largest.CPU = max(largest.CPU, n.Capacity.CPU-n.Used.CPU)
+		largest.MemoryMB = max(largest.MemoryMB, n.Capacity.MemoryMB-n.Used.MemoryMB)
+	}
+	return largest
+}
+
+// Growth returns by how much the largest free block of a unit grows when n is
+// emptied of what moves, as a share of the capacity of n: the larger of the two
+// dimensions, 0 when neither grows or n has no capacity. largest is the
+// LargestFree of the unit now.
+//
+// It needs no simulation: all that moves leaves n, and the other nodes only
+// fill up. It is a share of n, not of the unit, so it does not depend on how
+// many nodes the unit has: the drop of the fragmentation does, and is next to
+// nothing in a large one. For equal nodes it is the utilization of the least
+// used node.
+func Growth(largest Resources, n *Node) float64 {
+	stays := n.staying()
+	return max(0,
+		blockGrowth(largest.CPU, n.Capacity.CPU-stays.CPU, n.Capacity.CPU),
+		blockGrowth(largest.MemoryMB, n.Capacity.MemoryMB-stays.MemoryMB, n.Capacity.MemoryMB))
+}
+
+// blockGrowth returns how much larger free is than largest, as a share of
+// capacity; it is negative when free is smaller, and 0 without capacity.
+func blockGrowth(largest, free, capacity int64) float64 {
+	if capacity <= 0 {
+		return 0
+	}
+	return float64(free-largest) / float64(capacity)
 }
 
 // Simulation places the allocations of one drain, one after the other.
@@ -184,7 +215,9 @@ type Plan struct {
 	// drain.
 	Before, After Frag
 
-	// Improvement is Improvement(Before, After).
+	// Improvement is the Growth of the largest free block of the unit by the
+	// drain, 0 with after_drain = "ineligible": the emptied node leaves the
+	// unit, and no block of the others grows.
 	Improvement float64
 
 	// Utilization is the utilization of the node.
@@ -254,10 +287,11 @@ func (p *Planner) newSimulation() Simulation {
 // no candidate by node ID, then the refused candidates in their order: the
 // least used first, those of Last after the others.
 //
-// A candidate is first checked by CPU and memory only, which is cheap and
-// refuses most of them, and then with the scheduler checks. Those that pass
-// the first check when Budget is used up are skipped with
-// KindSimulationLimit. An error is that of ctx or of a read of the state.
+// A candidate whose drain improves too little is refused before any
+// simulation. The others are first checked by CPU and memory only, which is
+// cheap, and then with the scheduler checks. Those that pass the first check
+// when Budget is used up are skipped with KindSimulationLimit. An error is that
+// of ctx or of a read of the state.
 func (p *Planner) Plan(ctx context.Context, u *Unit) (*Plan, []Skip, error) {
 	skip := func(n *Node, kind SkipKind, reason string) Skip {
 		s := Skip{NodePool: u.Pool, Datacenter: u.Datacenter, Kind: kind, Reason: reason}
@@ -300,13 +334,21 @@ func (p *Planner) Plan(ctx context.Context, u *Unit) (*Plan, []Skip, error) {
 		)
 	})
 
+	largest := LargestFree(u.Nodes)
 	budget, checks := cmp.Or(p.Budget, maxUnitChecks), 0
 	for _, c := range candidates {
+		// evaluate would refuse it too, after the simulation. In a unit with
+		// nothing to gain that is one simulation over all nodes per candidate.
+		if refusal := p.lowImprovement(p.improvement(largest, c.node)); refusal.Refused() {
+			skips = append(skips, skip(c.node, refusal.Kind, refusal.Reason))
+			continue
+		}
+
 		// The cheap check picks the targets by CPU and memory only, so it can
 		// refuse a candidate the scheduler checks would accept: the scheduler
 		// may spread the allocations over other targets, where the last one
-		// still fits or the fragmentation falls. That errs on the safe side:
-		// a node is left alone, none is drained without the full check.
+		// still fits or the largest free block stays. That errs on the safe
+		// side: a node is left alone, none is drained without the full check.
 		plan, refusal, err := p.evaluate(ctx, u, c.node, nil)
 		if err != nil {
 			return nil, nil, err
@@ -369,8 +411,14 @@ func notCandidateRefusal(n *Node) (SkipKind, string) {
 // accepts or refuses it. It checks neither the threshold of the unit nor the
 // candidacy of the node: its caller does, as Plan does, and a manual move runs
 // the candidacy checks of a pass too. A refusal of the acceptance
-// (KindWouldGrow, then KindLowImprovement, then KindScoreLoss) comes with the
+// (KindLowImprovement, then KindWouldGrow, then KindScoreLoss) comes with the
 // simulated plan, for its numbers; the refusals of Simulate with nil.
+//
+// KindWouldGrow is about the nodes that stay in the unit: the moved work must
+// not take from their largest free block of either dimension. A drained node
+// that stays eligible is one of them, so its own block can make up for it, and
+// then the fragmentation of no dimension grows. One that leaves the unit counts
+// neither before nor after.
 //
 // max_score_loss is about each allocation by itself: the gain of one does not
 // pay for the loss of another. An allocation without scores loses nothing.
@@ -380,26 +428,51 @@ func (p *Planner) Evaluate(ctx context.Context, u *Unit, candidate *Node) (*Plan
 
 // evaluate is Evaluate with sim, nil to check CPU and memory only.
 func (p *Planner) evaluate(ctx context.Context, u *Unit, candidate *Node, sim Simulation) (*Plan, Refusal, error) {
-	plan, worst, refusal, err := p.simulate(ctx, u, candidate, sim)
+	d, refusal, err := p.simulate(ctx, u, candidate, sim)
 	if err != nil || refusal.Refused() {
 		return nil, refusal, err
 	}
-	if plan.After.CPU > plan.Before.CPU+fragEpsilon || plan.After.Memory > plan.Before.Memory+fragEpsilon {
-		return plan, Refusal{KindWouldGrow, "fragmentation would grow"}, nil
+	if refusal := p.lowImprovement(d.plan.Improvement); refusal.Refused() {
+		return d.plan, refusal, nil
 	}
-	if p.Config.AfterDrain != AfterDrainIneligible && plan.Improvement+fragEpsilon < p.Config.MinImprovement {
-		return plan, Refusal{KindLowImprovement, fmt.Sprintf("expected improvement %.3f below min_improvement %.3f", plan.Improvement, p.Config.MinImprovement)}, nil
+	if d.after.CPU < d.before.CPU {
+		return d.plan, Refusal{KindWouldGrow, "the largest free block of CPU would shrink"}, nil
 	}
-	if plan.MaxScoreLoss > p.Config.MaxScoreLoss+scoreEpsilon {
-		return plan, worst.refusal(p.Config.MaxScoreLoss), nil
+	if d.after.MemoryMB < d.before.MemoryMB {
+		return d.plan, Refusal{KindWouldGrow, "the largest free block of memory would shrink"}, nil
 	}
-	return plan, Refusal{}, nil
+	if d.plan.MaxScoreLoss > p.Config.MaxScoreLoss+scoreEpsilon {
+		return d.plan, d.worst.refusal(p.Config.MaxScoreLoss), nil
+	}
+	return d.plan, Refusal{}, nil
+}
+
+// drainedNodeLeaves returns whether a drained node leaves its unit.
+func (p *Planner) drainedNodeLeaves() bool { return p.Config.AfterDrain == AfterDrainIneligible }
+
+// improvement returns Plan.Improvement of the drain of n, a node of a unit
+// whose LargestFree is largest.
+func (p *Planner) improvement(largest Resources, n *Node) float64 {
+	if p.drainedNodeLeaves() {
+		return 0
+	}
+	return Growth(largest, n)
+}
+
+// lowImprovement returns the refusal of a drain that improves by less than
+// min_improvement. The limit does not apply when the drained node leaves the
+// unit: then the drain is worth it for the node that is freed.
+func (p *Planner) lowImprovement(improvement float64) Refusal {
+	if p.drainedNodeLeaves() || improvement+improvementEpsilon >= p.Config.MinImprovement {
+		return Refusal{}
+	}
+	return Refusal{KindLowImprovement, fmt.Sprintf("expected improvement %.3f below min_improvement %.3f", improvement, p.Config.MinImprovement)}
 }
 
 // Simulate simulates the drain of candidate, a node of u: where each
 // allocation that moves fits, the hints, and the fragmentation before and
-// after. It never refuses on the acceptance: a plan that would grow the
-// fragmentation, improve it too little or cost an allocation too much of its
+// after. It never refuses on the acceptance: a plan that would shrink the
+// largest free block, improve too little or cost an allocation too much of its
 // score is returned without a refusal. It refuses a node that is not one of u
 // (KindNotInUnit), a node without an allocation that moves (KindNoAllocation),
 // an allocation that fits no other node (KindNoFit) and one of a job that does
@@ -409,26 +482,36 @@ func (p *Planner) evaluate(ctx context.Context, u *Unit, candidate *Node, sim Si
 // could be placed on within max_target_utilization. An error is that of ctx,
 // checked before each allocation, or of a read of the state.
 func (p *Planner) Simulate(ctx context.Context, u *Unit, candidate *Node) (*Plan, Refusal, error) {
-	plan, _, refusal, err := p.simulate(ctx, u, candidate, p.newSimulation())
-	return plan, refusal, err
+	d, refusal, err := p.simulate(ctx, u, candidate, p.newSimulation())
+	return d.plan, refusal, err
 }
 
-// simulate is Simulate with sim, nil to check CPU and memory only. It also
-// returns the move with the largest loss of score, nil when none loses.
-func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Simulation) (*Plan, *scoreLoss, Refusal, error) {
+// simulatedDrain is a plan with what the acceptance reads beside it.
+type simulatedDrain struct {
+	plan *Plan
+
+	// before and after are the LargestFree, now and after the drain, of the
+	// nodes that stay in the unit.
+	before, after Resources
+
+	// worst is the move with the largest loss of score, nil when none loses.
+	worst *scoreLoss
+}
+
+// simulate is Simulate with sim, nil to check CPU and memory only. With a
+// refusal or an error the drain is the zero value.
+func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Simulation) (simulatedDrain, Refusal, error) {
 	if !slices.ContainsFunc(u.Nodes, func(n *Node) bool { return n.ID == candidate.ID }) {
-		return nil, nil, Refusal{KindNotInUnit, fmt.Sprintf("node %s is not a node of the unit %s/%s", candidate.ID, u.Pool, u.Datacenter)}, nil
+		return simulatedDrain{}, Refusal{KindNotInUnit, fmt.Sprintf("node %s is not a node of the unit %s/%s", candidate.ID, u.Pool, u.Datacenter)}, nil
 	}
-	var moving, stays []*Alloc
+	var moving []*Alloc
 	for _, a := range candidate.Allocs {
-		if a.Stays {
-			stays = append(stays, a)
-		} else {
+		if !a.Stays {
 			moving = append(moving, a)
 		}
 	}
 	if len(moving) == 0 {
-		return nil, nil, Refusal{KindNoAllocation, reasonNoAlloc}, nil
+		return simulatedDrain{}, Refusal{KindNoAllocation, reasonNoAlloc}, nil
 	}
 	slices.SortFunc(moving, func(a, b *Alloc) int {
 		return cmp.Or(
@@ -448,26 +531,37 @@ func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Si
 	}
 	slices.SortFunc(targets, func(a, b *Node) int { return strings.Compare(a.ID, b.ID) })
 
+	// The nodes that stay in the unit: an eligible candidate too, emptied of
+	// what moves.
+	largest := LargestFree(u.Nodes)
+	before, expected := largest, targets
+	if p.drainedNodeLeaves() {
+		before = LargestFree(targets) // no move is placed yet
+	} else {
+		emptied := *candidate
+		emptied.Used = candidate.staying()
+		expected = append(slices.Clone(targets), &emptied)
+	}
+
 	plan := &Plan{
 		NodeID:      candidate.ID,
 		NodeName:    candidate.Name,
 		NodePool:    u.Pool,
 		Datacenter:  u.Datacenter,
 		Scope:       u.Scope,
+		Improvement: p.improvement(largest, candidate),
 		Utilization: utilization(candidate),
 		Hints:       map[string]string{},
 	}
 	var worst *scoreLoss
-	rest := *candidate
-	rest.Allocs = stays
 	for _, a := range moving {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, Refusal{}, err
+			return simulatedDrain{}, Refusal{}, err
 		}
 		if sim != nil {
 			if err := sim.Begin(a); err != nil {
 				refusal, err := beginRefusal(a, err)
-				return nil, nil, refusal, err
+				return simulatedDrain{}, refusal, err
 			}
 		}
 		target, placement, reasons := p.pickTarget(u.Scope, candidate, a, targets, sim)
@@ -476,14 +570,14 @@ func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Si
 			if sim != nil {
 				reason += ": " + noFitDetail(reasons)
 			}
-			return nil, nil, Refusal{KindNoFit, reason}, nil
+			return simulatedDrain{}, Refusal{KindNoFit, reason}, nil
 		}
 		move := Move{AllocID: a.ID, TargetNodeID: target.ID}
 		if sim != nil {
 			// Before Place, which ends the checks of the allocation.
 			current, err := sim.Current()
 			if err != nil {
-				return nil, nil, Refusal{}, fmt.Errorf("rebalancer: scoring allocation %s on its node: %w", a.ID, err)
+				return simulatedDrain{}, Refusal{}, fmt.Errorf("rebalancer: scoring allocation %s on its node: %w", a.ID, err)
 			}
 			sim.Place(placement)
 			if current.Feasible {
@@ -498,8 +592,6 @@ func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Si
 		}
 		target.Used.CPU += a.Resources.CPU
 		target.Used.MemoryMB += a.Resources.MemoryMB
-		rest.Used.CPU -= a.Resources.CPU
-		rest.Used.MemoryMB -= a.Resources.MemoryMB
 
 		plan.Moves = append(plan.Moves, move)
 		if structs.RebalanceHintApplies(u.Scope, a.Narrow) {
@@ -507,16 +599,9 @@ func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Si
 		}
 	}
 
-	// The expected state: an eligible node stays in the unit with its
-	// staying allocations, an ineligible one leaves it.
-	expected := targets
-	if p.Config.AfterDrain != AfterDrainIneligible {
-		expected = append(expected, &rest)
-	}
 	plan.Before = Fragmentation(u.Nodes)
 	plan.After = Fragmentation(expected)
-	plan.Improvement = Improvement(plan.Before, plan.After)
-	return plan, worst, Refusal{}, nil
+	return simulatedDrain{plan: plan, before: before, after: LargestFree(expected), worst: worst}, Refusal{}, nil
 }
 
 // scoreLoss is a move that costs the allocation loss of its score. before and

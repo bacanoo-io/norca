@@ -35,6 +35,10 @@ Usage: norca operator rebalancer status [options]
   in cooldown, the replacements of drained allocations that run in another
   datacenter and the units and nodes it made no plan for.
 
+  The improvement of a plan is by how much the drain enlarges the largest
+  free block of CPU or of memory on one node, as a share of the drained node.
+  It is 0 with after_drain = "ineligible".
+
   The score of a plan is the change of the scheduler's scores of its
   allocations for their preferences, negative for a loss. An allocation
   without a score counts nothing in it.
@@ -186,11 +190,11 @@ func formatRebalancerStatus(st *api.RebalancerStatus, verbose bool, now time.Tim
 	if len(pass.Plans) == 0 {
 		b.WriteString("None")
 	} else {
-		rows := []string{"Node|Pool|Datacenter|Fragmentation|Utilization|Score|Allocations"}
+		rows := []string{"Node|Pool|Datacenter|Fragmentation|Improvement|Utilization|Score|Allocations"}
 		for _, p := range pass.Plans {
-			rows = append(rows, fmt.Sprintf("%s|%s|%s|%.3f -> %.3f|%.3f|%+.2f|%d",
+			rows = append(rows, fmt.Sprintf("%s|%s|%s|%.3f -> %.3f|%.3f|%.3f|%+.2f|%d",
 				rebalancerNodeName(p.NodeID, p.NodeName), p.NodePool, p.Datacenter,
-				p.Before.Max, p.After.Max, p.Utilization, shownScore(p.ScoreChange), len(p.Moves)))
+				p.Before.Max, p.After.Max, p.Improvement, p.Utilization, shownScore(p.ScoreChange), len(p.Moves)))
 		}
 		b.WriteString(formatList(rows))
 	}

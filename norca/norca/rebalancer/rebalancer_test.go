@@ -453,7 +453,7 @@ func TestReconcile_StartsDrain(t *testing.T) {
 	must.Eq(t, "0.603->0.519", meta[structs.DrainMetaRebalanceFragmentation])
 	must.RegexMatch(t, fragmentationMeta, meta[structs.DrainMetaRebalanceFragmentation])
 	// The target runs another allocation of the job, which has a count of 10.
-	must.Eq(t, "pool default, datacenter dc1, fragmentation 0.603 -> 0.519, utilization 0.26, 1 allocations, score -0.20",
+	must.Eq(t, "pool default, datacenter dc1, fragmentation 0.603 -> 0.519, improvement 0.26, utilization 0.26, 1 allocations, score -0.20",
 		meta[structs.DrainMetaRebalanceReason])
 
 	started := c.pub.Of(structs.TypeRebalanceStarted)
@@ -465,7 +465,12 @@ func TestReconcile_StartsDrain(t *testing.T) {
 	must.Eq(t, []string{uid("n-a1")}, started[0].Allocs)
 	must.False(t, started[0].DryRun)
 	must.Eq(t, viewNow, started[0].Time)
-	must.Len(t, 1, c.pub.Of(structs.TypeRebalancePlanned))
+	planned := c.pub.Of(structs.TypeRebalancePlanned)
+	must.Len(t, 1, planned)
+	// The 3900 MHz of the node in one block instead of 2900 MHz.
+	for _, ev := range []*structs.RebalanceEvent{planned[0], started[0]} {
+		must.InDelta(t, 1000.0/3900, ev.ExpectedImprovement, 1e-9)
+	}
 
 	must.Len(t, 1, st.Drains)
 	must.Eq(t, DrainStatus{NodeID: uid("n-1"), NodeName: "n-1", StartedAt: viewNow, Meta: meta}, st.Drains[0])
@@ -507,6 +512,31 @@ func TestReconcile_MaxConcurrentDrains(t *testing.T) {
 		must.Eq(t, []string{reasonMaxConcurrent}, skipOf(st, "a-1"))
 		must.SliceEmpty(t, skipOf(st, "b-1"))
 	})
+}
+
+// TestReconcile_EqualImprovementLeastUsedFirst checks the order of plans that
+// improve the same. With after_drain = "ineligible" none improves anything, and
+// the least used node costs the least to empty.
+func TestReconcile_EqualImprovementLeastUsedFirst(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.MaxConcurrentDrains = 1
+	c.cfg.AfterDrain = AfterDrainIneligible
+	c.fragmentedUnit("default", "dc1", "a", 1200)
+	c.fragmentedUnit("default", "dc2", "b", 1000)
+	c.start()
+
+	st := c.pass()
+
+	must.Len(t, 2, st.Plans)
+	for _, plan := range st.Plans {
+		must.Eq(t, 0.0, plan.Improvement)
+	}
+	calls := c.applier.CallsOf("StartDrain")
+	must.Len(t, 1, calls)
+	must.Eq(t, uid("b-1"), calls[0].NodeID)
+	must.Eq(t, []string{reasonMaxConcurrent}, skipOf(st, "a-1"))
 }
 
 func TestReconcile_CancelOnBlockedEval(t *testing.T) {
@@ -3454,7 +3484,6 @@ func BenchmarkPlan_LargePool(b *testing.B) {
 
 	cfg := DefaultConfig()
 	cfg.Enabled = true
-	cfg.MinImprovement = 0
 	var st *Status
 	for b.Loop() {
 		r, err := New(hclog.NewNullLogger(), cfg, &Deps{

@@ -331,7 +331,7 @@ func TestMove_Starts(t *testing.T) {
 				structs.DrainMetaRebalance:              "true",
 				structs.DrainMetaRebalanceScope:         ScopeDatacenter,
 				structs.DrainMetaRebalanceFragmentation: "0.603->0.519",
-				structs.DrainMetaRebalanceReason:        "pool default, datacenter dc1, fragmentation 0.603 -> 0.519, utilization 0.26, 1 allocations, score -0.20",
+				structs.DrainMetaRebalanceReason:        "pool default, datacenter dc1, fragmentation 0.603 -> 0.519, improvement 0.26, utilization 0.26, 1 allocations, score -0.20",
 				structs.DrainMetaRebalanceRequestedBy:   tc.want,
 			}, calls[0].Meta)
 
@@ -373,6 +373,8 @@ func TestMove_ScoreLossReported(t *testing.T) {
 	for _, e := range events {
 		must.Eq(t, -1.0, e.Event.ExpectedScoreChange)
 		must.Eq(t, 1.0, e.Event.MaxScoreLoss)
+		must.Eq(t, res.Plan.Improvement, e.Event.ExpectedImprovement)
+		must.Greater(t, 0.0, e.Event.ExpectedImprovement)
 	}
 }
 

@@ -73,14 +73,14 @@ func TestFormatRebalancerMove(t *testing.T) {
 	ci.Parallel(t)
 
 	plan := &api.RebalancerPlan{
-		Before: api.RebalancerFrag{Max: 0.7}, After: api.RebalancerFrag{Max: 0.565},
+		Before: api.RebalancerFrag{Max: 0.7}, After: api.RebalancerFrag{Max: 0.565}, Improvement: 0.35,
 		Moves: []*api.RebalancerPlannedMove{{AllocID: "alloc-1234567", TargetNodeID: "node-7654321", HintDatacenter: "dc1"}},
 	}
 	out := formatRebalancerMove(&api.RebalancerMoveResult{
 		NodeID: "n1", NodeName: "one", Scope: "datacenter", DryRun: true, Plan: plan,
 	})
 	must.StrContains(t, out, "Dry run: would start")
-	must.StrContains(t, out, "0.700 -> 0.565, 1 allocations")
+	must.StrContains(t, out, "0.700 -> 0.565, improvement 0.350, 1 allocations")
 	must.StrContains(t, out, "Held In")
 	// A move without scores, as of an older server.
 	must.RegexMatch(t, regexp.MustCompile(`(?m)^Allocation\s+Target Node\s+Held In\s+Score$`), out)

@@ -1184,7 +1184,8 @@ func (p *pass) restore() error {
 }
 
 // planAndStart measures every pool x datacenter, plans every unit, and
-// starts the best plans while max_concurrent_drains allows. It stops at the
+// starts the best plans while max_concurrent_drains allows: those that improve
+// most, and of equal ones that of the least used node. It stops at the
 // next allocation it would simulate when the context is canceled, or with
 // errMoveWaiting when a manual move waits and the pass is stoppable. It
 // publishes the plans once every unit is planned, so that a stopped pass
@@ -1214,6 +1215,7 @@ func (p *pass) planAndStart() error {
 	slices.SortFunc(p.plans, func(a, b *Plan) int {
 		return cmp.Or(
 			cmp.Compare(b.Improvement, a.Improvement),
+			cmp.Compare(a.Utilization, b.Utilization),
 			strings.Compare(a.NodePool, b.NodePool),
 			strings.Compare(a.Datacenter, b.Datacenter),
 			strings.Compare(a.NodeID, b.NodeID),
@@ -1345,8 +1347,8 @@ func planReason(plan *Plan) string {
 	if math.Abs(score) < 0.005 {
 		score = 0 // the rest of a sum of floats would print as -0.00
 	}
-	return fmt.Sprintf("pool %s, datacenter %s, fragmentation %.3f -> %.3f, utilization %.2f, %d allocations, score %+.2f",
-		plan.NodePool, plan.Datacenter, plan.Before.Max(), plan.After.Max(), plan.Utilization, len(plan.Moves), score)
+	return fmt.Sprintf("pool %s, datacenter %s, fragmentation %.3f -> %.3f, improvement %.2f, utilization %.2f, %d allocations, score %+.2f",
+		plan.NodePool, plan.Datacenter, plan.Before.Max(), plan.After.Max(), plan.Improvement, plan.Utilization, len(plan.Moves), score)
 }
 
 // startMeta returns the meta of the drain of a plan.
@@ -1387,6 +1389,7 @@ func fillPlanEvent(ev *structs.RebalanceEvent, plan *Plan) {
 	ev.Scope = plan.Scope
 	ev.Fragmentation = plan.Before.Max()
 	ev.ExpectedFragmentation = plan.After.Max()
+	ev.ExpectedImprovement = plan.Improvement
 	ev.Utilization = plan.Utilization
 	ev.ExpectedScoreChange = plan.ScoreChange
 	ev.MaxScoreLoss = plan.MaxScoreLoss

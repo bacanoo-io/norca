@@ -6,6 +6,7 @@ package rebalancer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -179,7 +180,8 @@ func perDimensionUnit() *Unit {
 	)
 }
 
-// growsUnit is the unit where the move frees memory but spreads CPU.
+// growsUnit is the unit where the drain of n4 makes a larger block of memory,
+// but its work goes to n1, the node with the largest free block of CPU.
 func growsUnit() *Unit {
 	return dcUnit(
 		node("n1", "dc1", 2000, 2000, staying("s1", 100, 900)),
@@ -253,6 +255,228 @@ func TestFragmentation(t *testing.T) {
 			mustFrag(t, tc.want, got)
 			must.InDelta(t, max(tc.want.CPU, tc.want.Memory), got.Max(), 0.001)
 		})
+	}
+}
+
+func TestLargestFree(t *testing.T) {
+	ci.Parallel(t)
+
+	must.Eq(t, Resources{}, LargestFree(nil))
+	must.Eq(t, Resources{CPU: 900, MemoryMB: 700}, LargestFree([]*Node{
+		node("n1", "dc1", 1000, 1000, movable("a1", 100, 900)),
+		node("n2", "dc1", 1000, 1000, movable("a2", 900, 300)),
+	}), must.Sprint("each dimension by itself"))
+	must.Eq(t, Resources{MemoryMB: 100}, LargestFree([]*Node{
+		node("n1", "dc1", 1000, 1000, movable("a1", 1200, 900)),
+	}), must.Sprint("used above capacity is no free capacity"))
+}
+
+func TestGrowth(t *testing.T) {
+	ci.Parallel(t)
+
+	// Each case drains its first node.
+	cases := []struct {
+		name  string
+		nodes []*Node
+		want  float64
+	}{
+		{
+			name:  "equal nodes",
+			nodes: []*Node{usedNode("n1", 0.4), usedNode("n2", 0.4), usedNode("n3", 0.4)},
+			want:  0.4,
+		},
+		{
+			name:  "the least used node has the largest block",
+			nodes: []*Node{usedNode("n1", 0.1), usedNode("n2", 0.4)},
+			want:  0.1,
+		},
+		{
+			name:  "an empty node is there",
+			nodes: []*Node{usedNode("n1", 0.4), node("n2", "dc1", 4000, 8000)},
+			want:  0,
+		},
+		{
+			name: "a smaller candidate",
+			nodes: []*Node{
+				node("n1", "dc1", 1000, 1000, movable("a1", 400, 400)),
+				node("n2", "dc1", 4000, 4000, staying("s2", 3250, 3250)),
+			},
+			want: 0.25,
+		},
+		{
+			name: "a candidate smaller than the largest block",
+			nodes: []*Node{
+				node("n1", "dc1", 1000, 1000, movable("a1", 400, 400)),
+				node("n2", "dc1", 4000, 4000, staying("s2", 1000, 1000)),
+			},
+			want: 0,
+		},
+		{
+			name: "a larger candidate",
+			nodes: []*Node{
+				node("n1", "dc1", 4000, 4000, movable("a1", 1000, 1000)),
+				node("n2", "dc1", 1000, 1000),
+			},
+			want: 0.25,
+		},
+		{
+			name: "a huge full node beside it",
+			nodes: []*Node{
+				usedNode("n1", 0.4), usedNode("n2", 0.4),
+				node("huge", "dc1", 64000, 256000, staying("s", 63000, 252000)),
+			},
+			want: 0.4,
+		},
+		{
+			name: "system work stays",
+			nodes: []*Node{
+				node("n1", "dc1", 2000, 2000, staying("s1", 500, 500), movable("a1", 600, 600)),
+				node("n2", "dc1", 2000, 2000, staying("s2", 1000, 1000)),
+			},
+			want: 0.25,
+		},
+		{
+			name: "only memory grows",
+			nodes: []*Node{
+				node("n1", "dc1", 2000, 2000, movable("a1", 600, 600)),
+				node("n2", "dc1", 2000, 2000, staying("s2", 0, 1000)),
+			},
+			want: 0.3,
+		},
+		{
+			name: "only CPU grows",
+			nodes: []*Node{
+				node("n1", "dc1", 2000, 2000, movable("a1", 600, 600)),
+				node("n2", "dc1", 2000, 2000, staying("s2", 1000, 0)),
+			},
+			want: 0.3,
+		},
+		{
+			name:  "no capacity",
+			nodes: []*Node{node("n1", "dc1", 0, 0, movable("a1", 100, 100)), node("n2", "dc1", 0, 0)},
+			want:  0,
+		},
+		{
+			name: "an overcommitted node has no free capacity",
+			nodes: []*Node{
+				node("n1", "dc1", 1000, 1000, movable("a1", 1500, 1500)),
+				node("n2", "dc1", 1000, 1000, staying("s2", 1200, 1200)),
+			},
+			want: 1,
+		},
+		{
+			name: "what stays is more than the node has",
+			nodes: []*Node{
+				node("n1", "dc1", 1000, 1000, staying("s1", 1200, 1200), movable("a1", 100, 100)),
+				node("n2", "dc1", 1000, 1000, staying("s2", 1000, 1000)),
+			},
+			want: 0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			must.InDelta(t, tc.want, Growth(LargestFree(tc.nodes), tc.nodes[0]), 1e-9)
+		})
+	}
+}
+
+// afterMoves returns the nodes that stay in the unit of plan, with its moves
+// made: all of them, or without the drained node when it leaves.
+func afterMoves(nodes []*Node, plan *Plan, leaves bool) []*Node {
+	target := map[string]string{}
+	for _, m := range plan.Moves {
+		target[m.AllocID] = m.TargetNodeID
+	}
+	byID := map[string]*Node{}
+	var out []*Node
+	for _, n := range nodes {
+		if n.ID == plan.NodeID && leaves {
+			continue
+		}
+		c := *n
+		byID[n.ID] = &c
+		out = append(out, &c)
+	}
+	for _, n := range nodes {
+		for _, a := range n.Allocs {
+			to := byID[target[a.ID]]
+			if to == nil {
+				continue
+			}
+			to.Used.CPU += a.Resources.CPU
+			to.Used.MemoryMB += a.Resources.MemoryMB
+			if from := byID[n.ID]; from != nil {
+				from.Used.CPU -= a.Resources.CPU
+				from.Used.MemoryMB -= a.Resources.MemoryMB
+			}
+		}
+	}
+	return out
+}
+
+// TestGrowth_MatchesSimulation checks on random units that Growth, which Plan
+// reads before the simulation, is how much the largest free block grows in it,
+// and what would_grow refuses: with an eligible node exactly the drains that
+// raise the fragmentation of a dimension.
+func TestGrowth_MatchesSimulation(t *testing.T) {
+	ci.Parallel(t)
+
+	eligible := testPlanner(func(c *Config) { c.MinImprovement = 0 })
+	ineligible := testPlanner(func(c *Config) { c.AfterDrain = AfterDrainIneligible })
+	rng := rand.New(rand.NewPCG(20, 26))
+	drains, grew, shrank, removed, kept := 0, 0, 0, 0, 0
+	for range 2000 {
+		var nodes []*Node
+		for i := range 3 + rng.IntN(10) {
+			cpu, mem := int64(1000*(1+rng.IntN(8))), int64(1000*(1+rng.IntN(16)))
+			var allocs []*Alloc
+			for j := range rng.IntN(6) {
+				a := movable(fmt.Sprintf("a%d-%d", i, j), 1+rng.Int64N(cpu/6), 1+rng.Int64N(mem/6))
+				a.Stays = rng.IntN(5) == 0
+				allocs = append(allocs, a)
+			}
+			nodes = append(nodes, node(fmt.Sprintf("n%02d", i), "dc1", cpu, mem, allocs...))
+		}
+		u := dcUnit(nodes...)
+		before := LargestFree(nodes)
+		for _, n := range nodes {
+			plan, refusal := mustEvaluate(t, eligible, u, n)
+			if plan == nil {
+				continue // nothing to move, or no room
+			}
+			drains++
+
+			after := LargestFree(afterMoves(nodes, plan, false))
+			want := max(0,
+				float64(after.CPU-before.CPU)/float64(n.Capacity.CPU),
+				float64(after.MemoryMB-before.MemoryMB)/float64(n.Capacity.MemoryMB))
+			must.InDelta(t, want, Growth(before, n), 1e-12)
+			must.Eq(t, Growth(before, n), plan.Improvement)
+			if want > 0 {
+				grew++
+			}
+
+			fGrows := plan.After.CPU > plan.Before.CPU+1e-9 || plan.After.Memory > plan.Before.Memory+1e-9
+			must.Eq(t, fGrows, refusal.Kind == KindWouldGrow, must.Sprintf("%v -> %v: %+v", plan.Before, plan.After, refusal))
+			if fGrows {
+				shrank++
+			}
+
+			plan, refusal = mustEvaluate(t, ineligible, u, n)
+			stay := slices.DeleteFunc(slices.Clone(nodes), func(o *Node) bool { return o.ID == n.ID })
+			before, after := LargestFree(stay), LargestFree(afterMoves(nodes, plan, true))
+			shrinks := after.CPU < before.CPU || after.MemoryMB < before.MemoryMB
+			must.Eq(t, shrinks, refusal.Kind == KindWouldGrow)
+			must.Eq(t, 0.0, plan.Improvement)
+			if shrinks {
+				kept++
+			} else {
+				removed++
+			}
+		}
+	}
+	for name, n := range map[string]int{"drains": drains, "grew": grew, "shrank": shrank, "removed": removed, "kept": kept} {
+		must.Greater(t, 100, n, must.Sprint(name)) // the units cover every case
 	}
 }
 
@@ -336,11 +560,42 @@ func TestPlan_ImprovementPerDimension(t *testing.T) {
 		{AllocID: "a2", TargetNodeID: "n1"},
 	}, plan.Moves)
 
-	// The memory dimension carries the plan; F alone drops too little.
-	must.InDelta(t, 0.135, plan.Improvement, 0.001)
-	must.InDelta(t, 0.135, Improvement(plan.Before, plan.After), 0.001)
+	// n4 gives 2000 MB in one block instead of 1300 MB, and 2000 MHz instead
+	// of 1800 MHz: the memory dimension carries the plan. F hardly drops.
+	must.InDelta(t, 0.35, plan.Improvement, 1e-9)
 	must.InDelta(t, 0.028, plan.Before.Max()-plan.After.Max(), 0.001)
 	must.Less(t, p.Config.MinImprovement, plan.Before.Max()-plan.After.Max())
+}
+
+// usedNode is a node of 4000 MHz and 8000 MB of which 4 allocations use the
+// share used.
+func usedNode(id string, used float64) *Node {
+	var allocs []*Alloc
+	for i := range 4 {
+		allocs = append(allocs, movable(fmt.Sprintf("%s-a%d", id, i), int64(used*1000), int64(used*2000)))
+	}
+	return node(id, "dc1", 4000, 8000, allocs...)
+}
+
+// TestPlan_ImprovementAnyUnitSize checks that the improvement of a drain does
+// not depend on how many nodes the unit has.
+func TestPlan_ImprovementAnyUnitSize(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, size := range []int{4, 7, 20, 1000} {
+		t.Run(fmt.Sprintf("%d nodes", size), func(t *testing.T) {
+			var nodes []*Node
+			for i := range size {
+				nodes = append(nodes, usedNode(fmt.Sprintf("n%04d", i), 0.4))
+			}
+
+			plan, skips := mustPlan(t, testPlanner(nil), dcUnit(nodes...))
+
+			must.NotNil(t, plan, must.Sprintf("%d skips, first %+v", len(skips), skips[:min(len(skips), 1)]))
+			must.Eq(t, "n0000", plan.NodeID)
+			must.InDelta(t, 0.4, plan.Improvement, 1e-9)
+		})
+	}
 }
 
 func TestPlan_ImprovementGrows(t *testing.T) {
@@ -352,11 +607,12 @@ func TestPlan_ImprovementGrows(t *testing.T) {
 
 		plan, skips := mustPlan(t, p, u)
 		must.Nil(t, plan)
-		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name", Kind: KindWouldGrow, Reason: "fragmentation would grow"})
+		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name", Kind: KindWouldGrow, Reason: "the largest free block of CPU would shrink"})
 
 		refused, refusal := mustEvaluate(t, p, u, u.Nodes[3])
-		must.Eq(t, Refusal{KindWouldGrow, "fragmentation would grow"}, refusal)
+		must.Eq(t, Refusal{KindWouldGrow, "the largest free block of CPU would shrink"}, refusal)
 		must.NotNil(t, refused)
+		must.InDelta(t, 0.4, refused.Improvement, 1e-9, must.Sprint("the gain of memory does not pay for the loss of CPU"))
 		mustFrag(t, Frag{CPU: 0.627, Memory: 0.676}, refused.Before)
 		mustFrag(t, Frag{CPU: 0.647, Memory: 0.459}, refused.After)
 		must.Eq(t, []Move{{AllocID: "m4", TargetNodeID: "n1"}}, refused.Moves)
@@ -364,13 +620,20 @@ func TestPlan_ImprovementGrows(t *testing.T) {
 
 	t.Run("ineligible", func(t *testing.T) {
 		p := testPlanner(func(c *Config) { c.AfterDrain = AfterDrainIneligible })
+		u := growsUnit()
 
-		plan, _ := mustPlan(t, p, growsUnit())
-		must.NotNil(t, plan)
-		must.Eq(t, "n4", plan.NodeID)
-		mustFrag(t, Frag{CPU: 0.627, Memory: 0.676}, plan.Before)
-		mustFrag(t, Frag{CPU: 0.526, Memory: 0.588}, plan.After)
-		must.Eq(t, []Move{{AllocID: "m4", TargetNodeID: "n1"}}, plan.Moves)
+		// n1 keeps the largest free block of CPU of the nodes that stay, and
+		// the work of n4 takes from it, although the fragmentation falls.
+		plan, skips := mustPlan(t, p, u)
+		must.Nil(t, plan)
+		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name", Kind: KindWouldGrow, Reason: "the largest free block of CPU would shrink"})
+
+		refused, refusal := mustEvaluate(t, p, u, u.Nodes[3])
+		must.Eq(t, Refusal{KindWouldGrow, "the largest free block of CPU would shrink"}, refusal)
+		mustFrag(t, Frag{CPU: 0.627, Memory: 0.676}, refused.Before)
+		mustFrag(t, Frag{CPU: 0.526, Memory: 0.588}, refused.After)
+		must.Eq(t, []Move{{AllocID: "m4", TargetNodeID: "n1"}}, refused.Moves)
+		must.Eq(t, 0.0, refused.Improvement)
 	})
 }
 
@@ -443,7 +706,7 @@ func TestPlan_IneligibleMode(t *testing.T) {
 			)
 		}
 
-		// Kept in the unit, the emptied n4 frees what n1 gives up.
+		// Kept in the unit, the emptied n4 has no larger block than the others.
 		plan, skips := mustPlan(t, testPlanner(nil), u())
 		must.Nil(t, plan)
 		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name", Kind: KindLowImprovement,
@@ -457,7 +720,7 @@ func TestPlan_IneligibleMode(t *testing.T) {
 		must.Eq(t, []Move{{AllocID: "a4", TargetNodeID: "n1"}}, plan.Moves)
 	})
 
-	t.Run("a growing dimension is refused", func(t *testing.T) {
+	t.Run("a node with the largest free block may leave", func(t *testing.T) {
 		u := dcUnit(
 			node("n1", "dc1", 2000, 2000, staying("s1", 1000, 1000)),
 			node("n2", "dc1", 2000, 2000, staying("s2", 1000, 1000)),
@@ -466,15 +729,51 @@ func TestPlan_IneligibleMode(t *testing.T) {
 		)
 		p := testPlanner(func(c *Config) { c.AfterDrain = AfterDrainIneligible })
 
-		plan, skips := mustPlan(t, p, u)
-		must.Nil(t, plan)
-		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name", Kind: KindWouldGrow, Reason: "fragmentation would grow"})
-
-		refused, refusal := mustEvaluate(t, p, u, u.Nodes[3])
-		must.Eq(t, Refusal{KindWouldGrow, "fragmentation would grow"}, refusal)
-		mustFrag(t, Frag{CPU: 0.612, Memory: 0.435}, refused.Before)
-		mustFrag(t, Frag{CPU: 0.655, Memory: 0.655}, refused.After)
+		// Its own block counts neither before nor after. n2 and n3 keep the
+		// largest one of the nodes that stay.
+		plan, _ := mustPlan(t, p, u)
+		must.NotNil(t, plan)
+		must.Eq(t, "n4", plan.NodeID)
+		must.Eq(t, []Move{{AllocID: "a4", TargetNodeID: "n1"}}, plan.Moves)
+		mustFrag(t, Frag{CPU: 0.612, Memory: 0.435}, plan.Before)
+		mustFrag(t, Frag{CPU: 0.655, Memory: 0.655}, plan.After)
+		must.Eq(t, 0.0, plan.Improvement)
 	})
+
+	t.Run("the last largest block of memory is kept", func(t *testing.T) {
+		u := dcUnit(
+			node("n1", "dc1", 2000, 2000, staying("s1", 1000, 900)),
+			node("n2", "dc1", 2000, 2000, staying("s2", 1000, 1700)),
+			node("n3", "dc1", 2000, 2000, staying("s3", 1000, 1700)),
+			node("n4", "dc1", 2000, 2000, movable("a4", 100, 300)),
+		)
+		p := testPlanner(func(c *Config) { c.AfterDrain = AfterDrainIneligible })
+
+		_, refusal := mustEvaluate(t, p, u, u.Nodes[3])
+		must.Eq(t, Refusal{KindWouldGrow, "the largest free block of memory would shrink"}, refusal)
+	})
+}
+
+// TestPlan_IneligibleRemovesTheLightNode checks that the node most worth
+// removing leaves a unit of any size: its own free capacity is no reason to
+// keep it.
+func TestPlan_IneligibleRemovesTheLightNode(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, size := range []int{3, 10, 100} {
+		t.Run(fmt.Sprintf("%d nodes", size), func(t *testing.T) {
+			nodes := []*Node{usedNode("light", 0.1)}
+			for i := range size - 1 {
+				nodes = append(nodes, usedNode(fmt.Sprintf("n%04d", i), []float64{0.5, 0.6}[i%2]))
+			}
+
+			plan, skips := mustPlan(t, testPlanner(func(c *Config) { c.AfterDrain = AfterDrainIneligible }), dcUnit(nodes...))
+
+			must.NotNil(t, plan, must.Sprintf("%+v", skips))
+			must.Eq(t, "light", plan.NodeID)
+			must.Eq(t, 0.0, plan.Improvement)
+		})
+	}
 }
 
 func TestPlan_StayingAllocs(t *testing.T) {
@@ -682,7 +981,7 @@ func TestPlan_SkipKinds(t *testing.T) {
 		{
 			name:   "would grow",
 			unit:   growsUnit,
-			nodeID: "n4", kind: KindWouldGrow, reason: "fragmentation would grow",
+			nodeID: "n4", kind: KindWouldGrow, reason: "the largest free block of CPU would shrink",
 		},
 	}
 	for _, tc := range cases {
@@ -978,6 +1277,44 @@ func TestPlan_CheapFilterFirst(t *testing.T) {
 	}
 }
 
+// TestPlan_LowImprovementBeforeSimulation checks that a drain without a gain is
+// refused before any simulation, that of CPU and memory too: a4 fits no other
+// node, and the reason is the gain all the same.
+func TestPlan_LowImprovementBeforeSimulation(t *testing.T) {
+	ci.Parallel(t)
+
+	u := dcUnit(
+		node("n1", "dc1", 2000, 2000, staying("s1", 400, 400)),
+		node("n2", "dc1", 2000, 2000, staying("s2", 1700, 1700)),
+		node("n3", "dc1", 2000, 2000, staying("s3", 1700, 1700)),
+		node("n4", "dc1", 4000, 1700, movable("a4", 1500, 300)),
+	)
+	for _, tc := range []struct {
+		name string
+		min  float64
+		want Refusal
+	}{
+		// 4000 MHz free instead of 2500 MHz, 1700 MB instead of 1600 MB.
+		{"the gain is too small", 0.376, Refusal{KindLowImprovement, "expected improvement 0.375 below min_improvement 0.376"}},
+		{"the gain is enough", 0.375, Refusal{KindNoFit, "allocation a4 fits no other node"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			simulations := 0
+			p := testPlanner(func(c *Config) { c.MinImprovement = tc.min })
+			p.NewSimulation = func() Simulation { simulations++; return &fakeSimulation{} }
+
+			plan, skips := mustPlan(t, p, u)
+
+			must.Nil(t, plan)
+			must.Eq(t, Skip{
+				NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name",
+				Kind: tc.want.Kind, Reason: tc.want.Reason,
+			}, skips[len(skips)-1])
+			must.Eq(t, 0, simulations)
+		})
+	}
+}
+
 // twoCandidates is the unit perDimensionUnit with a second candidate n5, like
 // n4.
 func twoCandidates() *Unit {
@@ -1195,7 +1532,7 @@ func TestEvaluate_ScoreLoss(t *testing.T) {
 		},
 		{
 			name: "after low_improvement", a1: parts{"node-affinity": 1}, cfg: func(c *Config) { c.MinImprovement = 0.9 },
-			refusal: Refusal{KindLowImprovement, "expected improvement 0.135 below min_improvement 0.900"},
+			refusal: Refusal{KindLowImprovement, "expected improvement 0.350 below min_improvement 0.900"},
 			change:  -1, loss: 1,
 		},
 	}
@@ -1278,4 +1615,32 @@ func TestPlan_ScoreLossTriesTheNext(t *testing.T) {
 	must.Eq(t, "n4", last.NodeID)
 	must.Eq(t, KindScoreLoss, last.Kind)
 	must.True(t, last.Simulated)
+}
+
+// BenchmarkPlan_NoGain measures Plan on 5000 nodes at 25 % beside an empty one:
+// no drain makes a larger free block, which is the usual state of a large pool
+// after its rebalance, so every pass pays for it.
+func BenchmarkPlan_NoGain(b *testing.B) {
+	nodes := []*Node{node("empty", "dc1", 4000, 8000)}
+	for i := range 5000 {
+		var allocs []*Alloc
+		for j := range 10 {
+			allocs = append(allocs, movable(fmt.Sprintf("a%d-%d", i, j), 100, 200))
+		}
+		nodes = append(nodes, node(fmt.Sprintf("n%04d", i), "dc1", 4000, 8000, allocs...))
+	}
+	u := dcUnit(nodes...)
+	p := (&fakeSimulation{}).use(testPlanner(nil))
+
+	var plan *Plan
+	var skips []Skip
+	var err error
+	for b.Loop() {
+		plan, skips, err = p.Plan(context.Background(), u)
+		must.NoError(b, err)
+	}
+
+	must.Nil(b, plan)
+	must.Len(b, len(nodes), skips)
+	must.Eq(b, KindLowImprovement, skips[len(skips)-1].Kind)
 }

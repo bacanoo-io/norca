@@ -34,6 +34,19 @@ type Node struct {
 	Raw *structs.Node
 }
 
+// staying returns the resources of the allocations a drain leaves on n: its
+// Used once it is drained.
+func (n *Node) staying() Resources {
+	var r Resources
+	for _, a := range n.Allocs {
+		if a.Stays {
+			r.CPU += a.Resources.CPU
+			r.MemoryMB += a.Resources.MemoryMB
+		}
+	}
+	return r
+}
+
 // Alloc is an allocation of a node of a unit.
 type Alloc struct {
 	ID, Namespace, JobID, Group string

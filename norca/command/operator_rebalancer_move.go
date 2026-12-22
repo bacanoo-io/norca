@@ -47,11 +47,13 @@ Usage: norca operator rebalancer move -node <node ID> [options]
 
   Unlike a pass, a move skips the cooldown, the fragmentation threshold,
   max_candidate_utilization, the acceptance of the plan (min_improvement,
-  max_score_loss, and that the fragmentation of no dimension grows) and the
-  skips of a whole unit (node_pools, min_pool_nodes, the spread algorithm,
-  node groups). A loss of score is shown and does not refuse the move: the
-  moves list the score of each allocation where it runs and on its target,
-  or "-" when it has none.
+  max_score_loss, and that the largest free block of CPU or memory on one
+  node does not shrink) and the skips of a whole unit (node_pools,
+  min_pool_nodes, the spread algorithm, node groups). The improvement is
+  shown: by how much the largest free block grows, as a share of the node. A
+  loss of score is shown and does not refuse the move either: the moves list
+  the score of each allocation where it runs and on its target, or "-" when
+  it has none.
 
   A move whose write outcome is unknown is an error (exit code 1), and a
   manual retry can then be refused with 'node_draining' (exit code 2), so
@@ -177,8 +179,8 @@ func formatRebalancerMove(res *api.RebalancerMoveResult) string {
 			fmt.Fprintf(&b, " (%s)", res.RefusalKind)
 		}
 		if p := res.Plan; p != nil {
-			fmt.Fprintf(&b, "\nPlan: fragmentation %.3f -> %.3f, %d allocations",
-				p.Before.Max, p.After.Max, len(p.Moves))
+			fmt.Fprintf(&b, "\nPlan: fragmentation %.3f -> %.3f, improvement %.3f, %d allocations",
+				p.Before.Max, p.After.Max, p.Improvement, len(p.Moves))
 		}
 		return b.String()
 	}
@@ -193,8 +195,8 @@ func formatRebalancerMove(res *api.RebalancerMoveResult) string {
 	if p == nil {
 		return b.String()
 	}
-	fmt.Fprintf(&b, ": fragmentation %.3f -> %.3f, %d allocations",
-		p.Before.Max, p.After.Max, len(p.Moves))
+	fmt.Fprintf(&b, ": fragmentation %.3f -> %.3f, improvement %.3f, %d allocations",
+		p.Before.Max, p.After.Max, p.Improvement, len(p.Moves))
 	if len(p.Moves) > 0 {
 		rows := []string{"Allocation|Target Node|Held In|Score"}
 		for _, m := range p.Moves {

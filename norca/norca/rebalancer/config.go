@@ -53,8 +53,11 @@ type Config struct {
 	// is rebalanced.
 	FragmentationThreshold float64
 
-	// MinImprovement is the smallest drop of fragmentation that makes a
-	// drain worth starting.
+	// MinImprovement is the smallest improvement that makes a drain worth
+	// starting: how much larger the largest free block of CPU or of memory
+	// on one node gets, as a share of the drained node. It does not depend
+	// on the number of nodes. It does not apply with
+	// AfterDrainIneligible.
 	MinImprovement float64
 
 	// MaxCandidateUtilization is the highest utilization of a node that may

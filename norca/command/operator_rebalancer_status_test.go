@@ -91,8 +91,8 @@ func TestFormatRebalancerStatus(t *testing.T) {
 			Plans: []*api.RebalancerPlan{{
 				NodeID: "n1", NodeName: "node-one", NodePool: "default", Datacenter: "dc1",
 				Before: api.RebalancerFrag{Max: 0.7}, After: api.RebalancerFrag{Max: 0.565},
-				Utilization: 0.2,
-				Moves:       []*api.RebalancerPlannedMove{{AllocID: "a1"}},
+				Improvement: 0.35, Utilization: 0.2,
+				Moves: []*api.RebalancerPlannedMove{{AllocID: "a1"}},
 			}, {
 				NodeID: "n6", NodeName: "node-six", NodePool: "default", Datacenter: "dc1",
 				ScoreChange: -0.25,
@@ -122,8 +122,8 @@ func TestFormatRebalancerStatus(t *testing.T) {
 
 	out := formatRebalancerStatus(st, false, now)
 	must.RegexMatch(t, regexp.MustCompile(`(?m)^Max Score Loss\s+= 0\.5$`), out)
-	must.RegexMatch(t, regexp.MustCompile(`(?m)^Node\s+Pool\s+Datacenter\s+Fragmentation\s+Utilization\s+Score\s+Allocations$`), out)
-	must.RegexMatch(t, regexp.MustCompile(`(?m)^node-one\s.*\s\+0\.00\s+1$`), out)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^Node\s+Pool\s+Datacenter\s+Fragmentation\s+Improvement\s+Utilization\s+Score\s+Allocations$`), out)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^node-one\s.*\s0\.350\s+0\.200\s+\+0\.00\s+1$`), out)
 	must.RegexMatch(t, regexp.MustCompile(`(?m)^node-six\s.*\s-0\.25\s+0$`), out)
 	must.RegexMatch(t, regexp.MustCompile(`(?m)^node-seven\s.*\s\+0\.00\s+0$`), out)
 	must.StrContains(t, out, "Moved To Another Datacenter")

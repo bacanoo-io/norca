@@ -90,6 +90,12 @@ type RebalancerFrag struct{ CPU, Memory, Max float64 }
 // RebalancerPlan is the drain the pass chose for a node. ScoreChange is the sum
 // of the score changes of the scored moves, and MaxScoreLoss the largest loss of
 // one move, 0 for none; the limit of it is RebalancerSettings.MaxScoreLoss.
+//
+// Improvement is by how much the drain enlarges the largest free block of CPU
+// or of memory on one node of the pool, whichever grows more, as a share of the
+// capacity of the drained node. The limit of it is
+// RebalancerSettings.MinImprovement. It is 0 when the node stays ineligible
+// after the drain; then the limit does not apply.
 type RebalancerPlan struct {
 	NodeID, NodeName, NodePool, Datacenter, Scope string
 	Before, After                                 RebalancerFrag
