@@ -132,6 +132,29 @@ func (a *allocReconciler) runningCount(group *structs.TaskGroup, all allocSet) i
 	return group.Count
 }
 
+// computeRemovedGroup reconciles a group that the job has no more, while the gate
+// holds: the version before keeps running with it, so what is lost, failed or
+// migrates is replaced. Nothing is updated, and the group gets no state in the
+// deployment.
+func (a *allocReconciler) computeRemovedGroup(groupName string, all allocSet, desiredChanges *structs.DesiredUpdates) {
+	previous := a.previousJob(all)
+	if previous == nil || previous.LookupTaskGroup(groupName) == nil {
+		desiredChanges.Ignore += uint64(len(all))
+		return
+	}
+	d := *a.deployment
+	d.TaskGroups = map[string]*structs.DeploymentState{groupName: {}}
+	removed := *a
+	removed.deployment = &d
+	removed.allocUpdateFn = allocUpdateFnKeep
+	removed.computeTaskGroup(previous.LookupTaskGroup(groupName), all, desiredChanges)
+}
+
+// allocUpdateFnKeep leaves every allocation as it is.
+func allocUpdateFnKeep(*structs.Allocation, *structs.Job, *structs.TaskGroup) (ignore, destructive bool, updated *structs.Allocation) {
+	return true, false, nil
+}
+
 // keepPreviousVersions marks the replacements among places to keep the job
 // version of the allocation they replace. A placement that replaces nothing
 // is not placed while the gate holds.

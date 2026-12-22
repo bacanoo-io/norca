@@ -428,13 +428,19 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	// need to do is stop everything; not before the gate is approved (Norca).
 	if tg == nil {
 		if a.gateHold {
-			desiredChanges.Ignore += uint64(len(all))
+			a.computeRemovedGroup(groupName, all, desiredChanges)
 			return true
 		}
 		desiredChanges.Stop = a.filterAndStopAll(filterByServerTerminal(all))
 		return true
 	}
+	return a.computeTaskGroup(tg, all, desiredChanges)
+}
 
+// computeTaskGroup reconciles the allocations of a task group, and returns
+// whether the deployment is complete for it.
+func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, desiredChanges *structs.DesiredUpdates) bool {
+	groupName := tg.Name
 	dstate, existingDeployment := a.initializeDeploymentState(groupName, tg)
 
 	// (Norca) Lost allocations that were stopped by an evaluation before, and that

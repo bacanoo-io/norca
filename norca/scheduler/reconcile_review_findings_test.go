@@ -841,7 +841,6 @@ func TestReconciler_Review_GateLostWithStopAfter(t *testing.T) {
 // migrate with the version they run."
 func TestReconciler_Review_GateRemovedGroupMigrates(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-023", "a group that the waiting version removes does not migrate")
 	v1 := rvJob(1, rvUpdate(1, 0))
 	v2 := rvNext(v1)
 	v2.TaskGroups[0].Name = "other"
@@ -850,6 +849,44 @@ func TestReconciler_Review_GateRemovedGroupMigrates(t *testing.T) {
 	r := rvCase{job: v2, deployment: d, allocs: []*structs.Allocation{rvAlloc(v1, 0, rvMigrating)}}.run(t)
 	must.Eq(t, []int{0}, rvStopped(r))
 	must.Len(t, 1, r.place)
+}
+
+// The same with the whole scheduler, on two nodes. A lost allocation of the group is
+// replaced too, and the rest of the group is left. The deployment gets no state
+// for the group.
+func TestServiceSched_Review_GateRemovedGroup(t *testing.T) {
+	ci.Parallel(t)
+	for _, lost := range []bool{false, true} {
+		h, nodes, v1 := rvHarness(t, 2, rvJob(2, rvUpdate(1, 0)))
+		allocs := rvAllocs(v1, 2)
+		allocs[0].NodeID, allocs[1].NodeID = nodes[0].ID, nodes[1].ID
+		if !lost {
+			rvMigrating(allocs[0])
+		}
+		rvUpsert(t, h, allocs...)
+		v2 := v1.Copy()
+		v2.TaskGroups[0].Name, v2.Gated = "other", true
+		must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, v2))
+		if lost {
+			must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[0].ID,
+				structs.NodeStatusDown, time.Now().UnixNano(), nil))
+		}
+		for range 2 {
+			replProcess(t, h, v2, structs.EvalTriggerNodeUpdate)
+			must.Eq(t, map[uint64][]int{v1.Version: {0, 1}}, rvLive(t, h, v2))
+		}
+		stored, err := h.State.AllocByID(nil, allocs[0].ID)
+		must.NoError(t, err)
+		must.True(t, stored.ServerTerminalStatus())
+		next, err := h.State.AllocByID(nil, stored.NextAllocation)
+		must.NoError(t, err)
+		must.Eq(t, "", next.DeploymentID)
+		d, err := h.State.LatestDeploymentByJobID(nil, v2.Namespace, v2.ID)
+		must.NoError(t, err)
+		must.True(t, d.WaitsForApproval())
+		must.MapLen(t, 1, d.TaskGroups)
+		must.MapContainsKey(t, d.TaskGroups, "other")
+	}
 }
 
 // Two groups: "a" has one allocation to update in place, "web" has one of two

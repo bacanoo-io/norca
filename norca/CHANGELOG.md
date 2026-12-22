@@ -404,6 +404,8 @@ BUG FIXES:
 
 * scheduler: While a version with a lower count waits for approval, a lost allocation of the version that runs is replaced up to the count of that version. After the approval the deployment waits for as many allocations as the new count, also when some were migrating at the registration.
 
+* scheduler: While a version that removes a group waits for approval, a lost or failed allocation of the group is replaced, and one on a draining node migrates. The drain of the node did not end until the decision.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.
