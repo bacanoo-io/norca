@@ -5,6 +5,7 @@ package scheduler
 
 import (
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
@@ -228,4 +229,18 @@ func TestServiceSched_PlacementAfterQuotaFailure(t *testing.T) {
 		placed = append(placed, a.Name)
 	}
 	must.SliceContainsAll(t, placed, []string{structs.AllocName(job.ID, "big", 1), structs.AllocName(job.ID, "small", 0)})
+}
+
+// An allocation failed and waits 30 seconds for its rescheduling. The plan notes the
+// evaluation for it, but the allocation does not run: its node is free for another one
+// of a group with distinct_hosts.
+func TestServiceSched_FailedAllocationLeavesItsHost(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(2)
+	job.Constraints = append(job.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctHosts})
+	h, nodes, job := rvHarness(t, 1, job)
+	rvUpsert(t, h, rvAlloc(job, 0, rvFailedAt(time.Now()), func(a *structs.Allocation) { a.NodeID = nodes[0].ID }))
+
+	replProcess(t, h, job, structs.EvalTriggerScaling)
+	must.Eq(t, map[uint64][]int{job.Version: {1}}, rvLive(t, h, job))
 }
