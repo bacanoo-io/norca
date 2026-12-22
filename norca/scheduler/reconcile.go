@@ -1211,8 +1211,7 @@ func (a *allocReconciler) reconcileReconnecting(reconnecting allocSet, all alloc
 			reconnectingAlloc.DesiredTransition.ShouldMigrate() ||
 			reconnectingAlloc.DesiredTransition.ShouldReschedule() ||
 			reconnectingAlloc.DesiredTransition.ShouldForceReschedule() ||
-			reconnectingAlloc.Job.Version < a.job.Version ||
-			reconnectingAlloc.Job.CreateIndex < a.job.CreateIndex
+			a.outdated(reconnectingAlloc)
 
 		if stopReconnecting {
 			stop[reconnectingAlloc.ID] = reconnectingAlloc
@@ -1404,8 +1403,7 @@ func (a *allocReconciler) computeReconnecting(reconnecting allocSet) {
 		if alloc.DesiredTransition.ShouldMigrate() ||
 			alloc.DesiredTransition.ShouldReschedule() ||
 			alloc.DesiredTransition.ShouldForceReschedule() ||
-			alloc.Job.Version < a.job.Version ||
-			alloc.Job.CreateIndex < a.job.CreateIndex {
+			a.outdated(alloc) {
 			continue
 		}
 

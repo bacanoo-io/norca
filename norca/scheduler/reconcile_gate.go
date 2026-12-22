@@ -14,7 +14,8 @@ import (
 // placed, stopped or updated; an allocation that is lost or failed is
 // replaced, as a paused deployment replaces it, and one on a draining node
 // is migrated, but with the job version of the allocation it replaces and
-// outside the deployment, so that the previous version keeps running. A
+// outside the deployment, so that the previous version keeps running; one
+// whose client was disconnected reconnects with the version it runs. A
 // gated version that changes no allocation (count 0 and nothing running)
 // has nothing to hold; it keeps its mark, so that a scale up of it waits.
 
@@ -41,7 +42,7 @@ func (a *allocReconciler) computeGateHold() {
 	dry.result = newReconcileResults()
 	dry.computeDeploymentPaused()
 	dry.computeDeploymentComplete(newAllocMatrix(a.job, a.existingAllocs))
-	if dry.result.deployment == nil && !dry.result.changesAllocations() {
+	if dry.result.deployment == nil && !dry.result.changesAllocations(a.job) {
 		return
 	}
 
@@ -73,15 +74,18 @@ func gateDryRunUpdateFn(existing *structs.Allocation, newJob *structs.Job,
 	return false, true, nil
 }
 
-// changesAllocations reports whether the results place, update or stop
-// allocations for the job version itself: replacements of lost, failed or
-// migrating allocations and their stops are not changes of the version.
-func (r *reconcileResults) changesAllocations() bool {
+// changesAllocations reports whether the results, computed without the hold
+// of the gate, place, update or stop allocations for the version job itself.
+// The replacement of a lost, failed or migrating allocation of another
+// version is a change: only the hold makes it keep the version it replaces,
+// without it the replacement runs job. The stops of the replaced allocations
+// are not changes of the version.
+func (r *reconcileResults) changesAllocations(job *structs.Job) bool {
 	if len(r.destructiveUpdate) > 0 || len(r.inplaceUpdate) > 0 {
 		return true
 	}
 	for _, p := range r.place {
-		if p.previousAlloc == nil {
+		if p.previousAlloc == nil || p.previousAlloc.Job.JobModifyIndex != job.JobModifyIndex {
 			return true
 		}
 	}
@@ -91,6 +95,14 @@ func (r *reconcileResults) changesAllocations() bool {
 		}
 	}
 	return false
+}
+
+// outdated reports whether alloc runs a version older than the one of the
+// job, so that it does not reconnect. While the gate holds, the version
+// before keeps running, and its allocations reconnect.
+func (a *allocReconciler) outdated(alloc *structs.Allocation) bool {
+	return !a.gateHold &&
+		(alloc.Job.Version < a.job.Version || alloc.Job.CreateIndex < a.job.CreateIndex)
 }
 
 // keepPreviousVersions marks the replacements among places to keep the job

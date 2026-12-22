@@ -1162,6 +1162,83 @@ func testDrainerRebalanceHint(t *testing.T, accessor, scope string, wantDC map[s
 	))
 }
 
+// The drain of the node of the only allocation of a job completes while a
+// gated version of the job, registered right after the drain began, waits
+// for approval: the allocation moves with the version it runs, and nothing
+// of the gated version is placed.
+func TestDrainer_GatedVersionWaits(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, cleanupSrv := TestServer(t, nil)
+	defer cleanupSrv()
+	codec := rpcClient(t, srv)
+	testutil.WaitForLeader(t, srv.RPC)
+	store := srv.State()
+
+	n1, n2 := mock.Node(), mock.Node()
+	register := func(n *structs.Node) {
+		var resp structs.NodeUpdateResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.Register", &structs.NodeRegisterRequest{
+			Node: n, WriteRequest: structs.WriteRequest{Region: "global"},
+		}, &resp))
+	}
+	register(n1)
+
+	// Version 0 has no gate and no deployment, and runs on the first node.
+	job := mock.Job()
+	job.TaskGroups[0].Count = 1
+	v0 := registerGateJob(t, srv, job, "")
+	waitForPlacedAllocs(t, store, n1.ID, 1)
+	register(n2)
+
+	errCh := make(chan error, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go allocClientStateSimulator(t, errCh, ctx, srv, n1.ID, srv.logger)
+	go allocClientStateSimulator(t, errCh, ctx, srv, n2.ID, srv.logger)
+
+	// The workers pause, so that the first evaluation finds the allocation
+	// migrating and the gated version registered.
+	for _, w := range srv.workers {
+		w.Pause()
+	}
+	var drainResp structs.NodeDrainUpdateResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.UpdateDrain", &structs.NodeUpdateDrainRequest{
+		NodeID:        n1.ID,
+		DrainStrategy: &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}},
+		WriteRequest:  structs.WriteRequest{Region: "global"},
+	}, &drainResp))
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			allocs, err := store.AllocsByNode(nil, n1.ID)
+			must.NoError(t, err)
+			return len(allocs) == 1 && allocs[0].DesiredTransition.ShouldMigrate()
+		}),
+		wait.Timeout(10*time.Second),
+		wait.Gap(20*time.Millisecond),
+	))
+	next := gatedTestJob()
+	next.ID, next.Name = v0.ID, v0.Name
+	next.TaskGroups[0].Tasks[0].Config["command"] = "/bin/other"
+	v1 := registerGateJob(t, srv, next, "")
+	must.Eq(t, 1, v1.Version)
+	must.True(t, v1.Gated)
+	for _, w := range srv.workers {
+		w.Resume()
+	}
+
+	waits := func(d *structs.Deployment) bool { return d.WaitsForApproval() }
+	waitDeploymentOf(t, srv, v1, 1, waits)
+	waitForNodeDrainComplete(t, store, n1.ID, errCh, 3, "")
+	allocs, err := store.AllocsByJob(nil, v0.Namespace, v0.ID, true)
+	must.NoError(t, err)
+	must.Len(t, 2, allocs)
+	for _, a := range allocs {
+		must.Eq(t, 0, a.Job.Version, must.Sprint("the gated version is placed without an approval"))
+	}
+	waitDeploymentOf(t, srv, v1, 1, waits)
+}
+
 // waitForNodeDrainComplete is a test helper that verifies the node drain has
 // been removed and that the expected Node events have been written
 func waitForNodeDrainComplete(t *testing.T, store *state.StateStore, nodeID string,

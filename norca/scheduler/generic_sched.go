@@ -463,7 +463,14 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	// Handle reconnect updates.
 	// Reconnected allocs have a new AllocState entry.
 	for _, update := range results.reconnectUpdates {
-		s.ctx.Plan().AppendAlloc(update, nil)
+		// (Norca) The plan applier attaches the job of the plan to an
+		// allocation without one. One that reconnects while a newer version
+		// waits for approval keeps its own (reconcile_gate.go).
+		var job *structs.Job
+		if update.Job.JobModifyIndex != s.job.JobModifyIndex {
+			job = update.Job
+		}
+		s.ctx.Plan().AppendAlloc(update, job)
 	}
 
 	// Handle the in-place updates

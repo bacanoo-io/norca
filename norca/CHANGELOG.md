@@ -290,6 +290,10 @@ BUG FIXES:
 
 * scheduler: An evaluation whose plans the servers refused until it ran out of tries no longer names a deployment that was never saved.
 
+* scheduler: A job version that needs an approval (`gate { approval = true }`) no longer starts without it when every allocation it would change migrates at that moment, because its node drains or it was stopped with `norca alloc stop`. No deployment waited for approval and the new version was placed. Now the deployment waits, and the allocations move with the version they run.
+
+* scheduler: While a job version waits for approval, an allocation of the version before whose client reconnects within `max_client_disconnect` keeps running. Before, it was stopped, and nothing replaced it until the approval.
+
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.
 
 * server: At shutdown the server waits for its scheduling workers, so a worker can nack the evaluation it holds before raft and the server connections close. The new server option `worker_shutdown_timeout` sets how long it waits (default `30s`; `0` does not wait).

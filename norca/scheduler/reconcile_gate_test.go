@@ -562,3 +562,470 @@ func TestServiceSched_Gate_MigratedDuringHoldCounted(t *testing.T) {
 	must.Eq(t, job.Version, placed[0].Job.Version)
 	must.Eq(t, 3, d.TaskGroups["web"].DesiredTotal, must.Sprint("the migrated allocation needs the update too"))
 }
+
+// gateCase is a state of a job at the first evaluation of its next version,
+// which is gated.
+type gateCase struct {
+	name string
+
+	// setup changes version 0 of the job, a group web of one allocation.
+	setup func(*structs.Job)
+
+	// allocs changes the running, healthy allocations of version 0 before
+	// they are stored; they are named by their group and index, as web[0].
+	allocs func(map[string]*structs.Allocation)
+
+	// drain, down and disconnect name the allocations that migrate off a
+	// draining node, and those whose node is down or disconnected.
+	drain, down, disconnect []string
+
+	// change makes the gated version, destructiveChange when nil.
+	change func(*structs.Job)
+
+	// replaced and stopped name the allocations that get a replacement and
+	// that are stopped while the version waits.
+	replaced, stopped []string
+}
+
+// gateCaseHarness stores the state of c and returns the harness, version 0
+// of the job and its allocations by name. Every allocation has a node of its
+// own; more nodes are free.
+func gateCaseHarness(t *testing.T, c gateCase) (*Harness, *structs.Job, map[string]*structs.Allocation) {
+	t.Helper()
+	h := NewHarness(t)
+	job := mock.Job()
+	job.Gate = &structs.JobGate{Approval: true}
+	job.TaskGroups[0].Count = 1
+	job.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+	if c.setup != nil {
+		c.setup(job)
+	}
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	job, err := h.State.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+
+	allocs := make(map[string]*structs.Allocation)
+	var stored []*structs.Allocation
+	for _, tg := range job.TaskGroups {
+		for i := range tg.Count {
+			n := mock.Node()
+			must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+			a := mock.Alloc()
+			a.Job, a.JobID, a.TaskGroup, a.NodeID = job, job.ID, tg.Name, n.ID
+			a.Name = structs.AllocName(job.ID, tg.Name, uint(i))
+			a.ClientStatus = structs.AllocClientStatusRunning
+			a.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true)}
+			allocs[gateAllocName(a)] = a
+			stored = append(stored, a)
+		}
+	}
+	for range 4 {
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), mock.Node()))
+	}
+	if c.allocs != nil {
+		c.allocs(allocs)
+	}
+	must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), stored))
+
+	for _, name := range c.drain {
+		gateDrain(t, h, allocs[name])
+	}
+	for _, name := range c.down {
+		gateNodeStatus(t, h, allocs[name], structs.NodeStatusDown)
+	}
+	for _, name := range c.disconnect {
+		gateNodeStatus(t, h, allocs[name], structs.NodeStatusDisconnected)
+	}
+	return h, job, allocs
+}
+
+// gateAllocName returns the name of an allocation without its job: web[0].
+func gateAllocName(a *structs.Allocation) string {
+	return a.Name[len(a.JobID)+1:]
+}
+
+// gateDrain drains the node of a and marks a to migrate, as the drainer
+// does.
+func gateDrain(t *testing.T, h *Harness, a *structs.Allocation) {
+	t.Helper()
+	must.NoError(t, h.State.UpdateNodeDrain(structs.MsgTypeTestSetup, h.NextIndex(), a.NodeID,
+		mock.DrainNode().DrainStrategy, false, time.Now().UnixNano(), nil, nil, ""))
+	gateMigrate(t, h, a)
+}
+
+// gateMigrate marks a to migrate, as the drainer and an allocation stop do.
+func gateMigrate(t *testing.T, h *Harness, a *structs.Allocation) {
+	t.Helper()
+	must.NoError(t, h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, h.NextIndex(),
+		map[string]*structs.DesiredTransition{a.ID: {Migrate: pointer.Of(true)}}, nil))
+}
+
+func gateNodeStatus(t *testing.T, h *Harness, a *structs.Allocation, status string) {
+	t.Helper()
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), a.NodeID,
+		status, time.Now().UnixNano(), nil))
+}
+
+// gateFailed makes a an allocation that failed at finished.
+func gateFailed(a *structs.Allocation, finished time.Time) {
+	a.ClientStatus = structs.AllocClientStatusFailed
+	a.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(false)}
+	a.TaskStates = map[string]*structs.TaskState{"web": {
+		State: structs.TaskStateDead, Failed: true,
+		StartedAt: finished.Add(-time.Hour), FinishedAt: finished,
+	}}
+}
+
+// gateDisconnected records in a that its client was disconnected for a
+// minute.
+func gateDisconnected(a *structs.Allocation) {
+	a.AllocStates = []*structs.AllocState{{
+		Field: structs.AllocStateFieldClientStatus,
+		Value: structs.AllocClientStatusUnknown,
+		Time:  time.Now().Add(-time.Minute),
+	}}
+}
+
+// checkGateHeld checks that plan does nothing of a gated version: every
+// allocation it places replaces one of allocs and runs the job of that one,
+// outside the deployment, and only the named ones are replaced.
+func checkGateHeld(t *testing.T, h *Harness, plan *structs.Plan, allocs map[string]*structs.Allocation, replaced []string) {
+	t.Helper()
+	byID := make(map[string]*structs.Allocation, len(allocs))
+	for _, a := range allocs {
+		byID[a.ID] = a
+	}
+	got := []string{}
+	for _, a := range placedAllocs(plan) {
+		if old, ok := byID[a.ID]; ok {
+			must.Eq(t, old.Job.JobModifyIndex, a.Job.JobModifyIndex,
+				must.Sprintf("the version of %s is changed", gateAllocName(a)))
+			continue
+		}
+		prev := byID[a.PreviousAllocation]
+		must.NotNil(t, prev, must.Sprintf("%s is placed and replaces nothing", gateAllocName(a)))
+		must.Eq(t, prev.Job.JobModifyIndex, a.Job.JobModifyIndex,
+			must.Sprintf("the replacement of %s runs another version", gateAllocName(prev)))
+		must.Eq(t, prev.Job.CreateIndex, a.Job.CreateIndex)
+		must.Eq(t, "", a.DeploymentID, must.Sprint("the replacement is outside the deployment"))
+		node, err := h.State.NodeByID(nil, a.NodeID)
+		must.NoError(t, err)
+		must.True(t, node.Ready(), must.Sprintf("the replacement of %s is on a node that takes none", gateAllocName(prev)))
+		got = append(got, gateAllocName(prev))
+	}
+	must.SliceContainsAll(t, got, replaced, must.Sprintf("replaced: %v", got))
+}
+
+// gateStopped returns the names of the allocations plan stops.
+func gateStopped(plan *structs.Plan) []string {
+	stopped := []string{}
+	for _, list := range plan.NodeUpdate {
+		for _, a := range list {
+			stopped = append(stopped, gateAllocName(a))
+		}
+	}
+	return stopped
+}
+
+// The first evaluation of a gated version creates the deployment that waits
+// and nothing of the version is placed, whatever state the allocations of
+// the version before are in. What must be replaced in the meantime keeps the
+// version it ran.
+func TestServiceSched_Gate_FirstEvaluation(t *testing.T) {
+	ci.Parallel(t)
+
+	count := func(n int) func(*structs.Job) {
+		return func(j *structs.Job) { j.TaskGroups[0].Count = n }
+	}
+	groupAPI := func(n int) func(*structs.Job) {
+		return func(j *structs.Job) {
+			tg := j.TaskGroups[0].Copy()
+			tg.Name, tg.Count = "api", n
+			j.TaskGroups = append(j.TaskGroups, tg)
+		}
+	}
+	all := func(changes ...func(*structs.Job)) func(*structs.Job) {
+		return func(j *structs.Job) {
+			for _, change := range changes {
+				change(j)
+			}
+		}
+	}
+	inplaceChange := func(j *structs.Job) { j.Priority++ }
+	canary := func(j *structs.Job) { j.TaskGroups[0].Update.Canary = 1 }
+	keepsDisconnected := func(d time.Duration) func(*structs.Job) {
+		return func(j *structs.Job) { j.TaskGroups[0].MaxClientDisconnect = pointer.Of(d) }
+	}
+	rescheduleAfter := func(d time.Duration) func(*structs.Job) {
+		return func(j *structs.Job) {
+			j.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{
+				Unlimited: true, Delay: d, DelayFunction: "constant", MaxDelay: time.Hour,
+			}
+		}
+	}
+	failed := func(names ...string) func(map[string]*structs.Allocation) {
+		return func(allocs map[string]*structs.Allocation) {
+			for _, name := range names {
+				gateFailed(allocs[name], time.Now().Add(-10*time.Second))
+			}
+		}
+	}
+	unknown := func(allocs map[string]*structs.Allocation) {
+		gateDisconnected(allocs["web[0]"])
+		allocs["web[0]"].ClientStatus = structs.AllocClientStatusUnknown
+	}
+	reconnecting := func(allocs map[string]*structs.Allocation) {
+		gateDisconnected(allocs["web[0]"])
+	}
+
+	web0 := []string{"web[0]"}
+	web01 := []string{"web[0]", "web[1]"}
+	web012 := []string{"web[0]", "web[1]", "web[2]"}
+
+	cases := []gateCase{
+		{name: "running"},
+		{name: "running, count to 0", change: count(0)},
+		{name: "count 0 before", setup: count(0), change: count(2)},
+
+		{name: "migrating", drain: web0, replaced: web0, stopped: web0},
+		{name: "migrating, in-place change", drain: web0, change: inplaceChange, replaced: web0, stopped: web0},
+		{name: "all migrating", setup: count(3), drain: web012, replaced: web012, stopped: web012},
+		{name: "some migrating", setup: count(3), drain: web0, replaced: web0, stopped: web0},
+		{name: "migrating, scale up", drain: web0, change: all(destructiveChange, count(3)), replaced: web0, stopped: web0},
+		{name: "migrating, scale up only", drain: web0, change: count(3), replaced: web0, stopped: web0},
+		{name: "all migrating, scale down", setup: count(3), drain: web012, change: all(destructiveChange, count(1)), replaced: web012, stopped: web012},
+		{name: "migrating, count to 0", drain: web0, change: count(0), replaced: web0, stopped: web0},
+		{name: "migrating, canary", setup: canary, drain: web0, replaced: web0, stopped: web0},
+		{name: "some migrating, canary", setup: all(count(3), canary), drain: web0, replaced: web0, stopped: web0},
+
+		{name: "lost", down: web0, replaced: web0, stopped: web0},
+		{name: "lost, in-place change", down: web0, change: inplaceChange, replaced: web0, stopped: web0},
+		{name: "lost and migrating", setup: count(2), drain: web0, down: []string{"web[1]"}, replaced: web01, stopped: web01},
+		{name: "node disconnected, no max_client_disconnect", disconnect: web0, replaced: web0, stopped: web0},
+
+		{name: "failed", allocs: failed("web[0]"), replaced: web0, stopped: web0},
+		{name: "failed, in-place change", allocs: failed("web[0]"), change: inplaceChange, replaced: web0, stopped: web0},
+		{name: "failed and migrating", setup: count(2), allocs: failed("web[1]"), drain: web0, replaced: web01, stopped: web01},
+		{name: "failed, rescheduled later", setup: rescheduleAfter(10 * time.Minute), allocs: failed("web[0]")},
+
+		{name: "disconnecting, replaced later", setup: all(keepsDisconnected(time.Hour), rescheduleAfter(10*time.Minute)), disconnect: web0},
+		{name: "disconnecting, replaced now", setup: all(keepsDisconnected(time.Hour), rescheduleAfter(0)), disconnect: web0, replaced: web0},
+		{name: "disconnected", setup: keepsDisconnected(time.Hour), allocs: unknown, disconnect: web0},
+		{name: "disconnected, expired", setup: keepsDisconnected(time.Second), allocs: unknown, disconnect: web0, replaced: web0, stopped: web0},
+		{name: "reconnecting", setup: keepsDisconnected(time.Hour), allocs: reconnecting},
+		{name: "reconnecting, in-place change", setup: keepsDisconnected(time.Hour), allocs: reconnecting, change: inplaceChange},
+
+		{name: "stopped", allocs: func(allocs map[string]*structs.Allocation) {
+			allocs["web[0]"].DesiredStatus = structs.AllocDesiredStatusStop
+			allocs["web[0]"].ClientStatus = structs.AllocClientStatusComplete
+		}},
+
+		{name: "migrating, another group with count 0", setup: groupAPI(0), drain: web0, replaced: web0, stopped: web0},
+		{name: "migrating, another group changes", setup: groupAPI(1), drain: web0, change: func(j *structs.Job) {
+			j.TaskGroups[1].Tasks[0].Config["command"] = "/bin/other"
+		}, replaced: web0, stopped: web0},
+		{name: "migrating, another group lost", setup: groupAPI(1), drain: web0, down: []string{"api[0]"},
+			change:   inplaceChange,
+			replaced: []string{"web[0]", "api[0]"}, stopped: []string{"web[0]", "api[0]"}},
+		{name: "migrating, another group removed", setup: groupAPI(1), drain: web0,
+			change:   func(j *structs.Job) { j.TaskGroups = j.TaskGroups[:1] },
+			replaced: web0, stopped: web0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ci.Parallel(t)
+			if c.change == nil {
+				c.change = destructiveChange
+			}
+			h, job, allocs := gateCaseHarness(t, c)
+			v1 := gatedUpdate(t, h, job, c.change)
+
+			plan := replProcess(t, h, v1, structs.EvalTriggerJobRegister)
+			must.NotNil(t, plan)
+			must.NotNil(t, plan.Deployment, must.Sprint("no deployment waits for approval"))
+			must.True(t, plan.Deployment.WaitsForApproval())
+			must.Eq(t, v1.Version, plan.Deployment.JobVersion)
+			checkGateHeld(t, h, plan, allocs, c.replaced)
+			stopped := gateStopped(plan)
+			must.SliceContainsAll(t, stopped, c.stopped, must.Sprintf("stopped: %v", stopped))
+
+			// Nothing is left to do while the version waits.
+			plan = replProcess(t, h, v1, structs.EvalTriggerNodeUpdate)
+			if plan != nil {
+				must.Nil(t, plan.Deployment)
+				must.Len(t, 0, plan.DeploymentUpdates)
+				checkGateHeld(t, h, plan, allocs, nil)
+			}
+		})
+	}
+}
+
+// An allocation stop marks the allocation to migrate without a drain: the
+// allocation that replaces it is not the gated version either.
+func TestServiceSched_Gate_AllocStop(t *testing.T) {
+	ci.Parallel(t)
+	h, job, allocs := gateCaseHarness(t, gateCase{})
+	gateMigrate(t, h, allocs["web[0]"])
+	v1 := gatedUpdate(t, h, job, destructiveChange)
+
+	plan := replProcess(t, h, v1, structs.EvalTriggerAllocStop)
+	must.NotNil(t, plan)
+	must.NotNil(t, plan.Deployment)
+	must.True(t, plan.Deployment.WaitsForApproval())
+	checkGateHeld(t, h, plan, allocs, []string{"web[0]"})
+}
+
+// A job that is purged and registered again while an allocation of it still
+// runs starts at version 0 again: the gated version 0 is told from the one
+// before by its indexes, not by its number.
+func TestServiceSched_Gate_PurgedAndRegistered(t *testing.T) {
+	ci.Parallel(t)
+	web0 := []string{"web[0]"}
+	for _, c := range []gateCase{
+		{name: "running"},
+		{name: "migrating", drain: web0, replaced: web0},
+		{name: "lost", down: web0, replaced: web0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ci.Parallel(t)
+			h, job, allocs := gateCaseHarness(t, c)
+			must.NoError(t, h.State.DeleteJob(h.NextIndex(), job.Namespace, job.ID))
+			again := gatedUpdate(t, h, job, destructiveChange)
+			must.Eq(t, job.Version, again.Version)
+			must.NotEq(t, job.CreateIndex, again.CreateIndex)
+
+			plan := replProcess(t, h, again, structs.EvalTriggerJobRegister)
+			must.NotNil(t, plan)
+			must.NotNil(t, plan.Deployment)
+			must.True(t, plan.Deployment.WaitsForApproval())
+			checkGateHeld(t, h, plan, allocs, c.replaced)
+		})
+	}
+}
+
+// The evaluation that reschedules a failed allocation later, or gives up a
+// disconnected one, runs while the version waits, or is the first that
+// changes something: the replacement keeps the version it replaces.
+func TestServiceSched_Gate_FollowupEvaluation(t *testing.T) {
+	ci.Parallel(t)
+	later := &structs.ReschedulePolicy{
+		Unlimited: true, Delay: 10 * time.Minute, DelayFunction: "constant", MaxDelay: time.Hour,
+	}
+	failed := func(allocs map[string]*structs.Allocation) { gateFailed(allocs["web[0]"], time.Now()) }
+	web0 := []string{"web[0]"}
+	for _, c := range []struct {
+		gateCase
+		trigger string
+
+		// firstHeld is whether the first evaluation creates the deployment
+		// already; else the version changes nothing before the follow-up.
+		firstHeld bool
+	}{
+		{
+			gateCase: gateCase{
+				name:   "failed",
+				setup:  func(j *structs.Job) { j.TaskGroups[0].ReschedulePolicy = later },
+				allocs: failed, change: destructiveChange,
+			},
+			trigger: structs.EvalTriggerRetryFailedAlloc, firstHeld: true,
+		},
+		{
+			gateCase: gateCase{
+				name:   "failed, in-place change",
+				setup:  func(j *structs.Job) { j.TaskGroups[0].ReschedulePolicy = later },
+				allocs: failed, change: func(j *structs.Job) { j.Priority++ },
+			},
+			trigger: structs.EvalTriggerRetryFailedAlloc,
+		},
+		{
+			gateCase: gateCase{
+				name: "disconnected",
+				setup: func(j *structs.Job) {
+					j.TaskGroups[0].MaxClientDisconnect = pointer.Of(time.Nanosecond)
+					j.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 0}
+				},
+				disconnect: web0, change: destructiveChange,
+			},
+			trigger: structs.EvalTriggerMaxDisconnectTimeout, firstHeld: true,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ci.Parallel(t)
+			h, job, allocs := gateCaseHarness(t, c.gateCase)
+			v1 := gatedUpdate(t, h, job, c.change)
+			plan := replProcess(t, h, v1, structs.EvalTriggerJobRegister)
+			must.NotNil(t, plan)
+			must.Eq(t, c.firstHeld, plan.Deployment.WaitsForApproval())
+			checkGateHeld(t, h, plan, allocs, nil)
+
+			var followup *structs.Evaluation
+			for _, e := range h.CreateEvals {
+				if e.TriggeredBy == c.trigger {
+					followup = e
+				}
+			}
+			must.NotNil(t, followup)
+			must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{followup}))
+			must.NoError(t, h.Process(NewServiceScheduler, followup))
+			plan = h.Plans[len(h.Plans)-1]
+			checkGateHeld(t, h, plan, allocs, web0)
+			d, err := h.State.LatestDeploymentByJobID(nil, job.Namespace, job.ID)
+			must.NoError(t, err)
+			must.NotNil(t, d)
+			must.True(t, d.WaitsForApproval())
+		})
+	}
+}
+
+// After the approval the version replaces the allocations that were moved
+// with the version before while it waited, and its deployment succeeds.
+func TestServiceSched_Gate_ApprovedAfterMigration(t *testing.T) {
+	ci.Parallel(t)
+	web012 := []string{"web[0]", "web[1]", "web[2]"}
+	h, job, allocs := gateCaseHarness(t, gateCase{
+		setup: func(j *structs.Job) { j.TaskGroups[0].Count = 3 },
+		drain: web012,
+	})
+	v1 := gatedUpdate(t, h, job, destructiveChange)
+	plan := replProcess(t, h, v1, structs.EvalTriggerJobRegister)
+	must.NotNil(t, plan)
+	d := plan.Deployment
+	must.NotNil(t, d)
+	checkGateHeld(t, h, plan, allocs, web012)
+
+	approveGate(t, h, d)
+	for range 3 {
+		plan = replProcess(t, h, v1, structs.EvalTriggerDeploymentWatcher)
+		must.NotNil(t, plan)
+		placed := placedAllocs(plan)
+		must.Len(t, 1, placed, must.Sprint("max_parallel 1 of the new version"))
+		must.Eq(t, v1.Version, placed[0].Job.Version)
+		must.Eq(t, d.ID, placed[0].DeploymentID)
+		replHealthy(t, h, d.ID, placed[0].ID)
+	}
+	plan = replProcess(t, h, v1, structs.EvalTriggerDeploymentWatcher)
+	must.NotNil(t, plan)
+	must.Len(t, 1, plan.DeploymentUpdates)
+	must.Eq(t, structs.DeploymentStatusSuccessful, plan.DeploymentUpdates[0].Status)
+}
+
+// An allocation of the version before that reconnects while a gated version
+// waits is recorded as reconnected once, with the version it runs.
+func TestServiceSched_Gate_ReconnectKeepsVersion(t *testing.T) {
+	ci.Parallel(t)
+	h, job, allocs := gateCaseHarness(t, gateCase{
+		setup: func(j *structs.Job) { j.TaskGroups[0].MaxClientDisconnect = pointer.Of(time.Hour) },
+		allocs: func(allocs map[string]*structs.Allocation) {
+			gateDisconnected(allocs["web[0]"])
+		},
+	})
+	v1 := gatedUpdate(t, h, job, destructiveChange)
+	must.NotNil(t, replProcess(t, h, v1, structs.EvalTriggerReconnect))
+
+	stored, err := h.State.AllocByID(nil, allocs["web[0]"].ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.AllocDesiredStatusRun, stored.DesiredStatus)
+	must.Eq(t, job.Version, stored.Job.Version)
+	must.Eq(t, job.JobModifyIndex, stored.Job.JobModifyIndex)
+	must.False(t, stored.NeedsToReconnect())
+}
