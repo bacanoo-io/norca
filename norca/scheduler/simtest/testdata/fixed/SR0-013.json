@@ -1,0 +1,74 @@
+{
+  "Seed": 428,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "dc1",
+        "CPU": 4000,
+        "MemoryMB": 700,
+        "DiskMB": 10000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 500
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node2",
+        "DC": "dc1",
+        "CPU": 4000,
+        "MemoryMB": 1100,
+        "DiskMB": 10000
+      }
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job0",
+      "Group": "g1",
+      "Count": 2
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 2,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 1000
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

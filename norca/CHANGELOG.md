@@ -342,6 +342,8 @@ BUG FIXES:
 
 * scheduler: The number of queued allocations of a task group no longer goes below 0. An allocation that was updated in place before anything else changed it counted as a placed one.
 
+* scheduler: An allocation whose update finds no room does not hold up the other ones of its group in the same evaluation: those that fit into the room of the allocation they replace, or into room that the plan made since, are updated. Before, they waited for the next evaluation of the job.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.

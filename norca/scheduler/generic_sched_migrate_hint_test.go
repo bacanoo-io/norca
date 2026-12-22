@@ -735,24 +735,20 @@ func TestGenericScheduler_RecordFailedPlacement(t *testing.T) {
 	must.Eq(t, hinted, s.failedTGAllocs[tg.Name])
 	must.Eq(t, hintDC2, s.failedTGHints[tg.Name])
 
-	// It holds the placements with the same hard hint only.
-	must.True(t, coalescesFailure(hintDC2, hintDC2, false))
-	must.False(t, coalescesFailure(hintDC2, hintDC2, true))
-	must.False(t, coalescesFailure(hintDC2, "", false))
-	must.False(t, coalescesFailure(hintDC2, "migrate hint: datacenter dc3", false))
-
 	// A failure under another hint counts into it.
 	s.recordFailedPlacement(tg, &structs.AllocMetric{}, "migrate hint: datacenter dc3")
 	must.Eq(t, hinted, s.failedTGAllocs[tg.Name])
 	must.Eq(t, 1, hinted.CoalescedFailures)
 
-	// A failure without a hint replaces it and holds every placement.
+	// A failure without a hint replaces it.
 	general := &structs.AllocMetric{}
 	s.recordFailedPlacement(tg, general, "")
 	must.Eq(t, general, s.failedTGAllocs[tg.Name])
 	must.Eq(t, "", s.failedTGHints[tg.Name])
 	must.Eq(t, 2, general.CoalescedFailures)
-	must.True(t, coalescesFailure("", hintDC2, false))
-	must.True(t, coalescesFailure("", hintDC2, true))
-	must.True(t, coalescesFailure("", "", false))
+
+	// Another one without a hint counts into it.
+	s.recordFailedPlacement(tg, &structs.AllocMetric{}, "")
+	must.Eq(t, general, s.failedTGAllocs[tg.Name])
+	must.Eq(t, 3, general.CoalescedFailures)
 }

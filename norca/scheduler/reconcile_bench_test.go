@@ -129,3 +129,61 @@ func BenchmarkSystemScheduler(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkFailingUpdates evaluates a job with 2000 allocations on 1000 nodes
+// that asks for more than a node has in its new version. Each of the updates is
+// tried, since each could have the room of the allocation it replaces.
+func BenchmarkFailingUpdates(b *testing.B) {
+	const nodes, count = 1000, 2000
+
+	h := NewHarness(b)
+	job := mock.Job()
+	job.Update = structs.UpdateStrategy{}
+	tg := job.TaskGroups[0]
+	tg.Count, tg.Update, tg.Networks, tg.Constraints = count, nil, nil, nil
+	tg.Tasks[0].Resources.CPU, tg.Tasks[0].Resources.MemoryMB = 100, 100
+	next := job.Copy()
+	next.Version = 1
+	next.TaskGroups[0].Tasks[0].Resources.MemoryMB = 1 << 20
+
+	allocs := make([]*structs.Allocation, count)
+	for i := range nodes {
+		node := mock.Node()
+		if err := h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node); err != nil {
+			b.Fatal(err)
+		}
+		for j := i; j < count; j += nodes {
+			alloc := mock.AllocForNode(node)
+			alloc.Job, alloc.JobID, alloc.Name = job, job.ID, structs.AllocName(job.ID, tg.Name, uint(j))
+			alloc.ClientStatus = structs.AllocClientStatusRunning
+			alloc.AllocatedResources.Tasks["web"] = &structs.AllocatedTaskResources{
+				Cpu:    structs.AllocatedCpuResources{CpuShares: 100},
+				Memory: structs.AllocatedMemoryResources{MemoryMB: 100},
+			}
+			alloc.AllocatedResources.Shared = structs.AllocatedSharedResources{}
+			allocs[j] = alloc
+		}
+	}
+	for _, version := range []*structs.Job{job, next} {
+		if err := h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, version); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), allocs); err != nil {
+		b.Fatal(err)
+	}
+	eval := &structs.Evaluation{
+		Namespace: job.Namespace, ID: uuid.Generate(), JobID: job.ID, Priority: job.Priority,
+		TriggeredBy: structs.EvalTriggerJobRegister, Status: structs.EvalStatusPending, Type: job.Type,
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		sched := NewServiceScheduler(hclog.NewNullLogger(), nil, h.State, h).(*GenericScheduler)
+		if err := sched.Process(eval); err != nil {
+			b.Fatal(err)
+		}
+		if metric := sched.failedTGAllocs[tg.Name]; metric == nil || metric.CoalescedFailures != count-1 {
+			b.Fatalf("expected %d failed updates, got %v", count, metric)
+		}
+	}
+}
