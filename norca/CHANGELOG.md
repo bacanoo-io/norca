@@ -424,6 +424,8 @@ BUG FIXES:
 * csi: A job that waits for a volume is tried again when the claim that is in its way is released. Before, it could wait until something unrelated happened on a node.
 * scheduler: Jobs that wait for room are tried again when preemption is switched on for their type, and jobs that wait for the `memory_max` of a quota when memory oversubscription is switched off, in the scheduler configuration or in a node pool.
 
+* rebalancer: `norca operator rebalancer status` shows the start of a drain, the end of its cooldown and the pass that started it in UTC. In the pass that started the drain they were in the local time of the server.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

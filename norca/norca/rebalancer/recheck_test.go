@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -33,6 +34,22 @@ func recheckHarness(t *testing.T, maxDrains int, change func(c *ctlHarness)) *ct
 	})
 	c.r.SetLeader(true)
 	return c
+}
+
+// TestReconcile_StartedInUTC checks that a drain has its start and its cooldown in
+// UTC in the pass that starts it, as the next pass reads them from the state,
+// whatever the zone of the server.
+func TestReconcile_StartedInUTC(t *testing.T) {
+	ci.Parallel(t)
+
+	c := recheckHarness(t, 1, func(*ctlHarness) {})
+	c.clock.now = viewNow.In(time.FixedZone("CEST", 2*60*60))
+	st := c.pass()
+	must.Len(t, 1, st.Drains)
+	must.Eq(t, time.UTC, st.Drains[0].StartedAt.Location())
+	must.True(t, viewNow.Equal(st.Drains[0].StartedAt))
+	must.Len(t, 1, st.Cooldowns)
+	must.Eq(t, time.UTC, st.Cooldowns[0].Until.Location())
 }
 
 // storedJob returns the stored version of the job id.

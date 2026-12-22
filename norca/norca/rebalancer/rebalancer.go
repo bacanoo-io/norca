@@ -705,7 +705,7 @@ func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader, stoppable
 	epoch := r.epoch
 	r.l.Unlock()
 
-	p := &pass{r: r, ctx: ctx, s: s, cfg: cfg, now: r.deps.Now(), stoppable: stoppable, ownWork: true}
+	p := &pass{r: r, ctx: ctx, s: s, cfg: cfg, now: r.deps.Now().UTC(), stoppable: stoppable, ownWork: true}
 	if epoch == r.prevEpoch {
 		p.simulated, p.windows, p.turn = r.simulated, r.windows, r.turn
 	}
