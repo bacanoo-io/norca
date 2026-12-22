@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A preemption leaves the allocation that a required `colocate` rule of the job needs. Before, it could stop the only neighbour to place the job beside it; the servers refused that plan each time, and the evaluation failed. Now other allocations are stopped, or the job waits for room.
+
 * scheduler: Which allocations a preemption stops no longer depends on chance. Of several that cost the same (priority, resources), the newest one is stopped.
 
 * scheduler: Preemption counts what the other allocations of the same job use on the node. Before, a job with an allocation on a node could ask to stop others there although the rest did not leave enough room. The servers refused that plan each time, so a system job was never placed on such a node.

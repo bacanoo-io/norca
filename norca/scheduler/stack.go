@@ -384,6 +384,7 @@ func NewSystemStack(sysbatch bool, ctx Context) *SystemStack {
 
 	// Create binpack iterator
 	s.binPack = NewBinPackIterator(ctx, rankSource, enablePreemption, 0)
+	s.binPack.allocAffinity = s.allocAffinityTracker
 
 	// Apply score normalization
 	s.scoreNorm = NewScoreNormalizationIterator(ctx, s.binPack)
@@ -536,6 +537,7 @@ func NewGenericStack(batch bool, ctx Context) *GenericStack {
 	// Apply the bin packing, this depends on the resources needed
 	// by a particular task group.
 	s.binPack = NewBinPackIterator(ctx, rankSource, false, 0)
+	s.binPack.allocAffinity = s.allocAffinityTracker
 
 	// Apply the job anti-affinity iterator. This is to avoid placing
 	// multiple allocations on the same node for this job.

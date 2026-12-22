@@ -174,7 +174,7 @@ func OpenFindings() []Finding {
 			Kinds: []string{"P8/plan"},
 			Applies: func(s *Sim, v check.Violation) bool {
 				p := s.Turn.Plan
-				return len(p.NodeAllocation)+len(p.NodeUpdate) > 1 && requiresNeighbour(p.Job, true)
+				return len(p.NodeAllocation)+len(p.NodeUpdate) > 1 && hasNeighbourRule(p.Job)
 			},
 		},
 		{
@@ -226,14 +226,6 @@ func OpenFindings() []Finding {
 			What:    "a scale down beside a migration or a lost node keeps an index above the count",
 			Kinds:   []string{"P9/index"},
 			Applies: func(*Sim, check.Violation) bool { return true },
-		},
-		{
-			ID:    "SR0-014",
-			What:  "preemption may evict the neighbour that a required colocate rule needs",
-			Kinds: []string{"P8/plan"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				return len(s.Turn.Plan.NodePreemptions) > 0 && requiresNeighbour(s.Turn.Plan.Job, false)
-			},
 		},
 		{
 			ID:    "SR0-015",
@@ -324,15 +316,11 @@ func perNode(job *structs.Job) bool {
 	return job.Type == structs.JobTypeSystem || job.Type == structs.JobTypeSysBatch
 }
 
-// requiresNeighbour says whether a group of the job has a required colocate
-// rule, or also a required separate rule.
-func requiresNeighbour(job *structs.Job, separate bool) bool {
+// hasNeighbourRule says whether a group of the job has a required colocate or
+// separate rule.
+func hasNeighbourRule(job *structs.Job) bool {
 	for _, tg := range job.TaskGroups {
-		rules := tg.Colocate
-		if separate {
-			rules = slices.Concat(rules, tg.Separate)
-		}
-		for _, rule := range rules {
+		for _, rule := range slices.Concat(tg.Colocate, tg.Separate) {
 			if rule.Required {
 				return true
 			}

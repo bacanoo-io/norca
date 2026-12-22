@@ -161,6 +161,10 @@ type BinPackIterator struct {
 	taskGroup              *structs.TaskGroup
 	memoryOversubscription bool
 	scoreFit               func(*structs.Node, *structs.ComparableResources) float64
+
+	// allocAffinity knows the neighbours that must not be preempted. It is nil
+	// without a stack.
+	allocAffinity *allocAffinityTracker
 }
 
 // deviceAllocatorAfterPreemption returns a device allocator of node for a
@@ -291,6 +295,11 @@ OUTER:
 		// Initialize preemptor with node
 		preemptor := NewPreemptor(iter.priority, iter.ctx, &iter.jobId)
 		preemptor.SetNode(option.Node)
+		if iter.allocAffinity != nil {
+			preemptor.neighbours = func(victims []*structs.Allocation) []*structs.Allocation {
+				return iter.allocAffinity.neededNeighbours(option.Node, victims)
+			}
+		}
 
 		// Count the number of existing preemptions
 		allPreemptions := iter.ctx.Plan().NodePreemptions
@@ -336,9 +345,9 @@ OUTER:
 				}
 
 				// Look for preemptible allocations to satisfy the network resource for this task
-				preemptor.SetCandidates(proposed)
-
-				netPreemptions := preemptor.PreemptForNetwork(ask, netIdx)
+				netPreemptions := preemptor.choose(proposed, func() []*structs.Allocation {
+					return preemptor.PreemptForNetwork(ask, netIdx)
+				})
 				if netPreemptions == nil {
 					iter.ctx.Logger().Named("binpack").Debug("preemption not possible ", "network_resource", ask)
 					netIdx.Release()
@@ -406,9 +415,9 @@ OUTER:
 					}
 
 					// Look for preemptible allocations to satisfy the network resource for this task
-					preemptor.SetCandidates(proposed)
-
-					netPreemptions := preemptor.PreemptForNetwork(ask, netIdx)
+					netPreemptions := preemptor.choose(proposed, func() []*structs.Allocation {
+						return preemptor.PreemptForNetwork(ask, netIdx)
+					})
 					if netPreemptions == nil {
 						iter.ctx.Logger().Named("binpack").Debug("preemption not possible ", "network_resource", ask)
 						netIdx.Release()
@@ -450,8 +459,9 @@ OUTER:
 					}
 
 					// Attempt preemption
-					preemptor.SetCandidates(proposed)
-					devicePreemptions := preemptor.PreemptForDevice(req, devAllocator)
+					devicePreemptions := preemptor.choose(proposed, func() []*structs.Allocation {
+						return preemptor.PreemptForDevice(req, devAllocator)
+					})
 
 					if devicePreemptions == nil {
 						iter.ctx.Logger().Named("binpack").Debug("preemption not possible", "requested_device", req)
@@ -560,10 +570,9 @@ OUTER:
 			// If eviction is enabled and the node doesn't fit the alloc, check if
 			// any allocs can be preempted
 
-			// Initialize preemptor with candidate set
-			preemptor.SetCandidates(current)
-
-			preemptedAllocs := preemptor.PreemptForTaskGroup(total)
+			preemptedAllocs := preemptor.choose(current, func() []*structs.Allocation {
+				return preemptor.PreemptForTaskGroup(total)
+			})
 			allocsToPreempt = append(allocsToPreempt, preemptedAllocs...)
 
 			// If we were unable to find preempted allocs to meet these requirements

@@ -512,6 +512,85 @@ func (t *allocAffinityTracker) satisfiesRequired(node *structs.Node) (bool, stri
 	return true, ""
 }
 
+// neededNeighbours returns those of the victims of a preemption on the node of
+// which one has to stay: without them a required colocate rule has no
+// allocation left, for the placement that is looked for or for one that is
+// in the plan already. It returns nil when every rule holds without the victims.
+//
+// The plan applier takes away all the stops and preemptions of a plan first, and
+// then checks each placement. So a placement of the plan counts as a neighbour
+// only for one that comes later.
+func (t *allocAffinityTracker) neededNeighbours(node *structs.Node, victims []*structs.Allocation) []*structs.Allocation {
+	if t.job == nil {
+		return nil
+	}
+	for _, tg := range t.job.TaskGroups {
+		g := t.groups[tg.Name]
+		if g == nil || g.err != nil || !g.hasRequired {
+			continue
+		}
+		if g != t.current {
+			t.refreshPlan(g)
+		}
+		for _, r := range g.rules {
+			if !r.colocate || !r.rule.Required {
+				continue
+			}
+			var selected []*structs.Allocation
+			for _, alloc := range victims {
+				if _, ok := r.existingIDs[alloc.ID]; ok {
+					selected = append(selected, alloc)
+				}
+			}
+			domain, ok := getProperty(node, r.rule.Scope)
+			if len(selected) > 0 && ok && !t.holdsWithout(g, r, domain, len(selected)) {
+				return selected
+			}
+		}
+	}
+	return nil
+}
+
+// holdsWithout returns whether a required colocate rule still holds in the
+// domain when it loses that many of its allocations there.
+func (t *allocAffinityTracker) holdsWithout(g *allocAffinityGroup, r *allocAffinityRule, domain string, lost int) bool {
+	left, total := r.count(domain)-lost, r.total-lost
+	holds := func(left, total int) bool { return left > 0 || r.selfMatch && total <= 0 }
+	if g == t.current && !holds(left, total) {
+		return false
+	}
+	if left > 0 && len(r.ownGroups) == 0 {
+		return true
+	}
+
+	// The placements of the group in the plan had only the allocations of the
+	// state for sure
+	placed := false
+	for nodeID, allocs := range t.ctx.Plan().NodeAllocation {
+		node, err := t.node(nodeID)
+		if err != nil {
+			continue // logged by refreshPlan
+		}
+		other, ok := getProperty(node, r.rule.Scope)
+		if !ok {
+			continue
+		}
+		for _, alloc := range allocs {
+			if _, existing := r.existingIDs[alloc.ID]; existing {
+				continue
+			}
+			if _, own := r.ownGroups[alloc.TaskGroup]; own {
+				total--
+				if other == domain {
+					left--
+				}
+			}
+			placed = placed || other == domain && alloc.TaskGroup == g.name && alloc.CreateIndex == 0
+		}
+	}
+	return !placed || holds(left, total)
+}
+
 // score returns the normalized preference score of the node, in [-1, 1].
 func (t *allocAffinityTracker) score(node *structs.Node) float64 {
 	g := t.current
