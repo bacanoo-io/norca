@@ -284,7 +284,6 @@ func TestReviewMetrics_SeededAtOnce(t *testing.T) {
 // allocations, in the window" counts it.
 func TestReviewMetrics_KillsWithoutSample(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-021", "a report with OOM kills and no sample is dropped")
 	c := newUsageCollector()
 	c.setActive(true, time.Minute, reviewStart)
 	at := reviewStart.Add(time.Minute)
@@ -295,6 +294,22 @@ func TestReviewMetrics_KillsWithoutSample(t *testing.T) {
 	kills, err := c.queryKills(at, webKey("api"), at.Add(-time.Minute), at)
 	must.NoError(t, err)
 	must.Eq(t, 2.0, kills)
+
+	// The group reports nothing else: there are kills, and no usage. A new
+	// leader is given the same.
+	c.record(at, &structs.TaskGroupUsageReport{Groups: []*structs.TaskGroupUsage{{
+		Namespace: "default", JobID: "dead", TaskGroup: "web", OOMKills: 3}}})
+	next := newUsageCollector()
+	next.setActive(true, time.Minute, at)
+	next.seed(at, []UsageSeed{{At: at.Add(-time.Minute), End: at.Add(-30 * time.Second), Usage: &structs.TaskGroupUsage{
+		Namespace: "default", JobID: "dead", TaskGroup: "web", OOMKills: 3}}})
+	for _, c := range []*usageCollector{c, next} {
+		kills, err = c.queryKills(at, webKey("dead"), at.Add(-time.Minute), at)
+		must.NoError(t, err)
+		must.Eq(t, 3.0, kills)
+		_, err = c.query(at, webKey("dead"), usageCPUPercent, at.Add(-time.Minute), at)
+		must.ErrorIs(t, err, errNoUsage)
+	}
 }
 
 // The exporter of a value stops. Prometheus still answers a range query over

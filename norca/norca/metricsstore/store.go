@@ -363,8 +363,9 @@ func (s *Store) ingestLocked(report *structs.TaskGroupUsageReport, at time.Time)
 		s.pending[start] = groups
 	}
 	for _, g := range report.Groups {
-		// A group may carry application values only (Samples is 0).
-		if g == nil || (g.Samples <= 0 && len(g.App) == 0) || g.JobID == "" || g.TaskGroup == "" {
+		// A group may carry application values only, or tasks killed before
+		// their first sample (Samples is 0).
+		if g == nil || (g.Samples <= 0 && len(g.App) == 0 && g.OOMKills <= 0) || g.JobID == "" || g.TaskGroup == "" {
 			continue
 		}
 		ns := g.Namespace
@@ -385,6 +386,9 @@ func (s *Store) ingestLocked(report *structs.TaskGroupUsageReport, at time.Time)
 		stored := g.Samples > 0
 		if stored {
 			w.addUsage(g)
+		} else if g.OOMKills > 0 {
+			w.addCount(metricIndex(MetricOOMKills), float64(g.OOMKills))
+			stored = true
 		}
 		if s.ingestAppLocked(gs, w, start, g.App, count) {
 			stored = true
@@ -918,7 +922,8 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 		}
 		for k, w := range groups {
 			hasCPU := w.has[metricIndex(MetricCPU)]
-			if !hasCPU && len(w.app) == 0 && len(w.reported) == 0 {
+			kills, _, _ := w.value(metricIndex(MetricOOMKills))
+			if !hasCPU && len(w.app) == 0 && len(w.reported) == 0 && kills == 0 {
 				continue // only allocations
 			}
 			if hasCPU {
@@ -927,8 +932,9 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 					avg, mx, _ := w.value(metricIndex(m.name))
 					*m.value(g) = structs.TaskGroupUsageValue{Avg: avg, Max: mx}
 				}
-				kills, _, _ := w.value(metricIndex(MetricOOMKills))
-				g.OOMKills = int(math.Round(kills))
+			}
+			if kills > 0 {
+				get(k, start, false).OOMKills = int(math.Round(kills))
 			}
 			for name := range w.app {
 				if avg, mx, ok := w.appValue(name); ok {
@@ -965,15 +971,15 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 				m.value(get(k, p.Timestamp, true)).Max = p.Value
 			}
 		}
-		// The kills of an interval go to the window of the usage; a count
-		// without usage in its interval is left out.
+		// The kills of an interval go to the window of the usage. Tasks killed
+		// before their first sample make a window without usage.
 		kills, err := s.selectPoints(MetricOOMKills+".avg", labels, from.Unix(), end)
 		if err != nil {
 			return nil, err
 		}
 		for _, p := range kills {
-			if g := found[wkey{k, p.Timestamp}]; g != nil {
-				g.OOMKills = int(math.Round(p.Value))
+			if n := int(math.Round(p.Value)); n > 0 {
+				get(k, p.Timestamp, false).OOMKills = n
 			}
 		}
 		for _, name := range gs.App {

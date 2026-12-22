@@ -242,7 +242,7 @@ func (c *usageCollector) record(now time.Time, report *structs.TaskGroupUsageRep
 	slot := (nowNano / width) % usageBuckets
 
 	for _, g := range report.Groups {
-		if g == nil || (g.Samples <= 0 && len(g.App) == 0) || g.JobID == "" || g.TaskGroup == "" {
+		if g == nil || (g.Samples <= 0 && len(g.App) == 0 && g.OOMKills <= 0) || g.JobID == "" || g.TaskGroup == "" {
 			continue
 		}
 		ns := g.Namespace
@@ -264,9 +264,12 @@ func (c *usageCollector) record(now time.Time, report *structs.TaskGroupUsageRep
 		gu.lastUsage = now
 
 		// A window with application values only (no group samples) adds no
-		// resource sample: a zero would pull the averages down.
+		// resource sample: a zero would pull the averages down. Tasks that
+		// were killed before their first sample still count as killed.
 		if g.Samples > 0 {
 			gu.addResources(slot, start, g)
+		} else {
+			gu.addKills(slot, start, g.OOMKills)
 		}
 		gu.addApp(slot, start, nowNano-int64(c.window), g.App)
 	}
@@ -349,7 +352,7 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 	}
 	for _, s := range seeds {
 		g := s.Usage
-		if g != nil && (g.Samples <= 0 && len(g.App) == 0 && len(s.Reported) == 0 || g.JobID == "" || g.TaskGroup == "") {
+		if g != nil && (g.Samples <= 0 && len(g.App) == 0 && len(s.Reported) == 0 && g.OOMKills <= 0 || g.JobID == "" || g.TaskGroup == "") {
 			g = nil
 		}
 		end := s.End
@@ -413,6 +416,10 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 				skip := inProgress && !gu.lastUsage.Before(c.started)
 				if !skip && g.Samples > 0 && gu.buckets[slot].start <= start &&
 					gu.addResources(slot, start, g) {
+					groupTaken = true
+				}
+				if !skip && g.Samples <= 0 && gu.buckets[slot].start <= start &&
+					gu.addKills(slot, start, g.OOMKills) {
 					groupTaken = true
 				}
 				if !skip && gu.addApp(slot, start, cutoff, g.App) {
@@ -520,13 +527,13 @@ func (c *usageCollector) queryKills(now time.Time, key targetKey, from, to time.
 	var weight, kills float64
 	for i := range gu.buckets {
 		b := &gu.buckets[i]
-		if b.start == 0 || b.weight == 0 || b.start+width <= fromNano || b.start > toNano {
+		if b.start == 0 || b.start+width <= fromNano || b.start > toNano {
 			continue
 		}
 		weight += b.weight
 		kills += b.oomKills
 	}
-	if weight == 0 {
+	if weight == 0 && kills == 0 {
 		return 0, errNoUsage
 	}
 	return kills, nil
@@ -582,6 +589,21 @@ func (gu *groupUsage) addResources(slot, start int64, g *structs.TaskGroupUsage)
 			b.max[i] = v.Max
 		}
 	}
+	return true
+}
+
+// addKills adds the tasks killed for running out of memory of a report without
+// group samples to the bucket at slot, which starts at start, and reports
+// whether there were any. The bucket gets no weight: it has no usage.
+func (gu *groupUsage) addKills(slot, start int64, kills int) bool {
+	if kills <= 0 {
+		return false
+	}
+	b := &gu.buckets[slot]
+	if b.start != start {
+		*b = usageBucket{start: start}
+	}
+	b.oomKills += float64(kills)
 	return true
 }
 

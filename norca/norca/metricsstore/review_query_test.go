@@ -188,6 +188,34 @@ func TestReviewStore_SummarizeWhileWriting(t *testing.T) {
 	}
 }
 
+// Tasks killed before their first sample are kills without usage: the store
+// has them, and gives them to a new leader, written or not.
+func TestReviewStore_KillsWithoutSample(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+	base := time.Now().Add(-10 * time.Minute).Truncate(30 * time.Second)
+	kills := usage("api", 0, 0, 0)
+	kills.Groups[0].OOMKills = 2
+	s.Ingest(kills, base)
+	for _, written := range []bool{false, true} {
+		if written {
+			must.NoError(t, s.flush(base.Add(time.Minute)))
+		}
+		sum, err := s.Summarize(web, MetricOOMKills, base, base.Add(time.Minute))
+		must.NoError(t, err)
+		must.Eq(t, 2.0, sum.Avg)
+		sum, err = s.Summarize(web, MetricCPU, base, base.Add(time.Minute))
+		must.NoError(t, err)
+		must.Eq(t, 0, sum.Samples)
+		got, err := s.UsageSince(base)
+		must.NoError(t, err)
+		must.Len(t, 1, got)
+		must.Eq(t, 2, got[0].Usage.OOMKills)
+		must.Eq(t, 0, got[0].Usage.Samples)
+	}
+}
+
 // What a new leader is given: the averages and the maxima of the intervals,
 // written or not, from the start of the range.
 func TestReviewStore_UsageSince(t *testing.T) {
