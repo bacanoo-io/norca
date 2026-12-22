@@ -462,6 +462,8 @@ BUG FIXES:
 
 * scheduler: A job that a required `separate` rule keeps out of a rack, or of another scope wider than a node, is placed when the neighbour ends or is lost. When that one ran on a node of a class that the job excludes, the job waited until something unrelated changed.
 
+* autoscaling: A policy that is deleted or disabled while it is held gets the event that its hold ended, and the audit record for `few reports`, when the hold was told. Before, the last thing told was that it is held.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

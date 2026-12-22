@@ -104,7 +104,7 @@ func TestStatusBook_Forget(t *testing.T) {
 	eval := &Evaluation{Time: base}
 	eval.held(HoldSettling, "")
 	book.record("policy", key, eval)
-	book.forget("policy")
+	book.forget("policy", base)
 	must.Nil(t, book.get("policy"))
 
 	// The hold of a forgotten policy starts again.

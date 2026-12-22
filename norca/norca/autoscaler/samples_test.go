@@ -41,7 +41,7 @@ func TestAutoscaler_ScalingSamples(t *testing.T) {
 	}, a.ScalingSamples())
 
 	// A policy that is gone has no sample.
-	book.forget("p-a")
+	book.forget("p-a", time.Now())
 	must.Len(t, 1, a.ScalingSamples())
 
 	// An evaluation held before the target was read carries no counts.

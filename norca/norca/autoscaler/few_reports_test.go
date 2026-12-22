@@ -280,7 +280,7 @@ func TestStatusBook_FewReportsComeAndGo(t *testing.T) {
 	// Held at 10, 70 (within the hold from 60 on) and 130, each with its end.
 	must.Len(t, 6, h.audits)
 	must.Len(t, 6, h.rec.list())
-	h.forget("p")
+	h.forget("p", base.Add(3*time.Hour))
 	must.MapEmpty(t, h.fewReportsTold)
 }
 
@@ -377,4 +377,54 @@ func TestStatusBook_FewReportsInTurn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A policy that is deleted or disabled while it is held gets the end of its hold, as one
+// that is not held any more, and only when the hold was told.
+func TestStatusBook_ForgetHeld(t *testing.T) {
+	ci.Parallel(t)
+	base := time.Unix(1_700_000_000, 0)
+	const since = "2023-11-14T22:13:20Z"
+
+	t.Run("few reports", func(t *testing.T) {
+		h := newHeldBook()
+		h.few("p", base)
+		h.few("p", base.Add(10*time.Minute))
+		must.Len(t, 1, h.audits)
+		h.forget("p", base.Add(11*time.Minute))
+		must.Len(t, 2, h.audits)
+		must.StrContains(t, h.audits[1], "policy_id p namespace default job_id shop task_group web ")
+		must.StrHasSuffix(t, "state ended held_since "+since, h.audits[1])
+		events := h.rec.list()
+		must.Len(t, 2, events)
+		must.Eq(t, "few reports: the hold since "+since+" ended", events[1].ev.Reason)
+		must.Eq(t, "shop", events[1].ev.JobID)
+		must.Eq(t, int64(8), events[1].ev.Count)
+		must.Eq(t, base.Add(11*time.Minute).UnixNano(), events[1].ev.Time)
+
+		h.forget("p", base.Add(12*time.Minute))
+		must.Len(t, 2, h.rec.list())
+	})
+
+	t.Run("another reason has the event only", func(t *testing.T) {
+		h := newHeldBook()
+		key := targetKey{namespace: "default", job: "shop", group: "web"}
+		for _, m := range []time.Duration{0, 10} {
+			eval := &Evaluation{Time: base.Add(m * time.Minute)}
+			eval.held(HoldSettling, "")
+			h.record("p", key, eval)
+		}
+		h.forget("p", base.Add(11*time.Minute))
+		must.Len(t, 0, h.audits)
+		must.Len(t, 2, h.rec.list())
+		must.Eq(t, HoldSettling+": the hold since "+since+" ended", h.rec.list()[1].ev.Reason)
+	})
+
+	t.Run("not told", func(t *testing.T) {
+		h := newHeldBook()
+		h.few("p", base)
+		h.forget("p", base.Add(time.Minute))
+		must.Len(t, 0, h.audits)
+		must.Len(t, 0, h.rec.list())
+	})
 }

@@ -87,7 +87,7 @@ func TestStatusBook_CheckNoDataForget(t *testing.T) {
 	book.record("policy", key, noDataEval(base.Add(time.Second), false))
 	must.Len(t, 1, noDataEvents(rec))
 
-	book.forget("policy")
+	book.forget("policy", time.Now())
 	must.MapEmpty(t, book.noData)
 
 	book.record("policy", key, noDataEval(base.Add(2*time.Second), false))
@@ -195,7 +195,7 @@ func TestStatusBook_HoldLatchedUntilSampled(t *testing.T) {
 
 	// A forgotten policy keeps no latch.
 	book.record("policy", key, held)
-	book.forget("policy")
+	book.forget("policy", time.Now())
 	must.MapEmpty(t, book.latched)
 }
 

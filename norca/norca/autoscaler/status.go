@@ -249,7 +249,6 @@ func (b *statusBook) record(policyID string, key targetKey, eval *Evaluation) {
 
 // recordTarget is record for a policy with the given target.
 func (b *statusBook) recordTarget(policyID string, target scalingTarget, eval *Evaluation) {
-	key := target.key
 	if eval.Direction == "" {
 		eval.Direction = "none"
 	}
@@ -319,18 +318,7 @@ func (b *statusBook) recordTarget(policyID string, target scalingTarget, eval *E
 		return
 	}
 	event := func(reason string) *structs.ScalingDecisionEvent {
-		return &structs.ScalingDecisionEvent{
-			Namespace:     key.namespace,
-			JobID:         key.job,
-			Group:         key.group,
-			PolicyID:      policyID,
-			PreviousCount: eval.Desired,
-			Count:         eval.Desired,
-			DesiredCount:  eval.Count,
-			Direction:     eval.Direction,
-			Reason:        reason,
-			Time:          eval.Time.UnixNano(),
-		}
+		return holdEvent(policyID, target.key, eval, reason)
 	}
 	for _, check := range lostData {
 		ev := event(check.NoDataReason)
@@ -339,8 +327,7 @@ func (b *statusBook) recordTarget(policyID string, target scalingTarget, eval *E
 		b.publish(structs.TypeScalingCheckNoData, ev)
 	}
 	if ended != nil && ended.isWarned {
-		b.publish(structs.TypeScalingHeld, event(fmt.Sprintf("%s: the hold since %s ended",
-			ended.reason, ended.since.UTC().Format(time.RFC3339))))
+		b.publish(structs.TypeScalingHeld, event(ended.endText()))
 	}
 	if isWarning {
 		reason := fmt.Sprintf("%s: held since %s", eval.HoldReason, eval.HoldSince.UTC().Format(time.RFC3339))
@@ -348,6 +335,27 @@ func (b *statusBook) recordTarget(policyID string, target scalingTarget, eval *E
 			reason += ": " + eval.Message
 		}
 		b.publish(structs.TypeScalingHeld, event(reason))
+	}
+}
+
+// endText is the reason of the event that tells the end of the hold.
+func (h *policyHold) endText() string {
+	return fmt.Sprintf("%s: the hold since %s ended", h.reason, h.since.UTC().Format(time.RFC3339))
+}
+
+// holdEvent is the event of what an evaluation found without a decision.
+func holdEvent(policyID string, key targetKey, eval *Evaluation, reason string) *structs.ScalingDecisionEvent {
+	return &structs.ScalingDecisionEvent{
+		Namespace:     key.namespace,
+		JobID:         key.job,
+		Group:         key.group,
+		PolicyID:      policyID,
+		PreviousCount: eval.Desired,
+		Count:         eval.Desired,
+		DesiredCount:  eval.Count,
+		Direction:     eval.Direction,
+		Reason:        reason,
+		Time:          eval.Time.UnixNano(),
 	}
 }
 
@@ -373,14 +381,28 @@ func copyFloat(v *float64) *float64 {
 	return &c
 }
 
-// forget drops a policy that is gone.
-func (b *statusBook) forget(policyID string) {
+// forget drops a policy that is gone or disabled, and tells the end of its hold when
+// the hold was told.
+func (b *statusBook) forget(policyID string, now time.Time) {
 	b.l.Lock()
-	defer b.l.Unlock()
+	hold, target, last := b.holds[policyID], b.targets[policyID], b.last[policyID]
 	delete(b.last, policyID)
 	delete(b.holds, policyID)
 	delete(b.targets, policyID)
 	delete(b.noData, policyID)
 	delete(b.latched, policyID)
 	delete(b.fewReportsTold, policyID)
+	b.l.Unlock()
+
+	if hold == nil || !hold.isWarned {
+		return
+	}
+	eval := *last
+	eval.Time = now
+	if hold.reason == HoldFewReports {
+		b.auditHeld(policyID, target, heldStateEnded, hold.since, &eval)
+	}
+	if b.publish != nil {
+		b.publish(structs.TypeScalingHeld, holdEvent(policyID, target.key, &eval, hold.endText()))
+	}
 }
