@@ -97,6 +97,56 @@ func TestJobEndpoint_Plan_InvalidBuiltinScalingPolicy(t *testing.T) {
 	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Plan", req, &resp))
 }
 
+// TestJobEndpoint_Plan_SysbatchScalingPolicy checks that a policy with checks,
+// which would lay the count per node against the allocations of all nodes, is
+// refused for a sysbatch job. What only bounds the count, what an external
+// autoscaler evaluates and what scales an object stay.
+func TestJobEndpoint_Plan_SysbatchScalingPolicy(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, testAutoscalerConfig)
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+	must.NoError(t, s1.State().UpsertObjectKind(structs.MsgTypeTestSetup, 1000, &structs.ObjectKind{
+		Group: "db.example.com", Kind: "PostgresCluster", Namespaced: true, Schema: `{"type":"object"}`,
+		Scale: &structs.ObjectKindScale{SpecPath: "spec.replicas"}}))
+
+	checks := typedPolicyDocument(map[string]interface{}{"metric": "norca.cpu", "strategy": "target-value", "target": 70})
+	object := typedPolicyDocument(map[string]interface{}{"metric": "norca.cpu", "strategy": "target-value", "target": 70})
+	object["target"] = []any{map[string]any{autoscaler.TargetCustomObject: []any{
+		map[string]any{"kind": "db.example.com/PostgresCluster", "name": "billing"}}}}
+	const builtin, external = structs.ScalingPolicyEngineBuiltin, structs.ScalingPolicyEngineExternal
+	for _, tc := range []struct {
+		name, jobType, engine string
+		doc                   map[string]interface{}
+		refused               bool
+	}{
+		{"checks", structs.JobTypeSysBatch, builtin, checks, true},
+		{"checks of the default engine", structs.JobTypeSysBatch, "", checks, true},
+		{"bounds only", structs.JobTypeSysBatch, builtin, nil, false},
+		{"external engine", structs.JobTypeSysBatch, external, checks, false},
+		{"an object", structs.JobTypeSysBatch, builtin, object, false},
+		{"a batch job", structs.JobTypeBatch, builtin, checks, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := scalingJob(tc.engine, tc.doc)
+			job.Type = tc.jobType
+			batch := mock.BatchJob().TaskGroups[0]
+			job.TaskGroups[0].RestartPolicy, job.TaskGroups[0].ReschedulePolicy = batch.RestartPolicy, batch.ReschedulePolicy
+			job.Update, job.TaskGroups[0].Update, job.TaskGroups[0].Migrate = structs.UpdateStrategy{}, nil, nil
+			req := &structs.JobPlanRequest{Job: job, WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}
+			var resp structs.JobPlanResponse
+			err := msgpackrpc.CallWithCodec(codec, "Job.Plan", req, &resp)
+			if tc.refused {
+				must.ErrorContains(t, err, `task group "web": the built-in autoscaler does not scale jobs of type "sysbatch"`)
+			} else {
+				must.NoError(t, err)
+			}
+		})
+	}
+}
+
 // TestJobEndpoint_Plan_AppMetricNotDeclared checks that a check reading an
 // application value the group does not declare in its metrics block is
 // refused, and accepted once the name is included.

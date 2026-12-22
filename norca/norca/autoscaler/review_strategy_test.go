@@ -18,7 +18,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/strategy/targetvalue"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/strategy/threshold"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
-	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	hclog "github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
@@ -302,32 +301,4 @@ func TestReviewMetrics_SumAfterScaleUp(t *testing.T) {
 	must.Eq(t, 200.0, queryValue(t, apm, r, "taskgroup_sum_cpu-allocated"))
 	aliasSetRunning(h, 10)
 	must.Eq(t, 200.0, queryValue(t, apm, r, "taskgroup_sum_cpu-allocated"))
-}
-
-// A sysbatch job runs count allocations on every node. A policy on one with
-// a count of 1 on 5 nodes, each at its target, has nothing to do.
-func TestReviewScaling_SysbatchPolicy(t *testing.T) {
-	ci.Parallel(t)
-	reviewRed(t, "SR8-015", "a policy on a sysbatch job lays the count per node against the allocations of all nodes")
-	job := mock.SystemBatchJob()
-	job.TaskGroups[0].Scaling = &structs.ScalingPolicy{Type: structs.ScalingPolicyTypeHorizontal, Min: 1, Max: 10, Enabled: true}
-	batch := mock.BatchJob().TaskGroups[0]
-	job.TaskGroups[0].RestartPolicy, job.TaskGroups[0].ReschedulePolicy = batch.RestartPolicy, batch.ReschedulePolicy
-	job.Canonicalize()
-	if err := job.Validate(); err != nil {
-		t.Log(err)
-		return // refused, as for a system job
-	}
-	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
-	stored := h.job.Copy()
-	stored.Type = structs.JobTypeSysBatch
-	stored.TaskGroups[0].Count = 1
-	h.index++
-	must.NoError(t, h.store.UpsertJob(structs.MsgTypeTestSetup, h.index, nil, stored))
-	h.job = stored
-	h.sync()
-	aliasSetRunning(h, 5)
-	h.apm.value = 50
-	must.NoError(t, h.evaluate())
-	must.SliceEmpty(t, requestedCounts(h))
 }

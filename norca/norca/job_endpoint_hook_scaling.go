@@ -69,6 +69,12 @@ func (h jobScalingHook) Validate(job *structs.Job) ([]error, error) {
 				"task group %q: scaling policy uses the builtin engine, but the built-in autoscaler is not enabled on the servers",
 				tg.Name))
 		}
+		// The count of such a group is per node, and the values are those of
+		// the allocations of all nodes.
+		if object, err := autoscaler.PolicyObjectTarget(p); job.Type == structs.JobTypeSysBatch && object == nil && err == nil {
+			mErr = multierror.Append(mErr, fmt.Errorf("task group %q: the built-in autoscaler does not scale jobs of type %q, "+
+				"their count is per node (min and max alone are allowed)", tg.Name, job.Type))
+		}
 		for _, err := range []error{autoscaler.ValidatePolicy(p, cfg), autoscaler.ValidateAppMetricNames(tg)} {
 			if err == nil {
 				continue

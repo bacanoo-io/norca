@@ -442,6 +442,8 @@ BUG FIXES:
 
 * client: The agent does not start with a negative `cpu`, `memory` or `disk` in the `reserved` block of its client configuration. Such a value was accepted and counted as 0.
 
+* autoscaling: A scaling policy of the built-in autoscaler with checks is refused for a job of type `sysbatch`. Its count is per node, so a value at its target scaled the group up to its maximum. `min` and `max` alone, and a policy of an external autoscaler, are accepted as before.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
