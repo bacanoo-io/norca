@@ -5,7 +5,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # Scheduler review plan: placement, reconciliation and the scaling numbers
 
-Status: plan, not started. Written 2026-12-22 against `main` c1d453217.
+Status: started 2026-12-22 with SR0. Written 2026-12-22 against `main` c1d453217.
 This review runs **before** the block-by-block review of [code-review-plan.md](code-review-plan.md) (below: "the block plan").
 
 The block plan reads the code package by package. A placement decision does not stay in one package: a wrong resource sum in `norca/structs` shows up as a rejected plan in the server package. This review therefore follows the numbers: from the resource arithmetic, through the scores and the counts, to the plan applier, the autoscaler, the rebalancer and the drainer.
@@ -305,9 +305,9 @@ Seen while this plan was written. **Read** = the code path was read and does wha
 | 6 | `S/device.go:53,78` | Walks a map and replaces the offer on an equal score: the choice is random | SR2 |
 | 7 | `S/feasible.go:1381` | Requests take devices greedily in map order. With a generic and a specific request the answer depends on the order, and it is cached for the node class | SR3 |
 | 8 | `S/feasible.go:313-334` | The volume limit counts the volumes claimed on the node, not those of the same group or of the plan. A volume that is already on the node counts again. `NodeInfo` is dereferenced here, and checked for nil only later (`:350`) | SR3 |
-| 9 | `S/propertyset.go:185` | Stopped allocations are taken without a terminal filter, existing ones with one. A failed allocation that is replaced is subtracted although it was never counted: `distinct_property` and spread count too low | SR2 |
-| 10 | `S/propertyset.go:210-219` | The correction for "cleared and proposed" works only above 1; the branch for 0 cannot occur. One stop and one placement on a value differ from two and two | SR2 |
-| 11 | `S/spread.go:64,189,199` | `lowestSpreadBoost` is never reset. The score of a value with target 0 depends on the nodes seen before | SR2 |
+| 9 | `S/propertyset.go:185` | Stopped allocations are taken without a terminal filter, existing ones with one. A failed allocation that is replaced is subtracted although it was never counted: `distinct_property` and spread count too low. *Phase 3b:* `PlacementSim.Group` runs the same code for blocked work, so its yes can be wrong the same way | SR2 |
+| 10 | `S/propertyset.go:210-219` | The correction for "cleared and proposed" works only above 1; the branch for 0 cannot occur. One stop and one placement on a value differ from two and two. *Phase 3b:* as lead 9 | SR2 |
+| 11 | `S/spread.go:64,189,199` | `lowestSpreadBoost` is never reset. The score of a value with target 0 depends on the nodes seen before. *Phase 3b:* the simulation asks one node at a time with a new stack, so it does not meet it | SR2 |
 | 12 | `S/spread.go:186,291` | `sumSpreadWeights` adds up over groups and job versions. The spread of later groups weighs less | SR2 |
 | 13 | `S/spread.go:80` | `SetJob` keeps the old job's spreads when the new version has none | SR2 |
 | 14 | `S/spread.go:205` | A spread sum of exactly 0 is left out of the mean, which changes the divisor for that node only | SR2 |
@@ -320,7 +320,7 @@ Seen while this plan was written. **Read** = the code path was read and does wha
 | 21 | `S/preemption.go:347,414,523,585,630,761` | Devices are chosen in map order, and sorts without a tie-break | SR3 |
 | 22 | `S/preemption.go:173-192` | The `max_parallel` penalty does not count victims chosen in the same pass | SR3 |
 | 23 | `S/context.go:299-301` | `append` on `tg.Constraints` of an object from the state: with spare capacity it writes into shared memory | SR3 |
-| 24 | `S/context.go:293` | `SetJob` keeps the class results of the previous job version | SR3 |
+| 24 | `S/context.go:293` | `SetJob` keeps the class results of the previous job version. *Phase 3b:* the simulation uses no class cache | SR3 |
 | 25 | `S/reconcile_util.go:751` | `UnsetIndex` lowers a local copy. An index with two or more duplicates is never released | SR5 |
 | 26 | `A/coordination.go:68` | The ceiling is `desired + fit`, but the usage behind `fit` holds only existing allocations. While some are pending it is too high by their number | SR8 |
 | 27 | `S/reconcile_util.go:598` | One allocation with `max_client_disconnect = 0` (allowed by the validation) makes the function return an error; the caller then drops the timeouts of the whole group | SR5 |
@@ -333,9 +333,14 @@ Added on 2026-12-22 from phase 3a and from the fix of lead 1:
 | # | Place | What it does | Stage |
 | --- | --- | --- | --- |
 | 44 | `S/reconcile_gate.go`, `computeGateHold` | **A gated version can run without approval.** With count 1, when the only allocation is migrating at the first evaluation of the gated version, the dry run does not count its replacement as a change: no deployment is created and the new version is placed. Seen in a scratch test on the harness (not committed) | SR5 |
-| 45 | `S/context.go`, class eligibility per group name | Extends lead 24, seen on the harness: when one evaluation places two versions of a job (a canary and a replacement with the version before, or a gated version), both share the results per node class. Version 0 was placed on a node it forbids; in the gate case the replacement was blocked with `computed class ineligible` | SR3 |
+| 45 | `S/context.go`, class eligibility per group name | Extends lead 24, seen on the harness: when one evaluation places two versions of a job (a canary and a replacement with the version before, or a gated version), both share the results per node class. Version 0 was placed on a node it forbids; in the gate case the replacement was blocked with `computed class ineligible`. *Phase 3b:* a move is refused while a deployment runs or waits, which avoids it | SR3 |
+| 46 | `S/reconcile.go`, `DesiredTotal` | A gated version that lowers the count while all allocations migrate at its first evaluation (3 to 1, 1 to 0): after the approval the deployment never succeeds, because `DesiredTotal` adds every migrating allocation. Seen on the harness | SR5 |
+| 47 | `S/reconcile.go`, `S/reconcile_gate.go` | While a version waits for approval, a lost allocation is not replaced when the version lowers the count, or when the group has `stop_after_client_disconnect`. Seen on the harness. `job-specification/gate.md` promises the replacement | SR5 |
+| 48 | `S/reconcile_gate.go`, `N/drainer` | A group that the waiting version removes is not migrated, so its allocation stays on the draining node (seen). The drainer also takes the count of the waiting version: a scale up can hold a drain until its deadline (read only) | SR5, SR10 |
+| 49 | `N/deploymentwatcher/deployments_watcher.go:175,416` | `createUpdate` reads `allocUpdateBatcher` without the lock under which the step-down of the leader sets it to nil: a data race | B19 |
+| 50 | `N/drainer/watch_jobs.go`, `N/eval_endpoint.go` | An allocation marked for migration that lost its evaluation is never stopped, and nothing clears the mark or gives it a new evaluation: a drain without a deadline hangs. Seen with `norca eval delete` while the eval broker is paused; with count 1 on every version, with a larger count since the fix of lead 42, because the mark holds its slot of `max_parallel`. A deadline or the next evaluation of the job ends it. *Phase 3b:* a move (`Alloc.Move`) writes the mark and its evaluation in one entry; when that evaluation is deleted the same happens, and `norca alloc move` then ends after 30 s with `it is marked to move, but did not stop` | SR10 |
 
-Lead 1 is fixed on `fix/reserved-port-range`. It was worse than described above: a test showed that the plan applier is reached and the leader's process stops. The same comparison in `min_dynamic_port` and `max_dynamic_port` (`command/agent/command.go:420,424`) is fixed there too.
+Lead 42 is confirmed (a lab run stopped both allocations of a group of 2 with `max_parallel = 1`) and fixed on `main` (8d5b9ef75). Lead 1 is fixed on `main` (7d7d3cc8c). Lead 44 is fixed on `main` (bc750f614). It was worse than described above: a test showed that the plan applier is reached and the leader's process stops. The same comparison in `min_dynamic_port` and `max_dynamic_port` (`command/agent/command.go:420,424`) is fixed there too.
 
 Small ones, also read: the port index is not released on some failure paths of `S/rank.go`; errors of `setJob` are ignored in both schedulers; `S/reconcile_util.go:573` takes `time.Now` instead of the evaluation's time; `Job.Scale` refuses `system` but not `sysbatch` (`N/job_endpoint.go:1231`); `N/metrics_store_blocked.go:83` adds up all tasks without the lifecycle formula.
 
@@ -489,7 +494,7 @@ Phase 3a of the rebalancer changes `S/spread.go` (the fix c150eb841), adds `Plac
 
 - **Can run next to 3a:** SR0, SR1, SR4, SR5, SR8.
 - **After the merge of 3a:** SR2 and SR10 (3a changes their files); SR3 and SR6 (3a calls their code, and their fixes would move under it); SR7 and SR9, which follow SR6 and SR3; and the `PlacementSim` row of section 5.3. `PlacementSim` drives the scheduler's own iterators, so findings there change its answers too. At the time of writing its uncommitted code resets `lowestSpreadBoost` itself: a workaround for lead 11 that goes away with the fix.
-- **Phases 3b and 3c** build on the scores and on `PlacementSim`. They should start after the fixes of SR2 and SR3.
+- **Phase 3b** builds on the scores and on `PlacementSim`. The user decided on 2026-12-22 to build it before SR2 and SR3; its plan says how each lead touches it. SR2, SR3, SR6, SR7, SR9 and SR10 start after its merge. Phase 3c is dropped.
 
 A stage names the commit it read. If `main` changes one of its files before its findings are fixed, the changed part is read again.
 

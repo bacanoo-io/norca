@@ -9,8 +9,8 @@ SPDX-License-Identifier: MPL-2.0
 path inside a datacenter) are built and merged (2026-12-20/21). Phase 1 is built and merged (2026-12-21).
 Phase 2 (the operator surface) is built and merged (2026-12-21, plan `design/rebalancer-phase2-plan.md`, final
 lab run 20261221-223727, 110/0, norca 9aa7d6e4d). Phase 3 is split: 3a (the scheduler's checks and scores, the
-datacenter report) is built on the branch `feat/rebalancer-phase3a` and not merged yet (2026-12-22, plan
-`design/rebalancer-phase3a-plan.md`); 3b and 3c are not started.
+datacenter report) is built and merged (2026-12-22, plan `design/rebalancer-phase3a-plan.md`, final lab run
+20261222-042634, 151/0, norca 8d5b9ef75); 3b is merged (2026-12-22, norca d33a1238e, lab 20261222-131601, 305/0), 3c is dropped.
 Related designs: [scheduling-autoscaling-and-disruption.md](scheduling-autoscaling-and-disruption.md)
 (disruption budgets, the drainer gate), [embedded-nats-system-bus.md](embedded-nats-system-bus.md),
 [backup-architecture.md](backup-architecture.md), [final-regional-deployment.md](final-regional-deployment.md),
@@ -66,7 +66,8 @@ Jobs take part only when a group says `migrate { rebalance = true }`; a node is 
 
 ```text
 pass n     measure F per pool x datacenter -> F above threshold -> planner picks node N (all allocs opted in,
-           the scheduler could place each elsewhere, none loses too much of its score, F drops enough)
+           the scheduler could place each elsewhere, none loses too much of its score, the largest free
+           block grows enough; with trigger = "blocked": blocked work fits on N afterwards)
            -> event "planned" -> N read again, unchanged -> Node.UpdateDrain(N, no deadline) as "rebalancer"
            -> event "started", drain meta norca.rebalance.*
 drainer    moves N's allocations at the pace of each group's migrate block and disruption budget;
@@ -99,13 +100,21 @@ done       drain complete -> N eligible again (after_drain = "eligible") -> even
   and carries `norca.rebalance.requested_by`. The answer is the plan, or a refusal with its kind and text
   (and the plan when one was simulated); a refusal is a decision, not an error (the CLI exits 0 for a start
   or a dry run, 2 for a refusal, 1 for an error). A move counts in `drains_started`.
-- `norca alloc move <alloc> [-node <id> | -datacenter <dc>] [-dry-run] [-force]` moves one allocation. The
-  operator names the allocation, so no opt-in is needed, as for `alloc stop`. The target is checked with the
+- `norca alloc move [-node <id> | -datacenter <dc>] [-dry-run] [-force] [-detach] [-json] <alloc>` moves one
+  allocation. The operator names the allocation, so no opt-in is needed, as for `alloc stop`. Without a target
+  it goes to the best other node of its datacenter by the scheduler's score. The target is checked with the
   scheduler's feasibility checks first (constraints, ports, devices, volumes, the job's `datacenters`); an
-  infeasible target is refused and the allocation keeps running. The replacement is placed with the placement
-  hint of R13. Data: `ephemeral_disk { migrate = true }` moves through the servers (section 6); an
-  allocation whose data would be lost (`sticky` without `migrate`, host volumes) needs `-force`. The
-  disruption budget applies. Needs the namespace's `alloc-lifecycle` capability (phase 3b).
+  infeasible target is refused and the allocation keeps running. The replacement is placed with a **soft**
+  placement hint (R13): when the target was taken in the meantime, it goes to another node in the same
+  evaluation, and the command says so. Data: `ephemeral_disk { migrate = true }` moves through the servers
+  (section 6). `-force` accepts three things and shows all of them in the refusal: data that would be lost
+  (`sticky` without `migrate`, host volumes), a batch allocation that starts over, and a replacement of another
+  version than the one that runs. It never passes an infeasible target, the disruption budget, an active
+  deployment, a group that is blocked, or an allocation whose client is unknown. Needs the namespace's
+  `alloc-lifecycle` capability. **Exit codes:** 0 the replacement is where it was asked for, 2 refused and
+  nothing changed, 1 an error, or stopped and placed elsewhere or not at all, or the mark was lost to an
+  update of the job planned before. An error of the write whose outcome is unknown says so; nothing repeats a
+  move by itself.
 
 Three parts, all in the server package `norca/norca/rebalancer` and its server glue:
 
@@ -143,12 +152,15 @@ scope.
    `NodeGroup` of the node scaler: there the node scaler already consolidates (`least_busy` scale-down) and adds
    nodes for blocked work, and a rebalance drain would fight it. Running there with `after_drain =
    "ineligible"`, so that the scaler removes the empty node, can come later as a per-pool choice.
-2. **Threshold.** Nothing to do when F < `fragmentation_threshold`.
+2. **Threshold.** Nothing to do when F < `fragmentation_threshold`. F grows with the number of nodes, so the
+   threshold filters only small units; in a larger one nearly every state passes, and step 5 decides. With
+   `trigger = "blocked"` it is not used (below).
 3. **Candidates.** A schedulable node that is not protected (`norca.rebalance.protect = "true"`), not in its
    cooldown, has a utilization (the larger of the CPU and memory shares) of at most `max_candidate_utilization`,
    holds no pinned allocation (R4), holds only allocations whose groups opted in (section 5), holds no
-   allocation of a job with an active or waiting deployment, and has at least one allocation to move. Order:
-   least utilized first, then node ID.
+   allocation of a job with an active or waiting deployment or of a group that is blocked (`blocked_group`: the
+   scheduler would stop it and not try its replacement; a group that has all its allocations again does not
+   count), and has at least one allocation to move. Order: least utilized first, then node ID.
 4. **Simulation.** Place the candidate's movable allocations, largest first (memory, then CPU, then ID), on the
    other schedulable nodes of the same pool x datacenter, each target filled to at most
    `max_target_utilization` of its capacity. With the region scope, an allocation's targets are the nodes of the
@@ -166,12 +178,14 @@ scope.
      version the scheduler would not place yet (`deployment`: canaries not promoted, a version held at the
      approval gate).
 5. **Acceptance.** Every allocation must fit, and none may lose more of its score than `max_score_loss`
-   (`score_loss`, section 2.4). With `after_drain = "eligible"` the emptied node stays in the pool
-   and the fragmentation of at least one dimension (CPU or memory) must drop by at least `min_improvement`
-   while none grows; with `"ineligible"` the node leaves the pool and no dimension may grow. F (the larger of
-   the two) stays the gauge and the threshold of step 2. Per dimension, because the dimension that is used
-   less often decides F: emptying a node can free a lot of memory, which is what a large allocation needs,
-   and move F hardly at all.
+   (`score_loss`, section 2.4). With `after_drain = "eligible"` the emptied node stays in the pool, and the
+   **largest free block** of the unit (the most CPU, or the most memory, that is free on one node) must grow by at
+   least `min_improvement` of the drained node in one dimension; with `"ineligible"` the node leaves the pool,
+   and the largest free block of the nodes that stay may not shrink in any dimension (`would_grow`). F stays the
+   gauge and the threshold of step 2. The growth of the block is the same in a unit of any size: the drop of F,
+   the measure until phase 3b, is about 1/N of it, so with the default of 0.1 nothing was ever drained in a unit
+   of more than about 6 equal nodes. A candidate with too little gain is refused before the scheduler's checks.
+   With an empty node of the same size in the unit nothing is gained: one free block per unit is the goal.
 6. **Result.** The first accepted candidate is the plan of that pool x datacenter. Plans of all pairs are sorted
    by expected improvement and started while drains are allowed (R7: `max_concurrent_drains` counts every
    draining node).
@@ -181,9 +195,40 @@ scope.
    when another node of the unit does. Changes of the targets are not looked at: the scheduler places by the
    state it finds, and `cancel_on_blocked_evals` is the net.
 
-**The budget and the turns.** A pass has 100000 scheduler checks per unit. At 1000 nodes a check takes about
-25 us for a plain group, 150 us with a spread over the node name and 200 us with `distinct_property` on it too,
-so a full budget takes from about 3 s to about 20 s per unit. The supervision of the running drains waits for the
+**Blocked work (`trigger = "blocked"`).** A drain starts only when it makes room for work that waits: a group of a
+service or batch job with a blocked evaluation. The steps above change as follows.
+
+- *What waits* is read from the state, by priority, then the longest wait. System and sysbatch work is left out,
+  and work whose job cannot run in the unit. A group that needs five allocations is served one node after the
+  other.
+- *Not used:* `fragmentation_threshold`, `min_improvement` and `would_grow`. All that protects running work holds,
+  and `after_drain` must be `"eligible"`.
+- *Acceptance:* after the simulated moves the scheduler's checks for one more allocation of the group must find room
+  on the emptied node (`blocked_work_no_fit`, `no_blocked_work`): the reconciler and the stack of the scheduler
+  itself, quota included. Work that fits without a drain only waits for its evaluation and is left out. The
+  question goes to every ready node of the region, those of skipped units too; the planning asks at most 20000
+  times a pass for nodes outside the unit, and the check before the start asks all of them, without a limit.
+- *Priority* (user, 2026-12-22): work is never moved for blocked work of a lower priority; equal priority is
+  allowed (`blocked_work_priority`).
+- *One drain per work.* The key of the work (`<namespace>/<job>/<group>@<version>`) is in the drain meta, and the
+  work is **held** for `max(node_cooldown, drain_timeout)` from the start of the drain, or until an allocation of
+  the group was created on that node. The node is no candidate for as long. The hold is read from the nodes, so a
+  new leader comes to the same answer, and it survives the node's own shutdown drain (`CountedBlockedWork`). An
+  operator who cancels the drain ends it, and a node that is down holds nothing until it is back.
+- *Promised room.* The planning and the check before a start place the planned and the held work on their nodes
+  first, so work that fits there too gets no drain of its own (`fits_drained`), and two works of one quota do not
+  start two drains.
+- *At most 10 works per unit and pass:* the first by rank always, the other nine move on when every candidate had
+  its turn without a plan.
+- *Nothing is reserved.* Other work can take the emptied node first.
+
+The status lists each waiting work with one state (`planned`, `held`, `fits_now`, `fits_drained`, `no_fit`,
+`not_checked`) and a reason.
+
+**The budget and the turns.** A pass has 100000 scheduler checks per unit and 200000 over all its units. At 1000
+nodes a check takes about 25 us for a plain group, 150 us with a spread over the node name and 200 us with
+`distinct_property` on it too, so a full budget takes from about 3 s to about 20 s per unit. The units take turns
+over the passes. The supervision of the running drains waits for the
 pass; manual moves (below) and a loss of leadership do not. The start of the checks of an allocation and its
 score where it runs count as 100 each, since rules between allocations make them slow. A candidate starts only
 while budget is left, and then finishes. The others are skipped with `simulation_limit`, and the next pass tries
@@ -197,9 +242,9 @@ stay). After the move it starts over at once on a fresh snapshot, not after `int
 it plans to its end. Once a pass begins to start drains, a move waits for it.
 
 **What stays approximate.** The scheduler ranks a random part of the nodes, so its pick can be another feasible
-node; the drainer moves in batches and in its own order; each move is checked against the quota by itself, which
-matters when the current job version asks for more than the running one; the volume limit of a CSI plugin does
-not count the planned moves; `max_target_utilization` and F use the sizes of the running version; a rule of
+node; the drainer moves in batches and in its own order; the quota counts the growth of the moves planned before
+(a current job version that asks for more than the running one) and never a move that shrinks; the volume limit of
+a CSI plugin does not count the planned moves; `max_target_utilization` and F use the sizes of the running version; a rule of
 another group that selects a moved allocation is not looked at.
 
 ### 2.3 Drain life cycle
@@ -237,6 +282,7 @@ Drains start with `Deadline = 0` (never forced) and `IgnoreSystemJobs`. Drain me
 | `norca.rebalance.fragmentation` | at start | for example `"0.652->0.565"` |
 | `norca.rebalance.scope` | at start | `"datacenter"` or `"region"`, the scope the drain was planned with |
 | `norca.rebalance.cancel_reason` | at cancel | blocked evaluation (job, namespace), the timeout, or protection |
+| `norca.rebalance.blocked_work` | at start with `trigger = "blocked"` | the key of the work the node is drained for (section 2.2) |
 | `norca.rebalance.requested_by` | at start of a manual move | the requester's accessor, `anonymous` without an identity; the state store's takeover strips it with the other `norca.rebalance.*` keys |
 
 Other guards: **cooldown** (the same node is not drained again within `node_cooldown`, measured from the start of
@@ -280,8 +326,9 @@ from the UI are not planned.
 | `interval` | duration | `"5m"` | Time between passes |
 | `max_concurrent_drains` | int | `1` | Draining nodes allowed at once per region, every kind of drain counted |
 | `drain_timeout` | duration | `"1h"` | A rebalance drain still running after this is cancelled (never forced) |
-| `fragmentation_threshold` | float 0-1 | `0.5` | Fragmentation from which candidates are searched |
-| `min_improvement` | float 0-1 | `0.1` | Minimum expected drop of the fragmentation of at least one dimension, with none growing (`eligible` mode) |
+| `trigger` | `"fragmentation"` / `"blocked"` | `"fragmentation"` | What starts a drain: a fragmented unit, or only blocked work that fits on the emptied node (section 2.2). `"blocked"` needs `after_drain = "eligible"` |
+| `fragmentation_threshold` | float 0-1 | `0.5` | Fragmentation from which candidates are searched; not used with `trigger = "blocked"` |
+| `min_improvement` | float 0-1 | `0.1` | By how much the largest free block of CPU or of memory on one node must grow, as a share of the drained node (`eligible` mode); not used with `trigger = "blocked"` |
 | `max_candidate_utilization` | float 0-1 | `0.4` | Highest utilization of a node that may be emptied |
 | `max_target_utilization` | float 0-1 | `0.85` | Upper bound of the simulated fill of the targets, on top of the scheduler's checks |
 | `max_score_loss` | float >= 0 | `0.5` | The most one allocation may lose, by a drain the rebalancer plans, of the score the scheduler gives it for its own preferences (below). A manual move shows the loss and is not refused. The loss has no upper bound (below), so `10` does not turn the refusal off; `1000000` allows every loss in practice |
@@ -296,7 +343,8 @@ Validation (the agent refuses to start otherwise): `interval` > 0; `max_concurre
 in 0-1; `max_candidate_utilization` < `max_target_utilization`; `max_score_loss` a finite number of at least 0;
 `min_pool_nodes` >= 2; `drain_timeout` > 0
 (R6 relies on it); `node_cooldown` not negative (0 = no cooldown);
-`after_drain` and `scope` one of their values.
+`after_drain`, `scope` and `trigger` one of their values, and `after_drain = "eligible"` with
+`trigger = "blocked"`.
 Errors are reported in a stable order.
 
 **What `max_score_loss` compares.** Each allocation by itself, on the sum of the scheduler's score parts without
@@ -346,7 +394,7 @@ Metrics (family `rebalancer`): `norca.rebalancer.fragmentation` (gauge, labels `
 | **Overriding people** | An automatic process that changes eligibility can undo an operator's decision. | Restore only when the last eligibility change is the drain's completion (R9); protected nodes are never drained. |
 | **Trust and visibility** | Operators must see why a node was drained, and be able to try it without risk. | Dry run; `Rebalance` events for every decision; drain meta with the reason; status API, CLI and UI (phase 2); metrics. |
 | **Least privilege** | A control loop with the leader's management token could do anything, unaudited. | Its own identity with `node:write` only, through the normal endpoints, audited (R2). |
-| **Cost of a pass** | Every pass reads all nodes and allocations of the region, and a scheduler check costs, per allocation and target at 1000 nodes, about 25 us for a plain group, 150 us with a spread over the node name and 200 us with `distinct_property` on it too. | One state snapshot per `interval` (default 5 minutes), linear in nodes plus allocations; the simulation is per pool x datacenter, checks CPU and memory first, stops at the first accepted candidate and has a budget (section 2.2): from about 3 s to about 20 s per unit at 1000 nodes. The supervision waits for the pass, moves and a loss of leadership do not. |
+| **Cost of a pass** | Every pass reads all nodes and allocations of the region, and a scheduler check costs, per allocation and target at 1000 nodes, about 25 us for a plain group, 150 us with a spread over the node name and 200 us with `distinct_property` on it too. | One state snapshot per `interval` (default 5 minutes), linear in nodes plus allocations; the simulation is per pool x datacenter, checks CPU and memory first, stops at the first accepted candidate and has a budget per unit and per pass (section 2.2): from about 3 s to about 20 s per unit at 1000 nodes, about 10 s for a pass over 5000 nodes that refuses every candidate, and about 30 s when the groups have a spread over the node name. The supervision waits for the pass, moves and a loss of leadership do not. |
 
 ## 4. Requirements on Norca's machinery
 
@@ -455,7 +503,11 @@ Metrics (family `rebalancer`): `norca.rebalancer.fragmentation` (gauge, labels `
   (`rebalance_scope = "datacenter"`), the drainer puts `MigrateDatacenter` = the node's datacenter in the same
   `DesiredTransition` update that sets `Migrate = true` (R3). So no allocation endpoint is loosened for the
   rebalancer's `node:write` identity, and an allocation that a cancelled drain did not reach never carries a
-  hint. `norca alloc move` sets either field and the migration itself (phase 3b). The hint applies to the next
+  hint. `norca alloc move` sets either field and the migration itself, in the eviction entry, which also checks the
+  disruption budget. Its hint is **soft** (`MigrateHintSoft`): when no node meets it, the scheduler selects again
+  without it in the same evaluation, so an allocation is never left stopped although some node has room. The
+  drainer's hint stays hard. The first mark wins: a drain that reaches an allocation already marked by a move
+  keeps the hint of the move, and a mark that is taken back takes its hint along. The hint applies to the next
   placement only and is not copied to the replacement. The rebalancer does not hint at the node it simulated:
   a change on that one node would then block the replacement.
 
@@ -860,12 +912,11 @@ Built 2026-12-21 (plan file `design/rebalancer-phase2-plan.md`; final lab run 20
 
 ### Phase 3a: the scheduler's checks and scores, the datacenter report
 
-Built on the branch `feat/rebalancer-phase3a`, not merged yet (2026-12-22, plan file
-`design/rebalancer-phase3a-plan.md`).
+Built and merged (2026-12-22, plan file `design/rebalancer-phase3a-plan.md`).
 
 - `norca/scheduler/placement_sim.go`: `PlacementSim`, the checks and the score of one allocation on one named
   node (section 2.2). Its only input is a snapshot with the moves so far, so 3b can ask it about one
-  allocation and one target, and 3c can run it on a server that does not lead. It refuses to answer for a job
+  allocation and one target. It refuses to answer for a job
   whose current version the scheduler would not place yet.
 - The planner ranks and checks the targets with it, after the CPU and memory filter; the pins it covers are
   lifted (R4). The budget and the turns, the check right before a start, and the stop of a planning pass for
@@ -889,40 +940,27 @@ Built on the branch `feat/rebalancer-phase3a`, not merged yet (2026-12-22, plan 
 
 ### Phase 3b: the manual allocation move and the blocked-work mode
 
-Starts after the steps SR2 (ranking and scores) and SR3 (feasibility and preemption) of the scheduler review
-(`design/scheduler-review-plan.md`): both parts rest on the code these review.
+Plan: `design/rebalancer-phase3b-plan.md`, with "Changed while it was built". Built before the fixes of the scheduler
+review (user, 2026-12-22); the plan names the review leads that touch it. It closes the rebalancer.
 
-- Mode `trigger = "blocked"`: act only for blocked work (`collectBlocked`) that the emptied node would fit.
-- Manual allocation move (section 2.0): RPC `Alloc.Move` (namespace `alloc-lifecycle`), `PUT
-  /v1/allocation/<id>/move`, `api.Allocations().Move`, `norca alloc move <alloc> [-node <id> | -datacenter
-  <dc>] [-dry-run] [-force]`. It checks the target with the same feasibility checks, refuses an infeasible
-  target before anything changes, refuses data that would be lost unless `-force`, then sets the placement
-  hint (R13) and the migration in one `DesiredTransition` update; the disruption budget applies. Events: the
-  allocation's own, plus a `Rebalance` event with the requester.
-- Lab: `alloc move` to a named node and to another datacenter, and a refused infeasible target.
+- **The improvement** is the growth of the largest free block (section 2.2, step 5) instead of the drop of F.
+- **One budget** of scheduler checks for the whole pass, in place of phase 3c.
+- **`trigger = "blocked"`** (section 2.2). The blocked work comes from the stored evaluations, not from
+  `collectBlocked`: the tracker of the leader knows no groups and is empty after a change of leader.
+- **Manual allocation move** (section 2.0): RPC `Alloc.Move` (namespace `alloc-lifecycle`), `PUT
+  /v1/allocation/<id>/move` (a body with an unknown key is refused), `api.Allocations().Move`, `norca alloc move`.
+  Events: `AllocationEvicted` and a `Rebalance` event, `RebalanceAllocMoved`, with the requester and the target.
+- The deployer writes `rebalancer.trigger`; the card of the UI shows the trigger and the blocked work.
+- Lab: the steps `rebalance-move` and `rebalance-blocked` of the case `rebalance`
+  Final run 20261222-131601, 305/0, phase 3b plus the fix of the evaluation broker (`fix/eval-broker-notifier`).
 
-### Phase 3c: evaluation on an observer
+### Phase 3c: evaluation on an observer (dropped)
 
-- Evaluation on an observer (`rebalancer { prefer_observer = true }`, default `false`, the same pattern as
-  `backup { prefer_observer = true }`). Gain: the leader carries the periodic checks no longer, only the
-  passes that act. The repeated evaluation (snapshot, view, fragmentation, threshold, planning, and the
-  checks and scores of 3a, the costly part) runs on one healthy observer with the lowest lag, picked by the
-  leader; without one the leader evaluates itself, as today.
-  - The observer sends the leader a proposal only when a plan exists: the plan, the snapshot index it was
-    made at, and the pass's status and skips. A pass that plans nothing sends only its status, at most
-    once per interval, so the status stays complete on the leader.
-  - The leader checks the proposal on its own fresh state before it writes: R7 and `max_concurrent_drains`,
-    the cooldown, protection, the pins, `start_changed` (the checks of a manual move plus the threshold and
-    `min_improvement` on the fresh view). A proposal older than a set lag (index or time) is refused.
-  - The writes stay on the leader with the rebalancer's identity: start, cancel, restore. Supervision stays
-    on the leader too, but runs only while the rebalancer's own drains exist (the supervising pass of
-    phase 2), so an idle cluster costs the leader nothing.
-  - The proposal is an internal server RPC; it is accepted only from a server of the region (server
-    certificate, observer role), never from a client or an operator token.
-  - Events: the leader publishes Planned, Started, Canceled and Restored; the skip events come in the
-    proposal and the leader publishes them, so subscribers see one stream on the leader.
-  - Fallback: the observer is lost, lags, or sends nothing for two intervals: the leader evaluates itself
-    until an observer is healthy again.
+The idea was to run the repeated evaluation on an observer (`prefer_observer`), so that the leader works only when a
+drain is needed. The user dropped it on 2026-12-22: by the measurements a pass costs the leader a few seconds per
+interval at 5000 nodes, against a second path through the pass, a server RPC, a fallback and a key to maintain. Phase 3b
+caps the scheduler checks of a pass instead. The plan with the measurements stays in
+`design/rebalancer-phase3c-plan.md`.
 
 ### Phase 4: alloc data through the servers (relay)
 

@@ -561,7 +561,7 @@ All service catalog, external service, and intention operations are grouped unde
 | `norca service list` | List all registered services and tags in namespace(s) | `-namespace *`, `-json`, `-t` |
 | `norca service info <name>` | Inspect instances, readiness, health age, and checks | `-verbose`, `-healthy`, `-filter`, `-json` |
 | `norca service delete <name> <id>` | Force-remove a specific service registration ID | `-namespace` |
-| `norca service register <name>` | Register or update an external IP/hostname service | `-address <ip>`, `-port <p>`, `-id <id>`, `-tag`, `-meta k=v` |
+| `norca service register <name>` | Register or update an external IP/hostname service | `-service-address <ip>`, `-port <p>`, `-id <id>`, `-tag`, `-meta k=v` |
 | `norca service register <name>` | Register an external DNS `CNAME` alias service | `-alias <fqdn>`, `-port <p>`, `-deregister-critical-after 1h` |
 | `norca service register <name>` | Attach TTL or client-probed HTTP/TCP checks | `-ttl 30s`, `-http <url>`, `-tcp <h:p>`, `-interval 10s` |
 | `norca service ttl <id>` | Heartbeat/update external service TTL check status | `-status passing\|warning\|critical`, `-output "..."`, `-check <id>` |
