@@ -136,6 +136,10 @@ type GenericScheduler struct {
 	// node, or not at all (generic_sched_failures.go).
 	failures placementFailures
 
+	// hostVolumes holds the names of the host volumes that the nodes of the job have,
+	// nil before it is needed (Norca).
+	hostVolumes map[string]bool
+
 	// updates holds the updates that are not in the plan (Norca).
 	updates updatesLeft
 
@@ -322,6 +326,7 @@ func (s *GenericScheduler) process() (bool, error) {
 	s.failedTGAllocs = nil
 	s.failedTGHints = nil
 	s.failures = placementFailures{}
+	s.hostVolumes = nil
 
 	// Create an evaluation context
 	s.ctx = NewEvalContext(s.eventsCh, s.state, s.plan, s.logger)
@@ -676,7 +681,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 	for _, results := range [][]placementResult{destructive, place} {
 		// (Norca) The loop adds to the results: another update for one that finds no
 		// node, and at the end those that need a look at all nodes after a failure.
-		s.failures.retries = 0
+		s.failures.retries, s.failures.volumeRetries = 0, 0
 		var later []placementResult
 		again := false
 		for i := 0; i < len(results) || !again && len(later) > 0; i++ {
@@ -756,13 +761,19 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			kind := placementKind{group: tg.Name, version: placeJob.Version, hint: hintName, name: volumeName(tg, missing.Name())}
 			quotaReached := s.ctx.Eligibility().QuotaLimitReached() != ""
 			moreThanNode := needsMoreThanNode(placeJob, tg) || quotaReached
-			if !again && s.failures.needsAllNodes(kind, hintSoft, missing, moreThanNode) {
+			volumeMissing := false
+			if s.failedTGAllocs[tg.Name] != nil && (downgradedJob == nil || !needsToSetNodes(downgradedJob, s.job)) {
+				if volumeMissing, err = s.volumeMissing(tg, missing.Name(), nodes); err != nil {
+					return err
+				}
+			}
+			if !again && !volumeMissing && s.failures.needsAllNodes(kind, hintSoft, missing, moreThanNode) {
 				later = append(later, missing)
 				results = append(results, s.updates.instead(missing)...)
 				continue
 			}
 			retryNodes, try := s.failures.nodesToTry(kind, hintSoft, missing, moreThanNode)
-			if !try {
+			if !try || volumeMissing {
 				s.coalesceFailedPlacement(tg)
 				selects.failed(tg.Name)
 				if prev := missing.PreviousAllocation(); missing.IsRescheduling() && prev != nil {

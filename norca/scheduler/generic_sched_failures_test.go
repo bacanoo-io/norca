@@ -114,10 +114,24 @@ func TestPlacementFailures(t *testing.T) {
 		f.addFailed(first, add, true, true)
 		_, try := f.nodesToTry(first, false, add, false)
 		must.False(t, try)
+		must.True(t, f.needsAllNodes(second, false, add, false))
 		_, try = f.nodesToTry(second, false, add, false)
 		must.True(t, try)
 
+		// but not without a limit
+		for i := range maxVolumeRetries {
+			other := kind("")
+			other.name = fmt.Sprintf("web[%d]", i+10)
+			f.addFailed(other, add, true, true)
+		}
+		_, try = f.nodesToTry(second, false, add, false)
+		must.False(t, try)
+		nodes, try := f.nodesToTry(second, false, running, false)
+		must.True(t, try)
+		must.Eq(t, []string{"n1"}, nodes)
+
 		// When every node lacked room only, there is none for the others
+		f = &placementFailures{}
 		f.addFailed(second, add, true, false)
 		third := kind("")
 		third.name = "web[2]"
@@ -396,4 +410,125 @@ func turnCase(t *testing.T, groups, count, maxParallel int) (*Harness, *structs.
 	stored, err := h.State.JobByID(nil, job.Namespace, job.ID)
 	must.NoError(t, err)
 	return h, stored
+}
+
+// volumeCase is a cluster of nodes with a CSI plugin, and a job whose group has a volume
+// for each allocation. The volumes are made by the caller.
+func volumeCase(t testing.TB, nodes, count int, kind string) (*Harness, *structs.Job) {
+	t.Helper()
+	h := NewHarness(t)
+	h.OptimizePlan(true)
+	for range nodes {
+		n := mock.Node()
+		n.CSINodePlugins = map[string]*structs.CSIInfo{"plugin": {PluginID: "plugin", Healthy: true, NodeInfo: &structs.CSINodeInfo{MaxVolumes: 1000}}}
+		n.HostVolumes = map[string]*structs.ClientHostVolumeConfig{"other": {Name: "other", Path: "/other"}}
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+	}
+	job := rvJob(count)
+	tg := job.TaskGroups[0]
+	tg.Networks, tg.EphemeralDisk.SizeMB = nil, 10
+	tg.Tasks[0].Resources.CPU, tg.Tasks[0].Resources.MemoryMB, tg.Tasks[0].Resources.Networks = 10, 10, nil
+	tg.Volumes = map[string]*structs.VolumeRequest{"data": {
+		Name: "data", Type: kind, Source: "data", PerAlloc: true,
+		AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
+	}}
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	stored, err := h.State.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	return h, stored
+}
+
+func volumeCreate(t testing.TB, h *Harness, plugin string, indexes ...int) {
+	t.Helper()
+	var volumes []*structs.CSIVolume
+	for _, i := range indexes {
+		v := structs.NewCSIVolume(fmt.Sprintf("data[%d]", i), h.NextIndex())
+		v.PluginID, v.Namespace = plugin, structs.DefaultNamespace
+		v.AccessMode, v.AttachmentMode = structs.CSIVolumeAccessModeSingleNodeWriter, structs.CSIVolumeAttachmentModeFilesystem
+		volumes = append(volumes, v)
+	}
+	must.NoError(t, h.State.UpsertCSIVolume(h.NextIndex(), volumes))
+}
+
+// Each allocation has a volume of its own, and most of them do not exist. Those with a
+// volume are placed at once, and the failure says which volume was missing first.
+func TestServiceSched_ManyMissingVolumes(t *testing.T) {
+	ci.Parallel(t)
+	const count = 200
+	t.Run("csi", func(t *testing.T) {
+		h, job := volumeCase(t, 3, count, structs.VolumeTypeCSI)
+		volumeCreate(t, h, "plugin", 77, 150, 199)
+		replProcess(t, h, job, structs.EvalTriggerJobRegister)
+		must.Eq(t, map[uint64][]int{job.Version: {77, 150, 199}}, rvLive(t, h, job))
+		metric := h.Evals[0].FailedTGAllocs["web"]
+		must.Eq(t, map[string]int{"missing CSI Volume data[0]": 3}, metric.ConstraintFiltered)
+		must.Eq(t, count-4, metric.CoalescedFailures)
+	})
+	t.Run("host", func(t *testing.T) {
+		h, job := volumeCase(t, 3, count, structs.VolumeTypeHost)
+		n := mock.Node()
+		n.HostVolumes = map[string]*structs.ClientHostVolumeConfig{}
+		for _, i := range []int{77, 150, 199} {
+			name := fmt.Sprintf("data[%d]", i)
+			n.HostVolumes[name] = &structs.ClientHostVolumeConfig{Name: name, Path: "/data"}
+		}
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+		replProcess(t, h, job, structs.EvalTriggerJobRegister)
+		must.Eq(t, map[uint64][]int{job.Version: {77, 150, 199}}, rvLive(t, h, job))
+		metric := h.Evals[0].FailedTGAllocs["web"]
+		must.Eq(t, map[string]int{FilterConstraintHostVolumes: 4}, metric.ConstraintFiltered)
+		must.Eq(t, count-4, metric.CoalescedFailures)
+	})
+}
+
+// The volumes exist, but no node has the plugin of most of them. Not all of these are
+// tried in one evaluation, and the ones that can be placed all are after a few.
+func TestServiceSched_ManyVolumesWithoutPlugin(t *testing.T) {
+	ci.Parallel(t)
+	h, job := volumeCase(t, 3, 200, structs.VolumeTypeCSI)
+	var without []int
+	for i := range 200 {
+		if i != 77 && i != 150 && i != 199 {
+			without = append(without, i)
+		}
+	}
+	volumeCreate(t, h, "none", without...)
+	volumeCreate(t, h, "plugin", 77, 150, 199)
+	for range 60 {
+		replProcess(t, h, job, structs.EvalTriggerQueuedAllocs)
+		must.NotNil(t, h.Evals[len(h.Evals)-1].FailedTGAllocs["web"])
+		if len(rvLive(t, h, job)[job.Version]) == 3 {
+			break
+		}
+	}
+	must.Eq(t, map[uint64][]int{job.Version: {77, 150, 199}}, rvLive(t, h, job))
+}
+
+// BenchmarkServiceSched_VolumesNotFound is one evaluation of a job with 1000
+// allocations, each with a volume that it cannot use, on 1000 nodes.
+func BenchmarkServiceSched_VolumesNotFound(b *testing.B) {
+	for _, name := range []string{"csi missing", "host missing", "csi without plugin"} {
+		b.Run(name, func(b *testing.B) {
+			kind := structs.VolumeTypeCSI
+			if name == "host missing" {
+				kind = structs.VolumeTypeHost
+			}
+			h, job := volumeCase(b, 1000, 1000, kind)
+			if name == "csi without plugin" {
+				all := make([]int, 1000)
+				for i := range all {
+					all[i] = i
+				}
+				volumeCreate(b, h, "none", all...)
+			}
+			for b.Loop() {
+				eval := &structs.Evaluation{
+					Namespace: job.Namespace, ID: uuid.Generate(), JobID: job.ID, Priority: job.Priority,
+					TriggeredBy: structs.EvalTriggerJobRegister, Status: structs.EvalStatusPending, Type: job.Type,
+				}
+				must.NoError(b, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+				must.NoError(b, h.Process(NewServiceScheduler, eval))
+			}
+		})
+	}
 }

@@ -19,6 +19,10 @@ import (
 // they leave the new allocations theirs.
 const maxFullRetries = 5
 
+// maxVolumeRetries is the same for the allocations of groups with a volume for each of
+// them. The others say little about one, so more of them are tried.
+const maxVolumeRetries = 50
+
 // placementKind is a kind of placement: those of a kind ask the same of a node.
 type placementKind struct {
 	group   string
@@ -73,6 +77,12 @@ type placementFailures struct {
 	// their kind had failed.
 	retries int
 
+	// ofVolumes holds the groups in which a volume, or another rule, kept an
+	// allocation with a volume of its own from a node, and volumeRetries counts those
+	// that failed on all nodes after one of their group had failed so.
+	ofVolumes     map[string]bool
+	volumeRetries int
+
 	// placed counts the placements of the plan, and freed holds the nodes on
 	// which they made room, in their order.
 	placed int
@@ -95,10 +105,14 @@ type placementFailure struct {
 // something else than the node decides, as in needsMoreThanNode.
 func (f *placementFailures) nodesToTry(kind placementKind, soft bool, p placementResult, moreThanNode bool) ([]string, bool) {
 	failure, failed := f.lastFailure(kind, soft)
-	if !failed {
-		return nil, true
+	all := !failed
+	switch needed := f.needsAllNodes(kind, soft, p, moreThanNode); {
+	case needed && failed:
+		all = f.retries < maxFullRetries
+	case needed:
+		all = f.volumeRetries < maxVolumeRetries
 	}
-	if f.retries < maxFullRetries && f.needsAllNodes(kind, soft, p, moreThanNode) {
+	if all {
 		return nil, true
 	}
 
@@ -112,10 +126,13 @@ func (f *placementFailures) nodesToTry(kind placementKind, soft bool, p placemen
 }
 
 // needsAllNodes returns whether p may succeed on any node although one of its kind
-// failed. The arguments are those of nodesToTry.
+// failed, or one of its group with another volume. The arguments are those of nodesToTry.
 func (f *placementFailures) needsAllNodes(kind placementKind, soft bool, p placementResult, moreThanNode bool) bool {
 	failure, failed := f.lastFailure(kind, soft)
-	return failed && moreThanNode && failure.filtered && (stopsRunning(p) || failure.stopped || failure.placed != f.placed)
+	if !failed {
+		return kind.name != "" && f.ofVolumes[kind.group]
+	}
+	return moreThanNode && failure.filtered && (stopsRunning(p) || failure.stopped || failure.placed != f.placed)
 }
 
 // lastFailure returns the last failure that says something about a placement of
@@ -147,12 +164,20 @@ func (f *placementFailures) addFailed(kind placementKind, p placementResult, ful
 		f.last = make(map[placementKind]placementFailure)
 	}
 	last, failed := f.lastFailure(kind, false)
-	if failed && full {
+	switch {
+	case failed && full:
 		f.retries++
+	case full && kind.name != "" && f.ofVolumes[kind.group]:
+		f.volumeRetries++
 	}
 	filtered = filtered || !full && last.filtered
 	if !filtered {
 		kind.name = "" // no node has room, whatever the volume
+	} else if kind.name != "" {
+		if f.ofVolumes == nil {
+			f.ofVolumes = make(map[string]bool)
+		}
+		f.ofVolumes[kind.group] = true
 	}
 	f.last[kind] = placementFailure{placed: f.placed, freed: len(f.freed), stopped: stopsRunning(p), filtered: filtered}
 }
@@ -177,7 +202,7 @@ func stopsRunning(p placementResult) bool {
 
 // inTurn returns the placements that need a look at all nodes although one of their kind
 // failed, in the order in which they are tried after all others. Only maxFullRetries of
-// them may fail. When there are more, the order is another one in each evaluation: always
+// them may fail, or maxVolumeRetries with a volume for each. When there are more, the order is another one in each evaluation: always
 // the same ones would use up the tries, and one behind them that fits would wait for good.
 func (s *GenericScheduler) inTurn(later []placementResult) ([]placementResult, error) {
 	if len(later) <= maxFullRetries {
@@ -236,4 +261,39 @@ func (u *updatesLeft) takePlace(p placementResult) {
 func (u *updatesLeft) hasPlace(p placementResult) bool {
 	update, ok := p.(allocDestructiveResult)
 	return !ok || u.places[update.placeTaskGroup.Name] > 0
+}
+
+// volumeMissing returns whether the allocation has a volume of its own that does not
+// exist, or that none of the nodes has. The answer needs no look at each node, and a
+// group can miss many of them.
+func (s *GenericScheduler) volumeMissing(tg *structs.TaskGroup, name string, nodes []*structs.Node) (bool, error) {
+	for _, volume := range tg.Volumes {
+		if !volume.PerAlloc {
+			continue
+		}
+		source := volume.Source + structs.AllocSuffix(name)
+		switch volume.Type {
+		case structs.VolumeTypeCSI:
+			stored, err := s.state.CSIVolumeByID(nil, s.job.Namespace, source)
+			if err != nil {
+				return false, fmt.Errorf("failed to look up the volume %q: %w", source, err)
+			}
+			if stored == nil {
+				return true, nil
+			}
+		case structs.VolumeTypeHost:
+			if s.hostVolumes == nil {
+				s.hostVolumes = make(map[string]bool)
+				for _, node := range nodes {
+					for source := range node.HostVolumes {
+						s.hostVolumes[source] = true
+					}
+				}
+			}
+			if !s.hostVolumes[source] {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
