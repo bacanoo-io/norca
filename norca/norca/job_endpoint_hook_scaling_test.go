@@ -583,3 +583,51 @@ func TestHandMadeScalingWarning(t *testing.T) {
 		})
 	}
 }
+
+// A revert registers the old version again, so a policy that is refused by now
+// is refused in it too. The versions were stored before the checks were added.
+func TestJobEndpoint_Revert_ScalingPolicyRefused(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+		c.Autoscaler = autoscaler.DefaultConfig()
+		c.Autoscaler.Enabled = true
+	})
+	defer cleanup()
+	codec := rpcClient(t, s)
+	testutil.WaitForLeader(t, s.RPC)
+
+	for name, tt := range map[string]struct {
+		change map[string]any
+		err    string
+	}{
+		"impossible schedule": {change: map[string]any{"schedule": []any{map[string]any{"start": "0 0 30 2 *", "duration": "1h"}}}, err: "schedule"},
+		"unknown target":      {change: map[string]any{"target": []any{map[string]any{"custom_object": []any{map[string]any{"name": "x"}}}}}, err: "custom_object"},
+		"valid":               {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			job, policy := mock.JobWithScalingPolicy()
+			policy.Engine = structs.ScalingPolicyEngineBuiltin
+			policy.Policy = map[string]any{"check": []any{map[string]any{"cpu": []any{map[string]any{
+				"metric": "norca.cpu", "strategy": []any{map[string]any{"target-value": []any{map[string]any{"target": 70}}}}}}}}}
+			old := job.Copy()
+			for k, v := range tt.change {
+				old.TaskGroups[0].Scaling.Policy[k] = v
+			}
+			index, err := s.State().LatestIndex()
+			must.NoError(t, err)
+			must.NoError(t, s.State().UpsertJob(structs.MsgTypeTestSetup, index+1, nil, old))
+			job.Meta = map[string]string{"v": "1"}
+			must.NoError(t, s.State().UpsertJob(structs.MsgTypeTestSetup, index+2, nil, job))
+
+			var resp structs.JobRegisterResponse
+			err = msgpackrpc.CallWithCodec(codec, "Job.Revert", &structs.JobRevertRequest{JobID: job.ID, JobVersion: 0,
+				WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, &resp)
+			if tt.err == "" {
+				must.NoError(t, err)
+				return
+			}
+			must.ErrorContains(t, err, tt.err)
+		})
+	}
+}

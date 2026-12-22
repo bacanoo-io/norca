@@ -34,6 +34,14 @@ const errActiveDeployment = "job scaling blocked due to active deployment"
 // its deployment waits for approval.
 const errGateWaits = "waits for approval"
 
+// errCountChanged ends the error of Job.Scale when the group has another count
+// than the one the decision was made on, and errJobChanged is in the one for a
+// job or a count that changed while the scaling was written.
+const (
+	errCountChanged = "since the scaling was decided"
+	errJobChanged   = "Enforcing job modify index"
+)
+
 // executor turns scaling decisions into Job.Scale calls. It applies the
 // cluster-wide rate limit and the per task group oscillation protection, and
 // tracks the cooldowns that are not visible in the scaling_event table.
@@ -142,7 +150,7 @@ func (e *executor) forget(key targetKey) {
 
 // execute performs the scaling action on the target. It returns an error if
 // the action failed. A skipped action (rate limit, oscillation, active
-// deployment) is not an error: the reason it was held for is returned, one of
+// deployment, a count changed meanwhile) is not an error: the reason it was held for is returned, one of
 // the Hold constants, and "" for an action that was made.
 func (e *executor) execute(c *compiledPolicy, t *targetState, action sdk.ScalingAction, check string, now time.Time) (string, error) {
 	key := c.key
@@ -224,6 +232,13 @@ func (e *executor) execute(c *compiledPolicy, t *targetState, action sdk.Scaling
 				return HoldGate, nil
 			}
 			return HoldDeployment, nil
+		}
+		// The group was scaled or the job registered meanwhile: expected too,
+		// and the next evaluation decides on what is there now.
+		if strings.Contains(err.Error(), errCountChanged) || strings.Contains(err.Error(), errJobChanged) {
+			metrics.IncrCounter([]string{"autoscaler", "scale", "noop"}, 1)
+			logger.Debug("skipping scaling, the job changed since the decision", "error", err)
+			return HoldChanged, nil
 		}
 		metrics.IncrCounter([]string{"autoscaler", "scale", "error"}, 1)
 		return "", fmt.Errorf("failed to scale group %s: %w", key, err)

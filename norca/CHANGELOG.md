@@ -358,15 +358,15 @@ BUG FIXES:
 
 * docker: On cgroups v1, every process of a container keeps to the cpuset of its task and follows its changes: also the processes the container starts at once and those of `docker exec`. Before, only the first process did, and the others could run on the reserved cores of other tasks.
 
-* scaling: The built-in autoscaler no longer writes a decision over a count that was set while it was made. When an operator scales a group up by hand while a policy waits for its metrics, the count of the operator stays: the scaling is refused with `the count of group "web" changed from 2 to 8 since the scaling was decided`, which the last evaluation of the policy shows, and the policy decides again on the new count.
+* scaling: The built-in autoscaler no longer writes a decision over a count that was set while it was made. When an operator scales a group up by hand while a policy waits for its metrics, the count of the operator stays: the scaling is refused with `the count of group "web" changed from 2 to 8 since the scaling was decided`, the last evaluation of the policy shows it as held with the reason `changed`, and the policy decides again on the new count.
 
 * scaling: The quota ceiling of the built-in autoscaler counts the allocations of the group that exist, not the count that was asked for. While allocations of the group were missing (not placed yet, failed, waiting for room), they were counted twice, and a scale up could ask for more than the quota allows. A group without room for its missing allocations is not scaled up until there is.
 
 * scaling: `dry-run` in a `target "custom-object"` block of a scaling policy is no longer dropped: the object keeps its scale, and what would be done is written to its event log as `ScalingDryRun`. Before, the object was scaled. Such a dry run starts the cooldown, as that of a task group does.
 
-* scaling: A `schedule` with a `duration` whose `start` is a date no year has, such as `0 0 30 2 *`, no longer makes the policy, the check or the window of a node group always active: it is never active. Submission of a policy refuses a `start` or an `end` that never comes.
+* scaling: A `schedule` with a `duration` whose `start` is a date no year has, such as `0 0 30 2 *`, no longer makes the policy, the check or the window of a node group always active: it is never active. Submission of a policy refuses a `start` or an `end` that never comes, and so does `norca job revert` to a version of the job with one.
 
-* scaling: Submission of a job refuses a scaling policy of the built-in autoscaler with a `target` block it does not know, such as a misspelled `custom_object`. Before, the policy was accepted and never evaluated. A policy with a target of an external autoscaler needs `engine = "external"`, or `default_engine = "external"` on the servers.
+* scaling: Submission of a job refuses a scaling policy of the built-in autoscaler with a `target` block it does not know, such as a misspelled `custom_object`. Before, the policy was accepted and never evaluated. `norca job revert` to a version with such a block is refused too. A policy with a target of an external autoscaler needs `engine = "external"`, or `default_engine = "external"` on the servers.
 
 * scaling: Two checks of a policy with the same query, one `instant` and one over a window, no longer share one value: the second got that of the first.
 

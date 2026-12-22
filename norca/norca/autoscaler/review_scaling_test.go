@@ -403,14 +403,15 @@ func TestReviewScaling_DecisionOverNewerCount(t *testing.T) {
 		h.setCount(8)
 		return 100
 	}
-	must.ErrorContains(t, h.evaluate(), "changed from 2 to 8")
+	must.NoError(t, h.evaluate())
 	count := func() int {
 		job, err := h.store.JobByID(nil, h.job.Namespace, h.job.ID)
 		must.NoError(t, err)
 		return job.TaskGroups[0].Count
 	}
 	must.Eq(t, 8, count())
-	must.Eq(t, OutcomeError, aliasStatus(h).Outcome)
+	must.Eq(t, OutcomeHeld, aliasStatus(h).Outcome)
+	must.Eq(t, HoldChanged, aliasStatus(h).HoldReason)
 
 	// The refused decision starts no cooldown: the next evaluation decides on
 	// the 8, 8 * 60/50 = 9.6.

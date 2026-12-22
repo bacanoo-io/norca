@@ -46,6 +46,7 @@ const (
 	HoldQuota      = "quota"      // the namespace quota has no room
 	HoldRateLimit  = "rate limit" // dropped by the cluster-wide limit of scaling actions
 	HoldNodeGroup  = "scale_down" // a node group is lowered by its scale_down block only
+	HoldChanged    = "changed"    // the count or the job changed while the policy was evaluated
 	HoldPolicy     = "policy"     // the policy was disabled or changed while it was evaluated
 )
 
