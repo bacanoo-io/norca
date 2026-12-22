@@ -525,3 +525,61 @@ func TestValidatePolicy_WithinBoundsTrigger(t *testing.T) {
 	must.NoError(t, ValidatePolicy(p, cfg))
 	must.MapNotContainsKey(t, p.Checks[0].StrategyConfig, "within_bounds_trigger")
 }
+
+// metric_scope is for a value whose source cannot know what it is about: a
+// value of another source, and one the application reports. The other built-in
+// metrics know it, and refuse the key.
+func TestValidatePolicy_MetricScope(t *testing.T) {
+	ci.Parallel(t)
+
+	cfg := DefaultConfig()
+	cfg.APMs = []*PluginConfig{
+		{Name: "prometheus", Driver: "prometheus"},
+		{Name: "usage", Driver: plugins.InternalAPMNomad},
+	}
+	validate := func(check structs.ScalingCheck, scope string) error {
+		check.Name, check.MetricScope, check.Strategy = "c", scope, plugins.InternalStrategyTargetValue
+		check.StrategyConfig = map[string]string{"target": "50"}
+		return ValidatePolicy(&structs.ScalingPolicy{Min: 1, Max: 10, Checks: []*structs.ScalingCheck{&check}}, cfg)
+	}
+
+	for _, tt := range []struct {
+		name  string
+		check structs.ScalingCheck
+		// reason is why the key is refused; empty when it is accepted.
+		reason string
+	}{
+		{"another source", structs.ScalingCheck{Source: "prometheus", Query: "q"}, ""},
+		{"application value", structs.ScalingCheck{Metric: "app.latency"}, ""},
+		{"application value of the group", structs.ScalingCheck{Metric: "group.app.latency"}, ""},
+		{"application value as a query", structs.ScalingCheck{Source: "usage", Query: "app.latency"}, ""},
+		{"application value of another group", structs.ScalingCheck{Metric: "app.latency/web/shop@default"},
+			`the value of a named group is always used as measured`},
+		{"built-in metric", structs.ScalingCheck{Metric: "norca.cpu"}, `"norca.cpu" is known`},
+		{"built-in metric with its source", structs.ScalingCheck{Source: "usage", Metric: "group.memory"}, `"group.memory" is known`},
+		{"count of the group", structs.ScalingCheck{Metric: "group.allocs_queued"}, `"group.allocs_queued" is known`},
+		{"reported value", structs.ScalingCheck{Metric: "reported.queue"}, `"reported.queue" is known`},
+		{"query of the usage", structs.ScalingCheck{Query: "sum_cpu-allocated"}, `"sum_cpu-allocated" is known`},
+		{"cluster capacity", structs.ScalingCheck{Source: "norca", Query: "cluster.cpu_allocated"}, `the source "norca"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			must.NoError(t, validate(tt.check, ""))
+			for _, scope := range []string{structs.ScalingMetricScopeInstance, structs.ScalingMetricScopeGroup} {
+				err := validate(tt.check, scope)
+				if tt.reason == "" {
+					must.NoError(t, err)
+					continue
+				}
+				must.ErrorContains(t, err, `check[c]: "metric_scope" must be left out`)
+				must.ErrorContains(t, err, tt.reason)
+			}
+			must.ErrorContains(t, validate(tt.check, "total"), `check[c].metric_scope must be "instance" or "group", found "total"`)
+		})
+	}
+
+	fixed := &structs.ScalingPolicy{Min: 1, Max: 10, Checks: []*structs.ScalingCheck{{
+		Name: "c", MetricScope: "group", Strategy: plugins.InternalStrategyFixedValue,
+		StrategyConfig: map[string]string{"value": "3"},
+	}}}
+	must.ErrorContains(t, ValidatePolicy(fixed, cfg), `"metric_scope" must be left out: the check reads no value`)
+}

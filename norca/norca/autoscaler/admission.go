@@ -112,10 +112,11 @@ func ValidatePolicy(p *structs.ScalingPolicy, cfg *Config) error {
 }
 
 // validatePolicy validates a policy. The lower bounds of the evaluation
-// interval and the cooldowns, the existence of the referenced plugins and a
-// threshold trigger that can never be met are only checked at admission; when
-// a policy is loaded for evaluation the interval is raised to the minimum, the
-// plugin host reports missing plugins and such a check fails when it runs.
+// interval and the cooldowns, the existence of the referenced plugins and the
+// settings of a check that do not fit its source (a threshold trigger that can
+// never be met, metric_scope) are only checked at admission; when a policy is
+// loaded for evaluation the interval is raised to the minimum, the plugin host
+// reports missing plugins and such a check fails when it runs.
 func validatePolicy(p *structs.ScalingPolicy, cfg *Config, admission bool) error {
 	var mErr *multierror.Error
 	if p == nil || BoundsOnly(p) {
@@ -217,6 +218,10 @@ func validateTypedCheck(c *structs.ScalingCheck, cfg *Config, admission bool) er
 		mErr = multierror.Append(mErr, fmt.Errorf("%s: query windows must not be negative", path))
 	}
 
+	if err := structs.ValidateScalingMetricScope(c.MetricScope); err != nil {
+		mErr = multierror.Append(mErr, fmt.Errorf("%s.metric_scope %w", path, err))
+	}
+
 	// Strategy.
 	driver := ""
 	switch {
@@ -258,9 +263,18 @@ func validateTypedCheck(c *structs.ScalingCheck, cfg *Config, admission bool) er
 			path, c.Source, strings.Join(cfg.KnownSources(), ", ")))
 	}
 
-	// A threshold check that can never act is refused. One that is stored
-	// already is evaluated, so that its status says why it does not act (see
-	// loadCheckRunners).
+	// Settings that do not fit the source are refused. A check that is stored
+	// with them is evaluated, so that its status says why it does not act
+	// (see loadCheckRunners).
+	if admission {
+		query := c.Query
+		if c.Metric != "" {
+			query = c.Metric
+		}
+		if err := checkMetricScope(c.MetricScope, c.Source, query, cfg.NomadAPMNames()); err != nil {
+			mErr = multierror.Append(mErr, fmt.Errorf("%s: %w", path, err))
+		}
+	}
 	if admission && driver == plugins.InternalStrategyThreshold {
 		if err := checkWithinBoundsTrigger(c.StrategyConfig, c.Source, c.QueryInstant, cfg.NomadAPMNames()); err != nil {
 			mErr = multierror.Append(mErr, fmt.Errorf("%s: strategy %q: %w", path, c.Strategy, err))
@@ -366,6 +380,7 @@ func applyTypedPolicy(sp *sdk.ScalingPolicy, tp *structs.ScalingPolicy, cfg *Con
 			QueryWindow:       c.QueryWindow,
 			QueryWindowOffset: c.QueryWindowOffset,
 			QueryInstant:      c.QueryInstant,
+			MetricScope:       c.MetricScope,
 			OnError:           c.OnError,
 			Schedule:          schedules[c.Name],
 			Strategy: &sdk.ScalingPolicyStrategy{

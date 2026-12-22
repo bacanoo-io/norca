@@ -34,6 +34,7 @@ func TestScalingPolicy_FillTypedPolicy(t *testing.T) {
 					"query":               "q",
 					"query_window":        "5m",
 					"query_window_offset": "1m",
+					"metric_scope":        "group",
 					"group":               "g",
 					"on_error":            "fail",
 					"strategy": []map[string]interface{}{{
@@ -63,6 +64,7 @@ func TestScalingPolicy_FillTypedPolicy(t *testing.T) {
 			Query:             "q",
 			QueryWindow:       5 * time.Minute,
 			QueryWindowOffset: time.Minute,
+			MetricScope:       ScalingMetricScopeGroup,
 			Group:             "g",
 			OnError:           ScalingOnErrorFail,
 			Strategy:          "threshold",
@@ -114,6 +116,9 @@ func TestScalingPolicy_FillTypedPolicy_Errors(t *testing.T) {
 		{"duration type", map[string]interface{}{"evaluation_interval": 10}, "policy.evaluation_interval"},
 		{"on_check_error type", map[string]interface{}{"on_check_error": true}, "policy.on_check_error"},
 		{"checks shape", map[string]interface{}{"check": "cpu"}, "policy.check"},
+		{"metric_scope type", map[string]interface{}{"check": []interface{}{
+			map[string]interface{}{"cpu": map[string]interface{}{"metric_scope": 1, "strategy": "s"}},
+		}}, "policy.check[cpu].metric_scope must be a string"},
 		{"bad query window", map[string]interface{}{"check": []interface{}{
 			map[string]interface{}{"cpu": map[string]interface{}{"query_window": "x", "strategy": "s"}},
 		}}, "policy.check[cpu].query_window"},
@@ -169,6 +174,11 @@ func TestScalingPolicy_TypedCopyEqual(t *testing.T) {
 	must.False(t, p.TypedPolicyEqual(c))
 	must.True(t, p.Diff(c))
 	must.False(t, p.Checks[0].Equal(c.Checks[0]))
+
+	c = p.Copy()
+	c.Checks[0].MetricScope = ScalingMetricScopeGroup
+	must.False(t, p.TypedPolicyEqual(c))
+	must.True(t, p.Diff(c))
 
 	c = p.Copy()
 	c.ScaleDuringDeployment = ""
@@ -231,4 +241,50 @@ func TestScalingPolicy_TypedDiff(t *testing.T) {
 	diff = scalingDiff(plain, plain2, false)
 	must.Len(t, 1, diff.Fields)
 	must.Eq(t, "Max", diff.Fields[0].Name)
+}
+
+// The typed form takes metric_scope as a key of the check, not as a parameter
+// of its strategy, and what the document leaves out stays left out.
+func TestScalingPolicy_FillTypedPolicy_MetricScope(t *testing.T) {
+	ci.Parallel(t)
+
+	p := &ScalingPolicy{Policy: map[string]interface{}{
+		"check": []interface{}{map[string]interface{}{
+			"latency": map[string]interface{}{
+				"source": "prometheus", "query": "q", "metric_scope": "group", "strategy": "threshold", "delta": 1},
+			"load": map[string]interface{}{
+				"source": "prometheus", "query": "q", "strategy": "target-value", "target": 1},
+		}},
+	}}
+	must.NoError(t, p.FillTypedPolicy())
+	must.Len(t, 2, p.Checks)
+	must.Eq(t, ScalingMetricScopeGroup, p.Checks[0].MetricScope)
+	must.Eq(t, map[string]string{"delta": "1"}, p.Checks[0].StrategyConfig)
+	must.Eq(t, "", p.Checks[1].MetricScope)
+}
+
+func TestScalingPolicy_TypedDiff_MetricScope(t *testing.T) {
+	ci.Parallel(t)
+
+	old := &ScalingPolicy{Min: 1, Max: 5, Checks: []*ScalingCheck{{Name: "latency", Query: "q", Strategy: "threshold"}}}
+	changed := old.Copy()
+	changed.Checks[0].MetricScope = ScalingMetricScopeGroup
+
+	diff := scalingDiff(old, changed, false)
+	must.NotNil(t, diff)
+	must.Len(t, 1, diff.Objects)
+	must.Eq(t, []*FieldDiff{
+		{Type: DiffTypeAdded, Name: "MetricScope", New: "group"},
+		{Type: DiffTypeNone, Name: "Name", Old: "latency", New: "latency"},
+	}, diff.Objects[0].Fields)
+}
+
+func TestValidateScalingMetricScope(t *testing.T) {
+	ci.Parallel(t)
+	for _, v := range []string{"", "instance", "group"} {
+		must.NoError(t, ValidateScalingMetricScope(v))
+	}
+	for _, v := range []string{"Group", "total", " "} {
+		must.ErrorContains(t, ValidateScalingMetricScope(v), `must be "instance" or "group"`)
+	}
 }

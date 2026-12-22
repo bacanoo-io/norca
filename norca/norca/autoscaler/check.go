@@ -84,7 +84,8 @@ type valueScope int
 
 const (
 	// valueScopeUnknown is a value that is not known to be per instance of
-	// the target (a total, a value of something else): it is used as it is.
+	// the target (a total, a value of something else, a check with
+	// metric_scope = "group"): it is used as it is.
 	valueScopeUnknown valueScope = iota
 
 	// valueScopeRunning is a value per instance, measured on the instances

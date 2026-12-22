@@ -69,11 +69,12 @@ job "example" {
           target   = 70
         }
         check "latency" {
-          source   = "prometheus"
-          query    = "histogram_quantile(0.95, sum(rate(http_req_seconds_bucket{job=\"api\"}[1m])) by (le))"
-          strategy = "threshold"
-          upper    = 0.3
-          delta    = 1
+          source       = "prometheus"
+          query        = "histogram_quantile(0.95, sum(rate(http_req_seconds_bucket{job=\"api\"}[1m])) by (le))"
+          metric_scope = "group"
+          strategy     = "threshold"
+          lower        = 0.3
+          delta        = 1
         }
         check "legacy" {
           query = "avg_cpu"
@@ -103,6 +104,8 @@ job "example" {
 	cpu := checks[0]["cpu"].([]map[string]interface{})[0]
 	must.Eq[any](t, "norca.cpu", cpu["metric"])
 	must.Eq[any](t, "target-value", cpu["strategy"])
+	must.MapNotContainsKey(t, cpu, "metric_scope")
+	must.Eq[any](t, "group", checks[1]["latency"].([]map[string]interface{})[0]["metric_scope"])
 }
 
 func TestParse_ScalingTypedPolicy_Invalid(t *testing.T) {
@@ -141,6 +144,15 @@ func TestParse_ScalingTypedPolicy_Invalid(t *testing.T) {
   strategy     = "threshold"
 }`,
 			err: "policy.check[cpu].query_window must be a duration",
+		},
+		{
+			name: "bad metric scope",
+			policy: `check "latency" {
+  query        = "q"
+  metric_scope = "total"
+  strategy     = "threshold"
+}`,
+			err: "policy.check[latency].metric_scope must be one of",
 		},
 		{
 			name: "two strategy blocks",

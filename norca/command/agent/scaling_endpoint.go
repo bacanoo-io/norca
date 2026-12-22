@@ -133,6 +133,7 @@ func ApiScalingPolicyToStructs(count int, ap *api.ScalingPolicy) *structs.Scalin
 			QueryWindow:       c.QueryWindow,
 			QueryWindowOffset: c.QueryWindowOffset,
 			QueryInstant:      c.QueryInstant,
+			MetricScope:       c.MetricScope,
 			Group:             c.Group,
 			Strategy:          c.Strategy,
 			StrategyConfig:    maps.Clone(c.StrategyConfig),

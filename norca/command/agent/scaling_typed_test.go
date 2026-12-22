@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -50,4 +51,20 @@ func TestApiScalingPolicyToStructs_Typed(t *testing.T) {
 	// The API map is not shared with the server object.
 	ap.Checks[0].StrategyConfig["target"] = "80"
 	must.Eq(t, "70", p.Checks[0].StrategyConfig["target"])
+}
+
+// A metric_scope goes through the HTTP API, and one left out stays left out.
+func TestApiScalingPolicyToStructs_MetricScope(t *testing.T) {
+	ci.Parallel(t)
+
+	var ap api.ScalingPolicy
+	must.NoError(t, json.Unmarshal([]byte(
+		`{"Max": 5, "Checks": [{"Name": "a", "MetricScope": "group"}, {"Name": "b"}]}`), &ap))
+	p := ApiScalingPolicyToStructs(1, &ap)
+	must.Eq(t, structs.ScalingMetricScopeGroup, p.Checks[0].MetricScope)
+	must.Eq(t, "", p.Checks[1].MetricScope)
+
+	out, err := json.Marshal(ap.Checks[1])
+	must.NoError(t, err)
+	must.StrNotContains(t, string(out), "MetricScope")
 }

@@ -27,6 +27,11 @@ const (
 	// (autoscaler.ScaleDuringDeployment).
 	ScaleDuringDeploymentNever  = "never"
 	ScaleDuringDeploymentUpOnly = "up_only"
+
+	// ScalingMetricScopeInstance and ScalingMetricScopeGroup are the values
+	// of ScalingCheck.MetricScope.
+	ScalingMetricScopeInstance = "instance"
+	ScalingMetricScopeGroup    = "group"
 )
 
 // ScalingCheck is one check of a typed scaling policy: the metric it reads
@@ -57,6 +62,13 @@ type ScalingCheck struct {
 	QueryWindow       time.Duration
 	QueryWindowOffset time.Duration
 	QueryInstant      bool
+
+	// MetricScope says what the value is about, for a source that cannot
+	// know it. "instance", the default when it is empty, is a load per
+	// instance, measured on the instances that run: it is laid on the count
+	// that was asked for. "group" is a value about the whole group (a
+	// latency, the length of a queue, a total) and is used as measured.
+	MetricScope string
 
 	// Group groups checks with correlated metrics.
 	Group string
@@ -91,6 +103,7 @@ func (c *ScalingCheck) Equal(o *ScalingCheck) bool {
 		c.QueryWindow == o.QueryWindow &&
 		c.QueryWindowOffset == o.QueryWindowOffset &&
 		c.QueryInstant == o.QueryInstant &&
+		c.MetricScope == o.MetricScope &&
 		c.Group == o.Group &&
 		c.Strategy == o.Strategy &&
 		maps.Equal(c.StrategyConfig, o.StrategyConfig) &&
@@ -150,6 +163,7 @@ const (
 	scalingKeyQuery                 = "query"
 	scalingKeyQueryWindow           = "query_window"
 	scalingKeyQueryWindowOffset     = "query_window_offset"
+	scalingKeyMetricScope           = "metric_scope"
 	scalingKeyGroup                 = "group"
 	scalingKeyStrategy              = "strategy"
 	scalingKeyOnError               = "on_error"
@@ -164,6 +178,7 @@ var scalingCheckKeys = map[string]bool{
 	scalingKeyQuery:             true,
 	scalingKeyQueryWindow:       true,
 	scalingKeyQueryWindowOffset: true,
+	scalingKeyMetricScope:       true,
 	scalingKeyGroup:             true,
 	scalingKeyStrategy:          true,
 	scalingKeyOnError:           true,
@@ -262,6 +277,7 @@ func parseScalingCheck(name string, body map[string]interface{}) (*ScalingCheck,
 		{scalingKeySource, &c.Source},
 		{scalingKeyMetric, &c.Metric},
 		{scalingKeyQuery, &c.Query},
+		{scalingKeyMetricScope, &c.MetricScope},
 		{scalingKeyGroup, &c.Group},
 		{scalingKeyOnError, &c.OnError},
 	}
@@ -457,4 +473,13 @@ func ValidateScaleDuringDeployment(v string) error {
 	}
 	return fmt.Errorf("must be %q or %q, found %q",
 		ScaleDuringDeploymentNever, ScaleDuringDeploymentUpOnly, v)
+}
+
+// ValidateScalingMetricScope validates a metric_scope value.
+func ValidateScalingMetricScope(v string) error {
+	switch v {
+	case "", ScalingMetricScopeInstance, ScalingMetricScopeGroup:
+		return nil
+	}
+	return fmt.Errorf("must be %q or %q, found %q", ScalingMetricScopeInstance, ScalingMetricScopeGroup, v)
 }

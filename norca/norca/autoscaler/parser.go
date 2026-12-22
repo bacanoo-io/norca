@@ -158,6 +158,7 @@ func parseCheck(c interface{}) *sdk.ScalingPolicyCheck {
 	}
 	on_error, _ := checkMap[keyOnError].(string)
 	group, _ := checkMap[keyGroup].(string)
+	metricScope, _ := checkMap[keyMetricScope].(string)
 
 	// Parse query_window and query_window_offset ignoring errors since we
 	// assume policy has been validated.
@@ -180,6 +181,7 @@ func parseCheck(c interface{}) *sdk.ScalingPolicyCheck {
 		QueryWindow:       queryWindow,
 		QueryWindowOffset: queryWindowOffset,
 		QueryInstant:      queryInstant,
+		MetricScope:       metricScope,
 		Schedule:          parseSchedule(checkMap[keySchedule]),
 		Source:            source,
 		Strategy:          strategy,
@@ -324,6 +326,7 @@ const (
 	keyMetric             = "metric"
 	keyQueryWindow        = "query_window"
 	keyQueryWindowOffset  = "query_window_offset"
+	keyMetricScope        = "metric_scope"
 	keyEvaluationInterval = "evaluation_interval"
 	keyOnCheckError       = "on_check_error"
 	keyOnError            = "on_error"

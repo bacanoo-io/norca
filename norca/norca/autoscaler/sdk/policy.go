@@ -184,6 +184,10 @@ type ScalingPolicyCheck struct {
 	// this maps to the instant query API.
 	QueryInstant bool
 
+	// MetricScope says what the value is about: "instance" or "", a load per
+	// instance, or "group", a value about the whole group.
+	MetricScope string
+
 	// Schedule controls when the check has effect. When set, evaluations that
 	// happen outside the active window produce no effect for this check.
 	Schedule *ScalingPolicySchedule

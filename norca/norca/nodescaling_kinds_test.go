@@ -65,7 +65,20 @@ func TestNodeScalingKinds(t *testing.T) {
 	_, err = c.apply(nodeGroupObject("workers-dc-b", withRepair), nil, false, "")
 	must.NoError(t, err)
 
+	// What the value of a check is about.
+	withScope := func(scope any) map[string]any {
+		return map[string]any{"check": map[string]any{"wait": map[string]any{
+			"source": "prometheus", "query": "q", "metric_scope": scope,
+			"strategy": map[string]any{"threshold": map[string]any{"lower_bound": 30, "delta": 1}},
+		}}}
+	}
+	scoped := validNodeGroupSpec()
+	scoped["policy"] = withScope("group")
+	_, err = c.apply(nodeGroupObject("workers-dc-c", scoped), nil, false, "")
+	must.NoError(t, err)
+
 	invalid := map[string]func(map[string]any){
+		"bad metric scope":      func(sp map[string]any) { sp["policy"] = withScope("total") },
 		"min above max":         func(sp map[string]any) { sp["min"] = 11 },
 		"replicas above max":    func(sp map[string]any) { sp["replicas"] = 11 },
 		"replicas below min":    func(sp map[string]any) { sp["min"] = 3; sp["replicas"] = 2 },

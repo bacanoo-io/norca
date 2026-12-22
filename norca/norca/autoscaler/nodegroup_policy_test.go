@@ -241,3 +241,61 @@ func TestNodeGroupPolicy_ThresholdTrigger(t *testing.T) {
 		})
 	}
 }
+
+// metric_scope of a node group's check: of a source that cannot know what its
+// values are about it is used, and a key on the cluster capacity, which
+// nothing refused when the group was stored, is told instead of ignored.
+func TestNodeGroupPolicy_MetricScope(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tt := range []struct {
+		name          string
+		source, query string
+		scope         string
+		expected      []int64
+		message       string
+	}{
+		// 4 are asked for and 2 run: per instance the wait of 40 is 20.
+		{name: "left out", source: "fake", query: "q"},
+		{name: "instance", source: "fake", query: "q", scope: "instance"},
+		{name: "group", source: "fake", query: "q", scope: "group", expected: []int64{5}},
+		{
+			name: "cluster capacity", source: "norca", query: "cluster.cpu_allocated", scope: "group",
+			message: `"metric_scope" must be left out: the scope of the source "norca" is known`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			check := map[string]any{
+				"source": tt.source, "query": tt.query,
+				"strategy": map[string]any{"threshold": map[string]any{
+					"lower_bound": float64(30), "delta": float64(1), "within_bounds_trigger": float64(1)}},
+			}
+			if tt.scope != "" {
+				check["metric_scope"] = tt.scope
+			}
+			spec := nodeGroupSpec()
+			spec["enforce"] = true
+			spec["replicas"] = float64(4)
+			spec["policy"].(map[string]any)["check"] = map[string]any{"wait": check}
+			h, objects := nodeGroupHarness(t, spec)
+			h.apm.value = 40
+			h.deps.GaugeHistory = func(string, map[string]string, time.Time, time.Time) (float64, float64, int, error) {
+				return 40, 40, 4, nil
+			}
+			obj, err := h.store.CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", "workers-dc-a")
+			must.NoError(t, err)
+			obj = obj.Copy()
+			obj.Status = map[string]any{"replicas": float64(2)}
+			must.NoError(t, h.store.UpsertCustomObject(structs.MsgTypeTestSetup, 4100, obj, obj.ModifyIndex))
+			h.newRunner()
+
+			must.NoError(t, evaluateNodeGroup(t, h))
+			var got []int64
+			for _, r := range objects.requests() {
+				got = append(got, r.Replicas)
+			}
+			must.Eq(t, tt.expected, got)
+			must.StrContains(t, h.runner.status.get(nodeGroupPolicyPrefix+"workers-dc-a").Message, tt.message)
+		})
+	}
+}

@@ -54,6 +54,9 @@ type simGroup struct {
 	// beyond it stay pending, as work that waits for a node.
 	capacity int
 
+	// stuck is how many of the allocations placed next never run.
+	stuck int
+
 	allocs []*simAlloc
 
 	// seen is the number of scaling requests already checked by run, and
@@ -143,7 +146,12 @@ func (g *simGroup) reconcile() {
 	desired := g.desired()
 	for len(g.allocs) < desired {
 		id := g.h.addAlloc(structs.AllocClientStatusPending)
-		g.allocs = append(g.allocs, &simAlloc{id: id, runAt: now.Add(g.startDelay)})
+		runAt := now.Add(g.startDelay)
+		if g.stuck > 0 {
+			g.stuck--
+			runAt = now.Add(365 * 24 * time.Hour)
+		}
+		g.allocs = append(g.allocs, &simAlloc{id: id, runAt: runAt})
 	}
 	for len(g.allocs) > desired {
 		g.stop(len(g.allocs)-1, structs.AllocClientStatusComplete)
@@ -1241,4 +1249,226 @@ func TestRunner_Evaluate_StoredTriggerNeverMet(t *testing.T) {
 		must.NoError(t, h.evaluate())
 		must.Eq(t, []any{int64(1)}, aliasCounts(h))
 	})
+}
+
+// scopeHarness returns a harness whose group asks for desired instances and
+// runs running of them, with one check on a source that gives value.
+func scopeHarness(t *testing.T, desired, running int, value float64, check structs.ScalingCheck) *harness {
+	t.Helper()
+	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
+	h.apm.value = value
+	h.updatePolicy(func(p *structs.ScalingPolicy) {
+		typedTargetValue(p)
+		p.Min, p.Max = 0, 100
+		check.Name, check.Source, check.Query, check.QueryInstant = "c", "fake", "q", true
+		p.Checks = []*structs.ScalingCheck{&check}
+	})
+	existing, err := h.store.AllocsByJob(nil, h.job.Namespace, h.job.ID, false)
+	must.NoError(t, err)
+	for i, a := range existing {
+		if i >= running {
+			h.setClientStatus(a.ID, structs.AllocClientStatusComplete)
+		}
+	}
+	h.setCount(desired)
+	aliasSetRunning(h, running)
+	return h
+}
+
+// What the strategies ask for with each metric_scope, for a value that is a
+// load per instance, a latency and a total. The result is what the checks ask
+// for: a lower one may still be held.
+func TestRunner_Evaluate_MetricScope(t *testing.T) {
+	ci.Parallel(t)
+
+	const instance, group = structs.ScalingMetricScopeInstance, structs.ScalingMetricScopeGroup
+	targetValue := func(target string) structs.ScalingCheck {
+		return structs.ScalingCheck{Strategy: plugins.InternalStrategyTargetValue, StrategyConfig: map[string]string{"target": target}}
+	}
+	backlog := func(target string) structs.ScalingCheck {
+		return structs.ScalingCheck{Strategy: plugins.InternalStrategyBacklog, StrategyConfig: map[string]string{"target": target}}
+	}
+	above := func(bound string) structs.ScalingCheck {
+		return structs.ScalingCheck{Strategy: plugins.InternalStrategyThreshold, StrategyConfig: map[string]string{"lower_bound": bound, "delta": "1"}}
+	}
+
+	tests := []struct {
+		name             string
+		check            structs.ScalingCheck
+		desired, running int
+		value            float64
+		// expected is the count asked for with each scope.
+		instance, group int64
+	}{
+		// A latency of 0.4 s against a bound of 0.35 s, 9 asked for and 5
+		// running. On the 9 it is taken as 0.4 x 5 / 9 = 0.22 s, though a
+		// request takes no less time for the 4 that are missing.
+		{"threshold, a latency", above("0.35"), 9, 5, 0.4, 9, 10},
+		{"threshold, a latency, all run", above("0.35"), 9, 9, 0.4, 10, 10},
+		{"threshold, a queue, none runs", above("70"), 4, 0, 100, 4, 5},
+		{"threshold, a queue, none asked for", above("70"), 0, 0, 100, 1, 1},
+
+		// target-value multiplies the count by value / target. A latency at
+		// twice its target needs twice the instances that made it, 2 x 5 = 10,
+		// which are asked for already. As measured it is laid on the 10: 20.
+		{"target-value, a latency", targetValue("0.3"), 10, 5, 0.6, 10, 20},
+		{"target-value, a latency, all run", targetValue("0.3"), 10, 10, 0.6, 20, 20},
+
+		// A total of 100, 20 for each instance, needs 5 whatever runs.
+		// target-value gives 5 only from 0; from 5 it asks for 5 x 100 / 20.
+		{"target-value, a total, none asked for", targetValue("20"), 0, 0, 100, 5, 5},
+		{"target-value, a total, the 5 it needs", targetValue("20"), 5, 5, 100, 25, 25},
+		{"target-value, a total, none runs yet", targetValue("20"), 5, 0, 100, 5, 25},
+		{"backlog, a total, none asked for", backlog("20"), 0, 0, 100, 5, 5},
+		{"backlog, a total, the 5 it needs", backlog("20"), 5, 5, 100, 5, 5},
+		{"backlog, a total, none runs yet", backlog("20"), 5, 0, 100, 5, 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for scope, expected := range map[string]int64{"": tt.instance, instance: tt.instance, group: tt.group} {
+				check := tt.check
+				check.MetricScope = scope
+				h := scopeHarness(t, tt.desired, tt.running, tt.value, check)
+				must.NoError(t, h.evaluate())
+				status := aliasStatus(h)
+				got := int64(tt.desired)
+				if status.Direction != "none" {
+					got = status.Count
+				}
+				must.Eq(t, expected, got, must.Sprintf("metric_scope %q, status %+v", scope, status))
+				must.Eq(t, tt.value, status.Checks[0].Value, must.Sprint("the status shows the value as measured"))
+			}
+		})
+	}
+}
+
+// An application value is about whatever the application says: metric_scope
+// tells it, in a policy document as in a typed policy.
+func TestRunner_LoadCheckRunners_MetricScope(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tt := range []struct {
+		name          string
+		source, query string
+		scope         string
+		expected      valueScope
+	}{
+		{"source, left out", "fake", "q", "", valueScopeRunning},
+		{"source, instance", "fake", "q", "instance", valueScopeRunning},
+		{"source, group", "fake", "q", "group", valueScopeUnknown},
+		{"application value, left out", "", "app.latency", "", valueScopeWindow},
+		{"application value, instance", "", "app.latency", "instance", valueScopeWindow},
+		{"application value, group", "", "app.latency", "group", valueScopeUnknown},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			check := aliasCheck(tt.source, tt.query, plugins.InternalStrategyThreshold,
+				map[string]interface{}{"lower_bound": 1, "delta": 1})
+			if tt.scope != "" {
+				check["metric_scope"] = tt.scope
+			}
+			h := newHarness(t, structs.ScalingPolicyEngineBuiltin, aliasDoc(map[string]map[string]interface{}{"c": check}), nil)
+			aliasRunner(h, nil)
+			handle, ok := h.runner.handles[h.policyID()]
+			must.True(t, ok)
+			must.NotNil(t, handle.compiled)
+			must.Eq(t, tt.expected, handle.compiled.checkRunners[0].(*checkRunner).scope)
+			must.NoError(t, handle.compiled.checkRunners[0].(*checkRunner).fault)
+		})
+	}
+}
+
+// A threshold check with delta = 1 while instances start slowly or not at
+// all. The value falls with the instances that run, as CPU per instance and a
+// latency under a steady load do.
+//
+// Per instance (the default) the value is laid on the count that was asked
+// for, which bounds the count by what the load needs. A value about the group
+// stays above the bound until enough instances run: the count then grows by
+// one for each cooldown, and only the maximum of the policy ends it.
+func TestRunner_Evaluate_Simulation_Threshold(t *testing.T) {
+	ci.Parallel(t)
+
+	const cooldown5m, maxCount = 5 * time.Minute, 20
+	cpu := structs.ScalingCheck{Metric: MetricCPU}
+	latency := structs.ScalingCheck{Source: "fake", Query: "latency", QueryInstant: true}
+	latencyOfGroup := latency
+	latencyOfGroup.MetricScope = structs.ScalingMetricScopeGroup
+
+	tests := []struct {
+		name  string
+		check structs.ScalingCheck
+		// load is divided by the instances that run, bound is the lower
+		// bound of the check.
+		load       float64
+		bound      string
+		cooldown   time.Duration
+		startDelay time.Duration
+		// capacity is the most instances that ever run (0: no limit), and
+		// stuck how many of the new ones never start.
+		capacity, stuck int
+		expected        int
+	}{
+		// 190 on 3 is 63, below 70: the load needs 3. With a cooldown shorter
+		// than the window the average of the window still asks for one more.
+		{"cpu, defaults", cpu, 190, "70", cooldown5m, 40 * time.Second, 0, 0, 3},
+		{"cpu, short cooldown, slow start", cpu, 190, "70", 10 * time.Second, time.Minute, 0, 0, 4},
+		{"cpu, the new ones never start", cpu, 190, "70", cooldown5m, 0, 2, 0, 3},
+
+		// 0.8 on 4 is 0.2 s, below 0.25 s: the load needs 4. In one hour a
+		// cooldown of 5 minutes lets 12 changes through, so 2 become 14.
+		{"latency per instance, defaults", latency, 0.8, "0.25", cooldown5m, 40 * time.Second, 0, 0, 4},
+		{"latency per instance, the new ones never start", latency, 0.8, "0.25", cooldown5m, 0, 2, 0, 4},
+		{"latency of the group, defaults", latencyOfGroup, 0.8, "0.25", cooldown5m, 40 * time.Second, 0, 0, 4},
+		{"latency of the group, one never starts", latencyOfGroup, 0.8, "0.25", cooldown5m, 40 * time.Second, 0, 1, 5},
+		{"latency of the group, short cooldown, slow start", latencyOfGroup, 0.8, "0.25", 10 * time.Second, time.Minute, 0, 0, 10},
+		{"latency of the group, the new ones never start", latencyOfGroup, 0.8, "0.25", cooldown5m, 0, 2, 0, 14},
+		{"latency of the group, short cooldown, never start", latencyOfGroup, 0.8, "0.25", 10 * time.Second, 0, 2, 0, maxCount},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
+			collector := h.withUsage(time.Minute)
+			h.runner.host.apms["fake"] = h.apm
+			h.updatePolicy(func(p *structs.ScalingPolicy) {
+				typedTargetValue(p)
+				p.Max, p.Cooldown = maxCount, tt.cooldown
+				check := tt.check
+				check.Name, check.Strategy = "high", plugins.InternalStrategyThreshold
+				check.StrategyConfig = map[string]string{"lower_bound": tt.bound, "delta": "1"}
+				p.Checks = []*structs.ScalingCheck{&check}
+			})
+			g := newSimGroup(t, h, 2, tt.load)
+			g.startDelay, g.capacity, g.stuck = tt.startDelay, tt.capacity, tt.stuck
+			report := func() {
+				n := g.running()
+				collector.record(h.clock.Now(), usageReport(h.job.ID, "web", 10*n, tt.load/float64(n), 100))
+			}
+			for range 6 {
+				h.clock.Advance(simStep)
+				report()
+			}
+
+			start := h.clock.Now()
+			changes := 0
+			var last time.Duration
+			for h.clock.Now().Sub(start) < time.Hour {
+				g.reconcile()
+				report()
+				must.NoError(t, h.evaluate())
+				counts := g.counts()
+				if len(counts) > changes {
+					must.Eq(t, changes+3, counts[changes], must.Sprint("one more at a time"))
+					at := h.clock.Now().Sub(start)
+					if changes > 0 {
+						must.GreaterEq(t, tt.cooldown, at-last)
+					}
+					changes, last = len(counts), at
+				}
+				must.LessEq(t, maxCount, g.desired())
+				h.clock.Advance(simStep)
+			}
+			must.Eq(t, tt.expected, g.desired())
+		})
+	}
 }

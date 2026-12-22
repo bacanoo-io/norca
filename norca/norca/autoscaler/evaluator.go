@@ -782,19 +782,29 @@ func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, object *objectTarge
 		if driver == plugins.InternalStrategyPassThrough || driver == plugins.InternalStrategyBacklog {
 			scope = valueScopeUnknown
 		}
+		// The policy says that the value is about the whole group: it is used
+		// as measured, also when no instance runs.
+		if check.MetricScope == structs.ScalingMetricScopeGroup {
+			scope = valueScopeUnknown
+		}
 
-		// A policy stored before submission refused it: the check says at
-		// each evaluation why it does not act, instead of asking for no
-		// change for good.
-		var fault error
-		if driver == plugins.InternalStrategyThreshold {
+		writtenQuery := written[check]
+
+		// A policy stored before submission refused it, or a node group,
+		// whose checks are not validated: the check says at each evaluation
+		// why it does not act, instead of asking for no change for good.
+		query := writtenQuery
+		if query == "" {
+			query = check.Query
+		}
+		fault := checkMetricScope(check.MetricScope, check.Source, query, r.proc.nomadAPMs)
+		if fault == nil && driver == plugins.InternalStrategyThreshold {
 			fault = checkWithinBoundsTrigger(check.Strategy.Config, check.Source, check.QueryInstant, r.proc.nomadAPMs)
 		}
 		if fault != nil {
 			r.logger.Warn("a check of the policy can never act", "policy_id", policy.ID, "check", check.Name, "error", fault)
 		}
 
-		writtenQuery := written[check]
 		runners = append(runners, newCheckRunner(&CheckRunnerConfig{
 			Log: r.logger.Named("check_handler").With("policy_id", policy.ID, "check", check.Name,
 				"source", check.Source, "strategy", strategyName),

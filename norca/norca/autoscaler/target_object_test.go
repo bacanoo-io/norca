@@ -590,3 +590,39 @@ func TestAutoscaler_ObjectTargetMissingCheck(t *testing.T) {
 		})
 	}
 }
+
+// A check of a custom object with metric_scope = "group" uses the value as
+// measured: 8 replicas are asked for and 4 are ready.
+func TestAutoscaler_ObjectTargetMetricScope(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tt := range []struct {
+		scope    string
+		expected []int64
+	}{{scope: ""}, {scope: "instance"}, {scope: "group", expected: []int64{9}}} {
+		t.Run("scope "+tt.scope, func(t *testing.T) {
+			check := aliasCheck("fake", "q", "threshold", map[string]interface{}{
+				"lower_bound": 0.3, "delta": 1, "within_bounds_trigger": 1})
+			if tt.scope != "" {
+				check["metric_scope"] = tt.scope
+			}
+			doc := objectTargetDoc("billing")
+			doc["check"] = []interface{}{map[string]interface{}{"latency": []interface{}{check}}}
+			h, objects := newObjectHarnessDoc(t, doc)
+			obj, err := h.store.CustomObjectByName(nil, "db.example.com", "PostgresCluster", h.job.Namespace, "billing")
+			must.NoError(t, err)
+			obj = obj.Copy()
+			obj.Spec["replicas"] = float64(8)
+			obj.Status = map[string]any{"readyReplicas": float64(4)}
+			must.NoError(t, h.store.UpsertCustomObject(structs.MsgTypeTestSetup, 4100, obj, obj.ModifyIndex))
+			h.apm.value = 0.4
+
+			must.NoError(t, h.evaluate())
+			var got []int64
+			for _, r := range objects.requests() {
+				got = append(got, r.Replicas)
+			}
+			must.Eq(t, tt.expected, got, must.Sprintf("status %+v", aliasStatus(h)))
+		})
+	}
+}

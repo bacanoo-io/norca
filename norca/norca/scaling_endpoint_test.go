@@ -362,3 +362,52 @@ func TestScalingEndpoint_ListPolicies_Blocking(t *testing.T) {
 	require.Len(resp.Policies, 2)
 	require.ElementsMatch([]string{p1.ID, p2.ID}, []string{resp.Policies[0].ID, resp.Policies[1].ID})
 }
+
+// metric_scope of a policy document is there when the policy is read back, and
+// one that was left out stays left out.
+func TestScalingEndpoint_GetPolicy_MetricScope(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, testAutoscalerConfig)
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	job, policy := mock.JobWithScalingPolicy()
+	policy.Policy = map[string]interface{}{
+		"check": []interface{}{map[string]interface{}{
+			"latency": []interface{}{map[string]interface{}{
+				"metric": "app.latency", "metric_scope": "group", "strategy": "threshold", "lower_bound": 0.3, "delta": 1,
+			}},
+			"load": []interface{}{map[string]interface{}{
+				"metric": "norca.cpu", "strategy": "target-value", "target": 70,
+			}},
+		}},
+	}
+	job.TaskGroups[0].Metrics = &structs.TaskGroupMetrics{Port: "http", Include: []string{"latency"}}
+	register := &structs.JobRegisterRequest{
+		Job:          job,
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace},
+	}
+	require.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Register", register, &structs.JobRegisterResponse{}))
+
+	stored, err := s1.State().ScalingPoliciesByJob(nil, job.Namespace, job.ID, "")
+	require.NoError(t, err)
+	raw := stored.Next()
+	require.NotNil(t, raw)
+	get := &structs.ScalingPolicySpecificRequest{
+		ID:           raw.(*structs.ScalingPolicy).ID,
+		QueryOptions: structs.QueryOptions{Region: "global"},
+	}
+	var resp structs.SingleScalingPolicyResponse
+	require.NoError(t, msgpackrpc.CallWithCodec(codec, "Scaling.GetPolicy", get, &resp))
+	require.Len(t, resp.Policy.Checks, 2)
+	require.Equal(t, structs.ScalingMetricScopeGroup, resp.Policy.Checks[0].MetricScope)
+	require.Empty(t, resp.Policy.Checks[1].MetricScope)
+
+	// A built-in metric refuses the key.
+	check := policy.Policy["check"].([]interface{})[0].(map[string]interface{})["load"].([]interface{})[0].(map[string]interface{})
+	check["metric_scope"] = "group"
+	err = msgpackrpc.CallWithCodec(codec, "Job.Register", register, &structs.JobRegisterResponse{})
+	require.ErrorContains(t, err, `check[load]: "metric_scope" must be left out: the scope of "norca.cpu" is known`)
+}

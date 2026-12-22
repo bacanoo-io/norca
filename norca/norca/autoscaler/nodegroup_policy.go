@@ -157,8 +157,10 @@ func nodeGroupPolicy(obj *structs.CustomObject) (*structs.ScalingPolicy, error) 
 			if w != "" {
 				content["query_window"] = w
 			}
-			if onError := asString(check["on_error"]); onError != "" {
-				content["on_error"] = onError
+			for _, key := range []string{"on_error", "metric_scope"} {
+				if v := asString(check[key]); v != "" {
+					content[key] = v
+				}
 			}
 			for strategy, cfg := range asMap(check["strategy"]) {
 				content["strategy"] = block(strategy, asMap(cfg))

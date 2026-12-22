@@ -50,19 +50,48 @@ func onePointSource(source string, isInstant bool, nomadAPMs []string) string {
 	return ""
 }
 
-// triggerError is the error of a threshold check that asks for more data
-// points than its source gives.
-type triggerError struct {
-	trigger int64
-	// reason is the one onePointSource gave.
-	reason string
+// checkFaultError is the error of a check with a setting that does not fit its
+// source: it can never give a result.
+type checkFaultError struct{ msg string }
+
+func (e *checkFaultError) Error() string { return e.msg }
+
+// checkMetricScope returns a checkFaultError when a check has a metric_scope
+// although its source knows what the value is about. It is known for the
+// capacity of the cluster and for the built-in metrics, but not for a value
+// the application reports, which may be a load of the instance as well as a
+// latency. query is the metric or the query as the policy wrote it.
+func checkMetricScope(scope, source, query string, nomadAPMs []string) error {
+	if scope == "" {
+		return nil
+	}
+	fault := func(format string, args ...any) error {
+		return &checkFaultError{`"metric_scope" must be left out: ` + fmt.Sprintf(format, args...)}
+	}
+	if query == "" {
+		return fault("the check reads no value")
+	}
+	if source == plugins.InternalAPMNorca {
+		return fault("the scope of the source %q is known", source)
+	}
+	if source != "" && !slices.Contains(nomadAPMs, source) {
+		return nil
+	}
+	expr, _, suffixed, err := SplitGroupSuffix(query)
+	if err != nil {
+		// Reported as an invalid metric or query.
+		return nil
+	}
+	if ref, ok := parseMetricName(expr); !ok || ref.kind != metricApp {
+		return fault("the scope of %q is known", query)
+	}
+	if suffixed {
+		return fault("the value of a named group is always used as measured")
+	}
+	return nil
 }
 
-func (e *triggerError) Error() string {
-	return fmt.Sprintf("%q must be 1 or left out, found %d: %s", thresholdWithinBoundsTriggerConfigKey, e.trigger, e.reason)
-}
-
-// checkWithinBoundsTrigger returns a triggerError when the parameters of a
+// checkWithinBoundsTrigger returns a checkFaultError when the parameters of a
 // threshold check ask for more data points within the bounds than its source
 // gives. A trigger that is no number of 1 or more is left to the strategy.
 func checkWithinBoundsTrigger(config map[string]string, source string, isInstant bool, nomadAPMs []string) error {
@@ -74,7 +103,8 @@ func checkWithinBoundsTrigger(config map[string]string, source string, isInstant
 	if reason == "" {
 		return nil
 	}
-	return &triggerError{trigger: trigger, reason: reason}
+	return &checkFaultError{fmt.Sprintf("%q must be 1 or left out, found %d: %s",
+		thresholdWithinBoundsTriggerConfigKey, trigger, reason)}
 }
 
 // processor helps process policies and perform common actions on them when
