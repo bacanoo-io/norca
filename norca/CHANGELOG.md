@@ -400,6 +400,8 @@ BUG FIXES:
 
 * scaling: a check on a cluster metric with a `query_window` above 3 hours gets the mean of the sample intervals. It was the mean of 360 steps, which hold different numbers of intervals.
 
+* scaling: Submission of a job refuses a scaling policy of the built-in autoscaler with `evaluation_interval`, `cooldown` or `cooldown_on_scale_up` set to 0. It was accepted and meant the default, for `cooldown_on_scale_up` the `cooldown` of the policy. Leave the parameter out for that. A policy that is registered already works as before.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

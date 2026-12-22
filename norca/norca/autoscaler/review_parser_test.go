@@ -130,19 +130,26 @@ func TestReviewParser_Refused(t *testing.T) {
 	}
 }
 
-// A cooldown of 0 is refused, or it is none. It must not become another one.
+// A cooldown of 0 is refused: it would become another one.
 func TestReviewParser_CooldownOfZero(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-028", "cooldown_on_scale_up = \"0s\" is accepted and means the cooldown of the policy")
-	p, err := reviewDoc([]byte(`{"cooldown": "10m", "cooldown_on_scale_up": "0s",
-		"check": [{"c": [{"metric": "norca.cpu", "strategy": "target-value", "target": 70}]}]}`))
-	must.NoError(t, err)
-	if ValidatePolicy(p, nil) != nil {
-		return
+	for doc, want := range map[string]string{
+		`"cooldown": "10m", "cooldown_on_scale_up": "0s",`: "policy.cooldown_on_scale_up must be at least 10s, found 0",
+		`"cooldown": "0",`:             "policy.cooldown must be at least 10s, found 0",
+		`"evaluation_interval": "0s",`: "policy.evaluation_interval must be at least",
+		`"cooldown": "10m",`:           "",
+	} {
+		p, err := reviewDoc([]byte("{" + doc + `"check": [{"c": [{"metric": "norca.cpu", "strategy": "target-value", "target": 70}]}]}`))
+		must.NoError(t, err)
+		if err := ValidatePolicy(p, nil); want == "" {
+			must.NoError(t, err)
+		} else {
+			must.ErrorContains(t, err, want)
+		}
+		// One that was stored before is evaluated with the default, as it was.
+		_, err = reviewCompiler(t).compile(p)
+		must.NoError(t, err)
 	}
-	c, err := reviewCompiler(t).compile(p)
-	must.NoError(t, err)
-	must.Eq(t, 0, c.policy.CooldownOnScaleUp)
 }
 
 // The leader evaluates only policies with the target nomad-target or custom-object. A

@@ -152,6 +152,25 @@ func validatePolicy(p *structs.ScalingPolicy, cfg *Config, admission bool) error
 		mErr = multierror.Append(mErr, err)
 	}
 
+	// A written 0 is lost in the typed policy, where it means not set: it would
+	// become the default of the server, and for cooldown_on_scale_up the cooldown
+	// of the policy.
+	if admission {
+		for _, b := range []struct {
+			key   string
+			least time.Duration
+		}{
+			{keyEvaluationInterval, cfg.MinEvalInterval},
+			{keyCooldown, cfg.MinCooldown},
+			{keyCooldownOnScaleUp, cfg.MinCooldown},
+		} {
+			if isZeroDuration(p.Policy[b.key]) {
+				mErr = multierror.Append(mErr, fmt.Errorf("policy.%s must be at least %s, found 0 (leave it out for the default)",
+					b.key, max(b.least, time.Second)))
+			}
+		}
+	}
+
 	if tp.EvaluationInterval < 0 {
 		mErr = multierror.Append(mErr, errors.New("policy.evaluation_interval must not be negative"))
 	} else if admission && tp.EvaluationInterval != 0 && tp.EvaluationInterval < cfg.MinEvalInterval {
@@ -203,6 +222,23 @@ func validatePolicy(p *structs.ScalingPolicy, cfg *Config, admission bool) error
 	}
 
 	return mErr.ErrorOrNil()
+}
+
+// isZeroDuration reports whether a value of a policy document is a duration of
+// 0, a text or a number of nanoseconds. A value that is not set is none.
+func isZeroDuration(raw any) bool {
+	switch v := raw.(type) {
+	case string:
+		d, err := time.ParseDuration(v)
+		return err == nil && d == 0
+	case int:
+		return v == 0
+	case int64:
+		return v == 0
+	case float64:
+		return v == 0
+	}
+	return false
 }
 
 // validateTargetName returns an error for a target block the built-in
