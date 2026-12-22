@@ -145,6 +145,8 @@ func TestPlanApply_SeparateRuleOfThePart(t *testing.T) {
 			must.MapEmpty(t, result.NodeAllocation)
 			must.MapEmpty(t, result.NodeUpdate)
 			must.Eq(t, 1003, result.RefreshIndex)
+			// The node counts for the tracker of rejected nodes
+			must.Eq(t, []string{stops.ID}, result.RejectedNodes)
 		})
 	}
 }

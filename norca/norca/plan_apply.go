@@ -607,7 +607,7 @@ func evaluatePlan(pool *EvaluatePool, snap *state.StateSnapshot, plan *structs.P
 	if overQuota {
 		logger.Debug("the part of the plan that can be applied exceeds quota limit. Forcing state refresh",
 			"refresh_index", result.RefreshIndex)
-		return &structs.PlanResult{RefreshIndex: result.RefreshIndex}, nil
+		return &structs.PlanResult{RefreshIndex: result.RefreshIndex, RejectedNodes: result.RejectedNodes}, nil
 	}
 
 	// The same holds for the colocate and separate rules: a neighbour that
@@ -619,7 +619,7 @@ func evaluatePlan(pool *EvaluatePool, snap *state.StateSnapshot, plan *structs.P
 	if len(violations) > 0 {
 		logger.Debug("the part of the plan that can be applied breaks a required colocate or separate rule. Forcing state refresh",
 			"refresh_index", result.RefreshIndex, "placements", violations)
-		return &structs.PlanResult{RefreshIndex: result.RefreshIndex}, nil
+		return &structs.PlanResult{RefreshIndex: result.RefreshIndex, RejectedNodes: result.RejectedNodes}, nil
 	}
 	return result, nil
 }
