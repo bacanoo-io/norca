@@ -39,8 +39,9 @@ Usage: norca operator rebalancer move -node <node ID> [options]
   rebalancing; max_concurrent_drains when that many nodes of the region
   drain; unit_draining when another node of the unit drains; no_allocation
   when the node has no allocation to move; no_fit when an allocation fits no
-  other node within max_target_utilization; start_changed when the node
-  changed before the drain started. The kind and the reason are printed.
+  other node within max_target_utilization; start_changed when the node,
+  its allocations or their jobs changed before the drain started. The kind and
+  the reason are printed.
 
   Unlike a pass, a move skips the cooldown, the fragmentation threshold,
   max_candidate_utilization, the acceptance of the plan (min_improvement, and

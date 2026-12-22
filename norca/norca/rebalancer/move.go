@@ -51,7 +51,8 @@ type MoveRequest struct {
 //
 // A move skips the cooldown, the fragmentation threshold,
 // max_candidate_utilization, min_improvement and the skips of the unit; it
-// keeps every other check of a pass. It returns an error, and publishes
+// keeps every other check of a pass, also the one right before the write
+// (recheck). It returns an error, and publishes
 // nothing, when the rebalancer is not the leader's, the scope is not valid
 // or the node is not found (ErrNodeNotFound). Otherwise it returns the
 // result: a refusal (RefusalKind, Refusal) with one RebalanceSkipped, the
@@ -59,11 +60,12 @@ type MoveRequest struct {
 // RebalancePlanned and a RebalanceStarted. Every event carries the
 // requester and req.DryRun, and none is deduplicated.
 //
-// It waits for a running pass as long as ctx lets it; the budget of the
-// scheduler checks bounds that pass. Until the write starts, the loss of
-// leadership ends the move with ErrNotLeader.
+// A pass of the loop that plans stops for it at the next allocation, at most
+// maxPassStops times in a row; any other work of a pass it waits for, as long
+// as ctx lets it (lockForMove). Until the write starts, the loss of leadership
+// ends the move with ErrNotLeader.
 func (r *Rebalancer) Move(ctx context.Context, req MoveRequest) (*structs.RebalancerMoveResult, error) {
-	if !r.pass.LockContext(ctx) {
+	if !r.lockForMove(ctx) {
 		return nil, ctx.Err()
 	}
 	defer r.pass.Unlock()
@@ -117,6 +119,14 @@ func (r *Rebalancer) Move(ctx context.Context, req MoveRequest) (*structs.Rebala
 		return m.res, nil
 	}
 
+	check := &recheck{r: r, cfg: cfg, now: now, manual: true}
+	refusal, err = check.refusal(nv.Candidate)
+	if err != nil {
+		return nil, err
+	}
+	if refusal.Refused() {
+		return m.refuse(refusal.Kind, refusal.Reason), nil
+	}
 	if ctx.Err() != nil {
 		return nil, context.Cause(ctx)
 	}

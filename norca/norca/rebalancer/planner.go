@@ -28,6 +28,15 @@ const scoreEpsilon = 1e-9
 // a unit with, unless Planner.Budget is set: about 3 s of work.
 const maxUnitChecks = 100000
 
+// beginChecks is how many checks of the budget the start of the checks of an
+// allocation counts as. With colocate or separate rules, Simulation.Begin looks
+// through the allocations the rules may select: about 4 ms with 5000
+// allocations, against about 30 us for a check. So the budget bounds the time
+// of a pass with such rules too, and a candidate refused before its first check
+// is not free. Without rules Begin is cheap and this counts too much, which only
+// makes the pass a little shorter.
+const beginChecks = 100
+
 // maxNoFitReasons is how many reasons the refusal of an allocation that fits
 // no other node names.
 const maxNoFitReasons = 3
@@ -102,10 +111,17 @@ type Simulation interface {
 	Place(p scheduler.Placement)
 }
 
-// countedSimulation counts the checks of a simulation.
+// countedSimulation counts the checks of a simulation, each Begin as
+// beginChecks.
 type countedSimulation struct {
 	Simulation
 	checks int
+}
+
+// Begin implements Simulation.
+func (s *countedSimulation) Begin(a *Alloc) error {
+	s.checks += beginChecks
+	return s.Simulation.Begin(a)
 }
 
 // On implements Simulation.
@@ -171,7 +187,8 @@ type Planner struct {
 	NewSimulation func() Simulation
 
 	// Budget is how many scheduler checks Plan may start with; 0 is
-	// maxUnitChecks. A candidate starts only while budget is left, and then
+	// maxUnitChecks. The start of the checks of an allocation counts as
+	// beginChecks. A candidate starts only while budget is left, and then
 	// finishes; the first always starts.
 	Budget int
 
@@ -240,6 +257,11 @@ func (p *Planner) Plan(ctx context.Context, u *Unit) (*Plan, []Skip, error) {
 
 	budget, checks := cmp.Or(p.Budget, maxUnitChecks), 0
 	for _, c := range candidates {
+		// The cheap check picks the targets by CPU and memory only, so it can
+		// refuse a candidate the scheduler checks would accept: the scheduler
+		// may spread the allocations over other targets, where the last one
+		// still fits or the fragmentation falls. That errs on the safe side:
+		// a node is left alone, none is drained without the full check.
 		plan, refusal, err := p.evaluate(ctx, u, c.node, nil)
 		if err != nil {
 			return nil, nil, err

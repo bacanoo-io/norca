@@ -50,7 +50,7 @@ const (
 
 // The pins the snapshot adds to structs.TaskGroup.RebalancePins.
 const (
-	pinCSISingleNode        = "a CSI volume with single-node access"
+	pinCSISingle            = "a CSI volume with single-node or single-writer access"
 	pinCSIRequestedTopology = "a CSI volume with requested topologies only"
 	pinClientUnknown        = "client status unknown"
 )
@@ -79,6 +79,18 @@ type View struct {
 
 	// Nodes are all nodes of the state, by ID.
 	Nodes []*structs.Node
+}
+
+// node returns the node of a unit to plan, nil for none.
+func (v *View) node(id string) *Node {
+	for _, u := range v.Units {
+		for _, n := range u.Nodes {
+			if n.ID == id {
+				return n
+			}
+		}
+	}
+	return nil
 }
 
 // BuildView reads the units of the region from s: the schedulable nodes of
@@ -416,6 +428,7 @@ func (b *viewBuilder) alloc(a *structs.Allocation) (*Alloc, error) {
 		Stays:       a.Job != nil && a.Job.Type == structs.JobTypeSystem,
 		Narrow:      a.RebalanceNarrowed(current),
 		Datacenters: datacenters,
+		Current:     current,
 		Raw:         a,
 	}, nil
 }
@@ -642,10 +655,15 @@ func (b *viewBuilder) pin(a *Alloc) (string, error) {
 	return "", nil
 }
 
-// csiPin returns the pin of the CSI volumes of tg: a request with a
-// single-node access mode, whose claim is freed only after the allocation
-// stopped, or a volume whose topologies were requested but not returned by
-// the storage provider, as the scheduler checks only the returned ones.
+// csiPin returns the pin of the CSI volumes of tg:
+//
+//   - a claim that is freed only after the allocation stopped, so that the
+//     replacement would wait for it: any with a single-node access mode, and
+//     the only write claim of a multi-node-single-writer volume, when a holds
+//     it (structs.CSIVolume.HasFreeWriteClaims). A reader of such a volume
+//     moves freely;
+//   - a volume whose topologies were requested but not returned by the storage
+//     provider, as the scheduler checks only the returned ones.
 func (b *viewBuilder) csiPin(a *Alloc, tg *structs.TaskGroup) (string, error) {
 	for _, name := range slices.Sorted(maps.Keys(tg.Volumes)) {
 		req := tg.Volumes[name]
@@ -653,7 +671,7 @@ func (b *viewBuilder) csiPin(a *Alloc, tg *structs.TaskGroup) (string, error) {
 			continue
 		}
 		if strings.HasPrefix(string(req.AccessMode), singleNodeAccessMode) {
-			return pinCSISingleNode, nil
+			return pinCSISingle, nil
 		}
 		source := req.Source
 		if req.PerAlloc {
@@ -663,7 +681,13 @@ func (b *viewBuilder) csiPin(a *Alloc, tg *structs.TaskGroup) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if vol != nil && len(vol.Topologies) == 0 && vol.RequestedTopologies != nil &&
+		if vol == nil {
+			continue
+		}
+		if _, writes := vol.WriteClaims[a.ID]; writes && vol.AccessMode == structs.CSIVolumeAccessModeMultiNodeSingleWriter {
+			return pinCSISingle, nil
+		}
+		if len(vol.Topologies) == 0 && vol.RequestedTopologies != nil &&
 			len(vol.RequestedTopologies.Required)+len(vol.RequestedTopologies.Preferred) > 0 {
 			return pinCSIRequestedTopology, nil
 		}

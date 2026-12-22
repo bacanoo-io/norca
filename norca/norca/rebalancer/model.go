@@ -53,6 +53,10 @@ type Alloc struct {
 	// Datacenters are the datacenters of the job.
 	Datacenters []string
 
+	// Current is the current version of the job, which the scheduler places the
+	// replacement with; nil when the job is gone.
+	Current *structs.Job
+
 	// Raw is the allocation of the state.
 	Raw *structs.Allocation
 }

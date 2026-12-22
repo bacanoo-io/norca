@@ -395,6 +395,9 @@ func TestBuildView_Pins(t *testing.T) {
 			}}
 		}
 	}
+	claimBy := func(alloc string, mode structs.CSIVolumeClaimMode) map[string]*structs.CSIVolumeClaim {
+		return map[string]*structs.CSIVolumeClaim{uid(alloc): {AllocationID: uid(alloc), NodeID: uid("n-1"), Mode: mode}}
+	}
 	distinct := func(operand string) *structs.Constraint {
 		return &structs.Constraint{Operand: operand, LTarget: "${meta.rack}"}
 	}
@@ -429,7 +432,33 @@ func TestBuildView_Pins(t *testing.T) {
 		{
 			name: "CSI volume with single-node access",
 			job:  csi("vol", structs.CSIVolumeAccessModeSingleNodeWriter),
-			pin:  "a CSI volume with single-node access",
+			pin:  "a CSI volume with single-node or single-writer access",
+		},
+		{
+			name: "CSI volume with multi-node-single-writer access, the writer",
+			job:  csi("vol", structs.CSIVolumeAccessModeMultiNodeSingleWriter),
+			volume: &structs.CSIVolume{
+				ID: "vol", AccessMode: structs.CSIVolumeAccessModeMultiNodeSingleWriter,
+				WriteClaims: claimBy("a-1", structs.CSIVolumeClaimWrite),
+			},
+			pin: "a CSI volume with single-node or single-writer access",
+		},
+		{
+			name: "CSI volume with multi-node-single-writer access, a reader",
+			job:  csi("vol", structs.CSIVolumeAccessModeMultiNodeSingleWriter),
+			volume: &structs.CSIVolume{
+				ID: "vol", AccessMode: structs.CSIVolumeAccessModeMultiNodeSingleWriter,
+				ReadClaims:  claimBy("a-1", structs.CSIVolumeClaimRead),
+				WriteClaims: claimBy("a-2", structs.CSIVolumeClaimWrite),
+			},
+		},
+		{
+			name: "CSI volume with multi-node-multi-writer access, a writer",
+			job:  csi("vol", structs.CSIVolumeAccessModeMultiNodeMultiWriter),
+			volume: &structs.CSIVolume{
+				ID: "vol", AccessMode: structs.CSIVolumeAccessModeMultiNodeMultiWriter,
+				WriteClaims: claimBy("a-1", structs.CSIVolumeClaimWrite),
+			},
 		},
 		{
 			name:   "CSI volume with topologies",
@@ -535,6 +564,7 @@ func TestBuildView_Pins(t *testing.T) {
 			if tc.volume != nil {
 				vol := mock.CSIVolume(mock.CSIPlugin())
 				vol.ID, vol.Topologies, vol.RequestedTopologies = tc.volume.ID, tc.volume.Topologies, tc.volume.RequestedTopologies
+				vol.AccessMode, vol.ReadClaims, vol.WriteClaims = tc.volume.AccessMode, tc.volume.ReadClaims, tc.volume.WriteClaims
 				must.NoError(t, h.store.UpsertCSIVolume(h.next(), []*structs.CSIVolume{vol}))
 			}
 			return h

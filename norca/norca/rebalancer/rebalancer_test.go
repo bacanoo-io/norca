@@ -2243,11 +2243,12 @@ func TestRebalancer_MoveDuringSelfStop(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("no move in the probe")
 	}
-	// The probe of the loop the move started again finds the drain.
-	must.Wait(t, waitUntil(func() bool { return c.snapshots.Load() == 3 }))
+	// The probe of the loop the move started again finds the drain, on the
+	// snapshot after the two of the move.
+	must.Wait(t, waitUntil(func() bool { return c.snapshots.Load() == 4 }))
 	time.Sleep(200 * time.Millisecond)
 	must.True(t, r.Running(), must.Sprint("the loop stopped with the drain of the move running"))
-	must.Eq(t, int32(3), c.snapshots.Load())
+	must.Eq(t, int32(4), c.snapshots.Load())
 }
 
 // TestRebalancer_SetLeaderFalseWaitsForMove checks that losing leadership
@@ -2570,15 +2571,67 @@ func TestReconcile_PlansOnTheFreshSnapshot(t *testing.T) {
 	must.Eq(t, structs.NodeSchedulingEligible, restored.SchedulingEligibility)
 }
 
+// TestReconcile_ChecksOnTheFreshSnapshot checks that a pass that wrote gives
+// the scheduler checks the state after its writes: a port that was taken while
+// the pass restored a node leaves only one target, and on the state before it
+// the pass would plan another one.
+func TestReconcile_ChecksOnTheFreshSnapshot(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name  string
+		taken bool
+		want  []string // the possible targets
+	}{
+		{name: "ports free", want: []string{"n-2", "n-3"}},
+		{name: "ports taken during the restore", taken: true, want: []string{"x-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCtlHarness(t)
+			c.cfg.MinImprovement = 0
+			c.cfg.DryRun = false
+			restoredUnit(c)
+			c.updateJob(c.storedJob("job-n"), staticPort)
+			other := c.addJob("other", staticPort)
+			c.applier.during = map[string]func(){"MarkEligible": func() {
+				if tc.taken {
+					c.addAlloc("n-o2", "n-2", other, usePort)
+					c.addAlloc("n-o3", "n-3", other, usePort)
+				}
+			}}
+			c.start()
+
+			st := c.pass()
+
+			must.Len(t, 1, c.applier.CallsOf("MarkEligible"))
+			must.Len(t, 1, st.Plans, must.Sprintf("skips: %+v", st.Skips))
+			must.Len(t, 1, st.Plans[0].Moves)
+			must.SliceContains(t, tc.want, c.nodeName(st.Plans[0].Moves[0].TargetNodeID))
+		})
+	}
+}
+
+// nodeName returns the name of the stored node with the ID id.
+func (c *ctlHarness) nodeName(id string) string {
+	c.t.Helper()
+	n, err := c.store.NodeByID(nil, id)
+	must.NoError(c.t, err)
+	must.NotNil(c.t, n)
+	return n.Name
+}
+
+// usePort gives an allocation the static port of staticPort, and next to no
+// CPU and memory.
+func usePort(a *structs.Allocation) {
+	allocRes(10, 10)(a)
+	a.AllocatedResources.Shared.Ports = structs.AllocatedPorts{{Label: "http", Value: 8080, HostIP: "192.168.0.100"}}
+}
+
 // TestReconcile_LiftedPins checks a node with a static port: it drains when a
 // target has the port free, and is no_fit when every target uses it.
 func TestReconcile_LiftedPins(t *testing.T) {
 	ci.Parallel(t)
 
-	usePort := func(a *structs.Allocation) {
-		allocRes(10, 10)(a)
-		a.AllocatedResources.Shared.Ports = structs.AllocatedPorts{{Label: "http", Value: 8080, HostIP: "192.168.0.100"}}
-	}
 	setup := func(t *testing.T, occupied ...string) *ctlHarness {
 		c := newCtlHarness(t)
 		c.fragmentedUnit("default", "dc1", "n", 1000)
@@ -2738,6 +2791,37 @@ func TestReconcile_SimulationLimitTurns(t *testing.T) {
 		must.Eq(t, []string{"c-1", "c-2"}, turns(t, c, 2))
 	})
 
+	t.Run("a gone candidate is forgotten", func(t *testing.T) {
+		c := setup(t)
+		c.addNode("c-4", "default", "dc1")
+		c.addAlloc("a-4", "c-4", c.addJob("job-4", nowhere), allocRes(400, 400))
+		must.Eq(t, []string{"c-1", "c-2"}, turns(t, c, 2))
+		must.NoError(t, c.store.DeleteNode(structs.MsgTypeTestSetup, c.next(), []string{uid("c-1")}))
+		must.Eq(t, []string{"c-3"}, turns(t, c, 1))
+		key := unitKey{NodePool: "default", Datacenter: "dc1"}
+		must.Eq(t, map[string]bool{uid("c-2"): true, uid("c-3"): true}, c.r.simulated[key])
+	})
+
+	t.Run("kept while the unit is skipped by the view", func(t *testing.T) {
+		c := setup(t)
+		must.Eq(t, []string{"c-1"}, turns(t, c, 1))
+		c.operatorDrain("t-1", "ops", nil)
+		must.Eq(t, []string{""}, turns(t, c, 1))
+		c.completeDrain("t-1")
+		c.setEligibility("t-1", structs.NodeSchedulingEligible)
+		must.Eq(t, []string{"c-2"}, turns(t, c, 1))
+	})
+
+	t.Run("kept while the unit is below the threshold", func(t *testing.T) {
+		c := setup(t)
+		must.Eq(t, []string{"c-1"}, turns(t, c, 1))
+		threshold := c.r.cfg.FragmentationThreshold
+		c.r.cfg.FragmentationThreshold = 1
+		must.Eq(t, []string{""}, turns(t, c, 1))
+		c.r.cfg.FragmentationThreshold = threshold
+		must.Eq(t, []string{"c-2"}, turns(t, c, 1))
+	})
+
 	t.Run("forgotten on a new epoch", func(t *testing.T) {
 		c := setup(t)
 		must.Eq(t, []string{"c-1"}, turns(t, c, 1))
@@ -2757,6 +2841,61 @@ func TestReconcile_SimulationLimitTurns(t *testing.T) {
 		_, err = c.r.Reconcile(ctx, snap)
 		must.ErrorIs(t, err, context.Canceled)
 		must.Eq(t, []string{"c-2"}, turns(t, c, 1))
+	})
+}
+
+// TestReconcile_PlanWaitsForSlot checks that a plan found with the last of the
+// budget is found again by the next pass while it waits for a slot, and not
+// only after another round over the candidates before it.
+func TestReconcile_PlanWaitsForSlot(t *testing.T) {
+	ci.Parallel(t)
+
+	// setup runs the two passes that refuse c-1 and c-2.
+	setup := func(t *testing.T) *ctlHarness {
+		c := limitedUnit(t)
+		c.addNode("o-1", "other", "dc1")
+		must.Eq(t, "c-1", simulated(t, c.pass()))
+		must.Eq(t, "c-2", simulated(t, c.pass()))
+		return c
+	}
+	planned := func(t *testing.T, c *ctlHarness) string {
+		t.Helper()
+		st := c.pass()
+		must.Len(t, 1, st.Plans, must.Sprintf("skips: %+v", st.Skips))
+		return st.Plans[0].NodeName
+	}
+
+	t.Run("the slot is free later", func(t *testing.T) {
+		c := setup(t)
+		c.operatorDrain("o-1", "ops", nil)
+		must.Eq(t, "c-3", planned(t, c))
+		must.SliceEmpty(t, c.applier.Calls())
+		c.completeDrain("o-1")
+
+		must.Eq(t, "c-3", planned(t, c))
+
+		must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+		must.Eq(t, uid("c-3"), c.applier.CallsOf("StartDrain")[0].NodeID)
+	})
+
+	t.Run("dry_run", func(t *testing.T) {
+		c := setup(t)
+		c.r.cfg.DryRun = true
+		for range 3 {
+			must.Eq(t, "c-3", planned(t, c))
+		}
+	})
+
+	t.Run("a planned candidate refused before", func(t *testing.T) {
+		c := setup(t)
+		c.operatorDrain("o-1", "ops", nil)
+		c.updateJob(c.storedJob("job-2"), func(j *structs.Job) { j.Constraints = nil })
+		c.updateJob(c.storedJob("job-3"), nowhere)
+		c.r.unitChecks = 0
+		must.Eq(t, "c-2", planned(t, c), must.Sprint("c-3 and c-1 come first, and are refused"))
+		c.r.unitChecks = 1
+
+		must.Eq(t, "c-2", planned(t, c))
 	})
 }
 

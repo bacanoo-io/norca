@@ -988,7 +988,7 @@ func TestPlan_SimulationLimit(t *testing.T) {
 	t.Run("reached by the first candidate", func(t *testing.T) {
 		sim := &fakeSimulation{refuse: refuse}
 		p := sim.use(testPlanner(nil))
-		p.Budget = 5
+		p.Budget = 1
 
 		plan, skips := mustPlan(t, p, twoCandidates())
 
@@ -1008,6 +1008,36 @@ func TestPlan_SimulationLimit(t *testing.T) {
 		must.NotNil(t, plan)
 		must.Eq(t, "n5", plan.NodeID)
 		must.Eq(t, refused, skips[len(skips)-1])
+	})
+
+	// n4 costs the 8 checks and the start of the checks of a1 and a2, 100
+	// checks each.
+	t.Run("the start of the checks of an allocation counts", func(t *testing.T) {
+		for budget, want := range map[int]string{208: "", 209: "n5"} {
+			sim := &fakeSimulation{refuse: refuse}
+			p := sim.use(testPlanner(nil))
+			p.Budget = budget
+
+			plan, _ := mustPlan(t, p, twoCandidates())
+
+			got := ""
+			if plan != nil {
+				got = plan.NodeID
+			}
+			must.Eq(t, want, got, must.Sprintf("budget %d", budget))
+		}
+	})
+
+	t.Run("reached by a candidate refused before its first check", func(t *testing.T) {
+		sim := &fakeSimulation{begin: map[string]error{"a1": scheduler.ErrNoPlacement}}
+		p := sim.use(testPlanner(nil))
+		p.Budget = 100
+
+		plan, skips := mustPlan(t, p, twoCandidates())
+
+		must.Nil(t, plan)
+		must.SliceEmpty(t, sim.checks)
+		must.Eq(t, KindSimulationLimit, skips[len(skips)-1].Kind)
 	})
 }
 
