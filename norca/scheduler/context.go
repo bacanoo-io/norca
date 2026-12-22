@@ -5,6 +5,7 @@
 package scheduler
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 
@@ -268,12 +269,8 @@ type EvalEligibility struct {
 	// replacement of an earlier version is placed by the constraints of that one.
 	versions map[jobVersion]*classAnswers
 
-	// jobEscaped marks whether constraints have escaped at the job level.
-	jobEscaped bool
-
-	// tgEscapedConstraints is a map of task groups to whether constraints have
-	// escaped.
-	tgEscapedConstraints map[string]bool
+	// failed are the versions of which a placement found no node.
+	failed map[jobVersion]*classAnswers
 
 	// quotaReached marks that the quota limit has been reached for the given
 	// quota
@@ -292,6 +289,13 @@ type jobVersion struct {
 
 // classAnswers is what is known of the computed node classes for one version of a job.
 type classAnswers struct {
+	// jobEscaped marks whether constraints have escaped at the job level.
+	jobEscaped bool
+
+	// tgEscapedConstraints is a map of task groups to whether constraints have
+	// escaped.
+	tgEscapedConstraints map[string]bool
+
 	// job tracks the eligibility at the job level per computed node class.
 	job map[string]ComputedClassFeasibility
 
@@ -306,18 +310,19 @@ type classAnswers struct {
 
 func newClassAnswers() *classAnswers {
 	return &classAnswers{
-		job:         make(map[string]ComputedClassFeasibility),
-		taskGroups:  make(map[string]map[string]ComputedClassFeasibility),
-		deviceShort: make(map[string]map[string]bool),
+		tgEscapedConstraints: make(map[string]bool),
+		job:                  make(map[string]ComputedClassFeasibility),
+		taskGroups:           make(map[string]map[string]ComputedClassFeasibility),
+		deviceShort:          make(map[string]map[string]bool),
 	}
 }
 
 // NewEvalEligibility returns an eligibility tracker for the context of an evaluation.
 func NewEvalEligibility() *EvalEligibility {
 	return &EvalEligibility{
-		classAnswers:         newClassAnswers(),
-		versions:             make(map[jobVersion]*classAnswers),
-		tgEscapedConstraints: make(map[string]bool),
+		classAnswers: newClassAnswers(),
+		versions:     make(map[jobVersion]*classAnswers),
+		failed:       make(map[jobVersion]*classAnswers),
 	}
 }
 
@@ -325,17 +330,29 @@ func NewEvalEligibility() *EvalEligibility {
 // at the job and task group level. What is known of the node classes is that of
 // this version of the job.
 func (e *EvalEligibility) SetJob(job *structs.Job) {
+	_, e.classAnswers = e.answersFor(job)
+}
+
+// SetFailed records that a placement of this version of the job found no node, or
+// was not tried after such a one. The blocked evaluation waits for these versions.
+func (e *EvalEligibility) SetFailed(job *structs.Job) {
+	version, answers := e.answersFor(job)
+	e.failed[version] = answers
+}
+
+// answersFor returns what is known of the node classes for the version of the job.
+func (e *EvalEligibility) answersFor(job *structs.Job) (jobVersion, *classAnswers) {
 	version := jobVersion{id: job.NamespacedID(), createIndex: job.CreateIndex, version: job.Version}
-	if e.versions[version] == nil {
-		e.versions[version] = newClassAnswers()
+	if answers := e.versions[version]; answers != nil {
+		return version, answers
 	}
-	e.classAnswers = e.versions[version]
+	answers := newClassAnswers()
+	e.versions[version] = answers
 
 	// Determine whether the job has escaped constraints.
-	e.jobEscaped = len(structs.EscapedConstraints(job.Constraints)) != 0
+	answers.jobEscaped = len(structs.EscapedConstraints(job.Constraints)) != 0
 
 	// Determine the escaped constraints per task group.
-	clear(e.tgEscapedConstraints)
 	for _, tg := range job.TaskGroups {
 		// The slice belongs to the stored job: append must not write into it
 		constraints := slices.Clip(tg.Constraints)
@@ -343,18 +360,35 @@ func (e *EvalEligibility) SetJob(job *structs.Job) {
 			constraints = append(constraints, task.Constraints...)
 		}
 
-		e.tgEscapedConstraints[tg.Name] = len(structs.EscapedConstraints(constraints)) != 0
+		answers.tgEscapedConstraints[tg.Name] = len(structs.EscapedConstraints(constraints)) != 0
 	}
+	return version, answers
 }
 
-// HasEscaped returns whether any of the constraints in the passed job have
-// escaped computed node classes.
+// waiting returns the answers for the versions that the blocked evaluation is for:
+// those with a failed placement, or all when none failed.
+func (e *EvalEligibility) waiting() []*classAnswers {
+	switch {
+	case len(e.failed) > 0:
+		return slices.Collect(maps.Values(e.failed))
+	case len(e.versions) > 0:
+		return slices.Collect(maps.Values(e.versions))
+	}
+	return []*classAnswers{e.classAnswers}
+}
+
+// HasEscaped returns whether any of the constraints of the versions that wait
+// have escaped computed node classes.
 func (e *EvalEligibility) HasEscaped() bool {
-	if e.jobEscaped {
+	return slices.ContainsFunc(e.waiting(), (*classAnswers).hasEscaped)
+}
+
+func (a *classAnswers) hasEscaped() bool {
+	if a.jobEscaped {
 		return true
 	}
 
-	for _, escaped := range e.tgEscapedConstraints {
+	for _, escaped := range a.tgEscapedConstraints {
 		if escaped {
 			return true
 		}
@@ -364,12 +398,36 @@ func (e *EvalEligibility) HasEscaped() bool {
 }
 
 // GetClasses returns the tracked classes to their eligibility, across the job
-// and task groups.
+// and task groups. A class is eligible when it is so for one of the versions that
+// wait, and ineligible when it is so for all of them.
 func (e *EvalEligibility) GetClasses() map[string]bool {
+	elig := make(map[string]bool)
+	ineligible := make(map[string]int)
+	waiting := e.waiting()
+	for _, answers := range waiting {
+		for class, eligible := range answers.classes() {
+			if eligible {
+				elig[class] = true
+			} else {
+				ineligible[class]++
+			}
+		}
+	}
+	for class, versions := range ineligible {
+		if versions == len(waiting) {
+			elig[class] = false
+		}
+	}
+	return elig
+}
+
+// classes returns the tracked classes to their eligibility, across the job and the
+// task groups of one version.
+func (a *classAnswers) classes() map[string]bool {
 	elig := make(map[string]bool)
 
 	// Go through the task groups.
-	for _, classes := range e.taskGroups {
+	for _, classes := range a.taskGroups {
 		for class, feas := range classes {
 			switch feas {
 			case EvalComputedClassEligible:
@@ -386,7 +444,7 @@ func (e *EvalEligibility) GetClasses() map[string]bool {
 	}
 
 	// Go through the job.
-	for class, feas := range e.job {
+	for class, feas := range a.job {
 		switch feas {
 		case EvalComputedClassEligible:
 			// Only mark as eligible if it hasn't been marked before. This
@@ -424,24 +482,35 @@ func (e *EvalEligibility) SetNodesLeftOut() {
 // DeviceShortClasses returns the eligible classes of which no node seen had enough
 // healthy devices, for any of the task groups the class is eligible for.
 func (e *EvalEligibility) DeviceShortClasses() []string {
-	if len(e.deviceShort) == 0 || e.nodesLeftOut || e.HasEscaped() {
+	if e.nodesLeftOut || e.HasEscaped() {
 		return nil
 	}
+	waiting := e.waiting()
 	var short []string
-CLASSES:
 	for class, eligible := range e.GetClasses() {
-		if !eligible {
-			continue
+		if eligible && !slices.ContainsFunc(waiting, func(a *classAnswers) bool { return a.mayFit(class) }) {
+			short = append(short, class)
 		}
-		for tg, classes := range e.taskGroups {
-			if classes[class] == EvalComputedClassEligible && !e.deviceShort[tg][class] {
-				continue CLASSES
-			}
-		}
-		short = append(short, class)
 	}
 	slices.Sort(short)
 	return short
+}
+
+// mayFit returns whether a node of the class may take a task group of this version
+// without a change of its devices, also when that is not known.
+func (a *classAnswers) mayFit(class string) bool {
+	if a.job[class] == EvalComputedClassIneligible {
+		return false
+	}
+	known := false
+	for tg, classes := range a.taskGroups {
+		status, seen := classes[class]
+		if status == EvalComputedClassEligible && !a.deviceShort[tg][class] {
+			return true
+		}
+		known = known || seen
+	}
+	return !known
 }
 
 // JobStatus returns the eligibility status of the job.

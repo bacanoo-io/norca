@@ -650,6 +650,11 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				}
 			}
 
+			placedJob := s.job
+			if downgradedJob != nil {
+				placedJob = downgradedJob
+			}
+
 			// The placement hint of the allocation this placement replaces
 			// is a hard filter on the nodes of the replacement (Norca,
 			// rebalancer). A soft one is dropped below when no node meets
@@ -663,6 +668,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			if metric, ok := s.failedTGAllocs[tg.Name]; ok && coalescesFailure(s.failedTGHints[tg.Name], hintName, hintSoft) {
 				metric.CoalescedFailures += 1
 				metric.ExhaustResources(tg)
+				s.ctx.Eligibility().SetFailed(placedJob)
 				selects.failed(tg.Name)
 				continue
 			}
@@ -826,6 +832,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				s.ctx.Metrics().ExhaustResources(tg)
 
 				// Track the fact that we didn't find a placement
+				s.ctx.Eligibility().SetFailed(placedJob)
 				s.recordFailedPlacement(tg, s.ctx.Metrics(), hintName)
 				selects.failed(tg.Name)
 

@@ -100,7 +100,7 @@ BUG FIXES:
 
 * scheduler: A change of a job that is made in place, such as its `restart` block, stays in place on a node that has less than its allocations use, or that lost the device or the core of the allocation. Before, the allocation of a `system` job was stopped without a replacement, and a `service` job stayed on its earlier version. The constraints of the job are still checked.
 
-* scheduler: During a deployment that changes the constraints of a job, a lost allocation of the earlier version is replaced on the nodes that the earlier version can use. Before, a node class that the new version cannot use was left out for both.
+* scheduler: During a deployment that changes the constraints of a job, a lost allocation of the earlier version is replaced on the nodes that the earlier version can use. Before, a node class that the new version cannot use was left out for both. While none of them has room, the evaluation waits for the nodes that any of the waiting versions can use.
 
 * scheduler: A port that is added to `reserved_ports` of a client while an allocation has it no longer stops other work on the node. Before, a change of any other job there that is made in place, such as its `restart` block, stopped the allocation of a `system` job without a replacement, and a `service` job stayed on its earlier version. The same held for two running allocations with one port, one core or one device. New allocations still get none of them.
 
