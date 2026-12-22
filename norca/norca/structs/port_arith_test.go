@@ -238,6 +238,31 @@ func TestNetworkIndex_AssignPorts_OneAddressTwoNetworks(t *testing.T) {
 	must.Error(t, err, must.Sprintf("offer %v", offer))
 }
 
+// TestNetworkIndex_AssignPorts_OrderOfPorts: a network with one address and one with
+// that address and another have room for the same static port on both. The order of
+// the ports in the job does not matter, and it is the order of the offer.
+func TestNetworkIndex_AssignPorts_OrderOfPorts(t *testing.T) {
+	ci.Parallel(t)
+
+	n := sumNode()
+	n.NodeResources.NodeNetworks[0].Addresses = []NodeNetworkAddress{
+		{Alias: "default", Address: "10.0.0.1"}, {Alias: "public", Address: "10.0.0.1"}, {Alias: "public", Address: "10.0.0.2"}}
+	one := Port{Label: "one", Value: 8080, HostNetwork: "default"}
+	two := Port{Label: "two", Value: 8080, HostNetwork: "public"}
+	ips := map[string]string{"one": "10.0.0.1", "two": "10.0.0.2"}
+	for _, ports := range [][]Port{{one, two}, {two, one}} {
+		idx := NewNetworkIndex()
+		must.NoError(t, idx.SetNode(n))
+		offer, err := idx.AssignPorts(&NetworkResource{ReservedPorts: ports, DynamicPorts: []Port{{Label: "dyn", HostNetwork: "default"}}})
+		must.NoError(t, err, must.Sprintf("%s first", ports[0].Label))
+		must.Len(t, 3, offer)
+		for i, port := range ports {
+			must.Eq(t, AllocatedPortMapping{Label: port.Label, Value: 8080, HostIP: ips[port.Label]}, offer[i])
+		}
+		idx.Release()
+	}
+}
+
 func TestTaskGroup_ValidateNetworks_NegativeStaticPort(t *testing.T) {
 	ci.Parallel(t)
 

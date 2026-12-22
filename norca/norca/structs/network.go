@@ -565,15 +565,27 @@ func (idx *NetworkIndex) AssignPorts(ask *NetworkResource) (AllocatedPorts, erro
 	// index of host network name to slice of reserved ports, used during dynamic port assignment
 	reservedIdx := map[string][]Port{}
 
-	for _, port := range ask.ReservedPorts {
+	// An address can be in several host networks. The ports of a network with
+	// fewer addresses come first, as they have less to choose from. The offer has
+	// the order of the ask.
+	order := make([]int, len(ask.ReservedPorts))
+	for i, port := range ask.ReservedPorts {
+		order[i] = i
 		reservedIdx[port.HostNetwork] = append(reservedIdx[port.HostNetwork], port)
-
-		allocPort, err := idx.reservedPortMapping(port, offer)
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		return len(idx.HostNetworks[ask.ReservedPorts[a].HostNetwork]) - len(idx.HostNetworks[ask.ReservedPorts[b].HostNetwork])
+	})
+	reserved := make(AllocatedPorts, len(ask.ReservedPorts))
+	for _, i := range order {
+		allocPort, err := idx.reservedPortMapping(ask.ReservedPorts[i], reserved)
 		if err != nil {
 			return nil, err
 		}
-
-		offer = append(offer, *allocPort)
+		reserved[i] = *allocPort
+	}
+	for _, allocPort := range reserved {
+		offer = append(offer, allocPort)
 		portsInOffer = append(portsInOffer, allocPort.Value)
 	}
 
