@@ -172,6 +172,11 @@ type Client struct {
 	// at runtime it may be accessed outside of locks.
 	metaStatic map[string]string
 
+	// reservedCPU are the MHz of reserved.cpu in the configuration. The node
+	// reports those of its reserved cores when they are more. It is set once,
+	// before the fingerprinters run.
+	reservedCPU int64
+
 	logger    hclog.InterceptLogger
 	rpcLogger hclog.Logger
 
@@ -1671,6 +1676,7 @@ func (c *Client) setupNode() error {
 	if node.ReservedResources == nil {
 		node.ReservedResources = &structs.NodeReservedResources{}
 	}
+	c.reservedCPU = node.ReservedResources.Cpu.CpuShares
 	if node.Resources == nil {
 		node.Resources = &structs.Resources{}
 	}
@@ -1835,14 +1841,17 @@ func (c *Client) updateNodeFromFingerprint(response *fingerprint.FingerprintResp
 		}
 
 		// Report the MHz that the servers count as reserved: those of the
-		// reserved cores, when they are more than the configured ones
-		if reserved := newConfig.Node.ComparableReservedResources(); reserved != nil && newConfig.Node.ReservedResources != nil {
-			shares := reserved.Flattened.Cpu.CpuShares
-			if newConfig.Node.ReservedResources.Cpu.CpuShares < shares {
-				newConfig.Node.ReservedResources.Cpu.CpuShares = shares
-				if newConfig.Node.Reserved != nil {
-					newConfig.Node.Reserved.CPU = int(shares)
-				}
+		// reserved cores, when they are more than the configured ones. The
+		// total may have changed, so they are counted from the configuration.
+		if reserved := newConfig.Node.ReservedResources; reserved != nil {
+			before := reserved.Cpu.CpuShares
+			reserved.Cpu.CpuShares = c.reservedCPU
+			shares := newConfig.Node.ComparableReservedResources().Flattened.Cpu.CpuShares
+			reserved.Cpu.CpuShares = shares
+			if newConfig.Node.Reserved != nil {
+				newConfig.Node.Reserved.CPU = int(shares)
+			}
+			if shares != before {
 				nodeHasChanged = true
 			}
 		}
