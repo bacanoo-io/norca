@@ -12,6 +12,7 @@ import (
 	"time"
 
 	metrics "github.com/hashicorp/go-metrics"
+	"github.com/hashicorp/raft"
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/helper"
@@ -128,8 +129,8 @@ func (a *Alloc) movingAlloc(id string) (*structs.Allocation, error) {
 
 // writeMove writes the move of the allocation to the target and sets Moved and
 // EvalID of the result, or the refusal when something changed since the plan. It
-// returns the index of the write. An error may leave the outcome unknown: the
-// entry can still commit when the leadership is lost.
+// returns the index of the write. The error of a write that may still commit
+// says that the outcome is unknown.
 func (a *Alloc) writeMove(alloc *structs.Allocation, result *structs.AllocMoveResult, target *structs.AllocMoveTarget) (uint64, error) {
 	if hook := a.srv.config.allocMoveBeforeWrite; hook != nil {
 		hook()
@@ -153,6 +154,9 @@ func (a *Alloc) writeMove(alloc *structs.Allocation, result *structs.AllocMoveRe
 		return index, nil
 	case structs.IsErrUnknownAllocation(err):
 		return 0, structs.NewErrRPCCoded(http.StatusNotFound, err.Error())
+	case err != nil && moveOutcomeUnknown(err, index):
+		a.logger.Error("the outcome of the write of a move is unknown", "alloc_id", alloc.ID, "error", err)
+		return 0, fmt.Errorf("the outcome of the move is unknown, check the allocation: %w", err)
 	case err != nil:
 		a.logger.Error("AllocEvictRequest of a move failed", "alloc_id", alloc.ID, "error", err)
 		return 0, err
@@ -168,12 +172,44 @@ func (a *Alloc) writeMove(alloc *structs.Allocation, result *structs.AllocMoveRe
 	if err != nil {
 		return 0, err
 	}
-	if now != nil && now.TerminalStatus() {
-		refuse(rebalancer.AllocNotRunning(now))
-	} else {
-		refuse(rebalancer.AllocAlreadyMoving(alloc))
-	}
+	refuse(nothingWritten(now))
 	return index, nil
+}
+
+// moveOutcomeUnknown returns whether the entry of a write that failed with err
+// may still be applied. index is that of the entry, 0 when Raft did not apply it:
+// an applied entry that failed wrote nothing. Of the errors of Raft only those
+// listed say that the entry has no effect; the others, as a lost leadership or a
+// shutdown, leave it open.
+func moveOutcomeUnknown(err error, index uint64) bool {
+	if index != 0 {
+		return false
+	}
+	for _, noEffect := range []error{
+		raft.ErrNotLeader, raft.ErrEnqueueTimeout, raft.ErrLeadershipTransferInProgress, raft.ErrAbortedByRestore,
+	} {
+		if errors.Is(err, noEffect) {
+			return false
+		}
+	}
+	return true
+}
+
+// nothingWritten returns the refusal of a move whose write wrote nothing: the
+// allocation ended or was marked since the plan. now is the allocation after the
+// write, nil when it was garbage collected.
+func nothingWritten(now *structs.Allocation) rebalancer.Refusal {
+	switch {
+	case now == nil:
+		return rebalancer.Refusal{
+			Kind:   rebalancer.KindNotRunning,
+			Reason: "the allocation does not run: it was garbage collected",
+		}
+	case now.TerminalStatus():
+		return rebalancer.AllocNotRunning(now)
+	default:
+		return rebalancer.AllocAlreadyMoving(now)
+	}
 }
 
 // evictionEval returns the evaluation that places the replacement of an

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,11 +16,14 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/rebalancer"
 	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/hashicorp/go-hclog"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
+	"github.com/hashicorp/raft"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
 )
@@ -573,9 +577,21 @@ func TestAllocEndpoint_Move_DryRun(t *testing.T) {
 
 	nodes, alloc := allocMoveUnit(t, s)
 	sub := subscribeAll(t, s, structs.TopicRebalance)
+	// Only these tables: a new leader still writes others, as its root key.
+	indexes := func() map[string]uint64 {
+		out := map[string]uint64{}
+		for _, table := range []string{"allocs", "evals", "jobs", "nodes"} {
+			index, err := s.State().Index(table)
+			must.NoError(t, err)
+			out[table] = index
+		}
+		return out
+	}
+	before := indexes()
 
 	res, err := allocMove(t, s, "", &structs.AllocMoveRequest{AllocID: alloc.ID, NodeID: nodes[1].ID, DryRun: true})
 	must.NoError(t, err)
+	must.Eq(t, before, indexes())
 	must.Eq(t, "", res.RefusalKind, must.Sprint(res.Refusal))
 	must.True(t, res.DryRun)
 	must.False(t, res.Moved)
@@ -737,6 +753,126 @@ func TestAllocEndpoint_Move_Forward(t *testing.T) {
 	records := auditRecordsOf(sink.take(), "Alloc.Move")
 	must.Len(t, 1, records)
 	must.Eq[any](t, leader.config.NodeName, records[0]["server"])
+}
+
+// TestAllocEndpoint_Move_ForwardACL checks that the leader decides on a move that
+// a follower hands on with the token of the caller, and names the caller.
+func TestAllocEndpoint_Move_ForwardACL(t *testing.T) {
+	ci.Parallel(t)
+
+	sink := &auditSink{}
+	leader, follower, _ := rebalanceCluster(t, func(c *Config) {
+		c.ACLEnabled = true
+		c.NumSchedulers = 0
+		withAuditSink(sink)(c)
+	})
+	var boot structs.ACLTokenUpsertResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(rpcClient(t, leader), "ACL.Bootstrap",
+		&structs.ACLTokenBootstrapRequest{WriteRequest: structs.WriteRequest{Region: "global"}}, &boot))
+	must.Len(t, 1, boot.Tokens)
+	root := boot.Tokens[0]
+	readJob := aclTestToken(t, leader, root, "read-job", `namespace "default" { capabilities = ["read-job"] }`)
+	lifecycle := aclTestToken(t, leader, root, "lifecycle", `namespace "default" { capabilities = ["alloc-lifecycle"] }`)
+	nodes, alloc := allocMoveUnit(t, leader)
+	sub := subscribeAll(t, leader, structs.TopicRebalance)
+
+	sink.take()
+	for name, token := range map[string]string{"no token": "", "read-job": readJob.SecretID} {
+		_, err := allocMove(t, follower, token, &structs.AllocMoveRequest{AllocID: alloc.ID, NodeID: nodes[2].ID})
+		must.ErrorContains(t, err, structs.ErrPermissionDenied.Error(), must.Sprint(name))
+	}
+	notMoved(t, leader, alloc)
+
+	res, err := allocMove(t, follower, lifecycle.SecretID, &structs.AllocMoveRequest{AllocID: alloc.ID, NodeID: nodes[2].ID})
+	must.NoError(t, err)
+	must.True(t, res.Moved, must.Sprint(res.Refusal))
+	must.Eq(t, lifecycle.AccessorID, res.RequestedBy)
+	typ, ev := nextRebalanceEvent(t, sub)
+	must.Eq(t, structs.TypeRebalanceAllocMoved, typ)
+	must.Eq(t, lifecycle.AccessorID, ev.RequestedBy)
+
+	records := auditRecordsOf(sink.take(), "Alloc.Move")
+	must.Len(t, 3, records)
+	for i, result := range []string{"denied", "denied", "success"} {
+		must.Eq[any](t, leader.config.NodeName, records[i]["server"])
+		must.Eq[any](t, result, records[i]["result"])
+	}
+	must.Eq[any](t, lifecycle.AccessorID, records[2]["accessor_id"])
+}
+
+// TestAllocEndpoint_Move_OutcomeUnknown checks the error of a write that may
+// still commit: it says so, and neither the answer nor the log says that the move
+// failed.
+func TestAllocEndpoint_Move_OutcomeUnknown(t *testing.T) {
+	ci.Parallel(t)
+
+	logs := &syncBuffer{}
+	var s *Server
+	s, cleanup := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+		c.Logger = hclog.NewInterceptLogger(&hclog.LoggerOptions{Name: "server", Level: hclog.Info, Output: logs})
+		c.allocMoveBeforeWrite = func() { _ = s.raft.Shutdown().Error() }
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	nodes, alloc := allocMoveUnit(t, s)
+
+	_, err := allocMove(t, s, "", &structs.AllocMoveRequest{AllocID: alloc.ID, NodeID: nodes[1].ID})
+	must.EqError(t, err, "the outcome of the move is unknown, check the allocation: "+raft.ErrRaftShutdown.Error())
+
+	var line string
+	for l := range strings.Lines(logs.String()) {
+		if strings.Contains(l, "alloc_id="+alloc.ID) && strings.Contains(l, "outcome") {
+			line = l
+		}
+		must.StrNotContains(t, l, "of a move failed")
+	}
+	must.StrContains(t, line, raft.ErrRaftShutdown.Error())
+}
+
+// TestMoveOutcomeUnknown checks which errors of the write leave its outcome open.
+func TestMoveOutcomeUnknown(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name  string
+		err   error
+		index uint64
+		want  bool
+	}{
+		{"leadership lost", raft.ErrLeadershipLost, 0, true},
+		{"shutdown", raft.ErrRaftShutdown, 0, true},
+		{"log not stored on the leader", errors.New("no space left on device"), 0, true},
+		{"not the leader", raft.ErrNotLeader, 0, false},
+		{"not enqueued", raft.ErrEnqueueTimeout, 0, false},
+		{"leadership transfer", raft.ErrLeadershipTransferInProgress, 0, false},
+		{"snapshot restored", raft.ErrAbortedByRestore, 0, false},
+		{"refused by the state", errors.New("index error"), 7, false},
+	} {
+		must.Eq(t, tc.want, moveOutcomeUnknown(tc.err, tc.index), must.Sprint(tc.name))
+	}
+}
+
+// TestNothingWritten checks the refusal of a move whose write found the
+// allocation ended, collected or marked.
+func TestNothingWritten(t *testing.T) {
+	ci.Parallel(t)
+
+	planned := mock.Alloc()
+	ended := planned.Copy()
+	ended.ClientStatus = structs.AllocClientStatusComplete
+	marked := planned.Copy()
+	marked.DesiredTransition.Migrate = pointer.Of(true)
+
+	r := nothingWritten(ended)
+	must.Eq(t, rebalancer.KindNotRunning, r.Kind)
+	must.StrContains(t, r.Reason, "its client status is complete")
+	r = nothingWritten(nil)
+	must.Eq(t, rebalancer.KindNotRunning, r.Kind)
+	must.StrContains(t, r.Reason, "garbage collected")
+	r = nothingWritten(marked)
+	must.Eq(t, rebalancer.KindAlreadyMoving, r.Kind)
+	must.StrContains(t, r.Reason, planned.ID)
 }
 
 // TestAllocEndpoint_Move_Audit checks the audit record of a move and of a

@@ -54,9 +54,9 @@ type AllocMoveResult struct {
 	// something, and Moved when the move was written.
 	DryRun, Forced, Moved bool
 
-	// Warnings are what Force accepted, and what the checks cannot know. In a
-	// refused result they are everything Force would have to accept, and
-	// empty when it would not help.
+	// Warnings are what Force accepted, then what the checks cannot know. In a
+	// refused result they are everything Force would have to accept, then
+	// what the checks cannot know, and empty when Force would not help.
 	Warnings []string
 
 	// RequestedBy is the identity that asked, "anonymous" without one.

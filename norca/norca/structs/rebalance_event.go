@@ -101,10 +101,10 @@ type RebalanceEvent struct {
 	// DryRun is set when the rebalancer runs in dry-run mode and wrote
 	// nothing, and for every event of a manual move of a node or of an
 	// allocation asked as a dry run; the dry-run mode does not hold back the
-	// move of an allocation. On a
-	// RebalanceDatacenterChanged it is the mode of the pass that reports the
-	// change, not of the drain: it is also set for a replacement of a real
-	// drain when the dry-run mode was turned on after its start.
+	// move of an allocation. On a RebalanceDatacenterChanged it is the mode of
+	// the pass that reports the change, not of the drain: it is also set for a
+	// replacement of a real drain when the dry-run mode was turned on after
+	// its start.
 	DryRun bool
 
 	// RequestedBy is the identity that asked for a manual move of a node or of

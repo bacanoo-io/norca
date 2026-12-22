@@ -533,6 +533,26 @@ func TestPlanAllocMove_ForceShowsAll(t *testing.T) {
 	must.Eq(t, res.Warnings, forced.Warnings)
 }
 
+// TestPlanAllocMove_ForceShowsUnchecked checks that a refusal Force accepts also
+// says what the checks cannot know: after the move it is too late.
+func TestPlanAllocMove_ForceShowsUnchecked(t *testing.T) {
+	ci.Parallel(t)
+
+	h, _ := moveHarness(t, csiJob, func(j *structs.Job) { j.Type = structs.JobTypeBatch })
+	addCSIVolume(h, func(v *structs.CSIVolume) {
+		v.RequestedTopologies = &structs.CSITopologyRequest{Required: []*structs.CSITopology{csiTopology("n-1")}}
+	})
+
+	res := h.mustRefuseMove(KindBatchRestart, "a batch job")
+	must.Len(t, 2, res.Warnings)
+	must.Eq(t, res.Refusal, res.Warnings[0])
+	must.StrContains(t, res.Warnings[1], "CSI volume vol has requested topologies only")
+
+	forced, _ := h.mustMove(force)
+	must.True(t, forced.Forced)
+	must.Eq(t, res.Warnings, forced.Warnings)
+}
+
 // TestPlanAllocMove_Targets checks which node is chosen and what the hint of the
 // replacement is.
 func TestPlanAllocMove_Targets(t *testing.T) {
@@ -660,6 +680,48 @@ func TestPlanAllocMove_Scores(t *testing.T) {
 	must.SliceEmpty(t, res.Warnings)
 }
 
+// csiJob gives the group of a job the CSI volume vol.
+func csiJob(j *structs.Job) {
+	j.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"data": {
+		Name: "data", Type: structs.VolumeTypeCSI, Source: "vol",
+		AccessMode:     structs.CSIVolumeAccessModeSingleNodeWriter,
+		AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
+	}}
+}
+
+// csiTopology is the topology of one node.
+func csiTopology(node string) *structs.CSITopology {
+	return &structs.CSITopology{Segments: map[string]string{"node": node}}
+}
+
+// addCSIVolume stores the volume vol, changed by mut, whose only write claim a-1
+// holds, and the nodes n-1 to n-3 with its plugin.
+func addCSIVolume(h *viewHarness, mut func(*structs.CSIVolume)) {
+	h.t.Helper()
+	for _, name := range []string{"n-1", "n-2", "n-3"} {
+		h.addNode(name, "default", "dc1", func(n *structs.Node) {
+			n.CSINodePlugins = map[string]*structs.CSIInfo{"foo": {
+				PluginID: "foo", Healthy: true,
+				NodeInfo: &structs.CSINodeInfo{ID: n.ID, MaxVolumes: 10, AccessibleTopology: csiTopology(n.Name)},
+			}}
+		})
+	}
+	vol := structs.NewCSIVolume("vol", h.next())
+	vol.PluginID, vol.Namespace = "foo", structs.DefaultNamespace
+	vol.RequestedCapabilities = []*structs.CSIVolumeCapability{{
+		AccessMode:     structs.CSIVolumeAccessModeSingleNodeWriter,
+		AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
+	}}
+	mut(vol)
+	must.NoError(h.t, h.store.UpsertCSIVolume(h.next(), []*structs.CSIVolume{vol}))
+	must.NoError(h.t, h.store.CSIVolumeClaim(h.next(), vol.Namespace, vol.ID, &structs.CSIVolumeClaim{
+		AllocationID: uid("a-1"), NodeID: uid("n-1"), Mode: structs.CSIVolumeClaimWrite,
+		AccessMode:     structs.CSIVolumeAccessModeSingleNodeWriter,
+		AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
+		State:          structs.CSIVolumeClaimStateTaken,
+	}))
+}
+
 // TestPlanAllocMove_Feasibility checks that the checks of the scheduler refuse a
 // node when it is named, and leave it out when it is not: n-2 is refused, and n-3
 // is not.
@@ -671,41 +733,6 @@ func TestPlanAllocMove_Feasibility(t *testing.T) {
 		for i := 1; i <= 3; i++ {
 			h.addNode(fmt.Sprintf("n-%d", i), "default", "dc1", mut)
 		}
-	}
-	csiVolume := func(h *viewHarness, mut func(*structs.CSIVolume)) {
-		put(h, func(n *structs.Node) {
-			n.CSINodePlugins = map[string]*structs.CSIInfo{"foo": {
-				PluginID: "foo", Healthy: true,
-				NodeInfo: &structs.CSINodeInfo{ID: n.ID, MaxVolumes: 10, AccessibleTopology: &structs.CSITopology{
-					Segments: map[string]string{"node": n.Name},
-				}},
-			}}
-		})
-		vol := structs.NewCSIVolume("vol", h.next())
-		vol.PluginID, vol.Namespace = "foo", structs.DefaultNamespace
-		vol.RequestedCapabilities = []*structs.CSIVolumeCapability{{
-			AccessMode:     structs.CSIVolumeAccessModeSingleNodeWriter,
-			AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
-		}}
-		mut(vol)
-		must.NoError(h.t, h.store.UpsertCSIVolume(h.next(), []*structs.CSIVolume{vol}))
-		// The allocation holds the only write claim of the volume.
-		must.NoError(h.t, h.store.CSIVolumeClaim(h.next(), vol.Namespace, vol.ID, &structs.CSIVolumeClaim{
-			AllocationID: uid("a-1"), NodeID: uid("n-1"), Mode: structs.CSIVolumeClaimWrite,
-			AccessMode:     structs.CSIVolumeAccessModeSingleNodeWriter,
-			AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
-			State:          structs.CSIVolumeClaimStateTaken,
-		}))
-	}
-	csiJob := func(j *structs.Job) {
-		j.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"data": {
-			Name: "data", Type: structs.VolumeTypeCSI, Source: "vol",
-			AccessMode:     structs.CSIVolumeAccessModeSingleNodeWriter,
-			AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
-		}}
-	}
-	topology := func(node string) *structs.CSITopology {
-		return &structs.CSITopology{Segments: map[string]string{"node": node}}
 	}
 
 	cases := []struct {
@@ -768,8 +795,8 @@ func TestPlanAllocMove_Feasibility(t *testing.T) {
 			name: "CSI topology",
 			job:  csiJob,
 			setup: func(h *viewHarness, _ *structs.Job) {
-				csiVolume(h, func(v *structs.CSIVolume) {
-					v.Topologies = []*structs.CSITopology{topology("n-1"), topology("n-3")}
+				addCSIVolume(h, func(v *structs.CSIVolume) {
+					v.Topologies = []*structs.CSITopology{csiTopology("n-1"), csiTopology("n-3")}
 				})
 			},
 			reason: "did not meet topology requirement",
@@ -778,8 +805,8 @@ func TestPlanAllocMove_Feasibility(t *testing.T) {
 			name: "CSI topology that was requested only",
 			job:  csiJob,
 			setup: func(h *viewHarness, _ *structs.Job) {
-				csiVolume(h, func(v *structs.CSIVolume) {
-					v.RequestedTopologies = &structs.CSITopologyRequest{Required: []*structs.CSITopology{topology("n-1")}}
+				addCSIVolume(h, func(v *structs.CSIVolume) {
+					v.RequestedTopologies = &structs.CSITopologyRequest{Required: []*structs.CSITopology{csiTopology("n-1")}}
 				})
 				h.addNode("n-2", "default", "dc1")
 			},

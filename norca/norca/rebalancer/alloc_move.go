@@ -29,7 +29,7 @@ import (
 // The hint is a node, but for a move to another datacenter, where the scheduler
 // chooses the node. It is nil for a refusal, which is in the result: its kind,
 // its text and, when req.Force would help, in Warnings all that it would have to
-// accept. An error is an unknown allocation (structs.IsErrUnknownAllocation) or
+// accept, and what the checks cannot know. An error is an unknown allocation (structs.IsErrUnknownAllocation) or
 // node (ErrNodeNotFound), or a failed read.
 //
 // The operator named the allocation, so the settings of the rebalancer, the
@@ -189,13 +189,16 @@ func (m *allocMove) plan(logger hclog.Logger) (Refusal, error) {
 	for _, r := range forceable {
 		m.res.Warnings = append(m.res.Warnings, r.Reason)
 	}
+	unchecked, err := m.uncheckedTopologies()
+	if err != nil {
+		return Refusal{}, err
+	}
+	m.res.Warnings = append(m.res.Warnings, unchecked...)
 	if len(forceable) > 0 && !m.req.Force {
 		return forceable[0], nil
 	}
 	m.res.Forced = len(forceable) > 0
-	unchecked, err := m.uncheckedTopologies()
-	m.res.Warnings = append(m.res.Warnings, unchecked...)
-	return Refusal{}, err
+	return Refusal{}, nil
 }
 
 // unmovable returns the refusal of an allocation that does not run, that moves
