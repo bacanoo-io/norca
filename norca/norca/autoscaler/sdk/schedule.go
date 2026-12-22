@@ -54,6 +54,30 @@ func ValidateScalingPolicySchedule(s *ScalingPolicySchedule) error {
 	return nil
 }
 
+// CheckScheduleComes returns an error when the start or the end of a valid
+// schedule is a date that no year has, such as 30 February. It is for the
+// submission of a policy: one that is stored with such a start is not active.
+func CheckScheduleComes(s *ScalingPolicySchedule) error {
+	if s == nil {
+		return nil
+	}
+	for _, f := range []struct{ name, expr string }{{"start", s.Start}, {"end", s.End}} {
+		if f.expr == "" {
+			continue
+		}
+		expr, err := cronexpr.Parse(f.expr)
+		if err != nil {
+			return fmt.Errorf("%s: invalid cron expression: %w", f.name, err)
+		}
+		// A strict 5-field expression has no year, so what does not come in
+		// the years after any leap year never does.
+		if expr.Next(time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)).IsZero() {
+			return fmt.Errorf("%s: the time %q never comes", f.name, f.expr)
+		}
+	}
+	return nil
+}
+
 func validateCron5Field(expr string) error {
 	if len(strings.Fields(expr)) != 5 {
 		return fmt.Errorf("must use strict 5-field cron format")

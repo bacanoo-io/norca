@@ -85,7 +85,8 @@ func (s *compiledSchedule) activeAt(now time.Time) bool {
 
 	windowStart := nowUTC.Add(-s.duration).Add(time.Nanosecond)
 	nextStart := s.startExpr.Next(windowStart)
-	return !nextStart.After(nowUTC)
+	// Zero: the start never comes (30 February).
+	return !nextStart.IsZero() && !nextStart.After(nowUTC)
 }
 
 func lastOccurrenceAtOrBefore(expr *cronexpr.Expression, now time.Time) (time.Time, bool) {

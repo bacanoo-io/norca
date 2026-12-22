@@ -364,6 +364,8 @@ BUG FIXES:
 
 * scaling: `dry-run` in a `target "custom-object"` block of a scaling policy is no longer dropped: the object keeps its scale, and what would be done is written to its event log as `ScalingDryRun`. Before, the object was scaled. Such a dry run starts the cooldown, as that of a task group does.
 
+* scaling: A `schedule` with a `duration` whose `start` is a date no year has, such as `0 0 30 2 *`, no longer makes the policy, the check or the window of a node group always active: it is never active. Submission of a policy refuses a `start` or an `end` that never comes.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

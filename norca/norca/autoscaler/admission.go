@@ -195,7 +195,7 @@ func validatePolicy(p *structs.ScalingPolicy, cfg *Config, admission bool) error
 	}
 
 	// The schedule is only available in the untyped document.
-	if err := validateSchedules(p.Policy); err != nil {
+	if err := validateSchedules(p.Policy, admission); err != nil {
 		mErr = multierror.Append(mErr, err)
 	}
 
@@ -290,18 +290,25 @@ func validateTypedCheck(c *structs.ScalingCheck, cfg *Config, admission bool) er
 }
 
 // validateSchedules validates the schedule blocks of the untyped policy
-// document, at policy and check level.
-func validateSchedules(doc map[string]interface{}) error {
+// document, at policy and check level. A time that never comes is only refused
+// at admission: a stored schedule with one is not active.
+func validateSchedules(doc map[string]interface{}, admission bool) error {
+	validate := func(s *sdk.ScalingPolicySchedule) error {
+		if err := sdk.ValidateScalingPolicySchedule(s); err != nil || !admission {
+			return err
+		}
+		return sdk.CheckScheduleComes(s)
+	}
 	var mErr *multierror.Error
 	if s := parseSchedule(normalizeBlocks(doc[keySchedule])); s != nil {
-		if err := sdk.ValidateScalingPolicySchedule(s); err != nil {
+		if err := validate(s); err != nil {
 			mErr = multierror.Append(mErr, fmt.Errorf("policy.schedule: %w", err))
 		}
 	}
 	for name, raw := range parseBlocks(normalizeBlocks(doc[keyChecks])) {
 		check := parseBlock(normalizeBlocks(raw))
 		if s := parseSchedule(normalizeBlocks(check[keySchedule])); s != nil {
-			if err := sdk.ValidateScalingPolicySchedule(s); err != nil {
+			if err := validate(s); err != nil {
 				mErr = multierror.Append(mErr, fmt.Errorf("check[%s].schedule: %w", name, err))
 			}
 		}

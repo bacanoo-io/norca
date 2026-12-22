@@ -6,6 +6,7 @@ package autoscaler
 import (
 	"math/rand"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -493,18 +494,54 @@ func TestReviewScaling_ObjectDryRun(t *testing.T) {
 	}
 }
 
-// A schedule whose start never comes (30 February) is never active, or
-// refused.
+// A schedule whose start never comes (30 February) is refused at submission,
+// and never active when it is stored; the rest of a stored policy runs.
 func TestReviewScaling_ScheduleThatNeverStarts(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-005", "a schedule with a duration whose start never comes is always active")
-	s := &sdk.ScalingPolicySchedule{Start: "0 0 30 2 *", Duration: "1h"}
-	if sdk.ValidateScalingPolicySchedule(s) != nil {
-		return
+	for _, tt := range []struct {
+		schedule sdk.ScalingPolicySchedule
+		err      string
+		active   bool
+	}{
+		{schedule: sdk.ScalingPolicySchedule{Start: "0 0 30 2 *", Duration: "1h"}, err: `start: the time "0 0 30 2 *" never comes`},
+		{schedule: sdk.ScalingPolicySchedule{Start: "0 0 31 4,6 *", End: "0 1 * * *"}, err: "start: the time"},
+		// It would be active from its first start on, for good.
+		{schedule: sdk.ScalingPolicySchedule{Start: "0 0 * * *", End: "0 0 31 9 *"}, err: `end: the time "0 0 31 9 *" never comes`, active: true},
+		// A leap day comes, but not at noon of 1 July.
+		{schedule: sdk.ScalingPolicySchedule{Start: "0 0 29 2 *", Duration: "1h"}},
+		// The day of the month or that of the week: Wednesdays in February.
+		{schedule: sdk.ScalingPolicySchedule{Start: "0 12 30 2 Wed", Duration: "1h"}},
+		{schedule: sdk.ScalingPolicySchedule{Start: "0 12 * 7 Wed", Duration: "1h"}, active: true},
+	} {
+		must.NoError(t, sdk.ValidateScalingPolicySchedule(&tt.schedule))
+		c, err := compileSchedule(&tt.schedule)
+		must.NoError(t, err)
+		// A Wednesday.
+		must.Eq(t, tt.active, c.activeAt(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)), must.Sprintf("%+v", tt.schedule))
+
+		block := map[string]interface{}{"start": tt.schedule.Start}
+		if tt.schedule.End != "" {
+			block["end"] = tt.schedule.End
+		} else {
+			block["duration"] = tt.schedule.Duration
+		}
+		schedule := []interface{}{block}
+		inPolicy := targetValuePolicy(map[string]interface{}{"schedule": schedule})
+		inCheck := targetValuePolicy(nil)
+		cpu := inCheck["check"].([]interface{})[0].(map[string]interface{})["cpu"].([]interface{})
+		cpu[0].(map[string]interface{})["schedule"] = schedule
+		for _, doc := range []map[string]interface{}{inPolicy, inCheck} {
+			h := newHarness(t, structs.ScalingPolicyEngineBuiltin, doc, nil)
+			policy, err := h.store.ScalingPolicyByID(nil, h.policyID())
+			must.NoError(t, err)
+			// The source of the harness is not configured, which is refused too.
+			err = ValidatePolicy(policy, h.cfg)
+			must.Error(t, err)
+			must.Eq(t, tt.err != "", strings.Contains(err.Error(), "never comes"))
+			must.StrContains(t, err.Error(), tt.err)
+			must.NotNil(t, h.runner.handles[h.policyID()].compiled)
+		}
 	}
-	c, err := compileSchedule(s)
-	must.NoError(t, err)
-	must.False(t, c.activeAt(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)))
 }
 
 // 10 are asked for, 5 run (the others wait), each shows a latency of 0.4 s;
