@@ -199,18 +199,26 @@ func (c *Cluster) watched(job *structs.Job, tg *structs.TaskGroup, node *structs
 	}) {
 		return true
 	}
-	// The neighbour can run on a node of any class: only the reason counts
-	for _, kind := range []string{"colocate", "separate"} {
-		if !strings.HasPrefix(why, kind) {
-			continue
-		}
+	// The neighbour can run on a node of any class: only the reason counts. When
+	// both kinds of rules refuse the node, the scheduler names one of them, and it
+	// is enough to wait for that one.
+	separate, colocate := *tg, *tg
+	separate.Colocate, colocate.Separate = nil, nil
+	var kinds []string
+	if c.neighbourRefusal(node, job, &separate, skip, nil) != "" {
+		kinds = append(kinds, "separate {")
+	}
+	if c.neighbourRefusal(node, job, &colocate, skip, nil) != "" {
+		kinds = append(kinds, "colocate {")
+	}
+	if len(kinds) > 0 {
 		return slices.ContainsFunc(c.Evals, func(e *structs.Evaluation) bool {
 			failed := e.FailedTGAllocs[tg.Name]
 			if !waiting(e) || failed == nil {
 				return false
 			}
 			for reason := range failed.ConstraintFiltered {
-				if strings.HasPrefix(reason, kind+" {") {
+				if slices.ContainsFunc(kinds, func(kind string) bool { return strings.HasPrefix(reason, kind) }) {
 					return true
 				}
 			}

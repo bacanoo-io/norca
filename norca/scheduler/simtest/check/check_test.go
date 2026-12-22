@@ -413,6 +413,23 @@ func TestSettled(t *testing.T) {
 	full := func(w *world) {
 		w.n1.ReservedResources.Cpu.CpuShares = 950
 	}
+	// On n1 is the neighbour that one rule does not allow, and not the one that the
+	// other rule needs
+	twoRules := func(j *simtest.JobSpec) {
+		system(j)
+		j.Groups[0].Separate = []simtest.RuleSpec{{App: "other"}}
+		j.Groups[0].Colocate = []simtest.RuleSpec{{App: "db"}}
+	}
+	between := func(w *world) {
+		other := w.a1.Copy()
+		other.JobID, other.Job = "other", w.job.Copy()
+		other.Job.ID, other.Job.Meta = "other", map[string]string{"app": "other"}
+		w.Allocs = []*structs.Allocation{w.a0, other}
+	}
+	waitFor := func(w *world, reason string) {
+		block(w)
+		w.Evals[0].FailedTGAllocs = map[string]*structs.AllocMetric{"g": {ConstraintFiltered: map[string]int{reason + " {app=db}": 1}}}
+	}
 	runDeliberate(t, []deliberate{
 		{name: "correct"},
 		{name: "missing", wrong: drop, want: []string{"P9/forgotten", "P9/unplaced"}},
@@ -469,6 +486,22 @@ func TestSettled(t *testing.T) {
 			w.n0.Meta["zone"] = "z1"
 			drop(w)
 		}},
+		{name: "system missing because of two rules, waits for one", job: twoRules, wrong: func(w *world) {
+			between(w)
+			waitFor(w, "colocate")
+		}},
+		{name: "system missing because of two rules, nobody waits for one", job: twoRules, wrong: func(w *world) {
+			between(w)
+			waitFor(w, "missing drivers")
+		}, want: []string{"P9/forgotten"}},
+		{name: "system missing because of separate, waits for colocate", job: twoRules, wrong: func(w *world) {
+			between(w)
+			waitFor(w, "colocate")
+			db := w.a1.Copy()
+			db.ID, db.JobID, db.Job = "db", "db", w.job.Copy()
+			db.Job.ID, db.Job.Meta = "db", map[string]string{"app": "db"}
+			w.Allocs = append(w.Allocs, db)
+		}, want: []string{"P9/forgotten"}},
 		{name: "system old version", job: system, wrong: func(w *world) { old(w, w.a0) }, want: []string{"P9/unplaced"}},
 	}, func(w *world) []check.Violation { return check.Settled(w.Cluster) })
 }
