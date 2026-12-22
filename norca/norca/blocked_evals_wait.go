@@ -52,6 +52,14 @@ func separateWait(namespace string) blockedWait {
 	return blockedWait{kind: "separate", scope: namespace}
 }
 
+// separateRuleWait is the selector of the rule of a separateWait. UnblockSeparated reads
+// it to find those whose rule selects what ended.
+func separateRuleWait(namespace, selector string) blockedWait {
+	return blockedWait{blockedWaitSeparateRule, namespace, selector}
+}
+
+const blockedWaitSeparateRule = "separate rule"
+
 // volumeClaimReasons are the reasons the scheduler records for a node when the
 // claims of a CSI volume are in the way.
 var volumeClaimReasons = []string{
@@ -90,11 +98,11 @@ func blockedWaits(eval *structs.Evaluation) []blockedWait {
 			}
 		}
 	}
-	for _, namespace := range allocAffinityTargets(eval, structs.AllocAffinityKindColocate) {
-		out = append(out, colocateWait(namespace))
+	for _, target := range allocAffinityTargets(eval, structs.AllocAffinityKindColocate) {
+		out = append(out, colocateWait(target.namespace))
 	}
-	for _, namespace := range allocAffinityTargets(eval, structs.AllocAffinityKindSeparate) {
-		out = append(out, separateWait(namespace))
+	for _, target := range allocAffinityTargets(eval, structs.AllocAffinityKindSeparate) {
+		out = append(out, separateWait(target.namespace), separateRuleWait(target.namespace, target.selector))
 	}
 	slices.SortFunc(out, func(a, b blockedWait) int {
 		return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.scope, b.scope), strings.Compare(a.name, b.name))
@@ -131,17 +139,26 @@ func (b *BlockedEvals) UnblockWaiting(happened []blockedWait, index uint64) {
 	unblocked := make(map[*structs.Evaluation]string)
 	for _, wait := range happened {
 		b.waitIndexes[wait] = index
-		for id := range b.waiting[wait] {
-			wrapped, ok := b.captured[id]
-			if !ok {
-				wrapped = b.escaped[id]
-			}
-			unblocked[wrapped.eval] = wrapped.token
-			b.remove(wrapped.eval)
-		}
+		b.wake(wait, unblocked, nil)
 	}
 	if len(unblocked) > 0 {
 		b.evalBroker.EnqueueAll(unblocked)
+	}
+}
+
+// wake takes the evaluations that wait for the given thing out of the tracker and adds
+// them to unblocked, with a filter only those that it accepts. It is called with the
+// lock held.
+func (b *BlockedEvals) wake(wait blockedWait, unblocked map[*structs.Evaluation]string, filter func(wrappedEval) bool) {
+	for id := range b.waiting[wait] {
+		wrapped, ok := b.captured[id]
+		if !ok {
+			wrapped = b.escaped[id]
+		}
+		if filter == nil || filter(wrapped) {
+			unblocked[wrapped.eval] = wrapped.token
+			b.remove(wrapped.eval)
+		}
 	}
 }
 

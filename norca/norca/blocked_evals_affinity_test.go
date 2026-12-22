@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -28,10 +29,12 @@ func TestAllocAffinityTargets(t *testing.T) {
 		}},
 	}}
 	targets := allocAffinityTargets(eval, structs.AllocAffinityKindColocate)
-	must.SliceContainsAll(t, []string{"web", "data"}, targets)
 	must.Len(t, 2, targets)
-	must.Eq(t, []string{"web"}, allocAffinityTargets(eval, structs.AllocAffinityKindSeparate))
-	must.SliceEmpty(t, allocAffinityTargets(&structs.Evaluation{}, structs.AllocAffinityKindColocate))
+	must.True(t, slices.Contains(targets, allocAffinityTarget{"web", "app=db"}))
+	must.True(t, slices.Contains(targets, allocAffinityTarget{"data", "app=cache"}))
+	targets = allocAffinityTargets(eval, structs.AllocAffinityKindSeparate)
+	must.True(t, slices.Equal(targets, []allocAffinityTarget{{"web", "app=web"}}))
+	must.Len(t, 0, allocAffinityTargets(&structs.Evaluation{}, structs.AllocAffinityKindColocate))
 }
 
 // The namespace that is waited for is the one that the rule has for the scheduler, also
@@ -53,7 +56,9 @@ func TestAllocAffinityTargets_AsTheRule(t *testing.T) {
 		for _, kind := range []string{structs.AllocAffinityKindColocate, structs.AllocAffinityKindSeparate} {
 			eval := &structs.Evaluation{Namespace: "web", FailedTGAllocs: map[string]*structs.AllocMetric{
 				"g": {ConstraintFiltered: map[string]int{kind + " " + rule.String(): 1}}}}
-			must.Eq(t, []string{rule.TargetNamespace("web")}, allocAffinityTargets(eval, kind), must.Sprint(kind, rule))
+			targets := allocAffinityTargets(eval, kind)
+			must.Len(t, 1, targets)
+			must.Eq(t, rule.TargetNamespace("web"), targets[0].namespace, must.Sprint(kind, rule))
 		}
 	}
 }

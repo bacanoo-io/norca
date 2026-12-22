@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -467,6 +468,7 @@ func TestFSM_EndOfNeighbour_Unblocks(t *testing.T) {
 		})
 	}
 	const rule, elsewhere = "separate {app=db} by ${meta.rack}", "separate {data/app=db} by ${meta.rack}"
+	const others = "separate {app=web} by ${meta.rack}"
 	for _, tc := range []struct {
 		name, rule, was string
 		write           func(*structs.Allocation) (structs.MessageType, any)
@@ -478,6 +480,10 @@ func TestFSM_EndOfNeighbour_Unblocks(t *testing.T) {
 		{"runs", rule, "pending", report("running"), false},
 		{"unknown", rule, "running", report("unknown"), false},
 		{"reported again", rule, "complete", report("complete"), false},
+		{"another selector", others, "running", report("complete"), false},
+		{"another selector, stopped by a plan", others, "running", stop(""), false},
+		{"another value of the group", "separate {app=db,tier=job} by ${meta.rack}", "running", report("complete"), false},
+		{"the value of the group", "separate {app=db,tier=group} by ${meta.rack}", "running", report("complete"), true},
 		{"another namespace", elsewhere, "running", report("complete"), false},
 		{"another reason", "missing drivers", "running", report("complete"), false},
 		{"a colocate rule", "colocate {app=db} by ${meta.rack}", "running", report("complete"), false},
@@ -499,7 +505,8 @@ func TestFSM_EndOfNeighbour_Unblocks(t *testing.T) {
 			must.NoError(t, st.UpsertNode(structs.MsgTypeTestSetup, 10, node))
 			alloc := mock.Alloc()
 			alloc.NodeID, alloc.ClientStatus = node.ID, tc.was
-			alloc.Job.Meta = map[string]string{"app": "db", "example.com/role": "db"}
+			alloc.Job.Meta = map[string]string{"app": "db", "example.com/role": "db", "tier": "job"}
+			alloc.Job.TaskGroups[0].Meta = map[string]string{"tier": "group"}
 			must.NoError(t, st.UpsertJob(structs.MsgTypeTestSetup, 11, nil, alloc.Job))
 			must.NoError(t, st.UpsertAllocs(structs.MsgTypeTestSetup, 12, []*structs.Allocation{alloc}))
 
@@ -524,11 +531,47 @@ func TestFSM_EndOfNeighbour_Unblocks(t *testing.T) {
 			}
 			must.Eq(t, want, fsm.blockedEvals.Stats().TotalBlocked)
 
-			// One that was in the scheduler meanwhile does not wait either.
+			// One that was in the scheduler meanwhile does not wait either. What ended
+			// is not known any more, so another selector is tried once too.
 			late := eval.Copy()
 			late.ID, late.JobID, late.SnapshotIndex = "late", "late", 29
 			fsm.blockedEvals.Block(late)
-			must.Eq(t, 2*want, fsm.blockedEvals.Stats().TotalBlocked)
+			if !strings.Contains(tc.name, "another selector") && !strings.Contains(tc.name, "another value") {
+				want *= 2
+			}
+			must.Eq(t, want, fsm.blockedEvals.Stats().TotalBlocked)
 		})
 	}
+}
+
+// Many wait for the end of a neighbour, each with a rule of its own. The end of one wakes
+// those whose rule selects it, and an allocation without its job wakes them all.
+func TestBlockedEvals_UnblockSeparated(t *testing.T) {
+	ci.Parallel(t)
+	blocked, broker := testBlockedEvals(t)
+	for i := range 300 {
+		eval := mock.BlockedEval()
+		eval.JobID, eval.SnapshotIndex = fmt.Sprintf("job-%d", i), 100
+		eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {ConstraintFiltered: map[string]int{
+			fmt.Sprintf("separate {app=db-%d} by ${meta.rack}", i%100): 1}}}
+		blocked.Block(eval)
+	}
+	end := func(index uint64, app string) {
+		alloc := mock.Alloc()
+		alloc.Job.Meta = map[string]string{"app": app, "other": "x"}
+		if app == "" {
+			alloc.Job = nil
+		}
+		blocked.UnblockSeparated([]*structs.Allocation{alloc}, index)
+	}
+	end(101, "batch")
+	must.Eq(t, 300, blocked.Stats().TotalBlocked)
+	must.Eq(t, 0, broker.Stats().TotalReady)
+	end(102, "db-7")
+	must.Eq(t, 297, blocked.Stats().TotalBlocked)
+	must.Eq(t, 3, broker.Stats().TotalReady)
+	end(103, "")
+	must.Eq(t, 0, blocked.Stats().TotalBlocked)
+	must.Eq(t, 300, broker.Stats().TotalReady)
+	must.MapEmpty(t, blocked.waiting)
 }

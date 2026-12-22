@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -21,16 +22,19 @@ import (
 //
 // A required separate rule waits for the opposite, the end of an allocation that it
 // selects. With a scope wider than a node that one can run on a node whose class the
-// job excludes, so the room it leaves there wakes nobody. What ends in a namespace
-// unblocks the evaluations whose separate rules select allocations of it.
+// job excludes, so the room it leaves there wakes nobody. What ends unblocks the
+// evaluations with a separate rule that selects it.
 
-// allocAffinityTargets returns the namespaces of the required rules of the kind,
+// allocAffinityTarget is what a rule selects: the text of its selector, in a namespace.
+type allocAffinityTarget struct{ namespace, selector string }
+
+// allocAffinityTargets returns the targets of the required rules of the kind,
 // colocate or separate, that filtered out nodes for the evaluation, as its failed
 // placements record them: "colocate {ns/sel} by scope", or "colocate {sel} by scope"
 // for a rule on the namespace of its job.
-func allocAffinityTargets(eval *structs.Evaluation, kind string) []string {
+func allocAffinityTargets(eval *structs.Evaluation, kind string) []allocAffinityTarget {
 	prefix := kind + " "
-	var out []string
+	var out []allocAffinityTarget
 	for _, metric := range eval.FailedTGAllocs {
 		if metric == nil {
 			continue
@@ -40,12 +44,10 @@ func allocAffinityTargets(eval *structs.Evaluation, kind string) []string {
 			if !ok || !strings.HasPrefix(rule, "{") {
 				continue
 			}
-			ns, _ := structs.ParseAllocAffinityText(rule)
-			if ns == "" {
-				ns = eval.Namespace
-			}
-			if !slices.Contains(out, ns) {
-				out = append(out, ns)
+			namespace, selector := structs.ParseAllocAffinityText(rule)
+			target := allocAffinityTarget{cmp.Or(namespace, eval.Namespace), selector}
+			if !slices.Contains(out, target) {
+				out = append(out, target)
 			}
 		}
 	}
@@ -80,14 +82,66 @@ func (n *nomadFSM) unblockAllocAffinityForPlanResults(req *structs.ApplyPlanResu
 	n.blockedEvals.UnblockAllocAffinity(namespaces, index)
 }
 
+// UnblockSeparated unblocks the evaluations that wait for a required separate rule which
+// selects one of the allocations, which ended at the index. It is selected by the job
+// that it carries; without one it wakes all that wait in its namespace.
+func (b *BlockedEvals) UnblockSeparated(ended []*structs.Allocation, index uint64) {
+	if len(ended) == 0 {
+		return
+	}
+	b.l.Lock()
+	defer b.l.Unlock()
+	if !b.enabled {
+		return
+	}
+
+	// Allocations of one group of a version of a job are alike.
+	type group struct {
+		namespace, job, name string
+		modifyIndex          uint64
+	}
+	done := make(map[group]bool)
+	unblocked := make(map[*structs.Evaluation]string)
+	for _, alloc := range ended {
+		wait := separateWait(alloc.Namespace)
+		b.waitIndexes[wait] = index
+		if len(b.waiting[wait]) == 0 {
+			continue
+		}
+		var tg *structs.TaskGroup
+		if alloc.Job != nil {
+			tg = alloc.Job.LookupTaskGroup(alloc.TaskGroup)
+		}
+		if tg == nil {
+			b.wake(wait, unblocked, nil)
+			continue
+		}
+		key := group{alloc.Namespace, alloc.JobID, alloc.TaskGroup, alloc.Job.JobModifyIndex}
+		if done[key] {
+			continue
+		}
+		done[key] = true
+		pairs := structs.AllocAffinityPairs(alloc.Job.Meta, tg.Meta)
+		b.wake(wait, unblocked, func(w wrappedEval) bool {
+			return slices.ContainsFunc(w.waits, func(rule blockedWait) bool {
+				return rule.kind == blockedWaitSeparateRule && rule.scope == alloc.Namespace &&
+					structs.AllocAffinitySelectorMatches(rule.name, pairs)
+			})
+		})
+	}
+	if len(unblocked) > 0 {
+		b.evalBroker.EnqueueAll(unblocked)
+	}
+}
+
 // unblockSeparateForPlanResults unblocks the evaluations waiting for a required
-// separate rule on the namespaces of the allocations that the plan stops, preempts or
-// marks lost. No client reports the end of a lost one.
+// separate rule on the allocations that the plan stops, preempts or marks lost. No
+// client reports the end of a lost one.
 func (n *nomadFSM) unblockSeparateForPlanResults(req *structs.ApplyPlanResultsRequest, index uint64) {
 	if !n.blockedEvals.Enabled() {
 		return
 	}
-	var ended []blockedWait
+	var ended []*structs.Allocation
 	for _, id := range allocsEndedByPlan(req) {
 		alloc, err := n.state.AllocByID(nil, id)
 		if err != nil {
@@ -95,8 +149,8 @@ func (n *nomadFSM) unblockSeparateForPlanResults(req *structs.ApplyPlanResultsRe
 			continue
 		}
 		if alloc != nil {
-			ended = append(ended, separateWait(alloc.Namespace))
+			ended = append(ended, alloc)
 		}
 	}
-	n.blockedEvals.UnblockWaiting(ended, index)
+	n.blockedEvals.UnblockSeparated(ended, index)
 }

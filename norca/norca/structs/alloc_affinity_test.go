@@ -140,6 +140,38 @@ func TestParseAllocAffinityText(t *testing.T) {
 	}
 }
 
+// The text of a selector matches where the rule does. One that can be read in more than
+// one way matches when one of them does.
+func TestAllocAffinitySelectorMatches(t *testing.T) {
+	ci.Parallel(t)
+	job := map[string]string{"app": "db", "role": "main", "example.com/tier": "one", "list": "a,b=c"}
+	group := map[string]string{"role": "replica", "app.kind": "sql"}
+	pairs := AllocAffinityPairs(job, group)
+	for _, tc := range []struct {
+		selector map[string]string
+		matches  bool
+	}{
+		{map[string]string{"app": "db"}, true},
+		{map[string]string{"app": "d"}, false},
+		{map[string]string{"app": "dbx"}, false},
+		{map[string]string{"role": "main"}, false},
+		{map[string]string{"role": "replica"}, true},
+		{map[string]string{"app": "db", "role": "replica"}, true},
+		{map[string]string{"app": "db", "role": "main"}, false},
+		{map[string]string{"app": "db", "app.kind": "sql", "example.com/tier": "one", "role": "replica"}, true},
+		{map[string]string{"app": "db", "zone": "a"}, false},
+		{map[string]string{"zone": "a"}, false},
+		{map[string]string{"list": "a,b=c", "role": "replica"}, true},
+	} {
+		must.Eq(t, tc.matches, (&AllocAffinity{Selector: tc.selector}).Matches(job, group), must.Sprint(tc.selector))
+		_, text := ParseAllocAffinityText((&AllocAffinity{Selector: tc.selector}).String())
+		must.Eq(t, tc.matches, AllocAffinitySelectorMatches(text, pairs), must.Sprint(tc.selector))
+	}
+	for _, meta := range []map[string]string{{"a": "x,b=y"}, {"a": "x", "b": "y"}} {
+		must.True(t, AllocAffinitySelectorMatches("a=x,b=y", AllocAffinityPairs(meta, nil)), must.Sprint(meta))
+	}
+}
+
 func TestAllocAffinity_JobNamespaces(t *testing.T) {
 	ci.Parallel(t)
 

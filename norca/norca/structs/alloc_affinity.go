@@ -91,16 +91,7 @@ func (a *AllocAffinity) Equal(o *AllocAffinity) bool {
 // String returns a short, stable, human readable form of the rule, used in
 // placement metrics and log lines. ParseAllocAffinityText reads it back.
 func (a *AllocAffinity) String() string {
-	keys := make([]string, 0, len(a.Selector))
-	for k := range a.Selector {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	pairs := make([]string, len(keys))
-	for i, k := range keys {
-		pairs[i] = k + "=" + a.Selector[k]
-	}
-	sel := strings.Join(pairs, ",")
+	sel := strings.Join(allocAffinityPairs(a.Selector), ",")
 	if _, rest := cutAllocAffinityNamespace(sel); a.Namespace != "" || rest != sel {
 		// Without a namespace the slash stands for itself: a key of the selector
 		// could be read as one.
@@ -117,6 +108,49 @@ func ParseAllocAffinityText(text string) (namespace, selector string) {
 		text = text[:end]
 	}
 	return cutAllocAffinityNamespace(text)
+}
+
+// allocAffinityPairs returns the pairs of a selector or of meta in the order of
+// their keys.
+func allocAffinityPairs(meta map[string]string) []string {
+	pairs := make([]string, 0, len(meta))
+	for _, k := range slices.Sorted(maps.Keys(meta)) {
+		pairs = append(pairs, k+"="+meta[k])
+	}
+	return pairs
+}
+
+// AllocAffinityPairs returns the pairs of the meta of an allocation, for
+// AllocAffinitySelectorMatches. Task group meta overrides job meta for the same key.
+func AllocAffinityPairs(jobMeta, groupMeta map[string]string) []string {
+	merged := make(map[string]string, len(jobMeta)+len(groupMeta))
+	maps.Copy(merged, jobMeta)
+	maps.Copy(merged, groupMeta)
+	return allocAffinityPairs(merged)
+}
+
+// AllocAffinitySelectorMatches reports whether a rule with this text of a selector
+// selects the allocation with the pairs, as Matches does with the selector itself. A
+// value with a comma can make two selectors of one text: then one of them is enough.
+func AllocAffinitySelectorMatches(selector string, pairs []string) bool {
+	// The text is some of the pairs, in their order. ends are the places in it that
+	// the pairs so far can lead to.
+	ends := []int{0}
+	for _, pair := range pairs {
+		for _, end := range ends {
+			rest, ok := strings.CutPrefix(selector[end:], pair)
+			if ok && rest == "" {
+				return true
+			}
+			if !ok || rest[0] != ',' {
+				continue
+			}
+			if next := len(selector) - len(rest) + 1; !slices.Contains(ends, next) {
+				ends = append(ends, next)
+			}
+		}
+	}
+	return false
 }
 
 // cutAllocAffinityNamespace takes the namespace off the text of a selector. The part
