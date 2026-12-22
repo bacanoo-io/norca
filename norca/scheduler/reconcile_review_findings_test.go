@@ -420,6 +420,7 @@ func TestServiceSched_Review_TimeoutEvalWithLateClock(t *testing.T) {
 func TestServiceSched_Review_FollowupOfDelayedEval(t *testing.T) {
 	ci.Parallel(t)
 	h := NewHarness(t)
+	h.OptimizePlan(true)
 	for range 4 {
 		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), mock.Node()))
 	}
@@ -693,10 +694,11 @@ func TestReconciler_Review_FailedCanaryDoesNotHideLost(t *testing.T) {
 }
 
 // rvHarness returns a harness with the given number of nodes and job, and the
-// job as it is stored.
+// job as it is stored. It stores the plans as the servers do.
 func rvHarness(t *testing.T, nodes int, job *structs.Job) (*Harness, []*structs.Node, *structs.Job) {
 	t.Helper()
 	h := NewHarness(t)
+	h.OptimizePlan(true)
 	var list []*structs.Node
 	for range nodes {
 		n := mock.Node()
@@ -846,6 +848,30 @@ func TestServiceSched_Review_StopAfterDisconnectSecondEval(t *testing.T) {
 	must.Eq(t, []int{}, rvLive(t, h, job)[job.Version])
 	replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
 	must.Eq(t, []int{}, rvLive(t, h, job)[job.Version])
+}
+
+// A scale down has stopped web[1], and its client goes away before it stopped it:
+// it may run it for 95 seconds more. The scale up that comes with the loss waits
+// for that, like every evaluation after it, and one evaluation comes for the end.
+func TestServiceSched_Review_StoppedAndThenLostHolds(t *testing.T) {
+	ci.Parallel(t)
+	h, nodes, job := rvHarness(t, 2, rvJob(2, rvStopAfter(90*time.Second)))
+	kept, stopped := rvAlloc(job, 0), rvAlloc(job, 1)
+	kept.NodeID, stopped.NodeID = nodes[1].ID, nodes[0].ID
+	stopped.DesiredStatus = structs.AllocDesiredStatusStop
+	rvUpsert(t, h, kept, stopped)
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[0].ID,
+		structs.NodeStatusDown, time.Now().UnixNano(), nil))
+	for range 2 {
+		replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
+		must.Eq(t, []int{0}, rvLive(t, h, job)[job.Version])
+		must.Len(t, 1, h.CreateEvals)
+		must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), h.CreateEvals))
+	}
+	stored, err := h.State.AllocByID(nil, stopped.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.AllocClientStatusLost, stored.ClientStatus)
+	must.Eq(t, h.CreateEvals[0].ID, stored.FollowupEvalID)
 }
 
 // The evaluation that waits for the client was cancelled: another one takes its

@@ -679,20 +679,22 @@ func (a allocSet) delayByStopAfterClientDisconnect(now time.Time) (later []*dela
 	return later
 }
 
-// filterByClientStop returns the stopped allocations of the set that were lost and
-// that their clients may still run, because the time of
+// filterByClientStop returns the stopped allocations of the set that were lost, or
+// are with this plan, and that their clients may still run, because the time of
 // stop_after_client_disconnect is not over (Norca). One with a replacement is not
-// among them. The evaluation that waited for an allocation finds the time over
-// also when a second of it is left, like that of a rescheduling.
-func (a allocSet) filterByClientStop(now time.Time, evalID string) allocSet {
+// among them. The evaluation that waited for an allocation, and those that come
+// after it, find the time over also when a second of it is left, like that of a
+// rescheduling: the allocation is stored as lost a little after that evaluation
+// was made.
+func (a allocSet) filterByClientStop(tainted map[string]*structs.Node, now time.Time, evalID string) allocSet {
 	stopping := make(allocSet)
 	for id, alloc := range a {
-		if alloc.ClientStatus != structs.AllocClientStatusLost || !alloc.ServerTerminalStatus() ||
-			alloc.NextAllocation != "" || !alloc.ShouldClientStop() || !wasLost(alloc) {
+		stored := alloc.ClientStatus == structs.AllocClientStatusLost && alloc.ServerTerminalStatus() && wasLost(alloc)
+		if !stored && !stoppedGetsLost(alloc, tainted, now) || alloc.NextAllocation != "" || !alloc.ShouldClientStop() {
 			continue
 		}
 		left := alloc.WaitClientStop().Sub(now)
-		if left > rescheduleWindowSize || left > 0 && alloc.FollowupEvalID != evalID {
+		if left > rescheduleWindowSize || left > 0 && alloc.FollowupEvalID != evalID && alloc.FollowupEvalID != "" {
 			stopping[id] = alloc
 		}
 	}

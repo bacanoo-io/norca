@@ -953,31 +953,38 @@ func (c planChanges) adjustQueuedAllocations(logger log.Logger, result *structs.
 // pending/running/unknown state on tainted node to lost, but only for allocs
 // already DesiredStatus stop or evict. On a disconnected node those that ran with
 // max_client_disconnect stay as they are until that time is over at now.
+// (Norca) Those that the plan has already are left out.
 func updateNonTerminalAllocsToLost(plan *structs.Plan, tainted map[string]*structs.Node, allocs []*structs.Allocation, now time.Time) {
 	for _, alloc := range allocs {
-		node, ok := tainted[alloc.NodeID]
-		if !ok {
-			continue
-		}
-
-		// Only handle down nodes or nodes that are gone (node == nil), and
-		// (Norca) disconnected ones, which are like down for an allocation
-		// that does not wait for its client, or that did not run yet
-		waits := alloc.SupportsDisconnectedClients(true) && alloc.ClientStatus != structs.AllocClientStatusPending && !alloc.Expired(now)
-		if node != nil && node.Status != structs.NodeStatusDown &&
-			(node.Status != structs.NodeStatusDisconnected || waits) {
-			continue
-		}
-
-		// If the alloc is already correctly marked lost, we're done
-		if (alloc.DesiredStatus == structs.AllocDesiredStatusStop ||
-			alloc.DesiredStatus == structs.AllocDesiredStatusEvict) &&
-			(alloc.ClientStatus == structs.AllocClientStatusRunning ||
-				alloc.ClientStatus == structs.AllocClientStatusPending ||
-				alloc.ClientStatus == structs.AllocClientStatusUnknown) {
+		if stoppedGetsLost(alloc, tainted, now) && !slices.ContainsFunc(plan.NodeUpdate[alloc.NodeID],
+			func(stop *structs.Allocation) bool { return stop.ID == alloc.ID }) {
 			plan.AppendStoppedAlloc(alloc, allocLost, structs.AllocClientStatusLost, "")
 		}
 	}
+}
+
+// stoppedGetsLost returns whether the allocation was stopped by the servers, and
+// is lost now because its client is gone (Norca).
+func stoppedGetsLost(alloc *structs.Allocation, tainted map[string]*structs.Node, now time.Time) bool {
+	node, ok := tainted[alloc.NodeID]
+	if !ok {
+		return false
+	}
+
+	// Only handle down nodes or nodes that are gone (node == nil), and
+	// (Norca) disconnected ones, which are like down for an allocation
+	// that does not wait for its client, or that did not run yet
+	waits := alloc.SupportsDisconnectedClients(true) && alloc.ClientStatus != structs.AllocClientStatusPending && !alloc.Expired(now)
+	if node != nil && node.Status != structs.NodeStatusDown &&
+		(node.Status != structs.NodeStatusDisconnected || waits) {
+		return false
+	}
+
+	// If the alloc is already correctly marked lost, we're done
+	return alloc.ServerTerminalStatus() &&
+		(alloc.ClientStatus == structs.AllocClientStatusRunning ||
+			alloc.ClientStatus == structs.AllocClientStatusPending ||
+			alloc.ClientStatus == structs.AllocClientStatusUnknown)
 }
 
 // genericAllocUpdateFn is a factory for the scheduler to create an allocUpdateType

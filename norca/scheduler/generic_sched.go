@@ -441,10 +441,6 @@ func (s *GenericScheduler) computeJobAllocs() error {
 		reconciler.now = s.eval.WaitUntil
 	}
 
-	// Update the allocations which are in pending/running/unknown state on
-	// tainted nodes to lost, but only if the scheduler has already marked them
-	updateNonTerminalAllocsToLost(s.plan, tainted, allocs, reconciler.now)
-
 	results := reconciler.Compute()
 	s.logger.Debug("reconciled current state with desired state", "results", log.Fmt("%#v", results))
 
@@ -472,6 +468,10 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	for _, stop := range results.stop {
 		s.plan.AppendStoppedAlloc(stop.alloc, stop.statusDescription, stop.clientStatus, stop.followupEvalID)
 	}
+
+	// Update the allocations which are in pending/running/unknown state on
+	// tainted nodes to lost, but only if the scheduler has already marked them
+	updateNonTerminalAllocsToLost(s.plan, tainted, allocs, reconciler.now)
 
 	// Handle disconnect updates
 	for _, update := range allocSet(results.disconnectUpdates).nameOrder() {

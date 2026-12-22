@@ -439,7 +439,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	// (Norca) Lost allocations that were stopped by an evaluation before, and that
 	// their clients may still run: nothing takes their place yet, whatever
 	// evaluation runs and whatever version it is for.
-	stopping := all.filterByClientStop(a.now, a.evalID)
+	stopping := all.filterByClientStop(a.taintedNodes, a.now, a.evalID)
 
 	// Filter allocations that do not need to be considered because they are
 	// from an older job version and are terminal.
@@ -524,7 +524,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	lostLater = append(lostLater, unattended.delayByStopAfterClientDisconnect(a.now)...)
 	if len(lostLater) > 0 {
 		lostLaterEvals = a.createLostLaterEvals(lostLater, tg.Name)
-		a.markDelayed(unattended, "", allocLost, lostLaterEvals)
+		a.markDelayed(unattended, structs.AllocClientStatusLost, allocLost, lostLaterEvals)
 	}
 
 	// (Norca) Nothing of the group is placed now, so what is due to be

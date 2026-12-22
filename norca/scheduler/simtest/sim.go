@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"math/rand"
 	"slices"
 	"testing"
@@ -149,6 +150,9 @@ type Sim struct {
 	// stuck is set when the evaluations did not come to an end.
 	stuck bool
 
+	// lost maps the allocations that were lost to when they were.
+	lost map[string]check.Moment
+
 	// evals counts the evaluations made for each job, for their IDs.
 	evals map[string]int
 }
@@ -162,7 +166,7 @@ func newSim(r *Runner, s Scenario) *Sim {
 	}
 	sim := &Sim{
 		State: store, Scenario: s, Config: r.Config, t: r.t, trace: r.Trace, applier: r.NewApplier(), index: 10,
-		evals: map[string]int{}, blamed: map[check.JobKey]string{}, unwatched: map[unwatched]string{}, movedCores: map[string]bool{}, Report: Report{Known: map[string]int{}},
+		evals: map[string]int{}, blamed: map[check.JobKey]string{}, unwatched: map[unwatched]string{}, movedCores: map[string]bool{}, lost: map[string]check.Moment{}, Report: Report{Known: map[string]int{}},
 	}
 	sim.must(store.SchedulerSetConfig(sim.Next(), &structs.SchedulerConfiguration{
 		SchedulerAlgorithm: structs.SchedulerAlgorithm(cmp.Or(s.Cluster.Algorithm, "binpack")),
@@ -217,6 +221,12 @@ func (s *Sim) failed() bool { return s.stuck || len(s.Report.Violations) > 0 }
 func (s *Sim) Cluster() *check.Cluster {
 	c, err := Load(s.State)
 	s.must(err)
+	for _, a := range c.Allocs {
+		if _, known := s.lost[a.ID]; !known && a.ClientStatus == structs.AllocClientStatusLost {
+			s.lost[a.ID] = check.Moment{Time: time.Now(), Index: a.ModifyIndex}
+		}
+	}
+	c.Lost = maps.Clone(s.lost)
 	return c
 }
 
@@ -805,7 +815,11 @@ func stoppedAgain(seen *state.StateSnapshot, plan *structs.Plan) []check.Violati
 			if err != nil || a == nil || a.DesiredStatus != structs.AllocDesiredStatusStop && a.DesiredStatus != structs.AllocDesiredStatusEvict {
 				continue
 			}
-			// Making it lost is a change
+			// Making it lost is a change, and so is another evaluation that
+			// comes when its client has stopped it
+			if stop.FollowupEvalID != "" && stop.FollowupEvalID != a.FollowupEvalID {
+				continue
+			}
 			if stop.ClientStatus == "" || stop.ClientStatus == a.ClientStatus {
 				out = append(out, check.Violation{Rule: check.RuleCount, Check: "stopped-again", Namespace: a.Namespace, Job: a.JobID,
 					Group: a.TaskGroup, Alloc: a.Name, Detail: fmt.Sprintf("it is stopped already (%q) and is stopped again (%q)", a.DesiredDescription, stop.DesiredDescription)})

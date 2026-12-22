@@ -360,6 +360,8 @@ BUG FIXES:
 
 * scheduler: The replacement of a lost allocation waits for the whole time of `stop_after_client_disconnect` and the kill timeout. Any other evaluation of the job, or a new version of it, ended the wait, and two allocations could use an external resource at the same time. What failed in the group meanwhile keeps its reschedule attempts.
 
+* scheduler: The wait of `stop_after_client_disconnect` holds on a server for every evaluation of the job. The servers did not store when an allocation was lost, so the second evaluation after the loss placed another one. An allocation that a scale down has stopped, and whose client is lost before it ended it, is waited for as well.
+
 * scheduler: An allocation that was stopped while its client was disconnected is not stopped again, or replaced, when `max_client_disconnect` is over or the client comes back. It is marked lost then.
 
 * scheduler: An allocation whose client disconnects or comes back in the moment of an update or a scale down is stopped once and for all. The same plan could set it to run again, or lose the link to its replacement, and too many allocations ran.

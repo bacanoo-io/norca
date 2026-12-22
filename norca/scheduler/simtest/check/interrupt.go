@@ -84,27 +84,23 @@ func (c *Cluster) done(job *structs.Job, tg *structs.TaskGroup) (finished, gaveU
 // heldUntil returns until when no other allocation may take the place of a lost
 // one: its client may run it for the time of stop_after_client_disconnect, and
 // then has the kill timeout to end it.
-func heldUntil(a *structs.Allocation) time.Time {
-	tg := groupOf(a.Job, a.TaskGroup)
-	if a.ClientStatus != "lost" || tg == nil || tg.StopAfterClientDisconnect == nil {
+func (c *Cluster) heldUntil(a *structs.Allocation) time.Time {
+	tg, lost := groupOf(a.Job, a.TaskGroup), c.Lost[a.ID].Time
+	if a.ClientStatus != "lost" || lost.IsZero() || tg == nil || tg.StopAfterClientDisconnect == nil {
 		return time.Time{}
 	}
 	kill := 5 * time.Second
 	for _, t := range tg.Tasks {
 		kill = max(kill, t.KillTimeout)
 	}
-	for _, s := range a.AllocStates {
-		if s.Value == "lost" {
-			return s.Time.Add(*tg.StopAfterClientDisconnect + kill)
-		}
-	}
-	return time.Time{}
+	return lost.Add(*tg.StopAfterClientDisconnect + kill)
 }
 
 // Places checks the new allocations of one plan of a service or batch job: a
 // group gets none when the allocations that are known to run, those that did
 // their work and the places that are held for a client that may still run a lost
-// one are the count already.
+// one are the count already. One that takes the place of another in the same plan
+// is no more than before.
 func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation {
 	if job == nil || job.Stop || perNode(job) {
 		return nil
@@ -113,25 +109,35 @@ func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation
 	for _, a := range before.Allocs {
 		had[a.ID] = true
 	}
-	var out []Violation
-	for _, tg := range job.TaskGroups {
-		placed, running, held := 0, 0, 0
-		for _, a := range after.Allocs {
+	// One evaluation comes for several that were lost within a second
+	holds := map[string]bool{}
+	for _, a := range after.Allocs {
+		holds[a.ID] = a.NextAllocation == "" && after.heldUntil(a).After(now.Add(time.Second))
+	}
+	count := func(c *Cluster, tg *structs.TaskGroup) (placed, running, held int) {
+		for _, a := range c.Allocs {
 			if a.Namespace != job.Namespace || a.JobID != job.ID || a.TaskGroup != tg.Name {
 				continue
 			}
 			if !had[a.ID] {
 				placed++
 			}
-			if Live(a) && a.ClientStatus != "unknown" {
+			// One that failed has its place until it is replaced
+			failed := c == before && a.ClientStatus == "failed" && a.DesiredStatus == "run" && a.NextAllocation == ""
+			if Live(a) && a.ClientStatus != "unknown" || failed {
 				running++
-			}
-			if a.NextAllocation == "" && heldUntil(a).After(now) {
+			} else if holds[a.ID] {
 				held++
 			}
 		}
+		return placed, running, held
+	}
+	var out []Violation
+	for _, tg := range job.TaskGroups {
+		_, ran, waited := count(before, tg)
+		placed, running, held := count(after, tg)
 		finished, _ := after.done(job, tg)
-		if placed > 0 && running+finished+held > tg.Count {
+		if placed > 0 && running+finished+held > tg.Count && (held == 0 || running+held > ran+waited) {
 			out = append(out, Violation{Rule: RuleCount, Check: "places", Namespace: job.Namespace, Job: job.ID, Group: tg.Name,
 				Detail: fmt.Sprintf("%d placed, now %d run, %d finished and %d places are held, the count is %d", placed, running, finished, held, tg.Count)})
 		}
@@ -160,7 +166,8 @@ func Replacements(c *Cluster) []Violation {
 				Alloc: a.Name, Detail: fmt.Sprintf(format, args...)})
 		}
 		created := time.Unix(0, a.CreateTime)
-		if until := heldUntil(old); created.Before(until) {
+		// One that was replaced before it was lost is held by nobody
+		if until := c.heldUntil(old); created.Before(until) && a.CreateIndex >= c.Lost[old.ID].Index {
 			add("held", "its lost predecessor is replaced %s before its client has stopped it", until.Sub(created))
 		}
 		if !sameVersion(old, a.Job) {

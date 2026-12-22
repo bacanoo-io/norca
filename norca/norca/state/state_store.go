@@ -7546,6 +7546,16 @@ func (s *StateSnapshot) DenormalizeAllocationDiffSlice(allocDiffs []*structs.All
 			if allocDiff.ClientStatus != "" {
 				allocCopy.ClientStatus = allocDiff.ClientStatus
 			}
+			// (Norca) The diff does not have the time since when it is lost, on
+			// which stop_after_client_disconnect rests.
+			if allocCopy.ClientStatus == structs.AllocClientStatusLost &&
+				alloc.ClientStatus != structs.AllocClientStatusLost && allocDiff.ModifyTime != 0 {
+				allocCopy.AllocStates = append(slices.Clip(allocCopy.AllocStates), &structs.AllocState{
+					Field: structs.AllocStateFieldClientStatus,
+					Value: structs.AllocClientStatusLost,
+					Time:  time.Unix(0, allocDiff.ModifyTime).UTC(),
+				})
+			}
 			if allocDiff.FollowupEvalID != "" {
 				allocCopy.FollowupEvalID = allocDiff.FollowupEvalID
 			}

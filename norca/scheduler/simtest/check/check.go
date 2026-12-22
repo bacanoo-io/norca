@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -110,8 +111,18 @@ type Cluster struct {
 	Quotas     []*structs.QuotaSpec
 	Usages     map[string]*structs.QuotaUsage
 
+	// Lost maps the allocations that were lost to when they were. The caller
+	// noted it: the state may have it wrong.
+	Lost map[string]Moment
+
 	// Region is the region of the servers.
 	Region string
+}
+
+// Moment is a time and the index that the state had then.
+type Moment struct {
+	Time  time.Time
+	Index uint64
 }
 
 // JobKey identifies a job.
