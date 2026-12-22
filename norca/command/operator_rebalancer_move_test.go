@@ -6,6 +6,7 @@ package command
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/api"
@@ -81,11 +82,30 @@ func TestFormatRebalancerMove(t *testing.T) {
 	must.StrContains(t, out, "Dry run: would start")
 	must.StrContains(t, out, "0.700 -> 0.565, 1 allocations")
 	must.StrContains(t, out, "Held In")
+	// A move without scores, as of an older server.
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^Allocation\s+Target Node\s+Held In\s+Score$`), out)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^alloc-12\s+node-765\s+dc1\s+-$`), out)
 
 	out = formatRebalancerMove(&api.RebalancerMoveResult{
 		NodeID: "n1", NodeName: "one", Scope: "region", Started: true, Plan: plan,
 	})
 	must.StrContains(t, out, "Started a rebalance drain of node one (n1), scope region")
+
+	// A loss of score, above the default max_score_loss too, is shown and is
+	// no refusal.
+	out = formatRebalancerMove(&api.RebalancerMoveResult{
+		NodeID: "n1", NodeName: "one", Scope: "datacenter", Started: true,
+		Plan: &api.RebalancerPlan{
+			ScoreChange: -1, MaxScoreLoss: 1,
+			Moves: []*api.RebalancerPlannedMove{{
+				AllocID: "alloc-1234567", TargetNodeID: "node-7654321",
+				Scored: true, ScoreBefore: 1, ScoreAfter: 0,
+			}},
+		},
+	})
+	must.StrContains(t, out, "Started a rebalance drain of")
+	must.StrNotContains(t, out, "Refused")
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^alloc-12\s+node-765\s+<none>\s+1\.00 -> 0\.00$`), out)
 }
 
 func TestOperatorRebalancerMoveCommand_RPCError(t *testing.T) {

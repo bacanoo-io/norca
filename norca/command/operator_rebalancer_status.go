@@ -32,7 +32,11 @@ Usage: norca operator rebalancer status [options]
   Displays the status of the rebalancer of the region, answered by the
   leader: its mode, the settings, the last pass with the fragmentation of
   the pools, the drains it planned, the running rebalance drains, the nodes
-  in cooldown and the units and nodes it made no plan for.
+  in cooldown, the replacements of drained allocations that run in another
+  datacenter and the units and nodes it made no plan for.
+
+  The score of a plan is the change of the scheduler's scores of its
+  allocations for their preferences, negative for a loss.
 
   The status is a snapshot. To watch it, run the command again.
 
@@ -49,7 +53,8 @@ Rebalancer Status Options:
     Output the status in JSON format.
 
   -verbose
-    Show all skips of the last pass, not the first 20.
+    Show all skips of the last pass, not the first 20, and full allocation
+    IDs.
 `
 	return strings.TrimSpace(helpText)
 }
@@ -152,6 +157,7 @@ func formatRebalancerStatus(st *api.RebalancerStatus, verbose bool, now time.Tim
 		fmt.Sprintf("Scope|%s", scope),
 		fmt.Sprintf("Interval|%s", cfg.Interval),
 		fmt.Sprintf("Max Concurrent Drains|%d", cfg.MaxConcurrentDrains),
+		fmt.Sprintf("Max Score Loss|%g", cfg.MaxScoreLoss),
 		fmt.Sprintf("Last Pass|%s", lastPass),
 	}
 	if lastErr != "" {
@@ -179,11 +185,11 @@ func formatRebalancerStatus(st *api.RebalancerStatus, verbose bool, now time.Tim
 	if len(pass.Plans) == 0 {
 		b.WriteString("None")
 	} else {
-		rows := []string{"Node|Pool|Datacenter|Fragmentation|Utilization|Allocations"}
+		rows := []string{"Node|Pool|Datacenter|Fragmentation|Utilization|Score|Allocations"}
 		for _, p := range pass.Plans {
-			rows = append(rows, fmt.Sprintf("%s|%s|%s|%.3f -> %.3f|%.3f|%d",
+			rows = append(rows, fmt.Sprintf("%s|%s|%s|%.3f -> %.3f|%.3f|%+.2f|%d",
 				rebalancerNodeName(p.NodeID, p.NodeName), p.NodePool, p.Datacenter,
-				p.Before.Max, p.After.Max, p.Utilization, len(p.Moves)))
+				p.Before.Max, p.After.Max, p.Utilization, p.ScoreChange, len(p.Moves)))
 		}
 		b.WriteString(formatList(rows))
 	}
@@ -223,6 +229,22 @@ func formatRebalancerStatus(st *api.RebalancerStatus, verbose bool, now time.Tim
 			}
 			rows = append(rows, fmt.Sprintf("%s|%s|%s|%s",
 				rebalancerNodeName(cd.NodeID, cd.NodeName), formatTime(cd.Until), drainBy, backedOff))
+		}
+		b.WriteString(formatList(rows))
+	}
+
+	b.WriteString("\n\n[bold]Moved To Another Datacenter[reset]\n")
+	if len(pass.DatacenterChanges) == 0 {
+		b.WriteString("None")
+	} else {
+		length := shortId
+		if verbose {
+			length = fullId
+		}
+		rows := []string{"Allocation|Job|From|To|Replacement"}
+		for _, c := range pass.DatacenterChanges {
+			rows = append(rows, fmt.Sprintf("%s|%s|%s|%s|%s",
+				limit(c.AllocID, length), c.JobID, c.Datacenter, c.ReplacementDatacenter, limit(c.ReplacementAllocID, length)))
 		}
 		b.WriteString(formatList(rows))
 	}

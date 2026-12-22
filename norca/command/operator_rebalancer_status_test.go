@@ -79,6 +79,7 @@ func TestFormatRebalancerStatus(t *testing.T) {
 		Mode:   api.RebalancerModeActive,
 		Config: api.RebalancerSettings{
 			Interval: time.Minute, MaxConcurrentDrains: 2, Scope: "datacenter",
+			MaxScoreLoss: 0.5,
 		},
 		LastPass: &api.RebalancerPass{
 			Time:     now.Add(-30 * time.Second),
@@ -92,6 +93,13 @@ func TestFormatRebalancerStatus(t *testing.T) {
 				Before: api.RebalancerFrag{Max: 0.7}, After: api.RebalancerFrag{Max: 0.565},
 				Utilization: 0.2,
 				Moves:       []*api.RebalancerPlannedMove{{AllocID: "a1"}},
+			}, {
+				NodeID: "n6", NodeName: "node-six", NodePool: "default", Datacenter: "dc1",
+				ScoreChange: -0.25,
+			}},
+			DatacenterChanges: []*api.RebalancerDatacenterChange{{
+				AllocID: "aaaaaaaa-1111", Namespace: "default", JobID: "web", Datacenter: "dc1",
+				ReplacementAllocID: "bbbbbbbb-2222", ReplacementDatacenter: "dc2",
 			}},
 			SkipsDropped: 3,
 			Drains: []*api.RebalancerDrain{{
@@ -110,6 +118,13 @@ func TestFormatRebalancerStatus(t *testing.T) {
 	}
 
 	out := formatRebalancerStatus(st, false, now)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^Max Score Loss\s+= 0\.5$`), out)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^Node\s+Pool\s+Datacenter\s+Fragmentation\s+Utilization\s+Score\s+Allocations$`), out)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^node-one\s.*\s\+0\.00\s+1$`), out)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^node-six\s.*\s-0\.25\s+0$`), out)
+	must.StrContains(t, out, "Moved To Another Datacenter")
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^Allocation\s+Job\s+From\s+To\s+Replacement$`), out)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^aaaaaaaa\s+web\s+dc1\s+dc2\s+bbbbbbbb$`), out)
 	must.StrContains(t, out, "0.700 -> 0.565")
 	must.StrContains(t, out, "node-one")
 	must.StrContains(t, out, "alice")
@@ -126,6 +141,7 @@ func TestFormatRebalancerStatus(t *testing.T) {
 	out = formatRebalancerStatus(st, true, now)
 	must.StrNotContains(t, out, "more skips")
 	must.StrContains(t, out, "id24")
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^aaaaaaaa-1111\s+web\s+dc1\s+dc2\s+bbbbbbbb-2222$`), out)
 
 	// A drain without a requester is a drain of the loop; a cooldown
 	// without an identity shows "-", as node status does.
@@ -145,4 +161,9 @@ func TestFormatRebalancerStatus(t *testing.T) {
 	must.StrContains(t, out, "No pass yet")
 	must.StrContains(t, out, "early")
 	must.StrContains(t, out, "None")
+
+	// No pass at all: every section of it is empty.
+	out = formatRebalancerStatus(&api.RebalancerStatus{Mode: api.RebalancerModeOff}, false, now)
+	must.StrContains(t, out, "No pass yet")
+	must.StrContains(t, out, "Moved To Another Datacenter[reset]\nNone")
 }

@@ -34,19 +34,24 @@ Usage: norca operator rebalancer move -node <node ID> [options]
   ready, drains or is ineligible; dry_run_config when the rebalancer runs
   with dry_run = true and the move is not a dry run; protected when the meta
   key norca.rebalance.protect is "true"; deployment, sysbatch, pinned or
-  not_opted_in when an allocation is of a job with an active deployment, of
-  a sysbatch job, tied to the node, or of a group that does not allow
-  rebalancing; max_concurrent_drains when that many nodes of the region
-  drain; unit_draining when another node of the unit drains; no_allocation
-  when the node has no allocation to move; no_fit when an allocation fits no
-  other node within max_target_utilization; start_changed when the node,
-  its allocations or their jobs changed before the drain started. The kind and
+  not_opted_in when an allocation is of a job with an active deployment or
+  one that does not place its current version yet, of a sysbatch job, tied to
+  the node, or of a group that does not allow rebalancing;
+  max_concurrent_drains when that many nodes of the region drain;
+  unit_draining when another node of the unit drains; no_allocation when the
+  node has no allocation to move; no_fit when the scheduler would place an
+  allocation on no other node (its checks, constraints, ports, volumes and
+  devices, within max_target_utilization); start_changed when the node, its
+  allocations or their jobs changed before the drain started. The kind and
   the reason are printed.
 
   Unlike a pass, a move skips the cooldown, the fragmentation threshold,
-  max_candidate_utilization, the acceptance of the plan (min_improvement, and
-  that the fragmentation of no dimension grows) and the skips of a whole unit
-  (node_pools, min_pool_nodes, the spread algorithm, node groups).
+  max_candidate_utilization, the acceptance of the plan (min_improvement,
+  max_score_loss, and that the fragmentation of no dimension grows) and the
+  skips of a whole unit (node_pools, min_pool_nodes, the spread algorithm,
+  node groups). A loss of score is shown and does not refuse the move: the
+  moves list the score of each allocation where it runs and on its target,
+  or "-" when it has none.
 
   A move whose write outcome is unknown is an error (exit code 1), and a
   manual retry can then be refused with 'node_draining' (exit code 2), so
@@ -191,9 +196,14 @@ func formatRebalancerMove(res *api.RebalancerMoveResult) string {
 	fmt.Fprintf(&b, ": fragmentation %.3f -> %.3f, %d allocations",
 		p.Before.Max, p.After.Max, len(p.Moves))
 	if len(p.Moves) > 0 {
-		rows := []string{"Allocation|Target Node|Held In"}
+		rows := []string{"Allocation|Target Node|Held In|Score"}
 		for _, m := range p.Moves {
-			rows = append(rows, fmt.Sprintf("%s|%s|%s", limit(m.AllocID, 8), limit(m.TargetNodeID, 8), m.HintDatacenter))
+			score := "-"
+			if m.Scored {
+				score = fmt.Sprintf("%.2f -> %.2f", m.ScoreBefore, m.ScoreAfter)
+			}
+			rows = append(rows, fmt.Sprintf("%s|%s|%s|%s",
+				limit(m.AllocID, shortId), limit(m.TargetNodeID, shortId), m.HintDatacenter, score))
 		}
 		b.WriteString("\n\n[bold]Moves[reset]\n")
 		b.WriteString(formatList(rows))
