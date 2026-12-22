@@ -5,6 +5,7 @@ package simtest
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -281,13 +282,20 @@ func OpenFindings() []Finding {
 		},
 		{
 			ID:    "SR0-016",
-			What:  "distinct_property, separate and colocate do not see the allocations of a job that was purged",
+			What:  "distinct_property, separate and colocate go by the current job, not by the job of the allocation",
 			Kinds: []string{"placement/distinct", "placement/neighbours"},
 			Applies: func(s *Sim, _ check.Violation) bool {
 				c := s.Cluster()
 				return slices.ContainsFunc(c.Allocs, func(a *structs.Allocation) bool {
 					job := c.Job(a.Namespace, a.JobID)
-					return check.Live(a) && (job == nil || job.CreateIndex != a.Job.CreateIndex)
+					if !check.Live(a) {
+						return false
+					}
+					if job == nil || job.CreateIndex != a.Job.CreateIndex {
+						return true
+					}
+					now, then := job.LookupTaskGroup(a.TaskGroup), a.Job.LookupTaskGroup(a.TaskGroup)
+					return now == nil || !maps.Equal(job.Meta, a.Job.Meta) || !maps.Equal(now.Meta, then.Meta)
 				})
 			},
 		},
