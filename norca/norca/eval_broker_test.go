@@ -44,7 +44,7 @@ func testBrokerConfig() *Config {
 	return config
 }
 
-func testBroker(t *testing.T, timeout time.Duration) *EvalBroker {
+func testBroker(t testing.TB, timeout time.Duration) *EvalBroker {
 	config := testBrokerConfig()
 
 	if timeout != 0 {
@@ -54,7 +54,7 @@ func testBroker(t *testing.T, timeout time.Duration) *EvalBroker {
 	return testBrokerFromConfig(t, config)
 }
 
-func testBrokerFromConfig(t *testing.T, c *Config) *EvalBroker {
+func testBrokerFromConfig(t testing.TB, c *Config) *EvalBroker {
 	b, err := NewEvalBroker(c.EvalNackTimeout, c.EvalNackInitialReenqueueDelay, c.EvalNackSubsequentReenqueueDelay, 3)
 	if err != nil {
 		t.Fatalf("err: %v", err)

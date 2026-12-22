@@ -67,15 +67,13 @@ type BlockedEvals struct {
 	// time they are being blocked.
 	unblockIndexes map[string]uint64
 
-	// affinityIndexes maps a namespace to the index of the last plan that
-	// placed allocations in it (Norca): an evaluation that waits for a
-	// required colocate rule on that namespace and was in the scheduler
-	// before is unblocked when it blocks (blocked_evals_affinity.go).
-	affinityIndexes map[string]uint64
-
 	// waitIndexes maps the other things an evaluation can wait for to the
 	// index at which they last happened (Norca, blocked_evals_wait.go).
 	waitIndexes map[blockedWait]uint64
+
+	// waiting maps them to the IDs of the tracked evaluations that wait for
+	// them.
+	waiting map[blockedWait]map[string]struct{}
 
 	// duplicates is the set of evaluations for jobs that had pre-existing
 	// blocked evaluations. These should be marked as cancelled since only one
@@ -106,6 +104,9 @@ type capacityUpdate struct {
 type wrappedEval struct {
 	eval  *structs.Evaluation
 	token string
+
+	// waits is what else the evaluation waits for (Norca, blocked_evals_wait.go)
+	waits []blockedWait
 }
 
 // NewBlockedEvals creates a new blocked eval tracker that will enqueue
@@ -119,8 +120,8 @@ func NewBlockedEvals(evalBroker *EvalBroker, logger hclog.Logger) *BlockedEvals 
 		system:           newSystemEvals(),
 		jobs:             make(map[structs.NamespacedID]string),
 		unblockIndexes:   make(map[string]uint64),
-		affinityIndexes:  make(map[string]uint64),
 		waitIndexes:      make(map[blockedWait]uint64),
+		waiting:          make(map[blockedWait]map[string]struct{}),
 		capacityChangeCh: make(chan *capacityUpdate, unblockBuffer),
 		duplicateCh:      make(chan struct{}, 1),
 		stopCh:           make(chan struct{}),
@@ -180,6 +181,13 @@ func (b *BlockedEvals) Reblock(eval *structs.Evaluation, token string) {
 // taking an optional evaluation token to use when reblocking an evaluation that
 // may be outstanding.
 func (b *BlockedEvals) processBlock(eval *structs.Evaluation, token string) {
+	if !b.Enabled() {
+		return
+	}
+	// The failures can have a reason for each node: read them once, and not
+	// under the lock.
+	waits := blockedWaits(eval)
+
 	b.l.Lock()
 	defer b.l.Unlock()
 
@@ -200,7 +208,7 @@ func (b *BlockedEvals) processBlock(eval *structs.Evaluation, token string) {
 	// older index. The scheduler could have been invoked with a snapshot of
 	// state that was prior to additional capacity being added or allocations
 	// becoming terminal.
-	if b.missedUnblock(eval) {
+	if b.missedWait(eval, waits) || b.missedUnblock(eval) {
 		// Just re-enqueue the eval immediately. We pass the token so that the
 		// eval_broker can properly handle the case in which the evaluation is
 		// still outstanding.
@@ -221,7 +229,9 @@ func (b *BlockedEvals) processBlock(eval *structs.Evaluation, token string) {
 	wrapped := wrappedEval{
 		eval:  eval,
 		token: token,
+		waits: waits,
 	}
+	b.addWaits(eval.ID, waits)
 
 	// If the eval has escaped, meaning computed node classes could not capture
 	// the constraints of the job, we store the eval separately as we have to
@@ -323,10 +333,6 @@ func latestEvalIndex(eval *structs.Evaluation) uint64 {
 // complete. This method returns if that is the case and should be called with
 // the lock held.
 func (b *BlockedEvals) missedUnblock(eval *structs.Evaluation) bool {
-	if b.missedAffinityUnblock(eval) || b.missedWait(eval) {
-		return true
-	}
-
 	var max uint64 = 0
 	for id, index := range b.unblockIndexes {
 		// Calculate the max unblock index
@@ -425,11 +431,13 @@ func (b *BlockedEvals) Untrack(jobID, namespace string) {
 // remove takes a tracked evaluation out of every place that holds it, and out
 // of the statistics. It should be called with the lock held.
 func (b *BlockedEvals) remove(eval *structs.Evaluation) {
-	if _, ok := b.captured[eval.ID]; ok {
+	if w, ok := b.captured[eval.ID]; ok {
 		delete(b.captured, eval.ID)
+		b.removeWaits(eval.ID, w.waits)
 		b.system.Remove(eval)
-	} else if _, ok := b.escaped[eval.ID]; ok {
+	} else if w, ok := b.escaped[eval.ID]; ok {
 		delete(b.escaped, eval.ID)
+		b.removeWaits(eval.ID, w.waits)
 		b.stats.TotalEscaped--
 	} else {
 		return
@@ -725,8 +733,8 @@ func (b *BlockedEvals) Flush() {
 	b.escaped = make(map[string]wrappedEval)
 	b.jobs = make(map[structs.NamespacedID]string)
 	b.unblockIndexes = make(map[string]uint64)
-	b.affinityIndexes = make(map[string]uint64)
 	b.waitIndexes = make(map[blockedWait]uint64)
+	b.waiting = make(map[blockedWait]map[string]struct{})
 	b.timetable = nil
 	b.duplicates = nil
 	b.capacityChangeCh = make(chan *capacityUpdate, unblockBuffer)

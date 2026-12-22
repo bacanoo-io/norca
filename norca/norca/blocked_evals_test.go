@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func testBlockedEvals(t *testing.T) (*BlockedEvals, *EvalBroker) {
+func testBlockedEvals(t testing.TB) (*BlockedEvals, *EvalBroker) {
 	broker := testBroker(t, 0)
 	broker.SetEnabled(true)
 	blocked := NewBlockedEvals(broker, testlog.HCLogger(t))

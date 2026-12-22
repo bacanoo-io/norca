@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norca
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// BenchmarkBlockedEvals_NobodyWaits is the time the state machine of the leader
+// spends with a released claim of a volume, and with a plan that places something in
+// a namespace, that no blocked evaluation waits for. A plugin that is missing gives
+// a reason for each node.
+func BenchmarkBlockedEvals_NobodyWaits(b *testing.B) {
+	for _, size := range [][2]int{{1000, 3}, {10000, 3}, {100, 9000}, {1000, 9000}} {
+		evals, count := size[0], size[1]
+		reasons := make([]string, count)
+		for i := range reasons {
+			reasons[i] = fmt.Sprintf("CSI plugin csi is missing from client %08d-1111-2222-3333-444444444444", i)
+		}
+		blocked, _ := testBlockedEvals(b)
+		for range evals {
+			eval := mock.BlockedEval()
+			eval.ClassEligibility = map[string]bool{"v1:1": true}
+			filtered := make(map[string]int, count)
+			for _, reason := range reasons {
+				filtered[reason] = 1
+			}
+			eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {ConstraintFiltered: filtered}}
+			blocked.Block(eval)
+		}
+		name := fmt.Sprintf("%dx%d", evals, count)
+		b.Run("claim/"+name, func(b *testing.B) {
+			for i := range b.N {
+				blocked.UnblockWaiting([]blockedWait{volumeWait("default", "data")}, uint64(i))
+			}
+		})
+		b.Run("plan/"+name, func(b *testing.B) {
+			for i := range b.N {
+				blocked.UnblockAllocAffinity(map[string]struct{}{"other": {}}, uint64(i))
+			}
+		})
+	}
+}

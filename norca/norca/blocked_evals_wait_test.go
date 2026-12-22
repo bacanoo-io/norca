@@ -270,6 +270,37 @@ func TestBlockedEvals_WokenByMemoryOversubscription(t *testing.T) {
 	}
 }
 
+// What an evaluation waits for is read once, when it blocks. The state machine
+// finds who waits by it, and nothing is left of an evaluation that is gone.
+func TestBlockedEvals_WaitsReadOnce(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, escaped := range []bool{false, true} {
+		for _, wait := range []blockedWait{volumeWait("default", "data"), colocateWait("default"), {}} {
+			blocked, broker := testBlockedEvals(t)
+			eval := mock.BlockedEval()
+			eval.ClassEligibility, eval.EscapedComputedClass = map[string]bool{"v1:1": true}, escaped
+			eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {ConstraintFiltered: map[string]int{
+				"CSI volume data has exhausted its available writer claims": 1,
+				"colocate {app=db} by ${node.unique.id}":                    1,
+			}}}
+			blocked.Block(eval)
+			must.MapLen(t, 2, blocked.waiting)
+			eval.FailedTGAllocs = nil
+
+			if wait == (blockedWait{}) {
+				blocked.Untrack(eval.JobID, eval.Namespace)
+				must.Eq(t, 0, broker.Stats().TotalReady)
+			} else {
+				blocked.UnblockWaiting([]blockedWait{wait}, 1000)
+				must.Eq(t, 1, broker.Stats().TotalReady)
+			}
+			must.Eq(t, 0, blocked.Stats().TotalBlocked)
+			must.MapEmpty(t, blocked.waiting)
+		}
+	}
+}
+
 // An evaluation that was in the scheduler when what it waits for happened is
 // put back at once when it blocks.
 func TestBlockedEvals_MissedWakeUp(t *testing.T) {

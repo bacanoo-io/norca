@@ -4,37 +4,46 @@
 package norca
 
 import (
-	"fmt"
+	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler"
 )
 
-// An evaluation can wait for something that is no change of a node, of a quota
-// or of a neighbour: that a volume is given back, or that the scheduler may do
-// what its configuration did not allow. Without a wake-up of its own it waited
-// until something unrelated happened. Each of them has a name here, a
-// blockedWait, and wakes only the evaluations that wait for it.
+// An evaluation can wait for something that is no change of a node or of a
+// quota: that a neighbour is placed, that a volume is given back, or that the
+// scheduler may do what its configuration did not allow. Without a wake-up of its
+// own it waited until something unrelated happened. Each of them is a blockedWait,
+// and wakes only the evaluations that wait for it.
 
 // blockedWait names something that an evaluation can wait for.
-type blockedWait string
+type blockedWait struct{ kind, scope, name string }
 
 // memoryMaxWait is waited for by work whose memory_max does not fit into its
 // quota: without memory oversubscription only its memory counts.
-const memoryMaxWait blockedWait = "memory_max"
+var memoryMaxWait = blockedWait{kind: "memory_max"}
 
 // volumeWait is waited for by work that asks for a CSI volume whose claims do
 // not let it in.
 func volumeWait(namespace, volumeID string) blockedWait {
-	return blockedWait("volume/" + namespace + "/" + volumeID)
+	return blockedWait{blockedWaitVolume, namespace, volumeID}
 }
+
+const blockedWaitVolume = "volume"
 
 // preemptionWait is waited for by work of the job type that found no room on
 // the nodes: preemption can make it.
 func preemptionWait(jobType string) blockedWait {
-	return blockedWait("preemption/" + jobType)
+	return blockedWait{kind: "preemption", name: jobType}
+}
+
+// colocateWait is waited for by work with a required colocate rule on
+// allocations of the namespace.
+func colocateWait(namespace string) blockedWait {
+	return blockedWait{kind: "colocate", scope: namespace}
 }
 
 // volumeClaimReasons are the reasons the scheduler records for a node when the
@@ -46,8 +55,8 @@ var volumeClaimReasons = []string{
 	scheduler.FilterConstraintCSIVolumeNoWriteTemplate, // a claim as a reader
 }
 
-// blockedWaits returns what the evaluation waits for, as its failed placements
-// record it.
+// blockedWaits returns what the evaluation waits for, each once, as its failed
+// placements record it.
 func blockedWaits(eval *structs.Evaluation) []blockedWait {
 	var out []blockedWait
 	for _, metric := range eval.FailedTGAllocs {
@@ -75,23 +84,26 @@ func blockedWaits(eval *structs.Evaluation) []blockedWait {
 			}
 		}
 	}
-	return out
+	for _, namespace := range colocateTargets(eval) {
+		out = append(out, colocateWait(namespace))
+	}
+	slices.SortFunc(out, func(a, b blockedWait) int {
+		return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.scope, b.scope), strings.Compare(a.name, b.name))
+	})
+	return slices.Compact(out)
 }
 
 // waitsFor returns all that decides what wakes the evaluation but for the node
 // classes: a class that it does not know wakes it.
-func waitsFor(eval *structs.Evaluation) map[string]bool {
-	out := map[string]bool{"quota/" + eval.QuotaLimitReached: true}
+func waitsFor(eval *structs.Evaluation) map[blockedWait]bool {
+	out := map[blockedWait]bool{{kind: "quota", name: eval.QuotaLimitReached}: true}
 	for group, metric := range eval.FailedTGAllocs {
 		if metric != nil {
-			out[fmt.Sprintf("group/%s/%t", group, groupWaitsForNode(metric))] = true
+			out[blockedWait{kind: "group", scope: strconv.FormatBool(groupWaitsForNode(metric)), name: group}] = true
 		}
 	}
 	for _, wait := range blockedWaits(eval) {
-		out[string(wait)] = true
-	}
-	for _, namespace := range colocateTargets(eval) {
-		out["colocate/"+namespace] = true
+		out[wait] = true
 	}
 	return out
 }
@@ -107,38 +119,49 @@ func (b *BlockedEvals) UnblockWaiting(happened []blockedWait, index uint64) {
 	if !b.enabled {
 		return
 	}
+	unblocked := make(map[*structs.Evaluation]string)
 	for _, wait := range happened {
 		b.waitIndexes[wait] = index
-	}
-	b.unblockMatching(func(eval *structs.Evaluation) bool {
-		return slices.ContainsFunc(blockedWaits(eval), func(wait blockedWait) bool {
-			return slices.Contains(happened, wait)
-		})
-	})
-}
-
-// missedWait reports whether something that the evaluation waits for happened
-// while it was in the scheduler. It is called with the lock held.
-func (b *BlockedEvals) missedWait(eval *structs.Evaluation) bool {
-	return slices.ContainsFunc(blockedWaits(eval), func(wait blockedWait) bool {
-		return eval.SnapshotIndex < b.waitIndexes[wait]
-	})
-}
-
-// unblockMatching unblocks the evaluations for which waits returns true. It is
-// called with the lock held.
-func (b *BlockedEvals) unblockMatching(waits func(*structs.Evaluation) bool) {
-	unblocked := make(map[*structs.Evaluation]string)
-	for _, tracked := range []map[string]wrappedEval{b.captured, b.escaped} {
-		for _, wrapped := range tracked {
-			if waits(wrapped.eval) {
-				unblocked[wrapped.eval] = wrapped.token
-				b.remove(wrapped.eval)
+		for id := range b.waiting[wait] {
+			wrapped, ok := b.captured[id]
+			if !ok {
+				wrapped = b.escaped[id]
 			}
+			unblocked[wrapped.eval] = wrapped.token
+			b.remove(wrapped.eval)
 		}
 	}
 	if len(unblocked) > 0 {
 		b.evalBroker.EnqueueAll(unblocked)
+	}
+}
+
+// missedWait reports whether something that the evaluation waits for happened
+// while it was in the scheduler. It is called with the lock held.
+func (b *BlockedEvals) missedWait(eval *structs.Evaluation, waits []blockedWait) bool {
+	return slices.ContainsFunc(waits, func(wait blockedWait) bool {
+		return eval.SnapshotIndex < b.waitIndexes[wait]
+	})
+}
+
+// addWaits notes what a tracked evaluation waits for. It is called with the lock
+// held.
+func (b *BlockedEvals) addWaits(evalID string, waits []blockedWait) {
+	for _, wait := range waits {
+		if b.waiting[wait] == nil {
+			b.waiting[wait] = make(map[string]struct{})
+		}
+		b.waiting[wait][evalID] = struct{}{}
+	}
+}
+
+// removeWaits takes back addWaits. It is called with the lock held.
+func (b *BlockedEvals) removeWaits(evalID string, waits []blockedWait) {
+	for _, wait := range waits {
+		delete(b.waiting[wait], evalID)
+		if len(b.waiting[wait]) == 0 {
+			delete(b.waiting, wait)
+		}
 	}
 }
 

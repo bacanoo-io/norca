@@ -59,38 +59,11 @@ func colocateTargets(eval *structs.Evaluation) []string {
 // colocate rule on one of the namespaces a plan placed allocations in, at the
 // index of the plan.
 func (b *BlockedEvals) UnblockAllocAffinity(namespaces map[string]struct{}, index uint64) {
-	if len(namespaces) == 0 {
-		return
-	}
-	b.l.Lock()
-	defer b.l.Unlock()
-	if !b.enabled {
-		return
-	}
+	placed := make([]blockedWait, 0, len(namespaces))
 	for ns := range namespaces {
-		b.affinityIndexes[ns] = index
+		placed = append(placed, colocateWait(ns))
 	}
-
-	b.unblockMatching(func(eval *structs.Evaluation) bool {
-		for _, ns := range colocateTargets(eval) {
-			if _, placed := namespaces[ns]; placed {
-				return true
-			}
-		}
-		return false
-	})
-}
-
-// missedAffinityUnblock reports whether an evaluation that waits for a
-// required colocate rule was in the scheduler when a plan placed allocations
-// in the namespace of the rule. It is called with the lock held.
-func (b *BlockedEvals) missedAffinityUnblock(eval *structs.Evaluation) bool {
-	for _, ns := range colocateTargets(eval) {
-		if eval.SnapshotIndex < b.affinityIndexes[ns] {
-			return true
-		}
-	}
-	return false
+	b.UnblockWaiting(placed, index)
 }
 
 // unblockAllocAffinityForPlanResults unblocks the evaluations waiting for a

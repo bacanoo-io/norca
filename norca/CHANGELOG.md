@@ -90,6 +90,8 @@ IMPROVEMENTS:
 
 * rebalancer: The text of `unit_draining` names the draining node by its name instead of its ID.
 
+* scheduler: A plan that places allocations no longer goes through the failures of all blocked evaluations on the leader, to find those that wait for a neighbour by a `colocate` rule. With 1000 of them that name 9000 nodes each it took 0.14 seconds for each plan.
+
 BUG FIXES:
 
 * acl: A workload identity can list and read the policies bound to its job.
