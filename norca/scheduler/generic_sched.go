@@ -108,12 +108,14 @@ type GenericScheduler struct {
 	planner  Planner
 	batch    bool
 
-	eval       *structs.Evaluation
-	job        *structs.Job
-	plan       *structs.Plan
-	planResult *structs.PlanResult
-	ctx        *EvalContext
-	stack      *GenericStack
+	eval  *structs.Evaluation
+	job   *structs.Job
+	plan  *structs.Plan
+	ctx   *EvalContext
+	stack *GenericStack
+
+	// progress is whether the last plan changed the state.
+	progress bool
 
 	// followUpEvals are evals with WaitUntil set, which are delayed until that time
 	// before being rescheduled
@@ -196,7 +198,7 @@ func (s *GenericScheduler) Process(eval *structs.Evaluation) (err error) {
 	}
 
 	// Retry up to the maxScheduleAttempts and reset if progress is made.
-	progress := func() bool { return progressMade(s.planResult) }
+	progress := func() bool { return s.progress }
 	limit := maxServiceScheduleAttempts
 	if s.batch {
 		limit = maxBatchScheduleAttempts
@@ -370,10 +372,10 @@ func (s *GenericScheduler) process() (bool, error) {
 
 	// Submit the plan and store the results.
 	result, newState, err := s.planner.SubmitPlan(s.plan)
-	s.planResult = result
 	if err != nil {
 		return false, err
 	}
+	s.progress = progressMade(s.state, result)
 
 	// Decrement the number of allocations pending per task group based on the
 	// number of allocations successfully placed

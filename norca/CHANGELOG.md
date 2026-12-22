@@ -336,6 +336,8 @@ BUG FIXES:
 
 * scheduler: A scale down stops the allocations with the highest indexes also when one of them is on a lost node or when an index is used twice. Before, a random allocation stopped in its place.
 
+* scheduler: An evaluation always comes to an end. An evaluation whose plan stopped an allocation that was stopped already, and whose placements the servers refused each time, tried again without a limit: it kept its scheduler worker, and each try wrote to the Raft log. Such a stop no longer counts as progress, and one evaluation submits at most ten times as many plans as it has tries.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.

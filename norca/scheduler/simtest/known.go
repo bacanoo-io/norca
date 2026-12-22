@@ -311,14 +311,6 @@ func OpenFindings() []Finding {
 				return s.Turn.Partial
 			},
 		},
-		{
-			ID:    "SR0-020",
-			What:  "a stop that is repeated counts as progress, so an evaluation whose placements are refused tries again for ever",
-			Kinds: []string{"P9/looping"},
-			Applies: func(s *Sim, _ check.Violation) bool {
-				return s.Turn.Again
-			},
-		},
 	}
 }
 

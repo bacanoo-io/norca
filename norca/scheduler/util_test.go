@@ -161,6 +161,12 @@ func TestRetryMax(t *testing.T) {
 	err = retryMax(3, good, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, calls, "mis match")
+
+	// Progress every time does not go on for ever
+	calls = 0
+	err = retryMax(3, bad, func() bool { return true })
+	require.EqualError(t, err, "maximum attempts reached (30)")
+	require.Equal(t, 30, calls, "mis match")
 }
 
 func TestTaintedNodes(t *testing.T) {
@@ -1239,11 +1245,27 @@ func TestTaskGroupConstraints(t *testing.T) {
 func TestProgressMade(t *testing.T) {
 	ci.Parallel(t)
 
+	store := state.TestStateStore(t)
+	running, stopped := mock.Alloc(), mock.Alloc()
+	stopped.DesiredStatus = structs.AllocDesiredStatusStop
+	stopped.ClientStatus = structs.AllocClientStatusRunning
+	require.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 1000, []*structs.Allocation{running, stopped}))
+	progressMade := func(result *structs.PlanResult) bool { return progressMade(store, result) }
+
 	noopPlan := &structs.PlanResult{}
 	require.False(t, progressMade(nil) || progressMade(noopPlan), "no progress plan marked as making progress")
 
+	// What is stopped already does not change, unless its client is lost now
+	stops := func(allocs ...*structs.Allocation) *structs.PlanResult {
+		return &structs.PlanResult{NodeUpdate: map[string][]*structs.Allocation{"foo": allocs}}
+	}
+	lost := &structs.Allocation{ID: stopped.ID, ClientStatus: structs.AllocClientStatusLost}
+	require.False(t, progressMade(stops(&structs.Allocation{ID: stopped.ID})))
+	require.True(t, progressMade(stops(lost)))
+	require.True(t, progressMade(stops(&structs.Allocation{ID: stopped.ID}, &structs.Allocation{ID: running.ID})))
+
 	m := map[string][]*structs.Allocation{
-		"foo": {mock.Alloc()},
+		"foo": {running},
 	}
 	both := &structs.PlanResult{
 		NodeAllocation: m,

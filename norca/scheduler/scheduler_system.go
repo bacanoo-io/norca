@@ -38,12 +38,14 @@ type SystemScheduler struct {
 	planner  Planner
 	sysbatch bool
 
-	eval       *structs.Evaluation
-	job        *structs.Job
-	plan       *structs.Plan
-	planResult *structs.PlanResult
-	ctx        *EvalContext
-	stack      *SystemStack
+	eval  *structs.Evaluation
+	job   *structs.Job
+	plan  *structs.Plan
+	ctx   *EvalContext
+	stack *SystemStack
+
+	// progress is whether the last plan changed the state.
+	progress bool
 
 	nodes         []*structs.Node
 	notReadyNodes map[string]struct{}
@@ -117,7 +119,7 @@ func (s *SystemScheduler) Process(eval *structs.Evaluation) (err error) {
 	}
 
 	// Retry up to the maxSystemScheduleAttempts and reset if progress is made.
-	progress := func() bool { return progressMade(s.planResult) }
+	progress := func() bool { return s.progress }
 	if err := retryMax(limit, s.process, progress); err != nil {
 		if statusErr, ok := err.(*SetStatusError); ok {
 			return setStatus(s.logger, s.planner, s.eval, s.nextEval, nil, s.failedTGAllocs, statusErr.EvalStatus, err.Error(),
@@ -201,10 +203,10 @@ func (s *SystemScheduler) process() (bool, error) {
 
 	// Submit the plan
 	result, newState, err := s.planner.SubmitPlan(s.plan)
-	s.planResult = result
 	if err != nil {
 		return false, err
 	}
+	s.progress = progressMade(s.state, result)
 
 	// Decrement the number of allocations pending per task group based on the
 	// number of allocations successfully placed

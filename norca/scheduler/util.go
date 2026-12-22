@@ -87,13 +87,21 @@ func readyNodesInDCsAndPool(state State, dcs []string, pool string) ([]*structs.
 	return out, notReady, dcMap, nil
 }
 
+// maxAttemptsFactor times the attempts of a scheduler is the number of plans
+// one evaluation submits at most, also when each of them makes progress. An
+// evaluation with that many plans does not come to an end by itself: without a
+// limit it would keep its worker and write a plan result in each round.
+const maxAttemptsFactor = 10
+
 // retryMax is used to retry a callback until it returns success or
 // a maximum number of attempts is reached. An optional reset function may be
 // passed which is called after each failed iteration. If the reset function is
-// set and returns true, the number of attempts is reset back to max.
+// set and returns true, the number of attempts is reset back to max. However
+// often it does, the callback runs at most max*maxAttemptsFactor times.
 func retryMax(max int, cb func() (bool, error), reset func() bool) error {
-	attempts := 0
-	for attempts < max {
+	attempts, total := 0, 0
+	for attempts < max && total < max*maxAttemptsFactor {
+		total++
 		done, err := cb()
 		if err != nil {
 			return err
@@ -109,18 +117,40 @@ func retryMax(max int, cb func() (bool, error), reset func() bool) error {
 			attempts++
 		}
 	}
+	reached := max
+	if attempts < max {
+		reached = total
+	}
 	return &SetStatusError{
-		Err:        fmt.Errorf("maximum attempts reached (%d)", max),
+		Err:        fmt.Errorf("maximum attempts reached (%d)", reached),
 		EvalStatus: structs.EvalStatusFailed,
 	}
 }
 
 // progressMade checks to see if the plan result made allocations or updates.
-// If the result is nil, false is returned.
-func progressMade(result *structs.PlanResult) bool {
-	return result != nil && (len(result.NodeUpdate) != 0 ||
-		len(result.NodeAllocation) != 0 || result.Deployment != nil ||
-		len(result.DeploymentUpdates) != 0)
+// state is the one the plan was made on: a stop of what is stopped there
+// already is no progress. If the result is nil, false is returned.
+func progressMade(state State, result *structs.PlanResult) bool {
+	return result != nil && (len(result.NodeAllocation) != 0 || result.Deployment != nil ||
+		len(result.DeploymentUpdates) != 0 || stopsAny(state, result.NodeUpdate))
+}
+
+// stopsAny returns whether one of the stops of a plan changes its allocation
+// in the state.
+func stopsAny(state State, stops map[string][]*structs.Allocation) bool {
+	for _, allocs := range stops {
+		for _, stop := range allocs {
+			existing, err := state.AllocByID(nil, stop.ID)
+			if err != nil || existing == nil {
+				continue
+			}
+			if !existing.ServerTerminalStatus() ||
+				stop.ClientStatus != "" && stop.ClientStatus != existing.ClientStatus {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // taintedNodes is used to scan the allocations and then check if the
