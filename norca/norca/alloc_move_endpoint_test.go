@@ -892,10 +892,16 @@ func TestAllocEndpoint_Move_Audit(t *testing.T) {
 	record := func(req *structs.AllocMoveRequest) map[string]any {
 		t.Helper()
 		sink.take()
-		_, err := allocMove(t, s, root.SecretID, req)
+		res, err := allocMove(t, s, root.SecretID, req)
 		must.NoError(t, err)
 		records := auditRecordsOf(sink.take(), "Alloc.Move")
 		must.Len(t, 1, records)
+		// The kind of a refusal, and no key without one.
+		refused, ok := records[0]["refused"]
+		must.Eq(t, res.RefusalKind != "", ok)
+		if ok {
+			must.Eq[any](t, res.RefusalKind, refused)
+		}
 		must.Eq[any](t, root.AccessorID, records[0]["accessor_id"])
 		must.Eq[any](t, alloc.ID, records[0]["move_alloc_id"])
 		must.Eq[any](t, "success", records[0]["result"])
@@ -907,12 +913,18 @@ func TestAllocEndpoint_Move_Audit(t *testing.T) {
 	must.Eq[any](t, "dc9", rec["datacenter"])
 	must.Eq[any](t, true, rec["dry_run"])
 	must.Eq[any](t, false, rec["force"])
+	must.NotNil(t, rec["refused"])
 
 	rec = record(&structs.AllocMoveRequest{AllocID: alloc.ID, NodeID: nodes[1].ID, Force: true})
 	must.Eq[any](t, nodes[1].ID, rec["node_id"])
 	must.Eq[any](t, "", rec["datacenter"])
 	must.Eq[any](t, false, rec["dry_run"])
 	must.Eq[any](t, true, rec["force"])
+	must.Nil(t, rec["refused"])
+
+	// It was marked by the move before.
+	rec = record(&structs.AllocMoveRequest{AllocID: alloc.ID, NodeID: nodes[1].ID})
+	must.NotNil(t, rec["refused"])
 }
 
 // TestAllocMoveEvent checks that the event of an accepted move names what Force

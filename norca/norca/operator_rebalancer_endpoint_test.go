@@ -334,6 +334,7 @@ func TestOperator_RebalancerMove_StartsOwnDrain(t *testing.T) {
 	must.Eq[any](t, structs.RebalanceScopeDatacenter, moves[0]["scope"])
 	must.Eq[any](t, false, moves[0]["dry_run"])
 	must.Eq[any](t, "success", moves[0]["result"])
+	must.MapNotContainsKey(t, moves[0], "refused")
 	drains := auditRecordsOf(records, "Node.UpdateDrain")
 	must.Len(t, 1, drains, must.Sprintf("audit records: %v", records))
 	must.Eq[any](t, structs.RebalancerAccessorID, drains[0]["accessor_id"])
@@ -413,6 +414,8 @@ func TestOperator_RebalancerMove_Refused(t *testing.T) {
 	must.Len(t, 1, moves, must.Sprintf("audit records: %v", records))
 	must.Eq[any](t, nodeWrite.AccessorID, moves[0]["accessor_id"])
 	must.Eq[any](t, "success", moves[0]["result"])
+	must.Eq[any](t, string(rebalancer.KindNotOptedIn), moves[0]["refused"])
+	must.Eq[any](t, false, moves[0]["dry_run"])
 	must.SliceEmpty(t, auditRecordsOf(records, "Node.UpdateDrain"))
 }
 

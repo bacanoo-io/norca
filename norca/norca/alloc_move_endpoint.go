@@ -43,7 +43,8 @@ func (a *Alloc) Move(args *structs.AllocMoveRequest, reply *structs.AllocMoveRes
 	if done, err := a.srv.forward("Alloc.Move", args, args, reply); done {
 		return err
 	}
-	defer a.srv.auditCall("Alloc.Move", args).done(&retErr)
+	record := a.srv.auditCall("Alloc.Move", args)
+	defer record.done(&retErr)
 	a.srv.MeasureRPCRate("alloc", structs.RateMetricWrite, args)
 	if authErr != nil {
 		return structs.ErrPermissionDenied
@@ -102,6 +103,7 @@ func (a *Alloc) Move(args *structs.AllocMoveRequest, reply *structs.AllocMoveRes
 		}
 	}
 	reply.Result = result
+	record.refused = result.RefusalKind
 
 	// The pool of the node is only a filter key of the event.
 	pool := ""

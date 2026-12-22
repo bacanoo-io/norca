@@ -70,7 +70,8 @@ func (op *Operator) RebalancerMove(args *structs.RebalancerMoveRequest, reply *s
 	if done, err := op.srv.forward("Operator.RebalancerMove", args, args, reply); done {
 		return err
 	}
-	defer op.srv.auditCall("Operator.RebalancerMove", args).done(&retErr)
+	record := op.srv.auditCall("Operator.RebalancerMove", args)
+	defer record.done(&retErr)
 	op.srv.MeasureRPCRate("operator", structs.RateMetricWrite, args)
 	if authErr != nil {
 		return structs.ErrPermissionDenied
@@ -112,6 +113,7 @@ func (op *Operator) RebalancerMove(args *structs.RebalancerMoveRequest, reply *s
 	}
 
 	reply.Result = result
+	record.refused = result.RefusalKind
 	if index, err := op.srv.fsm.State().LatestIndex(); err == nil {
 		reply.Index = index
 	}

@@ -94,6 +94,8 @@ IMPROVEMENTS:
 
 * autoscaling: A check of the built-in autoscaler has the new option `query_max_age`: how old the newest point of its query may be, counted from the end of the range of the query. The default is 5 minutes, and at least 3 evaluation intervals. An older point is no value, which `on_error` handles: a source that has stopped does not scale the group on its last value again after each cooldown. A source that writes less often than every 5 minutes has to set it.
 
+* audit: The record of a refused `norca alloc move` or `norca operator rebalancer move` has the kind of the refusal as `refused`, such as `refused=not_opted_in`. Its `result` stays `success`: the request was answered.
+
 BUG FIXES:
 
 * acl: A workload identity can list and read the policies bound to its job.

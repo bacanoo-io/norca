@@ -234,6 +234,10 @@ type auditRecord struct {
 	method      string
 	args        structs.RequestWithIdentity
 	isForwarded bool
+
+	// refused is the kind of the refusal of a call that was answered with one.
+	// Such a call has the result "success" too: it was handled.
+	refused string
 }
 
 // auditCall starts the audit record of an operator write call that this
@@ -284,6 +288,9 @@ func (r *auditRecord) fields(err error) []any {
 	kv = append(kv, auditIdentity(r.args.GetIdentity())...)
 	if op := auditOperations[r.method]; op.params != nil {
 		kv = append(kv, op.params(r.args)...)
+	}
+	if r.refused != "" {
+		kv = append(kv, "refused", r.refused)
 	}
 	switch {
 	case err == nil:
