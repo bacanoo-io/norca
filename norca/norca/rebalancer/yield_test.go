@@ -147,36 +147,46 @@ func TestLoopPass_MoveStopsPlanning(t *testing.T) {
 }
 
 // TestLoopPass_MoveDuringSupervision checks that a move that came while the
-// pass canceled a drain stops it before it plans, and that the cancel, a real
-// write, keeps its event, or its error in the status.
+// pass canceled a drain stops it before it plans, that the cancel, a real
+// write, keeps its event, and that a cancel that failed is logged and made
+// again by the pass that follows, whose status has only its own error.
 func TestLoopPass_MoveDuringSupervision(t *testing.T) {
 	ci.Parallel(t)
 
-	for _, failing := range []bool{false, true} {
-		name := "cancel written"
-		if failing {
-			name = "cancel failed"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		fails     int // how many cancels fail, from the first on
+		cancels   int // the calls of CancelDrain
+		canceled  int // the events
+		lastError string
+	}{
+		{name: "cancel written", cancels: 1, canceled: 1},
+		{name: "cancel failed once", fails: 1, cancels: 2, canceled: 1},
+		{
+			name: "cancel keeps failing", fails: 2, cancels: 2,
+			lastError: "rebalancer: canceling the drain of node " + uid("o-1") + ": raft apply timed out",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			c := loopHarness(t, nil)
 			c.addNode("o-1", "other", "dc1")
 			c.operatorDrain("o-1", structs.RebalancerAccessorID, ownDrainMeta)
 			c.advance(c.cfg.DrainTimeout + time.Minute)
 			c.leader()
 			sim := c.hookSimulation(nil)
-			// The first cancel fails, the one of the next pass does not.
-			if failing {
+			if tc.fails > 0 {
 				c.applier.fail = map[string]error{"CancelDrain": errors.New("raft apply timed out")}
 			}
 			var done <-chan moveResult
 			c.applier.during = map[string]func(){"CancelDrain": func() {
-				if done != nil {
-					return
+				if len(c.applier.CallsOf("CancelDrain")) == tc.fails {
+					c.applier.mu.Lock()
+					c.applier.fail = nil // from the next call on
+					c.applier.mu.Unlock()
 				}
-				c.applier.mu.Lock()
-				c.applier.fail = nil
-				c.applier.mu.Unlock()
-				done = c.moveWaits(context.Background(), "a-2") // too full to be planned by a pass
+				if done == nil {
+					done = c.moveWaits(context.Background(), "a-2") // too full to be planned by a pass
+				}
 			}}
 			var begunBeforeMove atomic.Int32
 			begunBeforeMove.Store(-1)
@@ -190,18 +200,13 @@ func TestLoopPass_MoveDuringSupervision(t *testing.T) {
 
 			must.NoError(t, c.ended(done).err)
 			must.Eq(t, int32(0), begunBeforeMove.Load(), must.Sprint("the pass simulated before the move"))
-			canceled := c.pub.Of(structs.TypeRebalanceCanceled)
-			must.Len(t, 1, canceled)
-			must.Eq(t, uid("o-1"), canceled[0].NodeID)
-			st := c.r.Status()
-			if !failing {
-				must.Len(t, 1, c.applier.CallsOf("CancelDrain"))
-				must.Eq(t, "", st.LastError)
-				return
+			must.Len(t, tc.cancels, c.applier.CallsOf("CancelDrain"))
+			must.Len(t, tc.canceled, c.pub.Of(structs.TypeRebalanceCanceled))
+			must.Eq(t, tc.lastError, c.r.Status().LastError)
+			if tc.fails > 0 {
+				must.StrContains(t, c.logs.String(), "a write of the stopped rebalancer pass failed")
+				must.StrContains(t, c.logs.String(), "raft apply timed out")
 			}
-			must.Len(t, 2, c.applier.CallsOf("CancelDrain"))
-			must.Eq(t, "rebalancer: canceling the drain of node "+uid("o-1")+": raft apply timed out", st.LastError)
-			must.StrContains(t, c.logs.String(), "raft apply timed out")
 		})
 	}
 }

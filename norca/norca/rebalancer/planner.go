@@ -33,8 +33,12 @@ const maxUnitChecks = 100000
 // through the allocations the rules may select: about 4 ms with 5000
 // allocations, against about 30 us for a check. So the budget bounds the time
 // of a pass with such rules too, and a candidate refused before its first check
-// is not free. Without rules Begin is cheap and this counts too much, which only
-// makes the pass a little shorter.
+// is not free.
+//
+// Without rules Begin takes about 50 us and this counts too much. That matters
+// in a small unit: with 10 targets an allocation costs 110 checks instead of
+// 10, so the budget ends after about 900 allocations, long before the 3 s. The
+// candidates after that have their turn in the next passes (Planner.Last).
 const beginChecks = 100
 
 // maxNoFitReasons is how many reasons the refusal of an allocation that fits

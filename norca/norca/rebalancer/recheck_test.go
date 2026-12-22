@@ -6,6 +6,7 @@ package rebalancer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -126,6 +127,20 @@ func TestStart_ChecksAgainBeforeTheWrite(t *testing.T) {
 			kind:      KindUnitDraining, reason: unitDrainingReason(uid("n-2")),
 		},
 		{
+			name: "a status update of an allocation of the node",
+			change: func(c *ctlHarness) {
+				before, err := c.store.AllocByID(nil, uid("n-a1"))
+				must.NoError(c.t, err)
+				update := before.Copy()
+				update.ClientDescription = "healthy again"
+				must.NoError(c.t, c.store.UpdateAllocsFromClient(structs.MsgTypeTestSetup, c.next(), []*structs.Allocation{update}))
+				after, err := c.store.AllocByID(nil, uid("n-a1"))
+				must.NoError(c.t, err)
+				must.Eq(c.t, "healthy again", after.ClientDescription)
+				must.Greater(c.t, before.ModifyIndex, after.ModifyIndex)
+			},
+		},
+		{
 			name: "changes elsewhere",
 			change: func(c *ctlHarness) {
 				c.stopAlloc("n-a3")
@@ -169,6 +184,57 @@ func TestStart_ChecksAgainBeforeTheWrite(t *testing.T) {
 			must.Len(t, 1, c.pub.Of(structs.TypeRebalanceSkipped))
 		})
 	}
+}
+
+// TestStart_ChangedNodeLosesItsTurn checks that a node whose work changes during
+// every pass does not keep its unit from draining another one: after a start
+// refused with start_changed the next pass tries it last.
+func TestStart_ChangedNodeLosesItsTurn(t *testing.T) {
+	ci.Parallel(t)
+
+	setup := func(t *testing.T) *ctlHarness {
+		c := newCtlHarness(t)
+		c.cfg.MinImprovement = 0
+		for i := 1; i <= 2; i++ {
+			c.addNode(fmt.Sprintf("c-%d", i), "default", "dc1")
+			c.addAlloc(fmt.Sprintf("a-%d", i), fmt.Sprintf("c-%d", i), c.addJob(fmt.Sprintf("job-%d", i)),
+				allocRes(int64(100*i), int64(100*i)))
+		}
+		c.addNode("t-1", "default", "dc1")
+		c.addAlloc("a-t", "t-1", c.addJob("job-t"), allocRes(2000, 4000))
+		c.start()
+		return c
+	}
+	check := func(t *testing.T, c *ctlHarness, secondPass func()) {
+		t.Helper()
+		st := c.pass()
+		must.Len(t, 1, st.Plans)
+		must.Eq(t, uid("c-1"), st.Plans[0].NodeID)
+		must.Eq(t, KindStartChanged, skipNode(st, "c-1").Kind)
+		must.Nil(t, c.node("c-1").DrainStrategy)
+
+		secondPass()
+		st = c.pass()
+
+		must.Len(t, 1, st.Drains, must.Sprintf("skips: %+v", st.Skips))
+		must.Eq(t, uid("c-2"), st.Drains[0].NodeID)
+	}
+
+	t.Run("refused by the check", func(t *testing.T) {
+		c := setup(t)
+		c.hookSimulation(func(int32) {
+			c.updateJob(c.storedJob("job-1"), func(j *structs.Job) { j.Priority++ })
+		})
+		check(t, c, func() {})
+		must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+	})
+
+	t.Run("refused by the write", func(t *testing.T) {
+		c := setup(t)
+		c.applier.fail = map[string]error{"StartDrain": fmt.Errorf("rpc: %w", structs.ErrRebalanceDrainChanged)}
+		check(t, c, func() { c.applier.fail = nil })
+		must.Len(t, 2, c.applier.CallsOf("StartDrain"))
+	})
 }
 
 // TestStart_MoveSkipsTheCooldownAgain checks that the check before the write of

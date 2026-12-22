@@ -478,14 +478,14 @@ func (r *Rebalancer) run(ctx context.Context, interval time.Duration, enabled bo
 // loopPass runs one pass of the loop. A manual move that waits stops the pass
 // while it plans: the move runs then, and the pass starts over at once on a
 // fresh snapshot, not only at the next tick. After maxPassStops stops the pass
-// plans to its end. The errors of cancels and restores before a stop are logged
-// and kept for the status of the pass that ends.
+// plans to its end. The errors of cancels and restores before a stop are only
+// logged: the pass that follows makes every such write again that is still due,
+// so one that keeps failing is in the status of that pass.
 //
 // It returns what tryPass returns of the last try.
 func (r *Rebalancer) loopPass(ctx context.Context) (bool, time.Time) {
-	var failed []error
 	for stops := 0; ; stops++ {
-		work, at, err := r.tryPass(ctx, stops < maxPassStops, failed)
+		work, at, err := r.tryPass(ctx, stops < maxPassStops)
 		var stopped *passStoppedError
 		if !errors.As(err, &stopped) {
 			return work, at
@@ -494,7 +494,6 @@ func (r *Rebalancer) loopPass(ctx context.Context) (bool, time.Time) {
 		for _, err := range stopped.writes {
 			r.logger.Error("a write of the stopped rebalancer pass failed", "error", err)
 		}
-		failed = append(failed, stopped.writes...)
 		r.letMovesIn(ctx)
 	}
 }
@@ -505,8 +504,8 @@ func (r *Rebalancer) loopPass(ctx context.Context) (bool, time.Time) {
 // true when the pass did not find out, and the time by Deps.Now before the
 // snapshot was taken. A loop stopped while it waits for pass runs no pass. The
 // error is that of the pass; tryPass logs it, except a passStoppedError.
-// stoppable and failed are those of reconcilePass.
-func (r *Rebalancer) tryPass(ctx context.Context, stoppable bool, failed []error) (bool, time.Time, error) {
+// stoppable is that of reconcilePass.
+func (r *Rebalancer) tryPass(ctx context.Context, stoppable bool) (bool, time.Time, error) {
 	if !r.pass.LockContext(ctx) {
 		return true, time.Time{}, ctx.Err()
 	}
@@ -517,28 +516,14 @@ func (r *Rebalancer) tryPass(ctx context.Context, stoppable bool, failed []error
 	if err != nil {
 		r.logger.Error("failed to take a state snapshot", "error", err)
 		err = fmt.Errorf("rebalancer: taking a state snapshot: %w", err)
-		r.setError(joinOnce(append(slices.Clone(failed), err)))
+		r.setError(err)
 		return true, at, err
 	}
-	_, work, err := r.reconcilePass(ctx, snap, stoppable, failed)
+	_, work, err := r.reconcilePass(ctx, snap, stoppable)
 	if err != nil && ctx.Err() == nil && !errors.Is(err, errMoveWaiting) {
 		r.logger.Error("the rebalancer pass failed", "error", err)
 	}
 	return work, at, err
-}
-
-// joinOnce joins errs without those whose text came before: the cancel of a
-// drain may fail in a stopped pass and again in the one after it.
-func joinOnce(errs []error) error {
-	seen := map[string]bool{}
-	var once []error
-	for _, err := range errs {
-		if err != nil && !seen[err.Error()] {
-			seen[err.Error()] = true
-			once = append(once, err)
-		}
-	}
-	return errors.Join(once...)
 }
 
 // probe looks for work of the rebalancer when the loop of a disabled
@@ -669,7 +654,7 @@ func (r *Rebalancer) Reconcile(ctx context.Context, s StateReader) (*Status, err
 	r.pass.Lock()
 	defer r.pass.Unlock()
 
-	st, _, err := r.reconcilePass(ctx, s, false, nil)
+	st, _, err := r.reconcilePass(ctx, s, false)
 	return st, err
 }
 
@@ -681,9 +666,8 @@ func (r *Rebalancer) Reconcile(ctx context.Context, s StateReader) (*Status, err
 // A stoppable pass ends with a passStoppedError when a manual move waits while
 // it plans. As after a canceled ctx, the status, the events and what the next
 // pass remembers are then as if it had not planned; only its cancels and
-// restores, with their events, stay. failed are the errors of such writes of
-// the passes stopped just before this one: they go into the status too.
-func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader, stoppable bool, failed []error) (*Status, bool, error) {
+// restores, with their events, stay.
+func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader, stoppable bool) (*Status, bool, error) {
 	wall := time.Now()
 	defer metrics.MeasureSince([]string{"rebalancer", "reconcile"}, wall)
 
@@ -711,7 +695,7 @@ func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader, stoppable
 
 	st := p.status()
 	st.LastPassDuration = time.Since(wall)
-	if err := joinOnce(append(slices.Clone(failed), err)); err != nil {
+	if err != nil {
 		st.LastError = err.Error()
 	}
 
@@ -772,7 +756,8 @@ type unitKey struct{ NodePool, Datacenter string }
 //     nothing.
 //   - A pass with a plan adds the candidates it refused. The planned node is
 //     not among them, so while the plan waits for a slot of
-//     max_concurrent_drains, the next pass tries that node first.
+//     max_concurrent_drains, the next pass tries that node first. When its
+//     start is refused with KindStartChanged, triedLast adds it.
 //   - A pass without a plan that reached its limit adds them too, while a
 //     candidate the limit skipped waits for its turn. When none does, the
 //     round is over and the next pass starts a new one.
@@ -1182,6 +1167,9 @@ func (p *pass) planAndStart() error {
 	attempted := map[string]bool{}
 	check := &recheck{r: p.r, cfg: p.cfg, now: p.now, attempted: attempted}
 	refuse := func(plan *Plan, kind SkipKind, reason string) {
+		if kind == KindStartChanged {
+			p.triedLast(plan)
+		}
 		p.skip(Skip{NodePool: plan.NodePool, Datacenter: plan.Datacenter, NodeID: plan.NodeID, Kind: kind, Reason: reason})
 	}
 	for _, plan := range p.plans {
@@ -1237,6 +1225,18 @@ func (p *pass) planAndStart() error {
 		p.drains = append(p.drains, DrainStatus{NodeID: plan.NodeID, NodeName: plan.NodeName, StartedAt: p.now, Meta: meta})
 	}
 	return nil
+}
+
+// triedLast makes the next pass try the node of plan after the other
+// candidates of its unit. The work of a node may change during every pass, and
+// such a node, planned first each time, would keep the unit from draining any
+// other.
+func (p *pass) triedLast(plan *Plan) {
+	key := unitKey{NodePool: plan.NodePool, Datacenter: plan.Datacenter}
+	if p.simulatedNext[key] == nil {
+		p.simulatedNext[key] = map[string]bool{}
+	}
+	p.simulatedNext[key][plan.NodeID] = true
 }
 
 // plan plans every unit of the view.
