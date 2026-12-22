@@ -63,6 +63,7 @@ type GenericStack struct {
 	jobConstraint        *ConstraintChecker
 	taskGroupDrivers     *DriverChecker
 	taskGroupConstraint  *ConstraintChecker
+	taskGroupDeviceKinds *DeviceKindChecker
 	taskGroupDevices     *DeviceChecker
 	taskGroupHostVolumes *HostVolumeChecker
 	taskGroupCSIVolumes  *CSIVolumeChecker
@@ -175,6 +176,7 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 	// Update the parameters of iterators
 	s.taskGroupDrivers.SetDrivers(tgConstr.drivers)
 	s.taskGroupConstraint.SetConstraints(tgConstr.constraints)
+	s.taskGroupDeviceKinds.SetTaskGroup(tg)
 	s.taskGroupDevices.SetTaskGroup(tg)
 	s.taskGroupHostVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.SetVolumes(options.AllocName, tg.Volumes)
@@ -278,6 +280,7 @@ type SystemStack struct {
 	jobConstraint        *ConstraintChecker
 	taskGroupDrivers     *DriverChecker
 	taskGroupConstraint  *ConstraintChecker
+	taskGroupDeviceKinds *DeviceKindChecker
 	taskGroupDevices     *DeviceChecker
 	taskGroupHostVolumes *HostVolumeChecker
 	taskGroupCSIVolumes  *CSIVolumeChecker
@@ -320,6 +323,7 @@ func NewSystemStack(sysbatch bool, ctx Context) *SystemStack {
 	s.taskGroupCSIVolumes = NewCSIVolumeChecker(ctx)
 
 	// Filter on task group devices
+	s.taskGroupDeviceKinds = NewDeviceKindChecker(ctx)
 	s.taskGroupDevices = NewDeviceChecker(ctx)
 
 	// Filter on available client networks
@@ -336,11 +340,12 @@ func NewSystemStack(sysbatch bool, ctx Context) *SystemStack {
 	tgs := []FeasibilityChecker{
 		s.taskGroupDrivers,
 		s.taskGroupConstraint,
-		s.taskGroupDevices,
+		s.taskGroupDeviceKinds,
 		s.taskGroupNetwork,
 		s.taskGroupNetPolicy,
 	}
 	avail := []FeasibilityChecker{
+		s.taskGroupDevices,
 		s.taskGroupHostVolumes,
 		s.taskGroupCSIVolumes,
 	}
@@ -430,6 +435,7 @@ func (s *SystemStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ran
 	// Update the parameters of iterators
 	s.taskGroupDrivers.SetDrivers(tgConstr.drivers)
 	s.taskGroupConstraint.SetConstraints(tgConstr.constraints)
+	s.taskGroupDeviceKinds.SetTaskGroup(tg)
 	s.taskGroupDevices.SetTaskGroup(tg)
 	s.taskGroupHostVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.SetVolumes(options.AllocName, tg.Volumes)
@@ -482,6 +488,7 @@ func NewGenericStack(batch bool, ctx Context) *GenericStack {
 	s.taskGroupConstraint = NewConstraintChecker(ctx, nil)
 
 	// Filter on task group devices
+	s.taskGroupDeviceKinds = NewDeviceKindChecker(ctx)
 	s.taskGroupDevices = NewDeviceChecker(ctx)
 
 	// Filter on task group host volumes
@@ -504,11 +511,12 @@ func NewGenericStack(batch bool, ctx Context) *GenericStack {
 	tgs := []FeasibilityChecker{
 		s.taskGroupDrivers,
 		s.taskGroupConstraint,
-		s.taskGroupDevices,
+		s.taskGroupDeviceKinds,
 		s.taskGroupNetwork,
 		s.taskGroupNetPolicy,
 	}
 	avail := []FeasibilityChecker{
+		s.taskGroupDevices,
 		s.taskGroupHostVolumes,
 		s.taskGroupCSIVolumes,
 	}

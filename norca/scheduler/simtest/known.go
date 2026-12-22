@@ -4,7 +4,6 @@
 package simtest
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -249,35 +248,6 @@ func OpenFindings() []Finding {
 			Applies: func(s *Sim, _ check.Violation) bool {
 				job := s.turnJob()
 				return job != nil && job.Type == structs.JobTypeSysBatch
-			},
-		},
-		{
-			ID:    "SR0-018",
-			What:  "nodes that differ in the number of their devices share a class, and the first of them decides for all",
-			Kinds: []string{"P9/unplaced", "P9/outdated", "P9/forgotten", "P9/restless"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				job := s.Job(v.Job)
-				if job == nil {
-					return false
-				}
-				asks := func(tg *structs.TaskGroup) bool {
-					return (v.Group == "" || v.Group == tg.Name) && slices.ContainsFunc(tg.Tasks, func(t *structs.Task) bool { return len(t.Resources.Devices) > 0 })
-				}
-				if !slices.ContainsFunc(job.TaskGroups, asks) {
-					return false
-				}
-				counts := map[string]string{}
-				for _, n := range s.Cluster().Nodes {
-					has := ""
-					for _, d := range n.NodeResources.Devices {
-						has += fmt.Sprintf("%s:%d ", d.Name, len(d.Instances))
-					}
-					if other, ok := counts[n.ComputedClass]; ok && other != has {
-						return true
-					}
-					counts[n.ComputedClass] = has
-				}
-				return false
 			},
 		},
 		{

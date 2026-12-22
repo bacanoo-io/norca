@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1297,8 +1298,57 @@ func (w *FeasibilityWrapper) available(option *structs.Node) bool {
 	return true
 }
 
+// DeviceKindChecker is a FeasibilityChecker which returns whether a node has
+// devices that match the requests of a task group, whatever their number and
+// health. That is what the nodes of a computed class have in common; the
+// DeviceChecker looks at the rest for each node.
+type DeviceKindChecker struct {
+	ctx Context
+
+	// kinds are the requested devices, without the constraints on what the
+	// computed class does not contain
+	kinds []*structs.RequestedDevice
+}
+
+// NewDeviceKindChecker creates a DeviceKindChecker
+func NewDeviceKindChecker(ctx Context) *DeviceKindChecker {
+	return &DeviceKindChecker{ctx: ctx}
+}
+
+func (c *DeviceKindChecker) SetTaskGroup(tg *structs.TaskGroup) {
+	c.kinds = nil
+	for _, req := range groupDeviceRequests(tg) {
+		kind := &structs.RequestedDevice{Name: req.Name}
+		for _, constraint := range req.Constraints {
+			if !deviceTargetEscapes(constraint.LTarget) && !deviceTargetEscapes(constraint.RTarget) {
+				kind.Constraints = append(kind.Constraints, constraint)
+			}
+		}
+		c.kinds = append(c.kinds, kind)
+	}
+}
+
+func (c *DeviceKindChecker) Feasible(option *structs.Node) bool {
+	for _, kind := range c.kinds {
+		if option.NodeResources == nil || !slices.ContainsFunc(option.NodeResources.Devices, func(d *structs.NodeDeviceResource) bool {
+			return nodeDeviceMatches(c.ctx, d, kind)
+		}) {
+			c.ctx.Metrics().FilterNode(option, FilterConstraintDevices)
+			return false
+		}
+	}
+	return true
+}
+
+// deviceTargetEscapes returns whether the target of a device constraint is
+// something in which the devices of one computed class may differ.
+func deviceTargetEscapes(target string) bool {
+	return target == "${device.ids}" || strings.HasPrefix(target, "${device.attr.unique.")
+}
+
 // DeviceChecker is a FeasibilityChecker which returns whether a node has the
-// devices necessary to scheduler a task group.
+// devices necessary to scheduler a task group. The nodes of a computed class may
+// have different numbers of healthy devices, so its answer is for one node only.
 type DeviceChecker struct {
 	ctx Context
 
@@ -1317,10 +1367,7 @@ func NewDeviceChecker(ctx Context) *DeviceChecker {
 }
 
 func (c *DeviceChecker) SetTaskGroup(tg *structs.TaskGroup) {
-	c.required = nil
-	for _, task := range tg.Tasks {
-		c.required = append(c.required, task.Resources.Devices...)
-	}
+	c.required = groupDeviceRequests(tg)
 	c.requiresDevices = len(c.required) != 0
 }
 

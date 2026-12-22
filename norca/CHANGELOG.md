@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A job that asks for devices is placed on a node with enough healthy ones, also when other nodes with the same devices have fewer. Before, the first of these nodes that was looked at decided for all nodes of its class, so one broken device in a uniform cluster could keep a job off the others. A waiting job is tried again when a device gets healthy.
+
 * scheduler: The `device` requests of a task group are matched with the devices of a node together. Before, a request such as `gpu` could take the device that another request of the group needed (`nvidia/gpu/t4`), by chance, and the node counted as one without the devices. The same requests on the same node now also get the same devices each time.
 
 * scheduler: A preemption leaves the allocation that a required `colocate` rule of the job needs. Before, it could stop the only neighbour to place the job beside it; the servers refused that plan each time, and the evaluation failed. Now other allocations are stopped, or the job waits for room.
