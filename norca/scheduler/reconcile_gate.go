@@ -223,11 +223,12 @@ func (a *allocReconciler) runningCount(group *structs.TaskGroup) int {
 	return group.Count
 }
 
-// unplaced returns the stopped allocations that wait for a replacement. While the
+// unplaced returns the allocations that wait for a replacement: those that were
+// stopped before, and those of stopping, which this plan stops. While the
 // gate holds, only those of the version that runs do, below its count: the others
 // are not missing, the user stopped or removed them, or scaled the group down.
-func (a *allocReconciler) unplaced(group string, all allocSet) map[string]*structs.Allocation {
-	unplaced := all.filterByUnplaced(a.job)
+func (a *allocReconciler) unplaced(group string, all, stopping allocSet) map[string]*structs.Allocation {
+	unplaced := all.filterByUnplaced(a.job, stopping)
 	if !a.gateHold {
 		return unplaced
 	}

@@ -412,6 +412,8 @@ BUG FIXES:
 
 * scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
 
+* scheduler: An allocation that failed while its client was disconnected is replaced also while canaries wait for their promotion, a version waits for its approval or the deployment is paused or has failed. Its place stayed empty until then
+
 * scheduler: What a scale up adds while the deployment is paused is placed when the deployment goes on. A deployment whose other allocations were healthy ended while it was paused, and the added ones waited for the next evaluation of the job
 
 * scheduler: An allocation that is replaced while canaries wait for their promotion keeps its index. It got the index 0 when a canary had the same one, so that two allocations had it after the promotion too

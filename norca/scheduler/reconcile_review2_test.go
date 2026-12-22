@@ -400,3 +400,39 @@ func TestReconciler_Review_PausedWithScaleUp(t *testing.T) {
 	must.Len(t, 1, r.deploymentUpdates)
 	must.Eq(t, structs.DeploymentStatusSuccessful, r.deploymentUpdates[0].Status)
 }
+
+// The client of web[2] was away, and web[2] has failed when it is back. It is replaced
+// while a version waits for its approval, while a canary waits for its promotion, and
+// with a paused deployment.
+func TestReconciler_Review_FailedOnReturn(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(3, rvUpdate(1, 1), rvMaxDisconnect(time.Hour))
+	v2 := rvNext(v1)
+	canary := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1, PlacedAllocs: 1})
+	paused := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1, Promoted: true})
+	paused.Status = structs.DeploymentStatusPaused
+
+	for name, tc := range map[string]struct {
+		deployment *structs.Deployment
+		more       []*structs.Allocation
+	}{
+		"gate":   {deployment: rvWaiting(v2)},
+		"canary": {deployment: canary, more: rvAllocs(v2, 1, rvInDeployment(canary, nil, true))},
+		"paused": {deployment: paused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			failed := rvAlloc(v1, 2, rvUnknownSince(time.Now().Add(-time.Minute)), rvFailedAt(time.Now()))
+			allocs := append(rvAllocs(v1, 2), failed)
+			r := rvCase{job: v2, deployment: tc.deployment, allocs: append(allocs, tc.more...)}.run(t)
+			must.Eq(t, []int{2}, rvStopped(r))
+			must.Eq(t, []int{2}, rvPlaced(r))
+			must.Eq(t, failed, r.place[0].previousAlloc)
+
+			// No node had room for it
+			failed.DesiredStatus = structs.AllocDesiredStatusStop
+			failed.DesiredDescription = allocRescheduled
+			r = rvCase{job: v2, deployment: tc.deployment, allocs: append(allocs, tc.more...)}.run(t)
+			must.Eq(t, []int{2}, rvPlaced(r))
+		})
+	}
+}

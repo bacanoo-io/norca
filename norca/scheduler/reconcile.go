@@ -475,6 +475,9 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// Determine what set of terminal allocations need to be rescheduled
 	untainted, rescheduleNow, rescheduleLater := untainted.filterByRescheduleable(all, a.batch, false, a.now, a.evalID, a.deployment)
 
+	// (Norca) Those that failed while their client was away are stopped below.
+	failedAway := reconnecting.filterByClientStatus(structs.AllocClientStatusFailed)
+
 	// If there are allocations reconnecting we need to reconcile them and
 	// their replacements first because there is specific logic when deciding
 	// which ones to keep that can only be applied when the client reconnects.
@@ -669,7 +672,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// placements can be made without any other consideration.
 	deploymentPlaceReady := !a.deploymentPaused && !a.deploymentFailed && !isCanarying
 	if !deploymentPlaceReady {
-		replaceUnplaced(place, a.unplaced(groupName, all))
+		replaceUnplaced(place, a.unplaced(groupName, all, failedAway))
 	}
 	if a.gateHold {
 		keepPreviousVersions(place)
