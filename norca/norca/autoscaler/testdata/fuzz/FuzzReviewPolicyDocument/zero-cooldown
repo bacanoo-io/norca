@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"cooldown\":\"0s\",\"cooldown_on_scale_up\":\"0s\",\"check\":[{\"c\":[{\"strategy\":\"fixed-value\",\"value\":\"2\"}]}]}")

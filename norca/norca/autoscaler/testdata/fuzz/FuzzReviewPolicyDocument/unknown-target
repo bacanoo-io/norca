@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"target\":[{\"0\":[]}],\"check\":[{\"0\":[{\"metric\":\"reported.0\",\"strategy\":\"target-value\",\"target\":0}]}]}")

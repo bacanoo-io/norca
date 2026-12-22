@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"target\":[{\"custom-object\":[{\"kind\":\"db.example.com/Pg\",\"name\":\"pg\"}]}],\"check\":[{\"c\":[{\"metric\":\"reported.lag\",\"strategy\":\"target-value\",\"target\":5}]}]}")

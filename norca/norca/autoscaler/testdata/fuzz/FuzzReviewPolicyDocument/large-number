@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"check\":[{\"c\":[{\"metric\":\"norca.memory_mb\",\"strategy\":\"target-value\",\"target\":1e300,\"max_scale_up\":\"3\"}]}]}")

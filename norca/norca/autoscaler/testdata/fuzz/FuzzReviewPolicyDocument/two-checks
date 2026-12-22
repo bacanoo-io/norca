@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"on_check_error\":\"fail\",\"check\":[{\"b\":[{\"metric\":\"norca.cpu\",\"strategy\":\"target-value\",\"target\":70}]},{\"a\":[{\"metric\":\"app.queue\",\"query_window\":\"5m\",\"strategy\":[{\"backlog\":[{\"target\":\"0.5\"}]}]}]}]}")
