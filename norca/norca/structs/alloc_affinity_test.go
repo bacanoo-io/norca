@@ -118,6 +118,28 @@ func TestAllocAffinity_CopyEqualCanonicalize(t *testing.T) {
 	}).String())
 }
 
+// The text of a rule tells its namespace and its selector.
+func TestParseAllocAffinityText(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct{ key, value, namespace, text string }{
+		{"role", "db", "", "role=db"},
+		{"role", "db", "data", "data/role=db"},
+		{"example.com/role", "db", "", "example.com/role=db"},
+		{"example.com/role", "db", "data", "data/example.com/role=db"},
+		{"team/role", "db", "", "/team/role=db"},
+		{"team/role", "db", "data", "data/team/role=db"},
+		{"/role", "db", "", "//role=db"},
+		{"role", "a/b=c", "", "role=a/b=c"},
+		{"role", "{a} by b", "", "role={a} by b"},
+	} {
+		rule := &AllocAffinity{Selector: map[string]string{tc.key: tc.value}, Namespace: tc.namespace, Scope: "${meta.rack}"}
+		must.Eq(t, "{"+tc.text+"} by ${meta.rack}", rule.String())
+		namespace, selector := ParseAllocAffinityText(rule.String())
+		must.Eq(t, tc.namespace, namespace, must.Sprint(tc.text))
+		must.Eq(t, tc.key+"="+tc.value, selector, must.Sprint(tc.text))
+	}
+}
+
 func TestAllocAffinity_JobNamespaces(t *testing.T) {
 	ci.Parallel(t)
 

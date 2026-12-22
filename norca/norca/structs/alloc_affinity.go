@@ -89,7 +89,7 @@ func (a *AllocAffinity) Equal(o *AllocAffinity) bool {
 }
 
 // String returns a short, stable, human readable form of the rule, used in
-// placement metrics and log lines.
+// placement metrics and log lines. ParseAllocAffinityText reads it back.
 func (a *AllocAffinity) String() string {
 	keys := make([]string, 0, len(a.Selector))
 	for k := range a.Selector {
@@ -101,10 +101,32 @@ func (a *AllocAffinity) String() string {
 		pairs[i] = k + "=" + a.Selector[k]
 	}
 	sel := strings.Join(pairs, ",")
-	if a.Namespace != "" {
+	if _, rest := cutAllocAffinityNamespace(sel); a.Namespace != "" || rest != sel {
+		// Without a namespace the slash stands for itself: a key of the selector
+		// could be read as one.
 		sel = a.Namespace + "/" + sel
 	}
 	return fmt.Sprintf("{%s} by %s", sel, a.Scope)
+}
+
+// ParseAllocAffinityText returns the namespace, empty for that of the job, and the
+// selector of a rule from the text that String returns.
+func ParseAllocAffinityText(text string) (namespace, selector string) {
+	text = strings.TrimPrefix(text, "{")
+	if end := strings.LastIndex(text, "} by "); end >= 0 {
+		text = text[:end]
+	}
+	return cutAllocAffinityNamespace(text)
+}
+
+// cutAllocAffinityNamespace takes the namespace off the text of a selector. The part
+// before a slash is none when it cannot be the name of one, as in example.com/role=db.
+func cutAllocAffinityNamespace(text string) (namespace, selector string) {
+	before, after, ok := strings.Cut(text, "/")
+	if ok && (before == "" || validNamespaceName.MatchString(before)) {
+		return before, after
+	}
+	return "", text
 }
 
 // Canonicalize sets the defaults of the rule.

@@ -34,6 +34,30 @@ func TestAllocAffinityTargets(t *testing.T) {
 	must.SliceEmpty(t, allocAffinityTargets(&structs.Evaluation{}, structs.AllocAffinityKindColocate))
 }
 
+// The namespace that is waited for is the one that the rule has for the scheduler, also
+// when a key of the selector has a slash.
+func TestAllocAffinityTargets_AsTheRule(t *testing.T) {
+	ci.Parallel(t)
+	for _, rule := range []*structs.AllocAffinity{
+		{Selector: map[string]string{"role": "db"}},
+		{Selector: map[string]string{"example.com/role": "db"}},
+		{Selector: map[string]string{"team/role": "db"}},
+		{Selector: map[string]string{"/role": "db"}},
+		{Selector: map[string]string{"role": "a/b=c"}},
+		{Selector: map[string]string{"app": "db", "team/role": "db"}},
+		{Selector: map[string]string{"role": "db"}, Namespace: "data"},
+		{Selector: map[string]string{"example.com/role": "db"}, Namespace: "data"},
+		{Selector: map[string]string{"team/role": "db"}, Namespace: "data"},
+	} {
+		rule.Canonicalize()
+		for _, kind := range []string{structs.AllocAffinityKindColocate, structs.AllocAffinityKindSeparate} {
+			eval := &structs.Evaluation{Namespace: "web", FailedTGAllocs: map[string]*structs.AllocMetric{
+				"g": {ConstraintFiltered: map[string]int{kind + " " + rule.String(): 1}}}}
+			must.Eq(t, []string{rule.TargetNamespace("web")}, allocAffinityTargets(eval, kind), must.Sprint(kind, rule))
+		}
+	}
+}
+
 // An evaluation blocked by a required colocate rule is unblocked by a plan that
 // places allocations in the namespace of the rule, not by one in another
 // namespace (review finding SCH-4).

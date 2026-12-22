@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -28,29 +29,22 @@ import (
 // placements record them: "colocate {ns/sel} by scope", or "colocate {sel} by scope"
 // for a rule on the namespace of its job.
 func allocAffinityTargets(eval *structs.Evaluation, kind string) []string {
-	prefix := kind + " {"
+	prefix := kind + " "
 	var out []string
 	for _, metric := range eval.FailedTGAllocs {
 		if metric == nil {
 			continue
 		}
 		for reason := range metric.ConstraintFiltered {
-			if !strings.HasPrefix(reason, prefix) {
+			rule, ok := strings.CutPrefix(reason, prefix)
+			if !ok || !strings.HasPrefix(rule, "{") {
 				continue
 			}
-			sel := strings.TrimPrefix(reason, prefix)
-			if end := strings.Index(sel, "}"); end >= 0 {
-				sel = sel[:end]
+			ns, _ := structs.ParseAllocAffinityText(rule)
+			if ns == "" {
+				ns = eval.Namespace
 			}
-			ns := eval.Namespace
-			if slash := strings.Index(sel, "/"); slash >= 0 && !strings.Contains(sel[:slash], "=") {
-				ns = sel[:slash]
-			}
-			found := false
-			for _, have := range out {
-				found = found || have == ns
-			}
-			if !found {
+			if !slices.Contains(out, ns) {
 				out = append(out, ns)
 			}
 		}

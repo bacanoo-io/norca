@@ -474,6 +474,7 @@ func TestFSM_EndOfNeighbour_Unblocks(t *testing.T) {
 	}{
 		{"complete", rule, "running", report("complete"), true},
 		{"failed", rule, "running", report("failed"), true},
+		{"a key with a slash", "separate {example.com/role=db} by ${meta.rack}", "running", report("complete"), true},
 		{"runs", rule, "pending", report("running"), false},
 		{"unknown", rule, "running", report("unknown"), false},
 		{"reported again", rule, "complete", report("complete"), false},
@@ -498,6 +499,7 @@ func TestFSM_EndOfNeighbour_Unblocks(t *testing.T) {
 			must.NoError(t, st.UpsertNode(structs.MsgTypeTestSetup, 10, node))
 			alloc := mock.Alloc()
 			alloc.NodeID, alloc.ClientStatus = node.ID, tc.was
+			alloc.Job.Meta = map[string]string{"app": "db", "example.com/role": "db"}
 			must.NoError(t, st.UpsertJob(structs.MsgTypeTestSetup, 11, nil, alloc.Job))
 			must.NoError(t, st.UpsertAllocs(structs.MsgTypeTestSetup, 12, []*structs.Allocation{alloc}))
 

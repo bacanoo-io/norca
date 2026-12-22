@@ -464,6 +464,8 @@ BUG FIXES:
 
 * autoscaling: A policy that is deleted or disabled while it is held gets the event that its hold ended, and the audit record for `few reports`, when the hold was told. Before, the last thing told was that it is held.
 
+* scheduler: A job with a required `colocate` or `separate` rule whose selector has a key with a slash, such as `example.com/role`, is tried again when an allocation is placed or ends in the namespace of the rule. The part before the slash was taken for the namespace. When a key could be read as one, as in `team/role`, the placement metrics show the rule with a slash before it.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
