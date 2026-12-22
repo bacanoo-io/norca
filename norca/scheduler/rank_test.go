@@ -1060,6 +1060,15 @@ func TestBinPackIterator_Host_Network_Interpolation_Absent_Value(t *testing.T) {
 	out := collectRanked(scoreNorm)
 	require := require.New(t)
 	require.Len(out, 0)
+	require.Equal(map[string]int{`network: no value for host network ${meta.absent_network}`: 1}, ctx.Metrics().DimensionExhausted)
+
+	// The same for a static port
+	ctx.Reset()
+	taskGroup.Networks[0].ReservedPorts, taskGroup.Networks[0].DynamicPorts = taskGroup.Networks[0].DynamicPorts, nil
+	binp.SetTaskGroup(taskGroup)
+	scoreNorm.Reset()
+	require.Empty(collectRanked(scoreNorm))
+	require.Equal(map[string]int{`network: no value for host network ${meta.absent_network}`: 1}, ctx.Metrics().DimensionExhausted)
 }
 
 // Tests that bin packing iterator fails due to absence of meta value

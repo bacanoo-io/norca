@@ -92,6 +92,8 @@ BUG FIXES:
 
 * scheduler: With preemption, a placement failure names the reason also for the nodes on which no allocation can be stopped for a port or a device. Before, such a node was counted as evaluated only.
 
+* scheduler: A placement failure names the reason for a node that has no value for the `host_network` of a port, such as `${meta.network}`. Before, only the log of the servers had it.
+
 * scheduler: A change of a job that is made in place, such as its `restart` block, stays in place on a node that has less than its allocations use, or that lost the device or the core of the allocation. Before, the allocation of a `system` job was stopped without a replacement, and a `service` job stayed on its earlier version. The constraints of the job are still checked.
 
 * scheduler: During a deployment that changes the constraints of a job, a lost allocation of the earlier version is replaced on the nodes that the earlier version can use. Before, a node class that the new version cannot use was left out for both.

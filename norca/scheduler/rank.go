@@ -387,6 +387,7 @@ OUTER:
 						ask.DynamicPorts[i].HostNetwork = hostNetworkValue
 					} else {
 						iter.ctx.Logger().Named("binpack").Error("invalid template for host network in port", "host_network", port.HostNetwork, "port", port.Label)
+						iter.ctx.Metrics().ExhaustedNode(option.Node, "network: no value for host network "+port.HostNetwork)
 						netIdx.Release()
 						continue OUTER
 					}
@@ -398,6 +399,7 @@ OUTER:
 						ask.ReservedPorts[i].HostNetwork = hostNetworkValue
 					} else {
 						iter.ctx.Logger().Named("binpack").Error("invalid template for host network in port", "host_network", port.HostNetwork, "port", port.Label)
+						iter.ctx.Metrics().ExhaustedNode(option.Node, "network: no value for host network "+port.HostNetwork)
 						netIdx.Release()
 						continue OUTER
 					}
