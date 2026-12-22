@@ -15,10 +15,10 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
-// TestScheduler_InvalidReservedPortOfOneNode asserts a registered node with a
-// reserved port of 65536 takes no allocation, and that the evaluation still
-// places on the other nodes.
-func TestScheduler_InvalidReservedPortOfOneNode(t *testing.T) {
+// TestScheduler_InvalidPortsOfOneNode asserts registered nodes with a reserved
+// port of 65536, or with no other dynamic port than 65536, take no allocation,
+// and that the evaluation still places on the other nodes.
+func TestScheduler_InvalidPortsOfOneNode(t *testing.T) {
 	ci.Parallel(t)
 
 	cases := []struct {
@@ -35,9 +35,11 @@ func TestScheduler_InvalidReservedPortOfOneNode(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := NewHarness(t)
-			bad := mock.Node()
-			bad.ReservedResources.Networks.ReservedHostPorts = "22,65536"
-			nodes := []*structs.Node{bad, mock.Node(), mock.Node()}
+			reserved, dynamic := mock.Node(), mock.Node()
+			reserved.ReservedResources.Networks.ReservedHostPorts = "22,65536"
+			dynamic.NodeResources.MinDynamicPort = 65536
+			dynamic.NodeResources.MaxDynamicPort = 65536
+			nodes := []*structs.Node{reserved, dynamic, mock.Node(), mock.Node()}
 			for _, n := range nodes {
 				must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
 			}
@@ -59,7 +61,7 @@ func TestScheduler_InvalidReservedPortOfOneNode(t *testing.T) {
 			}
 			must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
 
-			// The harness fails the test for the event of the invalid
+			// The harness fails the test for the event of an invalid
 			// node, so the scheduler gets its own channel.
 			events := make(chan any, 64)
 			sched := tc.factory(testlog.HCLogger(t), events, h.Snapshot(), h)
@@ -70,7 +72,8 @@ func TestScheduler_InvalidReservedPortOfOneNode(t *testing.T) {
 			must.NoError(t, err)
 			must.Len(t, tc.want, allocs)
 			for _, a := range allocs {
-				must.NotEq(t, bad.ID, a.NodeID)
+				must.NotEq(t, reserved.ID, a.NodeID)
+				must.NotEq(t, dynamic.ID, a.NodeID)
 			}
 		})
 	}

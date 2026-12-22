@@ -339,6 +339,12 @@ func (idx *NetworkIndex) SetNode(node *Node) error {
 		idx.MaxDynamicPort = node.NodeResources.MaxDynamicPort
 	}
 
+	// AssignPorts would look up a port past the end of the bitmap. A maximum of
+	// MaxValidPort alone is harmless: no pick offers the maximum itself then.
+	if idx.MinDynamicPort >= MaxValidPort || idx.MaxDynamicPort > MaxValidPort {
+		return fmt.Errorf("invalid dynamic port range %d-%d", idx.MinDynamicPort, idx.MaxDynamicPort)
+	}
+
 	return nil
 }
 

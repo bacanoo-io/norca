@@ -1160,3 +1160,63 @@ func TestNetworkIndex_SetNode_ReservedPortOutOfRange(t *testing.T) {
 		})
 	}
 }
+
+// TestNetworkIndex_SetNode_DynamicPortRange asserts a node whose dynamic ports
+// can only be out of range is refused with an error, instead of making
+// AssignPorts panic, and that every other range offers valid ports only.
+func TestNetworkIndex_SetNode_DynamicPortRange(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name     string
+		min, max int
+		want     int // the only port that can be offered
+		err      string
+	}{
+		{name: "last valid port", min: 65535, max: 65535, want: 65535},
+		// A client could register with this maximum, and its node works: the
+		// random pick leaves out the maximum and the precise one ends with
+		// the bitmap, so 65536 is never offered.
+		{name: "only the maximum out of range", min: 65535, max: 65536, want: 65535},
+		{
+			name: "minimum and maximum out of range", min: 65536, max: 65536,
+			err: "invalid dynamic port range 65536-65536",
+		},
+		{
+			name: "maximum far out of range", min: 65535, max: 70000,
+			err: "invalid dynamic port range 65535-70000",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			idx := NewNetworkIndex()
+			defer idx.Release()
+			err := idx.SetNode(&Node{NodeResources: &NodeResources{
+				MinDynamicPort: tc.min,
+				MaxDynamicPort: tc.max,
+				NodeNetworks: []*NodeNetworkResource{{
+					Mode:      "host",
+					Device:    "eth0",
+					Addresses: []NodeNetworkAddress{{Alias: "default", Address: "192.168.0.100"}},
+				}},
+			}})
+			if tc.err != "" {
+				must.EqError(t, err, tc.err)
+				return
+			}
+			must.NoError(t, err)
+
+			ask := &NetworkResource{DynamicPorts: []Port{{Label: "http", HostNetwork: "default"}}}
+			offer, err := idx.AssignPorts(ask)
+			must.NoError(t, err)
+			must.Len(t, 1, offer)
+			must.Eq(t, tc.want, offer[0].Value)
+
+			// The only port is in use: the precise pick finds no other.
+			collide, _ := idx.AddReservedPorts(offer)
+			must.False(t, collide)
+			_, err = idx.AssignPorts(ask)
+			must.EqError(t, err, "dynamic port selection failed")
+		})
+	}
+}

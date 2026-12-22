@@ -453,6 +453,48 @@ func TestIsValidConfig(t *testing.T) {
 			},
 		},
 		{
+			name: "FirstInvalidMinDynamicPort",
+			conf: Config{
+				Client: &ClientConfig{
+					Enabled:        true,
+					MinDynamicPort: 65536,
+				},
+			},
+			err: "Invalid dynamic port range: min_dynamic_port=65536\n",
+		},
+		{
+			name: "FirstInvalidMaxDynamicPort",
+			conf: Config{
+				Client: &ClientConfig{
+					Enabled:        true,
+					MaxDynamicPort: 65536,
+				},
+			},
+			err: "Invalid dynamic port range: max_dynamic_port=65536\n",
+		},
+		{
+			name: "FirstInvalidMinAndMaxDynamicPort",
+			conf: Config{
+				Client: &ClientConfig{
+					Enabled:        true,
+					MinDynamicPort: 65536,
+					MaxDynamicPort: 65536,
+				},
+			},
+			err: "Invalid dynamic port range: min_dynamic_port=65536\n",
+		},
+		{
+			name: "LastValidDynamicPort",
+			conf: Config{
+				DataDir: dataDir,
+				Client: &ClientConfig{
+					Enabled:        true,
+					MinDynamicPort: 65535,
+					MaxDynamicPort: 65535,
+				},
+			},
+		},
+		{
 			name: "BadReservedPorts",
 			conf: Config{
 				Client: &ClientConfig{

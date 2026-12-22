@@ -84,7 +84,7 @@ BUG FIXES:
 
 * agent: A negative `num_schedulers` is refused, and a value above the CPU count is logged as a warning.
 
-* agent: A reserved port of 65536, alone or in a range, is refused at the start of the agent: the last valid port is 65535. This covers `reserved_ports` of the `reserved` and `host_network` blocks and, on Windows, `client_max_port`. Before, the value was accepted, every evaluation that considered such a node failed, and a plan for it could crash the leader. A node that is already registered with the value gets no new allocations until its configuration is corrected; the other nodes are not affected.
+* agent: A reserved port of 65536, alone or in a range, is refused at the start of the agent: the last valid port is 65535. This covers `reserved_ports` of the `reserved` and `host_network` blocks and, on Windows, `client_max_port`. Before, the value was accepted, every evaluation that considered such a node failed, and a plan for it could crash the leader. `min_dynamic_port` and `max_dynamic_port` refuse 65536 too: with both at 65536, an evaluation that asked for a dynamic port failed. A node that is already registered with such a reserved port, or with both dynamic ports at 65536, gets no new allocations until its configuration is corrected; the other nodes are not affected.
 
 * api: A `lifecycle` block with only `sidecar` reaches validation and is refused there.
 
