@@ -503,6 +503,28 @@ func TestStateStore_DesiredTransition_FirstMarkerWins(t *testing.T) {
 		must.Eq(t, drain, mustAlloc(t, s, allocs[0].ID).DesiredTransition)
 	})
 
+	t.Run("a mark that is taken back", func(t *testing.T) {
+		s := testStateStore(t)
+		_, allocs := disruptionTestJob(t, s, 100, 2, nil)
+		marked := structs.DesiredTransition{
+			Migrate: pointer.Of(true), MigrateDatacenter: pointer.Of("dc7"), MigrateNode: pointer.Of("n"),
+			MigrateHintSoft: pointer.Of(true), NoShutdownDelay: pointer.Of(true),
+		}
+		want := structs.DesiredTransition{Migrate: pointer.Of(false), NoShutdownDelay: pointer.Of(true)}
+		for i, back := range []structs.DesiredTransition{
+			{Migrate: pointer.Of(false)},
+			{Migrate: pointer.Of(false), MigrateDatacenter: pointer.Of("dc1"), MigrateHintSoft: pointer.Of(false)},
+		} {
+			update(t, s, 200, allocs[i].ID, &marked)
+			update(t, s, 201, allocs[i].ID, &structs.DesiredTransition{NoShutdownDelay: pointer.Of(true)})
+			must.Eq(t, marked, mustAlloc(t, s, allocs[i].ID).DesiredTransition)
+			given := back
+			update(t, s, 202, allocs[i].ID, &given)
+			must.Eq(t, want, mustAlloc(t, s, allocs[i].ID).DesiredTransition)
+			must.Eq(t, back, given)
+		}
+	})
+
 	t.Run("a marker without a hint", func(t *testing.T) {
 		s := testStateStore(t)
 		_, allocs := disruptionTestJob(t, s, 100, 1, nil)
