@@ -1231,9 +1231,13 @@ func (p *pass) planAndStart() error {
 // candidates of its unit. The work of a node may change during every pass, and
 // such a node, planned first each time, would keep the unit from draining any
 // other.
+//
+// When the pass tried the node last already, all others had their turn. Then a
+// new round starts, with only this node remembered: otherwise every candidate
+// would be remembered in the end, and the node would be planned first again.
 func (p *pass) triedLast(plan *Plan) {
 	key := unitKey{NodePool: plan.NodePool, Datacenter: plan.Datacenter}
-	if p.simulatedNext[key] == nil {
+	if p.simulatedNext[key] == nil || p.simulated[key][plan.NodeID] {
 		p.simulatedNext[key] = map[string]bool{}
 	}
 	p.simulatedNext[key][plan.NodeID] = true

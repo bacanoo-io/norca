@@ -235,6 +235,50 @@ func TestStart_ChangedNodeLosesItsTurn(t *testing.T) {
 		check(t, c, func() { c.applier.fail = nil })
 		must.Len(t, 2, c.applier.CallsOf("StartDrain"))
 	})
+
+	// Every candidate had its turn when c-1 is planned again, so a new round
+	// starts, and c-2 comes first in it.
+	t.Run("the other one changes once", func(t *testing.T) {
+		c := setup(t)
+		pass := 1
+		c.hookSimulation(func(int32) {
+			c.updateJob(c.storedJob("job-1"), func(j *structs.Job) { j.Priority++ })
+			if pass == 2 {
+				c.updateJob(c.storedJob("job-2"), func(j *structs.Job) { j.Priority++ })
+			}
+		})
+		for i, name := range []string{"c-1", "c-2", "c-1"} {
+			pass = i + 1
+			must.Eq(t, KindStartChanged, skipNode(c.pass(), name).Kind, must.Sprintf("pass %d", pass))
+		}
+		pass = 4
+
+		st := c.pass()
+
+		must.Len(t, 1, st.Drains, must.Sprintf("skips: %+v", st.Skips))
+		must.Eq(t, uid("c-2"), st.Drains[0].NodeID)
+	})
+
+	t.Run("the other one can move later", func(t *testing.T) {
+		c := setup(t)
+		c.updateJob(c.storedJob("job-2"), nowhere)
+		c.hookSimulation(func(int32) {
+			c.updateJob(c.storedJob("job-1"), func(j *structs.Job) { j.Priority++ })
+		})
+		for pass := 1; pass <= 3; pass++ {
+			st := c.pass()
+			must.Eq(t, KindStartChanged, skipNode(st, "c-1").Kind, must.Sprintf("pass %d", pass))
+			if pass == 2 {
+				must.Eq(t, KindNoFit, skipNode(st, "c-2").Kind)
+			}
+		}
+		c.updateJob(c.storedJob("job-2"), func(j *structs.Job) { j.Constraints = nil })
+
+		st := c.pass()
+
+		must.Len(t, 1, st.Drains, must.Sprintf("skips: %+v", st.Skips))
+		must.Eq(t, uid("c-2"), st.Drains[0].NodeID)
+	})
 }
 
 // TestStart_MoveSkipsTheCooldownAgain checks that the check before the write of
