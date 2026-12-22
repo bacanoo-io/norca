@@ -10,6 +10,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -88,31 +89,75 @@ func TestReviewCluster_GaugeHistoryLongWindow(t *testing.T) {
 	must.InDelta(t, 50, avg, 1)
 }
 
-// "ACL required: namespace:read-scaling-policy." A token of one namespace
-// reads the policy of another one, whose ID it knows, by naming its own
-// namespace. The status of the same policy is refused.
-func TestReviewScalingRead_PolicyOfAnotherNamespace(t *testing.T) {
+// The ID of a policy does not name its namespace: the rights are needed in the
+// namespace of the policy, whatever namespace the request names. Without them
+// the policy does not exist for the caller.
+func TestScalingEndpoint_GetPolicy_OtherNamespace(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-025", "the read of a policy checks the rights on the namespace of the request, not on that of the policy")
-	s, _, cleanup := TestACLServer(t, nil)
+	s, root, cleanup := TestACLServer(t, nil)
 	defer cleanup()
 	codec := rpcClient(t, s)
 	testutil.WaitForLeader(t, s.RPC)
 
-	p := mock.ScalingPolicy()
+	p, own := mock.ScalingPolicy(), mock.ScalingPolicy()
 	p.Target[structs.ScalingTargetNamespace] = "other"
-	must.NoError(t, s.fsm.State().UpsertScalingPolicies(1000, []*structs.ScalingPolicy{p}))
-	token := mock.CreatePolicyAndToken(t, s.fsm.State(), 1001, "own",
-		mock.NamespacePolicy(structs.DefaultNamespace, "", []string{acl.NamespaceCapabilityReadScalingPolicy}))
-	get := &structs.ScalingPolicySpecificRequest{ID: p.ID, QueryOptions: structs.QueryOptions{
-		Region: "global", Namespace: structs.DefaultNamespace, AuthToken: token.SecretID}}
+	must.NoError(t, s.fsm.State().UpsertScalingPolicies(1000, []*structs.ScalingPolicy{own}))
+	must.NoError(t, s.fsm.State().UpsertScalingPolicies(1001, []*structs.ScalingPolicy{p}))
 
-	var status structs.ScalingPolicyStatusResponse
-	must.Error(t, msgpackrpc.CallWithCodec(codec, "Scaling.GetPolicyStatus", get, &status))
-	var resp structs.SingleScalingPolicyResponse
-	if err := msgpackrpc.CallWithCodec(codec, "Scaling.GetPolicy", get, &resp); err == nil {
-		must.Nil(t, resp.Policy)
+	read := []string{acl.NamespaceCapabilityReadScalingPolicy}
+	jobs := []string{acl.NamespaceCapabilityListJobs, acl.NamespaceCapabilityReadJob}
+	token := func(index uint64, name, rules string) string {
+		return mock.CreatePolicyAndToken(t, s.fsm.State(), index, name, rules).SecretID
 	}
+	onlyDefault := token(1010, "own", mock.NamespacePolicy(structs.DefaultNamespace, "", read))
+	onlyOther := token(1020, "other", mock.NamespacePolicy("other", "", read))
+	both := token(1030, "both", mock.NamespacePolicy(structs.DefaultNamespace, "", read)+mock.NamespacePolicy("other", "", jobs))
+	// Half of the rights that stand for read-scaling-policy.
+	half := token(1040, "half", mock.NamespacePolicy(structs.DefaultNamespace, "", read)+
+		mock.NamespacePolicy("other", "", []string{acl.NamespaceCapabilityReadJob}))
+
+	for _, tt := range []struct {
+		name, token, namespace string
+		found, denied          bool
+	}{
+		{name: "rights in the namespace of the request only", token: onlyDefault, namespace: "default"},
+		{name: "rights in another namespace, all namespaces", token: onlyDefault, namespace: "*"},
+		{name: "rights in another namespace, that of the policy", token: onlyDefault, namespace: "other", denied: true},
+		{name: "half of the rights", token: half, namespace: "default"},
+		{name: "rights in the namespace of the policy", token: onlyOther, namespace: "other", found: true},
+		{name: "rights in the namespace of the policy, all namespaces", token: onlyOther, namespace: "*", found: true},
+		{name: "rights in the namespace of the policy, another request", token: onlyOther, namespace: "default", denied: true},
+		{name: "rights in both", token: both, namespace: "default", found: true},
+		{name: "management", token: root.SecretID, namespace: "default", found: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			get := &structs.ScalingPolicySpecificRequest{ID: p.ID, QueryOptions: structs.QueryOptions{
+				Region: "global", Namespace: tt.namespace, AuthToken: tt.token}}
+			var resp structs.SingleScalingPolicyResponse
+			err := msgpackrpc.CallWithCodec(codec, "Scaling.GetPolicy", get, &resp)
+			if tt.denied {
+				must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
+				return
+			}
+			must.NoError(t, err)
+			// The index of the table: that of the policy would tell of it.
+			must.Eq(t, uint64(1001), resp.Index)
+			if !tt.found {
+				must.Nil(t, resp.Policy)
+				return
+			}
+			must.NotNil(t, resp.Policy)
+			must.Eq(t, p.ID, resp.Policy.ID)
+		})
+	}
+
+	// A token without the rights cannot tell the policy from a missing one.
+	missing := &structs.ScalingPolicySpecificRequest{ID: uuid.Generate(), QueryOptions: structs.QueryOptions{
+		Region: "global", Namespace: "default", AuthToken: onlyDefault}}
+	var resp structs.SingleScalingPolicyResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Scaling.GetPolicy", missing, &resp))
+	must.Nil(t, resp.Policy)
+	must.Eq(t, uint64(1001), resp.Index)
 }
 
 // "job: the job ID to filter policies by", "type: the type to filter by". The

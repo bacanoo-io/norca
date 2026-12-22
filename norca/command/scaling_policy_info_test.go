@@ -5,7 +5,10 @@
 package command
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -105,6 +108,44 @@ func TestScalingPolicyInfoCommand_Run(t *testing.T) {
 	}
 	if out := ui.OutputWriter.String(); !strings.Contains(out, "Policy:") {
 		t.Fatalf("expected policy ID within output: %v", out)
+	}
+}
+
+// A policy found in all namespaces is read, with its last evaluation, in its
+// own namespace: the servers want the rights there.
+func TestScalingPolicyInfoCommand_OtherNamespace(t *testing.T) {
+	ci.Parallel(t)
+	const id = "0ab6f5a4-5b32-4f0c-a3a5-1f0d9b6b0c11"
+	target := map[string]string{"Namespace": "other", "Job": "web", "Group": "app"}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ns := r.URL.Query().Get("namespace")
+		var body any
+		switch {
+		case r.URL.Path == "/v1/scaling/policies" && ns == "*":
+			body = []*api.ScalingPolicyListStub{{ID: id, Enabled: true, Type: "horizontal", Target: target}}
+		case r.URL.Path == "/v1/scaling/policy/"+id && ns == "other":
+			body = &api.ScalingPolicy{ID: id, Target: target,
+				Enabled: pointer.Of(true), Min: pointer.Of(int64(1)), Max: pointer.Of(int64(9))}
+		case r.URL.Path == "/v1/scaling/policy/"+id+"/status" && ns == "other":
+			body = &api.ScalingPolicyStatus{Desired: 7, Running: 6, Outcome: "none", Direction: "none"}
+		default:
+			http.Error(w, "policy not found", http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	defer srv.Close()
+
+	ui := cli.NewMockUi()
+	cmd := &ScalingPolicyInfoCommand{Meta: Meta{Ui: ui}}
+	if code := cmd.Run([]string{"-address=" + srv.URL, "-namespace=*", id}); code != 0 {
+		t.Fatalf("expected cmd run exit code 0, got %d: %s", code, ui.ErrorWriter.String())
+	}
+	for _, want := range []string{"other", "web", "Last Evaluation", "7 / 6"} {
+		if out := ui.OutputWriter.String(); !strings.Contains(out, want) {
+			t.Errorf("expected %q in the output:\n%s", want, out)
+		}
 	}
 }
 

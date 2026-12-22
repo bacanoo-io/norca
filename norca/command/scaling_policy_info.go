@@ -161,7 +161,10 @@ func (s *ScalingPolicyInfoCommand) Run(args []string) int {
 		return 1
 	}
 
-	policy, _, err := client.Scaling().GetPolicy(policies[match].ID, nil)
+	// The prefix may be searched in all namespaces: the policy and its last
+	// evaluation are read in the namespace of the policy.
+	q := &api.QueryOptions{Namespace: policies[match].Target["Namespace"]}
+	policy, _, err := client.Scaling().GetPolicy(policies[match].ID, q)
 	if err != nil {
 		s.Ui.Error(fmt.Sprintf("Error querying scaling policy: %s", err))
 		return 1
@@ -204,7 +207,7 @@ func (s *ScalingPolicyInfoCommand) Run(args []string) int {
 
 	// The last evaluation by the built-in autoscaler: not every policy has
 	// one, and servers without the endpoint answer with an error.
-	if status, _, err := client.Scaling().GetPolicyStatus(policy.ID, nil); err == nil && status != nil {
+	if status, _, err := client.Scaling().GetPolicyStatus(policy.ID, q); err == nil && status != nil {
 		s.Ui.Output("\nLast Evaluation:")
 		s.Ui.Output(formatScalingPolicyStatus(status))
 	}

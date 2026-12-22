@@ -122,15 +122,16 @@ func (p *Scaling) GetPolicy(args *structs.ScalingPolicySpecificRequest,
 	defer metrics.MeasureSince([]string{"server", "scaling", "get_policy"}, time.Now())
 
 	// Check for list-job permissions
-	if aclObj, err := p.srv.ResolveACL(args); err != nil {
+	aclObj, err := p.srv.ResolveACL(args)
+	if err != nil {
 		return err
-	} else if aclObj != nil {
-		hasReadScalingPolicy := aclObj.AllowNsOp(args.RequestNamespace(), acl.NamespaceCapabilityReadScalingPolicy)
-		hasListAndReadJobs := aclObj.AllowNsOp(args.RequestNamespace(), acl.NamespaceCapabilityListJobs) &&
-			aclObj.AllowNsOp(args.RequestNamespace(), acl.NamespaceCapabilityReadJob)
-		if !(hasReadScalingPolicy || hasListAndReadJobs) {
-			return structs.ErrPermissionDenied
-		}
+	}
+	allowed := func(ns string) bool {
+		return aclObj.AllowNsOp(ns, acl.NamespaceCapabilityReadScalingPolicy) ||
+			(aclObj.AllowNsOp(ns, acl.NamespaceCapabilityListJobs) && aclObj.AllowNsOp(ns, acl.NamespaceCapabilityReadJob))
+	}
+	if !allowed(args.RequestNamespace()) {
+		return structs.ErrPermissionDenied
 	}
 
 	// Setup the blocking query
@@ -142,6 +143,13 @@ func (p *Scaling) GetPolicy(args *structs.ScalingPolicySpecificRequest,
 			p, err := state.ScalingPolicyByID(ws, args.ID)
 			if err != nil {
 				return err
+			}
+
+			// The ID does not name the namespace of the policy: a policy of
+			// another namespace than that of the request needs the rights
+			// there too. Without them it does not exist for the caller.
+			if p != nil && !allowed(policyNamespace(p)) {
+				p = nil
 			}
 
 			reply.Policy = p
@@ -209,6 +217,14 @@ func (p *Scaling) GetPolicyStatus(args *structs.ScalingPolicySpecificRequest,
 	reply.Status = p.srv.scalingPolicyStatus(args.ID)
 	p.srv.setQueryMeta(&reply.QueryMeta)
 	return nil
+}
+
+// policyNamespace returns the namespace of the job a policy belongs to.
+func policyNamespace(p *structs.ScalingPolicy) string {
+	if ns := p.Target[structs.ScalingTargetNamespace]; ns != "" {
+		return ns
+	}
+	return structs.DefaultNamespace
 }
 
 func (p *Scaling) listAllNamespaces(args *structs.ScalingPolicyListRequest, reply *structs.ScalingPolicyListResponse) error {
