@@ -92,7 +92,7 @@ BUG FIXES:
 
 * jobs: A negative static port is refused when the job is submitted. Before, the job was accepted and never placed
 
-* scheduler: A task group that asks for the same static port on two host networks with one address waits with the reason "reserved port collision". Before, it was placed and refused again and again
+* scheduler: A task group that asks for the same static port on two host networks with one address waits for a node that can take it. Before, it was placed and refused again and again
 
 * scheduler: The port of a task with its own `network` block is counted when the task group has ports too. Before, two allocations could get the same port of a node
 

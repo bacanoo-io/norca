@@ -2288,3 +2288,33 @@ func TestNodeAffinityIterator_NoMatchCounts(t *testing.T) {
 	}
 	must.Greater(t, scores["other"], scores["low"])
 }
+
+// TestServiceSched_OnePortTwoHostNetworks: a group with one static port on two host
+// networks of the same address is not placed, and the blocked evaluation says why.
+func TestServiceSched_OnePortTwoHostNetworks(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	// The default of the servers: no preemption for service jobs
+	must.NoError(t, h.State.SchedulerSetConfig(h.NextIndex(), &structs.SchedulerConfiguration{}))
+	node := mock.Node()
+	node.NodeResources.NodeNetworks = []*structs.NodeNetworkResource{{
+		Mode: "host", Device: "eth0", Addresses: []structs.NodeNetworkAddress{
+			{Alias: "default", Address: "10.0.0.1", Family: structs.NodeNetworkAF_IPv4},
+			{Alias: "public", Address: "10.0.0.1", Family: structs.NodeNetworkAF_IPv4},
+		}}}
+	must.NoError(t, node.ComputeClass())
+	must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+
+	job := affinityJob("web", 1)
+	job.Constraints = nil
+	job.TaskGroups[0].Networks = []*structs.NetworkResource{{Mode: "host", ReservedPorts: []structs.Port{
+		{Label: "a", Value: 8080, HostNetwork: "default"}, {Label: "b", Value: 8080, HostNetwork: "public"}}}}
+	registerAndProcess(t, h, job)
+
+	must.SliceEmpty(t, h.Plans)
+	must.Len(t, 1, h.CreateEvals)
+	must.MapContainsKey(t, h.CreateEvals[0].FailedTGAllocs, "web")
+	must.Eq(t, map[string]int{"network: reserved port collision b=8080": 1},
+		h.CreateEvals[0].FailedTGAllocs["web"].DimensionExhausted)
+}
