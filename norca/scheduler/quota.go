@@ -42,7 +42,7 @@ type QuotaIterator struct {
 	// Set per task group selection
 	tg        *structs.TaskGroup
 	usesCores bool
-	planUsed  structs.QuotaResources
+	planDelta structs.QuotaResources
 	exhausted []string
 	reported  map[string]struct{}
 }
@@ -121,13 +121,20 @@ func (iter *QuotaIterator) SetTaskGroup(tg *structs.TaskGroup) {
 		iter.ctx.Logger().Error("failed to compute quota usage of plan", "quota", iter.quota, "error", err)
 		delta = structs.QuotaResources{}
 	}
-	iter.planUsed = iter.used.Add(delta)
+	iter.planDelta = delta
 
 	iter.usesCores = structs.TaskGroupUsesCores(tg)
 	if !iter.usesCores {
-		iter.exhausted = iter.limit.CheckAdditional(iter.planUsed,
-			structs.TaskGroupQuotaResources(tg, 0).WithMemoryOversubscription(iter.oversub))
+		iter.exhausted = iter.check(structs.TaskGroupQuotaResources(tg, 0))
 	}
+}
+
+// check returns the dimensions that one more allocation of the size exceeds. As
+// the plan applier does, it compares the whole plan with the usage before it:
+// over a limit that was lowered, an update still takes the place of the
+// allocation it stops.
+func (iter *QuotaIterator) check(size structs.QuotaResources) []string {
+	return iter.limit.CheckAdditional(iter.used, iter.planDelta.Add(size.WithMemoryOversubscription(iter.oversub)))
 }
 
 func (iter *QuotaIterator) namespaceInQuota(namespace string) (bool, error) {
@@ -178,8 +185,7 @@ func (iter *QuotaIterator) Next() *structs.Node {
 			return option
 		}
 
-		demand := structs.TaskGroupQuotaResources(iter.tg, sharesPerCore(option)).WithMemoryOversubscription(iter.oversub)
-		dims := iter.limit.CheckAdditional(iter.planUsed, demand)
+		dims := iter.check(structs.TaskGroupQuotaResources(iter.tg, sharesPerCore(option)))
 		if len(dims) == 0 {
 			return option
 		}

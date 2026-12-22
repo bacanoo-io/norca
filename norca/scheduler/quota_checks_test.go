@@ -115,12 +115,12 @@ func TestQuotaIterator_BlockedEvalNamesClasses(t *testing.T) {
 	must.False(t, eligible)
 }
 
-// Red: the documentation says that what keeps the usage of an over-committed
+// The documentation says that what keeps the usage of an over-committed
 // quota is allowed, for example after the limit was lowered. The job uses
 // 3 * 500 = 1500 MHz, the limit goes down to 1000, and the job would use 1500
 // again after the change.
 func TestQuotaIterator_UpdateOverLoweredLimit(t *testing.T) {
-	quotaOpenFinding(t, "SR4-003", "over a lowered limit the scheduler refuses updates that keep the usage")
+	ci.Parallel(t)
 	// current counts the allocations that run with the last version of the job.
 	current := func(t *testing.T, h *Harness, job *structs.Job) (n int) {
 		stored, err := h.State.JobByID(nil, job.Namespace, job.ID)
@@ -169,6 +169,27 @@ func TestQuotaIterator_UpdateOverLoweredLimit(t *testing.T) {
 				must.Eq(t, 3, current(t, h, job))
 			})
 		}
+	}
+	// What needs more than now waits.
+	for name, grow := range map[string]func(*structs.TaskGroup){
+		"one more":       func(tg *structs.TaskGroup) { tg.Count = 4 },
+		"larger ones":    func(tg *structs.TaskGroup) { tg.Tasks[0].Resources.CPU = 600 },
+		"fewer, larger":  func(tg *structs.TaskGroup) { tg.Count, tg.Tasks[0].Resources.CPU = 2, 800 },
+		"less, one more": func(tg *structs.TaskGroup) { tg.Count, tg.Tasks[0].Resources.CPU = 4, 400 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, job := setup(t, 1000)
+			next := job.Copy()
+			grow(next.TaskGroups[0])
+			quotaRun(t, h, NewServiceScheduler, next)
+			ns, err := h.State.NamespaceByName(nil, job.Namespace)
+			must.NoError(t, err)
+			used := quotaUsedNow(t, h, ns)
+			must.LessEq(t, 1500, used.CPU)
+			must.Len(t, 1, h.CreateEvals)
+			must.Eq(t, ns.Quota, h.CreateEvals[0].QuotaLimitReached)
+			t.Logf("%d of %d are of the new version, %d MHz in use", current(t, h, next), next.TaskGroups[0].Count, used.CPU)
+		})
 	}
 }
 
@@ -242,7 +263,7 @@ func TestQuotaIterator_OverflowHidesOtherUsage(t *testing.T) {
 // BenchmarkQuotaIterator_LargeJob places one job of many allocations with and
 // without a quota: the check adds up the whole plan for every placement.
 func BenchmarkQuotaIterator_LargeJob(b *testing.B) {
-	for _, count := range []int{500, 1000, 2000, 4000} {
+	for _, count := range []int{10, 100, 500, 1000, 2000} {
 		for _, quota := range []bool{false, true} {
 			b.Run(fmt.Sprintf("count=%d/quota=%v", count, quota), func(b *testing.B) {
 				for b.Loop() {
@@ -256,7 +277,7 @@ func BenchmarkQuotaIterator_LargeJob(b *testing.B) {
 						ns.Quota = "q"
 					}
 					must.NoError(b, h.State.UpsertNamespaces(h.NextIndex(), []*structs.Namespace{ns}))
-					for range 400 {
+					for range 1000 {
 						node := mock.Node()
 						node.NodeResources.Cpu.CpuShares = 1 << 20
 						node.NodeResources.Memory.MemoryMB = 1 << 20
