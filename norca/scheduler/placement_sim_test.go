@@ -778,27 +778,71 @@ func TestPlacementSim_Scores(t *testing.T) {
 	})
 }
 
-// Current sees the moves so far, as On does, so that the two scores of an
-// allocation differ by its own move only.
+// Current takes the better one of two states for the node of the allocation: with
+// the moves so far, and without any. So neither a move that raises the score
+// there nor one that lowers it hides what the allocation loses by leaving.
 func TestPlacementSim_CurrentSeesMoves(t *testing.T) {
 	ci.Parallel(t)
 
-	h := NewHarness(t)
-	old, n1 := simNode("r0"), simNode("r1")
-	simUpsertNodes(t, h, old, n1)
-	allocs := upsertRunning(t, h, affinityJob("web", 2), 100, old, n1)
+	setup := func(t *testing.T) (*Harness, *structs.Node, *structs.Node) {
+		h := NewHarness(t)
+		old, target := simNode("r0"), simNode("r1")
+		simUpsertNodes(t, h, old, target)
+		return h, old, target
+	}
+	// currentAfter returns the score of alloc on its node before and after the
+	// move of other to target, and the answer about its node with the move.
+	currentAfter := func(t *testing.T, h *Harness, alloc, other *structs.Allocation, old, target *structs.Node) (before, after, withMove Placement) {
+		t.Helper()
+		sim := newSim(t, h)
+		before, err := simCheck(t, sim, alloc).Current()
+		must.NoError(t, err)
+		simMove(t, sim, other, target)
+		check := simCheck(t, sim, alloc)
+		after, err = check.Current()
+		must.NoError(t, err)
+		return before, after, check.On(old)
+	}
 
-	sim := newSim(t, h)
-	before, err := simCheck(t, sim, allocs[0]).Current()
-	must.NoError(t, err)
-	must.Eq(t, 0.0, before.Preference())
+	t.Run("a move raises it", func(t *testing.T) {
+		h, old, target := setup(t)
+		allocs := upsertRunning(t, h, affinityJob("web", 2), 100, old, old)
 
-	simMove(t, sim, allocs[1], old)
-	check := simCheck(t, sim, allocs[0])
-	after, err := check.Current()
-	must.NoError(t, err)
-	must.Eq(t, -1.0, after.Preference())
-	must.Eq(t, check.On(old), after)
+		before, after, withMove := currentAfter(t, h, allocs[0], allocs[1], old, target)
+
+		must.Eq(t, -1.0, before.Preference())
+		must.Eq(t, 0.0, after.Preference())
+		must.Eq(t, withMove, after)
+	})
+
+	t.Run("a move lowers it", func(t *testing.T) {
+		h, old, target := setup(t)
+		partner := upsertRunning(t, h, affinityJob("api", 1), 100, old)[0]
+		job := affinityJob("cache", 1)
+		job.TaskGroups[0].Colocate = []*structs.AllocAffinity{{
+			Selector: map[string]string{"app": "api"}, Scope: "${node.unique.id}", Weight: 100,
+		}}
+		alloc := upsertRunning(t, h, job, 100, old)[0]
+
+		before, after, withMove := currentAfter(t, h, alloc, partner, old, target)
+
+		must.Eq(t, 1.0, before.Preference())
+		must.True(t, withMove.Feasible)
+		must.Eq(t, 0.0, withMove.Preference())
+		must.Eq(t, before, after)
+	})
+
+	t.Run("a move leaves it", func(t *testing.T) {
+		h, old, target := setup(t)
+		alloc := upsertRunning(t, h, affinityJob("web", 1), 100, old)[0]
+		other := upsertRunning(t, h, affinityJob("other", 1), 100, old)[0]
+
+		before, after, withMove := currentAfter(t, h, alloc, other, old, target)
+
+		must.Eq(t, before.Preference(), after.Preference())
+		must.NotEq(t, before.Score, after.Score, must.Sprint("the node is less full"))
+		must.Eq(t, withMove, after)
+	})
 }
 
 // An earlier move can take away what the allocation needs on its own node. It is

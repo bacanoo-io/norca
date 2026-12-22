@@ -286,16 +286,20 @@ func (c *PlacementCheck) On(node *structs.Node) Placement {
 	return p
 }
 
-// Current scores the node the allocation runs on, with the moves so far, as On
-// does: the two scores then differ by the move of this allocation only. It does
-// not check that the node is ready and eligible. The migrate hint is about the
-// replacement only and does not count. An error after a later Place.
+// Current scores the node the allocation runs on. It does not check that the node
+// is ready and eligible. The migrate hint is about the replacement only and does
+// not count. An error after a later Place.
 //
-// An earlier move can make the node infeasible, for example when it took the
-// partner of a required colocate rule away. Then the score is that without any
-// move. The placement is not feasible when the scheduler would not place the
-// allocation there today either, for example because its job has a new
-// constraint.
+// After earlier moves it checks the node in two states, with the moves so far
+// and without any, and returns the feasible placement with the higher
+// Preference, the one with the moves when they are equal. An earlier move can
+// lower the score, or make the node infeasible, when it takes the partner of a
+// colocate rule away: that partner is there today, so the allocation does lose
+// it. An earlier move can also raise the score, when it takes another allocation
+// of the group away: the allocation then gives up a node of its own.
+//
+// The placement is not feasible when the node is feasible in neither state, for
+// example because the job has a new constraint.
 func (c *PlacementCheck) Current() (Placement, error) {
 	if c.stale() {
 		return Placement{}, errors.New(reasonStaleCheck)
@@ -311,14 +315,19 @@ func (c *PlacementCheck) Current() (Placement, error) {
 		return Placement{NodeID: node.ID, Reason: reason}, nil
 	}
 
-	if p := c.stack.check(node); p.Feasible || c.moves == 0 {
-		return p, nil
+	moved := c.stack.check(node)
+	if c.moves == 0 {
+		return moved, nil
 	}
 	stack, err := c.newStack(&placementSimState{PlacementState: c.sim.base})
 	if err != nil {
 		return Placement{}, err
 	}
-	return stack.check(node), nil
+	today := stack.check(node)
+	if moved.Feasible && (!today.Feasible || moved.Preference() >= today.Preference()) {
+		return moved, nil
+	}
+	return today, nil
 }
 
 // unavailable returns why the scheduler does not consider the node for the

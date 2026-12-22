@@ -2820,6 +2820,28 @@ func TestReconcile_ScoreLoss(t *testing.T) {
 				"more than max_score_loss 0.5: job-anti-affinity 0.00 -> -1.00",
 		},
 		{
+			// api moves first, to n-2, which then has no room for cache.
+			name: "a preferred partner that moves first",
+			setup: func(t *testing.T) *ctlHarness {
+				c := newCtlHarness(t)
+				c.addNodes("n", "default", "dc1", 3)
+				api := c.addJob("api", func(j *structs.Job) { j.Meta["app"] = "api" })
+				cache := c.addJob("cache", func(j *structs.Job) {
+					j.TaskGroups[0].Colocate = []*structs.AllocAffinity{{
+						Selector: map[string]string{"app": "api"}, Scope: "${node.unique.id}", Weight: 100,
+					}}
+				})
+				c.addAlloc("a-1", "n-1", api, allocRes(1000, 500))
+				c.addAlloc("a-2", "n-1", cache, allocRes(300, 100))
+				filler := c.addJob("filler")
+				c.addAlloc("f-2", "n-2", filler, allocRes(2100, 3400))
+				c.addAlloc("f-3", "n-3", filler, allocRes(1700, 3400))
+				return c
+			},
+			want: "allocation " + uid("a-2") + " of default/cache group web would lose 1.00 of its score on node n-3, " +
+				"more than max_score_loss 0.5: alloc-affinity 1.00 -> 0.00",
+		},
+		{
 			name:  "no preferences",
 			setup: func(t *testing.T) *ctlHarness { return scoredUnit(t) },
 		},

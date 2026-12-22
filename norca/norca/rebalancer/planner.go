@@ -37,8 +37,8 @@ const maxUnitChecks = 100000
 // is not free.
 //
 // The score where the allocation runs now (Simulation.Current) counts the same.
-// Mostly it is one check, but when an earlier move made the node infeasible it
-// starts the checks again, on the state without the moves, and takes as long.
+// For the first allocation of a node it is one check, but after an earlier move
+// it starts the checks again, on the state without the moves, and takes as long.
 //
 // Without rules each takes at most about 50 us and this counts too much. That matters
 // in a small unit: with 10 targets an allocation costs 210 checks instead of
@@ -109,8 +109,8 @@ type Simulation interface {
 	Begin(a *Alloc) error
 
 	// Current is the placement of the allocation of Begin where it runs
-	// now, with the placements so far. When these make the node infeasible,
-	// it is the one without them. It is valid until Place.
+	// now: the better one, by Preference, of the one with the placements so
+	// far and the one without them. It is valid until Place.
 	Current() (scheduler.Placement, error)
 
 	// On checks the allocation of Begin on target.
@@ -156,9 +156,9 @@ type Move struct {
 	Scored bool
 
 	// ScoreBefore and ScoreAfter are the scheduler.Placement.Preference of the
-	// allocation where it runs now and on the target, both with the moves of
-	// the plan before this one. Only when those make the node it runs on
-	// infeasible is ScoreBefore the one without them.
+	// allocation where it runs now and on the target. ScoreAfter is the one
+	// with the moves of the plan before this one, ScoreBefore the higher one of
+	// with and without them: a partner that moved first is a loss too.
 	ScoreBefore, ScoreAfter float64
 }
 
@@ -187,9 +187,8 @@ type Plan struct {
 	// ScoreChange is the sum of ScoreAfter - ScoreBefore over the scored moves.
 	ScoreChange float64
 
-	// MaxScoreLoss is the largest loss of score of one move, 0 for none: what
-	// that move costs after the moves before it. The limit of it is
-	// Config.MaxScoreLoss.
+	// MaxScoreLoss is the largest ScoreBefore - ScoreAfter of one move, 0 for
+	// none. The limit of it is Config.MaxScoreLoss.
 	MaxScoreLoss float64
 
 	// Hints maps an allocation ID to the datacenter the drainer holds its
