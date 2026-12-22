@@ -507,6 +507,8 @@ func (a allocSet) filterByRescheduleable(isBatch, isDisconnecting bool, now time
 		eligibleNow, eligibleLater, rescheduleTime = updateByReschedulable(alloc, now, evalID, deployment, isDisconnecting)
 		if eligibleNow {
 			rescheduleNow[alloc.ID] = alloc
+			// (Norca) An unknown one of a batch job is untainted above
+			delete(untainted, alloc.ID)
 			continue
 		}
 

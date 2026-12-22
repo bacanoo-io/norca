@@ -1034,6 +1034,24 @@ func TestReconciler_Review_ExpiredIsNotReplacedAgain(t *testing.T) {
 	must.Eq(t, []int{1}, rvPlaced(r))
 }
 
+// The delay of the unknown batch allocation web[0] is over, and web[1] is missing.
+// Both are placed, and with a new version of the tasks web[0] is so only once.
+func TestReconciler_Review_UnknownBatchHasOnePlace(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(2, rvMaxDisconnect(time.Hour))
+	v1.Type = structs.JobTypeBatch
+	unknown := rvAlloc(v1, 0, rvUnknownSince(time.Now().Add(-time.Minute)))
+	unknown.FollowupEvalID = uuid.Generate()
+	c := rvCase{evalID: unknown.FollowupEvalID, allocs: []*structs.Allocation{unknown},
+		nodes: rvNodes(structs.NodeStatusDisconnected, unknown)}
+	for _, job := range []*structs.Job{v1, rvNext(v1)} {
+		c.job = job
+		r := c.run(t)
+		must.Eq(t, []int{0, 1}, rvPlaced(r))
+		must.Len(t, 0, r.destructiveUpdate)
+	}
+}
+
 // The client of web[1] has just gone, and a new version changes the count only.
 // The plan holds one change of web[1]: it becomes unknown.
 func TestReconciler_Review_DisconnectingIsNotUpdatedInPlace(t *testing.T) {
