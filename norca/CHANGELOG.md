@@ -368,6 +368,8 @@ BUG FIXES:
 
 * scaling: Submission of a job refuses a scaling policy of the built-in autoscaler with a `target` block it does not know, such as a misspelled `custom_object`. Before, the policy was accepted and never evaluated. A policy with a target of an external autoscaler needs `engine = "external"`, or `default_engine = "external"` on the servers.
 
+* scaling: Two checks of a policy with the same query, one `instant` and one over a window, no longer share one value: the second got that of the first.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

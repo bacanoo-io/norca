@@ -137,6 +137,7 @@ type queryMetricsCacheKey struct {
 	query             string
 	queryWindow       time.Duration
 	queryWindowOffset time.Duration
+	queryInstant      bool
 }
 
 type queryMetricsCacheEntry struct {
@@ -269,6 +270,7 @@ func (ch *checkRunner) queryMetrics(ctx context.Context, cache *queryMetricsCach
 		query:             ch.check.Query,
 		queryWindow:       ch.check.QueryWindow,
 		queryWindowOffset: ch.check.QueryWindowOffset,
+		queryInstant:      ch.check.QueryInstant,
 	}
 
 	if cache != nil {

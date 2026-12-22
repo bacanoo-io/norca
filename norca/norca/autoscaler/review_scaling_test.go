@@ -564,7 +564,6 @@ func TestReviewScaling_ThresholdOnLatency(t *testing.T) {
 // values. Their order must not matter: the instant one is at twice the target.
 func TestReviewScaling_InstantAndWindowCheck(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-007", "the query cache gives the value of a window to an instant check")
 	instant := reviewCheck("rng", "", "target-value", target50)
 	instant.QueryInstant = true
 	window := reviewCheck("rng", "", "target-value", target50)
