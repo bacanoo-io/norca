@@ -619,14 +619,12 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 
 	desiredChanges.Ignore += uint64(len(ignoreUpdates))
 	desiredChanges.InPlaceUpdate += uint64(len(inplace))
+
+	// (Norca) The allocations that migrate need the update as well: with it
+	// their replacements get the new version, and canaries come before that.
+	migrateInplace, migrateDestructive := a.outdatedMigrations(tg, migrate)
 	if !existingDeployment {
-		dstate.DesiredTotal += len(destructive) + len(inplace)
-		// (Norca) While the gate holds, the allocations that migrate move
-		// with the version they run, and still need the update of the new
-		// version after the approval (re-review finding R6).
-		if a.gateHold {
-			dstate.DesiredTotal += len(migrate)
-		}
+		dstate.DesiredTotal += len(destructive) + len(inplace) + len(migrateDestructive) + len(migrateInplace)
 	}
 
 	// Remove the canaries now that we have handled rescheduling so that we do
@@ -635,9 +633,10 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 		untainted = untainted.difference(canaries)
 	}
 	placedCanaries := canaries.union(heldCanaries)
-	requiresCanaries := a.requiresCanaries(tg, dstate, destructive, placedCanaries)
+	needCanaries := destructive.union(migrateDestructive)
+	requiresCanaries := a.requiresCanaries(tg, dstate, needCanaries, placedCanaries)
 	if requiresCanaries {
-		a.computeCanaries(tg, dstate, destructive, placedCanaries, desiredChanges, nameIndex)
+		a.computeCanaries(tg, dstate, needCanaries, placedCanaries, desiredChanges, nameIndex)
 	}
 
 	// Determine how many non-canary allocs we can place
@@ -696,7 +695,8 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	}
 
 	a.computeMigrations(desiredChanges, migrate, tg, isCanarying, scaleFirst)
-	a.createDeployment(tg.Name, tg.Update, existingDeployment, dstate, all, destructive)
+	a.createDeployment(tg.Name, tg.Update, existingDeployment, dstate, all,
+		needCanaries.union(migrateInplace))
 
 	// Deployments that are still initializing need to be sent in full in the
 	// plan so its internal state can be persisted by the plan applier.
@@ -1127,7 +1127,7 @@ func (a *allocReconciler) computeMigrations(desiredChanges *structs.DesiredUpdat
 }
 
 func (a *allocReconciler) createDeployment(groupName string, strategy *structs.UpdateStrategy,
-	existingDeployment bool, dstate *structs.DeploymentState, all, destructive allocSet) {
+	existingDeployment bool, dstate *structs.DeploymentState, all, updated allocSet) {
 	// Guard the simple cases that require no computation first.
 	if existingDeployment ||
 		strategy.IsEmpty() ||
@@ -1135,7 +1135,7 @@ func (a *allocReconciler) createDeployment(groupName string, strategy *structs.U
 		return
 	}
 
-	updatingSpec := len(destructive) != 0 || len(a.result.inplaceUpdate)+a.heldInplace != 0
+	updatingSpec := len(updated) != 0 || len(a.result.inplaceUpdate)+a.heldInplace != 0
 
 	hadRunning := false
 	for _, alloc := range all {
@@ -1612,6 +1612,22 @@ func (a *allocReconciler) computeUpdates(group *structs.TaskGroup, untainted all
 	}
 
 	return
+}
+
+// outdatedMigrations returns the allocations of migrate that the job changes, by
+// how it would update them if they stayed (Norca).
+func (a *allocReconciler) outdatedMigrations(group *structs.TaskGroup, migrate allocSet) (inplace, destructive allocSet) {
+	inplace, destructive = make(allocSet), make(allocSet)
+	for _, alloc := range migrate.nameOrder() {
+		switch ignoreChange, destructiveChange, _ := a.allocUpdateFn(alloc, a.job, group); {
+		case ignoreChange:
+		case destructiveChange:
+			destructive[alloc.ID] = alloc
+		default:
+			inplace[alloc.ID] = alloc
+		}
+	}
+	return inplace, destructive
 }
 
 // createRescheduleLaterEvals creates batched followup evaluations with the WaitUntil field

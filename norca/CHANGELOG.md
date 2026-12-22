@@ -406,6 +406,8 @@ BUG FIXES:
 
 * scheduler: While a version that removes a group waits for approval, a lost or failed allocation of the group is replaced, and one on a draining node migrates. The drain of the node did not end until the decision.
 
+* scheduler: A new version also gets its canaries and its deployment when the allocations it updates are migrating at that time. With `count = 1` and a draining node it replaced the old version without a canary, and `auto_revert` had nothing to revert.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.

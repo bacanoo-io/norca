@@ -692,7 +692,6 @@ func TestServiceSched_Review_FollowupOfDelayedEval(t *testing.T) {
 // unpromoted.
 func TestReconciler_Review_CanaryWhenAllMigrate(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-016", "a version with canaries replaces a migrating allocation without a canary")
 	v1 := rvJob(1, rvUpdate(1, 1))
 	v2 := rvNext(v1)
 	r := rvCase{job: v2, allocs: []*structs.Allocation{rvAlloc(v1, 0, rvMigrating)}}.run(t)
@@ -701,11 +700,38 @@ func TestReconciler_Review_CanaryWhenAllMigrate(t *testing.T) {
 	}
 }
 
+// The same with the whole scheduler: the node of the only allocation drains when
+// the new version comes. One canary of the new version is placed, and the old
+// version goes on with a replacement on another node, until the promotion.
+func TestServiceSched_Review_CanaryWhenAllMigrate(t *testing.T) {
+	ci.Parallel(t)
+	h, nodes, v1 := rvHarness(t, 3, rvJob(1, rvUpdate(1, 1)))
+	d1 := rvDeployment(v1, structs.DeploymentState{DesiredTotal: 1, PlacedAllocs: 1, HealthyAllocs: 1})
+	d1.Status = structs.DeploymentStatusSuccessful
+	must.NoError(t, h.State.UpsertDeployment(h.NextIndex(), d1))
+	a := rvAlloc(v1, 0, rvInDeployment(d1, pointer.Of(true), false), rvMigrating)
+	a.NodeID = nodes[0].ID
+	rvUpsert(t, h, a)
+	v2 := v1.Copy()
+	v2.TaskGroups[0].Tasks[0].Env = map[string]string{"VERSION": "2"}
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, v2))
+
+	for range 2 {
+		replProcess(t, h, v2, structs.EvalTriggerNodeDrain)
+		must.Eq(t, map[uint64][]int{v1.Version: {0}, v1.Version + 1: {0}}, rvLive(t, h, v2))
+		d, err := h.State.LatestDeploymentByJobID(nil, v2.Namespace, v2.ID)
+		must.NoError(t, err)
+		must.Eq(t, v1.Version+1, d.JobVersion)
+		must.Eq(t, 1, d.TaskGroups["web"].DesiredCanaries)
+		must.Eq(t, 1, d.TaskGroups["web"].DesiredTotal)
+		must.Len(t, 1, d.TaskGroups["web"].PlacedCanaries)
+	}
+}
+
 // max_parallel = 1 without canaries, and all allocations migrate: the update
 // still has a deployment, which checks the health and may revert.
 func TestReconciler_Review_DeploymentWhenAllMigrate(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-016", "a version is rolled out without a deployment when all allocations migrate")
 	v1 := rvJob(3, rvUpdate(1, 0))
 	v2 := rvNext(v1)
 	r := rvCase{job: v2, allocs: rvAllocs(v1, 3, rvMigrating)}.run(t)
