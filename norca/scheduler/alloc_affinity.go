@@ -565,6 +565,10 @@ func isInplaceProbe(plan *structs.Plan, node *structs.Node, tgName string) bool 
 	return false
 }
 
+// allocAffinityNoScope ends the reason of a node that does not have the property by
+// which a rule compares. No allocation changes that.
+const allocAffinityNoScope = ": missing property"
+
 // satisfiesRequired returns whether the node satisfies the required rules of
 // the current task group, and if not the name of the first failing rule.
 func (t *allocAffinityTracker) satisfiesRequired(node *structs.Node) (bool, string) {
@@ -578,7 +582,7 @@ func (t *allocAffinityTracker) satisfiesRequired(node *structs.Node) (bool, stri
 		}
 		domain, ok := getProperty(node, r.rule.Scope)
 		if !ok {
-			return false, r.name + ": missing property"
+			return false, r.name + allocAffinityNoScope
 		}
 		present := r.count(domain) > 0
 		if r.colocate {

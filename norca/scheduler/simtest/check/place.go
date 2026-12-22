@@ -322,6 +322,17 @@ func (c *Cluster) neighbourRefusal(n *structs.Node, job *structs.Job, tg *struct
 	return ""
 }
 
+// hasScopes says whether the node has the properties by which the required rules of
+// the group compare.
+func hasScopes(n *structs.Node, tg *structs.TaskGroup) bool {
+	for _, rule := range slices.Concat(tg.Separate, tg.Colocate) {
+		if _, ok := attribute(n, rule.Scope); rule.Required && rule.Scope != "" && !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // Placements checks the allocations of after that before does not have: their
 // node is one their job allows, and they got what their group asks for. The steps
 // are the IDs of the allocations of the plan in its order (structs.Plan.Steps).

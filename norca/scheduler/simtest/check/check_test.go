@@ -462,6 +462,13 @@ func TestSettled(t *testing.T) {
 			w.Evals[0].ClassEligibility = map[string]bool{w.n1.ComputedClass: false}
 			w.Quotas[0].Limits[0].Allocations = pointer.Of(1)
 		}},
+		{name: "system missing where a rule has no scope", job: func(j *simtest.JobSpec) {
+			system(j)
+			j.Groups[0].Separate = []simtest.RuleSpec{{App: "db", Scope: "${meta.zone}"}}
+		}, wrong: func(w *world) {
+			w.n0.Meta["zone"] = "z1"
+			drop(w)
+		}},
 		{name: "system old version", job: system, wrong: func(w *world) { old(w, w.a0) }, want: []string{"P9/unplaced"}},
 	}, func(w *world) []check.Violation { return check.Settled(w.Cluster) })
 }

@@ -119,3 +119,35 @@ func TestSystemSched_WaitsForNeighbours(t *testing.T) {
 		})
 	}
 }
+
+// TestSystemSched_NodeWithoutScope: a node without the property by which a rule
+// compares is like one that a constraint refuses: the job does not wait for it. The end
+// of an allocation does not change that.
+func TestSystemSched_NodeWithoutScope(t *testing.T) {
+	ci.Parallel(t)
+
+	rule := []*structs.AllocAffinity{{Selector: map[string]string{"app": "db"}, Scope: "${meta.zone}", Required: true}}
+	for name, change := range map[string]func(*structs.TaskGroup){
+		"separate": func(tg *structs.TaskGroup) { tg.Separate = rule },
+		"colocate": func(tg *structs.TaskGroup) { tg.Colocate = rule },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := NewHarness(t)
+			nodes := affinityNodes(t, h, 2, 1)
+			outside := mock.Node()
+			must.NoError(t, outside.ComputeClass())
+			must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), outside))
+			if name == "colocate" {
+				upsertRunning(t, h, affinityJob("db", 2), 500, nodes...)
+			}
+
+			job := systemAffinityJob("sys", "g")
+			change(job.TaskGroups[0])
+			registerAndProcess(t, h, job)
+			must.Eq(t, map[string]int{nodes[0].ID: 1, nodes[1].ID: 1}, placedByNode(t, h))
+			must.SliceEmpty(t, h.CreateEvals)
+			must.MapEmpty(t, h.Evals[0].FailedTGAllocs)
+			must.Eq(t, 0, h.Evals[0].QueuedAllocations["g"])
+		})
+	}
+}

@@ -280,8 +280,9 @@ func (c *Cluster) settledSystem(job *structs.Job, tg *structs.TaskGroup) []Viola
 	var out []Violation
 	for _, n := range c.sortedNodes() {
 		// A node that does not even have the devices is like one that a
-		// constraint refuses: it is evaluated again when the node changes
-		if offers(n, job, tg) != "" || !equipped(n, tg) {
+		// constraint refuses: it is evaluated again when the node changes. So is
+		// one without the property by which a rule compares.
+		if offers(n, job, tg) != "" || !equipped(n, tg) || !hasScopes(n, tg) {
 			continue
 		}
 		var mine []*structs.Allocation

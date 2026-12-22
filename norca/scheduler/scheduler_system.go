@@ -370,12 +370,16 @@ func mergeNodeFiltered(acc, curr *structs.AllocMetric) *structs.AllocMetric {
 
 // refusedForNow returns whether a node was filtered out for something that is not a
 // property of the node and ends without a change of it: a quota that is used up, or a
-// neighbour that is there or missing. The job waits for such a node, as for a full one.
+// neighbour that is there or missing. The job waits for such a node, as for a full one,
+// but not for a node without the scope of the rule.
 func refusedForNow(metric *structs.AllocMetric) bool {
 	if len(metric.QuotaExhausted) > 0 {
 		return true
 	}
 	for reason := range metric.ConstraintFiltered {
+		if strings.HasSuffix(reason, allocAffinityNoScope) {
+			continue
+		}
 		if strings.HasPrefix(reason, structs.AllocAffinityKindSeparate+" {") ||
 			strings.HasPrefix(reason, structs.AllocAffinityKindColocate+" {") {
 			return true
