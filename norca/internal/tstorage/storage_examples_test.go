@@ -493,7 +493,7 @@ func ExampleStorage_selectFromMemoryOutOfOrder() {
 	if err != nil {
 		panic(err)
 	}
-	points, err := storage.Select("metric1", nil, 1600000000, 1600000003)
+	points, err := storage.Select("metric1", nil, 1600000000, 1600000004)
 	if err != nil {
 		panic(err)
 	}

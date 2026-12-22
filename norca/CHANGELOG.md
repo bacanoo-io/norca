@@ -396,6 +396,8 @@ BUG FIXES:
 
 * scaling: `norca scaling policy list -namespace '*' -job <id>` (`GET /v1/scaling/policies?namespace=*&job=<id>`) lists the policies of the job and no longer those of every job. A `prefix` can be combined with `job` and `type`, with one namespace and with all of them.
 
+* metrics: a query of the metrics store no longer has the newest point when it lies exactly at the end of the range, which is exclusive. The point was left out only once it was written to disk.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
