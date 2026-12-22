@@ -581,6 +581,12 @@ func (s *Server) restoreEvals() error {
 		if eval.ShouldEnqueue() {
 			s.evalBroker.Enqueue(eval)
 		} else if eval.ShouldBlock() {
+			// The tracker does not know which nodes changed before it was
+			// on, so any change of a class has to wake the eval
+			if len(eval.DeviceShortClasses) > 0 {
+				eval = eval.Copy()
+				eval.DeviceShortClasses = nil
+			}
 			s.blockedEvals.Block(eval)
 		}
 	}

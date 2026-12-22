@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -611,6 +613,8 @@ func (n *nomadFSM) applyDrainUpdate(reqType structs.MessageType, buf []byte, ind
 		panic(fmt.Errorf("failed to decode request: %v", err))
 	}
 
+	before := n.nodesByID(req.NodeID)
+
 	// Who made the request is resolved by the endpoint: a lookup of the token
 	// here failed for a workload identity, whose token is not a secret ID.
 	if err := n.state.UpdateNodeDrain(reqType, index, req.NodeID, req.DrainStrategy, req.MarkEligible, req.UpdatedAt,
@@ -624,6 +628,7 @@ func (n *nomadFSM) applyDrainUpdate(reqType structs.MessageType, buf []byte, ind
 		}
 		return err
 	}
+	n.unblockEligibleAgain(before, index)
 	return nil
 }
 
@@ -634,11 +639,43 @@ func (n *nomadFSM) applyBatchDrainUpdate(msgType structs.MessageType, buf []byte
 		panic(fmt.Errorf("failed to decode request: %v", err))
 	}
 
+	before := n.nodesByID(slices.Sorted(maps.Keys(req.Updates))...)
 	if err := n.state.BatchUpdateNodeDrain(msgType, index, req.UpdatedAt, req.Updates, req.NodeEvents); err != nil {
 		n.logger.Error("BatchUpdateNodeDrain failed", "error", err)
 		return err
 	}
+	n.unblockEligibleAgain(before, index)
 	return nil
+}
+
+// nodesByID returns those of the nodes that the state has.
+func (n *nomadFSM) nodesByID(ids ...string) []*structs.Node {
+	var out []*structs.Node
+	for _, id := range ids {
+		node, err := n.state.NodeByID(nil, id)
+		if err != nil {
+			n.logger.Error("looking up node failed", "node_id", id, "error", err)
+		} else if node != nil {
+			out = append(out, node)
+		}
+	}
+	return out
+}
+
+// unblockEligibleAgain unblocks the evals for the nodes that were ineligible
+// before an update of their drain and are eligible after it.
+func (n *nomadFSM) unblockEligibleAgain(before []*structs.Node, index uint64) {
+	for _, old := range before {
+		if old.SchedulingEligibility != structs.NodeSchedulingIneligible {
+			continue
+		}
+		for _, node := range n.nodesByID(old.ID) {
+			if node.SchedulingEligibility == structs.NodeSchedulingEligible {
+				n.blockedEvals.Unblock(node.ComputedClass, index)
+				n.blockedEvals.UnblockNode(node.ID, index)
+			}
+		}
+	}
 }
 
 func (n *nomadFSM) applyNodeEligibilityUpdate(msgType structs.MessageType, buf []byte, index uint64) interface{} {

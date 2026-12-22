@@ -20,6 +20,7 @@ import (
 	"github.com/hashicorp/raft"
 	"github.com/kr/pretty"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -498,6 +499,65 @@ func TestFSM_UpdateNodeDrain(t *testing.T) {
 	require.Nil(err)
 	require.Equal(node.DrainStrategy, strategy)
 	require.Len(node.Events, 2)
+}
+
+// TestFSM_UpdateNodeDrain_Unblock: a node that is eligible again after its drain
+// wakes the evaluations that wait for its class, and one that stays ineligible
+// does not. They found too few devices on the other nodes of the class, so the
+// end of an allocation would not wake them.
+func TestFSM_UpdateNodeDrain_Unblock(t *testing.T) {
+	ci.Parallel(t)
+
+	single := func(nodeID string, drain *structs.DrainStrategy, eligible bool) (structs.MessageType, any) {
+		return structs.NodeUpdateDrainRequestType,
+			structs.NodeUpdateDrainRequest{NodeID: nodeID, DrainStrategy: drain, MarkEligible: eligible}
+	}
+	batch := func(nodeID string, drain *structs.DrainStrategy, eligible bool) (structs.MessageType, any) {
+		return structs.BatchNodeUpdateDrainRequestType, structs.BatchNodeUpdateDrainRequest{
+			Updates: map[string]*structs.DrainUpdate{nodeID: {DrainStrategy: drain, MarkEligible: eligible}}}
+	}
+	for _, tc := range []struct {
+		name     string
+		request  func(string, *structs.DrainStrategy, bool) (structs.MessageType, any)
+		eligible bool
+	}{
+		{name: "one node", request: single, eligible: true},
+		{name: "one node stays ineligible", request: single},
+		{name: "batch", request: batch, eligible: true},
+		{name: "batch stays ineligible", request: batch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fsm := testFSM(t)
+			apply := func(msgType structs.MessageType, req any) {
+				buf, err := structs.Encode(msgType, req)
+				must.NoError(t, err)
+				must.Nil(t, fsm.Apply(makeLog(buf)))
+			}
+			node := mock.Node()
+			apply(structs.NodeRegisterRequestType, structs.NodeRegisterRequest{Node: node})
+			apply(tc.request(node.ID, &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}, false))
+
+			// The registration wakes the class too, so the tracker is on after it
+			fsm.blockedEvals.SetEnabled(true)
+			eval := mock.BlockedEval()
+			eval.ClassEligibility = map[string]bool{node.ComputedClass: true}
+			eval.DeviceShortClasses = []string{node.ComputedClass}
+			eval.SnapshotIndex = 1000
+			fsm.blockedEvals.Block(eval)
+			must.Eq(t, 1, fsm.blockedEvals.Stats().TotalBlocked)
+
+			apply(tc.request(node.ID, nil, tc.eligible))
+			if tc.eligible {
+				must.Wait(t, wait.InitialSuccess(
+					wait.BoolFunc(func() bool { return fsm.blockedEvals.Stats().TotalBlocked == 0 }),
+					wait.Timeout(5*time.Second), wait.Gap(10*time.Millisecond)))
+				return
+			}
+			must.Wait(t, wait.ContinualSuccess(
+				wait.BoolFunc(func() bool { return fsm.blockedEvals.Stats().TotalBlocked == 1 }),
+				wait.Timeout(200*time.Millisecond), wait.Gap(20*time.Millisecond)))
+		})
+	}
 }
 
 // TestFSM_UpdateNodeDrain_RebalancerRefusalIsWarning checks that the FSM

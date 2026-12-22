@@ -434,6 +434,37 @@ func TestLeader_PeriodicDispatcher_Restore_Adds(t *testing.T) {
 	})
 }
 
+// TestLeader_RestoreEvals_DeviceShortClasses: the tracker of a new leader does not
+// know what changed on the nodes before it. An evaluation from the state waits for
+// any change of its class, and the stored one keeps its record.
+func TestLeader_RestoreEvals_DeviceShortClasses(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+	})
+	defer cleanupS1()
+	testutil.WaitForLeader(t, s1.RPC)
+
+	eval := mock.BlockedEval()
+	eval.ClassEligibility = map[string]bool{"v1:gpu": true}
+	eval.DeviceShortClasses = []string{"v1:gpu"}
+	must.NoError(t, s1.State().UpsertEvals(structs.MsgTypeTestSetup, 1000, []*structs.Evaluation{eval}))
+
+	must.NoError(t, s1.restoreEvals())
+	must.Len(t, 1, s1.blockedEvals.Evals())
+	s1.blockedEvals.UnblockClassAndQuota("v1:gpu", "", 1001)
+	out, token, err := s1.evalBroker.Dequeue([]string{eval.Type}, 5*time.Second)
+	must.NoError(t, err)
+	must.NotNil(t, out, must.Sprint("the evaluation still waits"))
+	must.Eq(t, eval.ID, out.ID)
+	must.NoError(t, s1.evalBroker.Ack(eval.ID, token))
+
+	stored, err := s1.State().EvalByID(nil, eval.ID)
+	must.NoError(t, err)
+	must.Eq(t, []string{"v1:gpu"}, stored.DeviceShortClasses)
+}
+
 func TestLeader_PeriodicDispatcher_Restore_NoEvals(t *testing.T) {
 	ci.Parallel(t)
 

@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: Work that waits for a node is tried again when a drain ends or is canceled and the node becomes eligible with it. Before, it waited until another node of the class changed or an allocation on one ended
+
 * scheduler: When a plan is applied in part, the servers check the required `colocate` and `separate` rules again for that part. Before, an allocation could be placed beside one that it must be separate from, because the plan stopped that one on a node that was refused
 
 * scheduler: The `spread` score of a value with a target of 0 percent no longer depends on the nodes looked at before it, or on an earlier placement of the same evaluation
