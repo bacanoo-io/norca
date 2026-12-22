@@ -741,7 +741,7 @@ func (w *worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.
 		s.Add(check.Overcommit(after)...)
 		s.Add(check.Quota(after)...)
 		s.Add(check.QuotaGrowth(before, after)...)
-		s.Add(check.Placements(before, after)...)
+		s.Add(check.Placements(before, after, plan.Steps)...)
 		s.Add(check.Updates(before, after, plan.Job)...)
 	}
 

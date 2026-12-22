@@ -309,8 +309,41 @@ func TestPlacements(t *testing.T) {
 	}, func(w *world) []check.Violation {
 		before := *w.Cluster
 		before.Allocs = nil
-		return check.Placements(&before, w.Cluster)
+		return check.Placements(&before, w.Cluster, nil)
 	})
+}
+
+// TestPlacements_NeighbourLeaves: a rule holds when an allocation is placed. A
+// neighbour that the same plan stops later was still there.
+func TestPlacements_NeighbourLeaves(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps []string
+		want  []string
+	}{
+		{name: "stopped after the placement", steps: []string{"new", "old"}},
+		{name: "stopped before the placement", steps: []string{"old", "new"}, want: []string{"placement/neighbours"}},
+		{name: "not in the order", steps: []string{"new"}, want: []string{"placement/neighbours"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t, func(j *simtest.JobSpec) {
+				plain(j)
+				j.Groups[0].Colocate = []simtest.RuleSpec{{App: "db"}}
+			})
+			old := w.a1.Copy()
+			old.ID, old.NodeID = "old", w.n0.ID
+			old.JobID, old.Job.ID = "db", "db"
+			old.Job.Meta = map[string]string{"app": "db"}
+			w.a0.ID = "new"
+			before := *w.Cluster
+			before.Allocs = []*structs.Allocation{old}
+			stopped := old.Copy()
+			stopped.DesiredStatus = "stop"
+			after := *w.Cluster
+			after.Allocs = []*structs.Allocation{stopped, w.a0}
+			must.Eq(t, append([]string{}, tc.want...), kinds(check.Placements(&before, &after, tc.steps)))
+		})
+	}
 }
 
 func TestCounts(t *testing.T) {
@@ -418,7 +451,15 @@ func TestSettled(t *testing.T) {
 		{name: "system missing because of the quota, waits for it", job: system, wrong: func(w *world) {
 			drop(w)
 			block(w)
-			w.Evals[0].QuotaLimitReached = "q"
+			w.Evals[0].QuotaLimitReached = w.Namespaces[w.job.Namespace]
+			w.Quotas[0].Limits[0].Allocations = pointer.Of(1)
+		}},
+		{name: "system missing, waits for the quota on a full node of another class", job: system, wrong: func(w *world) {
+			drop(w)
+			full(w)
+			block(w)
+			w.Evals[0].QuotaLimitReached = w.Namespaces[w.job.Namespace]
+			w.Evals[0].ClassEligibility = map[string]bool{w.n1.ComputedClass: false}
 			w.Quotas[0].Limits[0].Allocations = pointer.Of(1)
 		}},
 		{name: "system old version", job: system, wrong: func(w *world) { old(w, w.a0) }, want: []string{"P9/unplaced"}},

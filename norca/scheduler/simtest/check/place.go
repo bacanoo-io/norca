@@ -323,8 +323,9 @@ func (c *Cluster) neighbourRefusal(n *structs.Node, job *structs.Job, tg *struct
 }
 
 // Placements checks the allocations of after that before does not have: their
-// node is one their job allows, and they got what their group asks for.
-func Placements(before, after *Cluster) []Violation {
+// node is one their job allows, and they got what their group asks for. The steps
+// are the IDs of the allocations of the plan in its order (structs.Plan.Steps).
+func Placements(before, after *Cluster, steps []string) []Violation {
 	known := make(map[string]bool, len(before.Allocs))
 	for _, a := range before.Allocs {
 		known[a.ID] = true
@@ -341,6 +342,23 @@ func Placements(before, after *Cluster) []Violation {
 		isFresh[a.ID] = true
 	}
 	firstUsed := false
+
+	// withLeaving is the state in which also those run that the plan stops
+	// after the step: they were neighbours when the allocation was placed
+	withLeaving := func(step int) *Cluster {
+		c := *after
+		c.Allocs = slices.Clone(after.Allocs)
+		stays := map[string]bool{}
+		for _, a := range after.Allocs {
+			stays[a.ID] = Live(a)
+		}
+		for _, a := range before.Allocs {
+			if Live(a) && !stays[a.ID] && slices.Index(steps, a.ID) > step {
+				c.Allocs = append(c.Allocs, a)
+			}
+		}
+		return &c
+	}
 
 	var out []Violation
 	for _, a := range fresh {
@@ -371,12 +389,15 @@ func Placements(before, after *Cluster) []Violation {
 			}
 		}
 		if why := after.neighbourRefusal(n, a.Job, tg, self, later); why != "" {
-			// One allocation of the plan may have been there before all the
-			// others, when it had no neighbour to go to yet
-			if firstUsed || after.neighbourRefusal(n, a.Job, tg, isFresh, later) != "" {
-				add("neighbours", "%s", why)
+			step := slices.Index(steps, a.ID)
+			if step < 0 || withLeaving(step).neighbourRefusal(n, a.Job, tg, self, later) != "" {
+				// One allocation of the plan may have been there before all the
+				// others, when it had no neighbour to go to yet
+				if firstUsed || after.neighbourRefusal(n, a.Job, tg, isFresh, later) != "" {
+					add("neighbours", "%s", why)
+				}
+				firstUsed = true
 			}
-			firstUsed = true
 		}
 		out = append(out, given(after, a, n, tg)...)
 	}

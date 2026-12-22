@@ -183,18 +183,28 @@ func (c *Cluster) blockedFor(job *structs.Job, node *structs.Node) bool {
 
 // watched returns whether an evaluation of the job waits for the end of what keeps
 // the group off the node: a quota and a missing neighbour wake only those that say
-// that they wait for them.
-func (c *Cluster) watched(job *structs.Job, tg *structs.TaskGroup, node *structs.Node, why string) bool {
+// that they wait for them. An evaluation that waits for the quota is woken by it
+// whatever the class of the node, so it is enough also when the node has no room:
+// nothing can be placed before the quota has.
+func (c *Cluster) watched(job *structs.Job, tg *structs.TaskGroup, node *structs.Node, skip ignored, why string) bool {
+	waiting := func(e *structs.Evaluation) bool {
+		return e.Status == "blocked" && e.Namespace == job.Namespace && e.JobID == job.ID
+	}
+	if c.quotaRefusal(node, job, tg, skip) != "" && slices.ContainsFunc(c.Evals, func(e *structs.Evaluation) bool {
+		return waiting(e) && e.QuotaLimitReached == c.Namespaces[job.Namespace]
+	}) {
+		return true
+	}
 	if !c.blockedFor(job, node) {
 		return false
 	}
 	return slices.ContainsFunc(c.Evals, func(e *structs.Evaluation) bool {
-		if e.Status != "blocked" || e.Namespace != job.Namespace || e.JobID != job.ID {
+		if !waiting(e) {
 			return false
 		}
 		switch {
 		case strings.HasPrefix(why, "quota"):
-			return e.QuotaLimitReached != ""
+			return false
 		case strings.HasPrefix(why, "colocate"):
 			failed := e.FailedTGAllocs[tg.Name]
 			if failed == nil {
@@ -297,7 +307,7 @@ func (c *Cluster) settledSystem(job *structs.Job, tg *structs.TaskGroup) []Viola
 		case why == "":
 			add("unplaced", "the allocation is %s, but it fits", what)
 		case !strings.HasPrefix(why, "distinct"):
-			if !c.watched(job, tg, n, why) {
+			if !c.watched(job, tg, n, skip, why) {
 				add("forgotten", "the allocation is %s (%s) and no evaluation waits for the node", what, why)
 			}
 		}
