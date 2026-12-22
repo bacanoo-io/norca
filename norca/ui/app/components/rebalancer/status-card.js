@@ -50,9 +50,9 @@ const shortId = (id) => (id || '').split('-')[0];
  * The rebalancer of the region the agent serves: its mode and settings, and
  * what the last pass of the leader measured and decided (the fragmentation of
  * the node pools, the plans, the drains it started, the cooldowns, the
- * replacements that changed datacenter and the skips). It only shows; a move is made with the CLI. The route does not
- * block, so the card asks once on render and again on Refresh. Needs operator
- * read; without it the card is left out.
+ * replacements that changed datacenter and the skips). It only shows; a move is
+ * made with the CLI. The route does not block, so the card asks once on render
+ * and again on Refresh. Needs operator read; without it the card is left out.
  *
  *   <Rebalancer::StatusCard class="mt-3" />
  */
