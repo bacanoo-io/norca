@@ -5,6 +5,7 @@ package scheduler
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/hashicorp/go-metrics"
 	"github.com/shoenig/test/must"
 )
 
@@ -1568,6 +1570,16 @@ var simGroupScenarios = []struct {
 		reason: "distinct_hosts",
 	},
 	{
+		name: "distinct_property",
+		setup: func(s *simGroupScenario) {
+			s.job.Constraints = append(s.job.Constraints,
+				&structs.Constraint{LTarget: simRack, Operand: structs.ConstraintDistinctProperty})
+			s.job.TaskGroups[0].Count = 3
+			s.live = append(s.live, affinityAlloc(s.job, s.bad, 1, 100))
+		},
+		reason: "distinct_property: ${meta.rack}=bad used by 1 allocs",
+	},
+	{
 		name: "required separate",
 		setup: func(s *simGroupScenario) {
 			s.job.TaskGroups[0].Separate = []*structs.AllocAffinity{{
@@ -1697,6 +1709,8 @@ func TestPlacementSim_GroupMatchesScheduler(t *testing.T) {
 			h := NewHarness(t)
 			s := newSimGroupScenario(t, h, tc.setup)
 			check := simGroup(t, newSim(t, h), s.job)
+			mustRefused(t, check, s.bad, tc.reason)
+			p := mustFeasible(t, check, s.good)
 
 			placed := simProcess(t, h, s.job)
 			must.Len(t, 1, placed)
@@ -1704,7 +1718,6 @@ func TestPlacementSim_GroupMatchesScheduler(t *testing.T) {
 			must.Eq(t, s.good.ID, placed[0].NodeID)
 			must.Eq(t, placed[0].Name, check.alloc.Name)
 
-			p := check.On(s.good)
 			meta := placed[0].Metrics.MaxNormScore()
 			must.NotNil(t, meta)
 			must.Eq(t, meta.NodeID, p.NodeID)
@@ -1716,6 +1729,10 @@ func TestPlacementSim_GroupMatchesScheduler(t *testing.T) {
 				tc.setup(s)
 				s.good.SchedulingEligibility = structs.NodeSchedulingIneligible
 			})
+			check := simGroup(t, newSim(t, h), s.job)
+			mustRefused(t, check, s.bad, tc.reason)
+			mustRefused(t, check, s.good, "node is not eligible")
+
 			must.SliceEmpty(t, simProcess(t, h, s.job))
 			must.MapContainsKey(t, h.Evals[0].FailedTGAllocs, s.job.TaskGroups[0].Name)
 		})
@@ -2118,6 +2135,24 @@ func TestPlacementSim_GroupQuota(t *testing.T) {
 		simMove(t, sim, allocs[0], target)
 		mustRefused(t, simGroup(t, sim, waiting), target, "quota: cpu exhausted (1100 > 1000)")
 	})
+	// The real moves have another order: what a move frees may come too late.
+	t.Run("a move to a smaller version", func(t *testing.T) {
+		h, running, allocs, waiting, old, target := setup(t, 1000)
+		filling := affinityJob("b", 1)
+		filling.Namespace = running.Namespace
+		second := upsertRunning(t, h, filling, 500, old)[0]
+		running, filling = running.Copy(), filling.Copy()
+		running.TaskGroups[0].Tasks[0].Resources.CPU = 300
+		filling.TaskGroups[0].Tasks[0].Resources.CPU = 600
+		simUpsertJob(t, h, running)
+		simUpsertJob(t, h, filling)
+
+		sim := newSim(t, h)
+		mustRefused(t, simCheck(t, sim, second), target, "quota: cpu exhausted (1100 > 1000)")
+		simMove(t, sim, allocs[0], target)
+		mustRefused(t, simCheck(t, sim, second), target, "quota: cpu exhausted (1100 > 1000)")
+		mustRefused(t, simGroup(t, sim, waiting), target, "quota: cpu exhausted (1500 > 1000)")
+	})
 	t.Run("another namespace", func(t *testing.T) {
 		h, _, _, waiting, _, target := setup(t, 1000)
 		other := affinityJob("other", 1)
@@ -2227,6 +2262,62 @@ func TestPlacementSim_GroupColocate(t *testing.T) {
 		placed := simProcess(t, h, job)
 		must.Len(t, 1, placed)
 		must.Eq(t, near.ID, placed[0].NodeID)
+	})
+	// The scheduler stops every lost allocation of the job before it places the
+	// first one, so none of them is a partner.
+	lostSetup := func(t *testing.T) (h *Harness, home, down, near, far *structs.Node) {
+		h = NewHarness(t)
+		home, down, near, far = simNode("r0"), simNode("r1"), simNode("r0"), simNode("r1")
+		home.SchedulingEligibility = structs.NodeSchedulingIneligible
+		down.Status = structs.NodeStatusDown
+		simUpsertNodes(t, h, home, down, near, far)
+		return h, home, down, near, far
+	}
+	t.Run("self-matching, two lost partners", func(t *testing.T) {
+		h, home, down, near, far := lostSetup(t)
+		job := affinityJob("api", 3)
+		colocate(job, simRack)
+		upsertRunning(t, h, job, 100, home, down, down)
+
+		check := simGroup(t, newSim(t, h), job)
+		mustFeasible(t, check, near)
+		mustRefused(t, check, far, "colocate")
+
+		placed := simProcess(t, h, job)
+		must.Len(t, 2, placed)
+		for _, alloc := range placed {
+			must.Eq(t, near.ID, alloc.NodeID)
+		}
+	})
+	t.Run("lost partner in another group", func(t *testing.T) {
+		h, home, down, near, far := lostSetup(t)
+		job := affinityJob("api", 1)
+		other := job.TaskGroups[0].Copy()
+		other.Name = "other"
+		other.Count = 2
+		other.Constraints = append(other.Constraints, &structs.Constraint{LTarget: simRack, RTarget: "r0", Operand: "="})
+		colocate(job, simRack)
+		job.TaskGroups = append(job.TaskGroups, other)
+		var partners []*structs.Allocation
+		for i, node := range []*structs.Node{home, down} {
+			partner := affinityAlloc(job, node, i, 100)
+			partner.TaskGroup = other.Name
+			partner.Name = structs.AllocName(job.ID, other.Name, uint(i))
+			partners = append(partners, partner)
+		}
+		simUpsertJob(t, h, job)
+		simUpsertAllocs(t, h, partners...)
+
+		check := simGroup(t, newSim(t, h), job)
+		must.Nil(t, check.replaces)
+		mustFeasible(t, check, near)
+		mustRefused(t, check, far, "colocate")
+
+		placed := simProcess(t, h, job)
+		must.Len(t, 2, placed)
+		for _, alloc := range placed {
+			must.Eq(t, near.ID, alloc.NodeID)
+		}
 	})
 	t.Run("self-matching, the partner leaves", func(t *testing.T) {
 		h, node, job := selfSetup(t)
@@ -2393,15 +2484,84 @@ func TestPlacementSim_GroupErrors(t *testing.T) {
 		system := affinityJob("agent", 1)
 		system.Type = structs.JobTypeSystem
 		simUpsertJob(t, h, system)
+		// Only the children of these two are placed.
+		periodic, parameterized := affinityJob("nightly", 1), affinityJob("import", 1)
+		periodic.Type, parameterized.Type = structs.JobTypeBatch, structs.JobTypeBatch
+		periodic.Periodic = &structs.PeriodicConfig{Enabled: true, SpecType: structs.PeriodicSpecCron, Spec: "@daily"}
+		parameterized.ParameterizedJob = &structs.ParameterizedJobConfig{}
+		simUpsertJob(t, h, periodic)
+		simUpsertJob(t, h, parameterized)
+		child := parameterized.Copy()
+		child.ID += "/dispatch-1"
+		child.Dispatched = true
+		simUpsertJob(t, h, child)
 		sim := newSim(t, h)
 		for _, args := range [][3]string{
 			{job.Namespace, "other", "web"},
 			{"other", job.ID, "web"},
 			{job.Namespace, job.ID, "other"},
 			{system.Namespace, system.ID, "web"},
+			{periodic.Namespace, periodic.ID, "web"},
+			{parameterized.Namespace, parameterized.ID, "web"},
 		} {
 			_, err := sim.Group(args[0], args[1], args[2])
-			must.ErrorIs(t, err, ErrNoPlacement)
+			must.ErrorIs(t, err, ErrNoPlacement, must.Sprint(args))
 		}
+		simGroup(t, sim, child)
 	})
+}
+
+// The reconciler of a simulation emits no metrics: nobody makes the follow-up
+// evaluations it plans. Not parallel, since the metrics are global.
+func TestPlacementSim_GroupNoMetrics(t *testing.T) {
+	sink := metrics.NewInmemSink(time.Hour, time.Hour)
+	conf := metrics.DefaultConfig("norca")
+	conf.EnableHostname = false
+	conf.EnableRuntimeMetrics = false
+	_, err := metrics.NewGlobal(conf, sink)
+	must.NoError(t, err)
+	t.Cleanup(func() { _, _ = metrics.NewGlobal(conf, &metrics.BlackholeSink{}) })
+
+	later := &structs.ReschedulePolicy{Unlimited: true, Delay: time.Hour, DelayFunction: "constant"}
+	cases := map[string]func(job *structs.Job, node *structs.Node, alloc *structs.Allocation){
+		"failed, to reschedule later": func(_ *structs.Job, _ *structs.Node, alloc *structs.Allocation) {
+			simFailed(alloc)
+		},
+		"disconnected": func(job *structs.Job, node *structs.Node, _ *structs.Allocation) {
+			node.Status = structs.NodeStatusDisconnected
+			job.TaskGroups[0].MaxClientDisconnect = pointer.Of(time.Hour)
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := NewHarness(t)
+			node, target := simNode("r0"), simNode("r1")
+			job := affinityJob("web", 2)
+			job.TaskGroups[0].ReschedulePolicy = later
+			alloc := affinityAlloc(job, node, 0, 100)
+			setup(job, node, alloc)
+			simUpsertNodes(t, h, node, target)
+			simUpsertJob(t, h, job)
+			simUpsertAllocs(t, h, alloc)
+
+			emitted := func() int {
+				n := 0
+				for _, interval := range sink.Data() {
+					interval.RLock()
+					for key := range interval.Gauges {
+						if strings.Contains(key, "allocs.reschedule") && strings.Contains(key, alloc.ID) {
+							n++
+						}
+					}
+					interval.RUnlock()
+				}
+				return n
+			}
+
+			mustFeasible(t, simGroup(t, newSim(t, h), job), target)
+			must.Zero(t, emitted())
+			simProcess(t, h, job)
+			must.Positive(t, emitted())
+		})
+	}
 }

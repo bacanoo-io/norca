@@ -142,3 +142,60 @@ func BenchmarkPlacementSim_Group(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkPlacementSim_GroupLargeJob measures one check for a group that has
+// 1000 allocations and misses one, by what the current version changed.
+func BenchmarkPlacementSim_GroupLargeJob(b *testing.B) {
+	cases := []struct {
+		name string
+
+		// change makes the current version, nil for that of the allocations.
+		change func(*structs.Job)
+		held   bool
+	}{
+		{name: "current"},
+		{
+			name:   "destructive",
+			change: func(job *structs.Job) { job.TaskGroups[0].Tasks[0].Resources.MemoryMB = 300 },
+		},
+		{
+			name:   "in place",
+			change: func(job *structs.Job) { job.Priority = 60 },
+		},
+		{
+			name: "in place, waiting for approval",
+			change: func(job *structs.Job) {
+				job.Priority = 60
+				job.Gated = true
+			},
+			held: true,
+		},
+	}
+	h, nodes := simBenchCluster(b)
+	target := simNode("r1")
+	simUpsertNodes(b, h, target)
+	for _, tc := range cases {
+		job := affinityJob("large", len(nodes)+1)
+		upsertRunning(b, h, job, 100, nodes...)
+		if tc.change != nil {
+			job = job.Copy()
+			tc.change(job)
+			job = simUpsertJob(b, h, job)
+		}
+		snap, err := h.State.Snapshot()
+		must.NoError(b, err)
+
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				check, err := NewPlacementSim(hclog.NewNullLogger(), snap).Group(job.Namespace, job.ID, "web")
+				if tc.held {
+					must.ErrorIs(b, err, ErrNotCurrentVersion)
+					continue
+				}
+				must.NoError(b, err)
+				must.True(b, check.On(target).Feasible)
+			}
+		})
+	}
+}

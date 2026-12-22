@@ -40,7 +40,8 @@ const (
 // ErrNoPlacement is returned for an allocation the scheduler would not
 // replace: its job is gone or stopped, or its group is gone or scaled to zero.
 // It is also returned for a group the scheduler has nothing to place for: one
-// of such a job, one that has all of its allocations, and one of a system job.
+// of such a job, one that has all of its allocations, one of a system job, and
+// one of a periodic or parameterized job, of which only the children are placed.
 var ErrNoPlacement = errors.New("the job has no allocation to place")
 
 // ErrNotCurrentVersion is returned for an allocation of a group the job does
@@ -114,7 +115,7 @@ func (s *PlacementSim) Allocation(alloc *structs.Allocation) (*PlacementCheck, e
 	if c.stack, err = c.newStack(s.state); err != nil {
 		return nil, err
 	}
-	c.newSettledTracker()
+	c.newSettledTracker(nil)
 	return c, nil
 }
 
@@ -129,14 +130,28 @@ func (s *PlacementSim) Allocation(alloc *structs.Allocation) (*PlacementCheck, e
 // ErrNoPlacement and ErrNotCurrentVersion when the scheduler places no
 // allocation of the current version for the group.
 //
-// Place adds the allocation to the simulation, in place of the one it replaces.
+// Place adds the allocation to the simulation, in place of the one it replaces,
+// and the next Group is about the one after it. Only the first one is what the
+// scheduler does now: it places as many outdated allocations at a time as the
+// max_parallel of the group allows, which the simulation does not count. The
+// answer is about the group without its vacated allocations, see Vacate.
 func (s *PlacementSim) Group(namespace, jobID, group string) (*PlacementCheck, error) {
 	job, tg, err := s.currentGroup(namespace, jobID, group)
 	if err != nil {
 		return nil, err
 	}
-	if job.Type != structs.JobTypeService && job.Type != structs.JobTypeBatch {
+	if job.Type != structs.JobTypeService && job.Type != structs.JobTypeBatch ||
+		job.IsPeriodic() || job.IsParameterized() {
 		return nil, ErrNoPlacement
+	}
+	// An approval gate can hold a version for days. Find that out before
+	// nextPlacement asks the stack about every allocation of the job.
+	current, err := s.placesCurrentVersion(job, tg)
+	if err != nil {
+		return nil, err
+	}
+	if !current {
+		return nil, ErrNotCurrentVersion
 	}
 
 	c := &PlacementCheck{
@@ -158,19 +173,23 @@ func (s *PlacementSim) Group(namespace, jobID, group string) (*PlacementCheck, e
 	if err != nil {
 		return nil, err
 	}
-	c.alloc.Name = next.Name()
-	c.replaces = next.PreviousAllocation()
+	c.alloc.Name = next.placement.Name()
+	c.replaces = next.placement.PreviousAllocation()
 	c.hintFilter, c.hintName = migrateHintFilter(c.replaces)
 	if c.stack, err = c.newStack(s.state); err != nil {
 		return nil, err
 	}
-	c.newSettledTracker()
+	c.newSettledTracker(next.stops)
 	return c, nil
 }
 
 // Vacate takes allocations out of the simulation without a new node, as if they
 // had stopped. Their usage of a quota stays. Like Place it ends the checks made
 // before it.
+//
+// A group is short of its vacated allocations. So after Vacate of an allocation
+// of a group, Group finds a placement for that one too, also when the group
+// misses nothing today: do not ask about a group with vacated allocations.
 func (s *PlacementSim) Vacate(allocs ...*structs.Allocation) {
 	ids := make([]string, 0, len(allocs))
 	for _, alloc := range allocs {
@@ -369,11 +388,20 @@ func (c *PlacementCheck) stale() bool {
 	return c.changes != c.sim.state.changes
 }
 
+// groupPlacement is a placement of a group.
+type groupPlacement struct {
+	placement placementResult
+
+	// stops are the IDs of the allocations of the job, of every group, that
+	// the scheduler stops before it places anything.
+	stops []string
+}
+
 // nextPlacement returns the placement of the group that the scheduler tries
 // first, with the allocations after the moves so far. It replaces an outdated
 // allocation, a failed one or a lost one, in this order, or is a new one. Only
 // when there is none of these it is that of an allocation that has to migrate.
-func (c *PlacementCheck) nextPlacement() (placementResult, error) {
+func (c *PlacementCheck) nextPlacement() (*groupPlacement, error) {
 	deployment, err := c.sim.latestDeployment(c.job)
 	if err != nil {
 		return nil, err
@@ -395,9 +423,13 @@ func (c *PlacementCheck) nextPlacement() (placementResult, error) {
 		return nil, ErrNotCurrentVersion
 	}
 
+	stops := make([]string, 0, len(results.stop))
+	for _, stop := range results.stop {
+		stops = append(stops, stop.alloc.ID)
+	}
 	for _, p := range results.destructiveUpdate {
 		if p.placeTaskGroup.Name == c.tg.Name {
-			return p, nil
+			return &groupPlacement{placement: p, stops: stops}, nil
 		}
 	}
 	// The failed ones come in a random order, and so do the lost ones: take
@@ -418,7 +450,7 @@ func (c *PlacementCheck) nextPlacement() (placementResult, error) {
 	}
 	switch {
 	case first != nil:
-		return *first, nil
+		return &groupPlacement{placement: *first, stops: stops}, nil
 	case reconciler.deploymentPaused || reconciler.deploymentFailed:
 		return nil, ErrNotCurrentVersion
 	default:
@@ -600,8 +632,9 @@ func (c *PlacementCheck) newStack(state *placementSimState) (*placementSimStack,
 	return &placementSimStack{ctx: ctx, stack: stack, tg: c.tg, options: options}, nil
 }
 
-// newSettledTracker sets settled and unsettled.
-func (c *PlacementCheck) newSettledTracker() {
+// newSettledTracker sets settled and unsettled. stops are the IDs of the
+// allocations that the scheduler stops before it places an added one.
+func (c *PlacementCheck) newSettledTracker(stops []string) {
 	required := func(a *structs.AllocAffinity) bool { return a.Required }
 	if !slices.ContainsFunc(c.tg.Colocate, required) {
 		return
@@ -611,8 +644,9 @@ func (c *PlacementCheck) newSettledTracker() {
 	settled := &placementSimState{PlacementState: c.sim.base, hiddenNode: c.alloc.NodeID}
 	if c.added {
 		settled.movedByID = maps.Clone(c.sim.state.movedByID)
+		settled.vacate(stops...)
 		if c.replaces != nil {
-			// The scheduler stops it first.
+			// An outdated one is stopped right before, and not in stops.
 			settled.vacate(c.replaces.ID)
 		}
 	}

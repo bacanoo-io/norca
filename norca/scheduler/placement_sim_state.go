@@ -122,9 +122,10 @@ func (s *placementSimState) AllocByID(ws memdb.WatchSet, allocID string) (*struc
 }
 
 // QuotaUsageByName returns the usage of the quota after the moves: with the
-// allocations placed for a group, and with what a moved one needs more or less
-// than before. A vacated allocation keeps its usage, since it runs elsewhere in
-// the end.
+// allocations placed for a group, and with what a moved one needs more than
+// before. What a move frees does not count: the real moves have another order,
+// and it may come too late. A vacated allocation keeps its usage, since it runs
+// elsewhere in the end.
 func (s *placementSimState) QuotaUsageByName(ws memdb.WatchSet, name string) (*structs.QuotaUsage, error) {
 	usage, err := s.PlacementState.QuotaUsageByName(ws, name)
 	if err != nil || usage == nil {
@@ -144,7 +145,7 @@ func (s *placementSimState) QuotaUsageByName(ws memdb.WatchSet, name string) (*s
 		if err != nil {
 			return nil, err
 		}
-		delta = delta.Add(structs.AllocQuotaResources(alloc)).Sub(structs.AllocQuotaResources(stored))
+		delta = delta.Add(quotaGrowth(structs.AllocQuotaResources(stored), structs.AllocQuotaResources(alloc)))
 	}
 	if delta.IsZero() {
 		return usage, nil
@@ -155,6 +156,16 @@ func (s *placementSimState) QuotaUsageByName(ws memdb.WatchSet, name string) (*s
 		entry.SetUsageResources(entry.UsageResources().Add(delta))
 	}
 	return usage, nil
+}
+
+// quotaGrowth returns what after needs more than before, by dimension.
+func quotaGrowth(before, after structs.QuotaResources) structs.QuotaResources {
+	growth := after.Sub(before)
+	growth.CPU = max(growth.CPU, 0)
+	growth.MemoryMB = max(growth.MemoryMB, 0)
+	growth.MemoryMaxMB = max(growth.MemoryMaxMB, 0)
+	growth.Allocations = max(growth.Allocations, 0)
+	return growth
 }
 
 // overlay returns the stored allocations without those that moved or are
