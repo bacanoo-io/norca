@@ -4,6 +4,7 @@
 package autoscaler
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 	"testing"
@@ -11,7 +12,9 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
+	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	hclog "github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
 )
 
@@ -243,7 +246,7 @@ func TestReviewMetrics_SeedWeight(t *testing.T) {
 		c := newUsageCollector()
 		if seeded {
 			c.setActive(true, 5*time.Minute, now)
-			must.Positive(t, c.seed(now, reviewSeeds(now)))
+			must.Positive(t, c.seed(now, time.Time{}, reviewSeeds(now)))
 		} else {
 			c.setActive(true, 5*time.Minute, reviewStart)
 			for at := now.Add(-5 * time.Minute); at.Before(now); at = at.Add(10 * time.Second) {
@@ -272,7 +275,7 @@ func TestReviewMetrics_SeededAtOnce(t *testing.T) {
 		now := reviewStart.Add(10*time.Minute + late)
 		c := newUsageCollector()
 		c.setActive(true, 5*time.Minute, now)
-		c.seed(now, reviewSeeds(now))
+		c.seed(now, time.Time{}, reviewSeeds(now))
 		agg, err := c.query(now, webKey("api"), usageCPUPercent, now.Add(-time.Minute), now)
 		must.NoError(t, err, must.Sprintf("%s after an interval started", late))
 		must.InDelta(t, 40, agg.avg, 1e-9)
@@ -301,7 +304,7 @@ func TestReviewMetrics_KillsWithoutSample(t *testing.T) {
 		Namespace: "default", JobID: "dead", TaskGroup: "web", OOMKills: 3}}})
 	next := newUsageCollector()
 	next.setActive(true, time.Minute, at)
-	next.seed(at, []UsageSeed{{At: at.Add(-time.Minute), End: at.Add(-30 * time.Second), Usage: &structs.TaskGroupUsage{
+	next.seed(at, time.Time{}, []UsageSeed{{At: at.Add(-time.Minute), End: at.Add(-30 * time.Second), Usage: &structs.TaskGroupUsage{
 		Namespace: "default", JobID: "dead", TaskGroup: "web", OOMKills: 3}}})
 	for _, c := range []*usageCollector{c, next} {
 		kills, err = c.queryKills(at, webKey("dead"), at.Add(-time.Minute), at)
@@ -390,4 +393,79 @@ func TestReviewCluster_NoSamplesIsNoData(t *testing.T) {
 	_, err := apm.Query("cluster.cpu_used?dc=a&pool=p", reviewLastMinute(reviewStart))
 	must.Error(t, err)
 	must.True(t, isNoData(err))
+}
+
+// "The group is not scaled on partial data": 8 instances run, and 5 seconds
+// after the start of a leader the first node reports a low use. The metrics
+// store may answer for the window the leader does not have, or fill it, only
+// when it took the reports of the whole window.
+func TestReviewMetrics_PartialHistory(t *testing.T) {
+	ci.Parallel(t)
+	for _, tt := range []struct {
+		name string
+		// from and to are the time in which all nodes reported 100%, before now.
+		from, to time.Duration
+		want     []int64
+	}{
+		{name: "the store is new"},
+		{name: "all servers were down", from: 10 * time.Minute, to: 2 * time.Minute},
+		{name: "the store has a part of the window", from: 3 * time.Minute},
+		// The normal change of a leader: 8 * 100 / 50 = 16, at most 10.
+		{name: "the store has the window", from: 6 * time.Minute, want: []int64{10}},
+	} {
+		for _, window := range []string{"1m", "1h"} {
+			for _, seeded := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, query_window %s, seeded %v", tt.name, window, seeded), func(t *testing.T) {
+					cfg := metricsstore.DefaultConfig()
+					cfg.Dir = t.TempDir()
+					store, err := metricsstore.Open(cfg, hclog.NewNullLogger())
+					must.NoError(t, err)
+					t.Cleanup(func() { must.NoError(t, store.Close()) })
+
+					doc := usagePolicy("norca.cpu", 50)
+					doc["check"].([]interface{})[0].(map[string]interface{})["cpu"].([]interface{})[0].(map[string]interface{})["query_window"] = window
+					h := newHarness(t, structs.ScalingPolicyEngineBuiltin, doc, nil)
+					h.deps.UsageHistory = func(ns, job, group, metric string, from, to time.Time) (float64, float64, int, error) {
+						sum, err := store.Summarize(metricsstore.GroupKey{Namespace: ns, Job: job, Group: group}, metric, from, to)
+						must.NoError(t, err)
+						return sum.Avg, sum.Max, sum.Samples, nil
+					}
+					h.deps.UsageUnbrokenSince = func() time.Time { return store.UnbrokenSince(h.clock.Now()) }
+					// The store writes its intervals by the time of the day.
+					start := time.Now()
+					h.clock.now = start
+					reviewSettled(h, 8)
+					group := h.job.TaskGroups[0].Name
+					if tt.from > 0 {
+						for at := start.Add(-tt.from); at.Before(start.Add(-tt.to)); at = at.Add(10 * time.Second) {
+							store.Ingest(usageReport(h.job.ID, group, 8, 100, 100), at)
+						}
+					}
+
+					c := h.withUsage(5 * time.Minute)
+					if seeded {
+						windows, err := store.UsageSince(start.Add(-5*time.Minute - 30*time.Second))
+						must.NoError(t, err)
+						var seeds []UsageSeed
+						for _, w := range windows {
+							seeds = append(seeds, UsageSeed{At: w.Start, End: w.Start.Add(30 * time.Second), Usage: w.Usage})
+						}
+						since := store.UnbrokenSince(start)
+						if since.IsZero() {
+							since = start
+						}
+						c.seed(start, since, seeds)
+					}
+					h.clock.Advance(5 * time.Second)
+					if tt.want == nil {
+						low := usageReport(h.job.ID, group, 1, 5, 100)
+						c.record(h.clock.Now(), low)
+						store.Ingest(low, h.clock.Now())
+					}
+					must.NoError(t, h.evaluate())
+					must.Eq(t, tt.want, requestedCounts(h))
+				})
+			}
+		}
+	}
 }

@@ -50,6 +50,12 @@ type Deps struct {
 	// the time after a leader change before the window is full.
 	UsageHistory func(namespace, job, group, metric string, from, to time.Time) (avg, max float64, samples int, err error)
 
+	// UsageUnbrokenSince returns the time since when the metrics store took
+	// the usage reports without a gap, the zero time for none. The usage is
+	// read with UsageHistory only when that covers one full metrics_window.
+	// Optional; without it the store is taken to have every range.
+	UsageUnbrokenSince func() time.Time
+
 	// GaugeHistory reads a cluster gauge (norca.cluster.cpu_allocated, ...) of
 	// the series with the labels over a range from the metrics store: the mean
 	// of the interval averages, the largest maximum and the number of
@@ -175,9 +181,15 @@ func (a *Autoscaler) SetLeader(leader bool) {
 
 // SeedUsage fills the usage window of a new leader with the usage of before
 // it became leader, from the metrics store, and returns the number of seeds
-// used. It does nothing while the autoscaler does not run on this server.
-func (a *Autoscaler) SeedUsage(seeds []UsageSeed) int {
-	return a.usage.seed(a.now(), seeds)
+// used. since is the time since when the store took the reports without a gap,
+// the zero time for none: the window counts as collected from then on only. It
+// does nothing while the autoscaler does not run on this server.
+func (a *Autoscaler) SeedUsage(seeds []UsageSeed, since time.Time) int {
+	now := a.now()
+	if since.IsZero() {
+		since = now
+	}
+	return a.usage.seed(now, since, seeds)
 }
 
 // MetricsWindow returns the window of the built-in metrics.

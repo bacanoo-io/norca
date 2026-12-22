@@ -6,6 +6,7 @@ package norca
 import (
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
@@ -71,6 +72,12 @@ func (s *Server) setupAutoscaler() {
 			return out
 		},
 		UsageHistory: s.autoscalerUsageHistory,
+		UsageUnbrokenSince: func() time.Time {
+			if s.metricsStore == nil {
+				return time.Time{}
+			}
+			return s.metricsStore.UnbrokenSince(time.Now())
+		},
 		GaugeHistory: s.autoscalerGaugeHistory,
 		ServersReady: func() bool {
 			return ServersMeetMinimumNorcaVersion(s.Members(), s.Region(), false)

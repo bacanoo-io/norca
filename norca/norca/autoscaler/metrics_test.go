@@ -559,7 +559,7 @@ func TestUsageCollector_SeedApp(t *testing.T) {
 	for ago := 30 * time.Second; ago <= 5*time.Minute; ago += 30 * time.Second {
 		seeds = append(seeds, seed(ago, 0, 60))
 	}
-	must.Eq(t, 10, c.seed(start, seeds))
+	must.Eq(t, 10, c.seed(start, time.Time{}, seeds))
 
 	agg, err := c.queryApp(start, key, "inflight", start.Add(-5*time.Minute), start)
 	must.NoError(t, err)
@@ -577,7 +577,7 @@ func TestUsageCollector_SeedApp(t *testing.T) {
 	for ago := 30 * time.Second; ago <= 5*time.Minute; ago += 30 * time.Second {
 		withSamples = append(withSamples, seed(ago, 1, 20))
 	}
-	must.Eq(t, 10, both.seed(start, withSamples))
+	must.Eq(t, 10, both.seed(start, time.Time{}, withSamples))
 	agg, err = both.query(start, key, usageCPUPercent, start.Add(-5*time.Minute), start)
 	must.NoError(t, err)
 	must.Eq(t, 33.0, agg.avg)
@@ -585,7 +585,7 @@ func TestUsageCollector_SeedApp(t *testing.T) {
 	// A seed without samples of either kind is left out.
 	empty := newUsageCollector()
 	empty.setActive(true, 5*time.Minute, start)
-	must.Eq(t, 0, empty.seed(start, []UsageSeed{{At: start.Add(-time.Minute),
+	must.Eq(t, 0, empty.seed(start, time.Time{}, []UsageSeed{{At: start.Add(-time.Minute),
 		Usage: &structs.TaskGroupUsage{JobID: "api", TaskGroup: "web"}}}))
 }
 
@@ -684,7 +684,7 @@ func TestUsageCollector_Seed(t *testing.T) {
 		seeds = append(seeds, seed(ago, 40))
 	}
 	seeds = append(seeds, seed(10*time.Minute, 99), seed(0, 99))
-	must.Eq(t, 10, c.seed(start, seeds))
+	must.Eq(t, 10, c.seed(start, time.Time{}, seeds))
 
 	agg, err := c.query(start, key, usageCPUPercent, start.Add(-5*time.Minute), start)
 	must.NoError(t, err)
@@ -699,7 +699,7 @@ func TestUsageCollector_Seed(t *testing.T) {
 
 	// An inactive collector takes no seeds.
 	idle := newUsageCollector()
-	must.Eq(t, 0, idle.seed(start, seeds))
+	must.Eq(t, 0, idle.seed(start, time.Time{}, seeds))
 }
 
 // inProgressSeeds returns a full window of store seeds of api/web before
@@ -744,7 +744,7 @@ func TestUsageCollector_SeedWindowInProgressAfterLiveReport(t *testing.T) {
 	// The oldest seed has the slot of the live report's bucket in the ring,
 	// which holds newer data, so nine full windows are taken; the window in
 	// progress is not.
-	must.Eq(t, 9, c.seed(start, inProgressSeeds(start)))
+	must.Eq(t, 9, c.seed(start, time.Time{}, inProgressSeeds(start)))
 
 	// A full window after the oldest seed taken.
 	now := start.Add(30 * time.Second)
@@ -773,7 +773,7 @@ func TestUsageCollector_SeedWindowInProgressWithoutLiveReport(t *testing.T) {
 	key := webKey("api")
 
 	now := start
-	must.Eq(t, 11, c.seed(now, inProgressSeeds(start)))
+	must.Eq(t, 11, c.seed(now, time.Time{}, inProgressSeeds(start)))
 
 	kills, err := c.queryKills(now, key, now.Add(-5*time.Minute), now)
 	must.NoError(t, err)
@@ -812,7 +812,7 @@ func TestUsageCollector_SeedWindowInProgressAfterLiveReportedValue(t *testing.T)
 	key := webKey("api")
 
 	c.recordReported(start, reportedMsg("api", start, 0, map[string]float64{"queue_depth": 1}))
-	must.Eq(t, 11, c.seed(start, inProgressSeeds(start)))
+	must.Eq(t, 11, c.seed(start, time.Time{}, inProgressSeeds(start)))
 
 	kills, err := c.queryKills(start, key, start.Add(-5*time.Minute), start)
 	must.NoError(t, err)

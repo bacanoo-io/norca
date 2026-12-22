@@ -306,7 +306,9 @@ type UsageSeed struct {
 
 // seed fills the window with usage of before the collector started, and
 // moves its start back to the oldest seed: with a full window of seeds the
-// built-in metrics are available at once instead of after one window. Seeds
+// built-in metrics are available at once instead of after one window. It is not
+// moved back beyond since: the seeds of before have a gap after them, and what
+// followed it may be the reports of a few nodes. Seeds
 // not older than the start (live reports cover them), seeds that ended before
 // the window, and seeds for a bucket holding newer data are left out. The
 // seed in which the window starts belongs to a full window. Of the interval
@@ -318,7 +320,7 @@ type UsageSeed struct {
 // Such a group loses the part of that window before the start; a group
 // without a live usage report before the seed (the usual case, the seed is
 // read at once) keeps the whole window.
-func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
+func (c *usageCollector) seed(now, since time.Time, seeds []UsageSeed) int {
 	c.l.Lock()
 	defer c.l.Unlock()
 
@@ -445,7 +447,12 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 		}
 		used++
 	}
-	c.started = oldest
+	if oldest.Before(since) {
+		oldest = since
+	}
+	if oldest.Before(c.started) {
+		c.started = oldest
+	}
 	metrics.SetGauge([]string{"autoscaler", "usage", "groups"}, float32(len(c.groups)))
 	return used
 }

@@ -157,9 +157,11 @@ type Summary struct {
 // Summarize returns the summary of a metric of a task group between from and
 // to, from the stored points and the intervals not written yet: an interval is
 // written one interval after its end, so the stored points alone lack the last
-// minute. Samples is the number of intervals with a point. For a state (the allocation counts) Avg is the mean of the values of
-// the intervals; for a counter (the OOM kills) it is the mean of the sums per
-// interval, so Avg times Samples is the total of the range.
+// minute. Samples is the number of intervals with a point. For a state (the
+// allocation counts) Avg is the mean of the values of the intervals; for a
+// counter (the OOM kills) it is the mean of the sums per interval, so Avg times
+// Samples is the total of the range. The interval of now may hold the reports of
+// some nodes only (UnbrokenSince).
 func (s *Store) Summarize(key GroupKey, metric string, from, to time.Time) (*Summary, error) {
 	if !isValueMetric(metric) {
 		if metricIndex(metric) < 0 {

@@ -484,7 +484,7 @@ func TestUsageCollector_SeedObjectReported(t *testing.T) {
 
 	key := metricsstore.ObjectKey{Namespace: "default", Kind: "db.example.com/PostgresCluster", Name: "billing"}
 	seed := objectSeed(start, key, map[string]structs.TaskGroupUsageValue{"lag": {Avg: 7, Max: 9}})
-	must.Eq(t, 1, c.seed(start, []UsageSeed{seed}))
+	must.Eq(t, 1, c.seed(start, time.Time{}, []UsageSeed{seed}))
 	must.Eq(t, 1, c.numGroups())
 
 	v, err := queryReportedValue(apm, clock, "reported.lag")
@@ -504,7 +504,7 @@ func TestUsageCollector_SeedObjectReported(t *testing.T) {
 	bad := newUsageCollector()
 	bad.setActive(true, 5*time.Minute, start)
 	seed = objectSeed(start, key, map[string]structs.TaskGroupUsageValue{"lag": {Avg: math.NaN()}, "Bad": {Avg: 1}})
-	must.Eq(t, 0, bad.seed(start, []UsageSeed{seed}))
+	must.Eq(t, 0, bad.seed(start, time.Time{}, []UsageSeed{seed}))
 	// A seed that takes nothing leaves no empty entry behind.
 	must.Eq(t, 0, bad.numGroups())
 }
@@ -531,7 +531,7 @@ func TestAutoscaler_ObjectReportedSeededNoNoData(t *testing.T) {
 	now := h.clock.Now()
 	key := metricsstore.ObjectKey{Namespace: h.job.Namespace, Kind: "db.example.com/PostgresCluster", Name: "billing"}
 	h.clock.Advance(time.Minute)
-	must.Eq(t, 1, c.seed(h.clock.Now(), []UsageSeed{{
+	must.Eq(t, 1, c.seed(h.clock.Now(), time.Time{}, []UsageSeed{{
 		At: now.Add(-20 * time.Second), End: h.clock.Now().Add(-5 * time.Second),
 		Objects: map[metricsstore.ObjectKey]map[string]structs.TaskGroupUsageValue{
 			key: {"replication_lag_seconds": {Avg: 15, Max: 15}},

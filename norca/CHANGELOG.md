@@ -388,6 +388,8 @@ BUG FIXES:
 
 * metrics: a task that is killed for running out of memory before its first statistics are read counts in the OOM kills of its group (`oom_kills` of a check, `norca.group.oom_kills`), also when nothing else of the group runs on the node.
 
+* scaling: checks on built-in metrics wait for one full `metrics_window` after all servers were down, or with a new metrics store. They could scale on the reports of the first few nodes, which the metrics store of the new leader already had.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

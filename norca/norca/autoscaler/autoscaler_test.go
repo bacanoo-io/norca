@@ -801,7 +801,7 @@ func TestAutoscaler_ReportedSeedKeepsReportTTL(t *testing.T) {
 	h.clock.Advance(45 * time.Second)
 	c := h.withUsage(5 * time.Minute)
 	group := h.job.TaskGroups[0].Name
-	must.Eq(t, 1, c.seed(h.clock.Now(), []UsageSeed{{
+	must.Eq(t, 1, c.seed(h.clock.Now(), time.Time{}, []UsageSeed{{
 		At: taken.Add(-10 * time.Second), End: taken.Add(20 * time.Second),
 		Usage:        &structs.TaskGroupUsage{Namespace: h.job.Namespace, JobID: h.job.ID, TaskGroup: group},
 		Reported:     map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 100, Max: 100}},

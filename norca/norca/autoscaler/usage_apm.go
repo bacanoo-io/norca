@@ -54,6 +54,10 @@ type usageAPM struct {
 	// history reads the metrics store (Deps.UsageHistory); nil without one.
 	history func(namespace, job, group, metric string, from, to time.Time) (avg, max float64, samples int, err error)
 
+	// unbrokenSince tells since when the metrics store has the usage
+	// (Deps.UsageUnbrokenSince).
+	unbrokenSince func() time.Time
+
 	// evalInterval is the evaluation interval of the policy, and
 	// reportedTTLMax returns the longest time a reported value may stay
 	// current, at the time of the query (a reload changes it): they give the
@@ -152,7 +156,9 @@ func (u *usageAPM) Query(q string, r sdk.TimeRange) (sdk.TimestampedMetrics, err
 // the metrics store when the range reaches back beyond the collector's
 // window (metrics_window) or the collector has no full window yet (after a
 // leader change), otherwise, and when the store has no points, from the
-// collector, which limits the range to its window.
+// collector, which limits the range to its window. A store without the usage of
+// one full window is not asked, as the collector does not answer without it:
+// what it has may be the reports of a few nodes.
 func (u *usageAPM) aggregate(query *usageQuery, r sdk.TimeRange) (usageAggregate, error) {
 	now := u.now()
 	if query.kind == metricReported {
@@ -164,18 +170,29 @@ func (u *usageAPM) aggregate(query *usageQuery, r sdk.TimeRange) (usageAggregate
 		}
 		return u.collector.queryReported(now, query.key, query.name, u.evalInterval, ttlMax, r.From, r.To)
 	}
-	if u.history != nil && r.From.Before(now.Add(-u.collector.windowSize())) {
+	hasHistory := u.history != nil && u.historyCovers(now.Add(-u.collector.windowSize()))
+	if hasHistory && r.From.Before(now.Add(-u.collector.windowSize())) {
 		if agg, err := u.fromHistory(query, r); !errors.Is(err, errNoUsage) {
 			return agg, err
 		}
 	}
 	agg, err := u.collectorQuery(query, now, r)
-	if errors.Is(err, ErrInsufficientData) && u.history != nil {
+	if errors.Is(err, ErrInsufficientData) && hasHistory {
 		if hist, herr := u.fromHistory(query, r); herr == nil {
 			return hist, nil
 		}
 	}
 	return agg, err
+}
+
+// historyCovers reports whether the metrics store took the usage reports since
+// from without a gap.
+func (u *usageAPM) historyCovers(from time.Time) bool {
+	if u.unbrokenSince == nil {
+		return true
+	}
+	since := u.unbrokenSince()
+	return !since.IsZero() && !since.After(from)
 }
 
 // collectorQuery reads the value of the query from the collector's rings.
@@ -391,6 +408,7 @@ func (r *runner) usageLooker(policy *sdk.ScalingPolicy, object *objectTarget) *u
 		object:         object,
 		now:            r.now,
 		history:        r.deps.UsageHistory,
+		unbrokenSince:  r.deps.UsageUnbrokenSince,
 		evalInterval:   policy.EvaluationInterval,
 		reportedTTLMax: r.liveReportedTTLMax,
 	}

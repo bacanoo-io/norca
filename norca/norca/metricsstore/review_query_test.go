@@ -246,3 +246,39 @@ func TestReviewStore_UsageSince(t *testing.T) {
 	must.NoError(t, err)
 	must.Len(t, 1, got)
 }
+
+// The nodes report every 10 seconds. The store tells since when it has their
+// reports without a gap, also after a restart in which none was lost.
+func TestReviewStore_UnbrokenSince(t *testing.T) {
+	ci.Parallel(t)
+	cfg := testConfig(t.TempDir())
+	s := openTest(t, cfg)
+	base := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	at := func(sec int) time.Time { return base.Add(time.Duration(sec) * time.Second) }
+	must.True(t, s.UnbrokenSince(base).IsZero())
+	report := func(from, to int) {
+		for sec := from; sec <= to; sec += 10 {
+			// A node without allocations reports too.
+			s.IngestStream(&structs.TaskGroupUsageReport{NodeID: "node", Window: 10 * time.Second}, at(sec), 0)
+		}
+	}
+	report(0, 100)
+	must.Eq(t, at(0), s.UnbrokenSince(at(100)))
+	// The change of a leader is no gap, 61 seconds are one.
+	report(130, 160)
+	must.Eq(t, at(0), s.UnbrokenSince(at(160)))
+	must.Eq(t, at(0), s.UnbrokenSince(at(220)))
+	must.True(t, s.UnbrokenSince(at(221)).IsZero())
+
+	must.NoError(t, s.Close())
+	s = openTest(t, cfg)
+	defer func() { must.NoError(t, s.Close()) }()
+	must.Eq(t, at(0), s.UnbrokenSince(at(170)))
+	report(170, 200)
+	must.Eq(t, at(0), s.UnbrokenSince(at(200)))
+	report(261, 281)
+	must.Eq(t, at(261), s.UnbrokenSince(at(281)))
+	// A report of before the gap that comes late does not close it.
+	report(205, 205)
+	must.Eq(t, at(261), s.UnbrokenSince(at(281)))
+}

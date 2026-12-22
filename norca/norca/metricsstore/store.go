@@ -142,6 +142,10 @@ type Store struct {
 	written int64
 	// newest is the time of the newest report.
 	newest int64
+	// unbrokenSince is the time of the first usage report after the last gap
+	// in the reports, lastReport that of the newest one and reportGap the
+	// longest time without a report that is no gap (UnbrokenSince).
+	unbrokenSince, lastReport, reportGap int64
 	// streamID and streamSeq are the position in the stream of the reports,
 	// saved with the series: the stream by the time it was created (Unix
 	// nanoseconds, 0 when not told, see StreamOpened) and the sequence of the
@@ -201,6 +205,10 @@ type Store struct {
 	doneCh   chan struct{}
 	stopOnce sync.Once
 }
+
+// maxReportWindow bounds the window of a usage report for the gaps between the
+// reports.
+const maxReportWindow = 5 * time.Minute
 
 // Open opens the store of cfg, which must be enabled, and starts writing.
 func Open(cfg *Config, logger hclog.Logger) (*Store, error) {
@@ -357,6 +365,15 @@ func (s *Store) ingestLocked(report *structs.TaskGroupUsageReport, at time.Time)
 		return
 	}
 	s.newest = max(s.newest, ts)
+	if ts > s.lastReport+s.reportGap {
+		s.unbrokenSince = ts
+	}
+	if ts >= s.lastReport {
+		// A node reports once in each of its windows, with or without
+		// allocations. Its window is what a client says: bounded.
+		window := int64(min(report.Window, maxReportWindow) / time.Second)
+		s.lastReport, s.reportGap = ts, 2*max(interval, window)
+	}
 	groups := s.pending[start]
 	if groups == nil {
 		groups = map[GroupKey]*window{}
@@ -403,6 +420,21 @@ func (s *Store) ingestLocked(report *structs.TaskGroupUsageReport, at time.Time)
 		groups[key] = w
 		s.groupLast[key] = max(s.groupLast[key], start)
 	}
+}
+
+// UnbrokenSince returns the time since when the store took the usage reports of
+// the nodes without a gap up to now, across a restart of the server: the store
+// knows the usage of a range only if it starts at or after it. After a gap (all
+// servers were down, the store is new) the nodes report again one by one, and
+// the first interval holds only some of them. It is the zero time when there
+// was no report, or none for a while.
+func (s *Store) UnbrokenSince(now time.Time) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastReport == 0 || now.Unix() > s.lastReport+s.reportGap {
+		return time.Time{}
+	}
+	return time.Unix(s.unbrokenSince, 0)
 }
 
 // AllocCounts are the allocations of a task group by status, and the task
@@ -1075,6 +1107,7 @@ func (s *Store) loadSeries() error {
 		return err
 	}
 	s.streamID, s.streamSeq, s.written = saved.StreamID, saved.StreamSeq, saved.Written
+	s.unbrokenSince, s.lastReport, s.reportGap = saved.UnbrokenSince, saved.LastReport, saved.ReportGap
 	// A series without the time of its newest point (a file of an older
 	// version) gets a full retention from now.
 	now := time.Now().Unix()
@@ -1159,6 +1192,12 @@ type savedSeries struct {
 	StreamSeq uint64
 	Written   int64
 
+	// UnbrokenSince, LastReport and ReportGap are the fields of the store with
+	// these names (Unix seconds, and seconds).
+	UnbrokenSince int64 `json:",omitempty"`
+	LastReport    int64 `json:",omitempty"`
+	ReportGap     int64 `json:",omitempty"`
+
 	// Last is the start of the newest window with a point of each series
 	// (Unix seconds), by groupLastID for the task groups and gaugeKey for the
 	// gauges.
@@ -1190,6 +1229,7 @@ func (s *Store) saveSeries() error {
 	}
 	s.seriesDirty = false
 	streamID, streamSeq := s.streamID, s.streamSeq
+	unbrokenSince, lastReport, reportGap := s.unbrokenSince, s.lastReport, s.reportGap
 	last := s.lastLocked()
 	app := map[string]map[string]int64{}
 	reported := map[string]map[string]int64{}
@@ -1208,7 +1248,8 @@ func (s *Store) saveSeries() error {
 	s.mu.Unlock()
 
 	b, err := json.Marshal(savedSeries{Groups: s.Groups(), Gauges: s.Gauges(),
-		StreamID: streamID, StreamSeq: streamSeq, Written: written, Last: last, App: app, Reported: reported})
+		StreamID: streamID, StreamSeq: streamSeq, Written: written, Last: last, App: app, Reported: reported,
+		UnbrokenSince: unbrokenSince, LastReport: lastReport, ReportGap: reportGap})
 	if err != nil {
 		return err
 	}

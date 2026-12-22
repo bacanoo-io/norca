@@ -387,7 +387,7 @@ func TestUsageCollector_SeedReported(t *testing.T) {
 		},
 		Reported: map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 7, Max: 9}},
 	}
-	must.Eq(t, 1, c.seed(start, []UsageSeed{seed}))
+	must.Eq(t, 1, c.seed(start, time.Time{}, []UsageSeed{seed}))
 	must.Eq(t, 1, c.numGroups())
 
 	v, err := queryReportedValue(apm, clock, "reported.queue_depth")
@@ -406,7 +406,7 @@ func TestUsageCollector_SeedReported(t *testing.T) {
 	bad := newUsageCollector()
 	bad.setActive(true, 5*time.Minute, start)
 	seed.Reported = map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: math.NaN()}, "Bad": {Avg: 1}}
-	must.Eq(t, 0, bad.seed(start, []UsageSeed{seed}))
+	must.Eq(t, 0, bad.seed(start, time.Time{}, []UsageSeed{seed}))
 	// A seed that takes nothing leaves no empty entry behind.
 	must.Eq(t, 0, bad.numGroups())
 }
@@ -423,7 +423,7 @@ func TestUsageCollector_SeedReportedKeepsReportTTL(t *testing.T) {
 	apm := reportedAPM(c, clock, 10*time.Second)
 
 	taken := start.Add(-45 * time.Second)
-	must.Eq(t, 1, c.seed(start, []UsageSeed{{
+	must.Eq(t, 1, c.seed(start, time.Time{}, []UsageSeed{{
 		At: taken.Add(-10 * time.Second), End: taken.Add(20 * time.Second),
 		Usage:        &structs.TaskGroupUsage{Namespace: structs.DefaultNamespace, JobID: "api", TaskGroup: "web"},
 		Reported:     map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 7, Max: 7}},
@@ -463,7 +463,7 @@ func TestUsageCollector_SeedReportedWindowInProgress(t *testing.T) {
 	// store's note of that report is taken at its own time (reportTakenAt).
 	clock.Advance(8 * time.Second)
 
-	must.Eq(t, 1, c.seed(clock.Now(), []UsageSeed{{
+	must.Eq(t, 1, c.seed(clock.Now(), time.Time{}, []UsageSeed{{
 		At: start.Add(-20 * time.Second), End: start.Add(10 * time.Second),
 		Usage: &structs.TaskGroupUsage{Namespace: structs.DefaultNamespace, JobID: "api", TaskGroup: "web"},
 		// The store's average holds a 40 from before the start and the live 100.
@@ -505,7 +505,7 @@ func TestUsageCollector_SeedReportedWindowInProgressWithoutNote(t *testing.T) {
 	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 5*time.Minute, map[string]float64{"queue_depth": 100}))
 	clock.Advance(time.Second)
 
-	c.seed(clock.Now(), []UsageSeed{{
+	c.seed(clock.Now(), time.Time{}, []UsageSeed{{
 		At: start.Add(-20 * time.Second), End: start.Add(10 * time.Second),
 		Usage:    &structs.TaskGroupUsage{Namespace: structs.DefaultNamespace, JobID: "api", TaskGroup: "web"},
 		Reported: map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 70, Max: 100}},
@@ -527,7 +527,7 @@ func TestUsageCollector_SeedReportedClockAhead(t *testing.T) {
 	c.setActive(true, 5*time.Minute, start)
 	now := start.Add(time.Second)
 
-	must.Eq(t, 1, c.seed(now, []UsageSeed{{
+	must.Eq(t, 1, c.seed(now, time.Time{}, []UsageSeed{{
 		At: start.Add(-40 * time.Second), End: start.Add(-10 * time.Second),
 		Usage:        &structs.TaskGroupUsage{Namespace: structs.DefaultNamespace, JobID: "api", TaskGroup: "web"},
 		Reported:     map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 7, Max: 7}},
@@ -617,7 +617,7 @@ func TestUsageCollector_SeedReportedWindowInProgressAfterFreshSeed(t *testing.T)
 	// The newest report the store took is 2 seconds old: within the clock skew.
 	last := map[string]metricsstore.ReportedLast{"queue_depth": {At: clock.Now().Add(-2 * time.Second), TTL: time.Minute}}
 	usage := &structs.TaskGroupUsage{Namespace: structs.DefaultNamespace, JobID: "api", TaskGroup: "web"}
-	must.Eq(t, 2, c.seed(clock.Now(), []UsageSeed{
+	must.Eq(t, 2, c.seed(clock.Now(), time.Time{}, []UsageSeed{
 		{
 			At: start.Add(-40 * time.Second), End: start.Add(-10 * time.Second), Usage: usage,
 			Reported:     map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 10, Max: 10}},

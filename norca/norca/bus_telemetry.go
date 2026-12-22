@@ -257,7 +257,7 @@ func (s *Server) seedAutoscalerUsage() {
 		s.logger.Warn("metrics store: reading the values reported for objects for the autoscaler failed", "error", err)
 	}
 	seeds := usageSeeds(windows, objects, interval)
-	if n := s.autoscaler.SeedUsage(seeds); n > 0 {
+	if n := s.autoscaler.SeedUsage(seeds, s.metricsStore.UnbrokenSince(time.Now())); n > 0 {
 		s.logger.Info("autoscaler: usage window filled from the metrics store", "intervals", n)
 	}
 }
