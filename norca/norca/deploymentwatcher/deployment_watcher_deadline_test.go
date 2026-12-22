@@ -289,6 +289,29 @@ func (c *deadlineCase) stored() *structs.Deployment {
 	return d
 }
 
+// One of two allocations gets healthy just before the deadline, and the watcher has not
+// heard of it when the time has come. The group has a new deadline in the state, and the
+// deployment fails only at that one.
+func TestDeploymentWatcher_Deadline_HealthyJustBefore(t *testing.T) {
+	ci.Parallel(t)
+	c := newDeadlineCase(t, map[string]*structs.DeploymentState{"web": {DesiredTotal: 2}})
+	first := c.stopWatcher()
+	allocs := []*structs.Allocation{c.place("web", false)}
+	c.place("web", false)
+	deadline := c.stored().TaskGroups["web"].RequireProgressBy
+	w := c.watcher(first)
+	w.queryLimiter = seesOnlyTheFirst()
+	go w.watch()
+
+	time.Sleep(time.Until(deadline.Add(-200 * time.Millisecond)))
+	healthy := time.Now()
+	c.healthy(allocs...)
+	time.Sleep(time.Until(deadline.Add(200 * time.Millisecond)))
+	must.Eq(t, structs.DeploymentStatusRunning, c.status())
+	w.updateDeployment(c.stored())
+	c.failsAfter(healthy)
+}
+
 // The deadline is over when the group has enough healthy allocations, and the watcher has
 // not heard of the last one. When it is lost, the clock of the server was set back, so the
 // deadline is the same one again: the deployment fails all the same.
