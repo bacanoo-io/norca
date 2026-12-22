@@ -136,9 +136,8 @@ type GenericScheduler struct {
 	// node, or not at all (generic_sched_failures.go).
 	failures placementFailures
 
-	// otherUpdates are the updates of each group that wait for a place in
-	// max_parallel, in the order in which they are tried (Norca).
-	otherUpdates map[string][]allocDestructiveResult
+	// updates holds the updates that are not in the plan (Norca).
+	updates updatesLeft
 
 	// tracer starts the spans of the run, computeTracer the ones below its
 	// scheduler.compute span (Norca, tracing.go).
@@ -531,9 +530,7 @@ func (s *GenericScheduler) computeJobAllocs() error {
 		s.queuedAllocs[p.placeTaskGroup.Name] += 1
 		destructive = append(destructive, p)
 	}
-	if s.otherUpdates, err = s.orderOtherUpdates(results.otherUpdates); err != nil {
-		return err
-	}
+	s.updates = updatesLeft{others: results.otherUpdates}
 	return s.computePlacements(destructive, place, results.taskGroupAllocNameIndexes)
 }
 
@@ -677,9 +674,22 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 	// resources. To understand this imagine the resources were reduced and the
 	// count was scaled up.
 	for _, results := range [][]placementResult{destructive, place} {
-		// (Norca) The loop adds to the results: another update for one that fails
-		for i := 0; i < len(results); i++ {
+		// (Norca) The loop adds to the results: another update for one that finds no
+		// node, and at the end those that need a look at all nodes after a failure.
+		s.failures.retries = 0
+		var later []placementResult
+		again := false
+		for i := 0; i < len(results) || !again && len(later) > 0; i++ {
+			if i == len(results) {
+				if later, err = s.inTurn(later); err != nil {
+					return err
+				}
+				results, again = append(results, later...), true
+			}
 			missing := results[i]
+			if again && !s.updates.hasPlace(missing) {
+				continue
+			}
 			// Get the task group
 			tg := missing.TaskGroup()
 
@@ -745,14 +755,22 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			}
 			kind := placementKind{group: tg.Name, version: placeJob.Version, hint: hintName, name: volumeName(tg, missing.Name())}
 			quotaReached := s.ctx.Eligibility().QuotaLimitReached() != ""
-			retryNodes, try := s.failures.nodesToTry(kind, hintSoft, missing, needsMoreThanNode(placeJob, tg) || quotaReached)
+			moreThanNode := needsMoreThanNode(placeJob, tg) || quotaReached
+			if !again && s.failures.needsAllNodes(kind, hintSoft, missing, moreThanNode) {
+				later = append(later, missing)
+				results = append(results, s.updates.instead(missing)...)
+				continue
+			}
+			retryNodes, try := s.failures.nodesToTry(kind, hintSoft, missing, moreThanNode)
 			if !try {
 				s.coalesceFailedPlacement(tg)
 				selects.failed(tg.Name)
 				if prev := missing.PreviousAllocation(); missing.IsRescheduling() && prev != nil {
 					s.keepUnplacedReschedule(prev, tg.Name)
 				}
-				results = append(results, s.updateInstead(missing)...)
+				if !again {
+					results = append(results, s.updates.instead(missing)...)
+				}
 				continue
 			}
 
@@ -916,6 +934,9 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 					s.dropUnknown(prevAllocation)
 				}
 				s.failures.addPlaced(alloc, missing)
+				if again {
+					s.updates.takePlace(missing)
+				}
 				selects.placed(tg.Name)
 
 			} else {
@@ -943,7 +964,9 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				if missing.IsRescheduling() && prevAllocation != nil {
 					s.keepUnplacedReschedule(prevAllocation, tg.Name)
 				}
-				results = append(results, s.updateInstead(missing)...)
+				if !again {
+					results = append(results, s.updates.instead(missing)...)
+				}
 			}
 
 		}

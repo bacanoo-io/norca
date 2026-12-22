@@ -4,7 +4,9 @@
 package scheduler
 
 import (
+	"encoding/binary"
 	"fmt"
+	"math/rand"
 	"slices"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -13,7 +15,8 @@ import (
 // maxFullRetries is how many placements of a plan may fail on all nodes after
 // one of their kind did. Looking at all nodes in vain is the most expensive
 // thing a placement can do; after so many of them the others are tried only on
-// the nodes where the plan made room.
+// the nodes where the plan made room. The updates have their own number, so that
+// they leave the new allocations theirs.
 const maxFullRetries = 5
 
 // placementKind is a kind of placement: those of a kind ask the same of a node.
@@ -95,17 +98,24 @@ func (f *placementFailures) nodesToTry(kind placementKind, soft bool, p placemen
 	if !failed {
 		return nil, true
 	}
-	stops := stopsRunning(p)
-	if f.retries < maxFullRetries && moreThanNode && failure.filtered && (stops || failure.stopped || failure.placed != f.placed) {
+	if f.retries < maxFullRetries && f.needsAllNodes(kind, soft, p, moreThanNode) {
 		return nil, true
 	}
 
+	stops := stopsRunning(p)
 	nodes := slices.Clone(f.freed[failure.freed:])
 	if stops {
 		nodes = append(nodes, p.PreviousAllocation().NodeID)
 	}
 	slices.Sort(nodes)
 	return slices.Compact(nodes), len(nodes) > 0
+}
+
+// needsAllNodes returns whether p may succeed on any node although one of its kind
+// failed. The arguments are those of nodesToTry.
+func (f *placementFailures) needsAllNodes(kind placementKind, soft bool, p placementResult, moreThanNode bool) bool {
+	failure, failed := f.lastFailure(kind, soft)
+	return failed && moreThanNode && failure.filtered && (stopsRunning(p) || failure.stopped || failure.placed != f.placed)
 }
 
 // lastFailure returns the last failure that says something about a placement of
@@ -165,39 +175,65 @@ func stopsRunning(p placementResult) bool {
 	return stops && !p.PreviousAllocation().ClientTerminalStatus()
 }
 
-// orderOtherUpdates puts the updates that wait for a place in max_parallel into the
-// order in which they are tried for those that find no node. Only maxFullRetries of an
-// evaluation are tried on all nodes. When there are more, each evaluation begins with
-// another one, or it would always be the same ones that are tried.
-func (s *GenericScheduler) orderOtherUpdates(updates map[string][]allocDestructiveResult) (map[string][]allocDestructiveResult, error) {
+// inTurn returns the placements that need a look at all nodes although one of their kind
+// failed, in the order in which they are tried after all others. Only maxFullRetries of
+// them may fail. When there are more, the order is another one in each evaluation: always
+// the same ones would use up the tries, and one behind them that fits would wait for good.
+func (s *GenericScheduler) inTurn(later []placementResult) ([]placementResult, error) {
+	if len(later) <= maxFullRetries {
+		return later, nil
+	}
 	index, err := s.state.LatestIndex()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get the index of the state: %w", err)
 	}
-	ordered := make(map[string][]allocDestructiveResult, len(updates))
-	for group, list := range updates {
-		if len(list) > maxFullRetries {
-			first := int(index % uint64(len(list)))
-			list = slices.Concat(list[first:], list[:first])
-		}
-		ordered[group] = list
-	}
-	return ordered, nil
+	// As in shuffleNodes. An evaluation that was blocked has its ID still, but the
+	// state has changed since.
+	id := []byte(s.eval.ID)
+	r := rand.New(rand.NewSource(int64(binary.BigEndian.Uint64(id[len(id)-8:]) ^ index)))
+	r.Shuffle(len(later), func(i, j int) { later[i], later[j] = later[j], later[i] })
+	return later, nil
 }
 
-// updateInstead returns the update that takes the place of failed in max_parallel, or
-// nothing if failed is no update or no other one is left. The one that failed runs on in
-// its old version.
-func (s *GenericScheduler) updateInstead(failed placementResult) []placementResult {
-	update, ok := failed.(allocDestructiveResult)
+// updatesLeft holds the updates of each group that are not in the plan.
+type updatesLeft struct {
+	// others wait for a place in max_parallel, in their order.
+	others map[string][]allocDestructiveResult
+
+	// places is how many places of max_parallel are free, because the updates that
+	// were to take them found no node, or are tried later, and no other one is left.
+	places map[string]int
+}
+
+// instead returns the update that is tried in place of p, which found no node or is tried
+// later. It returns nothing if p is no update, or no other one is left.
+func (u *updatesLeft) instead(p placementResult) []placementResult {
+	update, ok := p.(allocDestructiveResult)
 	if !ok {
 		return nil
 	}
 	group := update.placeTaskGroup.Name
-	others := s.otherUpdates[group]
+	others := u.others[group]
 	if len(others) == 0 {
+		if u.places == nil {
+			u.places = make(map[string]int)
+		}
+		u.places[group]++
 		return nil
 	}
-	s.otherUpdates[group] = others[1:]
+	u.others[group] = others[1:]
 	return []placementResult{others[0]}
+}
+
+// takePlace takes a place of max_parallel for p, if it is an update.
+func (u *updatesLeft) takePlace(p placementResult) {
+	if update, ok := p.(allocDestructiveResult); ok {
+		u.places[update.placeTaskGroup.Name]--
+	}
+}
+
+// hasPlace returns whether p may be placed: an update needs a place in max_parallel.
+func (u *updatesLeft) hasPlace(p placementResult) bool {
+	update, ok := p.(allocDestructiveResult)
+	return !ok || u.places[update.placeTaskGroup.Name] > 0
 }

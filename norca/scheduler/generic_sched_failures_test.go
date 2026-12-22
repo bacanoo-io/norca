@@ -326,23 +326,74 @@ func TestServiceSched_UpdateFitsNowhere(t *testing.T) {
 	must.Eq(t, 1, eval.QueuedAllocations["web"])
 }
 
-// Only the last of nine allocations fits in its new version, on a node of its own rack,
-// which no other one may use. Five updates of an evaluation are tried on all nodes after
-// the first failure; it is not always the same ones, so its turn comes.
-func TestServiceSched_UpdateTurnsTheOrder(t *testing.T) {
+// Only the last allocation fits in its new version, on a node of its own rack, which no
+// other one may use. A few updates of an evaluation are tried on all nodes after the
+// first failure. They are not always the same ones, so its turn comes, whatever
+// max_parallel and the number of allocations are, and also behind another group.
+func TestServiceSched_UpdateGetsItsTurn(t *testing.T) {
 	ci.Parallel(t)
-	h, job := updateCase(t, []int64{700, 700, 700, 700, 700, 700, 700, 700, 700}, 1,
-		&structs.Constraint{Operand: structs.ConstraintDistinctProperty, LTarget: "${meta.rack}"})
-	large := mock.Node()
-	large.Meta["rack"] = "8"
-	must.NoError(t, large.ComputeClass())
-	must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), large))
-	for range 9 {
-		replProcess(t, h, job, structs.EvalTriggerQueuedAllocs)
-		if updated := rvLive(t, h, job)[job.Version]; len(updated) > 0 {
-			must.Eq(t, []int{8}, updated)
-			return
+	for _, groups := range []int{1, 2} {
+		for maxParallel := 1; maxParallel <= 5; maxParallel++ {
+			for count := 2; count <= 13; count++ {
+				t.Run(fmt.Sprintf("groups %d max_parallel %d count %d", groups, maxParallel, count), func(t *testing.T) {
+					h, job := turnCase(t, groups, count, maxParallel)
+					for range 60 {
+						replProcess(t, h, job, structs.EvalTriggerQueuedAllocs)
+						if updated := rvLive(t, h, job)[job.Version]; len(updated) > 0 {
+							must.Eq(t, []int{count - 1}, updated)
+							return
+						}
+					}
+					t.Fatal("not updated in 60 evaluations")
+				})
+			}
 		}
 	}
-	t.Fatal("no allocation was updated")
+}
+
+// turnCase is a cluster with a small node for each allocation of a job, each in a rack of
+// its own, and a large node in the rack of the last allocation of the last group.
+func turnCase(t *testing.T, groups, count, maxParallel int) (*Harness, *structs.Job) {
+	t.Helper()
+	job := rvJob(count, rvUpdate(maxParallel, 0))
+	tg := job.TaskGroups[0]
+	tg.Networks, tg.EphemeralDisk.SizeMB = nil, 10
+	tg.Tasks[0].Resources.CPU, tg.Tasks[0].Resources.MemoryMB, tg.Tasks[0].Resources.Networks = 100, 500, nil
+	if groups == 2 {
+		first := tg.Copy()
+		first.Name = "first"
+		job.TaskGroups = []*structs.TaskGroup{first, tg}
+	}
+	h := NewHarness(t)
+	h.OptimizePlan(true)
+	node := func(rack string, mb int64) *structs.Node {
+		n := mock.Node()
+		n.Meta["rack"], n.NodeResources.Memory.MemoryMB = rack, mb
+		n.ReservedResources, n.Reserved = nil, nil
+		must.NoError(t, n.ComputeClass())
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+		return n
+	}
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	for _, tg := range job.TaskGroups {
+		for i := range count {
+			n := node(fmt.Sprintf("%s-%d", tg.Name, i), 700)
+			rvUpsert(t, h, rvAlloc(job, i, func(a *structs.Allocation) {
+				a.NodeID, a.TaskGroup, a.Name = n.ID, tg.Name, structs.AllocName(job.ID, tg.Name, uint(i))
+				a.AllocatedResources = &structs.AllocatedResources{Tasks: map[string]*structs.AllocatedTaskResources{
+					"web": {Cpu: structs.AllocatedCpuResources{CpuShares: 100}, Memory: structs.AllocatedMemoryResources{MemoryMB: 500}},
+				}}
+			}))
+		}
+	}
+	node(fmt.Sprintf("web-%d", count-1), 4000)
+	next := job.Copy()
+	next.Constraints = append(next.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctProperty, LTarget: "${meta.rack}"})
+	for _, tg := range next.TaskGroups {
+		tg.Tasks[0].Resources.MemoryMB = 1000
+	}
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+	stored, err := h.State.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	return h, stored
 }
