@@ -777,6 +777,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			}
 			retryNodes, try := s.failures.nodesToTry(kind, hintSoft, missing, moreThanNode)
 			if !try || volumeMissing {
+				s.ctx.Eligibility().SetFailed(placeJob)
 				s.coalesceFailedPlacement(tg)
 				selects.failed(tg.Name)
 				if prev := missing.PreviousAllocation(); missing.IsRescheduling() && prev != nil {

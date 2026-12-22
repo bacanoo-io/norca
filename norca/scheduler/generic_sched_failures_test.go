@@ -481,6 +481,47 @@ func TestServiceSched_ManyMissingVolumes(t *testing.T) {
 	})
 }
 
+// The canary and the replacement of a lost allocation of the version before each miss a
+// volume, and each version can use one class of nodes only. The one that is not tried
+// waits for the nodes of its version too.
+func TestServiceSched_MissingVolumeOfEachVersion(t *testing.T) {
+	ci.Parallel(t)
+	h, job := volumeCase(t, 0, 2, structs.VolumeTypeCSI)
+	var nodes []*structs.Node
+	for _, zone := range []string{"z0", "z1", "z0"} {
+		n := mock.Node()
+		n.Meta["zone"] = zone
+		n.CSINodePlugins = map[string]*structs.CSIInfo{"plugin": {PluginID: "plugin", Healthy: true, NodeInfo: &structs.CSINodeInfo{MaxVolumes: 9}}}
+		must.NoError(t, n.ComputeClass())
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+		nodes = append(nodes, n)
+	}
+	var versions []*structs.Job
+	for _, zone := range []string{"z0", "z1"} {
+		next := job.Copy()
+		next.Constraints = []*structs.Constraint{{LTarget: "${meta.zone}", RTarget: zone, Operand: "="}}
+		next.TaskGroups[0].Update = &structs.UpdateStrategy{MaxParallel: 1, Canary: 1, HealthCheck: structs.UpdateStrategyHealthCheck_TaskStates,
+			MinHealthyTime: time.Second, HealthyDeadline: 5 * time.Minute, ProgressDeadline: 10 * time.Minute}
+		must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+		stored, err := h.State.JobByID(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		versions = append(versions, stored)
+	}
+	kept, lost := rvAlloc(versions[0], 1), rvAlloc(versions[0], 0)
+	kept.NodeID, lost.NodeID = nodes[0].ID, nodes[2].ID
+	rvUpsert(t, h, kept, lost)
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[2].ID, structs.NodeStatusDown, 0, nil))
+
+	replProcess(t, h, versions[1], structs.EvalTriggerNodeUpdate)
+	must.Len(t, 1, h.CreateEvals)
+	blocked := h.CreateEvals[0]
+	must.Eq(t, 1, blocked.FailedTGAllocs["web"].CoalescedFailures)
+	for _, n := range nodes[:2] {
+		eligible, known := blocked.ClassEligibility[n.ComputedClass]
+		must.True(t, eligible || !known, must.Sprintf("the evaluation does not wait for zone %s", n.Meta["zone"]))
+	}
+}
+
 // The volumes exist, but no node has the plugin of most of them. Not all of these are
 // tried in one evaluation, and the ones that can be placed all are after a few.
 func TestServiceSched_ManyVolumesWithoutPlugin(t *testing.T) {
