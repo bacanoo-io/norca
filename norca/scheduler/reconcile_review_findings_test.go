@@ -64,7 +64,6 @@ func TestReconciler_Review_MaxDisconnectCompletedBatchNotRunAgain(t *testing.T) 
 // web[2] run. web[1] is lost: 2 of 3 are left, and 1 is placed.
 func TestReconciler_Review_UnknownDoesNotHideLost(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-002", "an unknown allocation that is replaced counts as well as its replacement")
 	job := rvJob(3, rvMaxDisconnect(time.Hour))
 	unknown, replacement := rvAlloc(job, 0, rvUnknownSince(time.Now())), rvAlloc(job, 0)
 	rvReplacedBy(unknown, replacement)
@@ -79,7 +78,6 @@ func TestReconciler_Review_UnknownDoesNotHideLost(t *testing.T) {
 // placed.
 func TestReconciler_Review_UnknownDoesNotHideScaleUp(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-002", "a scale up does nothing while a replaced allocation is unknown")
 	job := rvJob(4, rvMaxDisconnect(time.Hour))
 	unknown, replacement := rvAlloc(job, 0, rvUnknownSince(time.Now())), rvAlloc(job, 0)
 	rvReplacedBy(unknown, replacement)
@@ -93,7 +91,6 @@ func TestReconciler_Review_UnknownDoesNotHideScaleUp(t *testing.T) {
 // one may stop too, but not in place of a known one.
 func TestReconciler_Review_StopsKnownNotUnknown(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-003", "an unknown allocation is stopped in place of a known one")
 	for range 100 {
 		job := rvJob(2, rvMaxDisconnect(time.Hour))
 		unknown, replacement := rvAlloc(job, 2, rvUnknownSince(time.Now())), rvAlloc(job, 2)
@@ -102,6 +99,48 @@ func TestReconciler_Review_StopsKnownNotUnknown(t *testing.T) {
 		r := rvCase{job: job, nodes: rvNodes(structs.NodeStatusDisconnected, unknown), allocs: allocs}.run(t)
 		must.Eq(t, []int{0, 1}, rvRunning(rvApply(job, allocs, r)))
 	}
+}
+
+// Count 3 to 1 with an update: web[0] runs, web[1] is unknown and waits for its
+// reschedule delay, and the client of web[2] has just gone. One runs in the end,
+// so only web[0] is updated.
+func TestReconciler_Review_UnknownBeyondCountIsNotUpdated(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(3, rvMaxDisconnect(time.Hour))
+	v2 := rvNext(v1, rvCount(1))
+	runs, unknown, gone := rvAlloc(v1, 0), rvAlloc(v1, 1, rvUnknownSince(time.Now())), rvAlloc(v1, 2)
+	r := rvCase{job: v2, allocs: []*structs.Allocation{runs, unknown, gone},
+		nodes: rvNodes(structs.NodeStatusDisconnected, unknown, gone)}.run(t)
+	must.Len(t, 1, r.destructiveUpdate)
+	must.Eq(t, runs.ID, r.destructiveUpdate[0].stopAlloc.ID)
+	must.Len(t, 0, r.place)
+	must.Len(t, 0, r.stop)
+	must.MapContainsKey(t, r.disconnectUpdates, gone.ID)
+}
+
+// The client of web[0] is disconnected for the second time. In the first time
+// web[0] was replaced, and the replacement was stopped when the client came
+// back. web[0] waits for its reschedule delay again: nothing is placed before,
+// and its evaluation replaces it.
+func TestReconciler_Review_SecondDisconnectWaitsAgain(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	job := rvJob(1, rvMaxDisconnect(time.Hour))
+	unknown := rvAlloc(job, 0, rvUnknownSince(now.Add(-30*time.Minute)))
+	unknown.AllocStates = append(unknown.AllocStates,
+		&structs.AllocState{Field: structs.AllocStateFieldClientStatus, Value: structs.AllocClientStatusRunning, Time: now.Add(-20 * time.Minute)},
+		&structs.AllocState{Field: structs.AllocStateFieldClientStatus, Value: structs.AllocClientStatusUnknown, Time: now.Add(-10 * time.Second)})
+	unknown.FollowupEvalID = uuid.Generate()
+	replacement := rvAlloc(job, 0, func(a *structs.Allocation) {
+		a.DesiredStatus, a.ClientStatus = structs.AllocDesiredStatusStop, structs.AllocClientStatusComplete
+		a.CreateTime = now.Add(-29 * time.Minute).UnixNano()
+	})
+	rvReplacedBy(unknown, replacement)
+	c := rvCase{job: job, now: now, allocs: []*structs.Allocation{unknown, replacement},
+		nodes: rvNodes(structs.NodeStatusDisconnected, unknown)}
+	must.Len(t, 0, c.run(t).place)
+	c.evalID, c.now = unknown.FollowupEvalID, now.Add(20*time.Second)
+	must.Len(t, 1, c.run(t).place)
 }
 
 // Canaries run "without stopping any previous allocations". The client of the
@@ -440,7 +479,6 @@ func TestReconciler_Review_RemovedGroupConverges(t *testing.T) {
 // unknown allocation of the old version is left.
 func TestReconciler_Review_CountZeroPlacesNothing(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-020", "a group with count 0 gets an allocation while an old one is unknown")
 	for _, canaries := range []int{0, 1} {
 		v1 := rvJob(1, rvMaxDisconnect(time.Hour), rvUpdate(1, canaries))
 		v2 := rvNext(v1, rvCount(0))
@@ -543,7 +581,6 @@ func TestReconciler_Review_DeploymentNotByGroupOrder(t *testing.T) {
 // replacement is there, so nothing is placed.
 func TestReconciler_Review_RetryPlacesNoSecondReplacement(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-025", "a retried evaluation replaces an unknown allocation a second time")
 	job := rvJob(1, rvMaxDisconnect(time.Hour))
 	unknown, replacement := rvAlloc(job, 0, rvUnknownSince(time.Now().Add(-time.Minute))), rvAlloc(job, 0)
 	unknown.FollowupEvalID = rvEvalID
@@ -710,7 +747,6 @@ func TestServiceSched_Review_StopAfterDisconnectSecondEval(t *testing.T) {
 // client of the only allocation is disconnected. Nothing of it runs.
 func TestServiceSched_Review_CountZeroWithUnknown(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-020", "a version with count 0 starts an allocation")
 	h, nodes, v1 := rvHarness(t, 2, rvJob(1, rvMaxDisconnect(time.Hour), rvUpdate(1, 0)))
 	unknown := rvAlloc(v1, 0, rvUnknownSince(time.Now()))
 	unknown.NodeID = nodes[0].ID

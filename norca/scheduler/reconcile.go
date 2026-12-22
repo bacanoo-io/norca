@@ -447,6 +447,13 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	untainted, migrate, lost, disconnecting, reconnecting, ignore := all.filterByTainted(a.taintedNodes, a.supportsDisconnectedClients, a.now)
 	desiredChanges.Ignore += uint64(len(ignore))
 
+	// (Norca) An unknown allocation that was replaced only waits for its client:
+	// the replacement has its place in the group.
+	replaced := untainted.filterByReplacedUnknown(all)
+	untainted = untainted.difference(replaced)
+	canaries = canaries.difference(replaced)
+	desiredChanges.Ignore += uint64(len(replaced))
+
 	// Determine what set of terminal allocations need to be rescheduled
 	untainted, rescheduleNow, rescheduleLater := untainted.filterByRescheduleable(a.batch, false, a.now, a.evalID, a.deployment)
 
@@ -530,6 +537,12 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	desiredChanges.Stop += uint64(len(stop) - held)
 	desiredChanges.Ignore += uint64(held)
 	untainted = untainted.difference(stop)
+
+	// (Norca) An unknown allocation beyond the count is left until its client is
+	// back, but it is not updated: that would place one more.
+	surplus := a.surplusUnknown(tg, untainted, migrate, canaries, isCanarying)
+	untainted = untainted.difference(surplus)
+	desiredChanges.Ignore += uint64(len(surplus))
 
 	// Do inplace upgrades where possible and capture the set of upgrades that
 	// need to be done destructively.
@@ -1089,7 +1102,7 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 	}
 
 	// Remove disconnected allocations so they won't be stopped
-	knownUntainted := untainted.filterOutByClientStatus(structs.AllocClientStatusUnknown)
+	untainted = untainted.difference(a.unknown(untainted))
 
 	// Hot path the nothing to do case
 	//
@@ -1099,7 +1112,7 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 	// the next set of stops, the untainted set equals the new group count,
 	// which results is missing one removal. The duplicate alloc index is
 	// corrected in `computePlacements`
-	remove := len(knownUntainted) + len(migrate) - group.Count
+	remove := len(untainted) + len(migrate) - group.Count
 	if remove <= 0 {
 		return stop
 	}
@@ -1189,6 +1202,34 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 	}
 
 	return stop
+}
+
+// unknown returns the allocations of the set that are unknown, or become it with
+// this plan (Norca).
+func (a *allocReconciler) unknown(allocs allocSet) allocSet {
+	unknown := allocs.filterByClientStatus(structs.AllocClientStatusUnknown)
+	for id, alloc := range allocs {
+		if _, ok := a.result.disconnectUpdates[id]; ok {
+			unknown[id] = alloc
+		}
+	}
+	return unknown
+}
+
+// surplusUnknown returns the unknown allocations of untainted that the group
+// has beyond its count, the highest indexes first (Norca).
+func (a *allocReconciler) surplusUnknown(group *structs.TaskGroup, untainted, migrate, canaries allocSet, isCanarying bool) allocSet {
+	if isCanarying {
+		untainted = untainted.difference(canaries)
+	}
+	surplus := make(allocSet)
+	for _, alloc := range a.unknown(untainted).stopOrder() {
+		if len(untainted)+len(migrate)-len(surplus) <= group.Count {
+			break
+		}
+		surplus[alloc.ID] = alloc
+	}
+	return surplus
 }
 
 // reconcileReconnecting receives the set of allocations that are reconnecting

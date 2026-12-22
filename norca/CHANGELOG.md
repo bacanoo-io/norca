@@ -346,6 +346,9 @@ BUG FIXES:
 
 * scheduler: With `max_client_disconnect` an allocation that fails is rescheduled after the delay and within the attempts of its `reschedule` block, and a completed batch allocation is not run again. When a client comes back, a failed replacement of its allocation is stopped.
 
+* scheduler: An allocation of a disconnected client that has a replacement no longer counts as one of its group next to it. A lost allocation of the group is replaced, a scale up places the new allocations, a retried evaluation places no second replacement, and a group with the count 0 starts none.
+* scheduler: A scale down of a group with an allocation on a disconnected client stops as many running allocations as it should. The one on the disconnected client could take the place of one of them.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.

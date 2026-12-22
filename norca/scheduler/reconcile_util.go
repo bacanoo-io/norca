@@ -678,6 +678,43 @@ func (a allocSet) delayByMaxClientDisconnect(now time.Time) ([]*delayedReschedul
 	return later, nil
 }
 
+// filterByReplacedUnknown returns the unknown allocations of the set that have a
+// replacement in their present disconnection; all holds the allocations of the
+// group (Norca). One that was replaced in an earlier disconnection came back,
+// and its replacement was stopped: it still names that one.
+func (a allocSet) filterByReplacedUnknown(all allocSet) allocSet {
+	replaced := make(allocSet)
+	for id, alloc := range a {
+		if alloc.ClientStatus != structs.AllocClientStatusUnknown || alloc.NextAllocation == "" {
+			continue
+		}
+		back, returned := lastReconnect(alloc)
+		if !returned {
+			replaced[id] = alloc
+		} else if next := all[alloc.NextAllocation]; next != nil && next.CreateTime > back.UnixNano() {
+			replaced[id] = alloc
+		}
+	}
+	return replaced
+}
+
+// lastReconnect returns when the client of the allocation was back last after
+// it was disconnected, and false when it never was.
+func lastReconnect(alloc *structs.Allocation) (at time.Time, ok bool) {
+	unknown := false
+	for _, s := range alloc.AllocStates {
+		if s.Field != structs.AllocStateFieldClientStatus {
+			continue
+		}
+		if s.Value == structs.AllocClientStatusUnknown {
+			unknown = true
+		} else if unknown {
+			at, ok, unknown = s.Time, true, false
+		}
+	}
+	return at, ok
+}
+
 // filterOutByClientStatus returns all allocs from the set without the specified client status.
 func (a allocSet) filterOutByClientStatus(clientStatus string) allocSet {
 	allocs := make(allocSet)
