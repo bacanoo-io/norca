@@ -105,6 +105,121 @@ func assertJobWatcherOps(t *testing.T, jw DrainingJobWatcher, drained, migrated 
 	}
 }
 
+// watcherProbe makes the job watcher look at its jobs again and tells when it
+// did, so that a test can assert that such a pass drained nothing.
+type watcherProbe struct {
+	store  *state.StateStore
+	job    *structs.Job
+	allocs []*structs.Allocation
+}
+
+// newWatcherProbe stores a batch job with passes allocs on the draining node,
+// each good for one pass. The caller registers the job with the watcher.
+func newWatcherProbe(t *testing.T, store *state.StateStore, drainingNode *structs.Node,
+	index uint64, passes int) *watcherProbe {
+	t.Helper()
+
+	p := &watcherProbe{store: store, job: mock.BatchJob()}
+	p.job.TaskGroups[0].Count = passes
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, index, nil, p.job))
+	for range passes {
+		a := mock.BatchAlloc()
+		a.JobID = p.job.ID
+		a.Job = p.job
+		a.TaskGroup = p.job.TaskGroups[0].Name
+		a.NodeID = drainingNode.ID
+		a.ClientStatus = structs.AllocClientStatusRunning
+		p.allocs = append(p.allocs, a)
+	}
+	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, index, p.allocs))
+	return p
+}
+
+// assertPassWithoutDrain completes the next alloc of the probe at index. The
+// pass of the watcher that sees it reports it as migrated, after it emitted
+// the allocs to drain, if any.
+func (p *watcherProbe) assertPassWithoutDrain(t *testing.T, jw DrainingJobWatcher, index uint64) {
+	t.Helper()
+
+	must.SliceNotEmpty(t, p.allocs, must.Sprint("the probe has no pass left"))
+	done := p.allocs[0].Copy()
+	p.allocs = p.allocs[1:]
+	done.ClientStatus = structs.AllocClientStatusComplete
+	must.NoError(t, p.store.UpdateAllocsFromClient(structs.MsgTypeTestSetup, index,
+		[]*structs.Allocation{done}))
+
+	select {
+	case req := <-jw.Drain():
+		t.Fatalf("expected no drains but found %d", len(req.Allocs))
+	case migrated := <-jw.Migrated():
+		must.Len(t, 1, migrated)
+		must.Eq(t, done.ID, migrated[0].ID)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the job watcher did not see the alloc of the probe")
+	}
+}
+
+// TestDrainingJobWatcher_MaxParallel_Window drains both allocs of a group with
+// max_parallel = 1. Another job wakes the watcher after the first alloc is
+// marked for migration and before the scheduler stops it: the second alloc
+// has to wait until the replacement of the first one is healthy.
+func TestDrainingJobWatcher_MaxParallel_Window(t *testing.T) {
+	ci.Parallel(t)
+
+	store := state.TestStateStore(t)
+	jobWatcher, cancelWatcher := testDrainingJobWatcher(t, store)
+	defer cancelWatcher()
+	drainingNode, runningNode := testNodes(t, store)
+
+	job := mock.Job()
+	job.TaskGroups[0].Count = 2
+	job.TaskGroups[0].Migrate.MaxParallel = 1
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 102, nil, job))
+
+	newAlloc := func(node *structs.Node) *structs.Allocation {
+		a := mock.Alloc()
+		a.JobID = job.ID
+		a.Job = job
+		a.TaskGroup = job.TaskGroups[0].Name
+		a.NodeID = node.ID
+		return a
+	}
+	allocs := []*structs.Allocation{newAlloc(drainingNode), newAlloc(drainingNode)}
+	for _, a := range allocs {
+		a.ClientStatus = structs.AllocClientStatusRunning
+		a.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true)}
+	}
+	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 103, allocs))
+	probe := newWatcherProbe(t, store, drainingNode, 104, 3)
+
+	jobWatcher.RegisterJobs([]structs.NamespacedID{job.NamespacedID(), probe.job.NamespacedID()})
+	drains, _ := assertJobWatcherOps(t, jobWatcher, 1, 0)
+	first := drains.Allocs[0].Copy()
+
+	// The drainer marks the alloc, the scheduler has not stopped it yet
+	first.DesiredTransition.Migrate = pointer.Of(true)
+	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 105, []*structs.Allocation{first}))
+	drains.Resp.Respond(105, nil)
+	probe.assertPassWithoutDrain(t, jobWatcher, 106)
+
+	// The scheduler stops it and places the replacement
+	stopped := first.Copy()
+	stopped.DesiredStatus = structs.AllocDesiredStatusStop
+	replacement := newAlloc(runningNode)
+	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 107,
+		[]*structs.Allocation{stopped, replacement}))
+	probe.assertPassWithoutDrain(t, jobWatcher, 108)
+
+	// The healthy replacement releases the second alloc
+	healthy := replacement.Copy()
+	healthy.ClientStatus = structs.AllocClientStatusRunning
+	healthy.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true)}
+	must.NoError(t, store.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 109,
+		[]*structs.Allocation{healthy}))
+	drains, _ = assertJobWatcherOps(t, jobWatcher, 1, 0)
+	must.NotEq(t, first.ID, drains.Allocs[0].ID)
+}
+
 // TestDrainingJobWatcher_DrainJobs asserts DrainingJobWatcher batches
 // allocation changes from multiple jobs.
 func TestDrainingJobWatcher_DrainJobs(t *testing.T) {
@@ -117,6 +232,9 @@ func TestDrainingJobWatcher_DrainJobs(t *testing.T) {
 
 	var index uint64 = 101
 	count := 8
+
+	probe := newWatcherProbe(t, store, drainingNode, index, 3)
+	index++
 
 	newAlloc := func(node *structs.Node, job *structs.Job) *structs.Allocation {
 		a := mock.Alloc()
@@ -156,7 +274,7 @@ func TestDrainingJobWatcher_DrainJobs(t *testing.T) {
 	// Only register jobs with watcher after creating all data models as
 	// once the watcher starts we need to track the index carefully for
 	// updating the batch future
-	jobWatcher.RegisterJobs(jnss)
+	jobWatcher.RegisterJobs(append(jnss, probe.job.NamespacedID()))
 
 	// Expect a first batch of MaxParallel allocs from each job
 	drains, _ := assertJobWatcherOps(t, jobWatcher, 6, 0)
@@ -174,8 +292,11 @@ func TestDrainingJobWatcher_DrainJobs(t *testing.T) {
 	drains.Resp.Respond(index, nil)
 	index++
 
-	// Just setting ShouldMigrate should not cause any further drains
-	assertJobWatcherOps(t, jobWatcher, 0, 0)
+	// Just setting ShouldMigrate should not cause any further drains. The
+	// watcher waits for a change after the index of its own request, so
+	// without another change it does not look at the marked allocs at all.
+	probe.assertPassWithoutDrain(t, jobWatcher, index)
+	index++
 
 	// Proceed our fake migration along by creating new allocs and stopping
 	// old ones
@@ -246,7 +367,8 @@ func TestDrainingJobWatcher_DrainJobs(t *testing.T) {
 	drains.Resp.Respond(index, nil)
 	index++
 
-	assertJobWatcherOps(t, jobWatcher, 0, 0)
+	probe.assertPassWithoutDrain(t, jobWatcher, index)
+	index++
 
 	replacements = make([]*structs.Allocation, len(drainedAllocs))
 	updates = make([]*structs.Allocation, 0, len(drainedAllocs)*2)
@@ -300,7 +422,8 @@ func TestDrainingJobWatcher_DrainJobs(t *testing.T) {
 	drains.Resp.Respond(index, nil)
 	index++
 
-	assertJobWatcherOps(t, jobWatcher, 0, 0)
+	probe.assertPassWithoutDrain(t, jobWatcher, index)
+	index++
 
 	replacements = make([]*structs.Allocation, len(drainedAllocs))
 	updates = make([]*structs.Allocation, 0, len(drainedAllocs)*2)
@@ -344,6 +467,9 @@ func TestDrainingJobWatcher_DrainJobs(t *testing.T) {
 // allocation updates as expected.
 func TestDrainingJobWatcher_HandleTaskGroup(t *testing.T) {
 	ci.Parallel(t)
+
+	// a second draining node
+	otherDrainingID := uuid.Generate()
 
 	testCases := []struct {
 		name        string
@@ -599,6 +725,57 @@ func TestDrainingJobWatcher_HandleTaskGroup(t *testing.T) {
 				}
 			},
 		},
+		{
+			// the alloc marked for migration takes the only slot, also before
+			// the scheduler stops it
+			name:          "marked-alloc-holds-its-slot",
+			allocCount:    2,
+			expectDrained: 0,
+			expectDone:    false,
+			addAllocFn: func(i int, a *structs.Allocation, drainingID, runningID string) {
+				if i == 0 {
+					a.DesiredTransition.Migrate = pointer.Of(true)
+				}
+			},
+		},
+		{
+			// an alloc stopped or evicted by an operator is about to stop too
+			name:          "marked-alloc-on-running-node-holds-its-slot",
+			allocCount:    2,
+			expectDrained: 0,
+			expectDone:    false,
+			addAllocFn: func(i int, a *structs.Allocation, drainingID, runningID string) {
+				if i == 0 {
+					a.NodeID = runningID
+					a.DesiredTransition.Migrate = pointer.Of(true)
+				}
+			},
+		},
+		{
+			// max_parallel is a limit of the group, not of each node
+			name:          "marked-alloc-on-other-draining-node-holds-its-slot",
+			allocCount:    2,
+			expectDrained: 0,
+			expectDone:    false,
+			addAllocFn: func(i int, a *structs.Allocation, drainingID, runningID string) {
+				if i == 0 {
+					a.NodeID = otherDrainingID
+					a.DesiredTransition.Migrate = pointer.Of(true)
+				}
+			},
+		},
+		{
+			// with max_parallel=3, one marked alloc leaves two slots
+			name:          "marked-alloc-leaves-the-other-slots",
+			expectDrained: 2,
+			expectDone:    false,
+			maxParallel:   3,
+			addAllocFn: func(i int, a *structs.Allocation, drainingID, runningID string) {
+				if i == 0 {
+					a.DesiredTransition.Migrate = pointer.Of(true)
+				}
+			},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -609,6 +786,9 @@ func TestDrainingJobWatcher_HandleTaskGroup(t *testing.T) {
 			// Create nodes
 			store := state.TestStateStore(t)
 			drainingNode, runningNode := testNodes(t, store)
+			otherDrainingNode := drainingNode.Copy()
+			otherDrainingNode.ID = otherDrainingID
+			must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 101, otherDrainingNode))
 
 			job := mock.Job()
 			if tc.batch {
@@ -624,7 +804,7 @@ func TestDrainingJobWatcher_HandleTaskGroup(t *testing.T) {
 			must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 102, nil, job))
 
 			var allocs []*structs.Allocation
-			for i := 0; i < 10; i++ {
+			for i := range job.TaskGroups[0].Count {
 				a := mock.Alloc()
 				if tc.batch {
 					a = mock.BatchAlloc()

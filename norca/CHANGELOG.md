@@ -210,6 +210,8 @@ BUG FIXES:
 
 * drain: A node drain no longer stays in progress for good after a change of leader. The drainer of the new leader could miss a job it began to watch while its first query ran, so the allocations of that job on the draining node were never marked for migration, and a drain without a deadline, such as a drain of the rebalancer, never completed.
 
+* drain: A drain no longer stops more allocations of a group at once than `migrate.max_parallel` allows. An allocation marked for migration counted as healthy until the scheduler stopped it, so a change of another draining job in that moment released the next one; a group of 2 could lose both at once.
+
 * drivers: The CPU share of a task is kept within the range of the kernel.
 
 * drivers: `exec` and `java` tasks run as another user get the `USER`, `LOGNAME` and `HOME` of that user.

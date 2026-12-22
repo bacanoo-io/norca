@@ -444,8 +444,12 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 		}
 
 		// If the service alloc is running and has its deployment status set, it
-		// is considered healthy from a migration standpoint.
-		if !batch && !alloc.TerminalStatus() && alloc.DeploymentStatus.HasHealth() {
+		// is considered healthy from a migration standpoint. One marked for
+		// migration is not: the scheduler is about to stop it, and a pass
+		// between the mark and that stop would hand its slot of max_parallel
+		// to another alloc.
+		if !batch && !alloc.TerminalStatus() && alloc.DeploymentStatus.HasHealth() &&
+			!alloc.DesiredTransition.ShouldMigrate() {
 			healthy++
 		}
 
