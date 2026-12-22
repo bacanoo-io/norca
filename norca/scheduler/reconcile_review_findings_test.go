@@ -380,7 +380,6 @@ func TestServiceSched_Review_TimeoutEvalWithLateClock(t *testing.T) {
 // to be rescheduled by exists.
 func TestServiceSched_Review_FollowupOfDelayedEval(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-015", "a delayed evaluation names a follow-up evaluation that it does not create")
 	h := NewHarness(t)
 	for range 4 {
 		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), mock.Node()))
@@ -701,7 +700,6 @@ func rvLive(t *testing.T, h *Harness, job *structs.Job) map[uint64][]int {
 // replaced, or a live evaluation takes over.
 func TestServiceSched_Review_CancelledFollowup(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-028", "an allocation whose follow-up evaluation was cancelled is never rescheduled")
 	h, nodes, job := rvHarness(t, 3, rvJob(1))
 	cancelled := &structs.Evaluation{
 		ID: uuid.Generate(), Namespace: job.Namespace, Priority: 50, Type: job.Type, JobID: job.ID,
@@ -717,6 +715,54 @@ func TestServiceSched_Review_CancelledFollowup(t *testing.T) {
 	must.NoError(t, err)
 	must.True(t, stored.NextAllocation != "" || stored.FollowupEvalID != cancelled.ID,
 		must.Sprint("the allocation still waits for the cancelled evaluation"))
+}
+
+// The same for an allocation whose client is disconnected. It is rescheduled 30
+// seconds after that, or, when rescheduling is off, replaced after an hour. The
+// evaluation for it was cancelled: when it is due it is replaced, and before
+// that another evaluation waits for the right time.
+func TestServiceSched_Review_CancelledFollowupOfUnknown(t *testing.T) {
+	ci.Parallel(t)
+	off := func(tg *structs.TaskGroup) { tg.ReschedulePolicy = &structs.ReschedulePolicy{} }
+	for _, tc := range []struct {
+		name   string
+		change func(*structs.TaskGroup)
+		since  time.Duration
+		wait   time.Duration // from the disconnection, 0 for a replacement now
+	}{
+		{"due", func(*structs.TaskGroup) {}, time.Minute, 0},
+		{"early", func(*structs.TaskGroup) {}, 10 * time.Second, 30 * time.Second},
+		{"rescheduling off", off, 10 * time.Second, time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, nodes, job := rvHarness(t, 3, rvJob(1, rvMaxDisconnect(time.Hour), tc.change))
+			cancelled := &structs.Evaluation{
+				ID: uuid.Generate(), Namespace: job.Namespace, Priority: 50, Type: job.Type, JobID: job.ID,
+				TriggeredBy: structs.EvalTriggerRetryFailedAlloc, Status: structs.EvalStatusCancelled, WaitUntil: time.Now(),
+			}
+			must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{cancelled}))
+			since := time.Now().Add(-tc.since)
+			unknown := rvAlloc(job, 0, rvUnknownSince(since))
+			unknown.NodeID, unknown.FollowupEvalID = nodes[0].ID, cancelled.ID
+			rvUpsert(t, h, unknown)
+			must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[0].ID,
+				structs.NodeStatusDisconnected, time.Now().UnixNano(), nil))
+			replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
+
+			stored, err := h.State.AllocByID(nil, unknown.ID)
+			must.NoError(t, err)
+			must.Eq(t, structs.AllocClientStatusUnknown, stored.ClientStatus)
+			if tc.wait == 0 {
+				must.NotEq(t, "", stored.NextAllocation)
+				must.Len(t, 0, h.CreateEvals)
+				return
+			}
+			must.Eq(t, "", stored.NextAllocation)
+			must.Len(t, 1, h.CreateEvals)
+			must.Eq(t, h.CreateEvals[0].ID, stored.FollowupEvalID)
+			must.True(t, h.CreateEvals[0].WaitUntil.Equal(since.Add(tc.wait)))
+		})
+	}
 }
 
 // SR5-005 with the whole scheduler: the node of the only canary goes down

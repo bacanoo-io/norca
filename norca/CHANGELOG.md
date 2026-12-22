@@ -347,11 +347,14 @@ BUG FIXES:
 * scheduler: With `max_client_disconnect` an allocation that fails is rescheduled after the delay and within the attempts of its `reschedule` block, and a completed batch allocation is not run again. When a client comes back, a failed replacement of its allocation is stopped.
 
 * scheduler: An allocation of a disconnected client that has a replacement no longer counts as one of its group next to it. A lost allocation of the group is replaced, a scale up places the new allocations, a retried evaluation places no second replacement, and a group with the count 0 starts none.
+
 * scheduler: A scale down of a group with an allocation on a disconnected client stops as many running allocations as it should. The one on the disconnected client could take the place of one of them.
 
 * scheduler: `max_client_disconnect = 0` no longer switches the disconnect timeouts of the whole group off when an allocation of an older version has it. An allocation with 0 is lost when its client disconnects.
 
 * scheduler: The evaluation at the end of `max_client_disconnect` finds the allocation expired. It could come some microseconds before that, or on a server whose clock is behind, and then no other one followed.
+
+* scheduler: An allocation that waits to be rescheduled gets a new evaluation when the one it waits for does not run. It stayed failed, or on its disconnected client, until something else evaluated the job, when that evaluation was cancelled for a newer one of the job, or was never made, since the one before it had waited itself.
 
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 

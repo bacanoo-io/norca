@@ -94,6 +94,9 @@ type State interface {
 	// AllocsByNodeTerminal returns all the allocations by node filtering by terminal status
 	AllocsByNodeTerminal(ws memdb.WatchSet, node string, terminal bool) ([]*structs.Allocation, error)
 
+	// EvalByID is used to lookup an evaluation by ID
+	EvalByID(ws memdb.WatchSet, id string) (*structs.Evaluation, error)
+
 	// NodeByID is used to lookup a node by ID
 	NodeByID(ws memdb.WatchSet, nodeID string) (*structs.Node, error)
 

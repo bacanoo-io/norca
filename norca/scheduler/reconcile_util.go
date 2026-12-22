@@ -582,9 +582,14 @@ func updateByReschedulable(alloc *structs.Allocation, now time.Time, evalID stri
 	case isDisconnecting:
 		rescheduleTime, eligible = alloc.NextRescheduleTimeByTime(now)
 
-	case alloc.ClientStatus == structs.AllocClientStatusUnknown && alloc.FollowupEvalID == evalID:
+	case alloc.ClientStatus == structs.AllocClientStatusUnknown && (alloc.FollowupEvalID == evalID || alloc.FollowupEvalID == ""):
 		lastDisconnectTime := alloc.LastUnknown()
 		rescheduleTime, eligible = alloc.NextRescheduleTimeByTime(lastDisconnectTime)
+		// (Norca) One that is not rescheduled is replaced when its timeout is
+		// over, and no evaluation waits for that any more.
+		if !eligible && alloc.FollowupEvalID == "" {
+			return false, true, alloc.DisconnectTimeout(lastDisconnectTime)
+		}
 
 	default:
 		rescheduleTime, eligible = alloc.NextRescheduleTime()

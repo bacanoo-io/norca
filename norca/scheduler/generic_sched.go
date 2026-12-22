@@ -361,18 +361,17 @@ func (s *GenericScheduler) process() (bool, error) {
 		return true, nil
 	}
 
-	// Create follow up evals for any delayed reschedule eligible allocations, except in
-	// the case that this evaluation was already delayed.
-	if delayInstead {
-		for _, eval := range s.followUpEvals {
-			eval.PreviousEval = s.eval.ID
-			// TODO(preetha) this should be batching evals before inserting them
-			if err := s.planner.CreateEval(eval); err != nil {
-				s.logger.Error("failed to make next eval for rescheduling", "error", err)
-				return false, err
-			}
-			s.logger.Debug("found reschedulable allocs, followup eval created", "followup_eval_id", eval.ID)
+	// Create follow up evals for any delayed reschedule eligible allocations.
+	// (Norca) Also when this evaluation was delayed itself: the plan names them
+	// in the allocations that wait for them.
+	for _, eval := range s.followUpEvals {
+		eval.PreviousEval = s.eval.ID
+		// TODO(preetha) this should be batching evals before inserting them
+		if err := s.planner.CreateEval(eval); err != nil {
+			s.logger.Error("failed to make next eval for rescheduling", "error", err)
+			return false, err
 		}
+		s.logger.Debug("found reschedulable allocs, followup eval created", "followup_eval_id", eval.ID)
 	}
 
 	// Submit the plan and store the results.
@@ -420,6 +419,10 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	if err != nil {
 		return fmt.Errorf("failed to get allocs for job '%s': %v",
 			s.eval.JobID, err)
+	}
+
+	if err := s.forgetEndedFollowups(allocs); err != nil {
+		return err
 	}
 
 	// Determine the tainted nodes containing job allocs
@@ -481,14 +484,7 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	// Handle reconnect updates.
 	// Reconnected allocs have a new AllocState entry.
 	for _, update := range allocSet(results.reconnectUpdates).nameOrder() {
-		// (Norca) The plan applier attaches the job of the plan to an
-		// allocation without one. One that reconnects while a newer version
-		// waits for approval keeps its own (reconcile_gate.go).
-		var job *structs.Job
-		if update.Job.JobModifyIndex != s.job.JobModifyIndex {
-			job = update.Job
-		}
-		s.ctx.Plan().AppendAlloc(update, job)
+		s.ctx.Plan().AppendAlloc(update, s.keptJob(update))
 	}
 
 	// Handle the in-place updates
@@ -502,7 +498,7 @@ func (s *GenericScheduler) computeJobAllocs() error {
 
 	// Handle the annotation updates
 	for _, update := range allocSet(results.attributeUpdates).nameOrder() {
-		s.ctx.Plan().AppendAlloc(update, nil)
+		s.ctx.Plan().AppendAlloc(update, s.keptJob(update))
 	}
 
 	// Nothing remaining to do if placement is not required
@@ -531,6 +527,50 @@ func (s *GenericScheduler) computeJobAllocs() error {
 		destructive = append(destructive, p)
 	}
 	return s.computePlacements(destructive, place, results.taskGroupAllocNameIndexes)
+}
+
+// keptJob returns the job to put into the plan with an update that does not
+// bring the allocation to the version of the evaluation (Norca). The plan
+// applier attaches the job of the plan to an allocation without one, so one of
+// an older version, which waits for its update or for the approval of the newer
+// version (reconcile_gate.go), has to bring its own.
+func (s *GenericScheduler) keptJob(update *structs.Allocation) *structs.Job {
+	if update.Job.JobModifyIndex != s.job.JobModifyIndex {
+		return update.Job
+	}
+	return nil
+}
+
+// forgetEndedFollowups takes the follow-up evaluation out of the allocations that
+// still wait for one that will not run, so that they get another one (Norca).
+// The evaluation broker cancels it, for example, when it is due while a newer
+// one of the job is pending. The allocations are replaced by copies.
+func (s *GenericScheduler) forgetEndedFollowups(allocs []*structs.Allocation) error {
+	for i, alloc := range allocs {
+		if alloc.FollowupEvalID == "" || alloc.FollowupEvalID == s.eval.ID || !waitsForFollowup(alloc) {
+			continue
+		}
+		eval, err := s.state.EvalByID(nil, alloc.FollowupEvalID)
+		if err != nil {
+			return fmt.Errorf("failed to get the follow-up evaluation of allocation %q: %w", alloc.ID, err)
+		}
+		if eval != nil && !eval.TerminalStatus() {
+			continue
+		}
+		allocs[i] = alloc.CopySkipJob()
+		allocs[i].FollowupEvalID = ""
+	}
+	return nil
+}
+
+// waitsForFollowup returns whether a follow-up evaluation has something to do
+// for the allocation: to replace it, since it failed or its client is
+// disconnected.
+func waitsForFollowup(alloc *structs.Allocation) bool {
+	if alloc.NextAllocation != "" || alloc.ServerTerminalStatus() {
+		return false
+	}
+	return alloc.ClientStatus == structs.AllocClientStatusFailed || alloc.ClientStatus == structs.AllocClientStatusUnknown
 }
 
 // downgradedJobForPlacement returns the job appropriate for non-canary placement replacement
