@@ -1,0 +1,126 @@
+{
+  "Seed": 201115282553,
+  "Cluster": {
+    "Algorithm": "spread",
+    "Quota": {
+      "Allocations": 11
+    }
+  },
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node4",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "amd64",
+          "zone.level": "8"
+        },
+        "CPU": 2000,
+        "Cores": 2,
+        "MemoryMB": 1024,
+        "DiskMB": 10000,
+        "Devices": [
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "t4",
+            "Count": 1
+          },
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "a100",
+            "Count": 2
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Namespace": "limited",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Rev": 1,
+        "Label": 1,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 4,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 256
+              }
+            ],
+            "StaticPorts": [
+              8000
+            ],
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "distinct_property",
+                "R": "2"
+              }
+            ],
+            "Update": {
+              "MaxParallel": 1
+            },
+            "MaxDisconnect": 3600000000000
+          },
+          {
+            "Name": "g2",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64
+              }
+            ],
+            "DynamicPorts": 2,
+            "Affinities": [
+              {
+                "L": "${node.class}",
+                "Op": "=",
+                "R": "large",
+                "Weight": -50
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 30
+              }
+            ],
+            "Update": {
+              "MaxParallel": 1
+            },
+            "StopAfter": 90000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "clients",
+      "Share": 100
+    },
+    {
+      "Kind": "job-stop",
+      "Name": "job0",
+      "Purge": true,
+      "Hold": true
+    },
+    {
+      "Kind": "alloc-fail",
+      "Share": 100
+    }
+  ]
+}
