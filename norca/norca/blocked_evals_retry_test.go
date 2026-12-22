@@ -9,6 +9,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
@@ -64,16 +65,62 @@ func (w *waitServer) retried(change func()) *structs.Evaluation {
 // blockedCPU is the CPU that the blocked work asks new nodes for.
 func (w *waitServer) blockedCPU() (cpu float64) {
 	w.t.Helper()
+	for _, u := range w.unplaced() {
+		cpu += u.CPU * float64(u.Count)
+	}
+	return cpu
+}
+
+// unplaced is the blocked work that needs new nodes.
+func (w *waitServer) unplaced() []autoscaler.Unplaced {
+	w.t.Helper()
 	snap, err := w.s.State().Snapshot()
 	must.NoError(w.t, err)
 	demand := collectBlocked(snap, w.s.blockedEvals.Evals())[[2]string{"dc1", "default"}]
 	if demand == nil {
-		return 0
+		return nil
 	}
-	for _, u := range demand.unplaced {
-		cpu += u.CPU * float64(u.Count)
+	return demand.unplaced
+}
+
+// A quota counts reserved cores with the MHz they have on a node. It can take a
+// group on a slow node, which is full, and not on a fast one. The group waits for
+// a node then, for the wake-up and for the demand of node scaling.
+func TestBlockedEvals_CoresWaitForNode(t *testing.T) {
+	ci.Parallel(t)
+
+	w := newWaitServer(t)
+	node := func(id, name string, cpu int64) {
+		n := w.node.Copy()
+		n.ID, n.Name = id, name
+		n.NodeResources.Cpu = structs.NodeCpuResources{CpuShares: cpu, TotalCpuCores: 4, ReservableCpuCores: []uint16{0, 1, 2, 3}}
+		n.ReservedResources = nil
+		must.NoError(t, n.ComputeClass())
+		testRegisterNode(t, w.s, n)
 	}
-	return cpu
+	node(w.node.ID, "slow", 4000)
+	node("11111111-0000-0000-0000-000000000000", "fast", 12000)
+	w.setQuota("team", 5000)
+
+	cores := func(name, namespace string, count int) *structs.Job {
+		job := cpuJob(name, namespace, 0)
+		job.TaskGroups[0].Tasks[0].Resources.Cores = count
+		return job
+	}
+	filler := cores("filler", "default", 1)
+	filler.Constraints = append(filler.Constraints, &structs.Constraint{LTarget: "${node.unique.name}", RTarget: "slow", Operand: "="})
+	w.register(filler)
+	w.placed(filler)
+	w.register(cores("web", "team", 4))
+	w.blocked()
+
+	eval := w.s.blockedEvals.Evals()[0]
+	must.SliceNotEmpty(t, eval.FailedTGAllocs["a"].QuotaExhausted)
+	must.Eq(t, 1, eval.FailedTGAllocs["a"].NodesExhausted)
+	must.True(t, waitsForNode(eval))
+	unplaced := w.unplaced()
+	must.Len(t, 1, unplaced)
+	must.Eq(t, 4, unplaced[0].Cores)
 }
 
 // A blocked evaluation that is tried again waits for what stopped it this time,

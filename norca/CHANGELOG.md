@@ -436,6 +436,8 @@ BUG FIXES:
 
 * scheduler: What a blocked evaluation waits for is stored when it changes. After a change of the leader it waited for what had stopped it first.
 
+* autoscaler: Work with reserved `cores` that its quota can take on some nodes, which have no room, asks for new nodes. A quota counts reserved cores with the MHz they have on a node, and such work was taken for work that waits for the quota.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

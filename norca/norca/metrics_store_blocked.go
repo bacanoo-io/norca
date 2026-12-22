@@ -52,7 +52,7 @@ func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[
 		counted := map[[2]string]bool{} // where this evaluation is counted
 		for name, metric := range eval.FailedTGAllocs {
 			tg := job.LookupTaskGroup(name)
-			if tg == nil || metric == nil || len(metric.QuotaExhausted) > 0 {
+			if tg == nil || metric == nil || !groupWaitsForNode(metric) {
 				continue
 			}
 			u := autoscaler.Unplaced{
