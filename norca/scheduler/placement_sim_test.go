@@ -1215,6 +1215,46 @@ func TestPlacementSimState(t *testing.T) {
 	must.Eq(t, map[string]string{allocs[2].ID: target.ID}, ids(hidden.AllocsByJob(nil, job.Namespace, job.ID, false)))
 }
 
+// A clone has the moves so far, and from then on neither simulation sees what the
+// other places or vacates.
+func TestPlacementSim_Clone(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	nodes := make([]*structs.Node, 5)
+	for i := range nodes {
+		nodes[i] = simNode(fmt.Sprintf("r%d", i))
+	}
+	simUpsertNodes(t, h, nodes...)
+	job, other := affinityJob("web", 5), affinityJob("other", 1)
+	job.Constraints = append(job.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctHosts})
+	simUpsertJob(t, h, job)
+	running := upsertRunning(t, h, other, 100, nodes[0])
+
+	// After three moves the slice of them has room for a fourth.
+	base := newSim(t, h)
+	for _, n := range nodes[:3] {
+		simPlaceGroup(t, base, job, n)
+	}
+	clone := base.Clone()
+	mustRefused(t, simGroup(t, clone, job), nodes[2], "distinct_hosts")
+
+	simPlaceGroup(t, clone, job, nodes[3])
+	simPlaceGroup(t, base, job, nodes[4])
+
+	mustRefused(t, simGroup(t, clone, job), nodes[3], "distinct_hosts")
+	mustFeasible(t, simGroup(t, clone, job), nodes[4])
+	mustRefused(t, simGroup(t, base, job), nodes[4], "distinct_hosts")
+	mustFeasible(t, simGroup(t, base, job), nodes[3])
+
+	clone.Vacate(running[0])
+	for sim, want := range map[*PlacementSim]int{base: 2, clone: 1} {
+		allocs, err := sim.state.AllocsByNode(nil, nodes[0].ID)
+		must.NoError(t, err)
+		must.Len(t, want, allocs)
+	}
+}
+
 // A check made before the last Place knows nothing of that move, and says so
 // instead of answering.
 func TestPlacementSim_StaleCheck(t *testing.T) {

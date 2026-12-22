@@ -79,6 +79,20 @@ func NewPlacementSim(logger hclog.Logger, s PlacementState) *PlacementSim {
 	}
 }
 
+// Clone returns a simulation with the moves of s so far. What either of them moves
+// afterwards the other does not see. A check answers for the simulation that made
+// it only.
+func (s *PlacementSim) Clone() *PlacementSim {
+	c := *s
+	c.state = &placementSimState{
+		PlacementState: s.state.PlacementState,
+		moved:          slices.Clone(s.state.moved),
+		movedByID:      maps.Clone(s.state.movedByID),
+		changes:        s.state.changes,
+	}
+	return &c
+}
+
 // Allocation prepares the checks of the replacement of alloc, with the
 // current version of its job. ErrNoPlacement when the job or its group is gone.
 //
