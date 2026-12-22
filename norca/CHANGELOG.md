@@ -446,7 +446,7 @@ BUG FIXES:
 
 * client: The agent does not start with a negative `cpu`, `memory` or `disk` in the `reserved` block of its client configuration. Such a value was accepted and counted as 0.
 
-* autoscaling: A scaling policy of the built-in autoscaler with checks is refused for a job of type `sysbatch`. Its count is per node, so a value at its target scaled the group up to its maximum. `min` and `max` alone, and a policy of an external autoscaler, are accepted as before.
+* autoscaling: A scaling policy of the built-in autoscaler with checks is refused for a job of type `sysbatch`. Its count is per node, so a value at its target scaled the group up to its maximum. `min` and `max` alone, and a policy of an external autoscaler, are accepted as before. A policy with checks that is stored already goes on until the next submission of its job.
 
 * autoscaling: After a change of the leader the usage of the time before counts with the number of its measurements. Each 30 seconds of a whole task group weighed as much as one measurement of one allocation, so the first reports to the new leader decided the average.
 
