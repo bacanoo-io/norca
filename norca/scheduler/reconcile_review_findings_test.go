@@ -1041,7 +1041,6 @@ func TestReconciler_Review_ScaleDownWithDuplicatesStopsHighest(t *testing.T) {
 // the index 2 is gone, so its index is the free one.
 func TestAllocNameIndex_Review_NextCanariesNoDuplicate(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-026", "a new canary gets the name of a canary that runs")
 	job := rvJob(1)
 	old, first, second := rvAlloc(job, 0), rvAlloc(job, 0), rvAlloc(job, 1)
 	canaries := allocSet{first.ID: first, second.ID: second}
