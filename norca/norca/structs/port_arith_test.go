@@ -228,7 +228,6 @@ func TestDynamicPorts_SameRange(t *testing.T) {
 // match the same address, a static port can be given on one of them only.
 func TestNetworkIndex_AssignPorts_OneAddressTwoNetworks(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-004: one offer holds the same port of the same address twice")
 
 	n := sumNode()
 	n.NodeResources.NodeNetworks[0].Addresses = []NodeNetworkAddress{

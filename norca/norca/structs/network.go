@@ -523,7 +523,7 @@ func (idx *NetworkIndex) AssignPorts(ask *NetworkResource) (AllocatedPorts, erro
 	for _, port := range ask.ReservedPorts {
 		reservedIdx[port.HostNetwork] = append(reservedIdx[port.HostNetwork], port)
 
-		allocPort, err := idx.reservedPortMapping(port)
+		allocPort, err := idx.reservedPortMapping(port, offer)
 		if err != nil {
 			return nil, err
 		}
@@ -583,8 +583,9 @@ func (idx *NetworkIndex) AssignPorts(ask *NetworkResource) (AllocatedPorts, erro
 // reservedPortMapping maps a reserved port of an ask to the first address of
 // its host network where the port is free (Norca). A host network may have
 // several addresses, and a port in use on one of them can still be taken on
-// another. The port collides only when it is in use on all of them.
-func (idx *NetworkIndex) reservedPortMapping(port Port) (*AllocatedPortMapping, error) {
+// another. The port collides only when it is in use on all of them. It is also in
+// use where the offer so far has it: an address can be in several host networks.
+func (idx *NetworkIndex) reservedPortMapping(port Port, offer AllocatedPorts) (*AllocatedPortMapping, error) {
 	addrs := idx.HostNetworks[port.HostNetwork]
 	if len(addrs) == 0 {
 		return nil, fmt.Errorf("no addresses available for %s network", port.HostNetwork)
@@ -594,6 +595,11 @@ func (idx *NetworkIndex) reservedPortMapping(port Port) (*AllocatedPortMapping, 
 	}
 	for _, addr := range addrs {
 		if used := idx.getUsedPortsFor(addr.Address); used != nil && used.Check(uint(port.Value)) {
+			continue
+		}
+		if slices.ContainsFunc(offer, func(other AllocatedPortMapping) bool {
+			return other.Value == port.Value && other.HostIP == addr.Address
+		}) {
 			continue
 		}
 		return &AllocatedPortMapping{
