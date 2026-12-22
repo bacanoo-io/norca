@@ -559,6 +559,9 @@ OUTER:
 		}
 		if len(allocsToPreempt) > 0 {
 			option.PreemptedAllocs = allocsToPreempt
+
+			// The score is for the node without them
+			_, _, util, _ = structs.AllocsFit(option.Node, structs.RemoveAllocs(proposed, allocsToPreempt), nil, false)
 		}
 
 		// Score the fit normally otherwise

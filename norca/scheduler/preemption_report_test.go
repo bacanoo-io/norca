@@ -53,3 +53,38 @@ func TestBinPackIterator_NoVictimsIsReported(t *testing.T) {
 		})
 	}
 }
+
+// TestBinPackIterator_ScoreAfterPreemption: a node is scored for how it is after the
+// preemption, so it has the score of a node on which the victim never was.
+func TestBinPackIterator_ScoreAfterPreemption(t *testing.T) {
+	ci.Parallel(t)
+
+	store, ctx := testContext(t)
+	job := affinityJob("web", 1)
+	job.Priority = 80
+	job.TaskGroups[0].Tasks[0].Resources = &structs.Resources{CPU: 3000, MemoryMB: 256}
+	small := affinityJob("small", 2)
+	small.Priority = 75 // stays
+	victim := affinityJob("victim", 1)
+	victim.Priority = 20
+
+	var ranked []*RankedNode
+	var allocs []*structs.Allocation
+	for i := range 2 {
+		node := mock.Node()
+		must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, uint64(100+i), node))
+		ranked = append(ranked, &RankedNode{Node: node})
+		allocs = append(allocs, affinityAlloc(small, node, i, 200))
+	}
+	allocs = append(allocs, affinityAlloc(victim, ranked[0].Node, 0, 3000))
+	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 110, allocs))
+
+	iter := NewBinPackIterator(ctx, NewStaticRankIterator(ctx, ranked), true, job.Priority)
+	iter.SetJob(job)
+	iter.SetTaskGroup(job.TaskGroups[0])
+	got := collectRanked(iter)
+	must.Len(t, 2, got)
+	must.Len(t, 1, got[0].PreemptedAllocs)
+	must.SliceEmpty(t, got[1].PreemptedAllocs)
+	must.Eq(t, got[1].Scores, got[0].Scores)
+}
