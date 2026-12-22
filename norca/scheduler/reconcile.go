@@ -376,10 +376,12 @@ func (a *allocReconciler) cancelUnneededDeployments() {
 	}
 }
 
-// handleStop marks all allocations to be stopped, handling the lost case
+// handleStop marks all allocations to be stopped, handling the lost case.
+// (Norca) One that failed and was not replaced is stopped as well: it waits for its
+// reschedule, and a version that is registered later would start it again.
 func (a *allocReconciler) handleStop(m allocMatrix) {
 	for _, group := range m.groupOrder(a.job) {
-		as := filterByTerminal(m[group])
+		as := filterByTerminal(m[group]).union(m[group].filterByFailedUnreplaced())
 		desiredChanges := new(structs.DesiredUpdates)
 		desiredChanges.Stop = a.filterAndStopAll(as)
 		a.result.desiredTGUpdates[group] = desiredChanges
@@ -470,6 +472,16 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 		all = all.difference(before)
 	}
 
+	// (Norca) The same for what failed before the job was stopped, when no evaluation
+	// ran between that and the version that waits now.
+	if !a.batch && a.gateHold {
+		before := all.filterByFailedUnreplaced()
+		maps.DeleteFunc(before, func(_ string, alloc *structs.Allocation) bool { return !a.stoppedSince(alloc) })
+		a.markStop(before, "", allocNotNeeded)
+		desiredChanges.Stop += uint64(len(before))
+		all = all.difference(before)
+	}
+
 	// Filter allocations that do not need to be considered because they are
 	// from an older job version and are terminal.
 	all, ignore := a.filterOldTerminalAllocs(all)
@@ -495,6 +507,24 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 
 	// (Norca) Those that failed while their client was away are stopped below.
 	failedAway := reconnecting.filterByClientStatus(structs.AllocClientStatusFailed)
+
+	// (Norca) What did the work of a batch job while its client was away is done: its
+	// replacement would do it once more.
+	if a.batch {
+		finished, again := all.filterByFinishedAway()
+		a.markStop(again, "", allocReconnected)
+		desiredChanges.Stop += uint64(len(again))
+		untainted = untainted.difference(again).union(finished)
+		migrate = migrate.difference(again)
+		lost = lost.difference(again)
+		disconnecting = disconnecting.difference(again)
+		reconnecting = reconnecting.difference(again)
+		rescheduleNow = rescheduleNow.difference(again)
+		rescheduleLater = slices.DeleteFunc(rescheduleLater, func(later *delayedRescheduleInfo) bool {
+			_, stopped := again[later.allocID]
+			return stopped
+		})
+	}
 
 	// If there are allocations reconnecting we need to reconcile them and
 	// their replacements first because there is specific logic when deciding

@@ -5521,7 +5521,7 @@ func TestAllocation_NextDelay(t *testing.T) {
 							Delay:          10 * time.Second,
 						},
 						{
-							RescheduleTime: now.Add(-1 * time.Hour).UTC().UnixNano(),
+							RescheduleTime: now.Add(-5 * time.Second).UTC().UnixNano(),
 							Delay:          20 * time.Second,
 						},
 					},
@@ -5694,7 +5694,7 @@ func TestAllocation_NextDelay(t *testing.T) {
 							Delay:          15 * time.Second,
 						},
 						{
-							RescheduleTime: now.Add(-1 * time.Hour).UTC().UnixNano(),
+							RescheduleTime: now.Add(-5 * time.Second).UTC().UnixNano(),
 							Delay:          25 * time.Second,
 						},
 					},

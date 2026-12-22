@@ -136,9 +136,12 @@ type GenericScheduler struct {
 	// node, or not at all (generic_sched_failures.go).
 	failures placementFailures
 
-	// otherUpdates are the updates of each group that wait for a place in
-	// max_parallel, in the order in which they are tried (Norca).
-	otherUpdates map[string][]allocDestructiveResult
+	// hostVolumes holds the names of the host volumes that the nodes of the job have,
+	// nil before it is needed (Norca).
+	hostVolumes map[string]bool
+
+	// updates holds the updates that are not in the plan (Norca).
+	updates updatesLeft
 
 	// tracer starts the spans of the run, computeTracer the ones below its
 	// scheduler.compute span (Norca, tracing.go).
@@ -326,6 +329,7 @@ func (s *GenericScheduler) process() (bool, error) {
 	s.failedTGAllocs = nil
 	s.failedTGHints = nil
 	s.failures = placementFailures{}
+	s.hostVolumes = nil
 
 	// Create an evaluation context
 	s.ctx = NewEvalContext(s.eventsCh, s.state, s.plan, s.logger)
@@ -534,9 +538,7 @@ func (s *GenericScheduler) computeJobAllocs() error {
 		s.queuedAllocs[p.placeTaskGroup.Name] += 1
 		destructive = append(destructive, p)
 	}
-	if s.otherUpdates, err = s.orderOtherUpdates(results.otherUpdates); err != nil {
-		return err
-	}
+	s.updates = updatesLeft{others: results.otherUpdates}
 	return s.computePlacements(destructive, place, results.taskGroupAllocNameIndexes)
 }
 
@@ -680,9 +682,22 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 	// resources. To understand this imagine the resources were reduced and the
 	// count was scaled up.
 	for _, results := range [][]placementResult{destructive, place} {
-		// (Norca) The loop adds to the results: another update for one that fails
-		for i := 0; i < len(results); i++ {
+		// (Norca) The loop adds to the results: another update for one that finds no
+		// node, and at the end those that need a look at all nodes after a failure.
+		s.failures.retries, s.failures.volumeRetries = 0, 0
+		var later []placementResult
+		again := false
+		for i := 0; i < len(results) || !again && len(later) > 0; i++ {
+			if i == len(results) {
+				if later, err = s.inTurn(later); err != nil {
+					return err
+				}
+				results, again = append(results, later...), true
+			}
 			missing := results[i]
+			if again && !s.updates.hasPlace(missing) {
+				continue
+			}
 			// Get the task group
 			tg := missing.TaskGroup()
 
@@ -748,14 +763,28 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			}
 			kind := placementKind{group: tg.Name, version: placeJob.Version, hint: hintName, name: volumeName(tg, missing.Name())}
 			quotaReached := s.ctx.Eligibility().QuotaLimitReached() != ""
-			retryNodes, try := s.failures.nodesToTry(kind, hintSoft, missing, needsMoreThanNode(placeJob, tg) || quotaReached)
-			if !try {
+			moreThanNode := needsMoreThanNode(placeJob, tg) || quotaReached
+			volumeMissing := false
+			if s.failedTGAllocs[tg.Name] != nil && (downgradedJob == nil || !needsToSetNodes(downgradedJob, s.job)) {
+				if volumeMissing, err = s.volumeMissing(tg, missing.Name(), nodes); err != nil {
+					return err
+				}
+			}
+			if !again && !volumeMissing && s.failures.needsAllNodes(kind, hintSoft, missing, moreThanNode) {
+				later = append(later, missing)
+				results = append(results, s.updates.instead(missing)...)
+				continue
+			}
+			retryNodes, try := s.failures.nodesToTry(kind, hintSoft, missing, moreThanNode)
+			if !try || volumeMissing {
 				s.coalesceFailedPlacement(tg)
 				selects.failed(tg.Name)
 				if prev := missing.PreviousAllocation(); missing.IsRescheduling() && prev != nil {
 					s.keepUnplacedReschedule(prev, tg.Name)
 				}
-				results = append(results, s.updateInstead(missing)...)
+				if !again {
+					results = append(results, s.updates.instead(missing)...)
+				}
 				continue
 			}
 
@@ -858,7 +887,10 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				// generate a new index and use this. The log message is useful
 				// for debugging and development, but could be removed in a
 				// future version of Nomad.
-				if taskGroupNameIndex.IsDuplicate(allocIndex) {
+				//
+				// (Norca) A canary stands beside the allocations of its index,
+				// however many these are. The free names are those of other canaries.
+				if !missing.Canary() && taskGroupNameIndex.IsDuplicate(allocIndex) {
 					oldAllocName := newAllocName
 					newAllocName = taskGroupNameIndex.Next(1)[0]
 					taskGroupNameIndex.UnsetIndex(allocIndex)
@@ -919,6 +951,9 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 					s.dropUnknown(prevAllocation)
 				}
 				s.failures.addPlaced(alloc, missing)
+				if again {
+					s.updates.takePlace(missing)
+				}
 				selects.placed(tg.Name)
 
 			} else {
@@ -947,7 +982,9 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				if missing.IsRescheduling() && prevAllocation != nil {
 					s.keepUnplacedReschedule(prevAllocation, tg.Name)
 				}
-				results = append(results, s.updateInstead(missing)...)
+				if !again {
+					results = append(results, s.updates.instead(missing)...)
+				}
 			}
 
 		}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -624,4 +625,108 @@ func TestReconciler_Review_DeploymentWithoutWorkEnds(t *testing.T) {
 	d.TaskGroups["web"].PlacedAllocs = 1
 	r = rvCase{job: job, deployment: d, allocs: rvAllocs(job, 2)}.run(t)
 	must.Len(t, 0, r.deploymentUpdates)
+}
+
+// The client of web[1] is disconnected, and another web[1] runs. The canaries of the next
+// version have an index each: web[1] is no duplicate of a canary, which stands beside the
+// allocations of its name in any case. It stays so after the promotion.
+func TestServiceSched_Review_CanaryBesideTwoOfOneIndex(t *testing.T) {
+	ci.Parallel(t)
+	const count = 4
+	h, nodes, job := rvHarness(t, 10, rvJob(count, rvUpdate(count, count), rvMaxDisconnect(time.Hour)))
+	for i, index := range []int{0, 1, 2, 1} {
+		rvUpsert(t, h, rvAlloc(job, index, func(a *structs.Allocation) {
+			a.NodeID = nodes[i].ID
+			if i == 3 {
+				rvUnknownSince(time.Now())(a)
+			}
+		}))
+	}
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[3].ID,
+		structs.NodeStatusDisconnected, time.Now().UnixNano(), nil))
+
+	next := job.Copy()
+	destructiveChange(next)
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+	next, err := h.State.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	replProcess(t, h, next, structs.EvalTriggerJobRegister)
+	must.Eq(t, []int{0, 1, 2, 3}, rvLive(t, h, job)[next.Version])
+
+	var canaries []*structs.Allocation
+	allocs, err := h.State.AllocsByJob(nil, job.Namespace, job.ID, true)
+	must.NoError(t, err)
+	for _, a := range allocs {
+		if a.Job.Version == next.Version {
+			a = a.Copy()
+			a.ClientStatus = structs.AllocClientStatusRunning
+			a.DeploymentStatus.Healthy = pointer.Of(true)
+			canaries = append(canaries, a)
+		}
+	}
+	rvUpsert(t, h, canaries...)
+	d, err := h.State.LatestDeploymentByJobID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.NoError(t, h.State.UpdateDeploymentPromotion(structs.MsgTypeTestSetup, h.NextIndex(), &structs.ApplyDeploymentPromoteRequest{
+		DeploymentPromoteRequest: structs.DeploymentPromoteRequest{DeploymentID: d.ID, All: true},
+	}))
+	replProcess(t, h, next, structs.EvalTriggerDeploymentWatcher)
+	live := rvLive(t, h, job)
+	must.Eq(t, []int{0, 1, 2, 3}, live[next.Version])
+	must.Len(t, 0, live[job.Version])
+}
+
+// An allocation of a batch job did its work while its client was disconnected, and it was
+// replaced before the client came back. Its replacement does the work once more, so it is
+// stopped, also one that waits to be rescheduled. When the replacement did the work too,
+// nothing is stopped. Nothing is placed in any case.
+func TestReconciler_Review_BatchFinishedWhileAway(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	finished := func(a *structs.Allocation) {
+		a.ClientStatus = structs.AllocClientStatusComplete
+		a.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, StartedAt: now.Add(-time.Hour), FinishedAt: now}}
+	}
+	for _, c := range []struct {
+		name         string
+		original     func(*structs.Allocation)
+		replacements []func(*structs.Allocation)
+		stopped      int
+	}{
+		{name: "one runs", original: finished, replacements: []func(*structs.Allocation){func(*structs.Allocation) {}}, stopped: 1},
+		{name: "one waits for its reschedule", original: finished, replacements: []func(*structs.Allocation){rvFailedAt(now)}, stopped: 1},
+		{name: "the second one runs", original: finished, replacements: []func(*structs.Allocation){
+			func(a *structs.Allocation) { a.DesiredStatus = structs.AllocDesiredStatusStop; rvFailedAt(now)(a) }, func(*structs.Allocation) {},
+		}, stopped: 1},
+		{name: "both finished", original: finished, replacements: []func(*structs.Allocation){finished}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			job := rvJob(2, rvMaxDisconnect(time.Hour))
+			job.Type = structs.JobTypeBatch
+			original := rvAlloc(job, 0, rvUnknownSince(now.Add(-time.Minute)), c.original)
+			allocs := []*structs.Allocation{original, rvAlloc(job, 1)}
+			last := original
+			for _, change := range c.replacements {
+				next := rvAlloc(job, 0, change)
+				last.NextAllocation, next.PreviousAllocation = next.ID, last.ID
+				allocs = append(allocs, next)
+				last = next
+			}
+			reconcile := func() *reconcileResults {
+				return NewAllocReconciler(testlog.HCLogger(t), allocUpdateFnIgnore, true, job.ID, job,
+					nil, allocs, nil, "", 50, true).Compute()
+			}
+			r := reconcile()
+			must.Len(t, c.stopped, r.stop)
+			must.Len(t, 0, r.place)
+			must.MapEmpty(t, r.desiredFollowupEvals)
+			for _, s := range r.stop {
+				must.Eq(t, last.ID, s.alloc.ID)
+				s.alloc.DesiredStatus, s.alloc.DesiredDescription = structs.AllocDesiredStatusStop, s.statusDescription
+			}
+			r = reconcile()
+			must.Len(t, 0, r.stop)
+			must.Len(t, 0, r.place)
+		})
+	}
 }

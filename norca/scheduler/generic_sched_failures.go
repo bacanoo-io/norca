@@ -4,7 +4,9 @@
 package scheduler
 
 import (
+	"encoding/binary"
 	"fmt"
+	"math/rand"
 	"slices"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -13,8 +15,13 @@ import (
 // maxFullRetries is how many placements of a plan may fail on all nodes after
 // one of their kind did. Looking at all nodes in vain is the most expensive
 // thing a placement can do; after so many of them the others are tried only on
-// the nodes where the plan made room.
+// the nodes where the plan made room. The updates have their own number, so that
+// they leave the new allocations theirs.
 const maxFullRetries = 5
+
+// maxVolumeRetries is the same for the allocations of groups with a volume for each of
+// them. The others say little about one, so more of them are tried.
+const maxVolumeRetries = 50
 
 // placementKind is a kind of placement: those of a kind ask the same of a node.
 type placementKind struct {
@@ -70,6 +77,12 @@ type placementFailures struct {
 	// their kind had failed.
 	retries int
 
+	// ofVolumes holds the groups in which a volume, or another rule, kept an
+	// allocation with a volume of its own from a node, and volumeRetries counts those
+	// that failed on all nodes after one of their group had failed so.
+	ofVolumes     map[string]bool
+	volumeRetries int
+
 	// placed counts the placements of the plan, and freed holds the nodes on
 	// which they made room, in their order.
 	placed int
@@ -92,20 +105,34 @@ type placementFailure struct {
 // something else than the node decides, as in needsMoreThanNode.
 func (f *placementFailures) nodesToTry(kind placementKind, soft bool, p placementResult, moreThanNode bool) ([]string, bool) {
 	failure, failed := f.lastFailure(kind, soft)
-	if !failed {
-		return nil, true
+	all := !failed
+	switch needed := f.needsAllNodes(kind, soft, p, moreThanNode); {
+	case needed && failed:
+		all = f.retries < maxFullRetries
+	case needed:
+		all = f.volumeRetries < maxVolumeRetries
 	}
-	stops := stopsRunning(p)
-	if f.retries < maxFullRetries && moreThanNode && failure.filtered && (stops || failure.stopped || failure.placed != f.placed) {
+	if all {
 		return nil, true
 	}
 
+	stops := stopsRunning(p)
 	nodes := slices.Clone(f.freed[failure.freed:])
 	if stops {
 		nodes = append(nodes, p.PreviousAllocation().NodeID)
 	}
 	slices.Sort(nodes)
 	return slices.Compact(nodes), len(nodes) > 0
+}
+
+// needsAllNodes returns whether p may succeed on any node although one of its kind
+// failed, or one of its group with another volume. The arguments are those of nodesToTry.
+func (f *placementFailures) needsAllNodes(kind placementKind, soft bool, p placementResult, moreThanNode bool) bool {
+	failure, failed := f.lastFailure(kind, soft)
+	if !failed {
+		return kind.name != "" && f.ofVolumes[kind.group]
+	}
+	return moreThanNode && failure.filtered && (stopsRunning(p) || failure.stopped || failure.placed != f.placed)
 }
 
 // lastFailure returns the last failure that says something about a placement of
@@ -137,12 +164,20 @@ func (f *placementFailures) addFailed(kind placementKind, p placementResult, ful
 		f.last = make(map[placementKind]placementFailure)
 	}
 	last, failed := f.lastFailure(kind, false)
-	if failed && full {
+	switch {
+	case failed && full:
 		f.retries++
+	case full && kind.name != "" && f.ofVolumes[kind.group]:
+		f.volumeRetries++
 	}
 	filtered = filtered || !full && last.filtered
 	if !filtered {
 		kind.name = "" // no node has room, whatever the volume
+	} else if kind.name != "" {
+		if f.ofVolumes == nil {
+			f.ofVolumes = make(map[string]bool)
+		}
+		f.ofVolumes[kind.group] = true
 	}
 	f.last[kind] = placementFailure{placed: f.placed, freed: len(f.freed), stopped: stopsRunning(p), filtered: filtered}
 }
@@ -165,39 +200,100 @@ func stopsRunning(p placementResult) bool {
 	return stops && !p.PreviousAllocation().ClientTerminalStatus()
 }
 
-// orderOtherUpdates puts the updates that wait for a place in max_parallel into the
-// order in which they are tried for those that find no node. Only maxFullRetries of an
-// evaluation are tried on all nodes. When there are more, each evaluation begins with
-// another one, or it would always be the same ones that are tried.
-func (s *GenericScheduler) orderOtherUpdates(updates map[string][]allocDestructiveResult) (map[string][]allocDestructiveResult, error) {
+// inTurn returns the placements that need a look at all nodes although one of their kind
+// failed, in the order in which they are tried after all others. Only maxFullRetries of
+// them may fail, or maxVolumeRetries with a volume for each. When there are more, the order is another one in each evaluation: always
+// the same ones would use up the tries, and one behind them that fits would wait for good.
+func (s *GenericScheduler) inTurn(later []placementResult) ([]placementResult, error) {
+	if len(later) <= maxFullRetries {
+		return later, nil
+	}
 	index, err := s.state.LatestIndex()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get the index of the state: %w", err)
 	}
-	ordered := make(map[string][]allocDestructiveResult, len(updates))
-	for group, list := range updates {
-		if len(list) > maxFullRetries {
-			first := int(index % uint64(len(list)))
-			list = slices.Concat(list[first:], list[:first])
-		}
-		ordered[group] = list
-	}
-	return ordered, nil
+	// As in shuffleNodes. An evaluation that was blocked has its ID still, but the
+	// state has changed since.
+	id := []byte(s.eval.ID)
+	r := rand.New(rand.NewSource(int64(binary.BigEndian.Uint64(id[len(id)-8:]) ^ index)))
+	r.Shuffle(len(later), func(i, j int) { later[i], later[j] = later[j], later[i] })
+	return later, nil
 }
 
-// updateInstead returns the update that takes the place of failed in max_parallel, or
-// nothing if failed is no update or no other one is left. The one that failed runs on in
-// its old version.
-func (s *GenericScheduler) updateInstead(failed placementResult) []placementResult {
-	update, ok := failed.(allocDestructiveResult)
+// updatesLeft holds the updates of each group that are not in the plan.
+type updatesLeft struct {
+	// others wait for a place in max_parallel, in their order.
+	others map[string][]allocDestructiveResult
+
+	// places is how many places of max_parallel are free, because the updates that
+	// were to take them found no node, or are tried later, and no other one is left.
+	places map[string]int
+}
+
+// instead returns the update that is tried in place of p, which found no node or is tried
+// later. It returns nothing if p is no update, or no other one is left.
+func (u *updatesLeft) instead(p placementResult) []placementResult {
+	update, ok := p.(allocDestructiveResult)
 	if !ok {
 		return nil
 	}
 	group := update.placeTaskGroup.Name
-	others := s.otherUpdates[group]
+	others := u.others[group]
 	if len(others) == 0 {
+		if u.places == nil {
+			u.places = make(map[string]int)
+		}
+		u.places[group]++
 		return nil
 	}
-	s.otherUpdates[group] = others[1:]
+	u.others[group] = others[1:]
 	return []placementResult{others[0]}
+}
+
+// takePlace takes a place of max_parallel for p, if it is an update.
+func (u *updatesLeft) takePlace(p placementResult) {
+	if update, ok := p.(allocDestructiveResult); ok {
+		u.places[update.placeTaskGroup.Name]--
+	}
+}
+
+// hasPlace returns whether p may be placed: an update needs a place in max_parallel.
+func (u *updatesLeft) hasPlace(p placementResult) bool {
+	update, ok := p.(allocDestructiveResult)
+	return !ok || u.places[update.placeTaskGroup.Name] > 0
+}
+
+// volumeMissing returns whether the allocation has a volume of its own that does not
+// exist, or that none of the nodes has. The answer needs no look at each node, and a
+// group can miss many of them.
+func (s *GenericScheduler) volumeMissing(tg *structs.TaskGroup, name string, nodes []*structs.Node) (bool, error) {
+	for _, volume := range tg.Volumes {
+		if !volume.PerAlloc {
+			continue
+		}
+		source := volume.Source + structs.AllocSuffix(name)
+		switch volume.Type {
+		case structs.VolumeTypeCSI:
+			stored, err := s.state.CSIVolumeByID(nil, s.job.Namespace, source)
+			if err != nil {
+				return false, fmt.Errorf("failed to look up the volume %q: %w", source, err)
+			}
+			if stored == nil {
+				return true, nil
+			}
+		case structs.VolumeTypeHost:
+			if s.hostVolumes == nil {
+				s.hostVolumes = make(map[string]bool)
+				for _, node := range nodes {
+					for source := range node.HostVolumes {
+						s.hostVolumes[source] = true
+					}
+				}
+			}
+			if !s.hostVolumes[source] {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }

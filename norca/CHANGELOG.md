@@ -500,7 +500,19 @@ BUG FIXES:
 
 * scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
 
-* jobs: The validation of a `reschedule` block with `delay_function = "exponential"` accepts the interval that its error message asks for
+* scheduler: What an allocation of a batch job finished while its client was disconnected counts when the client is back. Its replacement is stopped instead of doing the work once more.
+
+* scheduler: Canaries have different indexes when a disconnected allocation shares its index with a running one. The canary of that index got the name of another canary, also after the promotion
+
+* deployments: A deployment does not fail at its progress deadline when an allocation became healthy just before it. The deadline had moved on already, but the server that watches the deployment had not heard of it
+
+* scheduler: Stopping or purging a job also stops an allocation that failed and waits for its reschedule. When a version that waits for its approval was registered after that, the old version started again after the delay
+
+* scheduler: A gated version with `canary` that was registered while nothing of the old version ran waits for the promotion of its canaries, when the old version is placed again before the approval. The old version was stopped after the first canary, without a promotion, and the canary was replaced at the end of the deployment
+
+* scheduler: With `delay_function` `exponential` or `fibonacci` the delay of a `reschedule` block is the first one again after an allocation ran longer than `max_delay`, at each failure. It went back only when it had reached `max_delay`, so an allocation that failed once a month waited longer each time. An allocation that never started a task does not count as one that ran
+
+* jobs: The validation of a `reschedule` block with `delay_function = "exponential"` accepts the interval that its error message asks for, and the last attempt is made when its delay is as long as the `interval`
 
 * scheduler: With `delay_function = "fibonacci"` the series of delays starts again with the first two delays after a long run. The second one was the sum of the first and the last delay before the run
 

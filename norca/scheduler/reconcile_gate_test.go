@@ -1029,3 +1029,51 @@ func TestServiceSched_Gate_ReconnectKeepsVersion(t *testing.T) {
 	must.Eq(t, job.JobModifyIndex, stored.Job.JobModifyIndex)
 	must.False(t, stored.NeedsToReconnect())
 }
+
+// Nothing of the old version runs when the new one begins to wait: all is lost, and no
+// node has room. So its deployment starts without canaries. At the gate the old version
+// is placed again, and the update needs a canary after all: the deployment waits for its
+// promotion like any other, and the old version runs on until then.
+func TestServiceSched_Gate_CanariesAfterNothingRan(t *testing.T) {
+	ci.Parallel(t)
+	h, nodes, job, allocs := gateHarness(t)
+	h.OptimizePlan(true)
+	for _, a := range allocs {
+		gateNodeStatus(t, h, a, structs.NodeStatusDown)
+	}
+	for _, n := range nodes[3:] {
+		gateNodeStatus(t, h, &structs.Allocation{NodeID: n.ID}, structs.NodeStatusDown)
+	}
+	v1 := gatedUpdate(t, h, job, func(j *structs.Job) {
+		destructiveChange(j)
+		j.TaskGroups[0].Update.Canary = 1
+	})
+	replProcess(t, h, v1, structs.EvalTriggerJobRegister)
+	group := func() (*structs.Deployment, *structs.DeploymentState) {
+		d, err := h.State.LatestDeploymentByJobID(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		must.NotNil(t, d)
+		return d, d.TaskGroups["web"]
+	}
+	d, _ := group()
+	must.True(t, d.WaitsForApproval())
+	must.Len(t, 0, rvLive(t, h, job)[job.Version])
+
+	for _, n := range nodes {
+		gateNodeStatus(t, h, &structs.Allocation{NodeID: n.ID}, structs.NodeStatusReady)
+	}
+	replProcess(t, h, v1, structs.EvalTriggerQueuedAllocs)
+	must.Eq(t, map[uint64][]int{job.Version: {0, 1, 2}}, rvLive(t, h, job))
+
+	approveGate(t, h, d)
+	for range 3 {
+		replProcess(t, h, v1, structs.EvalTriggerDeploymentWatcher)
+		live := rvLive(t, h, job)
+		must.Eq(t, []int{0, 1, 2}, live[job.Version])
+		must.Len(t, 1, live[v1.Version])
+		_, state := group()
+		must.Eq(t, 1, state.DesiredCanaries)
+		must.Len(t, 1, state.PlacedCanaries)
+		must.False(t, state.Promoted)
+	}
+}

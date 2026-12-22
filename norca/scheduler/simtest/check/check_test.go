@@ -379,6 +379,12 @@ func TestUpdates(t *testing.T) {
 			waiting.DeploymentID = d.ID
 			w.Allocs = append(w.Allocs, waiting)
 		}, want: []string{"update/max_parallel"}},
+		{name: "one is lost", job: parallel(1), wrong: func(w *world) { w.a0.ClientStatus = "unknown" }},
+		{name: "one was replaced earlier, while its client was away", job: parallel(1), wrong: func(w *world) {
+			next := w.alloc(w.n1, 2)
+			next.PreviousAllocation = w.a0.ID
+			w.Allocs = append(w.Allocs, next)
+		}},
 	}, func(w *world) []check.Violation {
 		job := w.job.Copy()
 		job.Version = 1
@@ -387,7 +393,13 @@ func TestUpdates(t *testing.T) {
 		for i, a := range []*structs.Allocation{w.a0, w.a1} {
 			stopped := *a
 			stopped.DesiredStatus = "stop"
+			if a.ClientStatus == "unknown" {
+				stopped.ClientStatus = "lost"
+			}
 			after.Allocs[i] = &stopped
+			if slices.ContainsFunc(w.Allocs, func(next *structs.Allocation) bool { return next.PreviousAllocation == a.ID }) {
+				continue
+			}
 			next := *a
 			next.ID, next.Job, next.PreviousAllocation = simtest.ID("next", i), job, a.ID
 			after.Allocs = append(after.Allocs, &next)
@@ -457,6 +469,27 @@ func TestSettled(t *testing.T) {
 		// web.g[1] had to migrate, and web.g[0] was placed
 		{name: "missing index moved", wrong: func(w *world) { moved(w); w.Stopped = map[string]bool{"before a0": true} }},
 		{name: "missing index is new", wrong: moved, want: []string{"P9/index"}},
+		// web.g[0] was missing before, was placed when there was room, and had to migrate again
+		{name: "missing index twice", wrong: func(w *world) {
+			moved(w)
+			w.a0.CreateIndex, w.a0.DesiredStatus, w.a0.ClientStatus = 5, "stop", "complete"
+			w.a0.DesiredDescription = "alloc is being migrated"
+			w.store(100, 100, 100, 1)
+			w.n0.SchedulingEligibility = "ineligible"
+			full(w)
+			block(w)
+			w.Stopped = map[string]bool{"before a0": true}
+		}},
+		// web.g[0] had done its work in the version before, and was placed when there was room
+		{name: "missing index after finished work", wrong: func(w *world) {
+			moved(w)
+			for _, a := range w.Allocs {
+				if a.ID == "before a0" {
+					old(w, a)
+					a.DesiredStatus, a.DesiredDescription = "run", ""
+				}
+			}
+		}},
 		{name: "name twice", wrong: func(w *world) { w.a1.Name = w.a0.Name }, want: []string{"P9/names"}},
 		{name: "old version", wrong: func(w *world) { old(w, w.a0) }, want: []string{"P9/outdated"}},
 		{name: "node down", wrong: func(w *world) { w.n0.Status = "down" }, want: []string{"P9/node"}},

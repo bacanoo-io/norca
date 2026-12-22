@@ -6068,6 +6068,14 @@ func (s *StateStore) updateDeploymentWithAlloc(index uint64, alloc, existing *st
 		if !found {
 			dstate.PlacedCanaries = append(dstate.PlacedCanaries, alloc.ID)
 		}
+
+		// (Norca) A deployment that was made when nothing needed the update has
+		// no number of canaries yet. Its first canary begins the canary phase.
+		if placed != 0 && dstate.DesiredCanaries == 0 && !dstate.Promoted && alloc.Job != nil {
+			if tg := alloc.Job.LookupTaskGroup(alloc.TaskGroup); tg != nil && tg.Update != nil {
+				dstate.DesiredCanaries = tg.Update.Canary
+			}
+		}
 	}
 
 	// Update the progress deadline

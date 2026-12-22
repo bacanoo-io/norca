@@ -1,0 +1,301 @@
+{
+  "Seed": 722645698282,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node0",
+        "DC": "dc1",
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 1962,
+        "MemoryMB": 4096,
+        "DiskMB": 10000
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "dc1",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "amd64"
+        },
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 1000,
+        "Cores": 1,
+        "MemoryMB": 1024,
+        "DiskMB": 10000,
+        "ReservedCPU": 100,
+        "ReservedMemoryMB": 128,
+        "ReservedDiskMB": 100
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node2",
+        "DC": "dc1",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "arm64"
+        },
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 2000,
+        "Cores": 2,
+        "MemoryMB": 2048,
+        "DiskMB": 1000,
+        "MinDynamicPort": 21000,
+        "MaxDynamicPort": 21006,
+        "Devices": [
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "t4",
+            "Count": 2
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node3",
+        "DC": "dc1",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "amd64",
+          "zone.level": "1"
+        },
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 1000,
+        "Cores": 1,
+        "MemoryMB": 512,
+        "DiskMB": 10000
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node4",
+        "DC": "dc1",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "amd64"
+        },
+        "Meta": {
+          "rack": "r1"
+        },
+        "CPU": 3000,
+        "Cores": 3,
+        "MemoryMB": 3072,
+        "DiskMB": 1000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "batch",
+        "Priority": 20,
+        "App": "app1",
+        "Pool": "default",
+        "DCs": [
+          "dc1",
+          "dc1"
+        ],
+        "Constraints": [
+          {
+            "L": "${meta.rack}",
+            "Op": "set_contains_any",
+            "R": "r2,r1"
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 2,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 512
+              }
+            ],
+            "DiskMB": 800,
+            "Colocate": [
+              {
+                "App": "app2",
+                "Weight": 50
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job0",
+      "Group": "g1",
+      "Count": 3,
+      "Hold": true,
+      "Workers": 4
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job1",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Pool": "default",
+        "DCs": [
+          "dc1"
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 2,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 128
+              },
+              {
+                "Name": "side",
+                "Hook": "poststart",
+                "CPU": 100,
+                "MemoryMB": 300
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "is_set"
+              }
+            ],
+            "Colocate": [
+              {
+                "App": "app2"
+              }
+            ],
+            "Update": {
+              "MaxParallel": 3
+            }
+          },
+          {
+            "Name": "g2",
+            "Count": 4,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 64
+              }
+            ],
+            "StopAfter": 10000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job1",
+      "Group": "g2",
+      "Count": 6
+    },
+    {
+      "Kind": "clients",
+      "Share": 100
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job0",
+      "Group": "g1",
+      "Count": 8
+    },
+    {
+      "Kind": "alloc-finish",
+      "Share": 100,
+      "Hold": true
+    },
+    {
+      "Kind": "node-return",
+      "Name": "node1"
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "batch",
+        "Priority": 20,
+        "App": "app1",
+        "Rev": 1,
+        "Pool": "default",
+        "DCs": [
+          "dc1",
+          "dc1"
+        ],
+        "Constraints": [
+          {
+            "L": "${meta.rack}",
+            "Op": "set_contains_any",
+            "R": "r2,r1"
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 8,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 512
+              }
+            ],
+            "DiskMB": 800,
+            "Colocate": [
+              {
+                "App": "app2",
+                "Weight": 50
+              }
+            ],
+            "StopAfter": 10000000000
+          }
+        ]
+      },
+      "Hold": true
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job0",
+      "Group": "g1",
+      "Count": 7
+    },
+    {
+      "Kind": "node-drain",
+      "Name": "node2"
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job1",
+      "Group": "g2",
+      "Count": 1
+    }
+  ]
+}

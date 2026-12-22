@@ -140,8 +140,9 @@ func (s *PlacementSim) Allocation(alloc *structs.Allocation) (*PlacementCheck, e
 // it is a new one, with the lowest index no allocation of the group has. It can
 // also be the replacement of a failed, lost or outdated allocation, which gets
 // the name of the one it replaces. The name matters for per_alloc volumes. When
-// the first one finds no node, the scheduler leaves the rest of the group alone,
-// but for a group with such volumes: it tries the others for theirs.
+// the first one finds no node, the scheduler leaves the new allocations of the
+// group alone. It tries the other outdated ones, each on its own node at least, and
+// those with another per_alloc volume.
 //
 // ErrNoPlacement and ErrNotCurrentVersion when the scheduler places no
 // allocation of the current version for the group.

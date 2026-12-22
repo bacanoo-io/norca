@@ -65,8 +65,8 @@ func Counts(c *Cluster, namespace, id string) []Violation {
 // the group.
 //
 // A replacement counts as an update when the old allocation could have stayed:
-// it was live, of an older job version, not marked for migration, on a node
-// that is there and takes work. The others move whatever the update does, and
+// it was live, of an older job version, not marked for migration, not lost, on
+// a node that is there and takes work. The others move whatever the update does, and
 // the migrate block limits them.
 func Updates(before, after *Cluster, job *structs.Job) []Violation {
 	if job == nil || job.Type != "service" || job.Stop {
@@ -74,9 +74,14 @@ func Updates(before, after *Cluster, job *structs.Job) []Violation {
 	}
 	is := make(map[string]*structs.Allocation, len(after.Allocs))
 	replaced := map[string]bool{}
+	known := make(map[string]bool, len(before.Allocs))
+	for _, a := range before.Allocs {
+		known[a.ID] = true
+	}
 	for _, a := range after.Allocs {
 		is[a.ID] = a
-		if a.PreviousAllocation != "" {
+		// One that was replaced earlier, while its client was away, is not updated now
+		if a.PreviousAllocation != "" && !known[a.ID] {
 			replaced[a.PreviousAllocation] = true
 		}
 	}
@@ -102,7 +107,7 @@ func Updates(before, after *Cluster, job *structs.Job) []Violation {
 				(a.DeploymentStatus == nil || a.DeploymentStatus.Healthy == nil || !*a.DeploymentStatus.Healthy) {
 				waiting++
 			}
-			if stays && a.Job.Version < job.Version && now != nil && !Live(now) && replaced[a.ID] {
+			if stays && a.Job.Version < job.Version && now != nil && !Live(now) && now.ClientStatus != "lost" && replaced[a.ID] {
 				updates++
 			}
 		}
@@ -258,13 +263,14 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 	}
 
 	// A new allocation takes the lowest free index. When a higher one was free too, that
-	// one is missing in place of the index that was left out.
+	// one is missing in place of the index that was left out. An index that was left out,
+	// got an allocation, and lost it again is left out still.
 	excused, unplaced, filled := 0, 0, 0
 	for index := range tg.Count {
 		switch leftOut, waits, was := c.leftOut(job, tg, index); {
 		case names[index] > 0 && was:
 			filled++
-		case names[index] == 0 && leftOut:
+		case names[index] == 0 && (leftOut || waits && was):
 			excused++
 		case names[index] == 0 && waits:
 			unplaced++
@@ -305,10 +311,10 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 
 // leftOut returns whether an index of the group may be missing while a higher one
 // is live: its last allocation failed and was stopped as one too many, it did its work
-// in an older version of a batch job, or it was lost or had to migrate before the job
+// in an older version of a batch job, or it was lost, preempted or had to migrate before the job
 // changed, when nothing could replace it. Or it had none when the job changed. waits is
-// whether the last allocation was lost or had to migrate and has no replacement, and was
-// whether the index was missing in this way at a change of the job.
+// whether the last allocation went in this way and has no replacement, and was
+// whether the index was missing in this way before it got its last allocation.
 func (c *Cluster) leftOut(job *structs.Job, tg *structs.TaskGroup, index int) (leftOut, waits, was bool) {
 	var last *structs.Allocation
 	never := c.Stopped[job.Namespace+"/"+structs.AllocName(job.ID, tg.Name, uint(index))]
@@ -317,15 +323,18 @@ func (c *Cluster) leftOut(job *structs.Job, tg *structs.TaskGroup, index int) (l
 		if a.Namespace == job.Namespace && a.JobID == job.ID && a.TaskGroup == tg.Name && int(a.Index()) == index {
 			was = was || c.Stopped[a.ID]
 			if last == nil || a.CreateIndex > last.CreateIndex {
-				last = a
+				last, a = a, last
 			}
+			// What finished in an older version gets another one only when there is room,
+			// and what failed and was stopped as one too many when one is missing
+			was = was || a != nil && a.NextAllocation == "" &&
+				(a.ClientStatus == "complete" && a.DesiredStatus == "run" && !sameVersion(a, job) || a.ClientStatus == "failed")
 		}
 	}
 	if last == nil {
 		return never, false, was
 	}
-	waits = last.ServerTerminalStatus() && last.NextAllocation == "" &&
-		(last.ClientStatus == "lost" || last.DesiredDescription == "alloc is being migrated")
+	waits = WentWithout(last)
 	leftOut = last.ClientStatus == "failed" || last.ClientStatus == "complete" && !sameVersion(last, job) || c.Stopped[last.ID]
 	return leftOut, waits, was
 }

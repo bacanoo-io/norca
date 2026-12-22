@@ -6,7 +6,6 @@ package structs
 import (
 	"fmt"
 	"math/rand"
-	"os"
 	"testing"
 	"time"
 
@@ -18,15 +17,6 @@ import (
 // The expected values of this file are calculated by hand from
 // job-specification/reschedule and job-specification/group.
 
-// skipOpenRescheduleFinding skips a test that shows an open finding of the
-// review of the reconciler; NORCA_OPEN_FINDINGS=1 runs it.
-func skipOpenRescheduleFinding(t *testing.T, id, line string) {
-	t.Helper()
-	if os.Getenv("NORCA_OPEN_FINDINGS") == "" {
-		t.Skipf("open finding %s: %s", id, line)
-	}
-}
-
 // reviewAlloc returns an allocation of the group web with the given policy
 // that failed at failed, after the given reschedulings.
 func reviewAlloc(policy *ReschedulePolicy, failed time.Time, events ...*RescheduleEvent) *Allocation {
@@ -35,7 +25,7 @@ func reviewAlloc(policy *ReschedulePolicy, failed time.Time, events ...*Reschedu
 		DesiredStatus: AllocDesiredStatusRun,
 		ClientStatus:  AllocClientStatusFailed,
 		Job:           &Job{TaskGroups: []*TaskGroup{{Name: "web", ReschedulePolicy: policy}}},
-		TaskStates:    map[string]*TaskState{"web": {State: TaskStateDead, Failed: true, FinishedAt: failed}},
+		TaskStates:    map[string]*TaskState{"web": {State: TaskStateDead, Failed: true, StartedAt: failed.Add(-time.Millisecond), FinishedAt: failed}},
 	}
 	if len(events) > 0 {
 		a.RescheduleTracker = &RescheduleTracker{Events: events}
@@ -119,15 +109,87 @@ func TestAllocation_Review_DelayReset(t *testing.T) {
 	}
 }
 
-// The last delay was 10 s, and the allocation ran for a day, longer than
-// max_delay = 50 s. The next delay is the first one again, 5 s, not 20 s.
+// The run of the last allocation decides at each failure, not only at max_delay
+// (50 s). The delays before were 5 s, 5 s and 10 s: the next one is 20 s, or 15 s
+// with fibonacci, and the first one again, 5 s, after a run longer than max_delay.
 func TestAllocation_Review_DelayResetBelowCeiling(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenRescheduleFinding(t, "SR5-032", "the delay goes back only when the next one is above max_delay")
+	const s = time.Second
 	now := time.Now()
-	policy := &ReschedulePolicy{Unlimited: true, DelayFunction: "exponential", Delay: 5 * time.Second, MaxDelay: 50 * time.Second}
-	event := NewRescheduleEvent(now.Add(-24*time.Hour).UnixNano(), "prev", "node", 10*time.Second)
-	must.Eq(t, 5*time.Second, reviewAlloc(policy, now, event).NextDelay())
+	cases := []struct {
+		name, function string
+		maxDelay, ran  time.Duration
+		notStarted     bool
+		want           time.Duration
+	}{
+		{name: "short run", function: "exponential", maxDelay: 50 * s, ran: s, want: 20 * s},
+		{name: "as long as max_delay", function: "exponential", maxDelay: 50 * s, ran: 50 * s, want: 20 * s},
+		{name: "longer", function: "exponential", maxDelay: 50 * s, ran: 50*s + 1, want: 5 * s},
+		{name: "a day", function: "exponential", maxDelay: 50 * s, ran: 24 * time.Hour, want: 5 * s},
+		{name: "short run", function: "fibonacci", maxDelay: 50 * s, ran: s, want: 15 * s},
+		{name: "longer", function: "fibonacci", maxDelay: 50 * s, ran: 50*s + 1, want: 5 * s},
+		{name: "a day", function: "constant", maxDelay: 50 * s, ran: 24 * time.Hour, want: 5 * s},
+		{name: "no max_delay", function: "exponential", ran: 24 * time.Hour, want: 20 * s},
+		{name: "no max_delay", function: "fibonacci", ran: 24 * time.Hour, want: 15 * s},
+		{name: "no task started", function: "exponential", maxDelay: 50 * s, ran: time.Hour, notStarted: true, want: 20 * s},
+		{name: "no task started", function: "fibonacci", maxDelay: 50 * s, ran: time.Hour, notStarted: true, want: 15 * s},
+		{name: "no task started, at max_delay", function: "exponential", maxDelay: 12 * s, ran: time.Hour, notStarted: true, want: 12 * s},
+	}
+	for _, c := range cases {
+		t.Run(c.function+" "+c.name, func(t *testing.T) {
+			policy := &ReschedulePolicy{Unlimited: true, DelayFunction: c.function, Delay: 5 * s, MaxDelay: c.maxDelay}
+			var events []*RescheduleEvent
+			for _, delay := range []time.Duration{5 * s, 5 * s, 10 * s} {
+				events = append(events, NewRescheduleEvent(now.Add(-c.ran).UnixNano(), "prev", "node", delay))
+			}
+			a := reviewAlloc(policy, now, events...)
+			if c.notStarted {
+				a.TaskStates["web"].StartedAt = time.Time{}
+			}
+			must.Eq(t, c.want, a.NextDelay())
+		})
+	}
+}
+
+// A chain that fails soon, then runs for a long time once, and fails soon again.
+func TestAllocation_Review_DelaySeriesStartsAgain(t *testing.T) {
+	ci.Parallel(t)
+	for function, want := range map[string][]int{
+		"exponential": {5, 10, 20, 5, 10, 20, 40, 50},
+		"fibonacci":   {5, 5, 10, 5, 5, 10, 15, 25},
+	} {
+		policy := &ReschedulePolicy{Unlimited: true, DelayFunction: function, Delay: 5 * time.Second, MaxDelay: 50 * time.Second}
+		now := time.Unix(1_700_000_000, 0).UTC()
+		var got []int
+		var events []*RescheduleEvent
+		for i := range want {
+			d := reviewAlloc(policy, now, events...).NextDelay()
+			got = append(got, int(d/time.Second))
+			now = now.Add(d)
+			events = append(events, NewRescheduleEvent(now.UnixNano(), "prev", "node", d))
+			if i == 2 {
+				now = now.Add(time.Hour)
+			} else {
+				now = now.Add(time.Second)
+			}
+		}
+		must.Eq(t, want, got, must.Sprint(function))
+	}
+}
+
+// The number of attempts in the interval stays the limit after a long run.
+func TestAllocation_Review_DelayResetKeepsAttempts(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now().UTC()
+	policy := &ReschedulePolicy{Attempts: 2, Interval: time.Hour, DelayFunction: "exponential", Delay: 5 * time.Second, MaxDelay: 50 * time.Second}
+	first := NewRescheduleEvent(now.Add(-20*time.Minute).UnixNano(), "prev", "node", 5*time.Second)
+	second := NewRescheduleEvent(now.Add(-10*time.Minute).UnixNano(), "prev", "node", 5*time.Second)
+
+	at, ok := reviewAlloc(policy, now, first).NextRescheduleTime()
+	must.True(t, ok)
+	must.Eq(t, now.Add(5*time.Second), at)
+	_, ok = reviewAlloc(policy, now, first, second).NextRescheduleTime()
+	must.False(t, ok)
 }
 
 // fibonacci, delay 5 s, max_delay 50 s. The delays were 5, 5, 10, 15, 25, 40;
@@ -207,7 +269,8 @@ func TestAllocation_Review_NextRescheduleTimeNoPolicy(t *testing.T) {
 
 // The validation refuses a policy whose attempts do not fit into the
 // interval, and says: "Set the interval to at least X". The policy with the
-// interval X is accepted.
+// interval X is accepted, and all its attempts are made when each allocation
+// fails at once.
 func TestReschedulePolicy_Review_RecommendedInterval(t *testing.T) {
 	ci.Parallel(t)
 	for _, function := range RescheduleDelayFunctions {
@@ -221,7 +284,21 @@ func TestReschedulePolicy_Review_RecommendedInterval(t *testing.T) {
 				continue
 			}
 			policy.Interval = max(recommended, ReschedulePolicyMinInterval)
-			must.NoError(t, policy.Validate(), must.Sprintf("%s with %d attempts, interval %v", function, attempts, policy.Interval))
+			what := must.Sprintf("%s with %d attempts, interval %v", function, attempts, policy.Interval)
+			must.NoError(t, policy.Validate(), what)
+
+			made, now := 0, time.Unix(1_700_000_000, 0).UTC()
+			var events []*RescheduleEvent
+			for ; made < attempts; made++ {
+				a := reviewAlloc(policy, now, events...)
+				at, ok := a.NextRescheduleTime()
+				if !ok {
+					break
+				}
+				events = append(events, NewRescheduleEvent(at.UnixNano(), "prev", "node", a.NextDelay()))
+				now = at
+			}
+			must.Eq(t, attempts, made, what)
 		}
 	}
 }

@@ -853,10 +853,10 @@ func (w *deploymentWatcher) shouldFail() (fail, rollback bool, err error) {
 	for tg := range d.TaskGroups {
 		// If we are in a canary state we fail if there aren't enough healthy
 		// allocs to satisfy DesiredCanaries. (Norca) Only those that still run
-		// count; a group that had enough has its deadline from the time when
-		// one was gone.
+		// count. The deadline is the one of the state: an allocation may have
+		// got healthy just before the old one, or one that was may be gone.
 		p := progress[tg]
-		if p.enough || p.hadEnough && w.now().Before(p.deadline) {
+		if p.enough || !p.deadline.IsZero() && w.now().Before(p.deadline) {
 			continue
 		}
 
@@ -932,9 +932,6 @@ type groupProgress struct {
 	// promotion, and allocations after it.
 	enough bool
 
-	// hadEnough is whether so many got healthy, but some of them are gone.
-	hadEnough bool
-
 	// deadline is when the next allocation has to be healthy, zero for never.
 	deadline time.Time
 }
@@ -984,9 +981,8 @@ func deploymentProgress(snap *state.StateSnapshot, d *structs.Deployment) (map[s
 			need = dstate.DesiredCanaries
 		}
 		p := groupProgress{
-			enough:    healthy[name] >= need,
-			hadEnough: dstate.HealthyAllocs >= need,
-			deadline:  dstate.RequireProgressBy,
+			enough:   healthy[name] >= need,
+			deadline: dstate.RequireProgressBy,
 		}
 		if at, ok := gone[name]; ok && !p.deadline.IsZero() {
 			if since := at.Add(dstate.ProgressDeadline); since.After(p.deadline) {

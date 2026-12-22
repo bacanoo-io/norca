@@ -114,10 +114,24 @@ func TestPlacementFailures(t *testing.T) {
 		f.addFailed(first, add, true, true)
 		_, try := f.nodesToTry(first, false, add, false)
 		must.False(t, try)
+		must.True(t, f.needsAllNodes(second, false, add, false))
 		_, try = f.nodesToTry(second, false, add, false)
 		must.True(t, try)
 
+		// but not without a limit
+		for i := range maxVolumeRetries {
+			other := kind("")
+			other.name = fmt.Sprintf("web[%d]", i+10)
+			f.addFailed(other, add, true, true)
+		}
+		_, try = f.nodesToTry(second, false, add, false)
+		must.False(t, try)
+		nodes, try := f.nodesToTry(second, false, running, false)
+		must.True(t, try)
+		must.Eq(t, []string{"n1"}, nodes)
+
 		// When every node lacked room only, there is none for the others
+		f = &placementFailures{}
 		f.addFailed(second, add, true, false)
 		third := kind("")
 		third.name = "web[2]"
@@ -326,23 +340,195 @@ func TestServiceSched_UpdateFitsNowhere(t *testing.T) {
 	must.Eq(t, 1, eval.QueuedAllocations["web"])
 }
 
-// Only the last of nine allocations fits in its new version, on a node of its own rack,
-// which no other one may use. Five updates of an evaluation are tried on all nodes after
-// the first failure; it is not always the same ones, so its turn comes.
-func TestServiceSched_UpdateTurnsTheOrder(t *testing.T) {
+// Only the last allocation fits in its new version, on a node of its own rack, which no
+// other one may use. A few updates of an evaluation are tried on all nodes after the
+// first failure. They are not always the same ones, so its turn comes, whatever
+// max_parallel and the number of allocations are, and also behind another group.
+func TestServiceSched_UpdateGetsItsTurn(t *testing.T) {
 	ci.Parallel(t)
-	h, job := updateCase(t, []int64{700, 700, 700, 700, 700, 700, 700, 700, 700}, 1,
-		&structs.Constraint{Operand: structs.ConstraintDistinctProperty, LTarget: "${meta.rack}"})
-	large := mock.Node()
-	large.Meta["rack"] = "8"
-	must.NoError(t, large.ComputeClass())
-	must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), large))
-	for range 9 {
-		replProcess(t, h, job, structs.EvalTriggerQueuedAllocs)
-		if updated := rvLive(t, h, job)[job.Version]; len(updated) > 0 {
-			must.Eq(t, []int{8}, updated)
-			return
+	for _, groups := range []int{1, 2} {
+		for maxParallel := 1; maxParallel <= 5; maxParallel++ {
+			for count := 2; count <= 13; count++ {
+				t.Run(fmt.Sprintf("groups %d max_parallel %d count %d", groups, maxParallel, count), func(t *testing.T) {
+					h, job := turnCase(t, groups, count, maxParallel)
+					for range 60 {
+						replProcess(t, h, job, structs.EvalTriggerQueuedAllocs)
+						if updated := rvLive(t, h, job)[job.Version]; len(updated) > 0 {
+							must.Eq(t, []int{count - 1}, updated)
+							return
+						}
+					}
+					t.Fatal("not updated in 60 evaluations")
+				})
+			}
 		}
 	}
-	t.Fatal("no allocation was updated")
+}
+
+// turnCase is a cluster with a small node for each allocation of a job, each in a rack of
+// its own, and a large node in the rack of the last allocation of the last group.
+func turnCase(t *testing.T, groups, count, maxParallel int) (*Harness, *structs.Job) {
+	t.Helper()
+	job := rvJob(count, rvUpdate(maxParallel, 0))
+	tg := job.TaskGroups[0]
+	tg.Networks, tg.EphemeralDisk.SizeMB = nil, 10
+	tg.Tasks[0].Resources.CPU, tg.Tasks[0].Resources.MemoryMB, tg.Tasks[0].Resources.Networks = 100, 500, nil
+	if groups == 2 {
+		first := tg.Copy()
+		first.Name = "first"
+		job.TaskGroups = []*structs.TaskGroup{first, tg}
+	}
+	h := NewHarness(t)
+	h.OptimizePlan(true)
+	node := func(rack string, mb int64) *structs.Node {
+		n := mock.Node()
+		n.Meta["rack"], n.NodeResources.Memory.MemoryMB = rack, mb
+		n.ReservedResources, n.Reserved = nil, nil
+		must.NoError(t, n.ComputeClass())
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+		return n
+	}
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	for _, tg := range job.TaskGroups {
+		for i := range count {
+			n := node(fmt.Sprintf("%s-%d", tg.Name, i), 700)
+			rvUpsert(t, h, rvAlloc(job, i, func(a *structs.Allocation) {
+				a.NodeID, a.TaskGroup, a.Name = n.ID, tg.Name, structs.AllocName(job.ID, tg.Name, uint(i))
+				a.AllocatedResources = &structs.AllocatedResources{Tasks: map[string]*structs.AllocatedTaskResources{
+					"web": {Cpu: structs.AllocatedCpuResources{CpuShares: 100}, Memory: structs.AllocatedMemoryResources{MemoryMB: 500}},
+				}}
+			}))
+		}
+	}
+	node(fmt.Sprintf("web-%d", count-1), 4000)
+	next := job.Copy()
+	next.Constraints = append(next.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctProperty, LTarget: "${meta.rack}"})
+	for _, tg := range next.TaskGroups {
+		tg.Tasks[0].Resources.MemoryMB = 1000
+	}
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+	stored, err := h.State.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	return h, stored
+}
+
+// volumeCase is a cluster of nodes with a CSI plugin, and a job whose group has a volume
+// for each allocation. The volumes are made by the caller.
+func volumeCase(t testing.TB, nodes, count int, kind string) (*Harness, *structs.Job) {
+	t.Helper()
+	h := NewHarness(t)
+	h.OptimizePlan(true)
+	for range nodes {
+		n := mock.Node()
+		n.CSINodePlugins = map[string]*structs.CSIInfo{"plugin": {PluginID: "plugin", Healthy: true, NodeInfo: &structs.CSINodeInfo{MaxVolumes: 1000}}}
+		n.HostVolumes = map[string]*structs.ClientHostVolumeConfig{"other": {Name: "other", Path: "/other"}}
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+	}
+	job := rvJob(count)
+	tg := job.TaskGroups[0]
+	tg.Networks, tg.EphemeralDisk.SizeMB = nil, 10
+	tg.Tasks[0].Resources.CPU, tg.Tasks[0].Resources.MemoryMB, tg.Tasks[0].Resources.Networks = 10, 10, nil
+	tg.Volumes = map[string]*structs.VolumeRequest{"data": {
+		Name: "data", Type: kind, Source: "data", PerAlloc: true,
+		AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
+	}}
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	stored, err := h.State.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	return h, stored
+}
+
+func volumeCreate(t testing.TB, h *Harness, plugin string, indexes ...int) {
+	t.Helper()
+	var volumes []*structs.CSIVolume
+	for _, i := range indexes {
+		v := structs.NewCSIVolume(fmt.Sprintf("data[%d]", i), h.NextIndex())
+		v.PluginID, v.Namespace = plugin, structs.DefaultNamespace
+		v.AccessMode, v.AttachmentMode = structs.CSIVolumeAccessModeSingleNodeWriter, structs.CSIVolumeAttachmentModeFilesystem
+		volumes = append(volumes, v)
+	}
+	must.NoError(t, h.State.UpsertCSIVolume(h.NextIndex(), volumes))
+}
+
+// Each allocation has a volume of its own, and most of them do not exist. Those with a
+// volume are placed at once, and the failure says which volume was missing first.
+func TestServiceSched_ManyMissingVolumes(t *testing.T) {
+	ci.Parallel(t)
+	const count = 200
+	t.Run("csi", func(t *testing.T) {
+		h, job := volumeCase(t, 3, count, structs.VolumeTypeCSI)
+		volumeCreate(t, h, "plugin", 77, 150, 199)
+		replProcess(t, h, job, structs.EvalTriggerJobRegister)
+		must.Eq(t, map[uint64][]int{job.Version: {77, 150, 199}}, rvLive(t, h, job))
+		metric := h.Evals[0].FailedTGAllocs["web"]
+		must.Eq(t, map[string]int{"missing CSI Volume data[0]": 3}, metric.ConstraintFiltered)
+		must.Eq(t, count-4, metric.CoalescedFailures)
+	})
+	t.Run("host", func(t *testing.T) {
+		h, job := volumeCase(t, 3, count, structs.VolumeTypeHost)
+		n := mock.Node()
+		n.HostVolumes = map[string]*structs.ClientHostVolumeConfig{}
+		for _, i := range []int{77, 150, 199} {
+			name := fmt.Sprintf("data[%d]", i)
+			n.HostVolumes[name] = &structs.ClientHostVolumeConfig{Name: name, Path: "/data"}
+		}
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+		replProcess(t, h, job, structs.EvalTriggerJobRegister)
+		must.Eq(t, map[uint64][]int{job.Version: {77, 150, 199}}, rvLive(t, h, job))
+		metric := h.Evals[0].FailedTGAllocs["web"]
+		must.Eq(t, map[string]int{FilterConstraintHostVolumes: 4}, metric.ConstraintFiltered)
+		must.Eq(t, count-4, metric.CoalescedFailures)
+	})
+}
+
+// The volumes exist, but no node has the plugin of most of them. Not all of these are
+// tried in one evaluation, and the ones that can be placed all are after a few.
+func TestServiceSched_ManyVolumesWithoutPlugin(t *testing.T) {
+	ci.Parallel(t)
+	h, job := volumeCase(t, 3, 200, structs.VolumeTypeCSI)
+	var without []int
+	for i := range 200 {
+		if i != 77 && i != 150 && i != 199 {
+			without = append(without, i)
+		}
+	}
+	volumeCreate(t, h, "none", without...)
+	volumeCreate(t, h, "plugin", 77, 150, 199)
+	for range 60 {
+		replProcess(t, h, job, structs.EvalTriggerQueuedAllocs)
+		must.NotNil(t, h.Evals[len(h.Evals)-1].FailedTGAllocs["web"])
+		if len(rvLive(t, h, job)[job.Version]) == 3 {
+			break
+		}
+	}
+	must.Eq(t, map[uint64][]int{job.Version: {77, 150, 199}}, rvLive(t, h, job))
+}
+
+// BenchmarkServiceSched_VolumesNotFound is one evaluation of a job with 1000
+// allocations, each with a volume that it cannot use, on 1000 nodes.
+func BenchmarkServiceSched_VolumesNotFound(b *testing.B) {
+	for _, name := range []string{"csi missing", "host missing", "csi without plugin"} {
+		b.Run(name, func(b *testing.B) {
+			kind := structs.VolumeTypeCSI
+			if name == "host missing" {
+				kind = structs.VolumeTypeHost
+			}
+			h, job := volumeCase(b, 1000, 1000, kind)
+			if name == "csi without plugin" {
+				all := make([]int, 1000)
+				for i := range all {
+					all[i] = i
+				}
+				volumeCreate(b, h, "none", all...)
+			}
+			for b.Loop() {
+				eval := &structs.Evaluation{
+					Namespace: job.Namespace, ID: uuid.Generate(), JobID: job.ID, Priority: job.Priority,
+					TriggeredBy: structs.EvalTriggerJobRegister, Status: structs.EvalStatusPending, Type: job.Type,
+				}
+				must.NoError(b, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+				must.NoError(b, h.Process(NewServiceScheduler, eval))
+			}
+		})
+	}
 }

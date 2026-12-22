@@ -326,6 +326,45 @@ func (a allocSet) filterByFailedBefore(job *structs.Job) allocSet {
 	return before
 }
 
+// filterByFailedUnreplaced returns the allocations of the set that failed and have no
+// replacement yet, without those that are stopped (Norca).
+func (a allocSet) filterByFailedUnreplaced() allocSet {
+	failed := make(allocSet)
+	for id, alloc := range a {
+		if alloc.ClientStatus == structs.AllocClientStatusFailed && !alloc.ServerTerminalStatus() && alloc.NextAllocation == "" {
+			failed[id] = alloc
+		}
+	}
+	return failed
+}
+
+// filterByFinishedAway returns the allocations of a batch job that were replaced while
+// their client was disconnected, and that did their work all the same, and those that
+// were placed for them and are not stopped yet (Norca). When one of these did the work
+// too, it has the place, and nothing is returned for it.
+func (a allocSet) filterByFinishedAway() (finished, again allocSet) {
+	finished, again = make(allocSet), make(allocSet)
+	for id, alloc := range a {
+		if alloc.ClientStatus != structs.AllocClientStatusComplete || alloc.ServerTerminalStatus() || alloc.NextAllocation == "" ||
+			!alloc.NeedsToReconnect() || !alloc.RanSuccessfully() {
+			continue
+		}
+		chain := replacementChain(alloc, a)
+		if slices.ContainsFunc(chain, func(next *structs.Allocation) bool {
+			return next.ClientStatus == structs.AllocClientStatusComplete && next.RanSuccessfully()
+		}) {
+			continue
+		}
+		finished[id] = alloc
+		for _, next := range chain {
+			if !next.ServerTerminalStatus() {
+				again[next.ID] = next
+			}
+		}
+	}
+	return finished, again
+}
+
 // filterByIndexBelow returns the allocations of the set that have an index below
 // limit (Norca).
 func (a allocSet) filterByIndexBelow(limit int) allocSet {
