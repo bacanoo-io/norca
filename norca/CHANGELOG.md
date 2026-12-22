@@ -380,6 +380,8 @@ BUG FIXES:
 
 * scaling: `target-value`, `threshold` and `backlog` no longer ask for one instance too many when the result is a whole number: 10 percent more than 100 is 110, not 111. With `threshold = 0` a steady load could make the count go up and down by one for ever.
 
+* scaling: a custom object whose scale lies outside `min` and `max` of its policy is brought within them also while the checks ask for no change. It stayed as it was until a check asked for another count.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

@@ -485,6 +485,17 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 	logger.Debug("calculated scaling target", "desired", t.desired, "running", t.status.Count,
 		"to", action.Count, "reason", action.Reason, "meta", action.Meta)
 
+	// Checks that ask for no change keep the count, but within the bounds: a
+	// custom object can be scaled past them by hand, and the bounds of a
+	// policy can change. The demand loop does it for a node group.
+	if check != "" && action.Direction == sdk.ScaleDirectionNone && !c.isNodeGroup() {
+		action.Count = t.desired
+		action.CapCount(c.policy.Min, c.policy.Max)
+		if action.Count != t.desired {
+			action.Direction = sdk.ScaleDirectionUp // corrected below
+		}
+	}
+
 	if !scalingNeeded(action, t.desired) {
 		logger.Debug("skipping scaling, no action needed")
 		return nil

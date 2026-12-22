@@ -670,7 +670,6 @@ func TestReviewScaling_CountBelowMinimum(t *testing.T) {
 	must.Eq(t, int64(5), reqs[0].Replicas)
 
 	t.Run("at the target", func(t *testing.T) {
-		reviewRed(t, "SR8-009", "a count outside the bounds stays while the checks ask for no change")
 		h, objects := newObjectHarness(t)
 		h.updatePolicy(func(p *structs.ScalingPolicy) { p.Min = 5 })
 		h.apm.value = 50
@@ -678,6 +677,15 @@ func TestReviewScaling_CountBelowMinimum(t *testing.T) {
 		reqs := objects.requests()
 		must.Len(t, 1, reqs)
 		must.Eq(t, int64(5), reqs[0].Replicas)
+	})
+	t.Run("at the target above the maximum", func(t *testing.T) {
+		h, objects := newObjectHarness(t)
+		h.updatePolicy(func(p *structs.ScalingPolicy) { p.Min, p.Max = 0, 1 })
+		h.apm.value = 50
+		must.NoError(t, h.evaluate())
+		reqs := objects.requests()
+		must.Len(t, 1, reqs)
+		must.Eq(t, int64(1), reqs[0].Replicas)
 	})
 }
 
