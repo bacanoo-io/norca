@@ -106,7 +106,7 @@ node { policy = "read" }`),
 	got, err = streams("nodes")
 	must.NoError(t, err)
 	must.Len(t, 3, got)
-	must.Eq(t, cdcLeafStream{name: admin, subjects: []string{"norca.admin.global.*.Node"}}, got[2])
+	must.Eq(t, cdcLeafStream{name: admin, subjects: []string{"norca.admin.global.*.Node", "norca.admin.global.*.Rebalance"}}, got[2])
 
 	// A management token: every change stream, with a consumer of the admin
 	// events too.
