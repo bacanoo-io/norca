@@ -412,6 +412,8 @@ BUG FIXES:
 
 * scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
 
+* scheduler: A scale down keeps the indexes 0 to count - 1. When an allocation migrated or was lost at the same time, it was the one that stopped, and an allocation with a higher index stayed. An allocation that failed still stops first
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.

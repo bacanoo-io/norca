@@ -1028,18 +1028,21 @@ func TestReconciler_LostNode_ScaleDown(t *testing.T) {
 	assertResults(t, r, &resultExpectation{
 		createDeployment:  nil,
 		deploymentUpdates: nil,
-		place:             0,
+		place:             2,
 		inplace:           0,
-		stop:              5,
+		stop:              7,
 		desiredTGUpdates: map[string]*structs.DesiredUpdates{
 			job.TaskGroups[0].Name: {
-				Stop:   5,
-				Ignore: 5,
+				Place:  2,
+				Stop:   7,
+				Ignore: 3,
 			},
 		},
 	})
 
-	assertNamesHaveIndexes(t, intRange(0, 1, 7, 9), stopResultsToNames(r.stop))
+	// (Norca) The lost ones are replaced, so that the indexes are 0 to 4
+	assertNamesHaveIndexes(t, intRange(0, 1, 5, 9), stopResultsToNames(r.stop))
+	assertNamesHaveIndexes(t, intRange(0, 1), placeResultsToNames(r.place))
 }
 
 // Tests the reconciler properly handles draining nodes with allocations
@@ -1187,21 +1190,22 @@ func TestReconciler_DrainNode_ScaleDown(t *testing.T) {
 	assertResults(t, r, &resultExpectation{
 		createDeployment:  nil,
 		deploymentUpdates: nil,
-		place:             1,
+		place:             3,
 		inplace:           0,
-		stop:              3,
+		stop:              5,
 		desiredTGUpdates: map[string]*structs.DesiredUpdates{
 			job.TaskGroups[0].Name: {
-				Migrate: 1,
+				Migrate: 3,
 				Stop:    2,
-				Ignore:  7,
+				Ignore:  5,
 			},
 		},
 	})
 
-	assertNamesHaveIndexes(t, intRange(0, 2), stopResultsToNames(r.stop))
-	assertNamesHaveIndexes(t, intRange(0, 0), placeResultsToNames(r.place))
-	assertPlaceResultsHavePreviousAllocs(t, 1, r.place)
+	// (Norca) All three migrate, so that the indexes are 0 to 7
+	assertNamesHaveIndexes(t, intRange(0, 2, 8, 9), stopResultsToNames(r.stop))
+	assertNamesHaveIndexes(t, intRange(0, 2), placeResultsToNames(r.place))
+	assertPlaceResultsHavePreviousAllocs(t, 3, r.place)
 	// These should not have the reschedule field set
 	assertPlacementsAreRescheduled(t, 0, r.place)
 }

@@ -577,7 +577,8 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// include stopped allocations.
 	isCanarying := hasUnpromotedCanaries(dstate)
 	heldBefore := a.heldStops
-	stop := a.computeStop(tg, nameIndex, untainted, migrate, rescheduleNow, lost, canaries, isCanarying, lostLaterEvals)
+	stop := a.computeStop(tg, nameIndex, untainted, migrate, rescheduleNow, lost, canaries,
+		lost.difference(replacedLost).union(held), isCanarying, lostLaterEvals)
 	heldStops := a.heldStops - heldBefore
 
 	desiredChanges.Stop += uint64(len(stop) - heldStops)
@@ -1197,8 +1198,13 @@ func (a *allocReconciler) isDeploymentComplete(groupName string, untainted, dest
 // computeStop returns the set of allocations that are marked for stopping given
 // the group definition, the set of allocations in various states and whether we
 // are canarying.
+//
+// (Norca) The indexes of the group are 0 to count - 1 after it: an allocation that
+// migrates keeps its place, and so does a lost one that is replaced now or when its
+// client has stopped it (the set replaced). Only one that failed goes before those
+// that run, because its replacement may never run.
 func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *allocNameIndex,
-	untainted, migrate, rescheduleNow, lost, canaries allocSet, isCanarying bool, followupEvals map[string]string) allocSet {
+	untainted, migrate, rescheduleNow, lost, canaries, replaced allocSet, isCanarying bool, followupEvals map[string]string) allocSet {
 
 	// Mark all lost allocations for stop.
 	var stop allocSet
@@ -1228,6 +1234,7 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 	if isCanarying {
 		untainted = untainted.difference(canaries)
 		due = due.difference(canaries)
+		replaced = replaced.difference(canaries)
 	}
 
 	// Remove disconnected allocations so they won't be stopped
@@ -1241,7 +1248,14 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 	// the next set of stops, the untainted set equals the new group count,
 	// which results is missing one removal. The duplicate alloc index is
 	// corrected in `computePlacements`
+	names := untainted.union(migrate, due).nameSet()
 	remove := len(untainted) + len(migrate) + len(due) - group.Count
+	for _, alloc := range replaced.filterByIndexBelow(group.Count) {
+		if _, taken := names[alloc.Name]; !taken {
+			names[alloc.Name] = struct{}{}
+			remove++
+		}
+	}
 	if remove <= 0 {
 		return stop
 	}
@@ -1293,63 +1307,25 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 		}
 	}
 
-	// Prefer selecting from the migrating set before stopping existing allocs;
-	// not while the gate holds the stops, so that the migrations are not
-	// held with them (Norca, re-review finding N3).
-	if len(migrate) != 0 && !a.gateHold {
-		migratingNames := newAllocNameIndex(a.jobID, group.Name, group.Count, migrate)
-		removeNames := migratingNames.Highest(uint(remove))
-		for _, alloc := range migrate.stopOrder() {
-			if _, match := removeNames[alloc.Name]; !match {
-				continue
-			}
-			a.result.stop = append(a.result.stop, allocStopResult{
-				alloc:             alloc,
-				statusDescription: allocNotNeeded,
-			})
-			delete(migrate, alloc.ID)
-			stop[alloc.ID] = alloc
-			nameIndex.UnsetIndex(alloc.Index())
-
-			remove--
-			if remove == 0 {
-				return stop
-			}
-		}
+	// (Norca) Then the allocations above the count go, then those that share their
+	// index with another one, and the highest indexes last. The migrating ones are
+	// left out while the gate holds the stops, so that the migrations are not
+	// held with them (re-review finding N3).
+	candidates := untainted
+	if !a.gateHold {
+		candidates = untainted.union(migrate)
 	}
-
-	// Select the allocs with the highest count to remove
-	removeNames := nameIndex.Highest(uint(remove))
-	for _, alloc := range untainted.stopOrder() {
-		if _, ok := removeNames[alloc.Name]; ok {
-			stop[alloc.ID] = alloc
-			a.result.stop = append(a.result.stop, allocStopResult{
-				alloc:             alloc,
-				statusDescription: allocNotNeeded,
-			})
-			delete(untainted, alloc.ID)
-
-			remove--
-			if remove == 0 {
-				return stop
-			}
-		}
-	}
-
-	// It is possible that we didn't stop as many as we should have if there
-	// were allocations with duplicate names.
-	for _, alloc := range untainted.stopOrder() {
+	for _, alloc := range candidates.surplusOrder(group.Count)[:min(remove, len(candidates))] {
 		stop[alloc.ID] = alloc
 		a.result.stop = append(a.result.stop, allocStopResult{
 			alloc:             alloc,
 			statusDescription: allocNotNeeded,
 		})
 		delete(untainted, alloc.ID)
-
-		remove--
-		if remove == 0 {
-			return stop
+		if !a.gateHold {
+			delete(migrate, alloc.ID)
 		}
+		nameIndex.UnsetIndex(alloc.Index())
 	}
 
 	return stop

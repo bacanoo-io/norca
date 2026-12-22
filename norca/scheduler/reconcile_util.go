@@ -258,6 +258,28 @@ func (a allocSet) stopOrder() []*structs.Allocation {
 	return allocs
 }
 
+// surplusOrder returns the allocations of the set in the order in which a scale
+// down to count stops them: those with an index above the count, then those that
+// are not the oldest one of their index, then the rest (Norca).
+func (a allocSet) surplusOrder(count int) []*structs.Allocation {
+	var above, double, rest []*structs.Allocation
+	seen := make(map[uint]bool, len(a))
+	for _, alloc := range a.nameOrder() {
+		switch index := alloc.Index(); {
+		case int(index) >= count:
+			above = append(above, alloc)
+		case seen[index]:
+			double = append(double, alloc)
+		default:
+			seen[index] = true
+			rest = append(rest, alloc)
+		}
+	}
+	order := slices.Concat(rest, double, above)
+	slices.Reverse(order)
+	return order
+}
+
 // filterByUnplaced returns the allocations of the set that were stopped because
 // they were lost or had to migrate, and that no other one replaced, since no node
 // had room (Norca). It is by name, as only the newest one of a name can miss its

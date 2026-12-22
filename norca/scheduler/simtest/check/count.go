@@ -120,7 +120,8 @@ func Updates(before, after *Cluster, job *structs.Job) []Violation {
 // once more on this very state. Then
 //
 //   - each group has its count, with the names 0 to count-1, each once, all of
-//     the current version of the job;
+//     the current version of the job. A higher index may stay for a lower one that
+//     failed, or that had no room before the count went down;
 //   - what is missing is missing for a reason: no node can take it without
 //     stopping something, and a blocked evaluation waits for the room;
 //   - a system job is on every node that offers itself, or a blocked evaluation
@@ -184,7 +185,7 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 
 	live := c.LiveOf(job.Namespace, job.ID, tg.Name)
 	names := map[int]int{}
-	var old []*structs.Allocation
+	var old, above []*structs.Allocation
 	for _, a := range live {
 		if a.Job.Version != job.Version {
 			old = append(old, a)
@@ -197,10 +198,20 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 		}
 		names[index]++
 		if index < 0 || index >= tg.Count {
-			add("index", "%s is live, the count is %d", a.Name, tg.Count)
+			above = append(above, a)
 		} else if names[index] == 2 {
 			add("names", "%s is live more than once", a.Name)
 		}
+	}
+
+	excused := 0
+	for index := range tg.Count {
+		if names[index] == 0 && c.leftOut(job, tg, index) {
+			excused++
+		}
+	}
+	for _, a := range above[min(excused, len(above)):] {
+		add("index", "%s is live, the count is %d", a.Name, tg.Count)
 	}
 
 	finished, gaveUp := c.done(job, tg)
@@ -229,6 +240,20 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 		}
 	}
 	return out
+}
+
+// leftOut returns whether an index of the group may be missing while a higher one
+// is live: its last allocation failed and was stopped as one too many, or it was
+// stopped before the job changed, when nothing could replace it.
+func (c *Cluster) leftOut(job *structs.Job, tg *structs.TaskGroup, index int) bool {
+	var last *structs.Allocation
+	for _, a := range c.Allocs {
+		if a.Namespace == job.Namespace && a.JobID == job.ID && a.TaskGroup == tg.Name && int(a.Index()) == index &&
+			(last == nil || a.CreateIndex > last.CreateIndex) {
+			last = a
+		}
+	}
+	return last != nil && (last.ClientStatus == "failed" || c.Stopped[last.ID])
 }
 
 // Unwatched is a node on which a group of a system job is missing, or old, while

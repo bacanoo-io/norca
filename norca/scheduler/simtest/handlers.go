@@ -220,6 +220,9 @@ func jobRegister(s *Sim, e Event) error {
 	}
 	// The same job again makes an evaluation, but no version
 	if old == nil || old.SpecChanged(j) {
+		if err := s.jobChanges(j.Namespace, j.ID); err != nil {
+			return err
+		}
 		if err := s.State.UpsertJob(structs.JobRegisterRequestType, s.Next(), nil, j); err != nil {
 			return err
 		}
@@ -232,6 +235,9 @@ func jobScale(s *Sim, e Event) error {
 	j := s.Job(e.Name)
 	if j == nil || j.LookupTaskGroup(e.Group) == nil || j.LookupTaskGroup(e.Group).Count == e.Count {
 		return nil
+	}
+	if err := s.jobChanges(j.Namespace, j.ID); err != nil {
+		return err
 	}
 	job, err := s.State.ScaleJob(structs.JobRegisterRequestType, s.Next(), j.Namespace, j.ID, e.Group, e.Count, time.Now().UnixNano())
 	if err != nil {

@@ -115,6 +115,10 @@ type Cluster struct {
 	// noted it: the state may have it wrong.
 	Lost map[string]Moment
 
+	// Stopped holds the allocations that the servers had stopped already when
+	// their job changed. The caller noted it.
+	Stopped map[string]bool
+
 	// Region is the region of the servers.
 	Region string
 }

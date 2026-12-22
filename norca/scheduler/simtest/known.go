@@ -218,12 +218,6 @@ func OpenFindings() []Finding {
 			},
 		},
 		{
-			ID:      "SR5-008",
-			What:    "a scale down beside a migration or a lost node keeps an index above the count",
-			Kinds:   []string{"P9/index"},
-			Applies: func(*Sim, check.Violation) bool { return true },
-		},
-		{
 			ID:    "SR0-014",
 			What:  "preemption may evict the neighbour that a required colocate rule needs",
 			Kinds: []string{"P8/plan"},
