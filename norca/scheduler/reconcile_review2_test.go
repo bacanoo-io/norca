@@ -433,6 +433,33 @@ func TestReconciler_Review_FailedOnReturn(t *testing.T) {
 			failed.DesiredDescription = allocRescheduled
 			r = rvCase{job: v2, deployment: tc.deployment, allocs: append(allocs, tc.more...)}.run(t)
 			must.Eq(t, []int{2}, rvPlaced(r))
+
+			// It was away once before: its replacement was stopped then
+			replacement := rvAlloc(v1, 2, func(a *structs.Allocation) {
+				a.CreateIndex = failed.CreateIndex + 10
+				a.CreateTime = time.Now().Add(-29 * time.Minute).UnixNano()
+				a.PreviousAllocation = failed.ID
+				a.DesiredStatus = structs.AllocDesiredStatusStop
+				a.DesiredDescription = allocReconnected
+				a.ClientStatus = structs.AllocClientStatusComplete
+			})
+			failed.NextAllocation = replacement.ID
+			state := func(status string, ago time.Duration) *structs.AllocState {
+				return &structs.AllocState{Field: structs.AllocStateFieldClientStatus, Value: status, Time: time.Now().Add(-ago)}
+			}
+			failed.AllocStates = []*structs.AllocState{
+				state(structs.AllocClientStatusUnknown, 30*time.Minute),
+				state(structs.AllocClientStatusRunning, 20*time.Minute),
+				state(structs.AllocClientStatusUnknown, time.Minute),
+			}
+			allocs = append(allocs, replacement)
+			r = rvCase{job: v2, deployment: tc.deployment, allocs: append(allocs, tc.more...)}.run(t)
+			must.Eq(t, []int{2}, rvPlaced(r))
+			failed.DesiredStatus = structs.AllocDesiredStatusRun
+			r = rvCase{job: v2, deployment: tc.deployment, allocs: append(allocs, tc.more...)}.run(t)
+			must.Eq(t, []int{2}, rvStopped(r))
+			must.Eq(t, []int{2}, rvPlaced(r))
+			must.Eq(t, failed, r.place[0].previousAlloc)
 		})
 	}
 }
