@@ -4,6 +4,7 @@
 package rebalancer
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -242,8 +243,36 @@ func TestReconcile_BlockedWorkUnits(t *testing.T) {
 		c.waits("eleventh", 3500, 500, priority(40), nowhere, inDatacenters("dc1"))
 		c.start()
 		states := workStates(c.pass())
-		must.Eq(t, "no_fit, , 1 nodes checked, ${meta.rack} = none (1)", states["both"])
+		must.Eq(t, "no_fit, , 1 nodes checked, ${meta.rack} = none (1); not checked in 1 unit: "+reasonWorkLimit, states["both"])
 		must.Eq(t, "not_checked, , a pass checks only 10 works of a unit, this one in another pass", states["eleventh"])
+	})
+
+	t.Run("no_fit and a skipped unit", func(t *testing.T) {
+		c := twoWaitingUnits(t)
+		c.addNode("e-1", "default", "dc3")
+		c.addNode("f-1", "default", "dc4")
+		c.addNode("g-1", "other", "dc3")
+		c.waits("one", 3500, 500, nowhere, inDatacenters("dc1", "dc3"))
+		c.waits("two", 3500, 500, nowhere, inDatacenters("*"))
+		c.start()
+		states := workStates(c.pass())
+		const skipped = "unit default/dc3 is skipped: 1 schedulable nodes, fewer than min_pool_nodes 3"
+		must.Eq(t, "no_fit, , 1 nodes checked, ${meta.rack} = none (1); not checked in 1 unit: "+skipped, states["one"])
+		must.Eq(t, "no_fit, , 2 nodes checked, ${meta.rack} = none (2); not checked in 2 units: "+skipped, states["two"])
+	})
+
+	// The better drain of b-1 for "big" makes that of a-1 needless.
+	t.Run("the plan of the unit is dropped", func(t *testing.T) {
+		c := twoWaitingUnits(t)
+		c.waits("big", 3500, 500, both, priority(90))
+		c.waits("in-a", 3500, 500, inDatacenters("dc1"))
+		c.waits("in-b", 3500, 500, inDatacenters("dc2"))
+		c.start()
+		st := c.pass()
+		c.wantStarts("b-1")
+		states := workStates(st)
+		must.Eq(t, "not_checked, , the search of its unit ended with default/big/big@0, which gets no drain there: this one in another pass", states["in-a"])
+		must.Eq(t, "not_checked, , default/big/big@0 comes first in its unit", states["in-b"])
 	})
 
 	t.Run("the budget of the pass", func(t *testing.T) {
@@ -278,6 +307,105 @@ func TestReconcile_BlockedWorkUnits(t *testing.T) {
 	})
 }
 
+// TestReconcile_BlockedWorkHeldReason checks what the status tells about the node
+// that holds a work.
+func TestReconcile_BlockedWorkHeldReason(t *testing.T) {
+	ci.Parallel(t)
+
+	canceled := func(c *ctlHarness) {
+		c.advance(time.Hour)
+		c.pass()
+		must.Len(c.t, 1, c.applier.CallsOf("CancelDrain"))
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(c *ctlHarness)
+		want   string
+	}{
+		{name: "running", change: func(*ctlHarness) {}, want: "the drain for it runs"},
+		{name: "complete", change: func(c *ctlHarness) { c.completeDrain("n-1") }, want: "the node was drained for it"},
+		{name: "canceled", change: canceled, want: "the drain for it was canceled: drain_timeout 1h0m0s exceeded"},
+		{
+			name: "canceled, not eligible",
+			change: func(c *ctlHarness) {
+				canceled(c)
+				c.setEligibility("n-1", structs.NodeSchedulingIneligible)
+			},
+			want: "the drain for it was canceled: drain_timeout 1h0m0s exceeded; the node is not eligible",
+		},
+		{
+			name: "the node shuts down",
+			change: func(c *ctlHarness) {
+				c.completeDrain("n-1")
+				c.selfDrain("n-1")
+			},
+			want: "the node was drained for it, but is not eligible",
+		},
+		{
+			name: "the node is back after a shutdown",
+			change: func(c *ctlHarness) {
+				c.completeDrain("n-1")
+				c.selfDrain("n-1")
+				c.completeDrain("n-1")
+				c.setEligibility("n-1", structs.NodeSchedulingEligible)
+			},
+			want: "the node was drained for it",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCtlHarness(t)
+			c.cfg.Trigger = TriggerBlocked
+			c.fragmentedUnit("default", "dc1", "n", 1000)
+			c.waits("big", 3500, 500)
+			c.start()
+			c.pass()
+			c.advance(time.Minute)
+			tc.change(c)
+			c.advance(time.Minute)
+
+			must.Eq(t, "held, n-1, "+tc.want, workStates(c.pass())["big"])
+		})
+	}
+}
+
+// TestReconcile_BlockedWorkChecked checks the mark that tells an empty list from
+// one of a pass that did not look.
+func TestReconcile_BlockedWorkChecked(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.Trigger = TriggerBlocked
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.start()
+	must.True(t, c.pass().BlockedWorkChecked, must.Sprint("no work waits"))
+	must.True(t, c.r.Report("s").LastPass.BlockedWorkChecked)
+
+	c = newCtlHarness(t)
+	c.cfg.Trigger = TriggerFragmentation
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.start()
+	must.False(t, c.pass().BlockedWorkChecked, must.Sprint("another trigger"))
+
+	c = newCtlHarness(t)
+	c.cfg.Trigger, c.cfg.Enabled = TriggerBlocked, false
+	c.waits("big", 3500, 500)
+	c.start()
+	st := c.pass()
+	must.True(t, st.Supervising)
+	must.False(t, st.BlockedWorkChecked, must.Sprint("disabled"))
+
+	c = newCtlHarness(t)
+	c.cfg.Trigger = TriggerBlocked
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.waits("big", 3500, 500)
+	c.start()
+	snap, err := c.store.Snapshot()
+	must.NoError(t, err)
+	st, err = c.r.Reconcile(t.Context(), &brokenEvals{StateReader: snap, job: "job-n", err: errors.New("broken")})
+	must.ErrorContains(t, err, "broken")
+	must.False(t, st.BlockedWorkChecked, must.Sprint("a failed pass"))
+}
+
 // TestReconcile_BlockedWorkRows checks the bound of the list.
 func TestReconcile_BlockedWorkRows(t *testing.T) {
 	ci.Parallel(t)
@@ -309,7 +437,7 @@ func TestReport_BlockedWork(t *testing.T) {
 	r.status = &Status{BlockedWork: []BlockedWorkStatus{{
 		Namespace: "ns", JobID: "j", Group: "g", JobVersion: 3, Priority: 70, Since: viewNow,
 		State: "held", NodeID: "n1", NodeName: "node-1", HeldUntil: viewNow.Add(time.Hour), Reason: "why",
-	}}, BlockedWorkDropped: 2}
+	}}, BlockedWorkDropped: 2, BlockedWorkChecked: true}
 
 	p := r.Report("s").LastPass
 

@@ -199,7 +199,7 @@ func TestFormatRebalancerStatus_BlockedWork(t *testing.T) {
 					State: api.RebalancerWorkNoFit, Reason: "4 nodes checked, memory (4)",
 				},
 			},
-			BlockedWorkDropped: 7,
+			BlockedWorkDropped: 7, BlockedWorkChecked: true,
 		},
 	}
 	want := `[bold]Rebalancer[reset]
@@ -256,6 +256,10 @@ None`
 	// None waits.
 	st.LastPass.BlockedWork = nil
 	must.StrContains(t, formatRebalancerStatus(st, false, now), "[bold]Blocked work[reset]\nNone\n")
+
+	// The pass did not look: disabled, or it failed before.
+	st.LastPass.BlockedWorkChecked = false
+	must.StrContains(t, formatRebalancerStatus(st, false, now), "[bold]Blocked work[reset]\nNot looked at in this pass\n")
 
 	st.Config.Trigger = "fragmentation"
 	out = formatRebalancerStatus(st, false, now)

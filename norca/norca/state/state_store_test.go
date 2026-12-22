@@ -2044,6 +2044,56 @@ func TestStateStore_UpdateNodeDrain_SelfDrainCarriesCountedStart(t *testing.T) {
 	must.Eq(t, base.Add(4*time.Hour), afterRebalance.CountedStartedAt, must.Sprint("rebalancer -> self"))
 }
 
+// TestStateStore_UpdateNodeDrain_SelfDrainCarriesBlockedWork checks that a node's
+// own drain carries the blocked work of the counted drain beside its start, and
+// that only a drain of the rebalancer gives one.
+func TestStateStore_UpdateNodeDrain_SelfDrainCarriesBlockedWork(t *testing.T) {
+	ci.Parallel(t)
+
+	store := testStateStore(t)
+	node := mock.Node()
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+	self := structs.SelfDrainAccessor(node.ID)
+	base := time.Unix(1_800_000_000, 0)
+	index := uint64(1000)
+	const work = "default/big/big@3"
+	forWork := map[string]string{structs.DrainMetaRebalance: "true", structs.DrainMetaRebalanceBlockedWork: work}
+
+	for i, tc := range []struct {
+		accessor string
+		meta     map[string]string
+		counted  string // CountedBlockedWork of the drain
+		work     string // LastDrainBlockedWork after it
+		started  int    // the drain the work is from
+	}{
+		{accessor: self},
+		{accessor: structs.RebalancerAccessorID, meta: forWork, work: work, started: 1},
+		{accessor: self, counted: work, work: work, started: 1},
+		{accessor: self, meta: map[string]string{"message": "shutting down"}, counted: work, work: work, started: 1},
+		{accessor: "ops", meta: forWork},
+		{accessor: self},
+		{accessor: structs.RebalancerAccessorID, meta: map[string]string{structs.DrainMetaRebalance: "true"}},
+		{accessor: self},
+	} {
+		at := base.Add(time.Duration(i) * time.Hour)
+		index++
+		must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, index, node.ID,
+			&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}, false, at.Unix(), nil, tc.meta, tc.accessor))
+		index++
+		must.NoError(t, store.BatchUpdateNodeDrain(structs.MsgTypeTestSetup, index, at.Add(time.Minute).Unix(),
+			map[string]*structs.DrainUpdate{node.ID: {MarkEligible: true}}, nil))
+		out, err := store.NodeByID(nil, node.ID)
+		must.NoError(t, err)
+
+		must.Eq(t, tc.counted, out.LastDrain.CountedBlockedWork, must.Sprintf("drain %d", i))
+		key, started := out.LastDrainBlockedWork()
+		must.Eq(t, tc.work, key, must.Sprintf("drain %d", i))
+		if key != "" {
+			must.Eq(t, base.Add(time.Duration(tc.started)*time.Hour), started, must.Sprintf("drain %d", i))
+		}
+	}
+}
+
 // TestStateStore_UpdateNodeDrain_RebalancerGuard checks that a start of a
 // drain by the rebalancer applies only to a node that is not draining, and
 // its cancel only to a node that still drains under its drain: a drain that

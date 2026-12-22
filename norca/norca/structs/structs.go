@@ -2331,6 +2331,13 @@ type DrainMetadata struct {
 	// The state store carries it from drain to drain, so that a shutdown
 	// drain neither starts nor ends the cooldown of the rebalancer.
 	CountedStartedAt time.Time
+
+	// CountedBlockedWork is the blocked work the drain of CountedStartedAt was
+	// started for, the DrainMetaRebalanceBlockedWork of its meta, "" when it was
+	// not the rebalancer's or for no work. It is carried and read as
+	// CountedStartedAt is, so that a shutdown drain does not end the hold of the
+	// work (see LastDrainBlockedWork).
+	CountedBlockedWork string
 }
 
 func (m *DrainMetadata) Copy() *DrainMetadata {

@@ -26,7 +26,7 @@ func TestOperator_RebalancerStatus_BlockedWork(t *testing.T) {
 				"Since": "2026-12-22T10:00:00Z", "State": "held", "NodeID": "n1", "NodeName": "node-1",
 				"HeldUntil": "2026-12-22T16:00:00Z", "Reason": "the drain for it runs"
 			}],
-			"BlockedWorkDropped": 4}}`))
+			"BlockedWorkDropped": 4, "BlockedWorkChecked": true}}`))
 	}))
 	defer srv.Close()
 	client, err := NewClient(&Config{Address: srv.URL})
@@ -38,6 +38,7 @@ func TestOperator_RebalancerStatus_BlockedWork(t *testing.T) {
 	must.Eq(t, "blocked", st.Config.Trigger)
 	must.Eq(t, "default/web/api@3", st.LastPass.Plans[0].BlockedWork)
 	must.Eq(t, 4, st.LastPass.BlockedWorkDropped)
+	must.True(t, st.LastPass.BlockedWorkChecked)
 	since := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	must.Eq(t, []*RebalancerBlockedWork{{
 		Namespace: "default", JobID: "web", Group: "api", JobVersion: 3, Priority: 70, Since: since,

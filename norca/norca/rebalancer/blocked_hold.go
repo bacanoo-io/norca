@@ -16,11 +16,15 @@ const reasonWorkChanged = "not started: since the pass read it, the blocked work
 
 // holdWork sets HeldUntil and HeldBy of the works that a drain was started for
 // already, so that work which stays blocked after its drain does not empty one
-// node after the other. The last drain of a node holds a work when
+// node after the other. The last drain of a node, without the shutdown drains of
+// the node itself (structs.Node.LastDrainBlockedWork), holds a work when
 //
 //   - it is the rebalancer's and its meta names the key of the work;
 //   - it runs, or it started less than the longer of node_cooldown and
 //     drain_timeout ago;
+//   - the node is neither down nor disconnected: its room is gone. It holds the
+//     work again when it comes back in time. A node that is only not eligible
+//     holds: a second drain would take one more node out;
 //   - no allocation of the group was created on the node at or after its start,
 //     whatever became of it. After that the drain did what it was for, and the
 //     group misses another allocation.
@@ -30,8 +34,9 @@ const reasonWorkChanged = "not started: since the pass read it, the blocked work
 //
 // Only the state is read, so that every server comes to the same answer. What
 // replaces the last drain of a node, or removes it, ends its hold: any later
-// drain, an operator who takes the drain over or cancels it, and the end of the
-// node. Of several nodes the one that holds longest counts. nodes are sorted by
+// drain that is not the node's own, an operator who takes the drain over or
+// cancels it, and the end of the node. So a pass does not drain a node that holds
+// a work (notCandidate). Of several nodes the one that holds longest counts. nodes are sorted by
 // ID.
 func (b *viewBuilder) holdWork(nodes []*structs.Node, works []*BlockedWork) error {
 	if len(works) == 0 {
@@ -43,15 +48,17 @@ func (b *viewBuilder) holdWork(nodes []*structs.Node, works []*BlockedWork) erro
 	}
 	hold := max(b.cfg.NodeCooldown, b.cfg.DrainTimeout)
 	for _, n := range nodes {
-		if !ownDrain(n) {
+		key, started := n.LastDrainBlockedWork()
+		w := byKey[key]
+		if w == nil || unreachable(n) {
 			continue
 		}
-		w := byKey[n.LastDrain.Meta[structs.DrainMetaRebalanceBlockedWork]]
-		until := n.LastDrain.StartedAt.Add(hold).UTC()
-		if w == nil || !until.After(w.HeldUntil) || n.DrainStrategy == nil && !b.now.Before(until) {
+		until := started.Add(hold).UTC()
+		runs := n.DrainStrategy != nil && ownDrain(n)
+		if !until.After(w.HeldUntil) || !runs && !b.now.Before(until) {
 			continue
 		}
-		served, err := b.placedSince(n, w)
+		served, err := b.placedSince(n, w, started)
 		if err != nil {
 			return err
 		}
@@ -62,16 +69,21 @@ func (b *viewBuilder) holdWork(nodes []*structs.Node, works []*BlockedWork) erro
 	return nil
 }
 
-// placedSince returns whether an allocation of the group of w was created on n
-// since its last drain started.
-func (b *viewBuilder) placedSince(n *structs.Node, w *BlockedWork) (bool, error) {
+// unreachable returns whether n lost its room for new allocations with its client.
+func unreachable(n *structs.Node) bool {
+	return n.Status == structs.NodeStatusDown || n.Status == structs.NodeStatusDisconnected
+}
+
+// placedSince returns whether an allocation of the group of w was created on n at
+// or after since.
+func (b *viewBuilder) placedSince(n *structs.Node, w *BlockedWork, since time.Time) (bool, error) {
 	allocs, err := b.s.AllocsByNode(nil, n.ID)
 	if err != nil {
 		return false, fmt.Errorf("rebalancer: reading the allocations of node %s: %w", n.ID, err)
 	}
 	return slices.ContainsFunc(allocs, func(a *structs.Allocation) bool {
 		return a.Namespace == w.Namespace && a.JobID == w.JobID && a.TaskGroup == w.Group &&
-			a.CreateTime >= n.LastDrain.StartedAt.UnixNano()
+			a.CreateTime >= since.UnixNano()
 	}), nil
 }
 

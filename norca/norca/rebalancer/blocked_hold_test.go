@@ -268,6 +268,11 @@ func TestBuildView_BlockedWorkHeld(t *testing.T) {
 			n.Status, n.LastDrain = structs.NodeStatusReady, nil
 			must.NoError(c.t, c.store.UpsertNode(structs.MsgTypeTestSetup, c.next(), n))
 		}, held: true},
+		{name: "the node is down", change: func(c *ctlHarness) { c.setStatus("n-1", structs.NodeStatusDown) }},
+		{name: "the node is disconnected", change: func(c *ctlHarness) { c.setStatus("n-1", structs.NodeStatusDisconnected) }},
+		{name: "the node is not eligible", change: func(c *ctlHarness) {
+			c.setEligibility("n-1", structs.NodeSchedulingIneligible)
+		}, held: true},
 		{name: "the node is gone", change: func(c *ctlHarness) {
 			must.NoError(c.t, c.store.DeleteNode(structs.MsgTypeTestSetup, c.next(), []string{uid("n-1")}))
 		}},
@@ -277,8 +282,26 @@ func TestBuildView_BlockedWorkHeld(t *testing.T) {
 			must.NoError(c.t, c.store.UpsertNode(structs.MsgTypeTestSetup, c.next(), n, state.NodeUpsertWithNodePool))
 		}},
 		{name: "an operator drains the node", change: func(c *ctlHarness) { c.operatorDrain("n-1", "ops", nil) }},
-		{name: "the node drains itself", change: func(c *ctlHarness) {
-			c.operatorDrain("n-1", structs.SelfDrainAccessor(uid("n-1")), nil)
+		{name: "the node drains itself", change: func(c *ctlHarness) { c.selfDrain("n-1") }, held: true},
+		{name: "the node drained itself twice", change: func(c *ctlHarness) {
+			c.selfDrain("n-1")
+			c.completeDrain("n-1")
+			c.advance(time.Minute)
+			c.selfDrain("n-1")
+			c.completeDrain("n-1")
+		}, held: true},
+		{name: "an allocation of the group before the node drained itself", change: func(c *ctlHarness) {
+			allocOfBig("n-1", viewNow.Add(time.Minute))(c)
+			c.selfDrain("n-1")
+		}},
+		{name: "an operator takes over the drain of the node itself", change: func(c *ctlHarness) {
+			c.selfDrain("n-1")
+			c.operatorDrain("n-1", "ops", nil)
+		}},
+		{name: "the node drains itself after the drain of an operator", change: func(c *ctlHarness) {
+			c.operatorDrain("n-1", "ops", nil)
+			c.completeDrain("n-1")
+			c.selfDrain("n-1")
 		}},
 		{name: "a manual move of the node", change: func(c *ctlHarness) {
 			c.setEligibility("n-1", structs.NodeSchedulingEligible)
@@ -341,6 +364,86 @@ func TestBuildView_BlockedWorkHeld(t *testing.T) {
 			must.Eq(t, tc.held, by == "n-1", must.Sprintf("held by %q", by))
 		})
 	}
+}
+
+// setStatus sets the status of the node named name.
+func (c *ctlHarness) setStatus(name, status string) {
+	c.t.Helper()
+	n := c.node(name).Copy()
+	n.Status = status
+	must.NoError(c.t, c.store.UpsertNode(structs.MsgTypeTestSetup, c.next(), n))
+}
+
+// selfDrain starts the shutdown drain of the node named name.
+func (c *ctlHarness) selfDrain(name string) {
+	c.t.Helper()
+	c.operatorDrain(name, structs.SelfDrainAccessor(uid(name)), map[string]string{"norca_self_drain": "rec"})
+}
+
+// TestReconcile_BlockedWorkHeldNode checks that a node which holds a work is not
+// drained for another one, which would end the hold, although its cooldown is
+// over. An operator may still move it.
+func TestReconcile_BlockedWorkHeldNode(t *testing.T) {
+	ci.Parallel(t)
+
+	setup := func(t *testing.T, cooldown time.Duration) *ctlHarness {
+		return heldHarness(t, func(c *ctlHarness) {
+			c.cfg.NodeCooldown = cooldown
+			c.waits("two", 3400, 500)
+		})
+	}
+
+	t.Run("pass", func(t *testing.T) {
+		c := setup(t, 0)
+
+		st := c.pass()
+
+		c.wantStarts("n-1", "n-4")
+		must.Eq(t, "default/two/two@0", st.Plans[0].Work.Key())
+		skip := skipNode(st, "n-1")
+		must.Eq(t, KindCooldown, skip.Kind)
+		must.Eq(t, "not a candidate: drained for default/big/big@0, which still waits: not drained again until 2026-12-21T13:00:00Z", skip.Reason)
+
+		// Both nodes hold their work, until the hold is over.
+		c.endAlloc("n-a4")
+		c.completeDrain("n-4")
+		c.addAlloc("n-t4", "n-4", c.storedJob("taker"), allocRes(1000, 500), createdAt(c.clock.Now()))
+		for range 5 {
+			c.advance(10 * time.Minute)
+			c.pass()
+		}
+		c.wantStarts("n-1", "n-4")
+		c.advance(10 * time.Minute)
+		c.pass()
+		c.wantStarts("n-1", "n-4", "n-1")
+	})
+
+	t.Run("the end that comes last is told", func(t *testing.T) {
+		for cooldown, want := range map[time.Duration]string{
+			5 * time.Minute: "not a candidate: drained for default/big/big@0, which still waits: not drained again until 2026-12-21T13:00:00Z",
+			2 * time.Hour:   "not a candidate: in cooldown until 2026-12-21T14:00:00Z",
+		} {
+			c := setup(t, cooldown)
+			must.Eq(t, want, skipNode(c.pass(), "n-1").Reason)
+		}
+	})
+
+	t.Run("the work does not wait any more", func(t *testing.T) {
+		c := setup(t, 0)
+		c.setEvals("big", func(e *structs.Evaluation) { e.Status = structs.EvalStatusComplete })
+		c.pass()
+		c.wantStarts("n-1", "n-1")
+	})
+
+	t.Run("manual move", func(t *testing.T) {
+		c := setup(t, 0)
+		c.pass() // restores n-1, and drains n-4
+		c.endAlloc("n-a4")
+		c.completeDrain("n-4")
+		c.r.SetLeader(true)
+		res := c.move("n-1")
+		must.True(t, res.Started, must.Sprintf("%+v", res.Refusal))
+	})
 }
 
 // TestBuildView_BlockedWorkHeldLongest checks that of two drains for one work the

@@ -90,6 +90,7 @@ func reportPass(s *Status) *structs.RebalancerPass {
 
 		BlockedWork:        make([]*structs.RebalancerBlockedWork, 0, len(s.BlockedWork)),
 		BlockedWorkDropped: s.BlockedWorkDropped,
+		BlockedWorkChecked: s.BlockedWorkChecked,
 	}
 	for _, f := range s.Fragmentation {
 		p.Fragmentation = append(p.Fragmentation, &structs.RebalancerFragmentation{

@@ -310,6 +310,81 @@ func TestRecheck_PromisedRoom(t *testing.T) {
 		c.wantStarts("a-1")
 	})
 
+	// A node that is not made eligible again has no room to promise.
+	for name, ineligible := range map[string]func(c *ctlHarness){
+		"after its restore": func(c *ctlHarness) {
+			c.completeDrain("a-1")
+			c.pass()
+			must.Len(c.t, 1, c.applier.CallsOf("MarkEligible"))
+			c.advance(time.Second)
+			c.setEligibility("a-1", structs.NodeSchedulingIneligible)
+		},
+		"during its drain": func(c *ctlHarness) {
+			c.setEligibility("a-1", structs.NodeSchedulingIneligible)
+			c.completeDrain("a-1")
+			must.NotEq(c.t, "", c.node("a-1").RebalanceRestoreBlock())
+		},
+	} {
+		run := func(t *testing.T, quota int, hook func(c *ctlHarness)) {
+			c := twoWaitingUnits(t)
+			c.cfg.MaxConcurrentDrains = 1
+			team := c.quotaOf(quota)
+			c.waits("first", 3500, 500, team, priority(90), inDatacenters("dc1"))
+			second := c.waitingJob("second", 3500, 500, team, inDatacenters("dc2"))
+			c.start()
+			c.pass()
+			c.wantStarts("a-1")
+			c.advance(time.Minute)
+			c.endAlloc("a-a1")
+			ineligible(c)
+			c.advance(time.Minute)
+			c.blockedEval(second, c.clock.Now(), failedGroups("second"))
+			if hook != nil {
+				c.hookSimulation(func(check int32) {
+					if check == 1 {
+						hook(c)
+					}
+				})
+			}
+
+			st := c.pass()
+
+			c.wantStarts("a-1", "b-1")
+			must.Eq(t, "held, a-1, the node was drained for it, but is not eligible", workStates(st)["first"])
+		}
+		t.Run("the drained node was made ineligible "+name+", plan", func(t *testing.T) { run(t, 4000, nil) })
+		t.Run("the drained node was made ineligible "+name+", recheck", func(t *testing.T) { run(t, 8000, smaller) })
+	}
+
+	t.Run("the drained node goes down during the pass", func(t *testing.T) {
+		c := setup(t, func(c *ctlHarness) {
+			smaller(c)
+			c.setStatus("a-1", structs.NodeStatusDown)
+		})
+		c.pass()
+		c.wantStarts("b-1")
+	})
+
+	t.Run("a held node goes down during the pass", func(t *testing.T) {
+		c := twoWaitingUnits(t)
+		team := c.quotaOf(8000)
+		c.waits("first", 3500, 500, team, priority(90), inDatacenters("dc1"))
+		second := c.waitingJob("second", 3500, 500, team, inDatacenters("dc2"))
+		c.start()
+		c.pass()
+		c.wantStarts("a-1")
+		c.advance(time.Minute)
+		c.blockedEval(second, c.clock.Now(), failedGroups("second"))
+		c.hookSimulation(func(check int32) {
+			if check == 1 {
+				smaller(c)
+				c.setStatus("a-1", structs.NodeStatusDown)
+			}
+		})
+		c.pass()
+		c.wantStarts("a-1", "b-1")
+	})
+
 	t.Run("the first node became larger", func(t *testing.T) {
 		c := setup(t, func(c *ctlHarness) {
 			n := c.node("a-1").Copy()

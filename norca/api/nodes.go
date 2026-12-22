@@ -543,6 +543,11 @@ type DrainMetadata struct {
 	// drain that was not the node's own, zero for none. It is read only
 	// while the drain is the node's own; a takeover leaves a stale value.
 	CountedStartedAt time.Time
+
+	// CountedBlockedWork is the blocked work the rebalancer started the drain
+	// of CountedStartedAt for, "" for none. It is read only as CountedStartedAt
+	// is.
+	CountedBlockedWork string
 }
 
 // Node is used to deserialize a node entry.

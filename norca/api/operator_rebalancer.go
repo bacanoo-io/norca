@@ -109,6 +109,11 @@ type RebalancerPass struct {
 	// longest. It has at most 200 rows; BlockedWorkDropped counts the rest.
 	BlockedWork        []*RebalancerBlockedWork
 	BlockedWorkDropped int
+
+	// BlockedWorkChecked is whether the pass looked for room for blocked work.
+	// Without it an empty BlockedWork says nothing: the pass had another
+	// trigger, only supervised, or ended before.
+	BlockedWorkChecked bool
 }
 
 // RebalancerBlockedWork is a group of a job with a blocked evaluation, and what

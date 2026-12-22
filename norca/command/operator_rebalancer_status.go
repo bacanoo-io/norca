@@ -310,8 +310,12 @@ func formatRebalancerStatus(st *api.RebalancerStatus, verbose bool, now time.Tim
 	return b.String()
 }
 
-// formatRebalancerBlockedWork renders the blocked work of the pass.
+// formatRebalancerBlockedWork renders the blocked work of the pass. A pass that did
+// not look at it says so: another trigger, disabled, or it ended before.
 func formatRebalancerBlockedWork(pass *api.RebalancerPass, verbose bool) string {
+	if !pass.BlockedWorkChecked {
+		return "Not looked at in this pass"
+	}
 	if len(pass.BlockedWork) == 0 {
 		return "None"
 	}

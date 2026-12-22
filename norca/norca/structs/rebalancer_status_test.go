@@ -55,7 +55,7 @@ func TestRebalancerStatus_MsgpackRoundTrip(t *testing.T) {
 					Namespace: "ns", JobID: "j", Group: "g", JobVersion: 3, Priority: 70, Since: at,
 					State: RebalancerWorkHeld, NodeID: "n", NodeName: "nn", HeldUntil: at.Add(time.Hour), Reason: "r",
 				}},
-				BlockedWorkDropped: 5,
+				BlockedWorkDropped: 5, BlockedWorkChecked: true,
 			},
 		},
 		QueryMeta: QueryMeta{Index: 7, KnownLeader: true},

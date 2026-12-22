@@ -1304,8 +1304,10 @@ func (s *StateStore) updateNodeDrainImpl(txn *txn, index uint64, nodeID string,
 			// Norca: a node's own drain carries the start of the last
 			// drain before it that counts for the cooldown of the
 			// rebalancer: the start of a counted last drain, or what a
-			// last drain of the node's own carried.
+			// last drain of the node's own carried. With it goes the
+			// blocked work that drain was started for.
 			if accessorId == structs.SelfDrainAccessor(nodeID) && existingNode.LastDrain != nil {
+				updatedNode.LastDrain.CountedBlockedWork, _ = existingNode.LastDrainBlockedWork()
 				if existingNode.LastDrainIsSelf() {
 					updatedNode.LastDrain.CountedStartedAt = existingNode.LastDrain.CountedStartedAt
 				} else {

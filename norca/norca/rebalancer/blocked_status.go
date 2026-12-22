@@ -25,6 +25,11 @@ const (
 	reasonWorkDrained  = "the node was drained for it"
 	reasonWorkCanceled = "the drain for it was canceled"
 
+	// reasonHeldIneligible follows one of the two above. The scheduler places
+	// nothing on such a node.
+	reasonHeldIneligible = ", but is not eligible"
+	reasonHeldNodeOut    = "; the node is not eligible"
+
 	reasonWorkFitsNow   = "it fits on a node without a drain"
 	reasonWorkNoDrain   = "no node of its units may be drained: see the skips"
 	reasonWorkNoNode    = "no ready node is in its node pool and datacenters"
@@ -119,14 +124,19 @@ func (c workChecks) refused(reason string, works ...*BlockedWork) {
 }
 
 // planned records the plan of the unit: no candidate is asked about the works
-// that come after that of the plan, as a unit has one drain at a time.
-func (c workChecks) planned(plan *Plan) {
+// that come after that of the plan, as a unit has one drain at a time. left is
+// whether the plan is left after startOrder.
+func (c workChecks) planned(plan *Plan, left bool) {
 	if plan == nil || plan.Work == nil {
 		return
 	}
+	reason := fmt.Sprintf("%s comes first in its unit", plan.Work.Key())
+	if !left {
+		reason = fmt.Sprintf("the search of its unit ended with %s, which gets no drain there: this one in another pass", plan.Work.Key())
+	}
 	for w, check := range c {
 		if check.state == structs.RebalancerWorkNoFit && w.compare(plan.Work) > 0 {
-			c.notChecked(fmt.Sprintf("%s comes first in its unit", plan.Work.Key()), w)
+			c.notChecked(reason, w)
 		}
 	}
 }
@@ -137,7 +147,8 @@ func (c workChecks) planned(plan *Plan) {
 // A work has a state in every unit it may run in, and one row. The first of these
 // that applies counts: planned, held, fits_now in a unit, fits_drained in a unit,
 // no_fit in a unit, and not_checked. So no_fit says that it was looked for room in
-// at least one unit, and its reason counts the candidates of all of them.
+// at least one unit: its reason counts the candidates of all these units, and
+// after them the units where the work was not checked.
 func (p *pass) blockedWork() ([]BlockedWorkStatus, int) {
 	if p.found == nil {
 		return nil, 0
@@ -173,7 +184,8 @@ func (p *pass) workStatus(w *BlockedWork) BlockedWorkStatus {
 	}
 
 	noFit := &workCheck{refused: map[string]int{}}
-	checked, waiting, notChecked := false, 0, ""
+	checked, waiting := false, 0
+	var notChecked []string // the reasons, one for each unit
 	var drained *workCheck
 	for _, found := range p.found {
 		check := found.works[w]
@@ -198,9 +210,7 @@ func (p *pass) workStatus(w *BlockedWork) BlockedWorkStatus {
 				}
 			}
 		default:
-			if notChecked == "" {
-				notChecked = check.reason
-			}
+			notChecked = append(notChecked, check.reason)
 		}
 	}
 	if drained != nil {
@@ -208,10 +218,11 @@ func (p *pass) workStatus(w *BlockedWork) BlockedWorkStatus {
 		st.Reason = drained.reason
 		return st
 	}
+	notChecked = append(notChecked, p.skippedUnits(w)...)
 	if !checked {
-		st.State, st.Reason = structs.RebalancerWorkNotChecked, notChecked
-		if st.Reason == "" {
-			st.Reason = p.outsideUnits(w)
+		st.State, st.Reason = structs.RebalancerWorkNotChecked, reasonWorkNoNode
+		if len(notChecked) > 0 {
+			st.Reason = notChecked[0]
 		}
 		return st
 	}
@@ -222,26 +233,43 @@ func (p *pass) workStatus(w *BlockedWork) BlockedWorkStatus {
 	if waiting > 0 {
 		st.Reason += "; " + fmt.Sprintf(reasonWorkWaitsTurn, waiting)
 	}
+	switch units := len(notChecked); units {
+	case 0:
+	case 1:
+		st.Reason += "; not checked in 1 unit: " + notChecked[0]
+	default:
+		st.Reason += fmt.Sprintf("; not checked in %d units: %s", units, notChecked[0])
+	}
 	return st
 }
 
 // heldReason tells what became of the drain of n, which holds a work.
+// After a shutdown drain of the node itself, only that the node was drained for
+// the work is known.
 func heldReason(n *structs.Node) string {
+	eligible := n.SchedulingEligibility == structs.NodeSchedulingEligible
 	switch {
-	case n.DrainStrategy != nil:
+	case ownDrain(n) && n.DrainStrategy != nil:
 		return reasonWorkDraining
-	case n.LastDrain.Status == structs.DrainStatusCanceled:
+	case ownDrain(n) && n.LastDrain.Status == structs.DrainStatusCanceled:
+		out := reasonWorkCanceled
 		if reason := n.LastDrain.Meta[structs.DrainMetaRebalanceCancelReason]; reason != "" {
-			return reasonWorkCanceled + ": " + reason
+			out += ": " + reason
 		}
-		return reasonWorkCanceled
+		if !eligible {
+			out += reasonHeldNodeOut
+		}
+		return out
+	case !eligible:
+		return reasonWorkDrained + reasonHeldIneligible
 	}
 	return reasonWorkDrained
 }
 
-// outsideUnits returns why no planned unit is one of w: the skip of the first
-// unit it may run in, or that there is none with a ready node.
-func (p *pass) outsideUnits(w *BlockedWork) string {
+// skippedUnits returns why the units are skipped that have a node in a datacenter
+// of w and are in its pool, one reason for each.
+func (p *pass) skippedUnits(w *BlockedWork) []string {
+	var out []string
 	for _, s := range p.view.Skips {
 		if !w.inPool(s.NodePool) {
 			continue
@@ -249,9 +277,10 @@ func (p *pass) outsideUnits(w *BlockedWork) string {
 		for key := range p.view.Measured {
 			if key[0] == s.NodePool && (s.Datacenter == regionDatacenter || s.Datacenter == key[1]) &&
 				(&structs.Node{Datacenter: key[1]}).IsInAnyDC(w.Datacenters) {
-				return fmt.Sprintf("unit %s/%s is skipped: %s", s.NodePool, s.Datacenter, s.Reason)
+				out = append(out, fmt.Sprintf("unit %s/%s is skipped: %s", s.NodePool, s.Datacenter, s.Reason))
+				break
 			}
 		}
 	}
-	return reasonWorkNoNode
+	return out
 }

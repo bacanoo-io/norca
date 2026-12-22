@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 const (
@@ -39,6 +40,20 @@ func SelfDrainAccessor(nodeID string) string {
 // another node and not the bare node ID.
 func (n *Node) LastDrainIsSelf() bool {
 	return n.LastDrain != nil && n.LastDrain.AccessorID == SelfDrainAccessor(n.ID)
+}
+
+// LastDrainBlockedWork returns the blocked work (rebalancer.BlockedWork.Key) that
+// the rebalancer drained n for last, "" for none, and when that drain started. It
+// is that of the last drain, or, when that is the node's own, of the counted drain
+// before it.
+func (n *Node) LastDrainBlockedWork() (string, time.Time) {
+	switch {
+	case n.RebalanceOwnsLastDrain():
+		return n.LastDrain.Meta[DrainMetaRebalanceBlockedWork], n.LastDrain.StartedAt
+	case n.LastDrainIsSelf():
+		return n.LastDrain.CountedBlockedWork, n.LastDrain.CountedStartedAt
+	}
+	return "", time.Time{}
 }
 
 // SelfDrainMarkApplies returns whether a drain update by n itself (with its

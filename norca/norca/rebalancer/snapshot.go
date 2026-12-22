@@ -218,6 +218,7 @@ func newViewBuilder(s StateReader, cfg *Config, now time.Time) *viewBuilder {
 		volumes:     map[[2]string]*structs.CSIVolume{},
 		blocked:     map[[2]string]map[string]string{},
 		misses:      map[[3]string]bool{},
+		holding:     map[string]*BlockedWork{},
 		spread:      map[string]bool{},
 	}
 }
@@ -239,6 +240,7 @@ type viewBuilder struct {
 	blocked     map[[2]string]map[string]string // blockedGroups by job
 	misses      map[[3]string]bool              // missesAlloc by job and group
 	spread      map[string]bool
+	holding     map[string]*BlockedWork // the held works by HeldBy, set by build
 
 	sched      *structs.SchedulerConfiguration
 	schedRead  bool
@@ -277,6 +279,11 @@ func (b *viewBuilder) build() (*View, error) {
 		}
 		if err = b.holdWork(nodes, v.Blocked); err != nil {
 			return nil, err
+		}
+		for _, w := range v.Blocked {
+			if w.HeldBy != "" {
+				b.holding[w.HeldBy] = w
+			}
 		}
 	}
 
@@ -590,8 +597,15 @@ func (b *viewBuilder) notCandidate(n *Node) (SkipKind, string, error) {
 	if n.Raw.Meta[structs.NodeMetaRebalanceProtect] == "true" {
 		return KindProtected, reasonProtected, nil
 	}
-	if until, ok := b.cooldownUntil(n.Raw); ok && !b.manual {
-		return KindCooldown, "in cooldown until " + until.UTC().Format(time.RFC3339), nil
+	if !b.manual {
+		until, cooldown := b.cooldownUntil(n.Raw)
+		// Another drain of the node would end the hold (holdWork).
+		if w := b.holding[n.ID]; w != nil && !(cooldown && !until.Before(w.HeldUntil)) {
+			return KindCooldown, fmt.Sprintf("drained for %s, which still waits: not drained again until %s", w.Key(), w.HeldUntil.Format(time.RFC3339)), nil
+		}
+		if cooldown {
+			return KindCooldown, "in cooldown until " + until.UTC().Format(time.RFC3339), nil
+		}
 	}
 
 	moving := n.moving()

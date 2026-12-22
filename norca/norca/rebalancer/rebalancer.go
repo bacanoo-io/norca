@@ -140,6 +140,9 @@ type Status struct {
 	// BlockedWorkDropped counts the rest.
 	BlockedWork        []BlockedWorkStatus
 	BlockedWorkDropped int
+
+	// BlockedWorkChecked is whether the pass looked for room for blocked work.
+	BlockedWorkChecked bool
 }
 
 // UnitFragmentation is the fragmentation of a pool x datacenter.
@@ -1293,6 +1296,7 @@ func (p *pass) planAndStart() error {
 	for i, u := range p.view.Units {
 		key, found := keyOf(u), p.found[i]
 		planned := found.plan != nil && slices.Contains(order, found.plan)
+		found.works.planned(found.plan, planned)
 		if window := p.windows[key].following(found, planned); window != (workWindow{}) {
 			p.windowsNext[key] = window
 		}
@@ -1452,7 +1456,6 @@ func (p *pass) plan() error {
 	}
 
 	for _, f := range found {
-		f.works.planned(f.plan)
 		p.skip(f.skips...)
 		if f.plan != nil {
 			p.plans = append(p.plans, f.plan)
@@ -1647,6 +1650,7 @@ func (p *pass) status() *Status {
 	}
 	if p.view != nil {
 		st.BlockedWork, st.BlockedWorkDropped = p.blockedWork()
+		st.BlockedWorkChecked = p.found != nil && p.cfg.Trigger == TriggerBlocked
 		st.Cooldowns = p.cooldowns()
 	}
 	return st
