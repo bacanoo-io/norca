@@ -62,3 +62,44 @@ func TestGenericNotifier(t *testing.T) {
 	notifier.Notify("we got an update and not a timeout")
 	notifiedWG.Wait()
 }
+
+// TestGenericNotifier_NotifyWhileLeaving sends updates while subscribers leave:
+// an update may reach the notifier between the end of a wait and the removal of
+// its subscriber. A panic of Run ends the server, so it ends this test too.
+func TestGenericNotifier_NotifyWhileLeaving(t *testing.T) {
+	ci.Parallel(t)
+
+	stopChan := make(chan struct{})
+	defer close(stopChan)
+
+	notifier := NewGenericNotifier()
+	go notifier.Run(stopChan)
+
+	// Updates without a pause, until the last subscriber has left.
+	waitsDone := make(chan struct{})
+	notifyDone := make(chan struct{})
+	go func() {
+		defer close(notifyDone)
+		for {
+			select {
+			case <-waitsDone:
+				return
+			default:
+				notifier.Notify("update")
+			}
+		}
+	}()
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 2000 {
+				// The end of the wait is an update or the timeout; both leave.
+				assert.NotNil(t, notifier.WaitForChange(time.Microsecond))
+			}
+		})
+	}
+	wg.Wait()
+	close(waitsDone)
+	<-notifyDone
+}

@@ -282,6 +282,8 @@ BUG FIXES:
 
 * server: An expired heartbeat of a garbage-collected node no longer makes the server panic.
 
+* server: The leader no longer panics when the evaluation broker is paused or resumed (`PauseEvalBroker` in the scheduler configuration) at the moment a scheduler worker stops waiting for it. A change of leadership could do the same.
+
 * server: The submitted source of jobs is kept in Raft snapshots.
 
 * server: The job garbage collector purges jobs in smaller Raft entries.

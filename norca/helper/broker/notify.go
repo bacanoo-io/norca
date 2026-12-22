@@ -93,9 +93,11 @@ func (g *GenericNotifier) WaitForChange(timeout time.Duration) interface{} {
 	// Defer a function which performs all the required cleanup of the
 	// subscriber once it has been notified of a change, or reached its wait
 	// timeout.
+	//
+	// updateCh is not closed: Run may still have it among the subscribers when
+	// the next update arrives, and a send on a closed channel panics.
 	defer func() {
 		g.unsubscribeCh <- updateCh
-		close(updateCh)
 		timeoutStop()
 	}()
 
