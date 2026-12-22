@@ -27,6 +27,13 @@
 // the order in which Go walks a map. A defect that depends on it (P1) may need
 // several runs of the same seed to show again.
 //
+// # The state is read only
+//
+// The scheduler gets pointers to the objects that the state store holds, and all
+// other readers get the same ones. After each evaluation the runner compares the
+// objects of the state it saw with those before (scheduler.StateGuard), and
+// reports each one that changed (rule read-only).
+//
 // # Time
 //
 // Each run is in a bubble of testing/synctest: time.Now returns the time of the
@@ -54,8 +61,9 @@
 //
 // Of the jobs: canaries, gates, auto_promote, auto_revert, progress deadlines
 // that pass, max_client_disconnect, stop_after_client_disconnect, volumes and
-// CSI, networks of tasks, bridge networks, more than one address or host network
-// on a node, constraints and affinities on devices, mixed device models,
+// CSI, networks of tasks, groups with a bridge network, more than one address
+// or host network on a node, constraints and affinities on devices, mixed
+// device models,
 // memory_max and memory oversubscription, regexp, version and semver
 // constraints, distinct_hosts and distinct_property on system jobs, periodic
 // and parameterized jobs.
