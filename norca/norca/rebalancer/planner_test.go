@@ -78,10 +78,11 @@ func mustPlan(t *testing.T, p *Planner, u *Unit) (*Plan, []Skip) {
 	return plan, skips
 }
 
-// mustEvaluate returns the answer of Evaluate, which must have no error.
+// mustEvaluate returns the answer of evaluate for no blocked work, with the plan
+// that comes with some refusals. It must have no error.
 func mustEvaluate(t *testing.T, p *Planner, u *Unit, candidate *Node) (*Plan, Refusal) {
 	t.Helper()
-	plan, refusal, err := p.Evaluate(context.Background(), u, candidate)
+	plan, refusal, err := p.evaluate(context.Background(), u, candidate, p.NewSimulation, nil, nil)
 	must.NoError(t, err)
 	return plan, refusal
 }
@@ -719,7 +720,7 @@ func TestPlan_RespectsMaxTargetUtilization(t *testing.T) {
 	must.Eq(t, []Move{{AllocID: "a1", TargetNodeID: "n2"}}, plan.Moves)
 }
 
-// TestEvaluate_RefusesANodeOutsideTheUnit checks that Evaluate refuses a
+// TestEvaluate_RefusesANodeOutsideTheUnit checks that evaluate refuses a
 // candidate that is not a node of the unit: the simulation would count the
 // work of another unit on its targets.
 func TestEvaluate_RefusesANodeOutsideTheUnit(t *testing.T) {
@@ -1055,8 +1056,8 @@ func TestPlan_SkipKinds(t *testing.T) {
 }
 
 // TestSimulate_NoAcceptance checks that Simulate gives the plan of a drain
-// that Evaluate refuses with would_grow, without a refusal and with the same
-// numbers: the acceptance belongs to Evaluate alone.
+// that evaluate refuses with would_grow, without a refusal and with the same
+// numbers: the acceptance belongs to evaluate alone.
 func TestSimulate_NoAcceptance(t *testing.T) {
 	ci.Parallel(t)
 

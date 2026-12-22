@@ -274,7 +274,7 @@ type Planner struct {
 
 	// Budget are the scheduler checks Plan may use, shared by the units of a
 	// pass: Plan counts its own on it. Nil is a budget with the default limits
-	// for every call. Evaluate and Simulate have no limit and count nothing.
+	// for every call. Simulate has no limit and counts nothing.
 	Budget *Budget
 
 	// Last are the nodes Plan tries after the others: those that had their turn
@@ -521,12 +521,15 @@ func notCandidateRefusal(n *Node) (SkipKind, string) {
 	return cmp.Or(n.NotCandidateKind, KindProtected), notCandidatePrefix + n.NotCandidate
 }
 
-// Evaluate simulates the drain of candidate, a node of u (see Simulate), and
+// evaluate simulates the drain of candidate, a node of u (see Simulate), and
 // accepts or refuses it. It checks neither the threshold of the unit nor the
-// candidacy of the node: its caller does, as Plan does, and a manual move runs
-// the candidacy checks of a pass too. A refusal of the acceptance
+// candidacy of the node: Plan does before, and a manual move, which only simulates,
+// runs the candidacy checks of a pass too. A refusal of the acceptance
 // (KindLowImprovement, then KindWouldGrow, then KindScoreLoss) comes with the
 // simulated plan, for its numbers; the refusals of Simulate with nil.
+//
+// newSimulation starts the simulations, nil to check CPU and memory only, and no
+// work.
 //
 // KindWouldGrow is about the nodes that stay in the unit: the moved work must
 // not take from their largest free block of either dimension. A drained node
@@ -538,42 +541,13 @@ func notCandidateRefusal(n *Node) (SkipKind, string) {
 // pay for the loss of another. An allocation without scores loses nothing.
 //
 // With TriggerBlocked a drain is worth it for the blocked work it makes room for
-// (Plan.Work), and neither KindLowImprovement nor KindWouldGrow applies. The work
+// (Plan.Work), and neither KindLowImprovement nor KindWouldGrow applies. works is
+// the work it may be for: what waits for room in u (waitingWork), without what has a
+// lower priority than the allocations that would move (notOutranked). One of them
 // must fit on the drained node by every check of the scheduler, after the
-// simulated moves; otherwise the refusal is KindBlockedWorkNoFit. It comes
-// without a plan when the work would not fit even without a look at where the
-// allocations of the node go. When no work waits for room in u, the refusal is
-// KindNoBlockedWork, with a nil plan. An allocation of a group that is blocked
-// must not run on candidate: that is KindBlockedGroup, one of the checks of the
-// candidacy.
-//
-// Work is never moved for blocked work of a lower priority: with TriggerBlocked,
-// work whose priority is below that of a job with an allocation that would move is
-// out for candidate. When that leaves none, the refusal is
-// KindBlockedWorkPriority, with a nil plan and before any simulation of the drain.
-func (p *Planner) Evaluate(ctx context.Context, u *Unit, candidate *Node) (*Plan, Refusal, error) {
-	if !p.forBlockedWork() {
-		return p.evaluate(ctx, u, candidate, p.NewSimulation, nil, nil)
-	}
-	if p.NewSimulation == nil {
-		return nil, Refusal{KindNoBlockedWork, reasonNoBlockedWork}, nil
-	}
-	works, _ := p.unitWork(u, nil)
-	works, err := p.waitingWork(ctx, p.NewSimulation(), newBudget(0, 0), u, works, nil)
-	if err != nil {
-		return nil, Refusal{}, err
-	}
-	works, refusal := notOutranked(candidate, works)
-	if refusal.Refused() {
-		return nil, refusal, nil
-	}
-	return p.evaluate(ctx, u, candidate, p.NewSimulation, works, nil)
-}
-
-// evaluate is Evaluate with the simulations of newSimulation, for works, the
-// blocked work that waits for room in u. Without newSimulation it checks CPU and
-// memory only, and no work. Why candidate is no drain for a work is recorded in
-// checks.
+// simulated moves; otherwise the refusal is KindBlockedWorkNoFit. It comes without a
+// plan when none would fit even without a look at where the allocations of the node
+// go. Why candidate is no drain for a work is recorded in checks.
 func (p *Planner) evaluate(ctx context.Context, u *Unit, candidate *Node, newSimulation func() Simulation, works []*BlockedWork, checks workChecks) (*Plan, Refusal, error) {
 	var sim Simulation
 	forWork := false

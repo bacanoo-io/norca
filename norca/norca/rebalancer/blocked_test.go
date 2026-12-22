@@ -572,9 +572,6 @@ func TestPlanner_Blocked(t *testing.T) {
 				must.NotEq(t, plan.Before, plan.After)
 				must.Eq(t, Growth(LargestFree(u.Nodes), viewNode(t, v, tc.node)), plan.Improvement)
 				must.Positive(t, len(plan.Moves))
-				same, refusal := mustEvaluate(t, p, u, viewNode(t, v, tc.node))
-				must.False(t, refusal.Refused(), must.Sprint(refusal))
-				must.Eq(t, tc.work, same.Work.Key())
 				return
 			}
 			must.Nil(t, plan)
@@ -589,12 +586,6 @@ func TestPlanner_Blocked(t *testing.T) {
 				must.Eq(t, tc.skip.Kind, s.Kind)
 				if tc.skip.Reason != "" {
 					must.Eq(t, tc.skip.Reason, s.Reason)
-				}
-				// Evaluate does not check the candidacy.
-				n := viewNode(t, v, "n-1")
-				if kind, _ := p.candidacy(n); kind == "" {
-					_, refusal := mustEvaluate(t, p, u, n)
-					must.Eq(t, Refusal{s.Kind, s.Reason}, refusal)
 				}
 				return
 			}
@@ -683,56 +674,10 @@ func TestPlanner_BlockedDeterministic(t *testing.T) {
 	}
 }
 
-// TestPlanner_EvaluateAgreesWithPlan checks that Evaluate gives the answer of
-// Plan for each candidate alone.
-func TestPlanner_EvaluateAgreesWithPlan(t *testing.T) {
-	ci.Parallel(t)
-
-	for _, trigger := range []string{TriggerFragmentation, TriggerBlocked} {
-		plans, refused := 0, 0
-		for _, tc := range blockedCases {
-			v, p := blockedUnit(t, tc)
-			p.Config.Trigger = trigger
-			u := v.Units[0]
-			plan, skips := mustPlan(t, p, u)
-			at := must.Sprintf("trigger %s, %s", trigger, tc.name)
-
-			if plan != nil {
-				plans++
-				got, refusal := mustEvaluate(t, p, u, viewNode(t, v, plan.NodeName))
-				must.False(t, refusal.Refused(), at)
-				must.Eq(t, plan, got, at)
-				must.True(t, plan.Work == got.Work, at)
-			}
-			for _, s := range skips {
-				if s.NodeID == "" {
-					// No node of the unit is worth a drain then.
-					for _, n := range u.Nodes {
-						if kind, _ := p.candidacy(n); kind != "" {
-							continue
-						}
-						_, refusal := mustEvaluate(t, p, u, n)
-						must.Eq(t, trigger == TriggerBlocked, refusal.Kind == KindNoBlockedWork, at)
-					}
-					continue
-				}
-				if !s.Simulated && s.Kind != KindLowImprovement {
-					continue // the candidacy, which Evaluate leaves to its caller
-				}
-				refused++
-				_, refusal := mustEvaluate(t, p, u, viewNode(t, v, s.NodeName))
-				must.Eq(t, Refusal{s.Kind, s.Reason}, refusal, at)
-			}
-		}
-		must.Positive(t, plans)
-		must.Positive(t, refused)
-	}
-}
-
-// TestEvaluate_BlockedIgnoresTheGrowth checks a drain that makes the largest free
+// TestPlan_BlockedIgnoresTheGrowth checks a drain that makes the largest free
 // block of CPU smaller: the trigger "fragmentation" refuses it, and work that
 // waits is worth it.
-func TestEvaluate_BlockedIgnoresTheGrowth(t *testing.T) {
+func TestPlan_BlockedIgnoresTheGrowth(t *testing.T) {
 	ci.Parallel(t)
 
 	u := growsUnit()
@@ -743,17 +688,16 @@ func TestEvaluate_BlockedIgnoresTheGrowth(t *testing.T) {
 	work := &BlockedWork{Namespace: "default", JobID: "big", Group: "big", Datacenters: []string{"dc1"}}
 	p = roomAfterDrain(testPlanner(func(c *Config) { c.Trigger = TriggerBlocked }), "n4")
 	p.Blocked = []*BlockedWork{work}
-	plan, refusal := mustEvaluate(t, p, u, u.Nodes[3])
-	must.False(t, refusal.Refused(), must.Sprint(refusal.Reason))
+	plan, skips := mustPlan(t, p, u)
+	must.NotNil(t, plan, must.Sprintf("skips: %+v", skips))
+	must.Eq(t, "n4", plan.NodeID)
 	must.True(t, plan.Work == work)
 
 	// Without the scheduler nothing is known about the work.
 	p.NewSimulation = nil
-	plan, refusal = mustEvaluate(t, p, u, u.Nodes[3])
+	plan, skips = mustPlan(t, p, u)
 	must.Nil(t, plan)
-	must.Eq(t, KindNoBlockedWork, refusal.Kind)
-	plan, _ = mustPlan(t, p, u)
-	must.Nil(t, plan)
+	must.Eq(t, KindNoBlockedWork, skips[0].Kind)
 }
 
 // roomAfterDrain gives p simulations where work fits only the nodes named, and
