@@ -637,6 +637,48 @@ func TestPlan_ImprovementGrows(t *testing.T) {
 	})
 }
 
+// TestEvaluate_WouldGrowOvercommitted checks the rule of the largest free block
+// with a candidate that uses more CPU than it has: it counts as full, before
+// the drain and after it.
+func TestEvaluate_WouldGrowOvercommitted(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name        string
+		candidate   *Node
+		want        Refusal
+		improvement float64
+	}{
+		{
+			// Of CPU, n2 has 1500 MHz free now and 1400 after the drain, n3
+			// 1400 and n1 none. Memory gains: 1900 MB instead of 1500.
+			name:      "overcommitted after the drain too",
+			candidate: node("n1", "dc1", 2000, 2000, staying("s1", 2100, 100), movable("m1", 100, 700)),
+			want:      Refusal{KindWouldGrow, "the largest free block of CPU would shrink"}, improvement: 0.2,
+		},
+		{
+			// Its 2000 MHz are free after the drain, more than the 1500 of n2.
+			name:      "overcommitted until the drain",
+			candidate: node("n1", "dc1", 2000, 2000, movable("m1", 1100, 700), movable("m2", 1000, 200)),
+			want:      Refusal{}, improvement: 0.25,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := dcUnit(
+				tc.candidate,
+				node("n2", "dc1", 2000, 2000, staying("s2", 500, 500)),
+				node("n3", "dc1", 2000, 2000, staying("s3", 600, 1800)),
+			)
+
+			plan, refusal := mustEvaluate(t, testPlanner(func(c *Config) { c.MaxTargetUtilization = 1 }), u, tc.candidate)
+
+			must.Eq(t, tc.want, refusal)
+			must.NotNil(t, plan)
+			must.InDelta(t, tc.improvement, plan.Improvement, 1e-9)
+		})
+	}
+}
+
 func TestPlan_RespectsMaxTargetUtilization(t *testing.T) {
 	ci.Parallel(t)
 
@@ -1278,8 +1320,9 @@ func TestPlan_CheapFilterFirst(t *testing.T) {
 }
 
 // TestPlan_LowImprovementBeforeSimulation checks that a drain without a gain is
-// refused before any simulation, that of CPU and memory too: a4 fits no other
-// node, and the reason is the gain all the same.
+// refused before any simulation: that of CPU and memory, where a4 fits no other
+// node and the reason is the gain all the same, and that of the scheduler
+// checks, where a4 fits n1 and only the gain keeps the simulation from starting.
 func TestPlan_LowImprovementBeforeSimulation(t *testing.T) {
 	ci.Parallel(t)
 
@@ -1292,25 +1335,37 @@ func TestPlan_LowImprovementBeforeSimulation(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		min  float64
-		want Refusal
+
+		// maxTarget is max_target_utilization: a4 fills n1 to 0.95.
+		maxTarget float64
+
+		want        Refusal // the zero value for a plan
+		simulations int
 	}{
 		// 4000 MHz free instead of 2500 MHz, 1700 MB instead of 1600 MB.
-		{"the gain is too small", 0.376, Refusal{KindLowImprovement, "expected improvement 0.375 below min_improvement 0.376"}},
-		{"the gain is enough", 0.375, Refusal{KindNoFit, "allocation a4 fits no other node"}},
+		{"no room, the gain is too small", 0.376, 0.85, Refusal{KindLowImprovement, "expected improvement 0.375 below min_improvement 0.376"}, 0},
+		{"no room, the gain is enough", 0.375, 0.85, Refusal{KindNoFit, "allocation a4 fits no other node"}, 0},
+		{"room, the gain is too small", 0.376, 1, Refusal{KindLowImprovement, "expected improvement 0.375 below min_improvement 0.376"}, 0},
+		{"room, the gain is enough", 0.375, 1, Refusal{}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			simulations := 0
-			p := testPlanner(func(c *Config) { c.MinImprovement = tc.min })
+			p := testPlanner(func(c *Config) { c.MinImprovement, c.MaxTargetUtilization = tc.min, tc.maxTarget })
 			p.NewSimulation = func() Simulation { simulations++; return &fakeSimulation{} }
 
 			plan, skips := mustPlan(t, p, u)
 
+			must.Eq(t, tc.simulations, simulations)
+			if !tc.want.Refused() {
+				must.NotNil(t, plan)
+				must.Eq(t, "n4", plan.NodeID)
+				return
+			}
 			must.Nil(t, plan)
 			must.Eq(t, Skip{
 				NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name",
 				Kind: tc.want.Kind, Reason: tc.want.Reason,
 			}, skips[len(skips)-1])
-			must.Eq(t, 0, simulations)
 		})
 	}
 }
