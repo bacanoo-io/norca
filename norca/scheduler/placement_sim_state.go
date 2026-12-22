@@ -4,6 +4,8 @@
 package scheduler
 
 import (
+	"slices"
+
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	memdb "github.com/hashicorp/go-memdb"
@@ -29,20 +31,24 @@ var (
 
 // placementSimState is a state with the simulated moves on top. A moved
 // allocation keeps its ID and is seen on its new node only, as if its
-// replacement ran and the allocation it replaces was gone.
+// replacement ran and the allocation it replaces was gone. An allocation the
+// simulation placed for a group is seen like a moved one, under an ID of its
+// own. A vacated allocation is seen on no node and not among those of its job.
 //
 // The moves are not in the plan of a check, because the scheduler tells the
 // allocations of a plan apart by the name of their group and not by their job.
-// Two lookups do not see them: the CSI volumes of a node, as in the scheduler
-// with its plan, and the stored usage of a quota.
+// The CSI volumes of a node do not see them, as in the scheduler with its plan.
 type placementSimState struct {
 	PlacementState
 
 	// moved are the allocations at their new node, in the order they moved.
 	moved []*structs.Allocation
 
-	// movedByID indexes moved.
+	// movedByID indexes moved. It has a nil for a vacated allocation.
 	movedByID map[string]*structs.Allocation
+
+	// changes counts the calls of move and vacate.
+	changes int
 
 	// hiddenNode is a node whose allocations are not listed, "" for none.
 	hiddenNode string
@@ -55,6 +61,24 @@ func (s *placementSimState) move(alloc *structs.Allocation) {
 	}
 	s.movedByID[alloc.ID] = alloc
 	s.moved = append(s.moved, alloc)
+	s.changes++
+}
+
+// vacate takes the allocations out of the state, also those that moved.
+func (s *placementSimState) vacate(allocIDs ...string) {
+	if len(allocIDs) == 0 {
+		return
+	}
+	if s.movedByID == nil {
+		s.movedByID = make(map[string]*structs.Allocation)
+	}
+	for _, id := range allocIDs {
+		s.movedByID[id] = nil
+	}
+	s.moved = slices.DeleteFunc(s.moved, func(a *structs.Allocation) bool {
+		return slices.Contains(allocIDs, a.ID)
+	})
+	s.changes++
 }
 
 // AllocsByNode returns the allocations of the node after the moves.
@@ -87,12 +111,50 @@ func (s *placementSimState) AllocsByJob(ws memdb.WatchSet, namespace, jobID stri
 	}), nil
 }
 
-// AllocByID returns the allocation, at its new node if it moved.
+// AllocByID returns the allocation, at its new node if it moved. A vacated one
+// is returned as it is stored: its claims on volumes are still there, and the
+// check of them asks whose they are.
 func (s *placementSimState) AllocByID(ws memdb.WatchSet, allocID string) (*structs.Allocation, error) {
-	if alloc, ok := s.movedByID[allocID]; ok {
+	if alloc := s.movedByID[allocID]; alloc != nil {
 		return alloc, nil
 	}
 	return s.PlacementState.AllocByID(ws, allocID)
+}
+
+// QuotaUsageByName returns the usage of the quota after the moves: with the
+// allocations placed for a group, and with what a moved one needs more or less
+// than before. A vacated allocation keeps its usage, since it runs elsewhere in
+// the end.
+func (s *placementSimState) QuotaUsageByName(ws memdb.WatchSet, name string) (*structs.QuotaUsage, error) {
+	usage, err := s.PlacementState.QuotaUsageByName(ws, name)
+	if err != nil || usage == nil {
+		return usage, err
+	}
+
+	var delta structs.QuotaResources
+	for _, alloc := range s.moved {
+		ns, err := s.NamespaceByName(ws, alloc.Namespace)
+		if err != nil {
+			return nil, err
+		}
+		if ns == nil || ns.Quota != name {
+			continue
+		}
+		stored, err := s.PlacementState.AllocByID(ws, alloc.ID)
+		if err != nil {
+			return nil, err
+		}
+		delta = delta.Add(structs.AllocQuotaResources(alloc)).Sub(structs.AllocQuotaResources(stored))
+	}
+	if delta.IsZero() {
+		return usage, nil
+	}
+
+	usage = usage.Copy()
+	if entry := usage.RegionUsage(s.Config().Region); entry != nil {
+		entry.SetUsageResources(entry.UsageResources().Add(delta))
+	}
+	return usage, nil
 }
 
 // overlay returns the stored allocations without those that moved or are

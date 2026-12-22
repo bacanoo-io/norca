@@ -92,6 +92,10 @@ type allocReconciler struct {
 	// gated version creates a deployment (reconcile_gate.go).
 	gateDryRun bool
 
+	// simulated marks a reconciler whose results nobody applies (Norca,
+	// placement_sim.go): it emits no metrics about them.
+	simulated bool
+
 	// taintedNodes contains a map of nodes that are tainted
 	taintedNodes map[string]*structs.Node
 
@@ -1487,7 +1491,9 @@ func (a *allocReconciler) createLostLaterEvals(rescheduleLater []*delayedResched
 			// Set the evalID for the first alloc in this new batch
 			allocIDToFollowupEvalID[allocReschedInfo.allocID] = eval.ID
 		}
-		emitRescheduleInfo(allocReschedInfo.alloc, eval)
+		if !a.simulated {
+			emitRescheduleInfo(allocReschedInfo.alloc, eval)
+		}
 	}
 
 	a.appendFollowupEvals(tgName, evals)
@@ -1560,7 +1566,9 @@ func (a *allocReconciler) createTimeoutLaterEvals(disconnecting allocSet, tgName
 			allocIDToFollowupEvalID[timeoutInfo.allocID] = eval.ID
 		}
 
-		emitRescheduleInfo(timeoutInfo.alloc, eval)
+		if !a.simulated {
+			emitRescheduleInfo(timeoutInfo.alloc, eval)
+		}
 
 		// Create updates that will be applied to the allocs to mark the FollowupEvalID
 		// and the unknown ClientStatus and AllocState.

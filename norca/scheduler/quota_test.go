@@ -21,7 +21,12 @@ func quotaHarness(t *testing.T, limit *structs.QuotaLimit) (*Harness, *structs.N
 	for i := 0; i < 5; i++ {
 		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), mock.Node()))
 	}
+	return h, quotaNamespace(t, h, limit)
+}
 
+// quotaNamespace stores a namespace limited by a quota with the given limit.
+func quotaNamespace(t *testing.T, h *Harness, limit *structs.QuotaLimit) *structs.Namespace {
+	t.Helper()
 	limit.Region = "global"
 	spec := &structs.QuotaSpec{Name: "q-" + uuid.Short(), Limits: []*structs.QuotaLimit{limit}}
 	spec.Canonicalize()
@@ -31,7 +36,7 @@ func quotaHarness(t *testing.T, limit *structs.QuotaLimit) (*Harness, *structs.N
 	ns := mock.Namespace()
 	ns.Quota = spec.Name
 	must.NoError(t, h.State.UpsertNamespaces(h.NextIndex(), []*structs.Namespace{ns}))
-	return h, ns
+	return ns
 }
 
 func quotaRegisterEval(t *testing.T, h *Harness, job *structs.Job) *structs.Evaluation {

@@ -6,10 +6,12 @@ package scheduler
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -1082,6 +1084,36 @@ func TestPlacementSim_ReadsOnly(t *testing.T) {
 	must.SliceEmpty(t, nonNil(constraints[len(constraints):cap(constraints)]))
 }
 
+// The checks of a group write nothing either, also when they ask whether an
+// allocation of an older version is updated in place.
+func TestPlacementSim_GroupReadsOnly(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	old, target := simNode("r0"), simNode("r1")
+	simUpsertNodes(t, h, old, target)
+	job := affinityJob("web", 2)
+	alloc := upsertRunning(t, h, job, 100, old)[0]
+	job = job.Copy()
+	job.Priority = 60
+	job = simUpsertJob(t, h, job)
+
+	stored, err := h.State.AllocByID(nil, alloc.ID)
+	must.NoError(t, err)
+	stored.AllocStates = append(make([]*structs.AllocState, 0, 8), &structs.AllocState{Value: "running"})
+	allocCopy, jobCopy := stored.Copy(), job.Copy()
+
+	sim := newSim(t, h)
+	simPlaceGroup(t, sim, job, target)
+
+	must.Eq(t, allocCopy, stored)
+	must.SliceEmpty(t, nonNil(stored.AllocStates[len(stored.AllocStates):cap(stored.AllocStates)]))
+	must.Eq(t, jobCopy, job)
+	after, err := h.State.AllocsByJob(nil, job.Namespace, job.ID, true)
+	must.NoError(t, err)
+	must.Len(t, 1, after)
+}
+
 // nonNil returns the elements that are set.
 func nonNil[T any](in []*T) []*T {
 	var out []*T
@@ -1165,6 +1197,16 @@ func TestPlacementSimState(t *testing.T) {
 	must.NoError(t, err)
 	clear(list)
 	must.Eq(t, all, ids(overlay.AllocsByJob(nil, job.Namespace, job.ID, false)))
+
+	// A vacated allocation is on no node, whether it moved or not. Its claims
+	// on volumes are looked up by its ID.
+	overlay.vacate(moved.ID, allocs[1].ID)
+	must.MapEmpty(t, ids(overlay.AllocsByNode(nil, old.ID)))
+	must.Eq(t, map[string]string{allocs[2].ID: target.ID}, ids(overlay.AllocsByNode(nil, target.ID)))
+	must.Eq(t, map[string]string{allocs[2].ID: target.ID}, ids(overlay.AllocsByJob(nil, job.Namespace, job.ID, false)))
+	got, err = overlay.AllocByID(nil, moved.ID)
+	must.NoError(t, err)
+	must.Eq(t, old.ID, got.NodeID)
 
 	hidden := &placementSimState{PlacementState: h.State, hiddenNode: old.ID}
 	must.MapEmpty(t, ids(hidden.AllocsByNode(nil, old.ID)))
@@ -1385,4 +1427,981 @@ func TestPlacementSim_CurrentVersion(t *testing.T) {
 			must.Eq(t, tc.version, replacement.Job.Version)
 		})
 	}
+}
+
+// simGroupScenario is a job with a group of two that has one allocation, web[0]
+// on the ineligible node home, and the two other nodes of the cluster: the
+// allocation the group misses may go to good and not to bad.
+type simGroupScenario struct {
+	job             *structs.Job
+	home, good, bad *structs.Node
+
+	// live are the allocations of the job, others those of other jobs.
+	live, others []*structs.Allocation
+
+	// quota limits the namespace of the job, nil for none.
+	quota *structs.QuotaLimit
+}
+
+// otherAlloc adds an allocation of another job on the node.
+func (s *simGroupScenario) otherAlloc(node *structs.Node, app string) *structs.Allocation {
+	alloc := affinityAlloc(affinityJob(app, 1), node, 0, 100)
+	s.others = append(s.others, alloc)
+	return alloc
+}
+
+// fill leaves no memory for the job on the node.
+func (s *simGroupScenario) fill(node *structs.Node) {
+	simUseMemory(s.otherAlloc(node, "filler"), 7800)
+}
+
+// simUseMemory makes every task of the allocation use the memory.
+func simUseMemory(alloc *structs.Allocation, memoryMB int64) {
+	for _, task := range alloc.AllocatedResources.Tasks {
+		task.Memory.MemoryMB = memoryMB
+	}
+}
+
+// simPerAllocVolume gives every allocation of the group a host volume of its
+// own, and the nodes those of the given indexes.
+func simPerAllocVolume(job *structs.Job, nodes map[*structs.Node][]int) {
+	job.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{
+		"data": {Name: "data", Type: structs.VolumeTypeHost, Source: "data", PerAlloc: true},
+	}
+	for node, indexes := range nodes {
+		node.HostVolumes = make(map[string]*structs.ClientHostVolumeConfig)
+		for _, i := range indexes {
+			name := fmt.Sprintf("data[%d]", i)
+			node.HostVolumes[name] = &structs.ClientHostVolumeConfig{Name: name, Path: "/data"}
+		}
+	}
+}
+
+// simGroupScenarios are the reasons a node is refused for.
+var simGroupScenarios = []struct {
+	name   string
+	setup  func(*simGroupScenario)
+	reason string
+}{
+	{
+		name:   "memory",
+		setup:  func(s *simGroupScenario) { s.fill(s.bad) },
+		reason: "memory",
+	},
+	{
+		name: "constraint",
+		setup: func(s *simGroupScenario) {
+			s.job.Constraints = append(s.job.Constraints,
+				&structs.Constraint{LTarget: simRack, RTarget: "bad", Operand: "!="})
+		},
+		reason: "${meta.rack} != bad",
+	},
+	{
+		name:   "datacenter",
+		setup:  func(s *simGroupScenario) { s.bad.Datacenter = "dc2" },
+		reason: "not in a datacenter of the job",
+	},
+	{
+		name: "pool",
+		setup: func(s *simGroupScenario) {
+			s.job.NodePool = "gpu"
+			s.home.NodePool, s.good.NodePool = "gpu", "gpu"
+		},
+		reason: "not in the node pool of the job",
+	},
+	{
+		// The pool of the node does not matter then, its memory does.
+		name: "pool all",
+		setup: func(s *simGroupScenario) {
+			s.job.NodePool = structs.NodePoolAll
+			s.good.NodePool, s.bad.NodePool = "gpu", "gpu"
+			s.fill(s.bad)
+		},
+		reason: "memory",
+	},
+	{
+		name: "static port",
+		setup: func(s *simGroupScenario) {
+			simStaticPort(s.job, 8080)
+			simUsePort(s.live[0], 8080)
+			simUsePort(s.otherAlloc(s.bad, "filler"), 8080)
+		},
+		reason: "reserved port collision",
+	},
+	{
+		// The nodes have the same number of devices, so that the class of the
+		// nodes does not matter to the scheduler.
+		name: "device",
+		setup: func(s *simGroupScenario) {
+			for _, node := range []*structs.Node{s.home, s.good, s.bad} {
+				simDevices(node, 1)
+			}
+			simUseDevice(s.live[0], s.home, 1)
+			simUseDevice(s.otherAlloc(s.bad, "filler"), s.bad, 1)
+			s.job.TaskGroups[0].Tasks[0].Resources.Devices = structs.ResourceDevices{{Name: "gpu", Count: 1}}
+		},
+		reason: "devices: no devices match request",
+	},
+	{
+		// A reserved core counts with the MHz of the node: 1000 on good and
+		// 2000 on bad.
+		name: "quota",
+		setup: func(s *simGroupScenario) {
+			for _, node := range []*structs.Node{s.home, s.good, s.bad} {
+				node.NodeResources.Cpu.TotalCpuCores = 4
+				node.NodeResources.Cpu.ReservableCpuCores = []uint16{0, 1, 2, 3}
+			}
+			s.bad.NodeResources.Cpu.CpuShares = 8000
+			s.job.TaskGroups[0].Tasks[0].Resources.CPU = 0
+			s.job.TaskGroups[0].Tasks[0].Resources.Cores = 1
+			s.quota = &structs.QuotaLimit{RegionLimit: &structs.Resources{CPU: 1500}}
+		},
+		reason: "quota: cpu exhausted (2100 > 1500)",
+	},
+	{
+		name: "distinct_hosts",
+		setup: func(s *simGroupScenario) {
+			s.job.Constraints = append(s.job.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctHosts})
+			s.job.TaskGroups[0].Count = 3
+			s.live = append(s.live, affinityAlloc(s.job, s.bad, 1, 100))
+		},
+		reason: "distinct_hosts",
+	},
+	{
+		name: "required separate",
+		setup: func(s *simGroupScenario) {
+			s.job.TaskGroups[0].Separate = []*structs.AllocAffinity{{
+				Selector: map[string]string{"app": "noisy"}, Scope: simRack, Required: true,
+			}}
+			s.otherAlloc(s.bad, "noisy")
+		},
+		reason: "separate",
+	},
+	{
+		// web[0] runs, so the volume is that of web[1].
+		name: "per_alloc host volume",
+		setup: func(s *simGroupScenario) {
+			simPerAllocVolume(s.job, map[*structs.Node][]int{s.home: {0}, s.good: {1}, s.bad: {0}})
+		},
+		reason: "missing compatible host volumes",
+	},
+}
+
+// newSimGroupScenario stores the scenario.
+func newSimGroupScenario(t *testing.T, h *Harness, setup func(*simGroupScenario)) *simGroupScenario {
+	t.Helper()
+	s := &simGroupScenario{
+		job:  affinityJob("web", 2),
+		home: simNode("home"),
+		good: simNode("good"),
+		bad:  simNode("bad"),
+	}
+	s.home.SchedulingEligibility = structs.NodeSchedulingIneligible
+	s.live = []*structs.Allocation{affinityAlloc(s.job, s.home, 0, 100)}
+	setup(s)
+
+	must.NoError(t, h.State.UpsertNodePools(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.NodePool{{Name: "gpu"}}))
+	simUpsertNodes(t, h, s.home, s.good, s.bad)
+	if s.quota != nil {
+		s.job.Namespace = quotaNamespace(t, h, s.quota).Name
+		for _, alloc := range s.live {
+			alloc.Namespace = s.job.Namespace
+		}
+	}
+	simUpsertJob(t, h, s.job)
+	for _, alloc := range s.others {
+		simUpsertJob(t, h, alloc.Job)
+	}
+	simUpsertAllocs(t, h, append(s.live, s.others...)...)
+	return s
+}
+
+// simGroup starts the checks of one more allocation of the first group of the
+// job.
+func simGroup(t testing.TB, sim *PlacementSim, job *structs.Job) *PlacementCheck {
+	t.Helper()
+	check, err := sim.Group(job.Namespace, job.ID, job.TaskGroups[0].Name)
+	must.NoError(t, err)
+	return check
+}
+
+// simPlaceGroup places one more allocation of the group on the node, which must
+// be feasible for it.
+func simPlaceGroup(t testing.TB, sim *PlacementSim, job *structs.Job, node *structs.Node) {
+	t.Helper()
+	check := simGroup(t, sim, job)
+	sim.Place(check, mustFeasible(t, check, node))
+}
+
+// simProcess runs the scheduler of the job, and returns the allocations it
+// placed: those the state did not have.
+func simProcess(t *testing.T, h *Harness, job *structs.Job) []*structs.Allocation {
+	t.Helper()
+	before, err := h.State.AllocsByJob(nil, job.Namespace, job.ID, true)
+	must.NoError(t, err)
+	known := make(map[string]bool)
+	for _, alloc := range before {
+		known[alloc.ID] = true
+	}
+
+	eval := &structs.Evaluation{
+		Namespace: job.Namespace, ID: uuid.Generate(), Priority: job.Priority, JobID: job.ID,
+		TriggeredBy: structs.EvalTriggerQueuedAllocs, Status: structs.EvalStatusPending,
+	}
+	must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+	factory := NewServiceScheduler
+	if job.Type == structs.JobTypeBatch {
+		factory = NewBatchScheduler
+	}
+	must.NoError(t, h.Process(factory, eval))
+
+	after, err := h.State.AllocsByJob(nil, job.Namespace, job.ID, true)
+	must.NoError(t, err)
+	var placed []*structs.Allocation
+	for _, alloc := range after {
+		if !known[alloc.ID] {
+			placed = append(placed, alloc)
+		}
+	}
+	return placed
+}
+
+func TestPlacementSim_Group(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range simGroupScenarios {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHarness(t)
+			s := newSimGroupScenario(t, h, tc.setup)
+
+			check := simGroup(t, newSim(t, h), s.job)
+			mustRefused(t, check, s.bad, tc.reason)
+			mustRefused(t, check, s.home, "node is not eligible")
+			p := mustFeasible(t, check, s.good)
+			must.MapContainsKey(t, p.Parts, "binpack")
+
+			// There is no node it leaves.
+			_, err := check.Current()
+			must.ErrorContains(t, err, "runs on no node")
+		})
+	}
+}
+
+// The scheduler itself places the group on the good node, with the score of the
+// simulation, and nowhere when the good node is not there.
+func TestPlacementSim_GroupMatchesScheduler(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range simGroupScenarios {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHarness(t)
+			s := newSimGroupScenario(t, h, tc.setup)
+			check := simGroup(t, newSim(t, h), s.job)
+
+			placed := simProcess(t, h, s.job)
+			must.Len(t, 1, placed)
+			must.Eq(t, "", placed[0].PreviousAllocation)
+			must.Eq(t, s.good.ID, placed[0].NodeID)
+			must.Eq(t, placed[0].Name, check.alloc.Name)
+
+			p := check.On(s.good)
+			meta := placed[0].Metrics.MaxNormScore()
+			must.NotNil(t, meta)
+			must.Eq(t, meta.NodeID, p.NodeID)
+			must.InDelta(t, meta.NormScore, p.Score, 1e-9)
+		})
+		t.Run(tc.name+", without the good node", func(t *testing.T) {
+			h := NewHarness(t)
+			s := newSimGroupScenario(t, h, func(s *simGroupScenario) {
+				tc.setup(s)
+				s.good.SchedulingEligibility = structs.NodeSchedulingIneligible
+			})
+			must.SliceEmpty(t, simProcess(t, h, s.job))
+			must.MapContainsKey(t, h.Evals[0].FailedTGAllocs, s.job.TaskGroups[0].Name)
+		})
+	}
+}
+
+// simFailed makes the allocation one that failed a minute ago.
+func simFailed(alloc *structs.Allocation) {
+	alloc.ClientStatus = structs.AllocClientStatusFailed
+	alloc.TaskStates = map[string]*structs.TaskState{"web": {
+		State: structs.TaskStateDead, Failed: true, FinishedAt: time.Now().Add(-time.Minute),
+	}}
+}
+
+// The allocation of the check is the one the scheduler places next: it has the
+// same name, and replaces the same allocation.
+func TestPlacementSim_GroupNextPlacement(t *testing.T) {
+	ci.Parallel(t)
+
+	// Every case has a cluster of the node of the allocations, one that is
+	// down and an empty one.
+	type scenario struct {
+		job                 *structs.Job
+		home, down, target  *structs.Node
+		add                 func(node *structs.Node, index int) *structs.Allocation
+		update              func(change func(job *structs.Job))
+		reschedule, noTries *structs.ReschedulePolicy
+	}
+	cases := []struct {
+		name  string
+		setup func(s *scenario)
+		index int
+
+		// replaces is the index of the allocation that is replaced in the
+		// order they were added, -1 for none.
+		replaces int
+	}{
+		{
+			name:     "nothing runs",
+			setup:    func(*scenario) {},
+			index:    0,
+			replaces: -1,
+		},
+		{
+			name:     "the first index is free",
+			setup:    func(s *scenario) { s.add(s.home, 1) },
+			index:    0,
+			replaces: -1,
+		},
+		{
+			name: "an index above the count",
+			setup: func(s *scenario) {
+				s.job.TaskGroups[0].Count = 3
+				s.add(s.home, 0)
+				s.add(s.home, 5)
+			},
+			index:    1,
+			replaces: -1,
+		},
+		{
+			name: "stopping",
+			setup: func(s *scenario) {
+				s.add(s.home, 0).DesiredStatus = structs.AllocDesiredStatusStop
+				s.add(s.home, 1)
+			},
+			index:    0,
+			replaces: -1,
+		},
+		{
+			name: "stopped as lost",
+			setup: func(s *scenario) {
+				lost := s.add(s.down, 0)
+				lost.DesiredStatus = structs.AllocDesiredStatusStop
+				lost.ClientStatus = structs.AllocClientStatusLost
+				s.add(s.home, 1)
+			},
+			index:    0,
+			replaces: -1,
+		},
+		{
+			name: "on a node that is down",
+			setup: func(s *scenario) {
+				s.add(s.home, 0)
+				s.add(s.down, 1)
+			},
+			index:    1,
+			replaces: 1,
+		},
+		{
+			// It keeps its name and its place in the group.
+			name: "failed for good",
+			setup: func(s *scenario) {
+				s.job.TaskGroups[0].ReschedulePolicy = s.noTries
+				simFailed(s.add(s.home, 0))
+			},
+			index:    1,
+			replaces: -1,
+		},
+		{
+			name: "failed, to reschedule",
+			setup: func(s *scenario) {
+				s.job.TaskGroups[0].ReschedulePolicy = s.reschedule
+				simFailed(s.add(s.home, 0))
+				s.add(s.home, 1)
+			},
+			index:    0,
+			replaces: 0,
+		},
+		{
+			// A batch allocation that ran to its end is not placed again.
+			name: "batch, complete",
+			setup: func(s *scenario) {
+				s.job.Type = structs.JobTypeBatch
+				s.add(s.home, 0).ClientStatus = structs.AllocClientStatusComplete
+			},
+			index:    1,
+			replaces: -1,
+		},
+		{
+			name: "destructive update",
+			setup: func(s *scenario) {
+				s.job.TaskGroups[0].Count = 1
+				s.add(s.home, 0)
+				s.update(func(job *structs.Job) { job.TaskGroups[0].Tasks[0].Resources.MemoryMB = 1000 })
+			},
+			index:    0,
+			replaces: 0,
+		},
+		{
+			name: "destructive update to another datacenter",
+			setup: func(s *scenario) {
+				s.job.TaskGroups[0].Count = 1
+				s.target.Datacenter = "dc2"
+				s.add(s.home, 0)
+				s.update(func(job *structs.Job) { job.Datacenters = []string{"dc2"} })
+			},
+			index:    0,
+			replaces: 0,
+		},
+		{
+			name: "update in place",
+			setup: func(s *scenario) {
+				s.add(s.home, 0)
+				s.update(func(job *structs.Job) { job.Priority = 60 })
+			},
+			index:    1,
+			replaces: -1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHarness(t)
+			job := affinityJob("web", 2)
+			var allocs []*structs.Allocation
+			var changes []func(*structs.Job)
+			s := &scenario{
+				job: job, home: simNode("home"), down: simNode("down"), target: simNode("target"),
+				add: func(node *structs.Node, index int) *structs.Allocation {
+					allocs = append(allocs, affinityAlloc(job, node, index, 100))
+					return allocs[len(allocs)-1]
+				},
+				update: func(change func(*structs.Job)) { changes = append(changes, change) },
+				reschedule: &structs.ReschedulePolicy{
+					Unlimited: true, Delay: 5 * time.Second, DelayFunction: "constant",
+				},
+				noTries: &structs.ReschedulePolicy{},
+			}
+			s.home.SchedulingEligibility = structs.NodeSchedulingIneligible
+			s.down.Status = structs.NodeStatusDown
+			tc.setup(s)
+			simUpsertNodes(t, h, s.home, s.down, s.target)
+			simUpsertJob(t, h, job)
+			simUpsertAllocs(t, h, allocs...)
+			for _, change := range changes {
+				job = job.Copy()
+				change(job)
+				job = simUpsertJob(t, h, job)
+			}
+
+			check := simGroup(t, newSim(t, h), job)
+			mustFeasible(t, check, s.target)
+			must.Eq(t, structs.AllocName(job.ID, "web", uint(tc.index)), check.alloc.Name)
+			replaces := ""
+			if tc.replaces >= 0 {
+				must.NotNil(t, check.replaces)
+				must.Eq(t, allocs[tc.replaces].ID, check.replaces.ID)
+				replaces = check.replaces.ID
+			} else {
+				must.Nil(t, check.replaces)
+			}
+
+			placed := simProcess(t, h, job)
+			names := make(map[string]string)
+			for _, alloc := range placed {
+				must.Eq(t, s.target.ID, alloc.NodeID)
+				names[alloc.Name] = alloc.PreviousAllocation
+			}
+			previous, ok := names[check.alloc.Name]
+			must.True(t, ok, must.Sprint(names))
+			must.Eq(t, replaces, previous)
+		})
+	}
+}
+
+// The scheduler tries the replacement of a failed allocation before a new one,
+// and leaves the rest of the group alone when it finds no node. So the volume
+// of the replacement counts, although a lower index is free.
+func TestPlacementSim_GroupFirstTried(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	home, first, second := simNode("home"), simNode("first"), simNode("second")
+	home.SchedulingEligibility = structs.NodeSchedulingIneligible
+	job := affinityJob("web", 2)
+	job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{
+		Unlimited: true, Delay: 5 * time.Second, DelayFunction: "constant",
+	}
+	simPerAllocVolume(job, map[*structs.Node][]int{home: {1}, first: {0}, second: {1}})
+	failed := affinityAlloc(job, home, 1, 100)
+	simFailed(failed)
+	simUpsertNodes(t, h, home, first)
+	simUpsertJob(t, h, job)
+	simUpsertAllocs(t, h, failed)
+
+	mustRefused(t, simGroup(t, newSim(t, h), job), first, "missing compatible host volumes")
+	must.SliceEmpty(t, simProcess(t, h, job))
+
+	simUpsertNodes(t, h, second)
+	mustFeasible(t, simGroup(t, newSim(t, h), job), second)
+	must.Len(t, 2, simProcess(t, h, job))
+}
+
+func TestPlacementSim_GroupAfterMoves(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	n1, n2 := simNode("r1"), simNode("r2")
+	simUpsertNodes(t, h, n1, n2)
+	small := affinityJob("small", 2)
+	small.TaskGroups[0].Tasks[0].Resources.MemoryMB = 3000
+	allocs := []*structs.Allocation{affinityAlloc(small, n1, 0, 100), affinityAlloc(small, n2, 1, 100)}
+	for _, alloc := range allocs {
+		simUseMemory(alloc, 3000)
+	}
+	simUpsertJob(t, h, small)
+	simUpsertAllocs(t, h, allocs...)
+	big := affinityJob("big", 1)
+	big.TaskGroups[0].Tasks[0].Resources.MemoryMB = 6000
+	simUpsertJob(t, h, big)
+
+	sim := newSim(t, h)
+	check := simGroup(t, sim, big)
+	mustRefused(t, check, n1, "memory")
+	mustRefused(t, check, n2, "memory")
+
+	simMove(t, sim, allocs[0], n2)
+
+	mustRefused(t, check, n1, "older than the last simulated move")
+	check = simGroup(t, sim, big)
+	mustFeasible(t, check, n1)
+	mustRefused(t, check, n2, "memory")
+}
+
+func TestPlacementSim_Vacate(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	node := simNode("r1")
+	simUpsertNodes(t, h, node)
+	small := affinityJob("small", 2)
+	allocs := []*structs.Allocation{affinityAlloc(small, node, 0, 100), affinityAlloc(small, node, 1, 100)}
+	for _, alloc := range allocs {
+		simUseMemory(alloc, 3000)
+	}
+	simUpsertJob(t, h, small)
+	simUpsertAllocs(t, h, allocs...)
+	big := affinityJob("big", 1)
+	big.TaskGroups[0].Tasks[0].Resources.MemoryMB = 6000
+	simUpsertJob(t, h, big)
+
+	sim := newSim(t, h)
+	check := simGroup(t, sim, big)
+	p := check.On(node)
+	mustRefused(t, check, node, "memory")
+	sim.Vacate()
+	must.Eq(t, p, check.On(node), must.Sprint("nothing was vacated"))
+
+	sim.Vacate(allocs...)
+
+	mustRefused(t, check, node, "older than the last simulated move")
+	mustFeasible(t, simGroup(t, sim, big), node)
+	must.SliceEmpty(t, sim.state.moved)
+	_, err := sim.Allocation(allocs[0])
+	must.ErrorContains(t, err, "moved already")
+}
+
+// An allocation that moved may leave the simulation too.
+func TestPlacementSim_VacateMoved(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	old, target := simNode("r0"), simNode("r1")
+	simUpsertNodes(t, h, old, target)
+	job := affinityJob("web", 1)
+	job.Constraints = append(job.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctHosts})
+	alloc := upsertRunning(t, h, job, 100, old)[0]
+
+	sim := newSim(t, h)
+	simMove(t, sim, alloc, target)
+	_, err := sim.Group(job.Namespace, job.ID, "web")
+	must.ErrorIs(t, err, ErrNoPlacement)
+
+	sim.Vacate(alloc)
+
+	must.SliceEmpty(t, sim.state.moved)
+	check := simGroup(t, sim, job)
+	mustFeasible(t, check, old)
+	mustFeasible(t, check, target)
+}
+
+// A placed allocation of the group is there for the checks after it, until the
+// group has all of its allocations.
+func TestPlacementSim_GroupPlace(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	home, n1, n2 := simNode("home"), simNode("r1"), simNode("r2")
+	home.SchedulingEligibility = structs.NodeSchedulingIneligible
+	job := affinityJob("web", 3)
+	job.Constraints = append(job.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctHosts})
+	job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{
+		Unlimited: true, Delay: 5 * time.Second, DelayFunction: "constant",
+	}
+	simPerAllocVolume(job, map[*structs.Node][]int{home: {0, 1, 2}, n1: {0, 1, 2}, n2: {1}})
+	live, failed := affinityAlloc(job, home, 0, 100), affinityAlloc(job, home, 2, 100)
+	simFailed(failed)
+	simUpsertNodes(t, h, home, n1, n2)
+	simUpsertJob(t, h, job)
+	simUpsertAllocs(t, h, live, failed)
+
+	sim := newSim(t, h)
+	check := simGroup(t, sim, job)
+	must.Eq(t, failed.ID, check.replaces.ID)
+	mustRefused(t, check, n2, "missing compatible host volumes")
+	sim.Place(check, mustFeasible(t, check, n1))
+
+	check = simGroup(t, sim, job)
+	must.Nil(t, check.replaces)
+	mustRefused(t, check, n1, "distinct_hosts")
+	sim.Place(check, mustFeasible(t, check, n2))
+
+	_, err := sim.Group(job.Namespace, job.ID, "web")
+	must.ErrorIs(t, err, ErrNoPlacement)
+	must.Len(t, 2, sim.state.moved)
+}
+
+// The quota counts what the simulation placed and moved so far, and what left
+// it: a vacated allocation runs on another node in the end.
+func TestPlacementSim_GroupQuota(t *testing.T) {
+	ci.Parallel(t)
+
+	setup := func(t *testing.T, limit int) (*Harness, *structs.Job, []*structs.Allocation, *structs.Job, *structs.Node, *structs.Node) {
+		h := NewHarness(t)
+		old, target := simNode("r0"), simNode("r1")
+		simUpsertNodes(t, h, old, target)
+		ns := quotaNamespace(t, h, &structs.QuotaLimit{RegionLimit: &structs.Resources{CPU: limit}})
+		running := affinityJob("web", 1)
+		running.Namespace = ns.Name
+		running.TaskGroups[0].Tasks[0].Resources.CPU = 500
+		allocs := upsertRunning(t, h, running, 500, old)
+		waiting := affinityJob("big", 2)
+		waiting.Namespace = ns.Name
+		waiting.TaskGroups[0].Tasks[0].Resources.CPU = 500
+		simUpsertJob(t, h, waiting)
+		return h, running, allocs, waiting, old, target
+	}
+
+	t.Run("full", func(t *testing.T) {
+		h, _, allocs, waiting, old, target := setup(t, 900)
+		sim := newSim(t, h)
+		mustRefused(t, simGroup(t, sim, waiting), target, "quota: cpu exhausted (1000 > 900)")
+		sim.Vacate(allocs...)
+		mustRefused(t, simGroup(t, sim, waiting), old, "quota: cpu exhausted (1000 > 900)")
+	})
+	t.Run("placed work", func(t *testing.T) {
+		h, _, _, waiting, _, target := setup(t, 1000)
+		sim := newSim(t, h)
+		simPlaceGroup(t, sim, waiting, target)
+		mustRefused(t, simGroup(t, sim, waiting), target, "quota: cpu exhausted (1500 > 1000)")
+
+		must.Len(t, 1, simProcess(t, h, waiting))
+	})
+	t.Run("a move to a larger version", func(t *testing.T) {
+		h, running, allocs, waiting, _, target := setup(t, 1000)
+		running = running.Copy()
+		running.TaskGroups[0].Tasks[0].Resources.CPU = 600
+		simUpsertJob(t, h, running)
+		sim := newSim(t, h)
+		mustFeasible(t, simGroup(t, sim, waiting), target)
+		simMove(t, sim, allocs[0], target)
+		mustRefused(t, simGroup(t, sim, waiting), target, "quota: cpu exhausted (1100 > 1000)")
+	})
+	t.Run("another namespace", func(t *testing.T) {
+		h, _, _, waiting, _, target := setup(t, 1000)
+		other := affinityJob("other", 1)
+		other.TaskGroups[0].Tasks[0].Resources.CPU = 500
+		simUpsertJob(t, h, other)
+		sim := newSim(t, h)
+		simPlaceGroup(t, sim, other, target)
+		mustFeasible(t, simGroup(t, sim, waiting), target)
+	})
+}
+
+// The partner of a required colocate rule must run on the node and stay there:
+// one that the simulation moved or placed may end up on another node.
+func TestPlacementSim_GroupColocate(t *testing.T) {
+	ci.Parallel(t)
+
+	colocate := func(job *structs.Job, scope string) {
+		job.TaskGroups[0].Colocate = []*structs.AllocAffinity{{
+			Selector: map[string]string{"app": "api"}, Scope: scope, Required: true,
+		}}
+	}
+	setup := func(t *testing.T, scope string) (h *Harness, old, target *structs.Node, partner *structs.Allocation, job *structs.Job) {
+		h = NewHarness(t)
+		// Two nodes of one rack.
+		old, target = simNode("r0"), simNode("r0")
+		simUpsertNodes(t, h, old, target)
+		partner = upsertRunning(t, h, affinityJob("api", 1), 100, old)[0]
+		job = affinityJob("cache", 1)
+		colocate(job, scope)
+		simUpsertJob(t, h, job)
+		return h, old, target, partner, job
+	}
+
+	t.Run("partner on the node", func(t *testing.T) {
+		h, old, target, _, job := setup(t, "${node.unique.id}")
+		check := simGroup(t, newSim(t, h), job)
+		mustFeasible(t, check, old)
+		mustRefused(t, check, target, "colocate")
+	})
+	t.Run("partner moved to the node", func(t *testing.T) {
+		h, old, target, partner, job := setup(t, "${node.unique.id}")
+		sim := newSim(t, h)
+		simMove(t, sim, partner, target)
+		check := simGroup(t, sim, job)
+		mustRefused(t, check, old, "colocate")
+		mustRefused(t, check, target, "colocate")
+	})
+	t.Run("partner moved within the rack", func(t *testing.T) {
+		h, old, target, partner, job := setup(t, simRack)
+		sim := newSim(t, h)
+		mustFeasible(t, simGroup(t, sim, job), old)
+		simMove(t, sim, partner, target)
+		mustRefused(t, simGroup(t, sim, job), old, "colocate")
+	})
+	t.Run("partner vacated", func(t *testing.T) {
+		h, old, _, partner, job := setup(t, simRack)
+		sim := newSim(t, h)
+		sim.Vacate(partner)
+		mustRefused(t, simGroup(t, sim, job), old, "colocate")
+	})
+	t.Run("partner placed by the simulation", func(t *testing.T) {
+		h, old, _, _, job := setup(t, "${node.unique.id}")
+		n := simNode("r2")
+		simUpsertNodes(t, h, n)
+		waiting := affinityJob("api", 1)
+		simUpsertJob(t, h, waiting)
+		sim := newSim(t, h)
+		simPlaceGroup(t, sim, waiting, n)
+		check := simGroup(t, sim, job)
+		mustRefused(t, check, n, "colocate")
+		mustFeasible(t, check, old)
+	})
+
+	// The rule selects its own group: the first allocation goes anywhere.
+	selfSetup := func(t *testing.T) (*Harness, *structs.Node, *structs.Job) {
+		h := NewHarness(t)
+		node := simNode("r0")
+		simUpsertNodes(t, h, node)
+		job := affinityJob("api", 2)
+		colocate(job, simRack)
+		simUpsertJob(t, h, job)
+		return h, node, job
+	}
+	t.Run("self-matching, the first", func(t *testing.T) {
+		h, node, job := selfSetup(t)
+		sim := newSim(t, h)
+		simPlaceGroup(t, sim, job, node)
+		// Where the first one really goes is not known.
+		mustRefused(t, simGroup(t, sim, job), node, "colocate")
+	})
+	t.Run("self-matching, a lost partner is replaced", func(t *testing.T) {
+		h := NewHarness(t)
+		home, down := simNode("r0"), simNode("r1")
+		home.SchedulingEligibility = structs.NodeSchedulingIneligible
+		down.Status = structs.NodeStatusDown
+		near, far := simNode("r0"), simNode("r1")
+		simUpsertNodes(t, h, home, down, near, far)
+		job := affinityJob("api", 2)
+		colocate(job, simRack)
+		lost := upsertRunning(t, h, job, 100, home, down)[1]
+
+		check := simGroup(t, newSim(t, h), job)
+		must.Eq(t, lost.ID, check.replaces.ID)
+		mustFeasible(t, check, near)
+		mustRefused(t, check, far, "colocate")
+
+		placed := simProcess(t, h, job)
+		must.Len(t, 1, placed)
+		must.Eq(t, near.ID, placed[0].NodeID)
+	})
+	t.Run("self-matching, the partner leaves", func(t *testing.T) {
+		h, node, job := selfSetup(t)
+		partner := upsertRunning(t, h, affinityJob("api", 1), 100, node)[0]
+		sim := newSim(t, h)
+		mustFeasible(t, simGroup(t, sim, job), node)
+		sim.Vacate(partner)
+		mustRefused(t, simGroup(t, sim, job), node, "colocate")
+	})
+}
+
+// The scheduler places nothing of the current version for the group, except for
+// canaries: they are not told apart, and the answer is no.
+func TestPlacementSim_GroupErrors(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name string
+
+		// change makes version 1 of the job, nil for none.
+		change func(job *structs.Job)
+
+		// deployment changes the deployment of the current version, which
+		// runs. Nil for no deployment.
+		deployment func(d *structs.Deployment, group *structs.DeploymentState)
+
+		// full is set when the group has both of its allocations.
+		full bool
+		want error
+	}{
+		{
+			name:   "stopped job",
+			change: func(job *structs.Job) { job.Stop = true },
+			want:   ErrNoPlacement,
+		},
+		{
+			name:   "count 0",
+			change: func(job *structs.Job) { job.TaskGroups[0].Count = 0 },
+			want:   ErrNoPlacement,
+		},
+		{
+			name: "nothing missing",
+			full: true,
+			want: ErrNoPlacement,
+		},
+		{
+			name: "unpromoted canaries",
+			change: func(job *structs.Job) {
+				job.TaskGroups[0].Tasks[0].Resources.MemoryMB = 300
+				job.TaskGroups[0].Update.Canary = 1
+			},
+			deployment: func(_ *structs.Deployment, group *structs.DeploymentState) { group.DesiredCanaries = 1 },
+			want:       ErrNotCurrentVersion,
+		},
+		{
+			// The canaries are the only work of the current version.
+			name: "canaries to place",
+			change: func(job *structs.Job) {
+				job.TaskGroups[0].Tasks[0].Resources.MemoryMB = 300
+				job.TaskGroups[0].Update.Canary = 1
+			},
+			deployment: func(d *structs.Deployment, group *structs.DeploymentState) {
+				d.Status = structs.DeploymentStatusFailed
+				group.DesiredCanaries = 1
+			},
+			want: ErrNotCurrentVersion,
+		},
+		{
+			name: "waiting gate",
+			change: func(job *structs.Job) {
+				job.TaskGroups[0].Tasks[0].Resources.MemoryMB = 300
+				job.Gated = true
+			},
+			deployment: func(d *structs.Deployment, _ *structs.DeploymentState) {
+				d.Status = structs.DeploymentStatusPending
+				d.Gate = &structs.DeploymentGate{WaitingSince: 1}
+			},
+			want: ErrNotCurrentVersion,
+		},
+		{
+			name: "gated without a deployment yet",
+			change: func(job *structs.Job) {
+				job.TaskGroups[0].Tasks[0].Resources.MemoryMB = 300
+				job.Gated = true
+			},
+			want: ErrNotCurrentVersion,
+		},
+		{
+			name: "paused deployment",
+			deployment: func(d *structs.Deployment, _ *structs.DeploymentState) {
+				d.Status = structs.DeploymentStatusPaused
+			},
+			want: ErrNotCurrentVersion,
+		},
+		{
+			name: "failed deployment",
+			deployment: func(d *structs.Deployment, _ *structs.DeploymentState) {
+				d.Status = structs.DeploymentStatusFailed
+			},
+			want: ErrNotCurrentVersion,
+		},
+		{
+			// A failed deployment does not hold what a scale up added.
+			name: "scaled up after the deployment failed",
+			deployment: func(d *structs.Deployment, group *structs.DeploymentState) {
+				d.Status = structs.DeploymentStatusFailed
+				group.ScaleAdded = 1
+			},
+		},
+		{
+			name:       "running deployment",
+			deployment: func(*structs.Deployment, *structs.DeploymentState) {},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHarness(t)
+			home, target := simNode("home"), simNode("target")
+			home.SchedulingEligibility = structs.NodeSchedulingIneligible
+			simUpsertNodes(t, h, home, target)
+			job := affinityJob("web", 2)
+			job.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+			on := []*structs.Node{home}
+			if tc.full {
+				on = append(on, home)
+			}
+			upsertRunning(t, h, job, 100, on...)
+			if tc.change != nil {
+				job = job.Copy()
+				tc.change(job)
+				job = simUpsertJob(t, h, job)
+				must.Eq(t, 1, job.Version)
+			}
+			if tc.deployment != nil {
+				d := structs.NewDeployment(job, 50)
+				group := &structs.DeploymentState{DesiredTotal: 2}
+				d.TaskGroups["web"] = group
+				tc.deployment(d, group)
+				must.NoError(t, h.State.UpsertDeployment(h.NextIndex(), d))
+			}
+
+			check, err := newSim(t, h).Group(job.Namespace, job.ID, "web")
+			if tc.want == nil {
+				must.NoError(t, err)
+				mustFeasible(t, check, target)
+			} else {
+				must.ErrorIs(t, err, tc.want)
+				must.Nil(t, check)
+			}
+
+			current := 0
+			for _, alloc := range simProcess(t, h, job) {
+				if alloc.Job.Version == job.Version && !alloc.DeploymentStatus.IsCanary() {
+					current++
+				}
+			}
+			must.Eq(t, tc.want == nil, current > 0)
+		})
+	}
+
+	t.Run("not there", func(t *testing.T) {
+		h := NewHarness(t)
+		job := simUpsertJob(t, h, affinityJob("web", 1))
+		system := affinityJob("agent", 1)
+		system.Type = structs.JobTypeSystem
+		simUpsertJob(t, h, system)
+		sim := newSim(t, h)
+		for _, args := range [][3]string{
+			{job.Namespace, "other", "web"},
+			{"other", job.ID, "web"},
+			{job.Namespace, job.ID, "other"},
+			{system.Namespace, system.ID, "web"},
+		} {
+			_, err := sim.Group(args[0], args[1], args[2])
+			must.ErrorIs(t, err, ErrNoPlacement)
+		}
+	})
 }

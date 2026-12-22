@@ -39,24 +39,25 @@ const (
 
 // ErrNoPlacement is returned for an allocation the scheduler would not
 // replace: its job is gone or stopped, or its group is gone or scaled to zero.
-var ErrNoPlacement = errors.New("the job places no replacement of the allocation")
+// It is also returned for a group the scheduler has nothing to place for: one
+// of such a job, one that has all of its allocations, and one of a system job.
+var ErrNoPlacement = errors.New("the job has no allocation to place")
 
 // ErrNotCurrentVersion is returned for an allocation of a group the job does
 // not place its current version for yet: that version has canaries that are not
 // promoted, or waits for approval. It is also returned for an allocation that
 // runs the current version already, although the scheduler replaces that one
-// with the current version.
+// with the current version. For one more allocation of a group it is also
+// returned when the deployment of that version is paused or failed and holds it.
 var ErrNotCurrentVersion = errors.New("the job does not place its current version yet")
 
 // PlacementSim answers where the generic scheduler could place the
-// replacement of an allocation, on a snapshot plus the moves simulated so
-// far. It writes nothing and needs no leadership. Not safe for concurrent use.
+// replacement of an allocation, or one more allocation of a group, on a snapshot
+// plus the moves simulated so far. It writes nothing and needs no leadership.
+// Not safe for concurrent use.
 //
-// It is an approximation of what the scheduler does with a migration. The
-// scheduler ranks a random subset of the nodes, and may preempt; the
-// simulation does neither. The quota is checked against the stored usage, which
-// does not see the simulated moves: each move alone fits the quota, but several
-// moves to a version of the job that needs more can exceed it together.
+// It is an approximation of what the scheduler does. The scheduler ranks a
+// random subset of the nodes, and may preempt; the simulation does neither.
 type PlacementSim struct {
 	logger hclog.Logger
 
@@ -96,21 +97,10 @@ func (s *PlacementSim) Allocation(alloc *structs.Allocation) (*PlacementCheck, e
 		return nil, fmt.Errorf("allocation %s moved already in this simulation", alloc.ID)
 	}
 
-	job, err := s.base.JobByID(nil, alloc.Namespace, alloc.JobID)
+	job, tg, err := s.currentGroup(alloc.Namespace, alloc.JobID, alloc.TaskGroup)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get job %q: %w", alloc.JobID, err)
+		return nil, err
 	}
-	if job.Stopped() {
-		return nil, ErrNoPlacement
-	}
-	// The stack appends to slices of the job, and a scheduler worker may do
-	// the same to the stored one at this moment.
-	job = job.Copy()
-	tg := job.LookupTaskGroup(alloc.TaskGroup)
-	if tg == nil || tg.Count == 0 {
-		return nil, ErrNoPlacement
-	}
-
 	current, err := s.placesCurrentVersion(job, tg)
 	if err != nil {
 		return nil, err
@@ -119,7 +109,7 @@ func (s *PlacementSim) Allocation(alloc *structs.Allocation) (*PlacementCheck, e
 		return nil, ErrNotCurrentVersion
 	}
 
-	c := &PlacementCheck{sim: s, alloc: alloc, job: job, tg: tg, moves: len(s.state.moved)}
+	c := &PlacementCheck{sim: s, alloc: alloc, job: job, tg: tg, changes: s.state.changes}
 	c.hintFilter, c.hintName = migrateHintFilter(alloc)
 	if c.stack, err = c.newStack(s.state); err != nil {
 		return nil, err
@@ -128,17 +118,131 @@ func (s *PlacementSim) Allocation(alloc *structs.Allocation) (*PlacementCheck, e
 	return c, nil
 }
 
+// Group prepares the checks of one more allocation of a group, with the current
+// version of its job and nothing stopped for it: the one the scheduler would
+// try first after the moves so far. The reconciler tells which that is. Mostly
+// it is a new one, with the lowest index no allocation of the group has. It can
+// also be the replacement of a failed, lost or outdated allocation, which gets
+// the name of the one it replaces. The name matters for per_alloc volumes. When
+// the first one finds no node, the scheduler leaves the rest of the group alone.
+//
+// ErrNoPlacement and ErrNotCurrentVersion when the scheduler places no
+// allocation of the current version for the group.
+//
+// Place adds the allocation to the simulation, in place of the one it replaces.
+func (s *PlacementSim) Group(namespace, jobID, group string) (*PlacementCheck, error) {
+	job, tg, err := s.currentGroup(namespace, jobID, group)
+	if err != nil {
+		return nil, err
+	}
+	if job.Type != structs.JobTypeService && job.Type != structs.JobTypeBatch {
+		return nil, ErrNoPlacement
+	}
+
+	c := &PlacementCheck{
+		sim: s,
+		alloc: &structs.Allocation{
+			// The state looks up a UUID only. No other allocation is placed
+			// after as many changes, so it is the only one with it.
+			ID:        fmt.Sprintf("00000000-0000-0000-0000-%012x", s.state.changes+1),
+			Namespace: job.Namespace,
+			JobID:     job.ID,
+			TaskGroup: tg.Name,
+		},
+		added:   true,
+		job:     job,
+		tg:      tg,
+		changes: s.state.changes,
+	}
+	next, err := c.nextPlacement()
+	if err != nil {
+		return nil, err
+	}
+	c.alloc.Name = next.Name()
+	c.replaces = next.PreviousAllocation()
+	c.hintFilter, c.hintName = migrateHintFilter(c.replaces)
+	if c.stack, err = c.newStack(s.state); err != nil {
+		return nil, err
+	}
+	c.newSettledTracker()
+	return c, nil
+}
+
+// Vacate takes allocations out of the simulation without a new node, as if they
+// had stopped. Their usage of a quota stays. Like Place it ends the checks made
+// before it.
+func (s *PlacementSim) Vacate(allocs ...*structs.Allocation) {
+	ids := make([]string, 0, len(allocs))
+	for _, alloc := range allocs {
+		ids = append(ids, alloc.ID)
+	}
+	s.state.vacate(ids...)
+}
+
+// currentGroup returns a copy of the current version of the job and its group,
+// or ErrNoPlacement when the job places nothing for it.
+func (s *PlacementSim) currentGroup(namespace, jobID, group string) (*structs.Job, *structs.TaskGroup, error) {
+	job, err := s.base.JobByID(nil, namespace, jobID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get job %q: %w", jobID, err)
+	}
+	if job.Stopped() {
+		return nil, nil, ErrNoPlacement
+	}
+	// The stack appends to slices of the job, and a scheduler worker may do
+	// the same to the stored one at this moment.
+	job = job.Copy()
+	tg := job.LookupTaskGroup(group)
+	if tg == nil || tg.Count == 0 {
+		return nil, nil, ErrNoPlacement
+	}
+	return job, tg, nil
+}
+
+// latestDeployment returns the deployment the scheduler reconciles the job with,
+// nil for none.
+func (s *PlacementSim) latestDeployment(job *structs.Job) (*structs.Deployment, error) {
+	if job.Type == structs.JobTypeBatch {
+		return nil, nil
+	}
+	deployment, err := s.base.LatestDeploymentByJobID(nil, job.Namespace, job.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get deployment of job %q: %w", job.ID, err)
+	}
+	return deployment, nil
+}
+
+// jobAllocs returns the allocations of the job in state, and the tainted nodes
+// of them.
+func jobAllocs(state State, job *structs.Job) ([]*structs.Allocation, map[string]*structs.Node, error) {
+	allocs, err := state.AllocsByJob(nil, job.Namespace, job.ID, true)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get allocations of job %q: %w", job.ID, err)
+	}
+	tainted, err := taintedNodes(state, allocs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get tainted nodes of job %q: %w", job.ID, err)
+	}
+	return allocs, tainted, nil
+}
+
+// newReconciler returns the reconciler of the scheduler for the job. Nobody
+// applies its results.
+func (s *PlacementSim) newReconciler(job *structs.Job, deployment *structs.Deployment,
+	allocs []*structs.Allocation, tainted map[string]*structs.Node, updateFn allocUpdateType) *allocReconciler {
+	reconciler := NewAllocReconciler(s.logger, updateFn, job.Type == structs.JobTypeBatch,
+		job.ID, job, deployment, allocs, tainted, placementSimEvalID, job.Priority, true)
+	reconciler.simulated = true
+	return reconciler
+}
+
 // placesCurrentVersion returns whether the scheduler replaces an allocation of
 // the group with the current version of the job. The reconciler answers it, on
 // the state without any move.
 func (s *PlacementSim) placesCurrentVersion(job *structs.Job, tg *structs.TaskGroup) (bool, error) {
-	var deployment *structs.Deployment
-	var err error
-	if job.Type != structs.JobTypeBatch {
-		deployment, err = s.base.LatestDeploymentByJobID(nil, job.Namespace, job.ID)
-		if err != nil {
-			return false, fmt.Errorf("failed to get deployment of job %q: %w", job.ID, err)
-		}
+	deployment, err := s.latestDeployment(job)
+	if err != nil {
+		return false, err
 	}
 	if deployment == nil && !job.Gated {
 		return true, nil
@@ -148,15 +252,11 @@ func (s *PlacementSim) placesCurrentVersion(job *structs.Job, tg *structs.TaskGr
 	var allocs []*structs.Allocation
 	var tainted map[string]*structs.Node
 	if job.Gated {
-		if allocs, err = s.base.AllocsByJob(nil, job.Namespace, job.ID, true); err != nil {
-			return false, fmt.Errorf("failed to get allocations of job %q: %w", job.ID, err)
-		}
-		if tainted, err = taintedNodes(s.base, allocs); err != nil {
-			return false, fmt.Errorf("failed to get tainted nodes of job %q: %w", job.ID, err)
+		if allocs, tainted, err = jobAllocs(s.base, job); err != nil {
+			return false, err
 		}
 	}
-	reconciler := NewAllocReconciler(s.logger, gateDryRunUpdateFn, job.Type == structs.JobTypeBatch,
-		job.ID, job, deployment, allocs, tainted, placementSimEvalID, job.Priority, true)
+	reconciler := s.newReconciler(job, deployment, allocs, tainted, gateDryRunUpdateFn)
 	reconciler.cancelUnneededDeployments()
 	reconciler.computeGateHold()
 	if reconciler.gateHold {
@@ -166,7 +266,8 @@ func (s *PlacementSim) placesCurrentVersion(job *structs.Job, tg *structs.TaskGr
 		!hasUnpromotedCanaries(reconciler.deployment.TaskGroups[tg.Name]), nil
 }
 
-// Place records that the allocation of c moves to the node of p: later checks see it there.
+// Place records that the allocation of c moves to the node of p, or is placed
+// there: later checks see it there.
 //
 // p must be a feasible answer of c.On. For a refused node, and for a check that
 // is older than the last move, nothing is recorded and an error is logged.
@@ -206,6 +307,9 @@ func (s *PlacementSim) Place(c *PlacementCheck, p Placement) {
 		resources.Shared.Networks = option.AllocResources.Networks
 		resources.Shared.Ports = option.AllocResources.Ports
 	}
+	if c.replaces != nil {
+		s.state.vacate(c.replaces.ID)
+	}
 	s.state.move(&structs.Allocation{
 		ID:                 c.alloc.ID,
 		Namespace:          c.alloc.Namespace,
@@ -222,16 +326,25 @@ func (s *PlacementSim) Place(c *PlacementCheck, p Placement) {
 	})
 }
 
-// PlacementCheck checks nodes for the replacement of one allocation. It is
-// valid until the next Place of its simulation, and refuses to answer after it.
+// PlacementCheck checks nodes for the replacement of one allocation, or for one
+// more allocation of a group. It is valid until the next Place or Vacate of its
+// simulation, and refuses to answer after it.
 type PlacementCheck struct {
-	sim   *PlacementSim
-	alloc *structs.Allocation
-	job   *structs.Job
-	tg    *structs.TaskGroup
+	sim *PlacementSim
+	job *structs.Job
+	tg  *structs.TaskGroup
 
-	// moves is the number of moves of the simulation when the check was made.
-	moves int
+	// alloc is the allocation that moves. With added it is one that does not
+	// run yet, on no node.
+	alloc *structs.Allocation
+	added bool
+
+	// replaces is the allocation that an added one takes the place of, nil for
+	// none. The checks see it where it is: it is not stopped for them.
+	replaces *structs.Allocation
+
+	// changes is that of the state of the simulation when the check was made.
+	changes int
 
 	// hintFilter is the filter of the migrate hint of the allocation, nil
 	// without one. hintName is the reason of the nodes it refuses.
@@ -242,23 +355,100 @@ type PlacementCheck struct {
 	stack *placementSimStack
 
 	// settled counts the partners of the required colocate rules that run
-	// off the node of the allocation already, nil without such a rule.
+	// off the node of the allocation already, nil without such a rule. For an
+	// added allocation they are those the simulation left where they are.
 	settled *allocAffinityTracker
 
-	// unsettled is the name of a required colocate rule all partners of which
-	// run on the node of the allocation, "" for none. No node is feasible then.
+	// unsettled is the name of a required colocate rule that has partners, but
+	// no settled one, "" for none. No node is feasible then.
 	unsettled string
 }
 
-// stale returns whether the simulation got a move after the check was made.
+// stale returns whether the simulation changed after the check was made.
 func (c *PlacementCheck) stale() bool {
-	return c.moves != len(c.sim.state.moved)
+	return c.changes != c.sim.state.changes
+}
+
+// nextPlacement returns the placement of the group that the scheduler tries
+// first, with the allocations after the moves so far. It replaces an outdated
+// allocation, a failed one or a lost one, in this order, or is a new one. Only
+// when there is none of these it is that of an allocation that has to migrate.
+func (c *PlacementCheck) nextPlacement() (placementResult, error) {
+	deployment, err := c.sim.latestDeployment(c.job)
+	if err != nil {
+		return nil, err
+	}
+	updateFn, err := c.newUpdateFn()
+	if err != nil {
+		return nil, err
+	}
+	allocs, tainted, err := jobAllocs(c.sim.state, c.job)
+	if err != nil {
+		return nil, err
+	}
+	reconciler := c.sim.newReconciler(c.job, deployment, allocs, tainted, updateFn)
+	results := reconciler.Compute()
+	// The deployment may be one the reconciler made for this version.
+	canarying := reconciler.deployment != nil &&
+		hasUnpromotedCanaries(reconciler.deployment.TaskGroups[c.tg.Name])
+	if reconciler.gateHold || canarying {
+		return nil, ErrNotCurrentVersion
+	}
+
+	for _, p := range results.destructiveUpdate {
+		if p.placeTaskGroup.Name == c.tg.Name {
+			return p, nil
+		}
+	}
+	// The failed ones come in a random order, and so do the lost ones: take
+	// the lowest index of the kind that comes first.
+	var first *allocPlaceResult
+	index := func(p *allocPlaceResult) uint {
+		return structs.AllocIndexFromName(p.name, c.job.ID, c.tg.Name)
+	}
+	for i := range results.place {
+		p := &results.place[i]
+		if p.taskGroup.Name != c.tg.Name {
+			continue
+		}
+		if first == nil || p.reschedule == first.reschedule && p.lost == first.lost &&
+			(p.previousAlloc == nil) == (first.previousAlloc == nil) && index(p) < index(first) {
+			first = p
+		}
+	}
+	switch {
+	case first != nil:
+		return *first, nil
+	case reconciler.deploymentPaused || reconciler.deploymentFailed:
+		return nil, ErrNotCurrentVersion
+	default:
+		return nil, ErrNoPlacement
+	}
+}
+
+// newUpdateFn returns the function of the scheduler that tells whether an
+// allocation of an older version is updated in place or replaced.
+func (c *PlacementCheck) newUpdateFn() (allocUpdateType, error) {
+	stack, err := c.newStack(c.sim.state)
+	if err != nil {
+		return nil, err
+	}
+	update := genericAllocUpdateFn(stack.ctx, stack.stack, placementSimEvalID)
+	return func(existing *structs.Allocation, job *structs.Job, tg *structs.TaskGroup) (bool, bool, *structs.Allocation) {
+		// The function stops a shallow copy for a moment, which must not write
+		// into the array of the stored allocation.
+		alloc := *existing
+		alloc.AllocStates = slices.Clip(alloc.AllocStates)
+		// See placementSimStack.selectNode.
+		stack.ctx.eligibility = nil
+		return update(&alloc, job, tg)
+	}, nil
 }
 
 // On checks one named node: ready, eligible, not draining, in the pool and
 // datacenters of the job and on the migrate hint of the allocation, then every
-// check of the stack without preemption. After a later Place no node is
-// feasible.
+// check of the stack without preemption. After a later Place or Vacate no
+// node is feasible.
 //
 // A required colocate rule must hold on two states: with the moves so far, and
 // without any move and without the allocations of the node the allocation runs
@@ -266,6 +456,9 @@ func (c *PlacementCheck) stale() bool {
 // order than the simulated ones, and of a pair that leaves the node together
 // the first one could be blocked for good. An allocation that is the only match
 // of its own rule may go anywhere.
+//
+// An allocation of Group leaves no node. Its partner must run where neither
+// a move nor Vacate took it from, and one that Group placed is no partner yet.
 func (c *PlacementCheck) On(node *structs.Node) Placement {
 	if c.stale() {
 		return Placement{NodeID: node.ID, Reason: reasonStaleCheck}
@@ -291,7 +484,8 @@ func (c *PlacementCheck) On(node *structs.Node) Placement {
 
 // Current scores the node the allocation runs on. It does not check that the node
 // is ready and eligible. The migrate hint is about the replacement only and does
-// not count. An error after a later Place.
+// not count. An error after a later Place or Vacate, and for a check of Group,
+// whose allocation runs on no node.
 //
 // After earlier moves it checks the node in two states, with the moves so far
 // and without any, and returns the feasible placement with the higher
@@ -307,6 +501,9 @@ func (c *PlacementCheck) Current() (Placement, error) {
 	if c.stale() {
 		return Placement{}, errors.New(reasonStaleCheck)
 	}
+	if c.added {
+		return Placement{}, fmt.Errorf("allocation %s of job %q runs on no node", c.alloc.Name, c.job.ID)
+	}
 	node, err := c.sim.base.NodeByID(nil, c.alloc.NodeID)
 	if err != nil {
 		return Placement{}, fmt.Errorf("failed to get node %s: %w", c.alloc.NodeID, err)
@@ -319,7 +516,7 @@ func (c *PlacementCheck) Current() (Placement, error) {
 	}
 
 	moved := c.stack.check(node)
-	if c.moves == 0 {
+	if c.changes == 0 {
 		return moved, nil
 	}
 	stack, err := c.newStack(&placementSimState{PlacementState: c.sim.base})
@@ -361,9 +558,13 @@ func (c *PlacementCheck) outsideJob(node *structs.Node) string {
 }
 
 // newPlan returns the plan of a check: it stops the allocation, as the
-// scheduler does before it places the replacement.
+// scheduler does before it places the replacement. For an added allocation it
+// is empty.
 func (c *PlacementCheck) newPlan() *structs.Plan {
 	plan := (&structs.Evaluation{ID: placementSimEvalID, Priority: c.job.Priority}).MakePlan(c.job)
+	if c.added {
+		return plan
+	}
 	// The stop is a shallow copy that gets a new state appended, which must
 	// not go into the array of the stored allocation.
 	stopped := *c.alloc
@@ -385,7 +586,11 @@ func (c *PlacementCheck) newStack(state *placementSimState) (*placementSimStack,
 		return nil, fmt.Errorf("failed to get scheduler configuration: %w", err)
 	}
 
-	options := getSelectOptions(c.alloc, nil)
+	// An added allocation has no node to avoid: that is about the score only.
+	options := &SelectOptions{}
+	if !c.added {
+		options = getSelectOptions(c.alloc, nil)
+	}
 	options.AllocName = c.alloc.Name
 
 	ctx := NewEvalContext(nil, state, c.newPlan(), c.sim.logger)
@@ -401,16 +606,26 @@ func (c *PlacementCheck) newSettledTracker() {
 	if !slices.ContainsFunc(c.tg.Colocate, required) {
 		return
 	}
-	c.settled = c.newColocateTracker(c.alloc.NodeID)
+	// The allocations of the node it leaves do not count, and those of the
+	// simulation do not count for an added allocation.
+	settled := &placementSimState{PlacementState: c.sim.base, hiddenNode: c.alloc.NodeID}
+	if c.added {
+		settled.movedByID = maps.Clone(c.sim.state.movedByID)
+		if c.replaces != nil {
+			// The scheduler stops it first.
+			settled.vacate(c.replaces.ID)
+		}
+	}
+	c.settled = c.newColocateTracker(settled)
 
 	// Without any match, a rule that selects its own group lets the
 	// allocation go anywhere, as the first one of its group. That holds only
-	// if nothing matches on the hidden node either.
+	// if nothing that was left out matches either, where it was and where it is.
 	first := func(r *allocAffinityRule) bool { return r.rule.Required && r.selfMatch && r.total <= 0 }
 	if !slices.ContainsFunc(c.settled.current.rules, first) {
 		return
 	}
-	all := c.newColocateTracker("")
+	all := c.newColocateTracker(&placementSimState{PlacementState: c.sim.base, moved: c.sim.state.moved})
 	if err := all.current.err; err != nil {
 		c.unsettled = "colocate/separate: " + err.Error()
 		return
@@ -423,17 +638,13 @@ func (c *PlacementCheck) newSettledTracker() {
 	}
 }
 
-// newColocateTracker returns a tracker of the colocate rules on the state
-// without any move, without the allocations of hiddenNode, "" for none, and
+// newColocateTracker returns a tracker of the colocate rules on the state,
 // without the allocation of c.
-func (c *PlacementCheck) newColocateTracker(hiddenNode string) *allocAffinityTracker {
+func (c *PlacementCheck) newColocateTracker(state *placementSimState) *allocAffinityTracker {
 	// The separate rules are not part of this check.
 	tg := *c.tg
 	tg.Separate = nil
-	ctx := NewEvalContext(nil, &placementSimState{
-		PlacementState: c.sim.base,
-		hiddenNode:     hiddenNode,
-	}, c.newPlan(), c.sim.logger)
+	ctx := NewEvalContext(nil, state, c.newPlan(), c.sim.logger)
 	tracker := newAllocAffinityTracker(ctx)
 	tracker.SetJob(c.job)
 	tracker.SetTaskGroup(&tg)
