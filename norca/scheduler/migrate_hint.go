@@ -13,7 +13,9 @@ import (
 // carries in its DesiredTransition, and the name the nodes it excludes are
 // reported under. The replacement of prev may be placed only on a node of
 // MigrateDatacenter and only on MigrateNode; with both set, both must hold.
-// It returns (nil, "") for a nil prev and for a prev without a hint.
+// It returns (nil, "") for a nil prev and for a prev without a hint. Whether
+// the scheduler may drop the filter when no node meets it is told by
+// migrateHintSoft.
 //
 // The hint is read from the previous allocation only: the replacement is
 // built fresh and does not carry it.
@@ -36,4 +38,17 @@ func migrateHintFilter(prev *structs.Allocation) (func(*structs.Node) bool, stri
 	default:
 		return nil, ""
 	}
+}
+
+// migrateHintSoft reports whether prev has a placement hint that is dropped
+// when no node meets it: its replacement may then be placed on any node. It is
+// false for a nil prev and for a prev without a hint.
+func migrateHintSoft(prev *structs.Allocation) bool {
+	if prev == nil {
+		return false
+	}
+
+	dc, nodeID := prev.DesiredTransition.MigrateHint()
+	soft := prev.DesiredTransition.MigrateHintSoft
+	return (dc != "" || nodeID != "") && soft != nil && *soft
 }

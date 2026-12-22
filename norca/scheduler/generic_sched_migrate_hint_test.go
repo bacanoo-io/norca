@@ -308,6 +308,271 @@ func TestServiceSched_MigrateHint_OnlyItsReplacement(t *testing.T) {
 	must.Eq(t, 3, metrics.ConstraintFiltered["migrate hint: datacenter dc2"])
 }
 
+// migrateHintFill registers an allocation of another job on the node that
+// leaves no room for one of mock.Job. The two jobs have the same priority, so
+// it is not preempted.
+func migrateHintFill(t *testing.T, h *Harness, node *structs.Node) *structs.Allocation {
+	t.Helper()
+	return migrateHintFillPriority(t, h, node, mock.Job().Priority)
+}
+
+// migrateHintFillPriority is migrateHintFill for a job of the priority.
+func migrateHintFillPriority(t *testing.T, h *Harness, node *structs.Node, priority int) *structs.Allocation {
+	t.Helper()
+	alloc := mock.Alloc()
+	alloc.Job.Priority = priority
+	alloc.NodeID = node.ID
+	alloc.ClientStatus = structs.AllocClientStatusRunning
+	alloc.AllocatedResources.Tasks["web"].Cpu.CpuShares = 3600
+	alloc.AllocatedResources.Tasks["web"].Networks = nil
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, alloc.Job))
+	must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{alloc}))
+	return alloc
+}
+
+// migrateHintSoftNode is the transition of an operator's move to the node.
+func migrateHintSoftNode(nodeID string) structs.DesiredTransition {
+	return structs.DesiredTransition{
+		Migrate:         pointer.Of(true),
+		MigrateNode:     pointer.Of(nodeID),
+		MigrateHintSoft: pointer.Of(true),
+	}
+}
+
+// TestServiceSched_MigrateHint_SoftLanding asserts that the replacement of an
+// allocation with a soft hint is placed on another node, in the same
+// evaluation, when no node of the hint has room.
+func TestServiceSched_MigrateHint_SoftLanding(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name string
+		hint func(target *structs.Node) structs.DesiredTransition
+	}{
+		{
+			name: "node",
+			hint: func(target *structs.Node) structs.DesiredTransition { return migrateHintSoftNode(target.ID) },
+		},
+		{
+			name: "datacenter",
+			hint: func(target *structs.Node) structs.DesiredTransition {
+				return structs.DesiredTransition{
+					Migrate:           pointer.Of(true),
+					MigrateDatacenter: pointer.Of(target.Datacenter),
+					MigrateHintSoft:   pointer.Of(true),
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHarness(t)
+			old := migrateHintDrainNode(t, h, "dc1")
+			target := migrateHintNode(t, h, "dc2")
+			migrateHintFill(t, h, target)
+			free := migrateHintNode(t, h, "dc1")
+
+			job := mock.Job()
+			job.Datacenters = []string{"dc1", "dc2"}
+			job.TaskGroups[0].Count = 1
+			alloc := migrateHintAlloc(job, old, 0, tc.hint(target))
+			plan := processMigrateHint(t, h, job, old.ID, alloc)
+
+			must.MapLen(t, 1, plan.NodeUpdate)
+			must.Len(t, 1, plan.NodeUpdate[old.ID])
+			must.Eq(t, alloc.ID, plan.NodeUpdate[old.ID][0].ID)
+
+			placed := migrateHintPlaced(plan)
+			must.MapLen(t, 1, placed)
+			must.Eq(t, free.ID, placed[alloc.Name].NodeID)
+			must.Eq(t, alloc.ID, placed[alloc.Name].PreviousAllocation)
+
+			// The replacement does not carry the hint.
+			must.Eq(t, structs.DesiredTransition{}, placed[alloc.Name].DesiredTransition)
+
+			must.Len(t, 0, h.CreateEvals)
+			must.MapEmpty(t, h.Evals[0].FailedTGAllocs)
+			h.AssertEvalStatus(t, structs.EvalStatusComplete)
+		})
+	}
+}
+
+// TestServiceSched_MigrateHint_SoftPrefersTarget asserts that a soft hint is
+// followed as long as its node has room, also when an affinity of the group
+// prefers the other node.
+func TestServiceSched_MigrateHint_SoftPrefersTarget(t *testing.T) {
+	ci.Parallel(t)
+
+	for range 20 {
+		h := NewHarness(t)
+		old := migrateHintDrainNode(t, h, "dc1")
+		target := migrateHintNode(t, h, "dc1")
+		free := migrateHintNode(t, h, "dc1")
+
+		job := mock.Job()
+		job.TaskGroups[0].Count = 1
+		job.TaskGroups[0].Affinities = []*structs.Affinity{{
+			LTarget: "${node.unique.id}", RTarget: free.ID, Operand: "=", Weight: 100,
+		}}
+		alloc := migrateHintAlloc(job, old, 0, migrateHintSoftNode(target.ID))
+		plan := processMigrateHint(t, h, job, old.ID, alloc)
+
+		placed := migrateHintPlaced(plan)
+		must.MapLen(t, 1, placed)
+		must.Eq(t, target.ID, placed[alloc.Name].NodeID)
+	}
+}
+
+// TestServiceSched_MigrateHint_SoftPreemption asserts that the selection
+// without the hint starts without preemption, like that of any placement: a
+// node with room is taken before one that needs a preemption, although the
+// selection on the hint went on to preemption before it.
+func TestServiceSched_MigrateHint_SoftPreemption(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	old := migrateHintDrainNode(t, h, "dc1")
+	target := migrateHintNode(t, h, "dc1")
+	migrateHintFill(t, h, target)
+	preemptible := migrateHintNode(t, h, "dc1")
+	migrateHintFillPriority(t, h, preemptible, 10)
+	free := migrateHintNode(t, h, "dc1")
+
+	job := mock.Job()
+	job.TaskGroups[0].Count = 1
+	job.TaskGroups[0].Affinities = []*structs.Affinity{{
+		LTarget: "${node.unique.id}", RTarget: preemptible.ID, Operand: "=", Weight: 100,
+	}}
+	alloc := migrateHintAlloc(job, old, 0, migrateHintSoftNode(target.ID))
+	plan := processMigrateHint(t, h, job, old.ID, alloc)
+
+	must.MapEmpty(t, plan.NodePreemptions)
+	placed := migrateHintPlaced(plan)
+	must.MapLen(t, 1, placed)
+	must.Eq(t, free.ID, placed[alloc.Name].NodeID)
+}
+
+// TestServiceSched_MigrateHint_SoftBlocked asserts that a replacement with a
+// soft hint that fits no node at all is blocked like one without a hint.
+func TestServiceSched_MigrateHint_SoftBlocked(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	old := migrateHintDrainNode(t, h, "dc1")
+	target := migrateHintNode(t, h, "dc1")
+	migrateHintFill(t, h, target)
+	migrateHintFill(t, h, migrateHintNode(t, h, "dc1"))
+
+	job := mock.Job()
+	job.TaskGroups[0].Count = 1
+	alloc := migrateHintAlloc(job, old, 0, migrateHintSoftNode(target.ID))
+	plan := processMigrateHint(t, h, job, old.ID, alloc)
+
+	must.MapEmpty(t, migrateHintPlaced(plan))
+	must.Len(t, 1, plan.NodeUpdate[old.ID])
+
+	must.Len(t, 1, h.CreateEvals)
+	must.Eq(t, structs.EvalStatusBlocked, h.CreateEvals[0].Status)
+
+	metrics := h.Evals[0].FailedTGAllocs[job.TaskGroups[0].Name]
+	must.NotNil(t, metrics)
+	must.MapEmpty(t, metrics.ConstraintFiltered)
+	must.Eq(t, 2, metrics.NodesExhausted)
+	must.Eq(t, 0, metrics.CoalescedFailures)
+}
+
+// TestServiceSched_MigrateHint_HardUnchanged asserts that a hint without
+// MigrateHintSoft, or with it false, is never dropped: the allocation is
+// stopped and its replacement blocked, although another node has room.
+func TestServiceSched_MigrateHint_HardUnchanged(t *testing.T) {
+	ci.Parallel(t)
+
+	for name, soft := range map[string]*bool{"unset": nil, "false": pointer.Of(false)} {
+		t.Run(name, func(t *testing.T) {
+			h := NewHarness(t)
+			old := migrateHintDrainNode(t, h, "dc1")
+			target := migrateHintNode(t, h, "dc1")
+			migrateHintFill(t, h, target)
+			migrateHintNode(t, h, "dc1")
+
+			job := mock.Job()
+			job.TaskGroups[0].Count = 1
+			alloc := migrateHintAlloc(job, old, 0, structs.DesiredTransition{
+				Migrate:         pointer.Of(true),
+				MigrateNode:     pointer.Of(target.ID),
+				MigrateHintSoft: soft,
+			})
+			plan := processMigrateHint(t, h, job, old.ID, alloc)
+
+			must.MapEmpty(t, migrateHintPlaced(plan))
+			must.Len(t, 1, plan.NodeUpdate[old.ID])
+			must.Len(t, 1, h.CreateEvals)
+			must.Eq(t, structs.EvalStatusBlocked, h.CreateEvals[0].Status)
+			metrics := h.Evals[0].FailedTGAllocs[job.TaskGroups[0].Name]
+			must.NotNil(t, metrics)
+			must.Eq(t, 1, metrics.ConstraintFiltered["migrate hint: node "+target.ID])
+		})
+	}
+}
+
+// TestServiceSched_MigrateHint_SoftTwo asserts that a soft placement is tried
+// after a hard one of its group failed, also when both had the same hint: the
+// failure of the hard one says nothing about the other nodes.
+func TestServiceSched_MigrateHint_SoftTwo(t *testing.T) {
+	ci.Parallel(t)
+
+	// Migrations are placed in name order.
+	cases := []struct {
+		name     string
+		hard     int
+		sameHint bool
+	}{
+		{name: "hard first, same hint", hard: 0, sameHint: true},
+		{name: "hard first, other hint", hard: 0},
+		{name: "soft first, same hint", hard: 1, sameHint: true},
+		{name: "soft first, other hint", hard: 1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHarness(t)
+			old := migrateHintDrainNode(t, h, "dc1")
+			target := migrateHintNode(t, h, "dc1")
+			migrateHintFill(t, h, target)
+			free := migrateHintNode(t, h, "dc1")
+
+			hardNode := uuid.Generate()
+			if tc.sameHint {
+				hardNode = target.ID
+			}
+
+			job := mock.Job()
+			job.TaskGroups[0].Count = 2
+			hard := migrateHintAlloc(job, old, tc.hard, structs.DesiredTransition{
+				Migrate:     pointer.Of(true),
+				MigrateNode: pointer.Of(hardNode),
+			})
+			soft := migrateHintAlloc(job, old, 1-tc.hard, migrateHintSoftNode(target.ID))
+			plan := processMigrateHint(t, h, job, old.ID, hard, soft)
+
+			placed := migrateHintPlaced(plan)
+			must.MapLen(t, 1, placed)
+			must.NotNil(t, placed[soft.Name])
+			must.Eq(t, free.ID, placed[soft.Name].NodeID)
+			must.Eq(t, soft.ID, placed[soft.Name].PreviousAllocation)
+
+			// The hard one is blocked, and the failure names its hint.
+			must.Len(t, 1, h.CreateEvals)
+			must.Eq(t, structs.EvalStatusBlocked, h.CreateEvals[0].Status)
+			metrics := h.Evals[0].FailedTGAllocs[job.TaskGroups[0].Name]
+			must.NotNil(t, metrics)
+			must.MapContainsKey(t, metrics.ConstraintFiltered, "migrate hint: node "+hardNode)
+			must.Eq(t, 0, metrics.CoalescedFailures)
+		})
+	}
+}
+
 // TestMigrateHintFilter asserts the filter and the name of each form of the
 // placement hint.
 func TestMigrateHintFilter(t *testing.T) {
@@ -379,6 +644,49 @@ func TestMigrateHintFilter(t *testing.T) {
 	}
 }
 
+// TestMigrateHintSoft asserts that only a hint is soft: MigrateHintSoft without
+// one, or with the empty strings that stand for none, says nothing.
+func TestMigrateHintSoft(t *testing.T) {
+	ci.Parallel(t)
+
+	yes, no := pointer.Of(true), pointer.Of(false)
+	cases := []struct {
+		name       string
+		transition structs.DesiredTransition
+		want       bool
+	}{
+		{name: "nothing set"},
+		{name: "soft without a hint", transition: structs.DesiredTransition{MigrateHintSoft: yes}},
+		{
+			name: "soft with empty hints",
+			transition: structs.DesiredTransition{
+				MigrateDatacenter: pointer.Of(""), MigrateNode: pointer.Of(""), MigrateHintSoft: yes,
+			},
+		},
+		{name: "hard node", transition: structs.DesiredTransition{MigrateNode: pointer.Of("n1")}},
+		{name: "false", transition: structs.DesiredTransition{MigrateNode: pointer.Of("n1"), MigrateHintSoft: no}},
+		{
+			name:       "soft node",
+			transition: structs.DesiredTransition{MigrateNode: pointer.Of("n1"), MigrateHintSoft: yes},
+			want:       true,
+		},
+		{
+			name:       "soft datacenter",
+			transition: structs.DesiredTransition{MigrateDatacenter: pointer.Of("dc1"), MigrateHintSoft: yes},
+			want:       true,
+		},
+	}
+
+	must.False(t, migrateHintSoft(nil))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			alloc := mock.Alloc()
+			alloc.DesiredTransition = tc.transition
+			must.Eq(t, tc.want, migrateHintSoft(alloc))
+		})
+	}
+}
+
 // TestGenericScheduler_RecordFailedPlacement asserts how the failures of the
 // placements of a group are recorded when some of them carry a migrate hint.
 func TestGenericScheduler_RecordFailedPlacement(t *testing.T) {
@@ -394,10 +702,11 @@ func TestGenericScheduler_RecordFailedPlacement(t *testing.T) {
 	must.Eq(t, hinted, s.failedTGAllocs[tg.Name])
 	must.Eq(t, hintDC2, s.failedTGHints[tg.Name])
 
-	// It holds the placements with the same hint only.
-	must.True(t, coalescesFailure(hintDC2, hintDC2))
-	must.False(t, coalescesFailure(hintDC2, ""))
-	must.False(t, coalescesFailure(hintDC2, "migrate hint: datacenter dc3"))
+	// It holds the placements with the same hard hint only.
+	must.True(t, coalescesFailure(hintDC2, hintDC2, false))
+	must.False(t, coalescesFailure(hintDC2, hintDC2, true))
+	must.False(t, coalescesFailure(hintDC2, "", false))
+	must.False(t, coalescesFailure(hintDC2, "migrate hint: datacenter dc3", false))
 
 	// A failure under another hint counts into it.
 	s.recordFailedPlacement(tg, &structs.AllocMetric{}, "migrate hint: datacenter dc3")
@@ -410,6 +719,7 @@ func TestGenericScheduler_RecordFailedPlacement(t *testing.T) {
 	must.Eq(t, general, s.failedTGAllocs[tg.Name])
 	must.Eq(t, "", s.failedTGHints[tg.Name])
 	must.Eq(t, 2, general.CoalescedFailures)
-	must.True(t, coalescesFailure("", hintDC2))
-	must.True(t, coalescesFailure("", ""))
+	must.True(t, coalescesFailure("", hintDC2, false))
+	must.True(t, coalescesFailure("", hintDC2, true))
+	must.True(t, coalescesFailure("", "", false))
 }

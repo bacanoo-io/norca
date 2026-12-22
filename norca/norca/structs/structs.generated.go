@@ -420447,9 +420447,9 @@ func (x *DesiredTransition) CodecEncodeSelf(e *codec1978.Encoder) {
 			_, _ = yysep2, yy2arr2
 			const yyr2 bool = false // struct tag has 'toArray'
 			if yyr2 || yy2arr2 {
-				r.WriteArrayStart(6)
+				r.WriteArrayStart(7)
 			} else {
-				r.WriteMapStart(6)
+				r.WriteMapStart(7)
 			}
 			var yyn3 bool
 			if x.Migrate == nil {
@@ -420731,6 +420731,50 @@ func (x *DesiredTransition) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
+			var yyn33 bool
+			if x.MigrateHintSoft == nil {
+				yyn33 = true
+				goto LABEL33
+			}
+		LABEL33:
+			if yyr2 || yy2arr2 {
+				if yyn33 {
+					r.WriteArrayElem()
+					r.EncodeNil()
+				} else {
+					r.WriteArrayElem()
+					if x.MigrateHintSoft == nil {
+						r.EncodeNil()
+					} else {
+						yy34 := *x.MigrateHintSoft
+						if false {
+						} else {
+							r.EncodeBool(bool(yy34))
+						}
+					}
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"MigrateHintSoft\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8100, `MigrateHintSoft`)
+				}
+				r.WriteMapElemValue()
+				if yyn33 {
+					r.EncodeNil()
+				} else {
+					if x.MigrateHintSoft == nil {
+						r.EncodeNil()
+					} else {
+						yy36 := *x.MigrateHintSoft
+						if false {
+						} else {
+							r.EncodeBool(bool(yy36))
+						}
+					}
+				}
+			}
 			if yyr2 || yy2arr2 {
 				r.WriteArrayEnd()
 			} else {
@@ -420878,6 +420922,21 @@ func (x *DesiredTransition) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) 
 					*x.MigrateNode = (string)(r.DecodeString())
 				}
 			}
+		case "MigrateHintSoft":
+			if r.TryDecodeAsNil() {
+				if true && x.MigrateHintSoft != nil {
+					x.MigrateHintSoft = nil
+				}
+			} else {
+				if x.MigrateHintSoft == nil {
+					x.MigrateHintSoft = new(bool)
+				}
+
+				if false {
+				} else {
+					*x.MigrateHintSoft = (bool)(r.DecodeBool())
+				}
+			}
 		default:
 			z.DecStructFieldNotFound(-1, yys3)
 		} // end switch yys3
@@ -420889,16 +420948,16 @@ func (x *DesiredTransition) codecDecodeSelfFromArray(l int, d *codec1978.Decoder
 	var h codecSelfer100
 	z, r := codec1978.GenHelperDecoder(d)
 	_, _, _ = h, z, r
-	var yyj16 int
-	var yyb16 bool
-	var yyhl16 bool = l >= 0
-	yyj16++
-	if yyhl16 {
-		yyb16 = yyj16 > l
+	var yyj18 int
+	var yyb18 bool
+	var yyhl18 bool = l >= 0
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb16 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb16 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -420917,13 +420976,13 @@ func (x *DesiredTransition) codecDecodeSelfFromArray(l int, d *codec1978.Decoder
 			*x.Migrate = (bool)(r.DecodeBool())
 		}
 	}
-	yyj16++
-	if yyhl16 {
-		yyb16 = yyj16 > l
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb16 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb16 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -420942,13 +421001,13 @@ func (x *DesiredTransition) codecDecodeSelfFromArray(l int, d *codec1978.Decoder
 			*x.Reschedule = (bool)(r.DecodeBool())
 		}
 	}
-	yyj16++
-	if yyhl16 {
-		yyb16 = yyj16 > l
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb16 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb16 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -420967,13 +421026,13 @@ func (x *DesiredTransition) codecDecodeSelfFromArray(l int, d *codec1978.Decoder
 			*x.ForceReschedule = (bool)(r.DecodeBool())
 		}
 	}
-	yyj16++
-	if yyhl16 {
-		yyb16 = yyj16 > l
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb16 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb16 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -420992,13 +421051,13 @@ func (x *DesiredTransition) codecDecodeSelfFromArray(l int, d *codec1978.Decoder
 			*x.NoShutdownDelay = (bool)(r.DecodeBool())
 		}
 	}
-	yyj16++
-	if yyhl16 {
-		yyb16 = yyj16 > l
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb16 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb16 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -421017,13 +421076,13 @@ func (x *DesiredTransition) codecDecodeSelfFromArray(l int, d *codec1978.Decoder
 			*x.MigrateDatacenter = (string)(r.DecodeString())
 		}
 	}
-	yyj16++
-	if yyhl16 {
-		yyb16 = yyj16 > l
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb16 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb16 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -421042,18 +421101,43 @@ func (x *DesiredTransition) codecDecodeSelfFromArray(l int, d *codec1978.Decoder
 			*x.MigrateNode = (string)(r.DecodeString())
 		}
 	}
-	for {
-		yyj16++
-		if yyhl16 {
-			yyb16 = yyj16 > l
-		} else {
-			yyb16 = r.CheckBreak()
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
+	} else {
+		yyb18 = r.CheckBreak()
+	}
+	if yyb18 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		if true && x.MigrateHintSoft != nil {
+			x.MigrateHintSoft = nil
 		}
-		if yyb16 {
+	} else {
+		if x.MigrateHintSoft == nil {
+			x.MigrateHintSoft = new(bool)
+		}
+
+		if false {
+		} else {
+			*x.MigrateHintSoft = (bool)(r.DecodeBool())
+		}
+	}
+	for {
+		yyj18++
+		if yyhl18 {
+			yyb18 = yyj18 > l
+		} else {
+			yyb18 = r.CheckBreak()
+		}
+		if yyb18 {
 			break
 		}
 		r.ReadArrayElem()
-		z.DecStructFieldNotFound(yyj16-1, "")
+		z.DecStructFieldNotFound(yyj18-1, "")
 	}
 	r.ReadArrayEnd()
 }

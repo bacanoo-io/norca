@@ -71,6 +71,12 @@ func TestDesiredTransition_MergeKeepsMigrateHint(t *testing.T) {
 	gotDC, gotNode = empty.MigrateHint()
 	must.Eq(t, "dc1", gotDC)
 	must.Eq(t, "n1", gotNode)
+	must.Nil(t, empty.MigrateHintSoft)
+
+	empty.Merge(&DesiredTransition{MigrateHintSoft: &yes})
+	must.Eq(t, &yes, empty.MigrateHintSoft)
+	empty.Merge(&DesiredTransition{Migrate: &yes})
+	must.Eq(t, &yes, empty.MigrateHintSoft)
 }
 
 func TestAllocation_AllowsRebalance(t *testing.T) {
@@ -360,7 +366,7 @@ func TestDesiredTransition_MigrateHintRoundTrip(t *testing.T) {
 	ci.Parallel(t)
 
 	dc, node, yes := "dc2", "node-7", true
-	in := &DesiredTransition{Migrate: &yes, MigrateDatacenter: &dc, MigrateNode: &node}
+	in := &DesiredTransition{Migrate: &yes, MigrateDatacenter: &dc, MigrateNode: &node, MigrateHintSoft: &yes}
 
 	var buf bytes.Buffer
 	must.NoError(t, codec.NewEncoder(&buf, MsgpackHandle).Encode(in))

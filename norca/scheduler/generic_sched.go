@@ -650,13 +650,15 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 
 			// The placement hint of the allocation this placement replaces
 			// is a hard filter on the nodes of the replacement (Norca,
-			// rebalancer).
+			// rebalancer). A soft one is dropped below when no node meets
+			// it.
 			hintFilter, hintName := migrateHintFilter(missing.PreviousAllocation())
+			hintSoft := migrateHintSoft(missing.PreviousAllocation())
 
 			// Check if this task group has already failed. A failure under
-			// a migrate hint holds only the placements with the same hint
-			// (Norca).
-			if metric, ok := s.failedTGAllocs[tg.Name]; ok && coalescesFailure(s.failedTGHints[tg.Name], hintName) {
+			// a migrate hint holds only the placements with the same hard
+			// hint (Norca).
+			if metric, ok := s.failedTGAllocs[tg.Name]; ok && coalescesFailure(s.failedTGHints[tg.Name], hintName, hintSoft) {
 				metric.CoalescedFailures += 1
 				metric.ExhaustResources(tg)
 				selects.failed(tg.Name)
@@ -697,6 +699,16 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			selectOptions.AllocName = missing.Name()
 			selectOptions.NodeFilter, selectOptions.NodeFilterName = hintFilter, hintName
 			option := s.selectNextOption(tg, selectOptions)
+
+			// No node meets the soft hint: select once more without it, as
+			// for any placement of the group, so also without preemption
+			// first. A failure is then one without a hint (Norca).
+			if option == nil && hintSoft {
+				hintName = ""
+				selectOptions.NodeFilter, selectOptions.NodeFilterName = nil, ""
+				selectOptions.Preempt = false
+				option = s.selectNextOption(tg, selectOptions)
+			}
 
 			// Store the available nodes by datacenter
 			s.ctx.Metrics().NodesAvailable = byDC
@@ -835,9 +847,10 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 // hint failedHint, without being tried (Norca). A failure without a hint
 // holds every placement of the group. A failure under a hint says nothing
 // about the other nodes, so it holds only the placements with the same hint;
-// the other ones are tried.
-func coalescesFailure(failedHint, hint string) bool {
-	return failedHint == "" || failedHint == hint
+// the other ones are tried, and so is one whose hint is soft: it may be placed
+// on the other nodes.
+func coalescesFailure(failedHint, hint string, soft bool) bool {
+	return failedHint == "" || (failedHint == hint && !soft)
 }
 
 // recordFailedPlacement records that a placement of tg with the migrate hint

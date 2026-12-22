@@ -365,12 +365,14 @@ func (a *Alloc) UpdateDesiredTransition(args *structs.AllocUpdateDesiredTransiti
 		return fmt.Errorf("must update at least one allocation")
 	}
 
-	// The placement hint is the drainer's: it writes it from a drain of the
-	// rebalancer, next to Migrate. A hint written here would stay on the
-	// allocation and bind the replacement of a later drain.
+	// The placement hint is written only by the servers, next to Migrate. A
+	// hint written here would stay on the allocation and bind the replacement
+	// of a later drain, and MigrateHintSoft would make the hint of that drain
+	// a soft one.
 	for id, transition := range args.Allocs {
-		if transition != nil && (transition.MigrateDatacenter != nil || transition.MigrateNode != nil) {
-			return fmt.Errorf("allocation %s: MigrateDatacenter and MigrateNode are set only by the node drainer", id)
+		if transition != nil && (transition.MigrateDatacenter != nil || transition.MigrateNode != nil ||
+			transition.MigrateHintSoft != nil) {
+			return fmt.Errorf("allocation %s: MigrateDatacenter, MigrateNode and MigrateHintSoft are set only by the servers", id)
 		}
 	}
 

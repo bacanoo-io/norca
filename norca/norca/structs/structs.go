@@ -10877,11 +10877,16 @@ type DesiredTransition struct {
 
 	// MigrateDatacenter and MigrateNode are placement hints for the
 	// replacement of a migrating allocation: the scheduler places it only
-	// on a node of that datacenter, and only on that node. Only the node
-	// drainer writes them, for a drain of the rebalancer, and it never sets
+	// on a node of that datacenter, and only on that node. The node drainer
+	// writes them for a drain of the rebalancer, and it never sets
 	// MigrateNode; Alloc.UpdateDesiredTransition refuses them.
 	MigrateDatacenter *string
 	MigrateNode       *string
+
+	// MigrateHintSoft lets the scheduler place the replacement on any node
+	// when none meets the hint: a move asked by an operator sets it. The hint
+	// of the drainer stays hard. Alloc.UpdateDesiredTransition refuses it.
+	MigrateHintSoft *bool
 }
 
 // Merge merges the two desired transitions, preferring the values from the
@@ -10909,6 +10914,10 @@ func (d *DesiredTransition) Merge(o *DesiredTransition) {
 
 	if o.MigrateNode != nil {
 		d.MigrateNode = o.MigrateNode
+	}
+
+	if o.MigrateHintSoft != nil {
+		d.MigrateHintSoft = o.MigrateHintSoft
 	}
 }
 

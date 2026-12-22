@@ -1130,9 +1130,9 @@ func TestAllocEndpoint_UpdateDesiredTransition(t *testing.T) {
 
 // TestAllocEndpoint_UpdateDesiredTransition_RefusesMigrateHint checks that
 // no caller, not even a management token, writes the placement hint of an
-// allocation: only the drainer sets it, from a drain of the rebalancer. A
-// stale hint would bind the replacement of a later operator drain, which
-// keeps it through DesiredTransition.Merge.
+// allocation: only the servers set it. A stale hint would bind the
+// replacement of a later operator drain, which keeps it through
+// DesiredTransition.Merge.
 func TestAllocEndpoint_UpdateDesiredTransition_RefusesMigrateHint(t *testing.T) {
 	ci.Parallel(t)
 
@@ -1155,7 +1155,7 @@ func TestAllocEndpoint_UpdateDesiredTransition_RefusesMigrateHint(t *testing.T) 
 			WriteRequest: structs.WriteRequest{Region: "global", AuthToken: root.SecretID},
 		}
 		err := msgpackrpc.CallWithCodec(codec, "Alloc.UpdateDesiredTransition", req, &structs.GenericResponse{})
-		must.ErrorContains(t, err, "MigrateDatacenter and MigrateNode are set only by the node drainer", must.Sprint(name))
+		must.ErrorContains(t, err, "MigrateDatacenter, MigrateNode and MigrateHintSoft are set only by the servers", must.Sprint(name))
 	}
 
 	out, err := state.AllocByID(nil, alloc.ID)
@@ -1163,6 +1163,39 @@ func TestAllocEndpoint_UpdateDesiredTransition_RefusesMigrateHint(t *testing.T) 
 	must.Nil(t, out.DesiredTransition.Migrate)
 	must.Nil(t, out.DesiredTransition.MigrateDatacenter)
 	must.Nil(t, out.DesiredTransition.MigrateNode)
+}
+
+// TestAllocEndpoint_UpdateDesiredTransition_HintSoft checks that no caller
+// writes MigrateHintSoft, with either value: it would turn the hard hint that
+// the drainer sets later into a soft one.
+func TestAllocEndpoint_UpdateDesiredTransition_HintSoft(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, root, cleanupS1 := TestACLServer(t, nil)
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	alloc := mock.Alloc()
+	state := s1.fsm.State()
+	must.NoError(t, state.UpsertJobSummary(998, mock.JobSummary(alloc.JobID)))
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 1000, []*structs.Allocation{alloc}))
+
+	for _, soft := range []bool{true, false} {
+		req := &structs.AllocUpdateDesiredTransitionRequest{
+			Allocs: map[string]*structs.DesiredTransition{
+				alloc.ID: {Migrate: pointer.Of(true), MigrateHintSoft: pointer.Of(soft)},
+			},
+			WriteRequest: structs.WriteRequest{Region: "global", AuthToken: root.SecretID},
+		}
+		err := msgpackrpc.CallWithCodec(codec, "Alloc.UpdateDesiredTransition", req, &structs.GenericResponse{})
+		must.ErrorContains(t, err, "MigrateHintSoft are set only by the servers", must.Sprint(soft))
+	}
+
+	out, err := state.AllocByID(nil, alloc.ID)
+	must.NoError(t, err)
+	must.Nil(t, out.DesiredTransition.Migrate)
+	must.Nil(t, out.DesiredTransition.MigrateHintSoft)
 }
 
 func TestAllocEndpoint_Stop_ACL(t *testing.T) {
