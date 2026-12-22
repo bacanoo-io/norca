@@ -1168,6 +1168,10 @@ type FeasibilityWrapper struct {
 	tgCheckers  []FeasibilityChecker
 	tgAvailable []FeasibilityChecker
 	tg          string
+
+	// held says that the group is updated in place and has its devices. The answer
+	// for a node is then not that for its class: it is neither read nor stored.
+	held bool
 }
 
 // NewFeasibilityWrapper returns a FeasibleIterator based on the passed source
@@ -1239,7 +1243,11 @@ OUTER:
 
 		// Check if the task group has been marked as eligible or ineligible.
 		tgEscaped, tgUnknown := false, false
-		switch evalElig.TaskGroupStatus(w.tg, option.ComputedClass) {
+		status := EvalComputedClassEscaped
+		if !w.held {
+			status = evalElig.TaskGroupStatus(w.tg, option.ComputedClass)
+		}
+		switch status {
 		case EvalComputedClassIneligible:
 			// Fast path the ineligible case
 			metrics.FilterNode(option, "computed class ineligible")
