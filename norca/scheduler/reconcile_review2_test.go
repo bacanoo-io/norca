@@ -369,3 +369,14 @@ func TestServiceSched_Review_NameBesideCanary(t *testing.T) {
 		})
 	}
 }
+
+// All allocations of a failed deployment are healthy. It stays failed: the plan has
+// no update for it.
+func TestReconciler_Review_FailedDeploymentStaysFailed(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(2, rvUpdate(1, 0))
+	d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 2, PlacedAllocs: 2, HealthyAllocs: 2})
+	d.Status = structs.DeploymentStatusFailed
+	r := rvCase{job: job, deployment: d, allocs: rvAllocs(job, 2, rvInDeployment(d, pointer.Of(true), false))}.run(t)
+	must.Len(t, 0, r.deploymentUpdates)
+}

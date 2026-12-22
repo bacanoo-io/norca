@@ -278,8 +278,8 @@ func (a *allocReconciler) computeDeploymentComplete(m allocMatrix) bool {
 func (a *allocReconciler) computeDeploymentUpdates(deploymentComplete bool) {
 	if a.deployment != nil {
 		// Mark the deployment as complete if possible; one that waits for
-		// approval has done nothing yet (Norca).
-		if deploymentComplete && !a.gateHold {
+		// approval has done nothing yet, and one that failed stays failed (Norca).
+		if deploymentComplete && !a.gateHold && !a.deploymentFailed {
 			a.result.deploymentUpdates = append(a.result.deploymentUpdates, &structs.DeploymentStatusUpdate{
 				DeploymentID:      a.deployment.ID,
 				Status:            structs.DeploymentStatusSuccessful,
