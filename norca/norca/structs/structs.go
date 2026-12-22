@@ -11477,6 +11477,22 @@ func (a *Allocation) WaitClientStop() time.Time {
 	return t.Add(*tg.StopAfterClientDisconnect + kill)
 }
 
+// WasLost returns whether the allocation holds the time at which it was lost
+// (Norca).
+func (a *Allocation) WasLost() bool {
+	return slices.ContainsFunc(a.AllocStates, func(s *AllocState) bool {
+		return s.Field == AllocStateFieldClientStatus && s.Value == AllocClientStatusLost
+	})
+}
+
+// ClientMayStillRun returns whether the allocation was lost and its client may
+// run it at now, because the time of stop_after_client_disconnect is not over
+// (Norca). Nothing has its place in the group yet.
+func (a *Allocation) ClientMayStillRun(now time.Time) bool {
+	return a.ClientStatus == AllocClientStatusLost && a.NextAllocation == "" && a.Job != nil &&
+		a.ShouldClientStop() && a.WasLost() && a.WaitClientStop().After(now)
+}
+
 // DisconnectTimeout uses the MaxClientDisconnect to compute when the allocation
 // should transition to lost.
 func (a *Allocation) DisconnectTimeout(now time.Time) time.Time {

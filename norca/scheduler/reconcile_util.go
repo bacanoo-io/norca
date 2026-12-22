@@ -702,7 +702,7 @@ func (a allocSet) delayByStopAfterClientDisconnect(now time.Time) (later []*dela
 func (a allocSet) filterByClientStop(tainted map[string]*structs.Node, now time.Time, evalID string) allocSet {
 	stopping := make(allocSet)
 	for id, alloc := range a {
-		stored := alloc.ClientStatus == structs.AllocClientStatusLost && alloc.ServerTerminalStatus() && wasLost(alloc)
+		stored := alloc.ClientStatus == structs.AllocClientStatusLost && alloc.ServerTerminalStatus() && alloc.WasLost()
 		if !stored && !stoppedGetsLost(alloc, tainted, now) || alloc.NextAllocation != "" || !alloc.ShouldClientStop() {
 			continue
 		}
@@ -712,13 +712,6 @@ func (a allocSet) filterByClientStop(tainted map[string]*structs.Node, now time.
 		}
 	}
 	return stopping
-}
-
-// wasLost returns whether the allocation holds the time at which it was lost.
-func wasLost(alloc *structs.Allocation) bool {
-	return slices.ContainsFunc(alloc.AllocStates, func(s *structs.AllocState) bool {
-		return s.Field == structs.AllocStateFieldClientStatus && s.Value == structs.AllocClientStatusLost
-	})
 }
 
 // filterByNoFollowup returns the allocations of the set that no evaluation comes

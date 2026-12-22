@@ -368,6 +368,8 @@ BUG FIXES:
 
 * scheduler: An allocation that fails after its client was away and came back is rescheduled as its `reschedule` block says. It was replaced at once, without a delay and without its earlier attempts, also with rescheduling off, and a batch allocation that finished ran again. Garbage collection keeps it until it is replaced.
 
+* server: Garbage collection keeps a lost allocation for the time of `stop_after_client_disconnect`, also when it is forced. Without it, another one was placed while the client might still run the lost one.
+
 * scheduler: An allocation that was stopped while its client was disconnected is not stopped again, or replaced, when `max_client_disconnect` is over or the client comes back. It is marked lost then.
 
 * scheduler: An allocation whose client disconnects or comes back in the moment of an update or a scale down is stopped once and for all. The same plan could set it to run again, or lose the link to its replacement, and too many allocations ran.

@@ -373,7 +373,8 @@ func (c *CoreScheduler) gcEval(eval *structs.Evaluation, thresholdIndex uint64, 
 func olderVersionTerminalAllocs(allocs []*structs.Allocation, job *structs.Job, thresholdIndex uint64) []string {
 	var ret []string
 	for _, alloc := range allocs {
-		if alloc.CreateIndex < job.JobModifyIndex && alloc.ModifyIndex < thresholdIndex && alloc.TerminalStatus() {
+		if alloc.CreateIndex < job.JobModifyIndex && alloc.ModifyIndex < thresholdIndex && alloc.TerminalStatus() &&
+			!alloc.ClientMayStillRun(time.Now()) {
 			ret = append(ret, alloc.ID)
 		}
 	}
@@ -647,6 +648,12 @@ func allocGCEligible(a *structs.Allocation, job *structs.Job, gcTime time.Time, 
 	// If the allocation is still running on the client we can not garbage
 	// collect it.
 	if a.ClientStatus == structs.AllocClientStatusRunning {
+		return false
+	}
+
+	// (Norca) It holds its place in the group until its client has stopped it,
+	// also in a job that is registered again after a stop or a purge.
+	if a.ClientMayStillRun(gcTime) {
 		return false
 	}
 
