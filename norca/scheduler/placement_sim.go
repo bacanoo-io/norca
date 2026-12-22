@@ -41,8 +41,11 @@ const (
 // replace: its job is gone or stopped, or its group is gone or scaled to zero.
 var ErrNoPlacement = errors.New("the job places no replacement of the allocation")
 
-// ErrNotCurrentVersion is returned for an allocation whose replacement would
-// get a version of the job before the current one.
+// ErrNotCurrentVersion is returned for an allocation of a group the job does
+// not place its current version for yet: that version has canaries that are not
+// promoted, or waits for approval. It is also returned for an allocation that
+// runs the current version already, although the scheduler replaces that one
+// with the current version.
 var ErrNotCurrentVersion = errors.New("the job does not place its current version yet")
 
 // PlacementSim answers where the generic scheduler could place the
