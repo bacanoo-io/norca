@@ -409,6 +409,17 @@ func mergeNodeExhausted(acc, curr *structs.AllocMetric) {
 			acc.QuotaExhausted = append(acc.QuotaExhausted, dimension)
 		}
 	}
+	for task, short := range curr.ResourcesExhausted {
+		if acc.ResourcesExhausted == nil {
+			acc.ResourcesExhausted = make(map[string]*structs.Resources)
+		}
+		sum := &structs.Resources{CPU: short.CPU, MemoryMB: short.MemoryMB}
+		if before := acc.ResourcesExhausted[task]; before != nil {
+			sum.CPU += before.CPU
+			sum.MemoryMB += before.MemoryMB
+		}
+		acc.ResourcesExhausted[task] = sum
+	}
 }
 
 // computePlacements computes placements for allocations
@@ -486,9 +497,9 @@ func (s *SystemScheduler) computePlacements(place []allocTuple) error {
 
 			// Check if this task group has already failed, reported to the user as a count
 			if metric, ok := s.failedTGAllocs[tgName]; ok {
+				s.ctx.Metrics().ExhaustResources(missing.TaskGroup)
 				mergeNodeExhausted(metric, s.ctx.Metrics())
 				metric.CoalescedFailures += 1
-				metric.ExhaustResources(missing.TaskGroup)
 				selects.failed(tgName)
 				continue
 			}

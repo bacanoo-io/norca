@@ -113,6 +113,13 @@ func TestSystemSched_WaitsForNeighbours(t *testing.T) {
 					must.Eq(t, tc.refused, failed.ConstraintFiltered[tc.reason])
 					must.Eq(t, tc.exhausts, failed.NodesExhausted)
 					must.Eq(t, tc.refused+tc.exhausts-1, failed.CoalescedFailures)
+					// What a rule refuses is not short of CPU: the gauges of the
+					// blocked evaluations come from this
+					cpu := 0
+					for _, r := range failed.ResourcesExhausted {
+						cpu += r.CPU
+					}
+					must.Eq(t, tc.exhausts*3000, cpu)
 				}
 				must.Eq(t, tc.refused+tc.exhausts, h.Evals[0].QueuedAllocations["g"])
 			}
