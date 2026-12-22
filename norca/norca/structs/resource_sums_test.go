@@ -412,6 +412,9 @@ func TestAllocsFit_RunningInConflict(t *testing.T) {
 		{"running with a port reserved later", reserved, []*Allocation{running(withPorts(sumAlloc("a", 1, 1, 1), "10.0.0.1", 8001)), sumAlloc("b", 1, 1, 1)}, true},
 		{"new with a reserved port", reserved, []*Allocation{withPorts(sumAlloc("a", 1, 1, 1), "10.0.0.1", 8001)}, false},
 		{"running with a lost core", noCores, []*Allocation{running(sumAlloc("a", 1, 1, 1, 1)), sumAlloc("b", 1, 1, 1)}, true},
+		{"running with one core", sumNode(), []*Allocation{running(sumAlloc("a", 1, 1, 1, 1)), running(sumAlloc("b", 1, 1, 1, 1)), sumAlloc("c", 1, 1, 1)}, true},
+		{"new with a used core", sumNode(), []*Allocation{running(sumAlloc("a", 1, 1, 1, 1)), sumAlloc("b", 1, 1, 1, 1)}, false},
+		{"two new with one core", sumNode(), []*Allocation{sumAlloc("a", 1, 1, 1, 1), sumAlloc("b", 1, 1, 1, 1)}, false},
 		{"new with a lost core", noCores, []*Allocation{running(sumAlloc("a", 1, 1, 1)), sumAlloc("b", 1, 1, 1, 1)}, false},
 	}
 	for _, tc := range cases {

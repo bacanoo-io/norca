@@ -61,6 +61,11 @@ func TestInplaceUpdate_NeighboursInConflict(t *testing.T) {
 			a.AllocatedResources.Shared.Ports = nil
 			node.ReservedResources.Networks.ReservedHostPorts = "22,9000"
 		}},
+		{"one core twice", func(node *structs.Node, a, b *structs.Allocation) {
+			node.NodeResources.Cpu.ReservableCpuCores = []uint16{0, 1, 2, 3}
+			a.AllocatedResources.Tasks["web"].Cpu.ReservedCores = []uint16{1}
+			b.AllocatedResources.Tasks["web"].Cpu.ReservedCores = []uint16{1}
+		}},
 		{"all cores gone", func(node *structs.Node, a, b *structs.Allocation) {
 			node.NodeResources.Cpu.ReservableCpuCores = nil
 			a.AllocatedResources.Tasks["web"].Cpu.ReservedCores = []uint16{0}

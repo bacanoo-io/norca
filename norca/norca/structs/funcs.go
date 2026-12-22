@@ -218,7 +218,7 @@ func AllocsFit(node *Node, allocs []*Allocation, netIdx *NetworkIndex, checkDevi
 	// Compute the allocs' utilization from zero
 	used := new(ComparableResources)
 
-	reservedCores := map[uint16]struct{}{}
+	reservedCores := map[uint16]bool{} // whether a new allocation has the core
 	var newCores []uint16
 	var coreOverlap bool
 
@@ -232,15 +232,17 @@ func AllocsFit(node *Node, allocs []*Allocation, netIdx *NetworkIndex, checkDevi
 		cr := alloc.ComparableResources()
 		used.Add(cr)
 
-		// Adding the comparable resource unions reserved core sets, need to check if reserved cores overlap
+		// Adding the comparable resource unions reserved core sets, need to check if reserved cores overlap.
+		// Two that run with the same core keep running, and must not keep others off the node.
+		isNew := alloc.CreateIndex == 0
 		for _, core := range cr.Flattened.Cpu.ReservedCores {
-			if _, ok := reservedCores[core]; ok {
+			ofNew, taken := reservedCores[core]
+			if taken && (isNew || ofNew) {
 				coreOverlap = true
-			} else {
-				reservedCores[core] = struct{}{}
 			}
+			reservedCores[core] = isNew || ofNew
 		}
-		if alloc.CreateIndex == 0 {
+		if isNew {
 			newCores = append(newCores, cr.Flattened.Cpu.ReservedCores...)
 		}
 	}
