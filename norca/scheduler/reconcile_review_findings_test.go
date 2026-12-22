@@ -319,17 +319,85 @@ func TestReconciler_Review_StopAfterDisconnectHoldsForAllEvals(t *testing.T) {
 	must.Len(t, 0, r.place)
 }
 
-// One allocation of the group is lost and has to wait, another one failed and
-// is due. Nothing of the group is placed now, so the failed one is not stopped
-// either: a stopped one is replaced later without its reschedule tracker.
+// Count 2, lowered from 3. One allocation is lost and has to wait, one runs and
+// one failed and is due. The two places are taken, so the failed one is not
+// stopped: a stopped one is replaced later without its reschedule tracker. With
+// count 3 it has a place.
 func TestReconciler_Review_DelayedLostKeepsFailed(t *testing.T) {
 	ci.Parallel(t)
-	job := rvJob(2, rvStopAfter(90*time.Second))
-	lost, failed := rvAlloc(job, 0), rvAlloc(job, 1, rvFailedAt(time.Now().Add(-time.Hour)))
-	r := rvCase{job: job, allocs: []*structs.Allocation{lost, failed},
-		nodes: rvNodes(structs.NodeStatusDown, lost)}.run(t)
+	for count, placed := range map[int][]int{2: {}, 3: {1}} {
+		job := rvJob(count, rvStopAfter(90*time.Second))
+		lost, failed := rvAlloc(job, 0), rvAlloc(job, 1, rvFailedAt(time.Now().Add(-time.Hour)))
+		r := rvCase{job: job, allocs: []*structs.Allocation{lost, failed, rvAlloc(job, 2)},
+			nodes: rvNodes(structs.NodeStatusDown, lost)}.run(t)
+		must.Eq(t, placed, rvPlaced(r))
+		must.Eq(t, append([]int{0}, placed...), rvStopped(r))
+	}
+}
+
+// Count 20: 9 allocations run, and the client of web[3] may still run it. It holds
+// its place and its index, now and later, and the other 10 are placed.
+func TestReconciler_Review_LostHoldsOnePlace(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	job := rvJob(20, rvStopAfter(90*time.Second))
+	want := []int{10, 11, 12, 13, 14, 15, 16, 17, 18, 19}
+
+	allocs := rvAllocs(job, 10)
+	r := rvCase{job: job, now: now, allocs: allocs, nodes: rvNodes(structs.NodeStatusDown, allocs[3])}.run(t)
+	must.Eq(t, want, rvPlaced(r))
+
+	rvStoppedLost(now.Add(-10 * time.Second))(allocs[3])
+	allocs[3].FollowupEvalID = uuid.Generate()
+	r = rvCase{job: job, now: now, allocs: allocs, nodes: rvNodes(structs.NodeStatusDown, allocs[3])}.run(t)
+	must.Eq(t, want, rvPlaced(r))
+
+	r = rvCase{job: job, now: now.Add(90 * time.Second), allocs: allocs, nodes: rvNodes(structs.NodeStatusDown, allocs[3])}.run(t)
+	must.Eq(t, append([]int{3}, want...), rvPlaced(r))
+}
+
+// The new version has 3 canaries, and the client of web[0] may still run it: no
+// canary gets its index.
+func TestReconciler_Review_CanaryNotOnHeldIndex(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	v1 := rvJob(3, rvUpdate(1, 3), rvStopAfter(90*time.Second))
+	allocs := rvAllocs(v1, 3)
+	rvStoppedLost(now.Add(-10 * time.Second))(allocs[0])
+	allocs[0].FollowupEvalID = uuid.Generate()
+	r := rvCase{job: rvNext(v1), now: now, allocs: allocs, nodes: rvNodes(structs.NodeStatusDown, allocs[0])}.run(t)
+	must.Eq(t, []int{1, 2, 3}, rvPlaced(r))
+}
+
+// The client of a canary is gone and may still run it: no other canary takes its
+// place before the time is over, and one evaluation comes then.
+func TestReconciler_Review_LostCanaryHoldsItsPlace(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	v1 := rvJob(2, rvUpdate(1, 1), rvStopAfter(90*time.Second))
+	v2 := rvNext(v1)
+	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 2, DesiredCanaries: 1})
+	canary := rvAlloc(v2, 0, rvInDeployment(d, nil, true))
+	run := func(at time.Time) *reconcileResults {
+		return rvCase{job: v2, now: at, deployment: d, allocs: append(rvAllocs(v1, 2), canary),
+			nodes: rvNodes(structs.NodeStatusDown, canary)}.run(t)
+	}
+	r := run(now)
 	must.Len(t, 0, r.place)
-	must.Eq(t, []int{0}, rvStopped(r))
+	must.Len(t, 1, r.desiredFollowupEvals["web"])
+	must.Len(t, 1, r.stop)
+	must.Eq(t, r.desiredFollowupEvals["web"][0].ID, r.stop[0].followupEvalID)
+	must.Eq(t, structs.AllocClientStatusLost, r.stop[0].clientStatus)
+
+	rvStoppedLost(now)(canary)
+	canary.FollowupEvalID = uuid.Generate()
+	r = run(now.Add(10 * time.Second))
+	must.Len(t, 0, r.place)
+	must.Len(t, 0, r.desiredFollowupEvals["web"])
+
+	r = run(now.Add(100 * time.Second))
+	must.Len(t, 1, r.place)
+	must.True(t, r.place[0].canary)
 }
 
 // Three allocations have the index 1: one owns it, two are duplicates. After

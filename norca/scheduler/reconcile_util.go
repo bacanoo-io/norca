@@ -929,6 +929,15 @@ func (a *allocNameIndex) UnsetIndex(idx uint) {
 	}
 }
 
+// hold sets the indexes of the allocations as used: their places are held (Norca).
+func (a *allocNameIndex) hold(held allocSet) {
+	for _, alloc := range held {
+		if idx := alloc.Index(); idx < a.b.Size() {
+			a.b.Set(idx)
+		}
+	}
+}
+
 // NextCanaries returns the next n names for use as canaries and sets them as
 // used. The existing canaries and destructive updates are also passed in.
 func (a *allocNameIndex) NextCanaries(n uint, existing, destructive allocSet) []string {
