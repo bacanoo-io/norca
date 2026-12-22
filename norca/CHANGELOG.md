@@ -408,6 +408,8 @@ BUG FIXES:
 
 * scheduler: A new version also gets its canaries and its deployment when the allocations it updates are migrating at that time. With `count = 1` and a draining node it replaced the old version without a canary, and `auto_revert` had nothing to revert.
 
+* scheduler: An updated allocation that migrates before it is healthy keeps its place in `max_parallel`. The next update started together with its replacement.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.

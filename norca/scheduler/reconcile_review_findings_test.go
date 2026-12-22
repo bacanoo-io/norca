@@ -740,17 +740,20 @@ func TestReconciler_Review_DeploymentWhenAllMigrate(t *testing.T) {
 }
 
 // Count 3, max_parallel 1. web[0] is updated, not healthy yet, and migrates.
-// 1 of 1 updates is in progress, so web[1] and web[2] stay.
+// 1 of 1 updates is in progress, so web[1] and web[2] stay. With max_parallel 2 one
+// of them is updated.
 func TestReconciler_Review_MigratingUpdateHoldsMaxParallel(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-017", "a migrating allocation that is not healthy gives its place of max_parallel back")
-	v1 := rvJob(3, rvUpdate(1, 0))
-	v2 := rvNext(v1)
-	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, PlacedAllocs: 1})
-	r := rvCase{job: v2, deployment: d, allocs: []*structs.Allocation{
-		rvAlloc(v2, 0, rvInDeployment(d, nil, false), rvMigrating), rvAlloc(v1, 1), rvAlloc(v1, 2),
-	}}.run(t)
-	must.Len(t, 0, r.destructiveUpdate)
+	for maxParallel, updates := range map[int]int{1: 0, 2: 1} {
+		v1 := rvJob(3, rvUpdate(maxParallel, 0))
+		v2 := rvNext(v1)
+		d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, PlacedAllocs: 1})
+		r := rvCase{job: v2, deployment: d, allocs: []*structs.Allocation{
+			rvAlloc(v2, 0, rvInDeployment(d, nil, false), rvMigrating), rvAlloc(v1, 1), rvAlloc(v1, 2),
+		}}.run(t)
+		must.Len(t, updates, r.destructiveUpdate)
+		must.Eq(t, 0, rvPlaced(r)[0])
+	}
 }
 
 // Count 3. web[0] was healthy, its node was lost, and its replacement is

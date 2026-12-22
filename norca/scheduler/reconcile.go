@@ -866,7 +866,9 @@ func (a *allocReconciler) computeUnderProvisionedBy(group *structs.TaskGroup, un
 	}
 
 	underProvisionedBy := group.Update.MaxParallel
-	partOf, _ := untainted.filterByDeployment(a.deployment.ID)
+	// (Norca) One that migrates before it is healthy keeps its place: its
+	// replacement is not healthy either.
+	partOf, _ := untainted.union(migrate).filterByDeployment(a.deployment.ID)
 	for _, alloc := range partOf {
 		// An unhealthy allocation means nothing else should happen.
 		if alloc.DeploymentStatus.IsUnhealthy() {
