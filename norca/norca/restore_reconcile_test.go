@@ -98,14 +98,27 @@ func TestOperator_SnapshotRestoreClientView(t *testing.T) {
 	rt := newRestoreClientTest(t, srv, call, registerJob)
 
 	first := rt.before()
-	snap, err := snapshot.New(srv.logger, srv.raft)
-	must.NoError(t, err)
+	snap := takeSnapshot(t, srv)
 	defer snap.Close()
 	seen := rt.after(first)
 
 	streamSnapshotRestore(t, srv, snap)
 	rt.check(seen)
 	must.Nil(t, srv.fsm.pendingRestoreMark())
+}
+
+// takeSnapshot takes a snapshot of the server. Raft refuses it while its last change of
+// the servers is not applied, which is so for a moment after one of them has joined.
+func takeSnapshot(t *testing.T, s *Server) *snapshot.Snapshot {
+	t.Helper()
+	var snap *snapshot.Snapshot
+	must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() (err error) {
+		if err = s.raft.Barrier(10 * time.Second).Error(); err == nil {
+			snap, err = snapshot.New(s.logger, s.raft)
+		}
+		return err
+	}), wait.Timeout(20*time.Second), wait.Gap(50*time.Millisecond)))
+	return snap
 }
 
 // TestRestoreReconcile_LeaderChange: when the leadership changes between the
@@ -120,8 +133,7 @@ func TestRestoreReconcile_LeaderChange(t *testing.T) {
 	rt := newRestoreClientTest(t, old, ft.call, ft.registerJob)
 
 	first := rt.before()
-	snap, err := snapshot.New(old.logger, old.raft)
-	must.NoError(t, err)
+	snap := takeSnapshot(t, old)
 	defer snap.Close()
 	seen := rt.after(first)
 
@@ -980,8 +992,7 @@ func TestOperator_RestoreBootstrapTouchOnly(t *testing.T) {
 	for range 20 {
 		registerSilentNode(t, src) // the old cluster went on
 	}
-	snap, err := snapshot.New(src.logger, src.raft)
-	must.NoError(t, err)
+	snap := takeSnapshot(t, src)
 	defer snap.Close()
 	srcNode, err := src.State().NodeByID(nil, rt.node.ID)
 	must.NoError(t, err)
@@ -1305,8 +1316,7 @@ func TestNodeResync_RestoreBootstrapNewLineage(t *testing.T) {
 	srcMeta, err := src.State().ClusterMetadata(nil)
 	must.NoError(t, err)
 	must.NotEq(t, "", srcMeta.Lineage)
-	snap, err := snapshot.New(src.logger, src.raft)
-	must.NoError(t, err)
+	snap := takeSnapshot(t, src)
 	defer snap.Close()
 
 	dst, cleanupDst := TestServer(t, func(c *Config) {

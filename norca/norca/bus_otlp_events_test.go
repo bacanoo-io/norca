@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -289,6 +290,15 @@ func TestBusEventsOTLP_Consumers(t *testing.T) {
 	must.NoError(t, st.UpsertJob(structs.JobRegisterRequestType, 3000, nil, paused))
 	pausedEval := mock.Eval()
 	must.NoError(t, st.UpsertEvals(structs.EvalUpdateRequestType, 3001, []*structs.Evaluation{pausedEval}))
+	// the server writes them on its own time, and the new consumer begins behind them
+	waitBus(t, func() (bool, error) {
+		events, err := js.Stream(t.Context(), bus.EventStreamName("global"))
+		if err != nil {
+			return false, err
+		}
+		last, err := events.GetLastMsgForSubject(t.Context(), bus.EventSubject("norca", "global", pausedEval.Namespace, "Evaluation"))
+		return err == nil && bytes.Contains(last.Data, []byte(pausedEval.ID)), err
+	})
 
 	// the topics change: a new consumer, from the new events on
 	both := &fakeEventExporter{topics: []string{"Job", "Evaluation"}}

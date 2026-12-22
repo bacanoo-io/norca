@@ -14,7 +14,6 @@ import (
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
-	"github.com/bacanoo-io/norca/norca/helper/snapshot"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 )
@@ -185,8 +184,7 @@ func TestOperator_SnapshotRestoreBarrierOrder(t *testing.T) {
 	rt := newRestoreClientTest(t, srv, call, registerJob)
 
 	first := rt.before()
-	snap, err := snapshot.New(srv.logger, srv.raft)
-	must.NoError(t, err)
+	snap := takeSnapshot(t, srv)
 	defer snap.Close()
 	seen := rt.after(first)
 

@@ -11,7 +11,6 @@ import (
 	"github.com/shoenig/test/wait"
 
 	"github.com/bacanoo-io/norca/norca/ci"
-	"github.com/bacanoo-io/norca/norca/helper/snapshot"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -63,8 +62,7 @@ func TestHeartbeat_RestoreBootstrapNodesGoDown(t *testing.T) {
 	defer cleanupSrc()
 	testutil.WaitForLeader(t, src.RPC)
 	node := registerSilentNode(t, src)
-	snap, err := snapshot.New(src.logger, src.raft)
-	must.NoError(t, err)
+	snap := takeSnapshot(t, src)
 	defer snap.Close()
 
 	const ttl = 3 * time.Second
