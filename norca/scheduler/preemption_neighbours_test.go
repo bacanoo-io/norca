@@ -160,7 +160,7 @@ func TestPreemption_KeepsNeighbour(t *testing.T) {
 				for _, allocs := range plan.NodeAllocation {
 					placed += len(allocs)
 				}
-				refused, err := AllocAffinityViolations(before, plan, testlog.HCLogger(t))
+				refused, err := NewAllocAffinityChecker(before, testlog.HCLogger(t)).Violations(plan)
 				must.NoError(t, err)
 				must.SliceEmpty(t, refused, must.Sprint("the servers refuse the plan"))
 			}

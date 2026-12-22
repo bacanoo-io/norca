@@ -4,7 +4,6 @@
 package scheduler
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -32,23 +31,10 @@ var (
 
 // placementSimBase is the state without any move. It remembers the allocations that
 // the colocate and separate rules select: the checks of a simulation ask for the
-// same ones again and again, and the look for them goes through a namespace.
+// same ones again and again.
 type placementSimBase struct {
 	PlacementState
-	selected map[string][]*structs.Allocation
-}
-
-func (s *placementSimBase) selectedAllocs(namespace string, rule *structs.AllocAffinity) ([]*structs.Allocation, error) {
-	key := fmt.Sprintf("%q %q", namespace, rule.Selector)
-	if allocs, ok := s.selected[key]; ok {
-		return allocs, nil
-	}
-	live, err := liveAllocs(s.PlacementState, namespace)
-	if err != nil {
-		return nil, err
-	}
-	s.selected[key] = selectAllocs(live, rule)
-	return s.selected[key], nil
+	*selectedAllocsCache
 }
 
 // placementSimState is a state with the simulated moves on top. A moved

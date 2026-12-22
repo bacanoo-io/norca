@@ -17,7 +17,7 @@ import (
 // The plan applier checks the required colocate and separate rules again on
 // its state: a placement that a job placed meanwhile forbids is found
 // (review finding SCH-6).
-func TestAllocAffinityViolations(t *testing.T) {
+func TestAllocAffinityChecker(t *testing.T) {
 	ci.Parallel(t)
 
 	h := NewHarness(t)
@@ -51,12 +51,12 @@ func TestAllocAffinityViolations(t *testing.T) {
 		return &structs.Plan{Job: y, NodeAllocation: map[string][]*structs.Allocation{node.ID: {a}}}
 	}
 
-	got, err := AllocAffinityViolations(h.State, plan(z0), testlog.HCLogger(t))
+	got, err := NewAllocAffinityChecker(h.State, testlog.HCLogger(t)).Violations(plan(z0))
 	must.NoError(t, err)
 	must.Len(t, 1, got)
 	must.StrContains(t, got[0], "separate")
 
-	got, err = AllocAffinityViolations(h.State, plan(z1), testlog.HCLogger(t))
+	got, err = NewAllocAffinityChecker(h.State, testlog.HCLogger(t)).Violations(plan(z1))
 	must.NoError(t, err)
 	must.SliceEmpty(t, got)
 
@@ -64,17 +64,17 @@ func TestAllocAffinityViolations(t *testing.T) {
 	free := mock.Job()
 	a := mock.Alloc()
 	a.NodeID = z0.ID
-	got, err = AllocAffinityViolations(h.State, &structs.Plan{Job: free,
-		NodeAllocation: map[string][]*structs.Allocation{z0.ID: {a}}}, testlog.HCLogger(t))
+	got, err = NewAllocAffinityChecker(h.State, testlog.HCLogger(t)).Violations(&structs.Plan{Job: free,
+		NodeAllocation: map[string][]*structs.Allocation{z0.ID: {a}}})
 	must.NoError(t, err)
 	must.SliceEmpty(t, got)
 }
 
-// TestAllocAffinityViolations_Order: the placements of a plan are checked in the
+// TestAllocAffinityChecker_Order: the placements of a plan are checked in the
 // order in which they were made, each with the stops made before it. The
 // nodes have a rack each or share one; a plan is refused only when a placement
 // was not allowed at its turn.
-func TestAllocAffinityViolations_Order(t *testing.T) {
+func TestAllocAffinityChecker_Order(t *testing.T) {
 	ci.Parallel(t)
 
 	// A step stops an allocation of the state or places a new one.
@@ -220,7 +220,7 @@ func TestAllocAffinityViolations_Order(t *testing.T) {
 					plan.AppendAlloc(alloc(s.place, s.node), version)
 				}
 			}
-			got, err := AllocAffinityViolations(h.State, plan, testlog.HCLogger(t))
+			got, err := NewAllocAffinityChecker(h.State, testlog.HCLogger(t)).Violations(plan)
 			must.NoError(t, err)
 			must.Len(t, tc.refused, got, must.Sprint(got))
 		})

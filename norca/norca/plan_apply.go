@@ -568,7 +568,8 @@ func evaluatePlan(pool *EvaluatePool, snap *state.StateSnapshot, plan *structs.P
 	// two evaluations run in parallel did not see each other's placements.
 	// Reject the plan and let the scheduler plan again on the state that
 	// holds them (review finding SCH-6).
-	violations, err := scheduler.AllocAffinityViolations(snap, plan, logger)
+	allocAffinity := scheduler.NewAllocAffinityChecker(snap, logger)
+	violations, err := allocAffinity.Violations(plan)
 	if err != nil {
 		return nil, err
 	}
@@ -612,7 +613,7 @@ func evaluatePlan(pool *EvaluatePool, snap *state.StateSnapshot, plan *structs.P
 
 	// The same holds for the colocate and separate rules: a neighbour that
 	// the plan stops stays, or one that it places is missing.
-	violations, err = scheduler.AllocAffinityViolations(snap, committed, logger)
+	violations, err = allocAffinity.Violations(committed)
 	if err != nil {
 		return nil, err
 	}

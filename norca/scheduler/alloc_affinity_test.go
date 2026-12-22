@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -751,6 +752,47 @@ func BenchmarkAllocAffinity(b *testing.B) {
 // many that ended.
 func BenchmarkAllocAffinity_Namespace(b *testing.B) {
 	store, ctx := testContext(b)
+	largeNamespace(b, store)
+	job := affinityJob("web", 1)
+	tg := job.TaskGroups[0]
+	tg.Separate = []*structs.AllocAffinity{{
+		Selector: map[string]string{"app": "app-7"}, Scope: "${node.unique.id}", Required: true}}
+
+	for b.Loop() {
+		tracker := newAllocAffinityTracker(ctx)
+		tracker.SetJob(job)
+		tracker.SetTaskGroup(tg)
+		must.Eq(b, 100, tracker.current.rules[0].total)
+	}
+}
+
+// BenchmarkAllocAffinityChecker_Namespace measures what the plan applier does in the
+// same namespace for a plan with two versions of the job that it checks twice, as
+// it takes only a part of it.
+func BenchmarkAllocAffinityChecker_Namespace(b *testing.B) {
+	store, _ := testContext(b)
+	nodes := largeNamespace(b, store)
+	job := affinityJob("web", 2)
+	job.TaskGroups[0].Separate = []*structs.AllocAffinity{{
+		Selector: map[string]string{"app": "web"}, Scope: "${node.unique.id}", Required: true}}
+	old := job.Copy()
+	job.Version++
+	plan := &structs.Plan{Job: job, NodeAllocation: map[string][]*structs.Allocation{
+		nodes[0].ID: {affinityAlloc(job, nodes[0], 0, 10)}, nodes[1].ID: {affinityAlloc(old, nodes[1], 1, 10)}}}
+
+	for b.Loop() {
+		checker := NewAllocAffinityChecker(store, testlog.HCLogger(b))
+		for range 2 {
+			violations, err := checker.Violations(plan)
+			must.NoError(b, err)
+			must.SliceEmpty(b, violations)
+		}
+	}
+}
+
+// largeNamespace fills the default namespace with 100,000 allocations of 1,000 jobs
+// on 1,000 nodes, and as many that ended.
+func largeNamespace(b *testing.B, store *state.StateStore) []*structs.Node {
 	nodes := make([]*structs.Node, 1000)
 	for i := range nodes {
 		nodes[i] = mock.Node()
@@ -768,15 +810,5 @@ func BenchmarkAllocAffinity_Namespace(b *testing.B) {
 		}
 		must.NoError(b, store.UpsertAllocs(structs.MsgTypeTestSetup, uint64(4000+j), allocs))
 	}
-	job := affinityJob("web", 1)
-	tg := job.TaskGroups[0]
-	tg.Separate = []*structs.AllocAffinity{{
-		Selector: map[string]string{"app": "app-7"}, Scope: "${node.unique.id}", Required: true}}
-
-	for b.Loop() {
-		tracker := newAllocAffinityTracker(ctx)
-		tracker.SetJob(job)
-		tracker.SetTaskGroup(tg)
-		must.Eq(b, 100, tracker.current.rules[0].total)
-	}
+	return nodes
 }

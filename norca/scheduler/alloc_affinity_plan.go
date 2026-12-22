@@ -14,9 +14,25 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
-// AllocAffinityViolations returns the placements of a plan that a required
-// colocate or separate rule of their task group does not allow on the state,
-// one line each (review finding SCH-6).
+// AllocAffinityChecker checks plans against the required colocate and separate
+// rules on one state. It looks once for the running allocations that a rule
+// selects, for all the versions of the job in a plan and for all the plans it is
+// asked about.
+type AllocAffinityChecker struct {
+	state     State
+	logger    log.Logger
+	selection *selectedAllocsCache
+}
+
+// NewAllocAffinityChecker returns a checker for the state, which must not change
+// while the checker is in use.
+func NewAllocAffinityChecker(state State, logger log.Logger) *AllocAffinityChecker {
+	return &AllocAffinityChecker{state: state, logger: logger, selection: newSelectedAllocsCache(state)}
+}
+
+// Violations returns the placements of a plan that a required colocate or
+// separate rule of their task group does not allow on the state, one line each
+// (review finding SCH-6).
 //
 // The rules are between jobs, and the scheduler checks them on the snapshot
 // of its evaluation: two evaluations of jobs that separate each other, run in
@@ -27,7 +43,7 @@ import (
 // by step, in the order the scheduler made it, and each placement is asked for
 // with the stops, preemptions and placements before it, by the same code: on the
 // state of the scheduler no plan of it is refused.
-func AllocAffinityViolations(state State, plan *structs.Plan, logger log.Logger) ([]string, error) {
+func (c *AllocAffinityChecker) Violations(plan *structs.Plan) ([]string, error) {
 	if plan == nil || plan.Job == nil || !planRequiresAllocAffinity(plan) {
 		return nil, nil
 	}
@@ -38,7 +54,7 @@ func AllocAffinityViolations(state State, plan *structs.Plan, logger log.Logger)
 		NodePreemptions: make(map[string][]*structs.Allocation, len(plan.NodePreemptions)),
 		NodeAllocation:  make(map[string][]*structs.Allocation, len(plan.NodeAllocation)),
 	}
-	ctx := NewEvalContext(nil, state, made, logger)
+	ctx := NewEvalContext(nil, c.state, made, c.logger)
 
 	// A placement can be of an earlier version of the job, with other rules
 	versions := planJobs(plan)
@@ -52,6 +68,7 @@ func AllocAffinityViolations(state State, plan *structs.Plan, logger log.Logger)
 		if !ok {
 			tracker = newAllocAffinityTracker(ctx)
 			tracker.versions = versions
+			tracker.selection = c.selection
 			tracker.SetJob(job)
 			trackers[job.Version] = tracker
 		}
@@ -68,12 +85,12 @@ func AllocAffinityViolations(state State, plan *structs.Plan, logger log.Logger)
 			made.NodePreemptions[step.nodeID] = append(made.NodePreemptions[step.nodeID], step.alloc)
 			continue
 		}
-		node, err := state.NodeByID(nil, step.nodeID)
+		node, err := c.state.NodeByID(nil, step.nodeID)
 		if err != nil {
 			return nil, err
 		}
 		if node != nil {
-			reason, err := allocAffinityRefusal(state, trackerOf(step.alloc), node, step.alloc)
+			reason, err := allocAffinityRefusal(c.state, trackerOf(step.alloc), node, step.alloc)
 			if err != nil {
 				return nil, err
 			}

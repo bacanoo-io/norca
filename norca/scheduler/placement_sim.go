@@ -72,7 +72,7 @@ type PlacementSim struct {
 // NewPlacementSim returns a simulation on s, which must not change while the
 // simulation is used: a snapshot, not the live state store.
 func NewPlacementSim(logger hclog.Logger, s PlacementState) *PlacementSim {
-	base := &placementSimBase{PlacementState: s, selected: make(map[string][]*structs.Allocation)}
+	base := &placementSimBase{PlacementState: s, selectedAllocsCache: newSelectedAllocsCache(s)}
 	return &PlacementSim{
 		logger: logger,
 		base:   base,

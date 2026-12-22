@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/hashicorp/go-memdb"
+
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -54,8 +56,9 @@ type allocAffinityTracker struct {
 	// nodes caches node lookups for the allocations of the state and plan.
 	nodes map[string]*structs.Node
 
-	// live caches the non-terminal allocations by namespace.
-	live map[string][]*structs.Allocation
+	// selection finds the allocations that a rule selects in the state. It is
+	// the one of the state if that has one, and can be shared by trackers.
+	selection selectedAllocsReader
 
 	// versions are the versions of the job that a plan which is still to come
 	// has placements of, for the plan applier. Those of the plan and the job
@@ -138,7 +141,6 @@ func newAllocAffinityTracker(ctx Context) *allocAffinityTracker {
 		ctx:    ctx,
 		groups: make(map[string]*allocAffinityGroup),
 		nodes:  make(map[string]*structs.Node),
-		live:   make(map[string][]*structs.Allocation),
 	}
 }
 
@@ -275,30 +277,65 @@ func (t *allocAffinityTracker) collect(g *allocAffinityGroup, namespace string, 
 	return nil
 }
 
-// selectedAllocsReader is a state that knows the allocations a rule selects.
+// selectedAllocsReader finds the non-terminal allocations of a namespace that a
+// rule selects.
 type selectedAllocsReader interface {
 	selectedAllocs(namespace string, rule *structs.AllocAffinity) ([]*structs.Allocation, error)
+}
+
+// selectedAllocsCache reads them from a state that does not change. The look for
+// them goes through the whole namespace, so it remembers the running ones and
+// those of each rule.
+type selectedAllocsCache struct {
+	state    allocsByNamespace
+	live     map[string][]*structs.Allocation
+	selected map[string][]*structs.Allocation
+}
+
+type allocsByNamespace interface {
+	AllocsByNamespace(ws memdb.WatchSet, namespace string) (memdb.ResultIterator, error)
+}
+
+func newSelectedAllocsCache(state allocsByNamespace) *selectedAllocsCache {
+	return &selectedAllocsCache{
+		state:    state,
+		live:     make(map[string][]*structs.Allocation),
+		selected: make(map[string][]*structs.Allocation),
+	}
+}
+
+func (c *selectedAllocsCache) selectedAllocs(namespace string, rule *structs.AllocAffinity) ([]*structs.Allocation, error) {
+	key := fmt.Sprintf("%q %q", namespace, rule.Selector)
+	if allocs, ok := c.selected[key]; ok {
+		return allocs, nil
+	}
+	live, ok := c.live[namespace]
+	if !ok {
+		var err error
+		if live, err = liveAllocs(c.state, namespace); err != nil {
+			return nil, err
+		}
+		c.live[namespace] = live
+	}
+	c.selected[key] = selectAllocs(live, rule)
+	return c.selected[key], nil
 }
 
 // selectedAllocs returns the non-terminal allocations of the namespace that the
 // rule selects.
 func (t *allocAffinityTracker) selectedAllocs(namespace string, rule *structs.AllocAffinity) ([]*structs.Allocation, error) {
-	if reader, ok := t.ctx.State().(selectedAllocsReader); ok {
-		return reader.selectedAllocs(namespace, rule)
-	}
-	live, ok := t.live[namespace]
-	if !ok {
-		var err error
-		if live, err = liveAllocs(t.ctx.State(), namespace); err != nil {
-			return nil, err
+	if t.selection == nil {
+		if reader, ok := t.ctx.State().(selectedAllocsReader); ok {
+			t.selection = reader
+		} else {
+			t.selection = newSelectedAllocsCache(t.ctx.State())
 		}
-		t.live[namespace] = live
 	}
-	return selectAllocs(live, rule), nil
+	return t.selection.selectedAllocs(namespace, rule)
 }
 
 // liveAllocs returns the non-terminal allocations of the namespace.
-func liveAllocs(state State, namespace string) ([]*structs.Allocation, error) {
+func liveAllocs(state allocsByNamespace, namespace string) ([]*structs.Allocation, error) {
 	iter, err := state.AllocsByNamespace(nil, namespace)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list allocations: %v", err)
