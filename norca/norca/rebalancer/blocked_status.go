@@ -30,6 +30,10 @@ const (
 	reasonWorkNoNode    = "no ready node is in its node pool and datacenters"
 	reasonDrainRefused  = "its drain is refused: "
 	reasonWorkWaitsTurn = "%d nodes wait for a later pass"
+
+	// reasonWorkOutranked is about a candidate that runs work of a higher
+	// priority (notOutranked).
+	reasonWorkOutranked = "its drain would move work of a higher priority"
 )
 
 // reasonWorkLimit is about a work that has maxUnitWork others before it.

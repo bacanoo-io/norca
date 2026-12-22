@@ -305,7 +305,8 @@ type unitPlan struct {
 // it is the one for the work that comes first in Blocked, of several candidates
 // that make room for it the first. The search ends at a candidate no later one
 // can beat, and the candidates after it have no skip, as those before it that
-// make room only for later work.
+// make room only for later work. A candidate that runs work of a higher priority
+// than all the blocked work is refused before everything else.
 //
 // A candidate whose drain improves too little is refused before any
 // simulation. The others are first checked by CPU and memory only, which is
@@ -394,6 +395,14 @@ func (p *Planner) search(ctx context.Context, u *Unit) (*unitPlan, error) {
 	largest := LargestFree(u.Nodes)
 	checked := false // a candidate that is not of Last
 	for _, c := range candidates {
+		// This needs no simulation, so it is told whatever is left of the budget.
+		mayServe, refusal := notOutranked(c.node, works)
+		if refusal.Refused() {
+			found.works.refused(reasonWorkOutranked, works...)
+			skip(c.node, refusal, false)
+			continue
+		}
+
 		// evaluate would refuse it too, after the simulation. In a unit with
 		// nothing to gain that is one simulation over all nodes per candidate.
 		if refusal := p.lowImprovement(p.improvement(largest, c.node)); refusal.Refused() {
@@ -428,7 +437,8 @@ func (p *Planner) search(ctx context.Context, u *Unit) (*unitPlan, error) {
 			continue
 		}
 		checked = checked || c.last == 0
-		plan, refusal, err = p.evaluate(ctx, u, c.node, newSimulation, works, found.works)
+		found.works.refused(reasonWorkOutranked, works[len(mayServe):]...)
+		plan, refusal, err = p.evaluate(ctx, u, c.node, newSimulation, mayServe, found.works)
 		if err != nil {
 			return nil, err
 		}
@@ -506,6 +516,11 @@ func notCandidateRefusal(n *Node) (SkipKind, string) {
 // KindNoBlockedWork, with a nil plan. An allocation of a group that is blocked
 // must not run on candidate: that is KindBlockedGroup, one of the checks of the
 // candidacy.
+//
+// Work is never moved for blocked work of a lower priority: with TriggerBlocked,
+// work whose priority is below that of a job with an allocation that would move is
+// out for candidate. When that leaves none, the refusal is
+// KindBlockedWorkPriority, with a nil plan and before any simulation of the drain.
 func (p *Planner) Evaluate(ctx context.Context, u *Unit, candidate *Node) (*Plan, Refusal, error) {
 	if !p.forBlockedWork() {
 		return p.evaluate(ctx, u, candidate, p.NewSimulation, nil, nil)
@@ -516,6 +531,10 @@ func (p *Planner) Evaluate(ctx context.Context, u *Unit, candidate *Node) (*Plan
 	works, err := waitingWork(ctx, p.NewSimulation(), u, p.unitWork(u, nil), nil)
 	if err != nil {
 		return nil, Refusal{}, err
+	}
+	works, refusal := notOutranked(candidate, works)
+	if refusal.Refused() {
+		return nil, refusal, nil
 	}
 	return p.evaluate(ctx, u, candidate, p.NewSimulation, works, nil)
 }

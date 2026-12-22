@@ -45,6 +45,10 @@ const (
 	// replacement. The move of such an allocation is refused with it too.
 	KindBlockedGroup SkipKind = "blocked_group"
 
+	// KindBlockedWorkPriority is a candidate that runs work of a higher priority
+	// than all blocked work it could make room for, with TriggerBlocked.
+	KindBlockedWorkPriority SkipKind = "blocked_work_priority"
+
 	// KindBlockedWorkNoFit is a candidate that would have no room for any of the
 	// blocked work after its drain, with TriggerBlocked.
 	KindBlockedWorkNoFit SkipKind = "blocked_work_no_fit"

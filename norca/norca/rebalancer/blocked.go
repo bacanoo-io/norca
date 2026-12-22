@@ -159,6 +159,43 @@ func (p *Planner) unitWork(u *Unit, checks workChecks) []*BlockedWork {
 	return works
 }
 
+// notOutranked returns the first ones of works that the drain of candidate may be
+// for: work is never moved for blocked work of a lower priority. That of an
+// allocation is the priority of the current version of its job, which its
+// replacement runs. When there is none, it returns the refusal of candidate.
+func notOutranked(candidate *Node, works []*BlockedWork) ([]*BlockedWork, Refusal) {
+	var highest *structs.Job
+	for _, a := range candidate.moving() {
+		job := a.Current
+		if job == nil && a.Raw != nil {
+			job = a.Raw.Job
+		}
+		if job == nil {
+			continue
+		}
+		if highest == nil || cmp.Or(
+			cmp.Compare(job.Priority, highest.Priority),
+			strings.Compare(highest.Namespace, job.Namespace),
+			strings.Compare(highest.ID, job.ID),
+		) > 0 {
+			highest = job
+		}
+	}
+	if highest == nil {
+		return works, Refusal{}
+	}
+	// The highest priority comes first.
+	i := slices.IndexFunc(works, func(w *BlockedWork) bool { return w.Priority < highest.Priority })
+	switch {
+	case i < 0:
+		return works, Refusal{}
+	case i > 0:
+		return works[:i], Refusal{}
+	}
+	return nil, Refusal{KindBlockedWorkPriority, fmt.Sprintf("%s/%s has priority %d, above the priority %d of the blocked work %s",
+		highest.Namespace, highest.ID, highest.Priority, works[0].Priority, works[0].Key())}
+}
+
 // waitingWork returns those of works that wait for room in u. Work that fits a
 // node of u as it is now only waits for its evaluation, and so does work the
 // scheduler has nothing to place for. sim is a simulation without any move. What

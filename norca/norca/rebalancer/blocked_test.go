@@ -389,6 +389,59 @@ var blockedCases = []blockedCase{
 		node: "n-1", work: "default/second/second@0",
 	},
 	{
+		name: "work of a higher priority would move",
+		setup: func(c *ctlHarness) {
+			// The allocation runs the version before, with the priority 50.
+			c.updateJob(c.storedJob("job-n"), priority(60))
+			c.waits("big", 3500, 500)
+			c.waits("lowest", 3500, 500, priority(40))
+		},
+		skip: Refusal{"blocked_work_priority", "default/job-n has priority 60, above the priority 50 of the blocked work default/big/big@0"},
+	},
+	{
+		name: "the highest priority of the node counts",
+		setup: func(c *ctlHarness) {
+			c.addAlloc("n-h1", "n-1", c.addJob("higher", priority(70)), allocRes(10, 10))
+			c.addAlloc("n-h2", "n-1", c.addJob("highest", priority(80)), allocRes(10, 10))
+			c.waits("big", 3500, 500, priority(75))
+		},
+		skip: Refusal{"blocked_work_priority", "default/highest has priority 80, above the priority 75 of the blocked work default/big/big@0"},
+	},
+	{
+		name: "work of the same priority would move",
+		setup: func(c *ctlHarness) {
+			c.updateJob(c.storedJob("job-n"), priority(60))
+			c.waits("big", 3500, 500, priority(60))
+		},
+		node: "n-1", work: "default/big/big@0",
+	},
+	{
+		name: "work of a lower priority would move",
+		setup: func(c *ctlHarness) {
+			c.updateJob(c.storedJob("job-n"), priority(60))
+			c.waits("big", 3500, 500, priority(61))
+		},
+		node: "n-1", work: "default/big/big@0",
+	},
+	{
+		name: "work of a higher priority stays",
+		setup: func(c *ctlHarness) {
+			sys := c.addJob("sys", priority(100), func(j *structs.Job) { j.Type = structs.JobTypeSystem })
+			c.addAlloc("n-s1", "n-1", sys, allocRes(10, 10))
+			c.waits("big", 3500, 500)
+		},
+		node: "n-1", work: "default/big/big@0",
+	},
+	{
+		name: "only the work of the higher priority may be served",
+		setup: func(c *ctlHarness) {
+			c.updateJob(c.storedJob("job-n"), priority(60))
+			c.waits("high", 3500, 500, priority(70), nowhere)
+			c.waits("low", 3500, 500)
+		},
+		skip: Refusal{KindBlockedWorkNoFit, "default/high group high: ${meta.rack} = none"},
+	},
+	{
 		name: "the loss of score still refuses",
 		setup: func(c *ctlHarness) {
 			c.updateJob(c.storedJob("job-n"), prefersNode("n-1"))
@@ -516,6 +569,9 @@ func TestPlanner_Blocked(t *testing.T) {
 				must.NotEq(t, plan.Before, plan.After)
 				must.Eq(t, Growth(LargestFree(u.Nodes), viewNode(t, v, tc.node)), plan.Improvement)
 				must.Positive(t, len(plan.Moves))
+				same, refusal := mustEvaluate(t, p, u, viewNode(t, v, tc.node))
+				must.False(t, refusal.Refused(), must.Sprint(refusal))
+				must.Eq(t, tc.work, same.Work.Key())
 				return
 			}
 			must.Nil(t, plan)
@@ -530,6 +586,12 @@ func TestPlanner_Blocked(t *testing.T) {
 				must.Eq(t, tc.skip.Kind, s.Kind)
 				if tc.skip.Reason != "" {
 					must.Eq(t, tc.skip.Reason, s.Reason)
+				}
+				// Evaluate does not check the candidacy.
+				n := viewNode(t, v, "n-1")
+				if kind, _ := p.candidacy(n); kind == "" {
+					_, refusal := mustEvaluate(t, p, u, n)
+					must.Eq(t, Refusal{s.Kind, s.Reason}, refusal)
 				}
 				return
 			}
@@ -861,6 +923,78 @@ func TestReconcile_BlockedWorkOneDrain(t *testing.T) {
 	}}, units)
 }
 
+// TestBlocked_Priority checks what is told about work of a lower priority than the
+// allocations of the only candidate, and that nothing else than the trigger
+// "blocked" looks at the priority.
+func TestBlocked_Priority(t *testing.T) {
+	ci.Parallel(t)
+
+	setup := func(t *testing.T) *ctlHarness {
+		c := newCtlHarness(t)
+		c.cfg.Trigger = TriggerBlocked
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.updateJob(c.storedJob("job-n"), priority(60))
+		return c
+	}
+
+	t.Run("the status", func(t *testing.T) {
+		c := setup(t)
+		c.waits("same", 3500, 500, priority(60), nowhere)
+		c.waits("low", 3500, 500)
+		c.start()
+		st := c.pass()
+		must.SliceEmpty(t, st.Plans)
+		must.Eq(t, map[string]string{
+			"same": "no_fit, , 1 nodes checked, ${meta.rack} = none (1)",
+			"low":  "no_fit, , 1 nodes checked, its drain would move work of a higher priority (1)",
+		}, workStates(st))
+	})
+
+	t.Run("nothing is simulated", func(t *testing.T) {
+		c := setup(t)
+		c.waits("low", 3500, 500)
+		c.start()
+		h := c.hookSimulation(nil)
+		st := c.pass()
+		must.Eq(t, SkipKind("blocked_work_priority"), skipNode(st, "n-1").Kind)
+		must.False(t, skipNode(st, "n-1").Simulated)
+		must.Zero(t, h.begun.Load())
+		must.Eq(t, 3, h.checked.Load(), must.Sprint("whether the work fits a node now"))
+	})
+
+	t.Run("the other trigger", func(t *testing.T) {
+		c := setup(t)
+		c.cfg.Trigger = TriggerFragmentation
+		c.waits("low", 3500, 500)
+		c.start()
+		c.pass()
+		c.wantStarts("n-1")
+	})
+
+	t.Run("a manual move", func(t *testing.T) {
+		c := setup(t)
+		c.waits("low", 3500, 500)
+		c.leader()
+		res := c.move("n-1")
+		must.True(t, res.Started, must.Sprint(res.Refusal))
+	})
+
+	t.Run("a priority that is raised while the pass plans", func(t *testing.T) {
+		c := setup(t)
+		c.waits("same", 3500, 500, priority(60))
+		c.start()
+		c.hookSimulation(func(check int32) {
+			if check == 1 {
+				c.updateJob(c.storedJob("job-n"), priority(61))
+			}
+		})
+		st := c.pass()
+		must.Len(t, 1, st.Plans)
+		must.SliceEmpty(t, c.applier.Calls())
+		must.Eq(t, KindStartChanged, skipNode(st, "n-1").Kind)
+	})
+}
+
 // TestReconcile_BlockedWorkOrder checks that the drains start in the order of the
 // work they are for, and not by what they improve.
 func TestReconcile_BlockedWorkOrder(t *testing.T) {
@@ -868,7 +1002,7 @@ func TestReconcile_BlockedWorkOrder(t *testing.T) {
 
 	setup := func(t *testing.T, first, second string) *ctlHarness {
 		c := twoWaitingUnits(t)
-		c.waits("low", 3500, 500, priority(40), inDatacenters(second))
+		c.waits("low", 3500, 500, inDatacenters(second))
 		c.waits("high", 3500, 500, priority(60), inDatacenters(first))
 		return c
 	}
