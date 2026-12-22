@@ -405,6 +405,8 @@ BUG FIXES:
 * quota: A job that waits for the quota of its namespace is tried again when an allocation of the quota ends on a node that the job cannot use. Before, it stayed blocked, although the quota had room.
 * quota: A job with one group that waits for the quota and another one that waits for room on a node is tried again when a node gets room. Before, it waited for the quota only.
 
+* metrics: The numbers of the blocked evaluations (`blocked_evals.total_blocked`, `total_quota_limit`, `job.cpu` and so on, and `norca.sched.blocked_quota_limit`) no longer grow each time a job that waits is evaluated again.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

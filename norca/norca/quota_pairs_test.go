@@ -744,19 +744,28 @@ func TestQuota_LifecycleOfTheBlockedDemand(t *testing.T) {
 		tg.Name: {NodesEvaluated: 1, NodesExhausted: 1, NodesAvailable: map[string]int{"dc1": 1}}}, ""))
 }
 
-// Red: a newer evaluation of the same job replaces the blocked one: 1
+// A newer evaluation of the same job replaces the blocked one: 1
 // evaluation waits for a quota, not 3.
 func TestQuota_BlockedGaugeAfterDuplicates(t *testing.T) {
-	quotaOpenFinding(t, "SR4-013", "the gauge of evaluations blocked by a quota only grows for a job that is evaluated again")
-	blocked, _ := testBlockedEvals(t)
-	first := mock.BlockedEval()
-	first.QuotaLimitReached = "q"
-	for i := range 3 {
-		next := first.Copy()
-		next.ID, next.CreateIndex = uuid.Generate(), first.CreateIndex+uint64(i)
-		blocked.Block(next)
+	for _, escaped := range []bool{false, true} {
+		blocked, _ := testBlockedEvals(t)
+		first := mock.BlockedEval()
+		first.QuotaLimitReached, first.EscapedComputedClass = "q", escaped
+		for i := range 3 {
+			next := first.Copy()
+			next.ID, next.CreateIndex = uuid.Generate(), first.CreateIndex+uint64(i)
+			blocked.Block(next)
+		}
+		stats := blocked.Stats()
+		must.Eq(t, 1, stats.TotalBlocked)
+		must.Eq(t, 1, stats.TotalQuotaLimit)
+		must.Eq(t, 1, len(stats.BlockedResources.ByJob))
+		for _, r := range stats.BlockedResources.ByJob {
+			must.Eq(t, 100, r.CPU)
+		}
+		blocked.Untrack(first.JobID, first.Namespace)
+		stats = blocked.Stats()
+		must.Eq(t, 0, stats.TotalBlocked)
+		must.Eq(t, 0, stats.TotalQuotaLimit)
 	}
-	stats := blocked.Stats()
-	must.Eq(t, 1, stats.TotalBlocked)
-	must.Eq(t, 1, stats.TotalQuotaLimit)
 }

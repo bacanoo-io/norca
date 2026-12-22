@@ -261,6 +261,9 @@ func (b *BlockedEvals) processBlockJobDuplicate(eval *structs.Evaluation) (newCa
 			delete(b.captured, existingID)
 			dup = existingW.eval
 			b.stats.Unblock(dup)
+			if dup.QuotaLimitReached != "" {
+				b.stats.TotalQuotaLimit--
+			}
 		} else {
 			dup = eval
 			newCancelled = true
@@ -278,6 +281,10 @@ func (b *BlockedEvals) processBlockJobDuplicate(eval *structs.Evaluation) (newCa
 			delete(b.escaped, existingID)
 			b.stats.TotalEscaped--
 			dup = existingW.eval
+			b.stats.Unblock(dup)
+			if dup.QuotaLimitReached != "" {
+				b.stats.TotalQuotaLimit--
+			}
 		} else {
 			dup = eval
 			newCancelled = true
