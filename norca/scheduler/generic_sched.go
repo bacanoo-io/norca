@@ -678,6 +678,9 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			if !try {
 				s.coalesceFailedPlacement(tg)
 				selects.failed(tg.Name)
+				if prev := missing.PreviousAllocation(); missing.IsRescheduling() && prev != nil {
+					s.keepUnplacedReschedule(prev, tg.Name)
+				}
 				continue
 			}
 

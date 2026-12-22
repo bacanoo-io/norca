@@ -10,6 +10,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/shoenig/test/must"
 )
 
 // TestGenericSched_UnplacedRescheduleKeepsTracker follows one failed
@@ -191,4 +192,28 @@ func replacementOrNil(t *testing.T, h *Harness, job *structs.Job, prev string) *
 		}
 	}
 	return nil
+}
+
+// Two failed allocations are due, and no node has room. Neither of them is
+// stopped: the second one is not even tried, but keeps its reschedule tracker
+// all the same.
+func TestGenericSched_UnplacedRescheduleKeepsAll(t *testing.T) {
+	h := NewHarness(t)
+	full := mock.Node()
+	full.SchedulingEligibility = structs.NodeSchedulingIneligible
+	mustUpsertNode(t, h, full)
+	job := mock.Job()
+	tg := job.TaskGroups[0]
+	tg.Count = 2
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	first, second := failedAllocOn(job, full, tg.Name), failedAllocOn(job, full, tg.Name)
+	second.Name = structs.AllocName(job.ID, tg.Name, 1)
+	mustUpsertAllocs(t, h, first, second)
+
+	runEval(t, h, NewServiceScheduler, job, job.Type)
+	for _, id := range []string{first.ID, second.ID} {
+		got, err := h.State.AllocByID(nil, id)
+		must.NoError(t, err)
+		must.Eq(t, structs.AllocDesiredStatusRun, got.DesiredStatus, must.Sprint(got.Name))
+	}
 }
