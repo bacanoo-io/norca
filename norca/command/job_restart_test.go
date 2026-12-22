@@ -1071,6 +1071,30 @@ func TestJobRestartCommand_monitorSystemPlacement_laterEvaluation(t *testing.T) 
 	}), wait.Timeout(5*time.Second), wait.Gap(50*time.Millisecond)))
 }
 
+// TestJobRestartCommand_monitorSystemPlacement_purged: the job is purged just when the
+// allocation ends. That is a stopped job, not an error that others may not have.
+func TestJobRestartCommand_monitorSystemPlacement_purged(t *testing.T) {
+	ci.Parallel(t)
+	srv, client, _ := testServer(t, false, nil)
+	defer srv.Shutdown()
+	state := srv.Agent.Server().State()
+	index, err := state.LatestIndex()
+	must.NoError(t, err)
+	ended := mock.SystemAlloc()
+	ended.DesiredStatus, ended.ClientStatus = structs.AllocDesiredStatusStop, structs.AllocClientStatusComplete
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, index, []*structs.Allocation{ended}))
+
+	cmd := &JobRestartCommand{Meta: Meta{Ui: cli.NewMockUi()}, client: client, length: fullId}
+	errCh := make(chan error, 1)
+	cmd.monitorSystemPlacement(context.Background(), AllocationListStubWithJob{
+		Job: &api.Job{ID: pointer.Of(ended.JobID)},
+		AllocationListStub: &api.AllocationListStub{
+			ID: ended.ID, JobID: ended.JobID, TaskGroup: ended.TaskGroup, NodeID: ended.NodeID}}, errCh)
+	err = <-errCh
+	must.ErrorIs(t, err, ErrJobRestartJobStopped{})
+	must.False(t, cmd.isErrorRecoverable(err))
+}
+
 func TestJobRestartCommand_Run_rescheduleNotSupported(t *testing.T) {
 	ci.Parallel(t)
 

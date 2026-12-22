@@ -995,9 +995,9 @@ func (c *JobRestartCommand) stopAlloc(alloc AllocationListStubWithJob) error {
 
 	// errCh receives an error if anything goes wrong or nil when the
 	// replacement allocation is running.
-	// Use a buffered channel to prevent both goroutine from blocking trying to
-	// send a result back.
-	errCh := make(chan error, 1)
+	// It has room for the result of both goroutines, so none of them blocks when
+	// nobody reads any more.
+	errCh := make(chan error, 2)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -1103,7 +1103,13 @@ func (c *JobRestartCommand) monitorSystemPlacement(
 	errCh chan<- error,
 ) {
 	fail := func(what string, err error) {
-		if ctx.Err() == nil {
+		// A purged job is not found: that is a stopped job as well
+		stopped, _, stopErr := c.jobStopped(alloc.JobID, (&api.QueryOptions{}).WithContext(ctx))
+		switch {
+		case ctx.Err() != nil:
+		case stopErr == nil && stopped:
+			errCh <- ErrJobRestartJobStopped{JobID: alloc.JobID}
+		default:
 			errCh <- fmt.Errorf("Failed to %s: %w", what, err)
 		}
 	}
