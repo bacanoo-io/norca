@@ -835,7 +835,6 @@ func TestServiceSched_Review_CountZeroWithUnknown(t *testing.T) {
 // placed there: a blocked evaluation has to wait for the node.
 func TestServiceSched_Review_BlockedNextToFollowup(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-033", "a follow-up evaluation takes the place of the blocked one, however late it is")
 	h, _, job := rvHarness(t, 0, rvJob(2, func(tg *structs.TaskGroup) { tg.ReschedulePolicy.Delay = time.Hour }))
 	n := mock.Node()
 	n.SchedulingEligibility = structs.NodeSchedulingIneligible

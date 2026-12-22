@@ -342,12 +342,9 @@ func (s *GenericScheduler) process() (bool, error) {
 	// If there are failed allocations, we need to create a blocked evaluation
 	// to place the failed allocations when resources become available. If the
 	// current evaluation is already a blocked eval, we reuse it. If not, submit
-	// a new eval to the planner in createBlockedEval. If rescheduling should
-	// be delayed, do that instead.
-	delayInstead := len(s.followUpEvals) > 0 && s.eval.WaitUntil.IsZero()
-
-	if s.eval.Status != structs.EvalStatusBlocked && len(s.failedTGAllocs) != 0 && s.blocked == nil &&
-		!delayInstead {
+	// a new eval to the planner in createBlockedEval. (Norca) Also next to a
+	// delayed rescheduling: that may be hours away, and room may come before.
+	if s.eval.Status != structs.EvalStatusBlocked && len(s.failedTGAllocs) != 0 && s.blocked == nil {
 		if err := s.createBlockedEval(false); err != nil {
 			s.logger.Error("failed to make blocked eval", "error", err)
 			return false, err

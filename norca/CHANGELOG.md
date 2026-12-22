@@ -356,6 +356,8 @@ BUG FIXES:
 
 * scheduler: An allocation that waits to be rescheduled gets a new evaluation when the one it waits for does not run. It stayed failed, or on its disconnected client, until something else evaluated the job, when that evaluation was cancelled for a newer one of the job, or was never made, since the one before it had waited itself.
 
+* scheduler: An allocation that finds no node is placed when a node has room, also when another allocation of the job waits to be rescheduled. It could wait for that delay, or for `max_client_disconnect`.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.
