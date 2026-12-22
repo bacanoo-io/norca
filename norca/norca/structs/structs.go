@@ -10879,7 +10879,9 @@ type DesiredTransition struct {
 	// replacement of a migrating allocation: the scheduler places it only
 	// on a node of that datacenter, and only on that node. The node drainer
 	// writes them for a drain of the rebalancer, and it never sets
-	// MigrateNode; Alloc.UpdateDesiredTransition refuses them.
+	// MigrateNode; a move writes both, "" for the one it does not use.
+	// Alloc.UpdateDesiredTransition refuses them. While an allocation is
+	// marked, the state store keeps the hint of its first marker.
 	MigrateDatacenter *string
 	MigrateNode       *string
 

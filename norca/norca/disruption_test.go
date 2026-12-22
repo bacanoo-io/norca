@@ -219,3 +219,39 @@ func TestJobEndpoint_Disruption(t *testing.T) {
 	err = msgpackrpc.CallWithCodec(codec, "Job.Register", req, &resp)
 	must.ErrorContains(t, err, "does not allow disruption block")
 }
+
+// TestAllocEndpoint_Evict_RefusesTarget asserts that only Alloc.Move sets the
+// target of an eviction, and that a caller without the permission does not
+// get that far.
+func TestAllocEndpoint_Evict_RefusesTarget(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, root, cleanupS1 := TestACLServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	store := s1.fsm.State()
+	job, allocs := upsertDisruptionTestJob(t, store, 1000, 1, nil)
+
+	req := &structs.AllocEvictRequest{
+		AllocID: allocs[0].ID,
+		Move:    &structs.AllocMoveTarget{Datacenter: "dc1"},
+	}
+	req.Namespace = job.Namespace
+	req.Region = "global"
+	var resp structs.AllocEvictResponse
+	err := msgpackrpc.CallWithCodec(codec, "Alloc.Evict", req, &resp)
+	must.True(t, structs.IsErrPermissionDenied(err), must.Sprintf("got: %v", err))
+
+	req.AuthToken = root.SecretID
+	err = msgpackrpc.CallWithCodec(codec, "Alloc.Evict", req, &resp)
+	code, msg, ok := structs.CodeFromRPCCodedErr(err)
+	must.True(t, ok, must.Sprintf("got: %v", err))
+	must.Eq(t, http.StatusBadRequest, code)
+	must.Eq(t, "the target of an eviction is set only by Alloc.Move", msg)
+
+	stored, err := store.AllocByID(nil, allocs[0].ID)
+	must.NoError(t, err)
+	must.False(t, stored.DesiredTransition.ShouldMigrate())
+}

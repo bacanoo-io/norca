@@ -4253,6 +4253,11 @@ func (s *StateStore) UpdateAllocsDesiredTransitions(msgType structs.MessageType,
 
 // UpdateAllocDesiredTransitionTxn is used to nest an update of an
 // allocations desired transition
+//
+// The first marker of an allocation decides where its replacement goes: while
+// the allocation is marked for migration and not terminal, the migrate hint of
+// an update is dropped, so a move and a drain never mix their hints. The rest
+// of the update applies.
 func (s *StateStore) UpdateAllocDesiredTransitionTxn(
 	txn *txn, index uint64, allocID string,
 	transition *structs.DesiredTransition) error {
@@ -4271,6 +4276,15 @@ func (s *StateStore) UpdateAllocDesiredTransitionTxn(
 
 	// Copy everything from the existing allocation
 	copyAlloc := exist.Copy()
+
+	if !exist.TerminalStatus() && exist.DesiredTransition.ShouldMigrate() {
+		// A copy: the transition belongs to the caller
+		withoutHint := *transition
+		withoutHint.MigrateDatacenter = nil
+		withoutHint.MigrateNode = nil
+		withoutHint.MigrateHintSoft = nil
+		transition = &withoutHint
+	}
 
 	// Merge the desired transitions
 	copyAlloc.DesiredTransition.Merge(transition)

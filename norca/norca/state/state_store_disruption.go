@@ -20,6 +20,11 @@ import (
 //
 // It returns false without changing anything if the allocation is already
 // terminal or already marked for migration.
+//
+// With req.Move the eviction is a move: the mark carries the target as a soft
+// placement hint. If what the plan of the move saw does not hold any more, it
+// returns an error wrapping structs.ErrAllocMoveChanged. That is checked
+// before the budget: a job that changed can have another one.
 func (s *StateStore) EvictAlloc(msgType structs.MessageType, index uint64, req *structs.AllocEvictRequest) (bool, error) {
 	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
@@ -36,6 +41,12 @@ func (s *StateStore) EvictAlloc(msgType structs.MessageType, index uint64, req *
 		return false, nil
 	}
 
+	if req.Move != nil {
+		if err := s.checkAllocMoveTxn(txn, alloc, req.Move); err != nil {
+			return false, err
+		}
+	}
+
 	status, err := s.allocDisruptionStatusTxn(txn, alloc)
 	if err != nil {
 		return false, err
@@ -47,6 +58,14 @@ func (s *StateStore) EvictAlloc(msgType structs.MessageType, index uint64, req *
 	transition := &structs.DesiredTransition{
 		Migrate:         pointer.Of(true),
 		NoShutdownDelay: pointer.Of(req.NoShutdownDelay),
+	}
+	if req.Move != nil {
+		// Every field is written, the unused hint as "": Merge would keep
+		// what an earlier marker left in a field that is nil here.
+		transition.NoShutdownDelay = pointer.Of(false)
+		transition.MigrateNode = pointer.Of(req.Move.NodeID)
+		transition.MigrateDatacenter = pointer.Of(req.Move.Datacenter)
+		transition.MigrateHintSoft = pointer.Of(true)
 	}
 	if err := s.UpdateAllocDesiredTransitionTxn(txn, index, req.AllocID, transition); err != nil {
 		return false, err
@@ -60,6 +79,49 @@ func (s *StateStore) EvictAlloc(msgType structs.MessageType, index uint64, req *
 		return false, fmt.Errorf("index update failed: %v", err)
 	}
 	return true, txn.Commit()
+}
+
+// checkAllocMoveTxn returns an error wrapping structs.ErrAllocMoveChanged that
+// names what changed since the move of the allocation was planned: its job, or
+// the target node. It reads only the state, so every server decides the same.
+func (s *StateStore) checkAllocMoveTxn(txn Txn, alloc *structs.Allocation, move *structs.AllocMoveTarget) error {
+	job, err := s.JobByIDTxn(nil, alloc.Namespace, alloc.JobID, txn)
+	if err != nil {
+		return err
+	}
+	switch {
+	case job == nil:
+		return fmt.Errorf("%w: job %q is gone", structs.ErrAllocMoveChanged, alloc.JobID)
+	case job.CreateIndex != move.JobCreateIndex:
+		return fmt.Errorf("%w: job %q was registered again", structs.ErrAllocMoveChanged, alloc.JobID)
+	case job.Stopped():
+		return fmt.Errorf("%w: job %q is stopped", structs.ErrAllocMoveChanged, alloc.JobID)
+	case job.Version != move.JobVersion || job.JobModifyIndex != move.JobModifyIndex:
+		return fmt.Errorf("%w: job %q has a new version", structs.ErrAllocMoveChanged, alloc.JobID)
+	}
+
+	if move.NodeID == "" {
+		return nil
+	}
+
+	raw, err := txn.First("nodes", "id", move.NodeID)
+	if err != nil {
+		return fmt.Errorf("node lookup failed: %v", err)
+	}
+	if raw == nil {
+		return fmt.Errorf("%w: node %s is gone", structs.ErrAllocMoveChanged, move.NodeID)
+	}
+	node := raw.(*structs.Node)
+	switch {
+	case node.Status != structs.NodeStatusReady:
+		return fmt.Errorf("%w: node %s has the status %s", structs.ErrAllocMoveChanged, node.ID, node.Status)
+	case node.DrainStrategy != nil:
+		// Before the eligibility: a draining node is not eligible either.
+		return fmt.Errorf("%w: node %s is draining", structs.ErrAllocMoveChanged, node.ID)
+	case node.SchedulingEligibility != structs.NodeSchedulingEligible:
+		return fmt.Errorf("%w: node %s is not eligible", structs.ErrAllocMoveChanged, node.ID)
+	}
+	return nil
 }
 
 // allocDisruptionStatusTxn returns the disruption budget status of the task

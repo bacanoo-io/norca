@@ -5,6 +5,7 @@ package state
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -158,4 +159,388 @@ func TestEventsFromChanges_AllocEvict(t *testing.T) {
 	}
 	must.True(t, topics[structs.TopicAllocation])
 	must.True(t, topics[structs.TopicEvaluation])
+}
+
+// moveTestNode registers a ready node a move can target.
+func moveTestNode(t *testing.T, s *StateStore, index uint64) *structs.Node {
+	t.Helper()
+	node := mock.Node()
+	must.NoError(t, s.UpsertNode(structs.MsgTypeTestSetup, index, node))
+	return node
+}
+
+// moveTestRequest returns the request of a move of alloc, planned on the
+// stored job of the allocation.
+func moveTestRequest(t *testing.T, s *StateStore, alloc *structs.Allocation, nodeID, datacenter string) *structs.AllocEvictRequest {
+	t.Helper()
+	job, err := s.JobByID(nil, alloc.Namespace, alloc.JobID)
+	must.NoError(t, err)
+	must.NotNil(t, job)
+
+	eval := mock.Eval()
+	eval.JobID = alloc.JobID
+	return &structs.AllocEvictRequest{
+		AllocID: alloc.ID,
+		Eval:    eval,
+		Move: &structs.AllocMoveTarget{
+			NodeID:         nodeID,
+			Datacenter:     datacenter,
+			JobCreateIndex: job.CreateIndex,
+			JobModifyIndex: job.JobModifyIndex,
+			JobVersion:     job.Version,
+		},
+	}
+}
+
+func mustAlloc(t *testing.T, s *StateStore, id string) *structs.Allocation {
+	t.Helper()
+	alloc, err := s.AllocByID(nil, id)
+	must.NoError(t, err)
+	must.NotNil(t, alloc)
+	return alloc
+}
+
+func TestStateStore_EvictAlloc_Move(t *testing.T) {
+	ci.Parallel(t)
+
+	s := testStateStore(t)
+	job, allocs := disruptionTestJob(t, s, 100, 4, nil)
+	node := moveTestNode(t, s, 110)
+
+	// What an old marker left on allocations that are not marked any more
+	must.NoError(t, s.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, 111, map[string]*structs.DesiredTransition{
+		allocs[0].ID: {MigrateDatacenter: pointer.Of("old-dc"), NoShutdownDelay: pointer.Of(true)},
+		allocs[1].ID: {MigrateNode: pointer.Of("old-node"), MigrateHintSoft: pointer.Of(false)},
+	}, nil))
+
+	cases := []struct {
+		name             string
+		alloc            *structs.Allocation
+		node, datacenter string
+	}{
+		{name: "node", alloc: allocs[0], node: node.ID},
+		{name: "datacenter", alloc: allocs[1], datacenter: "dc2"},
+	}
+	for i, tc := range cases {
+		index := uint64(200 + i)
+		req := moveTestRequest(t, s, tc.alloc, tc.node, tc.datacenter)
+		// A move never skips the shutdown delay
+		req.NoShutdownDelay = true
+
+		moved, err := s.EvictAlloc(structs.AllocEvictRequestType, index, req)
+		must.NoError(t, err, must.Sprint(tc.name))
+		must.True(t, moved, must.Sprint(tc.name))
+
+		out := mustAlloc(t, s, tc.alloc.ID)
+		must.Eq(t, structs.DesiredTransition{
+			Migrate:           pointer.Of(true),
+			NoShutdownDelay:   pointer.Of(false),
+			MigrateNode:       pointer.Of(tc.node),
+			MigrateDatacenter: pointer.Of(tc.datacenter),
+			MigrateHintSoft:   pointer.Of(true),
+		}, out.DesiredTransition, must.Sprint(tc.name))
+		must.Eq(t, index, out.ModifyIndex)
+		must.Eq(t, index, out.AllocModifyIndex)
+
+		// The evaluation is written with the mark
+		eval, err := s.EvalByID(nil, req.Eval.ID)
+		must.NoError(t, err)
+		must.NotNil(t, eval)
+		must.Eq(t, index, eval.CreateIndex)
+	}
+
+	// A write of the servers to the job that is no new version does not
+	// outdate the plan of a move
+	req := moveTestRequest(t, s, allocs[2], node.ID, "")
+	must.NoError(t, s.UpdateJobStability(210, job.Namespace, job.ID, job.Version, true))
+	stored, err := s.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.Eq(t, 210, stored.ModifyIndex)
+	moved, err := s.EvictAlloc(structs.AllocEvictRequestType, 211, req)
+	must.NoError(t, err)
+	must.True(t, moved)
+
+	// An eviction without a target writes no hint
+	moved, err = s.EvictAlloc(structs.AllocEvictRequestType, 212, &structs.AllocEvictRequest{AllocID: allocs[3].ID})
+	must.NoError(t, err)
+	must.True(t, moved)
+	must.Eq(t, structs.DesiredTransition{
+		Migrate: pointer.Of(true), NoShutdownDelay: pointer.Of(false),
+	}, mustAlloc(t, s, allocs[3].ID).DesiredTransition)
+}
+
+func TestStateStore_EvictAlloc_MoveChanged(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name string
+		// change happens between the plan of the move and its write
+		change func(t *testing.T, s *StateStore, job *structs.Job, node *structs.Node)
+		want   string
+	}{
+		{
+			name: "job version",
+			change: func(t *testing.T, s *StateStore, job *structs.Job, _ *structs.Node) {
+				job = job.Copy()
+				job.Priority++
+				must.NoError(t, s.UpsertJob(structs.MsgTypeTestSetup, 150, nil, job))
+			},
+			want: "has a new version",
+		},
+		{
+			name: "job purged",
+			change: func(t *testing.T, s *StateStore, job *structs.Job, _ *structs.Node) {
+				must.NoError(t, s.DeleteJob(150, job.Namespace, job.ID))
+			},
+			want: "is gone",
+		},
+		{
+			name: "job purged and registered again",
+			change: func(t *testing.T, s *StateStore, job *structs.Job, _ *structs.Node) {
+				must.NoError(t, s.DeleteJob(150, job.Namespace, job.ID))
+				job = job.Copy()
+				job.Version = 0
+				must.NoError(t, s.UpsertJob(structs.MsgTypeTestSetup, 151, nil, job))
+			},
+			want: "was registered again",
+		},
+		{
+			name: "job stopped",
+			change: func(t *testing.T, s *StateStore, job *structs.Job, _ *structs.Node) {
+				job = job.Copy()
+				job.Stop = true
+				must.NoError(t, s.UpsertJob(structs.MsgTypeTestSetup, 150, nil, job))
+			},
+			want: "is stopped",
+		},
+		{
+			name: "node gone",
+			change: func(t *testing.T, s *StateStore, _ *structs.Job, node *structs.Node) {
+				must.NoError(t, s.DeleteNode(structs.MsgTypeTestSetup, 150, []string{node.ID}))
+			},
+			want: "is gone",
+		},
+		{
+			name: "node down",
+			change: func(t *testing.T, s *StateStore, _ *structs.Job, node *structs.Node) {
+				must.NoError(t, s.UpdateNodeStatus(structs.MsgTypeTestSetup, 150, node.ID, structs.NodeStatusDown, 1, nil))
+			},
+			want: "has the status down",
+		},
+		{
+			name: "node ineligible",
+			change: func(t *testing.T, s *StateStore, _ *structs.Job, node *structs.Node) {
+				must.NoError(t, s.UpdateNodeEligibility(structs.MsgTypeTestSetup, 150, node.ID,
+					structs.NodeSchedulingIneligible, 1, nil, false))
+			},
+			want: "is not eligible",
+		},
+		{
+			name: "node draining",
+			change: func(t *testing.T, s *StateStore, _ *structs.Job, node *structs.Node) {
+				must.NoError(t, s.UpdateNodeDrain(structs.MsgTypeTestSetup, 150, node.ID,
+					&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}, false, 1, nil, nil, ""))
+			},
+			want: "is draining",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testStateStore(t)
+			// The budget has nothing to spare: the change is named first
+			job, allocs := disruptionTestJob(t, s, 100, 2, &structs.DisruptionBudget{MinHealthy: "2"})
+			node := moveTestNode(t, s, 110)
+			req := moveTestRequest(t, s, allocs[0], node.ID, "")
+
+			tc.change(t, s, job, node)
+			before := mustAlloc(t, s, allocs[0].ID)
+			allocsIndex, err := s.Index("allocs")
+			must.NoError(t, err)
+
+			moved, err := s.EvictAlloc(structs.AllocEvictRequestType, 200, req)
+			must.ErrorIs(t, err, structs.ErrAllocMoveChanged)
+			must.ErrorContains(t, err, tc.want)
+			must.False(t, moved)
+
+			must.Eq(t, before, mustAlloc(t, s, allocs[0].ID))
+			after, err := s.Index("allocs")
+			must.NoError(t, err)
+			must.Eq(t, allocsIndex, after)
+			eval, err := s.EvalByID(nil, req.Eval.ID)
+			must.NoError(t, err)
+			must.Nil(t, eval)
+		})
+	}
+
+	// Each value of the job is checked on its own
+	for name, change := range map[string]func(*structs.AllocMoveTarget){
+		"create index": func(m *structs.AllocMoveTarget) { m.JobCreateIndex++ },
+		"modify index": func(m *structs.AllocMoveTarget) { m.JobModifyIndex++ },
+		"version":      func(m *structs.AllocMoveTarget) { m.JobVersion++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := testStateStore(t)
+			_, allocs := disruptionTestJob(t, s, 100, 1, nil)
+			req := moveTestRequest(t, s, allocs[0], "", "dc2")
+			change(req.Move)
+
+			moved, err := s.EvictAlloc(structs.AllocEvictRequestType, 200, req)
+			must.ErrorIs(t, err, structs.ErrAllocMoveChanged)
+			must.False(t, moved)
+		})
+	}
+}
+
+func TestStateStore_EvictAlloc_MoveBudget(t *testing.T) {
+	ci.Parallel(t)
+
+	t.Run("nothing to spare", func(t *testing.T) {
+		s := testStateStore(t)
+		_, allocs := disruptionTestJob(t, s, 100, 3, &structs.DisruptionBudget{MinHealthy: "3"})
+		node := moveTestNode(t, s, 110)
+
+		req := moveTestRequest(t, s, allocs[0], node.ID, "")
+		moved, err := s.EvictAlloc(structs.AllocEvictRequestType, 200, req)
+		must.ErrorIs(t, err, structs.ErrDisruptionBudgetExceeded)
+		must.False(t, moved)
+		must.Eq(t, structs.DesiredTransition{}, mustAlloc(t, s, allocs[0].ID).DesiredTransition)
+	})
+
+	t.Run("parallel", func(t *testing.T) {
+		s := testStateStore(t)
+		job, allocs := disruptionTestJob(t, s, 100, 10, &structs.DisruptionBudget{MaxUnavailable: "1"})
+		node := moveTestNode(t, s, 110)
+
+		// Every move is planned on the same state
+		reqs := make([]*structs.AllocEvictRequest, len(allocs))
+		for i, alloc := range allocs {
+			reqs[i] = moveTestRequest(t, s, alloc, node.ID, "")
+		}
+
+		moved := make([]bool, len(reqs))
+		errs := make([]error, len(reqs))
+		var wg sync.WaitGroup
+		for i, req := range reqs {
+			wg.Go(func() {
+				moved[i], errs[i] = s.EvictAlloc(structs.AllocEvictRequestType, uint64(200+i), req)
+			})
+		}
+		wg.Wait()
+
+		written := 0
+		for i := range reqs {
+			if moved[i] {
+				must.NoError(t, errs[i])
+				written++
+				continue
+			}
+			must.ErrorIs(t, errs[i], structs.ErrDisruptionBudgetExceeded)
+		}
+		must.Eq(t, 1, written)
+
+		marked := 0
+		for _, alloc := range allocs {
+			if mustAlloc(t, s, alloc.ID).DesiredTransition.ShouldMigrate() {
+				marked++
+			}
+		}
+		must.Eq(t, 1, marked)
+		evals, err := s.EvalsByJob(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		must.Len(t, 1, evals)
+	})
+}
+
+func TestStateStore_DesiredTransition_FirstMarkerWins(t *testing.T) {
+	ci.Parallel(t)
+
+	update := func(t *testing.T, s *StateStore, index uint64, allocID string, transition *structs.DesiredTransition, evals ...*structs.Evaluation) {
+		t.Helper()
+		given := *transition
+		must.NoError(t, s.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, index,
+			map[string]*structs.DesiredTransition{allocID: transition}, evals))
+		// The transition belongs to the caller
+		must.Eq(t, given, *transition)
+	}
+
+	t.Run("a move, then a drain", func(t *testing.T) {
+		s := testStateStore(t)
+		_, allocs := disruptionTestJob(t, s, 100, 1, nil)
+		node := moveTestNode(t, s, 110)
+		moved, err := s.EvictAlloc(structs.AllocEvictRequestType, 200, moveTestRequest(t, s, allocs[0], node.ID, ""))
+		must.NoError(t, err)
+		must.True(t, moved)
+
+		update(t, s, 201, allocs[0].ID, &structs.DesiredTransition{
+			Migrate: pointer.Of(true), MigrateDatacenter: pointer.Of("dc1"),
+		})
+		out := mustAlloc(t, s, allocs[0].ID)
+		datacenter, nodeID := out.DesiredTransition.MigrateHint()
+		must.Eq(t, "", datacenter)
+		must.Eq(t, node.ID, nodeID)
+		must.True(t, *out.DesiredTransition.MigrateHintSoft)
+		must.Eq(t, 201, out.ModifyIndex)
+	})
+
+	t.Run("a drain, then a move", func(t *testing.T) {
+		s := testStateStore(t)
+		_, allocs := disruptionTestJob(t, s, 100, 1, nil)
+		node := moveTestNode(t, s, 110)
+		drain := structs.DesiredTransition{Migrate: pointer.Of(true), MigrateDatacenter: pointer.Of("dc1")}
+		update(t, s, 200, allocs[0].ID, &drain)
+
+		moved, err := s.EvictAlloc(structs.AllocEvictRequestType, 201, moveTestRequest(t, s, allocs[0], node.ID, ""))
+		must.NoError(t, err)
+		must.False(t, moved)
+		must.Eq(t, drain, mustAlloc(t, s, allocs[0].ID).DesiredTransition)
+
+		// The hint stays one of a drain: hard, and without a node
+		update(t, s, 202, allocs[0].ID, &structs.DesiredTransition{
+			Migrate: pointer.Of(true), MigrateNode: pointer.Of(node.ID),
+			MigrateDatacenter: pointer.Of(""), MigrateHintSoft: pointer.Of(true),
+		})
+		must.Eq(t, drain, mustAlloc(t, s, allocs[0].ID).DesiredTransition)
+	})
+
+	t.Run("a marker without a hint", func(t *testing.T) {
+		s := testStateStore(t)
+		_, allocs := disruptionTestJob(t, s, 100, 1, nil)
+		update(t, s, 200, allocs[0].ID, &structs.DesiredTransition{Migrate: pointer.Of(true)})
+		update(t, s, 201, allocs[0].ID, &structs.DesiredTransition{
+			Migrate: pointer.Of(true), MigrateDatacenter: pointer.Of("dc1"),
+		})
+		must.Eq(t, structs.DesiredTransition{Migrate: pointer.Of(true)}, mustAlloc(t, s, allocs[0].ID).DesiredTransition)
+	})
+
+	t.Run("the rest of an update applies", func(t *testing.T) {
+		s := testStateStore(t)
+		_, allocs := disruptionTestJob(t, s, 100, 1, nil)
+		move := moveTestRequest(t, s, allocs[0], "", "dc2")
+		moved, err := s.EvictAlloc(structs.AllocEvictRequestType, 200, move)
+		must.NoError(t, err)
+		must.True(t, moved)
+
+		// As a stop of the allocation by an operator
+		eval := mock.Eval()
+		eval.JobID = allocs[0].JobID
+		update(t, s, 201, allocs[0].ID, &structs.DesiredTransition{
+			Migrate: pointer.Of(true), NoShutdownDelay: pointer.Of(true),
+		}, eval)
+		out := mustAlloc(t, s, allocs[0].ID)
+		must.True(t, out.DesiredTransition.ShouldIgnoreShutdownDelay())
+		datacenter, _ := out.DesiredTransition.MigrateHint()
+		must.Eq(t, "dc2", datacenter)
+		stored, err := s.EvalByID(nil, eval.ID)
+		must.NoError(t, err)
+		must.NotNil(t, stored)
+	})
+
+	t.Run("not marked", func(t *testing.T) {
+		s := testStateStore(t)
+		_, allocs := disruptionTestJob(t, s, 100, 1, nil)
+		drain := structs.DesiredTransition{Migrate: pointer.Of(true), MigrateDatacenter: pointer.Of("dc1")}
+		update(t, s, 200, allocs[0].ID, &drain)
+		must.Eq(t, drain, mustAlloc(t, s, allocs[0].ID).DesiredTransition)
+	})
 }

@@ -26,7 +26,8 @@ import (
 // disruption budget of its task group allows it. The budget is checked when
 // the eviction is applied by the FSM, in the same transaction as the write,
 // so concurrent evictions cannot together exceed it. If the budget does not
-// allow the eviction, Evict returns a coded 429 error.
+// allow the eviction, Evict returns a coded 429 error. A request with a target
+// is refused: Alloc.Move sets it, after its own checks.
 func (a *Alloc) Evict(args *structs.AllocEvictRequest, reply *structs.AllocEvictResponse) error {
 	authErr := a.srv.Authenticate(a.ctx, args)
 	if done, err := a.srv.forward("Alloc.Evict", args, args, reply); done {
@@ -51,6 +52,10 @@ func (a *Alloc) Evict(args *structs.AllocEvictRequest, reply *structs.AllocEvict
 		return err
 	} else if !allowNsOp(aclObj, alloc.Namespace) {
 		return structs.ErrPermissionDenied
+	}
+
+	if args.Move != nil {
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "the target of an eviction is set only by Alloc.Move")
 	}
 
 	// Servers that do not know the message type cannot apply it.

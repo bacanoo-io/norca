@@ -25,6 +25,10 @@ const TypeAllocationEvicted = "AllocationEvicted"
 // as an eviction, is not allowed by the disruption budget of the task group.
 var ErrDisruptionBudgetExceeded = errors.New("disruption budget exceeded")
 
+// ErrAllocMoveChanged is returned when the plan of a move no longer holds at
+// the write. Nothing was written.
+var ErrAllocMoveChanged = errors.New("the allocation, its job or the target changed since the move was planned")
+
 // DisruptionBudget limits the voluntary disruptions (node drain, node pool
 // scale-down, eviction) of a task group. Exactly one of MinHealthy and
 // MaxUnavailable is set; both take either an absolute count ("4") or a
@@ -312,7 +316,27 @@ type AllocEvictRequest struct {
 	// server before the request is applied.
 	Eval *Evaluation
 
+	// Move makes the eviction a move to a target. Only Alloc.Move sets it;
+	// Alloc.Evict refuses it.
+	Move *AllocMoveTarget
+
 	WriteRequest
+}
+
+// AllocMoveTarget is the target of a move and what its plan saw of the job.
+// StateStore.EvictAlloc checks both again in the transaction of the write.
+type AllocMoveTarget struct {
+	// NodeID and Datacenter are the placement hint of the replacement; one
+	// of them is set.
+	NodeID     string
+	Datacenter string
+
+	// JobCreateIndex, JobModifyIndex and JobVersion are the fields
+	// CreateIndex, JobModifyIndex and Version of the job. ModifyIndex is not
+	// among them: it also changes with the status of the job.
+	JobCreateIndex uint64
+	JobModifyIndex uint64
+	JobVersion     uint64
 }
 
 // AllocEvictResponse is the response to an AllocEvictRequest.

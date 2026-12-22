@@ -243,7 +243,8 @@ func TestDisruption_MsgpackRoundTrip(t *testing.T) {
 	must.NoError(t, Decode(buf[1:], &out))
 	must.Eq(t, tg.Disruption, out.Disruption)
 
-	req := &AllocEvictRequest{AllocID: "a", NoShutdownDelay: true, Eval: &Evaluation{ID: "e"}}
+	move := &AllocMoveTarget{NodeID: "n", Datacenter: "d", JobCreateIndex: 1, JobModifyIndex: 2, JobVersion: 3}
+	req := &AllocEvictRequest{AllocID: "a", NoShutdownDelay: true, Eval: &Evaluation{ID: "e"}, Move: move}
 	buf, err = Encode(AllocEvictRequestType, req)
 	must.NoError(t, err)
 	must.Eq(t, byte(AllocEvictRequestType), buf[0])
@@ -252,4 +253,5 @@ func TestDisruption_MsgpackRoundTrip(t *testing.T) {
 	must.Eq(t, "a", outReq.AllocID)
 	must.True(t, outReq.NoShutdownDelay)
 	must.Eq(t, "e", outReq.Eval.ID)
+	must.Eq(t, move, outReq.Move)
 }
