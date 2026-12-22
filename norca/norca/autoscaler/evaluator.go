@@ -372,6 +372,7 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 
 	if c.schedule != nil && !c.schedule.activeAt(now) {
 		logger.Debug("skipping evaluation, outside schedule window")
+		r.settle.forget(c.key)
 		eval.held(HoldSchedule, "")
 		return nil
 	}
@@ -417,6 +418,7 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 
 	if !t.status.Ready {
 		logger.Debug("skipping evaluation, target not ready")
+		r.settle.forget(c.key)
 		eval.held(HoldNotReady, "")
 		return nil
 	}

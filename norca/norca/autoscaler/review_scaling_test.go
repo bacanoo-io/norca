@@ -604,7 +604,6 @@ func (h *harness) newChecks() {
 // the scale down waits (settle_timeout is 10 minutes).
 func TestReviewScaling_SettleTimerOverSchedule(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-008", "the settle time goes on while the policy is outside its schedule")
 	// The clock starts at 22:13:20.
 	doc := targetValuePolicy(map[string]interface{}{"schedule": []interface{}{
 		map[string]interface{}{"start": "0 22 * * *", "duration": "30m"}}})
@@ -621,6 +620,36 @@ func TestReviewScaling_SettleTimerOverSchedule(t *testing.T) {
 	h.setClientStatus(id, structs.AllocClientStatusFailed)
 
 	h.clock.Advance(12 * time.Hour)
+	must.NoError(t, h.evaluate())
+	must.SliceEmpty(t, requestedCounts(h))
+	must.Eq(t, HoldSettling, aliasStatus(h).HoldReason)
+}
+
+// The same while the job is stopped: the time it was missing an allocation
+// before does not count after its start.
+func TestReviewScaling_SettleTimerOverStop(t *testing.T) {
+	ci.Parallel(t)
+	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
+	setStop := func(stop bool) {
+		job, err := h.store.JobByID(nil, h.job.Namespace, h.job.ID)
+		must.NoError(t, err)
+		job = job.Copy()
+		job.Stop = stop
+		h.index++
+		must.NoError(t, h.store.UpsertJob(structs.MsgTypeTestSetup, h.index, nil, job))
+	}
+	h.setCount(3)
+	h.apm.value = 10
+	must.NoError(t, h.evaluate())
+	must.Eq(t, HoldSettling, aliasStatus(h).HoldReason)
+
+	setStop(true)
+	h.clock.Advance(time.Hour)
+	must.NoError(t, h.evaluate())
+	must.Eq(t, HoldNotReady, aliasStatus(h).HoldReason)
+
+	setStop(false)
+	h.clock.Advance(time.Minute)
 	must.NoError(t, h.evaluate())
 	must.SliceEmpty(t, requestedCounts(h))
 	must.Eq(t, HoldSettling, aliasStatus(h).HoldReason)

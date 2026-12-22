@@ -370,6 +370,8 @@ BUG FIXES:
 
 * scaling: Two checks of a policy with the same query, one `instant` and one over a window, no longer share one value: the second got that of the first.
 
+* scaling: `settle_timeout` counts again from the start for a policy that was outside its `schedule`, and for a job that was stopped. Before, an allocation that was missing in an earlier window let a scale down through at once in the next one.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

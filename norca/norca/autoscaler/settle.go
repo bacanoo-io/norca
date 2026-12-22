@@ -39,7 +39,9 @@ func (s *settleTracker) observe(key targetKey, isSettled bool, now time.Time) ti
 	return now.Sub(since)
 }
 
-// forget drops a target whose policy is gone.
+// forget drops a target whose policy is gone, or that an evaluation did not
+// look at (outside the schedule of the policy, a stopped job): it may have been
+// settled in the meantime, so the wait starts again.
 func (s *settleTracker) forget(key targetKey) {
 	s.l.Lock()
 	defer s.l.Unlock()
