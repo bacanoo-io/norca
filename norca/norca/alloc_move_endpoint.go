@@ -180,13 +180,15 @@ func (a *Alloc) writeMove(alloc *structs.Allocation, result *structs.AllocMoveRe
 // may still be applied. index is that of the entry, 0 when Raft did not apply it:
 // an applied entry that failed wrote nothing. Of the errors of Raft only those
 // listed say that the entry has no effect; the others, as a lost leadership or a
-// shutdown, leave it open.
+// shutdown, leave it open. So does ErrAbortedByRestore: Raft gives it to the
+// entries in flight before it creates the snapshot, and when that fails, they stay
+// in the log.
 func moveOutcomeUnknown(err error, index uint64) bool {
 	if index != 0 {
 		return false
 	}
 	for _, noEffect := range []error{
-		raft.ErrNotLeader, raft.ErrEnqueueTimeout, raft.ErrLeadershipTransferInProgress, raft.ErrAbortedByRestore,
+		raft.ErrNotLeader, raft.ErrEnqueueTimeout, raft.ErrLeadershipTransferInProgress,
 	} {
 		if errors.Is(err, noEffect) {
 			return false

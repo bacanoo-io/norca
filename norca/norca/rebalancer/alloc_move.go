@@ -29,8 +29,8 @@ import (
 // The hint is a node, but for a move to another datacenter, where the scheduler
 // chooses the node. It is nil for a refusal, which is in the result: its kind,
 // its text and, when req.Force would help, in Warnings all that it would have to
-// accept, and what the checks cannot know. An error is an unknown allocation (structs.IsErrUnknownAllocation) or
-// node (ErrNodeNotFound), or a failed read.
+// accept, and what the checks cannot know. An error is an unknown allocation
+// (structs.IsErrUnknownAllocation) or node (ErrNodeNotFound), or a failed read.
 //
 // The operator named the allocation, so the settings of the rebalancer, the
 // opt-in of the group and the protection of a node do not apply. The disruption

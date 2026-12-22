@@ -846,7 +846,7 @@ func TestMoveOutcomeUnknown(t *testing.T) {
 		{"not the leader", raft.ErrNotLeader, 0, false},
 		{"not enqueued", raft.ErrEnqueueTimeout, 0, false},
 		{"leadership transfer", raft.ErrLeadershipTransferInProgress, 0, false},
-		{"snapshot restored", raft.ErrAbortedByRestore, 0, false},
+		{"snapshot restored", raft.ErrAbortedByRestore, 0, true},
 		{"refused by the state", errors.New("index error"), 7, false},
 	} {
 		must.Eq(t, tc.want, moveOutcomeUnknown(tc.err, tc.index), must.Sprint(tc.name))
