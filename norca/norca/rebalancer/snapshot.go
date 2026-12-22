@@ -82,6 +82,10 @@ type View struct {
 	// Nodes are all nodes of the state, by ID.
 	Nodes []*structs.Node
 
+	// Schedulable are the ready nodes of the region, by ID, those of skipped units
+	// too.
+	Schedulable []*Node
+
 	// Blocked is the work that waits for room, first the one with the highest
 	// priority, then the one that waits longest, then by Key. It is read only
 	// with TriggerBlocked, empty otherwise.
@@ -272,7 +276,7 @@ func (b *viewBuilder) build() (*View, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &View{Nodes: nodes, Measured: map[[2]string]Frag{}, Draining: g.draining}
+	v := &View{Nodes: nodes, Schedulable: g.schedulable, Measured: map[[2]string]Frag{}, Draining: g.draining}
 	if b.cfg.Trigger == TriggerBlocked {
 		if v.Blocked, err = b.blockedWork(); err != nil {
 			return nil, err
@@ -315,9 +319,11 @@ func (b *viewBuilder) build() (*View, error) {
 }
 
 // grouping is the nodes of a state grouped by pool x datacenter (pairs) and
-// by unit, with the count of the draining nodes of the region.
+// by unit, with their ready nodes by ID and the count of the draining nodes of the
+// region.
 type grouping struct {
 	pairs, units map[[2]string]*unitNodes
+	schedulable  []*Node
 	draining     int
 }
 
@@ -362,6 +368,7 @@ func (b *viewBuilder) group(nodes []*structs.Node, only *[2]string) (*grouping, 
 		}
 		pair.schedulable = append(pair.schedulable, mn)
 		unit.schedulable = append(unit.schedulable, mn)
+		g.schedulable = append(g.schedulable, mn)
 	}
 	return g, nil
 }

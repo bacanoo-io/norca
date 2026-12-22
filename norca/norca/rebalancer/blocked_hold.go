@@ -36,8 +36,8 @@ const reasonWorkChanged = "not started: since the pass read it, the blocked work
 // replaces the last drain of a node, or removes it, ends its hold: any later
 // drain that is not the node's own, an operator who takes the drain over or
 // cancels it, and the end of the node. So a pass does not drain a node that holds
-// a work (notCandidate). Of several nodes the one that holds longest counts. nodes are sorted by
-// ID.
+// a work (notCandidate). Of several nodes the one that holds longest counts. nodes
+// are sorted by ID.
 func (b *viewBuilder) holdWork(nodes []*structs.Node, works []*BlockedWork) error {
 	if len(works) == 0 {
 		return nil
@@ -114,8 +114,9 @@ func (b *viewBuilder) stillWaits(nodes []*structs.Node, w *BlockedWork) (bool, e
 }
 
 // workRefusal is the part of refusal about the work the drain of planned is for:
-// whether it waits still, and fits on the node still once planned is empty. raw
-// is the node now, nodes are all nodes now, and b reads the same state.
+// whether it waits still, fits on no node without a drain, and fits on the node
+// still once planned is empty. raw is the node now, nodes are all nodes now, and b
+// reads the same state.
 //
 // The rooms of promised are placed first, as the planning does (promisedRoom).
 func (c *recheck) workRefusal(b *viewBuilder, nodes []*structs.Node, planned *Node, raw *structs.Node, work *BlockedWork) (Refusal, error) {
@@ -143,7 +144,6 @@ func (c *recheck) workRefusal(b *viewBuilder, nodes []*structs.Node, planned *No
 		}
 		rooms = append(rooms, room)
 	}
-	sim.Vacate(planned.moving()...)
 	reason, err := beginWork(sim, work)
 	if err != nil {
 		return Refusal{}, err
@@ -153,6 +153,17 @@ func (c *recheck) workRefusal(b *viewBuilder, nodes []*structs.Node, planned *No
 	}
 	if room := roomBeside(sim, rooms); room != nil {
 		return Refusal{KindStartChanged, "not started: " + room.besideReason()}, nil
+	}
+	if refusal := fitsNowRefusal(sim, nodes, work); refusal.Refused() {
+		return refusal, nil
+	}
+
+	sim.Vacate(planned.moving()...)
+	if reason, err = beginWork(sim, work); err != nil {
+		return Refusal{}, err
+	}
+	if reason != "" {
+		return Refusal{KindStartChanged, reasonWorkChanged}, nil
 	}
 	now := *planned
 	now.Raw = raw

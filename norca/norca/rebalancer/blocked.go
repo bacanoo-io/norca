@@ -56,6 +56,9 @@ type BlockedWork struct {
 	NodePool    string
 	Datacenters []string
 
+	// Ask is what an allocation of the group takes of a node at least (leastAsk).
+	Ask Resources
+
 	// Allocs is how many allocations the state has of the job, whatever their
 	// status. The scheduler looks at all of them to place the work.
 	Allocs int
@@ -109,7 +112,8 @@ func (b *viewBuilder) blockedWork() ([]*BlockedWork, error) {
 		}
 		since := time.Unix(0, e.CreateTime).UTC()
 		for group := range e.FailedTGAllocs {
-			if tg := job.LookupTaskGroup(group); tg == nil || tg.Count <= 0 {
+			tg := job.LookupTaskGroup(group)
+			if tg == nil || tg.Count <= 0 {
 				continue
 			}
 			key := [3]string{e.Namespace, e.JobID, group}
@@ -131,7 +135,7 @@ func (b *viewBuilder) blockedWork() ([]*BlockedWork, error) {
 			works[key] = &BlockedWork{
 				Namespace: e.Namespace, JobID: e.JobID, Group: group,
 				JobVersion: job.Version, Priority: job.Priority, Since: since,
-				NodePool: job.NodePool, Datacenters: job.Datacenters, Allocs: count,
+				NodePool: job.NodePool, Datacenters: job.Datacenters, Ask: leastAsk(tg), Allocs: count,
 			}
 		}
 	}
@@ -253,18 +257,23 @@ func notOutranked(candidate *Node, works []*BlockedWork) ([]*BlockedWork, Refusa
 		highest.Namespace, highest.ID, highest.Priority, works[0].Priority, works[0].Key())}
 }
 
-// waitingWork returns those of works that wait for room in u. Work that fits a
-// node of u as it is now only waits for its evaluation, and so does work the
-// scheduler has nothing to place for. Work that fits on a node of rooms needs no
-// drain of its own. sim is a simulation with the works of rooms on their nodes and
-// no other move. What it finds out about each work is recorded in checks.
-func waitingWork(ctx context.Context, sim Simulation, u *Unit, rooms []*promisedRoom, works []*BlockedWork, checks workChecks) ([]*BlockedWork, error) {
+// waitingWork returns those of works that wait for room in u. Work that fits on a
+// node of the region as it is now only waits for its evaluation (Free), and so
+// does work the scheduler has nothing to place for. Work that fits on a node of
+// Rooms needs no drain of its own. sim is a simulation with the works of Rooms on
+// their nodes and no other move, whose checks count on budget. What it finds out
+// about each work is recorded in checks.
+func (p *Planner) waitingWork(ctx context.Context, sim Simulation, budget *Budget, u *Unit, works []*BlockedWork, checks workChecks) ([]*BlockedWork, error) {
+	free := p.Free
+	if free == nil {
+		free = newFreeRoom(u.Nodes)
+	}
 	var waiting []*BlockedWork
 	for _, w := range works {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if slices.ContainsFunc(rooms, func(r *promisedRoom) bool { return r.moves(w) }) {
+		if slices.ContainsFunc(p.Rooms, func(r *promisedRoom) bool { return r.moves(w) }) {
 			checks.notChecked(reasonWorkMoves, w)
 			continue
 		}
@@ -276,11 +285,11 @@ func waitingWork(ctx context.Context, sim Simulation, u *Unit, rooms []*promised
 			checks.notChecked(reason, w)
 			continue
 		}
-		if i := slices.IndexFunc(u.Nodes, func(n *Node) bool { return sim.On(n).Feasible }); i >= 0 {
-			checks.fitsNow(w, u.Nodes[i])
+		if n := free.node(sim, budget, u, w); n != nil {
+			checks.fitsNow(w, n)
 			continue
 		}
-		if room := roomBeside(sim, rooms); room != nil {
+		if room := roomBeside(sim, p.Rooms); room != nil {
 			checks.fitsDrained(w, room)
 			continue
 		}

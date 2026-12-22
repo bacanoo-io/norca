@@ -250,8 +250,9 @@ type Rebalancer struct {
 	// (simulatedAfter) and the blocked works it checks, and the unit it begins
 	// with. A pass of the loop and a move take their snapshot while they hold it,
 	// so that each sees the drains the other started (R7). It is taken before l,
-	// never while l is held. The loop waits for it with its context (passLock.LockContext), so that
-	// stopping or replacing a loop never waits for a move in flight.
+	// never while l is held. The loop waits for it with its context
+	// (passLock.LockContext), so that stopping or replacing a loop never waits for
+	// a move in flight.
 	pass        passLock
 	prevSkips   map[skipKey]struct{}
 	prevChanges map[string]struct{}
@@ -1409,7 +1410,7 @@ func (p *pass) plan() error {
 	}
 
 	planner := p.r.planner(p.cfg, p.s)
-	planner.Blocked = p.view.Blocked
+	planner.Blocked, planner.Free = p.view.Blocked, newFreeRoom(p.view.Schedulable)
 	planner.Budget = newBudget(p.r.unitChecks, p.r.passChecks)
 	var err error
 	if planner.Rooms, p.newSimulation, err = p.heldRooms(); err != nil {

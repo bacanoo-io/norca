@@ -264,6 +264,10 @@ type Planner struct {
 	// NewSimulation have these works on their nodes already.
 	Rooms []*promisedRoom
 
+	// Free tells which of Blocked fits without a drain, on any node of the region.
+	// Nil looks at the nodes of the unit only.
+	Free *freeRoom
+
 	// NewSimulation starts a simulation on the state of the unit. Nil checks CPU
 	// and memory only, and then nothing is drained with TriggerBlocked.
 	NewSimulation func() Simulation
@@ -374,7 +378,7 @@ func (p *Planner) search(ctx context.Context, u *Unit) (*unitPlan, error) {
 				found.works.notChecked(limit.Reason, works...)
 			} else if len(works) > 0 {
 				var err error
-				if works, err = waitingWork(ctx, newSimulation(), u, p.Rooms, works, found.works); err != nil {
+				if works, err = p.waitingWork(ctx, newSimulation(), budget, u, works, found.works); err != nil {
 					return nil, err
 				}
 				found.checkedWork = true
@@ -555,7 +559,7 @@ func (p *Planner) Evaluate(ctx context.Context, u *Unit, candidate *Node) (*Plan
 		return nil, Refusal{KindNoBlockedWork, reasonNoBlockedWork}, nil
 	}
 	works, _ := p.unitWork(u, nil)
-	works, err := waitingWork(ctx, p.NewSimulation(), u, p.Rooms, works, nil)
+	works, err := p.waitingWork(ctx, p.NewSimulation(), newBudget(0, 0), u, works, nil)
 	if err != nil {
 		return nil, Refusal{}, err
 	}

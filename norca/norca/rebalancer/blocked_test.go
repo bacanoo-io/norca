@@ -109,7 +109,8 @@ func TestBuildView_Blocked(t *testing.T) {
 
 		must.Eq(t, []*BlockedWork{{
 			Namespace: "default", JobID: "big", Group: "big", JobVersion: 1, Priority: 70,
-			Since: viewNow.Add(-time.Minute), NodePool: "default", Datacenters: []string{"dc1", "dc2"}, Allocs: 2,
+			Since: viewNow.Add(-time.Minute), NodePool: "default", Datacenters: []string{"dc1", "dc2"},
+			Ask: Resources{CPU: 3600, MemoryMB: 500}, Allocs: 2,
 		}}, c.view().Blocked)
 	})
 
@@ -548,7 +549,7 @@ func (c *ctlHarness) planning() (*View, *Planner) {
 	v, err := BuildView(snap, c.cfg, viewNow)
 	must.NoError(c.t, err)
 	return v, &Planner{
-		Config: c.cfg, Blocked: v.Blocked,
+		Config: c.cfg, Blocked: v.Blocked, Free: newFreeRoom(v.Schedulable),
 		NewSimulation: func() Simulation { return newPlacementSimulation(hclog.NewNullLogger(), snap) },
 	}
 }
@@ -961,7 +962,7 @@ func TestBlocked_Priority(t *testing.T) {
 		must.Eq(t, SkipKind("blocked_work_priority"), skipNode(st, "n-1").Kind)
 		must.False(t, skipNode(st, "n-1").Simulated)
 		must.Zero(t, h.begun.Load())
-		must.Eq(t, 3, h.checked.Load(), must.Sprint("whether the work fits a node now"))
+		must.Zero(t, h.checked.Load(), must.Sprint("no node has the CPU of the work free"))
 	})
 
 	t.Run("the other trigger", func(t *testing.T) {

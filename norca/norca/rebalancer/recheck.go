@@ -33,22 +33,23 @@ type recheck struct {
 
 // refusal reads the state again and returns why the drain of planned, the node
 // as the plan was made of it, is not to start, no refusal when it is. work is the
-// blocked work the drain is for, nil for none. The
-// scheduler checks of a pass or a move take seconds, and the region goes on
-// meanwhile. The drain does not start when
+// blocked work the drain is for, nil for none. The scheduler checks of a pass or a
+// move take seconds, and the region goes on meanwhile. The drain does not start
+// when
 //
 //   - the node is no candidate any more, or its allocations or the versions of
 //     their jobs are not those of the plan (KindStartChanged): the plan says
 //     nothing about an allocation that came later, which may even be pinned;
 //   - max_concurrent_drains nodes drain now (KindMaxConcurrentDrains);
 //   - another node of the unit drains now (KindUnitDraining);
-//   - work does not wait any more (KindStartChanged) or has no room on the node
-//     any more (KindBlockedWorkNoFit), see workRefusal.
+//   - work does not wait any more or fits on a node without a drain
+//     (KindStartChanged), or has no room on the node any more
+//     (KindBlockedWorkNoFit), see workRefusal.
 //
 // It reads all nodes but only the allocations of planned, and for work those of
-// the nodes that are drained for other work. Changes of the
-// targets are not looked at: the scheduler places the replacements by the state
-// it finds, and cancel_on_blocked_evals takes back a drain that finds no room.
+// every node that its job allows. Changes of the targets are not looked at: the
+// scheduler places the replacements by the state it finds, and
+// cancel_on_blocked_evals takes back a drain that finds no room.
 func (c *recheck) refusal(planned *Node, work *BlockedWork) (Refusal, error) {
 	snap, err := c.r.deps.Snapshot()
 	if err != nil {

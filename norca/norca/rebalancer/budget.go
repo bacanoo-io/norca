@@ -77,9 +77,12 @@ const (
 // finishes, so a unit and a pass can go over by one candidate.
 //
 // With TriggerBlocked a unit first checks which work waits for room: for each of
-// up to maxUnitWork works a groupChecks, and a check on every node of the unit and
-// on every node drained for other work. That starts under the same rule, and the
-// first candidate always follows it, so that the unit gets on however large it is.
+// up to maxUnitWork works a groupChecks, and a check on every node of the unit with
+// the CPU and memory of the work free, and on every node drained for other work.
+// That starts under the same rule, and the first candidate always follows it, so
+// that the unit gets on however large it is. The nodes of other units are checked
+// too, once for each work, but only while a limit is not reached and at most
+// maxElsewhereChecks in a pass (freeRoom).
 // So a unit that starts right below the limit of the pass goes over it by all of
 // that and one candidate: with 1000 nodes and 10 works of small jobs, by 11000
 // checks and the candidate, about 5 % of maxPassChecks.

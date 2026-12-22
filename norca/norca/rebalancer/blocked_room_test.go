@@ -386,11 +386,13 @@ func TestRecheck_PromisedRoom(t *testing.T) {
 	})
 
 	t.Run("the first node became larger", func(t *testing.T) {
-		c := setup(t, func(c *ctlHarness) {
+		c := setup(t, func(*ctlHarness) {})
+		// While its drain starts: before that the work would fit without a drain.
+		c.applier.during = map[string]func(){"StartDrain": func() {
 			n := c.node("a-1").Copy()
 			n.NodeResources.Cpu.CpuShares = 20_000
 			must.NoError(c.t, c.store.UpsertNode(structs.MsgTypeTestSetup, c.next(), n))
-		})
+		}}
 		st := c.pass()
 		must.Len(t, 2, st.Plans)
 		c.wantStarts("a-1")
