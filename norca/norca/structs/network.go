@@ -363,7 +363,8 @@ func (idx *NetworkIndex) AddAllocs(allocs []*Allocation) (collide bool, reason s
 		}
 
 		if alloc.AllocatedResources != nil {
-			// Only look at AllocatedPorts if populated, otherwise use pre 0.12 logic
+			// Of the group, only look at AllocatedPorts if populated, otherwise use
+			// pre 0.12 logic
 			// COMPAT(1.0): Remove when network resources struct is removed.
 			if len(alloc.AllocatedResources.Shared.Ports) > 0 {
 				if c, r := idx.AddReservedPorts(alloc.AllocatedResources.Shared.Ports); c {
@@ -380,16 +381,17 @@ func (idx *NetworkIndex) AddAllocs(allocs []*Allocation) (collide bool, reason s
 						}
 					}
 				}
+			}
 
-				for task, resources := range alloc.AllocatedResources.Tasks {
-					if len(resources.Networks) == 0 {
-						continue
-					}
-					n := resources.Networks[0]
-					if c, r := idx.AddReserved(n); c {
-						collide = true
-						reason = fmt.Sprintf("collision when reserving port for network %s in task %s of alloc %s: %v", n.IP, task, alloc.ID, r)
-					}
+			// The ports of a task's own network are not among those of the group
+			for task, resources := range alloc.AllocatedResources.Tasks {
+				if len(resources.Networks) == 0 {
+					continue
+				}
+				n := resources.Networks[0]
+				if c, r := idx.AddReserved(n); c {
+					collide = true
+					reason = fmt.Sprintf("collision when reserving port for network %s in task %s of alloc %s: %v", n.IP, task, alloc.ID, r)
 				}
 			}
 		} else {

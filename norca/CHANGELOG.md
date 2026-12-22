@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: The port of a task with its own `network` block is counted when the task group has ports too. Before, two allocations could get the same port of a node
+
 * servers: A new allocation is not placed with a device that became unhealthy or disappeared after the scheduler chose it. The scheduler looks for another device
 
 * scheduler: `colocate`, `separate` and `distinct_property` count an allocation by the job version it runs. Before, the allocations of a purged job, of an earlier registration of a job, and of a version whose group or `meta` had changed since did not count while they still ran, so an allocation could be placed beside one that it must be separate from

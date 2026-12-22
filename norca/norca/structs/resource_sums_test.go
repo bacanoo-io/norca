@@ -319,7 +319,6 @@ func TestAllocsFit_ReservedCoresTakeCPU(t *testing.T) {
 // when the group of the task has ports of its own.
 func TestAllocsFit_GroupAndTaskPorts(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-002: task ports are not counted when the group has ports")
 
 	alloc := func(id string, groupPort int) *Allocation {
 		a := withPorts(sumAlloc(id, 1, 1, 1), "10.0.0.1", groupPort)
