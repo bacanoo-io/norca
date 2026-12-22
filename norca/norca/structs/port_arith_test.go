@@ -213,7 +213,6 @@ func TestNetworkIndex_NoLeak(t *testing.T) {
 // ports, 1000 picks miss one with a chance of 2^-999.
 func TestDynamicPorts_SameRange(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-013: the random search never offers the last port of the range")
 
 	seen := map[int]bool{}
 	for range 1000 {

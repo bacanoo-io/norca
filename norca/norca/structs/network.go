@@ -340,7 +340,7 @@ func (idx *NetworkIndex) SetNode(node *Node) error {
 	}
 
 	// AssignPorts would look up a port past the end of the bitmap. A maximum of
-	// MaxValidPort alone is harmless: no pick offers the maximum itself then.
+	// MaxValidPort alone is harmless: no pick goes past the last valid port.
 	if idx.MinDynamicPort >= MaxValidPort || idx.MaxDynamicPort > MaxValidPort {
 		return fmt.Errorf("invalid dynamic port range %d-%d", idx.MinDynamicPort, idx.MaxDynamicPort)
 	}
@@ -763,8 +763,8 @@ func getDynamicPortsStochastic(nodeUsed Bitmap, portsInOffer []int, minDynamicPo
 		}
 
 		randPort := minDynamicPort
-		if maxDynamicPort-minDynamicPort > 0 {
-			randPort = randPort + rand.Intn(maxDynamicPort-minDynamicPort)
+		if highest := min(maxDynamicPort, MaxValidPort-1); highest > minDynamicPort {
+			randPort = randPort + rand.Intn(highest-minDynamicPort+1)
 		}
 
 		if nodeUsed != nil && nodeUsed.Check(uint(randPort)) {
