@@ -316,6 +316,11 @@ func TestBusEventsOTLP_Consumers(t *testing.T) {
 		return true, nil
 	})
 	stop()
+
+	// a stop during a delete is the end of the leadership, not a failure
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	must.NoError(t, s1.removeOTLPEventConsumers(ended, js))
 }
 
 func TestOTLPEventChunk(t *testing.T) {

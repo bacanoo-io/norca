@@ -165,6 +165,8 @@ func (s *Server) removeOTLPEventConsumers(ctx context.Context, js jetstream.JetS
 		case err == nil:
 			s.logger.Info("removed the consumer of the OTLP event export, which is off", "stream", name)
 		case errors.Is(err, jetstream.ErrConsumerNotFound), errors.Is(err, jetstream.ErrStreamNotFound):
+		case ctx.Err() != nil:
+			return nil // the leadership ended; the next leader deletes them
 		default:
 			return fmt.Errorf("removing the consumer of %s: %w", name, err)
 		}
