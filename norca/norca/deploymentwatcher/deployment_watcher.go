@@ -106,6 +106,9 @@ type deploymentWatcher struct {
 	ctx    context.Context
 	exitFn context.CancelFunc
 	l      sync.RWMutex
+
+	// now is the clock of the progress deadline, for the tests (Norca).
+	now func() time.Time
 }
 
 // newDeploymentWatcher returns a deployment watcher that is used to watch
@@ -129,6 +132,7 @@ func newDeploymentWatcher(parent context.Context, queryLimiter *rate.Limiter,
 		exitFn:             exitFn,
 
 		autoRevertAnyStable: autoRevertAnyStable,
+		now:                 time.Now,
 	}
 
 	// Start the long lived watcher that scans for allocation updates
@@ -579,7 +583,7 @@ func (w *deploymentWatcher) watch() {
 			<-deadlineTimer.C
 		}
 	} else {
-		deadlineTimer = time.NewTimer(time.Until(currentDeadline))
+		deadlineTimer = time.NewTimer(currentDeadline.Sub(w.now()))
 	}
 
 	updateDeadline := func() {
@@ -606,7 +610,7 @@ func (w *deploymentWatcher) watch() {
 			// rollout, the next progress deadline becomes zero, so we want
 			// to avoid resetting, causing a deployment failure.
 			if !next.IsZero() {
-				deadlineTimer.Reset(time.Until(next))
+				deadlineTimer.Reset(next.Sub(w.now()))
 				w.logger.Trace("resetting deadline")
 			}
 		}
@@ -625,6 +629,13 @@ FAIL:
 			// This is the successful case, and we stop the loop
 			return
 		case <-deadlineTimer.C:
+			// (Norca) The timer does not follow the clock of the deadline: it can
+			// end a moment early, or longer when the clock was set back.
+			if left := currentDeadline.Sub(w.now()); left > 0 {
+				deadlineTimer.Reset(left)
+				continue
+			}
+
 			// We have hit the progress deadline, so fail the deployment
 			// unless we're waiting for manual promotion. We need to determine
 			// whether we should roll back the job by inspecting which allocs
@@ -651,6 +662,8 @@ FAIL:
 			}
 			if !fail {
 				w.logger.Debug("skipping deadline")
+				// (Norca) The next change sets the timer again if it is needed
+				currentDeadline = time.Time{}
 				continue
 			}
 
@@ -843,7 +856,7 @@ func (w *deploymentWatcher) shouldFail() (fail, rollback bool, err error) {
 		// count; a group that had enough has its deadline from the time when
 		// one was gone.
 		p := progress[tg]
-		if p.enough || p.hadEnough && time.Now().Before(p.deadline) {
+		if p.enough || p.hadEnough && w.now().Before(p.deadline) {
 			continue
 		}
 

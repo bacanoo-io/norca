@@ -4,6 +4,7 @@
 package deploymentwatcher
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 // deadlineCase is a deployment of the groups with a progress deadline of a second.
 type deadlineCase struct {
 	t *testing.T
+	w *Watcher
 	m *mockBackend
 	d *structs.Deployment
 	j *structs.Job
@@ -29,7 +31,7 @@ func newDeadlineCase(t *testing.T, groups map[string]*structs.DeploymentState) *
 	m.On("UpdateDeploymentStatus", mocker.Anything).Return(nil).Maybe()
 	m.On("UpdateAllocDesiredTransition", mocker.Anything).Return(nil).Maybe()
 
-	c := &deadlineCase{t: t, m: m, j: mock.Job(), d: mock.Deployment()}
+	c := &deadlineCase{t: t, w: w, m: m, j: mock.Job(), d: mock.Deployment()}
 	c.d.JobID, c.d.TaskGroups = c.j.ID, groups
 	web := c.j.TaskGroups[0]
 	web.Update = structs.DefaultUpdateStrategy.Copy()
@@ -180,4 +182,35 @@ func TestDeploymentWatcher_Deadline_CanaryGone(t *testing.T) {
 	c.change(stored, structs.AllocClientStatusLost, structs.AllocDesiredStatusStop)
 	c.place("web", true)
 	c.failsAfter(gone)
+}
+
+// The timer of the deadline runs with another clock than the deadline, so it may end
+// before the time has come: a moment before, or longer when the clock was set back. The
+// deployment fails at its deadline all the same.
+func TestDeploymentWatcher_Deadline_TimerIsEarly(t *testing.T) {
+	ci.Parallel(t)
+	c := newDeadlineCase(t, map[string]*structs.DeploymentState{"web": {DesiredTotal: 1}})
+	a := c.place("web", false)
+	allocs := []*structs.Allocation{a}
+	c.healthy(allocs...)
+
+	c.w.l.Lock()
+	first := c.w.watchers[c.d.ID]
+	c.w.l.Unlock()
+	first.StopWatch()
+
+	gone := time.Now()
+	c.change(allocs[0], structs.AllocClientStatusLost, structs.AllocDesiredStatusStop)
+	stored, err := c.m.state.DeploymentByID(nil, c.d.ID)
+	must.NoError(t, err)
+	var back atomic.Int64
+	w := &deploymentWatcher{
+		queryLimiter: first.queryLimiter, deploymentID: c.d.ID, deploymentUpdateCh: make(chan struct{}, 1), d: stored, j: c.j,
+		deploymentTriggers: c.w, state: first.state, logger: first.logger, ctx: c.w.ctx, exitFn: func() {},
+		now: func() time.Time { return time.Now().Add(-time.Duration(back.Load())) },
+	}
+	go w.watch()
+	time.Sleep(500 * time.Millisecond) // the timer is set
+	back.Store(int64(300 * time.Millisecond))
+	c.failsAfter(gone.Add(300 * time.Millisecond))
 }
