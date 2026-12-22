@@ -48,6 +48,7 @@ type randomRun struct {
 	runningCount int    // how many ran at least when a version began to wait
 	runningMost  int    // and how many may
 	lastSettled  int    // allocations after the last event
+	lastDoubled  int    // how many of them were unknown, with the index of one that runs
 	lastVersion  uint64 // the version of the job at that time
 	createEvals  int    // evaluations of the harness that are stored
 
@@ -195,7 +196,7 @@ func (r *randomRun) show() string {
 // it says, and returns whether the plan changed something.
 func (r *randomRun) evaluate() (changed bool) {
 	maxParallel := r.job().TaskGroups[0].Update.MaxParallel
-	notHealthy := map[string]bool{}
+	notHealthy, away := map[string]bool{}, 0
 	if d := r.deployment(); d != nil {
 		byID := map[string]*structs.Allocation{}
 		for _, a := range r.allocs() {
@@ -206,9 +207,15 @@ func (r *randomRun) evaluate() (changed bool) {
 			replaced := a.ClientStatus == structs.AllocClientStatusUnknown && a.IsReplaced(byID[a.NextAllocation])
 			if a.DeploymentID == d.ID && !a.TerminalStatus() && !a.DeploymentStatus.IsHealthy() && !replaced {
 				notHealthy[a.ID] = true
+				if !r.ready(a.NodeID) {
+					away++
+				}
 			}
 		}
 	}
+
+	running, unknown, failed, _ := r.count()
+	beyond := max(0, running+unknown+failed-r.job().TaskGroups[0].Count)
 
 	eval := &structs.Evaluation{
 		Namespace: "default", ID: r.evalID(), Priority: 50, Type: structs.JobTypeService,
@@ -227,28 +234,35 @@ func (r *randomRun) evaluate() (changed bool) {
 			continue
 		}
 		changed = true
+		// One that is not healthy gives its place back when it is stopped, but its
+		// replacement in the deployment takes it
 		stopped, updated, placed := 0, 0, 0
-		for _, allocs := range plan.NodeUpdate {
-			for _, a := range allocs {
-				stopped++
-				delete(notHealthy, a.ID) // it gives its place back
-				if a.DesiredDescription == allocUpdating {
-					updated++
-				}
-			}
-		}
+		replaced := map[string]bool{}
 		for _, allocs := range plan.NodeAllocation {
 			placed += len(allocs)
 			for _, a := range allocs {
-				delete(notHealthy, a.PreviousAllocation) // the same
+				replaced[a.PreviousAllocation] = a.DeploymentID != ""
+			}
+		}
+		for _, allocs := range plan.NodeUpdate {
+			for _, a := range allocs {
+				stopped++
+				if !replaced[a.ID] {
+					delete(notHealthy, a.ID)
+				}
+				if a.DesiredDescription == allocUpdating {
+					updated++
+				}
 			}
 		}
 		r.logf("  plan: stop %d (updated %d), write %d ->%s", stopped, updated, placed, r.show())
 		for _, u := range plan.DeploymentUpdates {
 			r.logf("  plan: deployment %s -> %s", u.DeploymentID[:4], u.Status)
 		}
-		if maxParallel > 0 && updated > max(0, maxParallel-len(notHealthy)) {
-			r.fail("max_parallel", "%d updated, max_parallel is %d and %d were not healthy", updated, maxParallel, len(notHealthy))
+		// One whose client is away, beyond the count of the group, has no place
+		held := len(notHealthy) - min(away, beyond)
+		if maxParallel > 0 && updated > max(0, maxParallel-held) {
+			r.fail("max_parallel", "%d updated, max_parallel is %d and %d were not healthy", updated, maxParallel, held)
 		}
 	}
 
@@ -293,10 +307,11 @@ func (r *randomRun) transition(allocs map[string]*structs.DesiredTransition) {
 }
 
 // count returns the allocations that have a place in the group: those that run,
-// those that are unknown and not replaced, and those that failed and wait.
-func (r *randomRun) count() (running, unknown, failed int) {
+// those that are unknown and not replaced, and those that failed and wait. doubled is
+// how many of the unknown ones have the index of one that runs.
+func (r *randomRun) count() (running, unknown, failed, doubled int) {
 	byID := map[string]*structs.Allocation{}
-	names := map[string]int{}
+	names, away := map[string]int{}, map[string]int{}
 	allocs := r.allocs()
 	for _, a := range allocs {
 		byID[a.ID] = a
@@ -310,6 +325,7 @@ func (r *randomRun) count() (running, unknown, failed int) {
 		case a.ClientStatus == structs.AllocClientStatusUnknown:
 			if !a.IsReplaced(byID[a.NextAllocation]) {
 				unknown++
+				away[a.Name]++
 			}
 		default:
 			running++
@@ -319,7 +335,12 @@ func (r *randomRun) count() (running, unknown, failed int) {
 			}
 		}
 	}
-	return running, unknown, failed
+	for name, n := range away {
+		if names[name] > 0 {
+			doubled += n
+		}
+	}
+	return running, unknown, failed, doubled
 }
 
 // room returns whether a ready node has no allocation, so that one more fits.
@@ -358,7 +379,7 @@ func (r *randomRun) settle(event string) {
 	}
 
 	job, d := r.job(), r.deployment()
-	running, unknown, failed := r.count()
+	running, unknown, failed, doubled := r.count()
 	all, want := running+unknown+failed, job.TaskGroups[0].Count
 	gate := d != nil && d.WaitsForApproval()
 	limit := want
@@ -374,12 +395,14 @@ func (r *randomRun) settle(event string) {
 	case !r.room():
 	case gate && all < r.runningCount:
 		r.fail("under-gate", "%d of the %d of what runs:%s", all, r.runningCount, r.show())
-	case holds && r.lastVersion == job.Version && all < min(want, r.lastSettled):
+	// One of two with the same index goes when the client of the other one is back, also
+	// while the deployment holds the free index
+	case holds && r.lastVersion == job.Version && all < min(want, r.lastSettled-r.lastDoubled):
 		r.fail("held-under", "%d, there were %d:%s", all, r.lastSettled, r.show())
 	case !gate && !holds && all < want:
 		r.fail("under", "%d of %d:%s", all, want, r.show())
 	}
-	r.lastSettled, r.lastVersion = all, job.Version
+	r.lastSettled, r.lastDoubled, r.lastVersion = all, doubled, job.Version
 }
 
 // healthy reports a share of the allocations of the deployment as healthy.
