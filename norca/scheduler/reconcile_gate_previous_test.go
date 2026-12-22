@@ -4,12 +4,14 @@
 package scheduler
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -135,6 +137,97 @@ func TestServiceSched_Gate_StoppedWhileLostDoesNotStart(t *testing.T) {
 	g.eval()
 	g.room()
 	g.runs()
+}
+
+// web[0] failed and waits for its reschedule when the job is stopped or purged, and a
+// version that waits for its approval is registered. Nothing of the old version starts:
+// not when the delay is over, and not by the evaluation that waited for it. It makes no
+// difference whether an evaluation saw the failure, or that the job was stopped.
+func TestServiceSched_Gate_StoppedWhileFailedDoesNotStart(t *testing.T) {
+	ci.Parallel(t)
+	for _, purge := range []bool{false, true} {
+		for _, seen := range []bool{false, true} {
+			for _, stopSeen := range []bool{false, true} {
+				if purge && !stopSeen {
+					continue // the job before goes on until the approval
+				}
+				t.Run(fmt.Sprintf("purge %v failure seen %v stop seen %v", purge, seen, stopSeen), func(t *testing.T) {
+					g := newGatePrevious(t, 3, 1)
+					allocs, err := g.h.State.AllocsByJob(nil, g.job.Namespace, g.job.ID, true)
+					must.NoError(t, err)
+					must.Len(t, 1, allocs)
+					fail := func(at time.Time) {
+						stored, err := g.h.State.AllocByID(nil, allocs[0].ID)
+						must.NoError(t, err)
+						up := stored.Copy()
+						rvFailedAt(at)(up)
+						must.NoError(t, g.h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, g.h.NextIndex(), []*structs.Allocation{up}))
+					}
+					fail(time.Now())
+					if seen {
+						g.eval()
+					}
+					g.runs()
+
+					if purge {
+						must.NoError(t, g.h.State.DeleteJob(g.h.NextIndex(), g.job.Namespace, g.job.ID))
+					} else {
+						g.register(func(j *structs.Job) { j.Stop = true })
+					}
+					if stopSeen {
+						g.eval()
+					}
+					g.gated(1)
+					g.eval()
+					g.runs()
+
+					// The delay of 30 s is over
+					stored, err := g.h.State.AllocByID(nil, allocs[0].ID)
+					must.NoError(t, err)
+					if !stored.ServerTerminalStatus() {
+						fail(time.Now().Add(-time.Hour))
+					}
+					if stored.FollowupEvalID != "" {
+						eval := &structs.Evaluation{
+							ID: stored.FollowupEvalID, Namespace: g.job.Namespace, JobID: g.job.ID, Priority: g.job.Priority,
+							TriggeredBy: structs.EvalTriggerRetryFailedAlloc, Status: structs.EvalStatusPending, Type: g.job.Type,
+						}
+						must.NoError(t, g.h.State.UpsertEvals(structs.MsgTypeTestSetup, g.h.NextIndex(), []*structs.Evaluation{eval}))
+						must.NoError(t, g.h.Process(NewServiceScheduler, eval))
+					}
+					g.room()
+					g.runs()
+				})
+			}
+		}
+	}
+}
+
+// What a client completed is not stopped with its job, what failed is.
+func TestReconciler_StoppedJobStopsFailed(t *testing.T) {
+	ci.Parallel(t)
+	for _, purged := range []bool{false, true} {
+		job := rvJob(4)
+		allocs := rvAllocs(job, 4)
+		rvFailedAt(time.Now())(allocs[1])
+		allocs[2].ClientStatus = structs.AllocClientStatusComplete
+		rvFailedAt(time.Now())(allocs[3])
+		allocs[3].DesiredStatus = structs.AllocDesiredStatusStop
+		stopped := job.Copy()
+		stopped.Stop = true
+		if purged {
+			stopped = nil
+		}
+		r := NewAllocReconciler(testlog.HCLogger(t), allocUpdateFnIgnore, false, job.ID, stopped,
+			nil, allocs, nil, "", 50, true).Compute()
+		var indexes []int
+		for _, s := range r.stop {
+			must.Eq(t, "", s.clientStatus)
+			indexes = append(indexes, int(s.alloc.Index()))
+		}
+		must.Eq(t, []int{0, 1}, indexes)
+		must.Eq(t, uint64(2), r.desiredTGUpdates["web"].Stop)
+	}
 }
 
 // Version 2 removes the group web, whose web[0] is lost, and version 3 adds it again

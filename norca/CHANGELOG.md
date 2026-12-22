@@ -412,6 +412,8 @@ BUG FIXES:
 
 * scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
 
+* scheduler: Stopping or purging a job also stops an allocation that failed and waits for its reschedule. When a version that waits for its approval was registered after that, the old version started again after the delay
+
 * scheduler: A gated version with `canary` that was registered while nothing of the old version ran waits for the promotion of its canaries, when the old version is placed again before the approval. The old version was stopped after the first canary, without a promotion, and the canary was replaced at the end of the deployment
 
 * scheduler: With `delay_function` `exponential` or `fibonacci` the delay of a `reschedule` block is the first one again after an allocation ran longer than `max_delay`, at each failure. It went back only when it had reached `max_delay`, so an allocation that failed once a month waited longer each time. An allocation that never started a task does not count as one that ran

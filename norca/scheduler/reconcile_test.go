@@ -1360,7 +1360,7 @@ func TestReconciler_JobStopped_TerminalAllocs(t *testing.T) {
 				if i%2 == 0 {
 					alloc.DesiredStatus = structs.AllocDesiredStatusStop
 				} else {
-					alloc.ClientStatus = structs.AllocClientStatusFailed
+					alloc.ClientStatus = structs.AllocClientStatusComplete // (Norca) a failed one is stopped
 				}
 				allocs = append(allocs, alloc)
 			}

@@ -376,10 +376,12 @@ func (a *allocReconciler) cancelUnneededDeployments() {
 	}
 }
 
-// handleStop marks all allocations to be stopped, handling the lost case
+// handleStop marks all allocations to be stopped, handling the lost case.
+// (Norca) One that failed and was not replaced is stopped as well: it waits for its
+// reschedule, and a version that is registered later would start it again.
 func (a *allocReconciler) handleStop(m allocMatrix) {
 	for _, group := range m.groupOrder(a.job) {
-		as := filterByTerminal(m[group])
+		as := filterByTerminal(m[group]).union(m[group].filterByFailedUnreplaced())
 		desiredChanges := new(structs.DesiredUpdates)
 		desiredChanges.Stop = a.filterAndStopAll(as)
 		a.result.desiredTGUpdates[group] = desiredChanges
@@ -465,6 +467,16 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// the new job waits for its approval, the one before goes on.
 	if !a.batch && !a.gateHold {
 		before := all.filterByFailedBefore(a.job)
+		a.markStop(before, "", allocNotNeeded)
+		desiredChanges.Stop += uint64(len(before))
+		all = all.difference(before)
+	}
+
+	// (Norca) The same for what failed before the job was stopped, when no evaluation
+	// ran between that and the version that waits now.
+	if !a.batch && a.gateHold {
+		before := all.filterByFailedUnreplaced()
+		maps.DeleteFunc(before, func(_ string, alloc *structs.Allocation) bool { return !a.stoppedSince(alloc) })
 		a.markStop(before, "", allocNotNeeded)
 		desiredChanges.Stop += uint64(len(before))
 		all = all.difference(before)

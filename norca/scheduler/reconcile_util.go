@@ -326,6 +326,18 @@ func (a allocSet) filterByFailedBefore(job *structs.Job) allocSet {
 	return before
 }
 
+// filterByFailedUnreplaced returns the allocations of the set that failed and have no
+// replacement yet, without those that are stopped (Norca).
+func (a allocSet) filterByFailedUnreplaced() allocSet {
+	failed := make(allocSet)
+	for id, alloc := range a {
+		if alloc.ClientStatus == structs.AllocClientStatusFailed && !alloc.ServerTerminalStatus() && alloc.NextAllocation == "" {
+			failed[id] = alloc
+		}
+	}
+	return failed
+}
+
 // filterByIndexBelow returns the allocations of the set that have an index below
 // limit (Norca).
 func (a allocSet) filterByIndexBelow(limit int) allocSet {
