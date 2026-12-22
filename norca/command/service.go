@@ -34,7 +34,7 @@ Usage: norca service <subcommand> [options]
 
   Register an external service, renew its TTL check and deregister it:
 
-      $ norca service register -address 10.0.0.5 -port 5432 -ttl 30s <service_name>
+      $ norca service register -service-address 10.0.0.5 -port 5432 -ttl 30s <service_name>
       $ norca service ttl <service_id>
       $ norca service deregister <service_id>
 

@@ -130,6 +130,8 @@ BUG FIXES:
 
 * cli: `norca volume status` prints the namespace once.
 
+* cli: `norca service register` works again. The address of the external service is given with `-service-address`; `-address` is the address of the Norca server, as in every other command. Before, both had the name `-address`, and every call ended in a panic (`flag redefined: address`).
+
 * client: A damaged allocation entry of the client state is skipped and reported at restore instead of making the client panic, and `norca operator client-state` no longer crashes on an allocation without task state.
 
 * client: Unchanged devices no longer cause node updates.

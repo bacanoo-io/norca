@@ -49,8 +49,9 @@ Register Options:
   -id <id>
     ID of the registration. Defaults to the service name.
 
-  -address <address>
-    IP address or host name of the service.
+  -service-address <address>
+    IP address or host name of the service. The general option -address is
+    the address of the Norca server.
 
   -alias <dns name>
     Register a DNS alias of the given target name instead of an address.
@@ -104,7 +105,7 @@ func (c *ServiceRegisterCommand) AutocompleteFlags() complete.Flags {
 	return mergeAutocompleteFlags(c.Meta.AutocompleteFlags(FlagSetClient),
 		complete.Flags{
 			"-id":                        complete.PredictAnything,
-			"-address":                   complete.PredictAnything,
+			"-service-address":           complete.PredictAnything,
 			"-alias":                     complete.PredictAnything,
 			"-port":                      complete.PredictAnything,
 			"-tag":                       complete.PredictAnything,
@@ -130,7 +131,7 @@ func (c *ServiceRegisterCommand) Run(args []string) int {
 	flags := c.Meta.FlagSet(c.Name(), FlagSetClient)
 	flags.Usage = func() { c.Ui.Output(c.Help()) }
 	flags.StringVar(&id, "id", "", "")
-	flags.StringVar(&address, "address", "", "")
+	flags.StringVar(&address, "service-address", "", "")
 	flags.StringVar(&alias, "alias", "", "")
 	flags.IntVar(&port, "port", 0, "")
 	flags.Var(&tags, "tag", "")
@@ -154,7 +155,7 @@ func (c *ServiceRegisterCommand) Run(args []string) int {
 		return 1
 	}
 	if (address == "") == (alias == "") {
-		c.Ui.Error("Exactly one of -address and -alias is required")
+		c.Ui.Error("Exactly one of -service-address and -alias is required")
 		return 1
 	}
 
