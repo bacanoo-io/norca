@@ -1,0 +1,290 @@
+{
+  "Seed": 1039,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node4",
+        "DC": "",
+        "Pool": "extra",
+        "CPU": 1,
+        "Cores": 3,
+        "MemoryMB": 1489,
+        "DiskMB": 30
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node5",
+        "DC": "dc2",
+        "Pool": "extra",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "amd64",
+          "zone.level": "3"
+        },
+        "CPU": 2000,
+        "Cores": 2,
+        "MemoryMB": 1024,
+        "DiskMB": 10000,
+        "Devices": [
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "t4",
+            "Count": 2
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node9",
+        "DC": "dc1",
+        "Pool": "extra",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "arm64",
+          "zone.level": "1"
+        },
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 4000,
+        "Cores": 4,
+        "MemoryMB": 8192,
+        "DiskMB": 1000,
+        "ReservedPorts": "22",
+        "Devices": [
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "t4",
+            "Count": 3
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node10",
+        "DC": "dc2",
+        "Pool": "extra",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "amd64",
+          "zone.level": "3"
+        },
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 1000,
+        "Cores": 1,
+        "MemoryMB": 1024,
+        "DiskMB": 10000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app4",
+        "Pool": "extra",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 4,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 256
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${meta.rack}",
+                "Weight": 50
+              }
+            ]
+          },
+          {
+            "Name": "g2",
+            "Count": 2,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 0,
+                "Cores": 1,
+                "MemoryMB": 256
+              }
+            ],
+            "Update": {
+              "MaxParallel": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app4",
+        "Rev": 2,
+        "Pool": "extra",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 256
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${meta.rack}",
+                "Weight": 50
+              }
+            ]
+          },
+          {
+            "Name": "g2",
+            "Count": 5,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 0,
+                "Cores": 1,
+                "MemoryMB": 256
+              }
+            ],
+            "Update": {
+              "MaxParallel": 2
+            }
+          }
+        ]
+      },
+      "Workers": 4
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app4",
+        "Rev": 3,
+        "Pool": "extra",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 7,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 256
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${meta.rack}",
+                "Weight": 50
+              }
+            ]
+          },
+          {
+            "Name": "g2",
+            "Count": 5,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 0,
+                "Cores": 1,
+                "MemoryMB": 256
+              }
+            ],
+            "Update": {
+              "MaxParallel": 2
+            }
+          }
+        ]
+      },
+      "Hold": true
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job0",
+      "Group": "g2"
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job0",
+      "Group": "g2",
+      "Count": 2
+    },
+    {
+      "Kind": "clients",
+      "Share": 100
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app4",
+        "Rev": 3,
+        "Pool": "extra",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 4,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 64
+              }
+            ],
+            "DiskMB": 800,
+            "StaticPorts": [
+              8000
+            ],
+            "DynamicPorts": 1,
+            "Update": {
+              "MaxParallel": 2
+            }
+          },
+          {
+            "Name": "g2",
+            "Count": 2,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 0,
+                "Cores": 1,
+                "MemoryMB": 256
+              }
+            ],
+            "Update": {
+              "MaxParallel": 2
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

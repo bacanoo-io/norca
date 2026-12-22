@@ -1,0 +1,46 @@
+{
+  "Seed": 7,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node6",
+        "DC": "",
+        "CPU": 200,
+        "MemoryMB": 255,
+        "DiskMB": 10
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 1,
+                "MemoryMB": 10
+              }
+            ]
+          },
+          {
+            "Name": "g2",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 1,
+                "MemoryMB": 14
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

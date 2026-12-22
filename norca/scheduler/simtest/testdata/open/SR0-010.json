@@ -1,0 +1,313 @@
+{
+  "Seed": 85,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "dc2",
+        "CPU": 2848,
+        "MemoryMB": 6144,
+        "DiskMB": 1000
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node2",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "amd64",
+          "zone.level": "5"
+        },
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 4000,
+        "Cores": 4,
+        "MemoryMB": 2048,
+        "DiskMB": 1000
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node3",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "amd64",
+          "zone.level": "8"
+        },
+        "Meta": {
+          "rack": "r1"
+        },
+        "CPU": 2000,
+        "Cores": 2,
+        "MemoryMB": 4096,
+        "DiskMB": 1000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "batch",
+        "Priority": 80,
+        "App": "app1",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${meta.rack}",
+                "Weight": 50
+              }
+            ]
+          },
+          {
+            "Name": "g2",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64
+              },
+              {
+                "Name": "side",
+                "Hook": "poststop",
+                "CPU": 400,
+                "MemoryMB": 64
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "distinct_property",
+                "R": "2"
+              }
+            ],
+            "Reschedule": {
+              "Attempts": 2,
+              "Delay": 5000000000,
+              "Function": "exponential"
+            }
+          },
+          {
+            "Name": "g3",
+            "Count": 5,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 64
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "distinct_property"
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${node.class}",
+                "Op": "=",
+                "R": "large",
+                "Weight": 25
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "batch",
+        "Priority": 80,
+        "App": "app1",
+        "Rev": 1,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${meta.rack}",
+                "Weight": 50
+              }
+            ]
+          },
+          {
+            "Name": "g2",
+            "Count": 2,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64
+              },
+              {
+                "Name": "side",
+                "Hook": "poststop",
+                "CPU": 400,
+                "MemoryMB": 64
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "distinct_property",
+                "R": "2"
+              }
+            ],
+            "Reschedule": {
+              "Attempts": 2,
+              "Delay": 5000000000,
+              "Function": "exponential"
+            }
+          },
+          {
+            "Name": "g3",
+            "Count": 5,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 64
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "distinct_property"
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${node.class}",
+                "Op": "=",
+                "R": "large",
+                "Weight": 25
+              }
+            ]
+          }
+        ]
+      },
+      "Workers": 3
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "batch",
+        "Priority": 80,
+        "App": "app1",
+        "Rev": 2,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${meta.rack}",
+                "Weight": 50
+              }
+            ]
+          },
+          {
+            "Name": "g2",
+            "Count": 2,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64
+              },
+              {
+                "Name": "side",
+                "Hook": "poststop",
+                "CPU": 400,
+                "MemoryMB": 64
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "distinct_property",
+                "R": "2"
+              }
+            ],
+            "Reschedule": {
+              "Attempts": 2,
+              "Delay": 5000000000,
+              "Function": "exponential"
+            }
+          },
+          {
+            "Name": "g3",
+            "Count": 5,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 64
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "distinct_property"
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${node.class}",
+                "Op": "=",
+                "R": "large",
+                "Weight": 25
+              }
+            ]
+          }
+        ]
+      },
+      "Workers": 2
+    },
+    {
+      "Kind": "node-fail",
+      "Name": "node2"
+    }
+  ]
+}

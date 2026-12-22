@@ -1,0 +1,129 @@
+{
+  "Seed": 118,
+  "Cluster": {
+    "Quota": {
+      "CPU": 1
+    }
+  },
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node2",
+        "DC": "",
+        "CPU": 1,
+        "MemoryMB": 1,
+        "DiskMB": 1
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node3",
+        "DC": "",
+        "CPU": 1,
+        "MemoryMB": 1,
+        "DiskMB": 1
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node4",
+        "DC": "",
+        "CPU": 1,
+        "MemoryMB": 1,
+        "DiskMB": 1
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node5",
+        "DC": "",
+        "CPU": 1,
+        "MemoryMB": 1,
+        "DiskMB": 1
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node6",
+        "DC": "",
+        "CPU": 1,
+        "MemoryMB": 1,
+        "DiskMB": 1
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node7",
+        "DC": "",
+        "CPU": 1324,
+        "MemoryMB": 6144,
+        "DiskMB": 1000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job2",
+        "Namespace": "limited",
+        "Type": "system",
+        "Priority": 50,
+        "App": "app1",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 256
+              }
+            ],
+            "Update": {
+              "MaxParallel": 2
+            }
+          },
+          {
+            "Name": "g2",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 512,
+                "Devices": [
+                  {
+                    "Name": "nvidia/gpu",
+                    "Count": 2
+                  }
+                ]
+              }
+            ],
+            "DynamicPorts": 2,
+            "Constraints": [
+              {
+                "L": "${node.unique.name}",
+                "Op": "!=",
+                "R": "node5"
+              }
+            ],
+            "Separate": [
+              {
+                "App": "app2"
+              }
+            ]
+          }
+        ]
+      },
+      "Hold": true,
+      "Workers": 3
+    }
+  ]
+}

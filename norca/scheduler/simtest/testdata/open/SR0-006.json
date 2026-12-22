@@ -1,0 +1,97 @@
+{
+  "Seed": 19,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node5",
+        "DC": "",
+        "CPU": 797,
+        "MemoryMB": 2048,
+        "DiskMB": 10000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app3",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 256
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${meta.rack}",
+                "Op": "=",
+                "R": "r2",
+                "Weight": 25
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 50
+              }
+            ],
+            "Update": {
+              "MaxParallel": 1
+            }
+          }
+        ]
+      },
+      "Workers": 4
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app3",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 4,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 256
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${meta.rack}",
+                "Op": "=",
+                "R": "r2",
+                "Weight": 25
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 50
+              }
+            ],
+            "Update": {
+              "MaxParallel": 1
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

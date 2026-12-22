@@ -1,0 +1,134 @@
+{
+  "Seed": 138,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "",
+        "CPU": 1000,
+        "MemoryMB": 1024,
+        "DiskMB": 896
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job1",
+        "Type": "system",
+        "Priority": 50,
+        "App": "app2",
+        "Label": 1,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 512
+              }
+            ],
+            "DiskMB": 300,
+            "Constraints": [
+              {
+                "L": "${attr.zone.level}",
+                "Op": "\u003e=",
+                "R": "4"
+              }
+            ]
+          },
+          {
+            "Name": "g2",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 512
+              },
+              {
+                "Name": "side",
+                "Hook": "poststop",
+                "CPU": 400,
+                "MemoryMB": 300
+              }
+            ],
+            "Update": {
+              "MaxParallel": 3
+            }
+          },
+          {
+            "Name": "g3",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 256
+              },
+              {
+                "Name": "side",
+                "Hook": "prestart",
+                "Sidecar": true,
+                "CPU": 100,
+                "MemoryMB": 300
+              }
+            ],
+            "DiskMB": 800,
+            "Update": {
+              "MaxParallel": 3
+            }
+          }
+        ]
+      },
+      "Workers": 2
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job2",
+        "Type": "service",
+        "Priority": 20,
+        "App": "app1",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 8,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 256
+              }
+            ],
+            "StaticPorts": [
+              8000
+            ],
+            "DynamicPorts": 1,
+            "Constraints": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "distinct_property",
+                "R": "2"
+              }
+            ],
+            "Separate": [
+              {
+                "App": "app1",
+                "Weight": 100
+              }
+            ],
+            "Update": {
+              "MaxParallel": 2
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

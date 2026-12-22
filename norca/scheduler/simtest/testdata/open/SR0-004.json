@@ -1,0 +1,127 @@
+{
+  "Seed": 7,
+  "Cluster": {
+    "Preemption": true
+  },
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node4",
+        "DC": "",
+        "CPU": 1,
+        "MemoryMB": 1,
+        "DiskMB": 1
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node5",
+        "DC": "",
+        "CPU": 1,
+        "MemoryMB": 1,
+        "DiskMB": 1
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node6",
+        "DC": "",
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 200,
+        "MemoryMB": 255,
+        "DiskMB": 20
+      }
+    },
+    {
+      "Kind": "clients"
+    },
+    {
+      "Kind": "pass"
+    },
+    {
+      "Kind": "node-leave",
+      "Name": "node0"
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 2,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 1,
+                "MemoryMB": 13
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job1",
+        "Namespace": "limited",
+        "Type": "batch",
+        "Priority": 80,
+        "App": "app1",
+        "Pool": "all",
+        "Spreads": [
+          {
+            "Attribute": "${meta.rack}",
+            "Weight": 100
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 64
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "is_set"
+              },
+              {
+                "Op": "distinct_hosts",
+                "R": "true"
+              }
+            ],
+            "Separate": [
+              {
+                "App": "app1",
+                "Weight": 50
+              }
+            ],
+            "Reschedule": {
+              "Attempts": 2,
+              "Delay": 30000000000,
+              "Function": "fibonacci"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job1",
+      "Group": "g1",
+      "Count": 5
+    }
+  ]
+}

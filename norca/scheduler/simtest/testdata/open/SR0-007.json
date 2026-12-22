@@ -1,0 +1,380 @@
+{
+  "Seed": 2,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node2",
+        "DC": "",
+        "Attr": {
+          "zone.level": "10"
+        },
+        "CPU": 700,
+        "MemoryMB": 3072,
+        "DiskMB": 21,
+        "MinDynamicPort": 21000,
+        "MaxDynamicPort": 21003
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Rev": 2,
+        "Label": 1,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 5,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 128,
+                "Devices": [
+                  {
+                    "Name": "nvidia/gpu/t4",
+                    "Count": 1
+                  },
+                  {
+                    "Name": "nvidia/gpu/t4",
+                    "Count": 1
+                  }
+                ]
+              }
+            ],
+            "DynamicPorts": 1,
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "distinct_property"
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "=",
+                "R": "dc1",
+                "Weight": -100
+              }
+            ]
+          },
+          {
+            "Name": "g2",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 64
+              }
+            ],
+            "DynamicPorts": 2,
+            "Constraints": [
+              {
+                "L": "${attr.zone.level}",
+                "Op": "\u003e=",
+                "R": "4"
+              },
+              {
+                "L": "${node.datacenter}",
+                "Op": "distinct_property"
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "=",
+                "R": "dc1",
+                "Weight": 50
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 50
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Rev": 2,
+        "Label": 2,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 5,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 128,
+                "Devices": [
+                  {
+                    "Name": "nvidia/gpu/t4",
+                    "Count": 1
+                  },
+                  {
+                    "Name": "nvidia/gpu/t4",
+                    "Count": 1
+                  }
+                ]
+              }
+            ],
+            "DynamicPorts": 1,
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "distinct_property"
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "=",
+                "R": "dc1",
+                "Weight": -100
+              }
+            ]
+          },
+          {
+            "Name": "g2",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 64
+              }
+            ],
+            "DynamicPorts": 2,
+            "Constraints": [
+              {
+                "L": "${attr.zone.level}",
+                "Op": "\u003e=",
+                "R": "4"
+              },
+              {
+                "L": "${node.datacenter}",
+                "Op": "distinct_property"
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "=",
+                "R": "dc1",
+                "Weight": 50
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 50
+              }
+            ]
+          }
+        ]
+      },
+      "Workers": 3
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Rev": 4,
+        "Label": 2,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64,
+                "Devices": [
+                  {
+                    "Name": "nvidia/gpu/t4",
+                    "Count": 1
+                  },
+                  {
+                    "Name": "nvidia/gpu/t4",
+                    "Count": 1
+                  }
+                ]
+              }
+            ],
+            "DynamicPorts": 1,
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "distinct_property"
+              },
+              {
+                "L": "${node.class}",
+                "Op": "!=",
+                "R": "small"
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "=",
+                "R": "dc1",
+                "Weight": -100
+              }
+            ]
+          },
+          {
+            "Name": "g2",
+            "Count": 8,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64
+              }
+            ],
+            "DynamicPorts": 2,
+            "Constraints": [
+              {
+                "L": "${attr.zone.level}",
+                "Op": "\u003e=",
+                "R": "4"
+              },
+              {
+                "L": "${node.datacenter}",
+                "Op": "distinct_property"
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "=",
+                "R": "dc1",
+                "Weight": 50
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 50
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Rev": 5,
+        "Label": 2,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64,
+                "Devices": [
+                  {
+                    "Name": "nvidia/gpu/t4",
+                    "Count": 1
+                  },
+                  {
+                    "Name": "nvidia/gpu/t4",
+                    "Count": 1
+                  }
+                ]
+              }
+            ],
+            "DynamicPorts": 1,
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "distinct_property"
+              },
+              {
+                "L": "${node.class}",
+                "Op": "!=",
+                "R": "small"
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "=",
+                "R": "dc1",
+                "Weight": -100
+              }
+            ]
+          },
+          {
+            "Name": "g2",
+            "Count": 6,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64
+              }
+            ],
+            "DynamicPorts": 2,
+            "Constraints": [
+              {
+                "L": "${attr.zone.level}",
+                "Op": "\u003e=",
+                "R": "4"
+              },
+              {
+                "L": "${node.datacenter}",
+                "Op": "distinct_property"
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "=",
+                "R": "dc1",
+                "Weight": 50
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 50
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

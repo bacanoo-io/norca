@@ -1,0 +1,177 @@
+{
+  "Seed": 1056,
+  "Cluster": {
+    "Preemption": true
+  },
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node0",
+        "DC": "",
+        "CPU": 900,
+        "MemoryMB": 128,
+        "DiskMB": 10
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "",
+        "Meta": {
+          "rack": "r3"
+        },
+        "CPU": 900,
+        "MemoryMB": 491,
+        "DiskMB": 20
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node2",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "amd64"
+        },
+        "Meta": {
+          "rack": "r1"
+        },
+        "CPU": 3000,
+        "Cores": 3,
+        "MemoryMB": 6144,
+        "DiskMB": 1000,
+        "ReservedCPU": 100,
+        "ReservedMemoryMB": 128,
+        "ReservedDiskMB": 100,
+        "Devices": [
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "t4",
+            "Count": 3
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "system",
+        "Priority": 50,
+        "App": "app4",
+        "Label": 1,
+        "Pool": "default",
+        "Constraints": [
+          {
+            "L": "${meta.rack}",
+            "Op": "is_set"
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 256
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job1",
+        "Type": "sysbatch",
+        "Priority": 80,
+        "App": "app4",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 128
+              }
+            ]
+          },
+          {
+            "Name": "g2",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 64
+              }
+            ],
+            "StaticPorts": [
+              8001
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "clients",
+      "Share": 100,
+      "Hold": true
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job1",
+        "Type": "sysbatch",
+        "Priority": 80,
+        "App": "app4",
+        "Rev": 1,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 128
+              }
+            ]
+          },
+          {
+            "Name": "g2",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 64
+              }
+            ],
+            "StaticPorts": [
+              8001
+            ]
+          }
+        ]
+      },
+      "Workers": 2
+    },
+    {
+      "Kind": "node-drain",
+      "Name": "node1",
+      "Workers": 3
+    }
+  ]
+}

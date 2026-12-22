@@ -1,0 +1,55 @@
+{
+  "Seed": 40,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job1",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 1,
+                "MemoryMB": 10,
+                "Devices": [
+                  {
+                    "Name": "nvidia/gpu",
+                    "Count": 1
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node5",
+        "DC": "",
+        "CPU": 1,
+        "MemoryMB": 12,
+        "DiskMB": 10,
+        "Devices": [
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "t4",
+            "Count": 1
+          },
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "a100",
+            "Count": 1
+          }
+        ]
+      }
+    }
+  ]
+}

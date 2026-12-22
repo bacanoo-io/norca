@@ -1,0 +1,138 @@
+{
+  "Seed": 24,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node3",
+        "DC": "",
+        "Meta": {
+          "rack": "r3"
+        },
+        "CPU": 100,
+        "MemoryMB": 178,
+        "DiskMB": 10
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job1",
+        "Namespace": "limited",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app2",
+        "Rev": 1,
+        "Pool": "default",
+        "Constraints": [
+          {
+            "L": "${meta.rack}",
+            "Op": "set_contains_any",
+            "R": "r3,r3"
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 128
+              }
+            ],
+            "Update": {
+              "MaxParallel": 2
+            }
+          },
+          {
+            "Name": "g2",
+            "Count": 2,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 256
+              },
+              {
+                "Name": "side",
+                "Hook": "poststop",
+                "CPU": 400,
+                "MemoryMB": 300
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${node.unique.name}",
+                "Op": "!=",
+                "R": "node3"
+              },
+              {
+                "Op": "distinct_hosts",
+                "R": "true"
+              }
+            ],
+            "Update": {
+              "MaxParallel": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job1",
+        "Namespace": "limited",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app2",
+        "Rev": 1,
+        "Pool": "default",
+        "Constraints": [
+          {
+            "L": "${meta.rack}",
+            "Op": "set_contains_any",
+            "R": "r3,r3"
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g2",
+            "Count": 2,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 256
+              },
+              {
+                "Name": "side",
+                "Hook": "poststop",
+                "CPU": 400,
+                "MemoryMB": 300
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${node.unique.name}",
+                "Op": "!=",
+                "R": "node3"
+              },
+              {
+                "Op": "distinct_hosts",
+                "R": "true"
+              }
+            ],
+            "Update": {
+              "MaxParallel": 2
+            }
+          }
+        ]
+      },
+      "Hold": true
+    }
+  ]
+}
