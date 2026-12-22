@@ -402,6 +402,16 @@ func TestSettled(t *testing.T) {
 		// web.g[1] had to migrate, and web.g[0] was placed
 		{name: "missing index moved", wrong: func(w *world) { moved(w); w.Stopped = map[string]bool{"before a0": true} }},
 		{name: "missing index is new", wrong: moved, want: []string{"P9/index"}},
+		// web.g[0] had done its work in the version before, and was placed when there was room
+		{name: "missing index after finished work", wrong: func(w *world) {
+			moved(w)
+			for _, a := range w.Allocs {
+				if a.ID == "before a0" {
+					old(w, a)
+					a.DesiredStatus, a.DesiredDescription = "run", ""
+				}
+			}
+		}},
 		{name: "name twice", wrong: func(w *world) { w.a1.Name = w.a0.Name }, want: []string{"P9/names"}},
 		{name: "old version", wrong: func(w *world) { old(w, w.a0) }, want: []string{"P9/outdated"}},
 		{name: "node down", wrong: func(w *world) { w.n0.Status = "down" }, want: []string{"P9/node"}},

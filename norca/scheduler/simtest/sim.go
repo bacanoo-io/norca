@@ -277,10 +277,19 @@ func (s *Sim) do(handler Handler, e Event) {
 
 // jobChanges notes which allocations of the job were lost or had to migrate before it
 // changes and have no replacement, and which indexes never had an allocation: no node
-// had room, or a plan was refused.
+// had room, or a plan was refused. What it noted at an earlier change and has an
+// allocation since is forgotten.
 func (s *Sim) jobChanges(namespace, id string) error {
 	allocs, err := s.State.AllocsByJob(nil, namespace, id, true)
+	last := map[string]*structs.Allocation{}
 	for _, a := range allocs {
+		delete(s.stopped, a.ID)
+		delete(s.stopped, namespace+"/"+a.Name)
+		if other := last[a.Name]; other == nil || a.CreateIndex > other.CreateIndex {
+			last[a.Name] = a
+		}
+	}
+	for _, a := range last {
 		if a.ServerTerminalStatus() && a.NextAllocation == "" &&
 			(a.ClientStatus == structs.AllocClientStatusLost || a.DesiredDescription == "alloc is being migrated") {
 			s.stopped[a.ID] = true

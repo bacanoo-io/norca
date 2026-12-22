@@ -255,7 +255,7 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 // in an older version of a batch job, or it was lost or had to migrate before the job
 // changed, when nothing could replace it. Or it had none when the job changed. waits is
 // whether the last allocation was lost or had to migrate and has no replacement, and was
-// whether the index was missing in this way at a change of the job.
+// whether the index was missing in this way, or its work was done, at a change of the job.
 func (c *Cluster) leftOut(job *structs.Job, tg *structs.TaskGroup, index int) (leftOut, waits, was bool) {
 	var last *structs.Allocation
 	never := c.Stopped[job.Namespace+"/"+structs.AllocName(job.ID, tg.Name, uint(index))]
@@ -264,8 +264,10 @@ func (c *Cluster) leftOut(job *structs.Job, tg *structs.TaskGroup, index int) (l
 		if a.Namespace == job.Namespace && a.JobID == job.ID && a.TaskGroup == tg.Name && int(a.Index()) == index {
 			was = was || c.Stopped[a.ID]
 			if last == nil || a.CreateIndex > last.CreateIndex {
-				last = a
+				last, a = a, last
 			}
+			// What finished in an older version gets another one only when there is room
+			was = was || a != nil && a.ClientStatus == "complete" && a.DesiredStatus == "run" && !sameVersion(a, job)
 		}
 	}
 	if last == nil {

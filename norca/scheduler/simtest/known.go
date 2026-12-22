@@ -205,10 +205,15 @@ func OpenFindings() []Finding {
 					return false
 				}
 				count := job.LookupTaskGroup(v.Group).Count
-				return slices.ContainsFunc(s.Cluster().Allocs, func(a *structs.Allocation) bool {
-					return a.JobID == job.ID && a.Namespace == job.Namespace && a.TaskGroup == v.Group &&
-						a.ClientStatus == structs.AllocClientStatusLost && a.NextAllocation == "" && int(a.Index()) < count
-				})
+				lost, away := false, false
+				for _, a := range s.Cluster().Allocs {
+					if a.JobID != job.ID || a.Namespace != job.Namespace || a.TaskGroup != v.Group || a.NextAllocation != "" {
+						continue
+					}
+					lost = lost || a.ClientStatus == structs.AllocClientStatusLost && int(a.Index()) < count
+					away = away || a.ClientStatus == structs.AllocClientStatusUnknown && !a.ServerTerminalStatus()
+				}
+				return lost && away
 			},
 		},
 		{
