@@ -25,7 +25,8 @@ const STATUS_ORDER = {
 };
 
 // Why the servers stopped a replacement that is not needed: its predecessor was kept
-// when the client of that one came back.
+// when the client of that one came back. It is the text of the scheduler
+// (allocReconnected); TestAllocReconnected_TextInUI holds the two together.
 const STOPPED_BY_RECONNECT =
   'alloc not needed due to disconnected client reconnect';
 
@@ -140,17 +141,23 @@ export default class Allocation extends Model {
 
   // Whether another allocation has the place of this one. One that was replaced
   // while its client was away, and that was kept when the client came back, still
-  // names its replacement, which was stopped.
+  // names its replacement, which was stopped. The allocations of a system job are
+  // not replaced while their client is away, and one that failed is replaced
+  // without being stopped.
   @computed(
     'clientStatus',
     'desiredStatus',
-    'nextAllocation.content.desiredDescription'
+    'job.type',
+    'nextAllocation.content.{desiredDescription,desiredStatus}'
   )
   get isReplaced() {
     const next = this.get('nextAllocation.content');
     if (!next) return false;
+    if (['system', 'sysbatch'].includes(this.get('job.type'))) return true;
     const isKept =
-      this.desiredStatus === 'run' && this.clientStatus !== 'unknown';
+      this.desiredStatus === 'run' &&
+      this.clientStatus !== 'unknown' &&
+      next.desiredStatus !== 'run';
     return !isKept && next.desiredDescription !== STOPPED_BY_RECONNECT;
   }
 

@@ -508,6 +508,9 @@ module('Acceptance | task group detail', function (hooks) {
   });
 
   test('an allocation that was kept when its client came back has no reschedule icon', async function (assert) {
+    // The type of a job is random here, and one of a system job is not replaced while
+    // its client is away.
+    job.update({ type: 'service' });
     allocations[0].update({ clientStatus: 'running', desiredStatus: 'run' });
     allocations[1].update({
       clientStatus: 'complete',

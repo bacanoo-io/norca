@@ -122,27 +122,47 @@ module('Unit | Model | allocation', function (hooks) {
     ['was kept and failed later', 'failed', 'run', stopped, false],
     ['was kept and its job was stopped', 'complete', 'stop', stopped, false],
     ['was kept and its client is away again', 'unknown', 'run', stopped, false],
-  ].forEach(([name, clientStatus, desiredStatus, next, isReplaced]) => {
-    const hasStopped = !isReplaced && clientStatus === 'failed';
+    [
+      'was kept, the replacement had failed',
+      'running',
+      'run',
+      { desiredStatus: 'stop', clientStatus: 'failed' },
+      false,
+    ],
+    // The servers replace a failed allocation of a system job without stopping it.
+    ['failed, of a system job', 'failed', 'run', {}, true],
+    [
+      'failed, of a system job, and so did its replacement',
+      'failed',
+      'run',
+      { desiredStatus: 'stop', clientStatus: 'complete' },
+      true,
+      'system',
+    ],
+  ].forEach(
+    ([name, clientStatus, desiredStatus, next, isReplaced, jobType]) => {
+      const hasStopped = !isReplaced && clientStatus === 'failed';
 
-    test(`isReplaced: ${name}`, function (assert) {
-      const allocation = run(() =>
-        this.store.createRecord('allocation', {
-          clientStatus,
-          desiredStatus,
-          nextAllocation: this.store.createRecord('allocation', {
-            clientStatus: 'running',
-            desiredStatus: 'run',
-            ...next,
-          }),
-        })
-      );
+      test(`isReplaced: ${name}`, function (assert) {
+        const allocation = run(() =>
+          this.store.createRecord('allocation', {
+            clientStatus,
+            desiredStatus,
+            job: this.store.createRecord('job', { type: jobType || 'service' }),
+            nextAllocation: this.store.createRecord('allocation', {
+              clientStatus: 'running',
+              desiredStatus: 'run',
+              ...next,
+            }),
+          })
+        );
 
-      assert.strictEqual(allocation.isReplaced, isReplaced);
-      assert.strictEqual(allocation.hasStoppedRescheduling, hasStopped);
-      assert.strictEqual(!!allocation.hasRescheduleEvents, isReplaced);
-    });
-  });
+        assert.strictEqual(allocation.isReplaced, isReplaced);
+        assert.strictEqual(allocation.hasStoppedRescheduling, hasStopped);
+        assert.strictEqual(!!allocation.hasRescheduleEvents, isReplaced);
+      });
+    }
+  );
 
   test('isReplaced: an allocation without a replacement', function (assert) {
     const allocation = run(() =>
