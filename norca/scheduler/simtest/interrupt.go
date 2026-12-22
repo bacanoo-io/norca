@@ -1,0 +1,148 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package simtest
+
+import (
+	"fmt"
+	"hash/fnv"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler/simtest/check"
+)
+
+const (
+	// NodeDisconnect lets the client of the node Name miss its heartbeats.
+	// The node is then disconnected or down, as its allocations decide. It
+	// comes back with NodeReturn, and its client reports with Clients.
+	NodeDisconnect Kind = "node-disconnect"
+
+	// AllocFail lets a Share of the allocations that run fail.
+	AllocFail Kind = "alloc-fail"
+	// AllocFinish lets a Share of the allocations of batch jobs that run
+	// end successfully.
+	AllocFinish Kind = "alloc-finish"
+)
+
+// InterruptConfig makes runs in which clients disconnect and come back, and
+// allocations fail and finish.
+func InterruptConfig() Config {
+	cfg := DefaultConfig()
+	cfg.Shape = Interrupted
+	cfg.Sources = []Source{
+		{20, func(g *Gen) (Event, bool) {
+			return Event{Kind: Pick(g, NodeDisconnect, NodeDisconnect, NodeReturn), Name: Pick(g, g.Nodes...).Name}, true
+		}},
+		{12, func(g *Gen) (Event, bool) { return Event{Kind: AllocFail, Share: Pick(g, 20, 50, 100)}, true }},
+		{5, func(g *Gen) (Event, bool) { return Event{Kind: AllocFinish, Share: Pick(g, 30, 100)}, true }},
+		{10, func(g *Gen) (Event, bool) {
+			return Event{Kind: Pass, Wait: Pick(g, 2*time.Second, 6*time.Second, 40*time.Second, 2*time.Minute)}, true
+		}},
+	}
+	return cfg
+}
+
+// Interrupted is a Shape for service and batch jobs that say what happens when
+// their client disconnects. Their groups have no update block: the simulation
+// has no deployment watcher, which decides about the failed allocations of a
+// deployment.
+func Interrupted(g *Gen, j *JobSpec) {
+	if j.Type != "batch" {
+		j.Type = "service"
+	}
+	for i := range j.Groups {
+		tg := &j.Groups[i]
+		tg.Update = nil
+		tg.Tasks[0].Devices = nil
+		if tg.MaxDisconnect != 0 || tg.StopAfter != 0 {
+			continue
+		}
+		switch g.IntN(5) {
+		case 0, 1, 2:
+			tg.MaxDisconnect = Pick(g, 10*time.Second, time.Minute, time.Hour)
+		case 3:
+			tg.StopAfter = Pick(g, 10*time.Second, 90*time.Second)
+		}
+		if g.Chance(20) {
+			tg.Reschedule = &RescheduleSpec{Off: true}
+		}
+	}
+}
+
+func nodeDisconnect(s *Sim, e Event) error {
+	n := s.Node(e.Name)
+	if n == nil || n.Status != structs.NodeStatusReady {
+		return nil
+	}
+	// The rule of the heartbeat timer of the leader
+	status, now := structs.NodeStatusDown, time.Now()
+	for _, a := range s.Cluster().Allocs {
+		if a.NodeID == n.ID && a.DesiredStatus == structs.AllocDesiredStatusRun &&
+			a.DisconnectTimeout(now).After(now) && !a.Expired(now) {
+			status = structs.NodeStatusDisconnected
+		}
+	}
+	return nodeStatus(status)(s, e)
+}
+
+// ends returns the event that ends a share of the running allocations with the
+// status.
+func ends(status string) Handler {
+	return func(s *Sim, e Event) error {
+		c := s.Cluster()
+		var updates []*structs.Allocation
+		var evals []*structs.Evaluation
+		for _, a := range c.Allocs {
+			n := c.Nodes[a.NodeID]
+			if n == nil || n.Status != structs.NodeStatusReady || !check.Live(a) || a.ClientStatus == structs.AllocClientStatusPending {
+				continue
+			}
+			if status == structs.AllocClientStatusComplete && a.Job.Type != structs.JobTypeBatch {
+				continue
+			}
+			h := fnv.New32a()
+			fmt.Fprint(h, a.ID)
+			if int(h.Sum32()%100) >= e.Share {
+				continue
+			}
+			up := a.Copy()
+			up.ModifyTime = time.Now().UnixNano()
+			up.ClientStatus = status
+			up.TaskStates = map[string]*structs.TaskState{}
+			for name := range a.AllocatedResources.Tasks {
+				up.TaskStates[name] = &structs.TaskState{
+					State: structs.TaskStateDead, Failed: status == structs.AllocClientStatusFailed, FinishedAt: time.Now(),
+				}
+			}
+			updates = append(updates, up)
+			evals = append(evals, s.clientEvals(c, a, up)...)
+		}
+		if len(updates) == 0 {
+			return nil
+		}
+		if err := s.State.UpdateAllocsFromClient(structs.AllocClientUpdateRequestType, s.Next(), updates); err != nil {
+			return err
+		}
+		s.Enqueue(evals...)
+		return nil
+	}
+}
+
+// clientEvals returns the evaluation that the servers make when a client
+// reports up about the allocation a, if they make one.
+func (s *Sim) clientEvals(c *check.Cluster, a, up *structs.Allocation) []*structs.Evaluation {
+	job := c.Job(a.Namespace, a.JobID)
+	if job == nil {
+		return nil
+	}
+	if a.ClientStatus == structs.AllocClientStatusUnknown {
+		return []*structs.Evaluation{s.NewEval(job, structs.EvalTriggerReconnect)}
+	}
+	tg := job.LookupTaskGroup(a.TaskGroup)
+	if up.ClientStatus == structs.AllocClientStatusFailed && a.FollowupEvalID == "" && tg != nil &&
+		a.RescheduleEligible(tg.ReschedulePolicy, time.Now()) {
+		return []*structs.Evaluation{s.NewEval(job, structs.EvalTriggerRetryFailedAlloc)}
+	}
+	return nil
+}

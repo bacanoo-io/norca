@@ -53,17 +53,17 @@
 // # What is not made yet
 //
 // Of the jobs: canaries, gates, auto_promote, auto_revert, progress deadlines
-// that pass, max_client_disconnect, stop_after_client_disconnect, volumes and
+// that pass, max_client_disconnect together with an update block, volumes and
 // CSI, networks of tasks, bridge networks, more than one address or host network
 // on a node, constraints and affinities on devices, mixed device models,
 // memory_max and memory oversubscription, regexp, version and semver
 // constraints, distinct_hosts and distinct_property on system jobs, periodic
 // and parameterized jobs.
 //
-// Of the events: an allocation that fails, finishes or becomes unhealthy, and so
-// rescheduling; a client that disconnects and comes back; deployments that are
-// promoted, paused or failed; a change of a quota or of the configuration of the
-// scheduler while the cluster runs.
+// Of the events: an allocation of a deployment that fails or becomes unhealthy;
+// deployments that are promoted, paused or failed; a change of a quota or of the
+// configuration of the scheduler while the cluster runs. Clients that disconnect
+// and allocations that fail and finish are only in the runs of InterruptConfig.
 //
 // Of the servers: the evaluation broker, the tracker of blocked evaluations, the
 // drainer, the deployment watcher and the garbage collection. The simulation

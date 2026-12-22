@@ -18,19 +18,22 @@ import (
 // the FSM or the loop of the leader does, with the same functions of the state
 // store.
 var handlers = map[Kind]Handler{
-	NodeJoin:     nodeJoin,
-	NodeFail:     nodeStatus(structs.NodeStatusDown),
-	NodeReturn:   nodeStatus(structs.NodeStatusReady),
-	NodeLeave:    nodeLeave,
-	NodeCordon:   nodeEligibility(structs.NodeSchedulingIneligible),
-	NodeUncordon: nodeEligibility(structs.NodeSchedulingEligible),
-	NodeDrain:    nodeDrain,
-	NodeUndrain:  nodeUndrain,
-	JobRegister:  jobRegister,
-	JobScale:     jobScale,
-	JobStop:      jobStop,
-	Clients:      clients,
-	Pass:         func(_ *Sim, e Event) error { time.Sleep(e.Wait); return nil },
+	NodeJoin:       nodeJoin,
+	NodeFail:       nodeStatus(structs.NodeStatusDown),
+	NodeReturn:     nodeStatus(structs.NodeStatusReady),
+	NodeLeave:      nodeLeave,
+	NodeCordon:     nodeEligibility(structs.NodeSchedulingIneligible),
+	NodeUncordon:   nodeEligibility(structs.NodeSchedulingEligible),
+	NodeDrain:      nodeDrain,
+	NodeUndrain:    nodeUndrain,
+	JobRegister:    jobRegister,
+	JobScale:       jobScale,
+	JobStop:        jobStop,
+	Clients:        clients,
+	NodeDisconnect: nodeDisconnect,
+	AllocFail:      ends(structs.AllocClientStatusFailed),
+	AllocFinish:    ends(structs.AllocClientStatusComplete),
+	Pass:           func(_ *Sim, e Event) error { time.Sleep(e.Wait); return nil },
 }
 
 // Node returns the node of the name, nil if there is none.
@@ -265,6 +268,7 @@ func jobStop(s *Sim, e Event) error {
 func clients(s *Sim, e Event) error {
 	var updates []*structs.Allocation
 	jobs := map[check.JobKey]*structs.Job{}
+	var evals []*structs.Evaluation
 	c := s.Cluster()
 	for _, a := range c.Allocs {
 		n := c.Nodes[a.NodeID]
@@ -282,7 +286,7 @@ func clients(s *Sim, e Event) error {
 		case a.ClientStatus == structs.AllocClientStatusLost:
 			continue
 		case !check.Live(a):
-			if a.ClientStatus != structs.AllocClientStatusPending && a.ClientStatus != structs.AllocClientStatusRunning {
+			if a.ClientTerminalStatus() {
 				continue
 			}
 			up.ClientStatus = structs.AllocClientStatusComplete
@@ -302,6 +306,7 @@ func clients(s *Sim, e Event) error {
 			}
 		}
 		updates = append(updates, up)
+		evals = append(evals, s.clientEvals(c, a, up)...)
 	}
 	if len(updates) == 0 {
 		return nil
@@ -309,7 +314,6 @@ func clients(s *Sim, e Event) error {
 	if err := s.State.UpdateAllocsFromClient(structs.AllocClientUpdateRequestType, s.Next(), updates); err != nil {
 		return err
 	}
-	var evals []*structs.Evaluation
 	for _, j := range c.Jobs {
 		if jobs[check.JobKey{Namespace: j.Namespace, ID: j.ID}] != nil {
 			evals = append(evals, s.NewEval(j, structs.EvalTriggerDeploymentWatcher))

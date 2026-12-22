@@ -306,6 +306,7 @@ func (s *Sim) checkStep() {
 	c := s.Cluster()
 	s.Add(check.Overcommit(c)...)
 	s.Add(check.Quota(c)...)
+	s.Add(check.Replacements(c)...)
 	for _, extra := range s.Config.Checks {
 		s.Add(extra(s, c)...)
 	}
@@ -467,6 +468,12 @@ func (s *Sim) process(eval *structs.Evaluation, snap *state.StateSnapshot) {
 		return
 	}
 	s.Report.Evals++
+	// The time passes with each plan: the replays come first, so that they
+	// run at the same time as the first plan of the real run
+	var replays []*Outcome
+	for range s.Config.Replays {
+		replays = append(replays, Decide(snap, eval))
+	}
 	s.reseed("process", eval.ID, eval.ModifyIndex)
 	index, err := snap.LatestIndex()
 	s.must(err)
@@ -502,19 +509,14 @@ func (s *Sim) process(eval *structs.Evaluation, snap *state.StateSnapshot) {
 		w.first.describe(snap)
 		s.Add(finiteScores(&w.first)...)
 		var found []check.Violation
-		var base *Outcome
-		for range s.Config.Replays {
-			again := Decide(snap, eval)
-			if base == nil {
-				base = again
-				// The real run may have needed more than one plan; the
-				// first one was made on the same snapshot.
-				if w.plans > 1 || w.refreshed {
-					continue
-				}
-				found = compare(eval, &w.first, again)
-			} else if len(found) == 0 {
-				found = compare(eval, base, again)
+		// The real run may have needed more than one plan; the first one was
+		// made on the same snapshot.
+		if w.plans <= 1 && !w.refreshed {
+			found = compare(eval, &w.first, replays[0])
+		}
+		for _, again := range replays[1:] {
+			if len(found) == 0 {
+				found = compare(eval, replays[0], again)
 			}
 		}
 		s.Add(found...)
@@ -756,6 +758,7 @@ func (w *worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.
 		s.Add(check.QuotaGrowth(before, after)...)
 		s.Add(check.Placements(before, after)...)
 		s.Add(check.Updates(before, after, plan.Job)...)
+		s.Add(check.Places(before, after, plan.Job, time.Now())...)
 	}
 
 	if result.RefreshIndex == 0 {

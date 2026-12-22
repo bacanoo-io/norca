@@ -216,6 +216,9 @@ type RescheduleSpec struct {
 	Attempts int `json:",omitempty"`
 	Delay    time.Duration
 	Function string
+
+	// Off disables rescheduling.
+	Off bool `json:",omitempty"`
 }
 
 // GroupSpec is a task group.
@@ -236,6 +239,11 @@ type GroupSpec struct {
 
 	Update     *UpdateSpec     `json:",omitempty"`
 	Reschedule *RescheduleSpec `json:",omitempty"`
+
+	// MaxDisconnect and StopAfter are max_client_disconnect and
+	// stop_after_client_disconnect. A job may have one of them.
+	MaxDisconnect time.Duration `json:",omitempty"`
+	StopAfter     time.Duration `json:",omitempty"`
 }
 
 // JobSpec is a job.
@@ -423,7 +431,16 @@ func (g GroupSpec) build(j *structs.Job, rev int) *structs.TaskGroup {
 			if r.Attempts == 0 {
 				tg.ReschedulePolicy.Interval = 0
 			}
+			if r.Off {
+				tg.ReschedulePolicy = &structs.ReschedulePolicy{}
+			}
 		}
+	}
+	if g.MaxDisconnect != 0 {
+		tg.MaxClientDisconnect = &g.MaxDisconnect
+	}
+	if g.StopAfter != 0 {
+		tg.StopAfterClientDisconnect = &g.StopAfter
 	}
 	return tg
 }

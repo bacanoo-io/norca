@@ -17,7 +17,8 @@ func perNode(job *structs.Job) bool { return job.Type == "system" || job.Type ==
 // Counts checks a job right after one of its evaluations completed: no group
 // has more live allocations than its count, a system job has at most one on
 // each node, and nothing of a stopped job or of a removed group is live. It
-// does not know canaries; allocations marked as such are passed over.
+// does not know canaries; allocations marked as such are passed over. So are
+// those of a disconnected client: nobody knows whether they run.
 func Counts(c *Cluster, namespace, id string) []Violation {
 	var out []Violation
 	job := c.Job(namespace, id)
@@ -35,6 +36,9 @@ func Counts(c *Cluster, namespace, id string) []Violation {
 		if job == nil || job.Stop || tg == nil {
 			add("stopped", "it is live, but its job or group is gone")
 			continue
+		}
+		if a.ClientStatus == "unknown" {
+			continue // another one runs in its place until its client is back
 		}
 		perGroup[a.TaskGroup]++
 		key := [2]string{a.TaskGroup, a.NodeID}
@@ -199,7 +203,8 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 		}
 	}
 
-	if missing := tg.Count - len(live); missing > 0 {
+	finished, gaveUp := c.done(job, tg)
+	if missing := tg.Count - len(live) - finished - gaveUp; missing > 0 {
 		if !c.blockedFor(job, "") {
 			add("forgotten", "%d of %d allocations are missing and no evaluation waits", missing, tg.Count)
 		}
