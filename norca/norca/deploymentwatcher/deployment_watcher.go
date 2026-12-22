@@ -942,13 +942,17 @@ type groupProgress struct {
 // deploymentProgress returns the progress of the groups of the deployment (Norca).
 //
 // The number of healthy allocations in the deployment holds also those that were
-// lost, moved or stopped since, and those that their client does not report any
-// more. The group needs others in their place, and these have the time of the
-// progress deadline from then on.
+// lost, moved or stopped since. The group needs others in their place, and these have
+// the time of the progress deadline from then on. One whose client is disconnected
+// counts until it is lost or replaced: the group waits for it.
 func deploymentProgress(snap *state.StateSnapshot, d *structs.Deployment) (map[string]groupProgress, error) {
 	allocs, err := snap.AllocsByDeployment(nil, d.ID)
 	if err != nil {
 		return nil, err
+	}
+	byID := make(map[string]*structs.Allocation, len(allocs))
+	for _, a := range allocs {
+		byID[a.ID] = a
 	}
 	healthy := make(map[string]int, len(d.TaskGroups))
 	gone := make(map[string]time.Time, len(d.TaskGroups))
@@ -956,9 +960,17 @@ func deploymentProgress(snap *state.StateSnapshot, d *structs.Deployment) (map[s
 		if !a.DeploymentStatus.IsHealthy() {
 			continue
 		}
-		if !a.TerminalStatus() && a.ClientStatus != structs.AllocClientStatusUnknown {
+		next := byID[a.NextAllocation]
+		replaced := a.ClientStatus == structs.AllocClientStatusUnknown && a.IsReplaced(next)
+		if !a.TerminalStatus() && !replaced {
 			healthy[a.TaskGroup]++
-		} else if at := time.Unix(0, a.ModifyTime); at.After(gone[a.TaskGroup]) {
+			continue
+		}
+		at := a.ModifyTime
+		if replaced && next != nil {
+			at = max(at, next.CreateTime)
+		}
+		if at := time.Unix(0, at); at.After(gone[a.TaskGroup]) {
 			gone[a.TaskGroup] = at
 		}
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -64,6 +65,16 @@ func (c *deadlineCase) place(group string, canary bool) *structs.Allocation {
 	a.DeploymentStatus = &structs.AllocDeploymentStatus{Canary: canary}
 	c.upsert(a)
 	return a
+}
+
+// replace places the replacement of an allocation.
+func (c *deadlineCase) replace(old *structs.Allocation) {
+	c.t.Helper()
+	a := old.Copy()
+	a.ID, a.PreviousAllocation, a.CreateTime = uuid.Generate(), old.ID, time.Now().UnixNano()
+	a.ClientStatus, a.DesiredStatus = structs.AllocClientStatusRunning, structs.AllocDesiredStatusRun
+	a.DeploymentStatus = &structs.AllocDeploymentStatus{}
+	c.upsert(a)
 }
 
 func (c *deadlineCase) healthy(allocs ...*structs.Allocation) {
@@ -128,7 +139,33 @@ func TestDeploymentWatcher_Deadline_HealthyGone(t *testing.T) {
 			must.NoError(t, err)
 			c.change(stored, tc.client, tc.desired)
 			if tc.replaced {
-				c.place("web", false)
+				c.replace(b)
+			}
+			c.failsAfter(gone)
+		})
+	}
+}
+
+// The client of a healthy allocation is away, and the group waits for it: that is no
+// lack of progress. When the allocation is lost, or is replaced after a delay, the group
+// has the time of the deadline from then on.
+func TestDeploymentWatcher_Deadline_DisconnectedWaits(t *testing.T) {
+	ci.Parallel(t)
+	for _, end := range []string{"lost", "replaced"} {
+		t.Run(end, func(t *testing.T) {
+			ci.Parallel(t)
+			c := newDeadlineCase(t, map[string]*structs.DeploymentState{"web": {DesiredTotal: 1}})
+			allocs := []*structs.Allocation{c.place("web", false)}
+			c.healthy(allocs...)
+			c.change(allocs[0], structs.AllocClientStatusUnknown, structs.AllocDesiredStatusRun)
+			time.Sleep(1500 * time.Millisecond)
+			must.Eq(t, structs.DeploymentStatusRunning, c.status())
+
+			gone := time.Now()
+			if end == "lost" {
+				c.change(allocs[0], structs.AllocClientStatusLost, structs.AllocDesiredStatusStop)
+			} else {
+				c.replace(allocs[0])
 			}
 			c.failsAfter(gone)
 		})
