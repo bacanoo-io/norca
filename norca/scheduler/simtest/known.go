@@ -218,6 +218,22 @@ func OpenFindings() []Finding {
 			},
 		},
 		{
+			ID:    "N-A12",
+			What:  "after a scale down a disconnected allocation without a replacement keeps the place of one that is lost, and a higher index stays",
+			Kinds: []string{"P9/index"},
+			Applies: func(s *Sim, v check.Violation) bool {
+				job := s.Job(v.Job)
+				if job == nil {
+					return false
+				}
+				count := job.LookupTaskGroup(v.Group).Count
+				return slices.ContainsFunc(s.Cluster().Allocs, func(a *structs.Allocation) bool {
+					return a.JobID == job.ID && a.Namespace == job.Namespace && a.TaskGroup == v.Group &&
+						a.ClientStatus == structs.AllocClientStatusLost && a.NextAllocation == "" && int(a.Index()) < count
+				})
+			},
+		},
+		{
 			ID:    "SR0-014",
 			What:  "preemption may evict the neighbour that a required colocate rule needs",
 			Kinds: []string{"P8/plan"},

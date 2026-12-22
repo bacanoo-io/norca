@@ -558,3 +558,27 @@ func TestReconciler_Review_GaveUpBeforePurge(t *testing.T) {
 	r = rvCase{job: again, allocs: []*structs.Allocation{rvAlloc(old, 0, rvStoppedLost(time.Now()))}}.run(t)
 	must.Eq(t, []int{}, rvPlaced(r))
 }
+
+// The group was scaled from 3 to 1. web[0] had to migrate and had no room, and the client
+// of web[2] is away: web[0] is placed, and web[2] waits for its client without a place.
+func TestReconciler_Review_UnknownAboveCount(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(1, rvUpdate(1, 0), rvMaxDisconnect(time.Hour))
+	unknown := rvAlloc(job, 2, rvUnknownSince(time.Now().Add(-time.Minute)))
+	unknown.FollowupEvalID = "timeout"
+	r := rvCase{job: job, allocs: []*structs.Allocation{unknown}}.run(t)
+	must.Eq(t, []int{}, rvStopped(r))
+	must.Eq(t, []int{0}, rvPlaced(r))
+
+	// The same when a new version is registered
+	r = rvCase{job: rvNext(job), allocs: []*structs.Allocation{unknown}}.run(t)
+	must.Eq(t, []int{}, rvStopped(r))
+	must.Eq(t, []int{0}, rvPlaced(r))
+	must.Len(t, 0, r.destructiveUpdate)
+
+	// One below the count keeps its place
+	unknown = rvAlloc(job, 0, rvUnknownSince(time.Now().Add(-time.Minute)))
+	unknown.FollowupEvalID = "timeout"
+	r = rvCase{job: job, allocs: []*structs.Allocation{unknown}}.run(t)
+	must.Eq(t, []int{}, rvPlaced(r))
+}

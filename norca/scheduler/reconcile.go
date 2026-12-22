@@ -1387,7 +1387,8 @@ func (a *allocReconciler) unknown(allocs allocSet) allocSet {
 
 // surplusUnknown returns the unknown allocations of untainted that the group
 // has beyond its count, the highest indexes first (Norca). What is rescheduled now
-// and the places that are held are part of the count.
+// and the places that are held are part of the count. One with an index above the count
+// is beyond it in any case: the place belongs to an index below that is missing.
 func (a *allocReconciler) surplusUnknown(group *structs.TaskGroup, untainted, migrate, rescheduleNow, canaries allocSet, isCanarying bool, held int) allocSet {
 	if isCanarying {
 		untainted = untainted.difference(canaries)
@@ -1395,7 +1396,8 @@ func (a *allocReconciler) surplusUnknown(group *structs.TaskGroup, untainted, mi
 	}
 	surplus := make(allocSet)
 	for _, alloc := range a.unknown(untainted).stopOrder() {
-		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus)+held <= group.Count {
+		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus)+held <= group.Count &&
+			(a.gateHold || int(alloc.Index()) < group.Count) {
 			break
 		}
 		surplus[alloc.ID] = alloc

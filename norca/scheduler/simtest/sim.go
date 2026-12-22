@@ -153,7 +153,8 @@ type Sim struct {
 	// lost maps the allocations that were lost to when they were.
 	lost map[string]check.Moment
 
-	// stopped holds the allocations that were stopped when their job changed.
+	// stopped holds the allocations that were lost or had to migrate and had no
+	// replacement when their job changed, and the names without an allocation.
 	stopped map[string]bool
 
 	// evals counts the evaluations made for each job, for their IDs.
@@ -274,15 +275,29 @@ func (s *Sim) do(handler Handler, e Event) {
 	}
 }
 
-// jobChanges notes which allocations of the job are stopped before it changes.
+// jobChanges notes which allocations of the job were lost or had to migrate before it
+// changes and have no replacement, and which indexes never had an allocation: no node
+// had room, or a plan was refused.
 func (s *Sim) jobChanges(namespace, id string) error {
 	allocs, err := s.State.AllocsByJob(nil, namespace, id, true)
 	for _, a := range allocs {
-		if a.ServerTerminalStatus() {
+		if a.ServerTerminalStatus() && a.NextAllocation == "" &&
+			(a.ClientStatus == structs.AllocClientStatusLost || a.DesiredDescription == "alloc is being migrated") {
 			s.stopped[a.ID] = true
 		}
 	}
-	return err
+	job, jobErr := s.State.JobByID(nil, namespace, id)
+	if job != nil {
+		for _, tg := range job.TaskGroups {
+			for index := range uint(tg.Count) {
+				name := structs.AllocName(id, tg.Name, index)
+				if !slices.ContainsFunc(allocs, func(a *structs.Allocation) bool { return a.Name == name }) {
+					s.stopped[namespace+"/"+name] = true
+				}
+			}
+		}
+	}
+	return errors.Join(err, jobErr)
 }
 
 // tables returns the indexes of what placements depend on besides the jobs.

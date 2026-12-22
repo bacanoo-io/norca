@@ -243,8 +243,9 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 }
 
 // leftOut returns whether an index of the group may be missing while a higher one
-// is live: its last allocation failed and was stopped as one too many, or it was
-// stopped before the job changed, when nothing could replace it.
+// is live: its last allocation failed and was stopped as one too many, it did its work
+// in an older version of a batch job, or it was lost or had to migrate before the job
+// changed, when nothing could replace it. Or it had none when the job changed.
 func (c *Cluster) leftOut(job *structs.Job, tg *structs.TaskGroup, index int) bool {
 	var last *structs.Allocation
 	for _, a := range c.Allocs {
@@ -253,7 +254,10 @@ func (c *Cluster) leftOut(job *structs.Job, tg *structs.TaskGroup, index int) bo
 			last = a
 		}
 	}
-	return last != nil && (last.ClientStatus == "failed" || c.Stopped[last.ID])
+	if last == nil {
+		return c.Stopped[job.Namespace+"/"+structs.AllocName(job.ID, tg.Name, uint(index))]
+	}
+	return last.ClientStatus == "failed" || last.ClientStatus == "complete" && !sameVersion(last, job) || c.Stopped[last.ID]
 }
 
 // Unwatched is a node on which a group of a system job is missing, or old, while
