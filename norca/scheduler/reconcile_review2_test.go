@@ -625,3 +625,52 @@ func TestReconciler_Review_DeploymentWithoutWorkEnds(t *testing.T) {
 	r = rvCase{job: job, deployment: d, allocs: rvAllocs(job, 2)}.run(t)
 	must.Len(t, 0, r.deploymentUpdates)
 }
+
+// The client of web[1] is disconnected, and another web[1] runs. The canaries of the next
+// version have an index each: web[1] is no duplicate of a canary, which stands beside the
+// allocations of its name in any case. It stays so after the promotion.
+func TestServiceSched_Review_CanaryBesideTwoOfOneIndex(t *testing.T) {
+	ci.Parallel(t)
+	const count = 4
+	h, nodes, job := rvHarness(t, 10, rvJob(count, rvUpdate(count, count), rvMaxDisconnect(time.Hour)))
+	for i, index := range []int{0, 1, 2, 1} {
+		rvUpsert(t, h, rvAlloc(job, index, func(a *structs.Allocation) {
+			a.NodeID = nodes[i].ID
+			if i == 3 {
+				rvUnknownSince(time.Now())(a)
+			}
+		}))
+	}
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[3].ID,
+		structs.NodeStatusDisconnected, time.Now().UnixNano(), nil))
+
+	next := job.Copy()
+	destructiveChange(next)
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+	next, err := h.State.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	replProcess(t, h, next, structs.EvalTriggerJobRegister)
+	must.Eq(t, []int{0, 1, 2, 3}, rvLive(t, h, job)[next.Version])
+
+	var canaries []*structs.Allocation
+	allocs, err := h.State.AllocsByJob(nil, job.Namespace, job.ID, true)
+	must.NoError(t, err)
+	for _, a := range allocs {
+		if a.Job.Version == next.Version {
+			a = a.Copy()
+			a.ClientStatus = structs.AllocClientStatusRunning
+			a.DeploymentStatus.Healthy = pointer.Of(true)
+			canaries = append(canaries, a)
+		}
+	}
+	rvUpsert(t, h, canaries...)
+	d, err := h.State.LatestDeploymentByJobID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.NoError(t, h.State.UpdateDeploymentPromotion(structs.MsgTypeTestSetup, h.NextIndex(), &structs.ApplyDeploymentPromoteRequest{
+		DeploymentPromoteRequest: structs.DeploymentPromoteRequest{DeploymentID: d.ID, All: true},
+	}))
+	replProcess(t, h, next, structs.EvalTriggerDeploymentWatcher)
+	live := rvLive(t, h, job)
+	must.Eq(t, []int{0, 1, 2, 3}, live[next.Version])
+	must.Len(t, 0, live[job.Version])
+}

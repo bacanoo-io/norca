@@ -412,6 +412,8 @@ BUG FIXES:
 
 * scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
 
+* scheduler: Canaries have different indexes when a disconnected allocation shares its index with a running one. The canary of that index got the name of another canary, also after the promotion
+
 * deployments: A deployment does not fail at its progress deadline when an allocation became healthy just before it. The deadline had moved on already, but the server that watches the deployment had not heard of it
 
 * scheduler: Stopping or purging a job also stops an allocation that failed and waits for its reschedule. When a version that waits for its approval was registered after that, the old version started again after the delay

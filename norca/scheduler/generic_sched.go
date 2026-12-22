@@ -884,7 +884,10 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				// generate a new index and use this. The log message is useful
 				// for debugging and development, but could be removed in a
 				// future version of Nomad.
-				if taskGroupNameIndex.IsDuplicate(allocIndex) {
+				//
+				// (Norca) A canary stands beside the allocations of its index,
+				// however many these are. The free names are those of other canaries.
+				if !missing.Canary() && taskGroupNameIndex.IsDuplicate(allocIndex) {
 					oldAllocName := newAllocName
 					newAllocName = taskGroupNameIndex.Next(1)[0]
 					taskGroupNameIndex.UnsetIndex(allocIndex)
