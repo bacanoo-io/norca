@@ -142,6 +142,27 @@ func TestSampleCapacity_StoppedAllocation(t *testing.T) {
 		must.Eq(t, want, [3]float64{got.allocCPU, got.allocMemory, got.allocDisk}, must.Sprintf("%s/%s", tc.desired, tc.client))
 		must.NoError(t, s.State().DeleteEval(uint64(201+2*i), nil, []string{alloc.ID}, false))
 	}
+
+	// During an update two allocations have the same room. The node counts it once.
+	total := node.ComparableResources()
+	total.Subtract(node.ComparableReservedResources())
+	old, next := mock.Alloc(), mock.Alloc()
+	old.NodeID, next.NodeID = node.ID, node.ID
+	old.DesiredStatus, old.ClientStatus = structs.AllocDesiredStatusStop, structs.AllocClientStatusRunning
+	for _, alloc := range []*structs.Allocation{old, next} {
+		alloc.AllocatedResources.Tasks["web"].Cpu.CpuShares = total.Flattened.Cpu.CpuShares * 9 / 10
+		alloc.AllocatedResources.Tasks["web"].Memory.MemoryMB = total.Flattened.Memory.MemoryMB * 9 / 10
+		alloc.AllocatedResources.Shared.DiskMB = total.Shared.DiskMB * 9 / 10
+	}
+	empty := mock.Node()
+	must.NoError(t, s.State().UpsertNode(structs.MsgTypeTestSetup, 300, empty))
+	must.NoError(t, s.State().UpsertAllocs(structs.MsgTypeTestSetup, 301, []*structs.Allocation{old, next}))
+	snap, err := s.State().Snapshot()
+	must.NoError(t, err)
+	cluster, _, err := s.sampleCapacity(snap, &metricsstore.LiveUsage{})
+	must.NoError(t, err)
+	got := cluster[[3]string{node.Datacenter, node.NodePool, ""}]
+	must.Eq(t, [3]float64{got.cpu / 2, got.memory / 2, got.disk / 2}, [3]float64{got.allocCPU, got.allocMemory, got.allocDisk})
 }
 
 func mapKeys(m map[string][]string) []string {

@@ -263,6 +263,10 @@ func (s *Server) sampleCapacity(snap *state.StateSnapshot, live *metricsstore.Li
 				c.allocDisk += float64(r.Shared.DiskMB)
 			}
 		}
+		// During an update the old allocation and the new one have the same room
+		c.allocCPU = min(c.allocCPU, max(c.cpu, 0))
+		c.allocMemory = min(c.allocMemory, max(c.memory, 0))
+		c.allocDisk = min(c.allocDisk, max(c.disk, 0))
 		if u, ok := live.Nodes[node.ID]; ok {
 			c.usedCPU += u.CPUMHz
 			c.usedMemory += u.MemoryMB
