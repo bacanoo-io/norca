@@ -45,16 +45,14 @@ func NewBlockedStats() *BlockedStats {
 // evaluation being blocked.
 func (b *BlockedStats) Block(eval *structs.Evaluation) {
 	b.TotalBlocked++
-	resourceStats := generateResourceStats(eval)
-	b.BlockedResources = b.BlockedResources.Add(resourceStats)
+	b.BlockedResources.Add(generateResourceStats(eval))
 }
 
 // Unblock updates the stats for the blocked eval tracker with the details of the
 // evaluation being unblocked.
 func (b *BlockedStats) Unblock(eval *structs.Evaluation) {
 	b.TotalBlocked--
-	resourceStats := generateResourceStats(eval)
-	b.BlockedResources = b.BlockedResources.Subtract(resourceStats)
+	b.BlockedResources.Subtract(generateResourceStats(eval))
 }
 
 // prune deletes any key zero metric values older than the cutoff.
@@ -151,36 +149,27 @@ func (b *BlockedResourcesStats) Copy() *BlockedResourcesStats {
 	return result
 }
 
-// Add returns a new BlockedResourcesStats with the values set to the current
-// resource values plus the input.
-func (b *BlockedResourcesStats) Add(a *BlockedResourcesStats) *BlockedResourcesStats {
-	result := b.Copy()
-
+// Add adds the resource values of the input to those of b. It changes b in place: a
+// copy for each evaluation made N blocked evaluations cost N times N.
+func (b *BlockedResourcesStats) Add(a *BlockedResourcesStats) {
 	for k, v := range a.ByJob {
-		result.ByJob[k] = b.ByJob[k].Add(v)
+		b.ByJob[k] = b.ByJob[k].Add(v)
 	}
 
 	for k, v := range a.ByClassInDC {
-		result.ByClassInDC[k] = b.ByClassInDC[k].Add(v)
+		b.ByClassInDC[k] = b.ByClassInDC[k].Add(v)
 	}
-
-	return result
 }
 
-// Subtract returns a new BlockedResourcesStats with the values set to the
-// current resource values minus the input.
-func (b *BlockedResourcesStats) Subtract(a *BlockedResourcesStats) *BlockedResourcesStats {
-	result := b.Copy()
-
+// Subtract subtracts the resource values of the input from those of b, in place.
+func (b *BlockedResourcesStats) Subtract(a *BlockedResourcesStats) {
 	for k, v := range a.ByJob {
-		result.ByJob[k] = b.ByJob[k].Subtract(v)
+		b.ByJob[k] = b.ByJob[k].Subtract(v)
 	}
 
 	for k, v := range a.ByClassInDC {
-		result.ByClassInDC[k] = b.ByClassInDC[k].Subtract(v)
+		b.ByClassInDC[k] = b.ByClassInDC[k].Subtract(v)
 	}
-
-	return result
 }
 
 // BlockedResourcesSummary stores resource values for blocked evals.

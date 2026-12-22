@@ -458,6 +458,8 @@ BUG FIXES:
 
 * quota: `task_max.memory_max` holds for a task without `memory_max` too: its `memory` is compared, as in the limit of the quota. A job that was accepted before can be refused at its next submission; what runs is not touched.
 
+* core: The time to track blocked evaluations grew with the square of their number: a new leader with 10000 blocked jobs needed 11 seconds for it, and a change of capacity that wakes them all 22 seconds. Both take less than 0.1 seconds now.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

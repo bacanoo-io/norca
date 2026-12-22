@@ -15,6 +15,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -220,7 +221,8 @@ func TestBlockedResourcesStats_Add(t *testing.T) {
 	}
 
 	t.Run("a add b", func(t *testing.T) {
-		result := a.Add(b)
+		result := a.Copy()
+		result.Add(b)
 
 		require.Equal(t, map[structs.NamespacedID]BlockedResourcesSummary{
 			id1: {Timestamp: now(3), CPU: 311, MemoryMB: 522},
@@ -236,7 +238,8 @@ func TestBlockedResourcesStats_Add(t *testing.T) {
 	// make sure we handle zeros in both directions
 	// and timestamps originate from rhs
 	t.Run("b add a", func(t *testing.T) {
-		result := b.Add(a)
+		result := b.Copy()
+		result.Add(a)
 		require.Equal(t, map[structs.NamespacedID]BlockedResourcesSummary{
 			id1: {Timestamp: now(1), CPU: 311, MemoryMB: 522},
 			id2: {Timestamp: now(4), CPU: 400, MemoryMB: 500},
@@ -254,7 +257,8 @@ func TestBlockedResourcesStats_Add_NoClass(t *testing.T) {
 	a.ByClassInDC = map[classInDC]BlockedResourcesSummary{
 		node3: {Timestamp: now(1), CPU: 111, MemoryMB: 1111},
 	}
-	result := a.Add(a)
+	result := a.Copy()
+	result.Add(a)
 	require.Equal(t, map[classInDC]BlockedResourcesSummary{
 		node3: {Timestamp: now(1), CPU: 222, MemoryMB: 2222},
 	}, result.ByClassInDC)
@@ -281,7 +285,8 @@ func TestBlockedResourcesStats_Subtract(t *testing.T) {
 		node2: {Timestamp: now(8), CPU: 16, MemoryMB: 17},
 	}
 
-	result := a.Subtract(b)
+	result := a.Copy()
+	result.Subtract(b)
 
 	// id1
 	require.Equal(t, now(5), result.ByJob[id1].Timestamp)
@@ -302,6 +307,42 @@ func TestBlockedResourcesStats_Subtract(t *testing.T) {
 	require.Equal(t, now(8), result.ByClassInDC[node2].Timestamp)
 	require.Equal(t, 384, result.ByClassInDC[node2].CPU)
 	require.Equal(t, 383, result.ByClassInDC[node2].MemoryMB)
+}
+
+// To block and to unblock an evaluation costs the same however many jobs wait, and
+// the stats handed out before do not change with it. No ci.Parallel: AllocsPerRun
+// counts the allocations of the whole process.
+func TestBlockedStats_CostPerEval(t *testing.T) {
+	eval := func(i int) *structs.Evaluation {
+		e := mock.BlockedEval()
+		e.JobID = fmt.Sprintf("job-%d", i)
+		e.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {
+			NodesAvailable:     map[string]int{"dc1": 1},
+			ResourcesExhausted: map[string]*structs.Resources{"web": {CPU: 500, MemoryMB: 256}},
+		}}
+		return e
+	}
+	cost := func(jobs int) float64 {
+		stats := NewBlockedStats()
+		for i := range jobs {
+			stats.Block(eval(i))
+		}
+		next := eval(0)
+		return testing.AllocsPerRun(20, func() {
+			stats.Block(next)
+			stats.Unblock(next)
+		})
+	}
+	one, many := cost(1), cost(2000)
+	must.LessEq(t, one+2, many, must.Sprintf("%v allocations with 1 job, %v with 2000", one, many))
+
+	blocked, _ := testBlockedEvals(t)
+	blocked.Block(eval(1))
+	before := blocked.Stats()
+	blocked.Block(eval(2))
+	must.MapLen(t, 1, before.BlockedResources.ByJob)
+	must.Eq(t, 500, before.BlockedResources.ByClassInDC[classInDC{dc: "dc1"}].CPU)
+	must.Eq(t, 1000, blocked.Stats().BlockedResources.ByClassInDC[classInDC{dc: "dc1"}].CPU)
 }
 
 // testBlockedEvalsRandomBlockedEval wraps an eval that is randomly generated.
@@ -450,7 +491,7 @@ func TestBlockedEvalsStats_BlockedResources(t *testing.T) {
 			if !blockedEvals[e.ID] {
 				continue
 			}
-			result = result.Add(generateResourceStats(e))
+			result.Add(generateResourceStats(e))
 		}
 		clearTimestampFromBlockedResourceStats(result)
 		return result

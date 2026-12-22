@@ -46,3 +46,52 @@ func BenchmarkBlockedEvals_NobodyWaits(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkBlockedEvals_All is the time for all evaluations of so many jobs to be
+// blocked, as on a new leader, and for a change of capacity to unblock them all.
+func BenchmarkBlockedEvals_All(b *testing.B) {
+	for _, count := range []int{1000, 10000} {
+		evals := make([]*structs.Evaluation, count)
+		for i := range evals {
+			eval := mock.BlockedEval()
+			eval.JobID = fmt.Sprintf("job-%d", i)
+			eval.ClassEligibility = map[string]bool{"v1:1": true}
+			eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {
+				NodesAvailable:     map[string]int{"dc1": 100, "dc2": 100},
+				ClassExhausted:     map[string]int{"large": 100},
+				DimensionExhausted: map[string]int{"memory": 100},
+				ResourcesExhausted: map[string]*structs.Resources{"web": {CPU: 500, MemoryMB: 256}},
+			}}
+			evals[i] = eval
+		}
+		blocked, _ := testBlockedEvals(b)
+		blockAll := func() {
+			for _, eval := range evals {
+				blocked.Block(eval)
+			}
+		}
+		b.Run(fmt.Sprintf("block/%d", count), func(b *testing.B) {
+			for b.Loop() {
+				blockAll()
+				b.StopTimer()
+				blocked.Flush()
+				b.StartTimer()
+			}
+		})
+		b.Run(fmt.Sprintf("unblock/%d", count), func(b *testing.B) {
+			for b.Loop() {
+				b.StopTimer()
+				blocked.Flush()
+				blockAll()
+				b.StartTimer()
+				// No evaluation is behind the index 0 of this change.
+				blocked.unblock("v1:1", "", 0)
+				b.StopTimer()
+				if n := blocked.Stats().TotalBlocked; n != 0 {
+					b.Fatalf("%d evaluations still wait", n)
+				}
+				b.StartTimer()
+			}
+		})
+	}
+}
