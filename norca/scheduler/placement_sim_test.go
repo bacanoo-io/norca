@@ -1215,6 +1215,12 @@ func TestPlacementSim_CurrentVersion(t *testing.T) {
 		// updated is set when the allocations run version 1 already.
 		updated bool
 
+		// alone is set when the group has one allocation, which gets its
+		// mark to migrate after the simulation answered: a pass asks before
+		// the drain. The other cases have a second allocation that stays, and
+		// the mark from the start.
+		alone bool
+
 		// deployment changes the deployment of version 1, which runs and has
 		// no canaries. Nil for no deployment.
 		deployment func(d *structs.Deployment, group *structs.DeploymentState)
@@ -1286,6 +1292,12 @@ func TestPlacementSim_CurrentVersion(t *testing.T) {
 			version: 0,
 		},
 		{
+			name:    "gated, the only allocation migrates",
+			gated:   true,
+			alone:   true,
+			version: 0,
+		},
+		{
 			name:    "gated without a change",
 			gated:   true,
 			updated: true,
@@ -1304,14 +1316,22 @@ func TestPlacementSim_CurrentVersion(t *testing.T) {
 			old.SchedulingEligibility = structs.NodeSchedulingIneligible
 			simUpsertNodes(t, h, old, zero, one)
 
-			job := affinityJob("web", 2)
+			count := 2
+			if tc.alone {
+				count = 1
+			}
+			job := affinityJob("web", count)
 			tg := job.TaskGroups[0]
 			tg.Update = structs.DefaultUpdateStrategy.Copy()
 			tg.Constraints = append(tg.Constraints, &structs.Constraint{LTarget: "${node.unique.name}", RTarget: "node-one", Operand: "!="})
 			job = simUpsertJob(t, h, job)
 			alloc, sibling := affinityAlloc(job, old, 0, 100), affinityAlloc(job, zero, 1, 100)
-			alloc.DesiredTransition.Migrate = pointer.Of(true)
-			simUpsertAllocs(t, h, alloc, sibling)
+			if tc.alone {
+				simUpsertAllocs(t, h, alloc)
+			} else {
+				alloc.DesiredTransition.Migrate = pointer.Of(true)
+				simUpsertAllocs(t, h, alloc, sibling)
+			}
 
 			job = job.Copy()
 			tg = job.TaskGroups[0]
@@ -1344,6 +1364,12 @@ func TestPlacementSim_CurrentVersion(t *testing.T) {
 				must.NoError(t, err)
 				mustFeasible(t, check, one)
 				mustRefused(t, check, zero, "${node.unique.name} != node-zero")
+			}
+
+			if tc.alone {
+				alloc = alloc.Copy()
+				alloc.DesiredTransition.Migrate = pointer.Of(true)
+				simUpsertAllocs(t, h, alloc)
 			}
 
 			plan := replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
