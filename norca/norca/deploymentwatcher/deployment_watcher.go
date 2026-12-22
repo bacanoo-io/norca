@@ -950,17 +950,19 @@ func deploymentProgress(snap *state.StateSnapshot, d *structs.Deployment) (map[s
 	if err != nil {
 		return nil, err
 	}
-	byID := make(map[string]*structs.Allocation, len(allocs))
-	for _, a := range allocs {
-		byID[a.ID] = a
-	}
 	healthy := make(map[string]int, len(d.TaskGroups))
 	gone := make(map[string]time.Time, len(d.TaskGroups))
 	for _, a := range allocs {
 		if !a.DeploymentStatus.IsHealthy() {
 			continue
 		}
-		next := byID[a.NextAllocation]
+		var next *structs.Allocation
+		if a.ClientStatus == structs.AllocClientStatusUnknown && a.NextAllocation != "" {
+			// It may be outside the deployment
+			if next, err = snap.AllocByID(nil, a.NextAllocation); err != nil {
+				return nil, err
+			}
+		}
 		replaced := a.ClientStatus == structs.AllocClientStatusUnknown && a.IsReplaced(next)
 		if !a.TerminalStatus() && !replaced {
 			healthy[a.TaskGroup]++

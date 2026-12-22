@@ -67,6 +67,35 @@ func (c *deadlineCase) place(group string, canary bool) *structs.Allocation {
 	return a
 }
 
+// A healthy allocation was away and came back. When it is away again, the one in its
+// place is not part of the deployment. It is replaced all the same.
+func TestDeploymentWatcher_Deadline_ReplacedOutside(t *testing.T) {
+	ci.Parallel(t)
+	c := newDeadlineCase(t, map[string]*structs.DeploymentState{"web": {DesiredTotal: 1}})
+	a := c.place("web", false)
+	c.healthy(a)
+	stored, err := c.m.state.AllocByID(nil, a.ID)
+	must.NoError(t, err)
+	away := stored.Copy()
+	for _, status := range []string{structs.AllocClientStatusUnknown, structs.AllocClientStatusRunning, structs.AllocClientStatusUnknown} {
+		away.AppendState(structs.AllocStateFieldClientStatus, status)
+	}
+	away.ClientStatus = structs.AllocClientStatusUnknown
+	c.upsert(away)
+	next := away.Copy()
+	next.ID, next.PreviousAllocation, next.CreateTime = uuid.Generate(), a.ID, time.Now().UnixNano()
+	next.ClientStatus, next.DeploymentID, next.DeploymentStatus, next.AllocStates = structs.AllocClientStatusRunning, "", nil, nil
+	c.upsert(next)
+
+	snap, err := c.m.state.Snapshot()
+	must.NoError(t, err)
+	d, err := snap.DeploymentByID(nil, a.DeploymentID)
+	must.NoError(t, err)
+	progress, err := deploymentProgress(snap, d)
+	must.NoError(t, err)
+	must.False(t, progress["web"].enough)
+}
+
 // replace places the replacement of an allocation.
 func (c *deadlineCase) replace(old *structs.Allocation) {
 	c.t.Helper()
