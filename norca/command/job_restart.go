@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
@@ -95,6 +96,10 @@ type JobRestartCommand struct {
 	// client is the Nomad API client shared by all functions in the command to
 	// reuse the same connection.
 	client *api.Client
+
+	// evalLock is held while a batch looks for an evaluation of the job and
+	// creates one if there is none, so that its allocations share it.
+	evalLock sync.Mutex
 
 	// Configuration values read and parsed from command flags and args.
 	allTasks         bool
@@ -1084,57 +1089,38 @@ func (c *JobRestartCommand) monitorSystemPlacement(
 		}
 	}
 
-	// replaced waits for the allocation to be replaced or to end on its client
+	// Wait for the allocation to be replaced or to end on its client
+	var ended uint64
 	q := (&api.QueryOptions{}).WithContext(ctx)
-	replaced := func() (bool, error) {
-		for {
-			stopped, qm, err := c.client.Allocations().Info(alloc.ID, q)
-			if err != nil {
-				return false, err
-			}
-			if alloc.newReplacement(stopped) {
-				return true, nil
-			}
-			switch stopped.ClientStatus {
-			case api.AllocClientStatusComplete, api.AllocClientStatusFailed, api.AllocClientStatusLost:
-				q.WaitIndex = 0
-				return false, nil
-			}
-			q.WaitIndex = qm.LastIndex
-		}
-	}
-
 	retrieve := fmt.Sprintf("retrieve allocation %q", limit(alloc.ID, c.length))
-	for {
-		if done, err := replaced(); err != nil {
+	for ended == 0 {
+		stopped, qm, err := c.client.Allocations().Info(alloc.ID, q)
+		if err != nil {
 			fail(retrieve, err)
 			return
-		} else if done {
+		}
+		if alloc.newReplacement(stopped) {
 			return
 		}
+		switch stopped.ClientStatus {
+		case api.AllocClientStatusComplete, api.AllocClientStatusFailed, api.AllocClientStatusLost:
+			ended = stopped.ModifyIndex
+		}
+		q.WaitIndex = qm.LastIndex
+	}
 
-		eval, err := c.evaluateSystemJob(ctx, *alloc.Job.ID)
-		if err != nil {
-			fail("evaluate job", err)
-			return
-		}
-		if eval.Status == api.EvalStatusComplete {
-			if done, err := replaced(); err != nil {
-				fail(retrieve, err)
-				return
-			} else if done {
-				return
-			}
-			errCh <- c.notReplaced(ctx, alloc, eval)
-			return
-		}
-
-		// The evaluation gave way to a newer one, or gave up
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Second):
-		}
+	eval, err := c.systemEvaluationAfter(ctx, *alloc.Job.ID, ended)
+	if err != nil {
+		fail("evaluate job", err)
+		return
+	}
+	stopped, _, err := c.client.Allocations().Info(alloc.ID, (&api.QueryOptions{}).WithContext(ctx))
+	if err != nil {
+		fail(retrieve, err)
+		return
+	}
+	if !alloc.newReplacement(stopped) {
+		errCh <- c.notReplaced(ctx, alloc, eval)
 	}
 }
 
@@ -1201,21 +1187,71 @@ func (c *JobRestartCommand) monitorJobStop(ctx context.Context, jobID string, er
 	}
 }
 
-// evaluateSystemJob evaluates the job and returns the evaluation when it is finished.
-func (c *JobRestartCommand) evaluateSystemJob(ctx context.Context, jobID string) (*api.Evaluation, error) {
-	opts := api.EvalOptions{ForceReschedule: true}
-	evalID, _, err := c.client.Jobs().EvaluateWithOpts(jobID, opts, (&api.WriteOptions{}).WithContext(ctx))
-	if err != nil {
-		return nil, err
-	}
+// systemEvaluationAfter waits for a complete evaluation of the system job that was created
+// after the index, and returns it. Such an evaluation looks at all nodes, so that of
+// another allocation will do.
+func (c *JobRestartCommand) systemEvaluationAfter(ctx context.Context, jobID string, index uint64) (*api.Evaluation, error) {
 	q := (&api.QueryOptions{}).WithContext(ctx)
-	for {
-		eval, qm, err := c.client.Evaluations().Info(evalID, q)
-		if err != nil || eval.Status != api.EvalStatusPending {
-			return eval, err
+	for tries := 0; ; {
+		done, pending, qm, err := c.evaluationsAfter(jobID, index, q)
+		if done != nil || err != nil {
+			return done, err
 		}
-		q.WaitIndex = qm.LastIndex
+		if pending {
+			q.WaitIndex = qm.LastIndex
+			continue
+		}
+		if tries++; tries > 1 {
+			// The one before gave up
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+		if err := c.evaluateSystemJob(ctx, jobID, index); err != nil {
+			return nil, err
+		}
+		q.WaitIndex = 0
 	}
+}
+
+// evaluateSystemJob creates an evaluation of the job, unless there is one that was created
+// after the index and is complete or will be.
+func (c *JobRestartCommand) evaluateSystemJob(ctx context.Context, jobID string, index uint64) error {
+	c.evalLock.Lock()
+	defer c.evalLock.Unlock()
+	done, pending, _, err := c.evaluationsAfter(jobID, index, (&api.QueryOptions{}).WithContext(ctx))
+	if done != nil || pending || err != nil {
+		return err
+	}
+	opts := api.EvalOptions{ForceReschedule: true}
+	_, _, err = c.client.Jobs().EvaluateWithOpts(jobID, opts, (&api.WriteOptions{}).WithContext(ctx))
+	return err
+}
+
+// evaluationsAfter returns the newest complete evaluation of the job that was created after
+// the index, and whether one is pending.
+func (c *JobRestartCommand) evaluationsAfter(jobID string, index uint64, q *api.QueryOptions) (
+	done *api.Evaluation, pending bool, qm *api.QueryMeta, err error) {
+	evals, qm, err := c.client.Jobs().Evaluations(jobID, q)
+	if err != nil {
+		return nil, false, nil, err
+	}
+	for _, eval := range evals {
+		if eval.CreateIndex <= index {
+			continue
+		}
+		switch eval.Status {
+		case api.EvalStatusPending:
+			pending = true
+		case api.EvalStatusComplete:
+			if done == nil || eval.CreateIndex > done.CreateIndex {
+				done = eval
+			}
+		}
+	}
+	return done, pending, qm, nil
 }
 
 // monitorReplacementAlloc waits for the allocation to have a follow-up

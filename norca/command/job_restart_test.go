@@ -6,12 +6,14 @@ package command
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	neturl "net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -918,6 +920,75 @@ func TestJobRestartCommand_Run_neverReplaced(t *testing.T) {
 			case <-time.After(20 * time.Second):
 				t.Fatal("the command still waits")
 			}
+		})
+	}
+}
+
+// TestJobRestartCommand_monitorSystemPlacement: the allocations of one batch share the
+// evaluation after their end. What it says is the answer for all of them.
+func TestJobRestartCommand_monitorSystemPlacement(t *testing.T) {
+	ci.Parallel(t)
+	for _, failed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("failure %v", failed), func(t *testing.T) {
+			ci.Parallel(t)
+			srv, client, _ := testServer(t, false, func(c *agent.Config) { c.Server.NumSchedulers = pointer.Of(0) })
+			defer srv.Shutdown()
+			state := srv.Agent.Server().State()
+			system := api.NewSystemJob("sys", "sys", "global", 50).AddDatacenter("dc1").AddTaskGroup(
+				api.NewTaskGroup("group", 1).AddTask(api.NewTask("task", "mock_driver")))
+			_, _, err := client.Jobs().Register(system, nil)
+			must.NoError(t, err)
+			job, err := state.JobByID(nil, "default", "sys")
+			must.NoError(t, err)
+			index, err := state.LatestIndex()
+			must.NoError(t, err)
+
+			cmd := &JobRestartCommand{Meta: Meta{Ui: cli.NewMockUi()}, client: client, length: fullId}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			errCh := make(chan error, 6)
+			ended := make([]*structs.Allocation, 6)
+			for i := range ended {
+				a := mock.Alloc()
+				a.Job, a.JobID, a.TaskGroup = job, job.ID, "group"
+				a.DesiredStatus, a.ClientStatus = structs.AllocDesiredStatusStop, structs.AllocClientStatusComplete
+				ended[i] = a
+			}
+			must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, index, ended))
+			monitor := func(a *structs.Allocation) {
+				go cmd.monitorSystemPlacement(ctx, AllocationListStubWithJob{Job: system, AllocationListStub: &api.AllocationListStub{
+					ID: a.ID, JobID: "sys", TaskGroup: "group", NodeID: a.NodeID}}, errCh)
+			}
+			after := func() []*structs.Evaluation {
+				evals, err := state.EvalsByJob(nil, "default", "sys")
+				must.NoError(t, err)
+				return slices.DeleteFunc(evals, func(e *structs.Evaluation) bool { return e.CreateIndex <= index })
+			}
+			for _, a := range ended[:5] {
+				monitor(a)
+			}
+			time.Sleep(2500 * time.Millisecond)
+			must.Len(t, 1, after())
+
+			done := after()[0].Copy()
+			done.Status = structs.EvalStatusComplete
+			if failed {
+				done.FailedTGAllocs = map[string]*structs.AllocMetric{"group": {NodesExhausted: 1}}
+			}
+			must.NoError(t, state.UpsertEvals(structs.MsgTypeTestSetup, done.ModifyIndex+1, []*structs.Evaluation{done}))
+			monitor(ended[5]) // later, after the same evaluation
+			for range ended {
+				select {
+				case err := <-errCh:
+					must.Eq(t, failed, errors.Is(err, ErrJobRestartPlacementFailure{}), must.Sprint(err))
+					if !failed {
+						must.StrContains(t, err.Error(), "is not replaced")
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("an allocation still waits")
+				}
+			}
+			must.Len(t, 1, after())
 		})
 	}
 }
