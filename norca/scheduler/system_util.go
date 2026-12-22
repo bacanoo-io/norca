@@ -12,15 +12,27 @@ package scheduler
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
+// systemTaskGroups holds the allocations a system or sysbatch job requires on
+// each of its nodes.
+type systemTaskGroups struct {
+	// names are the names of the allocations, in the order of the groups in
+	// the job.
+	names []string
+
+	// groups maps each name to its group.
+	groups map[string]*structs.TaskGroup
+}
+
 // materializeSystemTaskGroups is used to materialize all the task groups
 // a system or sysbatch job requires.
-func materializeSystemTaskGroups(job *structs.Job) map[string]*structs.TaskGroup {
-	out := make(map[string]*structs.TaskGroup)
+func materializeSystemTaskGroups(job *structs.Job) systemTaskGroups {
+	out := systemTaskGroups{groups: make(map[string]*structs.TaskGroup)}
 	if job.Stopped() {
 		return out
 	}
@@ -28,7 +40,8 @@ func materializeSystemTaskGroups(job *structs.Job) map[string]*structs.TaskGroup
 	for _, tg := range job.TaskGroups {
 		for i := 0; i < tg.Count; i++ {
 			name := fmt.Sprintf("%s.%s[%d]", job.Name, tg.Name, i)
-			out[name] = tg
+			out.names = append(out.names, name)
+			out.groups[name] = tg
 		}
 	}
 	return out
@@ -49,7 +62,7 @@ func diffSystemAllocsForNode(
 	eligibleNodes map[string]*structs.Node,
 	notReadyNodes map[string]struct{}, // nodes that are not ready, e.g. draining
 	taintedNodes map[string]*structs.Node, // nodes which are down (by node id)
-	required map[string]*structs.TaskGroup, // set of allocations that must exist
+	required systemTaskGroups, // allocations that must exist
 	allocs []*structs.Allocation, // non-terminal allocations that exist
 	terminal structs.TerminalByNodeByName, // latest terminal allocations (by node, id)
 	serverSupportsDisconnectedClients bool, // flag indicating whether to apply disconnected client logic
@@ -64,7 +77,7 @@ func diffSystemAllocsForNode(
 		existing[name] = struct{}{}
 
 		// Check for the definition in the required set
-		tg, ok := required[name]
+		tg, ok := required.groups[name]
 
 		// If not required, we stop the alloc
 		if !ok {
@@ -233,7 +246,8 @@ func diffSystemAllocsForNode(
 	}
 
 	// Scan the required groups
-	for name, tg := range required {
+	for _, name := range required.names {
+		tg := required.groups[name]
 
 		// Check for an existing allocation
 		if _, ok := existing[name]; !ok {
@@ -296,7 +310,8 @@ func diffSystemAllocsForNode(
 }
 
 // diffSystemAllocs is like diffSystemAllocsForNode however, the allocations in the
-// diffResult contain the specific nodeID they should be allocated on.
+// diffResult contain the specific nodeID they should be allocated on. They are
+// in the order of the ready nodes, followed by the other nodes by ID.
 func diffSystemAllocs(
 	job *structs.Job, // jobs whose allocations are going to be diff-ed
 	readyNodes []*structs.Node, // list of nodes in the ready state
@@ -313,20 +328,25 @@ func diffSystemAllocs(
 		nodeAllocs[alloc.NodeID] = append(nodeAllocs[alloc.NodeID], alloc)
 	}
 
-	eligibleNodes := make(map[string]*structs.Node)
+	eligibleNodes := make(map[string]*structs.Node, len(readyNodes))
+	nodeIDs := make([]string, 0, len(readyNodes))
 	for _, node := range readyNodes {
-		if _, ok := nodeAllocs[node.ID]; !ok {
-			nodeAllocs[node.ID] = nil
-		}
 		eligibleNodes[node.ID] = node
+		nodeIDs = append(nodeIDs, node.ID)
 	}
+	for nodeID := range nodeAllocs {
+		if _, ok := eligibleNodes[nodeID]; !ok {
+			nodeIDs = append(nodeIDs, nodeID)
+		}
+	}
+	slices.Sort(nodeIDs[len(readyNodes):])
 
 	// Create the required task groups.
 	required := materializeSystemTaskGroups(job)
 
 	result := new(diffResult)
-	for nodeID, allocs := range nodeAllocs {
-		diff := diffSystemAllocsForNode(job, nodeID, eligibleNodes, notReadyNodes, taintedNodes, required, allocs, terminal, serverSupportsDisconnectedClients)
+	for _, nodeID := range nodeIDs {
+		diff := diffSystemAllocsForNode(job, nodeID, eligibleNodes, notReadyNodes, taintedNodes, required, nodeAllocs[nodeID], terminal, serverSupportsDisconnectedClients)
 		result.Append(diff)
 	}
 

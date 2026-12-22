@@ -261,8 +261,8 @@ func (a *allocReconciler) Compute() *reconcileResults {
 
 func (a *allocReconciler) computeDeploymentComplete(m allocMatrix) bool {
 	complete := true
-	for group, as := range m {
-		groupComplete := a.computeGroup(group, as)
+	for _, group := range m.groupOrder(a.job) {
+		groupComplete := a.computeGroup(group, m[group])
 		complete = complete && groupComplete
 	}
 
@@ -364,8 +364,8 @@ func (a *allocReconciler) cancelUnneededDeployments() {
 
 // handleStop marks all allocations to be stopped, handling the lost case
 func (a *allocReconciler) handleStop(m allocMatrix) {
-	for group, as := range m {
-		as = filterByTerminal(as)
+	for _, group := range m.groupOrder(a.job) {
+		as := filterByTerminal(m[group])
 		desiredChanges := new(structs.DesiredUpdates)
 		desiredChanges.Stop = a.filterAndStopAll(as)
 		a.result.desiredTGUpdates[group] = desiredChanges
@@ -388,7 +388,7 @@ func (a *allocReconciler) filterAndStopAll(set allocSet) uint64 {
 // markStop is a helper for marking a set of allocation for stop with a
 // particular client status and description.
 func (a *allocReconciler) markStop(allocs allocSet, clientStatus, statusDescription string) {
-	for _, alloc := range allocs {
+	for _, alloc := range allocs.nameOrder() {
 		a.result.stop = append(a.result.stop, allocStopResult{
 			alloc:             alloc,
 			clientStatus:      clientStatus,
@@ -400,7 +400,7 @@ func (a *allocReconciler) markStop(allocs allocSet, clientStatus, statusDescript
 // markDelayed does markStop, but optionally includes a FollowupEvalID so that we can update
 // the stopped alloc with its delayed rescheduling evalID
 func (a *allocReconciler) markDelayed(allocs allocSet, clientStatus, statusDescription string, followupEvals map[string]string) {
-	for _, alloc := range allocs {
+	for _, alloc := range allocs.nameOrder() {
 		a.result.stop = append(a.result.stop, allocStopResult{
 			alloc:             alloc,
 			clientStatus:      clientStatus,
@@ -788,7 +788,7 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup,
 
 	// Add rescheduled placement results
 	var place []allocPlaceResult
-	for _, alloc := range reschedule {
+	for _, alloc := range reschedule.nameOrder() {
 		place = append(place, allocPlaceResult{
 			name:          alloc.Name,
 			taskGroup:     group,
@@ -806,7 +806,7 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup,
 	existing := len(untainted) + len(migrate) + len(reschedule)
 
 	// Add replacements for lost
-	for _, alloc := range lost {
+	for _, alloc := range lost.nameOrder() {
 		if existing >= group.Count {
 			// Reached desired count, do not replace remaining lost
 			// allocs
@@ -1105,14 +1105,14 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 	// are promoted
 	if !isCanarying && len(canaries) != 0 {
 		canaryNames := canaries.nameSet()
-		for id, alloc := range untainted.difference(canaries) {
+		for _, alloc := range untainted.difference(canaries).stopOrder() {
 			if _, match := canaryNames[alloc.Name]; match {
-				stop[id] = alloc
+				stop[alloc.ID] = alloc
 				a.result.stop = append(a.result.stop, allocStopResult{
 					alloc:             alloc,
 					statusDescription: allocNotNeeded,
 				})
-				delete(untainted, id)
+				delete(untainted, alloc.ID)
 
 				remove--
 				if remove == 0 {
@@ -1128,7 +1128,7 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 	if len(migrate) != 0 && !a.gateHold {
 		migratingNames := newAllocNameIndex(a.jobID, group.Name, group.Count, migrate)
 		removeNames := migratingNames.Highest(uint(remove))
-		for id, alloc := range migrate {
+		for _, alloc := range migrate.stopOrder() {
 			if _, match := removeNames[alloc.Name]; !match {
 				continue
 			}
@@ -1136,8 +1136,8 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 				alloc:             alloc,
 				statusDescription: allocNotNeeded,
 			})
-			delete(migrate, id)
-			stop[id] = alloc
+			delete(migrate, alloc.ID)
+			stop[alloc.ID] = alloc
 			nameIndex.UnsetIndex(alloc.Index())
 
 			remove--
@@ -1149,14 +1149,14 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 
 	// Select the allocs with the highest count to remove
 	removeNames := nameIndex.Highest(uint(remove))
-	for id, alloc := range untainted {
+	for _, alloc := range untainted.stopOrder() {
 		if _, ok := removeNames[alloc.Name]; ok {
-			stop[id] = alloc
+			stop[alloc.ID] = alloc
 			a.result.stop = append(a.result.stop, allocStopResult{
 				alloc:             alloc,
 				statusDescription: allocNotNeeded,
 			})
-			delete(untainted, id)
+			delete(untainted, alloc.ID)
 
 			remove--
 			if remove == 0 {
@@ -1167,13 +1167,13 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 
 	// It is possible that we didn't stop as many as we should have if there
 	// were allocations with duplicate names.
-	for id, alloc := range untainted {
-		stop[id] = alloc
+	for _, alloc := range untainted.stopOrder() {
+		stop[alloc.ID] = alloc
 		a.result.stop = append(a.result.stop, allocStopResult{
 			alloc:             alloc,
 			statusDescription: allocNotNeeded,
 		})
-		delete(untainted, id)
+		delete(untainted, alloc.ID)
 
 		remove--
 		if remove == 0 {
@@ -1201,7 +1201,7 @@ func (a *allocReconciler) reconcileReconnecting(reconnecting allocSet, all alloc
 	stop := make(allocSet)
 	reconnect := make(allocSet)
 
-	for _, reconnectingAlloc := range reconnecting {
+	for _, reconnectingAlloc := range reconnecting.nameOrder() {
 		// Stop allocations that failed to reconnect.
 		reconnectFailed := !reconnectingAlloc.ServerTerminalStatus() &&
 			reconnectingAlloc.ClientStatus == structs.AllocClientStatusFailed
@@ -1356,7 +1356,7 @@ func (a *allocReconciler) computeUpdates(group *structs.TaskGroup, untainted all
 	inplace = make(map[string]*structs.Allocation)
 	destructive = make(map[string]*structs.Allocation)
 
-	for _, alloc := range untainted {
+	for _, alloc := range untainted.nameOrder() {
 		ignoreChange, destructiveChange, inplaceAlloc := a.allocUpdateFn(alloc, a.job, group)
 		if ignoreChange {
 			ignore[alloc.ID] = alloc

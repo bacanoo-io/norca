@@ -1,13 +1,11 @@
 {
-  "Seed": 237,
-  "Cluster": {
-    "Algorithm": "spread"
-  },
+  "Seed": 40,
+  "Cluster": {},
   "Events": [
     {
       "Kind": "node-join",
       "Node": {
-        "Name": "node2",
+        "Name": "node0",
         "DC": "",
         "CPU": 1,
         "MemoryMB": 1,
@@ -17,128 +15,111 @@
     {
       "Kind": "node-join",
       "Node": {
-        "Name": "node3",
-        "DC": "",
-        "CPU": 1,
-        "MemoryMB": 1,
-        "DiskMB": 1
+        "Name": "node2",
+        "DC": "dc4",
+        "CPU": 298,
+        "Cores": 3,
+        "MemoryMB": 1327,
+        "DiskMB": 10
       }
     },
     {
       "Kind": "node-join",
       "Node": {
         "Name": "node4",
-        "DC": "",
+        "DC": "dc4",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "amd64"
+        },
+        "Meta": {
+          "rack": "r1"
+        },
         "CPU": 1000,
-        "MemoryMB": 511,
-        "DiskMB": 304
-      }
-    },
-    {
-      "Kind": "node-join",
-      "Node": {
-        "Name": "node5",
-        "DC": "",
-        "CPU": 363,
-        "MemoryMB": 3071,
-        "DiskMB": 78
+        "Cores": 1,
+        "MemoryMB": 1024,
+        "DiskMB": 1000,
+        "ReservedPorts": "22",
+        "MinDynamicPort": 21000,
+        "MaxDynamicPort": 21003
       }
     },
     {
       "Kind": "job-register",
       "Job": {
-        "Name": "job1",
-        "App": "app3",
+        "Name": "job0",
+        "Type": "sysbatch",
+        "Priority": 80,
+        "App": "app2",
+        "Pool": "default",
+        "DCs": [
+          "dc4"
+        ],
         "Groups": [
           {
             "Name": "g1",
             "Count": 1,
             "Tasks": [
               {
+                "Name": "main",
+                "CPU": 0,
+                "Cores": 2,
+                "MemoryMB": 512
+              },
+              {
                 "Name": "side",
-                "CPU": 1,
-                "MemoryMB": 12
+                "Hook": "poststart",
+                "CPU": 100,
+                "MemoryMB": 300
               }
             ]
           },
           {
             "Name": "g2",
-            "Count": 1,
-            "Tasks": [
-              {
-                "Name": "main",
-                "CPU": 1,
-                "MemoryMB": 128
-              }
-            ],
-            "Colocate": [
-              {
-                "App": "app3"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "Kind": "node-uncordon",
-      "Name": "node1",
-      "Workers": 3
-    },
-    {
-      "Kind": "job-register",
-      "Job": {
-        "Name": "job3",
-        "Type": "system",
-        "Priority": 50,
-        "App": "app1",
-        "Pool": "default",
-        "DCs": [
-          "dc1",
-          "dc1"
-        ],
-        "Constraints": [
-          {
-            "L": "${meta.rack}",
-            "Op": "set_contains_any",
-            "R": "r2,r1"
-          }
-        ],
-        "Groups": [
-          {
-            "Name": "g1",
             "Count": 1,
             "Tasks": [
               {
                 "Name": "main",
                 "CPU": 200,
-                "MemoryMB": 128
+                "MemoryMB": 256
               }
             ],
-            "DynamicPorts": 2,
-            "Update": {
-              "MaxParallel": 3
-            }
+            "DiskMB": 300,
+            "Separate": [
+              {
+                "App": "app2",
+                "Scope": "${node.datacenter}"
+              }
+            ]
           },
           {
-            "Name": "g2",
+            "Name": "g3",
             "Count": 1,
             "Tasks": [
               {
                 "Name": "main",
                 "CPU": 100,
-                "MemoryMB": 512
+                "MemoryMB": 256
+              },
+              {
+                "Name": "side",
+                "Hook": "prestart",
+                "CPU": 100,
+                "MemoryMB": 64
               }
             ],
             "Constraints": [
               {
-                "L": "${meta.rack}",
-                "Op": "is_set"
+                "L": "${node.datacenter}",
+                "Op": "=",
+                "R": "dc1"
               }
             ]
           }
         ]
-      }
+      },
+      "Hold": true
     }
   ]
 }

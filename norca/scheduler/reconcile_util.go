@@ -10,9 +10,10 @@ package scheduler
 // all scheduler types before moving it into util.go
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -159,6 +160,27 @@ func newAllocMatrix(job *structs.Job, allocs []*structs.Allocation) allocMatrix 
 	return m
 }
 
+// groupOrder returns the names of the groups in the matrix: those of the job
+// in its order, then by name those the job does not have any more.
+func (m allocMatrix) groupOrder(job *structs.Job) []string {
+	order := make([]string, 0, len(m))
+	if job != nil {
+		for _, tg := range job.TaskGroups {
+			if _, ok := m[tg.Name]; ok {
+				order = append(order, tg.Name)
+			}
+		}
+	}
+	removed := len(order)
+	for name := range m {
+		if job == nil || job.LookupTaskGroup(name) == nil {
+			order = append(order, name)
+		}
+	}
+	slices.Sort(order[removed:])
+	return order
+}
+
 // allocSet is a set of allocations with a series of helper functions defined
 // that help reconcile state.
 type allocSet map[string]*structs.Allocation
@@ -186,15 +208,46 @@ func (a allocSet) nameSet() map[string]struct{} {
 	return names
 }
 
-// nameOrder returns the set of allocation names in sorted order
+// nameOrder returns the allocations of the set by the index in their name.
+// Those with the same index come in the order they were created in, then by
+// ID: the order depends on nothing but the set. Whatever decides which
+// allocations are placed, stopped or updated goes by it, not by the map.
 func (a allocSet) nameOrder() []*structs.Allocation {
-	allocs := make([]*structs.Allocation, 0, len(a))
-	for _, alloc := range a {
-		allocs = append(allocs, alloc)
+	if len(a) == 0 {
+		return nil
 	}
-	sort.Slice(allocs, func(i, j int) bool {
-		return allocs[i].Index() < allocs[j].Index()
+
+	// The index is read from the name, so it is read only once.
+	type indexed struct {
+		index uint
+		alloc *structs.Allocation
+	}
+	order := make([]indexed, 0, len(a))
+	for _, alloc := range a {
+		order = append(order, indexed{alloc.Index(), alloc})
+	}
+	slices.SortFunc(order, func(x, y indexed) int {
+		if x.index != y.index {
+			return cmp.Compare(x.index, y.index)
+		}
+		if x.alloc.CreateIndex != y.alloc.CreateIndex {
+			return cmp.Compare(x.alloc.CreateIndex, y.alloc.CreateIndex)
+		}
+		return strings.Compare(x.alloc.ID, y.alloc.ID)
 	})
+
+	allocs := make([]*structs.Allocation, len(order))
+	for i := range order {
+		allocs[i] = order[i].alloc
+	}
+	return allocs
+}
+
+// stopOrder returns the allocations of the set in the order in which surplus
+// ones are stopped: the highest index first, and of the same index the newest.
+func (a allocSet) stopOrder() []*structs.Allocation {
+	allocs := a.nameOrder()
+	slices.Reverse(allocs)
 	return allocs
 }
 

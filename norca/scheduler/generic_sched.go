@@ -6,7 +6,9 @@ package scheduler
 
 import (
 	"fmt"
+	"maps"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"time"
 
@@ -439,10 +441,8 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	s.plan.DeploymentUpdates = results.deploymentUpdates
 
 	// Store all the follow up evaluations from rescheduled allocations
-	if len(results.desiredFollowupEvals) > 0 {
-		for _, evals := range results.desiredFollowupEvals {
-			s.followUpEvals = append(s.followUpEvals, evals...)
-		}
+	for _, group := range slices.Sorted(maps.Keys(results.desiredFollowupEvals)) {
+		s.followUpEvals = append(s.followUpEvals, results.desiredFollowupEvals[group]...)
 	}
 
 	// Update the stored deployment
@@ -456,13 +456,13 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	}
 
 	// Handle disconnect updates
-	for _, update := range results.disconnectUpdates {
+	for _, update := range allocSet(results.disconnectUpdates).nameOrder() {
 		s.plan.AppendUnknownAlloc(update)
 	}
 
 	// Handle reconnect updates.
 	// Reconnected allocs have a new AllocState entry.
-	for _, update := range results.reconnectUpdates {
+	for _, update := range allocSet(results.reconnectUpdates).nameOrder() {
 		// (Norca) The plan applier attaches the job of the plan to an
 		// allocation without one. One that reconnects while a newer version
 		// waits for approval keeps its own (reconcile_gate.go).
@@ -483,7 +483,7 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	}
 
 	// Handle the annotation updates
-	for _, update := range results.attributeUpdates {
+	for _, update := range allocSet(results.attributeUpdates).nameOrder() {
 		s.ctx.Plan().AppendAlloc(update, nil)
 	}
 

@@ -271,6 +271,16 @@ func (s *SystemScheduler) computeJobAllocs() error {
 	// Split out terminal allocations
 	live, term := structs.SplitTerminalAllocs(allocs)
 
+	// The limit of a rolling update or of a quota may leave some of the nodes
+	// for later. Which ones is random, so that nodes on which nothing can be
+	// done do not hold up the others for good, but the same evaluation of the
+	// same state always takes the same ones.
+	index, err := s.state.LatestIndex()
+	if err != nil {
+		return fmt.Errorf("failed to get the index of the state: %v", err)
+	}
+	shuffleNodes(s.plan, index, s.nodes)
+
 	// Diff the required and existing allocations
 	diff := diffSystemAllocs(s.job, s.nodes, s.notReadyNodes, tainted, live, term,
 		s.planner.ServersMeetMinimumVersion(minVersionMaxClientDisconnect, true))

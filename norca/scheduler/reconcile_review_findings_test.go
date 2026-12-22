@@ -205,7 +205,6 @@ func TestReconciler_Review_ScaleDownKeepsRunning(t *testing.T) {
 // the one with the highest index: web[3].
 func TestReconciler_Review_ScaleDownWithLostStopsHighest(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-008", "a lost allocation takes the name to stop, and a random one stops")
 	for range 100 {
 		job := rvJob(3)
 		allocs := rvAllocs(job, 5)
@@ -514,7 +513,6 @@ func TestReconciler_Review_GateRemovedGroupMigrates(t *testing.T) {
 // depend on the group that comes first.
 func TestReconciler_Review_DeploymentNotByGroupOrder(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-024", "the groups of a deployment depend on the order of the groups")
 	v1 := rvJob(2, rvUpdate(1, 0))
 	a := v1.TaskGroups[0].Copy()
 	a.Name, a.Count = "a", 1
@@ -557,7 +555,6 @@ func TestReconciler_Review_RetryPlacesNoSecondReplacement(t *testing.T) {
 // ones with the highest indexes: both with the index 2.
 func TestReconciler_Review_ScaleDownWithDuplicatesStopsHighest(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-008", "with a duplicate index a random allocation stops")
 	for range 100 {
 		job := rvJob(2)
 		allocs := append(rvAllocs(job, 3), rvAlloc(job, 2))

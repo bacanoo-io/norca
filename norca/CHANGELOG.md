@@ -332,6 +332,10 @@ BUG FIXES:
 
 * scheduler: The score of an even `spread` no longer depends on chance when one value of the attribute has no allocation left, for example because the only one there is being replaced. The scheduler could then take the next value for the emptiest one, and gave its nodes sometimes the highest score and sometimes the lowest.
 
+* scheduler: The same evaluation of the same state always gives the same plan, except for devices and for the victims of a preemption. Before, the order of the task groups, of the allocations and, for system jobs, of the nodes was random, and with it what was placed when the room, a quota or the limit of an update did not do for all. The groups of a job are placed in the order of the job now, the allocations of a group by their index.
+
+* scheduler: A scale down stops the allocations with the highest indexes also when one of them is on a lost node or when an index is used twice. Before, a random allocation stopped in its place.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.

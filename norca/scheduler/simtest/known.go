@@ -51,40 +51,6 @@ func (f Finding) explains(s *Sim, v check.Violation) bool {
 func OpenFindings() []Finding {
 	return []Finding{
 		{
-			ID:    "SR0-001",
-			What:  "the reconciler walks groups, lost, rescheduled and surplus allocations in map order",
-			Kinds: []string{check.RuleDeterministic},
-			Applies: func(s *Sim, v check.Violation) bool {
-				job := s.turnJob()
-				if job == nil || perNode(job) {
-					return false
-				}
-				lost, surplus := 0, 0
-				if s.Turn.First != nil {
-					for _, stops := range s.Turn.First.NodeUpdate {
-						for _, stop := range stops {
-							switch {
-							case stop.ClientStatus == structs.AllocClientStatusLost:
-								lost++
-							case strings.HasPrefix(stop.DesiredDescription, "alloc not needed"):
-								surplus++
-							}
-						}
-					}
-				}
-				return len(job.TaskGroups) > 1 || s.hasOldGroups(job) || lost > 1 || surplus > 0
-			},
-		},
-		{
-			ID:    "SR0-002",
-			What:  "the system scheduler walks the nodes and the groups in map order",
-			Kinds: []string{check.RuleDeterministic},
-			Applies: func(s *Sim, v check.Violation) bool {
-				job := s.turnJob()
-				return job != nil && perNode(job) && (len(job.TaskGroups) > 1 || len(s.Cluster().Nodes) > 1)
-			},
-		},
-		{
 			ID:    "SR0-003",
 			What:  "devices are matched to requests one after the other in map order, so a match that exists may be missed",
 			Kinds: []string{check.RuleDeterministic, "P9/unplaced", "P9/outdated", "P9/restless", "P9/forgotten"},
