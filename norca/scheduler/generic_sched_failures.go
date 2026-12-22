@@ -17,13 +17,24 @@ import (
 const maxFullRetries = 5
 
 // placementKind is a kind of placement: those of a kind ask the same of a node.
-// The volumes of a group with one for each allocation are taken for the same
-// too: the group waits for the first that is missing. The rebalancer counts on
-// that.
 type placementKind struct {
 	group   string
 	version uint64 // the version of the job that is placed
 	hint    string // the migrate hint, "" for none
+
+	// name is the name of the allocation in a group with a volume for each of
+	// them, else "": each asks for another volume.
+	name string
+}
+
+// volumeName returns the name of the allocation for its placementKind.
+func volumeName(tg *structs.TaskGroup, name string) string {
+	for _, volume := range tg.Volumes {
+		if volume.PerAlloc {
+			return name
+		}
+	}
+	return ""
 }
 
 // needsMoreThanNode reports whether the group has a rule that an allocation on
@@ -101,13 +112,18 @@ func (f *placementFailures) nodesToTry(kind placementKind, soft bool, p placemen
 // the given kind. A failure without a migrate hint holds for every hint. A
 // failure under a hint says nothing about the other nodes, so it holds only for
 // the same hint, and not when that is soft: then the other nodes are tried too.
-func (f *placementFailures) lastFailure(kind placementKind, soft bool) (placementFailure, bool) {
-	general := kind
-	general.hint = ""
-	failure, failed := f.last[general]
+// One without a name, where every node lacked room, holds for every name.
+func (f *placementFailures) lastFailure(kind placementKind, soft bool) (failure placementFailure, failed bool) {
+	hints := []string{""}
 	if kind.hint != "" && !soft {
-		if hinted, ok := f.last[kind]; ok && (!failed || hinted.freed >= failure.freed) {
-			return hinted, true
+		hints = append(hints, kind.hint)
+	}
+	for _, hint := range hints {
+		for _, name := range slices.Compact([]string{"", kind.name}) {
+			of := placementKind{group: kind.group, version: kind.version, hint: hint, name: name}
+			if last, ok := f.last[of]; ok && (!failed || last.freed >= failure.freed) {
+				failure, failed = last, true
+			}
 		}
 	}
 	return failure, failed
@@ -124,9 +140,11 @@ func (f *placementFailures) addFailed(kind placementKind, p placementResult, ful
 	if failed && full {
 		f.retries++
 	}
-	f.last[kind] = placementFailure{
-		placed: f.placed, freed: len(f.freed), stopped: stopsRunning(p), filtered: filtered || !full && last.filtered,
+	filtered = filtered || !full && last.filtered
+	if !filtered {
+		kind.name = "" // no node has room, whatever the volume
 	}
+	f.last[kind] = placementFailure{placed: f.placed, freed: len(f.freed), stopped: stopsRunning(p), filtered: filtered}
 }
 
 // addPlaced notes that alloc is in the plan for p.

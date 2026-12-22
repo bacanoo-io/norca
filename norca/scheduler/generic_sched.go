@@ -743,7 +743,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			if downgradedJob != nil {
 				placeJob = downgradedJob
 			}
-			kind := placementKind{group: tg.Name, version: placeJob.Version, hint: hintName}
+			kind := placementKind{group: tg.Name, version: placeJob.Version, hint: hintName, name: volumeName(tg, missing.Name())}
 			quotaReached := s.ctx.Eligibility().QuotaLimitReached() != ""
 			retryNodes, try := s.failures.nodesToTry(kind, hintSoft, missing, needsMoreThanNode(placeJob, tg) || quotaReached)
 			if !try {

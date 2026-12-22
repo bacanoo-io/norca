@@ -805,6 +805,9 @@ func (b *viewBuilder) blockedGroups(namespace, jobID string) (map[string]string,
 // group, "" when the group is not blocked. An allocation of a blocked group must
 // stay where it is: the scheduler gives up on a group at its first failure, so it
 // would stop the allocation and not try its replacement, wherever that one fits.
+// In a group with per_alloc volumes it tries those of the other volumes, unless the
+// nodes lack room. The evaluation keeps only the first failure and does not tell
+// which it was, so an allocation of such a group stays too.
 //
 // A group is blocked while it misses an allocation too: one that has all of them
 // was placed since the evaluation was created. When that is not known, the group

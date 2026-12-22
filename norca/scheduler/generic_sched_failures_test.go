@@ -107,6 +107,24 @@ func TestPlacementFailures(t *testing.T) {
 		expect(t, f, "", false, add, true)
 	})
 
+	t.Run("a volume for each", func(t *testing.T) {
+		first, second := kind(""), kind("")
+		first.name, second.name = "web[0]", "web[1]"
+		f := &placementFailures{}
+		f.addFailed(first, add, true, true)
+		_, try := f.nodesToTry(first, false, add, false)
+		must.False(t, try)
+		_, try = f.nodesToTry(second, false, add, false)
+		must.True(t, try)
+
+		// When every node lacked room only, there is none for the others
+		f.addFailed(second, add, true, false)
+		third := kind("")
+		third.name = "web[2]"
+		_, try = f.nodesToTry(third, false, add, false)
+		must.False(t, try)
+	})
+
 	t.Run("versions", func(t *testing.T) {
 		f := &placementFailures{}
 		f.addFailed(kind(""), add, true, true)

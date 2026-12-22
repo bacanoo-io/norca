@@ -2011,9 +2011,9 @@ func TestPlacementSim_GroupMigrateHint(t *testing.T) {
 	}
 }
 
-// The scheduler tries the replacement of a failed allocation before a new one,
-// and leaves the rest of the group alone when it finds no node. So the volume
-// of the replacement counts, although a lower index is free.
+// The scheduler tries the replacement of a failed allocation before a new one. So
+// the volume of the replacement counts, although a lower index is free. That one is
+// placed all the same, on the node that has its volume.
 func TestPlacementSim_GroupFirstTried(t *testing.T) {
 	ci.Parallel(t)
 
@@ -2032,11 +2032,13 @@ func TestPlacementSim_GroupFirstTried(t *testing.T) {
 	simUpsertAllocs(t, h, failed)
 
 	mustRefused(t, simGroup(t, newSim(t, h), job), first, "missing compatible host volumes")
-	must.SliceEmpty(t, simProcess(t, h, job))
+	placed := simProcess(t, h, job)
+	must.Len(t, 1, placed)
+	must.Eq(t, first.ID, placed[0].NodeID)
 
 	simUpsertNodes(t, h, second)
 	mustFeasible(t, simGroup(t, newSim(t, h), job), second)
-	must.Len(t, 2, simProcess(t, h, job))
+	must.Len(t, 1, simProcess(t, h, job))
 }
 
 func TestPlacementSim_GroupAfterMoves(t *testing.T) {
