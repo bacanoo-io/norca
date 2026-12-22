@@ -6,6 +6,7 @@ package norca
 
 import (
 	"fmt"
+	"maps"
 	"math/rand"
 	"reflect"
 	"testing"
@@ -364,6 +365,9 @@ func (t testBlockedEvalsRandomBlockedEval) Generate(rand *rand.Rand, _ int) refl
 	dcCount := rand.Intn(3) + 1
 	nodeClassCount := rand.Intn(3) + 1
 
+	// Some evals ask for no CPU and no memory.
+	isZero := rand.Intn(10) == 0
+
 	failedTGAllocs := map[string]*structs.AllocMetric{}
 
 	e.JobID = fmt.Sprintf("job-%d", jobCount)
@@ -403,6 +407,9 @@ func (t testBlockedEvalsRandomBlockedEval) Generate(rand *rand.Rand, _ int) refl
 			resourcesExhausted[task] = &structs.Resources{}
 
 			resourceAmount := rand.Intn(1000)
+			if isZero {
+				resourceAmount = 0
+			}
 			switch resourceType {
 			case "cpu":
 				resourcesExhausted[task].CPU = resourceAmount
@@ -493,6 +500,10 @@ func TestBlockedEvalsStats_BlockedResources(t *testing.T) {
 			}
 			result.Add(generateResourceStats(e))
 		}
+		// An eval that is blocked but asks for nothing has no entry either:
+		// pruneStats takes out all that are zero.
+		maps.DeleteFunc(result.ByJob, func(_ structs.NamespacedID, s BlockedResourcesSummary) bool { return s.IsZero() })
+		maps.DeleteFunc(result.ByClassInDC, func(_ classInDC, s BlockedResourcesSummary) bool { return s.IsZero() })
 		clearTimestampFromBlockedResourceStats(result)
 		return result
 	}
