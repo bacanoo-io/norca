@@ -428,7 +428,7 @@ BUG FIXES:
 * csi: A job that waits for a volume is tried again when the claim that is in its way is released. Before, it could wait until something unrelated happened on a node.
 * scheduler: Jobs that wait for room are tried again when preemption is switched on for their type, and jobs that wait for the `memory_max` of a quota when memory oversubscription is switched off, in the scheduler configuration or in a node pool.
 
-* rebalancer: `norca operator rebalancer status` shows the start of a drain, the end of its cooldown and the pass that started it in UTC. In the pass that started the drain they were in the local time of the server.
+* rebalancer: `norca operator rebalancer status` shows the start of a drain, the end of its cooldown and the pass that started it in UTC. In the pass that started the drain they were in the local time of the server. So are the events of `norca operator rebalancer move`.
 
 * cli: `norca alloc move` does not follow the deployment of the last update of the job any more. It could print "Deployment completed successfully" right before the message that the allocation was not placed.
 

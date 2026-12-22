@@ -322,6 +322,9 @@ func New(logger hclog.Logger, cfg *Config, deps *Deps) (*Rebalancer, error) {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
+	// Every time that is reported is in UTC, as those of the state.
+	now := d.Now
+	d.Now = func() time.Time { return now().UTC() }
 	logger = logger.Named("rebalancer")
 	return &Rebalancer{
 		logger: logger,
@@ -705,7 +708,7 @@ func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader, stoppable
 	epoch := r.epoch
 	r.l.Unlock()
 
-	p := &pass{r: r, ctx: ctx, s: s, cfg: cfg, now: r.deps.Now().UTC(), stoppable: stoppable, ownWork: true}
+	p := &pass{r: r, ctx: ctx, s: s, cfg: cfg, now: r.deps.Now(), stoppable: stoppable, ownWork: true}
 	if epoch == r.prevEpoch {
 		p.simulated, p.windows, p.turn = r.simulated, r.windows, r.turn
 	}

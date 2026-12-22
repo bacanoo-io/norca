@@ -52,6 +52,21 @@ func TestReconcile_StartedInUTC(t *testing.T) {
 	must.Eq(t, time.UTC, st.Cooldowns[0].Until.Location())
 }
 
+// TestMove_EventsInUTC checks that the events of a manual move have their time in
+// UTC, whatever the zone of the server.
+func TestMove_EventsInUTC(t *testing.T) {
+	ci.Parallel(t)
+
+	c := recheckHarness(t, 1, func(*ctlHarness) {})
+	c.clock.Set(viewNow.In(time.FixedZone("CEST", 2*60*60)))
+	must.True(t, c.move("n-1").Started)
+	for _, typ := range []string{structs.TypeRebalancePlanned, structs.TypeRebalanceStarted} {
+		events := c.pub.Of(typ)
+		must.Len(t, 1, events)
+		must.Eq(t, time.UTC, events[0].Time.Location(), must.Sprint(typ))
+	}
+}
+
 // TestReconcile_StartsStopWhenCanceled checks that a canceled pass does not check
 // its next plan any more, also when it did not start the one before.
 func TestReconcile_StartsStopWhenCanceled(t *testing.T) {
