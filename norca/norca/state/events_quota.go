@@ -105,6 +105,19 @@ func quotaUsageEvents(tx ReadTxn, change memdb.Change, specs map[string]*structs
 			events = append(events, quotaUsageEvent(structs.TypeQuotaFreed, after, removed, index))
 		}
 	}
+
+	// A limit block that was taken away limits nothing any more.
+	if prevSpec != nil {
+		for _, prevLimit := range prevSpec.Limits {
+			prev := before.RegionUsage(prevLimit.Region)
+			if prev == nil || spec.LimitForRegion(prevLimit.Region) != nil {
+				continue
+			}
+			if freed := prevLimit.ExhaustedDimensions(prev.UsageResources()); len(freed) > 0 {
+				events = append(events, quotaUsageEvent(structs.TypeQuotaFreed, after, freed, index))
+			}
+		}
+	}
 	return events
 }
 

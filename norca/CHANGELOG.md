@@ -415,6 +415,8 @@ BUG FIXES:
 
 * quota: `task_defaults.memory` is not filled in for a task whose `memory_max` is below it; the task keeps the built-in default. Before, such a job was refused.
 
+* quota: The `QuotaFreed` event is published also when the `limit` block of an exhausted quota is removed.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

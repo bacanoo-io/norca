@@ -6,7 +6,6 @@ package state
 import (
 	"fmt"
 	"math/rand"
-	"os"
 	"testing"
 	"time"
 
@@ -356,13 +355,11 @@ func TestStateStore_QuotaVariables_IsTheRecount(t *testing.T) {
 	}
 }
 
-// Red: the documentation says QuotaFreed is published when a dimension that
+// The documentation says QuotaFreed is published when a dimension that
 // was exhausted becomes available again. A quota whose limit block is taken
 // away limits nothing any more.
 func TestEventsFromChanges_QuotaLimitRemoved(t *testing.T) {
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding SR4-011: no QuotaFreed when the limit block of an exhausted quota is removed")
-	}
+	ci.Parallel(t)
 	s := TestStateStoreCfg(t, TestStateStorePublisher(t))
 	defer s.StopEventBroker()
 	full := &structs.QuotaSpec{Name: "e", Limits: []*structs.QuotaLimit{{Region: "global", RegionLimit: &structs.Resources{CPU: -1}}}}
