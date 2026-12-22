@@ -1066,6 +1066,30 @@ func TestServiceSched_Review_StopAfterDisconnectNewFollowup(t *testing.T) {
 	must.Len(t, 1, h.CreateEvals)
 }
 
+// The client of an allocation is disconnected and no evaluation waits for it. A
+// new version changes it in place: it has the new version afterwards, and the
+// evaluation that reschedules it.
+func TestServiceSched_Review_InplaceWithFollowup(t *testing.T) {
+	ci.Parallel(t)
+	h, nodes, v1 := rvHarness(t, 2, rvJob(1, rvMaxDisconnect(time.Hour)))
+	a := rvAlloc(v1, 0, rvUnknownSince(time.Now()))
+	a.NodeID = nodes[0].ID
+	rvUpsert(t, h, a)
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), a.NodeID,
+		structs.NodeStatusDisconnected, time.Now().UnixNano(), nil))
+	v2 := v1.Copy()
+	v2.Priority++
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, v2))
+	replProcess(t, h, v2, structs.EvalTriggerJobRegister)
+
+	stored, err := h.State.AllocByID(nil, a.ID)
+	must.NoError(t, err)
+	must.Eq(t, v1.Version+1, stored.Job.Version)
+	must.Eq(t, structs.AllocDesiredStatusRun, stored.DesiredStatus)
+	must.Len(t, 1, h.CreateEvals)
+	must.Eq(t, h.CreateEvals[0].ID, stored.FollowupEvalID)
+}
+
 // SR5-020 with the whole scheduler: the new version has count 0, and the
 // client of the only allocation is disconnected. Nothing of it runs.
 func TestServiceSched_Review_CountZeroWithUnknown(t *testing.T) {

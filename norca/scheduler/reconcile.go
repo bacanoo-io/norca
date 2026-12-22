@@ -1560,6 +1560,12 @@ func (a *allocReconciler) computeUpdates(group *structs.TaskGroup, untainted all
 				a.heldInplace++
 				continue
 			}
+			// (Norca) The evaluation that reschedules it goes into the same
+			// update: of two in one plan only the last would be stored.
+			if waits, ok := a.result.attributeUpdates[alloc.ID]; ok {
+				inplaceAlloc.FollowupEvalID = waits.FollowupEvalID
+				delete(a.result.attributeUpdates, alloc.ID)
+			}
 			a.result.inplaceUpdate = append(a.result.inplaceUpdate, inplaceAlloc)
 		}
 	}
