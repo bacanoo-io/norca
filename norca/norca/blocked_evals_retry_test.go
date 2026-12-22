@@ -1,0 +1,139 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norca
+
+import (
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
+)
+
+// setQuota writes the quota with a limit of the CPU, and a namespace with it.
+func (w *waitServer) setQuota(name string, cpu int) {
+	w.t.Helper()
+	w.apply(structs.QuotaSpecUpsertRequestType, &structs.QuotaSpecUpsertRequest{Quotas: []*structs.QuotaSpec{{Name: name,
+		Limits: []*structs.QuotaLimit{{Region: "global", RegionLimit: &structs.Resources{CPU: cpu}, Allocations: pointer.Of(50)}}}}})
+	w.apply(structs.NamespaceUpsertRequestType, &structs.NamespaceUpsertRequest{Namespaces: []*structs.Namespace{{Name: name, Quota: name}}})
+}
+
+// cpuJob is a job in the namespace with one group for each CPU.
+func cpuJob(name, namespace string, cpus ...int) *structs.Job {
+	job := affJob(name)
+	job.Namespace = namespace
+	first := job.TaskGroups[0]
+	job.TaskGroups = nil
+	for i, cpu := range cpus {
+		tg := first.Copy()
+		tg.Name = string(rune('a' + i))
+		tg.Tasks[0].Resources.CPU = cpu
+		job.TaskGroups = append(job.TaskGroups, tg)
+	}
+	return job
+}
+
+// retried runs change and returns the evaluation once it was tried again and
+// waits again.
+func (w *waitServer) retried(change func()) *structs.Evaluation {
+	w.t.Helper()
+	w.blocked()
+	before := w.s.blockedEvals.Evals()[0].SnapshotIndex
+	change()
+	var out *structs.Evaluation
+	must.Wait(w.t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			evals := w.s.blockedEvals.Evals()
+			if len(evals) != 1 || evals[0].SnapshotIndex <= before {
+				return false
+			}
+			out = evals[0]
+			_, waiting := w.s.evalBroker.Outstanding(out.ID)
+			return !waiting
+		}),
+		wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)),
+		must.Sprint("the evaluation was not tried again"))
+	return out
+}
+
+// blockedCPU is the CPU that the blocked work asks new nodes for.
+func (w *waitServer) blockedCPU() (cpu float64) {
+	w.t.Helper()
+	snap, err := w.s.State().Snapshot()
+	must.NoError(w.t, err)
+	demand := collectBlocked(snap, w.s.blockedEvals.Evals())[[2]string{"dc1", "default"}]
+	if demand == nil {
+		return 0
+	}
+	for _, u := range demand.unplaced {
+		cpu += u.CPU * float64(u.Count)
+	}
+	return cpu
+}
+
+// A blocked evaluation that is tried again waits for what stopped it this time,
+// not for what stopped it first.
+func TestBlockedEvals_TriedAgain(t *testing.T) {
+	ci.Parallel(t)
+
+	t.Run("quota, then a node", func(t *testing.T) {
+		w := newWaitServer(t)
+		w.setQuota("team", 100)
+		filler := cpuJob("filler", "default", 3700)
+		w.register(filler)
+		w.placed(filler)
+		w.register(cpuJob("web", "team", 500))
+		w.blocked()
+		must.Eq(t, 0, w.blockedCPU())
+
+		eval := w.retried(func() { w.setQuota("team", 1000) })
+		must.Eq(t, "", eval.QuotaLimitReached)
+		must.Eq(t, 500, w.blockedCPU())
+	})
+
+	t.Run("a node, then the quota", func(t *testing.T) {
+		w := newWaitServer(t)
+		w.setQuota("team", 1000)
+		filler := cpuJob("filler", "default", 3700)
+		w.register(filler)
+		w.placed(filler)
+		w.register(cpuJob("web", "team", 500))
+		w.blocked()
+		must.Eq(t, 500, w.blockedCPU())
+
+		w.setQuota("team", 100)
+		eval := w.retried(func() {
+			node := w.node.Copy()
+			node.ID, node.Name = "11111111-0000-0000-0000-000000000000", "second"
+			testRegisterNode(t, w.s, node)
+		})
+		must.Eq(t, "team", eval.QuotaLimitReached)
+		must.Eq(t, 0, w.blockedCPU())
+	})
+
+	t.Run("two groups at the quota, then one at a node", func(t *testing.T) {
+		w := newWaitServer(t)
+		w.setQuota("team", 100)
+		w.setQuota("other", 3800)
+		filler := cpuJob("filler", "other", 3700)
+		w.register(filler)
+		w.placed(filler)
+		web := cpuJob("web", "team", 500, 3000)
+		w.register(web)
+		eval := w.retried(func() { w.setQuota("team", 1000) })
+		must.Eq(t, "team", eval.QuotaLimitReached)
+		must.Eq(t, 500, w.blockedCPU())
+
+		alloc := affLiveAllocs(t, w.s, filler)[0].Copy()
+		must.NoError(t, w.s.RPC("Job.Deregister", &structs.JobDeregisterRequest{JobID: filler.ID,
+			WriteRequest: structs.WriteRequest{Region: "global", Namespace: "other"}}, &structs.JobDeregisterResponse{}))
+		alloc.ClientStatus = structs.AllocClientStatusComplete
+		must.NoError(t, w.s.RPC("Node.UpdateAlloc", &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{alloc},
+			WriteRequest: structs.WriteRequest{Region: "global"}}, &structs.GenericResponse{}))
+		w.placed(web)
+	})
+}

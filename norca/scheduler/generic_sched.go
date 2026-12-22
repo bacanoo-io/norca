@@ -225,6 +225,7 @@ func (s *GenericScheduler) Process(eval *structs.Evaluation) (err error) {
 		newEval.EscapedComputedClass = e.HasEscaped()
 		newEval.ClassEligibility = e.GetClasses()
 		newEval.QuotaLimitReached = e.QuotaLimitReached()
+		newEval.FailedTGAllocs = s.failedTGAllocs
 		return s.planner.ReblockEval(newEval)
 	}
 

@@ -430,6 +430,8 @@ BUG FIXES:
 
 * cli: `norca alloc move` does not follow the deployment of the last update of the job any more. It could print "Deployment completed successfully" right before the message that the allocation was not placed.
 
+* scheduler: A blocked evaluation that was tried again counts with what stops it now. Before, a job that first waited for its quota and then for room on a node asked for no new node of a node group, and one that waited for a node first and then for its quota went on asking for one.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
