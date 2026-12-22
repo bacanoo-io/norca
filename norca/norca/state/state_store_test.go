@@ -11761,3 +11761,34 @@ func TestStateStore_UpsertDeploymentStatusUpdate_ResumeResetsDeadline(t *testing
 			must.Sprintf("group %s: progress deadline %v not reset", name, tg.RequireProgressBy))
 	}
 }
+
+// A was replaced by B and C, one after the other. A change of B, whose node goes down,
+// does not write the link of A again.
+func TestStateStore_UpsertAllocs_LinkStaysWithTheLastReplacement(t *testing.T) {
+	ci.Parallel(t)
+	state := testStateStore(t)
+	upsert := func(index uint64, allocs ...*structs.Allocation) {
+		t.Helper()
+		must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, index, allocs))
+	}
+	link := func(id string) string {
+		t.Helper()
+		a, err := state.AllocByID(nil, id)
+		must.NoError(t, err)
+		return a.NextAllocation
+	}
+
+	a, b, c := mock.Alloc(), mock.Alloc(), mock.Alloc()
+	b.Job, c.Job = a.Job, a.Job
+	b.PreviousAllocation, c.PreviousAllocation = a.ID, a.ID
+	upsert(1000, a)
+	upsert(1001, b)
+	must.Eq(t, b.ID, link(a.ID))
+	upsert(1002, c)
+	must.Eq(t, c.ID, link(a.ID))
+
+	lost := b.Copy()
+	lost.DesiredStatus, lost.ClientStatus = structs.AllocDesiredStatusStop, structs.AllocClientStatusLost
+	upsert(1003, lost)
+	must.Eq(t, c.ID, link(a.ID))
+}

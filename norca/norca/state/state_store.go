@@ -4161,8 +4161,8 @@ func (s *StateStore) upsertAllocsImpl(index uint64, allocs []*structs.Allocation
 			}
 
 			// (Norca) Only the placement of a replacement writes the link to it
-			// (below). The same plan may mark the allocation as unknown, in any
-			// order, and this update has the link of an earlier replacement.
+			// (below), once. The same plan may mark the allocation as unknown, in
+			// any order, and this update has the link of an earlier replacement.
 			alloc.NextAllocation = exist.NextAllocation
 		}
 
@@ -4190,7 +4190,9 @@ func (s *StateStore) upsertAllocsImpl(index uint64, allocs []*structs.Allocation
 			return fmt.Errorf("alloc insert failed: %v", err)
 		}
 
-		if alloc.PreviousAllocation != "" {
+		// (Norca) A later change of the replacement leaves the link as it is: the
+		// allocation may have another replacement by then.
+		if alloc.PreviousAllocation != "" && exist == nil {
 			prevAlloc, err := txn.First("allocs", "id", alloc.PreviousAllocation)
 			if err != nil {
 				return fmt.Errorf("alloc lookup failed: %v", err)
