@@ -684,7 +684,6 @@ func TestAllocNameIndex_Review_NextCanariesNoDuplicate(t *testing.T) {
 // its replacement: the canary is not one of the 3.
 func TestReconciler_Review_FailedCanaryDoesNotHideLost(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-027", "a canary that is rescheduled counts as one of the count")
 	v1 := rvJob(3, rvUpdate(1, 1))
 	v2 := rvNext(v1)
 	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1})

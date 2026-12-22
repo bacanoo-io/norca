@@ -370,6 +370,8 @@ BUG FIXES:
 
 * scheduler: A scale down stops the allocations that failed first, before one that runs. It kept the place of a failed one without reschedule attempts and stopped a running one instead, and an allocation that was due to be rescheduled was placed above the new count.
 
+* scheduler: While canaries wait for their promotion, a lost allocation is replaced also when a canary is rescheduled at the same time.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.

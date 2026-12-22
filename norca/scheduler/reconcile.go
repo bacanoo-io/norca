@@ -854,7 +854,16 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup,
 	}
 
 	// Add replacements for disconnected and lost allocs up to group.Count
+	// (Norca) without the canaries that are rescheduled: they are not part of
+	// the count before their promotion.
 	existing := len(untainted) + len(migrate) + len(reschedule)
+	if isCanarying {
+		for _, p := range place {
+			if p.canary {
+				existing--
+			}
+		}
+	}
 
 	// Add replacements for lost
 	for _, alloc := range lost.nameOrder() {
