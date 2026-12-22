@@ -6,6 +6,7 @@ package autoscaler
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,7 +41,7 @@ const (
 	HoldCooldown   = "cooldown"   // cooldown after a change of the count
 	HoldSuspended  = "suspended"  // suspended for oscillating
 	HoldSettling   = "settling"   // scale down held: the target does not run what was asked for
-	HoldNoData     = "no data"    // no check has a value to decide on
+	HoldNoData     = "no data"    // no check has a value to decide on, or one has none and the others would lower the count
 	HoldCapacity   = "capacity"   // scale up held: allocations wait for capacity that is not coming
 	HoldQuota      = "quota"      // the namespace quota has no room
 	HoldRateLimit  = "rate limit" // dropped by the cluster-wide limit of scaling actions
@@ -49,7 +50,8 @@ const (
 )
 
 // checkNoData is the direction of a check in an Evaluation whose source gave
-// no value and that was left out of the decision (on_error = "ignore").
+// no value, or whose strategy failed, and that was left out of the decision
+// (on_error = "ignore").
 const checkNoData = "no data"
 
 // DefaultHoldWarn is how long an evaluation is held before a ScalingHeld
@@ -62,13 +64,15 @@ type CheckEvaluation struct {
 
 	// Value is the latest value the check read, as measured (before it is
 	// restated for the desired count); HasValue is false for a check without
-	// a measured value (fixed-value) or without data.
+	// a measured value (fixed-value) or without data. A check whose strategy
+	// failed keeps the value the strategy failed on.
 	Value    float64
 	HasValue bool
 
 	// Direction is the vote of the check ("up", "down", "none"), or "no
-	// data" for a check that was left out because its source gave no value;
-	// Count is the count it asks for when it votes for a change.
+	// data" for a check that was left out because it gave no result (see
+	// checkNoData); Count is the count it asks for when it votes for a
+	// change.
 	Direction string
 	Count     int64
 
@@ -77,6 +81,10 @@ type CheckEvaluation struct {
 	// value". It is what the status book tells a transition into no data
 	// with.
 	NoDataReason string
+
+	// SkippedFor is why a check was left out of the decision: the error of
+	// its source or its strategy. Empty for a check that voted.
+	SkippedFor string
 }
 
 // isNoData reports whether an error of a check says its source has no valid
@@ -122,6 +130,19 @@ type Evaluation struct {
 	HoldReason string
 	HoldSince  time.Time
 	Message    string
+}
+
+// missingChecks names the checks that were left out of the decision for an
+// error or a lack of data, and why; "" when every check that was due voted. A
+// check outside its schedule is not missing.
+func (e *Evaluation) missingChecks() string {
+	var out []string
+	for _, check := range e.Checks {
+		if check.Direction == checkNoData {
+			out = append(out, fmt.Sprintf("check %q has no value (%s)", check.Name, check.SkippedFor))
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 // held marks the evaluation as held for a reason.

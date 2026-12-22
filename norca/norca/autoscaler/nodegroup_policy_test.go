@@ -161,3 +161,40 @@ func TestNodeGroupPolicy_NotPicked(t *testing.T) {
 	_, ok := h.runner.handles[nodeGroupPolicyPrefix+"workers-dc-a"]
 	must.False(t, ok)
 }
+
+// The checks of a node group never lower it, with or without a missing check:
+// the hold names the scale_down block, which does. A check with a value still
+// raises the group while another has none.
+func TestNodeGroupPolicy_MissingCheck(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tt := range []struct {
+		name     string
+		value    float64
+		expected []int64
+		hold     string
+	}{
+		{name: "low load", value: 10, hold: HoldNodeGroup},
+		{name: "high load", value: 100, expected: []int64{4}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := nodeGroupSpec()
+			spec["enforce"] = true
+			spec["policy"].(map[string]any)["check"].(map[string]any)["sessions"] = map[string]any{
+				"source": "lag", "query": "q",
+				"strategy": map[string]any{"target-value": map[string]any{"target": float64(5)}},
+			}
+			h, objects := nodeGroupHarness(t, spec)
+			h.apm.value = tt.value
+			aliasRunner(h, map[string]*fakeAPM{"lag": {clock: h.clock, err: errNoUsage}})
+
+			must.NoError(t, evaluateNodeGroup(t, h))
+			var got []int64
+			for _, r := range objects.requests() {
+				got = append(got, r.Replicas)
+			}
+			must.Eq(t, tt.expected, got)
+			must.Eq(t, tt.hold, h.runner.status.get(nodeGroupPolicyPrefix+"workers-dc-a").HoldReason)
+		})
+	}
+}

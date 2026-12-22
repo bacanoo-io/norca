@@ -113,3 +113,59 @@ func TestAutoscaler_ScalingCheckNoDataEvent(t *testing.T) {
 	// Not repeated while the check stays without data.
 	must.Nil(t, nextScalingEvent(t, sub, structs.TypeScalingCheckNoData, 3*time.Second))
 }
+
+// A policy whose check without a value keeps another one from lowering the
+// count says so on the event stream once it was held for hold_warn, and the
+// count stays.
+func TestAutoscaler_MissingCheckHeldEvent(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root, cleanup := TestACLServer(t, func(c *Config) {
+		testAutoscalerConfig(c)
+		c.Autoscaler.HoldWarn = 300 * time.Millisecond
+	})
+	defer cleanup()
+	codec := rpcClient(t, s)
+	testutil.WaitForLeader(t, s.RPC)
+
+	broker, err := s.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics:    map[structs.Topic][]string{structs.TopicScaling: {"*"}},
+		Namespace: "*",
+		Token:     root.SecretID,
+	})
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+
+	job, policy := mock.JobWithScalingPolicy()
+	job.TaskGroups[0].Count = 4
+	policy.Min, policy.Max = 1, 5
+	policy.Policy = map[string]interface{}{
+		"evaluation_interval": "100ms",
+		"cooldown":            "1h",
+		"check": []interface{}{map[string]interface{}{
+			"backlog": []interface{}{map[string]interface{}{
+				"metric": "reported.queue_depth", "strategy": "backlog", "target": 100,
+			}},
+			"fixed": []interface{}{map[string]interface{}{"strategy": "fixed-value", "value": 2}},
+		}},
+	}
+	var resp structs.JobRegisterResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Register", &structs.JobRegisterRequest{
+		Job:          job,
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace, AuthToken: root.SecretID},
+	}, &resp))
+
+	// Nothing was reported for the backlog: the fixed 2 does not lower the 4.
+	ev := nextScalingEvent(t, sub, structs.TypeScalingHeld, 10*time.Second)
+	must.NotNil(t, ev)
+	must.StrHasPrefix(t, "no data: held since", ev.Reason)
+	must.StrContains(t, ev.Reason, `check "backlog" has no value`)
+	must.Eq(t, int64(4), ev.Count)
+	must.Eq(t, int64(2), ev.DesiredCount)
+
+	stored, err := s.State().JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.Eq(t, 4, stored.TaskGroups[0].Count)
+}

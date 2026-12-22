@@ -776,3 +776,337 @@ func TestRunner_Evaluate_HeldEvent(t *testing.T) {
 	must.Eq(t, structs.TypeScalingHeld, events[2].typ)
 	must.StrContains(t, events[2].ev.Reason, "ended")
 }
+
+// voteSpec is a check of a policy with several checks: a source of its own
+// that gives value, or fails with err. The group of the tests asks for 8 and
+// runs 8, so a target-value check with the target 50 asks for
+// ceil(8 * value / 50).
+type voteSpec struct {
+	strategy string // default target-value
+	config   map[string]interface{}
+	group    string
+	onError  string
+	schedule map[string]interface{}
+
+	value float64
+	err   error
+}
+
+// votesHarness returns a harness whose policy has the checks, for a settled
+// group of 8 and the bounds 1 and 10.
+func votesHarness(t *testing.T, checks map[string]voteSpec, extra map[string]interface{}) *harness {
+	t.Helper()
+	apms := map[string]*fakeAPM{}
+	docs := map[string]map[string]interface{}{}
+	for name, c := range checks {
+		strategy, config := c.strategy, c.config
+		if strategy == "" {
+			strategy, config = plugins.InternalStrategyTargetValue, map[string]interface{}{"target": 50}
+		}
+		source, query := name, "q"
+		if strategy == plugins.InternalStrategyFixedValue {
+			source, query = "", ""
+		}
+		doc := aliasCheck(source, query, strategy, config)
+		if c.group != "" {
+			doc["group"] = c.group
+		}
+		if c.onError != "" {
+			doc["on_error"] = c.onError
+		}
+		if c.schedule != nil {
+			doc["schedule"] = []interface{}{c.schedule}
+		}
+		docs[name] = doc
+		apms[name] = &fakeAPM{value: c.value, err: c.err}
+	}
+	doc := aliasDoc(docs)
+	for k, v := range extra {
+		doc[k] = v
+	}
+	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, doc, nil)
+	for _, apm := range apms {
+		apm.clock = h.clock
+	}
+	aliasRunner(h, apms)
+	h.setCount(8)
+	aliasSetRunning(h, 8)
+	return h
+}
+
+// A check without a value may be the one that would keep the count: while it
+// is left out, the others raise the count or keep it, and never lower it.
+func TestRunner_Evaluate_MissingCheckNeverLowers(t *testing.T) {
+	ci.Parallel(t)
+
+	// 8 * 10/50 = 1.6: asks for 2. 8 * 60/50 = 9.6: asks for 10.
+	low, high, atTarget := voteSpec{value: 10}, voteSpec{value: 60}, voteSpec{value: 50}
+	noData := voteSpec{err: errNoUsage}
+	grouped := func(v voteSpec, group string) voteSpec {
+		v.group = group
+		return v
+	}
+
+	tests := []struct {
+		name            string
+		checks          map[string]voteSpec
+		expectedCounts  []any
+		expectedOutcome string
+		expectedHold    string
+		expectedCount   int64
+		expectedDir     string
+		// expectedMessage are parts of the message.
+		expectedMessage []string
+		expectedVotes   map[string]string
+	}{
+		{
+			name:            "without a missing check the count is lowered",
+			checks:          map[string]voteSpec{"app": low, "cpu": low},
+			expectedCounts:  []any{int64(2)},
+			expectedOutcome: OutcomeScaled,
+			expectedCount:   2,
+			expectedDir:     "down",
+			expectedVotes:   map[string]string{"app": "down", "cpu": "down"},
+		},
+		{
+			name:            "a lack of data holds the count",
+			checks:          map[string]voteSpec{"app": noData, "cpu": low},
+			expectedOutcome: OutcomeHeld,
+			expectedHold:    HoldNoData,
+			expectedCount:   2,
+			expectedDir:     "down",
+			expectedMessage: []string{`check "app" has no value`, errNoUsage.Error(), "not lowered"},
+			expectedVotes:   map[string]string{"app": checkNoData, "cpu": "down"},
+		},
+		{
+			name:            "a failed query holds the count",
+			checks:          map[string]voteSpec{"app": {err: errors.New("no answer")}, "cpu": low},
+			expectedOutcome: OutcomeHeld,
+			expectedHold:    HoldNoData,
+			expectedCount:   2,
+			expectedDir:     "down",
+			expectedMessage: []string{`check "app" has no value`, "no answer"},
+			expectedVotes:   map[string]string{"app": checkNoData, "cpu": "down"},
+		},
+		{
+			name:            "a source that warms up holds the count",
+			checks:          map[string]voteSpec{"app": {err: ErrInsufficientData}, "cpu": low},
+			expectedOutcome: OutcomeHeld,
+			expectedHold:    HoldNoData,
+			expectedCount:   2,
+			expectedDir:     "down",
+			expectedVotes:   map[string]string{"app": checkNoData, "cpu": "down"},
+		},
+		{
+			// A backlog of -1 is no backlog: the query answered, the
+			// strategy failed.
+			name: "a failed strategy holds the count",
+			checks: map[string]voteSpec{
+				"app": {strategy: "backlog", config: map[string]interface{}{"target": 50}, value: -1},
+				"cpu": low,
+			},
+			expectedOutcome: OutcomeHeld,
+			expectedHold:    HoldNoData,
+			expectedCount:   2,
+			expectedDir:     "down",
+			expectedMessage: []string{`check "app" has no value`, "the backlog -1"},
+			expectedVotes:   map[string]string{"app": checkNoData, "cpu": "down"},
+		},
+		{
+			name:            "the order of the checks does not matter",
+			checks:          map[string]voteSpec{"cpu": low, "zapp": noData},
+			expectedOutcome: OutcomeHeld,
+			expectedHold:    HoldNoData,
+			expectedCount:   2,
+			expectedDir:     "down",
+			expectedVotes:   map[string]string{"cpu": "down", "zapp": checkNoData},
+		},
+		{
+			name:            "every missing check is named",
+			checks:          map[string]voteSpec{"app": noData, "cpu": low, "lag": noData},
+			expectedOutcome: OutcomeHeld,
+			expectedHold:    HoldNoData,
+			expectedCount:   2,
+			expectedDir:     "down",
+			expectedMessage: []string{`check "app" has no value`, `check "lag" has no value`},
+			expectedVotes:   map[string]string{"app": checkNoData, "cpu": "down", "lag": checkNoData},
+		},
+		{
+			name:            "a missing check in the group of the one that lowers",
+			checks:          map[string]voteSpec{"app": grouped(noData, "g"), "cpu": grouped(low, "g")},
+			expectedOutcome: OutcomeHeld,
+			expectedHold:    HoldNoData,
+			expectedCount:   2,
+			expectedDir:     "down",
+			expectedVotes:   map[string]string{"app": checkNoData, "cpu": "down"},
+		},
+		{
+			name: "a missing check in another group",
+			checks: map[string]voteSpec{
+				"app": grouped(noData, "a"), "app2": grouped(low, "a"), "cpu": grouped(low, "b"),
+			},
+			expectedOutcome: OutcomeHeld,
+			expectedHold:    HoldNoData,
+			expectedCount:   2,
+			expectedDir:     "down",
+			expectedVotes:   map[string]string{"app": checkNoData, "app2": "down", "cpu": "down"},
+		},
+		{
+			// The value of the other check could be one that keeps the 8, as
+			// "none" and "up" of a check with a value win over a fixed count.
+			name: "a fixed value does not lower either",
+			checks: map[string]voteSpec{
+				"app":   noData,
+				"fixed": {strategy: plugins.InternalStrategyFixedValue, config: map[string]interface{}{"value": 3}},
+			},
+			expectedOutcome: OutcomeHeld,
+			expectedHold:    HoldNoData,
+			expectedCount:   3,
+			expectedDir:     "down",
+			expectedVotes:   map[string]string{"app": checkNoData, "fixed": "down"},
+		},
+		{
+			name: "a fixed value raises",
+			checks: map[string]voteSpec{
+				"app":   noData,
+				"fixed": {strategy: plugins.InternalStrategyFixedValue, config: map[string]interface{}{"value": 9}},
+			},
+			expectedCounts:  []any{int64(9)},
+			expectedOutcome: OutcomeScaled,
+			expectedCount:   9,
+			expectedDir:     "up",
+			expectedVotes:   map[string]string{"app": checkNoData, "fixed": "up"},
+		},
+		{
+			name:            "the others raise the count",
+			checks:          map[string]voteSpec{"app": noData, "cpu": high},
+			expectedCounts:  []any{int64(10)},
+			expectedOutcome: OutcomeScaled,
+			expectedCount:   10,
+			expectedDir:     "up",
+			expectedVotes:   map[string]string{"app": checkNoData, "cpu": "up"},
+		},
+		{
+			name:            "the others keep the count: nothing is held",
+			checks:          map[string]voteSpec{"app": noData, "cpu": atTarget},
+			expectedOutcome: OutcomeNone,
+			expectedDir:     "none",
+			expectedVotes:   map[string]string{"app": checkNoData, "cpu": "none"},
+		},
+		{
+			// The clock of the harness stands at 22:13:20.
+			name: "a check outside its schedule is not missing",
+			checks: map[string]voteSpec{
+				"app": {err: errNoUsage, schedule: map[string]interface{}{"start": "0 8 * * *", "duration": "1h"}},
+				"cpu": low,
+			},
+			expectedCounts:  []any{int64(2)},
+			expectedOutcome: OutcomeScaled,
+			expectedCount:   2,
+			expectedDir:     "down",
+			expectedVotes:   map[string]string{"cpu": "down"},
+		},
+		{
+			name: "fail stops the evaluation, also for a scale up",
+			checks: map[string]voteSpec{
+				"app": {err: errNoUsage, onError: structs.ScalingOnErrorFail}, "cpu": high,
+			},
+			expectedOutcome: OutcomeError,
+			expectedDir:     "none",
+			expectedVotes:   map[string]string{"app": checkNoData},
+		},
+		{
+			name:            "no check has a value",
+			checks:          map[string]voteSpec{"app": noData, "cpu": noData},
+			expectedOutcome: OutcomeHeld,
+			expectedHold:    HoldNoData,
+			expectedDir:     "none",
+			expectedMessage: []string{"no check has a value"},
+			expectedVotes:   map[string]string{"app": checkNoData, "cpu": checkNoData},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := votesHarness(t, tt.checks, nil)
+			err := h.evaluate()
+			if tt.expectedOutcome == OutcomeError {
+				must.Error(t, err)
+			} else {
+				must.NoError(t, err)
+			}
+			must.Eq(t, tt.expectedCounts, aliasCounts(h))
+
+			status := aliasStatus(h)
+			must.NotNil(t, status)
+			must.Eq(t, tt.expectedOutcome, status.Outcome, must.Sprintf("status %+v", status))
+			must.Eq(t, tt.expectedHold, status.HoldReason)
+			must.Eq(t, tt.expectedCount, status.Count)
+			must.Eq(t, tt.expectedDir, status.Direction)
+			for _, part := range tt.expectedMessage {
+				must.StrContains(t, status.Message, part)
+			}
+			votes := map[string]string{}
+			for _, check := range status.Checks {
+				votes[check.Name] = check.Direction
+			}
+			// The checks after one that ends the evaluation are not run.
+			must.Eq(t, tt.expectedVotes, votes)
+		})
+	}
+}
+
+// A deployment that allows scale ups only is named before the missing check,
+// and the missing check before the settling: it is what the operator has to
+// look at, and the settling ends by itself.
+func TestRunner_Evaluate_MissingCheckAndOtherHolds(t *testing.T) {
+	ci.Parallel(t)
+	checks := map[string]voteSpec{"app": {err: errNoUsage}, "cpu": {value: 10}}
+
+	h := votesHarness(t, checks, nil)
+	h.startDeployment(false)
+	must.NoError(t, h.evaluate())
+	must.Eq(t, HoldDeployment, aliasStatus(h).HoldReason)
+
+	h = votesHarness(t, checks, nil)
+	h.setCount(9)
+	must.NoError(t, h.evaluate())
+	must.Eq(t, HoldNoData, aliasStatus(h).HoldReason)
+	must.SliceEmpty(t, aliasCounts(h))
+}
+
+// The hold of a missing check is told by the ScalingHeld event after
+// hold_warn, with the check in its reason, and ends with the value.
+func TestRunner_Evaluate_MissingCheckHeldEvent(t *testing.T) {
+	ci.Parallel(t)
+
+	rec := &eventRecorder{}
+	h := votesHarness(t, map[string]voteSpec{"app": {err: errNoUsage}, "cpu": {value: 10}}, nil)
+	h.cfg.HoldWarn = time.Minute
+	h.deps.PublishEvent = rec.publish
+	app := &fakeAPM{clock: h.clock, err: errNoUsage}
+	aliasRunner(h, map[string]*fakeAPM{"app": app, "cpu": {clock: h.clock, value: 10}})
+
+	for range 7 {
+		must.NoError(t, h.evaluate())
+		h.clock.Advance(simStep)
+	}
+	events := rec.list()
+	must.Len(t, 2, events)
+	must.Eq(t, structs.TypeScalingCheckNoData, events[0].typ)
+	must.Eq(t, "app", events[0].ev.Check)
+	must.Eq(t, structs.TypeScalingHeld, events[1].typ)
+	must.StrHasPrefix(t, HoldNoData+": held since", events[1].ev.Reason)
+	must.StrContains(t, events[1].ev.Reason, `check "app" has no value`)
+	must.Eq(t, int64(8), events[1].ev.Count)
+	must.Eq(t, int64(2), events[1].ev.DesiredCount)
+
+	app.err, app.value = nil, 10
+	must.NoError(t, h.evaluate())
+	must.Eq(t, []any{int64(2)}, aliasCounts(h))
+	events = rec.list()
+	must.Len(t, 4, events)
+	must.Eq(t, structs.TypeScalingDecision, events[2].typ)
+	must.Eq(t, structs.TypeScalingHeld, events[3].typ)
+	must.StrContains(t, events[3].ev.Reason, "ended")
+}

@@ -276,6 +276,8 @@ BUG FIXES:
 
 * oidc: An OIDC login checks the `iss` parameter of the authorization response (RFC 9207) against the issuer of the provider. `norca login` and the UI pass it on.
 
+* scaling: A check of a policy of the built-in autoscaler that has no value no longer lets the other checks lower the count. With `on_check_error = "ignore"` (the default) a check whose source or strategy fails is left out as before, but until it has a value again the other checks only raise the count or keep it; a count above `max` still comes down to `max`. The policy is held with the reason `no data`, and its message names the check and the error. Before, an application that was too loaded to answer could lose most of its instances to a CPU check with a low value. A query that gives no result while there is nothing to measure now keeps the count up: give it a value for that case, such as `or vector(0)` in PromQL. A check whose strategy fails shows as `no data` in the status, no longer as `none`.
+
 * scaling: Writing a scaling event no longer changes state snapshots.
 
 * scheduler: The rebalancer also drains in units (a node pool in a datacenter) of more than a few nodes. Before, `min_improvement` was compared with the drop of the fragmentation of the whole unit, which one drain changes less the more nodes the unit has, so with the default `0.1` larger units were skipped with `low_improvement` in every pass. See the new meaning of `min_improvement` under BREAKING CHANGES; `would_grow` now means that the largest free block of CPU or of memory would shrink.

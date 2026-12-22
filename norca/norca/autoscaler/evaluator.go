@@ -58,6 +58,11 @@ type compiledPolicy struct {
 	scaleDuringDeployment string
 }
 
+// isNodeGroup reports whether the policy was derived from a node group.
+func (c *compiledPolicy) isNodeGroup() bool {
+	return strings.HasPrefix(c.policy.ID, nodeGroupPolicyPrefix)
+}
+
 // policyHandle is the scheduling state of one policy. It is owned by the
 // runner loop.
 type policyHandle struct {
@@ -494,6 +499,22 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 		return nil
 	}
 
+	// A check without a result may be the one that would keep the count: the
+	// others raise it or keep it, but do not lower it, unless it is above the
+	// maximum of the policy, and then only to the maximum. The checks of a
+	// node group lower nothing anyway (below).
+	missing := eval.missingChecks()
+	if action.Direction == sdk.ScaleDirectionDown && missing != "" && !c.isNodeGroup() {
+		if t.desired <= c.policy.Max {
+			logger.Debug("skipping scale down, a check has no value", "missing", missing)
+			eval.held(HoldNoData, "the count is not lowered: "+missing)
+			return nil
+		}
+		action.Count = c.policy.Max
+		action.Reason = "lowered to the maximum of the policy and not further: " + missing
+		eval.Count = action.Count
+	}
+
 	// A target that is not settled is not scaled down: what it shows is the
 	// load on fewer instances than it will have, and the capacity is coming
 	// (back). The hold ends with the settle timeout, so that a count that
@@ -523,7 +544,7 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 
 	// A node group is lowered only by its scale_down block (scaledown.go),
 	// which keeps the protections of a scale down; its checks only raise it.
-	if action.Direction == sdk.ScaleDirectionDown && strings.HasPrefix(c.policy.ID, nodeGroupPolicyPrefix) {
+	if action.Direction == sdk.ScaleDirectionDown && c.isNodeGroup() {
 		logger.Debug("skipping scaling, a node group is lowered by its scale_down block only")
 		eval.held(HoldNodeGroup, "")
 		return nil
@@ -583,14 +604,22 @@ func (r *runner) calculateNewCount(ctx context.Context, c *compiledPolicy, pop p
 
 	for _, ch := range c.checkRunners {
 		action, reading, err := ch.runCheckAndCapCount(ctx, pop, queryCache)
+		var skipped *skippedCheckError
 		switch {
 		case errors.Is(err, errCheckOutsideSchedule):
 			continue
-		case errors.Is(err, errCheckSkipped):
-			// Its source gave no value and the check is set to be left out.
-			// Only a lack of data is told as no data: a failed query or a
-			// source that is still warming up is not.
-			entry := CheckEvaluation{Name: ch.name(), Direction: checkNoData}
+		case errors.As(err, &skipped):
+			// Its source gave no value, or its strategy could do nothing with
+			// it, and the check is set to be left out. Only a lack of data is
+			// told as no data: a failed query or a source that is still
+			// warming up is not.
+			entry := CheckEvaluation{
+				Name:       ch.name(),
+				Value:      reading.value,
+				HasValue:   reading.isSet,
+				Direction:  checkNoData,
+				SkippedFor: skipped.cause.Error(),
+			}
 			if isNoData(err) {
 				entry.NoDataReason = ch.noDataReason()
 			}
@@ -626,11 +655,8 @@ func (r *runner) calculateNewCount(ctx context.Context, c *compiledPolicy, pop p
 	if winner.handler == nil || winner.action == nil {
 		// No check voted. When that is because none had a value, the
 		// policy is held, not content.
-		for _, check := range eval.Checks {
-			if check.Direction == checkNoData {
-				eval.held(HoldNoData, "no check has a value")
-				break
-			}
+		if missing := eval.missingChecks(); missing != "" {
+			eval.held(HoldNoData, "no check has a value: "+missing)
 		}
 		return sdk.ScalingAction{}, "", nil
 	}

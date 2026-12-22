@@ -31,10 +31,20 @@ import (
 // evaluation.
 var errCheckOutsideSchedule = errors.New("check is not within defined schedule")
 
-// errCheckSkipped signals that the metrics of a check could not be queried
-// and the check is configured to ignore errors. Like errCheckOutsideSchedule,
-// the check is left out of the winner selection.
-var errCheckSkipped = errors.New("check skipped after a query error")
+// skippedCheckError signals that a check gave no result, because its source
+// gave no value or its strategy failed, and that it is configured to ignore
+// errors. Like with errCheckOutsideSchedule the check is left out of the
+// winner selection, but it is missing there: while it is, the others do not
+// lower the count (see evaluatePolicy).
+type skippedCheckError struct {
+	// cause is why the check gave no result; only a lack of data is no data
+	// (isNoData).
+	cause error
+}
+
+func (e *skippedCheckError) Error() string { return "check skipped: " + e.cause.Error() }
+
+func (e *skippedCheckError) Unwrap() error { return e.cause }
 
 type CheckRunnerConfig struct {
 	// Log is the logger to use for logging.
@@ -164,7 +174,9 @@ func (ch *checkRunner) ensureCompiledSchedule() error {
 }
 
 // getNewCountFromStrategy runs the strategy for one check and returns a
-// scaling action, applying check-level and policy-level error handling.
+// scaling action, applying check-level and policy-level error handling: a
+// strategy that failed ends the evaluation or leaves the check out, as a
+// failed query does.
 func (ch *checkRunner) getNewCountFromStrategy(ctx context.Context, count int64,
 	metrics sdk.TimestampedMetrics) (sdk.ScalingAction, error) {
 	ch.log.Debug("calculating new count", "desired_count", count)
@@ -177,13 +189,13 @@ func (ch *checkRunner) getNewCountFromStrategy(ctx context.Context, count int64,
 
 		// Use recognized check-level on_error values first.
 		// For unset or unrecognized values, fall back to policy on_check_error.
-		if ch.failOnError() {
+		if ctx.Err() != nil || ch.failOnError() {
 			return sdk.ScalingAction{}, err
 		}
 
 		// Non-fatal fallback path: skip this check result and continue evaluating
 		// the remaining checks in the policy.
-		return sdk.ScalingAction{}, nil
+		return sdk.ScalingAction{}, &skippedCheckError{cause: err}
 	}
 
 	return a, nil
@@ -390,7 +402,8 @@ type checkReading struct {
 // also returns the value the check read, for the evaluation status.
 //
 // The method returns errCheckOutsideSchedule when the check is outside its
-// schedule window; the caller should skip this check and continue. Any other
+// schedule window, and a skippedCheckError when it gave no result and is set
+// to ignore errors; the caller should skip this check and continue. Any other
 // error, including context errors, should abort the evaluation.
 func (ch *checkRunner) runCheckAndCapCount(ctx context.Context, pop population, cache *queryMetricsCache) (sdk.ScalingAction, checkReading, error) {
 	ch.log.Debug("received policy check for evaluation")
@@ -414,8 +427,7 @@ func (ch *checkRunner) runCheckAndCapCount(ctx context.Context, pop population, 
 		if err != nil {
 			if ctx.Err() == nil && !ch.failOnError() {
 				ch.log.Warn("failed to query source, ignoring check", "error", err)
-				// The cause stays in the chain: only a lack of data is no data.
-				return sdk.ScalingAction{}, reading, fmt.Errorf("%w: %w", errCheckSkipped, err)
+				return sdk.ScalingAction{}, reading, &skippedCheckError{cause: err}
 			}
 			return sdk.ScalingAction{}, reading, fmt.Errorf("failed to query source: %w", err)
 		}

@@ -59,7 +59,8 @@ type ScalingPolicy struct {
 	// OnCheckError defines how errors are handled by the Autoscaler when
 	// running the policy checks. Possible values are "ignore" or "fail".
 	//
-	// If "ignore" the policy evaluation will continue even if a check fails.
+	// If "ignore" the policy evaluation will continue even if a check fails:
+	// the other checks may raise the count or keep it, not lower it.
 	// If "fail" the the entire policy evaluation will stop and no action will
 	// be taken.
 	OnCheckError string
@@ -196,7 +197,8 @@ type ScalingPolicyCheck struct {
 	// policy `on_check_error` value will be used.
 	//
 	// If "ignore" the check is not considered when calculating the final
-	// scaling action result.
+	// scaling action result, but while it is left out the count is not
+	// lowered.
 	// If "fail" the the entire policy evaluation will stop and no action will
 	// be taken.
 	OnError string

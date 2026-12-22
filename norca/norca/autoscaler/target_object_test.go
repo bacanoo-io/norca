@@ -543,3 +543,50 @@ func TestAutoscaler_ObjectReportedSeededNoNoData(t *testing.T) {
 	must.Len(t, 1, reqs)
 	must.Eq(t, int64(6), reqs[0].Replicas)
 }
+
+// A policy of a custom object with a check without a value keeps the scale of
+// the object, as for a task group; a scale over the maximum still comes down
+// to the maximum, and no further.
+func TestAutoscaler_ObjectTargetMissingCheck(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tt := range []struct {
+		name     string
+		replicas float64
+		value    float64 // of the check with a value, against a target of 50
+		expected []int64
+		hold     string
+	}{
+		// 8 * 10/50 = 1.6, so 2.
+		{name: "held", replicas: 8, value: 10, hold: HoldNoData},
+		// 8 * 60/50 = 9.6, so 10.
+		{name: "raised", replicas: 8, value: 60, expected: []int64{10}},
+		// 14 * 10/50 = 2.8, so 3; the maximum is 10.
+		{name: "over the maximum", replicas: 14, value: 10, expected: []int64{10}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := objectTargetDoc("billing")
+			checks := doc["check"].([]interface{})
+			doc["check"] = append(checks, map[string]interface{}{
+				"lag": []interface{}{aliasCheck("lag", "q", "target-value", map[string]interface{}{"target": 5})},
+			})
+			h, objects := newObjectHarnessDoc(t, doc)
+			obj, err := h.store.CustomObjectByName(nil, "db.example.com", "PostgresCluster", h.job.Namespace, "billing")
+			must.NoError(t, err)
+			obj = obj.Copy()
+			obj.Spec["replicas"] = tt.replicas
+			obj.Status = map[string]any{"readyReplicas": tt.replicas}
+			must.NoError(t, h.store.UpsertCustomObject(structs.MsgTypeTestSetup, 4100, obj, obj.ModifyIndex))
+			h.apm.value = tt.value
+			aliasRunner(h, map[string]*fakeAPM{"lag": {clock: h.clock, err: errNoUsage}})
+
+			must.NoError(t, h.evaluate())
+			var got []int64
+			for _, r := range objects.requests() {
+				got = append(got, r.Replicas)
+			}
+			must.Eq(t, tt.expected, got)
+			must.Eq(t, tt.hold, aliasStatus(h).HoldReason, must.Sprintf("status %+v", aliasStatus(h)))
+		})
+	}
+}
