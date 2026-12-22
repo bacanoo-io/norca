@@ -120,10 +120,11 @@ type fakeSimulation struct {
 	// onCheck, when set, runs in every On.
 	onCheck func()
 
-	alloc  string // the allocation of the last Begin
-	moved  bool   // whether it was placed: its check is not valid any more
-	checks []Move // the calls of On
-	placed []Move // the calls of Place
+	alloc   string   // the allocation of the last Begin, or the key of the work of BeginGroup
+	moved   bool     // whether it was placed: its check is not valid any more
+	checks  []Move   // the calls of On
+	placed  []Move   // the calls of Place
+	vacated []string // the allocations of Vacate
 }
 
 // use makes the simulation that of p.
@@ -135,6 +136,17 @@ func (f *fakeSimulation) use(p *Planner) *Planner {
 func (f *fakeSimulation) Begin(a *Alloc) error {
 	f.alloc, f.moved = a.ID, false
 	return f.begin[a.ID]
+}
+
+func (f *fakeSimulation) BeginGroup(w *BlockedWork) error {
+	f.alloc, f.moved = w.Key(), false
+	return f.begin[f.alloc]
+}
+
+func (f *fakeSimulation) Vacate(allocs ...*Alloc) {
+	for _, a := range allocs {
+		f.vacated = append(f.vacated, a.ID)
+	}
 }
 
 func (f *fakeSimulation) Current() (scheduler.Placement, error) {

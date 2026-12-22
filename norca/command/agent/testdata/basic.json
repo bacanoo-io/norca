@@ -287,7 +287,8 @@
         "min_pool_nodes": 4,
         "cancel_on_blocked_evals": false,
         "after_drain": "ineligible",
-        "scope": "region"
+        "scope": "region",
+        "trigger": "fragmentation"
       },
       "raft_multiplier": 4,
       "redundancy_zone": "foo",

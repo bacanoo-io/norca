@@ -33,6 +33,7 @@ func TestConfig_Defaults(t *testing.T) {
 		CancelOnBlockedEvals:    true,
 		AfterDrain:              AfterDrainEligible,
 		Scope:                   ScopeDatacenter,
+		Trigger:                 TriggerFragmentation,
 	}, c)
 	must.NoError(t, c.Validate())
 
@@ -70,6 +71,8 @@ func TestConfig_Validate(t *testing.T) {
 		{"min_pool_nodes", func(c *Config) { c.MinPoolNodes = 1 }, `rebalancer.min_pool_nodes must be at least 2, not 1`},
 		{"after_drain", func(c *Config) { c.AfterDrain = "delete" }, `rebalancer.after_drain must be "eligible" or "ineligible", not "delete"`},
 		{"scope", func(c *Config) { c.Scope = "zone" }, `rebalancer.scope must be "datacenter" or "region", not "zone"`},
+		{"trigger", func(c *Config) { c.Trigger = "always" }, `rebalancer.trigger must be "fragmentation" or "blocked", not "always"`},
+		{"trigger with after_drain", func(c *Config) { c.Trigger, c.AfterDrain = TriggerBlocked, AfterDrainIneligible }, `rebalancer.after_drain must be "eligible" with rebalancer.trigger = "blocked"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -89,6 +92,15 @@ func TestConfig_Validate(t *testing.T) {
 		must.NoError(t, c.Validate())
 	}
 
+	for _, c := range []*Config{
+		{Trigger: TriggerBlocked, AfterDrain: AfterDrainEligible},
+		{Trigger: TriggerFragmentation, AfterDrain: AfterDrainIneligible},
+	} {
+		valid := DefaultConfig()
+		valid.Trigger, valid.AfterDrain = c.Trigger, c.AfterDrain
+		must.NoError(t, valid.Validate())
+	}
+
 	// Several faults are listed in the order of the table, every time.
 	for range 20 {
 		c := DefaultConfig()
@@ -98,12 +110,14 @@ func TestConfig_Validate(t *testing.T) {
 		c.MaxCandidateUtilization = c.MaxTargetUtilization
 		c.MaxScoreLoss = -1
 		c.NodeCooldown = -time.Second
+		c.Trigger = "always"
 		err := c.Validate()
 		must.EqError(t, err, "rebalancer.interval must be greater than 0, not 0s\n"+
 			"rebalancer.max_candidate_utilization must be less than rebalancer.max_target_utilization, not 0.85 >= 0.85\n"+
 			"rebalancer.max_score_loss must be a number of at least 0, not -1\n"+
 			"rebalancer.node_cooldown must not be negative, not -1s\n"+
 			"rebalancer.min_pool_nodes must be at least 2, not 0\n"+
-			`rebalancer.scope must be "datacenter" or "region", not "zone"`)
+			`rebalancer.scope must be "datacenter" or "region", not "zone"`+"\n"+
+			`rebalancer.trigger must be "fragmentation" or "blocked", not "always"`)
 	}
 }

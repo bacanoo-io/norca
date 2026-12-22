@@ -163,6 +163,7 @@ var basicConfig = &Config{
 			CancelOnBlockedEvals:    pointer.Of(false),
 			AfterDrain:              "ineligible",
 			Scope:                   "region",
+			Trigger:                 "fragmentation",
 		},
 		ServerJoin: &ServerJoin{
 			RetryJoin:        []string{"1.1.1.1", "2.2.2.2"},

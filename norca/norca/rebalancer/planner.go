@@ -125,10 +125,21 @@ type Simulation interface {
 	// Place moves the allocation of Begin to the node of p, a feasible
 	// answer of On.
 	Place(p scheduler.Placement)
+
+	// BeginGroup starts the checks of one more allocation of the group of w,
+	// the one the scheduler would try first, on top of the placements so far.
+	// On answers for it then. It returns scheduler.ErrNoPlacement or
+	// scheduler.ErrNotCurrentVersion when the scheduler has nothing to place
+	// for the group.
+	BeginGroup(w *BlockedWork) error
+
+	// Vacate takes the allocations off their node without a target. The group
+	// of BeginGroup must not have one of them.
+	Vacate(allocs ...*Alloc)
 }
 
-// countedSimulation counts the checks of a simulation on budget, each Begin and
-// Current as beginChecks.
+// countedSimulation counts the checks of a simulation on budget, each Begin,
+// BeginGroup and Current as beginChecks.
 type countedSimulation struct {
 	Simulation
 	budget *Budget
@@ -138,6 +149,12 @@ type countedSimulation struct {
 func (s *countedSimulation) Begin(a *Alloc) error {
 	s.budget.spend(beginChecks)
 	return s.Simulation.Begin(a)
+}
+
+// BeginGroup implements Simulation.
+func (s *countedSimulation) BeginGroup(w *BlockedWork) error {
+	s.budget.spend(beginChecks)
+	return s.Simulation.BeginGroup(w)
 }
 
 // Current implements Simulation.
@@ -202,6 +219,10 @@ type Plan struct {
 	// Hints maps an allocation ID to the datacenter the drainer holds its
 	// replacement in. The planner expects it; the controller writes none.
 	Hints map[string]string
+
+	// Work is the blocked work the drained node has room for, one of
+	// Planner.Blocked; nil with TriggerFragmentation and for a manual move.
+	Work *BlockedWork
 }
 
 // Skip is a unit or a node the planner made no plan for, and why. NodeID is
@@ -227,8 +248,12 @@ type Skip struct {
 type Planner struct {
 	Config *Config
 
-	// NewSimulation starts the simulation of one drain. Nil checks CPU and
-	// memory only.
+	// Blocked is View.Blocked, the work a drain is started for with
+	// TriggerBlocked.
+	Blocked []*BlockedWork
+
+	// NewSimulation starts a simulation on the state of the unit. Nil checks CPU
+	// and memory only, and then nothing is drained with TriggerBlocked.
 	NewSimulation func() Simulation
 
 	// Budget are the scheduler checks Plan may use, shared by the units of a
@@ -254,10 +279,29 @@ func (p *Planner) newSimulation() Simulation {
 	return p.NewSimulation()
 }
 
-// Plan returns the drain of the first candidate of u that is accepted, or
-// nil, and the skips: the unit below the threshold, then the nodes that are
-// no candidate by node ID, then the refused candidates in their order: the
-// least used first, those of Last after the others.
+// unitPlan is what Planner.search found in a unit.
+type unitPlan struct {
+	// plan is the drain, nil for none.
+	plan *Plan
+
+	skips []Skip
+
+	// passed are the IDs of the candidates that had their checks and are neither
+	// planned nor refused: they make no room for work that comes before, or as
+	// early as, that of the plan. Only with TriggerBlocked.
+	passed []string
+}
+
+// Plan returns the drain of a node of u, or nil, and the skips: the unit when
+// nothing in it is worth a drain, then the nodes that are no candidate by node
+// ID, then the refused candidates in their order: the least used first, those of
+// Last after the others.
+//
+// The plan is that of the first candidate that is accepted. With TriggerBlocked
+// it is the one for the work that comes first in Blocked, of several candidates
+// that make room for it the first. The search ends at a candidate no later one
+// can beat, and the candidates after it have no skip, as those before it that
+// make room only for later work.
 //
 // A candidate whose drain improves too little is refused before any
 // simulation. The others are first checked by CPU and memory only, which is
@@ -265,16 +309,51 @@ func (p *Planner) newSimulation() Simulation {
 // when Budget is used up are skipped with KindSimulationLimit, and so are those
 // HoldLast holds back. An error is that of ctx or of a read of the state.
 func (p *Planner) Plan(ctx context.Context, u *Unit) (*Plan, []Skip, error) {
-	skip := func(n *Node, kind SkipKind, reason string) Skip {
-		s := Skip{NodePool: u.Pool, Datacenter: u.Datacenter, Kind: kind, Reason: reason}
+	found, err := p.search(ctx, u)
+	if err != nil {
+		return nil, nil, err
+	}
+	return found.plan, found.skips, nil
+}
+
+// search is Plan.
+func (p *Planner) search(ctx context.Context, u *Unit) (*unitPlan, error) {
+	found := &unitPlan{}
+	skip := func(n *Node, refusal Refusal, simulated bool) {
+		s := Skip{NodePool: u.Pool, Datacenter: u.Datacenter, Kind: refusal.Kind, Reason: refusal.Reason, Simulated: simulated}
 		if n != nil {
 			s.NodeID, s.NodeName = n.ID, n.Name
 		}
-		return s
+		found.skips = append(found.skips, s)
 	}
 
-	if f := Fragmentation(u.Nodes).Max(); f < p.Config.FragmentationThreshold {
-		return nil, []Skip{skip(nil, KindBelowThreshold, fmt.Sprintf("fragmentation %.3f below threshold %.3f", f, p.Config.FragmentationThreshold))}, nil
+	budget := cmp.Or(p.Budget, newBudget(0, 0))
+	budget.startUnit()
+	newSimulation := func() Simulation {
+		return &countedSimulation{Simulation: p.NewSimulation(), budget: budget}
+	}
+	// limit is why the next candidate may not start its scheduler checks. What
+	// the check of the works uses does not count for the first one.
+	limit := budget.refusal()
+
+	var works []*BlockedWork
+	if p.forBlockedWork() {
+		if p.NewSimulation != nil {
+			works = p.unitWork(u)
+			if len(works) > 0 && !limit.Refused() {
+				var err error
+				if works, err = waitingWork(ctx, newSimulation(), u, works); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if len(works) == 0 {
+			skip(nil, Refusal{KindNoBlockedWork, reasonNoBlockedWork}, false)
+			return found, nil
+		}
+	} else if f := Fragmentation(u.Nodes).Max(); f < p.Config.FragmentationThreshold {
+		skip(nil, Refusal{KindBelowThreshold, fmt.Sprintf("fragmentation %.3f below threshold %.3f", f, p.Config.FragmentationThreshold)}, false)
+		return found, nil
 	}
 
 	nodes := slices.Clone(u.Nodes)
@@ -286,10 +365,9 @@ func (p *Planner) Plan(ctx context.Context, u *Unit) (*Plan, []Skip, error) {
 		last        int // 1 for a node of Last
 	}
 	var candidates []candidate
-	var skips []Skip
 	for _, n := range nodes {
 		if kind, reason := p.candidacy(n); kind != "" {
-			skips = append(skips, skip(n, kind, reason))
+			skip(n, Refusal{kind, reason}, false)
 			continue
 		}
 		c := candidate{node: n, utilization: utilization(n)}
@@ -307,14 +385,12 @@ func (p *Planner) Plan(ctx context.Context, u *Unit) (*Plan, []Skip, error) {
 	})
 
 	largest := LargestFree(u.Nodes)
-	budget := cmp.Or(p.Budget, newBudget(0, 0))
-	budget.startUnit()
 	checked := false // a candidate that is not of Last
 	for _, c := range candidates {
 		// evaluate would refuse it too, after the simulation. In a unit with
 		// nothing to gain that is one simulation over all nodes per candidate.
 		if refusal := p.lowImprovement(p.improvement(largest, c.node)); refusal.Refused() {
-			skips = append(skips, skip(c.node, refusal.Kind, refusal.Reason))
+			skip(c.node, refusal, false)
 			continue
 		}
 
@@ -323,39 +399,53 @@ func (p *Planner) Plan(ctx context.Context, u *Unit) (*Plan, []Skip, error) {
 		// may spread the allocations over other targets, where the last one
 		// still fits or the largest free block stays. That errs on the safe
 		// side: a node is left alone, none is drained without the full check.
-		plan, refusal, err := p.evaluate(ctx, u, c.node, nil)
+		plan, refusal, err := p.evaluate(ctx, u, c.node, nil, nil)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if refusal.Refused() {
-			skips = append(skips, skip(c.node, refusal.Kind, refusal.Reason))
+			skip(c.node, refusal, false)
 			continue
 		}
 		if p.NewSimulation == nil {
-			return plan, skips, nil
+			found.plan = plan
+			return found, nil
 		}
 
-		if refusal := budget.refusal(); refusal.Refused() {
-			skips = append(skips, skip(c.node, refusal.Kind, refusal.Reason))
+		if limit.Refused() {
+			skip(c.node, limit, false)
 			continue
 		}
 		if p.HoldLast && checked && c.last == 1 {
-			skips = append(skips, skip(c.node, KindSimulationLimit, reasonTurnWaits))
+			skip(c.node, Refusal{KindSimulationLimit, reasonTurnWaits}, false)
 			continue
 		}
 		checked = checked || c.last == 0
-		plan, refusal, err = p.evaluate(ctx, u, c.node, &countedSimulation{Simulation: p.NewSimulation(), budget: budget})
+		plan, refusal, err = p.evaluate(ctx, u, c.node, newSimulation, works)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		if !refusal.Refused() {
-			return plan, skips, nil
+		limit = budget.refusal()
+
+		switch {
+		case !refusal.Refused():
+			if found.plan != nil {
+				found.passed = append(found.passed, found.plan.NodeID)
+			}
+			found.plan = plan
+			if plan.Work == nil || plan.Work == works[0] {
+				return found, nil
+			}
+			// Only room for earlier work beats the plan.
+			works = works[:slices.Index(works, plan.Work)]
+		case found.plan != nil && refusal.Kind == KindBlockedWorkNoFit:
+			// It was asked about the earlier work only.
+			found.passed = append(found.passed, c.node.ID)
+		default:
+			skip(c.node, refusal, true)
 		}
-		s := skip(c.node, refusal.Kind, refusal.Reason)
-		s.Simulated = true
-		skips = append(skips, s)
 	}
-	return nil, skips, nil
+	return found, nil
 }
 
 // candidacy returns the kind and the text of why n is no candidate, an empty
@@ -399,12 +489,51 @@ func notCandidateRefusal(n *Node) (SkipKind, string) {
 //
 // max_score_loss is about each allocation by itself: the gain of one does not
 // pay for the loss of another. An allocation without scores loses nothing.
+//
+// With TriggerBlocked a drain is worth it for the blocked work it makes room for
+// (Plan.Work), and neither KindLowImprovement nor KindWouldGrow applies. The work
+// must fit on the drained node by every check of the scheduler, after the
+// simulated moves; otherwise the refusal is KindBlockedWorkNoFit. It comes
+// without a plan when the work would not fit even without a look at where the
+// allocations of the node go. When no work waits for room in u, the refusal is
+// KindNoBlockedWork, with a nil plan. An allocation of a group that is blocked
+// must not run on candidate: that is KindBlockedGroup, one of the checks of the
+// candidacy.
 func (p *Planner) Evaluate(ctx context.Context, u *Unit, candidate *Node) (*Plan, Refusal, error) {
-	return p.evaluate(ctx, u, candidate, p.newSimulation())
+	if !p.forBlockedWork() {
+		return p.evaluate(ctx, u, candidate, p.NewSimulation, nil)
+	}
+	if p.NewSimulation == nil {
+		return nil, Refusal{KindNoBlockedWork, reasonNoBlockedWork}, nil
+	}
+	works, err := waitingWork(ctx, p.NewSimulation(), u, p.unitWork(u))
+	if err != nil {
+		return nil, Refusal{}, err
+	}
+	return p.evaluate(ctx, u, candidate, p.NewSimulation, works)
 }
 
-// evaluate is Evaluate with sim, nil to check CPU and memory only.
-func (p *Planner) evaluate(ctx context.Context, u *Unit, candidate *Node, sim Simulation) (*Plan, Refusal, error) {
+// evaluate is Evaluate with the simulations of newSimulation, for works, the
+// blocked work that waits for room in u. Without newSimulation it checks CPU and
+// memory only, and no work.
+func (p *Planner) evaluate(ctx context.Context, u *Unit, candidate *Node, newSimulation func() Simulation, works []*BlockedWork) (*Plan, Refusal, error) {
+	var sim Simulation
+	forWork := false
+	if newSimulation != nil {
+		sim, forWork = newSimulation(), p.forBlockedWork()
+	}
+	if forWork {
+		// Most work that will not fit is found here, without the simulation of
+		// the drain.
+		vacated := newSimulation()
+		vacated.Vacate(candidate.moving()...)
+		var refusal Refusal
+		var err error
+		if works, refusal, err = roomFor(ctx, vacated, candidate, works, len(works)); err != nil || refusal.Refused() {
+			return nil, refusal, err
+		}
+	}
+
 	d, refusal, err := p.simulate(ctx, u, candidate, sim)
 	if err != nil || refusal.Refused() {
 		return nil, refusal, err
@@ -412,14 +541,26 @@ func (p *Planner) evaluate(ctx context.Context, u *Unit, candidate *Node, sim Si
 	if refusal := p.lowImprovement(d.plan.Improvement); refusal.Refused() {
 		return d.plan, refusal, nil
 	}
-	if d.after.CPU < d.before.CPU {
-		return d.plan, Refusal{KindWouldGrow, "the largest free block of CPU would shrink"}, nil
-	}
-	if d.after.MemoryMB < d.before.MemoryMB {
-		return d.plan, Refusal{KindWouldGrow, "the largest free block of memory would shrink"}, nil
+	if !p.forBlockedWork() {
+		if d.after.CPU < d.before.CPU {
+			return d.plan, Refusal{KindWouldGrow, "the largest free block of CPU would shrink"}, nil
+		}
+		if d.after.MemoryMB < d.before.MemoryMB {
+			return d.plan, Refusal{KindWouldGrow, "the largest free block of memory would shrink"}, nil
+		}
 	}
 	if d.plan.MaxScoreLoss > p.Config.MaxScoreLoss+scoreEpsilon {
 		return d.plan, d.worst.refusal(p.Config.MaxScoreLoss), nil
+	}
+	if forWork {
+		fit, refusal, err := roomFor(ctx, sim, candidate, works, 1)
+		if err != nil {
+			return nil, Refusal{}, err
+		}
+		if refusal.Refused() {
+			return d.plan, refusal, nil
+		}
+		d.plan.Work = fit[0]
 	}
 	return d.plan, Refusal{}, nil
 }
@@ -438,9 +579,10 @@ func (p *Planner) improvement(largest Resources, n *Node) float64 {
 
 // lowImprovement returns the refusal of a drain that improves by less than
 // min_improvement. The limit does not apply when the drained node leaves the
-// unit: then the drain is worth it for the node that is freed.
+// unit: then the drain is worth it for the node that is freed. Nor does it with
+// TriggerBlocked.
 func (p *Planner) lowImprovement(improvement float64) Refusal {
-	if p.drainedNodeLeaves() || improvement+improvementEpsilon >= p.Config.MinImprovement {
+	if p.forBlockedWork() || p.drainedNodeLeaves() || improvement+improvementEpsilon >= p.Config.MinImprovement {
 		return Refusal{}
 	}
 	return Refusal{KindLowImprovement, fmt.Sprintf("expected improvement %.3f below min_improvement %.3f", improvement, p.Config.MinImprovement)}
@@ -481,12 +623,7 @@ func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Si
 	if !slices.ContainsFunc(u.Nodes, func(n *Node) bool { return n.ID == candidate.ID }) {
 		return simulatedDrain{}, Refusal{KindNotInUnit, fmt.Sprintf("node %s is not a node of the unit %s/%s", candidate.ID, u.Pool, u.Datacenter)}, nil
 	}
-	var moving []*Alloc
-	for _, a := range candidate.Allocs {
-		if !a.Stays {
-			moving = append(moving, a)
-		}
-	}
+	moving := candidate.moving()
 	if len(moving) == 0 {
 		return simulatedDrain{}, Refusal{KindNoAllocation, reasonNoAlloc}, nil
 	}

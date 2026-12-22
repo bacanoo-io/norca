@@ -19,6 +19,10 @@ const (
 	KindNodeGroup      SkipKind = "node_group"
 	KindUnitDraining   SkipKind = "unit_draining"
 	KindBelowThreshold SkipKind = "below_threshold"
+
+	// KindNoBlockedWork is a unit without blocked work that a drain in it could
+	// make room for, with TriggerBlocked.
+	KindNoBlockedWork SkipKind = "no_blocked_work"
 )
 
 // The kinds of the skips of a node.
@@ -40,6 +44,10 @@ const (
 	// blocked evaluation: the scheduler would stop it and not try its
 	// replacement. The move of such an allocation is refused with it too.
 	KindBlockedGroup SkipKind = "blocked_group"
+
+	// KindBlockedWorkNoFit is a candidate that would have no room for any of the
+	// blocked work after its drain, with TriggerBlocked.
+	KindBlockedWorkNoFit SkipKind = "blocked_work_no_fit"
 
 	// KindScoreLoss is a candidate one allocation of which would lose more of
 	// its score than max_score_loss.

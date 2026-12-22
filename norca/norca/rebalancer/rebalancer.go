@@ -111,15 +111,15 @@ type Status struct {
 	// has a node, by pool and datacenter.
 	Fragmentation []UnitFragmentation
 
-	// Plans are the plans of the pass, best first.
+	// Plans are the plans of the pass, in the order their drains start.
 	Plans []*Plan
 
 	// Skips are the units and nodes the pass made no plan or write for,
 	// in the order of the pass: the restores, the units of the view, the
-	// skips of the planner by unit, then the plans over
-	// max_concurrent_drains. A skip of a node carries the datacenter of
-	// the node, with the region scope too. At most maxStatusSkips;
-	// SkipsDropped counts the rest.
+	// skips of the planner by unit, then the units whose blocked work gets the
+	// drain of another one, then the plans over max_concurrent_drains. A skip
+	// of a node carries the datacenter of the node, with the region scope too.
+	// At most maxStatusSkips; SkipsDropped counts the rest.
 	Skips        []Skip
 	SkipsDropped int
 
@@ -186,6 +186,11 @@ func (s *Status) Copy() *Status {
 		pc := *p
 		pc.Moves = slices.Clone(p.Moves)
 		pc.Hints = maps.Clone(p.Hints)
+		if p.Work != nil {
+			work := *p.Work
+			work.Datacenters = slices.Clone(p.Work.Datacenters)
+			pc.Work = &work
+		}
 		c.Plans = append(c.Plans, &pc)
 	}
 	c.Drains = nil
@@ -784,15 +789,16 @@ type unitTurn struct {
 // simulatedAfter returns the candidates of u the next pass simulates last, so
 // that every candidate has its turn when a pass can simulate only some, and
 // whether u waits: the limit skipped a candidate that had no turn yet.
-// simulated is the answer of the pass before; plan and skips are what this one
-// found.
+// simulated is the answer of the pass before; found is what this one found.
 //
 //   - A pass that simulated nothing, as u is below the threshold or nothing was
 //     left of the budget, changes nothing. In the second case u waits.
 //   - A pass with a plan adds the candidates it refused. The planned node is
 //     not among them, so while the plan waits for a slot of
 //     max_concurrent_drains, the next pass tries that node first. When its
-//     start is refused with KindStartChanged, triedLast adds it.
+//     start is refused with KindStartChanged, triedLast adds it. The candidates
+//     it passed over for the plan (unitPlan.passed) are added like the refused
+//     ones, so that the next pass goes on with those that may be better.
 //   - A pass without a plan that reached its limit adds them too, while a
 //     candidate the limit skipped waits for its turn. When none does, the
 //     round is over and the next pass starts a new one.
@@ -800,16 +806,19 @@ type unitTurn struct {
 //     remembered.
 //
 // Nodes that left u are dropped.
-func simulatedAfter(u *Unit, simulated map[string]bool, plan *Plan, skips []Skip) (next map[string]bool, waits bool) {
+func simulatedAfter(u *Unit, simulated map[string]bool, found *unitPlan) (next map[string]bool, waits bool) {
 	next = map[string]bool{}
 	for _, n := range u.Nodes {
 		if simulated[n.ID] {
 			next[n.ID] = true
 		}
 	}
-	keep := plan != nil
-	checked, limited := false, false
-	for _, s := range skips {
+	for _, id := range found.passed {
+		next[id] = true
+	}
+	keep := found.plan != nil
+	checked, limited := found.plan != nil, false
+	for _, s := range found.skips {
 		switch {
 		case s.NodeID == "":
 			keep = true
@@ -825,8 +834,8 @@ func simulatedAfter(u *Unit, simulated map[string]bool, plan *Plan, skips []Skip
 	if !keep && !waits {
 		return nil, false
 	}
-	if plan != nil {
-		delete(next, plan.NodeID)
+	if found.plan != nil {
+		delete(next, found.plan.NodeID)
 	}
 	return next, waits
 }
@@ -1215,10 +1224,9 @@ func (p *pass) restore() error {
 }
 
 // planAndStart measures every pool x datacenter, plans every unit, and
-// starts the best plans while max_concurrent_drains allows: those that improve
-// most, and of equal ones that of the least used node. It stops at the
-// next allocation it would simulate when the context is canceled, or with
-// errMoveWaiting when a manual move waits and the pass is stoppable. It
+// starts the best plans (startOrder) while max_concurrent_drains allows. It
+// stops at the next allocation it would simulate when the context is canceled,
+// or with errMoveWaiting when a manual move waits and the pass is stoppable. It
 // publishes the plans once every unit is planned, so that a stopped pass
 // publishes none.
 func (p *pass) planAndStart() error {
@@ -1235,7 +1243,11 @@ func (p *pass) planAndStart() error {
 	if err := p.plan(); err != nil {
 		return err
 	}
+	order := p.startOrder(p.plans)
 	for _, plan := range p.plans {
+		if !slices.Contains(order, plan) {
+			continue
+		}
 		if p.cfg.DryRun {
 			p.r.logger.Info("dry run: planned a rebalance drain", "node_id", plan.NodeID, "reason", planReason(plan))
 		} else {
@@ -1243,15 +1255,7 @@ func (p *pass) planAndStart() error {
 		}
 		p.publish(structs.TypeRebalancePlanned, p.planEvent(plan))
 	}
-	slices.SortFunc(p.plans, func(a, b *Plan) int {
-		return cmp.Or(
-			cmp.Compare(b.Improvement, a.Improvement),
-			cmp.Compare(a.Utilization, b.Utilization),
-			strings.Compare(a.NodePool, b.NodePool),
-			strings.Compare(a.Datacenter, b.Datacenter),
-			strings.Compare(a.NodeID, b.NodeID),
-		)
-	})
+	p.plans = order
 
 	// attempted are the nodes with a started or failed start.
 	attempted := map[string]bool{}
@@ -1345,6 +1349,7 @@ func (p *pass) plan() error {
 	}
 
 	planner := p.r.planner(p.cfg, p.s)
+	planner.Blocked = p.view.Blocked
 	planner.Budget = newBudget(p.r.unitChecks, p.r.passChecks)
 	p.simulatedNext = map[unitKey]map[string]bool{}
 	for _, s := range p.view.Skips {
@@ -1358,20 +1363,20 @@ func (p *pass) plan() error {
 	units := p.view.Units
 	first := max(0, slices.IndexFunc(units, func(u *Unit) bool { return keyOf(u).compare(p.turn.unit) >= 0 }))
 	p.turnNext = unitTurn{unit: p.turn.unit}
-	plans, skips := make([]*Plan, len(units)), make([][]Skip, len(units))
+	found := make([]*unitPlan, len(units))
 	for i := range units {
 		at := (first + i) % len(units)
 		u, key := units[at], keyOf(units[at])
 		planner.Last = p.simulated[key]
 		planner.HoldLast = p.turn.short && i < len(units)-1
 		var err error
-		if plans[at], skips[at], err = planner.Plan(ctx, u); err != nil {
+		if found[at], err = planner.search(ctx, u); err != nil {
 			if errors.Is(err, context.Canceled) && context.Cause(ctx) == errMoveWaiting {
 				return errMoveWaiting
 			}
 			return err
 		}
-		next, waits := simulatedAfter(u, planner.Last, plans[at], skips[at])
+		next, waits := simulatedAfter(u, planner.Last, found[at])
 		if len(next) > 0 {
 			p.simulatedNext[key] = next
 		}
@@ -1382,13 +1387,48 @@ func (p *pass) plan() error {
 		}
 	}
 
-	for i, plan := range plans {
-		p.skip(skips[i]...)
-		if plan != nil {
-			p.plans = append(p.plans, plan)
+	for _, f := range found {
+		p.skip(f.skips...)
+		if f.plan != nil {
+			p.plans = append(p.plans, f.plan)
 		}
 	}
 	return nil
+}
+
+// startOrder returns the plans in the order their drains start: with
+// TriggerBlocked in the order of the work they are for, then those that improve
+// most, and of equal ones that of the least used node.
+//
+// One drain is enough for a work. Of several plans for the same one only the
+// first is left, and the units of the others are skipped with KindNoBlockedWork.
+func (p *pass) startOrder(plans []*Plan) []*Plan {
+	order := slices.Clone(plans)
+	slices.SortFunc(order, func(a, b *Plan) int {
+		return cmp.Or(
+			cmp.Compare(slices.Index(p.view.Blocked, a.Work), slices.Index(p.view.Blocked, b.Work)),
+			cmp.Compare(b.Improvement, a.Improvement),
+			cmp.Compare(a.Utilization, b.Utilization),
+			strings.Compare(a.NodePool, b.NodePool),
+			strings.Compare(a.Datacenter, b.Datacenter),
+			strings.Compare(a.NodeID, b.NodeID),
+		)
+	})
+	first := map[*BlockedWork]*Plan{}
+	return slices.DeleteFunc(order, func(plan *Plan) bool {
+		if plan.Work == nil {
+			return false
+		}
+		if other := first[plan.Work]; other != nil {
+			p.skip(Skip{
+				NodePool: plan.NodePool, Datacenter: plan.Datacenter, Kind: KindNoBlockedWork,
+				Reason: fmt.Sprintf("a drain for %s was planned on node %s", plan.Work.Key(), other.NodeName),
+			})
+			return true
+		}
+		first[plan.Work] = plan
+		return false
+	})
 }
 
 // planReason is the reason of the drain of a plan.

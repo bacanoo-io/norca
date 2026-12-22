@@ -172,6 +172,7 @@ server {
     cancel_on_blocked_evals   = false
     after_drain               = "ineligible"
     scope                     = "region"
+    trigger                   = "fragmentation"
   }
 
   server_join {

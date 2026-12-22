@@ -1,0 +1,222 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package rebalancer
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/norca/state"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
+)
+
+// maxUnitWork is how many blocked works a pass checks for one unit: the first
+// ones of View.Blocked that are not held and that may run in the unit.
+const maxUnitWork = 10
+
+const (
+	reasonNoBlockedWork = "no blocked work waits for room in this unit"
+
+	// The reasons of work the scheduler has nothing to place for.
+	reasonWorkComplete = "the scheduler has nothing to place"
+	reasonWorkVersion  = "the job does not place its current version yet"
+)
+
+// BlockedWork is a group of a job with a blocked evaluation: the scheduler found
+// no room for an allocation of it.
+type BlockedWork struct {
+	Namespace, JobID, Group string
+
+	// JobVersion and Priority are those of the current version of the job.
+	JobVersion uint64
+	Priority   int
+
+	// Since is when the evaluation was created, the oldest one of several.
+	Since time.Time
+
+	// HeldUntil is zero when a drain may be started for the work. HeldBy is the
+	// ID of the node that was drained for it.
+	HeldUntil time.Time
+	HeldBy    string
+
+	// NodePool and Datacenters are those of the job.
+	NodePool    string
+	Datacenters []string
+}
+
+// Key identifies the work: "<namespace>/<job>/<group>@<version>". A new version
+// of the job is other work.
+func (w *BlockedWork) Key() string {
+	return fmt.Sprintf("%s/%s/%s@%d", w.Namespace, w.JobID, w.Group, w.JobVersion)
+}
+
+// name is the work in the text of a refusal.
+func (w *BlockedWork) name() string {
+	return fmt.Sprintf("%s/%s group %s", w.Namespace, w.JobID, w.Group)
+}
+
+// compare orders the works by whose turn it is: the highest priority, then the
+// longest wait.
+func (w *BlockedWork) compare(other *BlockedWork) int {
+	return cmp.Or(
+		cmp.Compare(other.Priority, w.Priority),
+		w.Since.Compare(other.Since),
+		strings.Compare(w.Key(), other.Key()),
+	)
+}
+
+// blockedWork reads View.Blocked: the groups the blocked evaluations of service
+// and batch jobs could not place, as far as the current version of the job still
+// asks for them. System and sysbatch jobs are left out: their allocations stay on
+// a drained node, so a drain makes no room for them.
+//
+// A job has one blocked evaluation, but the state can have several for a moment.
+func (b *viewBuilder) blockedWork() ([]*BlockedWork, error) {
+	iter, err := b.s.Evals(nil, state.SortDefault)
+	if err != nil {
+		return nil, fmt.Errorf("rebalancer: reading the evaluations: %w", err)
+	}
+	works := map[[3]string]*BlockedWork{}
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		e := raw.(*structs.Evaluation)
+		if e.Status != structs.EvalStatusBlocked || e.Type != structs.JobTypeService && e.Type != structs.JobTypeBatch {
+			continue
+		}
+		job, err := b.job(e.Namespace, e.JobID)
+		if err != nil {
+			return nil, err
+		}
+		if job.Stopped() {
+			continue
+		}
+		since := time.Unix(0, e.CreateTime).UTC()
+		for group := range e.FailedTGAllocs {
+			if tg := job.LookupTaskGroup(group); tg == nil || tg.Count <= 0 {
+				continue
+			}
+			key := [3]string{e.Namespace, e.JobID, group}
+			if w := works[key]; w != nil {
+				if since.Before(w.Since) {
+					w.Since = since
+				}
+				continue
+			}
+			works[key] = &BlockedWork{
+				Namespace: e.Namespace, JobID: e.JobID, Group: group,
+				JobVersion: job.Version, Priority: job.Priority, Since: since,
+				NodePool: job.NodePool, Datacenters: job.Datacenters,
+			}
+		}
+	}
+	return slices.SortedFunc(maps.Values(works), (*BlockedWork).compare), nil
+}
+
+// forBlockedWork returns whether a drain is started for blocked work only.
+func (p *Planner) forBlockedWork() bool { return p.Config.Trigger == TriggerBlocked }
+
+// unitWork returns the works of Blocked a drain in u could be for, without a
+// check of the scheduler: the first maxUnitWork that are not held, and whose job
+// may run in the pool and a datacenter of u.
+func (p *Planner) unitWork(u *Unit) []*BlockedWork {
+	// One node for each datacenter tells for all.
+	var datacenters []*Node
+	for _, n := range u.Nodes {
+		if !slices.ContainsFunc(datacenters, func(d *Node) bool { return d.Datacenter == n.Datacenter }) {
+			datacenters = append(datacenters, n)
+		}
+	}
+	var works []*BlockedWork
+	for _, w := range p.Blocked {
+		if len(works) == maxUnitWork {
+			break
+		}
+		if !w.HeldUntil.IsZero() {
+			continue
+		}
+		if w.NodePool != "" && w.NodePool != structs.NodePoolAll && w.NodePool != u.Pool {
+			continue
+		}
+		if slices.ContainsFunc(datacenters, func(n *Node) bool { return inAnyDC(n, w.Datacenters) }) {
+			works = append(works, w)
+		}
+	}
+	return works
+}
+
+// waitingWork returns those of works that wait for room in u. Work that fits a
+// node of u as it is now only waits for its evaluation, and so does work the
+// scheduler has nothing to place for. sim is a simulation without any move.
+func waitingWork(ctx context.Context, sim Simulation, u *Unit, works []*BlockedWork) ([]*BlockedWork, error) {
+	var waiting []*BlockedWork
+	for _, w := range works {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		reason, err := beginWork(sim, w)
+		if err != nil {
+			return nil, err
+		}
+		if reason == "" && !slices.ContainsFunc(u.Nodes, func(n *Node) bool { return sim.On(n).Feasible }) {
+			waiting = append(waiting, w)
+		}
+	}
+	return waiting, nil
+}
+
+// beginWork starts the checks of w. The reason is why the scheduler has nothing
+// to place for it, "" when it has.
+func beginWork(sim Simulation, w *BlockedWork) (string, error) {
+	err := sim.BeginGroup(w)
+	switch {
+	case err == nil:
+		return "", nil
+	case errors.Is(err, scheduler.ErrNoPlacement):
+		return reasonWorkComplete, nil
+	case errors.Is(err, scheduler.ErrNotCurrentVersion):
+		return reasonWorkVersion, nil
+	default:
+		return "", fmt.Errorf("rebalancer: simulating the blocked work %s: %w", w.name(), err)
+	}
+}
+
+// roomFor returns the first works, at most limit, that fit on n in the state of
+// sim. When none does, it returns the refusal of n, with the reason of the first
+// of works.
+func roomFor(ctx context.Context, sim Simulation, n *Node, works []*BlockedWork, limit int) ([]*BlockedWork, Refusal, error) {
+	var fit []*BlockedWork
+	refusal := Refusal{KindNoBlockedWork, reasonNoBlockedWork}
+	for i, w := range works {
+		if err := ctx.Err(); err != nil {
+			return nil, Refusal{}, err
+		}
+		reason, err := beginWork(sim, w)
+		if err != nil {
+			return nil, Refusal{}, err
+		}
+		if reason == "" {
+			placement := sim.On(n)
+			if placement.Feasible {
+				if fit = append(fit, w); len(fit) == limit {
+					break
+				}
+				continue
+			}
+			reason = placement.Reason
+		}
+		if i == 0 {
+			refusal = Refusal{KindBlockedWorkNoFit, w.name() + ": " + reason}
+		}
+	}
+	if len(fit) > 0 {
+		return fit, Refusal{}, nil
+	}
+	return nil, refusal, nil
+}

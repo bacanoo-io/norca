@@ -24,6 +24,7 @@ import (
 type StateReader interface {
 	scheduler.PlacementState
 
+	Evals(ws memdb.WatchSet, sort state.SortOption) (memdb.ResultIterator, error)
 	EvalsByJob(ws memdb.WatchSet, namespace, jobID string) ([]*structs.Evaluation, error)
 	CustomObjects(ws memdb.WatchSet, group, kind, namespace string, sort state.SortOption) (memdb.ResultIterator, error)
 }
@@ -79,6 +80,11 @@ type View struct {
 
 	// Nodes are all nodes of the state, by ID.
 	Nodes []*structs.Node
+
+	// Blocked is the work that waits for room, first the one with the highest
+	// priority, then the one that waits longest, then by Key. It is read only
+	// with TriggerBlocked, empty otherwise.
+	Blocked []*BlockedWork
 }
 
 // node returns the node of a unit to plan, nil for none.
@@ -262,6 +268,11 @@ func (b *viewBuilder) build() (*View, error) {
 		return nil, err
 	}
 	v := &View{Nodes: nodes, Measured: map[[2]string]Frag{}, Draining: g.draining}
+	if b.cfg.Trigger == TriggerBlocked {
+		if v.Blocked, err = b.blockedWork(); err != nil {
+			return nil, err
+		}
+	}
 
 	for key, pair := range g.pairs {
 		v.Measured[key] = Fragmentation(pair.schedulable)
@@ -579,8 +590,7 @@ func (b *viewBuilder) notCandidate(n *Node) (SkipKind, string, error) {
 		return KindCooldown, "in cooldown until " + until.UTC().Format(time.RFC3339), nil
 	}
 
-	moving := slices.DeleteFunc(slices.Clone(n.Allocs), func(a *Alloc) bool { return a.Stays })
-
+	moving := n.moving()
 	for _, a := range moving {
 		d, err := b.deployment(a.Namespace, a.JobID)
 		if err != nil {

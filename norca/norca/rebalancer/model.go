@@ -3,7 +3,11 @@
 
 package rebalancer
 
-import "github.com/bacanoo-io/norca/norca/norca/structs"
+import (
+	"slices"
+
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
 
 // Resources are the CPU (MHz) and memory (MB) the planner weighs.
 type Resources struct {
@@ -32,6 +36,11 @@ type Node struct {
 
 	// Raw is the node of the state.
 	Raw *structs.Node
+}
+
+// moving returns the allocations a drain moves off n.
+func (n *Node) moving() []*Alloc {
+	return slices.DeleteFunc(slices.Clone(n.Allocs), func(a *Alloc) bool { return a.Stays })
 }
 
 // staying returns the resources of the allocations a drain leaves on n: its

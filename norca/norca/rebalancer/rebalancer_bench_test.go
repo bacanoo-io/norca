@@ -28,6 +28,16 @@ import (
 // budget.
 func largeRegion(b *testing.B, nodes, units int, refused, spread bool) StateReader {
 	b.Helper()
+	store, _ := largeRegionStore(b, nodes, units, refused, spread)
+	snap, err := store.Snapshot()
+	must.NoError(b, err)
+	return snap
+}
+
+// largeRegionStore is largeRegion with the store, and what returns the next
+// index of a write.
+func largeRegionStore(b *testing.B, nodes, units int, refused, spread bool) (*state.StateStore, func() uint64) {
+	b.Helper()
 	const perNode = 10
 
 	store := state.TestStateStore(b)
@@ -87,9 +97,128 @@ func largeRegion(b *testing.B, nodes, units int, refused, spread bool) StateRead
 			must.NoError(b, store.UpsertAllocs(structs.MsgTypeTestSetup, next(), allocs))
 		}
 	}
+	return store, next
+}
+
+// addWork stores n jobs in dc0 whose only group, which asks for cpu MHz, is
+// blocked. Each group misses one allocation and has outdated ones of the version
+// before on nodes that take no other work.
+func addWork(b *testing.B, store *state.StateStore, next func() uint64, n, cpu, outdated int) {
+	b.Helper()
+	var holders []*structs.Node
+	for i := range outdated / 100 {
+		node := mock.Node()
+		node.Name, node.Datacenter = fmt.Sprintf("holder-%d", i), "dc1"
+		node.SchedulingEligibility = structs.NodeSchedulingIneligible
+		must.NoError(b, store.UpsertNode(structs.MsgTypeTestSetup, next(), node))
+		holders = append(holders, node)
+	}
+	for i := range n {
+		id := fmt.Sprintf("blocked-%d", i)
+		versions := []int{cpu}
+		if outdated > 0 {
+			versions = []int{cpu - 1, cpu}
+		}
+		var stored *structs.Job
+		for v, cpu := range versions {
+			job := newJob(id, func(j *structs.Job) {
+				j.Datacenters = []string{"dc0", "dc1"}
+				j.Update = structs.UpdateStrategy{}
+				tg := j.TaskGroups[0]
+				tg.Count, tg.Update = outdated+1, nil
+				tg.Tasks[0].Resources.CPU = cpu
+			})
+			must.NoError(b, store.UpsertJob(structs.MsgTypeTestSetup, next(), nil, job))
+			var err error
+			stored, err = store.JobByID(nil, job.Namespace, job.ID)
+			must.NoError(b, err)
+			if v > 0 {
+				continue
+			}
+			allocs := make([]*structs.Allocation, 0, outdated)
+			for a := range outdated {
+				alloc := mock.Alloc()
+				alloc.NodeID, alloc.Job, alloc.JobID = holders[a/100].ID, stored, stored.ID
+				alloc.Name = structs.AllocName(stored.ID, alloc.TaskGroup, uint(a))
+				alloc.AllocatedResources.Tasks["web"].Networks = nil
+				allocs = append(allocs, alloc)
+			}
+			must.NoError(b, store.UpsertAllocs(structs.MsgTypeTestSetup, next(), allocs))
+		}
+		eval := mock.BlockedEval()
+		eval.Namespace, eval.JobID, eval.Type = stored.Namespace, stored.ID, stored.Type
+		eval.FailedTGAllocs = map[string]*structs.AllocMetric{stored.TaskGroups[0].Name: {}}
+		must.NoError(b, store.UpsertEvals(structs.MsgTypeTestSetup, next(), []*structs.Evaluation{eval}))
+	}
+}
+
+// BenchmarkBuildView_Blocked measures the build of the view of 1000 nodes with
+// 100000 stored evaluations, 100 of them blocked. Trigger "fragmentation" does
+// not read them, so the difference is what the read of the blocked work costs.
+func BenchmarkBuildView_Blocked(b *testing.B) {
+	store, next := largeRegionStore(b, 1000, 1, false, false)
+	const batch = 1000
+	for range (100_000 - 100) / batch {
+		evals := make([]*structs.Evaluation, batch)
+		for i := range evals {
+			evals[i] = mock.Eval()
+			evals[i].Status = structs.EvalStatusComplete
+		}
+		must.NoError(b, store.UpsertEvals(structs.MsgTypeTestSetup, next(), evals))
+	}
+	addWork(b, store, next, 100, 3500, 0)
 	snap, err := store.Snapshot()
 	must.NoError(b, err)
-	return snap
+
+	for _, trigger := range []string{TriggerFragmentation, TriggerBlocked} {
+		b.Run("trigger="+trigger, func(b *testing.B) {
+			cfg := DefaultConfig()
+			cfg.Trigger = trigger
+			var v *View
+			for b.Loop() {
+				v, err = BuildView(snap, cfg, viewNow)
+				must.NoError(b, err)
+			}
+			must.Eq(b, trigger == TriggerBlocked, len(v.Blocked) == 100)
+		})
+	}
+}
+
+// BenchmarkReconcile_BlockedWork measures one pass in dry run over 1000 nodes
+// with 10 blocked works that fit no node, which is the longest a pass takes with
+// TriggerBlocked. The groups have no other allocation, or 1000 of an older
+// version, which the scheduler looks at for each check of the group.
+func BenchmarkReconcile_BlockedWork(b *testing.B) {
+	for _, outdated := range []int{0, 1000} {
+		b.Run(fmt.Sprintf("outdated=%d", outdated), func(b *testing.B) {
+			store, next := largeRegionStore(b, 1000, 1, false, false)
+			addWork(b, store, next, maxUnitWork, 5000, outdated)
+			snap, err := store.Snapshot()
+			must.NoError(b, err)
+			cfg := DefaultConfig()
+			cfg.Enabled, cfg.DryRun, cfg.Trigger = true, true, TriggerBlocked
+
+			checked := 0 // the candidates the budget had room for
+			for b.Loop() {
+				r, err := New(hclog.NewNullLogger(), cfg, &Deps{
+					Snapshot: func() (StateReader, error) { return snap, nil },
+					Applier:  &fakeApplier{},
+				})
+				must.NoError(b, err)
+				st, err := r.Reconcile(context.Background(), snap)
+				must.NoError(b, err)
+				must.SliceEmpty(b, st.Plans)
+				checked = 0
+				for _, s := range st.Skips {
+					if s.Simulated {
+						checked++
+					}
+				}
+			}
+			must.Positive(b, checked)
+			b.ReportMetric(float64(checked), "simulated")
+		})
+	}
 }
 
 // BenchmarkReconcile_LargeRegion measures one pass in dry run over a region

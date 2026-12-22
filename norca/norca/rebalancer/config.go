@@ -24,6 +24,12 @@ const (
 	// ScopeRegion lets the rebalancer move work across the datacenters of
 	// the region.
 	ScopeRegion = "region"
+
+	// TriggerFragmentation drains a node of a fragmented unit when that makes
+	// the largest free block of the unit larger.
+	TriggerFragmentation = "fragmentation"
+	// TriggerBlocked drains a node only when that makes room for blocked work.
+	TriggerBlocked = "blocked"
 )
 
 // Config is the configuration of the rebalancer.
@@ -94,6 +100,11 @@ type Config struct {
 
 	// Scope is where work may move: ScopeDatacenter or ScopeRegion.
 	Scope string
+
+	// Trigger is what a drain is started for: TriggerFragmentation or
+	// TriggerBlocked. With TriggerBlocked neither FragmentationThreshold nor
+	// MinImprovement applies, and AfterDrain must be AfterDrainEligible.
+	Trigger string
 }
 
 // DefaultConfig returns the default configuration: off, with the settings
@@ -114,6 +125,7 @@ func DefaultConfig() *Config {
 		CancelOnBlockedEvals:    true,
 		AfterDrain:              AfterDrainEligible,
 		Scope:                   ScopeDatacenter,
+		Trigger:                 TriggerFragmentation,
 	}
 }
 
@@ -173,6 +185,13 @@ func (c *Config) Validate() error {
 	}
 	if c.Scope != ScopeDatacenter && c.Scope != ScopeRegion {
 		errs = append(errs, fmt.Errorf("rebalancer.scope must be %q or %q, not %q", ScopeDatacenter, ScopeRegion, c.Scope))
+	}
+	if c.Trigger != TriggerFragmentation && c.Trigger != TriggerBlocked {
+		errs = append(errs, fmt.Errorf("rebalancer.trigger must be %q or %q, not %q", TriggerFragmentation, TriggerBlocked, c.Trigger))
+	}
+	// An ineligible node would be kept from the work it was emptied for.
+	if c.Trigger == TriggerBlocked && c.AfterDrain == AfterDrainIneligible {
+		errs = append(errs, fmt.Errorf("rebalancer.after_drain must be %q with rebalancer.trigger = %q", AfterDrainEligible, TriggerBlocked))
 	}
 	return errors.Join(errs...)
 }

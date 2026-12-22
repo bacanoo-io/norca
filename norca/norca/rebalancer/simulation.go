@@ -4,6 +4,7 @@
 package rebalancer
 
 import (
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler"
 	"github.com/hashicorp/go-hclog"
 )
@@ -12,7 +13,7 @@ import (
 type placementSimulation struct {
 	sim *scheduler.PlacementSim
 
-	// check is that of the allocation of the last Begin.
+	// check is that of the allocation of the last Begin or BeginGroup.
 	check *scheduler.PlacementCheck
 }
 
@@ -32,6 +33,25 @@ func (s *placementSimulation) Begin(a *Alloc) error {
 	}
 	s.check = check
 	return nil
+}
+
+// BeginGroup implements Simulation.
+func (s *placementSimulation) BeginGroup(w *BlockedWork) error {
+	check, err := s.sim.Group(w.Namespace, w.JobID, w.Group)
+	if err != nil {
+		return err
+	}
+	s.check = check
+	return nil
+}
+
+// Vacate implements Simulation.
+func (s *placementSimulation) Vacate(allocs ...*Alloc) {
+	raw := make([]*structs.Allocation, 0, len(allocs))
+	for _, a := range allocs {
+		raw = append(raw, a.Raw)
+	}
+	s.sim.Vacate(raw...)
 }
 
 // Current implements Simulation.

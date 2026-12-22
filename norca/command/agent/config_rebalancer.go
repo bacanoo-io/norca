@@ -35,11 +35,12 @@ type RebalancerConfig struct {
 	DrainTimeout string `hcl:"drain_timeout"`
 
 	// FragmentationThreshold is the fragmentation above which a pool is
-	// rebalanced.
+	// rebalanced. It is not used with Trigger "blocked".
 	FragmentationThreshold *float64 `hcl:"fragmentation_threshold"`
 
 	// MinImprovement is by how much a drain must enlarge the largest free
-	// block of CPU or of memory on one node, as a share of the drained node.
+	// block of CPU or of memory on one node, as a share of the drained node. It
+	// is not used with Trigger "blocked".
 	MinImprovement *float64 `hcl:"min_improvement"`
 
 	// MaxCandidateUtilization is the highest utilization of a node that
@@ -74,6 +75,10 @@ type RebalancerConfig struct {
 
 	// Scope is where work may move: "datacenter" or "region".
 	Scope string `hcl:"scope"`
+
+	// Trigger is what a drain is started for: "fragmentation", or "blocked"
+	// for work that waits and would have room on the drained node.
+	Trigger string `hcl:"trigger"`
 
 	// ExtraKeysHCL is used by hcl to surface unexpected keys
 	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
@@ -138,6 +143,9 @@ func (r *RebalancerConfig) Merge(b *RebalancerConfig) *RebalancerConfig {
 	if b.Scope != "" {
 		result.Scope = b.Scope
 	}
+	if b.Trigger != "" {
+		result.Trigger = b.Trigger
+	}
 	return result
 }
 
@@ -188,6 +196,9 @@ func (r *RebalancerConfig) toServerConfig() (*rebalancer.Config, error) {
 	}
 	if r.Scope != "" {
 		cfg.Scope = r.Scope
+	}
+	if r.Trigger != "" {
+		cfg.Trigger = r.Trigger
 	}
 
 	durations := []struct {

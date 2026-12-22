@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -64,6 +65,43 @@ func TestConfig_ParseRebalancer_UnknownKey(t *testing.T) {
 	must.EqError(t, err, "rebalancer.server unexpected keys max_drains")
 }
 
+// TestConfig_ParseRebalancer_Trigger checks the key trigger in both formats of a
+// configuration file.
+func TestConfig_ParseRebalancer_Trigger(t *testing.T) {
+	ci.Parallel(t)
+
+	parse := func(t *testing.T, name, content string) (*rebalancer.Config, error) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), name)
+		must.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		c, err := ParseConfigFile(path)
+		must.NoError(t, err)
+		return c.Server.Rebalancer.toServerConfig()
+	}
+	formats := map[string]string{
+		"server.hcl":  `server { rebalancer { trigger = %q after_drain = %q } }`,
+		"server.json": `{"server": [{"rebalancer": [{"trigger": %q, "after_drain": %q}]}]}`,
+	}
+	for name, format := range formats {
+		for _, tc := range []struct{ trigger, afterDrain, err string }{
+			{trigger: rebalancer.TriggerFragmentation, afterDrain: "ineligible"},
+			{trigger: rebalancer.TriggerBlocked, afterDrain: "eligible"},
+			{trigger: "always", afterDrain: "eligible", err: `rebalancer.trigger must be "fragmentation" or "blocked", not "always"`},
+			{trigger: rebalancer.TriggerBlocked, afterDrain: "ineligible", err: `rebalancer.after_drain must be "eligible" with rebalancer.trigger = "blocked"`},
+		} {
+			t.Run(name+"/"+tc.trigger+"/"+tc.afterDrain, func(t *testing.T) {
+				got, err := parse(t, name, fmt.Sprintf(format, tc.trigger, tc.afterDrain))
+				if tc.err != "" {
+					must.EqError(t, err, tc.err)
+					return
+				}
+				must.NoError(t, err)
+				must.Eq(t, tc.trigger, got.Trigger)
+			})
+		}
+	}
+}
+
 func TestConfig_ParseRebalancer_NoBlock(t *testing.T) {
 	ci.Parallel(t)
 
@@ -73,6 +111,7 @@ func TestConfig_ParseRebalancer_NoBlock(t *testing.T) {
 	must.Eq(t, rebalancer.DefaultConfig(), got)
 	must.False(t, got.Enabled)
 	must.Eq(t, 0.5, got.MaxScoreLoss)
+	must.Eq(t, rebalancer.TriggerFragmentation, got.Trigger)
 
 	blocks, err := convertNorcaServerBlocks(&ServerConfig{}, nil)
 	must.NoError(t, err)
@@ -110,6 +149,7 @@ func TestConfig_MergeRebalancer(t *testing.T) {
 		NodeCooldown:        "1h",
 		AfterDrain:          "ineligible",
 		MaxConcurrentDrains: pointer.Of(2),
+		Trigger:             "fragmentation",
 	}
 	b := &RebalancerConfig{
 		DryRun:         pointer.Of(false),
@@ -121,11 +161,13 @@ func TestConfig_MergeRebalancer(t *testing.T) {
 	must.Eq(t, 0.0, *m.MinImprovement)
 	must.Eq(t, 0.0, *m.MaxScoreLoss)
 	must.Eq(t, 0.7, *a.Merge(&RebalancerConfig{}).MaxScoreLoss)
+	must.Eq(t, "blocked", a.Merge(&RebalancerConfig{Trigger: "blocked"}).Trigger)
 	// Not set in the second file: kept.
 	must.True(t, *m.Enabled)
 	must.Eq(t, []string{"web"}, m.NodePools)
 	must.Eq(t, "1h", m.NodeCooldown)
 	must.Eq(t, "ineligible", m.AfterDrain)
+	must.Eq(t, "fragmentation", m.Trigger)
 	must.Eq(t, 2, *m.MaxConcurrentDrains)
 	// The inputs are not changed.
 	must.True(t, *a.DryRun)

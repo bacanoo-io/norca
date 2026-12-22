@@ -34,7 +34,7 @@ const maxUnitChecks = 100000
 const maxPassChecks = 200000
 
 // beginChecks is how many checks of the budget the start of the checks of an
-// allocation counts as. With colocate or separate rules, Simulation.Begin looks
+// allocation, or of one more allocation of a group, counts as. With colocate or separate rules, Simulation.Begin looks
 // through the allocations the rules may select: about 4 ms with 5000
 // allocations, against about 25 us for a check of a plain group. So the budget
 // bounds the time of a pass with such rules too, and a candidate refused before
@@ -65,6 +65,10 @@ const (
 // of each unit and that of all units together. All checks a pass plans with
 // count here. A candidate starts only while neither limit is reached, and then
 // finishes, so a unit and a pass can go over by one candidate.
+//
+// With TriggerBlocked a unit first checks which work waits for room, up to
+// maxUnitWork times all its nodes. That starts under the same rule, and the first
+// candidate always follows it, so that the unit gets on however large it is.
 type Budget struct {
 	unitLimit, passLimit int
 
