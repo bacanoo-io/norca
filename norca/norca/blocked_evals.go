@@ -75,6 +75,10 @@ type BlockedEvals struct {
 	// them.
 	waiting map[blockedWait]map[string]struct{}
 
+	// separateRules has the selectors that are waited for by a separateRuleWait,
+	// by their AllocAffinityFirst and namespace.
+	separateRules map[blockedWait]map[string]struct{}
+
 	// duplicates is the set of evaluations for jobs that had pre-existing
 	// blocked evaluations. These should be marked as cancelled since only one
 	// blocked eval is needed per job.
@@ -122,6 +126,7 @@ func NewBlockedEvals(evalBroker *EvalBroker, logger hclog.Logger) *BlockedEvals 
 		unblockIndexes:   make(map[string]uint64),
 		waitIndexes:      make(map[blockedWait]uint64),
 		waiting:          make(map[blockedWait]map[string]struct{}),
+		separateRules:    make(map[blockedWait]map[string]struct{}),
 		capacityChangeCh: make(chan *capacityUpdate, unblockBuffer),
 		duplicateCh:      make(chan struct{}, 1),
 		stopCh:           make(chan struct{}),
@@ -735,6 +740,7 @@ func (b *BlockedEvals) Flush() {
 	b.unblockIndexes = make(map[string]uint64)
 	b.waitIndexes = make(map[blockedWait]uint64)
 	b.waiting = make(map[blockedWait]map[string]struct{})
+	b.separateRules = make(map[blockedWait]map[string]struct{})
 	b.timetable = nil
 	b.duplicates = nil
 	b.capacityChangeCh = make(chan *capacityUpdate, unblockBuffer)

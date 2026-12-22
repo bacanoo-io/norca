@@ -114,7 +114,7 @@ func (b *BlockedEvals) UnblockSeparated(ended []*structs.Allocation, index uint6
 			tg = alloc.Job.LookupTaskGroup(alloc.TaskGroup)
 		}
 		if tg == nil {
-			b.wake(wait, unblocked, nil)
+			b.wake(wait, unblocked)
 			continue
 		}
 		key := group{alloc.Namespace, alloc.JobID, alloc.TaskGroup, alloc.Job.JobModifyIndex}
@@ -122,13 +122,17 @@ func (b *BlockedEvals) UnblockSeparated(ended []*structs.Allocation, index uint6
 			continue
 		}
 		done[key] = true
+		// Only the selectors that begin as one of the pairs can match: many jobs can
+		// wait for others while many allocations end.
 		pairs := structs.AllocAffinityPairs(alloc.Job.Meta, tg.Meta)
-		b.wake(wait, unblocked, func(w wrappedEval) bool {
-			return slices.ContainsFunc(w.waits, func(rule blockedWait) bool {
-				return rule.kind == blockedWaitSeparateRule && rule.scope == alloc.Namespace &&
-					structs.AllocAffinitySelectorMatches(rule.name, pairs)
-			})
-		})
+		for _, pair := range pairs {
+			first := separateRuleWait(alloc.Namespace, structs.AllocAffinityFirst(pair))
+			for selector := range b.separateRules[first] {
+				if structs.AllocAffinitySelectorMatches(selector, pairs) {
+					b.wake(separateRuleWait(alloc.Namespace, selector), unblocked)
+				}
+			}
+		}
 	}
 	if len(unblocked) > 0 {
 		b.evalBroker.EnqueueAll(unblocked)

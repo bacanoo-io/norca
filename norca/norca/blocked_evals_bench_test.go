@@ -96,3 +96,39 @@ func BenchmarkBlockedEvals_All(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkBlockedEvals_SeparateOthers is the time the state machine of the leader spends
+// with a report that 1000 allocations of as many jobs ended, while 10000 evaluations wait
+// for the end of others by a separate rule.
+func BenchmarkBlockedEvals_SeparateOthers(b *testing.B) {
+	for name, rule := range map[string]func(int) string{
+		"one selector":     func(int) string { return "app=db" },
+		"own selectors":    func(i int) string { return fmt.Sprintf("app=db-%d", i) },
+		"one, common pair": func(int) string { return "env=prod,role=db" },
+		"own, common pair": func(i int) string { return fmt.Sprintf("env=prod,role=db-%d", i) },
+		"100, common pair": func(i int) string { return fmt.Sprintf("env=prod,role=db-%d", i%100) },
+	} {
+		blocked, _ := testBlockedEvals(b)
+		for i := range 10000 {
+			eval := mock.BlockedEval()
+			eval.JobID, eval.SnapshotIndex = fmt.Sprintf("job-%d", i), 100
+			eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {ConstraintFiltered: map[string]int{
+				"separate {" + rule(i) + "} by ${meta.rack}": 1}}}
+			blocked.Block(eval)
+		}
+		ended := make([]*structs.Allocation, 1000)
+		for i := range ended {
+			ended[i] = mock.Alloc()
+			ended[i].JobID = ended[i].Job.ID
+			ended[i].Job.Meta = map[string]string{"app": fmt.Sprintf("batch-%d", i), "env": "prod", "team": "a"}
+		}
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				blocked.UnblockSeparated(ended, 90)
+			}
+		})
+		if n := blocked.Stats().TotalBlocked; n != 10000 {
+			b.Fatalf("%d evaluations wait", n)
+		}
+	}
+}

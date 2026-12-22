@@ -153,6 +153,14 @@ func AllocAffinitySelectorMatches(selector string, pairs []string) bool {
 	return false
 }
 
+// AllocAffinityFirst returns the part before the first comma of the text of a selector or
+// of a pair. The text of a selector begins with a pair of each allocation that it
+// matches, so it has this part in common with that pair.
+func AllocAffinityFirst(text string) string {
+	first, _, _ := strings.Cut(text, ",")
+	return first
+}
+
 // cutAllocAffinityNamespace takes the namespace off the text of a selector. The part
 // before a slash is none when it cannot be the name of one, as in example.com/role=db.
 func cutAllocAffinityNamespace(text string) (namespace, selector string) {

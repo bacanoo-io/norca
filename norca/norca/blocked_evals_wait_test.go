@@ -5,6 +5,7 @@ package norca
 
 import (
 	"fmt"
+	"math/rand"
 	"slices"
 	"strings"
 	"testing"
@@ -599,4 +600,69 @@ func TestBlockedEvals_UnblockSeparated(t *testing.T) {
 	must.Eq(t, 0, blocked.Stats().TotalBlocked)
 	must.Eq(t, 300, broker.Stats().TotalReady)
 	must.MapEmpty(t, blocked.waiting)
+	must.MapEmpty(t, blocked.separateRules)
+}
+
+// The tracker wakes who waits for a separate rule where the rule selects what ended for
+// the scheduler, with any selector and meta. Only two selectors of one text, by a comma
+// in a key or a value, can wake one too many.
+func TestBlockedEvals_SeparatedAsTheRule(t *testing.T) {
+	ci.Parallel(t)
+	seed := time.Now().UnixNano()
+	t.Logf("seed %d", seed)
+	rnd := rand.New(rand.NewSource(seed))
+	pick := func(of ...string) string { return of[rnd.Intn(len(of))] }
+	for _, commas := range []bool{false, true} {
+		meta := func(most int) map[string]string {
+			out := map[string]string{}
+			for range rnd.Intn(most + 1) {
+				key, value := pick("a", "b", "a.b", "ns/a", "x.y/a", "/a", "a b"), pick("1", "2", "", "a=1", "1} by 2", "n/1")
+				if commas {
+					key, value = pick(key, "a=1,b", "a,b", ",a"), pick(value, "1,b=1", "1,", ",", "1,a.b=2")
+				}
+				out[key] = value
+			}
+			return out
+		}
+		matches, extra := 0, 0
+		for range 10000 {
+			blocked, _ := testBlockedEvals(t)
+			rules := map[*structs.Evaluation]*structs.AllocAffinity{}
+			for i := range 5 {
+				rule := &structs.AllocAffinity{Selector: meta(2), Namespace: pick("", "ns", "other"), Scope: "${meta.rack}", Required: true}
+				if len(rule.Selector) == 0 {
+					continue
+				}
+				eval := mock.BlockedEval()
+				eval.JobID, eval.Namespace = fmt.Sprint(i), pick("ns", "other")
+				eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {ConstraintFiltered: map[string]int{"separate " + rule.String(): 1}}}
+				blocked.Block(eval)
+				rules[eval] = rule
+			}
+			alloc := mock.Alloc()
+			alloc.Namespace, alloc.Job.Meta = "ns", meta(8)
+			alloc.Job.TaskGroups[0].Meta = meta(4)
+			blocked.UnblockSeparated([]*structs.Allocation{alloc}, 1)
+
+			waits := blocked.Evals()
+			for eval, rule := range rules {
+				selects := rule.TargetNamespace(eval.Namespace) == alloc.Namespace && rule.Matches(alloc.Job.Meta, alloc.Job.TaskGroups[0].Meta)
+				isWoken := !slices.Contains(waits, eval)
+				if selects {
+					matches++
+				}
+				if isWoken && !selects {
+					extra++
+				}
+				must.False(t, selects && !isWoken, must.Sprintf("%s in %s was not woken by %v %v", rule, eval.Namespace, alloc.Job.Meta, alloc.Job.TaskGroups[0].Meta))
+			}
+			blocked.Flush()
+			must.MapEmpty(t, blocked.separateRules)
+		}
+		must.Greater(t, 500, matches)
+		if !commas {
+			must.Eq(t, 0, extra)
+		}
+		t.Logf("commas %t: %d matches, %d woken for the same text", commas, matches, extra)
+	}
 }

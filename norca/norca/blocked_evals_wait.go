@@ -52,8 +52,8 @@ func separateWait(namespace string) blockedWait {
 	return blockedWait{kind: "separate", scope: namespace}
 }
 
-// separateRuleWait is the selector of the rule of a separateWait. UnblockSeparated reads
-// it to find those whose rule selects what ended.
+// separateRuleWait is the selector of the rule of a separateWait. UnblockSeparated wakes
+// those whose rule selects what ended.
 func separateRuleWait(namespace, selector string) blockedWait {
 	return blockedWait{blockedWaitSeparateRule, namespace, selector}
 }
@@ -139,7 +139,7 @@ func (b *BlockedEvals) UnblockWaiting(happened []blockedWait, index uint64) {
 	unblocked := make(map[*structs.Evaluation]string)
 	for _, wait := range happened {
 		b.waitIndexes[wait] = index
-		b.wake(wait, unblocked, nil)
+		b.wake(wait, unblocked)
 	}
 	if len(unblocked) > 0 {
 		b.evalBroker.EnqueueAll(unblocked)
@@ -147,18 +147,15 @@ func (b *BlockedEvals) UnblockWaiting(happened []blockedWait, index uint64) {
 }
 
 // wake takes the evaluations that wait for the given thing out of the tracker and adds
-// them to unblocked, with a filter only those that it accepts. It is called with the
-// lock held.
-func (b *BlockedEvals) wake(wait blockedWait, unblocked map[*structs.Evaluation]string, filter func(wrappedEval) bool) {
+// them to unblocked. It is called with the lock held.
+func (b *BlockedEvals) wake(wait blockedWait, unblocked map[*structs.Evaluation]string) {
 	for id := range b.waiting[wait] {
 		wrapped, ok := b.captured[id]
 		if !ok {
 			wrapped = b.escaped[id]
 		}
-		if filter == nil || filter(wrapped) {
-			unblocked[wrapped.eval] = wrapped.token
-			b.remove(wrapped.eval)
-		}
+		unblocked[wrapped.eval] = wrapped.token
+		b.remove(wrapped.eval)
 	}
 }
 
@@ -186,6 +183,13 @@ func (b *BlockedEvals) addWaits(evalID string, waits []blockedWait) {
 	for _, wait := range waits {
 		if b.waiting[wait] == nil {
 			b.waiting[wait] = make(map[string]struct{})
+			if wait.kind == blockedWaitSeparateRule {
+				first := separateRuleWait(wait.scope, structs.AllocAffinityFirst(wait.name))
+				if b.separateRules[first] == nil {
+					b.separateRules[first] = make(map[string]struct{})
+				}
+				b.separateRules[first][wait.name] = struct{}{}
+			}
 		}
 		b.waiting[wait][evalID] = struct{}{}
 	}
@@ -197,6 +201,13 @@ func (b *BlockedEvals) removeWaits(evalID string, waits []blockedWait) {
 		delete(b.waiting[wait], evalID)
 		if len(b.waiting[wait]) == 0 {
 			delete(b.waiting, wait)
+			if wait.kind == blockedWaitSeparateRule {
+				first := separateRuleWait(wait.scope, structs.AllocAffinityFirst(wait.name))
+				delete(b.separateRules[first], wait.name)
+				if len(b.separateRules[first]) == 0 {
+					delete(b.separateRules, first)
+				}
+			}
 		}
 	}
 }
