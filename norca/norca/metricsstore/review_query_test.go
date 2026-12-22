@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 )
 
@@ -115,12 +116,15 @@ func TestReviewStore_MeanOverAllocations(t *testing.T) {
 // all the time; the store writes as its own loop does, at now.
 func TestReviewStore_LastMinute(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-020", "the last minute is never in the metrics store")
 	s := openTest(t, testConfig(t.TempDir()))
 	defer func() { must.NoError(t, s.Close()) }()
 	now := time.Now().Truncate(30 * time.Second).Add(7 * time.Second)
 	for at := now.Add(-10 * time.Minute); !at.After(now); at = at.Add(10 * time.Second) {
 		s.RecordAllocs(at, map[GroupKey]AllocCounts{web: {Running: 3}})
+		report := usage("api", 1, 20, 30)
+		report.Groups[0].OOMKills = 1
+		report.Groups[0].App = map[string]structs.AppUsageValue{"depth": {Avg: 7, Max: 9, Samples: 1}}
+		s.Ingest(report, at)
 	}
 	must.NoError(t, s.flush(now.Add(-s.cfg.SampleInterval)))
 	long, err := s.Summarize(web, MetricAllocsRunning, now.Add(-9*time.Minute), now)
@@ -128,7 +132,26 @@ func TestReviewStore_LastMinute(t *testing.T) {
 	must.Eq(t, 3.0, long.Avg)
 	sum, err := s.Summarize(web, MetricAllocsRunning, now.Add(-time.Minute), now)
 	must.NoError(t, err)
-	must.Positive(t, sum.Samples)
+	must.Eq(t, 2, sum.Samples)
+
+	// The values of the last minute are the same once it is written, and an
+	// interval counts once: two intervals started in it, 37 s and 7 s ago, with
+	// 3 reports and 1 so far.
+	for _, written := range []bool{false, true} {
+		if written {
+			must.NoError(t, s.flush(now.Add(5*time.Minute)))
+		}
+		for metric, want := range map[string]Summary{
+			MetricAllocsRunning: {Avg: 3, P95: 3, Max: 3, Samples: 2},
+			MetricCPU:           {Avg: 20, P95: 30, Max: 30, Samples: 2},
+			AppMetric("depth"):  {Avg: 7, P95: 9, Max: 9, Samples: 2},
+			MetricOOMKills:      {Avg: 2, P95: 1, Max: 1, Samples: 2},
+		} {
+			sum, err := s.Summarize(web, metric, now.Add(-time.Minute), now)
+			must.NoError(t, err)
+			must.Eq(t, want, *sum, must.Sprintf("%s, written %v", metric, written))
+		}
+	}
 }
 
 // What a new leader is given: the averages and the maxima of the intervals,

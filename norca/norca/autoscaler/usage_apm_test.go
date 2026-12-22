@@ -273,6 +273,8 @@ func TestUsageAPM_GroupExtraNames(t *testing.T) {
 	must.Eq(t, "norca.group.allocs_running", gotMetric)
 	must.Eq(t, 3.0, queryValue(t, apm, r, "group.allocs_queued"))
 	must.Eq(t, "norca.group.allocs_queued", gotMetric)
+	// An instant query wants the current value, not a mean.
+	must.Eq(t, 5.0, queryValue(t, apm, sdk.TimeRange{From: r.To, To: r.To}, "group.allocs_queued"))
 	// The kills of a range beyond the window: the store's mean per interval
 	// times the intervals.
 	old := sdk.TimeRange{From: h.clock.Now().Add(-time.Hour), To: h.clock.Now()}

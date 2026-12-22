@@ -6,6 +6,7 @@ package metricsstore
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -154,8 +155,9 @@ type Summary struct {
 }
 
 // Summarize returns the summary of a metric of a task group between from and
-// to, from the stored points. Samples is the number of intervals with a
-// point. For a state (the allocation counts) Avg is the mean of the values of
+// to, from the stored points and the intervals not written yet: an interval is
+// written one interval after its end, so the stored points alone lack the last
+// minute. Samples is the number of intervals with a point. For a state (the allocation counts) Avg is the mean of the values of
 // the intervals; for a counter (the OOM kills) it is the mean of the sums per
 // interval, so Avg times Samples is the total of the range.
 func (s *Store) Summarize(key GroupKey, metric string, from, to time.Time) (*Summary, error) {
@@ -164,6 +166,9 @@ func (s *Store) Summarize(key GroupKey, metric string, from, to time.Time) (*Sum
 			return nil, errUnknownMetric(metric)
 		}
 	}
+	// Read before the database: an interval that is written meanwhile is in
+	// both, never in none.
+	pendingAvg, pendingMax := s.pendingPoints(key, metric, from.Unix(), to.Unix())
 	labels := key.labels()
 	avg, err := s.selectPoints(metric+".avg", labels, from.Unix(), to.Unix())
 	if err != nil {
@@ -173,6 +178,7 @@ func (s *Store) Summarize(key GroupKey, metric string, from, to time.Time) (*Sum
 	if err != nil {
 		return nil, err
 	}
+	avg, mx = addPoints(avg, pendingAvg), addPoints(mx, pendingMax)
 	out := &Summary{Samples: len(avg)}
 	if len(avg) > 0 {
 		var sum float64
@@ -193,6 +199,42 @@ func (s *Store) Summarize(key GroupKey, metric string, from, to time.Time) (*Sum
 		out.P95 = values[max(rank, 0)]
 	}
 	return out, nil
+}
+
+// pendingPoints returns the average and the maximum of a metric of a task group
+// in the intervals not written yet that start in [start, end) (Unix seconds).
+func (s *Store) pendingPoints(key GroupKey, metric string, start, end int64) (avg, mx []*tstorage.DataPoint) {
+	value := func(w *window) (float64, float64, bool) { return w.value(metricIndex(metric)) }
+	if name, ok := appName(metric); ok {
+		value = func(w *window) (float64, float64, bool) { return w.appValue(name) }
+	} else if name, ok := reportedName(metric); ok {
+		value = func(w *window) (float64, float64, bool) { return w.reportedValue(name) }
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, at := range slices.Sorted(maps.Keys(s.pending)) {
+		w := s.pending[at][key]
+		if w == nil || at < start || at >= end {
+			continue
+		}
+		if a, m, ok := value(w); ok {
+			avg = append(avg, &tstorage.DataPoint{Timestamp: at, Value: a})
+			mx = append(mx, &tstorage.DataPoint{Timestamp: at, Value: m})
+		}
+	}
+	return avg, mx
+}
+
+// addPoints returns the stored points of a series with those of pending whose
+// time has no stored point.
+func addPoints(stored, pending []*tstorage.DataPoint) []*tstorage.DataPoint {
+	out := stored[:len(stored):len(stored)]
+	for _, p := range pending {
+		if !slices.ContainsFunc(stored, func(q *tstorage.DataPoint) bool { return q.Timestamp == p.Timestamp }) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // selectPoints reads a series from the database that keeps it; none is no

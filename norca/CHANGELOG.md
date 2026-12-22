@@ -374,6 +374,8 @@ BUG FIXES:
 
 * scaling: The checks of a node group no longer raise it past `max_nodes` or `max_step` of its pool when the `min` of the group is above that limit.
 
+* scaling: A check on `group.allocs_running` or `group.allocs_queued` with the default `query_window` of one minute gets the mean over the window, as documented, and no longer the count of the moment: the metrics store left out its newest minute. With `query_window = "instant"` it is the current count. The usage summary of a task group has the newest minute too.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

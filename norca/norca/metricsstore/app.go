@@ -391,6 +391,15 @@ func (w *window) appValue(name string) (avg, mx float64, ok bool) {
 	return a.sum / a.weight, a.max, true
 }
 
+// reportedValue is appValue for a reported value.
+func (w *window) reportedValue(name string) (avg, mx float64, ok bool) {
+	a := w.reported[name]
+	if a == nil || a.weight == 0 {
+		return 0, 0, false
+	}
+	return a.sum / a.weight, a.max, true
+}
+
 // appPendingLocked reports whether an application value has a window not
 // written yet; s.mu is held.
 func (s *Store) appPendingLocked(key GroupKey, name string) bool {

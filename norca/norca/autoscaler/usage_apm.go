@@ -210,9 +210,10 @@ func (u *usageAPM) fromHistory(query *usageQuery, r sdk.TimeRange) (usageAggrega
 }
 
 // stateValue returns the mean of a count over the range from the metrics
-// store; when the store has no point, the current value from the state.
+// store; when the store has no point, and for an instant query, the current
+// value from the state.
 func (u *usageAPM) stateValue(query *usageQuery, r sdk.TimeRange) (float64, error) {
-	if u.history != nil {
+	if u.history != nil && r.From.Before(r.To) {
 		agg, err := u.fromHistory(query, r)
 		if err == nil {
 			return agg.avg, nil
