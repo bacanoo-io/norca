@@ -558,6 +558,12 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	desiredChanges.Ignore += uint64(held)
 	untainted = untainted.difference(stop)
 
+	// (Norca) A reconnected allocation that is stopped now is not set to run in
+	// the same plan: applied after the stop, that would undo it.
+	for id := range stop {
+		delete(a.result.reconnectUpdates, id)
+	}
+
 	// (Norca) An unknown allocation beyond the count is left until its client is
 	// back, but it is not updated: that would place one more.
 	surplus := a.surplusUnknown(tg, untainted, migrate, canaries, isCanarying)
@@ -1429,6 +1435,10 @@ func (a *allocReconciler) computeUpdates(group *structs.TaskGroup, untainted all
 			ignore[alloc.ID] = alloc
 		} else if destructiveChange {
 			destructive[alloc.ID] = alloc
+		} else if _, ok := a.result.disconnectUpdates[alloc.ID]; ok {
+			// (Norca) It becomes unknown in this plan, which holds one change
+			// of an allocation. It is updated when its client is back.
+			ignore[alloc.ID] = alloc
 		} else {
 			inplace[alloc.ID] = alloc
 			// (Norca) Held while the deployment waits for approval.

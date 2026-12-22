@@ -4156,6 +4156,12 @@ func (s *StateStore) upsertAllocsImpl(index uint64, allocs []*structs.Allocation
 			if alloc.Job == nil {
 				alloc.Job = exist.Job
 			}
+
+			// (Norca) The same plan may mark an allocation as unknown and place
+			// its replacement, in any order: the update must not lose the link.
+			if alloc.NextAllocation == "" {
+				alloc.NextAllocation = exist.NextAllocation
+			}
 		}
 
 		// OPTIMIZATION:

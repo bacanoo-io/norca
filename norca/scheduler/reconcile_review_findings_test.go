@@ -1034,6 +1034,75 @@ func TestReconciler_Review_ExpiredIsNotReplacedAgain(t *testing.T) {
 	must.Eq(t, []int{1}, rvPlaced(r))
 }
 
+// The client of web[1] has just gone, and a new version changes the count only.
+// The plan holds one change of web[1]: it becomes unknown.
+func TestReconciler_Review_DisconnectingIsNotUpdatedInPlace(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(2, rvMaxDisconnect(time.Hour))
+	v2 := v1.Copy()
+	v2.Version++
+	v2.JobModifyIndex++
+	gone := rvAlloc(v1, 1)
+	r := rvCase{job: v2, allocs: []*structs.Allocation{rvAlloc(v1, 0), gone},
+		nodes: rvNodes(structs.NodeStatusDisconnected, gone), updateFn: allocUpdateFnInplace}.run(t)
+	must.MapContainsKey(t, r.disconnectUpdates, gone.ID)
+	must.Len(t, 1, r.inplaceUpdate)
+	must.NotEq(t, gone.ID, r.inplaceUpdate[0].ID)
+}
+
+// The count goes from 2 to 1 while the client of web[1] is disconnected, and the
+// client is back. web[1] stops: the same plan does not set it to run again.
+func TestServiceSched_Review_ReconnectedBeyondCountStops(t *testing.T) {
+	ci.Parallel(t)
+	h, nodes, job := rvHarness(t, 1, rvJob(1, rvMaxDisconnect(time.Hour)))
+	back := rvAlloc(job, 1, rvUnknownSince(time.Now().Add(-time.Minute)))
+	back.ClientStatus = structs.AllocClientStatusRunning
+	runs := rvAlloc(job, 0)
+	back.NodeID, runs.NodeID = nodes[0].ID, nodes[0].ID
+	rvUpsert(t, h, runs, back)
+	replProcess(t, h, job, structs.EvalTriggerReconnect)
+	must.Eq(t, []int{0}, rvLive(t, h, job)[job.Version])
+}
+
+// The client of web[0] has just gone, and a new version changes its tasks. The
+// plan stops web[0] and places the new one: web[0] is not set to run again.
+func TestServiceSched_Review_UpdatedWhileDisconnectingStops(t *testing.T) {
+	ci.Parallel(t)
+	h, nodes, v1 := rvHarness(t, 2, rvJob(1, rvMaxDisconnect(time.Hour)))
+	gone := rvAlloc(v1, 0)
+	gone.NodeID = nodes[0].ID
+	rvUpsert(t, h, gone)
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[0].ID,
+		structs.NodeStatusDisconnected, time.Now().UnixNano(), nil))
+	next := v1.Copy()
+	destructiveChange(next)
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+	replProcess(t, h, next, structs.EvalTriggerJobRegister)
+	must.Eq(t, []int{0}, rvLive(t, h, v1)[v1.Version+1])
+	stored, err := h.State.AllocByID(nil, gone.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.AllocDesiredStatusStop, stored.DesiredStatus)
+}
+
+// A plan makes an allocation unknown and replaces it. The state keeps the link
+// to the replacement, or the unknown one is replaced again.
+func TestServiceSched_Review_UnknownKeepsItsReplacement(t *testing.T) {
+	ci.Parallel(t)
+	h, nodes, job := rvHarness(t, 2, rvJob(1, rvMaxDisconnect(time.Hour), func(tg *structs.TaskGroup) {
+		tg.ReschedulePolicy.Delay = 0
+	}))
+	gone := rvAlloc(job, 0)
+	gone.NodeID = nodes[0].ID
+	rvUpsert(t, h, gone)
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[0].ID,
+		structs.NodeStatusDisconnected, time.Now().UnixNano(), nil))
+	replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
+	stored, err := h.State.AllocByID(nil, gone.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.AllocClientStatusUnknown, stored.ClientStatus)
+	must.NotEq(t, "", stored.NextAllocation)
+}
+
 // web[0] and web[1] are lost with their node, and an older web[1] there was
 // stopped before its client had started it. web[0] and web[1] are replaced, not
 // the older one.
