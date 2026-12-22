@@ -10,6 +10,7 @@ import (
 
 	"github.com/shoenig/test/must"
 	mocker "github.com/stretchr/testify/mock"
+	"golang.org/x/time/rate"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
@@ -250,6 +251,78 @@ func TestDeploymentWatcher_Deadline_CanaryGone(t *testing.T) {
 	c.failsAfter(gone)
 }
 
+// stopWatcher stops the watcher of the deployment, and returns it.
+func (c *deadlineCase) stopWatcher() *deploymentWatcher {
+	c.t.Helper()
+	for start := time.Now(); time.Since(start) < 5*time.Second; time.Sleep(time.Millisecond) {
+		c.w.l.Lock()
+		w := c.w.watchers[c.d.ID]
+		c.w.l.Unlock()
+		if w != nil {
+			w.StopWatch()
+			return w
+		}
+	}
+	c.t.Fatal("the deployment is not watched")
+	return nil
+}
+
+// watcher returns a watcher in place of first that is told of nothing but what the
+// test tells it.
+func (c *deadlineCase) watcher(first *deploymentWatcher) *deploymentWatcher {
+	c.t.Helper()
+	return &deploymentWatcher{
+		queryLimiter: first.queryLimiter, deploymentID: c.d.ID, deploymentUpdateCh: make(chan struct{}, 1), d: c.stored(), j: c.j,
+		deploymentTriggers: c.w, state: first.state, logger: first.logger, ctx: c.w.ctx, exitFn: func() {}, now: time.Now,
+	}
+}
+
+// seesOnlyTheFirst lets a watcher read the allocations when it starts, and no more.
+func seesOnlyTheFirst() *rate.Limiter {
+	return rate.NewLimiter(rate.Every(time.Hour), 2)
+}
+
+func (c *deadlineCase) stored() *structs.Deployment {
+	c.t.Helper()
+	d, err := c.m.state.DeploymentByID(nil, c.d.ID)
+	must.NoError(c.t, err)
+	return d
+}
+
+// The deadline is over when the group has enough healthy allocations, and the watcher has
+// not heard of the last one. When it is lost, the clock of the server was set back, so the
+// deadline is the same one again: the deployment fails all the same.
+func TestDeploymentWatcher_Deadline_SameAgain(t *testing.T) {
+	ci.Parallel(t)
+	c := newDeadlineCase(t, map[string]*structs.DeploymentState{"web": {DesiredTotal: 1}})
+	first := c.stopWatcher()
+	a := c.place("web", false)
+	placed := time.Unix(0, a.ModifyTime)
+	deadline := c.stored().TaskGroups["web"].RequireProgressBy
+	w := c.watcher(first)
+	w.queryLimiter = seesOnlyTheFirst()
+	go w.watch()
+	time.Sleep(300 * time.Millisecond) // the timer is set
+
+	store := func(up *structs.Allocation) {
+		t.Helper()
+		up.ModifyTime = placed.UnixNano()
+		must.NoError(t, c.m.state.UpsertAllocs(structs.MsgTypeTestSetup, c.m.nextIndex(), []*structs.Allocation{up}))
+		must.Eq(t, deadline, c.stored().TaskGroups["web"].RequireProgressBy)
+	}
+	up := a.Copy()
+	up.DeploymentStatus.Healthy, up.DeploymentStatus.Timestamp = pointer.Of(true), placed
+	store(up)
+	time.Sleep(time.Until(deadline.Add(200 * time.Millisecond)))
+	must.Eq(t, structs.DeploymentStatusRunning, c.status())
+
+	up = up.Copy()
+	up.ClientStatus, up.DesiredStatus = structs.AllocClientStatusLost, structs.AllocDesiredStatusStop
+	store(up)
+	w.updateDeployment(c.stored())
+	c.failsAfter(placed)
+}
+
 // The timer of the deadline runs with another clock than the deadline, so it may end
 // before the time has come: a moment before, or longer when the clock was set back. The
 // deployment fails at its deadline all the same.
@@ -260,21 +333,12 @@ func TestDeploymentWatcher_Deadline_TimerIsEarly(t *testing.T) {
 	allocs := []*structs.Allocation{a}
 	c.healthy(allocs...)
 
-	c.w.l.Lock()
-	first := c.w.watchers[c.d.ID]
-	c.w.l.Unlock()
-	first.StopWatch()
-
+	first := c.stopWatcher()
 	gone := time.Now()
 	c.change(allocs[0], structs.AllocClientStatusLost, structs.AllocDesiredStatusStop)
-	stored, err := c.m.state.DeploymentByID(nil, c.d.ID)
-	must.NoError(t, err)
 	var back atomic.Int64
-	w := &deploymentWatcher{
-		queryLimiter: first.queryLimiter, deploymentID: c.d.ID, deploymentUpdateCh: make(chan struct{}, 1), d: stored, j: c.j,
-		deploymentTriggers: c.w, state: first.state, logger: first.logger, ctx: c.w.ctx, exitFn: func() {},
-		now: func() time.Time { return time.Now().Add(-time.Duration(back.Load())) },
-	}
+	w := c.watcher(first)
+	w.now = func() time.Time { return time.Now().Add(-time.Duration(back.Load())) }
 	go w.watch()
 	time.Sleep(500 * time.Millisecond) // the timer is set
 	back.Store(int64(300 * time.Millisecond))
