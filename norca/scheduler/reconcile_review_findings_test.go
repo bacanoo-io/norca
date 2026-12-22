@@ -1,0 +1,727 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package scheduler
+
+import (
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/shoenig/test/must"
+)
+
+// The tests of this file show open findings of the review of the reconciler.
+// Each states what the documentation or the formula asks for. They are
+// skipped; NORCA_OPEN_FINDINGS=1 runs them.
+
+// The documentation of max_client_disconnect changes what happens to an
+// allocation whose client is gone. It changes nothing for one that fails on a
+// connected client: that one follows the reschedule block. With delay = 30s
+// and a failure now, nothing is placed now, and one evaluation waits 30
+// seconds.
+func TestReconciler_Review_MaxDisconnectFailedAllocKeepsRescheduleDelay(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-001", "a failed allocation of a group with max_client_disconnect is replaced at once")
+	now := time.Now()
+	job := rvJob(1, rvMaxDisconnect(time.Hour))
+	r := rvCase{job: job, now: now, allocs: []*structs.Allocation{rvAlloc(job, 0, rvFailedAt(now))}}.run(t)
+	must.Len(t, 0, r.place)
+	must.Len(t, 1, r.desiredFollowupEvals["web"])
+	must.Eq(t, now.Add(30*time.Second), r.desiredFollowupEvals["web"][0].WaitUntil)
+}
+
+// attempts = 0 and unlimited = false disable the rescheduling, also with
+// max_client_disconnect.
+func TestReconciler_Review_MaxDisconnectFailedAllocNoReschedule(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-001", "a group with max_client_disconnect reschedules although rescheduling is disabled")
+	now := time.Now()
+	job := rvJob(1, rvMaxDisconnect(time.Hour), func(tg *structs.TaskGroup) {
+		tg.ReschedulePolicy = &structs.ReschedulePolicy{}
+	})
+	r := rvCase{job: job, now: now, allocs: []*structs.Allocation{rvAlloc(job, 0, rvFailedAt(now))}}.run(t)
+	must.Len(t, 0, r.place)
+}
+
+// A batch allocation that ran to its end successfully is done and is not run
+// again.
+func TestReconciler_Review_MaxDisconnectCompletedBatchNotRunAgain(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-001", "a completed batch allocation of a group with max_client_disconnect runs again")
+	job := rvJob(1, rvMaxDisconnect(time.Hour))
+	job.Type = structs.JobTypeBatch
+	done := rvAlloc(job, 0, func(a *structs.Allocation) {
+		a.ClientStatus = structs.AllocClientStatusComplete
+		a.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, FinishedAt: time.Now()}}
+	})
+	r := rvCase{job: job, allocs: []*structs.Allocation{done}}.run(t)
+	must.Len(t, 0, r.place)
+}
+
+// Count 3: web[0] is unknown and its replacement runs, so web[0], web[1] and
+// web[2] run. web[1] is lost: 2 of 3 are left, and 1 is placed.
+func TestReconciler_Review_UnknownDoesNotHideLost(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-002", "an unknown allocation that is replaced counts as well as its replacement")
+	job := rvJob(3, rvMaxDisconnect(time.Hour))
+	unknown, replacement := rvAlloc(job, 0, rvUnknownSince(time.Now())), rvAlloc(job, 0)
+	rvReplacedBy(unknown, replacement)
+	lost, other := rvAlloc(job, 1), rvAlloc(job, 2)
+	nodes := rvNodes(structs.NodeStatusDisconnected, unknown)
+	nodes[lost.NodeID] = rvNodes(structs.NodeStatusDown, lost)[lost.NodeID]
+	r := rvCase{job: job, nodes: nodes, allocs: []*structs.Allocation{unknown, replacement, lost, other}}.run(t)
+	must.Eq(t, []int{1}, rvPlaced(r))
+}
+
+// The same state with nothing lost, and the count goes from 3 to 4: 1 more is
+// placed.
+func TestReconciler_Review_UnknownDoesNotHideScaleUp(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-002", "a scale up does nothing while a replaced allocation is unknown")
+	job := rvJob(4, rvMaxDisconnect(time.Hour))
+	unknown, replacement := rvAlloc(job, 0, rvUnknownSince(time.Now())), rvAlloc(job, 0)
+	rvReplacedBy(unknown, replacement)
+	r := rvCase{job: job, nodes: rvNodes(structs.NodeStatusDisconnected, unknown),
+		allocs: []*structs.Allocation{unknown, replacement, rvAlloc(job, 1), rvAlloc(job, 2)}}.run(t)
+	must.Eq(t, []int{3}, rvPlaced(r))
+}
+
+// Count 3 to 2, with web[2] unknown and replaced. Known are web[0], web[1]
+// and the new web[2]: 3 - 2 = 1 known allocation stops, so 2 run. The unknown
+// one may stop too, but not in place of a known one.
+func TestReconciler_Review_StopsKnownNotUnknown(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-003", "an unknown allocation is stopped in place of a known one")
+	for range 100 {
+		job := rvJob(2, rvMaxDisconnect(time.Hour))
+		unknown, replacement := rvAlloc(job, 2, rvUnknownSince(time.Now())), rvAlloc(job, 2)
+		rvReplacedBy(unknown, replacement)
+		allocs := []*structs.Allocation{rvAlloc(job, 0), rvAlloc(job, 1), unknown, replacement}
+		r := rvCase{job: job, nodes: rvNodes(structs.NodeStatusDisconnected, unknown), allocs: allocs}.run(t)
+		must.Eq(t, []int{0, 1}, rvRunning(rvApply(job, allocs, r)))
+	}
+}
+
+// Canaries run "without stopping any previous allocations". The client of the
+// canary is disconnected: the three old allocations stay.
+func TestReconciler_Review_DisconnectedCanaryStopsNoOther(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-004", "a canary on a disconnected client makes an old allocation stop")
+	v1 := rvJob(3, rvMaxDisconnect(time.Hour), rvUpdate(1, 1))
+	v2 := rvNext(v1)
+	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1})
+	canary := rvAlloc(v2, 0, rvInDeployment(d, pointer.Of(true), true))
+	r := rvCase{job: v2, deployment: d, nodes: rvNodes(structs.NodeStatusDisconnected, canary),
+		allocs: append(rvAllocs(v1, 3), canary)}.run(t)
+	must.Eq(t, []int{}, rvStopped(r))
+}
+
+// The same when the client of the canary comes back.
+func TestReconciler_Review_ReconnectingCanaryStopsNoOther(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-004", "a canary that reconnects makes an old allocation stop")
+	v1 := rvJob(3, rvMaxDisconnect(time.Hour), rvUpdate(1, 1))
+	v2 := rvNext(v1)
+	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1})
+	canary := rvAlloc(v2, 0, rvUnknownSince(time.Now()), rvInDeployment(d, pointer.Of(true), true))
+	canary.ClientStatus = structs.AllocClientStatusRunning
+	r := rvCase{job: v2, deployment: d, allocs: append(rvAllocs(v1, 3), canary)}.run(t)
+	must.Eq(t, []int{}, rvStopped(r))
+}
+
+// canary = 1, and the only canary was lost and stopped by an earlier
+// evaluation that found no node for a new one. 0 of 1 canaries are left, so 1
+// is placed. Without it the deployment can not be promoted.
+func TestReconciler_Review_StoppedCanaryIsReplaced(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-005", "a stopped canary still counts as one, and no other is placed")
+	v1 := rvJob(3, rvUpdate(1, 1))
+	v2 := rvNext(v1)
+	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1})
+	canary := rvAlloc(v2, 0, rvStoppedLost(time.Now()), rvInDeployment(d, nil, true))
+	r := rvCase{job: v2, deployment: d, allocs: append(rvAllocs(v1, 3), canary)}.run(t)
+	must.Len(t, 1, r.place)
+	must.True(t, r.place[0].canary)
+}
+
+// Count 3 with a canary that waits for its promotion. web[1] of the old
+// version was lost, and the first evaluation found no node for its
+// replacement. The next one has to place it: 2 of 3 old allocations run, and
+// the promotion may take days.
+func TestReconciler_Review_LostUnplacedIsPlacedLater(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-006", "a lost allocation without a node at first is not replaced before the promotion")
+	v1 := rvJob(3, rvUpdate(1, 1))
+	v2 := rvNext(v1)
+	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1})
+	canary := rvAlloc(v2, 0, rvInDeployment(d, pointer.Of(true), true))
+	r := rvCase{job: v2, deployment: d, allocs: []*structs.Allocation{
+		rvAlloc(v1, 0), rvAlloc(v1, 1, rvStoppedLost(time.Now())), rvAlloc(v1, 2), canary,
+	}}.run(t)
+	must.Eq(t, []int{1}, rvPlaced(r))
+}
+
+// The same while a version waits for approval. job-specification/gate says: a
+// lost allocation is replaced with the version it ran.
+func TestReconciler_Review_LostUnplacedIsPlacedLaterAtGate(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-006", "a lost allocation without a node at first is not replaced before the approval")
+	v1 := rvJob(3, rvUpdate(1, 0))
+	v2 := rvNext(v1)
+	d := rvWaiting(v2)
+	r := rvCase{job: v2, deployment: d, allocs: []*structs.Allocation{
+		rvAlloc(v1, 0), rvAlloc(v1, 1, rvStoppedLost(time.Now())), rvAlloc(v1, 2),
+	}}.run(t)
+	must.Eq(t, []int{1}, rvPlaced(r))
+}
+
+// rvWaiting returns the deployment of job that waits for approval.
+func rvWaiting(job *structs.Job) *structs.Deployment {
+	d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 3})
+	d.Status = structs.DeploymentStatusPending
+	d.Gate = &structs.DeploymentGate{WaitingSince: time.Now().UnixNano()}
+	return d
+}
+
+// Count 3 to 2. web[2] failed and may not be rescheduled, web[0] and web[1]
+// run: the 2 that run are the 2 that are wanted, and nothing has to stop.
+func TestReconciler_Review_ScaleDownKeepsRunning(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-007", "a scale down stops a running allocation and keeps the place of a failed one")
+	job := rvJob(2, func(tg *structs.TaskGroup) { tg.ReschedulePolicy = &structs.ReschedulePolicy{} })
+	allocs := []*structs.Allocation{
+		rvAlloc(job, 0), rvAlloc(job, 1), rvAlloc(job, 2, rvFailedAt(time.Now().Add(-time.Hour))),
+	}
+	r := rvCase{job: job, allocs: allocs}.run(t)
+	must.Eq(t, []int{0, 1}, rvRunning(rvApply(job, allocs, r)))
+}
+
+// Count 5 to 3, and web[4] is lost. 4 are left, 4 - 3 = 1 stops, and it is
+// the one with the highest index: web[3].
+func TestReconciler_Review_ScaleDownWithLostStopsHighest(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-008", "a lost allocation takes the name to stop, and a random one stops")
+	for range 100 {
+		job := rvJob(3)
+		allocs := rvAllocs(job, 5)
+		r := rvCase{job: job, allocs: allocs, nodes: rvNodes(structs.NodeStatusDown, allocs[4])}.run(t)
+		must.Eq(t, []int{0, 1, 2}, rvRunning(rvApply(job, allocs, r)))
+	}
+}
+
+// Count 3 to 2. web[0] failed long ago and waits for a node, web[1] and
+// web[2] run. 2 are wanted and 2 run, so nothing is placed; or the replacement
+// of web[0] is placed and web[2] stops. 2 run in both cases.
+func TestReconciler_Review_RescheduleNotAboveCount(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-009", "a rescheduling is placed although the count is reached")
+	job := rvJob(2)
+	allocs := []*structs.Allocation{
+		rvAlloc(job, 0, rvFailedAt(time.Now().Add(-time.Hour))), rvAlloc(job, 1), rvAlloc(job, 2),
+	}
+	r := rvCase{job: job, allocs: allocs}.run(t)
+	must.Len(t, 2, rvRunning(rvApply(job, allocs, r)))
+}
+
+// stop_after_client_disconnect = 90s and a kill timeout of 5 s: the client
+// may run the allocation for 95 s after it is lost, so for that time no other
+// one is placed, whatever evaluation runs. 10 s after the loss another node
+// changes and the job is evaluated.
+func TestReconciler_Review_StopAfterDisconnectHoldsForAllEvals(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-010", "any other evaluation ends the delay of stop_after_client_disconnect")
+	now := time.Now()
+	job := rvJob(1, rvStopAfter(90*time.Second))
+	lost := rvAlloc(job, 0, rvStoppedLost(now.Add(-10*time.Second)))
+	lost.FollowupEvalID = uuid.Generate()
+	r := rvCase{job: job, now: now, allocs: []*structs.Allocation{lost},
+		nodes: rvNodes(structs.NodeStatusDown, lost)}.run(t)
+	must.Len(t, 0, r.place)
+}
+
+// One allocation of the group is lost and has to wait, another one failed and
+// is due. Nothing of the group is placed now, so the failed one is not stopped
+// either: a stopped one is replaced later without its reschedule tracker.
+func TestReconciler_Review_DelayedLostKeepsFailed(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-011", "a failed allocation is stopped without a replacement while a lost one waits")
+	job := rvJob(2, rvStopAfter(90*time.Second))
+	lost, failed := rvAlloc(job, 0), rvAlloc(job, 1, rvFailedAt(time.Now().Add(-time.Hour)))
+	r := rvCase{job: job, allocs: []*structs.Allocation{lost, failed},
+		nodes: rvNodes(structs.NodeStatusDown, lost)}.run(t)
+	must.Len(t, 0, r.place)
+	must.Eq(t, []int{0}, rvStopped(r))
+}
+
+// Three allocations have the index 1: one owns it, two are duplicates. After
+// two of them gave it back, one is left and it is no duplicate; after the
+// third the index is free.
+func TestAllocNameIndex_Review_UnsetIndexManyDuplicates(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-012", "an index with two or more duplicates is never released")
+	job := rvJob(4)
+	set := make(allocSet)
+	for range 3 {
+		a := rvAlloc(job, 1)
+		set[a.ID] = a
+	}
+	ix := newAllocNameIndex(job.ID, "web", 4, set)
+	ix.UnsetIndex(1)
+	must.True(t, ix.IsDuplicate(1))
+	ix.UnsetIndex(1)
+	must.False(t, ix.IsDuplicate(1))
+	ix.UnsetIndex(1)
+	must.Eq(t, []string{"job.web[0]", "job.web[1]"}, ix.Next(2))
+}
+
+// The old version has max_client_disconnect = 0, the new one an hour. Both
+// have an allocation on the client that is gone. The one of the new version
+// becomes unknown with a timeout of an hour, whatever the other one does.
+func TestReconciler_Review_ZeroMaxDisconnectOfOneAlloc(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-013", "one allocation with max_client_disconnect = 0 drops the timeouts of the group")
+	v1 := rvJob(2, rvMaxDisconnect(0))
+	v2 := rvNext(v1, rvMaxDisconnect(time.Hour))
+	older, newer := rvAlloc(v1, 0), rvAlloc(v2, 1)
+	r := rvCase{job: v2, allocs: []*structs.Allocation{older, newer},
+		nodes: rvNodes(structs.NodeStatusDisconnected, older, newer)}.run(t)
+	must.MapContainsKey(t, r.disconnectUpdates, newer.ID)
+}
+
+// expiry = time of the change to unknown + max_client_disconnect. The
+// evaluation that waits for it must find it expired at the very time it waits
+// for: no other evaluation comes after it.
+func TestReconciler_Review_DisconnectTimeoutEvalFindsExpired(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-014", "the evaluation of the disconnect timeout waits for less than the timeout")
+	now := time.Now()
+	job := rvJob(1, rvMaxDisconnect(time.Minute), func(tg *structs.TaskGroup) {
+		tg.ReschedulePolicy = &structs.ReschedulePolicy{}
+	})
+	alloc := rvAlloc(job, 0)
+	nodes := rvNodes(structs.NodeStatusDisconnected, alloc)
+	r := rvCase{job: job, now: now, nodes: nodes, allocs: []*structs.Allocation{alloc}}.run(t)
+	must.Len(t, 1, r.desiredFollowupEvals["web"])
+	eval := r.desiredFollowupEvals["web"][0]
+	must.Eq(t, structs.EvalTriggerMaxDisconnectTimeout, eval.TriggeredBy)
+
+	r = rvCase{job: job, now: eval.WaitUntil, evalID: eval.ID, nodes: nodes,
+		allocs: []*structs.Allocation{r.disconnectUpdates[alloc.ID]}}.run(t)
+	must.Eq(t, []int{0}, rvStopped(r))
+	must.Eq(t, []int{0}, rvPlaced(r))
+}
+
+// web[0] and web[1] fail one after the other. The delayed evaluation of
+// web[0] runs when web[1] has just failed, before the evaluation of web[1]'s
+// own failure. Afterwards web[1] is either replaced, or the evaluation it is
+// to be rescheduled by exists.
+func TestServiceSched_Review_FollowupOfDelayedEval(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-015", "a delayed evaluation names a follow-up evaluation that it does not create")
+	h := NewHarness(t)
+	for range 4 {
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), mock.Node()))
+	}
+	job := rvJob(2)
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	job, err := h.State.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+
+	now := time.Now()
+	newEval := func(waitUntil time.Time) *structs.Evaluation {
+		return &structs.Evaluation{
+			ID: uuid.Generate(), Namespace: job.Namespace, Priority: 50, Type: job.Type, JobID: job.ID,
+			TriggeredBy: structs.EvalTriggerRetryFailedAlloc, Status: structs.EvalStatusPending, WaitUntil: waitUntil,
+		}
+	}
+	delayed, failure := newEval(now), newEval(time.Time{})
+	first := rvAlloc(job, 0, rvFailedAt(now.Add(-30*time.Second)))
+	first.FollowupEvalID = delayed.ID
+	second := rvAlloc(job, 1, rvFailedAt(now))
+	must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{first, second}))
+	must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{delayed, failure}))
+	must.NoError(t, h.Process(NewServiceScheduler, delayed))
+	must.NoError(t, h.Process(NewServiceScheduler, failure))
+
+	stored, err := h.State.AllocByID(nil, second.ID)
+	must.NoError(t, err)
+	created := map[string]bool{}
+	for _, e := range h.CreateEvals {
+		created[e.ID] = true
+	}
+	must.True(t, stored.NextAllocation != "" || created[stored.FollowupEvalID],
+		must.Sprintf("web[1] waits for evaluation %q, which does not exist", stored.FollowupEvalID))
+}
+
+// canary = 1, count 1, and the only allocation migrates when the new version
+// is registered. "Changes that would result in destructive updates create the
+// specified number of canaries": the replacement runs the old version, or
+// there is a deployment with a canary. The new version does not run
+// unpromoted.
+func TestReconciler_Review_CanaryWhenAllMigrate(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-016", "a version with canaries replaces a migrating allocation without a canary")
+	v1 := rvJob(1, rvUpdate(1, 1))
+	v2 := rvNext(v1)
+	r := rvCase{job: v2, allocs: []*structs.Allocation{rvAlloc(v1, 0, rvMigrating)}}.run(t)
+	for _, p := range r.place {
+		must.True(t, p.canary || p.downgradeNonCanary, must.Sprint("the new version is placed without a canary"))
+	}
+}
+
+// max_parallel = 1 without canaries, and all allocations migrate: the update
+// still has a deployment, which checks the health and may revert.
+func TestReconciler_Review_DeploymentWhenAllMigrate(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-016", "a version is rolled out without a deployment when all allocations migrate")
+	v1 := rvJob(3, rvUpdate(1, 0))
+	v2 := rvNext(v1)
+	r := rvCase{job: v2, allocs: rvAllocs(v1, 3, rvMigrating)}.run(t)
+	must.NotNil(t, r.deployment)
+	must.Eq(t, 3, r.deployment.TaskGroups["web"].DesiredTotal)
+}
+
+// Count 3, max_parallel 1. web[0] is updated, not healthy yet, and migrates.
+// 1 of 1 updates is in progress, so web[1] and web[2] stay.
+func TestReconciler_Review_MigratingUpdateHoldsMaxParallel(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-017", "a migrating allocation that is not healthy gives its place of max_parallel back")
+	v1 := rvJob(3, rvUpdate(1, 0))
+	v2 := rvNext(v1)
+	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, PlacedAllocs: 1})
+	r := rvCase{job: v2, deployment: d, allocs: []*structs.Allocation{
+		rvAlloc(v2, 0, rvInDeployment(d, nil, false), rvMigrating), rvAlloc(v1, 1), rvAlloc(v1, 2),
+	}}.run(t)
+	must.Len(t, 0, r.destructiveUpdate)
+}
+
+// Count 3. web[0] was healthy, its node was lost, and its replacement is
+// healthy; web[1] is healthy; web[2] is not healthy yet. 2 of 3 live
+// allocations are healthy, so the deployment is not successful. The count of
+// the deployment says 3, because it counts the lost one too.
+func TestReconciler_Review_LostHealthyNotCountedTwice(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-018", "a deployment succeeds before its last allocation is healthy")
+	job := rvJob(3, rvUpdate(1, 0))
+	d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 3, PlacedAllocs: 4, HealthyAllocs: 3})
+	healthy := rvInDeployment(d, pointer.Of(true), false)
+	lost, replacement := rvAlloc(job, 0, rvStoppedLost(time.Now()), healthy), rvAlloc(job, 0, healthy)
+	rvReplacedBy(lost, replacement)
+	r := rvCase{job: job, deployment: d, allocs: []*structs.Allocation{
+		lost, replacement, rvAlloc(job, 1, healthy), rvAlloc(job, 2, rvInDeployment(d, nil, false)),
+	}}.run(t)
+	must.Len(t, 0, r.deploymentUpdates)
+}
+
+// The group of the allocations was removed and they are stopped. There is
+// nothing left to do.
+func TestReconciler_Review_RemovedGroupConverges(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-019", "the stopped allocations of a removed group are stopped again")
+	job := rvJob(1)
+	next := rvNext(job)
+	next.TaskGroups[0].Name = "other"
+	next.TaskGroups[0].Count = 0
+	stopped := rvAlloc(job, 0, func(a *structs.Allocation) {
+		a.DesiredStatus = structs.AllocDesiredStatusStop
+		a.ClientStatus = structs.AllocClientStatusComplete
+	})
+	r := rvCase{job: next, allocs: []*structs.Allocation{stopped}}.run(t)
+	must.Len(t, 0, r.stop)
+}
+
+// Count 0: nothing is placed, neither as an update nor as a canary. An
+// unknown allocation of the old version is left.
+func TestReconciler_Review_CountZeroPlacesNothing(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-020", "a group with count 0 gets an allocation while an old one is unknown")
+	for _, canaries := range []int{0, 1} {
+		v1 := rvJob(1, rvMaxDisconnect(time.Hour), rvUpdate(1, canaries))
+		v2 := rvNext(v1, rvCount(0))
+		unknown := rvAlloc(v1, 0, rvUnknownSince(time.Now()))
+		r := rvCase{job: v2, allocs: []*structs.Allocation{unknown},
+			nodes: rvNodes(structs.NodeStatusDisconnected, unknown)}.run(t)
+		must.Eq(t, 0, len(r.place)+len(r.destructiveUpdate), must.Sprintf("canary = %d", canaries))
+	}
+}
+
+// Count 3 to 1 in a version that waits for approval, and all three
+// allocations migrate. After the approval the version has 1 allocation, so
+// the deployment waits for 1.
+func TestReconciler_Review_GateDesiredTotalLowerCount(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-021", "a gated version with a lower count waits for more allocations than it has")
+	v1 := rvJob(3, rvUpdate(1, 0))
+	v2 := rvNext(v1, rvCount(1))
+	v2.Gated = true
+	r := rvCase{job: v2, allocs: rvAllocs(v1, 3, rvMigrating)}.run(t)
+	must.NotNil(t, r.deployment)
+	must.LessEq(t, 1, r.deployment.TaskGroups["web"].DesiredTotal)
+}
+
+// Version 2 lowers the count from 3 to 1 and waits. Version 1 still runs with
+// 3, so a lost allocation of it is replaced.
+func TestReconciler_Review_GateLostWithLowerCount(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-022", "a lost allocation is not replaced while a version with a lower count waits")
+	v1 := rvJob(3, rvUpdate(1, 0))
+	v2 := rvNext(v1, rvCount(1))
+	allocs := rvAllocs(v1, 3)
+	r := rvCase{job: v2, deployment: rvWaiting(v2), allocs: allocs,
+		nodes: rvNodes(structs.NodeStatusDown, allocs[1])}.run(t)
+	must.Eq(t, []int{1}, rvPlaced(r))
+	must.True(t, r.place[0].keepPreviousVersion)
+}
+
+// The same with stop_after_client_disconnect: after the delay the evaluation
+// it waited for replaces the lost allocation.
+func TestReconciler_Review_GateLostWithStopAfter(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-022", "with stop_after_client_disconnect a lost allocation is not replaced at the gate")
+	now := time.Now()
+	v1 := rvJob(3, rvUpdate(1, 0), rvStopAfter(90*time.Second))
+	v2 := rvNext(v1)
+	allocs := rvAllocs(v1, 3)
+	rvStoppedLost(now.Add(-5 * time.Minute))(allocs[1])
+	allocs[1].FollowupEvalID = rvEvalID
+	r := rvCase{job: v2, now: now, deployment: rvWaiting(v2), allocs: allocs,
+		nodes: rvNodes(structs.NodeStatusDown, allocs[1])}.run(t)
+	must.Eq(t, []int{1}, rvPlaced(r))
+}
+
+// A version that removes the group waits. "The allocations on a draining node
+// migrate with the version they run."
+func TestReconciler_Review_GateRemovedGroupMigrates(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-023", "a group that the waiting version removes does not migrate")
+	v1 := rvJob(1, rvUpdate(1, 0))
+	v2 := rvNext(v1)
+	v2.TaskGroups[0].Name = "other"
+	d := rvWaiting(v2)
+	d.TaskGroups = map[string]*structs.DeploymentState{"other": {DesiredTotal: 1}}
+	r := rvCase{job: v2, deployment: d, allocs: []*structs.Allocation{rvAlloc(v1, 0, rvMigrating)}}.run(t)
+	must.Eq(t, []int{0}, rvStopped(r))
+	must.Len(t, 1, r.place)
+}
+
+// Two groups: "a" has one allocation to update in place, "web" has one of two
+// allocations of the current version. Whether "web" gets a deployment does not
+// depend on the group that comes first.
+func TestReconciler_Review_DeploymentNotByGroupOrder(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-024", "the groups of a deployment depend on the order of the groups")
+	v1 := rvJob(2, rvUpdate(1, 0))
+	a := v1.TaskGroups[0].Copy()
+	a.Name, a.Count = "a", 1
+	v1.TaskGroups = append(v1.TaskGroups, a)
+	v2 := rvNext(v1)
+	inA := rvAlloc(v1, 0)
+	inA.TaskGroup, inA.Name = "a", structs.AllocName(v1.ID, "a", 0)
+	allocs := []*structs.Allocation{inA, rvAlloc(v2, 0)}
+	fn := func(existing *structs.Allocation, job *structs.Job, tg *structs.TaskGroup) (bool, bool, *structs.Allocation) {
+		if existing.Job.Version == job.Version {
+			return true, false, nil
+		}
+		return allocUpdateFnInplace(existing, job, tg)
+	}
+	seen := map[int]int{}
+	for range 100 {
+		r := rvCase{job: v2, allocs: allocs, updateFn: fn}.run(t)
+		must.NotNil(t, r.deployment)
+		seen[len(r.deployment.TaskGroups)]++
+	}
+	must.MapLen(t, 1, seen, must.Sprintf("groups in the deployment: number of runs %v", seen))
+}
+
+// web[0] is unknown, and its replacement runs. The evaluation that placed the
+// replacement tries again, because another part of its plan was refused. The
+// replacement is there, so nothing is placed.
+func TestReconciler_Review_RetryPlacesNoSecondReplacement(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-025", "a retried evaluation replaces an unknown allocation a second time")
+	job := rvJob(1, rvMaxDisconnect(time.Hour))
+	unknown, replacement := rvAlloc(job, 0, rvUnknownSince(time.Now().Add(-time.Minute))), rvAlloc(job, 0)
+	unknown.FollowupEvalID = rvEvalID
+	rvReplacedBy(unknown, replacement)
+	r := rvCase{job: job, allocs: []*structs.Allocation{unknown, replacement},
+		nodes: rvNodes(structs.NodeStatusDisconnected, unknown)}.run(t)
+	must.Len(t, 0, r.place)
+}
+
+// Count 2, and the index 2 is used twice: 0, 1, 2, 2. 4 - 2 = 2 stop, the
+// ones with the highest indexes: both with the index 2.
+func TestReconciler_Review_ScaleDownWithDuplicatesStopsHighest(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-008", "with a duplicate index a random allocation stops")
+	for range 100 {
+		job := rvJob(2)
+		allocs := append(rvAllocs(job, 3), rvAlloc(job, 2))
+		r := rvCase{job: job, allocs: allocs}.run(t)
+		must.Eq(t, []int{2, 2}, rvStopped(r))
+	}
+}
+
+// Count 1 and 3 canaries, which have the indexes 0, 1 and 2. The one with
+// the index 2 is gone, so its index is the free one.
+func TestAllocNameIndex_Review_NextCanariesNoDuplicate(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-026", "a new canary gets the name of a canary that runs")
+	job := rvJob(1)
+	old, first, second := rvAlloc(job, 0), rvAlloc(job, 0), rvAlloc(job, 1)
+	canaries := allocSet{first.ID: first, second.ID: second}
+	destructive := allocSet{old.ID: old}
+	ix := newAllocNameIndex(job.ID, "web", 1, destructive.union(canaries))
+	must.Eq(t, []string{"job.web[2]"}, ix.NextCanaries(1, canaries, destructive))
+}
+
+// Count 3 with a canary that waits for its promotion. The canary failed and
+// is rescheduled, and web[1] of the old version is lost. Each of the two gets
+// its replacement: the canary is not one of the 3.
+func TestReconciler_Review_FailedCanaryDoesNotHideLost(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-027", "a canary that is rescheduled counts as one of the count")
+	v1 := rvJob(3, rvUpdate(1, 1))
+	v2 := rvNext(v1)
+	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1})
+	canary := rvAlloc(v2, 0, rvFailedAt(time.Now().Add(-time.Hour)), rvInDeployment(d, pointer.Of(false), true))
+	canary.DesiredTransition.Reschedule = pointer.Of(true)
+	allocs := rvAllocs(v1, 3)
+	r := rvCase{job: v2, deployment: d, allocs: append(allocs, canary),
+		nodes: rvNodes(structs.NodeStatusDown, allocs[1])}.run(t)
+	must.Eq(t, []int{0, 1}, rvPlaced(r))
+}
+
+// rvHarness returns a harness with the given number of nodes and job, and the
+// job as it is stored.
+func rvHarness(t *testing.T, nodes int, job *structs.Job) (*Harness, []*structs.Node, *structs.Job) {
+	t.Helper()
+	h := NewHarness(t)
+	var list []*structs.Node
+	for range nodes {
+		n := mock.Node()
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+		list = append(list, n)
+	}
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	stored, err := h.State.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	return h, list, stored
+}
+
+func rvUpsert(t *testing.T, h *Harness, allocs ...*structs.Allocation) {
+	t.Helper()
+	must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), allocs))
+}
+
+// rvLive returns the allocations of the job that are not terminal, with their
+// job version, as the state holds them.
+func rvLive(t *testing.T, h *Harness, job *structs.Job) map[uint64][]int {
+	t.Helper()
+	allocs, err := h.State.AllocsByJob(nil, job.Namespace, job.ID, true)
+	must.NoError(t, err)
+	byVersion := map[uint64][]*structs.Allocation{}
+	for _, a := range allocs {
+		byVersion[a.Job.Version] = append(byVersion[a.Job.Version], a)
+	}
+	live := map[uint64][]int{}
+	for v, list := range byVersion {
+		live[v] = rvRunning(list)
+	}
+	return live
+}
+
+// A failed allocation waits for the evaluation that reschedules a batch of
+// failures. Another evaluation of the job was pending when that one became
+// due, so the evaluation broker kept the newer one and cancelled the older
+// one. The allocation is due 3 seconds after the newer one runs: it is
+// replaced, or a live evaluation takes over.
+func TestServiceSched_Review_CancelledFollowup(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-028", "an allocation whose follow-up evaluation was cancelled is never rescheduled")
+	h, nodes, job := rvHarness(t, 3, rvJob(1))
+	cancelled := &structs.Evaluation{
+		ID: uuid.Generate(), Namespace: job.Namespace, Priority: 50, Type: job.Type, JobID: job.ID,
+		TriggeredBy: structs.EvalTriggerRetryFailedAlloc, Status: structs.EvalStatusCancelled, WaitUntil: time.Now(),
+	}
+	must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{cancelled}))
+	failed := rvAlloc(job, 0, rvFailedAt(time.Now().Add(-27*time.Second)))
+	failed.NodeID, failed.FollowupEvalID = nodes[0].ID, cancelled.ID
+	rvUpsert(t, h, failed)
+	replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
+
+	stored, err := h.State.AllocByID(nil, failed.ID)
+	must.NoError(t, err)
+	must.True(t, stored.NextAllocation != "" || stored.FollowupEvalID != cancelled.ID,
+		must.Sprint("the allocation still waits for the cancelled evaluation"))
+}
+
+// SR5-005 with the whole scheduler: the node of the only canary goes down
+// when no other node has room, and a node joins afterwards. The new version
+// has 1 canary again.
+func TestServiceSched_Review_CanaryAfterLackOfNodes(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-005", "a canary that found no node is not placed when a node joins")
+	h, nodes, v1 := rvHarness(t, 2, rvJob(1, rvUpdate(1, 1)))
+	old := rvAlloc(v1, 0)
+	old.NodeID = nodes[0].ID
+	rvUpsert(t, h, old)
+	must.NoError(t, h.State.UpdateNodeEligibility(structs.MsgTypeTestSetup, h.NextIndex(), nodes[0].ID,
+		structs.NodeSchedulingIneligible, time.Now().UnixNano(), nil, false))
+	next := v1.Copy()
+	destructiveChange(next)
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+	replProcess(t, h, next, structs.EvalTriggerJobRegister)
+	v2 := v1.Version + 1
+	must.Eq(t, []int{0}, rvLive(t, h, v1)[v2])
+
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[1].ID,
+		structs.NodeStatusDown, time.Now().UnixNano(), nil))
+	replProcess(t, h, next, structs.EvalTriggerNodeUpdate)
+	must.Eq(t, []int{}, rvLive(t, h, v1)[v2])
+
+	must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), mock.Node()))
+	replProcess(t, h, next, structs.EvalTriggerQueuedAllocs)
+	must.Eq(t, []int{0}, rvLive(t, h, v1)[v2])
+}
+
+// SR5-010 with the whole scheduler: the node goes down, and 1 evaluation of
+// the job more runs at once. The client may run the allocation for 95 seconds
+// more, so no other one runs yet.
+func TestServiceSched_Review_StopAfterDisconnectSecondEval(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-010", "the second evaluation after a node went down replaces the allocation")
+	h, nodes, job := rvHarness(t, 2, rvJob(1, rvStopAfter(90*time.Second)))
+	a := rvAlloc(job, 0)
+	a.NodeID = nodes[0].ID
+	rvUpsert(t, h, a)
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[0].ID,
+		structs.NodeStatusDown, time.Now().UnixNano(), nil))
+	replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
+	must.Eq(t, []int{}, rvLive(t, h, job)[job.Version])
+	replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
+	must.Eq(t, []int{}, rvLive(t, h, job)[job.Version])
+}
+
+// SR5-020 with the whole scheduler: the new version has count 0, and the
+// client of the only allocation is disconnected. Nothing of it runs.
+func TestServiceSched_Review_CountZeroWithUnknown(t *testing.T) {
+	ci.Parallel(t)
+	skipOpenFinding(t, "SR5-020", "a version with count 0 starts an allocation")
+	h, nodes, v1 := rvHarness(t, 2, rvJob(1, rvMaxDisconnect(time.Hour), rvUpdate(1, 0)))
+	unknown := rvAlloc(v1, 0, rvUnknownSince(time.Now()))
+	unknown.NodeID = nodes[0].ID
+	rvUpsert(t, h, unknown)
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[0].ID,
+		structs.NodeStatusDisconnected, time.Now().UnixNano(), nil))
+	next := v1.Copy()
+	destructiveChange(next)
+	next.TaskGroups[0].Count = 0
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+	replProcess(t, h, next, structs.EvalTriggerJobRegister)
+	must.Eq(t, []int(nil), rvLive(t, h, v1)[v1.Version+1])
+}
