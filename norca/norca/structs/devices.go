@@ -59,9 +59,15 @@ func NewDeviceAccounter(n *Node) *DeviceAccounter {
 }
 
 // AddAllocs takes a set of allocations and internally marks which devices are
-// used. If a device is used more than once by the set of passed allocations,
-// the collision will be returned as true.
+// used. If a new allocation, one without a create index, has a device that is
+// used already, the collision will be returned as true. Two that run with the same
+// device keep running, and must not keep others off the node.
 func (d *DeviceAccounter) AddAllocs(allocs []*Allocation) (collision bool) {
+	type instance struct {
+		device DeviceIdTuple
+		id     string
+	}
+	ofNew := map[instance]bool{} // the devices that a new allocation has
 	for _, a := range allocs {
 		// Filter any terminal allocation
 		if a.ClientTerminalStatus() {
@@ -93,9 +99,11 @@ func (d *DeviceAccounter) AddAllocs(allocs []*Allocation) (collision bool) {
 							// Mark that the device is in use
 							devInst.Instances[instanceID]++
 
-							if i != 0 {
+							key := instance{device: *devID, id: instanceID}
+							if i != 0 && (a.CreateIndex == 0 || ofNew[key]) {
 								collision = true
 							}
+							ofNew[key] = ofNew[key] || a.CreateIndex == 0
 						}
 					}
 				}

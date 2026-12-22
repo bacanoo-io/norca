@@ -415,6 +415,9 @@ func TestAllocsFit_RunningInConflict(t *testing.T) {
 		{"running with one core", sumNode(), []*Allocation{running(sumAlloc("a", 1, 1, 1, 1)), running(sumAlloc("b", 1, 1, 1, 1)), sumAlloc("c", 1, 1, 1)}, true},
 		{"new with a used core", sumNode(), []*Allocation{running(sumAlloc("a", 1, 1, 1, 1)), sumAlloc("b", 1, 1, 1, 1)}, false},
 		{"two new with one core", sumNode(), []*Allocation{sumAlloc("a", 1, 1, 1, 1), sumAlloc("b", 1, 1, 1, 1)}, false},
+		{"running with one device", sumNode(), []*Allocation{running(withDevices(sumAlloc("a", 1, 1, 1), "g1")), running(withDevices(sumAlloc("b", 1, 1, 1), "g1")), sumAlloc("c", 1, 1, 1)}, true},
+		{"new with a used device", sumNode(), []*Allocation{running(withDevices(sumAlloc("a", 1, 1, 1), "g1")), withDevices(sumAlloc("b", 1, 1, 1), "g1")}, false},
+		{"two new with one device", sumNode(), []*Allocation{withDevices(sumAlloc("a", 1, 1, 1), "g1"), withDevices(sumAlloc("b", 1, 1, 1), "g1")}, false},
 		{"new with a lost core", noCores, []*Allocation{running(sumAlloc("a", 1, 1, 1)), sumAlloc("b", 1, 1, 1, 1)}, false},
 	}
 	for _, tc := range cases {
