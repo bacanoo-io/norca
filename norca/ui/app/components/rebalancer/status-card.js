@@ -31,11 +31,26 @@ function realTime(value) {
 
 const fixed = (value) => (Number(value) || 0).toFixed(2);
 
+// A score change with its sign, as the CLI prints it; a value that rounds to
+// zero is +0.00. An older server sends none.
+function signed(value) {
+  if (typeof value !== 'number') {
+    return '–';
+  }
+  const text = value.toFixed(2);
+  if (Number(text) === 0) {
+    return '+0.00';
+  }
+  return value > 0 ? `+${text}` : text;
+}
+
+const shortId = (id) => (id || '').split('-')[0];
+
 /**
  * The rebalancer of the region the agent serves: its mode and settings, and
  * what the last pass of the leader measured and decided (the fragmentation of
- * the node pools, the plans, the drains it started, the cooldowns and the
- * skips). It only shows; a move is made with the CLI. The route does not
+ * the node pools, the plans, the drains it started, the cooldowns, the
+ * replacements that changed datacenter and the skips). It only shows; a move is made with the CLI. The route does not
  * block, so the card asks once on render and again on Refresh. Needs operator
  * read; without it the card is left out.
  *
@@ -148,6 +163,7 @@ export default class RebalancerStatusCard extends Component {
       after: fixed(p.After?.Max),
       improvement: fixed(p.Improvement),
       utilization: fixed(p.Utilization),
+      score: signed(p.ScoreChange),
       moves: list(p.Moves).length,
     }));
   }
@@ -183,6 +199,23 @@ export default class RebalancerStatusCard extends Component {
         cancelReason: c.CancelReason || '',
       };
     });
+  }
+
+  get datacenterChanges() {
+    return list(this.pass?.DatacenterChanges).map((c) => ({
+      allocId: c.AllocID,
+      alloc: shortId(c.AllocID),
+      job: c.JobID,
+      namespace: c.Namespace,
+      nodeId: c.NodeID,
+      node: c.NodeName || c.NodeID,
+      datacenter: c.Datacenter,
+      replacementAllocId: c.ReplacementAllocID,
+      replacementAlloc: shortId(c.ReplacementAllocID),
+      replacementNodeId: c.ReplacementNodeID,
+      replacementNode: c.ReplacementNodeName || c.ReplacementNodeID,
+      replacementDatacenter: c.ReplacementDatacenter,
+    }));
   }
 
   get allSkips() {

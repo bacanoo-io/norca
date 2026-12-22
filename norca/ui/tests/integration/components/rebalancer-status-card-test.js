@@ -162,6 +162,110 @@ module('Integration | Component | Rebalancer status card', function (hooks) {
     assert.dom('[data-test-rebalancer-error]').doesNotExist();
   });
 
+  const datacenterChange = () => ({
+    AllocID: 'a1b2c3d4-0000-4000-8000-000000000001',
+    Namespace: 'prod',
+    JobID: 'api',
+    Group: 'web',
+    NodeID: 'from-node-id',
+    NodeName: 'from-node',
+    Datacenter: 'dc1',
+    ReplacementAllocID: 'e5f6a7b8-0000-4000-8000-000000000002',
+    ReplacementNodeID: 'to-node-id',
+    ReplacementNodeName: 'to-node',
+    ReplacementDatacenter: 'dc2',
+  });
+
+  test('shows the score change of a plan with its sign', async function (assert) {
+    const status = activeStatus();
+    const plan = status.LastPass.Plans[0];
+    status.LastPass.Plans = [-0.25, 0.5, -0.001, -0, 0].map(
+      (ScoreChange, i) => ({
+        ...plan,
+        NodeID: `n-${i}`,
+        ScoreChange,
+        MaxScoreLoss: 0,
+      })
+    );
+    serve(this, status);
+    await render(hbs`<Rebalancer::StatusCard />`);
+
+    assert
+      .dom('[data-test-rebalancer-card]')
+      .includesText('Score change', 'the column');
+    assert.deepEqual(
+      findAll('[data-test-rebalancer-plan-score]').map((e) =>
+        e.textContent.trim()
+      ),
+      ['-0.25', '+0.50', '+0.00', '+0.00', '+0.00']
+    );
+  });
+
+  test('links both nodes of a replacement in another datacenter', async function (assert) {
+    const status = activeStatus();
+    status.LastPass.DatacenterChanges = [datacenterChange()];
+    serve(this, status);
+    await render(hbs`<Rebalancer::StatusCard />`);
+
+    assert
+      .dom('[data-test-rebalancer-card]')
+      .includesText('Moved to another datacenter');
+    assert.dom('[data-test-rebalancer-dc-row]').exists({ count: 1 });
+    assert
+      .dom('[data-test-rebalancer-dc-alloc] a')
+      .hasText('a1b2c3d4')
+      .hasAttribute(
+        'href',
+        /\/allocations\/a1b2c3d4-0000-4000-8000-000000000001$/
+      );
+    assert
+      .dom('[data-test-rebalancer-dc-job] a')
+      .hasText('api')
+      .hasAttribute('href', /\/jobs\/api(@|%40)prod$/);
+    assert.dom('[data-test-rebalancer-dc-namespace]').hasText('prod');
+    assert.dom('[data-test-rebalancer-dc-from]').includesText('dc1');
+    assert
+      .dom('[data-test-rebalancer-dc-from] a')
+      .hasText('from-node')
+      .hasAttribute('href', /\/clients\/from-node-id$/);
+    assert.dom('[data-test-rebalancer-dc-to]').includesText('dc2');
+    assert
+      .dom('[data-test-rebalancer-dc-to] a')
+      .hasText('to-node')
+      .hasAttribute('href', /\/clients\/to-node-id$/);
+    assert
+      .dom('[data-test-rebalancer-dc-replacement] a')
+      .hasText('e5f6a7b8')
+      .hasAttribute(
+        'href',
+        /\/allocations\/e5f6a7b8-0000-4000-8000-000000000002$/
+      );
+  });
+
+  test('without datacenter changes there is no table of them', async function (assert) {
+    const status = activeStatus();
+    status.LastPass.DatacenterChanges = [];
+    serve(this, status);
+    await render(hbs`<Rebalancer::StatusCard />`);
+
+    assert.dom('[data-test-rebalancer-plan-row]').exists();
+    assert.dom('[data-test-rebalancer-dc-row]').doesNotExist();
+    assert
+      .dom('[data-test-rebalancer-card]')
+      .doesNotIncludeText('Moved to another datacenter');
+  });
+
+  test('renders a status of a server without scores and datacenter changes', async function (assert) {
+    // activeStatus carries neither, as an older server.
+    serve(this, activeStatus());
+    await render(hbs`<Rebalancer::StatusCard />`);
+
+    assert.dom('[data-test-rebalancer-plan-row]').exists({ count: 1 });
+    assert.dom('[data-test-rebalancer-plan-score]').hasText('–');
+    assert.dom('[data-test-rebalancer-dc-row]').doesNotExist();
+    assert.dom('[data-test-rebalancer-error]').doesNotExist();
+  });
+
   test('renders who asked for a drain and who drained a node in its cooldown', async function (assert) {
     const status = activeStatus();
     status.LastPass.Drains = [
@@ -345,7 +449,9 @@ module('Integration | Component | Rebalancer status card', function (hooks) {
 
   test('it passes an accessibility audit', async function (assert) {
     assert.expect(1);
-    serve(this, activeStatus());
+    const status = activeStatus();
+    status.LastPass.DatacenterChanges = [datacenterChange()];
+    serve(this, status);
     await render(hbs`<Rebalancer::StatusCard />`);
     await componentA11yAudit(this.element, assert);
   });

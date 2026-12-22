@@ -30,6 +30,88 @@ export function filesForPath(allocFiles, filterPath) {
   );
 }
 
+// An active rebalancer after a pass: it planned the drain of one node, and a
+// replacement of an earlier drain runs in another datacenter.
+function activeRebalancer(schema) {
+  const [drained, target, planned] = [0, 1, 2].map(
+    (i) => schema.db.nodes[i] || { id: `node-${i}`, name: `node-${i}` }
+  );
+  const [alloc, replacement] = [0, 1].map(
+    (i) => schema.db.allocations[i] || { id: `alloc-${i}` }
+  );
+  const job = schema.db.jobs[0] || { name: 'api' };
+
+  return {
+    Server: schema.agents.first()?.name || 'server-1.global',
+    Mode: 'active',
+    Running: true,
+    Config: {
+      Enabled: true,
+      DryRun: false,
+      Interval: 300e9,
+      MaxConcurrentDrains: 1,
+      DrainTimeout: 1800e9,
+      FragmentationThreshold: 0.3,
+      MaxScoreLoss: 0.5,
+      Scope: 'datacenter',
+    },
+    LastPass: {
+      Time: new Date(Date.now() - 120e3).toISOString(),
+      Duration: 250e6,
+      Scope: 'datacenter',
+      Fragmentation: [
+        {
+          NodePool: 'default',
+          Datacenter: 'dc1',
+          CPU: 0.41,
+          Memory: 0.2,
+          Max: 0.41,
+        },
+      ],
+      Plans: [
+        {
+          NodeID: planned.id,
+          NodeName: planned.name,
+          NodePool: 'default',
+          Datacenter: 'dc1',
+          Scope: 'datacenter',
+          Before: { CPU: 0.41, Memory: 0.2, Max: 0.41 },
+          After: { CPU: 0.2, Memory: 0.2, Max: 0.2 },
+          Improvement: 0.21,
+          Utilization: 0.18,
+          ScoreChange: -0.25,
+          MaxScoreLoss: 0.25,
+          Moves: [
+            {
+              AllocID: alloc.id,
+              TargetNodeID: target.id,
+              HintDatacenter: '',
+              Scored: true,
+              ScoreBefore: 0.5,
+              ScoreAfter: 0.25,
+            },
+          ],
+        },
+      ],
+      DatacenterChanges: [
+        {
+          AllocID: alloc.id,
+          Namespace: job.namespaceId || 'default',
+          JobID: job.name,
+          Group: 'web',
+          NodeID: drained.id,
+          NodeName: drained.name,
+          Datacenter: 'dc1',
+          ReplacementAllocID: replacement.id,
+          ReplacementNodeID: target.id,
+          ReplacementNodeName: target.name,
+          ReplacementDatacenter: 'dc2',
+        },
+      ],
+    },
+  };
+}
+
 export default function makeServer(config) {
   return createServer({
     ...config,
@@ -659,8 +741,12 @@ function routes() {
     };
   });
   // The rebalancer of the region of the agent (no blocking index, no region
-  // parameter): off, no pass yet.
+  // parameter): off and no pass yet in the tests, active with a pass in the
+  // development server.
   this.get('/operator/rebalancer', function (schema) {
+    if (!isTesting()) {
+      return activeRebalancer(schema);
+    }
     return {
       Server: schema.agents.first()?.name || 'server-1.global',
       Mode: 'off',
@@ -672,6 +758,7 @@ function routes() {
         MaxConcurrentDrains: 1,
         DrainTimeout: 1800e9,
         FragmentationThreshold: 0.3,
+        MaxScoreLoss: 0.5,
         Scope: 'datacenter',
       },
       LastPass: null,

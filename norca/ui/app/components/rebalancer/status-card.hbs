@@ -90,6 +90,7 @@
               (hash key="fragmentation" label="F before / after")
               (hash key="improvement" label="Improvement")
               (hash key="utilization" label="Utilization")
+              (hash key="score" label="Score change")
               (hash key="moves" label="Moves")
             }}
             @rows={{this.plans}}
@@ -102,6 +103,7 @@
             <td>{{row.before}} / {{row.after}}</td>
             <td>{{row.improvement}}</td>
             <td>{{row.utilization}}</td>
+            <td data-test-rebalancer-plan-score>{{row.score}}</td>
             <td>{{row.moves}}</td>
           </Ui::Table>
         {{/if}}
@@ -152,6 +154,42 @@
               {{else}}
                 –
               {{/if}}
+            </td>
+          </Ui::Table>
+        {{/if}}
+
+        {{#if this.datacenterChanges.length}}
+          <Ui::Table
+            @inCard={{true}}
+            @caption="Moved to another datacenter"
+            @columns={{array
+              (hash key="alloc" label="Allocation")
+              (hash key="job" label="Job")
+              (hash key="namespace" label="Namespace")
+              (hash key="from" label="From")
+              (hash key="to" label="To")
+              (hash key="replacement" label="Replacement")
+            }}
+            @rows={{this.datacenterChanges}}
+            as |row|
+          >
+            <td class="font-monospace" data-test-rebalancer-dc-row data-test-rebalancer-dc-alloc>
+              <LinkTo @route="allocations.allocation" @model={{row.allocId}}>{{row.alloc}}</LinkTo>
+            </td>
+            <td data-test-rebalancer-dc-job>
+              <LinkTo @route="jobs.job" @model={{concat row.job "@" row.namespace}}>{{row.job}}</LinkTo>
+            </td>
+            <td data-test-rebalancer-dc-namespace>{{row.namespace}}</td>
+            <td data-test-rebalancer-dc-from>
+              {{row.datacenter}} ·
+              <LinkTo @route="clients.client" @model={{row.nodeId}}>{{row.node}}</LinkTo>
+            </td>
+            <td data-test-rebalancer-dc-to>
+              {{row.replacementDatacenter}} ·
+              <LinkTo @route="clients.client" @model={{row.replacementNodeId}}>{{row.replacementNode}}</LinkTo>
+            </td>
+            <td class="font-monospace" data-test-rebalancer-dc-replacement>
+              <LinkTo @route="allocations.allocation" @model={{row.replacementAllocId}}>{{row.replacementAlloc}}</LinkTo>
             </td>
           </Ui::Table>
         {{/if}}
