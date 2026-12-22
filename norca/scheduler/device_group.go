@@ -88,11 +88,15 @@ func (d *deviceAllocator) match(asks []*structs.RequestedDevice, order []int, of
 
 // offersFor returns the ways to serve request i: one of each model that has
 // enough, the best scored first, and with mixed_models one of several models.
-// The last one takes first what the fewest of the other requests can use.
+// The last one takes first what the fewest of the other requests can use, and so
+// does each when others ask for devices by their ID. This is one offer for each
+// model and not each choice of instances, so with requests that name overlapping
+// sets of IDs a way to share the devices can be missed.
 func (d *deviceAllocator) offersFor(asks []*structs.RequestedDevice, i int, others []int) []deviceOffer {
 	ask := asks[i]
 	models := d.modelsFor(ask)
 	slices.SortStableFunc(models, func(a, b *deviceModel) int { return cmp.Compare(b.score, a.score) })
+	d.leaveWantedIDs(models, asks, others)
 
 	var offers []deviceOffer
 	free := uint64(0)
@@ -115,6 +119,38 @@ func (d *deviceAllocator) offersFor(asks []*structs.RequestedDevice, i int, othe
 		offers = append(offers, takeFromModels(models, ask.Count))
 	}
 	return offers
+}
+
+// leaveWantedIDs orders the free instances of each model: first those that the
+// fewest of the other requests can use. Only constraints on the IDs make a
+// difference between the instances of a model.
+func (d *deviceAllocator) leaveWantedIDs(models []*deviceModel, asks []*structs.RequestedDevice, others []int) {
+	var byID []*structs.RequestedDevice
+	for _, other := range others {
+		if slices.ContainsFunc(asks[other].Constraints, func(c *structs.Constraint) bool {
+			return c.LTarget == "${device.ids}" || c.RTarget == "${device.ids}"
+		}) {
+			byID = append(byID, asks[other])
+		}
+	}
+	if len(byID) == 0 {
+		return
+	}
+	for _, m := range models {
+		device := d.Devices[m.id].Device
+		wanted := make(map[string]int, len(m.free))
+		for _, ask := range byID {
+			if !nodeDeviceMatches(d.ctx, device, ask) {
+				continue
+			}
+			for _, id := range m.free {
+				if d.deviceIDMatchesConstraint(id, ask.Constraints, device) {
+					wanted[id]++
+				}
+			}
+		}
+		slices.SortStableFunc(m.free, func(a, b string) int { return cmp.Compare(wanted[a], wanted[b]) })
+	}
 }
 
 // mostSpecificFirst returns the indexes of the requests: those with

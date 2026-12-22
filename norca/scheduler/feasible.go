@@ -1357,6 +1357,16 @@ type DeviceChecker struct {
 
 	// requiresDevices indicates if the task group requires devices
 	requiresDevices bool
+
+	// answers are those for the nodes seen, by what a node offers (offerKey), to
+	// the requests of group: several requests can take long to match.
+	answers map[string]deviceAnswer
+	group   *structs.TaskGroup
+}
+
+type deviceAnswer struct {
+	ok     bool
+	reason string
 }
 
 // NewDeviceChecker creates a DeviceChecker
@@ -1369,6 +1379,39 @@ func NewDeviceChecker(ctx Context) *DeviceChecker {
 func (c *DeviceChecker) SetTaskGroup(tg *structs.TaskGroup) {
 	c.required = groupDeviceRequests(tg)
 	c.requiresDevices = len(c.required) != 0
+	if tg == c.group {
+		return
+	}
+	c.group, c.answers = tg, nil
+
+	// The answer to a single request is as cheap as the look for it
+	if len(c.required) > 1 && !slices.ContainsFunc(c.required, func(req *structs.RequestedDevice) bool {
+		return slices.ContainsFunc(req.Constraints, func(constraint *structs.Constraint) bool {
+			return deviceTargetEscapes(constraint.LTarget) || deviceTargetEscapes(constraint.RTarget)
+		})
+	}) {
+		c.answers = make(map[string]deviceAnswer)
+	}
+}
+
+// offerKey is the same for nodes that offer the same devices: they are of one
+// computed class and have as many healthy instances of each model. It is "" for
+// a node without a class.
+func offerKey(node *structs.Node) string {
+	if node.ComputedClass == "" || node.NodeResources == nil {
+		return ""
+	}
+	key := []byte(node.ComputedClass)
+	for _, device := range node.NodeResources.Devices {
+		healthy := 0
+		for _, instance := range device.Instances {
+			if instance.Healthy {
+				healthy++
+			}
+		}
+		key = fmt.Appendf(key, " %s/%s/%s=%d", device.Vendor, device.Type, device.Name, healthy)
+	}
+	return string(key)
 }
 
 func (c *DeviceChecker) Feasible(option *structs.Node) bool {
@@ -1391,7 +1434,19 @@ func (c *DeviceChecker) hasDevices(option *structs.Node) (bool, string) {
 	if !c.requiresDevices {
 		return true, ""
 	}
+	if c.answers == nil {
+		return c.matchDevices(option)
+	}
+	key := offerKey(option)
+	answer, known := c.answers[key]
+	if !known || key == "" {
+		answer.ok, answer.reason = c.matchDevices(option)
+		c.answers[key] = answer
+	}
+	return answer.ok, answer.reason
+}
 
+func (c *DeviceChecker) matchDevices(option *structs.Node) (bool, string) {
 	// The ranker assigns the devices in the same way, but without those in use
 	devices := newDeviceAllocator(c.ctx, option)
 	var asks []*structs.RequestedDevice

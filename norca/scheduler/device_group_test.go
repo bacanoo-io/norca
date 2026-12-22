@@ -55,6 +55,11 @@ func TestDeviceAllocator_AssignGroup(t *testing.T) {
 	one := &structs.RequestedDevice{Name: "gpu", Count: 1, Constraints: structs.Constraints{
 		{LTarget: "${device.ids}", Operand: "set_contains", RTarget: "a-0"},
 	}}
+	oneOf := func(ids string) *structs.RequestedDevice {
+		return &structs.RequestedDevice{Name: "gpu", Count: 1, Constraints: structs.Constraints{
+			{LTarget: "${device.ids}", Operand: "set_contains_any", RTarget: ids},
+		}}
+	}
 	many := make([]*structs.RequestedDevice, 12)
 	for i := range many {
 		many[i] = gpu(1)
@@ -85,6 +90,11 @@ func TestDeviceAllocator_AssignGroup(t *testing.T) {
 			name: "one instance is asked for by ID", node: modelNode("a", 2),
 			asks: []*structs.RequestedDevice{gpu(1), one},
 			want: []map[string]int{{"a": 1}, {"a": 1}},
+		},
+		{
+			name: "IDs overlap", node: modelNode("a", 2, "c", 2),
+			asks: []*structs.RequestedDevice{oneOf("c-0,c-1"), oneOf("a-1"), oneOf("a-1,c-0")},
+			want: []map[string]int{{"c": 1}, {"a": 1}, {"c": 1}},
 		},
 		{
 			name: "mixed models give way", node: modelNode("a", 2, "b", 2),
@@ -207,4 +217,44 @@ func TestBinPackIterator_PreemptsForLaterRequest(t *testing.T) {
 	devices := option.TaskResources["web"].Devices
 	must.Eq(t, []string{"b-0"}, devices[0].DeviceIDs)
 	must.Eq(t, []string{"a-0"}, devices[1].DeviceIDs)
+}
+
+// TestDeviceChecker_SameOffer: nodes that offer the same devices are asked once, and
+// another number of healthy devices is another offer.
+func TestDeviceChecker_SameOffer(t *testing.T) {
+	ci.Parallel(t)
+
+	_, ctx := testContext(t)
+	group := &structs.TaskGroup{Name: "g", Tasks: []*structs.Task{{Name: "web", Resources: &structs.Resources{
+		Devices: []*structs.RequestedDevice{{Name: "gpu", Count: 1}, {Name: "acme/gpu/a", Count: 1}},
+	}}}}
+	checker := NewDeviceChecker(ctx)
+	checker.SetTaskGroup(group)
+
+	node := func(unhealthy int) *structs.Node {
+		n := modelNode("a", 2)
+		for _, instance := range n.NodeResources.Devices[0].Instances[:unhealthy] {
+			instance.Healthy = false
+		}
+		must.NoError(t, n.ComputeClass())
+		return n
+	}
+	for range 3 {
+		checker.SetTaskGroup(group)
+		must.True(t, checker.Feasible(node(0)))
+		must.False(t, checker.Feasible(node(1)))
+	}
+	must.MapLen(t, 2, checker.answers)
+
+	// Without a class nothing is known about other nodes
+	one, other := node(0), node(1)
+	one.ComputedClass, other.ComputedClass = "", ""
+	must.True(t, checker.Feasible(one))
+	must.False(t, checker.Feasible(other))
+
+	// Another group, another answer
+	checker.SetTaskGroup(&structs.TaskGroup{Name: "h", Tasks: []*structs.Task{{Name: "web", Resources: &structs.Resources{
+		Devices: []*structs.RequestedDevice{{Name: "gpu", Count: 2}, {Name: "acme/gpu/a", Count: 1}},
+	}}}})
+	must.False(t, checker.Feasible(node(0)))
 }
