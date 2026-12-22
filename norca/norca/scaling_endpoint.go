@@ -85,7 +85,7 @@ func (p *Scaling) ListPolicies(args *structs.ScalingPolicyListRequest, reply *st
 			defaultEngine := p.srv.autoscalerDefaultEngine()
 			for raw := iter.Next(); raw != nil; raw = iter.Next() {
 				policy := raw.(*structs.ScalingPolicy)
-				if !scalingPolicyMatchesEngine(policy, args.Engine, defaultEngine) {
+				if !scalingPolicyMatchesEngine(policy, args.Engine, defaultEngine) || !matchesPolicyFilter(policy, args) {
 					continue
 				}
 				reply.Policies = append(reply.Policies, policy.Stub())
@@ -227,13 +227,21 @@ func policyNamespace(p *structs.ScalingPolicy) string {
 	return structs.DefaultNamespace
 }
 
+// matchesPolicyFilter reports whether a policy meets the job, the type and the
+// prefix of its ID of a list request. The indexes of the state cover one of them
+// each.
+func matchesPolicyFilter(policy *structs.ScalingPolicy, args *structs.ScalingPolicyListRequest) bool {
+	return (args.Job == "" || policy.Target[structs.ScalingTargetJob] == args.Job) &&
+		strings.HasPrefix(policy.Type, args.Type) &&
+		strings.HasPrefix(policy.ID, args.QueryOptions.Prefix)
+}
+
 func (p *Scaling) listAllNamespaces(args *structs.ScalingPolicyListRequest, reply *structs.ScalingPolicyListResponse) error {
 	// Check for list-job permissions
 	aclObj, err := p.srv.ResolveACL(args)
 	if err != nil {
 		return err
 	}
-	prefix := args.QueryOptions.Prefix
 	allow := func(ns string) bool {
 		return aclObj.AllowNsOp(ns, acl.NamespaceCapabilityListScalingPolicies) ||
 			(aclObj.AllowNsOp(ns, acl.NamespaceCapabilityListJobs) && aclObj.AllowNsOp(ns, acl.NamespaceCapabilityReadJob))
@@ -269,14 +277,11 @@ func (p *Scaling) listAllNamespaces(args *structs.ScalingPolicyListRequest, repl
 			defaultEngine := p.srv.autoscalerDefaultEngine()
 			for raw := iter.Next(); raw != nil; raw = iter.Next() {
 				policy := raw.(*structs.ScalingPolicy)
-				if !scalingPolicyMatchesEngine(policy, args.Engine, defaultEngine) {
+				if !scalingPolicyMatchesEngine(policy, args.Engine, defaultEngine) || !matchesPolicyFilter(policy, args) {
 					continue
 				}
 				if allowedNSes != nil && !allowedNSes[policy.Target[structs.ScalingTargetNamespace]] {
 					// not permitted to this name namespace
-					continue
-				}
-				if prefix != "" && !strings.HasPrefix(policy.ID, prefix) {
 					continue
 				}
 				policies = append(policies, policy.Stub())

@@ -394,6 +394,8 @@ BUG FIXES:
 
 * scaling: a check on a cluster metric (`source = "norca"`) without samples counts as a check without data: it is shown as `no data`, and the `ScalingCheckNoData` event is published for it.
 
+* scaling: `norca scaling policy list -namespace '*' -job <id>` (`GET /v1/scaling/policies?namespace=*&job=<id>`) lists the policies of the job and no longer those of every job. A `prefix` can be combined with `job` and `type`, with one namespace and with all of them.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
