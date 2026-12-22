@@ -7550,7 +7550,8 @@ func (s *StateSnapshot) DenormalizeAllocationDiffSlice(allocDiffs []*structs.All
 			// which stop_after_client_disconnect rests.
 			if allocCopy.ClientStatus == structs.AllocClientStatusLost &&
 				alloc.ClientStatus != structs.AllocClientStatusLost && allocDiff.ModifyTime != 0 {
-				allocCopy.AllocStates = append(slices.Clip(allocCopy.AllocStates), &structs.AllocState{
+				allocCopy.AllocStates = append([]*structs.AllocState{}, alloc.AllocStates...)
+				allocCopy.AllocStates = append(allocCopy.AllocStates, &structs.AllocState{
 					Field: structs.AllocStateFieldClientStatus,
 					Value: structs.AllocClientStatusLost,
 					Time:  time.Unix(0, allocDiff.ModifyTime).UTC(),

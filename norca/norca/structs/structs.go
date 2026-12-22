@@ -11480,9 +11480,12 @@ func (a *Allocation) WaitClientStop() time.Time {
 // WasLost returns whether the allocation holds the time at which it was lost
 // (Norca).
 func (a *Allocation) WasLost() bool {
-	return slices.ContainsFunc(a.AllocStates, func(s *AllocState) bool {
-		return s.Field == AllocStateFieldClientStatus && s.Value == AllocClientStatusLost
-	})
+	for _, s := range a.AllocStates {
+		if s.Field == AllocStateFieldClientStatus && s.Value == AllocClientStatusLost {
+			return true
+		}
+	}
+	return false
 }
 
 // ClientMayStillRun returns whether the allocation was lost and its client may

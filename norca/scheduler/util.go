@@ -956,11 +956,20 @@ func (c planChanges) adjustQueuedAllocations(logger log.Logger, result *structs.
 // (Norca) Those that the plan has already are left out.
 func updateNonTerminalAllocsToLost(plan *structs.Plan, tainted map[string]*structs.Node, allocs []*structs.Allocation, now time.Time) {
 	for _, alloc := range allocs {
-		if stoppedGetsLost(alloc, tainted, now) && !slices.ContainsFunc(plan.NodeUpdate[alloc.NodeID],
-			func(stop *structs.Allocation) bool { return stop.ID == alloc.ID }) {
+		if stoppedGetsLost(alloc, tainted, now) && !stops(plan, alloc) {
 			plan.AppendStoppedAlloc(alloc, allocLost, structs.AllocClientStatusLost, "")
 		}
 	}
+}
+
+// stops returns whether the plan stops the allocation (Norca).
+func stops(plan *structs.Plan, alloc *structs.Allocation) bool {
+	for _, stop := range plan.NodeUpdate[alloc.NodeID] {
+		if stop.ID == alloc.ID {
+			return true
+		}
+	}
+	return false
 }
 
 // stoppedGetsLost returns whether the allocation was stopped by the servers, and
