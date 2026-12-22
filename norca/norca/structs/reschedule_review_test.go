@@ -136,7 +136,6 @@ func TestAllocation_Review_DelayResetBelowCeiling(t *testing.T) {
 // new series is 5 s, not 40 + 5 = 45 s.
 func TestAllocation_Review_FibonacciAfterReset(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenRescheduleFinding(t, "SR5-029", "a fibonacci series that starts again adds a delay of the old one")
 	now := time.Now()
 	policy := &ReschedulePolicy{Unlimited: true, DelayFunction: "fibonacci", Delay: 5 * time.Second, MaxDelay: 50 * time.Second}
 	var events []*RescheduleEvent
@@ -199,7 +198,6 @@ func TestAllocation_Review_NextRescheduleTimeNoPolicy(t *testing.T) {
 	must.False(t, ok)
 	must.False(t, reviewAlloc(nil, time.Now()).RescheduleEligible(nil, time.Now()))
 
-	skipOpenRescheduleFinding(t, "SR5-030", "NextRescheduleTime reads a nil policy before it checks it")
 	defer func() {
 		must.Nil(t, recover(), must.Sprint("NextRescheduleTime panics"))
 	}()
@@ -212,7 +210,6 @@ func TestAllocation_Review_NextRescheduleTimeNoPolicy(t *testing.T) {
 // interval X is accepted.
 func TestReschedulePolicy_Review_RecommendedInterval(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenRescheduleFinding(t, "SR5-031", "the interval that the validation asks for is refused too")
 	for _, function := range RescheduleDelayFunctions {
 		for attempts := 1; attempts <= 12; attempts++ {
 			policy := &ReschedulePolicy{

@@ -145,6 +145,10 @@ type Sim struct {
 	// lost maps the allocations that were lost to when they were.
 	lost map[string]check.Moment
 
+	// stopped holds the allocations that were lost or had to migrate and had no
+	// replacement when their job changed, and the names without an allocation.
+	stopped map[string]bool
+
 	// evals counts the evaluations made for each job, for their IDs.
 	evals map[string]int
 }
@@ -158,7 +162,7 @@ func newSim(r *Runner, s Scenario) *Sim {
 	}
 	sim := &Sim{
 		State: store, Scenario: s, Config: r.Config, t: r.t, trace: r.Trace, applier: r.NewApplier(), index: 10,
-		evals: map[string]int{}, blamed: map[check.JobKey]string{}, lost: map[string]check.Moment{}, Report: Report{Known: map[string]int{}},
+		evals: map[string]int{}, blamed: map[check.JobKey]string{}, lost: map[string]check.Moment{}, stopped: map[string]bool{}, Report: Report{Known: map[string]int{}},
 	}
 	sim.must(store.SchedulerSetConfig(sim.Next(), &structs.SchedulerConfiguration{
 		SchedulerAlgorithm: structs.SchedulerAlgorithm(cmp.Or(s.Cluster.Algorithm, "binpack")),
@@ -221,6 +225,7 @@ func (s *Sim) Cluster() *check.Cluster {
 		}
 	}
 	c.Lost = maps.Clone(s.lost)
+	c.Stopped = maps.Clone(s.stopped)
 	return c
 }
 
@@ -260,6 +265,31 @@ func (s *Sim) do(handler Handler, e Event) {
 	if s.tables() != before {
 		s.room = s.index
 	}
+}
+
+// jobChanges notes which allocations of the job were lost or had to migrate before it
+// changes and have no replacement, and which indexes never had an allocation: no node
+// had room, or a plan was refused.
+func (s *Sim) jobChanges(namespace, id string) error {
+	allocs, err := s.State.AllocsByJob(nil, namespace, id, true)
+	for _, a := range allocs {
+		if a.ServerTerminalStatus() && a.NextAllocation == "" &&
+			(a.ClientStatus == structs.AllocClientStatusLost || a.DesiredDescription == "alloc is being migrated") {
+			s.stopped[a.ID] = true
+		}
+	}
+	job, jobErr := s.State.JobByID(nil, namespace, id)
+	if job != nil {
+		for _, tg := range job.TaskGroups {
+			for index := range uint(tg.Count) {
+				name := structs.AllocName(id, tg.Name, index)
+				if !slices.ContainsFunc(allocs, func(a *structs.Allocation) bool { return a.Name == name }) {
+					s.stopped[namespace+"/"+name] = true
+				}
+			}
+		}
+	}
+	return errors.Join(err, jobErr)
 }
 
 // tables returns the indexes of what placements depend on besides the jobs.

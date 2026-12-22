@@ -6855,7 +6855,7 @@ func (r *ReschedulePolicy) viableAttempts() (bool, int, time.Duration) {
 			} else {
 				recommendedInterval = nextDelay
 			}
-			if recommendedInterval < r.Interval {
+			if recommendedInterval <= r.Interval {
 				possibleAttempts++
 			}
 		}
@@ -11444,11 +11444,11 @@ func (a *Allocation) NextRescheduleTime() (time.Time, bool) {
 	reschedulePolicy := a.ReschedulePolicy()
 
 	//If reschedule is disabled, return early
-	if reschedulePolicy.Attempts == 0 && !reschedulePolicy.Unlimited {
+	if !reschedulePolicy.Enabled() {
 		return time.Time{}, false
 	}
 
-	if a.DesiredStatus == AllocDesiredStatusStop || a.ClientStatus != AllocClientStatusFailed || failTime.IsZero() || reschedulePolicy == nil {
+	if a.DesiredStatus == AllocDesiredStatusStop || a.ClientStatus != AllocClientStatusFailed || failTime.IsZero() {
 		return time.Time{}, false
 	}
 
@@ -11600,8 +11600,9 @@ func (a *Allocation) NextDelay() time.Duration {
 			fibN1Delay := events[len(events)-1].Delay
 			fibN2Delay := events[len(events)-2].Delay
 			// Handle reset of delay ceiling which should cause
-			// a new series to start
-			if fibN2Delay == policy.MaxDelay && fibN1Delay == policy.Delay {
+			// a new series to start. (Norca) The delay before the reset may
+			// be below the ceiling: only the next one would have been above.
+			if fibN2Delay > policy.Delay && fibN1Delay == policy.Delay {
 				delayDur = fibN1Delay
 			} else {
 				delayDur = fibN1Delay + fibN2Delay

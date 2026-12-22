@@ -128,7 +128,11 @@ func ends(status string) Handler {
 			if s.running(a.DeploymentID) && status == structs.AllocClientStatusFailed {
 				up.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(false), Timestamp: time.Now()}
 				allowed[a.ID] = &structs.DesiredTransition{Reschedule: pointer.Of(true)}
-				watched = append(watched, s.NewEval(c.Job(a.Namespace, a.JobID), structs.EvalTriggerDeploymentWatcher))
+				job := c.Job(a.Namespace, a.JobID)
+				if job == nil {
+					job = a.Job // purged: the watcher has the job from its start
+				}
+				watched = append(watched, s.NewEval(job, structs.EvalTriggerDeploymentWatcher))
 			}
 		}
 		if len(updates) == 0 {
@@ -162,6 +166,10 @@ func (s *Sim) running(id string) bool {
 func (s *Sim) clientEvals(c *check.Cluster, a, up *structs.Allocation) []*structs.Evaluation {
 	job := c.Job(a.Namespace, a.JobID)
 	if job == nil {
+		// Purged: what is left of the job is stopped
+		if up.TerminalStatus() || a.ClientStatus == structs.AllocClientStatusUnknown {
+			return []*structs.Evaluation{s.NewEval(a.Job, structs.EvalTriggerJobDeregister)}
+		}
 		return nil
 	}
 	if a.ClientStatus == structs.AllocClientStatusUnknown {

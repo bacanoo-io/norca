@@ -1297,7 +1297,7 @@ func TestDeploymentWatcher_ProgressCutoff(t *testing.T) {
 	d1, err := m.state.DeploymentByID(nil, d.ID)
 	require.NoError(err)
 
-	done := watcher.doneGroups(d1)
+	done := doneGroups(t, m, d1)
 	require.Contains(done, "web")
 	require.False(done["web"])
 	require.Contains(done, "foo")
@@ -1315,7 +1315,7 @@ func TestDeploymentWatcher_ProgressCutoff(t *testing.T) {
 	d2, err := m.state.DeploymentByID(nil, d.ID)
 	require.NoError(err)
 
-	done = watcher.doneGroups(d2)
+	done = doneGroups(t, m, d2)
 	require.Contains(done, "web")
 	require.True(done["web"])
 	require.Contains(done, "foo")
@@ -1334,7 +1334,7 @@ func TestDeploymentWatcher_ProgressCutoff(t *testing.T) {
 	d3, err := m.state.DeploymentByID(nil, d.ID)
 	require.NoError(err)
 
-	done = watcher.doneGroups(d3)
+	done = doneGroups(t, m, d3)
 	require.Contains(done, "web")
 	require.True(done["web"])
 	require.Contains(done, "foo")
@@ -2120,4 +2120,19 @@ func TestDeploymentWatcher_Watch_ProgressDeadline_Paused(t *testing.T) {
 	out, err := m.state.DeploymentByID(nil, d.ID)
 	must.NoError(t, err)
 	must.Eq(t, structs.DeploymentStatusPaused, out.Status)
+}
+
+// doneGroups returns which groups of the deployment have enough healthy
+// allocations.
+func doneGroups(t *testing.T, m *mockBackend, d *structs.Deployment) map[string]bool {
+	t.Helper()
+	snap, err := m.state.Snapshot()
+	require.NoError(t, err)
+	progress, err := deploymentProgress(snap, d)
+	require.NoError(t, err)
+	done := make(map[string]bool, len(progress))
+	for name, p := range progress {
+		done[name] = p.enough
+	}
+	return done
 }

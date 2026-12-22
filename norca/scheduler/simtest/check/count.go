@@ -120,7 +120,8 @@ func Updates(before, after *Cluster, job *structs.Job) []Violation {
 // once more on this very state. Then
 //
 //   - each group has its count, with the names 0 to count-1, each once, all of
-//     the current version of the job;
+//     the current version of the job. A higher index may stay for a lower one that
+//     failed, or that had no room before the count went down;
 //   - what is missing is missing for a reason: no node can take it without
 //     stopping something, and a blocked evaluation waits for the room;
 //   - a system job is on every node that offers itself, or a blocked evaluation
@@ -237,7 +238,7 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 
 	live := c.LiveOf(job.Namespace, job.ID, tg.Name)
 	names := map[int]int{}
-	var old []*structs.Allocation
+	var old, above []*structs.Allocation
 	for _, a := range live {
 		if a.Job.Version != job.Version {
 			old = append(old, a)
@@ -250,10 +251,28 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 		}
 		names[index]++
 		if index < 0 || index >= tg.Count {
-			add("index", "%s is live, the count is %d", a.Name, tg.Count)
+			above = append(above, a)
 		} else if names[index] == 2 {
 			add("names", "%s is live more than once", a.Name)
 		}
+	}
+
+	// A new allocation takes the lowest free index. When a higher one was free too, that
+	// one is missing in place of the index that was left out.
+	excused, unplaced, filled := 0, 0, 0
+	for index := range tg.Count {
+		switch leftOut, waits, was := c.leftOut(job, tg, index); {
+		case names[index] > 0 && was:
+			filled++
+		case names[index] == 0 && leftOut:
+			excused++
+		case names[index] == 0 && waits:
+			unplaced++
+		}
+	}
+	excused += min(unplaced, filled)
+	for _, a := range above[min(excused, len(above)):] {
+		add("index", "%s is live, the count is %d", a.Name, tg.Count)
 	}
 
 	finished, gaveUp := c.done(job, tg)
@@ -282,6 +301,33 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 		}
 	}
 	return out
+}
+
+// leftOut returns whether an index of the group may be missing while a higher one
+// is live: its last allocation failed and was stopped as one too many, it did its work
+// in an older version of a batch job, or it was lost or had to migrate before the job
+// changed, when nothing could replace it. Or it had none when the job changed. waits is
+// whether the last allocation was lost or had to migrate and has no replacement, and was
+// whether the index was missing in this way at a change of the job.
+func (c *Cluster) leftOut(job *structs.Job, tg *structs.TaskGroup, index int) (leftOut, waits, was bool) {
+	var last *structs.Allocation
+	never := c.Stopped[job.Namespace+"/"+structs.AllocName(job.ID, tg.Name, uint(index))]
+	was = never
+	for _, a := range c.Allocs {
+		if a.Namespace == job.Namespace && a.JobID == job.ID && a.TaskGroup == tg.Name && int(a.Index()) == index {
+			was = was || c.Stopped[a.ID]
+			if last == nil || a.CreateIndex > last.CreateIndex {
+				last = a
+			}
+		}
+	}
+	if last == nil {
+		return never, false, was
+	}
+	waits = last.ServerTerminalStatus() && last.NextAllocation == "" &&
+		(last.ClientStatus == "lost" || last.DesiredDescription == "alloc is being migrated")
+	leftOut = last.ClientStatus == "failed" || last.ClientStatus == "complete" && !sameVersion(last, job) || c.Stopped[last.ID]
+	return leftOut, waits, was
 }
 
 func (c *Cluster) settledSystem(job *structs.Job, tg *structs.TaskGroup) []Violation {

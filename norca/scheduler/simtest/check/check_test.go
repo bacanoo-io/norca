@@ -4,6 +4,7 @@
 package check_test
 
 import (
+	"fmt"
 	"go/parser"
 	"go/token"
 	"path/filepath"
@@ -430,6 +431,15 @@ func TestSettled(t *testing.T) {
 		block(w)
 		w.Evals[0].FailedTGAllocs = map[string]*structs.AllocMetric{"g": {ConstraintFiltered: map[string]int{reason + " {app=db}": 1}}}
 	}
+	moved := func(w *world) {
+		w.a1.Name = "web.g[2]"
+		for i, id := range []string{"before a0", "before a1"} {
+			a := w.a0.Copy()
+			a.ID, a.Name, a.CreateIndex = id, fmt.Sprintf("web.g[%d]", i), 0
+			a.DesiredStatus, a.ClientStatus, a.DesiredDescription = "stop", "complete", "alloc is being migrated"
+			w.Allocs = append(w.Allocs, a)
+		}
+	}
 	runDeliberate(t, []deliberate{
 		{name: "correct"},
 		{name: "missing", wrong: drop, want: []string{"P9/forgotten", "P9/unplaced"}},
@@ -444,6 +454,9 @@ func TestSettled(t *testing.T) {
 		}},
 		{name: "too many", wrong: func(w *world) { w.job.TaskGroups[0].Count = 1 }, want: []string{"P9/index", "P9/over"}},
 		{name: "index too high", wrong: func(w *world) { w.a1.Name = "web.g[2]" }, want: []string{"P9/index"}},
+		// web.g[1] had to migrate, and web.g[0] was placed
+		{name: "missing index moved", wrong: func(w *world) { moved(w); w.Stopped = map[string]bool{"before a0": true} }},
+		{name: "missing index is new", wrong: moved, want: []string{"P9/index"}},
 		{name: "name twice", wrong: func(w *world) { w.a1.Name = w.a0.Name }, want: []string{"P9/names"}},
 		{name: "old version", wrong: func(w *world) { old(w, w.a0) }, want: []string{"P9/outdated"}},
 		{name: "node down", wrong: func(w *world) { w.n0.Status = "down" }, want: []string{"P9/node"}},

@@ -258,25 +258,72 @@ func (a allocSet) stopOrder() []*structs.Allocation {
 	return allocs
 }
 
+// surplusOrder returns the allocations of the set in the order in which a scale
+// down to count stops them: those with an index above the count, then those that
+// are not the oldest one of their index, then the rest (Norca).
+func (a allocSet) surplusOrder(count int) []*structs.Allocation {
+	var above, double, rest []*structs.Allocation
+	seen := make(map[uint]bool, len(a))
+	for _, alloc := range a.nameOrder() {
+		switch index := alloc.Index(); {
+		case int(index) >= count:
+			above = append(above, alloc)
+		case seen[index]:
+			double = append(double, alloc)
+		default:
+			seen[index] = true
+			rest = append(rest, alloc)
+		}
+	}
+	order := slices.Concat(rest, double, above)
+	slices.Reverse(order)
+	return order
+}
+
 // filterByUnplaced returns the allocations of the set that were stopped because
-// they were lost or had to migrate, and that no other one replaced, since no node
-// had room (Norca). It is by name, as only the newest one of a name can miss its
-// replacement. Canaries are left out: they are placed anew as canaries.
-func (a allocSet) filterByUnplaced(job *structs.Job) map[string]*structs.Allocation {
+// they were lost, had failed or had to migrate, or that are in stopping, and that no
+// other one replaced, since no node had room (Norca). It is by name, as only the
+// newest one of a name can miss its replacement: that of the newest version, since a
+// promoted canary may be older than the one of the version before that it replaces.
+// Canaries are left out: they are placed anew as canaries. So is a replacement that
+// was stopped because the allocation that it replaced came back.
+func (a allocSet) filterByUnplaced(job *structs.Job, stopping allocSet) map[string]*structs.Allocation {
 	unplaced := make(map[string]*structs.Allocation)
 	for _, alloc := range a.nameOrder() {
-		if alloc.Job.CreateIndex != job.CreateIndex || alloc.DeploymentStatus.IsCanary() {
+		if alloc.Job.CreateIndex != job.CreateIndex || alloc.DeploymentStatus.IsCanary() ||
+			alloc.ServerTerminalStatus() && alloc.DesiredDescription == allocReconnected {
 			continue
 		}
-		if newest := unplaced[alloc.Name]; newest == nil || newest.CreateIndex <= alloc.CreateIndex {
+		newest := unplaced[alloc.Name]
+		if newest == nil || cmp.Or(cmp.Compare(newest.Job.Version, alloc.Job.Version),
+			cmp.Compare(newest.CreateIndex, alloc.CreateIndex)) <= 0 {
 			unplaced[alloc.Name] = alloc
 		}
 	}
 	maps.DeleteFunc(unplaced, func(_ string, alloc *structs.Allocation) bool {
-		return !alloc.ServerTerminalStatus() || alloc.IsReplaced(a[alloc.NextAllocation]) ||
-			alloc.DesiredDescription != allocLost && alloc.DesiredDescription != allocMigrating
+		if alloc.IsReplaced(a[alloc.NextAllocation]) {
+			return true
+		}
+		if _, ok := stopping[alloc.ID]; ok {
+			return false
+		}
+		return !alloc.ServerTerminalStatus() ||
+			!slices.Contains([]string{allocLost, allocMigrating, allocRescheduled}, alloc.DesiredDescription)
 	})
 	return unplaced
+}
+
+// filterByFailedBefore returns the allocations of the set that failed and that belong
+// to a job with the same ID that was purged before job was registered (Norca).
+func (a allocSet) filterByFailedBefore(job *structs.Job) allocSet {
+	before := make(allocSet)
+	for id, alloc := range a {
+		if alloc.Job.CreateIndex < job.CreateIndex && !alloc.ServerTerminalStatus() &&
+			alloc.ClientStatus == structs.AllocClientStatusFailed {
+			before[id] = alloc
+		}
+	}
+	return before
 }
 
 // filterByIndexBelow returns the allocations of the set that have an index below
@@ -931,7 +978,9 @@ func (a *allocNameIndex) UnsetIndex(idx uint) {
 	// If this index is a duplicate, remove the duplicate entry. Otherwise, we
 	// can remove it from the bitmap tracking.
 	if num, ok := a.duplicates[idx]; ok {
-		if num--; num == 0 {
+		if num--; num > 0 {
+			a.duplicates[idx] = num
+		} else {
 			delete(a.duplicates, idx)
 		}
 	} else {
@@ -948,13 +997,16 @@ func (a *allocNameIndex) hold(held allocSet) {
 	}
 }
 
-// NextCanaries returns the next n names for use as canaries and sets them as
-// used. The existing canaries and destructive updates are also passed in.
+// NextCanaries returns the next n names for use as canaries. The existing canaries
+// and destructive updates are also passed in. (Norca) The names stay free in the
+// index: the canaries stand beside the allocations with these names, which may still
+// have to be replaced.
 func (a *allocNameIndex) NextCanaries(n uint, existing, destructive allocSet) []string {
 	next := make([]string, 0, n)
 
 	// Create a name index
 	existingNames := existing.nameSet()
+	used := slices.Clone(a.b)
 
 	// First select indexes from the allocations that are undergoing
 	// destructive updates. This way we avoid duplicate names as they will get
@@ -964,9 +1016,9 @@ func (a *allocNameIndex) NextCanaries(n uint, existing, destructive allocSet) []
 	remainder := n
 	for _, idx := range dmap.IndexesInRange(true, uint(0), uint(a.count)-1) {
 		name := structs.AllocName(a.job, a.taskGroup, uint(idx))
-		if _, used := existingNames[name]; !used {
+		if _, exists := existingNames[name]; !exists {
 			next = append(next, name)
-			a.b.Set(uint(idx))
+			used.Set(uint(idx))
 
 			// If we have enough, return
 			remainder = n - uint(len(next))
@@ -977,11 +1029,11 @@ func (a *allocNameIndex) NextCanaries(n uint, existing, destructive allocSet) []
 	}
 
 	// Get the set of unset names that can be used
-	for _, idx := range a.b.IndexesInRange(false, uint(0), uint(a.count)-1) {
+	for _, idx := range used.IndexesInRange(false, uint(0), uint(a.count)-1) {
 		name := structs.AllocName(a.job, a.taskGroup, uint(idx))
-		if _, used := existingNames[name]; !used {
+		if _, exists := existingNames[name]; !exists {
 			next = append(next, name)
-			a.b.Set(uint(idx))
+			used.Set(uint(idx))
 
 			// If we have enough, return
 			remainder = n - uint(len(next))
@@ -994,12 +1046,15 @@ func (a *allocNameIndex) NextCanaries(n uint, existing, destructive allocSet) []
 	// We have exhausted the preferred and free set. Pick starting from n to
 	// n+remainder, to avoid overlapping where possible. An example is the
 	// desired count is 3 and we want 5 canaries. The first 3 canaries can use
-	// index [0, 1, 2] but after that we prefer picking indexes [4, 5] so that
+	// index [0, 1, 2] but after that we prefer picking indexes [3, 4] so that
 	// we do not overlap. Once the canaries are promoted, these would be the
-	// allocations that would be shut down as well.
-	for i := uint(a.count); i < uint(a.count)+remainder; i++ {
+	// allocations that would be shut down as well. (Norca) The name of a canary that
+	// runs is not free.
+	for i := uint(a.count); uint(len(next)) < n; i++ {
 		name := structs.AllocName(a.job, a.taskGroup, i)
-		next = append(next, name)
+		if _, exists := existingNames[name]; !exists {
+			next = append(next, name)
+		}
 	}
 
 	return next

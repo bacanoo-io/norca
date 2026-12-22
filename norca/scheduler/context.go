@@ -207,6 +207,12 @@ func (e *EvalContext) ProposedAllocs(nodeID string) ([]*structs.Allocation, erro
 		proposedIDs[alloc.ID] = alloc
 	}
 	for _, alloc := range e.plan.NodeAllocation[nodeID] {
+		// (Norca) The plan updates also allocations that do not run any more: a
+		// failed one gets the evaluation for its rescheduling.
+		if alloc.ClientTerminalStatus() {
+			delete(proposedIDs, alloc.ID)
+			continue
+		}
 		proposedIDs[alloc.ID] = alloc
 	}
 

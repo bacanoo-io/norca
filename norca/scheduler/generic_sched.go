@@ -136,6 +136,10 @@ type GenericScheduler struct {
 	// node, or not at all (generic_sched_failures.go).
 	failures placementFailures
 
+	// otherUpdates are the updates of each group that wait for a place in
+	// max_parallel, in the order in which they are tried (Norca).
+	otherUpdates map[string][]allocDestructiveResult
+
 	// tracer starts the spans of the run, computeTracer the ones below its
 	// scheduler.compute span (Norca, tracing.go).
 	tracer        schedTracer
@@ -437,6 +441,10 @@ func (s *GenericScheduler) computeJobAllocs() error {
 		s.batch, s.eval.JobID, s.job, s.deployment, allocs, tainted, s.eval.ID,
 		s.eval.Priority, s.planner.ServersMeetMinimumVersion(minVersionMaxClientDisconnect, true))
 
+	if reconciler.previous, reconciler.beforePrevious, err = s.versionBeforeGate(allocs); err != nil {
+		return err
+	}
+
 	// (Norca) The leader found the evaluation to be due. When the clock of this
 	// server is behind, the evaluation does its work all the same: no other one
 	// comes after it.
@@ -525,6 +533,9 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	for _, p := range results.destructiveUpdate {
 		s.queuedAllocs[p.placeTaskGroup.Name] += 1
 		destructive = append(destructive, p)
+	}
+	if s.otherUpdates, err = s.orderOtherUpdates(results.otherUpdates); err != nil {
+		return err
 	}
 	return s.computePlacements(destructive, place, results.taskGroupAllocNameIndexes)
 }
@@ -669,7 +680,9 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 	// resources. To understand this imagine the resources were reduced and the
 	// count was scaled up.
 	for _, results := range [][]placementResult{destructive, place} {
-		for _, missing := range results {
+		// (Norca) The loop adds to the results: another update for one that fails
+		for i := 0; i < len(results); i++ {
+			missing := results[i]
 			// Get the task group
 			tg := missing.TaskGroup()
 
@@ -733,7 +746,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			if downgradedJob != nil {
 				placeJob = downgradedJob
 			}
-			kind := placementKind{group: tg.Name, version: placeJob.Version, hint: hintName}
+			kind := placementKind{group: tg.Name, version: placeJob.Version, hint: hintName, name: volumeName(tg, missing.Name())}
 			quotaReached := s.ctx.Eligibility().QuotaLimitReached() != ""
 			retryNodes, try := s.failures.nodesToTry(kind, hintSoft, missing, needsMoreThanNode(placeJob, tg) || quotaReached)
 			if !try {
@@ -742,6 +755,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				if prev := missing.PreviousAllocation(); missing.IsRescheduling() && prev != nil {
 					s.keepUnplacedReschedule(prev, tg.Name)
 				}
+				results = append(results, s.updateInstead(missing)...)
 				continue
 			}
 
@@ -933,6 +947,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				if missing.IsRescheduling() && prevAllocation != nil {
 					s.keepUnplacedReschedule(prevAllocation, tg.Name)
 				}
+				results = append(results, s.updateInstead(missing)...)
 			}
 
 		}
@@ -1137,7 +1152,7 @@ func updateRescheduleTracker(alloc *structs.Allocation, prev *structs.Allocation
 			interval = reschedPolicy.Interval
 		}
 		// If attempts is set copy all events in the interval range
-		if reschedPolicy.Attempts > 0 {
+		if reschedPolicy != nil && reschedPolicy.Attempts > 0 {
 			for _, reschedEvent := range prev.RescheduleTracker.Events {
 				timeDiff := now.UnixNano() - reschedEvent.RescheduleTime
 				// Only copy over events that are within restart interval

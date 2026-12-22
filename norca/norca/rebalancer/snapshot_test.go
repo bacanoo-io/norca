@@ -120,6 +120,12 @@ func (h *viewHarness) addAlloc(name, nodeName string, job *structs.Job, mut ...f
 	a.Name = structs.AllocName(job.ID, a.TaskGroup, 0)
 	a.DesiredStatus = structs.AllocDesiredStatusRun
 	a.AllocatedResources.Tasks["web"].Networks = nil
+	first := a.Copy()
+	for _, m := range mut {
+		m(first)
+	}
+	// An update changes neither of them
+	a.PreviousAllocation, a.NextAllocation = first.PreviousAllocation, first.NextAllocation
 	must.NoError(h.t, h.store.UpsertAllocs(structs.MsgTypeTestSetup, h.next(), []*structs.Allocation{a.Copy()}))
 
 	a.ClientStatus = structs.AllocClientStatusRunning

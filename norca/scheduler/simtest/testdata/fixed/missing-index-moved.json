@@ -1,0 +1,16 @@
+{
+  "Seed": 764174477929,
+  "Cluster": {"Algorithm": "spread"},
+  "Events": [
+    {"Kind": "node-join", "Node": {"Name": "node0", "DC": "", "Meta": {"rack": "r2"}, "CPU": 1848, "MemoryMB": 8192, "DiskMB": 10000}},
+    {"Kind": "node-join", "Node": {"Name": "node2", "DC": "dc2", "Pool": "default", "Class": "large", "Attr": {"cpu.arch": "amd64", "zone.level": "3"}, "Meta": {"rack": "r2"}, "CPU": 1000, "Cores": 1, "MemoryMB": 2048, "DiskMB": 10000}},
+    {"Kind": "node-join", "Node": {"Name": "node3", "DC": "dc2", "Pool": "default", "Class": "large", "Attr": {"cpu.arch": "arm64", "zone.level": "3"}, "Meta": {"rack": "r1"}, "CPU": 4000, "Cores": 4, "MemoryMB": 4096, "DiskMB": 10000, "MinDynamicPort": 21000, "MaxDynamicPort": 21001}},
+    {"Kind": "node-join", "Node": {"Name": "node4", "DC": "dc2", "Pool": "default", "Class": "large", "Attr": {"cpu.arch": "amd64", "zone.level": "6"}, "Meta": {"rack": "r1"}, "CPU": 3000, "Cores": 3, "MemoryMB": 3072, "DiskMB": 10000, "MinDynamicPort": 21000, "MaxDynamicPort": 21001}},
+    {"Kind": "node-join", "Node": {"Name": "node5", "DC": "dc1", "Pool": "default", "Class": "large", "Attr": {"cpu.arch": "amd64"}, "Meta": {"rack": "r2"}, "CPU": 1000, "Cores": 1, "MemoryMB": 1024, "DiskMB": 1000}},
+    {"Kind": "node-join", "Node": {"Name": "node7", "DC": "dc2", "Pool": "default", "Class": "large", "Attr": {"cpu.arch": "arm64"}, "Meta": {"rack": "r3"}, "CPU": 3000, "Cores": 3, "MemoryMB": 3072, "DiskMB": 1000, "Devices": [{"Vendor": "nvidia", "Type": "gpu", "Name": "t4", "Count": 2}]}},
+    {"Kind": "job-register", "Job": {"Name": "job2", "Type": "service", "Priority": 50, "App": "app2", "Pool": "default", "Groups": [{"Name": "g1", "Count": 7, "Tasks": [{"Name": "main", "CPU": 100, "MemoryMB": 128}], "StaticPorts": [8000], "Constraints": [{"L": "${node.unique.name}", "Op": "!=", "R": "node6"}], "Spreads": [{"Attribute": "${meta.rack}", "Weight": 50}], "Reschedule": {"Attempts": 1, "Delay": 5000000000, "Function": "constant"}}]}},
+    {"Kind": "node-drain", "Name": "node0", "Workers": 2},
+    {"Kind": "job-scale", "Name": "job2", "Group": "g1", "Count": 4},
+    {"Kind": "node-drain", "Name": "node7"}
+  ]
+}

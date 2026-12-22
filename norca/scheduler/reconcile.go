@@ -83,6 +83,13 @@ type allocReconciler struct {
 	// and replacements keep the version they replace (reconcile_gate.go).
 	gateHold bool
 
+	// previous is the version that runs while the gate holds, as the state has
+	// it. Without it the reconciler takes the one of the allocations.
+	previous *structs.Job
+
+	// beforePrevious holds the versions that ran before previous.
+	beforePrevious []*structs.Job
+
 	// heldInplace counts the in-place updates held at the gate; they still
 	// make the version one that creates a deployment.
 	heldInplace int
@@ -138,6 +145,11 @@ type reconcileResults struct {
 
 	// destructiveUpdate is the set of allocations to apply a destructive update to
 	destructiveUpdate []allocDestructiveResult
+
+	// otherUpdates are the destructive updates of each group for which there is no
+	// place in max_parallel now (Norca). One of them takes the place of an update
+	// that finds no node.
+	otherUpdates map[string][]allocDestructiveResult
 
 	// inplaceUpdate is the set of allocations to apply an inplace update to
 	inplaceUpdate []*structs.Allocation
@@ -274,8 +286,8 @@ func (a *allocReconciler) computeDeploymentComplete(m allocMatrix) bool {
 func (a *allocReconciler) computeDeploymentUpdates(deploymentComplete bool) {
 	if a.deployment != nil {
 		// Mark the deployment as complete if possible; one that waits for
-		// approval has done nothing yet (Norca).
-		if deploymentComplete && !a.gateHold {
+		// approval has done nothing yet, and one that failed stays failed (Norca).
+		if deploymentComplete && !a.gateHold && !a.deploymentFailed {
 			a.result.deploymentUpdates = append(a.result.deploymentUpdates, &structs.DeploymentStatusUpdate{
 				DeploymentID:      a.deployment.ID,
 				Status:            structs.DeploymentStatusSuccessful,
@@ -448,6 +460,16 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// evaluation runs and whatever version it is for.
 	stopping := all.filterByClientStop(a.taintedNodes, a.now, a.evalID)
 
+	// (Norca) What failed before the job was purged and registered again has no place
+	// in the new job. It is stopped, or the garbage collection would keep it. While
+	// the new job waits for its approval, the one before goes on.
+	if !a.batch && !a.gateHold {
+		before := all.filterByFailedBefore(a.job)
+		a.markStop(before, "", allocNotNeeded)
+		desiredChanges.Stop += uint64(len(before))
+		all = all.difference(before)
+	}
+
 	// Filter allocations that do not need to be considered because they are
 	// from an older job version and are terminal.
 	all, ignore := a.filterOldTerminalAllocs(all)
@@ -471,13 +493,18 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// Determine what set of terminal allocations need to be rescheduled
 	untainted, rescheduleNow, rescheduleLater := untainted.filterByRescheduleable(all, a.batch, false, a.now, a.evalID, a.deployment)
 
+	// (Norca) Those that failed while their client was away are stopped below.
+	failedAway := reconnecting.filterByClientStatus(structs.AllocClientStatusFailed)
+
 	// If there are allocations reconnecting we need to reconcile them and
 	// their replacements first because there is specific logic when deciding
 	// which ones to keep that can only be applied when the client reconnects.
 	if len(reconnecting) > 0 {
 		// Pass all allocations because the replacements we need to find may be
 		// in any state, including themselves being reconnected.
-		reconnect, stop := a.reconcileReconnecting(reconnecting, all)
+		reconnect, stop := a.reconcileReconnecting(reconnecting, all, func(alloc *structs.Allocation) bool {
+			return a.superseded(tg, dstate, alloc, all)
+		})
 
 		// Stop the reconciled allocations and remove them from the other sets
 		// since they have been already handled.
@@ -546,7 +573,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 
 	// (Norca) One above the count is not part of the group any more: it holds
 	// nothing, but it is not replaced either.
-	count := a.runningCount(tg, all)
+	count := a.runningCount(tg)
 	waited := held
 	held = held.filterByIndexBelow(count)
 
@@ -569,15 +596,23 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 
 	// Create a structure for choosing names. Seed with the taken names
 	// which is the union of untainted, rescheduled, allocs on migrating
-	// nodes, and allocs on down nodes (includes canaries)
-	nameIndex := newAllocNameIndex(a.jobID, groupName, count, untainted.union(migrate, rescheduleNow, lost.difference(replacedLost)))
+	// nodes, and allocs on down nodes
+	//
+	// (Norca) Before their promotion the canaries have names of allocations that
+	// they stand beside. These are no duplicates, so they are left out.
+	isCanarying := hasUnpromotedCanaries(dstate)
+	named := untainted.union(migrate, rescheduleNow, lost.difference(replacedLost))
+	if isCanarying {
+		named = named.difference(canaries)
+	}
+	nameIndex := newAllocNameIndex(a.jobID, groupName, count, named)
 	a.result.taskGroupAllocNameIndexes[groupName] = nameIndex
 
 	// Stop any unneeded allocations and update the untainted set to not
 	// include stopped allocations.
-	isCanarying := hasUnpromotedCanaries(dstate)
 	heldBefore := a.heldStops
-	stop := a.computeStop(tg, nameIndex, untainted, migrate, rescheduleNow, lost, canaries, isCanarying, lostLaterEvals)
+	stop := a.computeStop(tg, nameIndex, untainted, migrate, rescheduleNow, lost, canaries,
+		lost.difference(replacedLost).union(held), isCanarying, lostLaterEvals)
 	heldStops := a.heldStops - heldBefore
 
 	desiredChanges.Stop += uint64(len(stop) - heldStops)
@@ -590,9 +625,12 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	}
 
 	// (Norca) A reconnected allocation that is stopped now is not set to run in
-	// the same plan: applied after the stop, that would undo it.
-	for id := range stop {
-		delete(a.result.reconnectUpdates, id)
+	// the same plan: applied after the stop, that would undo it. While the gate
+	// holds the stop, the allocation goes on.
+	if !a.gateHold {
+		for id := range stop {
+			delete(a.result.reconnectUpdates, id)
+		}
 	}
 
 	// (Norca) An unknown allocation beyond the count is left until its client is
@@ -655,7 +693,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// placements can be made without any other consideration.
 	deploymentPlaceReady := !a.deploymentPaused && !a.deploymentFailed && !isCanarying
 	if !deploymentPlaceReady {
-		replaceUnplaced(place, all.filterByUnplaced(a.job))
+		replaceUnplaced(place, a.unplaced(groupName, all, failedAway))
 	}
 	if a.gateHold {
 		keepPreviousVersions(place)
@@ -731,10 +769,12 @@ func (a *allocReconciler) initializeDeploymentState(group string, tg *structs.Ta
 }
 
 // If we have destructive updates, and have fewer canaries than is desired, we need to create canaries.
+// (Norca) One that is lost is placed again also when nothing of the version before is
+// left to update: the deployment waits for its canaries.
 func (a *allocReconciler) requiresCanaries(tg *structs.TaskGroup, dstate *structs.DeploymentState, destructive, canaries allocSet) bool {
 	canariesPromoted := dstate != nil && dstate.Promoted
 	return tg.Update != nil &&
-		len(destructive) != 0 &&
+		(len(destructive) != 0 || hasUnpromotedCanaries(dstate)) &&
 		len(canaries) < tg.Update.Canary &&
 		!canariesPromoted
 }
@@ -780,7 +820,8 @@ func (a *allocReconciler) filterOldTerminalAllocs(all allocSet) (filtered, ignor
 // cancelUnneededCanaries handles the canaries for the group by stopping the
 // unneeded ones and returning the current set of canaries and the updated total
 // set of allocs for the group. (Norca) The canaries that are lost now and that
-// their clients may still run are returned, not stopped.
+// their clients may still run are returned, not stopped. Canaries that were promoted
+// are allocations of the group: what happens to them is left to the caller.
 func (a *allocReconciler) cancelUnneededCanaries(original allocSet, desiredChanges *structs.DesiredUpdates) (canaries, lostLater, all allocSet) {
 	lostLater = make(allocSet)
 	// Stop any canary from an older deployment or from a failed one
@@ -817,9 +858,13 @@ func (a *allocReconciler) cancelUnneededCanaries(original allocSet, desiredChang
 	// Capture our current set of canaries and handle any migrations that are
 	// needed by just stopping them.
 	if a.deployment != nil {
-		var canaryIDs []string
+		var canaryIDs, promotedIDs []string
 		for _, dstate := range a.deployment.TaskGroups {
-			canaryIDs = append(canaryIDs, dstate.PlacedCanaries...)
+			if dstate.Promoted {
+				promotedIDs = append(promotedIDs, dstate.PlacedCanaries...)
+			} else {
+				canaryIDs = append(canaryIDs, dstate.PlacedCanaries...)
+			}
 		}
 
 		canaries = all.fromKeys(canaryIDs)
@@ -838,6 +883,9 @@ func (a *allocReconciler) cancelUnneededCanaries(original allocSet, desiredChang
 		// is back, does.
 		canaries = filterByServerTerminal(untainted).union(disconnecting, reconnecting)
 		all = all.difference(migrate, lost)
+
+		promoted, _, _, disconnecting, reconnecting, _ := all.fromKeys(promotedIDs).filterByTainted(a.taintedNodes, a.supportsDisconnectedClients, a.now)
+		canaries = canaries.union(filterByServerTerminal(promoted), disconnecting, reconnecting)
 	}
 
 	return
@@ -1059,7 +1107,7 @@ func (a *allocReconciler) computeReplacements(deploymentPlaceReady bool, desired
 			desiredChanges.Place++
 
 			_, prevIsDisconnecting := a.result.disconnectUpdates[prev.ID]
-			if prevIsDisconnecting {
+			if prevIsDisconnecting || prev.ClientStatus == structs.AllocClientStatusUnknown {
 				continue
 			}
 
@@ -1081,14 +1129,23 @@ func (a *allocReconciler) computeDestructiveUpdates(destructive allocSet, underP
 	minimum := min(len(destructive), underProvisionedBy)
 	desiredChanges.DestructiveUpdate += uint64(minimum)
 	desiredChanges.Ignore += uint64(len(destructive) - minimum)
-	for _, alloc := range destructive.nameOrder()[:minimum] {
-		a.result.destructiveUpdate = append(a.result.destructiveUpdate, allocDestructiveResult{
+	if minimum == 0 {
+		return
+	}
+	var updates []allocDestructiveResult
+	for _, alloc := range destructive.nameOrder() {
+		updates = append(updates, allocDestructiveResult{
 			placeName:             alloc.Name,
 			placeTaskGroup:        tg,
 			stopAlloc:             alloc,
 			stopStatusDescription: allocUpdating,
 		})
 	}
+	a.result.destructiveUpdate = append(a.result.destructiveUpdate, updates[:minimum]...)
+	if a.result.otherUpdates == nil {
+		a.result.otherUpdates = make(map[string][]allocDestructiveResult)
+	}
+	a.result.otherUpdates[tg.Name] = updates[minimum:]
 }
 
 // hasUnpromotedCanaries returns whether the group is canarying (Norca): until
@@ -1174,16 +1231,26 @@ func (a *allocReconciler) isDeploymentComplete(groupName string, untainted, dest
 	if !complete || a.deployment == nil {
 		return false
 	}
+	// Those wait too while the deployment is paused, and nothing starts another
+	// evaluation when it is over: they are placed when it goes on.
+	if a.deploymentPaused && len(place) > 0 {
+		return false
+	}
 
 	// Final check to see if the deployment is complete is to ensure everything is healthy
 	if dstate, ok := a.deployment.TaskGroups[groupName]; ok {
+		partOf, _ := untainted.filterByDeployment(a.deployment.ID)
+		// (Norca) One that has placed nothing, and has nothing left to place, had
+		// no room before what it was to replace was not needed any more.
+		if dstate.PlacedAllocs == 0 && dstate.DesiredCanaries == 0 && len(partOf) == 0 && len(place) == 0 {
+			return true
+		}
 		if dstate.HealthyAllocs < max(dstate.DesiredTotal, dstate.DesiredCanaries) || // Make sure we have enough healthy allocs
 			(dstate.DesiredCanaries > 0 && !dstate.Promoted) { // Make sure we are promoted if we have canaries
 			complete = false
 		}
 		// (Norca) The count of the healthy ones holds also those that were
 		// lost or migrated since, so it does not say that all that run are.
-		partOf, _ := untainted.filterByDeployment(a.deployment.ID)
 		for _, alloc := range partOf {
 			if !alloc.DeploymentStatus.IsHealthy() {
 				complete = false
@@ -1197,8 +1264,13 @@ func (a *allocReconciler) isDeploymentComplete(groupName string, untainted, dest
 // computeStop returns the set of allocations that are marked for stopping given
 // the group definition, the set of allocations in various states and whether we
 // are canarying.
+//
+// (Norca) The indexes of the group are 0 to count - 1 after it: an allocation that
+// migrates keeps its place, and so does a lost one that is replaced now or when its
+// client has stopped it (the set replaced). Only one that failed goes before those
+// that run, because its replacement may never run.
 func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *allocNameIndex,
-	untainted, migrate, rescheduleNow, lost, canaries allocSet, isCanarying bool, followupEvals map[string]string) allocSet {
+	untainted, migrate, rescheduleNow, lost, canaries, replaced allocSet, isCanarying bool, followupEvals map[string]string) allocSet {
 
 	// Mark all lost allocations for stop.
 	var stop allocSet
@@ -1228,6 +1300,7 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 	if isCanarying {
 		untainted = untainted.difference(canaries)
 		due = due.difference(canaries)
+		replaced = replaced.difference(canaries)
 	}
 
 	// Remove disconnected allocations so they won't be stopped
@@ -1241,7 +1314,14 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 	// the next set of stops, the untainted set equals the new group count,
 	// which results is missing one removal. The duplicate alloc index is
 	// corrected in `computePlacements`
+	names := untainted.union(migrate, due).nameSet()
 	remove := len(untainted) + len(migrate) + len(due) - group.Count
+	for _, alloc := range replaced.filterByIndexBelow(group.Count) {
+		if _, taken := names[alloc.Name]; !taken {
+			names[alloc.Name] = struct{}{}
+			remove++
+		}
+	}
 	if remove <= 0 {
 		return stop
 	}
@@ -1293,63 +1373,25 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 		}
 	}
 
-	// Prefer selecting from the migrating set before stopping existing allocs;
-	// not while the gate holds the stops, so that the migrations are not
-	// held with them (Norca, re-review finding N3).
-	if len(migrate) != 0 && !a.gateHold {
-		migratingNames := newAllocNameIndex(a.jobID, group.Name, group.Count, migrate)
-		removeNames := migratingNames.Highest(uint(remove))
-		for _, alloc := range migrate.stopOrder() {
-			if _, match := removeNames[alloc.Name]; !match {
-				continue
-			}
-			a.result.stop = append(a.result.stop, allocStopResult{
-				alloc:             alloc,
-				statusDescription: allocNotNeeded,
-			})
-			delete(migrate, alloc.ID)
-			stop[alloc.ID] = alloc
-			nameIndex.UnsetIndex(alloc.Index())
-
-			remove--
-			if remove == 0 {
-				return stop
-			}
-		}
+	// (Norca) Then the allocations above the count go, then those that share their
+	// index with another one, and the highest indexes last. The migrating ones are
+	// left out while the gate holds the stops, so that the migrations are not
+	// held with them (re-review finding N3).
+	candidates := untainted
+	if !a.gateHold {
+		candidates = untainted.union(migrate)
 	}
-
-	// Select the allocs with the highest count to remove
-	removeNames := nameIndex.Highest(uint(remove))
-	for _, alloc := range untainted.stopOrder() {
-		if _, ok := removeNames[alloc.Name]; ok {
-			stop[alloc.ID] = alloc
-			a.result.stop = append(a.result.stop, allocStopResult{
-				alloc:             alloc,
-				statusDescription: allocNotNeeded,
-			})
-			delete(untainted, alloc.ID)
-
-			remove--
-			if remove == 0 {
-				return stop
-			}
-		}
-	}
-
-	// It is possible that we didn't stop as many as we should have if there
-	// were allocations with duplicate names.
-	for _, alloc := range untainted.stopOrder() {
+	for _, alloc := range candidates.surplusOrder(group.Count)[:min(remove, len(candidates))] {
 		stop[alloc.ID] = alloc
 		a.result.stop = append(a.result.stop, allocStopResult{
 			alloc:             alloc,
 			statusDescription: allocNotNeeded,
 		})
 		delete(untainted, alloc.ID)
-
-		remove--
-		if remove == 0 {
-			return stop
+		if !a.gateHold {
+			delete(migrate, alloc.ID)
 		}
+		nameIndex.UnsetIndex(alloc.Index())
 	}
 
 	return stop
@@ -1369,7 +1411,8 @@ func (a *allocReconciler) unknown(allocs allocSet) allocSet {
 
 // surplusUnknown returns the unknown allocations of untainted that the group
 // has beyond its count, the highest indexes first (Norca). What is rescheduled now
-// and the places that are held are part of the count.
+// and the places that are held are part of the count. One with an index above the count
+// is beyond it in any case: the place belongs to an index below that is missing.
 func (a *allocReconciler) surplusUnknown(group *structs.TaskGroup, untainted, migrate, rescheduleNow, canaries allocSet, isCanarying bool, held int) allocSet {
 	if isCanarying {
 		untainted = untainted.difference(canaries)
@@ -1377,7 +1420,8 @@ func (a *allocReconciler) surplusUnknown(group *structs.TaskGroup, untainted, mi
 	}
 	surplus := make(allocSet)
 	for _, alloc := range a.unknown(untainted).stopOrder() {
-		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus)+held <= group.Count {
+		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus)+held <= group.Count &&
+			(a.gateHold || int(alloc.Index()) < group.Count) {
 			break
 		}
 		surplus[alloc.ID] = alloc
@@ -1436,9 +1480,9 @@ func (a *allocReconciler) surplusFailed(count int, untainted, migrate, reschedul
 //   - If the reconnecting allocation is to be stopped, its replacements may
 //     not be present in any of the returned sets. The rest of the reconciler
 //     logic will handle them.
-func (a *allocReconciler) reconcileReconnecting(reconnecting allocSet, all allocSet) (allocSet, allocSet) {
-	stop := make(allocSet)
-	reconnect := make(allocSet)
+func (a *allocReconciler) reconcileReconnecting(reconnecting, all allocSet, superseded func(*structs.Allocation) bool) (reconnect, stop allocSet) {
+	stop = make(allocSet)
+	reconnect = make(allocSet)
 
 	for _, reconnectingAlloc := range reconnecting.nameOrder() {
 		// Stop allocations that failed to reconnect.
@@ -1461,7 +1505,7 @@ func (a *allocReconciler) reconcileReconnecting(reconnecting allocSet, all alloc
 			reconnectingAlloc.DesiredTransition.ShouldMigrate() ||
 			reconnectingAlloc.DesiredTransition.ShouldReschedule() ||
 			reconnectingAlloc.DesiredTransition.ShouldForceReschedule() ||
-			a.outdated(reconnectingAlloc)
+			superseded(reconnectingAlloc)
 
 		if stopReconnecting {
 			stop[reconnectingAlloc.ID] = reconnectingAlloc
@@ -1677,8 +1721,7 @@ func (a *allocReconciler) computeReconnecting(reconnecting allocSet) {
 		// If the user has defined a DesiredTransition don't resume the alloc.
 		if alloc.DesiredTransition.ShouldMigrate() ||
 			alloc.DesiredTransition.ShouldReschedule() ||
-			alloc.DesiredTransition.ShouldForceReschedule() ||
-			a.outdated(alloc) {
+			alloc.DesiredTransition.ShouldForceReschedule() {
 			continue
 		}
 

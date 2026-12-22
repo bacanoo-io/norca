@@ -4,6 +4,8 @@
 package simtest
 
 import (
+	"slices"
+
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest/check"
 )
@@ -46,32 +48,20 @@ func (f Finding) explains(s *Sim, v check.Violation) bool {
 func OpenFindings() []Finding {
 	return []Finding{
 		{
-			ID:    "N-A2",
-			What:  "an update that finds no node keeps its place in max_parallel, and the others that fit are not tried",
-			Kinds: []string{"P9/outdated"},
+			ID:    "N-A12",
+			What:  "after a scale down a disconnected allocation without a replacement keeps the place of one that is lost, and a higher index stays",
+			Kinds: []string{"P9/index"},
 			Applies: func(s *Sim, v check.Violation) bool {
 				job := s.Job(v.Job)
-				if job == nil || perNode(job) {
+				if job == nil {
 					return false
 				}
-				tg := job.LookupTaskGroup(v.Group)
-				if tg.Update == nil || tg.Update.MaxParallel <= 0 {
-					return false
-				}
-				live, old := s.Cluster().LiveOf(job.Namespace, job.ID, v.Group), 0
-				for _, a := range live {
-					if a.Job.Version != job.Version {
-						old++
-					}
-				}
-				return old+max(0, tg.Count-len(live)) > tg.Update.MaxParallel
+				count := job.LookupTaskGroup(v.Group).Count
+				return slices.ContainsFunc(s.Cluster().Allocs, func(a *structs.Allocation) bool {
+					return a.JobID == job.ID && a.Namespace == job.Namespace && a.TaskGroup == v.Group &&
+						a.ClientStatus == structs.AllocClientStatusLost && a.NextAllocation == "" && int(a.Index()) < count
+				})
 			},
-		},
-		{
-			ID:      "SR5-008",
-			What:    "a scale down beside a migration or a lost node keeps an index above the count",
-			Kinds:   []string{"P9/index"},
-			Applies: func(*Sim, check.Violation) bool { return true },
 		},
 	}
 }

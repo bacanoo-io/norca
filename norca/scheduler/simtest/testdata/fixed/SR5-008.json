@@ -1,0 +1,79 @@
+{
+  "Seed": 396,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node0",
+        "DC": "dc2",
+        "CPU": 900,
+        "MemoryMB": 64,
+        "DiskMB": 10
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node7",
+        "DC": "dc2",
+        "CPU": 2915,
+        "MemoryMB": 3072,
+        "DiskMB": 10000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 20,
+        "App": "app3",
+        "Pool": "default",
+        "DCs": [
+          "dc2"
+        ],
+        "Spreads": [
+          {
+            "Attribute": "${meta.rack}",
+            "Weight": 50
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 4,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 64
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "distinct_property",
+                "R": "3"
+              }
+            ],
+            "Update": {
+              "MaxParallel": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job0",
+      "Group": "g1",
+      "Count": 2,
+      "Hold": true
+    },
+    {
+      "Kind": "node-drain",
+      "Name": "node0"
+    }
+  ]
+}

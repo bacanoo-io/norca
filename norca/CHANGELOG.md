@@ -428,8 +428,6 @@ BUG FIXES:
 
 * scheduler: The same evaluation of the same state always gives the same plan, except for devices and for the victims of a preemption. Before, the order of the task groups, of the allocations and, for system jobs, of the nodes was random, and with it what was placed when the room, a quota or the limit of an update did not do for all. The groups of a job are placed in the order of the job now, the allocations of a group by their index.
 
-* scheduler: A scale down stops the allocations with the highest indexes also when one of them is on a lost node or when an index is used twice. Before, a random allocation stopped in its place.
-
 * scheduler: An evaluation always comes to an end. An evaluation whose plan stopped an allocation that was stopped already, and whose placements the servers refused each time, tried again without a limit: it kept its scheduler worker, and each try wrote to the Raft log. Such a stop no longer counts as progress, and one evaluation submits at most ten times as many plans as it has tries. One that reaches this limit fails, and another evaluation does the rest: for a service or batch job the blocked one that the servers try again each minute, for a system or sysbatch job a new one after a minute.
 
 * scheduler: The allocations of a task group that a job does not have any more are stopped once. Before, every evaluation of the job stopped them again, wrote a plan for it and counted them in the output of `norca job plan`; a version with an approval gate that changed nothing else waited for an approval. The same goes for the finished allocation of a changed sysbatch job whose replacement finds no room, for the stopped canaries of a deployment that failed or was replaced, and for a lost allocation without `max_client_disconnect` on a client that is disconnected.
@@ -466,11 +464,9 @@ BUG FIXES:
 
 * scheduler: The time of `stop_after_client_disconnect` counts from the last time an allocation was lost. When its client came back and went away again before it stopped the allocation, the replacement was placed too early.
 
-* scheduler: An allocation that fails after its client was disconnected and came back is replaced after the `delay` of the `reschedule` block. It was replaced at once, or only when the evaluation from the time of the disconnection ran.
-
 * scheduler: An allocation of an older version on a disconnected client that the group does not need is also left alone while others of the group are rescheduled or their places are held. One allocation more than `count` was placed.
 
-* scheduler: An allocation that fails after its client was away and came back is rescheduled as its `reschedule` block says. It was replaced at once, without a delay and without its earlier attempts, also with rescheduling off, and a batch allocation that finished ran again. Garbage collection keeps it until it is replaced.
+* scheduler: An allocation that fails after its client was away and came back is rescheduled as its `reschedule` block says. It was replaced at once, without a delay and without its earlier attempts, also with rescheduling off, or only when the evaluation from the time of the disconnection ran, and a batch allocation that finished ran again. Garbage collection keeps it until it is replaced.
 
 * server: Garbage collection keeps a lost allocation for the time of `stop_after_client_disconnect`, also when it is forced. Without it, another one was placed while the client might still run the lost one.
 
@@ -503,6 +499,52 @@ BUG FIXES:
 * scheduler: An updated allocation that migrates before it is healthy keeps its place in `max_parallel`. The next update started together with its replacement.
 
 * scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
+
+* jobs: The validation of a `reschedule` block with `delay_function = "exponential"` accepts the interval that its error message asks for
+
+* scheduler: With `delay_function = "fibonacci"` the series of delays starts again with the first two delays after a long run. The second one was the sum of the first and the last delay before the run
+
+* scheduler: A new canary does not get the name of one that runs, when there are more canaries than the `count` of the group
+
+* scheduler: In a group with `per_alloc` volumes one missing volume does not hold up the allocations of the others any more
+
+* scheduler: An update that finds no node does not hold up the others of its group any more: another allocation takes its place in `max_parallel`. When a rule keeps nodes closed, the updates that are tried on all nodes are not always the same ones
+
+* scheduler: A node with a failed allocation that waits for its rescheduling is free for other allocations of a job with `distinct_hosts`, and does not count for `separate` and `colocate`, also in the plan that notes the wait
+
+* scheduler: A deployment that placed nothing ends when nothing is left to place, for example when the disconnected allocations of the group came back. It stayed `running` for good, and the group could not be scaled down
+
+* scheduler: A canary that is lost is placed again also when no allocation of the version before runs any more. The deployment waited for it until its progress deadline
+
+* scheduler: While a version waits for its approval, a lost allocation is replaced also when it has an older version than the last one, because the update to that one was not finished. Its place stayed empty until the approval
+
+* deployments: A deployment fails at its progress deadline also when the timer of the deadline ends a moment before it, or when the clock of the server was set back. It could run for good
+
+* scheduler: A disconnected allocation above the count of a group that was scaled down holds no place. It kept one, and an allocation with a lower index that had to migrate was not placed
+
+* scheduler: When a job is purged and registered again, its allocations that failed before have no place in the new one. They counted for the group, so the new job ran with fewer allocations
+
+* scheduler: An allocation whose client is disconnected and that is rescheduled is not stopped while canaries wait for their promotion, a version waits for its approval or the deployment is paused. It could not go on when its client was back
+
+* scheduler: The return of a disconnected client is recorded also for an allocation above the lower count of a version that waits for its approval. The allocation counted as disconnected until then, and it was not replaced when it failed later
+
+* scheduler: An allocation that failed while its client was disconnected is replaced also while canaries wait for their promotion, a version waits for its approval or the deployment is paused or has failed. Its place stayed empty until then
+
+* scheduler: What a scale up adds while the deployment is paused is placed when the deployment goes on. A deployment whose other allocations were healthy ended while it was paused, and the added ones waited for the next evaluation of the job
+
+* scheduler: An allocation that is replaced while canaries wait for their promotion keeps its index. It got the index 0 when a canary had the same one, so that two allocations had it after the promotion too
+
+* scheduler: An allocation whose client reconnects while canaries wait for their promotion, or while the deployment is paused or has failed, keeps running until the update reaches it. It was stopped, and its place stayed empty. While a version waits for its approval, one that a newer version had replaced, or that a scale down had left out, is stopped when its client reconnects
+
+* scheduler: A promoted canary that is lost or migrates while the deployment is paused or has failed is replaced, like any other allocation of the group
+
+* scheduler: An allocation whose client disconnects for the second time keeps the link to its new replacement. It was a matter of chance whether it named the one of the first disconnection again, and the group then ran with one allocation too few or too many
+
+* deployments: A deployment fails at its progress deadline also when a healthy allocation was lost, moved or stopped and the one in its place does not get healthy. The deployment stayed `running` for good, `auto_revert` did nothing, and the job could not be scaled. The time counts from the loss, and a task group whose canaries wait for their promotion does not end the time of another group
+
+* scheduler: While a job version waits for its approval, the version that ran before keeps its present count, also after a scaling, and nothing starts again that was stopped, removed or scaled down before
+
+* scheduler: A scale down keeps the indexes 0 to count - 1. When an allocation migrated or was lost at the same time, it was the one that stopped, and an allocation with a higher index stayed. When an index was used twice, a random allocation stopped. An allocation that failed still stops first
 
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 

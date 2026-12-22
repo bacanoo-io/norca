@@ -106,6 +106,9 @@ type deploymentWatcher struct {
 	ctx    context.Context
 	exitFn context.CancelFunc
 	l      sync.RWMutex
+
+	// now is the clock of the progress deadline, for the tests (Norca).
+	now func() time.Time
 }
 
 // newDeploymentWatcher returns a deployment watcher that is used to watch
@@ -129,6 +132,7 @@ func newDeploymentWatcher(parent context.Context, queryLimiter *rate.Limiter,
 		exitFn:             exitFn,
 
 		autoRevertAnyStable: autoRevertAnyStable,
+		now:                 time.Now,
 	}
 
 	// Start the long lived watcher that scans for allocation updates
@@ -579,7 +583,37 @@ func (w *deploymentWatcher) watch() {
 			<-deadlineTimer.C
 		}
 	} else {
-		deadlineTimer = time.NewTimer(time.Until(currentDeadline))
+		deadlineTimer = time.NewTimer(currentDeadline.Sub(w.now()))
+	}
+
+	updateDeadline := func() {
+		next := w.getDeploymentProgressCutoff(w.getDeployment())
+		if !next.Equal(currentDeadline) {
+			prevDeadlineZero := currentDeadline.IsZero()
+			currentDeadline = next
+			// The most recent deadline can be zero if no allocs were created for this deployment.
+			// The deadline timer would have already been stopped once in that case. To prevent
+			// deadlocking on the already stopped deadline timer, we only drain the channel if
+			// the previous deadline was not zero.
+			if !prevDeadlineZero && !deadlineTimer.Stop() {
+				select {
+				case <-deadlineTimer.C:
+				default:
+				}
+			}
+
+			// If the next deadline is zero, we should not reset the timer
+			// as we aren't tracking towards a progress deadline yet. This
+			// can happen if you have multiple task groups with progress
+			// deadlines and one of the task groups hasn't made any
+			// placements. As soon as the other task group finishes its
+			// rollout, the next progress deadline becomes zero, so we want
+			// to avoid resetting, causing a deployment failure.
+			if !next.IsZero() {
+				deadlineTimer.Reset(next.Sub(w.now()))
+				w.logger.Trace("resetting deadline")
+			}
+		}
 	}
 
 	allocIndex := uint64(1)
@@ -595,6 +629,13 @@ FAIL:
 			// This is the successful case, and we stop the loop
 			return
 		case <-deadlineTimer.C:
+			// (Norca) The timer does not follow the clock of the deadline: it can
+			// end a moment early, or longer when the clock was set back.
+			if left := currentDeadline.Sub(w.now()); left > 0 {
+				deadlineTimer.Reset(left)
+				continue
+			}
+
 			// We have hit the progress deadline, so fail the deployment
 			// unless we're waiting for manual promotion. We need to determine
 			// whether we should roll back the job by inspecting which allocs
@@ -621,6 +662,8 @@ FAIL:
 			}
 			if !fail {
 				w.logger.Debug("skipping deadline")
+				// (Norca) The next change sets the timer again if it is needed
+				currentDeadline = time.Time{}
 				continue
 			}
 
@@ -630,33 +673,7 @@ FAIL:
 		case <-w.deploymentUpdateCh:
 			// Get the updated deployment and check if we should change the
 			// deadline timer
-			next := w.getDeploymentProgressCutoff(w.getDeployment())
-			if !next.Equal(currentDeadline) {
-				prevDeadlineZero := currentDeadline.IsZero()
-				currentDeadline = next
-				// The most recent deadline can be zero if no allocs were created for this deployment.
-				// The deadline timer would have already been stopped once in that case. To prevent
-				// deadlocking on the already stopped deadline timer, we only drain the channel if
-				// the previous deadline was not zero.
-				if !prevDeadlineZero && !deadlineTimer.Stop() {
-					select {
-					case <-deadlineTimer.C:
-					default:
-					}
-				}
-
-				// If the next deadline is zero, we should not reset the timer
-				// as we aren't tracking towards a progress deadline yet. This
-				// can happen if you have multiple task groups with progress
-				// deadlines and one of the task groups hasn't made any
-				// placements. As soon as the other task group finishes its
-				// rollout, the next progress deadline becomes zero, so we want
-				// to avoid resetting, causing a deployment failure.
-				if !next.IsZero() {
-					deadlineTimer.Reset(time.Until(next))
-					w.logger.Trace("resetting deadline")
-				}
-			}
+			updateDeadline()
 
 		case updates = <-allocsCh:
 			if err := updates.err; err != nil {
@@ -693,6 +710,10 @@ FAIL:
 			if err != nil {
 				w.logger.Error("failed to auto promote deployment", "error", err)
 			}
+
+			// (Norca) A healthy allocation may be gone: that does not write
+			// the deployment, and the group has a deadline again.
+			updateDeadline()
 
 			// Create an eval to push the deployment along
 			if res.createEval || len(res.allowReplacements) != 0 {
@@ -823,15 +844,19 @@ func (w *deploymentWatcher) shouldFail() (fail, rollback bool, err error) {
 		return false, false, fmt.Errorf("deployment id not found: %q", w.deploymentID)
 	}
 
+	progress, err := deploymentProgress(snap, d)
+	if err != nil {
+		return false, false, err
+	}
+
 	fail = false
-	for tg, dstate := range d.TaskGroups {
+	for tg := range d.TaskGroups {
 		// If we are in a canary state we fail if there aren't enough healthy
-		// allocs to satisfy DesiredCanaries
-		if dstate.DesiredCanaries > 0 && !dstate.Promoted {
-			if dstate.HealthyAllocs >= dstate.DesiredCanaries {
-				continue
-			}
-		} else if dstate.HealthyAllocs >= dstate.DesiredTotal {
+		// allocs to satisfy DesiredCanaries. (Norca) Only those that still run
+		// count; a group that had enough has its deadline from the time when
+		// one was gone.
+		p := progress[tg]
+		if p.enough || p.hadEnough && w.now().Before(p.deadline) {
 			continue
 		}
 
@@ -877,71 +902,100 @@ func (w *deploymentWatcher) shouldFailEarly(deployment *structs.Deployment, allo
 }
 
 // getDeploymentProgressCutoff returns the progress cutoff for the given
-// deployment
+// deployment. (Norca) A group that has enough healthy allocations has none: it is
+// done, or its canaries wait for their promotion.
 func (w *deploymentWatcher) getDeploymentProgressCutoff(d *structs.Deployment) time.Time {
 	var next time.Time
-	doneTGs := w.doneGroups(d)
-	for name, dstate := range d.TaskGroups {
-		// This task group is done so we don't have to concern ourselves with
-		// its progress deadline.
-		if done, ok := doneTGs[name]; ok && done {
-			continue
-		}
-
-		if dstate.RequireProgressBy.IsZero() {
-			continue
-		}
-
-		if next.IsZero() || dstate.RequireProgressBy.Before(next) {
-			next = dstate.RequireProgressBy
+	if d == nil {
+		return next
+	}
+	snap, err := w.state.Snapshot()
+	if err != nil {
+		return next
+	}
+	progress, err := deploymentProgress(snap, d)
+	if err != nil {
+		w.logger.Error("failed to look up the allocations of the deployment", "error", err)
+		return next
+	}
+	for _, p := range progress {
+		if !p.enough && !p.deadline.IsZero() && (next.IsZero() || p.deadline.Before(next)) {
+			next = p.deadline
 		}
 	}
 	return next
 }
 
-// doneGroups returns a map of task group to whether the deployment appears to
-// be done for the group. A true value doesn't mean no more action will be taken
-// in the life time of the deployment because there could always be node
-// failures, or rescheduling events.
-func (w *deploymentWatcher) doneGroups(d *structs.Deployment) map[string]bool {
-	if d == nil {
-		return nil
-	}
+// groupProgress is how far a deployment is with a task group (Norca).
+type groupProgress struct {
+	// enough is whether enough healthy allocations run: canaries before the
+	// promotion, and allocations after it.
+	enough bool
 
-	// Collect the allocations by the task group
-	snap, err := w.state.Snapshot()
-	if err != nil {
-		return nil
-	}
+	// hadEnough is whether so many got healthy, but some of them are gone.
+	hadEnough bool
 
+	// deadline is when the next allocation has to be healthy, zero for never.
+	deadline time.Time
+}
+
+// deploymentProgress returns the progress of the groups of the deployment (Norca).
+//
+// The number of healthy allocations in the deployment holds also those that were
+// lost, moved or stopped since. The group needs others in their place, and these have
+// the time of the progress deadline from then on. One whose client is disconnected
+// counts until it is lost or replaced: the group waits for it.
+func deploymentProgress(snap *state.StateSnapshot, d *structs.Deployment) (map[string]groupProgress, error) {
 	allocs, err := snap.AllocsByDeployment(nil, d.ID)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-
-	// Go through the allocs and count up how many healthy allocs we have
 	healthy := make(map[string]int, len(d.TaskGroups))
+	gone := make(map[string]time.Time, len(d.TaskGroups))
 	for _, a := range allocs {
-		if a.TerminalStatus() || !a.DeploymentStatus.IsHealthy() {
+		if !a.DeploymentStatus.IsHealthy() {
 			continue
 		}
-		healthy[a.TaskGroup]++
+		var next *structs.Allocation
+		if a.ClientStatus == structs.AllocClientStatusUnknown && a.NextAllocation != "" {
+			// It may be outside the deployment
+			if next, err = snap.AllocByID(nil, a.NextAllocation); err != nil {
+				return nil, err
+			}
+		}
+		replaced := a.ClientStatus == structs.AllocClientStatusUnknown && a.IsReplaced(next)
+		if !a.TerminalStatus() && !replaced {
+			healthy[a.TaskGroup]++
+			continue
+		}
+		at := a.ModifyTime
+		if replaced && next != nil {
+			at = max(at, next.CreateTime)
+		}
+		if at := time.Unix(0, at); at.After(gone[a.TaskGroup]) {
+			gone[a.TaskGroup] = at
+		}
 	}
 
-	// Go through each group and check if it done
-	groups := make(map[string]bool, len(d.TaskGroups))
+	progress := make(map[string]groupProgress, len(d.TaskGroups))
 	for name, dstate := range d.TaskGroups {
-		// Requires promotion
-		if dstate.DesiredCanaries != 0 && !dstate.Promoted {
-			groups[name] = false
-			continue
+		need := dstate.DesiredTotal
+		if dstate.DesiredCanaries > 0 && !dstate.Promoted {
+			need = dstate.DesiredCanaries
 		}
-
-		// Check we have enough healthy currently running allocations
-		groups[name] = healthy[name] >= dstate.DesiredTotal
+		p := groupProgress{
+			enough:    healthy[name] >= need,
+			hadEnough: dstate.HealthyAllocs >= need,
+			deadline:  dstate.RequireProgressBy,
+		}
+		if at, ok := gone[name]; ok && !p.deadline.IsZero() {
+			if since := at.Add(dstate.ProgressDeadline); since.After(p.deadline) {
+				p.deadline = since
+			}
+		}
+		progress[name] = p
 	}
-
-	return groups
+	return progress, nil
 }
 
 // latestStableJob returns the latest stable version of the job that an auto

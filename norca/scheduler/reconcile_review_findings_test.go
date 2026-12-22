@@ -338,6 +338,61 @@ func TestReconciler_Review_ScaleDownWithLostStopsHighest(t *testing.T) {
 	}
 }
 
+// Count 4 to 3. The indexes of the group are 0 to 2 after it: web[3] stops, also
+// when web[1] is on a draining node, is lost, or is lost and its client may still
+// run it. web[1] moves, is replaced, or keeps its place for its replacement. A
+// failed web[1] goes before anything that runs.
+func TestReconciler_Review_ScaleDownKeepsIndexes(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	for _, tc := range []struct {
+		name            string
+		change          func(*structs.Allocation)
+		down            bool
+		stopped, placed []int
+	}{
+		{name: "migrates", change: rvMigrating, stopped: []int{1, 3}, placed: []int{1}},
+		{name: "lost", change: func(*structs.Allocation) {}, down: true, stopped: []int{1, 3}, placed: []int{1}},
+		{name: "held", change: rvStoppedLost(now), down: true, stopped: []int{3}, placed: []int{}},
+		{name: "failed", change: rvFailedAt(now), stopped: []int{1}, placed: []int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := rvJob(3)
+			if tc.name == "held" {
+				job = rvJob(3, rvStopAfter(90*time.Second))
+			}
+			allocs := rvAllocs(job, 4)
+			tc.change(allocs[1])
+			allocs[1].FollowupEvalID = map[bool]string{true: uuid.Generate()}[tc.name == "held"]
+			c := rvCase{job: job, now: now, allocs: allocs}
+			if tc.down {
+				c.nodes = rvNodes(structs.NodeStatusDown, allocs[1])
+			}
+			r := c.run(t)
+			must.Eq(t, tc.stopped, rvStopped(r))
+			must.Eq(t, tc.placed, rvPlaced(r))
+		})
+	}
+}
+
+// Count 5 to 3. web[0], web[1], a second web[1] and web[4] run, and web[3] is lost.
+// web[4] stops, as it is above the count, and web[3] is not replaced for the same
+// reason. The other three are the count, so both web[1] stay.
+func TestReconciler_Review_ScaleDownStopsAboveCountFirst(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(3)
+	lost := rvAlloc(job, 3)
+	allocs := []*structs.Allocation{rvAlloc(job, 0), rvAlloc(job, 1), rvAlloc(job, 1), rvAlloc(job, 4), lost}
+	r := rvCase{job: job, allocs: allocs, nodes: rvNodes(structs.NodeStatusDown, lost)}.run(t)
+	must.Eq(t, []int{3, 4}, rvStopped(r))
+	must.Len(t, 0, r.place)
+
+	// With web[2] there is one more too many: a web[1] goes, not web[2]
+	allocs = append(rvAllocs(job, 3), rvAlloc(job, 1), rvAlloc(job, 4))
+	r = rvCase{job: job, allocs: allocs}.run(t)
+	must.Eq(t, []int{1, 4}, rvStopped(r))
+}
+
 // Count 3 to 2. web[0] failed long ago and waits for a node, web[1] and
 // web[2] run. 2 are wanted and 2 run, so nothing is placed; or the replacement
 // of web[0] is placed and web[2] stops. 2 run in both cases.
@@ -413,9 +468,8 @@ func TestReconciler_Review_StopAfterDisconnectHoldsForAllEvals(t *testing.T) {
 }
 
 // Count 2, lowered from 3. One allocation is lost and has to wait, one runs and
-// one failed and is due. The two places are taken, so the failed one is not
-// stopped: a stopped one is replaced later without its reschedule tracker. With
-// count 3 it has a place.
+// one failed and is due. The two places are taken by the first two, so the failed
+// one is what the scale down stops. With count 3 it has a place.
 func TestReconciler_Review_DelayedLostKeepsFailed(t *testing.T) {
 	ci.Parallel(t)
 	for count, placed := range map[int][]int{2: {}, 3: {1}} {
@@ -424,7 +478,7 @@ func TestReconciler_Review_DelayedLostKeepsFailed(t *testing.T) {
 		r := rvCase{job: job, allocs: []*structs.Allocation{lost, failed, rvAlloc(job, 2)},
 			nodes: rvNodes(structs.NodeStatusDown, lost)}.run(t)
 		must.Eq(t, placed, rvPlaced(r))
-		must.Eq(t, append([]int{0}, placed...), rvStopped(r))
+		must.Eq(t, []int{0, 1}, rvStopped(r))
 	}
 }
 
@@ -567,7 +621,6 @@ func TestReconciler_Review_LostCanaryHoldsItsPlace(t *testing.T) {
 // third the index is free.
 func TestAllocNameIndex_Review_UnsetIndexManyDuplicates(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-012", "an index with two or more duplicates is never released")
 	job := rvJob(4)
 	set := make(allocSet)
 	for range 3 {
@@ -988,7 +1041,6 @@ func TestReconciler_Review_ScaleDownWithDuplicatesStopsHighest(t *testing.T) {
 // the index 2 is gone, so its index is the free one.
 func TestAllocNameIndex_Review_NextCanariesNoDuplicate(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-026", "a new canary gets the name of a canary that runs")
 	job := rvJob(1)
 	old, first, second := rvAlloc(job, 0), rvAlloc(job, 0), rvAlloc(job, 1)
 	canaries := allocSet{first.ID: first, second.ID: second}

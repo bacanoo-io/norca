@@ -1,0 +1,201 @@
+{
+  "Seed": 1080109312551,
+  "Cluster": {
+    "Algorithm": "spread",
+    "Quota": {}
+  },
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node4",
+        "DC": "",
+        "CPU": 500,
+        "MemoryMB": 1986,
+        "DiskMB": 10
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node5",
+        "DC": "dc1",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "amd64"
+        },
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 1000,
+        "Cores": 1,
+        "MemoryMB": 1024,
+        "DiskMB": 10000,
+        "Devices": [
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "t4",
+            "Count": 3
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node6",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "amd64"
+        },
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 2000,
+        "Cores": 2,
+        "MemoryMB": 4096,
+        "DiskMB": 10000,
+        "ReservedPorts": "8000-8001",
+        "Devices": [
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "t4",
+            "Count": 3
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node7",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "amd64",
+          "zone.level": "2"
+        },
+        "Meta": {
+          "rack": "r3"
+        },
+        "CPU": 1000,
+        "Cores": 1,
+        "MemoryMB": 2048,
+        "DiskMB": 1000,
+        "ReservedCPU": 100,
+        "ReservedMemoryMB": 128,
+        "ReservedDiskMB": 100,
+        "ReservedPorts": "22,8001"
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job2",
+        "Namespace": "limited",
+        "Type": "batch",
+        "Priority": 50,
+        "App": "app2",
+        "Pool": "default",
+        "DCs": [
+          "dc2"
+        ],
+        "Spreads": [
+          {
+            "Attribute": "${meta.rack}",
+            "Weight": 30
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 6,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 512
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 30
+              }
+            ],
+            "Colocate": [
+              {
+                "App": "app1",
+                "Scope": "${node.datacenter}"
+              }
+            ],
+            "MaxDisconnect": 60000000000
+          }
+        ]
+      },
+      "Hold": true,
+      "Workers": 2
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job3",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app3",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 5,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 512
+              }
+            ],
+            "Update": {
+              "MaxParallel": 1
+            },
+            "MaxDisconnect": 3600000000000
+          }
+        ]
+      },
+      "Hold": true,
+      "Workers": 2
+    },
+    {
+      "Kind": "pass",
+      "Wait": 40000000000
+    },
+    {
+      "Kind": "clients",
+      "Share": 100,
+      "Hold": true
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node4",
+      "Hold": true,
+      "Workers": 2
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job3",
+      "Group": "g1",
+      "Count": 3
+    },
+    {
+      "Kind": "node-fail",
+      "Name": "node6",
+      "Workers": 2
+    }
+  ]
+}

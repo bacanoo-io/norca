@@ -110,6 +110,10 @@ type State interface {
 	// DeploymentsByJobID returns the deployments associated with the job
 	DeploymentsByJobID(ws memdb.WatchSet, namespace, jobID string, all bool) ([]*structs.Deployment, error)
 
+	// JobVersionsByID returns the stored versions of a job, the newest first
+	// (Norca).
+	JobVersionsByID(ws memdb.WatchSet, namespace, id string) ([]*structs.Job, error)
+
 	// JobByIDAndVersion returns the job associated with id and specific version
 	JobByIDAndVersion(ws memdb.WatchSet, namespace, id string, version uint64) (*structs.Job, error)
 

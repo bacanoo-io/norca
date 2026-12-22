@@ -4,7 +4,9 @@
 package scheduler
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
@@ -103,6 +105,24 @@ func TestPlacementFailures(t *testing.T) {
 		f.addFailed(kind(""), add, true, false)
 		expect(t, f, "", false, running, true, "n1")
 		expect(t, f, "", false, add, true)
+	})
+
+	t.Run("a volume for each", func(t *testing.T) {
+		first, second := kind(""), kind("")
+		first.name, second.name = "web[0]", "web[1]"
+		f := &placementFailures{}
+		f.addFailed(first, add, true, true)
+		_, try := f.nodesToTry(first, false, add, false)
+		must.False(t, try)
+		_, try = f.nodesToTry(second, false, add, false)
+		must.True(t, try)
+
+		// When every node lacked room only, there is none for the others
+		f.addFailed(second, add, true, false)
+		third := kind("")
+		third.name = "web[2]"
+		_, try = f.nodesToTry(third, false, add, false)
+		must.False(t, try)
 	})
 
 	t.Run("versions", func(t *testing.T) {
@@ -228,4 +248,101 @@ func TestServiceSched_PlacementAfterQuotaFailure(t *testing.T) {
 		placed = append(placed, a.Name)
 	}
 	must.SliceContainsAll(t, placed, []string{structs.AllocName(job.ID, "big", 1), structs.AllocName(job.ID, "small", 0)})
+}
+
+// An allocation failed and waits 30 seconds for its rescheduling. The plan notes the
+// evaluation for it, but the allocation does not run: its node is free for another one
+// of a group with distinct_hosts.
+func TestServiceSched_FailedAllocationLeavesItsHost(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(2)
+	job.Constraints = append(job.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctHosts})
+	h, nodes, job := rvHarness(t, 1, job)
+	rvUpsert(t, h, rvAlloc(job, 0, rvFailedAt(time.Now()), func(a *structs.Allocation) { a.NodeID = nodes[0].ID }))
+
+	replProcess(t, h, job, structs.EvalTriggerScaling)
+	must.Eq(t, map[uint64][]int{job.Version: {1}}, rvLive(t, h, job))
+}
+
+// updateCase is a cluster with one allocation of a job on each node, and a new version
+// of the job, whose allocations need 1000 MB.
+func updateCase(t *testing.T, memory []int64, maxParallel int, constraints ...*structs.Constraint) (*Harness, *structs.Job) {
+	t.Helper()
+	job := rvJob(len(memory), rvUpdate(maxParallel, 0))
+	tg := job.TaskGroups[0]
+	tg.Networks, tg.EphemeralDisk.SizeMB = nil, 10
+	tg.Tasks[0].Resources.CPU, tg.Tasks[0].Resources.MemoryMB, tg.Tasks[0].Resources.Networks = 100, 500, nil
+	h := NewHarness(t)
+	h.OptimizePlan(true)
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	for i, mb := range memory {
+		node := mock.Node()
+		node.Meta["rack"] = fmt.Sprint(i)
+		node.NodeResources.Memory.MemoryMB = mb
+		node.ReservedResources, node.Reserved = nil, nil
+		must.NoError(t, node.ComputeClass())
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+		rvUpsert(t, h, rvAlloc(job, i, func(a *structs.Allocation) {
+			a.NodeID = node.ID
+			a.AllocatedResources = &structs.AllocatedResources{Tasks: map[string]*structs.AllocatedTaskResources{
+				"web": {Cpu: structs.AllocatedCpuResources{CpuShares: 100}, Memory: structs.AllocatedMemoryResources{MemoryMB: 500}},
+			}}
+		}))
+	}
+	next := job.Copy()
+	next.Constraints = append(next.Constraints, constraints...)
+	next.TaskGroups[0].Tasks[0].Resources.MemoryMB = 1000
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+	stored, err := h.State.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	return h, stored
+}
+
+// The first two of four allocations do not fit in their new version, also not on their
+// own nodes. With max_parallel = 1 the third one is updated in their place, and only
+// that one: the fourth waits until it is healthy.
+func TestServiceSched_UpdateTakesTheNextOne(t *testing.T) {
+	ci.Parallel(t)
+	h, job := updateCase(t, []int64{700, 700, 1100, 1100}, 1)
+	replProcess(t, h, job, structs.EvalTriggerJobRegister)
+	must.Eq(t, map[uint64][]int{job.Version - 1: {0, 1, 3}, job.Version: {2}}, rvLive(t, h, job))
+	eval := h.Evals[len(h.Evals)-1]
+	must.Eq(t, 1, eval.FailedTGAllocs["web"].CoalescedFailures)
+	must.NotEq(t, "", eval.BlockedEval)
+
+	// None is updated while the new one has not reported its health
+	replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
+	must.Eq(t, map[uint64][]int{job.Version - 1: {0, 1, 3}, job.Version: {2}}, rvLive(t, h, job))
+}
+
+// None fits: each is tried, and all stay as they are.
+func TestServiceSched_UpdateFitsNowhere(t *testing.T) {
+	ci.Parallel(t)
+	h, job := updateCase(t, []int64{700, 700, 700}, 1)
+	replProcess(t, h, job, structs.EvalTriggerJobRegister)
+	must.Eq(t, map[uint64][]int{job.Version - 1: {0, 1, 2}}, rvLive(t, h, job))
+	eval := h.Evals[len(h.Evals)-1]
+	must.Eq(t, 2, eval.FailedTGAllocs["web"].CoalescedFailures)
+	must.Eq(t, 1, eval.QueuedAllocations["web"])
+}
+
+// Only the last of nine allocations fits in its new version, on a node of its own rack,
+// which no other one may use. Five updates of an evaluation are tried on all nodes after
+// the first failure; it is not always the same ones, so its turn comes.
+func TestServiceSched_UpdateTurnsTheOrder(t *testing.T) {
+	ci.Parallel(t)
+	h, job := updateCase(t, []int64{700, 700, 700, 700, 700, 700, 700, 700, 700}, 1,
+		&structs.Constraint{Operand: structs.ConstraintDistinctProperty, LTarget: "${meta.rack}"})
+	large := mock.Node()
+	large.Meta["rack"] = "8"
+	must.NoError(t, large.ComputeClass())
+	must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), large))
+	for range 9 {
+		replProcess(t, h, job, structs.EvalTriggerQueuedAllocs)
+		if updated := rvLive(t, h, job)[job.Version]; len(updated) > 0 {
+			must.Eq(t, []int{8}, updated)
+			return
+		}
+	}
+	t.Fatal("no allocation was updated")
 }

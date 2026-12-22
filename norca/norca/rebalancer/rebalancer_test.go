@@ -928,8 +928,8 @@ func TestReconcile_CancelOnBlockedEval_Scheduler(t *testing.T) {
 
 // TestReconcile_BlockedGroupNotStopped checks that a drain does not take down an
 // allocation whose group is blocked. Every allocation of the group has a volume
-// of its own, and that of index 0 is missing. The simulation finds room for
-// index 1 on another node, but the scheduler gives up on the group at index 0.
+// of its own, and that of index 0 is missing. The scheduler would place index 1 on
+// another node, but the evaluation does not tell that it is only the volume.
 func TestReconcile_BlockedGroupNotStopped(t *testing.T) {
 	ci.Parallel(t)
 
@@ -969,8 +969,10 @@ func TestReconcile_BlockedGroupNotStopped(t *testing.T) {
 	c.migrate(job, "n-a1")
 	allocs, err := c.store.AllocsByJob(nil, job.Namespace, job.ID, true)
 	must.NoError(t, err)
-	must.Len(t, 1, allocs, must.Sprint("no replacement"))
-	must.Eq(t, structs.AllocDesiredStatusStop, allocs[0].DesiredStatus)
+	must.Len(t, 2, allocs)
+	for _, a := range allocs {
+		must.Eq(t, structs.AllocName(job.ID, "web", 1), a.Name)
+	}
 }
 
 // TestBlockedGroup_PlacedSince checks that an allocation can leave its node when
