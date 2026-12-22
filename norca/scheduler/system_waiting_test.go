@@ -58,3 +58,64 @@ func TestSystemSched_WaitsForAllNodes(t *testing.T) {
 		must.Eq(t, map[string]int{"zone0": 2, "all": 6}, h.Evals[0].QueuedAllocations)
 	}
 }
+
+// TestSystemSched_WaitsForNeighbours: a node on which a colocate or separate rule does
+// not hold now is one that the job waits for, unlike one that a constraint refuses.
+func TestSystemSched_WaitsForNeighbours(t *testing.T) {
+	ci.Parallel(t)
+
+	rule := []*structs.AllocAffinity{{Selector: map[string]string{"app": "db"}, Scope: "${node.unique.id}", Required: true}}
+	for _, tc := range []struct {
+		name     string
+		change   func(*structs.TaskGroup)
+		placed   []int // nodes
+		reason   string
+		refused  int
+		exhausts int
+	}{
+		{name: "separate", change: func(tg *structs.TaskGroup) { tg.Separate = rule }, placed: []int{2},
+			reason: "separate {app=db} by ${node.unique.id}", refused: 2},
+		{name: "colocate", change: func(tg *structs.TaskGroup) { tg.Colocate = rule }, placed: []int{0, 1},
+			reason: "colocate {app=db} by ${node.unique.id}", refused: 1},
+		// Both reasons are there, whichever node came first
+		{name: "colocate, and no room", change: func(tg *structs.TaskGroup) {
+			tg.Colocate, tg.Tasks[0].Resources.CPU = rule, 3000
+		}, reason: "colocate {app=db} by ${node.unique.id}", refused: 1, exhausts: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range 10 {
+				h := NewHarness(t)
+				nodes := affinityNodes(t, h, 3, 1)
+				other := mock.Node()
+				other.Attributes["kernel.name"] = "windows"
+				must.NoError(t, other.ComputeClass())
+				must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), other))
+				upsertRunning(t, h, affinityJob("db", 2), 1500, nodes[0], nodes[1])
+
+				job := systemAffinityJob("sys", "g")
+				job.Constraints = []*structs.Constraint{{LTarget: "${attr.kernel.name}", RTarget: "linux", Operand: "="}}
+				tc.change(job.TaskGroups[0])
+				registerAndProcess(t, h, job)
+
+				want := map[string]int{}
+				for _, i := range tc.placed {
+					want[nodes[i].ID] = 1
+				}
+				if len(want) > 0 {
+					must.Eq(t, want, placedByNode(t, h))
+				} else {
+					must.SliceEmpty(t, h.Plans)
+				}
+				must.Len(t, 1, h.CreateEvals)
+				must.Eq(t, structs.EvalStatusBlocked, h.CreateEvals[0].Status)
+				for _, failed := range []*structs.AllocMetric{h.CreateEvals[0].FailedTGAllocs["g"], h.Evals[0].FailedTGAllocs["g"]} {
+					must.NotNil(t, failed)
+					must.Eq(t, tc.refused, failed.ConstraintFiltered[tc.reason])
+					must.Eq(t, tc.exhausts, failed.NodesExhausted)
+					must.Eq(t, tc.refused+tc.exhausts-1, failed.CoalescedFailures)
+				}
+				must.Eq(t, tc.refused+tc.exhausts, h.Evals[0].QueuedAllocations["g"])
+			}
+		})
+	}
+}

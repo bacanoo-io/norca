@@ -130,23 +130,6 @@ func OpenFindings() []Finding {
 			},
 		},
 		{
-			ID:    "SR0-012",
-			What:  "a system job that a separate or colocate rule refuses gets no blocked evaluation",
-			Kinds: []string{"P9/forgotten", "P9/unplaced", "P9/restless"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				why := s.whyUnwatched(v)
-				if strings.HasPrefix(why, "separate") || strings.HasPrefix(why, "colocate") {
-					return true
-				}
-				// Another group of the job may have come to the node later
-				// in the same plan
-				job := s.Job(v.Job)
-				return job != nil && perNode(job) && len(job.TaskGroups) > 1 && slices.ContainsFunc(job.TaskGroups, func(tg *structs.TaskGroup) bool {
-					return len(tg.Colocate) > 0 && (tg.Name == v.Group || v.Check == "restless" && s.places(tg.Name))
-				})
-			},
-		},
-		{
 			ID:    "SR0-013",
 			What:  "one placement that finds no node keeps the others of its group from being tried",
 			Kinds: []string{"P9/outdated", "P9/unplaced"},
@@ -205,35 +188,4 @@ func (s *Sim) hasOldGroups(job *structs.Job) bool {
 		}
 	}
 	return false
-}
-
-// places says whether the last plan places an allocation of the group.
-func (s *Sim) places(group string) bool {
-	for _, allocs := range s.Turn.Plan.NodeAllocation {
-		if slices.ContainsFunc(allocs, func(a *structs.Allocation) bool { return a.TaskGroup == group }) {
-			return true
-		}
-	}
-	return false
-}
-
-// whyUnwatched returns why the group is missing on the node, if no evaluation
-// waits for the node, and "" otherwise.
-func (s *Sim) whyUnwatched(v check.Violation) string {
-	key := check.JobKey{Namespace: v.Namespace, ID: v.Job}
-	if v.Kind() != "P9/restless" {
-		return s.unwatched[unwatched{key, v.Group, v.Node}]
-	}
-	// Every single placement it still wants must be such a one
-	why := ""
-	for node, allocs := range s.Turn.Plan.NodeAllocation {
-		for _, a := range allocs {
-			n, err := s.State.NodeByID(nil, node)
-			s.must(err)
-			if why = s.unwatched[unwatched{key, a.TaskGroup, n.Name}]; why == "" {
-				return ""
-			}
-		}
-	}
-	return why
 }

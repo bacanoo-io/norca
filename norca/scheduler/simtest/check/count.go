@@ -266,41 +266,6 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 	return out
 }
 
-// Unwatched is a node on which a group of a system job is missing, or old, while
-// no evaluation waits for the node.
-type Unwatched struct{ Group, Node, Why string }
-
-// Missing returns the nodes a system job should be on some day, but which no
-// evaluation of it watches. It returns nothing for other jobs.
-func Missing(c *Cluster, namespace, id string) []Unwatched {
-	job := c.Job(namespace, id)
-	if job == nil || job.Stop || job.Type != "system" {
-		return nil
-	}
-	var out []Unwatched
-	for _, tg := range job.TaskGroups {
-		for _, n := range c.sortedNodes() {
-			if offers(n, job, tg) != "" || !equipped(n, tg) {
-				continue
-			}
-			skip, current := ignored{}, false
-			for _, a := range c.LiveOf(namespace, id, tg.Name) {
-				if a.NodeID == n.ID {
-					skip[a.ID] = true
-					current = current || a.Job.Version == job.Version
-				}
-			}
-			if current {
-				continue
-			}
-			if why := c.refusal(n, job, tg, skip); why != "" && !c.watched(job, tg, n, why) {
-				out = append(out, Unwatched{tg.Name, n.Name, why})
-			}
-		}
-	}
-	return out
-}
-
 func (c *Cluster) settledSystem(job *structs.Job, tg *structs.TaskGroup) []Violation {
 	var out []Violation
 	for _, n := range c.sortedNodes() {

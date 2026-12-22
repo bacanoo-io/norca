@@ -138,10 +138,6 @@ type Sim struct {
 	// finding: what follows from it is not another defect.
 	blamed map[check.JobKey]string
 
-	// unwatched maps the nodes on which a job is missing without an
-	// evaluation that waits for them to why it is missing.
-	unwatched map[unwatched]string
-
 	// stuck is set when the evaluations did not come to an end.
 	stuck bool
 
@@ -158,7 +154,7 @@ func newSim(r *Runner, s Scenario) *Sim {
 	}
 	sim := &Sim{
 		State: store, Scenario: s, Config: r.Config, t: r.t, trace: r.Trace, applier: r.NewApplier(), index: 10,
-		evals: map[string]int{}, blamed: map[check.JobKey]string{}, unwatched: map[unwatched]string{}, Report: Report{Known: map[string]int{}},
+		evals: map[string]int{}, blamed: map[check.JobKey]string{}, Report: Report{Known: map[string]int{}},
 	}
 	sim.must(store.SchedulerSetConfig(sim.Next(), &structs.SchedulerConfiguration{
 		SchedulerAlgorithm: structs.SchedulerAlgorithm(cmp.Or(s.Cluster.Algorithm, "binpack")),
@@ -497,7 +493,6 @@ func (s *Sim) process(eval *structs.Evaluation, snap *state.StateSnapshot) {
 		}
 	}
 	s.traceEval(eval, w, snap)
-	s.noteUnwatched(eval)
 	if err != nil {
 		return
 	}
@@ -632,33 +627,6 @@ type Turn struct {
 	// the scheduler made it on.
 	Plan   *structs.Plan
 	Before *state.StateSnapshot
-}
-
-type unwatched struct {
-	job         check.JobKey
-	group, node string
-}
-
-// noteUnwatched remembers where the evaluation of a system job left a group out
-// without a blocked evaluation for the node.
-func (s *Sim) noteUnwatched(eval *structs.Evaluation) {
-	key := check.JobKey{Namespace: eval.Namespace, ID: eval.JobID}
-	for k := range s.unwatched {
-		if k.job == key {
-			delete(s.unwatched, k)
-		}
-	}
-	// What it saw at the start and what is there now: another plan may have
-	// come between
-	now := s.Cluster()
-	then, err := Load(&s.Turn.Snapshot.StateStore)
-	s.must(err)
-	then.Evals = now.Evals
-	for _, c := range []*check.Cluster{then, now} {
-		for _, m := range check.Missing(c, eval.Namespace, eval.JobID) {
-			s.unwatched[unwatched{key, m.Group, m.Node}] = m.Why
-		}
-	}
 }
 
 // checkHeld reports an allocation that got other cores or devices than it had: its

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"slices"
+	"strings"
 
 	"github.com/bacanoo-io/norca/norca/helper/telemetry"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
@@ -368,10 +369,19 @@ func mergeNodeFiltered(acc, curr *structs.AllocMetric) *structs.AllocMetric {
 }
 
 // refusedForNow returns whether a node was filtered out for something that is not a
-// property of the node and ends without a change of it: a quota that is used up. The
-// job waits for such a node, as for a full one.
+// property of the node and ends without a change of it: a quota that is used up, or a
+// neighbour that is there or missing. The job waits for such a node, as for a full one.
 func refusedForNow(metric *structs.AllocMetric) bool {
-	return len(metric.QuotaExhausted) > 0
+	if len(metric.QuotaExhausted) > 0 {
+		return true
+	}
+	for reason := range metric.ConstraintFiltered {
+		if strings.HasPrefix(reason, structs.AllocAffinityKindSeparate+" {") ||
+			strings.HasPrefix(reason, structs.AllocAffinityKindColocate+" {") {
+			return true
+		}
+	}
+	return false
 }
 
 // mergeNodeExhausted adds the failure on one more node to that of a task group.
