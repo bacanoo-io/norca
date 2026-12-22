@@ -705,7 +705,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			// first. A failure is then one without a hint (Norca).
 			if option == nil && hintSoft {
 				s.logger.Debug("no node meets the soft migrate hint, selecting without it",
-					"hint", hintName, "group", tg.Name, "alloc_id", prevAllocation.ID)
+					"hint", hintName, "task_group", tg.Name, "alloc_id", prevAllocation.ID)
 				hintName = ""
 				selectOptions.NodeFilter, selectOptions.NodeFilterName = nil, ""
 				selectOptions.Preempt = false
