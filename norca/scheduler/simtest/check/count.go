@@ -165,9 +165,49 @@ func Settled(c *Cluster) []Violation {
 	return out
 }
 
-func (c *Cluster) blockedFor(job *structs.Job, node string) bool {
+// blockedFor returns whether an evaluation of the job waits, for this node if one is
+// given. The leader has one for each job, and wakes it when something changes on a node
+// of a class that it does not name ineligible.
+func (c *Cluster) blockedFor(job *structs.Job, node *structs.Node) bool {
 	return slices.ContainsFunc(c.Evals, func(e *structs.Evaluation) bool {
-		return e.Status == "blocked" && e.Namespace == job.Namespace && e.JobID == job.ID && (node == "" || e.NodeID == node)
+		if e.Status != "blocked" || e.Namespace != job.Namespace || e.JobID != job.ID {
+			return false
+		}
+		if node == nil || e.EscapedComputedClass {
+			return true
+		}
+		eligible, seen := e.ClassEligibility[node.ComputedClass]
+		return eligible || !seen
+	})
+}
+
+// watched returns whether an evaluation of the job waits for the end of what keeps
+// the group off the node: a quota and a missing neighbour wake only those that say
+// that they wait for them.
+func (c *Cluster) watched(job *structs.Job, tg *structs.TaskGroup, node *structs.Node, why string) bool {
+	if !c.blockedFor(job, node) {
+		return false
+	}
+	return slices.ContainsFunc(c.Evals, func(e *structs.Evaluation) bool {
+		if e.Status != "blocked" || e.Namespace != job.Namespace || e.JobID != job.ID {
+			return false
+		}
+		switch {
+		case strings.HasPrefix(why, "quota"):
+			return e.QuotaLimitReached != ""
+		case strings.HasPrefix(why, "colocate"):
+			failed := e.FailedTGAllocs[tg.Name]
+			if failed == nil {
+				return false
+			}
+			for reason := range failed.ConstraintFiltered {
+				if strings.HasPrefix(reason, "colocate {") {
+					return true
+				}
+			}
+			return len(failed.QuotaExhausted) > 0
+		}
+		return true
 	})
 }
 
@@ -200,7 +240,7 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 	}
 
 	if missing := tg.Count - len(live); missing > 0 {
-		if !c.blockedFor(job, "") {
+		if !c.blockedFor(job, nil) {
 			add("forgotten", "%d of %d allocations are missing and no evaluation waits", missing, tg.Count)
 		}
 		if nodes := c.Fits(job, tg.Name); len(nodes) > 0 {
@@ -211,7 +251,7 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 	// max_parallel like an update that is under way
 	held := tg.Update != nil && tg.Update.MaxParallel > 0 && tg.Count-len(live) >= tg.Update.MaxParallel
 	if len(old) > 0 && !held {
-		if !c.blockedFor(job, "") {
+		if !c.blockedFor(job, nil) {
 			add("outdated", "%d of %d allocations are of an older version and no evaluation waits", len(old), tg.Count)
 		}
 		for _, a := range old {
@@ -240,7 +280,7 @@ func Missing(c *Cluster, namespace, id string) []Unwatched {
 	var out []Unwatched
 	for _, tg := range job.TaskGroups {
 		for _, n := range c.sortedNodes() {
-			if offers(n, job, tg) != "" || !equipped(n, tg) || c.blockedFor(job, n.ID) {
+			if offers(n, job, tg) != "" || !equipped(n, tg) {
 				continue
 			}
 			skip, current := ignored{}, false
@@ -253,7 +293,7 @@ func Missing(c *Cluster, namespace, id string) []Unwatched {
 			if current {
 				continue
 			}
-			if why := c.refusal(n, job, tg, skip); why != "" {
+			if why := c.refusal(n, job, tg, skip); why != "" && !c.watched(job, tg, n, why) {
 				out = append(out, Unwatched{tg.Name, n.Name, why})
 			}
 		}
@@ -291,8 +331,8 @@ func (c *Cluster) settledSystem(job *structs.Job, tg *structs.TaskGroup) []Viola
 		switch why := c.refusal(n, job, tg, skip); {
 		case why == "":
 			add("unplaced", "the allocation is %s, but it fits", what)
-		case strings.HasPrefix(why, "no room"), strings.HasPrefix(why, "quota"):
-			if !c.blockedFor(job, n.ID) {
+		case !strings.HasPrefix(why, "distinct"):
+			if !c.watched(job, tg, n, why) {
 				add("forgotten", "the allocation is %s (%s) and no evaluation waits for the node", what, why)
 			}
 		}

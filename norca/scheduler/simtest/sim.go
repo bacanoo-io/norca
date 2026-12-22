@@ -879,11 +879,11 @@ func (w *worker) CreateEval(e *structs.Evaluation) error {
 }
 
 // replaceBlocked cancels the blocked evaluation that the new one takes the
-// place of: a job needs one, a system job one for each node.
+// place of: a job has one, also a system job, which waits for many nodes.
 func (s *Sim) replaceBlocked(e *structs.Evaluation) {
 	var old []*structs.Evaluation
 	for _, o := range s.Cluster().Evals {
-		if o.Status == structs.EvalStatusBlocked && o.ID != e.ID && o.Namespace == e.Namespace && o.JobID == e.JobID && o.NodeID == e.NodeID {
+		if o.Status == structs.EvalStatusBlocked && o.ID != e.ID && o.Namespace == e.Namespace && o.JobID == e.JobID {
 			o = o.Copy()
 			o.Status = structs.EvalStatusCancelled
 			old = append(old, o)

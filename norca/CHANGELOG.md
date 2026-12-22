@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A system or sysbatch job that finds no room on several nodes gets one blocked evaluation, with the failures on all of them. Before, it had one for each task group, with the failure on the first node only, and room on a node could go unnoticed when another group of the job is kept off nodes of the same class by a constraint.
+
 * scheduler: The MHz of reserved cores (`cores`) count for the whole life of an allocation, on the node and in the quota, as the client holds the cores that long. Before, the cores of a `prestart` or `poststop` task could count nothing, and a node or a quota took too much. A group with such tasks can need more room than before
 
 * servers: An allocation with reserved cores is not placed on a node that reports none any more

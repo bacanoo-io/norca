@@ -374,8 +374,8 @@ func TestSettled(t *testing.T) {
 			}
 		}
 	}
-	block := func(w *world, node string) {
-		w.Evals = append(w.Evals, &structs.Evaluation{ID: "b", Namespace: w.job.Namespace, JobID: w.job.ID, Status: "blocked", NodeID: node})
+	block := func(w *world) {
+		w.Evals = append(w.Evals, &structs.Evaluation{ID: "b", Namespace: w.job.Namespace, JobID: w.job.ID, Status: "blocked"})
 	}
 	full := func(w *world) {
 		w.n1.ReservedResources.Cpu.CpuShares = 950
@@ -383,13 +383,13 @@ func TestSettled(t *testing.T) {
 	runDeliberate(t, []deliberate{
 		{name: "correct"},
 		{name: "missing", wrong: drop, want: []string{"P9/forgotten", "P9/unplaced"}},
-		{name: "missing, fits, somebody waits", wrong: func(w *world) { drop(w); block(w, "") }, want: []string{"P9/unplaced"}},
+		{name: "missing, fits, somebody waits", wrong: func(w *world) { drop(w); block(w) }, want: []string{"P9/unplaced"}},
 		// n0 has the static port in use, n1 is full
 		{name: "missing, no room, nobody waits", wrong: func(w *world) { drop(w); full(w) }, want: []string{"P9/forgotten"}},
-		{name: "missing with a reason", wrong: func(w *world) { drop(w); full(w); block(w, "") }},
+		{name: "missing with a reason", wrong: func(w *world) { drop(w); full(w); block(w) }},
 		{name: "missing because of the quota", wrong: func(w *world) {
 			drop(w)
-			block(w, "")
+			block(w)
 			w.Quotas[0].Limits[0].Allocations = pointer.Of(1)
 		}},
 		{name: "too many", wrong: func(w *world) { w.job.TaskGroups[0].Count = 1 }, want: []string{"P9/index", "P9/over"}},
@@ -398,13 +398,29 @@ func TestSettled(t *testing.T) {
 		{name: "old version", wrong: func(w *world) { old(w, w.a0) }, want: []string{"P9/outdated"}},
 		{name: "node down", wrong: func(w *world) { w.n0.Status = "down" }, want: []string{"P9/node"}},
 		{name: "node drains", wrong: func(w *world) { w.n0.DrainStrategy = &structs.DrainStrategy{} }, want: []string{"P9/node"}},
-		{name: "evaluation left over", wrong: func(w *world) { block(w, ""); w.Evals[0].Status = "pending" }, want: []string{"P9/evaluation"}},
-		{name: "evaluation of a purged job", wrong: func(w *world) { block(w, ""); w.Jobs, w.Allocs = nil, nil }, want: []string{"P9/evaluation"}},
+		{name: "evaluation left over", wrong: func(w *world) { block(w); w.Evals[0].Status = "pending" }, want: []string{"P9/evaluation"}},
+		{name: "evaluation of a purged job", wrong: func(w *world) { block(w); w.Jobs, w.Allocs = nil, nil }, want: []string{"P9/evaluation"}},
 		{name: "system", job: system},
 		{name: "system missing", job: system, wrong: drop, want: []string{"P9/unplaced"}},
 		{name: "system missing, nobody waits", job: system, wrong: func(w *world) { drop(w); full(w) }, want: []string{"P9/forgotten"}},
-		{name: "system missing, waits for another node", job: system, wrong: func(w *world) { drop(w); full(w); block(w, w.n0.ID) }, want: []string{"P9/forgotten"}},
-		{name: "system missing with a reason", job: system, wrong: func(w *world) { drop(w); full(w); block(w, w.n1.ID) }},
+		{name: "system missing, waits for another class", job: system, wrong: func(w *world) {
+			drop(w)
+			full(w)
+			block(w)
+			w.Evals[0].ClassEligibility = map[string]bool{w.n1.ComputedClass: false}
+		}, want: []string{"P9/forgotten"}},
+		{name: "system missing with a reason", job: system, wrong: func(w *world) { drop(w); full(w); block(w) }},
+		{name: "system missing because of the quota", job: system, wrong: func(w *world) {
+			drop(w)
+			block(w)
+			w.Quotas[0].Limits[0].Allocations = pointer.Of(1)
+		}, want: []string{"P9/forgotten"}},
+		{name: "system missing because of the quota, waits for it", job: system, wrong: func(w *world) {
+			drop(w)
+			block(w)
+			w.Evals[0].QuotaLimitReached = "q"
+			w.Quotas[0].Limits[0].Allocations = pointer.Of(1)
+		}},
 		{name: "system old version", job: system, wrong: func(w *world) { old(w, w.a0) }, want: []string{"P9/unplaced"}},
 	}, func(w *world) []check.Violation { return check.Settled(w.Cluster) })
 }

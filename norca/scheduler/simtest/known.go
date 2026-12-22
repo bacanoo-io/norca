@@ -83,14 +83,6 @@ func OpenFindings() []Finding {
 			},
 		},
 		{
-			ID:    "SR0-005",
-			What:  "a system job gets a blocked evaluation only for the first node that has no room for a group",
-			Kinds: []string{"P9/forgotten", "P9/unplaced", "P9/restless"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				return strings.HasPrefix(s.whyUnwatched(v), "no room")
-			},
-		},
-		{
 			ID:    "SR0-006",
 			What:  "an update in place of an allocation that never changed counts as a placement of a queued one",
 			Kinds: []string{"P5/queued"},
@@ -135,14 +127,6 @@ func OpenFindings() []Finding {
 			Applies: func(s *Sim, v check.Violation) bool {
 				job := s.turnJob()
 				return job != nil && job.LookupTaskGroup(v.Group) == nil
-			},
-		},
-		{
-			ID:    "SR4-006",
-			What:  "a system job with cores that a quota refuses gets no blocked evaluation",
-			Kinds: []string{"P9/forgotten", "P9/unplaced", "P9/restless"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				return strings.HasPrefix(s.whyUnwatched(v), "quota")
 			},
 		},
 		{

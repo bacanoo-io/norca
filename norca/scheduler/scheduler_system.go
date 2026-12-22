@@ -7,6 +7,7 @@ package scheduler
 import (
 	"fmt"
 	"runtime/debug"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/helper/telemetry"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
@@ -366,6 +367,29 @@ func mergeNodeFiltered(acc, curr *structs.AllocMetric) *structs.AllocMetric {
 	return acc
 }
 
+// mergeNodeExhausted adds the failure on one more node to that of a task group.
+func mergeNodeExhausted(acc, curr *structs.AllocMetric) {
+	*acc = *mergeNodeFiltered(acc, curr)
+	acc.NodesExhausted += curr.NodesExhausted
+	for k, v := range curr.ClassExhausted {
+		if acc.ClassExhausted == nil {
+			acc.ClassExhausted = make(map[string]int)
+		}
+		acc.ClassExhausted[k] += v
+	}
+	for k, v := range curr.DimensionExhausted {
+		if acc.DimensionExhausted == nil {
+			acc.DimensionExhausted = make(map[string]int)
+		}
+		acc.DimensionExhausted[k] += v
+	}
+	for _, dimension := range curr.QuotaExhausted {
+		if !slices.Contains(acc.QuotaExhausted, dimension) {
+			acc.QuotaExhausted = append(acc.QuotaExhausted, dimension)
+		}
+	}
+}
+
 // computePlacements computes placements for allocations
 func (s *SystemScheduler) computePlacements(place []allocTuple) error {
 	nodeByID := make(map[string]*structs.Node, len(s.nodes))
@@ -379,6 +403,9 @@ func (s *SystemScheduler) computePlacements(place []allocTuple) error {
 	// one scheduler.select span per task group (Norca)
 	selects := newSelectSpans(s.computeTracer)
 	defer selects.end()
+
+	// the first node that could take an allocation later, but not now
+	var waitsFor *structs.Node
 
 	nodes := make([]*structs.Node, 1)
 	for _, missing := range place {
@@ -438,6 +465,7 @@ func (s *SystemScheduler) computePlacements(place []allocTuple) error {
 
 			// Check if this task group has already failed, reported to the user as a count
 			if metric, ok := s.failedTGAllocs[tgName]; ok {
+				mergeNodeExhausted(metric, s.ctx.Metrics())
 				metric.CoalescedFailures += 1
 				metric.ExhaustResources(missing.TaskGroup)
 				selects.failed(tgName)
@@ -461,7 +489,9 @@ func (s *SystemScheduler) computePlacements(place []allocTuple) error {
 
 			// Actual failure to start this task on this candidate node, report it individually
 			s.failedTGAllocs[tgName] = s.ctx.Metrics()
-			s.addBlocked(node)
+			if waitsFor == nil {
+				waitsFor = node
+			}
 			selects.failed(tgName)
 
 			continue
@@ -539,11 +569,17 @@ func (s *SystemScheduler) computePlacements(place []allocTuple) error {
 		selects.placed(tgName)
 	}
 
+	if waitsFor != nil {
+		return s.addBlocked(waitsFor)
+	}
 	return nil
 }
 
-// addBlocked creates a new blocked eval for this job on this node
-// and submit to the planner (worker.go), which keeps the eval for execution later
+// addBlocked creates the blocked eval of this job and submits it to the planner
+// (worker.go), which keeps the eval for execution later. There is one for all the
+// nodes, as the leader tracks one for each job: it is made after the last placement,
+// when it has every failure and the eligibility of every class. The node is the first
+// one that had no room.
 func (s *SystemScheduler) addBlocked(node *structs.Node) error {
 	e := s.ctx.Eligibility()
 	escaped := e.HasEscaped()
