@@ -783,6 +783,17 @@ func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, object *objectTarge
 			scope = valueScopeUnknown
 		}
 
+		// A policy stored before submission refused it: the check says at
+		// each evaluation why it does not act, instead of asking for no
+		// change for good.
+		var fault error
+		if driver == plugins.InternalStrategyThreshold {
+			fault = checkWithinBoundsTrigger(check.Strategy.Config, check.Source, check.QueryInstant, r.proc.nomadAPMs)
+		}
+		if fault != nil {
+			r.logger.Warn("a check of the policy can never act", "policy_id", policy.ID, "check", check.Name, "error", fault)
+		}
+
 		writtenQuery := written[check]
 		runners = append(runners, newCheckRunner(&CheckRunnerConfig{
 			Log: r.logger.Named("check_handler").With("policy_id", policy.ID, "check", check.Name,
@@ -792,6 +803,7 @@ func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, object *objectTarge
 			Policy:         policy,
 			Scope:          scope,
 			StrategyDriver: driver,
+			Fault:          fault,
 			WrittenQuery:   writtenQuery,
 			Now:            r.now,
 		}, check))

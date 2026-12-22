@@ -198,3 +198,46 @@ func TestNodeGroupPolicy_MissingCheck(t *testing.T) {
 		})
 	}
 }
+
+// The policy of a node group is not validated when the group is stored: a
+// threshold check on the capacity of the cluster acts on its one data point,
+// and a trigger that cannot be met is told as for any stored policy.
+func TestNodeGroupPolicy_ThresholdTrigger(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tt := range []struct {
+		name     string
+		trigger  any
+		expected []int64
+		message  string
+	}{
+		{name: "left out", expected: []int64{3}},
+		{name: "never met", trigger: float64(5), message: `the source "norca" gives one data point`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config := map[string]any{"lower_bound": float64(80), "delta": float64(1)}
+			if tt.trigger != nil {
+				config["within_bounds_trigger"] = tt.trigger
+			}
+			spec := nodeGroupSpec()
+			spec["enforce"] = true
+			spec["policy"].(map[string]any)["check"] = map[string]any{"full": map[string]any{
+				"source": "norca", "query": "cluster.cpu_allocated",
+				"strategy": map[string]any{"threshold": config},
+			}}
+			h, objects := nodeGroupHarness(t, spec)
+			h.deps.GaugeHistory = func(string, map[string]string, time.Time, time.Time) (float64, float64, int, error) {
+				return 90, 90, 4, nil
+			}
+			h.newRunner()
+
+			must.NoError(t, evaluateNodeGroup(t, h))
+			var got []int64
+			for _, r := range objects.requests() {
+				got = append(got, r.Replicas)
+			}
+			must.Eq(t, tt.expected, got)
+			must.StrContains(t, h.runner.status.get(nodeGroupPolicyPrefix+"workers-dc-a").Message, tt.message)
+		})
+	}
+}

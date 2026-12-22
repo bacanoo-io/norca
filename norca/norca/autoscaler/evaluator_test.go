@@ -1110,3 +1110,135 @@ func TestRunner_Evaluate_MissingCheckHeldEvent(t *testing.T) {
 	must.Eq(t, structs.TypeScalingHeld, events[3].typ)
 	must.StrContains(t, events[3].ev.Reason, "ended")
 }
+
+// thresholdCheck is a typed threshold check: add one in [70, 100).
+func thresholdCheck(check structs.ScalingCheck, trigger string) *structs.ScalingCheck {
+	check.Strategy = plugins.InternalStrategyThreshold
+	check.StrategyConfig = map[string]string{"lower_bound": "70", "upper_bound": "100", "delta": "1"}
+	if trigger != "" {
+		check.StrategyConfig["within_bounds_trigger"] = trigger
+	}
+	return &check
+}
+
+// thresholdHarness returns a harness with the checks whose built-in CPU was
+// 95% for a full window of the 2 instances that run, and with the events the
+// runner publishes.
+func thresholdHarness(t *testing.T, onCheckError string, checks ...*structs.ScalingCheck) (*harness, *eventRecorder) {
+	t.Helper()
+	rec := &eventRecorder{}
+	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
+	h.deps.PublishEvent = rec.publish
+	h.deps.GaugeHistory = func(string, map[string]string, time.Time, time.Time) (float64, float64, int, error) {
+		return 95, 95, 4, nil
+	}
+	collector := h.withUsage(time.Minute)
+	h.runner.host.apms["fake"] = h.apm
+	h.apm.value = 95
+	h.updatePolicy(func(p *structs.ScalingPolicy) {
+		typedTargetValue(p)
+		p.OnCheckError = onCheckError
+		p.Checks = checks
+	})
+	for range 6 {
+		h.clock.Advance(simStep)
+		collector.record(h.clock.Now(), usageReport(h.job.ID, "web", 10, 95, 100))
+	}
+	return h, rec
+}
+
+// Without within_bounds_trigger a threshold check acts on the one data point
+// of a source that gives one, and on five of a source with a series.
+func TestRunner_Evaluate_ThresholdDefaultTrigger(t *testing.T) {
+	ci.Parallel(t)
+
+	tests := []struct {
+		name     string
+		check    *structs.ScalingCheck
+		expected []any
+	}{
+		{"built-in metric", thresholdCheck(structs.ScalingCheck{Name: "high", Metric: MetricCPU}, ""), []any{int64(3)}},
+		{"built-in metric, instant", thresholdCheck(structs.ScalingCheck{Name: "high", Metric: MetricCPU, QueryInstant: true}, ""), []any{int64(3)}},
+		{"cluster capacity", thresholdCheck(structs.ScalingCheck{Name: "high", Source: "norca", Query: "cluster.cpu_allocated"}, ""), []any{int64(3)}},
+		{"instant query", thresholdCheck(structs.ScalingCheck{Name: "high", Source: "fake", Query: "q", QueryInstant: true}, ""), []any{int64(3)}},
+		// The fake source gives one point also for a range: too few of five.
+		{"a series", thresholdCheck(structs.ScalingCheck{Name: "high", Source: "fake", Query: "q"}, ""), nil},
+		{"a series with a trigger of 1", thresholdCheck(structs.ScalingCheck{Name: "high", Source: "fake", Query: "q"}, "1"), []any{int64(3)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h, _ := thresholdHarness(t, "", tt.check)
+			must.NoError(t, h.evaluate())
+			must.Eq(t, tt.expected, aliasCounts(h), must.Sprintf("status %+v", aliasStatus(h)))
+			// What the policy left out stays left out where it is stored.
+			policy, err := h.store.ScalingPolicyByID(nil, h.policyID())
+			must.NoError(t, err)
+			must.Eq(t, tt.check.StrategyConfig, policy.Checks[0].StrategyConfig)
+		})
+	}
+}
+
+// A policy stored before submission refused it, with a trigger its source can
+// never meet: the check fails at each evaluation as on_error says, and the
+// status and one event tell why.
+func TestRunner_Evaluate_StoredTriggerNeverMet(t *testing.T) {
+	ci.Parallel(t)
+	const why = `"within_bounds_trigger" must be 1 or left out, found 5: the source "nomad-apm" gives one data point`
+	stuck := thresholdCheck(structs.ScalingCheck{Name: "high", Metric: MetricCPU}, "5")
+	other := func(target string) *structs.ScalingCheck {
+		return &structs.ScalingCheck{Name: "other", Source: "fake", Query: "q",
+			Strategy: plugins.InternalStrategyTargetValue, StrategyConfig: map[string]string{"target": target}}
+	}
+
+	t.Run("alone", func(t *testing.T) {
+		h, rec := thresholdHarness(t, "", stuck)
+		for range 3 {
+			must.NoError(t, h.evaluate())
+		}
+		must.SliceEmpty(t, aliasCounts(h))
+		status := aliasStatus(h)
+		must.Eq(t, HoldNoData, status.HoldReason)
+		must.StrContains(t, status.Message, why)
+		must.Eq(t, checkNoData, status.Checks[0].Direction)
+		events := rec.list()
+		must.Len(t, 1, events)
+		must.Eq(t, structs.TypeScalingCheckNoData, events[0].typ)
+		must.Eq(t, "high", events[0].ev.Check)
+		must.StrContains(t, events[0].ev.Reason, why)
+	})
+	t.Run("the others do not lower", func(t *testing.T) {
+		// 2 * 95/950 = 0.2, raised to the minimum 1.
+		h, _ := thresholdHarness(t, "", stuck, other("950"))
+		must.NoError(t, h.evaluate())
+		must.SliceEmpty(t, aliasCounts(h))
+		must.Eq(t, HoldNoData, aliasStatus(h).HoldReason)
+		must.StrContains(t, aliasStatus(h).Message, why)
+	})
+	t.Run("the others raise", func(t *testing.T) {
+		// 2 * 95/50 = 3.8, so 4.
+		h, _ := thresholdHarness(t, "", stuck, other("50"))
+		must.NoError(t, h.evaluate())
+		must.Eq(t, []any{int64(4)}, aliasCounts(h))
+	})
+	t.Run("on_check_error fail", func(t *testing.T) {
+		h, _ := thresholdHarness(t, structs.ScalingOnErrorFail, stuck, other("50"))
+		must.ErrorContains(t, h.evaluate(), why)
+		must.SliceEmpty(t, aliasCounts(h))
+		must.Eq(t, OutcomeError, aliasStatus(h).Outcome)
+		must.StrContains(t, aliasStatus(h).Message, why)
+	})
+	t.Run("outside its schedule it is not missing", func(t *testing.T) {
+		doc := aliasDoc(map[string]map[string]interface{}{
+			"high": aliasCheck("", "norca.cpu", plugins.InternalStrategyThreshold, map[string]interface{}{
+				"lower_bound": 70, "delta": 1, "within_bounds_trigger": 5}),
+			"other": aliasCheck("fake", "q", plugins.InternalStrategyTargetValue, map[string]interface{}{"target": 950}),
+		})
+		checks := doc["check"].([]interface{})[0].(map[string]interface{})
+		checks["high"].([]interface{})[0].(map[string]interface{})["schedule"] = []interface{}{
+			map[string]interface{}{"start": "0 8 * * *", "duration": "1h"}}
+		h := newHarness(t, structs.ScalingPolicyEngineBuiltin, doc, nil)
+		aliasRunner(h, nil)
+		must.NoError(t, h.evaluate())
+		must.Eq(t, []any{int64(1)}, aliasCounts(h))
+	})
+}

@@ -78,8 +78,8 @@ type CheckEvaluation struct {
 
 	// NoDataReason is set for a check whose source has no valid value (as
 	// opposed to one that failed or is warming up): "<metric>: no valid
-	// value". It is what the status book tells a transition into no data
-	// with.
+	// value", or why the check can never have enough of them. It is what the
+	// status book tells a transition into no data with.
 	NoDataReason string
 
 	// SkippedFor is why a check was left out of the decision: the error of
@@ -88,9 +88,12 @@ type CheckEvaluation struct {
 }
 
 // isNoData reports whether an error of a check says its source has no valid
-// value. A source that is still warming up (ErrInsufficientData) is not one.
+// value, or never has enough of them. A source that is still warming up
+// (ErrInsufficientData) is not one.
 func isNoData(err error) bool {
-	return errors.Is(err, errNoUsage) || errors.Is(err, errNoMetrics) || errors.Is(err, errNoReportedValue)
+	var neverEnough *triggerError
+	return errors.Is(err, errNoUsage) || errors.Is(err, errNoMetrics) || errors.Is(err, errNoReportedValue) ||
+		errors.As(err, &neverEnough)
 }
 
 // Evaluation is the last evaluation of a policy. It is kept in the memory of

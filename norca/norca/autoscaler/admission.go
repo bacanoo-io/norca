@@ -13,7 +13,6 @@ import (
 	"maps"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -113,10 +112,10 @@ func ValidatePolicy(p *structs.ScalingPolicy, cfg *Config) error {
 }
 
 // validatePolicy validates a policy. The lower bounds of the evaluation
-// interval and the cooldowns and the existence of the referenced plugins are
-// only checked at admission; when a policy is loaded for evaluation the
-// interval is raised to the minimum and the plugin host reports missing
-// plugins.
+// interval and the cooldowns, the existence of the referenced plugins and a
+// threshold trigger that can never be met are only checked at admission; when
+// a policy is loaded for evaluation the interval is raised to the minimum, the
+// plugin host reports missing plugins and such a check fails when it runs.
 func validatePolicy(p *structs.ScalingPolicy, cfg *Config, admission bool) error {
 	var mErr *multierror.Error
 	if p == nil || BoundsOnly(p) {
@@ -259,13 +258,12 @@ func validateTypedCheck(c *structs.ScalingCheck, cfg *Config, admission bool) er
 			path, c.Source, strings.Join(cfg.KnownSources(), ", ")))
 	}
 
-	// A threshold check on an instant query must trigger on a single data
-	// point.
-	if c.QueryInstant && driver == plugins.InternalStrategyThreshold {
-		trigger := strategyConfig(driver, c.StrategyConfig)[thresholdWithinBoundsTriggerConfigKey]
-		if v, err := strconv.Atoi(trigger); err != nil || v != 1 {
-			mErr = multierror.Append(mErr, fmt.Errorf("%s: %q must be set to 1 when query_window = %q",
-				path, thresholdWithinBoundsTriggerConfigKey, "instant"))
+	// A threshold check that can never act is refused. One that is stored
+	// already is evaluated, so that its status says why it does not act (see
+	// loadCheckRunners).
+	if admission && driver == plugins.InternalStrategyThreshold {
+		if err := checkWithinBoundsTrigger(c.StrategyConfig, c.Source, c.QueryInstant, cfg.NomadAPMNames()); err != nil {
+			mErr = multierror.Append(mErr, fmt.Errorf("%s: strategy %q: %w", path, c.Strategy, err))
 		}
 	}
 

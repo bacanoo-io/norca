@@ -11,6 +11,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -424,8 +425,10 @@ func TestValidatePolicy(t *testing.T) {
 			"requires the nomad-apm source"},
 		{"no query", func(p *structs.ScalingPolicy) { p.Checks[1].Query = "" }, "requires a query or a metric"},
 		{"duplicate check", func(p *structs.ScalingPolicy) { p.Checks[1].Name = "cpu" }, `duplicate check "cpu"`},
-		{"instant threshold", func(p *structs.ScalingPolicy) { p.Checks[1].QueryInstant = true },
-			"within_bounds_trigger"},
+		{"instant threshold", func(p *structs.ScalingPolicy) {
+			p.Checks[1].QueryInstant = true
+			p.Checks[1].StrategyConfig["within_bounds_trigger"] = "2"
+		}, "within_bounds_trigger"},
 		{"check on_error", func(p *structs.ScalingPolicy) { p.Checks[1].OnError = "x" }, "on_error"},
 		{"task policy", func(p *structs.ScalingPolicy) {
 			p.Target = map[string]string{structs.ScalingTargetTask: "t"}
@@ -456,4 +459,69 @@ func TestValidatePolicy(t *testing.T) {
 	p.EvaluationInterval = 5 * time.Second
 	cfg.MinEvalInterval = time.Second
 	must.NoError(t, ValidatePolicy(p, cfg))
+}
+
+// A threshold check on a source that gives one data point acts on one: more
+// can never be asked for, and nothing need be said.
+func TestValidatePolicy_WithinBoundsTrigger(t *testing.T) {
+	ci.Parallel(t)
+
+	cfg := DefaultConfig()
+	cfg.APMs = []*PluginConfig{
+		{Name: "prometheus", Driver: "prometheus"},
+		{Name: "usage", Driver: plugins.InternalAPMNomad},
+	}
+	cfg.Strategies = []*PluginConfig{{Name: "tiers", Driver: plugins.InternalStrategyThreshold}}
+
+	onePoint := []struct {
+		name   string
+		check  structs.ScalingCheck
+		reason string
+	}{
+		{"built-in metric", structs.ScalingCheck{Metric: "norca.cpu"}, `the source "nomad-apm" gives one data point`},
+		{"application value", structs.ScalingCheck{Metric: "app.sessions"}, `the source "nomad-apm" gives one data point`},
+		{"reported value", structs.ScalingCheck{Metric: "reported.queue"}, `the source "nomad-apm" gives one data point`},
+		{"query of the default source", structs.ScalingCheck{Query: "avg_cpu-allocated"}, `the source "nomad-apm" gives one data point`},
+		{"block of the nomad-apm driver", structs.ScalingCheck{Source: "usage", Query: "avg_cpu-allocated"}, `the source "usage" gives one data point`},
+		{"cluster capacity", structs.ScalingCheck{Source: "norca", Query: "cluster.cpu_allocated"}, `the source "norca" gives one data point`},
+		{"instant query", structs.ScalingCheck{Source: "prometheus", Query: "q", QueryInstant: true}, `query_window = "instant"`},
+	}
+	policy := func(check structs.ScalingCheck, strategy, trigger string) *structs.ScalingPolicy {
+		check.Name, check.Strategy = "high", strategy
+		check.StrategyConfig = map[string]string{"lower_bound": "70", "delta": "1"}
+		if trigger != "" {
+			check.StrategyConfig["within_bounds_trigger"] = trigger
+		}
+		return &structs.ScalingPolicy{Min: 1, Max: 10, Checks: []*structs.ScalingCheck{&check}}
+	}
+	for _, tt := range onePoint {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, strategy := range []string{plugins.InternalStrategyThreshold, "tiers"} {
+				must.NoError(t, ValidatePolicy(policy(tt.check, strategy, ""), cfg))
+				must.NoError(t, ValidatePolicy(policy(tt.check, strategy, "1"), cfg))
+				for _, trigger := range []string{"2", "5"} {
+					err := ValidatePolicy(policy(tt.check, strategy, trigger), cfg)
+					must.ErrorContains(t, err, "check[high]")
+					must.ErrorContains(t, err, `"within_bounds_trigger" must be 1 or left out, found `+trigger)
+					must.ErrorContains(t, err, tt.reason)
+				}
+			}
+			// What is no number of 1 or more is told once, by the strategy.
+			for _, trigger := range []string{"0", "many"} {
+				err := ValidatePolicy(policy(tt.check, plugins.InternalStrategyThreshold, trigger), cfg)
+				must.ErrorContains(t, err, `invalid value for "within_bounds_trigger"`)
+				must.StrNotContains(t, err.Error(), "must be 1 or left out")
+			}
+		})
+	}
+
+	// A series may give any number, and another strategy has no such key.
+	series := structs.ScalingCheck{Source: "prometheus", Query: "q"}
+	for _, trigger := range []string{"", "1", "5", "60"} {
+		must.NoError(t, ValidatePolicy(policy(series, plugins.InternalStrategyThreshold, trigger), cfg))
+	}
+	// The policy that was sent is not changed: what was left out stays so.
+	p := policy(onePoint[0].check, plugins.InternalStrategyThreshold, "")
+	must.NoError(t, ValidatePolicy(p, cfg))
+	must.MapNotContainsKey(t, p.Checks[0].StrategyConfig, "within_bounds_trigger")
 }

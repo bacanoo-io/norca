@@ -13,6 +13,7 @@ package autoscaler
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,53 @@ import (
 const DefaultQueryWindow = time.Minute
 
 const thresholdWithinBoundsTriggerConfigKey = "within_bounds_trigger"
+
+// onePointSource tells whether a query of the source gives one data point
+// whatever its window, and why; "" for a source that gives a series, or that
+// is not known to give one point. nomadAPMs are the names of the nomad-apm
+// sources, an empty source is the default one.
+//
+// It is the only place that knows: the admission refuses by it what a
+// threshold check can never meet, and the run takes its default from it.
+func onePointSource(source string, isInstant bool, nomadAPMs []string) string {
+	if source == "" {
+		source = plugins.InternalAPMNomad
+	}
+	switch {
+	case source == plugins.InternalAPMNorca || slices.Contains(nomadAPMs, source):
+		return fmt.Sprintf("the source %q gives one data point for the whole query window", source)
+	case isInstant:
+		return fmt.Sprintf("a query of the source %q with query_window = %q gives one data point", source, "instant")
+	}
+	return ""
+}
+
+// triggerError is the error of a threshold check that asks for more data
+// points than its source gives.
+type triggerError struct {
+	trigger int64
+	// reason is the one onePointSource gave.
+	reason string
+}
+
+func (e *triggerError) Error() string {
+	return fmt.Sprintf("%q must be 1 or left out, found %d: %s", thresholdWithinBoundsTriggerConfigKey, e.trigger, e.reason)
+}
+
+// checkWithinBoundsTrigger returns a triggerError when the parameters of a
+// threshold check ask for more data points within the bounds than its source
+// gives. A trigger that is no number of 1 or more is left to the strategy.
+func checkWithinBoundsTrigger(config map[string]string, source string, isInstant bool, nomadAPMs []string) error {
+	trigger, err := strconv.ParseInt(config[thresholdWithinBoundsTriggerConfigKey], 10, 64)
+	if err != nil || trigger <= 1 {
+		return nil
+	}
+	reason := onePointSource(source, isInstant, nomadAPMs)
+	if reason == "" {
+		return nil
+	}
+	return &triggerError{trigger: trigger, reason: reason}
+}
 
 // processor helps process policies and perform common actions on them when
 // they are discovered from their source.
@@ -139,30 +187,6 @@ func (pr *processor) validatePolicy(p *sdk.ScalingPolicy) error {
 			"target %q is not supported by the built-in autoscaler", p.Target.Name))
 	}
 
-	for _, c := range p.Checks {
-		if c == nil {
-			continue
-		}
-
-		// Threshold strategy with instant queries validation.
-		if c.QueryInstant && c.Strategy != nil && pr.driverOf(c.Strategy.Name) == plugins.InternalStrategyThreshold {
-			triggerRaw, ok := c.Strategy.Config[thresholdWithinBoundsTriggerConfigKey]
-			if !ok {
-				mErr = multierror.Append(mErr,
-					fmt.Errorf("check %q: %q must be set to 1 when query_window = %q",
-						c.Name, thresholdWithinBoundsTriggerConfigKey, "instant"))
-				continue
-			}
-
-			triggerValue, err := strconv.Atoi(triggerRaw)
-			if err != nil || triggerValue != 1 {
-				mErr = multierror.Append(mErr,
-					fmt.Errorf("check %q: %q must be set to 1 when query_window = %q",
-						c.Name, thresholdWithinBoundsTriggerConfigKey, "instant"))
-			}
-		}
-	}
-
 	return mErr.ErrorOrNil()
 }
 
@@ -173,6 +197,13 @@ func (pr *processor) canonicalizeCheck(c *sdk.ScalingPolicyCheck, t *sdk.Scaling
 	// APM.
 	if c.Source == "" {
 		c.Source = plugins.InternalAPMNomad
+	}
+	// The default trigger of the threshold strategy asks for several data
+	// points; one is all that some sources give.
+	if pr.driverOf(c.Strategy.Name) == plugins.InternalStrategyThreshold &&
+		c.Strategy.Config[thresholdWithinBoundsTriggerConfigKey] == "" &&
+		onePointSource(c.Source, c.QueryInstant, pr.nomadAPMs) != "" {
+		c.Strategy.Config[thresholdWithinBoundsTriggerConfigKey] = "1"
 	}
 	pr.canonicalizeAPMQuery(c, t)
 }

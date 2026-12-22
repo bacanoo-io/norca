@@ -65,6 +65,10 @@ type CheckRunnerConfig struct {
 	// strategy a name of the agent configuration stands for (Norca).
 	StrategyDriver string
 
+	// Fault is why the check can never give a result, if so: it fails with
+	// it at each evaluation, as a check whose query fails does.
+	Fault error
+
 	// WrittenQuery is the query of the check as the policy wrote it, before
 	// a short query is rewritten into its internal form; empty takes the
 	// check's query.
@@ -114,6 +118,7 @@ type checkRunner struct {
 	policy         *sdk.ScalingPolicy
 	scope          valueScope
 	strategyDriver string
+	fault          error
 	writtenQuery   string
 	schedule       *compiledSchedule
 	scheduleErr    error
@@ -161,6 +166,7 @@ func newCheckRunner(config *CheckRunnerConfig, c *sdk.ScalingPolicyCheck) *check
 		policy:         config.Policy,
 		scope:          config.Scope,
 		strategyDriver: config.StrategyDriver,
+		fault:          config.Fault,
 		writtenQuery:   config.WrittenQuery,
 		now:            config.Now,
 	}
@@ -417,6 +423,13 @@ func (ch *checkRunner) runCheckAndCapCount(ctx context.Context, pop population, 
 		return sdk.ScalingAction{}, reading, errCheckOutsideSchedule
 	}
 
+	if ch.fault != nil {
+		if ch.failOnError() {
+			return sdk.ScalingAction{}, reading, ch.fault
+		}
+		return sdk.ScalingAction{}, reading, &skippedCheckError{cause: ch.fault}
+	}
+
 	metrics := sdk.TimestampedMetrics{}
 	// Fixed-value strategy does not require APM metrics; all other strategies
 	// still do. The driver decides, as at admission: a name of the agent
@@ -457,8 +470,12 @@ func (ch *checkRunner) runCheckAndCapCount(ctx context.Context, pop population, 
 
 // noDataReason is the text of the event that tells the check has no data. It
 // names the metric as the policy wrote it, not the internal form a short
-// query is rewritten into.
+// query is rewritten into. For a check that can never give a result it says
+// why.
 func (ch *checkRunner) noDataReason() string {
+	if ch.fault != nil {
+		return ch.fault.Error()
+	}
 	query := ch.writtenQuery
 	if query == "" {
 		query = ch.check.Query
