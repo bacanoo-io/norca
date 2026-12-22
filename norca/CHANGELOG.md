@@ -364,6 +364,8 @@ BUG FIXES:
 
 * scheduler: While `stop_after_client_disconnect` waits for a lost allocation, only its place in the group is held. All placements of the group stopped, so one lost allocation kept the rest of the group from being placed. A lost canary holds its place among the canaries.
 
+* scheduler: A deployment does not succeed while the place of a lost allocation is held for `stop_after_client_disconnect`; its replacement is part of the deployment.
+
 * scheduler: An allocation that was stopped while its client was disconnected is not stopped again, or replaced, when `max_client_disconnect` is over or the client comes back. It is marked lost then.
 
 * scheduler: An allocation whose client disconnects or comes back in the moment of an update or a scale down is stopped once and for all. The same plan could set it to run again, or lose the link to its replacement, and too many allocations ran.

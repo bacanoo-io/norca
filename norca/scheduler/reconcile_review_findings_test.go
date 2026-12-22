@@ -356,6 +356,31 @@ func TestReconciler_Review_LostHoldsOnePlace(t *testing.T) {
 	must.Eq(t, append([]int{3}, want...), rvPlaced(r))
 }
 
+// A new version starts while the client of web[0] may still run it. The deployment
+// is for all 3 allocations: it does not succeed with the 2 that are updated
+// before web[0] is placed. One that a scale up added does not hold it up.
+func TestReconciler_Review_DeploymentWaitsForHeldPlace(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	v1 := rvJob(3, rvUpdate(1, 0), rvStopAfter(90*time.Second))
+	v2 := rvNext(v1)
+	lost := rvAlloc(v1, 0, rvStoppedLost(now.Add(-10*time.Second)))
+	lost.FollowupEvalID = uuid.Generate()
+	nodes := rvNodes(structs.NodeStatusDown, lost)
+	r := rvCase{job: v2, now: now, allocs: []*structs.Allocation{lost, rvAlloc(v1, 1), rvAlloc(v1, 2)}, nodes: nodes}.run(t)
+	must.Eq(t, 3, r.deployment.TaskGroups["web"].DesiredTotal)
+
+	for added, updates := range []int{0, 1} {
+		lost.Name = structs.AllocName(v1.ID, "web", uint(2*added))
+		d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 2, HealthyAllocs: 2, ScaleAdded: added})
+		allocs := []*structs.Allocation{lost, rvAlloc(v2, 1, rvInDeployment(d, pointer.Of(true), false)),
+			rvAlloc(v2, 2-2*added, rvInDeployment(d, pointer.Of(true), false))}
+		r = rvCase{job: v2, now: now, deployment: d, allocs: allocs, nodes: nodes}.run(t)
+		must.Len(t, 0, r.place)
+		must.Len(t, updates, r.deploymentUpdates)
+	}
+}
+
 // The new version has 3 canaries, and the client of web[0] may still run it: no
 // canary gets its index.
 func TestReconciler_Review_CanaryNotOnHeldIndex(t *testing.T) {

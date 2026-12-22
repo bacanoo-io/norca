@@ -633,12 +633,12 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	// * If there are any canaries that they have been promoted
 	// * The place is not held by a delayed stop_after_client_disconnect alloc
 	// * An alloc was lost
-	place := a.computePlacements(tg, nameIndex, untainted, migrate, rescheduleNow, lost.difference(replacedLost, held), isCanarying, len(held))
+	place, heldPlaces := a.computePlacements(tg, nameIndex, untainted, migrate, rescheduleNow, lost.difference(replacedLost, held), isCanarying, len(held))
 	if a.gateHold {
 		keepPreviousVersions(place)
 	}
 	if !existingDeployment {
-		dstate.DesiredTotal += len(place)
+		dstate.DesiredTotal += len(place) + heldPlaces
 	} else if dstate.ScaleAdded > 0 {
 		// (Norca) What a scale up added to the group after its
 		// deployment started is not the work of the deployment: the
@@ -664,6 +664,9 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	if existingDeployment && dstate.ScaleAdded > 0 {
 		scaleFirst = tg.Count - dstate.ScaleAdded
 	}
+	if scaleFirst >= 0 {
+		heldPlaces = min(heldPlaces, held.countBelow(scaleFirst))
+	}
 	a.computeMigrations(desiredChanges, migrate, tg, isCanarying, scaleFirst)
 	a.createDeployment(tg.Name, tg.Update, existingDeployment, dstate, all, destructive)
 
@@ -674,7 +677,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	}
 
 	deploymentComplete := a.isDeploymentComplete(groupName, destructive, inplace,
-		migrate, rescheduleNow, place, rescheduleLater, requiresCanaries)
+		migrate, rescheduleNow, place, rescheduleLater, requiresCanaries) && heldPlaces == 0
 
 	return deploymentComplete
 }
@@ -860,13 +863,13 @@ func (a *allocReconciler) computeUnderProvisionedBy(group *structs.TaskGroup, un
 // definition, the set of untainted, migrating and reschedule allocations for the group.
 //
 // Placements will meet or exceed group count, without the places that are held
-// for allocations that their clients may still run (Norca).
+// for allocations that their clients may still run (Norca). It also returns how
+// many of those are placed when that is over.
 func (a *allocReconciler) computePlacements(group *structs.TaskGroup,
 	nameIndex *allocNameIndex, untainted, migrate, reschedule, lost allocSet,
-	isCanarying bool, held int) []allocPlaceResult {
+	isCanarying bool, held int) (place []allocPlaceResult, heldPlaces int) {
 
 	// Add rescheduled placement results
-	var place []allocPlaceResult
 	for _, alloc := range reschedule.nameOrder() {
 		place = append(place, allocPlaceResult{
 			name:          alloc.Name,
@@ -924,9 +927,10 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup,
 				downgradeNonCanary: isCanarying,
 			})
 		}
+		existing = count
 	}
 
-	return place
+	return place, max(0, min(held, group.Count-existing))
 }
 
 // computeReplacements either applies the placements calculated by computePlacements,

@@ -251,6 +251,18 @@ func (a allocSet) stopOrder() []*structs.Allocation {
 	return allocs
 }
 
+// countBelow returns how many allocations of the set have an index below limit
+// (Norca).
+func (a allocSet) countBelow(limit int) int {
+	count := 0
+	for _, alloc := range a {
+		if int(alloc.Index()) < limit {
+			count++
+		}
+	}
+	return count
+}
+
 // difference returns a new allocSet that has all the existing item except those
 // contained within the other allocation sets
 func (a allocSet) difference(others ...allocSet) allocSet {
