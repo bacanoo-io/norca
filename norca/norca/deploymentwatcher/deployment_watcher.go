@@ -854,9 +854,10 @@ func (w *deploymentWatcher) shouldFail() (fail, rollback bool, err error) {
 		// If we are in a canary state we fail if there aren't enough healthy
 		// allocs to satisfy DesiredCanaries. (Norca) Only those that still run
 		// count. The deadline is the one of the state: an allocation may have
-		// got healthy just before the old one, or one that was may be gone.
+		// got healthy just before the old one, or one that was may be gone. A group
+		// without one has no allocation placed yet, or does not want one.
 		p := progress[tg]
-		if p.enough || !p.deadline.IsZero() && w.now().Before(p.deadline) {
+		if p.enough || p.deadline.IsZero() || w.now().Before(p.deadline) {
 			continue
 		}
 
