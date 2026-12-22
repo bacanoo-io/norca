@@ -10,9 +10,11 @@ package scheduler
 // all scheduler types before moving it into util.go
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,6 +84,10 @@ type allocPlaceResult struct {
 	reschedule    bool
 	lost          bool
 
+	// unplaced (Norca): the replacement of an allocation that was lost or
+	// migrated before, when no node had room for it.
+	unplaced bool
+
 	downgradeNonCanary bool
 	minJobVersion      uint64
 
@@ -105,7 +111,9 @@ func (a allocPlaceResult) IsRescheduling() bool                    { return a.re
 func (a allocPlaceResult) StopPreviousAlloc() (bool, string)       { return false, "" }
 func (a allocPlaceResult) DowngradeNonCanary() bool                { return a.downgradeNonCanary }
 func (a allocPlaceResult) MinJobVersion() uint64                   { return a.minJobVersion }
-func (a allocPlaceResult) PreviousLost() bool                      { return a.lost }
+func (a allocPlaceResult) PreviousLost() bool {
+	return a.lost || a.unplaced && a.previousAlloc.ClientStatus == structs.AllocClientStatusLost
+}
 
 // allocDestructiveResult contains the information required to do a destructive
 // update. Destructive changes should be applied atomically, as in the old alloc
@@ -159,6 +167,27 @@ func newAllocMatrix(job *structs.Job, allocs []*structs.Allocation) allocMatrix 
 	return m
 }
 
+// groupOrder returns the names of the groups in the matrix: those of the job
+// in its order, then by name those the job does not have any more.
+func (m allocMatrix) groupOrder(job *structs.Job) []string {
+	order := make([]string, 0, len(m))
+	if job != nil {
+		for _, tg := range job.TaskGroups {
+			if _, ok := m[tg.Name]; ok {
+				order = append(order, tg.Name)
+			}
+		}
+	}
+	removed := len(order)
+	for name := range m {
+		if job == nil || job.LookupTaskGroup(name) == nil {
+			order = append(order, name)
+		}
+	}
+	slices.Sort(order[removed:])
+	return order
+}
+
 // allocSet is a set of allocations with a series of helper functions defined
 // that help reconcile state.
 type allocSet map[string]*structs.Allocation
@@ -186,16 +215,80 @@ func (a allocSet) nameSet() map[string]struct{} {
 	return names
 }
 
-// nameOrder returns the set of allocation names in sorted order
+// nameOrder returns the allocations of the set by the index in their name.
+// Those with the same index come in the order they were created in, then by
+// ID: the order depends on nothing but the set. Whatever decides which
+// allocations are placed, stopped or updated goes by it, not by the map.
 func (a allocSet) nameOrder() []*structs.Allocation {
-	allocs := make([]*structs.Allocation, 0, len(a))
-	for _, alloc := range a {
-		allocs = append(allocs, alloc)
+	if len(a) == 0 {
+		return nil
 	}
-	sort.Slice(allocs, func(i, j int) bool {
-		return allocs[i].Index() < allocs[j].Index()
+
+	// The index is read from the name, so it is read only once.
+	type indexed struct {
+		index uint
+		alloc *structs.Allocation
+	}
+	order := make([]indexed, 0, len(a))
+	for _, alloc := range a {
+		order = append(order, indexed{alloc.Index(), alloc})
+	}
+	slices.SortFunc(order, func(x, y indexed) int {
+		if x.index != y.index {
+			return cmp.Compare(x.index, y.index)
+		}
+		if x.alloc.CreateIndex != y.alloc.CreateIndex {
+			return cmp.Compare(x.alloc.CreateIndex, y.alloc.CreateIndex)
+		}
+		return strings.Compare(x.alloc.ID, y.alloc.ID)
 	})
+
+	allocs := make([]*structs.Allocation, len(order))
+	for i := range order {
+		allocs[i] = order[i].alloc
+	}
 	return allocs
+}
+
+// stopOrder returns the allocations of the set in the order in which surplus
+// ones are stopped: the highest index first, and of the same index the newest.
+func (a allocSet) stopOrder() []*structs.Allocation {
+	allocs := a.nameOrder()
+	slices.Reverse(allocs)
+	return allocs
+}
+
+// filterByUnplaced returns the allocations of the set that were stopped because
+// they were lost or had to migrate, and that no other one replaced, since no node
+// had room (Norca). It is by name, as only the newest one of a name can miss its
+// replacement. Canaries are left out: they are placed anew as canaries.
+func (a allocSet) filterByUnplaced(job *structs.Job) map[string]*structs.Allocation {
+	unplaced := make(map[string]*structs.Allocation)
+	for _, alloc := range a.nameOrder() {
+		if alloc.Job.CreateIndex != job.CreateIndex || alloc.DeploymentStatus.IsCanary() {
+			continue
+		}
+		if newest := unplaced[alloc.Name]; newest == nil || newest.CreateIndex <= alloc.CreateIndex {
+			unplaced[alloc.Name] = alloc
+		}
+	}
+	maps.DeleteFunc(unplaced, func(_ string, alloc *structs.Allocation) bool {
+		return !alloc.ServerTerminalStatus() || alloc.IsReplaced(a[alloc.NextAllocation]) ||
+			alloc.DesiredDescription != allocLost && alloc.DesiredDescription != allocMigrating
+	})
+	return unplaced
+}
+
+// filterByIndexBelow returns the allocations of the set that have an index below
+// limit (Norca).
+func (a allocSet) filterByIndexBelow(limit int) allocSet {
+	below := make(allocSet)
+	for id, alloc := range a {
+		if int(alloc.Index()) < limit {
+			below[id] = alloc
+		}
+	}
+	return below
 }
 
 // difference returns a new allocSet that has all the existing item except those
@@ -279,6 +372,14 @@ func (a allocSet) filterByTainted(taintedNodes map[string]*structs.Node, serverS
 			}
 		}
 
+		// (Norca) One that the servers have stopped while its client was
+		// disconnected is not stopped again: the client learns it when it is
+		// back. Until it reports, there is nothing left to do.
+		if reconnect && alloc.ServerTerminalStatus() {
+			ignore[alloc.ID] = alloc
+			continue
+		}
+
 		// Failed allocs that need to be reconnected must be added to
 		// reconnecting so that they can be handled as a failed reconnect.
 		if supportsDisconnectedClients &&
@@ -297,16 +398,24 @@ func (a allocSet) filterByTainted(taintedNodes map[string]*structs.Node, serverS
 				if supportsDisconnectedClients {
 
 					// Filter running allocs on a node that is disconnected to be marked as unknown.
+					// (Norca) With a max_client_disconnect of 0 there is
+					// no time to wait for the client: it is lost at once.
 					if alloc.ClientStatus == structs.AllocClientStatusRunning {
-						disconnecting[alloc.ID] = alloc
+						if alloc.DisconnectTimeout(now).After(now) {
+							disconnecting[alloc.ID] = alloc
+						} else {
+							lost[alloc.ID] = alloc
+						}
 						continue
 					}
 					// Filter pending allocs on a node that is disconnected to be marked as lost.
-					if alloc.ClientStatus == structs.AllocClientStatusPending {
+					// (Norca) Not those that are stopped: they have
+					// no place in the group that one would take.
+					if alloc.ClientStatus == structs.AllocClientStatusPending && !alloc.ServerTerminalStatus() {
 						lost[alloc.ID] = alloc
 						continue
 					}
-				} else {
+				} else if !alloc.TerminalStatus() {
 					lost[alloc.ID] = alloc
 					continue
 				}
@@ -326,9 +435,11 @@ func (a allocSet) filterByTainted(taintedNodes map[string]*structs.Node, serverS
 		}
 
 		if alloc.TerminalStatus() && !reconnect {
-			// Terminal allocs, if supportsDisconnectedClient and not reconnect,
-			// are probably stopped replacements and should be ignored
-			if supportsDisconnectedClients {
+			// Allocs the servers stopped, if supportsDisconnectedClient and
+			// not reconnect, are probably stopped replacements and should be
+			// ignored. (Norca) One that ended by itself is not: it failed and
+			// is rescheduled, or did the work of its batch job.
+			if supportsDisconnectedClients && alloc.ServerTerminalStatus() {
 				ignore[alloc.ID] = alloc
 				continue
 			}
@@ -402,7 +513,8 @@ func (a allocSet) filterByTainted(taintedNodes map[string]*structs.Node, serverS
 // untainted or a set of allocations that must be rescheduled now. Allocations that can be rescheduled
 // at a future time are also returned so that we can create follow up evaluations for them. Allocs are
 // skipped or considered untainted according to logic defined in shouldFilter method.
-func (a allocSet) filterByRescheduleable(isBatch, isDisconnecting bool, now time.Time, evalID string, deployment *structs.Deployment) (allocSet, allocSet, []*delayedRescheduleInfo) {
+// all holds the allocations of the group (Norca).
+func (a allocSet) filterByRescheduleable(all allocSet, isBatch, isDisconnecting bool, now time.Time, evalID string, deployment *structs.Deployment) (allocSet, allocSet, []*delayedRescheduleInfo) {
 	untainted := make(map[string]*structs.Allocation)
 	rescheduleNow := make(map[string]*structs.Allocation)
 	rescheduleLater := []*delayedRescheduleInfo{}
@@ -420,7 +532,7 @@ func (a allocSet) filterByRescheduleable(isBatch, isDisconnecting bool, now time
 		// Ignore failing allocs that have already been rescheduled.
 		// Only failed or disconnecting allocs should be rescheduled.
 		// Protects against a bug allowing rescheduling running allocs.
-		if alloc.NextAllocation != "" && alloc.TerminalStatus() {
+		if alloc.TerminalStatus() && alloc.IsReplaced(all[alloc.NextAllocation]) {
 			continue
 		}
 
@@ -436,6 +548,8 @@ func (a allocSet) filterByRescheduleable(isBatch, isDisconnecting bool, now time
 		eligibleNow, eligibleLater, rescheduleTime = updateByReschedulable(alloc, now, evalID, deployment, isDisconnecting)
 		if eligibleNow {
 			rescheduleNow[alloc.ID] = alloc
+			// (Norca) An unknown one of a batch job is untainted above
+			delete(untainted, alloc.ID)
 			continue
 		}
 
@@ -521,9 +635,14 @@ func updateByReschedulable(alloc *structs.Allocation, now time.Time, evalID stri
 	case isDisconnecting:
 		rescheduleTime, eligible = alloc.NextRescheduleTimeByTime(now)
 
-	case alloc.ClientStatus == structs.AllocClientStatusUnknown && alloc.FollowupEvalID == evalID:
+	case alloc.ClientStatus == structs.AllocClientStatusUnknown && (alloc.FollowupEvalID == evalID || alloc.FollowupEvalID == ""):
 		lastDisconnectTime := alloc.LastUnknown()
 		rescheduleTime, eligible = alloc.NextRescheduleTimeByTime(lastDisconnectTime)
+		// (Norca) One that is not rescheduled is replaced when its timeout is
+		// over, and no evaluation waits for that any more.
+		if !eligible && alloc.FollowupEvalID == "" {
+			return false, true, alloc.DisconnectTimeout(lastDisconnectTime)
+		}
 
 	default:
 		rescheduleTime, eligible = alloc.NextRescheduleTime()
@@ -552,6 +671,19 @@ func filterByTerminal(untainted allocSet) (nonTerminal allocSet) {
 	return
 }
 
+// filterByServerTerminal filters out the allocations that are stopped already.
+// Those that ended by themselves stay: only one that is stopped is garbage
+// collected while its job lives, whatever the reschedule policy says.
+func filterByServerTerminal(allocs allocSet) allocSet {
+	remaining := make(allocSet)
+	for id, alloc := range allocs {
+		if !alloc.ServerTerminalStatus() {
+			remaining[id] = alloc
+		}
+	}
+	return remaining
+}
+
 // filterByDeployment filters allocations into two sets, those that match the
 // given deployment ID and those that don't
 func (a allocSet) filterByDeployment(id string) (match, nonmatch allocSet) {
@@ -569,9 +701,8 @@ func (a allocSet) filterByDeployment(id string) (match, nonmatch allocSet) {
 
 // delayByStopAfterClientDisconnect returns a delay for any lost allocation that's got a
 // stop_after_client_disconnect configured
-func (a allocSet) delayByStopAfterClientDisconnect() (later []*delayedRescheduleInfo) {
-	now := time.Now().UTC()
-	for _, a := range a {
+func (a allocSet) delayByStopAfterClientDisconnect(now time.Time) (later []*delayedRescheduleInfo) {
+	for _, a := range a.nameOrder() {
 		if !a.ShouldClientStop() {
 			continue
 		}
@@ -587,6 +718,40 @@ func (a allocSet) delayByStopAfterClientDisconnect() (later []*delayedReschedule
 		}
 	}
 	return later
+}
+
+// filterByClientStop returns the stopped allocations of the set that were lost, or
+// are with this plan, and that their clients may still run, because the time of
+// stop_after_client_disconnect is not over (Norca). One with a replacement is not
+// among them. The evaluation that waited for an allocation, and those that come
+// after it, find the time over also when a second of it is left, like that of a
+// rescheduling: the allocation is stored as lost a little after that evaluation
+// was made.
+func (a allocSet) filterByClientStop(tainted map[string]*structs.Node, now time.Time, evalID string) allocSet {
+	stopping := make(allocSet)
+	for id, alloc := range a {
+		stored := alloc.ClientStatus == structs.AllocClientStatusLost && alloc.ServerTerminalStatus() && alloc.WasLost()
+		if !stored && !stoppedGetsLost(alloc, tainted, now) || alloc.NextAllocation != "" || !alloc.ShouldClientStop() {
+			continue
+		}
+		left := alloc.WaitClientStop().Sub(now)
+		if left > rescheduleWindowSize || left > 0 && alloc.FollowupEvalID != evalID && alloc.FollowupEvalID != "" {
+			stopping[id] = alloc
+		}
+	}
+	return stopping
+}
+
+// filterByNoFollowup returns the allocations of the set that no evaluation comes
+// for after the one with the given ID (Norca).
+func (a allocSet) filterByNoFollowup(evalID string) allocSet {
+	without := make(allocSet)
+	for id, alloc := range a {
+		if alloc.FollowupEvalID == "" || alloc.FollowupEvalID == evalID {
+			without[id] = alloc
+		}
+	}
+	return without
 }
 
 // delayByMaxClientDisconnect returns a delay for any unknown allocation
@@ -608,6 +773,19 @@ func (a allocSet) delayByMaxClientDisconnect(now time.Time) ([]*delayedReschedul
 	}
 
 	return later, nil
+}
+
+// filterByReplacedUnknown returns the unknown allocations of the set that have a
+// replacement in their present disconnection; all holds the allocations of the
+// group (Norca).
+func (a allocSet) filterByReplacedUnknown(all allocSet) allocSet {
+	replaced := make(allocSet)
+	for id, alloc := range a {
+		if alloc.ClientStatus == structs.AllocClientStatusUnknown && alloc.IsReplaced(all[alloc.NextAllocation]) {
+			replaced[id] = alloc
+		}
+	}
+	return replaced
 }
 
 // filterOutByClientStatus returns all allocs from the set without the specified client status.
@@ -758,6 +936,15 @@ func (a *allocNameIndex) UnsetIndex(idx uint) {
 		}
 	} else {
 		a.b.Unset(idx)
+	}
+}
+
+// hold sets the indexes of the allocations as used: their places are held (Norca).
+func (a *allocNameIndex) hold(held allocSet) {
+	for _, alloc := range held {
+		if idx := alloc.Index(); idx < a.b.Size() {
+			a.b.Set(idx)
+		}
 	}
 }
 

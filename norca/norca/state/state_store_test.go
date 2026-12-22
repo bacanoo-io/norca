@@ -5846,6 +5846,23 @@ func TestStateStore_EvalIsUserDeleteSafe(t *testing.T) {
 	}
 }
 
+// The failed allocation names the replacement from the time when its client was
+// away. It still waits to be rescheduled with its tracker.
+func TestStateStore_EvalIsUserDeleteSafe_FailedAfterReturn(t *testing.T) {
+	ci.Parallel(t)
+	job := mock.Job()
+	job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 3, Interval: time.Hour}
+	alloc := mock.Alloc()
+	alloc.ClientStatus, alloc.NextAllocation = structs.AllocClientStatusFailed, uuid.Generate()
+	alloc.RescheduleTracker = &structs.RescheduleTracker{Events: []*structs.RescheduleEvent{{}}}
+	must.True(t, isEvalDeleteSafe([]*structs.Allocation{alloc}, job))
+	alloc.AppendState(structs.AllocStateFieldClientStatus, structs.AllocClientStatusUnknown)
+	alloc.AppendState(structs.AllocStateFieldClientStatus, structs.AllocClientStatusRunning)
+	must.False(t, isEvalDeleteSafe([]*structs.Allocation{alloc}, job))
+	alloc.DesiredStatus = structs.AllocDesiredStatusStop // rescheduled since
+	must.True(t, isEvalDeleteSafe([]*structs.Allocation{alloc}, job))
+}
+
 func TestStateStore_EvalsByJob(t *testing.T) {
 	ci.Parallel(t)
 

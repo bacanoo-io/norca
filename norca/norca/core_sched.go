@@ -373,7 +373,8 @@ func (c *CoreScheduler) gcEval(eval *structs.Evaluation, thresholdIndex uint64, 
 func olderVersionTerminalAllocs(allocs []*structs.Allocation, job *structs.Job, thresholdIndex uint64) []string {
 	var ret []string
 	for _, alloc := range allocs {
-		if alloc.CreateIndex < job.JobModifyIndex && alloc.ModifyIndex < thresholdIndex && alloc.TerminalStatus() {
+		if alloc.CreateIndex < job.JobModifyIndex && alloc.ModifyIndex < thresholdIndex && alloc.TerminalStatus() &&
+			!alloc.ClientMayStillRun(time.Now()) {
 			ret = append(ret, alloc.ID)
 		}
 	}
@@ -650,6 +651,12 @@ func allocGCEligible(a *structs.Allocation, job *structs.Job, gcTime time.Time, 
 		return false
 	}
 
+	// (Norca) It holds its place in the group until its client has stopped it,
+	// also in a job that is registered again after a stop or a purge.
+	if a.ClientMayStillRun(gcTime) {
+		return false
+	}
+
 	// If the job is deleted, stopped or dead all allocs can be removed
 	if job == nil || job.Stop || job.Status == structs.JobStatusDead {
 		return true
@@ -678,8 +685,9 @@ func allocGCEligible(a *structs.Allocation, job *structs.Job, gcTime time.Time, 
 	if reschedulePolicy == nil || (!reschedulePolicy.Unlimited && reschedulePolicy.Attempts == 0) {
 		return true
 	}
-	// Restart tracking information has been carried forward
-	if a.NextAllocation != "" {
+	// Restart tracking information has been carried forward. (Norca) Not by the
+	// replacement of an allocation that its client came back with.
+	if _, returned := a.LastReconnect(); a.NextAllocation != "" && !returned {
 		return true
 	}
 

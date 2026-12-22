@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"math/rand"
 	"slices"
 	"testing"
@@ -141,6 +142,9 @@ type Sim struct {
 	// stuck is set when the evaluations did not come to an end.
 	stuck bool
 
+	// lost maps the allocations that were lost to when they were.
+	lost map[string]check.Moment
+
 	// evals counts the evaluations made for each job, for their IDs.
 	evals map[string]int
 }
@@ -154,7 +158,7 @@ func newSim(r *Runner, s Scenario) *Sim {
 	}
 	sim := &Sim{
 		State: store, Scenario: s, Config: r.Config, t: r.t, trace: r.Trace, applier: r.NewApplier(), index: 10,
-		evals: map[string]int{}, blamed: map[check.JobKey]string{}, Report: Report{Known: map[string]int{}},
+		evals: map[string]int{}, blamed: map[check.JobKey]string{}, lost: map[string]check.Moment{}, Report: Report{Known: map[string]int{}},
 	}
 	sim.must(store.SchedulerSetConfig(sim.Next(), &structs.SchedulerConfiguration{
 		SchedulerAlgorithm: structs.SchedulerAlgorithm(cmp.Or(s.Cluster.Algorithm, "binpack")),
@@ -209,6 +213,14 @@ func (s *Sim) failed() bool { return s.stuck || len(s.Report.Violations) > 0 }
 func (s *Sim) Cluster() *check.Cluster {
 	c, err := Load(s.State)
 	s.must(err)
+	for _, a := range c.Allocs {
+		if a.ClientStatus != structs.AllocClientStatusLost {
+			delete(s.lost, a.ID)
+		} else if _, known := s.lost[a.ID]; !known {
+			s.lost[a.ID] = check.Moment{Time: time.Now(), Index: a.ModifyIndex}
+		}
+	}
+	c.Lost = maps.Clone(s.lost)
 	return c
 }
 
@@ -298,6 +310,7 @@ func (s *Sim) checkStep() {
 	c := s.Cluster()
 	s.Add(check.Overcommit(c)...)
 	s.Add(check.Quota(c)...)
+	s.Add(check.Replacements(c)...)
 	for _, extra := range s.Config.Checks {
 		s.Add(extra(s, c)...)
 	}
@@ -459,6 +472,12 @@ func (s *Sim) process(eval *structs.Evaluation, snap *state.StateSnapshot) {
 		return
 	}
 	s.Report.Evals++
+	// The time passes with each plan: the replays come first, so that they
+	// run at the same time as the first plan of the real run
+	var replays []*Outcome
+	for range s.Config.Replays {
+		replays = append(replays, Decide(snap, eval))
+	}
 	s.reseed("process", eval.ID, eval.ModifyIndex)
 	index, err := snap.LatestIndex()
 	s.must(err)
@@ -501,19 +520,14 @@ func (s *Sim) process(eval *structs.Evaluation, snap *state.StateSnapshot) {
 		w.first.describe(snap)
 		s.Add(finiteScores(&w.first)...)
 		var found []check.Violation
-		var base *Outcome
-		for range s.Config.Replays {
-			again := Decide(snap, eval)
-			if base == nil {
-				base = again
-				// The real run may have needed more than one plan; the
-				// first one was made on the same snapshot.
-				if w.plans > 1 || w.refreshed {
-					continue
-				}
-				found = compare(eval, &w.first, again)
-			} else if len(found) == 0 {
-				found = compare(eval, base, again)
+		// The real run may have needed more than one plan; the first one was
+		// made on the same snapshot.
+		if w.plans <= 1 && !w.refreshed {
+			found = compare(eval, &w.first, replays[0])
+		}
+		for _, again := range replays[1:] {
+			if len(found) == 0 {
+				found = compare(eval, replays[0], again)
 			}
 		}
 		s.Add(found...)
@@ -616,9 +630,8 @@ type Turn struct {
 	Eval     *structs.Evaluation
 	Snapshot *state.StateSnapshot
 
-	// Again says that the last plan stops an allocation that was stopped
-	// before, and Partial that the applier took only a part of it.
-	Again, Partial bool
+	// Partial says that the applier took only a part of the last plan.
+	Partial bool
 
 	// First is the first plan it submitted, made on Snapshot, nil if none.
 	First *structs.Plan
@@ -705,10 +718,9 @@ func (w *worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.
 	if err != nil {
 		return nil, nil, err
 	}
-	again := stoppedAgain(w.snap, plan)
 	full, asked, got := result.FullCommit(plan)
-	s.Turn.Again, s.Turn.Partial = len(again) > 0, !full && !result.IsNoOp()
-	s.Add(again...)
+	s.Turn.Partial = !full && !result.IsNoOp()
+	s.Add(stoppedAgain(w.snap, plan)...)
 	s.Report.Placed += got
 	if result.RefreshIndex != 0 {
 		s.Report.Rejected++
@@ -743,6 +755,10 @@ func (w *worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.
 		s.Add(check.QuotaGrowth(before, after)...)
 		s.Add(check.Placements(before, after, plan.Steps)...)
 		s.Add(check.Updates(before, after, plan.Job)...)
+		if full {
+			// Else the new one may be there and the stop of the old one refused
+			s.Add(check.Places(before, after, plan.Job, time.Now())...)
+		}
 	}
 
 	if result.RefreshIndex == 0 {
@@ -787,7 +803,11 @@ func stoppedAgain(seen *state.StateSnapshot, plan *structs.Plan) []check.Violati
 			if err != nil || a == nil || a.DesiredStatus != structs.AllocDesiredStatusStop && a.DesiredStatus != structs.AllocDesiredStatusEvict {
 				continue
 			}
-			// Making it lost is a change
+			// Making it lost is a change, and so is another evaluation that
+			// comes when its client has stopped it
+			if stop.FollowupEvalID != "" && stop.FollowupEvalID != a.FollowupEvalID {
+				continue
+			}
 			if stop.ClientStatus == "" || stop.ClientStatus == a.ClientStatus {
 				out = append(out, check.Violation{Rule: check.RuleCount, Check: "stopped-again", Namespace: a.Namespace, Job: a.JobID,
 					Group: a.TaskGroup, Alloc: a.Name, Detail: fmt.Sprintf("it is stopped already (%q) and is stopped again (%q)", a.DesiredDescription, stop.DesiredDescription)})

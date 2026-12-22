@@ -3633,7 +3633,10 @@ func isEvalDeleteSafe(allocs []*structs.Allocation, job *structs.Job) bool {
 		}
 
 		// The restart tracking information has not been carried forward.
-		if alloc.NextAllocation == "" {
+		// (Norca) Nor was it to the replacement of an allocation that its
+		// client came back with.
+		_, returned := alloc.LastReconnect()
+		if alloc.NextAllocation == "" || returned && !alloc.ServerTerminalStatus() {
 			return false
 		}
 
@@ -4155,6 +4158,12 @@ func (s *StateStore) upsertAllocsImpl(index uint64, allocs []*structs.Allocation
 			// The job has been denormalized so re-attach the original job
 			if alloc.Job == nil {
 				alloc.Job = exist.Job
+			}
+
+			// (Norca) The same plan may mark an allocation as unknown and place
+			// its replacement, in any order: the update must not lose the link.
+			if alloc.NextAllocation == "" {
+				alloc.NextAllocation = exist.NextAllocation
 			}
 		}
 
@@ -7539,6 +7548,17 @@ func (s *StateSnapshot) DenormalizeAllocationDiffSlice(allocDiffs []*structs.All
 			allocCopy.DesiredStatus = structs.AllocDesiredStatusStop
 			if allocDiff.ClientStatus != "" {
 				allocCopy.ClientStatus = allocDiff.ClientStatus
+			}
+			// (Norca) The diff does not have the time since when it is lost, on
+			// which stop_after_client_disconnect rests.
+			if allocCopy.ClientStatus == structs.AllocClientStatusLost &&
+				alloc.ClientStatus != structs.AllocClientStatusLost && allocDiff.ModifyTime != 0 {
+				allocCopy.AllocStates = append([]*structs.AllocState{}, alloc.AllocStates...)
+				allocCopy.AllocStates = append(allocCopy.AllocStates, &structs.AllocState{
+					Field: structs.AllocStateFieldClientStatus,
+					Value: structs.AllocClientStatusLost,
+					Time:  time.Unix(0, allocDiff.ModifyTime).UTC(),
+				})
 			}
 			if allocDiff.FollowupEvalID != "" {
 				allocCopy.FollowupEvalID = allocDiff.FollowupEvalID

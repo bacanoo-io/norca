@@ -382,6 +382,8 @@ BUG FIXES:
 
 * scheduler: The rebalancer cancels a drain with `cancel_on_blocked_evals` only when the replacement of an allocation the drain moved finds no place. A job with another group that waited for room before the drain got a new blocked evaluation with every migration, which canceled the drain and put the node into its cooldown.
 
+* scheduler: The rebalancer cancels a drain with `cancel_on_blocked_evals` also when the allocation without a new place had been replaced before, while its client was disconnected.
+
 * scheduler: The resources of a group count poststart tasks and all reserved cores.
 
 * scheduler: A node that matches no affinity no longer ranks above one that matches a low-weight affinity.
@@ -423,6 +425,84 @@ BUG FIXES:
 * scheduler: While a job version waits for approval, an allocation of the version before whose client reconnects within `max_client_disconnect` keeps running. Before, it was stopped, and nothing replaced it until the approval.
 
 * scheduler: The score of an even `spread` no longer depends on chance when one value of the attribute has no allocation left, for example because the only one there is being replaced. The scheduler could then take the next value for the emptiest one, and gave its nodes sometimes the highest score and sometimes the lowest.
+
+* scheduler: The same evaluation of the same state always gives the same plan, except for devices and for the victims of a preemption. Before, the order of the task groups, of the allocations and, for system jobs, of the nodes was random, and with it what was placed when the room, a quota or the limit of an update did not do for all. The groups of a job are placed in the order of the job now, the allocations of a group by their index.
+
+* scheduler: A scale down stops the allocations with the highest indexes also when one of them is on a lost node or when an index is used twice. Before, a random allocation stopped in its place.
+
+* scheduler: An evaluation always comes to an end. An evaluation whose plan stopped an allocation that was stopped already, and whose placements the servers refused each time, tried again without a limit: it kept its scheduler worker, and each try wrote to the Raft log. Such a stop no longer counts as progress, and one evaluation submits at most ten times as many plans as it has tries. One that reaches this limit fails, and another evaluation does the rest: for a service or batch job the blocked one that the servers try again each minute, for a system or sysbatch job a new one after a minute.
+
+* scheduler: The allocations of a task group that a job does not have any more are stopped once. Before, every evaluation of the job stopped them again, wrote a plan for it and counted them in the output of `norca job plan`; a version with an approval gate that changed nothing else waited for an approval. The same goes for the finished allocation of a changed sysbatch job whose replacement finds no room, for the stopped canaries of a deployment that failed or was replaced, and for a lost allocation without `max_client_disconnect` on a client that is disconnected.
+
+* scheduler: The number of queued allocations of a task group no longer goes below 0. An allocation that was updated in place before anything else changed it counted as a placed one.
+
+* scheduler: An allocation whose update finds no room does not hold up the other ones of its group in the same evaluation: those that fit into the room of the allocation they replace, or into room that the plan made since, are updated. Before, they waited for the next evaluation of the job.
+
+* scheduler: With `max_client_disconnect` an allocation that fails is rescheduled after the delay and within the attempts of its `reschedule` block, and a completed batch allocation is not run again. When a client comes back, a failed replacement of its allocation is stopped.
+
+* scheduler: An allocation of a disconnected client that has a replacement no longer counts as one of its group next to it. A lost allocation of the group is replaced, a scale up places the new allocations, a retried evaluation places no second replacement, and a group with the count 0 starts none.
+
+* scheduler: A scale down of a group with an allocation on a disconnected client stops as many running allocations as it should. The one on the disconnected client could take the place of one of them.
+
+* scheduler: `max_client_disconnect = 0` no longer switches the disconnect timeouts of the whole group off when an allocation of an older version has it. An allocation with 0 is lost when its client disconnects.
+
+* scheduler: The evaluation at the end of `max_client_disconnect` finds the allocation expired. It could come some microseconds before that, or on a server whose clock is behind, and then no other one followed.
+
+* scheduler: An allocation that waits to be rescheduled gets a new evaluation when the one it waits for does not run. It stayed failed, or on its disconnected client, until something else evaluated the job, when that evaluation was cancelled for a newer one of the job, or was never made, since the one before it had waited itself.
+
+* scheduler: An allocation that finds no node is placed when a node has room, also when another allocation of the job waits to be rescheduled. It could wait for that delay, or for `max_client_disconnect`.
+
+* scheduler: The replacement of a lost allocation waits for the whole time of `stop_after_client_disconnect` and the kill timeout. Any other evaluation of the job, or a new version of it, ended the wait, and two allocations could use an external resource at the same time. What failed in the group meanwhile keeps its reschedule attempts.
+
+* scheduler: The wait of `stop_after_client_disconnect` holds on a server for every evaluation of the job. The servers did not store when an allocation was lost, so the second evaluation after the loss placed another one. An allocation that a scale down has stopped, and whose client is lost before it ended it, is waited for as well.
+
+* scheduler: While `stop_after_client_disconnect` waits for a lost allocation, only its place in the group is held. All placements of the group stopped, so one lost allocation kept the rest of the group from being placed. A lost canary holds its place among the canaries.
+
+* scheduler: A deployment does not succeed while the place of a lost allocation is held for `stop_after_client_disconnect`; its replacement is part of the deployment.
+
+* scheduler: A place that is held for `stop_after_client_disconnect` counts for `max_parallel`: a rolling update does not take down one more allocation meanwhile.
+
+* scheduler: After a scale down, a lost allocation above the new count holds no place for `stop_after_client_disconnect` and is not replaced.
+
+* scheduler: The time of `stop_after_client_disconnect` counts from the last time an allocation was lost. When its client came back and went away again before it stopped the allocation, the replacement was placed too early.
+
+* scheduler: An allocation that fails after its client was disconnected and came back is replaced after the `delay` of the `reschedule` block. It was replaced at once, or only when the evaluation from the time of the disconnection ran.
+
+* scheduler: An allocation of an older version on a disconnected client that the group does not need is also left alone while others of the group are rescheduled or their places are held. One allocation more than `count` was placed.
+
+* scheduler: An allocation that fails after its client was away and came back is rescheduled as its `reschedule` block says. It was replaced at once, without a delay and without its earlier attempts, also with rescheduling off, and a batch allocation that finished ran again. Garbage collection keeps it until it is replaced.
+
+* server: Garbage collection keeps a lost allocation for the time of `stop_after_client_disconnect`, also when it is forced. Without it, another one was placed while the client might still run the lost one.
+
+* server: `norca job eval -force-reschedule` also reschedules a failed allocation whose client was away before and came back.
+
+* scheduler: A new version that changes an allocation in place does so also when the allocation gets an evaluation for its rescheduling at the same time. Before, it stayed at the old version until the next evaluation of the job.
+
+* scheduler: An allocation that was stopped while its client was disconnected is not stopped again, or replaced, when `max_client_disconnect` is over or the client comes back. It is marked lost then.
+
+* scheduler: An allocation whose client disconnects or comes back in the moment of an update or a scale down is stopped once and for all. The same plan could set it to run again, or lose the link to its replacement, and too many allocations ran.
+
+* scheduler: A batch allocation on a disconnected client that is due to be rescheduled has one place in the count. It had two, so a missing allocation was not placed, or an update placed it twice.
+
+* scheduler: A failed allocation on a client that is cordoned, drains, is disconnected or down is rescheduled with one follow-up evaluation. Before, the plan that noted the evaluation was refused, every try made another one, and the evaluation of the job failed with `max-plan-attempts`.
+
+* scheduler: A scale down stops the allocations that failed first, before one that runs. It kept the place of a failed one without reschedule attempts and stopped a running one instead, and an allocation that was due to be rescheduled was placed above the new count.
+
+* scheduler: While canaries wait for their promotion, a lost allocation is replaced also when a canary is rescheduled at the same time.
+
+* scheduler: A canary that was lost while no node had room is placed when a node has room. The stopped one still counted, and the deployment could not be promoted. A canary whose client disconnects or comes back makes no allocation of the old version stop, and no second canary start.
+
+* scheduler: An allocation that was lost or had to migrate while no node had room is replaced as soon as one has, also while canaries wait for their promotion, the deployment is paused or a version waits for approval. The group ran with fewer allocations until then.
+
+* scheduler: While a version with a lower count waits for approval, a lost allocation of the version that runs is replaced up to the count of that version. After the approval the deployment waits for as many allocations as the new count, also when some were migrating at the registration.
+
+* scheduler: While a version that removes a group waits for approval, a lost or failed allocation of the group is replaced, and one on a draining node migrates. The drain of the node did not end until the decision.
+
+* scheduler: A new version also gets its canaries and its deployment when the allocations it updates are migrating at that time. With `count = 1` and a draining node it replaced the old version without a canary, and `auto_revert` had nothing to revert.
+
+* scheduler: An updated allocation that migrates before it is healthy keeps its place in `max_parallel`. The next update started together with its replacement.
+
+* scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
 
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 

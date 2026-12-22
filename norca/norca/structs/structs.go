@@ -11495,13 +11495,15 @@ func (a *Allocation) ShouldClientStop() bool {
 func (a *Allocation) WaitClientStop() time.Time {
 	tg := a.Job.LookupTaskGroup(a.TaskGroup)
 
-	// An alloc can only be marked lost once, so use the first lost transition
+	// (Norca) An alloc is lost again when its client came back and went away
+	// before it stopped the alloc, so use the last lost transition. A stopped
+	// alloc that is not lost now has a client that came back since.
 	var t time.Time
+	returned := a.ServerTerminalStatus() && a.ClientStatus != AllocClientStatusLost
 	for _, s := range a.AllocStates {
-		if s.Field == AllocStateFieldClientStatus &&
+		if !returned && s.Field == AllocStateFieldClientStatus &&
 			s.Value == AllocClientStatusLost {
 			t = s.Time
-			break
 		}
 	}
 
@@ -11520,6 +11522,25 @@ func (a *Allocation) WaitClientStop() time.Time {
 	}
 
 	return t.Add(*tg.StopAfterClientDisconnect + kill)
+}
+
+// WasLost returns whether the allocation holds the time at which it was lost
+// (Norca).
+func (a *Allocation) WasLost() bool {
+	for _, s := range a.AllocStates {
+		if s.Field == AllocStateFieldClientStatus && s.Value == AllocClientStatusLost {
+			return true
+		}
+	}
+	return false
+}
+
+// ClientMayStillRun returns whether the allocation was lost and its client may
+// run it at now, because the time of stop_after_client_disconnect is not over
+// (Norca). Nothing has its place in the group yet.
+func (a *Allocation) ClientMayStillRun(now time.Time) bool {
+	return a.ClientStatus == AllocClientStatusLost && a.NextAllocation == "" && a.Job != nil &&
+		a.ShouldClientStop() && a.WasLost() && a.WaitClientStop().After(now)
 }
 
 // DisconnectTimeout uses the MaxClientDisconnect to compute when the allocation
@@ -11836,6 +11857,35 @@ func (a *Allocation) LastUnknown() time.Time {
 	}
 
 	return lastUnknown.UTC()
+}
+
+// LastReconnect returns when the client of the allocation was back last after it
+// was disconnected, and false when it never was (Norca).
+func (a *Allocation) LastReconnect() (at time.Time, ok bool) {
+	unknown := false
+	for _, s := range a.AllocStates {
+		if s.Field != AllocStateFieldClientStatus {
+			continue
+		}
+		if s.Value == AllocClientStatusUnknown {
+			unknown = true
+		} else if unknown {
+			at, ok, unknown = s.Time, true, false
+		}
+	}
+	return at, ok
+}
+
+// IsReplaced returns whether another allocation has the place of this one; next is
+// the one that it names, nil when that is gone (Norca). One that was replaced
+// while its client was disconnected, and that was kept when the client came back,
+// still names its replacement, which was stopped.
+func (a *Allocation) IsReplaced(next *Allocation) bool {
+	if a.NextAllocation == "" {
+		return false
+	}
+	back, returned := a.LastReconnect()
+	return !returned || next != nil && next.CreateTime > back.UnixNano()
 }
 
 // NeedsToReconnect returns true if the last known ClientStatus value is

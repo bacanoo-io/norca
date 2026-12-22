@@ -450,30 +450,16 @@ func (c *PlacementCheck) nextPlacement() (*groupPlacement, error) {
 			return &groupPlacement{placement: p, stops: stops}, nil
 		}
 	}
-	// The failed ones come in a random order, and so do the lost ones: take
-	// the lowest index of the kind that comes first.
-	var first *allocPlaceResult
-	index := func(p *allocPlaceResult) uint {
-		return structs.AllocIndexFromName(p.name, c.job.ID, c.tg.Name)
-	}
-	for i := range results.place {
-		p := &results.place[i]
-		if p.taskGroup.Name != c.tg.Name {
-			continue
-		}
-		if first == nil || p.reschedule == first.reschedule && p.lost == first.lost &&
-			(p.previousAlloc == nil) == (first.previousAlloc == nil) && index(p) < index(first) {
-			first = p
+	// They are in the order in which the scheduler tries them.
+	for _, p := range results.place {
+		if p.taskGroup.Name == c.tg.Name {
+			return &groupPlacement{placement: p, stops: stops}, nil
 		}
 	}
-	switch {
-	case first != nil:
-		return &groupPlacement{placement: *first, stops: stops}, nil
-	case reconciler.deploymentPaused || reconciler.deploymentFailed:
+	if reconciler.deploymentPaused || reconciler.deploymentFailed {
 		return nil, ErrNotCurrentVersion
-	default:
-		return nil, ErrNoPlacement
 	}
+	return nil, ErrNoPlacement
 }
 
 // newUpdateFn returns the function of the scheduler that tells whether an

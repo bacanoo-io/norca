@@ -161,6 +161,12 @@ func TestRetryMax(t *testing.T) {
 	err = retryMax(3, good, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, calls, "mis match")
+
+	// Progress every time does not go on for ever
+	calls = 0
+	err = retryMax(3, bad, func() bool { return true })
+	require.EqualError(t, err, "maximum attempts reached (30)")
+	require.Equal(t, 30, calls, "mis match")
 }
 
 func TestTaintedNodes(t *testing.T) {
@@ -1239,11 +1245,35 @@ func TestTaskGroupConstraints(t *testing.T) {
 func TestProgressMade(t *testing.T) {
 	ci.Parallel(t)
 
+	store := state.TestStateStore(t)
+	running, stopped := mock.Alloc(), mock.Alloc()
+	stopped.DesiredStatus = structs.AllocDesiredStatusStop
+	stopped.ClientStatus = structs.AllocClientStatusRunning
+	require.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 1000, []*structs.Allocation{running, stopped}))
+	progressMade := func(result *structs.PlanResult) bool {
+		plan := &structs.Plan{}
+		if result != nil {
+			plan.NodeAllocation, plan.NodeUpdate = result.NodeAllocation, result.NodeUpdate
+		}
+		changes, err := changesOf(store, plan)
+		require.NoError(t, err)
+		return changes.progressMade(result)
+	}
+
 	noopPlan := &structs.PlanResult{}
 	require.False(t, progressMade(nil) || progressMade(noopPlan), "no progress plan marked as making progress")
 
+	// What is stopped already does not change, unless its client is lost now
+	stops := func(allocs ...*structs.Allocation) *structs.PlanResult {
+		return &structs.PlanResult{NodeUpdate: map[string][]*structs.Allocation{"foo": allocs}}
+	}
+	lost := &structs.Allocation{ID: stopped.ID, ClientStatus: structs.AllocClientStatusLost}
+	require.False(t, progressMade(stops(&structs.Allocation{ID: stopped.ID})))
+	require.True(t, progressMade(stops(lost)))
+	require.True(t, progressMade(stops(&structs.Allocation{ID: stopped.ID}, &structs.Allocation{ID: running.ID})))
+
 	m := map[string][]*structs.Allocation{
-		"foo": {mock.Alloc()},
+		"foo": {running},
 	}
 	both := &structs.PlanResult{
 		NodeAllocation: m,
@@ -1324,16 +1354,18 @@ func TestUtil_AdjustQueuedAllocations(t *testing.T) {
 	ci.Parallel(t)
 
 	logger := testlog.HCLogger(t)
+	store := state.TestStateStore(t)
 	alloc1 := mock.Alloc()
+	// alloc2 is new, alloc3 was updated before and alloc4 was not
 	alloc2 := mock.Alloc()
-	alloc2.CreateIndex = 4
-	alloc2.ModifyIndex = 4
 	alloc3 := mock.Alloc()
-	alloc3.CreateIndex = 3
-	alloc3.ModifyIndex = 5
 	alloc4 := mock.Alloc()
-	alloc4.CreateIndex = 6
-	alloc4.ModifyIndex = 8
+	require.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 3, []*structs.Allocation{alloc1, alloc3}))
+	require.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 5, []*structs.Allocation{alloc3.Copy(), alloc4}))
+	alloc3, err := store.AllocByID(nil, alloc3.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, alloc3.CreateIndex, alloc3.ModifyIndex)
+	require.Equal(t, alloc4.CreateIndex, alloc4.ModifyIndex)
 
 	planResult := structs.PlanResult{
 		NodeUpdate: map[string][]*structs.Allocation{
@@ -1352,7 +1384,9 @@ func TestUtil_AdjustQueuedAllocations(t *testing.T) {
 	}
 
 	queuedAllocs := map[string]int{"web": 2}
-	adjustQueuedAllocations(logger, &planResult, queuedAllocs)
+	changes, err := changesOf(store, &structs.Plan{NodeAllocation: planResult.NodeAllocation})
+	require.NoError(t, err)
+	changes.adjustQueuedAllocations(logger, &planResult, queuedAllocs)
 
 	require.Equal(t, 1, queuedAllocs["web"])
 }
@@ -1387,7 +1421,7 @@ func TestUtil_UpdateNonTerminalAllocsToLost(t *testing.T) {
 	}
 	tainted := map[string]*structs.Node{node.ID: node}
 
-	updateNonTerminalAllocsToLost(&plan, tainted, allocs)
+	updateNonTerminalAllocsToLost(&plan, tainted, allocs, time.Now())
 
 	allocsLost := make([]string, 0, 2)
 	for _, alloc := range plan.NodeUpdate[node.ID] {
@@ -1401,7 +1435,7 @@ func TestUtil_UpdateNonTerminalAllocsToLost(t *testing.T) {
 		NodeUpdate: make(map[string][]*structs.Allocation),
 	}
 	node.Status = structs.NodeStatusReady
-	updateNonTerminalAllocsToLost(&plan, tainted, allocs)
+	updateNonTerminalAllocsToLost(&plan, tainted, allocs, time.Now())
 
 	allocsLost = make([]string, 0, 2)
 	for _, alloc := range plan.NodeUpdate[node.ID] {

@@ -6,6 +6,7 @@ package norca
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -2228,6 +2229,41 @@ func TestAllocation_GCEligible(t *testing.T) {
 	alloc := mock.Alloc()
 	alloc.ClientStatus = structs.AllocClientStatusComplete
 	require.True(t, allocGCEligible(alloc, nil, time.Now(), 1000))
+}
+
+// A lost allocation that its client may still run is kept until that is over,
+// whatever became of its job, so that nothing takes its place before.
+func TestAllocation_GCEligible_ClientMayStillRun(t *testing.T) {
+	ci.Parallel(t)
+	alloc := mock.Alloc()
+	alloc.Job.TaskGroups[0].StopAfterClientDisconnect = pointer.Of(time.Hour)
+	alloc.DesiredStatus, alloc.ClientStatus = structs.AllocDesiredStatusStop, structs.AllocClientStatusLost
+	must.True(t, allocGCEligible(alloc, alloc.Job, time.Now(), 1000)) // it is not known since when
+	alloc.AppendState(structs.AllocStateFieldClientStatus, structs.AllocClientStatusLost)
+
+	stopped := alloc.Job.Copy()
+	stopped.Stop = true
+	for _, job := range []*structs.Job{alloc.Job, stopped, nil} {
+		must.False(t, allocGCEligible(alloc, job, time.Now(), math.MaxUint64))
+		must.True(t, allocGCEligible(alloc, job, time.Now().Add(2*time.Hour), math.MaxUint64))
+	}
+	newer := alloc.Job.Copy()
+	newer.JobModifyIndex = 1000
+	must.Len(t, 0, olderVersionTerminalAllocs([]*structs.Allocation{alloc}, newer, math.MaxUint64))
+}
+
+// A failed allocation waits to be rescheduled. It names a replacement from the
+// time when its client was away, which was stopped when the client came back.
+func TestAllocation_GCEligible_FailedAfterReturn(t *testing.T) {
+	ci.Parallel(t)
+	alloc := mock.Alloc()
+	alloc.ClientStatus = structs.AllocClientStatusFailed
+	alloc.NextAllocation = uuid.Generate()
+	alloc.Job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Unlimited: true}
+	must.True(t, allocGCEligible(alloc, alloc.Job, time.Now(), 1000))
+	alloc.AppendState(structs.AllocStateFieldClientStatus, structs.AllocClientStatusUnknown)
+	alloc.AppendState(structs.AllocStateFieldClientStatus, structs.AllocClientStatusRunning)
+	must.False(t, allocGCEligible(alloc, alloc.Job, time.Now(), 1000))
 }
 
 func TestCoreScheduler_CSIPluginGC(t *testing.T) {

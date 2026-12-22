@@ -1,0 +1,136 @@
+{
+  "Seed": 63,
+  "Cluster": {
+    "Quota": {}
+  },
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node0",
+        "DC": "",
+        "CPU": 1,
+        "MemoryMB": 1,
+        "DiskMB": 1
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "",
+        "CPU": 1,
+        "MemoryMB": 1,
+        "DiskMB": 1
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node2",
+        "DC": "",
+        "CPU": 1,
+        "MemoryMB": 1,
+        "DiskMB": 1
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node3",
+        "DC": "",
+        "CPU": 1,
+        "MemoryMB": 1,
+        "DiskMB": 1
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node4",
+        "DC": "",
+        "Meta": {
+          "rack": "r1"
+        },
+        "CPU": 500,
+        "MemoryMB": 2048,
+        "DiskMB": 1128
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 20,
+        "App": "app3",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 128
+              }
+            ],
+            "DiskMB": 800,
+            "DynamicPorts": 2,
+            "MaxDisconnect": 10000000000
+          }
+        ]
+      },
+      "Hold": true,
+      "Workers": 2
+    },
+    {
+      "Kind": "clients",
+      "Share": 100,
+      "Workers": 2
+    },
+    {
+      "Kind": "clients",
+      "Share": 100,
+      "Workers": 3
+    },
+    {
+      "Kind": "alloc-fail",
+      "Share": 20
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 20,
+        "App": "app3",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 0,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 128
+              }
+            ],
+            "DiskMB": 800,
+            "DynamicPorts": 2,
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "is_set"
+              }
+            ],
+            "MaxDisconnect": 10000000000
+          }
+        ]
+      },
+      "Workers": 2
+    }
+  ]
+}

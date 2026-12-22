@@ -6,7 +6,9 @@ package scheduler
 
 import (
 	"fmt"
+	"maps"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"time"
 
@@ -106,12 +108,14 @@ type GenericScheduler struct {
 	planner  Planner
 	batch    bool
 
-	eval       *structs.Evaluation
-	job        *structs.Job
-	plan       *structs.Plan
-	planResult *structs.PlanResult
-	ctx        *EvalContext
-	stack      *GenericStack
+	eval  *structs.Evaluation
+	job   *structs.Job
+	plan  *structs.Plan
+	ctx   *EvalContext
+	stack *GenericStack
+
+	// progress is whether the last plan changed the state.
+	progress bool
 
 	// followUpEvals are evals with WaitUntil set, which are delayed until that time
 	// before being rescheduled
@@ -127,6 +131,10 @@ type GenericScheduler struct {
 	// placement whose failure failedTGAllocs records, "" for a placement
 	// without a hint (Norca, recordFailedPlacement).
 	failedTGHints map[string]string
+
+	// failures tells which placements of the plan need not be tried on every
+	// node, or not at all (generic_sched_failures.go).
+	failures placementFailures
 
 	// tracer starts the spans of the run, computeTracer the ones below its
 	// scheduler.compute span (Norca, tracing.go).
@@ -194,7 +202,7 @@ func (s *GenericScheduler) Process(eval *structs.Evaluation) (err error) {
 	}
 
 	// Retry up to the maxScheduleAttempts and reset if progress is made.
-	progress := func() bool { return progressMade(s.planResult) }
+	progress := func() bool { return s.progress }
 	limit := maxServiceScheduleAttempts
 	if s.batch {
 		limit = maxBatchScheduleAttempts
@@ -313,6 +321,7 @@ func (s *GenericScheduler) process() (bool, error) {
 	// Reset the failed allocations
 	s.failedTGAllocs = nil
 	s.failedTGHints = nil
+	s.failures = placementFailures{}
 
 	// Create an evaluation context
 	s.ctx = NewEvalContext(s.eventsCh, s.state, s.plan, s.logger)
@@ -336,12 +345,9 @@ func (s *GenericScheduler) process() (bool, error) {
 	// If there are failed allocations, we need to create a blocked evaluation
 	// to place the failed allocations when resources become available. If the
 	// current evaluation is already a blocked eval, we reuse it. If not, submit
-	// a new eval to the planner in createBlockedEval. If rescheduling should
-	// be delayed, do that instead.
-	delayInstead := len(s.followUpEvals) > 0 && s.eval.WaitUntil.IsZero()
-
-	if s.eval.Status != structs.EvalStatusBlocked && len(s.failedTGAllocs) != 0 && s.blocked == nil &&
-		!delayInstead {
+	// a new eval to the planner in createBlockedEval. (Norca) Also next to a
+	// delayed rescheduling: that may be hours away, and room may come before.
+	if s.eval.Status != structs.EvalStatusBlocked && len(s.failedTGAllocs) != 0 && s.blocked == nil {
 		if err := s.createBlockedEval(false); err != nil {
 			s.logger.Error("failed to make blocked eval", "error", err)
 			return false, err
@@ -355,30 +361,33 @@ func (s *GenericScheduler) process() (bool, error) {
 		return true, nil
 	}
 
-	// Create follow up evals for any delayed reschedule eligible allocations, except in
-	// the case that this evaluation was already delayed.
-	if delayInstead {
-		for _, eval := range s.followUpEvals {
-			eval.PreviousEval = s.eval.ID
-			// TODO(preetha) this should be batching evals before inserting them
-			if err := s.planner.CreateEval(eval); err != nil {
-				s.logger.Error("failed to make next eval for rescheduling", "error", err)
-				return false, err
-			}
-			s.logger.Debug("found reschedulable allocs, followup eval created", "followup_eval_id", eval.ID)
+	// Create follow up evals for any delayed reschedule eligible allocations.
+	// (Norca) Also when this evaluation was delayed itself: the plan names them
+	// in the allocations that wait for them.
+	for _, eval := range s.followUpEvals {
+		eval.PreviousEval = s.eval.ID
+		// TODO(preetha) this should be batching evals before inserting them
+		if err := s.planner.CreateEval(eval); err != nil {
+			s.logger.Error("failed to make next eval for rescheduling", "error", err)
+			return false, err
 		}
+		s.logger.Debug("found reschedulable allocs, followup eval created", "followup_eval_id", eval.ID)
 	}
 
 	// Submit the plan and store the results.
-	result, newState, err := s.planner.SubmitPlan(s.plan)
-	s.planResult = result
+	changes, err := changesOf(s.state, s.plan)
 	if err != nil {
 		return false, err
 	}
+	result, newState, err := s.planner.SubmitPlan(s.plan)
+	if err != nil {
+		return false, err
+	}
+	s.progress = changes.progressMade(result)
 
 	// Decrement the number of allocations pending per task group based on the
 	// number of allocations successfully placed
-	adjustQueuedAllocations(s.logger, result, s.queuedAllocs)
+	changes.adjustQueuedAllocations(s.logger, result, s.queuedAllocs)
 
 	// If we got a state refresh, try again since we have stale data
 	if newState != nil {
@@ -412,6 +421,10 @@ func (s *GenericScheduler) computeJobAllocs() error {
 			s.eval.JobID, err)
 	}
 
+	if err := s.forgetEndedFollowups(allocs); err != nil {
+		return err
+	}
+
 	// Determine the tainted nodes containing job allocs
 	tainted, err := taintedNodes(s.state, allocs)
 	if err != nil {
@@ -419,14 +432,17 @@ func (s *GenericScheduler) computeJobAllocs() error {
 			s.eval.JobID, err)
 	}
 
-	// Update the allocations which are in pending/running state on tainted
-	// nodes to lost, but only if the scheduler has already marked them
-	updateNonTerminalAllocsToLost(s.plan, tainted, allocs)
-
 	reconciler := NewAllocReconciler(s.logger,
 		genericAllocUpdateFn(s.ctx, s.stack, s.eval.ID),
 		s.batch, s.eval.JobID, s.job, s.deployment, allocs, tainted, s.eval.ID,
 		s.eval.Priority, s.planner.ServersMeetMinimumVersion(minVersionMaxClientDisconnect, true))
+
+	// (Norca) The leader found the evaluation to be due. When the clock of this
+	// server is behind, the evaluation does its work all the same: no other one
+	// comes after it.
+	if s.eval.WaitUntil.After(reconciler.now) {
+		reconciler.now = s.eval.WaitUntil
+	}
 
 	results := reconciler.Compute()
 	s.logger.Debug("reconciled current state with desired state", "results", log.Fmt("%#v", results))
@@ -442,10 +458,8 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	s.plan.DeploymentUpdates = results.deploymentUpdates
 
 	// Store all the follow up evaluations from rescheduled allocations
-	if len(results.desiredFollowupEvals) > 0 {
-		for _, evals := range results.desiredFollowupEvals {
-			s.followUpEvals = append(s.followUpEvals, evals...)
-		}
+	for _, group := range slices.Sorted(maps.Keys(results.desiredFollowupEvals)) {
+		s.followUpEvals = append(s.followUpEvals, results.desiredFollowupEvals[group]...)
 	}
 
 	// Update the stored deployment
@@ -458,22 +472,19 @@ func (s *GenericScheduler) computeJobAllocs() error {
 		s.plan.AppendStoppedAlloc(stop.alloc, stop.statusDescription, stop.clientStatus, stop.followupEvalID)
 	}
 
+	// Update the allocations which are in pending/running/unknown state on
+	// tainted nodes to lost, but only if the scheduler has already marked them
+	updateNonTerminalAllocsToLost(s.plan, tainted, allocs, reconciler.now)
+
 	// Handle disconnect updates
-	for _, update := range results.disconnectUpdates {
+	for _, update := range allocSet(results.disconnectUpdates).nameOrder() {
 		s.plan.AppendUnknownAlloc(update)
 	}
 
 	// Handle reconnect updates.
 	// Reconnected allocs have a new AllocState entry.
-	for _, update := range results.reconnectUpdates {
-		// (Norca) The plan applier attaches the job of the plan to an
-		// allocation without one. One that reconnects while a newer version
-		// waits for approval keeps its own (reconcile_gate.go).
-		var job *structs.Job
-		if update.Job.JobModifyIndex != s.job.JobModifyIndex {
-			job = update.Job
-		}
-		s.ctx.Plan().AppendAlloc(update, job)
+	for _, update := range allocSet(results.reconnectUpdates).nameOrder() {
+		s.ctx.Plan().AppendAlloc(update, s.keptJob(update))
 	}
 
 	// Handle the in-place updates
@@ -486,8 +497,8 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	}
 
 	// Handle the annotation updates
-	for _, update := range results.attributeUpdates {
-		s.ctx.Plan().AppendAlloc(update, nil)
+	for _, update := range allocSet(results.attributeUpdates).nameOrder() {
+		s.ctx.Plan().AppendAlloc(update, s.keptJob(update))
 	}
 
 	// Nothing remaining to do if placement is not required
@@ -516,6 +527,64 @@ func (s *GenericScheduler) computeJobAllocs() error {
 		destructive = append(destructive, p)
 	}
 	return s.computePlacements(destructive, place, results.taskGroupAllocNameIndexes)
+}
+
+// keptJob returns the job to put into the plan with an update that does not
+// bring the allocation to the version of the evaluation (Norca). The plan
+// applier attaches the job of the plan to an allocation without one, so one of
+// an older version, which waits for its update or for the approval of the newer
+// version (reconcile_gate.go), has to bring its own.
+func (s *GenericScheduler) keptJob(update *structs.Allocation) *structs.Job {
+	if update.Job.JobModifyIndex != s.job.JobModifyIndex {
+		return update.Job
+	}
+	return nil
+}
+
+// forgetEndedFollowups takes the follow-up evaluation out of the allocations that
+// still wait for one that will not run, so that they get another one (Norca).
+// The evaluation broker cancels it, for example, when it is due while a newer
+// one of the job is pending. The allocations are replaced by copies.
+func (s *GenericScheduler) forgetEndedFollowups(allocs []*structs.Allocation) error {
+	for i, alloc := range allocs {
+		if alloc.FollowupEvalID == "" || alloc.FollowupEvalID == s.eval.ID {
+			continue
+		}
+		var next *structs.Allocation
+		if alloc.NextAllocation != "" {
+			var err error
+			if next, err = s.state.AllocByID(nil, alloc.NextAllocation); err != nil {
+				return fmt.Errorf("failed to get the replacement of allocation %q: %w", alloc.ID, err)
+			}
+		}
+		if !waitsForFollowup(alloc, next) {
+			continue
+		}
+		eval, err := s.state.EvalByID(nil, alloc.FollowupEvalID)
+		if err != nil {
+			return fmt.Errorf("failed to get the follow-up evaluation of allocation %q: %w", alloc.ID, err)
+		}
+		if eval != nil && !eval.TerminalStatus() {
+			continue
+		}
+		allocs[i] = alloc.CopySkipJob()
+		allocs[i].FollowupEvalID = ""
+	}
+	return nil
+}
+
+// waitsForFollowup returns whether a follow-up evaluation has something to do
+// for the allocation: to replace it, since it failed, its client is
+// disconnected, or its client has to stop it first. next is the allocation that
+// it names as its replacement, nil when that is gone.
+func waitsForFollowup(alloc, next *structs.Allocation) bool {
+	if alloc.IsReplaced(next) {
+		return false
+	}
+	if alloc.ServerTerminalStatus() {
+		return alloc.ClientStatus == structs.AllocClientStatusLost && alloc.ShouldClientStop()
+	}
+	return alloc.ClientStatus == structs.AllocClientStatusFailed || alloc.ClientStatus == structs.AllocClientStatusUnknown
 }
 
 // downgradedJobForPlacement returns the job appropriate for non-canary placement replacement
@@ -651,11 +720,6 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				}
 			}
 
-			placedJob := s.job
-			if downgradedJob != nil {
-				placedJob = downgradedJob
-			}
-
 			// The placement hint of the allocation this placement replaces
 			// is a hard filter on the nodes of the replacement (Norca,
 			// rebalancer). A soft one is dropped below when no node meets
@@ -663,14 +727,21 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			hintFilter, hintName := migrateHintFilter(missing.PreviousAllocation())
 			hintSoft := migrateHintSoft(missing.PreviousAllocation())
 
-			// Check if this task group has already failed. A failure under
-			// a migrate hint holds only the placements with the same hard
-			// hint (Norca).
-			if metric, ok := s.failedTGAllocs[tg.Name]; ok && coalescesFailure(s.failedTGHints[tg.Name], hintName, hintSoft) {
-				metric.CoalescedFailures += 1
-				metric.ExhaustResources(tg)
-				s.ctx.Eligibility().SetFailed(placedJob)
+			// After a failure of the group, look only where this placement
+			// may find what the one before it did not (Norca).
+			placeJob := s.job
+			if downgradedJob != nil {
+				placeJob = downgradedJob
+			}
+			kind := placementKind{group: tg.Name, version: placeJob.Version, hint: hintName}
+			quotaReached := s.ctx.Eligibility().QuotaLimitReached() != ""
+			retryNodes, try := s.failures.nodesToTry(kind, hintSoft, missing, needsMoreThanNode(placeJob, tg) || quotaReached)
+			if !try {
+				s.coalesceFailedPlacement(tg)
 				selects.failed(tg.Name)
+				if prev := missing.PreviousAllocation(); missing.IsRescheduling() && prev != nil {
+					s.keepUnplacedReschedule(prev, tg.Name)
+				}
 				continue
 			}
 
@@ -706,6 +777,10 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			// Compute penalty nodes for rescheduled allocs
 			selectOptions := getSelectOptions(prevAllocation, preferredNode)
 			selectOptions.AllocName = missing.Name()
+			selectOptions.Nodes, err = s.readyNodes(retryNodes, placeJob)
+			if err != nil {
+				return err
+			}
 			selectOptions.NodeFilter, selectOptions.NodeFilterName = hintFilter, hintName
 			option := s.selectNextOption(tg, selectOptions)
 
@@ -826,6 +901,10 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 
 				// Track the placement
 				s.plan.AppendAlloc(alloc, downgradedJob)
+				if stopPrevAlloc {
+					s.dropUnknown(prevAllocation)
+				}
+				s.failures.addPlaced(alloc, missing)
 				selects.placed(tg.Name)
 
 			} else {
@@ -833,8 +912,16 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				s.ctx.Metrics().ExhaustResources(tg)
 
 				// Track the fact that we didn't find a placement
-				s.ctx.Eligibility().SetFailed(placedJob)
-				s.recordFailedPlacement(tg, s.ctx.Metrics(), hintName)
+				s.ctx.Eligibility().SetFailed(placeJob)
+				kind.hint = hintName
+				metrics := s.ctx.Metrics()
+				filtered := metrics.NodesFiltered > 0 || len(metrics.QuotaExhausted) > 0
+				s.failures.addFailed(kind, missing, retryNodes == nil, filtered)
+				if retryNodes == nil {
+					s.recordFailedPlacement(tg, s.ctx.Metrics(), hintName)
+				} else {
+					s.coalesceFailedPlacement(tg)
+				}
 				selects.failed(tg.Name)
 
 				// If we weren't able to find a replacement for the allocation, back
@@ -854,22 +941,23 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 	return nil
 }
 
-// coalescesFailure reports whether a placement with the migrate hint hint is
-// counted into the recorded failure of its group, whose placement had the
-// hint failedHint, without being tried (Norca). A failure without a hint
-// holds every placement of the group. A failure under a hint says nothing
-// about the other nodes, so it holds only the placements with the same hint;
-// the other ones are tried, and so is one whose hint is soft: it may be placed
-// on the other nodes.
-func coalescesFailure(failedHint, hint string, soft bool) bool {
-	return failedHint == "" || (failedHint == hint && !soft)
+// dropUnknown takes the change of an allocation to unknown out of the plan, which
+// stops the allocation: applied after the stop, it would undo it (Norca).
+func (s *GenericScheduler) dropUnknown(stopped *structs.Allocation) {
+	updates := slices.DeleteFunc(s.plan.NodeAllocation[stopped.NodeID], func(a *structs.Allocation) bool {
+		return a.ID == stopped.ID && a.ClientStatus == structs.AllocClientStatusUnknown
+	})
+	if len(updates) > 0 {
+		s.plan.NodeAllocation[stopped.NodeID] = updates
+	} else {
+		delete(s.plan.NodeAllocation, stopped.NodeID)
+	}
 }
 
-// recordFailedPlacement records that a placement of tg with the migrate hint
-// hint ("" for none) found no node; metric is the metric of the placement
-// (Norca). The first failure of a group stays, and the ones after it count
-// as its coalesced failures, except that a failure without a hint replaces
-// one under a hint: it is the more general one.
+// recordFailedPlacement records that a placement of tg found no node; metric is
+// the metric of the placement (Norca). The first failure of a group stays, and
+// the ones after it count as its coalesced failures, except that a failure
+// without a migrate hint replaces one under a hint: it is the more general one.
 func (s *GenericScheduler) recordFailedPlacement(tg *structs.TaskGroup, metric *structs.AllocMetric, hint string) {
 	if s.failedTGAllocs == nil {
 		s.failedTGAllocs = make(map[string]*structs.AllocMetric)
@@ -877,12 +965,9 @@ func (s *GenericScheduler) recordFailedPlacement(tg *structs.TaskGroup, metric *
 	if s.failedTGHints == nil {
 		s.failedTGHints = make(map[string]string)
 	}
-
 	if recorded, ok := s.failedTGAllocs[tg.Name]; ok {
-		// Only a failure under a hint lets a later placement be tried.
-		if hint != "" {
-			recorded.CoalescedFailures += 1
-			recorded.ExhaustResources(tg)
+		if hint != "" || s.failedTGHints[tg.Name] == "" {
+			s.coalesceFailedPlacement(tg)
 			return
 		}
 		metric.CoalescedFailures += recorded.CoalescedFailures + 1
@@ -890,6 +975,14 @@ func (s *GenericScheduler) recordFailedPlacement(tg *structs.TaskGroup, metric *
 
 	s.failedTGAllocs[tg.Name] = metric
 	s.failedTGHints[tg.Name] = hint
+}
+
+// coalesceFailedPlacement counts a placement of tg that found no node into the
+// failure that is recorded for the group.
+func (s *GenericScheduler) coalesceFailedPlacement(tg *structs.TaskGroup) {
+	recorded := s.failedTGAllocs[tg.Name]
+	recorded.CoalescedFailures += 1
+	recorded.ExhaustResources(tg)
 }
 
 // keepUnplacedReschedule takes the stop of a failed allocation out of the
@@ -942,6 +1035,25 @@ func (s *GenericScheduler) setNodes(job *structs.Job) ([]*structs.Node, map[stri
 
 	s.stack.SetNodes(nodes)
 	return nodes, byDC, nil
+}
+
+// readyNodes returns those of the nodes with the given IDs that setNodes would
+// take for the job, in the order of ids. It returns nil only for nil.
+func (s *GenericScheduler) readyNodes(ids []string, job *structs.Job) ([]*structs.Node, error) {
+	if ids == nil {
+		return nil, nil
+	}
+	nodes := make([]*structs.Node, 0, len(ids))
+	for _, id := range ids {
+		node, err := s.state.NodeByID(nil, id)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get node %q: %v", id, err)
+		}
+		if node != nil && node.Ready() && nodeServesJob(node, job) {
+			nodes = append(nodes, node)
+		}
+	}
+	return nodes, nil
 }
 
 // needsToSetNodes returns true if jobs a and b changed in a way that requires

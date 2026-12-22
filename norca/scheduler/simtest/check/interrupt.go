@@ -1,0 +1,200 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package check
+
+import (
+	"fmt"
+	"reflect"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// batched is how much earlier than its time a rescheduling may come: those that
+// are due within 5 seconds are made together.
+const batched = 5 * time.Second
+
+// sameVersion returns whether the allocation runs the job as it is.
+func sameVersion(a *structs.Allocation, job *structs.Job) bool {
+	return a.Job.Version == job.Version && a.Job.CreateIndex == job.CreateIndex
+}
+
+// endedAway returns whether the client of the allocation was disconnected and not
+// back yet when the last task ended.
+func endedAway(a *structs.Allocation) bool {
+	away := false
+	for _, s := range a.AllocStates {
+		if !s.Time.After(endedAt(a)) {
+			away = s.Value == "unknown"
+		} else if s.Value == "unknown" {
+			return true
+		}
+	}
+	return away
+}
+
+// endedAt returns when the last task of the allocation ended.
+func endedAt(a *structs.Allocation) time.Time {
+	var at time.Time
+	for _, s := range a.TaskStates {
+		if s.FinishedAt.After(at) {
+			at = s.FinishedAt
+		}
+	}
+	return at
+}
+
+// succeeded returns whether the allocation of a batch job ran to its end.
+func succeeded(a *structs.Allocation) bool {
+	if a.Job.Type != "batch" || a.ClientStatus != "complete" || len(a.TaskStates) == 0 {
+		return false
+	}
+	for _, s := range a.TaskStates {
+		if s.Failed {
+			return false
+		}
+	}
+	return true
+}
+
+// done returns how many allocations of the group are not live and need no
+// replacement: the work of a batch job that is done, and what failed as often
+// as the reschedule block of its version allows. One that gave up stays so in a
+// newer version with the same tasks, whatever that one allows, also when the job was purged in between.
+func (c *Cluster) done(job *structs.Job, tg *structs.TaskGroup) (finished, gaveUp int) {
+	for _, a := range c.Allocs {
+		if a.Namespace != job.Namespace || a.JobID != job.ID || a.TaskGroup != tg.Name {
+			continue
+		}
+		same := sameVersion(a, job)
+		old := groupOf(a.Job, tg.Name)
+		if !same && (old == nil || !reflect.DeepEqual(old.Tasks, tg.Tasks)) {
+			continue
+		}
+		switch {
+		case succeeded(a):
+			if !same {
+				continue
+			}
+			finished++
+		case a.ClientStatus == "failed" && a.DesiredStatus == "run" && a.NextAllocation == "" && !old.ReschedulePolicy.Unlimited:
+			gaveUp++
+		}
+	}
+	return finished, gaveUp
+}
+
+// heldUntil returns until when no other allocation may take the place of a lost
+// one: its client may run it for the time of stop_after_client_disconnect, and
+// then has the kill timeout to end it.
+func (c *Cluster) heldUntil(a *structs.Allocation) time.Time {
+	tg, lost := groupOf(a.Job, a.TaskGroup), c.Lost[a.ID].Time
+	if a.ClientStatus != "lost" || lost.IsZero() || tg == nil || tg.StopAfterClientDisconnect == nil {
+		return time.Time{}
+	}
+	kill := 5 * time.Second
+	for _, t := range tg.Tasks {
+		kill = max(kill, t.KillTimeout)
+	}
+	return lost.Add(*tg.StopAfterClientDisconnect + kill)
+}
+
+// Places checks the new allocations of one plan of a service or batch job: a
+// group gets none when the allocations that are known to run, those that did
+// their work and the places that are held for a client that may still run a lost
+// one are the count already. One that takes the place of another in the same plan
+// is no more than before.
+func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation {
+	if job == nil || job.Stop || perNode(job) {
+		return nil
+	}
+	had := make(map[string]bool, len(before.Allocs))
+	for _, a := range before.Allocs {
+		had[a.ID] = true
+	}
+	// One evaluation comes for several that were lost within a second
+	holds := map[string]bool{}
+	for _, a := range after.Allocs {
+		holds[a.ID] = a.NextAllocation == "" && after.heldUntil(a).After(now.Add(time.Second))
+	}
+	count := func(c *Cluster, tg *structs.TaskGroup) (placed, running, held int) {
+		for _, a := range c.Allocs {
+			if a.Namespace != job.Namespace || a.JobID != job.ID || a.TaskGroup != tg.Name {
+				continue
+			}
+			if !had[a.ID] {
+				placed++
+			}
+			// One that failed has its place until it is replaced
+			failed := c == before && a.ClientStatus == "failed" && a.DesiredStatus == "run" && a.NextAllocation == ""
+			if Live(a) && a.ClientStatus != "unknown" || failed {
+				running++
+			} else if holds[a.ID] && int(a.Index()) < tg.Count {
+				held++
+			}
+		}
+		return placed, running, held
+	}
+	var out []Violation
+	for _, tg := range job.TaskGroups {
+		_, ran, waited := count(before, tg)
+		placed, running, held := count(after, tg)
+		finished, _ := after.done(job, tg)
+		if placed > 0 && running+finished+held > tg.Count && (held == 0 || running+held > ran+waited) {
+			out = append(out, Violation{Rule: RuleCount, Check: "places", Namespace: job.Namespace, Job: job.ID, Group: tg.Name,
+				Detail: fmt.Sprintf("%d placed, now %d run, %d finished and %d places are held, the count is %d", placed, running, finished, held, tg.Count)})
+		}
+	}
+	return out
+}
+
+// Replacements checks the time of each replacement: a lost allocation is not
+// replaced while its client may run it, one that did its work is not replaced,
+// and one that failed is when the reschedule block allows it. What failed while
+// its client was disconnected is left out, because the documentation does not
+// say from when on its delay counts.
+func Replacements(c *Cluster) []Violation {
+	byID := make(map[string]*structs.Allocation, len(c.Allocs))
+	for _, a := range c.Allocs {
+		byID[a.ID] = a
+	}
+	var out []Violation
+	for _, a := range c.Allocs {
+		old := byID[a.PreviousAllocation]
+		if old == nil {
+			continue
+		}
+		add := func(check, format string, args ...any) {
+			out = append(out, Violation{Rule: RuleCount, Check: check, Namespace: a.Namespace, Job: a.JobID, Group: a.TaskGroup,
+				Alloc: a.Name, Detail: fmt.Sprintf(format, args...)})
+		}
+		created := time.Unix(0, a.CreateTime)
+		// One that was replaced before it was lost is held by nobody
+		if until := c.heldUntil(old); created.Before(until) && a.CreateIndex >= c.Lost[old.ID].Index {
+			add("held", "its lost predecessor is replaced %s before its client has stopped it", until.Sub(created))
+		}
+		if !sameVersion(old, a.Job) {
+			continue
+		}
+		if succeeded(old) {
+			add("rerun", "its predecessor did the work already")
+		}
+		if old.ClientStatus != "failed" || endedAway(old) {
+			continue
+		}
+		// It was replaced while its client was away, and failed after the return
+		if _, returned := old.LastReconnect(); returned && created.Before(endedAt(old)) {
+			continue
+		}
+		policy := groupOf(old.Job, old.TaskGroup).ReschedulePolicy
+		if !policy.Unlimited && policy.Attempts == 0 {
+			add("reschedule", "its predecessor failed, and rescheduling is disabled")
+			continue
+		}
+		if due := endedAt(old).Add(policy.Delay - batched); created.Before(due) {
+			add("reschedule", "it is rescheduled %s after the failure, the delay is %s", created.Sub(endedAt(old)), policy.Delay)
+		}
+	}
+	return out
+}

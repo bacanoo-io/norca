@@ -41,12 +41,21 @@ func TestGenerate(t *testing.T) {
 		must.Between(t, cfg.Nodes[0], nodes, cfg.Nodes[1]+cfg.Events)
 		must.LessEq(t, cfg.Jobs[1], len(jobs))
 	}
+	for seed := range uint64(100) {
+		for _, e := range Generate(seed, InterruptConfig()).Events {
+			kinds[e.Kind]++
+			if e.Job != nil {
+				countFeatures(features, e.Job)
+			}
+		}
+	}
 	for kind := range handlers {
 		must.Positive(t, kinds[kind], must.Sprintf("no event %s", kind))
 	}
 	for _, name := range []string{
 		"cores", "devices", "static port", "dynamic port", "disk", "sidecar", "constraint", "affinity", "even spread", "target spread",
 		"distinct_hosts", "distinct_property", "separate", "colocate", "preferred", "update", "reschedule", "pool", "quota",
+		"max_client_disconnect", "stop_after_client_disconnect", "update with a disconnect rule",
 		"service", "batch", "system", "sysbatch", "groups",
 	} {
 		must.Positive(t, features[name], must.Sprintf("no job with %s", name))
@@ -72,6 +81,9 @@ func countFeatures(n map[string]int, j *JobSpec) {
 		add("colocate", len(g.Colocate) > 0)
 		add("update", g.Update != nil)
 		add("reschedule", g.Reschedule != nil)
+		add("update with a disconnect rule", g.Update != nil && (g.MaxDisconnect != 0 || g.StopAfter != 0))
+		add("max_client_disconnect", g.MaxDisconnect != 0)
+		add("stop_after_client_disconnect", g.StopAfter != 0)
 		for _, r := range append(g.Separate, g.Colocate...) {
 			add("preferred", r.Weight != 0)
 		}

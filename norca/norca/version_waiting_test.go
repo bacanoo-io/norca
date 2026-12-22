@@ -21,10 +21,19 @@ import (
 
 // TestJob_EarlierVersionWaitsAndIsPlaced runs a server: the version 0 of a job needs the
 // zone z0, the version 1 the zone z1. The evaluation that places the canary of the
-// version 1 also has to reschedule a failed allocation of the version 0, while z0 is full.
-// That one is placed again as soon as there is room in z0, without a promotion.
+// version 1 also has to replace a failed or a lost allocation of the version 0, while z0
+// is full. That one is placed again as soon as there is room in z0, without a promotion.
 func TestJob_EarlierVersionWaitsAndIsPlaced(t *testing.T) {
 	ci.Parallel(t)
+	for _, status := range []string{structs.AllocClientStatusFailed, structs.AllocClientStatusLost} {
+		t.Run(status, func(t *testing.T) {
+			ci.Parallel(t)
+			testEarlierVersionWaitsAndIsPlaced(t, status)
+		})
+	}
+}
+
+func testEarlierVersionWaitsAndIsPlaced(t *testing.T, status string) {
 	s, cleanup := TestServer(t, func(c *Config) { c.HeartbeatGrace = time.Hour })
 	defer cleanup()
 	codec := rpcClient(t, s)
@@ -33,9 +42,12 @@ func TestJob_EarlierVersionWaitsAndIsPlaced(t *testing.T) {
 
 	// The indexes are below those of the server, so that its deployment is the latest
 	var nodes []*structs.Node
-	for i, zone := range []string{"z0", "z1"} {
+	for i, zone := range []string{"z0", "z1", "z0"} {
 		node := mock.Node()
 		node.Meta["zone"] = zone
+		if i == 2 {
+			node.Status = structs.NodeStatusDown
+		}
 		must.NoError(t, node.ComputeClass())
 		must.NoError(t, st.UpsertNode(structs.MsgTypeTestSetup, uint64(1+i), node))
 		nodes = append(nodes, node)
@@ -78,15 +90,18 @@ func TestJob_EarlierVersionWaitsAndIsPlaced(t *testing.T) {
 	job1 := version(7, "z1")
 	must.Eq(t, uint64(1), job1.Version)
 
-	failed := running(job0, nodes[0], 500)
-	failed.ClientStatus = structs.AllocClientStatusFailed
-	failed.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, Failed: true, FinishedAt: time.Now().Add(-time.Hour)}}
+	// The scheduler makes the one on the node that is down lost
+	gone := running(job0, nodes[2], 500)
+	if status == structs.AllocClientStatusFailed {
+		gone.NodeID, gone.ClientStatus = nodes[0].ID, status
+		gone.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, Failed: true, FinishedAt: time.Now().Add(-time.Hour)}}
+	}
 	kept := running(job0, nodes[0], 500)
 	kept.Name = structs.AllocName(job0.ID, "web", 1)
-	for _, a := range []*structs.Allocation{failed, kept} {
+	for _, a := range []*structs.Allocation{gone, kept} {
 		a.DeploymentID, a.DeploymentStatus = d0.ID, &structs.AllocDeploymentStatus{Healthy: pointer.Of(true)}
 	}
-	must.NoError(t, st.UpsertAllocs(structs.MsgTypeTestSetup, 9, []*structs.Allocation{blocker, failed, kept}))
+	must.NoError(t, st.UpsertAllocs(structs.MsgTypeTestSetup, 9, []*structs.Allocation{blocker, gone, kept}))
 
 	var resp structs.JobRegisterResponse
 	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Evaluate", &structs.JobEvaluateRequest{
@@ -113,6 +128,11 @@ func TestJob_EarlierVersionWaitsAndIsPlaced(t *testing.T) {
 		})))
 	}
 	until("no evaluation waits", func(_ []*structs.Allocation, evals []*structs.Evaluation) bool {
+		stored, err := st.AllocByID(nil, gone.ID)
+		must.NoError(t, err)
+		if stored.ClientStatus != status {
+			return false
+		}
 		for _, e := range evals {
 			if e.Status == structs.EvalStatusBlocked {
 				must.Eq(t, map[string]bool{nodes[0].ComputedClass: true, nodes[1].ComputedClass: false}, e.ClassEligibility)
@@ -129,7 +149,7 @@ func TestJob_EarlierVersionWaitsAndIsPlaced(t *testing.T) {
 		Alloc: []*structs.Allocation{done}, WriteRequest: structs.WriteRequest{Region: "global", AuthToken: nodes[0].SecretID}}, &out))
 	until("the allocation of version 0 is not back", func(allocs []*structs.Allocation, _ []*structs.Evaluation) bool {
 		for _, a := range allocs {
-			if a.PreviousAllocation == failed.ID {
+			if a.PreviousAllocation == gone.ID {
 				return a.NodeID == nodes[0].ID && a.Job.Version == 0
 			}
 		}

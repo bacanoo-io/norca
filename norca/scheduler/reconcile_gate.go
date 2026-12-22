@@ -105,6 +105,56 @@ func (a *allocReconciler) outdated(alloc *structs.Allocation) bool {
 		(alloc.Job.Version < a.job.Version || alloc.Job.CreateIndex < a.job.CreateIndex)
 }
 
+// previousJob returns the version of the job that runs in all while the gate
+// holds: the newest one before the job. It is nil when there is none.
+func (a *allocReconciler) previousJob(all allocSet) *structs.Job {
+	var previous *structs.Job
+	for _, alloc := range all.nameOrder() {
+		if alloc.Job.CreateIndex == a.job.CreateIndex && alloc.Job.JobModifyIndex < a.job.JobModifyIndex &&
+			(previous == nil || alloc.Job.JobModifyIndex > previous.JobModifyIndex) {
+			previous = alloc.Job
+		}
+	}
+	return previous
+}
+
+// runningCount returns how many allocations the group has now. While the gate
+// holds a lower count, the version before runs with its own.
+func (a *allocReconciler) runningCount(group *structs.TaskGroup, all allocSet) int {
+	if !a.gateHold {
+		return group.Count
+	}
+	if previous := a.previousJob(all); previous != nil {
+		if tg := previous.LookupTaskGroup(group.Name); tg != nil {
+			return max(group.Count, tg.Count)
+		}
+	}
+	return group.Count
+}
+
+// computeRemovedGroup reconciles a group that the job has no more, while the gate
+// holds: the version before keeps running with it, so what is lost, failed or
+// migrates is replaced. Nothing is updated, and the group gets no state in the
+// deployment.
+func (a *allocReconciler) computeRemovedGroup(groupName string, all allocSet, desiredChanges *structs.DesiredUpdates) {
+	previous := a.previousJob(all)
+	if previous == nil || previous.LookupTaskGroup(groupName) == nil {
+		desiredChanges.Ignore += uint64(len(all))
+		return
+	}
+	d := *a.deployment
+	d.TaskGroups = map[string]*structs.DeploymentState{groupName: {}}
+	removed := *a
+	removed.deployment = &d
+	removed.allocUpdateFn = allocUpdateFnKeep
+	removed.computeTaskGroup(previous.LookupTaskGroup(groupName), all, desiredChanges)
+}
+
+// allocUpdateFnKeep leaves every allocation as it is.
+func allocUpdateFnKeep(*structs.Allocation, *structs.Job, *structs.TaskGroup) (ignore, destructive bool, updated *structs.Allocation) {
+	return true, false, nil
+}
+
 // keepPreviousVersions marks the replacements among places to keep the job
 // version of the allocation they replace. A placement that replaces nothing
 // is not placed while the gate holds.

@@ -1,0 +1,110 @@
+{
+  "Seed": 719833034208,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node9",
+        "DC": "",
+        "CPU": 2698,
+        "MemoryMB": 3072,
+        "DiskMB": 1000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app2",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 256
+              },
+              {
+                "Name": "side",
+                "Hook": "poststart",
+                "CPU": 400,
+                "MemoryMB": 300
+              }
+            ],
+            "DynamicPorts": 2,
+            "Reschedule": {
+              "Delay": 0,
+              "Function": "",
+              "Off": true
+            },
+            "MaxDisconnect": 60000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job0",
+      "Group": "g1",
+      "Count": 7,
+      "Hold": true,
+      "Workers": 4
+    },
+    {
+      "Kind": "node-cordon",
+      "Name": "node2"
+    },
+    {
+      "Kind": "clients",
+      "Share": 60
+    },
+    {
+      "Kind": "alloc-fail",
+      "Share": 100
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app2",
+        "Rev": 2,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 256
+              },
+              {
+                "Name": "side",
+                "Hook": "poststart",
+                "CPU": 400,
+                "MemoryMB": 300
+              }
+            ],
+            "DynamicPorts": 2,
+            "Reschedule": {
+              "Delay": 0,
+              "Function": "",
+              "Off": true
+            },
+            "MaxDisconnect": 60000000000
+          }
+        ]
+      },
+      "Workers": 2
+    }
+  ]
+}

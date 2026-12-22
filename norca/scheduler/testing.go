@@ -140,7 +140,9 @@ func (h *Harness) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, State, er
 		stoppedAllocDiffs := make([]*structs.AllocationDiff, 0, len(result.NodeUpdate))
 		for _, updateList := range plan.NodeUpdate {
 			for _, stoppedAlloc := range updateList {
-				stoppedAllocDiffs = append(stoppedAllocDiffs, stoppedAlloc.AllocationDiff())
+				allocDiff := *stoppedAlloc.AllocationDiff()
+				allocDiff.ModifyTime = now
+				stoppedAllocDiffs = append(stoppedAllocDiffs, &allocDiff)
 			}
 		}
 		req.AllocsStopped = stoppedAllocDiffs

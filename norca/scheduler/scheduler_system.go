@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper/telemetry"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
@@ -27,6 +28,11 @@ const (
 	// maxSysBatchScheduleAttempts is used to limit the number of times we will
 	// attempt to schedule if we continue to hit conflicts for sysbatch jobs.
 	maxSysBatchScheduleAttempts = 2
+
+	// outOfTriesWait is how long the evaluation waits that goes on for one
+	// that ran out of tries. It is the time after which the servers try the
+	// evaluations of the other schedulers again that ran out of tries.
+	outOfTriesWait = time.Minute
 )
 
 // SystemScheduler is used for 'system' and 'sysbatch' jobs. This scheduler is
@@ -40,12 +46,14 @@ type SystemScheduler struct {
 	planner  Planner
 	sysbatch bool
 
-	eval       *structs.Evaluation
-	job        *structs.Job
-	plan       *structs.Plan
-	planResult *structs.PlanResult
-	ctx        *EvalContext
-	stack      *SystemStack
+	eval  *structs.Evaluation
+	job   *structs.Job
+	plan  *structs.Plan
+	ctx   *EvalContext
+	stack *SystemStack
+
+	// progress is whether the last plan changed the state.
+	progress bool
 
 	nodes         []*structs.Node
 	notReadyNodes map[string]struct{}
@@ -119,9 +127,24 @@ func (s *SystemScheduler) Process(eval *structs.Evaluation) (err error) {
 	}
 
 	// Retry up to the maxSystemScheduleAttempts and reset if progress is made.
-	progress := func() bool { return progressMade(s.planResult) }
+	progressed := false
+	progress := func() bool {
+		progressed = progressed || s.progress
+		return s.progress
+	}
 	if err := retryMax(limit, s.process, progress); err != nil {
 		if statusErr, ok := err.(*SetStatusError); ok {
+			// (Norca) An evaluation that came forward and ran out of tries
+			// leaves work to do, and no blocked evaluation waits for it.
+			// Another one goes on after a while; each needs progress of its
+			// own to make the next one, so they come to an end.
+			if progressed && s.nextEval == nil {
+				s.nextEval = s.eval.CreateFailedFollowUpEval(outOfTriesWait)
+				if err := s.planner.CreateEval(s.nextEval); err != nil {
+					s.logger.Error("failed to make next eval after the last try", "error", err)
+					return err
+				}
+			}
 			return setStatus(s.logger, s.planner, s.eval, s.nextEval, nil, s.failedTGAllocs, statusErr.EvalStatus, err.Error(),
 				s.queuedAllocs, "")
 		}
@@ -202,15 +225,19 @@ func (s *SystemScheduler) process() (bool, error) {
 	}
 
 	// Submit the plan
-	result, newState, err := s.planner.SubmitPlan(s.plan)
-	s.planResult = result
+	changes, err := changesOf(s.state, s.plan)
 	if err != nil {
 		return false, err
 	}
+	result, newState, err := s.planner.SubmitPlan(s.plan)
+	if err != nil {
+		return false, err
+	}
+	s.progress = changes.progressMade(result)
 
 	// Decrement the number of allocations pending per task group based on the
 	// number of allocations successfully placed
-	adjustQueuedAllocations(s.logger, result, s.queuedAllocs)
+	changes.adjustQueuedAllocations(s.logger, result, s.queuedAllocs)
 
 	// If we got a state refresh, try again since we have stale data
 	if newState != nil {
@@ -268,10 +295,20 @@ func (s *SystemScheduler) computeJobAllocs() error {
 
 	// Update the allocations which are in pending/running state on tainted
 	// nodes to lost.
-	updateNonTerminalAllocsToLost(s.plan, tainted, allocs)
+	updateNonTerminalAllocsToLost(s.plan, tainted, allocs, time.Time{})
 
 	// Split out terminal allocations
 	live, term := structs.SplitTerminalAllocs(allocs)
+
+	// The limit of a rolling update or of a quota may leave some of the nodes
+	// for later. Which ones is random, so that nodes on which nothing can be
+	// done do not hold up the others for good, but the same evaluation of the
+	// same state always takes the same ones.
+	index, err := s.state.LatestIndex()
+	if err != nil {
+		return fmt.Errorf("failed to get the index of the state: %v", err)
+	}
+	shuffleNodes(s.plan, index, s.nodes)
 
 	// Diff the required and existing allocations
 	diff := diffSystemAllocs(s.job, s.nodes, s.notReadyNodes, tainted, live, term,

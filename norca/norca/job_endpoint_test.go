@@ -3297,6 +3297,42 @@ func TestJobEndpoint_Evaluate(t *testing.T) {
 	}
 }
 
+// A failed allocation whose client was away once names the replacement that was
+// stopped when the client came back. It is rescheduled by force like any other,
+// one with a newer replacement is not.
+func TestJobEndpoint_ForceRescheduleEvaluate_AfterReturn(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+
+	job := mock.Job()
+	must.NoError(t, s.State().UpsertJob(structs.MsgTypeTestSetup, 1000, nil, job))
+	now := time.Now()
+	failed := func(replacedAt time.Time) []*structs.Allocation {
+		a, next := mock.Alloc(), mock.Alloc()
+		a.Job, a.JobID, next.Job, next.JobID = job, job.ID, job, job.ID
+		a.ClientStatus, a.NextAllocation = structs.AllocClientStatusFailed, next.ID
+		a.AllocStates = []*structs.AllocState{
+			{Field: structs.AllocStateFieldClientStatus, Value: structs.AllocClientStatusUnknown, Time: now.Add(-time.Hour)},
+			{Field: structs.AllocStateFieldClientStatus, Value: structs.AllocClientStatusRunning, Time: now.Add(-30 * time.Minute)},
+		}
+		next.CreateTime = replacedAt.UnixNano()
+		return []*structs.Allocation{a, next}
+	}
+	waits, replaced := failed(now.Add(-50*time.Minute)), failed(now.Add(-10*time.Minute))
+	must.NoError(t, s.State().UpsertAllocs(structs.MsgTypeTestSetup, 1001, append(waits, replaced...)))
+
+	must.NoError(t, s.RPC("Job.Evaluate", &structs.JobEvaluateRequest{JobID: job.ID,
+		EvalOptions:  structs.EvalOptions{ForceReschedule: true},
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, new(structs.JobRegisterResponse)))
+	for a, want := range map[*structs.Allocation]bool{waits[0]: true, replaced[0]: false} {
+		stored, err := s.State().AllocByID(nil, a.ID)
+		must.NoError(t, err)
+		must.Eq(t, want, stored.DesiredTransition.ShouldForceReschedule())
+	}
+}
+
 func TestJobEndpoint_ForceRescheduleEvaluate(t *testing.T) {
 	ci.Parallel(t)
 	require := require.New(t)

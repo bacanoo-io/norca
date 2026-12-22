@@ -810,7 +810,7 @@ func TestServiceSched_Gate_FirstEvaluation(t *testing.T) {
 
 		{name: "disconnecting, replaced later", setup: all(keepsDisconnected(time.Hour), rescheduleAfter(10*time.Minute)), disconnect: web0},
 		{name: "disconnecting, replaced now", setup: all(keepsDisconnected(time.Hour), rescheduleAfter(0)), disconnect: web0, replaced: web0},
-		{name: "disconnected", setup: keepsDisconnected(time.Hour), allocs: unknown, disconnect: web0},
+		{name: "disconnected", setup: all(keepsDisconnected(time.Hour), rescheduleAfter(10*time.Minute)), allocs: unknown, disconnect: web0},
 		{name: "disconnected, expired", setup: keepsDisconnected(time.Second), allocs: unknown, disconnect: web0, replaced: web0, stopped: web0},
 		{name: "reconnecting", setup: keepsDisconnected(time.Hour), allocs: reconnecting},
 		{name: "reconnecting, in-place change", setup: keepsDisconnected(time.Hour), allocs: reconnecting, change: inplaceChange},

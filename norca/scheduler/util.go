@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/rand"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -87,13 +88,21 @@ func readyNodesInDCsAndPool(state State, dcs []string, pool string) ([]*structs.
 	return out, notReady, dcMap, nil
 }
 
+// maxAttemptsFactor times the attempts of a scheduler is the number of plans
+// one evaluation submits at most, also when each of them makes progress. An
+// evaluation with that many plans does not come to an end by itself: without a
+// limit it would keep its worker and write a plan result in each round.
+const maxAttemptsFactor = 10
+
 // retryMax is used to retry a callback until it returns success or
 // a maximum number of attempts is reached. An optional reset function may be
 // passed which is called after each failed iteration. If the reset function is
-// set and returns true, the number of attempts is reset back to max.
+// set and returns true, the number of attempts is reset back to max. However
+// often it does, the callback runs at most max*maxAttemptsFactor times.
 func retryMax(max int, cb func() (bool, error), reset func() bool) error {
-	attempts := 0
-	for attempts < max {
+	attempts, total := 0, 0
+	for attempts < max && total < max*maxAttemptsFactor {
+		total++
 		done, err := cb()
 		if err != nil {
 			return err
@@ -109,18 +118,77 @@ func retryMax(max int, cb func() (bool, error), reset func() bool) error {
 			attempts++
 		}
 	}
+	reached := max
+	if attempts < max {
+		reached = total
+	}
 	return &SetStatusError{
-		Err:        fmt.Errorf("maximum attempts reached (%d)", max),
+		Err:        fmt.Errorf("maximum attempts reached (%d)", reached),
 		EvalStatus: structs.EvalStatusFailed,
 	}
 }
 
-// progressMade checks to see if the plan result made allocations or updates.
-// If the result is nil, false is returned.
-func progressMade(result *structs.PlanResult) bool {
-	return result != nil && (len(result.NodeUpdate) != 0 ||
-		len(result.NodeAllocation) != 0 || result.Deployment != nil ||
-		len(result.DeploymentUpdates) != 0)
+// planChanges holds what a plan changes in the state it was made on. It is
+// taken before the plan is submitted: some planners apply the plan to that very
+// state.
+type planChanges struct {
+	// created holds the IDs of the allocations that are new. The indexes of
+	// an allocation do not tell: one that never changed has the same create
+	// and modify index.
+	created map[string]struct{}
+
+	// stopped holds the IDs of the allocations the plan stops, without those
+	// that are stopped already.
+	stopped map[string]struct{}
+}
+
+// changesOf returns what the plan changes in the state.
+func changesOf(state State, plan *structs.Plan) (planChanges, error) {
+	changes := planChanges{created: make(map[string]struct{}), stopped: make(map[string]struct{})}
+	for _, allocs := range plan.NodeAllocation {
+		for _, alloc := range allocs {
+			existing, err := state.AllocByID(nil, alloc.ID)
+			if err != nil {
+				return changes, fmt.Errorf("failed to look up allocation %q: %v", alloc.ID, err)
+			}
+			if existing == nil {
+				changes.created[alloc.ID] = struct{}{}
+			}
+		}
+	}
+	for _, allocs := range plan.NodeUpdate {
+		for _, stop := range allocs {
+			existing, err := state.AllocByID(nil, stop.ID)
+			if err != nil {
+				return changes, fmt.Errorf("failed to look up allocation %q: %v", stop.ID, err)
+			}
+			if existing != nil && (!existing.ServerTerminalStatus() ||
+				stop.ClientStatus != "" && stop.ClientStatus != existing.ClientStatus) {
+				changes.stopped[stop.ID] = struct{}{}
+			}
+		}
+	}
+	return changes, nil
+}
+
+// progressMade checks to see if the plan result made allocations or updates: a
+// stop of what is stopped already is no progress. If the result is nil, false
+// is returned.
+func (c planChanges) progressMade(result *structs.PlanResult) bool {
+	if result == nil {
+		return false
+	}
+	if len(result.NodeAllocation) != 0 || result.Deployment != nil || len(result.DeploymentUpdates) != 0 {
+		return true
+	}
+	for _, allocs := range result.NodeUpdate {
+		for _, stop := range allocs {
+			if _, ok := c.stopped[stop.ID]; ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // taintedNodes is used to scan the allocations and then check if the
@@ -862,22 +930,17 @@ func desiredUpdates(diff *diffResult, inplaceUpdates,
 }
 
 // adjustQueuedAllocations decrements the number of allocations pending per task
-// group based on the number of allocations successfully placed
-func adjustQueuedAllocations(logger log.Logger, result *structs.PlanResult, queuedAllocs map[string]int) {
+// group based on the number of allocations successfully placed.
+func (c planChanges) adjustQueuedAllocations(logger log.Logger, result *structs.PlanResult, queuedAllocs map[string]int) {
 	if result == nil {
 		return
 	}
 
 	for _, allocations := range result.NodeAllocation {
 		for _, allocation := range allocations {
-			// Ensure that the allocation is newly created. We check that
-			// the CreateIndex is equal to the ModifyIndex in order to check
-			// that the allocation was just created. We do not check that
-			// the CreateIndex is equal to the results AllocIndex because
-			// the allocations we get back have gone through the planner's
-			// optimistic snapshot and thus their indexes may not be
-			// correct, but they will be consistent.
-			if allocation.CreateIndex != allocation.ModifyIndex {
+			// Ensure that the allocation is newly created: a plan holds
+			// updates of existing allocations too.
+			if _, ok := c.created[allocation.ID]; !ok {
 				continue
 			}
 
@@ -890,28 +953,51 @@ func adjustQueuedAllocations(logger log.Logger, result *structs.PlanResult, queu
 	}
 }
 
-// updateNonTerminalAllocsToLost updates the allocations which are in pending/running state
-// on tainted node to lost, but only for allocs already DesiredStatus stop or evict
-func updateNonTerminalAllocsToLost(plan *structs.Plan, tainted map[string]*structs.Node, allocs []*structs.Allocation) {
+// updateNonTerminalAllocsToLost updates the allocations which are in
+// pending/running/unknown state on tainted node to lost, but only for allocs
+// already DesiredStatus stop or evict. On a disconnected node those that ran with
+// max_client_disconnect stay as they are until that time is over at now.
+// (Norca) Those that the plan has already are left out.
+func updateNonTerminalAllocsToLost(plan *structs.Plan, tainted map[string]*structs.Node, allocs []*structs.Allocation, now time.Time) {
 	for _, alloc := range allocs {
-		node, ok := tainted[alloc.NodeID]
-		if !ok {
-			continue
-		}
-
-		// Only handle down nodes or nodes that are gone (node == nil)
-		if node != nil && node.Status != structs.NodeStatusDown {
-			continue
-		}
-
-		// If the alloc is already correctly marked lost, we're done
-		if (alloc.DesiredStatus == structs.AllocDesiredStatusStop ||
-			alloc.DesiredStatus == structs.AllocDesiredStatusEvict) &&
-			(alloc.ClientStatus == structs.AllocClientStatusRunning ||
-				alloc.ClientStatus == structs.AllocClientStatusPending) {
+		if stoppedGetsLost(alloc, tainted, now) && !stops(plan, alloc) {
 			plan.AppendStoppedAlloc(alloc, allocLost, structs.AllocClientStatusLost, "")
 		}
 	}
+}
+
+// stops returns whether the plan stops the allocation (Norca).
+func stops(plan *structs.Plan, alloc *structs.Allocation) bool {
+	for _, stop := range plan.NodeUpdate[alloc.NodeID] {
+		if stop.ID == alloc.ID {
+			return true
+		}
+	}
+	return false
+}
+
+// stoppedGetsLost returns whether the allocation was stopped by the servers, and
+// is lost now because its client is gone (Norca).
+func stoppedGetsLost(alloc *structs.Allocation, tainted map[string]*structs.Node, now time.Time) bool {
+	node, ok := tainted[alloc.NodeID]
+	if !ok {
+		return false
+	}
+
+	// Only handle down nodes or nodes that are gone (node == nil), and
+	// (Norca) disconnected ones, which are like down for an allocation
+	// that does not wait for its client, or that did not run yet
+	waits := alloc.SupportsDisconnectedClients(true) && alloc.ClientStatus != structs.AllocClientStatusPending && !alloc.Expired(now)
+	if node != nil && node.Status != structs.NodeStatusDown &&
+		(node.Status != structs.NodeStatusDisconnected || waits) {
+		return false
+	}
+
+	// If the alloc is already correctly marked lost, we're done
+	return alloc.ServerTerminalStatus() &&
+		(alloc.ClientStatus == structs.AllocClientStatusRunning ||
+			alloc.ClientStatus == structs.AllocClientStatusPending ||
+			alloc.ClientStatus == structs.AllocClientStatusUnknown)
 }
 
 // genericAllocUpdateFn is a factory for the scheduler to create an allocUpdateType

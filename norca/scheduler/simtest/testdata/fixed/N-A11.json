@@ -1,0 +1,81 @@
+{
+  "Seed": 371257493264,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "",
+        "CPU": 900,
+        "MemoryMB": 242,
+        "DiskMB": 10
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 20,
+        "App": "app2",
+        "Rev": 1,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 128
+              }
+            ],
+            "DynamicPorts": 1,
+            "MaxDisconnect": 60000000000
+          },
+          {
+            "Name": "g2",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 256
+              }
+            ],
+            "MaxDisconnect": 3600000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "clients",
+      "Share": 100,
+      "Hold": true
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node1"
+    },
+    {
+      "Kind": "node-return",
+      "Name": "node1",
+      "Workers": 4
+    },
+    {
+      "Kind": "clients",
+      "Share": 100
+    },
+    {
+      "Kind": "pass",
+      "Wait": 120000000000,
+      "Hold": true
+    },
+    {
+      "Kind": "alloc-fail",
+      "Share": 50
+    }
+  ]
+}

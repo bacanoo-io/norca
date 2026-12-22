@@ -102,24 +102,21 @@ func TestAllocSet_Review_TaintedSetsArePartition(t *testing.T) {
 
 // rvRandomAllocs returns a random state of a group without a deployment:
 // allocations that run, migrate, are lost or were stopped before, also with
-// the same index. Left out, because an open finding makes the result random
-// or wrong: failed ones (SR5-007, SR5-009), unknown ones (SR5-002, SR5-003),
-// lost ones together with a scale down (SR5-008), and duplicates together
-// with a scale down (SR5-008).
+// the same index. Left out, because an open finding makes the result wrong:
+// failed ones (SR5-007, SR5-009) and unknown ones (SR5-002, SR5-003).
 func rvRandomAllocs(rng *rand.Rand, job *structs.Job) (allocs, lost []*structs.Allocation) {
-	count := job.TaskGroups[0].Count
 	n := rng.Intn(13)
 	index := 0
 	for range n {
 		a := rvAlloc(job, index)
-		if n > count || rng.Intn(6) > 0 {
+		if rng.Intn(6) > 0 {
 			index++
 		}
 		kind := rng.Intn(6)
 		switch {
 		case kind == 0:
 			rvMigrating(a)
-		case kind == 1 && n <= count:
+		case kind == 1:
 			lost = append(lost, a)
 		case kind == 2:
 			a.DesiredStatus = structs.AllocDesiredStatusStop
@@ -168,7 +165,8 @@ func TestReconciler_Review_RandomStatesConverge(t *testing.T) {
 
 // P2 over groups: exchanging the groups of a job changes nothing. The groups
 // have random counts, update blocks and allocations of two versions; in-place
-// updates are left out (SR5-024).
+// updates are left out: which groups a deployment gets after one goes by the
+// order of the groups in the job.
 func TestReconciler_Review_GroupOrder(t *testing.T) {
 	ci.Parallel(t)
 	for run := range int64(200) {

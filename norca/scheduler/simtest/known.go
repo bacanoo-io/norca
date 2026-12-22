@@ -4,8 +4,6 @@
 package simtest
 
 import (
-	"strings"
-
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest/check"
 )
@@ -48,83 +46,25 @@ func (f Finding) explains(s *Sim, v check.Violation) bool {
 func OpenFindings() []Finding {
 	return []Finding{
 		{
-			ID:    "SR0-001",
-			What:  "the reconciler walks groups, lost, rescheduled and surplus allocations in map order",
-			Kinds: []string{check.RuleDeterministic},
-			Applies: func(s *Sim, v check.Violation) bool {
-				job := s.turnJob()
-				if job == nil || perNode(job) {
-					return false
-				}
-				lost, surplus := 0, 0
-				if s.Turn.First != nil {
-					for _, stops := range s.Turn.First.NodeUpdate {
-						for _, stop := range stops {
-							switch {
-							case stop.ClientStatus == structs.AllocClientStatusLost:
-								lost++
-							case strings.HasPrefix(stop.DesiredDescription, "alloc not needed"):
-								surplus++
-							}
-						}
-					}
-				}
-				return len(job.TaskGroups) > 1 || s.hasOldGroups(job) || lost > 1 || surplus > 0
-			},
-		},
-		{
-			ID:    "SR0-002",
-			What:  "the system scheduler walks the nodes and the groups in map order",
-			Kinds: []string{check.RuleDeterministic},
-			Applies: func(s *Sim, v check.Violation) bool {
-				job := s.turnJob()
-				return job != nil && perNode(job) && (len(job.TaskGroups) > 1 || len(s.Cluster().Nodes) > 1)
-			},
-		},
-		{
-			ID:    "SR0-006",
-			What:  "an update in place of an allocation that never changed counts as a placement of a queued one",
-			Kinds: []string{"P5/queued"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				if s.Turn.Plan == nil {
-					return false
-				}
-				for _, allocs := range s.Turn.Plan.NodeAllocation {
-					for _, a := range allocs {
-						if a.TaskGroup == v.Group && a.CreateIndex != 0 && a.CreateIndex == a.ModifyIndex {
-							return true
-						}
-					}
-				}
-				return false
-			},
-		},
-		{
-			ID:    "SR0-008",
-			What:  "the allocations of a removed group are stopped again by every evaluation",
-			Kinds: []string{"P9/stopped-again"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				job := s.turnJob()
-				return job != nil && job.LookupTaskGroup(v.Group) == nil
-			},
-		},
-		{
-			ID:    "SR0-013",
-			What:  "one placement that finds no node keeps the others of its group from being tried",
-			Kinds: []string{"P9/outdated", "P9/unplaced"},
+			ID:    "N-A2",
+			What:  "an update that finds no node keeps its place in max_parallel, and the others that fit are not tried",
+			Kinds: []string{"P9/outdated"},
 			Applies: func(s *Sim, v check.Violation) bool {
 				job := s.Job(v.Job)
 				if job == nil || perNode(job) {
 					return false
 				}
 				tg := job.LookupTaskGroup(v.Group)
+				if tg.Update == nil || tg.Update.MaxParallel <= 0 {
+					return false
+				}
 				live, old := s.Cluster().LiveOf(job.Namespace, job.ID, v.Group), 0
 				for _, a := range live {
 					if a.Job.Version != job.Version {
 						old++
 					}
 				}
-				return old > 0 && old+max(0, tg.Count-len(live)) > 1
+				return old+max(0, tg.Count-len(live)) > tg.Update.MaxParallel
 			},
 		},
 		{
@@ -133,38 +73,9 @@ func OpenFindings() []Finding {
 			Kinds:   []string{"P9/index"},
 			Applies: func(*Sim, check.Violation) bool { return true },
 		},
-		{
-			ID:    "SR0-017",
-			What:  "a changed sysbatch job stops an allocation that ended again, in every evaluation until it is replaced",
-			Kinds: []string{"P9/stopped-again"},
-			Applies: func(s *Sim, _ check.Violation) bool {
-				job := s.turnJob()
-				return job != nil && job.Type == structs.JobTypeSysBatch
-			},
-		},
 	}
 }
 
 func perNode(job *structs.Job) bool {
 	return job.Type == structs.JobTypeSystem || job.Type == structs.JobTypeSysBatch
-}
-
-// turnJob returns the job of the last evaluation as the scheduler saw it.
-func (s *Sim) turnJob() *structs.Job {
-	job, err := s.Turn.Snapshot.JobByID(nil, s.Turn.Eval.Namespace, s.Turn.Eval.JobID)
-	s.must(err)
-	return job
-}
-
-// hasOldGroups says whether the job had allocations of a group that it does
-// not have any more.
-func (s *Sim) hasOldGroups(job *structs.Job) bool {
-	allocs, err := s.Turn.Snapshot.AllocsByJob(nil, job.Namespace, job.ID, true)
-	s.must(err)
-	for _, a := range allocs {
-		if job.LookupTaskGroup(a.TaskGroup) == nil {
-			return true
-		}
-	}
-	return false
 }
