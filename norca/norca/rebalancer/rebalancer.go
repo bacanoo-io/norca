@@ -129,8 +129,8 @@ type Status struct {
 	// Cooldowns are the nodes in their cooldown, by node ID.
 	Cooldowns []Cooldown
 
-	// DatacenterChanges are the replacements that left the datacenter of the
-	// drained node, by drained node and allocation (datacenterChanges).
+	// DatacenterChanges are the allocations the drains of the rebalancer moved
+	// to another datacenter, by drained node and allocation (datacenterChanges).
 	DatacenterChanges []DatacenterChange
 }
 
@@ -925,7 +925,7 @@ func (p *pass) run() error {
 		}
 		p.setView(fresh, snap)
 	}
-	if p.changes, err = datacenterChanges(p.s, p.view.Nodes, p.now); err != nil {
+	if p.changes, err = datacenterChanges(p.s, p.view.Nodes, p.now, datacenterChangeWindow(p.cfg.Interval)); err != nil {
 		return err
 	}
 	if !p.cfg.Enabled {

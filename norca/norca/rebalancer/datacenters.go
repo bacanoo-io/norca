@@ -12,12 +12,18 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
-// datacenterChangeAge is how long after its last change (LastDrain.UpdatedAt,
-// which the completion and a cancel set) a drain that no longer runs is looked
-// at for datacenter changes.
-const datacenterChangeAge = time.Hour
+// minDatacenterChangeWindow is the shortest datacenterChangeWindow.
+const minDatacenterChangeWindow = time.Hour
 
-// DatacenterChange is an allocation of a node the rebalancer drained whose
+// datacenterChangeWindow returns how long after its last change
+// (LastDrain.UpdatedAt, which the completion and a cancel set) a drain that no
+// longer runs is looked at for datacenter changes. It is at least two intervals
+// of the loop, so that a pass after the end of a drain always sees it.
+func datacenterChangeWindow(interval time.Duration) time.Duration {
+	return max(minDatacenterChangeWindow, 2*interval)
+}
+
+// DatacenterChange is an allocation a drain of the rebalancer moved whose
 // replacement runs in another datacenter. Its fields are those of
 // structs.RebalancerDatacenterChange, the wire type.
 type DatacenterChange struct {
@@ -32,11 +38,22 @@ type DatacenterChange struct {
 	ReplacementDatacenter string
 }
 
-// datacenterChanges returns the allocations of nodes whose replacement was
-// placed in another datacenter at or after the start of the last drain of the
-// node, in the order of nodes and by allocation ID. Only nodes whose last drain
-// is the rebalancer's count, while it runs and for datacenterChangeAge after its
-// last change.
+// datacenterChanges returns the allocations the rebalancer's drains of nodes
+// moved whose replacement runs in another datacenter, in the order of nodes and
+// by allocation ID:
+//   - The last drain of the node is the rebalancer's, and it runs or changed
+//     last less than window ago.
+//   - The allocation is marked for migration (DesiredTransition.Migrate), as
+//     the drainer marks what it moves. One that was placed on the node after the
+//     drain, or that a canceled drain did not reach, is replaced for another
+//     reason. An operator's stop and an eviction of the allocation set the same
+//     mark, and are not told apart.
+//   - The replacement was created at or after the start of the drain. The start
+//     is truncated to the second, so one created earlier in that second counts
+//     too. Both times are from the clock of the leader.
+//
+// The datacenters are those the nodes have now, not those they had when the
+// drain ran.
 //
 // The replacement is the direct one (Allocation.NextAllocation), wherever it
 // moved later. The placement of a blocked evaluation after a migration that
@@ -45,10 +62,13 @@ type DatacenterChange struct {
 //
 // An allocation whose replacement, or the node of it, was garbage collected is
 // left out.
-func datacenterChanges(s StateReader, nodes []*structs.Node, now time.Time) ([]DatacenterChange, error) {
+//
+// The list has no cap, unlike the skips: it is bounded by the marked allocations
+// of the drains in the window.
+func datacenterChanges(s StateReader, nodes []*structs.Node, now time.Time, window time.Duration) ([]DatacenterChange, error) {
 	var out []DatacenterChange
 	for _, n := range nodes {
-		if !ownDrain(n) || (n.DrainStrategy == nil && now.Sub(n.LastDrain.UpdatedAt) >= datacenterChangeAge) {
+		if !ownDrain(n) || (n.DrainStrategy == nil && now.Sub(n.LastDrain.UpdatedAt) >= window) {
 			continue
 		}
 		allocs, err := s.AllocsByNode(nil, n.ID)
@@ -57,7 +77,7 @@ func datacenterChanges(s StateReader, nodes []*structs.Node, now time.Time) ([]D
 		}
 		slices.SortFunc(allocs, func(a, b *structs.Allocation) int { return strings.Compare(a.ID, b.ID) })
 		for _, a := range allocs {
-			if a.NextAllocation == "" {
+			if a.NextAllocation == "" || !a.DesiredTransition.ShouldMigrate() {
 				continue
 			}
 			next, err := s.AllocByID(nil, a.NextAllocation)

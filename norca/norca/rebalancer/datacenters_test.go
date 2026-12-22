@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	memdb "github.com/hashicorp/go-memdb"
 	"github.com/shoenig/test/must"
@@ -30,9 +31,16 @@ func (c *ctlHarness) replace(prev, name, nodeName string, job *structs.Job) {
 	must.Eq(c.t, uid(name), old.NextAllocation)
 }
 
+// mark marks the allocation name for migration, as the drainer does.
+func (c *ctlHarness) mark(name string) {
+	c.t.Helper()
+	must.NoError(c.t, c.store.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, c.next(),
+		map[string]*structs.DesiredTransition{uid(name): {Migrate: pointer.Of(true)}}, nil))
+}
+
 // movedUnit stores the node d-1 of dc1 with the allocation d-a1, whose drain by
-// the rebalancer started at the time of the clock, and the nodes d-2 of dc1 and
-// e-1 of dc2. They are in a pool of their own.
+// the rebalancer started at the time of the clock and marked it, and the nodes
+// d-2 of dc1 and e-1 of dc2. They are in a pool of their own.
 func (c *ctlHarness) movedUnit() *structs.Job {
 	c.t.Helper()
 	c.addNode("d-1", "moved", "dc1")
@@ -41,6 +49,7 @@ func (c *ctlHarness) movedUnit() *structs.Job {
 	job := c.addJob("job-d", func(j *structs.Job) { j.NodePool, j.Datacenters = "moved", []string{"dc1", "dc2"} })
 	c.addAlloc("d-a1", "d-1", job)
 	c.operatorDrain("d-1", structs.RebalancerAccessorID, ownDrainMeta)
+	c.mark("d-a1")
 	return job
 }
 
@@ -109,6 +118,21 @@ func TestDatacenterChanges(t *testing.T) {
 			must.NoError(c.t, c.applier.CancelDrain(uid("d-1"), meta))
 			c.advance(59 * time.Minute)
 		}},
+		{name: "placed after the drain ended", run: func(c *ctlHarness, job *structs.Job) {
+			c.completeDrain("d-1")
+			c.setEligibility("d-1", structs.NodeSchedulingEligible)
+			c.advance(10 * time.Minute)
+			c.addAlloc("d-a2", "d-1", job)
+			c.advance(10 * time.Minute)
+			c.replace("d-a2", "e-b2", "e-1", job)
+		}},
+		{name: "not reached by a canceled drain", want: changed, run: func(c *ctlHarness, job *structs.Job) {
+			c.addAlloc("d-a2", "d-1", job)
+			c.replace("d-a1", "e-b1", "e-1", job)
+			must.NoError(c.t, c.applier.CancelDrain(uid("d-1"), maps.Clone(ownDrainMeta)))
+			c.advance(10 * time.Minute)
+			c.replace("d-a2", "e-b2", "e-1", job)
+		}},
 		{name: "replacement collected", run: func(c *ctlHarness, job *structs.Job) {
 			c.replace("d-a1", "e-b1", "e-1", job)
 			must.NoError(c.t, c.store.DeleteEval(c.next(), nil, []string{uid("e-b1")}, false))
@@ -131,6 +155,7 @@ func TestDatacenterChanges(t *testing.T) {
 			name: "by allocation", want: []DatacenterChange{changeOf("d-a1", "e-b1"), changeOf("d-a2", "e-b2")},
 			run: func(c *ctlHarness, job *structs.Job) {
 				c.addAlloc("d-a2", "d-1", job)
+				c.mark("d-a2")
 				c.replace("d-a2", "e-b2", "e-1", job)
 				c.replace("d-a1", "e-b1", "e-1", job)
 			},
@@ -143,7 +168,7 @@ func TestDatacenterChanges(t *testing.T) {
 			nodes, err := (&viewBuilder{s: c.store}).readNodes()
 			must.NoError(t, err)
 
-			got, err := datacenterChanges(c.store, nodes, c.clock.Now())
+			got, err := datacenterChanges(c.store, nodes, c.clock.Now(), time.Hour)
 
 			must.NoError(t, err)
 			must.Eq(t, tc.want, got)
@@ -161,9 +186,10 @@ func TestDatacenterChanges_OperatorDrain(t *testing.T) {
 	job := c.addJob("job-d")
 	c.addAlloc("d-a1", "d-1", job)
 	c.operatorDrain("d-1", "operator-1", map[string]string{"why": "disk"})
+	c.mark("d-a1")
 	c.replace("d-a1", "e-b1", "e-1", job)
 
-	got, err := datacenterChanges(c.store, []*structs.Node{c.node("d-1")}, c.clock.Now())
+	got, err := datacenterChanges(c.store, []*structs.Node{c.node("d-1")}, c.clock.Now(), time.Hour)
 
 	must.NoError(t, err)
 	must.SliceEmpty(t, got)
@@ -183,7 +209,7 @@ func TestDatacenterChanges_ReadError(t *testing.T) {
 	job := c.movedUnit()
 	c.replace("d-a1", "e-b1", "e-1", job)
 
-	_, err := datacenterChanges(failingAlloc{c.store}, []*structs.Node{c.node("d-1")}, c.clock.Now())
+	_, err := datacenterChanges(failingAlloc{c.store}, []*structs.Node{c.node("d-1")}, c.clock.Now(), time.Hour)
 
 	must.ErrorContains(t, err, "allocs unavailable")
 }
@@ -227,6 +253,7 @@ func TestReconcile_DatacenterChangedOnce(t *testing.T) {
 
 			// Another allocation of the same node is new, the first is not.
 			c.addAlloc("d-a2", "d-1", job)
+			c.mark("d-a2")
 			c.replace("d-a2", "e-b2", "e-1", job)
 			must.Len(t, 2, c.pass().DatacenterChanges)
 			events = changed()
@@ -240,11 +267,69 @@ func TestReconcile_DatacenterChangedOnce(t *testing.T) {
 			must.Len(t, 2, r.Report("s").LastPass.DatacenterChanges)
 
 			c.completeDrain("d-1")
-			c.advance(time.Hour)
+			c.advance(2 * time.Hour)
 			must.SliceEmpty(t, c.pass().DatacenterChanges)
 			must.SliceEmpty(t, changed())
 		})
 	}
+}
+
+// TestReconcile_DatacenterChangedLongInterval checks that a change is reported
+// by a pass that comes more than an hour after the drain ended, as the one
+// before it could not see the change.
+func TestReconcile_DatacenterChangedLongInterval(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.Interval = 2 * time.Hour
+	job := c.movedUnit()
+	c.start()
+	must.SliceEmpty(t, c.pass().DatacenterChanges)
+	c.advance(5 * time.Minute)
+	c.replace("d-a1", "e-b1", "e-1", job)
+	c.completeDrain("d-1")
+
+	c.advance(115 * time.Minute)
+	must.Eq(t, []DatacenterChange{changeOf("d-a1", "e-b1")}, c.pass().DatacenterChanges)
+	must.Len(t, 1, c.pub.Of(structs.TypeRebalanceDatacenterChanged))
+
+	c.advance(125 * time.Minute)
+	must.SliceEmpty(t, c.pass().DatacenterChanges, must.Sprint("two intervals after the end"))
+}
+
+func TestDatacenterChangeWindow(t *testing.T) {
+	ci.Parallel(t)
+
+	for interval, want := range map[time.Duration]time.Duration{
+		time.Minute:      time.Hour,
+		30 * time.Minute: time.Hour,
+		31 * time.Minute: 62 * time.Minute,
+		2 * time.Hour:    4 * time.Hour,
+	} {
+		must.Eq(t, want, datacenterChangeWindow(interval), must.Sprint(interval))
+	}
+}
+
+// TestReconcile_DatacenterChangedOfMove checks that the drain of a manual move
+// is reported like one of the loop.
+func TestReconcile_DatacenterChangedOfMove(t *testing.T) {
+	ci.Parallel(t)
+
+	c := offHarness(t, time.Hour)
+	c.addNode("e-1", "default", "dc2")
+	waitStopped(t, c.leader())
+	must.True(t, c.move("n-1").Started)
+	must.Eq(t, "acc-1", c.node("n-1").LastDrain.Meta[structs.DrainMetaRebalanceRequestedBy])
+	c.mark("n-a1")
+	c.replace("n-a1", "e-b1", "e-1", c.storedJob("job-n"))
+
+	st := c.pass()
+
+	must.Len(t, 1, st.DatacenterChanges)
+	must.Eq(t, uid("n-a1"), st.DatacenterChanges[0].AllocID)
+	events := c.pub.Of(structs.TypeRebalanceDatacenterChanged)
+	must.Len(t, 1, events)
+	must.Eq(t, uid("n-1"), events[0].NodeID)
 }
 
 // TestReconcile_DatacenterChangedCanceled checks that a pass whose context is
@@ -255,6 +340,7 @@ func TestReconcile_DatacenterChangedCanceled(t *testing.T) {
 	c := newCtlHarness(t)
 	job := c.movedUnit()
 	c.addAlloc("d-a2", "d-1", job)
+	c.mark("d-a2")
 	c.replace("d-a1", "e-b1", "e-1", job)
 	c.replace("d-a2", "e-b2", "e-1", job)
 	c.start()

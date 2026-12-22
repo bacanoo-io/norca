@@ -87,9 +87,11 @@ type RebalancerPass struct {
 	Drains        []*RebalancerDrain
 	Cooldowns     []*RebalancerCooldown
 
-	// DatacenterChanges are the replacements that left the datacenter of the
-	// drained node, for the running rebalance drains and those that ended
-	// less than an hour ago.
+	// DatacenterChanges are the allocations the rebalance drains moved whose
+	// replacement runs in another datacenter than the drained node, by the
+	// datacenters the nodes have now. They are those of the running drains and
+	// of the drains that changed last less than an hour ago, or less than two
+	// intervals ago when that is longer.
 	DatacenterChanges []*RebalancerDatacenterChange
 }
 
@@ -145,8 +147,8 @@ type RebalancerCooldown struct {
 	CancelReason     string
 }
 
-// RebalancerDatacenterChange is an allocation of a node the rebalancer drained
-// whose replacement runs in another datacenter.
+// RebalancerDatacenterChange is an allocation a rebalance drain moved whose
+// replacement runs in another datacenter.
 type RebalancerDatacenterChange struct {
 	AllocID, Namespace, JobID, Group string
 

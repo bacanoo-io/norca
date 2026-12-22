@@ -23,9 +23,12 @@ const (
 	// TypeRebalanceRestored is a node made eligible again after its
 	// rebalance drain completed.
 	TypeRebalanceRestored = "RebalanceRestored"
-	// TypeRebalanceDatacenterChanged is an allocation of a node the
-	// rebalancer drained whose replacement runs in another datacenter. It is
-	// published when the replacement is new.
+	// TypeRebalanceDatacenterChanged is an allocation a rebalance drain moved
+	// whose replacement runs in another datacenter. It is published once in a
+	// run of the loop. A new leader, a reload that changes the configuration
+	// and a manual move that starts the loop of a disabled rebalancer begin a
+	// new run, which publishes the changes still in the status
+	// (RebalancerPass.DatacenterChanges) again.
 	TypeRebalanceDatacenterChanged = "RebalanceDatacenterChanged"
 )
 
