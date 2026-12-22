@@ -127,7 +127,9 @@ func TestAllocEndpoint_Evict_Parallel(t *testing.T) {
 func TestAllocEndpoint_Evict_ACL(t *testing.T) {
 	ci.Parallel(t)
 
-	s1, _, cleanupS1 := TestACLServer(t, nil)
+	// No scheduler, as in the test above: it would replace the allocations,
+	// which are on a node that does not exist, before their status is read.
+	s1, _, cleanupS1 := TestACLServer(t, func(c *Config) { c.NumSchedulers = 0 })
 	defer cleanupS1()
 	codec := rpcClient(t, s1)
 	testutil.WaitForLeader(t, s1.RPC)
