@@ -218,6 +218,24 @@ func readTarget(store *state.StateStore, key targetKey) (*targetState, error) {
 	return t, nil
 }
 
+// existing returns how many of the desired instances exist: the allocations of
+// the group that are not terminal, and at most the desired count. One that is
+// missing (not placed yet, failed, waiting for room) is not in the usage of the
+// quota. The desired count for an object target, whose replicas are not known
+// one by one.
+func (t *targetState) existing() int64 {
+	if t.instances == nil {
+		return t.desired
+	}
+	var n int64
+	for _, alloc := range t.instances {
+		if !alloc.TerminalStatus() {
+			n++
+		}
+	}
+	return min(n, t.desired)
+}
+
 // isSettled reports whether the target runs what was asked for: nothing is
 // starting, waiting for capacity, being replaced or about to migrate. A
 // target that is not settled is not scaled down (see runner.evaluate).

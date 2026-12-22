@@ -360,6 +360,8 @@ BUG FIXES:
 
 * scaling: The built-in autoscaler no longer writes a decision over a count that was set while it was made. When an operator scales a group up by hand while a policy waits for its metrics, the count of the operator stays: the scaling is refused with `the count of group "web" changed from 2 to 8 since the scaling was decided`, which the last evaluation of the policy shows, and the policy decides again on the new count.
 
+* scaling: The quota ceiling of the built-in autoscaler counts the allocations of the group that exist, not the count that was asked for. While allocations of the group were missing (not placed yet, failed, waiting for room), they were counted twice, and a scale up could ask for more than the quota allows. A group without room for its missing allocations is not scaled up until there is.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

@@ -19,9 +19,10 @@ import (
 type EventPublisher func(eventType string, ev *structs.ScalingDecisionEvent)
 
 // capAtQuota caps a scale up at the quota ceiling of the job's namespace:
-// the desired count of the group plus the number of allocations of the
-// group's size that still fit into the quota. It returns false if the group
-// can't grow at all. Both cases publish a ScalingQuotaCapped event.
+// the instances of the group that count in the quota already, up to the
+// desired count, plus the number of allocations of the group's size that still
+// fit into the quota. It returns false if the group can't grow at all. Both
+// cases publish a ScalingQuotaCapped event.
 func (r *runner) capAtQuota(store *state.StateStore, c *compiledPolicy, t *targetState,
 	action *sdk.ScalingAction, check string, now time.Time) (bool, error) {
 
@@ -62,12 +63,13 @@ func (r *runner) capAtQuota(store *state.StateStore, c *compiledPolicy, t *targe
 		}
 	}
 	fit := remaining.MaxAllocs(structs.TaskGroupQuotaResources(t.group, perCore).WithMemoryOversubscription(oversub))
-	if fit < 0 || fit > math.MaxInt64-t.desired {
+	existing := t.existing()
+	if fit < 0 || fit > math.MaxInt64-existing {
 		// No limit, or one that no count reaches.
 		return true, nil
 	}
 
-	ceiling := t.desired + fit
+	ceiling := existing + fit
 	if action.Count <= ceiling {
 		return true, nil
 	}
@@ -82,7 +84,7 @@ func (r *runner) capAtQuota(store *state.StateStore, c *compiledPolicy, t *targe
 		Group:         c.key.group,
 		PolicyID:      c.policy.ID,
 		PreviousCount: t.desired,
-		Count:         ceiling,
+		Count:         max(ceiling, t.desired), // a group is not lowered for the quota
 		DesiredCount:  action.Count,
 		Direction:     sdk.ScaleDirection(sdk.ScaleDirectionUp).String(),
 		Check:         check,

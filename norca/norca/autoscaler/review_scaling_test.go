@@ -365,7 +365,6 @@ func TestReviewScaling_QuotaCeilingSettled(t *testing.T) {
 // of them is the missing one, so the ceiling is 2 + 2 = 4.
 func TestReviewScaling_QuotaCeilingWhileMissing(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR4-012", "the quota ceiling counts missing allocations twice")
 	h, _ := newEventHarness(t)
 	h.setQuota(4)
 	h.setCount(3)
