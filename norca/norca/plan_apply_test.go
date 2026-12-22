@@ -1266,6 +1266,53 @@ func TestPlanApply_EvalNodePlan_Node_Disconnected(t *testing.T) {
 	}
 }
 
+// A plan notes the evaluation that reschedules a failed allocation, or updates an
+// unknown one. That needs nothing from the node, so the plan is accepted whatever
+// the state of the node is. A new allocation next to it is not.
+func TestPlanApply_EvalNodePlan_UpdateWithoutRoom(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name, status, eligibility string
+		unknown                   bool
+	}{
+		{"cordoned", structs.NodeStatusReady, structs.NodeSchedulingIneligible, false},
+		{"disconnected", structs.NodeStatusDisconnected, structs.NodeSchedulingEligible, false},
+		{"down", structs.NodeStatusDown, structs.NodeSchedulingEligible, false},
+		{"down with an unknown one", structs.NodeStatusDown, structs.NodeSchedulingEligible, true},
+		{"gone", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := testStateStore(t)
+			node, alloc := mock.Node(), mock.Alloc()
+			node.Status, node.SchedulingEligibility = tc.status, tc.eligibility
+			alloc.NodeID = node.ID
+			alloc.ClientStatus = structs.AllocClientStatusFailed
+			if tc.unknown {
+				alloc.ClientStatus = structs.AllocClientStatusUnknown
+			}
+			if tc.status != "" {
+				must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+			}
+			must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 1001, []*structs.Allocation{alloc}))
+			snap, err := state.Snapshot()
+			must.NoError(t, err)
+
+			update, added := alloc.Copy(), mock.Alloc()
+			update.FollowupEvalID = uuid.Generate()
+			added.NodeID = node.ID
+			plan := &structs.Plan{Job: alloc.Job, NodeAllocation: map[string][]*structs.Allocation{node.ID: {update}}}
+			fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+			must.NoError(t, err)
+			must.True(t, fit, must.Sprint(reason))
+
+			plan.NodeAllocation[node.ID] = append(plan.NodeAllocation[node.ID], added)
+			fit, _, err = evaluateNodePlan(snap, plan, node.ID)
+			must.NoError(t, err)
+			must.False(t, fit)
+		})
+	}
+}
+
 // TestPlanApply_EvalPlan_InvalidReservedPort evaluates a plan made before one
 // of its nodes registered again, still ready, with a reserved port of 65536.
 // The plan applier must reject that node alone: a panic in its worker pool

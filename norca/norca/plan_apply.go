@@ -829,6 +829,16 @@ func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID stri
 		return true, "", nil
 	}
 
+	// (Norca) What only updates allocations that ended is valid whatever the
+	// state of the node is.
+	updates, err := withoutEnded(snap, plan.NodeAllocation[nodeID])
+	if err != nil {
+		return false, "", err
+	}
+	if len(updates) == 0 {
+		return true, "", nil
+	}
+
 	// Get the node itself
 	ws := memdb.NewWatchSet()
 	node, err := snap.NodeByID(ws, nodeID)
@@ -842,11 +852,16 @@ func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID stri
 	if node == nil {
 		return false, "node does not exist", nil
 	} else if node.Status == structs.NodeStatusDisconnected {
-		if isValidForDisconnectedNode(plan, node.ID) {
+		if onlyUnknown(updates) {
 			return true, "", nil
 		}
 		return false, "node is disconnected and contains invalid updates", nil
 	} else if node.Status != structs.NodeStatusReady {
+		// (Norca) A disconnected node can go down before its allocations
+		// are lost.
+		if onlyUnknown(updates) {
+			return true, "", nil
+		}
 		return false, "node is not ready for placements", nil
 	}
 
@@ -858,7 +873,7 @@ func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID stri
 
 	// If nodeAllocations is a subset of the existing allocations we can continue,
 	// even if the node is not eligible, as only in-place updates or stop/evict are performed
-	if structs.AllocSubset(existingAlloc, plan.NodeAllocation[nodeID]) {
+	if structs.AllocSubset(existingAlloc, updates) {
 		return true, "", nil
 	}
 	if node.SchedulingEligibility == structs.NodeSchedulingIneligible {
@@ -888,10 +903,30 @@ func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID stri
 	return fit, reason, err
 }
 
+// withoutEnded returns the allocations of a plan for one node without those
+// that ended on their client before (Norca). The scheduler notes in a failed
+// one which evaluation reschedules it, and that takes no room on the node.
+func withoutEnded(snap *state.StateSnapshot, allocs []*structs.Allocation) ([]*structs.Allocation, error) {
+	var rest []*structs.Allocation
+	for _, alloc := range allocs {
+		if alloc.ClientTerminalStatus() {
+			existing, err := snap.AllocByID(nil, alloc.ID)
+			if err != nil {
+				return nil, fmt.Errorf("failed to get allocation %q: %w", alloc.ID, err)
+			}
+			if existing != nil && existing.ClientTerminalStatus() {
+				continue
+			}
+		}
+		rest = append(rest, alloc)
+	}
+	return rest, nil
+}
+
 // The plan is only valid for disconnected nodes if it only contains
 // updates to mark allocations as unknown.
-func isValidForDisconnectedNode(plan *structs.Plan, nodeID string) bool {
-	for _, alloc := range plan.NodeAllocation[nodeID] {
+func onlyUnknown(allocs []*structs.Allocation) bool {
+	for _, alloc := range allocs {
 		if alloc.ClientStatus != structs.AllocClientStatusUnknown {
 			return false
 		}

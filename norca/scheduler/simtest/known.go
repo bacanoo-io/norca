@@ -51,21 +51,6 @@ func notesFollowup(p *structs.Plan) bool {
 		func(a *structs.Allocation) bool { return a.ClientTerminalStatus() })
 }
 
-// updatesUnknownOnDown returns whether the plan of the turn updates an unknown
-// allocation on a node that is down.
-func updatesUnknownOnDown(s *Sim) bool {
-	for id, allocs := range s.Turn.Plan.NodeAllocation {
-		node, err := s.State.NodeByID(nil, id)
-		s.must(err)
-		if node != nil && node.Status == structs.NodeStatusDown && slices.ContainsFunc(allocs, func(a *structs.Allocation) bool {
-			return a.ClientStatus == structs.AllocClientStatusUnknown
-		}) {
-			return true
-		}
-	}
-	return false
-}
-
 // OpenFindings returns the findings of stage SR0 that are not fixed. Each has a
 // scenario in testdata that shows it. The commit that fixes one takes out its
 // entry here, and turns its scenario into a regression test: see the test of
@@ -273,18 +258,6 @@ func OpenFindings() []Finding {
 			Kinds: []string{"placement/neighbours", "placement/distinct"},
 			Applies: func(s *Sim, v check.Violation) bool {
 				return notesFollowup(s.Turn.Plan)
-			},
-		},
-		{
-			ID:    "N-A7",
-			What:  "the plan applier refuses a plan that only updates a failed or an unknown allocation on a node that takes no new ones",
-			Kinds: []string{"P8/plan", "P9/endless", "P9/names"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				if v.Rule == check.RuleAccepted {
-					return notesFollowup(s.Turn.Plan) || updatesUnknownOnDown(s)
-				}
-				// Each try makes more evaluations, and the rest of the plan is applied
-				return s.refused[check.JobKey{Namespace: v.Namespace, ID: v.Job}] == "N-A7"
 			},
 		},
 		{

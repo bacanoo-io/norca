@@ -366,6 +366,8 @@ BUG FIXES:
 
 * scheduler: A batch allocation on a disconnected client that is due to be rescheduled has one place in the count. It had two, so a missing allocation was not placed, or an update placed it twice.
 
+* scheduler: A failed allocation on a client that is cordoned, drains, is disconnected or down is rescheduled with one follow-up evaluation. Before, the plan that noted the evaluation was refused, every try made another one, and the evaluation of the job failed with `max-plan-attempts`.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.
