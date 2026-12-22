@@ -261,15 +261,15 @@ const (
 // EvalEligibility tracks eligibility of nodes by computed node class over the
 // course of an evaluation.
 type EvalEligibility struct {
-	// job tracks the eligibility at the job level per computed node class.
-	job map[string]ComputedClassFeasibility
+	// classAnswers are those of the version of the job that is set.
+	*classAnswers
+
+	// versions are the answers for each version of the job that was set: a
+	// replacement of an earlier version is placed by the constraints of that one.
+	versions map[jobVersion]*classAnswers
 
 	// jobEscaped marks whether constraints have escaped at the job level.
 	jobEscaped bool
-
-	// taskGroups tracks the eligibility at the task group level per computed
-	// node class.
-	taskGroups map[string]map[string]ComputedClassFeasibility
 
 	// tgEscapedConstraints is a map of task groups to whether constraints have
 	// escaped.
@@ -279,32 +279,63 @@ type EvalEligibility struct {
 	// quota
 	quotaReached string
 
-	// deviceShort tells by task group and computed node class whether all the
-	// nodes seen of the class had too few healthy devices for the group.
-	deviceShort map[string]map[string]bool
-
 	// nodesLeftOut marks that a placement was not tried on all nodes, for a
 	// reason that has nothing to do with their class.
 	nodesLeftOut bool
 }
 
+// jobVersion names a version of a job, also when the job was registered again.
+type jobVersion struct {
+	id                   structs.NamespacedID
+	createIndex, version uint64
+}
+
+// classAnswers is what is known of the computed node classes for one version of a job.
+type classAnswers struct {
+	// job tracks the eligibility at the job level per computed node class.
+	job map[string]ComputedClassFeasibility
+
+	// taskGroups tracks the eligibility at the task group level per computed
+	// node class.
+	taskGroups map[string]map[string]ComputedClassFeasibility
+
+	// deviceShort tells by task group and computed node class whether all the
+	// nodes seen of the class had too few healthy devices for the group.
+	deviceShort map[string]map[string]bool
+}
+
+func newClassAnswers() *classAnswers {
+	return &classAnswers{
+		job:         make(map[string]ComputedClassFeasibility),
+		taskGroups:  make(map[string]map[string]ComputedClassFeasibility),
+		deviceShort: make(map[string]map[string]bool),
+	}
+}
+
 // NewEvalEligibility returns an eligibility tracker for the context of an evaluation.
 func NewEvalEligibility() *EvalEligibility {
 	return &EvalEligibility{
-		job:                  make(map[string]ComputedClassFeasibility),
-		taskGroups:           make(map[string]map[string]ComputedClassFeasibility),
+		classAnswers:         newClassAnswers(),
+		versions:             make(map[jobVersion]*classAnswers),
 		tgEscapedConstraints: make(map[string]bool),
-		deviceShort:          make(map[string]map[string]bool),
 	}
 }
 
 // SetJob takes the job being evaluated and calculates the escaped constraints
-// at the job and task group level.
+// at the job and task group level. What is known of the node classes is that of
+// this version of the job.
 func (e *EvalEligibility) SetJob(job *structs.Job) {
+	version := jobVersion{id: job.NamespacedID(), createIndex: job.CreateIndex, version: job.Version}
+	if e.versions[version] == nil {
+		e.versions[version] = newClassAnswers()
+	}
+	e.classAnswers = e.versions[version]
+
 	// Determine whether the job has escaped constraints.
 	e.jobEscaped = len(structs.EscapedConstraints(job.Constraints)) != 0
 
 	// Determine the escaped constraints per task group.
+	clear(e.tgEscapedConstraints)
 	for _, tg := range job.TaskGroups {
 		// The slice belongs to the stored job: append must not write into it
 		constraints := slices.Clip(tg.Constraints)
