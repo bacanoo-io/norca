@@ -94,34 +94,41 @@ func (w *waitServer) setConfig(change func(*structs.SchedulerConfiguration)) {
 	must.NoError(w.t, w.s.RPC("Operator.SchedulerSetConfiguration", req, &structs.SchedulerSetConfigurationResponse{}))
 }
 
+// volumeWaiter registers a job that waits for a volume with one writer, and returns
+// it and the claim that is in its way.
+func (w *waitServer) volumeWaiter() (*structs.Job, structs.CSIVolumeClaimRequest) {
+	w.t.Helper()
+	vol := &structs.CSIVolume{ID: "data", Name: "data", Namespace: structs.DefaultNamespace, PluginID: "csi",
+		RequestedCapabilities: []*structs.CSIVolumeCapability{{
+			AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}}
+	w.apply(structs.CSIVolumeRegisterRequestType, &structs.CSIVolumeRegisterRequest{
+		Volumes: []*structs.CSIVolume{vol}, WriteRequest: structs.WriteRequest{Namespace: vol.Namespace}})
+
+	withVolume := func(app string) *structs.Job {
+		job := affJob(app)
+		job.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"data": {Name: "data", Type: structs.VolumeTypeCSI, Source: "data",
+			AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}
+		return job
+	}
+	owner, waiting := withVolume("owner"), withVolume("waiting")
+	w.register(owner)
+	w.placed(owner)
+	claim := structs.CSIVolumeClaimRequest{VolumeID: "data", AllocationID: affLiveAllocs(w.t, w.s, owner)[0].ID, NodeID: w.node.ID,
+		Claim: structs.CSIVolumeClaimWrite, AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter,
+		AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem, WriteRequest: structs.WriteRequest{Namespace: vol.Namespace}}
+	w.apply(structs.CSIVolumeClaimRequestType, &claim)
+	w.register(waiting)
+	w.blocked()
+	return waiting, claim
+}
+
 // A job waits for a volume with one writer. The allocation that has it gives it
 // back, and nothing else happens.
 func TestBlockedEvals_WokenByVolumeRelease(t *testing.T) {
 	ci.Parallel(t)
 	for _, batch := range []bool{false, true} {
 		w := newWaitServer(t)
-		vol := &structs.CSIVolume{ID: "data", Name: "data", Namespace: structs.DefaultNamespace, PluginID: "csi",
-			RequestedCapabilities: []*structs.CSIVolumeCapability{{
-				AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}}
-		w.apply(structs.CSIVolumeRegisterRequestType, &structs.CSIVolumeRegisterRequest{
-			Volumes: []*structs.CSIVolume{vol}, WriteRequest: structs.WriteRequest{Namespace: vol.Namespace}})
-
-		withVolume := func(app string) *structs.Job {
-			job := affJob(app)
-			job.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"data": {Name: "data", Type: structs.VolumeTypeCSI, Source: "data",
-				AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}
-			return job
-		}
-		owner, waiting := withVolume("owner"), withVolume("waiting")
-		w.register(owner)
-		w.placed(owner)
-		claim := structs.CSIVolumeClaimRequest{VolumeID: "data", AllocationID: affLiveAllocs(t, w.s, owner)[0].ID, NodeID: w.node.ID,
-			Claim: structs.CSIVolumeClaimWrite, AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter,
-			AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem, WriteRequest: structs.WriteRequest{Namespace: vol.Namespace}}
-		w.apply(structs.CSIVolumeClaimRequestType, &claim)
-		w.register(waiting)
-		w.blocked()
-
+		waiting, claim := w.volumeWaiter()
 		claim.State = structs.CSIVolumeClaimStateReadyToFree
 		if batch {
 			w.apply(structs.CSIVolumeClaimBatchRequestType, &structs.CSIVolumeClaimBatchRequest{Claims: []structs.CSIVolumeClaimRequest{claim}})
@@ -129,6 +136,31 @@ func TestBlockedEvals_WokenByVolumeRelease(t *testing.T) {
 			w.apply(structs.CSIVolumeClaimRequestType, &claim)
 		}
 		w.placed(waiting)
+	}
+}
+
+// The claim is released while no tracker is on, as around a change of the leader.
+// The restored evaluation is tried again. One whose volume did not change since it
+// was tried is not.
+func TestBlockedEvals_VolumeReleasedBeforeRestore(t *testing.T) {
+	ci.Parallel(t)
+	for _, released := range []bool{false, true} {
+		w := newWaitServer(t)
+		waiting, claim := w.volumeWaiter()
+
+		w.s.blockedEvals.SetEnabled(false)
+		if released {
+			claim.State = structs.CSIVolumeClaimStateReadyToFree
+			w.apply(structs.CSIVolumeClaimRequestType, &claim)
+		}
+		w.s.blockedEvals.SetEnabled(true)
+		must.NoError(t, w.s.restoreEvals())
+		if released {
+			w.placed(waiting)
+		} else {
+			must.Eq(t, 1, w.s.blockedEvals.Stats().TotalBlocked)
+			w.sleepsOn(func() {})
+		}
 	}
 }
 

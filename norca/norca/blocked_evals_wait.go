@@ -136,6 +136,16 @@ func (b *BlockedEvals) UnblockWaiting(happened []blockedWait, index uint64) {
 	}
 }
 
+// noteWait notes that something an evaluation can wait for happened at the index,
+// for the evaluations that block later.
+func (b *BlockedEvals) noteWait(wait blockedWait, index uint64) {
+	b.l.Lock()
+	defer b.l.Unlock()
+	if b.enabled {
+		b.waitIndexes[wait] = max(b.waitIndexes[wait], index)
+	}
+}
+
 // missedWait reports whether something that the evaluation waits for happened
 // while it was in the scheduler. It is called with the lock held.
 func (b *BlockedEvals) missedWait(eval *structs.Evaluation, waits []blockedWait) bool {
@@ -194,6 +204,27 @@ func (n *nomadFSM) claimVolume(index uint64, req *structs.CSIVolumeClaimRequest)
 		n.blockedEvals.UnblockWaiting([]blockedWait{volumeWait(namespace, req.VolumeID)}, index)
 	}
 	return nil
+}
+
+// noteVolumeChanges tells the tracker when the volumes that a restored evaluation
+// waits for changed last. It does not know what happened before it was on, so a
+// claim that was released around a change of the leader would wake nobody. An
+// evaluation that is older than the change is tried once more when it blocks, also
+// when the change was no release.
+func (s *Server) noteVolumeChanges(eval *structs.Evaluation) {
+	for _, wait := range blockedWaits(eval) {
+		if wait.kind != blockedWaitVolume {
+			continue
+		}
+		vol, err := s.fsm.State().CSIVolumeByID(nil, wait.scope, wait.name)
+		if err != nil {
+			s.logger.Error("looking up the volume of a blocked evaluation failed", "volume_id", wait.name, "eval_id", eval.ID, "error", err)
+			continue
+		}
+		if vol != nil {
+			s.blockedEvals.noteWait(wait, vol.ModifyIndex)
+		}
+	}
 }
 
 // memoryOversubscriptionEnds reports whether one of the node pools gives its

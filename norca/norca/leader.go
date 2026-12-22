@@ -581,6 +581,7 @@ func (s *Server) restoreEvals() error {
 		if eval.ShouldEnqueue() {
 			s.evalBroker.Enqueue(eval)
 		} else if eval.ShouldBlock() {
+			s.noteVolumeChanges(eval)
 			s.blockedEvals.Block(eval)
 		}
 	}
