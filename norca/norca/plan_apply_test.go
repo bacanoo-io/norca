@@ -1084,6 +1084,76 @@ func TestPlanApply_EvalNodePlan_UpdateExisting_Ineligible(t *testing.T) {
 	}
 }
 
+// TestPlanApply_EvalNodePlan_UpdateResources: updates of running allocations
+// alone are applied without a look at the node as long as they use no more of it.
+// With other resources they have to fit, also on a node that is not eligible.
+func TestPlanApply_EvalNodePlan_UpdateResources(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name   string
+		node   func(*structs.Node)
+		update func(a, b *structs.AllocatedTaskResources)
+		want   string
+	}{
+		{name: "nothing changes"},
+		{name: "nothing changes on a full node", node: func(n *structs.Node) { n.NodeResources.Cpu.CpuShares = 100 }},
+		{name: "memory_max changes", update: func(a, _ *structs.AllocatedTaskResources) { a.Memory.MemoryMaxMB = 9000 },
+			node: func(n *structs.Node) { n.NodeResources.Cpu.CpuShares = 100 }},
+		{name: "less", update: func(a, _ *structs.AllocatedTaskResources) { a.Cpu.CpuShares = 500 }},
+		{name: "a free core", update: func(a, _ *structs.AllocatedTaskResources) { a.Cpu.ReservedCores = []uint16{3} }},
+		{name: "the core of the other one", update: func(a, b *structs.AllocatedTaskResources) { a.Cpu.ReservedCores = b.Cpu.ReservedCores },
+			want: "cores"},
+		{name: "more memory than there is", update: func(a, _ *structs.AllocatedTaskResources) { a.Memory.MemoryMB = 90000 },
+			want: "memory"},
+		{name: "the device of the other one", update: func(a, b *structs.AllocatedTaskResources) { a.Devices = b.Devices },
+			want: "device oversubscribed"},
+	}
+	for _, tc := range cases {
+		for _, eligibility := range []string{structs.NodeSchedulingEligible, structs.NodeSchedulingIneligible} {
+			t.Run(tc.name+"/"+eligibility, func(t *testing.T) {
+				node := mock.NvidiaNode()
+				node.NodeResources.Cpu = structs.NodeCpuResources{
+					CpuShares: 4000, TotalCpuCores: 4, ReservableCpuCores: []uint16{0, 1, 2, 3},
+				}
+				device := node.NodeResources.Devices[0]
+				node.SchedulingEligibility = eligibility
+				if tc.node != nil {
+					tc.node(node)
+				}
+				job := mock.Job()
+				var allocs []*structs.Allocation
+				for i := range 2 {
+					alloc := mock.Alloc()
+					alloc.Job, alloc.JobID, alloc.NodeID = job, job.ID, node.ID
+					alloc.AllocatedResources = &structs.AllocatedResources{Tasks: map[string]*structs.AllocatedTaskResources{"web": {
+						Cpu:    structs.AllocatedCpuResources{CpuShares: 1000, ReservedCores: []uint16{uint16(i)}},
+						Memory: structs.AllocatedMemoryResources{MemoryMB: 64},
+						Devices: []*structs.AllocatedDeviceResource{{Vendor: device.Vendor, Type: device.Type, Name: device.Name,
+							DeviceIDs: []string{device.Instances[i].ID}}},
+					}}}
+					allocs = append(allocs, alloc)
+				}
+				state := testStateStore(t)
+				must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+				must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 1001, allocs))
+				snap, err := state.Snapshot()
+				must.NoError(t, err)
+
+				updated := []*structs.Allocation{allocs[0].Copy(), allocs[1].Copy()}
+				if tc.update != nil {
+					tc.update(updated[0].AllocatedResources.Tasks["web"], updated[1].AllocatedResources.Tasks["web"])
+				}
+				plan := &structs.Plan{Job: job, NodeAllocation: map[string][]*structs.Allocation{node.ID: updated}}
+				fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+				must.NoError(t, err)
+				must.Eq(t, tc.want, reason)
+				must.Eq(t, tc.want == "", fit)
+			})
+		}
+	}
+}
+
 func TestPlanApply_EvalNodePlan_NodeFull_Evict(t *testing.T) {
 	ci.Parallel(t)
 	alloc := mock.Alloc()

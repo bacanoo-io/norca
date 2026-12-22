@@ -206,23 +206,6 @@ func OpenFindings() []Finding {
 			Applies: func(*Sim, check.Violation) bool { return true },
 		},
 		{
-			ID:    "SR0-015",
-			What:  "an update in place takes other cores, and several in one plan take the same ones",
-			Kinds: []string{"P7/cores", "P9/unplaced", "P9/outdated"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				if v.Node != "" {
-					return s.movedCores[v.Node]
-				}
-				// Nothing more fits on a node with a core in two hands
-				for node := range s.movedCores {
-					if strings.Contains(v.Detail, node) {
-						return true
-					}
-				}
-				return false
-			},
-		},
-		{
 			ID:    "SR0-016",
 			What:  "distinct_property, separate and colocate go by the current job, not by the job of the allocation",
 			Kinds: []string{"placement/distinct", "placement/neighbours"},

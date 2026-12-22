@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +41,8 @@ func RemoveAllocs(allocs []*Allocation, remove []*Allocation) []*Allocation {
 	return r
 }
 
+// AllocSubset returns whether subset holds only allocations that are in allocs
+// too, by ID.
 func AllocSubset(allocs []*Allocation, subset []*Allocation) bool {
 	if len(subset) == 0 {
 		return true
@@ -52,6 +55,78 @@ func AllocSubset(allocs []*Allocation, subset []*Allocation) bool {
 
 	for _, alloc := range subset {
 		if _, ok := allocMap[alloc.ID]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// AllocsUseNoMore returns whether none of the updated allocations uses more of
+// its node than the existing one of the same ID: no more CPU, memory and disk, no
+// other cores and devices, and the same networks and ports. When they
+// all do, they fit where the existing ones run.
+func AllocsUseNoMore(existing, updated []*Allocation) bool {
+	byID := make(map[string]*Allocation, len(existing))
+	for _, alloc := range existing {
+		byID[alloc.ID] = alloc
+	}
+	for _, alloc := range updated {
+		before := byID[alloc.ID]
+		if before == nil || !usesNoMore(before.AllocatedResources, alloc.AllocatedResources) {
+			return false
+		}
+	}
+	return true
+}
+
+func usesNoMore(before, after *AllocatedResources) bool {
+	if before == after {
+		return true
+	}
+	if before == nil || after == nil {
+		return false
+	}
+
+	had, uses := before.Comparable(), after.Comparable()
+	if uses.Flattened.Cpu.CpuShares > had.Flattened.Cpu.CpuShares ||
+		uses.Flattened.Memory.MemoryMB > had.Flattened.Memory.MemoryMB ||
+		uses.Shared.DiskMB > had.Shared.DiskMB ||
+		!containsAll(had.Flattened.Cpu.ReservedCores, uses.Flattened.Cpu.ReservedCores) {
+		return false
+	}
+
+	sameNetwork := func(a, b *NetworkResource) bool { return a.Equal(b) }
+	if !before.Shared.Ports.Equal(after.Shared.Ports) ||
+		!slices.EqualFunc(before.Shared.Networks, after.Shared.Networks, sameNetwork) {
+		return false
+	}
+	devices := make(map[DeviceIdTuple][]string)
+	for _, task := range before.Tasks {
+		for _, device := range task.Devices {
+			devices[*device.ID()] = append(devices[*device.ID()], device.DeviceIDs...)
+		}
+	}
+	for name, task := range after.Tasks {
+		var networks Networks
+		if old := before.Tasks[name]; old != nil {
+			networks = old.Networks
+		}
+		if !slices.EqualFunc(networks, task.Networks, sameNetwork) {
+			return false
+		}
+		for _, device := range task.Devices {
+			if !containsAll(devices[*device.ID()], device.DeviceIDs) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// containsAll returns whether all the elements of items are in set.
+func containsAll[T comparable](set, items []T) bool {
+	for _, item := range items {
+		if !slices.Contains(set, item) {
 			return false
 		}
 	}

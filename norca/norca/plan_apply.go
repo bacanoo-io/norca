@@ -857,11 +857,13 @@ func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID stri
 	}
 
 	// If nodeAllocations is a subset of the existing allocations we can continue,
-	// even if the node is not eligible, as only in-place updates or stop/evict are performed
-	if structs.AllocSubset(existingAlloc, plan.NodeAllocation[nodeID]) {
+	// even if the node is not eligible, as only in-place updates or stop/evict are performed.
+	// They fit as long as they use no more than now.
+	onlyUpdates := structs.AllocSubset(existingAlloc, plan.NodeAllocation[nodeID])
+	if onlyUpdates && structs.AllocsUseNoMore(existingAlloc, plan.NodeAllocation[nodeID]) {
 		return true, "", nil
 	}
-	if node.SchedulingEligibility == structs.NodeSchedulingIneligible {
+	if !onlyUpdates && node.SchedulingEligibility == structs.NodeSchedulingIneligible {
 		return false, "node is not eligible", nil
 	}
 

@@ -142,10 +142,6 @@ type Sim struct {
 	// evaluation that waits for them to why it is missing.
 	unwatched map[unwatched]string
 
-	// movedCores holds the nodes on which an update in place gave an
-	// allocation other cores than it had.
-	movedCores map[string]bool
-
 	// stuck is set when the evaluations did not come to an end.
 	stuck bool
 
@@ -162,7 +158,7 @@ func newSim(r *Runner, s Scenario) *Sim {
 	}
 	sim := &Sim{
 		State: store, Scenario: s, Config: r.Config, t: r.t, trace: r.Trace, applier: r.NewApplier(), index: 10,
-		evals: map[string]int{}, blamed: map[check.JobKey]string{}, unwatched: map[unwatched]string{}, movedCores: map[string]bool{}, Report: Report{Known: map[string]int{}},
+		evals: map[string]int{}, blamed: map[check.JobKey]string{}, unwatched: map[unwatched]string{}, Report: Report{Known: map[string]int{}},
 	}
 	sim.must(store.SchedulerSetConfig(sim.Next(), &structs.SchedulerConfiguration{
 		SchedulerAlgorithm: structs.SchedulerAlgorithm(cmp.Or(s.Cluster.Algorithm, "binpack")),
@@ -665,8 +661,9 @@ func (s *Sim) noteUnwatched(eval *structs.Evaluation) {
 	}
 }
 
-// noteCores remembers the nodes on which a live allocation got other cores.
-func (s *Sim) noteCores(before, after *check.Cluster) {
+// checkHeld reports an allocation that got other cores or devices than it had: its
+// tasks run with the ones they were started with.
+func (s *Sim) checkHeld(before, after *check.Cluster) {
 	had := map[string]string{}
 	for _, a := range before.Allocs {
 		had[a.ID] = holds(a)
@@ -674,7 +671,8 @@ func (s *Sim) noteCores(before, after *check.Cluster) {
 	for _, a := range after.Allocs {
 		if was, ok := had[a.ID]; ok && was != holds(a) {
 			if n := after.Nodes[a.NodeID]; n != nil {
-				s.movedCores[n.Name] = true
+				s.Add(check.Violation{Rule: check.RuleOvercommit, Check: "moved", Namespace: a.Namespace, Job: a.JobID, Node: n.Name,
+					Detail: fmt.Sprintf("%s changes from %q to %q", a.Name, was, holds(a))})
 			}
 		}
 	}
@@ -766,7 +764,7 @@ func (w *worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.
 			result.RefreshIndex = max(result.RefreshIndex, index)
 		}
 		after := s.Cluster()
-		s.noteCores(before, after)
+		s.checkHeld(before, after)
 		if moved(before, after) {
 			s.room, s.progress = index, index
 		} else if len(result.NodeAllocation) > 0 {
