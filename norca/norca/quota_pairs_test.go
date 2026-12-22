@@ -592,10 +592,9 @@ func TestQuotaFreed_WakesTheWaiting(t *testing.T) {
 	must.False(t, quotaWaits(t, fsm, classes, func() { must.Nil(t, quotaFinish(t, fsm, 30, allocs[1])) }))
 }
 
-// Red: the same, but the allocation ends on a node of a class the waiting job
+// The same, but the allocation ends on a node of a class the waiting job
 // cannot use. The quota has room now, and it does not matter where.
 func TestQuotaFreed_OnAnIneligibleClass(t *testing.T) {
-	quotaOpenFinding(t, "SR4-001", "quota freed on a node class the waiting job cannot use does not wake it")
 	fsm, nodes, allocs := quotaBlockedFSM(t)
 	classes := map[string]bool{nodes[0].ComputedClass: false, nodes[1].ComputedClass: true}
 	stillWaits := quotaWaits(t, fsm, classes, func() { must.Nil(t, quotaFinish(t, fsm, 30, allocs[0])) })
@@ -605,11 +604,11 @@ func TestQuotaFreed_OnAnIneligibleClass(t *testing.T) {
 		usage.RegionUsage("global").UsageResources().Allocations))
 }
 
-// Red: one group of the job waits for the quota, another one for room on a
+// One group of the job waits for the quota, another one for room on a
 // node of class v1:1. An allocation of another quota ends there. The control is
-// the same evaluation without the group that waits for the quota.
+// the same evaluation without the group that waits for the quota. An evaluation
+// that waits for its quota only is not tried again.
 func TestQuotaAndNode_WaitTogether(t *testing.T) {
-	quotaOpenFinding(t, "SR4-004", "an evaluation that waits for a quota misses the room on a node")
 	for _, quota := range []string{"", "q"} {
 		waiting := func() *structs.Evaluation {
 			e := mock.BlockedEval()
@@ -632,6 +631,18 @@ func TestQuotaAndNode_WaitTogether(t *testing.T) {
 			must.Eq(t, 0, blocked.Stats().TotalBlocked)
 		})
 	}
+	t.Run("the quota only", func(t *testing.T) {
+		e := mock.BlockedEval()
+		e.QuotaLimitReached, e.SnapshotIndex, e.EscapedComputedClass = "q", 900, false
+		e.ClassEligibility = map[string]bool{"v1:1": true}
+		e.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {QuotaExhausted: []string{"cpu exhausted (2 > 1)"}}}
+		blocked, _ := testBlockedEvals(t)
+		blocked.UnblockClassAndQuota("v1:1", "another quota", 1000)
+		blocked.Block(e)
+		blocked.UnblockClassAndQuota("v1:1", "another quota", 1001)
+		time.Sleep(200 * time.Millisecond)
+		must.Eq(t, 1, blocked.Stats().TotalBlocked)
+	})
 }
 
 // Red: writes that give quota back and wake nobody. Each case first shows that

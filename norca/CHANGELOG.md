@@ -402,6 +402,9 @@ BUG FIXES:
 
 * scaling: Submission of a job refuses a scaling policy of the built-in autoscaler with `evaluation_interval`, `cooldown` or `cooldown_on_scale_up` set to 0. It was accepted and meant the default, for `cooldown_on_scale_up` the `cooldown` of the policy. Leave the parameter out for that. A policy that is registered already works as before.
 
+* quota: A job that waits for the quota of its namespace is tried again when an allocation of the quota ends on a node that the job cannot use. Before, it stayed blocked, although the quota had room.
+* quota: A job with one group that waits for the quota and another one that waits for room on a node is tried again when a node gets room. Before, it waited for the quota only.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

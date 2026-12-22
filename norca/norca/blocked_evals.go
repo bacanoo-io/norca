@@ -322,8 +322,8 @@ func (b *BlockedEvals) missedUnblock(eval *structs.Evaluation) bool {
 		}
 
 		// The evaluation is blocked because it has hit a quota limit not class
-		// eligibility
-		if eval.QuotaLimitReached != "" {
+		// eligibility. One that waits for a node as well is looked at for both.
+		if eval.QuotaLimitReached != "" && (eval.QuotaLimitReached == id || !waitsForNode(eval)) {
 			if eval.QuotaLimitReached != id {
 				// Not a match
 				continue
@@ -331,6 +331,8 @@ func (b *BlockedEvals) missedUnblock(eval *structs.Evaluation) bool {
 				// The evaluation was processed before the quota specification was
 				// updated, so unblock the evaluation.
 				return true
+			} else if waitsForNode(eval) {
+				continue
 			}
 
 			// The evaluation was processed having seen all changes to the quota
@@ -359,6 +361,18 @@ func (b *BlockedEvals) missedUnblock(eval *structs.Evaluation) bool {
 	}
 
 	// The evaluation is ahead of all recent unblocks.
+	return false
+}
+
+// waitsForNode reports whether a task group of the evaluation waits for room on
+// a node. A group that the quota stopped does not, unless it is one with
+// reserved cores: the quota can take it on some nodes, which had no room.
+func waitsForNode(eval *structs.Evaluation) bool {
+	for _, metric := range eval.FailedTGAllocs {
+		if metric != nil && (len(metric.QuotaExhausted) == 0 || metric.NodesExhausted > 0) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -590,9 +604,11 @@ func (b *BlockedEvals) unblock(computedClass, quota string, index uint64) {
 	// never saw a node with the given computed class and thus needs to be
 	// unblocked for correctness.
 	for id, wrapped := range b.captured {
-		if quota != "" &&
+		// The quota it waits for has room now, on whatever node that was
+		quotaFreed := quota != "" && wrapped.eval.QuotaLimitReached == quota
+		if quota != "" && !quotaFreed &&
 			wrapped.eval.QuotaLimitReached != "" &&
-			wrapped.eval.QuotaLimitReached != quota {
+			!waitsForNode(wrapped.eval) {
 			// We are unblocking based on quota and this eval doesn't match
 			continue
 		}
@@ -603,7 +619,7 @@ func (b *BlockedEvals) unblock(computedClass, quota string, index uint64) {
 			// comes here, and ran all of them again.
 			continue
 		}
-		if elig, ok := wrapped.eval.ClassEligibility[computedClass]; ok && !elig {
+		if elig, ok := wrapped.eval.ClassEligibility[computedClass]; ok && !elig && !quotaFreed {
 			// Can skip because the eval has explicitly marked the node class
 			// as ineligible.
 			continue
