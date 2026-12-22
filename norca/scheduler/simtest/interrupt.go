@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest/check"
 )
@@ -44,16 +45,19 @@ func InterruptConfig() Config {
 }
 
 // Interrupted is a Shape for service and batch jobs that say what happens when
-// their client disconnects. Their groups have no update block: the simulation
-// has no deployment watcher, which decides about the failed allocations of a
-// deployment.
+// their client disconnects. Some groups have an update block with max_parallel, and
+// so a deployment. There are no canaries: the checks pass over them. Such a group is
+// always rescheduled: the deployment watcher fails the deployment when it is not,
+// and a failed deployment is not simulated.
 func Interrupted(g *Gen, j *JobSpec) {
 	if j.Type != "batch" {
 		j.Type = "service"
 	}
 	for i := range j.Groups {
 		tg := &j.Groups[i]
-		tg.Update = nil
+		if tg.Update = nil; j.Type == "service" && g.Chance(30) {
+			tg.Update, tg.Reschedule = &UpdateSpec{MaxParallel: g.Between(1, 3)}, nil
+		}
 		tg.Tasks[0].Devices = nil
 		if tg.MaxDisconnect != 0 || tg.StopAfter != 0 {
 			continue
@@ -64,7 +68,7 @@ func Interrupted(g *Gen, j *JobSpec) {
 		case 3:
 			tg.StopAfter = Pick(g, 10*time.Second, 90*time.Second)
 		}
-		if g.Chance(20) {
+		if g.Chance(20) && tg.Update == nil {
 			tg.Reschedule = &RescheduleSpec{Off: true}
 		}
 	}
@@ -92,7 +96,8 @@ func ends(status string) Handler {
 	return func(s *Sim, e Event) error {
 		c := s.Cluster()
 		var updates []*structs.Allocation
-		var evals []*structs.Evaluation
+		var evals, watched []*structs.Evaluation
+		allowed := map[string]*structs.DesiredTransition{}
 		for _, a := range c.Allocs {
 			n := c.Nodes[a.NodeID]
 			if n == nil || n.Status != structs.NodeStatusReady || !check.Live(a) || a.ClientStatus == structs.AllocClientStatusPending {
@@ -117,6 +122,14 @@ func ends(status string) Handler {
 			}
 			updates = append(updates, up)
 			evals = append(evals, s.clientEvals(c, a, up)...)
+
+			// The deployment watcher lets a failed allocation of a running
+			// deployment be rescheduled. The progress deadline does not pass.
+			if s.running(a.DeploymentID) && status == structs.AllocClientStatusFailed {
+				up.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(false), Timestamp: time.Now()}
+				allowed[a.ID] = &structs.DesiredTransition{Reschedule: pointer.Of(true)}
+				watched = append(watched, s.NewEval(c.Job(a.Namespace, a.JobID), structs.EvalTriggerDeploymentWatcher))
+			}
 		}
 		if len(updates) == 0 {
 			return nil
@@ -124,9 +137,24 @@ func ends(status string) Handler {
 		if err := s.State.UpdateAllocsFromClient(structs.AllocClientUpdateRequestType, s.Next(), updates); err != nil {
 			return err
 		}
-		s.Enqueue(evals...)
+		if len(allowed) > 0 {
+			if err := s.State.UpdateAllocsDesiredTransitions(structs.AllocUpdateDesiredTransitionRequestType, s.Next(), allowed, nil); err != nil {
+				return err
+			}
+		}
+		s.Enqueue(append(evals, watched...)...)
 		return nil
 	}
+}
+
+// running returns whether the deployment with the ID is active.
+func (s *Sim) running(id string) bool {
+	if id == "" {
+		return false
+	}
+	d, err := s.State.DeploymentByID(nil, id)
+	s.must(err)
+	return d != nil && d.Active()
 }
 
 // clientEvals returns the evaluation that the servers make when a client
