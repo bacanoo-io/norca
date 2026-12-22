@@ -1396,7 +1396,7 @@ func TestPlan_SimulationLimit(t *testing.T) {
 	t.Run("reached by the first candidate", func(t *testing.T) {
 		sim := &fakeSimulation{refuse: refuse}
 		p := sim.use(testPlanner(nil))
-		p.Budget = 1
+		p.Budget = newBudget(1, 0)
 
 		plan, skips := mustPlan(t, p, twoCandidates())
 
@@ -1404,7 +1404,7 @@ func TestPlan_SimulationLimit(t *testing.T) {
 		must.Len(t, 8, sim.checks, must.Sprint("the first candidate finishes"))
 		must.Eq(t, []Skip{refused, {
 			NodePool: "default", Datacenter: "dc1", NodeID: "n5", NodeName: "n5-name", Kind: KindSimulationLimit,
-			Reason: "not simulated: the pass reached its limit of scheduler checks",
+			Reason: "not simulated: the unit reached its limit of scheduler checks",
 		}}, skips[len(skips)-2:])
 	})
 
@@ -1424,7 +1424,7 @@ func TestPlan_SimulationLimit(t *testing.T) {
 		for budget, want := range map[int]string{308: "", 309: "n5"} {
 			sim := &fakeSimulation{refuse: refuse}
 			p := sim.use(testPlanner(nil))
-			p.Budget = budget
+			p.Budget = newBudget(budget, 0)
 
 			plan, _ := mustPlan(t, p, twoCandidates())
 
@@ -1439,7 +1439,7 @@ func TestPlan_SimulationLimit(t *testing.T) {
 	// The score of a1 on n4 is asked for once it has a target; a2 has none.
 	t.Run("the score on the node counts", func(t *testing.T) {
 		for budget, want := range map[int]Refusal{
-			308: {KindSimulationLimit, reasonSimulationLimit},
+			308: {KindSimulationLimit, reasonUnitLimit},
 			309: {KindNoFit, "allocation b2 fits no other node: 4 nodes checked, memory (4)"},
 		} {
 			sim := &fakeSimulation{refuse: func(allocID, _ string) string {
@@ -1449,7 +1449,7 @@ func TestPlan_SimulationLimit(t *testing.T) {
 				return ""
 			}}
 			p := sim.use(testPlanner(nil))
-			p.Budget = budget
+			p.Budget = newBudget(budget, 0)
 
 			_, skips := mustPlan(t, p, twoCandidates())
 
@@ -1462,13 +1462,31 @@ func TestPlan_SimulationLimit(t *testing.T) {
 	t.Run("reached by a candidate refused before its first check", func(t *testing.T) {
 		sim := &fakeSimulation{begin: map[string]error{"a1": scheduler.ErrNoPlacement}}
 		p := sim.use(testPlanner(nil))
-		p.Budget = 100
+		p.Budget = newBudget(100, 0)
 
 		plan, skips := mustPlan(t, p, twoCandidates())
 
 		must.Nil(t, plan)
 		must.SliceEmpty(t, sim.checks)
 		must.Eq(t, KindSimulationLimit, skips[len(skips)-1].Kind)
+	})
+
+	t.Run("the units share the budget of the pass", func(t *testing.T) {
+		sim := &fakeSimulation{refuse: func(_, _ string) string { return "memory" }}
+		p := sim.use(testPlanner(nil))
+		p.Budget = newBudget(0, 104+1) // n4 costs 104, and n5 starts with the last check
+
+		_, skips := mustPlan(t, p, twoCandidates())
+		must.Eq(t, KindNoFit, skips[len(skips)-1].Kind)
+		must.Len(t, 8, sim.checks)
+
+		plan, skips := mustPlan(t, p, twoCandidates())
+		must.Nil(t, plan)
+		must.Len(t, 8, sim.checks, must.Sprint("nothing is left"))
+		for _, s := range skips[len(skips)-2:] {
+			must.Eq(t, Refusal{KindSimulationLimit, reasonPassLimit}, Refusal{s.Kind, s.Reason})
+			must.False(t, s.Simulated)
+		}
 	})
 }
 
@@ -1494,6 +1512,39 @@ func TestPlan_LastTriedLast(t *testing.T) {
 			must.NotNil(t, plan)
 			must.Eq(t, tc.want, plan.NodeID)
 			must.Len(t, 8, sim.checks, must.Sprint("the other candidate is not tried"))
+		})
+	}
+}
+
+// TestPlan_HoldLast checks that the nodes of Last wait for another pass when
+// another candidate was checked, and only then.
+func TestPlan_HoldLast(t *testing.T) {
+	ci.Parallel(t)
+
+	n4 := Skip{
+		NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name",
+		Kind: KindSimulationLimit, Reason: "not simulated again: the other units have their turn first",
+	}
+	for _, tc := range []struct {
+		name   string
+		last   map[string]bool
+		checks int
+	}{
+		{"the other candidate was checked", map[string]bool{"n4": true}, 4},
+		{"no other candidate", map[string]bool{"n4": true, "n5": true}, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sim := &fakeSimulation{refuse: func(_, _ string) string { return "memory" }}
+			p := sim.use(testPlanner(nil))
+			p.Last, p.HoldLast = tc.last, true
+
+			plan, skips := mustPlan(t, p, twoCandidates())
+
+			must.Nil(t, plan)
+			must.Len(t, tc.checks, sim.checks)
+			if tc.checks == 4 {
+				must.Eq(t, n4, skips[len(skips)-1])
+			}
 		})
 	}
 }

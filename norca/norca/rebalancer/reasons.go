@@ -40,8 +40,9 @@ const (
 	// its score than max_score_loss.
 	KindScoreLoss SkipKind = "score_loss"
 
-	// KindSimulationLimit is a candidate the pass did not check: it used up
-	// its scheduler checks for the unit on the candidates before it.
+	// KindSimulationLimit is a candidate the pass did not check, and a later
+	// pass will: the scheduler checks of the unit or of the pass were used up,
+	// or it had its turn already and other units have theirs first.
 	KindSimulationLimit SkipKind = "simulation_limit"
 )
 

@@ -24,36 +24,6 @@ const improvementEpsilon = 1e-9
 // scoreEpsilon is the largest difference of two scores that count as equal.
 const scoreEpsilon = 1e-9
 
-// maxUnitChecks is how many scheduler checks a pass may start a candidate of
-// a unit with, unless Planner.Budget is set.
-//
-// The time of a check depends on the group. With 1000 nodes it is about 25 us
-// for a plain group, 150 us with a spread over the node name and 200 us with a
-// distinct_property on the node name too, because every check looks at all
-// values of the property. So a full budget takes from about 3 s to about 20 s
-// per unit. The supervision of the running drains waits for the pass that long.
-// A manual move and a loss of leadership do not: they stop the planning
-// (planContext has the limit for moves).
-const maxUnitChecks = 100000
-
-// beginChecks is how many checks of the budget the start of the checks of an
-// allocation counts as. With colocate or separate rules, Simulation.Begin looks
-// through the allocations the rules may select: about 4 ms with 5000
-// allocations, against about 25 us for a check of a plain group. So the budget
-// bounds the time of a pass with such rules too, and a candidate refused before
-// its first check is not free.
-//
-// The score where the allocation runs now (Simulation.Current) counts the same.
-// For the first allocation of a node it is one check, but after an earlier move
-// it starts the checks again, on the state without the moves, and takes as long.
-//
-// Without rules each takes at most about 50 us and this counts too much. That matters
-// in a small unit: with 10 targets an allocation costs 210 checks instead of
-// 10, so the budget ends after about 480 allocations, in much less time than a
-// full budget takes otherwise. The candidates after that have their turn in the
-// next passes (Planner.Last).
-const beginChecks = 100
-
 // maxNoFitReasons is how many reasons the refusal of an allocation that fits
 // no other node names.
 const maxNoFitReasons = 3
@@ -62,10 +32,6 @@ const maxNoFitReasons = 3
 const (
 	// reasonNoAlloc is the skip of a node without an allocation that moves.
 	reasonNoAlloc = "no allocation to move"
-
-	// reasonSimulationLimit is the skip of a candidate the budget of the
-	// scheduler checks left no room for.
-	reasonSimulationLimit = "not simulated: the pass reached its limit of scheduler checks"
 
 	// reasonTargetUtilization counts the targets over
 	// max_target_utilization in the refusal of an allocation.
@@ -161,28 +127,28 @@ type Simulation interface {
 	Place(p scheduler.Placement)
 }
 
-// countedSimulation counts the checks of a simulation, each Begin and Current
-// as beginChecks.
+// countedSimulation counts the checks of a simulation on budget, each Begin and
+// Current as beginChecks.
 type countedSimulation struct {
 	Simulation
-	checks int
+	budget *Budget
 }
 
 // Begin implements Simulation.
 func (s *countedSimulation) Begin(a *Alloc) error {
-	s.checks += beginChecks
+	s.budget.spend(beginChecks)
 	return s.Simulation.Begin(a)
 }
 
 // Current implements Simulation.
 func (s *countedSimulation) Current() (scheduler.Placement, error) {
-	s.checks += beginChecks
+	s.budget.spend(beginChecks)
 	return s.Simulation.Current()
 }
 
 // On implements Simulation.
 func (s *countedSimulation) On(target *Node) scheduler.Placement {
-	s.checks++
+	s.budget.spend(1)
 	return s.Simulation.On(target)
 }
 
@@ -255,8 +221,9 @@ type Skip struct {
 	Simulated bool
 }
 
-// Planner chooses the node of a unit it is worth emptying. It reads only
-// its arguments, so the same unit always gives the same plan.
+// Planner chooses the node of a unit it is worth emptying. It reads only its
+// fields and arguments, so the same unit with the same Budget and Last always
+// gives the same plan.
 type Planner struct {
 	Config *Config
 
@@ -264,14 +231,19 @@ type Planner struct {
 	// memory only.
 	NewSimulation func() Simulation
 
-	// Budget is how many scheduler checks Plan may start with; 0 is
-	// maxUnitChecks. The start of the checks of an allocation and its score
-	// where it runs count as beginChecks each. A candidate starts only while
-	// budget is left, and then finishes; the first always starts.
-	Budget int
+	// Budget are the scheduler checks Plan may use, shared by the units of a
+	// pass: Plan counts its own on it. Nil is a budget with the default limits
+	// for every call. Evaluate and Simulate have no limit and count nothing.
+	Budget *Budget
 
-	// Last are the nodes Plan tries after the others.
+	// Last are the nodes Plan tries after the others: those that had their turn
+	// in an earlier pass.
 	Last map[string]bool
+
+	// HoldLast makes Plan leave the nodes of Last to a later pass once it
+	// checked another candidate, so that they do not use the budget before the
+	// units after this one had their turn.
+	HoldLast bool
 }
 
 // newSimulation returns the simulation of one drain, nil without one.
@@ -290,8 +262,8 @@ func (p *Planner) newSimulation() Simulation {
 // A candidate whose drain improves too little is refused before any
 // simulation. The others are first checked by CPU and memory only, which is
 // cheap, and then with the scheduler checks. Those that pass the first check
-// when Budget is used up are skipped with KindSimulationLimit. An error is that
-// of ctx or of a read of the state.
+// when Budget is used up are skipped with KindSimulationLimit, and so are those
+// HoldLast holds back. An error is that of ctx or of a read of the state.
 func (p *Planner) Plan(ctx context.Context, u *Unit) (*Plan, []Skip, error) {
 	skip := func(n *Node, kind SkipKind, reason string) Skip {
 		s := Skip{NodePool: u.Pool, Datacenter: u.Datacenter, Kind: kind, Reason: reason}
@@ -335,7 +307,9 @@ func (p *Planner) Plan(ctx context.Context, u *Unit) (*Plan, []Skip, error) {
 	})
 
 	largest := LargestFree(u.Nodes)
-	budget, checks := cmp.Or(p.Budget, maxUnitChecks), 0
+	budget := cmp.Or(p.Budget, newBudget(0, 0))
+	budget.startUnit()
+	checked := false // a candidate that is not of Last
 	for _, c := range candidates {
 		// evaluate would refuse it too, after the simulation. In a unit with
 		// nothing to gain that is one simulation over all nodes per candidate.
@@ -361,19 +335,22 @@ func (p *Planner) Plan(ctx context.Context, u *Unit) (*Plan, []Skip, error) {
 			return plan, skips, nil
 		}
 
-		if checks >= budget {
-			skips = append(skips, skip(c.node, KindSimulationLimit, reasonSimulationLimit))
+		if refusal := budget.refusal(); refusal.Refused() {
+			skips = append(skips, skip(c.node, refusal.Kind, refusal.Reason))
 			continue
 		}
-		sim := &countedSimulation{Simulation: p.NewSimulation()}
-		plan, refusal, err = p.evaluate(ctx, u, c.node, sim)
+		if p.HoldLast && checked && c.last == 1 {
+			skips = append(skips, skip(c.node, KindSimulationLimit, reasonTurnWaits))
+			continue
+		}
+		checked = checked || c.last == 0
+		plan, refusal, err = p.evaluate(ctx, u, c.node, &countedSimulation{Simulation: p.NewSimulation(), budget: budget})
 		if err != nil {
 			return nil, nil, err
 		}
 		if !refusal.Refused() {
 			return plan, skips, nil
 		}
-		checks += sim.checks
 		s := skip(c.node, refusal.Kind, refusal.Reason)
 		s.Simulated = true
 		skips = append(skips, s)

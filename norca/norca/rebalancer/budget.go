@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package rebalancer
+
+import "cmp"
+
+// maxUnitChecks is how many scheduler checks a pass may start candidates of one
+// unit with.
+//
+// The time of a check depends on the group. With 1000 nodes it is about 25 us
+// for a plain group, 150 us with a spread over the node name and 200 us with a
+// distinct_property on the node name too, because every check looks at all
+// values of the property. So the checks of a unit take from about 3 s to about
+// 20 s.
+const maxUnitChecks = 100000
+
+// maxPassChecks is how many scheduler checks one pass starts candidates with,
+// over all its units: about twice the time of a unit, however many units the
+// region has. It is more than maxUnitChecks, so a single large unit never keeps
+// the others from their turn. With 5000 nodes in 5 units a pass takes about 8 s
+// when the scheduler refuses every candidate, and about 30 s when the groups have
+// a spread over 1000 nodes (BenchmarkReconcile_LargeRegion).
+//
+// The checks of CPU and memory only do not count.
+//
+// The supervision of the running drains waits for the pass that long. A manual
+// move and a loss of leadership do not: they stop the planning (planContext has
+// the limit for moves).
+const maxPassChecks = 200000
+
+// beginChecks is how many checks of the budget the start of the checks of an
+// allocation counts as. With colocate or separate rules, Simulation.Begin looks
+// through the allocations the rules may select: about 4 ms with 5000
+// allocations, against about 25 us for a check of a plain group. So the budget
+// bounds the time of a pass with such rules too, and a candidate refused before
+// its first check is not free.
+//
+// The score where the allocation runs now (Simulation.Current) counts the same.
+// For the first allocation of a node it is one check, but after an earlier move
+// it starts the checks again, on the state without the moves, and takes as long.
+//
+// Without rules each takes at most about 50 us and this counts too much. That matters
+// in a small unit: with 10 targets an allocation costs 210 checks instead of
+// 10, so the budget ends after about 480 allocations, in much less time than a
+// full budget takes otherwise. The candidates after that have their turn in the
+// next passes (Planner.Last).
+const beginChecks = 100
+
+// The skips of a candidate that waits for a later pass, all with
+// KindSimulationLimit.
+const (
+	reasonUnitLimit = "not simulated: the unit reached its limit of scheduler checks"
+	reasonPassLimit = "not simulated: the scheduler checks of the pass are used up"
+
+	// reasonTurnWaits is about Planner.HoldLast: checks may be left.
+	reasonTurnWaits = "not simulated again: the other units have their turn first"
+)
+
+// Budget counts the scheduler checks of one pass against its two limits: that
+// of each unit and that of all units together. All checks a pass plans with
+// count here. A candidate starts only while neither limit is reached, and then
+// finishes, so a unit and a pass can go over by one candidate.
+type Budget struct {
+	unitLimit, passLimit int
+
+	// unit are the checks of the unit since startUnit, pass those of all.
+	unit, pass int
+}
+
+// newBudget returns the unused budget of a pass; a limit of 0 is maxUnitChecks
+// or maxPassChecks.
+func newBudget(unitLimit, passLimit int) *Budget {
+	return &Budget{unitLimit: cmp.Or(unitLimit, maxUnitChecks), passLimit: cmp.Or(passLimit, maxPassChecks)}
+}
+
+// startUnit begins the checks of another unit.
+func (b *Budget) startUnit() { b.unit = 0 }
+
+// spend counts checks of the unit.
+func (b *Budget) spend(checks int) {
+	b.unit += checks
+	b.pass += checks
+}
+
+// unitReached returns whether the unit had all the checks a unit may have,
+// whatever is left of the pass.
+func (b *Budget) unitReached() bool { return b.unit >= b.unitLimit }
+
+// refusal returns the refusal of a further candidate of the unit, the zero
+// value while it may start.
+func (b *Budget) refusal() Refusal {
+	switch {
+	case b.unitReached():
+		return Refusal{KindSimulationLimit, reasonUnitLimit}
+	case b.pass >= b.passLimit:
+		return Refusal{KindSimulationLimit, reasonPassLimit}
+	}
+	return Refusal{}
+}

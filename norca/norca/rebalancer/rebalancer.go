@@ -221,25 +221,27 @@ type Rebalancer struct {
 	deps   Deps
 
 	// newSimulation starts the simulation of one drain on a state snapshot.
-	// Only tests replace it, and set unitChecks (Planner.Budget, 0 for the
-	// default), before the first pass.
+	// Only tests replace it, and set unitChecks and passChecks, the limits of
+	// the Budget of a pass, 0 for the defaults.
 	newSimulation func(s StateReader) Simulation
 	unitChecks    int
+	passChecks    int
 
 	// pass serializes the passes and the manual moves, and guards prevSkips,
-	// prevChanges, prevEpoch and simulated: the skips of the previous pass, the
-	// allocations of its datacenter changes, the epoch of the loop it ran in,
-	// and by unit the candidates the next pass simulates last
-	// (simulatedAfter). A pass of the loop and a move take their snapshot
-	// while they hold it, so that each sees the drains the other started
-	// (R7). It is taken before l, never while l is held. The loop waits
-	// for it with its context (passLock.LockContext), so that stopping or
-	// replacing a loop never waits for a move in flight.
+	// prevChanges, prevEpoch, simulated and turn: the skips of the previous
+	// pass, the allocations of its datacenter changes, the epoch of the loop it
+	// ran in, by unit the candidates the next pass simulates last
+	// (simulatedAfter), and the unit it begins with. A pass of the loop and a
+	// move take their snapshot while they hold it, so that each sees the drains
+	// the other started (R7). It is taken before l, never while l is held. The
+	// loop waits for it with its context (passLock.LockContext), so that
+	// stopping or replacing a loop never waits for a move in flight.
 	pass        passLock
 	prevSkips   map[skipKey]struct{}
 	prevChanges map[string]struct{}
 	prevEpoch   uint64
 	simulated   map[unitKey]map[string]bool
+	turn        unitTurn
 
 	// l guards the fields below.
 	l      sync.Mutex
@@ -251,7 +253,7 @@ type Rebalancer struct {
 
 	// epoch counts the starts of the loop. A pass of another epoch than
 	// the previous one publishes every skip and datacenter change again and
-	// forgets simulated.
+	// forgets simulated and turn.
 	epoch uint64
 
 	// pending asks the loop of a disabled rebalancer to run: set by the
@@ -687,7 +689,7 @@ func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader, stoppable
 
 	p := &pass{r: r, ctx: ctx, s: s, cfg: cfg, now: r.deps.Now(), stoppable: stoppable, ownWork: true}
 	if epoch == r.prevEpoch {
-		p.simulated = r.simulated
+		p.simulated, p.turn = r.simulated, r.turn
 	}
 	err := p.run()
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -698,7 +700,7 @@ func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader, stoppable
 	}
 
 	if p.complete {
-		r.simulated = p.simulatedNext
+		r.simulated, r.turn = p.simulatedNext, p.turnNext
 		if epoch != r.prevEpoch {
 			r.prevSkips, r.prevChanges = nil, nil
 		}
@@ -746,25 +748,47 @@ func (r *Rebalancer) publishSkips(p *pass) {
 }
 
 // planner returns the planner of cfg, which checks the targets on s: the state
-// its units were read from.
+// its units were read from. It has no Budget: a pass sets its own (pass.plan),
+// and a manual move needs none.
 func (r *Rebalancer) planner(cfg *Config, s StateReader) *Planner {
 	return &Planner{
 		Config:        cfg,
 		NewSimulation: func() Simulation { return r.newSimulation(s) },
-		Budget:        r.unitChecks,
 	}
 }
 
 // unitKey identifies a unit from one pass to the next.
 type unitKey struct{ NodePool, Datacenter string }
 
+// keyOf returns the key of u.
+func keyOf(u *Unit) unitKey { return unitKey{NodePool: u.Pool, Datacenter: u.Datacenter} }
+
+// compare orders the keys as the units of a view.
+func (k unitKey) compare(other unitKey) int {
+	return cmp.Or(strings.Compare(k.NodePool, other.NodePool), strings.Compare(k.Datacenter, other.Datacenter))
+}
+
+// unitTurn is where a pass begins to plan, so that every unit has its turn when
+// the budget of a pass is not enough for all.
+type unitTurn struct {
+	// unit is the first unit the budget of an earlier pass was used up for; the
+	// zero value is before all units. When it is not planned, the one after it
+	// begins. It stays while the budget is enough for all.
+	unit unitKey
+
+	// short is set when that was the previous pass. Then the candidates of a
+	// unit that had their turn wait for the units after it (Planner.HoldLast).
+	short bool
+}
+
 // simulatedAfter returns the candidates of u the next pass simulates last, so
-// that every candidate has its turn when a pass can simulate only some.
+// that every candidate has its turn when a pass can simulate only some, and
+// whether u waits: the limit skipped a candidate that had no turn yet.
 // simulated is the answer of the pass before; plan and skips are what this one
 // found.
 //
-//   - A pass that simulated nothing, as u is below the threshold, changes
-//     nothing.
+//   - A pass that simulated nothing, as u is below the threshold or nothing was
+//     left of the budget, changes nothing. In the second case u waits.
 //   - A pass with a plan adds the candidates it refused. The planned node is
 //     not among them, so while the plan waits for a slot of
 //     max_concurrent_drains, the next pass tries that node first. When its
@@ -776,31 +800,35 @@ type unitKey struct{ NodePool, Datacenter string }
 //     remembered.
 //
 // Nodes that left u are dropped.
-func simulatedAfter(u *Unit, simulated map[string]bool, plan *Plan, skips []Skip) map[string]bool {
-	next := map[string]bool{}
+func simulatedAfter(u *Unit, simulated map[string]bool, plan *Plan, skips []Skip) (next map[string]bool, waits bool) {
+	next = map[string]bool{}
 	for _, n := range u.Nodes {
 		if simulated[n.ID] {
 			next[n.ID] = true
 		}
 	}
 	keep := plan != nil
+	checked, limited := false, false
 	for _, s := range skips {
 		switch {
 		case s.NodeID == "":
 			keep = true
 		case s.Simulated:
 			next[s.NodeID] = true
-		case s.Kind == KindSimulationLimit && !simulated[s.NodeID]:
-			keep = true
+			checked = true
+		case s.Kind == KindSimulationLimit:
+			limited = true
+			waits = waits || !simulated[s.NodeID]
 		}
 	}
-	if !keep {
-		return nil
+	waits = waits || limited && !checked
+	if !keep && !waits {
+		return nil, false
 	}
 	if plan != nil {
 		delete(next, plan.NodeID)
 	}
-	return next
+	return next, waits
 }
 
 // configEqual returns whether two configurations are the same.
@@ -862,6 +890,9 @@ type pass struct {
 	// simulated and simulatedNext are Rebalancer.simulated before and after
 	// the pass.
 	simulated, simulatedNext map[unitKey]map[string]bool
+
+	// turn and turnNext are Rebalancer.turn before and after the pass.
+	turn, turnNext unitTurn
 
 	// wrote counts the cancels and restores of the pass that succeeded.
 	// After one, the pass reads the state again before it plans.
@@ -1302,7 +1333,9 @@ func (p *pass) triedLast(plan *Plan) {
 	p.simulatedNext[key][plan.NodeID] = true
 }
 
-// plan plans every unit of the view.
+// plan plans every unit of the view on one Budget. It begins with the unit of
+// turn and goes around; the plans and the skips are in the order of the view all
+// the same.
 func (p *pass) plan() error {
 	ctx := p.ctx
 	if p.stoppable {
@@ -1312,6 +1345,7 @@ func (p *pass) plan() error {
 	}
 
 	planner := p.r.planner(p.cfg, p.s)
+	planner.Budget = newBudget(p.r.unitChecks, p.r.passChecks)
 	p.simulatedNext = map[unitKey]map[string]bool{}
 	for _, s := range p.view.Skips {
 		// A skipped unit simulates nothing: the turns wait with it.
@@ -1320,20 +1354,36 @@ func (p *pass) plan() error {
 			p.simulatedNext[key] = last
 		}
 	}
-	for _, u := range p.view.Units {
-		key := unitKey{NodePool: u.Pool, Datacenter: u.Datacenter}
+
+	units := p.view.Units
+	first := max(0, slices.IndexFunc(units, func(u *Unit) bool { return keyOf(u).compare(p.turn.unit) >= 0 }))
+	p.turnNext = unitTurn{unit: p.turn.unit}
+	plans, skips := make([]*Plan, len(units)), make([][]Skip, len(units))
+	for i := range units {
+		at := (first + i) % len(units)
+		u, key := units[at], keyOf(units[at])
 		planner.Last = p.simulated[key]
-		plan, skips, err := planner.Plan(ctx, u)
-		if err != nil {
+		planner.HoldLast = p.turn.short && i < len(units)-1
+		var err error
+		if plans[at], skips[at], err = planner.Plan(ctx, u); err != nil {
 			if errors.Is(err, context.Canceled) && context.Cause(ctx) == errMoveWaiting {
 				return errMoveWaiting
 			}
 			return err
 		}
-		if next := simulatedAfter(u, planner.Last, plan, skips); len(next) > 0 {
+		next, waits := simulatedAfter(u, planner.Last, plans[at], skips[at])
+		if len(next) > 0 {
 			p.simulatedNext[key] = next
 		}
-		p.skip(skips...)
+		// A unit at its own limit had all it may have: the next pass goes on
+		// with the units after it, or a large one would keep them waiting.
+		if waits && !p.turnNext.short && !planner.Budget.unitReached() {
+			p.turnNext = unitTurn{unit: key, short: true}
+		}
+	}
+
+	for i, plan := range plans {
+		p.skip(skips[i]...)
 		if plan != nil {
 			p.plans = append(p.plans, plan)
 		}

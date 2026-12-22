@@ -22,7 +22,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/drainer"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
-	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler"
 	"github.com/hashicorp/go-hclog"
@@ -3241,7 +3240,7 @@ func TestPlan_SimulationLimitReachesEveryCandidate(t *testing.T) {
 	st := c.pass()
 	must.Eq(t, "c-1", simulated(t, st))
 	must.Eq(t, KindSimulationLimit, skipNode(st, "c-2").Kind)
-	must.Eq(t, reasonSimulationLimit, skipNode(st, "c-3").Reason)
+	must.Eq(t, reasonUnitLimit, skipNode(st, "c-3").Reason)
 	must.SliceEmpty(t, c.applier.Calls())
 
 	must.Eq(t, "c-2", simulated(t, c.pass()))
@@ -3410,6 +3409,301 @@ func TestReconcile_PlanWaitsForSlot(t *testing.T) {
 	})
 }
 
+// budgetRegion stores one unit default x dc1, dc2, ... for each of sizes and
+// starts the controller. The unit of dc1 has the candidates dc1-c1, dc1-c2, ...
+// in this order, as many as its size, and the targets dc1-t1 and dc1-t2. The
+// only allocation of a candidate is of the job job-dc1-c1, which the scheduler
+// can place nowhere.
+func budgetRegion(t *testing.T, sizes ...int) *ctlHarness {
+	t.Helper()
+	c := newCtlHarness(t)
+	c.cfg.MinImprovement = 0
+	c.cfg.FragmentationThreshold = 0
+	for i, size := range sizes {
+		dc := fmt.Sprintf("dc%d", i+1)
+		in := func(j *structs.Job) { j.Datacenters = []string{dc} }
+		for k := 1; k <= size; k++ {
+			name := fmt.Sprintf("%s-c%d", dc, k)
+			c.addNode(name, "default", dc)
+			c.addAlloc("a-"+name, name, c.addJob("job-"+name, in, nowhere), allocRes(int64(100*k), int64(100*k)))
+		}
+		filler := c.addJob("job-"+dc, in)
+		for k := 1; k <= 2; k++ {
+			name := fmt.Sprintf("%s-t%d", dc, k)
+			c.addNode(name, "default", dc)
+			c.addAlloc("a-"+name, name, filler, allocRes(2000, 4000))
+		}
+	}
+	c.start()
+	return c
+}
+
+// refusedChecks returns what a candidate of a unit of budgetRegion with size
+// candidates costs: the start of the checks of its allocation, and one on each
+// other node.
+func refusedChecks(size int) int { return beginChecks + size - 1 + 2 }
+
+// placeable lets the scheduler place the allocation of a candidate of
+// budgetRegion.
+func (c *ctlHarness) placeable(name string) {
+	c.t.Helper()
+	c.updateJob(c.storedJob("job-"+name), func(j *structs.Job) { j.Constraints = nil })
+}
+
+// checkedNodes returns the names of the nodes the scheduler checks of a pass
+// refused, in the order of the skips.
+func checkedNodes(st *Status) []string {
+	var names []string
+	for _, s := range st.Skips {
+		if s.Simulated {
+			names = append(names, s.NodeName)
+		}
+	}
+	return names
+}
+
+// TestReconcile_PassBudget checks that the units of a pass share one budget of
+// scheduler checks.
+func TestReconcile_PassBudget(t *testing.T) {
+	ci.Parallel(t)
+
+	t.Run("the units together", func(t *testing.T) {
+		c := budgetRegion(t, 3, 3, 3, 3, 3)
+		c.r.passChecks = 3*refusedChecks(3) + 1
+		sims := c.hookSimulation(nil)
+
+		st := c.pass()
+
+		used := int(sims.begun.Load())*beginChecks + int(sims.checked.Load())
+		must.Eq(t, c.r.passChecks-1+refusedChecks(3), used, must.Sprint("the budget and the rest of one candidate"))
+		must.Eq(t, []string{"dc1-c1", "dc1-c2", "dc1-c3", "dc2-c1"}, checkedNodes(st))
+		for _, name := range []string{"dc2-c2", "dc2-c3", "dc3-c1", "dc4-c2", "dc5-c3"} {
+			skip := skipNode(st, name)
+			must.Eq(t, KindSimulationLimit, skip.Kind)
+			must.Eq(t, "not simulated: the scheduler checks of the pass are used up", skip.Reason)
+		}
+		must.Eq(t, KindUtilization, skipNode(st, "dc5-t1").Kind, must.Sprint("a refusal that needs no check"))
+	})
+
+	t.Run("the limit of the unit stays", func(t *testing.T) {
+		c := budgetRegion(t, 2, 2, 2)
+		c.r.unitChecks = 1
+		c.r.passChecks = refusedChecks(2) + 1
+
+		st := c.pass()
+
+		must.Eq(t, []string{"dc1-c1", "dc2-c1"}, checkedNodes(st))
+		must.Eq(t, "not simulated: the unit reached its limit of scheduler checks", skipNode(st, "dc1-c2").Reason)
+		must.Eq(t, reasonUnitLimit, skipNode(st, "dc2-c2").Reason)
+		must.Eq(t, reasonPassLimit, skipNode(st, "dc3-c1").Reason)
+	})
+
+	t.Run("a plan uses it too", func(t *testing.T) {
+		c := budgetRegion(t, 1, 1)
+		c.r.cfg.DryRun = true
+		c.placeable("dc1-c1")
+		c.placeable("dc2-c1")
+		c.r.passChecks = 1
+
+		for _, name := range []string{"dc1-c1", "dc2-c1", "dc1-c1"} {
+			st := c.pass()
+			must.Len(t, 1, st.Plans)
+			must.Eq(t, name, st.Plans[0].NodeName)
+			must.Len(t, 1, slices.DeleteFunc(st.Skips, func(s Skip) bool { return s.Kind != KindSimulationLimit }))
+		}
+	})
+}
+
+// TestReconcile_PassBudgetTurns checks that every candidate of every unit has
+// its turn when the budget of a pass is not enough for all.
+func TestReconcile_PassBudgetTurns(t *testing.T) {
+	ci.Parallel(t)
+
+	t.Run("the units in turn", func(t *testing.T) {
+		c := budgetRegion(t, 3, 3, 3, 3, 3)
+		c.r.passChecks = 3*refusedChecks(3) + 1
+		var datacenters []string
+		for i, want := range [][]string{
+			{"dc1-c1", "dc1-c2", "dc1-c3", "dc2-c1"},
+			{"dc2-c2", "dc2-c3", "dc3-c1", "dc3-c2"},
+			{"dc3-c3", "dc4-c1", "dc4-c2", "dc4-c3"},
+			{"dc1-c1", "dc5-c1", "dc5-c2", "dc5-c3"},
+			{"dc1-c2", "dc1-c3", "dc2-c1", "dc2-c2"},
+		} {
+			st := c.pass()
+			must.Eq(t, want, checkedNodes(st), must.Sprintf("pass %d", i+1))
+
+			var order []string
+			for _, s := range st.Skips {
+				order = append(order, s.Datacenter)
+			}
+			if i == 0 {
+				datacenters = order
+			}
+			must.Eq(t, datacenters, order, must.Sprint("the order of the units in the status does not change"))
+		}
+	})
+
+	t.Run("no candidate twice before the others", func(t *testing.T) {
+		for _, sizes := range [][]int{{3, 3, 3, 3, 3}, {1, 3, 2, 4}, {4, 1}, {2, 2}} {
+			for _, budget := range []int{1, 150, 250, 350, 550, 750} {
+				c := budgetRegion(t, sizes...)
+				c.r.passChecks = budget
+				turns := map[string]int{}
+				for i, size := range sizes {
+					for k := range size {
+						turns[fmt.Sprintf("dc%d-c%d", i+1, k+1)] = 0
+					}
+				}
+				for pass := range 3 * len(turns) {
+					for _, name := range checkedNodes(c.pass()) {
+						turns[name]++
+					}
+					counts := slices.Sorted(maps.Values(turns))
+					must.LessEq(t, counts[0]+1, counts[len(counts)-1],
+						must.Sprintf("sizes %v, budget %d, pass %d: %v", sizes, budget, pass+1, turns))
+				}
+				must.GreaterEq(t, 3, slices.Min(slices.Collect(maps.Values(turns))), must.Sprintf("sizes %v, budget %d", sizes, budget))
+			}
+		}
+	})
+
+	t.Run("the turns of a unit without checks wait", func(t *testing.T) {
+		c := budgetRegion(t, 2, 2, 2)
+		c.r.unitChecks = 1
+		c.r.passChecks = refusedChecks(2) + 1
+		for i, want := range [][]string{
+			{"dc1-c1", "dc2-c1"},
+			{"dc1-c2", "dc3-c1"}, // nothing is left for dc2
+			{"dc2-c2", "dc3-c2"},
+			{"dc1-c1", "dc2-c1"},
+		} {
+			must.Eq(t, want, checkedNodes(c.pass()), must.Sprintf("pass %d", i+1))
+		}
+	})
+
+	t.Run("a unit without checks waits although its only candidate had a turn", func(t *testing.T) {
+		c := budgetRegion(t, 1, 1, 1)
+		c.r.passChecks = 1
+		// As after a start refused with KindStartChanged (triedLast).
+		last := map[unitKey]map[string]bool{{NodePool: "default", Datacenter: "dc2"}: {uid("dc2-c1"): true}}
+		c.r.simulated = last
+
+		must.Eq(t, []string{"dc1-c1"}, checkedNodes(c.pass()))
+		must.Eq(t, last, c.r.simulated)
+		must.Eq(t, []string{"dc2-c1"}, checkedNodes(c.pass()))
+	})
+
+	t.Run("a candidate that had its turn waits for the other units", func(t *testing.T) {
+		c := budgetRegion(t, 2, 1)
+		c.r.passChecks = 1
+		must.Eq(t, []string{"dc1-c1"}, checkedNodes(c.pass()))
+		c.r.passChecks = 0
+
+		st := c.pass()
+
+		must.Eq(t, []string{"dc1-c2", "dc2-c1"}, checkedNodes(st))
+		skip := skipNode(st, "dc1-c1")
+		must.Eq(t, KindSimulationLimit, skip.Kind)
+		must.Eq(t, reasonTurnWaits, skip.Reason)
+
+		must.Eq(t, []string{"dc1-c1", "dc1-c2", "dc2-c1"}, checkedNodes(c.pass()), must.Sprint("the budget was enough"))
+	})
+
+	t.Run("the unit whose turn it is does not plan", func(t *testing.T) {
+		c := budgetRegion(t, 2, 2, 2)
+		c.r.passChecks = 2*refusedChecks(2) + 1
+		must.Eq(t, []string{"dc1-c1", "dc1-c2", "dc2-c1"}, checkedNodes(c.pass()))
+		c.operatorDrain("dc2-t1", "ops", nil)
+		must.Eq(t, []string{"dc1-c1", "dc3-c1", "dc3-c2"}, checkedNodes(c.pass()))
+		c.completeDrain("dc2-t1")
+		c.setEligibility("dc2-t1", structs.NodeSchedulingEligible)
+		must.Eq(t, []string{"dc1-c2", "dc2-c2", "dc3-c1"}, checkedNodes(c.pass()))
+	})
+
+	t.Run("a new loop begins with the first unit", func(t *testing.T) {
+		c := budgetRegion(t, 1, 1, 1)
+		c.r.passChecks = 1
+		must.Eq(t, []string{"dc1-c1"}, checkedNodes(c.pass()))
+		must.Eq(t, []string{"dc2-c1"}, checkedNodes(c.pass()))
+		c.r.l.Lock()
+		c.r.epoch++
+		c.r.l.Unlock()
+		must.Eq(t, []string{"dc1-c1"}, checkedNodes(c.pass()))
+	})
+
+	t.Run("the order of the plans does not change", func(t *testing.T) {
+		c := budgetRegion(t, 1, 1, 1)
+		c.r.cfg.DryRun = true
+		for _, dc := range []string{"dc1", "dc2", "dc3"} {
+			c.placeable(dc + "-c1")
+		}
+		c.r.passChecks = 1
+		c.pass()
+		c.r.passChecks = 0
+		c.pub.Reset()
+
+		st := c.pass() // begins with dc2
+
+		var planned, plans []string
+		for _, ev := range c.pub.Of(structs.TypeRebalancePlanned) {
+			planned = append(planned, ev.NodeName)
+		}
+		for _, plan := range st.Plans {
+			plans = append(plans, plan.NodeName)
+		}
+		want := []string{"dc1-c1", "dc2-c1", "dc3-c1"}
+		must.Eq(t, want, planned)
+		must.Eq(t, want, plans)
+		must.Eq(t, reasonMaxConcurrent, skipNode(st, "dc2-c1").Reason, must.Sprint("dc1-c1 has the slot"))
+	})
+}
+
+// TestReconcile_PassBudgetPlanFound checks that a plan of the last candidate of
+// the last unit is found as soon as the budget of the passes reaches it.
+func TestReconcile_PassBudgetPlanFound(t *testing.T) {
+	ci.Parallel(t)
+
+	c := budgetRegion(t, 3, 3, 3, 3, 3)
+	c.r.passChecks = 3*refusedChecks(3) + 1
+	c.placeable("dc5-c3")
+
+	for range 3 { // 12 of the 15 candidates
+		c.pass()
+		must.SliceEmpty(t, c.applier.Calls())
+	}
+	c.pass()
+
+	started := c.applier.CallsOf("StartDrain")
+	must.Len(t, 1, started)
+	must.Eq(t, uid("dc5-c3"), started[0].NodeID)
+}
+
+// TestReconcile_PassBudgetOneUnit checks that the budget of the pass gives a
+// region of one unit the same turns as the limit of the unit does.
+func TestReconcile_PassBudgetOneUnit(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		budget int
+		want   [][]string
+	}{
+		{1, [][]string{{"dc1-c1"}, {"dc1-c2"}, {"dc1-c3"}, {"dc1-c1"}}},
+		{refusedChecks(3) + 1, [][]string{{"dc1-c1", "dc1-c2"}, {"dc1-c3", "dc1-c1"}, {"dc1-c1", "dc1-c2"}}},
+		{0, [][]string{{"dc1-c1", "dc1-c2", "dc1-c3"}, {"dc1-c1", "dc1-c2", "dc1-c3"}}},
+	} {
+		t.Run(fmt.Sprintf("budget %d", tc.budget), func(t *testing.T) {
+			unit, pass := budgetRegion(t, 3), budgetRegion(t, 3)
+			unit.r.unitChecks = tc.budget
+			pass.r.passChecks = tc.budget
+			for i, want := range tc.want {
+				must.Eq(t, want, checkedNodes(unit.pass()), must.Sprintf("the limit of the unit, pass %d", i+1))
+				must.Eq(t, want, checkedNodes(pass.pass()), must.Sprintf("the budget of the pass, pass %d", i+1))
+			}
+		})
+	}
+}
+
 // TestReconcile_VersionNotPlacedYet checks a job of which the scheduler would
 // not place the current version: the candidate is refused with the kind of a
 // deployment, and the pass has no error.
@@ -3432,77 +3726,4 @@ func TestReconcile_VersionNotPlacedYet(t *testing.T) {
 	must.Eq(t, KindDeployment, skip.Kind)
 	must.Eq(t, "job default/job-n does not place its current version yet", skip.Reason)
 	must.Eq(t, "", st.LastError)
-}
-
-// BenchmarkPlan_LargePool measures one pass over a pool of 1000 nodes with
-// 10000 allocations, 10 on each node, where the scheduler checks refuse every
-// candidate. The smallest allocation of a node has a static port that every
-// node uses, so a candidate is refused only after all its allocations were
-// checked on every target: the pass uses its whole budget.
-func BenchmarkPlan_LargePool(b *testing.B) {
-	const (
-		numNodes = 1000
-		perNode  = 10
-	)
-
-	store := state.TestStateStore(b)
-	index := uint64(1000)
-	next := func() uint64 { index++; return index }
-	upsertJob := func(job *structs.Job) *structs.Job {
-		must.NoError(b, store.UpsertJob(structs.MsgTypeTestSetup, next(), nil, job))
-		stored, err := store.JobByID(nil, job.Namespace, job.ID)
-		must.NoError(b, err)
-		return stored
-	}
-	port := upsertJob(newJob("port", staticPort, func(j *structs.Job) { j.TaskGroups[0].Count = numNodes }))
-	jobs := make([]*structs.Job, numNodes*(perNode-1)/10)
-	for i := range jobs {
-		jobs[i] = upsertJob(newJob(fmt.Sprintf("job-%d", i)))
-	}
-
-	alloc := func(node *structs.Node, job *structs.Job, memory int64) *structs.Allocation {
-		a := mock.Alloc()
-		a.NodeID, a.Job, a.JobID = node.ID, job, job.ID
-		a.Name = structs.AllocName(job.ID, a.TaskGroup, 0)
-		allocRes(100, memory)(a)
-		a.AllocatedResources.Tasks["web"].Networks = nil
-		return a
-	}
-	for i := range numNodes {
-		node := mock.Node()
-		must.NoError(b, store.UpsertNode(structs.MsgTypeTestSetup, next(), node))
-		withPort := alloc(node, port, 100)
-		withPort.AllocatedResources.Shared.Ports = structs.AllocatedPorts{{Label: "http", Value: 8080, HostIP: "192.168.0.100"}}
-		allocs := []*structs.Allocation{withPort}
-		for j := range perNode - 1 {
-			allocs = append(allocs, alloc(node, jobs[(i*(perNode-1)+j)%len(jobs)], 200))
-		}
-		must.NoError(b, store.UpsertAllocs(structs.MsgTypeTestSetup, next(), allocs))
-	}
-	snap, err := store.Snapshot()
-	must.NoError(b, err)
-
-	cfg := DefaultConfig()
-	cfg.Enabled = true
-	var st *Status
-	for b.Loop() {
-		r, err := New(hclog.NewNullLogger(), cfg, &Deps{
-			Snapshot: func() (StateReader, error) { return snap, nil },
-			Applier:  &fakeApplier{},
-		})
-		must.NoError(b, err)
-		st, err = r.Reconcile(context.Background(), snap)
-		must.NoError(b, err)
-	}
-
-	must.SliceEmpty(b, st.Plans)
-	refused := 0
-	for _, s := range st.Skips {
-		if s.Simulated {
-			must.Eq(b, KindNoFit, s.Kind)
-			refused++
-		}
-	}
-	must.Greater(b, 1, refused)
-	b.ReportMetric(float64(refused), "simulated")
 }
