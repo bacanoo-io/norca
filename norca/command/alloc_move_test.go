@@ -67,6 +67,7 @@ type allocMoveStub struct {
 
 	// eval is the evaluation of the move, nextEval the one after it.
 	eval, nextEval *api.Evaluation
+	deployment     *api.Deployment
 	jobEvals       []*api.Evaluation
 
 	// nodes are the datacenters of the nodes that the token may read.
@@ -177,6 +178,8 @@ func (s *allocMoveStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(s.nextEval)
 	case path == "evaluation/"+moveEvalID+"/allocations":
 		reply([]*api.AllocationListStub{})
+	case strings.HasPrefix(path, "deployment/") && s.deployment != nil:
+		reply(s.deployment)
 	case path == "job/web/allocations":
 		reply(s.jobAllocs)
 	case path == "job/web/evaluations":
@@ -826,6 +829,28 @@ func TestAllocMoveCommand_NotOnTarget(t *testing.T) {
 			must.Eq(t, tc.placed, doc.Replacement != nil)
 			must.Len(t, 2, s.seenMoves())
 		})
+	}
+}
+
+// TestAllocMoveCommand_NoDeployment checks that the command does not follow the
+// deployment that the evaluation of the move names. It is the one of the last
+// update of the job, and tells nothing about the move.
+func TestAllocMoveCommand_NoDeployment(t *testing.T) {
+	ci.Parallel(t)
+
+	s := newAllocMoveStub(t, notPlaced, blockedEval("g"), func(s *allocMoveStub) {
+		s.deployment = &api.Deployment{ID: "d1d1d1d1-0000-0000-0000-000000000000", JobID: "web", Status: api.DeploymentStatusSuccessful,
+			StatusDescription: "Deployment completed successfully"}
+		s.eval.DeploymentID = s.deployment.ID
+	})
+	code, out, errOut := runAllocMove(s.URL, moveAllocID)
+	must.Eq(t, 1, code)
+	must.StrContains(t, out, "Monitoring evaluation")
+	must.StrContains(t, errOut, "stopped, but not placed")
+	must.StrNotContains(t, out, "Monitoring deployment")
+	must.StrNotContains(t, out, "completed successfully")
+	for _, path := range s.seenPaths() {
+		must.StrNotContains(t, path, "/deployment/")
 	}
 }
 

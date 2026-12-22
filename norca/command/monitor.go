@@ -65,6 +65,10 @@ type monitor struct {
 	// length determines the number of characters for identifiers in the ui.
 	length int
 
+	// evalsOnly ends the monitor with the evaluations, without the deployment
+	// that the last one names.
+	evalsOnly bool
+
 	sync.Mutex
 }
 
@@ -291,7 +295,7 @@ func (m *monitor) monitor(evalID string) int {
 	// Monitor the deployment if it exists
 	var deployStatus string
 	dID := m.state.deployment
-	if dID != "" {
+	if dID != "" && !m.evalsOnly {
 		m.ui.Info(fmt.Sprintf("%s: Monitoring deployment %q", formatTime(time.Now()), limit(dID, m.length)))
 
 		var verbose bool

@@ -231,7 +231,10 @@ func (c *AllocMoveCommand) Run(args []string) int {
 			c.Ui.Error(err.Error())
 		}
 	} else {
-		newMonitor(c.Ui, client, shortId).monitor(res.EvalID)
+		// Its deployment is the one of the last update of the job.
+		mon := newMonitor(c.Ui, client, shortId)
+		mon.evalsOnly = true
+		mon.monitor(res.EvalID)
 	}
 	out, err := f.follow()
 	if err != nil {

@@ -428,6 +428,8 @@ BUG FIXES:
 
 * rebalancer: `norca operator rebalancer status` shows the start of a drain, the end of its cooldown and the pass that started it in UTC. In the pass that started the drain they were in the local time of the server.
 
+* cli: `norca alloc move` does not follow the deployment of the last update of the job any more. It could print "Deployment completed successfully" right before the message that the allocation was not placed.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
