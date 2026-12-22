@@ -1030,6 +1030,47 @@ func TestJobRestartCommand_Run_largeBatch(t *testing.T) {
 	must.Zero(t, code, must.Sprint(ui.ErrorWriter.String()))
 }
 
+// TestJobRestartCommand_monitorSystemPlacement_laterEvaluation: an evaluation that is due
+// later does not decide about an allocation that has ended now.
+func TestJobRestartCommand_monitorSystemPlacement_laterEvaluation(t *testing.T) {
+	ci.Parallel(t)
+	srv, client, _ := testServer(t, false, func(c *agent.Config) { c.Server.NumSchedulers = pointer.Of(0) })
+	defer srv.Shutdown()
+	state := srv.Agent.Server().State()
+	system := api.NewSystemJob("sys", "sys", "global", 50).AddDatacenter("dc1").AddTaskGroup(
+		api.NewTaskGroup("group", 1).AddTask(api.NewTask("task", "mock_driver")))
+	_, _, err := client.Jobs().Register(system, nil)
+	must.NoError(t, err)
+	job, err := state.JobByID(nil, "default", "sys")
+	must.NoError(t, err)
+	index, err := state.LatestIndex()
+	must.NoError(t, err)
+
+	ended := mock.Alloc()
+	ended.Job, ended.JobID, ended.TaskGroup = job, job.ID, "group"
+	ended.DesiredStatus, ended.ClientStatus = structs.AllocDesiredStatusStop, structs.AllocClientStatusComplete
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, index, []*structs.Allocation{ended}))
+	waits, until := mock.Eval(), mock.Eval()
+	waits.Wait, until.WaitUntil = time.Hour, time.Now().Add(time.Hour)
+	for _, eval := range []*structs.Evaluation{waits, until} {
+		eval.JobID, eval.Type, eval.Status = "sys", structs.JobTypeSystem, structs.EvalStatusPending
+	}
+	must.NoError(t, state.UpsertEvals(structs.MsgTypeTestSetup, index+1, []*structs.Evaluation{waits, until}))
+
+	cmd := &JobRestartCommand{Meta: Meta{Ui: cli.NewMockUi()}, client: client, length: fullId}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go cmd.monitorSystemPlacement(ctx, AllocationListStubWithJob{Job: system, AllocationListStub: &api.AllocationListStub{
+		ID: ended.ID, JobID: "sys", TaskGroup: "group", NodeID: ended.NodeID}}, make(chan error, 1))
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		evals, err := state.EvalsByJob(nil, "default", "sys")
+		must.NoError(t, err)
+		return slices.ContainsFunc(evals, func(e *structs.Evaluation) bool {
+			return e.CreateIndex > index && e.Wait == 0 && e.WaitUntil.IsZero()
+		})
+	}), wait.Timeout(5*time.Second), wait.Gap(50*time.Millisecond)))
+}
+
 func TestJobRestartCommand_Run_rescheduleNotSupported(t *testing.T) {
 	ci.Parallel(t)
 

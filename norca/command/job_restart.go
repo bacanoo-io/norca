@@ -1268,7 +1268,8 @@ func (c *JobRestartCommand) evaluationsAfter(jobID string, index uint64, q *api.
 		}
 		switch eval.Status {
 		case api.EvalStatusPending:
-			pending = true
+			// One that is due later does not come in time.
+			pending = pending || eval.Wait == 0 && eval.WaitUntil.IsZero()
 		case api.EvalStatusComplete:
 			if done == nil || eval.CreateIndex > done.CreateIndex {
 				done = eval
