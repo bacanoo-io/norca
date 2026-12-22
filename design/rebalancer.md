@@ -5,10 +5,12 @@ SPDX-License-Identifier: MPL-2.0
 
 # Drain-based rebalancer
 
-**Status:** design and plan, written 2026-12-18, revised 2026-12-21. Phases 4 (the relay) and 5 (the direct
+**Status:** design and plan, written 2026-12-18, revised 2026-12-22. Phases 4 (the relay) and 5 (the direct
 path inside a datacenter) are built and merged (2026-12-20/21). Phase 1 is built and merged (2026-12-21).
-Phase 2 (the operator surface) is built (2026-12-21, plan `design/rebalancer-phase2-plan.md`, final lab run
-20261221-223727, 110/0, norca 9aa7d6e4d); phase 3 is next.
+Phase 2 (the operator surface) is built and merged (2026-12-21, plan `design/rebalancer-phase2-plan.md`, final
+lab run 20261221-223727, 110/0, norca 9aa7d6e4d). Phase 3 is split: 3a (the scheduler's checks and scores, the
+datacenter report) is built on the branch `feat/rebalancer-phase3a` and not merged yet (2026-12-22, plan
+`design/rebalancer-phase3a-plan.md`); 3b and 3c are not started.
 Related designs: [scheduling-autoscaling-and-disruption.md](scheduling-autoscaling-and-disruption.md)
 (disruption budgets, the drainer gate), [embedded-nats-system-bus.md](embedded-nats-system-bus.md),
 [backup-architecture.md](backup-architecture.md), [final-regional-deployment.md](final-regional-deployment.md),
@@ -43,7 +45,7 @@ with the built-in drainer, and gives the empty node back to the pool as one larg
   reads or writes another region.
 - No change to the scheduler's placement algorithm, the drainer, or the plan applier, apart from one
   placement hint: the replacement of an allocation can be limited to a datacenter or a node, and the drainer
-  sets it for a rebalance drain (R13).
+  sets it for a rebalance drain (R13). Phase 3a also fixed a fault of the even spread score (section 8).
 - No removal of nodes. Removing capacity is the job of the node scaler (`norca-nodescaler`); the rebalancer may
   leave an emptied node ineligible for it, nothing more.
 - No forced moves: a rebalance never overrides a disruption budget (section 4, R6).
@@ -64,7 +66,8 @@ Jobs take part only when a group says `migrate { rebalance = true }`; a node is 
 
 ```text
 pass n     measure F per pool x datacenter -> F above threshold -> planner picks node N (all allocs opted in,
-           fit elsewhere, F drops enough) -> event "planned" -> Node.UpdateDrain(N, no deadline) as "rebalancer"
+           the scheduler could place each elsewhere, none loses too much of its score, F drops enough)
+           -> event "planned" -> N read again, unchanged -> Node.UpdateDrain(N, no deadline) as "rebalancer"
            -> event "started", drain meta norca.rebalance.*
 drainer    moves N's allocations at the pace of each group's migrate block and disruption budget;
            the scheduler places the replacements (normal placement; with scope "datacenter" only in N's
@@ -82,10 +85,12 @@ done       drain complete -> N eligible again (after_drain = "eligible") -> even
   the node checks of an automatic pass and the same drain life cycle (supervision, cancel, restore, events,
   drain meta). **The checks of a move.** It applies: the node checks (ready, eligible, not draining,
   protection, no active or waiting deployment, no sysbatch, pins, opt-in in both job versions), the
-  concurrency rules of R7 (`max_concurrent_drains`, no other drain in the unit), the simulation of the fit,
-  and never a forced drain. It does **not** apply the cooldown, the fragmentation threshold,
-  `max_candidate_utilization`, the acceptance (`min_improvement` and "no dimension grows", `would_grow`) or
-  the unit skips (`node_pools`, `min_pool_nodes`, `spread`, node groups): the operator named the node.
+  concurrency rules of R7 (`max_concurrent_drains`, no other drain in the unit), the simulation with the
+  scheduler's checks (section 2.2; an infeasible move would leave work stopped), the check right before the
+  start, and never a forced drain. It does **not** apply the cooldown, the fragmentation threshold,
+  `max_candidate_utilization`, the acceptance (`min_improvement`, "no dimension grows", `would_grow`, and
+  `max_score_loss`: the plan shows the loss) or the unit skips (`node_pools`, `min_pool_nodes`, `spread`,
+  node groups): the operator named the node.
   `-scope` overrides the server's scope, and a group's `rebalance_scope` still narrows it. A node that holds
   an allocation of a group that did not opt in is refused with the reason; `norca node drain` remains the way
   to empty it regardless. Under `dry_run = true` a move that is not itself a dry run is refused, because
@@ -100,19 +105,20 @@ done       drain complete -> N eligible again (after_drain = "eligible") -> even
   infeasible target is refused and the allocation keeps running. The replacement is placed with the placement
   hint of R13. Data: `ephemeral_disk { migrate = true }` moves through the servers (section 6); an
   allocation whose data would be lost (`sticky` without `migrate`, host volumes) needs `-force`. The
-  disruption budget applies. Needs the namespace's `alloc-lifecycle` capability (phase 3).
+  disruption budget applies. Needs the namespace's `alloc-lifecycle` capability (phase 3b).
 
 Three parts, all in the server package `norca/norca/rebalancer` and its server glue:
 
-- a **planner**: a pure function over a simplified model of the nodes and allocations of one pool x datacenter
-  (CPU MHz, memory MB) that proposes at most one drain;
+- a **planner**: a function of its arguments only, over a simplified model of the nodes and allocations of one
+  pool x datacenter (CPU MHz, memory MB) and a simulation of the scheduler's placement
+  (`scheduler.PlacementSim`, section 2.2), that proposes at most one drain;
 - a **controller** on the leader: a loop that takes a state snapshot every `interval`, supervises its own
   drains, restores finished ones and starts new ones within its limits;
 - an **applier**: the writes, through the node endpoints with the rebalancer's own system identity (R2).
 
 The controller's `Reconcile(ctx, StateReader)` is exported and deterministic, so tests call it directly with a
-real state store. `StateReader` (`Nodes`, `AllocsByNode`, `EvalsByJob`, deployments by job) is met by the state
-store and by a snapshot.
+real state store. `StateReader` (what the scheduler reads, the quota and network policy lookups included, plus
+`EvalsByJob` and `CustomObjects`) is met by the state store and by a snapshot.
 
 ### 2.1 Fragmentation
 
@@ -143,13 +149,24 @@ scope.
    holds no pinned allocation (R4), holds only allocations whose groups opted in (section 5), holds no
    allocation of a job with an active or waiting deployment, and has at least one allocation to move. Order:
    least utilized first, then node ID.
-4. **Simulation.** Place the candidate's movable allocations, largest first (memory, then CPU, then ID), best
-   fit on the other schedulable nodes of the same pool x datacenter, each target filled to at most
+4. **Simulation.** Place the candidate's movable allocations, largest first (memory, then CPU, then ID), on the
+   other schedulable nodes of the same pool x datacenter, each target filled to at most
    `max_target_utilization` of its capacity. With the region scope, an allocation's targets are the nodes of the
    pool in the datacenters its job allows, and in its own datacenter only when its group narrows the scope
-   (`migrate { rebalance_scope = "datacenter" }`, section 5). System allocations stay on the candidate. Phase 3
-   replaces the CPU/memory fit by the scheduler's own feasibility checks.
-5. **Acceptance.** Every allocation must fit. With `after_drain = "eligible"` the emptied node stays in the pool
+   (`migrate { rebalance_scope = "datacenter" }`, section 5). System allocations stay on the candidate. A
+   candidate is simulated twice:
+   - **By CPU and memory only**, best fit, with the acceptance of step 5. This is cheap and refuses most
+     candidates. It may refuse one that the scheduler's checks would accept; that only leaves a node alone.
+   - **By the scheduler.** `scheduler.PlacementSim` runs the scheduler's generic stack on one allocation and one
+     named node at a time, on the snapshot of the pass with the moves planned so far on top, for the job's
+     current version: datacenters, drivers, constraints, devices, ports, volumes, network policy, quotas,
+     `distinct_*`, `separate`/`colocate`, without preemption. The feasible target with the highest score wins,
+     bin packing included, because that predicts the scheduler's pick; equal scores fall back to best fit. No
+     target refuses the candidate (`no_fit`, with the most frequent reasons), and so does a job whose current
+     version the scheduler would not place yet (`deployment`: canaries not promoted, a version held at the
+     approval gate).
+5. **Acceptance.** Every allocation must fit, and none may lose more of its score than `max_score_loss`
+   (`score_loss`, section 2.4). With `after_drain = "eligible"` the emptied node stays in the pool
    and the fragmentation of at least one dimension (CPU or memory) must drop by at least `min_improvement`
    while none grows; with `"ineligible"` the node leaves the pool and no dimension may grow. F (the larger of
    the two) stays the gauge and the threshold of step 2. Per dimension, because the dimension that is used
@@ -158,6 +175,32 @@ scope.
 6. **Result.** The first accepted candidate is the plan of that pool x datacenter. Plans of all pairs are sorted
    by expected improvement and started while drains are allowed (R7: `max_concurrent_drains` counts every
    draining node).
+7. **Check before the start.** The simulation takes seconds, so the state is read once more right before each
+   start. The drain does not start when the node is no candidate any more, or its allocations, their resources
+   or the versions of their jobs changed (`start_changed`), when `max_concurrent_drains` nodes drain by now, or
+   when another node of the unit does. Changes of the targets are not looked at: the scheduler places by the
+   state it finds, and `cancel_on_blocked_evals` is the net.
+
+**The budget and the turns.** A pass has 100000 scheduler checks per unit. At 1000 nodes a check takes about
+25 us for a plain group, 150 us with a spread over the node name and 200 us with `distinct_property` on it too,
+so a full budget takes from about 3 s to about 20 s per unit. The supervision of the running drains waits for the
+pass; manual moves (below) and a loss of leadership do not. The start of the checks of an allocation and its
+score where it runs count as 100 each, since rules between allocations make them slow. A candidate starts only
+while budget is left, and then finishes. The others are skipped with `simulation_limit`, and the next pass tries
+the candidates that the scheduler's checks refused already after them, so every candidate has its turn. The turns
+are kept while a plan waits for a slot or the unit is skipped, a node refused with `start_changed` goes to the
+end of its round, and a new loop starts from the beginning.
+
+**A manual move stops a pass that plans.** The operator does not wait for the simulation of every unit: the pass
+stops at the next allocation, publishes nothing of its planning and starts no drain (its cancels and restores
+stay). After the move it starts over at once on a fresh snapshot, not after `interval`. Stopped twice in a row,
+it plans to its end. Once a pass begins to start drains, a move waits for it.
+
+**What stays approximate.** The scheduler ranks a random part of the nodes, so its pick can be another feasible
+node; the drainer moves in batches and in its own order; each move is checked against the quota by itself, which
+matters when the current job version asks for more than the running one; the volume limit of a CSI plugin does
+not count the planned moves; `max_target_utilization` and F use the sizes of the running version; a rule of
+another group that selects a moved allocation is not looked at.
 
 ### 2.3 Drain life cycle
 
@@ -173,7 +216,16 @@ identity, R2) and never touches a drain someone else started. Each pass, in this
    `drain_timeout` is cancelled the same way and the node backs off (R6).
 2. **Restore finished drains.** With `after_drain = "eligible"`, a node whose rebalance drain completed is made
    eligible again, unless an operator changed its eligibility since (R9).
-3. **Measure and plan.** Update `norca.rebalancer.fragmentation` per pool x datacenter, run the planner, and
+3. **Report changed datacenters.** An allocation that a drain of the rebalancer moved and whose replacement runs
+   in another datacenter is listed in the status (`DatacenterChanges`) and published once per run of the loop
+   (`RebalanceDatacenterChanged`), also under `dry_run` and in a pass that only supervises. It counts when the
+   node's last drain is the rebalancer's and runs, or changed last less than the longer of one hour and two
+   intervals ago; when the drainer marked the allocation (`DesiredTransition.Migrate`); and when its direct
+   replacement (`NextAllocation`) was not created before the drain started. All of it is read from the state,
+   so a new leader reports without a memory. **Known gap:** a placement from a blocked evaluation has no link to
+   the allocation it stands in for (R13), so its change of datacenter is not reported, and not guessed by name
+   and time. With the loop off, a replacement placed after the loop stopped is not reported either.
+4. **Measure and plan.** Update `norca.rebalancer.fragmentation` per pool x datacenter, run the planner, and
    start drains up to the concurrency limit.
 
 Drains start with `Deadline = 0` (never forced) and `IgnoreSystemJobs`. Drain meta:
@@ -181,7 +233,7 @@ Drains start with `Deadline = 0` (never forced) and `IgnoreSystemJobs`. Drain me
 | Key | Set | Content |
 | --- | --- | --- |
 | `norca.rebalance` | at start and cancel | `"true"` |
-| `norca.rebalance.reason` | at start | pool, datacenter, fragmentation now and expected, utilization, allocations to move |
+| `norca.rebalance.reason` | at start | pool, datacenter, fragmentation now and expected, utilization, allocations to move, the change of their score |
 | `norca.rebalance.fragmentation` | at start | for example `"0.652->0.565"` |
 | `norca.rebalance.scope` | at start | `"datacenter"` or `"region"`, the scope the drain was planned with |
 | `norca.rebalance.cancel_reason` | at cancel | blocked evaluation (job, namespace), the timeout, or protection |
@@ -231,7 +283,8 @@ from the UI are not planned.
 | `fragmentation_threshold` | float 0-1 | `0.5` | Fragmentation from which candidates are searched |
 | `min_improvement` | float 0-1 | `0.1` | Minimum expected drop of the fragmentation of at least one dimension, with none growing (`eligible` mode) |
 | `max_candidate_utilization` | float 0-1 | `0.4` | Highest utilization of a node that may be emptied |
-| `max_target_utilization` | float 0-1 | `0.85` | Upper bound of the simulated fill of the targets |
+| `max_target_utilization` | float 0-1 | `0.85` | Upper bound of the simulated fill of the targets, on top of the scheduler's checks |
+| `max_score_loss` | float >= 0 | `0.5` | The most one allocation may lose, by a drain the rebalancer plans, of the score the scheduler gives it for its own preferences (below). A manual move shows the loss and is not refused. The loss has no upper bound (below), so `10` does not turn the refusal off; `1000000` allows every loss in practice |
 | `node_cooldown` | duration | `"6h"` | Minimum time between the starts of two counted drains of one node; the drains of the rebalancer and of operators count (takeovers included), the node's own shutdown drain does not (section 2.3) |
 | `node_pools` | list(string) | `[]` | Only these pools (empty = all) |
 | `min_pool_nodes` | int | `3` | Pools x datacenters with fewer schedulable nodes are skipped |
@@ -240,10 +293,40 @@ from the UI are not planned.
 | `scope` | `"datacenter"` / `"region"` | `"datacenter"` | Where moved work may go: the candidate's datacenter only, or any datacenter of the region that the job allows. A group can narrow it with `migrate { rebalance_scope = "datacenter" }`, never widen it |
 
 Validation (the agent refuses to start otherwise): `interval` > 0; `max_concurrent_drains` >= 1; the four ratios
-in 0-1; `max_candidate_utilization` < `max_target_utilization`; `min_pool_nodes` >= 2; `drain_timeout` > 0
+in 0-1; `max_candidate_utilization` < `max_target_utilization`; `max_score_loss` a finite number of at least 0;
+`min_pool_nodes` >= 2; `drain_timeout` > 0
 (R6 relies on it); `node_cooldown` not negative (0 = no cooldown);
 `after_drain` and `scope` one of their values.
 Errors are reported in a stable order.
+
+**What `max_score_loss` compares.** Each allocation by itself, on the sum of the scheduler's score parts without
+bin packing (affinities, spreads, preferred `separate`/`colocate`, sharing a node with others of its group):
+the sum on the node it runs on, less the sum on the target.
+
+- *Not the normalized score.* It is a mean that includes bin packing, so an emptier candidate hides a lost
+  affinity better, and those are the nodes the rebalancer picks; and in a mean a small new penalty halves an
+  affinity that was kept. How full the nodes are is judged by `min_improvement`.
+- *Not a total over the drain.* It grows with the number of allocations, and the gain of one hides the loss of
+  another.
+- *The score before is the higher of two states*, with and without the moves planned before this one; the score
+  after always has them. Either state alone hides a loss. Without the moves, a drain that takes a spread over
+  two racks from 2/1 to 0/3 passes at any limit and is reported as a gain. With them only, a preferred
+  `colocate` partner that moved first is no longer there to be missed. The cost is that some harmless drains
+  are refused, and that the reported change leans to the pessimistic side. An allocation whose own node is
+  feasible in neither state has no score and loses nothing.
+
+*The effect of 0.5:* losing the only affinity costs 1 and is refused. An allocation that leaves no other of its
+group on the drained node and is the `k`-th of the group on its target (2 or more) loses `k` / `count`: as the
+second one there it is refused with a count of 2 or 3 and allowed with a count of 4. A group that leaves
+together is judged the same way: both allocations of a count of 2 that go from one node to another are refused,
+although they shared a node before. An allocation that leaves others of its group behind loses only the
+difference, because its score before is negative already. So a drain can still put more than half of a group on
+one node: with a count of 5 on three nodes as 2, 2 and 1, it is planned and 3 of the 5 end on one node. Small
+groups often stay, and a spread over the node name keeps its group in place. A higher limit or a manual move
+moves them.
+
+*The loss has no upper bound.* The part of an even spread is (min - current) / min over the counts of its values,
+so it grows with the imbalance: a loss of 12.89 was measured with a count of 9, 2 and 7 allocations in two racks.
 
 Metrics (family `rebalancer`): `norca.rebalancer.fragmentation` (gauge, labels `node_pool`, `datacenter`),
 `norca.rebalancer.drains_started`, `drains_canceled`, `drains_restored` (counters), `norca.rebalancer.reconcile`
@@ -253,17 +336,17 @@ Metrics (family `rebalancer`): `norca.rebalancer.fragmentation` (gauge, labels `
 
 | Challenge | Why it is hard | How the design meets it |
 | --- | --- | --- |
-| **The simulation is not the scheduler** | The planner fits CPU and memory; the scheduler also checks constraints, affinities, `datacenters`, `distinct_*`, `separate`/`colocate`, devices, ports, volumes and CSI topology. A drain the simulation accepts can leave a replacement with no place. | Nodes with anything the simulation cannot model are pinned (R4); a blocked evaluation of a moved job cancels the drain and restores the node; phase 3 replaces the fit by the scheduler's own feasibility checks. |
+| **The simulation is not the scheduler** | The scheduler checks far more than CPU and memory: constraints, affinities, `datacenters`, `distinct_*`, `separate`/`colocate`, devices, ports, volumes and CSI topology. A drain the simulation accepts can leave a replacement with no place. | The simulation runs the scheduler's own checks and scores (section 2.2); nodes with anything they cannot answer are pinned (R4); the state is read again right before the start; a blocked evaluation of a moved job cancels the drain and restores the node. |
 | **A move is a restart** | A drain stops an allocation before its replacement is healthy; for a count-1 group that is an outage, for a stateful one possibly data loss. | Opt-in per group, default false (section 5); disruption budgets apply to the drain; never forced (R6); registration warnings for `count = 1` without a budget and for sticky disks without `migrate`. |
-| **Data on the node** | Ephemeral disks, host volumes and CSI volumes tie an allocation to a node. | `ephemeral_disk { migrate = true }` moves with the allocation (section 6, phases 4 and 5); host volumes, CSI volumes with topology and sticky disks without `migrate` are pinned (R4). |
-| **Oscillation** | Consolidating can undo a deliberate spread, and two passes can move the same work back and forth. | Spread pools are skipped; `fragmentation_threshold` and `min_improvement` require a real gain; `node_cooldown` per node; one plan per pool x datacenter per pass; `max_concurrent_drains`. |
+| **Data on the node** | Ephemeral disks, host volumes and CSI volumes tie an allocation to a node. | `ephemeral_disk { migrate = true }` moves with the allocation (section 6, phases 4 and 5); host volumes, CSI volumes whose claim or topology the scheduler cannot settle in advance and sticky disks without `migrate` are pinned (R4). |
+| **Oscillation** | Consolidating can undo a deliberate spread, and two passes can move the same work back and forth. | Spread pools are skipped; `max_score_loss` keeps the affinities and spreads of a job; `fragmentation_threshold` and `min_improvement` require a real gain; `node_cooldown` per node; one plan per pool x datacenter per pass; `max_concurrent_drains`. |
 | **Other actors move work too** | Operator drains, the node scaler (scale-down, rolling replacement), deployments, autoscaling change the same nodes. | Every draining node counts against the limit (R7); pool x datacenter pairs under an enabled `NodeGroup` are skipped; jobs with an active or waiting deployment are not touched; the rebalancer only ever touches drains marked as its own. |
-| **Datacenters** | A region spans datacenters; free space in one does not help a job limited to another, and a move across them changes latency and topology-aware discovery. | By default everything per pool x datacenter, and the replacements are held in the candidate's datacenter by the placement hint (R3, R13). `scope = "region"` opts into moves across datacenters, a group can narrow it back; replacements that changed datacenter are reported (phase 3). |
+| **Datacenters** | A region spans datacenters; free space in one does not help a job limited to another, and a move across them changes latency and topology-aware discovery. | By default everything per pool x datacenter, and the replacements are held in the candidate's datacenter by the placement hint (R3, R13). `scope = "region"` opts into moves across datacenters, a group can narrow it back; replacements that changed datacenter are reported (section 2.3). |
 | **Leader changes** | The loop runs on the leader; a new leader must know which drains are its own and must not run two passes at once. | Ownership is in Raft (`LastDrain.AccessorID = "rebalancer"`, drain meta); the loop stops and waits on leadership loss (R8). |
 | **Overriding people** | An automatic process that changes eligibility can undo an operator's decision. | Restore only when the last eligibility change is the drain's completion (R9); protected nodes are never drained. |
 | **Trust and visibility** | Operators must see why a node was drained, and be able to try it without risk. | Dry run; `Rebalance` events for every decision; drain meta with the reason; status API, CLI and UI (phase 2); metrics. |
 | **Least privilege** | A control loop with the leader's management token could do anything, unaudited. | Its own identity with `node:write` only, through the normal endpoints, audited (R2). |
-| **Cost of a pass** | Every pass reads all nodes and allocations of the region. | One state snapshot per `interval` (default 5 minutes), linear in nodes plus allocations; the simulation is per pool x datacenter and stops at the first accepted candidate. |
+| **Cost of a pass** | Every pass reads all nodes and allocations of the region, and a scheduler check costs, per allocation and target at 1000 nodes, about 25 us for a plain group, 150 us with a spread over the node name and 200 us with `distinct_property` on it too. | One state snapshot per `interval` (default 5 minutes), linear in nodes plus allocations; the simulation is per pool x datacenter, checks CPU and memory first, stops at the first accepted candidate and has a budget (section 2.2): from about 3 s to about 20 s per unit at 1000 nodes. The supervision waits for the pass, moves and a loss of leadership do not. |
 
 ## 4. Requirements on Norca's machinery
 
@@ -293,14 +376,23 @@ Metrics (family `rebalancer`): `norca.rebalancer.fragmentation` (gauge, labels `
   it the scheduler could place a replacement in any datacenter the job allows. With `scope = "region"`, group
   by pool, simulate each allocation against the datacenters its job allows (its own only when its group sets
   `rebalance_scope = "datacenter"`), and give the hint only to those narrowed allocations. The status report
-  names replacements that changed datacenter (phase 3).
-- **R4 Pinned allocations.** A node holding any of these is no candidate, because the CPU/memory simulation
-  cannot account for them: devices (for example GPUs); static ports (`ReservedPorts`, task or group network);
-  host volumes; `ephemeral_disk { sticky = true }` without `migrate` (data is lost on any move); CSI volumes
-  with topology
-  or single-node access; `distinct_hosts` / `distinct_property`
-  and required `separate`/`colocate` (phase 3 checks them and lifts the pin); allocations whose node is
-  disconnected (`unknown`). System allocations (including CSI plugins of system jobs) are not pinned: the drain
+  names replacements that changed datacenter (section 2.3).
+- **R4 Pinned allocations.** A node holding a pinned allocation is no candidate. **A pin goes when the
+  scheduler checks the thing itself, and stays when data, or knowledge about data, sits on the node.** The
+  version the allocation runs and the current version of its job both count.
+
+  | What the allocation has | Pinned | Why |
+  | --- | --- | --- |
+  | Static ports, devices, `distinct_hosts`, `distinct_property`, required `separate` | no (phase 1: yes) | Checked per target, the earlier moves of the drain included |
+  | Required `colocate` | no (phase 1: yes) | Checked per target. The partner must already run off the drained node: the drainer has its own order, and the first of a pair that leaves together could stay blocked. So a pair that lives only on this node keeps it out (`no_fit`) |
+  | CSI volume with topologies returned by its provider | no (phase 1: yes) | The scheduler matches them against the target; the data is not on the node |
+  | CSI volume with requested topologies only | yes | The scheduler does not check requested topologies |
+  | CSI volume with single-node access, or the write claim of a `multi-node-single-writer` volume | yes | The claim is freed only after the old allocation stopped, so the replacement would be blocked. A reader of the second kind moves freely |
+  | Host volumes | yes | The check proves that the target has a volume of that name, not that it has the data |
+  | `ephemeral_disk { sticky = true }` without `migrate` | yes | The data is lost on any move |
+  | Client status `unknown` (its node is disconnected) | yes | Nobody knows whether it still runs |
+
+  System allocations (including CSI plugins of system jobs) are not pinned: the drain
   ignores them and they stay. A CSI plugin of any other job type moves with the drain like any allocation, so it
   needs the opt-in of its group. A **running sysbatch allocation** makes the node no candidate: the drainer does not ignore it, so a
   drain with `Deadline = 0` would not complete until it ends.
@@ -313,10 +405,11 @@ Metrics (family `rebalancer`): `norca.rebalancer.fragmentation` (gauge, labels `
 - **R7 Concurrency.** Operator drains, node scaler scale-down and rolling replacement, and `drain_on_shutdown`
   take capacity too. `max_concurrent_drains` counts every draining node, and nothing starts in a pool x
   datacenter where another drain runs. Both the loop and a manual move take their snapshot **after** locking
-  the pass mutex, so neither plans on state that the other has just changed. A move whose write has an
+  the pass mutex, so neither plans on state that the other has just changed. A waiting move stops a pass that
+  still plans, and both read the state again right before a start (section 2.2). A move whose write has an
   unknown outcome (a write timeout) is treated as own work: the controller sets the pending mark, starts
-  supervision, and holds the loop up until a pass whose snapshot is taken at least the write timeout later
-  (`Deps.WriteTimeout`), which closes the window of a late apply.
+  supervision, and holds the loop up until a pass whose snapshot is taken at least `Deps.WriteHold` (the
+  enqueue limit of Raft plus the write timeout) after the failure, which closes the window of a late apply.
 - **R8 Life cycle.** Turning it off (leadership lost, reload) waits for the running pass (a `sync.WaitGroup` or a
   done channel); `Reconcile` takes a context checked before each write, so two passes never overlap after a
   leadership flap. Set up beside the autoscaler: `s.autoscaler.SetLeader(true/false)` (leader.go:470, 1256).
@@ -325,11 +418,13 @@ Metrics (family `rebalancer`): `norca.rebalancer.fragmentation` (gauge, labels `
   meta on completion; never within a fixed window regardless of what an operator did.
 - **R10 Events.** Norca publishes an event for every state change. The drain itself produces `Node` events
   through the FSM; the decisions (planned, skipped with the reason, started, canceled, restored; event types
-  `RebalancePlanned`, `RebalanceSkipped`, `RebalanceStarted`, `RebalanceCanceled`, `RebalanceRestored`) go on a new
-  leader-published topic `Rebalance`, the way `publishScalingEvent` publishes `Scaling` (not in Raft), readable
+  `RebalancePlanned`, `RebalanceSkipped`, `RebalanceStarted`, `RebalanceCanceled`, `RebalanceRestored`) and the
+  report `RebalanceDatacenterChanged` (section 2.3) go on a new leader-published topic `Rebalance`, the way
+  `publishScalingEvent` publishes `Scaling` (not in Raft), readable
   with `node:read` (a `stream/topics_rebalance.go` like `topics_scaling.go`). On the system bus the topic is an
   admin topic readable with `node:read`, like `Node`, and its events carry their time in the unique key, so two
-  decisions at the same Raft index are not dropped as duplicates. Every skip, refusal and cancel has a
+  decisions at the same Raft index are not dropped as duplicates. A planned or started drain carries the
+  expected change of score and the largest loss of one allocation. Every skip, refusal and cancel has a
   `ReasonKind` from a fixed list, and the event carries `RequestedBy` for a manual move. A skip is published
   again only when its kind changes (the deduplication key is pool, datacenter, node and kind); the text keeps
   the live numbers, and the event and the status carry both. A manual move is never deduplicated: it
@@ -346,8 +441,8 @@ Metrics (family `rebalancer`): `norca.rebalancer.fragmentation` (gauge, labels `
   `norca.scale.replace`): `norca.rebalance.protect`, `norca.rebalance`, `norca.rebalance.reason`,
   `norca.rebalance.fragmentation`, `norca.rebalance.scope`, `norca.rebalance.cancel_reason`,
   `norca.rebalance.requested_by` (a manual move); metrics in the family `norca.rebalancer.*`.
-- **R13 Placement hint.** The one scheduler change. `DesiredTransition` gets two fields, `MigrateDatacenter`
-  and `MigrateNode` (pointers, merged field by field by `DesiredTransition.Merge` like the others, so the
+- **R13 Placement hint.** The one scheduler feature added for the rebalancer. `DesiredTransition` gets two
+  fields, `MigrateDatacenter` and `MigrateNode` (pointers, merged field by field by `DesiredTransition.Merge` like the others, so the
   drainer's later `Migrate = true` keeps them). The scheduler places the replacement of an allocation that
   carries one only on a node of that datacenter, or on that node, as a hard filter beside the job's own
   `datacenters`; when no such node fits, the placement is blocked like any other: as in any drain the
@@ -360,8 +455,9 @@ Metrics (family `rebalancer`): `norca.rebalancer.fragmentation` (gauge, labels `
   (`rebalance_scope = "datacenter"`), the drainer puts `MigrateDatacenter` = the node's datacenter in the same
   `DesiredTransition` update that sets `Migrate = true` (R3). So no allocation endpoint is loosened for the
   rebalancer's `node:write` identity, and an allocation that a cancelled drain did not reach never carries a
-  hint. `norca alloc move` sets either field and the migration itself (phase 3). The hint applies to the next
-  placement only and is not copied to the replacement.
+  hint. `norca alloc move` sets either field and the migration itself (phase 3b). The hint applies to the next
+  placement only and is not copied to the replacement. The rebalancer does not hint at the node it simulated:
+  a change on that one node would then block the replacement.
 
 Checked and fine as they are in Norca:
 
@@ -370,9 +466,10 @@ Checked and fine as they are in Norca:
 - **Approval gate.** While a gated deployment waits for approval, replacements keep the version they replace
   (`scheduler/reconcile_gate.go`, `KeepPreviousVersion`), so a rebalance drain cannot place an unapproved
   version. The rebalancer still skips nodes holding allocations of a job with an active or waiting deployment
-  (fewer moving parts during a rollout).
+  (fewer moving parts during a rollout), and of a job whose current version is not placed yet (section 2.2).
 - **Quotas.** A migration stops and places in the same plan; `evaluatePlanQuota` refuses only plans that raise
-  usage, so moves are quota-neutral. Admission policies run at registration, not on drains.
+  usage, so moves are quota-neutral, unless the current job version asks for more than the running one
+  (section 2.2). Admission policies run at registration, not on drains.
 - **Version gate.** Norca has no released version, so no `ServersMeetMinimumNorcaVersion` gate beyond what the
   autoscaler pattern already does.
 - **Node status.** Built in phase 2: `norca node status -verbose` shows a `Last Drain` section (status, times,
@@ -445,7 +542,7 @@ disruption budget keeps others up). Job-level only would force all-or-nothing.
 | HCL v1 | `norca/jobspec/parse.go` `parseMigrate` | Add `"rebalance"` and `"rebalance_scope"` to the valid keys; tests in `jobspec/parse_test.go` + a fixture. |
 | HCL v2 | `norca/jobspec2` | Nothing in code (decodes the API struct); a test in `jobspec2/parse_test.go`. |
 | Conversion | `norca/command/agent/job_endpoint.go` `ApiTgToStructsTG` (line 1064) | Copy `Rebalance` and `RebalanceScope`; `job_endpoint_test.go` round trip. |
-| Validation | `norca/norca/structs/structs.go` / a job endpoint hook | No error (a bool). **Warnings** at registration (`job_endpoint_hooks.go` warnings): `rebalance = true` with `count = 1` and no disruption budget (a move is an outage); with `ephemeral_disk.sticky` and no `migrate` (data lost on a move); with static ports, devices or host volumes (the rebalancer will never move it). |
+| Validation | `norca/norca/structs/structs.go` / a job endpoint hook | No error (a bool). **Warnings** at registration (`job_endpoint_hooks.go` warnings): `rebalance = true` with `count = 1` and no disruption budget (a move is an outage); with a pin of the job itself, that is host volumes or `ephemeral_disk.sticky` and no `migrate` (the rebalancer will never move it). |
 | Diff | `norca/norca/structs/diff.go` `TaskGroup.Diff` | `Migrate` is diffed as a primitive object already, so the two new fields show in `norca job plan` with no code change; `diff_test.go` gets cases for both. |
 | Rebalancer | `norca/norca/rebalancer/snapshot.go` | Candidate filter reads the opt-in (section 5.1). |
 | CLI | `norca/command/job_inspect` (JSON, automatic); `norca/command/job_status.go` | Optional line `Rebalance = allowed` per group in `-verbose`. |
@@ -672,8 +769,8 @@ right after the drain is not changed by it.
 | Works on fixed hardware | Yes | Yes | Yes | No (needs a cloud `NodeGroup`) | Yes |
 | Idle clusters get consolidated | Yes | Yes | No | Only where node groups exist | No |
 | Reuses existing machinery | Drainer, scheduler, node endpoints, events | Eviction endpoint, scheduler | As A plus `collectBlocked` | All of it exists | Scheduler preemption |
-| Main risk | Simulation and scheduler disagree (met by pins, blocked-eval cancel, phase 3) | Churn without a clear end state | Needs a faithful simulation to know the waiting work fits | Only cloud capacity | Kills work that was running fine |
-| Verdict | **Phase 1** | Later, if partial consolidation is wanted | **Phase 3**, as a mode of A | Complementary: A where there are no node groups (section 2.2, step 1) | Not for this goal |
+| Main risk | Simulation and scheduler disagree (met by the scheduler's own checks, pins, blocked-eval cancel) | Churn without a clear end state | Needs a faithful simulation to know the waiting work fits | Only cloud capacity | Kills work that was running fine |
+| Verdict | **Phase 1** | Later, if partial consolidation is wanted | **Phase 3b**, as a mode of A | Complementary: A where there are no node groups (section 2.2, step 1) | Not for this goal |
 
 ### 7.2 How other orchestrators approach it
 
@@ -761,26 +858,56 @@ Built 2026-12-21 (plan file `design/rebalancer-phase2-plan.md`; final lab run 20
 - Lab: step `rebalance-manual` (loop off: a refused move, a dry run, a real move with supervision and restore,
   the `node status -verbose` check); `rebalance-dry` and `rebalance-active` read the status API and CLI.
 
-### Phase 3: placement-faithful simulation and the blocked-work mode
+### Phase 3a: the scheduler's checks and scores, the datacenter report
 
-- Replace the CPU/memory best fit by the scheduler's feasibility checks for each moving allocation against
-  each target (constraints, drivers, devices, host and CSI volumes, network and static ports,
-  `distinct_hosts`/`distinct_property`, required `separate`/`colocate`, the job's `datacenters`), built from
-  `scheduler` stack pieces on a state snapshot; lift the pins that the checks now cover.
-- Weights (scoring): the feasibility checks only say whether a target fits. The scheduler then ranks the
-  feasible nodes (`affinity` and `spread` blocks with their `weight`, cross-job affinity, the pool's binpack
-  scoring), and in phases 1 and 2 the simulation ignores that ranking, so a drain can undo a weighted
-  affinity or spread. Rank the targets of each moving allocation with the scheduler's own scoring stack, so
-  the simulation predicts the node the scheduler would pick, and compute the allocation's score before and
-  after. A candidate whose moved allocations lose more than a setting allows (for example
-  `max_score_loss`, the drop of their summed normalized score) is no candidate; the reason names the
-  allocation and the lost affinity or spread. The plan, the event and the status carry the expected score
-  change; the docs list what the rebalancer weighs and what it does not.
+Built on the branch `feat/rebalancer-phase3a`, not merged yet (2026-12-22, plan file
+`design/rebalancer-phase3a-plan.md`).
+
+- `norca/scheduler/placement_sim.go`: `PlacementSim`, the checks and the score of one allocation on one named
+  node (section 2.2). Its only input is a snapshot with the moves so far, so 3b can ask it about one
+  allocation and one target, and 3c can run it on a server that does not lead. It refuses to answer for a job
+  whose current version the scheduler would not place yet.
+- The planner ranks and checks the targets with it, after the CPU and memory filter; the pins it covers are
+  lifted (R4). The budget and the turns, the check right before a start, and the stop of a planning pass for
+  a manual move (section 2.2).
+- `max_score_loss` (section 2.4), per allocation and without bin packing. The refusal names the allocation, the
+  node and the part of the score that lost most. A manual move gets the feasibility checks and not this
+  refusal: the operator named the node, and the plan shows the loss.
+- Colocated groups do not move as a unit: that needs an order in the drainer, which is not part of phase 3.
+- The report of replacements that changed datacenter (section 2.3): a list in the status and an event per
+  allocation, no metric.
+- A fix of the scheduler itself: the score of an even spread depended on the map order when a value had no
+  allocation left, for example after a planned stop. Without the fix the score, and so a refusal, would be
+  random. It changes real placements, so it is a commit of its own.
+- The scores and the datacenter changes in the plan, the events, the status API, `norca operator rebalancer
+  status` and `move`, and the card of the UI; the deployer key `max_score_loss`; the docs list what the
+  rebalancer weighs and what it does not.
+- Lab: `rebalance-feasible` (static ports and a required `separate`: a refused and a real manual move),
+  `rebalance-score` (`score_loss` with the default limit), and the datacenter report in `rebalance-region`.
+  Final run 20261222-042634, 151/0, norca 8d5b9ef75. The case also found that a drain could stop more
+  allocations of a group than `migrate.max_parallel` allows (older than 3a, fixed in 8d5b9ef75).
+
+### Phase 3b: the manual allocation move and the blocked-work mode
+
+Starts after the steps SR2 (ranking and scores) and SR3 (feasibility and preemption) of the scheduler review
+(`design/scheduler-review-plan.md`): both parts rest on the code these review.
+
+- Mode `trigger = "blocked"`: act only for blocked work (`collectBlocked`) that the emptied node would fit.
+- Manual allocation move (section 2.0): RPC `Alloc.Move` (namespace `alloc-lifecycle`), `PUT
+  /v1/allocation/<id>/move`, `api.Allocations().Move`, `norca alloc move <alloc> [-node <id> | -datacenter
+  <dc>] [-dry-run] [-force]`. It checks the target with the same feasibility checks, refuses an infeasible
+  target before anything changes, refuses data that would be lost unless `-force`, then sets the placement
+  hint (R13) and the migration in one `DesiredTransition` update; the disruption budget applies. Events: the
+  allocation's own, plus a `Rebalance` event with the requester.
+- Lab: `alloc move` to a named node and to another datacenter, and a refused infeasible target.
+
+### Phase 3c: evaluation on an observer
+
 - Evaluation on an observer (`rebalancer { prefer_observer = true }`, default `false`, the same pattern as
   `backup { prefer_observer = true }`). Gain: the leader carries the periodic checks no longer, only the
   passes that act. The repeated evaluation (snapshot, view, fragmentation, threshold, planning, and the
-  scoring above, the costly part) runs on one healthy observer with the lowest lag, picked by the leader;
-  without one the leader evaluates itself, as today.
+  checks and scores of 3a, the costly part) runs on one healthy observer with the lowest lag, picked by the
+  leader; without one the leader evaluates itself, as today.
   - The observer sends the leader a proposal only when a plan exists: the plan, the snapshot index it was
     made at, and the pass's status and skips. A pass that plans nothing sends only its status, at most
     once per interval, so the status stays complete on the leader.
@@ -796,16 +923,6 @@ Built 2026-12-21 (plan file `design/rebalancer-phase2-plan.md`; final lab run 20
     proposal and the leader publishes them, so subscribers see one stream on the leader.
   - Fallback: the observer is lost, lags, or sends nothing for two intervals: the leader evaluates itself
     until an observer is healthy again.
-- Mode `trigger = "blocked"`: act only for blocked work (`collectBlocked`) that the emptied node would fit.
-- Report replacements that changed datacenter.
-- Manual allocation move (section 2.0): RPC `Alloc.Move` (namespace `alloc-lifecycle`), `PUT
-  /v1/allocation/<id>/move`, `api.Allocations().Move`, `norca alloc move <alloc> [-node <id> | -datacenter
-  <dc>] [-dry-run] [-force]`. It checks the target with the same feasibility checks, refuses an infeasible
-  target before anything changes, refuses data that would be lost unless `-force`, then sets the placement
-  hint (R13) and the migration in one `DesiredTransition` update; the disruption budget applies. Events: the
-  allocation's own, plus a `Rebalance` event with the requester.
-- Lab: a job with `separate { required = true }` and one with static ports in the case; `alloc move` to a
-  named node and to another datacenter, and a refused infeasible target.
 
 ### Phase 4: alloc data through the servers (relay)
 
