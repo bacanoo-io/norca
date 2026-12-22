@@ -4,6 +4,7 @@
 package autoscaler
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -731,6 +732,20 @@ func TestRunner_Evaluate_Status(t *testing.T) {
 			must.Eq(t, h.apm.value, status.Checks[0].Value)
 		})
 	}
+}
+
+// A policy that is removed while its evaluation runs leaves nothing in the status book:
+// its hold would count as one that is due for as long as the server leads.
+func TestRunner_RemovedDuringEvaluation(t *testing.T) {
+	ci.Parallel(t)
+	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
+	compiled := h.runner.handles[h.policyID()].compiled
+	h.runner.reconcile(&policyList{}, h.clock.Now())
+	must.NoError(t, h.runner.evaluate(context.Background(), compiled))
+	must.NotNil(t, h.runner.status.get(h.policyID()))
+
+	h.runner.finish(evalResult{id: h.policyID()})
+	must.Nil(t, h.runner.status.get(h.policyID()))
 }
 
 // A group that does not settle holds its scale down; when the hold has

@@ -240,16 +240,25 @@ func (r *runner) run(ctx context.Context) {
 			r.queueLen.Store(int64(len(r.queue)))
 
 		case res := <-r.resultCh:
-			if res.err != nil {
-				r.logger.Error("policy evaluation failed", "policy_id", res.id, "error", res.err)
-			}
-			if h, ok := r.handles[res.id]; ok {
-				h.inFlight = false
-				if h.compiled != nil {
-					h.nextEval = r.now().Add(h.compiled.policy.EvaluationInterval)
-				}
-			}
+			r.finish(res)
 		}
+	}
+}
+
+// finish takes the result of an evaluation and sets when the policy is next.
+func (r *runner) finish(res evalResult) {
+	if res.err != nil {
+		r.logger.Error("policy evaluation failed", "policy_id", res.id, "error", res.err)
+	}
+	h, ok := r.handles[res.id]
+	if !ok {
+		// It was removed while its evaluation ran, which recorded it again.
+		r.status.forget(res.id, r.now())
+		return
+	}
+	h.inFlight = false
+	if h.compiled != nil {
+		h.nextEval = r.now().Add(h.compiled.policy.EvaluationInterval)
 	}
 }
 
