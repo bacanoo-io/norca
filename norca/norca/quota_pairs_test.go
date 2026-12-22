@@ -189,7 +189,8 @@ func (s *quotaSim) usage() map[string]structs.QuotaResources {
 }
 
 // recount sums the allocations by the documented formula: prestart sidecars +
-// max(prestart, main + poststart, poststop).
+// max(prestart, main + poststart, poststop). The CPU of reserved cores counts in
+// each phase, as they are held for the life of the allocation.
 func (s *quotaSim) recount() map[string]structs.QuotaResources {
 	out := map[string]structs.QuotaResources{"q0": {}, "q1": {}}
 	iter, err := s.state.Allocs(nil, state.SortDefault)
@@ -219,7 +220,11 @@ func (s *quotaSim) recount() map[string]structs.QuotaResources {
 				memMax = res.Memory.MemoryMB
 			}
 			for i, v := range [3]int64{res.Cpu.CpuShares, res.Memory.MemoryMB, memMax} {
-				phases[phase][i] += v
+				if i == 0 && len(res.Cpu.ReservedCores) > 0 {
+					phases[0][i] += v
+				} else {
+					phases[phase][i] += v
+				}
 			}
 		}
 		var sum [3]int64
