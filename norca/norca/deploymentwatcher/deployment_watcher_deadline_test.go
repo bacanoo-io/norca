@@ -1,0 +1,183 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package deploymentwatcher
+
+import (
+	"testing"
+	"time"
+
+	"github.com/shoenig/test/must"
+	mocker "github.com/stretchr/testify/mock"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// deadlineCase is a deployment of the groups with a progress deadline of a second.
+type deadlineCase struct {
+	t *testing.T
+	m *mockBackend
+	d *structs.Deployment
+	j *structs.Job
+}
+
+func newDeadlineCase(t *testing.T, groups map[string]*structs.DeploymentState) *deadlineCase {
+	w, m := testDeploymentWatcher(t, 1000.0, time.Millisecond)
+	m.On("UpdateDeploymentStatus", mocker.Anything).Return(nil).Maybe()
+	m.On("UpdateAllocDesiredTransition", mocker.Anything).Return(nil).Maybe()
+
+	c := &deadlineCase{t: t, m: m, j: mock.Job(), d: mock.Deployment()}
+	c.d.JobID, c.d.TaskGroups = c.j.ID, groups
+	web := c.j.TaskGroups[0]
+	web.Update = structs.DefaultUpdateStrategy.Copy()
+	c.j.TaskGroups = nil
+	for name, dstate := range groups {
+		dstate.ProgressDeadline = time.Second
+		tg := web.Copy()
+		tg.Name, tg.Count, tg.Update.ProgressDeadline = name, dstate.DesiredTotal, time.Second
+		c.j.TaskGroups = append(c.j.TaskGroups, tg)
+	}
+	must.NoError(t, m.state.UpsertJob(structs.MsgTypeTestSetup, m.nextIndex(), nil, c.j))
+	must.NoError(t, m.state.UpsertDeployment(m.nextIndex(), c.d))
+	w.SetEnabled(true, m.state)
+	return c
+}
+
+func (c *deadlineCase) upsert(allocs ...*structs.Allocation) {
+	c.t.Helper()
+	for _, a := range allocs {
+		a.ModifyTime = time.Now().UnixNano()
+	}
+	must.NoError(c.t, c.m.state.UpsertAllocs(structs.MsgTypeTestSetup, c.m.nextIndex(), allocs))
+}
+
+func (c *deadlineCase) place(group string, canary bool) *structs.Allocation {
+	c.t.Helper()
+	a := mock.Alloc()
+	a.Job, a.JobID, a.TaskGroup, a.DeploymentID = c.j, c.j.ID, group, c.d.ID
+	a.ClientStatus = structs.AllocClientStatusRunning
+	a.DeploymentStatus = &structs.AllocDeploymentStatus{Canary: canary}
+	c.upsert(a)
+	return a
+}
+
+func (c *deadlineCase) healthy(allocs ...*structs.Allocation) {
+	c.t.Helper()
+	for i, a := range allocs {
+		a = a.Copy()
+		a.DeploymentStatus.Healthy, a.DeploymentStatus.Timestamp = pointer.Of(true), time.Now()
+		allocs[i] = a
+	}
+	c.upsert(allocs...)
+}
+
+func (c *deadlineCase) change(a *structs.Allocation, client, desired string) {
+	c.t.Helper()
+	a = a.Copy()
+	a.ClientStatus, a.DesiredStatus = client, desired
+	c.upsert(a)
+}
+
+func (c *deadlineCase) status() string {
+	c.t.Helper()
+	d, err := c.m.state.DeploymentByID(nil, c.d.ID)
+	must.NoError(c.t, err)
+	return d.Status
+}
+
+// failsAfter checks that the deployment fails about a deadline after from, and not
+// at once.
+func (c *deadlineCase) failsAfter(from time.Time) {
+	c.t.Helper()
+	for c.status() == structs.DeploymentStatusRunning {
+		must.Less(c.t, 5*time.Second, time.Since(from), must.Sprint("the deployment does not end"))
+		time.Sleep(10 * time.Millisecond)
+	}
+	must.Eq(c.t, structs.DeploymentStatusFailed, c.status())
+	must.Greater(c.t, 800*time.Millisecond, time.Since(from), must.Sprint("the deployment failed before the deadline"))
+}
+
+// A healthy allocation is gone, and the number of the healthy ones reaches the
+// total with the rest. What replaces it does not get healthy, or nothing does: the
+// deployment fails at the deadline.
+func TestDeploymentWatcher_Deadline_HealthyGone(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name, client, desired string
+		replaced              bool
+	}{
+		{"lost and replaced", structs.AllocClientStatusLost, structs.AllocDesiredStatusStop, true},
+		{"lost without room", structs.AllocClientStatusLost, structs.AllocDesiredStatusStop, false},
+		{"disconnected and replaced", structs.AllocClientStatusUnknown, structs.AllocDesiredStatusRun, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ci.Parallel(t)
+			c := newDeadlineCase(t, map[string]*structs.DeploymentState{"web": {DesiredTotal: 2}})
+			a, b := c.place("web", false), c.place("web", false)
+			c.healthy(a, b)
+			// The deadline of the group is over when the allocation goes
+			time.Sleep(1200 * time.Millisecond)
+			must.Eq(t, structs.DeploymentStatusRunning, c.status())
+			gone := time.Now()
+			stored, err := c.m.state.AllocByID(nil, b.ID)
+			must.NoError(t, err)
+			c.change(stored, tc.client, tc.desired)
+			if tc.replaced {
+				c.place("web", false)
+			}
+			c.failsAfter(gone)
+		})
+	}
+}
+
+// The replacement gets healthy in time: the deployment goes on.
+func TestDeploymentWatcher_Deadline_ReplacementHealthy(t *testing.T) {
+	ci.Parallel(t)
+	c := newDeadlineCase(t, map[string]*structs.DeploymentState{"web": {DesiredTotal: 1}})
+	a := c.place("web", false)
+	c.healthy(a)
+	time.Sleep(1200 * time.Millisecond)
+	stored, err := c.m.state.AllocByID(nil, a.ID)
+	must.NoError(t, err)
+	c.change(stored, structs.AllocClientStatusLost, structs.AllocDesiredStatusStop)
+	b := c.place("web", false)
+	time.Sleep(500 * time.Millisecond)
+	c.healthy(b)
+	time.Sleep(1500 * time.Millisecond)
+	must.Eq(t, structs.DeploymentStatusRunning, c.status())
+}
+
+// The canary of one group is healthy and waits for its promotion, which has no
+// deadline. The other group, which began later, has its own.
+func TestDeploymentWatcher_Deadline_OtherGroupWaitsForPromotion(t *testing.T) {
+	ci.Parallel(t)
+	c := newDeadlineCase(t, map[string]*structs.DeploymentState{
+		"canary": {DesiredTotal: 1, DesiredCanaries: 1},
+		"web":    {DesiredTotal: 1},
+	})
+	c.healthy(c.place("canary", true))
+	time.Sleep(600 * time.Millisecond)
+	placed := time.Now()
+	c.place("web", false)
+	c.failsAfter(placed)
+}
+
+// A healthy canary is lost, and the one that replaces it does not get healthy: the
+// deployment fails as with the first canary.
+func TestDeploymentWatcher_Deadline_CanaryGone(t *testing.T) {
+	ci.Parallel(t)
+	c := newDeadlineCase(t, map[string]*structs.DeploymentState{"web": {DesiredTotal: 2, DesiredCanaries: 1}})
+	a := c.place("web", true)
+	c.healthy(a)
+	time.Sleep(1200 * time.Millisecond)
+	must.Eq(t, structs.DeploymentStatusRunning, c.status())
+	gone := time.Now()
+	stored, err := c.m.state.AllocByID(nil, a.ID)
+	must.NoError(t, err)
+	c.change(stored, structs.AllocClientStatusLost, structs.AllocDesiredStatusStop)
+	c.place("web", true)
+	c.failsAfter(gone)
+}

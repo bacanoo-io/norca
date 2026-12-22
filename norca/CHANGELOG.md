@@ -412,6 +412,8 @@ BUG FIXES:
 
 * scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
 
+* deployments: A deployment fails at its progress deadline also when a healthy allocation was lost, moved or stopped and the one in its place does not get healthy. The deployment stayed `running` for good, `auto_revert` did nothing, and the job could not be scaled. The time counts from the loss, and a task group whose canaries wait for their promotion does not end the time of another group
+
 * scheduler: While a job version waits for its approval, the version that ran before keeps its present count, also after a scaling, and nothing starts again that was stopped, removed or scaled down before
 
 * scheduler: A scale down keeps the indexes 0 to count - 1. When an allocation migrated or was lost at the same time, it was the one that stopped, and an allocation with a higher index stayed. An allocation that failed still stops first
