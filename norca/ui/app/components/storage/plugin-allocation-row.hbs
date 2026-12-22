@@ -8,7 +8,7 @@
       {{#if allocation.unhealthyDrivers.length}}
         <Ui::Icon @name="alert-triangle" class="text-warning" @label="Allocation depends on unhealthy drivers" data-test-icon="unhealthy-driver" />
       {{/if}}
-      {{#if allocation.nextAllocation}}
+      {{#if allocation.isReplaced}}
         <Ui::Icon @name="history" class="text-secondary" @label="Allocation was rescheduled" data-test-icon="reschedule" />
       {{/if}}
       {{#if allocation.wasPreempted}}

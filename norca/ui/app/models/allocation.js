@@ -24,6 +24,11 @@ const STATUS_ORDER = {
   lost: 6,
 };
 
+// Why the servers stopped a replacement that is not needed: its predecessor was kept
+// when the client of that one came back.
+const STOPPED_BY_RECONNECT =
+  'alloc not needed due to disconnected client reconnect';
+
 @classic
 export default class Allocation extends Model {
   @service token;
@@ -54,6 +59,7 @@ export default class Allocation extends Model {
 
   @attr('string') clientStatus;
   @attr('string') desiredStatus;
+  @attr('string') desiredDescription;
   @attr() desiredTransition;
   @attr() deploymentStatus;
 
@@ -77,7 +83,7 @@ export default class Allocation extends Model {
   get willNotReschedule() {
     return (
       this.willNotRestart &&
-      !this.get('nextAllocation.content') &&
+      !this.isReplaced &&
       !this.get('followUpEvaluation.content')
     );
   }
@@ -131,6 +137,22 @@ export default class Allocation extends Model {
   // is left linking all reschedule attempts.
   @belongsTo('allocation', { inverse: 'nextAllocation' }) previousAllocation;
   @belongsTo('allocation', { inverse: 'previousAllocation' }) nextAllocation;
+
+  // Whether another allocation has the place of this one. One that was replaced
+  // while its client was away, and that was kept when the client came back, still
+  // names its replacement, which was stopped.
+  @computed(
+    'clientStatus',
+    'desiredStatus',
+    'nextAllocation.content.desiredDescription'
+  )
+  get isReplaced() {
+    const next = this.get('nextAllocation.content');
+    if (!next) return false;
+    const isKept =
+      this.desiredStatus === 'run' && this.clientStatus !== 'unknown';
+    return !isKept && next.desiredDescription !== STOPPED_BY_RECONNECT;
+  }
 
   @hasMany('allocation', { inverse: 'preemptedByAllocation' })
   preemptedAllocations;
@@ -195,19 +217,15 @@ export default class Allocation extends Model {
   @fragmentArray('task-state') states;
   @fragmentArray('reschedule-event') rescheduleEvents;
 
-  @computed('rescheduleEvents.length', 'nextAllocation')
+  @computed('rescheduleEvents.length', 'isReplaced')
   get hasRescheduleEvents() {
-    return this.get('rescheduleEvents.length') > 0 || this.nextAllocation;
+    return this.get('rescheduleEvents.length') > 0 || this.isReplaced;
   }
 
-  @computed(
-    'clientStatus',
-    'followUpEvaluation.content',
-    'nextAllocation.content'
-  )
+  @computed('clientStatus', 'followUpEvaluation.content', 'isReplaced')
   get hasStoppedRescheduling() {
     return (
-      !this.get('nextAllocation.content') &&
+      !this.isReplaced &&
       !this.get('followUpEvaluation.content') &&
       this.clientStatus === 'failed'
     );

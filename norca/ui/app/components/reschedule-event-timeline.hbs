@@ -5,7 +5,7 @@
 ~}}
 
 <ol class="list-unstyled mb-0 norca-reschedule" data-test-reschedule-timeline>
-  {{#if @allocation.nextAllocation}}
+  {{#if @allocation.isReplaced}}
     <RescheduleEventRow
       @label="Next Allocation"
       @allocation={{@allocation.nextAllocation}}
@@ -17,7 +17,7 @@
       Norca has stopped attempting to reschedule this allocation.
     </li>
   {{/if}}
-  {{#if (and @allocation.followUpEvaluation.waitUntil (not @allocation.nextAllocation))}}
+  {{#if (and @allocation.followUpEvaluation.waitUntil (not @allocation.isReplaced))}}
     <li class="norca-reschedule-note" data-test-attempt-notice>
       <Ui::Icon @name="clock" class="text-info me-1" />
       Norca will attempt to reschedule

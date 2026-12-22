@@ -155,6 +155,7 @@ export default Factory.extend({
       allocation.update({
         nextAllocation: nextAllocation.id,
         clientStatus: 'failed',
+        desiredStatus: 'stop',
       });
     },
   }),

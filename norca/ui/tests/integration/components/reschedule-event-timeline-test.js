@@ -191,4 +191,27 @@ module('Integration | Component | reschedule event timeline', function (hooks) {
     assert.notOk(find('[data-test-stop-warning]'), 'No stop warning');
     assert.notOk(find('[data-test-attempt-notice]'), 'No attempt notice');
   });
+
+  test('when the allocation was kept after its client came back, the stopped replacement is no next allocation', async function (assert) {
+    const { id } = this.server.create('allocation', {
+      clientStatus: 'failed',
+      desiredStatus: 'run',
+      followupEvalId: this.server.create('evaluation', {
+        waitUntil: moment().add(2, 'hours').toDate(),
+      }).id,
+      nextAllocation: this.server.create('allocation', {
+        clientStatus: 'complete',
+        desiredStatus: 'stop',
+        desiredDescription:
+          'alloc not needed due to disconnected client reconnect',
+      }).id,
+    });
+
+    await this.store.findAll('allocation');
+    this.set('allocation', this.store.peekRecord('allocation', id));
+    await render(commonTemplate);
+
+    assert.dom('[data-test-reschedule-label]').doesNotExist();
+    assert.dom('[data-test-attempt-notice]').exists();
+  });
 });

@@ -73,6 +73,7 @@ module('Acceptance | task group detail', function (hooks) {
     // Mark the first alloc as rescheduled
     allocations[0].update({
       nextAllocation: allocations[1].id,
+      desiredStatus: 'stop',
     });
     allocations[1].update({
       previousAllocation: allocations[0].id,
@@ -504,6 +505,21 @@ module('Acceptance | task group detail', function (hooks) {
       'Reschedule row has a reschedule icon'
     );
     assert.notOk(normalRow.rescheduled, 'Normal row has no reschedule icon');
+  });
+
+  test('an allocation that was kept when its client came back has no reschedule icon', async function (assert) {
+    allocations[0].update({ clientStatus: 'running', desiredStatus: 'run' });
+    allocations[1].update({
+      clientStatus: 'complete',
+      desiredStatus: 'stop',
+      desiredDescription:
+        'alloc not needed due to disconnected client reconnect',
+    });
+    await TaskGroup.visit({ id: job.id, name: taskGroup.name });
+
+    const row = TaskGroup.allocationFor(allocations[0].id);
+    assert.equal(row.status, 'running', 'The row is there');
+    assert.notOk(row.rescheduled, 'It has no reschedule icon');
   });
 
   test('/jobs/:id/:task-group should present task lifecycles', async function (assert) {

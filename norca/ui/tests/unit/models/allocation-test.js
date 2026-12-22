@@ -100,4 +100,57 @@ module('Unit | Model | allocation', function (hooks) {
 
     assert.equal(allocation.get('taskGroup.name'), null);
   });
+
+  // An allocation that was replaced while its client was away, and that was kept when
+  // the client came back, still names its replacement.
+  const stopped = {
+    desiredStatus: 'stop',
+    desiredDescription: 'alloc not needed due to disconnected client reconnect',
+  };
+  [
+    ['failed and rescheduled', 'failed', 'stop', {}, true],
+    ['its client is away', 'unknown', 'run', {}, true],
+    [
+      'its client is away, the replacement failed and was replaced',
+      'unknown',
+      'run',
+      { desiredStatus: 'stop', clientStatus: 'failed' },
+      true,
+    ],
+    ['came back, the replacement was kept', 'complete', 'stop', {}, true],
+    ['came back and was kept', 'running', 'run', stopped, false],
+    ['was kept and failed later', 'failed', 'run', stopped, false],
+    ['was kept and its job was stopped', 'complete', 'stop', stopped, false],
+    ['was kept and its client is away again', 'unknown', 'run', stopped, false],
+  ].forEach(([name, clientStatus, desiredStatus, next, isReplaced]) => {
+    const hasStopped = !isReplaced && clientStatus === 'failed';
+
+    test(`isReplaced: ${name}`, function (assert) {
+      const allocation = run(() =>
+        this.store.createRecord('allocation', {
+          clientStatus,
+          desiredStatus,
+          nextAllocation: this.store.createRecord('allocation', {
+            clientStatus: 'running',
+            desiredStatus: 'run',
+            ...next,
+          }),
+        })
+      );
+
+      assert.strictEqual(allocation.isReplaced, isReplaced);
+      assert.strictEqual(allocation.hasStoppedRescheduling, hasStopped);
+      assert.strictEqual(!!allocation.hasRescheduleEvents, isReplaced);
+    });
+  });
+
+  test('isReplaced: an allocation without a replacement', function (assert) {
+    const allocation = run(() =>
+      this.store.createRecord('allocation', {
+        clientStatus: 'failed',
+        desiredStatus: 'stop',
+      })
+    );
+    assert.false(allocation.isReplaced);
+  });
 });

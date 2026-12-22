@@ -468,6 +468,8 @@ BUG FIXES:
 
 * scheduler: A job that a required `separate` rule keeps from being placed is tried again when an update in place takes away the meta by which the rule selects the neighbour. It waited until the neighbour ended or something unrelated changed.
 
+* ui: An allocation that was kept when its client came back is not shown as rescheduled any more. It still names the replacement of that time, which was stopped.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

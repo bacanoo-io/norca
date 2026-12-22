@@ -9,7 +9,7 @@
         <Ui::Icon @name="alert-triangle" class="text-warning" @label="Allocation depends on unhealthy drivers" data-test-icon="unhealthy-driver" />
       </Ui::Tooltip>
     {{/if}}
-    {{#if @allocation.nextAllocation}}
+    {{#if @allocation.isReplaced}}
       <Ui::Tooltip @text="Allocation was rescheduled">
         <Ui::Icon @name="history" class="text-secondary" @label="Allocation was rescheduled" data-test-icon="reschedule" />
       </Ui::Tooltip>
