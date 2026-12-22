@@ -210,13 +210,14 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 	}
 
 	// A new allocation takes the lowest free index. When a higher one was free too, that
-	// one is missing in place of the index that was left out.
+	// one is missing in place of the index that was left out. An index that was left out,
+	// got an allocation, and lost it again is left out still.
 	excused, unplaced, filled := 0, 0, 0
 	for index := range tg.Count {
 		switch leftOut, waits, was := c.leftOut(job, tg, index); {
 		case names[index] > 0 && was:
 			filled++
-		case names[index] == 0 && leftOut:
+		case names[index] == 0 && (leftOut || waits && was):
 			excused++
 		case names[index] == 0 && waits:
 			unplaced++

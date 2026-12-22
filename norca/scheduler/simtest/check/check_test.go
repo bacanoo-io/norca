@@ -414,6 +414,17 @@ func TestSettled(t *testing.T) {
 		// web.g[1] had to migrate, and web.g[0] was placed
 		{name: "missing index moved", wrong: func(w *world) { moved(w); w.Stopped = map[string]bool{"before a0": true} }},
 		{name: "missing index is new", wrong: moved, want: []string{"P9/index"}},
+		// web.g[0] was missing before, was placed when there was room, and had to migrate again
+		{name: "missing index twice", wrong: func(w *world) {
+			moved(w)
+			w.a0.CreateIndex, w.a0.DesiredStatus, w.a0.ClientStatus = 5, "stop", "complete"
+			w.a0.DesiredDescription = "alloc is being migrated"
+			w.store(100, 100, 100, 1)
+			w.n0.SchedulingEligibility = "ineligible"
+			full(w)
+			block(w, "")
+			w.Stopped = map[string]bool{"before a0": true}
+		}},
 		// web.g[0] had done its work in the version before, and was placed when there was room
 		{name: "missing index after finished work", wrong: func(w *world) {
 			moved(w)
