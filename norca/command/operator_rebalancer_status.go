@@ -12,8 +12,11 @@ import (
 	"github.com/posener/complete"
 )
 
-// rebalancerSkipsShown is how many skips the status shows without -verbose.
-const rebalancerSkipsShown = 20
+// How many skips and blocked works the status shows without -verbose.
+const (
+	rebalancerSkipsShown = 20
+	rebalancerWorkShown  = 20
+)
 
 type OperatorRebalancerStatusCommand struct {
 	Meta
@@ -31,9 +34,21 @@ Usage: norca operator rebalancer status [options]
 
   Displays the status of the rebalancer of the region, answered by the
   leader: its mode, the settings, the last pass with the fragmentation of
-  the pools, the drains it planned, the running rebalance drains, the nodes
-  in cooldown, the replacements of drained allocations that run in another
-  datacenter and the units and nodes it made no plan for.
+  the pools, the blocked work, the drains it planned, the running rebalance
+  drains, the nodes in cooldown, the replacements of drained allocations that
+  run in another datacenter and the units and nodes it made no plan for.
+
+  The blocked work is shown with trigger = "blocked" only: the groups with a
+  blocked evaluation, the highest priority first, and what the pass found out
+  about each:
+
+    planned      A drain is planned for it. The reason says whether it started.
+    held         A node was drained for it already. No other node is drained
+                 for it while that drain runs and before "Held Until".
+    fits_now     It fits on a node without a drain.
+    no_fit       No drain makes room for it. The reason counts the checked nodes
+                 by what is missing.
+    not_checked  The pass did not look for room for it. The reason says why.
 
   The improvement of a plan is by how much the drain enlarges the largest
   free block of CPU or of memory on one node, as a share of the drained node.
@@ -58,8 +73,8 @@ Rebalancer Status Options:
     Output the status in JSON format.
 
   -verbose
-    Show all skips of the last pass, not the first 20, and full allocation
-    IDs.
+    Show all skips and all blocked work of the last pass, not the first 20 of
+    each, and full allocation IDs.
 `
 	return strings.TrimSpace(helpText)
 }
@@ -147,6 +162,10 @@ func formatRebalancerStatus(st *api.RebalancerStatus, verbose bool, now time.Tim
 	if scope == "" {
 		scope = "-"
 	}
+	trigger := cfg.Trigger
+	if trigger == "" {
+		trigger = "-"
+	}
 	lastPass, lastErr := "No pass yet", ""
 	pass := st.LastPass
 	if pass != nil {
@@ -159,6 +178,7 @@ func formatRebalancerStatus(st *api.RebalancerStatus, verbose bool, now time.Tim
 	rows := []string{
 		fmt.Sprintf("Mode|%s", st.Mode),
 		fmt.Sprintf("Server|%s", st.Server),
+		fmt.Sprintf("Trigger|%s", trigger),
 		fmt.Sprintf("Scope|%s", scope),
 		fmt.Sprintf("Interval|%s", cfg.Interval),
 		fmt.Sprintf("Max Concurrent Drains|%d", cfg.MaxConcurrentDrains),
@@ -184,6 +204,11 @@ func formatRebalancerStatus(st *api.RebalancerStatus, verbose bool, now time.Tim
 			rows = append(rows, fmt.Sprintf("%s|%s|%.3f|%.3f|%.3f", f.NodePool, f.Datacenter, f.CPU, f.Memory, f.Max))
 		}
 		b.WriteString(formatList(rows))
+	}
+
+	if cfg.Trigger == "blocked" {
+		b.WriteString("\n\n[bold]Blocked work[reset]\n")
+		b.WriteString(formatRebalancerBlockedWork(pass, verbose))
 	}
 
 	b.WriteString("\n\n[bold]Plans[reset]\n")
@@ -281,4 +306,35 @@ func formatRebalancerStatus(st *api.RebalancerStatus, verbose bool, now time.Tim
 		fmt.Fprintf(&b, "\n%d skips not kept by the server", pass.SkipsDropped)
 	}
 	return b.String()
+}
+
+// formatRebalancerBlockedWork renders the blocked work of the pass.
+func formatRebalancerBlockedWork(pass *api.RebalancerPass, verbose bool) string {
+	if len(pass.BlockedWork) == 0 {
+		return "None"
+	}
+	works, more := pass.BlockedWork, 0
+	if !verbose && len(works) > rebalancerWorkShown {
+		works, more = works[:rebalancerWorkShown], len(works)-rebalancerWorkShown
+	}
+	rows := []string{"Job|Group|Version|Priority|Since|State|Node|Held Until|Reason"}
+	for _, w := range works {
+		node, heldUntil := "-", "-"
+		if w.NodeID != "" || w.NodeName != "" {
+			node = rebalancerNodeName(w.NodeID, w.NodeName)
+		}
+		if !w.HeldUntil.IsZero() {
+			heldUntil = formatTime(w.HeldUntil)
+		}
+		rows = append(rows, fmt.Sprintf("%s/%s|%s|%d|%d|%s|%s|%s|%s|%s",
+			w.Namespace, w.JobID, w.Group, w.JobVersion, w.Priority, formatTime(w.Since), w.State, node, heldUntil, w.Reason))
+	}
+	out := formatList(rows)
+	if more > 0 {
+		out += fmt.Sprintf("\n%d more works; -verbose shows all", more)
+	}
+	if pass.BlockedWorkDropped > 0 {
+		out += fmt.Sprintf("\n%d works not kept by the server", pass.BlockedWorkDropped)
+	}
+	return out
 }

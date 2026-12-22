@@ -171,3 +171,94 @@ func TestFormatRebalancerStatus(t *testing.T) {
 	must.StrContains(t, out, "No pass yet")
 	must.StrContains(t, out, "Moved To Another Datacenter[reset]\nNone")
 }
+
+// TestFormatRebalancerStatus_BlockedWork checks the whole output with the trigger
+// "blocked", and that the section is there with this trigger only.
+func TestFormatRebalancerStatus_BlockedWork(t *testing.T) {
+	ci.Parallel(t)
+
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	st := &api.RebalancerStatus{
+		Server: "srv1", Mode: api.RebalancerModeActive,
+		Config: api.RebalancerSettings{
+			Interval: 5 * time.Minute, MaxConcurrentDrains: 1, Scope: "datacenter", Trigger: "blocked", MaxScoreLoss: 0.5,
+		},
+		LastPass: &api.RebalancerPass{
+			Time: now.Add(-30 * time.Second), Duration: 12 * time.Millisecond,
+			BlockedWork: []*api.RebalancerBlockedWork{
+				{
+					Namespace: "default", JobID: "web", Group: "api", JobVersion: 3, Priority: 90, Since: now.Add(-time.Hour),
+					State: api.RebalancerWorkPlanned, NodeID: "n1", NodeName: "node-one", Reason: "the drain was started",
+				},
+				{
+					Namespace: "default", JobID: "db", Group: "main", Priority: 70, Since: now.Add(-2 * time.Hour),
+					State: api.RebalancerWorkHeld, NodeID: "n2", HeldUntil: now.Add(4 * time.Hour), Reason: "the node was drained for it",
+				},
+				{
+					Namespace: "team", JobID: "batch", Group: "work", Priority: 50, Since: now.Add(-time.Minute),
+					State: api.RebalancerWorkNoFit, Reason: "4 nodes checked, memory (4)",
+				},
+			},
+			BlockedWorkDropped: 7,
+		},
+	}
+	want := `[bold]Rebalancer[reset]
+Mode                  = active
+Server                = srv1
+Trigger               = blocked
+Scope                 = datacenter
+Interval              = 5m0s
+Max Concurrent Drains = 1
+Max Score Loss        = 0.5
+Last Pass             = 2026-12-22T09:59:30Z (30s ago), took 12ms
+
+[bold]Fragmentation[reset]
+None
+
+[bold]Blocked work[reset]
+Job          Group  Version  Priority  Since                 State    Node      Held Until            Reason
+default/web  api    3        90        2026-12-22T09:00:00Z  planned  node-one  -                     the drain was started
+default/db   main   0        70        2026-12-22T08:00:00Z  held     n2        2026-12-22T14:00:00Z  the node was drained for it
+team/batch   work   0        50        2026-12-22T09:59:00Z  no_fit   -         -                     4 nodes checked, memory (4)
+7 works not kept by the server
+
+[bold]Plans[reset]
+None
+
+[bold]Rebalance Drains[reset]
+None
+
+[bold]Cooldowns[reset]
+None
+
+[bold]Moved To Another Datacenter[reset]
+None
+
+[bold]Skips[reset]
+None`
+	must.Eq(t, want, formatRebalancerStatus(st, false, now))
+
+	// The first 20 without -verbose.
+	st.LastPass.BlockedWork, st.LastPass.BlockedWorkDropped = nil, 0
+	for i := range 25 {
+		st.LastPass.BlockedWork = append(st.LastPass.BlockedWork, &api.RebalancerBlockedWork{
+			Namespace: "default", JobID: fmt.Sprintf("job%02d", i), Group: "g", State: api.RebalancerWorkNotChecked, Reason: "r",
+		})
+	}
+	out := formatRebalancerStatus(st, false, now)
+	must.StrContains(t, out, "job19")
+	must.StrNotContains(t, out, "job20")
+	must.StrContains(t, out, "\n5 more works; -verbose shows all\n")
+	out = formatRebalancerStatus(st, true, now)
+	must.StrContains(t, out, "job24")
+	must.StrNotContains(t, out, "more works")
+
+	// None waits.
+	st.LastPass.BlockedWork = nil
+	must.StrContains(t, formatRebalancerStatus(st, false, now), "[bold]Blocked work[reset]\nNone\n")
+
+	st.Config.Trigger = "fragmentation"
+	out = formatRebalancerStatus(st, false, now)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^Trigger\s+= fragmentation$`), out)
+	must.StrNotContains(t, out, "Blocked work")
+}

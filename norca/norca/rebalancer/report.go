@@ -61,6 +61,7 @@ func reportSettings(c *Config) structs.RebalancerSettings {
 		CancelOnBlockedEvals:    c.CancelOnBlockedEvals,
 		AfterDrain:              c.AfterDrain,
 		Scope:                   c.Scope,
+		Trigger:                 c.Trigger,
 	}
 }
 
@@ -86,6 +87,9 @@ func reportPass(s *Status) *structs.RebalancerPass {
 		Cooldowns:     make([]*structs.RebalancerCooldown, 0, len(s.Cooldowns)),
 
 		DatacenterChanges: make([]*structs.RebalancerDatacenterChange, 0, len(s.DatacenterChanges)),
+
+		BlockedWork:        make([]*structs.RebalancerBlockedWork, 0, len(s.BlockedWork)),
+		BlockedWorkDropped: s.BlockedWorkDropped,
 	}
 	for _, f := range s.Fragmentation {
 		p.Fragmentation = append(p.Fragmentation, &structs.RebalancerFragmentation{
@@ -125,6 +129,10 @@ func reportPass(s *Status) *structs.RebalancerPass {
 		change := structs.RebalancerDatacenterChange(c)
 		p.DatacenterChanges = append(p.DatacenterChanges, &change)
 	}
+	for _, w := range s.BlockedWork {
+		work := structs.RebalancerBlockedWork(w)
+		p.BlockedWork = append(p.BlockedWork, &work)
+	}
 	return p
 }
 
@@ -137,6 +145,9 @@ func reportPlan(pl *Plan) *structs.RebalancerPlan {
 		Improvement: pl.Improvement, Utilization: pl.Utilization,
 		ScoreChange: pl.ScoreChange, MaxScoreLoss: pl.MaxScoreLoss,
 		Moves: make([]*structs.RebalancerPlannedMove, 0, len(pl.Moves)),
+	}
+	if pl.Work != nil {
+		wp.BlockedWork = pl.Work.Key()
 	}
 	for _, m := range pl.Moves {
 		wp.Moves = append(wp.Moves, &structs.RebalancerPlannedMove{

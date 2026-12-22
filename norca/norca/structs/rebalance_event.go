@@ -111,6 +111,11 @@ type RebalanceEvent struct {
 	// an allocation, "anonymous" for a request without one; "" for an event of
 	// the loop.
 	RequestedBy string
+
+	// BlockedWork is the work a drain is planned or started for with the trigger
+	// "blocked", as "<namespace>/<job>/<group>@<version>"; "" for the other
+	// events, with the other trigger and for a manual move.
+	BlockedWork string
 }
 
 // EventKey returns the key of the event: the node ID, or

@@ -101,6 +101,7 @@ func TestReport_ShapeBeforeFirstPass(t *testing.T) {
 	must.NoError(t, err)
 	must.StrContains(t, string(b), `"Plans":[]`)
 	must.StrContains(t, string(b), `"DatacenterChanges":[]`)
+	must.StrContains(t, string(b), `"BlockedWork":[]`)
 	must.StrNotContains(t, string(b), "null")
 }
 
@@ -112,6 +113,7 @@ func assertPassSlices(t *testing.T, p *structs.RebalancerPass) {
 	must.NotNil(t, p.Drains)
 	must.NotNil(t, p.Cooldowns)
 	must.NotNil(t, p.DatacenterChanges)
+	must.NotNil(t, p.BlockedWork)
 	must.SliceEmpty(t, p.Plans)
 }
 

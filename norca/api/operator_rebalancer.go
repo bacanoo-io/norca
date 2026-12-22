@@ -16,6 +16,26 @@ const (
 	RebalancerModeActive      = "active"
 )
 
+// The states of a blocked work (RebalancerBlockedWork.State).
+const (
+	// RebalancerWorkPlanned: the pass planned a drain for it. Reason tells
+	// whether the drain started.
+	RebalancerWorkPlanned = "planned"
+
+	// RebalancerWorkHeld: a drain was started for it already, so no other is
+	// before HeldUntil.
+	RebalancerWorkHeld = "held"
+
+	// RebalancerWorkFitsNow: it fits on a node without a drain.
+	RebalancerWorkFitsNow = "fits_now"
+
+	// RebalancerWorkNoFit: no drain the pass could start makes room for it.
+	RebalancerWorkNoFit = "no_fit"
+
+	// RebalancerWorkNotChecked: the pass did not look for room for it.
+	RebalancerWorkNotChecked = "not_checked"
+)
+
 // RebalancerStatus is the status of the rebalancer of a region. Config is
 // the live configuration, not the one of the last pass.
 type RebalancerStatus struct {
@@ -51,6 +71,9 @@ type RebalancerSettings struct {
 	MinPoolNodes            int
 	CancelOnBlockedEvals    bool
 	AfterDrain, Scope       string
+
+	// Trigger is what a drain is started for: "fragmentation" or "blocked".
+	Trigger string
 }
 
 // RebalancerPass is the last pass of the rebalancer. A zero Time with Error
@@ -76,6 +99,42 @@ type RebalancerPass struct {
 	// of the drains that changed last less than an hour ago, or less than two
 	// intervals ago when that is longer.
 	DatacenterChanges []*RebalancerDatacenterChange
+
+	// BlockedWork is the work that waits for room, with the trigger "blocked"
+	// only: first the one with the highest priority, then the one that waits
+	// longest. It has at most 200 rows; BlockedWorkDropped counts the rest.
+	BlockedWork        []*RebalancerBlockedWork
+	BlockedWorkDropped int
+}
+
+// RebalancerBlockedWork is a group of a job with a blocked evaluation, and what
+// the pass found out about it. The state is that of all units together: the first
+// that applies of "planned", "held", "fits_now", "no_fit" and "not_checked".
+type RebalancerBlockedWork struct {
+	Namespace, JobID, Group string
+
+	// JobVersion and Priority are those of the current version of the job.
+	JobVersion uint64
+	Priority   int
+
+	// Since is when the evaluation was created.
+	Since time.Time
+
+	// State is one of the RebalancerWork constants.
+	State string
+
+	// NodeID and NodeName are the node the drain is planned for, the drained
+	// node the work is held by, or the node it fits on now; "" for none.
+	NodeID, NodeName string
+
+	// HeldUntil is when another drain may be started for held work. While the
+	// drain of the node runs the work is held longer than that. Zero for the
+	// other states.
+	HeldUntil time.Time
+
+	// Reason explains the state. Its numbers and nodes change from pass to
+	// pass.
+	Reason string
 }
 
 // RebalancerFragmentation is the fragmentation of a pool x datacenter.
@@ -102,6 +161,11 @@ type RebalancerPlan struct {
 	Improvement, Utilization                      float64
 	ScoreChange, MaxScoreLoss                     float64
 	Moves                                         []*RebalancerPlannedMove
+
+	// BlockedWork is the work the drain makes room for, as
+	// "<namespace>/<job>/<group>@<version>"; "" with the trigger
+	// "fragmentation" and for a manual move.
+	BlockedWork string
 }
 
 // RebalancerPlannedMove is an expected move of an allocation. ScoreBefore and

@@ -1717,7 +1717,7 @@ func TestRebalancer_StatusIsCopy(t *testing.T) {
 }
 
 // TestStatus_Copy checks that the plans of a copy, with their scores and their
-// blocked work, and its datacenter changes are its own.
+// blocked work, its datacenter changes and its works are its own.
 func TestStatus_Copy(t *testing.T) {
 	ci.Parallel(t)
 
@@ -1726,7 +1726,8 @@ func TestStatus_Copy(t *testing.T) {
 			NodeID: "n1", ScoreChange: -1.5, MaxScoreLoss: 1,
 			Moves: []Move{{AllocID: "a1", TargetNodeID: "n2", Scored: true, ScoreBefore: 1, ScoreAfter: 0}},
 			Work:  &BlockedWork{JobID: "big", Datacenters: []string{"dc1"}},
-		}}, DatacenterChanges: []DatacenterChange{{AllocID: "a1", ReplacementDatacenter: "dc2"}}}
+		}}, DatacenterChanges: []DatacenterChange{{AllocID: "a1", ReplacementDatacenter: "dc2"}},
+			BlockedWork: []BlockedWorkStatus{{JobID: "big", State: "held"}}}
 	}
 	s := build()
 	c := s.Copy()
@@ -1735,6 +1736,7 @@ func TestStatus_Copy(t *testing.T) {
 	c.Plans[0].ScoreChange, c.Plans[0].MaxScoreLoss = 9, 9
 	c.Plans[0].Work.JobID, c.Plans[0].Work.Datacenters[0] = "changed", "changed"
 	c.DatacenterChanges[0].ReplacementDatacenter = "changed"
+	c.BlockedWork[0].State = "changed"
 	c.Plans[0].Moves[0].Scored, c.Plans[0].Moves[0].ScoreBefore, c.Plans[0].Moves[0].ScoreAfter = false, 9, 9
 
 	must.Eq(t, build(), s)

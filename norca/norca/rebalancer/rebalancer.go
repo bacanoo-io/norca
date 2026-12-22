@@ -133,6 +133,13 @@ type Status struct {
 	// DatacenterChanges are the allocations the drains of the rebalancer moved
 	// to another datacenter, by drained node and allocation (datacenterChanges).
 	DatacenterChanges []DatacenterChange
+
+	// BlockedWork is the work that waits for room with TriggerBlocked, in the
+	// order of View.Blocked, and what the pass found out about it; nil when the
+	// pass did not come to its planning. At most maxStatusWork;
+	// BlockedWorkDropped counts the rest.
+	BlockedWork        []BlockedWorkStatus
+	BlockedWorkDropped int
 }
 
 // UnitFragmentation is the fragmentation of a pool x datacenter.
@@ -181,6 +188,7 @@ func (s *Status) Copy() *Status {
 	c.Skips = slices.Clone(s.Skips)
 	c.Cooldowns = slices.Clone(s.Cooldowns)
 	c.DatacenterChanges = slices.Clone(s.DatacenterChanges)
+	c.BlockedWork = slices.Clone(s.BlockedWork)
 	c.Plans = nil
 	for _, p := range s.Plans {
 		pc := *p
@@ -915,6 +923,13 @@ type pass struct {
 	// changes are the datacenter changes of the state the pass plans from.
 	changes []DatacenterChange
 
+	// found are the results of the units of view, nil before all are planned.
+	found []*unitPlan
+
+	// outcomes are what became of the starts, as the reason of a planned work.
+	// A plan the pass did not come to has none.
+	outcomes map[*Plan]string
+
 	// started holds the node IDs of the drains this pass started.
 	started map[string]bool
 
@@ -1260,7 +1275,14 @@ func (p *pass) planAndStart() error {
 	// attempted are the nodes with a started or failed start.
 	attempted := map[string]bool{}
 	check := &recheck{r: p.r, cfg: p.cfg, now: p.now, attempted: attempted}
+	for _, w := range p.view.Blocked {
+		if !w.HeldUntil.IsZero() {
+			check.promised = append(check.promised, promisedRoom{work: w, nodeID: w.HeldBy})
+		}
+	}
+	p.outcomes = map[*Plan]string{}
 	refuse := func(plan *Plan, kind SkipKind, reason string) {
+		p.outcomes[plan] = reason
 		if kind == KindStartChanged {
 			p.triedLast(plan)
 		}
@@ -1274,11 +1296,12 @@ func (p *pass) planAndStart() error {
 		if p.cfg.DryRun {
 			// The plan would start: it takes its slot.
 			attempted[plan.NodeID] = true
+			p.outcomes[plan] = reasonWorkDryRun
 			p.r.logger.Info("dry run: would start a rebalance drain", "node_id", plan.NodeID, "reason", planReason(plan))
 			continue
 		}
 
-		refusal, err := check.refusal(p.view.node(plan.NodeID))
+		refusal, err := check.refusal(p.view.node(plan.NodeID), plan.Work)
 		if err != nil {
 			// Not to be read now, so no later plan can be checked either.
 			p.errs = append(p.errs, err)
@@ -1304,15 +1327,20 @@ func (p *pass) planAndStart() error {
 			refuse(plan, KindStartChanged, reasonStartChanged)
 			continue
 		}
+		if plan.Work != nil {
+			check.promised = append(check.promised, promisedRoom{work: plan.Work, nodeID: plan.NodeID})
+		}
 		if err != nil {
 			// The outcome may be unknown: the write may still apply. Should
 			// a reload turn the rebalancer off meanwhile, the loop stays up
 			// until a pass read the state after the write could apply.
 			p.r.holdForPass()
 			p.errs = append(p.errs, fmt.Errorf("rebalancer: starting the drain of node %s: %w", plan.NodeID, err))
+			p.outcomes[plan] = "the start of the drain failed: " + err.Error()
 			continue
 		}
 		p.started[plan.NodeID] = true
+		p.outcomes[plan] = reasonWorkStarted
 		metrics.IncrCounter([]string{"rebalancer", "drains_started"}, 1)
 		p.r.logger.Info("started a rebalance drain", "node_id", plan.NodeID, "reason", meta[structs.DrainMetaRebalanceReason])
 		p.publish(structs.TypeRebalanceStarted, p.planEvent(plan))
@@ -1388,11 +1416,13 @@ func (p *pass) plan() error {
 	}
 
 	for _, f := range found {
+		f.works.planned(f.plan)
 		p.skip(f.skips...)
 		if f.plan != nil {
 			p.plans = append(p.plans, f.plan)
 		}
 	}
+	p.found = found
 	return nil
 }
 
@@ -1431,24 +1461,33 @@ func (p *pass) startOrder(plans []*Plan) []*Plan {
 	})
 }
 
-// planReason is the reason of the drain of a plan.
+// planReason is the reason of the drain of a plan. It begins with the blocked work
+// the drain is for.
 func planReason(plan *Plan) string {
+	forWork := ""
+	if plan.Work != nil {
+		forWork = "room for blocked work " + plan.Work.Key() + ", "
+	}
 	score := plan.ScoreChange
 	if math.Abs(score) < 0.005 {
 		score = 0 // the rest of a sum of floats would print as -0.00
 	}
-	return fmt.Sprintf("pool %s, datacenter %s, fragmentation %.3f -> %.3f, improvement %.2f, utilization %.2f, %d allocations, score %+.2f",
+	return forWork + fmt.Sprintf("pool %s, datacenter %s, fragmentation %.3f -> %.3f, improvement %.2f, utilization %.2f, %d allocations, score %+.2f",
 		plan.NodePool, plan.Datacenter, plan.Before.Max(), plan.After.Max(), plan.Improvement, plan.Utilization, len(plan.Moves), score)
 }
 
 // startMeta returns the meta of the drain of a plan.
 func startMeta(plan *Plan) map[string]string {
-	return map[string]string{
+	meta := map[string]string{
 		structs.DrainMetaRebalance:              "true",
 		structs.DrainMetaRebalanceReason:        planReason(plan),
 		structs.DrainMetaRebalanceFragmentation: fmt.Sprintf("%.3f->%.3f", plan.Before.Max(), plan.After.Max()),
 		structs.DrainMetaRebalanceScope:         plan.Scope,
 	}
+	if plan.Work != nil {
+		meta[structs.DrainMetaRebalanceBlockedWork] = plan.Work.Key()
+	}
+	return meta
 }
 
 // event returns an event of the pass about a node, or about a unit when
@@ -1473,7 +1512,7 @@ func (p *pass) planEvent(plan *Plan) *structs.RebalanceEvent {
 }
 
 // fillPlanEvent sets the fields of the event of a plan: the node name, the
-// scope, the numbers, the allocations and the reason.
+// scope, the numbers, the allocations, the reason and the blocked work.
 func fillPlanEvent(ev *structs.RebalanceEvent, plan *Plan) {
 	ev.NodeName = plan.NodeName
 	ev.Scope = plan.Scope
@@ -1487,6 +1526,9 @@ func fillPlanEvent(ev *structs.RebalanceEvent, plan *Plan) {
 		ev.Allocs = append(ev.Allocs, m.AllocID)
 	}
 	ev.Reason = planReason(plan)
+	if plan.Work != nil {
+		ev.BlockedWork = plan.Work.Key()
+	}
 }
 
 // publish publishes an event when Deps.Publish is set. A canceled pass
@@ -1527,6 +1569,7 @@ func (p *pass) status() *Status {
 		st.Skips = st.Skips[:maxStatusSkips:maxStatusSkips]
 	}
 	if p.view != nil {
+		st.BlockedWork, st.BlockedWorkDropped = p.blockedWork()
 		st.Cooldowns = p.cooldowns()
 	}
 	return st

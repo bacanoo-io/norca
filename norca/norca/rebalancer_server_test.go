@@ -389,6 +389,68 @@ func TestRebalancer_Events(t *testing.T) {
 	}
 }
 
+// TestRebalancer_BlockedWork checks that a pass with the trigger "blocked" names
+// the work it drains a node for in the meta of the drain, in its events and in the
+// status over RPC, and that a later pass drains no other node for it.
+func TestRebalancer_BlockedWork(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, func(c *Config) {
+		testRebalancerConfig(time.Hour)(c)
+		c.Rebalancer.Trigger = rebalancer.TriggerBlocked
+		c.Rebalancer.CancelOnBlockedEvals = false
+		c.Rebalancer.MaxConcurrentDrains = 2
+		c.NumSchedulers = 0 // the evaluation stays blocked
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	waitForRebalancerLeader(t, s)
+	nodes, _ := rebalanceFragmentedPool(t, s)
+	big := registerRebalanceJob(t, s, 1, false, func(*structs.Job) []*structs.Allocation { return nil }, func(j *structs.Job) {
+		j.ID, j.Name = "big", "big"
+		j.Constraints, j.TaskGroups[0].Constraints = nil, nil
+		j.TaskGroups[0].Networks = nil
+		task := j.TaskGroups[0].Tasks[0]
+		task.Constraints, task.Services = nil, nil
+		task.Resources = &structs.Resources{CPU: 3500, MemoryMB: 500}
+		j.TaskGroups[0].Services = nil
+	})
+	eval := mock.BlockedEval()
+	eval.Namespace, eval.JobID, eval.Type, eval.Priority = big.Namespace, big.ID, big.Type, big.Priority
+	eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {}}
+	_, _, err := s.raftApply(structs.EvalUpdateRequestType, &structs.EvalUpdateRequest{Evals: []*structs.Evaluation{eval}})
+	must.NoError(t, err)
+	sub := subscribeAll(t, s, structs.TopicRebalance)
+	const key = "default/big/web@0"
+
+	st := rebalancePass(t, s)
+
+	must.Len(t, 1, st.Plans, must.Sprintf("skips %+v, work %+v", st.Skips, st.BlockedWork))
+	events := rebalanceEvents(t, sub, nodes[0].ID, structs.TypeRebalancePlanned, structs.TypeRebalanceStarted)
+	for typ, ev := range events {
+		must.Eq(t, key, ev.BlockedWork, must.Sprint(typ))
+		must.True(t, strings.HasPrefix(ev.Reason, "room for blocked work "+key+", pool default, "), must.Sprint(ev.Reason))
+	}
+	node, err := s.State().NodeByID(nil, nodes[0].ID)
+	must.NoError(t, err)
+	must.Eq(t, key, node.LastDrain.Meta[structs.DrainMetaRebalanceBlockedWork])
+
+	resp, err := rebalancerStatus(t, s, "")
+	must.NoError(t, err)
+	must.Eq(t, rebalancer.TriggerBlocked, resp.Status.Config.Trigger)
+	must.Eq(t, key, resp.Status.LastPass.Plans[0].BlockedWork)
+	must.Len(t, 1, resp.Status.LastPass.BlockedWork)
+	work := resp.Status.LastPass.BlockedWork[0]
+	must.Eq(t, structs.RebalancerWorkPlanned, work.State)
+	must.Eq(t, nodes[0].ID, work.NodeID)
+
+	st = rebalancePass(t, s)
+
+	must.SliceEmpty(t, st.Plans)
+	must.Eq(t, structs.RebalancerWorkHeld, st.BlockedWork[0].State)
+	must.Eq(t, nodes[0].ID, st.BlockedWork[0].NodeID)
+}
+
 // TestRebalancer_DatacenterChangedEvent drains a node with the region scope. The
 // scheduler can place the replacement in another datacenter only, and the event
 // stream and the status name it.

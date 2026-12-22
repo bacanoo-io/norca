@@ -272,6 +272,9 @@ func (b *viewBuilder) build() (*View, error) {
 		if v.Blocked, err = b.blockedWork(); err != nil {
 			return nil, err
 		}
+		if err = b.holdWork(nodes, v.Blocked); err != nil {
+			return nil, err
+		}
 	}
 
 	for key, pair := range g.pairs {

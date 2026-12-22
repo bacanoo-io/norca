@@ -122,10 +122,16 @@ func (b *viewBuilder) blockedWork() ([]*BlockedWork, error) {
 // forBlockedWork returns whether a drain is started for blocked work only.
 func (p *Planner) forBlockedWork() bool { return p.Config.Trigger == TriggerBlocked }
 
+// inPool returns whether the job of w may run on nodes of the pool.
+func (w *BlockedWork) inPool(pool string) bool {
+	return w.NodePool == "" || w.NodePool == structs.NodePoolAll || w.NodePool == pool
+}
+
 // unitWork returns the works of Blocked a drain in u could be for, without a
 // check of the scheduler: the first maxUnitWork that are not held, and whose job
-// may run in the pool and a datacenter of u.
-func (p *Planner) unitWork(u *Unit) []*BlockedWork {
+// may run in the pool and a datacenter of u. It records the ones after them in
+// checks.
+func (p *Planner) unitWork(u *Unit, checks workChecks) []*BlockedWork {
 	// One node for each datacenter tells for all.
 	var datacenters []*Node
 	for _, n := range u.Nodes {
@@ -135,26 +141,29 @@ func (p *Planner) unitWork(u *Unit) []*BlockedWork {
 	}
 	var works []*BlockedWork
 	for _, w := range p.Blocked {
-		if len(works) == maxUnitWork {
+		if len(works) == maxUnitWork && checks == nil {
 			break
 		}
-		if !w.HeldUntil.IsZero() {
+		if !w.HeldUntil.IsZero() || !w.inPool(u.Pool) {
 			continue
 		}
-		if w.NodePool != "" && w.NodePool != structs.NodePoolAll && w.NodePool != u.Pool {
+		if !slices.ContainsFunc(datacenters, func(n *Node) bool { return inAnyDC(n, w.Datacenters) }) {
 			continue
 		}
-		if slices.ContainsFunc(datacenters, func(n *Node) bool { return inAnyDC(n, w.Datacenters) }) {
-			works = append(works, w)
+		if len(works) == maxUnitWork {
+			checks.notChecked(reasonWorkLimit, w)
+			continue
 		}
+		works = append(works, w)
 	}
 	return works
 }
 
 // waitingWork returns those of works that wait for room in u. Work that fits a
 // node of u as it is now only waits for its evaluation, and so does work the
-// scheduler has nothing to place for. sim is a simulation without any move.
-func waitingWork(ctx context.Context, sim Simulation, u *Unit, works []*BlockedWork) ([]*BlockedWork, error) {
+// scheduler has nothing to place for. sim is a simulation without any move. What
+// it finds out about each work is recorded in checks.
+func waitingWork(ctx context.Context, sim Simulation, u *Unit, works []*BlockedWork, checks workChecks) ([]*BlockedWork, error) {
 	var waiting []*BlockedWork
 	for _, w := range works {
 		if err := ctx.Err(); err != nil {
@@ -164,9 +173,16 @@ func waitingWork(ctx context.Context, sim Simulation, u *Unit, works []*BlockedW
 		if err != nil {
 			return nil, err
 		}
-		if reason == "" && !slices.ContainsFunc(u.Nodes, func(n *Node) bool { return sim.On(n).Feasible }) {
-			waiting = append(waiting, w)
+		if reason != "" {
+			checks.notChecked(reason, w)
+			continue
 		}
+		if i := slices.IndexFunc(u.Nodes, func(n *Node) bool { return sim.On(n).Feasible }); i >= 0 {
+			checks.fitsNow(w, u.Nodes[i])
+			continue
+		}
+		checks.waits(w)
+		waiting = append(waiting, w)
 	}
 	return waiting, nil
 }
@@ -189,8 +205,8 @@ func beginWork(sim Simulation, w *BlockedWork) (string, error) {
 
 // roomFor returns the first works, at most limit, that fit on n in the state of
 // sim. When none does, it returns the refusal of n, with the reason of the first
-// of works.
-func roomFor(ctx context.Context, sim Simulation, n *Node, works []*BlockedWork, limit int) ([]*BlockedWork, Refusal, error) {
+// of works. Those that do not fit are recorded in checks.
+func roomFor(ctx context.Context, sim Simulation, n *Node, works []*BlockedWork, limit int, checks workChecks) ([]*BlockedWork, Refusal, error) {
 	var fit []*BlockedWork
 	refusal := Refusal{KindNoBlockedWork, reasonNoBlockedWork}
 	for i, w := range works {
@@ -211,6 +227,7 @@ func roomFor(ctx context.Context, sim Simulation, n *Node, works []*BlockedWork,
 			}
 			reason = placement.Reason
 		}
+		checks.refused(reason, w)
 		if i == 0 {
 			refusal = Refusal{KindBlockedWorkNoFit, w.name() + ": " + reason}
 		}

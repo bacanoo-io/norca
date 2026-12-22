@@ -25,10 +25,15 @@ type recheck struct {
 	// Each keeps its slot of max_concurrent_drains: a start that failed may
 	// still apply.
 	attempted map[string]bool
+
+	// promised is the room of the drains for other blocked work: the works that
+	// are held, and those of attempted.
+	promised []promisedRoom
 }
 
 // refusal reads the state again and returns why the drain of planned, the node
-// as the plan was made of it, is not to start, no refusal when it is. The
+// as the plan was made of it, is not to start, no refusal when it is. work is the
+// blocked work the drain is for, nil for none. The
 // scheduler checks of a pass or a move take seconds, and the region goes on
 // meanwhile. The drain does not start when
 //
@@ -36,12 +41,15 @@ type recheck struct {
 //     their jobs are not those of the plan (KindStartChanged): the plan says
 //     nothing about an allocation that came later, which may even be pinned;
 //   - max_concurrent_drains nodes drain now (KindMaxConcurrentDrains);
-//   - another node of the unit drains now (KindUnitDraining).
+//   - another node of the unit drains now (KindUnitDraining);
+//   - work does not wait any more (KindStartChanged) or has no room on the node
+//     any more (KindBlockedWorkNoFit), see workRefusal.
 //
-// It reads all nodes but only the allocations of planned. Changes of the
+// It reads all nodes but only the allocations of planned, and for work those of
+// the nodes that are drained for other work. Changes of the
 // targets are not looked at: the scheduler places the replacements by the state
 // it finds, and cancel_on_blocked_evals takes back a drain that finds no room.
-func (c *recheck) refusal(planned *Node) (Refusal, error) {
+func (c *recheck) refusal(planned *Node, work *BlockedWork) (Refusal, error) {
 	snap, err := c.r.deps.Snapshot()
 	if err != nil {
 		return Refusal{}, fmt.Errorf("rebalancer: taking a state snapshot before the start of a drain: %w", err)
@@ -80,6 +88,8 @@ func (c *recheck) refusal(planned *Node) (Refusal, error) {
 		return Refusal{KindMaxConcurrentDrains, reasonMaxConcurrent}, nil
 	case unitDraining != "":
 		return Refusal{KindUnitDraining, unitDrainingReason(unitDraining)}, nil
+	case work != nil:
+		return c.workRefusal(b, nodes, planned, raw, work)
 	}
 	return Refusal{}, nil
 }

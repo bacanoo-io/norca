@@ -194,6 +194,11 @@ const (
 	// DrainMetaRebalanceRequestedBy is the identity that asked for a manual
 	// move; a drain of the loop has none.
 	DrainMetaRebalanceRequestedBy = "norca.rebalance.requested_by"
+
+	// DrainMetaRebalanceBlockedWork is the blocked work the drain was started
+	// for: "<namespace>/<job>/<group>@<version>" (RebalancerPlan.BlockedWork).
+	// The rebalancer reads it to start no second drain for the same work.
+	DrainMetaRebalanceBlockedWork = "norca.rebalance.blocked_work"
 )
 
 // RebalanceRequesterAnonymous is the value of DrainMetaRebalanceRequestedBy

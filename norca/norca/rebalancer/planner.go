@@ -290,6 +290,10 @@ type unitPlan struct {
 	// planned nor refused: they make no room for work that comes before, or as
 	// early as, that of the plan. Only with TriggerBlocked.
 	passed []string
+
+	// works are what was found out about the blocked works that may run in the
+	// unit, without those that are held; nil without TriggerBlocked.
+	works workChecks
 }
 
 // Plan returns the drain of a node of u, or nil, and the skips: the unit when
@@ -339,10 +343,13 @@ func (p *Planner) search(ctx context.Context, u *Unit) (*unitPlan, error) {
 	var works []*BlockedWork
 	if p.forBlockedWork() {
 		if p.NewSimulation != nil {
-			works = p.unitWork(u)
-			if len(works) > 0 && !limit.Refused() {
+			found.works = workChecks{}
+			works = p.unitWork(u, found.works)
+			if limit.Refused() {
+				found.works.notChecked(limit.Reason, works...)
+			} else if len(works) > 0 {
 				var err error
-				if works, err = waitingWork(ctx, newSimulation(), u, works); err != nil {
+				if works, err = waitingWork(ctx, newSimulation(), u, works, found.works); err != nil {
 					return nil, err
 				}
 			}
@@ -399,7 +406,7 @@ func (p *Planner) search(ctx context.Context, u *Unit) (*unitPlan, error) {
 		// may spread the allocations over other targets, where the last one
 		// still fits or the largest free block stays. That errs on the safe
 		// side: a node is left alone, none is drained without the full check.
-		plan, refusal, err := p.evaluate(ctx, u, c.node, nil, nil)
+		plan, refusal, err := p.evaluate(ctx, u, c.node, nil, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -421,7 +428,7 @@ func (p *Planner) search(ctx context.Context, u *Unit) (*unitPlan, error) {
 			continue
 		}
 		checked = checked || c.last == 0
-		plan, refusal, err = p.evaluate(ctx, u, c.node, newSimulation, works)
+		plan, refusal, err = p.evaluate(ctx, u, c.node, newSimulation, works, found.works)
 		if err != nil {
 			return nil, err
 		}
@@ -501,22 +508,23 @@ func notCandidateRefusal(n *Node) (SkipKind, string) {
 // candidacy.
 func (p *Planner) Evaluate(ctx context.Context, u *Unit, candidate *Node) (*Plan, Refusal, error) {
 	if !p.forBlockedWork() {
-		return p.evaluate(ctx, u, candidate, p.NewSimulation, nil)
+		return p.evaluate(ctx, u, candidate, p.NewSimulation, nil, nil)
 	}
 	if p.NewSimulation == nil {
 		return nil, Refusal{KindNoBlockedWork, reasonNoBlockedWork}, nil
 	}
-	works, err := waitingWork(ctx, p.NewSimulation(), u, p.unitWork(u))
+	works, err := waitingWork(ctx, p.NewSimulation(), u, p.unitWork(u, nil), nil)
 	if err != nil {
 		return nil, Refusal{}, err
 	}
-	return p.evaluate(ctx, u, candidate, p.NewSimulation, works)
+	return p.evaluate(ctx, u, candidate, p.NewSimulation, works, nil)
 }
 
 // evaluate is Evaluate with the simulations of newSimulation, for works, the
 // blocked work that waits for room in u. Without newSimulation it checks CPU and
-// memory only, and no work.
-func (p *Planner) evaluate(ctx context.Context, u *Unit, candidate *Node, newSimulation func() Simulation, works []*BlockedWork) (*Plan, Refusal, error) {
+// memory only, and no work. Why candidate is no drain for a work is recorded in
+// checks.
+func (p *Planner) evaluate(ctx context.Context, u *Unit, candidate *Node, newSimulation func() Simulation, works []*BlockedWork, checks workChecks) (*Plan, Refusal, error) {
 	var sim Simulation
 	forWork := false
 	if newSimulation != nil {
@@ -529,13 +537,14 @@ func (p *Planner) evaluate(ctx context.Context, u *Unit, candidate *Node, newSim
 		vacated.Vacate(candidate.moving()...)
 		var refusal Refusal
 		var err error
-		if works, refusal, err = roomFor(ctx, vacated, candidate, works, len(works)); err != nil || refusal.Refused() {
+		if works, refusal, err = roomFor(ctx, vacated, candidate, works, len(works), checks); err != nil || refusal.Refused() {
 			return nil, refusal, err
 		}
 	}
 
 	d, refusal, err := p.simulate(ctx, u, candidate, sim)
 	if err != nil || refusal.Refused() {
+		checks.refused(reasonDrainRefused+string(refusal.Kind), works...)
 		return nil, refusal, err
 	}
 	if refusal := p.lowImprovement(d.plan.Improvement); refusal.Refused() {
@@ -550,10 +559,11 @@ func (p *Planner) evaluate(ctx context.Context, u *Unit, candidate *Node, newSim
 		}
 	}
 	if d.plan.MaxScoreLoss > p.Config.MaxScoreLoss+scoreEpsilon {
+		checks.refused(reasonDrainRefused+string(KindScoreLoss), works...)
 		return d.plan, d.worst.refusal(p.Config.MaxScoreLoss), nil
 	}
 	if forWork {
-		fit, refusal, err := roomFor(ctx, sim, candidate, works, 1)
+		fit, refusal, err := roomFor(ctx, sim, candidate, works, 1, checks)
 		if err != nil {
 			return nil, Refusal{}, err
 		}
