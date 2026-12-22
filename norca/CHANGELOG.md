@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: Which allocations a preemption stops no longer depends on chance. Of several that cost the same (priority, resources), the newest one is stopped.
+
 * scheduler: Preemption counts what the other allocations of the same job use on the node. Before, a job with an allocation on a node could ask to stop others there although the rest did not leave enough room. The servers refused that plan each time, so a system job was never placed on such a node.
 
 * scheduler: Looking for allocations to preempt no longer changes the node in the state of the server. With a `bridge` network on the node, the bandwidth and the ports of the allocations it looked at were added to the network of the node each time, also when nothing was preempted: in the API, in snapshots, and different on each server.

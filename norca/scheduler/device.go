@@ -5,9 +5,11 @@
 package scheduler
 
 import (
+	"cmp"
 	"fmt"
-
+	"maps"
 	"math"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	psstructs "github.com/bacanoo-io/norca/norca/plugins/shared/structs"
@@ -112,6 +114,14 @@ func (d *deviceAllocator) AssignDevice(ask *structs.RequestedDevice) (out *struc
 	}
 
 	return offer, matchedWeights, nil
+}
+
+// sortedDeviceIDs returns the keys of a map of the devices of a node in a fixed
+// order.
+func sortedDeviceIDs[V any](devices map[structs.DeviceIdTuple]V) []structs.DeviceIdTuple {
+	return slices.SortedFunc(maps.Keys(devices), func(a, b structs.DeviceIdTuple) int {
+		return cmp.Or(cmp.Compare(a.Vendor, b.Vendor), cmp.Compare(a.Type, b.Type), cmp.Compare(a.Name, b.Name))
+	})
 }
 
 // affinityScore scores a device for the affinities of a request: the

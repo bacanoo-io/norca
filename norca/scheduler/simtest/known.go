@@ -106,14 +106,6 @@ func OpenFindings() []Finding {
 			},
 		},
 		{
-			ID:    "SR0-004",
-			What:  "the victims of a preemption are chosen in map order",
-			Kinds: []string{check.RuleDeterministic},
-			Applies: func(s *Sim, v check.Violation) bool {
-				return v.Check == "preemptions" || s.Turn.First != nil && len(s.Turn.First.NodePreemptions) > 0
-			},
-		},
-		{
 			ID:    "SR0-005",
 			What:  "a system job gets a blocked evaluation only for the first node that has no room for a group",
 			Kinds: []string{"P9/forgotten", "P9/unplaced", "P9/restless"},
