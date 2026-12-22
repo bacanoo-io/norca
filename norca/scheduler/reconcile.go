@@ -785,7 +785,8 @@ func (a *allocReconciler) filterOldTerminalAllocs(all allocSet) (filtered, ignor
 // cancelUnneededCanaries handles the canaries for the group by stopping the
 // unneeded ones and returning the current set of canaries and the updated total
 // set of allocs for the group. (Norca) The canaries that are lost now and that
-// their clients may still run are returned, not stopped.
+// their clients may still run are returned, not stopped. Canaries that were promoted
+// are allocations of the group: what happens to them is left to the caller.
 func (a *allocReconciler) cancelUnneededCanaries(original allocSet, desiredChanges *structs.DesiredUpdates) (canaries, lostLater, all allocSet) {
 	lostLater = make(allocSet)
 	// Stop any canary from an older deployment or from a failed one
@@ -822,9 +823,13 @@ func (a *allocReconciler) cancelUnneededCanaries(original allocSet, desiredChang
 	// Capture our current set of canaries and handle any migrations that are
 	// needed by just stopping them.
 	if a.deployment != nil {
-		var canaryIDs []string
+		var canaryIDs, promotedIDs []string
 		for _, dstate := range a.deployment.TaskGroups {
-			canaryIDs = append(canaryIDs, dstate.PlacedCanaries...)
+			if dstate.Promoted {
+				promotedIDs = append(promotedIDs, dstate.PlacedCanaries...)
+			} else {
+				canaryIDs = append(canaryIDs, dstate.PlacedCanaries...)
+			}
 		}
 
 		canaries = all.fromKeys(canaryIDs)
@@ -843,6 +848,9 @@ func (a *allocReconciler) cancelUnneededCanaries(original allocSet, desiredChang
 		// is back, does.
 		canaries = filterByServerTerminal(untainted).union(disconnecting, reconnecting)
 		all = all.difference(migrate, lost)
+
+		promoted, _, _, disconnecting, reconnecting, _ := all.fromKeys(promotedIDs).filterByTainted(a.taintedNodes, a.supportsDisconnectedClients, a.now)
+		canaries = canaries.union(filterByServerTerminal(promoted), disconnecting, reconnecting)
 	}
 
 	return

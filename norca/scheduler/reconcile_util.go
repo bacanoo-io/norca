@@ -283,14 +283,17 @@ func (a allocSet) surplusOrder(count int) []*structs.Allocation {
 // filterByUnplaced returns the allocations of the set that were stopped because
 // they were lost or had to migrate, and that no other one replaced, since no node
 // had room (Norca). It is by name, as only the newest one of a name can miss its
-// replacement. Canaries are left out: they are placed anew as canaries.
+// replacement: that of the newest version, since a promoted canary may be older than
+// the one of the version before that it replaces. Canaries are left out: they are placed anew as canaries.
 func (a allocSet) filterByUnplaced(job *structs.Job) map[string]*structs.Allocation {
 	unplaced := make(map[string]*structs.Allocation)
 	for _, alloc := range a.nameOrder() {
 		if alloc.Job.CreateIndex != job.CreateIndex || alloc.DeploymentStatus.IsCanary() {
 			continue
 		}
-		if newest := unplaced[alloc.Name]; newest == nil || newest.CreateIndex <= alloc.CreateIndex {
+		newest := unplaced[alloc.Name]
+		if newest == nil || cmp.Or(cmp.Compare(newest.Job.Version, alloc.Job.Version),
+			cmp.Compare(newest.CreateIndex, alloc.CreateIndex)) <= 0 {
 			unplaced[alloc.Name] = alloc
 		}
 	}

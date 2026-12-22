@@ -135,6 +135,64 @@ func TestServiceSched_Review_GateAfterScaleDown(t *testing.T) {
 	must.Eq(t, []int{0, 1}, rvLive(t, h, job)[job.Version])
 }
 
+// web[0] is a promoted canary. It is lost or migrates while the deployment is
+// paused or has failed. It is replaced in the same evaluation, like an
+// allocation of the version before: nothing starts another evaluation.
+func TestReconciler_Review_PromotedCanaryIsReplaced(t *testing.T) {
+	ci.Parallel(t)
+	for _, status := range []string{structs.DeploymentStatusPaused, structs.DeploymentStatusFailed} {
+		for _, migrates := range []bool{false, true} {
+			t.Run(map[bool]string{false: "lost ", true: "migrates "}[migrates]+status, func(t *testing.T) {
+				v1 := rvJob(3, rvUpdate(1, 1))
+				v2 := rvNext(v1)
+				d := rvDeployment(v2, structs.DeploymentState{
+					DesiredTotal: 3, DesiredCanaries: 1, Promoted: true, PlacedAllocs: 1, HealthyAllocs: 1,
+				})
+				d.Status = status
+				promoted := rvAlloc(v2, 0, rvInDeployment(d, pointer.Of(true), true))
+				promoted.DeploymentStatus.Canary = false // the promotion takes the mark away
+				allocs := []*structs.Allocation{promoted, rvAlloc(v1, 1), rvAlloc(v1, 2)}
+				for _, gone := range allocs[:2] { // the second one is the control
+					state := make([]*structs.Allocation, len(allocs))
+					for i, a := range allocs {
+						state[i] = a.Copy()
+						if migrates && a == gone {
+							rvMigrating(state[i])
+						}
+					}
+					c := rvCase{job: v2, deployment: d, allocs: state}
+					if !migrates {
+						c.nodes = rvNodes(structs.NodeStatusDown, gone)
+					}
+					must.Eq(t, []int{int(gone.Index())}, rvPlaced(c.run(t)))
+				}
+			})
+		}
+	}
+}
+
+// The same, one evaluation later: the canary is stopped as lost. An allocation of
+// the version before with the same name is newer than the canary, since it was
+// replaced during the canary phase; it was stopped by the update. The place is
+// filled all the same.
+func TestReconciler_Review_PromotedCanaryBesideNewerName(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(3, rvUpdate(1, 1))
+	v2 := rvNext(v1)
+	d := rvDeployment(v2, structs.DeploymentState{
+		DesiredTotal: 3, DesiredCanaries: 1, Promoted: true, PlacedAllocs: 1, HealthyAllocs: 1,
+	})
+	d.Status = structs.DeploymentStatusFailed
+	promoted := rvAlloc(v2, 0, rvInDeployment(d, pointer.Of(true), true), rvStoppedLost(time.Now()))
+	promoted.DeploymentStatus.Canary = false
+	promoted.CreateIndex = 10
+	updated := rvAlloc(v1, 0)
+	updated.DesiredStatus, updated.DesiredDescription = structs.AllocDesiredStatusStop, allocNotNeeded
+	updated.ClientStatus, updated.CreateIndex = structs.AllocClientStatusComplete, 20
+	r := rvCase{job: v2, deployment: d, allocs: []*structs.Allocation{promoted, updated, rvAlloc(v1, 1), rvAlloc(v1, 2)}}.run(t)
+	must.Eq(t, []int{0}, rvPlaced(r))
+}
+
 // The client of web[0] went away a second time. One plan marks web[0] as unknown
 // and places its replacement, and the servers write the two in any order. web[0]
 // names the new replacement in both, not the one from the first time.
