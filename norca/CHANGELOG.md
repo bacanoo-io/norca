@@ -370,6 +370,8 @@ BUG FIXES:
 
 * server: Garbage collection keeps a lost allocation for the time of `stop_after_client_disconnect`, also when it is forced. Without it, another one was placed while the client might still run the lost one.
 
+* server: `norca job eval -force-reschedule` also reschedules a failed allocation whose client was away before and came back.
+
 * scheduler: A new version that changes an allocation in place does so also when the allocation gets an evaluation for its rescheduling at the same time. Before, it stayed at the old version until the next evaluation of the job.
 
 * scheduler: An allocation that was stopped while its client was disconnected is not stopped again, or replaced, when `max_client_disconnect` is over or the client comes back. It is marked lost then.

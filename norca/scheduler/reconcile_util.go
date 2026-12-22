@@ -273,7 +273,7 @@ func (a allocSet) filterByUnplaced(job *structs.Job) map[string]*structs.Allocat
 		}
 	}
 	maps.DeleteFunc(unplaced, func(_ string, alloc *structs.Allocation) bool {
-		return !alloc.ServerTerminalStatus() || alloc.NextAllocation != "" ||
+		return !alloc.ServerTerminalStatus() || alloc.IsReplaced(a[alloc.NextAllocation]) ||
 			alloc.DesiredDescription != allocLost && alloc.DesiredDescription != allocMigrating
 	})
 	return unplaced
@@ -532,7 +532,7 @@ func (a allocSet) filterByRescheduleable(all allocSet, isBatch, isDisconnecting 
 		// Ignore failing allocs that have already been rescheduled.
 		// Only failed or disconnecting allocs should be rescheduled.
 		// Protects against a bug allowing rescheduling running allocs.
-		if alloc.TerminalStatus() && isReplaced(alloc, all[alloc.NextAllocation]) {
+		if alloc.TerminalStatus() && alloc.IsReplaced(all[alloc.NextAllocation]) {
 			continue
 		}
 
@@ -781,23 +781,11 @@ func (a allocSet) delayByMaxClientDisconnect(now time.Time) ([]*delayedReschedul
 func (a allocSet) filterByReplacedUnknown(all allocSet) allocSet {
 	replaced := make(allocSet)
 	for id, alloc := range a {
-		if alloc.ClientStatus == structs.AllocClientStatusUnknown && isReplaced(alloc, all[alloc.NextAllocation]) {
+		if alloc.ClientStatus == structs.AllocClientStatusUnknown && alloc.IsReplaced(all[alloc.NextAllocation]) {
 			replaced[id] = alloc
 		}
 	}
 	return replaced
-}
-
-// isReplaced returns whether another allocation has the place of alloc; next is
-// the one that it names, nil when that is gone (Norca). One that was replaced
-// while its client was disconnected, and that was kept when the client came back,
-// still names its replacement, which was stopped.
-func isReplaced(alloc, next *structs.Allocation) bool {
-	if alloc.NextAllocation == "" {
-		return false
-	}
-	back, returned := alloc.LastReconnect()
-	return !returned || next != nil && next.CreateTime > back.UnixNano()
 }
 
 // filterOutByClientStatus returns all allocs from the set without the specified client status.

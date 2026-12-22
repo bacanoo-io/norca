@@ -928,7 +928,19 @@ func (j *Job) Evaluate(args *structs.JobEvaluateRequest, reply *structs.JobRegis
 				continue
 			}
 
-			if alloc.NextAllocation == "" && alloc.ClientStatus == structs.AllocClientStatusFailed && !alloc.DesiredTransition.ShouldForceReschedule() {
+			if alloc.ClientStatus != structs.AllocClientStatusFailed || alloc.DesiredTransition.ShouldForceReschedule() {
+				continue
+			}
+
+			// (Norca) It may name a replacement from the time when its client
+			// was away.
+			var next *structs.Allocation
+			if alloc.NextAllocation != "" {
+				if next, err = snap.AllocByID(ws, alloc.NextAllocation); err != nil {
+					return err
+				}
+			}
+			if !alloc.IsReplaced(next) {
 				forceRescheduleAllocs[alloc.ID] = allowForceRescheduleTransition
 			}
 		}

@@ -3633,7 +3633,10 @@ func isEvalDeleteSafe(allocs []*structs.Allocation, job *structs.Job) bool {
 		}
 
 		// The restart tracking information has not been carried forward.
-		if alloc.NextAllocation == "" {
+		// (Norca) Nor was it to the replacement of an allocation that its
+		// client came back with.
+		_, returned := alloc.LastReconnect()
+		if alloc.NextAllocation == "" || returned && !alloc.ServerTerminalStatus() {
 			return false
 		}
 

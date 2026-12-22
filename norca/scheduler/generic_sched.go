@@ -575,7 +575,7 @@ func (s *GenericScheduler) forgetEndedFollowups(allocs []*structs.Allocation) er
 // disconnected, or its client has to stop it first. next is the allocation that
 // it names as its replacement, nil when that is gone.
 func waitsForFollowup(alloc, next *structs.Allocation) bool {
-	if isReplaced(alloc, next) {
+	if alloc.IsReplaced(next) {
 		return false
 	}
 	if alloc.ServerTerminalStatus() {

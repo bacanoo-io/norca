@@ -11827,6 +11827,18 @@ func (a *Allocation) LastReconnect() (at time.Time, ok bool) {
 	return at, ok
 }
 
+// IsReplaced returns whether another allocation has the place of this one; next is
+// the one that it names, nil when that is gone (Norca). One that was replaced
+// while its client was disconnected, and that was kept when the client came back,
+// still names its replacement, which was stopped.
+func (a *Allocation) IsReplaced(next *Allocation) bool {
+	if a.NextAllocation == "" {
+		return false
+	}
+	back, returned := a.LastReconnect()
+	return !returned || next != nil && next.CreateTime > back.UnixNano()
+}
+
 // NeedsToReconnect returns true if the last known ClientStatus value is
 // "unknown" and so the allocation did not reconnect yet.
 func (a *Allocation) NeedsToReconnect() bool {
