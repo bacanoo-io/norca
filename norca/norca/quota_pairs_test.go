@@ -645,10 +645,9 @@ func TestQuotaAndNode_WaitTogether(t *testing.T) {
 	})
 }
 
-// Red: writes that give quota back and wake nobody. Each case first shows that
-// the usage went down.
-func TestQuotaFreed_WritesThatWakeNobody(t *testing.T) {
-	quotaOpenFinding(t, "SR4-008", "quota given back by some writes wakes nobody")
+// Writes that give quota back wake the evaluations that wait for it. Each case
+// first shows that the usage went down.
+func TestQuotaFreed_RareWrites(t *testing.T) {
 	used := func(t *testing.T, fsm *nomadFSM) structs.QuotaResources {
 		usage, err := fsm.State().QuotaUsageByName(nil, "q")
 		must.NoError(t, err)
@@ -666,6 +665,16 @@ func TestQuotaFreed_WritesThatWakeNobody(t *testing.T) {
 		must.NoError(t, fsm.State().DeleteNode(structs.MsgTypeTestSetup, 20, []string{nodes[0].ID}))
 		waits := quotaWaits(t, fsm, nil, func() { quotaFinish(t, fsm, 30, allocs[0], allocs[1]) })
 		must.Eq(t, 0, used(t, fsm).Allocations)
+		must.False(t, waits)
+	})
+	t.Run("restore reconcile, ended on its client", func(t *testing.T) {
+		fsm, _, allocs := quotaBlockedFSM(t)
+		waits := quotaWaits(t, fsm, nil, func() {
+			done := allocs[0].Copy()
+			done.ClientStatus = structs.AllocClientStatusComplete
+			apply(t, fsm, structs.RestoreReconcileRequestType, structs.RestoreReconcileRequest{ClientUpdates: []*structs.Allocation{done}, Now: 1})
+		})
+		must.Eq(t, 1, used(t, fsm).Allocations)
 		must.False(t, waits)
 	})
 	t.Run("restore reconcile", func(t *testing.T) {

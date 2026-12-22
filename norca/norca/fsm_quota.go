@@ -127,6 +127,41 @@ func (n *nomadFSM) unblockQuotasForPlanResults(req *structs.ApplyPlanResultsRequ
 	}
 }
 
+// quotasReducedInPlace returns the quotas of the allocations that the plan
+// updates in place and that use less of them than before, for example when
+// memory_max does not count any more. It has to be called before the plan is
+// written.
+func (n *nomadFSM) quotasReducedInPlace(req *structs.ApplyPlanResultsRequest) []string {
+	if !n.blockedEvals.Enabled() {
+		return nil
+	}
+	quotas := []string{}
+	for _, allocs := range [][]*structs.Allocation{req.AllocsUpdated, req.Alloc} {
+		for _, alloc := range allocs {
+			if alloc == nil || alloc.TerminalStatus() {
+				continue // new ones have no usage yet, stopped ones are looked at later
+			}
+			quota, err := n.allocQuota(alloc.ID)
+			if err != nil {
+				n.logger.Error("looking up quota associated with alloc failed", "alloc_id", alloc.ID, "error", err)
+				continue
+			}
+			if quota == "" || slices.Contains(quotas, quota) {
+				continue
+			}
+			existing, err := n.state.AllocByID(nil, alloc.ID)
+			if err != nil || existing == nil {
+				continue
+			}
+			change := structs.AllocQuotaResources(alloc).Sub(structs.AllocQuotaResources(existing))
+			if min(change.CPU, change.MemoryMB, change.MemoryMaxMB) < 0 {
+				quotas = append(quotas, quota)
+			}
+		}
+	}
+	return quotas
+}
+
 // quotasOfLiveAllocs returns the quotas of the allocations that are not
 // terminal, that is, of those that still count against a quota.
 func (n *nomadFSM) quotasOfLiveAllocs(allocIDs []string) []string {

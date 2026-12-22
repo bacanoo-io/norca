@@ -1158,19 +1158,24 @@ func (n *nomadFSM) applyAllocClientUpdate(msgType structs.MessageType, buf []byt
 	for _, alloc := range req.Alloc {
 		if alloc.ClientStatus == structs.AllocClientStatusComplete ||
 			alloc.ClientStatus == structs.AllocClientStatusFailed {
-			nodeID := alloc.NodeID
-			node, err := n.state.NodeByID(ws, nodeID)
-			if err != nil || node == nil {
-				n.logger.Error("looking up node failed", "node_id", nodeID, "error", err)
-				return err
-
-			}
-
 			// Unblock any associated quota
 			quota, err := n.allocQuota(alloc.ID)
 			if err != nil {
 				n.logger.Error("looking up quota associated with alloc failed", "alloc_id", alloc.ID, "error", err)
 				return err
+			}
+
+			nodeID := alloc.NodeID
+			node, err := n.state.NodeByID(ws, nodeID)
+			if err != nil {
+				n.logger.Error("looking up node failed", "node_id", nodeID, "error", err)
+				return err
+			}
+			if node == nil {
+				// The node is gone: it has no room, but the quota has
+				n.logger.Warn("an allocation ended on a node that is not known", "alloc_id", alloc.ID, "node_id", nodeID)
+				n.blockedEvals.UnblockQuota(quota, index)
+				continue
 			}
 
 			n.blockedEvals.UnblockClassAndQuota(node.ComputedClass, quota, index)
@@ -1294,6 +1299,10 @@ func (n *nomadFSM) applyPlanResults(msgType structs.MessageType, buf []byte, ind
 		panic(fmt.Errorf("failed to decode request: %v", err))
 	}
 
+	// The quotas of the allocations that go on with less, from what they use
+	// before the plan
+	reduced := n.quotasReducedInPlace(&req)
+
 	if err := n.state.UpsertPlanResults(msgType, index, &req); err != nil {
 		n.logger.Error("ApplyPlan failed", "error", err)
 		return err
@@ -1304,6 +1313,9 @@ func (n *nomadFSM) applyPlanResults(msgType structs.MessageType, buf []byte, ind
 
 	// Unblock evals waiting on quota released by stopped allocations
 	n.unblockQuotasForPlanResults(&req, index)
+	for _, quota := range reduced {
+		n.blockedEvals.UnblockQuota(quota, index)
+	}
 
 	// (Norca) Unblock evals waiting for a required colocate rule on the
 	// namespaces the plan placed allocations in.

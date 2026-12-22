@@ -411,6 +411,8 @@ BUG FIXES:
 
 * scaling: The demand of blocked work, by which node scaling adds nodes, counts the CPU and memory of tasks that never run together, such as a prestart task and the main task, as the scheduler does: the largest, not the sum.
 
+* quota: Jobs that wait for a quota are tried again also when it is given back by a client update that begins with an allocation of a removed node, by the reconcile after a restore of a snapshot, and by an update in place that needs less.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
