@@ -334,13 +334,6 @@ func (r *randomRun) room() bool {
 	return slices.ContainsFunc(r.nodes, func(n *structs.Node) bool { return r.ready(n.ID) && !used[n.ID] })
 }
 
-// canaryWithoutPhase is a known fault, only counted: a version began to wait for its
-// approval when nothing old ran, so its deployment has no canary phase, and one placed
-// a canary all the same. That one is stopped and placed again after the deployment.
-func canaryWithoutPhase(d *structs.Deployment) bool {
-	return d != nil && d.TaskGroups["web"].DesiredCanaries == 0 && len(d.TaskGroups["web"].PlacedCanaries) > 0
-}
-
 // settle evaluates the job until nothing changes, and checks the counts.
 func (r *randomRun) settle(event string) {
 	r.logf("%s", event)
@@ -354,9 +347,7 @@ func (r *randomRun) settle(event string) {
 			continue
 		}
 		// On a server nothing starts this second evaluation.
-		if d := r.deployment(); canaryWithoutPhase(d) {
-			r.noted["canary-phase"] = true
-		} else if d != nil && d.Status == structs.DeploymentStatusSuccessful {
+		if d := r.deployment(); d != nil && d.Status == structs.DeploymentStatusSuccessful {
 			r.fail("place-after-success", "%s", r.show())
 		} else {
 			r.fail("late-place", "%s", r.show())
@@ -385,8 +376,6 @@ func (r *randomRun) settle(event string) {
 		r.fail("under-gate", "%d of the %d of what runs:%s", all, r.runningCount, r.show())
 	case holds && r.lastVersion == job.Version && all < min(want, r.lastSettled):
 		r.fail("held-under", "%d, there were %d:%s", all, r.lastSettled, r.show())
-	case !gate && !holds && all < want && canaryWithoutPhase(d):
-		r.noted["canary-phase"] = true
 	case !gate && !holds && all < want:
 		r.fail("under", "%d of %d:%s", all, want, r.show())
 	}
