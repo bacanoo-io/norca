@@ -129,8 +129,9 @@ State of 2026-12-19. Every region is its own cluster: jobs, service discovery an
 | Nomad v1.6.5 core features, without multi-region jobs and federation | Implemented (alpha) | – |
 | Dependency updates (Go 1.27, gRPC 1.84, security fixes of dependencies) | Implemented (alpha) | [development plan][plan] |
 | Storage: Raft log and client state on Badger, BoltDB kept as an option | Implemented (alpha) | [storage update][storage] |
-| Built-in autoscaler (off by default) | Implemented (alpha) | [development plan][plan] |
+| Built-in autoscaler (on by default) | Implemented (alpha) | [development plan][plan] |
 | Autoscaling on application metrics | Implemented (alpha) | [application autoscaling plan][appscale] |
+| Rebalancer (drains an underused node of a fragmented node pool so that free capacity gathers on fewer nodes; targets checked and scored as the scheduler does, a limit on what an allocation may give up of its preferences, a report of replacements that changed datacenter; job opt-in, dry run, status, manual moves of a node; off by default) | Implemented (alpha) | [rebalancer](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/features/rebalancer.md) |
 | Node scaling (node groups, the `norca-nodescaler` operator, node identity with `norca-join`; mock and docker providers for labs) | Implemented (alpha), phases 0–4 | [cluster scaling plan][nodes] |
 | Node scaling: cloud providers (Hetzner Cloud, Scaleway, AWS, GCP) | Postponed | [cluster scaling plan][nodes] |
 | Namespace quotas | Implemented (alpha) | [specification, item 1][spec] |
