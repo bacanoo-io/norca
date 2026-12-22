@@ -678,8 +678,9 @@ func allocGCEligible(a *structs.Allocation, job *structs.Job, gcTime time.Time, 
 	if reschedulePolicy == nil || (!reschedulePolicy.Unlimited && reschedulePolicy.Attempts == 0) {
 		return true
 	}
-	// Restart tracking information has been carried forward
-	if a.NextAllocation != "" {
+	// Restart tracking information has been carried forward. (Norca) Not by the
+	// replacement of an allocation that its client came back with.
+	if _, returned := a.LastReconnect(); a.NextAllocation != "" && !returned {
 		return true
 	}
 

@@ -143,6 +143,56 @@ func TestReconciler_Review_SecondDisconnectWaitsAgain(t *testing.T) {
 	must.Len(t, 1, c.run(t).place)
 }
 
+// rvReturned makes an allocation one whose client was away until at: it was
+// replaced, and the replacement was stopped when the client came back.
+func rvReturned(a *structs.Allocation, at time.Time) (replacement *structs.Allocation) {
+	a.AllocStates = []*structs.AllocState{
+		{Field: structs.AllocStateFieldClientStatus, Value: structs.AllocClientStatusUnknown, Time: at.Add(-10 * time.Minute)},
+		{Field: structs.AllocStateFieldClientStatus, Value: structs.AllocClientStatusRunning, Time: at}}
+	replacement = rvAlloc(a.Job, 0, func(r *structs.Allocation) {
+		r.DesiredStatus, r.ClientStatus = structs.AllocDesiredStatusStop, structs.AllocClientStatusComplete
+		r.CreateTime = at.Add(-9 * time.Minute).UnixNano()
+	})
+	rvReplacedBy(a, replacement)
+	return replacement
+}
+
+// web[0] was away once and is back. Now it fails: the reschedule block is for it
+// like for any other. It is replaced after the delay, with its tracker, and not
+// at all when rescheduling is off.
+func TestReconciler_Review_FailedAfterReturnIsRescheduled(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	run := func(policy structs.ReschedulePolicy, failed time.Duration) *reconcileResults {
+		job := rvJob(1, rvMaxDisconnect(time.Hour), func(tg *structs.TaskGroup) { tg.ReschedulePolicy = &policy })
+		a := rvAlloc(job, 0, rvFailedAt(now.Add(-failed)))
+		return rvCase{job: job, now: now,
+			allocs: []*structs.Allocation{a, rvReturned(a, now.Add(-20*time.Minute))}}.run(t)
+	}
+	delayed := structs.ReschedulePolicy{Unlimited: true, Delay: time.Minute, DelayFunction: "constant"}
+
+	r := run(delayed, 10*time.Second)
+	must.Len(t, 0, r.place)
+	must.Len(t, 1, r.desiredFollowupEvals["web"])
+	r = run(delayed, 2*time.Minute)
+	must.Len(t, 1, r.place)
+	must.True(t, r.place[0].reschedule)
+	must.Len(t, 0, run(structs.ReschedulePolicy{}, 2*time.Minute).place)
+}
+
+// The same with a batch job: the allocation did its work after the return.
+func TestReconciler_Review_CompletedAfterReturnNotRunAgain(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(1, rvMaxDisconnect(time.Hour))
+	job.Type = structs.JobTypeBatch
+	done := rvAlloc(job, 0, func(a *structs.Allocation) {
+		a.ClientStatus = structs.AllocClientStatusComplete
+		a.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, FinishedAt: time.Now()}}
+	})
+	r := rvCase{job: job, allocs: []*structs.Allocation{done, rvReturned(done, time.Now().Add(-time.Minute))}}.run(t)
+	must.Len(t, 0, r.place)
+}
+
 // Canaries run "without stopping any previous allocations". The client of the
 // canary is disconnected: the three old allocations stay.
 func TestReconciler_Review_DisconnectedCanaryStopsNoOther(t *testing.T) {
@@ -848,6 +898,23 @@ func TestServiceSched_Review_CancelledFollowup(t *testing.T) {
 	must.NoError(t, err)
 	must.True(t, stored.NextAllocation != "" || stored.FollowupEvalID != cancelled.ID,
 		must.Sprint("the allocation still waits for the cancelled evaluation"))
+}
+
+// The same for one whose client was away before and is back: it still names the
+// replacement that was stopped then.
+func TestServiceSched_Review_CancelledFollowupAfterReturn(t *testing.T) {
+	ci.Parallel(t)
+	h, nodes, job := rvHarness(t, 3, rvJob(1, rvMaxDisconnect(time.Hour)))
+	failed := rvAlloc(job, 0, rvFailedAt(time.Now()))
+	replacement := rvReturned(failed, time.Now().Add(-time.Minute))
+	failed.NodeID, failed.FollowupEvalID, replacement.NodeID = nodes[0].ID, uuid.Generate(), nodes[1].ID
+	rvUpsert(t, h, failed, replacement)
+	replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
+
+	must.Len(t, 1, h.CreateEvals)
+	stored, err := h.State.AllocByID(nil, failed.ID)
+	must.NoError(t, err)
+	must.Eq(t, h.CreateEvals[0].ID, stored.FollowupEvalID)
 }
 
 // The same for an allocation whose client is disconnected. It is rescheduled 30

@@ -485,7 +485,8 @@ func (a allocSet) filterByTainted(taintedNodes map[string]*structs.Node, serverS
 // untainted or a set of allocations that must be rescheduled now. Allocations that can be rescheduled
 // at a future time are also returned so that we can create follow up evaluations for them. Allocs are
 // skipped or considered untainted according to logic defined in shouldFilter method.
-func (a allocSet) filterByRescheduleable(isBatch, isDisconnecting bool, now time.Time, evalID string, deployment *structs.Deployment) (allocSet, allocSet, []*delayedRescheduleInfo) {
+// all holds the allocations of the group (Norca).
+func (a allocSet) filterByRescheduleable(all allocSet, isBatch, isDisconnecting bool, now time.Time, evalID string, deployment *structs.Deployment) (allocSet, allocSet, []*delayedRescheduleInfo) {
 	untainted := make(map[string]*structs.Allocation)
 	rescheduleNow := make(map[string]*structs.Allocation)
 	rescheduleLater := []*delayedRescheduleInfo{}
@@ -503,7 +504,7 @@ func (a allocSet) filterByRescheduleable(isBatch, isDisconnecting bool, now time
 		// Ignore failing allocs that have already been rescheduled.
 		// Only failed or disconnecting allocs should be rescheduled.
 		// Protects against a bug allowing rescheduling running allocs.
-		if alloc.NextAllocation != "" && alloc.TerminalStatus() {
+		if alloc.TerminalStatus() && isReplaced(alloc, all[alloc.NextAllocation]) {
 			continue
 		}
 
@@ -755,39 +756,27 @@ func (a allocSet) delayByMaxClientDisconnect(now time.Time) ([]*delayedReschedul
 
 // filterByReplacedUnknown returns the unknown allocations of the set that have a
 // replacement in their present disconnection; all holds the allocations of the
-// group (Norca). One that was replaced in an earlier disconnection came back,
-// and its replacement was stopped: it still names that one.
+// group (Norca).
 func (a allocSet) filterByReplacedUnknown(all allocSet) allocSet {
 	replaced := make(allocSet)
 	for id, alloc := range a {
-		if alloc.ClientStatus != structs.AllocClientStatusUnknown || alloc.NextAllocation == "" {
-			continue
-		}
-		back, returned := lastReconnect(alloc)
-		if !returned {
-			replaced[id] = alloc
-		} else if next := all[alloc.NextAllocation]; next != nil && next.CreateTime > back.UnixNano() {
+		if alloc.ClientStatus == structs.AllocClientStatusUnknown && isReplaced(alloc, all[alloc.NextAllocation]) {
 			replaced[id] = alloc
 		}
 	}
 	return replaced
 }
 
-// lastReconnect returns when the client of the allocation was back last after
-// it was disconnected, and false when it never was.
-func lastReconnect(alloc *structs.Allocation) (at time.Time, ok bool) {
-	unknown := false
-	for _, s := range alloc.AllocStates {
-		if s.Field != structs.AllocStateFieldClientStatus {
-			continue
-		}
-		if s.Value == structs.AllocClientStatusUnknown {
-			unknown = true
-		} else if unknown {
-			at, ok, unknown = s.Time, true, false
-		}
+// isReplaced returns whether another allocation has the place of alloc; next is
+// the one that it names, nil when that is gone (Norca). One that was replaced
+// while its client was disconnected, and that was kept when the client came back,
+// still names its replacement, which was stopped.
+func isReplaced(alloc, next *structs.Allocation) bool {
+	if alloc.NextAllocation == "" {
+		return false
 	}
-	return at, ok
+	back, returned := alloc.LastReconnect()
+	return !returned || next != nil && next.CreateTime > back.UnixNano()
 }
 
 // filterOutByClientStatus returns all allocs from the set without the specified client status.

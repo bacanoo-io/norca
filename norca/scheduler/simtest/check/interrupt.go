@@ -20,14 +20,18 @@ func sameVersion(a *structs.Allocation, job *structs.Job) bool {
 	return a.Job.Version == job.Version && a.Job.CreateIndex == job.CreateIndex
 }
 
-// wasUnknown returns whether the client of the allocation was disconnected.
-func wasUnknown(a *structs.Allocation) bool {
+// endedAway returns whether the client of the allocation was disconnected and not
+// back yet when the last task ended.
+func endedAway(a *structs.Allocation) bool {
+	away := false
 	for _, s := range a.AllocStates {
-		if s.Value == "unknown" {
+		if !s.Time.After(endedAt(a)) {
+			away = s.Value == "unknown"
+		} else if s.Value == "unknown" {
 			return true
 		}
 	}
-	return false
+	return away
 }
 
 // endedAt returns when the last task of the allocation ended.
@@ -176,7 +180,7 @@ func Replacements(c *Cluster) []Violation {
 		if succeeded(old) {
 			add("rerun", "its predecessor did the work already")
 		}
-		if old.ClientStatus != "failed" || wasUnknown(old) {
+		if old.ClientStatus != "failed" || endedAway(old) {
 			continue
 		}
 		policy := groupOf(old.Job, old.TaskGroup).ReschedulePolicy

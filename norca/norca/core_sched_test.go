@@ -2230,6 +2230,20 @@ func TestAllocation_GCEligible(t *testing.T) {
 	require.True(t, allocGCEligible(alloc, nil, time.Now(), 1000))
 }
 
+// A failed allocation waits to be rescheduled. It names a replacement from the
+// time when its client was away, which was stopped when the client came back.
+func TestAllocation_GCEligible_FailedAfterReturn(t *testing.T) {
+	ci.Parallel(t)
+	alloc := mock.Alloc()
+	alloc.ClientStatus = structs.AllocClientStatusFailed
+	alloc.NextAllocation = uuid.Generate()
+	alloc.Job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Unlimited: true}
+	must.True(t, allocGCEligible(alloc, alloc.Job, time.Now(), 1000))
+	alloc.AppendState(structs.AllocStateFieldClientStatus, structs.AllocClientStatusUnknown)
+	alloc.AppendState(structs.AllocStateFieldClientStatus, structs.AllocClientStatusRunning)
+	must.False(t, allocGCEligible(alloc, alloc.Job, time.Now(), 1000))
+}
+
 func TestCoreScheduler_CSIPluginGC(t *testing.T) {
 	ci.Parallel(t)
 

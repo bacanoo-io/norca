@@ -11791,6 +11791,23 @@ func (a *Allocation) LastUnknown() time.Time {
 	return lastUnknown.UTC()
 }
 
+// LastReconnect returns when the client of the allocation was back last after it
+// was disconnected, and false when it never was (Norca).
+func (a *Allocation) LastReconnect() (at time.Time, ok bool) {
+	unknown := false
+	for _, s := range a.AllocStates {
+		if s.Field != AllocStateFieldClientStatus {
+			continue
+		}
+		if s.Value == AllocClientStatusUnknown {
+			unknown = true
+		} else if unknown {
+			at, ok, unknown = s.Time, true, false
+		}
+	}
+	return at, ok
+}
+
 // NeedsToReconnect returns true if the last known ClientStatus value is
 // "unknown" and so the allocation did not reconnect yet.
 func (a *Allocation) NeedsToReconnect() bool {

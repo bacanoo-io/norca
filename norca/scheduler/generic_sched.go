@@ -544,7 +544,17 @@ func (s *GenericScheduler) keptJob(update *structs.Allocation) *structs.Job {
 // one of the job is pending. The allocations are replaced by copies.
 func (s *GenericScheduler) forgetEndedFollowups(allocs []*structs.Allocation) error {
 	for i, alloc := range allocs {
-		if alloc.FollowupEvalID == "" || alloc.FollowupEvalID == s.eval.ID || !waitsForFollowup(alloc) {
+		if alloc.FollowupEvalID == "" || alloc.FollowupEvalID == s.eval.ID {
+			continue
+		}
+		var next *structs.Allocation
+		if alloc.NextAllocation != "" {
+			var err error
+			if next, err = s.state.AllocByID(nil, alloc.NextAllocation); err != nil {
+				return fmt.Errorf("failed to get the replacement of allocation %q: %w", alloc.ID, err)
+			}
+		}
+		if !waitsForFollowup(alloc, next) {
 			continue
 		}
 		eval, err := s.state.EvalByID(nil, alloc.FollowupEvalID)
@@ -562,9 +572,10 @@ func (s *GenericScheduler) forgetEndedFollowups(allocs []*structs.Allocation) er
 
 // waitsForFollowup returns whether a follow-up evaluation has something to do
 // for the allocation: to replace it, since it failed, its client is
-// disconnected, or its client has to stop it first.
-func waitsForFollowup(alloc *structs.Allocation) bool {
-	if alloc.NextAllocation != "" {
+// disconnected, or its client has to stop it first. next is the allocation that
+// it names as its replacement, nil when that is gone.
+func waitsForFollowup(alloc, next *structs.Allocation) bool {
+	if isReplaced(alloc, next) {
 		return false
 	}
 	if alloc.ServerTerminalStatus() {
