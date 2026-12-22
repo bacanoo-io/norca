@@ -412,6 +412,8 @@ BUG FIXES:
 
 * scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
 
+* scheduler: A deployment that placed nothing ends when nothing is left to place, for example when the disconnected allocations of the group came back. It stayed `running` for good, and the group could not be scaled down
+
 * scheduler: A canary that is lost is placed again also when no allocation of the version before runs any more. The deployment waited for it until its progress deadline
 
 * scheduler: While a version waits for its approval, a lost allocation is replaced also when it has an older version than the last one, because the update to that one was not finished. Its place stayed empty until the approval

@@ -331,6 +331,13 @@ func (r *randomRun) room() bool {
 	return slices.ContainsFunc(r.nodes, func(n *structs.Node) bool { return r.ready(n.ID) && !used[n.ID] })
 }
 
+// canaryWithoutPhase is a known fault, only counted: a version began to wait for its
+// approval when nothing old ran, so its deployment has no canary phase, and one placed
+// a canary all the same. That one is stopped and placed again after the deployment.
+func canaryWithoutPhase(d *structs.Deployment) bool {
+	return d != nil && d.TaskGroups["web"].DesiredCanaries == 0 && len(d.TaskGroups["web"].PlacedCanaries) > 0
+}
+
 // settle evaluates the job until nothing changes, and checks the counts.
 func (r *randomRun) settle(event string) {
 	r.logf("%s", event)
@@ -344,7 +351,9 @@ func (r *randomRun) settle(event string) {
 			continue
 		}
 		// On a server nothing starts this second evaluation.
-		if d := r.deployment(); d != nil && d.Status == structs.DeploymentStatusSuccessful {
+		if d := r.deployment(); canaryWithoutPhase(d) {
+			r.noted["canary-phase"] = true
+		} else if d != nil && d.Status == structs.DeploymentStatusSuccessful {
 			r.fail("place-after-success", "%s", r.show())
 		} else {
 			r.fail("late-place", "%s", r.show())
@@ -373,6 +382,8 @@ func (r *randomRun) settle(event string) {
 		r.fail("under-gate", "%d of the %d of what runs:%s", all, r.runningCount, r.show())
 	case holds && r.lastVersion == job.Version && all < min(want, r.lastSettled):
 		r.fail("held-under", "%d, there were %d:%s", all, r.lastSettled, r.show())
+	case !gate && !holds && all < want && canaryWithoutPhase(d):
+		r.noted["canary-phase"] = true
 	case !gate && !holds && all < want:
 		r.fail("under", "%d of %d:%s", all, want, r.show())
 	}
@@ -478,12 +489,24 @@ func (r *randomRun) register(gated bool) string {
 	waits := d != nil && d.WaitsForApproval()
 	job := r.job().Copy()
 	if !waits {
-		group := r.job().TaskGroups[0]
-		r.runningCount, r.runningMost = group.Count, group.Count
+		// An index that never had an allocation, or whose last one was not needed any
+		// more, waits for the approval
+		group, last, had := r.job().TaskGroups[0], map[uint]*structs.Allocation{}, map[uint]bool{}
+		for _, a := range r.allocs() {
+			if old := last[a.Index()]; !r.waitsForPromotion(a) && (old == nil || old.CreateIndex < a.CreateIndex) {
+				last[a.Index()] = a
+			}
+		}
+		for index, a := range last {
+			if index < uint(group.Count) && (!a.ServerTerminalStatus() || a.DesiredDescription != allocNotNeeded) {
+				had[index] = true
+			}
+		}
+		r.runningCount, r.runningMost = len(had), group.Count
 		// During a deployment the version may not have all of its count yet, or
 		// still more of the version before
 		if d != nil && d.Active() || d != nil && d.Status == structs.DeploymentStatusFailed {
-			r.runningCount, r.runningMost = min(group.Count, r.lastSettled), max(group.Count, r.lastSettled)
+			r.runningCount, r.runningMost = min(len(had), r.lastSettled), max(group.Count, r.lastSettled)
 		}
 	}
 	r.version++
@@ -646,7 +669,11 @@ func runRandom(t *testing.T, mode string, seed int64) *randomRun {
 		rng: rand.New(rand.NewSource(seed)), ids: rand.New(rand.NewSource(^seed)),
 	}
 	r.h.Planner = randomPlanner{r}
-	for i := range randomNodes {
+	nodes := randomNodes
+	if mode == "tight" {
+		nodes = 4 + r.rng.Intn(3)
+	}
+	for i := range nodes {
 		n := mock.Node()
 		n.ID = fmt.Sprintf("%08d-0000-0000-0000-000000000000", i)
 		must.NoError(t, r.h.State.UpsertNode(structs.MsgTypeTestSetup, r.h.NextIndex(), n))

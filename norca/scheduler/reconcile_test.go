@@ -1457,6 +1457,7 @@ func TestReconciler_MultiTG_SingleUpdateBlock(t *testing.T) {
 	d := structs.NewDeployment(job, 50)
 	d.TaskGroups[job.TaskGroups[0].Name] = &structs.DeploymentState{
 		DesiredTotal: 10,
+		PlacedAllocs: 10,
 	}
 
 	reconciler := NewAllocReconciler(testlog.HCLogger(t), allocUpdateFnIgnore, false, job.ID, job,

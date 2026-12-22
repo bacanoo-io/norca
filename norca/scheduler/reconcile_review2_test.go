@@ -605,3 +605,23 @@ func TestReconciler_Review_LostCanaryWithoutOldOnes(t *testing.T) {
 	must.Eq(t, []int{0, 1, 1}, rvPlaced(r))
 	must.Len(t, 0, r.deploymentUpdates)
 }
+
+// A deployment was made to replace an allocation of an older version, and had no room
+// for it. Then the clients of the others came back, and the group is complete without
+// it: the deployment is over.
+func TestReconciler_Review_DeploymentWithoutWorkEnds(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(2, rvUpdate(1, 0))
+	d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 1})
+	r := rvCase{job: job, deployment: d, allocs: rvAllocs(job, 2)}.run(t)
+	must.Len(t, 0, r.place)
+	must.Len(t, 1, r.deploymentUpdates)
+	must.Eq(t, structs.DeploymentStatusSuccessful, r.deploymentUpdates[0].Status)
+
+	// Not while one is missing, or when the deployment has placed one
+	r = rvCase{job: job, deployment: d, allocs: rvAllocs(job, 1)}.run(t)
+	must.Len(t, 0, r.deploymentUpdates)
+	d.TaskGroups["web"].PlacedAllocs = 1
+	r = rvCase{job: job, deployment: d, allocs: rvAllocs(job, 2)}.run(t)
+	must.Len(t, 0, r.deploymentUpdates)
+}

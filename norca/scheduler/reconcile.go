@@ -1226,6 +1226,11 @@ func (a *allocReconciler) isDeploymentComplete(groupName string, untainted, dest
 	// Final check to see if the deployment is complete is to ensure everything is healthy
 	if dstate, ok := a.deployment.TaskGroups[groupName]; ok {
 		partOf, _ := untainted.filterByDeployment(a.deployment.ID)
+		// (Norca) One that has placed nothing, and has nothing left to place, had
+		// no room before what it was to replace was not needed any more.
+		if dstate.PlacedAllocs == 0 && dstate.DesiredCanaries == 0 && len(partOf) == 0 && len(place) == 0 {
+			return true
+		}
 		if dstate.HealthyAllocs < max(dstate.DesiredTotal, dstate.DesiredCanaries) || // Make sure we have enough healthy allocs
 			(dstate.DesiredCanaries > 0 && !dstate.Promoted) { // Make sure we are promoted if we have canaries
 			complete = false
