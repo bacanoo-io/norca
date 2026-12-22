@@ -155,7 +155,7 @@ func (c *JobValidateCommand) Run(args []string) int {
 	client, err := c.Meta.Client()
 	if err != nil {
 		c.Ui.Error(fmt.Sprintf("Error initializing client: %s", err))
-		return 255
+		return 1
 	}
 
 	// Force the region to be that of the job.

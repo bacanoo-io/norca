@@ -208,6 +208,8 @@ BUG FIXES:
 
 * auth: An OIDC login works with a provider that has no user info endpoint.
 
+* cli: `norca job validate` exits with 1, as documented, when no client can be made for the address of the servers. It exited with 255.
+
 * cli: `norca job run` exits with 0 when a blocked evaluation is followed by a successful placement.
 
 * cli: `norca tls ca create -domain` works without other subject flags.

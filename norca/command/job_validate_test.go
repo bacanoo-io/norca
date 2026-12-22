@@ -6,12 +6,14 @@ package command
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/mitchellh/cli"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -144,6 +146,19 @@ func TestValidateCommand_Fails(t *testing.T) {
 		t.Fatalf("expect validation error, got: %s", out)
 	}
 	ui.ErrorWriter.Reset()
+}
+
+// An address no client can be made for is an error like any other.
+func TestValidateCommand_BadAddress(t *testing.T) {
+	ci.Parallel(t)
+
+	file := filepath.Join(t.TempDir(), "job.hcl")
+	must.NoError(t, os.WriteFile(file, []byte(`job "job1" {}`), 0o600))
+
+	ui := cli.NewMockUi()
+	cmd := &JobValidateCommand{Meta: Meta{Ui: ui}}
+	must.Eq(t, 1, cmd.Run([]string{"-address=http://[::1", file}))
+	must.StrContains(t, ui.ErrorWriter.String(), "Error initializing client")
 }
 
 func TestValidateCommand_From_STDIN(t *testing.T) {
