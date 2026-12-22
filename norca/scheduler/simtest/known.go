@@ -177,26 +177,6 @@ func OpenFindings() []Finding {
 			},
 		},
 		{
-			ID:    "SR1-008",
-			What:  "preemption does not see what the other allocations of the job itself use",
-			Kinds: []string{"P8/plan"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				for node := range s.Turn.Plan.NodePreemptions {
-					own := len(s.Turn.Plan.NodeAllocation[node]) - 1
-					allocs, _ := s.Turn.Before.AllocsByNodeTerminal(nil, node, false)
-					for _, a := range allocs {
-						if a.JobID == v.Job && a.Namespace == v.Namespace {
-							own++
-						}
-					}
-					if own > 0 {
-						return true
-					}
-				}
-				return false
-			},
-		},
-		{
 			ID:    "SR0-011",
 			What:  "the plan applier checks required separate and colocate rules after all stops and in the order of the node IDs, not as they were placed",
 			Kinds: []string{"P8/plan"},
@@ -343,14 +323,6 @@ func OpenFindings() []Finding {
 			Kinds: []string{"placement/neighbours"},
 			Applies: func(s *Sim, _ check.Violation) bool {
 				return s.Turn.Partial
-			},
-		},
-		{
-			ID:    "SR0-020",
-			What:  "a stop that is repeated counts as progress, so an evaluation whose placements are refused tries again for ever",
-			Kinds: []string{"P9/looping"},
-			Applies: func(s *Sim, _ check.Violation) bool {
-				return s.Turn.Again
 			},
 		},
 	}

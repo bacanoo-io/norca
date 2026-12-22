@@ -1,38 +1,44 @@
 {
-  "Seed": 154916096755,
+  "Seed": 1,
   "Cluster": {},
   "Events": [
     {
       "Kind": "node-join",
       "Node": {
-        "Name": "node4",
-        "DC": "dc2",
-        "CPU": 946,
-        "Cores": 1,
+        "Name": "node0",
+        "DC": "dc1",
+        "Meta": {
+          "rack": "r1"
+        },
+        "CPU": 1000,
         "MemoryMB": 2048,
-        "DiskMB": 625
+        "DiskMB": 10000
       }
     },
     {
       "Kind": "node-join",
       "Node": {
-        "Name": "node6",
-        "DC": "dc3",
-        "Pool": "default",
-        "Class": "small",
-        "Attr": {
-          "cpu.arch": "amd64"
-        },
+        "Name": "node1",
+        "DC": "dc1",
         "Meta": {
-          "rack": "r1"
+          "rack": "r2"
         },
-        "CPU": 4000,
-        "Cores": 4,
-        "MemoryMB": 4096,
-        "DiskMB": 10000,
-        "ReservedCPU": 100,
-        "ReservedMemoryMB": 128,
-        "ReservedDiskMB": 100
+        "CPU": 1000,
+        "MemoryMB": 2048,
+        "DiskMB": 10000
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node2",
+        "DC": "dc1",
+        "Meta": {
+          "rack": "r3"
+        },
+        "CPU": 1000,
+        "MemoryMB": 2048,
+        "DiskMB": 10000
       }
     },
     {
@@ -40,75 +46,7 @@
       "Job": {
         "Name": "job0",
         "Type": "system",
-        "Priority": 80,
-        "App": "app1",
-        "Rev": 1,
-        "Label": 1,
-        "Pool": "default",
-        "Groups": [
-          {
-            "Name": "g1",
-            "Count": 1,
-            "Tasks": [
-              {
-                "Name": "main",
-                "CPU": 200,
-                "MemoryMB": 256
-              }
-            ],
-            "Update": {
-              "MaxParallel": 3
-            }
-          },
-          {
-            "Name": "g2",
-            "Count": 1,
-            "Tasks": [
-              {
-                "Name": "main",
-                "CPU": 0,
-                "Cores": 1,
-                "MemoryMB": 64
-              }
-            ],
-            "Constraints": [
-              {
-                "L": "${node.datacenter}",
-                "Op": "=",
-                "R": "dc2"
-              }
-            ],
-            "Update": {
-              "MaxParallel": 2
-            }
-          },
-          {
-            "Name": "g3",
-            "Count": 1,
-            "Tasks": [
-              {
-                "Name": "main",
-                "CPU": 900,
-                "MemoryMB": 128
-              }
-            ],
-            "Separate": [
-              {
-                "App": "app2",
-                "Scope": "${node.datacenter}"
-              }
-            ]
-          }
-        ]
-      },
-      "Workers": 2
-    },
-    {
-      "Kind": "job-register",
-      "Job": {
-        "Name": "job1",
-        "Type": "system",
-        "Priority": 50,
+        "Priority": 20,
         "App": "app2",
         "Pool": "default",
         "Groups": [
@@ -118,69 +56,53 @@
             "Tasks": [
               {
                 "Name": "main",
-                "CPU": 500,
-                "MemoryMB": 128
-              },
-              {
-                "Name": "side",
-                "Hook": "poststop",
-                "CPU": 100,
-                "MemoryMB": 300
+                "CPU": 300,
+                "MemoryMB": 64
               }
-            ],
-            "Update": {
-              "MaxParallel": 1
-            }
-          }
-        ]
-      },
-      "Hold": true
-    },
-    {
-      "Kind": "node-join",
-      "Node": {
-        "Name": "node7",
-        "DC": "dc2",
-        "Pool": "default",
-        "Class": "large",
-        "Attr": {
-          "cpu.arch": "amd64",
-          "zone.level": "1"
-        },
-        "Meta": {
-          "rack": "r2"
-        },
-        "CPU": 3000,
-        "Cores": 3,
-        "MemoryMB": 1536,
-        "DiskMB": 10000,
-        "ReservedCPU": 100,
-        "ReservedMemoryMB": 128,
-        "ReservedDiskMB": 100,
-        "ReservedPorts": "22",
-        "Devices": [
-          {
-            "Vendor": "nvidia",
-            "Type": "gpu",
-            "Name": "t4",
-            "Count": 1
+            ]
           }
         ]
       }
     },
     {
-      "Kind": "job-stop",
-      "Name": "job0"
+      "Kind": "job-register",
+      "Hold": true,
+      "Job": {
+        "Name": "job1",
+        "Type": "service",
+        "Priority": 80,
+        "App": "app3",
+        "Pool": "default",
+        "Constraints": [
+          {
+            "L": "${meta.rack}",
+            "Op": "=",
+            "R": "r1"
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 300,
+                "MemoryMB": 64
+              }
+            ]
+          }
+        ]
+      }
     },
     {
       "Kind": "job-register",
+      "Workers": 2,
       "Job": {
-        "Name": "job0",
+        "Name": "job2",
         "Type": "system",
         "Priority": 80,
         "App": "app1",
-        "Rev": 1,
-        "Label": 1,
         "Pool": "default",
         "Groups": [
           {
@@ -189,13 +111,10 @@
             "Tasks": [
               {
                 "Name": "main",
-                "CPU": 100,
-                "MemoryMB": 128
+                "CPU": 800,
+                "MemoryMB": 64
               }
-            ],
-            "Update": {
-              "MaxParallel": 3
-            }
+            ]
           },
           {
             "Name": "g2",
@@ -203,30 +122,8 @@
             "Tasks": [
               {
                 "Name": "main",
-                "CPU": 0,
-                "Cores": 1,
+                "CPU": 50,
                 "MemoryMB": 64
-              }
-            ],
-            "Constraints": [
-              {
-                "L": "${node.datacenter}",
-                "Op": "=",
-                "R": "dc2"
-              }
-            ],
-            "Update": {
-              "MaxParallel": 2
-            }
-          },
-          {
-            "Name": "g3",
-            "Count": 1,
-            "Tasks": [
-              {
-                "Name": "main",
-                "CPU": 900,
-                "MemoryMB": 128
               }
             ],
             "Separate": [

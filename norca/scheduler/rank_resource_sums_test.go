@@ -127,7 +127,6 @@ func TestBinPackIterator_CoresWithoutCoreCount(t *testing.T) {
 // not fit even without the low one: 2000 + 3000 = 5000 > 3900.
 func TestPreemption_CountsOwnJob(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-008: preemption leaves out the usage of the job's own allocations")
 
 	node, job := mock.Node(), mock.Job()
 	own := runningAlloc(node, job, 90, 2000)

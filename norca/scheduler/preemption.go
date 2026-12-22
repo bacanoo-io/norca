@@ -122,6 +122,10 @@ type Preemptor struct {
 	// currentAllocs is the candidate set used to find preemptible allocations
 	currentAllocs []*structs.Allocation
 
+	// staying are the resources of the allocations of the node that are no
+	// candidates: whatever is preempted, they stay in use.
+	staying []*structs.ComparableResources
+
 	// ctx is the context from the scheduler stack
 	ctx Context
 }
@@ -147,14 +151,17 @@ func (p *Preemptor) SetNode(node *structs.Node) {
 	p.nodeRemainingResources = nodeRemainingResources
 }
 
-// SetCandidates initializes the candidate set from which preemptions are chosen
+// SetCandidates initializes the candidate set from which preemptions are chosen.
+// allocs are all the allocations of the node, those that cannot be preempted too.
 func (p *Preemptor) SetCandidates(allocs []*structs.Allocation) {
 	// Reset candidate set
 	p.currentAllocs = []*structs.Allocation{}
+	p.staying = nil
 	for _, alloc := range allocs {
 		// Ignore any allocations of the job being placed
 		// This filters out any previous allocs of the job, and any new allocs in the plan
 		if alloc.JobID == p.jobID.ID && alloc.Namespace == p.jobID.Namespace {
+			p.staying = append(p.staying, alloc.ComparableResources())
 			continue
 		}
 
@@ -204,6 +211,9 @@ func (p *Preemptor) PreemptForTaskGroup(resourceAsk *structs.AllocatedResources)
 	resourcesNeeded := resourceAsk.Comparable()
 
 	// Subtract current allocations
+	for _, resources := range p.staying {
+		p.nodeRemainingResources.Subtract(resources)
+	}
 	for _, alloc := range p.currentAllocs {
 		allocResources := p.allocDetails[alloc.ID].resources
 		p.nodeRemainingResources.Subtract(allocResources)
