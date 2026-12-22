@@ -11547,6 +11547,11 @@ func (a *Allocation) NextDelay() time.Duration {
 		return delayDur
 	}
 	events := a.RescheduleTracker.Events
+	// (Norca) A run longer than the ceiling starts a new series, whatever the
+	// last delay was.
+	if a.ranLongerThan(policy.MaxDelay) {
+		return delayDur
+	}
 	switch policy.DelayFunction {
 	case "exponential":
 		delayDur = a.RescheduleTracker.Events[len(a.RescheduleTracker.Events)-1].Delay * 2
@@ -11554,9 +11559,8 @@ func (a *Allocation) NextDelay() time.Duration {
 		if len(events) >= 2 {
 			fibN1Delay := events[len(events)-1].Delay
 			fibN2Delay := events[len(events)-2].Delay
-			// Handle reset of delay ceiling which should cause
-			// a new series to start. (Norca) The delay before the reset may
-			// be below the ceiling: only the next one would have been above.
+			// Handle reset of the delay which should cause a new series to
+			// start. (Norca) The delay before the reset can be any.
 			if fibN2Delay > policy.Delay && fibN1Delay == policy.Delay {
 				delayDur = fibN1Delay
 			} else {
@@ -11568,17 +11572,24 @@ func (a *Allocation) NextDelay() time.Duration {
 	}
 	if policy.MaxDelay > 0 && delayDur > policy.MaxDelay {
 		delayDur = policy.MaxDelay
-		// check if delay needs to be reset
-
-		lastRescheduleEvent := a.RescheduleTracker.Events[len(a.RescheduleTracker.Events)-1]
-		timeDiff := a.LastEventTime().UTC().UnixNano() - lastRescheduleEvent.RescheduleTime
-		if timeDiff > delayDur.Nanoseconds() {
-			delayDur = policy.Delay
-		}
-
 	}
 
 	return delayDur
+}
+
+// ranLongerThan returns whether the allocation failed more than maxDelay after it
+// was rescheduled. It returns false without a maxDelay, and when none of its tasks
+// was started: then it did not run, however long it took to fail. (Norca)
+func (a *Allocation) ranLongerThan(maxDelay time.Duration) bool {
+	if maxDelay <= 0 || a.RescheduleTracker == nil || len(a.RescheduleTracker.Events) == 0 {
+		return false
+	}
+	started := false
+	for _, state := range a.TaskStates {
+		started = started || state != nil && !state.StartedAt.IsZero()
+	}
+	last := a.RescheduleTracker.Events[len(a.RescheduleTracker.Events)-1]
+	return started && a.LastEventTime().UTC().UnixNano()-last.RescheduleTime > maxDelay.Nanoseconds()
 }
 
 // Terminated returns if the allocation is in a terminal state on a client.
