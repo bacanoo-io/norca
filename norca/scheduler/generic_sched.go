@@ -713,7 +713,11 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			// Compute penalty nodes for rescheduled allocs
 			selectOptions := getSelectOptions(prevAllocation, preferredNode)
 			selectOptions.AllocName = missing.Name()
-			selectOptions.NodeFilter, selectOptions.NodeFilterName = onlyNodes(retryNodes, hintFilter), hintName
+			selectOptions.Nodes, err = s.readyNodes(retryNodes, placeJob)
+			if err != nil {
+				return err
+			}
+			selectOptions.NodeFilter, selectOptions.NodeFilterName = hintFilter, hintName
 			option := s.selectNextOption(tg, selectOptions)
 
 			// No node meets the soft hint: select once more without it, as
@@ -723,7 +727,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				s.logger.Debug("no node meets the soft migrate hint, selecting without it",
 					"hint", hintName, "task_group", tg.Name, "alloc_id", prevAllocation.ID)
 				hintName = ""
-				selectOptions.NodeFilter, selectOptions.NodeFilterName = onlyNodes(retryNodes, nil), ""
+				selectOptions.NodeFilter, selectOptions.NodeFilterName = nil, ""
 				selectOptions.Preempt = false
 				option = s.selectNextOption(tg, selectOptions)
 			}
@@ -842,7 +846,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 
 				// Track the fact that we didn't find a placement
 				kind.hint = hintName
-				s.failures.addFailed(kind, missing, retryNodes == nil)
+				s.failures.addFailed(kind, missing, retryNodes == nil, s.ctx.Metrics().NodesFiltered > 0)
 				if retryNodes == nil {
 					s.recordFailedPlacement(tg, s.ctx.Metrics(), hintName)
 				} else {
@@ -948,6 +952,25 @@ func (s *GenericScheduler) setNodes(job *structs.Job) ([]*structs.Node, map[stri
 
 	s.stack.SetNodes(nodes)
 	return nodes, byDC, nil
+}
+
+// readyNodes returns those of the nodes with the given IDs that setNodes would
+// take for the job, in the order of ids. It returns nil only for nil.
+func (s *GenericScheduler) readyNodes(ids []string, job *structs.Job) ([]*structs.Node, error) {
+	if ids == nil {
+		return nil, nil
+	}
+	nodes := make([]*structs.Node, 0, len(ids))
+	for _, id := range ids {
+		node, err := s.state.NodeByID(nil, id)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get node %q: %v", id, err)
+		}
+		if node != nil && node.Ready() && nodeServesJob(node, job) {
+			nodes = append(nodes, node)
+		}
+	}
+	return nodes, nil
 }
 
 // needsToSetNodes returns true if jobs a and b changed in a way that requires

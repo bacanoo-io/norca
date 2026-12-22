@@ -44,8 +44,7 @@ func TestPlacementFailures(t *testing.T) {
 			must.Nil(t, nodes)
 		default:
 			must.True(t, try)
-			must.MapContainsKeys(t, nodes, want)
-			must.MapLen(t, len(want), nodes)
+			must.Eq(t, want, nodes)
 		}
 	}
 
@@ -53,7 +52,7 @@ func TestPlacementFailures(t *testing.T) {
 		f := &placementFailures{}
 		expect(t, f, "", false, add, false, "all")
 
-		f.addFailed(kind(""), add, true)
+		f.addFailed(kind(""), add, true, true)
 		expect(t, f, "", false, add, false)
 		expect(t, f, "", false, running, false, "n1")
 		expect(t, f, "", false, update("n1", structs.AllocClientStatusFailed), false)
@@ -67,42 +66,48 @@ func TestPlacementFailures(t *testing.T) {
 		expect(t, f, "", false, add, false, "n2", "n3")
 		expect(t, f, "", false, running, false, "n1", "n2", "n3")
 
-		f.addFailed(kind(""), add, false)
+		f.addFailed(kind(""), add, false, true)
 		expect(t, f, "", false, add, false)
 	})
 
 	t.Run("migrate hint", func(t *testing.T) {
 		f := &placementFailures{}
-		f.addFailed(kind(hintDC2), add, true)
+		f.addFailed(kind(hintDC2), add, true, true)
 		expect(t, f, hintDC2, false, add, false)
 		expect(t, f, hintDC2, true, add, false, "all")
 		expect(t, f, hintDC3, false, add, false, "all")
 		expect(t, f, "", false, add, false, "all")
 
-		f.addFailed(kind(""), add, true)
+		f.addFailed(kind(""), add, true, true)
 		expect(t, f, hintDC2, true, add, false)
 		expect(t, f, hintDC3, false, add, false)
 	})
 
 	t.Run("rules beyond the node", func(t *testing.T) {
 		f := &placementFailures{}
-		f.addFailed(kind(""), add, true)
+		f.addFailed(kind(""), add, true, true)
 		expect(t, f, "", false, add, true)
 		expect(t, f, "", false, running, true, "all")
 		f.addPlaced(&structs.Allocation{NodeID: "n5"}, add)
 		expect(t, f, "", false, add, true, "all")
 
 		// but not without a limit
-		for range maxFullFailures {
-			f.addFailed(kind(""), running, true)
+		for range maxFullRetries {
+			f.addFailed(kind(""), running, true, true)
 		}
 		expect(t, f, "", false, add, true)
 		expect(t, f, "", false, running, true, "n1")
+
+		// nor when every node lacked room only
+		f = &placementFailures{}
+		f.addFailed(kind(""), add, true, false)
+		expect(t, f, "", false, running, true, "n1")
+		expect(t, f, "", false, add, true)
 	})
 
 	t.Run("versions", func(t *testing.T) {
 		f := &placementFailures{}
-		f.addFailed(kind(""), add, true)
+		f.addFailed(kind(""), add, true, true)
 		next := kind("")
 		next.version++
 		_, try := f.nodesToTry(next, false, add, false)

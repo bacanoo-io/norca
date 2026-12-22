@@ -4,14 +4,16 @@
 package scheduler
 
 import (
+	"slices"
+
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
-// maxFullFailures is how many placements of a group may fail on all nodes in
-// one plan. Looking at all nodes in vain is the most expensive thing a
-// placement can do; after so many of them the others of the group are tried
-// only on the nodes where the plan made room.
-const maxFullFailures = 50
+// maxFullRetries is how many placements of a plan may fail on all nodes after
+// one of their kind did. Looking at all nodes in vain is the most expensive
+// thing a placement can do; after so many of them the others are tried only on
+// the nodes where the plan made room.
+const maxFullRetries = 5
 
 // placementKind is a kind of placement: those of a kind ask the same of a node.
 // The volumes of a group with one for each allocation are taken for the same
@@ -52,8 +54,9 @@ func needsMoreThanNode(job *structs.Job, tg *structs.TaskGroup) bool {
 type placementFailures struct {
 	last map[placementKind]placementFailure
 
-	// full counts by group the placements that failed on all nodes.
-	full map[string]int
+	// retries counts the placements that failed on all nodes after one of
+	// their kind had failed.
+	retries int
 
 	// placed counts the placements of the plan, and freed holds the nodes on
 	// which they made room, in their order.
@@ -62,38 +65,35 @@ type placementFailures struct {
 }
 
 // placementFailure is the last failure of a kind of placement: the values of
-// placed and len(freed) then, and whether the placement stopped a running
-// allocation.
+// placed and len(freed) then, whether the placement stopped a running
+// allocation, and whether a node was left out by a rule. When none was, each
+// lacked room, and a change on another node does not help.
 type placementFailure struct {
-	placed, freed int
-	stopped       bool
+	placed, freed     int
+	stopped, filtered bool
 }
 
-// nodesToTry returns the nodes on which p, a placement of the given kind, may
-// succeed after the failures before it; nil stands for all nodes. It returns
-// false when p would only fail again. soft tells whether the migrate hint of p
-// is soft, and moreThanNode whether something else than the node decides, as in
-// needsMoreThanNode.
-func (f *placementFailures) nodesToTry(kind placementKind, soft bool, p placementResult, moreThanNode bool) (map[string]struct{}, bool) {
+// nodesToTry returns the IDs of the nodes, in their order, on which p, a
+// placement of the given kind, may succeed after the failures before it; nil
+// stands for all nodes. It returns false when p would only fail again. soft
+// tells whether the migrate hint of p is soft, and moreThanNode whether
+// something else than the node decides, as in needsMoreThanNode.
+func (f *placementFailures) nodesToTry(kind placementKind, soft bool, p placementResult, moreThanNode bool) ([]string, bool) {
 	failure, failed := f.lastFailure(kind, soft)
+	if !failed {
+		return nil, true
+	}
 	stops := stopsRunning(p)
-	if f.full[kind.group] < maxFullFailures {
-		if !failed {
-			return nil, true
-		}
-		if moreThanNode && (stops || failure.stopped || failure.placed != f.placed) {
-			return nil, true
-		}
+	if f.retries < maxFullRetries && moreThanNode && failure.filtered && (stops || failure.stopped || failure.placed != f.placed) {
+		return nil, true
 	}
 
-	nodes := make(map[string]struct{})
-	for _, node := range f.freed[failure.freed:] {
-		nodes[node] = struct{}{}
-	}
+	nodes := slices.Clone(f.freed[failure.freed:])
 	if stops {
-		nodes[p.PreviousAllocation().NodeID] = struct{}{}
+		nodes = append(nodes, p.PreviousAllocation().NodeID)
 	}
-	return nodes, len(nodes) > 0
+	slices.Sort(nodes)
+	return slices.Compact(nodes), len(nodes) > 0
 }
 
 // lastFailure returns the last failure that says something about a placement of
@@ -113,15 +113,18 @@ func (f *placementFailures) lastFailure(kind placementKind, soft bool) (placemen
 }
 
 // addFailed notes that p, a placement of the given kind, found no node; full
-// tells whether it was tried on all of them.
-func (f *placementFailures) addFailed(kind placementKind, p placementResult, full bool) {
+// tells whether it was tried on all of them, and filtered whether a rule left
+// out one of those it was tried on.
+func (f *placementFailures) addFailed(kind placementKind, p placementResult, full, filtered bool) {
 	if f.last == nil {
 		f.last = make(map[placementKind]placementFailure)
-		f.full = make(map[string]int)
 	}
-	f.last[kind] = placementFailure{placed: f.placed, freed: len(f.freed), stopped: stopsRunning(p)}
-	if full {
-		f.full[kind.group]++
+	last, failed := f.lastFailure(kind, false)
+	if failed && full {
+		f.retries++
+	}
+	f.last[kind] = placementFailure{
+		placed: f.placed, freed: len(f.freed), stopped: stopsRunning(p), filtered: filtered || !full && last.filtered,
 	}
 }
 
@@ -141,16 +144,4 @@ func (f *placementFailures) addPlaced(alloc *structs.Allocation, p placementResu
 func stopsRunning(p placementResult) bool {
 	stops, _ := p.StopPreviousAlloc()
 	return stops && !p.PreviousAllocation().ClientTerminalStatus()
-}
-
-// onlyNodes returns a node filter that admits the given nodes, nil standing for
-// all, as far as filter does, which may be nil too.
-func onlyNodes(nodes map[string]struct{}, filter func(*structs.Node) bool) func(*structs.Node) bool {
-	if nodes == nil {
-		return filter
-	}
-	return func(node *structs.Node) bool {
-		_, ok := nodes[node.ID]
-		return ok && (filter == nil || filter(node))
-	}
 }

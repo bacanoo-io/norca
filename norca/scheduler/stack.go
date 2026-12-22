@@ -6,6 +6,7 @@ package scheduler
 
 import (
 	"math"
+	"slices"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -48,6 +49,11 @@ type SelectOptions struct {
 	// allocations are never moved (Norca, placement hint of the rebalancer).
 	NodeFilter     func(*structs.Node) bool
 	NodeFilterName string
+
+	// Nodes, when set, are the only nodes to look at, in place of those of
+	// the stack. No metric tells about the other ones. Only the GenericStack
+	// honours it (Norca).
+	Nodes []*structs.Node
 }
 
 // GenericStack is the Stack used for the Generic scheduler. It is
@@ -145,6 +151,9 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 	// The node filter narrows the nodes and the preferred nodes before
 	// anything else, so that no path of the select reaches a node it
 	// excludes. The source nodes are restored afterwards (Norca).
+	if options != nil && options.Nodes != nil {
+		return s.selectAmong(tg, options)
+	}
 	if options != nil && options.NodeFilter != nil {
 		return s.selectFiltered(tg, options)
 	}
@@ -222,6 +231,22 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 
 	// Store the compute time
 	s.ctx.Metrics().AllocationTime = time.Since(start)
+	return option
+}
+
+// selectAmong selects among options.Nodes only, with a copy of options without
+// them (Norca). It costs nothing for the other nodes of the stack.
+func (s *GenericStack) selectAmong(tg *structs.TaskGroup, options *SelectOptions) *RankedNode {
+	optionsNew := *options
+	optionsNew.Nodes = nil
+	optionsNew.PreferredNodes, _ = splitNodes(options.PreferredNodes, func(node *structs.Node) bool {
+		return slices.ContainsFunc(options.Nodes, func(other *structs.Node) bool { return other.ID == node.ID })
+	})
+
+	originalNodes := s.source.nodes
+	s.source.SetNodes(options.Nodes)
+	option := s.Select(tg, &optionsNew)
+	s.source.SetNodes(originalNodes)
 	return option
 }
 
