@@ -163,24 +163,78 @@ type Summary struct {
 // Samples is the total of the range. The interval of now may hold the reports of
 // some nodes only (UnbrokenSince).
 func (s *Store) Summarize(key GroupKey, metric string, from, to time.Time) (*Summary, error) {
+	avg, mx, err := s.summaryPoints(key, metric, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return summaryOf(avg, mx), nil
+}
+
+// SummarizeByAllocs is Summarize for the autoscaler: Avg of a usage or of an
+// application value is the average over the allocations, as the leader's own
+// window has it, and not over the intervals. An interval weighs as much as the
+// allocations that ran in it (norca.group.allocs_running, taken once in an
+// interval), and the last one as much as it lies in the range: that of now has just
+// begun. An interval without a count weighs as the others do on average. The other
+// metrics are values of the whole group, Avg is that of Summarize.
+func (s *Store) SummarizeByAllocs(key GroupKey, metric string, from, to time.Time) (*Summary, error) {
+	avg, mx, err := s.summaryPoints(key, metric, from, to)
+	if err != nil {
+		return nil, err
+	}
+	out := summaryOf(avg, mx)
+	if _, isApp := appName(metric); !isApp {
+		if i := metricIndex(metric); i < 0 || groupMetricDefs[i].kind != kindUsage {
+			return out, nil
+		}
+	}
+	counts, _, err := s.summaryPoints(key, MetricAllocsRunning, from, to)
+	if err != nil || len(avg) == 0 || len(counts) == 0 {
+		return out, err
+	}
+	running := make(map[int64]float64, len(counts))
+	var known float64
+	for _, p := range counts {
+		// What ran in an interval with usage was at least one.
+		running[p.Timestamp] = max(p.Value, 1)
+		known += running[p.Timestamp]
+	}
+	interval := s.cfg.SampleInterval.Seconds()
+	var sum, weight float64
+	for _, p := range avg {
+		w, ok := running[p.Timestamp]
+		if !ok {
+			w = known / float64(len(counts))
+		}
+		w *= min(float64(to.Unix()-p.Timestamp)/interval, 1)
+		sum += p.Value * w
+		weight += w
+	}
+	if weight > 0 {
+		out.Avg = sum / weight
+	}
+	return out, nil
+}
+
+// summaryPoints returns the averages and the maxima of the intervals of a metric
+// that start in [from, to), stored or not written yet.
+func (s *Store) summaryPoints(key GroupKey, metric string, from, to time.Time) (avg, mx []*tstorage.DataPoint, err error) {
 	if !isValueMetric(metric) {
 		if metricIndex(metric) < 0 {
-			return nil, errUnknownMetric(metric)
+			return nil, nil, errUnknownMetric(metric)
 		}
 	}
 	// Read before the database: an interval that is written meanwhile is in
 	// both, never in none.
 	pendingAvg, pendingMax := s.pendingPoints(key, metric, from.Unix(), to.Unix())
 	labels := key.labels()
-	avg, err := s.selectPoints(metric+".avg", labels, from.Unix(), to.Unix())
-	if err != nil {
-		return nil, err
+	if avg, err = s.selectPoints(metric+".avg", labels, from.Unix(), to.Unix()); err != nil {
+		return nil, nil, err
 	}
-	mx, err := s.selectPoints(metric+".max", labels, from.Unix(), to.Unix())
-	if err != nil {
-		return nil, err
+	if mx, err = s.selectPoints(metric+".max", labels, from.Unix(), to.Unix()); err != nil {
+		return nil, nil, err
 	}
-	return summaryOf(addPoints(avg, pendingAvg), addPoints(mx, pendingMax)), nil
+	return addPoints(avg, pendingAvg), addPoints(mx, pendingMax), nil
 }
 
 // summaryOf returns the summary of the averages and the maxima of the intervals

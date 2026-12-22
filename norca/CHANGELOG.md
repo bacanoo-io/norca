@@ -446,6 +446,8 @@ BUG FIXES:
 
 * autoscaling: After a change of the leader the usage of the time before counts with the number of its measurements. Each 30 seconds of a whole task group weighed as much as one measurement of one allocation, so the first reports to the new leader decided the average.
 
+* autoscaling: A check with a query window longer than `metrics_window` reads the average over the allocations, as one with a short window does. It read the average over the intervals of 30 seconds, which was too high after a scale up: the few allocations of before counted as much as the many after it.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

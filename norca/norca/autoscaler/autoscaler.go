@@ -43,7 +43,7 @@ type Deps struct {
 	AllocStats nomadapm.AllocStatsFn
 
 	// UsageHistory reads the usage of a task group over a range from the
-	// metrics store: the mean of the interval averages, the largest
+	// metrics store: the average over its allocations, the largest
 	// maximum and the number of intervals. metric is the store's name
 	// (norca.group.cpu, cpu_mhz, memory, memory_mb). Optional; with it the
 	// built-in metrics serve query windows longer than metrics_window, and

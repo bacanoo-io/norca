@@ -94,19 +94,62 @@ func TestReviewStore_EndAtNewestPoint(t *testing.T) {
 // with 9 instances. "Each value is the average over the allocations of the
 // task group and over the query window": (1*90 + 9*10) / 10 = 18, and 18 times
 // the 5 instances that ran on average is the load of 90 again. The leader's own
-// window gives 18.
+// window gives 18. The summary of the API is the mean of the intervals.
 func TestReviewStore_MeanOverAllocations(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-019", "the metrics store averages the intervals, not the allocations")
 	s := openTest(t, testConfig(t.TempDir()))
 	defer func() { must.NoError(t, s.Close()) }()
 	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
-	s.Ingest(usage("api", 1, 90, 90), base)
-	s.Ingest(usage("api", 9, 10, 10), base.Add(30*time.Second))
+	at := func(sec int) time.Time { return base.Add(time.Duration(sec) * time.Second) }
+	report := func(allocs int, v float64, sec int) {
+		r := usage("api", allocs, v, v)
+		r.Groups[0].App = map[string]structs.AppUsageValue{"inflight": {Avg: v, Max: v, Samples: allocs}}
+		s.Ingest(r, at(sec))
+	}
+	running := func(n, sec int) { s.RecordAllocs(at(sec), map[GroupKey]AllocCounts{web: {Running: n}}) }
+	report(1, 90, 0)
+	running(1, 0)
+	report(9, 10, 30)
+	running(9, 30)
+	// The allocations ended before they were counted: it is one that ran.
+	report(1, 60, 60)
+	running(0, 60)
+	// No count is known: it weighs as the others do on average.
+	report(5, 40, 90)
+
+	check := func() {
+		t.Helper()
+		for _, metric := range []string{MetricCPU, AppMetric("inflight")} {
+			for _, tt := range []struct {
+				to   int
+				want float64
+			}{
+				{60, 18},
+				// (1*90 + 9*10 + 1*60) / 11.
+				{90, 240.0 / 11},
+				// The mean of 1, 9 and 1 is 11/3.
+				{120, (240 + 40*11.0/3) / (11 + 11.0/3)},
+				// The range ends 10 s after the start of the second interval, as it
+				// does for one that has just begun: (1*90 + 3*10) / 4.
+				{40, 30},
+			} {
+				sum, err := s.SummarizeByAllocs(web, metric, base, at(tt.to))
+				must.NoError(t, err)
+				must.InDelta(t, tt.want, sum.Avg, 1e-9, must.Sprintf("%s to %d", metric, tt.to))
+				must.Eq(t, 90.0, sum.Max)
+			}
+		}
+		sum, err := s.Summarize(web, MetricCPU, base, at(60))
+		must.NoError(t, err)
+		must.InDelta(t, 50, sum.Avg, 1e-9)
+		// A count is no value of an allocation: the mean of the intervals.
+		sum, err = s.SummarizeByAllocs(web, MetricAllocsRunning, base, at(60))
+		must.NoError(t, err)
+		must.Eq(t, 5.0, sum.Avg)
+	}
+	check()
 	must.NoError(t, s.flush(base.Add(5*time.Minute)))
-	sum, err := s.Summarize(web, MetricCPU, base, base.Add(time.Minute))
-	must.NoError(t, err)
-	must.InDelta(t, 18, sum.Avg, 1e-9)
+	check()
 }
 
 // The last minute is the default window of a check. The store is read for it

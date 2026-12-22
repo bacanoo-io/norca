@@ -204,7 +204,7 @@ func (s *Server) autoscalerUsageHistory(namespace, job, group, metric string, fr
 		return 0, 0, 0, nil
 	}
 	key := metricsstore.GroupKey{Namespace: namespace, Job: job, Group: group}
-	sum, err := s.metricsStore.Summarize(key, metric, from, to)
+	sum, err := s.metricsStore.SummarizeByAllocs(key, metric, from, to)
 	if err != nil {
 		return 0, 0, 0, err
 	}

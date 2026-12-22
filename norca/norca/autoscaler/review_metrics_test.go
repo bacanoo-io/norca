@@ -409,7 +409,7 @@ func reviewStoreHarness(t *testing.T, window string) (*harness, *metricsstore.St
 	doc["check"].([]interface{})[0].(map[string]interface{})["cpu"].([]interface{})[0].(map[string]interface{})["query_window"] = window
 	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, doc, nil)
 	h.deps.UsageHistory = func(ns, job, group, metric string, from, to time.Time) (float64, float64, int, error) {
-		sum, err := store.Summarize(metricsstore.GroupKey{Namespace: ns, Job: job, Group: group}, metric, from, to)
+		sum, err := store.SummarizeByAllocs(metricsstore.GroupKey{Namespace: ns, Job: job, Group: group}, metric, from, to)
 		must.NoError(t, err)
 		return sum.Avg, sum.Max, sum.Samples, nil
 	}
