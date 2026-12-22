@@ -127,25 +127,62 @@ func retryMax(max int, cb func() (bool, error), reset func() bool) error {
 	}
 }
 
-// progressMade checks to see if the plan result made allocations or updates.
-// state is the one the plan was made on: a stop of what is stopped there
-// already is no progress. If the result is nil, false is returned.
-func progressMade(state State, result *structs.PlanResult) bool {
-	return result != nil && (len(result.NodeAllocation) != 0 || result.Deployment != nil ||
-		len(result.DeploymentUpdates) != 0 || stopsAny(state, result.NodeUpdate))
+// planChanges holds what a plan changes in the state it was made on. It is
+// taken before the plan is submitted: some planners apply the plan to that very
+// state.
+type planChanges struct {
+	// created holds the IDs of the allocations that are new. The indexes of
+	// an allocation do not tell: one that never changed has the same create
+	// and modify index.
+	created map[string]struct{}
+
+	// stopped holds the IDs of the allocations the plan stops, without those
+	// that are stopped already.
+	stopped map[string]struct{}
 }
 
-// stopsAny returns whether one of the stops of a plan changes its allocation
-// in the state.
-func stopsAny(state State, stops map[string][]*structs.Allocation) bool {
-	for _, allocs := range stops {
+// changesOf returns what the plan changes in the state.
+func changesOf(state State, plan *structs.Plan) (planChanges, error) {
+	changes := planChanges{created: make(map[string]struct{}), stopped: make(map[string]struct{})}
+	for _, allocs := range plan.NodeAllocation {
+		for _, alloc := range allocs {
+			existing, err := state.AllocByID(nil, alloc.ID)
+			if err != nil {
+				return changes, fmt.Errorf("failed to look up allocation %q: %v", alloc.ID, err)
+			}
+			if existing == nil {
+				changes.created[alloc.ID] = struct{}{}
+			}
+		}
+	}
+	for _, allocs := range plan.NodeUpdate {
 		for _, stop := range allocs {
 			existing, err := state.AllocByID(nil, stop.ID)
-			if err != nil || existing == nil {
-				continue
+			if err != nil {
+				return changes, fmt.Errorf("failed to look up allocation %q: %v", stop.ID, err)
 			}
-			if !existing.ServerTerminalStatus() ||
-				stop.ClientStatus != "" && stop.ClientStatus != existing.ClientStatus {
+			if existing != nil && (!existing.ServerTerminalStatus() ||
+				stop.ClientStatus != "" && stop.ClientStatus != existing.ClientStatus) {
+				changes.stopped[stop.ID] = struct{}{}
+			}
+		}
+	}
+	return changes, nil
+}
+
+// progressMade checks to see if the plan result made allocations or updates: a
+// stop of what is stopped already is no progress. If the result is nil, false
+// is returned.
+func (c planChanges) progressMade(result *structs.PlanResult) bool {
+	if result == nil {
+		return false
+	}
+	if len(result.NodeAllocation) != 0 || result.Deployment != nil || len(result.DeploymentUpdates) != 0 {
+		return true
+	}
+	for _, allocs := range result.NodeUpdate {
+		for _, stop := range allocs {
+			if _, ok := c.stopped[stop.ID]; ok {
 				return true
 			}
 		}
@@ -888,9 +925,8 @@ func desiredUpdates(diff *diffResult, inplaceUpdates,
 }
 
 // adjustQueuedAllocations decrements the number of allocations pending per task
-// group based on the number of allocations successfully placed. state is the one
-// the plan was made on.
-func adjustQueuedAllocations(logger log.Logger, state State, result *structs.PlanResult, queuedAllocs map[string]int) {
+// group based on the number of allocations successfully placed.
+func (c planChanges) adjustQueuedAllocations(logger log.Logger, result *structs.PlanResult, queuedAllocs map[string]int) {
 	if result == nil {
 		return
 	}
@@ -898,15 +934,8 @@ func adjustQueuedAllocations(logger log.Logger, state State, result *structs.Pla
 	for _, allocations := range result.NodeAllocation {
 		for _, allocation := range allocations {
 			// Ensure that the allocation is newly created: a plan holds
-			// updates of existing allocations too. The indexes do not tell
-			// them apart, since an allocation that never changed has the
-			// same create and modify index.
-			existing, err := state.AllocByID(nil, allocation.ID)
-			if err != nil {
-				logger.Error("failed to look up allocation", "alloc_id", allocation.ID, "error", err)
-				continue
-			}
-			if existing != nil {
+			// updates of existing allocations too.
+			if _, ok := c.created[allocation.ID]; !ok {
 				continue
 			}
 

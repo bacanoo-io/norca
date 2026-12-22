@@ -1250,7 +1250,15 @@ func TestProgressMade(t *testing.T) {
 	stopped.DesiredStatus = structs.AllocDesiredStatusStop
 	stopped.ClientStatus = structs.AllocClientStatusRunning
 	require.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 1000, []*structs.Allocation{running, stopped}))
-	progressMade := func(result *structs.PlanResult) bool { return progressMade(store, result) }
+	progressMade := func(result *structs.PlanResult) bool {
+		plan := &structs.Plan{}
+		if result != nil {
+			plan.NodeAllocation, plan.NodeUpdate = result.NodeAllocation, result.NodeUpdate
+		}
+		changes, err := changesOf(store, plan)
+		require.NoError(t, err)
+		return changes.progressMade(result)
+	}
 
 	noopPlan := &structs.PlanResult{}
 	require.False(t, progressMade(nil) || progressMade(noopPlan), "no progress plan marked as making progress")
@@ -1376,7 +1384,9 @@ func TestUtil_AdjustQueuedAllocations(t *testing.T) {
 	}
 
 	queuedAllocs := map[string]int{"web": 2}
-	adjustQueuedAllocations(logger, store, &planResult, queuedAllocs)
+	changes, err := changesOf(store, &structs.Plan{NodeAllocation: planResult.NodeAllocation})
+	require.NoError(t, err)
+	changes.adjustQueuedAllocations(logger, &planResult, queuedAllocs)
 
 	require.Equal(t, 1, queuedAllocs["web"])
 }

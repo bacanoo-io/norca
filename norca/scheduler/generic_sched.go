@@ -376,15 +376,19 @@ func (s *GenericScheduler) process() (bool, error) {
 	}
 
 	// Submit the plan and store the results.
+	changes, err := changesOf(s.state, s.plan)
+	if err != nil {
+		return false, err
+	}
 	result, newState, err := s.planner.SubmitPlan(s.plan)
 	if err != nil {
 		return false, err
 	}
-	s.progress = progressMade(s.state, result)
+	s.progress = changes.progressMade(result)
 
 	// Decrement the number of allocations pending per task group based on the
 	// number of allocations successfully placed
-	adjustQueuedAllocations(s.logger, s.state, result, s.queuedAllocs)
+	changes.adjustQueuedAllocations(s.logger, result, s.queuedAllocs)
 
 	// If we got a state refresh, try again since we have stale data
 	if newState != nil {
