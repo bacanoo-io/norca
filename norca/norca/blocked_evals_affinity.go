@@ -71,25 +71,14 @@ func (b *BlockedEvals) UnblockAllocAffinity(namespaces map[string]struct{}, inde
 		b.affinityIndexes[ns] = index
 	}
 
-	unblocked := make(map[*structs.Evaluation]string)
-	for _, tracked := range []map[string]wrappedEval{b.captured, b.escaped} {
-		for _, wrapped := range tracked {
-			waits := false
-			for _, ns := range colocateTargets(wrapped.eval) {
-				_, placed := namespaces[ns]
-				waits = waits || placed
+	b.unblockMatching(func(eval *structs.Evaluation) bool {
+		for _, ns := range colocateTargets(eval) {
+			if _, placed := namespaces[ns]; placed {
+				return true
 			}
-			if !waits {
-				continue
-			}
-			unblocked[wrapped.eval] = wrapped.token
-			b.remove(wrapped.eval)
 		}
-	}
-	if len(unblocked) == 0 {
-		return
-	}
-	b.evalBroker.EnqueueAll(unblocked)
+		return false
+	})
 }
 
 // missedAffinityUnblock reports whether an evaluation that waits for a

@@ -73,6 +73,10 @@ type BlockedEvals struct {
 	// before is unblocked when it blocks (blocked_evals_affinity.go).
 	affinityIndexes map[string]uint64
 
+	// waitIndexes maps the other things an evaluation can wait for to the
+	// index at which they last happened (Norca, blocked_evals_wait.go).
+	waitIndexes map[blockedWait]uint64
+
 	// duplicates is the set of evaluations for jobs that had pre-existing
 	// blocked evaluations. These should be marked as cancelled since only one
 	// blocked eval is needed per job.
@@ -116,6 +120,7 @@ func NewBlockedEvals(evalBroker *EvalBroker, logger hclog.Logger) *BlockedEvals 
 		jobs:             make(map[structs.NamespacedID]string),
 		unblockIndexes:   make(map[string]uint64),
 		affinityIndexes:  make(map[string]uint64),
+		waitIndexes:      make(map[blockedWait]uint64),
 		capacityChangeCh: make(chan *capacityUpdate, unblockBuffer),
 		duplicateCh:      make(chan struct{}, 1),
 		stopCh:           make(chan struct{}),
@@ -308,7 +313,7 @@ func latestEvalIndex(eval *structs.Evaluation) uint64 {
 // complete. This method returns if that is the case and should be called with
 // the lock held.
 func (b *BlockedEvals) missedUnblock(eval *structs.Evaluation) bool {
-	if b.missedAffinityUnblock(eval) {
+	if b.missedAffinityUnblock(eval) || b.missedWait(eval) {
 		return true
 	}
 
@@ -705,6 +710,7 @@ func (b *BlockedEvals) Flush() {
 	b.jobs = make(map[structs.NamespacedID]string)
 	b.unblockIndexes = make(map[string]uint64)
 	b.affinityIndexes = make(map[string]uint64)
+	b.waitIndexes = make(map[blockedWait]uint64)
 	b.timetable = nil
 	b.duplicates = nil
 	b.capacityChangeCh = make(chan *capacityUpdate, unblockBuffer)
@@ -816,6 +822,11 @@ func (b *BlockedEvals) pruneUnblockIndexes(cutoff time.Time) {
 	for key, index := range b.unblockIndexes {
 		if index < oldThreshold {
 			delete(b.unblockIndexes, key)
+		}
+	}
+	for wait, index := range b.waitIndexes {
+		if index < oldThreshold {
+			delete(b.waitIndexes, wait)
 		}
 	}
 }

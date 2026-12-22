@@ -1,0 +1,312 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norca
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
+	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
+)
+
+// waitServer is a server with one node, which runs the CSI plugin "csi", and
+// helpers to register a job, to wait until it waits, and until it is placed.
+type waitServer struct {
+	t    *testing.T
+	s    *Server
+	node *structs.Node
+}
+
+func newWaitServer(t *testing.T) *waitServer {
+	s, cleanup := TestServer(t, nil)
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, s.RPC)
+
+	node := mock.Node()
+	node.CSINodePlugins = map[string]*structs.CSIInfo{
+		"csi": {PluginID: "csi", Healthy: true, NodeInfo: &structs.CSINodeInfo{MaxVolumes: 10}},
+	}
+	must.NoError(t, node.ComputeClass())
+	testRegisterNode(t, s, node)
+	return &waitServer{t: t, s: s, node: node}
+}
+
+func (w *waitServer) apply(kind structs.MessageType, req any) {
+	w.t.Helper()
+	resp, _, err := w.s.raftApply(kind, req)
+	must.NoError(w.t, err)
+	if err, ok := resp.(error); ok {
+		must.NoError(w.t, err)
+	}
+}
+
+func (w *waitServer) register(job *structs.Job) {
+	w.t.Helper()
+	req := &structs.JobRegisterRequest{Job: job, WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}
+	must.NoError(w.t, w.s.RPC("Job.Register", req, &structs.JobRegisterResponse{}))
+}
+
+func (w *waitServer) blocked() {
+	w.t.Helper()
+	must.Wait(w.t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return w.s.blockedEvals.Stats().TotalBlocked == 1 }),
+		wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
+}
+
+// sleepsOn asserts that the write does not wake the evaluation that waits. One
+// that was woken blocks again as another object.
+func (w *waitServer) sleepsOn(write func()) {
+	w.t.Helper()
+	before := w.s.blockedEvals.Evals()
+	must.Len(w.t, 1, before)
+	write()
+	time.Sleep(200 * time.Millisecond)
+	after := w.s.blockedEvals.Evals()
+	must.Len(w.t, 1, after)
+	must.True(w.t, before[0] == after[0], must.Sprint("the evaluation was woken"))
+}
+
+func (w *waitServer) placed(job *structs.Job) {
+	w.t.Helper()
+	must.Wait(w.t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return len(affLiveAllocs(w.t, w.s, job)) == 1 }),
+		wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)),
+		must.Sprint("the job still waits"))
+}
+
+// setConfig changes the scheduler configuration.
+func (w *waitServer) setConfig(change func(*structs.SchedulerConfiguration)) {
+	w.t.Helper()
+	_, config, err := w.s.State().SchedulerConfig()
+	must.NoError(w.t, err)
+	config = config.Copy()
+	change(config)
+	req := &structs.SchedulerSetConfigRequest{Config: *config, WriteRequest: structs.WriteRequest{Region: "global"}}
+	must.NoError(w.t, w.s.RPC("Operator.SchedulerSetConfiguration", req, &structs.SchedulerSetConfigurationResponse{}))
+}
+
+// A job waits for a volume with one writer. The allocation that has it gives it
+// back, and nothing else happens.
+func TestBlockedEvals_WokenByVolumeRelease(t *testing.T) {
+	ci.Parallel(t)
+	for _, batch := range []bool{false, true} {
+		w := newWaitServer(t)
+		vol := &structs.CSIVolume{ID: "data", Name: "data", Namespace: structs.DefaultNamespace, PluginID: "csi",
+			RequestedCapabilities: []*structs.CSIVolumeCapability{{
+				AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}}
+		w.apply(structs.CSIVolumeRegisterRequestType, &structs.CSIVolumeRegisterRequest{
+			Volumes: []*structs.CSIVolume{vol}, WriteRequest: structs.WriteRequest{Namespace: vol.Namespace}})
+
+		withVolume := func(app string) *structs.Job {
+			job := affJob(app)
+			job.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"data": {Name: "data", Type: structs.VolumeTypeCSI, Source: "data",
+				AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}
+			return job
+		}
+		owner, waiting := withVolume("owner"), withVolume("waiting")
+		w.register(owner)
+		w.placed(owner)
+		claim := structs.CSIVolumeClaimRequest{VolumeID: "data", AllocationID: affLiveAllocs(t, w.s, owner)[0].ID, NodeID: w.node.ID,
+			Claim: structs.CSIVolumeClaimWrite, AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter,
+			AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem, WriteRequest: structs.WriteRequest{Namespace: vol.Namespace}}
+		w.apply(structs.CSIVolumeClaimRequestType, &claim)
+		w.register(waiting)
+		w.blocked()
+
+		claim.State = structs.CSIVolumeClaimStateReadyToFree
+		if batch {
+			w.apply(structs.CSIVolumeClaimBatchRequestType, &structs.CSIVolumeClaimBatchRequest{Claims: []structs.CSIVolumeClaimRequest{claim}})
+		} else {
+			w.apply(structs.CSIVolumeClaimRequestType, &claim)
+		}
+		w.placed(waiting)
+	}
+}
+
+// Only the claim that is in the way wakes who waits for the volume: not a step
+// of its release, not another volume, and not a reader that leaves others.
+func TestFSM_CSIVolumeClaim_Unblocks(t *testing.T) {
+	ci.Parallel(t)
+	const (
+		writer  = structs.CSIVolumeAccessModeMultiNodeSingleWriter
+		reader  = structs.CSIVolumeAccessModeMultiNodeReader
+		oneNode = structs.CSIVolumeAccessModeSingleNodeMultiWriter
+	)
+	type claims map[string]structs.CSIVolumeClaimMode
+	read, write := structs.CSIVolumeClaimRead, structs.CSIVolumeClaimWrite
+	for name, tc := range map[string]struct {
+		mode    structs.CSIVolumeAccessMode
+		held    claims
+		volume  string
+		state   structs.CSIVolumeClaimState
+		reason  string
+		unblock bool
+	}{
+		"the writer":                   {writer, claims{"a": write}, "data", structs.CSIVolumeClaimStateReadyToFree, scheduler.FilterConstraintCSIVolumeInUseTemplate, true},
+		"the writer, readers stay":     {writer, claims{"a": write, "b": read}, "data", structs.CSIVolumeClaimStateReadyToFree, scheduler.FilterConstraintCSIVolumeInUseTemplate, true},
+		"a reader, the writer stays":   {writer, claims{"a": read, "b": write}, "data", structs.CSIVolumeClaimStateReadyToFree, scheduler.FilterConstraintCSIVolumeInUseTemplate, false},
+		"a step":                       {writer, claims{"a": write}, "data", structs.CSIVolumeClaimStateNodeDetached, scheduler.FilterConstraintCSIVolumeInUseTemplate, false},
+		"another volume":               {writer, claims{"a": write}, "other", structs.CSIVolumeClaimStateReadyToFree, scheduler.FilterConstraintCSIVolumeInUseTemplate, false},
+		"the last reader":              {reader, claims{"a": read}, "data", structs.CSIVolumeClaimStateReadyToFree, scheduler.FilterConstraintCSIVolumeNoWriteTemplate, true},
+		"a reader, another one stays":  {reader, claims{"a": read, "b": read}, "data", structs.CSIVolumeClaimStateReadyToFree, scheduler.FilterConstraintCSIVolumeNoWriteTemplate, false},
+		"the last one of the node":     {oneNode, claims{"a": write}, "data", structs.CSIVolumeClaimStateReadyToFree, scheduler.FilterConstraintCSIVolumeOtherNodeTemplate, true},
+		"one of the node, others stay": {oneNode, claims{"a": write, "b": write}, "data", structs.CSIVolumeClaimStateReadyToFree, scheduler.FilterConstraintCSIVolumeOtherNodeTemplate, false},
+		"not waiting for a volume":     {writer, claims{"a": write}, "data", structs.CSIVolumeClaimStateReadyToFree, "missing drivers", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fsm := testFSM(t)
+			fsm.blockedEvals.SetEnabled(true)
+			st := fsm.State()
+			node := mock.Node()
+			node.CSINodePlugins = map[string]*structs.CSIInfo{
+				"csi": {PluginID: "csi", Healthy: true, NodeInfo: &structs.CSINodeInfo{}},
+			}
+			must.NoError(t, st.UpsertNode(structs.MsgTypeTestSetup, 9, node))
+			for i, id := range []string{"data", "other"} {
+				must.NoError(t, st.UpsertCSIVolume(uint64(10+i), []*structs.CSIVolume{{ID: id, Name: id, Namespace: "default", PluginID: "csi", Schedulable: true,
+					RequestedCapabilities: []*structs.CSIVolumeCapability{{AccessMode: tc.mode, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}}}))
+			}
+			ids := map[string]string{}
+			index := uint64(20)
+			for holder, mode := range tc.held {
+				alloc := mock.Alloc()
+				ids[holder] = alloc.ID
+				must.NoError(t, st.UpsertAllocs(structs.MsgTypeTestSetup, index, []*structs.Allocation{alloc}))
+				must.NoError(t, st.CSIVolumeClaim(index+1, "default", tc.volume, &structs.CSIVolumeClaim{AllocationID: alloc.ID, NodeID: "node",
+					Mode: mode, AccessMode: tc.mode, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}))
+				index += 2
+			}
+			eval := mock.BlockedEval()
+			eval.SnapshotIndex = 90
+			eval.ClassEligibility = map[string]bool{"v1:1": true}
+			eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {ConstraintFiltered: map[string]int{strings.ReplaceAll(tc.reason, "%s", "data"): 1}}}
+			fsm.blockedEvals.Block(eval)
+			must.Eq(t, 1, fsm.blockedEvals.Stats().TotalBlocked)
+
+			buf, err := structs.Encode(structs.CSIVolumeClaimRequestType, structs.CSIVolumeClaimRequest{VolumeID: tc.volume, AllocationID: ids["a"],
+				NodeID: "node", State: tc.state, WriteRequest: structs.WriteRequest{Namespace: "default"}})
+			must.NoError(t, err)
+			log := makeLog(buf)
+			log.Index = 100
+			must.Nil(t, fsm.Apply(log))
+			must.Eq(t, map[bool]int{false: 1}[tc.unblock], fsm.blockedEvals.Stats().TotalBlocked)
+		})
+	}
+}
+
+// A job waits for the room that a job of a lower priority has. Preemption is
+// switched on for its type.
+func TestBlockedEvals_WokenByPreemption(t *testing.T) {
+	ci.Parallel(t)
+	w := newWaitServer(t)
+	w.setConfig(func(c *structs.SchedulerConfiguration) { c.PreemptionConfig = structs.PreemptionConfig{} })
+
+	low, high := affJob("low"), affJob("high")
+	low.Priority, high.Priority = 20, 80
+	for _, job := range []*structs.Job{low, high} {
+		job.TaskGroups[0].Tasks[0].Resources.CPU = 3000 // of 3900 MHz
+	}
+	w.register(low)
+	w.placed(low)
+	w.register(high)
+	w.blocked()
+
+	// Another algorithm and preemption for another type make no room.
+	w.sleepsOn(func() {
+		w.setConfig(func(c *structs.SchedulerConfiguration) {
+			c.SchedulerAlgorithm = structs.SchedulerAlgorithmSpread
+			c.PreemptionConfig.BatchSchedulerEnabled = true
+			c.MemoryOversubscriptionEnabled = true
+		})
+	})
+
+	w.setConfig(func(c *structs.SchedulerConfiguration) { c.PreemptionConfig.ServiceSchedulerEnabled = true })
+	w.placed(high)
+}
+
+// A job waits for the memory_max of its quota. Without memory oversubscription
+// it counts with its memory, which fits.
+func TestBlockedEvals_WokenByMemoryOversubscription(t *testing.T) {
+	ci.Parallel(t)
+	for _, ofPool := range []bool{false, true} {
+		w := newWaitServer(t)
+		pool := func(on bool) {
+			w.apply(structs.NodePoolUpsertRequestType, &structs.NodePoolUpsertRequest{NodePools: []*structs.NodePool{{
+				Name: w.node.NodePool, SchedulerConfiguration: &structs.NodePoolSchedulerConfiguration{MemoryOversubscriptionEnabled: &on}}}})
+		}
+		if !ofPool {
+			w.setConfig(func(c *structs.SchedulerConfiguration) { c.MemoryOversubscriptionEnabled = true })
+		} else {
+			w.node = w.node.Copy()
+			w.node.NodePool = "over"
+			pool(true)
+			testRegisterNode(t, w.s, w.node)
+		}
+		w.apply(structs.QuotaSpecUpsertRequestType, &structs.QuotaSpecUpsertRequest{Quotas: []*structs.QuotaSpec{{Name: "q",
+			Limits: []*structs.QuotaLimit{{Region: "global", RegionLimit: &structs.Resources{MemoryMaxMB: 1000}, Allocations: pointer.Of(5)}}}}})
+		w.apply(structs.NamespaceUpsertRequestType, &structs.NamespaceUpsertRequest{Namespaces: []*structs.Namespace{{Name: "team", Quota: "q"}}})
+
+		job := affJob("large")
+		job.Namespace, job.NodePool = "team", w.node.NodePool
+		job.TaskGroups[0].Tasks[0].Resources.MemoryMB, job.TaskGroups[0].Tasks[0].Resources.MemoryMaxMB = 500, 2000
+		w.register(job)
+		w.blocked()
+
+		if !ofPool {
+			w.setConfig(func(c *structs.SchedulerConfiguration) { c.MemoryOversubscriptionEnabled = false })
+		} else {
+			pool(false)
+		}
+		w.placed(job)
+	}
+}
+
+// An evaluation that was in the scheduler when what it waits for happened is
+// put back at once when it blocks.
+func TestBlockedEvals_MissedWakeUp(t *testing.T) {
+	ci.Parallel(t)
+	metric := &structs.AllocMetric{
+		ConstraintFiltered: map[string]int{"CSI volume data[1] has exhausted its available writer claims": 1},
+		NodesExhausted:     1,
+		QuotaExhausted:     []string{"memory_max exhausted (2000 > 1000)"},
+	}
+	for name, tc := range map[string]struct {
+		key  blockedWait
+		wake bool
+	}{
+		"volume":           {volumeWait("default", "data[1]"), true},
+		"other volume":     {volumeWait("default", "data"), false},
+		"other namespace":  {volumeWait("web", "data[1]"), false},
+		"preemption":       {preemptionWait(structs.JobTypeService), true},
+		"other preemption": {preemptionWait(structs.JobTypeBatch), false},
+		"memory_max":       {memoryMaxWait, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			blocked, broker := testBlockedEvals(t)
+			eval := mock.BlockedEval()
+			eval.ClassEligibility = map[string]bool{"v1:1": true}
+			eval.SnapshotIndex = 100
+			eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": metric}
+			blocked.UnblockWaiting([]blockedWait{tc.key}, 101)
+			blocked.Block(eval)
+			ready := map[bool]int{true: 1}[tc.wake]
+			must.Eq(t, ready, broker.Stats().TotalReady)
+			must.Eq(t, 1-ready, blocked.Stats().TotalBlocked)
+
+			// One that saw it waits.
+			later := eval.Copy()
+			later.ID, later.JobID, later.SnapshotIndex = "later", "later", 101
+			blocked.Block(later)
+			must.Eq(t, 2-ready, blocked.Stats().TotalBlocked)
+		})
+	}
+}

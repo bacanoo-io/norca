@@ -685,9 +685,13 @@ func (n *nomadFSM) applyNodePoolUpsert(msgType structs.MessageType, buf []byte, 
 		panic(fmt.Errorf("failed to decode request: %v", err))
 	}
 
+	oversubscriptionEnds := n.memoryOversubscriptionEnds(req.NodePools)
 	if err := n.state.UpsertNodePools(msgType, index, req.NodePools); err != nil {
 		n.logger.Error("UpsertNodePool failed", "error", err)
 		return err
+	}
+	if oversubscriptionEnds {
+		n.blockedEvals.UnblockWaiting([]blockedWait{memoryMaxWait}, index)
 	}
 
 	return nil
@@ -1576,14 +1580,27 @@ func (n *nomadFSM) applySchedulerConfigUpdate(buf []byte, index uint64) interfac
 
 	req.Config.Canonicalize()
 
+	_, before, err := n.state.SchedulerConfig()
+	if err != nil {
+		n.logger.Error("looking up the scheduler configuration failed", "error", err)
+	}
+	allowed := schedulerConfigWaits(before, &req.Config)
+
 	if req.CAS {
 		applied, err := n.state.SchedulerCASConfig(index, req.Config.ModifyIndex, &req.Config)
 		if err != nil {
 			return err
 		}
+		if applied {
+			n.blockedEvals.UnblockWaiting(allowed, index)
+		}
 		return applied
 	}
-	return n.state.SchedulerSetConfig(index, &req.Config)
+	if err := n.state.SchedulerSetConfig(index, &req.Config); err != nil {
+		return err
+	}
+	n.blockedEvals.UnblockWaiting(allowed, index)
+	return nil
 }
 
 func (n *nomadFSM) applyCSIVolumeRegister(buf []byte, index uint64) interface{} {
@@ -1665,9 +1682,7 @@ func (n *nomadFSM) applyCSIVolumeBatchClaim(buf []byte, index uint64) interface{
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_csi_volume_batch_claim"}, time.Now())
 
 	for _, req := range batch.Claims {
-		err := n.state.CSIVolumeClaim(index, req.RequestNamespace(),
-			req.VolumeID, req.ToClaim())
-		if err != nil {
+		if err := n.claimVolume(index, &req); err != nil {
 			n.logger.Error("CSIVolumeClaim for batch failed", "error", err)
 			return err // note: fails the remaining batch
 		}
@@ -1682,7 +1697,7 @@ func (n *nomadFSM) applyCSIVolumeClaim(buf []byte, index uint64) interface{} {
 	}
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_csi_volume_claim"}, time.Now())
 
-	if err := n.state.CSIVolumeClaim(index, req.RequestNamespace(), req.VolumeID, req.ToClaim()); err != nil {
+	if err := n.claimVolume(index, &req); err != nil {
 		n.logger.Error("CSIVolumeClaim failed", "error", err)
 		return err
 	}
