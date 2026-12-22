@@ -367,6 +367,13 @@ func mergeNodeFiltered(acc, curr *structs.AllocMetric) *structs.AllocMetric {
 	return acc
 }
 
+// refusedForNow returns whether a node was filtered out for something that is not a
+// property of the node and ends without a change of it: a quota that is used up. The
+// job waits for such a node, as for a full one.
+func refusedForNow(metric *structs.AllocMetric) bool {
+	return len(metric.QuotaExhausted) > 0
+}
+
 // mergeNodeExhausted adds the failure on one more node to that of a task group.
 func mergeNodeExhausted(acc, curr *structs.AllocMetric) {
 	*acc = *mergeNodeFiltered(acc, curr)
@@ -431,7 +438,7 @@ func (s *SystemScheduler) computePlacements(place []allocTuple) error {
 			// If this node was filtered because of constraint
 			// mismatches and we couldn't create an allocation then
 			// decrement queuedAllocs for that task group.
-			if s.ctx.metrics.NodesFiltered > 0 {
+			if s.ctx.metrics.NodesFiltered > 0 && !refusedForNow(s.ctx.metrics) {
 				queued := s.queuedAllocs[tgName] - 1
 				s.queuedAllocs[tgName] = queued
 

@@ -38,6 +38,9 @@ func TestSystemJob_WaitsAndIsPlaced(t *testing.T) {
 			tg.Constraints = []*structs.Constraint{{LTarget: "${meta.n}", RTarget: "2", Operand: "="}}
 			j.TaskGroups = append(j.TaskGroups, tg)
 		}},
+		{name: "quota with cores", blocker: 100, quota: true, change: func(j *structs.Job) {
+			j.TaskGroups[0].Tasks[0].Resources = &structs.Resources{Cores: 1, MemoryMB: 64}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ci.Parallel(t)
