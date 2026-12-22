@@ -372,6 +372,8 @@ BUG FIXES:
 
 * scheduler: The time of `stop_after_client_disconnect` counts from the last time an allocation was lost. When its client came back and went away again before it stopped the allocation, the replacement was placed too early.
 
+* scheduler: An allocation that fails after its client was disconnected and came back is replaced after the `delay` of the `reschedule` block. It was replaced at once, or only when the evaluation from the time of the disconnection ran.
+
 * scheduler: An allocation that fails after its client was away and came back is rescheduled as its `reschedule` block says. It was replaced at once, without a delay and without its earlier attempts, also with rescheduling off, and a batch allocation that finished ran again. Garbage collection keeps it until it is replaced.
 
 * server: Garbage collection keeps a lost allocation for the time of `stop_after_client_disconnect`, also when it is forced. Without it, another one was placed while the client might still run the lost one.

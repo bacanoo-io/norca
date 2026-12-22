@@ -1663,6 +1663,9 @@ func (a *allocReconciler) computeReconnecting(reconnecting allocSet) {
 		// Use a copy to prevent mutating the object from statestore.
 		reconnectedAlloc := alloc.Copy()
 		reconnectedAlloc.AppendState(structs.AllocStateFieldClientStatus, alloc.ClientStatus)
+		// (Norca) The evaluation that waited for the end of the disconnection
+		// is not the one that reschedules it when it fails later.
+		reconnectedAlloc.FollowupEvalID = ""
 		a.result.reconnectUpdates[reconnectedAlloc.ID] = reconnectedAlloc
 	}
 }

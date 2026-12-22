@@ -1464,23 +1464,58 @@ func TestServiceSched_Review_StoppedPendingIsNotReplaced(t *testing.T) {
 	must.Eq(t, "", stored.NextAllocation)
 }
 
-// The client of web[0] was away, came back, and then web[0] failed. It still names
-// the evaluation from the time when the client was away. The delay of the
-// reschedule block counts from the failure, so it is not replaced yet, and an
-// evaluation waits for it: whichever evaluation runs.
-func TestReconciler_Review_FailedAfterReturnWaitsItsDelay(t *testing.T) {
+// The client of web[0] goes away and comes back, and then web[0] fails. The delay of
+// the reschedule block counts from the failure: web[0] is not replaced yet, and an
+// evaluation waits for that time. It does not matter whether the evaluation from
+// the time away runs then or another one.
+func TestServiceSched_Review_FailedAfterReturnWaitsItsDelay(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "N-A11", "an allocation that failed after its client was back names an evaluation from before")
-	now := time.Now()
-	for _, followup := range []string{rvEvalID, uuid.Generate()} {
-		job := rvJob(1, rvMaxDisconnect(time.Hour))
-		job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Delay: time.Minute, DelayFunction: "constant", Unlimited: true}
-		failed := rvAlloc(job, 0, rvUnknownSince(now.Add(-10*time.Minute)))
-		rvReturned(failed, now.Add(-5*time.Minute))
-		rvFailedAt(now.Add(-time.Second))(failed)
-		failed.FollowupEvalID = followup
-		r := rvCase{job: job, now: now, allocs: []*structs.Allocation{failed}}.run(t)
-		must.Len(t, 0, r.place)
-		must.MapLen(t, 1, r.attributeUpdates)
+	for _, old := range []bool{true, false} {
+		h, nodes, job := rvHarness(t, 1, rvJob(1, rvMaxDisconnect(time.Hour), func(tg *structs.TaskGroup) {
+			tg.ReschedulePolicy = &structs.ReschedulePolicy{Delay: time.Minute, DelayFunction: "constant", Unlimited: true}
+		}))
+		node := func(status string) {
+			must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[0].ID, status, time.Now().UnixNano(), nil))
+		}
+		client := func(id string, change func(*structs.Allocation)) {
+			a, err := h.State.AllocByID(nil, id)
+			must.NoError(t, err)
+			a = a.Copy()
+			change(a)
+			must.NoError(t, h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{a}))
+		}
+		a := rvAlloc(job, 0)
+		a.NodeID = nodes[0].ID
+		rvUpsert(t, h, a)
+
+		node(structs.NodeStatusDisconnected)
+		replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
+		must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), h.CreateEvals))
+		away, err := h.State.AllocByID(nil, a.ID)
+		must.NoError(t, err)
+		followup, err := h.State.EvalByID(nil, away.FollowupEvalID)
+		must.NoError(t, err)
+		must.NotNil(t, followup)
+
+		node(structs.NodeStatusReady)
+		client(a.ID, func(a *structs.Allocation) { a.ClientStatus = structs.AllocClientStatusRunning })
+		replProcess(t, h, job, structs.EvalTriggerReconnect)
+
+		failed := time.Now()
+		client(a.ID, rvFailedAt(failed))
+		created := len(h.CreateEvals)
+		if old {
+			followup = followup.Copy()
+			followup.WaitUntil = failed // the client was away for long enough
+			must.NoError(t, h.Process(NewServiceScheduler, followup))
+		} else {
+			replProcess(t, h, job, structs.EvalTriggerRetryFailedAlloc)
+		}
+		stored, err := h.State.AllocByID(nil, a.ID)
+		must.NoError(t, err)
+		must.Eq(t, "", stored.NextAllocation, must.Sprintf("the evaluation from before runs: %v", old))
+		must.Len(t, created+1, h.CreateEvals, must.Sprintf("the evaluation from before runs: %v", old))
+		must.Eq(t, h.CreateEvals[created].ID, stored.FollowupEvalID)
+		must.True(t, h.CreateEvals[created].WaitUntil.Equal(failed.Add(time.Minute)))
 	}
 }

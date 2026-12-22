@@ -51,27 +51,6 @@ func notesFollowup(p *structs.Plan) bool {
 		func(a *structs.Allocation) bool { return a.ClientTerminalStatus() })
 }
 
-// namesOldFollowup returns whether an allocation of the given name replaced one
-// that still named, after its client was back, an evaluation from before.
-func namesOldFollowup(s *Sim, name string) bool {
-	allocs := s.Cluster().Allocs
-	for _, a := range allocs {
-		if a.Name != name || a.PreviousAllocation == "" {
-			continue
-		}
-		for _, old := range allocs {
-			if old.ID != a.PreviousAllocation || old.FollowupEvalID == "" {
-				continue
-			}
-			eval := s.eval(old.FollowupEvalID)
-			if back, ok := old.LastReconnect(); ok && eval != nil && eval.CreateTime < back.UnixNano() {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // OpenFindings returns the findings of stage SR0 that are not fixed. Each has a
 // scenario in testdata that shows it. The commit that fixes one takes out its
 // entry here, and turns its scenario into a regression test: see the test of
@@ -236,14 +215,6 @@ func OpenFindings() []Finding {
 			Kinds: []string{"placement/neighbours", "placement/distinct"},
 			Applies: func(s *Sim, v check.Violation) bool {
 				return notesFollowup(s.Turn.Plan)
-			},
-		},
-		{
-			ID:    "N-A11",
-			What:  "a failed allocation whose client was away names the evaluation of that time, and is rescheduled when that one runs",
-			Kinds: []string{"P9/reschedule"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				return namesOldFollowup(s, v.Alloc)
 			},
 		},
 		{
