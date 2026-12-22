@@ -273,8 +273,11 @@ func TestPlanAllocMove_Refusals(t *testing.T) {
 			reason: "job default/web does not place its version 0 yet",
 		},
 		{
-			name:   "blocked group",
-			setup:  func(h *viewHarness, job *structs.Job) { h.blocked(job, "web") },
+			name: "blocked group",
+			setup: func(h *viewHarness, job *structs.Job) {
+				job = h.updateJob(job, func(j *structs.Job) { j.TaskGroups[0].Count = 2 })
+				h.blocked(job, "web")
+			},
 			kind:   KindBlockedGroup,
 			reason: "is blocked for group web of job default/web: the scheduler would stop the allocation and not try its replacement",
 		},
@@ -487,7 +490,11 @@ func TestPlanAllocMove_BlockedGroup(t *testing.T) {
 	h.blocked(other, "web")
 	h.mustMove()
 
+	// The group has its only allocation: it was placed since.
 	id := h.blocked(job, "huge", "web")
+	h.mustMove()
+
+	h.updateJob(job, func(j *structs.Job) { j.TaskGroups[0].Count = 2 })
 	h.mustRefuseMove(KindBlockedGroup, "evaluation "+id+" is blocked for group web of job default/web")
 }
 

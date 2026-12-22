@@ -845,6 +845,38 @@ func TestBuildView_BlockedGroup(t *testing.T) {
 		check(t, h, "", "")
 	})
 
+	// The evaluation was blocked for both groups. It placed web since, and stays
+	// blocked for big with the groups it had at first.
+	one := func(j *structs.Job) { j.TaskGroups[0].Count = 1 }
+	t.Run("it has all its allocations since", func(t *testing.T) {
+		h, job := setup(t, one)
+		h.blocked(job, "big", "web")
+		check(t, h, "", "")
+	})
+
+	t.Run("it misses one of two", func(t *testing.T) {
+		h, job := setup(t, func(j *structs.Job) { j.TaskGroups[0].Count = 2 })
+		h.blocked(job, "big", "web")
+		check(t, h, KindBlockedGroup, text)
+	})
+
+	// Whether it misses one is not known before the canaries are promoted.
+	t.Run("a version that is not placed yet", func(t *testing.T) {
+		h, job := setup(t, one)
+		h.blocked(job, "web")
+		h.deployment(job, structs.DeploymentStatusFailed, func(d *structs.Deployment) {
+			d.TaskGroups["web"].DesiredCanaries = 1
+		})
+		check(t, h, KindBlockedGroup, text)
+	})
+
+	// Nor does the simulation know what the scheduler places for such a job.
+	t.Run("a sysbatch job", func(t *testing.T) {
+		h, job := setup(t, one, func(j *structs.Job) { j.Type = structs.JobTypeSysBatch })
+		h.blocked(job, "web")
+		check(t, h, KindBlockedGroup, text)
+	})
+
 	t.Run("an evaluation that is not blocked any more", func(t *testing.T) {
 		h, job := setup(t)
 		e, err := h.store.EvalByID(nil, h.blocked(job, "web"))

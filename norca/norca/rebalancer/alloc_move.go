@@ -264,11 +264,11 @@ func (m *allocMove) unplaceable(placeErr error) (Refusal, error) {
 			m.jobName(), m.job.Version)}, nil
 	}
 
-	blocked, err := m.b.blockedGroups(m.alloc.Namespace, m.alloc.JobID)
+	id, err := m.b.blockedGroup(m.alloc.Namespace, m.alloc.JobID, m.alloc.TaskGroup)
 	if err != nil {
 		return Refusal{}, err
 	}
-	if id, ok := blocked[m.alloc.TaskGroup]; ok {
+	if id != "" {
 		return Refusal{KindBlockedGroup, fmt.Sprintf(
 			"evaluation %s is blocked for group %s of job %s: the scheduler would stop the allocation and not try its replacement",
 			id, m.alloc.TaskGroup, m.jobName())}, nil
@@ -277,9 +277,10 @@ func (m *allocMove) unplaceable(placeErr error) (Refusal, error) {
 }
 
 // blockedGroups returns the groups of the job that a blocked evaluation could not
-// place, with the ID of the newest such evaluation. An evaluation places a group
-// until its first failure, so the one that moves an allocation of such a group
-// stops it and does not try its replacement.
+// place when it was created, with the ID of the newest such evaluation. They may
+// have all their allocations since: an evaluation that places some of its groups
+// and is blocked for the others keeps the groups it had at first
+// (viewBuilder.blockedGroup).
 func blockedGroups(s StateReader, namespace, jobID string) (map[string]string, error) {
 	evals, err := s.EvalsByJob(nil, namespace, jobID)
 	if err != nil {

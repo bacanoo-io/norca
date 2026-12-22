@@ -775,6 +775,19 @@ func (c *ctlHarness) schedule(job *structs.Job, trigger string) {
 	must.NoError(c.t, h.Process(scheduler.NewServiceScheduler, e))
 }
 
+// reblock runs the service scheduler over the only blocked evaluation of job
+// again, as after a change of the capacity.
+func (c *ctlHarness) reblock(job *structs.Job) {
+	c.t.Helper()
+	evals, err := c.store.EvalsByJob(nil, job.Namespace, job.ID)
+	must.NoError(c.t, err)
+	evals = slices.DeleteFunc(evals, func(e *structs.Evaluation) bool { return e.Status != structs.EvalStatusBlocked })
+	must.Len(c.t, 1, evals)
+	h := scheduler.NewHarnessWithState(c.t, c.store)
+	h.Planner = &schedulerPlanner{c: c}
+	must.NoError(c.t, h.Process(scheduler.NewServiceScheduler, evals[0].Copy()))
+}
+
 // migrate marks allocations of job as the drainer does and runs the scheduler.
 func (c *ctlHarness) migrate(job *structs.Job, names ...string) {
 	c.t.Helper()
@@ -950,6 +963,76 @@ func TestReconcile_BlockedGroupNotStopped(t *testing.T) {
 	must.NoError(t, err)
 	must.Len(t, 1, allocs, must.Sprint("no replacement"))
 	must.Eq(t, structs.AllocDesiredStatusStop, allocs[0].DesiredStatus)
+}
+
+// TestBlockedGroup_PlacedSince checks that an allocation can leave its node when
+// its group was blocked and has its allocations since. The evaluation blocks two
+// groups. When it runs again it places web and is blocked for big still, and the
+// state keeps the groups it had at first.
+func TestBlockedGroup_PlacedSince(t *testing.T) {
+	ci.Parallel(t)
+
+	setup := func(t *testing.T) (c *ctlHarness, web *structs.Allocation) {
+		c = newCtlHarness(t)
+		c.addNodes("n", "default", "dc1", 3)
+		job := c.addJob("app", func(j *structs.Job) {
+			j.Update = structs.UpdateStrategy{}
+			web := j.TaskGroups[0]
+			web.Update, web.Count = nil, 1
+			web.Tasks[0].Resources.CPU, web.Tasks[0].Resources.MemoryMB = 1000, 500
+			big := web.Copy()
+			big.Name = "big"
+			big.Tasks[0].Resources.CPU = 100_000
+			j.TaskGroups = append(j.TaskGroups, big)
+		})
+		other, filler := c.addJob("other"), c.addJob("filler")
+		c.addAlloc("n-a2", "n-2", other, allocRes(1700, 3400))
+		c.addAlloc("n-a3", "n-3", other, allocRes(1700, 3400))
+		c.addAlloc("f-1", "n-1", filler, allocRes(3500, 100))
+		c.addAlloc("f-2", "n-2", filler, allocRes(2000, 100))
+		c.addAlloc("f-3", "n-3", filler, allocRes(2000, 100))
+		c.schedule(job, structs.EvalTriggerJobRegister)
+		must.Eq(t, []string{"big", "web"}, c.blockedGroups(job, viewNow))
+
+		c.endAlloc("f-1")
+		c.reblock(job)
+		must.Eq(t, []string{"big", "web"}, c.blockedGroups(job, viewNow))
+		allocs, err := c.store.AllocsByJob(nil, job.Namespace, job.ID, true)
+		must.NoError(t, err)
+		must.Len(t, 1, allocs)
+		must.Eq(t, uid("n-1"), allocs[0].NodeID)
+
+		c.endAlloc("f-2")
+		c.endAlloc("f-3")
+		c.advance(time.Hour)
+		return c, allocs[0]
+	}
+
+	t.Run("a pass", func(t *testing.T) {
+		c, _ := setup(t)
+		c.start()
+		st := c.pass()
+		starts := c.applier.CallsOf("StartDrain")
+		must.Len(t, 1, starts, must.Sprintf("skips: %+v", st.Skips))
+		must.Eq(t, uid("n-1"), starts[0].NodeID)
+	})
+
+	t.Run("a manual move of the node", func(t *testing.T) {
+		c, _ := setup(t)
+		c.leader()
+		res := c.move("n-1")
+		must.True(t, res.Started, must.Sprint(res.Refusal))
+	})
+
+	t.Run("a move of the allocation", func(t *testing.T) {
+		c, web := setup(t)
+		snap, err := c.store.Snapshot()
+		must.NoError(t, err)
+		res, target, err := PlanAllocMove(hclog.NewNullLogger(), snap, &structs.AllocMoveRequest{AllocID: web.ID})
+		must.NoError(t, err)
+		must.Eq(t, "", res.Refusal)
+		must.NotNil(t, target)
+	})
 }
 
 func TestReconcile_CancelOnTimeout(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler"
+	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-memdb"
 )
 
@@ -216,6 +217,7 @@ func newViewBuilder(s StateReader, cfg *Config, now time.Time) *viewBuilder {
 		deployments: map[[2]string]*structs.Deployment{},
 		volumes:     map[[2]string]*structs.CSIVolume{},
 		blocked:     map[[2]string]map[string]string{},
+		misses:      map[[3]string]bool{},
 		spread:      map[string]bool{},
 	}
 }
@@ -235,6 +237,7 @@ type viewBuilder struct {
 	deployments map[[2]string]*structs.Deployment
 	volumes     map[[2]string]*structs.CSIVolume
 	blocked     map[[2]string]map[string]string // blockedGroups by job
+	misses      map[[3]string]bool              // missesAlloc by job and group
 	spread      map[string]bool
 
 	sched      *structs.SchedulerConfiguration
@@ -581,10 +584,8 @@ func (b *viewBuilder) readNodeGroups() ([]nodeGroup, error) {
 // plugins included), give no reason. A CSI plugin of any other job moves and needs
 // the opt-in.
 //
-// A group that a blocked evaluation could not place keeps the node out: the
-// scheduler gives up on a group at its first failure, so it would stop the
-// allocation of the drain and not try its replacement, wherever that one fits.
-// The other groups of the job are placed as always.
+// A blocked group keeps the node out (blockedGroup). The other groups of the job
+// are placed as always.
 func (b *viewBuilder) notCandidate(n *Node) (SkipKind, string, error) {
 	if n.Raw.Meta[structs.NodeMetaRebalanceProtect] == "true" {
 		return KindProtected, reasonProtected, nil
@@ -604,11 +605,11 @@ func (b *viewBuilder) notCandidate(n *Node) (SkipKind, string, error) {
 		}
 	}
 	for _, a := range moving {
-		blocked, err := b.blockedGroups(a.Namespace, a.JobID)
+		blocked, err := b.blockedGroup(a.Namespace, a.JobID, a.Group)
 		if err != nil {
 			return "", "", err
 		}
-		if _, ok := blocked[a.Group]; ok {
+		if blocked != "" {
 			return KindBlockedGroup, fmt.Sprintf("group %s/%s/%s is blocked: its replacement would not be tried", a.Namespace, a.JobID, a.Group), nil
 		}
 	}
@@ -778,6 +779,63 @@ func (b *viewBuilder) blockedGroups(namespace, jobID string) (map[string]string,
 	}
 	b.blocked[key] = groups
 	return groups, nil
+}
+
+// blockedGroup returns the ID of the newest evaluation that is blocked for the
+// group, "" when the group is not blocked. An allocation of a blocked group must
+// stay where it is: the scheduler gives up on a group at its first failure, so it
+// would stop the allocation and not try its replacement, wherever that one fits.
+//
+// A group is blocked while it misses an allocation too: one that has all of them
+// was placed since the evaluation was created. When that is not known, the group
+// counts as blocked.
+func (b *viewBuilder) blockedGroup(namespace, jobID, group string) (string, error) {
+	groups, err := b.blockedGroups(namespace, jobID)
+	if err != nil {
+		return "", err
+	}
+	id := groups[group]
+	if id == "" {
+		return "", nil
+	}
+	key := [3]string{namespace, jobID, group}
+	misses, ok := b.misses[key]
+	if !ok {
+		if misses, err = b.missesAlloc(namespace, jobID, group); err != nil {
+			return "", err
+		}
+		b.misses[key] = misses
+	}
+	if !misses {
+		return "", nil
+	}
+	return id, nil
+}
+
+// missesAlloc returns whether the scheduler has an allocation of the group to
+// place, or may have: before it places the current version of the job, and for a
+// job that is gone or not a service or batch job, that is not known. It runs the
+// reconciler over all allocations of the job, about 0.1 ms for a small job and 9
+// ms for 1000 allocations of an older version. Nothing that is cheaper tells it
+// for sure: a failed allocation without a retry left, for one, is missing in the
+// count of the group, and the scheduler does not replace it.
+func (b *viewBuilder) missesAlloc(namespace, jobID, group string) (bool, error) {
+	job, err := b.job(namespace, jobID)
+	if err != nil {
+		return false, err
+	}
+	if job == nil || job.Type != structs.JobTypeService && job.Type != structs.JobTypeBatch {
+		return true, nil
+	}
+	_, err = scheduler.NewPlacementSim(hclog.NewNullLogger(), b.s).Group(namespace, jobID, group)
+	switch {
+	case err == nil, errors.Is(err, scheduler.ErrNotCurrentVersion):
+		return true, nil
+	case errors.Is(err, scheduler.ErrNoPlacement):
+		return false, nil
+	default:
+		return false, fmt.Errorf("rebalancer: simulating the group %s of job %s/%s: %w", group, namespace, jobID, err)
+	}
 }
 
 // volume returns the CSI volume, nil when it does not exist.
