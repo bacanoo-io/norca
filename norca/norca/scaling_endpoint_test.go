@@ -179,10 +179,6 @@ func TestScalingEndpoint_ListPolicies(t *testing.T) {
 
 	pols := []*structs.ScalingPolicy{j1polV, j1polH, j2polH}
 	s1.fsm.State().UpsertScalingPolicies(1000, pols)
-	for _, p := range pols {
-		p.ModifyIndex = 1000
-		p.CreateIndex = 1000
-	}
 
 	cases := []struct {
 		Label    string
