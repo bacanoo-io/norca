@@ -210,49 +210,6 @@ func OpenFindings() []Finding {
 			},
 		},
 		{
-			ID:    "SR5-007",
-			What:  "a scale down stops running allocations and keeps the places of failed ones",
-			Kinds: []string{"P9/restless", "P9/over"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				job := s.Job(v.Job)
-				if job == nil || perNode(job) {
-					return false
-				}
-				allocs, err := s.State.AllocsByJob(nil, v.Namespace, v.Job, true)
-				s.must(err)
-				return slices.ContainsFunc(job.TaskGroups, func(tg *structs.TaskGroup) bool {
-					failed, live := 0, 0
-					for _, a := range allocs {
-						switch {
-						case a.TaskGroup != tg.Name || a.ServerTerminalStatus():
-						case a.ClientStatus == structs.AllocClientStatusFailed && a.NextAllocation == "":
-							failed++
-						case !a.TerminalStatus():
-							live++
-						}
-					}
-					return failed > 0 && failed+live > tg.Count
-				})
-			},
-		},
-		{
-			ID:    "SR5-009",
-			What:  "a rescheduling is placed although the group has its count",
-			Kinds: []string{"P9/places", "P9/over", "P9/index", "P9/restless", "P4/score"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				if v.Rule == "P4" {
-					// The score is divided by the count, which is 0
-					return strings.Contains(v.Detail, "job-anti-affinity=-Inf")
-				}
-				// The replacement stays, so this looks at all of them
-				allocs, err := s.State.AllocsByJob(nil, v.Namespace, v.Job, true)
-				s.must(err)
-				return slices.ContainsFunc(allocs, func(a *structs.Allocation) bool {
-					return (v.Group == "" || a.TaskGroup == v.Group) && a.RescheduleTracker != nil && len(a.RescheduleTracker.Events) > 0
-				})
-			},
-		},
-		{
 			ID:    "N-A6",
 			What:  "a failed allocation that waits to be rescheduled counts as a neighbour in the plan that notes its evaluation",
 			Kinds: []string{"placement/neighbours", "placement/distinct"},

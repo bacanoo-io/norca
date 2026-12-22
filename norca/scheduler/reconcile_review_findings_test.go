@@ -228,7 +228,6 @@ func rvWaiting(job *structs.Job) *structs.Deployment {
 // run: the 2 that run are the 2 that are wanted, and nothing has to stop.
 func TestReconciler_Review_ScaleDownKeepsRunning(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-007", "a scale down stops a running allocation and keeps the place of a failed one")
 	job := rvJob(2, func(tg *structs.TaskGroup) { tg.ReschedulePolicy = &structs.ReschedulePolicy{} })
 	allocs := []*structs.Allocation{
 		rvAlloc(job, 0), rvAlloc(job, 1), rvAlloc(job, 2, rvFailedAt(time.Now().Add(-time.Hour))),
@@ -254,13 +253,58 @@ func TestReconciler_Review_ScaleDownWithLostStopsHighest(t *testing.T) {
 // of web[0] is placed and web[2] stops. 2 run in both cases.
 func TestReconciler_Review_RescheduleNotAboveCount(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-009", "a rescheduling is placed although the count is reached")
 	job := rvJob(2)
 	allocs := []*structs.Allocation{
 		rvAlloc(job, 0, rvFailedAt(time.Now().Add(-time.Hour))), rvAlloc(job, 1), rvAlloc(job, 2),
 	}
 	r := rvCase{job: job, allocs: allocs}.run(t)
 	must.Len(t, 2, rvRunning(rvApply(job, allocs, r)))
+}
+
+// Count 3 to 2. web[0] has just failed and waits for its delay, web[1] and
+// web[2] run. web[0] stops and does not wait any more: the plan has one change
+// of it.
+func TestReconciler_Review_ScaleDownStopsWaiting(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(2)
+	failed := rvAlloc(job, 0, rvFailedAt(time.Now()))
+	r := rvCase{job: job, allocs: []*structs.Allocation{failed, rvAlloc(job, 1), rvAlloc(job, 2)}}.run(t)
+	must.Eq(t, []int{0}, rvStopped(r))
+	must.MapLen(t, 0, r.attributeUpdates)
+	must.Len(t, 0, r.place)
+}
+
+// Count 3 to 2. The client of web[0] is disconnected and its delay is over,
+// web[1] and web[2] run. web[0] is neither replaced nor stopped: it waits for
+// its client.
+func TestReconciler_Review_UnknownNotReplacedAboveCount(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(2, rvMaxDisconnect(time.Hour))
+	unknown := rvAlloc(job, 0, rvUnknownSince(time.Now().Add(-time.Minute)))
+	r := rvCase{job: job, allocs: []*structs.Allocation{unknown, rvAlloc(job, 1), rvAlloc(job, 2)},
+		nodes: rvNodes(structs.NodeStatusDisconnected, unknown)}.run(t)
+	must.Len(t, 0, r.place)
+	must.Len(t, 0, r.stop)
+}
+
+// A version with a lower count waits for its approval. The failed allocation
+// that is due is rescheduled, and one that waits keeps its evaluation.
+func TestReconciler_Review_FailedAtGateIsKept(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	for _, failedAt := range []time.Time{now, now.Add(-time.Hour)} {
+		v1 := rvJob(3, rvUpdate(1, 0))
+		v2 := rvNext(v1, rvCount(2))
+		failed := rvAlloc(v1, 0, rvFailedAt(failedAt))
+		r := rvCase{job: v2, now: now, deployment: rvWaiting(v2),
+			allocs: []*structs.Allocation{failed, rvAlloc(v1, 1), rvAlloc(v1, 2)}}.run(t)
+		if failedAt.Equal(now) {
+			must.Len(t, 0, r.stop)
+			must.MapContainsKey(t, r.attributeUpdates, failed.ID)
+		} else {
+			must.Eq(t, []int{0}, rvPlaced(r))
+		}
+	}
 }
 
 // stop_after_client_disconnect = 90s and a kill timeout of 5 s: the client
