@@ -412,6 +412,8 @@ BUG FIXES:
 
 * scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
 
+* scheduler: When a job is purged and registered again, its allocations that failed before have no place in the new one. They counted for the group, so the new job ran with fewer allocations
+
 * scheduler: An allocation whose client is disconnected and that is rescheduled is not stopped while canaries wait for their promotion, a version waits for its approval or the deployment is paused. It could not go on when its client was back
 
 * scheduler: The return of a disconnected client is recorded also for an allocation above the lower count of a version that waits for its approval. The allocation counted as disconnected until then, and it was not replaced when it failed later

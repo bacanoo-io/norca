@@ -452,6 +452,16 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// evaluation runs and whatever version it is for.
 	stopping := all.filterByClientStop(a.taintedNodes, a.now, a.evalID)
 
+	// (Norca) What failed before the job was purged and registered again has no place
+	// in the new job. It is stopped, or the garbage collection would keep it. While
+	// the new job waits for its approval, the one before goes on.
+	if !a.batch && !a.gateHold {
+		before := all.filterByFailedBefore(a.job)
+		a.markStop(before, "", allocNotNeeded)
+		desiredChanges.Stop += uint64(len(before))
+		all = all.difference(before)
+	}
+
 	// Filter allocations that do not need to be considered because they are
 	// from an older job version and are terminal.
 	all, ignore := a.filterOldTerminalAllocs(all)

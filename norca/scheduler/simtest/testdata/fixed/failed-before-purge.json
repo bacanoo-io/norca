@@ -1,0 +1,14 @@
+{
+  "Seed": 36,
+  "Cluster": {},
+  "Events": [
+    {"Kind": "node-join", "Node": {"Name": "node1", "DC": "dc1", "Pool": "default", "CPU": 4000, "MemoryMB": 4096, "DiskMB": 10000}},
+    {"Kind": "job-register", "Job": {"Name": "job0", "Type": "service", "Priority": 50, "Pool": "default", "Groups": [
+      {"Name": "g1", "Count": 3, "Tasks": [{"Name": "main", "CPU": 100, "MemoryMB": 64}], "Reschedule": {"Off": true}}]}},
+    {"Kind": "clients", "Share": 100},
+    {"Kind": "alloc-fail", "Share": 50},
+    {"Kind": "job-stop", "Name": "job0", "Purge": true, "Hold": true},
+    {"Kind": "job-register", "Job": {"Name": "job0", "Type": "service", "Priority": 50, "Pool": "default", "Groups": [
+      {"Name": "g1", "Count": 3, "Tasks": [{"Name": "main", "CPU": 100, "MemoryMB": 64}], "Reschedule": {"Off": true}}]}}
+  ]
+}

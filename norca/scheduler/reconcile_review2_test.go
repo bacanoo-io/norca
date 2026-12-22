@@ -510,3 +510,51 @@ func TestReconciler_Review_UnknownRescheduledWhileDeploymentWaits(t *testing.T) 
 		})
 	}
 }
+
+// The job was purged and registered again. An allocation of the job before that gave up
+// has no place in the new one, whether it has attempts left or not. One of an earlier
+// version of the same registration keeps its place.
+func TestReconciler_Review_GaveUpBeforePurge(t *testing.T) {
+	ci.Parallel(t)
+	old := rvJob(3)
+	old.CreateIndex = 10
+	again := rvNext(old)
+	again.Version = 0
+	again.CreateIndex = 50
+	noAttempts := func(a *structs.Allocation) {
+		rvFailedAt(time.Now())(a)
+		a.Job = a.Job.Copy()
+		a.Job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{}
+	}
+	for name, failed := range map[string]*structs.Allocation{
+		"gave up": rvAlloc(old, 1, noAttempts),
+		"waits":   rvAlloc(old, 1, rvFailedAt(time.Now())),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := rvCase{job: again, allocs: []*structs.Allocation{failed}}.run(t)
+			must.Eq(t, []int{1}, rvStopped(r)) // or the garbage collection keeps it
+			must.Eq(t, []int{0, 1, 2}, rvPlaced(r))
+			for _, p := range r.place {
+				must.Nil(t, p.previousAlloc)
+			}
+			must.MapEmpty(t, r.desiredFollowupEvals)
+		})
+	}
+
+	// While the new job waits for its approval the one before goes on
+	r := rvCase{job: again, deployment: rvWaiting(again), allocs: append(rvAllocs(old, 1), rvAlloc(old, 1, rvFailedAt(time.Now().Add(-time.Hour))))}.run(t)
+	must.Eq(t, []int{1}, rvStopped(r))
+	must.Eq(t, []int{1}, rvPlaced(r))
+
+	next := rvNext(old)
+	r = rvCase{job: next, allocs: append(rvAllocs(old, 1), rvAlloc(old, 1, noAttempts))}.run(t)
+	must.Eq(t, []int{}, rvStopped(r))
+	must.Eq(t, []int{2}, rvPlaced(r))
+
+	// The client of a lost one may still run it, also after a purge
+	policy := rvStopAfter(time.Hour)
+	old, again = rvJob(1, policy), rvNext(rvJob(1, policy))
+	old.CreateIndex, again.CreateIndex, again.Version = 10, 50, 0
+	r = rvCase{job: again, allocs: []*structs.Allocation{rvAlloc(old, 0, rvStoppedLost(time.Now()))}}.run(t)
+	must.Eq(t, []int{}, rvPlaced(r))
+}

@@ -61,10 +61,14 @@ func succeeded(a *structs.Allocation) bool {
 // done returns how many allocations of the group are not live and need no
 // replacement: the work of a batch job that is done, and what failed as often
 // as the reschedule block of its version allows. One that gave up stays so in a
-// newer version with the same tasks, whatever that one allows, also when the job was purged in between.
+// newer version with the same tasks, whatever that one allows, but not in a job that
+// was registered after a purge.
 func (c *Cluster) done(job *structs.Job, tg *structs.TaskGroup) (finished, gaveUp int) {
 	for _, a := range c.Allocs {
 		if a.Namespace != job.Namespace || a.JobID != job.ID || a.TaskGroup != tg.Name {
+			continue
+		}
+		if a.Job.CreateIndex < job.CreateIndex {
 			continue
 		}
 		same := sameVersion(a, job)

@@ -313,6 +313,19 @@ func (a allocSet) filterByUnplaced(job *structs.Job, stopping allocSet) map[stri
 	return unplaced
 }
 
+// filterByFailedBefore returns the allocations of the set that failed and that belong
+// to a job with the same ID that was purged before job was registered (Norca).
+func (a allocSet) filterByFailedBefore(job *structs.Job) allocSet {
+	before := make(allocSet)
+	for id, alloc := range a {
+		if alloc.Job.CreateIndex < job.CreateIndex && !alloc.ServerTerminalStatus() &&
+			alloc.ClientStatus == structs.AllocClientStatusFailed {
+			before[id] = alloc
+		}
+	}
+	return before
+}
+
 // filterByIndexBelow returns the allocations of the set that have an index below
 // limit (Norca).
 func (a allocSet) filterByIndexBelow(limit int) allocSet {
