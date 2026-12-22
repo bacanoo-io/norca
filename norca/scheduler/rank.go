@@ -169,18 +169,12 @@ type BinPackIterator struct {
 
 // deviceAllocatorAfterPreemption returns a device allocator of node for a
 // task group that preempted allocations to get devices (Norca). It counts the
-// devices of the allocations left in proposed, the devices offered to the
-// tasks of the group already in total, and the devices offered to the current
-// task, so a later request of the group gets none of them again.
+// devices of the allocations left in proposed and the devices offered to the
+// group so far, so a later request of the group gets none of them again.
 func deviceAllocatorAfterPreemption(ctx Context, node *structs.Node, proposed []*structs.Allocation,
-	total *structs.AllocatedResources, offered []*structs.AllocatedDeviceResource) *deviceAllocator {
+	offered []*structs.AllocatedDeviceResource) *deviceAllocator {
 	devAllocator := newDeviceAllocator(ctx, node)
 	devAllocator.AddAllocs(proposed)
-	for _, tr := range total.Tasks {
-		for _, device := range tr.Devices {
-			devAllocator.AddReserved(device)
-		}
-	}
 	for _, device := range offered {
 		devAllocator.AddReserved(device)
 	}
@@ -271,9 +265,9 @@ OUTER:
 			continue
 		}
 
-		// Create a device allocator
-		devAllocator := newDeviceAllocator(iter.ctx, option.Node)
-		devAllocator.AddAllocs(proposed)
+		// The devices for the requests of the group, in the order of the tasks.
+		// They are assigned together, at the first task that asks for some.
+		var deviceOffers []deviceOffer
 
 		// Track the affinities of the devices
 		totalDeviceAffinityWeight := 0.0
@@ -449,57 +443,32 @@ OUTER:
 			}
 
 			// Check if we need to assign devices
-			for _, req := range task.Resources.Devices {
-				offers, sumAffinities, err := devAllocator.AssignDevices(req)
-				if offers == nil {
-					// If eviction is not enabled, mark this node as exhausted and continue
+			if len(task.Resources.Devices) > 0 && deviceOffers == nil {
+				offers, victims, err := iter.groupDevices(option.Node, preemptor, proposed)
+				if err != nil {
+					// Without eviction the node is exhausted
 					if !iter.evict {
 						iter.ctx.Metrics().ExhaustedNode(option.Node, fmt.Sprintf("devices: %s", err))
-						continue OUTER
 					}
-
-					// Attempt preemption
-					devicePreemptions := preemptor.choose(proposed, func() []*structs.Allocation {
-						return preemptor.PreemptForDevice(req, devAllocator)
-					})
-
-					if devicePreemptions == nil {
-						iter.ctx.Logger().Named("binpack").Debug("preemption not possible", "requested_device", req)
-						netIdx.Release()
-						continue OUTER
-					}
-					allocsToPreempt = append(allocsToPreempt, devicePreemptions...)
-
-					// First subtract out preempted allocations
-					proposed = structs.RemoveAllocs(proposed, allocsToPreempt)
-
-					// Reset the device allocator with new set of proposed
-					// allocs. (Norca) It replaces the allocator of the
-					// node for the rest of the group, and keeps the
-					// devices offered so far.
-					devAllocator = deviceAllocatorAfterPreemption(iter.ctx, option.Node,
-						proposed, total, taskResources.Devices)
-
-					// Try offer again
-					offers, sumAffinities, err = devAllocator.AssignDevices(req)
-					if offers == nil {
-						iter.ctx.Logger().Named("binpack").Debug("unexpected error, unable to create device offer after considering preemption", "error", err)
-						continue OUTER
-					}
+					netIdx.Release()
+					continue OUTER
 				}
-
+				deviceOffers = offers
+				allocsToPreempt = append(allocsToPreempt, victims...)
+				proposed = structs.RemoveAllocs(proposed, victims)
+			}
+			for _, req := range task.Resources.Devices {
 				// Store the resources: one per device model used
-				for _, offer := range offers {
-					devAllocator.AddReserved(offer)
-				}
-				taskResources.Devices = append(taskResources.Devices, offers...)
+				offer := deviceOffers[0]
+				deviceOffers = deviceOffers[1:]
+				taskResources.Devices = append(taskResources.Devices, offer.devices...)
 
 				// Add the scores
 				if len(req.Affinities) != 0 {
 					for _, a := range req.Affinities {
 						totalDeviceAffinityWeight += math.Abs(float64(a.Weight))
 					}
-					sumMatchingAffinities += sumAffinities
+					sumMatchingAffinities += offer.matchedWeights
 				}
 			}
 

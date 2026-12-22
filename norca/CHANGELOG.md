@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: The `device` requests of a task group are matched with the devices of a node together. Before, a request such as `gpu` could take the device that another request of the group needed (`nvidia/gpu/t4`), by chance, and the node counted as one without the devices. The same requests on the same node now also get the same devices each time.
+
 * scheduler: A preemption leaves the allocation that a required `colocate` rule of the job needs. Before, it could stop the only neighbour to place the job beside it; the servers refused that plan each time, and the evaluation failed. Now other allocations are stopped, or the job waits for room.
 
 * scheduler: Which allocations a preemption stops no longer depends on chance. Of several that cost the same (priority, resources), the newest one is stopped.

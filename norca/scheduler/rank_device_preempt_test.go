@@ -83,18 +83,14 @@ func TestDeviceAllocatorAfterPreemption(t *testing.T) {
 			if len(tc.proposed) > 0 {
 				proposed = append(proposed, gpuAlloc(node, 10, tc.proposed...))
 			}
-			total := &structs.AllocatedResources{Tasks: map[string]*structs.AllocatedTaskResources{}}
-			if len(tc.earlier) > 0 {
-				total.Tasks["first"] = &structs.AllocatedTaskResources{
-					Devices: []*structs.AllocatedDeviceResource{gpuOffer(tc.earlier...)},
+			var offered []*structs.AllocatedDeviceResource
+			for _, ids := range [][]string{tc.earlier, tc.current} {
+				if len(ids) > 0 {
+					offered = append(offered, gpuOffer(ids...))
 				}
 			}
-			var current []*structs.AllocatedDeviceResource
-			if len(tc.current) > 0 {
-				current = append(current, gpuOffer(tc.current...))
-			}
 
-			d := deviceAllocatorAfterPreemption(ctx, node, proposed, total, current)
+			d := deviceAllocatorAfterPreemption(ctx, node, proposed, offered)
 			inst := d.Devices[*gpuOffer().ID()]
 			if inst == nil {
 				t.Fatal("allocator has no instance of the node's GPU")

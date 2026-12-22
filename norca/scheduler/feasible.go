@@ -5,6 +5,7 @@
 package scheduler
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -1336,116 +1337,30 @@ func (c *DeviceChecker) Feasible(option *structs.Node) bool {
 	return false
 }
 
-// hasDevices reports whether the node has the devices of the task group.
-// When it does not, the reason is set if the node lacks them only because a
-// request without mixed_models is larger than any one model.
+// hasDevices reports whether the healthy devices of the node are enough for the
+// task group. When they are not, the reason is set if the node lacks them only
+// because a request without mixed_models is larger than any one model.
 func (c *DeviceChecker) hasDevices(option *structs.Node) (bool, string) {
 	if !c.requiresDevices {
 		return true, ""
 	}
 
-	// COMPAT(0.11): Remove in 0.11
-	// The node does not have the new resources object so it can not have any
-	// devices
-	if option.NodeResources == nil {
-		return false, ""
-	}
-
-	// Check if the node has any devices
-	nodeDevs := option.NodeResources.Devices
-	if len(nodeDevs) == 0 {
-		return false, ""
-	}
-
-	// Create a mapping of node devices to the remaining count
-	available := make(map[*structs.NodeDeviceResource]uint64, len(nodeDevs))
-	for _, d := range nodeDevs {
-		var healthy uint64 = 0
-		for _, instance := range d.Instances {
-			if instance.Healthy {
-				healthy++
-			}
-		}
-		if healthy != 0 {
-			available[d] = healthy
-		}
-	}
-
-	// Go through the required devices trying to find matches
-OUTER:
+	// The ranker assigns the devices in the same way, but without those in use
+	devices := newDeviceAllocator(c.ctx, option)
+	var asks []*structs.RequestedDevice
 	for _, req := range c.required {
-		// Determine how many there are to place
-		desiredCount := req.Count
-
-		// Go through the device resources and see if we have a match
-		for d, unused := range available {
-			if unused == 0 {
-				// Depleted
-				continue
-			}
-
-			// First check we have enough instances of the device since this is
-			// cheaper than checking the constraints
-			if unused < desiredCount {
-				continue
-			}
-
-			// Check the constraints
-			if nodeDeviceMatches(c.ctx, d, req) {
-				// Consume the instances
-				available[d] -= desiredCount
-
-				// Move on to the next request
-				continue OUTER
-			}
-		}
-
-		// No single model has enough: several may have together
-		if c.takeFromModels(available, nodeDevs, req) {
-			continue OUTER
-		}
-		if !req.MixedModels && c.modelsHave(available, req) >= desiredCount {
-			return false, fmt.Sprintf("%s: %q needs more instances than any one model has; %s",
-				FilterConstraintDevices, req.Name, mixedModelsHint)
-		}
-
-		// We couldn't match the request for the device
-		return false, ""
-	}
-
-	// Only satisfied if there are no more devices to place
-	return true, ""
-}
-
-// modelsHave returns the healthy instances left for a request in all the
-// models that match it.
-func (c *DeviceChecker) modelsHave(available map[*structs.NodeDeviceResource]uint64, req *structs.RequestedDevice) uint64 {
-	var total uint64
-	for d, unused := range available {
-		if unused != 0 && nodeDeviceMatches(c.ctx, d, req) {
-			total += unused
+		if req.Count > 0 {
+			asks = append(asks, req)
+		} else if len(devices.modelsFor(req)) == 0 {
+			return false, ""
 		}
 	}
-	return total
-}
-
-// takeFromModels takes the instances of a request with mixed_models from
-// several models, in the order of the node, if they have enough together.
-func (c *DeviceChecker) takeFromModels(available map[*structs.NodeDeviceResource]uint64, nodeDevs []*structs.NodeDeviceResource, req *structs.RequestedDevice) bool {
-	if !req.MixedModels || c.modelsHave(available, req) < req.Count {
-		return false
+	_, err := devices.AssignGroup(asks)
+	if mixed := (*needsMixedModelsError)(nil); errors.As(err, &mixed) {
+		return false, fmt.Sprintf("%s: %q needs more instances than any one model has; %s",
+			FilterConstraintDevices, mixed.ask.Name, mixedModelsHint)
 	}
-	need := req.Count
-	for _, d := range nodeDevs {
-		unused := available[d]
-		if need == 0 || unused == 0 || !nodeDeviceMatches(c.ctx, d, req) {
-			continue
-		}
-		take := min(need, unused)
-		available[d] -= take
-		need -= take
-	}
-	return true
+	return err == nil, ""
 }
 
 // nodeDeviceMatches checks if the device matches the request and its

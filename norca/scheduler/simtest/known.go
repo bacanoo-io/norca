@@ -85,27 +85,6 @@ func OpenFindings() []Finding {
 			},
 		},
 		{
-			ID:    "SR0-003",
-			What:  "devices are matched to requests one after the other in map order, so a match that exists may be missed",
-			Kinds: []string{check.RuleDeterministic, "P9/unplaced", "P9/outdated", "P9/restless", "P9/forgotten"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				job := s.Job(v.Job)
-				if job == nil {
-					return false
-				}
-				for _, tg := range job.TaskGroups {
-					requests := 0
-					for _, t := range tg.Tasks {
-						requests += len(t.Resources.Devices)
-					}
-					if v.Rule == check.RuleDeterministic && requests > 0 || requests > 1 && (tg.Name == v.Group || v.Check == "restless" && s.places(tg.Name)) {
-						return true
-					}
-				}
-				return false
-			},
-		},
-		{
 			ID:    "SR0-005",
 			What:  "a system job gets a blocked evaluation only for the first node that has no room for a group",
 			Kinds: []string{"P9/forgotten", "P9/unplaced", "P9/restless"},
