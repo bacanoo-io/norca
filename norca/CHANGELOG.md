@@ -102,6 +102,8 @@ BUG FIXES:
 
 * scheduler: A system or sysbatch job that a required `separate` or `colocate` rule keeps off a node waits for that node: it is placed there when the neighbour has gone or has come. Until then the node counts as a failed placement, with the rule as the reason. So `norca job run` ends with exit code 2, as for a node without room. Before, the node was left out as if a constraint refused it, and the job was not tried again.
 
+* cli: `norca job restart -reschedule` of a system job that cannot run on one of its nodes now goes on when the allocation of another node is replaced. Before, it took the failure of the first node for that of the replacement and stopped.
+
 * scheduler: A system job with reserved `cores` that a quota keeps off a node waits for the quota, as one without `cores` does. Before, it was shown as complete and was not tried again when the quota had room.
 
 * scheduler: A system or sysbatch job that finds no room on several nodes gets one blocked evaluation, with the failures on all of them. Before, it had one for each task group, with the failure on the first node only, and room on a node could go unnoticed when another group of the job is kept off nodes of the same class by a constraint.

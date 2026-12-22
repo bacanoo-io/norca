@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -992,7 +993,9 @@ func (c *JobRestartCommand) stopAlloc(alloc AllocationListStubWithJob) error {
 // have placement failures.
 //
 // Returns an error in errCh if anything goes wrong or if there are placement
-// failures for the allocation task group.
+// failures for the allocation task group. A system job may have a failure that stands,
+// on a node that cannot take the group now. For such a job only an allocation that is
+// not replaced after all its evaluations is a failure.
 func (c *JobRestartCommand) monitorPlacementFailures(
 	ctx context.Context,
 	alloc AllocationListStubWithJob,
@@ -1013,6 +1016,11 @@ func (c *JobRestartCommand) monitorPlacementFailures(
 			return
 		}
 
+		system := restartJobType(alloc.Job) == api.JobTypeSystem
+		undecided := system && slices.ContainsFunc(evals, func(eval *api.Evaluation) bool {
+			return eval.Status == api.EvalStatusPending
+		})
+
 		for _, eval := range evals {
 			select {
 			case <-ctx.Done():
@@ -1022,12 +1030,22 @@ func (c *JobRestartCommand) monitorPlacementFailures(
 
 			// Skip evaluations created before the allocation was stopped or
 			// that are not blocked.
-			if eval.CreateIndex < index || eval.Status != api.EvalStatusBlocked {
+			if eval.CreateIndex < index || eval.Status != api.EvalStatusBlocked || undecided {
 				continue
 			}
 
 			failures := eval.FailedTGAllocs[alloc.TaskGroup]
 			if failures != nil {
+				if system {
+					stopped, _, err := c.client.Allocations().Info(alloc.ID, nil)
+					if err != nil {
+						errCh <- fmt.Errorf("Failed to retrieve allocation %q: %w", limit(alloc.ID, c.length), err)
+						return
+					}
+					if stopped.NextAllocation != "" {
+						return // the failure is that of another node
+					}
+				}
 				errCh <- ErrJobRestartPlacementFailure{
 					EvalID:    limit(eval.ID, c.length),
 					TaskGroup: alloc.TaskGroup,

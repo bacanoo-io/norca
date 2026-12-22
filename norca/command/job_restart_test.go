@@ -751,6 +751,62 @@ func TestJobRestartCommand_Run_system_reschedule(t *testing.T) {
 	}
 }
 
+// TestJobRestartCommand_Run_system_standingFailure: a rule keeps the system job off one
+// node, which is a failed placement as long as it lasts. The allocation of the other
+// node is replaced, so its restart does not fail.
+func TestJobRestartCommand_Run_system_standingFailure(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, client, url := testServer(t, false, nil)
+	defer srv.Shutdown()
+	srvRPCAddr := srv.GetConfig().AdvertiseAddrs.RPC
+	testClient(t, "client1", newClientAgentConfigFunc("", "db", srvRPCAddr))
+	testClient(t, "client2", newClientAgentConfigFunc("", "", srvRPCAddr))
+	waitForNodes(t, client)
+
+	group := func() *api.TaskGroup {
+		return api.NewTaskGroup("group", 1).AddTask(
+			api.NewTask("task", "mock_driver").SetConfig("run_for", "10m").SetConfig("exit_code", 0))
+	}
+	run := func(job *api.Job) string {
+		_, _, err := client.Jobs().Register(job, nil)
+		must.NoError(t, err)
+		var id string
+		must.Wait(t, wait.InitialSuccess(
+			wait.BoolFunc(func() bool {
+				allocs, _, err := client.Jobs().Allocations(*job.ID, true, nil)
+				if err != nil || len(allocs) != 1 || allocs[0].ClientStatus != api.AllocClientStatusRunning {
+					return false
+				}
+				id = allocs[0].ID
+				return true
+			}),
+			wait.Timeout(time.Minute),
+			wait.Gap(100*time.Millisecond),
+		))
+		return id
+	}
+	run(api.NewServiceJob("db", "db", "global", 50).AddDatacenter("dc1").SetMeta("app", "db").
+		Constrain(api.NewConstraint("${node.class}", "=", "db")).AddTaskGroup(group()))
+	system := group()
+	system.Separate = []*api.AllocAffinity{{
+		Selector: map[string]string{"app": "db"}, Scope: "${node.unique.id}", Required: true}}
+	stopped := run(api.NewSystemJob("sys", "sys", "global", 50).AddDatacenter("dc1").AddTaskGroup(system))
+
+	ui := cli.NewMockUi()
+	cmd := &JobRestartCommand{Meta: Meta{Ui: ui}}
+	code := cmd.Run([]string{"-address", url, "-yes", "-reschedule", "sys"})
+	must.Zero(t, code, must.Sprintf("stdout: %s\nstderr: %s", ui.OutputWriter.String(), ui.ErrorWriter.String()))
+	waitAllocsRescheduled(t, client, map[string]bool{stopped: true})
+
+	// The other node gets a neighbour as well: now the replacement is what fails
+	run(api.NewServiceJob("db2", "db2", "global", 50).AddDatacenter("dc1").SetMeta("app", "db").
+		Constrain(api.NewConstraint("${node.class}", "!=", "db")).AddTaskGroup(group()))
+	code = cmd.Run([]string{"-address", url, "-yes", "-reschedule", "sys"})
+	must.One(t, code)
+	must.StrContains(t, ui.ErrorWriter.String(), "has placement failures")
+}
+
 func TestJobRestartCommand_Run_rescheduleNotSupported(t *testing.T) {
 	ci.Parallel(t)
 
