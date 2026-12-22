@@ -845,6 +845,83 @@ func TestJobRestartCommand_Run_system_staticPort(t *testing.T) {
 	waitAllocsRescheduled(t, client, map[string]bool{stopped: true})
 }
 
+// TestJobRestartCommand_Run_neverReplaced: while the stopped allocation ends, something
+// happens that keeps its replacement away for good. The command says so and ends.
+func TestJobRestartCommand_Run_neverReplaced(t *testing.T) {
+	ci.Parallel(t)
+	stop := func(t *testing.T, client *api.Client, _ string) {
+		_, _, err := client.Jobs().Deregister("test", false, nil)
+		must.NoError(t, err)
+	}
+	purge := func(t *testing.T, client *api.Client, _ string) {
+		_, _, err := client.Jobs().Deregister("test", true, nil)
+		must.NoError(t, err)
+	}
+	ineligible := func(t *testing.T, client *api.Client, node string) {
+		_, err := client.Nodes().ToggleEligibility(node, false, nil)
+		must.NoError(t, err)
+	}
+	for _, tc := range []struct {
+		name, jobType string
+		during        func(*testing.T, *api.Client, string)
+		want          string
+	}{
+		{"service job stopped", api.JobTypeService, stop, `Job "test" was stopped`},
+		{"service job purged", api.JobTypeService, purge, `Job "test" was stopped`},
+		{"system job stopped", api.JobTypeSystem, stop, `Job "test" was stopped`},
+		{"system job on an ineligible node", api.JobTypeSystem, ineligible, "is ineligible"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ci.Parallel(t)
+			srv, client, url := testServer(t, true, nil)
+			defer srv.Shutdown()
+			waitForNodes(t, client)
+
+			group := api.NewTaskGroup("group", 1).
+				AddTask(api.NewTask("task", "mock_driver").SetConfig("run_for", "10m").SetConfig("kill_after", "3s"))
+			job := api.NewServiceJob("test", "test", "global", 50)
+			job.Update = &api.UpdateStrategy{MaxParallel: pointer.Of(0)} // no deployment to wait for
+			if tc.jobType == api.JobTypeSystem {
+				group.Networks = []*api.NetworkResource{{ReservedPorts: []api.Port{{Label: "web", Value: 21345}}}}
+				job = api.NewSystemJob("test", "test", "global", 50)
+			}
+			_, _, err := client.Jobs().Register(job.AddDatacenter("dc1").AddTaskGroup(group), nil)
+			must.NoError(t, err)
+			find := func(check func(*api.AllocationListStub) bool) *api.AllocationListStub {
+				var found *api.AllocationListStub
+				must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+					allocs, _, err := client.Jobs().Allocations("test", true, nil)
+					must.NoError(t, err)
+					for _, a := range allocs {
+						if check(a) {
+							found = a
+							return true
+						}
+					}
+					return false
+				}), wait.Timeout(time.Minute), wait.Gap(50*time.Millisecond)))
+				return found
+			}
+			find(func(a *api.AllocationListStub) bool { return a.ClientStatus == api.AllocClientStatusRunning })
+
+			ui := cli.NewMockUi()
+			cmd := &JobRestartCommand{Meta: Meta{Ui: ui}}
+			codeCh := make(chan int, 1)
+			go func() { codeCh <- cmd.Run([]string{"-address", url, "-yes", "-reschedule", "test"}) }()
+			stopped := find(func(a *api.AllocationListStub) bool { return a.DesiredStatus == api.AllocDesiredStatusStop })
+			tc.during(t, client, stopped.NodeID)
+
+			select {
+			case code := <-codeCh:
+				must.One(t, code)
+				must.StrContains(t, ui.ErrorWriter.String(), tc.want)
+			case <-time.After(20 * time.Second):
+				t.Fatal("the command still waits")
+			}
+		})
+	}
+}
+
 func TestJobRestartCommand_Run_rescheduleNotSupported(t *testing.T) {
 	ci.Parallel(t)
 

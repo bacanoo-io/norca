@@ -73,6 +73,21 @@ func (e ErrJobRestartPlacementFailure) Is(err error) bool {
 	return ok
 }
 
+// ErrJobRestartJobStopped is an error that indicates that the job was stopped while the
+// command waited for a replacement.
+type ErrJobRestartJobStopped struct {
+	JobID string
+}
+
+func (e ErrJobRestartJobStopped) Error() string {
+	return fmt.Sprintf("Job %q was stopped, its allocations are not replaced", e.JobID)
+}
+
+func (e ErrJobRestartJobStopped) Is(err error) bool {
+	_, ok := err.(ErrJobRestartJobStopped)
+	return ok
+}
+
 // JobRestartCommand is the implementation for the command that restarts a job.
 type JobRestartCommand struct {
 	Meta
@@ -976,6 +991,7 @@ func (c *JobRestartCommand) stopAlloc(alloc AllocationListStubWithJob) error {
 		go c.monitorPlacementFailures(ctx, alloc, resp.LastIndex, errCh)
 	}
 	go c.monitorReplacementAlloc(ctx, alloc, errCh)
+	go c.monitorJobStop(ctx, alloc.JobID, errCh)
 
 	// This process may take a while, so ping user from time to time to
 	// indicate the command is still alive.
@@ -1054,8 +1070,9 @@ func (c *JobRestartCommand) monitorPlacementFailures(
 // allocation still has its ports or devices. So the one that counts starts after the
 // client reported the end of the allocation.
 //
-// Returns an error in errCh if anything goes wrong or if that evaluation has placement
-// failures for the allocation task group and did not replace the allocation.
+// Returns an error in errCh if anything goes wrong or if that evaluation did not replace
+// the allocation: with its placement failures for the allocation task group, or with what
+// is known of the node, when that takes no work or the job does not run there any more.
 func (c *JobRestartCommand) monitorSystemPlacement(
 	ctx context.Context,
 	alloc AllocationListStubWithJob,
@@ -1108,17 +1125,7 @@ func (c *JobRestartCommand) monitorSystemPlacement(
 			} else if done {
 				return
 			}
-			if failures := eval.FailedTGAllocs[alloc.TaskGroup]; failures != nil {
-				errCh <- ErrJobRestartPlacementFailure{
-					EvalID:    limit(eval.ID, c.length),
-					TaskGroup: alloc.TaskGroup,
-					Failures:  failures,
-				}
-				return
-			}
-			// The node takes no work now. The next failure is that of the
-			// allocation, which has ended.
-			c.monitorPlacementFailures(ctx, alloc, eval.ModifyIndex, errCh)
+			errCh <- c.notReplaced(ctx, alloc, eval)
 			return
 		}
 
@@ -1128,6 +1135,69 @@ func (c *JobRestartCommand) monitorSystemPlacement(
 			return
 		case <-time.After(time.Second):
 		}
+	}
+}
+
+// notReplaced returns the reason why the finished evaluation did not replace the
+// allocation of a system job.
+func (c *JobRestartCommand) notReplaced(ctx context.Context, alloc AllocationListStubWithJob, eval *api.Evaluation) error {
+	q := (&api.QueryOptions{}).WithContext(ctx)
+	if stopped, _, err := c.jobStopped(alloc.JobID, q); err == nil && stopped {
+		return ErrJobRestartJobStopped{JobID: alloc.JobID}
+	}
+
+	reason := ""
+	// The token may not be allowed to read the node
+	if node, _, err := c.client.Nodes().Info(alloc.NodeID, q); err == nil {
+		switch {
+		case node.Status != api.NodeStatusReady:
+			reason = fmt.Sprintf("node %q is %s", limit(alloc.NodeID, c.length), node.Status)
+		case node.SchedulingEligibility != api.NodeSchedulingEligible:
+			reason = fmt.Sprintf("node %q is %s", limit(alloc.NodeID, c.length), node.SchedulingEligibility)
+		}
+	}
+	if failures := eval.FailedTGAllocs[alloc.TaskGroup]; failures != nil && reason == "" {
+		return ErrJobRestartPlacementFailure{
+			EvalID:    limit(eval.ID, c.length),
+			TaskGroup: alloc.TaskGroup,
+			Failures:  failures,
+		}
+	}
+	if reason == "" {
+		reason = fmt.Sprintf("the job does not run group %q on node %q now", alloc.TaskGroup, limit(alloc.NodeID, c.length))
+	}
+	return fmt.Errorf("Allocation %q is not replaced: %s", limit(alloc.ID, c.length), reason)
+}
+
+// jobStopped returns whether the job is stopped or gone.
+func (c *JobRestartCommand) jobStopped(jobID string, q *api.QueryOptions) (bool, *api.QueryMeta, error) {
+	job, qm, err := c.client.Jobs().Info(jobID, q)
+	if isNotFound(err) {
+		return true, nil, nil
+	}
+	if err != nil {
+		return false, nil, err
+	}
+	return job.Stop != nil && *job.Stop, qm, nil
+}
+
+// monitorJobStop returns an error in errCh when the job is stopped: an allocation that is
+// not replaced by then never is.
+func (c *JobRestartCommand) monitorJobStop(ctx context.Context, jobID string, errCh chan<- error) {
+	q := (&api.QueryOptions{}).WithContext(ctx)
+	for {
+		stopped, qm, err := c.jobStopped(jobID, q)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case stopped:
+			errCh <- ErrJobRestartJobStopped{JobID: jobID}
+			return
+		case err != nil:
+			errCh <- fmt.Errorf("Failed to retrieve job %q: %w", jobID, err)
+			return
+		}
+		q.WaitIndex = qm.LastIndex
 	}
 }
 
@@ -1252,7 +1322,7 @@ func (c *JobRestartCommand) isErrorRecoverable(err error) bool {
 		return true
 	}
 
-	if errors.Is(err, ErrJobRestartPlacementFailure{}) {
+	if errors.Is(err, ErrJobRestartPlacementFailure{}) || errors.Is(err, ErrJobRestartJobStopped{}) {
 		return false
 	}
 
