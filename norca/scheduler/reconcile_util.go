@@ -332,6 +332,14 @@ func (a allocSet) filterByTainted(taintedNodes map[string]*structs.Node, serverS
 			}
 		}
 
+		// (Norca) One that the servers have stopped while its client was
+		// disconnected is not stopped again: the client learns it when it is
+		// back. Until it reports, there is nothing left to do.
+		if reconnect && alloc.ServerTerminalStatus() {
+			ignore[alloc.ID] = alloc
+			continue
+		}
+
 		// Failed allocs that need to be reconnected must be added to
 		// reconnecting so that they can be handled as a failed reconnect.
 		if supportsDisconnectedClients &&
@@ -361,7 +369,9 @@ func (a allocSet) filterByTainted(taintedNodes map[string]*structs.Node, serverS
 						continue
 					}
 					// Filter pending allocs on a node that is disconnected to be marked as lost.
-					if alloc.ClientStatus == structs.AllocClientStatusPending {
+					// (Norca) Not those that are stopped: they have
+					// no place in the group that one would take.
+					if alloc.ClientStatus == structs.AllocClientStatusPending && !alloc.ServerTerminalStatus() {
 						lost[alloc.ID] = alloc
 						continue
 					}

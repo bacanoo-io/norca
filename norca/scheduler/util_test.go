@@ -1421,7 +1421,7 @@ func TestUtil_UpdateNonTerminalAllocsToLost(t *testing.T) {
 	}
 	tainted := map[string]*structs.Node{node.ID: node}
 
-	updateNonTerminalAllocsToLost(&plan, tainted, allocs)
+	updateNonTerminalAllocsToLost(&plan, tainted, allocs, time.Now())
 
 	allocsLost := make([]string, 0, 2)
 	for _, alloc := range plan.NodeUpdate[node.ID] {
@@ -1435,7 +1435,7 @@ func TestUtil_UpdateNonTerminalAllocsToLost(t *testing.T) {
 		NodeUpdate: make(map[string][]*structs.Allocation),
 	}
 	node.Status = structs.NodeStatusReady
-	updateNonTerminalAllocsToLost(&plan, tainted, allocs)
+	updateNonTerminalAllocsToLost(&plan, tainted, allocs, time.Now())
 
 	allocsLost = make([]string, 0, 2)
 	for _, alloc := range plan.NodeUpdate[node.ID] {

@@ -293,7 +293,7 @@ func (s *SystemScheduler) computeJobAllocs() error {
 
 	// Update the allocations which are in pending/running state on tainted
 	// nodes to lost.
-	updateNonTerminalAllocsToLost(s.plan, tainted, allocs)
+	updateNonTerminalAllocsToLost(s.plan, tainted, allocs, time.Time{})
 
 	// Split out terminal allocations
 	live, term := structs.SplitTerminalAllocs(allocs)

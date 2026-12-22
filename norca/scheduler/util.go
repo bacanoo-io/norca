@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/rand"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -948,10 +949,11 @@ func (c planChanges) adjustQueuedAllocations(logger log.Logger, result *structs.
 	}
 }
 
-// updateNonTerminalAllocsToLost updates the allocations which are in pending/running state
-// on tainted node to lost, but only for allocs already DesiredStatus stop or evict.
-// On a disconnected node those with max_client_disconnect stay as they are.
-func updateNonTerminalAllocsToLost(plan *structs.Plan, tainted map[string]*structs.Node, allocs []*structs.Allocation) {
+// updateNonTerminalAllocsToLost updates the allocations which are in
+// pending/running/unknown state on tainted node to lost, but only for allocs
+// already DesiredStatus stop or evict. On a disconnected node those that ran with
+// max_client_disconnect stay as they are until that time is over at now.
+func updateNonTerminalAllocsToLost(plan *structs.Plan, tainted map[string]*structs.Node, allocs []*structs.Allocation, now time.Time) {
 	for _, alloc := range allocs {
 		node, ok := tainted[alloc.NodeID]
 		if !ok {
@@ -960,9 +962,10 @@ func updateNonTerminalAllocsToLost(plan *structs.Plan, tainted map[string]*struc
 
 		// Only handle down nodes or nodes that are gone (node == nil), and
 		// (Norca) disconnected ones, which are like down for an allocation
-		// that does not wait for its client
+		// that does not wait for its client, or that did not run yet
+		waits := alloc.SupportsDisconnectedClients(true) && alloc.ClientStatus != structs.AllocClientStatusPending && !alloc.Expired(now)
 		if node != nil && node.Status != structs.NodeStatusDown &&
-			(node.Status != structs.NodeStatusDisconnected || alloc.SupportsDisconnectedClients(true)) {
+			(node.Status != structs.NodeStatusDisconnected || waits) {
 			continue
 		}
 
@@ -970,7 +973,8 @@ func updateNonTerminalAllocsToLost(plan *structs.Plan, tainted map[string]*struc
 		if (alloc.DesiredStatus == structs.AllocDesiredStatusStop ||
 			alloc.DesiredStatus == structs.AllocDesiredStatusEvict) &&
 			(alloc.ClientStatus == structs.AllocClientStatusRunning ||
-				alloc.ClientStatus == structs.AllocClientStatusPending) {
+				alloc.ClientStatus == structs.AllocClientStatusPending ||
+				alloc.ClientStatus == structs.AllocClientStatusUnknown) {
 			plan.AppendStoppedAlloc(alloc, allocLost, structs.AllocClientStatusLost, "")
 		}
 	}

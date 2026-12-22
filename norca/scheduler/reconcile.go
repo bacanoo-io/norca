@@ -456,6 +456,8 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	// the replacement has its place in the group.
 	replaced := untainted.filterByReplacedUnknown(all)
 	untainted = untainted.difference(replaced)
+	// One whose time is over is lost, but its replacement stays the only one.
+	replacedLost := lost.filterByReplacedUnknown(all)
 	canaries = canaries.difference(replaced)
 	desiredChanges.Ignore += uint64(len(replaced))
 
@@ -542,7 +544,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	// Create a structure for choosing names. Seed with the taken names
 	// which is the union of untainted, rescheduled, allocs on migrating
 	// nodes, and allocs on down nodes (includes canaries)
-	nameIndex := newAllocNameIndex(a.jobID, groupName, tg.Count, untainted.union(migrate, rescheduleNow, lost))
+	nameIndex := newAllocNameIndex(a.jobID, groupName, tg.Count, untainted.union(migrate, rescheduleNow, lost.difference(replacedLost)))
 	a.result.taskGroupAllocNameIndexes[groupName] = nameIndex
 
 	// Stop any unneeded allocations and update the untainted set to not
@@ -600,7 +602,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	// * An alloc was lost
 	var place []allocPlaceResult
 	if !holdPlacements {
-		place = a.computePlacements(tg, nameIndex, untainted, migrate, rescheduleNow, lost, isCanarying)
+		place = a.computePlacements(tg, nameIndex, untainted, migrate, rescheduleNow, lost.difference(replacedLost), isCanarying)
 		if a.gateHold {
 			keepPreviousVersions(place)
 		}

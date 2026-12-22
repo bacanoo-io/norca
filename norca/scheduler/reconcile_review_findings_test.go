@@ -972,3 +972,87 @@ func TestServiceSched_Review_StoppedOnDisconnectedNodeIsLost(t *testing.T) {
 		must.Eq(t, 1, stops, must.Sprintf("group removed: %t", removed))
 	}
 }
+
+// The servers stopped web[0] while its client was disconnected, and web[1] runs
+// in its place. The client is back and has not reported yet: web[0] is not
+// stopped again.
+func TestReconciler_Review_StoppedUnknownIsNotStoppedAgain(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(1, rvMaxDisconnect(time.Hour))
+	stopped := rvAlloc(job, 0, rvUnknownSince(time.Now()), func(a *structs.Allocation) {
+		a.DesiredStatus = structs.AllocDesiredStatusStop
+	})
+	c := rvCase{job: job, allocs: []*structs.Allocation{stopped, rvAlloc(job, 0)}}
+	r := c.run(t)
+	must.Len(t, 0, r.stop)
+	must.Eq(t, 0, r.desiredTGUpdates["web"].Stop)
+	c.nodes = rvNodes(structs.NodeStatusDisconnected, stopped)
+	must.Len(t, 0, c.run(t).stop)
+	stopped.DesiredTransition.Migrate = pointer.Of(true)
+	c.now = time.Now().Add(2 * time.Hour)
+	must.Len(t, 0, c.run(t).stop)
+}
+
+// The servers stopped an allocation of a disconnected client. It becomes lost
+// when max_client_disconnect is over or its node goes down, and is not replaced.
+func TestServiceSched_Review_StoppedUnknownBecomesLost(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		status string
+		since  time.Duration
+		want   string
+	}{
+		{structs.NodeStatusDisconnected, time.Minute, structs.AllocClientStatusUnknown},
+		{structs.NodeStatusDisconnected, 2 * time.Hour, structs.AllocClientStatusLost},
+		{structs.NodeStatusDown, time.Minute, structs.AllocClientStatusLost},
+	} {
+		h, nodes, job := rvHarness(t, 2, rvJob(1, rvMaxDisconnect(time.Hour)))
+		stopped, runs := rvAlloc(job, 0, rvUnknownSince(time.Now().Add(-tc.since))), rvAlloc(job, 0)
+		stopped.DesiredStatus = structs.AllocDesiredStatusStop
+		stopped.NodeID, runs.NodeID = nodes[0].ID, nodes[1].ID
+		rvUpsert(t, h, stopped, runs)
+		must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[0].ID,
+			tc.status, time.Now().UnixNano(), nil))
+		replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
+		stored, err := h.State.AllocByID(nil, stopped.ID)
+		must.NoError(t, err)
+		must.Eq(t, tc.want, stored.ClientStatus, must.Sprintf("%s for %s", tc.status, tc.since))
+		must.Eq(t, []int{0}, rvLive(t, h, job)[job.Version])
+	}
+}
+
+// max_client_disconnect of web[0] is over, and its replacement runs. web[1] is
+// missing: that one is placed, not a second replacement of web[0].
+func TestReconciler_Review_ExpiredIsNotReplacedAgain(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(2, rvMaxDisconnect(time.Hour))
+	expired, replacement := rvAlloc(job, 0, rvUnknownSince(time.Now().Add(-2*time.Hour))), rvAlloc(job, 0)
+	rvReplacedBy(expired, replacement)
+	r := rvCase{job: job, allocs: []*structs.Allocation{expired, replacement},
+		nodes: rvNodes(structs.NodeStatusDisconnected, expired)}.run(t)
+	must.Eq(t, []int{0}, rvStopped(r))
+	must.Eq(t, []int{1}, rvPlaced(r))
+}
+
+// web[0] and web[1] are lost with their node, and an older web[1] there was
+// stopped before its client had started it. web[0] and web[1] are replaced, not
+// the older one.
+func TestServiceSched_Review_StoppedPendingIsNotReplaced(t *testing.T) {
+	ci.Parallel(t)
+	h, nodes, job := rvHarness(t, 2, rvJob(3, rvMaxDisconnect(time.Hour)))
+	pending := func(a *structs.Allocation) { a.ClientStatus = structs.AllocClientStatusPending }
+	stopped := rvAlloc(job, 1, pending, func(a *structs.Allocation) { a.DesiredStatus = structs.AllocDesiredStatusStop })
+	allocs := []*structs.Allocation{rvAlloc(job, 0, pending), stopped, rvAlloc(job, 1, pending), rvAlloc(job, 2)}
+	for i, a := range allocs {
+		a.NodeID = nodes[i/3].ID
+	}
+	rvUpsert(t, h, allocs...)
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[0].ID,
+		structs.NodeStatusDisconnected, time.Now().UnixNano(), nil))
+	replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
+	must.Eq(t, []int{0, 1, 2}, rvLive(t, h, job)[job.Version])
+	stored, err := h.State.AllocByID(nil, stopped.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.AllocClientStatusLost, stored.ClientStatus)
+	must.Eq(t, "", stored.NextAllocation)
+}

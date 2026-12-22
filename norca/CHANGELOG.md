@@ -360,6 +360,8 @@ BUG FIXES:
 
 * scheduler: The replacement of a lost allocation waits for the whole time of `stop_after_client_disconnect` and the kill timeout. Any other evaluation of the job, or a new version of it, ended the wait, and two allocations could use an external resource at the same time. What failed in the group meanwhile keeps its reschedule attempts.
 
+* scheduler: An allocation that was stopped while its client was disconnected is not stopped again, or replaced, when `max_client_disconnect` is over or the client comes back. It is marked lost then.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.
