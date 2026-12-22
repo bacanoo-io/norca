@@ -1417,6 +1417,9 @@ func offerKey(node *structs.Node) string {
 
 func (c *DeviceChecker) Feasible(option *structs.Node) bool {
 	ok, reason := c.hasDevices(option)
+	if c.requiresDevices {
+		c.ctx.Eligibility().SetDevices(ok, c.group.Name, option.ComputedClass)
+	}
 	if ok {
 		return true
 	}

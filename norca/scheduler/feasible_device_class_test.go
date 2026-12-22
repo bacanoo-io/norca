@@ -100,3 +100,91 @@ func TestDevices_NodesOfOneClass(t *testing.T) {
 		}
 	}
 }
+
+// TestDevices_ShortClasses: the blocked evaluation names the classes whose nodes
+// have too few healthy devices, in use or not. Only those: an allocation that
+// ends on a node of another class can make room.
+func TestDevices_ShortClasses(t *testing.T) {
+	ci.Parallel(t)
+
+	// A node has gpus devices, broken of them unhealthy; full is one whose
+	// devices are all in use.
+	type node struct {
+		gpus, broken int
+		full         bool
+	}
+	group := func(gpus uint64, cpu int) *structs.TaskGroup {
+		tg := mock.Job().TaskGroups[0]
+		tg.Count, tg.Networks = 1, nil
+		tg.Tasks[0].Resources = &structs.Resources{CPU: cpu, MemoryMB: 64}
+		if gpus > 0 {
+			tg.Tasks[0].Resources.Devices = []*structs.RequestedDevice{{Name: "gpu", Count: gpus}}
+		}
+		return tg
+	}
+	for _, tc := range []struct {
+		name   string
+		nodes  []node
+		groups []*structs.TaskGroup
+		escape bool
+		short  bool
+	}{
+		{name: "too few", nodes: []node{{gpus: 4}, {gpus: 6}}, groups: []*structs.TaskGroup{group(8, 100)}, short: true},
+		{name: "too few healthy ones", nodes: []node{{gpus: 8, broken: 1}}, groups: []*structs.TaskGroup{group(8, 100)}, short: true},
+		{name: "one node is full", nodes: []node{{gpus: 4}, {gpus: 8, full: true}}, groups: []*structs.TaskGroup{group(8, 100)}},
+		{name: "another group waits for room", nodes: []node{{gpus: 4}}, groups: []*structs.TaskGroup{group(8, 100), group(0, 50000)}},
+		{name: "another group too", nodes: []node{{gpus: 4}}, groups: []*structs.TaskGroup{group(8, 100), group(5, 100)}, short: true},
+		{name: "the class says nothing", nodes: []node{{gpus: 4}}, groups: []*structs.TaskGroup{group(8, 100)}, escape: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHarness(t)
+			class := ""
+			for _, n := range tc.nodes {
+				stored := modelNode("a", n.gpus)
+				device := stored.NodeResources.Devices[0]
+				for _, instance := range device.Instances[:n.broken] {
+					instance.Healthy = false
+				}
+				must.NoError(t, stored.ComputeClass())
+				must.True(t, class == "" || class == stored.ComputedClass, must.Sprint("the nodes share no class"))
+				class = stored.ComputedClass
+				must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), stored))
+				if !n.full {
+					continue
+				}
+				used := &structs.AllocatedDeviceResource{Vendor: device.Vendor, Type: device.Type, Name: device.Name}
+				for _, instance := range device.Instances {
+					used.DeviceIDs = append(used.DeviceIDs, instance.ID)
+				}
+				alloc := runningAlloc(stored, mock.Job(), 50, 100)
+				alloc.AllocatedResources.Tasks["web"].Devices = []*structs.AllocatedDeviceResource{used}
+				must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{alloc}))
+			}
+
+			job := mock.Job()
+			job.Constraints, job.TaskGroups = nil, nil
+			if tc.escape {
+				job.Constraints = []*structs.Constraint{{LTarget: "${node.unique.name}", Operand: "!=", RTarget: "nobody"}}
+			}
+			for i, tg := range tc.groups {
+				tg = tg.Copy()
+				tg.Name = string(rune('a' + i))
+				job.TaskGroups = append(job.TaskGroups, tg)
+			}
+			must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+			eval := &structs.Evaluation{
+				ID: uuid.Generate(), Namespace: job.Namespace, JobID: job.ID, Type: job.Type, Priority: job.Priority,
+				TriggeredBy: structs.EvalTriggerJobRegister, Status: structs.EvalStatusPending,
+			}
+			must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+			must.NoError(t, h.Process(NewServiceScheduler, eval))
+
+			var want []string
+			if tc.short {
+				want = []string{class}
+			}
+			must.Len(t, 1, h.CreateEvals)
+			must.Eq(t, want, h.CreateEvals[0].DeviceShortClasses)
+		})
+	}
+}

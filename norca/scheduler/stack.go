@@ -235,6 +235,9 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 func (s *GenericStack) selectFiltered(tg *structs.TaskGroup, options *SelectOptions) *RankedNode {
 	originalNodes := s.source.nodes
 	admitted, excluded := splitNodes(originalNodes, options.NodeFilter)
+	if len(excluded) > 0 {
+		s.ctx.Eligibility().SetNodesLeftOut()
+	}
 	preferred, _ := splitNodes(options.PreferredNodes, options.NodeFilter)
 
 	optionsNew := *options

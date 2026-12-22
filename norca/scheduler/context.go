@@ -278,6 +278,14 @@ type EvalEligibility struct {
 	// quotaReached marks that the quota limit has been reached for the given
 	// quota
 	quotaReached string
+
+	// deviceShort tells by task group and computed node class whether all the
+	// nodes seen of the class had too few healthy devices for the group.
+	deviceShort map[string]map[string]bool
+
+	// nodesLeftOut marks that a placement was not tried on all nodes, for a
+	// reason that has nothing to do with their class.
+	nodesLeftOut bool
 }
 
 // NewEvalEligibility returns an eligibility tracker for the context of an evaluation.
@@ -286,6 +294,7 @@ func NewEvalEligibility() *EvalEligibility {
 		job:                  make(map[string]ComputedClassFeasibility),
 		taskGroups:           make(map[string]map[string]ComputedClassFeasibility),
 		tgEscapedConstraints: make(map[string]bool),
+		deviceShort:          make(map[string]map[string]bool),
 	}
 }
 
@@ -361,6 +370,47 @@ func (e *EvalEligibility) GetClasses() map[string]bool {
 	}
 
 	return elig
+}
+
+// SetDevices records whether a node of the class has enough healthy devices for
+// the task group.
+func (e *EvalEligibility) SetDevices(enough bool, tg, class string) {
+	classes, ok := e.deviceShort[tg]
+	if !ok {
+		classes = make(map[string]bool)
+		e.deviceShort[tg] = classes
+	}
+	if short, seen := classes[class]; !seen || short {
+		classes[class] = !enough
+	}
+}
+
+// SetNodesLeftOut records that a placement was tried on a part of the nodes only.
+func (e *EvalEligibility) SetNodesLeftOut() {
+	e.nodesLeftOut = true
+}
+
+// DeviceShortClasses returns the eligible classes of which no node seen had enough
+// healthy devices, for any of the task groups the class is eligible for.
+func (e *EvalEligibility) DeviceShortClasses() []string {
+	if len(e.deviceShort) == 0 || e.nodesLeftOut || e.HasEscaped() {
+		return nil
+	}
+	var short []string
+CLASSES:
+	for class, eligible := range e.GetClasses() {
+		if !eligible {
+			continue
+		}
+		for tg, classes := range e.taskGroups {
+			if classes[class] == EvalComputedClassEligible && !e.deviceShort[tg][class] {
+				continue CLASSES
+			}
+		}
+		short = append(short, class)
+	}
+	slices.Sort(short)
+	return short
 }
 
 // JobStatus returns the eligibility status of the job.

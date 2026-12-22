@@ -12503,6 +12503,11 @@ type Evaluation struct {
 	// marked as eligible or ineligible.
 	ClassEligibility map[string]bool
 
+	// DeviceShortClasses are the eligible classes of which every node has too few
+	// healthy devices for the work that is not placed. An allocation that ends
+	// does not change that, only a node does (Norca).
+	DeviceShortClasses []string
+
 	// QuotaLimitReached marks whether a quota limit was reached for the
 	// evaluation.
 	QuotaLimitReached string
@@ -12660,6 +12665,7 @@ func (e *Evaluation) Copy() *Evaluation {
 		}
 		ne.ClassEligibility = classes
 	}
+	ne.DeviceShortClasses = slices.Clone(e.DeviceShortClasses)
 
 	// Copy FailedTGAllocs
 	if e.FailedTGAllocs != nil {
