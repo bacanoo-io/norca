@@ -203,6 +203,60 @@ func TestServiceSched_Gate_StoppedWhileFailedDoesNotStart(t *testing.T) {
 	}
 }
 
+// web[0] failed and waits for its reschedule when the job is stopped and started again,
+// before an evaluation. That version runs, with web[0] still the failed one: a version
+// that waits for its approval does not take it away.
+func TestServiceSched_Gate_StoppedAndStartedAgainReschedules(t *testing.T) {
+	ci.Parallel(t)
+	for _, noRoom := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed without room %v", noRoom), func(t *testing.T) {
+			g := newGatePrevious(t, 4, 2)
+			failed := ""
+			fail := func(at time.Time) {
+				allocs, err := g.h.State.AllocsByJob(nil, g.job.Namespace, g.job.ID, true)
+				must.NoError(t, err)
+				for _, a := range allocs {
+					if a.Index() == 0 && (failed == "" || a.ID == failed) {
+						up := a.Copy()
+						rvFailedAt(at)(up)
+						must.NoError(t, g.h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, g.h.NextIndex(), []*structs.Allocation{up}))
+						failed = a.ID
+						continue
+					}
+					if a.Index() == 1 && noRoom {
+						for _, n := range g.nodes {
+							if n.ID != a.NodeID {
+								g.node(n.ID, structs.NodeStatusDown)
+							}
+						}
+					}
+				}
+			}
+			fail(time.Now())
+			g.eval()
+			g.register(func(j *structs.Job) { j.Stop = true })
+			g.register(func(j *structs.Job) {
+				j.Stop = false
+				if noRoom {
+					destructiveChange(j)
+				}
+			})
+			g.eval()
+			g.register(func(j *structs.Job) {
+				destructiveChange(j)
+				j.TaskGroups[0].Tasks[0].Env = map[string]string{"next": "yes"}
+				j.Gated = true
+			})
+			g.eval()
+
+			// The delay of 30 s is over
+			fail(time.Now().Add(-time.Hour))
+			g.room()
+			g.runs(0, 1)
+		})
+	}
+}
+
 // What a client completed is not stopped with its job, what failed is.
 func TestReconciler_StoppedJobStopsFailed(t *testing.T) {
 	ci.Parallel(t)
