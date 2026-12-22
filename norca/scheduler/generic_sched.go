@@ -379,7 +379,7 @@ func (s *GenericScheduler) process() (bool, error) {
 
 	// Decrement the number of allocations pending per task group based on the
 	// number of allocations successfully placed
-	adjustQueuedAllocations(s.logger, result, s.queuedAllocs)
+	adjustQueuedAllocations(s.logger, s.state, result, s.queuedAllocs)
 
 	// If we got a state refresh, try again since we have stale data
 	if newState != nil {

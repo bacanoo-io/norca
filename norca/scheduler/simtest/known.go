@@ -88,24 +88,6 @@ func OpenFindings() []Finding {
 			},
 		},
 		{
-			ID:    "SR0-006",
-			What:  "an update in place of an allocation that never changed counts as a placement of a queued one",
-			Kinds: []string{"P5/queued"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				if s.Turn.Plan == nil {
-					return false
-				}
-				for _, allocs := range s.Turn.Plan.NodeAllocation {
-					for _, a := range allocs {
-						if a.TaskGroup == v.Group && a.CreateIndex != 0 && a.CreateIndex == a.ModifyIndex {
-							return true
-						}
-					}
-				}
-				return false
-			},
-		},
-		{
 			ID:    "SR0-007",
 			What:  "the scheduler counts stopped allocations until the client reports, the plan applier does not",
 			Kinds: []string{"P7/collision-event"},

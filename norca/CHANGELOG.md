@@ -340,6 +340,8 @@ BUG FIXES:
 
 * scheduler: The allocations of a task group that a job does not have any more are stopped once. Before, every evaluation of the job stopped them again, wrote a plan for it and counted them in the output of `norca job plan`; a version with an approval gate that changed nothing else waited for an approval. The same goes for the finished allocation of a changed sysbatch job whose replacement finds no room.
 
+* scheduler: The number of queued allocations of a task group no longer goes below 0. An allocation that was updated in place before anything else changed it counted as a placed one.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.

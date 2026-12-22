@@ -888,22 +888,25 @@ func desiredUpdates(diff *diffResult, inplaceUpdates,
 }
 
 // adjustQueuedAllocations decrements the number of allocations pending per task
-// group based on the number of allocations successfully placed
-func adjustQueuedAllocations(logger log.Logger, result *structs.PlanResult, queuedAllocs map[string]int) {
+// group based on the number of allocations successfully placed. state is the one
+// the plan was made on.
+func adjustQueuedAllocations(logger log.Logger, state State, result *structs.PlanResult, queuedAllocs map[string]int) {
 	if result == nil {
 		return
 	}
 
 	for _, allocations := range result.NodeAllocation {
 		for _, allocation := range allocations {
-			// Ensure that the allocation is newly created. We check that
-			// the CreateIndex is equal to the ModifyIndex in order to check
-			// that the allocation was just created. We do not check that
-			// the CreateIndex is equal to the results AllocIndex because
-			// the allocations we get back have gone through the planner's
-			// optimistic snapshot and thus their indexes may not be
-			// correct, but they will be consistent.
-			if allocation.CreateIndex != allocation.ModifyIndex {
+			// Ensure that the allocation is newly created: a plan holds
+			// updates of existing allocations too. The indexes do not tell
+			// them apart, since an allocation that never changed has the
+			// same create and modify index.
+			existing, err := state.AllocByID(nil, allocation.ID)
+			if err != nil {
+				logger.Error("failed to look up allocation", "alloc_id", allocation.ID, "error", err)
+				continue
+			}
+			if existing != nil {
 				continue
 			}
 

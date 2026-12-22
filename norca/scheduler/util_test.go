@@ -1346,16 +1346,18 @@ func TestUtil_AdjustQueuedAllocations(t *testing.T) {
 	ci.Parallel(t)
 
 	logger := testlog.HCLogger(t)
+	store := state.TestStateStore(t)
 	alloc1 := mock.Alloc()
+	// alloc2 is new, alloc3 was updated before and alloc4 was not
 	alloc2 := mock.Alloc()
-	alloc2.CreateIndex = 4
-	alloc2.ModifyIndex = 4
 	alloc3 := mock.Alloc()
-	alloc3.CreateIndex = 3
-	alloc3.ModifyIndex = 5
 	alloc4 := mock.Alloc()
-	alloc4.CreateIndex = 6
-	alloc4.ModifyIndex = 8
+	require.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 3, []*structs.Allocation{alloc1, alloc3}))
+	require.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 5, []*structs.Allocation{alloc3.Copy(), alloc4}))
+	alloc3, err := store.AllocByID(nil, alloc3.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, alloc3.CreateIndex, alloc3.ModifyIndex)
+	require.Equal(t, alloc4.CreateIndex, alloc4.ModifyIndex)
 
 	planResult := structs.PlanResult{
 		NodeUpdate: map[string][]*structs.Allocation{
@@ -1374,7 +1376,7 @@ func TestUtil_AdjustQueuedAllocations(t *testing.T) {
 	}
 
 	queuedAllocs := map[string]int{"web": 2}
-	adjustQueuedAllocations(logger, &planResult, queuedAllocs)
+	adjustQueuedAllocations(logger, store, &planResult, queuedAllocs)
 
 	require.Equal(t, 1, queuedAllocs["web"])
 }
