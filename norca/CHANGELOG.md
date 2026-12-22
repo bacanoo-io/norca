@@ -390,7 +390,7 @@ BUG FIXES:
 
 * scaling: checks on built-in metrics wait for one full `metrics_window` after all servers were down, or with a new metrics store. They could scale on the reports of the first few nodes, which the metrics store of the new leader already had.
 
-* scaling: The quota ceiling of a `batch` group counts the allocations that finished: they keep their place in the count, and use nothing of the quota.
+* scaling: The quota ceiling of a group counts the allocations that ended and are not replaced, the finished ones of a `batch` job and the failed ones that are not rescheduled any more: they keep their place in the count, and use nothing of the quota.
 
 * scaling: a check on a cluster metric (`source = "norca"`) without samples counts as a check without data: it is shown as `no data`, and the `ScalingCheckNoData` event is published for it.
 

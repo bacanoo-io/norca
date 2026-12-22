@@ -219,42 +219,52 @@ func readTarget(store *state.StateStore, key targetKey) (*targetState, error) {
 }
 
 // existing returns how many of the desired instances exist: the allocations of
-// the group that are not terminal, and the finished ones of a batch job, which
-// keep their place in the count without using the quota; at most the desired
-// count. One that is missing (not placed yet, failed, waiting for room) is not in
-// the usage of the quota, but takes of it when it is placed. The desired count
-// for an object target, whose replicas are not known one by one.
+// the group that are not terminal, and the ended ones that keep their place in the
+// count without using the quota (keepsPlace); at most the desired count. One that
+// is missing (not placed yet, failed, waiting for room) is not in the usage of the
+// quota, but takes of it when it is placed. The desired count for an object target,
+// whose replicas are not known one by one.
 func (t *targetState) existing() int64 {
 	if t.instances == nil {
 		return t.desired
 	}
 	var n int64
 	for _, alloc := range t.instances {
-		if !alloc.TerminalStatus() || t.isFinished(alloc) {
+		if !alloc.TerminalStatus() || t.keepsPlace(alloc) {
 			n++
 		}
 	}
 	return min(n, t.desired)
 }
 
-// isFinished reports whether alloc is an allocation of a batch job that ran to
-// its end, so that the scheduler places none for it: it belongs to the current
-// version of the job, finished successfully and has no successor. That is the
-// rule of the scheduler (shouldFilter and filterOldTerminalAllocs); scaling
-// keeps the version. A failed allocation that is not rescheduled any more is
-// not counted: the ceiling is then too low, never too high.
-func (t *targetState) isFinished(alloc *structs.Allocation) bool {
-	if t.job == nil || t.job.Type != structs.JobTypeBatch || alloc.Job == nil || alloc.NextAllocation != "" ||
+// keepsPlace reports whether the scheduler places no allocation for one that
+// ended: it belongs to the current version of the job (scaling keeps it), has no
+// successor, and finished successfully in a batch job, or failed and is not
+// rescheduled any more. These are the rules of the scheduler (shouldFilter,
+// updateByReschedulable, filterOldTerminalAllocs).
+func (t *targetState) keepsPlace(alloc *structs.Allocation) bool {
+	if t.job == nil || alloc.Job == nil || alloc.NextAllocation != "" ||
 		alloc.Job.Version < t.job.Version || alloc.Job.CreateIndex < t.job.CreateIndex {
 		return false
 	}
+	isBatch := t.job.Type == structs.JobTypeBatch
 	switch alloc.DesiredStatus {
 	case structs.AllocDesiredStatusStop:
-		return alloc.RanSuccessfully()
+		return isBatch && alloc.RanSuccessfully()
 	case structs.AllocDesiredStatusEvict:
 		return false
 	}
-	return alloc.ClientStatus == structs.AllocClientStatusComplete
+	switch alloc.ClientStatus {
+	case structs.AllocClientStatusComplete:
+		return isBatch
+	case structs.AllocClientStatusFailed:
+		if alloc.DesiredTransition.ShouldForceReschedule() || alloc.ReschedulePolicy() == nil {
+			return false
+		}
+		_, again := alloc.NextRescheduleTime()
+		return !again
+	}
+	return false
 }
 
 // isSettled reports whether the target runs what was asked for: nothing is

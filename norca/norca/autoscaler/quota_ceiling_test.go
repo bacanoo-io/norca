@@ -30,6 +30,8 @@ func TestAutoscaler_QuotaCeiling(t *testing.T) {
 		// batch makes the job a batch job, and newVersion registers it again
 		// after the allocations.
 		batch, newVersion bool
+		// noReschedule makes a failed allocation final.
+		noReschedule bool
 		// want is the count the scale up is cut to, and told what the event
 		// says of it; 0 for a scale up that is held.
 		want, told int64
@@ -54,6 +56,11 @@ func TestAutoscaler_QuotaCeiling(t *testing.T) {
 			more: []string{complete, complete, complete}, want: 7, told: 7},
 		{name: "finished and failed ones of a batch job", desired: 5, quota: 6, batch: true,
 			more: []string{complete, complete, failed}, want: 8, told: 8}, // 4 + (6 - 2)
+		// The failed one keeps its place: 5 + (6 - 2).
+		{name: "finished and finally failed ones of a batch job", desired: 5, quota: 6, batch: true, noReschedule: true,
+			more: []string{complete, complete, failed}, want: 9, told: 9},
+		{name: "finally failed one of a service job", desired: 3, quota: 5, noReschedule: true,
+			more: []string{failed}, want: 6, told: 6}, // 3 + (5 - 2)
 		// The new version runs all 5 again: 2 + (4 - 2) is less.
 		{name: "finished ones of an older version", desired: 5, quota: 4, batch: true, newVersion: true,
 			more: []string{complete, complete, complete}, told: 5},
@@ -70,10 +77,13 @@ func TestAutoscaler_QuotaCeiling(t *testing.T) {
 				if tt.batch {
 					h.job.Type = structs.JobTypeBatch
 				}
+				if tt.noReschedule {
+					h.job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{}
+				}
 				h.index++
 				must.NoError(t, h.store.UpsertJob(structs.MsgTypeTestSetup, h.index, nil, h.job))
 			}
-			if tt.batch {
+			if tt.batch || tt.noReschedule {
 				register()
 			}
 			for _, status := range tt.more {
