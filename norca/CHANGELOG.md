@@ -234,6 +234,8 @@ BUG FIXES:
 
 * event stream: A client that stops reading the event stream is dropped after a write timeout.
 
+* jobs: A `${service.<label>.<attribute>}` reference in a field that the client interpolates without the service lookups is refused when the job is validated, and the error names the field: the source, destination, options and headers of an artifact, the destination of a volume mount, the hostname of the group network, and the `connect` block and the names of the metadata and tagged addresses of a group service. In the paths of a template and in the `dns` block of the group network, where the client resolves it, a malformed reference, an unknown attribute, or a label that the task (for `dns`, every task of the group) has no `service_lookup` of is refused. Before, such a job was accepted and the text stayed as it was, for example in the download URL.
+
 * jobs: The diff of a job orders list items by their index.
 
 * jobs: An artifact checksum read from a file URL is accepted.

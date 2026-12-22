@@ -19,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/discovery"
+	cinterfaces "github.com/bacanoo-io/norca/norca/client/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -686,6 +687,61 @@ func TestTaskRunner_ServiceLookupBeforeTemplate(t *testing.T) {
 	for k := range env {
 		must.False(t, strings.HasPrefix(k, "service."), must.Sprintf("exported %s", k))
 	}
+}
+
+// recordingGetter keeps the interpolated source of the artifacts.
+type recordingGetter struct {
+	sources chan string
+}
+
+func (g *recordingGetter) Get(env cinterfaces.EnvReplacer, artifact *structs.TaskArtifact) error {
+	g.sources <- env.ReplaceEnv(artifact.GetterSource)
+	return nil
+}
+
+// The registration of a job (Job.Validate) accepts a reference in the paths
+// of a template and in the DNS configuration of the group network, and
+// refuses it in an artifact, because the client resolves the lookups after
+// the artifacts and before the templates.
+func TestTaskRunner_ServiceLookupReferenceFields(t *testing.T) {
+	ci.Parallel(t)
+
+	const ref = "${service.s.count}"
+
+	alloc := mock.BatchAlloc()
+	alloc.Job.TaskGroups[0].Count = 1
+	alloc.AllocatedResources.Shared.Networks = structs.Networks{{
+		DNS: &structs.DNSConfig{Servers: []string{"${service.s.address}"}},
+	}}
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	task.Driver = "mock_driver"
+	task.Config = map[string]interface{}{"run_for": "30s"}
+	task.ServiceLookups = []*structs.ServiceLookup{testLookup("s", "cache", 2)}
+	task.Artifacts = []*structs.TaskArtifact{{GetterSource: "http://example.com/" + ref}}
+	task.Templates = []*structs.Template{{
+		EmbeddedTmpl: "x",
+		DestPath:     "local/" + ref + ".txt",
+		ChangeMode:   structs.TemplateChangeModeNoop,
+	}}
+
+	resolver := newFakeLookupResolver()
+	resolver.set("cache", fakeLookupAnswer{regs: lookupRegs(2)})
+
+	conf, cleanup := secretTestTaskRunnerConfig(t, alloc, task)
+	defer cleanup()
+	conf.serviceLookupResolver = resolver
+	getter := &recordingGetter{sources: make(chan string, 1)}
+	conf.Getter = getter
+
+	tr, err := NewTaskRunner(conf)
+	must.NoError(t, err)
+	go tr.Run()
+	defer tr.Kill(context.Background(), structs.NewTaskEvent("cleanup"))
+	testWaitForTaskToStart(t, tr)
+
+	must.Eq(t, "http://example.com/"+ref, <-getter.sources)
+	must.FileExists(t, filepath.Join(conf.TaskDir.LocalDir, "2.txt"))
+	must.Eq(t, []string{"10.0.0.1:6379"}, tr.buildTaskConfig().DNS.Servers)
 }
 
 // startWaitingLookupTask starts a task whose lookup never reaches its minimum

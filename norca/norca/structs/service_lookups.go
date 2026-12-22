@@ -237,6 +237,35 @@ func (l *ServiceLookup) Validate() error {
 	return mErr.ErrorOrNil()
 }
 
+// serviceLookupRefErrors returns the errors of the references in s, the value
+// of the field where: a malformed one, one of a label that is not in labels,
+// and one of an unknown attribute. The text lacks says who has no lookup of
+// the label ("the task has no").
+func serviceLookupRefErrors(where, s, lacks string, labels map[string]struct{}) []error {
+	var errs []error
+	for _, bad := range malformedServiceLookupRefs(s) {
+		errs = append(errs, fmt.Errorf("%s has the malformed reference %q: use ${service.<label>.<attribute>} with one of %s", where, bad, strings.Join(serviceLookupAttrs, ", ")))
+	}
+	for _, ref := range ServiceLookupRefs(s) {
+		if _, ok := labels[ref.Label]; !ok {
+			errs = append(errs, fmt.Errorf("%s references ${service.%s.%s}, but %s service_lookup %q", where, ref.Label, ref.Attr, lacks, ref.Label))
+		} else if !slices.Contains(serviceLookupAttrs, ref.Attr) {
+			errs = append(errs, fmt.Errorf("%s references ${service.%s.%s}: unknown attribute %q, use one of %s", where, ref.Label, ref.Attr, ref.Attr, strings.Join(serviceLookupAttrs, ", ")))
+		}
+	}
+	return errs
+}
+
+// misplacedServiceLookupRef returns an error when s, the value of the field
+// where, has a ${service.} reference. It is for the fields the client
+// interpolates without the lookups: the text would stay as it is.
+func misplacedServiceLookupRef(where, s string) error {
+	if !strings.Contains(s, "${service.") {
+		return nil
+	}
+	return fmt.Errorf("%s uses a ${service.} reference: only the env and config of the task with the service_lookup can", where)
+}
+
 // validateServiceLookups checks the lookups of the task and that every
 // ${service.*} reference of the task names one of them.
 func (t *Task) validateServiceLookups() error {
@@ -258,15 +287,11 @@ func (t *Task) validateServiceLookups() error {
 	}
 
 	check := func(where, s string) {
-		for _, bad := range malformedServiceLookupRefs(s) {
-			mErr.Errors = append(mErr.Errors, fmt.Errorf("%s has the malformed reference %q: use ${service.<label>.<attribute>} with one of %s", where, bad, strings.Join(serviceLookupAttrs, ", ")))
-		}
-		for _, ref := range ServiceLookupRefs(s) {
-			if _, ok := labels[ref.Label]; !ok {
-				mErr.Errors = append(mErr.Errors, fmt.Errorf("%s references ${service.%s.%s}, but the task has no service_lookup %q", where, ref.Label, ref.Attr, ref.Label))
-			} else if !slices.Contains(serviceLookupAttrs, ref.Attr) {
-				mErr.Errors = append(mErr.Errors, fmt.Errorf("%s references ${service.%s.%s}: unknown attribute %q, use one of %s", where, ref.Label, ref.Attr, ref.Attr, strings.Join(serviceLookupAttrs, ", ")))
-			}
+		mErr.Errors = append(mErr.Errors, serviceLookupRefErrors(where, s, "the task has no", labels)...)
+	}
+	refuse := func(where, s string) {
+		if err := misplacedServiceLookupRef(where, s); err != nil {
+			mErr.Errors = append(mErr.Errors, err)
 		}
 	}
 
@@ -276,9 +301,38 @@ func (t *Task) validateServiceLookups() error {
 	walkStrings(reflect.ValueOf(t.Config), func(s string) { check("config", s) })
 
 	// A reference needs the task's own lookup; a template cannot read it.
+	// Its paths are interpolated after the lookups are resolved.
 	for i, tmpl := range t.Templates {
-		if tmpl != nil && strings.Contains(tmpl.EmbeddedTmpl, "${service.") {
+		if tmpl == nil {
+			continue
+		}
+		if strings.Contains(tmpl.EmbeddedTmpl, "${service.") {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("template %d (%s) uses a ${service.} reference: only env and config can", i+1, tmpl.DestPath))
+		}
+		check(fmt.Sprintf("template %d source", i+1), tmpl.SourcePath)
+		check(fmt.Sprintf("template %d destination", i+1), tmpl.DestPath)
+	}
+
+	// The client mounts the volumes and fetches the artifacts before it
+	// resolves the lookups. The names of the options and headers are not
+	// interpolated.
+	for i, a := range t.Artifacts {
+		if a == nil {
+			continue
+		}
+		where := fmt.Sprintf("artifact %d", i+1)
+		refuse(where+" source", a.GetterSource)
+		refuse(where+" destination", a.RelativeDest)
+		for k, v := range a.GetterOptions {
+			refuse(fmt.Sprintf("%s option %q", where, k), v)
+		}
+		for k, v := range a.GetterHeaders {
+			refuse(fmt.Sprintf("%s header %q", where, k), v)
+		}
+	}
+	for i, m := range t.VolumeMounts {
+		if m != nil {
+			refuse(fmt.Sprintf("volume_mount %d destination", i+1), m.Destination)
 		}
 	}
 	return mErr.ErrorOrNil()
@@ -306,13 +360,14 @@ func walkStrings(v reflect.Value, fn func(string)) {
 }
 
 // validateServiceLookupsOutsideTasks refuses ${service.} references in the
-// places a lookup cannot reach: job and group meta and services.
+// places a lookup cannot reach: job and group meta, services and the group
+// network.
 func (j *Job) validateServiceLookupsOutsideTasks() error {
 	var mErr multierror.Error
 
 	check := func(where, s string) {
-		if strings.Contains(s, "${service.") {
-			mErr.Errors = append(mErr.Errors, fmt.Errorf("%s uses a ${service.} reference: only the env and config of the task with the service_lookup can", where))
+		if err := misplacedServiceLookupRef(where, s); err != nil {
+			mErr.Errors = append(mErr.Errors, err)
 		}
 	}
 	checkMap := func(where string, m map[string]string) {
@@ -358,14 +413,132 @@ func (j *Job) validateServiceLookupsOutsideTasks() error {
 		}
 	}
 
+	// The client interpolates the names of a service's meta and tagged
+	// addresses too. For a service of a group it does so without the lookups.
+	checkNames := func(where string, m map[string]string) {
+		for k := range m {
+			check(where+" name", k)
+		}
+	}
+	// The client interpolates the names and the strings at the top level of
+	// an opaque config, not the values nested in it.
+	checkConfig := func(where string, m map[string]any) {
+		for k, v := range m {
+			check(where+" name", k)
+			if s, ok := v.(string); ok {
+				check(fmt.Sprintf("%s %q", where, k), s)
+			}
+		}
+	}
+	checkConnect := func(where string, c *ConsulConnect) {
+		if c == nil {
+			return
+		}
+		// The sidecar_task is part of the injected task, which is validated
+		// as every other one.
+		if sc := c.SidecarService; sc != nil {
+			check(where+" sidecar_service port", sc.Port)
+			for _, v := range sc.Tags {
+				check(where+" sidecar_service tag", v)
+			}
+			if p := sc.Proxy; p != nil {
+				check(where+" proxy local_service_address", p.LocalServiceAddress)
+				checkConfig(where+" proxy config", p.Config)
+				if p.Expose != nil {
+					for _, e := range p.Expose.Paths {
+						for _, v := range []string{e.Path, e.Protocol, e.ListenerPort} {
+							check(where+" proxy expose path", v)
+						}
+					}
+				}
+				for _, u := range p.Upstreams {
+					for _, v := range []string{u.DestinationName, u.Datacenter, u.LocalBindAddress} {
+						check(where+" upstream", v)
+					}
+					checkConfig(where+" upstream config", u.Config)
+				}
+			}
+		}
+		if c.Gateway == nil {
+			return
+		}
+		if p := c.Gateway.Proxy; p != nil {
+			for k, a := range p.EnvoyGatewayBindAddresses {
+				check(where+" gateway bind address name", k)
+				if a != nil {
+					check(fmt.Sprintf("%s gateway bind address %q", where, k), a.Address)
+				}
+			}
+			checkConfig(where+" gateway proxy config", p.Config)
+		}
+		if c.Gateway.Ingress != nil {
+			for _, l := range c.Gateway.Ingress.Listeners {
+				if l == nil {
+					continue
+				}
+				for _, s := range l.Services {
+					if s == nil {
+						continue
+					}
+					for _, v := range append([]string{s.Name}, s.Hosts...) {
+						check(where+" gateway ingress service", v)
+					}
+				}
+			}
+		}
+	}
+	// checkNetwork checks a network of the group. The hostname is set before
+	// the tasks start. Every task gets the DNS configuration interpolated
+	// with its own lookups, so one task with the lookup is enough.
+	checkNetwork := func(tg *TaskGroup, n *NetworkResource) {
+		if n == nil {
+			return
+		}
+		where := fmt.Sprintf("group %q network", tg.Name)
+		check(where+" hostname", n.Hostname)
+		if n.DNS == nil {
+			return
+		}
+		labels := make(map[string]struct{})
+		for _, t := range tg.Tasks {
+			if t == nil {
+				continue
+			}
+			for _, l := range t.ServiceLookups {
+				if l != nil {
+					labels[l.Label] = struct{}{}
+				}
+			}
+		}
+		for _, f := range []struct {
+			name   string
+			values []string
+		}{{"server", n.DNS.Servers}, {"search", n.DNS.Searches}, {"option", n.DNS.Options}} {
+			for _, v := range f.values {
+				mErr.Errors = append(mErr.Errors, serviceLookupRefErrors(where+" dns "+f.name, v, "no task of the group has a", labels)...)
+			}
+		}
+	}
+
 	checkMap("job meta", j.Meta)
 	for _, tg := range j.TaskGroups {
 		if tg == nil {
 			continue
 		}
 		checkMap(fmt.Sprintf("group %q meta", tg.Name), tg.Meta)
+		for _, n := range tg.Networks {
+			checkNetwork(tg, n)
+		}
 		for _, s := range tg.Services {
+			if s == nil {
+				continue
+			}
 			checkService(fmt.Sprintf("group %q", tg.Name), s)
+			where := fmt.Sprintf("group %q service %q", tg.Name, s.Name)
+			checkNames(where+" meta", s.Meta)
+			checkNames(where+" canary meta", s.CanaryMeta)
+			checkNames(where+" tagged address", s.TaggedAddresses)
+			checkConnect(where+" connect", s.Connect)
 		}
 		for _, t := range tg.Tasks {
 			if t == nil {
