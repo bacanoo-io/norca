@@ -116,7 +116,7 @@ func (c *ctlHarness) wantStarts(names ...string) {
 // work that is not held, and until when.
 func (c *ctlHarness) heldBy() (string, time.Time) {
 	c.t.Helper()
-	v, err := BuildView(c.store, c.r.cfg, c.clock.Now())
+	v, err := BuildView(c.t.Context(), c.store, c.r.cfg, c.clock.Now())
 	must.NoError(c.t, err)
 	must.Len(c.t, 1, v.Blocked)
 	w := v.Blocked[0]

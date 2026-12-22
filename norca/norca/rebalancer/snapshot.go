@@ -5,6 +5,7 @@ package rebalancer
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -108,9 +109,9 @@ func (v *View) node(id string) *Node {
 // each unit with their non-terminal allocations, why a node is no
 // candidate, and why a unit is skipped. The result depends only on s, cfg
 // and now: units are sorted by pool and datacenter, nodes and allocations
-// by ID.
-func BuildView(s StateReader, cfg *Config, now time.Time) (*View, error) {
-	return newViewBuilder(s, cfg, now).build()
+// by ID. The error is that of ctx when it ends before.
+func BuildView(ctx context.Context, s StateReader, cfg *Config, now time.Time) (*View, error) {
+	return newViewBuilder(s, cfg, now).build(ctx)
 }
 
 // ErrNodeNotFound is the error of a node that is not in the state. The
@@ -267,7 +268,7 @@ type unitNodes struct {
 	schedulable []*Node
 }
 
-func (b *viewBuilder) build() (*View, error) {
+func (b *viewBuilder) build(ctx context.Context) (*View, error) {
 	nodes, err := b.readNodes()
 	if err != nil {
 		return nil, err
@@ -301,6 +302,12 @@ func (b *viewBuilder) build() (*View, error) {
 			continue
 		}
 		for _, n := range u.schedulable {
+			// Each blocked group with an allocation in the region costs a run of
+			// the reconciler, up to 9 ms (missesAlloc). With hundreds of them that
+			// is seconds, which a leader that steps down must not wait for.
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if n.NotCandidateKind, n.NotCandidate, err = b.notCandidate(n); err != nil {
 				return nil, err
 			}

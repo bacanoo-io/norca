@@ -1028,7 +1028,7 @@ func (p *pass) run() error {
 // rebalancer enabled; disabled, only the nodes, as the pass plans nothing.
 func (p *pass) buildView(s StateReader) (*View, error) {
 	if p.cfg.Enabled {
-		return BuildView(s, p.cfg, p.now)
+		return BuildView(p.ctx, s, p.cfg, p.now)
 	}
 	nodes, err := (&viewBuilder{s: s}).readNodes()
 	if err != nil {

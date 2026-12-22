@@ -240,7 +240,7 @@ func TestMove_IgnoresCooldownAndThreshold(t *testing.T) {
 				c.completeDrain("n-1")
 				c.setEligibility("n-1", structs.NodeSchedulingEligible)
 				c.clock.Set(viewNow)
-				v, err := BuildView(c.store, c.cfg, viewNow)
+				v, err := BuildView(t.Context(), c.store, c.cfg, viewNow)
 				must.NoError(c.t, err)
 				must.Eq(c.t, KindCooldown, viewNode(c.t, v, "n-1").NotCandidateKind, must.Sprint("a pass sees the cooldown"))
 			},

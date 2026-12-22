@@ -228,7 +228,7 @@ func TestBuildView_BlockedNotRead(t *testing.T) {
 		c.cfg.Trigger = trigger
 		s := &countingState{StateReader: c.store}
 
-		v, err := BuildView(s, c.cfg, viewNow)
+		v, err := BuildView(t.Context(), s, c.cfg, viewNow)
 
 		must.NoError(t, err)
 		must.Eq(t, reads, s.evals)
@@ -237,7 +237,7 @@ func TestBuildView_BlockedNotRead(t *testing.T) {
 
 	c.cfg.Trigger = TriggerBlocked
 	broken := errors.New("broken")
-	_, err := BuildView(&countingState{StateReader: c.store, err: broken}, c.cfg, viewNow)
+	_, err := BuildView(t.Context(), &countingState{StateReader: c.store, err: broken}, c.cfg, viewNow)
 	must.ErrorIs(t, err, broken)
 }
 
@@ -546,7 +546,7 @@ func (c *ctlHarness) planning() (*View, *Planner) {
 	c.t.Helper()
 	snap, err := c.store.Snapshot()
 	must.NoError(c.t, err)
-	v, err := BuildView(snap, c.cfg, viewNow)
+	v, err := BuildView(c.t.Context(), snap, c.cfg, viewNow)
 	must.NoError(c.t, err)
 	return v, &Planner{
 		Config: c.cfg, Blocked: v.Blocked, Free: newFreeRoom(v.Schedulable),

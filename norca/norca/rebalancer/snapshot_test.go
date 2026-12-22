@@ -4,7 +4,9 @@
 package rebalancer
 
 import (
+	"context"
 	"encoding/hex"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/hashicorp/go-memdb"
 	"github.com/shoenig/test/must"
 )
 
@@ -151,7 +154,7 @@ func (h *viewHarness) addNodeGroup(name string, spec map[string]any, mut ...func
 // view builds the view of the store at viewNow.
 func (h *viewHarness) view() *View {
 	h.t.Helper()
-	v, err := BuildView(h.store, h.cfg, viewNow)
+	v, err := BuildView(h.t.Context(), h.store, h.cfg, viewNow)
 	must.NoError(h.t, err)
 	return v
 }
@@ -1125,9 +1128,43 @@ func TestBuildView_StateSnapshot(t *testing.T) {
 	snap, err := h.store.Snapshot()
 	must.NoError(t, err)
 
-	v, err := BuildView(snap, h.cfg, viewNow)
+	v, err := BuildView(t.Context(), snap, h.cfg, viewNow)
 	must.NoError(t, err)
 	must.Eq(t, h.view().Units, v.Units)
+}
+
+// canceledRead cancels a context when a view reads the evaluations of a job, and
+// counts the jobs it is asked about.
+type canceledRead struct {
+	StateReader
+	cancel context.CancelFunc
+	jobs   int
+}
+
+func (s *canceledRead) EvalsByJob(ws memdb.WatchSet, namespace, jobID string) ([]*structs.Evaluation, error) {
+	s.cancel()
+	s.jobs++
+	return s.StateReader.EvalsByJob(ws, namespace, jobID)
+}
+
+// TestBuildView_Canceled checks that a view whose context ends reads no other node.
+func TestBuildView_Canceled(t *testing.T) {
+	ci.Parallel(t)
+
+	h := newViewHarness(t)
+	h.addNodes("n", "default", "dc1", 3)
+	for i := range 3 {
+		h.addAlloc(fmt.Sprintf("a-%d", i+1), fmt.Sprintf("n-%d", i+1), h.addJob(fmt.Sprintf("web-%d", i+1)))
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := &canceledRead{StateReader: h.store, cancel: cancel}
+
+	v, err := BuildView(ctx, s, h.cfg, viewNow)
+
+	must.ErrorIs(t, err, context.Canceled)
+	must.Nil(t, v)
+	must.Eq(t, 1, s.jobs)
 }
 
 // TestBuildView_SkipKinds checks that the reasons of the view carry their

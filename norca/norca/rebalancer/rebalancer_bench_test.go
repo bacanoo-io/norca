@@ -176,7 +176,7 @@ func BenchmarkBuildView_Blocked(b *testing.B) {
 			cfg.Trigger = trigger
 			var v *View
 			for b.Loop() {
-				v, err = BuildView(snap, cfg, viewNow)
+				v, err = BuildView(b.Context(), snap, cfg, viewNow)
 				must.NoError(b, err)
 			}
 			must.Eq(b, trigger == TriggerBlocked, len(v.Blocked) == 100)
