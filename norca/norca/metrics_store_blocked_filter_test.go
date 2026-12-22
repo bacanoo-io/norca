@@ -5,10 +5,12 @@ package norca
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -72,20 +74,104 @@ func TestFilteredForNewNodes(t *testing.T) {
 func TestIneligibleNodeGroups(t *testing.T) {
 	ci.Parallel(t)
 
-	classes := map[string][]string{
-		"gpu-pool":   {"v1:1"},
-		"mixed":      {"v1:1", "v1:2"},
-		"cpu-pool":   {"v1:2"},
-		"unknown":    {"v1:3"},
+	of := func(classes ...string) (nodes []*structs.Node) {
+		for _, class := range classes {
+			nodes = append(nodes, &structs.Node{ComputedClass: class})
+		}
+		return nodes
+	}
+	classes := map[string][]*structs.Node{
+		"gpu-pool":   of("v1:1"),
+		"mixed":      of("v1:1", "v1:2"),
+		"cpu-pool":   of("v1:2"),
+		"unknown":    of("v1:3"),
 		"no-classes": nil,
 	}
+	tg := mock.Job().TaskGroups[0]
 	eval := &structs.Evaluation{ClassEligibility: map[string]bool{"v1:1": false, "v1:2": true}}
-	must.Eq(t, []string{"gpu-pool"}, ineligibleNodeGroups(eval, classes))
+	must.Eq(t, []string{"gpu-pool"}, ineligibleNodeGroups(eval, tg, classes))
 
 	escaped := eval.Copy()
 	escaped.EscapedComputedClass = true
-	must.SliceEmpty(t, ineligibleNodeGroups(escaped, classes))
-	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, classes))
+	must.SliceEmpty(t, ineligibleNodeGroups(escaped, tg, classes))
+	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, tg, classes))
+}
+
+// A node group whose nodes have too few devices for the work does not grow for it:
+// a new node would have as many. One with enough does, also when some of them
+// are broken now, or in use.
+func TestCollectBlocked_TooFewDevices(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, nil)
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	st := s.fsm.State()
+
+	index := uint64(1000)
+	add := func(group string, gpus, unhealthy int) *structs.Node {
+		node := mock.Node()
+		node.Meta[structs.NodeMetaNodeGroup] = group
+		gpu := &structs.NodeDeviceResource{Vendor: "acme", Type: "gpu", Name: "x1"}
+		for i := range gpus {
+			gpu.Instances = append(gpu.Instances, &structs.NodeDevice{ID: fmt.Sprintf("%s-%d", node.ID, i), Healthy: i >= unhealthy})
+		}
+		node.NodeResources.Devices = []*structs.NodeDeviceResource{gpu}
+		must.NoError(t, node.ComputeClass())
+		index++
+		must.NoError(t, st.UpsertNode(structs.MsgTypeTestSetup, index, node))
+		return node
+	}
+	add("small", 4, 0)
+	add("small", 4, 1)
+	add("broken", 8, 2)
+	big := add("big", 8, 0)
+
+	// The big node is full
+	other := mock.Job()
+	alloc := mock.Alloc()
+	alloc.Job, alloc.JobID, alloc.NodeID = other, other.ID, big.ID
+	device := &structs.AllocatedDeviceResource{Vendor: "acme", Type: "gpu", Name: "x1"}
+	for _, instance := range big.NodeResources.Devices[0].Instances {
+		device.DeviceIDs = append(device.DeviceIDs, instance.ID)
+	}
+	alloc.AllocatedResources.Tasks["web"].Devices = []*structs.AllocatedDeviceResource{device}
+	index++
+	must.NoError(t, st.UpsertAllocs(structs.MsgTypeTestSetup, index, []*structs.Allocation{alloc}))
+
+	for _, escaped := range []bool{false, true} {
+		job := mock.Job()
+		job.TaskGroups[0].Count = 1
+		job.TaskGroups[0].Tasks[0].Services = nil
+		job.TaskGroups[0].Tasks[0].Resources.Devices = []*structs.RequestedDevice{{Name: "gpu", Count: 8}}
+		if escaped {
+			// Not a property of the class
+			job.Constraints = append(job.Constraints, &structs.Constraint{
+				LTarget: "${node.unique.name}", RTarget: "nobody", Operand: "!="})
+		}
+		req := &structs.JobRegisterRequest{Job: job, WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}
+		var resp structs.JobRegisterResponse
+		must.NoError(t, s.RPC("Job.Register", req, &resp))
+
+		var groups []string
+		testutil.WaitForResult(func() (bool, error) {
+			snap, err := st.Snapshot()
+			must.NoError(t, err)
+			for _, u := range collectBlocked(snap, s.blockedEvals.Evals())[[2]string{"dc1", "default"}].unplacedOf(job.ID) {
+				groups = u.IneligibleGroups
+				return true, nil
+			}
+			return false, fmt.Errorf("no blocked evaluation yet")
+		}, func(err error) { t.Fatal(err) })
+		must.Eq(t, []string{"small"}, groups, must.Sprintf("escaped: %t", escaped))
+	}
+}
+
+func (d *blockedDemand) unplacedOf(jobID string) []autoscaler.Unplaced {
+	if d == nil {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(d.unplaced), func(u autoscaler.Unplaced) bool { return u.Job != jobID })
 }
 
 // A job that no node can take for a reason other than its size is blocked by

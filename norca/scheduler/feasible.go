@@ -16,6 +16,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/constraints/semver"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	psstructs "github.com/bacanoo-io/norca/norca/plugins/shared/structs"
+	log "github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/go-version"
 	"golang.org/x/exp/constraints"
@@ -1463,6 +1464,32 @@ func (c *DeviceChecker) matchDevices(option *structs.Node) (bool, string) {
 			FilterConstraintDevices, mixed.ask.Name, mixedModelsHint)
 	}
 	return err == nil, ""
+}
+
+// NodeDevicesSuffice returns whether the devices of the node are enough for the
+// task group if all of them are healthy and free. That is so for a new node of
+// the same kind, whatever the state of this one.
+func NodeDevicesSuffice(node *structs.Node, tg *structs.TaskGroup) bool {
+	if len(groupDeviceRequests(tg)) == 0 {
+		return true
+	}
+	fresh := *node
+	if node.NodeResources != nil {
+		resources := *node.NodeResources
+		resources.Devices = make([]*structs.NodeDeviceResource, 0, len(node.NodeResources.Devices))
+		for _, device := range node.NodeResources.Devices {
+			device = device.Copy()
+			for _, instance := range device.Instances {
+				instance.Healthy = true
+			}
+			resources.Devices = append(resources.Devices, device)
+		}
+		fresh.NodeResources = &resources
+	}
+	checker := NewDeviceChecker(NewEvalContext(nil, nil, nil, log.NewNullLogger()))
+	checker.SetTaskGroup(tg)
+	ok, _ := checker.hasDevices(&fresh)
+	return ok
 }
 
 // nodeDeviceMatches checks if the device matches the request and its

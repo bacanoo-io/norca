@@ -5,6 +5,7 @@ package norca
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
 )
 
 // blockedDemand is the demand of the blocked evaluations in one datacenter
@@ -36,10 +38,11 @@ type blockedDemand struct {
 // of a group would fail too (a constraint on an attribute or meta, a driver,
 // a device, a volume) is reported as unverifiable, so it does not grow a group
 // (review finding ASC-1); and the node groups whose nodes the scheduler found
-// ineligible for the work are named, so it does not grow them.
+// ineligible for the work are named, so it does not grow them, as are those
+// whose nodes have too few devices.
 func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[[2]string]*blockedDemand {
 	demand := map[[2]string]*blockedDemand{}
-	groupClasses := nodeGroupClasses(snap)
+	groupNodes := nodeGroupNodes(snap)
 	for _, eval := range evals {
 		if eval.QuotaLimitReached != "" {
 			continue
@@ -77,7 +80,7 @@ func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[
 			if u.Unverifiable == "" {
 				u.Unverifiable = filteredForNewNodes(job, tg, metric)
 			}
-			u.IneligibleGroups = ineligibleNodeGroups(eval, groupClasses)
+			u.IneligibleGroups = ineligibleNodeGroups(eval, tg, groupNodes)
 			for _, task := range tg.Tasks {
 				if task.Resources != nil {
 					u.CPU += float64(task.Resources.CPU)
@@ -415,40 +418,53 @@ func filteredForNewNodes(job *structs.Job, tg *structs.TaskGroup, metric *struct
 	return ""
 }
 
-// nodeGroupClasses returns the computed classes of the nodes of each node
-// group, by the name the nodes carry in their meta.
-func nodeGroupClasses(snap *state.StateSnapshot) map[string][]string {
+// nodeGroupNodes returns the nodes of each node group, by the name the nodes
+// carry in their meta: one for each computed class and number of devices.
+func nodeGroupNodes(snap *state.StateSnapshot) map[string][]*structs.Node {
 	iter, err := snap.Nodes(nil)
 	if err != nil {
 		return nil
 	}
-	out := map[string][]string{}
+	out := map[string][]*structs.Node{}
+	seen := map[string]bool{}
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
 		node := raw.(*structs.Node)
 		group := node.Meta[structs.NodeMetaNodeGroup]
-		if group == "" || node.ComputedClass == "" || slices.Contains(out[group], node.ComputedClass) {
+		if group == "" || node.ComputedClass == "" {
 			continue
 		}
-		out[group] = append(out[group], node.ComputedClass)
+		kind := group + "\n" + node.ComputedClass
+		if node.NodeResources != nil {
+			for _, device := range node.NodeResources.Devices {
+				kind += fmt.Sprintf(" %s=%d", device.ID(), len(device.Instances))
+			}
+		}
+		if !seen[kind] {
+			seen[kind] = true
+			out[group] = append(out[group], node)
+		}
 	}
 	return out
 }
 
-// ineligibleNodeGroups returns the node groups every node of which is of a
-// computed class the scheduler found ineligible for the evaluation: a new
-// node of such a group is of the same class, and the evaluation would not
-// even be unblocked by it (review finding ASC-1). An evaluation that escaped
-// the class tracking (a constraint on something a class does not stand for)
-// names none.
-func ineligibleNodeGroups(eval *structs.Evaluation, groupClasses map[string][]string) []string {
-	if eval.EscapedComputedClass || len(eval.ClassEligibility) == 0 {
-		return nil
-	}
+// ineligibleNodeGroups returns the node groups no node of which can take the
+// task group, so a new node could not either. A node cannot when it is of a
+// computed class the scheduler found ineligible for the evaluation: the
+// evaluation would not even be unblocked by a new one (review finding ASC-1).
+// An evaluation that escaped the class tracking (a constraint on something a
+// class does not stand for) knows of no such class. Nor can a node that has
+// too few devices, also if all of them were healthy and free; the nodes of a
+// class can differ in that.
+func ineligibleNodeGroups(eval *structs.Evaluation, tg *structs.TaskGroup, groupNodes map[string][]*structs.Node) []string {
 	var out []string
-	for group, classes := range groupClasses {
-		ineligible := len(classes) > 0
-		for _, class := range classes {
-			if eligible, known := eval.ClassEligibility[class]; !known || eligible {
+	for group, nodes := range groupNodes {
+		ineligible := len(nodes) > 0
+		for _, node := range nodes {
+			eligible, known := eval.ClassEligibility[node.ComputedClass]
+			if known && !eligible && !eval.EscapedComputedClass {
+				continue
+			}
+			if scheduler.NodeDevicesSuffice(node, tg) {
 				ineligible = false
 				break
 			}
