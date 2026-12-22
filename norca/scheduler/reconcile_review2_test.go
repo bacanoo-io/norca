@@ -1,0 +1,185 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package scheduler
+
+import (
+	"testing"
+	"time"
+
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+func rv2Node(t *testing.T, h *Harness, id, status string) {
+	t.Helper()
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), id, status, time.Now().UnixNano(), nil))
+}
+
+// rv2Register registers the next version of job and evaluates it.
+func rv2Register(t *testing.T, h *Harness, job *structs.Job, gated bool, change func(*structs.Job)) *structs.Job {
+	t.Helper()
+	next := job.Copy()
+	next.Gated = gated
+	next.TaskGroups[0].Tasks[0].Env = map[string]string{"VERSION": uuid.Generate()}
+	if change != nil {
+		change(next)
+	}
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+	replProcess(t, h, next, structs.EvalTriggerJobRegister)
+	return next
+}
+
+func rv2Scale(t *testing.T, h *Harness, job *structs.Job, count int) *structs.Job {
+	t.Helper()
+	job, err := h.State.ScaleJob(structs.MsgTypeTestSetup, h.NextIndex(), job.Namespace, job.ID, "web", count, time.Now().UnixNano())
+	must.NoError(t, err)
+	replProcess(t, h, job, structs.EvalTriggerScaling)
+	return job
+}
+
+// rv2LostNode returns a job with two allocations. The node of web[0] is down,
+// and no evaluation ran since.
+func rv2LostNode(t *testing.T) (*Harness, *structs.Job) {
+	t.Helper()
+	h, nodes, job := rvHarness(t, 3, rvJob(2, rvUpdate(1, 0)))
+	allocs := rvAllocs(job, 2)
+	allocs[0].NodeID, allocs[1].NodeID = nodes[0].ID, nodes[1].ID
+	rvUpsert(t, h, allocs...)
+	rv2Node(t, h, nodes[0].ID, structs.NodeStatusDown)
+	return h, job
+}
+
+// The job is stopped while web[0] is lost. A gated version is registered later.
+// Nothing runs until it is approved, also not web[0] of the version before.
+func TestServiceSched_Review_GateAfterStop(t *testing.T) {
+	ci.Parallel(t)
+	h, job := rv2LostNode(t)
+	stopped := rv2Register(t, h, job, false, func(j *structs.Job) { j.Stop = true })
+	must.MapLen(t, 1, rvLive(t, h, job))
+	must.Eq(t, []int{}, rvLive(t, h, job)[job.Version])
+	gated := rv2Register(t, h, stopped, true, func(j *structs.Job) { j.Stop = false })
+	d, err := h.State.LatestDeploymentByJobID(nil, gated.Namespace, gated.ID)
+	must.NoError(t, err)
+	must.True(t, d.WaitsForApproval())
+	must.Eq(t, map[uint64][]int{job.Version: {}}, rvLive(t, h, job))
+}
+
+// A version removes the group while web[0] is lost. A gated version comes after
+// it. The group is gone and does not come back.
+func TestServiceSched_Review_GateAfterRemovedGroup(t *testing.T) {
+	ci.Parallel(t)
+	h, job := rv2LostNode(t)
+	without := rv2Register(t, h, job, false, func(j *structs.Job) { j.TaskGroups[0].Name = "other" })
+	rv2Register(t, h, without, true, nil)
+	allocs, err := h.State.AllocsByJob(nil, job.Namespace, job.ID, true)
+	must.NoError(t, err)
+	for _, a := range allocs {
+		if a.TaskGroup == "web" {
+			must.True(t, a.TerminalStatus(), must.Sprintf("%s runs with version %d", a.Name, a.Job.Version))
+		}
+	}
+}
+
+// The version that runs was scaled from 2 to 5, and a gated version has count 2.
+// One allocation is lost: it is replaced, since 5 is the count until the
+// approval. The control was registered with 5.
+func TestServiceSched_Review_GateAfterScaleUp(t *testing.T) {
+	ci.Parallel(t)
+	for name, first := range map[string]int{"registered with 5": 5, "scaled to 5": 2} {
+		t.Run(name, func(t *testing.T) {
+			h, _, job := rvHarness(t, 8, rvJob(first, rvUpdate(1, 0)))
+			replProcess(t, h, job, structs.EvalTriggerJobRegister)
+			if first != 5 {
+				job = rv2Scale(t, h, job, 5)
+			}
+			gated := rv2Register(t, h, job, true, func(j *structs.Job) { j.TaskGroups[0].Count = 2 })
+			must.Len(t, 5, rvLive(t, h, job)[job.Version])
+			allocs, err := h.State.AllocsByJob(nil, job.Namespace, job.ID, true)
+			must.NoError(t, err)
+			rv2Node(t, h, allocs[0].NodeID, structs.NodeStatusDown)
+			replProcess(t, h, gated, structs.EvalTriggerNodeUpdate)
+			must.Len(t, 5, rvLive(t, h, job)[job.Version])
+		})
+	}
+}
+
+// web[2] was lost while no node had room, and then the job was scaled from 3 to
+// 2. A gated version with count 2 does not start web[2].
+func TestServiceSched_Review_GateAfterScaleDown(t *testing.T) {
+	ci.Parallel(t)
+	h, nodes, job := rvHarness(t, 5, rvJob(3, rvUpdate(1, 0)))
+	replProcess(t, h, job, structs.EvalTriggerJobRegister)
+	eligibility := func(value string) {
+		for _, n := range nodes {
+			must.NoError(t, h.State.UpdateNodeEligibility(structs.MsgTypeTestSetup, h.NextIndex(), n.ID, value, time.Now().UnixNano(), nil, false))
+		}
+	}
+	eligibility(structs.NodeSchedulingIneligible)
+	allocs, err := h.State.AllocsByJob(nil, job.Namespace, job.ID, true)
+	must.NoError(t, err)
+	for _, a := range allocs {
+		if a.Index() == 2 {
+			rv2Node(t, h, a.NodeID, structs.NodeStatusDown)
+		}
+	}
+	replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
+	eligibility(structs.NodeSchedulingEligible)
+	job = rv2Scale(t, h, job, 2)
+	must.Eq(t, []int{0, 1}, rvLive(t, h, job)[job.Version])
+	rv2Register(t, h, job, true, nil)
+	must.Eq(t, []int{0, 1}, rvLive(t, h, job)[job.Version])
+}
+
+// The client of web[0] went away a second time. One plan marks web[0] as unknown
+// and places its replacement, and the servers write the two in any order. web[0]
+// names the new replacement in both, not the one from the first time.
+func TestServiceSched_Review_SecondDisconnectKeepsLink(t *testing.T) {
+	ci.Parallel(t)
+	for name, unknownFirst := range map[string]bool{"unknown first": true, "replacement first": false} {
+		t.Run(name, func(t *testing.T) {
+			h, nodes, job := rvHarness(t, 2, rvJob(1, rvMaxDisconnect(time.Hour)))
+			before, original := rvAlloc(job, 0), rvAlloc(job, 0)
+			before.DesiredStatus, before.ClientStatus = structs.AllocDesiredStatusStop, structs.AllocClientStatusComplete
+			before.NodeID, original.NodeID = nodes[1].ID, nodes[0].ID
+			original.NextAllocation = before.ID
+			rvUpsert(t, h, before, original)
+
+			unknown := original.Copy()
+			unknown.ClientStatus = structs.AllocClientStatusUnknown
+			replacement := rvAlloc(job, 0)
+			replacement.NodeID, replacement.PreviousAllocation = nodes[1].ID, original.ID
+			updated := []*structs.Allocation{replacement, unknown}
+			if unknownFirst {
+				updated = []*structs.Allocation{unknown, replacement}
+			}
+			must.NoError(t, h.State.UpsertPlanResults(structs.MsgTypeTestSetup, h.NextIndex(), &structs.ApplyPlanResultsRequest{
+				AllocUpdateRequest: structs.AllocUpdateRequest{Job: job, AllocsUpdated: updated},
+			}))
+			stored, err := h.State.AllocByID(nil, original.ID)
+			must.NoError(t, err)
+			must.Eq(t, replacement.ID, stored.NextAllocation)
+		})
+	}
+}
+
+// Of three allocations one was healthy and then lost, so the deployment counts 3
+// healthy ones with its replacement. The last one never becomes healthy. The
+// deployment is not successful; that it fails at its progress deadline is the
+// work of the deployment watcher (deployment_deadline_test.go).
+func TestReconciler_Review_NotSuccessfulWhileOneIsUnhealthy(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(3, rvUpdate(1, 0))
+	d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 3, PlacedAllocs: 4, HealthyAllocs: 3})
+	healthy := rvInDeployment(d, pointer.Of(true), false)
+	lost, replacement := rvAlloc(job, 0, rvStoppedLost(time.Now()), healthy), rvAlloc(job, 0, healthy)
+	rvReplacedBy(lost, replacement)
+	r := rvCase{job: job, deployment: d, allocs: []*structs.Allocation{
+		lost, replacement, rvAlloc(job, 1, healthy), rvAlloc(job, 2, rvInDeployment(d, pointer.Of(false), false)),
+	}}.run(t)
+	must.Len(t, 0, r.deploymentUpdates)
+}
