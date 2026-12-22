@@ -1370,8 +1370,8 @@ func TestRebalancer_StatusIsCopy(t *testing.T) {
 	must.Eq(t, before, c.r.Status())
 }
 
-// TestStatus_Copy checks that the plans of a copy, with their scores, are its
-// own.
+// TestStatus_Copy checks that the plans of a copy, with their scores, and its
+// datacenter changes are its own.
 func TestStatus_Copy(t *testing.T) {
 	ci.Parallel(t)
 
@@ -1379,13 +1379,14 @@ func TestStatus_Copy(t *testing.T) {
 		return &Status{Plans: []*Plan{{
 			NodeID: "n1", ScoreChange: -1.5, MaxScoreLoss: 1,
 			Moves: []Move{{AllocID: "a1", TargetNodeID: "n2", Scored: true, ScoreBefore: 1, ScoreAfter: 0}},
-		}}}
+		}}, DatacenterChanges: []DatacenterChange{{AllocID: "a1", ReplacementDatacenter: "dc2"}}}
 	}
 	s := build()
 	c := s.Copy()
 	must.Eq(t, s, c)
 
 	c.Plans[0].ScoreChange, c.Plans[0].MaxScoreLoss = 9, 9
+	c.DatacenterChanges[0].ReplacementDatacenter = "changed"
 	c.Plans[0].Moves[0].Scored, c.Plans[0].Moves[0].ScoreBefore, c.Plans[0].Moves[0].ScoreAfter = false, 9, 9
 
 	must.Eq(t, build(), s)

@@ -23,6 +23,10 @@ const (
 	// TypeRebalanceRestored is a node made eligible again after its
 	// rebalance drain completed.
 	TypeRebalanceRestored = "RebalanceRestored"
+	// TypeRebalanceDatacenterChanged is an allocation of a node the
+	// rebalancer drained whose replacement runs in another datacenter. It is
+	// published when the replacement is new.
+	TypeRebalanceDatacenterChanged = "RebalanceDatacenterChanged"
 )
 
 // RebalanceEvent is the payload of the events of TopicRebalance.
@@ -55,8 +59,14 @@ type RebalanceEvent struct {
 	// MaxScoreLoss is the largest loss of score of one allocation, 0 for none.
 	MaxScoreLoss float64
 
-	// Allocs are the IDs of the allocations the drain moves.
+	// Allocs are the IDs of the allocations the drain moves, or the replaced
+	// allocation of a RebalanceDatacenterChanged.
 	Allocs []string
+
+	// ReplacementAllocID, ReplacementNodeID and ReplacementDatacenter are the
+	// replacement of a RebalanceDatacenterChanged and where it runs, "" for
+	// the other events.
+	ReplacementAllocID, ReplacementNodeID, ReplacementDatacenter string
 
 	// Reason explains the decision: the reason of the drain, of the skip or
 	// of the cancel.

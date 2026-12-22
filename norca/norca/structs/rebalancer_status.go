@@ -86,6 +86,11 @@ type RebalancerPass struct {
 	SkipsDropped  int
 	Drains        []*RebalancerDrain
 	Cooldowns     []*RebalancerCooldown
+
+	// DatacenterChanges are the replacements that left the datacenter of the
+	// drained node, for the running rebalance drains and those that ended
+	// less than an hour ago.
+	DatacenterChanges []*RebalancerDatacenterChange
 }
 
 // RebalancerFragmentation is the fragmentation of a pool x datacenter.
@@ -138,6 +143,20 @@ type RebalancerCooldown struct {
 	DrainBy          string
 	BackedOff        bool
 	CancelReason     string
+}
+
+// RebalancerDatacenterChange is an allocation of a node the rebalancer drained
+// whose replacement runs in another datacenter.
+type RebalancerDatacenterChange struct {
+	AllocID, Namespace, JobID, Group string
+
+	// NodeID, NodeName and Datacenter are where the allocation ran.
+	NodeID, NodeName, Datacenter string
+
+	ReplacementAllocID    string
+	ReplacementNodeID     string
+	ReplacementNodeName   string
+	ReplacementDatacenter string
 }
 
 // RebalancerMoveRequest asks the leader to move the work off one node by

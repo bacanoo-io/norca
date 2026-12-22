@@ -100,6 +100,7 @@ func TestReport_ShapeBeforeFirstPass(t *testing.T) {
 	b, err := json.Marshal(rep)
 	must.NoError(t, err)
 	must.StrContains(t, string(b), `"Plans":[]`)
+	must.StrContains(t, string(b), `"DatacenterChanges":[]`)
 	must.StrNotContains(t, string(b), "null")
 }
 
@@ -110,6 +111,7 @@ func assertPassSlices(t *testing.T, p *structs.RebalancerPass) {
 	must.NotNil(t, p.Skips)
 	must.NotNil(t, p.Drains)
 	must.NotNil(t, p.Cooldowns)
+	must.NotNil(t, p.DatacenterChanges)
 	must.SliceEmpty(t, p.Plans)
 }
 
@@ -172,6 +174,11 @@ func TestReport_Conversion(t *testing.T) {
 			NodeID: "n6", NodeName: "node-6", Until: now.Add(time.Hour), DrainBy: "rebalancer",
 			BackedOff: true, CancelReason: "slow",
 		}},
+		DatacenterChanges: []DatacenterChange{{
+			AllocID: "a1", Namespace: "ns", JobID: "j", Group: "g",
+			NodeID: "n1", NodeName: "node-1", Datacenter: "dc1",
+			ReplacementAllocID: "b1", ReplacementNodeID: "n7", ReplacementNodeName: "node-7", ReplacementDatacenter: "dc2",
+		}},
 	}
 
 	p := r.Report("s").LastPass
@@ -215,6 +222,12 @@ func TestReport_Conversion(t *testing.T) {
 		NodeID: "n6", NodeName: "node-6", Until: now.Add(time.Hour), DrainBy: "rebalancer",
 		BackedOff: true, CancelReason: "slow",
 	}, *p.Cooldowns[0])
+
+	must.Eq(t, []*structs.RebalancerDatacenterChange{{
+		AllocID: "a1", Namespace: "ns", JobID: "j", Group: "g",
+		NodeID: "n1", NodeName: "node-1", Datacenter: "dc1",
+		ReplacementAllocID: "b1", ReplacementNodeID: "n7", ReplacementNodeName: "node-7", ReplacementDatacenter: "dc2",
+	}}, p.DatacenterChanges)
 }
 
 func TestReport_Plan(t *testing.T) {

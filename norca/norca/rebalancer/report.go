@@ -84,6 +84,8 @@ func reportPass(s *Status) *structs.RebalancerPass {
 		Skips:         make([]*structs.RebalancerSkip, 0, len(s.Skips)),
 		Drains:        make([]*structs.RebalancerDrain, 0, len(s.Drains)),
 		Cooldowns:     make([]*structs.RebalancerCooldown, 0, len(s.Cooldowns)),
+
+		DatacenterChanges: make([]*structs.RebalancerDatacenterChange, 0, len(s.DatacenterChanges)),
 	}
 	for _, f := range s.Fragmentation {
 		p.Fragmentation = append(p.Fragmentation, &structs.RebalancerFragmentation{
@@ -118,6 +120,10 @@ func reportPass(s *Status) *structs.RebalancerPass {
 			NodeID: c.NodeID, NodeName: c.NodeName, Until: c.Until, DrainBy: c.DrainBy,
 			BackedOff: c.BackedOff, CancelReason: c.CancelReason,
 		})
+	}
+	for _, c := range s.DatacenterChanges {
+		change := structs.RebalancerDatacenterChange(c)
+		p.DatacenterChanges = append(p.DatacenterChanges, &change)
 	}
 	return p
 }

@@ -128,6 +128,10 @@ type Status struct {
 
 	// Cooldowns are the nodes in their cooldown, by node ID.
 	Cooldowns []Cooldown
+
+	// DatacenterChanges are the replacements that left the datacenter of the
+	// drained node, by drained node and allocation (datacenterChanges).
+	DatacenterChanges []DatacenterChange
 }
 
 // UnitFragmentation is the fragmentation of a pool x datacenter.
@@ -175,6 +179,7 @@ func (s *Status) Copy() *Status {
 	c.Fragmentation = slices.Clone(s.Fragmentation)
 	c.Skips = slices.Clone(s.Skips)
 	c.Cooldowns = slices.Clone(s.Cooldowns)
+	c.DatacenterChanges = slices.Clone(s.DatacenterChanges)
 	c.Plans = nil
 	for _, p := range s.Plans {
 		pc := *p
@@ -221,17 +226,19 @@ type Rebalancer struct {
 	unitChecks    int
 
 	// pass serializes the passes and the manual moves, and guards prevSkips,
-	// prevEpoch and simulated: the skips of the previous pass, the epoch of
-	// the loop it ran in, and by unit the candidates the next pass simulates
-	// last (simulatedAfter). A pass of the loop and a move take their snapshot
+	// prevChanges, prevEpoch and simulated: the skips of the previous pass, the
+	// allocations of its datacenter changes, the epoch of the loop it ran in,
+	// and by unit the candidates the next pass simulates last
+	// (simulatedAfter). A pass of the loop and a move take their snapshot
 	// while they hold it, so that each sees the drains the other started
 	// (R7). It is taken before l, never while l is held. The loop waits
 	// for it with its context (passLock.LockContext), so that stopping or
 	// replacing a loop never waits for a move in flight.
-	pass      passLock
-	prevSkips map[skipKey]struct{}
-	prevEpoch uint64
-	simulated map[unitKey]map[string]bool
+	pass        passLock
+	prevSkips   map[skipKey]struct{}
+	prevChanges map[string]struct{}
+	prevEpoch   uint64
+	simulated   map[unitKey]map[string]bool
 
 	// l guards the fields below.
 	l      sync.Mutex
@@ -242,7 +249,8 @@ type Rebalancer struct {
 	status *Status
 
 	// epoch counts the starts of the loop. A pass of another epoch than
-	// the previous one publishes every skip again and forgets simulated.
+	// the previous one publishes every skip and datacenter change again and
+	// forgets simulated.
 	epoch uint64
 
 	// pending asks the loop of a disabled rebalancer to run: set by the
@@ -690,7 +698,12 @@ func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader, stoppable
 
 	if p.complete {
 		r.simulated = p.simulatedNext
-		r.publishSkips(p, epoch)
+		if epoch != r.prevEpoch {
+			r.prevSkips, r.prevChanges = nil, nil
+		}
+		r.publishDatacenterChanges(p)
+		r.publishSkips(p)
+		r.prevEpoch = epoch
 	}
 
 	st := p.status()
@@ -715,10 +728,7 @@ type skipKey struct {
 // publishSkips publishes the skips of p whose key the previous pass of the
 // same epoch did not have, and remembers the keys. The event carries the text
 // of the current pass. The lock pass must be held.
-func (r *Rebalancer) publishSkips(p *pass, epoch uint64) {
-	if epoch != r.prevEpoch {
-		r.prevSkips = nil
-	}
+func (r *Rebalancer) publishSkips(p *pass) {
 	current := make(map[skipKey]struct{}, len(p.skips))
 	for _, s := range p.skips {
 		key := skipKey{NodePool: s.NodePool, Datacenter: s.Datacenter, NodeID: s.NodeID, Kind: s.Kind}
@@ -731,7 +741,7 @@ func (r *Rebalancer) publishSkips(p *pass, epoch uint64) {
 		ev.ReasonKind = string(s.Kind)
 		p.publish(structs.TypeRebalanceSkipped, ev)
 	}
-	r.prevSkips, r.prevEpoch = current, epoch
+	r.prevSkips = current
 }
 
 // planner returns the planner of cfg, which checks the targets on s: the state
@@ -861,6 +871,9 @@ type pass struct {
 	skips  []Skip
 	drains []DrainStatus
 
+	// changes are the datacenter changes of the state the pass plans from.
+	changes []DatacenterChange
+
 	// started holds the node IDs of the drains this pass started.
 	started map[string]bool
 
@@ -911,6 +924,9 @@ func (p *pass) run() error {
 			return err
 		}
 		p.setView(fresh, snap)
+	}
+	if p.changes, err = datacenterChanges(p.s, p.view.Nodes, p.now); err != nil {
+		return err
 	}
 	if !p.cfg.Enabled {
 		p.ownWork = ownWork(p.view.Nodes, p.cfg)
@@ -1336,16 +1352,19 @@ func fillPlanEvent(ev *structs.RebalanceEvent, plan *Plan) {
 }
 
 // publish publishes an event when Deps.Publish is set. A canceled pass
-// publishes no more decisions (RebalancePlanned, RebalanceSkipped), but
-// the event of a write that succeeded is always published, also when the
-// context was canceled while the write was in flight: the state changed.
+// publishes no more decisions (RebalancePlanned, RebalanceSkipped) and no
+// RebalanceDatacenterChanged, but the event of a write that succeeded is always
+// published, also when the context was canceled while the write was in flight:
+// the state changed.
 func (p *pass) publish(eventType string, ev *structs.RebalanceEvent) {
 	if p.r.deps.Publish == nil {
 		return
 	}
-	decision := eventType == structs.TypeRebalancePlanned || eventType == structs.TypeRebalanceSkipped
-	if decision && p.ctx.Err() != nil {
-		return
+	switch eventType {
+	case structs.TypeRebalancePlanned, structs.TypeRebalanceSkipped, structs.TypeRebalanceDatacenterChanged:
+		if p.ctx.Err() != nil {
+			return
+		}
 	}
 	p.r.deps.Publish(eventType, ev)
 }
@@ -1361,6 +1380,8 @@ func (p *pass) status() *Status {
 		Fragmentation: p.frags,
 		Plans:         p.plans,
 		Drains:        p.drains,
+
+		DatacenterChanges: p.changes,
 	}
 	st.Skips = p.skips
 	if len(st.Skips) > maxStatusSkips {

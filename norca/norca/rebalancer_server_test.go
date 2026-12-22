@@ -37,12 +37,15 @@ func testRebalancerConfig(interval time.Duration) func(*Config) {
 	}
 }
 
-// rebalanceNode registers a ready node of dc1 named name through Raft, so
-// that it has no heartbeat to miss.
-func rebalanceNode(t *testing.T, s *Server, name string) *structs.Node {
+// rebalanceNode registers a ready node of dc1 named name, changed by mut,
+// through Raft, so that it has no heartbeat to miss.
+func rebalanceNode(t *testing.T, s *Server, name string, mut ...func(*structs.Node)) *structs.Node {
 	t.Helper()
 	n := mock.Node()
 	n.Name = name
+	for _, m := range mut {
+		m(n)
+	}
 	_, _, err := s.raftApply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{
 		Node: n, WriteRequest: structs.WriteRequest{Region: "global"},
 	})
@@ -78,12 +81,16 @@ func rebalanceJob(t *testing.T, s *Server, count int, place func(job *structs.Jo
 }
 
 // registerRebalanceJob is rebalanceJob with the opt-in of the group given:
-// a group that does not opt in keeps its node from being a candidate.
-func registerRebalanceJob(t *testing.T, s *Server, count int, optIn bool, place func(job *structs.Job) []*structs.Allocation) *structs.Job {
+// a group that does not opt in keeps its node from being a candidate. mut
+// changes the job before it is registered.
+func registerRebalanceJob(t *testing.T, s *Server, count int, optIn bool, place func(job *structs.Job) []*structs.Allocation, mut ...func(*structs.Job)) *structs.Job {
 	t.Helper()
 	job := mock.Job()
 	job.TaskGroups[0].Count = count
 	job.TaskGroups[0].Migrate.Rebalance = optIn
+	for _, m := range mut {
+		m(job)
+	}
 	_, _, err := s.raftApply(structs.JobRegisterRequestType, &structs.JobRegisterRequest{
 		Job: job, WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace},
 	})
@@ -378,6 +385,71 @@ func TestRebalancer_Events(t *testing.T) {
 		must.InDelta(t, -2.0/3, ev.ExpectedScoreChange, 1e-9, must.Sprint(typ))
 		must.InDelta(t, 2.0/3, ev.MaxScoreLoss, 1e-9, must.Sprint(typ))
 	}
+}
+
+// TestRebalancer_DatacenterChangedEvent drains a node with the region scope. The
+// scheduler can place the replacement in another datacenter only, and the event
+// stream and the status name it.
+func TestRebalancer_DatacenterChangedEvent(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, func(c *Config) {
+		testRebalancerConfig(time.Hour)(c)
+		c.Rebalancer.Scope = rebalancer.ScopeRegion
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	waitForRebalancerLeader(t, s)
+
+	dc2 := func(n *structs.Node) { n.Datacenter = "dc2" }
+	nodes := []*structs.Node{rebalanceNode(t, s, "n-1"), rebalanceNode(t, s, "n-2", dc2), rebalanceNode(t, s, "n-3", dc2)}
+	var old *structs.Allocation
+	job := registerRebalanceJob(t, s, 3, true, func(job *structs.Job) []*structs.Allocation {
+		old = rebalanceAlloc(job, 0, nodes[0], 1000, 500)
+		return []*structs.Allocation{
+			old,
+			rebalanceAlloc(job, 1, nodes[1], 1700, 3400),
+			rebalanceAlloc(job, 2, nodes[2], 1700, 3400),
+		}
+	}, func(j *structs.Job) { j.Datacenters = []string{"dc1", "dc2"} })
+	sub := subscribeAll(t, s, structs.TopicRebalance)
+	simulateClients(t, s, nodes...)
+
+	st := rebalancePass(t, s)
+	must.Len(t, 1, st.Drains, must.Sprintf("skips: %+v", st.Skips))
+	must.Eq(t, nodes[0].ID, st.Drains[0].NodeID)
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			a, err := s.State().AllocByID(nil, old.ID)
+			return err == nil && a != nil && a.NextAllocation != ""
+		}),
+		wait.Timeout(30*time.Second),
+		wait.Gap(20*time.Millisecond),
+	), must.Sprint("no replacement was placed"))
+	replaced, err := s.State().AllocByID(nil, old.ID)
+	must.NoError(t, err)
+	next, err := s.State().AllocByID(nil, replaced.NextAllocation)
+	must.NoError(t, err)
+
+	rebalancePass(t, s)
+
+	ev := rebalanceEvents(t, sub, nodes[0].ID, structs.TypeRebalanceDatacenterChanged)[structs.TypeRebalanceDatacenterChanged]
+	must.Eq(t, "dc1", ev.Datacenter)
+	must.Eq(t, structs.RebalanceScopeRegion, ev.Scope)
+	must.Eq(t, []string{old.ID}, ev.Allocs)
+	must.Eq(t, next.ID, ev.ReplacementAllocID)
+	must.Eq(t, next.NodeID, ev.ReplacementNodeID)
+	must.Eq(t, "dc2", ev.ReplacementDatacenter)
+	must.Eq(t, "the replacement of allocation "+old.ID+" runs in datacenter dc2, not dc1", ev.Reason)
+
+	resp, err := rebalancerStatus(t, s, "")
+	must.NoError(t, err)
+	must.Eq(t, []*structs.RebalancerDatacenterChange{{
+		AllocID: old.ID, Namespace: job.Namespace, JobID: job.ID, Group: "web",
+		NodeID: nodes[0].ID, NodeName: "n-1", Datacenter: "dc1",
+		ReplacementAllocID: next.ID, ReplacementNodeID: next.NodeID, ReplacementNodeName: next.NodeName,
+		ReplacementDatacenter: "dc2",
+	}}, resp.Status.LastPass.DatacenterChanges)
 }
 
 // TestRebalancer_OwnershipWithoutACLs checks that the drains of the

@@ -1,0 +1,110 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package rebalancer
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// datacenterChangeAge is how long after its last change (LastDrain.UpdatedAt,
+// which the completion and a cancel set) a drain that no longer runs is looked
+// at for datacenter changes.
+const datacenterChangeAge = time.Hour
+
+// DatacenterChange is an allocation of a node the rebalancer drained whose
+// replacement runs in another datacenter. Its fields are those of
+// structs.RebalancerDatacenterChange, the wire type.
+type DatacenterChange struct {
+	AllocID, Namespace, JobID, Group string
+
+	// NodeID, NodeName and Datacenter are where the allocation ran.
+	NodeID, NodeName, Datacenter string
+
+	ReplacementAllocID    string
+	ReplacementNodeID     string
+	ReplacementNodeName   string
+	ReplacementDatacenter string
+}
+
+// datacenterChanges returns the allocations of nodes whose replacement was
+// placed in another datacenter at or after the start of the last drain of the
+// node, in the order of nodes and by allocation ID. Only nodes whose last drain
+// is the rebalancer's count, while it runs and for datacenterChangeAge after its
+// last change.
+//
+// The replacement is the direct one (Allocation.NextAllocation), wherever it
+// moved later. The placement of a blocked evaluation after a migration that
+// found no node is not found: the scheduler makes it a new allocation of the
+// group, without a link to the one it stands in for.
+//
+// An allocation whose replacement, or the node of it, was garbage collected is
+// left out.
+func datacenterChanges(s StateReader, nodes []*structs.Node, now time.Time) ([]DatacenterChange, error) {
+	var out []DatacenterChange
+	for _, n := range nodes {
+		if !ownDrain(n) || (n.DrainStrategy == nil && now.Sub(n.LastDrain.UpdatedAt) >= datacenterChangeAge) {
+			continue
+		}
+		allocs, err := s.AllocsByNode(nil, n.ID)
+		if err != nil {
+			return nil, fmt.Errorf("rebalancer: reading the allocations of node %s: %w", n.ID, err)
+		}
+		slices.SortFunc(allocs, func(a, b *structs.Allocation) int { return strings.Compare(a.ID, b.ID) })
+		for _, a := range allocs {
+			if a.NextAllocation == "" {
+				continue
+			}
+			next, err := s.AllocByID(nil, a.NextAllocation)
+			if err != nil {
+				return nil, fmt.Errorf("rebalancer: reading the replacement of allocation %s: %w", a.ID, err)
+			}
+			if next == nil || next.CreateTime < n.LastDrain.StartedAt.UnixNano() {
+				continue
+			}
+			target, err := s.NodeByID(nil, next.NodeID)
+			if err != nil {
+				return nil, fmt.Errorf("rebalancer: reading node %s: %w", next.NodeID, err)
+			}
+			if target == nil || target.Datacenter == n.Datacenter {
+				continue
+			}
+			out = append(out, DatacenterChange{
+				AllocID: a.ID, Namespace: a.Namespace, JobID: a.JobID, Group: a.TaskGroup,
+				NodeID: n.ID, NodeName: n.Name, Datacenter: n.Datacenter,
+				ReplacementAllocID: next.ID, ReplacementNodeID: target.ID, ReplacementNodeName: target.Name,
+				ReplacementDatacenter: target.Datacenter,
+			})
+		}
+	}
+	return out, nil
+}
+
+// publishDatacenterChanges publishes the datacenter changes of p the previous
+// pass of the same epoch did not have, by allocation, and remembers them. The
+// lock pass must be held.
+func (r *Rebalancer) publishDatacenterChanges(p *pass) {
+	current := make(map[string]struct{}, len(p.changes))
+	for _, c := range p.changes {
+		current[c.AllocID] = struct{}{}
+		if _, ok := r.prevChanges[c.AllocID]; ok {
+			continue
+		}
+		n := p.nodes[c.NodeID]
+		ev := p.event(n.NodePool, c.Datacenter, c.NodeID)
+		ev.Scope = n.LastDrain.Meta[structs.DrainMetaRebalanceScope]
+		ev.Allocs = []string{c.AllocID}
+		ev.ReplacementAllocID = c.ReplacementAllocID
+		ev.ReplacementNodeID = c.ReplacementNodeID
+		ev.ReplacementDatacenter = c.ReplacementDatacenter
+		ev.Reason = fmt.Sprintf("the replacement of allocation %s runs in datacenter %s, not %s",
+			c.AllocID, c.ReplacementDatacenter, c.Datacenter)
+		p.publish(structs.TypeRebalanceDatacenterChanged, ev)
+	}
+	r.prevChanges = current
+}

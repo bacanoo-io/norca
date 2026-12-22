@@ -47,6 +47,10 @@ func TestRebalancerStatus_MsgpackRoundTrip(t *testing.T) {
 				Cooldowns: []*RebalancerCooldown{{
 					NodeID: "n", NodeName: "nn", Until: at.Add(time.Hour), DrainBy: "rebalancer", BackedOff: true, CancelReason: "c",
 				}},
+				DatacenterChanges: []*RebalancerDatacenterChange{{
+					AllocID: "a", Namespace: "ns", JobID: "j", Group: "g", NodeID: "n", NodeName: "nn", Datacenter: "dc1",
+					ReplacementAllocID: "b", ReplacementNodeID: "m", ReplacementNodeName: "mn", ReplacementDatacenter: "dc2",
+				}},
 			},
 		},
 		QueryMeta: QueryMeta{Index: 7, KnownLeader: true},
@@ -64,6 +68,7 @@ func TestRebalancerStatus_MsgpackRoundTrip(t *testing.T) {
 		LastPass: &RebalancerPass{
 			Fragmentation: []*RebalancerFragmentation{}, Plans: []*RebalancerPlan{}, Skips: []*RebalancerSkip{},
 			Drains: []*RebalancerDrain{{Meta: map[string]string{}}}, Cooldowns: []*RebalancerCooldown{},
+			DatacenterChanges: []*RebalancerDatacenterChange{},
 		},
 	}}
 	buf.Reset()
@@ -72,5 +77,6 @@ func TestRebalancerStatus_MsgpackRoundTrip(t *testing.T) {
 	must.NoError(t, codec.NewDecoder(&buf, MsgpackHandle).Decode(got))
 	must.Eq(t, empty, got)
 	must.NotNil(t, got.Status.LastPass.Plans)
+	must.NotNil(t, got.Status.LastPass.DatacenterChanges)
 	must.NotNil(t, got.Status.Config.NodePools)
 }
