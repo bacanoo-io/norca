@@ -299,7 +299,7 @@ func TestStatusBook_FewReportsBounded(t *testing.T) {
 		if m == 69 {
 			must.Len(t, 100, h.rec.list())
 			must.Len(t, 101, h.audits)
-			must.Eq(t, "ScalingHeld reason few reports state held policies 3000 named_in_the_hour 100", h.audits[100])
+			must.SliceContains(t, h.audits, "ScalingHeld reason few reports state held policies 3000 named_in_the_hour 100")
 		}
 	}
 	must.Len(t, 200, h.rec.list())
@@ -314,4 +314,67 @@ func TestStatusBook_FewReportsBounded(t *testing.T) {
 	}
 	must.Len(t, 400, h.rec.list())
 	must.Len(t, 402, h.audits)
+}
+
+// More policies are held than an hour has room for: those that were never told come
+// first, then those told longest ago, so all of them are named in turn. With room for
+// all of them each is named every hour.
+func TestStatusBook_FewReportsInTurn(t *testing.T) {
+	ci.Parallel(t)
+	base := time.Unix(1_700_000_000, 0)
+	for _, tt := range []struct {
+		policies int
+		// longest is the most minutes between two records of one policy.
+		longest int
+	}{
+		{90, 60},
+		{100, 60},
+		{150, 120},
+		{250, 180},
+	} {
+		t.Run(fmt.Sprint(tt.policies), func(t *testing.T) {
+			h := newHeldBook()
+			const minutes = 12 * 60
+			for s := range minutes * 60 {
+				// Not all at one moment, as with the splay of their evaluations.
+				for i := s % 60; i < tt.policies; i += 60 {
+					h.few(fmt.Sprintf("p%d", i), base.Add(time.Duration(s)*time.Second))
+				}
+			}
+			var times []time.Time
+			last := map[string]time.Time{}
+			for _, e := range h.rec.list() {
+				at := time.Unix(0, e.ev.Time)
+				times = append(times, at)
+				from := base.Add(10 * time.Minute)
+				if before, ok := last[e.ev.PolicyID]; ok {
+					must.GreaterEq(t, time.Hour, at.Sub(before))
+					from = before
+				}
+				must.LessEq(t, time.Duration(tt.longest+3)*time.Minute, at.Sub(from), must.Sprint(e.ev.PolicyID))
+				last[e.ev.PolicyID] = at
+			}
+			must.MapLen(t, tt.policies, last)
+			for id, at := range last {
+				must.LessEq(t, time.Duration(tt.longest+3)*time.Minute, base.Add(minutes*time.Minute).Sub(at), must.Sprint(id))
+			}
+			for i := maxHeldRecords; i < len(times); i++ {
+				must.GreaterEq(t, time.Hour, times[i].Sub(times[i-maxHeldRecords]))
+			}
+
+			numbers := 0
+			for _, a := range h.audits {
+				if strings.Contains(a, "named_in_the_hour") {
+					must.StrContains(t, a, fmt.Sprintf("policies %d ", tt.policies))
+					numbers++
+				}
+			}
+			must.Len(t, len(times)+numbers, h.audits)
+			if tt.policies <= maxHeldRecords {
+				must.Eq(t, 0, numbers)
+			} else {
+				must.Between(t, 11, numbers, 12) // one an hour
+			}
+		})
+	}
 }

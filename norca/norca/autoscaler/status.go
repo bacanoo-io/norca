@@ -261,7 +261,7 @@ func (b *statusBook) recordTarget(policyID string, target scalingTarget, eval *E
 		ended, hold = hold, nil
 		delete(b.holds, policyID)
 	}
-	isWarning, notNamed := false, 0
+	isWarning, number := false, 0
 	if eval.Outcome == OutcomeHeld {
 		if hold == nil {
 			hold = &policyHold{reason: eval.HoldReason, since: eval.Time}
@@ -269,7 +269,7 @@ func (b *statusBook) recordTarget(policyID string, target scalingTarget, eval *E
 		}
 		eval.HoldSince = hold.since
 		if hold.reason == HoldFewReports {
-			isWarning, notNamed = b.tellFewReports(policyID, hold, eval.Time)
+			isWarning, number = b.tellFewReports(policyID, hold, eval.Time)
 			hold.isWarned = hold.isWarned || isWarning
 		} else if !hold.isWarned && eval.Time.Sub(hold.since) >= b.holdWarn {
 			hold.isWarned, isWarning = true, true
@@ -310,9 +310,9 @@ func (b *statusBook) recordTarget(policyID string, target scalingTarget, eval *E
 	if isWarning && eval.HoldReason == HoldFewReports {
 		b.auditHeld(policyID, target, heldStateHeld, eval.HoldSince, eval)
 	}
-	if notNamed > 0 && b.audit != nil {
+	if number > 0 && b.audit != nil {
 		b.audit(structs.TypeScalingHeld, "reason", HoldFewReports, "state", heldStateHeld,
-			"policies", notNamed, "named_in_the_hour", maxHeldRecords)
+			"policies", number, "named_in_the_hour", maxHeldRecords)
 	}
 
 	if b.publish == nil {

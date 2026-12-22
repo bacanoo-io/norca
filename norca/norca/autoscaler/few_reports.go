@@ -4,9 +4,12 @@
 package autoscaler
 
 import (
+	"cmp"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
@@ -164,61 +167,100 @@ const (
 	// it is held.
 	fewReportsReminder = time.Hour
 
-	// maxHeldRecords is the most policies that are named in one hour. The others
-	// are told by their number, once, and come first in the hour after.
+	// maxHeldRecords is the most policies that are named within an hour. When more
+	// are due, those that were never told come first, then those told longest ago,
+	// and once an hour one record tells how many are held.
 	maxHeldRecords = 100
+
+	// heldRankEvery is how long the order of the policies that are due is used
+	// before it is made again: each evaluation of a policy that is due asks for it.
+	heldRankEvery = 10 * time.Second
 )
 
-// heldRecords counts the policies named in the hour that began at start.
+// heldRecords is what was told of the policies held for few reports.
 type heldRecords struct {
-	start time.Time
-	named int
-	// isFull is set once a policy was not named, which is told once; wasFull is
-	// that of the hour before.
-	isFull, wasFull bool
+	// named has the times of the last hour at which a policy was named, the
+	// oldest first.
+	named []time.Time
+
+	// numberTold is when only the number of the policies was told last.
+	numberTold time.Time
+
+	// lastInTurn is the last policy for which there was room at rankedAt; nil when
+	// there was room for all.
+	lastInTurn *heldRank
+	rankedAt   time.Time
 }
 
-// take reports whether one more policy may be named at now, and whether this is the
-// first one that may not. last is when the policy was named before, zero for never:
-// when the hour before was full, one that was named in it lets the others go first.
-func (r *heldRecords) take(now, last time.Time) (ok, isFirstLeftOut bool) {
-	if r.start.IsZero() || now.Sub(r.start) >= fewReportsReminder {
-		*r = heldRecords{start: now, wasFull: r.isFull}
-	}
-	if r.wasFull && now.Sub(last) < 2*fewReportsReminder {
-		return false, false
-	}
-	if r.named < maxHeldRecords {
-		r.named++
-		return true, false
-	}
-	isFirstLeftOut = !r.isFull
-	r.isFull = true
-	return false, isFirstLeftOut
+// heldRank orders the policies that are due: told is when a policy was named last,
+// zero for never.
+type heldRank struct {
+	told, since time.Time
+	policyID    string
 }
 
-// tellFewReports decides whether a policy that is held for few reports is told now,
+func (r heldRank) compare(o heldRank) int {
+	return cmp.Or(r.told.Compare(o.told), r.since.Compare(o.since), strings.Compare(r.policyID, o.policyID))
+}
+
+// heldRank returns the place of a policy that is held for few reports, and whether it
+// is due: the hold has lasted for hold_warn, and the policy was not named within the
+// hour, also for an earlier hold. b.l is held.
+func (b *statusBook) heldRank(policyID string, hold *policyHold, now time.Time) (heldRank, bool) {
+	rank := heldRank{told: b.fewReportsTold[policyID], since: hold.since, policyID: policyID}
+	return rank, now.Sub(hold.since) >= b.holdWarn && now.Sub(rank.told) >= fewReportsReminder
+}
+
+// isInTurn reports whether the policy is among the first of those that are due, as many
+// as there is room for. b.l is held.
+func (b *statusBook) isInTurn(rank heldRank, room int, now time.Time) bool {
+	r := &b.heldRecords
+	if now.Sub(r.rankedAt) >= heldRankEvery {
+		var due []heldRank
+		for id, hold := range b.holds {
+			if hold.reason != HoldFewReports {
+				continue
+			}
+			if other, ok := b.heldRank(id, hold, now); ok {
+				due = append(due, other)
+			}
+		}
+		r.rankedAt, r.lastInTurn = now, nil
+		if len(due) > room {
+			slices.SortFunc(due, heldRank.compare)
+			r.lastInTurn = &due[room-1]
+		}
+	}
+	return r.lastInTurn == nil || rank.compare(*r.lastInTurn) <= 0
+}
+
+// tellFewReports decides whether a policy that is held for few reports is named now,
 // and returns how many policies are held for that reason when only their number is
-// told, 0 otherwise. A policy whose holds come and go is told once an hour too. b.l
-// is held.
-func (b *statusBook) tellFewReports(policyID string, hold *policyHold, now time.Time) (tell bool, notNamed int) {
-	last, told := b.fewReportsTold[policyID]
-	if now.Sub(hold.since) < b.holdWarn || (told && now.Sub(last) < fewReportsReminder) {
+// told, 0 otherwise. b.l is held.
+func (b *statusBook) tellFewReports(policyID string, hold *policyHold, now time.Time) (tell bool, number int) {
+	rank, isDue := b.heldRank(policyID, hold, now)
+	if !isDue {
 		return false, 0
 	}
-	ok, isFirstLeftOut := b.heldRecords.take(now, last)
-	if ok {
+	r := &b.heldRecords
+	for len(r.named) > 0 && now.Sub(r.named[0]) >= fewReportsReminder {
+		r.named = r.named[1:]
+	}
+	if room := maxHeldRecords - len(r.named); room > 0 && b.isInTurn(rank, room, now) {
+		r.named = append(r.named, now)
 		b.fewReportsTold[policyID] = now
 		return true, 0
 	}
-	if isFirstLeftOut {
-		for _, h := range b.holds {
-			if h.reason == HoldFewReports {
-				notNamed++
-			}
+	if now.Sub(r.numberTold) < fewReportsReminder {
+		return false, 0
+	}
+	r.numberTold = now
+	for _, h := range b.holds {
+		if h.reason == HoldFewReports {
+			number++
 		}
 	}
-	return false, notNamed
+	return false, number
 }
 
 // auditHeld writes the audit record of a hold for few reports. state is "held",
