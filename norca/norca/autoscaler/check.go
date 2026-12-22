@@ -31,9 +31,14 @@ import (
 // evaluation.
 var errCheckOutsideSchedule = errors.New("check is not within defined schedule")
 
-// skippedCheckError signals that a check gave no result, because its source
-// gave no value or its strategy failed, and that it is configured to ignore
-// errors. Like with errCheckOutsideSchedule the check is left out of the
+// errNoInstances is why a check on a value per instance gives no result while no
+// instance runs: the source has a value, but it says nothing of the load. It
+// is no failure of the check.
+var errNoInstances = errors.New("no instance runs to lay the value on")
+
+// skippedCheckError signals that a check gave no result: its source gave no
+// value or its strategy failed, and it is configured to ignore errors, or no
+// instance runs to lay its value on (errNoInstances). Like with errCheckOutsideSchedule the check is left out of the
 // winner selection, but it is missing there: while it is, the others do not
 // lower the count (see evaluatePolicy).
 type skippedCheckError struct {
@@ -410,8 +415,9 @@ type checkReading struct {
 //
 // The method returns errCheckOutsideSchedule when the check is outside its
 // schedule window, and a skippedCheckError when it gave no result and is set
-// to ignore errors; the caller should skip this check and continue. Any other
-// error, including context errors, should abort the evaluation.
+// to ignore errors, or when no instance runs to lay its value on; the caller
+// should skip this check and continue. Any other error, including context
+// errors, should abort the evaluation.
 func (ch *checkRunner) runCheckAndCapCount(ctx context.Context, pop population, cache *queryMetricsCache) (sdk.ScalingAction, checkReading, error) {
 	ch.log.Debug("received policy check for evaluation")
 
@@ -452,8 +458,11 @@ func (ch *checkRunner) runCheckAndCapCount(ctx context.Context, pop population, 
 
 	metrics, ok := ch.restate(pop, metrics)
 	if !ok {
-		ch.log.Debug("no running instance to lay the value on, the check votes for no change")
-		return sdk.ScalingAction{Direction: sdk.ScaleDirectionNone}, reading, nil
+		// Whatever on_error says: a group of which nothing runs has to be
+		// able to grow by the other checks. A vote for no change would not
+		// do, a named group of checks does not count it.
+		ch.log.Debug("no running instance to lay the value on, the check is left out")
+		return sdk.ScalingAction{}, reading, &skippedCheckError{cause: errNoInstances}
 	}
 	if err := finiteMetrics(metrics); err != nil {
 		return sdk.ScalingAction{}, reading, fmt.Errorf("failed to lay the value on the count: %w", err)

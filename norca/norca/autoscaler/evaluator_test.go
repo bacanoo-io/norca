@@ -795,6 +795,8 @@ type voteSpec struct {
 	group    string
 	onError  string
 	schedule map[string]interface{}
+	// metricScope is the metric_scope of the check.
+	metricScope string
 
 	value float64
 	err   error
@@ -821,6 +823,9 @@ func votesHarness(t *testing.T, checks map[string]voteSpec, extra map[string]int
 		}
 		if c.onError != "" {
 			doc["on_error"] = c.onError
+		}
+		if c.metricScope != "" {
+			doc["metric_scope"] = c.metricScope
 		}
 		if c.schedule != nil {
 			doc["schedule"] = []interface{}{c.schedule}
@@ -1083,6 +1088,124 @@ func TestRunner_Evaluate_MissingCheckAndOtherHolds(t *testing.T) {
 	must.SliceEmpty(t, aliasCounts(h))
 }
 
+// A value per instance says nothing of the load while no instance runs: its
+// check is missing like one without a value, also in a named group, where a
+// vote for no change would not count. It is no error: with on_error = "fail"
+// too the others raise the count.
+func TestRunner_Evaluate_NoInstanceToLayTheValueOn(t *testing.T) {
+	ci.Parallel(t)
+
+	const why = `check "load" has no value (no instance runs to lay the value on)`
+	load := func(group, onError string) voteSpec {
+		return voteSpec{value: 90, group: group, onError: onError}
+	}
+	// step is a threshold check on a value about the whole group, which
+	// counts without an instance.
+	step := func(group string, delta int) voteSpec {
+		return voteSpec{
+			value: 90, group: group, metricScope: structs.ScalingMetricScopeGroup,
+			strategy: plugins.InternalStrategyThreshold,
+			config:   map[string]interface{}{"lower_bound": 1, "delta": delta, "within_bounds_trigger": 1},
+		}
+	}
+
+	tests := []struct {
+		name             string
+		checks           map[string]voteSpec
+		max              int
+		expectedCounts   []any
+		expectedOutcome  string
+		expectedMessages []string
+	}{
+		{
+			name:             "a named group",
+			checks:           map[string]voteSpec{"load": load("g", ""), "step": step("g", -3)},
+			expectedOutcome:  OutcomeHeld,
+			expectedMessages: []string{"not lowered", why},
+		},
+		{
+			name:             "two named groups",
+			checks:           map[string]voteSpec{"load": load("a", ""), "step": step("b", -3)},
+			expectedOutcome:  OutcomeHeld,
+			expectedMessages: []string{"not lowered", why},
+		},
+		{
+			name:             "no group",
+			checks:           map[string]voteSpec{"load": load("", ""), "step": step("", -3)},
+			expectedOutcome:  OutcomeHeld,
+			expectedMessages: []string{"not lowered", why},
+		},
+		{
+			name:             "fail does not end the evaluation, and the count is not lowered",
+			checks:           map[string]voteSpec{"load": load("g", structs.ScalingOnErrorFail), "step": step("g", -3)},
+			expectedOutcome:  OutcomeHeld,
+			expectedMessages: []string{"not lowered", why},
+		},
+		{
+			name:            "the others raise",
+			checks:          map[string]voteSpec{"load": load("g", ""), "step": step("g", 1)},
+			expectedCounts:  []any{int64(9)},
+			expectedOutcome: OutcomeScaled,
+		},
+		{
+			name:            "the others raise with fail",
+			checks:          map[string]voteSpec{"load": load("g", structs.ScalingOnErrorFail), "step": step("g", 1)},
+			expectedCounts:  []any{int64(9)},
+			expectedOutcome: OutcomeScaled,
+		},
+		{
+			name:             "the only check",
+			checks:           map[string]voteSpec{"load": load("", structs.ScalingOnErrorFail)},
+			expectedOutcome:  OutcomeHeld,
+			expectedMessages: []string{"no check has a value", why},
+		},
+		{
+			name:            "above the maximum",
+			checks:          map[string]voteSpec{"load": load("g", ""), "step": step("g", -3)},
+			max:             7,
+			expectedCounts:  []any{int64(7)},
+			expectedOutcome: OutcomeScaled,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := votesHarness(t, tt.checks, nil)
+			if tt.max > 0 {
+				h.updatePolicy(func(p *structs.ScalingPolicy) { p.Max = int64(tt.max) })
+				h.setCount(8)
+			}
+			stopAllocs(t, h, 0)
+			// The hold of a group that is not settled ends with the timeout.
+			// It holds the scale downs before that in any case.
+			if tt.expectedOutcome != OutcomeScaled || tt.max > 0 {
+				must.NoError(t, h.evaluate())
+				must.SliceEmpty(t, aliasCounts(h))
+				h.clock.Advance(h.cfg.SettleTimeout + time.Second)
+			}
+			must.NoError(t, h.evaluate())
+			must.Eq(t, tt.expectedCounts, aliasCounts(h))
+
+			status := aliasStatus(h)
+			must.Eq(t, tt.expectedOutcome, status.Outcome, must.Sprintf("status %+v", status))
+			if tt.expectedOutcome == OutcomeHeld {
+				must.Eq(t, HoldNoData, status.HoldReason)
+			}
+			for _, part := range tt.expectedMessages {
+				must.StrContains(t, status.Message, part)
+			}
+			for _, check := range status.Checks {
+				if check.Name != "load" {
+					continue
+				}
+				must.Eq(t, checkNoData, check.Direction)
+				must.Eq(t, 90, check.Value, must.Sprint("the value it read is shown"))
+				must.Eq(t, "", check.NoDataReason, must.Sprint("the source has a value: no ScalingCheckNoData event"))
+			}
+		})
+	}
+}
+
 // The hold of a missing check is told by the ScalingHeld event after
 // hold_warn, with the check in its reason, and ends with the value.
 func TestRunner_Evaluate_MissingCheckHeldEvent(t *testing.T) {
@@ -1251,6 +1374,18 @@ func TestRunner_Evaluate_StoredTriggerNeverMet(t *testing.T) {
 	})
 }
 
+// stopAllocs lets all but keep of the allocations of the job stop.
+func stopAllocs(t *testing.T, h *harness, keep int) {
+	t.Helper()
+	existing, err := h.store.AllocsByJob(nil, h.job.Namespace, h.job.ID, false)
+	must.NoError(t, err)
+	for i, a := range existing {
+		if i >= keep {
+			h.setClientStatus(a.ID, structs.AllocClientStatusComplete)
+		}
+	}
+}
+
 // scopeHarness returns a harness whose group asks for desired instances and
 // runs running of them, with one check on a source that gives value.
 func scopeHarness(t *testing.T, desired, running int, value float64, check structs.ScalingCheck) *harness {
@@ -1263,13 +1398,7 @@ func scopeHarness(t *testing.T, desired, running int, value float64, check struc
 		check.Name, check.Source, check.Query, check.QueryInstant = "c", "fake", "q", true
 		p.Checks = []*structs.ScalingCheck{&check}
 	})
-	existing, err := h.store.AllocsByJob(nil, h.job.Namespace, h.job.ID, false)
-	must.NoError(t, err)
-	for i, a := range existing {
-		if i >= running {
-			h.setClientStatus(a.ID, structs.AllocClientStatusComplete)
-		}
-	}
+	stopAllocs(t, h, running)
 	h.setCount(desired)
 	aliasSetRunning(h, running)
 	return h

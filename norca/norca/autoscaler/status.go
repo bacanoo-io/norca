@@ -49,9 +49,9 @@ const (
 	HoldPolicy     = "policy"     // the policy was disabled or changed while it was evaluated
 )
 
-// checkNoData is the direction of a check in an Evaluation whose source gave
-// no value, or whose strategy failed, and that was left out of the decision
-// (on_error = "ignore").
+// checkNoData is the direction of a check in an Evaluation that was left out of
+// the decision: its source gave no value or its strategy failed (with on_error
+// = "ignore"), or no instance runs to lay its value on.
 const checkNoData = "no data"
 
 // DefaultHoldWarn is how long an evaluation is held before a ScalingHeld
@@ -83,7 +83,7 @@ type CheckEvaluation struct {
 	NoDataReason string
 
 	// SkippedFor is why a check was left out of the decision: the error of
-	// its source or its strategy. Empty for a check that voted.
+	// its source or its strategy, or that no instance runs. Empty for a check that voted.
 	SkippedFor string
 }
 
@@ -137,7 +137,7 @@ type Evaluation struct {
 }
 
 // missingChecks names the checks that were left out of the decision for an
-// error or a lack of data, and why; "" when every check that was due voted. A
+// error, a lack of data or of instances to lay the value on, and why; "" when every check that was due voted. A
 // check outside its schedule is not missing.
 func (e *Evaluation) missingChecks() string {
 	var out []string

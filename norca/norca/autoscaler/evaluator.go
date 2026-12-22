@@ -610,7 +610,8 @@ func (r *runner) calculateNewCount(ctx context.Context, c *compiledPolicy, pop p
 			continue
 		case errors.As(err, &skipped):
 			// Its source gave no value, or its strategy could do nothing with
-			// it, and the check is set to be left out. Only a lack of data is
+			// it, and the check is set to be left out, or no instance runs
+			// to lay the value on. Only a lack of data is
 			// told as no data: a failed query or a source that is still
 			// warming up is not.
 			entry := CheckEvaluation{
