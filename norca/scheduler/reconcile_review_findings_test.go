@@ -567,7 +567,6 @@ func TestReconciler_Review_LostCanaryHoldsItsPlace(t *testing.T) {
 // third the index is free.
 func TestAllocNameIndex_Review_UnsetIndexManyDuplicates(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-012", "an index with two or more duplicates is never released")
 	job := rvJob(4)
 	set := make(allocSet)
 	for range 3 {

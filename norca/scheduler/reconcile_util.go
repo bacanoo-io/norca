@@ -931,7 +931,9 @@ func (a *allocNameIndex) UnsetIndex(idx uint) {
 	// If this index is a duplicate, remove the duplicate entry. Otherwise, we
 	// can remove it from the bitmap tracking.
 	if num, ok := a.duplicates[idx]; ok {
-		if num--; num == 0 {
+		if num--; num > 0 {
+			a.duplicates[idx] = num
+		} else {
 			delete(a.duplicates, idx)
 		}
 	} else {
