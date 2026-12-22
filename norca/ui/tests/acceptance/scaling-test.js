@@ -117,6 +117,22 @@ module('Acceptance | scaling', function (hooks) {
     await a11yAudit(assert, STRICT);
   });
 
+  test('a policy without on_check_error shows the default of the servers', async function (assert) {
+    seedScaling(server);
+    const policies = server.db.norcaScalingPolicies;
+    const { id } = policies.findBy({ ID: 'policy-api-web' });
+    const shown =
+      '[data-test-datagrid-item="On check error"] [data-test-datagrid-value]';
+
+    await visit('/scaling/policy-api-web?namespace=default');
+    assert.dom(shown).hasText('fail');
+
+    await visit('/scaling');
+    policies.update(id, { OnCheckError: undefined });
+    await visit('/scaling/policy-api-web?namespace=default');
+    assert.dom(shown).hasText('ignore');
+  });
+
   test('the policy page draws the store series its checks read', async function (assert) {
     seedScaling(server);
     const policy = server.db.norcaScalingPolicies.findBy({

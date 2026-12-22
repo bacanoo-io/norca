@@ -126,7 +126,7 @@ export default class ScalingPolicy extends Component {
         title: 'Cooldown after scaling up',
         value: p.CooldownOnScaleUp ? formatNs(p.CooldownOnScaleUp) : 'same',
       },
-      { title: 'On check error', value: p.OnCheckError || 'fail' },
+      { title: 'On check error', value: p.OnCheckError || 'ignore' },
       {
         title: 'During deployments',
         value:
