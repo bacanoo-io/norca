@@ -335,7 +335,6 @@ func TestReconciler_Review_ZeroMaxDisconnectOfOneAlloc(t *testing.T) {
 // for: no other evaluation comes after it.
 func TestReconciler_Review_DisconnectTimeoutEvalFindsExpired(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-014", "the evaluation of the disconnect timeout waits for less than the timeout")
 	now := time.Now()
 	job := rvJob(1, rvMaxDisconnect(time.Minute), func(tg *structs.TaskGroup) {
 		tg.ReschedulePolicy = &structs.ReschedulePolicy{}
@@ -351,6 +350,28 @@ func TestReconciler_Review_DisconnectTimeoutEvalFindsExpired(t *testing.T) {
 		allocs: []*structs.Allocation{r.disconnectUpdates[alloc.ID]}}.run(t)
 	must.Eq(t, []int{0}, rvStopped(r))
 	must.Eq(t, []int{0}, rvPlaced(r))
+}
+
+// The same with the whole scheduler, on a server whose clock is two seconds
+// behind: the evaluation of the timeout runs before the timeout there.
+func TestServiceSched_Review_TimeoutEvalWithLateClock(t *testing.T) {
+	ci.Parallel(t)
+	h, nodes, job := rvHarness(t, 2, rvJob(1, rvMaxDisconnect(time.Minute), func(tg *structs.TaskGroup) {
+		tg.ReschedulePolicy = &structs.ReschedulePolicy{}
+	}))
+	unknown := rvAlloc(job, 0, rvUnknownSince(time.Now().Add(-58*time.Second)))
+	eval := &structs.Evaluation{
+		ID: uuid.Generate(), Namespace: job.Namespace, Priority: 50, Type: job.Type, JobID: job.ID,
+		TriggeredBy: structs.EvalTriggerMaxDisconnectTimeout, Status: structs.EvalStatusPending,
+		WaitUntil: unknown.AllocStates[0].Time.Add(time.Minute),
+	}
+	unknown.NodeID, unknown.FollowupEvalID = nodes[0].ID, eval.ID
+	rvUpsert(t, h, unknown)
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[0].ID,
+		structs.NodeStatusDisconnected, time.Now().UnixNano(), nil))
+	must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+	must.NoError(t, h.Process(NewServiceScheduler, eval))
+	must.Eq(t, []int{0}, rvLive(t, h, job)[job.Version])
 }
 
 // web[0] and web[1] fail one after the other. The delayed evaluation of

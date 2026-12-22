@@ -438,6 +438,13 @@ func (s *GenericScheduler) computeJobAllocs() error {
 		s.batch, s.eval.JobID, s.job, s.deployment, allocs, tainted, s.eval.ID,
 		s.eval.Priority, s.planner.ServersMeetMinimumVersion(minVersionMaxClientDisconnect, true))
 
+	// (Norca) The leader found the evaluation to be due. When the clock of this
+	// server is behind, the evaluation does its work all the same: no other one
+	// comes after it.
+	if s.eval.WaitUntil.After(reconciler.now) {
+		reconciler.now = s.eval.WaitUntil
+	}
+
 	results := reconciler.Compute()
 	s.logger.Debug("reconciled current state with desired state", "results", log.Fmt("%#v", results))
 

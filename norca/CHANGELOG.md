@@ -351,6 +351,8 @@ BUG FIXES:
 
 * scheduler: `max_client_disconnect = 0` no longer switches the disconnect timeouts of the whole group off when an allocation of an older version has it. An allocation with 0 is lost when its client disconnects.
 
+* scheduler: The evaluation at the end of `max_client_disconnect` finds the allocation expired. It could come some microseconds before that, or on a server whose clock is behind, and then no other one followed.
+
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.
 
 * networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.

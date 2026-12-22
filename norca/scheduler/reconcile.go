@@ -1622,6 +1622,9 @@ func (a *allocReconciler) createTimeoutLaterEvals(disconnecting allocSet, tgName
 		updatedAlloc := timeoutInfo.alloc.Copy()
 		updatedAlloc.ClientStatus = structs.AllocClientStatusUnknown
 		updatedAlloc.AppendState(structs.AllocStateFieldClientStatus, structs.AllocClientStatusUnknown)
+		// (Norca) The time from which the evaluation above counts, or it would
+		// come before the allocation expires.
+		updatedAlloc.AllocStates[len(updatedAlloc.AllocStates)-1].Time = a.now.UTC()
 		updatedAlloc.ClientDescription = allocUnknown
 		updatedAlloc.FollowupEvalID = eval.ID
 		a.result.disconnectUpdates[updatedAlloc.ID] = updatedAlloc
