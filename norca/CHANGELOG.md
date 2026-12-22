@@ -126,7 +126,7 @@ BUG FIXES:
 
 * cli: `norca job restart -reschedule` ends with an error when the job is stopped while the command waits for a replacement, and when the node of a system job takes no work any more or the job does not run there. Before, it waited for ever.
 
-* cli: `norca job restart` no longer skips a running allocation whose client was away and came back. Before, it took the allocation for replaced. With `-reschedule` it waits for the new replacement, not for the one that was stopped at the return.
+* cli: `norca job restart` no longer skips an allocation whose client was away and came back, also when it failed after that. Before, it took the allocation for replaced. With `-reschedule` it waits for the new replacement, not for the one that was stopped at the return.
 
 * scheduler: A system job with reserved `cores` that a quota keeps off a node waits for the quota, as one without `cores` does. Before, it was shown as complete and was not tried again when the quota had room.
 

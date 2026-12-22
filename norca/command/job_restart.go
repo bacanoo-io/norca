@@ -1426,32 +1426,42 @@ type AllocationListStubWithJob struct {
 	Job *api.Job
 }
 
+// allocReconnectedDescription is what the scheduler says of a replacement that it stopped
+// because the client of the replaced allocation came back.
+const allocReconnectedDescription = "alloc not needed due to disconnected client reconnect"
+
 // isReplaced returns true if another allocation has the place of this one; stubs are
-// all allocations of the job. An allocation whose client was away and came back runs on,
-// and still names the replacement of that time, which was stopped.
+// all allocations of the job. An allocation that was replaced while its client was away,
+// and that was kept when the client came back, still names the replacement of that time,
+// which was stopped. The allocations of a system job are not replaced while their client
+// is away.
 func (a *AllocationListStubWithJob) isReplaced(stubs map[string]AllocationListStubWithJob) bool {
 	if a.NextAllocation == "" {
 		return false
 	}
-	if !a.runsOn() {
+	if a.JobType == api.JobTypeSystem || a.JobType == api.JobTypeSysbatch {
 		return true
 	}
 	next, ok := stubs[a.NextAllocation]
+	if ok && next.DesiredDescription == allocReconnectedDescription {
+		return false
+	}
+	if a.DesiredStatus != api.AllocDesiredStatusRun || a.ClientStatus == api.AllocClientStatusUnknown {
+		return true
+	}
+	// The servers stop an allocation that they replace. This one is wanted, so
+	// only a replacement that is wanted too can have its place.
 	for ok && next.DesiredStatus != api.AllocDesiredStatusRun {
 		next, ok = stubs[next.NextAllocation]
 	}
 	return ok
 }
 
-// runsOn returns true if the allocation runs and is not stopped.
-func (a *AllocationListStubWithJob) runsOn() bool {
-	return a.DesiredStatus == api.AllocDesiredStatusRun && a.ClientStatus == api.AllocClientStatusRunning
-}
-
 // newReplacement returns true if the current state of this allocation, or of one that
-// followed it, names its replacement. What this one named while it still ran is not that.
+// followed it, names its replacement. The command only stops allocations that are not
+// replaced, so what this one named before its stop is not that.
 func (a *AllocationListStubWithJob) newReplacement(current *api.Allocation) bool {
-	if current.ID == a.ID && a.runsOn() && current.NextAllocation == a.NextAllocation {
+	if current.ID == a.ID && current.NextAllocation == a.NextAllocation {
 		return false
 	}
 	return current.NextAllocation != ""
