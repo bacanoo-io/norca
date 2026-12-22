@@ -207,7 +207,8 @@ func TestAllocation_Review_NextRescheduleTimeNoPolicy(t *testing.T) {
 
 // The validation refuses a policy whose attempts do not fit into the
 // interval, and says: "Set the interval to at least X". The policy with the
-// interval X is accepted.
+// interval X is accepted, and all its attempts are made when each allocation
+// fails at once.
 func TestReschedulePolicy_Review_RecommendedInterval(t *testing.T) {
 	ci.Parallel(t)
 	for _, function := range RescheduleDelayFunctions {
@@ -221,7 +222,21 @@ func TestReschedulePolicy_Review_RecommendedInterval(t *testing.T) {
 				continue
 			}
 			policy.Interval = max(recommended, ReschedulePolicyMinInterval)
-			must.NoError(t, policy.Validate(), must.Sprintf("%s with %d attempts, interval %v", function, attempts, policy.Interval))
+			what := must.Sprintf("%s with %d attempts, interval %v", function, attempts, policy.Interval)
+			must.NoError(t, policy.Validate(), what)
+
+			made, now := 0, time.Unix(1_700_000_000, 0).UTC()
+			var events []*RescheduleEvent
+			for ; made < attempts; made++ {
+				a := reviewAlloc(policy, now, events...)
+				at, ok := a.NextRescheduleTime()
+				if !ok {
+					break
+				}
+				events = append(events, NewRescheduleEvent(at.UnixNano(), "prev", "node", a.NextDelay()))
+				now = at
+			}
+			must.Eq(t, attempts, made, what)
 		}
 	}
 }

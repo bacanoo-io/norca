@@ -412,7 +412,7 @@ BUG FIXES:
 
 * scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
 
-* jobs: The validation of a `reschedule` block with `delay_function = "exponential"` accepts the interval that its error message asks for
+* jobs: The validation of a `reschedule` block with `delay_function = "exponential"` accepts the interval that its error message asks for, and the last attempt is made when its delay is as long as the `interval`
 
 * scheduler: With `delay_function = "fibonacci"` the series of delays starts again with the first two delays after a long run. The second one was the sum of the first and the last delay before the run
 

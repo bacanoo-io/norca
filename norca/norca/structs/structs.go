@@ -11417,7 +11417,7 @@ func (a *Allocation) nextRescheduleTime(failTime time.Time, reschedulePolicy *Re
 	if reschedulePolicy.Attempts > 0 && a.RescheduleTracker != nil && a.RescheduleTracker.Events != nil {
 		// Check for eligibility based on the interval if max attempts is set
 		attempted, attempts := a.RescheduleTracker.rescheduleInfo(reschedulePolicy, failTime)
-		rescheduleEligible = attempted < attempts && nextDelay < reschedulePolicy.Interval
+		rescheduleEligible = attempted < attempts && nextDelay <= reschedulePolicy.Interval
 	}
 	return nextRescheduleTime, rescheduleEligible
 }
