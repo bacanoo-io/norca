@@ -275,7 +275,7 @@ func (s *Sim) do(handler Handler, e Event) {
 	}
 }
 
-// jobChanges notes which allocations of the job were lost or had to migrate before it
+// jobChanges notes which allocations of the job were lost, preempted or had to migrate before it
 // changes and have no replacement, and which indexes never had an allocation: no node
 // had room, or a plan was refused. What it noted at an earlier change and has an
 // allocation since is forgotten.
@@ -290,8 +290,7 @@ func (s *Sim) jobChanges(namespace, id string) error {
 		}
 	}
 	for _, a := range last {
-		if a.ServerTerminalStatus() && a.NextAllocation == "" &&
-			(a.ClientStatus == structs.AllocClientStatusLost || a.DesiredDescription == "alloc is being migrated") {
+		if check.WentWithout(a) {
 			s.stopped[a.ID] = true
 		}
 	}

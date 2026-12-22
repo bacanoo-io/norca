@@ -6,6 +6,7 @@ package check
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -32,6 +33,57 @@ func endedAway(a *structs.Allocation) bool {
 		}
 	}
 	return away
+}
+
+// LiveOrGone returns all allocations of the group that the state has.
+func (c *Cluster) LiveOrGone(job *structs.Job, group string) []*structs.Allocation {
+	var out []*structs.Allocation
+	for _, a := range c.Allocs {
+		if a.JobID == job.ID && a.Namespace == job.Namespace && a.TaskGroup == group {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// WentWithout returns whether the allocation was stopped because its node or its room went,
+// and has no replacement.
+func WentWithout(a *structs.Allocation) bool {
+	return a.ServerTerminalStatus() && a.NextAllocation == "" && (a.ClientStatus == structs.AllocClientStatusLost ||
+		a.DesiredStatus == structs.AllocDesiredStatusEvict || a.DesiredDescription == "alloc is being migrated")
+}
+
+// PlaceHeld returns whether the group had another allocation that held a place and did not
+// run when this one went: its client was disconnected, or it had failed and waited for its
+// reschedule. It had no replacement yet, and was not stopped. The allocation itself counts
+// when its client was away until it was lost: it had no place then.
+func (c *Cluster) PlaceHeld(of *structs.Allocation) bool {
+	then, ok := c.Lost[of.ID]
+	if !ok {
+		then = Moment{Time: time.Unix(0, of.ModifyTime), Index: of.ModifyIndex}
+	}
+	created := make(map[string]uint64)
+	group := c.LiveOrGone(of.Job, of.TaskGroup)
+	for _, a := range group {
+		created[a.ID] = a.CreateIndex
+	}
+	return slices.ContainsFunc(group, func(a *structs.Allocation) bool {
+		waits := a.ClientStatus == structs.AllocClientStatusFailed && !endedAt(a).After(then.Time)
+		away := false
+		for _, s := range a.AllocStates {
+			if !s.Time.After(then.Time) && s.Value != structs.AllocClientStatusLost {
+				away = s.Value == structs.AllocClientStatusUnknown
+			}
+		}
+		if a.ID == of.ID {
+			return away
+		}
+		if lost, ok := c.Lost[a.ID]; ok && lost.Index < then.Index || a.ServerTerminalStatus() && a.ModifyIndex < then.Index {
+			return false
+		}
+		next, replaced := created[a.NextAllocation]
+		return (away || waits) && (!replaced || next >= then.Index)
+	})
 }
 
 // endedAt returns when the last task of the allocation ended.
@@ -181,7 +233,9 @@ func Replacements(c *Cluster) []Violation {
 		if !sameVersion(old, a.Job) {
 			continue
 		}
-		if succeeded(old) {
+		// While its client was away nobody knew of the work: what was placed then is
+		// stopped, or did it too
+		if succeeded(old) && !(endedAway(old) && (a.ServerTerminalStatus() || succeeded(a))) {
 			add("rerun", "its predecessor did the work already")
 		}
 		if old.ClientStatus != "failed" || endedAway(old) {

@@ -197,7 +197,7 @@ func OpenFindings() []Finding {
 		},
 		{
 			ID:    "N-A12",
-			What:  "after a scale down a disconnected allocation without a replacement keeps the place of one that is lost, and a higher index stays",
+			What:  "a disconnected allocation, or a failed one that waits, keeps the place of one that went, and a higher index stays",
 			Kinds: []string{"P9/index"},
 			Applies: func(s *Sim, v check.Violation) bool {
 				job := s.Job(v.Job)
@@ -205,15 +205,10 @@ func OpenFindings() []Finding {
 					return false
 				}
 				count := job.LookupTaskGroup(v.Group).Count
-				lost, away := false, false
-				for _, a := range s.Cluster().Allocs {
-					if a.JobID != job.ID || a.Namespace != job.Namespace || a.TaskGroup != v.Group || a.NextAllocation != "" {
-						continue
-					}
-					lost = lost || a.ClientStatus == structs.AllocClientStatusLost && int(a.Index()) < count
-					away = away || a.ClientStatus == structs.AllocClientStatusUnknown && !a.ServerTerminalStatus()
-				}
-				return lost && away
+				c := s.Cluster()
+				return slices.ContainsFunc(c.LiveOrGone(job, v.Group), func(a *structs.Allocation) bool {
+					return check.WentWithout(a) && int(a.Index()) < count && c.PlaceHeld(a)
+				})
 			},
 		},
 		{

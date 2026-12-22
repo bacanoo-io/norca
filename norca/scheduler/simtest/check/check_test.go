@@ -341,6 +341,12 @@ func TestUpdates(t *testing.T) {
 			waiting.DeploymentID = d.ID
 			w.Allocs = append(w.Allocs, waiting)
 		}, want: []string{"update/max_parallel"}},
+		{name: "one is lost", job: parallel(1), wrong: func(w *world) { w.a0.ClientStatus = "unknown" }},
+		{name: "one was replaced earlier, while its client was away", job: parallel(1), wrong: func(w *world) {
+			next := w.alloc(w.n1, 2)
+			next.PreviousAllocation = w.a0.ID
+			w.Allocs = append(w.Allocs, next)
+		}},
 	}, func(w *world) []check.Violation {
 		job := w.job.Copy()
 		job.Version = 1
@@ -349,7 +355,13 @@ func TestUpdates(t *testing.T) {
 		for i, a := range []*structs.Allocation{w.a0, w.a1} {
 			stopped := *a
 			stopped.DesiredStatus = "stop"
+			if a.ClientStatus == "unknown" {
+				stopped.ClientStatus = "lost"
+			}
 			after.Allocs[i] = &stopped
+			if slices.ContainsFunc(w.Allocs, func(next *structs.Allocation) bool { return next.PreviousAllocation == a.ID }) {
+				continue
+			}
 			next := *a
 			next.ID, next.Job, next.PreviousAllocation = simtest.ID("next", i), job, a.ID
 			after.Allocs = append(after.Allocs, &next)
