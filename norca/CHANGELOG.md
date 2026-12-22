@@ -382,6 +382,8 @@ BUG FIXES:
 
 * scaling: a custom object whose scale lies outside `min` and `max` of its policy is brought within them also while the checks ask for no change. It stayed as it was until a check asked for another count.
 
+* scaling: a shorter `cooldown` or `cooldown_on_scale_up` in a new version of a policy counts at once. The leader that made the last scaling waited for the end of the old one.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

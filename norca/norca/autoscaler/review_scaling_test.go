@@ -724,7 +724,6 @@ func TestReviewScaling_ShortenedCooldown(t *testing.T) {
 		return len(requestedCounts(h))
 	}
 	must.Eq(t, 2, run(true))
-	reviewRed(t, "SR8-011", "the leader keeps the cooldown of the old policy version")
 	must.Eq(t, 2, run(false))
 }
 

@@ -54,7 +54,7 @@ type executor struct {
 	// cooldowns are set after a successful action. Most cooldowns can also be
 	// derived from the scaling events, but not those of dry-run actions or of
 	// an event that failed to be written.
-	cooldowns map[targetKey]time.Time
+	cooldowns map[targetKey]cooldownStart
 
 	// suspended tracks the oscillation suspensions decided by this leader.
 	suspended map[targetKey]time.Time
@@ -62,6 +62,25 @@ type executor struct {
 	// state reads the state the scale of an object is checked against
 	// before it is written (Norca, executor_object.go); nil skips the check.
 	state func() *state.StateStore
+}
+
+// cooldownStart is the action a cooldown starts at. Its end follows from the
+// policy that is evaluated, as that of a scaling event does: a new version of
+// the policy with another cooldown counts at once.
+type cooldownStart struct {
+	at time.Time
+	up bool
+}
+
+// until returns the end of the cooldown, the zero time without a start.
+func (s cooldownStart) until(p *sdk.ScalingPolicy) time.Time {
+	switch {
+	case s.at.IsZero():
+		return time.Time{}
+	case s.up:
+		return s.at.Add(p.CooldownOnScaleUp)
+	}
+	return s.at.Add(p.Cooldown)
 }
 
 func newExecutor(logger hclog.Logger, cfg *Config, scaler JobScaler, objects ObjectScaler, events EventPublisher) *executor {
@@ -74,7 +93,7 @@ func newExecutor(logger hclog.Logger, cfg *Config, scaler JobScaler, objects Obj
 		// The bucket starts full. It is always used with AllowN and the
 		// injected clock, which keeps it deterministic in tests.
 		limiter:   rate.NewLimiter(rate.Limit(cfg.RateLimit), cfg.RateLimitBurst),
-		cooldowns: map[targetKey]time.Time{},
+		cooldowns: map[targetKey]cooldownStart{},
 		suspended: map[targetKey]time.Time{},
 	}
 }
@@ -83,7 +102,7 @@ func newExecutor(logger hclog.Logger, cfg *Config, scaler JobScaler, objects Obj
 // and why.
 func (e *executor) blockedUntil(key targetKey, p *sdk.ScalingPolicy, t *targetState) (time.Time, string) {
 	e.l.Lock()
-	until, reason := e.cooldowns[key], "cooldown"
+	until, reason := e.cooldowns[key].until(p), "cooldown"
 	suspended := e.suspended[key]
 	e.l.Unlock()
 
@@ -211,16 +230,13 @@ func (e *executor) execute(c *compiledPolicy, t *targetState, action sdk.Scaling
 	}
 	metrics.IncrCounter([]string{"autoscaler", "scale", "success"}, 1)
 
-	cd := c.policy.Cooldown
-	if action.Direction == sdk.ScaleDirectionUp {
-		cd = c.policy.CooldownOnScaleUp
-	}
+	cooldown := cooldownStart{at: now, up: action.Direction == sdk.ScaleDirectionUp}
 	e.l.Lock()
-	e.cooldowns[key] = now.Add(cd)
+	e.cooldowns[key] = cooldown
 	e.l.Unlock()
 
 	logger.Info("scaled task group", "from", t.desired, "to", action.Count,
-		"reason", action.Reason, "cooldown", cd)
+		"reason", action.Reason, "cooldown", cooldown.until(c.policy).Sub(now))
 
 	ev := &structs.ScalingDecisionEvent{
 		Namespace:     key.namespace,

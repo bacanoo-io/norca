@@ -54,7 +54,7 @@ func (e *executor) executeObject(c *compiledPolicy, t *targetState, action sdk.S
 		// an event. The blocked work loop says a dry run of a node group once.
 		if !c.isNodeGroup() {
 			e.l.Lock()
-			e.cooldowns[c.key] = now.Add(c.policy.Cooldown)
+			e.cooldowns[c.key] = cooldownStart{at: now}
 			e.l.Unlock()
 		}
 		return nil
@@ -89,16 +89,13 @@ func (e *executor) executeObject(c *compiledPolicy, t *targetState, action sdk.S
 	}
 	metrics.IncrCounter([]string{"autoscaler", "scale", "success"}, 1)
 
-	cd := c.policy.Cooldown
-	if action.Direction == sdk.ScaleDirectionUp {
-		cd = c.policy.CooldownOnScaleUp
-	}
+	cooldown := cooldownStart{at: now, up: action.Direction == sdk.ScaleDirectionUp}
 	e.l.Lock()
-	e.cooldowns[c.key] = now.Add(cd)
+	e.cooldowns[c.key] = cooldown
 	e.l.Unlock()
 
 	logger.Info("scaled custom object", "from", t.desired, "to", action.Count,
-		"reason", action.Reason, "cooldown", cd)
+		"reason", action.Reason, "cooldown", cooldown.until(c.policy).Sub(now))
 
 	e.publish(structs.TypeScalingDecision, &structs.ScalingDecisionEvent{
 		Namespace:     c.key.namespace,
