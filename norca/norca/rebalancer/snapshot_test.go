@@ -124,7 +124,8 @@ func (h *viewHarness) addAlloc(name, nodeName string, job *structs.Job, mut ...f
 	for _, m := range mut {
 		m(first)
 	}
-	a.NextAllocation = first.NextAllocation // an update does not change it
+	// An update changes neither of them
+	a.PreviousAllocation, a.NextAllocation = first.PreviousAllocation, first.NextAllocation
 	must.NoError(h.t, h.store.UpsertAllocs(structs.MsgTypeTestSetup, h.next(), []*structs.Allocation{a.Copy()}))
 
 	a.ClientStatus = structs.AllocClientStatusRunning
