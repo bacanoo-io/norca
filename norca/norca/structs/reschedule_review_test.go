@@ -198,7 +198,6 @@ func TestAllocation_Review_NextRescheduleTimeNoPolicy(t *testing.T) {
 	must.False(t, ok)
 	must.False(t, reviewAlloc(nil, time.Now()).RescheduleEligible(nil, time.Now()))
 
-	skipOpenRescheduleFinding(t, "SR5-030", "NextRescheduleTime reads a nil policy before it checks it")
 	defer func() {
 		must.Nil(t, recover(), must.Sprint("NextRescheduleTime panics"))
 	}()

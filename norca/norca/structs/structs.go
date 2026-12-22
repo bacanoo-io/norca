@@ -11399,11 +11399,11 @@ func (a *Allocation) NextRescheduleTime() (time.Time, bool) {
 	reschedulePolicy := a.ReschedulePolicy()
 
 	//If reschedule is disabled, return early
-	if reschedulePolicy.Attempts == 0 && !reschedulePolicy.Unlimited {
+	if !reschedulePolicy.Enabled() {
 		return time.Time{}, false
 	}
 
-	if a.DesiredStatus == AllocDesiredStatusStop || a.ClientStatus != AllocClientStatusFailed || failTime.IsZero() || reschedulePolicy == nil {
+	if a.DesiredStatus == AllocDesiredStatusStop || a.ClientStatus != AllocClientStatusFailed || failTime.IsZero() {
 		return time.Time{}, false
 	}
 

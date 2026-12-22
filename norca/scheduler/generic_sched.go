@@ -1148,7 +1148,7 @@ func updateRescheduleTracker(alloc *structs.Allocation, prev *structs.Allocation
 			interval = reschedPolicy.Interval
 		}
 		// If attempts is set copy all events in the interval range
-		if reschedPolicy.Attempts > 0 {
+		if reschedPolicy != nil && reschedPolicy.Attempts > 0 {
 			for _, reschedEvent := range prev.RescheduleTracker.Events {
 				timeDiff := now.UnixNano() - reschedEvent.RescheduleTime
 				// Only copy over events that are within restart interval
