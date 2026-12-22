@@ -146,6 +146,11 @@ type reconcileResults struct {
 	// destructiveUpdate is the set of allocations to apply a destructive update to
 	destructiveUpdate []allocDestructiveResult
 
+	// otherUpdates are the destructive updates of each group for which there is no
+	// place in max_parallel now (Norca). One of them takes the place of an update
+	// that finds no node.
+	otherUpdates map[string][]allocDestructiveResult
+
 	// inplaceUpdate is the set of allocations to apply an inplace update to
 	inplaceUpdate []*structs.Allocation
 
@@ -1124,14 +1129,23 @@ func (a *allocReconciler) computeDestructiveUpdates(destructive allocSet, underP
 	minimum := min(len(destructive), underProvisionedBy)
 	desiredChanges.DestructiveUpdate += uint64(minimum)
 	desiredChanges.Ignore += uint64(len(destructive) - minimum)
-	for _, alloc := range destructive.nameOrder()[:minimum] {
-		a.result.destructiveUpdate = append(a.result.destructiveUpdate, allocDestructiveResult{
+	if minimum == 0 {
+		return
+	}
+	var updates []allocDestructiveResult
+	for _, alloc := range destructive.nameOrder() {
+		updates = append(updates, allocDestructiveResult{
 			placeName:             alloc.Name,
 			placeTaskGroup:        tg,
 			stopAlloc:             alloc,
 			stopStatusDescription: allocUpdating,
 		})
 	}
+	a.result.destructiveUpdate = append(a.result.destructiveUpdate, updates[:minimum]...)
+	if a.result.otherUpdates == nil {
+		a.result.otherUpdates = make(map[string][]allocDestructiveResult)
+	}
+	a.result.otherUpdates[tg.Name] = updates[minimum:]
 }
 
 // hasUnpromotedCanaries returns whether the group is canarying (Norca): until

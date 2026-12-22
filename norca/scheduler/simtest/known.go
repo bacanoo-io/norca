@@ -188,28 +188,6 @@ func OpenFindings() []Finding {
 			},
 		},
 		{
-			ID:    "N-A2",
-			What:  "an update that finds no node keeps its place in max_parallel, and the others that fit are not tried",
-			Kinds: []string{"P9/outdated"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				job := s.Job(v.Job)
-				if job == nil || perNode(job) {
-					return false
-				}
-				tg := job.LookupTaskGroup(v.Group)
-				if tg.Update == nil || tg.Update.MaxParallel <= 0 {
-					return false
-				}
-				live, old := s.Cluster().LiveOf(job.Namespace, job.ID, v.Group), 0
-				for _, a := range live {
-					if a.Job.Version != job.Version {
-						old++
-					}
-				}
-				return old+max(0, tg.Count-len(live)) > tg.Update.MaxParallel
-			},
-		},
-		{
 			ID:    "N-A6",
 			What:  "a failed allocation that waits to be rescheduled counts as a neighbour in the plan that notes its evaluation",
 			Kinds: []string{"placement/neighbours", "placement/distinct"},

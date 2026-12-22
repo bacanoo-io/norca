@@ -412,6 +412,8 @@ BUG FIXES:
 
 * scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
 
+* scheduler: An update that finds no node does not hold up the others of its group any more: another allocation takes its place in `max_parallel`. When a rule keeps nodes closed, the updates that are tried on all nodes are not always the same ones
+
 * scheduler: A node with a failed allocation that waits for its rescheduling is free for other allocations of a job with `distinct_hosts`, and does not count for `separate` and `colocate`, also in the plan that notes the wait
 
 * scheduler: A deployment that placed nothing ends when nothing is left to place, for example when the disconnected allocations of the group came back. It stayed `running` for good, and the group could not be scaled down

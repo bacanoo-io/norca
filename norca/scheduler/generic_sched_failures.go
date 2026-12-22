@@ -4,6 +4,7 @@
 package scheduler
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -144,4 +145,41 @@ func (f *placementFailures) addPlaced(alloc *structs.Allocation, p placementResu
 func stopsRunning(p placementResult) bool {
 	stops, _ := p.StopPreviousAlloc()
 	return stops && !p.PreviousAllocation().ClientTerminalStatus()
+}
+
+// orderOtherUpdates puts the updates that wait for a place in max_parallel into the
+// order in which they are tried for those that find no node. Only maxFullRetries of an
+// evaluation are tried on all nodes. When there are more, each evaluation begins with
+// another one, or it would always be the same ones that are tried.
+func (s *GenericScheduler) orderOtherUpdates(updates map[string][]allocDestructiveResult) (map[string][]allocDestructiveResult, error) {
+	index, err := s.state.LatestIndex()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get the index of the state: %w", err)
+	}
+	ordered := make(map[string][]allocDestructiveResult, len(updates))
+	for group, list := range updates {
+		if len(list) > maxFullRetries {
+			first := int(index % uint64(len(list)))
+			list = slices.Concat(list[first:], list[:first])
+		}
+		ordered[group] = list
+	}
+	return ordered, nil
+}
+
+// updateInstead returns the update that takes the place of failed in max_parallel, or
+// nothing if failed is no update or no other one is left. The one that failed runs on in
+// its old version.
+func (s *GenericScheduler) updateInstead(failed placementResult) []placementResult {
+	update, ok := failed.(allocDestructiveResult)
+	if !ok {
+		return nil
+	}
+	group := update.placeTaskGroup.Name
+	others := s.otherUpdates[group]
+	if len(others) == 0 {
+		return nil
+	}
+	s.otherUpdates[group] = others[1:]
+	return []placementResult{others[0]}
 }

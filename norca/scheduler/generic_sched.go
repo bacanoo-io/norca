@@ -136,6 +136,10 @@ type GenericScheduler struct {
 	// node, or not at all (generic_sched_failures.go).
 	failures placementFailures
 
+	// otherUpdates are the updates of each group that wait for a place in
+	// max_parallel, in the order in which they are tried (Norca).
+	otherUpdates map[string][]allocDestructiveResult
+
 	// tracer starts the spans of the run, computeTracer the ones below its
 	// scheduler.compute span (Norca, tracing.go).
 	tracer        schedTracer
@@ -527,6 +531,9 @@ func (s *GenericScheduler) computeJobAllocs() error {
 		s.queuedAllocs[p.placeTaskGroup.Name] += 1
 		destructive = append(destructive, p)
 	}
+	if s.otherUpdates, err = s.orderOtherUpdates(results.otherUpdates); err != nil {
+		return err
+	}
 	return s.computePlacements(destructive, place, results.taskGroupAllocNameIndexes)
 }
 
@@ -670,7 +677,9 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 	// resources. To understand this imagine the resources were reduced and the
 	// count was scaled up.
 	for _, results := range [][]placementResult{destructive, place} {
-		for _, missing := range results {
+		// (Norca) The loop adds to the results: another update for one that fails
+		for i := 0; i < len(results); i++ {
+			missing := results[i]
 			// Get the task group
 			tg := missing.TaskGroup()
 
@@ -743,6 +752,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				if prev := missing.PreviousAllocation(); missing.IsRescheduling() && prev != nil {
 					s.keepUnplacedReschedule(prev, tg.Name)
 				}
+				results = append(results, s.updateInstead(missing)...)
 				continue
 			}
 
@@ -933,6 +943,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				if missing.IsRescheduling() && prevAllocation != nil {
 					s.keepUnplacedReschedule(prevAllocation, tg.Name)
 				}
+				results = append(results, s.updateInstead(missing)...)
 			}
 
 		}
