@@ -4,6 +4,7 @@
 package rebalancer
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"time"
@@ -138,7 +139,7 @@ func (b *viewBuilder) stillWaits(nodes []*structs.Node, w *BlockedWork) (bool, e
 // reads the same state.
 //
 // The rooms of promised are placed first, as the planning does (promisedRoom).
-func (c *recheck) workRefusal(b *viewBuilder, nodes []*structs.Node, planned *Node, raw *structs.Node, work *BlockedWork) (Refusal, error) {
+func (c *recheck) workRefusal(ctx context.Context, b *viewBuilder, nodes []*structs.Node, planned *Node, raw *structs.Node, work *BlockedWork) (Refusal, error) {
 	waits, err := b.stillWaits(nodes, work)
 	if err != nil {
 		return Refusal{}, err
@@ -173,8 +174,8 @@ func (c *recheck) workRefusal(b *viewBuilder, nodes []*structs.Node, planned *No
 	if room := roomBeside(sim, rooms); room != nil {
 		return Refusal{KindStartChanged, "not started: " + room.besideReason()}, nil
 	}
-	if refusal := fitsNowRefusal(sim, nodes, work); refusal.Refused() {
-		return refusal, nil
+	if refusal, err := fitsNowRefusal(ctx, sim, nodes, work); err != nil || refusal.Refused() {
+		return refusal, err
 	}
 
 	sim.Vacate(planned.moving()...)

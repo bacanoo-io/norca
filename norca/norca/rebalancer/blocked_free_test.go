@@ -4,6 +4,7 @@
 package rebalancer
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -207,6 +208,23 @@ func TestRecheck_BlockedWorkFitsNow(t *testing.T) {
 			must.Eq(t, "planned, a-1, "+want, workStates(st)["big"])
 		})
 	}
+}
+
+// TestFitsNowRefusal_Canceled checks that a canceled pass asks about no further
+// node.
+func TestFitsNowRefusal_Canceled(t *testing.T) {
+	ci.Parallel(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sim := &fakeSimulation{onCheck: cancel, refuse: func(_, _ string) string { return "memory" }}
+	nodes := []*structs.Node{{ID: "n1"}, {ID: "n2"}, {ID: "n3"}}
+
+	refusal, err := fitsNowRefusal(ctx, sim, nodes, &BlockedWork{JobID: "big", Group: "big"})
+
+	must.ErrorIs(t, err, context.Canceled)
+	must.False(t, refusal.Refused())
+	must.Len(t, 1, sim.checks)
 }
 
 // TestNodesWithRoom checks which nodes the scheduler is asked about, and that the

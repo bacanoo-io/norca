@@ -4,6 +4,7 @@
 package rebalancer
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"time"
@@ -50,7 +51,7 @@ type recheck struct {
 // every node that its job allows. Changes of the targets are not looked at: the
 // scheduler places the replacements by the state it finds, and
 // cancel_on_blocked_evals takes back a drain that finds no room.
-func (c *recheck) refusal(planned *Node, work *BlockedWork) (Refusal, error) {
+func (c *recheck) refusal(ctx context.Context, planned *Node, work *BlockedWork) (Refusal, error) {
 	snap, err := c.r.deps.Snapshot()
 	if err != nil {
 		return Refusal{}, fmt.Errorf("rebalancer: taking a state snapshot before the start of a drain: %w", err)
@@ -91,7 +92,7 @@ func (c *recheck) refusal(planned *Node, work *BlockedWork) (Refusal, error) {
 	case unitDraining != nil:
 		return Refusal{KindUnitDraining, unitDrainingReason(unitDraining)}, nil
 	case work != nil:
-		return c.workRefusal(b, nodes, planned, raw, work)
+		return c.workRefusal(ctx, b, nodes, planned, raw, work)
 	}
 	return Refusal{}, nil
 }

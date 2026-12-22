@@ -52,6 +52,38 @@ func TestReconcile_StartedInUTC(t *testing.T) {
 	must.Eq(t, time.UTC, st.Cooldowns[0].Until.Location())
 }
 
+// TestReconcile_StartsStopWhenCanceled checks that a canceled pass does not check
+// its next plan any more, also when it did not start the one before.
+func TestReconcile_StartsStopWhenCanceled(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.MaxConcurrentDrains = 2
+	c.fragmentedUnit("default", "dc1", "a", 1000)
+	c.fragmentedUnit("default", "dc2", "b", 1000)
+	c.start()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	snap, err := c.store.Snapshot()
+	must.NoError(t, err)
+	// Before the first check of a plan reads the state.
+	snapshot := c.r.deps.Snapshot
+	c.r.deps.Snapshot = func() (StateReader, error) {
+		if ctx.Err() == nil {
+			for _, name := range []string{"a-1", "b-1"} {
+				c.setEligibility(name, structs.NodeSchedulingIneligible)
+			}
+			cancel()
+		}
+		return snapshot()
+	}
+
+	_, err = c.r.Reconcile(ctx, snap)
+	must.ErrorIs(t, err, context.Canceled)
+	must.Eq(t, 1, c.snapshots.Load(), must.Sprint("one plan was checked"))
+	c.wantStarts()
+}
+
 // storedJob returns the stored version of the job id.
 func (c *ctlHarness) storedJob(id string) *structs.Job {
 	c.t.Helper()

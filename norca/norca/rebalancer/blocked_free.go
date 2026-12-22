@@ -5,6 +5,7 @@ package rebalancer
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -119,12 +120,16 @@ func leastAsk(tg *structs.TaskGroup) Resources {
 // fitsNowRefusal returns the refusal of a drain for work, the one of the last
 // BeginGroup of sim, when it fits on one of nodes as they are now. The check of
 // the scheduler leaves out the nodes that are not schedulable and those the job
-// does not allow. It has no limit: with 5000 nodes it takes about 0.2 s.
-func fitsNowRefusal(sim Simulation, nodes []*structs.Node, work *BlockedWork) Refusal {
+// does not allow. It has no limit: with 5000 nodes it takes about 0.2 s. It returns
+// the error of the context when that ends before.
+func fitsNowRefusal(ctx context.Context, sim Simulation, nodes []*structs.Node, work *BlockedWork) (Refusal, error) {
 	for _, n := range nodes {
+		if err := ctx.Err(); err != nil {
+			return Refusal{}, err
+		}
 		if sim.On(&Node{ID: n.ID, Name: n.Name, Datacenter: n.Datacenter, Pool: n.NodePool, Raw: n}).Feasible {
-			return Refusal{KindStartChanged, fmt.Sprintf("not started: %s fits on node %s without a drain", work.name(), n.Name)}
+			return Refusal{KindStartChanged, fmt.Sprintf("not started: %s fits on node %s without a drain", work.name(), n.Name)}, nil
 		}
 	}
-	return Refusal{}
+	return Refusal{}, nil
 }

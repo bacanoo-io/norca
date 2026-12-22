@@ -1324,6 +1324,9 @@ func (p *pass) planAndStart() error {
 		p.skip(Skip{NodePool: plan.NodePool, Datacenter: plan.Datacenter, NodeID: plan.NodeID, Kind: kind, Reason: reason})
 	}
 	for _, plan := range p.plans {
+		if err := p.ctx.Err(); err != nil {
+			return err
+		}
 		if p.view.Draining+len(attempted) >= p.cfg.MaxConcurrentDrains {
 			refuse(plan, KindMaxConcurrentDrains, reasonMaxConcurrent)
 			continue
@@ -1336,7 +1339,7 @@ func (p *pass) planAndStart() error {
 			continue
 		}
 
-		refusal, err := check.refusal(p.view.node(plan.NodeID), plan.Work)
+		refusal, err := check.refusal(p.ctx, p.view.node(plan.NodeID), plan.Work)
 		if err != nil {
 			// Not to be read now, so no later plan can be checked either.
 			p.errs = append(p.errs, err)

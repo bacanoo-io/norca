@@ -121,7 +121,7 @@ func (r *Rebalancer) Move(ctx context.Context, req MoveRequest) (*structs.Rebala
 	}
 
 	check := &recheck{r: r, cfg: cfg, now: now, manual: true}
-	refusal, err = check.refusal(nv.Candidate, nil)
+	refusal, err = check.refusal(ctx, nv.Candidate, nil)
 	if err != nil {
 		return nil, err
 	}
