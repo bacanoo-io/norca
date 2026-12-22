@@ -147,6 +147,7 @@ const nodeGroupKindSchema = `{
                   "source": {"type": "string", "minLength": 1},
                   "query": {"type": "string", "minLength": 1},
                   "query_window": {"type": "string", ` + nodeDuration + `},
+                  "query_max_age": {"type": "string", ` + nodeDuration + `},
                   "metric_scope": {"type": "string", "enum": ["instance", "group"]},
                   "strategy": {"type": "object", "minProperties": 1, "maxProperties": 1,
                                "additionalProperties": {"type": "object"}},

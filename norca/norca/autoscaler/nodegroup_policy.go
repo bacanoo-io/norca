@@ -150,12 +150,14 @@ func nodeGroupPolicy(obj *structs.CustomObject) (*structs.ScalingPolicy, error) 
 				"source": asString(check["source"]),
 				"query":  asString(check["query"]),
 			}
-			w, err := durationDoc(check, "query_window")
-			if err != nil {
-				return nil, fmt.Errorf("check %q: %w", name, err)
-			}
-			if w != "" {
-				content["query_window"] = w
+			for _, key := range []string{"query_window", "query_max_age"} {
+				d, err := durationDoc(check, key)
+				if err != nil {
+					return nil, fmt.Errorf("check %q: %w", name, err)
+				}
+				if d != "" {
+					content[key] = d
+				}
 			}
 			for _, key := range []string{"on_error", "metric_scope"} {
 				if v := asString(check[key]); v != "" {

@@ -100,7 +100,7 @@ type CheckEvaluation struct {
 func isNoData(err error) bool {
 	var fault *checkFaultError
 	return errors.Is(err, errNoUsage) || errors.Is(err, errNoMetrics) || errors.Is(err, errNoReportedValue) ||
-		errors.Is(err, errNoSamples) || errors.As(err, &fault)
+		errors.Is(err, errNoSamples) || errors.Is(err, errOldPoint) || errors.As(err, &fault)
 }
 
 // Evaluation is the last evaluation of a policy. It is kept in the memory of

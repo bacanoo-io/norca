@@ -184,6 +184,10 @@ type ScalingPolicyCheck struct {
 	// this maps to the instant query API.
 	QueryInstant bool
 
+	// QueryMaxAge is how old the newest point of the query may be, counted
+	// from the end of its range. Zero takes the default.
+	QueryMaxAge time.Duration
+
 	// MetricScope says what the value is about: "instance" or "", a load per
 	// instance, or "group", a value about the whole group.
 	MetricScope string

@@ -53,18 +53,22 @@ func TestApiScalingPolicyToStructs_Typed(t *testing.T) {
 	must.Eq(t, "70", p.Checks[0].StrategyConfig["target"])
 }
 
-// A metric_scope goes through the HTTP API, and one left out stays left out.
+// metric_scope and query_max_age go through the HTTP API, and one left out stays
+// left out.
 func TestApiScalingPolicyToStructs_MetricScope(t *testing.T) {
 	ci.Parallel(t)
 
 	var ap api.ScalingPolicy
 	must.NoError(t, json.Unmarshal([]byte(
-		`{"Max": 5, "Checks": [{"Name": "a", "MetricScope": "group"}, {"Name": "b"}]}`), &ap))
+		`{"Max": 5, "Checks": [{"Name": "a", "MetricScope": "group", "QueryMaxAge": 600000000000}, {"Name": "b"}]}`), &ap))
 	p := ApiScalingPolicyToStructs(1, &ap)
 	must.Eq(t, structs.ScalingMetricScopeGroup, p.Checks[0].MetricScope)
 	must.Eq(t, "", p.Checks[1].MetricScope)
+	must.Eq(t, 10*time.Minute, p.Checks[0].QueryMaxAge)
+	must.Eq(t, 0, p.Checks[1].QueryMaxAge)
 
 	out, err := json.Marshal(ap.Checks[1])
 	must.NoError(t, err)
 	must.StrNotContains(t, string(out), "MetricScope")
+	must.StrNotContains(t, string(out), "QueryMaxAge")
 }

@@ -33,6 +33,7 @@ type ScalingCheck struct {
 	QueryWindow       time.Duration     `json:",omitempty"`
 	QueryWindowOffset time.Duration     `json:",omitempty"`
 	QueryInstant      bool              `json:",omitempty"`
+	QueryMaxAge       time.Duration     `json:",omitempty"`
 	MetricScope       string            `json:",omitempty"`
 	Group             string            `json:",omitempty"`
 	Strategy          string            `json:",omitempty"`

@@ -4,6 +4,7 @@
 package autoscaler
 
 import (
+	"maps"
 	"math"
 	"sync"
 	"testing"
@@ -524,6 +525,29 @@ func TestValidatePolicy_WithinBoundsTrigger(t *testing.T) {
 	p := policy(onePoint[0].check, plugins.InternalStrategyThreshold, "")
 	must.NoError(t, ValidatePolicy(p, cfg))
 	must.MapNotContainsKey(t, p.Checks[0].StrategyConfig, "within_bounds_trigger")
+}
+
+// query_max_age is at least 3 evaluation intervals, and a key of the check.
+func TestValidatePolicy_QueryMaxAge(t *testing.T) {
+	ci.Parallel(t)
+	cfg := DefaultConfig()
+	cfg.APMs = []*PluginConfig{{Name: "prometheus", Driver: "prometheus"}}
+	policy := func(interval, age time.Duration, params map[string]string) *structs.ScalingPolicy {
+		config := map[string]string{"target": "50"}
+		maps.Copy(config, params)
+		return &structs.ScalingPolicy{Min: 1, Max: 10, EvaluationInterval: interval, Checks: []*structs.ScalingCheck{{
+			Name: "c", Source: "prometheus", Query: "q", QueryMaxAge: age,
+			Strategy: plugins.InternalStrategyTargetValue, StrategyConfig: config}}}
+	}
+	must.NoError(t, ValidatePolicy(policy(0, 0, nil), cfg))
+	must.NoError(t, ValidatePolicy(policy(0, 30*time.Second, nil), cfg))
+	must.NoError(t, ValidatePolicy(policy(time.Minute, 3*time.Minute, nil), cfg))
+	must.ErrorContains(t, ValidatePolicy(policy(0, 29*time.Second, nil), cfg),
+		"check[c].query_max_age must be at least 3 evaluation intervals (30s), found 29s")
+	must.ErrorContains(t, ValidatePolicy(policy(time.Minute, 2*time.Minute, nil), cfg), "(3m0s), found 2m0s")
+	must.ErrorContains(t, ValidatePolicy(policy(0, -time.Second, nil), cfg), "check[c].query_max_age must not be negative")
+	must.ErrorContains(t, ValidatePolicy(policy(0, 0, map[string]string{"query_max_age": "5m"}), cfg),
+		`"query_max_age" is a key of the check, not of its strategy "target-value"`)
 }
 
 // metric_scope is for a value whose source cannot know what it is about: a

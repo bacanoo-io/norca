@@ -135,6 +135,7 @@ func validateScalingPolicyDocument(p *api.ScalingPolicy, tgBody hcl.Body, ctx *h
 		}
 		checkDuration(c, path, "query_window", true)
 		checkDuration(c, path, "query_window_offset", false)
+		checkDuration(c, path, "query_max_age", false)
 		checkEnum(c, path, "on_error", "fail", "ignore")
 		checkEnum(c, path, "metric_scope", "instance", "group")
 

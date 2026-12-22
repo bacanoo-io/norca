@@ -892,6 +892,7 @@ func TestAutoscaler_RunLoop(t *testing.T) {
 	})
 
 	// Run the scheduling loop and the worker pool with the real clock.
+	h.apm.clock = &fakeClock{now: time.Now()}
 	logger := hclog.NewNullLogger()
 	host, err := newPluginHost(logger, h.cfg, h.deps, nil)
 	must.NoError(t, err)

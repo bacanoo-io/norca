@@ -38,7 +38,7 @@ func nodeGroupSpec() map[string]any {
 			"evaluation_interval": "30s",
 			"cooldown":            "5m",
 			"check": map[string]any{"allocated": map[string]any{
-				"source": "fake", "query": "cpu", "query_window": "2m",
+				"source": "fake", "query": "cpu", "query_window": "2m", "query_max_age": "10m",
 				"strategy": map[string]any{"target-value": map[string]any{"target": float64(50)}},
 			}},
 		},
@@ -76,6 +76,7 @@ func TestNodeGroupPolicy_Derive(t *testing.T) {
 	must.Len(t, 1, tp.Checks)
 	must.Eq(t, "allocated", tp.Checks[0].Name)
 	must.Eq(t, 2*time.Minute, tp.Checks[0].QueryWindow)
+	must.Eq(t, 10*time.Minute, tp.Checks[0].QueryMaxAge)
 	must.Eq(t, "target-value", tp.Checks[0].Strategy)
 
 	// enforce, a disabled group and the external engine.

@@ -91,13 +91,15 @@ func checkMetricScope(scope, source, query string, nomadAPMs []string) error {
 	return nil
 }
 
-// checkStrategyKeys returns a checkFaultError when metric_scope is among the
-// parameters of the strategy of a check, where nothing reads it.
+// checkStrategyKeys returns a checkFaultError when metric_scope or query_max_age
+// is among the parameters of the strategy of a check, where nothing reads it.
 func checkStrategyKeys(strategy string, config map[string]string) error {
-	if _, ok := config[keyMetricScope]; !ok {
-		return nil
+	for _, key := range []string{keyMetricScope, keyQueryMaxAge} {
+		if _, ok := config[key]; ok {
+			return &checkFaultError{fmt.Sprintf("%q is a key of the check, not of its strategy %q", key, strategy)}
+		}
 	}
-	return &checkFaultError{fmt.Sprintf("%q is a key of the check, not of its strategy %q", keyMetricScope, strategy)}
+	return nil
 }
 
 // checkWithinBoundsTrigger returns a checkFaultError when the parameters of a

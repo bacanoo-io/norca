@@ -450,6 +450,9 @@ func (ch *checkRunner) runCheckAndCapCount(ctx context.Context, pop population, 
 	if ch.strategyDriver != plugins.InternalStrategyFixedValue {
 		var err error
 		metrics, err = ch.queryMetrics(ctx, cache)
+		if err == nil {
+			err = ch.checkPointAge(metrics)
+		}
 		if err != nil {
 			if ctx.Err() == nil && !ch.failOnError() {
 				ch.log.Warn("failed to query source, ignoring check", "error", err)
@@ -514,6 +517,42 @@ func (ch *checkRunner) failOnError() bool {
 	default:
 		return ch.policy.OnCheckError == sdk.ScalingPolicyOnErrorFail
 	}
+}
+
+// errOldPoint is returned for a source whose newest point is too old: it has
+// stopped, and its last value says nothing of the load of now. A query over an hour
+// still found it, and each cooldown scaled on it once more.
+var errOldPoint = errors.New("the newest point of the source is too old")
+
+const (
+	// defaultMaxPointAge is how old the newest point of a check may be.
+	defaultMaxPointAge = 5 * time.Minute
+
+	// maxAgeIntervals is the least age that is allowed, in evaluation intervals.
+	maxAgeIntervals = 3
+)
+
+// maxPointAge returns how old the newest point of the check may be.
+func (ch *checkRunner) maxPointAge() time.Duration {
+	age := ch.check.QueryMaxAge
+	if age <= 0 {
+		age = defaultMaxPointAge
+	}
+	return max(age, maxAgeIntervals*ch.policy.EvaluationInterval)
+}
+
+// checkPointAge returns an error when the newest of the points, which are sorted by
+// time, is too old at the end of the range of the query. A point without a time is
+// taken as current.
+func (ch *checkRunner) checkPointAge(ms sdk.TimestampedMetrics) error {
+	if len(ms) == 0 || ms[len(ms)-1].Timestamp.IsZero() {
+		return nil
+	}
+	age, most := ch.queryRange().To.Sub(ms[len(ms)-1].Timestamp), ch.maxPointAge()
+	if age <= most {
+		return nil
+	}
+	return fmt.Errorf("%w: %s, at most %s (query_max_age)", errOldPoint, age.Round(time.Second), most)
 }
 
 // finiteMetrics returns an error when a value is not a finite number.

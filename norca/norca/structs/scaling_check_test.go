@@ -34,6 +34,7 @@ func TestScalingPolicy_FillTypedPolicy(t *testing.T) {
 					"query":               "q",
 					"query_window":        "5m",
 					"query_window_offset": "1m",
+					"query_max_age":       "15m",
 					"metric_scope":        "group",
 					"group":               "g",
 					"on_error":            "fail",
@@ -64,6 +65,7 @@ func TestScalingPolicy_FillTypedPolicy(t *testing.T) {
 			Query:             "q",
 			QueryWindow:       5 * time.Minute,
 			QueryWindowOffset: time.Minute,
+			QueryMaxAge:       15 * time.Minute,
 			MetricScope:       ScalingMetricScopeGroup,
 			Group:             "g",
 			OnError:           ScalingOnErrorFail,
@@ -116,6 +118,9 @@ func TestScalingPolicy_FillTypedPolicy_Errors(t *testing.T) {
 		{"duration type", map[string]interface{}{"evaluation_interval": 10}, "policy.evaluation_interval"},
 		{"on_check_error type", map[string]interface{}{"on_check_error": true}, "policy.on_check_error"},
 		{"checks shape", map[string]interface{}{"check": "cpu"}, "policy.check"},
+		{"query_max_age type", map[string]interface{}{"check": []interface{}{
+			map[string]interface{}{"cpu": map[string]interface{}{"query_max_age": 1, "strategy": "s"}},
+		}}, "policy.check[cpu].query_max_age: must be a duration string"},
 		{"metric_scope type", map[string]interface{}{"check": []interface{}{
 			map[string]interface{}{"cpu": map[string]interface{}{"metric_scope": 1, "strategy": "s"}},
 		}}, "policy.check[cpu].metric_scope must be a string"},
@@ -176,6 +181,9 @@ func TestScalingPolicy_TypedCopyEqual(t *testing.T) {
 	must.False(t, p.Checks[0].Equal(c.Checks[0]))
 
 	c = p.Copy()
+	c.Checks[0].QueryMaxAge = time.Minute
+	must.False(t, p.Checks[0].Equal(c.Checks[0]))
+	c.Checks[0].QueryMaxAge = p.Checks[0].QueryMaxAge
 	c.Checks[0].MetricScope = ScalingMetricScopeGroup
 	must.False(t, p.TypedPolicyEqual(c))
 	must.True(t, p.Diff(c))
@@ -251,7 +259,7 @@ func TestScalingPolicy_FillTypedPolicy_MetricScope(t *testing.T) {
 	p := &ScalingPolicy{Policy: map[string]interface{}{
 		"check": []interface{}{map[string]interface{}{
 			"latency": map[string]interface{}{
-				"source": "prometheus", "query": "q", "metric_scope": "group", "strategy": "threshold", "delta": 1},
+				"source": "prometheus", "query": "q", "query_max_age": "10m", "metric_scope": "group", "strategy": "threshold", "delta": 1},
 			"load": map[string]interface{}{
 				"source": "prometheus", "query": "q", "strategy": "target-value", "target": 1},
 		}},
@@ -259,6 +267,7 @@ func TestScalingPolicy_FillTypedPolicy_MetricScope(t *testing.T) {
 	must.NoError(t, p.FillTypedPolicy())
 	must.Len(t, 2, p.Checks)
 	must.Eq(t, ScalingMetricScopeGroup, p.Checks[0].MetricScope)
+	must.Eq(t, 10*time.Minute, p.Checks[0].QueryMaxAge)
 	must.Eq(t, map[string]string{"delta": "1"}, p.Checks[0].StrategyConfig)
 	must.Eq(t, "", p.Checks[1].MetricScope)
 }

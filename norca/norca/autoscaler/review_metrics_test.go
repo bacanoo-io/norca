@@ -321,7 +321,6 @@ func TestReviewMetrics_KillsWithoutSample(t *testing.T) {
 // instances that were added since: each cooldown doubles the count.
 func TestReviewScaling_StalePoint(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-023", "a check uses the newest point of its window, however old it is")
 	check := reviewCheck("prom", "", "target-value", target50)
 	check.QueryWindow = time.Hour
 	h, apms := reviewHarness(t, []*structs.ScalingCheck{check}, map[string]float64{"prom": 100})
@@ -338,6 +337,48 @@ func TestReviewScaling_StalePoint(t *testing.T) {
 		h.clock.Advance(6 * time.Minute)
 	}
 	must.SliceEmpty(t, requestedCounts(h))
+}
+
+// How old the newest point may be: 5 minutes or query_max_age, and never less than 3
+// evaluation intervals, counted from the end of the range of the query.
+func TestReviewScaling_PointAge(t *testing.T) {
+	ci.Parallel(t)
+	const m = time.Minute
+	for _, tt := range []struct {
+		name                          string
+		age, maxAge, offset, interval time.Duration
+		noValue                       bool
+	}{
+		{name: "default, at the limit", age: 5 * m},
+		{name: "default, older", age: 5*m + time.Second, noValue: true},
+		{name: "longer", age: 15 * m, maxAge: 15 * m},
+		{name: "longer, older", age: 16 * m, maxAge: 15 * m, noValue: true},
+		{name: "shorter, older", age: 2 * m, maxAge: m, noValue: true},
+		{name: "3 intervals", age: 9 * m, interval: 3 * m},
+		{name: "3 intervals, older", age: 10 * m, interval: 3 * m, noValue: true},
+		{name: "from the end of the range", age: 13 * m, offset: 10 * m},
+		{name: "from the end of the range, older", age: 16 * m, offset: 10 * m, noValue: true},
+		// A source that knows nothing of the offset.
+		{name: "after the end of the range", age: 0, offset: 10 * m},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			check := reviewCheck("prom", "", "target-value", target50)
+			check.QueryWindow, check.QueryWindowOffset, check.QueryMaxAge = time.Hour, tt.offset, tt.maxAge
+			h, apms := reviewHarness(t, []*structs.ScalingCheck{check}, map[string]float64{"prom": 100})
+			h.updatePolicy(func(p *structs.ScalingPolicy) { p.EvaluationInterval = tt.interval })
+			apms["prom"].clock = &fakeClock{now: h.clock.Now()}
+			h.clock.Advance(tt.age)
+			must.NoError(t, h.evaluate())
+			if !tt.noValue {
+				must.Len(t, 1, requestedCounts(h))
+				return
+			}
+			must.SliceEmpty(t, requestedCounts(h))
+			status := aliasStatus(h)
+			must.Eq(t, HoldNoData, status.HoldReason)
+			must.StrContains(t, status.Message, "the newest point of the source is too old: "+(tt.age-tt.offset).String())
+		})
+	}
 }
 
 // The query of the cluster source, from the table of its page: the scope of

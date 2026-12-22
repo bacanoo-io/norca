@@ -174,6 +174,8 @@ func parseCheck(c interface{}) *sdk.ScalingPolicyCheck {
 	if queryWindowOffsetStr, ok := checkMap[keyQueryWindowOffset].(string); ok {
 		queryWindowOffset, _ = time.ParseDuration(queryWindowOffsetStr)
 	}
+	queryMaxAgeStr, _ := checkMap[keyQueryMaxAge].(string)
+	queryMaxAge, _ := time.ParseDuration(queryMaxAgeStr)
 
 	return &sdk.ScalingPolicyCheck{
 		Group:             group,
@@ -181,6 +183,7 @@ func parseCheck(c interface{}) *sdk.ScalingPolicyCheck {
 		QueryWindow:       queryWindow,
 		QueryWindowOffset: queryWindowOffset,
 		QueryInstant:      queryInstant,
+		QueryMaxAge:       queryMaxAge,
 		MetricScope:       metricScope,
 		Schedule:          parseSchedule(checkMap[keySchedule]),
 		Source:            source,
@@ -326,6 +329,7 @@ const (
 	keyMetric             = "metric"
 	keyQueryWindow        = "query_window"
 	keyQueryWindowOffset  = "query_window_offset"
+	keyQueryMaxAge        = "query_max_age"
 	keyMetricScope        = "metric_scope"
 	keyEvaluationInterval = "evaluation_interval"
 	keyOnCheckError       = "on_check_error"

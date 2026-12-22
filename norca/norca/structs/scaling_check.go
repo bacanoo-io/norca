@@ -63,6 +63,11 @@ type ScalingCheck struct {
 	QueryWindowOffset time.Duration
 	QueryInstant      bool
 
+	// QueryMaxAge is how old the newest point of the query may be, counted
+	// from the end of its range; an older one is no value. Zero takes the
+	// default of the autoscaler.
+	QueryMaxAge time.Duration
+
 	// MetricScope says what the value is about, for a source that cannot
 	// know it. "instance", the default when it is empty, is a load per
 	// instance, measured on the instances that run: it is laid on the count
@@ -103,6 +108,7 @@ func (c *ScalingCheck) Equal(o *ScalingCheck) bool {
 		c.QueryWindow == o.QueryWindow &&
 		c.QueryWindowOffset == o.QueryWindowOffset &&
 		c.QueryInstant == o.QueryInstant &&
+		c.QueryMaxAge == o.QueryMaxAge &&
 		c.MetricScope == o.MetricScope &&
 		c.Group == o.Group &&
 		c.Strategy == o.Strategy &&
@@ -163,6 +169,7 @@ const (
 	scalingKeyQuery                 = "query"
 	scalingKeyQueryWindow           = "query_window"
 	scalingKeyQueryWindowOffset     = "query_window_offset"
+	scalingKeyQueryMaxAge           = "query_max_age"
 	scalingKeyMetricScope           = "metric_scope"
 	scalingKeyGroup                 = "group"
 	scalingKeyStrategy              = "strategy"
@@ -178,6 +185,7 @@ var scalingCheckKeys = map[string]bool{
 	scalingKeyQuery:             true,
 	scalingKeyQueryWindow:       true,
 	scalingKeyQueryWindowOffset: true,
+	scalingKeyQueryMaxAge:       true,
 	scalingKeyMetricScope:       true,
 	scalingKeyGroup:             true,
 	scalingKeyStrategy:          true,
@@ -308,6 +316,13 @@ func parseScalingCheck(name string, body map[string]interface{}) (*ScalingCheck,
 			mErr = multierror.Append(mErr, fmt.Errorf("%s.%s: %w", path, scalingKeyQueryWindowOffset, err))
 		} else {
 			c.QueryWindowOffset = d
+		}
+	}
+	if raw, ok := body[scalingKeyQueryMaxAge]; ok {
+		if d, err := scalingDuration(raw); err != nil {
+			mErr = multierror.Append(mErr, fmt.Errorf("%s.%s: %w", path, scalingKeyQueryMaxAge, err))
+		} else {
+			c.QueryMaxAge = d
 		}
 	}
 

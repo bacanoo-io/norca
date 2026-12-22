@@ -68,7 +68,7 @@ func TestNodeScalingKinds(t *testing.T) {
 	// What the value of a check is about.
 	withScope := func(scope any) map[string]any {
 		return map[string]any{"check": map[string]any{"wait": map[string]any{
-			"source": "prometheus", "query": "q", "metric_scope": scope,
+			"source": "prometheus", "query": "q", "query_max_age": "10m", "metric_scope": scope,
 			"strategy": map[string]any{"threshold": map[string]any{"lower_bound": 30, "delta": 1}},
 		}}}
 	}

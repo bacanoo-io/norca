@@ -69,12 +69,13 @@ job "example" {
           target   = 70
         }
         check "latency" {
-          source       = "prometheus"
-          query        = "histogram_quantile(0.95, sum(rate(http_req_seconds_bucket{job=\"api\"}[1m])) by (le))"
-          metric_scope = "group"
-          strategy     = "threshold"
-          lower        = 0.3
-          delta        = 1
+          source        = "prometheus"
+          query         = "histogram_quantile(0.95, sum(rate(http_req_seconds_bucket{job=\"api\"}[1m])) by (le))"
+          query_max_age = "15m"
+          metric_scope  = "group"
+          strategy      = "threshold"
+          lower         = 0.3
+          delta         = 1
         }
         check "legacy" {
           query = "avg_cpu"
@@ -106,6 +107,7 @@ job "example" {
 	must.Eq[any](t, "target-value", cpu["strategy"])
 	must.MapNotContainsKey(t, cpu, "metric_scope")
 	must.Eq[any](t, "group", checks[1]["latency"].([]map[string]interface{})[0]["metric_scope"])
+	must.Eq[any](t, "15m", checks[1]["latency"].([]map[string]interface{})[0]["query_max_age"])
 }
 
 func TestParse_ScalingTypedPolicy_Invalid(t *testing.T) {

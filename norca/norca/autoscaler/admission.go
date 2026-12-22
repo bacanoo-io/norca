@@ -8,6 +8,7 @@
 package autoscaler
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -214,6 +215,12 @@ func validatePolicy(p *structs.ScalingPolicy, cfg *Config, admission bool) error
 		if err := validateTypedCheck(c, cfg, admission); err != nil {
 			mErr = multierror.Append(mErr, err)
 		}
+		// A shorter one is raised when the check is evaluated (maxPointAge).
+		interval := cmp.Or(tp.EvaluationInterval, cfg.DefaultEvaluationInterval)
+		if least := maxAgeIntervals * interval; admission && c.QueryMaxAge > 0 && c.QueryMaxAge < least {
+			mErr = multierror.Append(mErr, fmt.Errorf("check[%s].query_max_age must be at least %d evaluation intervals (%s), found %s",
+				c.Name, maxAgeIntervals, least, c.QueryMaxAge))
+		}
 	}
 
 	// The schedule is only available in the untyped document.
@@ -270,6 +277,9 @@ func validateTypedCheck(c *structs.ScalingCheck, cfg *Config, admission bool) er
 	}
 	if c.QueryWindow < 0 || c.QueryWindowOffset < 0 {
 		mErr = multierror.Append(mErr, fmt.Errorf("%s: query windows must not be negative", path))
+	}
+	if c.QueryMaxAge < 0 {
+		mErr = multierror.Append(mErr, fmt.Errorf("%s.query_max_age must not be negative", path))
 	}
 
 	if err := structs.ValidateScalingMetricScope(c.MetricScope); err != nil {
@@ -446,6 +456,7 @@ func applyTypedPolicy(sp *sdk.ScalingPolicy, tp *structs.ScalingPolicy, cfg *Con
 			QueryWindow:       c.QueryWindow,
 			QueryWindowOffset: c.QueryWindowOffset,
 			QueryInstant:      c.QueryInstant,
+			QueryMaxAge:       c.QueryMaxAge,
 			MetricScope:       c.MetricScope,
 			OnError:           c.OnError,
 			Schedule:          schedules[c.Name],
