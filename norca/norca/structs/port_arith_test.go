@@ -250,7 +250,6 @@ func TestTaskGroup_ValidateNetworks_NegativeStaticPort(t *testing.T) {
 // SetNode and Release can be repeated, as their comments say.
 func TestNetworkIndex_CopyAndReuse(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-015: Copy shares an empty port map, SetNode adds up, Release keeps the bitmaps")
 
 	idx := NewNetworkIndex()
 	idx.Copy().AddReservedPorts(AllocatedPorts{{Value: 80, HostIP: "a"}})

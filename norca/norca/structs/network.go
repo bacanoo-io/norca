@@ -112,12 +112,15 @@ func (idx *NetworkIndex) Copy() *NetworkIndex {
 	c.TaskNetworks = copyNetworkResources(idx.TaskNetworks)
 	c.GroupNetworks = copyNodeNetworks(idx.GroupNetworks)
 	c.HostNetworks = copyAvailAddresses(idx.HostNetworks)
+	if c.HostNetworks == nil && idx.HostNetworks != nil {
+		c.HostNetworks = make(map[string][]NodeNetworkAddress)
+	}
 	if idx.AvailBandwidth != nil && len(idx.AvailBandwidth) == 0 {
 		c.AvailBandwidth = make(map[string]int)
 	} else {
 		c.AvailBandwidth = maps.Clone(idx.AvailBandwidth)
 	}
-	if len(idx.UsedPorts) > 0 {
+	if idx.UsedPorts != nil {
 		c.UsedPorts = make(map[string]Bitmap, len(idx.UsedPorts))
 		for k, v := range idx.UsedPorts {
 			c.UsedPorts[k], _ = v.Copy()
@@ -182,6 +185,7 @@ func (idx *NetworkIndex) Release() {
 	for _, b := range idx.UsedPorts {
 		bitmapPool.Put(b)
 	}
+	clear(idx.UsedPorts)
 }
 
 // Overcommitted checks if the network is overcommitted
@@ -213,6 +217,11 @@ func (idx *NetworkIndex) Overcommitted() bool {
 // to error. Data that cause SetNode to error should be caught upstream such as
 // a client agent refusing to start with an invalid configuration.
 func (idx *NetworkIndex) SetNode(node *Node) error {
+	// What an earlier call set
+	idx.TaskNetworks = nil
+	idx.HostNetworks = make(map[string][]NodeNetworkAddress)
+	idx.AvailBandwidth = make(map[string]int)
+	idx.UsedBandwidth = make(map[string]int)
 
 	// COMPAT(0.11): Deprecated. taskNetworks are only used for
 	// task.resources.network asks which have been deprecated since before
