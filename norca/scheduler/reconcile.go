@@ -512,7 +512,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 
 	// Stop any unneeded allocations and update the untainted set to not
 	// include stopped allocations.
-	isCanarying := dstate != nil && dstate.DesiredCanaries != 0 && !dstate.Promoted
+	isCanarying := hasUnpromotedCanaries(dstate)
 	heldBefore := a.heldStops
 	stop := a.computeStop(tg, nameIndex, untainted, migrate, lost, canaries, isCanarying, lostLaterEvals)
 	held := a.heldStops - heldBefore
@@ -548,7 +548,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	}
 
 	// Determine how many non-canary allocs we can place
-	isCanarying = dstate != nil && dstate.DesiredCanaries != 0 && !dstate.Promoted
+	isCanarying = hasUnpromotedCanaries(dstate)
 	underProvisionedBy := a.computeUnderProvisionedBy(tg, untainted, destructive, migrate, isCanarying)
 
 	// Place if:
@@ -952,6 +952,13 @@ func (a *allocReconciler) computeDestructiveUpdates(destructive allocSet, underP
 			stopStatusDescription: allocUpdating,
 		})
 	}
+}
+
+// hasUnpromotedCanaries returns whether the group is canarying (Norca): until
+// the promotion, its other allocations are replaced with the version before.
+// The status of the deployment does not matter.
+func hasUnpromotedCanaries(dstate *structs.DeploymentState) bool {
+	return dstate != nil && dstate.DesiredCanaries != 0 && !dstate.Promoted
 }
 
 // computeMigrations stops the allocations to migrate and places their

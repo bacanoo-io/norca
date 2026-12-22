@@ -338,6 +338,17 @@ var simScenarios = []struct {
 		reason: "CSI plugin foo is unhealthy",
 	},
 	{
+		// The hint is about the replacement: the node the allocation leaves
+		// is scored all the same.
+		name: "migrate hint",
+		setup: func(s *simScenario) {
+			s.old.Datacenter, s.bad.Datacenter = "dc2", "dc2"
+			s.job.Datacenters = []string{"dc1", "dc2"}
+			s.alloc.DesiredTransition.MigrateDatacenter = pointer.Of("dc1")
+		},
+		reason: "migrate hint: datacenter dc1",
+	},
+	{
 		name: "read-only host volume",
 		setup: func(s *simScenario) {
 			for _, node := range []*structs.Node{s.old, s.good, s.bad} {
@@ -553,6 +564,11 @@ func TestPlacementSim_SeesEarlierMoves(t *testing.T) {
 
 // A simulated move of a job never blocks or frees a node for another job with
 // the same group name.
+//
+// Only the distinct_property row proves that the moves are kept apart: its
+// check tells the allocations of a plan apart by their group. The one of
+// distinct_hosts compares the job itself, so its row would pass with the
+// moves in one plan too; it is here for the result.
 func TestPlacementSim_MovesOfOtherJobs(t *testing.T) {
 	ci.Parallel(t)
 
@@ -659,6 +675,60 @@ func TestPlacementSim_ColocateNeedsSettledPartner(t *testing.T) {
 		sim, alloc, _, target := setup(t, true)
 		mustFeasible(t, simCheck(t, sim, alloc), target)
 	})
+
+	// A rule that selects its own group lets the first allocation go
+	// anywhere. The allocation is the first one only if nothing else matches
+	// today, on the old node neither.
+	self := []*structs.AllocAffinity{{
+		Selector: map[string]string{"app": "api"}, Scope: "${node.unique.id}", Required: true,
+	}}
+	selfSetup := func(t *testing.T) (h *Harness, old, target *structs.Node, job *structs.Job) {
+		h = NewHarness(t)
+		old, target = simNode("r0"), simNode("r1")
+		simUpsertNodes(t, h, old, target)
+		job = affinityJob("api", 1)
+		job.TaskGroups[0].Colocate = self
+		return h, old, target, job
+	}
+
+	t.Run("self-matching, partner of another job", func(t *testing.T) {
+		h, old, target, job := selfSetup(t)
+		alloc := upsertRunning(t, h, job, 100, old)[0]
+		partner := upsertRunning(t, h, affinityJob("api", 1), 100, old)[0]
+
+		sim := newSim(t, h)
+		mustRefused(t, simCheck(t, sim, alloc), target, "colocate")
+		simMove(t, sim, partner, target)
+		mustRefused(t, simCheck(t, sim, alloc), target, "colocate")
+	})
+	t.Run("self-matching, partner of another group", func(t *testing.T) {
+		h, old, target, job := selfSetup(t)
+		other := job.TaskGroups[0].Copy()
+		other.Name = "other"
+		other.Colocate = nil
+		job.TaskGroups = append(job.TaskGroups, other)
+		alloc, partner := affinityAlloc(job, old, 0, 100), affinityAlloc(job, old, 0, 100)
+		partner.TaskGroup = other.Name
+		partner.Name = structs.AllocName(job.ID, other.Name, 0)
+		simUpsertJob(t, h, job)
+		simUpsertAllocs(t, h, alloc, partner)
+
+		sim := newSim(t, h)
+		mustRefused(t, simCheck(t, sim, alloc), target, "colocate")
+		simMove(t, sim, partner, target)
+		mustRefused(t, simCheck(t, sim, alloc), target, "colocate")
+	})
+	t.Run("self-matching, partner on the target", func(t *testing.T) {
+		h, old, target, job := selfSetup(t)
+		alloc := upsertRunning(t, h, job, 100, old)[0]
+		upsertRunning(t, h, affinityJob("api", 2), 100, old, target)
+		mustFeasible(t, simCheck(t, newSim(t, h), alloc), target)
+	})
+	t.Run("self-matching, the only match", func(t *testing.T) {
+		h, old, target, job := selfSetup(t)
+		alloc := upsertRunning(t, h, job, 100, old)[0]
+		mustFeasible(t, simCheck(t, newSim(t, h), alloc), target)
+	})
 }
 
 func TestPlacementSim_Scores(t *testing.T) {
@@ -740,8 +810,8 @@ func TestPlacementSim_CurrentNodeGone(t *testing.T) {
 	must.ErrorContains(t, err, node.ID)
 }
 
-// Every node of a class that lacks a driver reports the driver, not that its
-// class was refused before.
+// Every refused node reports its own reason, not that its class was refused
+// before.
 func TestPlacementSim_ClassReason(t *testing.T) {
 	ci.Parallel(t)
 
@@ -776,6 +846,30 @@ func TestPlacementSim_ClassReason(t *testing.T) {
 		mustRefused(t, check, nodes[0], "${node.unique.name} != n0")
 		mustRefused(t, check, nodes[1], "missing drivers")
 		mustRefused(t, check, nodes[2], "missing drivers")
+	})
+}
+
+// The health of a driver is not part of the computed class: a node is neither
+// refused nor accepted for what another node of its class got.
+func TestPlacementSim_DriverHealthInClass(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	old, healthy, unhealthy := simNode("r0"), simNode("r1"), simNode("r1")
+	unhealthy.Drivers["exec"].Healthy = false
+	simUpsertNodes(t, h, old, healthy, unhealthy)
+	must.Eq(t, healthy.ComputedClass, unhealthy.ComputedClass)
+	alloc := upsertRunning(t, h, affinityJob("web", 1), 100, old)[0]
+
+	t.Run("unhealthy first", func(t *testing.T) {
+		check := simCheck(t, newSim(t, h), alloc)
+		mustRefused(t, check, unhealthy, "missing drivers")
+		mustFeasible(t, check, healthy)
+	})
+	t.Run("healthy first", func(t *testing.T) {
+		check := simCheck(t, newSim(t, h), alloc)
+		mustFeasible(t, check, healthy)
+		mustRefused(t, check, unhealthy, "missing drivers")
 	})
 }
 
@@ -1001,4 +1095,194 @@ func TestPlacementSimState(t *testing.T) {
 	hidden := &placementSimState{PlacementState: h.State, hiddenNode: old.ID}
 	must.MapEmpty(t, ids(hidden.AllocsByNode(nil, old.ID)))
 	must.Eq(t, map[string]string{allocs[2].ID: target.ID}, ids(hidden.AllocsByJob(nil, job.Namespace, job.ID, false)))
+}
+
+// A check made before the last Place knows nothing of that move, and says so
+// instead of answering.
+func TestPlacementSim_StaleCheck(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	old, target := simNode("r0"), simNode("r1")
+	simUpsertNodes(t, h, old, target)
+	allocs := upsertRunning(t, h, affinityJob("web", 2), 100, old, old)
+
+	sim := newSim(t, h)
+	stale := simCheck(t, sim, allocs[1])
+	p := mustFeasible(t, stale, target)
+	simMove(t, sim, allocs[0], target)
+
+	mustRefused(t, stale, target, "older than the last simulated move")
+	_, err := stale.Current()
+	must.ErrorContains(t, err, "older than the last simulated move")
+	sim.Place(stale, p)
+	must.Len(t, 1, sim.state.moved)
+
+	simMove(t, sim, allocs[1], target)
+	must.Len(t, 2, sim.state.moved)
+}
+
+// The scheduler replaces an allocation with the version before the current one
+// while that one has unpromoted canaries, also after its deployment failed, and
+// while it waits for approval. The simulation says so instead of checking the
+// wrong version. Version 0 of the job may run on the node zero only, version 1
+// on the node one only: by a unique property, because an evaluation shares the
+// results by computed class between the two versions.
+func TestPlacementSim_CurrentVersion(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name string
+
+		// canary and gated are of version 1.
+		canary int
+		gated  bool
+
+		// updated is set when the allocations run version 1 already.
+		updated bool
+
+		// deployment changes the deployment of version 1, which runs and has
+		// no canaries. Nil for no deployment.
+		deployment func(d *structs.Deployment, group *structs.DeploymentState)
+
+		// version is the one the scheduler places.
+		version uint64
+	}{
+		{
+			name:   "failed with unpromoted canaries",
+			canary: 1,
+			deployment: func(d *structs.Deployment, group *structs.DeploymentState) {
+				d.Status = structs.DeploymentStatusFailed
+				group.DesiredCanaries = 1
+			},
+			version: 0,
+		},
+		{
+			name:   "running with unpromoted canaries",
+			canary: 1,
+			deployment: func(_ *structs.Deployment, group *structs.DeploymentState) {
+				group.DesiredCanaries = 1
+			},
+			version: 0,
+		},
+		{
+			name:   "promoted canaries",
+			canary: 1,
+			deployment: func(_ *structs.Deployment, group *structs.DeploymentState) {
+				group.DesiredCanaries = 1
+				group.Promoted = true
+			},
+			version: 1,
+		},
+		{
+			name: "failed without canaries",
+			deployment: func(d *structs.Deployment, _ *structs.DeploymentState) {
+				d.Status = structs.DeploymentStatusFailed
+			},
+			version: 1,
+		},
+		{
+			name: "unpromoted canaries of an older version",
+			deployment: func(d *structs.Deployment, group *structs.DeploymentState) {
+				d.JobVersion = 0
+				d.Status = structs.DeploymentStatusFailed
+				group.DesiredCanaries = 1
+			},
+			version: 1,
+		},
+		{
+			name:  "gate waits for approval",
+			gated: true,
+			deployment: func(d *structs.Deployment, _ *structs.DeploymentState) {
+				d.Status = structs.DeploymentStatusPending
+				d.Gate = &structs.DeploymentGate{WaitingSince: 1}
+			},
+			version: 0,
+		},
+		{
+			name: "gate approved",
+			deployment: func(d *structs.Deployment, _ *structs.DeploymentState) {
+				d.Gate = &structs.DeploymentGate{WaitingSince: 1, Decision: structs.DeploymentGateApproved}
+			},
+			version: 1,
+		},
+		{
+			name:    "gated without a deployment yet",
+			gated:   true,
+			version: 0,
+		},
+		{
+			name:    "gated without a change",
+			gated:   true,
+			updated: true,
+			version: 1,
+		},
+		{
+			name:    "no deployment",
+			version: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHarness(t)
+			old, zero, one := simNode("old"), simNode("zero"), simNode("one")
+			old.DrainStrategy = &structs.DrainStrategy{}
+			old.SchedulingEligibility = structs.NodeSchedulingIneligible
+			simUpsertNodes(t, h, old, zero, one)
+
+			job := affinityJob("web", 2)
+			tg := job.TaskGroups[0]
+			tg.Update = structs.DefaultUpdateStrategy.Copy()
+			tg.Constraints = append(tg.Constraints, &structs.Constraint{LTarget: "${node.unique.name}", RTarget: "node-one", Operand: "!="})
+			job = simUpsertJob(t, h, job)
+			alloc, sibling := affinityAlloc(job, old, 0, 100), affinityAlloc(job, zero, 1, 100)
+			alloc.DesiredTransition.Migrate = pointer.Of(true)
+			simUpsertAllocs(t, h, alloc, sibling)
+
+			job = job.Copy()
+			tg = job.TaskGroups[0]
+			tg.Constraints[len(tg.Constraints)-1].RTarget = "node-zero"
+			tg.Update.Canary = tc.canary
+			job.Gated = tc.gated
+			job = simUpsertJob(t, h, job)
+			must.Eq(t, 1, job.Version)
+			if tc.updated {
+				alloc, sibling = alloc.Copy(), sibling.Copy()
+				alloc.Job, sibling.Job = job, job
+				simUpsertAllocs(t, h, alloc, sibling)
+			}
+
+			if tc.deployment != nil {
+				d := structs.NewDeployment(job, 50)
+				group := &structs.DeploymentState{DesiredTotal: 2}
+				d.TaskGroups[tg.Name] = group
+				tc.deployment(d, group)
+				must.NoError(t, h.State.UpsertDeployment(h.NextIndex(), d))
+			}
+
+			sim := newSim(t, h)
+			check, err := sim.Allocation(alloc)
+			target := one
+			if tc.version == 0 {
+				target = zero
+				must.ErrorIs(t, err, ErrNotCurrentVersion)
+			} else {
+				must.NoError(t, err)
+				mustFeasible(t, check, one)
+				mustRefused(t, check, zero, "${node.unique.name} != node-zero")
+			}
+
+			plan := replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
+			must.NotNil(t, plan)
+			var replacement *structs.Allocation
+			for _, placed := range placedAllocs(plan) {
+				if placed.PreviousAllocation == alloc.ID {
+					replacement = placed
+				}
+			}
+			must.NotNil(t, replacement)
+			must.Eq(t, target.ID, replacement.NodeID)
+			must.Eq(t, tc.version, replacement.Job.Version)
+		})
+	}
 }
