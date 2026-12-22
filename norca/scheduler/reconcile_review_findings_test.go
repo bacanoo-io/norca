@@ -446,6 +446,31 @@ func TestReconciler_Review_DeploymentWaitsForHeldPlace(t *testing.T) {
 	}
 }
 
+// Count 3 and max_parallel = 1. The client of web[2] is lost and may still run it:
+// it is down, so no update starts, whether it has the new version or the old one.
+// With max_parallel = 2 one more starts.
+func TestReconciler_Review_HeldPlaceTakesMaxParallel(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	for maxParallel, updates := range map[int]int{1: 0, 2: 1} {
+		for _, updated := range []bool{true, false} {
+			v1 := rvJob(3, rvUpdate(maxParallel, 0), rvStopAfter(90*time.Second))
+			v2 := rvNext(v1)
+			d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3})
+			lost := rvAlloc(v1, 2)
+			if updated {
+				lost = rvAlloc(v2, 2, rvInDeployment(d, pointer.Of(true), false))
+			}
+			rvStoppedLost(now.Add(-10 * time.Second))(lost)
+			lost.FollowupEvalID = uuid.Generate()
+			r := rvCase{job: v2, now: now, deployment: d, allocs: append(rvAllocs(v1, 2), lost),
+				nodes: rvNodes(structs.NodeStatusDown, lost)}.run(t)
+			must.Len(t, updates, r.destructiveUpdate)
+			must.Len(t, 0, r.place)
+		}
+	}
+}
+
 // The new version has 3 canaries, and the client of web[0] may still run it: no
 // canary gets its index.
 func TestReconciler_Review_CanaryNotOnHeldIndex(t *testing.T) {

@@ -664,6 +664,18 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 		markOutsideDeployment(a.jobID, place, tg.Count-dstate.ScaleAdded)
 	}
 
+	// (Norca) The migrations of the allocations a scale up added are outside
+	// the deployment, like their other replacements (reconcile_scale.go), and so
+	// are the places that are held for them.
+	scaleFirst := -1
+	if existingDeployment && dstate.ScaleAdded > 0 {
+		scaleFirst = tg.Count - dstate.ScaleAdded
+		heldPlaces = min(heldPlaces, held.countBelow(scaleFirst))
+	}
+
+	// (Norca) A held place is an allocation that is down, and takes a place of
+	// max_parallel until its replacement is healthy.
+	underProvisionedBy = max(0, underProvisionedBy-heldPlaces)
 	underProvisionedBy = a.computeReplacements(deploymentPlaceReady, desiredChanges, place, rescheduleNow, underProvisionedBy)
 
 	if deploymentPlaceReady {
@@ -672,15 +684,6 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 		desiredChanges.Ignore += uint64(len(destructive))
 	}
 
-	// (Norca) The migrations of the allocations a scale up added are outside
-	// the deployment, like their other replacements (reconcile_scale.go).
-	scaleFirst := -1
-	if existingDeployment && dstate.ScaleAdded > 0 {
-		scaleFirst = tg.Count - dstate.ScaleAdded
-	}
-	if scaleFirst >= 0 {
-		heldPlaces = min(heldPlaces, held.countBelow(scaleFirst))
-	}
 	a.computeMigrations(desiredChanges, migrate, tg, isCanarying, scaleFirst)
 	a.createDeployment(tg.Name, tg.Update, existingDeployment, dstate, all, destructive)
 
