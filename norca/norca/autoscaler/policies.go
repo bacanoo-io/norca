@@ -246,6 +246,9 @@ func (r *runner) compile(p *structs.ScalingPolicy) (*compiledPolicy, error) {
 		// policy's task group, like a Nomad target.
 		sp.Target = parseTarget(nil, p.Target)
 		sp.Target.Name = plugins.InternalTargetNomad
+		if object.isDryRun {
+			sp.Target.Config[targetKeyDryRun] = "true"
+		}
 	}
 	// The queries as the policy wrote them: a short query is rewritten into
 	// its internal form below, and what the operator is told names the

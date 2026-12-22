@@ -362,6 +362,8 @@ BUG FIXES:
 
 * scaling: The quota ceiling of the built-in autoscaler counts the allocations of the group that exist, not the count that was asked for. While allocations of the group were missing (not placed yet, failed, waiting for room), they were counted twice, and a scale up could ask for more than the quota allows. A group without room for its missing allocations is not scaled up until there is.
 
+* scaling: `dry-run` in a `target "custom-object"` block of a scaling policy is no longer dropped: the object keeps its scale, and what would be done is written to its event log as `ScalingDryRun`. Before, the object was scaled. Such a dry run starts the cooldown, as that of a task group does.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

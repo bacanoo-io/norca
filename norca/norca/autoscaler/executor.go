@@ -132,7 +132,7 @@ func (e *executor) execute(c *compiledPolicy, t *targetState, action sdk.Scaling
 	// If the policy is configured with dry-run:true then we set the action
 	// count to nil so its no-nop. This allows us to still register a scaling
 	// event, but not alter the job's state.
-	if val, ok := c.policy.Target.Config["dry-run"]; ok && val == "true" {
+	if val, ok := c.policy.Target.Config[targetKeyDryRun]; ok && val == "true" {
 		logger.Info("scaling dry-run is enabled, using no-op task group count")
 		action.SetDryRun()
 	}

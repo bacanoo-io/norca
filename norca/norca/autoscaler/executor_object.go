@@ -50,6 +50,13 @@ func (e *executor) executeObject(c *compiledPolicy, t *targetState, action sdk.S
 		if err != nil {
 			return fmt.Errorf("failed to record the dry run of %s: %w", o, err)
 		}
+		// As for a task group: without a cooldown each evaluation would write
+		// an event. The blocked work loop says a dry run of a node group once.
+		if !c.isNodeGroup() {
+			e.l.Lock()
+			e.cooldowns[c.key] = now.Add(c.policy.Cooldown)
+			e.l.Unlock()
+		}
 		return nil
 	}
 

@@ -452,19 +452,45 @@ func TestReviewScaling_ThresholdOnBuiltinMetric(t *testing.T) {
 	})
 }
 
-// dry-run in the block of an object target: refused, or nothing is scaled.
+// dry-run in the block of an object target: what would be done is recorded in
+// the event log of the object, and the object keeps its scale.
 func TestReviewScaling_ObjectDryRun(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-004", "dry-run of an object target is dropped and the object is scaled")
-	doc := objectTargetDoc("billing")
-	target := doc["target"].([]interface{})[0].(map[string]interface{})
-	target[TargetCustomObject].([]interface{})[0].(map[string]interface{})["dry-run"] = "true"
-	h, objects := newObjectHarnessDoc(t, doc)
-	if h.runner.handles[h.policyID()].compiled == nil {
-		return // refused
+	for _, value := range []any{"true", true, "false", nil} {
+		doc := objectTargetDoc("billing")
+		target := doc["target"].([]interface{})[0].(map[string]interface{})
+		if value != nil {
+			target[TargetCustomObject].([]interface{})[0].(map[string]interface{})["dry-run"] = value
+		}
+		h, objects := newObjectHarnessDoc(t, doc)
+		must.NoError(t, h.evaluate())
+		if value == nil || value == "false" {
+			must.Len(t, 1, objects.requests(), must.Sprintf("dry-run %v", value))
+			continue
+		}
+		must.SliceEmpty(t, objects.requests(), must.Sprintf("dry-run %v", value))
+
+		dryRuns := func() (out []*structs.ObjectEvent) {
+			log, err := h.store.ObjectEventLog(nil, "db.example.com", "PostgresCluster", "default", "billing")
+			must.NoError(t, err)
+			must.NotNil(t, log)
+			for _, e := range log.Events {
+				if e.Reason == objectReasonDryRun {
+					out = append(out, e)
+				}
+			}
+			return out
+		}
+		events := dryRuns()
+		must.Len(t, 1, events)
+		must.StrContains(t, events[0].Message, "would scale to 4")
+
+		// It starts the cooldown, as the dry run of a task group does.
+		h.clock.Advance(10 * time.Second)
+		must.NoError(t, h.evaluate())
+		must.Eq(t, HoldCooldown, aliasStatus(h).HoldReason)
+		must.Eq(t, events[0].LastTime, dryRuns()[0].LastTime)
 	}
-	must.NoError(t, h.evaluate())
-	must.SliceEmpty(t, objects.requests())
 }
 
 // A schedule whose start never comes (30 February) is never active, or

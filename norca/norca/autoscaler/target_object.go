@@ -28,6 +28,7 @@ import (
 //	      kind      = "db.example.com/PostgresCluster"
 //	      name      = "billing"
 //	      namespace = "prod"   # defaults to the job's namespace
+//	      dry-run   = "true"   # only record what would be done
 //	    }
 //	    check "cpu" { ... }
 //	  }
@@ -48,6 +49,7 @@ const (
 	targetKeyKind      = "kind"
 	targetKeyName      = "name"
 	targetKeyNamespace = "namespace"
+	targetKeyDryRun    = "dry-run"
 
 	// Reasons of the object log events written by the autoscaler besides
 	// the "Scaled" events of the scale subresource.
@@ -73,6 +75,9 @@ type objectTarget struct {
 	kind      string
 	namespace string
 	name      string
+
+	// isDryRun is the dry-run key of the target block.
+	isDryRun bool
 }
 
 func (o *objectTarget) String() string {
@@ -208,7 +213,10 @@ func objectTargetFromPolicy(p *structs.ScalingPolicy) (*objectTarget, error) {
 	if namespace == "" {
 		namespace = structs.DefaultNamespace
 	}
-	return &objectTarget{group: group, kind: kind, namespace: namespace, name: name}, nil
+	// Read as the block of the other target is (parseTarget): a string or a
+	// boolean.
+	isDryRun := fmt.Sprint(cfg[targetKeyDryRun]) == "true"
+	return &objectTarget{group: group, kind: kind, namespace: namespace, name: name, isDryRun: isDryRun}, nil
 }
 
 // readObjectTarget reads the state of a custom object target. A nil result
