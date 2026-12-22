@@ -20,7 +20,9 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/drainer"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
 	"github.com/hashicorp/go-hclog"
 	metrics "github.com/hashicorp/go-metrics"
 	"github.com/shoenig/test/must"
@@ -314,7 +316,7 @@ func (c *ctlHarness) fragmentedUnit(pool, dc, prefix string, cpu int64) *structs
 	for i := 1; i <= 3; i++ {
 		c.addNode(fmt.Sprintf("%s-%d", prefix, i), pool, dc)
 	}
-	job := c.addJob("job-"+prefix, func(j *structs.Job) { j.Datacenters = []string{dc} })
+	job := c.addJob("job-"+prefix, func(j *structs.Job) { j.NodePool, j.Datacenters = pool, []string{dc} })
 	c.addAlloc(prefix+"-a1", prefix+"-1", job, allocRes(cpu, 500))
 	c.addAlloc(prefix+"-a2", prefix+"-2", job, allocRes(1700, 3400))
 	c.addAlloc(prefix+"-a3", prefix+"-3", job, allocRes(1700, 3400))
@@ -2456,4 +2458,402 @@ func TestRebalancer_PassUnknownOutcomeHold(t *testing.T) {
 	c.advance(time.Second)
 	waitStopped(t, r)
 	must.Nil(t, c.node("n-1").DrainStrategy)
+}
+
+// hookedSimulation counts the calls of the simulations of a controller and
+// runs a hook in every check.
+type hookedSimulation struct {
+	begun, checked atomic.Int32
+	onCheck        func(check int32)
+
+	mu      sync.Mutex
+	readers []StateReader // the state of each simulation
+}
+
+// hookSimulation makes the simulations of the started controller run onCheck,
+// when it is set, in each check, with its number.
+func (c *ctlHarness) hookSimulation(onCheck func(check int32)) *hookedSimulation {
+	h := &hookedSimulation{onCheck: onCheck}
+	newSimulation := c.r.newSimulation
+	c.r.newSimulation = func(s StateReader) Simulation {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.readers = append(h.readers, s)
+		return &hookedRun{Simulation: newSimulation(s), h: h}
+	}
+	return h
+}
+
+// hookedRun is one simulation of a hookedSimulation.
+type hookedRun struct {
+	Simulation
+	h *hookedSimulation
+}
+
+func (r *hookedRun) Begin(a *Alloc) error {
+	r.h.begun.Add(1)
+	return r.Simulation.Begin(a)
+}
+
+func (r *hookedRun) On(target *Node) scheduler.Placement {
+	n := r.h.checked.Add(1)
+	if r.h.onCheck != nil {
+		r.h.onCheck(n)
+	}
+	return r.Simulation.On(target)
+}
+
+// TestReconcile_CanceledDuringSimulation checks that a pass whose context is
+// canceled while it simulates writes and publishes nothing, and keeps the
+// status of the pass before.
+func TestReconcile_CanceledDuringSimulation(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, allocs := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d allocations", allocs), func(t *testing.T) {
+			c := newCtlHarness(t)
+			job := c.fragmentedUnit("default", "dc1", "n", 1000)
+			if allocs == 2 {
+				c.addAlloc("n-a4", "n-1", job, allocRes(10, 10))
+			}
+			c.protect("n-1", true)
+			c.start()
+			before := c.pass()
+			c.protect("n-1", false)
+			c.advance(time.Minute)
+			c.pub.Reset()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			sim := c.hookSimulation(func(int32) { cancel() })
+			snap, err := c.store.Snapshot()
+			must.NoError(t, err)
+			st, err := c.r.Reconcile(ctx, snap)
+
+			must.ErrorIs(t, err, context.Canceled)
+			must.Nil(t, st)
+			must.Eq(t, int32(1), sim.begun.Load(), must.Sprint("the pass stops at the next allocation"))
+			must.SliceEmpty(t, c.applier.Calls())
+			must.SliceEmpty(t, c.pub.All())
+			must.Eq(t, before, c.r.Status())
+		})
+	}
+}
+
+// TestReconcile_PlansOnTheFreshSnapshot checks that a pass that wrote
+// simulates on the state it plans from: a group with distinct_hosts can move
+// only to the node the pass itself restored.
+func TestReconcile_PlansOnTheFreshSnapshot(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.MinImprovement = 0
+	restoredUnit(c)
+	job, err := c.store.JobByID(nil, structs.DefaultNamespace, "job-n")
+	must.NoError(t, err)
+	c.updateJob(job, func(j *structs.Job) {
+		j.Constraints = append(j.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctHosts})
+	})
+	c.start()
+	sim := c.hookSimulation(nil)
+
+	st := c.pass()
+
+	must.Len(t, 1, c.applier.CallsOf("MarkEligible"))
+	must.Len(t, 1, st.Plans, must.Sprintf("skips: %+v", st.Skips))
+	must.Eq(t, uid("n-1"), st.Plans[0].NodeID)
+	must.Eq(t, []Move{{AllocID: uid("n-a1"), TargetNodeID: uid("x-1")}}, st.Plans[0].Moves)
+	must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+	must.Len(t, 1, sim.readers)
+	restored, err := sim.readers[0].NodeByID(nil, uid("x-1"))
+	must.NoError(t, err)
+	must.Eq(t, structs.NodeSchedulingEligible, restored.SchedulingEligibility)
+}
+
+// TestReconcile_LiftedPins checks a node with a static port: it drains when a
+// target has the port free, and is no_fit when every target uses it.
+func TestReconcile_LiftedPins(t *testing.T) {
+	ci.Parallel(t)
+
+	usePort := func(a *structs.Allocation) {
+		allocRes(10, 10)(a)
+		a.AllocatedResources.Shared.Ports = structs.AllocatedPorts{{Label: "http", Value: 8080, HostIP: "192.168.0.100"}}
+	}
+	setup := func(t *testing.T, occupied ...string) *ctlHarness {
+		c := newCtlHarness(t)
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.addAlloc("n-p1", "n-1", c.addJob("port", staticPort), usePort)
+		other := c.addJob("other", staticPort)
+		for _, name := range occupied {
+			c.addAlloc(name+"-o", name, other, usePort)
+		}
+		c.start()
+		return c
+	}
+
+	t.Run("a target has the port free", func(t *testing.T) {
+		c := setup(t, "n-2")
+
+		st := c.pass()
+
+		must.Len(t, 1, st.Plans, must.Sprintf("skips: %+v", st.Skips))
+		must.SliceContains(t, st.Plans[0].Moves, Move{AllocID: uid("n-p1"), TargetNodeID: uid("n-3")})
+		must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+		must.Eq(t, uid("n-1"), c.applier.CallsOf("StartDrain")[0].NodeID)
+	})
+
+	t.Run("every target uses the port", func(t *testing.T) {
+		c := setup(t, "n-2", "n-3")
+
+		st := c.pass()
+
+		must.SliceEmpty(t, st.Plans)
+		must.SliceEmpty(t, c.applier.Calls())
+		skip := skipNode(st, "n-1")
+		must.Eq(t, KindNoFit, skip.Kind)
+		must.Eq(t, "allocation "+uid("n-p1")+" fits no other node: 2 nodes checked, "+
+			"network: reserved port collision http=8080 (2)", skip.Reason)
+	})
+
+	// The new version of the job wants its two allocations apart.
+	t.Run("a move counts for the next allocation", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		job := c.addJob("apart")
+		c.addAlloc("n-p1", "n-1", job, allocRes(20, 20))
+		c.addAlloc("n-p2", "n-1", job, allocRes(10, 10))
+		c.updateJob(job, func(j *structs.Job) {
+			j.Constraints = append(j.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctHosts})
+		})
+		c.start()
+
+		st := c.pass()
+
+		must.Len(t, 1, st.Plans, must.Sprintf("skips: %+v", st.Skips))
+		targets := map[string]string{}
+		for _, m := range st.Plans[0].Moves {
+			targets[m.AllocID] = m.TargetNodeID
+		}
+		must.MapLen(t, 3, targets)
+		must.NotEq(t, targets[uid("n-p1")], targets[uid("n-p2")])
+	})
+}
+
+// limitedUnit stores the candidates c-1 to c-3, in this order, whose only
+// allocation is of the job job-1 to job-3, and the target t-1. The scheduler
+// can place the allocations of job-1 and job-2 nowhere. It starts the
+// controller, whose passes simulate one candidate each.
+func limitedUnit(t *testing.T) *ctlHarness {
+	t.Helper()
+	c := newCtlHarness(t)
+	c.cfg.MinImprovement = 0
+	for i := 1; i <= 3; i++ {
+		var mut []func(*structs.Job)
+		if i < 3 {
+			mut = append(mut, nowhere)
+		}
+		c.addNode(fmt.Sprintf("c-%d", i), "default", "dc1")
+		c.addAlloc(fmt.Sprintf("a-%d", i), fmt.Sprintf("c-%d", i), c.addJob(fmt.Sprintf("job-%d", i), mut...),
+			allocRes(int64(100*i), int64(100*i)))
+	}
+	c.addNode("t-1", "default", "dc1")
+	c.addAlloc("a-t", "t-1", c.addJob("job-t"), allocRes(2000, 4000))
+	c.start()
+	c.r.unitChecks = 1
+	return c
+}
+
+// simulated returns the name of the node the scheduler checks of a pass
+// refused, "" for none.
+func simulated(t *testing.T, st *Status) string {
+	t.Helper()
+	name := ""
+	for _, s := range st.Skips {
+		if s.Simulated {
+			must.Eq(t, "", name, must.Sprint("one candidate for each pass"))
+			name = s.NodeName
+		}
+	}
+	return name
+}
+
+// TestPlan_SimulationLimitReachesEveryCandidate checks that candidates the
+// scheduler checks refuse at every pass do not keep the ones behind them from
+// their turn when a pass can check only a few.
+func TestPlan_SimulationLimitReachesEveryCandidate(t *testing.T) {
+	ci.Parallel(t)
+
+	c := limitedUnit(t)
+
+	st := c.pass()
+	must.Eq(t, "c-1", simulated(t, st))
+	must.Eq(t, KindSimulationLimit, skipNode(st, "c-2").Kind)
+	must.Eq(t, reasonSimulationLimit, skipNode(st, "c-3").Reason)
+	must.SliceEmpty(t, c.applier.Calls())
+
+	must.Eq(t, "c-2", simulated(t, c.pass()))
+	must.SliceEmpty(t, c.applier.Calls())
+
+	c.pass()
+	started := c.applier.CallsOf("StartDrain")
+	must.Len(t, 1, started)
+	must.Eq(t, uid("c-3"), started[0].NodeID)
+}
+
+// TestReconcile_SimulationLimitTurns checks what the controller remembers of
+// the candidates it simulated.
+func TestReconcile_SimulationLimitTurns(t *testing.T) {
+	ci.Parallel(t)
+
+	// setup makes the scheduler refuse all three candidates.
+	setup := func(t *testing.T) *ctlHarness {
+		c := limitedUnit(t)
+		job, err := c.store.JobByID(nil, structs.DefaultNamespace, "job-3")
+		must.NoError(t, err)
+		c.updateJob(job, nowhere)
+		return c
+	}
+	turns := func(t *testing.T, c *ctlHarness, passes int) []string {
+		t.Helper()
+		var names []string
+		for range passes {
+			names = append(names, simulated(t, c.pass()))
+		}
+		return names
+	}
+
+	t.Run("a new round after every candidate had its turn", func(t *testing.T) {
+		c := setup(t)
+		must.Eq(t, []string{"c-1", "c-2", "c-3", "c-1", "c-2", "c-3", "c-1"}, turns(t, c, 7))
+	})
+
+	t.Run("forgotten by a pass within the budget", func(t *testing.T) {
+		c := setup(t)
+		must.Eq(t, []string{"c-1"}, turns(t, c, 1))
+		c.r.unitChecks = 0
+		for _, name := range []string{"c-1", "c-2", "c-3"} {
+			must.True(t, skipNode(c.pass(), name).Simulated)
+		}
+		c.r.unitChecks = 1
+		must.Eq(t, []string{"c-1", "c-2"}, turns(t, c, 2))
+	})
+
+	t.Run("forgotten on a new epoch", func(t *testing.T) {
+		c := setup(t)
+		must.Eq(t, []string{"c-1"}, turns(t, c, 1))
+		c.r.l.Lock()
+		c.r.epoch++
+		c.r.l.Unlock()
+		must.Eq(t, []string{"c-1", "c-2"}, turns(t, c, 2))
+	})
+
+	t.Run("kept by a canceled pass", func(t *testing.T) {
+		c := setup(t)
+		must.Eq(t, []string{"c-1"}, turns(t, c, 1))
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		snap, err := c.store.Snapshot()
+		must.NoError(t, err)
+		_, err = c.r.Reconcile(ctx, snap)
+		must.ErrorIs(t, err, context.Canceled)
+		must.Eq(t, []string{"c-2"}, turns(t, c, 1))
+	})
+}
+
+// TestReconcile_VersionNotPlacedYet checks a job of which the scheduler would
+// not place the current version: the candidate is refused with the kind of a
+// deployment, and the pass has no error.
+func TestReconcile_VersionNotPlacedYet(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	job := c.fragmentedUnit("default", "dc1", "n", 1000)
+	d := mock.Deployment()
+	d.JobID, d.Namespace, d.JobVersion, d.JobCreateIndex = job.ID, job.Namespace, job.Version, job.CreateIndex
+	d.Status = structs.DeploymentStatusFailed
+	d.TaskGroups = map[string]*structs.DeploymentState{"web": {DesiredCanaries: 1, DesiredTotal: 10}}
+	must.NoError(t, c.store.UpsertDeployment(c.next(), d))
+	c.start()
+
+	st := c.pass()
+
+	must.SliceEmpty(t, c.applier.Calls())
+	skip := skipNode(st, "n-1")
+	must.Eq(t, KindDeployment, skip.Kind)
+	must.Eq(t, "job default/job-n does not place its current version yet", skip.Reason)
+	must.Eq(t, "", st.LastError)
+}
+
+// BenchmarkPlan_LargePool measures one pass over a pool of 1000 nodes with
+// 10000 allocations, 10 on each node, where the scheduler checks refuse every
+// candidate. The smallest allocation of a node has a static port that every
+// node uses, so a candidate is refused only after all its allocations were
+// checked on every target: the pass uses its whole budget.
+func BenchmarkPlan_LargePool(b *testing.B) {
+	const (
+		numNodes = 1000
+		perNode  = 10
+	)
+
+	store := state.TestStateStore(b)
+	index := uint64(1000)
+	next := func() uint64 { index++; return index }
+	upsertJob := func(job *structs.Job) *structs.Job {
+		must.NoError(b, store.UpsertJob(structs.MsgTypeTestSetup, next(), nil, job))
+		stored, err := store.JobByID(nil, job.Namespace, job.ID)
+		must.NoError(b, err)
+		return stored
+	}
+	port := upsertJob(newJob("port", staticPort, func(j *structs.Job) { j.TaskGroups[0].Count = numNodes }))
+	jobs := make([]*structs.Job, numNodes*(perNode-1)/10)
+	for i := range jobs {
+		jobs[i] = upsertJob(newJob(fmt.Sprintf("job-%d", i)))
+	}
+
+	alloc := func(node *structs.Node, job *structs.Job, memory int64) *structs.Allocation {
+		a := mock.Alloc()
+		a.NodeID, a.Job, a.JobID = node.ID, job, job.ID
+		a.Name = structs.AllocName(job.ID, a.TaskGroup, 0)
+		allocRes(100, memory)(a)
+		a.AllocatedResources.Tasks["web"].Networks = nil
+		return a
+	}
+	for i := range numNodes {
+		node := mock.Node()
+		must.NoError(b, store.UpsertNode(structs.MsgTypeTestSetup, next(), node))
+		withPort := alloc(node, port, 100)
+		withPort.AllocatedResources.Shared.Ports = structs.AllocatedPorts{{Label: "http", Value: 8080, HostIP: "192.168.0.100"}}
+		allocs := []*structs.Allocation{withPort}
+		for j := range perNode - 1 {
+			allocs = append(allocs, alloc(node, jobs[(i*(perNode-1)+j)%len(jobs)], 200))
+		}
+		must.NoError(b, store.UpsertAllocs(structs.MsgTypeTestSetup, next(), allocs))
+	}
+	snap, err := store.Snapshot()
+	must.NoError(b, err)
+
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.MinImprovement = 0
+	var st *Status
+	for b.Loop() {
+		r, err := New(hclog.NewNullLogger(), cfg, &Deps{
+			Snapshot: func() (StateReader, error) { return snap, nil },
+			Applier:  &fakeApplier{},
+		})
+		must.NoError(b, err)
+		st, err = r.Reconcile(context.Background(), snap)
+		must.NoError(b, err)
+	}
+
+	must.SliceEmpty(b, st.Plans)
+	refused := 0
+	for _, s := range st.Skips {
+		if s.Simulated {
+			must.Eq(b, KindNoFit, s.Kind)
+			refused++
+		}
+	}
+	must.Greater(b, 1, refused)
+	b.ReportMetric(float64(refused), "simulated")
 }

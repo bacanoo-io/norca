@@ -389,9 +389,9 @@ func TestTaskGroup_RebalancePins(t *testing.T) {
 	}{
 		{"nil group", nil, nil},
 		{"no pins", withTask(&Resources{}), nil},
-		{"group static port", &TaskGroup{Networks: Networks{{ReservedPorts: static}}}, []string{"static ports"}},
-		{"task static port", withTask(&Resources{Networks: Networks{{ReservedPorts: static}}}), []string{"static ports"}},
-		{"devices", withTask(&Resources{Devices: ResourceDevices{{Name: "gpu"}}}), []string{"devices"}},
+		{"a group static port is no pin", &TaskGroup{Networks: Networks{{ReservedPorts: static}}}, nil},
+		{"a task static port is no pin", withTask(&Resources{Networks: Networks{{ReservedPorts: static}}}), nil},
+		{"a device is no pin", withTask(&Resources{Devices: ResourceDevices{{Name: "gpu"}}}), nil},
 		{"host volume", &TaskGroup{Volumes: map[string]*VolumeRequest{"v": {Type: VolumeTypeHost}}}, []string{"host volumes"}},
 		{"csi volume is no pin", &TaskGroup{Volumes: map[string]*VolumeRequest{"v": {Type: VolumeTypeCSI}}}, nil},
 		{"sticky disk", &TaskGroup{EphemeralDisk: &EphemeralDisk{Sticky: true}}, []string{"a sticky ephemeral disk that does not migrate"}},
@@ -405,7 +405,7 @@ func TestTaskGroup_RebalancePins(t *testing.T) {
 				EphemeralDisk: &EphemeralDisk{Sticky: true},
 				Tasks:         []*Task{{Name: "t", Resources: &Resources{Devices: ResourceDevices{{Name: "gpu"}}}}},
 			},
-			[]string{"static ports", "devices", "host volumes", "a sticky ephemeral disk that does not migrate"},
+			[]string{"host volumes", "a sticky ephemeral disk that does not migrate"},
 		},
 	}
 	for _, tc := range cases {

@@ -84,15 +84,11 @@ func TestMove_Refusals(t *testing.T) {
 		{
 			name: "pinned",
 			setup: func(c *ctlHarness) {
-				job := c.addJob("job-p", func(j *structs.Job) {
-					j.Datacenters = []string{"dc1"}
-					j.Constraints = append(j.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctHosts})
-				})
-				c.addAlloc("n-p", "n-1", job, allocRes(10, 10))
+				c.addAlloc("n-p", "n-1", c.addJob("job-p", hostVolume), allocRes(10, 10))
 			},
 			kind: KindPinned,
 			text: func() string {
-				return fmt.Sprintf("not a candidate: allocation %s of default/job-p group web is pinned: a distinct_hosts constraint", uid("n-p"))
+				return fmt.Sprintf("not a candidate: allocation %s of default/job-p group web is pinned: host volumes", uid("n-p"))
 			},
 		},
 		{
@@ -134,12 +130,14 @@ func TestMove_Refusals(t *testing.T) {
 				// move ignores. n-2 has no room for the allocation of n-1.
 				c.addNode("n-1", "small", "dc3")
 				c.addNode("n-2", "small", "dc3")
-				job := c.addJob("job-f", func(j *structs.Job) { j.Datacenters = []string{"dc3"} })
+				job := c.addJob("job-f", func(j *structs.Job) { j.NodePool, j.Datacenters = "small", []string{"dc3"} })
 				c.addAlloc("f-1", "n-1", job, allocRes(1000, 500))
 				c.addAlloc("f-2", "n-2", job, allocRes(3000, 500))
 			},
 			kind: KindNoFit,
-			text: func() string { return fmt.Sprintf("allocation %s fits no other node", uid("f-1")) },
+			text: func() string {
+				return fmt.Sprintf("allocation %s fits no other node: 1 nodes checked, max_target_utilization (1)", uid("f-1"))
+			},
 		},
 		{
 			name:  "no allocation",
@@ -385,6 +383,92 @@ func TestMove_ScopeRegion(t *testing.T) {
 	calls := c.applier.CallsOf("StartDrain")
 	must.Len(t, 1, calls)
 	must.Eq(t, ScopeRegion, calls[0].Meta[structs.DrainMetaRebalanceScope])
+}
+
+// nowhere is a constraint of a job that no node meets.
+func nowhere(j *structs.Job) {
+	j.Constraints = append(j.Constraints, &structs.Constraint{LTarget: "${meta.rack}", RTarget: "none", Operand: "="})
+}
+
+// TestMove_FeasibilityRefusal checks that a move is refused when the
+// scheduler could place an allocation nowhere, however much room there is.
+func TestMove_FeasibilityRefusal(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.updateJob(c.fragmentedUnit("default", "dc1", "n", 1000), nowhere)
+	c.leader()
+
+	res := c.move("n-1")
+
+	want := fmt.Sprintf("allocation %s fits no other node: 2 nodes checked, ${meta.rack} = none (2)", uid("n-a1"))
+	must.Eq(t, string(KindNoFit), res.RefusalKind)
+	must.Eq(t, want, res.Refusal)
+	must.False(t, res.Started)
+	must.Nil(t, res.Plan)
+	must.SliceEmpty(t, c.applier.Calls())
+	must.Nil(t, c.node("n-1").DrainStrategy)
+	events := c.pub.All()
+	must.Len(t, 1, events)
+	must.Eq(t, structs.TypeRebalanceSkipped, events[0].Type)
+	must.Eq(t, want, events[0].Event.Reason)
+}
+
+// TestMove_LeadershipLostDuringSimulation checks that the loss of leadership
+// does not wait for the simulation of a move: the move stops at its next
+// allocation, writes and publishes nothing, and fails as one refused at its
+// entry.
+func TestMove_LeadershipLostDuringSimulation(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	job := c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.addAlloc("n-a4", "n-1", job, allocRes(10, 10))
+	r := c.start()
+	stepped := make(chan struct{})
+	sim := c.hookSimulation(func(check int32) {
+		if check > 1 {
+			return
+		}
+		go func() {
+			defer close(stepped)
+			r.SetLeader(false)
+		}()
+		must.Wait(t, waitUntil(func() bool { return !r.Leader() }))
+	})
+	r.SetLeader(true)
+
+	res, err := r.Move(context.Background(), MoveRequest{NodeID: uid("n-1"), RequestedBy: "acc-1"})
+
+	must.ErrorIs(t, err, ErrNotLeader)
+	must.Nil(t, res)
+	must.Eq(t, int32(1), sim.begun.Load(), must.Sprint("the second allocation is not checked"))
+	must.SliceEmpty(t, c.applier.Calls())
+	must.SliceEmpty(t, c.pub.All())
+	select {
+	case <-stepped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("SetLeader(false) did not return after the move ended")
+	}
+}
+
+// TestMove_WaitEndsWithContext checks that a move that waits for a pass gives
+// up when its context ends.
+func TestMove_WaitEndsWithContext(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	r := c.leader()
+	r.pass.Lock()
+	defer r.pass.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	_, err := r.Move(ctx, MoveRequest{NodeID: uid("n-1"), RequestedBy: "acc-1"})
+
+	must.ErrorIs(t, err, context.DeadlineExceeded)
+	must.SliceEmpty(t, c.pub.All())
 }
 
 // TestMove_SerializedWithPass checks R7 for a move and a pass that compete

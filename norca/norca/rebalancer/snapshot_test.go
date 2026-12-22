@@ -64,17 +64,24 @@ func (h *viewHarness) addNodes(prefix, pool, dc string, count int) {
 	}
 }
 
-// addJob stores a service job with the ID id whose group "web" opted in,
-// changed by mut, and returns the stored version.
-func (h *viewHarness) addJob(id string, mut ...func(*structs.Job)) *structs.Job {
-	h.t.Helper()
+// newJob returns a service job with the ID id whose group "web" opted in,
+// changed by mut. It asks for no ports.
+func newJob(id string, mut ...func(*structs.Job)) *structs.Job {
 	j := mock.Job()
 	j.ID = id
 	j.Name = id
 	j.TaskGroups[0].Migrate.Rebalance = true
+	j.TaskGroups[0].Networks = nil
 	for _, m := range mut {
 		m(j)
 	}
+	return j
+}
+
+// addJob stores newJob(id, mut...) and returns the stored version.
+func (h *viewHarness) addJob(id string, mut ...func(*structs.Job)) *structs.Job {
+	h.t.Helper()
+	j := newJob(id, mut...)
 	must.NoError(h.t, h.store.UpsertJob(structs.MsgTypeTestSetup, h.next(), nil, j))
 	stored, err := h.store.JobByID(nil, j.Namespace, j.ID)
 	must.NoError(h.t, err)
@@ -94,8 +101,8 @@ func (h *viewHarness) updateJob(job *structs.Job, mut func(*structs.Job)) *struc
 }
 
 // addAlloc stores a running allocation with the ID uid(name) of the first
-// group of job on the node named nodeName, changed by mut. It uses 500 MHz
-// and 256 MB. The allocation is stored pending first, as the scheduler
+// group of job on the node named nodeName, changed by mut. It uses 500 MHz,
+// 256 MB and no ports. The allocation is stored pending first, as the scheduler
 // places it; then its server fields are stored, and its client status as
 // the client reports it.
 func (h *viewHarness) addAlloc(name, nodeName string, job *structs.Job, mut ...func(*structs.Allocation)) *structs.Allocation {
@@ -109,6 +116,7 @@ func (h *viewHarness) addAlloc(name, nodeName string, job *structs.Job, mut ...f
 	a.TaskGroup = job.TaskGroups[0].Name
 	a.Name = structs.AllocName(job.ID, a.TaskGroup, 0)
 	a.DesiredStatus = structs.AllocDesiredStatusRun
+	a.AllocatedResources.Tasks["web"].Networks = nil
 	must.NoError(h.t, h.store.UpsertAllocs(structs.MsgTypeTestSetup, h.next(), []*structs.Allocation{a.Copy()}))
 
 	a.ClientStatus = structs.AllocClientStatusRunning
@@ -357,8 +365,27 @@ func TestBuildView_DrainingCountsEverywhere(t *testing.T) {
 	must.Eq(t, []string{"default/*"}, unitKeys(v))
 }
 
+// staticPort gives the group of a job the static port 8080.
+func staticPort(j *structs.Job) {
+	j.TaskGroups[0].Networks = structs.Networks{{
+		Mode: "host", ReservedPorts: []structs.Port{{Label: "http", Value: 8080, HostNetwork: "default"}},
+	}}
+}
+
+// hostVolume gives the group of a job a host volume, which pins it.
+func hostVolume(j *structs.Job) {
+	j.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"data": {
+		Name: "data", Type: structs.VolumeTypeHost, Source: "data",
+	}}
+}
+
+// TestBuildView_Pins checks what ties an allocation to its node, in the
+// version it runs and in the current version of its job, and that what the
+// scheduler checks on a target does not.
 func TestBuildView_Pins(t *testing.T) {
 	ci.Parallel(t)
+
+	zoneA := []*structs.CSITopology{{Segments: map[string]string{"zone": "a"}}}
 
 	csi := func(source string, mode structs.CSIVolumeAccessMode) func(*structs.Job) {
 		return func(j *structs.Job) {
@@ -381,26 +408,18 @@ func TestBuildView_Pins(t *testing.T) {
 	}{
 		{
 			name: "static ports",
-			job: func(j *structs.Job) {
-				j.TaskGroups[0].Networks[0].ReservedPorts = []structs.Port{{Label: "http", Value: 8080}}
-			},
-			pin: "static ports",
+			job:  staticPort,
 		},
 		{
 			name: "devices",
 			job: func(j *structs.Job) {
 				j.TaskGroups[0].Tasks[0].Resources.Devices = structs.ResourceDevices{{Name: "nvidia/gpu", Count: 1}}
 			},
-			pin: "devices",
 		},
 		{
 			name: "host volumes",
-			job: func(j *structs.Job) {
-				j.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"data": {
-					Name: "data", Type: structs.VolumeTypeHost, Source: "data",
-				}}
-			},
-			pin: "host volumes",
+			job:  hostVolume,
+			pin:  "host volumes",
 		},
 		{
 			name: "sticky ephemeral disk without migrate",
@@ -415,25 +434,36 @@ func TestBuildView_Pins(t *testing.T) {
 		{
 			name:   "CSI volume with topologies",
 			job:    csi("vol", structs.CSIVolumeAccessModeMultiNodeMultiWriter),
-			volume: &structs.CSIVolume{ID: "vol", Topologies: []*structs.CSITopology{{Segments: map[string]string{"zone": "a"}}}},
-			pin:    "a CSI volume with topology",
+			volume: &structs.CSIVolume{ID: "vol", Topologies: zoneA},
 		},
 		{
-			name: "CSI volume with requested topologies",
+			name: "CSI volume with requested and returned topologies",
 			job:  csi("vol", structs.CSIVolumeAccessModeMultiNodeMultiWriter),
-			volume: &structs.CSIVolume{ID: "vol", RequestedTopologies: &structs.CSITopologyRequest{
-				Required: []*structs.CSITopology{{Segments: map[string]string{"zone": "a"}}},
-			}},
-			pin: "a CSI volume with topology",
+			volume: &structs.CSIVolume{
+				ID: "vol", Topologies: zoneA,
+				RequestedTopologies: &structs.CSITopologyRequest{Required: zoneA},
+			},
 		},
 		{
-			name: "per-alloc CSI volume with topologies",
+			name:   "CSI volume with preferred topologies only",
+			job:    csi("vol", structs.CSIVolumeAccessModeMultiNodeMultiWriter),
+			volume: &structs.CSIVolume{ID: "vol", RequestedTopologies: &structs.CSITopologyRequest{Preferred: zoneA}},
+			pin:    "a CSI volume with requested topologies only",
+		},
+		{
+			name:   "CSI volume with required topologies only",
+			job:    csi("vol", structs.CSIVolumeAccessModeMultiNodeMultiWriter),
+			volume: &structs.CSIVolume{ID: "vol", RequestedTopologies: &structs.CSITopologyRequest{Required: zoneA}},
+			pin:    "a CSI volume with requested topologies only",
+		},
+		{
+			name: "per-alloc CSI volume with requested topologies only",
 			job: func(j *structs.Job) {
 				csi("vol", structs.CSIVolumeAccessModeMultiNodeMultiWriter)(j)
 				j.TaskGroups[0].Volumes["data"].PerAlloc = true
 			},
-			volume: &structs.CSIVolume{ID: "vol[0]", Topologies: []*structs.CSITopology{{Segments: map[string]string{"zone": "a"}}}},
-			pin:    "a CSI volume with topology",
+			volume: &structs.CSIVolume{ID: "vol[0]", RequestedTopologies: &structs.CSITopologyRequest{Required: zoneA}},
+			pin:    "a CSI volume with requested topologies only",
 		},
 		{
 			name:   "CSI volume without topology and multi-node access",
@@ -445,14 +475,12 @@ func TestBuildView_Pins(t *testing.T) {
 			job: func(j *structs.Job) {
 				j.Constraints = append(j.Constraints, distinct(structs.ConstraintDistinctHosts))
 			},
-			pin: "a distinct_hosts constraint",
 		},
 		{
 			name: "distinct_hosts of the group",
 			job: func(j *structs.Job) {
 				j.TaskGroups[0].Constraints = append(j.TaskGroups[0].Constraints, distinct(structs.ConstraintDistinctHosts))
 			},
-			pin: "a distinct_hosts constraint",
 		},
 		{
 			name: "distinct_property of the task",
@@ -460,7 +488,6 @@ func TestBuildView_Pins(t *testing.T) {
 				j.TaskGroups[0].Tasks[0].Constraints = append(j.TaskGroups[0].Tasks[0].Constraints,
 					distinct(structs.ConstraintDistinctProperty))
 			},
-			pin: "a distinct_property constraint",
 		},
 		{
 			name: "required separate",
@@ -469,7 +496,6 @@ func TestBuildView_Pins(t *testing.T) {
 					Selector: map[string]string{"app": "db"}, Scope: "${node.unique.id}", Required: true,
 				}}
 			},
-			pin: "a required separate rule",
 		},
 		{
 			name: "required colocate",
@@ -478,7 +504,6 @@ func TestBuildView_Pins(t *testing.T) {
 					Selector: map[string]string{"app": "db"}, Scope: "${node.unique.id}", Required: true,
 				}}
 			},
-			pin: "a required colocate rule",
 		},
 		{
 			name: "preferred separate",
@@ -494,59 +519,52 @@ func TestBuildView_Pins(t *testing.T) {
 			pin:   "client status unknown",
 		},
 	}
+	check := func(t *testing.T, h *viewHarness, pin string) {
+		t.Helper()
+		v := h.view()
+		want := ""
+		if pin != "" {
+			want = "allocation " + uid("a-1") + " of default/web group web is pinned: " + pin
+		}
+		must.Eq(t, want, viewNode(t, v, "n-1").NotCandidate)
+		must.Eq(t, []string{"n-1", "n-2", "n-3"}, nodeNames(v.Units[0]), must.Sprint("a pinned node is still a target"))
+	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+		setup := func(t *testing.T) *viewHarness {
 			h := pinnedHarness(t)
 			if tc.volume != nil {
 				vol := mock.CSIVolume(mock.CSIPlugin())
 				vol.ID, vol.Topologies, vol.RequestedTopologies = tc.volume.ID, tc.volume.Topologies, tc.volume.RequestedTopologies
 				must.NoError(t, h.store.UpsertCSIVolume(h.next(), []*structs.CSIVolume{vol}))
 			}
-			var jobMut []func(*structs.Job)
-			if tc.job != nil {
-				jobMut = append(jobMut, tc.job)
-			}
-			job := h.addJob("web", jobMut...)
-			var allocMut []func(*structs.Allocation)
-			if tc.alloc != nil {
-				allocMut = append(allocMut, tc.alloc)
-			}
-			h.addAlloc("a-1", "n-1", job, allocMut...)
-
-			v := h.view()
-			want := ""
-			if tc.pin != "" {
-				want = "allocation " + uid("a-1") + " of default/web group web is pinned: " + tc.pin
-			}
-			must.Eq(t, want, viewNode(t, v, "n-1").NotCandidate)
-			must.Eq(t, []string{"n-1", "n-2", "n-3"}, nodeNames(v.Units[0]), must.Sprint("a pinned node is still a target"))
+			return h
+		}
+		if tc.alloc != nil {
+			t.Run(tc.name, func(t *testing.T) {
+				h := setup(t)
+				h.addAlloc("a-1", "n-1", h.addJob("web"), tc.alloc)
+				check(t, h, tc.pin)
+			})
+			continue
+		}
+		t.Run(tc.name+"/running version", func(t *testing.T) {
+			h := setup(t)
+			job := h.addJob("web", tc.job)
+			h.addAlloc("a-1", "n-1", job)
+			h.updateJob(job, func(j *structs.Job) {
+				plain := newJob("web")
+				j.Constraints, j.TaskGroups = plain.Constraints, plain.TaskGroups
+			})
+			check(t, h, tc.pin)
+		})
+		t.Run(tc.name+"/current version", func(t *testing.T) {
+			h := setup(t)
+			job := h.addJob("web")
+			h.addAlloc("a-1", "n-1", job)
+			h.updateJob(job, tc.job)
+			check(t, h, tc.pin)
 		})
 	}
-
-	t.Run("pin of the current version only", func(t *testing.T) {
-		h := pinnedHarness(t)
-		job := h.addJob("web")
-		h.addAlloc("a-1", "n-1", job)
-		h.updateJob(job, func(j *structs.Job) {
-			j.TaskGroups[0].Networks[0].ReservedPorts = []structs.Port{{Label: "http", Value: 8080}}
-		})
-
-		must.Eq(t, "allocation "+uid("a-1")+" of default/web group web is pinned: static ports",
-			viewNode(t, h.view(), "n-1").NotCandidate)
-	})
-
-	t.Run("pin of the running version only", func(t *testing.T) {
-		h := pinnedHarness(t)
-		job := h.addJob("web", func(j *structs.Job) {
-			j.TaskGroups[0].Networks[0].ReservedPorts = []structs.Port{{Label: "http", Value: 8080}}
-		})
-		h.addAlloc("a-1", "n-1", job)
-		current := h.updateJob(job, func(j *structs.Job) { j.TaskGroups[0].Networks[0].ReservedPorts = nil })
-		must.SliceEmpty(t, current.TaskGroups[0].RebalancePins())
-
-		must.Eq(t, "allocation "+uid("a-1")+" of default/web group web is pinned: static ports",
-			viewNode(t, h.view(), "n-1").NotCandidate)
-	})
 }
 
 func TestBuildView_OptInBothVersions(t *testing.T) {
@@ -816,9 +834,6 @@ func TestBuildView_SysbatchAndSystem(t *testing.T) {
 func TestBuildView_ReasonOrder(t *testing.T) {
 	ci.Parallel(t)
 
-	staticPorts := func(j *structs.Job) {
-		j.TaskGroups[0].Networks[0].ReservedPorts = []structs.Port{{Label: "http", Value: 8080}}
-	}
 	// setup stores n-1 with a pinned allocation a-1 of the job "pin" and an
 	// allocation a-2 of the job "dep" with an active deployment.
 	setup := func(t *testing.T, protect bool) *viewHarness {
@@ -829,7 +844,7 @@ func TestBuildView_ReasonOrder(t *testing.T) {
 			}
 		})
 		h.addNodes("o", "default", "dc1", 2)
-		h.addAlloc("a-1", "n-1", h.addJob("pin", staticPorts))
+		h.addAlloc("a-1", "n-1", h.addJob("pin", hostVolume))
 		dep := h.addJob("dep")
 		h.addAlloc("a-2", "n-1", dep)
 		d := mock.Deployment()
@@ -848,7 +863,7 @@ func TestBuildView_ReasonOrder(t *testing.T) {
 
 	t.Run("the lower alloc ID of two pinned", func(t *testing.T) {
 		h := pinnedHarness(t)
-		h.addAlloc("a-3", "n-1", h.addJob("late", staticPorts))
+		h.addAlloc("a-3", "n-1", h.addJob("late", hostVolume))
 		h.addAlloc("a-1", "n-1", h.addJob("early", func(j *structs.Job) { j.TaskGroups[0].EphemeralDisk.Sticky = true }))
 
 		must.Eq(t, "allocation "+uid("a-1")+" of default/early group web is pinned: a sticky ephemeral disk that does not migrate",
@@ -955,7 +970,7 @@ func TestBuildView_AllocDatacenters(t *testing.T) {
 		must.Eq(t, []string{"default/*"}, unitKeys(v))
 		// b-1 and b-2 fit alike, so the lower ID wins; a-2 would fit as
 		// well, but the current version allows only dc2.
-		plan, _ := (&Planner{Config: h.cfg}).Evaluate(v.Units[0], viewNode(t, v, "a-1"))
+		plan, _ := mustEvaluate(t, &Planner{Config: h.cfg}, v.Units[0], viewNode(t, v, "a-1"))
 		must.NotNil(t, plan)
 		must.Eq(t, []Move{{AllocID: uid("x-1"), TargetNodeID: uid("b-1")}}, plan.Moves)
 	})
@@ -1073,9 +1088,7 @@ func TestBuildView_SkipKinds(t *testing.T) {
 
 	t.Run("pinned", func(t *testing.T) {
 		h := pinnedHarness(t)
-		h.addAlloc("a-1", "n-1", h.addJob("web", func(j *structs.Job) {
-			j.Constraints = append(j.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctHosts})
-		}))
+		h.addAlloc("a-1", "n-1", h.addJob("web", hostVolume))
 
 		kind, reason := node(t, h)
 		must.Eq(t, KindPinned, kind)

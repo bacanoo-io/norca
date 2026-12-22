@@ -14,7 +14,6 @@ import (
 func TestJobRebalanceHook_Warnings(t *testing.T) {
 	ci.Parallel(t)
 
-	static := []structs.Port{{Label: "http", Value: 8080}}
 	group := func(count int, mutate func(tg *structs.TaskGroup)) *structs.TaskGroup {
 		tg := &structs.TaskGroup{
 			Name:    "web",
@@ -38,16 +37,6 @@ func TestJobRebalanceHook_Warnings(t *testing.T) {
 			prefix + "with count = 1 and no disruption budget: a rebalance stops the only allocation before its replacement runs"},
 		{"sticky disk", group(3, func(tg *structs.TaskGroup) { tg.EphemeralDisk = &structs.EphemeralDisk{Sticky: true} }),
 			prefix + "with a sticky ephemeral disk that does not migrate: the rebalancer never moves this group"},
-		{"group static port", group(3, func(tg *structs.TaskGroup) { tg.Networks = structs.Networks{{ReservedPorts: static}} }),
-			prefix + "with static ports: the rebalancer never moves this group"},
-		{"task static port", group(3, func(tg *structs.TaskGroup) {
-			tg.Tasks[0].Resources.Networks = structs.Networks{{ReservedPorts: static}}
-		}),
-			prefix + "with static ports: the rebalancer never moves this group"},
-		{"devices", group(3, func(tg *structs.TaskGroup) {
-			tg.Tasks[0].Resources.Devices = structs.ResourceDevices{{Name: "gpu"}}
-		}),
-			prefix + "with devices: the rebalancer never moves this group"},
 		{"host volume", group(3, func(tg *structs.TaskGroup) {
 			tg.Volumes = map[string]*structs.VolumeRequest{"v": {Type: structs.VolumeTypeHost}}
 		}),
@@ -79,6 +68,19 @@ func TestJobRebalanceHook_Warnings(t *testing.T) {
 
 	t.Run("opt-in without pins", func(t *testing.T) {
 		warnings, err := jobRebalanceHook{}.Validate(&structs.Job{TaskGroups: []*structs.TaskGroup{group(3, nil)}})
+		must.NoError(t, err)
+		must.Len(t, 0, warnings)
+	})
+
+	// The scheduler checks them on every target.
+	t.Run("static ports and devices", func(t *testing.T) {
+		static := structs.Networks{{ReservedPorts: []structs.Port{{Label: "http", Value: 8080}}}}
+		tg := group(3, func(tg *structs.TaskGroup) {
+			tg.Networks = static
+			tg.Tasks[0].Resources.Networks = static
+			tg.Tasks[0].Resources.Devices = structs.ResourceDevices{{Name: "gpu"}}
+		})
+		warnings, err := jobRebalanceHook{}.Validate(&structs.Job{TaskGroups: []*structs.TaskGroup{tg}})
 		must.NoError(t, err)
 		must.Len(t, 0, warnings)
 	})

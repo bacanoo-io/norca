@@ -213,9 +213,16 @@ type Rebalancer struct {
 	logger hclog.Logger
 	deps   Deps
 
-	// pass serializes the passes and the manual moves, and guards prevSkips
-	// and prevEpoch: the skips of the previous pass, and the epoch of the
-	// loop it ran in. A pass of the loop and a move take their snapshot
+	// newSimulation starts the simulation of one drain on a state snapshot.
+	// Only tests replace it, and set unitChecks (Planner.Budget, 0 for the
+	// default), before the first pass.
+	newSimulation func(s StateReader) Simulation
+	unitChecks    int
+
+	// pass serializes the passes and the manual moves, and guards prevSkips,
+	// prevEpoch and simulated: the skips of the previous pass, the epoch of
+	// the loop it ran in, and by unit the candidates the next pass simulates
+	// last (simulatedAfter). A pass of the loop and a move take their snapshot
 	// while they hold it, so that each sees the drains the other started
 	// (R7). It is taken before l, never while l is held. The loop waits
 	// for it with its context (passLock.LockContext), so that stopping or
@@ -223,6 +230,7 @@ type Rebalancer struct {
 	pass      passLock
 	prevSkips map[skipKey]struct{}
 	prevEpoch uint64
+	simulated map[unitKey]map[string]bool
 
 	// l guards the fields below.
 	l      sync.Mutex
@@ -233,7 +241,7 @@ type Rebalancer struct {
 	status *Status
 
 	// epoch counts the starts of the loop. A pass of another epoch than
-	// the previous one publishes every skip again.
+	// the previous one publishes every skip again and forgets simulated.
 	epoch uint64
 
 	// pending asks the loop of a disabled rebalancer to run: set by the
@@ -245,6 +253,11 @@ type Rebalancer struct {
 	// outcome is unknown. A loop that found no work stops itself only when
 	// no move started a drain since it read the count.
 	moves uint64
+
+	// cancelMove ends the simulation of the manual move that holds pass. The
+	// loss of leadership calls it, so that it does not wait for a long one.
+	// Nil before the first move, and without effect after the move.
+	cancelMove context.CancelCauseFunc
 
 	// holdUntil is when the last start of a move or a pass with an unknown
 	// outcome can no longer apply (Deps.WriteHold after it failed, by
@@ -272,7 +285,16 @@ func New(logger hclog.Logger, cfg *Config, deps *Deps) (*Rebalancer, error) {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	return &Rebalancer{logger: logger.Named("rebalancer"), deps: d, cfg: cfg.Copy(), pass: make(passLock, 1)}, nil
+	logger = logger.Named("rebalancer")
+	return &Rebalancer{
+		logger: logger,
+		deps:   d,
+		cfg:    cfg.Copy(),
+		pass:   make(passLock, 1),
+		newSimulation: func(s StateReader) Simulation {
+			return newPlacementSimulation(logger, s)
+		},
+	}, nil
 }
 
 // passLock is a mutex whose wait the loop can give up when its context is
@@ -305,11 +327,15 @@ func (p passLock) LockContext(ctx context.Context) bool {
 // SetLeader starts the loop when the server becomes the leader, and stops
 // it when the server loses leadership. Disabled, the loop first probes for
 // drains of the rebalancer, and stops itself when there are none. Stopping
-// waits for a running pass and a move in flight to end.
+// waits for a running pass and a move in flight to end; both stop simulating
+// at their next allocation.
 func (r *Rebalancer) SetLeader(leader bool) {
 	r.l.Lock()
 	r.leader = leader
 	r.pending = leader
+	if !leader && r.cancelMove != nil {
+		r.cancelMove(ErrNotLeader)
+	}
 	stopped := r.reconcileLocked(false)
 	r.l.Unlock()
 
@@ -609,12 +635,16 @@ func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader) (*Status,
 	r.l.Unlock()
 
 	p := &pass{r: r, ctx: ctx, s: s, cfg: cfg, now: r.deps.Now(), ownWork: true}
+	if epoch == r.prevEpoch {
+		p.simulated = r.simulated
+	}
 	err := p.run()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, true, ctxErr
 	}
 
 	if p.complete {
+		r.simulated = p.simulatedNext
 		r.publishSkips(p, epoch)
 	}
 
@@ -657,6 +687,45 @@ func (r *Rebalancer) publishSkips(p *pass, epoch uint64) {
 		p.publish(structs.TypeRebalanceSkipped, ev)
 	}
 	r.prevSkips, r.prevEpoch = current, epoch
+}
+
+// planner returns the planner of cfg, which checks the targets on s: the state
+// its units were read from.
+func (r *Rebalancer) planner(cfg *Config, s StateReader) *Planner {
+	return &Planner{
+		Config:        cfg,
+		NewSimulation: func() Simulation { return r.newSimulation(s) },
+		Budget:        r.unitChecks,
+	}
+}
+
+// unitKey identifies a unit from one pass to the next.
+type unitKey struct{ NodePool, Datacenter string }
+
+// simulatedAfter returns the candidates of a unit the next pass simulates
+// last, so that every candidate has its turn when a pass can simulate only
+// some: those that had it since the round began. simulated is the answer of
+// the pass before, skips are those of this one. It is nil, for a new round,
+// when no candidate the limit skipped still waits for its turn, and so also
+// when the pass reached no limit.
+func simulatedAfter(simulated map[string]bool, skips []Skip) map[string]bool {
+	next := maps.Clone(simulated)
+	if next == nil {
+		next = map[string]bool{}
+	}
+	waiting := false
+	for _, s := range skips {
+		switch {
+		case s.Simulated:
+			next[s.NodeID] = true
+		case s.Kind == KindSimulationLimit:
+			waiting = waiting || !simulated[s.NodeID]
+		}
+	}
+	if !waiting {
+		return nil
+	}
+	return next
 }
 
 // configEqual returns whether two configurations are the same.
@@ -703,12 +772,18 @@ func cooldownEnd(n *structs.Node, cooldown time.Duration) (time.Time, bool) {
 type pass struct {
 	r   *Rebalancer
 	ctx context.Context
-	s   StateReader
 	cfg *Config
 	now time.Time
 
+	// s is the state view was read from; nodes are its nodes by ID. See
+	// setView.
+	s     StateReader
 	view  *View
 	nodes map[string]*structs.Node
+
+	// simulated and simulatedNext are Rebalancer.simulated before and after
+	// the pass.
+	simulated, simulatedNext map[unitKey]map[string]bool
 
 	// wrote counts the cancels and restores of the pass that succeeded.
 	// After one, the pass reads the state again before it plans.
@@ -743,7 +818,7 @@ func (p *pass) run() error {
 	if err != nil {
 		return err
 	}
-	p.setView(v)
+	p.setView(v, p.s)
 	p.started = map[string]bool{}
 
 	if err := p.supervise(); err != nil {
@@ -768,7 +843,7 @@ func (p *pass) run() error {
 		if err != nil {
 			return err
 		}
-		p.setView(fresh)
+		p.setView(fresh, snap)
 	}
 	if !p.cfg.Enabled {
 		p.ownWork = ownWork(p.view.Nodes, p.cfg)
@@ -799,9 +874,10 @@ func (p *pass) buildView(s StateReader) (*View, error) {
 	return &View{Nodes: nodes}, nil
 }
 
-// setView makes v the view the pass reads.
-func (p *pass) setView(v *View) {
-	p.view = v
+// setView makes v, read from s, the view the pass reads. The pass simulates on
+// s too: a plan of one state is never checked on another.
+func (p *pass) setView(v *View, s StateReader) {
+	p.view, p.s = v, s
 	p.nodes = make(map[string]*structs.Node, len(v.Nodes))
 	for _, n := range v.Nodes {
 		p.nodes[n.ID] = n
@@ -984,7 +1060,8 @@ func (p *pass) restore() error {
 }
 
 // planAndStart measures every pool x datacenter, plans every unit, and
-// starts the best plans while max_concurrent_drains allows.
+// starts the best plans while max_concurrent_drains allows. It stops at the
+// next allocation it would simulate when the context is canceled.
 func (p *pass) planAndStart() error {
 	keys := slices.SortedFunc(maps.Keys(p.view.Measured), func(a, b [2]string) int {
 		return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]))
@@ -996,9 +1073,18 @@ func (p *pass) planAndStart() error {
 		p.frags = append(p.frags, UnitFragmentation{NodePool: k[0], Datacenter: k[1], Frag: f})
 	}
 
-	planner := &Planner{Config: p.cfg}
+	planner := p.r.planner(p.cfg, p.s)
+	p.simulatedNext = map[unitKey]map[string]bool{}
 	for _, u := range p.view.Units {
-		plan, skips := planner.Plan(u)
+		key := unitKey{NodePool: u.Pool, Datacenter: u.Datacenter}
+		planner.Last = p.simulated[key]
+		plan, skips, err := planner.Plan(p.ctx, u)
+		if err != nil {
+			return err
+		}
+		if next := simulatedAfter(planner.Last, skips); next != nil {
+			p.simulatedNext[key] = next
+		}
 		p.skip(skips...)
 		if plan == nil {
 			continue

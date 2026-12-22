@@ -58,12 +58,21 @@ type MoveRequest struct {
 // plan of a dry run with one RebalancePlanned, or a started drain with a
 // RebalancePlanned and a RebalanceStarted. Every event carries the
 // requester and req.DryRun, and none is deduplicated.
+//
+// It waits for a running pass as long as ctx lets it; the budget of the
+// scheduler checks bounds that pass. Until the write starts, the loss of
+// leadership ends the move with ErrNotLeader.
 func (r *Rebalancer) Move(ctx context.Context, req MoveRequest) (*structs.RebalancerMoveResult, error) {
-	r.pass.Lock()
+	if !r.pass.LockContext(ctx) {
+		return nil, ctx.Err()
+	}
 	defer r.pass.Unlock()
 
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	r.l.Lock()
 	leader, cfg := r.leader, r.cfg.Copy()
+	r.cancelMove = cancel
 	r.l.Unlock()
 	if !leader {
 		return nil, ErrNotLeader
@@ -93,7 +102,10 @@ func (r *Rebalancer) Move(ctx context.Context, req MoveRequest) (*structs.Rebala
 	if kind, reason := moveRefusal(nv, cfg, req.DryRun); kind != "" {
 		return m.refuse(kind, reason), nil
 	}
-	plan, refusal := (&Planner{Config: cfg}).Simulate(nv.Unit, nv.Candidate)
+	plan, refusal, err := r.planner(cfg, snap).Simulate(ctx, nv.Unit, nv.Candidate)
+	if err != nil {
+		return nil, cmp.Or(context.Cause(ctx), err)
+	}
 	if refusal.Refused() {
 		return m.refuse(refusal.Kind, refusal.Reason), nil
 	}
@@ -105,8 +117,8 @@ func (r *Rebalancer) Move(ctx context.Context, req MoveRequest) (*structs.Rebala
 		return m.res, nil
 	}
 
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
 	}
 	meta := startMeta(plan)
 	meta[structs.DrainMetaRebalanceRequestedBy] = m.requester

@@ -5,11 +5,15 @@ package rebalancer
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
 )
 
 // fragEpsilon absorbs the rounding of the float division, so that an
@@ -17,8 +21,30 @@ import (
 // min_improvement is enough.
 const fragEpsilon = 1e-9
 
-// reasonNoAlloc is the skip of a node without an allocation that moves.
-const reasonNoAlloc = "no allocation to move"
+// scoreEpsilon is the largest difference of two scores that count as equal.
+const scoreEpsilon = 1e-9
+
+// maxUnitChecks is how many scheduler checks a pass may start a candidate of
+// a unit with, unless Planner.Budget is set: about 3 s of work.
+const maxUnitChecks = 100000
+
+// maxNoFitReasons is how many reasons the refusal of an allocation that fits
+// no other node names.
+const maxNoFitReasons = 3
+
+// The skips and reasons of the planner with a fixed text.
+const (
+	// reasonNoAlloc is the skip of a node without an allocation that moves.
+	reasonNoAlloc = "no allocation to move"
+
+	// reasonSimulationLimit is the skip of a candidate the budget of the
+	// scheduler checks left no room for.
+	reasonSimulationLimit = "not simulated: the pass reached its limit of scheduler checks"
+
+	// reasonTargetUtilization counts the targets over
+	// max_target_utilization in the refusal of an allocation.
+	reasonTargetUtilization = "max_target_utilization"
+)
 
 // Frag is the fragmentation of the free capacity of a set of nodes, per
 // dimension: the share of the free capacity that is not on the node with
@@ -57,20 +83,35 @@ func Improvement(before, after Frag) float64 {
 	return max(before.CPU-after.CPU, before.Memory-after.Memory)
 }
 
-// Fitter decides whether an allocation fits a target node. target is the
-// planner's working copy: its Used holds the moves planned so far.
-type Fitter interface {
-	Fits(a *Alloc, target *Node) bool
+// Simulation places the allocations of one drain, one after the other.
+type Simulation interface {
+	// Begin starts the checks of a, on top of the placements so far. It
+	// returns scheduler.ErrNoPlacement or scheduler.ErrNotCurrentVersion
+	// for an allocation the scheduler would not replace as simulated.
+	Begin(a *Alloc) error
+
+	// Current is the placement of the allocation of Begin where it runs
+	// now. It is valid until Place.
+	Current() (scheduler.Placement, error)
+
+	// On checks the allocation of Begin on target.
+	On(target *Node) scheduler.Placement
+
+	// Place moves the allocation of Begin to the node of p, a feasible
+	// answer of On.
+	Place(p scheduler.Placement)
 }
 
-// ResourceFit fits an allocation by CPU and memory: in both dimensions
-// Used + a must stay at most MaxTargetUtilization of the capacity.
-type ResourceFit struct{ MaxTargetUtilization float64 }
+// countedSimulation counts the checks of a simulation.
+type countedSimulation struct {
+	Simulation
+	checks int
+}
 
-// Fits implements Fitter.
-func (f ResourceFit) Fits(a *Alloc, target *Node) bool {
-	return float64(target.Used.CPU+a.Resources.CPU) <= f.MaxTargetUtilization*float64(target.Capacity.CPU) &&
-		float64(target.Used.MemoryMB+a.Resources.MemoryMB) <= f.MaxTargetUtilization*float64(target.Capacity.MemoryMB)
+// On implements Simulation.
+func (s *countedSimulation) On(target *Node) scheduler.Placement {
+	s.checks++
+	return s.Simulation.On(target)
 }
 
 // Move is the planned move of an allocation to a node.
@@ -113,6 +154,11 @@ type Skip struct {
 	NodePool, Datacenter, NodeID, NodeName string
 	Kind                                   SkipKind
 	Reason                                 string
+
+	// Simulated is set for a candidate the scheduler checks refused, not
+	// the checks before them. The controller gives such a node the last
+	// turn at the next pass when this one reached its limit.
+	Simulated bool
 }
 
 // Planner chooses the node of a unit it is worth emptying. It reads only
@@ -120,15 +166,37 @@ type Skip struct {
 type Planner struct {
 	Config *Config
 
-	// Fit decides where an allocation fits. Nil means
-	// ResourceFit{Config.MaxTargetUtilization}.
-	Fit Fitter
+	// NewSimulation starts the simulation of one drain. Nil checks CPU and
+	// memory only.
+	NewSimulation func() Simulation
+
+	// Budget is how many scheduler checks Plan may start with; 0 is
+	// maxUnitChecks. A candidate starts only while budget is left, and then
+	// finishes; the first always starts.
+	Budget int
+
+	// Last are the nodes Plan tries after the others.
+	Last map[string]bool
+}
+
+// newSimulation returns the simulation of one drain, nil without one.
+func (p *Planner) newSimulation() Simulation {
+	if p.NewSimulation == nil {
+		return nil
+	}
+	return p.NewSimulation()
 }
 
 // Plan returns the drain of the first candidate of u that is accepted, or
 // nil, and the skips: the unit below the threshold, then the nodes that are
-// no candidate by node ID, then the refused candidates in their order.
-func (p *Planner) Plan(u *Unit) (*Plan, []Skip) {
+// no candidate by node ID, then the refused candidates in their order: the
+// least used first, those of Last after the others.
+//
+// A candidate is first checked by CPU and memory only, which is cheap and
+// refuses most of them, and then with the scheduler checks. Those that pass
+// the first check when Budget is used up are skipped with
+// KindSimulationLimit. An error is that of ctx or of a read of the state.
+func (p *Planner) Plan(ctx context.Context, u *Unit) (*Plan, []Skip, error) {
 	skip := func(n *Node, kind SkipKind, reason string) Skip {
 		s := Skip{NodePool: u.Pool, Datacenter: u.Datacenter, Kind: kind, Reason: reason}
 		if n != nil {
@@ -138,7 +206,7 @@ func (p *Planner) Plan(u *Unit) (*Plan, []Skip) {
 	}
 
 	if f := Fragmentation(u.Nodes).Max(); f < p.Config.FragmentationThreshold {
-		return nil, []Skip{skip(nil, KindBelowThreshold, fmt.Sprintf("fragmentation %.3f below threshold %.3f", f, p.Config.FragmentationThreshold))}
+		return nil, []Skip{skip(nil, KindBelowThreshold, fmt.Sprintf("fragmentation %.3f below threshold %.3f", f, p.Config.FragmentationThreshold))}, nil
 	}
 
 	nodes := slices.Clone(u.Nodes)
@@ -147,6 +215,7 @@ func (p *Planner) Plan(u *Unit) (*Plan, []Skip) {
 	type candidate struct {
 		node        *Node
 		utilization float64
+		last        int // 1 for a node of Last
 	}
 	var candidates []candidate
 	var skips []Skip
@@ -155,20 +224,52 @@ func (p *Planner) Plan(u *Unit) (*Plan, []Skip) {
 			skips = append(skips, skip(n, kind, reason))
 			continue
 		}
-		candidates = append(candidates, candidate{node: n, utilization: utilization(n)})
+		c := candidate{node: n, utilization: utilization(n)}
+		if p.Last[n.ID] {
+			c.last = 1
+		}
+		candidates = append(candidates, c)
 	}
 	slices.SortFunc(candidates, func(a, b candidate) int {
-		return cmp.Or(cmp.Compare(a.utilization, b.utilization), strings.Compare(a.node.ID, b.node.ID))
+		return cmp.Or(
+			cmp.Compare(a.last, b.last),
+			cmp.Compare(a.utilization, b.utilization),
+			strings.Compare(a.node.ID, b.node.ID),
+		)
 	})
 
+	budget, checks := cmp.Or(p.Budget, maxUnitChecks), 0
 	for _, c := range candidates {
-		plan, refusal := p.Evaluate(u, c.node)
-		if !refusal.Refused() {
-			return plan, skips
+		plan, refusal, err := p.evaluate(ctx, u, c.node, nil)
+		if err != nil {
+			return nil, nil, err
 		}
-		skips = append(skips, skip(c.node, refusal.Kind, refusal.Reason))
+		if refusal.Refused() {
+			skips = append(skips, skip(c.node, refusal.Kind, refusal.Reason))
+			continue
+		}
+		if p.NewSimulation == nil {
+			return plan, skips, nil
+		}
+
+		if checks >= budget {
+			skips = append(skips, skip(c.node, KindSimulationLimit, reasonSimulationLimit))
+			continue
+		}
+		sim := &countedSimulation{Simulation: p.NewSimulation()}
+		plan, refusal, err = p.evaluate(ctx, u, c.node, sim)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !refusal.Refused() {
+			return plan, skips, nil
+		}
+		checks += sim.checks
+		s := skip(c.node, refusal.Kind, refusal.Reason)
+		s.Simulated = true
+		skips = append(skips, s)
 	}
-	return nil, skips
+	return nil, skips, nil
 }
 
 // candidacy returns the kind and the text of why n is no candidate, an empty
@@ -203,18 +304,23 @@ func notCandidateRefusal(n *Node) (SkipKind, string) {
 // the candidacy checks of a pass too. A refusal of the acceptance
 // (KindWouldGrow, then KindLowImprovement) comes with the simulated plan, for
 // its numbers; the refusals of Simulate with nil.
-func (p *Planner) Evaluate(u *Unit, candidate *Node) (*Plan, Refusal) {
-	plan, refusal := p.Simulate(u, candidate)
-	if refusal.Refused() {
-		return nil, refusal
+func (p *Planner) Evaluate(ctx context.Context, u *Unit, candidate *Node) (*Plan, Refusal, error) {
+	return p.evaluate(ctx, u, candidate, p.newSimulation())
+}
+
+// evaluate is Evaluate with sim, nil to check CPU and memory only.
+func (p *Planner) evaluate(ctx context.Context, u *Unit, candidate *Node, sim Simulation) (*Plan, Refusal, error) {
+	plan, refusal, err := p.simulate(ctx, u, candidate, sim)
+	if err != nil || refusal.Refused() {
+		return nil, refusal, err
 	}
 	if plan.After.CPU > plan.Before.CPU+fragEpsilon || plan.After.Memory > plan.Before.Memory+fragEpsilon {
-		return plan, Refusal{KindWouldGrow, "fragmentation would grow"}
+		return plan, Refusal{KindWouldGrow, "fragmentation would grow"}, nil
 	}
 	if p.Config.AfterDrain != AfterDrainIneligible && plan.Improvement+fragEpsilon < p.Config.MinImprovement {
-		return plan, Refusal{KindLowImprovement, fmt.Sprintf("expected improvement %.3f below min_improvement %.3f", plan.Improvement, p.Config.MinImprovement)}
+		return plan, Refusal{KindLowImprovement, fmt.Sprintf("expected improvement %.3f below min_improvement %.3f", plan.Improvement, p.Config.MinImprovement)}, nil
 	}
-	return plan, Refusal{}
+	return plan, Refusal{}, nil
 }
 
 // Simulate simulates the drain of candidate, a node of u: where each
@@ -222,11 +328,21 @@ func (p *Planner) Evaluate(u *Unit, candidate *Node) (*Plan, Refusal) {
 // after. It never refuses on the acceptance: a plan that would grow the
 // fragmentation or improve it too little is returned without a refusal. It
 // refuses a node that is not one of u (KindNotInUnit), a node without an
-// allocation that moves (KindNoAllocation) and an allocation that fits no
-// other node (KindNoFit), with a nil plan.
-func (p *Planner) Simulate(u *Unit, candidate *Node) (*Plan, Refusal) {
+// allocation that moves (KindNoAllocation), an allocation that fits no other
+// node (KindNoFit) and one of a job that does not place its current version
+// yet (KindDeployment), with a nil plan.
+//
+// An allocation goes to the target the scheduler scores highest, of those it
+// could be placed on within max_target_utilization. An error is that of ctx,
+// checked before each allocation, or of a read of the state.
+func (p *Planner) Simulate(ctx context.Context, u *Unit, candidate *Node) (*Plan, Refusal, error) {
+	return p.simulate(ctx, u, candidate, p.newSimulation())
+}
+
+// simulate is Simulate with sim, nil to check CPU and memory only.
+func (p *Planner) simulate(ctx context.Context, u *Unit, candidate *Node, sim Simulation) (*Plan, Refusal, error) {
 	if !slices.ContainsFunc(u.Nodes, func(n *Node) bool { return n.ID == candidate.ID }) {
-		return nil, Refusal{KindNotInUnit, fmt.Sprintf("node %s is not a node of the unit %s/%s", candidate.ID, u.Pool, u.Datacenter)}
+		return nil, Refusal{KindNotInUnit, fmt.Sprintf("node %s is not a node of the unit %s/%s", candidate.ID, u.Pool, u.Datacenter)}, nil
 	}
 	var moving, stays []*Alloc
 	for _, a := range candidate.Allocs {
@@ -237,7 +353,7 @@ func (p *Planner) Simulate(u *Unit, candidate *Node) (*Plan, Refusal) {
 		}
 	}
 	if len(moving) == 0 {
-		return nil, Refusal{KindNoAllocation, reasonNoAlloc}
+		return nil, Refusal{KindNoAllocation, reasonNoAlloc}, nil
 	}
 	slices.SortFunc(moving, func(a, b *Alloc) int {
 		return cmp.Or(
@@ -257,11 +373,6 @@ func (p *Planner) Simulate(u *Unit, candidate *Node) (*Plan, Refusal) {
 	}
 	slices.SortFunc(targets, func(a, b *Node) int { return strings.Compare(a.ID, b.ID) })
 
-	fit := p.Fit
-	if fit == nil {
-		fit = ResourceFit{MaxTargetUtilization: p.Config.MaxTargetUtilization}
-	}
-
 	plan := &Plan{
 		NodeID:      candidate.ID,
 		NodeName:    candidate.Name,
@@ -274,9 +385,25 @@ func (p *Planner) Simulate(u *Unit, candidate *Node) (*Plan, Refusal) {
 	rest := *candidate
 	rest.Allocs = stays
 	for _, a := range moving {
-		target := bestFit(u.Scope, candidate, a, targets, fit)
+		if err := ctx.Err(); err != nil {
+			return nil, Refusal{}, err
+		}
+		if sim != nil {
+			if err := sim.Begin(a); err != nil {
+				refusal, err := beginRefusal(a, err)
+				return nil, refusal, err
+			}
+		}
+		target, placement, reasons := p.pickTarget(u.Scope, candidate, a, targets, sim)
 		if target == nil {
-			return nil, Refusal{KindNoFit, fmt.Sprintf("allocation %s fits no other node", a.ID)}
+			reason := fmt.Sprintf("allocation %s fits no other node", a.ID)
+			if sim != nil {
+				reason += ": " + noFitDetail(reasons)
+			}
+			return nil, Refusal{KindNoFit, reason}, nil
+		}
+		if sim != nil {
+			sim.Place(placement)
 		}
 		target.Used.CPU += a.Resources.CPU
 		target.Used.MemoryMB += a.Resources.MemoryMB
@@ -298,26 +425,88 @@ func (p *Planner) Simulate(u *Unit, candidate *Node) (*Plan, Refusal) {
 	plan.Before = Fragmentation(u.Nodes)
 	plan.After = Fragmentation(expected)
 	plan.Improvement = Improvement(plan.Before, plan.After)
-	return plan, Refusal{}
+	return plan, Refusal{}, nil
 }
 
-// bestFit returns the target a takes: of the targets the scope allows and
-// fit accepts, the one with the least memory left after the move, then the
-// least CPU left, then the lowest node ID. targets are sorted by node ID.
-func bestFit(scope string, candidate *Node, a *Alloc, targets []*Node, fit Fitter) *Node {
+// beginRefusal returns the refusal of a candidate whose allocation a the
+// scheduler would not replace as simulated, or err when it is a failure.
+func beginRefusal(a *Alloc, err error) (Refusal, error) {
+	switch {
+	case errors.Is(err, scheduler.ErrNotCurrentVersion):
+		return Refusal{KindDeployment, fmt.Sprintf("job %s/%s does not place its current version yet", a.Namespace, a.JobID)}, nil
+	case errors.Is(err, scheduler.ErrNoPlacement):
+		// The job was stopped, or the group scaled to 0, and the scheduler
+		// has not stopped the allocation yet.
+		return Refusal{KindNoFit, fmt.Sprintf("allocation %s fits no other node: job %s/%s places no replacement of it", a.ID, a.Namespace, a.JobID)}, nil
+	default:
+		return Refusal{}, fmt.Errorf("rebalancer: simulating the move of allocation %s: %w", a.ID, err)
+	}
+}
+
+// noFitDetail returns how many nodes were checked for an allocation, and the
+// most frequent reasons against them. reasons counts the nodes by reason.
+func noFitDetail(reasons map[string]int) string {
+	checked := 0
+	for _, nodes := range reasons {
+		checked += nodes
+	}
+	names := slices.SortedFunc(maps.Keys(reasons), func(a, b string) int {
+		return cmp.Or(cmp.Compare(reasons[b], reasons[a]), strings.Compare(a, b))
+	})
+	parts := []string{fmt.Sprintf("%d nodes checked", checked)}
+	for _, name := range names[:min(len(names), maxNoFitReasons)] {
+		parts = append(parts, fmt.Sprintf("%s (%d)", name, reasons[name]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// pickTarget returns the target a takes, with its placement when sim is set,
+// or nil and the number of refused targets by reason. Of the targets the scope
+// allows, that stay within max_target_utilization and that sim finds feasible,
+// the one with the highest score wins. Between equal scores, and without sim,
+// it is the one with the least memory left after the move, then the least CPU
+// left, then the lowest node ID. targets are sorted by node ID.
+func (p *Planner) pickTarget(scope string, candidate *Node, a *Alloc, targets []*Node, sim Simulation) (*Node, scheduler.Placement, map[string]int) {
+	reasons := map[string]int{}
 	var best *Node
+	var bestPlacement scheduler.Placement
 	var bestMem, bestCPU int64
 	for _, t := range targets {
-		if !allowedTarget(scope, candidate, a, t) || !fit.Fits(a, t) {
+		if !allowedTarget(scope, candidate, a, t) {
 			continue
 		}
+		if !p.withinTargetUtilization(a, t) {
+			reasons[reasonTargetUtilization]++
+			continue
+		}
+		var placement scheduler.Placement
+		if sim != nil {
+			if placement = sim.On(t); !placement.Feasible {
+				reasons[placement.Reason]++
+				continue
+			}
+		}
+
 		mem := t.Capacity.MemoryMB - t.Used.MemoryMB - a.Resources.MemoryMB
 		cpu := t.Capacity.CPU - t.Used.CPU - a.Resources.CPU
-		if best == nil || mem < bestMem || (mem == bestMem && cpu < bestCPU) {
-			best, bestMem, bestCPU = t, mem, cpu
+		if best != nil {
+			gain := placement.Score - bestPlacement.Score
+			tighter := mem < bestMem || (mem == bestMem && cpu < bestCPU)
+			if gain < -scoreEpsilon || (gain <= scoreEpsilon && !tighter) {
+				continue
+			}
 		}
+		best, bestPlacement, bestMem, bestCPU = t, placement, mem, cpu
 	}
-	return best
+	return best, bestPlacement, reasons
+}
+
+// withinTargetUtilization returns whether target, with the moves planned so
+// far, stays within max_target_utilization with a, in both dimensions.
+func (p *Planner) withinTargetUtilization(a *Alloc, target *Node) bool {
+	limit := p.Config.MaxTargetUtilization
+	return float64(target.Used.CPU+a.Resources.CPU) <= limit*float64(target.Capacity.CPU) &&
+		float64(target.Used.MemoryMB+a.Resources.MemoryMB) <= limit*float64(target.Capacity.MemoryMB)
 }
 
 // allowedTarget returns whether the scope lets a move from candidate to t.

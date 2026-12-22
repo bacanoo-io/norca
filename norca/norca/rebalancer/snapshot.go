@@ -14,21 +14,18 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
 	"github.com/hashicorp/go-memdb"
 )
 
-// StateReader is the part of the server state a pass reads. The state store
-// and its snapshots meet it.
+// StateReader is the part of the server state a pass reads: that of the
+// scheduler checks, the evaluations and the node groups. The state store and
+// its snapshots meet it.
 type StateReader interface {
-	Nodes(ws memdb.WatchSet) (memdb.ResultIterator, error)
-	AllocsByNode(ws memdb.WatchSet, node string) ([]*structs.Allocation, error)
+	scheduler.PlacementState
+
 	EvalsByJob(ws memdb.WatchSet, namespace, jobID string) ([]*structs.Evaluation, error)
-	LatestDeploymentByJobID(ws memdb.WatchSet, namespace, jobID string) (*structs.Deployment, error)
-	JobByID(ws memdb.WatchSet, namespace, id string) (*structs.Job, error)
-	NodePoolByName(ws memdb.WatchSet, name string) (*structs.NodePool, error)
-	SchedulerConfig() (uint64, *structs.SchedulerConfiguration, error)
 	CustomObjects(ws memdb.WatchSet, group, kind, namespace string, sort state.SortOption) (memdb.ResultIterator, error)
-	CSIVolumeByID(ws memdb.WatchSet, namespace, id string) (*structs.CSIVolume, error)
 }
 
 var (
@@ -53,13 +50,9 @@ const (
 
 // The pins the snapshot adds to structs.TaskGroup.RebalancePins.
 const (
-	pinCSISingleNode    = "a CSI volume with single-node access"
-	pinCSITopology      = "a CSI volume with topology"
-	pinDistinctHosts    = "a distinct_hosts constraint"
-	pinDistinctProperty = "a distinct_property constraint"
-	pinRequiredSeparate = "a required separate rule"
-	pinRequiredColocate = "a required colocate rule"
-	pinClientUnknown    = "client status unknown"
+	pinCSISingleNode        = "a CSI volume with single-node access"
+	pinCSIRequestedTopology = "a CSI volume with requested topologies only"
+	pinClientUnknown        = "client status unknown"
 )
 
 // singleNodeAccessMode is the prefix of the CSI access modes that allow a
@@ -613,9 +606,12 @@ func (b *viewBuilder) cooldownUntil(n *structs.Node) (time.Time, bool) {
 
 // pin returns the first thing that ties a to its node, "" for none: the
 // pins of its group in the version it runs, then in the current version,
-// then a client status of unknown. Within a version: RebalancePins, CSI
-// volumes by volume name, distinct_* constraints of the job, group and
-// tasks, then required separate and colocate rules.
+// then a client status of unknown. Within a version: RebalancePins, then
+// CSI volumes by volume name.
+//
+// Only what the simulation cannot check is a pin: that data, or knowledge
+// about data, is on the node. Ports, devices, constraints and the separate
+// and colocate rules are checked on each target.
 func (b *viewBuilder) pin(a *Alloc) (string, error) {
 	current, err := b.job(a.Namespace, a.JobID)
 	if err != nil {
@@ -639,12 +635,6 @@ func (b *viewBuilder) pin(a *Alloc) (string, error) {
 		if pin != "" {
 			return pin, nil
 		}
-		if pin := constraintPin(job, tg); pin != "" {
-			return pin, nil
-		}
-		if pin := affinityPin(tg); pin != "" {
-			return pin, nil
-		}
 	}
 	if a.Raw.ClientStatus == structs.AllocClientStatusUnknown {
 		return pinClientUnknown, nil
@@ -653,8 +643,9 @@ func (b *viewBuilder) pin(a *Alloc) (string, error) {
 }
 
 // csiPin returns the pin of the CSI volumes of tg: a request with a
-// single-node access mode, or a volume with topologies, requested or
-// returned by the storage provider.
+// single-node access mode, whose claim is freed only after the allocation
+// stopped, or a volume whose topologies were requested but not returned by
+// the storage provider, as the scheduler checks only the returned ones.
 func (b *viewBuilder) csiPin(a *Alloc, tg *structs.TaskGroup) (string, error) {
 	for _, name := range slices.Sorted(maps.Keys(tg.Volumes)) {
 		req := tg.Volumes[name]
@@ -672,51 +663,12 @@ func (b *viewBuilder) csiPin(a *Alloc, tg *structs.TaskGroup) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if vol != nil && (len(vol.Topologies) > 0 ||
-			vol.RequestedTopologies != nil && len(vol.RequestedTopologies.Required)+len(vol.RequestedTopologies.Preferred) > 0) {
-			return pinCSITopology, nil
+		if vol != nil && len(vol.Topologies) == 0 && vol.RequestedTopologies != nil &&
+			len(vol.RequestedTopologies.Required)+len(vol.RequestedTopologies.Preferred) > 0 {
+			return pinCSIRequestedTopology, nil
 		}
 	}
 	return "", nil
-}
-
-// constraintPin returns the pin of a distinct_hosts or distinct_property
-// constraint of the job, the group or one of its tasks.
-func constraintPin(job *structs.Job, tg *structs.TaskGroup) string {
-	levels := [][]*structs.Constraint{job.Constraints, tg.Constraints}
-	for _, t := range tg.Tasks {
-		if t != nil {
-			levels = append(levels, t.Constraints)
-		}
-	}
-	for _, constraints := range levels {
-		for _, c := range constraints {
-			switch {
-			case c == nil:
-			case c.Operand == structs.ConstraintDistinctHosts:
-				return pinDistinctHosts
-			case c.Operand == structs.ConstraintDistinctProperty:
-				return pinDistinctProperty
-			}
-		}
-	}
-	return ""
-}
-
-// affinityPin returns the pin of a required separate or colocate rule of
-// the group.
-func affinityPin(tg *structs.TaskGroup) string {
-	for _, r := range tg.Separate {
-		if r != nil && r.Required {
-			return pinRequiredSeparate
-		}
-	}
-	for _, r := range tg.Colocate {
-		if r != nil && r.Required {
-			return pinRequiredColocate
-		}
-	}
-	return ""
 }
 
 // job returns the current version of the job, nil when it is gone.

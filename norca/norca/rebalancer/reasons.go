@@ -35,6 +35,10 @@ const (
 	KindLowImprovement SkipKind = "low_improvement"
 	KindWouldGrow      SkipKind = "would_grow"
 	KindNotInUnit      SkipKind = "not_in_unit"
+
+	// KindSimulationLimit is a candidate the pass did not check: it used up
+	// its scheduler checks for the unit on the candidates before it.
+	KindSimulationLimit SkipKind = "simulation_limit"
 )
 
 // The kinds of the skips of the controller.
