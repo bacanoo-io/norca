@@ -193,6 +193,9 @@ module('Integration | Component | reschedule event timeline', function (hooks) {
   });
 
   test('when the allocation was kept after its client came back, the stopped replacement is no next allocation', async function (assert) {
+    // The type of a job is random here, and an allocation of a system job is not
+    // replaced while its client is away.
+    this.server.db.jobs.update({ type: 'service' });
     const { id } = this.server.create('allocation', {
       clientStatus: 'failed',
       desiredStatus: 'run',
