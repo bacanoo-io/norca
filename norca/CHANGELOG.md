@@ -412,6 +412,8 @@ BUG FIXES:
 
 * scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
 
+* scheduler: An allocation whose client reconnects while canaries wait for their promotion, or while the deployment is paused or has failed, keeps running until the update reaches it. It was stopped, and its place stayed empty. While a version waits for its approval, one that a newer version had replaced, or that a scale down had left out, is stopped when its client reconnects
+
 * scheduler: A promoted canary that is lost or migrates while the deployment is paused or has failed is replaced, like any other allocation of the group
 
 * scheduler: An allocation whose client disconnects for the second time keeps the link to its new replacement. It was a matter of chance whether it named the one of the first disconnection again, and the group then ran with one allocation too few or too many

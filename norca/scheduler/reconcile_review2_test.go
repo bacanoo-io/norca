@@ -241,3 +241,78 @@ func TestReconciler_Review_NotSuccessfulWhileOneIsUnhealthy(t *testing.T) {
 	}}.run(t)
 	must.Len(t, 0, r.deploymentUpdates)
 }
+
+// The client of web[2] was away and comes back while a canary of the next version
+// waits for its promotion. web[2] is of the version before, like web[0] and web[1]:
+// it goes on, or another one takes its place before the promotion.
+func TestReconciler_Review_ReturnDuringCanaries(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(3, rvUpdate(1, 1), rvMaxDisconnect(time.Hour))
+	v2 := rvNext(v1)
+	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1, PlacedAllocs: 1})
+	back := rvAlloc(v1, 2, rvUnknownSince(time.Now().Add(-time.Minute)))
+	back.ClientStatus = structs.AllocClientStatusRunning // the client reported
+	r := rvCase{job: v2, deployment: d, allocs: []*structs.Allocation{
+		rvAlloc(v1, 0), rvAlloc(v1, 1), back, rvAlloc(v2, 0, rvInDeployment(d, nil, true)),
+	}}.run(t)
+	if len(rvStopped(r)) > 0 {
+		must.Eq(t, []int{2}, rvStopped(r))
+		must.Eq(t, []int{2}, rvPlaced(r))
+	}
+
+	// It comes back in the evaluation that starts the canary
+	r = rvCase{job: v2, allocs: []*structs.Allocation{rvAlloc(v1, 0), rvAlloc(v1, 1), back}}.run(t)
+	must.Eq(t, []int{}, rvStopped(r))
+	must.Eq(t, []int{0}, rvPlaced(r))
+}
+
+// The same with a rolling update that is paused or has failed.
+func TestReconciler_Review_ReturnWhileDeploymentWaits(t *testing.T) {
+	ci.Parallel(t)
+	for _, status := range []string{structs.DeploymentStatusPaused, structs.DeploymentStatusFailed} {
+		v1 := rvJob(3, rvUpdate(1, 0), rvMaxDisconnect(time.Hour))
+		v2 := rvNext(v1)
+		d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, PlacedAllocs: 1})
+		d.Status = status
+		back := rvAlloc(v1, 2, rvUnknownSince(time.Now().Add(-time.Minute)))
+		back.ClientStatus = structs.AllocClientStatusRunning
+		r := rvCase{job: v2, deployment: d, allocs: []*structs.Allocation{
+			rvAlloc(v2, 0, rvInDeployment(d, nil, false)), rvAlloc(v1, 1), back,
+		}}.run(t)
+		must.Eq(t, []int{}, rvStopped(r))
+		must.MapContainsKey(t, r.reconnectUpdates, back.ID)
+	}
+}
+
+// The group was scaled from 2 to 1 while the client of web[1] was away. It comes back
+// while a version waits for its approval: web[0] is the one that runs.
+func TestReconciler_Review_GateReturnAboveCount(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(1, rvUpdate(1, 0), rvMaxDisconnect(time.Hour))
+	v2 := rvNext(v1)
+	back := rvAlloc(v1, 1, rvUnknownSince(time.Now().Add(-time.Minute)))
+	back.ClientStatus = structs.AllocClientStatusRunning
+	r := rvCase{job: v2, deployment: rvWaiting(v2), allocs: []*structs.Allocation{rvAlloc(v1, 0), back}}.run(t)
+	must.Eq(t, []int{1}, rvStopped(r))
+
+	// Without web[0] it is the only one
+	r = rvCase{job: v2, deployment: rvWaiting(v2), allocs: []*structs.Allocation{back}}.run(t)
+	must.Eq(t, []int{}, rvStopped(r))
+}
+
+// web[0] of version 1 comes back when version 2 has replaced it and version 3
+// waits for its approval. Version 2 is the one that runs, so it is stopped.
+func TestReconciler_Review_GateReturnOfOlderVersion(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(1, rvUpdate(1, 0), rvMaxDisconnect(time.Hour))
+	v2 := rvNext(v1)
+	v3 := rvNext(v2)
+	v3.Gated = true
+	d := rvDeployment(v3, structs.DeploymentState{DesiredTotal: 1})
+	d.Status, d.Gate = structs.DeploymentStatusPending, &structs.DeploymentGate{WaitingSince: time.Now().UnixNano()}
+	back := rvAlloc(v1, 0, rvUnknownSince(time.Now().Add(-time.Minute)))
+	back.ClientStatus = structs.AllocClientStatusRunning
+	r := rvCase{job: v3, deployment: d, allocs: []*structs.Allocation{back, rvAlloc(v2, 0)}}.run(t)
+	must.Len(t, 1, r.stop)
+	must.Eq(t, back.ID, r.stop[0].alloc.ID)
+}

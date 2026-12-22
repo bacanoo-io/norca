@@ -481,7 +481,9 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	if len(reconnecting) > 0 {
 		// Pass all allocations because the replacements we need to find may be
 		// in any state, including themselves being reconnected.
-		reconnect, stop := a.reconcileReconnecting(reconnecting, all)
+		reconnect, stop := a.reconcileReconnecting(reconnecting, all, func(alloc *structs.Allocation) bool {
+			return a.superseded(tg, dstate, alloc, all)
+		})
 
 		// Stop the reconciled allocations and remove them from the other sets
 		// since they have been already handled.
@@ -1424,9 +1426,9 @@ func (a *allocReconciler) surplusFailed(count int, untainted, migrate, reschedul
 //   - If the reconnecting allocation is to be stopped, its replacements may
 //     not be present in any of the returned sets. The rest of the reconciler
 //     logic will handle them.
-func (a *allocReconciler) reconcileReconnecting(reconnecting allocSet, all allocSet) (allocSet, allocSet) {
-	stop := make(allocSet)
-	reconnect := make(allocSet)
+func (a *allocReconciler) reconcileReconnecting(reconnecting, all allocSet, superseded func(*structs.Allocation) bool) (reconnect, stop allocSet) {
+	stop = make(allocSet)
+	reconnect = make(allocSet)
 
 	for _, reconnectingAlloc := range reconnecting.nameOrder() {
 		// Stop allocations that failed to reconnect.
@@ -1449,7 +1451,7 @@ func (a *allocReconciler) reconcileReconnecting(reconnecting allocSet, all alloc
 			reconnectingAlloc.DesiredTransition.ShouldMigrate() ||
 			reconnectingAlloc.DesiredTransition.ShouldReschedule() ||
 			reconnectingAlloc.DesiredTransition.ShouldForceReschedule() ||
-			a.outdated(reconnectingAlloc)
+			superseded(reconnectingAlloc)
 
 		if stopReconnecting {
 			stop[reconnectingAlloc.ID] = reconnectingAlloc
@@ -1665,8 +1667,7 @@ func (a *allocReconciler) computeReconnecting(reconnecting allocSet) {
 		// If the user has defined a DesiredTransition don't resume the alloc.
 		if alloc.DesiredTransition.ShouldMigrate() ||
 			alloc.DesiredTransition.ShouldReschedule() ||
-			alloc.DesiredTransition.ShouldForceReschedule() ||
-			a.outdated(alloc) {
+			alloc.DesiredTransition.ShouldForceReschedule() {
 			continue
 		}
 

@@ -100,12 +100,39 @@ func (r *reconcileResults) changesAllocations(job *structs.Job) bool {
 	return false
 }
 
-// outdated reports whether alloc runs a version older than the one of the
-// job, so that it does not reconnect. While the gate holds, the version
-// before keeps running, and its allocations reconnect.
-func (a *allocReconciler) outdated(alloc *structs.Allocation) bool {
-	return !a.gateHold &&
-		(alloc.Job.Version < a.job.Version || alloc.Job.CreateIndex < a.job.CreateIndex)
+// superseded reports whether the group goes on without alloc, whose client is back.
+// An allocation of an older version is stopped, and one of the job takes its place.
+// While places wait (at the gate, before the promotion of the canaries, and with a
+// paused or failed deployment) the version before keeps running, and its allocations
+// reconnect: all but one whose place a newer version has, and at the gate one above
+// the count of the version that runs.
+func (a *allocReconciler) superseded(group *structs.TaskGroup, dstate *structs.DeploymentState, alloc *structs.Allocation, all allocSet) bool {
+	if !a.gateHold {
+		if alloc.Job.CreateIndex < a.job.CreateIndex {
+			return true
+		}
+		canaries := hasUnpromotedCanaries(dstate) || a.deployment == nil && !group.Update.IsEmpty() && group.Update.Canary > 0
+		if !a.deploymentPaused && !a.deploymentFailed && !canaries {
+			return alloc.Job.Version < a.job.Version
+		}
+	}
+
+	others := 0
+	for id, other := range all {
+		if id == alloc.ID || other.TerminalStatus() || other.DeploymentStatus.IsCanary() ||
+			other.ClientStatus == structs.AllocClientStatusUnknown {
+			continue
+		}
+		others++
+		if other.Name == alloc.Name && other.Job.Version > alloc.Job.Version {
+			return true
+		}
+	}
+	if !a.gateHold {
+		return false
+	}
+	previous := a.previousGroup(group.Name)
+	return previous != nil && int(alloc.Index()) >= previous.Count && others >= previous.Count
 }
 
 // versionBeforeGate returns the version of the job that runs while the current one
