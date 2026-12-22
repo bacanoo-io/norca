@@ -598,6 +598,7 @@ func evaluatePlan(pool *EvaluatePool, snap *state.StateSnapshot, plan *structs.P
 		NodeUpdate:      result.NodeUpdate,
 		NodeAllocation:  result.NodeAllocation,
 		NodePreemptions: result.NodePreemptions,
+		Steps:           plan.Steps,
 	}
 	overQuota, err = evaluatePlanQuota(snap, committed)
 	if err != nil {
@@ -606,6 +607,18 @@ func evaluatePlan(pool *EvaluatePool, snap *state.StateSnapshot, plan *structs.P
 	if overQuota {
 		logger.Debug("the part of the plan that can be applied exceeds quota limit. Forcing state refresh",
 			"refresh_index", result.RefreshIndex)
+		return &structs.PlanResult{RefreshIndex: result.RefreshIndex}, nil
+	}
+
+	// The same holds for the colocate and separate rules: a neighbour that
+	// the plan stops stays, or one that it places is missing.
+	violations, err = scheduler.AllocAffinityViolations(snap, committed, logger)
+	if err != nil {
+		return nil, err
+	}
+	if len(violations) > 0 {
+		logger.Debug("the part of the plan that can be applied breaks a required colocate or separate rule. Forcing state refresh",
+			"refresh_index", result.RefreshIndex, "placements", violations)
 		return &structs.PlanResult{RefreshIndex: result.RefreshIndex}, nil
 	}
 	return result, nil

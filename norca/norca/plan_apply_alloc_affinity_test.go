@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -79,4 +80,71 @@ func TestPlanApply_SeparateRuleCheckedAgain(t *testing.T) {
 	ax, ay := affLiveAllocs(t, s1, jobX), affLiveAllocs(t, s1, jobY)
 	must.Eq(t, 1, len(ax))
 	must.Eq(t, 0, len(ay), must.Sprint("the second job was placed in the zone of the first"))
+}
+
+// TestPlanApply_SeparateRuleOfThePart: a plan stops the neighbour of a separate rule
+// on one node and places on another. When the first node is refused, the
+// neighbour stays, and nothing of the plan is applied.
+func TestPlanApply_SeparateRuleOfThePart(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, fits := range []bool{true, false} {
+		name := "the node of the stop is refused"
+		if fits {
+			name = "all of it fits"
+		}
+		t.Run(name, func(t *testing.T) {
+			store := testStateStore(t)
+			stops, places := mock.Node(), mock.Node()
+			must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1000, stops))
+			must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1001, places))
+
+			job := affJob("web")
+			web := job.TaskGroups[0]
+			web.Name = "web"
+			web.Separate = []*structs.AllocAffinity{{
+				Selector: map[string]string{"app": "db"}, Scope: "${node.datacenter}", Required: true}}
+			db := web.Copy()
+			db.Name, db.Meta, db.Separate = "db", map[string]string{"app": "db"}, nil
+			large := web.Copy()
+			large.Name, large.Separate = "large", nil
+			job.TaskGroups = append(job.TaskGroups, db, large)
+			must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 1002, nil, job))
+
+			alloc := func(group string, node *structs.Node) *structs.Allocation {
+				a := mock.Alloc()
+				a.Job, a.JobID, a.Namespace, a.TaskGroup, a.NodeID = job, job.ID, job.Namespace, group, node.ID
+				a.AllocatedResources.Shared.Networks, a.AllocatedResources.Shared.Ports = nil, nil
+				a.AllocatedResources.Tasks["web"].Networks = nil
+				return a
+			}
+			neighbour := alloc("db", stops)
+			neighbour.ClientStatus = structs.AllocClientStatusRunning
+			must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 1003, []*structs.Allocation{neighbour}))
+
+			plan := mock.Eval().MakePlan(job)
+			plan.AppendStoppedAlloc(neighbour, "", "", "")
+			replacement := alloc("large", stops)
+			if !fits {
+				replacement.AllocatedResources = structs.NodeResourcesToAllocatedResources(stops.NodeResources)
+			}
+			plan.AppendAlloc(replacement, nil)
+			plan.AppendAlloc(alloc("web", places), nil)
+
+			snap, err := store.Snapshot()
+			must.NoError(t, err)
+			pool := NewEvaluatePool(workerPoolSize, workerPoolBufferSize)
+			defer pool.Shutdown()
+			result, err := evaluatePlan(pool, snap, plan, testlog.HCLogger(t))
+			must.NoError(t, err)
+			if fits {
+				must.MapLen(t, 2, result.NodeAllocation)
+				must.Eq(t, 0, result.RefreshIndex)
+				return
+			}
+			must.MapEmpty(t, result.NodeAllocation)
+			must.MapEmpty(t, result.NodeUpdate)
+			must.Eq(t, 1003, result.RefreshIndex)
+		})
+	}
 }

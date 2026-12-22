@@ -216,14 +216,6 @@ func OpenFindings() []Finding {
 				return job != nil && job.Type == structs.JobTypeSysBatch
 			},
 		},
-		{
-			ID:    "SR0-019",
-			What:  "the applier does not check separate and colocate again for the part of a plan that it takes",
-			Kinds: []string{"placement/neighbours"},
-			Applies: func(s *Sim, _ check.Violation) bool {
-				return s.Turn.Partial
-			},
-		},
 	}
 }
 

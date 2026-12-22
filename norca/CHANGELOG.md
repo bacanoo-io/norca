@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: When a plan is applied in part, the servers check the required `colocate` and `separate` rules again for that part. Before, an allocation could be placed beside one that it must be separate from, because the plan stopped that one on a node that was refused
+
 * scheduler: The `spread` score of a value with a target of 0 percent no longer depends on the nodes looked at before it, or on an earlier placement of the same evaluation
 
 * scheduler: `distinct_property` and `spread` count the allocations of a value right when the same plan stops some and places others there. Before, a plan that replaced several allocations could place more on a value than `distinct_property` allows, and the replacement of a failed allocation or an update in place was counted wrong
