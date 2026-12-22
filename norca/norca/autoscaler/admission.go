@@ -275,6 +275,11 @@ func validateTypedCheck(c *structs.ScalingCheck, cfg *Config, admission bool) er
 			mErr = multierror.Append(mErr, fmt.Errorf("%s: %w", path, err))
 		}
 	}
+	if admission {
+		if err := checkStrategyKeys(c.Strategy, c.StrategyConfig); err != nil {
+			mErr = multierror.Append(mErr, fmt.Errorf("%s: %w", path, err))
+		}
+	}
 	if admission && driver == plugins.InternalStrategyThreshold {
 		if err := checkWithinBoundsTrigger(c.StrategyConfig, c.Source, c.QueryInstant, cfg.NomadAPMNames()); err != nil {
 			mErr = multierror.Append(mErr, fmt.Errorf("%s: strategy %q: %w", path, c.Strategy, err))

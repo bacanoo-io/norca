@@ -91,6 +91,15 @@ func checkMetricScope(scope, source, query string, nomadAPMs []string) error {
 	return nil
 }
 
+// checkStrategyKeys returns a checkFaultError when metric_scope is among the
+// parameters of the strategy of a check, where nothing reads it.
+func checkStrategyKeys(strategy string, config map[string]string) error {
+	if _, ok := config[keyMetricScope]; !ok {
+		return nil
+	}
+	return &checkFaultError{fmt.Sprintf("%q is a key of the check, not of its strategy %q", keyMetricScope, strategy)}
+}
+
 // checkWithinBoundsTrigger returns a checkFaultError when the parameters of a
 // threshold check ask for more data points within the bounds than its source
 // gives. A trigger that is no number of 1 or more is left to the strategy.

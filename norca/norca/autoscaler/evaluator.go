@@ -799,6 +799,9 @@ func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, object *objectTarge
 			query = check.Query
 		}
 		fault := checkMetricScope(check.MetricScope, check.Source, query, r.proc.nomadAPMs)
+		if fault == nil {
+			fault = checkStrategyKeys(strategyName, check.Strategy.Config)
+		}
 		if fault == nil && driver == plugins.InternalStrategyThreshold {
 			fault = checkWithinBoundsTrigger(check.Strategy.Config, check.Source, check.QueryInstant, r.proc.nomadAPMs)
 		}

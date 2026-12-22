@@ -252,8 +252,10 @@ func TestNodeGroupPolicy_MetricScope(t *testing.T) {
 		name          string
 		source, query string
 		scope         string
-		expected      []int64
-		message       string
+		// inStrategy writes the key into the block of the strategy.
+		inStrategy bool
+		expected   []int64
+		message    string
 	}{
 		// 4 are asked for and 2 run: per instance the wait of 40 is 20.
 		{name: "left out", source: "fake", query: "q"},
@@ -263,6 +265,10 @@ func TestNodeGroupPolicy_MetricScope(t *testing.T) {
 			name: "cluster capacity", source: "norca", query: "cluster.cpu_allocated", scope: "group",
 			message: `"metric_scope" must be left out: the scope of the source "norca" is known`,
 		},
+		{
+			name: "in the strategy", source: "fake", query: "q", scope: "group", inStrategy: true,
+			message: `"metric_scope" is a key of the check, not of its strategy "threshold"`,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			check := map[string]any{
@@ -270,7 +276,10 @@ func TestNodeGroupPolicy_MetricScope(t *testing.T) {
 				"strategy": map[string]any{"threshold": map[string]any{
 					"lower_bound": float64(30), "delta": float64(1), "within_bounds_trigger": float64(1)}},
 			}
-			if tt.scope != "" {
+			switch {
+			case tt.inStrategy:
+				check["strategy"].(map[string]any)["threshold"].(map[string]any)["metric_scope"] = tt.scope
+			case tt.scope != "":
 				check["metric_scope"] = tt.scope
 			}
 			spec := nodeGroupSpec()

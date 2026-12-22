@@ -582,4 +582,15 @@ func TestValidatePolicy_MetricScope(t *testing.T) {
 		StrategyConfig: map[string]string{"value": "3"},
 	}}}
 	must.ErrorContains(t, ValidatePolicy(fixed, cfg), `"metric_scope" must be left out: the check reads no value`)
+
+	// The key in the block of the strategy would be left unread.
+	const misplaced = `check[c]: "metric_scope" is a key of the check, not of its strategy "threshold"`
+	config := map[string]string{"lower_bound": "1", "delta": "1", "metric_scope": "group"}
+	must.ErrorContains(t, ValidatePolicy(&structs.ScalingPolicy{Min: 1, Max: 10, Checks: []*structs.ScalingCheck{{
+		Name: "c", Source: "prometheus", Query: "q", Strategy: plugins.InternalStrategyThreshold, StrategyConfig: config,
+	}}}, cfg), misplaced)
+	must.ErrorContains(t, ValidatePolicy(&structs.ScalingPolicy{Min: 1, Max: 10, Policy: aliasDoc(map[string]map[string]interface{}{
+		"c": aliasCheck("prometheus", "q", plugins.InternalStrategyThreshold,
+			map[string]interface{}{"lower_bound": 1, "delta": 1, "metric_scope": "group"}),
+	})}, cfg), misplaced)
 }
