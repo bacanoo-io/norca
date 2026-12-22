@@ -269,7 +269,6 @@ func TestReconciler_Review_RescheduleNotAboveCount(t *testing.T) {
 // changes and the job is evaluated.
 func TestReconciler_Review_StopAfterDisconnectHoldsForAllEvals(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-010", "any other evaluation ends the delay of stop_after_client_disconnect")
 	now := time.Now()
 	job := rvJob(1, rvStopAfter(90*time.Second))
 	lost := rvAlloc(job, 0, rvStoppedLost(now.Add(-10*time.Second)))
@@ -284,7 +283,6 @@ func TestReconciler_Review_StopAfterDisconnectHoldsForAllEvals(t *testing.T) {
 // either: a stopped one is replaced later without its reschedule tracker.
 func TestReconciler_Review_DelayedLostKeepsFailed(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-011", "a failed allocation is stopped without a replacement while a lost one waits")
 	job := rvJob(2, rvStopAfter(90*time.Second))
 	lost, failed := rvAlloc(job, 0), rvAlloc(job, 1, rvFailedAt(time.Now().Add(-time.Hour)))
 	r := rvCase{job: job, allocs: []*structs.Allocation{lost, failed},
@@ -799,7 +797,6 @@ func TestServiceSched_Review_CanaryAfterLackOfNodes(t *testing.T) {
 // more, so no other one runs yet.
 func TestServiceSched_Review_StopAfterDisconnectSecondEval(t *testing.T) {
 	ci.Parallel(t)
-	skipOpenFinding(t, "SR5-010", "the second evaluation after a node went down replaces the allocation")
 	h, nodes, job := rvHarness(t, 2, rvJob(1, rvStopAfter(90*time.Second)))
 	a := rvAlloc(job, 0)
 	a.NodeID = nodes[0].ID
@@ -810,6 +807,38 @@ func TestServiceSched_Review_StopAfterDisconnectSecondEval(t *testing.T) {
 	must.Eq(t, []int{}, rvLive(t, h, job)[job.Version])
 	replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
 	must.Eq(t, []int{}, rvLive(t, h, job)[job.Version])
+}
+
+// The evaluation that waits for the client was cancelled: another one takes its
+// place, and it places the new allocation when it is due. Nothing is placed
+// before, also not by a new version of the job.
+func TestServiceSched_Review_StopAfterDisconnectNewFollowup(t *testing.T) {
+	ci.Parallel(t)
+	h, nodes, job := rvHarness(t, 2, rvJob(1, rvStopAfter(90*time.Second)))
+	lost := rvAlloc(job, 0, rvStoppedLost(time.Now().Add(-10*time.Second)))
+	lost.NodeID, lost.FollowupEvalID = nodes[0].ID, uuid.Generate()
+	rvUpsert(t, h, lost)
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[0].ID,
+		structs.NodeStatusDown, time.Now().UnixNano(), nil))
+	next := job.Copy()
+	destructiveChange(next)
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+	replProcess(t, h, job, structs.EvalTriggerJobRegister)
+	must.Len(t, 1, h.CreateEvals)
+	followup := h.CreateEvals[0]
+	stored, err := h.State.AllocByID(nil, lost.ID)
+	must.NoError(t, err)
+	must.Eq(t, followup.ID, stored.FollowupEvalID)
+	must.Eq(t, structs.AllocClientStatusLost, stored.ClientStatus)
+	must.True(t, followup.WaitUntil.Equal(lost.AllocStates[0].Time.Add(95*time.Second)))
+	must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{followup}))
+
+	replProcess(t, h, job, structs.EvalTriggerNodeUpdate)
+	must.Len(t, 1, h.CreateEvals)
+	must.Eq(t, []int(nil), rvLive(t, h, job)[job.Version+1])
+	must.NoError(t, h.Process(NewServiceScheduler, followup))
+	must.Eq(t, []int{0}, rvLive(t, h, job)[job.Version+1])
+	must.Len(t, 1, h.CreateEvals)
 }
 
 // SR5-020 with the whole scheduler: the new version has count 0, and the

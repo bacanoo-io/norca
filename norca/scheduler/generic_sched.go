@@ -561,11 +561,14 @@ func (s *GenericScheduler) forgetEndedFollowups(allocs []*structs.Allocation) er
 }
 
 // waitsForFollowup returns whether a follow-up evaluation has something to do
-// for the allocation: to replace it, since it failed or its client is
-// disconnected.
+// for the allocation: to replace it, since it failed, its client is
+// disconnected, or its client has to stop it first.
 func waitsForFollowup(alloc *structs.Allocation) bool {
-	if alloc.NextAllocation != "" || alloc.ServerTerminalStatus() {
+	if alloc.NextAllocation != "" {
 		return false
+	}
+	if alloc.ServerTerminalStatus() {
+		return alloc.ClientStatus == structs.AllocClientStatusLost && alloc.ShouldClientStop()
 	}
 	return alloc.ClientStatus == structs.AllocClientStatusFailed || alloc.ClientStatus == structs.AllocClientStatusUnknown
 }

@@ -648,9 +648,8 @@ func (a allocSet) filterByDeployment(id string) (match, nonmatch allocSet) {
 
 // delayByStopAfterClientDisconnect returns a delay for any lost allocation that's got a
 // stop_after_client_disconnect configured
-func (a allocSet) delayByStopAfterClientDisconnect() (later []*delayedRescheduleInfo) {
-	now := time.Now().UTC()
-	for _, a := range a {
+func (a allocSet) delayByStopAfterClientDisconnect(now time.Time) (later []*delayedRescheduleInfo) {
+	for _, a := range a.nameOrder() {
 		if !a.ShouldClientStop() {
 			continue
 		}
@@ -666,6 +665,45 @@ func (a allocSet) delayByStopAfterClientDisconnect() (later []*delayedReschedule
 		}
 	}
 	return later
+}
+
+// filterByClientStop returns the stopped allocations of the set that were lost and
+// that their clients may still run, because the time of
+// stop_after_client_disconnect is not over (Norca). One with a replacement is not
+// among them. The evaluation that waited for an allocation finds the time over
+// also when a second of it is left, like that of a rescheduling.
+func (a allocSet) filterByClientStop(now time.Time, evalID string) allocSet {
+	stopping := make(allocSet)
+	for id, alloc := range a {
+		if alloc.ClientStatus != structs.AllocClientStatusLost || !alloc.ServerTerminalStatus() ||
+			alloc.NextAllocation != "" || !alloc.ShouldClientStop() || !wasLost(alloc) {
+			continue
+		}
+		left := alloc.WaitClientStop().Sub(now)
+		if left > rescheduleWindowSize || left > 0 && alloc.FollowupEvalID != evalID {
+			stopping[id] = alloc
+		}
+	}
+	return stopping
+}
+
+// wasLost returns whether the allocation holds the time at which it was lost.
+func wasLost(alloc *structs.Allocation) bool {
+	return slices.ContainsFunc(alloc.AllocStates, func(s *structs.AllocState) bool {
+		return s.Field == structs.AllocStateFieldClientStatus && s.Value == structs.AllocClientStatusLost
+	})
+}
+
+// filterByNoFollowup returns the allocations of the set that no evaluation comes
+// for after the one with the given ID (Norca).
+func (a allocSet) filterByNoFollowup(evalID string) allocSet {
+	without := make(allocSet)
+	for id, alloc := range a {
+		if alloc.FollowupEvalID == "" || alloc.FollowupEvalID == evalID {
+			without[id] = alloc
+		}
+	}
+	return without
 }
 
 // delayByMaxClientDisconnect returns a delay for any unknown allocation

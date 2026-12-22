@@ -436,6 +436,11 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 
 	dstate, existingDeployment := a.initializeDeploymentState(groupName, tg)
 
+	// (Norca) Lost allocations that were stopped by an evaluation before, and that
+	// their clients may still run: nothing takes their place yet, whatever
+	// evaluation runs and whatever version it is for.
+	stopping := all.filterByClientStop(a.now, a.evalID)
+
 	// Filter allocations that do not need to be considered because they are
 	// from an older job version and are terminal.
 	all, ignore := a.filterOldTerminalAllocs(all)
@@ -507,10 +512,23 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 
 	// Find delays for any lost allocs that have stop_after_client_disconnect
 	lostLaterEvals := map[string]string{}
-	lostLater := []*delayedRescheduleInfo{}
-	if len(lost) > 0 {
-		lostLater = lost.delayByStopAfterClientDisconnect()
+	lostLater := lost.delayByStopAfterClientDisconnect(a.now)
+	holdPlacements := len(lostLater)+len(stopping) > 0
+
+	// (Norca) Those that were stopped before have their evaluation already,
+	// unless it does not run any more.
+	unattended := stopping.filterByNoFollowup(a.evalID)
+	lostLater = append(lostLater, unattended.delayByStopAfterClientDisconnect(a.now)...)
+	if len(lostLater) > 0 {
 		lostLaterEvals = a.createLostLaterEvals(lostLater, tg.Name)
+		a.markDelayed(unattended, "", allocLost, lostLaterEvals)
+	}
+
+	// (Norca) Nothing of the group is placed now, so what is due to be
+	// rescheduled waits as well, or it would be stopped without a replacement.
+	if holdPlacements {
+		untainted = untainted.union(rescheduleNow)
+		rescheduleNow = nil
 	}
 
 	// Merge disconnecting with the stop_after_client_disconnect set into the
@@ -581,7 +599,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	// * There is no delayed stop_after_client_disconnect alloc, which delays scheduling for the whole group
 	// * An alloc was lost
 	var place []allocPlaceResult
-	if len(lostLater) == 0 {
+	if !holdPlacements {
 		place = a.computePlacements(tg, nameIndex, untainted, migrate, rescheduleNow, lost, isCanarying)
 		if a.gateHold {
 			keepPreviousVersions(place)
@@ -883,7 +901,7 @@ func (a *allocReconciler) computeReplacements(deploymentPlaceReady bool, desired
 	if deploymentPlaceReady {
 		desiredChanges.Place += uint64(len(place))
 		// This relies on the computePlacements having built this set, which in
-		// turn relies on len(lostLater) == 0.
+		// turn relies on holdPlacements being false.
 		a.result.place = append(a.result.place, place...)
 
 		a.markStop(failed, "", allocRescheduled)
