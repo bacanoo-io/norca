@@ -5,6 +5,7 @@
 package scheduler
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -13,6 +14,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -358,6 +360,116 @@ func TestEvalEligibility_SetJob(t *testing.T) {
 	if escaped, ok := e.tgEscapedConstraints[tg.Name]; !ok || !escaped {
 		t.Fatalf("SetJob() should mark task group as escaped")
 	}
+}
+
+// TestEvalEligibility_VersionOfTheJob: what is known of a class holds for one version
+// of the job. A placement of an earlier version does not see what the current one found
+// out, and leaves it as it was.
+func TestEvalEligibility_VersionOfTheJob(t *testing.T) {
+	ci.Parallel(t)
+	current := mock.Job()
+	current.Version = 1
+	earlier := current.Copy()
+	earlier.Version = 0
+
+	e := NewEvalEligibility()
+	e.SetJob(current)
+	e.SetJobEligibility(false, "c1")
+	e.SetJobEligibility(true, "c2")
+	e.SetTaskGroupEligibility(true, "web", "c2")
+	e.SetDevices(false, "web", "c2")
+
+	e.SetJob(earlier)
+	must.Eq(t, EvalComputedClassUnknown, e.JobStatus("c1"))
+	must.Eq(t, EvalComputedClassUnknown, e.TaskGroupStatus("web", "c2"))
+	e.SetJobEligibility(true, "c1")
+	e.SetTaskGroupEligibility(false, "web", "c2")
+	e.SetDevices(true, "web", "c2")
+
+	e.SetJob(current.Copy())
+	e.SetFailed(current)
+	must.Eq(t, map[string]bool{"c1": false, "c2": true}, e.GetClasses())
+	must.Eq(t, []string{"c2"}, e.DeviceShortClasses())
+}
+
+// TestEvalEligibility_FailedVersions: the blocked evaluation waits for all versions of
+// the job that found no node, whatever the version that is set last.
+func TestEvalEligibility_FailedVersions(t *testing.T) {
+	ci.Parallel(t)
+	version := func(n uint64) *structs.Job {
+		job := mock.Job()
+		job.ID, job.Version = "web", n
+		job.Constraints, job.TaskGroups[0].Constraints = nil, nil
+		return job
+	}
+	escaping := version(2)
+	escaping.Constraints = []*structs.Constraint{{LTarget: "${node.unique.id}", RTarget: "n", Operand: "="}}
+
+	for _, tc := range []struct {
+		name    string
+		failed  []*structs.Job
+		classes map[string]bool
+		short   []string
+		escaped bool
+	}{
+		// With no failed placement every version counts
+		{name: "none", classes: map[string]bool{"both": false, "old": true, "new": true}, escaped: true},
+		{name: "the earlier", failed: []*structs.Job{version(0)}, classes: map[string]bool{"both": false, "old": true, "new": false}, short: []string{"old"}},
+		{name: "the current", failed: []*structs.Job{version(1)}, classes: map[string]bool{"both": false, "old": false, "new": true}},
+		{name: "both", failed: []*structs.Job{version(0), version(1)}, classes: map[string]bool{"both": false, "old": true, "new": true}, short: []string{"old"}},
+		{name: "one that was not tried", failed: []*structs.Job{version(0), version(3)}, classes: map[string]bool{"old": true}},
+		{name: "one that escapes", failed: []*structs.Job{version(0), escaping}, classes: map[string]bool{"old": true}, escaped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := NewEvalEligibility()
+			for _, job := range []*structs.Job{version(0), escaping, version(1)} {
+				e.SetJob(job)
+				if job == escaping {
+					if tc.name == "none" {
+						for _, class := range []string{"both", "old", "new"} {
+							e.SetTaskGroupEligibility(false, "web", class)
+						}
+					}
+					continue
+				}
+				e.SetTaskGroupEligibility(false, "web", "both")
+				e.SetTaskGroupEligibility(job.Version == 0, "web", "old")
+				e.SetTaskGroupEligibility(job.Version == 1, "web", "new")
+				e.SetDevices(job.Version == 1, "web", "old")
+			}
+			for _, job := range tc.failed {
+				e.SetFailed(job)
+			}
+			must.Eq(t, tc.escaped, e.HasEscaped())
+			must.Eq(t, tc.classes, e.GetClasses())
+			must.Eq(t, tc.short, e.DeviceShortClasses())
+		})
+	}
+}
+
+// TestGenericStack_VersionOfTheJob: the version of the job before asked for another
+// zone. Its replacement goes there, though the current version cannot use the class.
+func TestGenericStack_VersionOfTheJob(t *testing.T) {
+	ci.Parallel(t)
+	h := NewHarness(t)
+	nodes := affinityNodes(t, h, 2, 1)
+	ctx := NewEvalContext(nil, h.State, &structs.Plan{EvalID: uuid.Generate()}, testlog.HCLogger(t))
+	stack := NewGenericStack(false, ctx)
+	stack.SetNodes(slices.Clone(nodes)) // it shuffles them
+	version := func(n uint64, zone string) *structs.Job {
+		job := affinityJob("web", 1)
+		job.ID, job.Version = "web", n
+		job.TaskGroups[0].Constraints = []*structs.Constraint{{LTarget: "${meta.zone}", RTarget: zone, Operand: "="}}
+		return job
+	}
+	for i, job := range []*structs.Job{version(1, "z1"), version(0, "z0"), version(1, "z1")} {
+		stack.SetJob(job)
+		option := stack.Select(job.TaskGroups[0], &SelectOptions{})
+		must.NotNil(t, option, must.Sprintf("select %d", i))
+		must.Eq(t, nodes[job.Version].ID, option.Node.ID)
+	}
+	ctx.Eligibility().SetFailed(version(1, "z1"))
+	must.Eq(t, map[string]bool{nodes[0].ComputedClass: false, nodes[1].ComputedClass: true}, ctx.Eligibility().GetClasses())
 }
 
 func TestEvalEligibility_GetClasses(t *testing.T) {

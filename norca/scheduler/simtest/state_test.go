@@ -31,7 +31,7 @@ func TestNewState(t *testing.T) {
 		for _, j := range s.Jobs {
 			must.SliceEmpty(t, check.Counts(c, j.Namespace, j.ID), must.Sprintf("seed %d", seed))
 		}
-		for _, v := range check.Placements(&empty, c) {
+		for _, v := range check.Placements(&empty, c, nil) {
 			// The neighbours were right when each was placed
 			must.Eq(t, "neighbours", v.Check, must.Sprintf("seed %d: %s", seed, v))
 		}

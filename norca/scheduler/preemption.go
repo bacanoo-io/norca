@@ -5,6 +5,8 @@
 package scheduler
 
 import (
+	"cmp"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -16,6 +18,10 @@ import (
 // too many allocations of the same job being preempted. This penalty is applied after the
 // number of allocations being preempted exceeds max_parallel value in the job's migrate block
 const maxParallelPenalty = 50.0
+
+// maxNeighbourTries is how often a preemption on one node looks for other
+// victims because the ones it found are needed as neighbours.
+const maxNeighbourTries = 16
 
 type groupedAllocs struct {
 	priority int
@@ -115,12 +121,27 @@ type Preemptor struct {
 	// jobID is the ID of the job being preempted
 	jobID *structs.NamespacedID
 
-	// nodeRemainingResources tracks available resources on the node after
-	// accounting for running allocations
+	// nodeRemainingResources are the resources of the node without those it
+	// reserves for itself
 	nodeRemainingResources *structs.ComparableResources
 
-	// currentAllocs is the candidate set used to find preemptible allocations
+	// currentAllocs is the candidate set used to find preemptible allocations,
+	// the newest first: where nothing else decides, the first one is stopped.
 	currentAllocs []*structs.Allocation
+
+	// staying are the resources of the allocations of the node that are no
+	// candidates: whatever is preempted, they stay in use.
+	staying []*structs.ComparableResources
+
+	// neighbours returns the victims of which one has to stay, because a
+	// placement needs it beside itself. nil when nothing is needed.
+	neighbours func(victims []*structs.Allocation) []*structs.Allocation
+
+	// kept are the IDs of the allocations that stay as such a neighbour, and
+	// chosen the victims of choose. tries limits how often it looks for others.
+	kept   map[string]struct{}
+	chosen []*structs.Allocation
+	tries  int
 
 	// ctx is the context from the scheduler stack
 	ctx Context
@@ -133,7 +154,48 @@ func NewPreemptor(jobPriority int, ctx Context, jobID *structs.NamespacedID) *Pr
 		jobID:              jobID,
 		allocDetails:       make(map[string]*allocInfo),
 		ctx:                ctx,
+		kept:               make(map[string]struct{}),
+		tries:              maxNeighbourTries,
 	}
+}
+
+// choose returns the victims that find finds among the candidates. When they
+// have the last neighbour a placement needs, it looks again with one of them
+// kept, those of the highest priority first and then the oldest. It returns nil
+// when there are no victims without it.
+func (p *Preemptor) choose(candidates []*structs.Allocation, find func() []*structs.Allocation) []*structs.Allocation {
+	p.SetCandidates(candidates)
+	victims := find()
+	if len(victims) == 0 || p.neighbours == nil {
+		return victims
+	}
+	all := slices.Concat(p.chosen, victims)
+	needed := p.neighbours(all)
+	if len(needed) == 0 {
+		p.chosen = all
+		return victims
+	}
+
+	// One that an earlier step chose goes in any case
+	needed = slices.DeleteFunc(slices.Clone(needed), func(alloc *structs.Allocation) bool {
+		return slices.ContainsFunc(p.chosen, func(gone *structs.Allocation) bool { return gone.ID == alloc.ID })
+	})
+	slices.SortFunc(needed, func(a, b *structs.Allocation) int {
+		return cmp.Or(cmp.Compare(b.Job.Priority, a.Job.Priority),
+			cmp.Compare(a.CreateIndex, b.CreateIndex), cmp.Compare(a.ID, b.ID))
+	})
+	for _, alloc := range needed {
+		if p.tries == 0 {
+			break
+		}
+		p.tries--
+		p.kept[alloc.ID] = struct{}{}
+		if victims := p.choose(candidates, find); len(victims) > 0 {
+			return victims
+		}
+		delete(p.kept, alloc.ID)
+	}
+	return nil
 }
 
 // SetNode sets the node
@@ -147,14 +209,18 @@ func (p *Preemptor) SetNode(node *structs.Node) {
 	p.nodeRemainingResources = nodeRemainingResources
 }
 
-// SetCandidates initializes the candidate set from which preemptions are chosen
+// SetCandidates initializes the candidate set from which preemptions are chosen.
+// allocs are all the allocations of the node, those that cannot be preempted too.
 func (p *Preemptor) SetCandidates(allocs []*structs.Allocation) {
 	// Reset candidate set
 	p.currentAllocs = []*structs.Allocation{}
+	p.staying = nil
 	for _, alloc := range allocs {
 		// Ignore any allocations of the job being placed
 		// This filters out any previous allocs of the job, and any new allocs in the plan
-		if alloc.JobID == p.jobID.ID && alloc.Namespace == p.jobID.Namespace {
+		_, kept := p.kept[alloc.ID]
+		if kept || alloc.JobID == p.jobID.ID && alloc.Namespace == p.jobID.Namespace {
+			p.staying = append(p.staying, alloc.ComparableResources())
 			continue
 		}
 
@@ -163,9 +229,19 @@ func (p *Preemptor) SetCandidates(allocs []*structs.Allocation) {
 		if tg != nil && tg.Migrate != nil {
 			maxParallel = tg.Migrate.MaxParallel
 		}
-		p.allocDetails[alloc.ID] = &allocInfo{maxParallel: maxParallel, resources: alloc.ComparableResources()}
+		resources := alloc.ComparableResources()
+		// The tasks add their networks in map order, and the first one counts
+		slices.SortStableFunc(resources.Flattened.Networks, func(a, b *structs.NetworkResource) int {
+			return cmp.Compare(a.Device, b.Device)
+		})
+		p.allocDetails[alloc.ID] = &allocInfo{maxParallel: maxParallel, resources: resources}
 		p.currentAllocs = append(p.currentAllocs, alloc)
 	}
+
+	// The proposed allocations come in map order
+	slices.SortFunc(p.currentAllocs, func(a, b *structs.Allocation) int {
+		return cmp.Or(cmp.Compare(b.CreateIndex, a.CreateIndex), cmp.Compare(b.ID, a.ID))
+	})
 }
 
 // SetPreemptions initializes a map tracking existing counts of preempted allocations
@@ -204,9 +280,13 @@ func (p *Preemptor) PreemptForTaskGroup(resourceAsk *structs.AllocatedResources)
 	resourcesNeeded := resourceAsk.Comparable()
 
 	// Subtract current allocations
+	remainingResources := p.nodeRemainingResources.Copy()
+	for _, resources := range p.staying {
+		remainingResources.Subtract(resources)
+	}
 	for _, alloc := range p.currentAllocs {
 		allocResources := p.allocDetails[alloc.ID].resources
-		p.nodeRemainingResources.Subtract(allocResources)
+		remainingResources.Subtract(allocResources)
 	}
 
 	// Group candidates by priority, filter out ineligible allocs
@@ -216,7 +296,7 @@ func (p *Preemptor) PreemptForTaskGroup(resourceAsk *structs.AllocatedResources)
 	allRequirementsMet := false
 
 	// Initialize variable to track resources as they become available from preemption
-	availableResources := p.nodeRemainingResources.Copy()
+	availableResources := remainingResources.Copy()
 
 	resourcesAsked := resourceAsk.Comparable()
 	// Iterate over allocations grouped by priority to find preemptible allocations
@@ -244,8 +324,7 @@ func (p *Preemptor) PreemptForTaskGroup(resourceAsk *structs.AllocatedResources)
 
 			bestAllocs = append(bestAllocs, closestAlloc)
 
-			allocGrp.allocs[closestAllocIndex] = allocGrp.allocs[len(allocGrp.allocs)-1]
-			allocGrp.allocs = allocGrp.allocs[:len(allocGrp.allocs)-1]
+			allocGrp.allocs = slices.Delete(allocGrp.allocs, closestAllocIndex, closestAllocIndex+1)
 
 			// This is the remaining total of resources needed
 			resourcesNeeded.Subtract(closestResources)
@@ -264,7 +343,7 @@ func (p *Preemptor) PreemptForTaskGroup(resourceAsk *structs.AllocatedResources)
 	// This filters out allocs whose resources are already covered by another alloc
 	basePreemptionResource := GetBasePreemptionResourceFactory()
 	resourcesNeeded = resourceAsk.Comparable()
-	filteredBestAllocs := p.filterSuperset(bestAllocs, p.nodeRemainingResources, resourcesNeeded, basePreemptionResource)
+	filteredBestAllocs := p.filterSuperset(bestAllocs, remainingResources, resourcesNeeded, basePreemptionResource)
 	return filteredBestAllocs
 
 }
@@ -292,7 +371,24 @@ func (p *Preemptor) PreemptForNetwork(networkResourceAsk *structs.NetworkResourc
 	// filteredReservedPorts tracks reserved ports that are
 	// currently used by higher priority allocations that can't
 	// be preempted
-	filteredReservedPorts := make(map[string]map[int]struct{})
+	filteredReservedPorts := make(map[string]map[hostPort]struct{})
+	cannotFree := func(net *structs.NetworkResource) {
+		portMap, ok := filteredReservedPorts[net.Device]
+		if !ok {
+			portMap = make(map[hostPort]struct{})
+			filteredReservedPorts[net.Device] = portMap
+		}
+		for _, port := range net.ReservedPorts {
+			portMap[hostPortOf(port)] = struct{}{}
+		}
+	}
+
+	// The ports of the allocations that stay cannot be freed either
+	for _, resources := range p.staying {
+		for _, net := range resources.Flattened.Networks {
+			cannotFree(net)
+		}
+	}
 
 	// Create a map from each device to allocs
 	// We can only preempt within allocations that
@@ -315,14 +411,7 @@ func (p *Preemptor) PreemptForNetwork(networkResourceAsk *structs.NetworkResourc
 		if p.jobPriority-alloc.Job.Priority < 10 {
 			// Populate any reserved ports used by
 			// this allocation that cannot be preempted
-			for _, port := range net.ReservedPorts {
-				portMap, ok := filteredReservedPorts[net.Device]
-				if !ok {
-					portMap = make(map[int]struct{})
-					filteredReservedPorts[net.Device] = portMap
-				}
-				portMap[port.Value] = struct{}{}
-			}
+			cannotFree(net)
 			continue
 		}
 
@@ -344,7 +433,8 @@ func (p *Preemptor) PreemptForNetwork(networkResourceAsk *structs.NetworkResourc
 	preemptedDevice := ""
 
 OUTER:
-	for device, currentAllocs := range deviceToAllocs {
+	for _, device := range slices.Sorted(maps.Keys(deviceToAllocs)) {
+		currentAllocs := deviceToAllocs[device]
 		preemptedDevice = device
 		totalBandwidth := netIdx.AvailBandwidth[device]
 
@@ -387,7 +477,7 @@ OUTER:
 				} else {
 					// Check if a higher priority allocation is using this port
 					// It cant be preempted so we skip to the next device
-					_, ok := filteredReservedPorts[device][port.Value]
+					_, ok := filteredReservedPorts[device][hostPortOf(port)]
 					if ok {
 						continue OUTER
 					}
@@ -411,7 +501,7 @@ OUTER:
 			allocs := allocsGrp.allocs
 
 			// Sort by distance function
-			sort.Slice(allocs, func(i, j int) bool {
+			sort.SliceStable(allocs, func(i, j int) bool {
 				return p.distanceComparatorForNetwork(allocs, networkResourceAsk, i, j)
 			})
 
@@ -456,6 +546,17 @@ OUTER:
 	}
 	filteredBestAllocs := p.filterSuperset(allocsToPreempt, nodeRemainingResources, resourcesNeeded, preemptionResourceFactory)
 	return filteredBestAllocs
+}
+
+// hostPort is a port on a host network. The addresses of two host networks are
+// others, so both can have the same port in use.
+type hostPort struct {
+	network string
+	value   int
+}
+
+func hostPortOf(port structs.Port) hostPort {
+	return hostPort{network: cmp.Or(port.HostNetwork, "default"), value: port.Value}
 }
 
 // deviceGroupAllocs represents a group of allocs that share a device
@@ -509,7 +610,10 @@ func (p *Preemptor) PreemptForDevice(ask *structs.RequestedDevice, devAlloc *dev
 					allocDeviceGrp = newAllocDeviceGroup()
 					deviceToAllocs[deviceIdTuple] = allocDeviceGrp
 				}
-				allocDeviceGrp.allocs = append(allocDeviceGrp.allocs, alloc)
+				// Another task may use the same model
+				if _, seen := allocDeviceGrp.deviceInstances[alloc.ID]; !seen {
+					allocDeviceGrp.allocs = append(allocDeviceGrp.allocs, alloc)
+				}
 				allocDeviceGrp.deviceInstances[alloc.ID] += len(device.DeviceIDs)
 			}
 		}
@@ -520,7 +624,9 @@ func (p *Preemptor) PreemptForDevice(ask *structs.RequestedDevice, devAlloc *dev
 	var preemptionOptions []*deviceGroupAllocs
 	// Examine matching allocs by device
 OUTER:
-	for deviceIDTuple, allocsGrp := range deviceToAllocs {
+	for _, deviceIDTuple := range sortedDeviceIDs(deviceToAllocs) {
+		allocsGrp := deviceToAllocs[deviceIDTuple]
+
 		// First group and sort allocations using this device by priority
 		allocsByPriority := filterAndGroupPreemptibleAllocs(p.jobPriority, allocsGrp.allocs)
 
@@ -581,15 +687,15 @@ func (p *Preemptor) mixedModelsOption(ask *structs.RequestedDevice, devAlloc *de
 
 	// the instances each allocation uses of all the matching models
 	instances := make(map[string]int)
-	var allocs []*structs.Allocation
 	for _, grp := range deviceToAllocs {
 		for id, n := range grp.deviceInstances {
 			instances[id] += n
 		}
-		for _, alloc := range grp.allocs {
-			if !slices.ContainsFunc(allocs, func(a *structs.Allocation) bool { return a.ID == alloc.ID }) {
-				allocs = append(allocs, alloc)
-			}
+	}
+	var allocs []*structs.Allocation
+	for _, alloc := range p.currentAllocs {
+		if instances[alloc.ID] > 0 {
+			allocs = append(allocs, alloc)
 		}
 	}
 
@@ -627,7 +733,7 @@ func selectBestAllocs(preemptionOptions []*deviceGroupAllocs, neededCount int) [
 		var filteredAllocs []*structs.Allocation
 
 		// Sort by number of device instances used, descending
-		sort.Slice(allocGrp.allocs, func(i, j int) bool {
+		sort.SliceStable(allocGrp.allocs, func(i, j int) bool {
 			instanceCount1 := devInst[allocGrp.allocs[i].ID]
 			instanceCount2 := devInst[allocGrp.allocs[j].ID]
 			return instanceCount1 > instanceCount2
@@ -758,7 +864,7 @@ func (p *Preemptor) filterSuperset(bestAllocs []*structs.Allocation,
 	preemptionResourceFactory PreemptionResourceFactory) []*structs.Allocation {
 
 	// Sort bestAllocs by distance descending (without penalty)
-	sort.Slice(bestAllocs, func(i, j int) bool {
+	sort.SliceStable(bestAllocs, func(i, j int) bool {
 		a1Resources := p.allocDetails[bestAllocs[i].ID].resources
 		a2Resources := p.allocDetails[bestAllocs[j].ID].resources
 		distance1 := preemptionResourceFactory(a1Resources, resourceAsk).Distance()

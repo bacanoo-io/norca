@@ -2617,7 +2617,13 @@ func (n *Node) ComparableReservedResources() *ComparableResources {
 
 	// Node already has 0.9+ behavior
 	if n.ReservedResources != nil {
-		return n.ReservedResources.Comparable()
+		c := n.ReservedResources.Comparable()
+		if n.NodeResources != nil {
+			// The MHz of the reserved cores are for the host too
+			c.Flattened.Cpu.CpuShares = max(c.Flattened.Cpu.CpuShares,
+				n.NodeResources.Cpu.sharesOfCores(n.ReservedResources.Cpu.ReservedCpuCores))
+		}
+		return c
 	}
 
 	// Upgrade path
@@ -3526,7 +3532,8 @@ func (n *NodeResources) Copy() *NodeResources {
 
 // Comparable returns a comparable version of the nodes resources. This
 // conversion can be lossy so care must be taken when using it. A value that is
-// out of range is bounded, so the node can report anything.
+// out of range is bounded, so the node can report anything. The networks are
+// copies: Add writes to them, and those of the node belong to the state store.
 func (n *NodeResources) Comparable() *ComparableResources {
 	if n == nil {
 		return nil
@@ -3541,7 +3548,7 @@ func (n *NodeResources) Comparable() *ComparableResources {
 			Memory: AllocatedMemoryResources{
 				MemoryMB: boundResource(n.Memory.MemoryMB, maxNodeResource),
 			},
-			Networks: n.Networks,
+			Networks: n.Networks.Copy(),
 		},
 		Shared: AllocatedSharedResources{
 			DiskMB: boundResource(n.Disk.DiskMB, maxNodeResource),
@@ -3761,6 +3768,17 @@ func (n *NodeCpuResources) SharesPerCore() int64 {
 		return 0
 	}
 	return boundResource(n.CpuShares/int64(n.TotalCpuCores), MaxTaskCPU)
+}
+
+// sharesOfCores returns the MHz of the given cores of the node, all of the node
+// for all its cores, or zero if the node does not report its cores.
+func (n *NodeCpuResources) sharesOfCores(cores []uint16) int64 {
+	if n.TotalCpuCores == 0 {
+		return 0
+	}
+	shares, total := boundResource(n.CpuShares, maxNodeResource), int64(n.TotalCpuCores)
+	count := min(int64(cpuset.New(cores...).Size()), total)
+	return shares/total*count + shares%total*count/total
 }
 
 // NodeMemoryResources captures the memory resources of the node
@@ -4167,6 +4185,8 @@ func (a *AllocatedResources) Comparable() *ComparableResources {
 	c := &ComparableResources{
 		Shared: a.Shared,
 	}
+	// Add appends to the networks: not into the slice of the allocation
+	c.Shared.Networks = slices.Clip(c.Shared.Networks)
 	c.Shared.DiskMB = boundResource(a.Shared.DiskMB, MaxGroupDiskMB)
 	if networks := boundNetworks(a.Shared.Networks); networks != nil {
 		c.Shared.Networks = networks
@@ -4176,9 +4196,18 @@ func (a *AllocatedResources) Comparable() *ComparableResources {
 	prestartEphemeralTasks := &AllocatedTaskResources{}
 	main := &AllocatedTaskResources{}
 	poststopTasks := &AllocatedTaskResources{}
+	// The client takes reserved cores from all other tasks for the whole life
+	// of the allocation, so their MHz count beside every phase
+	var coreShares int64
 
 	for taskName, r := range a.Tasks {
 		r = r.bounded()
+		if r != nil && len(r.Cpu.ReservedCores) > 0 {
+			withoutShares := *r
+			withoutShares.Cpu.CpuShares = 0
+			coreShares += r.Cpu.CpuShares
+			r = &withoutShares
+		}
 		lc := a.TaskLifecycles[taskName]
 		if lc == nil || lc.Hook == "" || lc.Hook == TaskLifecycleHookPoststart {
 			// poststart tasks run beside the main tasks
@@ -4199,6 +4228,7 @@ func (a *AllocatedResources) Comparable() *ComparableResources {
 	prestartEphemeralTasks.Max(poststopTasks)
 	prestartSidecarTasks.Add(prestartEphemeralTasks)
 	c.Flattened.Add(prestartSidecarTasks)
+	c.Flattened.Cpu.CpuShares += coreShares
 
 	// Add network resources that are at the task group level
 	for _, network := range c.Shared.Networks {
@@ -4598,13 +4628,15 @@ func (c *ComparableResources) Subtract(delta *ComparableResources) {
 	c.Shared.Subtract(&delta.Shared)
 }
 
+// Copy returns a copy that shares nothing Add or Subtract writes to.
 func (c *ComparableResources) Copy() *ComparableResources {
 	if c == nil {
 		return nil
 	}
-	newR := new(ComparableResources)
-	*newR = *c
-	return newR
+	return &ComparableResources{
+		Flattened: *c.Flattened.Copy(),
+		Shared:    c.Shared.Copy(),
+	}
 }
 
 // Superset checks if one set of resources is a superset of another. This
@@ -4614,7 +4646,7 @@ func (c *ComparableResources) Superset(other *ComparableResources) (bool, string
 		return false, "cpu"
 	}
 
-	if len(c.Flattened.Cpu.ReservedCores) > 0 && !cpuset.New(c.Flattened.Cpu.ReservedCores...).IsSupersetOf(cpuset.New(other.Flattened.Cpu.ReservedCores...)) {
+	if !cpuset.New(c.Flattened.Cpu.ReservedCores...).IsSupersetOf(cpuset.New(other.Flattened.Cpu.ReservedCores...)) {
 		return false, "cores"
 	}
 	if c.Flattened.Memory.MemoryMB < other.Flattened.Memory.MemoryMB {
@@ -7460,6 +7492,9 @@ func (tg *TaskGroup) validateNetworks() error {
 				} else if port.Value > math.MaxUint16 {
 					err := fmt.Errorf("Port %s (%d) cannot be greater than %d", port.Label, port.Value, math.MaxUint16)
 					mErr.Errors = append(mErr.Errors, err)
+				} else if port.Value < 0 {
+					err := fmt.Errorf("Port %s (%d) cannot be negative", port.Label, port.Value)
+					mErr.Errors = append(mErr.Errors, err)
 				} else {
 					staticPorts[port.Value] = fmt.Sprintf("taskgroup network:%s", port.Label)
 					staticPortsIndex[hostNetwork] = staticPorts
@@ -7516,6 +7551,9 @@ func (tg *TaskGroup) validateNetworks() error {
 						mErr.Errors = append(mErr.Errors, err)
 					} else if port.Value > math.MaxUint16 {
 						err := fmt.Errorf("Port %s (%d) cannot be greater than %d", port.Label, port.Value, math.MaxUint16)
+						mErr.Errors = append(mErr.Errors, err)
+					} else if port.Value < 0 {
+						err := fmt.Errorf("Port %s (%d) cannot be negative", port.Label, port.Value)
 						mErr.Errors = append(mErr.Errors, err)
 					} else {
 						staticPorts[port.Value] = fmt.Sprintf("%s:%s", task.Name, port.Label)
@@ -11585,9 +11623,11 @@ func (a *Allocation) SetStop(clientStatus, clientDesc string) {
 }
 
 // AppendState creates and appends an AllocState entry recording the time of the state
-// transition. Used to mark the transition to lost
+// transition. Used to mark the transition to lost. A copy of an allocation
+// shares the list with the stored one, so the new entry never goes into the
+// capacity that is left there.
 func (a *Allocation) AppendState(field AllocStateField, value string) {
-	a.AllocStates = append(a.AllocStates, &AllocState{
+	a.AllocStates = append(slices.Clip(a.AllocStates), &AllocState{
 		Field: field,
 		Value: value,
 		Time:  time.Now().UTC(),
@@ -11677,7 +11717,7 @@ func (a *Allocation) ComparableResources() *ComparableResources {
 				MemoryMB:    int64(resources.MemoryMB),
 				MemoryMaxMB: int64(resources.MemoryMaxMB),
 			},
-			Networks: resources.Networks,
+			Networks: resources.Networks.Copy(),
 		},
 		Shared: AllocatedSharedResources{
 			DiskMB: int64(resources.DiskMB),
@@ -12503,6 +12543,11 @@ type Evaluation struct {
 	// marked as eligible or ineligible.
 	ClassEligibility map[string]bool
 
+	// DeviceShortClasses are the eligible classes of which every node has too few
+	// healthy devices for the work that is not placed. An allocation that ends
+	// does not change that, only a node does (Norca).
+	DeviceShortClasses []string
+
 	// QuotaLimitReached marks whether a quota limit was reached for the
 	// evaluation.
 	QuotaLimitReached string
@@ -12660,6 +12705,7 @@ func (e *Evaluation) Copy() *Evaluation {
 		}
 		ne.ClassEligibility = classes
 	}
+	ne.DeviceShortClasses = slices.Clone(e.DeviceShortClasses)
 
 	// Copy FailedTGAllocs
 	if e.FailedTGAllocs != nil {
@@ -12865,6 +12911,12 @@ type Plan struct {
 	// Plan. The leader will wait to evaluate the plan until its StateStore
 	// has reached at least this index.
 	SnapshotIndex uint64
+
+	// Steps are the IDs of the allocations of the plan in the order in which
+	// the scheduler stopped, preempted and placed them. The maps by node do
+	// not tell it, and a colocate or separate rule holds for the allocations
+	// that were there when one was placed (Norca).
+	Steps []string
 }
 
 func (p *Plan) GoString() string {
@@ -12964,6 +13016,7 @@ func (p *Plan) AppendStoppedAlloc(alloc *Allocation, desiredDesc, clientStatus, 
 	node := alloc.NodeID
 	existing := p.NodeUpdate[node]
 	p.NodeUpdate[node] = append(existing, newAlloc)
+	p.Steps = append(p.Steps, alloc.ID)
 }
 
 // AppendPreemptedAlloc is used to append an allocation that's being preempted to the plan.
@@ -12993,6 +13046,7 @@ func (p *Plan) AppendPreemptedAlloc(alloc *Allocation, preemptingAllocID string)
 	node := alloc.NodeID
 	existing := p.NodePreemptions[node]
 	p.NodePreemptions[node] = append(existing, newAlloc)
+	p.Steps = append(p.Steps, alloc.ID)
 }
 
 // AppendUnknownAlloc marks an allocation as unknown.
@@ -13002,6 +13056,7 @@ func (p *Plan) AppendUnknownAlloc(alloc *Allocation) {
 
 	existing := p.NodeAllocation[alloc.NodeID]
 	p.NodeAllocation[alloc.NodeID] = append(existing, alloc)
+	p.Steps = append(p.Steps, alloc.ID)
 }
 
 func (p *Plan) PopUpdate(alloc *Allocation) {
@@ -13013,6 +13068,17 @@ func (p *Plan) PopUpdate(alloc *Allocation) {
 			p.NodeUpdate[alloc.NodeID] = existing
 		} else {
 			delete(p.NodeUpdate, alloc.NodeID)
+		}
+		p.withdrawStep(alloc.ID)
+	}
+}
+
+// withdrawStep takes the last step with the allocation out of the plan.
+func (p *Plan) withdrawStep(allocID string) {
+	for i := len(p.Steps) - 1; i >= 0; i-- {
+		if p.Steps[i] == allocID {
+			p.Steps = slices.Delete(p.Steps, i, i+1)
+			return
 		}
 	}
 }
@@ -13039,6 +13105,7 @@ func (p *Plan) WithdrawStoppedAlloc(alloc *Allocation, desiredDesc string) bool 
 		} else {
 			p.NodeUpdate[alloc.NodeID] = rest
 		}
+		p.withdrawStep(alloc.ID)
 		return true
 	}
 	return false
@@ -13054,6 +13121,7 @@ func (p *Plan) AppendAlloc(alloc *Allocation, job *Job) {
 	alloc.Job = job
 
 	p.NodeAllocation[node] = append(existing, alloc)
+	p.Steps = append(p.Steps, alloc.ID)
 }
 
 // IsNoOp checks if this plan would do nothing

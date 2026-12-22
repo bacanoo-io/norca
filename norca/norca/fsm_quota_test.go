@@ -262,6 +262,8 @@ func TestPlanApply_EvaluatePlan_QuotaOfPartialCommit(t *testing.T) {
 	must.NonZero(t, result.RefreshIndex)
 	must.MapEmpty(t, result.NodeAllocation)
 	must.MapEmpty(t, result.NodeUpdate)
+	// The node counts for the tracker of rejected nodes
+	must.Eq(t, []string{full.ID}, result.RejectedNodes)
 }
 
 // The refresh index of a plan that is over its quota covers the binding of a

@@ -8,7 +8,7 @@
         "Name": "node4",
         "DC": "",
         "Pool": "extra",
-        "CPU": 1,
+        "CPU": 3,
         "Cores": 3,
         "MemoryMB": 1489,
         "DiskMB": 30

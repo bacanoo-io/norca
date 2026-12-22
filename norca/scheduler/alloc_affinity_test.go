@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-version"
 	"github.com/shoenig/test/must"
@@ -507,6 +509,116 @@ func TestAllocAffinity_PlanIncremental(t *testing.T) {
 	must.Eq(t, 2, tracker.current.rules[0].total)
 }
 
+// TestAllocAffinity_JobOfTheAllocation: a rule selects an allocation by the job it
+// carries. The job table can have another version of it, another registration, or
+// none, while it still runs.
+func TestAllocAffinity_JobOfTheAllocation(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, store *state.StateStore, job *structs.Job)
+	}{
+		{name: "unchanged", change: func(*testing.T, *state.StateStore, *structs.Job) {}},
+		{name: "purged", change: func(t *testing.T, store *state.StateStore, job *structs.Job) {
+			must.NoError(t, store.DeleteJob(300, job.Namespace, job.ID))
+		}},
+		{name: "registered again", change: func(t *testing.T, store *state.StateStore, job *structs.Job) {
+			must.NoError(t, store.DeleteJob(300, job.Namespace, job.ID))
+			must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 301, nil, job.Copy()))
+		}},
+		{name: "a new version has another meta", change: func(t *testing.T, store *state.StateStore, job *structs.Job) {
+			job = job.Copy()
+			job.Meta = map[string]string{"app": "other"}
+			must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 300, nil, job))
+		}},
+		{name: "a new version has another group", change: func(t *testing.T, store *state.StateStore, job *structs.Job) {
+			job = job.Copy()
+			job.TaskGroups[0].Name = "renamed"
+			must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 300, nil, job))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, ctx := testContext(t)
+			taken, free := mock.Node(), mock.Node()
+			must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 100, taken))
+			must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 101, free))
+			neighbour := affinityJob("db", 1)
+			must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 200, nil, neighbour))
+			must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 201, []*structs.Allocation{affinityAlloc(neighbour, taken, 0, 500)}))
+			tc.change(t, store, neighbour)
+
+			job := affinityJob("web", 1)
+			tg := job.TaskGroups[0]
+			tg.Separate = []*structs.AllocAffinity{{
+				Selector: map[string]string{"app": "db"}, Scope: "${node.unique.id}", Required: true}}
+			tracker := newAllocAffinityTracker(ctx)
+			tracker.SetJob(job)
+			tracker.SetTaskGroup(tg)
+			ok, _ := tracker.satisfiesRequired(taken)
+			must.False(t, ok, must.Sprint("the allocation is not seen"))
+			ok, _ = tracker.satisfiesRequired(free)
+			must.True(t, ok)
+		})
+	}
+}
+
+// TestAllocAffinity_PlannedVersion: an allocation in the plan counts by the version
+// of the job that it gets there, and one that ended does not count.
+func TestAllocAffinity_PlannedVersion(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name        string
+		before, now string
+		job         string
+		failed      bool
+		taken       bool
+	}{
+		{name: "updated to a selected version", before: "old", now: "new", taken: true},
+		{name: "updated to one that is not", before: "new", now: "old"},
+		{name: "same version", before: "new", now: "new", taken: true},
+		{name: "placed with an earlier version that is selected", now: "old", job: "new", taken: true},
+		{name: "placed with an earlier version that is not", now: "new", job: "old"},
+		{name: "a failed one gets a follow-up", before: "new", now: "new", failed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, ctx := testContext(t)
+			node := mock.Node()
+			must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 100, node))
+
+			job := affinityJob(tc.now, 2)
+			job.TaskGroups[0].Separate = []*structs.AllocAffinity{{
+				Selector: map[string]string{"app": "new"}, Scope: "${node.unique.id}", Required: true}}
+			var version *structs.Job // of the allocation, if it is not that of the plan
+			if tc.job != "" {
+				version = job.Copy()
+				version.Version++
+				version.Meta = map[string]string{"app": tc.job}
+			}
+			alloc := affinityAlloc(job, node, 0, 500)
+			if tc.failed {
+				alloc.ClientStatus = structs.AllocClientStatusFailed
+			}
+			if tc.before != "" {
+				stored := alloc.Copy()
+				stored.Job.Meta = map[string]string{"app": tc.before}
+				must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 200, nil, stored.Job))
+				must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 201, []*structs.Allocation{stored}))
+			}
+			plan := ctx.Plan()
+			plan.Job = job
+			plan.AppendAlloc(alloc, version)
+
+			tracker := newAllocAffinityTracker(ctx)
+			tracker.SetJob(job)
+			tracker.SetTaskGroup(job.TaskGroups[0])
+			ok, _ := tracker.satisfiesRequired(node)
+			must.Eq(t, !tc.taken, ok)
+		})
+	}
+}
+
 // discardPlanner accepts every plan without applying it, so that the same
 // evaluation can be processed repeatedly against the same state.
 type discardPlanner struct{ h *Harness }
@@ -633,4 +745,70 @@ func BenchmarkAllocAffinity(b *testing.B) {
 			must.Eq(b, jobCount, placed)
 		})
 	}
+}
+
+// BenchmarkAllocAffinity_Namespace measures the look for the neighbours in a large
+// namespace: 100,000 allocations of 1,000 jobs, of which one job is selected, and as
+// many that ended.
+func BenchmarkAllocAffinity_Namespace(b *testing.B) {
+	store, ctx := testContext(b)
+	largeNamespace(b, store)
+	job := affinityJob("web", 1)
+	tg := job.TaskGroups[0]
+	tg.Separate = []*structs.AllocAffinity{{
+		Selector: map[string]string{"app": "app-7"}, Scope: "${node.unique.id}", Required: true}}
+
+	for b.Loop() {
+		tracker := newAllocAffinityTracker(ctx)
+		tracker.SetJob(job)
+		tracker.SetTaskGroup(tg)
+		must.Eq(b, 100, tracker.current.rules[0].total)
+	}
+}
+
+// BenchmarkAllocAffinityChecker_Namespace measures what the plan applier does in the
+// same namespace for a plan with two versions of the job that it checks twice, as
+// it takes only a part of it.
+func BenchmarkAllocAffinityChecker_Namespace(b *testing.B) {
+	store, _ := testContext(b)
+	nodes := largeNamespace(b, store)
+	job := affinityJob("web", 2)
+	job.TaskGroups[0].Separate = []*structs.AllocAffinity{{
+		Selector: map[string]string{"app": "web"}, Scope: "${node.unique.id}", Required: true}}
+	old := job.Copy()
+	job.Version++
+	plan := &structs.Plan{Job: job, NodeAllocation: map[string][]*structs.Allocation{
+		nodes[0].ID: {affinityAlloc(job, nodes[0], 0, 10)}, nodes[1].ID: {affinityAlloc(old, nodes[1], 1, 10)}}}
+
+	for b.Loop() {
+		checker := NewAllocAffinityChecker(store, testlog.HCLogger(b))
+		for range 2 {
+			violations, err := checker.Violations(plan)
+			must.NoError(b, err)
+			must.SliceEmpty(b, violations)
+		}
+	}
+}
+
+// largeNamespace fills the default namespace with 100,000 allocations of 1,000 jobs
+// on 1,000 nodes, and as many that ended.
+func largeNamespace(b *testing.B, store *state.StateStore) []*structs.Node {
+	nodes := make([]*structs.Node, 1000)
+	for i := range nodes {
+		nodes[i] = mock.Node()
+		must.NoError(b, store.UpsertNode(structs.MsgTypeTestSetup, uint64(1+i), nodes[i]))
+	}
+	for j := range 1000 {
+		job := affinityJob(fmt.Sprintf("app-%d", j), 100)
+		must.NoError(b, store.UpsertJob(structs.MsgTypeTestSetup, uint64(2000+j), nil, job))
+		allocs := make([]*structs.Allocation, 200)
+		for i := range allocs {
+			allocs[i] = affinityAlloc(job, nodes[(i+j)%len(nodes)], i, 10)
+			if i >= 100 {
+				allocs[i].ClientStatus = structs.AllocClientStatusComplete
+			}
+		}
+		must.NoError(b, store.UpsertAllocs(structs.MsgTypeTestSetup, uint64(4000+j), allocs))
+	}
+	return nodes
 }

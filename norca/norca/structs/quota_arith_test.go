@@ -165,6 +165,7 @@ type quotaTestTask struct {
 	hook             string
 	sidecar          bool
 	cpu, mem, memMax int64
+	cores            []uint16
 }
 
 func quotaTestAllocOf(tasks ...quotaTestTask) *Allocation {
@@ -172,7 +173,7 @@ func quotaTestAllocOf(tasks ...quotaTestTask) *Allocation {
 	for i, task := range tasks {
 		name := fmt.Sprint("t", i)
 		ar.Tasks[name] = &AllocatedTaskResources{
-			Cpu:    AllocatedCpuResources{CpuShares: task.cpu},
+			Cpu:    AllocatedCpuResources{CpuShares: task.cpu, ReservedCores: task.cores},
 			Memory: AllocatedMemoryResources{MemoryMB: task.mem, MemoryMaxMB: task.memMax},
 		}
 		if task.hook != "" {
@@ -243,8 +244,13 @@ func TestAllocQuotaResources_EqualsTheFit(t *testing.T) {
 			if r.Intn(2) == 0 {
 				task.memMax = task.mem + r.Int63n(1000)
 			}
-			tasks = append(tasks, task)
 			jobTask := &Task{Name: fmt.Sprint("t", i), Resources: &Resources{CPU: int(task.cpu), MemoryMB: int(task.mem), MemoryMaxMB: int(task.memMax)}}
+			if r.Intn(4) == 0 { // one or two cores of 700 MHz
+				task.cores = []uint16{uint16(2 * i), uint16(2*i + 1)}[:1+r.Intn(2)]
+				task.cpu = int64(700 * len(task.cores))
+				jobTask.Resources.CPU, jobTask.Resources.Cores = 0, len(task.cores)
+			}
+			tasks = append(tasks, task)
 			if task.hook != "" {
 				jobTask.Lifecycle = &TaskLifecycleConfig{Hook: task.hook, Sidecar: task.sidecar}
 			}
@@ -254,7 +260,7 @@ func TestAllocQuotaResources_EqualsTheFit(t *testing.T) {
 		fit := alloc.ComparableResources().Flattened
 		got := AllocQuotaResources(alloc)
 		must.Eq(t, QuotaResources{fit.Cpu.CpuShares, fit.Memory.MemoryMB, fit.Memory.MemoryMaxMB, 1}, got, must.Sprintf("seed %d", seed))
-		must.Eq(t, got, TaskGroupQuotaResources(tg, 0), must.Sprintf("estimate, seed %d", seed))
+		must.Eq(t, got, TaskGroupQuotaResources(tg, 700), must.Sprintf("estimate, seed %d", seed))
 	}
 }
 

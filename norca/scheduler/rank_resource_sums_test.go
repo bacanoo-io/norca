@@ -66,7 +66,6 @@ func rankOne(t *testing.T, node *structs.Node, job *structs.Job, ask *structs.Re
 // store: ranking must not change it.
 func TestPreemption_NodeUnchanged(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-001: ranking with preemption changes the node in the state store")
 
 	node := mock.Node()
 	node.NodeResources.Networks = append(node.NodeResources.Networks, &structs.NetworkResource{Mode: "bridge"})
@@ -100,7 +99,6 @@ func TestPreemption_NodeUnchanged(t *testing.T) {
 // reserved for the host, a task gets one of the cores 1-3.
 func TestBinPackIterator_ReservedCoreOfNode(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-005: the ranker offers the core of the host, the fit refuses it, the node stays empty")
 
 	node := mock.Node()
 	node.NodeResources.Cpu = structs.NodeCpuResources{CpuShares: 4000, TotalCpuCores: 4, ReservableCpuCores: []uint16{0, 1, 2, 3}}
@@ -128,7 +126,6 @@ func TestBinPackIterator_CoresWithoutCoreCount(t *testing.T) {
 // not fit even without the low one: 2000 + 3000 = 5000 > 3900.
 func TestPreemption_CountsOwnJob(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-008: preemption leaves out the usage of the job's own allocations")
 
 	node, job := mock.Node(), mock.Job()
 	own := runningAlloc(node, job, 90, 2000)

@@ -696,6 +696,8 @@ func TestBinPackIterator_Network_NodeError(t *testing.T) {
 		ctx.metrics.DimensionExhausted)
 }
 
+// TestBinPackIterator_Network_PortCollision_Alloc: two allocations run with the same
+// port. A third one that does not ask for it is placed beside them.
 func TestBinPackIterator_Network_PortCollision_Alloc(t *testing.T) {
 	state, ctx := testContext(t)
 	eventsCh := make(chan interface{})
@@ -707,10 +709,10 @@ func TestBinPackIterator_Network_PortCollision_Alloc(t *testing.T) {
 				ID: uuid.Generate(),
 				NodeResources: &structs.NodeResources{
 					Cpu: structs.NodeCpuResources{
-						CpuShares: 2048,
+						CpuShares: 4096,
 					},
 					Memory: structs.NodeMemoryResources{
-						MemoryMB: 2048,
+						MemoryMB: 4096,
 					},
 				},
 			},
@@ -790,25 +792,7 @@ func TestBinPackIterator_Network_PortCollision_Alloc(t *testing.T) {
 
 	taskGroup := &structs.TaskGroup{
 		EphemeralDisk: &structs.EphemeralDisk{},
-		Tasks: []*structs.Task{
-			{
-				Name: "web",
-				Resources: &structs.Resources{
-					CPU:      1024,
-					MemoryMB: 1024,
-					Networks: []*structs.NetworkResource{
-						{
-							Device: "eth0",
-						},
-					},
-				},
-			},
-		},
-		Networks: []*structs.NetworkResource{
-			{
-				Device: "eth0",
-			},
-		},
+		Tasks:         []*structs.Task{{Name: "web", Resources: &structs.Resources{CPU: 1024, MemoryMB: 1024}}},
 	}
 	binp := NewBinPackIterator(ctx, static, false, 0)
 	binp.SetTaskGroup(taskGroup)
@@ -817,9 +801,10 @@ func TestBinPackIterator_Network_PortCollision_Alloc(t *testing.T) {
 	scoreNorm := NewScoreNormalizationIterator(ctx, binp)
 	out := collectRanked(scoreNorm)
 
-	// We expect a placement failure due to  port collision.
-	require.Len(t, out, 0)
-	require.Equal(t, 1, ctx.metrics.DimensionExhausted["network: port collision"])
+	// They keep running, and the collision is not one of the new allocation: it
+	// does not ask for the port.
+	require.Len(t, out, 1)
+	require.Empty(t, ctx.metrics.DimensionExhausted)
 }
 
 // Tests bin packing iterator with host network interpolation of task group level ports configuration
@@ -1075,6 +1060,15 @@ func TestBinPackIterator_Host_Network_Interpolation_Absent_Value(t *testing.T) {
 	out := collectRanked(scoreNorm)
 	require := require.New(t)
 	require.Len(out, 0)
+	require.Equal(map[string]int{`network: no value for host network ${meta.absent_network}`: 1}, ctx.Metrics().DimensionExhausted)
+
+	// The same for a static port
+	ctx.Reset()
+	taskGroup.Networks[0].ReservedPorts, taskGroup.Networks[0].DynamicPorts = taskGroup.Networks[0].DynamicPorts, nil
+	binp.SetTaskGroup(taskGroup)
+	scoreNorm.Reset()
+	require.Empty(collectRanked(scoreNorm))
+	require.Equal(map[string]int{`network: no value for host network ${meta.absent_network}`: 1}, ctx.Metrics().DimensionExhausted)
 }
 
 // Tests that bin packing iterator fails due to absence of meta value
@@ -2287,4 +2281,34 @@ func TestNodeAffinityIterator_NoMatchCounts(t *testing.T) {
 		scores[n.Node.NodeClass] = n.FinalScore
 	}
 	must.Greater(t, scores["other"], scores["low"])
+}
+
+// TestServiceSched_OnePortTwoHostNetworks: a group with one static port on two host
+// networks of the same address is not placed, and the blocked evaluation says why.
+func TestServiceSched_OnePortTwoHostNetworks(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	// The default of the servers: no preemption for service jobs
+	must.NoError(t, h.State.SchedulerSetConfig(h.NextIndex(), &structs.SchedulerConfiguration{}))
+	node := mock.Node()
+	node.NodeResources.NodeNetworks = []*structs.NodeNetworkResource{{
+		Mode: "host", Device: "eth0", Addresses: []structs.NodeNetworkAddress{
+			{Alias: "default", Address: "10.0.0.1", Family: structs.NodeNetworkAF_IPv4},
+			{Alias: "public", Address: "10.0.0.1", Family: structs.NodeNetworkAF_IPv4},
+		}}}
+	must.NoError(t, node.ComputeClass())
+	must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+
+	job := affinityJob("web", 1)
+	job.Constraints = nil
+	job.TaskGroups[0].Networks = []*structs.NetworkResource{{Mode: "host", ReservedPorts: []structs.Port{
+		{Label: "a", Value: 8080, HostNetwork: "default"}, {Label: "b", Value: 8080, HostNetwork: "public"}}}}
+	registerAndProcess(t, h, job)
+
+	must.SliceEmpty(t, h.Plans)
+	must.Len(t, 1, h.CreateEvals)
+	must.MapContainsKey(t, h.CreateEvals[0].FailedTGAllocs, "web")
+	must.Eq(t, map[string]int{"network: reserved port collision b=8080": 1},
+		h.CreateEvals[0].FailedTGAllocs["web"].DimensionExhausted)
 }

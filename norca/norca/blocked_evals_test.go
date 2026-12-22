@@ -280,6 +280,62 @@ func TestBlockedEvals_UnblockIneligible(t *testing.T) {
 	})
 }
 
+// TestBlockedEvals_DeviceShortClass: an evaluation that found too few devices on
+// every node of a class wakes for a change of a node, and not for an allocation
+// that ended there; also when either happens while it is in the scheduler.
+func TestBlockedEvals_DeviceShortClass(t *testing.T) {
+	ci.Parallel(t)
+
+	allocEnds := func(b *BlockedEvals, class string) { b.UnblockClassAndQuota(class, "", 1000) }
+	nodeChanges := func(b *BlockedEvals, class string) { b.Unblock(class, 1000) }
+	for _, tc := range []struct {
+		name  string
+		event func(*BlockedEvals, string)
+		class string
+		short []string
+		wakes bool
+	}{
+		{name: "an allocation ends", event: allocEnds, class: "v1:gpu", short: []string{"v1:gpu"}},
+		{name: "a node changes", event: nodeChanges, class: "v1:gpu", short: []string{"v1:gpu"}, wakes: true},
+		{name: "an allocation ends in another class", event: allocEnds, class: "v1:big", short: []string{"v1:gpu"}, wakes: true},
+		{name: "a stored evaluation without the field", event: allocEnds, class: "v1:gpu", wakes: true},
+	} {
+		for _, before := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, before it blocks: %t", tc.name, before), func(t *testing.T) {
+				blocked, broker := testBlockedEvals(t)
+				e := mock.BlockedEval()
+				e.ClassEligibility = map[string]bool{"v1:gpu": true, "v1:big": true, "v1:last": false}
+				e.DeviceShortClasses = tc.short
+				e.SnapshotIndex = 900
+				if before {
+					tc.event(blocked, tc.class)
+				}
+				blocked.Block(e)
+				if !before {
+					tc.event(blocked, tc.class)
+				}
+				if tc.wakes {
+					requireBlockedEvalsEnqueued(t, blocked, broker, 1)
+					return
+				}
+				// A change of another class comes after it through the same
+				// channel
+				other := mock.BlockedEval()
+				other.ClassEligibility = map[string]bool{"v1:gpu": false, "v1:big": false, "v1:last": true}
+				other.SnapshotIndex = 1000
+				blocked.Block(other)
+				blocked.Unblock("v1:last", 1001)
+				testutil.WaitForResult(func() (bool, error) {
+					ready := broker.Stats().TotalReady
+					return ready > 0, fmt.Errorf("%d ready", ready)
+				}, func(err error) { t.Fatal(err) })
+				must.Eq(t, 1, broker.Stats().TotalReady)
+				must.Eq(t, []*structs.Evaluation{e}, blocked.Evals())
+			})
+		}
+	}
+}
+
 func TestBlockedEvals_UnblockUnknown(t *testing.T) {
 	ci.Parallel(t)
 	require := require.New(t)

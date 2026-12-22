@@ -6,6 +6,7 @@ package structs
 import (
 	"math"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/shoenig/test/must"
@@ -24,7 +25,8 @@ func skipSR1(t *testing.T, finding string) {
 
 // sumNode returns a node with 4000 MHz, 8192 MB, 100000 MB of disk and the
 // cores 0-3, of which 500 MHz, 1024 MB, 10000 MB and the core 0 are reserved.
-// So 3500 MHz, 7168 MB, 90000 MB and the cores 1-3 are left for allocations.
+// The core 0 has 1000 MHz, more than the 500, so 3000 MHz, 7168 MB, 90000 MB and
+// the cores 1-3 are left for allocations.
 func sumNode() *Node {
 	return &Node{
 		NodeResources: &NodeResources{
@@ -150,7 +152,7 @@ func TestAllocatedResources_Comparable_Table(t *testing.T) {
 }
 
 // TestAllocsFit_Limits checks every dimension at 0, 1, the limit and one more.
-// The room of sumNode is 4000-500 = 3500 MHz, 8192-1024 = 7168 MB,
+// The room of sumNode is 4000-1000 = 3000 MHz, 8192-1024 = 7168 MB,
 // 100000-10000 = 90000 MB of disk, and the cores {0,1,2,3}-{0} = {1,2,3}.
 func TestAllocsFit_Limits(t *testing.T) {
 	ci.Parallel(t)
@@ -164,8 +166,8 @@ func TestAllocsFit_Limits(t *testing.T) {
 		{"all zero", []*Allocation{sumAlloc("a", 0, 0, 0)}, ""},
 		{"one of each", []*Allocation{sumAlloc("a", 1, 1, 1)}, ""},
 		{"ordinary", []*Allocation{sumAlloc("a", 500, 256, 300), sumAlloc("b", 1000, 512, 300, 2)}, ""},
-		{"everything", []*Allocation{sumAlloc("a", 3000, 7000, 80000, 1, 2), sumAlloc("b", 500, 168, 10000, 3)}, ""},
-		{"cpu one more", []*Allocation{sumAlloc("a", 3000, 1, 1), sumAlloc("b", 501, 1, 1)}, "cpu"},
+		{"everything", []*Allocation{sumAlloc("a", 2500, 7000, 80000, 1, 2), sumAlloc("b", 500, 168, 10000, 3)}, ""},
+		{"cpu one more", []*Allocation{sumAlloc("a", 2500, 1, 1), sumAlloc("b", 501, 1, 1)}, "cpu"},
 		{"memory one more", []*Allocation{sumAlloc("a", 1, 7000, 1), sumAlloc("b", 1, 169, 1)}, "memory"},
 		{"disk one more", []*Allocation{sumAlloc("a", 1, 1, 80000), sumAlloc("b", 1, 1, 10001)}, "disk"},
 		{"reserved core of the node", []*Allocation{sumAlloc("a", 1, 1, 1, 0)}, "cores"},
@@ -274,7 +276,6 @@ func TestScoreFit_NoRoom(t *testing.T) {
 // fit a node that offers no cores.
 func TestAllocsFit_CoresNodeWithout(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-010: Superset skips the cores when the node side has none")
 
 	none := sumNode()
 	none.NodeResources.Cpu.ReservableCpuCores = nil
@@ -290,7 +291,6 @@ func TestAllocsFit_CoresNodeWithout(t *testing.T) {
 // all 4 cores of 1000 MHz each, 4000 MHz, so a task of 2000 MHz has no room.
 func TestAllocsFit_CoresOfTwoPhases(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-006: the cores of all phases are taken, their MHz only of the largest phase")
 
 	n := sumNode()
 	n.ReservedResources = nil
@@ -303,23 +303,95 @@ func TestAllocsFit_CoresOfTwoPhases(t *testing.T) {
 		used.Flattened.Cpu.ReservedCores, used.Flattened.Cpu.CpuShares))
 }
 
+// TestAllocatedResources_Comparable_Cores: the MHz of reserved cores count beside
+// the largest phase of the other tasks, whatever the phase of the task that has
+// them. The memory goes by the phases, also of such a task.
+func TestAllocatedResources_Comparable_Cores(t *testing.T) {
+	ci.Parallel(t)
+
+	pre := &TaskLifecycleConfig{Hook: TaskLifecycleHookPrestart}
+	side := &TaskLifecycleConfig{Hook: TaskLifecycleHookPrestart, Sidecar: true}
+	stop := &TaskLifecycleConfig{Hook: TaskLifecycleHookPoststop}
+	task := func(cpu, mem int64, cores ...uint16) *AllocatedTaskResources {
+		return &AllocatedTaskResources{
+			Cpu: AllocatedCpuResources{CpuShares: cpu, ReservedCores: cores}, Memory: AllocatedMemoryResources{MemoryMB: mem}}
+	}
+	cases := []struct {
+		name     string
+		tasks    map[string]*AllocatedTaskResources
+		hooks    map[string]*TaskLifecycleConfig
+		cpu, mem int64
+	}{
+		// 1000 + max(300, 200); max(30, 10 + 20)
+		{"main with a core, larger prestart", map[string]*AllocatedTaskResources{
+			"a": task(1000, 10, 0), "b": task(200, 20), "init": task(300, 30)},
+			map[string]*TaskLifecycleConfig{"init": pre}, 1300, 30},
+		// 2000 + 200; max(50, 20)
+		{"prestart with two cores", map[string]*AllocatedTaskResources{
+			"main": task(200, 20), "init": task(2000, 50, 0, 1)},
+			map[string]*TaskLifecycleConfig{"init": pre}, 2200, 50},
+		// 1000 + 1000 + 1000; 5 + max(20, 40)
+		{"a core in each phase", map[string]*AllocatedTaskResources{
+			"main": task(1000, 20, 0), "side": task(1000, 5, 1), "stop": task(1000, 40, 2)},
+			map[string]*TaskLifecycleConfig{"side": side, "stop": stop}, 3000, 45},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ar := &AllocatedResources{Tasks: tc.tasks, TaskLifecycles: tc.hooks}
+			got := ar.Comparable().Flattened
+			must.Eq(t, tc.cpu, got.Cpu.CpuShares)
+			must.Eq(t, tc.mem, got.Memory.MemoryMB)
+			quota := AllocQuotaResources(&Allocation{AllocatedResources: ar})
+			must.Eq(t, tc.cpu, quota.CPU)
+			must.Eq(t, tc.mem, quota.MemoryMB)
+		})
+	}
+}
+
 // TestAllocsFit_ReservedCoresTakeCPU: with 2 of 4 cores of 1000 MHz reserved
-// for the host, 2000 MHz are left for allocations.
+// for the host, 2000 MHz are left for allocations. The MHz that are reserved
+// beside them count when they are more.
 func TestAllocsFit_ReservedCoresTakeCPU(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-007: reserved.cores does not lower the MHz the node offers")
 
-	n := sumNode()
-	n.ReservedResources.Cpu = NodeReservedCpuResources{ReservedCpuCores: []uint16{0, 1}}
-	fit, _, _, _ := AllocsFit(n, []*Allocation{sumAlloc("a", 4000, 1, 1)}, nil, true)
-	must.False(t, fit, must.Sprint("4000 MHz fit beside 2 reserved cores of 4"))
+	for _, tc := range []struct {
+		name     string
+		reserved NodeReservedCpuResources
+		cores    uint16 // of the node
+		cpu      int64  // of the node
+		left     int64
+	}{
+		{name: "none", cores: 4, cpu: 4000, left: 4000},
+		{name: "two", reserved: NodeReservedCpuResources{ReservedCpuCores: []uint16{0, 1}}, cores: 4, cpu: 4000, left: 2000},
+		{name: "one twice", reserved: NodeReservedCpuResources{ReservedCpuCores: []uint16{1, 1}}, cores: 4, cpu: 4000, left: 3000},
+		{name: "two and fewer MHz", reserved: NodeReservedCpuResources{CpuShares: 500, ReservedCpuCores: []uint16{0, 1}}, cores: 4, cpu: 4000, left: 2000},
+		{name: "two and more MHz", reserved: NodeReservedCpuResources{CpuShares: 2500, ReservedCpuCores: []uint16{0, 1}}, cores: 4, cpu: 4000, left: 1500},
+		{name: "all, with a remainder", reserved: NodeReservedCpuResources{ReservedCpuCores: []uint16{0, 1, 2, 3}}, cores: 4, cpu: 4003, left: 0},
+		{name: "more than there are", reserved: NodeReservedCpuResources{ReservedCpuCores: []uint16{0, 1, 2, 3, 4, 5}}, cores: 4, cpu: 4000, left: 0},
+		{name: "cores not reported", reserved: NodeReservedCpuResources{CpuShares: 100, ReservedCpuCores: []uint16{0, 1}}, cpu: 4000, left: 3900},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := sumNode()
+			n.NodeResources.Cpu.CpuShares, n.NodeResources.Cpu.TotalCpuCores = tc.cpu, tc.cores
+			n.ReservedResources.Cpu = tc.reserved
+			fit, reason, _, err := AllocsFit(n, []*Allocation{sumAlloc("a", tc.left, 1, 1)}, nil, true)
+			must.NoError(t, err)
+			must.True(t, fit, must.Sprint(reason))
+			fit, reason, _, err = AllocsFit(n, []*Allocation{sumAlloc("a", tc.left+1, 1, 1)}, nil, true)
+			must.NoError(t, err)
+			must.False(t, fit)
+			must.Eq(t, "cpu", reason)
+		})
+	}
+
+	huge := NodeCpuResources{CpuShares: math.MaxInt64, TotalCpuCores: 4}
+	must.Eq(t, maxNodeResource/4*3, huge.sharesOfCores([]uint16{0, 1, 2}))
 }
 
 // TestAllocsFit_GroupAndTaskPorts: the port of a task network is taken, also
 // when the group of the task has ports of its own.
 func TestAllocsFit_GroupAndTaskPorts(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-002: task ports are not counted when the group has ports")
 
 	alloc := func(id string, groupPort int) *Allocation {
 		a := withPorts(sumAlloc(id, 1, 1, 1), "10.0.0.1", groupPort)
@@ -331,12 +403,70 @@ func TestAllocsFit_GroupAndTaskPorts(t *testing.T) {
 	must.False(t, fit, must.Sprint("two allocations with port 9000 of the same address fit"))
 }
 
+// TestAllocsFit_RunningInConflict: what runs keeps running, so a port that two
+// running allocations have or that the node reserved later, or a core that the node
+// does not report any more, does not keep others off the node. A new allocation gets neither,
+// in whatever order the allocations come.
+func TestAllocsFit_RunningInConflict(t *testing.T) {
+	ci.Parallel(t)
+
+	running := func(a *Allocation) *Allocation {
+		a.CreateIndex = 10
+		return a
+	}
+	taskPort := func(id string, groupPort int) *Allocation {
+		a := withPorts(sumAlloc(id, 1, 1, 1), "10.0.0.1", groupPort)
+		a.AllocatedResources.Tasks["main"].Networks = Networks{{
+			Device: "eth0", IP: "10.0.0.1", ReservedPorts: []Port{{Label: "task", Value: 9000}}}}
+		return a
+	}
+	noCores := sumNode()
+	noCores.NodeResources.Cpu.ReservableCpuCores = nil
+	reserved := sumNode()
+	reserved.ReservedResources = &NodeReservedResources{Networks: NodeReservedNetworkResources{ReservedHostPorts: "8001"}}
+
+	cases := []struct {
+		name   string
+		node   *Node
+		allocs []*Allocation
+		fit    bool
+	}{
+		{"running with one task port", sumNode(), []*Allocation{running(taskPort("a", 8001)), running(taskPort("b", 8002)), sumAlloc("c", 1, 1, 1)}, true},
+		{"running, a group and a task port", sumNode(), []*Allocation{running(taskPort("a", 8001)), running(withPorts(sumAlloc("b", 1, 1, 1), "10.0.0.1", 9000))}, true},
+		{"new with the task port", sumNode(), []*Allocation{running(taskPort("a", 8001)), taskPort("b", 8002)}, false},
+		{"new with the task port as group port", sumNode(), []*Allocation{running(taskPort("a", 8001)), withPorts(sumAlloc("b", 1, 1, 1), "10.0.0.1", 9000)}, false},
+		{"running with one group port", sumNode(), []*Allocation{running(taskPort("a", 8001)), running(taskPort("b", 8001)), sumAlloc("c", 1, 1, 1)}, true},
+		{"new with the group port", sumNode(), []*Allocation{running(taskPort("a", 8001)), withPorts(sumAlloc("b", 1, 1, 1), "10.0.0.1", 8001)}, false},
+		{"two new with one group port", sumNode(), []*Allocation{withPorts(sumAlloc("a", 1, 1, 1), "10.0.0.1", 8001), withPorts(sumAlloc("b", 1, 1, 1), "10.0.0.1", 8001)}, false},
+		{"running with a port reserved later", reserved, []*Allocation{running(withPorts(sumAlloc("a", 1, 1, 1), "10.0.0.1", 8001)), sumAlloc("b", 1, 1, 1)}, true},
+		{"new with a reserved port", reserved, []*Allocation{withPorts(sumAlloc("a", 1, 1, 1), "10.0.0.1", 8001)}, false},
+		{"running with a lost core", noCores, []*Allocation{running(sumAlloc("a", 1, 1, 1, 1)), sumAlloc("b", 1, 1, 1)}, true},
+		{"running with one core", sumNode(), []*Allocation{running(sumAlloc("a", 1, 1, 1, 1)), running(sumAlloc("b", 1, 1, 1, 1)), sumAlloc("c", 1, 1, 1)}, true},
+		{"new with a used core", sumNode(), []*Allocation{running(sumAlloc("a", 1, 1, 1, 1)), sumAlloc("b", 1, 1, 1, 1)}, false},
+		{"two new with one core", sumNode(), []*Allocation{sumAlloc("a", 1, 1, 1, 1), sumAlloc("b", 1, 1, 1, 1)}, false},
+		{"running with one device", sumNode(), []*Allocation{running(withDevices(sumAlloc("a", 1, 1, 1), "g1")), running(withDevices(sumAlloc("b", 1, 1, 1), "g1")), sumAlloc("c", 1, 1, 1)}, true},
+		{"new with a used device", sumNode(), []*Allocation{running(withDevices(sumAlloc("a", 1, 1, 1), "g1")), withDevices(sumAlloc("b", 1, 1, 1), "g1")}, false},
+		{"two new with one device", sumNode(), []*Allocation{withDevices(sumAlloc("a", 1, 1, 1), "g1"), withDevices(sumAlloc("b", 1, 1, 1), "g1")}, false},
+		{"new with a lost core", noCores, []*Allocation{running(sumAlloc("a", 1, 1, 1)), sumAlloc("b", 1, 1, 1, 1)}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fit, reason, _, err := AllocsFit(tc.node, tc.allocs, nil, true)
+			must.NoError(t, err)
+			must.Eq(t, tc.fit, fit, must.Sprint(reason))
+			slices.Reverse(tc.allocs)
+			fit, reason, _, err = AllocsFit(tc.node, tc.allocs, nil, true)
+			must.NoError(t, err)
+			must.Eq(t, tc.fit, fit, must.Sprint("reversed: ", reason))
+		})
+	}
+}
+
 // TestAllocsFit_UnusableDevice: the check with devices is the last one before
 // the placement is written, so a new allocation with a sick or a missing
 // device must not pass.
 func TestAllocsFit_UnusableDevice(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-011: unhealthy and missing devices pass the check of the plan applier")
 
 	sick, _, _, _ := AllocsFit(sumNode(), []*Allocation{withDevices(sumAlloc("a", 1, 1, 1), "sick")}, nil, true)
 	gone, _, _, _ := AllocsFit(sumNode(), []*Allocation{withDevices(sumAlloc("a", 1, 1, 1), "gone")}, nil, true)

@@ -197,7 +197,6 @@ func TestQuotaIterator_UpdateOverLoweredLimit(t *testing.T) {
 // allocations; the rest waits for the quota in a blocked evaluation, as it
 // does for a system job without cores (TestQuotaIterator_SystemJob).
 func TestQuotaIterator_SystemJobWithCores(t *testing.T) {
-	quotaOpenFinding(t, "SR4-006", "a system job with cores does not wait for the quota")
 	h, ns := quotaHarness(t, &structs.QuotaLimit{Allocations: pointer.Of(2)})
 	iter, err := h.State.Nodes(nil)
 	must.NoError(t, err)

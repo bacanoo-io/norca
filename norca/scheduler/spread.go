@@ -37,8 +37,11 @@ type SpreadIterator struct {
 	// blocks
 	sumSpreadWeights int32
 
-	// lowestSpreadBoost tracks the lowest spread boost across all spread blocks
+	// lowestSpreadBoost is the lowest spread boost of any value across all
+	// spread blocks of the task group, for the placement being made. It is
+	// computed when a node needs it, see lowestBoost.
 	lowestSpreadBoost float64
+	lowestKnown       bool
 
 	// hasSpread is used to early return when the job/task group
 	// does not have spread configured
@@ -63,13 +66,13 @@ func NewSpreadIterator(ctx Context, source RankIterator) *SpreadIterator {
 		source:            source,
 		groupPropertySets: make(map[string][]*propertySet),
 		tgSpreadInfo:      make(map[string]spreadAttributeMap),
-		lowestSpreadBoost: -1.0,
 	}
 	return iter
 }
 
 func (iter *SpreadIterator) Reset() {
 	iter.source.Reset()
+	iter.lowestKnown = false
 	for _, sets := range iter.groupPropertySets {
 		for _, ps := range sets {
 			ps.PopulateProposed()
@@ -92,6 +95,7 @@ func (iter *SpreadIterator) SetJob(job *structs.Job) {
 
 func (iter *SpreadIterator) SetTaskGroup(tg *structs.TaskGroup) {
 	iter.tg = tg
+	iter.lowestKnown = false
 
 	// Build the property set at the taskgroup level
 	if _, ok := iter.groupPropertySets[tg.Name]; !ok {
@@ -188,7 +192,7 @@ func (iter *SpreadIterator) Next() *RankedNode {
 				spreadWeight := float64(spreadDetails.weight) / float64(iter.sumSpreadWeights)
 
 				if desiredCount == 0 {
-					totalSpreadScore += iter.lowestSpreadBoost
+					totalSpreadScore += iter.lowestBoost()
 					continue
 				}
 
@@ -196,11 +200,8 @@ func (iter *SpreadIterator) Next() *RankedNode {
 				// It is negative when the used count is greater than the desired count
 				// It is multiplied with the spread weight to account for cases where the job has
 				// more than one spread attribute
-				scoreBoost := ((desiredCount - float64(usedCount)) / desiredCount) * spreadWeight
+				scoreBoost := targetBoost(desiredCount, usedCount) * spreadWeight
 				totalSpreadScore += scoreBoost
-				if scoreBoost < iter.lowestSpreadBoost {
-					iter.lowestSpreadBoost = scoreBoost
-				}
 			}
 		}
 
@@ -210,6 +211,37 @@ func (iter *SpreadIterator) Next() *RankedNode {
 		}
 		return option
 	}
+}
+
+// targetBoost is the boost of a value with that many allocations, the one to place
+// among them: the part of the desired count that is missing.
+func targetBoost(desired float64, used uint64) float64 {
+	return (desired - float64(used)) / desired
+}
+
+// lowestBoost returns the lowest boost that a placement on any value with a target
+// has now, and at most -1. It is the score of the values with a target of 0. It
+// comes from the counts, so the nodes seen before do not matter.
+func (iter *SpreadIterator) lowestBoost() float64 {
+	if iter.lowestKnown {
+		return iter.lowestSpreadBoost
+	}
+	lowest := -1.0
+	for _, pset := range iter.groupPropertySets[iter.tg.Name] {
+		details := iter.tgSpreadInfo[iter.tg.Name][pset.targetAttribute]
+		if details == nil || pset.errorBuilding != nil {
+			continue
+		}
+		used := pset.GetCombinedUseMap()
+		weight := float64(details.weight) / float64(iter.sumSpreadWeights)
+		for value, desired := range details.desiredCounts {
+			if desired > 0 {
+				lowest = min(lowest, targetBoost(desired, used[value]+1)*weight)
+			}
+		}
+	}
+	iter.lowestSpreadBoost, iter.lowestKnown = lowest, true
+	return lowest
 }
 
 // evenSpreadScoreBoost is a scoring helper that calculates the score

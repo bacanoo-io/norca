@@ -112,12 +112,15 @@ func (idx *NetworkIndex) Copy() *NetworkIndex {
 	c.TaskNetworks = copyNetworkResources(idx.TaskNetworks)
 	c.GroupNetworks = copyNodeNetworks(idx.GroupNetworks)
 	c.HostNetworks = copyAvailAddresses(idx.HostNetworks)
+	if c.HostNetworks == nil && idx.HostNetworks != nil {
+		c.HostNetworks = make(map[string][]NodeNetworkAddress)
+	}
 	if idx.AvailBandwidth != nil && len(idx.AvailBandwidth) == 0 {
 		c.AvailBandwidth = make(map[string]int)
 	} else {
 		c.AvailBandwidth = maps.Clone(idx.AvailBandwidth)
 	}
-	if len(idx.UsedPorts) > 0 {
+	if idx.UsedPorts != nil {
 		c.UsedPorts = make(map[string]Bitmap, len(idx.UsedPorts))
 		for k, v := range idx.UsedPorts {
 			c.UsedPorts[k], _ = v.Copy()
@@ -182,6 +185,7 @@ func (idx *NetworkIndex) Release() {
 	for _, b := range idx.UsedPorts {
 		bitmapPool.Put(b)
 	}
+	clear(idx.UsedPorts)
 }
 
 // Overcommitted checks if the network is overcommitted
@@ -213,6 +217,11 @@ func (idx *NetworkIndex) Overcommitted() bool {
 // to error. Data that cause SetNode to error should be caught upstream such as
 // a client agent refusing to start with an invalid configuration.
 func (idx *NetworkIndex) SetNode(node *Node) error {
+	// What an earlier call set
+	idx.TaskNetworks = nil
+	idx.HostNetworks = make(map[string][]NodeNetworkAddress)
+	idx.AvailBandwidth = make(map[string]int)
+	idx.UsedBandwidth = make(map[string]int)
 
 	// COMPAT(0.11): Deprecated. taskNetworks are only used for
 	// task.resources.network asks which have been deprecated since before
@@ -340,7 +349,7 @@ func (idx *NetworkIndex) SetNode(node *Node) error {
 	}
 
 	// AssignPorts would look up a port past the end of the bitmap. A maximum of
-	// MaxValidPort alone is harmless: no pick offers the maximum itself then.
+	// MaxValidPort alone is harmless: no pick goes past the last valid port.
 	if idx.MinDynamicPort >= MaxValidPort || idx.MaxDynamicPort > MaxValidPort {
 		return fmt.Errorf("invalid dynamic port range %d-%d", idx.MinDynamicPort, idx.MaxDynamicPort)
 	}
@@ -355,58 +364,82 @@ func (idx *NetworkIndex) SetNode(node *Node) error {
 // UsedPorts cleared between calls (by Release). Therefore AddAllocs must be
 // determistic and must not manipulate state outside of UsedPorts as that state
 // would persist between Release calls.
+//
+// It returns whether a new allocation, one without a create index, has a port that
+// is taken. What runs keeps running, also with a port that another one has or that the
+// node reserved later: the port is taken, but that must not keep others off the node.
 func (idx *NetworkIndex) AddAllocs(allocs []*Allocation) (collide bool, reason string) {
+	// Do not consider the resource impact of terminal allocations. What runs
+	// comes first, so that a collision with it is one of the new allocation.
 	for _, alloc := range allocs {
-		// Do not consider the resource impact of terminal allocations
-		if alloc.ClientTerminalStatus() {
+		if !alloc.ClientTerminalStatus() && alloc.CreateIndex != 0 {
+			idx.addGroupNetworks(alloc)
+			idx.addTaskNetworks(alloc)
+		}
+	}
+	for _, alloc := range allocs {
+		if alloc.ClientTerminalStatus() || alloc.CreateIndex != 0 {
 			continue
 		}
-
-		if alloc.AllocatedResources != nil {
-			// Only look at AllocatedPorts if populated, otherwise use pre 0.12 logic
-			// COMPAT(1.0): Remove when network resources struct is removed.
-			if len(alloc.AllocatedResources.Shared.Ports) > 0 {
-				if c, r := idx.AddReservedPorts(alloc.AllocatedResources.Shared.Ports); c {
-					collide = true
-					reason = fmt.Sprintf("collision when reserving port for alloc %s: %v", alloc.ID, r)
-				}
-			} else {
-				// Add network resources that are at the task group level
-				if len(alloc.AllocatedResources.Shared.Networks) > 0 {
-					for _, network := range alloc.AllocatedResources.Shared.Networks {
-						if c, r := idx.AddReserved(network); c {
-							collide = true
-							reason = fmt.Sprintf("collision when reserving port for network %s in alloc %s: %v", network.IP, alloc.ID, r)
-						}
-					}
-				}
-
-				for task, resources := range alloc.AllocatedResources.Tasks {
-					if len(resources.Networks) == 0 {
-						continue
-					}
-					n := resources.Networks[0]
-					if c, r := idx.AddReserved(n); c {
-						collide = true
-						reason = fmt.Sprintf("collision when reserving port for network %s in task %s of alloc %s: %v", n.IP, task, alloc.ID, r)
-					}
-				}
-			}
-		} else {
-			// COMPAT(0.11): Remove in 0.11
-			for task, resources := range alloc.TaskResources {
-				if len(resources.Networks) == 0 {
-					continue
-				}
-				n := resources.Networks[0]
-				if c, r := idx.AddReserved(n); c {
-					collide = true
-					reason = fmt.Sprintf("(deprecated) collision when reserving port for network %s in task %s of alloc %s: %v", n.IP, task, alloc.ID, r)
-				}
+		for _, r := range []string{idx.addGroupNetworks(alloc), idx.addTaskNetworks(alloc)} {
+			if r != "" {
+				collide, reason = true, r
 			}
 		}
 	}
-	return
+	return collide, reason
+}
+
+// addGroupNetworks adds the ports that the allocation has by the networks of its
+// group. It returns the reason if one is in use already.
+func (idx *NetworkIndex) addGroupNetworks(alloc *Allocation) (reason string) {
+	if alloc.AllocatedResources == nil {
+		// COMPAT(0.11): Remove in 0.11
+		for task, resources := range alloc.TaskResources {
+			if len(resources.Networks) == 0 {
+				continue
+			}
+			n := resources.Networks[0]
+			if c, r := idx.AddReserved(n); c {
+				reason = fmt.Sprintf("(deprecated) collision when reserving port for network %s in task %s of alloc %s: %v", n.IP, task, alloc.ID, r)
+			}
+		}
+		return reason
+	}
+
+	// Only look at AllocatedPorts if populated, otherwise use pre 0.12 logic
+	// COMPAT(1.0): Remove when network resources struct is removed.
+	if len(alloc.AllocatedResources.Shared.Ports) > 0 {
+		if c, r := idx.AddReservedPorts(alloc.AllocatedResources.Shared.Ports); c {
+			reason = fmt.Sprintf("collision when reserving port for alloc %s: %v", alloc.ID, r)
+		}
+		return reason
+	}
+	for _, network := range alloc.AllocatedResources.Shared.Networks {
+		if c, r := idx.AddReserved(network); c {
+			reason = fmt.Sprintf("collision when reserving port for network %s in alloc %s: %v", network.IP, alloc.ID, r)
+		}
+	}
+	return reason
+}
+
+// addTaskNetworks adds the ports that the allocation has by the networks of its
+// tasks. They are not among those of the group. It returns the reason if one is in
+// use already.
+func (idx *NetworkIndex) addTaskNetworks(alloc *Allocation) (reason string) {
+	if alloc.AllocatedResources == nil {
+		return ""
+	}
+	for task, resources := range alloc.AllocatedResources.Tasks {
+		if len(resources.Networks) == 0 {
+			continue
+		}
+		n := resources.Networks[0]
+		if c, r := idx.AddReserved(n); c {
+			reason = fmt.Sprintf("collision when reserving port for network %s in task %s of alloc %s: %v", n.IP, task, alloc.ID, r)
+		}
+	}
+	return reason
 }
 
 // AddReserved is used to add a reserved network usage, returns true
@@ -518,15 +551,27 @@ func (idx *NetworkIndex) AssignPorts(ask *NetworkResource) (AllocatedPorts, erro
 	// index of host network name to slice of reserved ports, used during dynamic port assignment
 	reservedIdx := map[string][]Port{}
 
-	for _, port := range ask.ReservedPorts {
+	// An address can be in several host networks. The ports of a network with
+	// fewer addresses come first, as they have less to choose from. The offer has
+	// the order of the ask.
+	order := make([]int, len(ask.ReservedPorts))
+	for i, port := range ask.ReservedPorts {
+		order[i] = i
 		reservedIdx[port.HostNetwork] = append(reservedIdx[port.HostNetwork], port)
-
-		allocPort, err := idx.reservedPortMapping(port)
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		return len(idx.HostNetworks[ask.ReservedPorts[a].HostNetwork]) - len(idx.HostNetworks[ask.ReservedPorts[b].HostNetwork])
+	})
+	reserved := make(AllocatedPorts, len(ask.ReservedPorts))
+	for _, i := range order {
+		allocPort, err := idx.reservedPortMapping(ask.ReservedPorts[i], reserved)
 		if err != nil {
 			return nil, err
 		}
-
-		offer = append(offer, *allocPort)
+		reserved[i] = *allocPort
+	}
+	for _, allocPort := range reserved {
+		offer = append(offer, allocPort)
 		portsInOffer = append(portsInOffer, allocPort.Value)
 	}
 
@@ -581,8 +626,9 @@ func (idx *NetworkIndex) AssignPorts(ask *NetworkResource) (AllocatedPorts, erro
 // reservedPortMapping maps a reserved port of an ask to the first address of
 // its host network where the port is free (Norca). A host network may have
 // several addresses, and a port in use on one of them can still be taken on
-// another. The port collides only when it is in use on all of them.
-func (idx *NetworkIndex) reservedPortMapping(port Port) (*AllocatedPortMapping, error) {
+// another. The port collides only when it is in use on all of them. It is also in
+// use where the offer so far has it: an address can be in several host networks.
+func (idx *NetworkIndex) reservedPortMapping(port Port, offer AllocatedPorts) (*AllocatedPortMapping, error) {
 	addrs := idx.HostNetworks[port.HostNetwork]
 	if len(addrs) == 0 {
 		return nil, fmt.Errorf("no addresses available for %s network", port.HostNetwork)
@@ -592,6 +638,11 @@ func (idx *NetworkIndex) reservedPortMapping(port Port) (*AllocatedPortMapping, 
 	}
 	for _, addr := range addrs {
 		if used := idx.getUsedPortsFor(addr.Address); used != nil && used.Check(uint(port.Value)) {
+			continue
+		}
+		if slices.ContainsFunc(offer, func(other AllocatedPortMapping) bool {
+			return other.Value == port.Value && other.HostIP == addr.Address
+		}) {
 			continue
 		}
 		return &AllocatedPortMapping{
@@ -755,8 +806,8 @@ func getDynamicPortsStochastic(nodeUsed Bitmap, portsInOffer []int, minDynamicPo
 		}
 
 		randPort := minDynamicPort
-		if maxDynamicPort-minDynamicPort > 0 {
-			randPort = randPort + rand.Intn(maxDynamicPort-minDynamicPort)
+		if highest := min(maxDynamicPort, MaxValidPort-1); highest > minDynamicPort {
+			randPort = randPort + rand.Intn(highest-minDynamicPort+1)
 		}
 
 		if nodeUsed != nil && nodeUsed.Check(uint(randPort)) {

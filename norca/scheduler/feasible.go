@@ -5,15 +5,18 @@
 package scheduler
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/helper/constraints/semver"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	psstructs "github.com/bacanoo-io/norca/norca/plugins/shared/structs"
+	log "github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/go-version"
 	"golang.org/x/exp/constraints"
@@ -731,6 +734,10 @@ func (iter *DistinctPropertyIterator) SetTaskGroup(tg *structs.TaskGroup) {
 func (iter *DistinctPropertyIterator) SetJob(job *structs.Job) {
 	iter.job = job
 
+	// The scheduler can go from one version of the job to another
+	iter.jobPropertySets = nil
+	clear(iter.groupPropertySets)
+
 	// Build the property set at the job level
 	for _, c := range job.Constraints {
 		if c.Operand != structs.ConstraintDistinctProperty {
@@ -1161,6 +1168,10 @@ type FeasibilityWrapper struct {
 	tgCheckers  []FeasibilityChecker
 	tgAvailable []FeasibilityChecker
 	tg          string
+
+	// held says that the group is updated in place and has its devices. The answer
+	// for a node is then not that for its class: it is neither read nor stored.
+	held bool
 }
 
 // NewFeasibilityWrapper returns a FeasibleIterator based on the passed source
@@ -1232,7 +1243,11 @@ OUTER:
 
 		// Check if the task group has been marked as eligible or ineligible.
 		tgEscaped, tgUnknown := false, false
-		switch evalElig.TaskGroupStatus(w.tg, option.ComputedClass) {
+		status := EvalComputedClassEscaped
+		if !w.held {
+			status = evalElig.TaskGroupStatus(w.tg, option.ComputedClass)
+		}
+		switch status {
 		case EvalComputedClassIneligible:
 			// Fast path the ineligible case
 			metrics.FilterNode(option, "computed class ineligible")
@@ -1296,8 +1311,64 @@ func (w *FeasibilityWrapper) available(option *structs.Node) bool {
 	return true
 }
 
+// DeviceKindChecker is a FeasibilityChecker which returns whether a node has
+// devices that match the requests of a task group, whatever their number and
+// health. That is what the nodes of a computed class have in common; the
+// DeviceChecker looks at the rest for each node.
+type DeviceKindChecker struct {
+	ctx Context
+
+	// kinds are the requested devices, without the constraints on what the
+	// computed class does not contain
+	kinds []*structs.RequestedDevice
+
+	// held says that the group is updated in place and has its devices, also
+	// when the node does not report them any more
+	held bool
+}
+
+// NewDeviceKindChecker creates a DeviceKindChecker
+func NewDeviceKindChecker(ctx Context) *DeviceKindChecker {
+	return &DeviceKindChecker{ctx: ctx}
+}
+
+func (c *DeviceKindChecker) SetTaskGroup(tg *structs.TaskGroup) {
+	c.kinds = nil
+	for _, req := range groupDeviceRequests(tg) {
+		kind := &structs.RequestedDevice{Name: req.Name}
+		for _, constraint := range req.Constraints {
+			if !deviceTargetEscapes(constraint.LTarget) && !deviceTargetEscapes(constraint.RTarget) {
+				kind.Constraints = append(kind.Constraints, constraint)
+			}
+		}
+		c.kinds = append(c.kinds, kind)
+	}
+}
+
+func (c *DeviceKindChecker) Feasible(option *structs.Node) bool {
+	if c.held {
+		return true
+	}
+	for _, kind := range c.kinds {
+		if option.NodeResources == nil || !slices.ContainsFunc(option.NodeResources.Devices, func(d *structs.NodeDeviceResource) bool {
+			return nodeDeviceMatches(c.ctx, d, kind)
+		}) {
+			c.ctx.Metrics().FilterNode(option, FilterConstraintDevices)
+			return false
+		}
+	}
+	return true
+}
+
+// deviceTargetEscapes returns whether the target of a device constraint is
+// something in which the devices of one computed class may differ.
+func deviceTargetEscapes(target string) bool {
+	return target == "${device.ids}" || strings.HasPrefix(target, "${device.attr.unique.")
+}
+
 // DeviceChecker is a FeasibilityChecker which returns whether a node has the
-// devices necessary to scheduler a task group.
+// devices necessary to scheduler a task group. The nodes of a computed class may
+// have different numbers of healthy devices, so its answer is for one node only.
 type DeviceChecker struct {
 	ctx Context
 
@@ -1306,6 +1377,20 @@ type DeviceChecker struct {
 
 	// requiresDevices indicates if the task group requires devices
 	requiresDevices bool
+
+	// answers are those for the nodes seen, by what a node offers (offerKey), to
+	// the requests of group: several requests can take long to match.
+	answers map[string]deviceAnswer
+	group   *structs.TaskGroup
+
+	// held says that the group is updated in place and has its devices, also
+	// when they are not healthy any more
+	held bool
+}
+
+type deviceAnswer struct {
+	ok     bool
+	reason string
 }
 
 // NewDeviceChecker creates a DeviceChecker
@@ -1316,15 +1401,51 @@ func NewDeviceChecker(ctx Context) *DeviceChecker {
 }
 
 func (c *DeviceChecker) SetTaskGroup(tg *structs.TaskGroup) {
-	c.required = nil
-	for _, task := range tg.Tasks {
-		c.required = append(c.required, task.Resources.Devices...)
-	}
+	c.required = groupDeviceRequests(tg)
 	c.requiresDevices = len(c.required) != 0
+	if tg == c.group {
+		return
+	}
+	c.group, c.answers = tg, nil
+
+	// The answer to a single request is as cheap as the look for it
+	if len(c.required) > 1 && !slices.ContainsFunc(c.required, func(req *structs.RequestedDevice) bool {
+		return slices.ContainsFunc(req.Constraints, func(constraint *structs.Constraint) bool {
+			return deviceTargetEscapes(constraint.LTarget) || deviceTargetEscapes(constraint.RTarget)
+		})
+	}) {
+		c.answers = make(map[string]deviceAnswer)
+	}
+}
+
+// offerKey is the same for nodes that offer the same devices: they are of one
+// computed class and have as many healthy instances of each model. It is "" for
+// a node without a class.
+func offerKey(node *structs.Node) string {
+	if node.ComputedClass == "" || node.NodeResources == nil {
+		return ""
+	}
+	key := []byte(node.ComputedClass)
+	for _, device := range node.NodeResources.Devices {
+		healthy := 0
+		for _, instance := range device.Instances {
+			if instance.Healthy {
+				healthy++
+			}
+		}
+		key = fmt.Appendf(key, " %s/%s/%s=%d", device.Vendor, device.Type, device.Name, healthy)
+	}
+	return string(key)
 }
 
 func (c *DeviceChecker) Feasible(option *structs.Node) bool {
+	if c.held {
+		return true
+	}
 	ok, reason := c.hasDevices(option)
+	if c.requiresDevices {
+		c.ctx.Eligibility().SetDevices(ok, c.group.Name, option.ComputedClass)
+	}
 	if ok {
 		return true
 	}
@@ -1336,116 +1457,68 @@ func (c *DeviceChecker) Feasible(option *structs.Node) bool {
 	return false
 }
 
-// hasDevices reports whether the node has the devices of the task group.
-// When it does not, the reason is set if the node lacks them only because a
-// request without mixed_models is larger than any one model.
+// hasDevices reports whether the healthy devices of the node are enough for the
+// task group. When they are not, the reason is set if the node lacks them only
+// because a request without mixed_models is larger than any one model.
 func (c *DeviceChecker) hasDevices(option *structs.Node) (bool, string) {
 	if !c.requiresDevices {
 		return true, ""
 	}
-
-	// COMPAT(0.11): Remove in 0.11
-	// The node does not have the new resources object so it can not have any
-	// devices
-	if option.NodeResources == nil {
-		return false, ""
+	if c.answers == nil {
+		return c.matchDevices(option)
 	}
-
-	// Check if the node has any devices
-	nodeDevs := option.NodeResources.Devices
-	if len(nodeDevs) == 0 {
-		return false, ""
+	key := offerKey(option)
+	answer, known := c.answers[key]
+	if !known || key == "" {
+		answer.ok, answer.reason = c.matchDevices(option)
+		c.answers[key] = answer
 	}
+	return answer.ok, answer.reason
+}
 
-	// Create a mapping of node devices to the remaining count
-	available := make(map[*structs.NodeDeviceResource]uint64, len(nodeDevs))
-	for _, d := range nodeDevs {
-		var healthy uint64 = 0
-		for _, instance := range d.Instances {
-			if instance.Healthy {
-				healthy++
-			}
-		}
-		if healthy != 0 {
-			available[d] = healthy
-		}
-	}
-
-	// Go through the required devices trying to find matches
-OUTER:
+func (c *DeviceChecker) matchDevices(option *structs.Node) (bool, string) {
+	// The ranker assigns the devices in the same way, but without those in use
+	devices := newDeviceAllocator(c.ctx, option)
+	var asks []*structs.RequestedDevice
 	for _, req := range c.required {
-		// Determine how many there are to place
-		desiredCount := req.Count
-
-		// Go through the device resources and see if we have a match
-		for d, unused := range available {
-			if unused == 0 {
-				// Depleted
-				continue
-			}
-
-			// First check we have enough instances of the device since this is
-			// cheaper than checking the constraints
-			if unused < desiredCount {
-				continue
-			}
-
-			// Check the constraints
-			if nodeDeviceMatches(c.ctx, d, req) {
-				// Consume the instances
-				available[d] -= desiredCount
-
-				// Move on to the next request
-				continue OUTER
-			}
+		if req.Count > 0 {
+			asks = append(asks, req)
+		} else if len(devices.modelsFor(req)) == 0 {
+			return false, ""
 		}
-
-		// No single model has enough: several may have together
-		if c.takeFromModels(available, nodeDevs, req) {
-			continue OUTER
-		}
-		if !req.MixedModels && c.modelsHave(available, req) >= desiredCount {
-			return false, fmt.Sprintf("%s: %q needs more instances than any one model has; %s",
-				FilterConstraintDevices, req.Name, mixedModelsHint)
-		}
-
-		// We couldn't match the request for the device
-		return false, ""
 	}
-
-	// Only satisfied if there are no more devices to place
-	return true, ""
+	_, err := devices.AssignGroup(asks)
+	if mixed := (*needsMixedModelsError)(nil); errors.As(err, &mixed) {
+		return false, fmt.Sprintf("%s: %q needs more instances than any one model has; %s",
+			FilterConstraintDevices, mixed.ask.Name, mixedModelsHint)
+	}
+	return err == nil, ""
 }
 
-// modelsHave returns the healthy instances left for a request in all the
-// models that match it.
-func (c *DeviceChecker) modelsHave(available map[*structs.NodeDeviceResource]uint64, req *structs.RequestedDevice) uint64 {
-	var total uint64
-	for d, unused := range available {
-		if unused != 0 && nodeDeviceMatches(c.ctx, d, req) {
-			total += unused
+// NodeDevicesSuffice returns whether the devices of the node are enough for the
+// task group if all of them are healthy and free. That is so for a new node of
+// the same kind, whatever the state of this one.
+func NodeDevicesSuffice(node *structs.Node, tg *structs.TaskGroup) bool {
+	if len(groupDeviceRequests(tg)) == 0 {
+		return true
+	}
+	fresh := *node
+	if node.NodeResources != nil {
+		resources := *node.NodeResources
+		resources.Devices = make([]*structs.NodeDeviceResource, 0, len(node.NodeResources.Devices))
+		for _, device := range node.NodeResources.Devices {
+			device = device.Copy()
+			for _, instance := range device.Instances {
+				instance.Healthy = true
+			}
+			resources.Devices = append(resources.Devices, device)
 		}
+		fresh.NodeResources = &resources
 	}
-	return total
-}
-
-// takeFromModels takes the instances of a request with mixed_models from
-// several models, in the order of the node, if they have enough together.
-func (c *DeviceChecker) takeFromModels(available map[*structs.NodeDeviceResource]uint64, nodeDevs []*structs.NodeDeviceResource, req *structs.RequestedDevice) bool {
-	if !req.MixedModels || c.modelsHave(available, req) < req.Count {
-		return false
-	}
-	need := req.Count
-	for _, d := range nodeDevs {
-		unused := available[d]
-		if need == 0 || unused == 0 || !nodeDeviceMatches(c.ctx, d, req) {
-			continue
-		}
-		take := min(need, unused)
-		available[d] -= take
-		need -= take
-	}
-	return true
+	checker := NewDeviceChecker(NewEvalContext(nil, nil, nil, log.NewNullLogger()))
+	checker.SetTaskGroup(tg)
+	ok, _ := checker.hasDevices(&fresh)
+	return ok
 }
 
 // nodeDeviceMatches checks if the device matches the request and its

@@ -568,7 +568,8 @@ func evaluatePlan(pool *EvaluatePool, snap *state.StateSnapshot, plan *structs.P
 	// two evaluations run in parallel did not see each other's placements.
 	// Reject the plan and let the scheduler plan again on the state that
 	// holds them (review finding SCH-6).
-	violations, err := scheduler.AllocAffinityViolations(snap, plan, logger)
+	allocAffinity := scheduler.NewAllocAffinityChecker(snap, logger)
+	violations, err := allocAffinity.Violations(plan)
 	if err != nil {
 		return nil, err
 	}
@@ -598,6 +599,7 @@ func evaluatePlan(pool *EvaluatePool, snap *state.StateSnapshot, plan *structs.P
 		NodeUpdate:      result.NodeUpdate,
 		NodeAllocation:  result.NodeAllocation,
 		NodePreemptions: result.NodePreemptions,
+		Steps:           plan.Steps,
 	}
 	overQuota, err = evaluatePlanQuota(snap, committed)
 	if err != nil {
@@ -606,7 +608,19 @@ func evaluatePlan(pool *EvaluatePool, snap *state.StateSnapshot, plan *structs.P
 	if overQuota {
 		logger.Debug("the part of the plan that can be applied exceeds quota limit. Forcing state refresh",
 			"refresh_index", result.RefreshIndex)
-		return &structs.PlanResult{RefreshIndex: result.RefreshIndex}, nil
+		return &structs.PlanResult{RefreshIndex: result.RefreshIndex, RejectedNodes: result.RejectedNodes}, nil
+	}
+
+	// The same holds for the colocate and separate rules: a neighbour that
+	// the plan stops stays, or one that it places is missing.
+	violations, err = allocAffinity.Violations(committed)
+	if err != nil {
+		return nil, err
+	}
+	if len(violations) > 0 {
+		logger.Debug("the part of the plan that can be applied breaks a required colocate or separate rule. Forcing state refresh",
+			"refresh_index", result.RefreshIndex, "placements", violations)
+		return &structs.PlanResult{RefreshIndex: result.RefreshIndex, RejectedNodes: result.RejectedNodes}, nil
 	}
 	return result, nil
 }
@@ -850,18 +864,31 @@ func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID stri
 		return false, "node is not ready for placements", nil
 	}
 
-	// Get the existing allocations that are non-terminal
-	existingAlloc, err := snap.AllocsByNodeTerminal(ws, nodeID, false)
+	// Get the allocations that use the node: until its client reports the end, a
+	// stopped one has its room too, as in ProposedAllocs of the scheduler
+	nodeAllocs, err := snap.AllocsByNode(ws, nodeID)
 	if err != nil {
 		return false, "", fmt.Errorf("failed to get existing allocations for '%s': %v", nodeID, err)
 	}
+	var usingNode, existingAlloc []*structs.Allocation
+	for _, alloc := range nodeAllocs {
+		if alloc.ClientTerminalStatus() {
+			continue
+		}
+		usingNode = append(usingNode, alloc)
+		if !alloc.TerminalStatus() {
+			existingAlloc = append(existingAlloc, alloc)
+		}
+	}
 
 	// If nodeAllocations is a subset of the existing allocations we can continue,
-	// even if the node is not eligible, as only in-place updates or stop/evict are performed
-	if structs.AllocSubset(existingAlloc, plan.NodeAllocation[nodeID]) {
+	// even if the node is not eligible, as only in-place updates or stop/evict are performed.
+	// They fit as long as they use no more than now.
+	onlyUpdates := structs.AllocSubset(existingAlloc, plan.NodeAllocation[nodeID])
+	if onlyUpdates && structs.AllocsUseNoMore(existingAlloc, plan.NodeAllocation[nodeID]) {
 		return true, "", nil
 	}
-	if node.SchedulingEligibility == structs.NodeSchedulingIneligible {
+	if !onlyUpdates && node.SchedulingEligibility == structs.NodeSchedulingIneligible {
 		return false, "node is not eligible", nil
 	}
 
@@ -880,8 +907,16 @@ func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID stri
 	if updated := plan.NodeAllocation[nodeID]; len(updated) > 0 {
 		remove = append(remove, updated...)
 	}
-	proposed := structs.RemoveAllocs(existingAlloc, remove)
-	proposed = append(proposed, plan.NodeAllocation[nodeID]...)
+	proposed := structs.RemoveAllocs(usingNode, remove)
+	for _, alloc := range plan.NodeAllocation[nodeID] {
+		// An update that takes something else than before is checked like a new
+		// allocation: what it takes must be free
+		if alloc.CreateIndex != 0 && !structs.AllocsUseNoMore(existingAlloc, []*structs.Allocation{alloc}) {
+			alloc = alloc.CopySkipJob()
+			alloc.CreateIndex = 0
+		}
+		proposed = append(proposed, alloc)
+	}
 
 	// Check if these allocations fit
 	fit, reason, _, err := structs.AllocsFit(node, proposed, nil, true)

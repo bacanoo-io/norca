@@ -224,6 +224,7 @@ func (s *GenericScheduler) Process(eval *structs.Evaluation) (err error) {
 		newEval := s.eval.Copy()
 		newEval.EscapedComputedClass = e.HasEscaped()
 		newEval.ClassEligibility = e.GetClasses()
+		newEval.DeviceShortClasses = e.DeviceShortClasses()
 		newEval.QuotaLimitReached = e.QuotaLimitReached()
 		newEval.FailedTGAllocs = s.failedTGAllocs
 		return s.planner.ReblockEval(newEval)
@@ -268,6 +269,7 @@ func (s *GenericScheduler) createBlockedEval(planFailure bool) error {
 	}
 
 	s.blocked = s.eval.CreateBlockedEval(classEligibility, escaped, e.QuotaLimitReached(), s.failedTGAllocs)
+	s.blocked.DeviceShortClasses = e.DeviceShortClasses()
 	if planFailure {
 		s.blocked.TriggeredBy = structs.EvalTriggerMaxPlans
 		s.blocked.StatusDescription = blockedEvalMaxPlanDesc
@@ -649,6 +651,11 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				}
 			}
 
+			placedJob := s.job
+			if downgradedJob != nil {
+				placedJob = downgradedJob
+			}
+
 			// The placement hint of the allocation this placement replaces
 			// is a hard filter on the nodes of the replacement (Norca,
 			// rebalancer). A soft one is dropped below when no node meets
@@ -662,6 +669,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			if metric, ok := s.failedTGAllocs[tg.Name]; ok && coalescesFailure(s.failedTGHints[tg.Name], hintName, hintSoft) {
 				metric.CoalescedFailures += 1
 				metric.ExhaustResources(tg)
+				s.ctx.Eligibility().SetFailed(placedJob)
 				selects.failed(tg.Name)
 				continue
 			}
@@ -825,6 +833,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				s.ctx.Metrics().ExhaustResources(tg)
 
 				// Track the fact that we didn't find a placement
+				s.ctx.Eligibility().SetFailed(placedJob)
 				s.recordFailedPlacement(tg, s.ctx.Metrics(), hintName)
 				selects.failed(tg.Name)
 

@@ -1488,6 +1488,46 @@ func TestClient_UpdateNodeFromDevicesAccumulates(t *testing.T) {
 
 }
 
+// TestClient_ReservedCoresTakeCPU: the node reports the MHz of its reserved cores as
+// reserved, or those of reserved.cpu when they are more.
+func TestClient_ReservedCoresTakeCPU(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct{ configured, want int }{{0, 2000}, {500, 2000}, {2500, 2500}} {
+		client, cleanup := TestClient(t, func(c *config.Config) {
+			c.Options["fingerprint.denylist"] = "cpu"
+			c.Node.Reserved = &structs.Resources{CPU: tc.configured}
+			c.Node.ReservedResources = &structs.NodeReservedResources{Cpu: structs.NodeReservedCpuResources{
+				CpuShares: int64(tc.configured), ReservedCpuCores: []uint16{0, 1}}}
+		})
+		node := client.updateNodeFromFingerprint(&fingerprint.FingerprintResponse{
+			NodeResources: &structs.NodeResources{Cpu: structs.NodeCpuResources{CpuShares: 4000, TotalCpuCores: 4}},
+		})
+		must.Eq(t, int64(tc.want), node.ReservedResources.Cpu.CpuShares)
+		must.Eq(t, tc.want, node.Reserved.CPU)
+		cleanup()
+	}
+}
+
+// TestClient_ReservedCoresFollowTheTotal: one fingerprinter corrects the MHz of
+// another. The reserved ones follow the total down and up, but not below reserved.cpu.
+func TestClient_ReservedCoresFollowTheTotal(t *testing.T) {
+	ci.Parallel(t)
+	client, cleanup := TestClient(t, func(c *config.Config) {
+		c.Options["fingerprint.denylist"] = "cpu"
+		c.Node.Reserved = &structs.Resources{CPU: 4000}
+		c.Node.ReservedResources = &structs.NodeReservedResources{Cpu: structs.NodeReservedCpuResources{
+			CpuShares: 4000, ReservedCpuCores: []uint16{0, 1}}}
+	})
+	defer cleanup()
+	for _, tc := range []struct{ total, want int64 }{{14000, 7000}, {10000, 5000}, {6000, 4000}, {12000, 6000}} {
+		node := client.updateNodeFromFingerprint(&fingerprint.FingerprintResponse{
+			NodeResources: &structs.NodeResources{Cpu: structs.NodeCpuResources{CpuShares: tc.total, TotalCpuCores: 4}},
+		})
+		must.Eq(t, tc.want, node.ReservedResources.Cpu.CpuShares)
+		must.Eq(t, int(tc.want), node.Reserved.CPU)
+	}
+}
+
 // TestClient_UpdateNodeFromFingerprintKeepsConfig asserts manually configured
 // network interfaces take precedence over fingerprinted ones.
 func TestClient_UpdateNodeFromFingerprintKeepsConfig(t *testing.T) {

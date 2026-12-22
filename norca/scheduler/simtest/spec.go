@@ -118,6 +118,8 @@ func (s NodeSpec) Build() *structs.Node {
 			Disk:   structs.NodeDiskResources{DiskMB: int64(s.DiskMB)},
 			Networks: []*structs.NetworkResource{
 				{Mode: "host", Device: "eth0", CIDR: address + "/32", IP: address, MBits: 1000},
+				// As every client with the bridge module reports it
+				{Mode: "bridge"},
 			},
 			NodeNetworks: []*structs.NodeNetworkResource{{
 				Mode: "host", Device: "eth0", Speed: 1000,

@@ -25,10 +25,14 @@ func cgroupsRequired(cfg *config.Config) bool {
 // newCpusetManager sets up the cgroup parent of the client and returns the
 // manager of the cpusets of its tasks.
 func newCpusetManager(cfg *config.Config, logger hclog.Logger) (cgutil.CpusetManager, error) {
-	if !cgroupsRequired(cfg) {
-		return cgutil.CreateCPUSetManager(cfg.CgroupParent, cfg.ReservableCores, logger), nil
+	var host []uint16 // the cores of reserved.cores
+	if cfg.Node != nil && cfg.Node.ReservedResources != nil {
+		host = cfg.Node.ReservedResources.Cpu.ReservedCpuCores
 	}
-	m, err := cgutil.InitCPUSetManager(cfg.CgroupParent, cfg.ReservableCores, logger)
+	if !cgroupsRequired(cfg) {
+		return cgutil.CreateCPUSetManager(cfg.CgroupParent, cfg.ReservableCores, host, logger), nil
+	}
+	m, err := cgutil.InitCPUSetManager(cfg.CgroupParent, cfg.ReservableCores, host, logger)
 	if err != nil {
 		return nil, fmt.Errorf("client cannot run tasks without its cgroups: %w", err)
 	}

@@ -720,7 +720,7 @@ func inplaceUpdate(ctx Context, eval *structs.Evaluation, job *structs.Job,
 
 		// Attempt to match the task group
 		option := stack.Select(update.TaskGroup,
-			&SelectOptions{AllocName: update.Alloc.Name})
+			&SelectOptions{AllocName: update.Alloc.Name, Update: update.Alloc})
 
 		// Pop the allocation
 		ctx.Plan().PopUpdate(update.Alloc)
@@ -733,7 +733,8 @@ func inplaceUpdate(ctx Context, eval *structs.Evaluation, job *structs.Job,
 		// Restore the network and device offers from the existing allocation.
 		// We do not allow network resources (reserved/dynamic ports)
 		// to be updated. This is guarded in taskUpdated, so we can
-		// safely restore those here.
+		// safely restore those here. The same goes for the reserved cores: the
+		// tasks run on them, and another update of the plan may ask for them.
 		for task, resources := range option.TaskResources {
 			var networks structs.Networks
 			var devices []*structs.AllocatedDeviceResource
@@ -741,6 +742,9 @@ func inplaceUpdate(ctx Context, eval *structs.Evaluation, job *structs.Job,
 				if tr, ok := update.Alloc.AllocatedResources.Tasks[task]; ok {
 					networks = tr.Networks
 					devices = tr.Devices
+					if len(tr.Cpu.ReservedCores) > 0 {
+						resources.Cpu = tr.Cpu
+					}
 				}
 			} else if tr, ok := update.Alloc.TaskResources[task]; ok {
 				networks = tr.Networks
@@ -970,7 +974,7 @@ func genericAllocUpdateFn(ctx Context, stack Stack, evalID string) allocUpdateTy
 		ctx.Plan().AppendStoppedAlloc(existing, allocInPlace, "", "")
 
 		// Attempt to match the task group
-		option := stack.Select(newTG, &SelectOptions{AllocName: existing.Name})
+		option := stack.Select(newTG, &SelectOptions{AllocName: existing.Name, Update: existing})
 
 		// Pop the allocation
 		ctx.Plan().PopUpdate(existing)
@@ -983,7 +987,8 @@ func genericAllocUpdateFn(ctx Context, stack Stack, evalID string) allocUpdateTy
 		// Restore the network and device offers from the existing allocation.
 		// We do not allow network resources (reserved/dynamic ports)
 		// to be updated. This is guarded in taskUpdated, so we can
-		// safely restore those here.
+		// safely restore those here. The same goes for the reserved cores: the
+		// tasks run on them, and another update of the plan may ask for them.
 		for task, resources := range option.TaskResources {
 			var networks structs.Networks
 			var devices []*structs.AllocatedDeviceResource
@@ -991,6 +996,9 @@ func genericAllocUpdateFn(ctx Context, stack Stack, evalID string) allocUpdateTy
 				if tr, ok := existing.AllocatedResources.Tasks[task]; ok {
 					networks = tr.Networks
 					devices = tr.Devices
+					if len(tr.Cpu.ReservedCores) > 0 {
+						resources.Cpu = tr.Cpu
+					}
 				}
 			} else if tr, ok := existing.TaskResources[task]; ok {
 				networks = tr.Networks

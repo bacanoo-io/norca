@@ -53,6 +53,9 @@ const (
 	// RuleUpdate: a rolling update stays within max_parallel.
 	RuleUpdate = "update"
 
+	// RuleReadOnly: a scheduler does not write to an object of the state.
+	RuleReadOnly = "read-only"
+
 	// RuleError: an evaluation or an event ended with an error or a panic.
 	RuleError = "error"
 )
@@ -179,23 +182,32 @@ func (c *Cluster) sortedNodes() []*structs.Node {
 	return out
 }
 
-// usage is what an allocation holds of the plain dimensions.
-type usage struct{ cpu, memory, memoryMax, disk int64 }
+// usage is what an allocation holds of the plain dimensions. The CPU of a task is
+// that of its reserved cores if cores is set.
+type usage struct {
+	cpu, memory, memoryMax, disk int64
+	cores                        bool
+}
 
 func (u usage) plus(o usage) usage {
-	return usage{u.cpu + o.cpu, u.memory + o.memory, u.memoryMax + o.memoryMax, u.disk + o.disk}
+	return usage{cpu: u.cpu + o.cpu, memory: u.memory + o.memory, memoryMax: u.memoryMax + o.memoryMax, disk: u.disk + o.disk}
 }
 
 func (u usage) most(o usage) usage {
-	return usage{max(u.cpu, o.cpu), max(u.memory, o.memory), max(u.memoryMax, o.memoryMax), max(u.disk, o.disk)}
+	return usage{cpu: max(u.cpu, o.cpu), memory: max(u.memory, o.memory), memoryMax: max(u.memoryMax, o.memoryMax), disk: max(u.disk, o.disk)}
 }
 
 // Tasks run in three phases: before the main tasks, with them, and after
 // them. A prestart task with a sidecar runs through all three. What the
-// allocation holds is the largest phase, for each dimension by itself.
+// allocation holds is the largest phase, for each dimension by itself. Its
+// reserved cores are its own through all three.
 func phases(tasks map[string]usage, hooks map[string]*structs.TaskLifecycleConfig) usage {
 	var always, before, during, after usage
 	for name, u := range tasks {
+		if u.cores {
+			always.cpu += u.cpu
+			u.cpu = 0
+		}
 		hook, sidecar := "", false
 		if lc := hooks[name]; lc != nil {
 			hook, sidecar = lc.Hook, lc.Sidecar
@@ -222,7 +234,7 @@ func allocUsage(a *structs.Allocation) usage {
 	}
 	tasks := make(map[string]usage, len(a.AllocatedResources.Tasks))
 	for name, t := range a.AllocatedResources.Tasks {
-		u := usage{cpu: t.Cpu.CpuShares, memory: t.Memory.MemoryMB, memoryMax: t.Memory.MemoryMaxMB}
+		u := usage{cpu: t.Cpu.CpuShares, memory: t.Memory.MemoryMB, memoryMax: t.Memory.MemoryMaxMB, cores: len(t.Cpu.ReservedCores) > 0}
 		if u.memoryMax == 0 {
 			u.memoryMax = u.memory
 		}
@@ -241,7 +253,12 @@ func room(n *structs.Node) usage {
 		disk:   n.NodeResources.Disk.DiskMB,
 	}
 	if r := n.ReservedResources; r != nil {
-		u.cpu -= r.Cpu.CpuShares
+		cpu, total := r.Cpu.CpuShares, int64(n.NodeResources.Cpu.TotalCpuCores)
+		if cores := int64(len(r.Cpu.ReservedCpuCores)); cores > 0 && total > 0 {
+			// the cores of the host take their MHz with them
+			cpu = max(cpu, n.NodeResources.Cpu.CpuShares*min(cores, total)/total)
+		}
+		u.cpu -= cpu
 		u.memory -= r.Memory.MemoryMB
 		u.disk -= r.Disk.DiskMB
 	}

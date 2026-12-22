@@ -138,14 +138,6 @@ type Sim struct {
 	// finding: what follows from it is not another defect.
 	blamed map[check.JobKey]string
 
-	// unwatched maps the nodes on which a job is missing without an
-	// evaluation that waits for them to why it is missing.
-	unwatched map[unwatched]string
-
-	// movedCores holds the nodes on which an update in place gave an
-	// allocation other cores than it had.
-	movedCores map[string]bool
-
 	// stuck is set when the evaluations did not come to an end.
 	stuck bool
 
@@ -162,7 +154,7 @@ func newSim(r *Runner, s Scenario) *Sim {
 	}
 	sim := &Sim{
 		State: store, Scenario: s, Config: r.Config, t: r.t, trace: r.Trace, applier: r.NewApplier(), index: 10,
-		evals: map[string]int{}, blamed: map[check.JobKey]string{}, unwatched: map[unwatched]string{}, movedCores: map[string]bool{}, Report: Report{Known: map[string]int{}},
+		evals: map[string]int{}, blamed: map[check.JobKey]string{}, Report: Report{Known: map[string]int{}},
 	}
 	sim.must(store.SchedulerSetConfig(sim.Next(), &structs.SchedulerConfiguration{
 		SchedulerAlgorithm: structs.SchedulerAlgorithm(cmp.Or(s.Cluster.Algorithm, "binpack")),
@@ -471,6 +463,14 @@ func (s *Sim) process(eval *structs.Evaluation, snap *state.StateSnapshot) {
 	index, err := snap.LatestIndex()
 	s.must(err)
 	w := &worker{sim: s, snap: snap, index: index}
+	w.guard()
+	defer func() {
+		for _, g := range w.guards {
+			for _, changed := range g.Changed() {
+				s.Add(check.Violation{Rule: check.RuleReadOnly, Check: "state", Namespace: eval.Namespace, Job: eval.JobID, Detail: changed})
+			}
+		}
+	}()
 	s.Turn = &Turn{Eval: eval, Snapshot: snap}
 	delete(s.blamed, check.JobKey{Namespace: eval.Namespace, ID: eval.JobID})
 	events := make(chan any, 64)
@@ -493,7 +493,6 @@ func (s *Sim) process(eval *structs.Evaluation, snap *state.StateSnapshot) {
 		}
 	}
 	s.traceEval(eval, w, snap)
-	s.noteUnwatched(eval)
 	if err != nil {
 		return
 	}
@@ -630,35 +629,9 @@ type Turn struct {
 	Before *state.StateSnapshot
 }
 
-type unwatched struct {
-	job         check.JobKey
-	group, node string
-}
-
-// noteUnwatched remembers where the evaluation of a system job left a group out
-// without a blocked evaluation for the node.
-func (s *Sim) noteUnwatched(eval *structs.Evaluation) {
-	key := check.JobKey{Namespace: eval.Namespace, ID: eval.JobID}
-	for k := range s.unwatched {
-		if k.job == key {
-			delete(s.unwatched, k)
-		}
-	}
-	// What it saw at the start and what is there now: another plan may have
-	// come between
-	now := s.Cluster()
-	then, err := Load(&s.Turn.Snapshot.StateStore)
-	s.must(err)
-	then.Evals = now.Evals
-	for _, c := range []*check.Cluster{then, now} {
-		for _, m := range check.Missing(c, eval.Namespace, eval.JobID) {
-			s.unwatched[unwatched{key, m.Group, m.Node}] = m.Why
-		}
-	}
-}
-
-// noteCores remembers the nodes on which a live allocation got other cores.
-func (s *Sim) noteCores(before, after *check.Cluster) {
+// checkHeld reports an allocation that got other cores or devices than it had: its
+// tasks run with the ones they were started with.
+func (s *Sim) checkHeld(before, after *check.Cluster) {
 	had := map[string]string{}
 	for _, a := range before.Allocs {
 		had[a.ID] = holds(a)
@@ -666,7 +639,8 @@ func (s *Sim) noteCores(before, after *check.Cluster) {
 	for _, a := range after.Allocs {
 		if was, ok := had[a.ID]; ok && was != holds(a) {
 			if n := after.Nodes[a.NodeID]; n != nil {
-				s.movedCores[n.Name] = true
+				s.Add(check.Violation{Rule: check.RuleOvercommit, Check: "moved", Namespace: a.Namespace, Job: a.JobID, Node: n.Name,
+					Detail: fmt.Sprintf("%s changes from %q to %q", a.Name, was, holds(a))})
 			}
 		}
 	}
@@ -681,6 +655,17 @@ type worker struct {
 	plans     int
 	refreshed bool
 	first     Outcome
+
+	// guards hold the objects of the states the scheduler saw.
+	guards []*scheduler.StateGuard
+}
+
+func (w *worker) guard() {
+	g, err := scheduler.NewStateGuard(&w.snap.StateStore)
+	w.sim.must(err)
+	if err == nil {
+		w.guards = append(w.guards, g)
+	}
 }
 
 // maxPlans is far above what one evaluation needs: a scheduler that gets to it
@@ -747,7 +732,7 @@ func (w *worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.
 			result.RefreshIndex = max(result.RefreshIndex, index)
 		}
 		after := s.Cluster()
-		s.noteCores(before, after)
+		s.checkHeld(before, after)
 		if moved(before, after) {
 			s.room, s.progress = index, index
 		} else if len(result.NodeAllocation) > 0 {
@@ -756,7 +741,7 @@ func (w *worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.
 		s.Add(check.Overcommit(after)...)
 		s.Add(check.Quota(after)...)
 		s.Add(check.QuotaGrowth(before, after)...)
-		s.Add(check.Placements(before, after)...)
+		s.Add(check.Placements(before, after, plan.Steps)...)
 		s.Add(check.Updates(before, after, plan.Job)...)
 	}
 
@@ -767,6 +752,7 @@ func (w *worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.
 	if w.snap, err = s.State.Snapshot(); err != nil {
 		return nil, nil, err
 	}
+	w.guard()
 	return result, w.snap, nil
 }
 
@@ -861,11 +847,11 @@ func (w *worker) CreateEval(e *structs.Evaluation) error {
 }
 
 // replaceBlocked cancels the blocked evaluation that the new one takes the
-// place of: a job needs one, a system job one for each node.
+// place of: a job has one, also a system job, which waits for many nodes.
 func (s *Sim) replaceBlocked(e *structs.Evaluation) {
 	var old []*structs.Evaluation
 	for _, o := range s.Cluster().Evals {
-		if o.Status == structs.EvalStatusBlocked && o.ID != e.ID && o.Namespace == e.Namespace && o.JobID == e.JobID && o.NodeID == e.NodeID {
+		if o.Status == structs.EvalStatusBlocked && o.ID != e.ID && o.Namespace == e.Namespace && o.JobID == e.JobID {
 			o = o.Copy()
 			o.Status = structs.EvalStatusCancelled
 			old = append(old, o)

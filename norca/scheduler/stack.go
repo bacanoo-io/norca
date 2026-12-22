@@ -41,6 +41,11 @@ type SelectOptions struct {
 	Preempt        bool
 	AllocName      string
 
+	// Update is the allocation that is updated in place on the node of the
+	// stack. As long as it uses no more than before, it is not asked whether
+	// the node has room for it: it runs there. The constraints are checked.
+	Update *structs.Allocation
+
 	// NodeFilter, when set, is a hard filter on the nodes of the stack and
 	// on PreferredNodes: only a node it admits is selected. The nodes it
 	// excludes are reported under NodeFilterName when no node is found. The
@@ -48,6 +53,12 @@ type SelectOptions struct {
 	// allocations are never moved (Norca, placement hint of the rebalancer).
 	NodeFilter     func(*structs.Node) bool
 	NodeFilterName string
+}
+
+// holdsDevices returns whether the devices of the group are those that the updated
+// allocation has: other requests are no update in place.
+func (o *SelectOptions) holdsDevices() bool {
+	return o != nil && o.Update != nil && o.Update.AllocatedResources != nil
 }
 
 // GenericStack is the Stack used for the Generic scheduler. It is
@@ -63,6 +74,7 @@ type GenericStack struct {
 	jobConstraint        *ConstraintChecker
 	taskGroupDrivers     *DriverChecker
 	taskGroupConstraint  *ConstraintChecker
+	taskGroupDeviceKinds *DeviceKindChecker
 	taskGroupDevices     *DeviceChecker
 	taskGroupHostVolumes *HostVolumeChecker
 	taskGroupCSIVolumes  *CSIVolumeChecker
@@ -175,7 +187,11 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 	// Update the parameters of iterators
 	s.taskGroupDrivers.SetDrivers(tgConstr.drivers)
 	s.taskGroupConstraint.SetConstraints(tgConstr.constraints)
+	s.taskGroupDeviceKinds.SetTaskGroup(tg)
 	s.taskGroupDevices.SetTaskGroup(tg)
+	s.taskGroupDeviceKinds.held = options.holdsDevices()
+	s.taskGroupDevices.held = options.holdsDevices()
+	s.wrappedChecks.held = options.holdsDevices() && s.taskGroupDevices.requiresDevices
 	s.taskGroupHostVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	if len(tg.Networks) > 0 {
@@ -190,8 +206,10 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 	s.taskGroupNetPolicy.SetTaskGroup(tg)
 	s.wrappedChecks.SetTaskGroup(tg.Name)
 	s.binPack.SetTaskGroup(tg)
+	s.binPack.update = nil
 	if options != nil {
 		s.binPack.evict = options.Preempt
+		s.binPack.update = options.Update
 	}
 	s.jobAntiAff.SetTaskGroup(tg)
 	if options != nil {
@@ -233,6 +251,9 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 func (s *GenericStack) selectFiltered(tg *structs.TaskGroup, options *SelectOptions) *RankedNode {
 	originalNodes := s.source.nodes
 	admitted, excluded := splitNodes(originalNodes, options.NodeFilter)
+	if len(excluded) > 0 {
+		s.ctx.Eligibility().SetNodesLeftOut()
+	}
 	preferred, _ := splitNodes(options.PreferredNodes, options.NodeFilter)
 
 	optionsNew := *options
@@ -278,6 +299,7 @@ type SystemStack struct {
 	jobConstraint        *ConstraintChecker
 	taskGroupDrivers     *DriverChecker
 	taskGroupConstraint  *ConstraintChecker
+	taskGroupDeviceKinds *DeviceKindChecker
 	taskGroupDevices     *DeviceChecker
 	taskGroupHostVolumes *HostVolumeChecker
 	taskGroupCSIVolumes  *CSIVolumeChecker
@@ -320,6 +342,7 @@ func NewSystemStack(sysbatch bool, ctx Context) *SystemStack {
 	s.taskGroupCSIVolumes = NewCSIVolumeChecker(ctx)
 
 	// Filter on task group devices
+	s.taskGroupDeviceKinds = NewDeviceKindChecker(ctx)
 	s.taskGroupDevices = NewDeviceChecker(ctx)
 
 	// Filter on available client networks
@@ -336,11 +359,12 @@ func NewSystemStack(sysbatch bool, ctx Context) *SystemStack {
 	tgs := []FeasibilityChecker{
 		s.taskGroupDrivers,
 		s.taskGroupConstraint,
-		s.taskGroupDevices,
+		s.taskGroupDeviceKinds,
 		s.taskGroupNetwork,
 		s.taskGroupNetPolicy,
 	}
 	avail := []FeasibilityChecker{
+		s.taskGroupDevices,
 		s.taskGroupHostVolumes,
 		s.taskGroupCSIVolumes,
 	}
@@ -384,6 +408,7 @@ func NewSystemStack(sysbatch bool, ctx Context) *SystemStack {
 
 	// Create binpack iterator
 	s.binPack = NewBinPackIterator(ctx, rankSource, enablePreemption, 0)
+	s.binPack.allocAffinity = s.allocAffinityTracker
 
 	// Apply score normalization
 	s.scoreNorm = NewScoreNormalizationIterator(ctx, s.binPack)
@@ -429,7 +454,11 @@ func (s *SystemStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ran
 	// Update the parameters of iterators
 	s.taskGroupDrivers.SetDrivers(tgConstr.drivers)
 	s.taskGroupConstraint.SetConstraints(tgConstr.constraints)
+	s.taskGroupDeviceKinds.SetTaskGroup(tg)
 	s.taskGroupDevices.SetTaskGroup(tg)
+	s.taskGroupDeviceKinds.held = options.holdsDevices()
+	s.taskGroupDevices.held = options.holdsDevices()
+	s.wrappedChecks.held = options.holdsDevices() && s.taskGroupDevices.requiresDevices
 	s.taskGroupHostVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	if len(tg.Networks) > 0 {
@@ -445,6 +474,10 @@ func (s *SystemStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ran
 	s.allocAffinityTracker.SetTaskGroup(tg)
 	s.allocAffinityConstraint.SetTaskGroup(tg)
 	s.binPack.SetTaskGroup(tg)
+	s.binPack.update = nil
+	if options != nil {
+		s.binPack.update = options.Update
+	}
 
 	if contextual, ok := s.quota.(ContextualIterator); ok {
 		contextual.SetTaskGroup(tg)
@@ -481,6 +514,7 @@ func NewGenericStack(batch bool, ctx Context) *GenericStack {
 	s.taskGroupConstraint = NewConstraintChecker(ctx, nil)
 
 	// Filter on task group devices
+	s.taskGroupDeviceKinds = NewDeviceKindChecker(ctx)
 	s.taskGroupDevices = NewDeviceChecker(ctx)
 
 	// Filter on task group host volumes
@@ -503,11 +537,12 @@ func NewGenericStack(batch bool, ctx Context) *GenericStack {
 	tgs := []FeasibilityChecker{
 		s.taskGroupDrivers,
 		s.taskGroupConstraint,
-		s.taskGroupDevices,
+		s.taskGroupDeviceKinds,
 		s.taskGroupNetwork,
 		s.taskGroupNetPolicy,
 	}
 	avail := []FeasibilityChecker{
+		s.taskGroupDevices,
 		s.taskGroupHostVolumes,
 		s.taskGroupCSIVolumes,
 	}
@@ -536,6 +571,7 @@ func NewGenericStack(batch bool, ctx Context) *GenericStack {
 	// Apply the bin packing, this depends on the resources needed
 	// by a particular task group.
 	s.binPack = NewBinPackIterator(ctx, rankSource, false, 0)
+	s.binPack.allocAffinity = s.allocAffinityTracker
 
 	// Apply the job anti-affinity iterator. This is to avoid placing
 	// multiple allocations on the same node for this job.

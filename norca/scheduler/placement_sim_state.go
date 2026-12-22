@@ -29,6 +29,14 @@ var (
 	_ PlacementState = (*placementSimState)(nil)
 )
 
+// placementSimBase is the state without any move. It remembers the allocations that
+// the colocate and separate rules select: the checks of a simulation ask for the
+// same ones again and again.
+type placementSimBase struct {
+	PlacementState
+	*selectedAllocsCache
+}
+
 // placementSimState is a state with the simulated moves on top. A moved
 // allocation keeps its ID and is seen on its new node only, as if its
 // replacement ran and the allocation it replaces was gone. An allocation the
@@ -108,6 +116,41 @@ func (s *placementSimState) AllocsByJob(ws memdb.WatchSet, namespace, jobID stri
 	}
 	return s.overlay(stored, func(a *structs.Allocation) bool {
 		return a.Namespace == namespace && a.JobID == jobID
+	}), nil
+}
+
+// AllocsByNamespace returns the allocations of the namespace after the moves.
+func (s *placementSimState) AllocsByNamespace(ws memdb.WatchSet, namespace string) (memdb.ResultIterator, error) {
+	iter, err := s.PlacementState.AllocsByNamespace(ws, namespace)
+	if err != nil {
+		return nil, err
+	}
+	var stored []*structs.Allocation
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		stored = append(stored, raw.(*structs.Allocation))
+	}
+	out := state.NewSliceIterator()
+	for _, alloc := range s.overlay(stored, func(a *structs.Allocation) bool { return a.Namespace == namespace }) {
+		out.Add(alloc)
+	}
+	return out, nil
+}
+
+// selectedAllocs returns the allocations that a colocate or separate rule selects,
+// after the moves.
+func (s *placementSimState) selectedAllocs(namespace string, rule *structs.AllocAffinity) ([]*structs.Allocation, error) {
+	var stored []*structs.Allocation
+	var err error
+	if base, ok := s.PlacementState.(selectedAllocsReader); ok {
+		stored, err = base.selectedAllocs(namespace, rule)
+	} else if stored, err = liveAllocs(s.PlacementState, namespace); err == nil {
+		stored = selectAllocs(stored, rule)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.overlay(stored, func(a *structs.Allocation) bool {
+		return a.Namespace == namespace && !a.TerminalStatus() && ruleSelects(rule, a.Job, a.TaskGroup)
 	}), nil
 }
 

@@ -650,6 +650,9 @@ func (r QuotaResources) IsZero() bool {
 // tasks of an allocation.
 type quotaTaskUsage struct {
 	cpu, memory, memoryMax int64
+
+	// cores is set if the CPU is that of reserved cores.
+	cores bool
 }
 
 // newQuotaTaskUsage returns the usage of a task, each value within the limits
@@ -681,10 +684,15 @@ func (u *quotaTaskUsage) maxWith(o quotaTaskUsage) {
 // aggregateQuotaTaskUsage sums the usage of the tasks of an allocation taking
 // the task lifecycle into account the same way the scheduler does for node
 // fit: ephemeral prestart and poststop tasks don't run at the same time as
-// the main tasks. Poststart tasks are counted as main tasks.
+// the main tasks. Poststart tasks are counted as main tasks. Reserved cores are
+// held for the whole life of the allocation, so their CPU counts in every phase.
 func aggregateQuotaTaskUsage(tasks map[string]quotaTaskUsage, lifecycles map[string]*TaskLifecycleConfig) quotaTaskUsage {
 	var sidecar, ephemeral, main, poststop quotaTaskUsage
 	for name, u := range tasks {
+		if u.cores {
+			sidecar.cpu += u.cpu
+			u.cpu = 0
+		}
 		lc := lifecycles[name]
 		switch {
 		case lc == nil:
@@ -721,7 +729,9 @@ func AllocQuotaResources(alloc *Allocation) QuotaResources {
 			if tr == nil {
 				continue
 			}
-			tasks[name] = newQuotaTaskUsage(tr.Cpu.CpuShares, tr.Memory.MemoryMB, tr.Memory.MemoryMaxMB)
+			u := newQuotaTaskUsage(tr.Cpu.CpuShares, tr.Memory.MemoryMB, tr.Memory.MemoryMaxMB)
+			u.cores = len(tr.Cpu.ReservedCores) > 0
+			tasks[name] = u
 		}
 		total = aggregateQuotaTaskUsage(tasks, ar.TaskLifecycles)
 	} else {
@@ -793,7 +803,9 @@ func TaskGroupQuotaResources(tg *TaskGroup, sharesPerCore int64) QuotaResources 
 		if r.Cores > 0 {
 			cpu = boundResource(int64(r.Cores), MaxTaskCores) * boundResource(sharesPerCore, MaxTaskCPU)
 		}
-		tasks[task.Name] = newQuotaTaskUsage(cpu, int64(r.MemoryMB), int64(r.MemoryMaxMB))
+		u := newQuotaTaskUsage(cpu, int64(r.MemoryMB), int64(r.MemoryMaxMB))
+		u.cores = r.Cores > 0
+		tasks[task.Name] = u
 		lifecycles[task.Name] = task.Lifecycle
 	}
 	total := aggregateQuotaTaskUsage(tasks, lifecycles)

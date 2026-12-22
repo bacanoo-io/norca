@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -3146,6 +3147,91 @@ func TestCheckAttributeConstraint(t *testing.T) {
 		_, ctx := testContext(t)
 		if res := checkAttributeConstraint(ctx, tc.op, tc.lVal, tc.rVal, tc.lVal != nil, tc.rVal != nil); res != tc.result {
 			t.Fatalf("TC: %#v, Result: %v", tc, res)
+		}
+	}
+}
+
+// TestDistinctPropertyIterator_JobOfAnotherVersion: the scheduler places a job of an
+// earlier version among those of the current one, and goes back. Only the constraints
+// of the version that is set hold.
+func TestDistinctPropertyIterator_JobOfAnotherVersion(t *testing.T) {
+	ci.Parallel(t)
+
+	distinct := func(target string) []*structs.Constraint {
+		return []*structs.Constraint{{Operand: structs.ConstraintDistinctProperty, LTarget: target}}
+	}
+	for _, onJob := range []bool{true, false} {
+		store, ctx := testContext(t)
+		node := mock.Node()
+		node.Meta["rack"] = "r1"
+		must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 100, node))
+		old := affinityJob("web", 2)
+		old.Constraints = nil
+		current := old.Copy()
+		current.Version++
+		if onJob {
+			old.Constraints = distinct("${meta.rack}")
+		} else {
+			old.TaskGroups[0].Constraints = distinct("${meta.rack}")
+		}
+		runs := affinityAlloc(current, node, 0, 100)
+		must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 101, []*structs.Allocation{runs}))
+
+		iter := NewDistinctPropertyIterator(ctx, NewStaticIterator(ctx, []*structs.Node{node}))
+		for _, step := range []struct {
+			job  *structs.Job
+			want int
+		}{{current, 1}, {old, 0}, {current, 1}, {old, 0}} {
+			iter.SetJob(step.job)
+			iter.SetTaskGroup(step.job.TaskGroups[0])
+			iter.Reset()
+			must.Len(t, step.want, collectFeasible(iter), must.Sprintf("version %d, on the job: %v", step.job.Version, onJob))
+		}
+	}
+}
+
+// TestStack_HeldDevicesSayNothingOfTheClass: an update in place keeps the devices of
+// its allocation, also on a node that does not report them any more. That holds for
+// this allocation, not for the class of the node, and does not depend on what is known
+// of the class.
+func TestStack_HeldDevicesSayNothingOfTheClass(t *testing.T) {
+	ci.Parallel(t)
+	node := mock.Node() // without a device
+	must.NoError(t, node.ComputeClass())
+	for _, system := range []bool{false, true} {
+		for _, heldFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("system %v, held first %v", system, heldFirst), func(t *testing.T) {
+				h := NewHarness(t)
+				must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+				job := mock.Job()
+				job.Constraints = nil
+				tg := job.TaskGroups[0]
+				tg.Networks, tg.Constraints = nil, nil
+				tg.Tasks[0].Resources = &structs.Resources{CPU: 100, MemoryMB: 64, Devices: []*structs.RequestedDevice{{Name: "gpu", Count: 1}}}
+				alloc := gpuAlloc(node, 50, "gpu-0")
+				alloc.Job, alloc.JobID = job, job.ID
+				alloc.AllocatedResources.Shared.DiskMB = int64(tg.EphemeralDisk.SizeMB)
+
+				ctx := NewEvalContext(nil, h.State, &structs.Plan{EvalID: uuid.Generate()}, testlog.HCLogger(t))
+				var stack Stack = NewGenericStack(false, ctx)
+				if system {
+					stack = NewSystemStack(false, ctx)
+				}
+				stack.SetJob(job)
+				held := func() {
+					stack.SetNodes([]*structs.Node{node})
+					must.NotNil(t, stack.Select(tg, &SelectOptions{Update: alloc}))
+				}
+				if heldFirst {
+					held()
+					must.Eq(t, EvalComputedClassUnknown, ctx.Eligibility().TaskGroupStatus(tg.Name, node.ComputedClass))
+				}
+				stack.SetNodes([]*structs.Node{node})
+				must.Nil(t, stack.Select(tg, &SelectOptions{}))
+				must.Eq(t, EvalComputedClassIneligible, ctx.Eligibility().TaskGroupStatus(tg.Name, node.ComputedClass))
+				held()
+				must.Eq(t, EvalComputedClassIneligible, ctx.Eligibility().TaskGroupStatus(tg.Name, node.ComputedClass))
+			})
 		}
 	}
 }

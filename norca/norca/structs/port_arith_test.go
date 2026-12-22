@@ -62,7 +62,6 @@ func TestParsePortRanges_Table(t *testing.T) {
 
 func TestParsePortRanges_ReversedMessage(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-017: the message of a reversed range says the opposite")
 
 	_, err := ParsePortRanges("8-7")
 	must.ErrorContains(t, err, "starting value (8) greater than ending (7)")
@@ -213,7 +212,6 @@ func TestNetworkIndex_NoLeak(t *testing.T) {
 // ports, 1000 picks miss one with a chance of 2^-999.
 func TestDynamicPorts_SameRange(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-013: the random search never offers the last port of the range")
 
 	seen := map[int]bool{}
 	for range 1000 {
@@ -228,7 +226,6 @@ func TestDynamicPorts_SameRange(t *testing.T) {
 // match the same address, a static port can be given on one of them only.
 func TestNetworkIndex_AssignPorts_OneAddressTwoNetworks(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-004: one offer holds the same port of the same address twice")
 
 	n := sumNode()
 	n.NodeResources.NodeNetworks[0].Addresses = []NodeNetworkAddress{
@@ -241,9 +238,33 @@ func TestNetworkIndex_AssignPorts_OneAddressTwoNetworks(t *testing.T) {
 	must.Error(t, err, must.Sprintf("offer %v", offer))
 }
 
+// TestNetworkIndex_AssignPorts_OrderOfPorts: a network with one address and one with
+// that address and another have room for the same static port on both. The order of
+// the ports in the job does not matter, and it is the order of the offer.
+func TestNetworkIndex_AssignPorts_OrderOfPorts(t *testing.T) {
+	ci.Parallel(t)
+
+	n := sumNode()
+	n.NodeResources.NodeNetworks[0].Addresses = []NodeNetworkAddress{
+		{Alias: "default", Address: "10.0.0.1"}, {Alias: "public", Address: "10.0.0.1"}, {Alias: "public", Address: "10.0.0.2"}}
+	one := Port{Label: "one", Value: 8080, HostNetwork: "default"}
+	two := Port{Label: "two", Value: 8080, HostNetwork: "public"}
+	ips := map[string]string{"one": "10.0.0.1", "two": "10.0.0.2"}
+	for _, ports := range [][]Port{{one, two}, {two, one}} {
+		idx := NewNetworkIndex()
+		must.NoError(t, idx.SetNode(n))
+		offer, err := idx.AssignPorts(&NetworkResource{ReservedPorts: ports, DynamicPorts: []Port{{Label: "dyn", HostNetwork: "default"}}})
+		must.NoError(t, err, must.Sprintf("%s first", ports[0].Label))
+		must.Len(t, 3, offer)
+		for i, port := range ports {
+			must.Eq(t, AllocatedPortMapping{Label: port.Label, Value: 8080, HostIP: ips[port.Label]}, offer[i])
+		}
+		idx.Release()
+	}
+}
+
 func TestTaskGroup_ValidateNetworks_NegativeStaticPort(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-014: a negative static port passes the validation and can never be placed")
 
 	tg := &TaskGroup{Networks: Networks{{ReservedPorts: []Port{{Label: "a", Value: -1}}}}}
 	must.Error(t, tg.validateNetworks())
@@ -253,7 +274,6 @@ func TestTaskGroup_ValidateNetworks_NegativeStaticPort(t *testing.T) {
 // SetNode and Release can be repeated, as their comments say.
 func TestNetworkIndex_CopyAndReuse(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-015: Copy shares an empty port map, SetNode adds up, Release keeps the bitmaps")
 
 	idx := NewNetworkIndex()
 	idx.Copy().AddReservedPorts(AllocatedPorts{{Value: 80, HostIP: "a"}})

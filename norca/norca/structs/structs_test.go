@@ -8052,7 +8052,8 @@ func TestAllocatedResources_Comparable_Lifecycles(t *testing.T) {
 	}
 
 	c := ar.Comparable()
-	must.Eq(t, 500, c.Flattened.Cpu.CpuShares)
+	// The cores of init (100) and of main (300) are held throughout: 400 + 200
+	must.Eq(t, 600, c.Flattened.Cpu.CpuShares)
 	must.Eq(t, 384, c.Flattened.Memory.MemoryMB)
 	must.SliceContainsAll(t, []uint16{0, 1, 2, 3}, c.Flattened.Cpu.ReservedCores)
 }

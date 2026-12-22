@@ -5,6 +5,7 @@
 package norca
 
 import (
+	"slices"
 	"sync"
 	"time"
 
@@ -79,6 +80,11 @@ type BlockedEvals struct {
 	// by their AllocAffinityFirst and namespace.
 	separateRules map[blockedWait]map[string]struct{}
 
+	// nodeIndexes maps computed node classes to the index of the last change of
+	// a node of the class (Norca): an allocation that ended is none, and an
+	// evaluation that found too few devices on the nodes does not wait for it.
+	nodeIndexes map[string]uint64
+
 	// duplicates is the set of evaluations for jobs that had pre-existing
 	// blocked evaluations. These should be marked as cancelled since only one
 	// blocked eval is needed per job.
@@ -100,6 +106,7 @@ type BlockedEvals struct {
 // capacityUpdate stores unblock data.
 type capacityUpdate struct {
 	computedClass string
+	allocEnded    bool // on a node of the class, which itself did not change
 	quotaChange   string
 	index         uint64
 }
@@ -127,6 +134,7 @@ func NewBlockedEvals(evalBroker *EvalBroker, logger hclog.Logger) *BlockedEvals 
 		waitIndexes:      make(map[blockedWait]uint64),
 		waiting:          make(map[blockedWait]map[string]struct{}),
 		separateRules:    make(map[blockedWait]map[string]struct{}),
+		nodeIndexes:      make(map[string]uint64),
 		capacityChangeCh: make(chan *capacityUpdate, unblockBuffer),
 		duplicateCh:      make(chan struct{}, 1),
 		stopCh:           make(chan struct{}),
@@ -373,6 +381,9 @@ func (b *BlockedEvals) missedUnblock(eval *structs.Evaluation) bool {
 
 		// The evaluation could use the computed node class and the eval was
 		// processed before the last unblock.
+		if slices.Contains(eval.DeviceShortClasses, id) {
+			index = b.nodeIndexes[id]
+		}
 		if elig && eval.SnapshotIndex < index {
 			return true
 		}
@@ -474,6 +485,7 @@ func (b *BlockedEvals) Unblock(computedClass string, index uint64) {
 	// block calls in case the evaluation was in the scheduler when a trigger
 	// occurred.
 	b.unblockIndexes[computedClass] = index
+	b.nodeIndexes[computedClass] = index
 
 	// Capture chan in lock as Flush overwrites it
 	ch := b.capacityChangeCh
@@ -552,6 +564,7 @@ func (b *BlockedEvals) UnblockClassAndQuota(class, quota string, index uint64) {
 	case <-done:
 	case ch <- &capacityUpdate{
 		computedClass: class,
+		allocEnded:    true,
 		quotaChange:   quota,
 		index:         index,
 	}:
@@ -586,12 +599,12 @@ func (b *BlockedEvals) watchCapacity(stopCh <-chan struct{}, changeCh <-chan *ca
 		case <-stopCh:
 			return
 		case update := <-changeCh:
-			b.unblock(update.computedClass, update.quotaChange, update.index)
+			b.unblock(update.computedClass, update.quotaChange, update.allocEnded)
 		}
 	}
 }
 
-func (b *BlockedEvals) unblock(computedClass, quota string, index uint64) {
+func (b *BlockedEvals) unblock(computedClass, quota string, allocEnded bool) {
 	b.l.Lock()
 	defer b.l.Unlock()
 
@@ -645,6 +658,11 @@ func (b *BlockedEvals) unblock(computedClass, quota string, index uint64) {
 		if elig, ok := wrapped.eval.ClassEligibility[computedClass]; ok && !elig && !quotaFreed {
 			// Can skip because the eval has explicitly marked the node class
 			// as ineligible.
+			continue
+		}
+		if allocEnded && wrapped.eval.QuotaLimitReached == "" &&
+			slices.Contains(wrapped.eval.DeviceShortClasses, computedClass) {
+			// The nodes of the class have too few devices, in use or not
 			continue
 		}
 
@@ -741,6 +759,7 @@ func (b *BlockedEvals) Flush() {
 	b.waitIndexes = make(map[blockedWait]uint64)
 	b.waiting = make(map[blockedWait]map[string]struct{})
 	b.separateRules = make(map[blockedWait]map[string]struct{})
+	b.nodeIndexes = make(map[string]uint64)
 	b.timetable = nil
 	b.duplicates = nil
 	b.capacityChangeCh = make(chan *capacityUpdate, unblockBuffer)
@@ -751,14 +770,14 @@ func (b *BlockedEvals) Flush() {
 
 // Evals returns the blocked evaluations that wait for capacity: those
 // captured by a computed node class and those that escaped it, without the
-// system evaluations (they wait for a node, not for more nodes).
+// system and sysbatch evaluations (they wait for a node, not for more nodes).
 func (b *BlockedEvals) Evals() []*structs.Evaluation {
 	b.l.RLock()
 	defer b.l.RUnlock()
 	out := make([]*structs.Evaluation, 0, len(b.captured)+len(b.escaped))
 	for _, group := range []map[string]wrappedEval{b.captured, b.escaped} {
 		for _, w := range group {
-			if w.eval.Type != structs.JobTypeSystem {
+			if w.eval.Type != structs.JobTypeSystem && w.eval.Type != structs.JobTypeSysBatch {
 				out = append(out, w.eval)
 			}
 		}
@@ -857,6 +876,11 @@ func (b *BlockedEvals) pruneUnblockIndexes(cutoff time.Time) {
 	for wait, index := range b.waitIndexes {
 		if index < oldThreshold {
 			delete(b.waitIndexes, wait)
+		}
+	}
+	for class, index := range b.nodeIndexes {
+		if index < oldThreshold {
+			delete(b.nodeIndexes, class)
 		}
 	}
 }

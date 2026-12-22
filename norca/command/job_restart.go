@@ -621,6 +621,10 @@ func (c *JobRestartCommand) parseAndValidate(args []string) (int, error) {
 // filterAllocs returns a slice of the allocations that should be restarted.
 func (c *JobRestartCommand) filterAllocs(stubs []AllocationListStubWithJob) []AllocationListStubWithJob {
 	result := []AllocationListStubWithJob{}
+	byID := make(map[string]AllocationListStubWithJob, len(stubs))
+	for _, stub := range stubs {
+		byID[stub.ID] = stub
+	}
 	for _, stub := range stubs {
 		shortAllocID := limit(stub.ID, c.length)
 
@@ -639,7 +643,7 @@ func (c *JobRestartCommand) filterAllocs(stubs []AllocationListStubWithJob) []Al
 		}
 
 		// Skip allocations that have already been replaced.
-		if stub.NextAllocation != "" {
+		if stub.isReplaced(byID) {
 			if c.verbose {
 				c.Ui.Output(c.Colorize().Color(fmt.Sprintf(
 					"[dark_gray]    %s: Skipping allocation %q because it has already been replaced by %q[reset]",
@@ -966,7 +970,11 @@ func (c *JobRestartCommand) stopAlloc(alloc AllocationListStubWithJob) error {
 
 	// Pass the LastIndex from the Stop() call to only monitor data that was
 	// created after the Stop() call.
-	go c.monitorPlacementFailures(ctx, alloc, resp.LastIndex, errCh)
+	if restartJobType(alloc.Job) == api.JobTypeSystem {
+		go c.monitorSystemPlacement(ctx, alloc, errCh)
+	} else {
+		go c.monitorPlacementFailures(ctx, alloc, resp.LastIndex, errCh)
+	}
 	go c.monitorReplacementAlloc(ctx, alloc, errCh)
 
 	// This process may take a while, so ping user from time to time to
@@ -1040,6 +1048,106 @@ func (c *JobRestartCommand) monitorPlacementFailures(
 	}
 }
 
+// monitorSystemPlacement searches for the reason why the allocation of a system job
+// is not replaced. The evaluations of such a job may have a failed placement that is
+// that of another node, and none can place the replacement while the stopped
+// allocation still has its ports or devices. So the one that counts starts after the
+// client reported the end of the allocation.
+//
+// Returns an error in errCh if anything goes wrong or if that evaluation has placement
+// failures for the allocation task group and did not replace the allocation.
+func (c *JobRestartCommand) monitorSystemPlacement(
+	ctx context.Context,
+	alloc AllocationListStubWithJob,
+	errCh chan<- error,
+) {
+	fail := func(what string, err error) {
+		if ctx.Err() == nil {
+			errCh <- fmt.Errorf("Failed to %s: %w", what, err)
+		}
+	}
+
+	// replaced waits for the allocation to be replaced or to end on its client
+	q := (&api.QueryOptions{}).WithContext(ctx)
+	replaced := func() (bool, error) {
+		for {
+			stopped, qm, err := c.client.Allocations().Info(alloc.ID, q)
+			if err != nil {
+				return false, err
+			}
+			if alloc.newReplacement(stopped) {
+				return true, nil
+			}
+			switch stopped.ClientStatus {
+			case api.AllocClientStatusComplete, api.AllocClientStatusFailed, api.AllocClientStatusLost:
+				q.WaitIndex = 0
+				return false, nil
+			}
+			q.WaitIndex = qm.LastIndex
+		}
+	}
+
+	retrieve := fmt.Sprintf("retrieve allocation %q", limit(alloc.ID, c.length))
+	for {
+		if done, err := replaced(); err != nil {
+			fail(retrieve, err)
+			return
+		} else if done {
+			return
+		}
+
+		eval, err := c.evaluateSystemJob(ctx, *alloc.Job.ID)
+		if err != nil {
+			fail("evaluate job", err)
+			return
+		}
+		if eval.Status == api.EvalStatusComplete {
+			if done, err := replaced(); err != nil {
+				fail(retrieve, err)
+				return
+			} else if done {
+				return
+			}
+			if failures := eval.FailedTGAllocs[alloc.TaskGroup]; failures != nil {
+				errCh <- ErrJobRestartPlacementFailure{
+					EvalID:    limit(eval.ID, c.length),
+					TaskGroup: alloc.TaskGroup,
+					Failures:  failures,
+				}
+				return
+			}
+			// The node takes no work now. The next failure is that of the
+			// allocation, which has ended.
+			c.monitorPlacementFailures(ctx, alloc, eval.ModifyIndex, errCh)
+			return
+		}
+
+		// The evaluation gave way to a newer one, or gave up
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// evaluateSystemJob evaluates the job and returns the evaluation when it is finished.
+func (c *JobRestartCommand) evaluateSystemJob(ctx context.Context, jobID string) (*api.Evaluation, error) {
+	opts := api.EvalOptions{ForceReschedule: true}
+	evalID, _, err := c.client.Jobs().EvaluateWithOpts(jobID, opts, (&api.WriteOptions{}).WithContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	q := (&api.QueryOptions{}).WithContext(ctx)
+	for {
+		eval, qm, err := c.client.Evaluations().Info(evalID, q)
+		if err != nil || eval.Status != api.EvalStatusPending {
+			return eval, err
+		}
+		q.WaitIndex = qm.LastIndex
+	}
+}
+
 // monitorReplacementAlloc waits for the allocation to have a follow-up
 // placement and for the new allocation be running.
 //
@@ -1068,7 +1176,7 @@ func (c *JobRestartCommand) monitorReplacementAlloc(
 		// Follow replacement allocations. We expect the original allocation to
 		// be replaced, but the replacements may be themselves replaced in
 		// cases such as the allocation failing.
-		if alloc.NextAllocation != "" {
+		if allocStub.newReplacement(alloc) {
 			c.Ui.Output(fmt.Sprintf(
 				"    %s: Allocation %q replaced by %[3]q, waiting for %[3]q to start running",
 				formatTime(time.Now()),
@@ -1179,6 +1287,37 @@ func (c *JobRestartCommand) errorFormat(indent int) func([]error) string {
 type AllocationListStubWithJob struct {
 	*api.AllocationListStub
 	Job *api.Job
+}
+
+// isReplaced returns true if another allocation has the place of this one; stubs are
+// all allocations of the job. An allocation whose client was away and came back runs on,
+// and still names the replacement of that time, which was stopped.
+func (a *AllocationListStubWithJob) isReplaced(stubs map[string]AllocationListStubWithJob) bool {
+	if a.NextAllocation == "" {
+		return false
+	}
+	if !a.runsOn() {
+		return true
+	}
+	next, ok := stubs[a.NextAllocation]
+	for ok && next.DesiredStatus != api.AllocDesiredStatusRun {
+		next, ok = stubs[next.NextAllocation]
+	}
+	return ok
+}
+
+// runsOn returns true if the allocation runs and is not stopped.
+func (a *AllocationListStubWithJob) runsOn() bool {
+	return a.DesiredStatus == api.AllocDesiredStatusRun && a.ClientStatus == api.AllocClientStatusRunning
+}
+
+// newReplacement returns true if the current state of this allocation, or of one that
+// followed it, names its replacement. What this one named while it still ran is not that.
+func (a *AllocationListStubWithJob) newReplacement(current *api.Allocation) bool {
+	if current.ID == a.ID && a.runsOn() && current.NextAllocation == a.NextAllocation {
+		return false
+	}
+	return current.NextAllocation != ""
 }
 
 // HasTask returns true if the allocation has the given task in the specific

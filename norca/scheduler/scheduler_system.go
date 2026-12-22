@@ -7,6 +7,8 @@ package scheduler
 import (
 	"fmt"
 	"runtime/debug"
+	"slices"
+	"strings"
 
 	"github.com/bacanoo-io/norca/norca/helper/telemetry"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
@@ -366,6 +368,60 @@ func mergeNodeFiltered(acc, curr *structs.AllocMetric) *structs.AllocMetric {
 	return acc
 }
 
+// refusedForNow returns whether a node was filtered out for something that is not a
+// property of the node and ends without a change of it: a quota that is used up, or a
+// neighbour that is there or missing. The job waits for such a node, as for a full one,
+// but not for a node without the scope of the rule.
+func refusedForNow(metric *structs.AllocMetric) bool {
+	if len(metric.QuotaExhausted) > 0 {
+		return true
+	}
+	for reason := range metric.ConstraintFiltered {
+		if strings.HasSuffix(reason, allocAffinityNoScope) {
+			continue
+		}
+		if strings.HasPrefix(reason, structs.AllocAffinityKindSeparate+" {") ||
+			strings.HasPrefix(reason, structs.AllocAffinityKindColocate+" {") {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeNodeExhausted adds the failure on one more node to that of a task group.
+func mergeNodeExhausted(acc, curr *structs.AllocMetric) {
+	*acc = *mergeNodeFiltered(acc, curr)
+	acc.NodesExhausted += curr.NodesExhausted
+	for k, v := range curr.ClassExhausted {
+		if acc.ClassExhausted == nil {
+			acc.ClassExhausted = make(map[string]int)
+		}
+		acc.ClassExhausted[k] += v
+	}
+	for k, v := range curr.DimensionExhausted {
+		if acc.DimensionExhausted == nil {
+			acc.DimensionExhausted = make(map[string]int)
+		}
+		acc.DimensionExhausted[k] += v
+	}
+	for _, dimension := range curr.QuotaExhausted {
+		if !slices.Contains(acc.QuotaExhausted, dimension) {
+			acc.QuotaExhausted = append(acc.QuotaExhausted, dimension)
+		}
+	}
+	for task, short := range curr.ResourcesExhausted {
+		if acc.ResourcesExhausted == nil {
+			acc.ResourcesExhausted = make(map[string]*structs.Resources)
+		}
+		sum := &structs.Resources{CPU: short.CPU, MemoryMB: short.MemoryMB}
+		if before := acc.ResourcesExhausted[task]; before != nil {
+			sum.CPU += before.CPU
+			sum.MemoryMB += before.MemoryMB
+		}
+		acc.ResourcesExhausted[task] = sum
+	}
+}
+
 // computePlacements computes placements for allocations
 func (s *SystemScheduler) computePlacements(place []allocTuple) error {
 	nodeByID := make(map[string]*structs.Node, len(s.nodes))
@@ -379,6 +435,9 @@ func (s *SystemScheduler) computePlacements(place []allocTuple) error {
 	// one scheduler.select span per task group (Norca)
 	selects := newSelectSpans(s.computeTracer)
 	defer selects.end()
+
+	// the first node that could take an allocation later, but not now
+	var waitsFor *structs.Node
 
 	nodes := make([]*structs.Node, 1)
 	for _, missing := range place {
@@ -404,7 +463,7 @@ func (s *SystemScheduler) computePlacements(place []allocTuple) error {
 			// If this node was filtered because of constraint
 			// mismatches and we couldn't create an allocation then
 			// decrement queuedAllocs for that task group.
-			if s.ctx.metrics.NodesFiltered > 0 {
+			if s.ctx.metrics.NodesFiltered > 0 && !refusedForNow(s.ctx.metrics) {
 				queued := s.queuedAllocs[tgName] - 1
 				s.queuedAllocs[tgName] = queued
 
@@ -438,8 +497,9 @@ func (s *SystemScheduler) computePlacements(place []allocTuple) error {
 
 			// Check if this task group has already failed, reported to the user as a count
 			if metric, ok := s.failedTGAllocs[tgName]; ok {
+				s.ctx.Metrics().ExhaustResources(missing.TaskGroup)
+				mergeNodeExhausted(metric, s.ctx.Metrics())
 				metric.CoalescedFailures += 1
-				metric.ExhaustResources(missing.TaskGroup)
 				selects.failed(tgName)
 				continue
 			}
@@ -461,7 +521,9 @@ func (s *SystemScheduler) computePlacements(place []allocTuple) error {
 
 			// Actual failure to start this task on this candidate node, report it individually
 			s.failedTGAllocs[tgName] = s.ctx.Metrics()
-			s.addBlocked(node)
+			if waitsFor == nil {
+				waitsFor = node
+			}
 			selects.failed(tgName)
 
 			continue
@@ -539,11 +601,17 @@ func (s *SystemScheduler) computePlacements(place []allocTuple) error {
 		selects.placed(tgName)
 	}
 
+	if waitsFor != nil {
+		return s.addBlocked(waitsFor)
+	}
 	return nil
 }
 
-// addBlocked creates a new blocked eval for this job on this node
-// and submit to the planner (worker.go), which keeps the eval for execution later
+// addBlocked creates the blocked eval of this job and submits it to the planner
+// (worker.go), which keeps the eval for execution later. There is one for all the
+// nodes, as the leader tracks one for each job: it is made after the last placement,
+// when it has every failure and the eligibility of every class. The node is the first
+// one that had no room.
 func (s *SystemScheduler) addBlocked(node *structs.Node) error {
 	e := s.ctx.Eligibility()
 	escaped := e.HasEscaped()

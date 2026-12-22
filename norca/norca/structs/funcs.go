@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +41,8 @@ func RemoveAllocs(allocs []*Allocation, remove []*Allocation) []*Allocation {
 	return r
 }
 
+// AllocSubset returns whether subset holds only allocations that are in allocs
+// too, by ID.
 func AllocSubset(allocs []*Allocation, subset []*Allocation) bool {
 	if len(subset) == 0 {
 		return true
@@ -52,6 +55,78 @@ func AllocSubset(allocs []*Allocation, subset []*Allocation) bool {
 
 	for _, alloc := range subset {
 		if _, ok := allocMap[alloc.ID]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// AllocsUseNoMore returns whether none of the updated allocations uses more of
+// its node than the existing one of the same ID: no more CPU, memory and disk, no
+// other cores and devices, and the same networks and ports. When they
+// all do, they fit where the existing ones run.
+func AllocsUseNoMore(existing, updated []*Allocation) bool {
+	byID := make(map[string]*Allocation, len(existing))
+	for _, alloc := range existing {
+		byID[alloc.ID] = alloc
+	}
+	for _, alloc := range updated {
+		before := byID[alloc.ID]
+		if before == nil || !usesNoMore(before.AllocatedResources, alloc.AllocatedResources) {
+			return false
+		}
+	}
+	return true
+}
+
+func usesNoMore(before, after *AllocatedResources) bool {
+	if before == after {
+		return true
+	}
+	if before == nil || after == nil {
+		return false
+	}
+
+	had, uses := before.Comparable(), after.Comparable()
+	if uses.Flattened.Cpu.CpuShares > had.Flattened.Cpu.CpuShares ||
+		uses.Flattened.Memory.MemoryMB > had.Flattened.Memory.MemoryMB ||
+		uses.Shared.DiskMB > had.Shared.DiskMB ||
+		!containsAll(had.Flattened.Cpu.ReservedCores, uses.Flattened.Cpu.ReservedCores) {
+		return false
+	}
+
+	sameNetwork := func(a, b *NetworkResource) bool { return a.Equal(b) }
+	if !before.Shared.Ports.Equal(after.Shared.Ports) ||
+		!slices.EqualFunc(before.Shared.Networks, after.Shared.Networks, sameNetwork) {
+		return false
+	}
+	devices := make(map[DeviceIdTuple][]string)
+	for _, task := range before.Tasks {
+		for _, device := range task.Devices {
+			devices[*device.ID()] = append(devices[*device.ID()], device.DeviceIDs...)
+		}
+	}
+	for name, task := range after.Tasks {
+		var networks Networks
+		if old := before.Tasks[name]; old != nil {
+			networks = old.Networks
+		}
+		if !slices.EqualFunc(networks, task.Networks, sameNetwork) {
+			return false
+		}
+		for _, device := range task.Devices {
+			if !containsAll(devices[*device.ID()], device.DeviceIDs) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// containsAll returns whether all the elements of items are in set.
+func containsAll[T comparable](set, items []T) bool {
+	for _, item := range items {
+		if !slices.Contains(set, item) {
 			return false
 		}
 	}
@@ -143,7 +218,8 @@ func AllocsFit(node *Node, allocs []*Allocation, netIdx *NetworkIndex, checkDevi
 	// Compute the allocs' utilization from zero
 	used := new(ComparableResources)
 
-	reservedCores := map[uint16]struct{}{}
+	reservedCores := map[uint16]bool{} // whether a new allocation has the core
+	var newCores []uint16
 	var coreOverlap bool
 
 	// For each alloc, add the resources
@@ -156,13 +232,18 @@ func AllocsFit(node *Node, allocs []*Allocation, netIdx *NetworkIndex, checkDevi
 		cr := alloc.ComparableResources()
 		used.Add(cr)
 
-		// Adding the comparable resource unions reserved core sets, need to check if reserved cores overlap
+		// Adding the comparable resource unions reserved core sets, need to check if reserved cores overlap.
+		// Two that run with the same core keep running, and must not keep others off the node.
+		isNew := alloc.CreateIndex == 0
 		for _, core := range cr.Flattened.Cpu.ReservedCores {
-			if _, ok := reservedCores[core]; ok {
+			ofNew, taken := reservedCores[core]
+			if taken && (isNew || ofNew) {
 				coreOverlap = true
-			} else {
-				reservedCores[core] = struct{}{}
 			}
+			reservedCores[core] = isNew || ofNew
+		}
+		if isNew {
+			newCores = append(newCores, cr.Flattened.Cpu.ReservedCores...)
 		}
 	}
 
@@ -174,7 +255,11 @@ func AllocsFit(node *Node, allocs []*Allocation, netIdx *NetworkIndex, checkDevi
 	// super set of those that are being allocated
 	available := node.ComparableResources()
 	available.Subtract(node.ComparableReservedResources())
-	if superset, dimension := available.Superset(used); !superset {
+	// A running allocation keeps its cores when the node does not report them any
+	// more. Only a new one, without a create index, needs cores that are there.
+	asked := *used
+	asked.Flattened.Cpu.ReservedCores = newCores
+	if superset, dimension := available.Superset(&asked); !superset {
 		return false, dimension, used, nil
 	}
 
@@ -204,6 +289,13 @@ func AllocsFit(node *Node, allocs []*Allocation, netIdx *NetworkIndex, checkDevi
 		accounter := NewDeviceAccounter(node)
 		if accounter.AddAllocs(allocs) {
 			return false, "device oversubscribed", used, nil
+		}
+		// A device can fail or go away while an allocation has it. A new
+		// allocation must not get such a one.
+		for _, alloc := range allocs {
+			if alloc.CreateIndex == 0 && !alloc.ClientTerminalStatus() && !accounter.HasDevicesOf(alloc) {
+				return false, "device missing or unhealthy", used, nil
+			}
 		}
 	}
 
@@ -561,7 +653,7 @@ func ParsePortRanges(spec string) ([]uint64, error) {
 			}
 
 			if end < start {
-				return nil, fmt.Errorf("invalid range: starting value (%v) less than ending (%v) value", end, start)
+				return nil, fmt.Errorf("invalid range: starting value (%v) greater than ending (%v) value", start, end)
 			}
 
 			// Full range validation is below but prevent creating

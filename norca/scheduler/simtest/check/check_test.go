@@ -201,6 +201,11 @@ func TestOvercommit(t *testing.T) {
 		{name: "lifecycle phase too large", job: plain, wrong: func(w *world) { phases(w, 1001, false) }, want: []string{"P7/cpu"}},
 		// The sidecar of 700 runs beside the poststop task of 1000
 		{name: "lifecycle sidecar", job: plain, wrong: func(w *world) { phases(w, 1000, true) }, want: []string{"P7/cpu"}},
+		// The core of 500 of the prestart task is held beside the poststop task of 600
+		{name: "lifecycle core", job: plain, wrong: func(w *world) {
+			phases(w, 600, false)
+			w.a0.AllocatedResources.Tasks["before"].Cpu = structs.AllocatedCpuResources{CpuShares: 500, ReservedCores: []uint16{0}}
+		}, want: []string{"P7/cpu"}},
 	}, func(w *world) []check.Violation { return check.Overcommit(w.Cluster) })
 }
 
@@ -304,8 +309,41 @@ func TestPlacements(t *testing.T) {
 	}, func(w *world) []check.Violation {
 		before := *w.Cluster
 		before.Allocs = nil
-		return check.Placements(&before, w.Cluster)
+		return check.Placements(&before, w.Cluster, nil)
 	})
+}
+
+// TestPlacements_NeighbourLeaves: a rule holds when an allocation is placed. A
+// neighbour that the same plan stops later was still there.
+func TestPlacements_NeighbourLeaves(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps []string
+		want  []string
+	}{
+		{name: "stopped after the placement", steps: []string{"new", "old"}},
+		{name: "stopped before the placement", steps: []string{"old", "new"}, want: []string{"placement/neighbours"}},
+		{name: "not in the order", steps: []string{"new"}, want: []string{"placement/neighbours"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t, func(j *simtest.JobSpec) {
+				plain(j)
+				j.Groups[0].Colocate = []simtest.RuleSpec{{App: "db"}}
+			})
+			old := w.a1.Copy()
+			old.ID, old.NodeID = "old", w.n0.ID
+			old.JobID, old.Job.ID = "db", "db"
+			old.Job.Meta = map[string]string{"app": "db"}
+			w.a0.ID = "new"
+			before := *w.Cluster
+			before.Allocs = []*structs.Allocation{old}
+			stopped := old.Copy()
+			stopped.DesiredStatus = "stop"
+			after := *w.Cluster
+			after.Allocs = []*structs.Allocation{stopped, w.a0}
+			must.Eq(t, append([]string{}, tc.want...), kinds(check.Placements(&before, &after, tc.steps)))
+		})
+	}
 }
 
 func TestCounts(t *testing.T) {
@@ -369,8 +407,8 @@ func TestSettled(t *testing.T) {
 			}
 		}
 	}
-	block := func(w *world, node string) {
-		w.Evals = append(w.Evals, &structs.Evaluation{ID: "b", Namespace: w.job.Namespace, JobID: w.job.ID, Status: "blocked", NodeID: node})
+	block := func(w *world) {
+		w.Evals = append(w.Evals, &structs.Evaluation{ID: "b", Namespace: w.job.Namespace, JobID: w.job.ID, Status: "blocked"})
 	}
 	full := func(w *world) {
 		w.n1.ReservedResources.Cpu.CpuShares = 950
@@ -378,13 +416,13 @@ func TestSettled(t *testing.T) {
 	runDeliberate(t, []deliberate{
 		{name: "correct"},
 		{name: "missing", wrong: drop, want: []string{"P9/forgotten", "P9/unplaced"}},
-		{name: "missing, fits, somebody waits", wrong: func(w *world) { drop(w); block(w, "") }, want: []string{"P9/unplaced"}},
+		{name: "missing, fits, somebody waits", wrong: func(w *world) { drop(w); block(w) }, want: []string{"P9/unplaced"}},
 		// n0 has the static port in use, n1 is full
 		{name: "missing, no room, nobody waits", wrong: func(w *world) { drop(w); full(w) }, want: []string{"P9/forgotten"}},
-		{name: "missing with a reason", wrong: func(w *world) { drop(w); full(w); block(w, "") }},
+		{name: "missing with a reason", wrong: func(w *world) { drop(w); full(w); block(w) }},
 		{name: "missing because of the quota", wrong: func(w *world) {
 			drop(w)
-			block(w, "")
+			block(w)
 			w.Quotas[0].Limits[0].Allocations = pointer.Of(1)
 		}},
 		{name: "too many", wrong: func(w *world) { w.job.TaskGroups[0].Count = 1 }, want: []string{"P9/index", "P9/over"}},
@@ -393,13 +431,44 @@ func TestSettled(t *testing.T) {
 		{name: "old version", wrong: func(w *world) { old(w, w.a0) }, want: []string{"P9/outdated"}},
 		{name: "node down", wrong: func(w *world) { w.n0.Status = "down" }, want: []string{"P9/node"}},
 		{name: "node drains", wrong: func(w *world) { w.n0.DrainStrategy = &structs.DrainStrategy{} }, want: []string{"P9/node"}},
-		{name: "evaluation left over", wrong: func(w *world) { block(w, ""); w.Evals[0].Status = "pending" }, want: []string{"P9/evaluation"}},
-		{name: "evaluation of a purged job", wrong: func(w *world) { block(w, ""); w.Jobs, w.Allocs = nil, nil }, want: []string{"P9/evaluation"}},
+		{name: "evaluation left over", wrong: func(w *world) { block(w); w.Evals[0].Status = "pending" }, want: []string{"P9/evaluation"}},
+		{name: "evaluation of a purged job", wrong: func(w *world) { block(w); w.Jobs, w.Allocs = nil, nil }, want: []string{"P9/evaluation"}},
 		{name: "system", job: system},
 		{name: "system missing", job: system, wrong: drop, want: []string{"P9/unplaced"}},
 		{name: "system missing, nobody waits", job: system, wrong: func(w *world) { drop(w); full(w) }, want: []string{"P9/forgotten"}},
-		{name: "system missing, waits for another node", job: system, wrong: func(w *world) { drop(w); full(w); block(w, w.n0.ID) }, want: []string{"P9/forgotten"}},
-		{name: "system missing with a reason", job: system, wrong: func(w *world) { drop(w); full(w); block(w, w.n1.ID) }},
+		{name: "system missing, waits for another class", job: system, wrong: func(w *world) {
+			drop(w)
+			full(w)
+			block(w)
+			w.Evals[0].ClassEligibility = map[string]bool{w.n1.ComputedClass: false}
+		}, want: []string{"P9/forgotten"}},
+		{name: "system missing with a reason", job: system, wrong: func(w *world) { drop(w); full(w); block(w) }},
+		{name: "system missing because of the quota", job: system, wrong: func(w *world) {
+			drop(w)
+			block(w)
+			w.Quotas[0].Limits[0].Allocations = pointer.Of(1)
+		}, want: []string{"P9/forgotten"}},
+		{name: "system missing because of the quota, waits for it", job: system, wrong: func(w *world) {
+			drop(w)
+			block(w)
+			w.Evals[0].QuotaLimitReached = w.Namespaces[w.job.Namespace]
+			w.Quotas[0].Limits[0].Allocations = pointer.Of(1)
+		}},
+		{name: "system missing, waits for the quota on a full node of another class", job: system, wrong: func(w *world) {
+			drop(w)
+			full(w)
+			block(w)
+			w.Evals[0].QuotaLimitReached = w.Namespaces[w.job.Namespace]
+			w.Evals[0].ClassEligibility = map[string]bool{w.n1.ComputedClass: false}
+			w.Quotas[0].Limits[0].Allocations = pointer.Of(1)
+		}},
+		{name: "system missing where a rule has no scope", job: func(j *simtest.JobSpec) {
+			system(j)
+			j.Groups[0].Separate = []simtest.RuleSpec{{App: "db", Scope: "${meta.zone}"}}
+		}, wrong: func(w *world) {
+			w.n0.Meta["zone"] = "z1"
+			drop(w)
+		}},
 		{name: "system old version", job: system, wrong: func(w *world) { old(w, w.a0) }, want: []string{"P9/unplaced"}},
 	}, func(w *world) []check.Violation { return check.Settled(w.Cluster) })
 }

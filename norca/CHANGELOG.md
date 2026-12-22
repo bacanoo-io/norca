@@ -98,6 +98,82 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: The score of a node on which allocations are preempted no longer counts what they use. Such a node got a better score by bin packing than an equal one without a preemption.
+
+* scheduler: With preemption, a placement failure names the reason also for the nodes on which no allocation can be stopped for a port or a device. Before, such a node was counted as evaluated only.
+
+* client: The MHz of the cores in `reserved.cores` are reserved with them and are no longer offered to tasks. The larger of them and `reserved.cpu` counts, not the sum, and the node reports it as its reserved CPU. A node with `reserved.cores` offers less than before. What runs there stays, also when it is changed in place, but new work can go elsewhere. The MHz are taken off on every system. Tasks without `cores` are kept off these cores on Linux only. A task that had one of them for itself before keeps it. Only when no other core is left do the tasks without `cores` run on them.
+
+* servers: What a stopped allocation has on its node (CPU, memory, ports, cores, devices) is free for others when its client has reported that it ended. The scheduler counted like that already; the check of the leader counted it as free at the stop, so a new task could be placed on the port or in the memory of one that still ran. A replacement in the same plan waits for the end on the client, as before. A quota is free at the stop, as before.
+
+* metrics: The allocated CPU, memory and disk of the cluster and of a node group count a stopped allocation until its client reports the end, like the scheduler does. Before, it was left out at the stop.
+
+* scheduler: A placement failure names the reason for a node that has no value for the `host_network` of a port, such as `${meta.network}`. Before, only the log of the servers had it.
+
+* scheduler: A change of a job that is made in place, such as its `restart` block, stays in place on a node that has less than its allocations use, or that lost the device or the core of the allocation. Before, the allocation of a `system` job was stopped without a replacement, and a `service` job stayed on its earlier version. The constraints of the job are still checked.
+
+* scheduler: During a deployment that changes the constraints of a job, a lost allocation of the earlier version is replaced on the nodes that the earlier version can use. Before, a node class that the new version cannot use was left out for both. While none of them has room, the evaluation waits for the nodes that any of the waiting versions can use.
+
+* scheduler: A port that is added to `reserved_ports` of a client while an allocation has it no longer stops other work on the node. Before, a change of any other job there that is made in place, such as its `restart` block, stopped the allocation of a `system` job without a replacement, and a `service` job stayed on its earlier version. The same held for two running allocations with one port, one core or one device. New allocations still get none of them.
+
+* autoscaler: A blocked `sysbatch` job no longer asks for more nodes, as a `system` job does not: a new node gets an allocation of its own, and the full nodes stay full. It does not count in the `norca.cluster.blocked_*` metrics any more.
+
+* scheduler: A system or sysbatch job that a required `separate` or `colocate` rule keeps off a node waits for that node: it is placed there when the neighbour has gone or has come. Until then the node counts as a failed placement, with the rule as the reason. So `norca job run` ends with exit code 2, as for a node without room. Before, the node was left out as if a constraint refused it, and the job was not tried again.
+
+* cli: `norca job restart -reschedule` of a system job that cannot run on one of its nodes now goes on when the allocation of another node is replaced. Before, it took the failure of the first node for that of the replacement and stopped. It also waits until the stopped allocation has ended: while that still has its static port or its device, no replacement can be placed.
+
+* cli: `norca job restart` no longer skips a running allocation whose client was away and came back. Before, it took the allocation for replaced. With `-reschedule` it waits for the new replacement, not for the one that was stopped at the return.
+
+* scheduler: A system job with reserved `cores` that a quota keeps off a node waits for the quota, as one without `cores` does. Before, it was shown as complete and was not tried again when the quota had room.
+
+* scheduler: A system or sysbatch job that finds no room on several nodes gets one blocked evaluation, with the failures on all of them. Before, it had one for each task group, with the failure on the first node only, and room on a node could go unnoticed when another group of the job is kept off nodes of the same class by a constraint.
+
+* scheduler: The MHz of reserved cores (`cores`) count for the whole life of an allocation, on the node and in the quota, as the client holds the cores that long. Before, the cores of a `prestart` or `poststop` task could count nothing, and a node or a quota took too much. A group with such tasks can need more room than before
+
+* servers: An allocation with reserved cores is not placed on a node that reports none any more
+
+* scheduler: A task with `cores` gets no core that the client reserves with `reserved.cores`, also when `reservable_cores` names it. Before, such a core was offered again and again, and the node never took a task with `cores`
+
+* client: The error for a port range such as `8-7` names the two values in the right order
+
+* jobs: A negative static port is refused when the job is submitted. Before, the job was accepted and never placed
+
+* scheduler: A task group that asks for the same static port on two host networks with one address waits for a node that can take it. Before, it was placed and refused again and again
+
+* scheduler: The port of a task with its own `network` block is counted when the task group has ports too. Before, two allocations could get the same port of a node
+
+* servers: A new allocation is not placed with a device that became unhealthy or disappeared after the scheduler chose it. The scheduler looks for another device
+
+* scheduler: `colocate`, `separate` and `distinct_property` count an allocation by the job version it runs. Before, the allocations of a purged job, of an earlier registration of a job, and of a version whose group or `meta` had changed since did not count while they still ran, so an allocation could be placed beside one that it must be separate from
+
+* scheduler: Work that waits for a node is tried again when a drain ends or is canceled and the node becomes eligible with it. Before, it waited until another node of the class changed or an allocation on one ended
+
+* scheduler: When a plan is applied in part, the servers check the required `colocate` and `separate` rules again for that part. Before, an allocation could be placed beside one that it must be separate from, because the plan stopped that one on a node that was refused
+
+* scheduler: The `spread` score of a value with a target of 0 percent no longer depends on the nodes looked at before it, or on an earlier placement of the same evaluation
+
+* scheduler: `distinct_property` and `spread` count the allocations of a value right when the same plan stops some and places others there. Before, a plan that replaced several allocations could place more on a value than `distinct_property` allows, and the replacement of a failed allocation or an update in place was counted wrong
+
+* scheduler: A preemption for devices counts an allocation once when several of its tasks use the same device model. Before, one allocation could look like enough devices, and the node was given up
+
+* scheduler: A preemption for a static port looks at the host network of the port. An allocation that cannot be stopped and has the same port number on another host network no longer keeps the job off the node
+
+* scheduler: The servers no longer refuse a plan whose placements a required `colocate` or `separate` rule allowed when they were made. They checked them after all the stops of the plan and in the order of the node IDs, so a rolling update of a group that is colocated with itself, or a group whose neighbour is placed by the same plan, could fail again and again until the evaluation gave up. A replacement of an earlier version of the job is checked with the rules of that version
+
+* scheduler: An update in place leaves the reserved cores (`cores`) of an allocation as they are. Before, the running tasks could change to other cores, and two allocations updated together could get the same core; from then on the servers refused every new allocation on that node.
+
+* scheduler: A job that asks for devices is placed on a node with enough healthy ones, also when other nodes with the same devices have fewer. Before, the first of these nodes that was looked at decided for all nodes of its class, so one broken device in a uniform cluster could keep a job off the others. A waiting job is tried again when a device gets healthy.
+
+* scheduler: The `device` requests of a task group are matched with the devices of a node together. Before, a request such as `gpu` could take the device that another request of the group needed (`nvidia/gpu/t4`), by chance, and the node counted as one without the devices. The same requests on the same node now also get the same devices each time.
+
+* scheduler: A preemption leaves the allocation that a required `colocate` rule of the job needs. Before, it could stop the only neighbour to place the job beside it; the servers refused that plan each time, and the evaluation failed. Now other allocations are stopped, or the job waits for room.
+
+* scheduler: Which allocations a preemption stops no longer depends on chance. Of several that cost the same (priority, resources), the newest one is stopped.
+
+* scheduler: Preemption counts what the other allocations of the same job use on the node. Before, a job with an allocation on a node could ask to stop others there although the rest did not leave enough room. The servers refused that plan each time, so a system job was never placed on such a node.
+
+* scheduler: Looking for allocations to preempt no longer changes the node in the state of the server. With a `bridge` network on the node, the bandwidth and the ports of the allocations it looked at were added to the network of the node each time, also when nothing was preempted: in the API, in snapshots, and different on each server.
+
 * acl: A workload identity can list and read the policies bound to its job.
 
 * acl: Agent endpoints take workload identity tokens.

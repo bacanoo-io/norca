@@ -119,6 +119,7 @@ type Evaluation struct {
 	RelatedEvals         []*EvaluationStub
 	FailedTGAllocs       map[string]*AllocationMetric
 	ClassEligibility     map[string]bool
+	DeviceShortClasses   []string
 	EscapedComputedClass bool
 	QuotaLimitReached    string
 	AnnotatePlan         bool

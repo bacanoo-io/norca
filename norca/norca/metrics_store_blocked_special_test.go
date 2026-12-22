@@ -57,7 +57,7 @@ func TestBlockedDemand_SpecialCases(t *testing.T) {
 		return collectBlocked(snap, s.blockedEvals.Evals())
 	}
 
-	// A stopped job, a purged job, a system evaluation and one that waits
+	// A stopped job, a purged job, evaluations for each node and one that waits
 	// for a quota are not demand.
 	stopped := newJob(func(j *structs.Job) { j.Stop = true })
 	block(stopped, here(), nil)
@@ -67,6 +67,8 @@ func TestBlockedDemand_SpecialCases(t *testing.T) {
 	must.NoError(t, st.DeleteJob(index, purged.Namespace, purged.ID))
 	system := newJob(func(j *structs.Job) { j.Type = structs.JobTypeSystem })
 	block(system, here(), func(e *structs.Evaluation) { e.Type = structs.JobTypeSystem })
+	sysbatch := newJob(func(j *structs.Job) { j.Type = structs.JobTypeSysBatch })
+	block(sysbatch, here(), func(e *structs.Evaluation) { e.Type = structs.JobTypeSysBatch })
 	quota := newJob(nil)
 	atQuota := here()
 	atQuota.QuotaExhausted = []string{"cpu exhausted (1500 > 1000)"}

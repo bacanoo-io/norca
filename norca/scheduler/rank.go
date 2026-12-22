@@ -161,22 +161,83 @@ type BinPackIterator struct {
 	taskGroup              *structs.TaskGroup
 	memoryOversubscription bool
 	scoreFit               func(*structs.Node, *structs.ComparableResources) float64
+
+	// allocAffinity knows the neighbours that must not be preempted. It is nil
+	// without a stack.
+	allocAffinity *allocAffinityTracker
+
+	// update is the allocation that is updated in place (SelectOptions.Update).
+	update *structs.Allocation
+}
+
+// updateInPlace returns the resources of the updated allocation: what the group asks
+// for, with the ports, cores and devices that the allocation has. It returns nil when
+// that is more than it has, by the rule of the plan applier.
+func (iter *BinPackIterator) updateInPlace() *structs.AllocatedResources {
+	if iter.update == nil || iter.update.AllocatedResources == nil {
+		return nil
+	}
+	before := iter.update.AllocatedResources
+	after := &structs.AllocatedResources{
+		Tasks:          make(map[string]*structs.AllocatedTaskResources, len(iter.taskGroup.Tasks)),
+		TaskLifecycles: make(map[string]*structs.TaskLifecycleConfig, len(iter.taskGroup.Tasks)),
+		Shared: structs.AllocatedSharedResources{
+			DiskMB:   int64(iter.taskGroup.EphemeralDisk.SizeMB),
+			Networks: before.Shared.Networks,
+			Ports:    before.Shared.Ports,
+		},
+	}
+	for _, task := range iter.taskGroup.Tasks {
+		has := before.Tasks[task.Name]
+		if has == nil {
+			return nil
+		}
+		resources := iter.askOf(task)
+		resources.Networks, resources.Devices = has.Networks, has.Devices
+		if task.Resources.Cores > 0 {
+			resources.Cpu = has.Cpu
+		}
+		after.Tasks[task.Name] = resources
+		after.TaskLifecycles[task.Name] = task.Lifecycle
+	}
+	updated := &structs.Allocation{ID: iter.update.ID, AllocatedResources: after}
+	if !structs.AllocsUseNoMore([]*structs.Allocation{iter.update}, []*structs.Allocation{updated}) {
+		return nil
+	}
+	return after
+}
+
+// askOf returns the CPU and the memory that a task asks for.
+func (iter *BinPackIterator) askOf(task *structs.Task) *structs.AllocatedTaskResources {
+	resources := &structs.AllocatedTaskResources{
+		Cpu: structs.AllocatedCpuResources{
+			CpuShares: int64(task.Resources.CPU),
+		},
+		Memory: structs.AllocatedMemoryResources{
+			MemoryMB: int64(task.Resources.MemoryMB),
+		},
+	}
+	if iter.memoryOversubscription {
+		resources.Memory.MemoryMaxMB = int64(task.Resources.MemoryMaxMB)
+	}
+	return resources
+}
+
+// score adds the score of the node with the resources in use on it.
+func (iter *BinPackIterator) score(option *RankedNode, util *structs.ComparableResources) {
+	normalizedFit := iter.scoreFit(option.Node, util) / binPackingMaxFitScore
+	option.Scores = append(option.Scores, normalizedFit)
+	iter.ctx.Metrics().ScoreNode(option.Node, "binpack", normalizedFit)
 }
 
 // deviceAllocatorAfterPreemption returns a device allocator of node for a
 // task group that preempted allocations to get devices (Norca). It counts the
-// devices of the allocations left in proposed, the devices offered to the
-// tasks of the group already in total, and the devices offered to the current
-// task, so a later request of the group gets none of them again.
+// devices of the allocations left in proposed and the devices offered to the
+// group so far, so a later request of the group gets none of them again.
 func deviceAllocatorAfterPreemption(ctx Context, node *structs.Node, proposed []*structs.Allocation,
-	total *structs.AllocatedResources, offered []*structs.AllocatedDeviceResource) *deviceAllocator {
+	offered []*structs.AllocatedDeviceResource) *deviceAllocator {
 	devAllocator := newDeviceAllocator(ctx, node)
 	devAllocator.AddAllocs(proposed)
-	for _, tr := range total.Tasks {
-		for _, device := range tr.Devices {
-			devAllocator.AddReserved(device)
-		}
-	}
 	for _, device := range offered {
 		devAllocator.AddReserved(device)
 	}
@@ -238,10 +299,22 @@ OUTER:
 			continue
 		}
 
+		// What is updated in place and uses no more than before fits where it
+		// runs, also on a node that has less by now
+		if resources := iter.updateInPlace(); resources != nil {
+			for _, task := range iter.taskGroup.Tasks {
+				option.SetTaskResources(task, resources.Tasks[task.Name])
+			}
+			_, _, util, _ := structs.AllocsFit(option.Node,
+				append(proposed, &structs.Allocation{AllocatedResources: resources}), nil, false)
+			iter.score(option, util)
+			return option
+		}
+
 		// Index the existing network usage.
-		// This should never collide, since it represents the current state of
-		// the node. If it does collide though, it means we found a bug! So
-		// collect as much information as possible.
+		// This should never collide: what runs does not count, and the ones of
+		// this plan got free ports. If it does collide though, it means we found
+		// a bug! So collect as much information as possible.
 		netIdx := structs.NewNetworkIndex()
 		if err := netIdx.SetNode(option.Node); err != nil {
 			iter.ctx.SendEvent(&PortCollisionEvent{
@@ -267,9 +340,9 @@ OUTER:
 			continue
 		}
 
-		// Create a device allocator
-		devAllocator := newDeviceAllocator(iter.ctx, option.Node)
-		devAllocator.AddAllocs(proposed)
+		// The devices for the requests of the group, in the order of the tasks.
+		// They are assigned together, at the first task that asks for some.
+		var deviceOffers []deviceOffer
 
 		// Track the affinities of the devices
 		totalDeviceAffinityWeight := 0.0
@@ -291,6 +364,11 @@ OUTER:
 		// Initialize preemptor with node
 		preemptor := NewPreemptor(iter.priority, iter.ctx, &iter.jobId)
 		preemptor.SetNode(option.Node)
+		if iter.allocAffinity != nil {
+			preemptor.neighbours = func(victims []*structs.Allocation) []*structs.Allocation {
+				return iter.allocAffinity.neededNeighbours(option.Node, victims)
+			}
+		}
 
 		// Count the number of existing preemptions
 		allPreemptions := iter.ctx.Plan().NodePreemptions
@@ -309,6 +387,7 @@ OUTER:
 						ask.DynamicPorts[i].HostNetwork = hostNetworkValue
 					} else {
 						iter.ctx.Logger().Named("binpack").Error("invalid template for host network in port", "host_network", port.HostNetwork, "port", port.Label)
+						iter.ctx.Metrics().ExhaustedNode(option.Node, "network: no value for host network "+port.HostNetwork)
 						netIdx.Release()
 						continue OUTER
 					}
@@ -320,6 +399,7 @@ OUTER:
 						ask.ReservedPorts[i].HostNetwork = hostNetworkValue
 					} else {
 						iter.ctx.Logger().Named("binpack").Error("invalid template for host network in port", "host_network", port.HostNetwork, "port", port.Label)
+						iter.ctx.Metrics().ExhaustedNode(option.Node, "network: no value for host network "+port.HostNetwork)
 						netIdx.Release()
 						continue OUTER
 					}
@@ -336,11 +416,13 @@ OUTER:
 				}
 
 				// Look for preemptible allocations to satisfy the network resource for this task
-				preemptor.SetCandidates(proposed)
-
-				netPreemptions := preemptor.PreemptForNetwork(ask, netIdx)
+				refused := err
+				netPreemptions := preemptor.choose(proposed, func() []*structs.Allocation {
+					return preemptor.PreemptForNetwork(ask, netIdx)
+				})
 				if netPreemptions == nil {
 					iter.ctx.Logger().Named("binpack").Debug("preemption not possible ", "network_resource", ask)
+					iter.ctx.Metrics().ExhaustedNode(option.Node, fmt.Sprintf("network: %s", refused))
 					netIdx.Release()
 					continue OUTER
 				}
@@ -358,6 +440,7 @@ OUTER:
 				offer, err = netIdx.AssignPorts(ask)
 				if err != nil {
 					iter.ctx.Logger().Named("binpack").Debug("unexpected error, unable to create network offer after considering preemption", "error", err)
+					iter.ctx.Metrics().ExhaustedNode(option.Node, fmt.Sprintf("network: %s", refused))
 					netIdx.Release()
 					continue OUTER
 				}
@@ -380,17 +463,7 @@ OUTER:
 
 		for _, task := range iter.taskGroup.Tasks {
 			// Allocate the resources
-			taskResources := &structs.AllocatedTaskResources{
-				Cpu: structs.AllocatedCpuResources{
-					CpuShares: int64(task.Resources.CPU),
-				},
-				Memory: structs.AllocatedMemoryResources{
-					MemoryMB: int64(task.Resources.MemoryMB),
-				},
-			}
-			if iter.memoryOversubscription {
-				taskResources.Memory.MemoryMaxMB = int64(task.Resources.MemoryMaxMB)
-			}
+			taskResources := iter.askOf(task)
 
 			// Check if we need a network resource
 			if len(task.Resources.Networks) > 0 {
@@ -406,11 +479,13 @@ OUTER:
 					}
 
 					// Look for preemptible allocations to satisfy the network resource for this task
-					preemptor.SetCandidates(proposed)
-
-					netPreemptions := preemptor.PreemptForNetwork(ask, netIdx)
+					refused := err
+					netPreemptions := preemptor.choose(proposed, func() []*structs.Allocation {
+						return preemptor.PreemptForNetwork(ask, netIdx)
+					})
 					if netPreemptions == nil {
 						iter.ctx.Logger().Named("binpack").Debug("preemption not possible ", "network_resource", ask)
+						iter.ctx.Metrics().ExhaustedNode(option.Node, fmt.Sprintf("network: %s", refused))
 						netIdx.Release()
 						continue OUTER
 					}
@@ -428,6 +503,7 @@ OUTER:
 					offer, err = netIdx.AssignTaskNetwork(ask)
 					if offer == nil {
 						iter.ctx.Logger().Named("binpack").Debug("unexpected error, unable to create network offer after considering preemption", "error", err)
+						iter.ctx.Metrics().ExhaustedNode(option.Node, fmt.Sprintf("network: %s", refused))
 						netIdx.Release()
 						continue OUTER
 					}
@@ -440,56 +516,29 @@ OUTER:
 			}
 
 			// Check if we need to assign devices
+			if len(task.Resources.Devices) > 0 && deviceOffers == nil {
+				offers, victims, err := iter.groupDevices(option.Node, preemptor, proposed)
+				if err != nil {
+					iter.ctx.Metrics().ExhaustedNode(option.Node, fmt.Sprintf("devices: %s", err))
+					netIdx.Release()
+					continue OUTER
+				}
+				deviceOffers = offers
+				allocsToPreempt = append(allocsToPreempt, victims...)
+				proposed = structs.RemoveAllocs(proposed, victims)
+			}
 			for _, req := range task.Resources.Devices {
-				offers, sumAffinities, err := devAllocator.AssignDevices(req)
-				if offers == nil {
-					// If eviction is not enabled, mark this node as exhausted and continue
-					if !iter.evict {
-						iter.ctx.Metrics().ExhaustedNode(option.Node, fmt.Sprintf("devices: %s", err))
-						continue OUTER
-					}
-
-					// Attempt preemption
-					preemptor.SetCandidates(proposed)
-					devicePreemptions := preemptor.PreemptForDevice(req, devAllocator)
-
-					if devicePreemptions == nil {
-						iter.ctx.Logger().Named("binpack").Debug("preemption not possible", "requested_device", req)
-						netIdx.Release()
-						continue OUTER
-					}
-					allocsToPreempt = append(allocsToPreempt, devicePreemptions...)
-
-					// First subtract out preempted allocations
-					proposed = structs.RemoveAllocs(proposed, allocsToPreempt)
-
-					// Reset the device allocator with new set of proposed
-					// allocs. (Norca) It replaces the allocator of the
-					// node for the rest of the group, and keeps the
-					// devices offered so far.
-					devAllocator = deviceAllocatorAfterPreemption(iter.ctx, option.Node,
-						proposed, total, taskResources.Devices)
-
-					// Try offer again
-					offers, sumAffinities, err = devAllocator.AssignDevices(req)
-					if offers == nil {
-						iter.ctx.Logger().Named("binpack").Debug("unexpected error, unable to create device offer after considering preemption", "error", err)
-						continue OUTER
-					}
-				}
-
 				// Store the resources: one per device model used
-				for _, offer := range offers {
-					devAllocator.AddReserved(offer)
-				}
-				taskResources.Devices = append(taskResources.Devices, offers...)
+				offer := deviceOffers[0]
+				deviceOffers = deviceOffers[1:]
+				taskResources.Devices = append(taskResources.Devices, offer.devices...)
 
 				// Add the scores
 				if len(req.Affinities) != 0 {
 					for _, a := range req.Affinities {
 						totalDeviceAffinityWeight += math.Abs(float64(a.Weight))
 					}
-					sumMatchingAffinities += sumAffinities
+					sumMatchingAffinities += offer.matchedWeights
 				}
 			}
 
@@ -497,8 +546,11 @@ OUTER:
 			if task.Resources.Cores > 0 {
 				// set of reservable CPUs for the node
 				nodeCPUSet := cpuset.New(option.Node.NodeResources.Cpu.ReservableCpuCores...)
-				// set of all reserved CPUs on the node
+				// set of all reserved CPUs on the node, those of the host too
 				allocatedCPUSet := cpuset.New()
+				if reserved := option.Node.ReservedResources; reserved != nil {
+					allocatedCPUSet = cpuset.New(reserved.Cpu.ReservedCpuCores...)
+				}
 				for _, alloc := range proposed {
 					allocatedCPUSet = allocatedCPUSet.Union(cpuset.New(alloc.ComparableResources().Flattened.Cpu.ReservedCores...))
 				}
@@ -560,10 +612,9 @@ OUTER:
 			// If eviction is enabled and the node doesn't fit the alloc, check if
 			// any allocs can be preempted
 
-			// Initialize preemptor with candidate set
-			preemptor.SetCandidates(current)
-
-			preemptedAllocs := preemptor.PreemptForTaskGroup(total)
+			preemptedAllocs := preemptor.choose(current, func() []*structs.Allocation {
+				return preemptor.PreemptForTaskGroup(total)
+			})
 			allocsToPreempt = append(allocsToPreempt, preemptedAllocs...)
 
 			// If we were unable to find preempted allocs to meet these requirements
@@ -575,13 +626,13 @@ OUTER:
 		}
 		if len(allocsToPreempt) > 0 {
 			option.PreemptedAllocs = allocsToPreempt
+
+			// The score is for the node without them
+			_, _, util, _ = structs.AllocsFit(option.Node, structs.RemoveAllocs(proposed, allocsToPreempt), nil, false)
 		}
 
 		// Score the fit normally otherwise
-		fitness := iter.scoreFit(option.Node, util)
-		normalizedFit := fitness / binPackingMaxFitScore
-		option.Scores = append(option.Scores, normalizedFit)
-		iter.ctx.Metrics().ScoreNode(option.Node, "binpack", normalizedFit)
+		iter.score(option, util)
 
 		// Score the device affinity
 		if totalDeviceAffinityWeight != 0 {

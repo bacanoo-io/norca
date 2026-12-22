@@ -322,9 +322,21 @@ func (c *Cluster) neighbourRefusal(n *structs.Node, job *structs.Job, tg *struct
 	return ""
 }
 
+// hasScopes says whether the node has the properties by which the required rules of
+// the group compare.
+func hasScopes(n *structs.Node, tg *structs.TaskGroup) bool {
+	for _, rule := range slices.Concat(tg.Separate, tg.Colocate) {
+		if _, ok := attribute(n, rule.Scope); rule.Required && rule.Scope != "" && !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // Placements checks the allocations of after that before does not have: their
-// node is one their job allows, and they got what their group asks for.
-func Placements(before, after *Cluster) []Violation {
+// node is one their job allows, and they got what their group asks for. The steps
+// are the IDs of the allocations of the plan in its order (structs.Plan.Steps).
+func Placements(before, after *Cluster, steps []string) []Violation {
 	known := make(map[string]bool, len(before.Allocs))
 	for _, a := range before.Allocs {
 		known[a.ID] = true
@@ -341,6 +353,23 @@ func Placements(before, after *Cluster) []Violation {
 		isFresh[a.ID] = true
 	}
 	firstUsed := false
+
+	// withLeaving is the state in which also those run that the plan stops
+	// after the step: they were neighbours when the allocation was placed
+	withLeaving := func(step int) *Cluster {
+		c := *after
+		c.Allocs = slices.Clone(after.Allocs)
+		stays := map[string]bool{}
+		for _, a := range after.Allocs {
+			stays[a.ID] = Live(a)
+		}
+		for _, a := range before.Allocs {
+			if Live(a) && !stays[a.ID] && slices.Index(steps, a.ID) > step {
+				c.Allocs = append(c.Allocs, a)
+			}
+		}
+		return &c
+	}
 
 	var out []Violation
 	for _, a := range fresh {
@@ -371,12 +400,15 @@ func Placements(before, after *Cluster) []Violation {
 			}
 		}
 		if why := after.neighbourRefusal(n, a.Job, tg, self, later); why != "" {
-			// One allocation of the plan may have been there before all the
-			// others, when it had no neighbour to go to yet
-			if firstUsed || after.neighbourRefusal(n, a.Job, tg, isFresh, later) != "" {
-				add("neighbours", "%s", why)
+			step := slices.Index(steps, a.ID)
+			if step < 0 || withLeaving(step).neighbourRefusal(n, a.Job, tg, self, later) != "" {
+				// One allocation of the plan may have been there before all the
+				// others, when it had no neighbour to go to yet
+				if firstUsed || after.neighbourRefusal(n, a.Job, tg, isFresh, later) != "" {
+					add("neighbours", "%s", why)
+				}
+				firstUsed = true
 			}
-			firstUsed = true
 		}
 		out = append(out, given(after, a, n, tg)...)
 	}
@@ -472,7 +504,7 @@ func (c *Cluster) lacks(n *structs.Node, tg *structs.TaskGroup, skip ignored) st
 		if t.Resources.Cores > 0 {
 			cpu = n.NodeResources.Cpu.CpuShares / int64(max(n.NodeResources.Cpu.TotalCpuCores, 1)) * int64(t.Resources.Cores)
 		}
-		need[t.Name] = usage{cpu: cpu, memory: int64(t.Resources.MemoryMB)}
+		need[t.Name] = usage{cpu: cpu, memory: int64(t.Resources.MemoryMB), cores: t.Resources.Cores > 0}
 		hooks[t.Name] = t.Lifecycle
 		cores += t.Resources.Cores
 		devices = append(devices, t.Resources.Devices...)
@@ -623,7 +655,7 @@ func (c *Cluster) quotaRefusal(n *structs.Node, job *structs.Job, tg *structs.Ta
 				cpu = n.NodeResources.Cpu.CpuShares / int64(max(n.NodeResources.Cpu.TotalCpuCores, 1)) * int64(t.Resources.Cores)
 			}
 			// Without memory oversubscription, which the generator leaves off
-			need[t.Name] = usage{cpu: cpu, memory: int64(t.Resources.MemoryMB), memoryMax: int64(t.Resources.MemoryMB)}
+			need[t.Name] = usage{cpu: cpu, memory: int64(t.Resources.MemoryMB), memoryMax: int64(t.Resources.MemoryMB), cores: t.Resources.Cores > 0}
 			hooks[t.Name] = t.Lifecycle
 		}
 		u := phases(need, hooks)

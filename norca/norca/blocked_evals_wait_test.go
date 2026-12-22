@@ -431,9 +431,6 @@ func TestBlockedEvals_WokenByEndOfNeighbour(t *testing.T) {
 				w.register(job)
 				w.settled(job)
 				must.SliceEmpty(t, affLiveAllocs(t, w.s, job))
-				if jobType == structs.JobTypeSystem && w.s.blockedEvals.Stats().TotalBlocked == 0 {
-					t.Skip("a system job does not wait for the end of a neighbour here")
-				}
 				must.Eq(t, 1, w.s.blockedEvals.Stats().TotalBlocked)
 
 				neighbour := affLiveAllocs(t, w.s, db)[0]

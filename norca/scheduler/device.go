@@ -5,9 +5,11 @@
 package scheduler
 
 import (
+	"cmp"
 	"fmt"
-
+	"maps"
 	"math"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	psstructs "github.com/bacanoo-io/norca/norca/plugins/shared/structs"
@@ -43,75 +45,27 @@ func (d *deviceAllocator) AssignDevice(ask *structs.RequestedDevice) (out *struc
 		return nil, 0.0, fmt.Errorf("invalid request of zero devices")
 	}
 
-	// Hold the current best offer
-	var offer *structs.AllocatedDeviceResource
-	var offerScore float64
-	var matchedWeights float64
-
-	// Determine the devices that are feasible based on availability and
-	// constraints
-	for id, devInst := range d.Devices {
-		// Check if we have enough unused instances to use this
-		assignable := uint64(0)
-		for _, v := range devInst.Instances {
-			if v == 0 {
-				assignable++
-			}
-		}
-
-		// This device doesn't have enough instances
-		if assignable < ask.Count {
-			continue
-		}
-
-		// Check if the device works
-		if !nodeDeviceMatches(d.ctx, devInst.Device, ask) {
-			continue
-		}
-
-		// Score the choice. The sum of matched affinity weights is
-		// returned if this device had the best score compared to other
-		// devices considered.
-		choiceScore, sumMatchedWeights := d.affinityScore(ask, devInst.Device)
-
-		// Only use the device if it is a higher score than we have already seen
-		if offer != nil && choiceScore < offerScore {
-			continue
-		}
-
-		// Set the new highest score
-		offerScore = choiceScore
-
-		// Set the new sum of matching affinity weights
-		matchedWeights = sumMatchedWeights
-
-		// Build the choice
-		offer = &structs.AllocatedDeviceResource{
-			Vendor:    id.Vendor,
-			Type:      id.Type,
-			Name:      id.Name,
-			DeviceIDs: make([]string, 0, ask.Count),
-		}
-
-		assigned := uint64(0)
-		for id, v := range devInst.Instances {
-			if v == 0 && assigned < ask.Count &&
-				d.deviceIDMatchesConstraint(id, ask.Constraints, devInst.Device) {
-				assigned++
-				offer.DeviceIDs = append(offer.DeviceIDs, id)
-				if assigned == ask.Count {
-					break
-				}
-			}
+	// Of the models with enough free instances for the request, the one of
+	// the best affinity score is used, the first one by name among equals.
+	var best *deviceModel
+	for _, model := range d.modelsFor(ask) {
+		if uint64(len(model.free)) >= ask.Count && (best == nil || model.score > best.score) {
+			best = model
 		}
 	}
-
-	// Failed to find a match
-	if offer == nil {
+	if best == nil {
 		return nil, 0.0, fmt.Errorf("no devices match request")
 	}
+	offer := takeFromModels([]*deviceModel{best}, ask.Count)
+	return offer.devices[0], offer.matchedWeights, nil
+}
 
-	return offer, matchedWeights, nil
+// sortedDeviceIDs returns the keys of a map of the devices of a node in a fixed
+// order.
+func sortedDeviceIDs[V any](devices map[structs.DeviceIdTuple]V) []structs.DeviceIdTuple {
+	return slices.SortedFunc(maps.Keys(devices), func(a, b structs.DeviceIdTuple) int {
+		return cmp.Or(cmp.Compare(a.Vendor, b.Vendor), cmp.Compare(a.Type, b.Type), cmp.Compare(a.Name, b.Name))
+	})
 }
 
 // affinityScore scores a device for the affinities of a request: the

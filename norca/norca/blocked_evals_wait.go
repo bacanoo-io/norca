@@ -122,6 +122,9 @@ func waitsFor(eval *structs.Evaluation) map[blockedWait]bool {
 	for _, wait := range blockedWaits(eval) {
 		out[wait] = true
 	}
+	for _, class := range eval.DeviceShortClasses {
+		out[blockedWait{kind: "devices", name: class}] = true
+	}
 	return out
 }
 
