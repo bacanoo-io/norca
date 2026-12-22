@@ -258,6 +258,16 @@ func (b *BlockedEvals) processBlockJobDuplicate(eval *structs.Evaluation) (newCa
 	if !hasExisting {
 		return
 	}
+	if existingID == eval.ID {
+		// The evaluation was written while the scheduler had it, and is
+		// tracked again with its token: the last one counts.
+		if w, ok := b.captured[existingID]; ok {
+			b.remove(w.eval)
+		} else if w, ok := b.escaped[existingID]; ok {
+			b.remove(w.eval)
+		}
+		return false
+	}
 
 	var dup *structs.Evaluation
 	existingW, ok := b.captured[existingID]

@@ -9,6 +9,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
@@ -136,4 +137,31 @@ func TestBlockedEvals_TriedAgain(t *testing.T) {
 			WriteRequest: structs.WriteRequest{Region: "global"}}, &structs.GenericResponse{}))
 		w.placed(web)
 	})
+}
+
+// An evaluation that is written while it is tried again is tracked by the write and
+// then by the scheduler worker. It is no duplicate of itself, which the leader would
+// cancel.
+func TestBlockedEvals_NotItsOwnDuplicate(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, escaped := range []bool{false, true} {
+		blocked, _ := testBlockedEvals(t)
+		eval := mock.BlockedEval()
+		eval.EscapedComputedClass = escaped
+		blocked.Block(eval)
+		again := eval.Copy()
+		blocked.Reblock(again, "token")
+
+		must.SliceEmpty(t, blocked.GetDuplicates(time.Millisecond))
+		stats := blocked.Stats()
+		must.Eq(t, 1, stats.TotalBlocked)
+		must.Eq(t, map[bool]int{true: 1}[escaped], stats.TotalEscaped)
+		tracked := blocked.captured
+		if escaped {
+			tracked = blocked.escaped
+		}
+		must.Eq(t, "token", tracked[eval.ID].token)
+		must.True(t, tracked[eval.ID].eval == again)
+	}
 }
