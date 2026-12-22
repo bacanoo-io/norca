@@ -28,7 +28,7 @@ import (
 //     largest disk 2^50. Only single values are converted, never a sum over a
 //     region.
 //   - The cores of a task times the MHz of a core are at most 2^16 * 2^26.
-//   - A task times the largest count is 2^28 * 2^20 = 2^48. The demand of a
+//   - A task times the largest count is below 2^28 * 2^17 = 2^45. The demand of a
 //     job adds that up over any number of tasks and groups before anything is
 //     placed, so JobQuotaDemand stops at a largest value of its own.
 const (
@@ -59,11 +59,12 @@ const (
 	MaxNetworkMBits int64 = 1 << 26
 
 	// MaxTaskGroupCount is the largest count of a task group, also for the
-	// bounds of its scaling policy, a scale request and the canaries: 10000
-	// clients with about 100 allocations each. The scheduler makes a name and
-	// a placement for each of them in one evaluation, so the count also
-	// limits the time and the memory an evaluation takes.
-	MaxTaskGroupCount int64 = 1 << 20
+	// bounds of its scaling policy, a scale request and the canaries: about 10
+	// allocations of one group for each client of a region of 10000. The
+	// scheduler makes a name and a placement for each of them in one
+	// evaluation, so the count also limits the time and the memory an
+	// evaluation takes.
+	MaxTaskGroupCount int64 = 100_000
 
 	// MaxLogFiles and MaxLogFileSizeMB are the largest max_files and
 	// max_file_size of a logs block. Their product must be below the disk of

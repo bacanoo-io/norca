@@ -8828,7 +8828,7 @@ func TestJobEndpoint_ResourceLimits(t *testing.T) {
 			job := mock.Job()
 			job.TaskGroups[0].Count = math.MaxInt
 			return job
-		}, "maximum count is 1048576; got 9223372036854775807"},
+		}, "maximum count is 100000; got 9223372036854775807"},
 		"sidecar_task": {func() *structs.Job {
 			job := mock.ConnectJob()
 			job.TaskGroups[0].Tasks[0].Services = nil
@@ -8897,7 +8897,7 @@ func TestJobEndpoint_ResourceLimits(t *testing.T) {
 		}
 		must.NoError(t, scale(structs.MaxTaskGroupCount))
 		for _, count := range []int64{structs.MaxTaskGroupCount + 1, 1 << 62, math.MaxInt64} {
-			must.ErrorContains(t, scale(count), fmt.Sprintf("maximum count is 1048576; got %d", count))
+			must.ErrorContains(t, scale(count), fmt.Sprintf("maximum count is 100000; got %d", count))
 		}
 	})
 }

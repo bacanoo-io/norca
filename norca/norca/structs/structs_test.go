@@ -8172,9 +8172,9 @@ func TestJobScaleRequest_Validate_Count(t *testing.T) {
 	}{
 		{0, ""},
 		{MaxTaskGroupCount, ""},
-		{MaxTaskGroupCount + 1, "maximum count is 1048576; got 1048577"},
-		{1 << 62, "maximum count is 1048576; got 4611686018427387904"},
-		{math.MaxInt64, "maximum count is 1048576; got 9223372036854775807"},
+		{MaxTaskGroupCount + 1, "maximum count is 100000; got 100001"},
+		{1 << 62, "maximum count is 100000; got 4611686018427387904"},
+		{math.MaxInt64, "maximum count is 100000; got 9223372036854775807"},
 		{-1, "can't be negative"},
 	} {
 		req := &JobScaleRequest{JobID: "j", Count: &tc.count, Target: map[string]string{ScalingTargetGroup: "web"}}
