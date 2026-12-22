@@ -316,3 +316,56 @@ func TestReconciler_Review_GateReturnOfOlderVersion(t *testing.T) {
 	must.Len(t, 1, r.stop)
 	must.Eq(t, back.ID, r.stop[0].alloc.ID)
 }
+
+// web[2] of the version before was lost and had no room, and one of four canaries is
+// missing. One evaluation places both: the canary does not take the name.
+func TestReconciler_Review_LostBesideNewCanary(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(3, rvUpdate(1, 4))
+	v2 := rvNext(v1)
+	d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 4, PlacedAllocs: 3})
+	lost := rvAlloc(v1, 2, rvStoppedLost(time.Now()))
+	allocs := []*structs.Allocation{rvAlloc(v1, 0), rvAlloc(v1, 1), lost}
+	for _, index := range []int{0, 1, 3} {
+		allocs = append(allocs, rvAlloc(v2, index, rvInDeployment(d, nil, true)))
+	}
+	r := rvCase{job: v2, deployment: d, allocs: allocs}.run(t)
+	must.Eq(t, []int{2, 2}, rvPlaced(r))
+	must.True(t, r.place[0].canary != r.place[1].canary)
+	for _, p := range r.place {
+		if !p.canary {
+			must.Eq(t, lost, p.previousAlloc)
+		}
+	}
+}
+
+// web[1] and web[2] run beside canaries with the same names, and web[1] is on a
+// draining node, or failed. Its replacement is web[1] again, and the names stay
+// different after the promotion.
+func TestServiceSched_Review_NameBesideCanary(t *testing.T) {
+	ci.Parallel(t)
+	for name, change := range map[string]func(*structs.Allocation){
+		"migrates": rvMigrating, "failed": rvFailedAt(time.Now().Add(-time.Hour)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, nodes, v1 := rvHarness(t, 6, rvJob(3, rvUpdate(1, 3)))
+			allocs := rvAllocs(v1, 3)
+			for i, a := range allocs {
+				a.NodeID = nodes[i].ID
+			}
+			rvUpsert(t, h, allocs...)
+			rv2Register(t, h, v1, false, nil)
+			must.Eq(t, map[uint64][]int{v1.Version: {0, 1, 2}, v1.Version + 1: {0, 1, 2}}, rvLive(t, h, v1))
+
+			gone := allocs[1].Copy()
+			change(gone)
+			must.NoError(t, h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{gone}))
+			must.NoError(t, h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, h.NextIndex(),
+				map[string]*structs.DesiredTransition{gone.ID: &gone.DesiredTransition}, nil))
+			job, err := h.State.JobByID(nil, v1.Namespace, v1.ID)
+			must.NoError(t, err)
+			replProcess(t, h, job, structs.EvalTriggerNodeDrain)
+			must.Eq(t, map[uint64][]int{v1.Version: {0, 1, 2}, v1.Version + 1: {0, 1, 2}}, rvLive(t, h, v1))
+		})
+	}
+}

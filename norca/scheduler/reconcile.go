@@ -575,13 +575,20 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 
 	// Create a structure for choosing names. Seed with the taken names
 	// which is the union of untainted, rescheduled, allocs on migrating
-	// nodes, and allocs on down nodes (includes canaries)
-	nameIndex := newAllocNameIndex(a.jobID, groupName, count, untainted.union(migrate, rescheduleNow, lost.difference(replacedLost)))
+	// nodes, and allocs on down nodes
+	//
+	// (Norca) Before their promotion the canaries have names of allocations that
+	// they stand beside. These are no duplicates, so they are left out.
+	isCanarying := hasUnpromotedCanaries(dstate)
+	named := untainted.union(migrate, rescheduleNow, lost.difference(replacedLost))
+	if isCanarying {
+		named = named.difference(canaries)
+	}
+	nameIndex := newAllocNameIndex(a.jobID, groupName, count, named)
 	a.result.taskGroupAllocNameIndexes[groupName] = nameIndex
 
 	// Stop any unneeded allocations and update the untainted set to not
 	// include stopped allocations.
-	isCanarying := hasUnpromotedCanaries(dstate)
 	heldBefore := a.heldStops
 	stop := a.computeStop(tg, nameIndex, untainted, migrate, rescheduleNow, lost, canaries,
 		lost.difference(replacedLost).union(held), isCanarying, lostLaterEvals)

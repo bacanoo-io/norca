@@ -975,13 +975,16 @@ func (a *allocNameIndex) hold(held allocSet) {
 	}
 }
 
-// NextCanaries returns the next n names for use as canaries and sets them as
-// used. The existing canaries and destructive updates are also passed in.
+// NextCanaries returns the next n names for use as canaries. The existing canaries
+// and destructive updates are also passed in. (Norca) The names stay free in the
+// index: the canaries stand beside the allocations with these names, which may still
+// have to be replaced.
 func (a *allocNameIndex) NextCanaries(n uint, existing, destructive allocSet) []string {
 	next := make([]string, 0, n)
 
 	// Create a name index
 	existingNames := existing.nameSet()
+	used := structs.Bitmap(slices.Clone(a.b))
 
 	// First select indexes from the allocations that are undergoing
 	// destructive updates. This way we avoid duplicate names as they will get
@@ -991,9 +994,9 @@ func (a *allocNameIndex) NextCanaries(n uint, existing, destructive allocSet) []
 	remainder := n
 	for _, idx := range dmap.IndexesInRange(true, uint(0), uint(a.count)-1) {
 		name := structs.AllocName(a.job, a.taskGroup, uint(idx))
-		if _, used := existingNames[name]; !used {
+		if _, exists := existingNames[name]; !exists {
 			next = append(next, name)
-			a.b.Set(uint(idx))
+			used.Set(uint(idx))
 
 			// If we have enough, return
 			remainder = n - uint(len(next))
@@ -1004,11 +1007,11 @@ func (a *allocNameIndex) NextCanaries(n uint, existing, destructive allocSet) []
 	}
 
 	// Get the set of unset names that can be used
-	for _, idx := range a.b.IndexesInRange(false, uint(0), uint(a.count)-1) {
+	for _, idx := range used.IndexesInRange(false, uint(0), uint(a.count)-1) {
 		name := structs.AllocName(a.job, a.taskGroup, uint(idx))
-		if _, used := existingNames[name]; !used {
+		if _, exists := existingNames[name]; !exists {
 			next = append(next, name)
-			a.b.Set(uint(idx))
+			used.Set(uint(idx))
 
 			// If we have enough, return
 			remainder = n - uint(len(next))
