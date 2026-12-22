@@ -669,6 +669,14 @@ func TestReconcile_CancelOnBlockedEval_Groups(t *testing.T) {
 			moved(a)
 			a.NextAllocation = uid("next")
 		}},
+		{name: "replaced once while its client was away", groups: []string{"web"}, cancel: true, alloc: func(a *structs.Allocation) {
+			moved(a)
+			a.NextAllocation = uid("gone")
+			a.AllocStates = []*structs.AllocState{
+				{Field: structs.AllocStateFieldClientStatus, Value: structs.AllocClientStatusUnknown, Time: viewNow.Add(-2 * time.Hour)},
+				{Field: structs.AllocStateFieldClientStatus, Value: structs.AllocClientStatusRunning, Time: viewNow.Add(-time.Hour)},
+			}
+		}},
 		{name: "still running", groups: []string{"web"}, alloc: func(a *structs.Allocation) {
 			a.DesiredTransition.Migrate = pointer.Of(true)
 		}},

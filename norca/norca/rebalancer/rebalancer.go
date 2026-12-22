@@ -1159,7 +1159,17 @@ func (p *pass) blockedJob(nodeID string, since time.Time) (string, error) {
 		if stopped[job] == nil {
 			stopped[job] = map[string][]*structs.Allocation{}
 		}
-		if a.DesiredStatus == structs.AllocDesiredStatusStop && a.DesiredTransition.ShouldMigrate() && a.NextAllocation == "" {
+		if a.DesiredStatus != structs.AllocDesiredStatusStop || !a.DesiredTransition.ShouldMigrate() {
+			continue
+		}
+		// It may name a replacement from the time when its client was away.
+		var next *structs.Allocation
+		if a.NextAllocation != "" {
+			if next, err = p.s.AllocByID(nil, a.NextAllocation); err != nil {
+				return "", fmt.Errorf("rebalancer: reading the replacement of allocation %s: %w", a.ID, err)
+			}
+		}
+		if !a.IsReplaced(next) {
 			stopped[job][a.TaskGroup] = append(stopped[job][a.TaskGroup], a)
 		}
 	}
