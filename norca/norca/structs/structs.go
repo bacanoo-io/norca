@@ -2610,7 +2610,13 @@ func (n *Node) ComparableReservedResources() *ComparableResources {
 
 	// Node already has 0.9+ behavior
 	if n.ReservedResources != nil {
-		return n.ReservedResources.Comparable()
+		c := n.ReservedResources.Comparable()
+		if n.NodeResources != nil {
+			// The MHz of the reserved cores are for the host too
+			c.Flattened.Cpu.CpuShares = max(c.Flattened.Cpu.CpuShares,
+				n.NodeResources.Cpu.sharesOfCores(n.ReservedResources.Cpu.ReservedCpuCores))
+		}
+		return c
 	}
 
 	// Upgrade path
@@ -3755,6 +3761,17 @@ func (n *NodeCpuResources) SharesPerCore() int64 {
 		return 0
 	}
 	return boundResource(n.CpuShares/int64(n.TotalCpuCores), MaxTaskCPU)
+}
+
+// sharesOfCores returns the MHz of the given cores of the node, all of the node
+// for all its cores, or zero if the node does not report its cores.
+func (n *NodeCpuResources) sharesOfCores(cores []uint16) int64 {
+	if n.TotalCpuCores == 0 {
+		return 0
+	}
+	shares, total := boundResource(n.CpuShares, maxNodeResource), int64(n.TotalCpuCores)
+	count := min(int64(cpuset.New(cores...).Size()), total)
+	return shares/total*count + shares%total*count/total
 }
 
 // NodeMemoryResources captures the memory resources of the node

@@ -1834,6 +1834,18 @@ func (c *Client) updateNodeFromFingerprint(response *fingerprint.FingerprintResp
 			nodeHasChanged = true
 		}
 
+		// Report the MHz that the servers count as reserved: those of the
+		// reserved cores, when they are more than the configured ones
+		if reserved := newConfig.Node.ComparableReservedResources(); reserved != nil && newConfig.Node.ReservedResources != nil {
+			shares := reserved.Flattened.Cpu.CpuShares
+			if newConfig.Node.ReservedResources.Cpu.CpuShares < shares {
+				newConfig.Node.ReservedResources.Cpu.CpuShares = shares
+				if newConfig.Node.Reserved != nil {
+					newConfig.Node.Reserved.CPU = int(shares)
+				}
+				nodeHasChanged = true
+			}
+		}
 	}
 
 	if nodeHasChanged {

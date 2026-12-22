@@ -25,7 +25,8 @@ func skipSR1(t *testing.T, finding string) {
 
 // sumNode returns a node with 4000 MHz, 8192 MB, 100000 MB of disk and the
 // cores 0-3, of which 500 MHz, 1024 MB, 10000 MB and the core 0 are reserved.
-// So 3500 MHz, 7168 MB, 90000 MB and the cores 1-3 are left for allocations.
+// The core 0 has 1000 MHz, more than the 500, so 3000 MHz, 7168 MB, 90000 MB and
+// the cores 1-3 are left for allocations.
 func sumNode() *Node {
 	return &Node{
 		NodeResources: &NodeResources{
@@ -151,7 +152,7 @@ func TestAllocatedResources_Comparable_Table(t *testing.T) {
 }
 
 // TestAllocsFit_Limits checks every dimension at 0, 1, the limit and one more.
-// The room of sumNode is 4000-500 = 3500 MHz, 8192-1024 = 7168 MB,
+// The room of sumNode is 4000-1000 = 3000 MHz, 8192-1024 = 7168 MB,
 // 100000-10000 = 90000 MB of disk, and the cores {0,1,2,3}-{0} = {1,2,3}.
 func TestAllocsFit_Limits(t *testing.T) {
 	ci.Parallel(t)
@@ -165,8 +166,8 @@ func TestAllocsFit_Limits(t *testing.T) {
 		{"all zero", []*Allocation{sumAlloc("a", 0, 0, 0)}, ""},
 		{"one of each", []*Allocation{sumAlloc("a", 1, 1, 1)}, ""},
 		{"ordinary", []*Allocation{sumAlloc("a", 500, 256, 300), sumAlloc("b", 1000, 512, 300, 2)}, ""},
-		{"everything", []*Allocation{sumAlloc("a", 3000, 7000, 80000, 1, 2), sumAlloc("b", 500, 168, 10000, 3)}, ""},
-		{"cpu one more", []*Allocation{sumAlloc("a", 3000, 1, 1), sumAlloc("b", 501, 1, 1)}, "cpu"},
+		{"everything", []*Allocation{sumAlloc("a", 2500, 7000, 80000, 1, 2), sumAlloc("b", 500, 168, 10000, 3)}, ""},
+		{"cpu one more", []*Allocation{sumAlloc("a", 2500, 1, 1), sumAlloc("b", 501, 1, 1)}, "cpu"},
 		{"memory one more", []*Allocation{sumAlloc("a", 1, 7000, 1), sumAlloc("b", 1, 169, 1)}, "memory"},
 		{"disk one more", []*Allocation{sumAlloc("a", 1, 1, 80000), sumAlloc("b", 1, 1, 10001)}, "disk"},
 		{"reserved core of the node", []*Allocation{sumAlloc("a", 1, 1, 1, 0)}, "cores"},
@@ -348,15 +349,43 @@ func TestAllocatedResources_Comparable_Cores(t *testing.T) {
 }
 
 // TestAllocsFit_ReservedCoresTakeCPU: with 2 of 4 cores of 1000 MHz reserved
-// for the host, 2000 MHz are left for allocations.
+// for the host, 2000 MHz are left for allocations. The MHz that are reserved
+// beside them count when they are more.
 func TestAllocsFit_ReservedCoresTakeCPU(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-007: reserved.cores does not lower the MHz the node offers")
 
-	n := sumNode()
-	n.ReservedResources.Cpu = NodeReservedCpuResources{ReservedCpuCores: []uint16{0, 1}}
-	fit, _, _, _ := AllocsFit(n, []*Allocation{sumAlloc("a", 4000, 1, 1)}, nil, true)
-	must.False(t, fit, must.Sprint("4000 MHz fit beside 2 reserved cores of 4"))
+	for _, tc := range []struct {
+		name     string
+		reserved NodeReservedCpuResources
+		cores    uint16 // of the node
+		cpu      int64  // of the node
+		left     int64
+	}{
+		{name: "none", cores: 4, cpu: 4000, left: 4000},
+		{name: "two", reserved: NodeReservedCpuResources{ReservedCpuCores: []uint16{0, 1}}, cores: 4, cpu: 4000, left: 2000},
+		{name: "one twice", reserved: NodeReservedCpuResources{ReservedCpuCores: []uint16{1, 1}}, cores: 4, cpu: 4000, left: 3000},
+		{name: "two and fewer MHz", reserved: NodeReservedCpuResources{CpuShares: 500, ReservedCpuCores: []uint16{0, 1}}, cores: 4, cpu: 4000, left: 2000},
+		{name: "two and more MHz", reserved: NodeReservedCpuResources{CpuShares: 2500, ReservedCpuCores: []uint16{0, 1}}, cores: 4, cpu: 4000, left: 1500},
+		{name: "all, with a remainder", reserved: NodeReservedCpuResources{ReservedCpuCores: []uint16{0, 1, 2, 3}}, cores: 4, cpu: 4003, left: 0},
+		{name: "more than there are", reserved: NodeReservedCpuResources{ReservedCpuCores: []uint16{0, 1, 2, 3, 4, 5}}, cores: 4, cpu: 4000, left: 0},
+		{name: "cores not reported", reserved: NodeReservedCpuResources{CpuShares: 100, ReservedCpuCores: []uint16{0, 1}}, cpu: 4000, left: 3900},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := sumNode()
+			n.NodeResources.Cpu.CpuShares, n.NodeResources.Cpu.TotalCpuCores = tc.cpu, tc.cores
+			n.ReservedResources.Cpu = tc.reserved
+			fit, reason, _, err := AllocsFit(n, []*Allocation{sumAlloc("a", tc.left, 1, 1)}, nil, true)
+			must.NoError(t, err)
+			must.True(t, fit, must.Sprint(reason))
+			fit, reason, _, err = AllocsFit(n, []*Allocation{sumAlloc("a", tc.left+1, 1, 1)}, nil, true)
+			must.NoError(t, err)
+			must.False(t, fit)
+			must.Eq(t, "cpu", reason)
+		})
+	}
+
+	huge := NodeCpuResources{CpuShares: math.MaxInt64, TotalCpuCores: 4}
+	must.Eq(t, maxNodeResource/4*3, huge.sharesOfCores([]uint16{0, 1, 2}))
 }
 
 // TestAllocsFit_GroupAndTaskPorts: the port of a task network is taken, also

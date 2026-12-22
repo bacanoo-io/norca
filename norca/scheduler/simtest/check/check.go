@@ -253,7 +253,12 @@ func room(n *structs.Node) usage {
 		disk:   n.NodeResources.Disk.DiskMB,
 	}
 	if r := n.ReservedResources; r != nil {
-		u.cpu -= r.Cpu.CpuShares
+		cpu, total := r.Cpu.CpuShares, int64(n.NodeResources.Cpu.TotalCpuCores)
+		if cores := int64(len(r.Cpu.ReservedCpuCores)); cores > 0 && total > 0 {
+			// the cores of the host take their MHz with them
+			cpu = max(cpu, n.NodeResources.Cpu.CpuShares*min(cores, total)/total)
+		}
+		u.cpu -= cpu
 		u.memory -= r.Memory.MemoryMB
 		u.disk -= r.Disk.DiskMB
 	}

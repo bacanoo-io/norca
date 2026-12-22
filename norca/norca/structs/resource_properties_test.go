@@ -219,7 +219,7 @@ func TestAllocsFit_Properties(t *testing.T) {
 	must.Less(t, 3800, fits)
 }
 
-// roomy says whether the allocations fit the room of sumNode: 3500 MHz,
+// roomy says whether the allocations fit the room of sumNode: 3000 MHz,
 // 7168 MB, 90000 MB, and each core, port and device once.
 func roomy(allocs []*Allocation) bool {
 	var cpu, mem, disk int64
@@ -246,7 +246,7 @@ func roomy(allocs []*Allocation) bool {
 			ok = once("device "+d.DeviceIDs[0]) && ok
 		}
 	}
-	return ok && cpu <= 3500 && mem <= 7168 && disk <= 90000
+	return ok && cpu <= 3000 && mem <= 7168 && disk <= 90000
 }
 
 // TestScoreFit_Properties: scores are finite and in [0, 18], and with more
@@ -306,7 +306,7 @@ func FuzzScoreFit(f *testing.F) {
 // FuzzAllocsFit reads allocations from the input, 6 bytes each, and compares
 // the answer with the sum counted by hand, in both orders.
 func FuzzAllocsFit(f *testing.F) {
-	f.Add([]byte{35, 71, 90, 0, 0, 0})
+	f.Add([]byte{30, 71, 90, 0, 0, 0})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var allocs []*Allocation
 		for ; len(data) >= 6 && len(allocs) < 40; data = data[6:] {

@@ -149,6 +149,9 @@ func TestInplaceUpdate_NodeHasLess(t *testing.T) {
 		}},
 		{name: "its device is gone", job: device, less: func(n *structs.Node) { n.NodeResources.Devices = nil }},
 		{name: "its core is gone", job: cores, less: func(n *structs.Node) { n.NodeResources.Cpu.ReservableCpuCores = nil }},
+		{name: "the cores are reserved", less: func(n *structs.Node) {
+			n.ReservedResources.Cpu.ReservedCpuCores = []uint16{0, 1, 2, 3}
+		}},
 		{name: "its core is reserved", job: cores, less: func(n *structs.Node) {
 			n.ReservedResources.Cpu.ReservedCpuCores = []uint16{0, 1, 2, 3}
 		}},

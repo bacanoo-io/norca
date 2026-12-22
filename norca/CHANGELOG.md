@@ -92,6 +92,8 @@ BUG FIXES:
 
 * scheduler: With preemption, a placement failure names the reason also for the nodes on which no allocation can be stopped for a port or a device. Before, such a node was counted as evaluated only.
 
+* client: The MHz of the cores in `reserved.cores` are reserved with them and are no longer offered to tasks. The larger of them and `reserved.cpu` counts, not the sum, and the node reports it as its reserved CPU. A node with `reserved.cores` offers less than before. What runs there stays, also when it is changed in place, but new work can go elsewhere.
+
 * servers: What a stopped allocation has on its node (CPU, memory, ports, cores, devices) is free for others when its client has reported that it ended. The scheduler counted like that already; the check of the leader counted it as free at the stop, so a new task could be placed on the port or in the memory of one that still ran. A replacement in the same plan waits for the end on the client, as before. A quota is free at the stop, as before.
 
 * scheduler: A placement failure names the reason for a node that has no value for the `host_network` of a port, such as `${meta.network}`. Before, only the log of the servers had it.
