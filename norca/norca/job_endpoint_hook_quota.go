@@ -73,7 +73,9 @@ func applyQuotaTaskDefaults(task *structs.Task, defaults *structs.Resources) {
 	if defaults.CPU > 0 && r.Cores == 0 && quotaTaskResourceUnset(r.CPU, builtin.CPU) {
 		r.CPU = defaults.CPU
 	}
-	if defaults.MemoryMB > 0 && quotaTaskResourceUnset(r.MemoryMB, builtin.MemoryMB) {
+	// A default is not filled in when the task would become invalid by it.
+	if defaults.MemoryMB > 0 && quotaTaskResourceUnset(r.MemoryMB, builtin.MemoryMB) &&
+		(r.MemoryMaxMB <= 0 || defaults.MemoryMB <= r.MemoryMaxMB) {
 		r.MemoryMB = defaults.MemoryMB
 	}
 	if defaults.MemoryMaxMB > 0 && r.MemoryMaxMB == 0 && defaults.MemoryMaxMB >= r.MemoryMB {

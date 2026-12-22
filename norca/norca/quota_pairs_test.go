@@ -503,15 +503,17 @@ func TestQuotaTaskMax_Table(t *testing.T) {
 	must.NoError(t, validateQuotaTaskMax(&structs.Task{}, &structs.Resources{CPU: 1}))
 }
 
-// Red: the task asks for memory_max 400 and leaves the memory to the default.
-// With the built-in 300 the job is valid; the default 512 of the quota makes
-// it invalid.
+// The task asks for memory_max 400 and leaves the memory to the default. With
+// the built-in 300 the job is valid; the default 512 of the quota would make it
+// invalid, so it is not filled in.
 func TestQuotaTaskDefaults_MemoryAboveMemoryMax(t *testing.T) {
-	quotaOpenFinding(t, "SR4-009", "the default memory can exceed the memory_max of the task")
 	task := &structs.Task{Resources: &structs.Resources{CPU: 100, MemoryMB: 300, MemoryMaxMB: 400}}
 	must.NoError(t, task.Resources.Validate())
 	applyQuotaTaskDefaults(task, &structs.Resources{MemoryMB: 512})
 	must.NoError(t, task.Resources.Validate())
+	must.Eq(t, 300, task.Resources.MemoryMB)
+	applyQuotaTaskDefaults(task, &structs.Resources{MemoryMB: 400})
+	must.Eq(t, 400, task.Resources.MemoryMB)
 }
 
 // Red: a task without memory_max counts with its memory in that dimension:

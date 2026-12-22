@@ -413,6 +413,8 @@ BUG FIXES:
 
 * quota: Jobs that wait for a quota are tried again also when it is given back by a client update that begins with an allocation of a removed node, by the reconcile after a restore of a snapshot, and by an update in place that needs less.
 
+* quota: `task_defaults.memory` is not filled in for a task whose `memory_max` is below it; the task keeps the built-in default. Before, such a job was refused.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
