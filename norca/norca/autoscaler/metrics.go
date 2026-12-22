@@ -162,6 +162,14 @@ type groupUsage struct {
 	// last is when the latest report of the group was received.
 	last time.Time
 
+	// nodes are, by node, how many allocations its reports measured
+	// (few_reports.go).
+	nodes map[string][]allocSpan
+
+	// lastAppOnly is when the latest report with application values and
+	// without a measured allocation was received (Unix nanoseconds).
+	lastAppOnly int64
+
 	// lastUsage is when the latest usage report of the group was received
 	// live (record). A reported value does not set it: it travels apart
 	// from the usage reports.
@@ -190,7 +198,10 @@ type usageCollector struct {
 	bucketWidth time.Duration
 	started     time.Time
 	lastSweep   time.Time
-	groups      map[targetKey]*groupUsage
+	// liveSince is when the collector began to take reports; seeds move
+	// started back, not this.
+	liveSince time.Time
+	groups    map[targetKey]*groupUsage
 }
 
 func newUsageCollector() *usageCollector {
@@ -218,6 +229,7 @@ func (c *usageCollector) setActive(active bool, window time.Duration, now time.T
 		c.bucketWidth = 1
 	}
 	c.started = now
+	c.liveSince = now
 	c.lastSweep = now
 	c.groups = map[targetKey]*groupUsage{}
 	metrics.SetGauge([]string{"autoscaler", "usage", "groups"}, 0)
@@ -240,6 +252,8 @@ func (c *usageCollector) record(now time.Time, report *structs.TaskGroupUsageRep
 	width := int64(c.bucketWidth)
 	start := nowNano - nowNano%width
 	slot := (nowNano / width) % usageBuckets
+	cutoff := nowNano - int64(c.window)
+	gap := 2*int64(min(max(report.Window, 0), maxReportGap)) + width
 
 	for _, g := range report.Groups {
 		if g == nil || (g.Samples <= 0 && len(g.App) == 0 && g.OOMKills <= 0) || g.JobID == "" || g.TaskGroup == "" {
@@ -268,10 +282,14 @@ func (c *usageCollector) record(now time.Time, report *structs.TaskGroupUsageRep
 		// were killed before their first sample still count as killed.
 		if g.Samples > 0 {
 			gu.addResources(slot, start, g)
+			gu.addAllocs(report.NodeID, start, gap, cutoff, min(max(g.Allocs, 0), metricsstore.MaxAppSamples))
 		} else {
 			gu.addKills(slot, start, g.OOMKills)
+			if len(g.App) > 0 {
+				gu.lastAppOnly = nowNano
+			}
 		}
-		gu.addApp(slot, start, nowNano-int64(c.window), g.App)
+		gu.addApp(slot, start, cutoff, g.App)
 	}
 
 	if now.Sub(c.lastSweep) >= c.window {
@@ -467,6 +485,7 @@ func (c *usageCollector) sweepLocked(now time.Time) {
 		}
 		gu.dropStaleApp(now.UnixNano() - int64(c.window))
 		gu.dropStaleReported(now.UnixNano() - int64(c.window))
+		gu.dropStaleNodes(now.UnixNano() - int64(c.window))
 	}
 	metrics.SetGauge([]string{"autoscaler", "usage", "groups"}, float32(len(c.groups)))
 }

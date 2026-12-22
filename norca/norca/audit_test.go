@@ -33,7 +33,7 @@ type auditSink struct {
 }
 
 func (s *auditSink) Accept(name string, level hclog.Level, msg string, args ...any) {
-	if msg != "operator write call" {
+	if msg != "operator write call" && msg != "autoscaler record" {
 		return
 	}
 	s.mu.Lock()
@@ -447,6 +447,22 @@ func TestAudit_operatorWrites(t *testing.T) {
 		must.StrNotContains(t, sink.String(), string(coreKey))
 		must.StrNotContains(t, sink.String(), fmt.Sprint(coreKey))
 	})
+}
+
+// The records of the built-in autoscaler name it as who acted.
+func TestAudit_autoscaler(t *testing.T) {
+	ci.Parallel(t)
+	sink := &auditSink{}
+	s, cleanup := TestServer(t, withAuditSink(sink))
+	defer cleanup()
+	sink.take()
+	s.auditAutoscaler(structs.TypeScalingHeld, "policy_id", "p", "reporting", 3)
+	must.Eq(t, []map[string]any{{
+		"@module": "norca.audit", "@level": hclog.Info,
+		"audit": true, "operation": "Autoscaler.ScalingHeld", "server": s.config.NodeName, "region": "global",
+		"identity": "token:" + structs.AutoscalerAccessorID, "accessor_id": structs.AutoscalerAccessorID,
+		"token_name": "Built-in autoscaler", "policy_id": "p", "reporting": 3,
+	}}, sink.take())
 }
 
 // TestAudit_forwarded checks that a call forwarded to the leader is recorded

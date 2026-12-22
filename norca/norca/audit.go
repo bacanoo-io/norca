@@ -35,6 +35,9 @@ import (
 // recorded. The records go wherever the agent's logs go (file, syslog,
 // /v1/agent/monitor).
 //
+// The built-in autoscaler has records of its own (auditAutoscaler): that a policy
+// is held because too few allocations report their usage.
+//
 // An endpoint records a call with
 //
 //	defer x.srv.auditCall("<Service>.<Method>", args).done(&retErr)
@@ -237,6 +240,19 @@ type auditRecord struct {
 // server handles; its done method logs it.
 func (s *Server) auditCall(method string, args structs.RequestWithIdentity) *auditRecord {
 	return &auditRecord{srv: s, method: method, args: args}
+}
+
+// auditAutoscaler writes an audit record of something the built-in autoscaler did,
+// or did not do, by itself. It is no call: it has no result.
+func (s *Server) auditAutoscaler(operation string, kv ...any) {
+	fields := []any{
+		"audit", true,
+		"operation", "Autoscaler." + operation,
+		"server", s.config.NodeName,
+		"region", s.config.Region,
+	}
+	fields = append(fields, auditIdentity(&structs.AuthenticatedIdentity{ACLToken: autoscalerACLToken})...)
+	s.logger.Named("audit").Info("autoscaler record", append(fields, kv...)...)
 }
 
 // forwarded marks a call that this server hands on to another server after

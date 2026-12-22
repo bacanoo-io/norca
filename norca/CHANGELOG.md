@@ -450,6 +450,8 @@ BUG FIXES:
 
 * autoscaling: The `sum` of a usage is the average multiplied by the average number of allocations that ran in the query window. It was multiplied by the number that runs now, so with a cooldown shorter than the query window one scale up asked for the next one.
 
+* autoscaling: The usage of less than half of the running allocations of a task group does not lower its count any more: after a pause of all reports the first node that reported stood for the whole group. The policy is held for `few reports`, its status names both numbers. A hold that lasts for `hold_warn` is told with a `ScalingHeld` event and a record in the audit log of the leader, once an hour while it lasts, and when it ends; at most 100 policies are named in an hour. A group where most allocations never report usage, such as with a task driver without statistics, is not scaled down on its usage.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

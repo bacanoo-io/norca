@@ -71,6 +71,10 @@ type Deps struct {
 	// PublishEvent publishes the events of the Scaling topic. Optional.
 	PublishEvent EventPublisher
 
+	// Audit writes an audit record of what the autoscaler does by itself, into
+	// the log of the leader. Optional.
+	Audit func(operation string, kv ...any)
+
 	// ServersReady reports whether all servers of the region support the
 	// built-in autoscaler (the shared Norca version gate).
 	ServersReady func() bool

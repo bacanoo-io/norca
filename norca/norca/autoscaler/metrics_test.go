@@ -28,7 +28,7 @@ func usageReport(job, group string, samples int, cpuPercent, memoryMB float64) *
 			Namespace:     structs.DefaultNamespace,
 			JobID:         job,
 			TaskGroup:     group,
-			Allocs:        1,
+			Allocs:        max(samples, 1), // one sample of each
 			Samples:       samples,
 			CPUPercent:    structs.TaskGroupUsageValue{Avg: cpuPercent, Max: cpuPercent},
 			CPUMHz:        structs.TaskGroupUsageValue{Avg: cpuPercent * 10, Max: cpuPercent * 10},

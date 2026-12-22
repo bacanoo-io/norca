@@ -170,7 +170,7 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 		},
 		exec:   newObjectCheckedExecutor(newExecutor(logger.Named("executor"), cfg, deps.Scaler, deps.ObjectScaler, deps.PublishEvent), deps.State),
 		settle: newSettleTracker(),
-		status: newStatusBook(cfg.HoldWarn, deps.PublishEvent),
+		status: newStatusBook(cfg.HoldWarn, deps.PublishEvent).withAudit(deps.Audit),
 
 		capacity: newCapacityBook(),
 		handles:  map[string]*policyHandle{},
@@ -519,12 +519,20 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 	// A check without a result may be the one that would keep the count: the
 	// others raise it or keep it, but do not lower it, unless it is above the
 	// maximum of the policy, and then only to the maximum. The checks of a
-	// node group lower nothing anyway (below).
-	missing := eval.missingChecks()
+	// node group lower nothing anyway (below). It is the same with a check that
+	// asks for less on the usage of a few of the allocations (few_reports.go).
+	missing, hold := eval.missingChecks(), HoldNoData
+	if few := eval.fewReports(); few != "" {
+		if missing == "" {
+			missing, hold = few, HoldFewReports
+		} else {
+			missing += ", " + few
+		}
+	}
 	if action.Direction == sdk.ScaleDirectionDown && missing != "" && !c.isNodeGroup() {
 		if t.desired <= c.policy.Max {
-			logger.Debug("skipping scale down, a check has no value", "missing", missing)
-			eval.held(HoldNoData, "the count is not lowered: "+missing)
+			logger.Debug("skipping scale down, a check has no value or one from too few allocations", "missing", missing)
+			eval.held(hold, "the count is not lowered: "+missing)
 			return nil
 		}
 		action.Count = c.policy.Max
@@ -590,7 +598,7 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 		return nil
 	}
 
-	hold, err := r.exec.execute(c, t, action, check, r.now())
+	hold, err = r.exec.execute(c, t, action, check, r.now())
 	switch {
 	case err != nil:
 		return err
@@ -659,6 +667,7 @@ func (r *runner) calculateNewCount(ctx context.Context, c *compiledPolicy, pop p
 			HasValue:  reading.isSet,
 			Direction: action.Direction.String(),
 			Count:     action.Count,
+			share:     reading.share,
 		})
 
 		g := ch.group()

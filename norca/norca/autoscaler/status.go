@@ -33,21 +33,22 @@ const (
 
 // The reasons an evaluation is held for.
 const (
-	HoldSchedule   = "schedule"   // outside the window of the policy
-	HoldNotReady   = "not ready"  // the job is stopped or the object is being deleted
-	HoldDeployment = "deployment" // a deployment of the job runs
-	HoldCanary     = "canary"     // canaries wait for promotion
-	HoldGate       = "gate"       // the deployment waits for approval
-	HoldCooldown   = "cooldown"   // cooldown after a change of the count
-	HoldSuspended  = "suspended"  // suspended for oscillating
-	HoldSettling   = "settling"   // scale down held: the target does not run what was asked for
-	HoldNoData     = "no data"    // no check has a value to decide on, or one has none and the others would lower the count
-	HoldCapacity   = "capacity"   // scale up held: allocations wait for capacity that is not coming
-	HoldQuota      = "quota"      // the namespace quota has no room
-	HoldRateLimit  = "rate limit" // dropped by the cluster-wide limit of scaling actions
-	HoldNodeGroup  = "scale_down" // a node group is lowered by its scale_down block only
-	HoldChanged    = "changed"    // the count or the job changed while the policy was evaluated
-	HoldPolicy     = "policy"     // the policy was disabled or changed while it was evaluated
+	HoldSchedule   = "schedule"    // outside the window of the policy
+	HoldNotReady   = "not ready"   // the job is stopped or the object is being deleted
+	HoldDeployment = "deployment"  // a deployment of the job runs
+	HoldCanary     = "canary"      // canaries wait for promotion
+	HoldGate       = "gate"        // the deployment waits for approval
+	HoldCooldown   = "cooldown"    // cooldown after a change of the count
+	HoldSuspended  = "suspended"   // suspended for oscillating
+	HoldSettling   = "settling"    // scale down held: the target does not run what was asked for
+	HoldNoData     = "no data"     // no check has a value to decide on, or one has none and the others would lower the count
+	HoldFewReports = "few reports" // scale down held: less than half of the allocations report their usage
+	HoldCapacity   = "capacity"    // scale up held: allocations wait for capacity that is not coming
+	HoldQuota      = "quota"       // the namespace quota has no room
+	HoldRateLimit  = "rate limit"  // dropped by the cluster-wide limit of scaling actions
+	HoldNodeGroup  = "scale_down"  // a node group is lowered by its scale_down block only
+	HoldChanged    = "changed"     // the count or the job changed while the policy was evaluated
+	HoldPolicy     = "policy"      // the policy was disabled or changed while it was evaluated
 )
 
 // checkNoData is the direction of a check in an Evaluation that was left out of
@@ -86,6 +87,10 @@ type CheckEvaluation struct {
 	// SkippedFor is why a check was left out of the decision: the error of
 	// its source or its strategy, or that no instance runs. Empty for a check that voted.
 	SkippedFor string
+
+	// share is how many allocations the value of a check that asks for a lower
+	// count comes from; nil when that is not known.
+	share *reportShare
 }
 
 // isNoData reports whether an error of a check says its source has no valid
@@ -150,6 +155,18 @@ func (e *Evaluation) missingChecks() string {
 	return strings.Join(out, ", ")
 }
 
+// fewReports names the checks that ask for a lower count on the usage of less than
+// half of the allocations that ran, with both numbers; "" for none.
+func (e *Evaluation) fewReports() string {
+	var out []string
+	for _, check := range e.Checks {
+		if check.share.isFew() {
+			out = append(out, fmt.Sprintf("check %q has the usage of %s", check.Name, check.share))
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
 // held marks the evaluation as held for a reason.
 func (e *Evaluation) held(reason, message string) {
 	e.Outcome, e.HoldReason, e.Message = OutcomeHeld, reason, message
@@ -166,10 +183,12 @@ type policyHold struct {
 
 // statusBook keeps the last evaluation of every policy and tells about holds
 // that last: a ScalingHeld event when a policy has been held for the same
-// reason for holdWarn, and one more when that hold ends.
+// reason for holdWarn, and one more when that hold ends. A hold for few reports
+// is told once an hour as well, and in the audit log (few_reports.go).
 type statusBook struct {
 	holdWarn time.Duration
 	publish  EventPublisher
+	audit    func(operation string, kv ...any)
 
 	l     sync.Mutex
 	last  map[string]*Evaluation
@@ -185,6 +204,10 @@ type statusBook struct {
 	// of the scaling series, so that a hold shorter than the sample interval
 	// is not missed.
 	latched map[string]map[string]struct{}
+	// fewReportsTold is, by policy, when it was last told that it is held for
+	// few reports, also when that hold has ended.
+	fewReportsTold map[string]time.Time
+	heldRecords    heldRecords
 }
 
 // scalingTarget is what a policy scales: its task group key, and for a custom
@@ -207,7 +230,15 @@ func newStatusBook(holdWarn time.Duration, publish EventPublisher) *statusBook {
 		targets:  map[string]scalingTarget{},
 		noData:   map[string]map[string]bool{},
 		latched:  map[string]map[string]struct{}{},
+
+		fewReportsTold: map[string]time.Time{},
 	}
+}
+
+// withAudit sets where the audit records go and returns the book.
+func (b *statusBook) withAudit(audit func(operation string, kv ...any)) *statusBook {
+	b.audit = audit
+	return b
 }
 
 // record stores the evaluation of a policy that scales a task group and
@@ -230,14 +261,17 @@ func (b *statusBook) recordTarget(policyID string, target scalingTarget, eval *E
 		ended, hold = hold, nil
 		delete(b.holds, policyID)
 	}
-	isWarning := false
+	isWarning, notNamed := false, 0
 	if eval.Outcome == OutcomeHeld {
 		if hold == nil {
 			hold = &policyHold{reason: eval.HoldReason, since: eval.Time}
 			b.holds[policyID] = hold
 		}
 		eval.HoldSince = hold.since
-		if !hold.isWarned && eval.Time.Sub(hold.since) >= b.holdWarn {
+		if hold.reason == HoldFewReports {
+			isWarning, notNamed = b.tellFewReports(policyID, hold, eval.Time)
+			hold.isWarned = hold.isWarned || isWarning
+		} else if !hold.isWarned && eval.Time.Sub(hold.since) >= b.holdWarn {
 			hold.isWarned, isWarning = true, true
 		}
 		if b.latched[policyID] == nil {
@@ -268,6 +302,17 @@ func (b *statusBook) recordTarget(policyID string, target scalingTarget, eval *E
 	if eval.Outcome == OutcomeHeld {
 		metrics.IncrCounterWithLabels([]string{"autoscaler", "evaluate", "held"}, 1,
 			[]metrics.Label{{Name: "reason", Value: eval.HoldReason}})
+	}
+
+	if ended != nil && ended.isWarned && ended.reason == HoldFewReports {
+		b.auditHeld(policyID, target, heldStateEnded, ended.since, eval)
+	}
+	if isWarning && eval.HoldReason == HoldFewReports {
+		b.auditHeld(policyID, target, heldStateHeld, eval.HoldSince, eval)
+	}
+	if notNamed > 0 && b.audit != nil {
+		b.audit(structs.TypeScalingHeld, "reason", HoldFewReports, "state", heldStateHeld,
+			"policies", notNamed, "named_in_the_hour", maxHeldRecords)
 	}
 
 	if b.publish == nil {
@@ -337,4 +382,5 @@ func (b *statusBook) forget(policyID string) {
 	delete(b.targets, policyID)
 	delete(b.noData, policyID)
 	delete(b.latched, policyID)
+	delete(b.fewReportsTold, policyID)
 }

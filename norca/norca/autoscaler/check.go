@@ -410,6 +410,10 @@ func (ch *checkRunner) name() string {
 type checkReading struct {
 	value float64
 	isSet bool
+
+	// share is how many allocations the value comes from, read for a check
+	// that asks for a lower count; nil when it is not known.
+	share *reportShare
 }
 
 // runCheckAndCapCount evaluates the check and caps the returned action. It
@@ -477,6 +481,9 @@ func (ch *checkRunner) runCheckAndCapCount(ctx context.Context, pop population, 
 
 	action.CapCount(ch.policy.Min, ch.policy.Max)
 
+	if usage, ok := ch.metricsGetter.(*usageAPM); ok && action.Count < pop.desired {
+		reading.share = usage.shareOf(ch.check.Query, ch.queryRange())
+	}
 	return action, reading, nil
 }
 

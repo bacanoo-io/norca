@@ -66,6 +66,10 @@ type usageAPM struct {
 	// function, take their defaults.
 	evalInterval   time.Duration
 	reportedTTLMax func() time.Duration
+
+	// clientInterval is the time between two reports of a client; zero takes
+	// the default.
+	clientInterval time.Duration
 }
 
 // historyMetrics are the names of the collected values in the metrics
@@ -443,6 +447,7 @@ func (r *runner) usageLooker(policy *sdk.ScalingPolicy, object *objectTarget) *u
 		unbrokenSince:  r.deps.UsageUnbrokenSince,
 		evalInterval:   policy.EvaluationInterval,
 		reportedTTLMax: r.liveReportedTTLMax,
+		clientInterval: r.cfg.ClientMetricsInterval,
 	}
 }
 

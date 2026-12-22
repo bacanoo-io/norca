@@ -60,6 +60,7 @@ func (s *Server) setupAutoscaler() {
 		Scaler:       &autoscalerJobScaler{srv: s},
 		ObjectScaler: &autoscalerJobScaler{srv: s},
 		PublishEvent: s.publishScalingEvent,
+		Audit:        s.auditAutoscaler,
 		BlockedDemand: func() map[[2]string][]autoscaler.Unplaced {
 			snap, err := s.fsm.State().Snapshot()
 			if err != nil {
