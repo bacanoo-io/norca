@@ -118,6 +118,34 @@ func TestReconciler_Review_UnknownBeyondCountIsNotUpdated(t *testing.T) {
 	must.MapContainsKey(t, r.disconnectUpdates, gone.ID)
 }
 
+// Count 2 of a new version. web[0] is replaced by another one that runs, web[1]
+// failed and is rescheduled now, or it was lost and its client may still run it.
+// With that the group is full, so web[2], which is unknown and of the old version,
+// is not updated.
+func TestReconciler_Review_UnknownBesideFailedOrHeldIsNotUpdated(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	for _, held := range []bool{false, true} {
+		change := []func(*structs.TaskGroup){rvMaxDisconnect(time.Hour)}
+		if held {
+			change = append(change, rvStopAfter(90*time.Second))
+		}
+		v1 := rvJob(2, change...)
+		v2 := rvNext(v1)
+		unknown := rvAlloc(v1, 2, rvUnknownSince(now.Add(-time.Second)))
+		unknown.FollowupEvalID = uuid.Generate()
+		second := rvAlloc(v2, 1, rvFailedAt(now.Add(-time.Hour)))
+		if held {
+			second = rvAlloc(v2, 1, rvStoppedLost(now.Add(-10*time.Second)))
+			second.FollowupEvalID = uuid.Generate()
+		}
+		r := rvCase{job: v2, now: now, allocs: []*structs.Allocation{rvAlloc(v2, 0), second, unknown},
+			nodes: rvNodes(structs.NodeStatusDisconnected, unknown)}.run(t)
+		must.Len(t, 0, r.destructiveUpdate, must.Sprintf("held: %v", held))
+		must.Eq(t, held, len(r.place) == 0)
+	}
+}
+
 // The client of web[0] is disconnected for the second time. In the first time
 // web[0] was replaced, and the replacement was stopped when the client came
 // back. web[0] waits for its reschedule delay again: nothing is placed before,
