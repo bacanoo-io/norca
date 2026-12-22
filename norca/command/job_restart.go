@@ -621,6 +621,10 @@ func (c *JobRestartCommand) parseAndValidate(args []string) (int, error) {
 // filterAllocs returns a slice of the allocations that should be restarted.
 func (c *JobRestartCommand) filterAllocs(stubs []AllocationListStubWithJob) []AllocationListStubWithJob {
 	result := []AllocationListStubWithJob{}
+	byID := make(map[string]AllocationListStubWithJob, len(stubs))
+	for _, stub := range stubs {
+		byID[stub.ID] = stub
+	}
 	for _, stub := range stubs {
 		shortAllocID := limit(stub.ID, c.length)
 
@@ -639,7 +643,7 @@ func (c *JobRestartCommand) filterAllocs(stubs []AllocationListStubWithJob) []Al
 		}
 
 		// Skip allocations that have already been replaced.
-		if stub.NextAllocation != "" {
+		if stub.isReplaced(byID) {
 			if c.verbose {
 				c.Ui.Output(c.Colorize().Color(fmt.Sprintf(
 					"[dark_gray]    %s: Skipping allocation %q because it has already been replaced by %q[reset]",
@@ -1071,7 +1075,7 @@ func (c *JobRestartCommand) monitorSystemPlacement(
 			if err != nil {
 				return false, err
 			}
-			if stopped.NextAllocation != "" {
+			if alloc.newReplacement(stopped) {
 				return true, nil
 			}
 			switch stopped.ClientStatus {
@@ -1172,7 +1176,7 @@ func (c *JobRestartCommand) monitorReplacementAlloc(
 		// Follow replacement allocations. We expect the original allocation to
 		// be replaced, but the replacements may be themselves replaced in
 		// cases such as the allocation failing.
-		if alloc.NextAllocation != "" {
+		if allocStub.newReplacement(alloc) {
 			c.Ui.Output(fmt.Sprintf(
 				"    %s: Allocation %q replaced by %[3]q, waiting for %[3]q to start running",
 				formatTime(time.Now()),
@@ -1283,6 +1287,37 @@ func (c *JobRestartCommand) errorFormat(indent int) func([]error) string {
 type AllocationListStubWithJob struct {
 	*api.AllocationListStub
 	Job *api.Job
+}
+
+// isReplaced returns true if another allocation has the place of this one; stubs are
+// all allocations of the job. An allocation whose client was away and came back runs on,
+// and still names the replacement of that time, which was stopped.
+func (a *AllocationListStubWithJob) isReplaced(stubs map[string]AllocationListStubWithJob) bool {
+	if a.NextAllocation == "" {
+		return false
+	}
+	if !a.runsOn() {
+		return true
+	}
+	next, ok := stubs[a.NextAllocation]
+	for ok && next.DesiredStatus != api.AllocDesiredStatusRun {
+		next, ok = stubs[next.NextAllocation]
+	}
+	return ok
+}
+
+// runsOn returns true if the allocation runs and is not stopped.
+func (a *AllocationListStubWithJob) runsOn() bool {
+	return a.DesiredStatus == api.AllocDesiredStatusRun && a.ClientStatus == api.AllocClientStatusRunning
+}
+
+// newReplacement returns true if the current state of this allocation, or of one that
+// followed it, names its replacement. What this one named while it still ran is not that.
+func (a *AllocationListStubWithJob) newReplacement(current *api.Allocation) bool {
+	if current.ID == a.ID && a.runsOn() && current.NextAllocation == a.NextAllocation {
+		return false
+	}
+	return current.NextAllocation != ""
 }
 
 // HasTask returns true if the allocation has the given task in the specific

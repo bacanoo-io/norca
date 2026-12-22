@@ -112,6 +112,8 @@ BUG FIXES:
 
 * cli: `norca job restart -reschedule` of a system job that cannot run on one of its nodes now goes on when the allocation of another node is replaced. Before, it took the failure of the first node for that of the replacement and stopped. It also waits until the stopped allocation has ended: while that still has its static port or its device, no replacement can be placed.
 
+* cli: `norca job restart` no longer skips a running allocation whose client was away and came back. Before, it took the allocation for replaced. With `-reschedule` it waits for the new replacement, not for the one that was stopped at the return.
+
 * scheduler: A system job with reserved `cores` that a quota keeps off a node waits for the quota, as one without `cores` does. Before, it was shown as complete and was not tried again when the quota had room.
 
 * scheduler: A system or sysbatch job that finds no room on several nodes gets one blocked evaluation, with the failures on all of them. Before, it had one for each task group, with the failure on the first node only, and room on a node could go unnoticed when another group of the job is kept off nodes of the same class by a constraint.

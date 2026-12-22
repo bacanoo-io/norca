@@ -22,6 +22,8 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/command/agent"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/hashicorp/go-set"
@@ -1170,6 +1172,55 @@ func TestJobRestartCommand_monitorReplacementAlloc(t *testing.T) {
 	must.StrContains(t, ui.OutputWriter.String(), fmt.Sprintf("%q is %q", allocs[2].ID, api.AllocClientStatusRunning))
 }
 
+// TestJobRestartCommand_monitorReplacementAlloc_returned: the allocation named a stopped
+// replacement when it was stopped. The command waits for the new one.
+func TestJobRestartCommand_monitorReplacementAlloc_returned(t *testing.T) {
+	ci.Parallel(t)
+	srv, client, _ := testServer(t, false, nil)
+	defer srv.Shutdown()
+	state := srv.Agent.Server().State()
+	job := mock.Job()
+	alloc := func(desired, status string) *structs.Allocation {
+		a := mock.Alloc()
+		a.Job, a.JobID, a.DesiredStatus, a.ClientStatus = job, job.ID, desired, status
+		return a
+	}
+	upsert := func(allocs ...*structs.Allocation) {
+		index, err := state.LatestIndex()
+		must.NoError(t, err)
+		must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, index+10, allocs))
+	}
+	returned, old := alloc("run", "running"), alloc("stop", "complete")
+	returned.NextAllocation = old.ID
+	upsert(returned, old)
+	stub := AllocationListStubWithJob{AllocationListStub: &api.AllocationListStub{
+		ID: returned.ID, DesiredStatus: "run", ClientStatus: "running", NextAllocation: old.ID}}
+
+	ui := cli.NewMockUi()
+	cmd := &JobRestartCommand{Meta: Meta{Ui: ui}, client: client, length: fullId}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go cmd.monitorReplacementAlloc(ctx, stub, errCh)
+	select {
+	case err := <-errCh:
+		t.Fatalf("ended before the replacement: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	next := alloc("run", "running")
+	next.PreviousAllocation = returned.ID
+	upsert(next)
+	select {
+	case err := <-errCh:
+		must.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the new replacement was not found: %s", ui.OutputWriter.String())
+	}
+	must.StrContains(t, ui.OutputWriter.String(), fmt.Sprintf("%q replaced by %q", returned.ID, next.ID))
+	must.StrNotContains(t, ui.OutputWriter.String(), old.ID)
+}
+
 func TestJobRestartCommand_activeDeployment(t *testing.T) {
 	ci.Parallel(t)
 
@@ -1682,6 +1733,39 @@ func TestJobRestartCommand_filterAllocs(t *testing.T) {
 					must.StrContains(t, ui.OutputWriter.String(), fmt.Sprintf("Skipping allocation %q", a.ID))
 				}
 			}
+		})
+	}
+}
+
+// TestJobRestartCommand_filterAllocs_returned: the client of an allocation was away and
+// came back. The allocation still names the replacement of that time, which was stopped.
+func TestJobRestartCommand_filterAllocs_returned(t *testing.T) {
+	ci.Parallel(t)
+	const run, stop = api.AllocDesiredStatusRun, api.AllocDesiredStatusStop
+	alloc := func(id, desired, client, next string) AllocationListStubWithJob {
+		return AllocationListStubWithJob{AllocationListStub: &api.AllocationListStub{
+			ID: id, DesiredStatus: desired, ClientStatus: client, NextAllocation: next}}
+	}
+	for _, tc := range []struct {
+		name   string
+		allocs []AllocationListStubWithJob
+		want   []string
+	}{
+		{"the replacement was stopped", []AllocationListStubWithJob{alloc("a", run, "running", "b"), alloc("b", stop, "running", "")}, []string{"a", "b"}},
+		{"it was stopped and ended", []AllocationListStubWithJob{alloc("a", run, "running", "b"), alloc("b", stop, "complete", "")}, []string{"a"}},
+		{"it is gone", []AllocationListStubWithJob{alloc("a", run, "running", "b")}, []string{"a"}},
+		{"it runs", []AllocationListStubWithJob{alloc("a", run, "running", "b"), alloc("b", run, "running", "")}, []string{"b"}},
+		{"its own replacement runs", []AllocationListStubWithJob{alloc("a", run, "running", "b"), alloc("b", stop, "complete", "c"), alloc("c", run, "running", "")}, []string{"c"}},
+		{"the allocation was stopped", []AllocationListStubWithJob{alloc("a", stop, "running", "b"), alloc("b", stop, "complete", "")}, nil},
+		{"the client is away", []AllocationListStubWithJob{alloc("a", run, "unknown", "b"), alloc("b", stop, "complete", "")}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := &JobRestartCommand{Meta: Meta{Ui: cli.NewMockUi()}, groups: set.New[string](0), tasks: set.New[string](0)}
+			var got []string
+			for _, a := range cmd.filterAllocs(tc.allocs) {
+				got = append(got, a.ID)
+			}
+			must.Eq(t, tc.want, got)
 		})
 	}
 }
