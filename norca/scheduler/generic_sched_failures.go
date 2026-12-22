@@ -66,8 +66,8 @@ type placementFailures struct {
 
 // placementFailure is the last failure of a kind of placement: the values of
 // placed and len(freed) then, whether the placement stopped a running
-// allocation, and whether a node was left out by a rule. When none was, each
-// lacked room, and a change on another node does not help.
+// allocation, and whether a rule or the quota left out a node. When none was
+// left out, each lacked room, and a change on another node does not help.
 type placementFailure struct {
 	placed, freed     int
 	stopped, filtered bool
@@ -113,8 +113,8 @@ func (f *placementFailures) lastFailure(kind placementKind, soft bool) (placemen
 }
 
 // addFailed notes that p, a placement of the given kind, found no node; full
-// tells whether it was tried on all of them, and filtered whether a rule left
-// out one of those it was tried on.
+// tells whether it was tried on all of them, and filtered whether a rule or the
+// quota left out one of those it was tried on.
 func (f *placementFailures) addFailed(kind placementKind, p placementResult, full, filtered bool) {
 	if f.last == nil {
 		f.last = make(map[placementKind]placementFailure)

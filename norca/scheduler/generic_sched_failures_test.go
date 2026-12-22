@@ -186,3 +186,46 @@ func TestServiceSched_UpdateAfterFailedUpdate(t *testing.T) {
 	must.Eq(t, 1, metric.CoalescedFailures)
 	must.Eq(t, 2, h.Evals[0].QueuedAllocations[tg.Name])
 }
+
+// The quota has 1599 MB, and two groups use 500 and 600 of them. In the new
+// version the first group has 2 allocations of 1000 MB and the second one 50 MB.
+// The first update exceeds the quota. The second one leaves room in it, so the
+// new allocation of the first group is placed, on the node that is empty.
+func TestServiceSched_PlacementAfterQuotaFailure(t *testing.T) {
+	ci.Parallel(t)
+	h := NewHarness(t)
+	for range 3 {
+		node := mock.Node()
+		node.NodeResources.Memory.MemoryMB = int64(node.ReservedResources.Memory.MemoryMB) + 1040
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+	}
+	ns := quotaNamespace(t, h, &structs.QuotaLimit{RegionLimit: &structs.Resources{MemoryMB: 1599}})
+	job := quotaSmallJob(ns, 1)
+	big := job.TaskGroups[0]
+	big.Name = "big"
+	big.Tasks[0].Resources.MemoryMB = 500
+	small := big.Copy()
+	small.Name = "small"
+	small.Tasks[0].Resources.MemoryMB = 600
+	job.TaskGroups = append(job.TaskGroups, small)
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	must.NoError(t, h.Process(NewServiceScheduler, quotaRegisterEval(t, h, job)))
+	must.Len(t, 2, plannedAllocs(h.Plans[0]))
+
+	next := job.Copy()
+	next.TaskGroups[0].Count = 2
+	next.TaskGroups[0].Tasks[0].Resources.MemoryMB = 1000
+	next.TaskGroups[1].Tasks[0].Resources.MemoryMB = 50
+	for _, a := range plannedAllocs(h.Plans[0]) {
+		if a.TaskGroup == "small" { // it stays where it is
+			next.TaskGroups[1].Constraints = []*structs.Constraint{{LTarget: "${node.unique.id}", RTarget: a.NodeID, Operand: "="}}
+		}
+	}
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+	must.NoError(t, h.Process(NewServiceScheduler, quotaRegisterEval(t, h, next)))
+	var placed []string
+	for _, a := range plannedAllocs(h.Plans[1]) {
+		placed = append(placed, a.Name)
+	}
+	must.SliceContainsAll(t, placed, []string{structs.AllocName(job.ID, "big", 1), structs.AllocName(job.ID, "small", 0)})
+}

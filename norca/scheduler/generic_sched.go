@@ -849,7 +849,9 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 
 				// Track the fact that we didn't find a placement
 				kind.hint = hintName
-				s.failures.addFailed(kind, missing, retryNodes == nil, s.ctx.Metrics().NodesFiltered > 0)
+				metrics := s.ctx.Metrics()
+				filtered := metrics.NodesFiltered > 0 || len(metrics.QuotaExhausted) > 0
+				s.failures.addFailed(kind, missing, retryNodes == nil, filtered)
 				if retryNodes == nil {
 					s.recordFailedPlacement(tg, s.ctx.Metrics(), hintName)
 				} else {
