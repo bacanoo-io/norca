@@ -137,6 +137,13 @@ func TestPlacementFailures(t *testing.T) {
 		third.name = "web[2]"
 		_, try = f.nodesToTry(third, false, add, false)
 		must.False(t, try)
+
+		// One that was tried on its own node only says nothing about the others
+		f = &placementFailures{}
+		f.addFailed(first, add, true, true)
+		f.addFailed(second, running, false, false)
+		_, try = f.nodesToTry(third, false, add, false)
+		must.True(t, try)
 	})
 
 	t.Run("versions", func(t *testing.T) {
@@ -520,6 +527,50 @@ func TestServiceSched_MissingVolumeOfEachVersion(t *testing.T) {
 		eligible, known := blocked.ClassEligibility[n.ComputedClass]
 		must.True(t, eligible || !known, must.Sprintf("the evaluation does not wait for zone %s", n.Meta["zone"]))
 	}
+}
+
+// The updates of 60 allocations, each beside its volume on a node of its own, fit nowhere.
+// Not all of them are tried on all nodes. That says nothing about the new index, whose
+// volume is on a node with room.
+func TestServiceSched_ManyVolumeUpdatesWithoutRoom(t *testing.T) {
+	ci.Parallel(t)
+	const updates = 60
+	job := rvJob(updates, rvUpdate(200, 0), func(tg *structs.TaskGroup) {
+		tg.Networks, tg.EphemeralDisk.SizeMB = nil, 10
+		tg.Tasks[0].Resources.CPU, tg.Tasks[0].Resources.MemoryMB, tg.Tasks[0].Resources.Networks = 100, 500, nil
+		tg.Volumes = map[string]*structs.VolumeRequest{"data": {Name: "data", Type: structs.VolumeTypeHost, Source: "data", PerAlloc: true}}
+	})
+	h := NewHarness(t)
+	h.OptimizePlan(true)
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	node := func(index int, memory int64) *structs.Node {
+		n := mock.Node()
+		name := fmt.Sprintf("data[%d]", index)
+		n.HostVolumes = map[string]*structs.ClientHostVolumeConfig{name: {Name: name, Path: "/data"}}
+		n.NodeResources.Memory.MemoryMB = memory
+		n.ReservedResources, n.Reserved = nil, nil
+		must.NoError(t, n.ComputeClass())
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+		return n
+	}
+	for i := range updates {
+		n := node(i, 700)
+		rvUpsert(t, h, rvAlloc(job, i, func(a *structs.Allocation) {
+			a.NodeID = n.ID
+			a.AllocatedResources = &structs.AllocatedResources{Tasks: map[string]*structs.AllocatedTaskResources{
+				"web": {Cpu: structs.AllocatedCpuResources{CpuShares: 100}, Memory: structs.AllocatedMemoryResources{MemoryMB: 500}},
+			}}
+		}))
+	}
+	node(updates, 4000)
+
+	next := job.Copy()
+	next.TaskGroups[0].Tasks[0].Resources.MemoryMB, next.TaskGroups[0].Count = 1000, updates+1
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+	next, err := h.State.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	replProcess(t, h, next, structs.EvalTriggerJobRegister)
+	must.Eq(t, []int{updates}, rvLive(t, h, job)[next.Version])
 }
 
 // The volumes exist, but no node has the plugin of most of them. Not all of these are

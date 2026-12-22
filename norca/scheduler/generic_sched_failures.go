@@ -170,7 +170,8 @@ func (f *placementFailures) addFailed(kind placementKind, p placementResult, ful
 	case full && kind.name != "" && f.ofVolumes[kind.group]:
 		f.volumeRetries++
 	}
-	filtered = filtered || !full && last.filtered
+	// Of the nodes on which it was not tried only that last failure knows something
+	filtered = filtered || !full && (!failed || last.filtered)
 	if !filtered {
 		kind.name = "" // no node has room, whatever the volume
 	} else if kind.name != "" {
