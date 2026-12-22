@@ -195,6 +195,34 @@ func TestDatacenterChanges_OperatorDrain(t *testing.T) {
 	must.SliceEmpty(t, got)
 }
 
+// TestDatacenterChanges_LeavesOutMoves checks that an allocation an operator
+// moved to another datacenter is not the doing of the drain of its node, also
+// when the drain marked it after the move did.
+func TestDatacenterChanges_LeavesOutMoves(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	job := c.movedUnit()
+	c.addAlloc("d-a2", "d-1", job)
+	moved, err := c.store.EvictAlloc(structs.MsgTypeTestSetup, c.next(), &structs.AllocEvictRequest{
+		AllocID: uid("d-a2"),
+		Move: &structs.AllocMoveTarget{
+			Datacenter:     "dc2",
+			JobCreateIndex: job.CreateIndex, JobModifyIndex: job.JobModifyIndex, JobVersion: job.Version,
+		},
+	})
+	must.NoError(t, err)
+	must.True(t, moved)
+	c.mark("d-a2")
+	c.replace("d-a1", "e-b1", "e-1", job)
+	c.replace("d-a2", "e-b2", "e-1", job)
+
+	got, err := datacenterChanges(c.store, []*structs.Node{c.node("d-1")}, c.clock.Now(), time.Hour)
+
+	must.NoError(t, err)
+	must.Eq(t, []DatacenterChange{changeOf("d-a1", "e-b1")}, got)
+}
+
 // failingAlloc is a StateReader whose AllocByID fails.
 type failingAlloc struct{ StateReader }
 

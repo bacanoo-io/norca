@@ -13,7 +13,6 @@ import (
 	"github.com/hashicorp/go-metrics"
 
 	"github.com/bacanoo-io/norca/norca/acl"
-	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -70,22 +69,10 @@ func (a *Alloc) Evict(args *structs.AllocEvictRequest, reply *structs.AllocEvict
 		return nil
 	}
 
-	now := time.Now().UTC().UnixNano()
 	req := &structs.AllocEvictRequest{
 		AllocID:         args.AllocID,
 		NoShutdownDelay: args.NoShutdownDelay,
-		Eval: &structs.Evaluation{
-			ID:             uuid.Generate(),
-			Namespace:      alloc.Namespace,
-			Priority:       alloc.Job.Priority,
-			Type:           alloc.Job.Type,
-			TriggeredBy:    structs.EvalTriggerAllocStop,
-			JobID:          alloc.Job.ID,
-			JobModifyIndex: alloc.Job.ModifyIndex,
-			Status:         structs.EvalStatusPending,
-			CreateTime:     now,
-			ModifyTime:     now,
-		},
+		Eval:            evictionEval(alloc),
 	}
 
 	// raftApply returns the FSM response error as its error.

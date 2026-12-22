@@ -673,11 +673,7 @@ func (b *viewBuilder) csiPin(a *Alloc, tg *structs.TaskGroup) (string, error) {
 		if strings.HasPrefix(string(req.AccessMode), singleNodeAccessMode) {
 			return pinCSISingle, nil
 		}
-		source := req.Source
-		if req.PerAlloc {
-			source += structs.AllocSuffix(a.Raw.Name)
-		}
-		vol, err := b.volume(a.Namespace, source)
+		vol, err := b.csiVolume(a.Raw, req)
 		if err != nil {
 			return "", err
 		}
@@ -687,12 +683,31 @@ func (b *viewBuilder) csiPin(a *Alloc, tg *structs.TaskGroup) (string, error) {
 		if _, writes := vol.WriteClaims[a.ID]; writes && vol.AccessMode == structs.CSIVolumeAccessModeMultiNodeSingleWriter {
 			return pinCSISingle, nil
 		}
-		if len(vol.Topologies) == 0 && vol.RequestedTopologies != nil &&
-			len(vol.RequestedTopologies.Required)+len(vol.RequestedTopologies.Preferred) > 0 {
+		if requestedTopologyOnly(vol) {
 			return pinCSIRequestedTopology, nil
 		}
 	}
 	return "", nil
+}
+
+// requestedTopologyOnly returns whether topologies of vol were requested but not
+// returned by the storage provider: the scheduler checks only the returned ones.
+func requestedTopologyOnly(vol *structs.CSIVolume) bool {
+	return len(vol.Topologies) == 0 && vol.RequestedTopologies != nil &&
+		len(vol.RequestedTopologies.Required)+len(vol.RequestedTopologies.Preferred) > 0
+}
+
+// csiVolume returns the CSI volume that req names for a, nil when it does not
+// exist or req asks for no CSI volume.
+func (b *viewBuilder) csiVolume(a *structs.Allocation, req *structs.VolumeRequest) (*structs.CSIVolume, error) {
+	if req == nil || req.Type != structs.VolumeTypeCSI {
+		return nil, nil
+	}
+	source := req.Source
+	if req.PerAlloc {
+		source += structs.AllocSuffix(a.Name)
+	}
+	return b.volume(a.Namespace, source)
 }
 
 // job returns the current version of the job, nil when it is gone.

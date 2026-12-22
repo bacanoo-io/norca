@@ -49,6 +49,9 @@ type DatacenterChange struct {
 //     drain, or that a canceled drain did not reach, is replaced for another
 //     reason. An operator's stop and an eviction of the allocation set the same
 //     mark, and are not told apart.
+//   - The mark is not that of an operator's move of the allocation (Alloc.Move):
+//     it has the soft hint, which no drain writes, and keeps it when the drain
+//     marks the allocation too.
 //   - The replacement was created at or after the start of the drain. The start
 //     is truncated to the second, so one created earlier in that second counts
 //     too. Both times are from the clock of the leader.
@@ -79,6 +82,9 @@ func datacenterChanges(s StateReader, nodes []*structs.Node, now time.Time, wind
 		slices.SortFunc(allocs, func(a, b *structs.Allocation) int { return strings.Compare(a.ID, b.ID) })
 		for _, a := range allocs {
 			if a.NextAllocation == "" || !a.DesiredTransition.ShouldMigrate() {
+				continue
+			}
+			if soft := a.DesiredTransition.MigrateHintSoft; soft != nil && *soft {
 				continue
 			}
 			next, err := s.AllocByID(nil, a.NextAllocation)

@@ -65,12 +65,33 @@ const (
 	KindDrainTimeout      SkipKind = "drain_timeout"
 )
 
-// The kinds of the refusals of a manual move.
+// The kinds of the refusals of a manual move of a node.
 const (
 	KindNodeNotReady   SkipKind = "node_not_ready"
 	KindNodeDraining   SkipKind = "node_draining"
 	KindNodeIneligible SkipKind = "node_ineligible"
 	KindDryRunConfig   SkipKind = "dry_run_config"
+)
+
+// The kinds of the refusals of the move of an allocation (PlanAllocMove).
+// KindDeployment and KindNoFit are such kinds too.
+const (
+	KindNotRunning    SkipKind = "not_running"
+	KindAlreadyMoving SkipKind = "already_moving"
+	KindClientUnknown SkipKind = "client_unknown"
+	KindJobType       SkipKind = "job_type"
+	KindNoPlacement   SkipKind = "no_placement"
+	KindBlockedGroup  SkipKind = "blocked_group"
+	KindSameNode      SkipKind = "same_node"
+
+	// The kinds the request may force.
+	KindVersionChange SkipKind = "version_change"
+	KindDataLoss      SkipKind = "data_loss"
+	KindBatchRestart  SkipKind = "batch_restart"
+
+	// The kinds of the write: nothing was written.
+	KindDisruptionBudget SkipKind = "disruption_budget"
+	KindChanged          SkipKind = "changed"
 )
 
 // Refusal is why the planner refuses a node: a kind and the text. The zero

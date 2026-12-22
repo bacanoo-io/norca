@@ -59,7 +59,7 @@ var alwaysSampledRPC = setOf(
 
 	// the allocation lifecycle: server side, and the client's own RPC
 	// endpoints (service Allocations)
-	"Alloc.Stop", "Alloc.Evict", "Alloc.UpdateDesiredTransition",
+	"Alloc.Stop", "Alloc.Evict", "Alloc.Move", "Alloc.UpdateDesiredTransition",
 	"ClientAllocations.Restart", "ClientAllocations.Signal",
 	"ClientAllocations.GarbageCollect", "ClientAllocations.GarbageCollectAll",
 	"Allocations.Restart", "Allocations.Signal",

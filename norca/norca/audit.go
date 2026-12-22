@@ -208,6 +208,13 @@ var auditOperations = map[string]auditOperation{
 		return []any{"node_id", a.NodeID, "scope", a.Scope, "dry_run", a.DryRun}
 	})},
 
+	// Allocations. The parameter is not called alloc_id: that is the
+	// allocation of a caller with a workload identity.
+	"Alloc.Move": {params: auditParams(func(a *structs.AllocMoveRequest) []any {
+		return []any{"move_alloc_id", a.AllocID, "node_id", a.NodeID, "datacenter", a.Datacenter,
+			"dry_run", a.DryRun, "force", a.Force}
+	})},
+
 	// The Consul KV store on the system bus.
 	"Operator.ConsulKVRestore": {params: auditParams(func(a *structs.ConsulKVRestoreRequest) []any {
 		return []any{"entries", len(a.Entries)}

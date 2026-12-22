@@ -72,6 +72,7 @@ func withAuditSink(sink *auditSink) func(*Config) {
 
 // auditEndpoints are the receivers of the recorded endpoints, by service.
 var auditEndpoints = map[string]any{
+	"Alloc":       &Alloc{},
 	"Operator":    &Operator{},
 	"Keyring":     &Keyring{},
 	"Backup":      &Backup{},

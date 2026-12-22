@@ -466,6 +466,11 @@ type Config struct {
 	// For tests: what happens while the operation runs.
 	releaseBeforeTakeOver func(release, owner string)
 
+	// allocMoveBeforeWrite, when set, runs right before Alloc.Move writes a
+	// move it planned. For tests: what is committed between the plan and the
+	// write.
+	allocMoveBeforeWrite func()
+
 	// DefaultSchedulerConfig configures the initial scheduler config to be persisted in Raft.
 	// Once the cluster is bootstrapped, and Raft persists the config (from here or through API)
 	// and this value is ignored.

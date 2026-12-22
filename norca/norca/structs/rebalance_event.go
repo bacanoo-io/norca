@@ -14,7 +14,8 @@ const (
 	// TypeRebalancePlanned is a drain the planner chose.
 	TypeRebalancePlanned = "RebalancePlanned"
 	// TypeRebalanceSkipped is a unit or a node the rebalancer left alone,
-	// with the reason. It is published when the skip is new.
+	// with the reason. It is published when the skip is new. A refused manual
+	// move, of a node or of an allocation, is one too.
 	TypeRebalanceSkipped = "RebalanceSkipped"
 	// TypeRebalanceStarted is a rebalance drain that was started.
 	TypeRebalanceStarted = "RebalanceStarted"
@@ -30,6 +31,10 @@ const (
 	// new run, which publishes the changes still in the status
 	// (RebalancerPass.DatacenterChanges) again.
 	TypeRebalanceDatacenterChanged = "RebalanceDatacenterChanged"
+	// TypeRebalanceAllocMoved is an allocation an operator moved (Alloc.Move):
+	// it is marked and its evaluation is written. Where the scheduler placed
+	// the replacement is told by the events of the allocation.
+	TypeRebalanceAllocMoved = "RebalanceAllocMoved"
 )
 
 // RebalanceEvent is the payload of the events of TopicRebalance.
@@ -68,14 +73,21 @@ type RebalanceEvent struct {
 	// MaxScoreLoss is the largest loss of score of one allocation, 0 for none.
 	MaxScoreLoss float64
 
-	// Allocs are the IDs of the allocations the drain moves, or the replaced
-	// allocation of a RebalanceDatacenterChanged.
+	// Allocs are the IDs of the allocations the drain moves, the replaced
+	// allocation of a RebalanceDatacenterChanged, or the allocation of an
+	// Alloc.Move.
 	Allocs []string
 
 	// ReplacementAllocID, ReplacementNodeID and ReplacementDatacenter are the
 	// replacement of a RebalanceDatacenterChanged and where it runs, "" for
 	// the other events.
 	ReplacementAllocID, ReplacementNodeID, ReplacementDatacenter string
+
+	// TargetNodeID and TargetDatacenter are where an Alloc.Move sends the
+	// allocation, "" for the other events. TargetNodeID is "" when it may go
+	// to any node of the datacenter. In a refused one they are what is known of
+	// the target.
+	TargetNodeID, TargetDatacenter string
 
 	// Reason explains the decision: the reason of the drain, of the skip or
 	// of the cancel.
@@ -87,14 +99,17 @@ type RebalanceEvent struct {
 	ReasonKind string
 
 	// DryRun is set when the rebalancer runs in dry-run mode and wrote
-	// nothing, and for every event of a manual move asked as a dry run. On a
+	// nothing, and for every event of a manual move of a node or of an
+	// allocation asked as a dry run; the dry-run mode does not hold back the
+	// move of an allocation. On a
 	// RebalanceDatacenterChanged it is the mode of the pass that reports the
 	// change, not of the drain: it is also set for a replacement of a real
 	// drain when the dry-run mode was turned on after its start.
 	DryRun bool
 
-	// RequestedBy is the identity that asked for a manual move,
-	// "anonymous" for a request without one; "" for an event of the loop.
+	// RequestedBy is the identity that asked for a manual move of a node or of
+	// an allocation, "anonymous" for a request without one; "" for an event of
+	// the loop.
 	RequestedBy string
 }
 
