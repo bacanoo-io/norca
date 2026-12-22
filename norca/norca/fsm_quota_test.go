@@ -5,6 +5,7 @@ package norca
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -71,6 +72,51 @@ func TestFSM_QuotaSpecs(t *testing.T) {
 	resp := fsm.Apply(makeLog(buf))
 	must.NotNil(t, resp)
 	must.ErrorContains(t, resp.(error), "in use")
+}
+
+// TestFSM_QuotaUsage_RepairedByRestore: a usage in a snapshot that is not the
+// sum of the allocations in it, as one that wrapped below zero, is counted
+// again. Kept as it is, it would stay wrong for ever: later writes only add
+// to it and subtract from it.
+func TestFSM_QuotaUsage_RepairedByRestore(t *testing.T) {
+	ci.Parallel(t)
+	fsm := testFSM(t)
+
+	q := mockQuotaSpec()
+	q.Canonicalize()
+	q.SetHash()
+	must.NoError(t, fsm.State().UpsertQuotaSpecs(structs.MsgTypeTestSetup, 9, []*structs.QuotaSpec{q}))
+	ns := mock.Namespace()
+	ns.Quota = q.Name
+	must.NoError(t, fsm.State().UpsertNamespaces(10, []*structs.Namespace{ns}))
+	job := mock.Job()
+	job.Namespace = ns.Name
+	must.NoError(t, fsm.State().UpsertJob(structs.MsgTypeTestSetup, 11, nil, job))
+	alloc := mock.Alloc()
+	alloc.Namespace, alloc.Job, alloc.JobID = ns.Name, job, job.ID
+	must.NoError(t, fsm.State().UpsertAllocs(structs.MsgTypeTestSetup, 12, []*structs.Allocation{alloc}))
+
+	right, err := fsm.State().QuotaUsageByName(nil, q.Name)
+	must.NoError(t, err)
+	want := structs.AllocQuotaResources(alloc)
+	must.Eq(t, want, right.RegionUsage("global").UsageResources())
+
+	// A right usage is restored as it is.
+	restored, err := testSnapshotRestore(t, fsm).State().QuotaUsageByName(nil, q.Name)
+	must.NoError(t, err)
+	must.Eq(t, right, restored)
+
+	// Two tasks of 2^62 MHz were added to it.
+	wrong := right.Copy()
+	wrong.RegionUsage("global").SetUsageResources(want.Add(structs.QuotaResources{CPU: math.MinInt64}))
+	restore, err := fsm.State().Restore()
+	must.NoError(t, err)
+	must.NoError(t, restore.QuotaUsageRestore(wrong))
+	must.NoError(t, restore.Commit())
+
+	restored, err = testSnapshotRestore(t, fsm).State().QuotaUsageByName(nil, q.Name)
+	must.NoError(t, err)
+	must.Eq(t, right, restored)
 }
 
 func TestPlanApply_EvaluatePlanQuota(t *testing.T) {

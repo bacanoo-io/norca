@@ -7,6 +7,7 @@ package structs
 import (
 	"encoding/base64"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/acl"
@@ -800,6 +801,87 @@ func TestAllocsFit_MemoryOversubscription(t *testing.T) {
 	require.EqualValues(t, 300, used.Flattened.Cpu.CpuShares)
 	require.EqualValues(t, 3000, used.Flattened.Memory.MemoryMB)
 	require.EqualValues(t, 12000, used.Flattened.Memory.MemoryMaxMB)
+}
+
+// TestAllocsFit_SumOverflow: the sum of huge asks does not wrap to a small
+// one that fits. Nothing below can run on a node of 4000 MHz, 8192 MB and
+// 100 GB, whatever the number of tasks and of allocations.
+func TestAllocsFit_SumOverflow(t *testing.T) {
+	ci.Parallel(t)
+
+	node := func() *Node {
+		return &Node{NodeResources: &NodeResources{
+			Cpu:    NodeCpuResources{CpuShares: 4000},
+			Memory: NodeMemoryResources{MemoryMB: 8192},
+			Disk:   NodeDiskResources{DiskMB: 100_000},
+		}}
+	}
+	sidecar := &TaskLifecycleConfig{Hook: TaskLifecycleHookPrestart, Sidecar: true}
+	for _, value := range []int64{1 << 32, 1 << 40, 1 << 60, 1 << 61, 1 << 62, math.MaxInt64} {
+		for _, tasks := range []int{1, 2, 3, 4, 8, 16} {
+			for _, allocs := range []int{1, 2, 4, 8} {
+				for _, lc := range []*TaskLifecycleConfig{nil, sidecar} {
+					for dimension, resources := range map[string]AllocatedTaskResources{
+						"cpu":    {Cpu: AllocatedCpuResources{CpuShares: value}},
+						"memory": {Memory: AllocatedMemoryResources{MemoryMB: value}},
+						"disk":   {},
+					} {
+						var list []*Allocation
+						for range allocs {
+							ar := &AllocatedResources{Tasks: map[string]*AllocatedTaskResources{},
+								TaskLifecycles: map[string]*TaskLifecycleConfig{}}
+							for i := range tasks {
+								name := fmt.Sprint("task", i)
+								ar.Tasks[name], ar.TaskLifecycles[name] = resources.Copy(), lc
+							}
+							if dimension == "disk" {
+								ar.Shared.DiskMB = value
+							}
+							list = append(list, &Allocation{AllocatedResources: ar})
+						}
+						fit, dim, used, err := AllocsFit(node(), list, nil, false)
+						must.NoError(t, err)
+						must.False(t, fit, must.Sprintf("%d allocations of %d tasks with %s %d fit, the sum is %d MHz, %d MB, %d MB of disk",
+							allocs, tasks, dimension, value, used.Flattened.Cpu.CpuShares, used.Flattened.Memory.MemoryMB, used.Shared.DiskMB))
+						must.Eq(t, dimension, dim)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestAllocsFit_NodeOutOfRange: a node that reports a value below zero has
+// nothing to give, and a reserved value cannot add to what it has.
+func TestAllocsFit_NodeOutOfRange(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := &Allocation{AllocatedResources: &AllocatedResources{Tasks: map[string]*AllocatedTaskResources{
+		"web": {Cpu: AllocatedCpuResources{CpuShares: 5000}, Memory: AllocatedMemoryResources{MemoryMB: 100}}}}}
+	for _, tc := range []struct {
+		name            string
+		total, reserved int64
+		fits            bool
+	}{
+		{"enough", 6000, 1000, true},
+		{"reserved", 6000, 1001, false},
+		{"nothing", 0, 0, false},
+		{"total below zero", math.MinInt64, 1, false}, // the difference wraps to the largest value
+		{"reserved below zero", 4000, -1000, false},   // the difference is 5000
+		{"both far apart", math.MinInt64, math.MaxInt64, false},
+		{"all reserved", math.MaxInt64, math.MaxInt64, false},
+		{"huge total", math.MaxInt64, 1000, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fit, _, _, err := AllocsFit(&Node{
+				NodeResources: &NodeResources{Cpu: NodeCpuResources{CpuShares: tc.total},
+					Memory: NodeMemoryResources{MemoryMB: 1000}},
+				ReservedResources: &NodeReservedResources{Cpu: NodeReservedCpuResources{CpuShares: tc.reserved}},
+			}, []*Allocation{alloc}, nil, false)
+			must.NoError(t, err)
+			must.Eq(t, tc.fits, fit)
+		})
+	}
 }
 
 // COMPAT(0.11): Remove in 0.11

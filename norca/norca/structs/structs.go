@@ -1088,10 +1088,9 @@ func (r *JobScaleRequest) Validate() error {
 			return NewErrRPCCoded(400, "scaling action should not contain count if error is true")
 		}
 
-		truncCount := int(*r.Count)
-		if int64(truncCount) != *r.Count {
+		if *r.Count > MaxTaskGroupCount {
 			return NewErrRPCCoded(400,
-				fmt.Sprintf("new scaling count is too large for TaskGroup.Count (int): %v", r.Count))
+				fmt.Sprintf("maximum count is %d; got %d", MaxTaskGroupCount, *r.Count))
 		}
 	}
 
@@ -2618,14 +2617,14 @@ func (n *Node) ComparableReservedResources() *ComparableResources {
 	return &ComparableResources{
 		Flattened: AllocatedTaskResources{
 			Cpu: AllocatedCpuResources{
-				CpuShares: int64(n.Reserved.CPU),
+				CpuShares: boundResource(int64(n.Reserved.CPU), maxNodeResource),
 			},
 			Memory: AllocatedMemoryResources{
-				MemoryMB: int64(n.Reserved.MemoryMB),
+				MemoryMB: boundResource(int64(n.Reserved.MemoryMB), maxNodeResource),
 			},
 		},
 		Shared: AllocatedSharedResources{
-			DiskMB: int64(n.Reserved.DiskMB),
+			DiskMB: boundResource(int64(n.Reserved.DiskMB), maxNodeResource),
 		},
 	}
 }
@@ -2645,14 +2644,14 @@ func (n *Node) ComparableResources() *ComparableResources {
 	return &ComparableResources{
 		Flattened: AllocatedTaskResources{
 			Cpu: AllocatedCpuResources{
-				CpuShares: int64(n.Resources.CPU),
+				CpuShares: boundResource(int64(n.Resources.CPU), maxNodeResource),
 			},
 			Memory: AllocatedMemoryResources{
-				MemoryMB: int64(n.Resources.MemoryMB),
+				MemoryMB: boundResource(int64(n.Resources.MemoryMB), maxNodeResource),
 			},
 		},
 		Shared: AllocatedSharedResources{
-			DiskMB: int64(n.Resources.DiskMB),
+			DiskMB: boundResource(int64(n.Resources.DiskMB), maxNodeResource),
 		},
 	}
 }
@@ -2823,9 +2822,15 @@ func (r *Resources) Validate() error {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("Task can't ask for a negative number of cores; got %d", r.Cores))
 	}
 
+	// The CPU minimum does not apply beside cores either.
+	if r.Cores > 0 && r.CPU < 0 {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("Task can't ask for a negative cpu value; got %d", r.CPU))
+	}
+
 	if err := r.MeetsMinResources(); err != nil {
 		mErr.Errors = append(mErr.Errors, err)
 	}
+	mErr.Errors = append(mErr.Errors, r.validateLimits()...)
 
 	// Ensure the task isn't asking for disk resources
 	if r.DiskMB > 0 {
@@ -3433,6 +3438,9 @@ func (r *RequestedDevice) Validate() error {
 	} else if id := r.ID(); r.MixedModels && id.Name != "" {
 		_ = multierror.Append(&mErr, fmt.Errorf("mixed_models needs a device name of a type or vendor/type: %q names one model", r.Name))
 	}
+	if r.Count > MaxDeviceCount {
+		_ = multierror.Append(&mErr, fmt.Errorf("maximum count of device %q is %d; got %d", r.Name, MaxDeviceCount, r.Count))
+	}
 
 	for idx, constr := range r.Constraints {
 		// Ensure that the constraint doesn't use an operand we do not allow
@@ -3510,7 +3518,8 @@ func (n *NodeResources) Copy() *NodeResources {
 }
 
 // Comparable returns a comparable version of the nodes resources. This
-// conversion can be lossy so care must be taken when using it.
+// conversion can be lossy so care must be taken when using it. A value that is
+// out of range is bounded, so the node can report anything.
 func (n *NodeResources) Comparable() *ComparableResources {
 	if n == nil {
 		return nil
@@ -3519,16 +3528,16 @@ func (n *NodeResources) Comparable() *ComparableResources {
 	c := &ComparableResources{
 		Flattened: AllocatedTaskResources{
 			Cpu: AllocatedCpuResources{
-				CpuShares:     n.Cpu.CpuShares,
+				CpuShares:     boundResource(n.Cpu.CpuShares, maxNodeResource),
 				ReservedCores: n.Cpu.ReservableCpuCores,
 			},
 			Memory: AllocatedMemoryResources{
-				MemoryMB: n.Memory.MemoryMB,
+				MemoryMB: boundResource(n.Memory.MemoryMB, maxNodeResource),
 			},
 			Networks: n.Networks,
 		},
 		Shared: AllocatedSharedResources{
-			DiskMB: n.Disk.DiskMB,
+			DiskMB: boundResource(n.Disk.DiskMB, maxNodeResource),
 		},
 	}
 	return c
@@ -3737,8 +3746,14 @@ func (n *NodeCpuResources) Equal(o *NodeCpuResources) bool {
 	return true
 }
 
+// SharesPerCore returns the MHz of one core of the node, or zero if the node
+// does not report its cores. It is within the CPU limit of a task, so it can
+// be multiplied by the cores of one.
 func (n *NodeCpuResources) SharesPerCore() int64 {
-	return n.CpuShares / int64(n.TotalCpuCores)
+	if n.TotalCpuCores == 0 {
+		return 0
+	}
+	return boundResource(n.CpuShares/int64(n.TotalCpuCores), MaxTaskCPU)
 }
 
 // NodeMemoryResources captures the memory resources of the node
@@ -4045,7 +4060,8 @@ func (n *NodeReservedResources) Copy() *NodeReservedResources {
 
 // Comparable returns a comparable version of the node's reserved resources. The
 // returned resources doesn't contain any network information. This conversion
-// can be lossy so care must be taken when using it.
+// can be lossy so care must be taken when using it. A value below zero, which
+// would add to what the node has, counts as zero.
 func (n *NodeReservedResources) Comparable() *ComparableResources {
 	if n == nil {
 		return nil
@@ -4054,15 +4070,15 @@ func (n *NodeReservedResources) Comparable() *ComparableResources {
 	c := &ComparableResources{
 		Flattened: AllocatedTaskResources{
 			Cpu: AllocatedCpuResources{
-				CpuShares:     n.Cpu.CpuShares,
+				CpuShares:     boundResource(n.Cpu.CpuShares, maxNodeResource),
 				ReservedCores: n.Cpu.ReservedCpuCores,
 			},
 			Memory: AllocatedMemoryResources{
-				MemoryMB: n.Memory.MemoryMB,
+				MemoryMB: boundResource(n.Memory.MemoryMB, maxNodeResource),
 			},
 		},
 		Shared: AllocatedSharedResources{
-			DiskMB: n.Disk.DiskMB,
+			DiskMB: boundResource(n.Disk.DiskMB, maxNodeResource),
 		},
 	}
 	return c
@@ -4135,6 +4151,7 @@ func (a *AllocatedResources) Copy() *AllocatedResources {
 
 // Comparable returns a comparable version of the allocations allocated
 // resources. This conversion can be lossy so care must be taken when using it.
+// The numbers of each task are read within the limits of a job.
 func (a *AllocatedResources) Comparable() *ComparableResources {
 	if a == nil {
 		return nil
@@ -4143,6 +4160,10 @@ func (a *AllocatedResources) Comparable() *ComparableResources {
 	c := &ComparableResources{
 		Shared: a.Shared,
 	}
+	c.Shared.DiskMB = boundResource(a.Shared.DiskMB, MaxGroupDiskMB)
+	if networks := boundNetworks(a.Shared.Networks); networks != nil {
+		c.Shared.Networks = networks
+	}
 
 	prestartSidecarTasks := &AllocatedTaskResources{}
 	prestartEphemeralTasks := &AllocatedTaskResources{}
@@ -4150,6 +4171,7 @@ func (a *AllocatedResources) Comparable() *ComparableResources {
 	poststopTasks := &AllocatedTaskResources{}
 
 	for taskName, r := range a.Tasks {
+		r = r.bounded()
 		lc := a.TaskLifecycles[taskName]
 		if lc == nil || lc.Hook == "" || lc.Hook == TaskLifecycleHookPoststart {
 			// poststart tasks run beside the main tasks
@@ -4172,7 +4194,7 @@ func (a *AllocatedResources) Comparable() *ComparableResources {
 	c.Flattened.Add(prestartSidecarTasks)
 
 	// Add network resources that are at the task group level
-	for _, network := range a.Shared.Networks {
+	for _, network := range c.Shared.Networks {
 		c.Flattened.Add(&AllocatedTaskResources{
 			Networks: []*NetworkResource{network},
 		})
@@ -5610,6 +5632,9 @@ func (u *UpdateStrategy) Validate() error {
 	if u.Canary < 0 {
 		_ = multierror.Append(&mErr, fmt.Errorf("Canary count can not be less than zero: %d < 0", u.Canary))
 	}
+	if int64(u.Canary) > MaxTaskGroupCount {
+		_ = multierror.Append(&mErr, fmt.Errorf("maximum canary count is %d; got %d", MaxTaskGroupCount, u.Canary))
+	}
 	if u.Canary == 0 && u.AutoPromote {
 		_ = multierror.Append(&mErr, fmt.Errorf("Auto Promote requires a Canary count greater than zero"))
 	}
@@ -6450,10 +6475,18 @@ func (p *ScalingPolicy) Validate() error {
 		mErr.Errors = append(mErr.Errors,
 			fmt.Errorf("maximum count must not be less than minimum count"))
 	}
+	if p.Max > MaxTaskGroupCount {
+		mErr.Errors = append(mErr.Errors,
+			fmt.Errorf("maximum count must not be greater than %d; got %d", MaxTaskGroupCount, p.Max))
+	}
 
 	if p.Min < 0 {
 		mErr.Errors = append(mErr.Errors,
 			fmt.Errorf("minimum count must be specified and non-negative"))
+	}
+	if p.Min > MaxTaskGroupCount {
+		mErr.Errors = append(mErr.Errors,
+			fmt.Errorf("minimum count must not be greater than %d; got %d", MaxTaskGroupCount, p.Min))
 	}
 
 	switch p.Engine {
@@ -7182,6 +7215,9 @@ func (tg *TaskGroup) Validate(j *Job) error {
 	if tg.Count < 0 {
 		mErr.Errors = append(mErr.Errors, errors.New("Task group count can't be negative"))
 	}
+	if int64(tg.Count) > MaxTaskGroupCount {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("Task group maximum count is %d; got %d", MaxTaskGroupCount, tg.Count))
+	}
 	if len(tg.Tasks) == 0 {
 		// could be a lone consul gateway inserted by the connect mutator
 		mErr.Errors = append(mErr.Errors, errors.New("Missing tasks for task group"))
@@ -7390,6 +7426,10 @@ func (tg *TaskGroup) validateNetworks() error {
 	staticPortsIndex := make(map[string]map[int]string)
 
 	for _, net := range tg.Networks {
+		if err := net.validateMBits(); err != nil {
+			mErr.Errors = append(mErr.Errors, err)
+		}
+
 		for _, port := range append(net.ReservedPorts, net.DynamicPorts...) {
 			if other, ok := portLabels[port.Label]; ok {
 				mErr.Errors = append(mErr.Errors, fmt.Errorf("Port label %s already in use by %s", port.Label, other))
@@ -7446,6 +7486,10 @@ func (tg *TaskGroup) validateNetworks() error {
 		}
 
 		for _, net := range task.Resources.Networks {
+			if err := net.validateMBits(); err != nil {
+				mErr.Errors = append(mErr.Errors, fmt.Errorf("Task %s: %v", task.Name, err))
+			}
+
 			for _, port := range append(net.ReservedPorts, net.DynamicPorts...) {
 				if other, ok := portLabels[port.Label]; ok {
 					mErr.Errors = append(mErr.Errors, fmt.Errorf("Port label %s already in use by %s", port.Label, other))
@@ -10334,6 +10378,9 @@ func (d *EphemeralDisk) Validate() error {
 	if d.SizeMB < 10 {
 		return fmt.Errorf("minimum DiskMB value is 10; got %d", d.SizeMB)
 	}
+	if int64(d.SizeMB) > MaxGroupDiskMB {
+		return fmt.Errorf("maximum ephemeral_disk size is %d MB; got %d", MaxGroupDiskMB, d.SizeMB)
+	}
 	return nil
 }
 
@@ -11597,12 +11644,12 @@ func (a *Allocation) ComparableResources() *ComparableResources {
 
 	var resources *Resources
 	if a.Resources != nil {
-		resources = a.Resources
+		resources = a.Resources.bounded()
 	} else if a.TaskResources != nil {
 		resources = new(Resources)
-		resources.Add(a.SharedResources)
+		resources.Add(a.SharedResources.bounded())
 		for _, taskResource := range a.TaskResources {
-			resources.Add(taskResource)
+			resources.Add(taskResource.bounded())
 		}
 	}
 

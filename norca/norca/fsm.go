@@ -2259,6 +2259,13 @@ func (n *nomadFSM) restoreImpl(old io.ReadCloser, filter *FSMFilter) error {
 		}
 	}
 
+	// A filter leaves allocations out, so they can't be counted.
+	if filter == nil {
+		if err := restore.QuotaUsageRecount(); err != nil {
+			return err
+		}
+	}
+
 	if err := restore.Commit(); err != nil {
 		return err
 	}

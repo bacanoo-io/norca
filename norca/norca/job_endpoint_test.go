@@ -5,8 +5,10 @@
 package norca
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,8 +18,10 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/admission"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/hashicorp/go-memdb"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
@@ -8779,6 +8783,195 @@ func TestJob_GetServiceRegistrations(t *testing.T) {
 			server, aclToken, cleanup := tc.serverFn(t)
 			defer cleanup()
 			tc.testFn(t, server, aclToken)
+		})
+	}
+}
+
+// TestJobEndpoint_ResourceLimits: a value above the limits of a job is
+// refused on every way that sends a job to the servers, also when a server
+// adds the value.
+func TestJobEndpoint_ResourceLimits(t *testing.T) {
+	ci.Parallel(t)
+
+	// The webhook sets the cpu of a job that asks for it.
+	hook := newTestWebhook(t, func(req *admission.ReviewRequest) *admission.ReviewResponse {
+		resp := &admission.ReviewResponse{Allowed: true}
+		if strings.Contains(string(req.Job), "patch-the-cpu") {
+			resp.Patch = json.RawMessage(`[{"op":"replace","path":"/TaskGroups/0/Tasks/0/Resources/CPU","value":4611686018427387904}]`)
+		}
+		return resp
+	})
+	s, cleanup := admissionServer(t, &config.AdmissionWebhookConfig{
+		Name: "cpu", URL: hook.URL, Mode: config.AdmissionWebhookModeMutate,
+	})
+	defer cleanup()
+	store := s.fsm.State()
+
+	// A quota stored before its task_defaults had limits.
+	spec := &structs.QuotaSpec{Name: "defaults", TaskDefaults: &structs.Resources{MemoryMB: 1 << 62},
+		Limits: []*structs.QuotaLimit{{Region: "global", RegionLimit: &structs.Resources{}}}}
+	must.NoError(t, store.UpsertQuotaSpecs(structs.MsgTypeTestSetup, 100, []*structs.QuotaSpec{spec}))
+	ns := mock.Namespace()
+	ns.Quota = spec.Name
+	must.NoError(t, store.UpsertNamespaces(101, []*structs.Namespace{ns}))
+
+	jobs := map[string]struct {
+		job func() *structs.Job
+		err string
+	}{
+		"job": {func() *structs.Job {
+			job := mock.Job()
+			job.TaskGroups[0].Tasks[0].Resources.CPU = 1 << 62
+			return job
+		}, "maximum cpu value is 4294967296 MHz; got 4611686018427387904"},
+		"count": {func() *structs.Job {
+			job := mock.Job()
+			job.TaskGroups[0].Count = math.MaxInt
+			return job
+		}, "maximum count is 16777216; got 9223372036854775807"},
+		"sidecar_task": {func() *structs.Job {
+			job := mock.ConnectJob()
+			job.TaskGroups[0].Tasks[0].Services = nil
+			job.TaskGroups[0].Services[0].Connect.SidecarTask = &structs.SidecarTask{
+				Resources: &structs.Resources{CPU: 1 << 62, MemoryMB: 128}}
+			return job
+		}, "maximum cpu value is 4294967296 MHz; got 4611686018427387904"},
+		"task_defaults": {func() *structs.Job {
+			job := mock.Job()
+			job.Namespace = ns.Name
+			job.TaskGroups[0].Tasks[0].Resources.MemoryMB = 0
+			return job
+		}, "maximum memory value is 4294967296 MB; got 4611686018427387904"},
+		"webhook": {func() *structs.Job {
+			job := mock.Job()
+			job.Meta = map[string]string{"patch-the-cpu": "yes"}
+			return job
+		}, "maximum cpu value is 4294967296 MHz; got 4611686018427387904"},
+	}
+	for name, tc := range jobs {
+		t.Run(name, func(t *testing.T) {
+			job := tc.job()
+			_, err := admissionRegisterJob(t, s, job, "")
+			must.ErrorContains(t, err, tc.err)
+			stored, err := store.JobByID(nil, job.Namespace, job.ID)
+			must.NoError(t, err)
+			must.Nil(t, stored)
+
+			_, err = admissionPlanJob(t, s, tc.job())
+			must.ErrorContains(t, err, tc.err)
+
+			if name == "webhook" {
+				return // the webhooks don't run for Job.Validate
+			}
+			job = tc.job()
+			var resp structs.JobValidateResponse
+			must.NoError(t, msgpackrpc.CallWithCodec(rpcClient(t, s), "Job.Validate", &structs.JobValidateRequest{
+				Job: job, WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, &resp))
+			must.StrContains(t, resp.Error, tc.err)
+		})
+	}
+
+	// A version stored before the limits: a revert registers it again.
+	t.Run("revert", func(t *testing.T) {
+		job := mock.Job()
+		job.TaskGroups[0].Tasks[0].Resources.CPU = 1 << 62
+		must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 200, nil, job))
+		fixed := job.Copy()
+		fixed.TaskGroups[0].Tasks[0].Resources.CPU = 500
+		must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 201, nil, fixed))
+
+		var resp structs.JobRegisterResponse
+		err := msgpackrpc.CallWithCodec(rpcClient(t, s), "Job.Revert", &structs.JobRevertRequest{JobID: job.ID, JobVersion: 0,
+			WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, &resp)
+		must.ErrorContains(t, err, "maximum cpu value is 4294967296 MHz; got 4611686018427387904")
+	})
+
+	t.Run("scale", func(t *testing.T) {
+		job := mock.Job()
+		must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 210, nil, job))
+		scale := func(count int64) error {
+			var resp structs.JobRegisterResponse
+			return msgpackrpc.CallWithCodec(rpcClient(t, s), "Job.Scale", &structs.JobScaleRequest{JobID: job.ID,
+				Target: map[string]string{structs.ScalingTargetGroup: job.TaskGroups[0].Name}, Count: &count,
+				WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, &resp)
+		}
+		must.NoError(t, scale(structs.MaxTaskGroupCount))
+		for _, count := range []int64{structs.MaxTaskGroupCount + 1, 1 << 62, math.MaxInt64} {
+			must.ErrorContains(t, scale(count), fmt.Sprintf("maximum count is 16777216; got %d", count))
+		}
+	})
+}
+
+// TestJobEndpoint_ResourceLimits_StoredParent: the children of a
+// parameterized and of a periodic job are not validated again. Those of a job
+// that was stored before the limits, with values whose sum wraps, are not
+// placed and leave the usage of the quota alone.
+func TestJobEndpoint_ResourceLimits_StoredParent(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, nil)
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	codec := rpcClient(t, s)
+	store := s.fsm.State()
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 100, mock.Node()))
+
+	q := mockQuotaSpec()
+	must.NoError(t, upsertQuotaRPC(t, codec, "", q))
+	ns := mock.Namespace()
+	ns.Quota = q.Name
+	must.NoError(t, store.UpsertNamespaces(200, []*structs.Namespace{ns}))
+	write := structs.WriteRequest{Region: "global", Namespace: ns.Name}
+
+	overflowing := func(job *structs.Job) *structs.Job {
+		job.Namespace = ns.Name
+		job.Constraints = nil
+		tg := job.TaskGroups[0]
+		tg.Count, tg.Constraints, tg.Networks = 1, nil, nil
+		tg.Tasks[0].Constraints, tg.Tasks[0].Services = nil, nil
+		tg.Tasks[0].Resources = &structs.Resources{CPU: 1 << 62, MemoryMB: 1 << 62}
+		second := tg.Tasks[0].Copy()
+		second.Name = "second"
+		tg.Tasks = append(tg.Tasks, second)
+		job.Canonicalize()
+		return job
+	}
+
+	children := map[string]func(t *testing.T) string{
+		"dispatch": func(t *testing.T) string {
+			parent := mock.BatchJob()
+			parent.ParameterizedJob = &structs.ParameterizedJobConfig{}
+			must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 300, nil, overflowing(parent)))
+			var resp structs.JobDispatchResponse
+			must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Dispatch",
+				&structs.JobDispatchRequest{JobID: parent.ID, WriteRequest: write}, &resp))
+			return resp.EvalID
+		},
+		"periodic": func(t *testing.T) string {
+			parent := overflowing(mock.PeriodicJob())
+			must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 301, nil, parent))
+			must.NoError(t, s.periodicDispatcher.Add(parent))
+			var resp structs.PeriodicForceResponse
+			must.NoError(t, msgpackrpc.CallWithCodec(codec, "Periodic.Force",
+				&structs.PeriodicForceRequest{JobID: parent.ID, WriteRequest: write}, &resp))
+			return resp.EvalID
+		},
+	}
+	for name, start := range children {
+		t.Run(name, func(t *testing.T) {
+			evalID := start(t)
+			testutil.WaitForResult(func() (bool, error) {
+				eval, err := store.EvalByID(nil, evalID)
+				if err != nil || eval == nil {
+					return false, fmt.Errorf("eval %v: %w", eval, err)
+				}
+				return eval.Status == structs.EvalStatusComplete, fmt.Errorf("eval is %s", eval.Status)
+			}, func(err error) { must.NoError(t, err) })
+
+			allocs, err := store.AllocsByEval(nil, evalID)
+			must.NoError(t, err)
+			must.Len(t, 0, allocs)
+			must.Eq(t, structs.QuotaResources{}, quotaUsedForTest(t, s, q.Name))
 		})
 	}
 }

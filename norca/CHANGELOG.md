@@ -28,6 +28,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* jobs: The numbers of a job have largest values, so their sums stay in range: `cpu` 4294967296 MHz, `cores` 65535, `memory` and `memory_max` 4294967296 MB, the `size` of `ephemeral_disk` 1099511627776 MB, the `count` of a `device` 1048576, `mbits` of a `network` 4294967296, and 16777216 for the `count` of a group, `min` and `max` of its `scaling` block, its `canary` count and the count of `norca job scale`. A job with a larger value, a negative `mbits`, or a negative `cpu` beside `cores` is refused, also when a server fills the value in, and so is a quota whose `task_defaults` are larger. A `scaling` block that wrote a larger `max` to mean no limit needs a lower one. Allocations, jobs and nodes that are already in the state with other values are counted within the limits. Before, a job could ask for so much that the sum wrapped to a small or negative number: it passed the quota of its namespace, lowered the usage the quota showed, and was placed on any node. A usage that went wrong this way is counted again when a server restores a snapshot.
+
 * client: The client that receives the data of a previous allocation (`ephemeral_disk { migrate = true }`) writes it only into the data dir and the task local dirs of the new allocation: an entry with another name, an absolute name, or one that leaves the alloc dir fails the migration, writes go through an `os.Root` so a symlink of the snapshot cannot lead them out, setuid, setgid and sticky bits are dropped, and the error message of the previous node is read up to 64 KiB. Before, a node that sent a crafted snapshot could write files as root anywhere on the receiving node. A data or local dir that is a symlink is no longer moved into a new allocation either.
 
 FEATURES:

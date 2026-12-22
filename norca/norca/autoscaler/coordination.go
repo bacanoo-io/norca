@@ -5,6 +5,7 @@ package autoscaler
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
@@ -61,7 +62,8 @@ func (r *runner) capAtQuota(store *state.StateStore, c *compiledPolicy, t *targe
 		}
 	}
 	fit := remaining.MaxAllocs(structs.TaskGroupQuotaResources(t.group, perCore).WithMemoryOversubscription(oversub))
-	if fit < 0 {
+	if fit < 0 || fit > math.MaxInt64-t.desired {
+		// No limit, or one that no count reaches.
 		return true, nil
 	}
 

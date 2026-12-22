@@ -248,6 +248,10 @@ func (q *QuotaSpec) Validate() error {
 		if err := quotaUnsupportedResources(d); err != nil {
 			mErr = multierror.Append(mErr, multierror.Prefix(err, "task_defaults:"))
 		}
+		// A task that is given a value above the limits of a job is refused.
+		for _, err := range d.validateLimits() {
+			mErr = multierror.Append(mErr, fmt.Errorf("task_defaults: %w", err))
+		}
 		if d.MemoryMaxMB != 0 && d.MemoryMB != 0 && d.MemoryMaxMB < d.MemoryMB {
 			mErr = multierror.Append(mErr, fmt.Errorf("task_defaults: memory_max must not be lower than memory"))
 		}
@@ -617,13 +621,23 @@ func (r QuotaResources) Sub(o QuotaResources) QuotaResources {
 	}
 }
 
-// Mul returns the vector multiplied by n.
-func (r QuotaResources) Mul(n int64) QuotaResources {
+// addDemand returns the demand r plus count times the size of an allocation.
+// Each dimension stops at maxQuotaDemand, and a count below zero adds nothing.
+func (r QuotaResources) addDemand(size QuotaResources, count int64) QuotaResources {
+	if count <= 0 {
+		return r
+	}
+	add := func(demand, size int64) int64 {
+		if size > (maxQuotaDemand-demand)/count {
+			return maxQuotaDemand
+		}
+		return demand + size*count
+	}
 	return QuotaResources{
-		CPU:         r.CPU * n,
-		MemoryMB:    r.MemoryMB * n,
-		MemoryMaxMB: r.MemoryMaxMB * n,
-		Allocations: r.Allocations * n,
+		CPU:         add(r.CPU, size.CPU),
+		MemoryMB:    add(r.MemoryMB, size.MemoryMB),
+		MemoryMaxMB: add(r.MemoryMaxMB, size.MemoryMaxMB),
+		Allocations: add(r.Allocations, size.Allocations),
 	}
 }
 
@@ -636,6 +650,20 @@ func (r QuotaResources) IsZero() bool {
 // tasks of an allocation.
 type quotaTaskUsage struct {
 	cpu, memory, memoryMax int64
+}
+
+// newQuotaTaskUsage returns the usage of a task, each value within the limits
+// of a job. A memory_max of zero is the memory.
+func newQuotaTaskUsage(cpu, memory, memoryMax int64) quotaTaskUsage {
+	u := quotaTaskUsage{
+		cpu:       boundResource(cpu, MaxTaskCPU),
+		memory:    boundResource(memory, MaxTaskMemoryMB),
+		memoryMax: boundResource(memoryMax, MaxTaskMemoryMB),
+	}
+	if u.memoryMax == 0 {
+		u.memoryMax = u.memory
+	}
+	return u
 }
 
 func (u *quotaTaskUsage) add(o quotaTaskUsage) {
@@ -679,7 +707,8 @@ func aggregateQuotaTaskUsage(tasks map[string]quotaTaskUsage, lifecycles map[str
 
 // AllocQuotaResources returns the resources the allocation counts against a
 // quota. Terminal allocations don't count. Device resources are not counted
-// in this version.
+// in this version. The numbers of each task are read within the limits of a
+// job, as AllocatedResources.Comparable does for the fit.
 func AllocQuotaResources(alloc *Allocation) QuotaResources {
 	if alloc == nil || alloc.TerminalStatus() {
 		return QuotaResources{}
@@ -692,15 +721,7 @@ func AllocQuotaResources(alloc *Allocation) QuotaResources {
 			if tr == nil {
 				continue
 			}
-			memMax := tr.Memory.MemoryMaxMB
-			if memMax == 0 {
-				memMax = tr.Memory.MemoryMB
-			}
-			tasks[name] = quotaTaskUsage{
-				cpu:       tr.Cpu.CpuShares,
-				memory:    tr.Memory.MemoryMB,
-				memoryMax: memMax,
-			}
+			tasks[name] = newQuotaTaskUsage(tr.Cpu.CpuShares, tr.Memory.MemoryMB, tr.Memory.MemoryMaxMB)
 		}
 		total = aggregateQuotaTaskUsage(tasks, ar.TaskLifecycles)
 	} else {
@@ -709,8 +730,10 @@ func AllocQuotaResources(alloc *Allocation) QuotaResources {
 		if r == nil && alloc.TaskResources != nil {
 			r = new(Resources)
 			for _, tr := range alloc.TaskResources {
-				r.Add(tr)
+				r.Add(tr.bounded())
 			}
+		} else {
+			r = r.bounded()
 		}
 		if r != nil {
 			memMax := int64(r.MemoryMaxMB)
@@ -768,13 +791,9 @@ func TaskGroupQuotaResources(tg *TaskGroup, sharesPerCore int64) QuotaResources 
 		r := task.Resources
 		cpu := int64(r.CPU)
 		if r.Cores > 0 {
-			cpu = int64(r.Cores) * sharesPerCore
+			cpu = boundResource(int64(r.Cores), MaxTaskCores) * boundResource(sharesPerCore, MaxTaskCPU)
 		}
-		memMax := int64(r.MemoryMaxMB)
-		if memMax == 0 {
-			memMax = int64(r.MemoryMB)
-		}
-		tasks[task.Name] = quotaTaskUsage{cpu: cpu, memory: int64(r.MemoryMB), memoryMax: memMax}
+		tasks[task.Name] = newQuotaTaskUsage(cpu, int64(r.MemoryMB), int64(r.MemoryMaxMB))
 		lifecycles[task.Name] = task.Lifecycle
 	}
 	total := aggregateQuotaTaskUsage(tasks, lifecycles)
@@ -802,14 +821,14 @@ func TaskGroupUsesCores(tg *TaskGroup) bool {
 // JobQuotaDemand returns the total demand of the job (count x resources of
 // every task group). Reserved cores are not converted to MHz since the nodes
 // are not known at submission. System and sysbatch jobs have no fixed count
-// and return zero.
+// and return zero. A demand above maxQuotaDemand is returned as that.
 func JobQuotaDemand(job *Job) QuotaResources {
 	var total QuotaResources
 	if job == nil || job.Type == JobTypeSystem || job.Type == JobTypeSysBatch {
 		return total
 	}
 	for _, tg := range job.TaskGroups {
-		total = total.Add(TaskGroupQuotaResources(tg, 0).Mul(int64(tg.Count)))
+		total = total.addDemand(TaskGroupQuotaResources(tg, 0), int64(tg.Count))
 	}
 	return total
 }

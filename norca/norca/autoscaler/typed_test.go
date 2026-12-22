@@ -4,12 +4,14 @@
 package autoscaler
 
 import (
+	"math"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
@@ -319,6 +321,24 @@ func TestAutoscaler_ScaleUpCappedAtQuota_ReservedCores(t *testing.T) {
 	must.Len(t, 1, reqs)
 	must.Eq(t, int64(3), *reqs[0].Count)
 	must.StrContains(t, reqs[0].Message, `by quota "q"`)
+}
+
+// A quota that allows as many allocations as an int64 holds does not limit a
+// scale up: the ceiling, the desired count plus the room, does not wrap below
+// zero. 3 are desired and 2 exist.
+func TestAutoscaler_ScaleUpWithHugeQuota(t *testing.T) {
+	ci.Parallel(t)
+	for _, allocs := range []int{math.MaxInt, math.MaxInt - 1, 1 << 62} {
+		h, _ := newEventHarness(t)
+		h.setQuota(allocs)
+
+		action := &sdk.ScalingAction{Count: 10}
+		ok, err := h.runner.capAtQuota(h.store, h.runner.handles[h.policyID()].compiled,
+			&targetState{desired: 3, job: h.job, group: h.job.TaskGroups[0]}, action, "cpu", h.clock.Now())
+		must.NoError(t, err)
+		must.True(t, ok)
+		must.Eq(t, 10, action.Count)
+	}
 }
 
 func TestAutoscaler_QuotaExhausted(t *testing.T) {

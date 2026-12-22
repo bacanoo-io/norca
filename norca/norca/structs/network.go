@@ -271,7 +271,7 @@ func (idx *NetworkIndex) SetNode(node *Node) error {
 
 			// Reserve mbits
 			if n.Device != "" {
-				idx.UsedBandwidth[n.Device] += n.MBits
+				idx.UsedBandwidth[n.Device] += boundMBits(n.MBits)
 			}
 		}
 	}
@@ -282,7 +282,7 @@ func (idx *NetworkIndex) SetNode(node *Node) error {
 	for _, n := range taskNetworks {
 		if n.Device != "" {
 			idx.TaskNetworks = append(idx.TaskNetworks, n)
-			idx.AvailBandwidth[n.Device] = n.MBits
+			idx.AvailBandwidth[n.Device] = max(n.MBits, 0)
 
 			// Reserve ports
 			used := idx.getUsedPortsFor(n.IP)
@@ -432,7 +432,7 @@ func (idx *NetworkIndex) AddReserved(n *NetworkResource) (collide bool, reasons 
 	}
 
 	// Add the bandwidth
-	idx.UsedBandwidth[n.Device] += n.MBits
+	idx.UsedBandwidth[n.Device] += boundMBits(n.MBits)
 	return
 }
 
@@ -620,7 +620,7 @@ func (idx *NetworkIndex) AssignTaskNetwork(ask *NetworkResource) (out *NetworkRe
 		// Check if we would exceed the bandwidth cap
 		availBandwidth := idx.AvailBandwidth[n.Device]
 		usedBandwidth := idx.UsedBandwidth[n.Device]
-		if usedBandwidth+ask.MBits > availBandwidth {
+		if usedBandwidth+boundMBits(ask.MBits) > availBandwidth {
 			err = fmt.Errorf("bandwidth exceeded")
 			return
 		}

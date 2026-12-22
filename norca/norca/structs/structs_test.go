@@ -6,6 +6,7 @@ package structs
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"reflect"
@@ -8032,4 +8033,205 @@ func TestRequestedDevice_MixedModels(t *testing.T) {
 	must.ErrorContains(t, model.Validate(), "mixed_models needs a device name of a type or vendor/type")
 	model.MixedModels = false
 	must.NoError(t, model.Validate())
+}
+
+// limitsTestJob returns a job that passes the validation, with one group
+// "web" of one task "web".
+func limitsTestJob() *Job {
+	job := testJob()
+	job.TaskGroups[0].Update = DefaultUpdateStrategy.Copy()
+	job.Canonicalize()
+	return job
+}
+
+// TestJob_Validate_Limits: every number of a job that is added up for a fit,
+// a quota or a score is accepted up to its limit and refused above it, with
+// the field, the value and the limit in the text.
+func TestJob_Validate_Limits(t *testing.T) {
+	ci.Parallel(t)
+
+	task := func(j *Job) *Resources { return j.TaskGroups[0].Tasks[0].Resources }
+	group := func(j *Job) *TaskGroup { return j.TaskGroups[0] }
+	scaling := func(j *Job, lowest, highest int64) {
+		group(j).Scaling = &ScalingPolicy{Type: ScalingPolicyTypeHorizontal, Min: lowest, Max: highest}
+	}
+
+	fields := []struct {
+		name  string
+		field string // as the text names it
+		limit int64
+		set   func(j *Job, v int64)
+	}{
+		{"cpu", "cpu", MaxTaskCPU, func(j *Job, v int64) { task(j).CPU = int(v) }},
+		{"cores", "cores", MaxTaskCores, func(j *Job, v int64) { task(j).CPU, task(j).Cores = 0, int(v) }},
+		{"memory", "memory", MaxTaskMemoryMB, func(j *Job, v int64) { task(j).MemoryMB = int(v) }},
+		{"memory_max", "memory_max", MaxTaskMemoryMB, func(j *Job, v int64) { task(j).MemoryMaxMB = int(v) }},
+		{"disk", "ephemeral_disk size", MaxGroupDiskMB, func(j *Job, v int64) { group(j).EphemeralDisk.SizeMB = int(v) }},
+		{"devices", `count of device "gpu"`, int64(MaxDeviceCount), func(j *Job, v int64) {
+			task(j).Devices = []*RequestedDevice{{Name: "gpu", Count: uint64(v)}}
+		}},
+		{"group bandwidth", "mbits", MaxNetworkMBits, func(j *Job, v int64) {
+			group(j).Networks[0].MBits = int(v)
+		}},
+		{"task bandwidth", "mbits", MaxNetworkMBits, func(j *Job, v int64) {
+			task(j).Networks = Networks{{MBits: int(v)}}
+		}},
+		{"count", "count", MaxTaskGroupCount, func(j *Job, v int64) { group(j).Count = int(v) }},
+		{"canary", "canary", MaxTaskGroupCount, func(j *Job, v int64) { group(j).Update.Canary = int(v) }},
+		{"scaling max", "maximum count", MaxTaskGroupCount, func(j *Job, v int64) { scaling(j, 0, v) }},
+		{"scaling min", "minimum count", MaxTaskGroupCount, func(j *Job, v int64) {
+			group(j).Count = int(v)
+			scaling(j, v, v)
+		}},
+	}
+	for _, f := range fields {
+		t.Run(f.name, func(t *testing.T) {
+			job := limitsTestJob()
+			f.set(job, f.limit)
+			must.NoError(t, job.Validate())
+
+			for _, v := range []int64{f.limit + 1, 1 << 62, math.MaxInt64} {
+				job := limitsTestJob()
+				f.set(job, v)
+				err := job.Validate()
+				must.ErrorContains(t, err, f.field)
+				must.ErrorContains(t, err, fmt.Sprint(v))
+				must.ErrorContains(t, err, fmt.Sprint(f.limit))
+			}
+
+			// A negative value is refused too: added up, it hides the
+			// usage of others.
+			for _, v := range []int64{-1, math.MinInt64} {
+				job := limitsTestJob()
+				f.set(job, v)
+				must.Error(t, job.Validate(), must.Sprintf("accepts %d", v))
+			}
+		})
+	}
+
+	t.Run("cpu below zero beside cores", func(t *testing.T) {
+		job := limitsTestJob()
+		task(job).CPU, task(job).Cores = -1000, 1
+		must.ErrorContains(t, job.Validate(), "-1000")
+	})
+	t.Run("the largest device count", func(t *testing.T) {
+		job := limitsTestJob()
+		task(job).Devices = []*RequestedDevice{{Name: "gpu", Count: math.MaxUint64}}
+		must.ErrorContains(t, job.Validate(), "18446744073709551615")
+	})
+}
+
+func TestJobScaleRequest_Validate_Count(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		count int64
+		err   string
+	}{
+		{0, ""},
+		{MaxTaskGroupCount, ""},
+		{MaxTaskGroupCount + 1, "maximum count is 16777216; got 16777217"},
+		{1 << 62, "maximum count is 16777216; got 4611686018427387904"},
+		{math.MaxInt64, "maximum count is 16777216; got 9223372036854775807"},
+		{-1, "can't be negative"},
+	} {
+		req := &JobScaleRequest{JobID: "j", Count: &tc.count, Target: map[string]string{ScalingTargetGroup: "web"}}
+		err := req.Validate()
+		if tc.err == "" {
+			must.NoError(t, err)
+			continue
+		}
+		must.ErrorContains(t, err, tc.err)
+	}
+}
+
+// TestComparableResources_OutOfRange: the numbers of an allocation that was
+// stored without the validation, or of a node that reports nonsense, are read
+// within the range that can be added up.
+func TestComparableResources_OutOfRange(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name           string
+		value          int64
+		cpu, mem, disk int64
+		bandwidth      int
+		node           int64 // the total or the reserved value of a node
+	}{
+		{"zero", 0, 0, 0, 0, 0, 0},
+		{"small", 500, 500, 500, 500, 500, 500},
+		{"limit of the cpu", MaxTaskCPU, 1 << 32, 1 << 32, 1 << 32, 1 << 32, 1 << 32},
+		{"limit of the disk", MaxGroupDiskMB, 1 << 32, 1 << 32, 1 << 40, 1 << 32, 1 << 40},
+		{"2^62", 1 << 62, 1 << 32, 1 << 32, 1 << 40, 1 << 32, 1 << 62},
+		{"largest", math.MaxInt64, 1 << 32, 1 << 32, 1 << 40, 1 << 32, 1 << 62},
+		{"negative", -1, 0, 0, 0, 0, 0},
+		{"smallest", math.MinInt64, 0, 0, 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := tc.value
+			check := func(c *ComparableResources) {
+				t.Helper()
+				must.Eq(t, tc.cpu, c.Flattened.Cpu.CpuShares)
+				must.Eq(t, tc.mem, c.Flattened.Memory.MemoryMB)
+				must.Eq(t, tc.mem, c.Flattened.Memory.MemoryMaxMB)
+				must.Eq(t, tc.disk, c.Shared.DiskMB)
+				must.Len(t, 1, c.Flattened.Networks)
+				must.Eq(t, tc.bandwidth, c.Flattened.Networks[0].MBits)
+			}
+			network := func() Networks { return Networks{{Device: "eth0", MBits: int(v)}} }
+			ar := &AllocatedResources{
+				Tasks: map[string]*AllocatedTaskResources{"web": {
+					Cpu:      AllocatedCpuResources{CpuShares: v},
+					Memory:   AllocatedMemoryResources{MemoryMB: v, MemoryMaxMB: v},
+					Networks: network(),
+				}},
+				Shared: AllocatedSharedResources{DiskMB: v},
+			}
+			check((&Allocation{AllocatedResources: ar}).ComparableResources())
+			// The stored allocation is shared and is not changed.
+			must.Eq(t, v, ar.Tasks["web"].Cpu.CpuShares)
+			must.Eq(t, int(v), ar.Tasks["web"].Networks[0].MBits)
+
+			// The forms of old allocations.
+			old := &Resources{CPU: int(v), MemoryMB: int(v), MemoryMaxMB: int(v), DiskMB: int(v), Networks: network()}
+			check((&Allocation{Resources: old}).ComparableResources())
+			noDisk := old.Copy()
+			noDisk.DiskMB = 0
+			check((&Allocation{TaskResources: map[string]*Resources{"web": noDisk},
+				SharedResources: &Resources{DiskMB: int(v)}}).ComparableResources())
+
+			node := &Node{
+				NodeResources: &NodeResources{Cpu: NodeCpuResources{CpuShares: v}, Memory: NodeMemoryResources{MemoryMB: v},
+					Disk: NodeDiskResources{DiskMB: v}},
+				ReservedResources: &NodeReservedResources{Cpu: NodeReservedCpuResources{CpuShares: v},
+					Memory: NodeReservedMemoryResources{MemoryMB: v}, Disk: NodeReservedDiskResources{DiskMB: v}},
+			}
+			oldNode := &Node{Resources: old, Reserved: old}
+			for _, n := range []*Node{node, oldNode} {
+				for _, c := range []*ComparableResources{n.ComparableResources(), n.ComparableReservedResources()} {
+					must.Eq(t, tc.node, c.Flattened.Cpu.CpuShares)
+					must.Eq(t, tc.node, c.Flattened.Memory.MemoryMB)
+					must.Eq(t, tc.node, c.Shared.DiskMB)
+				}
+			}
+		})
+	}
+}
+
+func TestNodeCpuResources_SharesPerCore(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		shares int64
+		cores  uint16
+		want   int64
+	}{
+		{8000, 4, 2000},
+		{8000, 0, 0}, // a node that does not report its cores
+		{-8000, 4, 0},
+		{math.MaxInt64, 1, MaxTaskCPU},
+		{math.MinInt64, 1, 0},
+	} {
+		must.Eq(t, tc.want, (&NodeCpuResources{CpuShares: tc.shares, TotalCpuCores: tc.cores}).SharesPerCore())
+	}
 }

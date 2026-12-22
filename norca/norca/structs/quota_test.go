@@ -4,6 +4,8 @@
 package structs
 
 import (
+	"fmt"
+	"math"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -63,6 +65,36 @@ func TestQuotaSpec_Validate(t *testing.T) {
 			name:   "negative max",
 			modify: func(q *QuotaSpec) { q.TaskMax = &Resources{MemoryMB: -1} },
 			errMsg: "must not be negative",
+		},
+		{
+			name: "defaults at the limits of a task",
+			modify: func(q *QuotaSpec) {
+				q.TaskDefaults = &Resources{CPU: int(MaxTaskCPU), MemoryMB: int(MaxTaskMemoryMB), MemoryMaxMB: int(MaxTaskMemoryMB)}
+			},
+		},
+		{
+			name:   "default cpu above the limit of a task",
+			modify: func(q *QuotaSpec) { q.TaskDefaults = &Resources{CPU: int(MaxTaskCPU) + 1} },
+			errMsg: "task_defaults: maximum cpu value is 4294967296 MHz; got 4294967297",
+		},
+		{
+			name:   "default memory above the limit of a task",
+			modify: func(q *QuotaSpec) { q.TaskDefaults = &Resources{MemoryMB: 1 << 62} },
+			errMsg: "task_defaults: maximum memory value is 4294967296 MB; got 4611686018427387904",
+		},
+		{
+			name:   "default memory_max above the limit of a task",
+			modify: func(q *QuotaSpec) { q.TaskDefaults = &Resources{MemoryMaxMB: math.MaxInt} },
+			errMsg: "task_defaults: maximum memory_max value is 4294967296 MB; got 9223372036854775807",
+		},
+		{
+			// A limit is compared with a sum, it is not added up.
+			name: "the largest region limit and maximum",
+			modify: func(q *QuotaSpec) {
+				q.Limits[0].RegionLimit = &Resources{CPU: math.MaxInt, MemoryMB: math.MaxInt, MemoryMaxMB: math.MaxInt}
+				q.Limits[0].Allocations = pointer.Of(math.MaxInt)
+				q.TaskMax = &Resources{CPU: math.MaxInt, Cores: math.MaxInt, MemoryMB: math.MaxInt, MemoryMaxMB: math.MaxInt}
+			},
 		},
 		{
 			name: "negative region limit means disallowed",
@@ -245,6 +277,110 @@ func TestTaskGroupQuotaResources(t *testing.T) {
 
 	job.Type = JobTypeSystem
 	must.True(t, JobQuotaDemand(job).IsZero())
+}
+
+// TestAllocQuotaResources_OutOfRange: the usage of an allocation is within
+// the limits of a task also when the stored numbers are not, for each form an
+// allocation is stored in, and equals the CPU and memory of the fit.
+func TestAllocQuotaResources_OutOfRange(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct{ value, want int64 }{
+		{0, 0}, {500, 500}, {MaxTaskCPU, MaxTaskCPU}, {MaxTaskCPU + 1, MaxTaskCPU},
+		{1 << 62, MaxTaskCPU}, {math.MaxInt64, MaxTaskCPU}, {-1, 0}, {math.MinInt64, 0},
+	} {
+		t.Run(fmt.Sprint(tc.value), func(t *testing.T) {
+			task := func() *AllocatedTaskResources {
+				return &AllocatedTaskResources{Cpu: AllocatedCpuResources{CpuShares: tc.value},
+					Memory: AllocatedMemoryResources{MemoryMB: tc.value, MemoryMaxMB: tc.value}}
+			}
+			old := &Resources{CPU: int(tc.value), MemoryMB: int(tc.value), MemoryMaxMB: int(tc.value)}
+			sidecar := &TaskLifecycleConfig{Hook: TaskLifecycleHookPrestart, Sidecar: true}
+			for name, alloc := range map[string]*Allocation{
+				"tasks": {AllocatedResources: &AllocatedResources{Tasks: map[string]*AllocatedTaskResources{
+					"a": task(), "b": task()}}},
+				"sidecar": {AllocatedResources: &AllocatedResources{Tasks: map[string]*AllocatedTaskResources{
+					"a": task(), "b": task()}, TaskLifecycles: map[string]*TaskLifecycleConfig{"b": sidecar}}},
+				"task resources": {TaskResources: map[string]*Resources{"a": old, "b": old}},
+			} {
+				used := AllocQuotaResources(alloc)
+				must.Eq(t, QuotaResources{CPU: 2 * tc.want, MemoryMB: 2 * tc.want, MemoryMaxMB: 2 * tc.want, Allocations: 1},
+					used, must.Sprint(name))
+				fit := alloc.ComparableResources().Flattened
+				must.Eq(t, used.CPU, fit.Cpu.CpuShares, must.Sprint(name))
+				must.Eq(t, used.MemoryMB, fit.Memory.MemoryMB, must.Sprint(name))
+			}
+			must.Eq(t, QuotaResources{CPU: tc.want, MemoryMB: tc.want, MemoryMaxMB: tc.want, Allocations: 1},
+				AllocQuotaResources(&Allocation{Resources: old}))
+
+			tg := &TaskGroup{Count: 1, Tasks: []*Task{{Name: "a", Resources: old}, {Name: "b", Resources: old}}}
+			must.Eq(t, QuotaResources{CPU: 2 * tc.want, MemoryMB: 2 * tc.want, MemoryMaxMB: 2 * tc.want, Allocations: 1},
+				TaskGroupQuotaResources(tg, 0))
+		})
+	}
+
+	// Cores are counted with the MHz of a core of the node.
+	for _, tc := range []struct {
+		cores           int
+		perCore, expect int64
+	}{
+		{2, 1500, 3000}, {math.MaxInt, 4000, MaxTaskCores * 4000}, {4, 1 << 62, MaxTaskCPU},
+		{math.MaxInt, math.MaxInt64, MaxTaskCPU}, {-1, 1500, 0}, {2, -1500, 0},
+	} {
+		tg := &TaskGroup{Count: 1, Tasks: []*Task{{Name: "a", Resources: &Resources{Cores: tc.cores}}}}
+		must.Eq(t, tc.expect, TaskGroupQuotaResources(tg, tc.perCore).CPU, must.Sprintf("%d x %d", tc.cores, tc.perCore))
+	}
+}
+
+// TestQuota_SumOverflow: the demand of a job that adds up to more than an
+// int64 holds is refused by a quota of any size, whatever the tasks, the
+// groups and the counts.
+func TestQuota_SumOverflow(t *testing.T) {
+	ci.Parallel(t)
+
+	limits := map[string]*Resources{
+		"cpu": {CPU: 1000}, "memory": {MemoryMB: 1000}, "memory_max": {MemoryMaxMB: 1000}}
+	for _, value := range []int64{1 << 32, 1 << 60, 1 << 61, 1 << 62, math.MaxInt64} {
+		for _, tasks := range []int{1, 2, 4, 8} {
+			for _, groups := range []int{1, 2, 4} {
+				for _, count := range []int{1, 2, 5, 8, 1 << 24, 1 << 40, math.MaxInt} {
+					job := &Job{Type: JobTypeService}
+					for range groups {
+						tg := &TaskGroup{Count: count}
+						for i := range tasks {
+							tg.Tasks = append(tg.Tasks, &Task{Name: fmt.Sprint("t", i),
+								Resources: &Resources{CPU: int(value), MemoryMB: int(value), MemoryMaxMB: int(value)}})
+						}
+						job.TaskGroups = append(job.TaskGroups, tg)
+					}
+					for name, r := range limits {
+						for _, used := range []int64{0, 500, 2000} {
+							limit := &QuotaLimit{Region: "global", RegionLimit: r}
+							must.Len(t, 1, limit.CheckAdditional(QuotaResources{CPU: used, MemoryMB: used, MemoryMaxMB: used},
+								JobQuotaDemand(job)), must.Sprintf("%d groups of %d x %d tasks with %s %d pass a quota of 1000: %+v",
+								groups, count, tasks, name, value, JobQuotaDemand(job)))
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// A count alone.
+	job := &Job{Type: JobTypeService}
+	for range 4 {
+		job.TaskGroups = append(job.TaskGroups, &TaskGroup{Count: 1 << 62, Tasks: []*Task{{Name: "a", Resources: &Resources{CPU: 1}}}})
+	}
+	limit := &QuotaLimit{Region: "global", Allocations: pointer.Of(10)}
+	must.Len(t, 1, limit.CheckAdditional(QuotaResources{}, JobQuotaDemand(job)))
+
+	// A group with a count below zero does not make room for another group.
+	job.TaskGroups = []*TaskGroup{
+		{Count: -1000, Tasks: []*Task{{Name: "a", Resources: &Resources{CPU: 100}}}},
+		{Count: 20, Tasks: []*Task{{Name: "a", Resources: &Resources{CPU: 100}}}},
+	}
+	must.Eq(t, 20, JobQuotaDemand(job).Allocations)
+	must.Eq(t, 2000, JobQuotaDemand(job).CPU)
 }
 
 func TestQuotaPlanDelta(t *testing.T) {

@@ -4,6 +4,8 @@
 package state
 
 import (
+	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -204,6 +206,73 @@ func TestStateStore_QuotaUsage_Allocs(t *testing.T) {
 	must.Nil(t, rem)
 }
 
+// TestStateStore_QuotaUsage_OutOfRange: the stored usage of a quota is kept
+// by adding and subtracting. With allocations of any size it is never below
+// zero, equals a recount after every write, and is zero when they are gone.
+func TestStateStore_QuotaUsage_OutOfRange(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, value := range []int64{structs.MaxTaskCPU, structs.MaxTaskCPU + 1, 1 << 61, 1 << 62, math.MaxInt64, -1000, math.MinInt64} {
+		t.Run(fmt.Sprint(value), func(t *testing.T) {
+			s := testStateStore(t)
+			spec, _, job := quotaTestSetup(t, s)
+			index := uint64(200)
+
+			var live []*structs.Allocation
+			check := func() {
+				t.Helper()
+				var want structs.QuotaResources
+				for _, a := range live {
+					want = want.Add(structs.AllocQuotaResources(a))
+				}
+				got := quotaUsed(t, s, spec.Name)
+				must.Eq(t, want, got)
+				must.True(t, got.CPU >= 0 && got.MemoryMB >= 0 && got.MemoryMaxMB >= 0, must.Sprintf("%+v", got))
+				must.Eq(t, int64(len(live)), got.Allocations)
+			}
+			write := func(allocs ...*structs.Allocation) {
+				t.Helper()
+				index++
+				must.NoError(t, s.UpsertAllocs(structs.MsgTypeTestSetup, index, allocs))
+			}
+
+			small := quotaTestAlloc(job)
+			live = append(live, small)
+			write(small)
+			check()
+			smallUsage := quotaUsed(t, s, spec.Name)
+
+			for range 8 {
+				alloc := quotaTestAlloc(job)
+				alloc.AllocatedResources.TaskLifecycles = map[string]*structs.TaskLifecycleConfig{}
+				for i := range 3 {
+					name := fmt.Sprint("side", i)
+					alloc.AllocatedResources.Tasks[name] = &structs.AllocatedTaskResources{
+						Cpu:    structs.AllocatedCpuResources{CpuShares: value},
+						Memory: structs.AllocatedMemoryResources{MemoryMB: value, MemoryMaxMB: value},
+					}
+					alloc.AllocatedResources.TaskLifecycles[name] = &structs.TaskLifecycleConfig{
+						Hook: structs.TaskLifecycleHookPrestart, Sidecar: true}
+				}
+				live = append(live, alloc)
+				write(alloc)
+				check()
+				must.GreaterEq(t, smallUsage.CPU, quotaUsed(t, s, spec.Name).CPU)
+			}
+
+			for len(live) > 0 {
+				stopped := live[len(live)-1].Copy()
+				stopped.DesiredStatus = structs.AllocDesiredStatusStop
+				stopped.ClientStatus = structs.AllocClientStatusComplete
+				live = live[:len(live)-1]
+				write(stopped)
+				check()
+			}
+			must.Eq(t, structs.QuotaResources{}, quotaUsed(t, s, spec.Name))
+		})
+	}
+}
+
 func TestStateStore_QuotaUsage_OtherRegion(t *testing.T) {
 	ci.Parallel(t)
 	s := testStateStore(t)
@@ -262,6 +331,29 @@ func TestStateStore_QuotaVariables(t *testing.T) {
 	sv3.Data = make([]byte, 10)
 	resp = s.VarSet(302, &structs.VarApplyStateRequest{Op: structs.VarOpSet, Var: &sv3})
 	must.NoError(t, resp.Error)
+}
+
+// TestStateStore_QuotaVariables_HugeLimit: a limit that leaves the range of an
+// int64 when it is converted to bytes allows as much as it says.
+func TestStateStore_QuotaVariables_HugeLimit(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, limit := range []int{1 << 42, 1 << 43, 1 << 44, 1 << 62, math.MaxInt} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			s := testStateStore(t)
+			spec, ns, _ := quotaTestSetup(t, s)
+			spec = spec.Copy()
+			spec.Limits[0].VariablesLimit = &limit
+			spec.SetHash()
+			must.NoError(t, s.UpsertQuotaSpecs(structs.MsgTypeTestSetup, 200, []*structs.QuotaSpec{spec}))
+
+			sv := mock.VariableEncrypted()
+			sv.Namespace = ns.Name
+			resp := s.VarSet(300, &structs.VarApplyStateRequest{Op: structs.VarOpSet, Var: sv})
+			must.NoError(t, resp.Error)
+			must.Eq(t, structs.VarOpResultOk, resp.Result)
+		})
+	}
 }
 
 func TestStateStore_QuotaRestore(t *testing.T) {

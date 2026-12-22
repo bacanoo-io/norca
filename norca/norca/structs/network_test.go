@@ -6,6 +6,7 @@ package structs
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"reflect"
 	"testing"
@@ -603,6 +604,40 @@ func TestNetworkIndex_AssignTaskNetwork(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, "bandwidth exceeded", err.Error())
 	require.Nil(t, offer)
+}
+
+// TestNetworkIndex_AssignTaskNetwork_BandwidthOutOfRange: a bandwidth that is
+// out of range neither wraps the sum of a device nor frees what others use.
+func TestNetworkIndex_AssignTaskNetwork_BandwidthOutOfRange(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name      string
+		used, ask int
+		fits      bool
+	}{
+		{"fits", 900, 100, true},
+		{"one more", 900, 101, false},
+		{"ask of the largest value", 900, math.MaxInt, false},
+		{"used below zero", -1000, 1001, false},
+		{"used up by a huge value", math.MaxInt, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			idx := NewNetworkIndex()
+			defer idx.Release()
+			must.NoError(t, idx.SetNode(&Node{NodeResources: &NodeResources{Networks: Networks{
+				{Device: "eth0", CIDR: "10.0.0.1/32", IP: "10.0.0.1", MBits: 1000}}}}))
+			idx.AddReserved(&NetworkResource{Device: "eth0", IP: "10.0.0.1", MBits: tc.used})
+			offer, err := idx.AssignTaskNetwork(&NetworkResource{MBits: tc.ask})
+			if tc.fits {
+				must.NoError(t, err)
+				must.NotNil(t, offer)
+				return
+			}
+			must.ErrorContains(t, err, "bandwidth exceeded")
+			must.Nil(t, offer)
+		})
+	}
 }
 
 // This test ensures that even with a small domain of available ports we are

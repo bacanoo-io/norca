@@ -5,6 +5,7 @@ package state
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-memdb"
@@ -376,20 +377,9 @@ func (s *StateStore) quotaRecomputeUsageTxn(txn WriteTxn, index uint64, name str
 	usage.ModifyIndex = index
 
 	if len(usage.Used) != 0 {
-		var used structs.QuotaResources
-		nsIter, err := txn.Get(TableNamespaces, indexQuota, name)
+		used, err := quotaCountAllocsTxn(txn, name)
 		if err != nil {
-			return fmt.Errorf("namespaces lookup failed: %w", err)
-		}
-		for raw := nsIter.Next(); raw != nil; raw = nsIter.Next() {
-			ns := raw.(*structs.Namespace)
-			allocIter, err := txn.Get(TableAllocs, indexNamespace, ns.Name)
-			if err != nil {
-				return fmt.Errorf("allocs lookup failed: %w", err)
-			}
-			for a := allocIter.Next(); a != nil; a = allocIter.Next() {
-				used = used.Add(structs.AllocQuotaResources(a.(*structs.Allocation)))
-			}
+			return err
 		}
 		for _, entry := range usage.Used {
 			entry.SetUsageResources(used)
@@ -403,6 +393,27 @@ func (s *StateStore) quotaRecomputeUsageTxn(txn WriteTxn, index uint64, name str
 		return fmt.Errorf("index update failed: %w", err)
 	}
 	return nil
+}
+
+// quotaCountAllocsTxn returns the sum of the non-terminal allocations of every
+// namespace using the quota.
+func quotaCountAllocsTxn(txn ReadTxn, name string) (structs.QuotaResources, error) {
+	var used structs.QuotaResources
+	nsIter, err := txn.Get(TableNamespaces, indexQuota, name)
+	if err != nil {
+		return used, fmt.Errorf("namespaces lookup failed: %w", err)
+	}
+	for raw := nsIter.Next(); raw != nil; raw = nsIter.Next() {
+		ns := raw.(*structs.Namespace)
+		allocIter, err := txn.Get(TableAllocs, indexNamespace, ns.Name)
+		if err != nil {
+			return used, fmt.Errorf("allocs lookup failed: %w", err)
+		}
+		for a := allocIter.Next(); a != nil; a = allocIter.Next() {
+			used = used.Add(structs.AllocQuotaResources(a.(*structs.Allocation)))
+		}
+	}
+	return used, nil
 }
 
 // quotaNameForNamespaceTxn returns the quota attached to the namespace.
@@ -532,7 +543,9 @@ func (s *StateStore) enforceVariablesQuota(_ uint64, txn WriteTxn, namespace str
 	if err != nil {
 		return err
 	}
-	if allowed := int64(*limit.VariablesLimit) * structs.BytesInMegabyte; total > allowed {
+	// The largest limit that is in the range of an int64 in bytes.
+	const maxLimit = math.MaxInt64 / structs.BytesInMegabyte
+	if allowed := min(int64(*limit.VariablesLimit), maxLimit) * structs.BytesInMegabyte; total > allowed {
 		return fmt.Errorf("quota %q exceeded: variables would use %d bytes of %d allowed", quota, total, allowed)
 	}
 	return nil
@@ -550,6 +563,50 @@ func (r *StateRestore) QuotaSpecRestore(spec *structs.QuotaSpec) error {
 func (r *StateRestore) QuotaUsageRestore(usage *structs.QuotaUsage) error {
 	if err := r.txn.Insert(TableQuotaUsage, usage); err != nil {
 		return fmt.Errorf("quota usage insert failed: %w", err)
+	}
+	return nil
+}
+
+// QuotaUsageRecount counts the usage of every restored quota from the restored
+// allocations. The usage is kept by adding and subtracting the numbers of the
+// allocations, so one that was wrong when the snapshot was taken, because a
+// sum wrapped or because the numbers were read in another way, would stay
+// wrong. A usage that is right is not written, and the indexes stay as they
+// are.
+func (r *StateRestore) QuotaUsageRecount() error {
+	iter, err := r.txn.Get(TableQuotaUsage, indexID)
+	if err != nil {
+		return fmt.Errorf("quota usage lookup failed: %w", err)
+	}
+	var wrong []*structs.QuotaUsage
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		usage := raw.(*structs.QuotaUsage)
+		if len(usage.Used) == 0 {
+			// The quota doesn't limit this region
+			continue
+		}
+		used, err := quotaCountAllocsTxn(r.txn, usage.Name)
+		if err != nil {
+			return err
+		}
+		var counted *structs.QuotaUsage
+		for key, entry := range usage.Used {
+			if entry.UsageResources() == used {
+				continue
+			}
+			if counted == nil {
+				counted = usage.Copy()
+			}
+			counted.Used[key].SetUsageResources(used)
+		}
+		if counted != nil {
+			wrong = append(wrong, counted)
+		}
+	}
+	for _, usage := range wrong {
+		if err := r.txn.Insert(TableQuotaUsage, usage); err != nil {
+			return fmt.Errorf("quota usage insert failed: %w", err)
+		}
 	}
 	return nil
 }

@@ -4,6 +4,8 @@
 package scheduler
 
 import (
+	"fmt"
+	"math"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -241,4 +243,87 @@ func TestQuotaIterator_SystemJob(t *testing.T) {
 	must.Len(t, 2, plannedAllocs(h.Plans[0]))
 	must.Len(t, 1, h.CreateEvals)
 	must.Eq(t, ns.Quota, h.CreateEvals[0].QuotaLimitReached)
+}
+
+func quotaUsedNow(t *testing.T, h *Harness, ns *structs.Namespace) structs.QuotaResources {
+	t.Helper()
+	usage, err := h.State.QuotaUsageByName(nil, ns.Quota)
+	must.NoError(t, err)
+	return usage.RegionUsage("global").UsageResources()
+}
+
+// quotaSmallJob is a service job of 500 MHz and 256 MB for each allocation,
+// without ports and constraints.
+func quotaSmallJob(ns *structs.Namespace, count int) *structs.Job {
+	job := mock.Job()
+	job.Namespace = ns.Name
+	job.Constraints, job.Update = nil, structs.UpdateStrategy{}
+	tg := job.TaskGroups[0]
+	tg.Count, tg.Networks, tg.Update, tg.Constraints = count, nil, nil, nil
+	tg.Tasks[0].Services = nil
+	tg.Tasks[0].Resources = &structs.Resources{CPU: 500, MemoryMB: 256}
+	return job
+}
+
+func quotaRun(t *testing.T, h *Harness, job *structs.Job) {
+	t.Helper()
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	must.NoError(t, h.Process(NewServiceScheduler, quotaRegisterEval(t, h, job)))
+}
+
+// TestQuotaIterator_OverflowPassesNothing: a job that was stored without the
+// limits of the validation, with values whose sum does not fit an int64, is
+// not placed. Without a bound two tasks of 2^62 count 0 for the quota and for
+// the node.
+func TestQuotaIterator_OverflowPassesNothing(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, value := range []int{1 << 32, 1 << 61, 1 << 62, math.MaxInt} {
+		for _, tasks := range []int{2, 4, 8} {
+			t.Run(fmt.Sprintf("%d tasks of %d", tasks, value), func(t *testing.T) {
+				h, ns := quotaHarness(t, &structs.QuotaLimit{RegionLimit: &structs.Resources{CPU: 1000, MemoryMB: 1000}})
+				for _, set := range []func(*structs.Resources){
+					func(r *structs.Resources) { r.CPU = value },
+					func(r *structs.Resources) { r.MemoryMB = value },
+				} {
+					job := quotaSmallJob(ns, 5)
+					tg := job.TaskGroups[0]
+					set(tg.Tasks[0].Resources)
+					for i := 1; i < tasks; i++ {
+						task := tg.Tasks[0].Copy()
+						task.Name = fmt.Sprint("task", i)
+						tg.Tasks = append(tg.Tasks, task)
+					}
+					quotaRun(t, h, job)
+					must.Eq(t, structs.QuotaResources{}, quotaUsedNow(t, h, ns))
+				}
+			})
+		}
+	}
+}
+
+// TestQuotaIterator_OverflowHidesNoUsage: a stored job whose sum is far below
+// zero when it wraps (two sidecars of 2^62 MHz beside a main task of 500)
+// does not lower the usage of the quota, so a namespace that uses all of its
+// quota has no room again.
+func TestQuotaIterator_OverflowHidesNoUsage(t *testing.T) {
+	ci.Parallel(t)
+
+	h, ns := quotaHarness(t, &structs.QuotaLimit{RegionLimit: &structs.Resources{CPU: 1000}})
+	quotaRun(t, h, quotaSmallJob(ns, 2)) // 2 * 500
+	must.Eq(t, 1000, quotaUsedNow(t, h, ns).CPU)
+
+	job := quotaSmallJob(ns, 1)
+	tg := job.TaskGroups[0]
+	for _, name := range []string{"one", "two"} {
+		side := tg.Tasks[0].Copy()
+		side.Name, side.Resources.CPU = name, 1<<62
+		side.Lifecycle = &structs.TaskLifecycleConfig{Hook: structs.TaskLifecycleHookPrestart, Sidecar: true}
+		tg.Tasks = append(tg.Tasks, side)
+	}
+	quotaRun(t, h, job)
+	quotaRun(t, h, quotaSmallJob(ns, 4))
+	used := quotaUsedNow(t, h, ns)
+	must.Eq(t, 2, used.Allocations)
+	must.Eq(t, 1000, used.CPU)
 }
