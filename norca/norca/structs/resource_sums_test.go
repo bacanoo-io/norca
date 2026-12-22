@@ -274,7 +274,6 @@ func TestScoreFit_NoRoom(t *testing.T) {
 // fit a node that offers no cores.
 func TestAllocsFit_CoresNodeWithout(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-010: Superset skips the cores when the node side has none")
 
 	none := sumNode()
 	none.NodeResources.Cpu.ReservableCpuCores = nil

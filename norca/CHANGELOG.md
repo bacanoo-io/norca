@@ -88,6 +88,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* servers: An allocation with reserved cores is not placed on a node that reports none any more
+
 * scheduler: A task with `cores` gets no core that the client reserves with `reserved.cores`, also when `reservable_cores` names it. Before, such a core was offered again and again, and the node never took a task with `cores`
 
 * client: The error for a port range such as `8-7` names the two values in the right order
