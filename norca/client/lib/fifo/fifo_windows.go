@@ -111,6 +111,18 @@ func OpenWriter(path string) (io.WriteCloser, error) {
 	return winio.DialPipe(path, nil)
 }
 
+// ReleaseReader ends the wait of a reader for a writer that does not come: it connects
+// to the pipe and closes the connection, so the reader gets the end (Norca). It returns
+// an error when nobody waits for a writer.
+func ReleaseReader(path string) error {
+	timeout := 10 * time.Millisecond
+	conn, err := winio.DialPipe(path, &timeout)
+	if err != nil {
+		return err
+	}
+	return conn.Close()
+}
+
 // Remove a fifo that already exists at a given path
 func Remove(path string) error {
 	dur := 500 * time.Millisecond

@@ -259,14 +259,39 @@ func (l *logRotatorWrapper) start(openFn func() (io.ReadCloser, error)) {
 	}()
 }
 
+// waitCopied waits up to the close tolerance until all output is copied. A task that
+// was killed before its process started never opened the pipe, and the reader would wait
+// for it all that time: it is released (Norca).
+func (l *logRotatorWrapper) waitCopied() {
+	timeout := time.After(processOutputCloseTolerance)
+	retry := time.NewTicker(10 * time.Millisecond)
+	defer retry.Stop()
+	released := false
+	for {
+		select {
+		case <-l.hasFinishedCopied:
+			return
+		default:
+		}
+		if !released {
+			// It fails until the reader is there
+			released = fifo.ReleaseReader(l.fifoPath) == nil
+		}
+		select {
+		case <-l.hasFinishedCopied:
+			return
+		case <-timeout:
+			return
+		case <-retry.C:
+		}
+	}
+}
+
 // Close closes the rotator and the process writer to ensure that the Wait
 // command exits.
 func (l *logRotatorWrapper) Close() {
 	// Wait up to the close tolerance before we force close
-	select {
-	case <-l.hasFinishedCopied:
-	case <-time.After(processOutputCloseTolerance):
-	}
+	l.waitCopied()
 
 	// Closing the read side of a pipe may block on Windows if the process
 	// is being debugged as in:

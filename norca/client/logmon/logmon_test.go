@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/lib/fifo"
@@ -253,6 +254,7 @@ func TestLogmon_Start_restart(t *testing.T) {
 
 	// Start logmon again and assert that it can receive logs again
 	require.NoError(lm.Start(cfg))
+	runtime.KeepAlive(stdout) // a garbage collection closed it before the check above
 
 	stdout, err = fifo.OpenWriter(stdoutFifoPath)
 	require.NoError(err)
@@ -279,6 +281,55 @@ func TestLogmon_Start_restart(t *testing.T) {
 	}, func(err error) {
 		require.NoError(err)
 	})
+}
+
+// TestLogmon_Stop_noWriter: the task was killed before its process opened the pipes.
+// Nothing can come from them any more, so the stop does not wait for it.
+func TestLogmon_Stop_noWriter(t *testing.T) {
+	ci.Parallel(t)
+	lm := NewLogMon(testlog.HCLogger(t))
+	require.NoError(t, lm.Start(stopTestConfig(t)))
+	start := time.Now()
+	require.NoError(t, lm.Stop())
+	require.Less(t, time.Since(start), processOutputCloseTolerance)
+}
+
+// TestLogmon_Stop_afterWriter: what the process wrote last is in the file after a stop
+// that comes at once.
+func TestLogmon_Stop_afterWriter(t *testing.T) {
+	ci.Parallel(t)
+	for range 20 {
+		cfg := stopTestConfig(t)
+		lm := NewLogMon(testlog.HCLogger(t))
+		require.NoError(t, lm.Start(cfg))
+		stdout, err := fifo.OpenWriter(cfg.StdoutFifo)
+		require.NoError(t, err)
+		_, err = stdout.Write([]byte("the last words"))
+		require.NoError(t, err)
+		require.NoError(t, stdout.Close())
+		require.NoError(t, lm.Stop())
+		raw, err := os.ReadFile(filepath.Join(cfg.LogDir, "stdout.0"))
+		require.NoError(t, err)
+		require.Equal(t, "the last words", string(raw))
+	}
+}
+
+func stopTestConfig(t *testing.T) *LogConfig {
+	dir := t.TempDir()
+	cfg := &LogConfig{
+		LogDir:        dir,
+		StdoutLogFile: "stdout",
+		StdoutFifo:    filepath.Join(dir, "stdout.fifo"),
+		StderrLogFile: "stderr",
+		StderrFifo:    filepath.Join(dir, "stderr.fifo"),
+		MaxFiles:      2,
+		MaxFileSizeMB: 1,
+	}
+	if runtime.GOOS == "windows" {
+		id := uuid.Generate()
+		cfg.StdoutFifo, cfg.StderrFifo = "//./pipe/test-"+id+".stdout", "//./pipe/test-"+id+".stderr"
+	}
+	return cfg
 }
 
 // panicWriter panics on use

@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	pstructs "github.com/bacanoo-io/norca/norca/plugins/shared/structs"
 	plugin "github.com/hashicorp/go-plugin"
 	"github.com/shoenig/test/must"
@@ -104,6 +106,48 @@ func TestTaskRunner_LogmonHook_StartStop(t *testing.T) {
 		ExistingState: maps.Clone(resp.State),
 	}
 	require.NoError(t, hook.Stop(context.Background(), &stopReq, nil))
+}
+
+// lateLogmon starts the log plugin only when the task was killed.
+type lateLogmon struct {
+	*logmonHook
+	reached chan struct{}
+}
+
+func (h *lateLogmon) Prestart(ctx context.Context, req *interfaces.TaskPrestartRequest, resp *interfaces.TaskPrestartResponse) error {
+	close(h.reached)
+	<-ctx.Done()
+	return h.logmonHook.Prestart(context.Background(), req, resp)
+}
+
+// TestTaskRunner_LogmonHook_KillWhileStarting: a task that is killed while its log
+// plugin starts ends as soon as that has started. Its replacement waits for it.
+func TestTaskRunner_LogmonHook_KillWhileStarting(t *testing.T) {
+	ci.Parallel(t)
+	alloc := mock.BatchAlloc()
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	task.Driver = "mock_driver"
+	task.Config = map[string]any{"run_for": "10m"}
+	conf, cleanup := testTaskRunnerConfig(t, alloc, task.Name)
+	defer cleanup()
+	tr, err := NewTaskRunner(conf)
+	require.NoError(t, err)
+	late := &lateLogmon{reached: make(chan struct{})}
+	for i, hook := range tr.runnerHooks {
+		if logs, ok := hook.(*logmonHook); ok {
+			late.logmonHook = logs
+			tr.runnerHooks[i] = late
+		}
+	}
+	require.NotNil(t, late.logmonHook)
+	go tr.Run()
+	<-late.reached
+
+	start := time.Now()
+	require.NoError(t, tr.Kill(context.Background(), structs.NewTaskEvent(structs.TaskKilling)))
+	require.Less(t, time.Since(start), 2*time.Second)
+	require.Equal(t, structs.TaskStateDead, tr.TaskState().State)
+	require.True(t, tr.TaskState().StartedAt.IsZero())
 }
 
 // TestTaskRunner_LogmonHook_Disabled asserts that no logmon running or expected

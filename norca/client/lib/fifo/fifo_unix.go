@@ -39,6 +39,18 @@ func OpenWriter(path string) (io.WriteCloser, error) {
 	return os.OpenFile(path, unix.O_WRONLY, os.ModeNamedPipe)
 }
 
+// ReleaseReader ends the wait of a reader for a writer that does not come: it opens
+// the fifo for writing and closes it again, so the reader gets what is left and then
+// the end (Norca). It does not wait, and returns an error when nobody reads. With
+// another writer on the fifo it changes nothing.
+func ReleaseReader(path string) error {
+	f, err := os.OpenFile(path, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
 // Remove a fifo that already exists at a given path
 func Remove(path string) error {
 	return os.Remove(path)
