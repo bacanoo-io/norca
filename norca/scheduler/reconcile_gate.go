@@ -4,6 +4,9 @@
 package scheduler
 
 import (
+	"fmt"
+	"slices"
+
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -105,31 +108,105 @@ func (a *allocReconciler) outdated(alloc *structs.Allocation) bool {
 		(alloc.Job.Version < a.job.Version || alloc.Job.CreateIndex < a.job.CreateIndex)
 }
 
+// versionBeforeGate returns the version of the job that runs while the current one
+// waits for approval, as it is stored: with the counts that a scaling set since, and
+// marked as stopped when the user stopped it. It is the newest older version that
+// was not held at the gate itself. It is nil when the current version does not
+// wait, or when no such version is stored any more.
+func (s *GenericScheduler) versionBeforeGate(allocs []*structs.Allocation) (*structs.Job, error) {
+	if s.job.Stopped() || !s.job.Gated || s.deployment != nil && !s.deployment.WaitsForApproval() {
+		return nil, nil
+	}
+	versions, err := s.state.JobVersionsByID(nil, s.job.Namespace, s.job.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up the versions of job %q: %w", s.job.ID, err)
+	}
+	deployments, err := s.state.DeploymentsByJobID(nil, s.job.Namespace, s.job.ID, false)
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up the deployments of job %q: %w", s.job.ID, err)
+	}
+
+	// A gated version ran when it was approved, when it has an allocation (its
+	// deployment may be gone), or when it had nothing to hold: it has no
+	// deployment, and all its counts are 0.
+	ran := make(map[uint64]bool)
+	for _, job := range versions {
+		ran[job.Version] = !slices.ContainsFunc(job.TaskGroups, func(tg *structs.TaskGroup) bool { return tg.Count > 0 })
+	}
+	for _, d := range deployments {
+		if d.JobCreateIndex == s.job.CreateIndex && d.Gate != nil {
+			ran[d.JobVersion] = d.Gate.Decision == structs.DeploymentGateApproved
+		}
+	}
+	for _, alloc := range allocs {
+		if alloc.Job.CreateIndex == s.job.CreateIndex {
+			ran[alloc.Job.Version] = true
+		}
+	}
+	for _, job := range versions {
+		if job.CreateIndex == s.job.CreateIndex && job.Version < s.job.Version &&
+			(!job.Gated || ran[job.Version] || job.Stop) {
+			return job, nil
+		}
+	}
+	return nil, nil
+}
+
 // previousJob returns the version of the job that runs in all while the gate
-// holds: the newest one before the job. It is nil when there is none.
-func (a *allocReconciler) previousJob(all allocSet) *structs.Job {
+// holds. When it is not stored any more, it is the newest one that an allocation
+// that is not stopped has. It is nil when there is none, or when it is stopped.
+func (a *allocReconciler) previousJob() *structs.Job {
+	if a.previous != nil {
+		if a.previous.Stopped() {
+			return nil
+		}
+		return a.previous
+	}
 	var previous *structs.Job
-	for _, alloc := range all.nameOrder() {
-		if alloc.Job.CreateIndex == a.job.CreateIndex && alloc.Job.JobModifyIndex < a.job.JobModifyIndex &&
-			(previous == nil || alloc.Job.JobModifyIndex > previous.JobModifyIndex) {
+	for _, alloc := range a.existingAllocs {
+		if !alloc.ServerTerminalStatus() && alloc.Job.CreateIndex == a.job.CreateIndex &&
+			alloc.Job.Version < a.job.Version && (previous == nil || alloc.Job.Version > previous.Version) {
 			previous = alloc.Job
 		}
 	}
 	return previous
 }
 
+// previousGroup returns the group in the version that runs while the gate holds,
+// nil when it does not have the group.
+func (a *allocReconciler) previousGroup(name string) *structs.TaskGroup {
+	if previous := a.previousJob(); previous != nil {
+		return previous.LookupTaskGroup(name)
+	}
+	return nil
+}
+
 // runningCount returns how many allocations the group has now. While the gate
 // holds a lower count, the version before runs with its own.
-func (a *allocReconciler) runningCount(group *structs.TaskGroup, all allocSet) int {
-	if !a.gateHold {
-		return group.Count
-	}
-	if previous := a.previousJob(all); previous != nil {
-		if tg := previous.LookupTaskGroup(group.Name); tg != nil {
+func (a *allocReconciler) runningCount(group *structs.TaskGroup) int {
+	if a.gateHold {
+		if tg := a.previousGroup(group.Name); tg != nil {
 			return max(group.Count, tg.Count)
 		}
 	}
 	return group.Count
+}
+
+// unplaced returns the stopped allocations that wait for a replacement. While the
+// gate holds, only those of the version that runs do, below its count: the others
+// are not missing, the user stopped or removed them, or scaled the group down.
+func (a *allocReconciler) unplaced(group string, all allocSet) map[string]*structs.Allocation {
+	unplaced := all.filterByUnplaced(a.job)
+	if !a.gateHold {
+		return unplaced
+	}
+	previous, tg := a.previousJob(), a.previousGroup(group)
+	for name, alloc := range unplaced {
+		if tg == nil || alloc.Job.Version != previous.Version || int(alloc.Index()) >= tg.Count {
+			delete(unplaced, name)
+		}
+	}
+	return unplaced
 }
 
 // computeRemovedGroup reconciles a group that the job has no more, while the gate
@@ -137,8 +214,8 @@ func (a *allocReconciler) runningCount(group *structs.TaskGroup, all allocSet) i
 // migrates is replaced. Nothing is updated, and the group gets no state in the
 // deployment.
 func (a *allocReconciler) computeRemovedGroup(groupName string, all allocSet, desiredChanges *structs.DesiredUpdates) {
-	previous := a.previousJob(all)
-	if previous == nil || previous.LookupTaskGroup(groupName) == nil {
+	previous := a.previousGroup(groupName)
+	if previous == nil {
 		desiredChanges.Ignore += uint64(len(all))
 		return
 	}
@@ -147,7 +224,7 @@ func (a *allocReconciler) computeRemovedGroup(groupName string, all allocSet, de
 	removed := *a
 	removed.deployment = &d
 	removed.allocUpdateFn = allocUpdateFnKeep
-	removed.computeTaskGroup(previous.LookupTaskGroup(groupName), all, desiredChanges)
+	removed.computeTaskGroup(previous, all, desiredChanges)
 }
 
 // allocUpdateFnKeep leaves every allocation as it is.

@@ -412,6 +412,8 @@ BUG FIXES:
 
 * scheduler: A deployment is successful only when all its running allocations are healthy. A healthy allocation that was lost or migrated counted beside its replacement, so the version could become stable before its last allocation was healthy.
 
+* scheduler: While a job version waits for its approval, the version that ran before keeps its present count, also after a scaling, and nothing starts again that was stopped, removed or scaled down before
+
 * scheduler: A scale down keeps the indexes 0 to count - 1. When an allocation migrated or was lost at the same time, it was the one that stopped, and an allocation with a higher index stayed. An allocation that failed still stops first
 
 * rigger: A command of `norca rigger` that is interrupted while its operation ends no longer warns that the operation could not be cancelled.

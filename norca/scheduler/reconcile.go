@@ -83,6 +83,10 @@ type allocReconciler struct {
 	// and replacements keep the version they replace (reconcile_gate.go).
 	gateHold bool
 
+	// previous is the version that runs while the gate holds, as the state has
+	// it. Without it the reconciler takes the one of the allocations.
+	previous *structs.Job
+
 	// heldInplace counts the in-place updates held at the gate; they still
 	// make the version one that creates a deployment.
 	heldInplace int
@@ -546,7 +550,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 
 	// (Norca) One above the count is not part of the group any more: it holds
 	// nothing, but it is not replaced either.
-	count := a.runningCount(tg, all)
+	count := a.runningCount(tg)
 	waited := held
 	held = held.filterByIndexBelow(count)
 
@@ -656,7 +660,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// placements can be made without any other consideration.
 	deploymentPlaceReady := !a.deploymentPaused && !a.deploymentFailed && !isCanarying
 	if !deploymentPlaceReady {
-		replaceUnplaced(place, all.filterByUnplaced(a.job))
+		replaceUnplaced(place, a.unplaced(groupName, all))
 	}
 	if a.gateHold {
 		keepPreviousVersions(place)

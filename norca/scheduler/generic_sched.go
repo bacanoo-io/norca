@@ -434,6 +434,10 @@ func (s *GenericScheduler) computeJobAllocs() error {
 		s.batch, s.eval.JobID, s.job, s.deployment, allocs, tainted, s.eval.ID,
 		s.eval.Priority, s.planner.ServersMeetMinimumVersion(minVersionMaxClientDisconnect, true))
 
+	if reconciler.previous, err = s.versionBeforeGate(allocs); err != nil {
+		return err
+	}
+
 	// (Norca) The leader found the evaluation to be due. When the clock of this
 	// server is behind, the evaluation does its work all the same: no other one
 	// comes after it.
