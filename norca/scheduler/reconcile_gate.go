@@ -114,7 +114,11 @@ func (a *allocReconciler) outdated(alloc *structs.Allocation) bool {
 // was not held at the gate itself. It is nil when the current version does not
 // wait, or when no such version is stored any more.
 func (s *GenericScheduler) versionBeforeGate(allocs []*structs.Allocation) (*structs.Job, error) {
-	if s.job.Stopped() || !s.job.Gated || s.deployment != nil && !s.deployment.WaitsForApproval() {
+	if s.job.Stopped() || !s.job.Gated {
+		return nil, nil
+	}
+	// In the first evaluation the deployment is still that of a version before
+	if d := s.deployment; d != nil && d.JobCreateIndex == s.job.CreateIndex && d.JobVersion == s.job.Version && !d.WaitsForApproval() {
 		return nil, nil
 	}
 	versions, err := s.state.JobVersionsByID(nil, s.job.Namespace, s.job.ID)
