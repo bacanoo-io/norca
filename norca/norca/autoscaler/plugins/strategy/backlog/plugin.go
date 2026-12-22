@@ -70,7 +70,7 @@ func (s *StrategyPlugin) Run(eval *sdk.ScalingCheckEvaluation, count int64) (*sd
 		return nil, fmt.Errorf("the backlog %v is not a number of 0 or more", value)
 	}
 
-	want := sdk.CountFromFloat(math.Ceil(value / cfg.target))
+	want := sdk.CountCeil(value / cfg.target)
 
 	switch {
 	case want > count:

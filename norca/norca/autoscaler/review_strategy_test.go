@@ -202,7 +202,6 @@ func TestReviewStrategy_Properties(t *testing.T) {
 // percentage = 10 on 100 is 110: 100 * (1 + 10/100).
 func TestReviewStrategy_PercentageRounding(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-013", "the result of a strategy is one too high when the float product is just above a whole number")
 	fire := func(p string) cfg {
 		return cfg{"lower_bound": "0", "within_bounds_trigger": "1", "percentage": p}
 	}
@@ -223,7 +222,6 @@ func TestReviewStrategy_PercentageRounding(t *testing.T) {
 // 0.7 needs 6, whether 6 or 7 run.
 func TestReviewStrategy_ZeroThresholdSettles(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-013", "with a threshold of 0 the rounding makes the count go up and down for ever")
 	config := cfg{"target": "0.7", "threshold": "0"}
 	count := int64(6)
 	var seen []int64

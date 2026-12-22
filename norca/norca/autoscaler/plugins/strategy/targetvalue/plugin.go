@@ -11,7 +11,6 @@ package targetvalue
 import (
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
@@ -164,9 +163,9 @@ func (s *StrategyPlugin) Run(eval *sdk.ScalingCheckEvaluation, count int64) (*sd
 	// standard calculation.
 	switch count {
 	case 0:
-		newCount = sdk.CountFromFloat(math.Ceil(factor))
+		newCount = sdk.CountCeil(factor)
 	default:
-		newCount = sdk.CountFromFloat(math.Ceil(float64(count) * factor))
+		newCount = sdk.CountCeil(float64(count) * factor)
 	}
 
 	// Limit the increase or decrease with the values specified in max_scale_up and max_scale_down.

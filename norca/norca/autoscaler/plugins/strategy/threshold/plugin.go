@@ -294,7 +294,7 @@ func runDelta(count int64, d float64) int64 {
 // runPercentage returns the next count for a percentage check.
 func runPercentage(count int64, pct float64) int64 {
 	newCount := float64(count) * (1 + pct/100)
-	return sdk.CountFromFloat(math.Ceil(newCount))
+	return sdk.CountCeil(newCount)
 }
 
 // runValue returns the next count for a value check.

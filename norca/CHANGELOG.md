@@ -378,6 +378,8 @@ BUG FIXES:
 
 * client: `group.oom_kills` counts each task killed for running out of memory once. A kill was counted again when its task ran again after a restart delay longer than `client_metrics_interval`, and when the client started again.
 
+* scaling: `target-value`, `threshold` and `backlog` no longer ask for one instance too many when the result is a whole number: 10 percent more than 100 is 110, not 111. With `threshold = 0` a steady load could make the count go up and down by one for ever.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
