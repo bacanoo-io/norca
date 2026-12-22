@@ -380,3 +380,23 @@ func TestReconciler_Review_FailedDeploymentStaysFailed(t *testing.T) {
 	r := rvCase{job: job, deployment: d, allocs: rvAllocs(job, 2, rvInDeployment(d, pointer.Of(true), false))}.run(t)
 	must.Len(t, 0, r.deploymentUpdates)
 }
+
+// The group was scaled from 2 to 3 while its deployment is paused, and the 2 are
+// healthy. The third one waits for the deployment, so the deployment is not over: when
+// it goes on, the evaluation places the third one and ends the deployment.
+func TestReconciler_Review_PausedWithScaleUp(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(3, rvUpdate(1, 0))
+	d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 2, PlacedAllocs: 2, HealthyAllocs: 2, ScaleAdded: 1})
+	allocs := rvAllocs(job, 2, rvInDeployment(d, pointer.Of(true), false))
+	d.Status = structs.DeploymentStatusPaused
+	r := rvCase{job: job, deployment: d, allocs: allocs}.run(t)
+	must.Len(t, 0, r.place)
+	must.Len(t, 0, r.deploymentUpdates)
+
+	d.Status = structs.DeploymentStatusRunning
+	r = rvCase{job: job, deployment: d, allocs: allocs}.run(t)
+	must.Eq(t, []int{2}, rvPlaced(r))
+	must.Len(t, 1, r.deploymentUpdates)
+	must.Eq(t, structs.DeploymentStatusSuccessful, r.deploymentUpdates[0].Status)
+}

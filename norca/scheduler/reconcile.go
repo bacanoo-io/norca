@@ -1196,6 +1196,11 @@ func (a *allocReconciler) isDeploymentComplete(groupName string, untainted, dest
 	if !complete || a.deployment == nil {
 		return false
 	}
+	// Those wait too while the deployment is paused, and nothing starts another
+	// evaluation when it is over: they are placed when it goes on.
+	if a.deploymentPaused && len(place) > 0 {
+		return false
+	}
 
 	// Final check to see if the deployment is complete is to ensure everything is healthy
 	if dstate, ok := a.deployment.TaskGroups[groupName]; ok {
