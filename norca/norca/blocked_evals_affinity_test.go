@@ -16,7 +16,7 @@ import (
 	"github.com/shoenig/test/wait"
 )
 
-func TestColocateTargets(t *testing.T) {
+func TestAllocAffinityTargets(t *testing.T) {
 	ci.Parallel(t)
 
 	eval := &structs.Evaluation{Namespace: "web", FailedTGAllocs: map[string]*structs.AllocMetric{
@@ -27,10 +27,11 @@ func TestColocateTargets(t *testing.T) {
 			"missing drivers":                           1,
 		}},
 	}}
-	targets := colocateTargets(eval)
+	targets := allocAffinityTargets(eval, structs.AllocAffinityKindColocate)
 	must.SliceContainsAll(t, []string{"web", "data"}, targets)
 	must.Len(t, 2, targets)
-	must.SliceEmpty(t, colocateTargets(&structs.Evaluation{}))
+	must.Eq(t, []string{"web"}, allocAffinityTargets(eval, structs.AllocAffinityKindSeparate))
+	must.SliceEmpty(t, allocAffinityTargets(&structs.Evaluation{}, structs.AllocAffinityKindColocate))
 }
 
 // An evaluation blocked by a required colocate rule is unblocked by a plan that

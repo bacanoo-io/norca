@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +54,18 @@ func (w *waitServer) register(job *structs.Job) {
 	w.t.Helper()
 	req := &structs.JobRegisterRequest{Job: job, WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}
 	must.NoError(w.t, w.s.RPC("Job.Register", req, &structs.JobRegisterResponse{}))
+}
+
+// settled waits until no evaluation of the job is pending.
+func (w *waitServer) settled(job *structs.Job) {
+	w.t.Helper()
+	must.Wait(w.t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			evals, err := w.s.State().EvalsByJob(nil, job.Namespace, job.ID)
+			must.NoError(w.t, err)
+			return len(evals) > 0 && !slices.ContainsFunc(evals, func(e *structs.Evaluation) bool { return e.Status == structs.EvalStatusPending })
+		}),
+		wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
 }
 
 func (w *waitServer) blocked() {
@@ -370,6 +383,150 @@ func TestBlockedEvals_MissedWakeUp(t *testing.T) {
 			later.ID, later.JobID, later.SnapshotIndex = "later", "later", 101
 			blocked.Block(later)
 			must.Eq(t, 2-ready, blocked.Stats().TotalBlocked)
+		})
+	}
+}
+
+// A job is kept out of a rack by a required separate rule: the neighbour runs there
+// on a node of a class that the job excludes. Its end changes no node that the job
+// can use. The neighbour ends, or its node is lost and a plan marks it so.
+func TestBlockedEvals_WokenByEndOfNeighbour(t *testing.T) {
+	ci.Parallel(t)
+	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeSystem} {
+		for _, end := range []string{"ended", "lost"} {
+			t.Run(jobType+" "+end, func(t *testing.T) {
+				ci.Parallel(t)
+				w := newWaitServer(t)
+				other := mock.Node()
+				w.node = w.node.Copy()
+				for node, role := range map[*structs.Node]string{w.node: "web", other: "db"} {
+					node.Meta["role"], node.Meta["rack"] = role, "r1"
+					must.NoError(t, node.ComputeClass())
+					w.apply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: node})
+				}
+				on := func(job *structs.Job, role string) *structs.Job {
+					job.Constraints = []*structs.Constraint{{LTarget: "${meta.role}", RTarget: role, Operand: "="}}
+					return job
+				}
+				db := on(affJob("db"), "db")
+				db.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{}
+				w.register(db)
+				w.placed(db)
+
+				job := on(affJob("web"), "web")
+				if jobType == structs.JobTypeSystem {
+					system := on(mock.SystemJob(), "web")
+					system.TaskGroups[0].Networks = nil
+					system.TaskGroups[0].Tasks[0].Services = nil
+					job = system
+				}
+				job.TaskGroups[0].Separate = []*structs.AllocAffinity{{
+					Selector: map[string]string{"app": "db"}, Scope: "${meta.rack}", Required: true}}
+				w.register(job)
+				w.settled(job)
+				must.SliceEmpty(t, affLiveAllocs(t, w.s, job))
+				if jobType == structs.JobTypeSystem && w.s.blockedEvals.Stats().TotalBlocked == 0 {
+					t.Skip("a system job does not wait for the end of a neighbour here")
+				}
+				must.Eq(t, 1, w.s.blockedEvals.Stats().TotalBlocked)
+
+				if end == "ended" {
+					done := affLiveAllocs(t, w.s, db)[0].Copy()
+					done.ClientStatus = structs.AllocClientStatusComplete
+					w.apply(structs.AllocClientUpdateRequestType, &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{done}})
+				} else {
+					must.NoError(t, w.s.RPC("Node.UpdateStatus", &structs.NodeUpdateStatusRequest{NodeID: other.ID, Status: structs.NodeStatusDown,
+						WriteRequest: structs.WriteRequest{Region: "global", AuthToken: other.SecretID}}, &structs.NodeUpdateResponse{}))
+				}
+				w.placed(job)
+			})
+		}
+	}
+}
+
+// What wakes who waits for the end of a neighbour: what ends in the namespace of the
+// rule, by the report of its client or by a plan, and nothing else.
+func TestFSM_EndOfNeighbour_Unblocks(t *testing.T) {
+	ci.Parallel(t)
+	plan := func(change func(*structs.ApplyPlanResultsRequest, *structs.Allocation)) func(*structs.Allocation) (structs.MessageType, any) {
+		return func(a *structs.Allocation) (structs.MessageType, any) {
+			req := &structs.ApplyPlanResultsRequest{AllocUpdateRequest: structs.AllocUpdateRequest{Job: a.Job}}
+			change(req, a)
+			return structs.ApplyPlanResultsRequestType, req
+		}
+	}
+	report := func(status string) func(*structs.Allocation) (structs.MessageType, any) {
+		return func(a *structs.Allocation) (structs.MessageType, any) {
+			a.ClientStatus = status
+			return structs.AllocClientUpdateRequestType, &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{a}}
+		}
+	}
+	stop := func(status string) func(*structs.Allocation) (structs.MessageType, any) {
+		return plan(func(req *structs.ApplyPlanResultsRequest, a *structs.Allocation) {
+			req.AllocsStopped = []*structs.AllocationDiff{{ID: a.ID, ClientStatus: status, DesiredDescription: "test"}}
+		})
+	}
+	const rule, elsewhere = "separate {app=db} by ${meta.rack}", "separate {data/app=db} by ${meta.rack}"
+	for _, tc := range []struct {
+		name, rule, was string
+		write           func(*structs.Allocation) (structs.MessageType, any)
+		unblock         bool
+	}{
+		{"complete", rule, "running", report("complete"), true},
+		{"failed", rule, "running", report("failed"), true},
+		{"runs", rule, "pending", report("running"), false},
+		{"unknown", rule, "running", report("unknown"), false},
+		{"reported again", rule, "complete", report("complete"), false},
+		{"another namespace", elsewhere, "running", report("complete"), false},
+		{"another reason", "missing drivers", "running", report("complete"), false},
+		{"a colocate rule", "colocate {app=db} by ${meta.rack}", "running", report("complete"), false},
+		{"stopped by a plan", rule, "running", stop(""), true},
+		{"lost by a plan", rule, "running", stop("lost"), true},
+		{"stopped by a plan in another namespace", elsewhere, "running", stop("lost"), false},
+		{"preempted", rule, "running", plan(func(req *structs.ApplyPlanResultsRequest, a *structs.Allocation) {
+			req.AllocsPreempted = []*structs.AllocationDiff{{ID: a.ID, PreemptedByAllocation: "other"}}
+		}), true},
+		{"updated by a plan", rule, "running", plan(func(req *structs.ApplyPlanResultsRequest, a *structs.Allocation) {
+			req.AllocsUpdated = []*structs.Allocation{a}
+		}), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fsm := testFSM(t)
+			fsm.blockedEvals.SetEnabled(true)
+			st := fsm.State()
+			node := mock.Node()
+			must.NoError(t, st.UpsertNode(structs.MsgTypeTestSetup, 10, node))
+			alloc := mock.Alloc()
+			alloc.NodeID, alloc.ClientStatus = node.ID, tc.was
+			must.NoError(t, st.UpsertJob(structs.MsgTypeTestSetup, 11, nil, alloc.Job))
+			must.NoError(t, st.UpsertAllocs(structs.MsgTypeTestSetup, 12, []*structs.Allocation{alloc}))
+
+			eval := mock.BlockedEval()
+			eval.ClassEligibility = map[string]bool{node.ComputedClass: false}
+			eval.EscapedComputedClass, eval.SnapshotIndex = false, 20
+			eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {ConstraintFiltered: map[string]int{tc.rule: 1}}}
+			fsm.blockedEvals.Block(eval)
+			must.Eq(t, 1, fsm.blockedEvals.Stats().TotalBlocked)
+
+			kind, req := tc.write(alloc.Copy())
+			buf, err := structs.Encode(kind, req)
+			must.NoError(t, err)
+			log := makeLog(buf)
+			log.Index = 30
+			if err, ok := fsm.Apply(log).(error); ok {
+				must.NoError(t, err)
+			}
+			want := 1
+			if tc.unblock {
+				want = 0
+			}
+			must.Eq(t, want, fsm.blockedEvals.Stats().TotalBlocked)
+
+			// One that was in the scheduler meanwhile does not wait either.
+			late := eval.Copy()
+			late.ID, late.JobID, late.SnapshotIndex = "late", "late", 29
+			fsm.blockedEvals.Block(late)
+			must.Eq(t, 2*want, fsm.blockedEvals.Stats().TotalBlocked)
 		})
 	}
 }

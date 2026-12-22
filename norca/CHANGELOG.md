@@ -460,6 +460,8 @@ BUG FIXES:
 
 * core: The time to track blocked evaluations grew with the square of their number: a new leader with 10000 blocked jobs needed 11 seconds for it, and a change of capacity that wakes them all 22 seconds. Both take less than 0.1 seconds now.
 
+* scheduler: A job that a required `separate` rule keeps out of a rack, or of another scope wider than a node, is placed when the neighbour ends or is lost. When that one ran on a node of a class that the job excludes, the job waited until something unrelated changed.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

@@ -95,6 +95,25 @@ func (n *nomadFSM) unblockQuotasForPlanResults(req *structs.ApplyPlanResultsRequ
 		return
 	}
 
+	quotas := make(map[string]struct{})
+	for _, id := range allocsEndedByPlan(req) {
+		quota, err := n.allocQuota(id)
+		if err != nil {
+			n.logger.Error("looking up quota associated with alloc failed", "alloc_id", id, "error", err)
+			continue
+		}
+		if quota != "" {
+			quotas[quota] = struct{}{}
+		}
+	}
+	for quota := range quotas {
+		n.blockedEvals.UnblockQuota(quota, index)
+	}
+}
+
+// allocsEndedByPlan returns the IDs of the allocations that the plan stops, preempts
+// or marks lost.
+func allocsEndedByPlan(req *structs.ApplyPlanResultsRequest) []string {
 	ids := make([]string, 0, len(req.AllocsStopped)+len(req.AllocsPreempted)+len(req.NodePreemptions))
 	for _, diff := range req.AllocsStopped {
 		ids = append(ids, diff.ID)
@@ -110,21 +129,7 @@ func (n *nomadFSM) unblockQuotasForPlanResults(req *structs.ApplyPlanResultsRequ
 			ids = append(ids, alloc.ID)
 		}
 	}
-
-	quotas := make(map[string]struct{})
-	for _, id := range ids {
-		quota, err := n.allocQuota(id)
-		if err != nil {
-			n.logger.Error("looking up quota associated with alloc failed", "alloc_id", id, "error", err)
-			continue
-		}
-		if quota != "" {
-			quotas[quota] = struct{}{}
-		}
-	}
-	for quota := range quotas {
-		n.blockedEvals.UnblockQuota(quota, index)
-	}
+	return ids
 }
 
 // quotasReducedInPlace returns the quotas of the allocations that the plan

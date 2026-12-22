@@ -14,7 +14,7 @@ import (
 )
 
 // An evaluation can wait for something that is no change of a node or of a
-// quota: that a neighbour is placed, that a volume is given back, or that the
+// quota: that a neighbour is placed or ends, that a volume is given back, or that the
 // scheduler may do what its configuration did not allow. Without a wake-up of its
 // own it waited until something unrelated happened. Each of them is a blockedWait,
 // and wakes only the evaluations that wait for it.
@@ -44,6 +44,12 @@ func preemptionWait(jobType string) blockedWait {
 // allocations of the namespace.
 func colocateWait(namespace string) blockedWait {
 	return blockedWait{kind: "colocate", scope: namespace}
+}
+
+// separateWait is waited for by work with a required separate rule on allocations
+// of the namespace.
+func separateWait(namespace string) blockedWait {
+	return blockedWait{kind: "separate", scope: namespace}
 }
 
 // volumeClaimReasons are the reasons the scheduler records for a node when the
@@ -84,8 +90,11 @@ func blockedWaits(eval *structs.Evaluation) []blockedWait {
 			}
 		}
 	}
-	for _, namespace := range colocateTargets(eval) {
+	for _, namespace := range allocAffinityTargets(eval, structs.AllocAffinityKindColocate) {
 		out = append(out, colocateWait(namespace))
+	}
+	for _, namespace := range allocAffinityTargets(eval, structs.AllocAffinityKindSeparate) {
+		out = append(out, separateWait(namespace))
 	}
 	slices.SortFunc(out, func(a, b blockedWait) int {
 		return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.scope, b.scope), strings.Compare(a.name, b.name))

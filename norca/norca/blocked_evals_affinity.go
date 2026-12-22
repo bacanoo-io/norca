@@ -17,25 +17,28 @@ import (
 // SCH-4). A plan that places allocations in a namespace therefore unblocks
 // the evaluations whose colocate rules select allocations of that namespace;
 // one that still finds no node blocks again.
+//
+// A required separate rule waits for the opposite, the end of an allocation that it
+// selects. With a scope wider than a node that one can run on a node whose class the
+// job excludes, so the room it leaves there wakes nobody. What ends in a namespace
+// unblocks the evaluations whose separate rules select allocations of it.
 
-// allocAffinityColocatePrefix starts the reason the scheduler records for a
-// node a required colocate rule filtered out: "colocate {ns/sel} by scope", or
-// "colocate {sel} by scope" for a rule on the namespace of its job.
-const allocAffinityColocatePrefix = structs.AllocAffinityKindColocate + " {"
-
-// colocateTargets returns the namespaces of the required colocate rules that
-// filtered out nodes for the evaluation, as its failed placements record them.
-func colocateTargets(eval *structs.Evaluation) []string {
+// allocAffinityTargets returns the namespaces of the required rules of the kind,
+// colocate or separate, that filtered out nodes for the evaluation, as its failed
+// placements record them: "colocate {ns/sel} by scope", or "colocate {sel} by scope"
+// for a rule on the namespace of its job.
+func allocAffinityTargets(eval *structs.Evaluation, kind string) []string {
+	prefix := kind + " {"
 	var out []string
 	for _, metric := range eval.FailedTGAllocs {
 		if metric == nil {
 			continue
 		}
 		for reason := range metric.ConstraintFiltered {
-			if !strings.HasPrefix(reason, allocAffinityColocatePrefix) {
+			if !strings.HasPrefix(reason, prefix) {
 				continue
 			}
-			sel := strings.TrimPrefix(reason, allocAffinityColocatePrefix)
+			sel := strings.TrimPrefix(reason, prefix)
 			if end := strings.Index(sel, "}"); end >= 0 {
 				sel = sel[:end]
 			}
@@ -81,4 +84,25 @@ func (n *nomadFSM) unblockAllocAffinityForPlanResults(req *structs.ApplyPlanResu
 		}
 	}
 	n.blockedEvals.UnblockAllocAffinity(namespaces, index)
+}
+
+// unblockSeparateForPlanResults unblocks the evaluations waiting for a required
+// separate rule on the namespaces of the allocations that the plan stops, preempts or
+// marks lost. No client reports the end of a lost one.
+func (n *nomadFSM) unblockSeparateForPlanResults(req *structs.ApplyPlanResultsRequest, index uint64) {
+	if !n.blockedEvals.Enabled() {
+		return
+	}
+	var ended []blockedWait
+	for _, id := range allocsEndedByPlan(req) {
+		alloc, err := n.state.AllocByID(nil, id)
+		if err != nil {
+			n.logger.Error("looking up a stopped allocation failed", "alloc_id", id, "error", err)
+			continue
+		}
+		if alloc != nil {
+			ended = append(ended, separateWait(alloc.Namespace))
+		}
+	}
+	n.blockedEvals.UnblockWaiting(ended, index)
 }

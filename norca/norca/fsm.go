@@ -1136,10 +1136,14 @@ func (n *nomadFSM) applyAllocClientUpdate(msgType structs.MessageType, buf []byt
 	ws := memdb.NewWatchSet()
 
 	// Updating the allocs with the job id and task group name
+	var ended []blockedWait
 	for _, alloc := range req.Alloc {
 		if existing, _ := n.state.AllocByID(ws, alloc.ID); existing != nil {
 			alloc.JobID = existing.JobID
 			alloc.TaskGroup = existing.TaskGroup
+			if alloc.ClientTerminalStatus() && !existing.ClientTerminalStatus() {
+				ended = append(ended, separateWait(existing.Namespace))
+			}
 		}
 	}
 
@@ -1156,6 +1160,10 @@ func (n *nomadFSM) applyAllocClientUpdate(msgType structs.MessageType, buf []byt
 			return err
 		}
 	}
+
+	// Unblock evals waiting for a required separate rule on the namespaces in
+	// which an allocation ended.
+	n.blockedEvals.UnblockWaiting(ended, index)
 
 	// Unblock evals for the nodes computed node class if the client has
 	// finished running an allocation.
@@ -1324,6 +1332,7 @@ func (n *nomadFSM) applyPlanResults(msgType structs.MessageType, buf []byte, ind
 	// (Norca) Unblock evals waiting for a required colocate rule on the
 	// namespaces the plan placed allocations in.
 	n.unblockAllocAffinityForPlanResults(&req, index)
+	n.unblockSeparateForPlanResults(&req, index)
 	return nil
 }
 
