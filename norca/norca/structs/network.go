@@ -364,60 +364,96 @@ func (idx *NetworkIndex) SetNode(node *Node) error {
 // UsedPorts cleared between calls (by Release). Therefore AddAllocs must be
 // determistic and must not manipulate state outside of UsedPorts as that state
 // would persist between Release calls.
+//
+// A task can have a port by a network of its own beside the ports of its group.
+// It is taken then, but a collision of it counts only for a new allocation, one
+// without a create index: two that run with the same port keep running, and must
+// not keep the updates of others off the node.
 func (idx *NetworkIndex) AddAllocs(allocs []*Allocation) (collide bool, reason string) {
-	for _, alloc := range allocs {
-		// Do not consider the resource impact of terminal allocations
-		if alloc.ClientTerminalStatus() {
-			continue
-		}
-
-		if alloc.AllocatedResources != nil {
-			// Of the group, only look at AllocatedPorts if populated, otherwise use
-			// pre 0.12 logic
-			// COMPAT(1.0): Remove when network resources struct is removed.
-			if len(alloc.AllocatedResources.Shared.Ports) > 0 {
-				if c, r := idx.AddReservedPorts(alloc.AllocatedResources.Shared.Ports); c {
-					collide = true
-					reason = fmt.Sprintf("collision when reserving port for alloc %s: %v", alloc.ID, r)
-				}
-			} else {
-				// Add network resources that are at the task group level
-				if len(alloc.AllocatedResources.Shared.Networks) > 0 {
-					for _, network := range alloc.AllocatedResources.Shared.Networks {
-						if c, r := idx.AddReserved(network); c {
-							collide = true
-							reason = fmt.Sprintf("collision when reserving port for network %s in alloc %s: %v", network.IP, alloc.ID, r)
-						}
-					}
-				}
-			}
-
-			// The ports of a task's own network are not among those of the group
-			for task, resources := range alloc.AllocatedResources.Tasks {
-				if len(resources.Networks) == 0 {
-					continue
-				}
-				n := resources.Networks[0]
-				if c, r := idx.AddReserved(n); c {
-					collide = true
-					reason = fmt.Sprintf("collision when reserving port for network %s in task %s of alloc %s: %v", n.IP, task, alloc.ID, r)
-				}
-			}
-		} else {
-			// COMPAT(0.11): Remove in 0.11
-			for task, resources := range alloc.TaskResources {
-				if len(resources.Networks) == 0 {
-					continue
-				}
-				n := resources.Networks[0]
-				if c, r := idx.AddReserved(n); c {
-					collide = true
-					reason = fmt.Sprintf("(deprecated) collision when reserving port for network %s in task %s of alloc %s: %v", n.IP, task, alloc.ID, r)
-				}
-			}
+	report := func(r string) {
+		if r != "" {
+			collide, reason = true, r
 		}
 	}
-	return
+	hasGroupPorts := func(alloc *Allocation) bool {
+		return alloc.AllocatedResources != nil && len(alloc.AllocatedResources.Shared.Ports) > 0
+	}
+
+	// Do not consider the resource impact of terminal allocations. What runs
+	// comes first, so that a collision with it is one of the new allocation.
+	for _, alloc := range allocs {
+		if alloc.ClientTerminalStatus() || alloc.CreateIndex == 0 {
+			continue
+		}
+		report(idx.addGroupNetworks(alloc))
+		if !hasGroupPorts(alloc) {
+			report(idx.addTaskNetworks(alloc))
+		}
+	}
+	for _, alloc := range allocs {
+		if !alloc.ClientTerminalStatus() && alloc.CreateIndex != 0 && hasGroupPorts(alloc) {
+			idx.addTaskNetworks(alloc)
+		}
+	}
+	for _, alloc := range allocs {
+		if !alloc.ClientTerminalStatus() && alloc.CreateIndex == 0 {
+			report(idx.addGroupNetworks(alloc))
+			report(idx.addTaskNetworks(alloc))
+		}
+	}
+	return collide, reason
+}
+
+// addGroupNetworks adds the ports that the allocation has by the networks of its
+// group. It returns the reason if one is in use already.
+func (idx *NetworkIndex) addGroupNetworks(alloc *Allocation) (reason string) {
+	if alloc.AllocatedResources == nil {
+		// COMPAT(0.11): Remove in 0.11
+		for task, resources := range alloc.TaskResources {
+			if len(resources.Networks) == 0 {
+				continue
+			}
+			n := resources.Networks[0]
+			if c, r := idx.AddReserved(n); c {
+				reason = fmt.Sprintf("(deprecated) collision when reserving port for network %s in task %s of alloc %s: %v", n.IP, task, alloc.ID, r)
+			}
+		}
+		return reason
+	}
+
+	// Only look at AllocatedPorts if populated, otherwise use pre 0.12 logic
+	// COMPAT(1.0): Remove when network resources struct is removed.
+	if len(alloc.AllocatedResources.Shared.Ports) > 0 {
+		if c, r := idx.AddReservedPorts(alloc.AllocatedResources.Shared.Ports); c {
+			reason = fmt.Sprintf("collision when reserving port for alloc %s: %v", alloc.ID, r)
+		}
+		return reason
+	}
+	for _, network := range alloc.AllocatedResources.Shared.Networks {
+		if c, r := idx.AddReserved(network); c {
+			reason = fmt.Sprintf("collision when reserving port for network %s in alloc %s: %v", network.IP, alloc.ID, r)
+		}
+	}
+	return reason
+}
+
+// addTaskNetworks adds the ports that the allocation has by the networks of its
+// tasks. They are not among those of the group. It returns the reason if one is in
+// use already.
+func (idx *NetworkIndex) addTaskNetworks(alloc *Allocation) (reason string) {
+	if alloc.AllocatedResources == nil {
+		return ""
+	}
+	for task, resources := range alloc.AllocatedResources.Tasks {
+		if len(resources.Networks) == 0 {
+			continue
+		}
+		n := resources.Networks[0]
+		if c, r := idx.AddReserved(n); c {
+			reason = fmt.Sprintf("collision when reserving port for network %s in task %s of alloc %s: %v", n.IP, task, alloc.ID, r)
+		}
+	}
+	return reason
 }
 
 // AddReserved is used to add a reserved network usage, returns true

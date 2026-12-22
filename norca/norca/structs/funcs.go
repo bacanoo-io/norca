@@ -219,6 +219,7 @@ func AllocsFit(node *Node, allocs []*Allocation, netIdx *NetworkIndex, checkDevi
 	used := new(ComparableResources)
 
 	reservedCores := map[uint16]struct{}{}
+	var newCores []uint16
 	var coreOverlap bool
 
 	// For each alloc, add the resources
@@ -239,6 +240,9 @@ func AllocsFit(node *Node, allocs []*Allocation, netIdx *NetworkIndex, checkDevi
 				reservedCores[core] = struct{}{}
 			}
 		}
+		if alloc.CreateIndex == 0 {
+			newCores = append(newCores, cr.Flattened.Cpu.ReservedCores...)
+		}
 	}
 
 	if coreOverlap {
@@ -249,7 +253,11 @@ func AllocsFit(node *Node, allocs []*Allocation, netIdx *NetworkIndex, checkDevi
 	// super set of those that are being allocated
 	available := node.ComparableResources()
 	available.Subtract(node.ComparableReservedResources())
-	if superset, dimension := available.Superset(used); !superset {
+	// A running allocation keeps its cores when the node does not report them any
+	// more. Only a new one, without a create index, needs cores that are there.
+	asked := *used
+	asked.Flattened.Cpu.ReservedCores = newCores
+	if superset, dimension := available.Superset(&asked); !superset {
 		return false, dimension, used, nil
 	}
 

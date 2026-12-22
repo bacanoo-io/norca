@@ -6,6 +6,7 @@ package structs
 import (
 	"math"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/shoenig/test/must"
@@ -371,6 +372,53 @@ func TestAllocsFit_GroupAndTaskPorts(t *testing.T) {
 	}
 	fit, _, _, _ := AllocsFit(sumNode(), []*Allocation{alloc("a", 8001), alloc("b", 8002)}, nil, true)
 	must.False(t, fit, must.Sprint("two allocations with port 9000 of the same address fit"))
+}
+
+// TestAllocsFit_RunningInConflict: what runs keeps running, so a port that two
+// running allocations have by their tasks, or a core that the node does not
+// report any more, does not keep others off the node. A new allocation gets neither,
+// in whatever order the allocations come.
+func TestAllocsFit_RunningInConflict(t *testing.T) {
+	ci.Parallel(t)
+
+	running := func(a *Allocation) *Allocation {
+		a.CreateIndex = 10
+		return a
+	}
+	taskPort := func(id string, groupPort int) *Allocation {
+		a := withPorts(sumAlloc(id, 1, 1, 1), "10.0.0.1", groupPort)
+		a.AllocatedResources.Tasks["main"].Networks = Networks{{
+			Device: "eth0", IP: "10.0.0.1", ReservedPorts: []Port{{Label: "task", Value: 9000}}}}
+		return a
+	}
+	noCores := sumNode()
+	noCores.NodeResources.Cpu.ReservableCpuCores = nil
+
+	cases := []struct {
+		name   string
+		node   *Node
+		allocs []*Allocation
+		fit    bool
+	}{
+		{"running with one task port", sumNode(), []*Allocation{running(taskPort("a", 8001)), running(taskPort("b", 8002)), sumAlloc("c", 1, 1, 1)}, true},
+		{"running, a group and a task port", sumNode(), []*Allocation{running(taskPort("a", 8001)), running(withPorts(sumAlloc("b", 1, 1, 1), "10.0.0.1", 9000))}, true},
+		{"new with the task port", sumNode(), []*Allocation{running(taskPort("a", 8001)), taskPort("b", 8002)}, false},
+		{"new with the task port as group port", sumNode(), []*Allocation{running(taskPort("a", 8001)), withPorts(sumAlloc("b", 1, 1, 1), "10.0.0.1", 9000)}, false},
+		{"running with one group port", sumNode(), []*Allocation{running(taskPort("a", 8001)), running(taskPort("b", 8001))}, false},
+		{"running with a lost core", noCores, []*Allocation{running(sumAlloc("a", 1, 1, 1, 1)), sumAlloc("b", 1, 1, 1)}, true},
+		{"new with a lost core", noCores, []*Allocation{running(sumAlloc("a", 1, 1, 1)), sumAlloc("b", 1, 1, 1, 1)}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fit, reason, _, err := AllocsFit(tc.node, tc.allocs, nil, true)
+			must.NoError(t, err)
+			must.Eq(t, tc.fit, fit, must.Sprint(reason))
+			slices.Reverse(tc.allocs)
+			fit, reason, _, err = AllocsFit(tc.node, tc.allocs, nil, true)
+			must.NoError(t, err)
+			must.Eq(t, tc.fit, fit, must.Sprint("reversed: ", reason))
+		})
+	}
 }
 
 // TestAllocsFit_UnusableDevice: the check with devices is the last one before
