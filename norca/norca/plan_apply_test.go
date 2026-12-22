@@ -1197,37 +1197,105 @@ func TestPlanApply_EvalNodePlan_NodeFull_Evict(t *testing.T) {
 	}
 }
 
-func TestPlanApply_EvalNodePlan_NodeFull_AllocEvict(t *testing.T) {
+// TestPlanApply_EvalNodePlan_Stopping: a stopped allocation has its room until its
+// client reports the end, unless the plan stops it itself.
+func TestPlanApply_EvalNodePlan_Stopping(t *testing.T) {
 	ci.Parallel(t)
-	alloc := mock.Alloc()
-	state := testStateStore(t)
+
+	small := func(r *structs.AllocatedTaskResources) {
+		r.Cpu.CpuShares, r.Memory.MemoryMB = 100, 64
+	}
+	cases := []struct {
+		name string
+		ask  func(*structs.AllocatedTaskResources) // changes the new one, nil: it needs the whole node
+		want string                                // the reason while the old one is stopping
+	}{
+		{name: "the whole node", want: "cpu"},
+		{name: "the port", ask: small, want: "port 8000 already in use"},
+		{name: "the core", want: "cores", ask: func(r *structs.AllocatedTaskResources) {
+			small(r)
+			r.Networks, r.Cpu.ReservedCores = nil, []uint16{1}
+		}},
+		{name: "nothing of it", ask: func(r *structs.AllocatedTaskResources) { small(r); r.Networks = nil }},
+	}
+	for _, tc := range cases {
+		for _, desired := range []string{structs.AllocDesiredStatusStop, structs.AllocDesiredStatusEvict} {
+			t.Run(tc.name+"/"+desired, func(t *testing.T) {
+				node := mock.Node()
+				node.ReservedResources = nil
+				node.NodeResources.Cpu = structs.NodeCpuResources{
+					CpuShares: 4000, TotalCpuCores: 4, ReservableCpuCores: []uint16{0, 1, 2, 3},
+				}
+				build := func(change func(*structs.AllocatedTaskResources)) *structs.Allocation {
+					alloc := mock.Alloc()
+					alloc.NodeID = node.ID
+					web := &structs.AllocatedTaskResources{
+						Cpu:    structs.AllocatedCpuResources{CpuShares: 3000},
+						Memory: structs.AllocatedMemoryResources{MemoryMB: 256},
+						Networks: structs.Networks{{Device: "eth0", IP: "192.168.0.100",
+							ReservedPorts: []structs.Port{{Label: "main", Value: 8000}}}},
+					}
+					if change != nil {
+						change(web)
+					}
+					alloc.AllocatedResources = &structs.AllocatedResources{Tasks: map[string]*structs.AllocatedTaskResources{"web": web}}
+					return alloc
+				}
+				old := build(func(r *structs.AllocatedTaskResources) { r.Cpu.ReservedCores = []uint16{1} })
+				old.DesiredStatus, old.ClientStatus = desired, structs.AllocClientStatusRunning
+				placed := build(tc.ask)
+				placed.CreateIndex = 0
+
+				state := testStateStore(t)
+				must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+				must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 1001, []*structs.Allocation{old}))
+				check := func(plan *structs.Plan, want string) {
+					t.Helper()
+					snap, err := state.Snapshot()
+					must.NoError(t, err)
+					plan.Job = placed.Job
+					plan.NodeAllocation = map[string][]*structs.Allocation{node.ID: {placed}}
+					fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+					must.NoError(t, err)
+					must.StrContains(t, reason, want)
+					must.Eq(t, want == "", fit, must.Sprint(reason))
+				}
+
+				check(&structs.Plan{}, tc.want)
+				check(&structs.Plan{NodeUpdate: map[string][]*structs.Allocation{node.ID: {old}}}, "")
+				check(&structs.Plan{NodePreemptions: map[string][]*structs.Allocation{node.ID: {old}}}, "")
+
+				ended := old.Copy()
+				ended.ClientStatus = structs.AllocClientStatusComplete
+				must.NoError(t, state.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 1002, []*structs.Allocation{ended}))
+				check(&structs.Plan{}, "")
+			})
+		}
+	}
+}
+
+// TestPlanApply_EvalNodePlan_UpdateStopping: an update of an allocation that was
+// stopped since the plan was made is no update of something that runs: it is checked.
+func TestPlanApply_EvalNodePlan_UpdateStopping(t *testing.T) {
+	ci.Parallel(t)
 	node := mock.Node()
-	node.ReservedResources = nil
+	node.SchedulingEligibility = structs.NodeSchedulingIneligible
+	alloc := mock.Alloc()
 	alloc.NodeID = node.ID
-	alloc.DesiredStatus = structs.AllocDesiredStatusEvict
-	alloc.AllocatedResources = structs.NodeResourcesToAllocatedResources(node.NodeResources)
-	state.UpsertNode(structs.MsgTypeTestSetup, 1000, node)
-	state.UpsertAllocs(structs.MsgTypeTestSetup, 1001, []*structs.Allocation{alloc})
-	snap, _ := state.Snapshot()
+	alloc.DesiredStatus, alloc.ClientStatus = structs.AllocDesiredStatusStop, structs.AllocClientStatusRunning
+	state := testStateStore(t)
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 1001, []*structs.Allocation{alloc}))
+	snap, err := state.Snapshot()
+	must.NoError(t, err)
 
-	alloc2 := mock.Alloc()
-	plan := &structs.Plan{
-		Job: alloc.Job,
-		NodeAllocation: map[string][]*structs.Allocation{
-			node.ID: {alloc2},
-		},
-	}
-
+	update := alloc.Copy()
+	update.DesiredStatus = structs.AllocDesiredStatusRun
+	plan := &structs.Plan{Job: alloc.Job, NodeAllocation: map[string][]*structs.Allocation{node.ID: {update}}}
 	fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
-	if err != nil {
-		t.Fatalf("err: %v", err)
-	}
-	if !fit {
-		t.Fatalf("bad")
-	}
-	if reason != "" {
-		t.Fatalf("bad")
-	}
+	must.NoError(t, err)
+	must.False(t, fit)
+	must.Eq(t, "node is not eligible", reason)
 }
 
 func TestPlanApply_EvalNodePlan_NodeDown_EvictOnly(t *testing.T) {

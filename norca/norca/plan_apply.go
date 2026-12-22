@@ -864,10 +864,21 @@ func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID stri
 		return false, "node is not ready for placements", nil
 	}
 
-	// Get the existing allocations that are non-terminal
-	existingAlloc, err := snap.AllocsByNodeTerminal(ws, nodeID, false)
+	// Get the allocations that use the node: until its client reports the end, a
+	// stopped one has its room too, as in ProposedAllocs of the scheduler
+	nodeAllocs, err := snap.AllocsByNode(ws, nodeID)
 	if err != nil {
 		return false, "", fmt.Errorf("failed to get existing allocations for '%s': %v", nodeID, err)
+	}
+	var usingNode, existingAlloc []*structs.Allocation
+	for _, alloc := range nodeAllocs {
+		if alloc.ClientTerminalStatus() {
+			continue
+		}
+		usingNode = append(usingNode, alloc)
+		if !alloc.TerminalStatus() {
+			existingAlloc = append(existingAlloc, alloc)
+		}
 	}
 
 	// If nodeAllocations is a subset of the existing allocations we can continue,
@@ -896,7 +907,7 @@ func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID stri
 	if updated := plan.NodeAllocation[nodeID]; len(updated) > 0 {
 		remove = append(remove, updated...)
 	}
-	proposed := structs.RemoveAllocs(existingAlloc, remove)
+	proposed := structs.RemoveAllocs(usingNode, remove)
 	for _, alloc := range plan.NodeAllocation[nodeID] {
 		// An update that takes something else than before is checked like a new
 		// allocation: what it takes must be free
