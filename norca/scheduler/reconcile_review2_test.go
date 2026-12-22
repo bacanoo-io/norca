@@ -463,3 +463,17 @@ func TestReconciler_Review_FailedOnReturn(t *testing.T) {
 		})
 	}
 }
+
+// The client of web[2] is back while a version with a lower count waits for its
+// approval. The stop of web[2] is held, so its return is recorded as always.
+func TestReconciler_Review_GateReturnIsRecorded(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(3, rvUpdate(1, 0), rvMaxDisconnect(time.Hour))
+	v2 := rvNext(v1)
+	v2.TaskGroups[0].Count = 1
+	back := rvAlloc(v1, 2, rvUnknownSince(time.Now().Add(-time.Minute)))
+	back.ClientStatus = structs.AllocClientStatusRunning
+	r := rvCase{job: v2, deployment: rvWaiting(v2), allocs: append(rvAllocs(v1, 2), back)}.run(t)
+	must.Eq(t, []int{}, rvStopped(r))
+	must.MapContainsKey(t, r.reconnectUpdates, back.ID)
+}

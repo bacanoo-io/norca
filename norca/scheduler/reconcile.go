@@ -607,9 +607,12 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	}
 
 	// (Norca) A reconnected allocation that is stopped now is not set to run in
-	// the same plan: applied after the stop, that would undo it.
-	for id := range stop {
-		delete(a.result.reconnectUpdates, id)
+	// the same plan: applied after the stop, that would undo it. While the gate
+	// holds the stop, the allocation goes on.
+	if !a.gateHold {
+		for id := range stop {
+			delete(a.result.reconnectUpdates, id)
+		}
 	}
 
 	// (Norca) An unknown allocation beyond the count is left until its client is
