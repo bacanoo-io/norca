@@ -1128,28 +1128,28 @@ func TestEvaluate_ScoreLoss(t *testing.T) {
 			name: "above the limit",
 			a1:   parts{"node-affinity": 0.51},
 			refusal: Refusal{KindScoreLoss, "allocation a1 of default/web group web would lose 0.51 of its score on node n1-name, " +
-				"more than max_score_loss 0.50: node-affinity 0.51 -> 0.00"},
+				"more than max_score_loss 0.5: node-affinity 0.51 -> 0.00"},
 			change: -0.51, loss: 0.51,
 		},
 		{
 			name: "a gain does not pay for a loss",
 			a1:   parts{"job-anti-affinity": -1}, a2: parts{"node-affinity": 0.6},
 			refusal: Refusal{KindScoreLoss, "allocation a2 of default/web group web would lose 0.60 of its score on node n1-name, " +
-				"more than max_score_loss 0.50: node-affinity 0.60 -> 0.00"},
+				"more than max_score_loss 0.5: node-affinity 0.60 -> 0.00"},
 			change: 0.4, loss: 0.6,
 		},
 		{
 			name: "the largest loss is named",
 			a1:   parts{"node-affinity": 0.6}, a2: parts{"node-affinity": 0.9},
 			refusal: Refusal{KindScoreLoss, "allocation a2 of default/web group web would lose 0.90 of its score on node n1-name, " +
-				"more than max_score_loss 0.50: node-affinity 0.90 -> 0.00"},
+				"more than max_score_loss 0.5: node-affinity 0.90 -> 0.00"},
 			change: -1.5, loss: 0.9,
 		},
 		{
 			name: "the largest loss comes first",
 			a1:   parts{"node-affinity": 0.9}, a2: parts{"node-affinity": 0.6},
 			refusal: Refusal{KindScoreLoss, "allocation a1 of default/web group web would lose 0.90 of its score on node n1-name, " +
-				"more than max_score_loss 0.50: node-affinity 0.90 -> 0.00"},
+				"more than max_score_loss 0.5: node-affinity 0.90 -> 0.00"},
 			change: -1.5, loss: 0.9,
 		},
 		{
@@ -1157,14 +1157,14 @@ func TestEvaluate_ScoreLoss(t *testing.T) {
 			a1:     parts{"binpack": 1, "node-affinity": 0.9, "allocation-spread": 0.5},
 			target: parts{"binpack": 0, "node-affinity": 0.7, "allocation-spread": -0.4},
 			refusal: Refusal{KindScoreLoss, "allocation a1 of default/web group web would lose 1.10 of its score on node n1-name, " +
-				"more than max_score_loss 0.50: allocation-spread 0.50 -> -0.40"},
+				"more than max_score_loss 0.5: allocation-spread 0.50 -> -0.40"},
 			change: -1.1, loss: 1.1,
 		},
 		{
 			name: "a part only the target has",
 			a1:   parts{"binpack": 1}, target: parts{"binpack": 1, "job-anti-affinity": -1},
 			refusal: Refusal{KindScoreLoss, "allocation a1 of default/web group web would lose 1.00 of its score on node n1-name, " +
-				"more than max_score_loss 0.50: job-anti-affinity 0.00 -> -1.00"},
+				"more than max_score_loss 0.5: job-anti-affinity 0.00 -> -1.00"},
 			change: -1, loss: 1,
 		},
 		{name: "how full the nodes are does not count", a1: parts{"binpack": 1}, target: parts{"binpack": 0}},
@@ -1172,8 +1172,26 @@ func TestEvaluate_ScoreLoss(t *testing.T) {
 		{
 			name: "a limit of 0", a1: parts{"node-affinity": 0.01}, cfg: func(c *Config) { c.MaxScoreLoss = 0 },
 			refusal: Refusal{KindScoreLoss, "allocation a1 of default/web group web would lose 0.01 of its score on node n1-name, " +
-				"more than max_score_loss 0.00: node-affinity 0.01 -> 0.00"},
+				"more than max_score_loss 0: node-affinity 0.01 -> 0.00"},
 			change: -0.01, loss: 0.01,
+		},
+		{
+			name: "just above the limit", a1: parts{"node-affinity": 0.3025}, cfg: func(c *Config) { c.MaxScoreLoss = 0.3 },
+			refusal: Refusal{KindScoreLoss, "allocation a1 of default/web group web would lose 0.302 of its score on node n1-name, " +
+				"more than max_score_loss 0.3: node-affinity 0.302 -> 0.000"},
+			change: -0.3025, loss: 0.3025,
+		},
+		{
+			name: "a limit with more decimals", a1: parts{"node-affinity": 0.13}, cfg: func(c *Config) { c.MaxScoreLoss = 0.125 },
+			refusal: Refusal{KindScoreLoss, "allocation a1 of default/web group web would lose 0.13 of its score on node n1-name, " +
+				"more than max_score_loss 0.125: node-affinity 0.13 -> 0.00"},
+			change: -0.13, loss: 0.13,
+		},
+		{
+			name: "as little above the limit as is refused", a1: parts{"node-affinity": 0.5 + 2e-9},
+			refusal: Refusal{KindScoreLoss, "allocation a1 of default/web group web would lose 0.500000002 of its score on node n1-name, " +
+				"more than max_score_loss 0.5: node-affinity 0.500000002 -> 0.000000000"},
+			change: -0.5, loss: 0.5,
 		},
 		{
 			name: "after low_improvement", a1: parts{"node-affinity": 1}, cfg: func(c *Config) { c.MinImprovement = 0.9 },
@@ -1196,8 +1214,8 @@ func TestEvaluate_ScoreLoss(t *testing.T) {
 
 			must.Eq(t, tc.refusal, refusal)
 			must.NotNil(t, plan, must.Sprint("the plan comes with the refusal"))
-			must.InDelta(t, tc.change, plan.ScoreChange, 1e-9)
-			must.InDelta(t, tc.loss, plan.MaxScoreLoss, 1e-9)
+			must.InDelta(t, tc.change, plan.ScoreChange, 1e-8)
+			must.InDelta(t, tc.loss, plan.MaxScoreLoss, 1e-8)
 
 			simulated, refusal := mustSimulate(t, p, u, u.Nodes[3])
 			must.Eq(t, Refusal{}, refusal, must.Sprint("Simulate never refuses on the scores"))

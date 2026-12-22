@@ -286,12 +286,16 @@ func (c *PlacementCheck) On(node *structs.Node) Placement {
 	return p
 }
 
-// Current scores the node the allocation runs on, without its moves and
-// without the check that the node is ready and eligible. The migrate hint is
-// about the replacement only and does not count. An error after a later Place.
+// Current scores the node the allocation runs on, with the moves so far, as On
+// does: the two scores then differ by the move of this allocation only. It does
+// not check that the node is ready and eligible. The migrate hint is about the
+// replacement only and does not count. An error after a later Place.
 //
-// The placement is not feasible when the scheduler would not place the
-// allocation there today, for example because its job has a new constraint.
+// An earlier move can make the node infeasible, for example when it took the
+// partner of a required colocate rule away. Then the score is that without any
+// move. The placement is not feasible when the scheduler would not place the
+// allocation there today either, for example because its job has a new
+// constraint.
 func (c *PlacementCheck) Current() (Placement, error) {
 	if c.stale() {
 		return Placement{}, errors.New(reasonStaleCheck)
@@ -307,6 +311,9 @@ func (c *PlacementCheck) Current() (Placement, error) {
 		return Placement{NodeID: node.ID, Reason: reason}, nil
 	}
 
+	if p := c.stack.check(node); p.Feasible || c.moves == 0 {
+		return p, nil
+	}
 	stack, err := c.newStack(&placementSimState{PlacementState: c.sim.base})
 	if err != nil {
 		return Placement{}, err

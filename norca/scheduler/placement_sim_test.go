@@ -778,8 +778,9 @@ func TestPlacementSim_Scores(t *testing.T) {
 	})
 }
 
-// Current is about the state as it is, whatever moved in the simulation.
-func TestPlacementSim_CurrentIgnoresMoves(t *testing.T) {
+// Current sees the moves so far, as On does, so that the two scores of an
+// allocation differ by its own move only.
+func TestPlacementSim_CurrentSeesMoves(t *testing.T) {
 	ci.Parallel(t)
 
 	h := NewHarness(t)
@@ -794,10 +795,39 @@ func TestPlacementSim_CurrentIgnoresMoves(t *testing.T) {
 
 	simMove(t, sim, allocs[1], old)
 	check := simCheck(t, sim, allocs[0])
-	must.Eq(t, -1.0, check.On(old).Preference())
 	after, err := check.Current()
 	must.NoError(t, err)
-	must.Eq(t, before, after)
+	must.Eq(t, -1.0, after.Preference())
+	must.Eq(t, check.On(old), after)
+}
+
+// An earlier move can take away what the allocation needs on its own node. It is
+// scored without the moves then: it runs there today.
+func TestPlacementSim_CurrentWithoutMoves(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	old, target := simNode("r0"), simNode("r1")
+	simUpsertNodes(t, h, old, target)
+	partner := upsertRunning(t, h, affinityJob("api", 2), 100, old, target)[0]
+	job := affinityJob("cache", 1)
+	job.TaskGroups[0].Colocate = []*structs.AllocAffinity{{
+		Selector: map[string]string{"app": "api"}, Scope: "${node.unique.id}", Required: true,
+	}}
+	job.Affinities = []*structs.Affinity{{LTarget: simRack, RTarget: "r0", Operand: "=", Weight: 100}}
+	alloc := upsertRunning(t, h, job, 100, old)[0]
+
+	sim := newSim(t, h)
+	simMove(t, sim, partner, target)
+	check := simCheck(t, sim, alloc)
+	mustRefused(t, check, old, "colocate")
+	mustFeasible(t, check, target)
+
+	current, err := check.Current()
+
+	must.NoError(t, err)
+	must.True(t, current.Feasible, must.Sprint(current.Reason))
+	must.Eq(t, 1.0, current.Preference())
 }
 
 func TestPlacementSim_CurrentNodeGone(t *testing.T) {

@@ -2754,7 +2754,7 @@ func TestReconcile_ScoreLoss(t *testing.T) {
 			name:  "an affinity to the node",
 			setup: func(t *testing.T) *ctlHarness { return scoredUnit(t, prefersNode("n-1")) },
 			want: "allocation " + uid("a-1") + " of default/scored group web would lose 1.00 of its score on node n-2, " +
-				"more than max_score_loss 0.50: node-affinity 1.00 -> 0.00",
+				"more than max_score_loss 0.5: node-affinity 1.00 -> 0.00",
 		},
 		{
 			name: "an affinity to the node and a high limit",
@@ -2786,7 +2786,38 @@ func TestReconcile_ScoreLoss(t *testing.T) {
 				return c
 			},
 			want: "allocation " + uid("a-1") + " of default/scored group web would lose 1.00 of its score on node n-2, " +
-				"more than max_score_loss 0.50: job-anti-affinity 0.00 -> -1.00",
+				"more than max_score_loss 0.5: job-anti-affinity 0.00 -> -1.00",
+		},
+		{
+			// Both targets are in r2, and only the second move takes the
+			// last allocation out of r1.
+			name: "an even spread over racks, by two moves",
+			setup: func(t *testing.T) *ctlHarness {
+				c := newCtlHarness(t)
+				rack := func(name string) func(*structs.Node) {
+					return func(n *structs.Node) { n.Meta["rack"] = name }
+				}
+				c.addNode("n-1", "default", "dc1", rack("r1"))
+				c.addNode("n-2", "default", "dc1", rack("r2"))
+				c.addNode("n-3", "default", "dc1", rack("r2"))
+				job := c.addJob("scored", groupCount(3), func(j *structs.Job) {
+					j.TaskGroups[0].Spreads = []*structs.Spread{{Attribute: "${meta.rack}", Weight: 100}}
+				})
+				c.addAlloc("a-1", "n-1", job, allocRes(600, 300))
+				c.addAlloc("a-2", "n-1", job, allocRes(400, 200))
+				c.addAlloc("a-3", "n-3", job, allocRes(100, 100))
+				filler := c.addJob("filler")
+				c.addAlloc("f-2", "n-2", filler, allocRes(1700, 3400))
+				c.addAlloc("f-3", "n-3", filler, allocRes(1700, 3400))
+				return c
+			},
+			want: "allocation-spread",
+		},
+		{
+			name:  "two of a group that go together",
+			setup: twoTogether,
+			want: "allocation " + uid("a-2") + " of default/scored group web would lose 1.00 of its score on node n-2, " +
+				"more than max_score_loss 0.5: job-anti-affinity 0.00 -> -1.00",
 		},
 		{
 			name:  "no preferences",
@@ -2812,6 +2843,16 @@ func TestReconcile_ScoreLoss(t *testing.T) {
 			must.StrContains(t, skip.Reason, tc.want)
 		})
 	}
+}
+
+// twoTogether is a scoredUnit where both allocations of a group of two run on
+// n-1 and have room on n-2 only.
+func twoTogether(t *testing.T) *ctlHarness {
+	t.Helper()
+	c := scoredUnit(t, func(j *structs.Job) { j.TaskGroups[0].Count = 2 })
+	c.addAlloc("a-2", "n-1", c.storedJob("scored"), allocRes(100, 100))
+	c.addAlloc("f-4", "n-3", c.storedJob("filler"), allocRes(1600, 100))
+	return c
 }
 
 // limitedUnit stores the candidates c-1 to c-3, in this order, whose only

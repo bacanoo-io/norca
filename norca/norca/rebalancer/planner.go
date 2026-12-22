@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -35,11 +36,11 @@ const maxUnitChecks = 100000
 // of a pass with such rules too, and a candidate refused before its first check
 // is not free.
 //
-// The score where the allocation runs now (Simulation.Current) counts the same,
-// for the same reason: it starts the checks again on the state without the
-// moves, and takes as long.
+// The score where the allocation runs now (Simulation.Current) counts the same.
+// Mostly it is one check, but when an earlier move made the node infeasible it
+// starts the checks again, on the state without the moves, and takes as long.
 //
-// Without rules each takes about 50 us and this counts too much. That matters
+// Without rules each takes at most about 50 us and this counts too much. That matters
 // in a small unit: with 10 targets an allocation costs 210 checks instead of
 // 10, so the budget ends after about 480 allocations, long before the 3 s. The
 // candidates after that have their turn in the next passes (Planner.Last).
@@ -108,7 +109,8 @@ type Simulation interface {
 	Begin(a *Alloc) error
 
 	// Current is the placement of the allocation of Begin where it runs
-	// now. It is valid until Place.
+	// now, with the placements so far. When these make the node infeasible,
+	// it is the one without them. It is valid until Place.
 	Current() (scheduler.Placement, error)
 
 	// On checks the allocation of Begin on target.
@@ -154,7 +156,9 @@ type Move struct {
 	Scored bool
 
 	// ScoreBefore and ScoreAfter are the scheduler.Placement.Preference of the
-	// allocation where it runs now and on the target.
+	// allocation where it runs now and on the target, both with the moves of
+	// the plan before this one. Only when those make the node it runs on
+	// infeasible is ScoreBefore the one without them.
 	ScoreBefore, ScoreAfter float64
 }
 
@@ -183,8 +187,9 @@ type Plan struct {
 	// ScoreChange is the sum of ScoreAfter - ScoreBefore over the scored moves.
 	ScoreChange float64
 
-	// MaxScoreLoss is the largest loss of score of one move, 0 for none. The
-	// limit of it is Config.MaxScoreLoss.
+	// MaxScoreLoss is the largest loss of score of one move, 0 for none: what
+	// that move costs after the moves before it. The limit of it is
+	// Config.MaxScoreLoss.
 	MaxScoreLoss float64
 
 	// Hints maps an allocation ID to the datacenter the drainer holds its
@@ -515,11 +520,26 @@ type scoreLoss struct {
 	before, after map[string]float64
 }
 
-// refusal returns the refusal of the move for the limit max_score_loss.
+// refusal returns the refusal of the move for the limit max_score_loss, which
+// the loss is above.
 func (l *scoreLoss) refusal(limit float64) Refusal {
-	part := l.part()
-	return Refusal{KindScoreLoss, fmt.Sprintf("allocation %s of %s/%s group %s would lose %.2f of its score on node %s, more than max_score_loss %.2f: %s %.2f -> %.2f",
-		l.alloc.ID, l.alloc.Namespace, l.alloc.JobID, l.alloc.Group, l.loss, l.target, limit, part, l.before[part], l.after[part])}
+	part, decimals := l.part(), decimalsAbove(l.loss, limit)
+	return Refusal{KindScoreLoss, fmt.Sprintf("allocation %s of %s/%s group %s would lose %.*f of its score on node %s, more than max_score_loss %g: %s %.*f -> %.*f",
+		l.alloc.ID, l.alloc.Namespace, l.alloc.JobID, l.alloc.Group, decimals, l.loss, l.target, limit,
+		part, decimals, l.before[part], decimals, l.after[part])}
+}
+
+// decimalsAbove returns how many decimals v, a number above limit, needs to read
+// larger than it: at least 2.
+func decimalsAbove(v, limit float64) int {
+	const most = 17 // enough for every difference of two scores
+	for decimals := 2; decimals < most; decimals++ {
+		rounded, err := strconv.ParseFloat(strconv.FormatFloat(v, 'f', decimals, 64), 64)
+		if err == nil && rounded > limit {
+			return decimals
+		}
+	}
+	return most
 }
 
 // part returns the part of the score that lost most, the first by name of equal

@@ -52,13 +52,14 @@ type MoveRequest struct {
 // A move skips the cooldown, the fragmentation threshold,
 // max_candidate_utilization, min_improvement, max_score_loss and the skips of
 // the unit; it keeps every other check of a pass, also the one right before the
-// write (recheck). The plan shows the loss of score. It returns an error, and publishes
-// nothing, when the rebalancer is not the leader's, the scope is not valid
-// or the node is not found (ErrNodeNotFound). Otherwise it returns the
-// result: a refusal (RefusalKind, Refusal) with one RebalanceSkipped, the
-// plan of a dry run with one RebalancePlanned, or a started drain with a
-// RebalancePlanned and a RebalanceStarted. Every event carries the
-// requester and req.DryRun, and none is deduplicated.
+// write (recheck). The plan shows the loss of score.
+//
+// Move returns an error, and publishes nothing, when the rebalancer is not the
+// leader's, the scope is not valid or the node is not found (ErrNodeNotFound).
+// Otherwise it returns the result: a refusal (RefusalKind, Refusal) with one
+// RebalanceSkipped, the plan of a dry run with one RebalancePlanned, or a
+// started drain with a RebalancePlanned and a RebalanceStarted. Every event
+// carries the requester and req.DryRun, and none is deduplicated.
 //
 // A pass of the loop that plans stops for it at the next allocation, at most
 // maxPassStops times in a row; any other work of a pass it waits for, as long

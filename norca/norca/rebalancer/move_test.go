@@ -376,6 +376,25 @@ func TestMove_ScoreLossReported(t *testing.T) {
 	}
 }
 
+// TestMove_ScoreOfTwoTogether checks two allocations of a group that go from one
+// node to another together: the first gains what the second loses.
+func TestMove_ScoreOfTwoTogether(t *testing.T) {
+	ci.Parallel(t)
+
+	c := twoTogether(t)
+	c.leader()
+
+	res := c.move("n-1", func(r *MoveRequest) { r.DryRun = true })
+
+	must.NotNil(t, res.Plan, must.Sprint(res.Refusal))
+	must.Eq(t, []*structs.RebalancerPlannedMove{
+		{AllocID: uid("a-1"), TargetNodeID: uid("n-2"), HintDatacenter: "dc1", Scored: true, ScoreBefore: -1},
+		{AllocID: uid("a-2"), TargetNodeID: uid("n-2"), HintDatacenter: "dc1", Scored: true, ScoreAfter: -1},
+	}, res.Plan.Moves)
+	must.Eq(t, 0.0, res.Plan.ScoreChange)
+	must.Eq(t, 1.0, res.Plan.MaxScoreLoss)
+}
+
 func TestMove_ScopeRegion(t *testing.T) {
 	ci.Parallel(t)
 
