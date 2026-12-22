@@ -241,7 +241,6 @@ func TestNetworkIndex_AssignPorts_OneAddressTwoNetworks(t *testing.T) {
 
 func TestTaskGroup_ValidateNetworks_NegativeStaticPort(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-014: a negative static port passes the validation and can never be placed")
 
 	tg := &TaskGroup{Networks: Networks{{ReservedPorts: []Port{{Label: "a", Value: -1}}}}}
 	must.Error(t, tg.validateNetworks())

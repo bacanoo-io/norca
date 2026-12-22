@@ -7458,6 +7458,9 @@ func (tg *TaskGroup) validateNetworks() error {
 				} else if port.Value > math.MaxUint16 {
 					err := fmt.Errorf("Port %s (%d) cannot be greater than %d", port.Label, port.Value, math.MaxUint16)
 					mErr.Errors = append(mErr.Errors, err)
+				} else if port.Value < 0 {
+					err := fmt.Errorf("Port %s (%d) cannot be negative", port.Label, port.Value)
+					mErr.Errors = append(mErr.Errors, err)
 				} else {
 					staticPorts[port.Value] = fmt.Sprintf("taskgroup network:%s", port.Label)
 					staticPortsIndex[hostNetwork] = staticPorts
@@ -7514,6 +7517,9 @@ func (tg *TaskGroup) validateNetworks() error {
 						mErr.Errors = append(mErr.Errors, err)
 					} else if port.Value > math.MaxUint16 {
 						err := fmt.Errorf("Port %s (%d) cannot be greater than %d", port.Label, port.Value, math.MaxUint16)
+						mErr.Errors = append(mErr.Errors, err)
+					} else if port.Value < 0 {
+						err := fmt.Errorf("Port %s (%d) cannot be negative", port.Label, port.Value)
 						mErr.Errors = append(mErr.Errors, err)
 					} else {
 						staticPorts[port.Value] = fmt.Sprintf("%s:%s", task.Name, port.Label)
