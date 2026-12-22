@@ -734,6 +734,10 @@ func (iter *DistinctPropertyIterator) SetTaskGroup(tg *structs.TaskGroup) {
 func (iter *DistinctPropertyIterator) SetJob(job *structs.Job) {
 	iter.job = job
 
+	// The scheduler can go from one version of the job to another
+	iter.jobPropertySets = nil
+	clear(iter.groupPropertySets)
+
 	// Build the property set at the job level
 	for _, c := range job.Constraints {
 		if c.Operand != structs.ConstraintDistinctProperty {

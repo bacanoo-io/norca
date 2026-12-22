@@ -3149,3 +3149,42 @@ func TestCheckAttributeConstraint(t *testing.T) {
 		}
 	}
 }
+
+// TestDistinctPropertyIterator_JobOfAnotherVersion: the scheduler places a job of an
+// earlier version among those of the current one, and goes back. Only the constraints
+// of the version that is set hold.
+func TestDistinctPropertyIterator_JobOfAnotherVersion(t *testing.T) {
+	ci.Parallel(t)
+
+	distinct := func(target string) []*structs.Constraint {
+		return []*structs.Constraint{{Operand: structs.ConstraintDistinctProperty, LTarget: target}}
+	}
+	for _, onJob := range []bool{true, false} {
+		store, ctx := testContext(t)
+		node := mock.Node()
+		node.Meta["rack"] = "r1"
+		must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 100, node))
+		old := affinityJob("web", 2)
+		old.Constraints = nil
+		current := old.Copy()
+		current.Version++
+		if onJob {
+			old.Constraints = distinct("${meta.rack}")
+		} else {
+			old.TaskGroups[0].Constraints = distinct("${meta.rack}")
+		}
+		runs := affinityAlloc(current, node, 0, 100)
+		must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 101, []*structs.Allocation{runs}))
+
+		iter := NewDistinctPropertyIterator(ctx, NewStaticIterator(ctx, []*structs.Node{node}))
+		for _, step := range []struct {
+			job  *structs.Job
+			want int
+		}{{current, 1}, {old, 0}, {current, 1}, {old, 0}} {
+			iter.SetJob(step.job)
+			iter.SetTaskGroup(step.job.TaskGroups[0])
+			iter.Reset()
+			must.Len(t, step.want, collectFeasible(iter), must.Sprintf("version %d, on the job: %v", step.job.Version, onJob))
+		}
+	}
+}
