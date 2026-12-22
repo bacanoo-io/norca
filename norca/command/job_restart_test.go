@@ -807,6 +807,42 @@ func TestJobRestartCommand_Run_system_standingFailure(t *testing.T) {
 	must.StrContains(t, ui.ErrorWriter.String(), "has placement failures")
 }
 
+// TestJobRestartCommand_Run_system_staticPort: the allocation that is stopped holds its
+// port until its task has ended. The evaluations before that find no place for the
+// replacement, which is no failure yet.
+func TestJobRestartCommand_Run_system_staticPort(t *testing.T) {
+	ci.Parallel(t)
+	srv, client, url := testServer(t, true, nil)
+	defer srv.Shutdown()
+	waitForNodes(t, client)
+
+	group := api.NewTaskGroup("group", 1).
+		AddTask(api.NewTask("task", "mock_driver").SetConfig("run_for", "10m").SetConfig("kill_after", "2s"))
+	group.Networks = []*api.NetworkResource{{ReservedPorts: []api.Port{{Label: "web", Value: 21345}}}}
+	job := api.NewSystemJob("sys", "sys", "global", 50).AddDatacenter("dc1").AddTaskGroup(group)
+	_, _, err := client.Jobs().Register(job, nil)
+	must.NoError(t, err)
+	var stopped string
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			allocs, _, err := client.Jobs().Allocations("sys", true, nil)
+			if err != nil || len(allocs) != 1 || allocs[0].ClientStatus != api.AllocClientStatusRunning {
+				return false
+			}
+			stopped = allocs[0].ID
+			return true
+		}),
+		wait.Timeout(time.Minute),
+		wait.Gap(100*time.Millisecond),
+	))
+
+	ui := cli.NewMockUi()
+	cmd := &JobRestartCommand{Meta: Meta{Ui: ui}}
+	code := cmd.Run([]string{"-address", url, "-yes", "-reschedule", "sys"})
+	must.Zero(t, code, must.Sprintf("stdout: %s\nstderr: %s", ui.OutputWriter.String(), ui.ErrorWriter.String()))
+	waitAllocsRescheduled(t, client, map[string]bool{stopped: true})
+}
+
 func TestJobRestartCommand_Run_rescheduleNotSupported(t *testing.T) {
 	ci.Parallel(t)
 

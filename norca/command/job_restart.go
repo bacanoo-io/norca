@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -967,7 +966,11 @@ func (c *JobRestartCommand) stopAlloc(alloc AllocationListStubWithJob) error {
 
 	// Pass the LastIndex from the Stop() call to only monitor data that was
 	// created after the Stop() call.
-	go c.monitorPlacementFailures(ctx, alloc, resp.LastIndex, errCh)
+	if restartJobType(alloc.Job) == api.JobTypeSystem {
+		go c.monitorSystemPlacement(ctx, alloc, errCh)
+	} else {
+		go c.monitorPlacementFailures(ctx, alloc, resp.LastIndex, errCh)
+	}
 	go c.monitorReplacementAlloc(ctx, alloc, errCh)
 
 	// This process may take a while, so ping user from time to time to
@@ -993,9 +996,7 @@ func (c *JobRestartCommand) stopAlloc(alloc AllocationListStubWithJob) error {
 // have placement failures.
 //
 // Returns an error in errCh if anything goes wrong or if there are placement
-// failures for the allocation task group. A system job may have a failure that stands,
-// on a node that cannot take the group now. For such a job only an allocation that is
-// not replaced after all its evaluations is a failure.
+// failures for the allocation task group.
 func (c *JobRestartCommand) monitorPlacementFailures(
 	ctx context.Context,
 	alloc AllocationListStubWithJob,
@@ -1016,11 +1017,6 @@ func (c *JobRestartCommand) monitorPlacementFailures(
 			return
 		}
 
-		system := restartJobType(alloc.Job) == api.JobTypeSystem
-		undecided := system && slices.ContainsFunc(evals, func(eval *api.Evaluation) bool {
-			return eval.Status == api.EvalStatusPending
-		})
-
 		for _, eval := range evals {
 			select {
 			case <-ctx.Done():
@@ -1030,22 +1026,12 @@ func (c *JobRestartCommand) monitorPlacementFailures(
 
 			// Skip evaluations created before the allocation was stopped or
 			// that are not blocked.
-			if eval.CreateIndex < index || eval.Status != api.EvalStatusBlocked || undecided {
+			if eval.CreateIndex < index || eval.Status != api.EvalStatusBlocked {
 				continue
 			}
 
 			failures := eval.FailedTGAllocs[alloc.TaskGroup]
 			if failures != nil {
-				if system {
-					stopped, _, err := c.client.Allocations().Info(alloc.ID, nil)
-					if err != nil {
-						errCh <- fmt.Errorf("Failed to retrieve allocation %q: %w", limit(alloc.ID, c.length), err)
-						return
-					}
-					if stopped.NextAllocation != "" {
-						return // the failure is that of another node
-					}
-				}
 				errCh <- ErrJobRestartPlacementFailure{
 					EvalID:    limit(eval.ID, c.length),
 					TaskGroup: alloc.TaskGroup,
@@ -1053,6 +1039,106 @@ func (c *JobRestartCommand) monitorPlacementFailures(
 				}
 				return
 			}
+		}
+		q.WaitIndex = qm.LastIndex
+	}
+}
+
+// monitorSystemPlacement searches for the reason why the allocation of a system job
+// is not replaced. The evaluations of such a job may have a failed placement that is
+// that of another node, and none can place the replacement while the stopped
+// allocation still has its ports or devices. So the one that counts starts after the
+// client reported the end of the allocation.
+//
+// Returns an error in errCh if anything goes wrong or if that evaluation has placement
+// failures for the allocation task group and did not replace the allocation.
+func (c *JobRestartCommand) monitorSystemPlacement(
+	ctx context.Context,
+	alloc AllocationListStubWithJob,
+	errCh chan<- error,
+) {
+	fail := func(what string, err error) {
+		if ctx.Err() == nil {
+			errCh <- fmt.Errorf("Failed to %s: %w", what, err)
+		}
+	}
+
+	// replaced waits for the allocation to be replaced or to end on its client
+	q := (&api.QueryOptions{}).WithContext(ctx)
+	replaced := func() (bool, error) {
+		for {
+			stopped, qm, err := c.client.Allocations().Info(alloc.ID, q)
+			if err != nil {
+				return false, err
+			}
+			if stopped.NextAllocation != "" {
+				return true, nil
+			}
+			switch stopped.ClientStatus {
+			case api.AllocClientStatusComplete, api.AllocClientStatusFailed, api.AllocClientStatusLost:
+				q.WaitIndex = 0
+				return false, nil
+			}
+			q.WaitIndex = qm.LastIndex
+		}
+	}
+
+	retrieve := fmt.Sprintf("retrieve allocation %q", limit(alloc.ID, c.length))
+	for {
+		if done, err := replaced(); err != nil {
+			fail(retrieve, err)
+			return
+		} else if done {
+			return
+		}
+
+		eval, err := c.evaluateSystemJob(ctx, *alloc.Job.ID)
+		if err != nil {
+			fail("evaluate job", err)
+			return
+		}
+		if eval.Status == api.EvalStatusComplete {
+			if done, err := replaced(); err != nil {
+				fail(retrieve, err)
+				return
+			} else if done {
+				return
+			}
+			if failures := eval.FailedTGAllocs[alloc.TaskGroup]; failures != nil {
+				errCh <- ErrJobRestartPlacementFailure{
+					EvalID:    limit(eval.ID, c.length),
+					TaskGroup: alloc.TaskGroup,
+					Failures:  failures,
+				}
+				return
+			}
+			// The node takes no work now. The next failure is that of the
+			// allocation, which has ended.
+			c.monitorPlacementFailures(ctx, alloc, eval.ModifyIndex, errCh)
+			return
+		}
+
+		// The evaluation gave way to a newer one, or gave up
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// evaluateSystemJob evaluates the job and returns the evaluation when it is finished.
+func (c *JobRestartCommand) evaluateSystemJob(ctx context.Context, jobID string) (*api.Evaluation, error) {
+	opts := api.EvalOptions{ForceReschedule: true}
+	evalID, _, err := c.client.Jobs().EvaluateWithOpts(jobID, opts, (&api.WriteOptions{}).WithContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	q := (&api.QueryOptions{}).WithContext(ctx)
+	for {
+		eval, qm, err := c.client.Evaluations().Info(evalID, q)
+		if err != nil || eval.Status != api.EvalStatusPending {
+			return eval, err
 		}
 		q.WaitIndex = qm.LastIndex
 	}
