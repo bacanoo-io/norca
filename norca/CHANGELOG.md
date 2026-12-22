@@ -358,6 +358,8 @@ BUG FIXES:
 
 * docker: On cgroups v1, every process of a container keeps to the cpuset of its task and follows its changes: also the processes the container starts at once and those of `docker exec`. Before, only the first process did, and the others could run on the reserved cores of other tasks.
 
+* scaling: The built-in autoscaler no longer writes a decision over a count that was set while it was made. When an operator scales a group up by hand while a policy waits for its metrics, the count of the operator stays: the scaling is refused with `the count of group "web" changed from 2 to 8 since the scaling was decided`, which the last evaluation of the policy shows, and the policy decides again on the new count.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

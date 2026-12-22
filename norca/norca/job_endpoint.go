@@ -1276,6 +1276,14 @@ func (j *Job) Scale(args *structs.JobScaleRequest, reply *structs.JobRegisterRes
 	}
 
 	if args.Count != nil {
+		// The count was decided on another one, which was replaced since: the
+		// decision is not written over it.
+		if args.PreviousCount != nil && *args.PreviousCount != prevCount {
+			return structs.NewErrRPCCoded(http.StatusConflict,
+				fmt.Sprintf("the count of group %q changed from %d to %d since the scaling was decided",
+					groupName, *args.PreviousCount, prevCount))
+		}
+
 		// Further validation for count-based scaling event
 		if group.Scaling != nil {
 			if *args.Count < group.Scaling.Min {

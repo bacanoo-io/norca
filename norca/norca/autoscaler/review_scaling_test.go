@@ -398,16 +398,27 @@ func TestReviewScaling_MissingCheckDoesNotLower(t *testing.T) {
 // made on 2 and must not be written over the 8.
 func TestReviewScaling_DecisionOverNewerCount(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-002", "a decision overwrites a count set while it was made")
 	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
 	h.apm.valueFn = func() float64 {
 		h.setCount(8)
 		return 100
 	}
-	_ = h.evaluate()
-	job, err := h.store.JobByID(nil, h.job.Namespace, h.job.ID)
-	must.NoError(t, err)
-	must.Eq(t, 8, job.TaskGroups[0].Count)
+	must.ErrorContains(t, h.evaluate(), "changed from 2 to 8")
+	count := func() int {
+		job, err := h.store.JobByID(nil, h.job.Namespace, h.job.ID)
+		must.NoError(t, err)
+		return job.TaskGroups[0].Count
+	}
+	must.Eq(t, 8, count())
+	must.Eq(t, OutcomeError, aliasStatus(h).Outcome)
+
+	// The refused decision starts no cooldown: the next evaluation decides on
+	// the 8, 8 * 60/50 = 9.6.
+	h.apm.valueFn = nil
+	h.apm.value = 60
+	aliasSetRunning(h, 8)
+	must.NoError(t, h.evaluate())
+	must.Eq(t, 10, count())
 }
 
 // A threshold check on a built-in metric, as the documentation writes it: the

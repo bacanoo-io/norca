@@ -6,6 +6,7 @@ package autoscaler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"sync"
 	"testing"
@@ -91,6 +92,12 @@ func (f *fakeScaler) Scale(args *structs.JobScaleRequest) (*structs.JobRegisterR
 	job = job.Copy()
 	tg := job.LookupTaskGroup(group)
 	prev := int64(tg.Count)
+
+	// As Job.Scale does.
+	if args.Count != nil && args.PreviousCount != nil && *args.PreviousCount != prev {
+		return nil, fmt.Errorf("the count of group %q changed from %d to %d since the scaling was decided",
+			group, *args.PreviousCount, prev)
+	}
 
 	f.index++
 	if args.Count != nil {

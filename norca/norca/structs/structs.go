@@ -1050,9 +1050,16 @@ type JobPlanRequest struct {
 // JobScaleRequest is used for the Job.Scale endpoint to scale one of the
 // scaling targets in a job
 type JobScaleRequest struct {
-	JobID   string
-	Target  map[string]string
-	Count   *int64
+	JobID  string
+	Target map[string]string
+	Count  *int64
+
+	// PreviousCount is the count of the group that Count was decided on: the
+	// scaling is refused when the group has another one by now. Nil scales
+	// from any count. The built-in autoscaler sets it, the HTTP API does not
+	// have it.
+	PreviousCount *int64
+
 	Message string
 	Error   bool
 	Meta    map[string]interface{}

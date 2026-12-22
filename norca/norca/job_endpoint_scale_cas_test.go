@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/admission"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
+	"github.com/bacanoo-io/norca/norca/testutil"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/shoenig/test/must"
 )
@@ -189,4 +191,54 @@ func TestJobScale_AppliedOnTheJobItWasCheckedOn(t *testing.T) {
 			must.False(t, e.Count != nil && *e.Count == 9, must.Sprint("the refused scaling left an event"))
 		}
 	})
+}
+
+// A scaling that names the count it was decided on is refused when the group
+// has another one, before its bounds are looked at; without it the count is
+// set whatever it was.
+func TestJobScale_PreviousCount(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	codec := rpcClient(t, s)
+
+	for _, tt := range []struct {
+		name     string
+		previous *int64
+		count    *int64
+		want     int
+		err      string
+	}{
+		{name: "the count it was decided on", previous: pointer.Of(int64(5)), count: pointer.Of(int64(7)), want: 7},
+		{name: "another count", previous: pointer.Of(int64(2)), count: pointer.Of(int64(4)), want: 5,
+			err: `the count of group "web" changed from 2 to 5 since the scaling was decided`},
+		{name: "another count, that of the request", previous: pointer.Of(int64(2)), count: pointer.Of(int64(5)), want: 5,
+			err: "changed from 2 to 5"},
+		{name: "none named", count: pointer.Of(int64(4)), want: 4},
+		{name: "an event without a count", previous: pointer.Of(int64(2)), want: 5},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			job := mock.Job()
+			job.TaskGroups[0].Count = 5
+			_, err := admissionRegisterJob(t, s, job, "")
+			must.NoError(t, err)
+
+			req := scaleRequest(job, 0)
+			req.Count, req.PreviousCount, req.Message = tt.count, tt.previous, "a test"
+			err = msgpackrpc.CallWithCodec(codec, "Job.Scale", req, &structs.JobRegisterResponse{})
+			if tt.err == "" {
+				must.NoError(t, err)
+			} else {
+				must.ErrorContains(t, err, tt.err)
+				must.True(t, structs.IsErrRPCCoded(err))
+			}
+			stored, err := s.State().JobByID(nil, job.Namespace, job.ID)
+			must.NoError(t, err)
+			must.Eq(t, tt.want, stored.TaskGroups[0].Count)
+			events, _, err := s.State().ScalingEventsByJob(nil, job.Namespace, job.ID)
+			must.NoError(t, err)
+			must.Eq(t, tt.err == "", len(events["web"]) == 1)
+		})
+	}
 }

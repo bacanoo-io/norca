@@ -184,8 +184,11 @@ func (e *executor) execute(c *compiledPolicy, t *targetState, action sdk.Scaling
 		},
 	}
 	if !dryRun {
-		count := action.Count
-		req.Count = &count
+		// The scale is written only over the count the decision was made on:
+		// one set meanwhile, such as by an operator, stays, and the decision
+		// is made again at the next evaluation.
+		count, previous := action.Count, t.desired
+		req.Count, req.PreviousCount = &count, &previous
 	}
 
 	start := time.Now()
