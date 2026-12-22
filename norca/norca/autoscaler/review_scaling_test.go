@@ -685,7 +685,6 @@ func TestReviewScaling_CountBelowMinimum(t *testing.T) {
 // load is low: the check must not raise the group past the limit of the pool.
 func TestReviewScaling_PoolLimitBelowMinimum(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-010", "a check raises a node group past the limit of its pool when the minimum lies above it")
 	spec := nodeGroupSpec()
 	spec["enforce"], spec["min"] = true, float64(3)
 	h, objects := nodeGroupHarness(t, spec)

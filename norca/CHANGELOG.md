@@ -372,6 +372,8 @@ BUG FIXES:
 
 * scaling: `settle_timeout` counts again from the start for a policy that was outside its `schedule`, and for a job that was stopped. Before, an allocation that was missing in an earlier window let a scale down through at once in the next one.
 
+* scaling: The checks of a node group no longer raise it past `max_nodes` or `max_step` of its pool when the `min` of the group is above that limit.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

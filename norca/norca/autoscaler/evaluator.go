@@ -387,6 +387,9 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 			c.policy.Min, c.policy.Max = b.min, b.max
 			// ... and by the limits of its pool (review finding ASC-3).
 			c.policy.Max = min(c.policy.Max, checkPoolCap(store, r.cfg.NodeScaling, obj))
+			// The maximum holds, as nodeGroupBounds has it: a minimum above
+			// it would raise the group past the limit.
+			c.policy.Min = min(c.policy.Min, c.policy.Max)
 		}
 	}
 
