@@ -156,9 +156,10 @@ func (u *usageAPM) Query(q string, r sdk.TimeRange) (sdk.TimestampedMetrics, err
 // the metrics store when the range reaches back beyond the collector's
 // window (metrics_window) or the collector has no full window yet (after a
 // leader change), otherwise, and when the store has no points, from the
-// collector, which limits the range to its window. A store without the usage of
-// one full window is not asked, as the collector does not answer without it:
-// what it has may be the reports of a few nodes.
+// collector, which limits the range to its window. While the collector has no
+// full window, a store without the usage of one is not asked either: what it has
+// may be the reports of a few nodes. Later a gap in the reports is no reason to
+// take the short window of the collector for a long range.
 func (u *usageAPM) aggregate(query *usageQuery, r sdk.TimeRange) (usageAggregate, error) {
 	now := u.now()
 	if query.kind == metricReported {
@@ -170,7 +171,8 @@ func (u *usageAPM) aggregate(query *usageQuery, r sdk.TimeRange) (usageAggregate
 		}
 		return u.collector.queryReported(now, query.key, query.name, u.evalInterval, ttlMax, r.From, r.To)
 	}
-	hasHistory := u.history != nil && u.historyCovers(now.Add(-u.collector.windowSize()))
+	hasHistory := u.history != nil &&
+		(u.collector.hasFullWindow(now) || u.historyCovers(now.Add(-u.collector.windowSize())))
 	if hasHistory && r.From.Before(now.Add(-u.collector.windowSize())) {
 		if agg, err := u.fromHistory(query, r); !errors.Is(err, errNoUsage) {
 			return agg, err

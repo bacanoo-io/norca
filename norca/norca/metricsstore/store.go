@@ -372,7 +372,7 @@ func (s *Store) ingestLocked(report *structs.TaskGroupUsageReport, at time.Time)
 		// A node reports once in each of its windows, with or without
 		// allocations. Its window is what a client says: bounded.
 		window := int64(min(report.Window, maxReportWindow) / time.Second)
-		s.lastReport, s.reportGap = ts, 2*max(interval, window)
+		s.lastReport, s.reportGap = ts, max(interval, 2*window)
 	}
 	groups := s.pending[start]
 	if groups == nil {

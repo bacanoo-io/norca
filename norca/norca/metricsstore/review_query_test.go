@@ -263,11 +263,11 @@ func TestReviewStore_UnbrokenSince(t *testing.T) {
 	}
 	report(0, 100)
 	must.Eq(t, at(0), s.UnbrokenSince(at(100)))
-	// The change of a leader is no gap, 61 seconds are one.
+	// 30 seconds are no gap, 31 are one.
 	report(130, 160)
 	must.Eq(t, at(0), s.UnbrokenSince(at(160)))
-	must.Eq(t, at(0), s.UnbrokenSince(at(220)))
-	must.True(t, s.UnbrokenSince(at(221)).IsZero())
+	must.Eq(t, at(0), s.UnbrokenSince(at(190)))
+	must.True(t, s.UnbrokenSince(at(191)).IsZero())
 
 	must.NoError(t, s.Close())
 	s = openTest(t, cfg)
@@ -275,9 +275,9 @@ func TestReviewStore_UnbrokenSince(t *testing.T) {
 	must.Eq(t, at(0), s.UnbrokenSince(at(170)))
 	report(170, 200)
 	must.Eq(t, at(0), s.UnbrokenSince(at(200)))
-	report(261, 281)
-	must.Eq(t, at(261), s.UnbrokenSince(at(281)))
+	report(231, 251)
+	must.Eq(t, at(231), s.UnbrokenSince(at(251)))
 	// A report of before the gap that comes late does not close it.
 	report(205, 205)
-	must.Eq(t, at(261), s.UnbrokenSince(at(281)))
+	must.Eq(t, at(231), s.UnbrokenSince(at(251)))
 }

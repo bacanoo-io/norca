@@ -478,6 +478,14 @@ func (c *usageCollector) windowSize() time.Duration {
 	return c.window
 }
 
+// hasFullWindow reports whether the collector has taken reports for a full
+// window: the built-in metrics give no value before.
+func (c *usageCollector) hasFullWindow(now time.Time) bool {
+	c.l.Lock()
+	defer c.l.Unlock()
+	return c.active && now.Sub(c.started) >= c.window
+}
+
 // query aggregates the usage of a task group received in [from, to],
 // limited to the collector's window.
 func (c *usageCollector) query(now time.Time, key targetKey, metric usageMetric, from, to time.Time) (usageAggregate, error) {

@@ -394,6 +394,56 @@ func TestReviewCluster_NoSamplesIsNoData(t *testing.T) {
 	must.True(t, isNoData(err))
 }
 
+// reviewStoreHarness is a harness with a check on the CPU, a target of 50 and the
+// query window, whose history is a metrics store. The clock has the time of the
+// day, by which the store writes its intervals.
+func reviewStoreHarness(t *testing.T, window string) (*harness, *metricsstore.Store) {
+	t.Helper()
+	cfg := metricsstore.DefaultConfig()
+	cfg.Dir = t.TempDir()
+	store, err := metricsstore.Open(cfg, hclog.NewNullLogger())
+	must.NoError(t, err)
+	t.Cleanup(func() { must.NoError(t, store.Close()) })
+
+	doc := usagePolicy("norca.cpu", 50)
+	doc["check"].([]interface{})[0].(map[string]interface{})["cpu"].([]interface{})[0].(map[string]interface{})["query_window"] = window
+	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, doc, nil)
+	h.deps.UsageHistory = func(ns, job, group, metric string, from, to time.Time) (float64, float64, int, error) {
+		sum, err := store.Summarize(metricsstore.GroupKey{Namespace: ns, Job: job, Group: group}, metric, from, to)
+		must.NoError(t, err)
+		return sum.Avg, sum.Max, sum.Samples, nil
+	}
+	h.deps.UsageUnbrokenSince = func() time.Time { return store.UnbrokenSince(h.clock.Now()) }
+	h.clock.now = time.Now()
+	return h, store
+}
+
+// A leader has run for long. For 50 minutes the load is at the target, for 6
+// minutes no report comes, then one node reports a low use. A check over the
+// last hour reads the hour, not the window of the leader with the one report.
+func TestReviewMetrics_LongWindowAfterGap(t *testing.T) {
+	ci.Parallel(t)
+	h, store := reviewStoreHarness(t, "1h")
+	reviewSettled(h, 8)
+	now, group := h.clock.Now(), h.job.TaskGroups[0].Name
+	h.clock.now = now.Add(-56 * time.Minute)
+	c := h.withUsage(5 * time.Minute)
+	report := func(at time.Time, samples int, cpu float64) {
+		r := usageReport(h.job.ID, group, samples, cpu, 100)
+		c.record(at, r)
+		store.Ingest(r, at)
+	}
+	for at := h.clock.Now(); at.Before(now.Add(-6 * time.Minute)); at = at.Add(10 * time.Second) {
+		report(at, 8, 50)
+	}
+	h.clock.now = now
+	must.NoError(t, h.evaluate())
+	must.SliceEmpty(t, requestedCounts(h))
+	report(now.Add(-time.Second), 1, 5)
+	must.NoError(t, h.evaluate())
+	must.SliceEmpty(t, requestedCounts(h))
+}
+
 // "The group is not scaled on partial data": 8 instances run, and 5 seconds
 // after the start of a leader the first node reports a low use. The metrics
 // store may answer for the window the leader does not have, or fill it, only
@@ -408,6 +458,7 @@ func TestReviewMetrics_PartialHistory(t *testing.T) {
 	}{
 		{name: "the store is new"},
 		{name: "all servers were down", from: 10 * time.Minute, to: 2 * time.Minute},
+		{name: "all servers were down for less than a minute", from: 10 * time.Minute, to: 55 * time.Second},
 		{name: "the store has a part of the window", from: 3 * time.Minute},
 		// The normal change of a leader: 8 * 100 / 50 = 16, at most 10.
 		{name: "the store has the window", from: 6 * time.Minute, want: []int64{10}},
@@ -415,24 +466,8 @@ func TestReviewMetrics_PartialHistory(t *testing.T) {
 		for _, window := range []string{"1m", "1h"} {
 			for _, seeded := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s, query_window %s, seeded %v", tt.name, window, seeded), func(t *testing.T) {
-					cfg := metricsstore.DefaultConfig()
-					cfg.Dir = t.TempDir()
-					store, err := metricsstore.Open(cfg, hclog.NewNullLogger())
-					must.NoError(t, err)
-					t.Cleanup(func() { must.NoError(t, store.Close()) })
-
-					doc := usagePolicy("norca.cpu", 50)
-					doc["check"].([]interface{})[0].(map[string]interface{})["cpu"].([]interface{})[0].(map[string]interface{})["query_window"] = window
-					h := newHarness(t, structs.ScalingPolicyEngineBuiltin, doc, nil)
-					h.deps.UsageHistory = func(ns, job, group, metric string, from, to time.Time) (float64, float64, int, error) {
-						sum, err := store.Summarize(metricsstore.GroupKey{Namespace: ns, Job: job, Group: group}, metric, from, to)
-						must.NoError(t, err)
-						return sum.Avg, sum.Max, sum.Samples, nil
-					}
-					h.deps.UsageUnbrokenSince = func() time.Time { return store.UnbrokenSince(h.clock.Now()) }
-					// The store writes its intervals by the time of the day.
-					start := time.Now()
-					h.clock.now = start
+					h, store := reviewStoreHarness(t, window)
+					start := h.clock.Now()
 					reviewSettled(h, 8)
 					group := h.job.TaskGroups[0].Name
 					if tt.from > 0 {
