@@ -977,7 +977,8 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				// Track the placement
 				s.plan.AppendAlloc(alloc, downgradedJob)
 				if stopPrevAlloc {
-					s.dropUnknown(prevAllocation)
+					// Applied after the stop, it would undo it
+					s.plan.WithdrawUnknown(prevAllocation)
 				}
 				s.failures.addPlaced(alloc, missing)
 				if again {
@@ -1020,19 +1021,6 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 	}
 
 	return nil
-}
-
-// dropUnknown takes the change of an allocation to unknown out of the plan, which
-// stops the allocation: applied after the stop, it would undo it (Norca).
-func (s *GenericScheduler) dropUnknown(stopped *structs.Allocation) {
-	updates := slices.DeleteFunc(s.plan.NodeAllocation[stopped.NodeID], func(a *structs.Allocation) bool {
-		return a.ID == stopped.ID && a.ClientStatus == structs.AllocClientStatusUnknown
-	})
-	if len(updates) > 0 {
-		s.plan.NodeAllocation[stopped.NodeID] = updates
-	} else {
-		delete(s.plan.NodeAllocation, stopped.NodeID)
-	}
 }
 
 // recordFailedPlacement records that a placement of tg found no node; metric is

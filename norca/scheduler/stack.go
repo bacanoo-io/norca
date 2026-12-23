@@ -56,8 +56,8 @@ type SelectOptions struct {
 	NodeFilterName string
 
 	// SamePlan says that the plan did not change since the stack was last asked for this
-	// group. What the whole plan does to the quota and to the colocate and separate rules is
-	// not counted again then. Only the SystemStack honours it (Norca).
+	// group. What the whole plan does to the colocate and separate rules is not counted again
+	// then. Only the SystemStack honours it (Norca).
 	SamePlan bool
 
 	// Nodes, when set, are the only nodes to look at, in place of those of
@@ -548,9 +548,6 @@ func (s *SystemStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ran
 		s.binPack.update = options.Update
 	}
 
-	if quota, ok := s.quota.(*QuotaIterator); ok {
-		quota.samePlan = options != nil && options.SamePlan
-	}
 	if contextual, ok := s.quota.(ContextualIterator); ok {
 		contextual.SetTaskGroup(tg)
 	}

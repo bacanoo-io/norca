@@ -845,59 +845,6 @@ func JobQuotaDemand(job *Job) QuotaResources {
 	return total
 }
 
-// QuotaPlanDelta computes the change in the usage of a quota that applying the
-// plan would cause. inQuota returns whether allocations of a namespace count
-// against the quota and existing returns the current version of an
-// allocation (nil if it doesn't exist yet). Both are called at most once per
-// namespace and allocation respectively.
-func QuotaPlanDelta(plan *Plan,
-	inQuota func(namespace string) (bool, error),
-	existing func(allocID string) (QuotaResources, error)) (QuotaResources, error) {
-
-	var delta QuotaResources
-	if plan == nil {
-		return delta, nil
-	}
-
-	// Build the final version of every allocation touched by the plan. Later
-	// maps win, matching the order the state store applies plan results.
-	final := make(map[string]*Allocation)
-	for _, m := range []map[string][]*Allocation{plan.NodeUpdate, plan.NodePreemptions, plan.NodeAllocation} {
-		for _, allocs := range m {
-			for _, alloc := range allocs {
-				final[alloc.ID] = alloc
-			}
-		}
-	}
-
-	namespaces := make(map[string]bool)
-	for id, alloc := range final {
-		ns := alloc.Namespace
-		if ns == "" && plan.Job != nil {
-			ns = plan.Job.Namespace
-		}
-		counts, ok := namespaces[ns]
-		if !ok {
-			var err error
-			counts, err = inQuota(ns)
-			if err != nil {
-				return delta, err
-			}
-			namespaces[ns] = counts
-		}
-		if !counts {
-			continue
-		}
-
-		prev, err := existing(id)
-		if err != nil {
-			return delta, err
-		}
-		delta = delta.Add(AllocQuotaResources(alloc)).Sub(prev)
-	}
-	return delta, nil
-}
-
 // UsageResources returns the allocation usage recorded in a usage entry.
 func (l *QuotaLimit) UsageResources() QuotaResources {
 	return l.Resources()

@@ -13192,6 +13192,10 @@ type Plan struct {
 	// scheduler asks for it at each node, so AppendPreemptedAlloc keeps it. It is
 	// not sent to the leader.
 	preempted map[preemptedGroup]int
+
+	// quota is what the plan changes in the usage of a quota, nil when nobody asked for it
+	// (KeepQuotaDelta). It is not sent to the leader either (Norca).
+	quota *planQuota
 }
 
 // preemptedGroup is a task group of which a plan preempts allocations.
@@ -13303,6 +13307,7 @@ func (p *Plan) AppendStoppedAlloc(alloc *Allocation, desiredDesc, clientStatus, 
 	existing := p.NodeUpdate[node]
 	p.NodeUpdate[node] = append(existing, newAlloc)
 	p.Steps = append(p.Steps, alloc.ID)
+	p.countQuota(node, alloc.ID)
 }
 
 // AppendPreemptedAlloc is used to append an allocation that's being preempted to the plan.
@@ -13333,6 +13338,7 @@ func (p *Plan) AppendPreemptedAlloc(alloc *Allocation, preemptingAllocID string)
 	existing := p.NodePreemptions[node]
 	p.NodePreemptions[node] = append(existing, newAlloc)
 	p.Steps = append(p.Steps, alloc.ID)
+	p.countQuota(node, alloc.ID)
 	if p.preempted == nil {
 		p.preempted = make(map[preemptedGroup]int)
 	}
@@ -13347,6 +13353,20 @@ func (p *Plan) AppendUnknownAlloc(alloc *Allocation) {
 	existing := p.NodeAllocation[alloc.NodeID]
 	p.NodeAllocation[alloc.NodeID] = append(existing, alloc)
 	p.Steps = append(p.Steps, alloc.ID)
+	p.countQuota(alloc.NodeID, alloc.ID)
+}
+
+// WithdrawUnknown takes the change of an allocation to unknown out of the plan (Norca).
+func (p *Plan) WithdrawUnknown(alloc *Allocation) {
+	updates := slices.DeleteFunc(p.NodeAllocation[alloc.NodeID], func(a *Allocation) bool {
+		return a.ID == alloc.ID && a.ClientStatus == AllocClientStatusUnknown
+	})
+	if len(updates) > 0 {
+		p.NodeAllocation[alloc.NodeID] = updates
+	} else {
+		delete(p.NodeAllocation, alloc.NodeID)
+	}
+	p.countQuota(alloc.NodeID, alloc.ID)
 }
 
 func (p *Plan) PopUpdate(alloc *Allocation) {
@@ -13360,6 +13380,7 @@ func (p *Plan) PopUpdate(alloc *Allocation) {
 			delete(p.NodeUpdate, alloc.NodeID)
 		}
 		p.withdrawStep(alloc.ID)
+		p.countQuota(alloc.NodeID, alloc.ID)
 	}
 }
 
@@ -13396,6 +13417,7 @@ func (p *Plan) WithdrawStoppedAlloc(alloc *Allocation, desiredDesc string) bool 
 			p.NodeUpdate[alloc.NodeID] = rest
 		}
 		p.withdrawStep(alloc.ID)
+		p.countQuota(alloc.NodeID, alloc.ID)
 		return true
 	}
 	return false
@@ -13412,6 +13434,7 @@ func (p *Plan) AppendAlloc(alloc *Allocation, job *Job) {
 
 	p.NodeAllocation[node] = append(existing, alloc)
 	p.Steps = append(p.Steps, alloc.ID)
+	p.countQuota(node, alloc.ID)
 }
 
 // IsNoOp checks if this plan would do nothing

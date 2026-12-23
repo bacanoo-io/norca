@@ -1060,6 +1060,8 @@ BUG FIXES:
 
 * scheduler: When the quota of the namespace is used up, a node that does not meet the constraints of a system job does not count as queued, and the allocation of the older version on it is stopped. Before, it kept running until the quota had room.
 
+* scheduler: The time to place a job in a namespace with a quota grows with the number of its allocations. Before, it grew with its square: one evaluation of a system job on 5000 nodes took most of a minute, and one on 10000 nodes never ended.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

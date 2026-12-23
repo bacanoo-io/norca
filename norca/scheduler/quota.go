@@ -39,18 +39,14 @@ type QuotaIterator struct {
 	eachNode bool
 
 	// Set per job
-	quota    string
-	oversub  bool
-	limit    *structs.QuotaLimit
-	used     structs.QuotaResources
-	inQuota  map[string]bool
-	existing map[string]structs.QuotaResources
+	quota   string
+	oversub bool
+	limit   *structs.QuotaLimit
+	used    structs.QuotaResources
 
 	// Set per task group selection
 	tg        *structs.TaskGroup
 	usesCores bool
-	planDelta structs.QuotaResources
-	samePlan  bool // SelectOptions.SamePlan
 	exhausted []string
 	reported  map[string]struct{}
 }
@@ -68,8 +64,6 @@ func (iter *QuotaIterator) SetJob(job *structs.Job) {
 	iter.quota = ""
 	iter.limit = nil
 	iter.used = structs.QuotaResources{}
-	iter.inQuota = nil
-	iter.existing = nil
 	iter.tg = nil
 
 	reader, ok := iter.ctx.State().(quotaStateReader)
@@ -109,8 +103,23 @@ func (iter *QuotaIterator) SetJob(job *structs.Job) {
 
 	iter.quota = spec.Name
 	iter.limit = limit
-	iter.inQuota = map[string]bool{job.Namespace: true}
-	iter.existing = make(map[string]structs.QuotaResources)
+
+	inQuota := map[string]bool{job.Namespace: true}
+	iter.ctx.Plan().KeepQuotaDelta(spec.Name, func(namespace string) (bool, error) {
+		in, ok := inQuota[namespace]
+		if !ok {
+			ns, err := reader.NamespaceByName(nil, namespace)
+			if err != nil {
+				return false, err
+			}
+			in = ns != nil && ns.Quota == spec.Name
+			inQuota[namespace] = in
+		}
+		return in, nil
+	}, func(allocID string) (structs.QuotaResources, error) {
+		alloc, err := iter.ctx.State().AllocByID(nil, allocID)
+		return structs.AllocQuotaResources(alloc), err
+	})
 }
 
 // SetTaskGroup computes the usage including the current plan and, unless the
@@ -124,15 +133,6 @@ func (iter *QuotaIterator) SetTaskGroup(tg *structs.TaskGroup) {
 		return
 	}
 
-	if !iter.samePlan {
-		delta, err := structs.QuotaPlanDelta(iter.ctx.Plan(), iter.namespaceInQuota, iter.existingUsage)
-		if err != nil {
-			iter.ctx.Logger().Error("failed to compute quota usage of plan", "quota", iter.quota, "error", err)
-			delta = structs.QuotaResources{}
-		}
-		iter.planDelta = delta
-	}
-
 	iter.usesCores = structs.TaskGroupUsesCores(tg)
 	if !iter.usesCores {
 		iter.exhausted = iter.check(structs.TaskGroupQuotaResources(tg, 0))
@@ -144,37 +144,11 @@ func (iter *QuotaIterator) SetTaskGroup(tg *structs.TaskGroup) {
 // over a limit that was lowered, an update still takes the place of the
 // allocation it stops.
 func (iter *QuotaIterator) check(size structs.QuotaResources) []string {
-	return iter.limit.CheckAdditional(iter.used, iter.planDelta.Add(size.WithMemoryOversubscription(iter.oversub)))
-}
-
-func (iter *QuotaIterator) namespaceInQuota(namespace string) (bool, error) {
-	if in, ok := iter.inQuota[namespace]; ok {
-		return in, nil
-	}
-	reader, ok := iter.ctx.State().(quotaStateReader)
-	if !ok {
-		return false, nil
-	}
-	ns, err := reader.NamespaceByName(nil, namespace)
+	delta, err := iter.ctx.Plan().QuotaDelta()
 	if err != nil {
-		return false, err
+		iter.ctx.Logger().Error("failed to compute quota usage of plan", "quota", iter.quota, "error", err)
 	}
-	in := ns != nil && ns.Quota == iter.quota
-	iter.inQuota[namespace] = in
-	return in, nil
-}
-
-func (iter *QuotaIterator) existingUsage(allocID string) (structs.QuotaResources, error) {
-	if r, ok := iter.existing[allocID]; ok {
-		return r, nil
-	}
-	alloc, err := iter.ctx.State().AllocByID(nil, allocID)
-	if err != nil {
-		return structs.QuotaResources{}, err
-	}
-	r := structs.AllocQuotaResources(alloc)
-	iter.existing[allocID] = r
-	return r, nil
+	return iter.limit.CheckAdditional(iter.used, delta.Add(size.WithMemoryOversubscription(iter.oversub)))
 }
 
 // Next returns the next node that doesn't violate the quota.

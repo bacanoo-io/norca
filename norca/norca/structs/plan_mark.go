@@ -14,6 +14,7 @@ func (p *Plan) MarkNode(nodeID string) (rewind func()) {
 	updates, allocations, preempts := len(p.NodeUpdate[nodeID]), len(p.NodeAllocation[nodeID]), len(p.NodePreemptions[nodeID])
 	steps, preempted := len(p.Steps), maps.Clone(p.preempted)
 	return func() {
+		since := slices.Concat(p.NodeUpdate[nodeID][updates:], p.NodeAllocation[nodeID][allocations:], p.NodePreemptions[nodeID][preempts:])
 		keep := func(byNode map[string][]*Allocation, n int) {
 			if n == 0 {
 				delete(byNode, nodeID)
@@ -25,12 +26,15 @@ func (p *Plan) MarkNode(nodeID string) (rewind func()) {
 		keep(p.NodeAllocation, allocations)
 		keep(p.NodePreemptions, preempts)
 		p.Steps, p.preempted = p.Steps[:steps], preempted
+		for _, alloc := range since {
+			p.countQuota(nodeID, alloc.ID)
+		}
 	}
 }
 
 // Fork returns a plan with the same stops, preemptions and placements. What is added to one
 // of the two or withdrawn from it does not change the other. It is for a question that a
-// scheduler asks, not to be submitted: it has no steps.
+// scheduler asks, not to be submitted: it has no steps, and keeps no quota yet.
 func (p *Plan) Fork() *Plan {
 	fork := func(byNode map[string][]*Allocation) map[string][]*Allocation {
 		out := make(map[string][]*Allocation, len(byNode))
