@@ -266,7 +266,8 @@ func startingVersionTxn(txn Txn, ws memdb.WatchSet, job *structs.Job, latest *st
 	if !job.AwaitsDeployment(latest) {
 		return nil, nil
 	}
-	iter, err := txn.Get("evals", "job_prefix", job.Namespace, job.ID)
+	// The index is in lower case, so there can be evaluations of another job.
+	iter, err := txn.Get("evals", "job", job.Namespace, job.ID, structs.EvalStatusPending)
 	if err != nil {
 		return nil, fmt.Errorf("evaluation lookup failed: %w", err)
 	}

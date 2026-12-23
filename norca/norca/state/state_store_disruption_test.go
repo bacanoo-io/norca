@@ -17,6 +17,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	memdb "github.com/hashicorp/go-memdb"
 	"github.com/shoenig/test/must"
 )
 
@@ -820,6 +821,96 @@ func TestStateStore_UpdateAllocsDesiredTransitionsInBudget(t *testing.T) {
 
 // BenchmarkUpdateAllocsDesiredTransitions marks the 200 allocations of a node, with and
 // without the check of the disruption budget.
+// TestStateStore_StartingVersion tests that only a pending evaluation of the job itself
+// counts: not one of a job whose ID begins the same, or differs in upper and lower case.
+// A reader that waits is woken when the evaluation is complete.
+func TestStateStore_StartingVersion(t *testing.T) {
+	ci.Parallel(t)
+
+	s := testStateStore(t)
+	job, _ := disruptionTestJob(t, s, 100, 2, &structs.DisruptionBudget{MaxUnavailable: "1"})
+	index := uint64(200)
+	put := func(e *structs.Evaluation, jobID, status string) *structs.Evaluation {
+		t.Helper()
+		e = e.Copy()
+		e.JobID, e.Status = jobID, status
+		index++
+		must.NoError(t, s.UpsertEvals(structs.MsgTypeTestSetup, index, []*structs.Evaluation{e}))
+		return e
+	}
+	starting := func(ws memdb.WatchSet) bool {
+		t.Helper()
+		got, err := s.StartingVersion(ws, job, nil)
+		must.NoError(t, err)
+		return got != nil
+	}
+
+	put(mock.Eval(), job.ID+"-1", structs.EvalStatusPending)
+	put(mock.Eval(), strings.ToUpper(job.ID), structs.EvalStatusPending)
+	put(mock.Eval(), job.ID, structs.EvalStatusComplete)
+	put(mock.Eval(), job.ID, structs.EvalStatusBlocked)
+	ws := memdb.NewWatchSet()
+	must.False(t, starting(ws))
+	eval := put(mock.Eval(), job.ID, structs.EvalStatusPending)
+	must.False(t, ws.Watch(time.After(5*time.Second)), must.Sprint("not woken by the new evaluation"))
+
+	ws = memdb.NewWatchSet()
+	must.True(t, starting(ws))
+	put(eval, job.ID, structs.EvalStatusComplete)
+	must.False(t, ws.Watch(time.After(5*time.Second)), must.Sprint("not woken by the end of the evaluation"))
+	must.False(t, starting(nil))
+}
+
+// BenchmarkUpdateAllocsDesiredTransitionsInBudget_Evals marks 200 allocations of jobs
+// without a deployment, for which the evaluations are looked up. own are the complete
+// ones of each job, others those of jobs whose ID begins the same.
+func BenchmarkUpdateAllocsDesiredTransitionsInBudget_Evals(b *testing.B) {
+	for _, c := range []struct{ jobs, own, others int }{{1, 1, 0}, {1, 1, 20000}, {200, 1, 0}, {200, 20, 0}, {200, 1, 100}, {200, 1, 1000}} {
+		b.Run(fmt.Sprintf("%d jobs, %d own, %d others", c.jobs, c.own, c.others), func(b *testing.B) {
+			s := TestStateStore(b)
+			marks, unmark := make(map[string]*structs.DesiredTransition), make(map[string]*structs.DesiredTransition)
+			index := uint64(10)
+			for j := range c.jobs {
+				job := mock.Job()
+				job.ID = fmt.Sprintf("web%03d", j)
+				job.TaskGroups[0].Count = 200 / c.jobs
+				job.TaskGroups[0].Disruption = &structs.DisruptionBudget{MaxUnavailable: "100%"}
+				must.NoError(b, s.UpsertJob(structs.MsgTypeTestSetup, index+1, nil, job))
+				var allocs []*structs.Allocation
+				for i := range job.TaskGroups[0].Count {
+					a := mock.Alloc()
+					a.Job, a.JobID, a.Name = job, job.ID, structs.AllocName(job.ID, "web", uint(i))
+					a.ClientStatus = structs.AllocClientStatusRunning
+					a.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true)}
+					allocs = append(allocs, a)
+					marks[a.ID] = &structs.DesiredTransition{Migrate: pointer.Of(true)}
+					unmark[a.ID] = &structs.DesiredTransition{Migrate: pointer.Of(false)}
+				}
+				must.NoError(b, s.UpsertAllocs(structs.MsgTypeTestSetup, index+2, allocs))
+				var evals []*structs.Evaluation
+				for i := range c.own + c.others {
+					e := mock.Eval()
+					e.JobID, e.Status = job.ID, structs.EvalStatusComplete
+					if i >= c.own {
+						e.JobID = fmt.Sprintf("%s-%d", job.ID, i)
+					}
+					evals = append(evals, e)
+				}
+				index += 3
+				must.NoError(b, s.UpsertEvals(structs.MsgTypeTestSetup, index, evals))
+			}
+			for b.Loop() {
+				index++
+				must.NoError(b, s.UpdateAllocsDesiredTransitionsInBudget(structs.MsgTypeTestSetup, index, marks, nil))
+				b.StopTimer()
+				index++
+				must.NoError(b, s.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, index, unmark, nil))
+				b.StartTimer()
+			}
+		})
+	}
+}
+
 func BenchmarkUpdateAllocsDesiredTransitions(b *testing.B) {
 	for _, c := range []struct{ jobs, count int }{{1, 200}, {200, 10}, {20, 1000}} {
 		s := TestStateStore(b)
