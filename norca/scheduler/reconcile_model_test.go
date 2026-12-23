@@ -386,6 +386,9 @@ func (r *modelRun) event() string {
 	if r.rng.Intn(12) == 0 {
 		return r.preempt()
 	}
+	if r.rng.Intn(25) == 0 {
+		return r.stopAndStart()
+	}
 	switch r.rng.Intn(16) {
 	case 0, 1:
 		down := 0
@@ -534,8 +537,29 @@ func (r *modelRun) doneNow() map[string]bool {
 	return done
 }
 
-// checkMissing finds work of a batch job that nothing does any more: fewer names than the
-// count are done, live or failed. A name that is there more than once counts once.
+// stopAndStart stops the job and starts it again, sometimes with an evaluation between.
+func (r *modelRun) stopAndStart() string {
+	register := func(stop bool, trigger string) {
+		job := r.job().Copy()
+		r.version++
+		clear(r.done)
+		job.Stop = stop
+		if !stop {
+			job.TaskGroups[0].Count = 1 + r.rng.Intn(5)
+		}
+		must.NoError(r.t, r.h.State.UpsertJob(structs.MsgTypeTestSetup, r.h.NextIndex(), nil, job))
+		r.due(trigger)
+	}
+	register(true, structs.EvalTriggerJobDeregister)
+	if r.rng.Intn(2) == 0 {
+		r.process()
+	}
+	register(false, structs.EvalTriggerJobRegister)
+	return "stop and start"
+}
+
+// checkMissing finds work of a batch job that nothing does any more: an index below the count
+// is not done, live or failed.
 func (r *modelRun) checkMissing() {
 	names, count := r.doneNow(), r.job().TaskGroups[0].Count
 	for _, a := range r.allocs() {
@@ -543,8 +567,10 @@ func (r *modelRun) checkMissing() {
 			names[a.Name] = true
 		}
 	}
-	if len(names) < count {
-		r.fail("missing", "the work of %d of %d is done or goes on:%s", len(names), count, r.show())
+	for index := range count {
+		if name := structs.AllocName("job", "web", uint(index)); !names[name] {
+			r.fail("missing", "the work of %s is not done, and nobody does it:%s", name, r.show())
+		}
 	}
 }
 
@@ -685,6 +711,12 @@ func runModel(t *testing.T, kind string, seed int64) (r *modelRun) {
 			time.Sleep(time.Second)
 			at := len(r.steps)
 			event := r.event()
+			// Sometimes several things happen before an evaluation runs
+			for range r.rng.Intn(3) {
+				if more := r.event(); more != "" {
+					event += " + " + more
+				}
+			}
 			if event == "" {
 				continue
 			}

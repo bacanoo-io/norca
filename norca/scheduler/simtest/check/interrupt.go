@@ -46,13 +46,6 @@ func (c *Cluster) LiveOrGone(job *structs.Job, group string) []*structs.Allocati
 	return out
 }
 
-// WentWithout returns whether the allocation was stopped because its node or its room went,
-// and has no replacement.
-func WentWithout(a *structs.Allocation) bool {
-	return a.ServerTerminalStatus() && a.NextAllocation == "" && (a.ClientStatus == structs.AllocClientStatusLost ||
-		a.DesiredStatus == structs.AllocDesiredStatusEvict || a.DesiredDescription == "alloc is being migrated")
-}
-
 // PlaceHeld returns whether the group had another allocation that held a place and did not
 // run when this one went: its client was disconnected, or it had failed and waited for its
 // reschedule. It had no replacement yet, and was not stopped. The allocation itself counts
@@ -114,37 +107,25 @@ func succeeded(a *structs.Allocation) bool {
 	return true
 }
 
-// done returns how many allocations of the group are not live and need no
-// replacement: the work of a batch job that is done, and what failed as often
-// as the reschedule block of its version allows. One that gave up stays so in a
-// newer version with the same tasks, whatever that one allows, but not in a job that
-// was registered after a purge.
-func (c *Cluster) done(job *structs.Job, tg *structs.TaskGroup) (finished, gaveUp int) {
-	names := map[string]bool{} // work that was done twice counts once
-	for _, a := range c.Allocs {
-		if a.Namespace != job.Namespace || a.JobID != job.ID || a.TaskGroup != tg.Name {
-			continue
-		}
+// gaveUp returns the names of the allocations of the group that are not live and need no
+// replacement, because they failed as often as the reschedule block of their version
+// allows. One that gave up stays so in a newer version with the same tasks, whatever that one
+// allows, but not in a job that was registered after a purge.
+func (c *Cluster) gaveUp(job *structs.Job, tg *structs.TaskGroup) map[string]bool {
+	names := map[string]bool{}
+	for _, a := range c.LiveOrGone(job, tg.Name) {
 		if a.Job.CreateIndex < job.CreateIndex {
 			continue
 		}
-		same := sameVersion(a, job)
 		old := groupOf(a.Job, tg.Name)
-		if !same && (old == nil || !reflect.DeepEqual(old.Tasks, tg.Tasks)) {
+		if !sameVersion(a, job) && (old == nil || !reflect.DeepEqual(old.Tasks, tg.Tasks)) {
 			continue
 		}
-		switch {
-		case succeeded(a):
-			if !same || names[a.Name] {
-				continue
-			}
+		if a.ClientStatus == "failed" && a.DesiredStatus == "run" && a.NextAllocation == "" && !old.ReschedulePolicy.Unlimited {
 			names[a.Name] = true
-			finished++
-		case a.ClientStatus == "failed" && a.DesiredStatus == "run" && a.NextAllocation == "" && !old.ReschedulePolicy.Unlimited:
-			gaveUp++
 		}
 	}
-	return finished, gaveUp
+	return names
 }
 
 // heldUntil returns until when no other allocation may take the place of a lost
@@ -162,16 +143,18 @@ func (c *Cluster) heldUntil(a *structs.Allocation) time.Time {
 	return lost.Add(*tg.StopAfterClientDisconnect + kill)
 }
 
-// Places checks the new allocations of one plan of a service or batch job: a
-// group gets none when the allocations that are known to run, those that did
-// their work and the places that are held for a client that may still run a lost
-// one are the count already. One that takes the place of another in the same plan
-// is no more than before. What a batch job finished above the count has no place when
-// all the new ones replace an allocation below it, whose work is not done, or one that
-// had its place until now, unless it has the place of an index that gave up.
+// Places checks the new allocations of one plan of a service or batch job. A group of a service
+// job gets none when the allocations that are known to run and the places that are held for a
+// client that may still run a lost one are the count already. One that takes the place of
+// another in the same plan is no more than before. In a batch job each index is a piece of
+// work of its own: a new allocation has one below the count that is not done, that no other
+// one runs, and that is not held.
 func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation {
 	if job == nil || job.Stop || perNode(job) {
 		return nil
+	}
+	if job.Type == "batch" {
+		return batchPlaces(before, after, job, now)
 	}
 	had := before.ids()
 	// One evaluation comes for several that were lost within a second
@@ -180,7 +163,7 @@ func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation
 		holds[a.ID] = a.NextAllocation == "" && after.heldUntil(a).After(now.Add(time.Second))
 	}
 	// A name has one place, however many of its allocations were lost, and none is held
-	// for a name that runs or whose work is done
+	// for a name that runs
 	count := func(c *Cluster, tg *structs.TaskGroup) (placed, running, held int) {
 		runs, waits := map[string]bool{}, map[string]bool{}
 		for _, a := range c.Allocs {
@@ -194,8 +177,6 @@ func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation
 			failed := c == before && a.ClientStatus == "failed" && a.DesiredStatus == "run" && a.NextAllocation == ""
 			if Live(a) && a.ClientStatus != "unknown" || failed {
 				running++
-				runs[a.Name] = true
-			} else if sameVersion(a, job) && succeeded(a) {
 				runs[a.Name] = true
 			} else if holds[a.ID] && int(a.Index()) < tg.Count {
 				waits[a.Name] = true
@@ -212,48 +193,53 @@ func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation
 	for _, tg := range job.TaskGroups {
 		_, ran, waited := count(before, tg)
 		placed, running, held := count(after, tg)
-		finished, _ := after.done(job, tg)
-		if placed == after.replacedBelow(before, job, tg)+after.replacedAbove(before, job, tg) {
-			finished -= max(0, after.finishedAbove(job, tg)-after.gaveUpBelow(job, tg))
-		}
-		if placed > 0 && running+finished+held > tg.Count && (held == 0 || running+held > ran+waited) {
+		if placed > 0 && running+held > tg.Count && (held == 0 || running+held > ran+waited) {
 			out = append(out, Violation{Rule: RuleCount, Check: "places", Namespace: job.Namespace, Job: job.ID, Group: tg.Name,
-				Detail: fmt.Sprintf("%d placed, now %d run, %d finished and %d places are held, the count is %d", placed, running, finished, held, tg.Count)})
+				Detail: fmt.Sprintf("%d placed, now %d run and %d places are held, the count is %d", placed, running, held, tg.Count)})
 		}
 	}
 	return out
 }
 
-// gaveUpBelow returns how many indexes below the count gave their place to a higher one that
-// ended: an allocation of the index failed and was stopped as one too many, and no
-// allocation above the count goes on in its place.
-func (c *Cluster) gaveUpBelow(job *structs.Job, tg *structs.TaskGroup) int {
-	names, above := map[string]bool{}, 0
-	for _, a := range c.LiveOf(job.Namespace, job.ID, tg.Name) {
-		if int(a.Index()) >= tg.Count && a.ClientStatus != "unknown" {
-			above++
+// batchPlaces is Places for a batch job.
+func batchPlaces(before, after *Cluster, job *structs.Job, now time.Time) []Violation {
+	had := before.ids()
+	var out []Violation
+	for _, tg := range job.TaskGroups {
+		running, done, held, ran := map[string]int{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+		for _, a := range before.LiveOf(job.Namespace, job.ID, tg.Name) {
+			ran[a.Name] = ran[a.Name] || a.ClientStatus != "unknown"
+		}
+		group := after.LiveOrGone(job, tg.Name)
+		for _, a := range group {
+			if Live(a) && a.ClientStatus != "unknown" {
+				running[a.Name]++
+			}
+			done[a.Name] = done[a.Name] || sameVersion(a, job) && succeeded(a)
+			held[a.Name] = held[a.Name] || a.NextAllocation == "" && after.heldUntil(a).After(now.Add(time.Second))
+		}
+		for _, a := range group {
+			if had[a.ID] {
+				continue
+			}
+			why := ""
+			switch {
+			case int(a.Index()) >= tg.Count:
+				why = fmt.Sprintf("the count is %d", tg.Count)
+			case done[a.Name]:
+				why = "its work is done"
+			case running[a.Name] > 1:
+				why = "another one runs"
+			case held[a.Name] && !ran[a.Name]:
+				why = "a client may still run a lost one"
+			default:
+				continue
+			}
+			out = append(out, Violation{Rule: RuleCount, Check: "places", Namespace: job.Namespace, Job: job.ID, Group: tg.Name,
+				Alloc: a.Name, Detail: "it is placed, but " + why})
 		}
 	}
-	for _, a := range c.Allocs {
-		if a.Namespace == job.Namespace && a.JobID == job.ID && a.TaskGroup == tg.Name && sameVersion(a, job) &&
-			int(a.Index()) < tg.Count && a.ClientStatus == "failed" && a.DesiredStatus == "stop" && a.NextAllocation == "" {
-			names[a.Name] = true
-		}
-	}
-	return max(0, len(names)-above)
-}
-
-// finishedAbove returns how many indexes that the count does not have any more did their
-// work in a batch group.
-func (c *Cluster) finishedAbove(job *structs.Job, tg *structs.TaskGroup) int {
-	names := map[string]bool{}
-	for _, a := range c.Allocs {
-		if a.Namespace == job.Namespace && a.JobID == job.ID && a.TaskGroup == tg.Name &&
-			sameVersion(a, job) && succeeded(a) && int(a.Index()) >= tg.Count {
-			names[a.Name] = true
-		}
-	}
-	return len(names)
+	return out
 }
 
 // ids returns the IDs of the allocations.
@@ -263,49 +249,6 @@ func (c *Cluster) ids() map[string]bool {
 		ids[a.ID] = true
 	}
 	return ids
-}
-
-// replacedAbove returns how many allocations of the group that before does not have replace
-// one with an index that the count does not have any more, which had a place before: it was
-// live, or had failed and was not stopped.
-func (c *Cluster) replacedAbove(before *Cluster, job *structs.Job, tg *structs.TaskGroup) int {
-	had, placed := before.ids(), map[string]bool{}
-	for _, a := range before.Allocs {
-		failed := a.ClientStatus == "failed" && a.DesiredStatus == "run" && a.NextAllocation == ""
-		placed[a.ID] = (Live(a) || failed) && int(a.Index()) >= tg.Count
-	}
-	n := 0
-	for _, a := range c.LiveOrGone(job, tg.Name) {
-		if !had[a.ID] && placed[a.PreviousAllocation] {
-			n++
-		}
-	}
-	return n
-}
-
-// replacedBelow returns how many allocations of the group that before does not have take the
-// place of one with an index below the count: they name it, or it went before, when no node
-// had room for another. What failed and was stopped as one too many has no place to take.
-func (c *Cluster) replacedBelow(before *Cluster, job *structs.Job, tg *structs.TaskGroup) int {
-	had := before.ids()
-	mine := make([]*structs.Allocation, 0)
-	went := make(map[string]bool)
-	for _, a := range c.Allocs {
-		if a.Namespace != job.Namespace || a.JobID != job.ID || a.TaskGroup != tg.Name || int(a.Index()) >= tg.Count {
-			continue
-		}
-		mine = append(mine, a)
-		if had[a.ID] && WentWithout(a) {
-			went[a.Name] = true
-		}
-	}
-	n := 0
-	for _, a := range mine {
-		if !had[a.ID] && (a.PreviousAllocation != "" || went[a.Name]) {
-			n++
-		}
-	}
-	return n
 }
 
 // Replacements checks the time of each replacement: a lost allocation is not

@@ -125,9 +125,9 @@ func Updates(before, after *Cluster, job *structs.Job) []Violation {
 // once more on this very state. Then
 //
 //   - each group has its count, with the names 0 to count-1, each once, all of
-//     the current version of the job. A higher index may stay for a lower one that
-//     failed or was preempted, or that had no room before the count went down. No name
-//     of a batch job is live whose work is done;
+//     the current version of the job. In a service job a higher index may stay for a lower
+//     one that failed and was stopped. Each name of a batch job is live, or its work is
+//     done, or it gave up;
 //   - what is missing is missing for a reason: no node can take it without
 //     stopping something, and a blocked evaluation waits for the room;
 //   - a system job is on every node that offers itself, or a blocked evaluation
@@ -272,27 +272,29 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 		}
 	}
 
-	// A new allocation takes the lowest free index. When a higher one was free too, that
-	// one is missing in place of the index that was left out. An index that was left out,
-	// got an allocation, and lost it again is left out still.
-	excused, unplaced, filled := 0, 0, 0
+	// In a service job an index above the count may have the place of one that failed
+	excused := 0
 	for index := range tg.Count {
-		switch leftOut, waits, was := c.leftOut(job, tg, index); {
-		case names[index] > 0 && was:
-			filled++
-		case names[index] == 0 && (leftOut || waits && was):
+		if names[index] == 0 && job.Type != "batch" && c.stoppedAfterFailure(job, tg, index) {
 			excused++
-		case names[index] == 0 && waits:
-			unplaced++
 		}
 	}
-	excused += min(unplaced, filled)
+	above = slices.DeleteFunc(above, func(a *structs.Allocation) bool { return a.ClientStatus == "unknown" })
 	for _, a := range above[min(excused, len(above)):] {
 		add("index", "%s is live, the count is %d", a.Name, tg.Count)
 	}
 
-	finished, gaveUp := c.done(job, tg)
-	if missing := tg.Count - len(live) - finished - gaveUp; missing > 0 {
+	gaveUp := c.gaveUp(job, tg)
+	missing := tg.Count - len(live) - len(gaveUp)
+	if job.Type == "batch" {
+		missing = 0
+		for index := range tg.Count {
+			if name := structs.AllocName(job.ID, tg.Name, uint(index)); names[index] == 0 && !done[name] && !gaveUp[name] {
+				missing++
+			}
+		}
+	}
+	if missing > 0 {
 		if !c.blockedFor(job, nil) {
 			add("forgotten", "%d of %d allocations are missing and no evaluation waits", missing, tg.Count)
 		}
@@ -319,37 +321,16 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 	return out
 }
 
-// leftOut returns whether an index of the group may be missing while a higher one
-// is live: its last allocation failed and was stopped as one too many, it did its work
-// in an older version of a batch job, or it was lost, preempted or had to migrate before the job
-// changed, when nothing could replace it. Or it had none when the job changed. One that was
-// preempted may be missing also when the count went down first: its place is empty already
-// when the job is evaluated, and what runs does not stop for it. waits is
-// whether the last allocation went in this way and has no replacement, and was
-// whether the index was missing in this way before it got its last allocation.
-func (c *Cluster) leftOut(job *structs.Job, tg *structs.TaskGroup, index int) (leftOut, waits, was bool) {
+// stoppedAfterFailure returns whether the last allocation of the index failed and was stopped
+// as one too many. It has given its place away.
+func (c *Cluster) stoppedAfterFailure(job *structs.Job, tg *structs.TaskGroup, index int) bool {
 	var last *structs.Allocation
-	never := c.Stopped[job.Namespace+"/"+structs.AllocName(job.ID, tg.Name, uint(index))]
-	was = never
-	for _, a := range c.Allocs {
-		if a.Namespace == job.Namespace && a.JobID == job.ID && a.TaskGroup == tg.Name && int(a.Index()) == index {
-			was = was || c.Stopped[a.ID]
-			if last == nil || a.CreateIndex > last.CreateIndex {
-				last, a = a, last
-			}
-			// What finished in an older version, or was preempted, gets another one only when
-			// there is room, and what failed and was stopped as one too many when one is missing
-			was = was || a != nil && a.NextAllocation == "" && (a.ClientStatus == "complete" && a.DesiredStatus == "run" && !sameVersion(a, job) ||
-				a.ClientStatus == "failed" || a.DesiredStatus == structs.AllocDesiredStatusEvict)
+	for _, a := range c.LiveOrGone(job, tg.Name) {
+		if int(a.Index()) == index && (last == nil || a.CreateIndex > last.CreateIndex) {
+			last = a
 		}
 	}
-	if last == nil {
-		return never, false, was
-	}
-	waits = WentWithout(last)
-	leftOut = last.ClientStatus == "failed" || last.ClientStatus == "complete" && !sameVersion(last, job) || c.Stopped[last.ID] ||
-		waits && last.DesiredStatus == structs.AllocDesiredStatusEvict
-	return leftOut, waits, was
+	return last != nil && last.ClientStatus == "failed" && last.DesiredStatus == "stop"
 }
 
 func (c *Cluster) settledSystem(job *structs.Job, tg *structs.TaskGroup) []Violation {

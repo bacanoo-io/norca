@@ -443,14 +443,22 @@ func TestSettled(t *testing.T) {
 		block(w)
 		w.Evals[0].FailedTGAllocs = map[string]*structs.AllocMetric{"g": {ConstraintFiltered: map[string]int{reason + " {app=db}": 1}}}
 	}
-	moved := func(w *world) {
-		w.a1.Name = "web.g[2]"
-		for i, id := range []string{"before a0", "before a1"} {
-			a := w.a0.Copy()
-			a.ID, a.Name, a.CreateIndex = id, fmt.Sprintf("web.g[%d]", i), 0
-			a.DesiredStatus, a.ClientStatus, a.DesiredDescription = "stop", "complete", "alloc is being migrated"
-			w.Allocs = append(w.Allocs, a)
+	// web.g[0] and web.g[1] are gone, and web.g[0] and web.g[2] run
+	moved := func(client, desired string) func(w *world) {
+		return func(w *world) {
+			w.a1.Name = "web.g[2]"
+			for i, id := range []string{"before a0", "before a1"} {
+				a := w.a0.Copy()
+				a.ID, a.Name, a.CreateIndex = id, fmt.Sprintf("web.g[%d]", i), 0
+				a.DesiredStatus, a.ClientStatus = desired, client
+				w.Allocs = append(w.Allocs, a)
+			}
 		}
+	}
+	batch := func(j *simtest.JobSpec) { plain(j); j.Type = "batch" }
+	finish := func(a *structs.Allocation) {
+		a.ClientStatus = "complete"
+		a.TaskStates = map[string]*structs.TaskState{"main": {State: "dead", Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated)}}}
 	}
 	runDeliberate(t, []deliberate{
 		{name: "correct"},
@@ -466,43 +474,15 @@ func TestSettled(t *testing.T) {
 		}},
 		{name: "too many", wrong: func(w *world) { w.job.TaskGroups[0].Count = 1 }, want: []string{"P9/index", "P9/over"}},
 		{name: "index too high", wrong: func(w *world) { w.a1.Name = "web.g[2]" }, want: []string{"P9/index"}},
-		// web.g[0] and web.g[1] were preempted, and web.g[2] runs on
-		{name: "missing index preempted", wrong: func(w *world) {
-			moved(w)
-			for _, a := range w.Allocs[2:] {
-				a.DesiredStatus, a.DesiredDescription = "evict", ""
-			}
-		}},
-		// web.g[0] was preempted and placed when there was room, and web.g[1] had to migrate
-		{name: "missing index after a preemption", wrong: func(w *world) {
-			moved(w)
-			w.a0.CreateIndex = 5
-			w.Allocs[2].DesiredStatus, w.Allocs[2].DesiredDescription = "evict", ""
-		}},
-		// web.g[1] had to migrate, and web.g[0] was placed
-		{name: "missing index moved", wrong: func(w *world) { moved(w); w.Stopped = map[string]bool{"before a0": true} }},
-		{name: "missing index is new", wrong: moved, want: []string{"P9/index"}},
-		// web.g[0] was missing before, was placed when there was room, and had to migrate again
-		{name: "missing index twice", wrong: func(w *world) {
-			moved(w)
-			w.a0.CreateIndex, w.a0.DesiredStatus, w.a0.ClientStatus = 5, "stop", "complete"
-			w.a0.DesiredDescription = "alloc is being migrated"
-			w.store(100, 100, 100, 1)
-			w.n0.SchedulingEligibility = "ineligible"
-			full(w)
-			block(w)
-			w.Stopped = map[string]bool{"before a0": true}
-		}},
-		// web.g[0] had done its work in the version before, and was placed when there was room
-		{name: "missing index after finished work", wrong: func(w *world) {
-			moved(w)
-			for _, a := range w.Allocs {
-				if a.ID == "before a0" {
-					old(w, a)
-					a.DesiredStatus, a.DesiredDescription = "run", ""
-				}
-			}
-		}},
+		{name: "missing index failed", wrong: moved("failed", "stop")},
+		{name: "missing index preempted", wrong: moved("complete", "evict"), want: []string{"P9/index"}},
+		{name: "missing index moved", wrong: moved("complete", "stop"), want: []string{"P9/index"}},
+		{name: "missing index lost", wrong: moved("lost", "stop"), want: []string{"P9/index"}},
+		{name: "missing index failed, batch", job: batch, wrong: moved("failed", "stop"), want: []string{"P9/forgotten", "P9/index", "P9/unplaced"}},
+		{name: "batch, one is done", job: batch, wrong: func(w *world) { finish(w.a1) }},
+		// web.g[2] did its work, and web.g[1] never had an allocation
+		{name: "batch, one above the count is done", job: batch, wrong: func(w *world) { w.a1.Name = "web.g[2]"; finish(w.a1) },
+			want: []string{"P9/forgotten", "P9/unplaced"}},
 		{name: "name twice", wrong: func(w *world) { w.a1.Name = w.a0.Name }, want: []string{"P9/names"}},
 		{name: "old version", wrong: func(w *world) { old(w, w.a0) }, want: []string{"P9/outdated"}},
 		{name: "node down", wrong: func(w *world) { w.n0.Status = "down" }, want: []string{"P9/node"}},

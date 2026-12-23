@@ -118,11 +118,6 @@ type Cluster struct {
 	// noted it: the state may have it wrong.
 	Lost map[string]Moment
 
-	// Stopped holds the IDs of the allocations that were lost or had to migrate and
-	// had no replacement when their job changed, and namespace/name of the indexes
-	// that never had an allocation then. The caller noted it.
-	Stopped map[string]bool
-
 	// Region is the region of the servers.
 	Region string
 }
