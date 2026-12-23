@@ -727,6 +727,7 @@ func (iter *BinPackIterator) Reset() {
 type JobAntiAffinityIterator struct {
 	ctx          Context
 	source       RankIterator
+	namespace    string
 	jobID        string
 	taskGroup    string
 	desiredCount int
@@ -744,6 +745,7 @@ func NewJobAntiAffinityIterator(ctx Context, source RankIterator, jobID string) 
 }
 
 func (iter *JobAntiAffinityIterator) SetJob(job *structs.Job) {
+	iter.namespace = job.Namespace
 	iter.jobID = job.ID
 }
 
@@ -769,7 +771,7 @@ func (iter *JobAntiAffinityIterator) Next() *RankedNode {
 		// Determine the number of collisions
 		collisions := 0
 		for _, alloc := range proposed {
-			if alloc.JobID == iter.jobID && alloc.TaskGroup == iter.taskGroup {
+			if alloc.Namespace == iter.namespace && alloc.JobID == iter.jobID && alloc.TaskGroup == iter.taskGroup {
 				collisions += 1
 			}
 		}

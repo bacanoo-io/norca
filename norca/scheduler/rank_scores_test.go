@@ -282,7 +282,6 @@ func TestJobAntiAffinity_Table(t *testing.T) {
 // on one of the four: (binpack + 1) / 2 there, binpack / 2 elsewhere.
 func TestJobAntiAffinity_Namespace(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR2-003")
 
 	c := newScoreCluster(t, 1, 20, func(i int, n *structs.Node) {
 		if i < 4 {

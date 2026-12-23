@@ -2023,11 +2023,13 @@ func TestJobAntiAffinity_PlannedAlloc(t *testing.T) {
 	plan.NodeAllocation[nodes[0].Node.ID] = []*structs.Allocation{
 		{
 			ID:        uuid.Generate(),
+			Namespace: job.Namespace,
 			JobID:     "foo",
 			TaskGroup: tg.Name,
 		},
 		{
 			ID:        uuid.Generate(),
+			Namespace: job.Namespace,
 			JobID:     "foo",
 			TaskGroup: tg.Name,
 		},
@@ -2140,11 +2142,13 @@ func TestScoreNormalizationIterator(t *testing.T) {
 	plan.NodeAllocation[nodes[0].Node.ID] = []*structs.Allocation{
 		{
 			ID:        uuid.Generate(),
+			Namespace: job.Namespace,
 			JobID:     "foo",
 			TaskGroup: tg.Name,
 		},
 		{
 			ID:        uuid.Generate(),
+			Namespace: job.Namespace,
 			JobID:     "foo",
 			TaskGroup: tg.Name,
 		},
