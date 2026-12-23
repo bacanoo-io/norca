@@ -548,18 +548,17 @@ type selection struct {
 	// refusedForNow says that the node was filtered out for something that ends without a
 	// change of the node.
 	refusedForNow bool
-}
 
-// waits returns whether the node may take the allocation later, without a change of the
-// node itself. Otherwise the node is filtered out: it is not one for the group.
-func (sel *selection) waits() bool {
-	return sel.option == nil && (sel.metrics.NodesFiltered == 0 || sel.refusedForNow)
+	// waits says that the node may take the allocation later, without a change of the node
+	// itself. Otherwise, without an option, the node is filtered out: it is not one for the
+	// group. The metrics cannot tell it later, as they become those of the whole group.
+	waits bool
 }
 
 // changesNothing returns whether an update leaves its node as it is: the new version has no
 // place, and the older one stays, or was stopped before.
 func (sel *selection) changesNothing() bool {
-	return sel.waits() || sel.option == nil && sel.Alloc.ServerTerminalStatus()
+	return sel.waits || sel.option == nil && sel.Alloc.ServerTerminalStatus()
 }
 
 // classOfGroup is a computed node class for a task group.
@@ -608,7 +607,7 @@ func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits u
 		for i := range onNode {
 			sel := &onNode[i]
 			s.record(sel, node, &selects)
-			if sel.waits() && i >= len(w.place) {
+			if sel.waits && i >= len(w.place) {
 				waiting = append(waiting, sel.allocTuple)
 			}
 		}
@@ -643,7 +642,7 @@ func (s *SystemScheduler) placeOnNode(node *structs.Node, w *nodeWork, limits up
 		}
 		s.stopForUpdate(old)
 		sel := s.selectOn(node, old)
-		if sel.waits() {
+		if sel.waits {
 			// The one of the older version stays, and the next update may be made
 			s.plan.WithdrawStoppedAlloc(old.Alloc, allocUpdating)
 		}
@@ -673,7 +672,7 @@ func (s *SystemScheduler) placeTogether(node *structs.Node, w *nodeWork, limits 
 	for _, old := range updates {
 		sel := s.selectOn(node, old)
 		// One that changes nothing leaves its place to one that is held back
-		if sel.waits() || sel.changesNothing() && len(held) > 0 {
+		if sel.waits || sel.changesNothing() && len(held) > 0 {
 			for _, old := range updates {
 				limits.giveBack(old.TaskGroup.Name)
 			}
@@ -714,6 +713,7 @@ func (s *SystemScheduler) selectOn(node *structs.Node, missing allocTuple) selec
 		} else if sel.metrics.ConstraintFiltered[filteredByClass] > 0 {
 			_, sel.refusedForNow = s.refusedClasses[class]
 		}
+		sel.waits = sel.metrics.NodesFiltered == 0 || sel.refusedForNow
 		return sel
 	}
 
@@ -785,7 +785,7 @@ func (s *SystemScheduler) record(sel *selection, node *structs.Node, selects *se
 	case sel.option != nil:
 		selects.placed(tgName)
 
-	case !sel.waits():
+	case !sel.waits:
 		// The node does not meet the constraints. Filtered nodes are not reported to
 		// users, just omitted from the job status, unless the group runs nowhere
 		// (reportFiltered).
@@ -871,7 +871,7 @@ func (s *SystemScheduler) annotate(desired map[string]*structs.DesiredUpdates, s
 		if sel.option == nil {
 			// Decrement the desired placements when the node does not meet the
 			// constraints
-			if !sel.waits() {
+			if !sel.waits {
 				countFiltered(s.plan.Annotations, sel.allocTuple)
 			}
 			continue

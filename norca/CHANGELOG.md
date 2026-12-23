@@ -1054,6 +1054,8 @@ BUG FIXES:
 
 * scheduler: The new version of a sysbatch job that waits for room on a node still waits for it when the allocation of the older version is stopped there with `norca alloc stop`.
 
+* scheduler: `norca job plan` of a system job counts every node on which the allocation has to wait. Before, one was missing when some nodes had no room and a `separate` or `colocate` rule, or a CSI volume, refused others.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
