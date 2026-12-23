@@ -339,23 +339,7 @@ func (m *mix) settled() bool {
 	old := slices.ContainsFunc(m.allocs(), func(a *structs.Allocation) bool {
 		return !a.TerminalStatus() && a.Job.Version != m.current().Version
 	})
-	return (!running || m.placeTaken()) && !before && !old && m.healthy() == m.current().TaskGroups[0].Count
-}
-
-// placeTaken returns whether an allocation that a scale up added took a place of the
-// deployment: one of the group was lost before its update, and the count went down again.
-// The deployment then has a place less to fill than it waits for, and runs until its
-// progress deadline. Known, and only looked over in this state.
-func (m *mix) placeTaken() bool {
-	d, err := m.h.State.LatestDeploymentByJobID(nil, m.job.Namespace, m.job.ID)
-	must.NoError(m.t, err)
-	added := 0
-	for _, a := range m.allocs() {
-		if !a.TerminalStatus() && a.DeploymentID != d.ID {
-			added++
-		}
-	}
-	return m.opts.scale && added > d.TaskGroups[m.current().TaskGroups[0].Name].ScaleAdded
+	return !running && !before && !old && m.healthy() == m.current().TaskGroups[0].Count
 }
 
 // state describes the job for a failure.
