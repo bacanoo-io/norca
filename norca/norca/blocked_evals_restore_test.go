@@ -269,6 +269,30 @@ func TestBlockedEvals_ChangedBeforeRestore(t *testing.T) {
 			other:  func(w *waitServer) { priority(w, 71) },
 			change: func(w *waitServer) { priority(w, 20) },
 		},
+		"slower node for a quota on cores": {
+			waiting: func(w *waitServer) *structs.Job {
+				node(w, func(n *structs.Node) { cores(n, 3000) })
+				filler := affJob("filler")
+				filler.ID = "filler"
+				w.register(filler)
+				w.placed(filler)
+				w.setQuota("team", 5000)
+				job := cpuJob("web", "team", 0)
+				job.TaskGroups[0].Tasks[0].Resources.Cores = 3
+				return job
+			},
+			other: func(w *waitServer) {
+				done := affLiveAllocs(w.t, w.s, &structs.Job{ID: "filler", Namespace: structs.DefaultNamespace})[0].Copy()
+				done.ClientStatus = structs.AllocClientStatusComplete
+				w.apply(structs.AllocClientUpdateRequestType, &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{done}})
+			},
+			change: func(w *waitServer) {
+				n := mock.Node()
+				cores(n, 1200)
+				must.NoError(w.t, n.ComputeClass())
+				w.apply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: n})
+			},
+		},
 		"memory_max": {
 			waiting: func(w *waitServer) *structs.Job {
 				oversubscription(w, true)

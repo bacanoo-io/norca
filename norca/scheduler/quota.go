@@ -17,6 +17,10 @@ type quotaStateReader interface {
 	NamespaceByName(ws memdb.WatchSet, name string) (*structs.Namespace, error)
 }
 
+// FilterConstraintQuotaExhausted is the reason for a node on which the reserved cores of a
+// group are more than its quota has left.
+const FilterConstraintQuotaExhausted = "quota exhausted"
+
 // QuotaIterator is a FeasibleIterator that filters out placements that would
 // make the quota of the job's namespace exceed its limit in this region. The
 // usage it checks against is the usage in the scheduler's state snapshot plus
@@ -189,7 +193,7 @@ func (iter *QuotaIterator) Next() *structs.Node {
 		if len(dims) == 0 {
 			return option
 		}
-		iter.ctx.Metrics().FilterNode(option, "quota exhausted")
+		iter.ctx.Metrics().FilterNode(option, FilterConstraintQuotaExhausted)
 		iter.markExhausted(dims)
 	}
 }

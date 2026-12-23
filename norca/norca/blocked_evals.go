@@ -11,6 +11,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-metrics"
 )
@@ -361,6 +362,7 @@ func latestEvalIndex(eval *structs.Evaluation) uint64 {
 func (b *BlockedEvals) missedUnblock(eval *structs.Evaluation, concerns func(id string) bool) bool {
 	// The evaluation is blocked because it has hit a quota limit not class
 	// eligibility. One that waits for a node as well is looked at for both.
+	indexes := b.unblockIndexes
 	if quota := eval.QuotaLimitReached; quota != "" {
 		if eval.SnapshotIndex < b.quotaIndexes[quota] && (concerns == nil || concerns(quota)) {
 			// The evaluation was processed before the quota specification was
@@ -368,12 +370,16 @@ func (b *BlockedEvals) missedUnblock(eval *structs.Evaluation, concerns func(id 
 			return true
 		}
 		if !waitsForNode(eval) {
-			return false
+			if !quotaDependsOnNode(eval) {
+				return false
+			}
+			// Another node can help, room on those it had cannot.
+			indexes = b.nodeIndexes
 		}
 	}
 
 	var max uint64 = 0
-	for id, index := range b.unblockIndexes {
+	for id, index := range indexes {
 		if concerns != nil && eval.SnapshotIndex < index && !concerns(id) {
 			index = 0
 		}
@@ -416,6 +422,17 @@ func (b *BlockedEvals) missedUnblock(eval *structs.Evaluation, concerns func(id 
 func waitsForNode(eval *structs.Evaluation) bool {
 	for _, metric := range eval.FailedTGAllocs {
 		if metric != nil && groupWaitsForNode(metric) {
+			return true
+		}
+	}
+	return false
+}
+
+// quotaDependsOnNode reports whether the quota of the evaluation can have room for a task
+// group on another node: reserved cores count in it with the MHz they have on the node.
+func quotaDependsOnNode(eval *structs.Evaluation) bool {
+	for _, metric := range eval.FailedTGAllocs {
+		if metric != nil && metric.ConstraintFiltered[scheduler.FilterConstraintQuotaExhausted] > 0 {
 			return true
 		}
 	}

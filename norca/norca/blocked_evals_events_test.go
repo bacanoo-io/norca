@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -14,6 +15,13 @@ import (
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
 )
+
+// cores gives the node 4 cores of the MHz.
+func cores(n *structs.Node, mhz int64) {
+	r := *n.NodeResources
+	r.Cpu = structs.NodeCpuResources{CpuShares: 4 * mhz, TotalCpuCores: 4, ReservableCpuCores: []uint16{0, 1, 2, 3}}
+	n.NodeResources, n.ReservedResources = &r, nil
+}
 
 // Each event that makes room for a job that waits wakes its evaluation: while it is
 // tracked, and when the event comes after the snapshot of an evaluation that is
@@ -100,6 +108,22 @@ func TestBlockedEvals_Events(t *testing.T) {
 		policy(w, structs.NetworkPolicyEnforcementRequired)
 		return affJob("web")
 	}
+	// fast makes the node one of 3000 MHz for each core, and returns a job of 3 cores with
+	// a quota of 5000 MHz. On a node of 1200 MHz the quota has room for it.
+	fast := func(w *waitServer) *structs.Job {
+		node(w, func(n *structs.Node) { cores(n, 3000) })
+		w.setQuota("team", 5000)
+		job := cpuJob("web", "team", 0)
+		job.TaskGroups[0].Tasks[0].Resources.Cores = 3
+		return job
+	}
+	slow := func(w *waitServer) {
+		n := mock.Node()
+		n.Name = "slow"
+		cores(n, 1200)
+		must.NoError(w.t, n.ComputeClass())
+		w.apply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: n})
+	}
 	var controller *structs.Node
 
 	for _, tc := range []struct {
@@ -114,6 +138,14 @@ func TestBlockedEvals_Events(t *testing.T) {
 				mhz(n, 20000)
 				w.apply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: n})
 			}},
+		{name: "slower node for a quota on cores", waiting: fast, event: slow},
+		{name: "slower node for a quota on cores, constraint on a name",
+			waiting: func(w *waitServer) *structs.Job {
+				job := fast(w)
+				job.Constraints = append(job.Constraints, &structs.Constraint{LTarget: "${node.unique.name}", RTarget: "other", Operand: "!="})
+				return job
+			},
+			event: slow},
 		{name: "larger node of the same class",
 			waiting: func(*waitServer) *structs.Job { return sized("web", 9000) },
 			event:   func(w *waitServer) { node(w, func(n *structs.Node) { mhz(n, 20000) }) }},
@@ -368,4 +400,37 @@ func TestBlockedEvals_OtherQuotaMeanwhile(t *testing.T) {
 	blocked.Block(eval)
 	must.Eq(t, 1, blocked.Stats().TotalBlocked)
 	must.Zero(t, broker.Stats().TotalReady)
+}
+
+// A quota has no room for the cores of a group on the nodes there are. While the scheduler
+// has the evaluation, only another node can change that, or the quota itself.
+func TestBlockedEvals_CoresOverQuotaMeanwhile(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name   string
+		change func(*BlockedEvals)
+		again  bool
+	}{
+		{"new class", func(b *BlockedEvals) { b.Unblock("v1:2", 1000) }, true},
+		{"node of the class", func(b *BlockedEvals) { b.Unblock("v1:1", 1000) }, true},
+		{"its quota", func(b *BlockedEvals) { b.UnblockQuota("q", 1000) }, true},
+		{"end of an allocation", func(b *BlockedEvals) { b.UnblockClassAndQuota("v1:1", "", 1000) }, false},
+		{"end of an allocation, new class", func(b *BlockedEvals) { b.UnblockClassAndQuota("v1:2", "other", 1000) }, false},
+		{"another quota", func(b *BlockedEvals) { b.UnblockQuota("other", 1000) }, false},
+	} {
+		for _, escaped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, escaped %v", tc.name, escaped), func(t *testing.T) {
+				blocked, broker := testBlockedEvals(t)
+				tc.change(blocked)
+				eval := mock.BlockedEval()
+				eval.EscapedComputedClass, eval.SnapshotIndex, eval.QuotaLimitReached = escaped, 999, "q"
+				eval.ClassEligibility = map[string]bool{"v1:1": true}
+				eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {QuotaExhausted: []string{"cpu exhausted (9000 > 5000)"},
+					NodesFiltered: 1, ConstraintFiltered: map[string]int{"quota exhausted": 1}}}
+				blocked.Block(eval)
+				must.Eq(t, tc.again, broker.Stats().TotalReady == 1)
+				must.Eq(t, !tc.again, blocked.Stats().TotalBlocked == 1)
+			})
+		}
+	}
 }

@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A job with reserved cores that its quota does not take on the nodes there are is placed when a slower node comes while the scheduler works on the job, or around a change of the leader. Before, it could wait until something else changed.
+
 * scheduler: The evaluation with the highest priority goes first, also when others of its type, or a job with the same ID in another namespace, have a lower one. Before, evaluations of a lower priority of another job type often went first.
 
 * scheduler: A job that waits for room is placed by preemption when a running job gets a lower priority by an update in place. Before, it waited until something else changed.
