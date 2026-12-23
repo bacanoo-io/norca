@@ -250,12 +250,18 @@ func roomy(allocs []*Allocation) bool {
 }
 
 // TestScoreFit_Properties: scores are finite and in [0, 18], and with more
-// usage binpack never falls and spread never rises. The node has room, a node
-// without is SR1-012.
+// usage binpack never falls and spread never rises. One node in 20 has no room in
+// one dimension: all of it is reserved.
 func TestScoreFit_Properties(t *testing.T) {
 	ci.Parallel(t)
 	forSeeds(t, 5000, func(t *testing.T, r *rand.Rand, seed int64) {
 		cpu, mem := 1+pick(r, 1<<20), 1+pick(r, 1<<22)
+		switch r.Intn(40) {
+		case 0:
+			cpu = 0
+		case 1:
+			mem = 0
+		}
 		resCPU, resMem := pick(r, 1<<12), pick(r, 1<<14)
 		checkScores(t, cpu, mem, resCPU, resMem, pick(r, cpu), pick(r, mem), pick(r, cpu), pick(r, mem))
 		if t.Failed() {
@@ -295,9 +301,6 @@ func checkScores(t *testing.T, cpu, mem, resCPU, resMem, useCPU, useMem, moreCPU
 func FuzzScoreFit(f *testing.F) {
 	f.Add(uint32(1000), uint32(1000), uint32(0), uint32(0), uint32(500), uint32(500), uint32(1), uint32(1))
 	f.Fuzz(func(t *testing.T, cpu, mem, resCPU, resMem, useCPU, useMem, moreCPU, moreMem uint32) {
-		if cpu == 0 || mem == 0 {
-			t.Skip("no room: SR1-012")
-		}
 		checkScores(t, int64(cpu), int64(mem), int64(resCPU), int64(resMem),
 			int64(useCPU), int64(useMem), int64(moreCPU), int64(moreMem))
 	})

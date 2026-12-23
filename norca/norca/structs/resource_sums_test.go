@@ -5,7 +5,6 @@ package structs
 
 import (
 	"math"
-	"os"
 	"slices"
 	"testing"
 
@@ -13,15 +12,6 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 )
-
-// skipSR1 skips a test that shows an open finding of the scheduler review.
-// NORCA_REVIEW_RED=1 runs it, to see it fail.
-func skipSR1(t *testing.T, finding string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding " + finding)
-	}
-}
 
 // sumNode returns a node with 4000 MHz, 8192 MB, 100000 MB of disk and the
 // cores 0-3, of which 500 MHz, 1024 MB, 10000 MB and the core 0 are reserved.
@@ -258,7 +248,6 @@ func TestScoreFit_Table(t *testing.T) {
 // to the power of. The score must still be a number.
 func TestScoreFit_NoRoom(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR1-012: 0/0 gives NaN when all CPU or memory is reserved")
 
 	node := &Node{
 		NodeResources:     &NodeResources{Cpu: NodeCpuResources{CpuShares: 500}, Memory: NodeMemoryResources{MemoryMB: 500}},
@@ -268,7 +257,8 @@ func TestScoreFit_NoRoom(t *testing.T) {
 		"binpack": ScoreFitBinPack(node, &ComparableResources{}),
 		"spread":  ScoreFitSpread(node, &ComparableResources{}),
 	} {
-		must.False(t, math.IsNaN(score), must.Sprintf("%s is NaN", name))
+		// Without room for the CPU, and with all of the memory free.
+		must.Eq(t, 9, score, must.Sprint(name))
 	}
 }
 

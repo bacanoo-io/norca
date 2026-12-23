@@ -317,9 +317,18 @@ func computeFreePercentage(node *Node, util *ComparableResources) (freePctCpu, f
 	}
 
 	// Compute the free percentage
-	freePctCpu = 1 - (float64(util.Flattened.Cpu.CpuShares) / nodeCpu)
-	freePctRam = 1 - (float64(util.Flattened.Memory.MemoryMB) / nodeMem)
+	freePctCpu = freePart(float64(util.Flattened.Cpu.CpuShares), nodeCpu)
+	freePctRam = freePart(float64(util.Flattened.Memory.MemoryMB), nodeMem)
 	return freePctCpu, freePctRam
+}
+
+// freePart returns which part of the room is free. When all of it is reserved, nothing is
+// (Norca).
+func freePart(used, room float64) float64 {
+	if room <= 0 {
+		return 0
+	}
+	return 1 - used/room
 }
 
 // ScoreFitBinPack computes a fit score to achieve pinbacking behavior.
