@@ -4,12 +4,18 @@
 package norca
 
 import (
+	"fmt"
+	"time"
+
 	log "github.com/hashicorp/go-hclog"
 
 	"github.com/bacanoo-io/norca/norca/helper/telemetry"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
+
+// planBarrierTimeout is how long the plan applier tries to give Raft a barrier.
+const planBarrierTimeout = 10 * time.Second
 
 // planInFlight is a plan that was given to Raft and that the state may not have yet.
 type planInFlight struct {
@@ -18,6 +24,9 @@ type planInFlight struct {
 
 	// index is the one at which the state got the plan, 0 when the plan failed.
 	index uint64
+
+	// unsure is set when Raft does not know whether the state still gets the plan.
+	unsure bool
 }
 
 // planView is the state that a plan is checked on: a snapshot, with the plan in
@@ -33,6 +42,13 @@ type planView struct {
 // newView returns a view of the state that has all plans that landed and all that the
 // scheduler of the plan has seen. The plan in flight, if any, is not in it.
 func (p *planner) newView(plan *structs.Plan) (*planView, error) {
+	if p.unsure {
+		// What Raft took before this one is applied after it, or never
+		if err := p.srv.raft.Barrier(planBarrierTimeout).Error(); err != nil {
+			return nil, fmt.Errorf("waiting for the outcome of the last plan failed: %w", err)
+		}
+		p.unsure = false
+	}
 	snap, err := p.snapshotMinIndex(p.lastIndex, plan.SnapshotIndex)
 	if err != nil {
 		return nil, err
@@ -49,6 +65,7 @@ func (p *planner) newView(plan *structs.Plan) (*planView, error) {
 func (p *planner) waitForFlight() bool {
 	<-p.inFlight.landed
 	index := p.inFlight.index
+	p.unsure = p.unsure || p.inFlight.unsure
 	p.inFlight = nil
 	p.lastIndex = max(p.lastIndex, index)
 	return index != 0

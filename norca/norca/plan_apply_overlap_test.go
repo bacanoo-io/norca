@@ -336,14 +336,35 @@ func TestPlanApply_Overlap_RefreshIndex(t *testing.T) {
 // scheduler must get the error, not a result that says that all was placed.
 func TestPlanApply_Overlap_StateRefusesThePlan(t *testing.T) {
 	ci.Parallel(t)
-	skipSR7b(t, "SR7-102")
 	r := newOverlapRig(t)
 	a, evalA := r.alloc()
 	future, _, release := r.overlap(r.plan(a, evalA.ID, r.srv.raft.LastIndex()), r.deleteEval(evalA.ID))
 	release()
-	result, err := future.Wait()
+	_, err := future.Wait()
 	must.Eq(t, 0, r.used())
-	must.Error(t, err, must.Sprintf("nothing was stored, and the result has %d nodes with placements", len(result.NodeAllocation)))
+	must.Error(t, err, must.Sprint("nothing was stored"))
+}
+
+// TestPlanApply_Overlap_OutcomeUnknown: Raft gave up on a plan without knowing whether
+// the state still gets it. The state for the next plan is taken when that is settled.
+func TestPlanApply_Overlap_OutcomeUnknown(t *testing.T) {
+	ci.Parallel(t)
+	r := newOverlapRig(t)
+	a, evalA := r.alloc()
+	b, evalB := r.alloc()
+	_, _, release := r.overlap(r.plan(a, evalA.ID, r.srv.raft.LastIndex()))
+	defer release()
+
+	p, err := newPlanner(r.srv)
+	must.NoError(t, err)
+	p.unsure = true
+	time.AfterFunc(200*time.Millisecond, release)
+	view, err := p.newView(r.plan(b, evalB.ID, 0))
+	must.NoError(t, err)
+	must.False(t, p.unsure)
+	allocs, err := view.AllocsByNode(nil, r.node.ID)
+	must.NoError(t, err)
+	must.Len(t, 1, allocs)
 }
 
 // TestPlanApply_Overlap_PlanBeforeFails: plan a stops an allocation of 600 MHz
@@ -351,7 +372,6 @@ func TestPlanApply_Overlap_StateRefusesThePlan(t *testing.T) {
 // with a, and takes the room that a did not make.
 func TestPlanApply_Overlap_PlanBeforeFails(t *testing.T) {
 	ci.Parallel(t)
-	skipSR7b(t, "SR7-102")
 	r := newOverlapRig(t)
 	old, evalOld := r.alloc()
 	_, err := r.enqueue(r.plan(old, evalOld.ID, r.srv.raft.LastIndex())).Wait()
@@ -370,13 +390,15 @@ func TestPlanApply_Overlap_PlanBeforeFails(t *testing.T) {
 	defer release()
 	futureB := r.enqueue(r.plan(b, evalB.ID, last))
 	time.Sleep(200 * time.Millisecond)
+	start := time.Now()
 	release()
-	_, _ = futureA.Wait()
-	// The applier waits for the index of a, which the state gets with the next
-	// write only. Without one it stands still for 10 seconds.
-	r.write(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: mock.Node()})
-	_, err = futureB.Wait()
+	_, err = futureA.Wait()
+	must.Error(t, err)
+	resultB, err := futureB.Wait()
 	must.NoError(t, err)
+	must.Eq(t, []string{r.node.ID}, resultB.RejectedNodes)
+	// The state does not get the index of a: the applier must not wait for it
+	must.Less(t, 5*time.Second, time.Since(start))
 	must.LessEq(t, 1000, r.used(), must.Sprint("MHz used on a node of 1000"))
 }
 

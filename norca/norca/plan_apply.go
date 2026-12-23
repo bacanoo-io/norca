@@ -39,10 +39,11 @@ type planner struct {
 	badNodeTracker BadNodeTracker
 
 	// inFlight is the plan that was given to Raft last, nil when it is known that it
-	// landed. lastIndex is the index of the last plan that landed. Only planApply
-	// uses the two.
+	// landed. lastIndex is the index of the last plan that landed. unsure is set while
+	// a plan that failed can still land. Only planApply uses the three.
 	inFlight  *planInFlight
 	lastIndex uint64
+	unsure    bool
 }
 
 // newPlanner returns a new planner to be used for managing allocation plans.
@@ -456,6 +457,12 @@ func (p *planner) asyncPlanWait(flight *planInFlight, future raft.ApplyFuture,
 
 	// Wait for the plan to apply
 	err := future.Error()
+	if err != nil {
+		// Raft can have given up on an entry that is still applied
+		flight.unsure = true
+	} else if refused, ok := future.Response().(error); ok {
+		err = refused
+	}
 	endPlanApplySpan(span, future, err)
 	if err != nil {
 		logger := telemetry.LogWithTraceParent(planLogger(p.srv.logger, pending.plan), pending.traceParent)
