@@ -27,6 +27,7 @@ func TestTargetState_Existing_Ended(t *testing.T) {
 	for name, tc := range map[string]struct {
 		jobType, desired, client string
 		killed                   bool
+		index                    uint // the count is 3
 		expected                 int64
 	}{
 		"batch, finished":                      {jobType: structs.JobTypeBatch, desired: run, client: complete, expected: 1},
@@ -35,6 +36,9 @@ func TestTargetState_Existing_Ended(t *testing.T) {
 		"batch, stopped before it finished":    {jobType: structs.JobTypeBatch, desired: stop, client: complete, killed: true},
 		"batch, preempted before it finished":  {jobType: structs.JobTypeBatch, desired: evict, client: complete, killed: true},
 		"batch, failed, then preempted":        {jobType: structs.JobTypeBatch, desired: evict, client: failed},
+		"batch, stopped by its client":         {jobType: structs.JobTypeBatch, desired: run, client: complete, killed: true},
+		"batch, finished above the count":      {jobType: structs.JobTypeBatch, desired: run, client: complete, index: 3},
+		"batch, failed above the count":        {jobType: structs.JobTypeBatch, desired: run, client: failed, index: 3},
 		"service, finished":                    {jobType: structs.JobTypeService, desired: run, client: complete},
 		"service, finished, then preempted":    {jobType: structs.JobTypeService, desired: evict, client: complete},
 		"service, failed, not placed again":    {jobType: structs.JobTypeService, desired: run, client: failed, expected: 1},
@@ -45,7 +49,8 @@ func TestTargetState_Existing_Ended(t *testing.T) {
 				Name: "web", Count: 3, Tasks: []*structs.Task{{Name: "web"}}, ReschedulePolicy: &structs.ReschedulePolicy{},
 			}}}
 			alloc := instanceAlloc(time.Now(), tc.client, time.Minute, 2*time.Minute)
-			alloc.ID, alloc.Job, alloc.DesiredStatus = "ended", job, tc.desired
+			alloc.ID, alloc.JobID, alloc.Name = "ended", job.ID, structs.AllocName(job.ID, "web", tc.index)
+			alloc.Job, alloc.DesiredStatus = job, tc.desired
 			state := alloc.TaskStates["web"]
 			state.Failed = tc.client == failed
 			state.Events = []*structs.TaskEvent{event(structs.TaskStarted), event(structs.TaskTerminated)}
@@ -68,7 +73,8 @@ func TestTargetState_Existing_DoneTwice(t *testing.T) {
 	}}}
 	alloc := func(id string, index uint, client string) *structs.Allocation {
 		a := instanceAlloc(time.Now(), client, time.Minute, 2*time.Minute)
-		a.ID, a.Name, a.Job, a.DesiredStatus = id, structs.AllocName("job", "web", index), job, structs.AllocDesiredStatusRun
+		a.ID, a.JobID, a.Name = id, job.ID, structs.AllocName(job.ID, "web", index)
+		a.Job, a.DesiredStatus = job, structs.AllocDesiredStatusRun
 		a.TaskStates["web"].Events = []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated)}
 		return a
 	}

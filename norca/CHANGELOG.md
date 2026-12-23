@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: The ceiling that a quota sets for a batch job no longer counts finished allocations with an index above the count, nor those that their client stopped.
+
 * scheduler: An allocation that its client stopped because `stop_after_client_disconnect` was over is placed again also when the client is back before the servers took its node for down. Before, a batch job lost the work without a message, and a service job ran one allocation less until something else happened to it.
 
 * scheduler: When a service job has two allocations of one index and no index is free, the replacement of one of them keeps its name. Before, it got the name of the index 0, so that this one was there twice too.

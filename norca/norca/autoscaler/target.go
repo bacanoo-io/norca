@@ -233,7 +233,12 @@ func (t *targetState) existing() int64 {
 		instances[alloc.ID] = alloc
 	}
 	done, double := structs.SettleBatch(t.job, instances)
-	n := int64(len(done))
+	n := int64(0)
+	for _, alloc := range done {
+		if int64(alloc.Index()) < t.desired {
+			n++
+		}
+	}
 	for id, alloc := range instances {
 		if done[id] != nil || double[id] != nil {
 			continue
@@ -247,16 +252,22 @@ func (t *targetState) existing() int64 {
 
 // keepsPlace reports whether the scheduler places no allocation for one that
 // ended: it belongs to the current version of the job (scaling keeps it), was not
-// replaced by next or stopped, and it ended in a batch job, or failed and is not
-// rescheduled any more. These are the rules of the scheduler (shouldFilter,
-// updateByReschedulable, filterOldTerminalAllocs) for what structs.SettleBatch leaves.
+// replaced by next or stopped, and it failed and is not rescheduled any more, or it
+// ended in a batch job, and its client did not stop it. In a batch job each index is a
+// piece of work of its own, so one above the count keeps none. These are the rules of the
+// scheduler (shouldFilter, updateByReschedulable, computeBatchGroup) for what
+// structs.SettleBatch leaves.
 func (t *targetState) keepsPlace(alloc, next *structs.Allocation) bool {
 	if t.job == nil || alloc.Job == nil || alloc.IsReplaced(next) || alloc.ServerTerminalStatus() ||
 		alloc.Job.Version < t.job.Version || alloc.Job.CreateIndex < t.job.CreateIndex {
 		return false
 	}
+	isBatch := t.job.Type == structs.JobTypeBatch
+	if isBatch && int64(alloc.Index()) >= t.desired {
+		return false
+	}
 	if alloc.ClientStatus != structs.AllocClientStatusFailed {
-		return t.job.Type == structs.JobTypeBatch
+		return isBatch && !alloc.StoppedByClient()
 	}
 	if alloc.DesiredTransition.ShouldForceReschedule() || alloc.ReschedulePolicy() == nil {
 		return false
