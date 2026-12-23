@@ -186,52 +186,74 @@ func TestNewDisruptionStatus(t *testing.T) {
 func TestNewDisruptionStatus_DeploymentReserve(t *testing.T) {
 	ci.Parallel(t)
 
-	tg := &TaskGroup{
-		Name:       "web",
-		Count:      6,
-		Disruption: &DisruptionBudget{MinHealthy: "3"},
-		Update:     &UpdateStrategy{MaxParallel: 2},
-	}
-	var allocs []*Allocation
-	for i := 0; i < 6; i++ {
-		allocs = append(allocs, disruptionTestAlloc("web", true))
-	}
-
-	d := &Deployment{
-		Status: DeploymentStatusRunning,
-		TaskGroups: map[string]*DeploymentState{
-			"web": {DesiredTotal: 6, PlacedAllocs: 2, HealthyAllocs: 2},
-		},
-	}
-
-	// Between two deployment steps: the next step's max_parallel is reserved
-	s := NewDisruptionStatus(tg, allocs, d)
-	must.Eq(t, 2, s.DeploymentReserved)
-	must.Eq(t, 1, s.DisruptionsAllowed)
-
-	// During a step the in-flight allocations already count as unhealthy
-	d.TaskGroups["web"].PlacedAllocs = 4
-	allocs[0].DeploymentStatus.Healthy = nil
-	allocs[1].DeploymentStatus.Healthy = nil
-	s = NewDisruptionStatus(tg, allocs, d)
-	must.Eq(t, 0, s.DeploymentReserved)
-	must.Eq(t, 1, s.DisruptionsAllowed)
-
-	// Nothing reserved once everything is placed
-	d.TaskGroups["web"].PlacedAllocs = 6
-	d.TaskGroups["web"].HealthyAllocs = 4
-	allocs[0].DeploymentStatus.Healthy = pointer.Of(true)
-	allocs[1].DeploymentStatus.Healthy = pointer.Of(true)
-	s = NewDisruptionStatus(tg, allocs, d)
-	must.Eq(t, 0, s.DeploymentReserved)
-	must.Eq(t, 3, s.DisruptionsAllowed)
-
-	// Nothing reserved for paused or terminal deployments
-	d.TaskGroups["web"].PlacedAllocs = 2
-	d.TaskGroups["web"].HealthyAllocs = 2
-	for _, status := range []string{DeploymentStatusPaused, DeploymentStatusSuccessful, DeploymentStatusFailed} {
-		d.Status = status
-		must.Eq(t, 0, NewDisruptionStatus(tg, allocs, d).DeploymentReserved)
+	// The group runs 6 allocations, the first ones of the older version.
+	for _, c := range []struct {
+		name       string
+		older      int
+		change     func(d *Deployment, allocs []*Allocation)
+		reserved   int
+		disruption int
+	}{
+		{"between two steps", 4, nil, 2, 1},
+		{"a step in flight", 4, func(_ *Deployment, allocs []*Allocation) {
+			allocs[4].DeploymentStatus.Healthy, allocs[5].DeploymentStatus.Healthy = nil, nil
+		}, 0, 1},
+		{"one in flight", 4, func(_ *Deployment, allocs []*Allocation) { allocs[5].DeploymentStatus.Healthy = nil }, 1, 1},
+		{"one is left", 1, nil, 1, 2},
+		{"nothing is left", 0, nil, 0, 3},
+		{"what is left moves already", 1, func(_ *Deployment, allocs []*Allocation) {
+			allocs[0].DesiredTransition.Migrate = pointer.Of(true)
+		}, 0, 2},
+		{"what is left is not healthy", 1, func(_ *Deployment, allocs []*Allocation) {
+			allocs[0].DeploymentStatus.Healthy = pointer.Of(false)
+		}, 0, 2},
+		{"replacements of moved ones were placed too", 2, func(d *Deployment, _ []*Allocation) {
+			d.TaskGroups["web"].PlacedAllocs, d.TaskGroups["web"].HealthyAllocs = 9, 9
+		}, 2, 1},
+		{"a placed one was lost before it had a health", 4, func(d *Deployment, _ []*Allocation) {
+			d.TaskGroups["web"].PlacedAllocs = 4
+		}, 2, 1},
+		{"canaries wait for the promotion", 6, func(d *Deployment, _ []*Allocation) {
+			d.TaskGroups["web"].DesiredCanaries = 1
+		}, 0, 3},
+		{"promoted", 5, func(d *Deployment, _ []*Allocation) {
+			d.TaskGroups["web"].DesiredCanaries, d.TaskGroups["web"].Promoted = 1, true
+		}, 2, 1},
+		{"paused", 4, func(d *Deployment, _ []*Allocation) { d.Status = DeploymentStatusPaused }, 0, 3},
+		{"successful", 4, func(d *Deployment, _ []*Allocation) { d.Status = DeploymentStatusSuccessful }, 0, 3},
+		{"failed", 4, func(d *Deployment, _ []*Allocation) { d.Status = DeploymentStatusFailed }, 0, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tg := &TaskGroup{
+				Name:       "web",
+				Count:      6,
+				Disruption: &DisruptionBudget{MinHealthy: "3"},
+				Update:     &UpdateStrategy{MaxParallel: 2},
+			}
+			d := &Deployment{
+				ID:         "d",
+				JobVersion: 1,
+				Status:     DeploymentStatusRunning,
+				TaskGroups: map[string]*DeploymentState{
+					"web": {DesiredTotal: 6, PlacedAllocs: 6 - c.older, HealthyAllocs: 6 - c.older},
+				},
+			}
+			var allocs []*Allocation
+			for i := range 6 {
+				a := disruptionTestAlloc("web", true)
+				a.Job = &Job{Version: 0}
+				if i >= c.older {
+					a.Job, a.DeploymentID = &Job{Version: 1}, d.ID
+				}
+				allocs = append(allocs, a)
+			}
+			if c.change != nil {
+				c.change(d, allocs)
+			}
+			s := NewDisruptionStatus(tg, allocs, d)
+			must.Eq(t, c.reserved, s.DeploymentReserved)
+			must.Eq(t, c.disruption, s.DisruptionsAllowed)
+		})
 	}
 }
 

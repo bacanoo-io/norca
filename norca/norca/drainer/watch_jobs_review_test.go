@@ -328,7 +328,6 @@ func TestDrain_Gate(t *testing.T) {
 // two of the old version left nothing is reserved for its next step.
 func TestDisruption_ReserveAfterMoves(t *testing.T) {
 	ci.Parallel(t)
-	skipSR10(t, "SR10-007")
 
 	const required = 3
 	job := reviewJob(6)

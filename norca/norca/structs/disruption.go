@@ -211,12 +211,11 @@ type DisruptionStatus struct {
 // This is the single computation used by the drainer, the eviction API and
 // the status endpoint.
 //
-// While a deployment of the job is running and still has allocations of the
-// group to place, the budget keeps room for the deployment's next step:
-// update.max_parallel minus the allocations the deployment already has in
-// flight (placed but without health). Deployments are not limited by the
-// budget, so this prevents a drain or eviction from combining with the next
-// deployment step to go below the budget.
+// While a deployment of the job is running and still has healthy allocations of
+// an older version to replace, the budget keeps room for the deployment's next
+// step: update.max_parallel minus the allocations the deployment already has in
+// flight (placed but without health). So a drain or an eviction does not hold
+// up the deployment, which keeps to the budget only while one is under way.
 func NewDisruptionStatus(tg *TaskGroup, allocs []*Allocation, d *Deployment) *DisruptionStatus {
 	if tg == nil || tg.Disruption == nil {
 		return nil
@@ -236,14 +235,16 @@ func NewDisruptionStatus(tg *TaskGroup, allocs []*Allocation, d *Deployment) *Di
 		}
 	}
 
-	s.DeploymentReserved = deploymentDisruptionReserve(tg, d)
+	s.DeploymentReserved = deploymentDisruptionReserve(tg, allocs, d)
 	s.DisruptionsAllowed = max(0, s.Healthy-s.RequiredHealthy-s.DeploymentReserved)
 	return s
 }
 
 // deploymentDisruptionReserve returns the number of disruptions held back for
-// the next step of an active deployment.
-func deploymentDisruptionReserve(tg *TaskGroup, d *Deployment) int {
+// the next step of an active deployment. It counts the allocations that run, not
+// those that the deployment has placed: that number grows also with the
+// replacements of allocations that were moved.
+func deploymentDisruptionReserve(tg *TaskGroup, allocs []*Allocation, d *Deployment) int {
 	// One that waits for its approval makes no step before that.
 	if d == nil || tg.Update.IsEmpty() || d.WaitsForApproval() {
 		return 0
@@ -257,14 +258,23 @@ func deploymentDisruptionReserve(tg *TaskGroup, d *Deployment) int {
 		return 0
 	}
 	ds, ok := d.TaskGroups[tg.Name]
-	if !ok {
+	if !ok || ds.DesiredCanaries > 0 && !ds.Promoted {
+		// Only canaries are placed before the promotion, and they stop nothing.
 		return 0
 	}
-	remaining := ds.DesiredTotal - ds.PlacedAllocs
-	if remaining <= 0 {
-		return 0
+	remaining, inFlight := 0, 0
+	for _, alloc := range allocs {
+		switch {
+		case alloc.TaskGroup != tg.Name || alloc.TerminalStatus():
+		case alloc.DeploymentID == d.ID:
+			if !alloc.DeploymentStatus.HasHealth() {
+				inFlight++
+			}
+		case alloc.HealthyForDisruption() && alloc.Job != nil &&
+			(alloc.Job.CreateIndex < d.JobCreateIndex || alloc.Job.Version < d.JobVersion):
+			remaining++
+		}
 	}
-	inFlight := max(0, ds.PlacedAllocs-ds.HealthyAllocs-ds.UnhealthyAllocs)
 	return min(remaining, max(0, tg.Update.MaxParallel-inFlight))
 }
 

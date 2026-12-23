@@ -766,6 +766,8 @@ BUG FIXES:
 
 * drain: An allocation whose client is disconnected (`max_client_disconnect`) no longer counts as one that runs for `migrate.max_parallel`. A drain could stop the last healthy allocations of a group while the others were disconnected.
 
+* disruption: The column `Reserved` of `norca job status` now counts the allocations that a running deployment has left to replace and those that have no health yet. It was computed from the number of placed allocations, which also grows with every replacement of a moved or lost one, so it could be 0 before the last steps. Nothing is reserved while canaries wait for their promotion.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

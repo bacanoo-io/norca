@@ -28,7 +28,10 @@ func TestHandleTaskGroup_Disruption(t *testing.T) {
 		maxParallel int
 		budget      *structs.DisruptionBudget
 		update      *structs.UpdateStrategy
-		deployment  *structs.DeploymentState
+
+		// updated is how many allocations a running deployment has replaced, 0
+		// for no deployment
+		updated int
 
 		// addAllocFn is called for each of the 6 allocs, which default to
 		// running and healthy on the draining node
@@ -104,7 +107,7 @@ func TestHandleTaskGroup_Disruption(t *testing.T) {
 			maxParallel:   6,
 			budget:        &structs.DisruptionBudget{MinHealthy: "3"},
 			update:        &structs.UpdateStrategy{MaxParallel: 2},
-			deployment:    &structs.DeploymentState{DesiredTotal: 6, PlacedAllocs: 2, HealthyAllocs: 2},
+			updated:       2,
 			expectDrained: 1,
 		},
 		{
@@ -112,7 +115,7 @@ func TestHandleTaskGroup_Disruption(t *testing.T) {
 			maxParallel:   6,
 			budget:        &structs.DisruptionBudget{MinHealthy: "3"},
 			update:        &structs.UpdateStrategy{MaxParallel: 2},
-			deployment:    &structs.DeploymentState{DesiredTotal: 6, PlacedAllocs: 6, HealthyAllocs: 6},
+			updated:       6,
 			expectDrained: 3,
 		},
 	}
@@ -132,10 +135,15 @@ func TestHandleTaskGroup_Disruption(t *testing.T) {
 			tg.Update = tc.update
 			must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 102, nil, job))
 
-			if tc.deployment != nil {
-				d := mock.Deployment()
-				d.JobID = job.ID
-				d.TaskGroups = map[string]*structs.DeploymentState{tg.Name: tc.deployment}
+			older := job.Copy()
+			d := mock.Deployment()
+			if tc.updated > 0 {
+				job.Version = 1
+				must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 103, nil, job))
+				d.JobID, d.JobVersion, d.JobCreateIndex = job.ID, job.Version, job.CreateIndex
+				d.TaskGroups = map[string]*structs.DeploymentState{tg.Name: {
+					DesiredTotal: 6, PlacedAllocs: tc.updated, HealthyAllocs: tc.updated,
+				}}
 				must.NoError(t, store.UpsertDeployment(103, d))
 			}
 
@@ -148,6 +156,11 @@ func TestHandleTaskGroup_Disruption(t *testing.T) {
 				a.NodeID = drainingNode.ID
 				a.ClientStatus = structs.AllocClientStatusRunning
 				a.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true)}
+				if i < tc.updated {
+					a.DeploymentID = d.ID
+				} else {
+					a.Job = older
+				}
 				if tc.addAllocFn != nil {
 					tc.addAllocFn(i, a, drainingNode.ID, runningNode.ID)
 				}
