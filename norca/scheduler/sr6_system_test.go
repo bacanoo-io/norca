@@ -1,0 +1,522 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package scheduler
+
+import (
+	"os"
+	"testing"
+	"time"
+
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// openSR6 skips a test that shows an open finding of the review of the generic and the
+// system scheduler. NORCA_REVIEW_RED=1 runs it, to see it fail.
+func openSR6(t *testing.T, finding string) {
+	t.Helper()
+	if os.Getenv("NORCA_REVIEW_RED") == "" {
+		t.Skip("open finding " + finding)
+	}
+}
+
+// sr6Cluster is a harness with nodes of 3900 MHz and a job whose allocations run.
+type sr6Cluster struct {
+	*Harness
+	t     testing.TB
+	nodes []*structs.Node
+}
+
+func newSR6Cluster(t testing.TB, nodes int) *sr6Cluster {
+	c := &sr6Cluster{Harness: NewHarness(t), t: t}
+	for range nodes {
+		node := mock.Node()
+		must.NoError(t, node.ComputeClass())
+		must.NoError(t, c.State.UpsertNode(structs.MsgTypeTestSetup, c.NextIndex(), node))
+		c.nodes = append(c.nodes, node)
+	}
+	return c
+}
+
+// sr6Job returns a job with a group of one small task for each name.
+func sr6Job(jobType string, groups ...string) *structs.Job {
+	job := mock.SystemJob()
+	job.Type, job.Priority, job.Constraints = jobType, structs.JobDefaultPriority, nil
+	first := job.TaskGroups[0]
+	job.TaskGroups = nil
+	for _, name := range groups {
+		tg := first.Copy()
+		tg.Name, tg.Networks = name, nil
+		tg.Tasks[0].Resources = &structs.Resources{CPU: 500, MemoryMB: 64}
+		job.TaskGroups = append(job.TaskGroups, tg)
+	}
+	return job
+}
+
+func sr6Factory(jobType string) Factory {
+	return map[string]Factory{
+		structs.JobTypeService: NewServiceScheduler, structs.JobTypeBatch: NewBatchScheduler,
+		structs.JobTypeSystem: NewSystemScheduler, structs.JobTypeSysBatch: NewSysBatchScheduler,
+	}[jobType]
+}
+
+// register stores the job as the servers do.
+func (c *sr6Cluster) register(job *structs.Job) {
+	c.t.Helper()
+	must.NoError(c.t, c.State.UpsertJob(structs.MsgTypeTestSetup, c.NextIndex(), nil, job))
+}
+
+// evaluate processes a new evaluation of the job and returns its plan, nil for none, and
+// the evaluation as it ended.
+func (c *sr6Cluster) evaluate(job *structs.Job, trigger string, annotate bool) (*structs.Plan, *structs.Evaluation) {
+	c.t.Helper()
+	eval := &structs.Evaluation{
+		ID: uuid.Generate(), Namespace: job.Namespace, Priority: job.Priority, Type: job.Type, JobID: job.ID,
+		TriggeredBy: trigger, Status: structs.EvalStatusPending, AnnotatePlan: annotate,
+	}
+	must.NoError(c.t, c.State.UpsertEvals(structs.MsgTypeTestSetup, c.NextIndex(), []*structs.Evaluation{eval}))
+	plans := len(c.Plans)
+	must.NoError(c.t, c.Process(sr6Factory(job.Type), eval))
+	ended := c.Evals[len(c.Evals)-1]
+	if len(c.Plans) == plans {
+		return nil, ended
+	}
+	return c.Plans[len(c.Plans)-1], ended
+}
+
+// live returns the allocations of the job that are not terminal, by node.
+func (c *sr6Cluster) live(job *structs.Job) map[string][]*structs.Allocation {
+	c.t.Helper()
+	allocs, err := c.State.AllocsByJob(nil, job.Namespace, job.ID, true)
+	must.NoError(c.t, err)
+	out := make(map[string][]*structs.Allocation)
+	for _, a := range allocs {
+		if !a.TerminalStatus() {
+			out[a.NodeID] = append(out[a.NodeID], a)
+		}
+	}
+	return out
+}
+
+// report writes what the clients say of all live allocations of the job.
+func (c *sr6Cluster) report(job *structs.Job, status string) {
+	c.t.Helper()
+	var updates []*structs.Allocation
+	for _, allocs := range c.live(job) {
+		for _, a := range allocs {
+			update := a.Copy()
+			update.ClientStatus = status
+			updates = append(updates, update)
+		}
+	}
+	must.NoError(c.t, c.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, c.NextIndex(), updates))
+}
+
+// update returns the next version of the job with a change.
+func sr6Change(job *structs.Job, change func(*structs.Job)) *structs.Job {
+	next := job.Copy()
+	change(next)
+	return next
+}
+
+// planned counts what a plan does with the allocations of a group: placed ones, stopped
+// ones, and updates in place.
+func planned(c *sr6Cluster, plan *structs.Plan, group string) (placed, stopped, inPlace int) {
+	for _, allocs := range plan.NodeAllocation {
+		for _, a := range allocs {
+			if a.TaskGroup != group {
+				continue
+			}
+			if a.CreateIndex == 0 {
+				placed++
+			} else {
+				inPlace++
+			}
+		}
+	}
+	for _, allocs := range plan.NodeUpdate {
+		for _, a := range allocs {
+			if a.TaskGroup == group {
+				stopped++
+			}
+		}
+	}
+	return placed, stopped, inPlace
+}
+
+// sr6Node stores a node of a datacenter, pool and zone.
+func sr6Node(t testing.TB, h *Harness, dc, pool, zone string) *structs.Node {
+	node := mock.Node()
+	node.Datacenter, node.NodePool, node.Meta["zone"] = dc, pool, zone
+	must.NoError(t, node.ComputeClass())
+	must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+	return node
+}
+
+// job plan shows how many allocations a new version creates. The constraint of the new
+// version leaves one node of three: the two others are stopped, none is created.
+func TestSystemSched_PlanCountsFilteredUpdates(t *testing.T) {
+	ci.Parallel(t)
+	openSR6(t, "SR6-001")
+	c := newSR6Cluster(t, 3)
+	job := sr6Job(structs.JobTypeSystem, "web")
+	c.register(job)
+	c.evaluate(job, structs.EvalTriggerJobRegister, false)
+	c.report(job, structs.AllocClientStatusRunning)
+
+	next := sr6Change(job, func(j *structs.Job) {
+		j.Constraints = []*structs.Constraint{{LTarget: "${node.unique.id}", RTarget: c.nodes[0].ID, Operand: "="}}
+	})
+	c.register(next)
+	plan, _ := c.evaluate(next, structs.EvalTriggerJobRegister, true)
+	placed, stopped, inPlace := planned(c, plan, "web")
+	must.Eq(t, []int{0, 2, 1}, []int{placed, stopped, inPlace})
+	must.Eq(t, uint64(0), plan.Annotations.DesiredTGUpdates["web"].Place)
+}
+
+// The annotations name what the plan does. A node goes down: its allocation is lost and
+// stopped, and job plan shows a stop, as it does for a service job.
+func TestSystemSched_PlanCountsLost(t *testing.T) {
+	ci.Parallel(t)
+	openSR6(t, "SR6-012")
+	c := newSR6Cluster(t, 2)
+	job := sr6Job(structs.JobTypeSystem, "web")
+	c.register(job)
+	c.evaluate(job, structs.EvalTriggerJobRegister, false)
+	c.report(job, structs.AllocClientStatusRunning)
+	must.NoError(t, c.State.UpdateNodeStatus(structs.MsgTypeTestSetup, c.NextIndex(), c.nodes[0].ID, structs.NodeStatusDown, 0, nil))
+	plan, _ := c.evaluate(job, structs.EvalTriggerNodeUpdate, true)
+	_, stopped, _ := planned(c, plan, "web")
+	must.Eq(t, 1, stopped)
+	must.MapContainsKey(t, plan.Annotations.DesiredTGUpdates, "web")
+	must.Eq(t, uint64(1), plan.Annotations.DesiredTGUpdates["web"].Stop)
+}
+
+// The new version of a job asks for 5000 MHz, a node has 3900. "An allocation for whose new
+// version no node has room keeps running in the old one": that holds for a service job.
+func TestSched_UpdateWithoutRoomKeepsOldAllocs(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct{ jobType, finding string }{
+		{structs.JobTypeService, ""}, {structs.JobTypeSystem, "SR6-002"},
+	} {
+		t.Run(tc.jobType, func(t *testing.T) {
+			if tc.finding != "" {
+				openSR6(t, tc.finding)
+			}
+			c := newSR6Cluster(t, 3)
+			job := sr6Job(tc.jobType, "web")
+			job.TaskGroups[0].Count = 1
+			job.Update = structs.UpdateStrategy{MaxParallel: 1, Stagger: 30 * time.Second}
+			if tc.jobType == structs.JobTypeService {
+				job.TaskGroups[0].Count = 3
+				job.TaskGroups[0].ReschedulePolicy = &structs.DefaultServiceJobReschedulePolicy
+			}
+			c.register(job)
+			c.evaluate(job, structs.EvalTriggerJobRegister, false)
+			c.report(job, structs.AllocClientStatusRunning)
+
+			next := sr6Change(job, func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Resources.CPU = 5000 })
+			c.register(next)
+			for range 3 { // the job, and two rounds of the rolling update
+				c.evaluate(next, structs.EvalTriggerRollingUpdate, false)
+			}
+			live := 0
+			for _, allocs := range c.live(job) {
+				live += len(allocs)
+			}
+			must.Eq(t, 3, live)
+		})
+	}
+}
+
+// "The job is updated at a rate of max_parallel, waiting stagger duration before the next
+// set of updates." Six nodes, max_parallel 1, stagger 30s: in the first second one
+// allocation is updated, whatever else evaluates the job in that second.
+func TestSystemSched_StaggerBetweenEvaluations(t *testing.T) {
+	ci.Parallel(t)
+	openSR6(t, "SR6-003")
+	c := newSR6Cluster(t, 6)
+	job := sr6Job(structs.JobTypeSystem, "web")
+	job.Update = structs.UpdateStrategy{MaxParallel: 1, Stagger: 30 * time.Second}
+	c.register(job)
+	c.evaluate(job, structs.EvalTriggerJobRegister, false)
+	c.report(job, structs.AllocClientStatusRunning)
+
+	next := sr6Change(job, func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Env = map[string]string{"version": "2"} })
+	c.register(next)
+	c.evaluate(next, structs.EvalTriggerJobRegister, false)
+	for range 3 { // a node of another datacenter changes an attribute
+		c.evaluate(next, structs.EvalTriggerNodeUpdate, false)
+	}
+	updated := 0
+	for _, allocs := range c.live(job) {
+		for _, a := range allocs {
+			if a.Job.Version == 1 {
+				updated++
+			}
+		}
+	}
+	rounds := 0
+	for _, eval := range c.CreateEvals {
+		if eval.TriggeredBy == structs.EvalTriggerRollingUpdate {
+			rounds++
+		}
+	}
+	must.Eq(t, []int{1, 1}, []int{updated, rounds}, must.Sprint("allocations updated at once, evaluations of the next round"))
+}
+
+// Only the name of a job changes, not its ID. It is updated at the rate of max_parallel.
+func TestSystemSched_RenamedJobKeepsRate(t *testing.T) {
+	ci.Parallel(t)
+	openSR6(t, "SR6-004")
+	c := newSR6Cluster(t, 5)
+	job := sr6Job(structs.JobTypeSystem, "web")
+	job.Update = structs.UpdateStrategy{MaxParallel: 1, Stagger: 30 * time.Second}
+	c.register(job)
+	c.evaluate(job, structs.EvalTriggerJobRegister, false)
+	c.report(job, structs.AllocClientStatusRunning)
+	next := sr6Change(job, func(j *structs.Job) { j.Name = "other" })
+	c.register(next)
+	if plan, _ := c.evaluate(next, structs.EvalTriggerJobRegister, false); plan != nil {
+		_, stopped, _ := planned(c, plan, "web")
+		must.LessEq(t, 1, stopped)
+	}
+}
+
+// An allocation comes back on a node that takes no new work. Its job has a new version,
+// which would replace it. On such a node a system job leaves the old version alone, as it
+// does with an allocation that never was disconnected.
+func TestSystemSched_ReconnectOnIneligibleNode(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name, finding string
+		disconnects   bool
+	}{{"connected", "", false}, {"reconnected", "SR6-005", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.finding != "" {
+				openSR6(t, tc.finding)
+			}
+			c := newSR6Cluster(t, 1)
+			job := sr6Job(structs.JobTypeSystem, "web")
+			job.TaskGroups[0].MaxClientDisconnect = pointer.Of(time.Hour)
+			c.register(job)
+			c.evaluate(job, structs.EvalTriggerJobRegister, false)
+			c.report(job, structs.AllocClientStatusRunning)
+			id := c.nodes[0].ID
+			status := func(status string) {
+				must.NoError(t, c.State.UpdateNodeStatus(structs.MsgTypeTestSetup, c.NextIndex(), id, status, 0, nil))
+			}
+			if tc.disconnects {
+				status(structs.NodeStatusDisconnected)
+				c.evaluate(job, structs.EvalTriggerNodeUpdate, false)
+			}
+			next := sr6Change(job, func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Env = map[string]string{"version": "2"} })
+			c.register(next)
+			must.NoError(t, c.State.UpdateNodeEligibility(structs.MsgTypeTestSetup, c.NextIndex(), id, structs.NodeSchedulingIneligible, 0, nil, false))
+			if tc.disconnects {
+				status(structs.NodeStatusReady)
+				c.report(job, structs.AllocClientStatusRunning)
+			}
+			_, eval := c.evaluate(next, structs.EvalTriggerReconnect, false)
+			must.MapLen(t, 1, c.live(job), must.Sprint("the allocation was stopped, and nothing replaces it"))
+			must.Eq(t, 0, eval.QueuedAllocations["web"])
+		})
+	}
+}
+
+// A sysbatch job had its run on two nodes, and still runs one more group. One of the nodes
+// takes no new work. The next version cannot run there: nothing is queued for it, and it
+// does not take the place of the other node in the rolling update.
+func TestSysBatchSched_EndedOnIneligibleNode(t *testing.T) {
+	ci.Parallel(t)
+	openSR6(t, "SR6-006")
+	c := newSR6Cluster(t, 1)
+	job := sr6Job(structs.JobTypeSysBatch, "once", "long")
+	c.register(job)
+	c.evaluate(job, structs.EvalTriggerJobRegister, false)
+	c.report(job, structs.AllocClientStatusRunning)
+	for _, a := range c.live(job)[c.nodes[0].ID] {
+		if a.TaskGroup == "once" {
+			ended := a.Copy()
+			ended.ClientStatus = structs.AllocClientStatusComplete
+			must.NoError(t, c.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, c.NextIndex(), []*structs.Allocation{ended}))
+		}
+	}
+	must.NoError(t, c.State.UpdateNodeEligibility(structs.MsgTypeTestSetup, c.NextIndex(), c.nodes[0].ID, structs.NodeSchedulingIneligible, 0, nil, false))
+	next := sr6Change(job, func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Env = map[string]string{"version": "2"} })
+	c.register(next)
+	_, eval := c.evaluate(next, structs.EvalTriggerJobRegister, false)
+	must.Eq(t, 0, eval.QueuedAllocations["once"], must.Sprint("no evaluation waits for it"))
+}
+
+// Which part of an update leaves the count, the resources and the spread as they are: one in
+// place. Three allocations of 1200 MHz fill a node of 3900: the update in place is checked
+// without the allocation it is about, once, and with the two others.
+func TestGenericSched_InPlaceKeepsAllocs(t *testing.T) {
+	ci.Parallel(t)
+	c := newSR6Cluster(t, 1)
+	job := sr6Job(structs.JobTypeService, "web")
+	tg := job.TaskGroups[0]
+	tg.Count, tg.Tasks[0].Resources.CPU = 3, 1200
+	tg.Networks = []*structs.NetworkResource{{DynamicPorts: []structs.Port{{Label: "http", HostNetwork: "default"}}}}
+	tg.ReschedulePolicy = &structs.DefaultServiceJobReschedulePolicy
+	c.register(job)
+	c.evaluate(job, structs.EvalTriggerJobRegister, false)
+	c.report(job, structs.AllocClientStatusRunning)
+	before := map[string]*structs.Allocation{}
+	for _, a := range c.live(job)[c.nodes[0].ID] {
+		before[a.ID] = a
+	}
+	must.MapLen(t, 3, before)
+
+	next := sr6Change(job, func(j *structs.Job) {
+		j.Spreads = []*structs.Spread{{Attribute: "${node.datacenter}", Weight: 50}}
+	})
+	c.register(next)
+	plan, _ := c.evaluate(next, structs.EvalTriggerJobRegister, true)
+	placed, stopped, inPlace := planned(c, plan, "web")
+	must.Eq(t, []int{0, 0, 3}, []int{placed, stopped, inPlace})
+	must.Eq(t, uint64(3), plan.Annotations.DesiredTGUpdates["web"].InPlaceUpdate)
+	after := c.live(job)[c.nodes[0].ID]
+	must.Len(t, 3, after)
+	for _, a := range after {
+		must.Eq(t, 1, a.Job.Version)
+		must.Eq(t, before[a.ID].AllocatedResources, a.AllocatedResources)
+	}
+}
+
+// One allocation of version 0 fails while version 1 waits for the promotion of its canary.
+// Its replacement is of version 0 again, for the datacenters of version 0. Its disk is
+// sticky, but its node is in a datacenter that version 0 does not name.
+func TestGenericSched_StickyDiskOfOldVersion(t *testing.T) {
+	ci.Parallel(t)
+	openSR6(t, "SR6-010")
+	h := NewHarness(t)
+	c := &sr6Cluster{Harness: h, t: t}
+	n1, n2 := sr6Node(t, h, "dc1", "default", ""), sr6Node(t, h, "dc1", "default", "")
+	job := sr6Job(structs.JobTypeService, "web")
+	job.Datacenters = []string{"dc1"}
+	tg := job.TaskGroups[0]
+	tg.EphemeralDisk.Sticky = true
+	tg.ReschedulePolicy = &structs.ReschedulePolicy{Unlimited: true, DelayFunction: "constant"}
+	tg.Update = &structs.UpdateStrategy{MaxParallel: 1, Canary: 1, HealthCheck: "checks",
+		MinHealthyTime: time.Second, HealthyDeadline: time.Minute}
+	c.register(job)
+	c.evaluate(job, structs.EvalTriggerJobRegister, false)
+	c.report(job, structs.AllocClientStatusRunning)
+	d, err := h.State.LatestDeploymentByJobID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	d = d.Copy()
+	d.Status = structs.DeploymentStatusSuccessful
+	must.NoError(t, h.State.UpsertDeployment(h.NextIndex(), d))
+
+	var old *structs.Allocation
+	for _, allocs := range c.live(job) {
+		old = allocs[0]
+	}
+	next := sr6Change(job, func(j *structs.Job) {
+		j.Datacenters = []string{"dc1", "dc2"}
+		j.TaskGroups[0].Tasks[0].Env = map[string]string{"version": "2"}
+	})
+	c.register(next)
+	c.evaluate(next, structs.EvalTriggerJobRegister, false) // the canary
+
+	// The node of the old allocation starts again in dc2, then the allocation fails
+	node := n1
+	if old.NodeID == n2.ID {
+		node = n2
+	}
+	moved, err := h.State.NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	moved = moved.Copy()
+	moved.Datacenter = "dc2"
+	must.NoError(t, moved.ComputeClass())
+	must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), moved))
+	failed := old.Copy()
+	failed.ClientStatus = structs.AllocClientStatusFailed
+	failed.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, Failed: true, FinishedAt: time.Now().Add(-time.Minute)}}
+	must.NoError(t, h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{failed}))
+	c.evaluate(next, structs.EvalTriggerRetryFailedAlloc, false)
+	replacement := replacementOf(t, h, job, old.ID)
+	must.Eq(t, uint64(0), replacement.Job.Version)
+	on, err := h.State.NodeByID(nil, replacement.NodeID)
+	must.NoError(t, err)
+	must.SliceContains(t, replacement.Job.Datacenters, on.Datacenter)
+}
+
+// The update block may stand in a group ("job -> group -> update"), and for system jobs
+// its max_parallel and stagger are enforced. The job has the defaults, one every 30s.
+func TestSystemSched_UpdateBlockOfGroup(t *testing.T) {
+	ci.Parallel(t)
+	openSR6(t, "SR6-014")
+	c := newSR6Cluster(t, 6)
+	job := sr6Job(structs.JobTypeSystem, "web")
+	job.Update = structs.UpdateStrategy{MaxParallel: 1, Stagger: 30 * time.Second}
+	job.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+	job.TaskGroups[0].Update.MaxParallel, job.TaskGroups[0].Update.Stagger = 3, 10*time.Second
+	must.NoError(t, job.Validate())
+	c.register(job)
+	c.evaluate(job, structs.EvalTriggerJobRegister, false)
+	c.report(job, structs.AllocClientStatusRunning)
+	next := sr6Change(job, func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Env = map[string]string{"version": "2"} })
+	c.register(next)
+	plan, _ := c.evaluate(next, structs.EvalTriggerJobRegister, false)
+	_, stopped, _ := planned(c, plan, "web")
+	must.Eq(t, 3, stopped)
+	must.Eq(t, 10*time.Second, c.CreateEvals[len(c.CreateEvals)-1].Wait)
+}
+
+// A node drains, and no other node has room. The drainer marks max_parallel allocations, 1
+// of 3 here, and the scheduler stops it before it has a place for the replacement: count -
+// max_parallel = 2 run on, as documented, and one evaluation waits for room.
+func TestGenericSched_DrainWithoutRoom(t *testing.T) {
+	ci.Parallel(t)
+	c := newSR6Cluster(t, 1)
+	job := sr6Job(structs.JobTypeService, "web")
+	tg := job.TaskGroups[0]
+	tg.Count, tg.Tasks[0].Resources.CPU = 3, 1200 // of 3900 MHz
+	tg.ReschedulePolicy = &structs.DefaultServiceJobReschedulePolicy
+	c.register(job)
+	c.evaluate(job, structs.EvalTriggerJobRegister, false)
+	c.report(job, structs.AllocClientStatusRunning)
+	id := c.nodes[0].ID
+	must.NoError(t, c.State.UpdateNodeDrain(structs.MsgTypeTestSetup, c.NextIndex(), id,
+		&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}, false, 0, nil, nil, ""))
+	marked := c.live(job)[id][0].ID
+	must.NoError(t, c.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, c.NextIndex(),
+		map[string]*structs.DesiredTransition{marked: {Migrate: pointer.Of(true)}}, nil))
+	_, eval := c.evaluate(job, structs.EvalTriggerNodeDrain, false)
+	must.Len(t, 2, c.live(job)[id])
+	must.Eq(t, 1, eval.QueuedAllocations["web"])
+	must.Len(t, 1, c.CreateEvals)
+	must.Eq(t, structs.EvalStatusBlocked, c.CreateEvals[0].Status)
+}
+
+// "The system scheduler is used to register jobs that should be run on all clients that meet
+// the job's constraints." Four nodes are of one class. The driver of one of them is not
+// healthy: that is no part of the class, and the job runs on the three others.
+func TestSystemSched_UnhealthyDriverOfOneNode(t *testing.T) {
+	ci.Parallel(t)
+	for i := range 4 {
+		c := newSR6Cluster(t, 4)
+		sick, err := c.State.NodeByID(nil, c.nodes[i].ID)
+		must.NoError(t, err)
+		sick = sick.Copy()
+		sick.Drivers["exec"].Healthy = false
+		must.NoError(t, sick.ComputeClass())
+		must.Eq(t, c.nodes[(i+1)%4].ComputedClass, sick.ComputedClass)
+		must.NoError(t, c.State.UpsertNode(structs.MsgTypeTestSetup, c.NextIndex(), sick))
+		job := sr6Job(structs.JobTypeSystem, "web")
+		c.register(job)
+		_, eval := c.evaluate(job, structs.EvalTriggerJobRegister, false)
+		if live := len(c.live(job)); live != 3 {
+			t.Errorf("the job runs on %d of 3 nodes, %d queued, %d evaluations wait", live, eval.QueuedAllocations["web"], len(c.CreateEvals))
+		}
+	}
+}
