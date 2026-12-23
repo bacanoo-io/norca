@@ -253,25 +253,21 @@ func TestServer_RunningChildren_Allocations(t *testing.T) {
 
 	cases := []struct {
 		desired, client string
-		finding         string
 		want            bool
 	}{
-		{structs.AllocDesiredStatusRun, structs.AllocClientStatusPending, "", true},
-		{structs.AllocDesiredStatusRun, structs.AllocClientStatusRunning, "", true},
-		{structs.AllocDesiredStatusRun, structs.AllocClientStatusUnknown, "", true},
-		{structs.AllocDesiredStatusRun, structs.AllocClientStatusComplete, "", false},
-		{structs.AllocDesiredStatusRun, structs.AllocClientStatusFailed, "", false},
-		{structs.AllocDesiredStatusStop, structs.AllocClientStatusComplete, "", false},
-		{structs.AllocDesiredStatusStop, structs.AllocClientStatusLost, "", false},
+		{structs.AllocDesiredStatusRun, structs.AllocClientStatusPending, true},
+		{structs.AllocDesiredStatusRun, structs.AllocClientStatusRunning, true},
+		{structs.AllocDesiredStatusRun, structs.AllocClientStatusUnknown, true},
+		{structs.AllocDesiredStatusRun, structs.AllocClientStatusComplete, false},
+		{structs.AllocDesiredStatusRun, structs.AllocClientStatusFailed, false},
+		{structs.AllocDesiredStatusStop, structs.AllocClientStatusComplete, false},
+		{structs.AllocDesiredStatusStop, structs.AllocClientStatusLost, false},
 		// Its tasks have until kill_timeout
-		{structs.AllocDesiredStatusStop, structs.AllocClientStatusRunning, "SR7-115", true},
+		{structs.AllocDesiredStatusStop, structs.AllocClientStatusRunning, true},
 	}
 	index := uint64(1000)
 	for _, tc := range cases {
 		t.Run(tc.desired+" "+tc.client, func(t *testing.T) {
-			if tc.finding != "" {
-				skipSR7b(t, tc.finding)
-			}
 			job := cronJob(t, "0 2 * * *")
 			job.ID = "cron-" + uuid.Short()
 			child := job.Copy()

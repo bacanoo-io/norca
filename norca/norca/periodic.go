@@ -139,8 +139,9 @@ func (s *Server) RunningChildren(job *structs.Job) (bool, error) {
 				return false, err
 			}
 
+			// (Norca) The tasks of one that is to stop run up to their kill timeout
 			for _, alloc := range allocs {
-				if !alloc.TerminalStatus() {
+				if !alloc.ClientTerminalStatus() {
 					return true, nil
 				}
 			}
