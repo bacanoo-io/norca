@@ -430,6 +430,16 @@ func TestFleet_RepairedAfterScaleDown(t *testing.T) {
 	must.SliceEmpty(t, f.waiting)
 }
 
+// TestFleet_GivenUpIsNamed: one group is given up for the work and the other is at its
+// maximum. What the work waits for names both.
+func TestFleet_GivenUpIsNamed(t *testing.T) {
+	f := runFleet(t, 1, nil, brokenFleet(), []simtest.JobSpec{fleetJob("web", 4, 3000, 500, nil)}, 60)
+	t.Logf("scales %s, reasons %q", f.scales(), f.reasons)
+	last := f.reasons[len(f.reasons)-1]
+	must.StrContains(t, last, "is at its maximum")
+	must.StrContains(t, last, "the node group a was raised to 3 nodes for it")
+}
+
 // repair changes the parameters of the nodes of the first group; its next nodes are sound.
 func repair(f *fleet, _ *simtest.Sim) error {
 	f.groups[0].broken = false

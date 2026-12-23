@@ -250,6 +250,8 @@ BUG FIXES:
 
 * scheduler: A port that is added to `reserved_ports` of a client while an allocation has it no longer stops other work on the node. Before, a change of any other job there that is made in place, such as its `restart` block, stopped the allocation of a `system` job without a replacement, and a `service` job stayed on its earlier version. The same held for two running allocations with one port, one core or one device. New allocations still get none of them.
 
+* autoscaler: When blocked work waits because one node group was given up for it and the others are at their maximum, the event and the reason in the capacity report name the group that was given up too.
+
 * autoscaler: Whether the work of a node has another place is checked at most once in `unneeded_for` for a group, also for node groups with `enforce = false` that would be lowered for the balance of their pool, and while the rate limit or the oscillation guard holds the scale. It was checked at every look.
 
 * autoscaler: A deployment that failed with canaries that were not promoted no longer keeps the nodes of a group. The place of its work is looked for with the version of the job that the scheduler moves, the one before the canaries.

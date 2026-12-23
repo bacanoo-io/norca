@@ -181,16 +181,16 @@ func (p *packing) isOpen(item *demandItem) bool {
 
 // packItem gives the allocations of one task group to the groups that can take them.
 func (p *packing) packItem(item *demandItem) {
-	if candidates := p.candidates(item); len(candidates) > 0 {
-		p.placeItem(item, candidates)
+	if candidates, givenUp := p.candidates(item); len(candidates) > 0 {
+		p.placeItem(item, candidates, givenUp)
 	}
 }
 
-// candidates returns the groups that can take the work. When there is none it notes why.
-func (p *packing) candidates(item *demandItem) []*demandGroup {
+// candidates returns the groups that can take the work, and the reasons of those that
+// were given up for it. When there is none it notes why.
+func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, givenUp []string) {
 	d, blocked := p.demandRun, p.reasons(item)
-	var candidates []*demandGroup
-	var rejected, givenUp []string
+	var rejected []string
 	inPool := 0   // groups of the job's datacenters and pool (or spill)
 	classOut := 0 // of those, groups of a class the job's constraint does not allow
 	for _, g := range d.groups {
@@ -253,7 +253,7 @@ func (p *packing) candidates(item *demandItem) []*demandGroup {
 		candidates = slices.DeleteFunc(candidates, (*demandGroup).isDryRun)
 		if dryRuns > 0 && len(candidates) == 0 {
 			item.isReportOnly = true
-			return nil
+			return nil, nil
 		}
 	}
 	// A group whose nodes are missing takes the work only when no
@@ -270,7 +270,7 @@ func (p *packing) candidates(item *demandItem) []*demandGroup {
 	if len(candidates) == 0 && len(givenUp) > 0 {
 		reason := strings.Join(append(givenUp, rejected...), "; ")
 		p.tell(item, "stuck/"+item.Namespace+"/"+item.Job+"/"+item.Group, reason, reason)
-		return nil
+		return nil, nil
 	}
 	if len(candidates) == 0 {
 		id, reason := "nogroup/"+item.Namespace+"/"+item.Job+"/"+item.Group, ""
@@ -286,14 +286,15 @@ func (p *packing) candidates(item *demandItem) []*demandGroup {
 			id, reason = "", "no node group of its datacenters and node pool"
 		}
 		p.tell(item, id, reason, "no node group can take it: "+reason)
-		return nil
+		return nil, nil
 	}
 
-	return candidates
+	return candidates, givenUp
 }
 
-// placeItem puts the allocations of the work on virtual nodes of the candidates.
-func (p *packing) placeItem(item *demandItem, candidates []*demandGroup) {
+// placeItem puts the allocations of the work on virtual nodes of the candidates. givenUp
+// are the reasons of the groups that were left out.
+func (p *packing) placeItem(item *demandItem, candidates []*demandGroup, givenUp []string) {
 	d := p.demandRun
 	unit := item.Unplaced
 	unit.Count = 1
@@ -338,6 +339,9 @@ func (p *packing) placeItem(item *demandItem, candidates []*demandGroup) {
 			break // the next node is asked for when this one took some of the work
 		}
 		if len(pick) == 0 {
+			for _, reason := range givenUp {
+				where += "; " + reason
+			}
 			p.tell(item, "atmax/"+item.pool+"/"+item.Job+"/"+item.Group, "every group that could take the work is at its maximum"+where,
 				"every node group that could take it is at its maximum"+where)
 			break
