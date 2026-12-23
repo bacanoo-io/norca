@@ -106,9 +106,16 @@ func (r *modelRun) show() string {
 			health = map[bool]string{true: "H", false: "U"}[*a.DeploymentStatus.Healthy]
 		}
 		if a.ServerTerminalStatus() {
-			health += " stopped"
+			health += " " + a.DesiredStatus
 		}
-		fmt.Fprintf(&b, " [%d%s v%d %s %s]", a.Index(), mark, a.Job.Version, a.ClientStatus, health)
+		if a.RanSuccessfully() {
+			health += " done"
+		}
+		before := "-"
+		if a.PreviousAllocation != "" {
+			before = a.PreviousAllocation[:4]
+		}
+		fmt.Fprintf(&b, " [%d%s v%d %s %s %s<%s]", a.Index(), mark, a.Job.Version, a.ClientStatus, health, a.ID[:4], before)
 	}
 	if d := r.deployment(); d != nil {
 		s := d.TaskGroups["web"]
@@ -192,9 +199,13 @@ func (r *modelRun) clients() {
 		case a.ClientStatus == structs.AllocClientStatusPending && !a.ServerTerminalStatus():
 			up.ClientStatus = structs.AllocClientStatusRunning
 			up.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateRunning, StartedAt: time.Now()}}
-		case !a.ClientTerminalStatus() && a.ServerTerminalStatus():
+		case (!a.ClientTerminalStatus() || a.ClientStatus == structs.AllocClientStatusLost) && a.ServerTerminalStatus():
 			up.ClientStatus = structs.AllocClientStatusComplete
 			up.TaskStates = map[string]*structs.TaskState{"web": taskKilled()}
+			// Some work ends by itself just before the kill
+			if r.batch && a.ClientStatus != structs.AllocClientStatusPending && r.rng.Intn(3) == 0 {
+				modelEnd(up, false)
+			}
 		default:
 			continue
 		}
@@ -223,6 +234,9 @@ func (r *modelRun) report(updates []*structs.Allocation) {
 		}
 		if old.ClientStatus == structs.AllocClientStatusUnknown {
 			trigger = structs.EvalTriggerReconnect
+		}
+		if trigger == "" && old.DoneNeedsEval(up, r.job()) {
+			trigger = structs.EvalTriggerAllocStop
 		}
 	}
 	must.NoError(r.t, r.h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, r.h.NextIndex(), updates))
@@ -352,8 +366,26 @@ func (r *modelRun) promote() {
 	}
 }
 
+// preempt does what a plan of another job does that needs the room.
+func (r *modelRun) preempt() string {
+	some := r.some(25)
+	if len(some) == 0 {
+		return ""
+	}
+	for _, a := range some {
+		a.DesiredStatus, a.PreemptedByAllocation = structs.AllocDesiredStatusEvict, uuid.Generate()
+		a.DesiredDescription = "Preempted by alloc ID " + a.PreemptedByAllocation
+	}
+	must.NoError(r.t, r.h.State.UpsertAllocs(structs.MsgTypeTestSetup, r.h.NextIndex(), some))
+	r.due(structs.EvalTriggerPreemption)
+	return fmt.Sprintf("preempt %d", len(some))
+}
+
 func (r *modelRun) event() string {
 	group, d := r.job().TaskGroups[0], r.deployment()
+	if r.rng.Intn(12) == 0 {
+		return r.preempt()
+	}
 	switch r.rng.Intn(16) {
 	case 0, 1:
 		down := 0
@@ -384,6 +416,11 @@ func (r *modelRun) event() string {
 		migrate := map[string]*structs.DesiredTransition{}
 		for _, a := range r.some(30) {
 			migrate[a.ID] = &structs.DesiredTransition{Migrate: pointer.Of(true)}
+		}
+		for _, a := range r.allocs() {
+			if a.ClientStatus == structs.AllocClientStatusUnknown && !a.ServerTerminalStatus() && r.rng.Intn(2) == 0 {
+				migrate[a.ID] = &structs.DesiredTransition{Migrate: pointer.Of(true)}
+			}
 		}
 		if len(migrate) == 0 {
 			return ""
@@ -486,14 +523,40 @@ func (r *modelRun) check() {
 	}
 }
 
+// doneNow returns the names whose work is done in the version of the job.
+func (r *modelRun) doneNow() map[string]bool {
+	done := map[string]bool{}
+	for _, a := range r.allocs() {
+		if r.batch && a.RanSuccessfully() && a.Job.Version == r.job().Version {
+			done[a.Name] = true
+		}
+	}
+	return done
+}
+
+// checkMissing finds work of a batch job that nothing does any more: fewer names than the
+// count are done, live or failed. A name that is there more than once counts once.
+func (r *modelRun) checkMissing() {
+	names, count := r.doneNow(), r.job().TaskGroups[0].Count
+	for _, a := range r.allocs() {
+		if !a.ServerTerminalStatus() && (!a.ClientTerminalStatus() || a.ClientStatus == structs.AllocClientStatusFailed) {
+			names[a.Name] = true
+		}
+	}
+	if len(names) < count {
+		r.fail("missing", "the work of %d of %d is done or goes on:%s", len(names), count, r.show())
+	}
+}
+
 // checkLate finds a disconnected allocation that has no replacement though its delay is over
 // and the group has a place for it. Without this check the end of max_client_disconnect
 // would hide it.
 func (r *modelRun) checkLate(count int) {
-	byID, places := allocsByID(r.allocs()), 0
+	byID, places := allocsByID(r.allocs()), len(r.doneNow())
 	var late []string
 	for _, a := range r.allocs() {
 		switch {
+		case r.batch && a.RanSuccessfully():
 		case a.ServerTerminalStatus() || a.IsReplaced(byID[a.NextAllocation]):
 		case a.ClientStatus == structs.AllocClientStatusUnknown:
 			// Evaluations that are due within 5 seconds are made together
@@ -556,6 +619,9 @@ func (r *modelRun) end() {
 	if d != nil && d.Active() {
 		r.fail("deployment-hangs", "%s", r.show())
 		return
+	}
+	if r.batch {
+		r.checkMissing()
 	}
 	r.logf("one more evaluation")
 	if r.run(&structs.Evaluation{ID: uuid.Generate(), Namespace: "default", Priority: 50, Type: job.Type, JobID: "job",
@@ -638,8 +704,9 @@ func runModel(t *testing.T, kind string, seed int64) (r *modelRun) {
 // TestReconciler_Model lets random things happen to a job and runs only the evaluations
 // that the servers make: for the event, for a change that the deployment watcher sees, and
 // the delayed ones when their time has come. All nodes have room. It checks that not more
-// run than the count, that no work of a batch job that is known to be done is started again, and that at the end
-// nothing is left that an evaluation would do, but that no evaluation comes for.
+// run than the count, that no work of a batch job that is known to be done is started again
+// or gets lost, and that at the end nothing is left that an evaluation would do, but that no
+// evaluation comes for.
 func TestReconciler_Model(t *testing.T) {
 	t.Setenv("NORCA_TEST_LOG_LEVEL", "OFF")
 	number := func(name string, value int64) int64 {
