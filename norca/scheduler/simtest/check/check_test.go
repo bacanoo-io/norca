@@ -473,11 +473,10 @@ func TestSettled(t *testing.T) {
 			w.Quotas[0].Limits[0].Allocations = pointer.Of(1)
 		}},
 		{name: "too many", wrong: func(w *world) { w.job.TaskGroups[0].Count = 1 }, want: []string{"P9/index", "P9/over"}},
-		{name: "index too high", wrong: func(w *world) { w.a1.Name = "web.g[2]" }, want: []string{"P9/index"}},
-		{name: "missing index failed", wrong: moved("failed", "stop")},
-		{name: "missing index preempted", wrong: moved("complete", "evict"), want: []string{"P9/index"}},
-		{name: "missing index moved", wrong: moved("complete", "stop"), want: []string{"P9/index"}},
-		{name: "missing index lost", wrong: moved("lost", "stop"), want: []string{"P9/index"}},
+		{name: "index too high for a missing one", wrong: func(w *world) { w.a1.Name = "web.g[2]" }},
+		{name: "index too high for a missing one, batch", job: batch, wrong: func(w *world) { w.a1.Name = "web.g[2]" },
+			want: []string{"P9/forgotten", "P9/index", "P9/unplaced"}},
+		{name: "missing index preempted", wrong: moved("complete", "evict")},
 		{name: "missing index failed, batch", job: batch, wrong: moved("failed", "stop"), want: []string{"P9/forgotten", "P9/index", "P9/unplaced"}},
 		{name: "batch, one is done", job: batch, wrong: func(w *world) { finish(w.a1) }},
 		// web.g[2] did its work, and web.g[1] never had an allocation

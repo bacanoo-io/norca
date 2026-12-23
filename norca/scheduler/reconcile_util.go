@@ -917,9 +917,6 @@ type allocNameIndex struct {
 	// single routine and multiple times per job scheduler invocation,
 	// therefore no lock is used.
 	duplicates map[uint]int
-
-	// last holds the names that Next gives after the other free ones (Norca)
-	last map[string]struct{}
 }
 
 // newAllocNameIndex returns an allocNameIndex for use in selecting names of
@@ -1113,14 +1110,6 @@ func (a *allocNameIndex) hasFree() bool {
 	return a.count > 0 && len(a.b.IndexesInRange(false, 0, uint(a.count)-1)) > 0
 }
 
-// rank returns 1 for an index that Next gives after the others, and else 0 (Norca).
-func (a *allocNameIndex) rank(idx int) int {
-	if _, ok := a.last[structs.AllocName(a.job, a.taskGroup, uint(idx))]; ok {
-		return 1
-	}
-	return 0
-}
-
 // Next returns the next n names for use as new placements and sets them as
 // used.
 func (a *allocNameIndex) Next(n uint) []string {
@@ -1128,11 +1117,7 @@ func (a *allocNameIndex) Next(n uint) []string {
 
 	// Get the set of unset names that can be used
 	remainder := n
-	free := a.b.IndexesInRange(false, uint(0), uint(a.count)-1)
-	if len(a.last) > 0 {
-		slices.SortStableFunc(free, func(x, y int) int { return cmp.Compare(a.rank(x), a.rank(y)) })
-	}
-	for _, idx := range free {
+	for _, idx := range a.b.IndexesInRange(false, uint(0), uint(a.count)-1) {
 		next = append(next, structs.AllocName(a.job, a.taskGroup, uint(idx)))
 		a.b.Set(uint(idx))
 

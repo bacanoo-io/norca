@@ -264,9 +264,9 @@ func TestReconciler_Review_StopOfDoubleSaysWhy(t *testing.T) {
 }
 
 // The count went down to 4 while the clients of web[1] and web[3] are away, so web[4] of a
-// service job stayed. When both are lost, web[4] stops: the indexes are 0 to 3 again, whether
-// the two are lost together or one after the other, when no node had room for the first. In a
-// batch job web[4] does not stand in for another index at all.
+// service job stayed. It goes on for an index that waits for a node, so it stops only when both
+// are lost together and are replaced at once. In a batch job web[4] does not stand in for
+// another index at all.
 func TestReconciler_Review_LostOneAfterTheOther(t *testing.T) {
 	ci.Parallel(t)
 	now := time.Now()
@@ -280,8 +280,13 @@ func TestReconciler_Review_LostOneAfterTheOther(t *testing.T) {
 			"only the first":      {rvUnknownSince(now.Add(-time.Hour)), rvUnknownSince(now), []int{1}, []int{1}},
 			"both before":         {rvStoppedLost(now.Add(-time.Minute)), rvStoppedLost(now.Add(-time.Minute)), []int{4}, []int{1, 3}},
 		} {
-			if jobType == structs.JobTypeBatch && name == "only the first" {
+			switch {
+			case jobType == structs.JobTypeBatch && name == "only the first":
 				tc.stopped = []int{1, 4}
+			case jobType == structs.JobTypeService && name == "one after the other":
+				tc.stopped, tc.placed = []int{3}, []int{3}
+			case jobType == structs.JobTypeService && name == "both before":
+				tc.stopped, tc.placed = []int{}, []int{1}
 			}
 			t.Run(jobType+"/"+name, func(t *testing.T) {
 				job := rvJob(4, rvMaxDisconnect(time.Minute))

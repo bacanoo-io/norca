@@ -120,8 +120,6 @@ BUG FIXES:
 
 * scheduler: When two clients with allocations of one deployment disconnect within 5 seconds of each other and the deployment ends after that, both allocations are replaced when the reschedule delay is over. Before, the second one was not replaced until `max_client_disconnect` was over.
 
-* scheduler: When the `count` of a service or batch job goes down, an allocation with an index of `count` or above stops also when an index below the count was preempted, drained, lost or not needed before and has none at the moment. That index gets its allocation then. Before, the higher index stayed, for a service job for good.
-
 * scheduler: Each index of a group of a batch job is decided for itself: its work is done, one allocation has it, or exactly one is placed for it. Before, the group was counted: when an allocation above the `count` had finished before the count went down and up again, an index below it was never placed, and its work was lost without a message. A replacement could also get the name of an index whose work was done, and did it again. When the count of a batch job goes down, the allocations with an index of `count` or above stop, and no other ones: one below it that failed is rescheduled as before.
 
 * server: `norca system reconcile summaries` counts only the allocations that are still to be placed as queued. An allocation that waits for its disconnected client (`max_client_disconnect`) and one that only gets an update in place were counted too, until the next evaluation of the job. The number of queued allocations is in `norca job status`, in the metrics and in what the autoscaler reads.
@@ -165,8 +163,6 @@ BUG FIXES:
 * autoscaler: A node group whose nodes run nothing but system jobs is lowered to its minimum, also to 0, whatever part of the nodes these jobs take. Before, their use counted as work, so the last node was always kept, and a group with a system job that takes 40 percent of each node was not lowered at all. With `utilization_below = 0` a group keeps its nodes. The headroom and the reserve of a group hold as before. A `sysbatch` allocation that still runs has until the `drain_deadline` of its node to end; with the selector `empty`, which drains no node, it keeps the group as it is.
 
 * autoscaler: Blocked work of a job whose `spread` gives a datacenter 0 percent gets no node there while a node group of another datacenter can take it. Before, such a group was offered again as soon as the other datacenters had their shares.
-
-* scheduler: After a scale down beside disconnected allocations, an allocation with an index above the count stops when the disconnected ones are lost, also when they are lost one after the other and no node has room for the first. Before, it stayed, and an index below the count was missing for good.
 
 * scheduler: A lost allocation with an index at or above `count` is not placed again under this index while a lower index is missing: the missing one gets the place.
 

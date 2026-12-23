@@ -125,8 +125,8 @@ func Updates(before, after *Cluster, job *structs.Job) []Violation {
 // once more on this very state. Then
 //
 //   - each group has its count, with the names 0 to count-1, each once, all of
-//     the current version of the job. In a service job a higher index may stay for a lower
-//     one that failed and was stopped. Each name of a batch job is live, or its work is
+//     the current version of the job. In a service job one that runs with a higher index
+//     may stay for a lower one that is missing. Each name of a batch job is live, or its work is
 //     done, or it gave up;
 //   - what is missing is missing for a reason: no node can take it without
 //     stopping something, and a blocked evaluation waits for the room;
@@ -272,10 +272,10 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 		}
 	}
 
-	// In a service job an index above the count may have the place of one that failed
+	// In a service job what runs above the count goes on in the place of a missing index
 	excused := 0
 	for index := range tg.Count {
-		if names[index] == 0 && job.Type != "batch" && c.stoppedAfterFailure(job, tg, index) {
+		if names[index] == 0 && job.Type != "batch" {
 			excused++
 		}
 	}
@@ -319,18 +319,6 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 		}
 	}
 	return out
-}
-
-// stoppedAfterFailure returns whether the last allocation of the index failed and was stopped
-// as one too many. It has given its place away.
-func (c *Cluster) stoppedAfterFailure(job *structs.Job, tg *structs.TaskGroup, index int) bool {
-	var last *structs.Allocation
-	for _, a := range c.LiveOrGone(job, tg.Name) {
-		if int(a.Index()) == index && (last == nil || a.CreateIndex > last.CreateIndex) {
-			last = a
-		}
-	}
-	return last != nil && last.ClientStatus == "failed" && last.DesiredStatus == "stop"
 }
 
 func (c *Cluster) settledSystem(job *structs.Job, tg *structs.TaskGroup) []Violation {
