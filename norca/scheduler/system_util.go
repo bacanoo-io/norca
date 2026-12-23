@@ -231,9 +231,10 @@ func diffSystemAllocsForNode(
 				exist = reconnected(exist)
 			}
 			result.update = append(result.update, allocTuple{
-				Name:      name,
-				TaskGroup: tg,
-				Alloc:     exist,
+				Name:        name,
+				TaskGroup:   tg,
+				Alloc:       exist,
+				reconnected: reconnect,
 			})
 			continue
 		}
@@ -387,14 +388,11 @@ func diffSystemAllocs(
 	return result
 }
 
-// evictAndPlace is used to mark allocations for evicts and add them to the
-// placement queue. evictAndPlace modifies both the diffResult and the
-// limit. It returns true if the limit has been reached.
 // groupsKeepingAllocs returns the names of the task groups that have an
 // allocation in one of the lists (Norca). The system scheduler passes the
 // allocations an evaluation leaves on their nodes: the ignored ones, the
-// disconnecting ones, the ones updated in place, and the updates the rolling
-// limit holds back. A group in the result runs somewhere, so the nodes its
+// disconnecting ones, the ones updated in place, and the updates that wait: for the
+// next round of a rolling update, or for room on their node. A group in the result runs somewhere, so the nodes its
 // constraints filter out are not a failed placement of the group.
 func groupsKeepingAllocs(lists ...[]allocTuple) map[string]struct{} {
 	groups := make(map[string]struct{})
@@ -406,23 +404,4 @@ func groupsKeepingAllocs(lists ...[]allocTuple) map[string]struct{} {
 		}
 	}
 	return groups
-}
-
-func evictAndPlace(ctx Context, diff *diffResult, allocs []allocTuple, desc string, limit *int) bool {
-	n := len(allocs)
-	for i := 0; i < n && i < *limit; i++ {
-		a := allocs[i]
-		// A finished allocation of a sysbatch job is an update until its
-		// replacement is placed. It is stopped once, not in every evaluation.
-		if !a.Alloc.ServerTerminalStatus() {
-			ctx.Plan().AppendStoppedAlloc(a.Alloc, desc, "", "")
-		}
-		diff.place = append(diff.place, a)
-	}
-	if n <= *limit {
-		*limit -= n
-		return false
-	}
-	*limit = 0
-	return true
 }

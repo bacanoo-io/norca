@@ -30,9 +30,6 @@ type systemRun struct {
 	log    []string
 	faults []string
 	noted  map[string]bool // the open findings that the run met
-
-	// what explains a fault of this step: a finding, or ""
-	explained string
 }
 
 // openSystemFaults are the faults of the random test that an open finding explains. They
@@ -50,9 +47,6 @@ func (s *systemRun) logf(format string, args ...any) {
 func (s *systemRun) fail(format string, args ...any) {
 	s.logf("FAULT "+format, args...)
 	finding := openSystemFaults[strings.Fields(format)[0]]
-	if finding == "" {
-		finding = s.explained
-	}
 	if finding != "" && os.Getenv("NORCA_REVIEW_RED") == "" {
 		s.noted[finding] = true
 		return
@@ -296,7 +290,6 @@ func (s *systemRun) dryRun(eval *structs.Evaluation) (*structs.Plan, *structs.Ev
 
 func (s *systemRun) step(trigger string) {
 	before := s.allocsByID()
-	s.explained = s.explain(before)
 	eval := &structs.Evaluation{
 		ID: uuid.Generate(), Namespace: s.job.Namespace, Priority: s.job.Priority, Type: s.job.Type, JobID: s.job.ID,
 		TriggeredBy: trigger, Status: structs.EvalStatusPending,
@@ -340,30 +333,25 @@ func (s *systemRun) step(trigger string) {
 			s.fail("queued %s is %d", tg.Name, q)
 		}
 
-		// The queued count is what is missing. Work that a stop of an operator or of a drain
-		// ends is not placed in the same evaluation.
-		missing := 0
+		// The queued count is what is missing, and what keeps an older version for want of room.
+		// What waits for the next round of a rolling update is not queued.
+		missing, outdated := 0, 0
 		for i := range s.nodes {
 			node := s.node(i)
 			if !s.serves(node, tg) {
 				continue
 			}
 			for index := range tg.Count {
-				name := structs.AllocName(s.job.Name, tg.Name, uint(index))
-				has := slices.ContainsFunc(live[node.ID], func(a *structs.Allocation) bool { return a.Name == name })
-				for _, a := range before {
-					if a.NodeID == node.ID && a.Name == name && s.job.Type == structs.JobTypeSysBatch &&
-						a.TerminalStatus() && !tasksUpdated(s.job, a.Job, tg.Name).modified {
-						has = true // it had its run
-					}
-				}
-				if !has {
+				switch s.state(node.ID, tg.Name, index, live[node.ID]) {
+				case "missing":
 					missing++
+				case "outdated":
+					outdated++
 				}
 			}
 		}
-		if missing != q && !s.waitsForLimit(before, tg.Name) {
-			s.fail("queued-missing %s: %d queued, %d missing", tg.Name, q, missing)
+		if q < missing || q > missing+outdated || !rolling && q != missing+outdated {
+			s.fail("queued-missing %s: %d queued, %d missing, %d outdated", tg.Name, q, missing, outdated)
 		}
 
 		// The annotations
@@ -376,7 +364,7 @@ func (s *systemRun) step(trigger string) {
 				s.fail("annotation-place %s: create %d and destructive %d, plan places %d and %d wait", tg.Name, place, destroy,
 					dry[tg.Name].placed, dryEval.QueuedAllocations[tg.Name])
 			}
-			if stops := int64(u.Stop+u.Migrate) + destroy; !rolling && int(stops) != dry[tg.Name].stopped {
+			if stops := int64(u.Stop+u.Migrate) + destroy; !rolling && int(stops) != dry[tg.Name].stopped+outdated {
 				s.fail("annotation-stop %s: stop %d, migrate %d, destructive %d, plan stops %d", tg.Name, u.Stop, u.Migrate,
 					destroy, dry[tg.Name].stopped)
 			}
@@ -387,35 +375,33 @@ func (s *systemRun) step(trigger string) {
 	s.check()
 }
 
-// explain returns the open finding that is about the state of the job on a node that is
-// not one of its nodes: an update of an allocation there gets no replacement.
-func (s *systemRun) explain(before map[string]*structs.Allocation) string {
-	for _, a := range before {
-		i := slices.IndexFunc(s.nodes, func(n *structs.Node) bool { return n.ID == a.NodeID })
-		node := s.node(i)
-		if node.Ready() && node.IsInAnyDC(s.job.Datacenters) && node.IsInPool(s.job.NodePool) {
-			continue
+// state returns what the job has on a node for an index of a group: "" for an allocation of
+// the present version, or one that needs no new one, "outdated" for one of an older version,
+// and "missing". An allocation of a sysbatch job that has ended had its run.
+func (s *systemRun) state(nodeID, group string, index int, live []*structs.Allocation) string {
+	groupIndex := fmt.Sprintf("%s[%d]", group, index)
+	var last *structs.Allocation
+	for _, a := range live {
+		if a.GroupIndex() == groupIndex {
+			last = a
 		}
-		if !a.TerminalStatus() && a.NeedsToReconnect() && a.ClientStatus == structs.AllocClientStatusRunning {
-			return "SR6-005"
+	}
+	if last == nil && s.job.Type == structs.JobTypeSysBatch {
+		for _, a := range s.allocsByID() {
+			if a.NodeID == nodeID && a.GroupIndex() == groupIndex && (last == nil || last.CreateIndex < a.CreateIndex) {
+				last = a
+			}
 		}
-		if s.job.Type == structs.JobTypeSysBatch && a.TerminalStatus() && a.Job.JobModifyIndex != s.job.JobModifyIndex {
-			return "SR6-006"
-		}
+	}
+	switch {
+	case last == nil:
+		return "missing"
+	case !last.TerminalStatus() && last.ClientStatus == structs.AllocClientStatusUnknown:
+		return "" // its client is away
+	case last.Job.JobModifyIndex != s.job.JobModifyIndex && tasksUpdated(s.job, last.Job, group).modified:
+		return "outdated"
 	}
 	return ""
-}
-
-// waitsForLimit returns whether an ended allocation of an older version of a sysbatch job
-// waits for the next round of a rolling update: it is not queued, like any other update.
-func (s *systemRun) waitsForLimit(before map[string]*structs.Allocation, group string) bool {
-	for _, a := range before {
-		if s.job.Type == structs.JobTypeSysBatch && s.job.Update.Rolling() && a.TaskGroup == group &&
-			a.TerminalStatus() && a.Job.JobModifyIndex != s.job.JobModifyIndex {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *systemRun) check() {

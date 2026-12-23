@@ -203,7 +203,7 @@ func TestSystemSched_PlanCountsLost(t *testing.T) {
 func TestSched_UpdateWithoutRoomKeepsOldAllocs(t *testing.T) {
 	ci.Parallel(t)
 	for _, tc := range []struct{ jobType, finding string }{
-		{structs.JobTypeService, ""}, {structs.JobTypeSystem, "SR6-002"},
+		{structs.JobTypeService, ""}, {structs.JobTypeSystem, ""},
 	} {
 		t.Run(tc.jobType, func(t *testing.T) {
 			if tc.finding != "" {
@@ -633,5 +633,102 @@ func TestSystemSched_RenamedJobKeepsAllocs(t *testing.T) {
 			c.evaluate(next, structs.EvalTriggerNodeUpdate, false)
 			must.Eq(t, "other.web[0]", c.live(next)[c.nodes[2].ID][0].Name)
 		})
+	}
+}
+
+// Two groups of a system job have a new version. An update is made as far as the node allows,
+// and no allocation is stopped that gets no replacement.
+func TestSystemSched_UpdatesOfOneNode(t *testing.T) {
+	ci.Parallel(t)
+	port := func(tg *structs.TaskGroup, value int) {
+		tg.Networks = structs.Networks{{Mode: "host", ReservedPorts: []structs.Port{{Label: "http", Value: value, HostNetwork: "default"}}}}
+	}
+	for _, tc := range []struct {
+		name          string
+		before, after func(a, b *structs.TaskGroup)
+		updated       []string // the groups that run the new version
+		queued        map[string]int
+	}{
+		{"static ports change places",
+			func(a, b *structs.TaskGroup) { port(a, 8080); port(b, 8081) },
+			func(a, b *structs.TaskGroup) { port(a, 8081); port(b, 8080) },
+			[]string{"a", "b"}, map[string]int{"a": 0, "b": 0}},
+		{"one gives its room to the other", // of 3900 MHz
+			func(a, b *structs.TaskGroup) { a.Tasks[0].Resources.CPU, b.Tasks[0].Resources.CPU = 500, 3000 },
+			func(a, b *structs.TaskGroup) { a.Tasks[0].Resources.CPU, b.Tasks[0].Resources.CPU = 3000, 500 },
+			[]string{"a", "b"}, map[string]int{"a": 0, "b": 0}},
+		{"room for one of them",
+			func(a, b *structs.TaskGroup) { a.Tasks[0].Resources.CPU, b.Tasks[0].Resources.CPU = 500, 500 },
+			func(a, b *structs.TaskGroup) { a.Tasks[0].Resources.CPU, b.Tasks[0].Resources.CPU = 5000, 600 },
+			[]string{"b"}, map[string]int{"a": 1, "b": 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newSR6Cluster(t, 1)
+			job := sr6Job(structs.JobTypeSystem, "a", "b")
+			tc.before(job.TaskGroups[0], job.TaskGroups[1])
+			c.register(job)
+			c.evaluate(job, structs.EvalTriggerJobRegister, false)
+			c.report(job, structs.AllocClientStatusRunning)
+			next := sr6Change(job, func(j *structs.Job) { tc.after(j.TaskGroups[0], j.TaskGroups[1]) })
+			c.register(next)
+			_, eval := c.evaluate(next, structs.EvalTriggerJobRegister, false)
+			must.Eq(t, tc.queued, eval.QueuedAllocations)
+
+			var updated, live []string
+			for _, a := range c.live(job)[c.nodes[0].ID] {
+				live = append(live, a.TaskGroup)
+				if a.Job.Version == 1 {
+					updated = append(updated, a.TaskGroup)
+				}
+			}
+			must.SliceContainsAll(t, []string{"a", "b"}, live)
+			must.SliceContainsAll(t, tc.updated, updated)
+			for group, queued := range tc.queued {
+				if queued > 0 {
+					must.MapContainsKey(t, eval.FailedTGAllocs, group)
+				}
+			}
+			waits := 0
+			for _, e := range c.CreateEvals {
+				if e.Status == structs.EvalStatusBlocked {
+					waits++
+				}
+			}
+			must.Eq(t, len(eval.FailedTGAllocs), waits)
+		})
+	}
+}
+
+// Five nodes, max_parallel 1, and the new version has room on one of them. The four others do
+// not use up the places: it is updated, whichever node comes first. When another node gets
+// room, that one is updated too.
+func TestSystemSched_NoRoomTakesNoPlace(t *testing.T) {
+	ci.Parallel(t)
+	for range 5 {
+		c := newSR6Cluster(t, 5)
+		big, err := c.State.NodeByID(nil, c.nodes[3].ID)
+		must.NoError(t, err)
+		big = big.Copy()
+		big.NodeResources.Cpu.CpuShares = 8000
+		must.NoError(t, c.State.UpsertNode(structs.MsgTypeTestSetup, c.NextIndex(), big))
+		job := sr6Job(structs.JobTypeSystem, "web")
+		job.Update = structs.UpdateStrategy{MaxParallel: 1, Stagger: 30 * time.Second}
+		c.register(job)
+		c.evaluate(job, structs.EvalTriggerJobRegister, false)
+		c.report(job, structs.AllocClientStatusRunning)
+		next := sr6Change(job, func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Resources.CPU = 5000 })
+		c.register(next)
+		_, eval := c.evaluate(next, structs.EvalTriggerJobRegister, false)
+		live := c.live(job)
+		must.MapLen(t, 5, live)
+		for id, allocs := range live {
+			want := uint64(0)
+			if id == big.ID {
+				want = 1
+			}
+			must.Eq(t, want, allocs[0].Job.Version)
+		}
+		must.Positive(t, eval.QueuedAllocations["web"])
+		must.MapContainsKey(t, eval.FailedTGAllocs, "web")
 	}
 }

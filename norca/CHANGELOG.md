@@ -978,6 +978,8 @@ BUG FIXES:
 
 * scheduler: An allocation of a system job that is stopped with `norca alloc stop` is replaced on its node in the same evaluation, as for service jobs, when the node is eligible and does not drain. Before, the node stayed without the job until something else evaluated it. The same holds for an allocation whose `max_client_disconnect` ends while its node is back already.
 
+* scheduler: An allocation of a system job for whose new version its node has no room keeps running in the old version, as for a service job. The group is reported as a failed placement and as queued, an evaluation waits for room, and the update uses none of the places of `max_parallel`. Before, the allocation was stopped, nothing replaced it, and a rolling update did so node by node. The same holds when the quota or a required `separate` or `colocate` rule refuses the new version.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

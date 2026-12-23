@@ -23,6 +23,10 @@ type allocTuple struct {
 	Name      string
 	TaskGroup *structs.TaskGroup
 	Alloc     *structs.Allocation
+
+	// reconnected is whether Alloc is a copy that records that its client is back
+	// (Norca). It is stored also when the update is not made now.
+	reconnected bool
 }
 
 // diffResult is used to return the sets that result from the diff

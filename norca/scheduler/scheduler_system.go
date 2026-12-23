@@ -59,8 +59,9 @@ type SystemScheduler struct {
 	notReadyNodes map[string]struct{}
 	nodesByDC     map[string]int
 
-	limitReached bool
-	nextEval     *structs.Evaluation
+	// updatesWait is whether max_parallel leaves updates for a later evaluation.
+	updatesWait bool
+	nextEval    *structs.Evaluation
 
 	// followUpEvals wait for the end of max_client_disconnect of the
 	// allocations that become unknown (Norca).
@@ -69,9 +70,11 @@ type SystemScheduler struct {
 	failedTGAllocs map[string]*structs.AllocMetric
 	queuedAllocs   map[string]int
 
-	// keptGroups are the task groups that keep an allocation on some node
-	// after the evaluation (Norca, groupsKeepingAllocs).
-	keptGroups map[string]struct{}
+	// filteredMetrics are the nodes that do not meet the constraints, by task group.
+	filteredMetrics map[string]*structs.AllocMetric
+
+	// waitsFor is the first node that could take an allocation later, but not now.
+	waitsFor *structs.Node
 
 	// tracer starts the spans of the run, computeTracer the ones below its
 	// scheduler.compute span (Norca, tracing.go).
@@ -191,6 +194,9 @@ func (s *SystemScheduler) process() (bool, error) {
 
 	// Reset the failed allocations
 	s.failedTGAllocs = nil
+	s.filteredMetrics = nil
+	s.waitsFor = nil
+	s.updatesWait = false
 	s.followUpEvals = nil
 
 	// Create an evaluation context
@@ -220,7 +226,7 @@ func (s *SystemScheduler) process() (bool, error) {
 
 	// If the limit of placements was reached we need to create an evaluation
 	// to pickup from here after the stagger period.
-	if s.limitReached && s.nextEval == nil {
+	if s.updatesWait && s.nextEval == nil {
 		s.nextEval = s.eval.NextRollingEval(s.job.Update.Stagger)
 		if err := s.planner.CreateEval(s.nextEval); err != nil {
 			s.logger.Error("failed to make next eval for rolling update", "error", err)
@@ -378,41 +384,30 @@ func (s *SystemScheduler) computeJobAllocs() error {
 	}
 	inplaceUpdates = append(inplaceUpdates, diff.reconnecting...)
 
+	if !s.job.Stopped() {
+		for _, tg := range s.job.TaskGroups {
+			s.queuedAllocs[tg.Name] = 0
+		}
+	}
+
+	// Compute the placements, and the updates that replace their allocation
+	selected, waiting := s.computePlacements(diff.place, diff.update, newUpdateLimits(s.job))
+
+	// (Norca) The updates that wait leave their allocation as it is.
+	for _, e := range waiting {
+		if e.reconnected {
+			s.plan.AppendAlloc(e.Alloc, keptJob(s.job, e.Alloc))
+		}
+	}
 	if s.eval.AnnotatePlan {
-		s.plan.Annotations = &structs.PlanAnnotations{
-			DesiredTGUpdates: desiredUpdates(diff, inplaceUpdates, destructiveUpdates),
-		}
+		s.annotate(desiredUpdates(diff, inplaceUpdates, destructiveUpdates), selected)
 	}
+	s.reportFiltered(groupsKeepingAllocs(diff.ignore, diff.disconnecting, inplaceUpdates, waiting))
 
-	// Check if a rolling upgrade strategy is being used
-	limit := len(diff.update)
-	if !s.job.Stopped() && s.job.Update.Rolling() {
-		limit = s.job.Update.MaxParallel
+	if s.waitsFor != nil {
+		return s.addBlocked(s.waitsFor)
 	}
-
-	// Treat non in-place updates as an eviction and new placement.
-	evictLimit := limit
-	s.limitReached = evictAndPlace(s.ctx, diff, diff.update, allocUpdating, &limit)
-	s.keptGroups = groupsKeepingAllocs(diff.ignore, diff.disconnecting, inplaceUpdates,
-		diff.update[min(evictLimit, len(diff.update)):])
-
-	// Nothing remaining to do if placement is not required
-	if len(diff.place) == 0 {
-		if !s.job.Stopped() {
-			for _, tg := range s.job.TaskGroups {
-				s.queuedAllocs[tg.Name] = 0
-			}
-		}
-		return nil
-	}
-
-	// Record the number of allocations that needs to be placed per Task Group
-	for _, allocTuple := range diff.place {
-		s.queuedAllocs[allocTuple.TaskGroup.Name] += 1
-	}
-
-	// Compute the placements
-	return s.computePlacements(diff.place)
+	return nil
 }
 
 func mergeNodeFiltered(acc, curr *structs.AllocMetric) *structs.AllocMetric {
@@ -493,189 +488,301 @@ func mergeNodeExhausted(acc, curr *structs.AllocMetric) {
 	}
 }
 
-// computePlacements computes placements for allocations
-func (s *SystemScheduler) computePlacements(place []allocTuple) error {
-	nodeByID := make(map[string]*structs.Node, len(s.nodes))
-	for _, node := range s.nodes {
-		nodeByID[node.ID] = node
-	}
+// nodeWork is what is to do for the job on one node.
+type nodeWork struct {
+	place  []allocTuple // allocations that are missing
+	update []allocTuple // allocations of an older version that are to be replaced
+}
 
-	// track node filtering, to only report an error if all nodes have been filtered
-	var filteredMetrics map[string]*structs.AllocMetric
+// selection is the answer of the stack for one allocation on its node.
+type selection struct {
+	allocTuple
+	option  *RankedNode // nil when the node cannot take the allocation
+	metrics *structs.AllocMetric
+}
+
+// waits returns whether the node may take the allocation later, without a change of the
+// node itself. Otherwise the node is filtered out: it is not one for the group.
+func (sel *selection) waits() bool {
+	return sel.option == nil && (sel.metrics.NodesFiltered == 0 || refusedForNow(sel.metrics))
+}
+
+// computePlacements places the missing allocations, and replaces those of an older version
+// as far as the limits allow (Norca). It returns the answer for each allocation it tried,
+// and the updates that wait, for a later round or for room on their node. An allocation of
+// an older version is stopped only when the new one has its place in the same plan, or when
+// the constraints of the new version leave its node out.
+func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits *updateLimits) (selected []selection, waiting []allocTuple) {
+	work := make(map[string]*nodeWork, len(s.nodes))
+	on := func(tuple allocTuple) *nodeWork {
+		w := work[tuple.Alloc.NodeID]
+		if w == nil {
+			w = new(nodeWork)
+			work[tuple.Alloc.NodeID] = w
+		}
+		return w
+	}
+	for _, tuple := range place {
+		w := on(tuple)
+		w.place = append(w.place, tuple)
+	}
+	for _, tuple := range update {
+		w := on(tuple)
+		w.update = append(w.update, tuple)
+	}
 
 	// one scheduler.select span per task group (Norca)
 	selects := newSelectSpans(s.computeTracer)
 	defer selects.end()
 
-	// the first node that could take an allocation later, but not now
-	var waitsFor *structs.Node
-
 	nodes := make([]*structs.Node, 1)
-	for _, missing := range place {
-		tgName := missing.TaskGroup.Name
-
-		node, ok := nodeByID[missing.Alloc.NodeID]
-		if !ok {
-			s.logger.Debug("could not find node", "node_id", missing.Alloc.NodeID)
+	for _, node := range s.nodes {
+		w := work[node.ID]
+		if w == nil {
 			continue
 		}
-
-		// Update the set of placement nodes
 		nodes[0] = node
 		s.stack.SetNodes(nodes)
 
-		// Attempt to match the task group
-		option := s.stack.Select(missing.TaskGroup, &SelectOptions{AllocName: missing.Name})
-
-		if option == nil {
-			// If the task can't be placed on this node, update reporting data
-			// and continue to short circuit the loop
-
-			// If this node was filtered because of constraint
-			// mismatches and we couldn't create an allocation then
-			// decrement queuedAllocs for that task group.
-			if s.ctx.metrics.NodesFiltered > 0 && !refusedForNow(s.ctx.metrics) {
-				queued := s.queuedAllocs[tgName] - 1
-				s.queuedAllocs[tgName] = queued
-
-				if filteredMetrics == nil {
-					filteredMetrics = map[string]*structs.AllocMetric{}
-				}
-				filteredMetrics[tgName] = mergeNodeFiltered(filteredMetrics[tgName], s.ctx.Metrics())
-
-				// (Norca) A group that runs on another node was placed
-				// where its constraints allow: the filtered nodes are
-				// no failure of it.
-				_, kept := s.keptGroups[tgName]
-				if queued <= 0 && !kept {
-					if s.failedTGAllocs == nil {
-						s.failedTGAllocs = make(map[string]*structs.AllocMetric)
-					}
-					s.failedTGAllocs[tgName] = filteredMetrics[tgName]
-				}
-
-				// If we are annotating the plan, then decrement the desired
-				// placements based on whether the node meets the constraints
-				if s.eval.AnnotatePlan && s.plan.Annotations != nil &&
-					s.plan.Annotations.DesiredTGUpdates != nil {
-					desired := s.plan.Annotations.DesiredTGUpdates[tgName]
-					desired.Place -= 1
-				}
-
-				// Filtered nodes are not reported to users, just omitted from the job status
-				continue
+		onNode, held := s.placeOnNode(node.ID, w, limits)
+		s.updatesWait = s.updatesWait || len(held) > 0
+		waiting = append(waiting, held...)
+		for i := range onNode {
+			sel := &onNode[i]
+			s.record(sel, node, &selects)
+			if sel.waits() && i >= len(w.place) {
+				waiting = append(waiting, sel.allocTuple)
 			}
+		}
+		selected = append(selected, onNode...)
+	}
+	return selected, waiting
+}
 
-			// Check if this task group has already failed, reported to the user as a count
-			if metric, ok := s.failedTGAllocs[tgName]; ok {
-				s.ctx.Metrics().ExhaustResources(missing.TaskGroup)
-				mergeNodeExhausted(metric, s.ctx.Metrics())
-				metric.CoalescedFailures += 1
-				selects.failed(tgName)
-				continue
-			}
+// placeOnNode returns the answers for the allocations of one node, the missing ones first,
+// and the updates that the limits hold back (Norca). First it stops all allocations that it
+// may update and places all: two groups may change a static port with each other, or one
+// takes the room that another gives up. When an update has no place that way, each is tried
+// for itself, beside those of the older version.
+func (s *SystemScheduler) placeOnNode(nodeID string, w *nodeWork, limits *updateLimits) (selected []selection, held []allocTuple) {
+	if len(w.update) > 0 && len(w.place)+len(w.update) > 1 {
+		mark, quota := s.plan.MarkNode(nodeID), s.ctx.Eligibility().QuotaLimitReached()
+		if selected, held, ok := s.placeTogether(w, limits); ok {
+			return selected, held
+		}
+		s.plan.Rewind(mark)
+		s.ctx.Eligibility().SetQuotaLimitReached(quota)
+	}
 
-			// Store the available nodes by datacenter
-			s.ctx.Metrics().NodesAvailable = s.nodesByDC
-			s.ctx.Metrics().NodesInPool = len(s.nodes)
-
-			// Compute top K scoring node metadata
-			s.ctx.Metrics().PopulateScoreMetaData()
-
-			// Lazy initialize the failed map
-			if s.failedTGAllocs == nil {
-				s.failedTGAllocs = make(map[string]*structs.AllocMetric)
-			}
-
-			// Update metrics with the resources requested by the task group.
-			s.ctx.Metrics().ExhaustResources(missing.TaskGroup)
-
-			// Actual failure to start this task on this candidate node, report it individually
-			s.failedTGAllocs[tgName] = s.ctx.Metrics()
-			if waitsFor == nil {
-				waitsFor = node
-			}
-			selects.failed(tgName)
-
+	for _, missing := range w.place {
+		selected = append(selected, s.selectOn(missing))
+	}
+	for _, old := range w.update {
+		if !limits.take(old.TaskGroup.Name) {
+			held = append(held, old)
 			continue
 		}
+		s.stopForUpdate(old)
+		sel := s.selectOn(old)
+		if sel.waits() {
+			// The one of the older version stays, and the next update may be made
+			s.plan.WithdrawStoppedAlloc(old.Alloc, allocUpdating)
+			limits.giveBack(old.TaskGroup.Name)
+		}
+		selected = append(selected, sel)
+	}
+	return selected, held
+}
 
+// placeTogether is the first try of placeOnNode. It returns false when an update has no
+// place: the caller takes the plan back.
+func (s *SystemScheduler) placeTogether(w *nodeWork, limits *updateLimits) (selected []selection, held []allocTuple, ok bool) {
+	var updates []allocTuple
+	for _, old := range w.update {
+		if !limits.take(old.TaskGroup.Name) {
+			held = append(held, old)
+			continue
+		}
+		updates = append(updates, old)
+		s.stopForUpdate(old)
+	}
+	for _, missing := range w.place {
+		selected = append(selected, s.selectOn(missing))
+	}
+	for _, old := range updates {
+		sel := s.selectOn(old)
+		if sel.waits() {
+			for _, old := range updates {
+				limits.giveBack(old.TaskGroup.Name)
+			}
+			return nil, nil, false
+		}
+		selected = append(selected, sel)
+	}
+	return selected, held, true
+}
+
+// stopForUpdate stops an allocation that is to be replaced by one of the new version. A
+// finished allocation of a sysbatch job is an update until its replacement is placed. It
+// is stopped once, not in every evaluation.
+func (s *SystemScheduler) stopForUpdate(old allocTuple) {
+	if !old.Alloc.ServerTerminalStatus() {
+		s.plan.AppendStoppedAlloc(old.Alloc, allocUpdating, "", "")
+	}
+}
+
+// selectOn asks the stack whether its node takes the allocation, and puts it into the plan
+// when it does.
+func (s *SystemScheduler) selectOn(missing allocTuple) selection {
+	option := s.stack.Select(missing.TaskGroup, &SelectOptions{AllocName: missing.Name})
+	sel := selection{allocTuple: missing, option: option, metrics: s.ctx.Metrics()}
+	if option == nil {
+		return sel
+	}
+
+	// Store the available nodes by datacenter
+	s.ctx.Metrics().NodesAvailable = s.nodesByDC
+	s.ctx.Metrics().NodesInPool = len(s.nodes)
+
+	// Compute top K scoring node metadata
+	s.ctx.Metrics().PopulateScoreMetaData()
+
+	// Set fields based on if we found an allocation option
+	resources := &structs.AllocatedResources{
+		Tasks:          option.TaskResources,
+		TaskLifecycles: option.TaskLifecycles,
+		Shared: structs.AllocatedSharedResources{
+			DiskMB: int64(missing.TaskGroup.EphemeralDisk.SizeMB),
+		},
+	}
+
+	if option.AllocResources != nil {
+		resources.Shared.Networks = option.AllocResources.Networks
+		resources.Shared.Ports = option.AllocResources.Ports
+	}
+
+	// Create an allocation for this
+	alloc := &structs.Allocation{
+		ID:                 uuid.Generate(),
+		Namespace:          s.job.Namespace,
+		EvalID:             s.eval.ID,
+		Name:               missing.Name,
+		JobID:              s.job.ID,
+		TaskGroup:          missing.TaskGroup.Name,
+		Metrics:            s.ctx.Metrics(),
+		NodeID:             option.Node.ID,
+		NodeName:           option.Node.Name,
+		TaskResources:      resources.OldTaskResources(),
+		AllocatedResources: resources,
+		DesiredStatus:      structs.AllocDesiredStatusRun,
+		ClientStatus:       structs.AllocClientStatusPending,
+		// SharedResources is considered deprecated, will be removed in 0.11.
+		// It is only set for compat reasons
+		SharedResources: &structs.Resources{
+			DiskMB:   missing.TaskGroup.EphemeralDisk.SizeMB,
+			Networks: resources.Shared.Networks,
+		},
+	}
+
+	// If the new allocation is replacing an older allocation then we record the
+	// older allocation id so that they are chained
+	if missing.Alloc != nil {
+		alloc.PreviousAllocation = missing.Alloc.ID
+	}
+
+	// If this placement involves preemption, set DesiredState to evict for those allocations
+	for _, stop := range option.PreemptedAllocs {
+		s.plan.AppendPreemptedAlloc(stop, alloc.ID)
+		alloc.PreemptedAllocations = append(alloc.PreemptedAllocations, stop.ID)
+	}
+
+	s.plan.AppendAlloc(alloc, nil)
+	return sel
+}
+
+// record counts the answer for an allocation in what the evaluation reports.
+func (s *SystemScheduler) record(sel *selection, node *structs.Node, selects *selectSpans) {
+	tgName := sel.TaskGroup.Name
+	s.queuedAllocs[tgName]++
+	switch {
+	case sel.option != nil:
+		selects.placed(tgName)
+
+	case !sel.waits():
+		// The node does not meet the constraints. Filtered nodes are not reported to
+		// users, just omitted from the job status, unless the group runs nowhere
+		// (reportFiltered).
+		s.queuedAllocs[tgName]--
+		if s.filteredMetrics == nil {
+			s.filteredMetrics = make(map[string]*structs.AllocMetric)
+		}
+		s.filteredMetrics[tgName] = mergeNodeFiltered(s.filteredMetrics[tgName], sel.metrics)
+
+	case s.failedTGAllocs[tgName] != nil:
+		// The task group has already failed, reported to the user as a count
+		metric := s.failedTGAllocs[tgName]
+		sel.metrics.ExhaustResources(sel.TaskGroup)
+		mergeNodeExhausted(metric, sel.metrics)
+		metric.CoalescedFailures += 1
+		selects.failed(tgName)
+
+	default:
 		// Store the available nodes by datacenter
-		s.ctx.Metrics().NodesAvailable = s.nodesByDC
-		s.ctx.Metrics().NodesInPool = len(s.nodes)
+		sel.metrics.NodesAvailable = s.nodesByDC
+		sel.metrics.NodesInPool = len(s.nodes)
 
 		// Compute top K scoring node metadata
-		s.ctx.Metrics().PopulateScoreMetaData()
+		sel.metrics.PopulateScoreMetaData()
 
-		// Set fields based on if we found an allocation option
-		resources := &structs.AllocatedResources{
-			Tasks:          option.TaskResources,
-			TaskLifecycles: option.TaskLifecycles,
-			Shared: structs.AllocatedSharedResources{
-				DiskMB: int64(missing.TaskGroup.EphemeralDisk.SizeMB),
-			},
+		// Update metrics with the resources requested by the task group.
+		sel.metrics.ExhaustResources(sel.TaskGroup)
+
+		// Actual failure to start this task on this candidate node, report it individually
+		if s.failedTGAllocs == nil {
+			s.failedTGAllocs = make(map[string]*structs.AllocMetric)
 		}
-
-		if option.AllocResources != nil {
-			resources.Shared.Networks = option.AllocResources.Networks
-			resources.Shared.Ports = option.AllocResources.Ports
+		s.failedTGAllocs[tgName] = sel.metrics
+		if s.waitsFor == nil {
+			s.waitsFor = node
 		}
+		selects.failed(tgName)
+	}
+}
 
-		// Create an allocation for this
-		alloc := &structs.Allocation{
-			ID:                 uuid.Generate(),
-			Namespace:          s.job.Namespace,
-			EvalID:             s.eval.ID,
-			Name:               missing.Name,
-			JobID:              s.job.ID,
-			TaskGroup:          tgName,
-			Metrics:            s.ctx.Metrics(),
-			NodeID:             option.Node.ID,
-			NodeName:           option.Node.Name,
-			TaskResources:      resources.OldTaskResources(),
-			AllocatedResources: resources,
-			DesiredStatus:      structs.AllocDesiredStatusRun,
-			ClientStatus:       structs.AllocClientStatusPending,
-			// SharedResources is considered deprecated, will be removed in 0.11.
-			// It is only set for compat reasons
-			SharedResources: &structs.Resources{
-				DiskMB:   missing.TaskGroup.EphemeralDisk.SizeMB,
-				Networks: resources.Shared.Networks,
-			},
+// reportFiltered reports the groups as failed whose nodes were all filtered out. A group
+// that keeps an allocation on another node was placed where its constraints allow: the
+// filtered nodes are no failure of it (Norca).
+func (s *SystemScheduler) reportFiltered(kept map[string]struct{}) {
+	for tgName, metric := range s.filteredMetrics {
+		if _, ok := kept[tgName]; ok || s.queuedAllocs[tgName] > 0 {
+			continue
 		}
-
-		// If the new allocation is replacing an older allocation then we record the
-		// older allocation id so that they are chained
-		if missing.Alloc != nil {
-			alloc.PreviousAllocation = missing.Alloc.ID
+		if s.failedTGAllocs == nil {
+			s.failedTGAllocs = make(map[string]*structs.AllocMetric)
 		}
+		s.failedTGAllocs[tgName] = metric
+	}
+}
 
-		// If this placement involves preemption, set DesiredState to evict for those allocations
-		if option.PreemptedAllocs != nil {
-			var preemptedAllocIDs []string
-			for _, stop := range option.PreemptedAllocs {
-				s.plan.AppendPreemptedAlloc(stop, alloc.ID)
-
-				preemptedAllocIDs = append(preemptedAllocIDs, stop.ID)
-				if s.eval.AnnotatePlan && s.plan.Annotations != nil {
-					s.plan.Annotations.PreemptedAllocs = append(s.plan.Annotations.PreemptedAllocs, stop.Stub(nil))
-					if s.plan.Annotations.DesiredTGUpdates != nil {
-						desired := s.plan.Annotations.DesiredTGUpdates[tgName]
-						desired.Preemptions += 1
-					}
-				}
+// annotate adds to the plan what it does for each group, and what it preempts.
+func (s *SystemScheduler) annotate(desired map[string]*structs.DesiredUpdates, selected []selection) {
+	s.plan.Annotations = &structs.PlanAnnotations{DesiredTGUpdates: desired}
+	for i := range selected {
+		sel := &selected[i]
+		group := desired[sel.TaskGroup.Name]
+		if sel.option == nil {
+			// Decrement the desired placements when the node does not meet the
+			// constraints
+			if !sel.waits() {
+				group.Place -= 1
 			}
-			alloc.PreemptedAllocations = preemptedAllocIDs
+			continue
 		}
-
-		s.plan.AppendAlloc(alloc, nil)
-		selects.placed(tgName)
+		for _, stop := range sel.option.PreemptedAllocs {
+			s.plan.Annotations.PreemptedAllocs = append(s.plan.Annotations.PreemptedAllocs, stop.Stub(nil))
+			group.Preemptions += 1
+		}
 	}
-
-	if waitsFor != nil {
-		return s.addBlocked(waitsFor)
-	}
-	return nil
 }
 
 // addBlocked creates the blocked eval of this job and submits it to the planner
