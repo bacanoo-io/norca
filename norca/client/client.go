@@ -3253,6 +3253,8 @@ func (c *Client) updateAlloc(update *structs.Allocation) {
 		if err != nil {
 			c.logger.Error("error reconnecting alloc", "alloc_id", update.ID, "alloc_modify_index", update.AllocModifyIndex, "error", err)
 		}
+		// (Norca) The job can have changed while the client was away
+		c.heartbeatStop.updateHook(ar.Alloc(), update)
 		return
 	}
 

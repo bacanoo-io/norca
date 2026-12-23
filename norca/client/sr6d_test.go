@@ -10,6 +10,7 @@ import (
 
 	"github.com/shoenig/test/must"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
@@ -104,7 +105,7 @@ func TestHeartbeatStop_AddUpdateRemoveWhileDue(t *testing.T) {
 // A job gets a shorter stop_after_client_disconnect while its client is away. The allocation is
 // updated by the message with which the client reconnects: from then on the new time holds.
 func TestHeartbeatStop_UpdateByReconnect(t *testing.T) {
-	sr6dOpen(t, "SR6-026")
+	ci.Parallel(t)
 	client, cleanup := TestClient(t, nil)
 	defer func() { _ = cleanup() }()
 	alloc := sr6dAlloc(client, time.Hour)
