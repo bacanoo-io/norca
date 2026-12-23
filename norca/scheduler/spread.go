@@ -5,6 +5,8 @@
 package scheduler
 
 import (
+	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/bacanoo-io/norca/norca/helper"
@@ -47,6 +49,9 @@ type SpreadIterator struct {
 	// existing allocs are computed once, and allocs from the plan are updated
 	// when Reset is called
 	groupPropertySets map[string][]*propertySet
+
+	// ready finds the values of the attributes on the nodes, nil until one is needed
+	ready readyValuesReader
 }
 
 // groupSpreads holds the spreads of a task group, those of the job among them.
@@ -70,6 +75,10 @@ func (g *groupSpreads) share(spread *spreadInfo) float64 {
 type spreadInfo struct {
 	weight        int8
 	desiredCounts map[string]float64
+
+	// readyValues are the values of the attribute on the nodes that the job can
+	// use, for a spread without targets
+	readyValues []string
 }
 
 func NewSpreadIterator(ctx Context, source RankIterator) *SpreadIterator {
@@ -173,7 +182,7 @@ func (iter *SpreadIterator) Next() *RankedNode {
 			if len(spreadDetails.desiredCounts) == 0 {
 				// When desired counts map is empty the user didn't specify any targets
 				// Use even spreading scoring algorithm for this scenario
-				totalSpreadScore += evenSpreadScoreBoost(pset, option.Node) * spreadWeight
+				totalSpreadScore += evenSpreadScoreBoost(pset, option.Node, spreadDetails.readyValues) * spreadWeight
 			} else {
 				// Get the desired count
 				desiredCount, ok := spreadDetails.desiredCounts[nValue]
@@ -240,45 +249,125 @@ func (iter *SpreadIterator) lowestBoost() float64 {
 	return lowest
 }
 
-// evenSpreadScoreBoost is a scoring helper that calculates the score
-// for the option when even spread is desired (all attribute values get equal preference)
-func evenSpreadScoreBoost(pset *propertySet, option *structs.Node) float64 {
+// evenSpreadScoreBoost is a scoring helper that calculates the score for the
+// option when even spread is desired (all attribute values get equal preference).
+// readyValues are the values of the nodes that the job can use.
+func evenSpreadScoreBoost(pset *propertySet, option *structs.Node, readyValues []string) float64 {
 	nValue, ok := getProperty(option, pset.targetAttribute)
 	if !ok {
 		// Maximum possible penalty when the attribute isn't set on the node
 		return -1
 	}
 	use := pset.combinedUse()
-	return evenCountBoost(use.byValue[nValue], use.smallest, use.largest)
+	if use.evenBoosts == nil {
+		unused := slices.ContainsFunc(readyValues, func(value string) bool { return use.byValue[value] == 0 })
+		use.evenBoosts = evenBoosts(use.byValue, unused)
+	}
+	return use.evenBoosts[use.byValue[nValue]]
 }
 
-// evenCountBoost returns the boost of a value with count allocations, when the values in use
-// have from smallest to largest. A planned stop can leave one with 0. The boost is
+// evenBoosts returns the boost of a value by the number of its allocations. unused tells that
+// the job can use a node whose value has none.
 //
-//	1                               for a value without any, when others have some
-//	0                               when all have the same, also when none has any
-//	(largest - smallest) / largest  for one that has the smallest count
-//	-(count - smallest) / count     for one that has more
+// The boost is from -1 to 1, as the other preferences. It is 0 when all values have the same
+// number, and falls with the number. From one number in use to the next larger one it falls by
 //
-// It is from -1 to 1, as the other preferences, and falls with the count. It is a part of the
-// larger count and not of the distance between the two, so that one instance more matters
-// less when each value has many.
+//	2 * (larger - smaller) / smaller, at most half of what is left of the range
 //
-// With a smallest count of 0 the last line would be -1 for every count, so there
-// the boost is from -0.5 to -1 by the part of the largest count.
-func evenCountBoost(count, smallest, largest uint64) float64 {
-	switch {
-	case largest == 0:
-		return 0
-	case count == 0:
-		return 1
-	case count == smallest:
-		return float64(largest-smallest) / float64(largest)
-	case smallest == 0:
-		return -(1 + float64(count)/float64(largest)) / 2
-	default:
-		return -float64(count-smallest) / float64(count)
+// So a few allocations more matter less when each value has many. What a third value has
+// changes the difference between two others only when the numbers are far apart: it can
+// have nodes that are full or down, and would then keep the others uneven.
+//
+// The range that the values in use share is 2, half above and half below 0. A value without
+// any allocation has 1. When there is a node with one, those in use share the range from 0
+// to -1, so that the empty value is ahead by at least 1, the most that bin packing gives.
+func evenBoosts(byValue map[string]uint64, unused bool) map[uint64]float64 {
+	counts := slices.Compact(slices.Sorted(maps.Values(byValue)))
+	if len(counts) > 0 && counts[0] == 0 {
+		counts = counts[1:] // the allocations of the value are stopped in the plan
 	}
+	boosts := make(map[uint64]float64, len(counts)+1)
+	if len(counts) == 0 {
+		boosts[0] = 0
+		return boosts
+	}
+
+	left := 2.0
+	if unused {
+		left = 1
+	}
+	fall, last := 0.0, counts[0]
+	for _, count := range counts {
+		step := min(2*float64(count-last)/float64(last), left/2)
+		left -= step
+		fall += step
+		boosts[count] = fall
+		last = count
+	}
+	highest := fall / 2
+	if unused {
+		highest = 0
+	}
+	for _, count := range counts {
+		boosts[count] = highest - boosts[count]
+	}
+	boosts[0] = 1
+	return boosts
+}
+
+// readyValuesReader finds the values that an attribute has on the ready nodes in the
+// datacenters and the node pool of a job.
+type readyValuesReader interface {
+	readyValues(job *structs.Job, attribute string) ([]string, error)
+}
+
+// readyValuesCache reads them from a state that does not change. The look for them goes
+// through all nodes, so it remembers them.
+type readyValuesCache struct {
+	state  State
+	values map[string][]string
+}
+
+func newReadyValuesCache(state State) *readyValuesCache {
+	return &readyValuesCache{state: state, values: make(map[string][]string)}
+}
+
+func (c *readyValuesCache) readyValues(job *structs.Job, attribute string) ([]string, error) {
+	key := fmt.Sprintf("%q %q %q", job.Datacenters, job.NodePool, attribute)
+	if values, ok := c.values[key]; ok {
+		return values, nil
+	}
+	nodes, _, _, err := readyNodesInDCsAndPool(c.state, job.Datacenters, job.NodePool)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list ready nodes: %w", err)
+	}
+	found := make(map[string]struct{})
+	for _, node := range nodes {
+		if value, ok := getProperty(node, attribute); ok {
+			found[value] = struct{}{}
+		}
+	}
+	c.values[key] = slices.Sorted(maps.Keys(found))
+	return c.values[key], nil
+}
+
+// readyValues returns the values of the attribute on the nodes that the job can use. They
+// come from the state and not from the nodes of the stack, which can be a part of them: the
+// score of a node must not depend on the nodes that are asked about with it.
+func (iter *SpreadIterator) readyValues(attribute string) []string {
+	if iter.ready == nil {
+		if reader, ok := iter.ctx.State().(readyValuesReader); ok {
+			iter.ready = reader
+		} else {
+			iter.ready = newReadyValuesCache(iter.ctx.State())
+		}
+	}
+	values, err := iter.ready.readyValues(iter.job, attribute)
+	if err != nil {
+		iter.ctx.Logger().Named("spread").Error("failed to find the values of a spread attribute",
+			"attribute", attribute, "error", err)
+	}
+	return values
 }
 
 // computeSpreadInfo computes and stores percentages and total values
@@ -293,6 +382,9 @@ func (iter *SpreadIterator) computeSpreadInfo(tg *structs.TaskGroup) {
 		for _, st := range spread.SpreadTarget {
 			si.desiredCounts[st.Value] = percentOf(int(st.Percent), totalCount)
 			sumPercents += int(st.Percent)
+		}
+		if len(spread.SpreadTarget) == 0 {
+			si.readyValues = iter.readyValues(spread.Attribute)
 		}
 		// Account for remaining count only if there is any spread targets. A
 		// target of 0 percent alone leaves everything for the other values. The

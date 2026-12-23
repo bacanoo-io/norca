@@ -72,8 +72,8 @@ type propertySet struct {
 type propertyUse struct {
 	byValue map[string]uint64
 
-	// smallest and largest are the limits of the counts, 0 without any
-	smallest, largest uint64
+	// evenBoosts is what an even spread gives for each count, nil until it asks
+	evenBoosts map[uint64]float64
 }
 
 // NewPropertySet returns a new property set used to guarantee unique property
@@ -283,16 +283,7 @@ func (p *propertySet) UsedCount(option *structs.Node, _ string) (string, string,
 // PopulateProposed. It is kept, so the caller must not change it.
 func (p *propertySet) combinedUse() *propertyUse {
 	if p.combined == nil {
-		use := &propertyUse{byValue: p.GetCombinedUseMap()}
-		first := true
-		for _, count := range use.byValue {
-			if first || count < use.smallest {
-				use.smallest = count
-			}
-			use.largest = max(use.largest, count)
-			first = false
-		}
-		p.combined = use
+		p.combined = &propertyUse{byValue: p.GetCombinedUseMap()}
 	}
 	return p.combined
 }

@@ -3286,6 +3286,32 @@ func TestReconcile_ScoreLoss(t *testing.T) {
 			want: "allocation-spread",
 		},
 		{
+			// n-2 runs none of the group, so the spread alone counts.
+			name: "an even spread of four and four over racks",
+			setup: func(t *testing.T) *ctlHarness {
+				c := newCtlHarness(t)
+				rack := func(name string) func(*structs.Node) {
+					return func(n *structs.Node) { n.Meta["rack"] = name }
+				}
+				c.addNode("n-1", "default", "dc1", rack("r1"))
+				c.addNode("n-2", "default", "dc1", rack("r2"))
+				c.addNode("n-3", "default", "dc1", rack("r1"))
+				c.addNode("n-4", "default", "dc1", rack("r2"))
+				job := c.addJob("scored", groupCount(8), func(j *structs.Job) {
+					j.TaskGroups[0].Spreads = []*structs.Spread{{Attribute: "${meta.rack}", Weight: 100}}
+				})
+				c.addAlloc("a-1", "n-1", job, allocRes(1000, 500))
+				for i := range 7 {
+					c.addAlloc(fmt.Sprintf("a-%d", 2+i), fmt.Sprintf("n-%d", 4-i%2), job, allocRes(10, 10))
+				}
+				c.addAlloc("a-9", "n-4", c.addJob("full"), allocRes(3000, 6000))
+				c.addAlloc("f-3", "n-3", c.storedJob("full"), allocRes(3000, 6000))
+				c.addAlloc("f-2", "n-2", c.addJob("filler"), allocRes(1700, 3400))
+				return c
+			},
+			want: "would lose 0.67 of its score on node n-2, more than max_score_loss 0.5: allocation-spread 0.33 -> -0.33",
+		},
+		{
 			name:  "two of a group that go together",
 			setup: twoTogether,
 			want: "allocation " + uid("a-2") + " of default/scored group web would lose 1.00 of its score on node n-2, " +

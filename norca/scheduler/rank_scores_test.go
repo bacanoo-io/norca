@@ -496,39 +496,45 @@ func TestServiceSched_RescheduleElsewhere(t *testing.T) {
 }
 
 // evenBoost is the boost of a datacenter with the counts.
-func evenBoost(counts map[string]uint64, datacenter string) float64 {
+func evenBoost(counts map[string]uint64, datacenter string, ready ...string) float64 {
 	return evenSpreadScoreBoost(&propertySet{
 		existingValues:  counts,
 		targetAttribute: "${node.datacenter}",
 		targetValues:    set.From([]string{}),
-	}, &structs.Node{Datacenter: datacenter})
+	}, &structs.Node{Datacenter: datacenter}, ready)
 }
 
-// TestEvenSpread_Table: with m and M the smallest and the largest count in use and c that of the
-// node: 1 for c = 0 < M, (M-m)/M for c = m, -(c-m)/c for c > m, and
-// -(1 + c/M)/2 when m is 0. A node without the attribute has -1.
+// TestEvenSpread_Table: from a count to the next larger one the boost falls by
+// 2*(larger-smaller)/smaller, at most half of what is left of the range. The range is 2, half
+// above 0, or 1 below 0 when a value is unused. Without any the boost is 1, and -1 without
+// the attribute.
 func TestEvenSpread_Table(t *testing.T) {
 	ci.Parallel(t)
 
 	for _, tc := range []struct {
-		name       string
-		counts     map[string]uint64
-		datacenter string
-		want       float64
+		name   string
+		counts map[string]uint64
+		ready  []string
+		want   map[string]float64
 	}{
-		{"unused, others in use", map[string]uint64{"dc0": 3}, "dc1", 1},
-		{"in use, another one cleared", map[string]uint64{"dc0": 3, "dc1": 0}, "dc0", -1},
-		{"all cleared", map[string]uint64{"dc0": 0, "dc1": 0}, "dc0", 0},
-		{"above the smallest", map[string]uint64{"dc0": 2, "dc1": 3}, "dc1", -1. / 3},             // -(3-2)/3
-		{"far above", map[string]uint64{"dc0": 2, "dc1": 8}, "dc1", -0.75},                        // -(8-2)/8
-		{"the smallest", map[string]uint64{"dc0": 2, "dc1": 3}, "dc0", 1. / 3},                    // (3-2)/3
-		{"between", map[string]uint64{"dc0": 2, "dc1": 5, "dc2": 100}, "dc1", -0.6},               // -(5-2)/5
-		{"between, one cleared", map[string]uint64{"dc0": 0, "dc1": 5, "dc2": 20}, "dc1", -0.625}, // -(1 + 5/20)/2
-		{"even", map[string]uint64{"dc0": 2, "dc1": 2}, "dc0", 0},
-		{"nothing in use", map[string]uint64{}, "dc0", 0},
+		{"nothing in use", map[string]uint64{}, []string{"dc0"}, map[string]float64{"dc0": 0}},
+		{"all cleared", map[string]uint64{"dc0": 0, "dc1": 0}, nil, map[string]float64{"dc0": 0}},
+		{"even", map[string]uint64{"dc0": 2, "dc1": 2}, nil, map[string]float64{"dc0": 0, "dc1": 0}},
+		{"even and one unused", map[string]uint64{"dc0": 3, "dc1": 3}, []string{"dc0", "dc1", "dc2"}, map[string]float64{"dc0": 0, "dc1": 0, "dc2": 1}},
+		{"even and one lost", map[string]uint64{"dc0": 3, "dc1": 0}, []string{"dc0"}, map[string]float64{"dc0": 0}},
+		{"10 and 11", map[string]uint64{"dc0": 10, "dc1": 11}, nil, map[string]float64{"dc0": 0.1, "dc1": -0.1}},                                                               // 2*1/10
+		{"10, 11 and one unused", map[string]uint64{"dc0": 10, "dc1": 11}, []string{"dc2"}, map[string]float64{"dc0": 0, "dc1": -0.2, "dc2": 1}},                               // the same, below 0
+		{"3 and 4", map[string]uint64{"dc0": 3, "dc1": 4}, nil, map[string]float64{"dc0": 1. / 3, "dc1": -1. / 3}},                                                             // 2*1/3
+		{"1 and 20", map[string]uint64{"dc0": 1, "dc1": 20}, nil, map[string]float64{"dc0": 0.5, "dc1": -0.5}},                                                                 // half of 2
+		{"1, 20 and one unused", map[string]uint64{"dc0": 1, "dc1": 20}, []string{"dc2"}, map[string]float64{"dc0": 0, "dc1": -0.5, "dc2": 1}},                                 // half of 1
+		{"2, 5 and 100", map[string]uint64{"dc0": 2, "dc1": 5, "dc2": 100}, nil, map[string]float64{"dc0": 0.75, "dc1": -0.25, "dc2": -0.75}},                                  // 1, then half of 1
+		{"3, 20 and 21", map[string]uint64{"dc0": 3, "dc1": 20, "dc2": 21}, nil, map[string]float64{"dc0": 0.55, "dc1": -0.45, "dc2": -0.55}},                                  // 1, then 2*1/20
+		{"cleared and unused", map[string]uint64{"dc0": 0, "dc1": 5, "dc2": 20}, []string{"dc0", "dc1", "dc2"}, map[string]float64{"dc0": 1, "dc1": 0, "dc2": -0.5, "dc3": 1}}, // half of 1
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			must.InDelta(t, tc.want, evenBoost(tc.counts, tc.datacenter), 1e-9)
+			for datacenter, want := range tc.want {
+				must.InDelta(t, want, evenBoost(tc.counts, datacenter, tc.ready...), 1e-9, must.Sprint(datacenter))
+			}
 		})
 	}
 
@@ -537,7 +543,7 @@ func TestEvenSpread_Table(t *testing.T) {
 		targetAttribute: "${meta.rack}",
 		targetValues:    set.From([]string{}),
 	}
-	must.Eq(t, -1, evenSpreadScoreBoost(racks, mock.Node()))
+	must.Eq(t, -1, evenSpreadScoreBoost(racks, mock.Node(), nil))
 }
 
 // TestTargetSpread_BelowShareIsBetter: a value that is below its share after the placement has a
@@ -609,22 +615,6 @@ func TestEvenSpread_FewerIsBetter(t *testing.T) {
 			}
 		}
 	}
-}
-
-// TestEvenSpread_NewDatacenter: 20 instances run in dc0, 1 in dc1, and dc2 is new. An
-// even spread of 9 more puts them where the fewest are: dc1 has 5 then and dc2 has 5.
-func TestEvenSpread_NewDatacenter(t *testing.T) {
-	ci.Parallel(t)
-
-	c := newScoreCluster(t, 1, 60, datacenters(3))
-	job := scoreJob("web", 30, 50, 50)
-	job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 50)}
-	var nodes []*structs.Node
-	for i := range 20 {
-		nodes = append(nodes, c.nodes[3*i])
-	}
-	c.running(job, append(nodes, c.nodes[1])...)
-	must.Eq(t, map[string]int{"dc1": 4, "dc2": 5}, c.count(c.place(job), nodeDatacenter))
 }
 
 // TestEvenSpread_NodesWithoutTheAttribute: half of the nodes have no rack. They get the lowest

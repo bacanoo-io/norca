@@ -424,8 +424,8 @@ func TestSpreadIterator_EvenSpread(t *testing.T) {
 	// Expect nodes in dc2 to be penalized because there are 3 allocs there now
 	// dc1 nodes are boosted because that has 2 allocs
 	expectedScores = map[string]float64{
-		"dc1": 1.0 / 3,
-		"dc2": -1.0 / 3,
+		"dc1": 0.5,
+		"dc2": -0.5,
 	}
 	for _, rn := range out {
 		require.Equal(t, fmt.Sprintf("%3.3f", expectedScores[rn.Node.Datacenter]), fmt.Sprintf("%3.3f", rn.FinalScore))
@@ -685,7 +685,7 @@ func Test_evenSpreadScoreBoost(t *testing.T) {
 	opt := &structs.Node{
 		Datacenter: "dc2",
 	}
-	boost := evenSpreadScoreBoost(pset, opt)
+	boost := evenSpreadScoreBoost(pset, opt, nil)
 	require.False(t, math.IsInf(boost, 1))
 	require.Equal(t, 1.0, boost)
 }
@@ -705,7 +705,7 @@ func TestEvenSpreadScoreBoost_ZeroCount(t *testing.T) {
 			name:     "one value emptied by a planned stop",
 			existing: map[string]uint64{"a": 1, "b": 1, "c": 2},
 			cleared:  map[string]uint64{"a": 1},
-			expected: map[string]float64{"a": 1.0, "b": -0.75, "c": -1.0},
+			expected: map[string]float64{"a": 1.0, "b": 0.5, "c": -0.5},
 		},
 		{
 			name:     "one value emptied and one not used yet",
@@ -757,7 +757,7 @@ func TestEvenSpreadScoreBoost_ZeroCount(t *testing.T) {
 
 				// The order of a map walk changes from one call to the next
 				for range 200 {
-					must.Eq(t, expected, evenSpreadScoreBoost(pset, node),
+					must.Eq(t, expected, evenSpreadScoreBoost(pset, node, nil),
 						must.Sprintf("node in %q", datacenter))
 				}
 			}

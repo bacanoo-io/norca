@@ -4,7 +4,6 @@
 package scheduler
 
 import (
-	"maps"
 	"math/rand"
 	"slices"
 	"testing"
@@ -184,12 +183,6 @@ func TestPropertySet_KeptCounts(t *testing.T) {
 				}
 				use := kept[i].combinedUse()
 				must.Eq(t, want, use.byValue, msg)
-				counts := slices.Sorted(maps.Values(want))
-				if len(counts) == 0 {
-					counts = []uint64{0}
-				}
-				must.Eq(t, counts[0], use.smallest, msg)
-				must.Eq(t, counts[len(counts)-1], use.largest, msg)
 			}
 		}
 	}

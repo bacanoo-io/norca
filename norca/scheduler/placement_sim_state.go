@@ -30,11 +30,12 @@ var (
 )
 
 // placementSimBase is the state without any move. It remembers the allocations that
-// the colocate and separate rules select: the checks of a simulation ask for the
-// same ones again and again.
+// the colocate and separate rules select, and the values of the nodes that a spread is
+// about: the checks of a simulation ask for the same ones again and again.
 type placementSimBase struct {
 	PlacementState
 	*selectedAllocsCache
+	*readyValuesCache
 }
 
 // placementSimState is a state with the simulated moves on top. A moved
@@ -152,6 +153,15 @@ func (s *placementSimState) selectedAllocs(namespace string, rule *structs.Alloc
 	return s.overlay(stored, func(a *structs.Allocation) bool {
 		return a.Namespace == namespace && !a.TerminalStatus() && ruleSelects(rule, a.Job, a.TaskGroup)
 	}), nil
+}
+
+// readyValues returns the values of an attribute on the nodes that a job can use. No move
+// changes them.
+func (s *placementSimState) readyValues(job *structs.Job, attribute string) ([]string, error) {
+	if base, ok := s.PlacementState.(readyValuesReader); ok {
+		return base.readyValues(job, attribute)
+	}
+	return newReadyValuesCache(s.PlacementState).readyValues(job, attribute)
 }
 
 // AllocByID returns the allocation, at its new node if it moved. A vacated one
