@@ -502,3 +502,37 @@ func TestServiceSched_DoubledIndexWithoutAFreeOne(t *testing.T) {
 	}
 	must.Eq(t, []uint{1}, placed)
 }
+
+// web[0] was preempted, and its client was lost before it stopped it. What was placed for it
+// failed. With stop_after_client_disconnect the client may still do the work, so nothing
+// else does it until that time and the kill timeout are over.
+func TestReconciler_BatchIndexWaitsForALostClient(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		lost   time.Duration // ago
+		other  func(*structs.Allocation)
+		placed []int
+	}{
+		"failed":               {lost: time.Second, other: rvFailedAt(now.Add(-time.Hour)), placed: []int{}},
+		"failed, client ended": {lost: time.Hour, other: rvFailedAt(now.Add(-time.Hour)), placed: []int{0}},
+		"stopped by a drain":   {lost: time.Second, other: func(a *structs.Allocation) { rvScaledDown(a); a.DesiredDescription = allocMigrating }, placed: []int{}},
+		"runs":                 {lost: time.Second, other: func(*structs.Allocation) {}, placed: []int{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			job := rvJob(1, rvStopAfter(time.Minute))
+			job.Type = structs.JobTypeBatch
+			lost, other := rvAlloc(job, 0, rvStoppedLost(now.Add(-tc.lost))), rvAlloc(job, 0, tc.other)
+			lost.CreateIndex, other.CreateIndex = 1, 2
+			r := rvCase{job: job, allocs: []*structs.Allocation{lost, other}, nodes: rvNodes(structs.NodeStatusDown, lost)}.run(t)
+			must.Eq(t, tc.placed, rvPlaced(r))
+			if len(tc.placed) == 0 {
+				for _, stop := range r.stop {
+					must.Eq(t, lost.ID, stop.alloc.ID, must.Sprint("the other one is stopped"))
+				}
+			}
+			evals := r.desiredFollowupEvals["web"]
+			must.Eq(t, tc.lost == time.Second, len(evals) == 1, must.Sprint("an evaluation comes when the time is over"))
+		})
+	}
+}

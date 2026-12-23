@@ -57,8 +57,9 @@ type batchHolder struct {
 }
 
 // before returns whether h has the index and not other. One that runs comes first, of the
-// newest version and then the oldest one. Of the others the newest one tells what
-// became of the index.
+// newest version and then the oldest one. Then comes one that its client may still run
+// (stop_after_client_disconnect): nothing else runs before that is over. Of the others the
+// newest one tells what became of the index.
 func (h batchHolder) before(other batchHolder) bool {
 	if other.alloc == nil {
 		return true
@@ -71,6 +72,8 @@ func (h batchHolder) before(other batchHolder) bool {
 			return h.alloc.Job.Version > other.alloc.Job.Version
 		}
 		h, other = other, h
+	} else if (h.part == batchHeld) != (other.part == batchHeld) {
+		return h.part == batchHeld
 	}
 	if h.alloc.CreateIndex != other.alloc.CreateIndex {
 		return h.alloc.CreateIndex > other.alloc.CreateIndex
@@ -99,16 +102,16 @@ func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates
 	}
 
 	// The others are not needed: those above the count, and a second one of an index. One
-	// whose client is away is left until the client is back.
+	// whose client is away is left until the client is back, and one that failed while the
+	// index waits for a lost client: it is replaced after that.
 	surplus := make(allocSet)
 	for _, h := range parts {
-		if index := int(h.alloc.Index()); index < tg.Count && holders[index].alloc == h.alloc {
+		index := int(h.alloc.Index())
+		if index < tg.Count && holders[index].alloc == h.alloc || h.part == batchHeld || h.part == batchLost {
 			continue
 		}
-		if h.part == batchHeld || h.part == batchLost {
-			continue
-		}
-		if a.isAway(h.alloc) || h.alloc.ClientStatus == structs.AllocClientStatusComplete {
+		waits := index < tg.Count && holders[index].part == batchHeld
+		if waits || a.isAway(h.alloc) || h.alloc.ClientStatus == structs.AllocClientStatusComplete {
 			desiredChanges.Ignore++
 			continue
 		}
