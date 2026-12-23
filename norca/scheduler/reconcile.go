@@ -752,14 +752,17 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// * If there are any canaries that they have been promoted
 	// * The place is not held by a delayed stop_after_client_disconnect alloc
 	// * An alloc was lost
-	place, heldPlaces := a.computePlacements(tg, count, nameIndex, untainted, migrate, rescheduleNow, lost.difference(replacedLost, waited), isCanarying, len(held))
-
+	// * (Norca) An alloc waits for its replacement already
+	//
 	// deploymentPlaceReady tracks whether the deployment is in a state where
 	// placements can be made without any other consideration.
 	deploymentPlaceReady := !a.deploymentPaused && !a.deploymentFailed && !isCanarying
+	var unplaced map[string]*structs.Allocation
 	if !deploymentPlaceReady {
-		replaceUnplaced(place, a.unplaced(groupName, all, failedAway))
+		unplaced = a.unplaced(groupName, all, failedAway)
 	}
+	place, heldPlaces := a.computePlacements(tg, count, nameIndex, untainted, migrate, rescheduleNow, lost.difference(replacedLost, waited), unplaced, isCanarying, len(held))
+
 	if a.gateHold {
 		keepPreviousVersions(place)
 		holdAboveCount(place, running-len(untainted)-len(migrate)-len(rescheduleNow))
@@ -1020,7 +1023,7 @@ func (a *allocReconciler) computeUnderProvisionedBy(group *structs.TaskGroup, un
 // many of those are placed when that is over.
 func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount int,
 	nameIndex *allocNameIndex, untainted, migrate, reschedule, lost allocSet,
-	isCanarying bool, held int) (place []allocPlaceResult, heldPlaces int) {
+	unplaced map[string]*structs.Allocation, isCanarying bool, held int) (place []allocPlaceResult, heldPlaces int) {
 
 	// Add rescheduled placement results
 	for _, alloc := range reschedule.nameOrder() {
@@ -1086,8 +1089,12 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 				taskGroup:          group,
 				downgradeNonCanary: isCanarying,
 			}
-			if len(above) > 0 {
-				// (Norca) It is there for one that was lost: no deployment holds it
+			// (Norca) An empty place waits for the deployment, a replacement does not. It is
+			// that of the allocation of unplaced with its name, or else it is there for one
+			// above the count that was lost.
+			if old := unplaced[name]; old != nil {
+				p.previousAlloc, p.minJobVersion, p.unplaced = old, old.Job.Version, true
+			} else if len(above) > 0 {
 				p.lost, p.minJobVersion, above = true, above[0].Job.Version, above[1:]
 			}
 			place = append(place, p)
@@ -1096,18 +1103,6 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 	}
 
 	return place, max(0, min(held, groupCount-existing))
-}
-
-// replaceUnplaced makes the empty places of the group that had an allocation of
-// unplaced its replacements (Norca). An empty place waits for the deployment, a
-// replacement does not.
-func replaceUnplaced(place []allocPlaceResult, unplaced map[string]*structs.Allocation) {
-	for i := range place {
-		p := &place[i]
-		if old := unplaced[p.name]; old != nil && p.previousAlloc == nil {
-			p.previousAlloc, p.minJobVersion, p.unplaced, p.lost = old, old.Job.Version, true, false
-		}
-	}
 }
 
 // computeReplacements either applies the placements calculated by computePlacements,

@@ -319,3 +319,38 @@ func TestReconciler_Review_LostAboveCountInFailedDeployment(t *testing.T) {
 	must.Eq(t, []int{4}, rvStopped(r))
 	must.Eq(t, []int{1}, rvPlaced(r))
 }
+
+// Two indexes below the count are empty: web[0] waits for a replacement, web[1] had no need of
+// one. The allocation above the count is lost while the deployment is paused or failed. web[0]
+// has its own place already, so the lost one leaves the other: both are placed.
+func TestReconciler_Review_LostAboveCountBesideWaiting(t *testing.T) {
+	ci.Parallel(t)
+	lostBefore := rvStoppedLost(time.Now().Add(-time.Minute))
+	preempted := func(a *structs.Allocation) {
+		a.DesiredStatus, a.ClientStatus = structs.AllocDesiredStatusEvict, structs.AllocClientStatusComplete
+	}
+	for _, status := range []string{structs.DeploymentStatusPaused, structs.DeploymentStatusFailed} {
+		for _, tc := range []struct {
+			name          string
+			count         int
+			first, second func(*structs.Allocation)
+		}{
+			{"preempted and not needed", 3, preempted, rvScaledDown},
+			{"lost before and stopped by its client", 2, lostBefore, rvDone},
+		} {
+			t.Run(status+"/"+tc.name, func(t *testing.T) {
+				job := rvJob(tc.count, rvUpdate(1, 0))
+				d := rvDeployment(job, structs.DeploymentState{DesiredTotal: tc.count})
+				d.Status = status
+				lost := rvAlloc(job, 3)
+				allocs := []*structs.Allocation{rvAlloc(job, 0, tc.first), rvAlloc(job, 1, tc.second), lost}
+				if tc.count == 3 {
+					allocs = append(allocs, rvAlloc(job, 2))
+				}
+				r := rvCase{job: job, deployment: d, nodes: rvNodes(structs.NodeStatusDown, lost), allocs: allocs}.run(t)
+				must.Eq(t, []int{3}, rvStopped(r))
+				must.Eq(t, []int{0, 1}, rvPlaced(r))
+			})
+		}
+	}
+}
