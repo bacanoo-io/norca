@@ -6,7 +6,6 @@ package norca
 import (
 	"fmt"
 	"math/rand"
-	"os"
 	"testing"
 	"time"
 
@@ -22,15 +21,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler"
 )
-
-// quotaOpenFinding skips a test that shows an open finding of the scheduler
-// review. NORCA_REVIEW_RED=1 runs it, to see it fail.
-func quotaOpenFinding(t *testing.T, id, what string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skipf("open finding %s: %s", id, what)
-	}
-}
 
 // quotaSim runs the real schedulers and the real evaluation of the plan
 // applier on one state, without Raft.

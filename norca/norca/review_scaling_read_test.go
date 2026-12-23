@@ -4,7 +4,6 @@
 package norca
 
 import (
-	"os"
 	"testing"
 	"time"
 
@@ -188,14 +187,5 @@ func TestReviewScalingRead_ListFilters(t *testing.T) {
 		must.SliceEmpty(t, list(jobA, "", b.ID[:4]), note)
 		must.SliceEmpty(t, list("", "vertical", a.ID[:4]), note)
 		must.SliceLen(t, 2, list("", a.Type, ""), note)
-	}
-}
-
-// reviewRed skips a test that shows an open finding of the scheduler review.
-// NORCA_REVIEW_RED=1 runs it.
-func reviewRed(t *testing.T, id, line string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skipf("open finding %s: %s", id, line)
 	}
 }

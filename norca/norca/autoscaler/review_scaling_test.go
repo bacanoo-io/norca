@@ -16,15 +16,6 @@ import (
 	"github.com/shoenig/test/must"
 )
 
-// reviewRed skips a test that shows an open finding of the scheduler review.
-// NORCA_REVIEW_RED=1 runs it.
-func reviewRed(t *testing.T, id, line string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skipf("open finding %s: %s", id, line)
-	}
-}
-
 // reviewCheck is a typed check of a source named like the check.
 func reviewCheck(name, group, strategy string, cfg map[string]string) *structs.ScalingCheck {
 	return &structs.ScalingCheck{
@@ -547,14 +538,14 @@ func TestReviewScaling_ScheduleThatNeverStarts(t *testing.T) {
 
 // 10 are asked for, 5 run (the others wait), each shows a latency of 0.4 s;
 // more than 0.35 asks for one more. The latency of a request is the same on
-// 10 instances as on 5: no part of it moves to the ones that are missing.
+// 10 instances as on 5: with metric_scope = "group" no part of it moves to the ones
+// that are missing.
 func TestReviewScaling_ThresholdOnLatency(t *testing.T) {
 	ci.Parallel(t)
-	reviewRed(t, "SR8-006", "a value that is not a load per instance is restated for the missing ones")
-	h, _ := reviewHarness(t, []*structs.ScalingCheck{
-		reviewCheck("latency", "", "threshold", map[string]string{
-			"lower_bound": "0.35", "delta": "1", "within_bounds_trigger": "1"}),
-	}, map[string]float64{"latency": 0.4})
+	latency := reviewCheck("latency", "", "threshold", map[string]string{
+		"lower_bound": "0.35", "delta": "1", "within_bounds_trigger": "1"})
+	latency.MetricScope = structs.ScalingMetricScopeGroup
+	h, _ := reviewHarness(t, []*structs.ScalingCheck{latency}, map[string]float64{"latency": 0.4})
 	h.setCount(9)
 	aliasSetRunning(h, 5)
 	must.NoError(t, h.evaluate())

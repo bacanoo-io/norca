@@ -4,7 +4,6 @@
 package metricsstore
 
 import (
-	"os"
 	"testing"
 	"time"
 
@@ -12,15 +11,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 )
-
-// reviewRed skips a test that shows an open finding of the scheduler review.
-// NORCA_REVIEW_RED=1 runs it.
-func reviewRed(t *testing.T, id, line string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skipf("open finding %s: %s", id, line)
-	}
-}
 
 // The summary of a range, which is what a check with a long window reads. The
 // intervals are 30 s; the points are 10, 30, none, 80 with the maxima 15, 90,

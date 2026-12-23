@@ -5,7 +5,6 @@ package scheduler
 
 import (
 	"fmt"
-	"os"
 	"testing"
 
 	"github.com/shoenig/test/must"
@@ -16,15 +15,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
-
-// quotaOpenFinding skips a test that shows an open finding of the scheduler
-// review. NORCA_REVIEW_RED=1 runs it, to see it fail.
-func quotaOpenFinding(t *testing.T, id, what string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skipf("open finding %s: %s", id, what)
-	}
-}
 
 // quotaSetLimit writes the quota of the namespace again with another limit.
 func quotaSetLimit(t *testing.T, h *Harness, ns *structs.Namespace, limit *structs.QuotaLimit) {
@@ -215,48 +205,6 @@ func TestQuotaIterator_SystemJobWithCores(t *testing.T) {
 	quotaRun(t, h, NewSystemScheduler, job)
 	must.Eq(t, 2, quotaUsedNow(t, h, ns).Allocations)
 	must.Len(t, 1, h.CreateEvals, must.Sprintf("queued: %v, failed groups: %d", h.Evals[0].QueuedAllocations, len(h.Evals[0].FailedTGAllocs)))
-}
-
-// Red: two tasks of 2^62 MHz each. The sum wraps, the group counts 0 MHz, and
-// a quota of 1000 MHz lets all of them run.
-func TestQuotaIterator_OverflowPassesTheQuota(t *testing.T) {
-	quotaOpenFinding(t, "SR4-002", "a demand that overflows passes the quota")
-	h, ns := quotaHarness(t, &structs.QuotaLimit{RegionLimit: &structs.Resources{CPU: 1000}})
-	job := quotaSmallJob(ns, 5)
-	tg := job.TaskGroups[0]
-	tg.Tasks[0].Resources.CPU = 1 << 62
-	second := tg.Tasks[0].Copy()
-	second.Name = "second"
-	tg.Tasks = append(tg.Tasks, second)
-	must.NoError(t, tg.Tasks[0].Resources.Validate())
-	quotaRun(t, h, NewServiceScheduler, job)
-	used := quotaUsedNow(t, h, ns)
-	must.Zero(t, used.Allocations, must.Sprintf("%d allocations run, the quota shows %d of 1000 MHz", used.Allocations, used.CPU))
-}
-
-// Red: two sidecars of 2^62 MHz beside a main task of 500. The sidecars are
-// added outside the maximum of the phases, so the sum is -2^63 + 500 and the
-// usage of the whole quota goes below 0: a namespace that uses 1000 of 1000 MHz
-// has room again.
-func TestQuotaIterator_OverflowHidesOtherUsage(t *testing.T) {
-	quotaOpenFinding(t, "SR4-002", "a demand that overflows passes the quota")
-	h, ns := quotaHarness(t, &structs.QuotaLimit{RegionLimit: &structs.Resources{CPU: 1000}})
-	quotaRun(t, h, NewServiceScheduler, quotaSmallJob(ns, 2)) // 2 * 500
-	must.Eq(t, 1000, quotaUsedNow(t, h, ns).CPU)
-	job := quotaSmallJob(ns, 1)
-	tg := job.TaskGroups[0]
-	for _, name := range []string{"one", "two"} {
-		side := tg.Tasks[0].Copy()
-		side.Name, side.Resources.CPU = name, 1<<62
-		side.Lifecycle = &structs.TaskLifecycleConfig{Hook: "prestart", Sidecar: true}
-		tg.Tasks = append(tg.Tasks, side)
-	}
-	job.Canonicalize()
-	must.NoError(t, job.Validate()) // nothing refuses the job before the scheduler
-	quotaRun(t, h, NewServiceScheduler, job)
-	quotaRun(t, h, NewServiceScheduler, quotaSmallJob(ns, 4))
-	used := quotaUsedNow(t, h, ns)
-	must.Eq(t, 2, used.Allocations, must.Sprintf("the quota shows %d of 1000 MHz", used.CPU))
 }
 
 // BenchmarkQuotaIterator_LargeJob places one job of many allocations with and

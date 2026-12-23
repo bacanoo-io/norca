@@ -6,7 +6,6 @@ package structs
 import (
 	"fmt"
 	"math/rand"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -19,15 +18,6 @@ import (
 // quotaSeed is the first seed of the property tests of the quotas. A failure
 // prints the seed of its trial.
 const quotaSeed = 20261222
-
-// quotaOpenFinding skips a test that shows an open finding of the scheduler
-// review. NORCA_REVIEW_RED=1 runs it, to see it fail.
-func quotaOpenFinding(t *testing.T, id, what string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skipf("open finding %s: %s", id, what)
-	}
-}
 
 // TestQuotaLimit_CheckAdditional_Table: the values come from the
 // documentation: 0 is unlimited, below 0 nothing is allowed, and what keeps
