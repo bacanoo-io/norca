@@ -9366,3 +9366,16 @@ func diffLines(objects []*ObjectDiff) (lines []string) {
 	}
 	return lines
 }
+
+// The first of two devices of the same name changes, and the second is removed.
+func TestDiff_TwoDevicesOfAName(t *testing.T) {
+	ci.Parallel(t)
+	devices := []*RequestedDevice{{Name: "gpu", Count: 1}, {Name: "gpu", Count: 3}}
+	diffs := requestedDevicesDiffs(devices, []*RequestedDevice{{Name: "gpu", Count: 2}, devices[1]}, false)
+	must.Len(t, 1, diffs)
+	must.Eq(t, []*FieldDiff{{Type: DiffTypeEdited, Name: "Count", Old: "1", New: "2"}}, diffs[0].Fields)
+
+	diffs = requestedDevicesDiffs(devices, devices[:1], false)
+	must.Len(t, 1, diffs)
+	must.Eq(t, DiffTypeDeleted, diffs[0].Type)
+}

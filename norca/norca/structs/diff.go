@@ -2525,11 +2525,14 @@ func (r *RequestedDevice) Diff(other *RequestedDevice, contextual bool) *ObjectD
 
 // requestedDevicesDiffs diffs a set of RequestedDevices. If contextual diff is enabled,
 // non-changed fields will still be returned.
+// Two devices can have the same name: the first is compared with the first (Norca).
 func requestedDevicesDiffs(old, new []*RequestedDevice, contextual bool) []*ObjectDiff {
 	makeSet := func(devices []*RequestedDevice) map[string]*RequestedDevice {
 		deviceMap := make(map[string]*RequestedDevice, len(devices))
+		seen := make(map[string]int, len(devices))
 		for _, d := range devices {
-			deviceMap[d.Name] = d
+			deviceMap[fmt.Sprintf("%s %d", d.Name, seen[d.Name])] = d
+			seen[d.Name]++
 		}
 
 		return deviceMap

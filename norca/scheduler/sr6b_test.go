@@ -4,7 +4,6 @@
 package scheduler
 
 import (
-	"os"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -48,13 +47,17 @@ func TestTasksUpdated_UpstreamVariables(t *testing.T) {
 
 // Two device blocks of the same name: a change of the first one is seen too.
 func TestTasksUpdated_TwoDevicesOfAName(t *testing.T) {
-	if os.Getenv("NORCA_REVIEW_RED") != "1" {
-		t.Skip("open finding of the review")
-	}
+	ci.Parallel(t)
 	before := mock.Job()
 	before.TaskGroups[0].Tasks[0].Resources.Devices = structs.ResourceDevices{{Name: "gpu", Count: 1}, {Name: "gpu", Count: 1}}
 	after := before.Copy()
 	after.TaskGroups[0].Tasks[0].Resources.Devices[0].Count = 2
 	must.NoError(t, after.TaskGroups[0].Tasks[0].Resources.Validate())
 	must.True(t, tasksUpdated(after, before, "web").modified) // as the scheduler asks
+
+	// The order of the blocks does not count
+	other := after.Copy()
+	devices := other.TaskGroups[0].Tasks[0].Resources.Devices
+	devices[0], devices[1] = devices[1], devices[0]
+	must.False(t, tasksUpdated(other, after, "web").modified)
 }

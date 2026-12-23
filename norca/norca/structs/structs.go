@@ -2922,7 +2922,8 @@ func (r *Resources) Equal(o *Resources) bool {
 // COMPAT(0.10): Remove in 0.10.
 type ResourceDevices []*RequestedDevice
 
-// Equal ResourceDevices as set keyed by Name.
+// Equal compares the requests without their order. Two of them can have the same name, so
+// each one of o counts for one of d only (Norca).
 //
 // COMPAT(0.10): Remove in 0.10
 func (d *ResourceDevices) Equal(o *ResourceDevices) bool {
@@ -2935,15 +2936,13 @@ func (d *ResourceDevices) Equal(o *ResourceDevices) bool {
 	if len(*d) != len(*o) {
 		return false
 	}
-	m := make(map[string]*RequestedDevice, len(*d))
+	left := slices.Clone(*o)
 	for _, e := range *d {
-		m[e.Name] = e
-	}
-	for _, oe := range *o {
-		de, ok := m[oe.Name]
-		if !ok || !de.Equal(oe) {
+		i := slices.IndexFunc(left, e.Equal)
+		if i < 0 {
 			return false
 		}
+		left = slices.Delete(left, i, i+1)
 	}
 	return true
 }
