@@ -139,12 +139,12 @@ func TestPeriodicConfig_Next_SeveralSpecs(t *testing.T) {
 	}
 }
 
-// TestPeriodicConfig_ValidateNext: an expression that the validation accepts has
-// a next launch or none, but no error: the state machine asks for it after the job
-// is stored.
+// TestPeriodicConfig_ValidateNext: an expression that the validation accepts has a next
+// launch, or none and a warning, but no error at any time: the state machine asks for it
+// after the job is stored.
 func TestPeriodicConfig_ValidateNext(t *testing.T) {
 	ci.Parallel(t)
-	from := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	refused := map[string]bool{"0 0 * 12-1 *": true, "*/61 * * * *": true, "0 */25 * * *": true, "60 * * * *": true}
 	for _, spec := range []string{
 		"1 15-0 * * *", "30-10 * * * *", "0 0 31-1 * *", "0 0 * 12-1 *", "0 0 * * 6-1", "0 0 1 1 * 2030-2026",
 		"0 0 31 2 *", "0 0 L * *", "0 0 LW 2 *", "0 0 * * 5#5", "0 0 15W * *", "*/61 * * * *", "0 */25 * * *", "@daily", "60 * * * *",
@@ -152,15 +152,20 @@ func TestPeriodicConfig_ValidateNext(t *testing.T) {
 		t.Run(spec, func(t *testing.T) {
 			p := &PeriodicConfig{Enabled: true, SpecType: PeriodicSpecCron, Spec: spec}
 			p.Canonicalize()
-			if err := p.Validate(); err != nil {
+			err := p.Validate()
+			must.Eq(t, refused[spec], err != nil, must.Sprintf("%v", err))
+			if err != nil {
+				must.ErrorContains(t, err, "Invalid cron spec")
 				return
 			}
-			next, err := p.Next(from)
-			t.Logf("accepted, next launch %v, error %v", next, err)
-			if err != nil {
-				skipSR7b(t, "SR7-109")
-			}
+			next, err := p.Next(time.Now())
 			must.NoError(t, err)
+			warnings := p.Warnings()
+			must.Eq(t, next.IsZero(), warnings != nil, must.Sprintf("%v, next launch %v", warnings, next))
+			for week := range 110 {
+				_, err := p.Next(time.Date(2026, 1, 1+7*week, 10, 0, 0, 0, time.UTC))
+				must.NoError(t, err)
+			}
 		})
 	}
 }

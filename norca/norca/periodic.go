@@ -7,6 +7,7 @@ package norca
 import (
 	"container/heap"
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -212,12 +213,13 @@ func (p *PeriodicDispatch) Add(job *structs.Job) error {
 		return nil
 	}
 
-	// Add or update the job.
-	p.tracked[tuple] = job
+	// Add or update the job. One without a next launch is not tracked, also not as it
+	// was before (Norca).
 	next, err := job.Periodic.Next(time.Now().In(job.Periodic.GetLocation()))
 	if err != nil {
-		return fmt.Errorf("failed adding job %s: %v", job.NamespacedID(), err)
+		return errors.Join(fmt.Errorf("failed adding job %s: %w", job.NamespacedID(), err), p.removeLocked(tuple))
 	}
+	p.tracked[tuple] = job
 	if tracked {
 		if err := p.heap.Update(job, next); err != nil {
 			return fmt.Errorf("failed to update job %q (%s) launch time: %v", job.ID, job.Namespace, err)

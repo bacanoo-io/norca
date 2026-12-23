@@ -201,15 +201,23 @@ func TestPeriodicDispatch_Add_UpdateJob(t *testing.T) {
 	require.Lenf(t, tracked, 1, "did not track the job")
 
 	// Update the job and add it again.
+	job = job.Copy()
+	job.Periodic.Spec = "0 2 * * *"
+	require.NoError(t, p.Add(job))
+	tracked = p.Tracked()
+	require.Lenf(t, tracked, 1, "did not update")
+	require.Equalf(t, job, tracked[0], "add did not properly update")
+
+	// One that cannot be launched is not launched as it was before either
+	job = job.Copy()
 	job.Periodic.Spec = "foo"
 	err = p.Add(job)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "failed parsing cron expression")
-
-	tracked = p.Tracked()
-	require.Lenf(t, tracked, 1, "did not update")
-
-	require.Equalf(t, job, tracked[0], "add did not properly update")
+	require.Empty(t, p.Tracked())
+	next, _ := p.nextLaunch()
+	require.Nil(t, next)
+	require.NoError(t, p.Remove(job.Namespace, job.ID))
 }
 
 func TestPeriodicDispatch_Add_Remove_Namespaced(t *testing.T) {

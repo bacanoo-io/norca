@@ -798,11 +798,16 @@ func (n *nomadFSM) applyScaleJob(msgType structs.MessageType, req *structs.JobRe
 	n.handleUpsertedEval(req.Eval, &req)
 
 	// The periodic dispatcher holds the job it launches from.
-	if err := n.periodicDispatcher.Add(job); err != nil {
-		n.logger.Error("periodicDispatcher.Add failed", "error", err)
-		return fmt.Errorf("failed adding job to periodic dispatcher: %v", err)
-	}
+	n.trackPeriodic(job)
 	return nil
+}
+
+// trackPeriodic hands a job to the periodic dispatcher. It is on at the leader only, so
+// its error does not end the entry of the log: the state of the servers would differ.
+func (n *nomadFSM) trackPeriodic(job *structs.Job) {
+	if err := n.periodicDispatcher.Add(job); err != nil {
+		n.logger.Error("periodicDispatcher.Add failed", "job_id", job.ID, "namespace", job.Namespace, "error", err)
+	}
 }
 
 func (n *nomadFSM) applyUpsertJob(msgType structs.MessageType, buf []byte, index uint64) interface{} {
@@ -858,10 +863,7 @@ func (n *nomadFSM) applyUpsertJob(msgType structs.MessageType, buf []byte, index
 	// We always add the job to the periodic dispatcher because there is the
 	// possibility that the periodic spec was removed and then we should stop
 	// tracking it.
-	if err := n.periodicDispatcher.Add(req.Job); err != nil {
-		n.logger.Error("periodicDispatcher.Add failed", "error", err)
-		return fmt.Errorf("failed adding job to periodic dispatcher: %v", err)
-	}
+	n.trackPeriodic(req.Job)
 
 	// Create a watch set
 	ws := memdb.NewWatchSet()
@@ -1013,7 +1015,7 @@ func (n *nomadFSM) applyBatchDeregisterJob(msgType structs.MessageType, buf []by
 func (n *nomadFSM) handleJobDeregister(index uint64, jobID, namespace string, purge bool, submitTime int64, noShutdownDelay bool, tx state.Txn) error {
 	// If it is periodic remove it from the dispatcher
 	if err := n.periodicDispatcher.Remove(namespace, jobID); err != nil {
-		return fmt.Errorf("periodicDispatcher.Remove failed: %w", err)
+		n.logger.Error("periodicDispatcher.Remove failed", "job_id", jobID, "namespace", namespace, "error", err)
 	}
 
 	if noShutdownDelay {

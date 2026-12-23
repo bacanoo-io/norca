@@ -5224,6 +5224,12 @@ func (j *Job) Warnings() error {
 		mErr.Errors = append(mErr.Errors, err)
 	}
 
+	if j.Periodic != nil {
+		if err := j.Periodic.Warnings(); err != nil {
+			mErr.Errors = append(mErr.Errors, err)
+		}
+	}
+
 	return mErr.ErrorOrNil()
 }
 
@@ -6000,15 +6006,10 @@ func (p *PeriodicConfig) Validate() error {
 
 	switch p.SpecType {
 	case PeriodicSpecCron:
-		// Validate the cron spec
-		if p.Spec != "" {
-			if _, err := cronexpr.Parse(p.Spec); err != nil {
-				_ = multierror.Append(&mErr, fmt.Errorf("Invalid cron spec %q: %v", p.Spec, err))
-			}
-		}
-		// Validate the cron specs
-		for _, spec := range p.Specs {
-			if _, err := cronexpr.Parse(spec); err != nil {
+		// (Norca) Some that can be parsed cannot be launched, such as one with the
+		// months 12-1
+		for _, spec := range p.cronSpecs() {
+			if _, err := CronParseNext(time.Now(), spec); err != nil {
 				_ = multierror.Append(&mErr, fmt.Errorf("Invalid cron spec %q: %v", spec, err))
 			}
 		}
@@ -6019,6 +6020,32 @@ func (p *PeriodicConfig) Validate() error {
 		_ = multierror.Append(&mErr, fmt.Errorf("Unknown periodic specification type %q", p.SpecType))
 	}
 
+	return mErr.ErrorOrNil()
+}
+
+// cronSpecs returns the cron expressions of the job (Norca).
+func (p *PeriodicConfig) cronSpecs() []string {
+	if p.SpecType != PeriodicSpecCron {
+		return nil
+	}
+	if p.Spec != "" {
+		return append([]string{p.Spec}, p.Specs...)
+	}
+	return p.Specs
+}
+
+// Warnings returns an error for each cron expression that never launches the job
+// (Norca).
+func (p *PeriodicConfig) Warnings() error {
+	if !p.Enabled {
+		return nil
+	}
+	var mErr multierror.Error
+	for _, spec := range p.cronSpecs() {
+		if next, err := CronParseNext(time.Now(), spec); err == nil && next.IsZero() {
+			_ = multierror.Append(&mErr, fmt.Errorf("cron spec %q has no launch in the future", spec))
+		}
+	}
 	return mErr.ErrorOrNil()
 }
 

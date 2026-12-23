@@ -18,10 +18,15 @@ import (
 
 // cronJob returns a periodic job that the validation accepts.
 func cronJob(t *testing.T, spec string) *structs.Job {
+	job := cronJobUnchecked(spec)
+	must.NoError(t, job.Validate())
+	return job
+}
+
+func cronJobUnchecked(spec string) *structs.Job {
 	job := mock.PeriodicJob()
 	job.Periodic = &structs.PeriodicConfig{Enabled: true, SpecType: structs.PeriodicSpecCron, Spec: spec}
 	job.Canonicalize()
-	must.NoError(t, job.Validate())
 	return job
 }
 
@@ -40,19 +45,22 @@ func TestFSM_PeriodicJob_SameOnAllServers(t *testing.T) {
 		name, finding, spec string
 		later               time.Duration // the follower applies the entry so much later
 	}{
-		// From December to January
-		{"range over the end of the year", "SR7-109", "0 0 * 12-1 *", 0},
+		// From December to January: the validation refuses it, the log may have it
+		{"range over the end of the year", "", "0 0 * 12-1 *", 0},
 		// As a server that starts again and reads its log
 		{"later", "SR7-110", "0 2 * * *", 1100 * time.Millisecond},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ci.Parallel(t)
-			skipSR7b(t, tc.finding)
-			buf := registerLog(t, cronJob(t, tc.spec))
+			if tc.finding != "" {
+				skipSR7b(t, tc.finding)
+			}
+			job := cronJobUnchecked(tc.spec)
+			buf := registerLog(t, job)
 			leader, follower := testFSM(t), testFSM(t)
 			follower.periodicDispatcher.SetEnabled(false)
-			answer := leader.Apply(makeLog(buf))
+			must.Nil(t, leader.Apply(makeLog(buf)))
 			time.Sleep(tc.later)
 			must.Nil(t, follower.Apply(makeLog(buf)))
 
@@ -64,7 +72,18 @@ func TestFSM_PeriodicJob_SameOnAllServers(t *testing.T) {
 				}
 				return out
 			}
-			must.Eq(t, launches(leader), launches(follower), must.Sprintf("the leader answered: %v", answer))
+			must.Eq(t, launches(leader), launches(follower))
+
+			// Both can stop it
+			buf, err := structs.Encode(structs.JobDeregisterRequestType, &structs.JobDeregisterRequest{
+				JobID: job.ID, WriteRequest: structs.WriteRequest{Namespace: job.Namespace}})
+			must.NoError(t, err)
+			for _, server := range []*nomadFSM{leader, follower} {
+				must.Nil(t, server.Apply(makeLog(buf)))
+				stopped, err := server.State().JobByID(nil, job.Namespace, job.ID)
+				must.NoError(t, err)
+				must.True(t, stopped.Stop)
+			}
 		})
 	}
 }
