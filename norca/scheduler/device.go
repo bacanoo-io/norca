@@ -109,16 +109,23 @@ func (d *deviceAllocator) deviceIDMatchesConstraint(id string, constraints struc
 	deviceID := psstructs.NewStringAttribute(id)
 
 	for _, c := range constraints {
-		var target *psstructs.Attribute
-		if c.LTarget == "${device.ids}" {
-			target, _ = resolveDeviceTarget(c.RTarget, device)
-		} else if c.RTarget == "${device.ids}" {
-			target, _ = resolveDeviceTarget(c.LTarget, device)
-		} else {
+		var left, right *psstructs.Attribute
+		switch {
+		case c.LTarget == "${device.ids}" && c.Operand == structs.ConstraintSetContains:
+			// The list of the constraint has to contain the instance
+			left, _ = resolveDeviceTarget(c.RTarget, device)
+			right = deviceID
+		case c.LTarget == "${device.ids}":
+			left = deviceID
+			right, _ = resolveDeviceTarget(c.RTarget, device)
+		case c.RTarget == "${device.ids}":
+			left, _ = resolveDeviceTarget(c.LTarget, device)
+			right = deviceID
+		default:
 			continue
 		}
 
-		if !checkAttributeConstraint(d.ctx, c.Operand, target, deviceID, true, true) {
+		if !checkAttributeConstraint(d.ctx, c.Operand, left, right, true, true) {
 			return false
 		}
 	}

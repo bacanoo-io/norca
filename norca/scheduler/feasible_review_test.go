@@ -348,19 +348,17 @@ func TestDevices_ConstraintOnIDs(t *testing.T) {
 	ci.Parallel(t)
 
 	for _, tc := range []struct {
-		operator, value, finding string
-		want                     []string
+		operator, value string
+		want            []string
 	}{
 		{operator: "set_contains", value: "a-1", want: []string{"a-1"}},
 		{operator: "set_contains_any", value: "a-1,x", want: []string{"a-1"}},
 		{operator: "!=", value: "a-0", want: []string{"a-1"}},
+		{operator: ">", value: "a-0", want: []string{"a-1"}},
 		{operator: "is_set", want: []string{"a-0"}},
-		{operator: "regexp", value: "a-[1-9]", finding: "SR3-013", want: []string{"a-1"}},
+		{operator: "regexp", value: "a-[1-9]", want: []string{"a-1"}},
 	} {
 		t.Run(tc.operator, func(t *testing.T) {
-			if tc.finding != "" {
-				skipSR3(t, tc.finding)
-			}
 			_, ctx := testContext(t)
 			offer, _, err := newDeviceAllocator(ctx, modelNode("a", 2)).AssignDevice(&structs.RequestedDevice{
 				Name: "gpu", Count: 1, Constraints: structs.Constraints{{LTarget: "${device.ids}", Operand: tc.operator, RTarget: tc.value}}})

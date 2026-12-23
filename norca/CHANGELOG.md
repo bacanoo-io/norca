@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: `regexp`, `<`, `<=`, `>` and `>=` in a constraint on `${device.ids}` compare each device ID with the value. Before, the two sides were swapped, and `regexp` matched no device.
+
 * scheduler: Preemption spreads the allocations that it stops at once over several groups, by the `max_parallel` of their `migrate` block. Before, only those stopped by earlier placements counted.
 
 * scheduler: Preemption for a group that needs several things, such as a port, a device and CPU, stops only the allocations that it needs for all of them together.
