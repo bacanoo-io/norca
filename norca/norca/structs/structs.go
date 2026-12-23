@@ -9244,14 +9244,15 @@ func (ts *TaskState) Successful() bool {
 	return ts.State == TaskStateDead && !ts.Failed
 }
 
-// wasKilled returns whether the client killed the last run of the task (Norca).
+// wasKilled returns whether the client killed the last run of the task, or the task while it
+// was to run again (Norca). A task that did not run then has no event Killed.
 func (ts *TaskState) wasKilled() bool {
 	if ts == nil || ts.State != TaskStateDead {
 		return false
 	}
 	for i := len(ts.Events) - 1; i >= 0; i-- {
 		switch ts.Events[i].Type {
-		case TaskKilled:
+		case TaskKilled, TaskKilling:
 			return true
 		case TaskStarted:
 			return false
@@ -9262,14 +9263,15 @@ func (ts *TaskState) wasKilled() bool {
 
 // EndedByItself returns whether the last run of the task ended with exit code 0 before
 // its client killed it (Norca). A killed task is dead and has not failed either, and may
-// answer the signal with exit code 0: the event Killed after its exit tells it.
+// answer the signal with exit code 0: the event Killed after its exit tells it. A task that
+// was to run again after its exit has not done its work either.
 func (ts *TaskState) EndedByItself() bool {
 	if ts == nil || !ts.Successful() {
 		return false
 	}
 	for i := len(ts.Events) - 1; i >= 0; i-- {
 		switch event := ts.Events[i]; event.Type {
-		case TaskKilled:
+		case TaskKilled, TaskRestarting, TaskStarted:
 			return false
 		case TaskTerminated:
 			return event.ExitCode == 0 && event.Signal == 0

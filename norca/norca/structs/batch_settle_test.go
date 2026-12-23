@@ -119,6 +119,7 @@ func TestTaskState_wasKilled(t *testing.T) {
 	var none *TaskState
 	must.False(t, none.wasKilled())
 	must.True(t, state(TaskStarted, TaskKilling, TaskTerminated, TaskKilled).wasKilled())
+	must.True(t, state(TaskStarted, TaskTerminated, TaskRestarting, TaskKilling).wasKilled())
 	must.False(t, state(TaskStarted, TaskTerminated).wasKilled())
 	must.False(t, state(TaskStarted, TaskKilled, TaskStarted, TaskTerminated).wasKilled())
 }

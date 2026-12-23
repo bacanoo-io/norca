@@ -54,6 +54,8 @@ func TestAllocation_RanSuccessfully(t *testing.T) {
 		{name: "finished after a restart", change: map[string]*TaskState{"main": state(started, exit(1), NewTaskEvent(TaskRestarting), started, exit(0))}, want: true},
 		{name: "killed after a restart", change: map[string]*TaskState{"main": state(started, exit(1), NewTaskEvent(TaskRestarting), started, killing, exit(1), killed)}},
 		{name: "killed while it waited for a restart", change: map[string]*TaskState{"main": state(started, exit(1), NewTaskEvent(TaskRestarting), killing)}},
+		{name: "killed while it restarted on request", change: map[string]*TaskState{"main": state(started, NewTaskEvent(TaskRestartSignal), exit(0), NewTaskEvent(TaskRestarting), killing)}},
+		{name: "lost its end after a restart", change: map[string]*TaskState{"main": state(started, exit(0), NewTaskEvent(TaskRestarting), started)}},
 		{name: "still running", change: map[string]*TaskState{"main": running}},
 		{name: "poststop failed", change: map[string]*TaskState{"poststop": failed}},
 		{name: "poststop still running", change: map[string]*TaskState{"poststop": running}},
