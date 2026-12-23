@@ -752,6 +752,17 @@ func filterByTerminal(untainted allocSet) (nonTerminal allocSet) {
 	return
 }
 
+// filterByNotComplete filters out the allocations that ended without a failure (Norca).
+func (a allocSet) filterByNotComplete() allocSet {
+	remaining := make(allocSet)
+	for id, alloc := range a {
+		if alloc.ClientStatus != structs.AllocClientStatusComplete {
+			remaining[id] = alloc
+		}
+	}
+	return remaining
+}
+
 // filterByServerTerminal filters out the allocations that are stopped already.
 // Those that ended by themselves stay: only one that is stopped is garbage
 // collected while its job lives, whatever the reschedule policy says.

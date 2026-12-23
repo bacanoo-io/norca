@@ -976,9 +976,9 @@ func (a *allocReconciler) cancelUnneededCanaries(original allocSet, desiredChang
 		a.markStop(lost.difference(lostLater), structs.AllocClientStatusLost, allocLost)
 
 		// (Norca) One that is stopped does not count any more, or no other one
-		// would take its place. One whose client has just been disconnected, or
-		// is back, does.
-		canaries = filterByServerTerminal(untainted).union(disconnecting, reconnecting)
+		// would take its place. Nor does one that ended without a failure. One whose
+		// client has just been disconnected, or is back, does.
+		canaries = filterByServerTerminal(untainted).filterByNotComplete().union(disconnecting, reconnecting)
 		all = all.difference(migrate, lost)
 
 		promoted, _, _, disconnecting, reconnecting, _ := all.fromKeys(promotedIDs).filterByTainted(a.taintedNodes, a.supportsDisconnectedClients, a.now)

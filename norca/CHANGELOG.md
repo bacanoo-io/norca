@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A canary that ended without a failure, for example because its client stopped it after `stop_after_client_disconnect`, is replaced. Before, the deployment waited for its promotion for good.
+
 * client: A task that is restarted on request runs again also when the client restarts while it stops the task. Before, a task that answered the signal with exit code 0 counted as finished.
 
 * scheduler: A task of a batch job that was restarted on request and killed before it ran again no longer counts as finished work.

@@ -261,6 +261,27 @@ func TestReconciler_Review_StoppedCanaryIsReplaced(t *testing.T) {
 	must.True(t, r.place[0].canary)
 }
 
+// So is a canary that ended: its client stopped it (stop_after_client_disconnect), or its
+// task did. The deployment would wait for its promotion for good.
+func TestReconciler_Review_EndedCanaryIsReplaced(t *testing.T) {
+	ci.Parallel(t)
+	ended := func(a *structs.Allocation) {
+		rvScaledDown(a)
+		a.DesiredStatus, a.DesiredDescription = structs.AllocDesiredStatusRun, ""
+	}
+	for _, healthy := range []*bool{nil, pointer.Of(true)} {
+		v1 := rvJob(3, rvUpdate(1, 2))
+		v2 := rvNext(v1)
+		d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 2})
+		canaries := []*structs.Allocation{rvAlloc(v2, 0, rvInDeployment(d, healthy, true)), rvAlloc(v2, 1, ended, rvInDeployment(d, healthy, true))}
+		r := rvCase{job: v2, deployment: d, allocs: append(rvAllocs(v1, 3), canaries...)}.run(t)
+		must.Len(t, 1, r.place)
+		must.True(t, r.place[0].canary)
+		must.Eq(t, []int{1}, rvPlaced(r))
+		must.Eq(t, []int{}, rvStopped(r))
+	}
+}
+
 // Count 3 with a canary that waits for its promotion. web[1] of the old
 // version was lost, and the first evaluation found no node for its
 // replacement. The next one has to place it: 2 of 3 old allocations run, and
