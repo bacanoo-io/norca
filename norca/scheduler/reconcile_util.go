@@ -704,6 +704,20 @@ func shouldFilter(alloc *structs.Allocation, isBatch bool) (untainted, ignore bo
 // updateByReschedulable is a helper method that encapsulates logic for whether a failed allocation
 // should be rescheduled now, later or left in the untainted set
 func updateByReschedulable(alloc *structs.Allocation, now time.Time, evalID string, d *structs.Deployment, isDisconnecting bool) (rescheduleNow, rescheduleLater bool, rescheduleTime time.Time) {
+	unknown := !isDisconnecting && alloc.ClientStatus == structs.AllocClientStatusUnknown &&
+		(alloc.FollowupEvalID == evalID || alloc.FollowupEvalID == "")
+
+	// (Norca) An unknown one that is not rescheduled is replaced when its timeout
+	// is over, whatever the deployment does. No evaluation waits for that when it
+	// has none, or when it has this one, which came before the timeout.
+	if unknown && !alloc.DesiredTransition.ShouldForceReschedule() {
+		lastDisconnectTime := alloc.LastUnknown()
+		if _, eligible := alloc.NextRescheduleTimeByTime(lastDisconnectTime); !eligible {
+			timeout := alloc.DisconnectTimeout(lastDisconnectTime)
+			return false, timeout.After(now), timeout
+		}
+	}
+
 	// If the allocation is part of an ongoing active deployment, we only allow it to reschedule
 	// if it has been marked eligible
 	if d != nil && alloc.DeploymentID == d.ID && d.Active() && !alloc.DesiredTransition.ShouldReschedule() {
@@ -721,14 +735,8 @@ func updateByReschedulable(alloc *structs.Allocation, now time.Time, evalID stri
 	case isDisconnecting:
 		rescheduleTime, eligible = alloc.NextRescheduleTimeByTime(now)
 
-	case alloc.ClientStatus == structs.AllocClientStatusUnknown && (alloc.FollowupEvalID == evalID || alloc.FollowupEvalID == ""):
-		lastDisconnectTime := alloc.LastUnknown()
-		rescheduleTime, eligible = alloc.NextRescheduleTimeByTime(lastDisconnectTime)
-		// (Norca) One that is not rescheduled is replaced when its timeout is
-		// over, and no evaluation waits for that any more.
-		if !eligible && alloc.FollowupEvalID == "" {
-			return false, true, alloc.DisconnectTimeout(lastDisconnectTime)
-		}
+	case unknown:
+		rescheduleTime, eligible = alloc.NextRescheduleTimeByTime(alloc.LastUnknown())
 
 	default:
 		rescheduleTime, eligible = alloc.NextRescheduleTime()

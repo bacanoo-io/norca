@@ -20,6 +20,7 @@ import (
 	"github.com/hashicorp/go-metrics"
 
 	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -1667,6 +1668,8 @@ func (a *allocReconciler) computeUpdates(group *structs.TaskGroup, untainted all
 	ignore = make(map[string]*structs.Allocation)
 	inplace = make(map[string]*structs.Allocation)
 	destructive = make(map[string]*structs.Allocation)
+	var timeouts []*delayedRescheduleInfo
+	updated := make(map[string]*structs.Allocation)
 
 	for _, alloc := range untainted.nameOrder() {
 		ignoreChange, destructiveChange, inplaceAlloc := a.allocUpdateFn(alloc, a.job, group)
@@ -1691,7 +1694,23 @@ func (a *allocReconciler) computeUpdates(group *structs.TaskGroup, untainted all
 				inplaceAlloc.FollowupEvalID = waits.FollowupEvalID
 				delete(a.result.attributeUpdates, alloc.ID)
 			}
+			if at, changed := a.changedTimeout(alloc, group); changed {
+				timeouts = append(timeouts, &delayedRescheduleInfo{allocID: alloc.ID, alloc: alloc, rescheduleTime: at})
+				updated[alloc.ID] = inplaceAlloc
+			}
 			a.result.inplaceUpdate = append(a.result.inplaceUpdate, inplaceAlloc)
+		}
+	}
+
+	// (Norca) The evaluation that waits for the timeout of an unknown allocation
+	// was made for the time of the older version. One that is rescheduled goes on
+	// waiting for the evaluation that does it.
+	if len(timeouts) > 0 {
+		evalIDs := a.createTimeoutEvals(timeouts, group.Name)
+		for _, timeout := range timeouts {
+			if _, rescheduled := timeout.alloc.NextRescheduleTimeByTime(timeout.alloc.LastUnknown()); !rescheduled {
+				updated[timeout.allocID].FollowupEvalID = evalIDs[timeout.allocID]
+			}
 		}
 	}
 
@@ -1857,39 +1876,42 @@ func (a *allocReconciler) createTimeoutLaterEvals(disconnecting allocSet, tgName
 		return map[string]string{}
 	}
 
-	// Sort by time
-	sort.Slice(timeoutDelays, func(i, j int) bool {
-		return timeoutDelays[i].rescheduleTime.Before(timeoutDelays[j].rescheduleTime)
+	allocIDToFollowupEvalID := a.createTimeoutEvals(timeoutDelays, tgName)
+
+	// Create updates that will be applied to the allocs to mark the FollowupEvalID
+	// and the unknown ClientStatus and AllocState.
+	for _, timeoutInfo := range timeoutDelays {
+		updatedAlloc := timeoutInfo.alloc.Copy()
+		updatedAlloc.ClientStatus = structs.AllocClientStatusUnknown
+		updatedAlloc.AppendState(structs.AllocStateFieldClientStatus, structs.AllocClientStatusUnknown)
+		// (Norca) The time from which the evaluation above counts, or it would
+		// come before the allocation expires.
+		updatedAlloc.AllocStates[len(updatedAlloc.AllocStates)-1].Time = a.now.UTC()
+		updatedAlloc.ClientDescription = allocUnknown
+		updatedAlloc.FollowupEvalID = allocIDToFollowupEvalID[timeoutInfo.allocID]
+		a.result.disconnectUpdates[updatedAlloc.ID] = updatedAlloc
+	}
+
+	return allocIDToFollowupEvalID
+}
+
+// createTimeoutEvals creates the evaluations that wait for the end of
+// max_client_disconnect of unknown allocations. They are appended to a.result as
+// a side effect. It sorts the timeouts, and returns a map of allocation IDs to
+// evaluation IDs.
+func (a *allocReconciler) createTimeoutEvals(timeouts []*delayedRescheduleInfo, tgName string) map[string]string {
+	sort.Slice(timeouts, func(i, j int) bool {
+		return timeouts[i].rescheduleTime.Before(timeouts[j].rescheduleTime)
 	})
 
 	var evals []*structs.Evaluation
-	nextReschedTime := timeoutDelays[0].rescheduleTime
-	allocIDToFollowupEvalID := make(map[string]string, len(timeoutDelays))
+	var eval *structs.Evaluation
+	var batchStart time.Time
+	allocIDToFollowupEvalID := make(map[string]string, len(timeouts))
 
-	eval := &structs.Evaluation{
-		ID:                uuid.Generate(),
-		Namespace:         a.job.Namespace,
-		Priority:          a.evalPriority,
-		Type:              a.job.Type,
-		TriggeredBy:       structs.EvalTriggerMaxDisconnectTimeout,
-		JobID:             a.job.ID,
-		JobModifyIndex:    a.job.ModifyIndex,
-		Status:            structs.EvalStatusPending,
-		StatusDescription: disconnectTimeoutFollowupEvalDesc,
-		WaitUntil:         nextReschedTime,
-	}
-	evals = append(evals, eval)
-
-	// Important to remember that these are sorted. The rescheduleTime can only
-	// get farther into the future. If this loop detects the next delay is greater
-	// than the batch window (5s) it creates another batch.
-	for _, timeoutInfo := range timeoutDelays {
-		if timeoutInfo.rescheduleTime.Sub(nextReschedTime) < batchedFailedAllocWindowSize {
-			allocIDToFollowupEvalID[timeoutInfo.allocID] = eval.ID
-		} else {
-			// Start a new batch
-			nextReschedTime = timeoutInfo.rescheduleTime
-			// Create a new eval for the new batch
+	for _, timeoutInfo := range timeouts {
+		if eval == nil || timeoutInfo.rescheduleTime.Sub(batchStart) >= batchedFailedAllocWindowSize {
+			batchStart = timeoutInfo.rescheduleTime
 			eval = &structs.Evaluation{
 				ID:                uuid.Generate(),
 				Namespace:         a.job.Namespace,
@@ -1900,32 +1922,44 @@ func (a *allocReconciler) createTimeoutLaterEvals(disconnecting allocSet, tgName
 				JobModifyIndex:    a.job.ModifyIndex,
 				Status:            structs.EvalStatusPending,
 				StatusDescription: disconnectTimeoutFollowupEvalDesc,
-				WaitUntil:         timeoutInfo.rescheduleTime,
 			}
 			evals = append(evals, eval)
-			allocIDToFollowupEvalID[timeoutInfo.allocID] = eval.ID
 		}
+		// (Norca) It waits for the last one of the batch: an allocation that is
+		// not expired yet when it runs would stay unknown.
+		eval.WaitUntil = timeoutInfo.rescheduleTime
+		allocIDToFollowupEvalID[timeoutInfo.allocID] = eval.ID
+	}
 
-		if !a.simulated {
-			emitRescheduleInfo(timeoutInfo.alloc, eval)
+	if !a.simulated {
+		byID := make(map[string]*structs.Evaluation, len(evals))
+		for _, eval := range evals {
+			byID[eval.ID] = eval
 		}
-
-		// Create updates that will be applied to the allocs to mark the FollowupEvalID
-		// and the unknown ClientStatus and AllocState.
-		updatedAlloc := timeoutInfo.alloc.Copy()
-		updatedAlloc.ClientStatus = structs.AllocClientStatusUnknown
-		updatedAlloc.AppendState(structs.AllocStateFieldClientStatus, structs.AllocClientStatusUnknown)
-		// (Norca) The time from which the evaluation above counts, or it would
-		// come before the allocation expires.
-		updatedAlloc.AllocStates[len(updatedAlloc.AllocStates)-1].Time = a.now.UTC()
-		updatedAlloc.ClientDescription = allocUnknown
-		updatedAlloc.FollowupEvalID = eval.ID
-		a.result.disconnectUpdates[updatedAlloc.ID] = updatedAlloc
+		for _, timeoutInfo := range timeouts {
+			emitRescheduleInfo(timeoutInfo.alloc, byID[allocIDToFollowupEvalID[timeoutInfo.allocID]])
+		}
 	}
 
 	a.appendFollowupEvals(tgName, evals)
-
 	return allocIDToFollowupEvalID
+}
+
+// changedTimeout returns when the unknown allocation expires after an update in
+// place to the group of another version, and false when the update does not
+// change that (Norca). Without max_client_disconnect it is lost at once.
+func (a *allocReconciler) changedTimeout(alloc *structs.Allocation, group *structs.TaskGroup) (time.Time, bool) {
+	if alloc.ClientStatus != structs.AllocClientStatusUnknown {
+		return time.Time{}, false
+	}
+	old := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
+	if old == nil || pointer.Eq(old.MaxClientDisconnect, group.MaxClientDisconnect) {
+		return time.Time{}, false
+	}
+	if group.MaxClientDisconnect == nil {
+		return a.now, true
+	}
+	return alloc.LastUnknown().Add(*group.MaxClientDisconnect), true
 }
 
 // appendFollowupEvals appends a set of followup evals for a task group to the

@@ -1,0 +1,142 @@
+{
+  "Seed": 25514087702,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node0",
+        "DC": "",
+        "CPU": 400,
+        "MemoryMB": 256,
+        "DiskMB": 20
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "",
+        "CPU": 200,
+        "MemoryMB": 1024,
+        "DiskMB": 11
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g2",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 128
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${meta.rack}",
+                "Weight": 50
+              }
+            ],
+            "Reschedule": {
+              "Delay": 0,
+              "Function": "",
+              "Off": true
+            },
+            "MaxDisconnect": 10000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Label": 1,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g2",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 128
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${meta.rack}",
+                "Weight": 50
+              }
+            ],
+            "Reschedule": {
+              "Delay": 0,
+              "Function": "",
+              "Off": true
+            },
+            "MaxDisconnect": 10000000000
+          }
+        ]
+      },
+      "Workers": 4
+    },
+    {
+      "Kind": "clients",
+      "Share": 30,
+      "Hold": true
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Label": 1,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g2",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 128
+              }
+            ],
+            "Constraints": [
+              {
+                "Op": "distinct_hosts",
+                "R": "true"
+              }
+            ],
+            "Update": {
+              "MaxParallel": 1
+            },
+            "MaxDisconnect": 60000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node0",
+      "Hold": true
+    }
+  ]
+}
