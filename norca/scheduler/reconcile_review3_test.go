@@ -10,6 +10,8 @@ import (
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -82,6 +84,126 @@ func TestReconciler_Review_BatchEndedAboveCount(t *testing.T) {
 			r := c.run(t)
 			must.Eq(t, tc.stopped, rvStopped(r))
 			must.Eq(t, tc.placed, rvPlaced(r))
+		})
+	}
+}
+
+// The count went down from 5 to 3 while the client of web[2] is away, so web[3] stays and
+// web[2] got no replacement. When web[0] goes, it is replaced: web[2] does not keep its
+// place, whether the delay of web[2] is over or not.
+func TestReconciler_Review_UnknownKeepsNoPlaceOfLost(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	job := rvJob(3, rvMaxDisconnect(time.Hour))
+	waits := func(since time.Duration) *structs.Allocation {
+		a := rvAlloc(job, 2, rvUnknownSince(now.Add(-since)))
+		a.FollowupEvalID = uuid.Generate()
+		return a
+	}
+
+	for _, tc := range []struct {
+		name          string
+		since         time.Duration
+		web0          func(*structs.Allocation)
+		web0Down      bool
+		stops, placed []int
+	}{
+		{name: "lost, delay over", since: 10 * time.Minute, web0Down: true, stops: []int{0}, placed: []int{0}},
+		{name: "lost, delay not over", since: 5 * time.Second, web0Down: true, stops: []int{0}, placed: []int{0}},
+		{name: "lost before without room, delay over", since: 10 * time.Minute, web0: rvStoppedLost(now.Add(-time.Minute)), stops: []int{}, placed: []int{0}},
+		{name: "lost before without room, delay not over", since: 5 * time.Second, web0: rvStoppedLost(now.Add(-time.Second)), stops: []int{}, placed: []int{0}},
+		// What failed was stopped by the lower count, and nothing waits for its place
+		{name: "failed before", since: 5 * time.Second, web0: func(a *structs.Allocation) {
+			rvFailedAt(now.Add(-time.Hour))(a)
+			a.DesiredStatus, a.DesiredDescription = structs.AllocDesiredStatusStop, allocNotNeeded
+		}, stops: []int{}, placed: []int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unknown, web0 := waits(tc.since), rvAlloc(job, 0)
+			if tc.web0 != nil {
+				tc.web0(web0)
+			}
+			nodes := rvNodes(structs.NodeStatusDisconnected, unknown)
+			if tc.web0Down {
+				nodes[web0.NodeID] = rvNodes(structs.NodeStatusDown, web0)[web0.NodeID]
+			}
+			r := rvCase{job: job, now: now, nodes: nodes,
+				allocs: []*structs.Allocation{web0, rvAlloc(job, 1), unknown, rvAlloc(job, 3)}}.run(t)
+			must.Eq(t, tc.stops, rvStopped(r))
+			must.Eq(t, tc.placed, rvPlaced(r))
+		})
+	}
+
+	// When the time of web[2] is over, web[3] stops for its replacement
+	expired := waits(2 * time.Hour)
+	r := rvCase{job: job, now: now, nodes: rvNodes(structs.NodeStatusDisconnected, expired),
+		allocs: []*structs.Allocation{rvAlloc(job, 0), rvAlloc(job, 1), expired, rvAlloc(job, 3)}}.run(t)
+	must.Eq(t, []int{2, 3}, rvStopped(r))
+	must.Eq(t, []int{2}, rvPlaced(r))
+}
+
+// The count goes from 3 to 2 and back while the client of web[2] is away, and the
+// evaluation that came at the end of its delay found the count reached. web[2] is
+// replaced by the evaluation of the scale up.
+func TestReconciler_Review_UnknownReplacedAfterScaleUp(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(3, rvMaxDisconnect(time.Hour))
+	unknown := rvAlloc(job, 2, rvUnknownSince(time.Now().Add(-10*time.Minute)))
+	unknown.FollowupEvalID = uuid.Generate()
+	c := rvCase{job: job, allocs: append(rvAllocs(job, 2), unknown), nodes: rvNodes(structs.NodeStatusDisconnected, unknown)}
+	r := c.run(t)
+	must.Eq(t, []int{2}, rvPlaced(r))
+	must.Eq(t, unknown.ID, r.place[0].previousAlloc.ID)
+	must.Len(t, 0, r.stop)
+
+	// Before the end of the delay the evaluation that waits for it does that
+	rvUnknownSince(time.Now().Add(-5 * time.Second))(unknown)
+	r = c.run(t)
+	must.Len(t, 0, r.place)
+	must.Len(t, 0, r.stop)
+}
+
+// The client of web[1] goes away while the deployment runs, and nothing is rescheduled as
+// long as it does. When it is over, an evaluation waits for the end of the delay, which
+// replaces web[1].
+func TestReconciler_Review_UnknownRescheduledAfterDeployment(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	since := now.Add(-10 * time.Second)
+	job := rvJob(2, rvUpdate(1, 0), rvMaxDisconnect(time.Hour))
+	d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 2, PlacedAllocs: 2, HealthyAllocs: 2})
+	healthy := rvInDeployment(d, pointer.Of(true), false)
+	for name, tc := range map[string]struct {
+		state func(*structs.Allocation)
+		due   time.Time
+	}{
+		"unknown":       {state: rvUnknownSince(since), due: since.Add(30 * time.Second)},
+		"disconnecting": {state: func(*structs.Allocation) {}, due: now.Add(30 * time.Second)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gone := rvAlloc(job, 1, healthy, tc.state)
+			gone.FollowupEvalID = "timeout"
+			c := rvCase{job: job, deployment: d, now: now, nodes: rvNodes(structs.NodeStatusDisconnected, gone),
+				allocs: []*structs.Allocation{rvAlloc(job, 0, healthy), gone}}
+			r := c.run(t)
+			must.Len(t, 0, r.place)
+			must.Len(t, 1, r.deploymentUpdates)
+			var due []time.Time
+			for _, eval := range r.desiredFollowupEvals["web"] {
+				if eval.TriggeredBy == structs.EvalTriggerRetryFailedAlloc {
+					due = append(due, eval.WaitUntil.UTC())
+				}
+			}
+			must.Eq(t, []time.Time{tc.due.UTC()}, due)
+
+			// That evaluation replaces it
+			c.deployment = d.Copy()
+			c.deployment.Status = structs.DeploymentStatusSuccessful
+			c.now = tc.due
+			if name == "disconnecting" {
+				rvUnknownSince(now)(gone)
+			}
+			must.Eq(t, []int{1}, rvPlaced(c.run(t)))
 		})
 	}
 }

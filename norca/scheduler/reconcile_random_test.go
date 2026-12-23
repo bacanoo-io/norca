@@ -51,6 +51,7 @@ type randomRun struct {
 	lastDoubled  int    // how many of them were unknown, with the index of one that runs
 	lastVersion  uint64 // the version of the job at that time
 	createEvals  int    // evaluations of the harness that are stored
+	followed     bool   // the last evaluation made one that runs at once
 
 	steps    []string
 	failures []string        // kinds, the first one ends the run
@@ -224,7 +225,10 @@ func (r *randomRun) evaluate() (changed bool) {
 	must.NoError(r.t, r.h.State.UpsertEvals(structs.MsgTypeTestSetup, r.h.NextIndex(), []*structs.Evaluation{eval}))
 	plans := len(r.h.Plans)
 	must.NoError(r.t, r.h.Process(NewServiceScheduler, eval))
+	r.followed = false
 	for ; r.createEvals < len(r.h.CreateEvals); r.createEvals++ {
+		wait := r.h.CreateEvals[r.createEvals].WaitUntil
+		r.followed = r.followed || !wait.IsZero() && time.Until(wait) <= rescheduleWindowSize
 		must.NoError(r.t, r.h.State.UpsertEvals(structs.MsgTypeTestSetup, r.h.NextIndex(),
 			[]*structs.Evaluation{r.h.CreateEvals[r.createEvals].Copy()}))
 	}
@@ -360,11 +364,11 @@ func (r *randomRun) settle(event string) {
 	r.logf("%s", event)
 	evals := 0
 	for ; evals < 15; evals++ {
-		before := len(r.allocs())
+		before, followed := len(r.allocs()), r.followed
 		if !r.evaluate() {
 			break
 		}
-		if evals == 0 || len(r.allocs()) == before {
+		if evals == 0 || followed || len(r.allocs()) == before {
 			continue
 		}
 		// On a server nothing starts this second evaluation.

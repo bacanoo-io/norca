@@ -4,8 +4,6 @@
 package simtest
 
 import (
-	"slices"
-
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest/check"
 )
@@ -41,29 +39,12 @@ func (f Finding) explains(s *Sim, v check.Violation) bool {
 	return false
 }
 
-// OpenFindings returns the findings of stage SR0 that are not fixed. Each has a
+// OpenFindings returns the known findings that are not fixed, none at present. Each has a
 // scenario in testdata that shows it. The commit that fixes one takes out its
 // entry here, and turns its scenario into a regression test: see the test of
 // the open findings in the server package.
 func OpenFindings() []Finding {
-	return []Finding{
-		{
-			ID:    "N-A12",
-			What:  "a disconnected allocation, or a failed one that waits, keeps the place of one that went, and a higher index stays",
-			Kinds: []string{"P9/index"},
-			Applies: func(s *Sim, v check.Violation) bool {
-				job := s.Job(v.Job)
-				if job == nil {
-					return false
-				}
-				count := job.LookupTaskGroup(v.Group).Count
-				c := s.Cluster()
-				return slices.ContainsFunc(c.LiveOrGone(job, v.Group), func(a *structs.Allocation) bool {
-					return check.WentWithout(a) && int(a.Index()) < count && c.PlaceHeld(a)
-				})
-			},
-		},
-	}
+	return nil
 }
 
 func perNode(job *structs.Job) bool {

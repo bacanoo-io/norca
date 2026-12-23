@@ -377,6 +377,20 @@ func (a allocSet) filterByIndexBelow(limit int) allocSet {
 	return below
 }
 
+// placesBelow returns how many names with an index below limit the set has that no
+// allocation of present has (Norca).
+func (a allocSet) placesBelow(limit int, present allocSet) int {
+	if len(a) == 0 {
+		return 0
+	}
+	names := present.nameSet()
+	before := len(names)
+	for _, alloc := range a.filterByIndexBelow(limit) {
+		names[alloc.Name] = struct{}{}
+	}
+	return len(names) - before
+}
+
 // difference returns a new allocSet that has all the existing item except those
 // contained within the other allocation sets
 func (a allocSet) difference(others ...allocSet) allocSet {
@@ -704,13 +718,12 @@ func shouldFilter(alloc *structs.Allocation, isBatch bool) (untainted, ignore bo
 // updateByReschedulable is a helper method that encapsulates logic for whether a failed allocation
 // should be rescheduled now, later or left in the untainted set
 func updateByReschedulable(alloc *structs.Allocation, now time.Time, evalID string, d *structs.Deployment, isDisconnecting bool) (rescheduleNow, rescheduleLater bool, rescheduleTime time.Time) {
-	unknown := !isDisconnecting && alloc.ClientStatus == structs.AllocClientStatusUnknown &&
-		(alloc.FollowupEvalID == evalID || alloc.FollowupEvalID == "")
+	unknown := !isDisconnecting && alloc.ClientStatus == structs.AllocClientStatusUnknown
 
 	// (Norca) An unknown one that is not rescheduled is replaced when its timeout
 	// is over, whatever the deployment does. No evaluation waits for that when it
 	// has none, or when it has this one, which came before the timeout.
-	if unknown && !alloc.DesiredTransition.ShouldForceReschedule() {
+	if unknown && (alloc.FollowupEvalID == evalID || alloc.FollowupEvalID == "") && !alloc.DesiredTransition.ShouldForceReschedule() {
 		lastDisconnectTime := alloc.LastUnknown()
 		if _, eligible := alloc.NextRescheduleTimeByTime(lastDisconnectTime); !eligible {
 			timeout := alloc.DisconnectTimeout(lastDisconnectTime)
@@ -736,6 +749,8 @@ func updateByReschedulable(alloc *structs.Allocation, now time.Time, evalID stri
 		rescheduleTime, eligible = alloc.NextRescheduleTimeByTime(now)
 
 	case unknown:
+		// (Norca) The evaluation that was to do it may have come when the group had
+		// no place for it.
 		rescheduleTime, eligible = alloc.NextRescheduleTimeByTime(alloc.LastUnknown())
 
 	default:

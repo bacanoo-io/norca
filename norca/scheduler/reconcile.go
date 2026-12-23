@@ -294,6 +294,7 @@ func (a *allocReconciler) computeDeploymentUpdates(deploymentComplete bool) {
 				Status:            structs.DeploymentStatusSuccessful,
 				StatusDescription: structs.DeploymentStatusDescriptionSuccessful,
 			})
+			a.rescheduleAfterDeployment()
 		}
 	}
 
@@ -637,8 +638,9 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 		named = named.difference(canaries)
 	}
 	if a.batch {
-		untainted = untainted.difference(a.endedAbove(count, all, untainted,
-			untainted.union(migrate, rescheduleNow), lost.difference(replacedLost).union(held)))
+		untainted = untainted.difference(a.endedAbove(count, untainted, untainted.union(migrate, rescheduleNow), func() allocSet {
+			return a.waiting(tg.Name, all, failedAway, lost.difference(replacedLost).union(held))
+		}))
 	}
 	nameIndex := newAllocNameIndex(a.jobID, groupName, count, named)
 	a.result.taskGroupAllocNameIndexes[groupName] = nameIndex
@@ -670,21 +672,31 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 
 	// (Norca) An unknown allocation beyond the count is left until its client is
 	// back, but it is not updated: that would place one more. While the gate holds,
-	// the count is that of the version before, which goes on.
-	surplus := a.surplusUnknown(count, untainted, migrate, rescheduleNow, canaries, isCanarying, len(held))
+	// the count is that of the version before, which goes on. What waits for its
+	// replacement comes before an unknown one: when one with an index above the count
+	// runs in the place of the unknown one, both would keep the place else.
+	present := untainted.union(migrate, rescheduleNow)
+	if isCanarying {
+		present = present.difference(canaries)
+	}
+	waiting := 0
+	if len(a.unknown(present)) > 0 {
+		waiting = a.waiting(tg.Name, all, failedAway, lost.difference(replacedLost, waited)).placesBelow(count, present)
+	}
+	surplus := a.surplusUnknown(count, untainted, migrate, rescheduleNow, canaries, isCanarying, len(held)+waiting)
 	untainted = untainted.difference(surplus)
 	desiredChanges.Ignore += uint64(len(surplus))
 
 	// (Norca) Nor is it replaced: it waits for its client without a place.
-	surplus = a.surplusDisconnected(count, untainted, migrate, rescheduleNow, canaries, isCanarying)
+	surplus = a.surplusDisconnected(count, untainted, migrate, rescheduleNow, canaries, isCanarying, waiting)
 	rescheduleNow = rescheduleNow.difference(surplus)
 	desiredChanges.Ignore += uint64(len(surplus))
 
 	// (Norca) What failed waits as well when the places of the group are held,
 	// or it would be stopped without a replacement.
-	waiting := a.surplusFailed(count, untainted, migrate, rescheduleNow, canaries, isCanarying, len(held))
-	untainted = untainted.union(waiting)
-	rescheduleNow = rescheduleNow.difference(waiting)
+	surplus = a.surplusFailed(count, untainted, migrate, rescheduleNow, canaries, isCanarying, len(held))
+	untainted = untainted.union(surplus)
+	rescheduleNow = rescheduleNow.difference(surplus)
 	nameIndex.hold(held)
 
 	// Do inplace upgrades where possible and capture the set of upgrades that
@@ -1435,11 +1447,26 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 	return stop
 }
 
+// waiting returns the allocations of the group that wait for a replacement (Norca):
+// those of lost, and those that were stopped or preempted before, when no node had room.
+func (a *allocReconciler) waiting(group string, all, failedAway, lost allocSet) allocSet {
+	waiting := maps.Clone(lost)
+	for _, alloc := range a.unplaced(group, all, failedAway) {
+		waiting[alloc.ID] = alloc
+	}
+	for id, alloc := range all {
+		if alloc.DesiredStatus == structs.AllocDesiredStatusEvict && alloc.NextAllocation == "" && alloc.Job.CreateIndex == a.job.CreateIndex {
+			waiting[id] = alloc
+		}
+	}
+	return waiting
+}
+
 // endedAbove returns the allocations of untainted, those of a batch job, that ended with
 // an index above the count and have no place in the group (Norca): one of present has it,
-// or an index below that waits for a replacement, like those of replaced. The others
-// count, because they went on in the place of a lower index that had failed.
-func (a *allocReconciler) endedAbove(count int, all, untainted, present, replaced allocSet) allocSet {
+// or an index below that one of waiting had. The others count, because they went on in
+// the place of a lower index that had failed.
+func (a *allocReconciler) endedAbove(count int, untainted, present allocSet, waiting func() allocSet) allocSet {
 	ended := make(allocSet)
 	for id, alloc := range untainted {
 		if int(alloc.Index()) >= count && alloc.TerminalStatus() && alloc.ClientStatus != structs.AllocClientStatusFailed {
@@ -1452,24 +1479,7 @@ func (a *allocReconciler) endedAbove(count int, all, untainted, present, replace
 
 	present = present.difference(ended)
 	present = present.difference(a.unknown(present)).union(present.filterByIndexBelow(count))
-	names, taken := present.nameSet(), len(present)
-
-	waiting := maps.Clone(replaced)
-	for _, alloc := range all.filterByUnplaced(a.job, nil) {
-		waiting[alloc.ID] = alloc
-	}
-	for id, alloc := range all {
-		if alloc.DesiredStatus == structs.AllocDesiredStatusEvict && alloc.NextAllocation == "" {
-			waiting[id] = alloc
-		}
-	}
-	for _, alloc := range waiting.filterByIndexBelow(count) {
-		if _, ok := names[alloc.Name]; !ok {
-			names[alloc.Name] = struct{}{}
-			taken++
-		}
-	}
-
+	taken := len(present) + waiting().placesBelow(count, present)
 	without := make(allocSet)
 	for _, alloc := range ended.nameOrder()[min(len(ended), max(0, count-taken)):] {
 		without[alloc.ID] = alloc
@@ -1491,8 +1501,9 @@ func (a *allocReconciler) unknown(allocs allocSet) allocSet {
 
 // surplusUnknown returns the unknown allocations of untainted that the group
 // has beyond its count, the highest indexes first (Norca). What is rescheduled now
-// and the places that are held are part of the count. One with an index above the count
-// is beyond it in any case: the place belongs to an index below that is missing.
+// and the places that are held or wait for a replacement are part of the count. One with
+// an index above the count is beyond it in any case: the place belongs to an index below
+// that is missing.
 func (a *allocReconciler) surplusUnknown(count int, untainted, migrate, rescheduleNow, canaries allocSet, isCanarying bool, held int) allocSet {
 	if isCanarying {
 		untainted = untainted.difference(canaries)
@@ -1512,15 +1523,16 @@ func (a *allocReconciler) surplusUnknown(count int, untainted, migrate, reschedu
 // surplusDisconnected returns the allocations of rescheduleNow whose client is
 // disconnected and that the group does not need, the highest indexes first
 // (Norca). The replacement of one would be placed above the count, also when only its
-// index is above it: the replacement gets the name.
-func (a *allocReconciler) surplusDisconnected(count int, untainted, migrate, rescheduleNow, canaries allocSet, isCanarying bool) allocSet {
+// index is above it: the replacement gets the name. The places that wait for another
+// replacement are part of the count.
+func (a *allocReconciler) surplusDisconnected(count int, untainted, migrate, rescheduleNow, canaries allocSet, isCanarying bool, waiting int) allocSet {
 	if isCanarying {
 		untainted = untainted.difference(canaries)
 		rescheduleNow = rescheduleNow.difference(canaries)
 	}
 	surplus := make(allocSet)
 	for _, alloc := range a.unknown(rescheduleNow).stopOrder() {
-		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus) <= count &&
+		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus)+waiting <= count &&
 			(a.gateHold || int(alloc.Index()) < count) {
 			break
 		}
@@ -1782,6 +1794,35 @@ func (a *allocReconciler) outdatedMigrations(group *structs.TaskGroup, migrate a
 		}
 	}
 	return inplace, destructive
+}
+
+// rescheduleAfterDeployment creates the evaluations that reschedule the unknown
+// allocations of the deployment that ends with this plan (Norca). As long as it ran they
+// were not rescheduled, and no evaluation waits for the end of their delay.
+func (a *allocReconciler) rescheduleAfterDeployment() {
+	all := make(allocSet, len(a.existingAllocs))
+	for _, alloc := range a.existingAllocs {
+		all[alloc.ID] = alloc
+	}
+	partOf, _ := a.unknown(filterByServerTerminal(all)).filterByDeployment(a.deployment.ID)
+	for _, tg := range a.job.TaskGroups {
+		var later []*delayedRescheduleInfo
+		for _, alloc := range partOf.nameOrder() {
+			if alloc.TaskGroup != tg.Name || alloc.IsReplaced(all[alloc.NextAllocation]) {
+				continue
+			}
+			since := a.now
+			if alloc.ClientStatus == structs.AllocClientStatusUnknown {
+				since = alloc.LastUnknown()
+			}
+			if at, eligible := alloc.NextRescheduleTimeByTime(since); eligible {
+				later = append(later, &delayedRescheduleInfo{allocID: alloc.ID, alloc: alloc, rescheduleTime: at})
+			}
+		}
+		if len(later) > 0 {
+			a.createLostLaterEvals(later, tg.Name)
+		}
+	}
 }
 
 // createRescheduleLaterEvals creates batched followup evaluations with the WaitUntil field

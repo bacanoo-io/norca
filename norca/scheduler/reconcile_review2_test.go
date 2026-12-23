@@ -577,8 +577,8 @@ func TestReconciler_Review_UnknownAboveCount(t *testing.T) {
 	must.Eq(t, []int{0}, rvPlaced(r))
 	must.Len(t, 0, r.destructiveUpdate)
 
-	// One below the count keeps its place
-	unknown = rvAlloc(job, 0, rvUnknownSince(time.Now().Add(-time.Minute)))
+	// One below the count keeps its place until the delay of its reschedule block is over
+	unknown = rvAlloc(job, 0, rvUnknownSince(time.Now().Add(-10*time.Second)))
 	unknown.FollowupEvalID = "timeout"
 	r = rvCase{job: job, allocs: []*structs.Allocation{unknown}}.run(t)
 	must.Eq(t, []int{}, rvPlaced(r))
