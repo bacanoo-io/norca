@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: `norca job plan` shows the right numbers for a system job whose new constraint leaves out nodes on which the job runs: their allocations count as `destroy`. Before, each was also taken off the number of the created ones, so that the plan showed `18446744073709551614 create`.
+
 * autoscaler: A system job with a `bridge` network or a port counts for the room on the nodes of a node group that has none yet, as one without them does. Blocked work that fits only without it gets one node to try. Before, it got all its nodes at once.
 
 * autoscaler: What a node of a node group showed of the system jobs is kept while the group has no node. Work that fits no node beside the system jobs costs one node for the group, and not one for each new job or each new version of it. The new field `status.systemJobs` of the `NodeGroup` object holds the system jobs that ran on the newest node. One node is tried again when the template of the group changes, or when a system job that kept the work out is stopped or gets a new version.

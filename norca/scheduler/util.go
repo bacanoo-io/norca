@@ -29,6 +29,12 @@ type allocTuple struct {
 	reconnected bool
 }
 
+// replacesLive returns whether a tuple of the placements replaces an allocation that is to
+// run until then: a destructive update, and no first or later start (Norca).
+func (t allocTuple) replacesLive() bool {
+	return t.Alloc != nil && t.Alloc.ID != "" && !t.Alloc.TerminalStatus()
+}
+
 // diffResult is used to return the sets that result from the diff
 type diffResult struct {
 	place, update, migrate, stop, ignore, lost, disconnecting, reconnecting []allocTuple
@@ -931,6 +937,23 @@ func desiredUpdates(diff *diffResult, inplaceUpdates,
 	}
 
 	return desiredTgs
+}
+
+// countFiltered takes a placement out of the annotations whose node does not meet the
+// constraints of the group (Norca). The allocation that it was to replace is only stopped.
+func countFiltered(annotations *structs.PlanAnnotations, missing allocTuple) {
+	if annotations == nil {
+		return
+	}
+	desired := annotations.DesiredTGUpdates[missing.TaskGroup.Name]
+	switch {
+	case desired == nil:
+	case missing.replacesLive() && desired.DestructiveUpdate > 0:
+		desired.DestructiveUpdate--
+		desired.Stop++
+	case desired.Place > 0:
+		desired.Place--
+	}
 }
 
 // adjustQueuedAllocations decrements the number of allocations pending per task

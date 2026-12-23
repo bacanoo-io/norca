@@ -851,7 +851,7 @@ func (s *SystemScheduler) annotate(desired map[string]*structs.DesiredUpdates, s
 			// Decrement the desired placements when the node does not meet the
 			// constraints
 			if !sel.waits() {
-				group.Place -= 1
+				countFiltered(s.plan.Annotations, sel.allocTuple)
 			}
 			continue
 		}

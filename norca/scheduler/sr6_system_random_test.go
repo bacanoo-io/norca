@@ -46,9 +46,8 @@ type replacedAlloc struct {
 // openSystemFaults are the faults of the random test that an open finding explains. They
 // do not fail it without NORCA_REVIEW_RED=1.
 var openSystemFaults = map[string]string{
-	"annotation-below-0": "SR6-001",
-	"annotation-stop":    "SR6-012",
-	"annotation-none":    "SR6-012",
+	"annotation-stop": "SR6-012",
+	"annotation-none": "SR6-012",
 }
 
 func (s *systemRun) logf(format string, args ...any) {

@@ -165,7 +165,6 @@ func sr6Node(t testing.TB, h *Harness, dc, pool, zone string) *structs.Node {
 // version leaves one node of three: the two others are stopped, none is created.
 func TestSystemSched_PlanCountsFilteredUpdates(t *testing.T) {
 	ci.Parallel(t)
-	openSR6(t, "SR6-001")
 	c := newSR6Cluster(t, 3)
 	job := sr6Job(structs.JobTypeSystem, "web")
 	c.register(job)
@@ -179,7 +178,32 @@ func TestSystemSched_PlanCountsFilteredUpdates(t *testing.T) {
 	plan, _ := c.evaluate(next, structs.EvalTriggerJobRegister, true)
 	placed, stopped, inPlace := planned(c, plan, "web")
 	must.Eq(t, []int{0, 2, 1}, []int{placed, stopped, inPlace})
-	must.Eq(t, uint64(0), plan.Annotations.DesiredTGUpdates["web"].Place)
+	must.Eq(t, structs.DesiredUpdates{Stop: 2, InPlaceUpdate: 1}, *plan.Annotations.DesiredTGUpdates["web"])
+}
+
+// A placement of a node that does not meet the constraints is not counted, whatever it was
+// to do, and no count falls below zero.
+func TestCountFiltered(t *testing.T) {
+	ci.Parallel(t)
+	tg := &structs.TaskGroup{Name: "web"}
+	running := &structs.Allocation{ID: "a", ClientStatus: structs.AllocClientStatusRunning, DesiredStatus: structs.AllocDesiredStatusRun}
+	ended := &structs.Allocation{ID: "b", ClientStatus: structs.AllocClientStatusFailed, DesiredStatus: structs.AllocDesiredStatusRun}
+	for name, tc := range map[string]struct {
+		alloc        *structs.Allocation
+		before, want structs.DesiredUpdates
+	}{
+		"first start":       {&structs.Allocation{NodeID: "n"}, structs.DesiredUpdates{Place: 2}, structs.DesiredUpdates{Place: 1}},
+		"later start":       {ended, structs.DesiredUpdates{Place: 1}, structs.DesiredUpdates{}},
+		"update":            {running, structs.DesiredUpdates{Place: 1, DestructiveUpdate: 1}, structs.DesiredUpdates{Place: 1, Stop: 1}},
+		"start not counted": {ended, structs.DesiredUpdates{Ignore: 1}, structs.DesiredUpdates{Ignore: 1}},
+	} {
+		got := tc.before
+		annotations := &structs.PlanAnnotations{DesiredTGUpdates: map[string]*structs.DesiredUpdates{"web": &got}}
+		countFiltered(annotations, allocTuple{TaskGroup: tg, Alloc: tc.alloc})
+		must.Eq(t, tc.want, got, must.Sprint(name))
+	}
+	countFiltered(nil, allocTuple{TaskGroup: tg, Alloc: running})
+	countFiltered(&structs.PlanAnnotations{}, allocTuple{TaskGroup: tg, Alloc: running})
 }
 
 // The annotations name what the plan does. A node goes down: its allocation is lost and
