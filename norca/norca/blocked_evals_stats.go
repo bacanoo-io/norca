@@ -75,42 +75,36 @@ func (b *BlockedStats) prune(cutoff time.Time) {
 }
 
 // generateResourceStats returns a summary of the resources requested by the
-// input evaluation.
+// input evaluation. A task group counts for each datacenter and class of nodes that
+// it could not be placed on, so the sum over them can be more than it asks for.
 func generateResourceStats(eval *structs.Evaluation) *BlockedResourcesStats {
-	dcs := make(map[string]struct{})
-	classes := make(map[string]struct{})
-
-	resources := BlockedResourcesSummary{
-		Timestamp: time.Now().UTC(),
-	}
+	now := time.Now().UTC()
+	total := BlockedResourcesSummary{Timestamp: now}
+	byClassInDC := make(map[classInDC]BlockedResourcesSummary)
 
 	for _, allocMetrics := range eval.FailedTGAllocs {
-		for dc := range allocMetrics.NodesAvailable {
-			dcs[dc] = struct{}{}
-		}
-		for class := range allocMetrics.ClassExhausted {
-			classes[class] = struct{}{}
-		}
-		if len(allocMetrics.ClassExhausted) == 0 {
-			// some evaluations have no class
-			classes[""] = struct{}{}
-		}
+		group := BlockedResourcesSummary{Timestamp: now}
 		for _, r := range allocMetrics.ResourcesExhausted {
-			resources.CPU += r.CPU
-			resources.MemoryMB += r.MemoryMB
+			group.CPU += r.CPU
+			group.MemoryMB += r.MemoryMB
+		}
+		total = total.Add(group)
+
+		for dc := range allocMetrics.NodesAvailable {
+			for class := range allocMetrics.ClassExhausted {
+				k := classInDC{dc: dc, class: class}
+				byClassInDC[k] = byClassInDC[k].Add(group)
+			}
+			if len(allocMetrics.ClassExhausted) == 0 {
+				// some evaluations have no class
+				k := classInDC{dc: dc}
+				byClassInDC[k] = byClassInDC[k].Add(group)
+			}
 		}
 	}
 
-	byJob := make(map[structs.NamespacedID]BlockedResourcesSummary)
-	nsID := structs.NewNamespacedID(eval.JobID, eval.Namespace)
-	byJob[nsID] = resources
-
-	byClassInDC := make(map[classInDC]BlockedResourcesSummary)
-	for dc := range dcs {
-		for class := range classes {
-			k := classInDC{dc: dc, class: class}
-			byClassInDC[k] = resources
-		}
+	byJob := map[structs.NamespacedID]BlockedResourcesSummary{
+		structs.NewNamespacedID(eval.JobID, eval.Namespace): total,
 	}
 
 	return &BlockedResourcesStats{

@@ -217,7 +217,6 @@ func TestEvalBroker_Properties(t *testing.T) {
 // of the group which exhausted it: web asks for 100 MHz on class a, db for 200 on b.
 func TestBlockedStats_ByClassOfGroup(t *testing.T) {
 	ci.Parallel(t)
-	skipSR7(t, "SR7-009")
 	eval := mock.BlockedEval()
 	eval.FailedTGAllocs = map[string]*structs.AllocMetric{
 		"web": {NodesAvailable: map[string]int{"dc1": 2}, ClassExhausted: map[string]int{"a": 1},
