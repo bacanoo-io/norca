@@ -84,3 +84,34 @@ func TestNodeMeasure(t *testing.T) {
 	must.Eq(t, 0.9, n.share(Unplaced{CPU: 1000, Disk: 9000}))
 	must.Eq(t, 0.0, nodeMeasure{}.share(Unplaced{CPU: 1000}))
 }
+
+// The limit of a distinct_property is shared by the node groups with the same value of
+// the property, and that of a job by all its task groups.
+func TestPack_DistinctPropertyIsShared(t *testing.T) {
+	ci.Parallel(t)
+	work := func(group string, ofJob bool) Unplaced {
+		return Unplaced{Namespace: "default", Job: "web", Group: group, Count: 4, CPU: 3000, Memory: 100,
+			Distinct: []DistinctProperty{{Target: "${node.datacenter}", Limit: 3, Used: map[string]int{"dc-a": 1}, OfJob: ofJob}}}
+	}
+	for _, tc := range []struct {
+		name string
+		work []Unplaced
+		want int64 // the nodes added in both groups
+	}{
+		{"one task group", []Unplaced{work("g", false)}, 2},
+		{"two task groups", []Unplaced{work("g", false), work("h", false)}, 4},
+		{"two task groups under the limit of the job", []Unplaced{work("g", true), work("h", true)}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, objects, _ := demandHarness(t,
+				[]testGroup{{name: "workers-a", dc: "dc-a"}, {name: "workers-b", dc: "dc-a"}},
+				map[[2]string][]Unplaced{{"dc-a", "workers"}: tc.work})
+			must.NoError(t, h.runner.scaleForDemand(context.Background()))
+			added := int64(0)
+			for _, scale := range scaledTo(objects) {
+				added += scale - 1
+			}
+			must.Eq(t, tc.want, added)
+		})
+	}
+}

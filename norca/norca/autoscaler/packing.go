@@ -76,11 +76,25 @@ type Unplaced struct {
 
 // DistinctProperty is a distinct_property constraint: at most Limit
 // allocations of the job (or group) may have the same value of Target. Used
-// counts the live allocations by value.
+// counts the live allocations by value. OfJob says that the constraint is that
+// of the job, so the allocations of all its groups count.
 type DistinctProperty struct {
 	Target string
 	Limit  int
 	Used   map[string]int
+	OfJob  bool
+}
+
+// value returns what a new node of the group has for the property, and false when that
+// is not known.
+func (d DistinctProperty) value(g NodeGroupKey) (string, bool) {
+	switch d.Target {
+	case "${node.datacenter}":
+		return g.Datacenter, true
+	case "${node.pool}":
+		return g.Pool, true
+	}
+	return "", false
 }
 
 // ClassConstraint is a constraint on the class of a node.
@@ -190,13 +204,8 @@ func (u Unplaced) Restrict(g NodeGroupKey) (Unplaced, bool) {
 		return u, false
 	}
 	for _, d := range u.Distinct {
-		var value string
-		switch d.Target {
-		case "${node.datacenter}":
-			value = g.Datacenter
-		case "${node.pool}":
-			value = g.Pool
-		default:
+		value, ok := d.value(g)
+		if !ok {
 			return u, false
 		}
 		left := d.Limit - d.Used[value]

@@ -5,6 +5,7 @@ package autoscaler
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -30,6 +31,39 @@ type packing struct {
 	// looked at.
 	blocked map[string]string
 	units   int
+
+	// given counts what the pass gave out of the limits of distinct_property.
+	given map[distinctCount]int
+}
+
+// distinctCount is what a distinct_property counts: the allocations of a job, or of one
+// of its groups, on nodes with one value of the property.
+type distinctCount struct {
+	namespace, job, group string
+	target, value         string
+}
+
+// distinctRoom returns how many allocations of the work the limits of its
+// distinct_property leave to new nodes of the group, and what they count there.
+// Node groups with the same value of a property share its limit.
+func (p *packing) distinctRoom(item *demandItem, g *demandGroup) (int, []distinctCount) {
+	room := math.MaxInt
+	var counts []distinctCount
+	for _, d := range item.Distinct {
+		value, ok := d.value(g.key())
+		if !ok {
+			return 0, nil
+		}
+		count := distinctCount{namespace: item.Namespace, job: item.Job, group: item.Group, target: d.Target, value: value}
+		if d.OfJob {
+			count.group = ""
+		}
+		room = min(room, d.Limit-d.Used[value]-p.given[count])
+		if !slices.Contains(counts, count) {
+			counts = append(counts, count)
+		}
+	}
+	return room, counts
 }
 
 // pack gives the blocked work to the node groups, and notes in blocked what no group can
@@ -42,7 +76,7 @@ func (d *demandRun) pack(items []*demandItem, blocked map[string]string) {
 		return largest.share(items[i].Unplaced) > largest.share(items[j].Unplaced)
 	})
 
-	p := &packing{demandRun: d, blocked: blocked}
+	p := &packing{demandRun: d, blocked: blocked, given: map[distinctCount]int{}}
 	for _, item := range items {
 		if p.isOpen(item) {
 			p.packItem(item)
@@ -59,7 +93,7 @@ func (d *demandRun) pack(items []*demandItem, blocked map[string]string) {
 		}
 		g.startPacking()
 	}
-	p = &packing{demandRun: d, blocked: blocked, isReport: true}
+	p = &packing{demandRun: d, blocked: blocked, isReport: true, given: map[distinctCount]int{}}
 	for _, item := range items {
 		if !item.isClosed {
 			p.packItem(item)
@@ -258,19 +292,6 @@ func (p *packing) candidates(item *demandItem) []*demandGroup {
 // placeItem puts the allocations of the work on virtual nodes of the candidates.
 func (p *packing) placeItem(item *demandItem, candidates []*demandGroup) {
 	d := p.demandRun
-	// How many allocations each group could take of this work: a
-	// distinct_property caps it by the value the group's nodes would have
-	// (one more in each datacenter that has room), and the work as a
-	// whole by the allocations that are blocked.
-	left := map[*demandGroup]int{}
-	total := 0
-	for _, g := range candidates {
-		if rc, ok := item.Unplaced.Restrict(g.key()); ok {
-			left[g] = rc.Count
-			total += rc.Count
-		}
-	}
-	count := min(item.Count, total)
 	unit := item.Unplaced
 	unit.Count = 1
 	added := map[string]int{} // allocations given to each datacenter
@@ -279,16 +300,17 @@ func (p *packing) placeItem(item *demandItem, candidates []*demandGroup) {
 	for _, g := range candidates {
 		mayOpen[g] = d.mayOpen(g, item)
 	}
-	for i := 0; i < count && p.units < maxDemandUnits; i++ {
+	for i := 0; i < item.Count && p.units < maxDemandUnits; i++ {
 		p.units++
 		// Work that fits a node that is already on its way (or one the
 		// work opened) needs no new node, whatever the group is at.
 		var room, open []*demandGroup
-		isTrial, where := false, ""
+		isTrial, isCapped, where := false, true, ""
 		for _, g := range candidates {
-			if left[g] <= 0 {
+			if left, _ := p.distinctRoom(item, g); left <= 0 {
 				continue
 			}
+			isCapped = false
 			if g.fitIndex(unit) >= 0 {
 				room = append(room, g)
 			}
@@ -301,6 +323,9 @@ func (p *packing) placeItem(item *demandItem, candidates []*demandGroup) {
 			default:
 				open = append(open, g)
 			}
+		}
+		if isCapped {
+			break // a distinct_property leaves no room, whatever the nodes
 		}
 		pick := room
 		if len(pick) == 0 {
@@ -323,7 +348,10 @@ func (p *packing) placeItem(item *demandItem, candidates []*demandGroup) {
 				mayOpen[g]--
 			}
 		}
-		left[g]--
+		_, counts := p.distinctRoom(item, g)
+		for _, count := range counts {
+			p.given[count]++
+		}
 		added[g.dc]++
 	}
 }

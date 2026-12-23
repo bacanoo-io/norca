@@ -536,7 +536,6 @@ func TestFleet_CoresAreSortedSmall(t *testing.T) {
 // 1 is placed, so there is room for 2 of the 4 that wait: 2 nodes, whichever of the two
 // groups of the datacenter gets them.
 func TestFleet_DistinctPropertyOfTwoGroups(t *testing.T) {
-	skipSR9(t, "SR9-009")
 	job := fleetJob("web", 5, 3000, 500, func(j *simtest.JobSpec) {
 		j.Constraints = []simtest.ConstraintSpec{{L: "${node.datacenter}", Op: "distinct_property", R: "3"}}
 	})

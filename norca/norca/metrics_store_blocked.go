@@ -216,7 +216,7 @@ func distinctProperties(snap *state.StateSnapshot, job *structs.Job, tg *structs
 				used[node.NodePool]++
 			}
 		}
-		out = append(out, autoscaler.DistinctProperty{Target: target, Limit: limit, Used: used})
+		out = append(out, autoscaler.DistinctProperty{Target: target, Limit: limit, Used: used, OfJob: src.jobLevel})
 	}
 	return out, ""
 }
