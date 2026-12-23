@@ -93,7 +93,7 @@ func (m *missedWaits) noteUnblocks() error {
 	freed := make(map[string]uint64)
 	for raw := allocs.Next(); raw != nil; raw = allocs.Next() {
 		alloc := raw.(*structs.Allocation)
-		if alloc.ClientStatus != structs.AllocClientStatusComplete && alloc.ClientStatus != structs.AllocClientStatusFailed {
+		if !alloc.ClientTerminalStatus() {
 			continue
 		}
 		if class, ok := ready[alloc.NodeID]; ok {

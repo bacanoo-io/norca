@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A job that waits for room, for its quota or by a `separate` rule is placed when the servers end the allocation in its way: when a client starts anew without its state, and after a restore of the state. Before, it could wait until something else changed.
+
 * scheduler: A job that waits for a CSI volume whose plugin has no healthy controller is placed when a controller is healthy again, also when the controller runs on a node that the job cannot use. Before, it waited until something else changed.
 
 * scheduler: A job that no node could take because a network policy with `enforcement = "required"` selected it is placed when the policy is deleted or changed. Before, it waited until it was evaluated for another reason.

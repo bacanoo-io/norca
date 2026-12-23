@@ -186,22 +186,20 @@ func (n *nomadFSM) applyRestoreReconcile(msgType structs.MessageType, buf []byte
 	}
 	n.pendingRestoreLock.Unlock()
 
-	// The allocations that ended give their quota back
-	ended := slices.Clone(req.Lost)
+	// The allocations that end
+	var reported []string
 	for _, update := range req.ClientUpdates {
 		if update.ClientTerminalStatus() {
-			ended = append(ended, update.ID)
+			reported = append(reported, update.ID)
 		}
 	}
-	quotas := n.quotasOfLiveAllocs(ended)
+	ended := append(n.allocsNotEnded(req.Lost, (*structs.Allocation).TerminalStatus),
+		n.allocsNotEnded(reported, (*structs.Allocation).ClientTerminalStatus)...)
 
 	if err := n.state.RestoreReconcile(msgType, index, &req); err != nil {
 		n.logger.Error("RestoreReconcile failed", "restore_id", req.RestoreID, "error", err)
 		return err
 	}
 	n.handleUpsertedEvals(req.Evals, &req)
-	for _, quota := range quotas {
-		n.blockedEvals.UnblockQuota(quota, index)
-	}
-	return nil
+	return n.unblockEnded(ended, index)
 }

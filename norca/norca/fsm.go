@@ -1209,32 +1209,68 @@ func (n *nomadFSM) applyAllocClientUpdate(msgType structs.MessageType, buf []byt
 	for _, alloc := range req.Alloc {
 		if alloc.ClientStatus == structs.AllocClientStatusComplete ||
 			alloc.ClientStatus == structs.AllocClientStatusFailed {
-			// Unblock any associated quota
-			quota, err := n.allocQuota(alloc.ID)
-			if err != nil {
-				n.logger.Error("looking up quota associated with alloc failed", "alloc_id", alloc.ID, "error", err)
+			if err := n.unblockRoomOf(alloc, index); err != nil {
 				return err
 			}
-
-			nodeID := alloc.NodeID
-			node, err := n.state.NodeByID(ws, nodeID)
-			if err != nil {
-				n.logger.Error("looking up node failed", "node_id", nodeID, "error", err)
-				return err
-			}
-			if node == nil {
-				// The node is gone: it has no room, but the quota has
-				n.logger.Warn("an allocation ended on a node that is not known", "alloc_id", alloc.ID, "node_id", nodeID)
-				n.blockedEvals.UnblockQuota(quota, index)
-				continue
-			}
-
-			n.blockedEvals.UnblockClassAndQuota(node.ComputedClass, quota, index)
-			n.blockedEvals.UnblockNode(node.ID, index)
 		}
 	}
 
 	return nil
+}
+
+// unblockEnded unblocks the evaluations that wait for the end of the allocations: for
+// their room, their quota, or by a separate rule. The allocations are as they were before
+// they ended.
+func (n *nomadFSM) unblockEnded(ended []*structs.Allocation, index uint64) error {
+	n.blockedEvals.UnblockSeparated(ended, index)
+	for _, alloc := range ended {
+		if err := n.unblockRoomOf(alloc, index); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// unblockRoomOf unblocks the evaluations that wait for the room of an allocation that
+// ended on its node, or for its quota.
+func (n *nomadFSM) unblockRoomOf(alloc *structs.Allocation, index uint64) error {
+	quota, err := n.allocQuota(alloc.ID)
+	if err != nil {
+		n.logger.Error("looking up quota associated with alloc failed", "alloc_id", alloc.ID, "error", err)
+		return err
+	}
+	node, err := n.state.NodeByID(nil, alloc.NodeID)
+	if err != nil {
+		n.logger.Error("looking up node failed", "node_id", alloc.NodeID, "error", err)
+		return err
+	}
+	if node == nil {
+		// The node is gone: it has no room, but the quota has
+		n.logger.Warn("an allocation ended on a node that is not known", "alloc_id", alloc.ID, "node_id", alloc.NodeID)
+		n.blockedEvals.UnblockQuota(quota, index)
+		return nil
+	}
+	n.blockedEvals.UnblockClassAndQuota(node.ComputedClass, quota, index)
+	n.blockedEvals.UnblockNode(node.ID, index)
+	return nil
+}
+
+// allocsNotEnded returns those of the allocations that the state has and that ended returns
+// false for.
+func (n *nomadFSM) allocsNotEnded(ids []string, ended func(*structs.Allocation) bool) []*structs.Allocation {
+	if !n.blockedEvals.Enabled() {
+		return nil
+	}
+	var out []*structs.Allocation
+	for _, id := range ids {
+		alloc, err := n.state.AllocByID(nil, id)
+		if err != nil {
+			n.logger.Error("looking up an allocation that ends failed", "alloc_id", id, "error", err)
+		} else if alloc != nil && !ended(alloc) {
+			out = append(out, alloc)
+		}
+	}
+	return out
 }
 
 // applyAllocUpdateDesiredTransition is used to update the desired transitions

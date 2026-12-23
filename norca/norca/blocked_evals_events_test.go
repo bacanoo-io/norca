@@ -317,14 +317,14 @@ func TestFSM_EndedByServers_Unblocks(t *testing.T) {
 		waits         func(eval *structs.Evaluation, class string)
 		write         func(*structs.Allocation) (structs.MessageType, any)
 	}{
-		{"resync, quota", "SR7-004", quota, resync},
-		{"resync, separate", "SR7-004", separate, resync},
+		{"resync, quota", "", quota, resync},
+		{"resync, separate", "", separate, resync},
 		{"restore, quota", "", quota, lost},
-		{"restore, room", "SR7-004", room, lost},
-		{"restore, separate", "SR7-004", separate, lost},
+		{"restore, room", "", room, lost},
+		{"restore, separate", "", separate, lost},
 		{"restore, complete, quota", "", quota, complete},
-		{"restore, complete, room", "SR7-004", room, complete},
-		{"restore, complete, separate", "SR7-004", separate, complete},
+		{"restore, complete, room", "", room, complete},
+		{"restore, complete, separate", "", separate, complete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			skipSR7(t, tc.finding)

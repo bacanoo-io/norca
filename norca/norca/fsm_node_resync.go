@@ -22,10 +22,17 @@ func (n *nomadFSM) applyNodeResync(msgType structs.MessageType, buf []byte, inde
 		panic(fmt.Errorf("failed to decode request: %v", err))
 	}
 
+	// The allocations that the server marks lost, as the client starts anew. A mark by
+	// hand ends none.
+	var lost []*structs.Allocation
+	if !req.Manual {
+		lost = n.allocsNotEnded(req.Lost, (*structs.Allocation).ClientTerminalStatus)
+	}
+
 	if err := n.state.NodeResync(msgType, index, &req); err != nil {
 		n.logger.Error("NodeResync failed", "node_id", req.NodeID, "error", err)
 		return err
 	}
 	n.handleUpsertedEvals(req.Evals, &req)
-	return nil
+	return n.unblockEnded(lost, index)
 }

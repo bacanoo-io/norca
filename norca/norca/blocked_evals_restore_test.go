@@ -504,21 +504,33 @@ func TestBlockedEvals_QuotaOfUpdateBeforeRestore(t *testing.T) {
 }
 
 // A scheduler can work on a state that is older than the new tracker. What it blocks is
-// tried again when a node changed since, also before the tracker was on.
+// tried again when a node changed since or an allocation ended on it, also before the
+// tracker was on.
 func TestBlockedEvals_NoteUnblocks(t *testing.T) {
 	ci.Parallel(t)
 	store := state.TestStateStore(t)
 	node := mock.Node()
 	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
 	blocked, broker := testBlockedEvals(t)
-	must.NoError(t, newMissedWaits(store, blocked).noteUnblocks())
-
-	for snapshot, ready := range map[uint64]int{999: 1, 1000: 0} {
+	check := func(snapshot uint64, ready int) {
+		t.Helper()
+		must.NoError(t, newMissedWaits(store, blocked).noteUnblocks())
 		eval := mock.BlockedEval()
 		eval.ClassEligibility = map[string]bool{node.ComputedClass: true}
 		eval.SnapshotIndex = snapshot
 		before := broker.Stats().TotalReady
 		blocked.Block(eval)
 		must.Eq(t, ready, broker.Stats().TotalReady-before, must.Sprintf("snapshot %d", snapshot))
+	}
+	check(999, 1)
+	check(1000, 0)
+	for i, status := range []string{structs.AllocClientStatusRunning, structs.AllocClientStatusComplete,
+		structs.AllocClientStatusFailed, structs.AllocClientStatusLost} {
+		index := uint64(1100 + i)
+		alloc := mock.Alloc()
+		alloc.NodeID, alloc.ClientStatus = node.ID, status
+		must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, index, []*structs.Allocation{alloc}))
+		check(index-1, min(i, 1))
+		check(index, 0)
 	}
 }
