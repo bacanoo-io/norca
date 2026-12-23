@@ -83,3 +83,51 @@ func TestWorkDoneAgain(t *testing.T) {
 		})
 	}
 }
+
+// The count of a batch group went down to 1 while the client of g[0] is away, so g[1] goes on,
+// and g[2] ended its work. When g[1] fails, it is rescheduled: it had the place until then.
+func TestPlaces_RescheduledAboveTheCount(t *testing.T) {
+	w := newWorld(t, func(j *simtest.JobSpec) { plain(j); j.Type, j.Groups[0].Count = "batch", 1 })
+	done := w.alloc(w.n0, 2)
+	done.ClientStatus, w.a0.ClientStatus, w.a1.ClientStatus = "complete", "unknown", "failed"
+	done.TaskStates = map[string]*structs.TaskState{"main": {State: "dead", Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated)}}}
+	before := *w.Cluster
+	before.Allocs = []*structs.Allocation{w.a0, w.a1, done}
+
+	next, stopped := w.alloc(w.n0, 1), w.a1.Copy()
+	next.PreviousAllocation, stopped.NextAllocation, stopped.DesiredStatus = w.a1.ID, next.ID, "stop"
+	after := *w.Cluster
+	after.Allocs = []*structs.Allocation{w.a0, stopped, done, next}
+	must.SliceEmpty(t, check.Places(&before, &after, w.job, time.Now()))
+
+	// What nobody failed for is one too many
+	next.PreviousAllocation = ""
+	must.Len(t, 1, check.Places(&before, &after, w.job, time.Now()))
+}
+
+// The node of g[1] went down, with allocations of g[1] and g[2] on it that the version before
+// had left. g[2] did its work elsewhere. So one place is held, that of g[1], and g[0] can be
+// placed again.
+func TestPlaces_HeldOnceForAName(t *testing.T) {
+	w := newWorld(t, func(j *simtest.JobSpec) {
+		plain(j)
+		j.Type, j.Groups[0].Count, j.Groups[0].StopAfter = "batch", 3, time.Minute
+	})
+	now := time.Now()
+	left1, left2, done := w.alloc(w.n1, 1), w.alloc(w.n1, 2), w.alloc(w.n0, 2)
+	w.Lost = map[string]check.Moment{}
+	for _, a := range []*structs.Allocation{w.a1, left1, left2} {
+		a.ClientStatus, a.DesiredStatus = "lost", "stop"
+		w.Lost[a.ID] = check.Moment{Time: now}
+	}
+	left1.Job, left2.Job = w.job.Copy(), w.job.Copy()
+	w.job.Version = 1
+	done.ClientStatus = "complete"
+	done.TaskStates = map[string]*structs.TaskState{"main": {State: "dead", Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated)}}}
+	w.a0.ClientStatus, w.a0.DesiredStatus = "complete", "evict"
+	before := *w.Cluster
+	before.Allocs = []*structs.Allocation{w.a0, w.a1, left1, left2, done}
+	after := *w.Cluster
+	after.Allocs = append(slices.Clone(before.Allocs), w.alloc(w.n0, 0))
+	must.SliceEmpty(t, check.Places(&before, &after, w.job, now))
+}

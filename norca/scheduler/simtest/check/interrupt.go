@@ -167,22 +167,22 @@ func (c *Cluster) heldUntil(a *structs.Allocation) time.Time {
 // their work and the places that are held for a client that may still run a lost
 // one are the count already. One that takes the place of another in the same plan
 // is no more than before. What a batch job finished above the count has no place when
-// all the new ones replace an allocation below it, whose work is not done, unless it has
-// the place of an index that gave up.
+// all the new ones replace an allocation below it, whose work is not done, or one that
+// failed and had its place until now, unless it has the place of an index that gave up.
 func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation {
 	if job == nil || job.Stop || perNode(job) {
 		return nil
 	}
-	had := make(map[string]bool, len(before.Allocs))
-	for _, a := range before.Allocs {
-		had[a.ID] = true
-	}
+	had := before.ids()
 	// One evaluation comes for several that were lost within a second
 	holds := map[string]bool{}
 	for _, a := range after.Allocs {
 		holds[a.ID] = a.NextAllocation == "" && after.heldUntil(a).After(now.Add(time.Second))
 	}
+	// A name has one place, however many of its allocations were lost, and none is held
+	// for a name that runs or whose work is done
 	count := func(c *Cluster, tg *structs.TaskGroup) (placed, running, held int) {
+		runs, waits := map[string]bool{}, map[string]bool{}
 		for _, a := range c.Allocs {
 			if a.Namespace != job.Namespace || a.JobID != job.ID || a.TaskGroup != tg.Name {
 				continue
@@ -194,7 +194,15 @@ func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation
 			failed := c == before && a.ClientStatus == "failed" && a.DesiredStatus == "run" && a.NextAllocation == ""
 			if Live(a) && a.ClientStatus != "unknown" || failed {
 				running++
+				runs[a.Name] = true
+			} else if sameVersion(a, job) && succeeded(a) {
+				runs[a.Name] = true
 			} else if holds[a.ID] && int(a.Index()) < tg.Count {
+				waits[a.Name] = true
+			}
+		}
+		for name := range waits {
+			if !runs[name] {
 				held++
 			}
 		}
@@ -205,7 +213,7 @@ func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation
 		_, ran, waited := count(before, tg)
 		placed, running, held := count(after, tg)
 		finished, _ := after.done(job, tg)
-		if placed == after.replacedBelow(had, job, tg) {
+		if placed == after.replacedBelow(before, job, tg)+after.rescheduled(before, job, tg) {
 			finished -= max(0, after.finishedAbove(job, tg)-after.gaveUpBelow(job, tg))
 		}
 		if placed > 0 && running+finished+held > tg.Count && (held == 0 || running+held > ran+waited) {
@@ -242,10 +250,37 @@ func (c *Cluster) finishedAbove(job *structs.Job, tg *structs.TaskGroup) int {
 	return len(names)
 }
 
-// replacedBelow returns how many allocations of the group that had does not name take the
+// ids returns the IDs of the allocations.
+func (c *Cluster) ids() map[string]bool {
+	ids := make(map[string]bool, len(c.Allocs))
+	for _, a := range c.Allocs {
+		ids[a.ID] = true
+	}
+	return ids
+}
+
+// rescheduled returns how many allocations of the group that before does not have replace
+// one with an index that the count does not have any more, which failed and had not been
+// stopped before.
+func (c *Cluster) rescheduled(before *Cluster, job *structs.Job, tg *structs.TaskGroup) int {
+	had, failed := before.ids(), map[string]bool{}
+	for _, a := range before.Allocs {
+		failed[a.ID] = a.ClientStatus == "failed" && a.DesiredStatus == "run" && a.NextAllocation == "" && int(a.Index()) >= tg.Count
+	}
+	n := 0
+	for _, a := range c.LiveOrGone(job, tg.Name) {
+		if !had[a.ID] && failed[a.PreviousAllocation] {
+			n++
+		}
+	}
+	return n
+}
+
+// replacedBelow returns how many allocations of the group that before does not have take the
 // place of one with an index below the count: they name it, or it went before, when no node
 // had room for another. What failed and was stopped as one too many has no place to take.
-func (c *Cluster) replacedBelow(had map[string]bool, job *structs.Job, tg *structs.TaskGroup) int {
+func (c *Cluster) replacedBelow(before *Cluster, job *structs.Job, tg *structs.TaskGroup) int {
+	had := before.ids()
 	mine := make([]*structs.Allocation, 0)
 	went := make(map[string]bool)
 	for _, a := range c.Allocs {
