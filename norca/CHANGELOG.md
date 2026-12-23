@@ -228,6 +228,8 @@ BUG FIXES:
 
 * scheduler: A job that waits for a neighbour by a `colocate` or `separate` rule, for preemption to be turned on, or for the end of memory oversubscription is placed also when that happens around a change of the leader or while the evaluation broker is paused. Before, it waited until something else changed.
 
+* jobs: Fixed a periodic job with several `crons` that was not launched any more once one of them had no further launch, such as one for a year that is over. The others go on.
+
 * scheduler: Fixed two jobs that got a CSI volume with room for one of them. An allocation counts for the access mode of its volumes, and for the volumes that a node plugin takes, from its placement on; before, it did only when its client had claimed them, and the second allocation stayed pending. The job that waits is placed when the allocation in its way ends, also when it never claimed the volume.
 
 * scheduler: A server that loses the leadership and gets it back at once no longer checks placements with two plan appliers, which could give the room of a node away twice.

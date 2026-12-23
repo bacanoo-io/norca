@@ -116,23 +116,19 @@ func TestPeriodicConfig_Next_SeveralSpecs(t *testing.T) {
 	noon := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	const past, daily, later = "0 0 1 1 * 2026", "0 12 * * *", "0 18 * * *"
 	cases := []struct {
-		name    string
-		finding string
-		specs   []string
-		want    time.Time
+		name  string
+		specs []string
+		want  time.Time
 	}{
-		{"earliest first", "", []string{daily, later}, noon},
-		{"earliest last", "", []string{later, daily}, noon},
-		{"past first", "", []string{past, daily}, noon},
-		{"past last", "SR7-108", []string{daily, past}, noon},
-		{"past in the middle", "SR7-108", []string{daily, past, later}, noon},
-		{"only past", "", []string{past}, time.Time{}},
+		{"earliest first", []string{daily, later}, noon},
+		{"earliest last", []string{later, daily}, noon},
+		{"past first", []string{past, daily}, noon},
+		{"past last", []string{daily, past}, noon},
+		{"past in the middle", []string{daily, past, later}, noon},
+		{"only past", []string{past}, time.Time{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.finding != "" {
-				skipSR7b(t, tc.finding)
-			}
 			p := &PeriodicConfig{Enabled: true, SpecType: PeriodicSpecCron, Specs: tc.specs}
 			p.Canonicalize()
 			must.NoError(t, p.Validate())
