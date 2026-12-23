@@ -369,38 +369,47 @@ func (c *CSIVolumeChecker) isFeasible(n *structs.Node) (bool, string) {
 			return false, fmt.Sprintf(FilterConstraintCSIVolumeOtherNodeTemplate, vol.ID)
 		}
 
-		if req.ReadOnly {
-			if !vol.ReadSchedulable() {
-				return false, fmt.Sprintf(FilterConstraintCSIVolumeNoReadTemplate, vol.ID)
-			}
-		} else {
-			if !vol.WriteSchedulable() {
-				return false, fmt.Sprintf(FilterConstraintCSIVolumeNoWriteTemplate, vol.ID)
-			}
-			if !vol.HasFreeWriteClaims() {
-				for id := range vol.WriteAllocs {
-					a, err := c.ctx.State().AllocByID(ws, id)
-					// the alloc for this blocking claim has been
-					// garbage collected but the volumewatcher hasn't
-					// finished releasing the claim (and possibly
-					// detaching the volume), so we need to block
-					// until it can be scheduled
-					if err != nil || a == nil {
-						return false, fmt.Sprintf(
-							FilterConstraintCSIVolumeGCdAllocationTemplate, vol.ID, id)
-					} else if a.Namespace != c.namespace || a.JobID != c.jobID {
-						// the blocking claim is for another live job
-						// so it's legitimately blocking more write
-						// claims
-						return false, fmt.Sprintf(
-							FilterConstraintCSIVolumeInUseTemplate, vol.ID)
-					}
-				}
-			}
+		if reason := csiVolumeReason(c.ctx.State(), vol, req, c.namespace, c.jobID); reason != "" {
+			return false, reason
 		}
 	}
 
 	return true, ""
+}
+
+// csiVolumeReason returns why the volume does not take the request of the job, whatever
+// the node: it takes no work, or its claims are in the way. It returns "" when it does
+// (Norca).
+func csiVolumeReason(state State, vol *structs.CSIVolume, req *structs.VolumeRequest, namespace, jobID string) string {
+	if req.ReadOnly {
+		if !vol.ReadSchedulable() {
+			return fmt.Sprintf(FilterConstraintCSIVolumeNoReadTemplate, vol.ID)
+		}
+		return ""
+	}
+	if !vol.WriteSchedulable() {
+		return fmt.Sprintf(FilterConstraintCSIVolumeNoWriteTemplate, vol.ID)
+	}
+	if vol.HasFreeWriteClaims() {
+		return ""
+	}
+	for id := range vol.WriteAllocs {
+		a, err := state.AllocByID(nil, id)
+		// the alloc for this blocking claim has been
+		// garbage collected but the volumewatcher hasn't
+		// finished releasing the claim (and possibly
+		// detaching the volume), so we need to block
+		// until it can be scheduled
+		if err != nil || a == nil {
+			return fmt.Sprintf(FilterConstraintCSIVolumeGCdAllocationTemplate, vol.ID, id)
+		} else if a.Namespace != namespace || a.JobID != jobID {
+			// the blocking claim is for another live job
+			// so it's legitimately blocking more write
+			// claims
+			return fmt.Sprintf(FilterConstraintCSIVolumeInUseTemplate, vol.ID)
+		}
+	}
+	return ""
 }
 
 // NetworkChecker is a FeasibilityChecker which returns whether a node has the

@@ -140,6 +140,10 @@ type GenericScheduler struct {
 	// nil before it is needed (Norca).
 	hostVolumes map[string]bool
 
+	// csiPlugins holds the CSI plugins that are healthy on one of these nodes, in the
+	// same way.
+	csiPlugins map[string]bool
+
 	// updates holds the updates that are not in the plan (Norca).
 	updates updatesLeft
 
@@ -330,6 +334,7 @@ func (s *GenericScheduler) process() (bool, error) {
 	s.failedTGHints = nil
 	s.failures = placementFailures{}
 	s.hostVolumes = nil
+	s.csiPlugins = nil
 
 	// Create an evaluation context
 	s.ctx = NewEvalContext(s.eventsCh, s.state, s.plan, s.logger)
@@ -770,19 +775,19 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			kind := placementKind{group: tg.Name, version: placeJob.Version, hint: hintName, name: volumeName(tg, missing.Name())}
 			quotaReached := s.ctx.Eligibility().QuotaLimitReached() != ""
 			moreThanNode := needsMoreThanNode(placeJob, tg) || quotaReached
-			volumeMissing := false
+			volumeUnusable := false
 			if s.failedTGAllocs[tg.Name] != nil && (downgradedJob == nil || !needsToSetNodes(downgradedJob, s.job)) {
-				if volumeMissing, err = s.volumeMissing(tg, missing.Name(), nodes); err != nil {
+				if volumeUnusable, err = s.volumeUnusable(tg, missing.Name(), nodes); err != nil {
 					return err
 				}
 			}
-			if !again && !volumeMissing && s.failures.needsAllNodes(kind, hintSoft, missing, moreThanNode) {
+			if !again && !volumeUnusable && s.failures.needsAllNodes(kind, hintSoft, missing, moreThanNode) {
 				later = append(later, missing)
 				results = append(results, s.updates.instead(missing)...)
 				continue
 			}
 			retryNodes, try := s.failures.nodesToTry(kind, hintSoft, missing, moreThanNode)
-			if !try || volumeMissing {
+			if !try || volumeUnusable {
 				s.ctx.Eligibility().SetFailed(placeJob)
 				s.coalesceFailedPlacement(tg)
 				selects.failed(tg.Name)

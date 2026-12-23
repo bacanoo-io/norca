@@ -264,10 +264,11 @@ func (u *updatesLeft) hasPlace(p placementResult) bool {
 	return !ok || u.places[update.placeTaskGroup.Name] > 0
 }
 
-// volumeMissing returns whether the allocation has a volume of its own that does not
-// exist, or that none of the nodes has. The answer needs no look at each node, and a
-// group can miss many of them.
-func (s *GenericScheduler) volumeMissing(tg *structs.TaskGroup, name string, nodes []*structs.Node) (bool, error) {
+// volumeUnusable returns whether the allocation has a volume of its own that it can use on
+// no node: one that does not exist, that is in use or takes no work, or that none of the
+// nodes has or has a healthy plugin for. The answer needs no look at each node, and a
+// group can have many of them.
+func (s *GenericScheduler) volumeUnusable(tg *structs.TaskGroup, name string, nodes []*structs.Node) (bool, error) {
 	for _, volume := range tg.Volumes {
 		if !volume.PerAlloc {
 			continue
@@ -279,7 +280,20 @@ func (s *GenericScheduler) volumeMissing(tg *structs.TaskGroup, name string, nod
 			if err != nil {
 				return false, fmt.Errorf("failed to look up the volume %q: %w", source, err)
 			}
-			if stored == nil {
+			if stored == nil || csiVolumeReason(s.state, stored, volume, s.job.Namespace, s.job.ID) != "" {
+				return true, nil
+			}
+			if s.csiPlugins == nil {
+				s.csiPlugins = make(map[string]bool)
+				for _, node := range nodes {
+					for id, plugin := range node.CSINodePlugins {
+						if plugin.Healthy {
+							s.csiPlugins[id] = true
+						}
+					}
+				}
+			}
+			if !s.csiPlugins[stored.PluginID] {
 				return true, nil
 			}
 		case structs.VolumeTypeHost:

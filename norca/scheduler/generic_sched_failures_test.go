@@ -573,18 +573,81 @@ func TestServiceSched_ManyVolumeUpdatesWithoutRoom(t *testing.T) {
 	must.Eq(t, []int{updates}, rvLive(t, h, job)[next.Version])
 }
 
-// The volumes exist, but no node has the plugin of most of them. Not all of these are
-// tried in one evaluation, and the ones that can be placed all are after a few.
-func TestServiceSched_ManyVolumesWithoutPlugin(t *testing.T) {
-	ci.Parallel(t)
-	h, job := volumeCase(t, 3, 200, structs.VolumeTypeCSI)
-	var without []int
+// withoutVolume returns the indexes of the 200 allocations but for 77, 150 and 199.
+func withoutVolume() (out []int) {
 	for i := range 200 {
 		if i != 77 && i != 150 && i != 199 {
-			without = append(without, i)
+			out = append(out, i)
 		}
 	}
-	volumeCreate(t, h, "none", without...)
+	return out
+}
+
+// The volumes exist, but most of them cannot be used on any node: another job has them,
+// they take no work, or no node has a healthy plugin for them. Those that can be placed
+// are at once.
+func TestServiceSched_ManyUnusableVolumes(t *testing.T) {
+	ci.Parallel(t)
+	change := func(t *testing.T, h *Harness, change func(*structs.CSIVolume)) {
+		for _, i := range withoutVolume() {
+			vol, err := h.State.CSIVolumeByID(nil, structs.DefaultNamespace, fmt.Sprintf("data[%d]", i))
+			must.NoError(t, err)
+			vol = vol.Copy()
+			change(vol)
+			must.NoError(t, h.State.UpsertCSIVolume(h.NextIndex(), []*structs.CSIVolume{vol}))
+		}
+	}
+	for name, tc := range map[string]struct {
+		plugin string
+		spoil  func(t *testing.T, h *Harness)
+	}{
+		"in use": {"plugin", func(t *testing.T, h *Harness) {
+			other := mock.Alloc()
+			must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{other}))
+			for _, i := range withoutVolume() {
+				must.NoError(t, h.State.CSIVolumeClaim(h.NextIndex(), structs.DefaultNamespace, fmt.Sprintf("data[%d]", i), &structs.CSIVolumeClaim{
+					AllocationID: other.ID, NodeID: other.NodeID, Mode: structs.CSIVolumeClaimWrite,
+					AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}))
+			}
+		}},
+		"exhausted": {"plugin", func(t *testing.T, h *Harness) {
+			change(t, h, func(v *structs.CSIVolume) { v.ResourceExhausted = time.Now() })
+		}},
+		"no plugin": {"none", func(*testing.T, *Harness) {}},
+		"plugin not healthy": {"sick", func(t *testing.T, h *Harness) {
+			n := mock.Node()
+			n.CSINodePlugins = map[string]*structs.CSIInfo{"sick": {PluginID: "sick", NodeInfo: &structs.CSINodeInfo{MaxVolumes: 1000}}}
+			must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The order of the tries is another one each time.
+			for range 5 {
+				h, job := volumeCase(t, 3, 200, structs.VolumeTypeCSI)
+				volumeCreate(t, h, tc.plugin, withoutVolume()...)
+				volumeCreate(t, h, "plugin", 77, 150, 199)
+				tc.spoil(t, h)
+				replProcess(t, h, job, structs.EvalTriggerJobRegister)
+				must.Eq(t, map[uint64][]int{job.Version: {77, 150, 199}}, rvLive(t, h, job))
+				must.Eq(t, 196, h.Evals[0].FailedTGAllocs["web"].CoalescedFailures)
+			}
+		})
+	}
+}
+
+// The volumes exist, but most of them cannot be reached from any node. Not all of these are
+// tried in one evaluation, and the ones that can be placed all are after a few.
+func TestServiceSched_ManyVolumesOutOfReach(t *testing.T) {
+	ci.Parallel(t)
+	h, job := volumeCase(t, 3, 200, structs.VolumeTypeCSI)
+	volumeCreate(t, h, "plugin", withoutVolume()...)
+	for _, i := range withoutVolume() {
+		vol, err := h.State.CSIVolumeByID(nil, structs.DefaultNamespace, fmt.Sprintf("data[%d]", i))
+		must.NoError(t, err)
+		vol = vol.Copy()
+		vol.Topologies = []*structs.CSITopology{{Segments: map[string]string{"rack": "none"}}}
+		must.NoError(t, h.State.UpsertCSIVolume(h.NextIndex(), []*structs.CSIVolume{vol}))
+	}
 	volumeCreate(t, h, "plugin", 77, 150, 199)
 	for range 60 {
 		replProcess(t, h, job, structs.EvalTriggerQueuedAllocs)

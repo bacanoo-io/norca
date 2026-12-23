@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: An allocation whose volume (`per_alloc`) can be used is placed at once also in a group of which more than 50 other volumes are in use, take no work, or have no healthy plugin. Before, its turn could come with a later evaluation only. Volumes that no node can reach still count towards the 50 tries of an evaluation.
+
 * scheduler: The replacement of an allocation is marked lost at once when it is stopped because the client of the first allocation is back, or that one had finished its batch work, while the client of the replacement is down. Before, it showed as running until the next evaluation of the job.
 
 * cli: `norca job restart -reschedule` of a `system` job stops nothing when the token may not evaluate the job, which takes the `submit-job` capability. Before, it stopped the first allocation and then ended with an error, and the node stayed without one until the next evaluation of the job.
