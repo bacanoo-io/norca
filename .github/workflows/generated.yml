@@ -41,3 +41,14 @@ jobs:
             echo "client/structs/structs.generated.go is stale: run 'go generate ./client/structs/' in norca and commit the result" >&2
             exit 1
           fi
+      # The names of the Raft message types, from the constants in
+      # norca/structs/structs.go. "norca operator raft logs" shows them.
+      - name: Regenerate the names of the Raft message types
+        working-directory: norca
+        run: go generate ./helper/raftutil/
+      - name: Check that helper/raftutil/msgtypes.go is up to date
+        run: |
+          if ! git diff --exit-code -- norca/helper/raftutil/msgtypes.go; then
+            echo "helper/raftutil/msgtypes.go is stale: run 'go generate ./helper/raftutil/' in norca and commit the result" >&2
+            exit 1
+          fi
