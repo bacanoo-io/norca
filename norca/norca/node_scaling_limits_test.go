@@ -6,7 +6,6 @@ package norca
 import (
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -18,14 +17,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest"
 )
-
-// openFix skips a test that shows an open finding unless NORCA_REVIEW_RED is set.
-func openFix(t *testing.T, finding string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding " + finding)
-	}
-}
 
 func hook(name string) simtest.Event { return simtest.Event{Kind: fleetHook, Name: name} }
 
