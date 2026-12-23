@@ -76,8 +76,12 @@ func diffSystemAllocsForNode(
 	takesWork := eligible && !tainted
 
 	// (Norca) An allocation of a system job that is stopped or lost is replaced when its
-	// node still takes work. One of a sysbatch job runs until it ends or is stopped.
-	replaceStopped := takesWork && job.Type == structs.JobTypeSystem
+	// node still takes work. One of a sysbatch job runs until it ends or is stopped, but
+	// a new version runs also where the older one was stopped, unless it can take over
+	// what the older one did (inplaceUpdate).
+	replaceStopped := func(alloc *structs.Allocation) bool {
+		return takesWork && (job.Type == structs.JobTypeSystem || tasksUpdated(job, alloc.Job, alloc.TaskGroup).modified)
+	}
 
 	// Scan the existing updates
 	existing := make(map[string]struct{}) // set of groups and indexes
@@ -119,7 +123,7 @@ func diffSystemAllocsForNode(
 				TaskGroup: tg,
 				Alloc:     exist,
 			})
-			if replaceStopped {
+			if replaceStopped(exist) {
 				result.place = append(result.place, replacementOfStopped(name, tg, exist))
 			}
 			continue
@@ -143,7 +147,7 @@ func diffSystemAllocsForNode(
 				Alloc:     exist,
 			})
 			// The node can be back while its client did not report yet
-			if replaceStopped {
+			if replaceStopped(exist) {
 				result.place = append(result.place, replacementOfStopped(name, tg, exist))
 			}
 			continue

@@ -126,3 +126,26 @@ func TestSysBatch_OutOfTriesIsNotFinished(t *testing.T) {
 	c.evaluate(job, structs.EvalTriggerFailedFollowUp, false)
 	must.MapLen(t, 1, c.live(job))
 }
+
+// The new version waits for room on a node, and the one of the older version is stopped by
+// an operator. The new one takes its room, and the job is not finished before that.
+func TestSysBatch_NewVersionWhereOldStopped(t *testing.T) {
+	ci.Parallel(t)
+	c := newSR6Cluster(t, 1)
+	job := sr6Job(structs.JobTypeSysBatch, "web")
+	c.register(job)
+	c.evaluate(job, structs.EvalTriggerJobRegister, false)
+	c.report(job, structs.AllocClientStatusRunning)
+	next := sr6Change(job, func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Resources.CPU = 9000 })
+	c.register(next)
+	_, eval := c.evaluate(next, structs.EvalTriggerJobRegister, false)
+	must.Eq(t, 1, eval.QueuedAllocations["web"])
+	old := c.live(next)[c.nodes[0].ID][0]
+	yes := true
+	must.NoError(t, c.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, c.NextIndex(),
+		map[string]*structs.DesiredTransition{old.ID: {Migrate: &yes}}, nil))
+	_, eval = c.evaluate(next, structs.EvalTriggerAllocStop, false)
+	must.Eq(t, 1, eval.QueuedAllocations["web"])
+	must.MapEmpty(t, c.live(next))
+	c.jobStatus(next, structs.JobStatusPending)
+}

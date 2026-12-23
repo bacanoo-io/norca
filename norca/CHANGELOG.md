@@ -994,6 +994,8 @@ BUG FIXES:
 * scheduler: A sysbatch job for which no node has met the constraints yet, or whose pool or datacenters have no node, waits for one with the status `pending`. Before, it was `dead` at once.
 * core: The allocations of a sysbatch job are not collected before it is finished. Before, the job could run again on a node where it had ended. The same holds for a batch or sysbatch allocation that was updated in place and has ended.
 
+* scheduler: The new version of a sysbatch job that waits for room on a node still waits for it when the allocation of the older version is stopped there with `norca alloc stop`.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
