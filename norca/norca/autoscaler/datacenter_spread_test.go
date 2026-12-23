@@ -11,6 +11,9 @@ import (
 	"github.com/shoenig/test/must"
 )
 
+// even is one spread without targets.
+var even = []SpreadBlock{{Weight: 100}}
+
 func TestPreferByJob(t *testing.T) {
 	ci.Parallel(t)
 
@@ -35,7 +38,7 @@ func TestPreferByJob(t *testing.T) {
 		{
 			name: "an even spread prefers the datacenter with the fewest allocations",
 			item: item(Unplaced{Spread: &DatacenterSpread{
-				Total: 10, Placed: map[string]int{"dc-a": 1, "dc-b": 5},
+				Total: 10, Blocks: even, Placed: map[string]int{"dc-a": 1, "dc-b": 5},
 			}}),
 			groups:   []*demandGroup{a, b},
 			expected: []*demandGroup{a},
@@ -43,7 +46,7 @@ func TestPreferByJob(t *testing.T) {
 		{
 			name: "what was given in this look counts",
 			item: item(Unplaced{Spread: &DatacenterSpread{
-				Total: 10, Placed: map[string]int{"dc-a": 3, "dc-b": 4},
+				Total: 10, Blocks: even, Placed: map[string]int{"dc-a": 3, "dc-b": 4},
 			}}),
 			groups:   []*demandGroup{a, b},
 			added:    map[string]int{"dc-a": 1},
@@ -52,8 +55,34 @@ func TestPreferByJob(t *testing.T) {
 		{
 			name: "targets give the shares",
 			item: item(Unplaced{Spread: &DatacenterSpread{
-				Total: 10, Targets: map[string]int{"dc-a": 20, "dc-b": 80},
+				Total: 10, Blocks: []SpreadBlock{{Weight: 100, Targets: map[string]int{"dc-a": 20, "dc-b": 80}}},
 				Placed: map[string]int{"dc-a": 2, "dc-b": 4},
+			}}),
+			groups:   []*demandGroup{a, b},
+			expected: []*demandGroup{b},
+		},
+		{
+			// 65 percent of 10 for a: 6.5 less 5 is more than 3.5 less 3.
+			name: "the spreads of the job and of the group count by their weights",
+			item: item(Unplaced{Spread: &DatacenterSpread{
+				Total: 10, Blocks: []SpreadBlock{
+					{Weight: 50, Targets: map[string]int{"dc-a": 80, "dc-b": 20}},
+					{Weight: 50},
+				},
+				Placed: map[string]int{"dc-a": 5, "dc-b": 3},
+			}}),
+			groups:   []*demandGroup{a, b},
+			expected: []*demandGroup{a},
+		},
+		{
+			// 50.3 percent for a.
+			name: "a spread of a small weight changes little",
+			item: item(Unplaced{Spread: &DatacenterSpread{
+				Total: 10, Blocks: []SpreadBlock{
+					{Weight: 1, Targets: map[string]int{"dc-a": 80, "dc-b": 20}},
+					{Weight: 99},
+				},
+				Placed: map[string]int{"dc-a": 5, "dc-b": 3},
 			}}),
 			groups:   []*demandGroup{a, b},
 			expected: []*demandGroup{b},
@@ -61,7 +90,7 @@ func TestPreferByJob(t *testing.T) {
 		{
 			name: "a datacenter without a group still has its share",
 			item: item(Unplaced{Spread: &DatacenterSpread{
-				Total: 9, Placed: map[string]int{"dc-a": 3, "dc-b": 1, "dc-c": 1},
+				Total: 9, Blocks: even, Placed: map[string]int{"dc-a": 3, "dc-b": 1, "dc-c": 1},
 			}}),
 			groups:   []*demandGroup{a, b},
 			expected: []*demandGroup{b},
@@ -69,7 +98,7 @@ func TestPreferByJob(t *testing.T) {
 		{
 			name: "every datacenter at its share: the expander decides",
 			item: item(Unplaced{Spread: &DatacenterSpread{
-				Total: 4, Placed: map[string]int{"dc-a": 2, "dc-b": 2},
+				Total: 4, Blocks: even, Placed: map[string]int{"dc-a": 2, "dc-b": 2},
 			}}),
 			groups:   []*demandGroup{a, b},
 			expected: []*demandGroup{a, b},
@@ -89,7 +118,7 @@ func TestPreferByJob(t *testing.T) {
 		{
 			name: "a spread comes before an affinity",
 			item: item(Unplaced{
-				Spread:               &DatacenterSpread{Total: 4, Placed: map[string]int{"dc-a": 0, "dc-b": 2}},
+				Spread:               &DatacenterSpread{Total: 4, Blocks: even, Placed: map[string]int{"dc-a": 0, "dc-b": 2}},
 				PreferredDatacenters: []string{"dc-b"},
 			}),
 			groups:   []*demandGroup{a, b},
@@ -98,7 +127,7 @@ func TestPreferByJob(t *testing.T) {
 		{
 			name: "one group has no choice to make",
 			item: item(Unplaced{Spread: &DatacenterSpread{
-				Total: 10, Placed: map[string]int{"dc-a": 9},
+				Total: 10, Blocks: even, Placed: map[string]int{"dc-a": 9},
 			}}),
 			groups:   []*demandGroup{a},
 			expected: []*demandGroup{a},
@@ -132,7 +161,7 @@ func TestDemand_FollowsTheSpreadOfTheJob(t *testing.T) {
 
 	// Ten are wanted, five in each datacenter; dc-a has one and dc-b five.
 	// The four that are blocked need a node each.
-	spread := &DatacenterSpread{Total: 10, Placed: map[string]int{"dc-a": 1, "dc-b": 5}}
+	spread := &DatacenterSpread{Total: 10, Blocks: even, Placed: map[string]int{"dc-a": 1, "dc-b": 5}}
 	work := func(s *DatacenterSpread) map[[2]string][]Unplaced {
 		out := map[[2]string][]Unplaced{}
 		for _, dc := range []string{"dc-a", "dc-b"} {

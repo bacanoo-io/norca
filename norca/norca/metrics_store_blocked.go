@@ -244,32 +244,28 @@ func blockedDatacenters(job *structs.Job, metric *structs.AllocMetric) []string 
 const datacenterAttribute = "${node.datacenter}"
 
 // datacenterSpread returns the spread of a task group over the datacenters:
-// its own spread on ${node.datacenter}, or else the job's; nil without one.
+// the spreads on ${node.datacenter} of its job and its own, which both count
+// for the scheduler; nil without one.
 // The live allocations of the group are counted by the datacenter of their
 // node.
 func datacenterSpread(snap *state.StateSnapshot, job *structs.Job, tg *structs.TaskGroup) *autoscaler.DatacenterSpread {
-	var spread *structs.Spread
-	for _, candidates := range [][]*structs.Spread{tg.Spreads, job.Spreads} {
-		for _, s := range candidates {
-			if s != nil && s.Attribute == datacenterAttribute {
-				spread = s
-				break
+	out := &autoscaler.DatacenterSpread{Total: tg.Count, Placed: map[string]int{}}
+	for _, spread := range slices.Concat(job.Spreads, tg.Spreads) {
+		if spread == nil || spread.Attribute != datacenterAttribute {
+			continue
+		}
+		block := autoscaler.SpreadBlock{Weight: int(spread.Weight), Targets: map[string]int{}}
+		for _, target := range spread.SpreadTarget {
+			if target != nil {
+				block.Targets[target.Value] = int(target.Percent)
 			}
 		}
-		if spread != nil {
-			break
-		}
+		out.Blocks = append(out.Blocks, block)
 	}
-	if spread == nil {
+	if len(out.Blocks) == 0 {
 		return nil
 	}
 
-	out := &autoscaler.DatacenterSpread{Total: tg.Count, Targets: map[string]int{}, Placed: map[string]int{}}
-	for _, target := range spread.SpreadTarget {
-		if target != nil {
-			out.Targets[target.Value] = int(target.Percent)
-		}
-	}
 	allocs, _ := snap.AllocsByJob(nil, job.Namespace, job.ID, false)
 	for _, alloc := range allocs {
 		if alloc.TerminalStatus() || alloc.TaskGroup != tg.Name {

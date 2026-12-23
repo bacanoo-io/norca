@@ -226,6 +226,8 @@ BUG FIXES:
 
 * scheduler: A port that is added to `reserved_ports` of a client while an allocation has it no longer stops other work on the node. Before, a change of any other job there that is made in place, such as its `restart` block, stopped the allocation of a `system` job without a replacement, and a `service` job stayed on its earlier version. The same held for two running allocations with one port, one core or one device. New allocations still get none of them.
 
+* autoscaler: Node scaling counts the spreads on `${node.datacenter}` of a job and of its task group both, by their weights, as the scheduler does. It took that of the group alone, so nodes could be added in another datacenter than the one the work goes to first.
+
 * autoscaler: A node group whose status and spec do not say the disk of a node grows for blocked work. Its disk counted as 0 MB, so no allocation fitted. A warning in the log and in the event log of the group names it once.
 
 * autoscaler: The limit of a `distinct_property` constraint on the datacenter or the node pool is shared by the node groups with the same value, and the limit of a job by its task groups. Each group got nodes for the whole limit.

@@ -282,17 +282,21 @@ func TestDatacenterSpread(t *testing.T) {
 		{
 			name:       "an even spread of the job",
 			jobSpreads: []*structs.Spread{onDatacenter()},
-			expected:   &autoscaler.DatacenterSpread{Total: 10, Targets: map[string]int{}, Placed: placed},
+			expected:   &autoscaler.DatacenterSpread{Total: 10, Blocks: []autoscaler.SpreadBlock{{Weight: 100, Targets: map[string]int{}}}, Placed: placed},
 		},
 		{
-			name:       "the spread of the group comes before the job's",
+			name:       "the spreads of the job and of the group both count",
 			jobSpreads: []*structs.Spread{onDatacenter()},
 			groupSpreads: []*structs.Spread{onDatacenter(
 				&structs.SpreadTarget{Value: "dc-a", Percent: 20},
 				&structs.SpreadTarget{Value: "dc-b", Percent: 80},
 			)},
 			expected: &autoscaler.DatacenterSpread{
-				Total: 10, Targets: map[string]int{"dc-a": 20, "dc-b": 80}, Placed: placed,
+				Total: 10, Placed: placed,
+				Blocks: []autoscaler.SpreadBlock{
+					{Weight: 100, Targets: map[string]int{}},
+					{Weight: 100, Targets: map[string]int{"dc-a": 20, "dc-b": 80}},
+				},
 			},
 		},
 	}

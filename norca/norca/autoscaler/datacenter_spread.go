@@ -11,31 +11,47 @@ package autoscaler
 // scheduler places the allocations on whatever nodes were added, the spread
 // being only a score, and the job loses the balance it asked for.
 
-// DatacenterSpread is the spread of a task group over the datacenters
-// (a spread on ${node.datacenter}), and where its allocations are.
+// DatacenterSpread is how a task group is spread over the datacenters (the
+// spreads on ${node.datacenter} of its job and its own, which count by their
+// weights), and where its allocations are.
 type DatacenterSpread struct {
 	// Total is the count of the task group.
 	Total int
 
-	// Targets are the shares of the datacenters the spread names, in
-	// percent. Without targets the spread is even over the datacenters the
-	// allocations may go to.
-	Targets map[string]int
+	Blocks []SpreadBlock
 
 	// Placed counts the live allocations of the task group by datacenter.
 	Placed map[string]int
 }
 
-// wanted returns how many allocations of the group the spread wants in a
+// SpreadBlock is one spread on the datacenter.
+type SpreadBlock struct {
+	Weight int
+
+	// Targets are the shares of the datacenters the spread names, in
+	// percent. Without targets the spread is even over the datacenters the
+	// allocations may go to.
+	Targets map[string]int
+}
+
+// wanted returns how many allocations of the group the spreads want in a
 // datacenter, of dcs datacenters the work may go to.
 func (s *DatacenterSpread) wanted(dc string, dcs int) float64 {
-	if len(s.Targets) > 0 {
-		return float64(s.Total) * float64(s.Targets[dc]) / 100
+	share, weights := 0.0, 0.0
+	for _, block := range s.Blocks {
+		weight := float64(block.Weight)
+		weights += weight
+		switch {
+		case len(block.Targets) > 0:
+			share += weight * float64(block.Targets[dc]) / 100
+		case dcs > 0:
+			share += weight / float64(dcs)
+		}
 	}
-	if dcs == 0 {
+	if weights == 0 {
 		return 0
 	}
-	return float64(s.Total) / float64(dcs)
+	return float64(s.Total) * share / weights
 }
 
 // preferByJob narrows the node groups that could take one allocation of the
