@@ -776,6 +776,8 @@ BUG FIXES:
 
 * evict: An eviction, a move or an `alloc stop` that is written while the scheduler updates the same allocation in place is no longer lost. The plan put back the marks of the snapshot that it was made from.
 
+* rebalancer: With `min_improvement = 0` a drain also has to make the largest free block of CPU or of memory larger. The rebalancer moved the same work from node to node for ever, slowed only by the cooldown of the nodes.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

@@ -472,7 +472,11 @@ func TestGrowth_MatchesSimulation(t *testing.T) {
 			}
 
 			fGrows := plan.After.CPU > plan.Before.CPU+1e-9 || plan.After.Memory > plan.Before.Memory+1e-9
-			must.Eq(t, fGrows, refusal.Kind == KindWouldGrow, must.Sprintf("%v -> %v: %+v", plan.Before, plan.After, refusal))
+			if want <= 1e-9 { // it gains nothing, which is looked at first
+				must.Eq(t, KindLowImprovement, refusal.Kind)
+			} else {
+				must.Eq(t, fGrows, refusal.Kind == KindWouldGrow, must.Sprintf("%v -> %v: %+v", plan.Before, plan.After, refusal))
+			}
 			if fGrows {
 				shrank++
 			}
@@ -882,7 +886,7 @@ func TestPlan_RegionScopeTargets(t *testing.T) {
 	// first two allocations in dc1.
 	u := &Unit{Pool: "default", Datacenter: "*", Scope: ScopeRegion, Nodes: []*Node{
 		node("n1", "dc1", 2000, 2000, dc1Only, narrow, free),
-		node("n2", "dc1", 2000, 2000),
+		node("n2", "dc1", 2000, 2000, staying("s2", 50, 50)),
 		node("n3", "dc2", 2000, 2000, staying("s3", 800, 800)),
 		node("n4", "dc2", 2000, 2000, staying("s4", 800, 800)),
 	}}

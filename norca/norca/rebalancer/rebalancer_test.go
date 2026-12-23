@@ -2261,6 +2261,14 @@ func restoredUnit(c *ctlHarness) {
 	c.advance(time.Minute)
 }
 
+// worthDraining puts a small system allocation on x-1 of restoredUnit, so that the drain
+// of n-1 makes the largest free block larger also with x-1.
+func worthDraining(c *ctlHarness) {
+	c.t.Helper()
+	sys := c.addJob("sys", func(j *structs.Job) { j.Type = structs.JobTypeSystem })
+	c.addAlloc("x-sys", "x-1", sys, allocRes(200, 200))
+}
+
 func TestReconcile_PlansAfterTheRestore(t *testing.T) {
 	ci.Parallel(t)
 
@@ -3034,6 +3042,7 @@ func TestReconcile_PlansOnTheFreshSnapshot(t *testing.T) {
 	c := newCtlHarness(t)
 	c.cfg.MinImprovement = 0
 	restoredUnit(c)
+	worthDraining(c)
 	job, err := c.store.JobByID(nil, structs.DefaultNamespace, "job-n")
 	must.NoError(t, err)
 	c.updateJob(job, func(j *structs.Job) {
@@ -3075,6 +3084,7 @@ func TestReconcile_ChecksOnTheFreshSnapshot(t *testing.T) {
 			c.cfg.MinImprovement = 0
 			c.cfg.DryRun = false
 			restoredUnit(c)
+			worthDraining(c)
 			c.updateJob(c.storedJob("job-n"), staticPort)
 			other := c.addJob("other", staticPort)
 			c.applier.during = map[string]func(){"MarkEligible": func() {

@@ -88,6 +88,8 @@ func newMix(t *testing.T, seed uint64, opts mixOptions) *mix {
 	for i := range 7 {
 		n := mock.Node()
 		n.Name = fmt.Sprintf("node-%d", i)
+		// Nodes of different sizes: to empty a larger one is worth a rebalance.
+		n.ReservedResources.Cpu.CpuShares += int64(150 * i)
 		must.NoError(t, m.h.State.UpsertNode(structs.MsgTypeTestSetup, m.h.NextIndex(), n))
 		m.nodes = append(m.nodes, n)
 	}
@@ -532,15 +534,6 @@ func mixEnv(t *testing.T, name string, other uint64) uint64 {
 	n, err := strconv.ParseUint(value, 10, 64)
 	must.NoError(t, err)
 	return n
-}
-
-// skipSR10 skips a test that shows an open finding of the scheduler review.
-// NORCA_REVIEW_RED=1 runs it, to see it fail.
-func skipSR10(t *testing.T, finding string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding " + finding)
-	}
 }
 
 // TestBudgetMix tests that the actors together never leave fewer healthy

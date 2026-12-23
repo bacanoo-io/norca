@@ -6,7 +6,6 @@ package rebalancer
 import (
 	"fmt"
 	"math/rand/v2"
-	"os"
 	"slices"
 	"testing"
 
@@ -14,15 +13,6 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 )
-
-// skipSR10 skips a test that shows an open finding of the scheduler review.
-// NORCA_REVIEW_RED=1 runs it, to see it fail.
-func skipSR10(t *testing.T, finding string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding " + finding)
-	}
-}
 
 // reviewUnit returns 3 to 8 nodes of one size with random allocations.
 func reviewUnit(rnd *rand.Rand) *Unit {
@@ -94,7 +84,6 @@ func TestPlan_PassesStop(t *testing.T) {
 // its work on c and enlarges no free block, then c is moved to a or b, and so on.
 func TestPlan_PassesStop_NoMinimum(t *testing.T) {
 	ci.Parallel(t)
-	skipSR10(t, "SR10-012")
 	p := testPlanner(func(c *Config) { c.MinImprovement = 0 })
 	must.NoError(t, p.Config.Validate())
 	u := dcUnit(node("a", "dc1", 100, 100), node("b", "dc1", 100, 100, movable("b1", 10, 10)),

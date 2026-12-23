@@ -612,12 +612,19 @@ func (p *Planner) improvement(largest Resources, n *Node) float64 {
 }
 
 // lowImprovement returns the refusal of a drain that improves by less than
-// min_improvement. The limit does not apply when the drained node leaves the
+// min_improvement, or not at all: with a min_improvement of 0 passes would move the
+// same work from node to node for ever. The limit does not apply when the drained node leaves the
 // unit: then the drain is worth it for the node that is freed. Nor does it with
 // TriggerBlocked.
 func (p *Planner) lowImprovement(improvement float64) Refusal {
-	if p.forBlockedWork() || p.drainedNodeLeaves() || improvement+improvementEpsilon >= p.Config.MinImprovement {
+	if p.forBlockedWork() || p.drainedNodeLeaves() {
 		return Refusal{}
+	}
+	if improvement > improvementEpsilon && improvement+improvementEpsilon >= p.Config.MinImprovement {
+		return Refusal{}
+	}
+	if p.Config.MinImprovement <= improvementEpsilon {
+		return Refusal{KindLowImprovement, "the drain would enlarge no free block"}
 	}
 	return Refusal{KindLowImprovement, fmt.Sprintf("expected improvement %.3f below min_improvement %.3f", improvement, p.Config.MinImprovement)}
 }
