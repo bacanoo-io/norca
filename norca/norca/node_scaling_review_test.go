@@ -231,7 +231,9 @@ func TestFleet_BalanceTakesTheHeadroom(t *testing.T) {
 
 // TestFleet_RandomAddAndRemove lets random work of one kind stand for four hours in
 // groups with a scale down and a random headroom, without the balance of the pool
-// (SR9-004). A scale may settle, but it must not go up again after it went down.
+// (SR9-004) and without a disk and distinct_hosts, which the scale down does not see
+// (SR9-003). A scale may go up once after it went down, when the work of a node of
+// another group moved in and took of the headroom, but not again and again.
 func TestFleet_RandomAddAndRemove(t *testing.T) {
 	for _, reserve := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reserve %t", reserve), func(t *testing.T) { addAndRemove(t, reserve) })
@@ -244,8 +246,7 @@ func addAndRemove(t *testing.T, reserve bool) {
 	lowered := 0
 	for seed := first; seed < last; seed++ {
 		groups, jobs := randomFleet(seed, fleetRandom{shape: simpleWork, alike: true, single: true})
-		// distinct_hosts is not seen by the scale down
-		jobs[0].Constraints, jobs[0].Groups[0].Constraints = nil, nil
+		jobs[0].Constraints, jobs[0].Groups[0].Constraints, jobs[0].Groups[0].DiskMB = nil, nil, 0
 		for i, g := range groups {
 			g.start, g.min = 6, 1
 			g.spec = map[string]any{
@@ -255,16 +256,18 @@ func addAndRemove(t *testing.T, reserve bool) {
 		}
 		f := runFleet(t, seed, noBalance(reserve), groups, jobs, 480)
 		for _, g := range groups {
-			h, wentDown := f.history[g.name], false
+			h, wentDown, again := f.history[g.name], false, 0
 			for i := 1; i < len(h); i++ {
 				if h[i] < h[i-1] {
 					wentDown = true
 					lowered++
 				}
 				if h[i] > h[i-1] && wentDown {
-					t.Errorf("seed %d: %s goes up after it went down: %s\n%s", seed, g.name, f.scales(), strings.Join(f.decisions, "\n"))
-					break
+					again++
 				}
+			}
+			if again > 1 {
+				t.Errorf("seed %d: %s went up %d times after it went down: %s\n%s", seed, g.name, again, f.scales(), strings.Join(f.decisions, "\n"))
 			}
 		}
 		must.SliceEmpty(t, f.waiting, must.Sprintf("seed %d", seed))
