@@ -2925,17 +2925,8 @@ func TestSystemSched_NodeDisconnected(t *testing.T) {
 				require.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
 			}
 
-			if tc.previousTerminal {
-				prev := alloc.Copy()
-				if tc.modifyJob {
-					prev.Job.JobModifyIndex = alloc.Job.JobModifyIndex - 1
-				}
-				prev.ClientStatus = structs.AllocClientStatusComplete
-				prev.DesiredStatus = structs.AllocDesiredStatusRun
-
-				require.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{prev}))
-			}
-			// Create a mock evaluation to deal with disconnect
+			// Create a mock evaluation to deal with disconnect. The servers store it
+			// with the version of the job.
 			eval := &structs.Evaluation{
 				Namespace:   structs.DefaultNamespace,
 				ID:          uuid.Generate(),
@@ -2946,6 +2937,17 @@ func TestSystemSched_NodeDisconnected(t *testing.T) {
 				Status:      structs.EvalStatusPending,
 			}
 			require.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+
+			if tc.previousTerminal {
+				prev := alloc.Copy()
+				if tc.modifyJob {
+					prev.Job.JobModifyIndex = alloc.Job.JobModifyIndex - 1
+				}
+				prev.ClientStatus = structs.AllocClientStatusComplete
+				prev.DesiredStatus = structs.AllocDesiredStatusRun
+
+				require.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{prev}))
+			}
 
 			// Process the evaluation
 			err := h.Process(NewSystemScheduler, eval)
