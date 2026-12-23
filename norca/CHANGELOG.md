@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: When a scale up began another deployment of a version that was promoted before, the replacement of a lost allocation of an older version belongs to the deployment that runs. Before, that deployment waited for one allocation too many until its progress deadline.
+
 * scheduler: While a version of a job waits for its approval, an allocation whose client was disconnected and is back on a draining node moves to another node. Before, it was stopped, and its replacement waited for the approval.
 
 * scheduler: While a version of a job waits for its approval, a failed allocation is not started again when the version that runs has no place for it: the group was scaled down, or enough others run.

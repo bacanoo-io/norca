@@ -4,6 +4,7 @@
 package scheduler
 
 import (
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -346,6 +348,61 @@ func TestUpdateRescheduleTracker_DelayAfterLongRun(t *testing.T) {
 			updateRescheduleTracker(next, prev, now)
 			events := next.RescheduleTracker.Events
 			must.Eq(t, tc.want, events[len(events)-1].Delay)
+		})
+	}
+}
+
+// v1 was promoted under its first deployment and has web[1]. A scale up to 4 began another
+// deployment of v1, with a canary, for the other three. web[0] of v0 was away, and its time
+// is over: its replacement is one of the three, or the deployment waits for it without end.
+// The replacement of web[1] is not.
+func TestServiceSched_Review_ReplacementCountsForTheRunningDeployment(t *testing.T) {
+	ci.Parallel(t)
+	for lost, wantRunning := range map[int]bool{0: true, 1: false} {
+		t.Run(fmt.Sprintf("web[%d]", lost), func(t *testing.T) {
+			h := NewHarness(t)
+			var nodes []*structs.Node
+			for range 5 {
+				n := mock.Node()
+				must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+				nodes = append(nodes, n)
+			}
+			v0 := rvJob(4, rvUpdate(1, 1))
+			must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, v0))
+			v0, err := h.State.JobByID(nil, v0.Namespace, v0.ID)
+			must.NoError(t, err)
+			v1 := v0.Copy()
+			v1.TaskGroups[0].Tasks[0].Env = map[string]string{"version": "1"}
+			must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, v1))
+			v1, err = h.State.JobByID(nil, v0.Namespace, v0.ID)
+			must.NoError(t, err)
+			must.Eq(t, v0.Version+1, v1.Version)
+
+			first, running := structs.NewDeployment(v1, 50), structs.NewDeployment(v1, 50)
+			first.Status = structs.DeploymentStatusSuccessful
+			group := v1.TaskGroups[0].Name
+			first.TaskGroups[group] = &structs.DeploymentState{DesiredTotal: 1, DesiredCanaries: 1, Promoted: true, PlacedAllocs: 1, HealthyAllocs: 1}
+			allocs := []*structs.Allocation{rvAlloc(v0, 0), rvAlloc(v1, 1), rvAlloc(v1, 2)}
+			allocs[1].DeploymentID, allocs[2].DeploymentID = first.ID, running.ID
+			allocs[2].DeploymentStatus = &structs.AllocDeploymentStatus{Canary: true}
+			running.TaskGroups[group] = &structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1, PlacedCanaries: []string{allocs[2].ID}, PlacedAllocs: 1}
+			for i, a := range allocs {
+				a.NodeID = nodes[i].ID
+			}
+			must.NoError(t, h.State.UpsertDeployment(h.NextIndex(), first))
+			must.NoError(t, h.State.UpsertDeployment(h.NextIndex(), running))
+			must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), allocs))
+			must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[lost].ID,
+				structs.NodeStatusDown, time.Now().UnixNano(), nil))
+
+			var again *structs.Allocation
+			for _, a := range placedAllocs(replProcess(t, h, v1, structs.EvalTriggerNodeUpdate)) {
+				if a.PreviousAllocation == allocs[lost].ID {
+					again = a
+				}
+			}
+			must.NotNil(t, again)
+			must.Eq(t, wantRunning, again.DeploymentID == running.ID)
 		})
 	}
 }

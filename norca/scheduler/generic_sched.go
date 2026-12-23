@@ -749,7 +749,15 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				if job != nil && job.Version >= missing.MinJobVersion() && job.LookupTaskGroup(tg.Name) != nil {
 					tg = job.LookupTaskGroup(tg.Name)
 					downgradedJob = job
-					placeDeploymentID = jobDeploymentID
+					// (Norca) A version can have two deployments: a promoted one, and one
+					// that a scale up began and that runs. The running one waits for what
+					// is not of its version yet, so the placement is its own.
+					prev := missing.PreviousAllocation()
+					own := deploymentID != "" && s.deployment.JobCreateIndex == job.CreateIndex && s.deployment.JobVersion == job.Version &&
+						(prev == nil || prev.Job.CreateIndex != job.CreateIndex || prev.Job.Version != job.Version)
+					if !own {
+						placeDeploymentID = jobDeploymentID
+					}
 				} else {
 					jobVersion := -1
 					if job != nil {
