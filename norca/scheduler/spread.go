@@ -94,9 +94,7 @@ func (iter *SpreadIterator) Reset() {
 
 func (iter *SpreadIterator) SetJob(job *structs.Job) {
 	iter.job = job
-	if job.Spreads != nil {
-		iter.jobSpreads = job.Spreads
-	}
+	iter.jobSpreads = job.Spreads
 
 	// reset group spread/property so that when we temporarily SetJob
 	// to an older version to calculate stops we don't leak old

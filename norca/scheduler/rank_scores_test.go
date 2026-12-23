@@ -914,7 +914,6 @@ func TestSpread_JobAndGroupOneAttribute(t *testing.T) {
 // current one. The current one has no spread, so its nodes get no score of one.
 func TestSpread_VersionWithout(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR2-010")
 
 	c := newScoreCluster(t, 1, 2, datacenters(2))
 	before := scoreJob("web", 10, 100, 100)
