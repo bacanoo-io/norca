@@ -15,6 +15,7 @@ const TRUE_IS_BAD = {
   JoinFailing: 'danger',
   ForeignNode: 'warning',
   ScaleDownBlocked: 'warning',
+  ScaleDownHeld: 'warning',
   DeletionBlocked: 'warning',
   RollBlocked: 'warning',
   RollBehind: 'warning',

@@ -24,6 +24,7 @@ module('Unit | Utility | conditions', function () {
       'RollBehind',
       'ForeignNode',
       'ScaleDownBlocked',
+      'ScaleDownHeld',
       'DeletionBlocked',
       'Drifted',
       'Conflict',
