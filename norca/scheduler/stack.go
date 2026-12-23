@@ -67,6 +67,12 @@ func (o *SelectOptions) holdsDevices() bool {
 	return o != nil && o.Update != nil && o.Update.AllocatedResources != nil
 }
 
+// inPlace returns whether an allocation is updated in place: it runs on its node
+// already, and no task starts there for it.
+func (o *SelectOptions) inPlace() bool {
+	return o != nil && o.Update != nil
+}
+
 // GenericStack is the Stack used for the Generic scheduler. It is
 // designed to make better placement decisions at the cost of performance.
 type GenericStack struct {
@@ -78,6 +84,7 @@ type GenericStack struct {
 	quota                FeasibleIterator
 	jobVersion           *uint64
 	jobConstraint        *ConstraintChecker
+	taskGroupDriverKinds *DriverKindChecker
 	taskGroupDrivers     *DriverChecker
 	taskGroupConstraint  *ConstraintChecker
 	taskGroupDeviceKinds *DeviceKindChecker
@@ -85,6 +92,7 @@ type GenericStack struct {
 	taskGroupHostVolumes *HostVolumeChecker
 	taskGroupCSIVolumes  *CSIVolumeChecker
 	taskGroupNetwork     *NetworkChecker
+	taskGroupNode        *NodeChecker
 	taskGroupNetPolicy   *NetworkPolicyChecker
 
 	distinctHostsConstraint    *DistinctHostsIterator
@@ -194,12 +202,15 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 	tgConstr := taskGroupConstraints(tg)
 
 	// Update the parameters of iterators
+	s.taskGroupDriverKinds.SetDrivers(tgConstr.drivers)
 	s.taskGroupDrivers.SetDrivers(tgConstr.drivers)
 	s.taskGroupConstraint.SetConstraints(tgConstr.constraints)
 	s.taskGroupDeviceKinds.SetTaskGroup(tg)
 	s.taskGroupDevices.SetTaskGroup(tg)
 	s.taskGroupDeviceKinds.held = options.holdsDevices()
 	s.taskGroupDevices.held = options.holdsDevices()
+	s.taskGroupNode.group = tg.Name
+	s.taskGroupNode.inPlace = options.inPlace()
 	s.wrappedChecks.held = options.holdsDevices() && s.taskGroupDevices.requiresDevices
 	s.taskGroupHostVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.SetVolumes(options.AllocName, tg.Volumes)
@@ -322,6 +333,7 @@ type SystemStack struct {
 	wrappedChecks        *FeasibilityWrapper
 	quota                FeasibleIterator
 	jobConstraint        *ConstraintChecker
+	taskGroupDriverKinds *DriverKindChecker
 	taskGroupDrivers     *DriverChecker
 	taskGroupConstraint  *ConstraintChecker
 	taskGroupDeviceKinds *DeviceKindChecker
@@ -329,6 +341,7 @@ type SystemStack struct {
 	taskGroupHostVolumes *HostVolumeChecker
 	taskGroupCSIVolumes  *CSIVolumeChecker
 	taskGroupNetwork     *NetworkChecker
+	taskGroupNode        *NodeChecker
 	taskGroupNetPolicy   *NetworkPolicyChecker
 
 	distinctPropertyConstraint *DistinctPropertyIterator
@@ -355,6 +368,7 @@ func NewSystemStack(sysbatch bool, ctx Context) *SystemStack {
 	s.jobConstraint = NewConstraintChecker(ctx, nil)
 
 	// Filter on task group drivers first as they are faster
+	s.taskGroupDriverKinds = NewDriverKindChecker(ctx, nil)
 	s.taskGroupDrivers = NewDriverChecker(ctx, nil)
 
 	// Filter on task group constraints second
@@ -373,6 +387,9 @@ func NewSystemStack(sysbatch bool, ctx Context) *SystemStack {
 	// Filter on available client networks
 	s.taskGroupNetwork = NewNetworkChecker(ctx)
 
+	// The checks of what a node has for itself, not with its class
+	s.taskGroupNode = NewNodeChecker(ctx, s.taskGroupDrivers, s.taskGroupNetwork, s.taskGroupDevices)
+
 	// Filter on nodes that can enforce the required network policies
 	s.taskGroupNetPolicy = NewNetworkPolicyChecker(ctx)
 
@@ -382,14 +399,13 @@ func NewSystemStack(sysbatch bool, ctx Context) *SystemStack {
 	// checks that only needs to examine the single node to determine feasibility.
 	jobs := []FeasibilityChecker{s.jobConstraint}
 	tgs := []FeasibilityChecker{
-		s.taskGroupDrivers,
+		s.taskGroupDriverKinds,
 		s.taskGroupConstraint,
 		s.taskGroupDeviceKinds,
-		s.taskGroupNetwork,
 		s.taskGroupNetPolicy,
 	}
 	avail := []FeasibilityChecker{
-		s.taskGroupDevices,
+		s.taskGroupNode,
 		s.taskGroupHostVolumes,
 		s.taskGroupCSIVolumes,
 	}
@@ -477,12 +493,15 @@ func (s *SystemStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ran
 	tgConstr := taskGroupConstraints(tg)
 
 	// Update the parameters of iterators
+	s.taskGroupDriverKinds.SetDrivers(tgConstr.drivers)
 	s.taskGroupDrivers.SetDrivers(tgConstr.drivers)
 	s.taskGroupConstraint.SetConstraints(tgConstr.constraints)
 	s.taskGroupDeviceKinds.SetTaskGroup(tg)
 	s.taskGroupDevices.SetTaskGroup(tg)
 	s.taskGroupDeviceKinds.held = options.holdsDevices()
 	s.taskGroupDevices.held = options.holdsDevices()
+	s.taskGroupNode.group = tg.Name
+	s.taskGroupNode.inPlace = options.inPlace()
 	s.wrappedChecks.held = options.holdsDevices() && s.taskGroupDevices.requiresDevices
 	s.taskGroupHostVolumes.SetVolumes(options.AllocName, tg.Volumes)
 	s.taskGroupCSIVolumes.SetVolumes(options.AllocName, tg.Volumes)
@@ -533,6 +552,7 @@ func NewGenericStack(batch bool, ctx Context) *GenericStack {
 	s.jobConstraint = NewConstraintChecker(ctx, nil)
 
 	// Filter on task group drivers first as they are faster
+	s.taskGroupDriverKinds = NewDriverKindChecker(ctx, nil)
 	s.taskGroupDrivers = NewDriverChecker(ctx, nil)
 
 	// Filter on task group constraints second
@@ -551,6 +571,9 @@ func NewGenericStack(batch bool, ctx Context) *GenericStack {
 	// Filter on available client networks
 	s.taskGroupNetwork = NewNetworkChecker(ctx)
 
+	// The checks of what a node has for itself, not with its class
+	s.taskGroupNode = NewNodeChecker(ctx, s.taskGroupDrivers, s.taskGroupNetwork, s.taskGroupDevices)
+
 	// Filter on nodes that can enforce the required network policies
 	s.taskGroupNetPolicy = NewNetworkPolicyChecker(ctx)
 
@@ -560,14 +583,13 @@ func NewGenericStack(batch bool, ctx Context) *GenericStack {
 	// checks that only needs to examine the single node to determine feasibility.
 	jobs := []FeasibilityChecker{s.jobConstraint}
 	tgs := []FeasibilityChecker{
-		s.taskGroupDrivers,
+		s.taskGroupDriverKinds,
 		s.taskGroupConstraint,
 		s.taskGroupDeviceKinds,
-		s.taskGroupNetwork,
 		s.taskGroupNetPolicy,
 	}
 	avail := []FeasibilityChecker{
-		s.taskGroupDevices,
+		s.taskGroupNode,
 		s.taskGroupHostVolumes,
 		s.taskGroupCSIVolumes,
 	}

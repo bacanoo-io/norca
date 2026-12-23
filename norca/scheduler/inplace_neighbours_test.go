@@ -158,6 +158,8 @@ func TestInplaceUpdate_NodeHasLess(t *testing.T) {
 		{name: "its port is reserved", job: port, less: func(n *structs.Node) {
 			n.ReservedResources.Networks.ReservedHostPorts = "9000"
 		}},
+		{name: "its driver is not healthy", less: func(n *structs.Node) { n.Drivers["exec"].Healthy = false }},
+		{name: "its host network is gone", job: port, less: func(n *structs.Node) { n.NodeResources.NodeNetworks = nil }},
 		{name: "a constraint does not hold", moves: true, change: func(job *structs.Job) {
 			restart(job)
 			job.Constraints = append(job.Constraints, &structs.Constraint{LTarget: "${attr.kernel.name}", RTarget: "other", Operand: "="})

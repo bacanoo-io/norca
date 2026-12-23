@@ -19,10 +19,9 @@ import (
 // classCacheCase makes nodes that share computed classes, and a group whose
 // feasibility differs between them.
 type classCacheCase struct {
-	name    string
-	finding string
-	vary    func(rng *rand.Rand, node *structs.Node)
-	group   func(rng *rand.Rand, job *structs.Job, tg *structs.TaskGroup)
+	name  string
+	vary  func(rng *rand.Rand, node *structs.Node)
+	group func(rng *rand.Rand, job *structs.Job, tg *structs.TaskGroup)
 }
 
 // TestFeasibility_ClassCache: a node is feasible with what the evaluation knows of
@@ -80,13 +79,13 @@ func TestFeasibility_ClassCache(t *testing.T) {
 		},
 		{
 			// A driver that is detected keeps its attributes when it is not healthy
-			name: "health of a driver", finding: "SR3-001",
+			name: "health of a driver",
 			vary: func(rng *rand.Rand, node *structs.Node) {
 				node.Drivers["exec"] = &structs.DriverInfo{Detected: true, Healthy: rng.IntN(2) == 0}
 			},
 		},
 		{
-			name: "host networks", finding: "SR3-002",
+			name: "host networks",
 			vary: func(rng *rand.Rand, node *structs.Node) {
 				if rng.IntN(2) == 0 {
 					node.NodeResources.NodeNetworks = portsNode().NodeResources.NodeNetworks
@@ -97,7 +96,7 @@ func TestFeasibility_ClassCache(t *testing.T) {
 			},
 		},
 		{
-			name: "CNI networks", finding: "SR3-002",
+			name: "CNI networks",
 			vary: func(rng *rand.Rand, node *structs.Node) {
 				if rng.IntN(2) == 0 {
 					node.NodeResources.Networks = append(node.NodeResources.Networks, &structs.NetworkResource{Mode: "cni/mesh"})
@@ -109,9 +108,6 @@ func TestFeasibility_ClassCache(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.finding != "" {
-				skipSR3(t, tc.finding)
-			}
 			feasible, refused, shared := 0, 0, false
 			for seed := range uint64(60) {
 				rng := rand.New(rand.NewPCG(seed, 1))
@@ -169,7 +165,6 @@ func TestFeasibility_ClassCache(t *testing.T) {
 // must not wait for another class: the driver can become healthy.
 func TestFeasibility_BlockedByDriver(t *testing.T) {
 	ci.Parallel(t)
-	skipSR3(t, "SR3-001")
 
 	h := NewHarness(t)
 	node := mock.Node()
@@ -196,6 +191,9 @@ func TestFeasibility_BlockedByDriver(t *testing.T) {
 	eligible, known := blocked.ClassEligibility[healthy.ComputedClass]
 	must.True(t, blocked.EscapedComputedClass || !known || eligible,
 		must.Sprint("the healthy driver does not wake the evaluation: its class is ineligible"))
+
+	// The end of an allocation there does not help: only the node can change it
+	must.Eq(t, []string{node.ComputedClass}, blocked.DeviceShortClasses)
 }
 
 // TestConstraint_DocumentedOperators is the table of the documentation of the

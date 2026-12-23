@@ -12609,8 +12609,9 @@ type Evaluation struct {
 	ClassEligibility map[string]bool
 
 	// DeviceShortClasses are the eligible classes of which every node has too few
-	// healthy devices for the work that is not placed. An allocation that ends
-	// does not change that, only a node does (Norca).
+	// healthy devices for the work that is not placed, or lacks a healthy driver
+	// or a network for it. An allocation that ends does not change that, only a
+	// node does (Norca).
 	DeviceShortClasses []string
 
 	// QuotaLimitReached marks whether a quota limit was reached for the

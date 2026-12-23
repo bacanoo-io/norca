@@ -309,9 +309,10 @@ type classAnswers struct {
 	// node class.
 	taskGroups map[string]map[string]ComputedClassFeasibility
 
-	// deviceShort tells by task group and computed node class whether all the
-	// nodes seen of the class had too few healthy devices for the group.
-	deviceShort map[string]map[string]bool
+	// nodeShort tells by task group and computed node class whether all the
+	// nodes seen of the class lacked something of their own that the group needs:
+	// a healthy driver, a network or enough healthy devices.
+	nodeShort map[string]map[string]bool
 }
 
 func newClassAnswers() *classAnswers {
@@ -319,7 +320,7 @@ func newClassAnswers() *classAnswers {
 		tgEscapedConstraints: make(map[string]bool),
 		job:                  make(map[string]ComputedClassFeasibility),
 		taskGroups:           make(map[string]map[string]ComputedClassFeasibility),
-		deviceShort:          make(map[string]map[string]bool),
+		nodeShort:            make(map[string]map[string]bool),
 	}
 }
 
@@ -467,16 +468,16 @@ func (a *classAnswers) classes() map[string]bool {
 	return elig
 }
 
-// SetDevices records whether a node of the class has enough healthy devices for
-// the task group.
-func (e *EvalEligibility) SetDevices(enough bool, tg, class string) {
-	classes, ok := e.deviceShort[tg]
+// SetNodeSuffices records whether a node of the class has for itself what the task
+// group needs, in use or not: healthy drivers, networks and healthy devices.
+func (e *EvalEligibility) SetNodeSuffices(suffices bool, tg, class string) {
+	classes, ok := e.nodeShort[tg]
 	if !ok {
 		classes = make(map[string]bool)
-		e.deviceShort[tg] = classes
+		e.nodeShort[tg] = classes
 	}
 	if short, seen := classes[class]; !seen || short {
-		classes[class] = !enough
+		classes[class] = !suffices
 	}
 }
 
@@ -486,7 +487,8 @@ func (e *EvalEligibility) SetNodesLeftOut() {
 }
 
 // DeviceShortClasses returns the eligible classes of which no node seen had enough
-// healthy devices, for any of the task groups the class is eligible for.
+// healthy devices, or a healthy driver or network that is needed, for any of the
+// task groups the class is eligible for.
 func (e *EvalEligibility) DeviceShortClasses() []string {
 	if e.nodesLeftOut || e.HasEscaped() {
 		return nil
@@ -503,7 +505,7 @@ func (e *EvalEligibility) DeviceShortClasses() []string {
 }
 
 // mayFit returns whether a node of the class may take a task group of this version
-// without a change of its devices, also when that is not known.
+// without a change of the node, also when that is not known.
 func (a *classAnswers) mayFit(class string) bool {
 	if a.job[class] == EvalComputedClassIneligible {
 		return false
@@ -511,7 +513,7 @@ func (a *classAnswers) mayFit(class string) bool {
 	known := false
 	for tg, classes := range a.taskGroups {
 		status, seen := classes[class]
-		if status == EvalComputedClassEligible && !a.deviceShort[tg][class] {
+		if status == EvalComputedClassEligible && !a.nodeShort[tg][class] {
 			return true
 		}
 		known = known || seen

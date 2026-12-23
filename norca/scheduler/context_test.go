@@ -377,14 +377,14 @@ func TestEvalEligibility_VersionOfTheJob(t *testing.T) {
 	e.SetJobEligibility(false, "c1")
 	e.SetJobEligibility(true, "c2")
 	e.SetTaskGroupEligibility(true, "web", "c2")
-	e.SetDevices(false, "web", "c2")
+	e.SetNodeSuffices(false, "web", "c2")
 
 	e.SetJob(earlier)
 	must.Eq(t, EvalComputedClassUnknown, e.JobStatus("c1"))
 	must.Eq(t, EvalComputedClassUnknown, e.TaskGroupStatus("web", "c2"))
 	e.SetJobEligibility(true, "c1")
 	e.SetTaskGroupEligibility(false, "web", "c2")
-	e.SetDevices(true, "web", "c2")
+	e.SetNodeSuffices(true, "web", "c2")
 
 	e.SetJob(current.Copy())
 	e.SetFailed(current)
@@ -435,7 +435,7 @@ func TestEvalEligibility_FailedVersions(t *testing.T) {
 				e.SetTaskGroupEligibility(false, "web", "both")
 				e.SetTaskGroupEligibility(job.Version == 0, "web", "old")
 				e.SetTaskGroupEligibility(job.Version == 1, "web", "new")
-				e.SetDevices(job.Version == 1, "web", "old")
+				e.SetNodeSuffices(job.Version == 1, "web", "old")
 			}
 			for _, job := range tc.failed {
 				e.SetFailed(job)

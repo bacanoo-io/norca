@@ -97,6 +97,51 @@ func TestIneligibleNodeGroups(t *testing.T) {
 	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, tg, classes))
 }
 
+// A node group whose nodes lack a network of the work does not grow for it, also when
+// the nodes with it are of the same class. One whose nodes have it does.
+func TestIneligibleNodeGroups_Networks(t *testing.T) {
+	ci.Parallel(t)
+
+	node := func(change func(*structs.NodeResources)) *structs.Node {
+		n := mock.Node()
+		change(n.NodeResources)
+		must.NoError(t, n.ComputeClass())
+		return n
+	}
+	plain := node(func(*structs.NodeResources) {})
+	groups := map[string][]*structs.Node{
+		"plain": {plain},
+		"mesh": {node(func(r *structs.NodeResources) {
+			r.Networks = append(r.Networks, &structs.NetworkResource{Mode: "cni/mesh"})
+		})},
+		"public": {node(func(r *structs.NodeResources) {
+			r.NodeNetworks = []*structs.NodeNetworkResource{{Mode: "host", Device: "eth1",
+				Addresses: []structs.NodeNetworkAddress{{Alias: "public", Address: "10.0.0.1"}}}}
+		})},
+	}
+	eval := &structs.Evaluation{ClassEligibility: map[string]bool{plain.ComputedClass: true}}
+	tg := mock.Job().TaskGroups[0]
+	tg.Networks = structs.Networks{{Mode: "cni/mesh"}}
+	must.Eq(t, []string{"plain", "public"}, ineligibleNodeGroups(eval, tg, groups))
+	tg.Networks = structs.Networks{{Mode: "host", DynamicPorts: []structs.Port{{Label: "http", HostNetwork: "public"}}}}
+	must.Eq(t, []string{"mesh", "plain"}, ineligibleNodeGroups(eval, tg, groups))
+
+	// Each of them is looked at, although they share a group and a class
+	s, cleanup := TestServer(t, nil)
+	defer cleanup()
+	index := uint64(1000)
+	for _, nodes := range groups {
+		index++
+		stored := nodes[0].Copy()
+		stored.Meta[structs.NodeMetaNodeGroup] = "workers"
+		must.NoError(t, stored.ComputeClass())
+		must.NoError(t, s.fsm.State().UpsertNode(structs.MsgTypeTestSetup, index, stored))
+	}
+	snap, err := s.fsm.State().Snapshot()
+	must.NoError(t, err)
+	must.Len(t, 3, nodeGroupNodes(snap)["workers"])
+}
+
 // A node group whose nodes have too few devices for the work does not grow for it:
 // a new node would have as many. One with enough does, also when some of them
 // are broken now, or in use.

@@ -413,7 +413,8 @@ func csiVolumeReason(state State, vol *structs.CSIVolume, req *structs.VolumeReq
 }
 
 // NetworkChecker is a FeasibilityChecker which returns whether a node has the
-// network resources necessary to schedule the task group
+// network resources necessary to schedule the task group. The computed class of a
+// node says nothing about its networks, so its answer is for one node only.
 type NetworkChecker struct {
 	ctx         Context
 	networkMode string
@@ -519,8 +520,52 @@ func (c *NetworkChecker) hasNetwork(option *structs.Node) bool {
 	return false
 }
 
+// DriverKindChecker is a FeasibilityChecker which returns whether a node has the
+// drivers of a task group, whatever their health. That is what the nodes of a
+// computed class have in common: a client sets the attribute of a driver as long
+// as it detects the driver. The DriverChecker looks at the health for each node.
+type DriverKindChecker struct {
+	ctx     Context
+	drivers map[string]struct{}
+}
+
+// NewDriverKindChecker creates a DriverKindChecker from a set of drivers
+func NewDriverKindChecker(ctx Context, drivers map[string]struct{}) *DriverKindChecker {
+	return &DriverKindChecker{ctx: ctx, drivers: drivers}
+}
+
+func (c *DriverKindChecker) SetDrivers(d map[string]struct{}) {
+	c.drivers = d
+}
+
+func (c *DriverKindChecker) Feasible(option *structs.Node) bool {
+	for driver := range c.drivers {
+		if !hasDriverAttribute(c.ctx, option, driver) {
+			c.ctx.Metrics().FilterNode(option, FilterConstraintDrivers)
+			return false
+		}
+	}
+	return true
+}
+
+// hasDriverAttribute returns whether the node has the attribute of the driver, like
+// "driver.docker=1".
+func hasDriverAttribute(ctx Context, node *structs.Node, driver string) bool {
+	value, ok := node.Attributes["driver."+driver]
+	if !ok {
+		return false
+	}
+	enabled, err := strconv.ParseBool(value)
+	if err != nil {
+		ctx.Logger().Named("driver_checker").Warn("node has invalid driver setting", "node_id", node.ID, "driver", driver, "val", value)
+		return false
+	}
+	return enabled
+}
+
 // DriverChecker is a FeasibilityChecker which returns whether a node has the
-// drivers necessary to scheduler a task group.
+// drivers necessary to scheduler a task group. The nodes of a computed class can
+// differ in the health of a driver, so its answer is for one node only.
 type DriverChecker struct {
 	ctx     Context
 	drivers map[string]struct{}
@@ -552,8 +597,6 @@ func (c *DriverChecker) Feasible(option *structs.Node) bool {
 // like "driver.docker=1" with their corresponding version.
 func (c *DriverChecker) hasDrivers(option *structs.Node) bool {
 	for driver := range c.drivers {
-		driverStr := fmt.Sprintf("driver.%s", driver)
-
 		// COMPAT: Remove in 0.10: As of Nomad 0.8, nodes have a DriverInfo that
 		// corresponds with every driver. As a Nomad server might be on a later
 		// version than a Nomad client, we need to check for compatibility here
@@ -571,18 +614,7 @@ func (c *DriverChecker) hasDrivers(option *structs.Node) bool {
 			}
 		}
 
-		value, ok := option.Attributes[driverStr]
-		if !ok {
-			return false
-		}
-
-		enabled, err := strconv.ParseBool(value)
-		if err != nil {
-			c.ctx.Logger().Named("driver_checker").Warn("node has invalid driver setting", "node_id", option.ID, "driver", driver, "val", value)
-			return false
-		}
-
-		if !enabled {
+		if !hasDriverAttribute(c.ctx, option, driver) {
 			return false
 		}
 	}
@@ -1452,9 +1484,6 @@ func (c *DeviceChecker) Feasible(option *structs.Node) bool {
 		return true
 	}
 	ok, reason := c.hasDevices(option)
-	if c.requiresDevices {
-		c.ctx.Eligibility().SetDevices(ok, c.group.Name, option.ComputedClass)
-	}
 	if ok {
 		return true
 	}
@@ -1504,10 +1533,48 @@ func (c *DeviceChecker) matchDevices(option *structs.Node) (bool, string) {
 	return err == nil, ""
 }
 
-// NodeDevicesSuffice returns whether the devices of the node are enough for the
-// task group if all of them are healthy and free. That is so for a new node of
-// the same kind, whatever the state of this one.
-func NodeDevicesSuffice(node *structs.Node, tg *structs.TaskGroup) bool {
+// NodeChecker is a FeasibilityChecker which returns whether a node has what a task
+// group needs and its computed class does not tell: healthy drivers, the networks
+// and enough healthy devices. An allocation that ends changes none of it, only the
+// node itself does.
+type NodeChecker struct {
+	ctx     Context
+	group   string
+	drivers *DriverChecker
+	network *NetworkChecker
+	devices *DeviceChecker
+
+	// inPlace says that an allocation of the group is updated in place. It
+	// started on the node, so it does not matter whether another one could now.
+	inPlace bool
+}
+
+// NewNodeChecker creates a NodeChecker from the checkers of the three things.
+func NewNodeChecker(ctx Context, drivers *DriverChecker, network *NetworkChecker, devices *DeviceChecker) *NodeChecker {
+	return &NodeChecker{ctx: ctx, drivers: drivers, network: network, devices: devices}
+}
+
+func (c *NodeChecker) Feasible(option *structs.Node) bool {
+	if c.inPlace {
+		return c.devices.Feasible(option)
+	}
+	ok := c.drivers.Feasible(option) && c.network.Feasible(option) && c.devices.Feasible(option)
+	c.ctx.Eligibility().SetNodeSuffices(ok, c.group, option.ComputedClass)
+	return ok
+}
+
+// NodeKindSuffices returns whether a new node of the same kind as the node could
+// take the task group: one with the same networks and the same devices, all of
+// them healthy and free. The state of this node does not matter.
+func NodeKindSuffices(node *structs.Node, tg *structs.TaskGroup) bool {
+	ctx := NewEvalContext(nil, nil, nil, log.NewNullLogger())
+	if len(tg.Networks) > 0 && node.NodeResources != nil {
+		network := NewNetworkChecker(ctx)
+		network.SetNetwork(tg.Networks[0])
+		if !network.Feasible(node) {
+			return false
+		}
+	}
 	if len(groupDeviceRequests(tg)) == 0 {
 		return true
 	}
@@ -1524,7 +1591,7 @@ func NodeDevicesSuffice(node *structs.Node, tg *structs.TaskGroup) bool {
 		}
 		fresh.NodeResources = &resources
 	}
-	checker := NewDeviceChecker(NewEvalContext(nil, nil, nil, log.NewNullLogger()))
+	checker := NewDeviceChecker(ctx)
 	checker.SetTaskGroup(tg)
 	ok, _ := checker.hasDevices(&fresh)
 	return ok

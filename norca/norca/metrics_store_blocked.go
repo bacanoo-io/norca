@@ -39,7 +39,7 @@ type blockedDemand struct {
 // a device, a volume) is reported as unverifiable, so it does not grow a group
 // (review finding ASC-1); and the node groups whose nodes the scheduler found
 // ineligible for the work are named, so it does not grow them, as are those
-// whose nodes have too few devices.
+// whose nodes have too few devices or lack a network.
 func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[[2]string]*blockedDemand {
 	demand := map[[2]string]*blockedDemand{}
 	groupNodes := nodeGroupNodes(snap)
@@ -418,7 +418,8 @@ func filteredForNewNodes(job *structs.Job, tg *structs.TaskGroup, metric *struct
 }
 
 // nodeGroupNodes returns the nodes of each node group, by the name the nodes
-// carry in their meta: one for each computed class and number of devices.
+// carry in their meta: one for each computed class, number of devices and
+// networks.
 func nodeGroupNodes(snap *state.StateSnapshot) map[string][]*structs.Node {
 	iter, err := snap.Nodes(nil)
 	if err != nil {
@@ -437,6 +438,14 @@ func nodeGroupNodes(snap *state.StateSnapshot) map[string][]*structs.Node {
 			for _, device := range node.NodeResources.Devices {
 				kind += fmt.Sprintf(" %s=%d", device.ID(), len(device.Instances))
 			}
+			for _, network := range node.NodeResources.Networks {
+				kind += " " + network.Mode
+			}
+			for _, network := range node.NodeResources.NodeNetworks {
+				for _, address := range network.Addresses {
+					kind += " " + address.Alias
+				}
+			}
 		}
 		if !seen[kind] {
 			seen[kind] = true
@@ -452,8 +461,8 @@ func nodeGroupNodes(snap *state.StateSnapshot) map[string][]*structs.Node {
 // evaluation would not even be unblocked by a new one (review finding ASC-1).
 // An evaluation that escaped the class tracking (a constraint on something a
 // class does not stand for) knows of no such class. Nor can a node that has
-// too few devices, also if all of them were healthy and free; the nodes of a
-// class can differ in that.
+// too few devices, also if all of them were healthy and free, or that lacks a
+// network of the group; the nodes of a class can differ in that.
 func ineligibleNodeGroups(eval *structs.Evaluation, tg *structs.TaskGroup, groupNodes map[string][]*structs.Node) []string {
 	var out []string
 	for group, nodes := range groupNodes {
@@ -463,7 +472,7 @@ func ineligibleNodeGroups(eval *structs.Evaluation, tg *structs.TaskGroup, group
 			if known && !eligible && !eval.EscapedComputedClass {
 				continue
 			}
-			if scheduler.NodeDevicesSuffice(node, tg) {
+			if scheduler.NodeKindSuffices(node, tg) {
 				ineligible = false
 				break
 			}
