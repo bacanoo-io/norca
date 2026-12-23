@@ -11841,9 +11841,15 @@ func (a *Allocation) StoppedByClient() bool {
 		return false
 	}
 	group := a.Job.LookupTaskGroup(a.TaskGroup)
-	return group != nil && !a.RanSuccessfully() && slices.ContainsFunc(group.Tasks, func(task *Task) bool {
-		return (task.Leader || task.IsMain()) && a.TaskStates[task.Name].wasKilled()
-	})
+	if group == nil || a.RanSuccessfully() {
+		return false
+	}
+	for _, task := range group.Tasks {
+		if (task.Leader || task.IsMain()) && a.TaskStates[task.Name].wasKilled() {
+			return true
+		}
+	}
+	return false
 }
 
 // SettleBatch sorts out the work that is done in a group of the batch job (Norca). allocs
