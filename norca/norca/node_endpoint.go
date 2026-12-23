@@ -1677,7 +1677,13 @@ func (n *Node) UpdateAlloc(args *structs.AllocUpdateRequest, reply *structs.Gene
 			return structs.ErrPermissionDenied
 		}
 
-		if !allocToUpdate.TerminalStatus() && alloc.ClientStatus != structs.AllocClientStatusUnknown {
+		// Norca: the next step of a deployment can wait for the end of a move.
+		endsMove, err := n.srv.State().HealthEndsMove(alloc, allocToUpdate)
+		if err != nil {
+			n.logger.Debug("UpdateAlloc unable to tell whether a move ended", "alloc_id", alloc.ID, "error", err)
+		}
+
+		if !allocToUpdate.TerminalStatus() && alloc.ClientStatus != structs.AllocClientStatusUnknown && !endsMove {
 			continue
 		}
 
@@ -1728,6 +1734,10 @@ func (n *Node) UpdateAlloc(args *structs.AllocUpdateRequest, reply *structs.Gene
 		if evalTriggerBy != structs.EvalTriggerJobDeregister &&
 			alloc.ClientStatus == structs.AllocClientStatusUnknown {
 			evalTriggerBy = structs.EvalTriggerReconnect
+		}
+
+		if evalTriggerBy == "" && endsMove {
+			evalTriggerBy = structs.EvalTriggerDeploymentWatcher
 		}
 
 		// If we weren't able to determine one of our expected eval triggers,

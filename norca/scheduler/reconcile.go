@@ -759,7 +759,9 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	underProvisionedBy = a.computeReplacements(deploymentPlaceReady, desiredChanges, place, rescheduleNow, underProvisionedBy)
 
 	if deploymentPlaceReady {
-		a.computeDestructiveUpdates(destructive, underProvisionedBy, desiredChanges, tg)
+		updates := a.updatesInBudget(tg, all, untainted, migrate, destructive)
+		desiredChanges.Ignore += uint64(len(destructive) - len(updates))
+		a.computeDestructiveUpdates(updates, underProvisionedBy, desiredChanges, tg)
 	} else {
 		desiredChanges.Ignore += uint64(len(destructive))
 	}
@@ -1154,7 +1156,7 @@ func (a *allocReconciler) computeReplacements(deploymentPlaceReady bool, desired
 	return underProvisionedBy
 }
 
-func (a *allocReconciler) computeDestructiveUpdates(destructive allocSet, underProvisionedBy int,
+func (a *allocReconciler) computeDestructiveUpdates(destructive []*structs.Allocation, underProvisionedBy int,
 	desiredChanges *structs.DesiredUpdates, tg *structs.TaskGroup) {
 
 	// Do all destructive updates
@@ -1165,7 +1167,7 @@ func (a *allocReconciler) computeDestructiveUpdates(destructive allocSet, underP
 		return
 	}
 	var updates []allocDestructiveResult
-	for _, alloc := range destructive.nameOrder() {
+	for _, alloc := range destructive {
 		updates = append(updates, allocDestructiveResult{
 			placeName:             alloc.Name,
 			placeTaskGroup:        tg,

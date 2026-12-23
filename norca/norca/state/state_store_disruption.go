@@ -144,6 +144,39 @@ func (s *StateStore) allocDisruptionStatusTxn(txn *txn, alloc *structs.Allocatio
 	return statuses[alloc.TaskGroup], nil
 }
 
+// HealthEndsMove returns whether an evaluation has to follow when the client reports with
+// update the health of alloc for the first time, or that it ended without one. That is so
+// when alloc replaces an allocation that was moved: the steps of a deployment keep to the
+// disruption budget while the group has a move under way, and nothing else tells that this
+// one is over. Only the health of an allocation of the deployment does already.
+func (s *StateStore) HealthEndsMove(alloc, update *structs.Allocation) (bool, error) {
+	hasHealth := update.DeploymentStatus.HasHealth()
+	if !hasHealth && !update.ClientTerminalStatus() || alloc.DeploymentStatus.HasHealth() ||
+		alloc.TerminalStatus() || alloc.PreviousAllocation == "" {
+		return false, nil
+	}
+	txn := s.db.ReadTxn()
+	job, err := s.JobByIDTxn(nil, alloc.Namespace, alloc.JobID, txn)
+	if err != nil || job == nil {
+		return false, err
+	}
+	if tg := job.LookupTaskGroup(alloc.TaskGroup); tg == nil || tg.Disruption == nil {
+		return false, nil
+	}
+	raw, err := txn.First("allocs", "id", alloc.PreviousAllocation)
+	if err != nil {
+		return false, fmt.Errorf("alloc lookup failed: %w", err)
+	}
+	if raw == nil || !raw.(*structs.Allocation).DesiredTransition.ShouldMigrate() {
+		return false, nil
+	}
+	d, err := s.LatestDeploymentByJobID(nil, alloc.Namespace, alloc.JobID)
+	if err != nil {
+		return false, err
+	}
+	return d != nil && d.Active() && (!hasHealth || d.ID != alloc.DeploymentID), nil
+}
+
 // RunningVersion returns the version of the job whose groups and counts hold now: job,
 // the current version, or the one before it while job waits for its approval
 // (structs.RunningVersion). allocs are the allocations of the job.

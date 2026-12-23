@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -42,6 +43,10 @@ type mixOptions struct {
 
 	evict, rebalance, deploy, preempt bool
 
+	// scale sets another count, also in a deployment. endsOnly looks only whether
+	// everything comes to its end, for a budget that a deployment alone goes below.
+	scale, endsOnly bool
+
 	// deployAnytime also registers a version while allocations are down;
 	// otherwise only while all are healthy and none is marked.
 	deployAnytime bool
@@ -68,6 +73,7 @@ type mix struct {
 	job     structs.NamespacedID
 	reb     *rebalancer.Rebalancer
 	pending bool // an evaluation of the job waits
+	blocked bool // an evaluation of the job waits for room
 	version int
 	trace   []string
 
@@ -194,11 +200,15 @@ func (m *mix) eval(job *structs.Job) *structs.Evaluation {
 		TriggeredBy: structs.EvalTriggerJobRegister, JobID: job.ID, Status: structs.EvalStatusPending}
 }
 
-// process runs the scheduler for the job.
-func (m *mix) process(job *structs.Job) {
+// process runs the scheduler for the job, and returns whether something waits for room.
+func (m *mix) process(job *structs.Job) (blocked bool) {
 	eval := m.eval(job)
 	must.NoError(m.t, m.h.State.UpsertEvals(structs.MsgTypeTestSetup, m.h.NextIndex(), []*structs.Evaluation{eval}))
+	created := len(m.h.CreateEvals)
 	must.NoError(m.t, m.h.Process(scheduler.NewServiceScheduler, eval))
+	return slices.ContainsFunc(m.h.CreateEvals[created:], func(e *structs.Evaluation) bool {
+		return e.Status == structs.EvalStatusBlocked
+	})
 }
 
 // schedule runs the waiting evaluation of the job, with its deployment updates.
@@ -207,12 +217,18 @@ func (m *mix) schedule() {
 		return
 	}
 	m.pending = false
-	m.process(m.current())
+	m.blocked = m.process(m.current())
 }
 
-// clients lets each allocation take its next step with a chance of share percent.
+// clients lets each allocation take its next step with a chance of share percent. The
+// job is evaluated only when the servers would do it: the deployment watcher for a
+// healthy allocation of the deployment, the update of the client, and room for what
+// waits. A step that waits for something else is so found by settled.
 func (m *mix) clients(share int) {
 	var updates []*structs.Allocation
+	running, _ := m.deploying()
+	d, err := m.h.State.LatestDeploymentByJobID(nil, m.job.Namespace, m.job.ID)
+	must.NoError(m.t, err)
 	for _, a := range m.allocs() {
 		if a.ClientTerminalStatus() || m.rnd.IntN(100) >= share {
 			continue
@@ -221,10 +237,14 @@ func (m *mix) clients(share int) {
 		switch {
 		case a.ServerTerminalStatus():
 			up.ClientStatus = structs.AllocClientStatusComplete
+			m.pending = m.pending || m.blocked
 		case !a.DeploymentStatus.HasHealth():
 			up.ClientStatus = structs.AllocClientStatusRunning
 			canary := a.DeploymentStatus.IsCanary()
 			up.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true), Timestamp: time.Now(), Canary: canary}
+			ends, err := m.h.State.HealthEndsMove(a, up)
+			must.NoError(m.t, err)
+			m.pending = m.pending || ends || running && a.DeploymentID == d.ID
 		default:
 			continue
 		}
@@ -234,7 +254,6 @@ func (m *mix) clients(share int) {
 		return
 	}
 	must.NoError(m.t, m.h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, m.h.NextIndex(), updates))
-	m.pending = true
 	for _, n := range m.nodes {
 		m.finishDrain(n.ID)
 	}
@@ -253,6 +272,49 @@ func (m *mix) finishDrain(nodeID string) {
 	}
 	must.NoError(m.t, m.h.State.UpdateNodeDrain(structs.MsgTypeTestSetup, m.h.NextIndex(), nodeID, nil, true,
 		time.Now().Unix(), nil, nil, ""))
+	m.pending = m.pending || m.blocked
+}
+
+// settled lets everything that was started come to its end, without new disruptions, and
+// returns whether it does: no deployment runs, and every allocation is healthy and of the
+// current version. With endsOnly the budget may hold the drains for ever, so they are
+// cancelled first.
+func (m *mix) settled() bool {
+	if m.opts.endsOnly {
+		for _, n := range m.nodes {
+			must.NoError(m.t, m.h.State.UpdateNodeDrain(structs.MsgTypeTestSetup, m.h.NextIndex(), n.ID, nil, true,
+				time.Now().Unix(), nil, nil, ""))
+		}
+		m.pending = m.pending || m.blocked
+	}
+	for range 60 {
+		m.schedule()
+		m.clients(100)
+		m.drainer()
+	}
+	running, before := m.deploying()
+	old := slices.ContainsFunc(m.allocs(), func(a *structs.Allocation) bool {
+		return !a.TerminalStatus() && a.Job.Version != m.current().Version
+	})
+	// The state of a deployment that was scaled is not looked at: one that is scaled down
+	// runs until its progress deadline, also without any move.
+	return (!running || m.opts.scale) && !before && !old && m.healthy() == m.current().TaskGroups[0].Count
+}
+
+// state describes the job for a failure.
+func (m *mix) state() string {
+	d, err := m.h.State.LatestDeploymentByJobID(nil, m.job.Namespace, m.job.ID)
+	must.NoError(m.t, err)
+	name := m.current().TaskGroups[0].Name
+	s := fmt.Sprintf("version %d, count %d, deployment of version %d %s %+v, blocked %v:", m.current().Version, m.current().TaskGroups[0].Count,
+		d.JobVersion, d.Status, *d.TaskGroups[name], m.blocked)
+	for _, a := range m.allocs() {
+		if !a.TerminalStatus() {
+			s += fmt.Sprintf(" [%d v%d health %v deployment %v marked %v]", a.Index(), a.Job.Version, a.DeploymentStatus.IsHealthy(),
+				a.DeploymentID == d.ID, a.DesiredTransition.ShouldMigrate())
+		}
+	}
+	return s
 }
 
 // drainer is one pass of the job watcher with the write of the drainer.
@@ -314,6 +376,16 @@ func (m *mix) deploy() {
 	m.pending = true
 }
 
+// scale sets a count between 4 and 9.
+func (m *mix) scale() {
+	m.done["scale"]++
+	count := 4 + m.rnd.IntN(6)
+	_, err := m.h.State.ScaleJob(structs.MsgTypeTestSetup, m.h.NextIndex(), m.job.Namespace, m.job.ID, m.current().TaskGroups[0].Name,
+		count, time.Now().UnixNano())
+	must.NoError(m.t, err)
+	m.pending = true
+}
+
 // preempt places a job of a higher priority that needs almost a whole node, on a
 // node with an allocation.
 func (m *mix) preempt() {
@@ -342,6 +414,7 @@ func (m *mix) preempt() {
 		m.pending = true
 	}
 	// The job goes again, or the cluster fills up.
+	m.pending = m.pending || m.blocked
 	for _, a := range placed {
 		up := a.Copy()
 		up.ClientStatus = structs.AllocClientStatusComplete
@@ -398,6 +471,9 @@ func (m *mix) run(steps int) *mixBreak {
 	if m.opts.preempt {
 		actions = append(actions, action{"preempt", 1, m.preempt})
 	}
+	if m.opts.scale {
+		actions = append(actions, action{"scale", 2, m.scale})
+	}
 	total := 0
 	for _, a := range actions {
 		total += a.weight
@@ -414,7 +490,7 @@ func (m *mix) run(steps int) *mixBreak {
 		a.run()
 		after := m.healthy()
 		m.trace = append(m.trace, fmt.Sprintf("%d %s: %d -> %d", i, a.name, before, after))
-		if a.name != "preempt" && after < before && after < m.opts.minHealthy() {
+		if !m.opts.endsOnly && a.name != "preempt" && after < before && after < m.opts.minHealthy() {
 			return &mixBreak{step: a.name, before: before, after: after, trace: m.trace}
 		}
 	}
@@ -425,7 +501,8 @@ func (m *mix) run(steps int) *mixBreak {
 // shortest trace of each, and what the actors did in all.
 func mixRuns(t *testing.T, seeds uint64, opts mixOptions) (map[string]int, map[string]*mixBreak, map[string]int) {
 	breaks, first, done := map[string]int{}, map[string]*mixBreak{}, map[string]int{}
-	for seed := range seeds {
+	from := mixEnv(t, "NORCA_SCHED_MIX_FROM", 0)
+	for seed := from; seed < from+seeds; seed++ {
 		m := newMix(t, seed, opts)
 		if b := m.run(120); b != nil {
 			b.trace = append([]string{fmt.Sprintf("seed %d", seed)}, b.trace...)
@@ -433,12 +510,25 @@ func mixRuns(t *testing.T, seeds uint64, opts mixOptions) (map[string]int, map[s
 			if first[b.step] == nil || len(b.trace) < len(first[b.step].trace) {
 				first[b.step] = b
 			}
+		} else if !m.settled() {
+			t.Errorf("seed %d does not come to an end: %s", seed, m.state())
 		}
 		for k, v := range m.done {
 			done[k] += v
 		}
 	}
 	return breaks, first, done
+}
+
+// mixEnv returns the number in the environment variable, or other without it.
+func mixEnv(t *testing.T, name string, other uint64) uint64 {
+	value := os.Getenv(name)
+	if value == "" {
+		return other
+	}
+	n, err := strconv.ParseUint(value, 10, 64)
+	must.NoError(t, err)
+	return n
 }
 
 // skipSR10 skips a test that shows an open finding of the scheduler review.
@@ -453,38 +543,46 @@ func skipSR10(t *testing.T, finding string) {
 // TestBudgetMix tests that the actors together never leave fewer healthy
 // allocations than the budget asks for, but for preemption itself, which is no
 // voluntary disruption. A deployment alone keeps to it here, because its
-// max_parallel is not above what the budget lets go.
+// max_parallel is not above what the budget lets go. It also tests that each run comes
+// to its end once nothing new is disturbed. NORCA_SCHED_MIX_SEEDS is how many seeds each
+// case runs, NORCA_SCHED_MIX_FROM the first one.
 func TestBudgetMix(t *testing.T) {
 	ci.Parallel(t)
 	for _, c := range []struct {
 		name string
 		opts mixOptions
 		want []string // the actors that must have done something
-
-		// finding is the open finding that breaks it, "" for none.
-		finding string
 	}{
-		{"drain", mixOptions{}, []string{"drain"}, ""},
+		{"drain", mixOptions{}, []string{"drain"}},
 		{"drain, evictions, rebalancer and preemption", mixOptions{evict: true, rebalance: true, preempt: true},
-			[]string{"drain", "evict", "rebalance", "preempt"}, ""},
+			[]string{"drain", "evict", "rebalance", "preempt"}},
 		{"deployment between them", mixOptions{evict: true, rebalance: true, preempt: true, deploy: true},
-			[]string{"drain", "evict", "rebalance", "preempt", "deploy"}, ""},
+			[]string{"drain", "evict", "rebalance", "preempt", "deploy"}},
 		{"in a deployment, not what it is starting", mixOptions{evict: true, rebalance: true, deploy: true,
 			moveInDeployment: true, spareInFlight: true},
-			[]string{"drain", "evict", "rebalance", "deploy"}, ""},
+			[]string{"drain", "evict", "rebalance", "deploy"}},
 		{"a deployment starts while allocations move", mixOptions{evict: true, rebalance: true, deploy: true, deployAnytime: true},
-			[]string{"drain", "evict", "rebalance", "deploy"}, "SR10-001"},
+			[]string{"drain", "evict", "rebalance", "deploy"}},
 		{"before the deployment exists", mixOptions{evict: true, rebalance: true, deploy: true, moveBeforeDeployment: true},
-			[]string{"drain", "evict", "rebalance", "deploy"}, "SR10-002"},
+			[]string{"drain", "evict", "rebalance", "deploy"}},
 		{"in a deployment, also what it is starting", mixOptions{evict: true, rebalance: true, deploy: true, moveInDeployment: true},
-			[]string{"drain", "evict", "rebalance", "deploy"}, "SR10-003"},
+			[]string{"drain", "evict", "rebalance", "deploy"}},
+		{"everything at any time", mixOptions{evict: true, rebalance: true, deploy: true, deployAnytime: true,
+			moveInDeployment: true, moveBeforeDeployment: true},
+			[]string{"drain", "evict", "rebalance", "deploy"}},
+		{"ends without scaling", mixOptions{required: 5, endsOnly: true, evict: true, rebalance: true, deploy: true, deployAnytime: true,
+			moveInDeployment: true, moveBeforeDeployment: true, preempt: true},
+			[]string{"drain", "evict", "rebalance", "preempt", "deploy"}},
+		{"ends with 5 required", mixOptions{required: 5, endsOnly: true, evict: true, rebalance: true, deploy: true, deployAnytime: true,
+			moveInDeployment: true, moveBeforeDeployment: true, preempt: true, scale: true},
+			[]string{"drain", "evict", "rebalance", "preempt", "deploy", "scale"}},
+		{"ends with 7 required", mixOptions{required: 7, endsOnly: true, evict: true, rebalance: true, deploy: true, deployAnytime: true,
+			moveInDeployment: true, moveBeforeDeployment: true, preempt: true, scale: true},
+			[]string{"drain", "evict", "rebalance", "preempt", "deploy", "scale"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ci.Parallel(t)
-			if c.finding != "" {
-				skipSR10(t, c.finding)
-			}
-			const seeds = 60
+			seeds := mixEnv(t, "NORCA_SCHED_MIX_SEEDS", 60)
 			breaks, first, done := mixRuns(t, seeds, c.opts)
 			for _, actor := range c.want {
 				must.Positive(t, done[actor], must.Sprintf("%s did nothing", actor))
@@ -496,4 +594,32 @@ func TestBudgetMix(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBudgetMix_MoveOutsideDeployment tests that a deployment goes on after it waited for
+// the replacement of an allocation that a scale up added. The replacement is not part of
+// the deployment, so nothing but its own health tells that the move is over.
+func TestBudgetMix_MoveOutsideDeployment(t *testing.T) {
+	m := newMix(t, 1, mixOptions{required: 6})
+	m.deploy()
+	m.schedule()
+	_, err := m.h.State.ScaleJob(structs.MsgTypeTestSetup, m.h.NextIndex(), m.job.Namespace, m.job.ID,
+		m.current().TaskGroups[0].Name, 7, time.Now().UnixNano())
+	must.NoError(t, err)
+	m.schedule()
+	m.pending = true
+	m.schedule()
+	m.clients(100)
+	must.Eq(t, 7, m.healthy())
+	added := m.allocs()[slices.IndexFunc(m.allocs(), func(a *structs.Allocation) bool { return !a.TerminalStatus() && a.Index() == 6 })]
+	must.Eq(t, "", added.DeploymentID)
+
+	// The step that is due waits for the move.
+	must.NoError(t, m.h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, m.h.NextIndex(),
+		map[string]*structs.DesiredTransition{added.ID: {Migrate: pointer.Of(true)}}, nil))
+	m.schedule()
+	must.Eq(t, 6, m.healthy())
+	must.False(t, m.pending)
+
+	must.True(t, m.settled(), must.Sprintf("%s", m.state()))
 }

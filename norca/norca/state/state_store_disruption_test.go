@@ -693,3 +693,74 @@ func TestStateStore_EvictAlloc_Gate(t *testing.T) {
 	must.Eq(t, 0, required())
 	must.NoError(t, evict(141, allocs[1]))
 }
+
+// TestStateStore_HealthEndsMove tests when the health of an allocation tells that a move
+// is over that a deployment waits for.
+func TestStateStore_HealthEndsMove(t *testing.T) {
+	ci.Parallel(t)
+	for _, c := range []struct {
+		name   string
+		change func(job *structs.Job, d *structs.Deployment, moved, alloc, update *structs.Allocation)
+		want   bool
+	}{
+		{"outside the deployment", nil, true},
+		{"unhealthy", func(_ *structs.Job, _ *structs.Deployment, _, _, update *structs.Allocation) {
+			update.DeploymentStatus.Healthy = pointer.Of(false)
+		}, true},
+		{"no health yet", func(_ *structs.Job, _ *structs.Deployment, _, _, update *structs.Allocation) {
+			update.DeploymentStatus = nil
+		}, false},
+		{"ended without a health", func(_ *structs.Job, _ *structs.Deployment, _, _, update *structs.Allocation) {
+			update.DeploymentStatus, update.ClientStatus = nil, structs.AllocClientStatusFailed
+		}, true},
+		{"part of the deployment, ended without a health", func(_ *structs.Job, d *structs.Deployment, _, alloc, update *structs.Allocation) {
+			alloc.DeploymentID = d.ID
+			update.DeploymentStatus, update.ClientStatus = nil, structs.AllocClientStatusFailed
+		}, true},
+		{"known before", func(_ *structs.Job, _ *structs.Deployment, _, alloc, _ *structs.Allocation) {
+			alloc.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true)}
+		}, false},
+		{"replaces nothing", func(_ *structs.Job, _ *structs.Deployment, _, alloc, _ *structs.Allocation) {
+			alloc.PreviousAllocation = ""
+		}, false},
+		{"not moved", func(_ *structs.Job, _ *structs.Deployment, moved, _, _ *structs.Allocation) {
+			moved.DesiredTransition = structs.DesiredTransition{}
+		}, false},
+		{"part of the deployment", func(_ *structs.Job, d *structs.Deployment, _, alloc, _ *structs.Allocation) {
+			alloc.DeploymentID = d.ID
+		}, false},
+		{"the deployment is over", func(_ *structs.Job, d *structs.Deployment, _, _, _ *structs.Allocation) {
+			d.Status = structs.DeploymentStatusSuccessful
+		}, false},
+		{"no disruption block", func(job *structs.Job, _ *structs.Deployment, _, _, _ *structs.Allocation) {
+			job.TaskGroups[0].Disruption = nil
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			job := mock.Job()
+			job.TaskGroups[0].Disruption = &structs.DisruptionBudget{MinHealthy: "4"}
+			d := structs.NewDeployment(job, 50)
+			newAlloc := func() *structs.Allocation {
+				a := mock.Alloc()
+				a.Job, a.JobID, a.DeploymentID, a.DeploymentStatus = job, job.ID, "", nil
+				return a
+			}
+			moved, alloc := newAlloc(), newAlloc()
+			moved.DesiredTransition.Migrate = pointer.Of(true)
+			alloc.PreviousAllocation = moved.ID
+			update := alloc.Copy()
+			update.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true)}
+			if c.change != nil {
+				c.change(job, d, moved, alloc, update)
+			}
+
+			store := testStateStore(t)
+			must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 10, nil, job))
+			must.NoError(t, store.UpsertDeployment(11, d))
+			must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 12, []*structs.Allocation{moved, alloc}))
+			got, err := store.HealthEndsMove(alloc, update)
+			must.NoError(t, err)
+			must.Eq(t, c.want, got)
+		})
+	}
+}

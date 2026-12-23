@@ -3356,6 +3356,56 @@ func TestClientEndpoint_UpdateAlloc(t *testing.T) {
 
 }
 
+// TestClientEndpoint_UpdateAlloc_EndsMove tests that the health of a replacement outside
+// the deployment evaluates the job: the deployment waited for the end of the move.
+func TestClientEndpoint_UpdateAlloc_EndsMove(t *testing.T) {
+	ci.Parallel(t)
+	s1, cleanupS1 := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	node := mock.Node()
+	reg := &structs.NodeRegisterRequest{Node: node, WriteRequest: structs.WriteRequest{Region: "global"}}
+	var resp structs.GenericResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.Register", reg, &resp))
+
+	job := mock.Job()
+	job.TaskGroups[0].Disruption = &structs.DisruptionBudget{MinHealthy: "4"}
+	moved, alloc := mock.Alloc(), mock.Alloc()
+	for _, a := range []*structs.Allocation{moved, alloc} {
+		a.Job, a.JobID, a.NodeID, a.DeploymentID, a.DeploymentStatus = job, job.ID, node.ID, "", nil
+	}
+	moved.DesiredTransition.Migrate = pointer.Of(true)
+	alloc.PreviousAllocation = moved.ID
+	store := s1.fsm.State()
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 101, nil, job))
+	must.NoError(t, store.UpsertDeployment(102, structs.NewDeployment(job, 50)))
+	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 103, []*structs.Allocation{moved, alloc}))
+
+	update := alloc.Copy()
+	update.ClientStatus = structs.AllocClientStatusRunning
+	send := func() []*structs.Evaluation {
+		req := &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{update}, WriteRequest: structs.WriteRequest{Region: "global"}}
+		var resp structs.NodeAllocsResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.UpdateAlloc", req, &resp))
+		evals, err := store.EvalsByJob(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		return evals
+	}
+	must.Len(t, 0, send())
+
+	update = update.Copy()
+	update.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true), Timestamp: time.Now()}
+	evals := send()
+	must.Len(t, 1, evals)
+	must.Eq(t, structs.EvalTriggerDeploymentWatcher, evals[0].TriggeredBy)
+	must.Eq(t, structs.EvalStatusPending, evals[0].Status)
+
+	// The same report again tells nothing new.
+	must.Len(t, 1, send())
+}
+
 func TestClientEndpoint_UpdateAlloc_NodeNotReady(t *testing.T) {
 	ci.Parallel(t)
 
