@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: After a scale down beside disconnected allocations, an allocation with an index above the count stops when the disconnected ones are lost, also when they are lost one after the other and no node has room for the first. Before, it stayed, and an index below the count was missing for good.
+
 * scheduler: A lost allocation with an index at or above `count` is not placed again under this index while a lower index is missing: the missing one gets the place.
 
 * scheduler: When an allocation of a batch job is preempted or lost, the free place in the group goes to its index, and not to a lower index that failed and was stopped when the count went down.

@@ -655,8 +655,15 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// Stop any unneeded allocations and update the untainted set to not
 	// include stopped allocations.
 	heldBefore := a.heldStops
+	// (Norca) When one below the count is lost, what was lost before it and still waits for a
+	// node counts too. Else an index above the count stays for good when two are lost one
+	// after the other, but not when they are lost together.
+	missing := lost.difference(replacedLost).union(held)
+	if !a.gateHold && len(missing.filterByIndexBelow(count)) > 0 {
+		missing = a.waiting(tg.Name, all, failedAway, missing)
+	}
 	stop := a.computeStop(tg, nameIndex, untainted, migrate, rescheduleNow, lost, canaries,
-		lost.difference(replacedLost).union(held), isCanarying, lostLaterEvals)
+		missing, isCanarying, lostLaterEvals)
 	heldStops := a.heldStops - heldBefore
 
 	desiredChanges.Stop += uint64(len(stop) - heldStops)

@@ -263,6 +263,35 @@ func TestReconciler_Review_StopOfDoubleSaysWhy(t *testing.T) {
 	}
 }
 
+// The count went down to 4 while the clients of web[1] and web[3] are away, so web[4] stayed.
+// When both are lost, web[4] stops: the indexes are 0 to 3 again, whether the two are lost
+// together or one after the other, when no node had room for the first.
+func TestReconciler_Review_LostOneAfterTheOther(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeBatch} {
+		for name, tc := range map[string]struct {
+			first, second   func(*structs.Allocation)
+			stopped, placed []int
+		}{
+			"together":            {rvUnknownSince(now.Add(-time.Hour)), rvUnknownSince(now.Add(-time.Hour)), []int{1, 3, 4}, []int{1, 3}},
+			"one after the other": {rvStoppedLost(now.Add(-time.Minute)), rvUnknownSince(now.Add(-time.Hour)), []int{3, 4}, []int{1, 3}},
+			"only the first":      {rvUnknownSince(now.Add(-time.Hour)), rvUnknownSince(now), []int{1}, []int{1}},
+			"both before":         {rvStoppedLost(now.Add(-time.Minute)), rvStoppedLost(now.Add(-time.Minute)), []int{}, []int{1}},
+		} {
+			t.Run(jobType+"/"+name, func(t *testing.T) {
+				job := rvJob(4, rvMaxDisconnect(time.Minute))
+				job.Type = jobType
+				first, second := rvAlloc(job, 1, tc.first), rvAlloc(job, 3, tc.second)
+				r := rvCase{job: job, now: now, nodes: rvNodes(structs.NodeStatusDisconnected, first, second),
+					allocs: []*structs.Allocation{rvAlloc(job, 0), first, rvAlloc(job, 2), second, rvAlloc(job, 4)}}.run(t)
+				must.Eq(t, tc.stopped, rvStopped(r))
+				must.Eq(t, tc.placed, rvPlaced(r))
+			})
+		}
+	}
+}
+
 // web[1] failed and stopped when the count went down to 4, and web[4] goes on in its place. The
 // deployment has failed. When web[4] is lost its place is not empty for good: an index below
 // the count gets it, also in this deployment, which starts nothing else.
