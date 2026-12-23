@@ -1,0 +1,109 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norca
+
+import (
+	"net/http"
+	"time"
+
+	metrics "github.com/hashicorp/go-metrics"
+
+	"github.com/bacanoo-io/norca/norca/acl"
+	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/norca/drainplan"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+const (
+	// maxDrainPlans is how many drain plans a server makes at a time. One uses a
+	// core for as long as it takes.
+	maxDrainPlans = 2
+
+	// defaultDrainPlanTime is after how long a drain plan ends with what it has.
+	defaultDrainPlanTime = 10 * time.Second
+)
+
+// DrainPlan answers which allocations of a node would have no other place if it were
+// drained, with the checks of the scheduler on one snapshot. It writes nothing and
+// reserves nothing. A follower answers a stale request.
+//
+// It needs node:read. An allocation is named only to a caller with read-job in its
+// namespace, as in Node.GetAllocs. The others are only counted: the reason of a refusal
+// can tell the constraints of the job.
+//
+// A server makes a few plans at a time, and refuses more with 429. A plan ends after
+// 10 seconds, and says how many allocations it did not look at.
+func (n *Node) DrainPlan(args *structs.NodeSpecificRequest, reply *structs.NodeDrainPlanResponse) error {
+	authErr := n.srv.Authenticate(n.ctx, args)
+	if done, err := n.srv.forward("Node.DrainPlan", args, args, reply); done {
+		return err
+	}
+	n.srv.MeasureRPCRate("node", structs.RateMetricRead, args)
+	if authErr != nil {
+		return structs.ErrPermissionDenied
+	}
+	defer metrics.MeasureSince([]string{"server", "client", "drain_plan"}, time.Now())
+
+	aclObj, err := n.srv.ResolveACL(args)
+	if err != nil {
+		return err
+	}
+	if aclObj != nil && !aclObj.AllowNodeRead() {
+		return structs.ErrPermissionDenied
+	}
+	if args.NodeID == "" {
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "missing node ID")
+	}
+
+	select {
+	case n.srv.drainPlans <- struct{}{}:
+		defer func() { <-n.srv.drainPlans }()
+	default:
+		return structs.NewErrRPCCodedf(http.StatusTooManyRequests, "the server makes %d drain plans already, try again later", maxDrainPlans)
+	}
+
+	snap, err := n.srv.State().Snapshot()
+	if err != nil {
+		return err
+	}
+	var node *structs.Node
+	if helper.IsUUID(args.NodeID) {
+		if node, err = snap.NodeByID(nil, args.NodeID); err != nil {
+			return err
+		}
+	}
+	if node == nil {
+		return structs.NewErrRPCCoded(http.StatusNotFound, structs.NewErrUnknownNode(args.NodeID).Error())
+	}
+
+	planner := drainplan.New(n.logger, snap)
+	allocs, err := planner.Allocs(node.ID)
+	if err != nil {
+		return err
+	}
+	stuck, unchecked, err := planner.Check(node.ID, allocs, drainplan.Limits{Deadline: time.Now().Add(n.srv.drainPlanTime)})
+	if err != nil {
+		return err
+	}
+	plan := &structs.NodeDrainPlan{NodeID: node.ID, Unchecked: unchecked}
+	for _, s := range stuck {
+		if aclObj != nil && !aclObj.AllowNsOp(s.Alloc.Namespace, acl.NamespaceCapabilityReadJob) {
+			if plan.Hidden == nil {
+				plan.Hidden = map[string]int{}
+			}
+			plan.Hidden[s.Kind]++
+			continue
+		}
+		plan.Unplaced = append(plan.Unplaced, &structs.NodeDrainPlanAlloc{
+			ID: s.Alloc.ID, Name: s.Alloc.Name, Namespace: s.Alloc.Namespace, JobID: s.Alloc.JobID, TaskGroup: s.Alloc.TaskGroup,
+			Kind: s.Kind, Reason: s.Reason, Nodes: s.Nodes,
+		})
+	}
+	reply.Plan = plan
+	if reply.Index, err = snap.LatestIndex(); err != nil {
+		return err
+	}
+	n.srv.setQueryMeta(&reply.QueryMeta)
+	return nil
+}

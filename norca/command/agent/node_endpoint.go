@@ -52,6 +52,9 @@ func (s *HTTPServer) NodeSpecificRequest(resp http.ResponseWriter, req *http.Req
 	case strings.HasSuffix(path, "/allocations"):
 		nodeName := strings.TrimSuffix(path, "/allocations")
 		return s.nodeAllocations(resp, req, nodeName)
+	case strings.HasSuffix(path, "/drain/plan"):
+		nodeName := strings.TrimSuffix(path, "/drain/plan")
+		return s.nodeDrainPlan(resp, req, nodeName)
 	case strings.HasSuffix(path, "/drain"):
 		nodeName := strings.TrimSuffix(path, "/drain")
 		return s.nodeToggleDrain(resp, req, nodeName)
@@ -109,6 +112,31 @@ func (s *HTTPServer) nodeAllocations(resp http.ResponseWriter, req *http.Request
 		alloc.SetEventDisplayMessages()
 	}
 	return out.Allocs, nil
+}
+
+// nodeDrainPlan handles GET /v1/node/:id/drain/plan: which allocations of the node
+// would have no other place after a drain.
+func (s *HTTPServer) nodeDrainPlan(resp http.ResponseWriter, req *http.Request,
+	nodeID string) (interface{}, error) {
+	if req.Method != http.MethodGet {
+		return nil, CodedError(405, ErrInvalidMethod)
+	}
+	args := structs.NodeSpecificRequest{
+		NodeID: nodeID,
+	}
+	if s.parse(resp, req, &args.Region, &args.QueryOptions) {
+		return nil, nil
+	}
+
+	var out structs.NodeDrainPlanResponse
+	if err := s.agent.RPC("Node.DrainPlan", &args, &out); err != nil {
+		return nil, err
+	}
+	setMeta(resp, &out.QueryMeta)
+	if out.Plan.Unplaced == nil {
+		out.Plan.Unplaced = make([]*structs.NodeDrainPlanAlloc, 0)
+	}
+	return out.Plan, nil
 }
 
 func (s *HTTPServer) nodeToggleDrain(resp http.ResponseWriter, req *http.Request,
