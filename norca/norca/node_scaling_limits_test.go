@@ -110,6 +110,16 @@ func limitHooks() map[string]func(*fleet, *simtest.Sim) error {
 	return map[string]func(*fleet, *simtest.Sim) error{"leader": newLeader, "refuse": refuse(true), "make": refuse(false)}
 }
 
+// isSetBack reports whether the look set the scale of the group back to the nodes that it
+// has, as the operator found none that may go. That asks for no node, so a window or a
+// max_step does not hold it.
+func (f *fleet) isSetBack(name string, look int) bool {
+	h := f.history[name]
+	return look >= 2 && h[look] <= h[look-2] && slices.ContainsFunc(f.decisions, func(d string) bool {
+		return strings.HasPrefix(d, fmt.Sprintf("tick %d: the operator vetoed the scale down", look)) && strings.HasSuffix(d, "/"+name+")")
+	})
+}
+
 // checkLimits checks each look: one is made at the start of a tick.
 func (l limitedFleet) checkLimits(t *testing.T, seed uint64, f *fleet) (raised int) {
 	t.Helper()
@@ -124,10 +134,13 @@ func (l limitedFleet) checkLimits(t *testing.T, seed uint64, f *fleet) (raised i
 				was = int(f.history[g.name][i-1])
 			}
 			total[g.node.Pool] += is
-			added[g.node.Pool] += max(is-was, 0)
 			if g.spec["enforce"] == false && is != was {
 				fail(i+1, "the dry run %s went from %d to %d", g.name, was, is)
 			}
+			if is > was && f.isSetBack(g.name, i) {
+				continue
+			}
+			added[g.node.Pool] += max(is-was, 0)
 			minute := time.Duration(i) * fleetInterval % time.Hour
 			if low, ok := l.windows[g.name]; ok && is > was && is > low && minute < 29*time.Minute {
 				fail(i+1, "%s went from %d to %d in a window with the maximum %d", g.name, was, is, low)
