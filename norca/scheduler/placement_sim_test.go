@@ -1311,6 +1311,9 @@ func TestPlacementSim_CurrentVersion(t *testing.T) {
 
 		// version is the one the scheduler places.
 		version uint64
+
+		// drained is set when Drained answers for version 0.
+		drained bool
 	}{
 		{
 			name:   "failed with unpromoted canaries",
@@ -1320,6 +1323,19 @@ func TestPlacementSim_CurrentVersion(t *testing.T) {
 				group.DesiredCanaries = 1
 			},
 			version: 0,
+			drained: true,
+		},
+		{
+			name:   "approved, then failed with unpromoted canaries",
+			canary: 1,
+			gated:  true,
+			deployment: func(d *structs.Deployment, group *structs.DeploymentState) {
+				d.Status = structs.DeploymentStatusFailed
+				d.Gate = &structs.DeploymentGate{WaitingSince: 1, Decision: structs.DeploymentGateApproved}
+				group.DesiredCanaries = 1
+			},
+			version: 0,
+			drained: true,
 		},
 		{
 			name:   "running with unpromoted canaries",
@@ -1448,6 +1464,19 @@ func TestPlacementSim_CurrentVersion(t *testing.T) {
 				must.NoError(t, err)
 				mustFeasible(t, check, one)
 				mustRefused(t, check, zero, "${node.unique.name} != node-zero")
+			}
+
+			drained, err := sim.Drained(alloc)
+			switch {
+			case tc.drained:
+				must.NoError(t, err)
+				mustFeasible(t, drained, zero)
+				mustRefused(t, drained, one, "${node.unique.name} != node-one")
+			case tc.version == 0:
+				must.ErrorIs(t, err, ErrNotCurrentVersion)
+			default:
+				must.NoError(t, err)
+				mustFeasible(t, drained, one)
 			}
 
 			if tc.alone {

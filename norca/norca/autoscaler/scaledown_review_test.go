@@ -4,7 +4,6 @@
 package autoscaler
 
 import (
-	"os"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -47,9 +46,6 @@ func TestImmovable_CanaryDeployment(t *testing.T) {
 			if status == structs.DeploymentStatusRunning {
 				must.StrContains(t, reason, "not promoted")
 				return
-			}
-			if os.Getenv("NORCA_REVIEW_RED") == "" {
-				t.Skip("open finding SR9-016")
 			}
 			must.Eq(t, "", reason)
 		})

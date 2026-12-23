@@ -106,7 +106,7 @@ func (m *mover) whyStays(l leaver) (*stay, error) {
 		return cmp.Compare(allocSize(b), allocSize(a))
 	})
 	for _, alloc := range allocs {
-		check, err := sim.Allocation(alloc)
+		check, err := sim.Drained(alloc)
 		held := &stay{node: l.node.ID, alloc: alloc.ID}
 		what := fmt.Sprintf("allocation %s of job %s on the node %s", alloc.Name, alloc.JobID, l.node.Name)
 		switch {

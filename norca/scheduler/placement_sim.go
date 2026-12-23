@@ -128,7 +128,49 @@ func (s *PlacementSim) Allocation(alloc *structs.Allocation) (*PlacementCheck, e
 	if !current {
 		return nil, ErrNotCurrentVersion
 	}
+	return s.replacement(alloc, job, tg)
+}
 
+// Drained is Allocation for an allocation whose node goes away. A drain moves the
+// allocations of a group also while the canaries of a later version are not promoted, with
+// the version that ran before them. So when the deployment of these has ended, failed
+// say, the checks are for that version: nothing goes on until the job is registered
+// again. ErrNotCurrentVersion is returned while the deployment is active, or when an
+// approval gate holds the current version. ErrNoPlacement is also returned for a canary
+// of a deployment that has ended: the scheduler stops it.
+func (s *PlacementSim) Drained(alloc *structs.Allocation) (*PlacementCheck, error) {
+	c, err := s.Allocation(alloc)
+	if !errors.Is(err, ErrNotCurrentVersion) {
+		return c, err
+	}
+	job, tg, err := s.currentGroup(alloc.Namespace, alloc.JobID, alloc.TaskGroup)
+	if err != nil {
+		return nil, err
+	}
+	isGateHeld, canaries, err := s.holds(job, tg)
+	switch {
+	case err != nil:
+		return nil, err
+	case isGateHeld || canaries == nil || canaries.Active() || alloc.Job == nil:
+		return nil, ErrNotCurrentVersion
+	case alloc.DeploymentStatus.IsCanary():
+		return nil, ErrNoPlacement
+	}
+	_, stable, err := stableJob(s.base, job.Namespace, job.ID, tg.Name, alloc.Job.Version)
+	if err != nil {
+		return nil, err
+	}
+	// As the scheduler: without a version that fits it places the current one.
+	if stable != nil && stable.Version >= alloc.Job.Version && stable.LookupTaskGroup(tg.Name) != nil {
+		job = stable.Copy()
+		tg = job.LookupTaskGroup(tg.Name)
+	}
+	return s.replacement(alloc, job, tg)
+}
+
+// replacement prepares the checks of the replacement of alloc with a version of its job.
+func (s *PlacementSim) replacement(alloc *structs.Allocation, job *structs.Job, tg *structs.TaskGroup) (*PlacementCheck, error) {
+	var err error
 	c := &PlacementCheck{sim: s, alloc: alloc, job: job, tg: tg, changes: s.state.changes}
 	c.hintFilter, c.hintName = migrateHintFilter(alloc)
 	if c.stack, err = c.newStack(s.state); err != nil {
@@ -283,12 +325,19 @@ func (s *PlacementSim) newReconciler(job *structs.Job, deployment *structs.Deplo
 // the group with the current version of the job. The reconciler answers it, on
 // the state without any move.
 func (s *PlacementSim) placesCurrentVersion(job *structs.Job, tg *structs.TaskGroup) (bool, error) {
+	isGateHeld, canaries, err := s.holds(job, tg)
+	return !isGateHeld && canaries == nil, err
+}
+
+// holds returns whether the approval gate holds the current version of the job, and the
+// deployment with canaries of the group that are not promoted, nil for none.
+func (s *PlacementSim) holds(job *structs.Job, tg *structs.TaskGroup) (isGateHeld bool, canaries *structs.Deployment, err error) {
 	deployment, err := s.latestDeployment(job)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if deployment == nil && !job.Gated {
-		return true, nil
+		return false, nil, nil
 	}
 
 	// Only the gate looks at the allocations.
@@ -296,17 +345,16 @@ func (s *PlacementSim) placesCurrentVersion(job *structs.Job, tg *structs.TaskGr
 	var tainted map[string]*structs.Node
 	if job.Gated {
 		if allocs, tainted, err = jobAllocs(s.base, job); err != nil {
-			return false, err
+			return false, nil, err
 		}
 	}
 	reconciler := s.newReconciler(job, deployment, allocs, tainted, gateDryRunUpdateFn)
 	reconciler.cancelUnneededDeployments()
 	reconciler.computeGateHold()
-	if reconciler.gateHold {
-		return false, nil
+	if d := reconciler.deployment; d != nil && hasUnpromotedCanaries(d.TaskGroups[tg.Name]) {
+		canaries = d
 	}
-	return reconciler.deployment == nil ||
-		!hasUnpromotedCanaries(reconciler.deployment.TaskGroups[tg.Name]), nil
+	return reconciler.gateHold, canaries, nil
 }
 
 // Place records that the allocation of c moves to the node of p, or is placed

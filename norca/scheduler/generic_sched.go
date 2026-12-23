@@ -613,11 +613,15 @@ func waitsForFollowup(alloc, next *structs.Allocation) bool {
 
 // downgradedJobForPlacement returns the job appropriate for non-canary placement replacement
 func (s *GenericScheduler) downgradedJobForPlacement(p placementResult) (string, *structs.Job, error) {
-	ns, jobID := s.job.Namespace, s.job.ID
-	tgName := p.TaskGroup().Name
+	return stableJob(s.state, s.job.Namespace, s.job.ID, p.TaskGroup().Name, p.MinJobVersion())
+}
 
+// stableJob returns the version of the job that is placed for a group while the canaries
+// of a later one are not promoted, and its deployment. minVersion is the version of the
+// allocation that is replaced. It returns no job when it finds none.
+func stableJob(state State, ns, jobID, tgName string, minVersion uint64) (string, *structs.Job, error) {
 	// find deployments and use the latest promoted or canaried version
-	deployments, err := s.state.DeploymentsByJobID(nil, ns, jobID, false)
+	deployments, err := state.DeploymentsByJobID(nil, ns, jobID, false)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to lookup job deployments: %v", err)
 	}
@@ -633,7 +637,7 @@ func (s *GenericScheduler) downgradedJobForPlacement(p placementResult) (string,
 		//
 		// Zero dstate.DesiredCanaries indicates that the TaskGroup allocates were updated in-place without using canaries.
 		if dstate := d.TaskGroups[tgName]; dstate != nil && (dstate.Promoted || dstate.DesiredCanaries == 0) {
-			job, err := s.state.JobByIDAndVersion(nil, ns, jobID, d.JobVersion)
+			job, err := state.JobByIDAndVersion(nil, ns, jobID, d.JobVersion)
 			return d.ID, job, err
 		}
 	}
@@ -641,7 +645,7 @@ func (s *GenericScheduler) downgradedJobForPlacement(p placementResult) (string,
 	// check if the non-promoted version is a job without update block. This version should be the latest "stable" version,
 	// as all subsequent versions must be canaried deployments.  Otherwise, we would have found a deployment above,
 	// or the alloc would have been replaced already by a newer non-deployment job.
-	if job, err := s.state.JobByIDAndVersion(nil, ns, jobID, p.MinJobVersion()); err == nil && job != nil && job.Update.IsEmpty() {
+	if job, err := state.JobByIDAndVersion(nil, ns, jobID, minVersion); err == nil && job != nil && job.Update.IsEmpty() {
 		return "", job, err
 	}
 
