@@ -55,11 +55,6 @@ type SelectOptions struct {
 	NodeFilter     func(*structs.Node) bool
 	NodeFilterName string
 
-	// SamePlan says that the plan did not change since the stack was last asked for this
-	// group. What the whole plan does to the colocate and separate rules is not counted again
-	// then. Only the SystemStack honours it (Norca).
-	SamePlan bool
-
 	// Nodes, when set, are the only nodes to look at, in place of those of
 	// the stack. No metric tells about the other ones. Only the GenericStack
 	// honours it (Norca).
@@ -539,7 +534,6 @@ func (s *SystemStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ran
 	s.taskGroupNetPolicy.SetTaskGroup(tg)
 	s.wrappedChecks.SetTaskGroup(tg.Name)
 	s.distinctPropertyConstraint.SetTaskGroup(tg)
-	s.allocAffinityTracker.samePlan = options != nil && options.SamePlan
 	s.allocAffinityTracker.SetTaskGroup(tg)
 	s.allocAffinityConstraint.SetTaskGroup(tg)
 	s.binPack.SetTaskGroup(tg)

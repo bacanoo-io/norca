@@ -38,8 +38,10 @@ type systemRun struct {
 	replaced map[string][]replacedAlloc
 	resumed  int // evaluations that were due by themselves, after a wait
 
-	// extra decides on a quota of the namespace, and on rules of the job against its own
-	// allocations of the zone. It draws apart, so that a run without them is not another one.
+	refusals map[string]int // evaluations that a neighbour or the quota left something queued in
+
+	// extra decides on a quota of the namespace, and on rules by which the job needs the
+	// other one in the zone. It draws apart, so that a run without them is not another one.
 	extra *rand.Rand
 	quota int64 // CPU, 0 for none
 }
@@ -148,11 +150,11 @@ func (s *systemRun) clusterEvent(i, event, changes int) string {
 			s.setUpdate(next)
 		}
 		if s.extra != nil && s.extra.Intn(5) == 0 {
-			s.logf("rule of %s against the job: %t", tg.Name, tg.Separate == nil)
-			if tg.Separate == nil {
-				tg.Separate = []*structs.AllocAffinity{{Selector: map[string]string{"app": "random"}, Scope: "${meta.zone}", Required: true}}
+			s.logf("rule of %s for a neighbour: %t", tg.Name, tg.Colocate == nil)
+			if tg.Colocate == nil {
+				tg.Colocate = []*structs.AllocAffinity{{Selector: map[string]string{"app": "filler"}, Scope: "${meta.zone}", Required: true}}
 			} else {
-				tg.Separate = nil
+				tg.Colocate = nil
 			}
 		}
 		s.register(next)
@@ -480,6 +482,16 @@ func (s *systemRun) evaluate(eval *structs.Evaluation) {
 	}
 	did := s.changesOfPlan(plan, before)
 	s.logf("  %v queued %v", did, ended.QueuedAllocations)
+	for _, metric := range ended.FailedTGAllocs {
+		if len(metric.QuotaExhausted) > 0 {
+			s.refusals["quota"]++
+		}
+		for reason := range metric.ConstraintFiltered {
+			if strings.HasPrefix(reason, "colocate ") {
+				s.refusals["neighbour"]++
+			}
+		}
+	}
 	if os.Getenv("NORCA_SCHED_TRACE") != "" {
 		for group, metric := range ended.FailedTGAllocs {
 			s.logf("     %s refused: %v %v %v", group, metric.ConstraintFiltered, metric.DimensionExhausted, metric.QuotaExhausted)
@@ -608,14 +620,13 @@ func (s *systemRun) checkRounds(before map[string]*structs.Allocation) {
 		}
 		round[old.TaskGroup] = append(round[old.TaskGroup], id)
 
-		// What is stopped for a new version has it in the same plan, or only others of
-		// older versions are in its way
+		// What is stopped for a new version has it in the same plan
 		node, tg := s.State, s.job.LookupTaskGroup(old.TaskGroup)
 		n, err := node.NodeByID(nil, old.NodeID)
 		must.NoError(s.t, err)
 		if s.serves(n, tg) && !slices.ContainsFunc(s.live(s.job)[old.NodeID], func(a *structs.Allocation) bool {
 			return a.GroupIndex() == old.GroupIndex() && before[a.ID] == nil
-		}) && !s.fitsWithoutOlder(before, after, false)[id] {
+		}) {
 			s.fail("update-lost %s on %s", old.Name, old.NodeID[:4])
 		}
 	}
@@ -652,84 +663,6 @@ func (s *systemRun) checkRounds(before map[string]*structs.Allocation) {
 			last = due
 		}
 	}
-}
-
-// fitsWithoutOlder returns the live allocations of older versions whose new one fits when all
-// of these are gone. What the plan between before and after placed does not count, and a job
-// that can be preempted only when strict.
-func (s *systemRun) fitsWithoutOlder(before, after map[string]*structs.Allocation, strict bool) map[string]bool {
-	cpu := func(a *structs.Allocation) (sum int64) {
-		for _, task := range a.AllocatedResources.Tasks {
-			sum += task.Cpu.CpuShares
-		}
-		return sum
-	}
-	goes := map[string]bool{}
-	var all []*structs.Allocation
-	for id, a := range before {
-		if a.TerminalStatus() {
-			continue
-		}
-		node, err := s.State.NodeByID(nil, a.NodeID)
-		must.NoError(s.t, err)
-		all = append(all, a)
-		stopped := after[id].DesiredStatus == structs.AllocDesiredStatusStop
-		tg := s.job.LookupTaskGroup(a.TaskGroup)
-		goes[id] = stopped || node.Ready() && node.IsInAnyDC(s.job.Datacenters) && node.IsInPool(s.job.NodePool) &&
-			a.ClientStatus != structs.AllocClientStatusUnknown &&
-			a.Job.JobModifyIndex != s.job.JobModifyIndex && tasksUpdated(s.job, a.Job, tg.Name).modified
-	}
-	used := int64(0)
-	for _, a := range all {
-		used += cpu(a)
-	}
-	for _, allocs := range s.live(s.filler) {
-		for _, a := range allocs {
-			all = append(all, a)
-			used += cpu(a)
-		}
-	}
-	fits := func(old *structs.Allocation) bool {
-		node, err := s.State.NodeByID(nil, old.NodeID)
-		must.NoError(s.t, err)
-		tg := s.job.LookupTaskGroup(old.TaskGroup)
-		if !s.matches(node, tg) {
-			return true // it is stopped without a new one
-		}
-		onNode, inQuota := int64(tg.Tasks[0].Resources.CPU), int64(tg.Tasks[0].Resources.CPU)
-		for _, a := range all {
-			filler := a.JobID == s.filler.ID
-			if goes[a.ID] || filler && !strict && s.filler.Priority < s.job.Priority {
-				continue
-			}
-			inQuota += cpu(a)
-			if a.NodeID == node.ID {
-				onNode += cpu(a)
-			}
-			other, err := s.State.NodeByID(nil, a.NodeID)
-			must.NoError(s.t, err)
-			if !filler && tg.Separate != nil && other.Meta["zone"] == node.Meta["zone"] {
-				return false
-			}
-		}
-		// Over a limit, an update may take what it gives up
-		return onNode <= s.room(node) && (s.quota == 0 || inQuota <= max(s.quota, used))
-	}
-	for again := true; again; {
-		again = false
-		for _, a := range all {
-			if goes[a.ID] && after[a.ID].DesiredStatus != structs.AllocDesiredStatusStop && !fits(a) {
-				goes[a.ID], again = false, true
-			}
-		}
-	}
-	out := map[string]bool{}
-	for _, a := range all {
-		if goes[a.ID] {
-			out[a.ID] = true
-		}
-	}
-	return out
 }
 
 // settle gives the update of the job the time that it needs, on nodes that all work. Then
@@ -772,10 +705,6 @@ func (s *systemRun) settle() {
 	must.NoError(s.t, err)
 	if job.Finished() {
 		return
-	}
-	all := s.allocsByID()
-	for id := range s.fitsWithoutOlder(all, all, true) {
-		s.fail("update-stuck %s: only older ones are in the way", all[id].Name)
 	}
 	live := s.live(s.job)
 	for _, tg := range s.job.TaskGroups {
@@ -875,7 +804,7 @@ func (s *systemRun) check() {
 
 func runSystemRandom(t *testing.T, seed int64) *systemRun {
 	s := &systemRun{sr6Cluster: newSR6Cluster(t, 0), r: rand.New(rand.NewSource(seed)), noted: map[string]bool{},
-		replaced: map[string][]replacedAlloc{}}
+		replaced: map[string][]replacedAlloc{}, refusals: map[string]int{}}
 	h := s.sr6Cluster
 	h.OptimizePlan(true) // as the servers store it, with the time of a stop
 	must.NoError(t, h.State.UpsertNodePools(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.NodePool{{Name: "gpu"}}))
@@ -887,7 +816,6 @@ func runSystemRandom(t *testing.T, seed int64) *systemRun {
 	s.register(s.filler)
 	s.job = sr6Job([]string{structs.JobTypeSystem, structs.JobTypeSystem, structs.JobTypeSysBatch}[s.r.Intn(3)], []string{"a", "b", "c"}[:1+s.r.Intn(3)]...)
 	s.job.Datacenters = []string{"dc1", "dc2"}
-	s.job.Meta = map[string]string{"app": "random"}
 	s.extra = rand.New(rand.NewSource(seed + 1<<32))
 	if s.extra.Intn(4) == 0 {
 		s.quota = int64(1000 * (2 + s.extra.Intn(8)))
@@ -942,11 +870,14 @@ func TestSystemSched_Random(t *testing.T) {
 	if v := os.Getenv("NORCA_SCHED_RUNS"); v != "" {
 		runs, _ = strconv.ParseInt(v, 10, 64)
 	}
-	kinds, noted, resumed := map[string][]int64{}, map[string]int{}, 0
+	kinds, noted, refusals, resumed := map[string][]int64{}, map[string]int{}, map[string]int{}, 0
 	for seed := first; seed < first+runs; seed++ {
 		var s *systemRun
 		synctest.Test(t, func(t *testing.T) { s = runSystemRandom(t, seed) })
 		resumed += s.resumed
+		for reason, n := range s.refusals {
+			refusals[reason] += n
+		}
 		for finding := range s.noted {
 			noted[finding]++
 		}
@@ -960,8 +891,10 @@ func TestSystemSched_Random(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("open findings met: %v, evaluations after a wait: %d", noted, resumed)
+	t.Logf("open findings met: %v, evaluations after a wait: %d, refused: %v", noted, resumed, refusals)
 	if runs >= 100 {
+		must.Positive(t, refusals["quota"])
+		must.Positive(t, refusals["neighbour"])
 		must.Positive(t, resumed)
 	}
 	for kind, seeds := range kinds {

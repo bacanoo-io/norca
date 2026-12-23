@@ -31,21 +31,3 @@ func (p *Plan) MarkNode(nodeID string) (rewind func()) {
 		}
 	}
 }
-
-// Fork returns a plan with the same stops, preemptions and placements. What is added to one
-// of the two or withdrawn from it does not change the other. It is for a question that a
-// scheduler asks, not to be submitted: it has no steps, and keeps no quota yet.
-func (p *Plan) Fork() *Plan {
-	fork := func(byNode map[string][]*Allocation) map[string][]*Allocation {
-		out := make(map[string][]*Allocation, len(byNode))
-		for nodeID, allocs := range byNode {
-			out[nodeID] = slices.Clip(allocs)
-		}
-		return out
-	}
-	return &Plan{
-		EvalID: p.EvalID, Priority: p.Priority, Job: p.Job, SnapshotIndex: p.SnapshotIndex,
-		NodeUpdate: fork(p.NodeUpdate), NodeAllocation: fork(p.NodeAllocation), NodePreemptions: fork(p.NodePreemptions),
-		preempted: maps.Clone(p.preempted),
-	}
-}

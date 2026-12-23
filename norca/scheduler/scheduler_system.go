@@ -80,7 +80,7 @@ type SystemScheduler struct {
 	// refusedClasses are the node classes that a group waits for, although the class of a
 	// node has all that it needs (refusedForNow). The stack gives the reason for the first
 	// node of a class only.
-	refusedClasses classesRefusedForNow
+	refusedClasses map[classOfGroup]struct{}
 
 	// blocked is the evaluation that waits for what this one could not place.
 	blocked *structs.Evaluation
@@ -215,7 +215,7 @@ func (s *SystemScheduler) process() (bool, error) {
 	s.filteredMetrics = nil
 	s.waitsFor = nil
 	s.blocked = nil
-	s.refusedClasses = make(classesRefusedForNow)
+	s.refusedClasses = nil
 	s.updateWait = 0
 	s.followUpEvals = nil
 
@@ -225,7 +225,7 @@ func (s *SystemScheduler) process() (bool, error) {
 	// Construct the placement stack
 	s.stack = NewSystemStack(s.sysbatch, s.ctx)
 	if !s.job.Stopped() {
-		s.setJob(s.stack, s.job)
+		s.setJob(s.job)
 	}
 
 	// Compute the target job allocations
@@ -288,7 +288,7 @@ func (s *SystemScheduler) process() (bool, error) {
 
 // setJob updates the stack with the given job and job's node pool scheduler
 // configuration.
-func (s *SystemScheduler) setJob(stack *SystemStack, job *structs.Job) error {
+func (s *SystemScheduler) setJob(job *structs.Job) error {
 	// Fetch node pool and global scheduler configuration to determine how to
 	// configure the scheduler.
 	pool, err := s.state.NodePoolByName(nil, job.NodePool)
@@ -301,8 +301,8 @@ func (s *SystemScheduler) setJob(stack *SystemStack, job *structs.Job) error {
 		return fmt.Errorf("failed to get scheduler configuration: %v", err)
 	}
 
-	stack.SetJob(job)
-	stack.SetSchedulerConfiguration(schedConfig.WithNodePool(pool))
+	s.stack.SetJob(job)
+	s.stack.SetSchedulerConfiguration(schedConfig.WithNodePool(pool))
 	return nil
 }
 
@@ -548,7 +548,6 @@ type nodeWork struct {
 // selection is the answer of the stack for one allocation on its node.
 type selection struct {
 	allocTuple
-	node    *structs.Node
 	option  *RankedNode // nil when the node cannot take the allocation
 	metrics *structs.AllocMetric
 
@@ -560,14 +559,6 @@ type selection struct {
 	// itself. Otherwise, without an option, the node is filtered out: it is not one for the
 	// group. The metrics cannot tell it later, as they become those of the whole group.
 	waits bool
-
-	// update says that the allocation is to replace one of an older version, and maybeOlder
-	// that others of older versions may be what refuses it.
-	update, maybeOlder bool
-
-	// stopped says that the older one is stopped although this one has no place yet, and
-	// held that max_parallel leaves it for a later round.
-	stopped, held bool
 }
 
 // changesNothing returns whether an update leaves its node as it is: the new version has no
@@ -576,37 +567,14 @@ func (sel *selection) changesNothing() bool {
 	return sel.waits || sel.option == nil && sel.Alloc.ServerTerminalStatus()
 }
 
-// keepsOld returns whether the allocation of the older version goes on, because the new one
-// has no place.
-func (sel *selection) keepsOld() bool {
-	return sel.update && !sel.stopped && sel.waits
-}
-
 // classOfGroup is a computed node class for a task group.
 type classOfGroup struct{ group, class string }
-
-// classesRefusedForNow are the classes whose nodes were refused for something that ends
-// without a change of the node.
-type classesRefusedForNow map[classOfGroup]struct{}
-
-// forNow is refusedForNow for the answer of a stack. The stack keeps the answer for a class,
-// and tells the reason only for the first node of it.
-func (c classesRefusedForNow) forNow(metric *structs.AllocMetric, group string, node *structs.Node) bool {
-	class := classOfGroup{group, node.ComputedClass}
-	if refusedForNow(metric) {
-		c[class] = struct{}{}
-		return true
-	}
-	_, ok := c[class]
-	return ok && metric.ConstraintFiltered[filteredByClass] > 0
-}
 
 // computePlacements places the missing allocations, and replaces those of an older version
 // as far as the limits allow (Norca). It returns the answer for each allocation it tried,
 // and the updates that wait, for a later round or for room on their node. An allocation of
 // an older version is stopped only when the new one has its place in the same plan, or when
-// the constraints of the new version leave its node out, or when only allocations of older
-// versions are in the way of the new one (replaceInTheWay).
+// the constraints of the new version leave its node out.
 func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits updateLimits) (selected []selection, waiting []allocTuple) {
 	work := make(map[string]*nodeWork, len(s.nodes))
 	on := func(tuple allocTuple) *nodeWork {
@@ -630,6 +598,7 @@ func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits u
 	selects := newSelectSpans(s.computeTracer)
 	defer selects.end()
 
+	var heldBack []allocTuple // by max_parallel
 	nodes := make([]*structs.Node, 1)
 	for _, node := range s.nodes {
 		w := work[node.ID]
@@ -640,25 +609,18 @@ func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits u
 		s.stack.SetNodes(nodes)
 
 		onNode, held := s.placeOnNode(node, w, limits)
-		waiting = append(waiting, held...)
+		heldBack = append(heldBack, held...)
 		for i := range onNode {
 			sel := &onNode[i]
-			sel.update = i >= len(w.place)
-			sel.maybeOlder = sel.update && sel.waits && !sel.Alloc.TerminalStatus() && (sel.refusedForNow || len(w.update) > 1)
+			s.record(sel, node, &selects)
+			if sel.waits && i >= len(w.place) {
+				waiting = append(waiting, sel.allocTuple)
+			}
 		}
 		selected = append(selected, onNode...)
 	}
-	selected, waiting = s.replaceInTheWay(selected, waiting, limits)
-
-	s.updateWait = limits.wait(waiting)
-	for i := range selected {
-		sel := &selected[i]
-		s.record(sel, &selects)
-		if sel.keepsOld() {
-			waiting = append(waiting, sel.allocTuple)
-		}
-	}
-	return selected, waiting
+	s.updateWait = limits.wait(heldBack)
+	return selected, append(waiting, heldBack...)
 }
 
 // placeOnNode returns the answers for the allocations of one node, the missing ones first,
@@ -745,9 +707,18 @@ func (s *SystemScheduler) stopForUpdate(old allocTuple) {
 // when it does.
 func (s *SystemScheduler) selectOn(node *structs.Node, missing allocTuple) selection {
 	option := s.stack.Select(missing.TaskGroup, &SelectOptions{AllocName: missing.Name})
-	sel := selection{allocTuple: missing, node: node, option: option, metrics: s.ctx.Metrics()}
+	sel := selection{allocTuple: missing, option: option, metrics: s.ctx.Metrics()}
 	if option == nil {
-		sel.refusedForNow = s.refusedClasses.forNow(sel.metrics, missing.TaskGroup.Name, node)
+		class := classOfGroup{missing.TaskGroup.Name, node.ComputedClass}
+		sel.refusedForNow = refusedForNow(sel.metrics)
+		if sel.refusedForNow {
+			if s.refusedClasses == nil {
+				s.refusedClasses = make(map[classOfGroup]struct{})
+			}
+			s.refusedClasses[class] = struct{}{}
+		} else if sel.metrics.ConstraintFiltered[filteredByClass] > 0 {
+			_, sel.refusedForNow = s.refusedClasses[class]
+		}
 		sel.waits = sel.metrics.NodesFiltered == 0 || sel.refusedForNow
 		return sel
 	}
@@ -813,7 +784,7 @@ func (s *SystemScheduler) selectOn(node *structs.Node, missing allocTuple) selec
 }
 
 // record counts the answer for an allocation in what the evaluation reports.
-func (s *SystemScheduler) record(sel *selection, selects *selectSpans) {
+func (s *SystemScheduler) record(sel *selection, node *structs.Node, selects *selectSpans) {
 	tgName := sel.TaskGroup.Name
 	s.queuedAllocs[tgName]++
 	switch {
@@ -855,7 +826,7 @@ func (s *SystemScheduler) record(sel *selection, selects *selectSpans) {
 		}
 		s.failedTGAllocs[tgName] = sel.metrics
 		if s.waitsFor == nil {
-			s.waitsFor = sel.node
+			s.waitsFor = node
 		}
 		selects.failed(tgName)
 	}
