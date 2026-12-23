@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: When a batch allocation finished its work although its node was seen as down, or `max_client_disconnect` was over, the next evaluation of the job stops the replacement. Before, the replacement did the work again.
+
 * scheduler: A batch allocation whose client was disconnected stops when the client is back and its replacement has done the work already. Before, it went on, and the work was done twice.
 
 * scheduler: When a scale up began another deployment of a version that was promoted before, the replacement of a lost allocation of an older version belongs to the deployment that runs. Before, that deployment waited for one allocation too many until its progress deadline.

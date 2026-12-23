@@ -5,7 +5,6 @@ package scheduler
 
 import (
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -16,15 +15,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
-
-// openFinding skips a test that shows a defect that is not fixed.
-// NORCA_REVIEW_RED=1 runs it, to see it fail.
-func openFinding(t *testing.T, id string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skipf("open finding %s", id)
-	}
-}
 
 // Both allocations of the deployment were healthy, and web[1] failed since. As long as the
 // deployment runs, nothing reschedules it. The plan that ends the deployment has to
@@ -59,21 +49,25 @@ func TestReconciler_Review_HealthyCanaryFailedIsRescheduled(t *testing.T) {
 // connection: it finished the work of web[0] before it was back. The replacement would do
 // it once more, so it stops, as it does when max_client_disconnect is not over.
 func TestReconciler_Review_BatchFinishedWhileLost(t *testing.T) {
-	openFinding(t, "SR5-102")
 	ci.Parallel(t)
 	job := rvJob(3)
 	job.Type = structs.JobTypeBatch
 	done := rvAlloc(job, 0, rvStoppedLost(time.Now().Add(-time.Minute)), rvDone)
 	again := rvAlloc(job, 0)
 	rvReplacedBy(done, again)
-	r := rvCase{job: job, allocs: []*structs.Allocation{done, again, rvAlloc(job, 1), rvAlloc(job, 2)}}.run(t)
+	allocs := []*structs.Allocation{done, again, rvAlloc(job, 1), rvAlloc(job, 2)}
+	r := rvCase{job: job, allocs: allocs}.run(t)
 	must.Eq(t, []int{0}, rvStopped(r))
+	must.Eq(t, []int{}, rvPlaced(r))
+
+	// The work stays done.
+	r = rvCase{job: job, allocs: rvApply(job, allocs, r)}.run(t)
+	must.Eq(t, []int{}, rvStopped(r))
 	must.Eq(t, []int{}, rvPlaced(r))
 }
 
 // The same with max_client_disconnect when its time was over before the client came back.
 func TestReconciler_Review_BatchFinishedAfterExpiry(t *testing.T) {
-	openFinding(t, "SR5-102")
 	ci.Parallel(t)
 	job := rvJob(3, rvMaxDisconnect(time.Minute))
 	job.Type = structs.JobTypeBatch

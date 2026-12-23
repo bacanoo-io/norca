@@ -343,14 +343,16 @@ func (a allocSet) filterByFailedUnreplaced() allocSet {
 }
 
 // filterByFinishedAway returns the allocations of a batch job that were replaced while
-// their client was disconnected, and that did their work all the same, and those that
-// were placed for them and are not stopped yet (Norca). When one of these did the work
-// too, it has the place, and nothing is returned for it.
+// their client was disconnected, or as lost, and that did their work all the same, and
+// those that were placed for them and are not stopped yet (Norca). When one of these did
+// the work too, it has the place, and nothing is returned for it.
 func (a allocSet) filterByFinishedAway() (finished, again allocSet) {
 	finished, again = make(allocSet), make(allocSet)
 	for id, alloc := range a {
-		if alloc.ClientStatus != structs.AllocClientStatusComplete || alloc.ServerTerminalStatus() || alloc.NextAllocation == "" ||
-			!alloc.NeedsToReconnect() || !alloc.RanSuccessfully() {
+		away := !alloc.ServerTerminalStatus() && alloc.NeedsToReconnect()
+		lost := alloc.DesiredStatus == structs.AllocDesiredStatusStop && alloc.DesiredDescription == allocLost
+		if alloc.ClientStatus != structs.AllocClientStatusComplete || alloc.NextAllocation == "" ||
+			!away && !lost || !alloc.RanSuccessfully() {
 			continue
 		}
 		chain := replacementChain(alloc, a)
