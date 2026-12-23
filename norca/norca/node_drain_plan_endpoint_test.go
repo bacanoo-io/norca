@@ -147,14 +147,30 @@ func TestNode_DrainPlan_Limits(t *testing.T) {
 	for range maxDrainPlans {
 		srv.drainPlans <- struct{}{}
 	}
+	srv.drainPlanWait = 10 * time.Millisecond
 	_, err = ask(node.ID)
 	must.Eq(t, http.StatusTooManyRequests, code(err))
-	for range maxDrainPlans {
-		<-srv.drainPlans
-	}
+
+	// It waits for its turn for some time.
+	srv.drainPlanWait = time.Minute
+	time.AfterFunc(100*time.Millisecond, func() { <-srv.drainPlans })
 	plan, err := ask(node.ID)
 	must.NoError(t, err)
 	must.Len(t, 2, plan.Unplaced)
+
+	// With too many before it, not at all.
+	srv.drainPlans <- struct{}{}
+	for range maxDrainPlansWaiting {
+		srv.drainPlansWaiting <- struct{}{}
+	}
+	_, err = ask(node.ID)
+	must.Eq(t, http.StatusTooManyRequests, code(err))
+	for range maxDrainPlansWaiting {
+		<-srv.drainPlansWaiting
+	}
+	for range maxDrainPlans {
+		<-srv.drainPlans
+	}
 
 	// Without time it says that it did not look.
 	srv.drainPlanTime = -time.Second
@@ -162,7 +178,7 @@ func TestNode_DrainPlan_Limits(t *testing.T) {
 	must.NoError(t, err)
 	must.SliceEmpty(t, plan.Unplaced)
 	must.Eq(t, 3, plan.Unchecked)
-	must.Zero(t, len(srv.drainPlans))
+	must.Zero(t, len(srv.drainPlans)+len(srv.drainPlansWaiting))
 }
 
 // TestNode_DrainPlan_Follower asks a follower that may answer from its own state.

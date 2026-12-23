@@ -20,6 +20,12 @@ const (
 	// core for as long as it takes.
 	maxDrainPlans = 2
 
+	// maxDrainPlansWaiting is how many requests wait for their turn at a server, and
+	// defaultDrainPlanWait for how long: somebody who asks all the time would keep
+	// the node scaling operator from an answer otherwise.
+	maxDrainPlansWaiting = 8
+	defaultDrainPlanWait = 5 * time.Second
+
 	// defaultDrainPlanTime is after how long a drain plan ends with what it has.
 	defaultDrainPlanTime = 10 * time.Second
 )
@@ -34,8 +40,9 @@ const (
 //
 // The work on other nodes that go gets its places first, but is not named.
 //
-// A server makes a few plans at a time, and refuses more with 429. A plan ends after
-// 10 seconds, and says how many allocations it did not look at.
+// A server makes a few plans at a time. A few more requests wait for their turn, up to
+// 5 seconds, and the others are refused with 429. A plan ends after 10 seconds, and says
+// how many allocations it did not look at.
 func (n *Node) DrainPlan(args *structs.NodeSpecificRequest, reply *structs.NodeDrainPlanResponse) error {
 	authErr := n.srv.Authenticate(n.ctx, args)
 	if done, err := n.srv.forward("Node.DrainPlan", args, args, reply); done {
@@ -58,12 +65,10 @@ func (n *Node) DrainPlan(args *structs.NodeSpecificRequest, reply *structs.NodeD
 		return structs.NewErrRPCCoded(http.StatusBadRequest, "missing node ID")
 	}
 
-	select {
-	case n.srv.drainPlans <- struct{}{}:
-		defer func() { <-n.srv.drainPlans }()
-	default:
+	if !n.srv.beginDrainPlan() {
 		return structs.NewErrRPCCodedf(http.StatusTooManyRequests, "the server makes %d drain plans already, try again later", maxDrainPlans)
 	}
+	defer func() { <-n.srv.drainPlans }()
 
 	snap, err := n.srv.State().Snapshot()
 	if err != nil {
@@ -108,4 +113,29 @@ func (n *Node) DrainPlan(args *structs.NodeSpecificRequest, reply *structs.NodeD
 	}
 	n.srv.setQueryMeta(&reply.QueryMeta)
 	return nil
+}
+
+// beginDrainPlan takes a place in drainPlans, and waits for it in the order of the
+// requests.
+func (s *Server) beginDrainPlan() bool {
+	select {
+	case s.drainPlans <- struct{}{}:
+		return true
+	default:
+	}
+	select {
+	case s.drainPlansWaiting <- struct{}{}:
+		defer func() { <-s.drainPlansWaiting }()
+	default:
+		return false
+	}
+	timer := time.NewTimer(s.drainPlanWait)
+	defer timer.Stop()
+	select {
+	case s.drainPlans <- struct{}{}:
+		return true
+	case <-timer.C:
+	case <-s.shutdownCh:
+	}
+	return false
 }

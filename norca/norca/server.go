@@ -335,9 +335,13 @@ type Server struct {
 	reportBus    reportBusConn
 
 	// drainPlans has an entry for each drain plan this server makes, and
-	// drainPlanTime is how long one may take (Node.DrainPlan).
-	drainPlans    chan struct{}
-	drainPlanTime time.Duration
+	// drainPlansWaiting one for each request that waits for its turn.
+	// drainPlanTime is how long a plan may take, and drainPlanWait how long a
+	// request may wait (Node.DrainPlan).
+	drainPlans        chan struct{}
+	drainPlansWaiting chan struct{}
+	drainPlanTime     time.Duration
+	drainPlanWait     time.Duration
 
 	// secretStore is the Raft storage and HA lock backend of the built-in
 	// secret store (see setupSecretStore).
@@ -542,7 +546,9 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 		aclCache:                aclCache,
 		workersEventCh:          make(chan interface{}, 1),
 		drainPlans:              make(chan struct{}, maxDrainPlans),
+		drainPlansWaiting:       make(chan struct{}, maxDrainPlansWaiting),
 		drainPlanTime:           defaultDrainPlanTime,
+		drainPlanWait:           defaultDrainPlanWait,
 	}
 
 	s.tlsConfig.Store(config.TLSConfig)

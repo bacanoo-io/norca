@@ -52,7 +52,8 @@ type NodeDrainPlanAlloc struct {
 // The work that is still on nodes that drain already, or that leave the load balancers
 // for it, gets its places first.
 //
-// A server makes a few of these answers at a time, and refuses more with a 429.
+// A server makes a few of these answers at a time. More requests wait for some seconds,
+// and are refused with a 429 then.
 func (n *Nodes) DrainPlan(nodeID string, q *QueryOptions) (*NodeDrainPlan, *QueryMeta, error) {
 	var resp NodeDrainPlan
 	qm, err := n.client.query("/v1/node/"+url.PathEscape(nodeID)+"/drain/plan", &resp, q)
