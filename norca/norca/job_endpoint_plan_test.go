@@ -13,6 +13,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
 	"github.com/bacanoo-io/norca/norca/testutil"
 )
 
@@ -82,6 +83,41 @@ func (r *planRun) plan(change func(*structs.TaskGroup)) (structs.DesiredUpdates,
 		}
 	}
 	return *resp.Annotations.DesiredTGUpdates["web"], marks
+}
+
+// job plan marks a changed task with what the run then does, and its numbers say the same.
+func TestJobEndpoint_Plan_MarksWhatTheRunDoes(t *testing.T) {
+	ci.Parallel(t)
+	r := newPlanRun(t, 2, func(job *structs.Job) { job.TaskGroups[0].Update = nil })
+	inPlace, destroy := structs.DesiredUpdates{InPlaceUpdate: 2}, structs.DesiredUpdates{DestructiveUpdate: 2}
+
+	for name, tc := range map[string]struct {
+		change func(*structs.TaskGroup)
+		want   structs.DesiredUpdates
+		mark   string
+	}{
+		"kill_signal":                  {func(tg *structs.TaskGroup) { tg.Tasks[0].KillSignal = "SIGINT" }, inPlace, scheduler.AnnotationForcesInplaceUpdate},
+		"kill_signal that no node has": {func(tg *structs.TaskGroup) { tg.Tasks[0].KillSignal = "SIGUSR1" }, destroy, scheduler.AnnotationForcesDestructiveUpdate},
+		"kill_timeout":                 {func(tg *structs.TaskGroup) { tg.Tasks[0].KillTimeout++ }, inPlace, scheduler.AnnotationForcesInplaceUpdate},
+		"restart": {func(tg *structs.TaskGroup) {
+			tg.Tasks[0].RestartPolicy = tg.RestartPolicy.Copy()
+			tg.Tasks[0].RestartPolicy.Attempts++
+		}, inPlace, scheduler.AnnotationForcesInplaceUpdate},
+		"affinity": {func(tg *structs.TaskGroup) {
+			tg.Tasks[0].Affinities = []*structs.Affinity{{LTarget: "${meta.a}", RTarget: "b", Operand: "=", Weight: 10}}
+		}, inPlace, scheduler.AnnotationForcesInplaceUpdate},
+		"lifecycle": {func(tg *structs.TaskGroup) {
+			more := tg.Tasks[0].Copy()
+			more.Name = "first"
+			more.Lifecycle = &structs.TaskLifecycleConfig{Hook: structs.TaskLifecycleHookPrestart}
+			tg.Tasks = append(tg.Tasks, more)
+		}, destroy, scheduler.AnnotationForcesDestructiveUpdate},
+		"env": {func(tg *structs.TaskGroup) { tg.Tasks[0].Env = map[string]string{"a": "b"} }, destroy, scheduler.AnnotationForcesDestructiveUpdate},
+	} {
+		got, marks := r.plan(tc.change)
+		must.Eq(t, tc.want, got, must.Sprint(name))
+		must.Eq(t, []string{tc.mark}, marks, must.Sprint(name))
+	}
 }
 
 // job plan treats the allocation of a disconnected client as the scheduler does: it may come

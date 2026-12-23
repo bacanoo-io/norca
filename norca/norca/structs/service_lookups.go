@@ -145,6 +145,15 @@ func serviceLookupDiff(old, new *ServiceLookup, contextual bool) *ObjectDiff {
 	}
 
 	diff.Fields = fieldDiffs(oldPrimitiveFlat, newPrimitiveFlat, contextual)
+	if old == nil {
+		old = &ServiceLookup{}
+	}
+	if new == nil {
+		new = &ServiceLookup{}
+	}
+	if dDiff := listDiff(old.Datacenters, new.Datacenters, "Datacenters", contextual); dDiff != nil {
+		diff.Objects = append(diff.Objects, dDiff)
+	}
 	return diff
 }
 

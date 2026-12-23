@@ -2224,7 +2224,7 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 			return fmt.Errorf("failed to create job diff: %v", err)
 		}
 
-		if err := scheduler.Annotate(jobDiff, annotations); err != nil {
+		if err := scheduler.Annotate(jobDiff, annotations, oldJob, args.Job); err != nil {
 			return fmt.Errorf("failed to annotate job diff: %v", err)
 		}
 		reply.Diff = jobDiff

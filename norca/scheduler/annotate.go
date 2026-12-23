@@ -40,14 +40,18 @@ const (
 // * Task changes will be annotated with:
 //   - forces create/destroy update
 //   - forces in-place update
-func Annotate(diff *structs.JobDiff, annotations *structs.PlanAnnotations) error {
+//
+// The jobs are the two versions of the diff (Norca). A change of a task is marked by what
+// happens to its allocation: the tasks of a group restart together, so a task whose own
+// change needs no restart is marked as the others are.
+func Annotate(diff *structs.JobDiff, annotations *structs.PlanAnnotations, before, after *structs.Job) error {
 	tgDiffs := diff.TaskGroups
 	if len(tgDiffs) == 0 {
 		return nil
 	}
 
 	for _, tgDiff := range tgDiffs {
-		if err := annotateTaskGroup(tgDiff, annotations); err != nil {
+		if err := annotateTaskGroup(tgDiff, annotations, groupRestarts(annotations, before, after, tgDiff.Name)); err != nil {
 			return err
 		}
 	}
@@ -55,8 +59,25 @@ func Annotate(diff *structs.JobDiff, annotations *structs.PlanAnnotations) error
 	return nil
 }
 
-// annotateTaskGroup takes a task group diff and annotates it.
-func annotateTaskGroup(diff *structs.TaskGroupDiff, annotations *structs.PlanAnnotations) error {
+// groupRestarts returns whether the change of the job replaces allocations of the group. The
+// comparison of the scheduler decides, and the plan it made: an allocation is replaced too
+// when its node does not fit the new version (Norca).
+func groupRestarts(annotations *structs.PlanAnnotations, before, after *structs.Job, group string) bool {
+	if annotations != nil {
+		// A deployment places canaries only for allocations that it will replace
+		if u := annotations.DesiredTGUpdates[group]; u != nil && u.DestructiveUpdate+u.Canary > 0 {
+			return true
+		}
+	}
+	if before == nil || after == nil || before.LookupTaskGroup(group) == nil || after.LookupTaskGroup(group) == nil {
+		return false
+	}
+	return tasksUpdated(after, before, group).modified
+}
+
+// annotateTaskGroup takes a task group diff and annotates it. restarts is whether the
+// allocations of the group are replaced.
+func annotateTaskGroup(diff *structs.TaskGroupDiff, annotations *structs.PlanAnnotations, restarts bool) error {
 	// Annotate the updates
 	if annotations != nil {
 		tg, ok := annotations.DesiredTGUpdates[diff.Name]
@@ -101,7 +122,7 @@ func annotateTaskGroup(diff *structs.TaskGroupDiff, annotations *structs.PlanAnn
 	}
 
 	for _, taskDiff := range taskDiffs {
-		annotateTask(taskDiff, diff)
+		annotateTask(taskDiff, diff, restarts)
 	}
 
 	return nil
@@ -151,8 +172,8 @@ func annotateCountChange(diff *structs.TaskGroupDiff) error {
 	return nil
 }
 
-// annotateCountChange takes a task diff and annotates it.
-func annotateTask(diff *structs.TaskDiff, parent *structs.TaskGroupDiff) {
+// annotateTask takes a task diff and annotates it.
+func annotateTask(diff *structs.TaskDiff, parent *structs.TaskGroupDiff, restarts bool) {
 	if diff.Type == structs.DiffTypeNone {
 		return
 	}
@@ -168,47 +189,7 @@ func annotateTask(diff *structs.TaskDiff, parent *structs.TaskGroupDiff) {
 		}
 	}
 
-	// All changes to primitive fields result in a destructive update except
-	// KillTimeout
-	destructive := false
-FieldsLoop:
-	for _, fDiff := range diff.Fields {
-		switch fDiff.Name {
-		case "KillTimeout":
-			continue
-		default:
-			destructive = true
-			break FieldsLoop
-		}
-	}
-
-	// Object changes that can be done in-place are log configs, services,
-	// constraints.
-
-	if !destructive {
-	ObjectsLoop:
-		for _, oDiff := range diff.Objects {
-			switch oDiff.Name {
-			case "Service", "Constraint":
-				continue
-			case "LogConfig":
-				for _, fDiff := range oDiff.Fields {
-					switch fDiff.Name {
-					// force a destructive update if logger was enabled or disabled
-					case "Disabled":
-						destructive = true
-						break ObjectsLoop
-					}
-				}
-				continue
-			default:
-				destructive = true
-				break ObjectsLoop
-			}
-		}
-	}
-
-	if destructive {
+	if restarts {
 		diff.Annotations = append(diff.Annotations, AnnotationForcesDestructiveUpdate)
 	} else {
 		diff.Annotations = append(diff.Annotations, AnnotationForcesInplaceUpdate)

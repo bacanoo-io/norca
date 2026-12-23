@@ -242,7 +242,6 @@ func TestTasksUpdated_EveryField(t *testing.T) {
 // time, is annotated as tasksUpdated decides.
 func TestAnnotate_AgreesWithTasksUpdated(t *testing.T) {
 	ci.Parallel(t)
-	openSR6(t, "SR6-013")
 	a, b := filledJob(), filledJob()
 	a.Datacenters, b.Datacenters = []string{"dc1"}, []string{"dc1"}
 	var wrong []string
@@ -253,7 +252,7 @@ func TestAnnotate_AgreesWithTasksUpdated(t *testing.T) {
 		}
 		diff, err := a.Diff(b, false)
 		must.NoError(t, err)
-		must.NoError(t, Annotate(diff, nil))
+		must.NoError(t, Annotate(diff, nil, a, b))
 		does := tasksUpdated(b, a, "value").modified
 		if len(diff.TaskGroups) == 0 || diff.TaskGroups[0].Type == structs.DiffTypeNone {
 			if does {
@@ -434,4 +433,52 @@ func TestServiceSched_DeviceAffinityForNextPlacement(t *testing.T) {
 	c.evaluate(last, structs.EvalTriggerJobRegister, false)
 	must.MapLen(t, 1, c.live(job))
 	must.MapContainsKey(t, c.live(job), nodes["large"].ID)
+}
+
+// notShown are the fields that are left out of a diff, with the reason.
+var notShown = map[string]string{
+	".Update.Stagger":          "the block of the job, which its groups have a copy of",
+	".Scaling.ID":              "set by the servers",
+	".Scaling.Type":            "set by the servers",
+	".Scaling.CreateIndex":     "set by the servers",
+	".Scaling.ModifyIndex":     "set by the servers",
+	".Tasks[].ScalingPolicies": "not in use, a scaling block belongs to a group",
+}
+
+// job plan shows each change of a task group: every field of it, found by reflection, is in
+// the diff of two jobs.
+func TestJobDiff_EveryField(t *testing.T) {
+	ci.Parallel(t)
+	a, b := filledJob(), filledJob()
+	a.Datacenters, b.Datacenters = []string{"dc1"}, []string{"dc1"}
+	eachChange(reflect.ValueOf(b.TaskGroups[0]).Elem(), "", func(path string) {
+		if path == ".Name" || path == ".Tasks[].Name" || strings.HasSuffix(path, "[] removed") {
+			return // another group or task, or a list with nil in it
+		}
+		for _, contextual := range []bool{false, true} {
+			diff, err := a.Diff(b, contextual)
+			must.NoError(t, err)
+			if !shown(diff) && longestPrefix(notShown, path) == "" {
+				t.Errorf("%s: the diff does not show it (contextual %v)", path, contextual)
+			}
+		}
+	})
+}
+
+// shown returns whether a diff has a changed field or object of a group.
+func shown(diff *structs.JobDiff) bool {
+	var object func(*structs.ObjectDiff) bool
+	field := func(f *structs.FieldDiff) bool { return f.Type != structs.DiffTypeNone }
+	object = func(o *structs.ObjectDiff) bool {
+		if len(o.Fields)+len(o.Objects) == 0 {
+			return o.Type == structs.DiffTypeAdded || o.Type == structs.DiffTypeDeleted // it has no fields
+		}
+		return slices.ContainsFunc(o.Fields, field) || slices.ContainsFunc(o.Objects, object)
+	}
+	return slices.ContainsFunc(diff.TaskGroups, func(tg *structs.TaskGroupDiff) bool {
+		return slices.ContainsFunc(tg.Fields, field) || slices.ContainsFunc(tg.Objects, object) ||
+			slices.ContainsFunc(tg.Tasks, func(task *structs.TaskDiff) bool {
+				return slices.ContainsFunc(task.Fields, field) || slices.ContainsFunc(task.Objects, object)
+			})
+	})
 }

@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/shoenig/test/must"
 )
 
 func TestAnnotateTaskGroup_Updates(t *testing.T) {
@@ -47,7 +49,7 @@ func TestAnnotateTaskGroup_Updates(t *testing.T) {
 		},
 	}
 
-	if err := annotateTaskGroup(tgDiff, annotations); err != nil {
+	if err := annotateTaskGroup(tgDiff, annotations, false); err != nil {
 		t.Fatalf("annotateTaskGroup(%#v, %#v) failed: %#v", tgDiff, annotations, err)
 	}
 
@@ -116,7 +118,7 @@ func TestAnnotateTask_NonEdited(t *testing.T) {
 	tgd := &structs.TaskGroupDiff{Type: structs.DiffTypeNone}
 	td := &structs.TaskDiff{Type: structs.DiffTypeNone}
 	tdOrig := &structs.TaskDiff{Type: structs.DiffTypeNone}
-	annotateTask(td, tgd)
+	annotateTask(td, tgd, true)
 	if !reflect.DeepEqual(tdOrig, td) {
 		t.Fatalf("annotateTask(%#v) should not have caused any annotation: %#v", tdOrig, td)
 	}
@@ -124,346 +126,100 @@ func TestAnnotateTask_NonEdited(t *testing.T) {
 
 func TestAnnotateTask(t *testing.T) {
 	ci.Parallel(t)
-
-	cases := []struct {
-		Diff    *structs.TaskDiff
-		Parent  *structs.TaskGroupDiff
-		Desired string
+	for _, tc := range []struct {
+		group, task structs.DiffType
+		restarts    bool
+		want        string
 	}{
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeEdited,
-				Fields: []*structs.FieldDiff{
-					{
-						Type: structs.DiffTypeEdited,
-						Name: "Driver",
-						Old:  "docker",
-						New:  "exec",
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeEdited},
-			Desired: AnnotationForcesDestructiveUpdate,
-		},
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeEdited,
-				Fields: []*structs.FieldDiff{
-					{
-						Type: structs.DiffTypeEdited,
-						Name: "User",
-						Old:  "alice",
-						New:  "bob",
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeEdited},
-			Desired: AnnotationForcesDestructiveUpdate,
-		},
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeEdited,
-				Fields: []*structs.FieldDiff{
-					{
-						Type: structs.DiffTypeAdded,
-						Name: "Env[foo]",
-						Old:  "foo",
-						New:  "bar",
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeEdited},
-			Desired: AnnotationForcesDestructiveUpdate,
-		},
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeEdited,
-				Fields: []*structs.FieldDiff{
-					{
-						Type: structs.DiffTypeAdded,
-						Name: "Meta[foo]",
-						Old:  "foo",
-						New:  "bar",
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeEdited},
-			Desired: AnnotationForcesDestructiveUpdate,
-		},
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeEdited,
-				Objects: []*structs.ObjectDiff{
-					{
-						Type: structs.DiffTypeAdded,
-						Name: "Artifact",
-						Fields: []*structs.FieldDiff{
-							{
-								Type: structs.DiffTypeAdded,
-								Name: "GetterOptions[bam]",
-								Old:  "",
-								New:  "baz",
-							},
-							{
-								Type: structs.DiffTypeAdded,
-								Name: "GetterSource",
-								Old:  "",
-								New:  "bam",
-							},
-							{
-								Type: structs.DiffTypeAdded,
-								Name: "RelativeDest",
-								Old:  "",
-								New:  "bam",
-							},
-						},
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeEdited},
-			Desired: AnnotationForcesDestructiveUpdate,
-		},
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeEdited,
-				Objects: []*structs.ObjectDiff{
-					{
-						Type: structs.DiffTypeEdited,
-						Name: "Resources",
-						Fields: []*structs.FieldDiff{
-							{
-								Type: structs.DiffTypeEdited,
-								Name: "CPU",
-								Old:  "100",
-								New:  "200",
-							},
-							{
-								Type: structs.DiffTypeEdited,
-								Name: "DiskMB",
-								Old:  "100",
-								New:  "200",
-							},
-							{
-								Type: structs.DiffTypeEdited,
-								Name: "MemoryMB",
-								Old:  "100",
-								New:  "200",
-							},
-						},
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeEdited},
-			Desired: AnnotationForcesDestructiveUpdate,
-		},
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeEdited,
-				Objects: []*structs.ObjectDiff{
-					{
-						Type: structs.DiffTypeEdited,
-						Name: "Config",
-						Fields: []*structs.FieldDiff{
-							{
-								Type: structs.DiffTypeEdited,
-								Name: "bam[1]",
-								Old:  "b",
-								New:  "c",
-							},
-						},
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeEdited},
-			Desired: AnnotationForcesDestructiveUpdate,
-		},
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeEdited,
-				Objects: []*structs.ObjectDiff{
-					{
-						Type: structs.DiffTypeAdded,
-						Name: "Constraint",
-						Fields: []*structs.FieldDiff{
-							{
-								Type: structs.DiffTypeAdded,
-								Name: "LTarget",
-								Old:  "",
-								New:  "baz",
-							},
-							{
-								Type: structs.DiffTypeAdded,
-								Name: "Operand",
-								Old:  "",
-								New:  "baz",
-							},
-							{
-								Type: structs.DiffTypeAdded,
-								Name: "RTarget",
-								Old:  "",
-								New:  "baz",
-							},
-						},
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeEdited},
-			Desired: AnnotationForcesInplaceUpdate,
-		},
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeEdited,
-				Objects: []*structs.ObjectDiff{
-					{
-						Type: structs.DiffTypeAdded,
-						Name: "LogConfig",
-						Fields: []*structs.FieldDiff{
-							{
-								Type: structs.DiffTypeAdded,
-								Name: "MaxFileSizeMB",
-								Old:  "",
-								New:  "10",
-							},
-							{
-								Type: structs.DiffTypeAdded,
-								Name: "MaxFiles",
-								Old:  "",
-								New:  "1",
-							},
-						},
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeEdited},
-			Desired: AnnotationForcesInplaceUpdate,
-		},
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeEdited,
-				Objects: []*structs.ObjectDiff{
-					{
-						Type: structs.DiffTypeAdded,
-						Name: "LogConfig",
-						Fields: []*structs.FieldDiff{
-							{
-								Type: structs.DiffTypeAdded,
-								Name: "Disabled",
-								Old:  "true",
-								New:  "false",
-							},
-						},
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeEdited},
-			Desired: AnnotationForcesDestructiveUpdate,
-		},
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeEdited,
-				Objects: []*structs.ObjectDiff{
-					{
-						Type: structs.DiffTypeEdited,
-						Name: "Service",
-						Fields: []*structs.FieldDiff{
-							{
-								Type: structs.DiffTypeEdited,
-								Name: "PortLabel",
-								Old:  "baz",
-								New:  "baz2",
-							},
-						},
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeEdited},
-			Desired: AnnotationForcesInplaceUpdate,
-		},
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeEdited,
-				Fields: []*structs.FieldDiff{
-					{
-						Type: structs.DiffTypeEdited,
-						Name: "KillTimeout",
-						Old:  "200",
-						New:  "2000000",
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeEdited},
-			Desired: AnnotationForcesInplaceUpdate,
-		},
-		// Task deleted new parent
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeDeleted,
-				Fields: []*structs.FieldDiff{
-					{
-						Type: structs.DiffTypeAdded,
-						Name: "Driver",
-						Old:  "",
-						New:  "exec",
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeAdded},
-			Desired: AnnotationForcesDestroy,
-		},
-		// Task Added new parent
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeAdded,
-				Fields: []*structs.FieldDiff{
-					{
-						Type: structs.DiffTypeAdded,
-						Name: "Driver",
-						Old:  "",
-						New:  "exec",
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeAdded},
-			Desired: AnnotationForcesCreate,
-		},
-		// Task deleted existing parent
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeDeleted,
-				Fields: []*structs.FieldDiff{
-					{
-						Type: structs.DiffTypeAdded,
-						Name: "Driver",
-						Old:  "",
-						New:  "exec",
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeEdited},
-			Desired: AnnotationForcesDestructiveUpdate,
-		},
-		// Task Added existing parent
-		{
-			Diff: &structs.TaskDiff{
-				Type: structs.DiffTypeAdded,
-				Fields: []*structs.FieldDiff{
-					{
-						Type: structs.DiffTypeAdded,
-						Name: "Driver",
-						Old:  "",
-						New:  "exec",
-					},
-				},
-			},
-			Parent:  &structs.TaskGroupDiff{Type: structs.DiffTypeEdited},
-			Desired: AnnotationForcesDestructiveUpdate,
-		},
+		{structs.DiffTypeAdded, structs.DiffTypeAdded, false, AnnotationForcesCreate},
+		{structs.DiffTypeDeleted, structs.DiffTypeDeleted, false, AnnotationForcesDestroy},
+		{structs.DiffTypeEdited, structs.DiffTypeEdited, false, AnnotationForcesInplaceUpdate},
+		{structs.DiffTypeEdited, structs.DiffTypeEdited, true, AnnotationForcesDestructiveUpdate},
+		{structs.DiffTypeEdited, structs.DiffTypeAdded, true, AnnotationForcesDestructiveUpdate},
+		{structs.DiffTypeEdited, structs.DiffTypeDeleted, true, AnnotationForcesDestructiveUpdate},
+	} {
+		diff := &structs.TaskDiff{Type: tc.task}
+		annotateTask(diff, &structs.TaskGroupDiff{Type: tc.group}, tc.restarts)
+		must.Eq(t, []string{tc.want}, diff.Annotations, must.Sprintf("%+v", tc))
 	}
+}
 
-	for i, c := range cases {
-		annotateTask(c.Diff, c.Parent)
-		if len(c.Diff.Annotations) != 1 || c.Diff.Annotations[0] != c.Desired {
-			t.Fatalf("case %d not properly annotated; got %s, want %s", i+1, c.Diff.Annotations[0], c.Desired)
+// The mark of a changed task says what happens to its allocation, whichever change does it.
+func TestAnnotate_Group(t *testing.T) {
+	ci.Parallel(t)
+	before := mock.Job()
+	tg := before.TaskGroups[0]
+	second := tg.Tasks[0].Copy()
+	second.Name = "second"
+	tg.Tasks = append(tg.Tasks, second)
+	constraint := func(tg *structs.TaskGroup) {
+		tg.Tasks[1].Constraints = []*structs.Constraint{{LTarget: "${meta.a}", RTarget: "b", Operand: "="}}
+	}
+	inPlace, destroy := []string{AnnotationForcesInplaceUpdate}, []string{AnnotationForcesDestructiveUpdate}
+
+	for name, tc := range map[string]struct {
+		change  func(*structs.TaskGroup)
+		updates structs.DesiredUpdates
+		marks   [2][]string // of the first and the second task
+	}{
+		"in place":                              {constraint, structs.DesiredUpdates{InPlaceUpdate: 2}, [2][]string{nil, inPlace}},
+		"the node does not fit":                 {constraint, structs.DesiredUpdates{InPlaceUpdate: 1, DestructiveUpdate: 1}, [2][]string{nil, destroy}},
+		"canaries for a node that does not fit": {constraint, structs.DesiredUpdates{Canary: 1, Ignore: 2}, [2][]string{nil, destroy}},
+		"another task restarts": {func(tg *structs.TaskGroup) {
+			constraint(tg)
+			tg.Tasks[0].User = "bob"
+		}, structs.DesiredUpdates{}, [2][]string{destroy, destroy}},
+		"the group restarts": {func(tg *structs.TaskGroup) {
+			constraint(tg)
+			tg.EphemeralDisk.SizeMB++
+		}, structs.DesiredUpdates{}, [2][]string{nil, destroy}},
+		"a task more": {func(tg *structs.TaskGroup) {
+			constraint(tg)
+			tg.Tasks[0].Name = "third"
+		}, structs.DesiredUpdates{}, [2][]string{nil, destroy}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			after := before.Copy()
+			tc.change(after.TaskGroups[0])
+			diff, err := before.Diff(after, true)
+			must.NoError(t, err)
+			must.NoError(t, Annotate(diff, &structs.PlanAnnotations{
+				DesiredTGUpdates: map[string]*structs.DesiredUpdates{"web": &tc.updates},
+			}, before, after))
+			for _, task := range diff.TaskGroups[0].Tasks {
+				switch task.Name {
+				case "web":
+					if task.Type != structs.DiffTypeDeleted {
+						must.Eq(t, tc.marks[0], task.Annotations)
+					}
+				case "second":
+					must.Eq(t, tc.marks[1], task.Annotations)
+				default:
+					must.Eq(t, destroy, task.Annotations)
+				}
+			}
+		})
+	}
+}
+
+// A job plan of a new job, of a new group and of a removed one has no two versions to compare.
+func TestAnnotate_NewAndRemoved(t *testing.T) {
+	ci.Parallel(t)
+	job, other := mock.Job(), mock.Job()
+	other.ID, other.TaskGroups[0].Name = job.ID, "other"
+	for name, tc := range map[string]struct {
+		before, after *structs.Job
+		want          map[string]string
+	}{
+		"new job":   {nil, job, map[string]string{"web": AnnotationForcesCreate}},
+		"new group": {other, job, map[string]string{"web": AnnotationForcesCreate, "other": AnnotationForcesDestroy}},
+	} {
+		diff, err := tc.before.Diff(tc.after, true)
+		must.NoError(t, err)
+		must.NoError(t, Annotate(diff, nil, tc.before, tc.after))
+		must.Len(t, len(tc.want), diff.TaskGroups)
+		for _, tg := range diff.TaskGroups {
+			must.Eq(t, []string{tc.want[tg.Name]}, tg.Tasks[0].Annotations, must.Sprint(name))
 		}
 	}
 }

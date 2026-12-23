@@ -5,8 +5,10 @@
 package structs
 
 import (
+	"fmt"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -3363,6 +3365,13 @@ func TestTaskGroupDiff(t *testing.T) {
 									},
 								},
 								Objects: []*ObjectDiff{
+									{
+										Type: DiffTypeDeleted,
+										Name: "Args",
+										Fields: []*FieldDiff{
+											{Type: DiffTypeDeleted, Name: "Args[0]", Old: "foo", New: ""},
+										},
+									},
 									{
 										Type: DiffTypeAdded,
 										Name: "Header",
@@ -6833,6 +6842,15 @@ func TestTaskDiff(t *testing.T) {
 										New:  "http",
 									},
 								},
+								Objects: []*ObjectDiff{
+									{
+										Type: DiffTypeAdded,
+										Name: "Args",
+										Fields: []*FieldDiff{
+											{Type: DiffTypeAdded, Name: "Args[0]", Old: "", New: "foo"},
+										},
+									},
+								},
 							},
 							{
 								Type: DiffTypeDeleted,
@@ -6918,6 +6936,13 @@ func TestTaskDiff(t *testing.T) {
 									},
 								},
 								Objects: []*ObjectDiff{
+									{
+										Type: DiffTypeDeleted,
+										Name: "Args",
+										Fields: []*FieldDiff{
+											{Type: DiffTypeDeleted, Name: "Args[0]", Old: "foo", New: ""},
+										},
+									},
 									{
 										Type: DiffTypeDeleted,
 										Name: "Header",
@@ -9279,4 +9304,65 @@ func TestRequestedDeviceDiff_MixedModels(t *testing.T) {
 		Old:  "false",
 		New:  "true",
 	}}, diff.Fields)
+}
+
+// The blocks of a task that say when and how it runs, and the spreads, are in the diff.
+func TestDiff_BlocksOfAPlan(t *testing.T) {
+	ci.Parallel(t)
+	before := &TaskGroup{Name: "web", Spreads: []*Spread{
+		{Attribute: "${node.datacenter}", Weight: 50, SpreadTarget: []*SpreadTarget{{Value: "dc1", Percent: 70}}},
+		{Attribute: "${meta.rack}", Weight: 50},
+	}, Tasks: []*Task{{
+		Name:          "server",
+		RestartPolicy: &RestartPolicy{Attempts: 1, Mode: RestartPolicyModeFail},
+		VolumeMounts:  []*VolumeMount{{Volume: "data", Destination: "/data"}},
+		Resources: &Resources{Devices: ResourceDevices{{Name: "gpu", Count: 1, Affinities: Affinities{
+			{LTarget: "${device.model}", RTarget: "a", Operand: "=", Weight: 10},
+		}}}},
+	}}}
+	same, err := before.Diff(before.Copy(), true)
+	must.NoError(t, err)
+	must.Eq(t, DiffTypeNone, same.Type)
+	must.SliceEmpty(t, same.Objects)
+	must.SliceEmpty(t, same.Tasks[0].Objects)
+
+	after := before.Copy()
+	after.Spreads[0].SpreadTarget[0].Percent = 80
+	after.Spreads[1].Weight = 20
+	task := after.Tasks[0]
+	task.RestartPolicy = &RestartPolicy{Attempts: 3, Mode: RestartPolicyModeFail}
+	task.Lifecycle = &TaskLifecycleConfig{Hook: TaskLifecycleHookPrestart}
+	task.VolumeMounts[0].ReadOnly = true
+	task.Resources.Devices[0].Affinities[0].Weight = 20
+
+	diff, err := before.Diff(after, false)
+	must.NoError(t, err)
+	must.Eq(t, []string{
+		"Spread Edited: Weight 50 to 20",
+		"Spread Edited: Attribute ${node.datacenter} to ${node.datacenter}, Weight 50 to 50, " +
+			"[Target Added: Percent  to 80, Value  to dc1], [Target Deleted: Percent 70 to , Value dc1 to ]",
+	}, diffLines(diff.Objects))
+	must.Eq(t, []string{
+		"Resources Edited: [Device Edited: [Affinity Added: LTarget  to ${device.model}, Operand  to =, RTarget  to a, Weight  to 20], " +
+			"[Affinity Deleted: LTarget ${device.model} to , Operand = to , RTarget a to , Weight 10 to ]]",
+		"RestartPolicy Edited: Attempts 1 to 3",
+		"Lifecycle Added: Hook  to prestart, Sidecar  to false",
+		"VolumeMount Added: Destination  to /data, ReadOnly  to true, Volume  to data",
+		"VolumeMount Deleted: Destination /data to , ReadOnly false to , Volume data to ",
+	}, diffLines(diff.Tasks[0].Objects))
+}
+
+// diffLines returns a line for each object of a diff.
+func diffLines(objects []*ObjectDiff) (lines []string) {
+	for _, o := range objects {
+		var parts []string
+		for _, f := range o.Fields {
+			parts = append(parts, fmt.Sprintf("%s %s to %s", f.Name, f.Old, f.New))
+		}
+		for _, line := range diffLines(o.Objects) {
+			parts = append(parts, "["+line+"]")
+		}
+		lines = append(lines, fmt.Sprintf("%s %s: %s", o.Name, o.Type, strings.Join(parts, ", ")))
+	}
+	return lines
 }

@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper/flatmap"
 	"github.com/mitchellh/hashstructure"
@@ -128,6 +130,9 @@ func (j *Job) Diff(other *Job, contextual bool) (*JobDiff, error) {
 	if affinitiesDiff != nil {
 		diff.Objects = append(diff.Objects, affinitiesDiff...)
 	}
+
+	// Spread diffs (Norca)
+	diff.Objects = append(diff.Objects, spreadDiffs(j.Spreads, other.Spreads, contextual)...)
 
 	// Task groups diff
 	tgs, err := taskGroupDiffs(j.TaskGroups, other.TaskGroups, contextual)
@@ -314,6 +319,9 @@ func (tg *TaskGroup) Diff(other *TaskGroup, contextual bool) (*TaskGroupDiff, er
 	if affinitiesDiff != nil {
 		diff.Objects = append(diff.Objects, affinitiesDiff...)
 	}
+
+	// Spread diffs (Norca)
+	diff.Objects = append(diff.Objects, spreadDiffs(tg.Spreads, other.Spreads, contextual)...)
 
 	// Colocate and separate (cross-job affinity) diffs
 	diff.Objects = append(diff.Objects, primitiveObjectSetDiff(
@@ -603,6 +611,22 @@ func (t *Task) Diff(other *Task, contextual bool) (*TaskDiff, error) {
 		diff.Objects = append(diff.Objects, aDiffs...)
 	}
 
+	// The blocks that say when and how the task runs (Norca)
+	for _, block := range []struct {
+		name     string
+		old, new any
+	}{
+		{"RestartPolicy", t.RestartPolicy, other.RestartPolicy},
+		{"Lifecycle", t.Lifecycle, other.Lifecycle},
+		{"CSIPluginConfig", t.CSIPluginConfig, other.CSIPluginConfig},
+	} {
+		if bDiff := primitiveObjectDiff(block.old, block.new, nil, block.name, contextual); bDiff != nil {
+			diff.Objects = append(diff.Objects, bDiff)
+		}
+	}
+	diff.Objects = append(diff.Objects, primitiveObjectSetDiff(
+		interfaceSlice(t.VolumeMounts), interfaceSlice(other.VolumeMounts), nil, "VolumeMount", contextual)...)
+
 	// service_lookup diffs (Norca)
 	if lDiffs := serviceLookupDiffs(t.ServiceLookups, other.ServiceLookups, contextual); lDiffs != nil {
 		diff.Objects = append(diff.Objects, lDiffs...)
@@ -673,6 +697,50 @@ type TaskDiffs []*TaskDiff
 func (t TaskDiffs) Len() int           { return len(t) }
 func (t TaskDiffs) Swap(i, j int)      { t[i], t[j] = t[j], t[i] }
 func (t TaskDiffs) Less(i, j int) bool { return t[i].Name < t[j].Name }
+
+// spreadDiffs returns the diffs of the spread blocks (Norca). Two of the same attribute are
+// compared, the first with the first.
+func spreadDiffs(old, new []*Spread, contextual bool) []*ObjectDiff {
+	pairs := make(map[string]*[2]*Spread)
+	var keys []string
+	for side, spreads := range [][]*Spread{old, new} {
+		seen := make(map[string]int, len(spreads))
+		for _, spread := range spreads {
+			key := fmt.Sprintf("%s %d", spread.Attribute, seen[spread.Attribute])
+			seen[spread.Attribute]++
+			if pairs[key] == nil {
+				pairs[key] = &[2]*Spread{}
+				keys = append(keys, key)
+			}
+			pairs[key][side] = spread
+		}
+	}
+
+	var diffs []*ObjectDiff
+	for _, key := range keys {
+		var targets [2][]*SpreadTarget
+		for side, spread := range pairs[key] {
+			if spread != nil {
+				targets[side] = spread.SpreadTarget
+			}
+		}
+		filter := []string{"str"}
+		diff := primitiveObjectDiff(pairs[key][0], pairs[key][1], filter, "Spread", contextual)
+		tDiffs := primitiveObjectSetDiff(interfaceSlice(targets[0]), interfaceSlice(targets[1]), filter, "Target", contextual)
+		if diff == nil {
+			if len(tDiffs) == 0 {
+				continue
+			}
+			diff = &ObjectDiff{Type: DiffTypeEdited, Name: "Spread"}
+			flat := flatmap.Flatten(pairs[key][1], filter, true)
+			diff.Fields = fieldDiffs(flat, flat, true) // which one it is
+		}
+		diff.Objects = tDiffs
+		diffs = append(diffs, diff)
+	}
+	sort.Sort(ObjectDiffs(diffs))
+	return diffs
+}
 
 // metricsDiff returns the diff of two group Metrics blocks. Include is diffed
 // as a set of names.
@@ -982,6 +1050,11 @@ func serviceCheckDiff(old, new *ServiceCheck, contextual bool) *ObjectDiff {
 
 	// Diff the primitive fields.
 	diff.Fields = fieldDiffs(oldPrimitiveFlat, newPrimitiveFlat, contextual)
+
+	// Diff the arguments of a script check (Norca)
+	if aDiff := listDiff(old.Args, new.Args, "Args", contextual); aDiff != nil {
+		diff.Objects = append(diff.Objects, aDiff)
+	}
 
 	// Diff Header
 	if headerDiff := checkHeaderDiff(old.Header, new.Header, contextual); headerDiff != nil {
@@ -1570,6 +1643,10 @@ func connectSidecarServiceDiff(old, new *ConsulSidecarService, contextual bool) 
 	// Diff the primitive fields.
 	diff.Fields = fieldDiffs(oldPrimitiveFlat, newPrimitiveFlat, contextual)
 
+	if tDiff := stringSetDiff(old.Tags, new.Tags, "Tags", contextual); tDiff != nil {
+		diff.Objects = append(diff.Objects, tDiff)
+	}
+
 	consulProxyDiff := consulProxyDiff(old.Proxy, new.Proxy, contextual)
 	if consulProxyDiff != nil {
 		diff.Objects = append(diff.Objects, consulProxyDiff)
@@ -1598,6 +1675,18 @@ func sidecarTaskDiff(old, new *SidecarTask, contextual bool) *ObjectDiff {
 		diff.Type = DiffTypeEdited
 		oldPrimitiveFlat = flatmap.Flatten(old, nil, true)
 		newPrimitiveFlat = flatmap.Flatten(new, nil, true)
+	}
+
+	// The durations are behind pointers, which are no primitive fields (Norca)
+	for name, value := range map[string][2]*time.Duration{
+		"KillTimeout":   {old.KillTimeout, new.KillTimeout},
+		"ShutdownDelay": {old.ShutdownDelay, new.ShutdownDelay},
+	} {
+		for side, flat := range []map[string]string{oldPrimitiveFlat, newPrimitiveFlat} {
+			if value[side] != nil {
+				flat[name] = fmt.Sprintf("%d", *value[side])
+			}
+		}
 	}
 
 	// Diff the primitive fields.
@@ -1748,6 +1837,11 @@ func consulProxyUpstreamDiff(prev, next ConsulUpstream, contextual bool) *Object
 
 	// diff the primitive fields
 	diff.Fields = fieldDiffs(oldPrimFlat, newPrimFlat, contextual)
+
+	// diff the config blob
+	if cDiff := configDiff(prev.Config, next.Config, contextual); cDiff != nil {
+		diff.Objects = append(diff.Objects, cDiff)
+	}
 
 	// diff the mesh gateway primitive object
 	if mDiff := primitiveObjectDiff(prev.MeshGateway, next.MeshGateway, nil, "MeshGateway", contextual); mDiff != nil {
@@ -2404,9 +2498,11 @@ func (r *RequestedDevice) Diff(other *RequestedDevice, contextual bool) *ObjectD
 	if reflect.DeepEqual(r, other) {
 		return nil
 	} else if r == nil {
+		r = &RequestedDevice{}
 		diff.Type = DiffTypeAdded
 		newPrimitiveFlat = flatmap.Flatten(other, nil, true)
 	} else if other == nil {
+		other = &RequestedDevice{}
 		diff.Type = DiffTypeDeleted
 		oldPrimitiveFlat = flatmap.Flatten(r, nil, true)
 	} else {
@@ -2417,6 +2513,12 @@ func (r *RequestedDevice) Diff(other *RequestedDevice, contextual bool) *ObjectD
 
 	// Diff the primitive fields.
 	diff.Fields = fieldDiffs(oldPrimitiveFlat, newPrimitiveFlat, contextual)
+
+	// Diff the constraints and affinities (Norca)
+	diff.Objects = append(diff.Objects, primitiveObjectSetDiff(
+		interfaceSlice(r.Constraints), interfaceSlice(other.Constraints), []string{"str"}, "Constraint", contextual)...)
+	diff.Objects = append(diff.Objects, primitiveObjectSetDiff(
+		interfaceSlice(r.Affinities), interfaceSlice(other.Affinities), []string{"str"}, "Affinity", contextual)...)
 
 	return diff
 }
@@ -2757,6 +2859,28 @@ func stringSetDiff(old, new []string, name string, contextual bool) *ObjectDiff 
 		diff.Type = DiffTypeNone
 	}
 
+	return diff
+}
+
+// listDiff diffs two lists of strings whose order counts: each place is a field (Norca).
+func listDiff(old, new []string, name string, contextual bool) *ObjectDiff {
+	flat := func(list []string) map[string]string {
+		out := make(map[string]string, len(list))
+		for i, value := range list {
+			out[fmt.Sprintf("%s[%d]", name, i)] = value
+		}
+		return out
+	}
+	if slices.Equal(old, new) {
+		return nil
+	}
+	diff := &ObjectDiff{Type: DiffTypeEdited, Name: name, Fields: fieldDiffs(flat(old), flat(new), contextual)}
+	switch {
+	case len(old) == 0:
+		diff.Type = DiffTypeAdded
+	case len(new) == 0:
+		diff.Type = DiffTypeDeleted
+	}
 	return diff
 }
 

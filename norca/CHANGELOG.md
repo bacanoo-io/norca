@@ -104,6 +104,10 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: `norca job plan` marks a changed task with what the run does with it. `forces create/destroy update` and `forces in-place update` come from the comparison that the scheduler makes. Before, a new `kill_signal`, `shutdown_delay` or `affinity` was shown as a restart that did not happen, and a new constraint that the node does not meet as an update in place although the allocation was replaced. The tasks of a group restart together, so all changed ones have the same mark.
+
+* server: `norca job plan` shows changes that were missing in its diff: the `restart`, `lifecycle`, `csi_plugin` and `volume_mount` blocks of a task, the `constraint` and `affinity` blocks of a `device`, `spread` blocks, the `datacenters` of a `service_lookup`, the `args` of a check, and with Consul Connect the tags, the `config` of an upstream and the two delays of the `sidecar_task`. A new `volume_mount` restarted the tasks, and the plan did not name it. A `restart` block of a group is shown for each task too, as each task has it.
+
 * server: `norca job plan` treats an allocation of a disconnected client as the run does. It shows it as `ignore` while `max_client_disconnect` runs, or with its replacement; before, it showed that the allocation is destroyed and another one created.
 
 * scheduler: A change of `sticky` or `migrate` of the `ephemeral_disk`, or of an `affinity` of a `device`, no longer restarts the tasks of a job. They say where the next allocation is placed and what it takes along, so the running one is updated in place, and its replacement follows the new value.
