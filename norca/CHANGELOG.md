@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: Blocked work of a job whose `spread` gives a datacenter 0 percent gets no node there while a node group of another datacenter can take it. Before, such a group was offered again as soon as the other datacenters had their shares.
+
 * scheduler: After a scale down beside disconnected allocations, an allocation with an index above the count stops when the disconnected ones are lost, also when they are lost one after the other and no node has room for the first. Before, it stayed, and an index below the count was missing for good.
 
 * scheduler: A lost allocation with an index at or above `count` is not placed again under this index while a lower index is missing: the missing one gets the place.

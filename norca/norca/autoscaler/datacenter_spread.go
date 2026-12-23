@@ -55,7 +55,9 @@ func (s *DatacenterSpread) wanted(dc string, dcs int) float64 {
 		weight := float64(block.Weight)
 		weights += weight
 		if target, ok := block.Targets[dc]; ok && target == 0 {
-			return 0 // the scheduler goes there last, whatever the other blocks say
+			// The scheduler gives it the lowest score for this block. Only a much heavier
+			// block that wants the datacenter outweighs that there, and not here.
+			return 0
 		}
 		switch {
 		case len(block.Targets) > 0:
@@ -75,7 +77,8 @@ func (s *DatacenterSpread) wanted(dc string, dcs int) float64 {
 // share of the job's spread, or else the datacenters the job has an affinity
 // for. added counts the allocations of the work given to each datacenter in
 // this look. When the job says nothing, or no group is where it wants, the
-// groups are returned as they are and the expander of the pool decides.
+// expander of the pool decides among the groups. One in a datacenter that the
+// spread wants nothing in is left out while there is another.
 func preferByJob(item *demandItem, groups []*demandGroup, added map[string]int) []*demandGroup {
 	if len(groups) < 2 {
 		return groups
@@ -99,6 +102,14 @@ func preferByJob(item *demandItem, groups []*demandGroup, added map[string]int) 
 				largest, preferred = missing, preferred[:0]
 			}
 			preferred = append(preferred, g)
+		}
+		if len(preferred) > 0 {
+			return preferred
+		}
+		for _, g := range groups {
+			if spread.wanted(g.dc, len(dcs)) > 0 {
+				preferred = append(preferred, g)
+			}
 		}
 		if len(preferred) > 0 {
 			return preferred
