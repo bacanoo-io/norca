@@ -80,6 +80,7 @@ func (s *Server) setupAutoscaler() {
 			return s.metricsStore.UnbrokenSince(time.Now())
 		},
 		GaugeHistory: s.autoscalerGaugeHistory,
+		GaugePoints:  s.autoscalerGaugePoints,
 		ServersReady: func() bool {
 			return ServersMeetMinimumNorcaVersion(s.Members(), s.Region(), false)
 		},

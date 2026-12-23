@@ -43,6 +43,21 @@ func reviewGaugeServer(t *testing.T, base time.Time, values []float64) *Server {
 	return &Server{metricsStore: store}
 }
 
+// The intervals of two series are the same moments, wherever the range begins.
+func TestAutoscalerGaugePoints(t *testing.T) {
+	ci.Parallel(t)
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	s := reviewGaugeServer(t, base, []float64{2, 4, 0, 6})
+	points, err := s.autoscalerGaugePoints(metricsstore.MetricClusterNodesReady, reviewGaugeLabels, base.Add(7*time.Second), base.Add(97*time.Second))
+	must.NoError(t, err)
+	must.MapEq(t, map[int64]float64{base.Unix() + 30: 4, base.Unix() + 60: 0, base.Unix() + 90: 6}, points)
+	_, err = s.autoscalerGaugePoints("norca.cluster.no_such_gauge", reviewGaugeLabels, base, base.Add(time.Minute))
+	must.Error(t, err)
+	points, err = (&Server{}).autoscalerGaugePoints(metricsstore.MetricClusterNodesReady, reviewGaugeLabels, base, base.Add(time.Minute))
+	must.NoError(t, err)
+	must.MapEmpty(t, points)
+}
+
 var reviewGaugeLabels = map[string]string{"dc": "a", "pool": "p", "class": ""}
 
 // "avg is the mean of the sample intervals in the query window, max their

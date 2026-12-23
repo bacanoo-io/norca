@@ -225,6 +225,15 @@ func (s *Server) autoscalerGaugeHistory(metric string, labels map[string]string,
 	return sum.Avg, sum.Max, sum.Samples, nil
 }
 
+// autoscalerGaugePoints returns the interval averages of a gauge over a range, by the
+// start of the interval in Unix seconds.
+func (s *Server) autoscalerGaugePoints(metric string, labels map[string]string, from, to time.Time) (map[int64]float64, error) {
+	if s.metricsStore == nil {
+		return nil, nil
+	}
+	return s.metricsStore.GaugeIntervals(metric, labels, from, to)
+}
+
 // seedAutoscalerUsage fills the usage window of the built-in autoscaler of a
 // new leader from its metrics store, so that the built-in metrics need not
 // wait one window after a leader change.

@@ -516,22 +516,37 @@ func (r *runner) freeCapacity(p *structs.ScalingPolicy, now time.Time) (ready, f
 // read first. The gauges of its datacenter, pool and class, which other
 // groups of the same three and nodes no group made share, are for a group
 // none of whose nodes is marked.
+//
+// The allocated nodes are counted for each interval, and then the mean is taken: the
+// mean of the nodes times the mean of their share is more than what is allocated while
+// a node joins or goes. The other groups of the pool take their reserve from it, so
+// one of them got a node for work that is not there.
 func (r *runner) groupUsage(p *structs.ScalingPolicy, now time.Time) (nodes, share float64, ok bool) {
-	if r.deps.GaugeHistory == nil {
-		return 0, 0, false
-	}
-	read := func(metric string, labels map[string]string) (float64, bool) {
-		avg, _, samples, err := r.deps.GaugeHistory(metric, labels, now.Add(-clusterQueryWindow), now)
-		return avg, err == nil && samples > 0
-	}
+	from := now.Add(-clusterQueryWindow)
 	usage := func(labels map[string]string, nodesMetric, cpuMetric, memoryMetric string) (float64, float64, bool) {
-		nodes, ok1 := read(nodesMetric, labels)
-		cpu, ok2 := read(cpuMetric, labels)
-		memory, ok3 := read(memoryMetric, labels)
+		ready, ok1 := r.gaugePoints(nodesMetric, labels, from, now)
+		cpu, ok2 := r.gaugePoints(cpuMetric, labels, from, now)
+		memory, ok3 := r.gaugePoints(memoryMetric, labels, from, now)
 		if !ok1 || !ok2 || !ok3 {
 			return 0, 0, false
 		}
-		return nodes, min(max(cpu, memory)/100, 1), true
+		var sum, usedCPU, usedMemory float64
+		n := 0
+		for at, count := range ready {
+			c, hasCPU := cpu[at]
+			m, hasMemory := memory[at]
+			if !hasCPU || !hasMemory {
+				continue
+			}
+			sum, usedCPU, usedMemory, n = sum+count, usedCPU+count*c/100, usedMemory+count*m/100, n+1
+		}
+		switch {
+		case n == 0:
+			return 0, 0, false
+		case sum <= 0:
+			return 0, 0, true
+		}
+		return sum / float64(n), min(max(usedCPU, usedMemory)/sum, 1), true
 	}
 
 	own := map[string]string{"group": p.Target[structs.ScalingTargetNodeGroup]}
@@ -546,6 +561,19 @@ func (r *runner) groupUsage(p *structs.ScalingPolicy, now time.Time) (nodes, sha
 	}
 	return usage(shared, metricsstore.MetricClusterNodesReady,
 		metricsstore.MetricClusterCPUAllocated, metricsstore.MetricClusterMemoryAllocated)
+}
+
+// gaugePoints reads the intervals of a gauge, and is false when there is none.
+func (r *runner) gaugePoints(metric string, labels map[string]string, from, to time.Time) (map[int64]float64, bool) {
+	switch {
+	case r.deps.GaugePoints != nil:
+		points, err := r.deps.GaugePoints(metric, labels, from, to)
+		return points, err == nil && len(points) > 0
+	case r.deps.GaugeHistory != nil:
+		avg, _, samples, err := r.deps.GaugeHistory(metric, labels, from, to)
+		return map[int64]float64{to.Unix(): avg}, err == nil && samples > 0
+	}
+	return nil, false
 }
 
 // demandItem is the blocked work of one task group, with the datacenters it

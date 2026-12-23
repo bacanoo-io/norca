@@ -98,7 +98,7 @@ type fleet struct {
 	joining map[string][]int     // the ticks at which machines join
 	leaving map[string]string    // the node that goes, by group
 	vetoed  map[string]time.Time // until when no node of a group may go
-	gauges  []map[string]float64
+	gauges  []gaugePoint
 
 	// history is spec.replicas of a group after each tick.
 	history map[string][]int64
@@ -261,6 +261,7 @@ func (f *fleet) startScaler() {
 			return out
 		},
 		GaugeHistory: f.gauge,
+		GaugePoints:  f.gaugePoints,
 	})
 	f.scaler.SetLeader(true)
 }
@@ -279,6 +280,12 @@ func blockedEvals(snap *state.StateSnapshot) []*structs.Evaluation {
 		}
 	}
 	return out
+}
+
+// gaugePoint are the gauges of one sample.
+type gaugePoint struct {
+	at     time.Time
+	values map[string]float64
 }
 
 func gaugeKey(metric string, labels map[string]string) string {
@@ -318,20 +325,23 @@ func (f *fleet) sample() error {
 	for _, g := range emptyGroupGauges(snap, cluster) {
 		point[gaugeKey(g.Metric, g.Labels)] = g.Value
 	}
-	f.gauges = append(f.gauges, point)
+	f.gauges = append(f.gauges, gaugePoint{time.Now(), point})
 	if len(f.gauges) > 4 {
 		f.gauges = f.gauges[1:]
 	}
 	return nil
 }
 
-func (f *fleet) gauge(metric string, labels map[string]string, _, _ time.Time) (float64, float64, int, error) {
+func (f *fleet) gauge(metric string, labels map[string]string, from, to time.Time) (float64, float64, int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var sum, most float64
 	n := 0
 	for _, point := range f.gauges {
-		if v, ok := point[gaugeKey(metric, labels)]; ok {
+		if !point.at.After(from) || point.at.After(to) {
+			continue
+		}
+		if v, ok := point.values[gaugeKey(metric, labels)]; ok {
 			sum, most, n = sum+v, max(most, v), n+1
 		}
 	}
@@ -339,6 +349,18 @@ func (f *fleet) gauge(metric string, labels map[string]string, _, _ time.Time) (
 		return 0, 0, 0, nil
 	}
 	return sum / float64(n), most, n, nil
+}
+
+func (f *fleet) gaugePoints(metric string, labels map[string]string, from, to time.Time) (map[int64]float64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[int64]float64{}
+	for _, point := range f.gauges {
+		if v, ok := point.values[gaugeKey(metric, labels)]; ok && point.at.After(from) && !point.at.After(to) {
+			out[point.at.Unix()] = v
+		}
+	}
+	return out, nil
 }
 
 // add lets a machine of the group join.

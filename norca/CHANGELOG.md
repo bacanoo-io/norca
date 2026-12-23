@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: The use of a node group is right while a node joins or goes. It was the mean number of nodes times the mean of their use, which is too much then. With `reserve_datacenter_loss` another group of the pool got a node for this, and with `scale_down` the groups went down and up for hours.
+
 * scheduler: A group without `spread`, `affinity` or preferred rules scores as few nodes as it does alone when it is placed after a group that has one. Before, it scored at least 100, which is slower.
 
 * scheduler: The targets of a `spread` that take 100 percent leave nothing for other values, whatever they are. With some, as `1`, `5` and `94`, rounding left a tiny rest, and the score of the other values was `-500000000000000` and not `-1`.

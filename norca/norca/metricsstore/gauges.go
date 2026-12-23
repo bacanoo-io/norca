@@ -649,6 +649,31 @@ func (s *Store) QueryGauge(metric string, labels map[string]string, from, to tim
 	return s.query(metric, gaugeTSLabels(metric, labels), false, SingleValueGauge(metric), from, to, maxPoints)
 }
 
+// GaugeIntervals returns the stored interval averages of a gauge series between from
+// and to, by the start of the interval in Unix seconds. Unlike the steps of QueryGauge
+// they are the same moments for every series, whatever from is.
+func (s *Store) GaugeIntervals(metric string, labels map[string]string, from, to time.Time) (map[int64]float64, error) {
+	if _, ok := gaugeLabelNames(metric); !ok {
+		return nil, errUnknownMetric(metric)
+	}
+	if !from.Before(to) {
+		return nil, errors.New("from must be before to")
+	}
+	name := metric + ".avg"
+	if SingleValueGauge(metric) {
+		name = metric
+	}
+	points, err := s.selectPoints(name, gaugeTSLabels(metric, labels), from.Unix(), to.Unix())
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int64]float64, len(points))
+	for _, p := range points {
+		out[p.Timestamp] = p.Value
+	}
+	return out, nil
+}
+
 // SummarizeGauge returns the summary of a gauge series between from and to from
 // the stored points: each interval counts once, whatever the length of the range
 // is. QueryGauge gives at most MaxPoints steps, which hold different numbers of

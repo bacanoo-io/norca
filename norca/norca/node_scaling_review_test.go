@@ -226,6 +226,40 @@ func TestFleet_RandomAddAndRemove(t *testing.T) {
 	}
 }
 
+// TestFleet_ReserveStandsStill: eight allocations stand in three datacenters, and each
+// group keeps the reserve for the loss of another one. The pool gets to its size once. A
+// node that went or joined must not make the use of its group look larger for a moment:
+// another group was raised for it by a node, that one went again, and so on.
+func TestFleet_ReserveStandsStill(t *testing.T) {
+	var groups []*fleetGroup
+	for i, memory := range []int{1024, 512, 2048} {
+		groups = append(groups, &fleetGroup{
+			name: fmt.Sprintf("group%d", i+1), start: 6, min: 1, max: 40, join: []int{3, 5, 4}[i],
+			node: simtest.NodeSpec{DC: fmt.Sprintf("dc%d", i+1), Pool: "default", CPU: 2000, Cores: 2, MemoryMB: memory, DiskMB: 1000},
+			spec: map[string]any{
+				"policy":         map[string]any{"scale_down": map[string]any{}},
+				"headroom_nodes": []float64{2, 0, 1}[i],
+			},
+		})
+	}
+	scaling := &autoscaler.NodeScalingConfig{Pools: map[string]*autoscaler.NodePoolScaling{
+		"default": {Balance: pointer.Of(true), ReserveDatacenterLoss: true},
+	}}
+	job := fleetJob("web", 8, 500, 512, func(j *simtest.JobSpec) {
+		j.Affinities = []simtest.AffinitySpec{{L: "${node.datacenter}", Op: "=", R: "dc1", Weight: -50}}
+		j.Spreads = []simtest.SpreadSpec{{Attribute: "${meta.rack}", Weight: 30}}
+		j.Groups[0].Spreads = []simtest.SpreadSpec{{Attribute: "${node.datacenter}", Weight: 30}}
+	})
+	f := runFleet(t, 74, scaling, groups, []simtest.JobSpec{job}, 480)
+	t.Logf("scales %s", f.scales())
+	for _, g := range groups {
+		h := f.history[g.name]
+		must.Eq(t, h[len(h)/2], h[len(h)-1], must.Sprint(g.name))
+		must.SliceEmpty(t, slices.DeleteFunc(slices.Clone(h[len(h)/2:]), func(n int64) bool { return n == h[len(h)-1] }),
+			must.Sprintf("%s goes on: %s\n%s", g.name, f.scales(), strings.Join(f.decisions, "\n")))
+	}
+}
+
 func addAndRemove(t *testing.T, scaling *autoscaler.NodeScalingConfig) {
 	t.Helper()
 	first, last := fleetSeeds(t, 15)

@@ -63,6 +63,12 @@ type Deps struct {
 	// error.
 	GaugeHistory func(metric string, labels map[string]string, from, to time.Time) (avg, max float64, samples int, err error)
 
+	// GaugePoints reads the same series one interval at a time, by the start of the
+	// interval in Unix seconds. Node scaling multiplies the nodes with their allocated
+	// share, which is right for one moment only. Optional; without it the means of
+	// GaugeHistory count as one interval.
+	GaugePoints func(metric string, labels map[string]string, from, to time.Time) (map[int64]float64, error)
+
 	// BlockedDemand returns the demand of the blocked evaluations by
 	// datacenter and node pool ([2]string{dc, pool}). Optional; the blocked
 	// work trigger of node scaling needs it.
