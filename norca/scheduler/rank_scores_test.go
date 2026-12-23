@@ -1,0 +1,1207 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package scheduler
+
+import (
+	"fmt"
+	"maps"
+	"math"
+	"math/rand"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/go-set"
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// The tests of this file check the scores by which the generic scheduler chooses a
+// node: tables calculated by hand, properties of random states, and what the scores
+// do to a cluster. All IDs come from a seed, and the order of the nodes from the ID
+// of the evaluation, so a test places the same way each time.
+
+// scoreCluster is a cluster with IDs from a seed.
+type scoreCluster struct {
+	t     *testing.T
+	h     *Harness
+	nodes []*structs.Node
+	ids   int
+}
+
+func newScoreCluster(t *testing.T, seed, nodes int, edit func(i int, n *structs.Node)) *scoreCluster {
+	t.Helper()
+	c := &scoreCluster{t: t, h: NewHarness(t), ids: seed * 100_000}
+	for i := range nodes {
+		n := mock.Node()
+		n.ID, n.Name = c.id(), fmt.Sprintf("n%d", i)
+		if edit != nil {
+			edit(i, n)
+		}
+		c.upsertNode(n)
+		c.nodes = append(c.nodes, n)
+	}
+	return c
+}
+
+func (c *scoreCluster) id() string {
+	c.ids++
+	return fmt.Sprintf("%08x-0000-4000-8000-%012x", c.ids, c.ids*7919)
+}
+
+func (c *scoreCluster) upsertNode(n *structs.Node) {
+	c.t.Helper()
+	must.NoError(c.t, n.ComputeClass())
+	must.NoError(c.t, c.h.State.UpsertNode(structs.MsgTypeTestSetup, c.h.NextIndex(), n))
+}
+
+func (c *scoreCluster) upsertJob(job *structs.Job) {
+	c.t.Helper()
+	must.NoError(c.t, job.Validate())
+	must.NoError(c.t, c.h.State.UpsertJob(structs.MsgTypeTestSetup, c.h.NextIndex(), nil, job))
+}
+
+// running stores the job, and running allocations of its first group on the nodes.
+func (c *scoreCluster) running(job *structs.Job, nodes ...*structs.Node) []*structs.Allocation {
+	c.t.Helper()
+	c.upsertJob(job)
+	res := job.TaskGroups[0].Tasks[0].Resources
+	var allocs []*structs.Allocation
+	for i, n := range nodes {
+		a := affinityAlloc(job, n, i, res.CPU)
+		a.ID = c.id()
+		a.AllocatedResources.Tasks["web"].Memory.MemoryMB = int64(res.MemoryMB)
+		allocs = append(allocs, a)
+	}
+	c.store(allocs...)
+	return allocs
+}
+
+func (c *scoreCluster) store(allocs ...*structs.Allocation) {
+	c.t.Helper()
+	must.NoError(c.t, c.h.State.UpsertAllocs(structs.MsgTypeTestSetup, c.h.NextIndex(), allocs))
+}
+
+// fail ends the allocation as failed, as its client reports it, and returns it as it
+// is stored.
+func (c *scoreCluster) fail(a *structs.Allocation, ago time.Duration) *structs.Allocation {
+	c.t.Helper()
+	failed := a.Copy()
+	failed.ClientStatus = structs.AllocClientStatusFailed
+	failed.TaskStates = map[string]*structs.TaskState{
+		"web": {State: structs.TaskStateDead, Failed: true, FinishedAt: time.Now().Add(-ago)}}
+	must.NoError(c.t, c.h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, c.h.NextIndex(), []*structs.Allocation{failed}))
+	stored, err := c.h.State.AllocByID(nil, a.ID)
+	must.NoError(c.t, err)
+	return stored
+}
+
+// place stores the job, evaluates it once and returns the new allocations.
+func (c *scoreCluster) place(job *structs.Job) []*structs.Allocation {
+	c.t.Helper()
+	c.upsertJob(job)
+	eval := &structs.Evaluation{
+		ID: c.id(), Namespace: job.Namespace, JobID: job.ID, Priority: job.Priority,
+		TriggeredBy: structs.EvalTriggerJobRegister, Status: structs.EvalStatusPending,
+	}
+	must.NoError(c.t, c.h.State.UpsertEvals(structs.MsgTypeTestSetup, c.h.NextIndex(), []*structs.Evaluation{eval}))
+	must.NoError(c.t, c.h.Process(NewServiceScheduler, eval))
+	must.Len(c.t, 1, c.h.Plans)
+	return placedAllocs(c.h.Plans[0])
+}
+
+// count counts the allocations by a property of their node.
+func (c *scoreCluster) count(allocs []*structs.Allocation, key func(*structs.Node) string) map[string]int {
+	c.t.Helper()
+	out := make(map[string]int)
+	for _, a := range allocs {
+		n, err := c.h.State.NodeByID(nil, a.NodeID)
+		must.NoError(c.t, err)
+		out[key(n)]++
+	}
+	return out
+}
+
+func nodeName(n *structs.Node) string       { return n.Name }
+func nodeDatacenter(n *structs.Node) string { return n.Datacenter }
+
+// datacenters gives the nodes the datacenters dc0, dc1, ... in turn.
+func datacenters(count int) func(int, *structs.Node) {
+	return func(i int, n *structs.Node) { n.Datacenter = fmt.Sprintf("dc%d", i%count) }
+}
+
+// scoreJob is a service job with one group "web" of one task.
+func scoreJob(id string, count, cpu, memory int) *structs.Job {
+	job := affinityJob(id, count)
+	job.ID, job.Name = id, id
+	job.Datacenters = []string{"*"}
+	job.Constraints = nil
+	tg := job.TaskGroups[0]
+	tg.Constraints = nil
+	tg.Tasks[0].Constraints = nil
+	tg.Tasks[0].Resources = &structs.Resources{CPU: cpu, MemoryMB: memory}
+	return job
+}
+
+func evenSpread(attribute string, weight int8) *structs.Spread {
+	return &structs.Spread{Attribute: attribute, Weight: weight}
+}
+
+func targetSpread(attribute string, weight int8, percents map[string]uint8) *structs.Spread {
+	s := evenSpread(attribute, weight)
+	for _, value := range slices.Sorted(maps.Keys(percents)) {
+		s.SpreadTarget = append(s.SpreadTarget, &structs.SpreadTarget{Value: value, Percent: percents[value]})
+	}
+	return s
+}
+
+// scoreStack returns the stack of the scheduler for the job, with an empty plan.
+func (c *scoreCluster) scoreStack(job *structs.Job) (*GenericStack, *EvalContext) {
+	c.t.Helper()
+	plan := (&structs.Evaluation{ID: c.id(), Priority: job.Priority}).MakePlan(job)
+	ctx := NewEvalContext(nil, c.h.State, plan, testlog.HCLogger(c.t))
+	stack := NewGenericStack(false, ctx)
+	stack.SetNodes(slices.Clone(c.nodes))
+	stack.SetJob(job)
+	return stack, ctx
+}
+
+// scores returns the scores of one node, by scorer, with the final one.
+func scores(t *testing.T, stack *GenericStack, tg *structs.TaskGroup, node *structs.Node) (map[string]float64, float64) {
+	t.Helper()
+	option := stack.Select(tg, &SelectOptions{Nodes: []*structs.Node{node}})
+	must.NotNil(t, option)
+	metrics := stack.ctx.Metrics()
+	metrics.PopulateScoreMetaData()
+	meta := metrics.MaxNormScore()
+	must.NotNil(t, meta)
+	must.Eq(t, option.FinalScore, meta.NormScore)
+	return meta.Scores, option.FinalScore
+}
+
+// TestNodeAffinity_Table: the score is the sum of the weights that match, divided by
+// the sum of the absolute weights. It counts for a node that matches nothing too.
+func TestNodeAffinity_Table(t *testing.T) {
+	ci.Parallel(t)
+
+	affinity := func(rack string, weight int8) *structs.Affinity {
+		return &structs.Affinity{LTarget: "${meta.rack}", RTarget: rack, Operand: "=", Weight: weight}
+	}
+	for _, tc := range []struct {
+		name       string
+		affinities []*structs.Affinity
+		r1, r2, no float64 // nodes of rack r1, of rack r2, and without a rack
+	}{
+		{"one", []*structs.Affinity{affinity("r1", 1)}, 1, 0, 0},                                                              // 1/1
+		{"negative", []*structs.Affinity{affinity("r1", -100)}, -1, 0, 0},                                                     // -100/100
+		{"two", []*structs.Affinity{affinity("r1", 100), affinity("r2", 50)}, 2. / 3, 1. / 3, 0},                              // 100/150, 50/150
+		{"mixed", []*structs.Affinity{affinity("r1", 25), affinity("r2", -75)}, 0.25, -0.75, 0},                               // 25/100, -75/100
+		{"cancel", []*structs.Affinity{affinity("r1", 40), affinity("r1", -40)}, 0, 0, 0},                                     // 0/80
+		{"limits", []*structs.Affinity{affinity("r1", 100), affinity("r1", 100)}, 1, 0, 0},                                    // 200/200
+		{"job, group and task", []*structs.Affinity{affinity("r1", 10), affinity("r1", 30), affinity("r2", 60)}, 0.4, 0.6, 0}, // 40/100, 60/100
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newScoreCluster(t, 1, 3, func(i int, n *structs.Node) {
+				if i < 2 {
+					n.Meta["rack"] = fmt.Sprintf("r%d", i+1)
+				}
+			})
+			job := scoreJob("web", 1, 500, 500)
+			// The levels of the job file: one after the other
+			for i, a := range tc.affinities {
+				switch i {
+				case 0:
+					job.Affinities = append(job.Affinities, a)
+				case 1:
+					job.TaskGroups[0].Affinities = append(job.TaskGroups[0].Affinities, a)
+				default:
+					job.TaskGroups[0].Tasks[0].Affinities = append(job.TaskGroups[0].Tasks[0].Affinities, a)
+				}
+			}
+			stack, _ := c.scoreStack(job)
+			for i, want := range []float64{tc.r1, tc.r2, tc.no} {
+				got, final := scores(t, stack, job.TaskGroups[0], c.nodes[i])
+				must.InDelta(t, want, got["node-affinity"], 1e-9, must.Sprintf("node %d", i))
+				// The mean of two scores, also when one is 0
+				must.InDelta(t, (got["binpack"]+want)/2, final, 1e-9)
+			}
+		})
+	}
+}
+
+// TestJobAntiAffinity_Table: -(n+1)/count for n allocations of the group on the node, and
+// nothing without one. Those of another group or job do not count.
+func TestJobAntiAffinity_Table(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		count, own int
+		want       float64
+	}{
+		{10, 0, 0},
+		{10, 1, -0.2},  // -2/10
+		{10, 3, -0.4},  // -4/10
+		{100, 1, -.02}, // -2/100
+		{2, 1, -1},     // -2/2
+		{1, 1, -2},     // -2/1: below -1, for the canary of a group of one
+	} {
+		t.Run(fmt.Sprintf("count %d, %d on the node", tc.count, tc.own), func(t *testing.T) {
+			c := newScoreCluster(t, 1, 1, nil)
+			node := c.nodes[0]
+			c.running(scoreJob("other", 1, 100, 100), node)
+			job := scoreJob("web", tc.count, 100, 100)
+			group := job.TaskGroups[0].Copy()
+			group.Name = "api"
+			job.TaskGroups = append(job.TaskGroups, group)
+			c.running(job, slices.Repeat([]*structs.Node{node}, tc.own)...)
+			api := affinityAlloc(job, node, 0, 100)
+			api.TaskGroup = "api"
+			c.store(api)
+
+			stack, _ := c.scoreStack(job)
+			got, final := scores(t, stack, job.TaskGroups[0], node)
+			must.InDelta(t, tc.want, got["job-anti-affinity"], 1e-9)
+			want := got["binpack"]
+			if tc.own > 0 {
+				want = (want + tc.want) / 2
+			}
+			must.InDelta(t, want, final, 1e-9)
+		})
+	}
+}
+
+// TestJobAntiAffinity_Namespace: a job of the same name in another namespace is another
+// job. Four nodes have the ssd that the job prefers, and each runs a "db" of the
+// namespace dev. The job "db" of the namespace default has nothing on them, so it is placed
+// on one of the four: (binpack + 1) / 2 there, binpack / 2 elsewhere.
+func TestJobAntiAffinity_Namespace(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-003")
+
+	c := newScoreCluster(t, 1, 20, func(i int, n *structs.Node) {
+		if i < 4 {
+			n.Meta["disk"] = "ssd"
+		}
+	})
+	must.NoError(t, c.h.State.UpsertNamespaces(c.h.NextIndex(), []*structs.Namespace{{Name: "dev"}}))
+	dev := scoreJob("db", 4, 100, 100)
+	dev.Namespace = "dev"
+	c.running(dev, c.nodes[:4]...)
+
+	job := scoreJob("db", 1, 500, 500)
+	job.Affinities = []*structs.Affinity{{LTarget: "${meta.disk}", RTarget: "ssd", Operand: "=", Weight: 100}}
+	placed := c.place(job)
+	must.Eq(t, map[string]int{"ssd": 1}, c.count(placed, func(n *structs.Node) string { return n.Meta["disk"] }))
+}
+
+// TestScoreNormalization_PenaltyLowers: a penalty lowers the score of a node, whatever
+// the other scores are. All scores are of the range that their formulas allow.
+func TestScoreNormalization_PenaltyLowers(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-001")
+
+	const seed = 1
+	random := rand.New(rand.NewSource(seed))
+	for range 1000 {
+		others := []float64{random.Float64()}
+		for range random.Intn(3) {
+			others = append(others, 2*random.Float64()-1)
+		}
+		count := 2 + random.Intn(100)
+		// The group has an allocation on the second node only
+		clean, collided := finalScore(t, others, count, 0), finalScore(t, others, count, 1)
+		must.Less(t, clean, collided, must.Sprintf("seed %d: the scores %v, and a penalty of -2/%d", seed, others, count))
+	}
+}
+
+// finalScore returns the final score of a node with other scores, and with a number of
+// allocations of the group.
+func finalScore(t *testing.T, others []float64, count, own int) float64 {
+	t.Helper()
+	_, ctx := testContext(t)
+	job := scoreJob("web", count, 100, 100)
+	node := mock.Node()
+	option := &RankedNode{Node: node, Scores: slices.Clone(others), Proposed: []*structs.Allocation{}}
+	for i := range own {
+		option.Proposed = append(option.Proposed, affinityAlloc(job, node, i, 100))
+	}
+	antiAffinity := NewJobAntiAffinityIterator(ctx, NewStaticRankIterator(ctx, []*RankedNode{option}), "")
+	antiAffinity.SetJob(job)
+	antiAffinity.SetTaskGroup(job.TaskGroups[0])
+	ranked := NewScoreNormalizationIterator(ctx, antiAffinity).Next()
+	must.NotNil(t, ranked)
+	return ranked.FinalScore
+}
+
+// TestServiceSched_InstancesApart: with twice as many equal empty nodes as instances, no
+// two instances share a node, whatever else the job prefers.
+func TestServiceSched_InstancesApart(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name        string
+		finding     string
+		datacenters int
+		edit        func(*structs.Job)
+	}{
+		{"plain", "", 1, func(*structs.Job) {}},
+		{"spread over the only datacenter", "SR2-001", 1, func(job *structs.Job) {
+			job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 50)}
+		}},
+		{"spread over three datacenters", "SR2-001", 3, func(job *structs.Job) {
+			job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 50)}
+		}},
+		{"avoids what every node has", "SR2-001", 1, func(job *structs.Job) {
+			job.Affinities = []*structs.Affinity{{LTarget: "${attr.kernel.name}", RTarget: "linux", Operand: "=", Weight: -100}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.finding != "" {
+				skipSR1(t, tc.finding)
+			}
+			c := newScoreCluster(t, 1, 60, datacenters(tc.datacenters))
+			job := scoreJob("web", 30, 100, 100)
+			tc.edit(job)
+			nodes := c.count(c.place(job), nodeName)
+			must.MapLen(t, 30, nodes, must.Sprintf("30 instances on %d of 60 nodes: %v", len(nodes), nodes))
+		})
+	}
+}
+
+// TestServiceSched_RescheduleElsewhere: the only instance of a group failed. With 25 % for each of four
+// datacenters the wanted count is 0.25, so the boost is (0.25 - 1) / 0.25 = -3 in every one.
+// The failed node has -1 more, so another one is better.
+func TestServiceSched_RescheduleElsewhere(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-001")
+
+	c := newScoreCluster(t, 1, 40, datacenters(4))
+	job := scoreJob("web", 1, 500, 500)
+	job.Spreads = []*structs.Spread{targetSpread("${node.datacenter}", 50,
+		map[string]uint8{"dc0": 25, "dc1": 25, "dc2": 25, "dc3": 25})}
+	failed := c.fail(c.running(job, c.nodes[7])[0], time.Minute)
+	placed := c.place(job)
+	must.Len(t, 1, placed)
+	must.Eq(t, failed.ID, placed[0].PreviousAllocation)
+	must.NotEq(t, c.nodes[7].Name, placed[0].NodeName, must.Sprint("placed again on the node it failed on"))
+}
+
+// evenBoost is the boost of a datacenter with the counts.
+func evenBoost(counts map[string]uint64, datacenter string) float64 {
+	return evenSpreadScoreBoost(&propertySet{
+		existingValues:  counts,
+		targetAttribute: "${node.datacenter}",
+		targetValues:    set.From([]string{}),
+	}, &structs.Node{Datacenter: datacenter})
+}
+
+// TestEvenSpread_Table: with m and M the smallest and the largest count in use and c that of the
+// node: 1 for c = 0 < M, (m-c)/m for c > m, (M-m)/m for c = m < M, and -1 for
+// c = m = M, also when all are 0, and for a node without the attribute.
+func TestEvenSpread_Table(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name       string
+		counts     map[string]uint64
+		datacenter string
+		want       float64
+	}{
+		{"unused, others in use", map[string]uint64{"dc0": 3}, "dc1", 1},
+		{"in use, another one cleared", map[string]uint64{"dc0": 3, "dc1": 0}, "dc0", -1},
+		{"all cleared", map[string]uint64{"dc0": 0, "dc1": 0}, "dc0", -1},
+		{"above the smallest", map[string]uint64{"dc0": 2, "dc1": 3}, "dc1", -0.5}, // (2-3)/2
+		{"far above", map[string]uint64{"dc0": 2, "dc1": 8}, "dc1", -3},            // (2-8)/2
+		{"the smallest", map[string]uint64{"dc0": 2, "dc1": 3}, "dc0", 0.5},        // (3-2)/2
+		{"even", map[string]uint64{"dc0": 2, "dc1": 2}, "dc0", -1},
+		{"nothing in use", map[string]uint64{}, "dc0", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			must.InDelta(t, tc.want, evenBoost(tc.counts, tc.datacenter), 1e-9)
+		})
+	}
+
+	racks := &propertySet{
+		existingValues:  map[string]uint64{"r0": 2, "r1": 3},
+		targetAttribute: "${meta.rack}",
+		targetValues:    set.From([]string{}),
+	}
+	must.Eq(t, -1, evenSpreadScoreBoost(racks, mock.Node()))
+}
+
+// TestTargetSpread_BelowShareIsBetter: a value that is below its share after the placement has a
+// higher boost than one that is above it, whatever the shares are.
+func TestTargetSpread_BelowShareIsBetter(t *testing.T) {
+	ci.Parallel(t)
+
+	const seed = 5
+	random := rand.New(rand.NewSource(seed))
+	for range 10_000 {
+		count := 1 + random.Intn(100)
+		a, b := float64(1+random.Intn(100))/100*float64(count), float64(1+random.Intn(100))/100*float64(count)
+		usedA, usedB := 1+random.Intn(count), 1+random.Intn(count)
+		if float64(usedA) < a && float64(usedB) > b {
+			must.Greater(t, targetBoost(b, uint64(usedB)), targetBoost(a, uint64(usedA)), must.Sprintf("seed %d", seed))
+		}
+	}
+}
+
+// TestStack_LimitTable: the number of nodes to score is ceil(log2 n), at least 2, and 2 for batch.
+func TestStack_LimitTable(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct{ nodes, service int }{
+		{1, 2}, {2, 2}, {4, 2}, {5, 3}, {8, 3}, {9, 4}, {1000, 10}, {1024, 10}, {1025, 11},
+	} {
+		for _, batch := range []bool{false, true} {
+			_, ctx := testContext(t)
+			stack := NewGenericStack(batch, ctx)
+			nodes := make([]*structs.Node, tc.nodes)
+			for i := range nodes {
+				nodes[i] = &structs.Node{ID: fmt.Sprint(i)}
+			}
+			stack.SetNodes(nodes)
+			want := tc.service
+			if batch {
+				want = 2
+			}
+			must.Eq(t, want, stack.limit.limit, must.Sprintf("%d nodes, batch %v", tc.nodes, batch))
+		}
+	}
+}
+
+// TestEvenSpread_FewerIsBetter: a value with fewer allocations never has a lower
+// boost than one with more. A value without any is not among the counts.
+func TestEvenSpread_FewerIsBetter(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-004")
+
+	const seed = 2
+	random := rand.New(rand.NewSource(seed))
+	for range 1000 {
+		counts := make(map[string]uint64)
+		for i := range 2 + random.Intn(4) {
+			if n := random.Intn(12); n > 0 {
+				counts[fmt.Sprintf("dc%d", i)] = uint64(n)
+			}
+		}
+		if len(counts) == 0 {
+			continue
+		}
+		for a, n := range counts {
+			must.GreaterEq(t, evenBoost(counts, a), evenBoost(counts, "unused"),
+				must.Sprintf("seed %d: %v, a value with 0 against %s with %d", seed, counts, a, n))
+		}
+	}
+}
+
+// TestEvenSpread_Range: like all other scores the boost is from -1 to 1, or it decides
+// alone. With 1 and 10 it is (10 - 1) / 1 = 9 and (1 - 10) / 1 = -9 today.
+func TestEvenSpread_Range(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-005")
+
+	counts := map[string]uint64{"dc0": 1, "dc1": 10}
+	must.Between(t, -1, evenBoost(counts, "dc0"), 1)
+	must.Between(t, -1, evenBoost(counts, "dc1"), 1)
+}
+
+// TestEvenSpread_NewDatacenter: 20 instances run in dc0, 1 in dc1, and dc2 is new. An
+// even spread of 9 more puts them where the fewest are: dc1 has 5 then and dc2 has 5.
+func TestEvenSpread_NewDatacenter(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-004")
+
+	c := newScoreCluster(t, 1, 60, datacenters(3))
+	job := scoreJob("web", 30, 50, 50)
+	job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 50)}
+	var nodes []*structs.Node
+	for i := range 20 {
+		nodes = append(nodes, c.nodes[3*i])
+	}
+	c.running(job, append(nodes, c.nodes[1])...)
+	must.Eq(t, map[string]int{"dc1": 4, "dc2": 5}, c.count(c.place(job), nodeDatacenter))
+}
+
+// TestEvenSpread_NodesWithoutTheAttribute: half of the nodes have no rack. They get the lowest
+// boost, so with room for all instances in the racks none is outside.
+func TestEvenSpread_NodesWithoutTheAttribute(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-008")
+
+	c := newScoreCluster(t, 1, 40, func(i int, n *structs.Node) {
+		if i%4 < 2 {
+			n.Meta["rack"] = fmt.Sprintf("r%d", i%2)
+		}
+	})
+	job := scoreJob("web", 12, 500, 500)
+	job.Constraints = []*structs.Constraint{{Operand: structs.ConstraintDistinctHosts, RTarget: "true"}}
+	job.Spreads = []*structs.Spread{evenSpread("${meta.rack}", 50)}
+	must.Eq(t, map[string]int{"r0": 6, "r1": 6},
+		c.count(c.place(job), func(n *structs.Node) string { return n.Meta["rack"] }))
+}
+
+// TestEvenSpread_Weight: dc1 has one rack, dc0 has nine. Even datacenters are 10 and 10, even
+// racks 18 and 2. With the weights 100 and 1 the datacenters decide.
+func TestEvenSpread_Weight(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-005")
+
+	c := newScoreCluster(t, 1, 90, func(i int, n *structs.Node) {
+		n.Datacenter, n.Meta["rack"] = "dc0", fmt.Sprintf("r%d", i%9)
+		if i%2 == 1 {
+			n.Datacenter, n.Meta["rack"] = "dc1", "r9"
+		}
+	})
+	job := scoreJob("web", 20, 100, 100)
+	job.Constraints = []*structs.Constraint{{Operand: structs.ConstraintDistinctHosts, RTarget: "true"}}
+	job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 100), evenSpread("${meta.rack}", 1)}
+	got := c.count(c.place(job), nodeDatacenter)
+	must.GreaterEq(t, 8, got["dc1"], must.Sprintf("%v", got))
+}
+
+// TestTargetSpread_Table: the boost is (wanted - (used + 1)) / wanted, times the weight, divided by
+// the sum of the weights, with wanted = percent * count. count is 10.
+func TestTargetSpread_Table(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name    string
+		spreads []*structs.Spread
+		used    []int // in dc0, dc1, dc2
+		want    []float64
+	}{
+		{"nothing placed", []*structs.Spread{targetSpread("${node.datacenter}", 50, map[string]uint8{"dc0": 50, "dc1": 30, "dc2": 20})},
+			[]int{0, 0, 0}, []float64{0.8, 2. / 3, 0.5}}, // 4/5, 2/3, 1/2
+		{"below, at and above the share", []*structs.Spread{targetSpread("${node.datacenter}", 50, map[string]uint8{"dc0": 50, "dc1": 30, "dc2": 20})},
+			[]int{4, 3, 6}, []float64{0, -1. / 3, -2.5}}, // 0/5, -1/3, (2-7)/2
+		{"the rest is one share", []*structs.Spread{targetSpread("${node.datacenter}", 1, map[string]uint8{"dc0": 50})},
+			[]int{0, 2, 1}, []float64{0.8, 0.2, 0.2}}, // (5-(2+1+1))/5 for both
+		{"no share left", []*structs.Spread{targetSpread("${node.datacenter}", 100, map[string]uint8{"dc0": 60, "dc1": 40})},
+			[]int{0, 0, 0}, []float64{5. / 6, 0.75, -1}},
+		{"zero percent", []*structs.Spread{targetSpread("${node.datacenter}", 100, map[string]uint8{"dc0": 60, "dc1": 40, "dc2": 0})},
+			[]int{0, 0, 0}, []float64{5. / 6, 0.75, -1}},
+		{"two spreads", []*structs.Spread{
+			targetSpread("${node.datacenter}", 75, map[string]uint8{"dc0": 50, "dc1": 50}),
+			targetSpread("${node.unique.name}", 25, map[string]uint8{"n0": 50, "n1": 50})},
+			// n0: (5-2)/5 * 3/4 + (5-2)/5 * 1/4; n2 is in no share of either
+			[]int{1, 0, 0}, []float64{0.6, 0.8, -2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newScoreCluster(t, 1, 3, datacenters(3))
+			job := scoreJob("web", 10, 50, 50)
+			job.Spreads = tc.spreads
+			var nodes []*structs.Node
+			for i, n := range tc.used {
+				nodes = append(nodes, slices.Repeat([]*structs.Node{c.nodes[i]}, n)...)
+			}
+			c.running(job, nodes...)
+			stack, _ := c.scoreStack(job)
+			for i, want := range tc.want {
+				got, _ := scores(t, stack, job.TaskGroups[0], c.nodes[i])
+				must.InDelta(t, want, got["allocation-spread"], 1e-9, must.Sprintf("dc%d", i))
+			}
+		})
+	}
+}
+
+// TestTargetSpread_ZeroCounts: a boost of 0 is a score like any other. dc0 has 4 of its 5 instances,
+// so its boost is (5-5)/5 = 0, that of dc1 with 3 is (5-4)/5 = 0.2. The nodes are
+// equal otherwise, so dc1 is better.
+func TestTargetSpread_ZeroCounts(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-011")
+
+	c := newScoreCluster(t, 1, 60, datacenters(2))
+	job := scoreJob("web", 10, 500, 500)
+	job.Spreads = []*structs.Spread{targetSpread("${node.datacenter}", 50, map[string]uint8{"dc0": 50, "dc1": 50})}
+	c.running(job, c.nodes[0], c.nodes[2], c.nodes[4], c.nodes[6], c.nodes[1], c.nodes[3], c.nodes[5])
+	stack, _ := c.scoreStack(job)
+	_, dc0 := scores(t, stack, job.TaskGroups[0], c.nodes[20])
+	_, dc1 := scores(t, stack, job.TaskGroups[0], c.nodes[21])
+	must.Greater(t, dc0, dc1)
+}
+
+// TestTargetSpread_OnlyZeroPercent: a target of 0 percent for dc2, and nothing else: all
+// instances belong to the other two.
+func TestTargetSpread_OnlyZeroPercent(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-012")
+
+	c := newScoreCluster(t, 1, 60, datacenters(3))
+	job := scoreJob("web", 12, 500, 500)
+	job.Constraints = []*structs.Constraint{{Operand: structs.ConstraintDistinctHosts, RTarget: "true"}}
+	job.Spreads = []*structs.Spread{targetSpread("${node.datacenter}", 50, map[string]uint8{"dc2": 0})}
+	got := c.count(c.place(job), nodeDatacenter)
+	must.Zero(t, got["dc2"], must.Sprintf("%v", got))
+}
+
+// TestTargetSpread_NoRest: percents with a sum of 100 leave nothing for other values,
+// so these have a boost of -1, whatever the sum of the fractions rounds to.
+func TestTargetSpread_NoRest(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-013")
+
+	var wrong []string
+	lowest := 0.0
+	for a := uint8(1); a < 98; a++ {
+		for b := uint8(1); a+b < 99; b++ {
+			iter := NewSpreadIterator(nil, nil)
+			tg := &structs.TaskGroup{Name: "web", Count: 10, Spreads: []*structs.Spread{
+				targetSpread("${node.datacenter}", 50, map[string]uint8{"dc0": a, "dc1": b, "dc2": 100 - a - b})}}
+			iter.computeSpreadInfo(tg)
+			for _, info := range iter.tgSpreadInfo["web"] {
+				if rest, ok := info.desiredCounts[implicitTarget]; ok {
+					wrong = append(wrong, fmt.Sprintf("%d %d %d", a, b, 100-a-b))
+					lowest = min(lowest, targetBoost(rest, 1))
+				}
+			}
+		}
+	}
+	if len(wrong) > 0 {
+		t.Fatalf("%d of 4753 sums of 100 leave a rest, such as %s; the lowest boost is %g", len(wrong), wrong[0], lowest)
+	}
+}
+
+// TestSpread_GroupsAlike: eight equal groups of ten, with a spread of the job over two
+// datacenters. The nodes of dc0 are busier, so bin packing prefers them. Each
+// group is spread like the first one.
+func TestSpread_GroupsAlike(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-002")
+
+	c := newScoreCluster(t, 1, 40, datacenters(2))
+	var busy []*structs.Node
+	for i := range 20 {
+		busy = append(busy, c.nodes[2*i])
+	}
+	c.running(scoreJob("other", 20, 2000, 4000), busy...)
+
+	job := scoreJob("web", 10, 100, 100)
+	job.Spreads = []*structs.Spread{targetSpread("${node.datacenter}", 50, map[string]uint8{"dc0": 50, "dc1": 50})}
+	group := job.TaskGroups[0]
+	job.TaskGroups = nil
+	for i := range 8 {
+		tg := group.Copy()
+		tg.Name = fmt.Sprintf("g%d", i)
+		job.TaskGroups = append(job.TaskGroups, tg)
+	}
+	byGroup := make(map[string]int)
+	for _, a := range c.place(job) {
+		if node, err := c.h.State.NodeByID(nil, a.NodeID); err == nil && node.Datacenter == "dc1" {
+			byGroup[a.TaskGroup]++
+		}
+	}
+	for _, tg := range job.TaskGroups {
+		must.InDelta(t, float64(byGroup["g0"]), float64(byGroup[tg.Name]), 1,
+			must.Sprintf("instances of 10 in dc1, by group: %v", byGroup))
+	}
+}
+
+// TestStack_GroupAfterAnother: the score of a node for a group is the same when another
+// group was placed before it, and the same as in the placement simulation, which
+// has a stack for each question.
+func TestStack_GroupAfterAnother(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name    string
+		finding string
+		edit    func(*structs.Job)
+	}{
+		{"plain", "", func(*structs.Job) {}},
+		{"affinity", "", func(job *structs.Job) {
+			job.Affinities = []*structs.Affinity{{LTarget: "${node.datacenter}", RTarget: "dc1", Operand: "=", Weight: 30}}
+			job.TaskGroups[0].Affinities = []*structs.Affinity{{LTarget: "${node.datacenter}", RTarget: "dc0", Operand: "=", Weight: 70}}
+		}},
+		{"separate", "", func(job *structs.Job) {
+			job.TaskGroups[1].Separate = []*structs.AllocAffinity{{
+				Selector: map[string]string{"app": "web"}, Scope: "${node.datacenter}", Weight: 50}}
+		}},
+		{"even spread", "", func(job *structs.Job) {
+			job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 50)}
+		}},
+		{"spread with targets", "SR2-002", func(job *structs.Job) {
+			job.Spreads = []*structs.Spread{targetSpread("${node.datacenter}", 50, map[string]uint8{"dc0": 30, "dc1": 70})}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.finding != "" {
+				skipSR1(t, tc.finding)
+			}
+			c := newScoreCluster(t, 1, 4, datacenters(2))
+			job := scoreJob("web", 10, 100, 100)
+			second := job.TaskGroups[0].Copy()
+			second.Name = "api"
+			job.TaskGroups = append(job.TaskGroups, second)
+			tc.edit(job)
+			moving := c.running(job, c.nodes[0], c.nodes[3])[1].Copy()
+			moving.ID, moving.TaskGroup = c.id(), "api"
+			moving.Name = structs.AllocName(job.ID, "api", 0)
+			c.store(moving)
+			job, err := c.h.State.JobByID(nil, job.Namespace, job.ID)
+			must.NoError(t, err)
+
+			alone, ctxAlone := c.scoreStack(job)
+			after, ctxAfter := c.scoreStack(job)
+			for _, ctx := range []*EvalContext{ctxAlone, ctxAfter} {
+				ctx.Plan().AppendStoppedAlloc(moving, allocMigrating, "", "")
+			}
+			must.NotNil(t, after.Select(job.TaskGroups[0], &SelectOptions{}))
+			check := simCheck(t, newSim(t, c.h), moving)
+			for _, node := range c.nodes {
+				_, want := scores(t, alone, job.TaskGroups[1], node)
+				_, got := scores(t, after, job.TaskGroups[1], node)
+				must.InDelta(t, want, got, 1e-9, must.Sprintf("in %s, after another group", node.Datacenter))
+				must.InDelta(t, want, check.On(node).Score, 1e-9, must.Sprintf("in %s, simulated", node.Datacenter))
+			}
+		})
+	}
+}
+
+// TestStack_LimitOfTheNextGroup: a group without preferences is scored on log2(128) = 7 nodes,
+// also after one with a spread, which looks at 100.
+func TestStack_LimitOfTheNextGroup(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-014")
+
+	c := newScoreCluster(t, 1, 128, nil)
+	job := scoreJob("web", 1, 100, 100)
+	second := job.TaskGroups[0].Copy()
+	second.Name = "api"
+	job.TaskGroups = append(job.TaskGroups, second)
+	job.TaskGroups[0].Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 50)}
+	stack, ctx := c.scoreStack(job)
+	must.NotNil(t, stack.Select(job.TaskGroups[1], &SelectOptions{}))
+	must.Eq(t, 7, ctx.Metrics().NodesEvaluated)
+	must.NotNil(t, stack.Select(job.TaskGroups[0], &SelectOptions{}))
+	must.Eq(t, 100, ctx.Metrics().NodesEvaluated)
+	must.NotNil(t, stack.Select(job.TaskGroups[1], &SelectOptions{}))
+	must.Eq(t, 7, ctx.Metrics().NodesEvaluated)
+}
+
+// TestSpread_JobAndGroupOneAttribute: the job spreads evenly with weight 1, the group asks for
+// 80 % in dc0 with weight 100, over the same attribute. The group is what counts, or
+// nearly so: about 8 and 2.
+func TestSpread_JobAndGroupOneAttribute(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-006")
+
+	c := newScoreCluster(t, 1, 60, datacenters(2))
+	job := scoreJob("web", 10, 100, 100)
+	job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 1)}
+	job.TaskGroups[0].Spreads = []*structs.Spread{targetSpread("${node.datacenter}", 100, map[string]uint8{"dc0": 80, "dc1": 20})}
+	got := c.count(c.place(job), nodeDatacenter)
+	must.GreaterEq(t, 7, got["dc0"], must.Sprintf("%v", got))
+}
+
+// TestSpread_VersionWithout: a plan can place an earlier version of the job and then the
+// current one. The current one has no spread, so its nodes get no score of one.
+func TestSpread_VersionWithout(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-010")
+
+	c := newScoreCluster(t, 1, 2, datacenters(2))
+	before := scoreJob("web", 10, 100, 100)
+	before.Spreads = []*structs.Spread{targetSpread("${node.datacenter}", 50, map[string]uint8{"dc0": 100})}
+	current := before.Copy()
+	current.Version, current.Spreads = before.Version+1, nil
+	stack, _ := c.scoreStack(current)
+	_, want := scores(t, stack, current.TaskGroups[0], c.nodes[1])
+	stack.SetJob(before)
+	stack.SetJob(current)
+	parts, got := scores(t, stack, current.TaskGroups[0], c.nodes[1])
+	must.Eq(t, want, got, must.Sprintf("%v", parts))
+}
+
+// TestGenericStack_AllNodesInTurn: 40 instances move together. Each looks at the next few
+// nodes, so they come to 40 of the 100 free nodes, also with a migrate hint
+// that all of these meet, and with a sticky disk whose node is refused.
+func TestGenericStack_AllNodesInTurn(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name    string
+		finding string
+		hint    bool
+		sticky  bool
+	}{
+		{"plain", "", false, false},
+		{"migrate hint", "SR2-007", true, false},
+		{"sticky disk", "SR2-007", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.finding != "" {
+				skipSR1(t, tc.finding)
+			}
+			c := newScoreCluster(t, 1, 110, func(i int, n *structs.Node) {
+				if i >= 10 {
+					n.Meta["kind"] = "new"
+				}
+			})
+			job := scoreJob("web", 40, 50, 50)
+			job.TaskGroups[0].EphemeralDisk.Sticky = tc.sticky
+			var nodes []*structs.Node
+			for i := range 40 {
+				nodes = append(nodes, c.nodes[i%10])
+			}
+			allocs := c.running(job, nodes...)
+			if tc.hint {
+				for _, a := range allocs {
+					a = a.Copy()
+					a.DesiredTransition = structs.DesiredTransition{
+						Migrate: pointer.Of(true), MigrateDatacenter: pointer.Of("dc1")}
+					c.store(a)
+				}
+				for _, n := range c.nodes[:10] {
+					n = n.Copy()
+					n.DrainStrategy, n.SchedulingEligibility = &structs.DrainStrategy{}, structs.NodeSchedulingIneligible
+					c.upsertNode(n)
+				}
+			} else {
+				job = job.Copy()
+				job.Version++
+				job.Constraints = []*structs.Constraint{{LTarget: "${meta.kind}", RTarget: "new", Operand: "="}}
+				job.TaskGroups[0].Tasks[0].Env = map[string]string{"version": "2"}
+			}
+			got := c.count(c.place(job), nodeName)
+			must.MapLen(t, 40, got, must.Sprintf("40 instances on %d nodes: %v", len(got), got))
+		})
+	}
+}
+
+// TestPreemptionScore_Table: 1 / (1 + e^(0.0048 * (net - 2048))), with net the highest
+// priority plus the sum of the priorities divided by the highest.
+func TestPreemptionScore_Table(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		priorities []int
+		net, want  float64
+	}{
+		{[]int{50}, 51, 0.99993129},          // 50 + 50/50; e^(-9.5856) = 0.00006872
+		{[]int{10, 20, 20}, 22.5, 0.9999400}, // 20 + 50/20; e^(-9.7224) = 0.00005992
+		{[]int{2047}, 2048, 0.5},
+		{[]int{4047}, 4048, 0.0000677}, // e^(9.6) = 14764.8
+	} {
+		var victims []*structs.Allocation
+		for _, p := range tc.priorities {
+			victims = append(victims, &structs.Allocation{Job: &structs.Job{Priority: p}})
+		}
+		must.InDelta(t, tc.net, netPriority(victims), 1e-9)
+		must.InDelta(t, tc.want, preemptionScore(tc.net), 1e-6)
+	}
+}
+
+// TestPreemption_LowerPriorityNode: one node would lose a job of priority 10, the other
+// one of 80. The nodes are full alike, but for 300 MHz of a third job. The lower priority goes.
+func TestPreemption_LowerPriorityNode(t *testing.T) {
+	ci.Parallel(t)
+	skipSR1(t, "SR2-009")
+
+	c := newScoreCluster(t, 1, 2, nil)
+	must.NoError(t, c.h.State.SchedulerSetConfig(c.h.NextIndex(), &structs.SchedulerConfiguration{
+		PreemptionConfig: structs.PreemptionConfig{ServiceSchedulerEnabled: true}}))
+	for _, other := range []struct {
+		id                  string
+		priority, cpu, node int
+	}{{"batch", 10, 3500, 0}, {"shop", 80, 3500, 1}, {"agent", 95, 300, 1}} {
+		job := scoreJob(other.id, 1, other.cpu, 1000)
+		job.Priority = other.priority
+		c.running(job, c.nodes[other.node])
+	}
+	job := scoreJob("web", 1, 2000, 1000)
+	job.Priority = 90
+	must.Len(t, 1, c.place(job))
+	var victims []string
+	for _, allocs := range c.h.Plans[0].NodePreemptions {
+		for _, a := range allocs {
+			victims = append(victims, a.JobID)
+		}
+	}
+	must.Eq(t, []string{"batch"}, victims)
+}
+
+// TestDeviceAffinity_Table: the sum of the weights that match, divided by the sum of the absolute
+// weights, over all requests. With several models each weighs by its instances.
+func TestDeviceAffinity_Table(t *testing.T) {
+	ci.Parallel(t)
+
+	big := &structs.Affinity{LTarget: "${device.model}", RTarget: "big", Operand: "=", Weight: 60}
+	small := &structs.Affinity{LTarget: "${device.model}", RTarget: "small", Operand: "=", Weight: -20}
+	for _, tc := range []struct {
+		name  string
+		count uint64
+		mixed bool
+		with  []*structs.Affinity
+		want  float64
+	}{
+		{"the model it likes", 1, false, []*structs.Affinity{big, small}, 0.75},             // 60/80
+		{"only the other one has enough", 3, false, []*structs.Affinity{big, small}, -0.25}, // -20/80
+		{"both models", 5, true, []*structs.Affinity{big, small}, 0.15},                     // (2*60 - 3*20)/5 = 12; 12/80
+		{"matches nothing", 3, false, []*structs.Affinity{big}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := scoreDeviceNode()
+			_, ctx := testContext(t)
+			iter := NewBinPackIterator(ctx, NewStaticRankIterator(ctx, []*RankedNode{{Node: node}}), false, 0)
+			job := scoreJob("web", 1, 100, 100)
+			job.TaskGroups[0].Tasks[0].Resources.Devices = []*structs.RequestedDevice{
+				{Name: "gpu", Count: tc.count, MixedModels: tc.mixed, Affinities: tc.with}}
+			iter.SetJob(job)
+			iter.SetTaskGroup(job.TaskGroups[0])
+			option := iter.Next()
+			must.NotNil(t, option)
+			must.Len(t, 2, option.Scores)
+			must.InDelta(t, tc.want, option.Scores[1], 1e-9)
+		})
+	}
+}
+
+// scoreDeviceNode has 2 instances of the model "big" and 3 of "small".
+func scoreDeviceNode() *structs.Node {
+	node := mock.Node()
+	for name, ids := range map[string][]string{"big": {"b0", "b1"}, "small": {"s0", "s1", "s2"}} {
+		device := &structs.NodeDeviceResource{Vendor: "acme", Type: "gpu", Name: name}
+		for _, id := range ids {
+			device.Instances = append(device.Instances, &structs.NodeDevice{ID: id, Healthy: true})
+		}
+		node.NodeResources.Devices = append(node.NodeResources.Devices, device)
+	}
+	return node
+}
+
+// TestDeviceAllocator_ChoiceIsFixed: a constraint on the IDs that leaves fewer instances than asked refuses the
+// request, and of two models that are as good always the same one is taken.
+func TestDeviceAllocator_ChoiceIsFixed(t *testing.T) {
+	ci.Parallel(t)
+
+	_, ctx := testContext(t)
+	ids := &structs.Constraint{LTarget: "${device.ids}", Operand: structs.ConstraintSetContainsAny, RTarget: "s0,b0"}
+	for range 100 {
+		devices := newDeviceAllocator(ctx, scoreDeviceNode())
+		_, _, err := devices.AssignDevice(&structs.RequestedDevice{Name: "gpu", Count: 2, Constraints: []*structs.Constraint{ids}})
+		must.Error(t, err)
+		offer, _, err := devices.AssignDevice(&structs.RequestedDevice{Name: "gpu", Count: 2})
+		must.NoError(t, err)
+		must.Eq(t, "big", offer.Name)
+		must.Eq(t, []string{"b0", "b1"}, offer.DeviceIDs)
+	}
+}
+
+// TestLimitIterator_Properties: with any scores, the limit cuts the choice and never the last
+// feasible node: it gives as many options as the limit allows, and each once.
+func TestLimitIterator_Properties(t *testing.T) {
+	ci.Parallel(t)
+
+	const seed = 3
+	random := rand.New(rand.NewSource(seed))
+	_, ctx := testContext(t)
+	for range 2000 {
+		count, limit := random.Intn(12), 1+random.Intn(12)
+		var options []*RankedNode
+		for i := range count {
+			options = append(options, &RankedNode{Node: &structs.Node{ID: fmt.Sprint(i)}, FinalScore: float64(random.Intn(5) - 2)})
+		}
+		iter := NewLimitIterator(ctx, NewStaticRankIterator(ctx, options), limit, skipScoreThreshold, maxSkip)
+		seen := make(map[string]int)
+		for option := iter.Next(); option != nil; option = iter.Next() {
+			seen[option.Node.ID]++
+			must.Eq(t, 1, seen[option.Node.ID], must.Sprintf("seed %d: %v, limit %d", seed, options, limit))
+		}
+		must.MapLen(t, min(count, limit), seen, must.Sprintf("seed %d: %v, limit %d", seed, options, limit))
+	}
+}
+
+// TestServiceSched_SameChoice: the same state and evaluation give the same nodes and scores each time.
+func TestServiceSched_SameChoice(t *testing.T) {
+	ci.Parallel(t)
+
+	place := func() map[string]string {
+		c := newScoreCluster(t, 4, 30, func(i int, n *structs.Node) {
+			datacenters(3)(i, n)
+			n.Meta["rack"] = fmt.Sprintf("r%d", i%5)
+		})
+		job := scoreJob("web", 9, 300, 300)
+		job.Spreads = []*structs.Spread{evenSpread("${meta.rack}", 50),
+			targetSpread("${node.datacenter}", 50, map[string]uint8{"dc0": 50, "dc1": 0})}
+		job.Affinities = []*structs.Affinity{{LTarget: "${node.datacenter}", RTarget: "dc1", Operand: "=", Weight: 20}}
+		job.TaskGroups[0].Separate = []*structs.AllocAffinity{{
+			Selector: map[string]string{"app": "web"}, Scope: "${node.datacenter}", Weight: 50}}
+		out := make(map[string]string)
+		for _, a := range c.place(job) {
+			meta := a.Metrics.MaxNormScore()
+			out[a.Name] = fmt.Sprintf("%s %.12f %v", a.NodeName, meta.NormScore, meta.Scores)
+		}
+		return out
+	}
+	want := place()
+	must.MapLen(t, 9, want)
+	for range 100 {
+		must.Eq(t, want, place())
+	}
+}
+
+// TestCounts_Recount compares the counts of a spread and the score of the preferred rules
+// between allocations with a recount of what runs after the plan: stops, failed
+// ones, replacements, updates in place, preemptions, placements.
+func TestCounts_Recount(t *testing.T) {
+	ci.Parallel(t)
+
+	for seed := range int64(150) {
+		random := rand.New(rand.NewSource(seed))
+		c := newScoreCluster(t, int(seed)+10, 6, datacenters(3))
+		job, other := scoreJob("web", 10, 10, 10), scoreJob("other", 10, 10, 10)
+		job.TaskGroups[0].Colocate = []*structs.AllocAffinity{
+			{Selector: map[string]string{"app": "other"}, Scope: "${node.datacenter}", Weight: 30}}
+		job.TaskGroups[0].Separate = []*structs.AllocAffinity{
+			{Selector: map[string]string{"app": "web"}, Scope: "${node.unique.id}", Weight: 70}}
+		job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 50)}
+
+		anyNode := func() *structs.Node { return c.nodes[random.Intn(len(c.nodes))] }
+		stored := make(map[*structs.Job][]*structs.Allocation)
+		live := make(map[string]*structs.Allocation)
+		for _, j := range []*structs.Job{job, other} {
+			var nodes []*structs.Node
+			for range random.Intn(8) {
+				nodes = append(nodes, anyNode())
+			}
+			stored[j] = c.running(j, nodes...)
+			for i, a := range stored[j] {
+				if random.Intn(4) == 0 {
+					stored[j][i] = c.fail(a, time.Minute)
+					continue
+				}
+				live[a.ID] = a
+			}
+		}
+
+		stack, ctx := c.scoreStack(job)
+		tg := job.TaskGroups[0]
+		must.NotNil(t, stack.Select(tg, &SelectOptions{}))
+		for range 6 {
+			switch own := stored[job]; random.Intn(4) {
+			case 0: // a stop, also of a failed one, with or without a replacement
+				if len(own) > 0 {
+					a := own[random.Intn(len(own))]
+					ctx.Plan().AppendStoppedAlloc(a, "", "", "")
+					delete(live, a.ID)
+					stored[job] = slices.DeleteFunc(own, func(b *structs.Allocation) bool { return a == b })
+				}
+			case 1: // an update in place
+				if len(own) > 0 {
+					a := own[random.Intn(len(own))]
+					if live[a.ID] != nil {
+						ctx.Plan().AppendAlloc(a.Copy(), nil)
+						stored[job] = slices.DeleteFunc(own, func(b *structs.Allocation) bool { return a == b })
+					}
+				}
+			case 2: // a preemption
+				if others := stored[other]; len(others) > 0 {
+					a := others[random.Intn(len(others))]
+					if live[a.ID] != nil {
+						ctx.Plan().AppendPreemptedAlloc(a, c.id())
+						delete(live, a.ID)
+					}
+				}
+			case 3: // a placement
+				a := affinityAlloc(job, anyNode(), 20, 10)
+				a.ID, a.ClientStatus = c.id(), structs.AllocClientStatusPending
+				ctx.Plan().AppendAlloc(a, nil)
+				live[a.ID] = a
+			}
+
+			datacenter := func(a *structs.Allocation) string {
+				i := slices.IndexFunc(c.nodes, func(n *structs.Node) bool { return n.ID == a.NodeID })
+				return c.nodes[i].Datacenter
+			}
+			node := anyNode()
+			stack.Select(tg, &SelectOptions{Nodes: []*structs.Node{node}})
+			want := map[string]uint64{}
+			colocate, separate := 0.0, 0.0
+			for _, a := range live {
+				if a.JobID == "web" {
+					want[datacenter(a)]++
+					if a.NodeID == node.ID {
+						separate = 70
+					}
+				} else if datacenter(a) == node.Datacenter {
+					colocate = 30
+				}
+			}
+			got := stack.spread.groupPropertySets["web"][0].GetCombinedUseMap()
+			maps.DeleteFunc(got, func(_ string, n uint64) bool { return n == 0 })
+			must.Eq(t, want, got, must.Sprintf("seed %d", seed))
+			must.InDelta(t, (colocate-separate)/100, stack.allocAffinityTracker.score(node), 1e-9, must.Sprintf("seed %d", seed))
+		}
+	}
+}
+
+// TestScores_ShownAreThoseThatDecide: the final score is the mean of the scores that are shown, over
+// those that counted: one of 0 of the anti-affinity, the reschedule penalty
+// and the spread does not count.
+func TestScores_ShownAreThoseThatDecide(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newScoreCluster(t, 1, 30, datacenters(3))
+	job := scoreJob("web", 9, 300, 300)
+	job.Spreads = []*structs.Spread{targetSpread("${node.datacenter}", 50, map[string]uint8{"dc0": 50, "dc1": 50})}
+	job.Affinities = []*structs.Affinity{{LTarget: "${node.datacenter}", RTarget: "dc2", Operand: "=", Weight: 20}}
+	c.running(job, c.nodes[:3]...)
+	for _, a := range c.place(job) {
+		must.Positive(t, len(a.Metrics.ScoreMetaData))
+		for _, meta := range a.Metrics.ScoreMetaData {
+			sum, counted := 0.0, 0
+			for scorer, score := range meta.Scores {
+				must.False(t, math.IsNaN(score) || math.IsInf(score, 0))
+				sum += score
+				if score != 0 || scorer == "node-affinity" {
+					counted++
+				}
+			}
+			must.InDelta(t, sum/float64(counted), meta.NormScore, 1e-9, must.Sprintf("%v", meta))
+		}
+	}
+}
+
+// BenchmarkServiceSched_Spread places a group on 1000 nodes. With a spread the time grows with
+// the count, the nodes looked at (as many as the count) and the values in use.
+func BenchmarkServiceSched_Spread(b *testing.B) {
+	for _, attribute := range []string{"", "${node.datacenter}", "${node.unique.id}"} {
+		for _, count := range []int{100, 200, 400, 800} {
+			b.Run(fmt.Sprintf("attribute=%s/count=%d", attribute, count), func(b *testing.B) {
+				h := NewHarness(b)
+				for i := range 1000 {
+					node := mock.Node()
+					datacenters(3)(i, node)
+					must.NoError(b, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+				}
+				job := scoreJob("web", count, 100, 100)
+				if attribute != "" {
+					job.Spreads = []*structs.Spread{evenSpread(attribute, 50)}
+				}
+				must.NoError(b, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+				eval := &structs.Evaluation{ID: "00000000-0000-4000-8000-000000000001", Namespace: job.Namespace,
+					JobID: job.ID, TriggeredBy: structs.EvalTriggerJobRegister, Status: structs.EvalStatusPending}
+				for b.Loop() {
+					stack := NewGenericStack(false, NewEvalContext(nil, h.State, eval.MakePlan(job), testlog.HCLogger(b)))
+					nodes, _, _, err := readyNodesInDCsAndPool(h.State, job.Datacenters, job.NodePool)
+					must.NoError(b, err)
+					stack.SetNodes(nodes)
+					stack.SetJob(job)
+					for i := range count {
+						option := stack.Select(job.TaskGroups[0], &SelectOptions{})
+						a := affinityAlloc(job, option.Node, i, 100)
+						stack.ctx.Plan().AppendAlloc(a, nil)
+					}
+				}
+			})
+		}
+	}
+}
