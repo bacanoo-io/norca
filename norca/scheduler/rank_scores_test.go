@@ -981,7 +981,7 @@ func TestGenericStack_AllNodesInTurn(t *testing.T) {
 	}
 }
 
-// TestPreemptionScore_Table: 1 / (1 + e^(0.0048 * (net - 2048))), with net the highest
+// TestPreemptionScore_Table: 1 / (1 + e^(0.048 * (net - 50))), with net the highest
 // priority plus the sum of the priorities divided by the highest.
 func TestPreemptionScore_Table(t *testing.T) {
 	ci.Parallel(t)
@@ -990,10 +990,11 @@ func TestPreemptionScore_Table(t *testing.T) {
 		priorities []int
 		net, want  float64
 	}{
-		{[]int{50}, 51, 0.99993129},          // 50 + 50/50; e^(-9.5856) = 0.00006872
-		{[]int{10, 20, 20}, 22.5, 0.9999400}, // 20 + 50/20; e^(-9.7224) = 0.00005992
-		{[]int{2047}, 2048, 0.5},
-		{[]int{4047}, 4048, 0.0000677}, // e^(9.6) = 14764.8
+		{[]int{49}, 50, 0.5},                // 49 + 49/49
+		{[]int{10}, 11, 0.866690},           // e^(-1.872) = 0.153816
+		{[]int{10, 20, 20}, 22.5, 0.789181}, // 20 + 50/20; e^(-1.32) = 0.267135
+		{[]int{80}, 81, 0.184222},           // e^(1.488) = 4.428233
+		{[]int{90}, 91, 0.122604},           // e^(1.968) = 7.156350
 	} {
 		var victims []*structs.Allocation
 		for _, p := range tc.priorities {
@@ -1008,7 +1009,6 @@ func TestPreemptionScore_Table(t *testing.T) {
 // one of 80. The nodes are full alike, but for 300 MHz of a third job. The lower priority goes.
 func TestPreemption_LowerPriorityNode(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR2-009")
 
 	c := newScoreCluster(t, 1, 2, nil)
 	must.NoError(t, c.h.State.SchedulerSetConfig(c.h.NextIndex(), &structs.SchedulerConfiguration{

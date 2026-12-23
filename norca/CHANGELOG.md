@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: With preemption, the priority of the allocations that would be stopped decides between nodes too: of two nodes that are about as full, the one that loses the work of lower priority is taken. The score `preemption` was made for priorities around 2000, so it was `0.9999` for every priority from 1 to 100. It is `0.87` for one allocation of priority 10, `0.49` for 50 and `0.18` for 80 now.
+
 * scheduler: A job of the same ID in another namespace no longer counts as the same job when instances are kept apart. A job `db` avoided the nodes on which the `db` of another namespace runs, against its own `affinity` for them too.
 
 * scheduler: Instances that move together are spread over the free nodes. When a drain or the rebalancer keeps them in their datacenter, or when the node of a sticky disk could not take them, each of them chose from the same few nodes of the list: 40 instances went to 10 of 100 free nodes, up to 6 on one, instead of 40.

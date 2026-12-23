@@ -1048,18 +1048,21 @@ func netPriority(allocs []*structs.Allocation) float64 {
 	return ret
 }
 
-// preemptionScore is calculated using a logistic function
-// see https://www.desmos.com/calculator/alaeiuaiey for a visual representation of the curve.
-// Lower values of netPriority get a score closer to 1 and the inflection point is around 2048
+// preemptionScore is calculated using a logistic function of the net priority of the
+// allocations to preempt. Lower values of it get a score closer to 1.
 // The score is modelled to be between 0 and 1 because its combined with other
-// scoring factors like bin packing
+// scoring factors like bin packing.
+//
+// The scale is that of the priorities of jobs, 1 to 100, so that a difference of them
+// counts: 0.87 for one allocation of the priority 10, 0.49 for 50, 0.18 for 80. With
+// many allocations it can be above 100, and the score is near 0.
 func preemptionScore(netPriority float64) float64 {
-	// These values were chosen such that a net priority of 2048 would get a preemption score of 0.5
 	// rate is the decay parameter of the logistic function used in scoring preemption options
-	const rate = 0.0048
+	const rate = 0.048
 
-	// origin controls the inflection point of the logistic function used in scoring preemption options
-	const origin = 2048.0
+	// origin controls the inflection point of the logistic function used in scoring preemption options:
+	// a net priority of 50 gets a score of 0.5
+	const origin = 50.0
 
 	// This function manifests as an s curve that asympotically moves towards zero for large values of netPriority
 	return 1.0 / (1 + math.Exp(rate*(netPriority-origin)))
