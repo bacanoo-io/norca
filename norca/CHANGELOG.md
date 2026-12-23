@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* cli: `norca job restart -reschedule` of a `system` job stops nothing when the token may not evaluate the job, which takes the `submit-job` capability. Before, it stopped the first allocation and then ended with an error, and the node stayed without one until the next evaluation of the job.
+
 * autoscaler: An allocation of a batch job that finished while its client was away counts for the group when a quota limits a scale up. Before, the count was capped lower than the quota allows, by one for each such allocation.
 
 * csi: The release of a volume with an index (`per_alloc`) wakes the job that waits for it also when another allocation of the group failed first, for a volume that is missing or in use. Before, the allocation waited until something else changed.

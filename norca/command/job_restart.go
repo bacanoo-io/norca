@@ -168,7 +168,8 @@ Usage: norca job restart [options] <job>
   When ACLs are enabled, this command requires a token with the
   'alloc-lifecycle' and 'read-job' capabilities for the job's namespace. The
   'list-jobs' capability is required to run the command with a job prefix
-  instead of the exact job ID.
+  instead of the exact job ID. With '-reschedule', a job of type 'system' also
+  needs the 'submit-job' capability, because the command evaluates the job.
 
 General Options:
 
@@ -355,6 +356,16 @@ func (c *JobRestartCommand) Run(args []string) int {
 	if len(restartAllocs) == 0 {
 		c.Ui.Output("No allocations to restart")
 		return 0
+	}
+
+	// (Norca) Only an evaluation replaces a stopped allocation of a system job.
+	// Create one before the first stop: a token that may stop allocations and not
+	// evaluate the job would leave a node without its allocation.
+	if c.reschedule && restartJobType(job) == api.JobTypeSystem {
+		if _, _, err := c.client.Jobs().EvaluateWithOpts(c.jobID, api.EvalOptions{}, nil); err != nil {
+			c.Ui.Error(fmt.Sprintf("Error evaluating job %q, no allocation was stopped: %v", c.jobID, err))
+			return 1
+		}
 	}
 
 	// Calculate absolute batch size based on the number of eligible

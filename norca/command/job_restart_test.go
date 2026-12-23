@@ -1686,6 +1686,68 @@ namespace "default" {
 	}
 }
 
+// TestJobRestartCommand_ACL_system: only an evaluation replaces a stopped allocation of
+// a system job. A token that may not evaluate the job stops nothing.
+func TestJobRestartCommand_ACL_system(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, client, url := testServer(t, true, func(c *agent.Config) {
+		c.ACL.Enabled = true
+	})
+	defer srv.Shutdown()
+	root := srv.RootToken.SecretID
+
+	jobID := "test_job_restart_acl_system"
+	job := testJob(jobID)
+	job.Type = pointer.Of(api.JobTypeSystem)
+	job.TaskGroups[0].Count = nil
+	job.TaskGroups[0].ReschedulePolicy = nil
+	_, _, err := client.Jobs().Register(job, &api.WriteOptions{AuthToken: root})
+	must.NoError(t, err)
+	waitForJobAllocsStatus(t, client, jobID, api.AllocClientStatusRunning, root)
+
+	q := &api.QueryOptions{AuthToken: root}
+	before, _, err := client.Jobs().Allocations(jobID, true, q)
+	must.NoError(t, err)
+	must.Len(t, 1, before)
+
+	for _, tc := range []struct {
+		capabilities string
+		code, allocs int
+	}{
+		{`"alloc-lifecycle", "read-job"`, 1, 1},
+		{`"alloc-lifecycle", "read-job", "submit-job"`, 0, 2},
+	} {
+		policy := &api.ACLPolicy{
+			Name:  fmt.Sprintf("restart-%d", tc.allocs),
+			Rules: fmt.Sprintf(`namespace "default" { capabilities = [%s] }`, tc.capabilities),
+		}
+		_, err := client.ACLPolicies().Upsert(policy, &api.WriteOptions{AuthToken: root})
+		must.NoError(t, err)
+		token, _, err := client.ACLTokens().Create(&api.ACLToken{Type: "client", Policies: []string{policy.Name}}, &api.WriteOptions{AuthToken: root})
+		must.NoError(t, err)
+
+		ui := cli.NewMockUi()
+		cmd := &JobRestartCommand{Meta: Meta{Ui: ui}}
+		code := cmd.Run([]string{"-address", url, "-yes", "-reschedule", "-token", token.SecretID, jobID})
+		output := must.Sprintf("stdout: %s\n\nstderr: %s\n", ui.OutputWriter.String(), ui.ErrorWriter.String())
+		must.Eq(t, tc.code, code, output)
+		if tc.code != 0 {
+			must.StrContains(t, ui.ErrorWriter.String(), api.PermissionDeniedErrorContent)
+		}
+
+		after, _, err := client.Jobs().Allocations(jobID, true, q)
+		must.NoError(t, err)
+		must.Len(t, tc.allocs, after, output)
+		if tc.allocs == 1 {
+			must.Eq(t, api.AllocDesiredStatusRun, after[0].DesiredStatus, must.Sprint("the allocation was stopped"))
+			info, _, err := client.Allocations().Info(after[0].ID, q)
+			must.NoError(t, err)
+			must.False(t, info.DesiredTransition.ShouldMigrate(), must.Sprint("the allocation was asked to stop"))
+		}
+	}
+}
+
 // TODO(luiz): update once alloc restart supports -no-shutdown-delay.
 func TestJobRestartCommand_shutdownDelay_reschedule(t *testing.T) {
 	ci.Parallel(t)
