@@ -196,6 +196,57 @@ func TestFeasibility_BlockedByDriver(t *testing.T) {
 	must.Eq(t, []string{node.ComputedClass}, blocked.DeviceShortClasses)
 }
 
+// TestFeasibility_OneUnhealthyDriver: one of 10 nodes of a class has an unhealthy
+// driver. Each of 40 jobs is placed, and nothing on that node. The order of the nodes
+// comes from the ID of the evaluation, so that node is the first one for some of them.
+func TestFeasibility_OneUnhealthyDriver(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, count := range []int{1, 5} {
+		t.Run(fmt.Sprintf("count %d", count), func(t *testing.T) {
+			const jobs = 40
+			unplaced, onBroken := 0, 0
+			for i := range jobs {
+				h := NewHarness(t)
+				var broken string
+				for n := range 10 {
+					node := mock.Node()
+					node.ID = fmt.Sprintf("%08d-0000-0000-0000-000000000001", n)
+					node.Drivers["exec"] = &structs.DriverInfo{Detected: true, Healthy: n > 0}
+					must.NoError(t, node.ComputeClass())
+					must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+					if n == 0 {
+						broken = node.ID
+					}
+				}
+				job := mock.Job()
+				job.Constraints = nil
+				job.TaskGroups[0].Count = count
+				must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+				eval := mock.Eval()
+				eval.ID = fmt.Sprintf("00000000-0000-0000-0000-%012d", i*7919)
+				eval.TriggeredBy = structs.EvalTriggerJobRegister
+				eval.JobID, eval.Namespace, eval.Type = job.ID, job.Namespace, job.Type
+				must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+				must.NoError(t, h.Process(NewServiceScheduler, eval))
+				allocs, err := h.State.AllocsByJob(nil, job.Namespace, job.ID, false)
+				must.NoError(t, err)
+				if len(allocs) < count {
+					unplaced++
+				}
+				for _, alloc := range allocs {
+					if alloc.NodeID == broken {
+						onBroken++
+					}
+				}
+			}
+			t.Logf("of %d jobs %d without a place, %d allocations on the node with the unhealthy driver", jobs, unplaced, onBroken)
+			must.Zero(t, unplaced)
+			must.Zero(t, onBroken)
+		})
+	}
+}
+
 // TestConstraint_DocumentedOperators is the table of the documentation of the
 // constraint block: each operator with a value that holds, one that does not, and a
 // missing attribute.
