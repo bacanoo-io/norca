@@ -155,6 +155,45 @@ func TestImmovable(t *testing.T) {
 	}
 }
 
+// whyStays asks for the node with the number, with the time for the check.
+func (c *moveCluster) whyStays(n int, limit time.Duration) string {
+	c.t.Helper()
+	d := &demandRun{r: c.h.runner, now: c.h.clock.Now()}
+	m, err := d.placeFinder()
+	must.NoError(c.t, err)
+	m.time = limit
+	allocs, err := m.plan.Allocs(c.nodes[n].ID)
+	must.NoError(c.t, err)
+	held, err := m.whyStays(leaver{node: c.nodes[n], allocs: allocs})
+	must.NoError(c.t, err)
+	if held == nil {
+		return ""
+	}
+	return held.reason
+}
+
+// The work of a node that drains already needs a place too.
+func TestImmovable_OtherNodeDrains(t *testing.T) {
+	ci.Parallel(t)
+	h, _, _ := demandHarness(t, []testGroup{{name: "workers-a", dc: "dc-a"}}, nil)
+	c := newMoveCluster(t, h, 3)
+	c.run("web", 5000, nil, 0, 1)
+	must.Eq(t, "", c.whyStays(0, placesTime))
+	c.index++
+	must.NoError(t, h.store.UpdateNodeDrain(structs.MsgTypeTestSetup, c.index, c.nodes[1].ID,
+		&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}, false, 1, nil, nil, ""))
+	must.StrContains(t, c.whyStays(0, placesTime), "has no other place (memory on 1 nodes)")
+}
+
+// A node whose places were not found in time stays.
+func TestImmovable_NoTime(t *testing.T) {
+	ci.Parallel(t)
+	h, _, _ := demandHarness(t, []testGroup{{name: "workers-a", dc: "dc-a"}}, nil)
+	c := newMoveCluster(t, h, 2)
+	c.run("web", 10, nil, 0)
+	must.StrContains(t, c.whyStays(0, -time.Second), "the places for the work of the node n0 were not found in")
+}
+
 // A group that is unneeded is not lowered while the work of its node has no place. That
 // is told once, and looked at again after unneeded_for.
 func TestScaleDown_WorkWithoutAPlace(t *testing.T) {

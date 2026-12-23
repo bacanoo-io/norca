@@ -32,6 +32,8 @@ const (
 // namespace, as in Node.GetAllocs. The others are only counted: the reason of a refusal
 // can tell the constraints of the job.
 //
+// The work on other nodes that go gets its places first, but is not named.
+//
 // A server makes a few plans at a time, and refuses more with 429. A plan ends after
 // 10 seconds, and says how many allocations it did not look at.
 func (n *Node) DrainPlan(args *structs.NodeSpecificRequest, reply *structs.NodeDrainPlanResponse) error {

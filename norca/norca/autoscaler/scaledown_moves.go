@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/drainplan"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -31,12 +32,17 @@ const (
 	// selectorEmpty is the scale_down.selector with which the operator takes nodes
 	// without allocations only.
 	selectorEmpty = "empty"
+
+	// placesTime is how long the check of one node may take. It is long only when a
+	// lot of work that no node takes is still on nodes that drain.
+	placesTime = 10 * time.Second
 )
 
 // mover looks for the places on one snapshot of the state, the same one for all groups
 // of a look.
 type mover struct {
 	plan *drainplan.Planner
+	time time.Duration // for the check of one node
 }
 
 // placeFinder returns the mover of this look.
@@ -46,7 +52,7 @@ func (d *demandRun) placeFinder() (*mover, error) {
 		if err != nil {
 			return nil, err
 		}
-		d.mover = &mover{plan: drainplan.New(d.r.logger, snap)}
+		d.mover = &mover{plan: drainplan.New(d.r.logger, snap), time: placesTime}
 	}
 	return d.mover, nil
 }
@@ -79,9 +85,12 @@ func (m *mover) leavers(g *demandGroup) ([]leaver, error) {
 
 // whyStays says which allocation of the node has no other place, nil when all have one.
 func (m *mover) whyStays(l leaver) (*stay, error) {
-	stuck, _, err := m.plan.Check(l.node.ID, l.allocs, drainplan.Limits{Stuck: 1})
-	if err != nil || len(stuck) == 0 {
+	stuck, unchecked, err := m.plan.Check(l.node.ID, l.allocs, drainplan.Limits{Stuck: 1, Deadline: time.Now().Add(m.time)})
+	switch {
+	case err != nil || len(stuck)+unchecked == 0:
 		return nil, err
+	case len(stuck) == 0:
+		return &stay{node: l.node.ID, reason: fmt.Sprintf("the places for the work of the node %s were not found in %s", l.node.Name, m.time)}, nil
 	}
 	s := stuck[0]
 	what := fmt.Sprintf("allocation %s of job %s on the node %s", s.Alloc.Name, s.Alloc.JobID, l.node.Name)

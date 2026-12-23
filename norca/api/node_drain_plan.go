@@ -49,6 +49,9 @@ type NodeDrainPlanAlloc struct {
 // drained: a drain stops them at its deadline all the same. It changes nothing. It needs
 // node:read, and read-job in a namespace to see the names there.
 //
+// The work that is still on nodes that drain already, or that leave the load balancers
+// for it, gets its places first.
+//
 // A server makes a few of these answers at a time, and refuses more with a 429.
 func (n *Nodes) DrainPlan(nodeID string, q *QueryOptions) (*NodeDrainPlan, *QueryMeta, error) {
 	var resp NodeDrainPlan

@@ -21,4 +21,7 @@ const (
 	// operator writes; a node that renews its certificate itself (norca-join)
 	// has none.
 	NodeMetaCertExpires = "norca.cert_expires"
+	// NodeMetaLeaving is the meta key of an ineligible node that leaves the load
+	// balancers before its drain: "true", written by the node scaling operator.
+	NodeMetaLeaving = "norca.lb.leaving"
 )

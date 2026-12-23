@@ -5,6 +5,7 @@ package drainplan
 
 import (
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
@@ -80,6 +81,23 @@ func only(number string) func(*structs.Job) {
 	}
 }
 
+// drain starts a drain of the node.
+func (c *cluster) drain(n int) {
+	c.index++
+	strategy := &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}, StartedAt: time.Now()}
+	must.NoError(c.t, c.store.UpdateNodeDrain(structs.MsgTypeTestSetup, c.index, c.nodes[n].ID, strategy, false, 1, nil, nil, ""))
+}
+
+// takeOut makes the node ineligible, with the meta.
+func (c *cluster) takeOut(n int, meta map[string]string) {
+	node := c.nodes[n].Copy()
+	maps.Copy(node.Meta, meta)
+	c.index++
+	must.NoError(c.t, c.store.UpsertNode(structs.MsgTypeTestSetup, c.index, node))
+	c.index++
+	must.NoError(c.t, c.store.UpdateNodeEligibility(structs.MsgTypeTestSetup, c.index, node.ID, structs.NodeSchedulingIneligible, 1, nil, false))
+}
+
 func (c *cluster) check(limits Limits) ([]string, int) {
 	c.t.Helper()
 	snap, err := c.store.Snapshot()
@@ -146,6 +164,46 @@ func TestPlanner_Check(t *testing.T) {
 			c.index++
 			must.NoError(c.t, c.store.UpsertDeployment(c.index, d))
 		}, want: []string{"web version_held  0"}},
+		{name: "the work of a draining node takes its place first", nodes: 3, setup: func(c *cluster) {
+			c.run("web", "service", 5000, 1, nil, 0)
+			c.run("other", "service", 5000, 1, nil, 1)
+			c.drain(1)
+		}, want: []string{"web no_place memory 1"}},
+		{name: "a place for both", nodes: 3, setup: func(c *cluster) {
+			c.run("web", "service", 3000, 1, nil, 0)
+			c.run("other", "service", 3000, 1, nil, 1)
+			c.drain(1)
+		}},
+		{name: "work of a draining node that has moved already", nodes: 3, setup: func(c *cluster) {
+			c.run("web", "service", 5000, 1, nil, 0)
+			c.run("other", "service", 5000, 1, func(job *structs.Job) { job.TaskGroups[0].Count = 0 }, 1)
+			c.drain(1)
+		}},
+		{name: "work of a draining node that finds no place itself", nodes: 3, setup: func(c *cluster) {
+			c.run("web", "service", 5000, 1, nil, 0)
+			c.run("other", "service", 5000, 2, only("1"), 1)
+			c.run("logs", "system", 5000, 1, nil, 1)
+			c.drain(1)
+		}},
+		{name: "a node that leaves the load balancers is drained next", nodes: 3, setup: func(c *cluster) {
+			c.run("web", "service", 5000, 1, nil, 0)
+			c.run("other", "service", 5000, 1, nil, 1)
+			c.takeOut(1, map[string]string{structs.NodeMetaLeaving: "true"})
+		}, want: []string{"web no_place memory 1"}},
+		{name: "the work of a node that a person took out stays there", nodes: 3, setup: func(c *cluster) {
+			c.run("web", "service", 5000, 1, nil, 0)
+			c.run("other", "service", 5000, 1, nil, 1)
+			c.takeOut(1, nil)
+		}},
+		{name: "the node itself drains already", nodes: 2, setup: func(c *cluster) {
+			c.run("web", "service", 5000, 1, nil, 0)
+			c.drain(0)
+		}},
+		{name: "it ends at the deadline before the work of the node", nodes: 3, setup: func(c *cluster) {
+			c.run("web", "service", 10, 5, nil, 0)
+			c.run("other", "service", 10, 5, nil, 1)
+			c.drain(1)
+		}, limits: Limits{Deadline: time.Now()}, unchecked: 5},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -165,11 +223,14 @@ func BenchmarkPlanner_Check(b *testing.B) {
 		name       string
 		jobs, each int
 		setup      func(*structs.Job)
+		draining   int // nodes that drain already, with 21 allocations each
 	}{
-		{"10 allocations with a place", 10, 1, nil},
-		{"300 allocations with a place", 300, 1, nil},
-		{"300 allocations of one job without", 1, 300, only("0")},
-		{"300 allocations of 300 jobs without", 300, 1, only("0")},
+		{"10 allocations with a place", 10, 1, nil, 0},
+		{"300 allocations with a place", 300, 1, nil, 0},
+		{"300 allocations of one job without", 1, 300, only("0"), 0},
+		{"300 allocations of 300 jobs without", 300, 1, only("0"), 0},
+		{"10 with a place, 100 nodes drain", 10, 1, nil, 100},
+		{"10 with a place, 500 nodes drain", 10, 1, nil, 500},
 	} {
 		b.Run(bb.name, func(b *testing.B) {
 			c := newCluster(b, nodes)
@@ -182,6 +243,9 @@ func BenchmarkPlanner_Check(b *testing.B) {
 			}
 			for i := range bb.jobs {
 				c.run(fmt.Sprintf("job-%d", i), "service", 20, bb.each, bb.setup, 0)
+			}
+			for n := range bb.draining {
+				c.drain(n + 1)
 			}
 			b.ReportAllocs()
 			for b.Loop() {
