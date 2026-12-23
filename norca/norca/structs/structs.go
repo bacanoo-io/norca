@@ -5283,6 +5283,17 @@ func (j *Job) CombinedTaskMeta(groupName, taskName string) map[string]string {
 	return meta
 }
 
+// Finished returns whether a sysbatch job has done its work: all its allocations have ended,
+// whatever their result, and no evaluation of it is left that could place another one, which
+// is when the servers give it the status dead. A job that still waits for room on a node, or
+// for a node that can take one of its groups, is not finished.
+//
+// It stays finished until a new version is registered: what happens later, such as a node
+// that joins or `norca job eval`, places nothing (Norca).
+func (j *Job) Finished() bool {
+	return j != nil && j.Type == JobTypeSysBatch && j.Status == JobStatusDead
+}
+
 // Stopped returns if a job is stopped.
 func (j *Job) Stopped() bool {
 	return j == nil || j.Stop

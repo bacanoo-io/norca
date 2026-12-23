@@ -448,6 +448,9 @@ func TestCoreScheduler_EvalGC_Batch(t *testing.T) {
 	err = store.UpsertEvals(structs.MsgTypeTestSetup, jobModifyIdx+1, []*structs.Evaluation{activeJobEval})
 	must.NoError(t, err)
 
+	activeJobBefore := activeJob.Copy() // the version before
+	activeJobBefore.JobModifyIndex--
+
 	activeJobRunningAlloc := mock.Alloc()
 	activeJobRunningAlloc.Job = activeJob
 	activeJobRunningAlloc.JobID = activeJob.ID
@@ -456,7 +459,7 @@ func TestCoreScheduler_EvalGC_Batch(t *testing.T) {
 	activeJobRunningAlloc.ClientStatus = structs.AllocClientStatusRunning
 
 	activeJobLostAlloc := mock.Alloc()
-	activeJobLostAlloc.Job = activeJob
+	activeJobLostAlloc.Job = activeJobBefore
 	activeJobLostAlloc.JobID = activeJob.ID
 	activeJobLostAlloc.EvalID = activeJobEval.ID
 	activeJobLostAlloc.DesiredStatus = structs.AllocDesiredStatusRun
@@ -473,7 +476,7 @@ func TestCoreScheduler_EvalGC_Batch(t *testing.T) {
 	must.NoError(t, err)
 
 	activeJobCompletedEvalCompletedAlloc := mock.Alloc()
-	activeJobCompletedEvalCompletedAlloc.Job = activeJob
+	activeJobCompletedEvalCompletedAlloc.Job = activeJobBefore
 	activeJobCompletedEvalCompletedAlloc.JobID = activeJob.ID
 	activeJobCompletedEvalCompletedAlloc.EvalID = activeJobCompleteEval.ID
 	activeJobCompletedEvalCompletedAlloc.DesiredStatus = structs.AllocDesiredStatusStop

@@ -990,6 +990,10 @@ BUG FIXES:
 
 * scheduler: The replacement of an allocation of an older version, with a sticky ephemeral disk, is not placed on its node any more when only the new version of the job names the datacenter or the node pool of that node.
 
+* scheduler: A sysbatch job that is not finished runs also on a node that joins later, gets ready or eligible, or changes to a pool, a datacenter or attributes that fit. It is finished when all its allocations have ended and nothing waits for a place: its status is `dead`, and stays so until a new version is registered. A finished job does not run on a new node, whatever evaluates it, also `norca job eval` and `norca job run` with an unchanged job. Before, a new node was used only when something else evaluated the job, and then also by a finished one.
+* scheduler: A sysbatch job for which no node has met the constraints yet, or whose pool or datacenters have no node, waits for one with the status `pending`. Before, it was `dead` at once.
+* core: The allocations of a sysbatch job are not collected before it is finished. Before, the job could run again on a node where it had ended. The same holds for a batch or sysbatch allocation that was updated in place and has ended.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

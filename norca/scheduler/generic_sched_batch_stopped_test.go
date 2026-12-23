@@ -107,6 +107,8 @@ func (b *batchStop) evalOf(job *structs.Job, factory Factory) {
 		TriggeredBy: structs.EvalTriggerNodeUpdate, JobID: job.ID, Status: structs.EvalStatusPending}
 	must.NoError(b.t, b.h.State.UpsertEvals(structs.MsgTypeTestSetup, b.h.NextIndex(), []*structs.Evaluation{eval}))
 	must.NoError(b.t, b.h.Process(factory, eval))
+	ended := b.h.Evals[len(b.h.Evals)-1].Copy()
+	must.NoError(b.t, b.h.State.UpsertEvals(structs.MsgTypeTestSetup, b.h.NextIndex(), []*structs.Evaluation{ended}))
 }
 
 func (b *batchStop) live() (live []*structs.Allocation) {
@@ -325,7 +327,8 @@ func TestBatchSched_StoppedAfterItsEnd(t *testing.T) {
 }
 
 // A sysbatch job runs until it ends, is stopped or is preempted: what the servers
-// stopped on a node is not started there again. A new node gets its allocation.
+// stopped on a node is not started there again. A new node gets its allocation as long as
+// the job is not finished.
 func TestSysBatch_StoppedStaysStopped(t *testing.T) {
 	ci.Parallel(t)
 	for _, way := range []string{"node drain", "alloc stop", "node down and back"} {
@@ -333,11 +336,14 @@ func TestSysBatch_StoppedStaysStopped(t *testing.T) {
 			ci.Parallel(t)
 			b := &batchStop{t: t, h: NewHarness(t), job: mock.SystemBatchJob(), nodes: map[string]*structs.Node{}}
 			b.addNode()
+			b.addNode()
 			must.NoError(t, b.h.State.UpsertJob(structs.MsgTypeTestSetup, b.h.NextIndex(), nil, b.job))
 			run := func() []*structs.Allocation { b.evalOf(b.job, NewSysBatchScheduler); return b.live() }
-			must.Len(t, 1, run())
+			must.Len(t, 2, run())
+			for _, a := range b.live() {
+				b.report(a, structs.AllocClientStatusRunning, map[string]*structs.TaskState{"ping-example": {State: structs.TaskStateRunning}})
+			}
 			a := b.live()[0]
-			b.report(a, structs.AllocClientStatusRunning, map[string]*structs.TaskState{"ping-example": {State: structs.TaskStateRunning}})
 			back := func() {}
 			switch way {
 			case "node down and back":
@@ -353,15 +359,19 @@ func TestSysBatch_StoppedStaysStopped(t *testing.T) {
 			default:
 				b.migrate(a)
 			}
-			must.Len(t, 0, run())
+			must.Len(t, 1, run())
 			b.report(a, structs.AllocClientStatusComplete, map[string]*structs.TaskState{"ping-example": taskKilled()})
-			must.Len(t, 0, run())
+			must.Len(t, 1, run())
 			back()
-			must.Len(t, 0, run())
+			must.Len(t, 1, run())
 			b.addNode()
-			live := run()
-			must.Len(t, 1, live)
-			must.NotEq(t, a.NodeID, live[0].NodeID)
+			must.Len(t, 2, run())
+			for _, live := range b.live() {
+				must.NotEq(t, a.NodeID, live.NodeID)
+				b.report(live, structs.AllocClientStatusComplete, nil)
+			}
+			b.addNode()
+			must.Len(t, 0, run())
 		})
 	}
 }

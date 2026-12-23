@@ -1947,14 +1947,27 @@ func (s *StateStore) upsertJobImpl(index uint64, sub *structs.JobSubmission, job
 
 		// Compute the job status
 		var err error
+		job.Status = existingJob.Status
 		job.Status, err = s.getJobStatus(txn, job, false)
 		if err != nil {
 			return fmt.Errorf("setting job status for %q failed: %v", job.ID, err)
+		}
+		if !keepVersion && !job.Stop && job.Finished() {
+			// (Norca) The old version has ended, the new one did not run yet
+			job.Status = structs.JobStatusPending
+		}
+		if job.Status != existingJob.Status {
+			if err := s.setJobSummary(txn, job, index, existingJob.Status, job.Status); err != nil {
+				return fmt.Errorf("job summary update failed %w", err)
+			}
 		}
 	} else {
 		job.CreateIndex = index
 		job.ModifyIndex = index
 		job.JobModifyIndex = index
+		if job.Finished() {
+			job.Status = "" // (Norca) A new job did not run yet, whatever the request says
+		}
 
 		if err := s.setJobStatus(index, txn, job, false, ""); err != nil {
 			return fmt.Errorf("setting job status for %q failed: %v", job.ID, err)
@@ -5724,6 +5737,11 @@ func (s *StateStore) getJobStatus(txn *txn, job *structs.Job, evalDelete bool) (
 		if !alloc.(*structs.Allocation).TerminalStatus() {
 			return structs.JobStatusRunning, nil
 		}
+	}
+
+	// (Norca) An evaluation does not start a finished job again
+	if job.Finished() {
+		return structs.JobStatusDead, nil
 	}
 
 	evals, err := txn.Get("evals", "job_prefix", job.Namespace, job.ID)

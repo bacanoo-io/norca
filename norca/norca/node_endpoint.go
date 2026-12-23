@@ -2035,7 +2035,7 @@ func (n *Node) createNodeEvals(node *structs.Node, nodeIndex uint64) ([]string, 
 
 // nodeEvals builds the evaluations of a node from snap: one for each job
 // with an allocation on the node and one for each system job that may run
-// on it. Norca: split from createNodeEvals so that the resync mark carries
+// on it, and for each sysbatch job that is not finished. Norca: split from createNodeEvals so that the resync mark carries
 // them (node_resync.go); NodeModifyIndex is left to the caller.
 func (n *Node) nodeEvals(snap *state.StateSnapshot, node *structs.Node) ([]*structs.Evaluation, error) {
 	nodeID := node.ID
@@ -2046,20 +2046,26 @@ func (n *Node) nodeEvals(snap *state.StateSnapshot, node *structs.Node) ([]*stru
 		return nil, fmt.Errorf("failed to find allocs for '%s': %v", nodeID, err)
 	}
 
-	sysJobsIter, err := snap.JobsByScheduler(nil, "system")
-	if err != nil {
-		return nil, fmt.Errorf("failed to find system jobs for '%s': %v", nodeID, err)
-	}
-
 	var sysJobs []*structs.Job
-	for jobI := sysJobsIter.Next(); jobI != nil; jobI = sysJobsIter.Next() {
-		job := jobI.(*structs.Job)
-		// Avoid creating evals for jobs that don't run in this datacenter or
-		// node pool. We could perform an entire feasibility check here, but
-		// datacenter/pool is a good optimization to start with as their
-		// cardinality tends to be low so the check shouldn't add much work.
-		if node.IsInPool(job.NodePool) && node.IsInAnyDC(job.Datacenters) {
-			sysJobs = append(sysJobs, job)
+	for _, jobType := range []string{structs.JobTypeSystem, structs.JobTypeSysBatch} {
+		sysJobsIter, err := snap.JobsByScheduler(nil, jobType)
+		if err != nil {
+			return nil, fmt.Errorf("failed to find %s jobs for '%s': %v", jobType, nodeID, err)
+		}
+		for jobI := sysJobsIter.Next(); jobI != nil; jobI = sysJobsIter.Next() {
+			job := jobI.(*structs.Job)
+			// A finished sysbatch job does not start again for a node, and of a
+			// periodic or parameterized one only the instances run.
+			if job.Finished() || job.IsPeriodic() || job.IsParameterized() {
+				continue
+			}
+			// Avoid creating evals for jobs that don't run in this datacenter or
+			// node pool. We could perform an entire feasibility check here, but
+			// datacenter/pool is a good optimization to start with as their
+			// cardinality tends to be low so the check shouldn't add much work.
+			if node.IsInPool(job.NodePool) && node.IsInAnyDC(job.Datacenters) {
+				sysJobs = append(sysJobs, job)
+			}
 		}
 	}
 
@@ -2097,7 +2103,7 @@ func (n *Node) nodeEvals(snap *state.StateSnapshot, node *structs.Node) ([]*stru
 		evals = append(evals, eval)
 	}
 
-	// Create an evaluation for each system job.
+	// Create an evaluation for each system and sysbatch job.
 	for _, job := range sysJobs {
 		// Still dedup on JobID as the node may already have the system job.
 		if _, ok := jobIDs[job.NamespacedID()]; ok {

@@ -152,7 +152,8 @@ func (s *SystemScheduler) Process(eval *structs.Evaluation) (err error) {
 			// Another one goes on after a while; each needs progress of its
 			// own to make the next one, so they come to an end. Without
 			// progress the updates that max_parallel holds back still go on.
-			if !progressed {
+			// A sysbatch job would count as finished without another one.
+			if !progressed && !s.sysbatch {
 				if err := s.continueUpdate(); err != nil {
 					return err
 				}
@@ -342,6 +343,10 @@ func (s *SystemScheduler) computeJobAllocs() error {
 	// Diff the required and existing allocations
 	diff := diffSystemAllocs(s.job, s.nodes, s.notReadyNodes, tainted, live, term,
 		s.planner.ServersMeetMinimumVersion(minVersionMaxClientDisconnect, true), now)
+	if s.job.Finished() {
+		// (Norca) Its allocations stay as they are, and no node gets a new one
+		diff.place, diff.update = nil, nil
+	}
 	s.logger.Debug("reconciled current state with desired state", "results", log.Fmt("%#v", diff))
 
 	// Add all the allocs to stop
@@ -404,9 +409,15 @@ func (s *SystemScheduler) computeJobAllocs() error {
 	if s.eval.AnnotatePlan {
 		s.annotate(desiredUpdates(diff, inplaceUpdates, destructiveUpdates), selected)
 	}
-	s.reportFiltered(groupsKeepingAllocs(diff.ignore, diff.disconnecting, inplaceUpdates, waiting))
+	kept := groupsKeepingAllocs(diff.ignore, diff.disconnecting, inplaceUpdates, waiting)
+	if s.sysbatch && !s.job.Stopped() && !s.job.Finished() {
+		s.reportNotRun(kept, allocs)
+	}
+	s.reportFiltered(kept)
 
-	if s.waitsFor != nil {
+	// (Norca) A sysbatch job waits also for a node that can take a group of which no
+	// allocation ran yet: without an evaluation it would count as finished.
+	if s.waitsFor != nil || s.sysbatch && len(s.failedTGAllocs) > 0 {
 		return s.addBlocked(s.waitsFor)
 	}
 	return nil
@@ -795,6 +806,27 @@ func (s *SystemScheduler) reportFiltered(kept map[string]struct{}) {
 	}
 }
 
+// reportNotRun reports the groups of a sysbatch job as failed for which the pool and the
+// datacenters of the job have no node (Norca). It adds to kept the groups that ran already,
+// also when their nodes have left.
+func (s *SystemScheduler) reportNotRun(kept map[string]struct{}, allocs []*structs.Allocation) {
+	for _, alloc := range allocs {
+		if alloc.Job.JobModifyIndex == s.job.JobModifyIndex {
+			kept[alloc.TaskGroup] = struct{}{}
+		}
+	}
+	for _, tg := range s.job.TaskGroups {
+		_, ran := kept[tg.Name]
+		if ran || tg.Count == 0 || s.queuedAllocs[tg.Name] > 0 || s.filteredMetrics[tg.Name] != nil {
+			continue
+		}
+		if s.failedTGAllocs == nil {
+			s.failedTGAllocs = make(map[string]*structs.AllocMetric)
+		}
+		s.failedTGAllocs[tg.Name] = &structs.AllocMetric{NodesAvailable: s.nodesByDC, NodesInPool: len(s.nodes)}
+	}
+}
+
 // annotate adds to the plan what it does for each group, and what it preempts.
 func (s *SystemScheduler) annotate(desired map[string]*structs.DesiredUpdates, selected []selection) {
 	s.plan.Annotations = &structs.PlanAnnotations{DesiredTGUpdates: desired}
@@ -833,7 +865,9 @@ func (s *SystemScheduler) addBlocked(node *structs.Node) error {
 
 	blocked := s.eval.CreateBlockedEval(classEligibility, escaped, e.QuotaLimitReached(), s.failedTGAllocs)
 	blocked.StatusDescription = blockedEvalFailedPlacements
-	blocked.NodeID = node.ID
+	if node != nil {
+		blocked.NodeID = node.ID
+	}
 
 	return s.planner.CreateEval(blocked)
 }

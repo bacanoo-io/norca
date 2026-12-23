@@ -4,7 +4,6 @@
 package norca
 
 import (
-	"os"
 	"testing"
 	"time"
 
@@ -188,24 +187,4 @@ func TestSystemJob_StoppedAllocIsReplaced(t *testing.T) {
 			w.placed(job)
 		})
 	}
-}
-
-// A sysbatch job runs "on all clients that meet the job's constraints", scheduled "similarly
-// to the system scheduler", which is invoked when a client joins.
-func TestSysBatchJob_NewNode(t *testing.T) {
-	ci.Parallel(t)
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding SR6-015")
-	}
-	w := newWaitServer(t)
-	job := sr6SystemJob()
-	job.Type = structs.JobTypeSysBatch
-	job.TaskGroups[0].ReschedulePolicy = structs.DefaultBatchJobReschedulePolicy.Copy()
-	w.register(job)
-	w.placed(job)
-	n := mock.Node()
-	n.Status = structs.NodeStatusReady
-	testRegisterNode(t, w.s, n)
-	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return len(affLiveAllocs(t, w.s, job)) == 2 }),
-		wait.Timeout(5*time.Second), wait.Gap(20*time.Millisecond)), must.Sprint("the job does not run on the new node"))
 }

@@ -171,6 +171,7 @@ func TestSysBatch_JobRegister_AddNode_Running(t *testing.T) {
 	h.AssertEvalStatus(t, structs.EvalStatusComplete)
 }
 
+// All allocations of the job have ended: it is finished, and does not run on a new node.
 func TestSysBatch_JobRegister_AddNode_Dead(t *testing.T) {
 	ci.Parallel(t)
 
@@ -215,37 +216,7 @@ func TestSysBatch_JobRegister_AddNode_Dead(t *testing.T) {
 	err := h.Process(NewSysBatchScheduler, eval)
 	require.NoError(t, err)
 
-	// Ensure a single plan
-	require.Len(t, h.Plans, 1)
-	plan := h.Plans[0]
-
-	// Ensure the plan has no node update
-	var update []*structs.Allocation
-	for _, updateList := range plan.NodeUpdate {
-		update = append(update, updateList...)
-	}
-	require.Len(t, update, 0)
-
-	// Ensure the plan allocates on the new node
-	var planned []*structs.Allocation
-	for _, allocList := range plan.NodeAllocation {
-		planned = append(planned, allocList...)
-	}
-	require.Len(t, planned, 1)
-
-	// Ensure it allocated on the right node
-	_, ok := plan.NodeAllocation[node.ID]
-	require.True(t, ok, "allocated on wrong node: %#v", plan)
-
-	// Lookup the allocations by JobID
-	ws := memdb.NewWatchSet()
-	out, err := h.State.AllocsByJob(ws, job.Namespace, job.ID, false)
-	require.NoError(t, err)
-
-	// Ensure 1 non-terminal allocation
-	live, _ := structs.FilterTerminalAllocs(out)
-	require.Len(t, live, 1)
-
+	require.Empty(t, h.Plans)
 	h.AssertEvalStatus(t, structs.EvalStatusComplete)
 }
 

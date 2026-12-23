@@ -334,16 +334,20 @@ func (c *CoreScheduler) gcEval(eval *structs.Evaluation, thresholdIndex uint64, 
 	//
 	// The age of the evaluation must also reach the threshold configured to be GCed so that
 	// one may debug old evaluations and referenced allocations.
-	if eval.Type == structs.JobTypeBatch {
+	//
+	// (Norca) The same holds for a sysbatch job until it is finished: nothing starts it
+	// again after that, and its allocations are not needed.
+	if eval.Type == structs.JobTypeBatch || eval.Type == structs.JobTypeSysBatch {
 		// Check if the job is running
 
 		// Can collect if either holds:
 		//   - Job doesn't exist
 		//   - Job is Stopped and dead
 		//   - allowBatch and the job is dead
+		//   - Job is a finished sysbatch job
 		//
 		// If we cannot collect outright, check if a partial GC may occur
-		collect := job == nil || job.Status == structs.JobStatusDead && (job.Stop || allowBatch)
+		collect := job == nil || job.Finished() || job.Status == structs.JobStatusDead && (job.Stop || allowBatch)
 		if !collect {
 			oldAllocs := olderVersionTerminalAllocs(allocs, job, thresholdIndex)
 			gcEval := (len(oldAllocs) == len(allocs))
@@ -369,11 +373,11 @@ func (c *CoreScheduler) gcEval(eval *structs.Evaluation, thresholdIndex uint64, 
 }
 
 // olderVersionTerminalAllocs returns a list of terminal allocations that belong to the evaluation and may be
-// GCed.
+// GCed. An allocation that was updated in place is older than the version it runs.
 func olderVersionTerminalAllocs(allocs []*structs.Allocation, job *structs.Job, thresholdIndex uint64) []string {
 	var ret []string
 	for _, alloc := range allocs {
-		if alloc.CreateIndex < job.JobModifyIndex && alloc.ModifyIndex < thresholdIndex && alloc.TerminalStatus() &&
+		if alloc.CreateIndex < job.JobModifyIndex && alloc.Job.JobModifyIndex != job.JobModifyIndex && alloc.ModifyIndex < thresholdIndex && alloc.TerminalStatus() &&
 			!alloc.ClientMayStillRun(time.Now()) {
 			ret = append(ret, alloc.ID)
 		}
