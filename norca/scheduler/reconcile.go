@@ -1882,13 +1882,18 @@ func (a *allocReconciler) outdatedMigrations(group *structs.TaskGroup, migrate a
 
 // rescheduleAfterDeployment creates the evaluations that reschedule the unknown
 // allocations of the deployment that ends with this plan (Norca). As long as it ran they
-// were not rescheduled, and no evaluation waits for the end of their delay.
+// were not rescheduled, and no evaluation waits for the end of their delay. Each one is
+// linked to its evaluation: one evaluation comes for several whose delays end close together,
+// at the time of the first.
 func (a *allocReconciler) rescheduleAfterDeployment() {
 	all := make(allocSet, len(a.existingAllocs))
 	for _, alloc := range a.existingAllocs {
 		all[alloc.ID] = alloc
 	}
 	partOf, _ := a.unknown(filterByServerTerminal(all)).filterByDeployment(a.deployment.ID)
+	for _, stopped := range a.result.stop {
+		delete(partOf, stopped.alloc.ID) // it is lost now
+	}
 	for _, tg := range a.job.TaskGroups {
 		var later []*delayedRescheduleInfo
 		for _, alloc := range partOf.nameOrder() {
@@ -1904,7 +1909,7 @@ func (a *allocReconciler) rescheduleAfterDeployment() {
 			}
 		}
 		if len(later) > 0 {
-			a.createLostLaterEvals(later, tg.Name)
+			a.createRescheduleLaterEvals(later, all, tg.Name)
 		}
 	}
 }

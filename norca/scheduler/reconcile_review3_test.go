@@ -212,6 +212,38 @@ func TestReconciler_Review_UnknownRescheduledAfterDeployment(t *testing.T) {
 	}
 }
 
+// The clients of web[0] and web[1] went 3 seconds one after the other, and the deployment of
+// both ends now. One evaluation comes for both delays, at the end of the first. It replaces
+// both, or web[1] would wait until max_client_disconnect is over.
+func TestReconciler_Review_BothRescheduledAfterDeployment(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(3, rvUpdate(1, 0), rvMaxDisconnect(time.Hour))
+	job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Delay: 30 * time.Second, DelayFunction: "constant", Unlimited: true}
+	d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 3, PlacedAllocs: 3, HealthyAllocs: 3})
+	now := time.Now()
+	healthy := rvInDeployment(d, pointer.Of(true), false)
+	first := rvAlloc(job, 0, healthy, rvUnknownSince(now.Add(-6*time.Second)))
+	second := rvAlloc(job, 1, healthy, rvUnknownSince(now.Add(-3*time.Second)))
+	first.FollowupEvalID, second.FollowupEvalID = "timeout of the first", "timeout of the second"
+	c := rvCase{job: job, deployment: d, now: now, allocs: []*structs.Allocation{first, second, rvAlloc(job, 2, healthy)},
+		nodes: rvNodes(structs.NodeStatusDisconnected, first, second)}
+	r := c.run(t)
+	must.Len(t, 1, r.deploymentUpdates)
+	must.Len(t, 1, r.desiredFollowupEvals["web"])
+
+	d.Status = structs.DeploymentStatusSuccessful
+	for _, a := range c.allocs {
+		if linked := r.attributeUpdates[a.ID]; linked != nil {
+			a.FollowupEvalID = linked.FollowupEvalID
+		}
+	}
+	next := r.desiredFollowupEvals["web"][0]
+	c.now, c.evalID = next.WaitUntil, next.ID
+	r = c.run(t)
+	must.Eq(t, []int{0, 1}, rvPlaced(r))
+	must.MapLen(t, 0, r.desiredFollowupEvals)
+}
+
 // Version 2 has a count of 3 and runs web[0], web[1] and web[3]. web[2] of version 1 was
 // lost before without room. Version 3 waits for its approval with a higher count: the
 // version that runs has its count, so web[2] does not start again.

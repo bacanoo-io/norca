@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: When two clients with allocations of one deployment disconnect within 5 seconds of each other and the deployment ends after that, both allocations are replaced when the reschedule delay is over. Before, the second one was not replaced until `max_client_disconnect` was over.
+
 * scheduler: When the `count` of a service or batch job goes down, an allocation with an index of `count` or above stops also when an index below the count was preempted, drained, lost or not needed before and has none at the moment. That index gets its allocation then. Before, the higher index stayed, for a service job for good.
 
 * scheduler: Each index of a group of a batch job is decided for itself: its work is done, one allocation has it, or exactly one is placed for it. Before, the group was counted: when an allocation above the `count` had finished before the count went down and up again, an index below it was never placed, and its work was lost without a message. A replacement could also get the name of an index whose work was done, and did it again. When the count of a batch job goes down, the allocations with an index of `count` or above stop, and no other ones: one below it that failed is rescheduled as before.
