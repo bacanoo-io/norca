@@ -243,7 +243,6 @@ func TestDrain_UnknownAllocation(t *testing.T) {
 // wait for their promotion. One of the three may go at a time.
 func TestDrain_Canaries(t *testing.T) {
 	ci.Parallel(t)
-	skipSR10(t, "SR10-006")
 	for _, budget := range []*structs.DisruptionBudget{nil, {MaxUnavailable: "1"}} {
 		t.Run("budget "+budget.String(), func(t *testing.T) {
 			job := reviewJob(3)
@@ -259,7 +258,22 @@ func TestDrain_Canaries(t *testing.T) {
 			cl.register(next)
 			cl.settle()
 			must.Len(t, 6, cl.running())
-			test.LessEq(t, 1, len(cl.drainAll(old...)), test.Sprint("allocations of the version that serves go at once"))
+			drained := cl.drainAll(old...)
+			test.Len(t, 1, drained, test.Sprint("allocations of the version that serves go at once"))
+
+			// The canaries take no place of max_parallel.
+			var canaries []*structs.Allocation
+			for _, a := range cl.running() {
+				if a.DeploymentStatus.IsCanary() {
+					canaries = append(canaries, a)
+				}
+			}
+			must.Len(t, 3, canaries)
+			byCanary := map[bool]int{}
+			for _, a := range cl.drainAll(canaries...) {
+				byCanary[a.DeploymentStatus.IsCanary()]++
+			}
+			test.Eq(t, map[bool]int{true: 3, false: 1}, byCanary)
 		})
 	}
 }

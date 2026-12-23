@@ -415,7 +415,7 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 	drainingNodes := make(map[string]bool, 4)
 	healthy := 0
 	remainingDrainingAlloc := false
-	var drainable []*structs.Allocation
+	var drainable, canaries []*structs.Allocation
 
 	for _, alloc := range allocs {
 		// Check if the alloc is on a draining node.
@@ -447,8 +447,10 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 		// is considered healthy from a migration standpoint. One marked for
 		// migration is not: the scheduler is about to stop it, and a pass
 		// between the mark and that stop would hand its slot of max_parallel
-		// to another alloc.
-		if !batch && !alloc.TerminalStatus() && alloc.DeploymentStatus.HasHealth() &&
+		// to another alloc. Nor is a canary before its promotion (Norca): the
+		// count of the group is without it.
+		canary := alloc.DeploymentStatus.IsCanary()
+		if !batch && !canary && !alloc.TerminalStatus() && alloc.DeploymentStatus.HasHealth() &&
 			!alloc.DesiredTransition.ShouldMigrate() {
 			healthy++
 		}
@@ -467,7 +469,12 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 		// If we haven't marked this allocation for migration already, capture
 		// it as eligible for draining.
 		if !batch && !alloc.DesiredTransition.ShouldMigrate() {
-			drainable = append(drainable, alloc)
+			switch {
+			case !canary:
+				drainable = append(drainable, alloc)
+			case !alloc.TerminalStatus():
+				canaries = append(canaries, alloc)
+			}
 		}
 	}
 
@@ -487,12 +494,17 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 
 	// A disruption budget further limits which allocations can be drained;
 	// the stricter of the two limits applies.
-	if tg.Disruption != nil && len(drainable) > 0 {
-		var err error
-		if drainable, err = disruptableAllocs(snap, tg, allocs, drainable); err != nil {
+	if tg.Disruption != nil && len(drainable)+len(canaries) > 0 {
+		status, err := disruptionStatus(snap, tg, allocs)
+		if err != nil {
 			return err
 		}
+		drainable, canaries = status.Disruptable(drainable), status.Disruptable(canaries)
 	}
+
+	// (Norca) Canaries take no place of max_parallel: what it leaves running is the
+	// count of the group, and they are not part of it.
+	result.drain = append(result.drain, canaries...)
 
 	numToDrain = min(len(drainable), numToDrain)
 	if numToDrain <= 0 {
@@ -503,16 +515,14 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 	return nil
 }
 
-// disruptableAllocs returns the drainable allocations that the disruption
-// budget of the task group allows to disrupt now.
-func disruptableAllocs(snap *state.StateSnapshot, tg *structs.TaskGroup,
-	allocs, drainable []*structs.Allocation) ([]*structs.Allocation, error) {
-
-	deployment, err := snap.LatestDeploymentByJobID(nil, drainable[0].Namespace, drainable[0].JobID)
+// disruptionStatus returns the state of the disruption budget of the task group,
+// whose job has the allocations. There is at least one.
+func disruptionStatus(snap *state.StateSnapshot, tg *structs.TaskGroup, allocs []*structs.Allocation) (*structs.DisruptionStatus, error) {
+	deployment, err := snap.LatestDeploymentByJobID(nil, allocs[0].Namespace, allocs[0].JobID)
 	if err != nil {
 		return nil, err
 	}
-	return structs.NewDisruptionStatus(tg, allocs, deployment).Disruptable(drainable), nil
+	return structs.NewDisruptionStatus(tg, allocs, deployment), nil
 }
 
 // getJobAllocs returns all allocations for draining jobs

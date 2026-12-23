@@ -166,11 +166,13 @@ func (j *Job) UsesDisruptionBudgets() bool {
 // HealthyForDisruption returns whether the allocation counts as healthy for
 // disruption budgets: it is running, is marked healthy by the deployment or
 // migration health check, and is not already marked for migration (a
-// pending disruption).
+// pending disruption). A canary does not count before its promotion: it stands
+// beside the count of the group, and would let as many of the others go.
 func (a *Allocation) HealthyForDisruption() bool {
 	return !a.TerminalStatus() &&
 		a.ClientStatus == AllocClientStatusRunning &&
 		a.DeploymentStatus.IsHealthy() &&
+		!a.DeploymentStatus.IsCanary() &&
 		!a.DesiredTransition.ShouldMigrate()
 }
 

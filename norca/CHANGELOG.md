@@ -758,6 +758,8 @@ BUG FIXES:
 
 * ui: An allocation that was kept when its client came back is not shown as rescheduled any more. It still names the replacement of that time, which was stopped.
 
+* drain: Canaries that wait for their promotion no longer count as healthy allocations of the group, neither for `migrate.max_parallel` nor for the disruption budget. They stand beside the count, so with as many canaries as the count a drain stopped all allocations of the running version at once. A drain moves the canaries themselves without taking places of `max_parallel`; an exceeded disruption budget still holds them.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

@@ -136,6 +136,10 @@ func TestAllocation_HealthyForDisruption(t *testing.T) {
 	b = a.Copy()
 	b.DesiredTransition.Migrate = pointer.Of(true)
 	must.False(t, b.HealthyForDisruption(), must.Sprint("an alloc marked for migration is a pending disruption"))
+
+	b = a.Copy()
+	b.DeploymentStatus.Canary = true
+	must.False(t, b.HealthyForDisruption(), must.Sprint("a canary is not part of the count"))
 }
 
 func TestNewDisruptionStatus(t *testing.T) {
