@@ -4254,6 +4254,13 @@ func (s *StateStore) UpdateAllocsDesiredTransitions(msgType structs.MessageType,
 
 	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
+	return s.updateAllocsDesiredTransitionsTxn(txn, index, allocs, evals)
+}
+
+// updateAllocsDesiredTransitionsTxn writes the transitions and the evaluations, and
+// commits.
+func (s *StateStore) updateAllocsDesiredTransitionsTxn(txn *txn, index uint64, allocs map[string]*structs.DesiredTransition,
+	evals []*structs.Evaluation) error {
 
 	// Handle each of the updated allocations
 	for id, transition := range allocs {

@@ -36,10 +36,13 @@ func (d drainerShim) NodesDrainComplete(nodes []string, event *structs.NodeEvent
 	return index, err
 }
 
-func (d drainerShim) AllocUpdateDesiredTransition(allocs map[string]*structs.DesiredTransition, evals []*structs.Evaluation) (uint64, error) {
+func (d drainerShim) AllocUpdateDesiredTransition(allocs map[string]*structs.DesiredTransition,
+	evals []*structs.Evaluation, inBudget bool) (uint64, error) {
+
 	args := &structs.AllocUpdateDesiredTransitionRequest{
 		Allocs:       allocs,
 		Evals:        evals,
+		InBudget:     inBudget,
 		WriteRequest: structs.WriteRequest{Region: d.s.config.Region},
 	}
 	_, index, err := d.s.raftApply(structs.AllocUpdateDesiredTransitionRequestType, args)

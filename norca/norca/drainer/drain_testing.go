@@ -86,15 +86,18 @@ type MockRaftApplierShim struct {
 
 // AllocUpdateDesiredTransition mocks a write to raft as a state store update
 func (m *MockRaftApplierShim) AllocUpdateDesiredTransition(
-	allocs map[string]*structs.DesiredTransition, evals []*structs.Evaluation) (uint64, error) {
+	allocs map[string]*structs.DesiredTransition, evals []*structs.Evaluation, inBudget bool) (uint64, error) {
 
 	m.lock.Lock()
 	defer m.lock.Unlock()
 
 	index, _ := m.state.LatestIndex()
 	index++
-	err := m.state.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, index, allocs, evals)
-	return index, err
+	update := m.state.UpdateAllocsDesiredTransitions
+	if inBudget {
+		update = m.state.UpdateAllocsDesiredTransitionsInBudget
+	}
+	return index, update(structs.MsgTypeTestSetup, index, allocs, evals)
 }
 
 // NodesDrainComplete mocks a write to raft as a state store update

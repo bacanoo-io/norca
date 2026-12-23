@@ -383,7 +383,9 @@ type storeRaft struct {
 	done   map[string]bool
 }
 
-func (r *storeRaft) AllocUpdateDesiredTransition(allocs map[string]*structs.DesiredTransition, evals []*structs.Evaluation) (uint64, error) {
+func (r *storeRaft) AllocUpdateDesiredTransition(allocs map[string]*structs.DesiredTransition,
+	evals []*structs.Evaluation, inBudget bool) (uint64, error) {
+
 	r.l.Lock()
 	defer r.l.Unlock()
 	if r.before != nil {
@@ -392,7 +394,11 @@ func (r *storeRaft) AllocUpdateDesiredTransition(allocs map[string]*structs.Desi
 	}
 	r.evals += len(evals)
 	index := r.h.NextIndex()
-	return index, r.h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, index, allocs, evals)
+	update := r.h.State.UpdateAllocsDesiredTransitions
+	if inBudget {
+		update = r.h.State.UpdateAllocsDesiredTransitionsInBudget
+	}
+	return index, update(structs.MsgTypeTestSetup, index, allocs, evals)
 }
 
 func (r *storeRaft) NodesDrainComplete(nodes []string, _ *structs.NodeEvent) (uint64, error) {
@@ -438,8 +444,6 @@ func startDrainer(t *testing.T, h *scheduler.Harness, before func()) *storeRaft 
 // one of the two.
 func TestDrain_EvictionBeforeTheMark(t *testing.T) {
 	ci.Parallel(t)
-	skipSR10(t, "SR10-008")
-
 	job := reviewJob(3)
 	job.TaskGroups[0].Disruption = &structs.DisruptionBudget{MaxUnavailable: "1"}
 	cl := newReviewCluster(t, job)
@@ -452,6 +456,22 @@ func TestDrain_EvictionBeforeTheMark(t *testing.T) {
 	})
 	must.True(t, r.until(func() bool { return r.evals > 0 }))
 	test.GreaterEq(t, 2, cl.healthy(), test.Sprint("healthy allocations of 3 with max_unavailable = 1"))
+}
+
+// TestDrain_DeadlinePassesBudget drains every node of a job with a deadline that is over:
+// the disruption budget holds nothing back then.
+func TestDrain_DeadlinePassesBudget(t *testing.T) {
+	ci.Parallel(t)
+	job := reviewJob(3)
+	job.TaskGroups[0].Disruption = &structs.DisruptionBudget{MaxUnavailable: "0"}
+	cl := newReviewCluster(t, job)
+	for _, a := range cl.running() {
+		must.NoError(t, cl.h.State.UpdateNodeDrain(structs.MsgTypeTestSetup, cl.h.NextIndex(), a.NodeID,
+			&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: -1}, StartedAt: time.Now()}, false, time.Now().Unix(), nil, nil, ""))
+	}
+	r := startDrainer(t, cl.h, nil)
+	must.True(t, r.until(func() bool { return len(r.done) == 3 }))
+	test.Eq(t, 0, cl.healthy())
 }
 
 // TestDrain_Sysbatch drains a node with an allocation of a sysbatch job, which ends by

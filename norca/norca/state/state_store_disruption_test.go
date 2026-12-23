@@ -5,6 +5,9 @@ package state
 
 import (
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -762,5 +765,102 @@ func TestStateStore_HealthEndsMove(t *testing.T) {
 			must.NoError(t, err)
 			must.Eq(t, c.want, got)
 		})
+	}
+}
+
+// TestStateStore_UpdateAllocsDesiredTransitionsInBudget tests that the marks of a drain
+// are checked against the disruption budget as it is when they are written.
+func TestStateStore_UpdateAllocsDesiredTransitionsInBudget(t *testing.T) {
+	ci.Parallel(t)
+
+	s := testStateStore(t)
+	job, allocs := disruptionTestJob(t, s, 100, 6, &structs.DisruptionBudget{MinHealthy: "4"})
+	_, others := disruptionTestJob(t, s, 200, 3, nil)
+	slices.SortFunc(allocs, func(a, b *structs.Allocation) int { return strings.Compare(a.ID, b.ID) })
+	marks := make(map[string]*structs.DesiredTransition)
+	for _, a := range append(slices.Clone(allocs), others...) {
+		marks[a.ID] = &structs.DesiredTransition{Migrate: pointer.Of(true)}
+	}
+	delete(marks, allocs[5].ID)
+	marks[uuid.Generate()] = &structs.DesiredTransition{Migrate: pointer.Of(true)} // gone
+	marked := func() (ids []string) {
+		for _, a := range allocs {
+			if mustAlloc(t, s, a.ID).DesiredTransition.ShouldMigrate() {
+				ids = append(ids, a.ID)
+			}
+		}
+		return ids
+	}
+
+	// One is evicted after the drain was decided: only one more may go.
+	_, err := s.EvictAlloc(structs.AllocEvictRequestType, 300, &structs.AllocEvictRequest{AllocID: allocs[5].ID})
+	must.NoError(t, err)
+	eval := mock.Eval()
+	eval.JobID = job.ID
+	must.NoError(t, s.UpdateAllocsDesiredTransitionsInBudget(structs.MsgTypeTestSetup, 301, marks, []*structs.Evaluation{eval}))
+	must.Eq(t, []string{allocs[0].ID, allocs[5].ID}, marked())
+	for _, a := range others {
+		must.True(t, mustAlloc(t, s, a.ID).DesiredTransition.ShouldMigrate())
+	}
+	got, err := s.EvalByID(nil, eval.ID)
+	must.NoError(t, err)
+	must.NotNil(t, got)
+
+	// Nothing more goes, and what is marked is written again.
+	must.NoError(t, s.UpdateAllocsDesiredTransitionsInBudget(structs.MsgTypeTestSetup, 302, marks, nil))
+	must.Eq(t, []string{allocs[0].ID, allocs[5].ID}, marked())
+	must.Eq(t, 302, mustAlloc(t, s, allocs[0].ID).AllocModifyIndex)
+	must.Eq(t, 101, mustAlloc(t, s, allocs[1].ID).AllocModifyIndex)
+	must.MapLen(t, 9, marks, must.Sprint("the request of the caller was changed"))
+
+	// Without the budget all go, as at the deadline of a drain.
+	must.NoError(t, s.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, 303, marks, nil))
+	must.Len(t, 6, marked())
+}
+
+// BenchmarkUpdateAllocsDesiredTransitions marks the 200 allocations of a node, with and
+// without the check of the disruption budget.
+func BenchmarkUpdateAllocsDesiredTransitions(b *testing.B) {
+	for _, c := range []struct{ jobs, count int }{{1, 200}, {200, 10}, {20, 1000}} {
+		s := TestStateStore(b)
+		marks := make(map[string]*structs.DesiredTransition)
+		for j := range c.jobs {
+			job := mock.Job()
+			job.TaskGroups[0].Count = c.count
+			job.TaskGroups[0].Disruption = &structs.DisruptionBudget{MaxUnavailable: "100%"}
+			must.NoError(b, s.UpsertJob(structs.MsgTypeTestSetup, uint64(10+2*j), nil, job))
+			var allocs []*structs.Allocation
+			for i := range c.count {
+				a := mock.Alloc()
+				a.Job, a.JobID, a.Name = job, job.ID, structs.AllocName(job.ID, "web", uint(i))
+				a.ClientStatus = structs.AllocClientStatusRunning
+				a.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true)}
+				allocs = append(allocs, a)
+				if i < 200/c.jobs {
+					marks[a.ID] = &structs.DesiredTransition{Migrate: pointer.Of(true)}
+				}
+			}
+			must.NoError(b, s.UpsertAllocs(structs.MsgTypeTestSetup, uint64(11+2*j), allocs))
+		}
+		must.MapLen(b, 200, marks)
+		unmark := make(map[string]*structs.DesiredTransition)
+		for id := range marks {
+			unmark[id] = &structs.DesiredTransition{Migrate: pointer.Of(false)}
+		}
+		index := uint64(1000)
+		for name, update := range map[string]func(structs.MessageType, uint64, map[string]*structs.DesiredTransition, []*structs.Evaluation) error{
+			"plain": s.UpdateAllocsDesiredTransitions, "in budget": s.UpdateAllocsDesiredTransitionsInBudget,
+		} {
+			b.Run(fmt.Sprintf("%d jobs of %d/%s", c.jobs, c.count, name), func(b *testing.B) {
+				for b.Loop() {
+					index++
+					must.NoError(b, update(structs.MsgTypeTestSetup, index, marks, nil))
+					b.StopTimer()
+					index++
+					must.NoError(b, s.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, index, unmark, nil))
+					b.StartTimer()
+				}
+			})
+		}
 	}
 }

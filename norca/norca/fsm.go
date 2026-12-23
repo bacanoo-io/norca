@@ -1293,7 +1293,11 @@ func (n *nomadFSM) applyAllocUpdateDesiredTransition(msgType structs.MessageType
 		panic(fmt.Errorf("failed to decode request: %v", err))
 	}
 
-	if err := n.state.UpdateAllocsDesiredTransitions(msgType, index, req.Allocs, req.Evals); err != nil {
+	update := n.state.UpdateAllocsDesiredTransitions
+	if req.InBudget {
+		update = n.state.UpdateAllocsDesiredTransitionsInBudget
+	}
+	if err := update(msgType, index, req.Allocs, req.Evals); err != nil {
 		n.logger.Error("UpdateAllocsDesiredTransitions failed", "error", err)
 		return err
 	}

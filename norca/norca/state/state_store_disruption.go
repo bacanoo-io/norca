@@ -5,6 +5,8 @@ package state
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -78,6 +80,60 @@ func (s *StateStore) EvictAlloc(msgType structs.MessageType, index uint64, req *
 		return false, fmt.Errorf("index update failed: %v", err)
 	}
 	return true, txn.Commit()
+}
+
+// UpdateAllocsDesiredTransitionsInBudget is UpdateAllocsDesiredTransitions without
+// the marks to migrate that the disruption budget of their task group does not allow.
+// The budget is checked in the same transaction as the write, as EvictAlloc does: the
+// drainer decides from a snapshot, and an eviction or a health can come in between.
+//
+// The evaluations are all written: one of a job without a new mark changes nothing.
+func (s *StateStore) UpdateAllocsDesiredTransitionsInBudget(msgType structs.MessageType, index uint64,
+	allocs map[string]*structs.DesiredTransition, evals []*structs.Evaluation) error {
+
+	txn := s.db.WriteTxnMsgT(msgType, index)
+	defer txn.Abort()
+
+	// The new marks by group. Every server has to choose the same ones, so the order is
+	// that of the IDs.
+	type group struct {
+		job  structs.NamespacedID
+		name string
+	}
+	marks := make(map[group][]*structs.Allocation)
+	for _, id := range slices.Sorted(maps.Keys(allocs)) {
+		raw, err := txn.First("allocs", "id", id)
+		if err != nil {
+			return fmt.Errorf("alloc lookup failed: %w", err)
+		}
+		if raw == nil {
+			continue
+		}
+		alloc := raw.(*structs.Allocation)
+		if !allocs[id].ShouldMigrate() || alloc.TerminalStatus() || alloc.DesiredTransition.ShouldMigrate() {
+			continue // no new disruption
+		}
+		g := group{alloc.JobNamespacedID(), alloc.TaskGroup}
+		marks[g] = append(marks[g], alloc)
+	}
+
+	allowed := maps.Clone(allocs)
+	for _, candidates := range marks {
+		status, err := s.allocDisruptionStatusTxn(txn, candidates[0])
+		if err != nil {
+			return err
+		}
+		if status == nil {
+			continue
+		}
+		for _, alloc := range candidates {
+			delete(allowed, alloc.ID)
+		}
+		for _, alloc := range status.Disruptable(candidates) {
+			allowed[alloc.ID] = allocs[alloc.ID]
+		}
+	}
+	return s.updateAllocsDesiredTransitionsTxn(txn, index, allowed, evals)
 }
 
 // checkAllocMoveTxn returns an error wrapping structs.ErrAllocMoveChanged that

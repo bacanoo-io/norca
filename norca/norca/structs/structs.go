@@ -1347,6 +1347,11 @@ type AllocUpdateDesiredTransitionRequest struct {
 	// Evals is the set of evaluations to create
 	Evals []*Evaluation
 
+	// InBudget leaves out the marks to migrate that the disruption budget of
+	// their task group does not allow when the request is applied (Norca). The
+	// drainer sets it, but for the allocations that it has to stop.
+	InBudget bool
+
 	WriteRequest
 }
 

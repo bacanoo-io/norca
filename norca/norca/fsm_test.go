@@ -1687,6 +1687,43 @@ func TestFSM_UpdateAllocDesiredTransition(t *testing.T) {
 	require.True(*out2.DesiredTransition.Migrate)
 }
 
+// TestFSM_UpdateAllocDesiredTransition_InBudget tests that the request says whether the
+// disruption budget counts.
+func TestFSM_UpdateAllocDesiredTransition_InBudget(t *testing.T) {
+	ci.Parallel(t)
+	for _, inBudget := range []bool{false, true} {
+		fsm := testFSM(t)
+		job := mock.Job()
+		job.TaskGroups[0].Count = 2
+		job.TaskGroups[0].Disruption = &structs.DisruptionBudget{MaxUnavailable: "1"}
+		must.NoError(t, fsm.State().UpsertJob(structs.MsgTypeTestSetup, 5, nil, job))
+		req := structs.AllocUpdateDesiredTransitionRequest{Allocs: map[string]*structs.DesiredTransition{}, InBudget: inBudget}
+		var allocs []*structs.Allocation
+		for range 2 {
+			a := mock.Alloc()
+			a.Job, a.JobID = job, job.ID
+			a.ClientStatus = structs.AllocClientStatusRunning
+			a.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true)}
+			allocs = append(allocs, a)
+			req.Allocs[a.ID] = &structs.DesiredTransition{Migrate: pointer.Of(true)}
+		}
+		must.NoError(t, fsm.State().UpsertAllocs(structs.MsgTypeTestSetup, 6, allocs))
+
+		buf, err := structs.Encode(structs.AllocUpdateDesiredTransitionRequestType, req)
+		must.NoError(t, err)
+		must.Nil(t, fsm.Apply(makeLog(buf)))
+		marked := 0
+		for _, a := range allocs {
+			out, err := fsm.State().AllocByID(nil, a.ID)
+			must.NoError(t, err)
+			if out.DesiredTransition.ShouldMigrate() {
+				marked++
+			}
+		}
+		must.Eq(t, map[bool]int{false: 2, true: 1}[inBudget], marked)
+	}
+}
+
 func TestFSM_UpsertVaultAccessor(t *testing.T) {
 	ci.Parallel(t)
 	fsm := testFSM(t)

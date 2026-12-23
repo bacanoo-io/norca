@@ -768,6 +768,8 @@ BUG FIXES:
 
 * disruption: The column `Reserved` of `norca job status` now counts the allocations that a running deployment has left to replace and those that have no health yet. It was computed from the number of placed allocations, which also grows with every replacement of a moved or lost one, so it could be 0 before the last steps. Nothing is reserved while canaries wait for their promotion.
 
+* drain: The marks of a node drain are checked against the disruption budget when they are written, as those of an eviction are. An eviction or an allocation that failed after the drainer had decided could take the group below its budget.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

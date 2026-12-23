@@ -52,7 +52,9 @@ const (
 // RaftApplier contains methods for applying the raft requests required by the
 // NodeDrainer.
 type RaftApplier interface {
-	AllocUpdateDesiredTransition(allocs map[string]*structs.DesiredTransition, evals []*structs.Evaluation) (uint64, error)
+	// inBudget leaves out the marks that the disruption budget does not allow
+	// when they are written.
+	AllocUpdateDesiredTransition(allocs map[string]*structs.DesiredTransition, evals []*structs.Evaluation, inBudget bool) (uint64, error)
 	NodesDrainComplete(nodes []string, event *structs.NodeEvent) (uint64, error)
 }
 
@@ -99,8 +101,9 @@ func GetNodeWatcherFactory() DrainingNodeWatcherFactory {
 
 // allocMigrateBatcher is used to batch allocation updates.
 type allocMigrateBatcher struct {
-	// updates holds pending client status updates for allocations
-	updates []*structs.Allocation
+	// updates holds the allocations to mark that the disruption budget can still
+	// refuse, and forced those that have to stop
+	updates, forced []*structs.Allocation
 
 	// updateFuture is used to wait for the pending batch update
 	// to complete. This may be nil if no batch is pending.
@@ -271,7 +274,7 @@ func (n *NodeDrainer) handleDeadlinedNodes(nodes []string) {
 		forceStop = append(forceStop, allocs...)
 	}
 	n.l.RUnlock()
-	n.batchDrainAllocs(forceStop)
+	n.batchDrainAllocs(nil, forceStop)
 
 	// Create the node event
 	event := structs.NewNodeEvent().
@@ -292,7 +295,7 @@ func (n *NodeDrainer) handleDeadlinedNodes(nodes []string) {
 // transition to drain. The handler blocks till the changes to the allocation
 // have occurred.
 func (n *NodeDrainer) handleJobAllocDrain(req *DrainRequest) {
-	index, err := n.batchDrainAllocs(req.Allocs)
+	index, err := n.batchDrainAllocs(req.Allocs, nil)
 	req.Resp.Respond(index, err)
 }
 
@@ -343,7 +346,7 @@ func (n *NodeDrainer) handleMigratedAllocs(allocs []*structs.Allocation) {
 	// Stop any running system jobs on otherwise done nodes
 	if len(remainingAllocs) > 0 {
 		future := structs.NewBatchFuture()
-		n.drainAllocs(future, store, remainingAllocs)
+		n.drainAllocs(future, store, nil, remainingAllocs)
 		if err := future.Wait(); err != nil {
 			n.logger.Error("failed to drain remaining allocs from done nodes", "num_allocs", len(remainingAllocs), "error", err)
 		}
@@ -365,10 +368,11 @@ func (n *NodeDrainer) handleMigratedAllocs(allocs []*structs.Allocation) {
 
 // batchDrainAllocs is used to batch the draining of allocations. It will block
 // until the batch is complete.
-func (n *NodeDrainer) batchDrainAllocs(allocs []*structs.Allocation) (uint64, error) {
+func (n *NodeDrainer) batchDrainAllocs(allocs, forced []*structs.Allocation) (uint64, error) {
 	// Add this to the batch
 	n.batcher.Lock()
 	n.batcher.updates = append(n.batcher.updates, allocs...)
+	n.batcher.forced = append(n.batcher.forced, forced...)
 
 	// Start a new batch if none
 	future := n.batcher.updateFuture
@@ -378,16 +382,16 @@ func (n *NodeDrainer) batchDrainAllocs(allocs []*structs.Allocation) (uint64, er
 		n.batcher.updateTimer = time.AfterFunc(n.batcher.batchWindow, func() {
 			// Get the pending updates
 			n.batcher.Lock()
-			updates := n.batcher.updates
+			updates, forced := n.batcher.updates, n.batcher.forced
 			future := n.batcher.updateFuture
-			n.batcher.updates = nil
+			n.batcher.updates, n.batcher.forced = nil, nil
 			n.batcher.updateFuture = nil
 			n.batcher.updateTimer = nil
 			n.batcher.Unlock()
 
 			// Perform the batch update. No caller of batchDrainAllocs holds
 			// n.l while it waits for the batch.
-			n.drainAllocs(future, n.stateStore(), updates)
+			n.drainAllocs(future, n.stateStore(), updates, forced)
 		})
 	}
 	n.batcher.Unlock()
@@ -410,21 +414,27 @@ func (n *NodeDrainer) stateStore() *state.StateStore {
 // the set of allocations. It will also create the necessary evaluations for the
 // affected jobs. store is read for the placement hint of a rebalance drain; a
 // nil store only drops the hint.
-func (n *NodeDrainer) drainAllocs(future *structs.BatchFuture, store *state.StateStore, allocs []*structs.Allocation) {
+func (n *NodeDrainer) drainAllocs(future *structs.BatchFuture, store *state.StateStore, allocs, forced []*structs.Allocation) {
 	if store == nil {
-		n.logger.Debug("no state store, migrating without placement hints", "num_allocs", len(allocs))
+		n.logger.Debug("no state store, migrating without placement hints", "num_allocs", len(allocs)+len(forced))
 	}
 
 	// Compute the effected jobs and make the transition map
 	jobs := make(map[structs.NamespacedID]*structs.Allocation, 4)
-	transitions := make(map[string]*structs.DesiredTransition, len(allocs))
+	inBudget := make(map[string]*structs.DesiredTransition, len(allocs))
+	stop := make(map[string]*structs.DesiredTransition, len(forced))
 	lookups := &hintLookups{
 		nodes: make(map[string]*structs.Node),
 		jobs:  make(map[structs.NamespacedID]*structs.Job),
 	}
 	for _, alloc := range allocs {
-		transitions[alloc.ID] = n.allocTransition(store, lookups, alloc)
+		inBudget[alloc.ID] = n.allocTransition(store, lookups, alloc)
 		jobs[alloc.JobNamespacedID()] = alloc
+	}
+	for _, alloc := range forced {
+		stop[alloc.ID] = n.allocTransition(store, lookups, alloc)
+		jobs[alloc.JobNamespacedID()] = alloc
+		delete(inBudget, alloc.ID)
 	}
 
 	evals := make([]*structs.Evaluation, 0, len(jobs))
@@ -443,16 +453,31 @@ func (n *NodeDrainer) drainAllocs(future *structs.BatchFuture, store *state.Stat
 		})
 	}
 
-	// Commit this update via Raft
-	var finalIndex uint64
-	for _, u := range partitionAllocDrain(defaultMaxIdsPerTxn, transitions, evals) {
-		index, err := n.raft.AllocUpdateDesiredTransition(u.Transitions, u.Evals)
-		if err != nil {
-			future.Respond(0, err)
-			return
+	// Commit this update via Raft. The evaluations come after the last mark. The
+	// index is that of the first request: the disruption budget can refuse marks of
+	// it, and what changes after it has to be looked at.
+	var firstIndex uint64
+	apply := func(transitions map[string]*structs.DesiredTransition, evals []*structs.Evaluation, inBudget bool) error {
+		for _, u := range partitionAllocDrain(defaultMaxIdsPerTxn, transitions, evals) {
+			index, err := n.raft.AllocUpdateDesiredTransition(u.Transitions, u.Evals, inBudget)
+			if err != nil {
+				return err
+			}
+			if firstIndex == 0 {
+				firstIndex = index
+			}
 		}
-		finalIndex = index
+		return nil
 	}
-
-	future.Respond(finalIndex, nil)
+	var err error
+	if len(inBudget) == 0 {
+		err = apply(stop, evals, false)
+	} else if err = apply(stop, nil, false); err == nil {
+		err = apply(inBudget, evals, true)
+	}
+	if err != nil {
+		future.Respond(0, err)
+		return
+	}
+	future.Respond(firstIndex, nil)
 }
