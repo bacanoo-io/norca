@@ -937,19 +937,15 @@ func TestGenericStack_AllNodesInTurn(t *testing.T) {
 	ci.Parallel(t)
 
 	for _, tc := range []struct {
-		name    string
-		finding string
-		hint    bool
-		sticky  bool
+		name   string
+		hint   bool
+		sticky bool
 	}{
-		{"plain", "", false, false},
-		{"migrate hint", "SR2-007", true, false},
-		{"sticky disk", "SR2-007", false, true},
+		{"plain", false, false},
+		{"migrate hint", true, false},
+		{"sticky disk", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.finding != "" {
-				skipSR1(t, tc.finding)
-			}
 			c := newScoreCluster(t, 1, 110, func(i int, n *structs.Node) {
 				if i >= 10 {
 					n.Meta["kind"] = "new"

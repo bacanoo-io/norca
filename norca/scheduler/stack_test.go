@@ -838,3 +838,49 @@ func TestStack_Select_NetworkResetBetweenGroups(t *testing.T) {
 		})
 	}
 }
+
+// TestGenericStack_KeepsItsPlace: a select looks at the next nodes after those of the last
+// one, ceil(log2 10) = 4 of 10 here, also when it is about a part of the nodes. One among
+// other nodes does not change the place.
+func TestGenericStack_KeepsItsPlace(t *testing.T) {
+	ci.Parallel(t)
+
+	_, ctx := testContext(t)
+	nodes := make([]*structs.Node, 10)
+	place := make(map[string]int)
+	for i := range nodes {
+		nodes[i] = mock.Node()
+	}
+	stack := NewGenericStack(false, ctx)
+	stack.SetNodes(nodes) // in another order after this
+	for i, n := range nodes {
+		place[n.ID] = i
+	}
+	job := mock.Job()
+	stack.SetJob(job)
+
+	even := func(n *structs.Node) bool { return place[n.ID]%2 == 0 }
+	full := mock.Node()
+	full.NodeResources.Cpu.CpuShares = 1
+	for _, tc := range []struct {
+		name    string
+		options SelectOptions
+		want    int // the next node to look at
+	}{
+		{"all", SelectOptions{}, 4},                                                                   // 0 1 2 3
+		{"only even ones", SelectOptions{NodeFilter: even}, 1},                                        // 4 6 8 0
+		{"all, after them", SelectOptions{}, 5},                                                       // 1 2 3 4
+		{"a preferred one", SelectOptions{PreferredNodes: nodes[8:9]}, 5},                             // 8
+		{"a preferred one that has no room", SelectOptions{PreferredNodes: []*structs.Node{full}}, 9}, // 5 6 7 8
+		{"a preferred even one", SelectOptions{PreferredNodes: nodes[2:3], NodeFilter: even}, 9},      // 2
+		{"a preferred odd one", SelectOptions{PreferredNodes: nodes[3:4], NodeFilter: even}, 7},       // 0 2 4 6
+		{"among two", SelectOptions{Nodes: nodes[1:3]}, 7},                                            // 1 2
+		{"none", SelectOptions{NodeFilter: func(*structs.Node) bool { return false }}, 7},
+		{"all, over the end", SelectOptions{}, 1}, // 7 8 9 0
+	} {
+		option := stack.Select(job.TaskGroups[0], &tc.options)
+		must.Eq(t, tc.name != "none", option != nil, must.Sprint(tc.name))
+		must.Eq(t, tc.want, stack.source.offset, must.Sprint(tc.name))
+		must.Eq(t, nodes, stack.source.nodes, must.Sprint(tc.name))
+	}
+}

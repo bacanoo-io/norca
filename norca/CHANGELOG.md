@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: Instances that move together are spread over the free nodes. When a drain or the rebalancer keeps them in their datacenter, or when the node of a sticky disk could not take them, each of them chose from the same few nodes of the list: 40 instances went to 10 of 100 free nodes, up to 6 on one, instead of 40.
+
 * scheduler: Large groups with a `spread` are placed faster. The time grew with the third power of the count when the attribute has another value on each node, as `${node.unique.id}`: one evaluation of 800 instances on 1000 nodes took 35 seconds of a scheduler worker, and takes 6 now. How often each value is used is counted once for each instance, and not for each node that is scored.
 
 * scheduler: A `spread` whose only target has `percent = 0` keeps the instances away from that value. Before, all values had the same score, and the instances were placed as if the target was not there.

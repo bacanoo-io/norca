@@ -181,15 +181,11 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 	// This block handles trying to select from preferred nodes if options specify them
 	// It also sets back the set of nodes to the original nodes
 	if options != nil && len(options.PreferredNodes) > 0 {
-		originalNodes := s.source.nodes
-		s.source.SetNodes(options.PreferredNodes)
 		optionsNew := *options
 		optionsNew.PreferredNodes = nil
-		if option := s.Select(tg, &optionsNew); option != nil {
-			s.source.SetNodes(originalNodes)
+		if option, _ := s.selectFrom(options.PreferredNodes, tg, &optionsNew); option != nil {
 			return option
 		}
-		s.source.SetNodes(originalNodes)
 		return s.Select(tg, &optionsNew)
 	}
 
@@ -264,6 +260,21 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 	return option
 }
 
+// selectFrom selects among other nodes than those of the stack, and returns also how
+// many of them, from the first one, were looked at (Norca).
+//
+// Each select of the stack goes on with its nodes where the last one stopped, so that
+// many placements in a row do not all choose from the same few. That place is kept.
+func (s *GenericStack) selectFrom(nodes []*structs.Node, tg *structs.TaskGroup, options *SelectOptions) (*RankedNode, int) {
+	own, offset := s.source.nodes, s.source.offset
+	s.source.SetNodes(nodes)
+	option := s.Select(tg, options)
+	looked := s.source.offset
+	s.source.SetNodes(own)
+	s.source.offset = offset
+	return option, looked
+}
+
 // selectAmong selects among options.Nodes only, with a copy of options without
 // them (Norca). It costs nothing for the other nodes of the stack.
 func (s *GenericStack) selectAmong(tg *structs.TaskGroup, options *SelectOptions) *RankedNode {
@@ -273,10 +284,7 @@ func (s *GenericStack) selectAmong(tg *structs.TaskGroup, options *SelectOptions
 		return slices.ContainsFunc(options.Nodes, func(other *structs.Node) bool { return other.ID == node.ID })
 	})
 
-	originalNodes := s.source.nodes
-	s.source.SetNodes(options.Nodes)
-	option := s.Select(tg, &optionsNew)
-	s.source.SetNodes(originalNodes)
+	option, _ := s.selectFrom(options.Nodes, tg, &optionsNew)
 	return option
 }
 
@@ -286,8 +294,9 @@ func (s *GenericStack) selectAmong(tg *structs.TaskGroup, options *SelectOptions
 // options.NodeFilterName; the nested select resets the metrics, so this is
 // done after it (Norca).
 func (s *GenericStack) selectFiltered(tg *structs.TaskGroup, options *SelectOptions) *RankedNode {
-	originalNodes := s.source.nodes
-	admitted, excluded := splitNodes(originalNodes, options.NodeFilter)
+	// The admitted nodes in the order in which their turn comes
+	nodes, offset := s.source.nodes, s.source.offset
+	admitted, excluded := splitNodes(slices.Concat(nodes[offset:], nodes[:offset]), options.NodeFilter)
 	if len(excluded) > 0 {
 		s.ctx.Eligibility().SetNodesLeftOut()
 	}
@@ -298,9 +307,11 @@ func (s *GenericStack) selectFiltered(tg *structs.TaskGroup, options *SelectOpti
 	optionsNew.NodeFilterName = ""
 	optionsNew.PreferredNodes = preferred
 
-	s.source.SetNodes(admitted)
-	option := s.Select(tg, &optionsNew)
-	s.source.SetNodes(originalNodes)
+	option, looked := s.selectFrom(admitted, tg, &optionsNew)
+	if looked > 0 {
+		// The next select, filtered or not, goes on after the last one
+		s.source.offset = slices.Index(nodes, admitted[looked-1]) + 1
+	}
 
 	if option == nil {
 		metrics := s.ctx.Metrics()
