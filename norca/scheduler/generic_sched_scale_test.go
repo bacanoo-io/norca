@@ -186,6 +186,37 @@ func TestServiceSched_Scale_DeploymentCompletesWithoutTheAdded(t *testing.T) {
 	must.Eq(t, structs.EvalStatusBlocked, h.CreateEvals[0].Status)
 }
 
+// The deployment does not wait for the allocations a scale down took away: it is complete
+// when those that are left are healthy, and not before.
+func TestServiceSched_Scale_DeploymentCompletesWithoutTheRemoved(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tt := range []struct {
+		name     string
+		healthy  int // of the 3 that run
+		complete bool
+	}{
+		{name: "the two that are left are healthy", healthy: 2, complete: true},
+		{name: "one of them is not yet", healthy: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h, job, d := deployedHarness(t, structs.DeploymentStatusRunning, tt.healthy)
+			_, err := h.State.ScaleJob(structs.MsgTypeTestSetup, h.NextIndex(), job.Namespace, job.ID, "web", 2, 0)
+			must.NoError(t, err)
+			must.NoError(t, h.Process(NewServiceScheduler, scalingEval(t, h, job)))
+
+			must.Len(t, 1, h.Plans)
+			if !tt.complete {
+				must.Len(t, 0, h.Plans[0].DeploymentUpdates)
+				return
+			}
+			must.Len(t, 1, h.Plans[0].DeploymentUpdates)
+			must.Eq(t, d.ID, h.Plans[0].DeploymentUpdates[0].DeploymentID)
+			must.Eq(t, structs.DeploymentStatusSuccessful, h.Plans[0].DeploymentUpdates[0].Status)
+		})
+	}
+}
+
 // A deployment that failed does not hold the allocations a scale up adds;
 // one that is paused holds them like every placement.
 func TestServiceSched_Scale_FailedAndPausedDeployment(t *testing.T) {

@@ -87,7 +87,8 @@ func (s *StateStore) ScaleJobWithEval(msgType structs.MessageType, index uint64,
 // deployment of the job's version, while that is the deployment of the
 // group: running, paused, pending or failed. A deployment that succeeded or
 // was cancelled is over, and is left alone. A scale down takes away what a
-// scale up added first.
+// scale up added first, and then from the work of the deployment: it does not
+// wait for more allocations than the group has left without the added ones.
 func (s *StateStore) recordScaleAdded(index uint64, job *structs.Job, group string, delta int, txn *txn) error {
 	if delta == 0 {
 		return nil
@@ -111,11 +112,13 @@ func (s *StateStore) recordScaleAdded(index uint64, job *structs.Job, group stri
 		return nil
 	}
 	added := max(dstate.ScaleAdded+delta, 0)
-	if added == dstate.ScaleAdded {
+	total := min(dstate.DesiredTotal, job.LookupTaskGroup(group).Count-added)
+	if added == dstate.ScaleAdded && total == dstate.DesiredTotal {
 		return nil
 	}
 
 	d := latest.Copy()
 	d.TaskGroups[group].ScaleAdded = added
+	d.TaskGroups[group].DesiredTotal = total
 	return s.upsertDeploymentImpl(index, d, txn)
 }

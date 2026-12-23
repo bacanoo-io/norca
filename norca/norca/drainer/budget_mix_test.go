@@ -301,9 +301,7 @@ func (m *mix) settled() bool {
 	old := slices.ContainsFunc(m.allocs(), func(a *structs.Allocation) bool {
 		return !a.TerminalStatus() && a.Job.Version != m.current().Version
 	})
-	// The state of a deployment that was scaled is not looked at: one that is scaled down
-	// runs until its progress deadline, also without any move.
-	return (!running || m.opts.scale) && !before && !old && m.healthy() == m.current().TaskGroups[0].Count
+	return !running && !before && !old && m.healthy() == m.current().TaskGroups[0].Count
 }
 
 // state describes the job for a failure.

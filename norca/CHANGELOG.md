@@ -782,6 +782,8 @@ BUG FIXES:
 
 * drain: While a version of a job waits at its approval gate, a node drain also moves away the allocations of a group that the version that runs does not have any more, because it was removed just before. Without a deadline the drain never ended, and after one the allocation ran on.
 
+* deployment: A deployment ends when its group is scaled down while it runs and the allocations that are left are updated and healthy. It waited for the number of allocations from before the scaling until its progress deadline, and then failed, with `auto_revert` back to the version before.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

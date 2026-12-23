@@ -4,6 +4,7 @@
 package state
 
 import (
+	"cmp"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -117,12 +118,21 @@ func TestStateStore_ScaleJob_Deployment(t *testing.T) {
 		name     string
 		counts   []int // the group has 10; scaled to these in turn
 		change   func(d *structs.Deployment)
-		expected int
+		expected int // ScaleAdded
+		total    int // DesiredTotal, 0 for the 10 that it had
 	}{
 		{name: "a scale up during a running deployment", counts: []int{13}, expected: 3},
 		{name: "two scale ups add up", counts: []int{12, 15}, expected: 5},
 		{name: "a scale down takes away what was added first", counts: []int{13, 11}, expected: 1},
-		{name: "and no more than that", counts: []int{13, 8, 9}, expected: 1},
+		{name: "and no more than that", counts: []int{13, 8, 9}, expected: 1, total: 8},
+		{name: "a scale down takes from the work of the deployment", counts: []int{8}, total: 8},
+		{name: "in two steps", counts: []int{8, 6}, total: 6},
+		{name: "a deployment for a part of the group", counts: []int{8}, total: 3,
+			change: func(d *structs.Deployment) { d.TaskGroups["web"].DesiredTotal = 3 }},
+		{name: "a scale down of a paused deployment", counts: []int{8}, total: 8,
+			change: func(d *structs.Deployment) { d.Status = structs.DeploymentStatusPaused }},
+		{name: "a scale down after a deployment that succeeded", counts: []int{8},
+			change: func(d *structs.Deployment) { d.Status = structs.DeploymentStatusSuccessful }},
 		{name: "a paused deployment", counts: []int{13}, expected: 3,
 			change: func(d *structs.Deployment) { d.Status = structs.DeploymentStatusPaused }},
 		{name: "a failed deployment is still the deployment of the group", counts: []int{13}, expected: 3,
@@ -166,9 +176,9 @@ func TestStateStore_ScaleJob_Deployment(t *testing.T) {
 				dstate = s
 			}
 			must.Eq(t, &structs.DeploymentState{
-				DesiredTotal: 10, HealthyAllocs: 4, PlacedAllocs: 6, ScaleAdded: tt.expected,
+				DesiredTotal: cmp.Or(tt.total, 10), HealthyAllocs: 4, PlacedAllocs: 6, ScaleAdded: tt.expected,
 			}, dstate)
-			if tt.expected == 0 {
+			if tt.expected == 0 && (tt.total == 0 || tt.total == 3) {
 				must.Eq(t, uint64(11), stored.ModifyIndex)
 			}
 		})
