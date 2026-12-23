@@ -682,14 +682,15 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// back, but it is not updated: that would place one more. While the gate holds,
 	// the count is that of the version before, which goes on (running). What waits for its
 	// replacement comes before an unknown one: when one with an index above the count
-	// runs in the place of the unknown one, both would keep the place else.
+	// runs in the place of the unknown one, both would keep the place else. A place that is
+	// held counts once: what was stopped with it waits for a replacement too.
 	present := untainted.union(migrate, rescheduleNow)
 	if isCanarying {
 		present = present.difference(canaries)
 	}
 	waiting, running := 0, a.runningLimit(tg, count, heldStops)
 	if len(a.unknown(present)) > 0 {
-		waiting = a.waiting(tg.Name, all, failedAway, lost.difference(replacedLost, waited)).placesBelow(count, present)
+		waiting = len(held) + a.waiting(tg.Name, all, failedAway, lost.difference(replacedLost, waited)).difference(held).placesBelow(count, present)
 	}
 	// (Norca) A disconnected one with an index above the count has no place, so it is not
 	// replaced and does not take the place of another unknown one. While the gate holds,
@@ -703,7 +704,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 		rescheduleNow = rescheduleNow.difference(above)
 		desiredChanges.Ignore += uint64(len(above))
 	}
-	surplus := a.surplusUnknown(running, untainted, migrate, rescheduleNow, canaries, isCanarying, len(held)+waiting)
+	surplus := a.surplusUnknown(running, untainted, migrate, rescheduleNow, canaries, isCanarying, waiting)
 	untainted = untainted.difference(surplus)
 	desiredChanges.Ignore += uint64(len(surplus))
 
@@ -1545,8 +1546,8 @@ func (a *allocReconciler) surplusUnknown(count int, untainted, migrate, reschedu
 
 // surplusDisconnected returns the allocations of rescheduleNow whose client is
 // disconnected and that the group does not need, the highest indexes first
-// (Norca). The replacement of one would be placed above the count. The places that wait
-// for another replacement are part of the count.
+// (Norca). The replacement of one would be placed above the count. The places that are
+// held or wait for another replacement are part of the count.
 func (a *allocReconciler) surplusDisconnected(count int, untainted, migrate, rescheduleNow, canaries allocSet, isCanarying bool, waiting int) allocSet {
 	if isCanarying {
 		untainted = untainted.difference(canaries)

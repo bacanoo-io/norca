@@ -12,6 +12,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -436,5 +437,35 @@ func TestReconciler_Review_ScaleDownAfterPreemptionKeepsRunning(t *testing.T) {
 				must.Eq(t, tc.wantPlaced, rvPlaced(r))
 			})
 		}
+	}
+}
+
+// The client of web[3] may still run it (stop_after_client_disconnect): its place is held,
+// and an evaluation has stopped it already. The client of web[2] is away. The place of
+// web[3] counts once: web[2] keeps its own, and is replaced when its delay is over.
+func TestReconciler_Review_HeldPlaceCountsOnce(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		away   time.Duration
+		placed []int
+	}{
+		"delay not over": {away: time.Second, placed: []int{}},
+		"delay over":     {away: 10 * time.Minute, placed: []int{2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			job := rvJob(4, rvStopAfter(time.Hour), rvMaxDisconnect(2*time.Hour))
+			allocs := rvAllocs(job, 4)
+			rvUnknownSince(now.Add(-tc.away))(allocs[2])
+			rvStoppedLost(now.Add(-time.Second))(allocs[3])
+			allocs[3].FollowupEvalID = uuid.Generate()
+			nodes := rvNodes(structs.NodeStatusDisconnected, allocs[2])
+			for id, node := range rvNodes(structs.NodeStatusDown, allocs[3]) {
+				nodes[id] = node
+			}
+			r := rvCase{job: job, now: now, allocs: allocs, nodes: nodes}.run(t)
+			must.Eq(t, []int{}, rvStopped(r))
+			must.Eq(t, tc.placed, rvPlaced(r))
+		})
 	}
 }

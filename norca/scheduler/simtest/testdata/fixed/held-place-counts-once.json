@@ -1,0 +1,229 @@
+{
+  "Seed": 485625581457,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node3",
+        "DC": "",
+        "Attr": {
+          "zone.level": "0"
+        },
+        "CPU": 1,
+        "Cores": 1,
+        "MemoryMB": 256,
+        "DiskMB": 10
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node4",
+        "DC": "dc1",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "arm64",
+          "zone.level": "9"
+        },
+        "Meta": {
+          "rack": "r5"
+        },
+        "CPU": 4000,
+        "Cores": 4,
+        "MemoryMB": 4096,
+        "DiskMB": 10000,
+        "ReservedCPU": 100,
+        "ReservedMemoryMB": 128,
+        "ReservedDiskMB": 100
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node5",
+        "DC": "dc1",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "arm64",
+          "zone.level": "3"
+        },
+        "Meta": {
+          "rack": "r3"
+        },
+        "CPU": 1000,
+        "Cores": 1,
+        "MemoryMB": 2048,
+        "DiskMB": 1000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 80,
+        "App": "app1",
+        "Pool": "default",
+        "Constraints": [
+          {
+            "L": "${attr.zone.level}",
+            "Op": ">=",
+            "R": "0"
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 0,
+                "Cores": 1,
+                "MemoryMB": 64
+              }
+            ],
+            "Update": {
+              "MaxParallel": 1
+            },
+            "MaxDisconnect": 60000000000
+          }
+        ]
+      },
+      "Workers": 3
+    },
+    {
+      "Kind": "clients",
+      "Share": 60,
+      "Workers": 2
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 80,
+        "App": "app1",
+        "Pool": "default",
+        "Constraints": [
+          {
+            "L": "${attr.zone.level}",
+            "Op": ">=",
+            "R": "0"
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 7,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 256
+              }
+            ],
+            "DiskMB": 300,
+            "DynamicPorts": 1,
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 50
+              }
+            ],
+            "Update": {
+              "MaxParallel": 2
+            },
+            "StopAfter": 10000000000
+          }
+        ]
+      },
+      "Hold": true,
+      "Workers": 4
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job1",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app2",
+        "Pool": "default",
+        "Constraints": [
+          {
+            "L": "${node.datacenter}",
+            "Op": "=",
+            "R": "dc1"
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 128
+              }
+            ],
+            "Reschedule": {
+              "Delay": 0,
+              "Function": "",
+              "Off": true
+            },
+            "MaxDisconnect": 3600000000000
+          }
+        ]
+      },
+      "Workers": 4
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node4"
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 80,
+        "App": "app1",
+        "Rev": 1,
+        "Pool": "default",
+        "Constraints": [
+          {
+            "L": "${attr.zone.level}",
+            "Op": ">=",
+            "R": "0"
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 7,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 256
+              }
+            ],
+            "DiskMB": 300,
+            "DynamicPorts": 1,
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 50
+              }
+            ],
+            "StopAfter": 10000000000
+          }
+        ]
+      }
+    }
+  ]
+}
