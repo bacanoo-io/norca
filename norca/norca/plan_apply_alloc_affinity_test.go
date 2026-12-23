@@ -150,3 +150,54 @@ func TestPlanApply_SeparateRuleOfThePart(t *testing.T) {
 		})
 	}
 }
+
+// The part of a plan that can be applied is checked in the order of the plan too: a
+// group whose required neighbour the same plan has placed before it on a node with a
+// later ID is taken, though another node of the plan is refused.
+func TestPlanApply_ColocateRuleOfThePart(t *testing.T) {
+	ci.Parallel(t)
+	store := testStateStore(t)
+	var nodes []*structs.Node
+	for i, id := range []string{"a", "b", "c"} {
+		node := mock.Node()
+		node.ID = id + node.ID[1:]
+		must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, uint64(1000+i), node))
+		nodes = append(nodes, node)
+	}
+	job := affJob("web")
+	web := job.TaskGroups[0]
+	web.Name = "web"
+	db, large := web.Copy(), web.Copy()
+	db.Name, db.Meta = "db", map[string]string{"app": "db"}
+	large.Name = "large"
+	web.Colocate = []*structs.AllocAffinity{{Selector: map[string]string{"app": "db"}, Scope: "${node.datacenter}", Required: true}}
+	job.TaskGroups = append(job.TaskGroups, db, large)
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 1003, nil, job))
+
+	plan := mock.Eval().MakePlan(job)
+	place := func(group string, node *structs.Node) *structs.Allocation {
+		a := mock.Alloc()
+		a.Job, a.JobID, a.Namespace, a.TaskGroup, a.NodeID = job, job.ID, job.Namespace, group, node.ID
+		a.AllocatedResources.Shared.Networks, a.AllocatedResources.Shared.Ports = nil, nil
+		a.AllocatedResources.Tasks["web"].Networks = nil
+		return a
+	}
+	tooLarge := place("large", nodes[2])
+	tooLarge.AllocatedResources = structs.NodeResourcesToAllocatedResources(nodes[2].NodeResources)
+	tooLarge.AllocatedResources.Shared.DiskMB *= 2
+	for _, task := range tooLarge.AllocatedResources.Tasks {
+		task.Memory.MemoryMB *= 2
+	}
+	plan.AppendAlloc(place("db", nodes[1]), nil)
+	plan.AppendAlloc(place("web", nodes[0]), nil)
+	plan.AppendAlloc(tooLarge, nil)
+
+	snap, err := store.Snapshot()
+	must.NoError(t, err)
+	pool := NewEvaluatePool(workerPoolSize, workerPoolBufferSize)
+	defer pool.Shutdown()
+	result, err := evaluatePlan(pool, snap, plan, testlog.HCLogger(t))
+	must.NoError(t, err)
+	must.Eq(t, []string{nodes[2].ID}, result.RejectedNodes)
+	must.MapLen(t, 2, result.NodeAllocation)
+}
