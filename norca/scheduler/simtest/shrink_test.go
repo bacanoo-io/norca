@@ -82,6 +82,42 @@ func TestShrink(t *testing.T) {
 	must.Eq(t, 500, small.Events[0].Node.CPU)
 }
 
+// TestShrink_OfFinding: two causes break one rule, and the finding is one of them. The
+// short run shows this one, though that of the other is shorter.
+func TestShrink_OfFinding(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Checks = []Check{func(_ *Sim, c *check.Cluster) []check.Violation {
+		for _, a := range c.Allocs {
+			if check.Live(a) {
+				return []check.Violation{{Rule: "test", Check: "live", Job: a.JobID}}
+			}
+		}
+		return nil
+	}}
+	cfg.Known = []Finding{{ID: "two nodes", Kinds: []string{"test/live"}, Applies: func(s *Sim, _ check.Violation) bool {
+		return len(s.Cluster().Nodes) == 2
+	}}}
+	r := NewRunner(t, cfg, func() Applier { return commit{} })
+
+	shows := OfFinding("two nodes")
+	var sc Scenario
+	for seed := uint64(0); ; seed++ {
+		if sc = Generate(seed, cfg); shows(r.Run(sc)) && len(sc.Events) > 15 {
+			break
+		}
+	}
+	small := (&Shrink{Runner: r, Fails: shows, Budget: 10_000}).Run(sc)
+	joins := 0
+	for _, e := range small.Events {
+		if e.Kind == NodeJoin {
+			joins++
+		}
+	}
+	must.Eq(t, 2, joins, must.Sprint(small))
+	must.Len(t, 3, small.Events, must.Sprint(small))
+	must.True(t, shows(r.Run(small)))
+}
+
 func TestReduce(t *testing.T) {
 	type inner struct{ A, B int }
 	type value struct {

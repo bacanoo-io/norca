@@ -11,7 +11,6 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,7 +19,6 @@ import (
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest"
-	"github.com/bacanoo-io/norca/norca/scheduler/simtest/check"
 )
 
 // These tests run the scheduler simulation of the package simtest with the plan
@@ -144,14 +142,6 @@ func explainSimulation(t *testing.T, r *simtest.Runner, seed uint64, report simt
 	}
 }
 
-// withoutFinding returns a configuration in which only the other open findings
-// are known.
-func withoutFinding(id string) simtest.Config {
-	cfg := simtest.DefaultConfig()
-	cfg.Known = slices.DeleteFunc(simtest.OpenFindings(), func(f simtest.Finding) bool { return f.ID == id })
-	return cfg
-}
-
 func readScenario(t *testing.T, path string) simtest.Scenario {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -162,8 +152,8 @@ func readScenario(t *testing.T, path string) simtest.Scenario {
 }
 
 // TestSchedulerSimulation_OpenFindings holds the list of the open findings to the
-// truth: each still shows with its stored events when its exception is taken
-// away. When this test fails after a fix, take the finding out of
+// truth: each still shows with its stored events, by its own cause and not only by the
+// kind of the violation. When this test fails after a fix, take the finding out of
 // simtest.OpenFindings and move its file from testdata/open to testdata/fixed.
 func TestSchedulerSimulation_OpenFindings(t *testing.T) {
 	files := map[string]bool{}
@@ -171,16 +161,16 @@ func TestSchedulerSimulation_OpenFindings(t *testing.T) {
 		path := filepath.Join(simOpenDir, f.ID+".json")
 		files[filepath.Base(path)] = true
 		t.Run(f.ID, func(t *testing.T) {
-			r := simtest.NewRunner(t, withoutFinding(f.ID), newSimApplier)
-			shows := func(v check.Violation) bool {
-				return slices.Contains(f.Kinds, v.Kind()) || slices.Contains(f.Kinds, v.Rule)
-			}
+			cfg := simtest.DefaultConfig()
+			cfg.Known = simtest.OpenFindings()
+			r := simtest.NewRunner(t, cfg, newSimApplier)
+			shows := simtest.OfFinding(f.ID)
 			if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) && os.Getenv(simRecordEnv) != "" {
 				recordFinding(t, r, path, shows)
 			}
 			sc := readScenario(t, path)
 			for range 200 {
-				if slices.ContainsFunc(r.Run(sc).Violations, shows) {
+				if shows(r.Run(sc)) {
 					return
 				}
 			}
@@ -196,11 +186,11 @@ func TestSchedulerSimulation_OpenFindings(t *testing.T) {
 
 // recordFinding looks for the first seed that shows the finding, and stores a
 // short list of its events.
-func recordFinding(t *testing.T, r *simtest.Runner, path string, shows func(check.Violation) bool) {
+func recordFinding(t *testing.T, r *simtest.Runner, path string, shows func(simtest.Report) bool) {
 	t.Helper()
 	for seed := range uint64(20_000) {
 		sc := simtest.Generate(seed, r.Config)
-		if !slices.ContainsFunc(r.Run(sc).Violations, shows) {
+		if !shows(r.Run(sc)) {
 			continue
 		}
 		small := (&simtest.Shrink{Runner: r, Fails: shows, Tries: 6, Budget: 20_000, Until: time.Now().Add(time.Minute)}).Run(sc)

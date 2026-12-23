@@ -9,17 +9,15 @@ import (
 	"maps"
 	"slices"
 	"time"
-
-	"github.com/bacanoo-io/norca/norca/scheduler/simtest/check"
 )
 
 // Shrink makes a failing scenario smaller as long as it still fails.
 type Shrink struct {
 	Runner *Runner
 
-	// Fails says whether a violation is the one that is looked for. Compare
-	// the kind at least: a smaller scenario often breaks another rule.
-	Fails func(check.Violation) bool
+	// Fails says whether a run shows what is looked for. Compare the kind of the
+	// violation at least: a smaller scenario often breaks another rule.
+	Fails func(Report) bool
 
 	// Tries is how often a scenario may run without failing before it
 	// counts as good. A defect that depends on the order of a map needs
@@ -34,8 +32,15 @@ type Shrink struct {
 }
 
 // OfKind returns a function for Shrink.Fails that compares the rule and the check.
-func OfKind(kind string) func(check.Violation) bool {
-	return func(v check.Violation) bool { return v.Kind() == kind }
+func OfKind(kind string) func(Report) bool {
+	return func(r Report) bool { return r.Has(kind) }
+}
+
+// OfFinding returns a function for Shrink.Fails that asks for a violation the open
+// finding explains. The finding has to be one of Config.Known: one kind of violation can
+// have several causes, and only a running simulation can tell which one is at work.
+func OfFinding(id string) func(Report) bool {
+	return func(r Report) bool { return r.Known[id] > 0 }
 }
 
 func (s *Shrink) fails(sc Scenario) bool {
@@ -47,7 +52,7 @@ func (s *Shrink) fails(sc Scenario) bool {
 			return false
 		}
 		s.Budget--
-		if slices.ContainsFunc(s.Runner.Run(sc).Violations, s.Fails) {
+		if s.Fails(s.Runner.Run(sc)) {
 			return true
 		}
 	}
