@@ -260,14 +260,13 @@ func evenSpreadScoreBoost(pset *propertySet, option *structs.Node, readyValues [
 	}
 	use := pset.combinedUse()
 	if use.evenBoosts == nil {
-		unused := slices.ContainsFunc(readyValues, func(value string) bool { return use.byValue[value] == 0 })
-		use.evenBoosts = evenBoosts(use.byValue, unused)
+		use.evenBoosts = evenBoosts(use.byValue, readyValues)
 	}
 	return use.evenBoosts[use.byValue[nValue]]
 }
 
-// evenBoosts returns the boost of a value by the number of its allocations. unused tells that
-// the job can use a node whose value has none.
+// evenBoosts returns the boost of a value by the number of its allocations. readyValues are the
+// values of the nodes that the job can use.
 //
 // The boost is from -1 to 1, as the other preferences. It is 0 when all values have the same
 // number, and falls with the number. From one number in use to the next larger one it falls by
@@ -279,19 +278,27 @@ func evenSpreadScoreBoost(pset *propertySet, option *structs.Node, readyValues [
 // have nodes that are full or down, and would then keep the others uneven.
 //
 // The range that the values in use share is 2, half above and half below 0. A value without
-// any allocation has 1. When there is a node with one, those in use share the range from 0
+// any allocation has 1. When a ready node has such a value, those in use share the range from 0
 // to -1, so that the empty value is ahead by at least 1, the most that bin packing gives.
-func evenBoosts(byValue map[string]uint64, unused bool) map[uint64]float64 {
-	counts := slices.Compact(slices.Sorted(maps.Values(byValue)))
-	if len(counts) > 0 && counts[0] == 0 {
-		counts = counts[1:] // the allocations of the value are stopped in the plan
+func evenBoosts(byValue map[string]uint64, readyValues []string) map[uint64]float64 {
+	// Many values, such as the names of the nodes, have few different counts. A count
+	// is 0 when the allocations of the value are stopped in the plan.
+	boosts := map[uint64]float64{0: 0}
+	for _, count := range byValue {
+		if _, ok := boosts[count]; !ok {
+			boosts[count] = 0
+		}
 	}
-	boosts := make(map[uint64]float64, len(counts)+1)
-	if len(counts) == 0 {
-		boosts[0] = 0
+	if len(boosts) == 1 {
 		return boosts
 	}
+	counts := slices.Sorted(maps.Keys(boosts))[1:]
+	boosts[0] = 1
+	if len(counts) == 1 {
+		return boosts // even, whether a value is unused or not
+	}
 
+	unused := slices.ContainsFunc(readyValues, func(value string) bool { return byValue[value] == 0 })
 	left := 2.0
 	if unused {
 		left = 1
@@ -311,7 +318,6 @@ func evenBoosts(byValue map[string]uint64, unused bool) map[uint64]float64 {
 	for _, count := range counts {
 		boosts[count] = highest - boosts[count]
 	}
-	boosts[0] = 1
 	return boosts
 }
 

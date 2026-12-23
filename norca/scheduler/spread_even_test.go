@@ -198,9 +198,9 @@ func TestEvenBoosts_Properties(t *testing.T) {
 		if counts[0] == 0 {
 			counts = counts[1:]
 		}
-		for _, unused := range []bool{false, true} {
-			msg := must.Sprintf("seed %d: %v, unused %v", seed, byValue, unused)
-			got := evenBoosts(byValue, unused)
+		for _, ready := range [][]string{nil, {"unused"}} {
+			msg := must.Sprintf("seed %d: %v, ready %v", seed, byValue, ready)
+			got := evenBoosts(byValue, ready)
 			must.MapLen(t, len(counts)+1, got, msg)
 			if len(counts) == 0 {
 				must.Eq(t, 0, got[0], msg)
@@ -210,7 +210,7 @@ func TestEvenBoosts_Properties(t *testing.T) {
 			if len(counts) == 1 {
 				must.Eq(t, 0, got[counts[0]], msg)
 			}
-			if unused {
+			if ready != nil {
 				must.LessEq(t, 0, got[counts[0]], msg) // at least 1 behind the unused one
 			}
 			for i, count := range counts {
@@ -237,13 +237,13 @@ func TestEvenBoosts_ThirdValue(t *testing.T) {
 		{2, 3, 0}, {2, 3, 1}, {2, 3, 50},
 		{1, 20, 0}, {1, 20, 300}, {3, 20, 1},
 	} {
-		difference := func(byValue map[string]uint64, unused bool) float64 {
-			got := evenBoosts(byValue, unused)
+		difference := func(byValue map[string]uint64, ready ...string) float64 {
+			got := evenBoosts(byValue, ready)
 			return got[tc.low] - got[tc.high]
 		}
-		alone := difference(map[string]uint64{"a": tc.low, "b": tc.high}, false)
+		alone := difference(map[string]uint64{"a": tc.low, "b": tc.high})
 		three := map[string]uint64{"a": tc.low, "b": tc.high, "c": tc.third}
-		with := difference(three, false)
+		with := difference(three)
 		msg := must.Sprintf("%+v: %v alone, %v with the third", tc, alone, with)
 		must.Between(t, alone/2-1e-9, with, alone+1e-9, msg)
 		if tc.third == 0 || tc.third > tc.high || alone <= 0.5 {
@@ -251,6 +251,6 @@ func TestEvenBoosts_ThirdValue(t *testing.T) {
 		}
 		// An unused value that is ready and full
 		three["c"] = 0
-		must.Between(t, alone/2-1e-9, difference(three, true), alone+1e-9, msg)
+		must.Between(t, alone/2-1e-9, difference(three, "c"), alone+1e-9, msg)
 	}
 }
