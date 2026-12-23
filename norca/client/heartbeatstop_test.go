@@ -13,8 +13,10 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/config"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/shoenig/test/must"
@@ -157,4 +159,38 @@ func TestHeartbeatStop_StopsEveryDueAlloc(t *testing.T) {
 		wait.Timeout(3*time.Second),
 	), must.Sprint("a stopped allocation, or one without a runner, is still watched"))
 	must.True(t, h.watching("busy"))
+}
+
+// An update in place adds, changes and removes stop_after_client_disconnect.
+func TestHeartbeatStop_UpdateInPlace(t *testing.T) {
+	ci.Parallel(t)
+
+	client, cleanup := TestClient(t, nil)
+	defer cleanup()
+	alloc := mock.Alloc()
+	alloc.NodeID = client.NodeID()
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	task.Driver, task.Config, task.Services = "mock_driver", map[string]any{"run_for": "100s"}, nil
+	alloc.Job.TaskGroups[0].Services = nil
+	must.NoError(t, client.addAlloc(alloc, "", nil))
+
+	interval := func() time.Duration {
+		client.heartbeatStop.lock.RLock()
+		defer client.heartbeatStop.lock.RUnlock()
+		return client.heartbeatStop.allocInterval[alloc.ID]
+	}
+	update := func(stopAfter *time.Duration, want time.Duration) {
+		t.Helper()
+		alloc = alloc.Copy()
+		alloc.Job = alloc.Job.Copy()
+		alloc.Job.TaskGroups[0].StopAfterClientDisconnect = stopAfter
+		client.updateAlloc(alloc)
+		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return interval() == want }),
+			wait.Timeout(5*time.Second), wait.Gap(5*time.Millisecond)),
+			must.Sprintf("the client stops the allocation after %v, want %v", interval(), want))
+	}
+	must.Eq(t, 0, interval())
+	update(pointer.Of(time.Hour), time.Hour)
+	update(pointer.Of(2*time.Hour), 2*time.Hour)
+	update(nil, 0)
 }

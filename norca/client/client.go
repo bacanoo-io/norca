@@ -3262,7 +3262,9 @@ func (c *Client) updateAlloc(update *structs.Allocation) {
 	}
 
 	// Update alloc runner
+	before := ar.Alloc()
 	ar.Update(update)
+	c.heartbeatStop.updateHook(before, update)
 }
 
 // addAlloc is invoked when we should add an allocation. migrateToken and

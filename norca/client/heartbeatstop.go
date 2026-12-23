@@ -11,6 +11,7 @@ import (
 	hclog "github.com/hashicorp/go-hclog"
 
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -55,6 +56,20 @@ func (h *heartbeatStop) allocHook(alloc *structs.Allocation) {
 	}
 }
 
+// updateHook registers an allocation again when an update in place changed or removed the
+// stop_after_client_disconnect of its group (Norca).
+func (h *heartbeatStop) updateHook(before, update *structs.Allocation) {
+	was, now := allocTaskGroup(before), allocTaskGroup(update)
+	if was == nil || now == nil || update.TerminalStatus() ||
+		pointer.Eq(was.StopAfterClientDisconnect, now.StopAfterClientDisconnect) {
+		return
+	}
+	select {
+	case h.allocHookCh <- update:
+	case <-h.shutdownCh:
+	}
+}
+
 // shouldStop is called on a restored alloc to determine if lastOk is sufficiently in the
 // past that it should be prevented from restarting
 func (h *heartbeatStop) shouldStop(alloc *structs.Allocation) bool {
@@ -92,11 +107,12 @@ func (h *heartbeatStop) watch() {
 		select {
 		case alloc := <-h.allocHookCh:
 			tg := allocTaskGroup(alloc)
-			if tg.StopAfterClientDisconnect == nil {
-				continue
-			}
 			h.lock.Lock()
-			h.allocInterval[alloc.ID] = *tg.StopAfterClientDisconnect
+			if tg.StopAfterClientDisconnect == nil {
+				delete(h.allocInterval, alloc.ID) // an update removed it
+			} else {
+				h.allocInterval[alloc.ID] = *tg.StopAfterClientDisconnect
+			}
 			h.lock.Unlock()
 
 			// a shorter interval brings the next check forward
