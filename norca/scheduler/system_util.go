@@ -66,6 +66,7 @@ func diffSystemAllocsForNode(
 	allocs []*structs.Allocation, // non-terminal allocations that exist
 	terminal structs.TerminalByNodeByName, // latest terminal allocations (by node, id)
 	serverSupportsDisconnectedClients bool, // flag indicating whether to apply disconnected client logic
+	now time.Time, // the time of the evaluation
 ) *diffResult {
 	result := new(diffResult)
 
@@ -101,7 +102,7 @@ func diffSystemAllocsForNode(
 				exist.ClientStatus == structs.AllocClientStatusRunning) {
 			reconnect = exist.NeedsToReconnect()
 			if reconnect {
-				expired = exist.Expired(time.Now())
+				expired = exist.Expired(now)
 			}
 		}
 
@@ -158,6 +159,7 @@ func diffSystemAllocsForNode(
 			// alloc has already reconnected.
 			reconnecting := exist.Copy()
 			reconnecting.AppendState(structs.AllocStateFieldClientStatus, exist.ClientStatus)
+			reconnecting.FollowupEvalID = "" // (Norca) Nothing waits for its client
 			result.reconnecting = append(result.reconnecting, allocTuple{
 				Name:      name,
 				TaskGroup: tg,
@@ -187,6 +189,8 @@ func diffSystemAllocsForNode(
 				disconnect := exist.Copy()
 				disconnect.ClientStatus = structs.AllocClientStatusUnknown
 				disconnect.AppendState(structs.AllocStateFieldClientStatus, structs.AllocClientStatusUnknown)
+				// (Norca) The time from which its follow-up evaluation counts
+				disconnect.AllocStates[len(disconnect.AllocStates)-1].Time = now.UTC()
 				disconnect.ClientDescription = allocUnknown
 				result.disconnecting = append(result.disconnecting, allocTuple{
 					Name:      name,
@@ -320,6 +324,7 @@ func diffSystemAllocs(
 	allocs []*structs.Allocation, // non-terminal allocations
 	terminal structs.TerminalByNodeByName, // latest terminal allocations (by node id)
 	serverSupportsDisconnectedClients bool, // flag indicating whether to apply disconnected client logic
+	now time.Time, // the time of the evaluation
 ) *diffResult {
 
 	// Build a mapping of nodes to all their allocs.
@@ -346,7 +351,7 @@ func diffSystemAllocs(
 
 	result := new(diffResult)
 	for _, nodeID := range nodeIDs {
-		diff := diffSystemAllocsForNode(job, nodeID, eligibleNodes, notReadyNodes, taintedNodes, required, nodeAllocs[nodeID], terminal, serverSupportsDisconnectedClients)
+		diff := diffSystemAllocsForNode(job, nodeID, eligibleNodes, notReadyNodes, taintedNodes, required, nodeAllocs[nodeID], terminal, serverSupportsDisconnectedClients, now)
 		result.Append(diff)
 	}
 

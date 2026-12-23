@@ -176,7 +176,7 @@ func TestDiffSystemAllocs_Order(t *testing.T) {
 	slices.Sort(down)
 
 	for range 20 {
-		diff := diffSystemAllocs(job, ready, nil, tainted, allocs, nil, true)
+		diff := diffSystemAllocs(job, ready, nil, tainted, allocs, nil, true, time.Now())
 		var placed, lost []string
 		for _, p := range diff.place {
 			placed = append(placed, p.Alloc.NodeID+" "+p.TaskGroup.Name)

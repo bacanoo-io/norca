@@ -1900,49 +1900,50 @@ func (a *allocReconciler) createTimeoutLaterEvals(disconnecting allocSet, tgName
 // a side effect. It sorts the timeouts, and returns a map of allocation IDs to
 // evaluation IDs.
 func (a *allocReconciler) createTimeoutEvals(timeouts []*delayedRescheduleInfo, tgName string) map[string]string {
+	evals, evalOf := timeoutEvals(a.job, a.evalPriority, timeouts)
+	allocIDToFollowupEvalID := make(map[string]string, len(timeouts))
+	for _, timeoutInfo := range timeouts {
+		allocIDToFollowupEvalID[timeoutInfo.allocID] = evalOf[timeoutInfo.allocID].ID
+		if !a.simulated {
+			emitRescheduleInfo(timeoutInfo.alloc, evalOf[timeoutInfo.allocID])
+		}
+	}
+	a.appendFollowupEvals(tgName, evals)
+	return allocIDToFollowupEvalID
+}
+
+// timeoutEvals returns the evaluations of the job that wait for the timeouts, and
+// the one of each allocation (Norca). It sorts the timeouts.
+func timeoutEvals(job *structs.Job, priority int, timeouts []*delayedRescheduleInfo) (evals []*structs.Evaluation, evalOf map[string]*structs.Evaluation) {
 	sort.Slice(timeouts, func(i, j int) bool {
 		return timeouts[i].rescheduleTime.Before(timeouts[j].rescheduleTime)
 	})
 
-	var evals []*structs.Evaluation
 	var eval *structs.Evaluation
 	var batchStart time.Time
-	allocIDToFollowupEvalID := make(map[string]string, len(timeouts))
-
+	evalOf = make(map[string]*structs.Evaluation, len(timeouts))
 	for _, timeoutInfo := range timeouts {
 		if eval == nil || timeoutInfo.rescheduleTime.Sub(batchStart) >= batchedFailedAllocWindowSize {
 			batchStart = timeoutInfo.rescheduleTime
 			eval = &structs.Evaluation{
 				ID:                uuid.Generate(),
-				Namespace:         a.job.Namespace,
-				Priority:          a.evalPriority,
-				Type:              a.job.Type,
+				Namespace:         job.Namespace,
+				Priority:          priority,
+				Type:              job.Type,
 				TriggeredBy:       structs.EvalTriggerMaxDisconnectTimeout,
-				JobID:             a.job.ID,
-				JobModifyIndex:    a.job.ModifyIndex,
+				JobID:             job.ID,
+				JobModifyIndex:    job.ModifyIndex,
 				Status:            structs.EvalStatusPending,
 				StatusDescription: disconnectTimeoutFollowupEvalDesc,
 			}
 			evals = append(evals, eval)
 		}
-		// (Norca) It waits for the last one of the batch: an allocation that is
-		// not expired yet when it runs would stay unknown.
+		// It waits for the last one of the batch: an allocation that is not
+		// expired yet when it runs would stay unknown.
 		eval.WaitUntil = timeoutInfo.rescheduleTime
-		allocIDToFollowupEvalID[timeoutInfo.allocID] = eval.ID
+		evalOf[timeoutInfo.allocID] = eval
 	}
-
-	if !a.simulated {
-		byID := make(map[string]*structs.Evaluation, len(evals))
-		for _, eval := range evals {
-			byID[eval.ID] = eval
-		}
-		for _, timeoutInfo := range timeouts {
-			emitRescheduleInfo(timeoutInfo.alloc, byID[allocIDToFollowupEvalID[timeoutInfo.allocID]])
-		}
-	}
-
-	a.appendFollowupEvals(tgName, evals)
-	return allocIDToFollowupEvalID
+	return evals, evalOf
 }
 
 // changedTimeout returns when the unknown allocation expires after an update in

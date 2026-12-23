@@ -6,6 +6,7 @@ package scheduler
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/go-hclog"
 
@@ -94,7 +95,7 @@ func BenchmarkDiffSystemAllocs(b *testing.B) {
 		b.Run(bc.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				diffSystemAllocs(job, nodes, nil, nil, bc.allocs, nil, true)
+				diffSystemAllocs(job, nodes, nil, nil, bc.allocs, nil, true, time.Now())
 			}
 		})
 	}

@@ -62,6 +62,10 @@ type SystemScheduler struct {
 	limitReached bool
 	nextEval     *structs.Evaluation
 
+	// followUpEvals wait for the end of max_client_disconnect of the
+	// allocations that become unknown (Norca).
+	followUpEvals []*structs.Evaluation
+
 	failedTGAllocs map[string]*structs.AllocMetric
 	queuedAllocs   map[string]int
 
@@ -187,6 +191,7 @@ func (s *SystemScheduler) process() (bool, error) {
 
 	// Reset the failed allocations
 	s.failedTGAllocs = nil
+	s.followUpEvals = nil
 
 	// Create an evaluation context
 	s.ctx = NewEvalContext(s.eventsCh, s.state, s.plan, s.logger)
@@ -222,6 +227,15 @@ func (s *SystemScheduler) process() (bool, error) {
 			return false, err
 		}
 		s.logger.Debug("rolling update limit reached, next eval created", "next_eval_id", s.nextEval.ID)
+	}
+
+	for _, eval := range s.followUpEvals {
+		eval.PreviousEval = s.eval.ID
+		if err := s.planner.CreateEval(eval); err != nil {
+			s.logger.Error("failed to make next eval for disconnected allocations", "error", err)
+			return false, err
+		}
+		s.logger.Debug("allocations are unknown, followup eval created", "followup_eval_id", eval.ID)
 	}
 
 	// Submit the plan
@@ -295,7 +309,14 @@ func (s *SystemScheduler) computeJobAllocs() error {
 
 	// Update the allocations which are in pending/running state on tainted
 	// nodes to lost.
-	updateNonTerminalAllocsToLost(s.plan, tainted, allocs, time.Time{})
+	//
+	// (Norca) The evaluation that waits for the end of max_client_disconnect
+	// finds it over, also on a server whose clock is behind.
+	now := time.Now()
+	if s.eval.WaitUntil.After(now) {
+		now = s.eval.WaitUntil
+	}
+	updateNonTerminalAllocsToLost(s.plan, tainted, allocs, now)
 
 	// Split out terminal allocations
 	live, term := structs.SplitTerminalAllocs(allocs)
@@ -312,7 +333,7 @@ func (s *SystemScheduler) computeJobAllocs() error {
 
 	// Diff the required and existing allocations
 	diff := diffSystemAllocs(s.job, s.nodes, s.notReadyNodes, tainted, live, term,
-		s.planner.ServersMeetMinimumVersion(minVersionMaxClientDisconnect, true))
+		s.planner.ServersMeetMinimumVersion(minVersionMaxClientDisconnect, true), now)
 	s.logger.Debug("reconciled current state with desired state", "results", log.Fmt("%#v", diff))
 
 	// Add all the allocs to stop
@@ -331,7 +352,18 @@ func (s *SystemScheduler) computeJobAllocs() error {
 		s.plan.AppendStoppedAlloc(e.Alloc, allocLost, structs.AllocClientStatusLost, "")
 	}
 
+	// (Norca) Each unknown allocation waits for an evaluation that finds it
+	// expired: the node goes down only after the longest timeout on it.
+	timeouts := make([]*delayedRescheduleInfo, 0, len(diff.disconnecting))
 	for _, e := range diff.disconnecting {
+		timeouts = append(timeouts, &delayedRescheduleInfo{
+			allocID: e.Alloc.ID, alloc: e.Alloc, rescheduleTime: e.Alloc.DisconnectTimeout(now),
+		})
+	}
+	evals, evalOf := timeoutEvals(s.job, s.eval.Priority, timeouts)
+	s.followUpEvals = evals
+	for _, e := range diff.disconnecting {
+		e.Alloc.FollowupEvalID = evalOf[e.Alloc.ID].ID
 		s.plan.AppendUnknownAlloc(e.Alloc)
 	}
 
@@ -680,6 +712,7 @@ func (s *SystemScheduler) canHandle(trigger string) bool {
 	case structs.EvalTriggerQueuedAllocs:
 	case structs.EvalTriggerScaling:
 	case structs.EvalTriggerReconnect:
+	case structs.EvalTriggerMaxDisconnectTimeout:
 	default:
 		switch s.sysbatch {
 		case true:

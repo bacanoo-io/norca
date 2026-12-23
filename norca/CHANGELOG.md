@@ -98,6 +98,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: An allocation of a `system` or `sysbatch` job whose client is disconnected is marked lost when `max_client_disconnect` of its group is over. Before, it stayed `unknown` until something else evaluated the job, or until the node was marked down, which waits for the longest `max_client_disconnect` on the node.
+
 * scheduler: An allocation whose client is disconnected is marked lost and replaced when `max_client_disconnect` is over, also when a new version of the job changed that time while the client was away. The new time counts from the disconnection. Before, with a longer time the allocation stayed `unknown` until something else evaluated the job, and with a shorter one until the old time was over. The same could happen without a new version, when two allocations had times less than 5 seconds apart.
 
 * jobs: A job that asks for a `device` with `count = 0` is refused. Before, it was accepted and waited forever, as no node satisfies it.
