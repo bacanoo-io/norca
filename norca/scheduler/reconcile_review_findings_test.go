@@ -4,6 +4,7 @@
 package scheduler
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -475,6 +476,42 @@ func TestReconciler_Review_FailedAtGateIsKept(t *testing.T) {
 			must.MapContainsKey(t, r.attributeUpdates, failed.ID)
 		} else {
 			must.Eq(t, []int{0}, rvPlaced(r))
+		}
+	}
+}
+
+// A version with a lower count waits for its approval, and the client of web[3] is gone.
+// The version before goes on with its 4 allocations: web[3] is replaced once, with that
+// version. It is replaced also in the evaluation in which it becomes unknown.
+func TestReconciler_Review_UnknownAtGateIsReplaced(t *testing.T) {
+	ci.Parallel(t)
+	since := time.Now().Add(-10 * time.Minute)
+	for _, count := range []int{0, 1, 3, 4, 5} {
+		for name, state := range map[string]func(*structs.Allocation){
+			"unknown": rvUnknownSince(since), "disconnecting": func(*structs.Allocation) {},
+		} {
+			t.Run(fmt.Sprintf("count %d %s", count, name), func(t *testing.T) {
+				v1 := rvJob(4, rvUpdate(1, 0), rvMaxDisconnect(time.Hour), func(tg *structs.TaskGroup) {
+					tg.ReschedulePolicy.Delay = 0
+				})
+				v2 := rvNext(v1, rvCount(count))
+				gone := rvAlloc(v1, 3, state)
+				nodes := rvNodes(structs.NodeStatusDisconnected, gone)
+				allocs := append(rvAllocs(v1, 3), gone)
+
+				r := rvCase{job: v2, deployment: rvWaiting(v2), allocs: allocs, nodes: nodes}.run(t)
+				must.Len(t, 0, r.stop)
+				must.Eq(t, []int{3}, rvPlaced(r))
+				must.Eq(t, gone.ID, r.place[0].previousAlloc.ID)
+				must.True(t, r.place[0].keepPreviousVersion)
+
+				replacement := rvAlloc(v1, 3)
+				rvUnknownSince(since)(gone)
+				rvReplacedBy(gone, replacement)
+				r = rvCase{job: v2, deployment: rvWaiting(v2), allocs: append(allocs, replacement), nodes: nodes}.run(t)
+				must.Len(t, 0, r.stop)
+				must.Len(t, 0, r.place)
+			})
 		}
 	}
 }

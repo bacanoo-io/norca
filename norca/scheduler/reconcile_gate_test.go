@@ -810,6 +810,8 @@ func TestServiceSched_Gate_FirstEvaluation(t *testing.T) {
 
 		{name: "disconnecting, replaced later", setup: all(keepsDisconnected(time.Hour), rescheduleAfter(10*time.Minute)), disconnect: web0},
 		{name: "disconnecting, replaced now", setup: all(keepsDisconnected(time.Hour), rescheduleAfter(0)), disconnect: web0, replaced: web0},
+		{name: "disconnecting, replaced now, scale down", setup: all(count(3), keepsDisconnected(time.Hour), rescheduleAfter(0)), disconnect: []string{"web[2]"}, change: count(1), replaced: []string{"web[2]"}},
+		{name: "all disconnecting, replaced now, scale down", setup: all(count(3), keepsDisconnected(time.Hour), rescheduleAfter(0)), disconnect: web012, change: all(destructiveChange, count(1)), replaced: web012},
 		{name: "disconnected", setup: all(keepsDisconnected(time.Hour), rescheduleAfter(10*time.Minute)), allocs: unknown, disconnect: web0},
 		{name: "disconnected, expired", setup: keepsDisconnected(time.Second), allocs: unknown, disconnect: web0, replaced: web0, stopped: web0},
 		{name: "reconnecting", setup: keepsDisconnected(time.Hour), allocs: reconnecting},
@@ -858,6 +860,64 @@ func TestServiceSched_Gate_FirstEvaluation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// web[2] is replaced while a version with a count of 1 waits, as its client is gone.
+// After the approval one allocation of the new version runs, and web[2] waits for its
+// client without a place.
+func TestServiceSched_Gate_ApprovedAfterDisconnect(t *testing.T) {
+	ci.Parallel(t)
+	h, job, allocs := gateCaseHarness(t, gateCase{
+		setup: func(j *structs.Job) {
+			tg := j.TaskGroups[0]
+			tg.Count, tg.MaxClientDisconnect = 3, pointer.Of(time.Hour)
+			tg.ReschedulePolicy = &structs.ReschedulePolicy{Unlimited: true, DelayFunction: "constant", MaxDelay: time.Hour}
+		},
+		disconnect: []string{"web[2]"},
+	})
+	v1 := gatedUpdate(t, h, job, func(j *structs.Job) {
+		destructiveChange(j)
+		j.TaskGroups[0].Count = 1
+	})
+	d := replProcess(t, h, v1, structs.EvalTriggerNodeUpdate).Deployment
+	must.True(t, d.WaitsForApproval())
+	must.NoError(t, h.State.UpdateDeploymentStatus(structs.MsgTypeTestSetup, h.NextIndex(), &structs.DeploymentStatusUpdateRequest{
+		DeploymentUpdate: &structs.DeploymentStatusUpdate{
+			DeploymentID: d.ID, Status: structs.DeploymentStatusRunning,
+			StatusDescription: structs.DeploymentStatusDescriptionRunning,
+			Gate:              &structs.DeploymentGate{WaitingSince: d.Gate.WaitingSince, Decision: structs.DeploymentGateApproved},
+		},
+	}))
+	for range 3 {
+		plan := replProcess(t, h, v1, structs.EvalTriggerDeploymentWatcher)
+		if plan == nil {
+			break
+		}
+		for _, a := range placedAllocs(plan) {
+			if a.DeploymentID == d.ID {
+				replHealthy(t, h, d.ID, a.ID)
+			}
+		}
+	}
+
+	stored, err := h.State.AllocsByJob(nil, job.Namespace, job.ID, true)
+	must.NoError(t, err)
+	var live []string
+	for _, a := range stored {
+		if a.TerminalStatus() {
+			continue
+		}
+		if a.ID == allocs["web[2]"].ID {
+			must.Eq(t, structs.AllocClientStatusUnknown, a.ClientStatus)
+			continue
+		}
+		must.Eq(t, v1.Version, a.Job.Version)
+		live = append(live, gateAllocName(a))
+	}
+	must.Eq(t, []string{"web[0]"}, live)
+	latest, err := h.State.DeploymentByID(nil, d.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.DeploymentStatusSuccessful, latest.Status)
 }
 
 // An allocation stop marks the allocation to migrate without a drain: the

@@ -98,6 +98,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: While a new version of a job with a lower count waits for its approval, an allocation whose client is disconnected is replaced with the version that runs, as a failed or lost one is. Before, the running version was one allocation short until the approval or until the client was back.
+
 * scheduler: An allocation of a `system` or `sysbatch` job whose client is disconnected is marked lost when `max_client_disconnect` of its group is over. Before, it stayed `unknown` until something else evaluated the job, or until the node was marked down, which waits for the longest `max_client_disconnect` on the node.
 
 * scheduler: The replacement of an allocation whose client is disconnected no longer gets an index above the count of the group. This happened when the group was scaled down and up again while the client was away: `web[3]` ran with a count of 1.

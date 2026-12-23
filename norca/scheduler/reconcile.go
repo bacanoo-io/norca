@@ -665,13 +665,14 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	}
 
 	// (Norca) An unknown allocation beyond the count is left until its client is
-	// back, but it is not updated: that would place one more.
-	surplus := a.surplusUnknown(tg, untainted, migrate, rescheduleNow, canaries, isCanarying, len(held))
+	// back, but it is not updated: that would place one more. While the gate holds,
+	// the count is that of the version before, which goes on.
+	surplus := a.surplusUnknown(count, untainted, migrate, rescheduleNow, canaries, isCanarying, len(held))
 	untainted = untainted.difference(surplus)
 	desiredChanges.Ignore += uint64(len(surplus))
 
 	// (Norca) Nor is it replaced: it waits for its client without a place.
-	surplus = a.surplusDisconnected(tg, untainted, migrate, rescheduleNow, canaries, isCanarying)
+	surplus = a.surplusDisconnected(count, untainted, migrate, rescheduleNow, canaries, isCanarying)
 	rescheduleNow = rescheduleNow.difference(surplus)
 	desiredChanges.Ignore += uint64(len(surplus))
 
@@ -1444,15 +1445,15 @@ func (a *allocReconciler) unknown(allocs allocSet) allocSet {
 // has beyond its count, the highest indexes first (Norca). What is rescheduled now
 // and the places that are held are part of the count. One with an index above the count
 // is beyond it in any case: the place belongs to an index below that is missing.
-func (a *allocReconciler) surplusUnknown(group *structs.TaskGroup, untainted, migrate, rescheduleNow, canaries allocSet, isCanarying bool, held int) allocSet {
+func (a *allocReconciler) surplusUnknown(count int, untainted, migrate, rescheduleNow, canaries allocSet, isCanarying bool, held int) allocSet {
 	if isCanarying {
 		untainted = untainted.difference(canaries)
 		rescheduleNow = rescheduleNow.difference(canaries)
 	}
 	surplus := make(allocSet)
 	for _, alloc := range a.unknown(untainted).stopOrder() {
-		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus)+held <= group.Count &&
-			(a.gateHold || int(alloc.Index()) < group.Count) {
+		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus)+held <= count &&
+			(a.gateHold || int(alloc.Index()) < count) {
 			break
 		}
 		surplus[alloc.ID] = alloc
@@ -1464,15 +1465,15 @@ func (a *allocReconciler) surplusUnknown(group *structs.TaskGroup, untainted, mi
 // disconnected and that the group does not need, the highest indexes first
 // (Norca). The replacement of one would be placed above the count, also when only its
 // index is above it: the replacement gets the name.
-func (a *allocReconciler) surplusDisconnected(group *structs.TaskGroup, untainted, migrate, rescheduleNow, canaries allocSet, isCanarying bool) allocSet {
+func (a *allocReconciler) surplusDisconnected(count int, untainted, migrate, rescheduleNow, canaries allocSet, isCanarying bool) allocSet {
 	if isCanarying {
 		untainted = untainted.difference(canaries)
 		rescheduleNow = rescheduleNow.difference(canaries)
 	}
 	surplus := make(allocSet)
 	for _, alloc := range a.unknown(rescheduleNow).stopOrder() {
-		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus) <= group.Count &&
-			(a.gateHold || int(alloc.Index()) < group.Count) {
+		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus) <= count &&
+			(a.gateHold || int(alloc.Index()) < count) {
 			break
 		}
 		surplus[alloc.ID] = alloc
