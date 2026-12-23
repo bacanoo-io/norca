@@ -255,11 +255,18 @@ func (a *allocReconciler) unplaced(group string, all, stopping allocSet) map[str
 // computeRemovedGroup reconciles a group that the job has no more, while the gate
 // holds: the version before keeps running with it, so what is lost, failed or
 // migrates is replaced. Nothing is updated, and the group gets no state in the
-// deployment.
+// deployment. When the version before does not have the group either, what an earlier
+// one left of it runs on, but for the allocations that are marked to migrate: they are
+// stopped, and nothing replaces them.
 func (a *allocReconciler) computeRemovedGroup(groupName string, all allocSet, desiredChanges *structs.DesiredUpdates) {
 	previous := a.previousGroup(groupName)
 	if previous == nil {
-		desiredChanges.Ignore += uint64(len(all))
+		leaving := maps.Clone(all)
+		maps.DeleteFunc(leaving, func(_ string, alloc *structs.Allocation) bool {
+			return alloc.ServerTerminalStatus() || !alloc.DesiredTransition.ShouldMigrate()
+		})
+		desiredChanges.Stop += a.filterAndStopAll(leaving)
+		desiredChanges.Ignore += uint64(len(all) - len(leaving))
 		return
 	}
 	d := *a.deployment

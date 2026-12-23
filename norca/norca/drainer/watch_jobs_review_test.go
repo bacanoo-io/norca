@@ -726,3 +726,75 @@ func TestDrain_StoppedTakesNoPlace(t *testing.T) {
 	must.Len(t, 1, res.drain)
 	test.False(t, res.drain[0].ServerTerminalStatus())
 }
+
+// TestDrain_GroupRemovedBeforeTheGate drains the node of an allocation whose group was
+// removed by a version that no evaluation saw before the next one, which waits for its
+// approval. No version that runs has the group.
+func TestDrain_GroupRemovedBeforeTheGate(t *testing.T) {
+	ci.Parallel(t)
+	for _, c := range []struct {
+		name     string
+		deadline time.Duration
+		back     bool // the version that waits has the group again
+	}{
+		{"no deadline", 0, false},
+		{"after the deadline", -1, false},
+		{"no deadline, the version that waits has the group", 0, true},
+		{"after the deadline, the version that waits has the group", -1, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			job := reviewJob(1)
+			old := job.TaskGroups[0].Copy()
+			old.Name = "old"
+			old.Disruption = &structs.DisruptionBudget{MinHealthy: "1"}
+			job.TaskGroups = append(job.TaskGroups, old)
+			job.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+			job.Constraints = append(job.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctHosts, RTarget: "true"})
+			m := &mix{t: t, h: scheduler.NewHarness(t), done: map[string]int{}, job: job.NamespacedID(), rnd: newRand(1)}
+			for range 6 {
+				must.NoError(t, m.h.State.UpsertNode(structs.MsgTypeTestSetup, m.h.NextIndex(), mock.Node()))
+			}
+			cl := &reviewCluster{m}
+			cl.register(job)
+			cl.settle()
+			must.Eq(t, 2, cl.healthy())
+
+			second := cl.current().Copy()
+			second.TaskGroups = second.TaskGroups[:1]
+			cl.register(second)
+			third := cl.current().Copy()
+			third.Gated = true
+			third.TaskGroups[0].Tasks[0].Env = map[string]string{"VERSION": "3"}
+			if c.back {
+				third.TaskGroups = append(third.TaskGroups, old)
+			}
+			cl.register(third)
+			cl.settle()
+			d, err := cl.h.State.LatestDeploymentByJobID(nil, job.Namespace, job.ID)
+			must.NoError(t, err)
+			must.True(t, d.WaitsForApproval())
+
+			runs := cl.running()
+			i := slices.IndexFunc(runs, func(a *structs.Allocation) bool { return a.TaskGroup == "old" })
+			must.NonNegative(t, i, must.Sprint("the gate stopped it"))
+			a := runs[i]
+			must.NoError(t, cl.h.State.UpdateNodeDrain(structs.MsgTypeTestSetup, cl.h.NextIndex(), a.NodeID,
+				&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: c.deadline}, StartedAt: time.Now()}, false, time.Now().Unix(), nil, nil, ""))
+			r := startDrainer(t, cl.h, nil)
+			ended := r.until(func() bool {
+				if r.evals > 0 {
+					cl.pending = true
+					cl.schedule()
+					cl.clients(100)
+				}
+				return r.done[a.NodeID]
+			})
+			r.l.Lock()
+			defer r.l.Unlock()
+			got, err := cl.h.State.AllocByID(nil, a.ID)
+			must.NoError(t, err)
+			test.True(t, ended, test.Sprint("the node still drains"))
+			test.True(t, got.TerminalStatus(), test.Sprintf("it runs on, marked %v, evaluations %d", got.DesiredTransition.ShouldMigrate(), r.evals))
+		})
+	}
+}

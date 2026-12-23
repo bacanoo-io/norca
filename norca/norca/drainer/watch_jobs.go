@@ -345,6 +345,10 @@ type jobResult struct {
 	// follows or followed that mark (Norca).
 	marked    *structs.Allocation
 	evaluated bool
+
+	// running are the allocations that handleLeftAllocs found on draining nodes and
+	// whose client still runs them (Norca).
+	running []*structs.Allocation
 }
 
 // newJobResult returns a jobResult with done=true. It is the responsibility of
@@ -363,10 +367,12 @@ func (r *jobResult) String() string {
 // While the job waits for its approval, the groups and the counts are those of the
 // version that runs (Norca).
 func handleJob(snap *state.StateSnapshot, job *structs.Job, allocs []*structs.Allocation, lastHandledIndex uint64) (*jobResult, error) {
+	current := job
 	job, err := snap.RunningVersion(nil, job, allocs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up the version that runs: %w", err)
 	}
+	waits := job != current // for its approval
 
 	r := newJobResult()
 	batch := job.Type == structs.JobTypeBatch || job.Type == structs.JobTypeSysBatch
@@ -399,13 +405,23 @@ func handleJob(snap *state.StateSnapshot, job *structs.Job, allocs []*structs.Al
 	}
 
 	// (Norca) The job does not have the group of these any more. The scheduler stops
-	// them, and the drain waits for that.
+	// them, and the drain waits for that. Only while the job waits for its approval it
+	// leaves them as they are, so they are marked: no count and no block holds them back.
 	rest, err := handleLeftAllocs(snap, left, lastHandledIndex)
 	if err != nil {
 		return nil, fmt.Errorf("drain for removed task groups failed: %w", err)
 	}
 	r.migrated = append(r.migrated, rest.migrated...)
 	r.done = r.done && rest.done
+	for _, alloc := range rest.running {
+		switch {
+		case batch || !waits || alloc.ServerTerminalStatus():
+		case !alloc.DesiredTransition.ShouldMigrate():
+			r.drain = append(r.drain, alloc)
+		case r.marked == nil || r.marked.AllocModifyIndex < alloc.AllocModifyIndex:
+			r.marked = alloc
+		}
+	}
 	if r.marked != nil {
 		if r.evaluated, err = markEvaluated(snap, r.marked); err != nil {
 			return nil, fmt.Errorf("failed to look up the evaluations: %w", err)
@@ -467,6 +483,7 @@ func handleLeftAllocs(snap *state.StateSnapshot, allocs []*structs.Allocation, l
 		}
 		if !alloc.ClientTerminalStatus() {
 			r.done = false
+			r.running = append(r.running, alloc)
 			continue
 		}
 		if alloc.ModifyIndex > lastHandledIndex {
