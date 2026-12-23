@@ -319,7 +319,6 @@ func TestPreemption_MinimalRandom(t *testing.T) {
 // with 2 is enough together with the free one.
 func TestPreemptForDevice_Minimal(t *testing.T) {
 	ci.Parallel(t)
-	skipSR3(t, "SR3-004")
 
 	node := gpuNode(4)
 	one, two := gpuAlloc(node, 10, "gpu-0"), gpuAlloc(node, 20, "gpu-1", "gpu-2")
@@ -335,7 +334,6 @@ func TestPreemptForDevice_Minimal(t *testing.T) {
 // want, so the older one has to go.
 func TestPreemptForDevice_UsableInstances(t *testing.T) {
 	ci.Parallel(t)
-	skipSR3(t, "SR3-005")
 
 	for _, tc := range []struct {
 		name   string

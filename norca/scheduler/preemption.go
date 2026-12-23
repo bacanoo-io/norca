@@ -558,8 +558,12 @@ func hostPortOf(port structs.Port) hostPort {
 type deviceGroupAllocs struct {
 	allocs []*structs.Allocation
 
-	// deviceInstances tracks the number of instances used per alloc
+	// deviceInstances tracks the number of instances used per alloc that the
+	// request can use
 	deviceInstances map[string]int
+
+	// missing is how many instances the allocs have to give, beside the free ones
+	missing int
 }
 
 func newAllocDeviceGroup() *deviceGroupAllocs {
@@ -598,6 +602,17 @@ func (p *Preemptor) PreemptForDevice(ask *structs.RequestedDevice, devAlloc *dev
 					continue
 				}
 
+				// Only the instances that the request can use help it
+				usable := 0
+				for _, id := range device.DeviceIDs {
+					if devAlloc.usable(devInst, id, ask) {
+						usable++
+					}
+				}
+				if usable == 0 {
+					continue
+				}
+
 				// Store both the alloc and the number of instances used
 				// in our tracking map
 				allocDeviceGrp := deviceToAllocs[deviceIdTuple]
@@ -609,7 +624,7 @@ func (p *Preemptor) PreemptForDevice(ask *structs.RequestedDevice, devAlloc *dev
 				if _, seen := allocDeviceGrp.deviceInstances[alloc.ID]; !seen {
 					allocDeviceGrp.allocs = append(allocDeviceGrp.allocs, alloc)
 				}
-				allocDeviceGrp.deviceInstances[alloc.ID] += len(device.DeviceIDs)
+				allocDeviceGrp.deviceInstances[alloc.ID] += usable
 			}
 		}
 	}
@@ -621,6 +636,7 @@ func (p *Preemptor) PreemptForDevice(ask *structs.RequestedDevice, devAlloc *dev
 OUTER:
 	for _, deviceIDTuple := range sortedDeviceIDs(deviceToAllocs) {
 		allocsGrp := deviceToAllocs[deviceIDTuple]
+		free := devAlloc.usableFree(devAlloc.Devices[deviceIDTuple], ask)
 
 		// First group and sort allocations using this device by priority
 		allocsByPriority := filterAndGroupPreemptibleAllocs(p.jobPriority, allocsGrp.allocs)
@@ -633,18 +649,16 @@ OUTER:
 
 		for _, grpAllocs := range allocsByPriority {
 			for _, alloc := range grpAllocs.allocs {
-				// Look up the device instance from the device allocator
-				devInst := devAlloc.Devices[deviceIDTuple]
-
 				// Add to preemption list because this device matches
 				preemptedCount += allocsGrp.deviceInstances[alloc.ID]
 				preemptedAllocs = append(preemptedAllocs, alloc)
 
 				// Check if we met needed count
-				if preemptedCount+devInst.FreeCount() >= int(neededCount) {
+				if preemptedCount+free >= int(neededCount) {
 					preemptionOptions = append(preemptionOptions, &deviceGroupAllocs{
 						allocs:          preemptedAllocs,
 						deviceInstances: allocsGrp.deviceInstances,
+						missing:         int(neededCount) - free,
 					})
 					continue OUTER
 				}
@@ -662,7 +676,7 @@ OUTER:
 
 	// Find the combination of allocs with lowest net priority
 	if len(preemptionOptions) > 0 {
-		return selectBestAllocs(preemptionOptions, int(neededCount))
+		return selectBestAllocs(preemptionOptions)
 	}
 
 	return nil
@@ -676,7 +690,7 @@ func (p *Preemptor) mixedModelsOption(ask *structs.RequestedDevice, devAlloc *de
 	free := 0
 	for _, devInst := range devAlloc.Devices {
 		if nodeDeviceMatches(p.ctx, devInst.Device, ask) {
-			free += devInst.FreeCount()
+			free += devAlloc.usableFree(devInst, ask)
 		}
 	}
 
@@ -701,7 +715,7 @@ func (p *Preemptor) mixedModelsOption(ask *structs.RequestedDevice, devAlloc *de
 			preempted += instances[alloc.ID]
 			chosen = append(chosen, alloc)
 			if preempted+free >= int(ask.Count) {
-				return &deviceGroupAllocs{allocs: chosen, deviceInstances: instances}
+				return &deviceGroupAllocs{allocs: chosen, deviceInstances: instances, missing: int(ask.Count) - free}
 			}
 		}
 	}
@@ -710,7 +724,7 @@ func (p *Preemptor) mixedModelsOption(ask *structs.RequestedDevice, devAlloc *de
 
 // selectBestAllocs finds the best allocations based on minimal net priority amongst
 // all options. The net priority is the sum of unique priorities in each option
-func selectBestAllocs(preemptionOptions []*deviceGroupAllocs, neededCount int) []*structs.Allocation {
+func selectBestAllocs(preemptionOptions []*deviceGroupAllocs) []*structs.Allocation {
 	bestPriority := math.MaxInt32
 	var bestAllocs []*structs.Allocation
 
@@ -720,31 +734,23 @@ func selectBestAllocs(preemptionOptions []*deviceGroupAllocs, neededCount int) [
 	// a priority 20 alloc. We should filter out the priority 10 alloc in that case.
 	// This loop does a filter and chooses the set with the smallest net priority
 	for _, allocGrp := range preemptionOptions {
+		spare := -allocGrp.missing
+		for _, alloc := range allocGrp.allocs {
+			spare += allocGrp.deviceInstances[alloc.ID]
+		}
+		filteredAllocs := withoutUnneeded(allocGrp.allocs, func(alloc *structs.Allocation) bool {
+			if instances := allocGrp.deviceInstances[alloc.ID]; instances <= spare {
+				spare -= instances
+				return true
+			}
+			return false
+		})
+
 		// Find unique priorities and add them to calculate net priority
 		priorities := map[int]struct{}{}
 		netPriority := 0
-
-		devInst := allocGrp.deviceInstances
-		var filteredAllocs []*structs.Allocation
-
-		// Sort by number of device instances used, descending
-		sort.SliceStable(allocGrp.allocs, func(i, j int) bool {
-			instanceCount1 := devInst[allocGrp.allocs[i].ID]
-			instanceCount2 := devInst[allocGrp.allocs[j].ID]
-			return instanceCount1 > instanceCount2
-		})
-
-		// Filter and calculate net priority
-		preemptedInstanceCount := 0
-		for _, alloc := range allocGrp.allocs {
-			if preemptedInstanceCount >= neededCount {
-				break
-			}
-			instanceCount := devInst[alloc.ID]
-			preemptedInstanceCount += instanceCount
-			filteredAllocs = append(filteredAllocs, alloc)
-			_, ok := priorities[alloc.Job.Priority]
-			if !ok {
+		for _, alloc := range filteredAllocs {
+			if _, ok := priorities[alloc.Job.Priority]; !ok {
 				priorities[alloc.Job.Priority] = struct{}{}
 				netPriority += alloc.Job.Priority
 			}

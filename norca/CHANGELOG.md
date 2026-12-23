@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: Preemption for devices stops only as many allocations as the free devices leave open, and counts only devices that the request can use. Before, an allocation could be stopped for nothing, and a node was refused when the chosen one had a broken device or one that a constraint on `${device.ids}` excludes.
+
 * scheduler: Preemption for CPU, memory and disk stops no allocation that could stay. Before, a small allocation of a low priority was stopped too, although a larger one that had to go gave enough room alone.
 
 * csi: A node gets no more volumes than its plugin allows (`MaxVolumes`), and is no longer refused while it has room. The scheduler counts each volume of the node, of the plan and of the new allocation once, with the index of a `per_alloc` volume. Before, two volumes of one group or two allocations of one plan could go past the limit, and at the limit a node was refused also for a volume that it had, for an update of the job that uses it, and because of finished batch allocations.

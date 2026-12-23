@@ -125,3 +125,21 @@ func (d *deviceAllocator) deviceIDMatchesConstraint(id string, constraints struc
 
 	return true
 }
+
+// usable returns whether the node has the instance, healthy, and the constraints of
+// the request leave it. The model matches the request already.
+func (d *deviceAllocator) usable(model *structs.DeviceAccounterInstance, id string, ask *structs.RequestedDevice) bool {
+	_, healthy := model.Instances[id]
+	return healthy && d.deviceIDMatchesConstraint(id, ask.Constraints, model.Device)
+}
+
+// usableFree returns how many free instances of a model the request can use.
+func (d *deviceAllocator) usableFree(model *structs.DeviceAccounterInstance, ask *structs.RequestedDevice) int {
+	free := 0
+	for id, used := range model.Instances {
+		if used == 0 && d.usable(model, id, ask) {
+			free++
+		}
+	}
+	return free
+}
