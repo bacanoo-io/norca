@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: Nodes for blocked work are added where the scheduler wants it also when a `spread` has a target of 0 percent. With no other target than that one, no datacenter was wanted. And a datacenter with 0 percent still got nodes when the job has another `spread`.
+
 * autoscaler: Blocked work gets a node when a system job cannot run on the nodes of the group, because they lack its device, network or host volume. The room of the system job was taken off, and the work was held to be too large for a node for ever. While a group has no node, one node is added to find out. No node is added for work whose host volume the nodes of a group do not have.
 
 * autoscaler: A new version of a job whose work the last nodes did not help gets one node first, and more when that one takes an allocation. It got all the nodes again with each version, for example while the driver of the nodes was broken.

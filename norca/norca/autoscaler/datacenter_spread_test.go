@@ -198,6 +198,18 @@ func TestDemand_FollowsTheSpreadOfTheJob(t *testing.T) {
 
 // The scheduler gives what the targets leave of 100 percent to the datacenters without a
 // target, to each of them all of it.
+// The scheduler places nothing on a value with a target of 0 percent while another node has
+// room, whatever the other spreads say.
+func TestDatacenterSpread_ZeroBesideAnotherSpread(t *testing.T) {
+	ci.Parallel(t)
+	zero := SpreadBlock{Weight: 10, Targets: map[string]int{"dc-a": 0}}
+	for _, other := range []SpreadBlock{{Weight: 90}, {Weight: 90, Targets: map[string]int{"dc-a": 80}}} {
+		s := &DatacenterSpread{Total: 10, Blocks: []SpreadBlock{other, zero}}
+		must.Zero(t, s.wanted("dc-a", 2))
+		must.Positive(t, s.wanted("dc-b", 2))
+	}
+}
+
 func TestDatacenterSpread_ShareWithoutATarget(t *testing.T) {
 	ci.Parallel(t)
 	for _, tc := range []struct {
@@ -206,7 +218,7 @@ func TestDatacenterSpread_ShareWithoutATarget(t *testing.T) {
 	}{
 		{map[string]int{"dc-a": 60}, map[string]float64{"dc-a": 6, "dc-b": 4, "dc-c": 4}},
 		{map[string]int{"dc-a": 60, "dc-b": 40}, map[string]float64{"dc-a": 6, "dc-b": 4, "dc-c": 0}},
-		{map[string]int{"dc-a": 0}, map[string]float64{"dc-a": 0, "dc-b": 0}},
+		{map[string]int{"dc-a": 0}, map[string]float64{"dc-a": 0, "dc-b": 10, "dc-c": 10}},
 	} {
 		s := &DatacenterSpread{Total: 10, Blocks: []SpreadBlock{{Weight: 50, Targets: tc.targets}}}
 		for dc, want := range tc.want {

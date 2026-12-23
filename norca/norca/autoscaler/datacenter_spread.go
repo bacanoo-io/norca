@@ -44,9 +44,6 @@ func (b SpreadBlock) target(dc string) int {
 	for _, share := range b.Targets {
 		named += share
 	}
-	if named == 0 {
-		return 0
-	}
 	return max(100-named, 0)
 }
 
@@ -57,6 +54,9 @@ func (s *DatacenterSpread) wanted(dc string, dcs int) float64 {
 	for _, block := range s.Blocks {
 		weight := float64(block.Weight)
 		weights += weight
+		if target, ok := block.Targets[dc]; ok && target == 0 {
+			return 0 // the scheduler goes there last, whatever the other blocks say
+		}
 		switch {
 		case len(block.Targets) > 0:
 			share += weight * float64(block.target(dc)) / 100
