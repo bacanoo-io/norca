@@ -375,21 +375,49 @@ func TestPreemptForDevice_UsableInstances(t *testing.T) {
 // same size and priority.
 func TestPreemption_MaxParallelInOnePass(t *testing.T) {
 	ci.Parallel(t)
-	skipSR3(t, "SR3-006")
 
-	node := mock.Node() // 3900 MHz to give
+	node := mock.Node() // 3900 MHz to give, and 1000 MBits
 	a, b := mock.Job(), mock.Job()
 	var existing []*structs.Allocation
 	for i, job := range []*structs.Job{b, b, a, a} {
 		job.TaskGroups[0].Migrate = &structs.MigrateStrategy{MaxParallel: 1}
 		alloc := runningAlloc(node, job, 10, 900)
 		alloc.CreateIndex = uint64(100 + i)
+		alloc.AllocatedResources.Tasks["web"].Networks = structs.Networks{{Device: "eth0", IP: "192.168.0.100", MBits: 250,
+			ReservedPorts: []structs.Port{{Label: "http", Value: 8000 + i}}}}
 		existing = append(existing, alloc)
 	}
-	p, _ := newPreemptor(t, node, existing...)
-	victims := p.PreemptForTaskGroup(askFor(2000, 64, 0)) // 300 are free: two have to go
-	must.Len(t, 2, victims)
-	must.NotEq(t, victims[0].JobID, victims[1].JobID, must.Sprint("both victims are of one group"))
+	index := structs.NewNetworkIndex()
+	must.NoError(t, index.SetNode(node))
+	index.AddAllocs(existing)
+	port := []structs.Port{{Label: "http", Value: 8003}} // that of an allocation of a
+
+	for name, tc := range map[string]struct {
+		chosen  []*structs.Allocation
+		preempt func(p *Preemptor) []*structs.Allocation
+	}{
+		"CPU": {preempt: func(p *Preemptor) []*structs.Allocation {
+			return p.PreemptForTaskGroup(askFor(2000, 64, 0)) // 300 are free: two have to go
+		}},
+		"bandwidth": {preempt: func(p *Preemptor) []*structs.Allocation {
+			return p.PreemptForNetwork(&structs.NetworkResource{MBits: 500}, index)
+		}},
+		"a port and bandwidth": {preempt: func(p *Preemptor) []*structs.Allocation {
+			return p.PreemptForNetwork(&structs.NetworkResource{MBits: 500, ReservedPorts: port}, index)
+		}},
+		"one of an earlier step": {chosen: existing[3:], preempt: func(p *Preemptor) []*structs.Allocation {
+			p.SetCandidates(existing[:3])
+			return append(p.PreemptForTaskGroup(askFor(2000, 64, 0)), existing[3])
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, _ := newPreemptor(t, node, existing...)
+			p.chosen = tc.chosen
+			victims := tc.preempt(p)
+			must.Len(t, 2, victims)
+			must.NotEq(t, victims[0].JobID, victims[1].JobID, must.Sprint("both victims are of one group"))
+		})
+	}
 }
 
 // TestPreemption_StoppingFirst: an allocation that the servers have stopped, and whose

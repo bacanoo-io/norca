@@ -6,6 +6,7 @@ package scheduler
 
 import (
 	"cmp"
+	"maps"
 	"math"
 	"net/netip"
 	"slices"
@@ -39,7 +40,7 @@ type Preemptor struct {
 
 	// currentPreemptions is a map computed when SetPreemptions is called
 	// it tracks the number of preempted allocations per job/taskgroup
-	currentPreemptions map[structs.NamespacedID]map[string]int
+	currentPreemptions map[jobGroup]int
 
 	// allocDetails is a map computed when SetCandidates is called
 	// it stores some precomputed details about the allocation needed
@@ -82,7 +83,7 @@ type Preemptor struct {
 
 func NewPreemptor(jobPriority int, ctx Context, jobID *structs.NamespacedID) *Preemptor {
 	return &Preemptor{
-		currentPreemptions: make(map[structs.NamespacedID]map[string]int),
+		currentPreemptions: make(map[jobGroup]int),
 		jobPriority:        jobPriority,
 		jobID:              jobID,
 		allocDetails:       make(map[string]*allocInfo),
@@ -179,28 +180,33 @@ func (p *Preemptor) SetCandidates(allocs []*structs.Allocation) {
 func (p *Preemptor) SetPreemptions(allocs []*structs.Allocation) {
 
 	// Clear out existing values since this can be called more than once
-	p.currentPreemptions = make(map[structs.NamespacedID]map[string]int)
+	p.currentPreemptions = make(map[jobGroup]int)
 
 	// Initialize counts
 	for _, alloc := range allocs {
-		id := structs.NewNamespacedID(alloc.JobID, alloc.Namespace)
-		countMap, ok := p.currentPreemptions[id]
-		if !ok {
-			countMap = make(map[string]int)
-			p.currentPreemptions[id] = countMap
-		}
-		countMap[alloc.TaskGroup]++
+		p.currentPreemptions[groupOf(alloc)]++
 	}
 }
 
-// getNumPreemptions counts the number of other allocations being preempted that match the job and task group of
-// the alloc under consideration. This is used as a scoring factor to minimize too many allocs of the same job being preempted at once
-func (p *Preemptor) getNumPreemptions(alloc *structs.Allocation) int {
-	c, ok := p.currentPreemptions[structs.NewNamespacedID(alloc.JobID, alloc.Namespace)][alloc.TaskGroup]
-	if !ok {
-		return 0
+// jobGroup is a task group of a job.
+type jobGroup struct {
+	job   structs.NamespacedID
+	group string
+}
+
+func groupOf(alloc *structs.Allocation) jobGroup {
+	return jobGroup{job: structs.NewNamespacedID(alloc.JobID, alloc.Namespace), group: alloc.TaskGroup}
+}
+
+// numPreemptions counts the allocations of each task group that are preempted: by the
+// plan, and by the earlier steps on this node. A step adds those that it chooses. This is
+// used as a scoring factor to minimize too many allocs of the same job being preempted at once
+func (p *Preemptor) numPreemptions() map[jobGroup]int {
+	counts := maps.Clone(p.currentPreemptions)
+	for _, alloc := range p.chosen {
+		counts[groupOf(alloc)]++
 	}
-	return c
+	return counts
 }
 
 // PreemptForTaskGroup computes a list of allocations to preempt to accommodate
@@ -229,6 +235,7 @@ func (p *Preemptor) PreemptForTaskGroup(resourceAsk *structs.AllocatedResources)
 	availableResources := remainingResources.Copy()
 
 	resourcesAsked := resourceAsk.Comparable()
+	preemptions := p.numPreemptions()
 	// Iterate over allocations grouped by priority to find preemptible allocations
 	for _, allocGrp := range allocsByPriority {
 		for len(allocGrp.allocs) > 0 && !allRequirementsMet {
@@ -236,10 +243,8 @@ func (p *Preemptor) PreemptForTaskGroup(resourceAsk *structs.AllocatedResources)
 			bestDistance := math.MaxFloat64
 			// Find the alloc with the closest distance
 			for index, alloc := range allocGrp.allocs {
-				currentPreemptionCount := p.getNumPreemptions(alloc)
 				allocDetails := p.allocDetails[alloc.ID]
-				maxParallel := allocDetails.maxParallel
-				distance := scoreForTaskGroup(resourcesNeeded, allocDetails.resources, maxParallel, currentPreemptionCount)
+				distance := scoreForTaskGroup(resourcesNeeded, allocDetails.resources, allocDetails.maxParallel, preemptions[groupOf(alloc)])
 				if distance < bestDistance {
 					bestDistance = distance
 					closestAllocIndex = index
@@ -253,6 +258,7 @@ func (p *Preemptor) PreemptForTaskGroup(resourceAsk *structs.AllocatedResources)
 			allRequirementsMet, _ = availableResources.Superset(resourcesAsked)
 
 			bestAllocs = append(bestAllocs, closestAlloc)
+			preemptions[groupOf(closestAlloc)]++
 
 			allocGrp.allocs = slices.Delete(allocGrp.allocs, closestAllocIndex, closestAllocIndex+1)
 
@@ -564,6 +570,10 @@ func (p *Preemptor) preemptOnAddress(ask *structs.NetworkResource, address, devi
 		spare += bandwidthOn(alloc, device)
 	}
 	if spare < 0 {
+		preemptions := p.numPreemptions()
+		for _, alloc := range victims {
+			preemptions[groupOf(alloc)]++
+		}
 		for _, group := range filterAndGroupPreemptibleAllocs(p.jobPriority, p.currentAllocs) {
 			candidates := slices.DeleteFunc(group.allocs, func(alloc *structs.Allocation) bool {
 				_, chosen := goes[alloc.ID]
@@ -573,7 +583,7 @@ func (p *Preemptor) preemptOnAddress(ask *structs.NetworkResource, address, devi
 				closest, bestDistance := 0, math.MaxFloat64
 				for i, alloc := range candidates {
 					distance := scoreForNetwork(bandwidthOn(alloc, device), ask.MBits,
-						p.allocDetails[alloc.ID].maxParallel, p.getNumPreemptions(alloc))
+						p.allocDetails[alloc.ID].maxParallel, preemptions[groupOf(alloc)])
 					if distance < bestDistance {
 						closest, bestDistance = i, distance
 					}
@@ -582,6 +592,7 @@ func (p *Preemptor) preemptOnAddress(ask *structs.NetworkResource, address, devi
 				spare += bandwidthOn(alloc, device)
 				goes[alloc.ID] = struct{}{}
 				victims = append(victims, alloc)
+				preemptions[groupOf(alloc)]++
 				candidates = slices.Delete(candidates, closest, closest+1)
 			}
 		}
