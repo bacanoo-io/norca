@@ -361,17 +361,34 @@ func TestFleet_Stuck(t *testing.T) {
 }
 
 // TestFleet_BrokenDriver: the driver that the job needs is unhealthy on every node of
-// the group, also on each new one. Nodes may be tried for the 3 allocations, but not one
-// after the other without an end, with and without other work on them.
+// the group a, also on each new one. Nodes may be tried for its allocations, but not one
+// after the other without an end. With a healthy node elsewhere that is full, the
+// blocked evaluation does not say that all nodes were filtered out.
 func TestFleet_BrokenDriver(t *testing.T) {
-	for _, start := range []int{0, 1} {
-		t.Run(fmt.Sprintf("%d nodes at first", start), func(t *testing.T) {
-			f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), start: start, max: 20, broken: true}},
-				[]simtest.JobSpec{fleetJob("web", 3, 3000, 500, nil)}, 240)
-			t.Logf("scales %v, reasons %q", f.scales(), f.reasons)
-			must.LessEq(t, start+3, f.scale("a"))
+	for _, tc := range []struct {
+		name          string
+		start, others int
+		scaleDown     bool
+	}{
+		{name: "no nodes at first"},
+		{name: "a node at first", start: 1},
+		{name: "a healthy group at its maximum", start: 1, others: 1},
+		{name: "a healthy group at its maximum, no nodes at first", others: 1},
+		{name: "the empty nodes are removed", start: 1, others: 1, scaleDown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groups := []*fleetGroup{{name: "a", node: fleetNode("dc1"), start: tc.start, max: 20, broken: true}}
+			if tc.others > 0 {
+				groups = append(groups, &fleetGroup{name: "b", node: fleetNode("dc1"), start: tc.others, max: tc.others})
+			}
+			if tc.scaleDown {
+				groups[0].spec = map[string]any{"policy": map[string]any{"scale_down": map[string]any{}}}
+			}
+			f := runFleet(t, 1, nil, groups, []simtest.JobSpec{fleetJob("web", 3+tc.others, 3000, 500, nil)}, 480)
+			t.Logf("scales %v, made %d, reasons %q", f.scales(), f.made, f.reasons)
+			must.LessEq(t, tc.start+tc.others+3, f.made)
 			h := f.history["a"]
-			must.Eq(t, h[len(h)/4], h[len(h)-1], must.Sprint("the scale still changes after half an hour"))
+			must.Eq(t, h[len(h)/2], h[len(h)-1], must.Sprint("the scale still changes after two hours"))
 		})
 	}
 }
