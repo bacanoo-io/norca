@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -31,8 +32,9 @@ import (
 // and the real schedulers on the nodes that it asks for. Only the operator of the
 // node groups is written here, after its documentation: it makes the machines
 // that are missing, which join some time later, and drains and deletes the ones
-// that are too many, the one with the fewest allocations first. It does not look
-// whether the work of a node that goes finds another place.
+// that are too many, the one with the fewest allocations first, among those that the
+// autoscaler lets go. It does not look itself whether the work of a node that goes finds
+// another place.
 //
 // The time runs in ticks of 30 seconds. The autoscaler looks at the start of a tick,
 // the operator, the clients and the schedulers work in the middle of it.
@@ -76,6 +78,8 @@ type fleetGroup struct {
 	noDisk bool
 	// broken says that the driver of the jobs is unhealthy on every node.
 	broken bool
+	// oldOperator says that the operator does not know status.scaleDownNodes.
+	oldOperator bool
 }
 
 // fleet is the state of the operator, and what the run found.
@@ -90,9 +94,10 @@ type fleet struct {
 	began   time.Time
 	ticks   int
 	made    int
-	nodes   map[string][]string // the names of the nodes by group
-	joining map[string][]int    // the ticks at which machines join
-	leaving map[string]string   // the node that goes, by group
+	nodes   map[string][]string  // the names of the nodes by group
+	joining map[string][]int     // the ticks at which machines join
+	leaving map[string]string    // the node that goes, by group
+	vetoed  map[string]time.Time // until when no node of a group may go
 	gauges  []map[string]float64
 
 	// history is spec.replicas of a group after each tick.
@@ -142,7 +147,7 @@ func runFleet(t *testing.T, seed uint64, scaling *autoscaler.NodeScalingConfig, 
 
 	t.Helper()
 	f := &fleet{groups: groups, scaling: scaling, nodes: map[string][]string{}, joining: map[string][]int{},
-		leaving: map[string]string{}, history: map[string][]int64{}, unverifiable: map[string]bool{}}
+		leaving: map[string]string{}, vetoed: map[string]time.Time{}, history: map[string][]int64{}, unverifiable: map[string]bool{}}
 	cfg := simtest.Config{Known: simtest.OpenFindings(), Handlers: map[simtest.Kind]simtest.Handler{
 		fleetStart: f.start,
 		fleetTick:  f.tick,
@@ -366,6 +371,59 @@ func (f *fleet) object(name string) (*structs.CustomObject, error) {
 	return obj, err
 }
 
+// chooseNode returns the name of the node that the operator takes, "" when none may go.
+func (f *fleet) chooseNode(g *fleetGroup, want int, busy map[string]int) (string, error) {
+	obj, err := f.object(g.name)
+	if err != nil {
+		return "", err
+	}
+	status := obj.Status
+	if g.oldOperator {
+		status = nil
+	}
+	var nodes []leavingNode
+	names := map[string]string{}
+	for _, name := range f.nodes[g.name] {
+		n := f.sim.Node(name)
+		names[n.ID] = name
+		mayGo := n.Status == structs.NodeStatusReady && n.Meta["norca.scale.protect"] != "true"
+		nodes = append(nodes, leavingNode{id: n.ID, allocs: busy[n.ID], created: n.CreateIndex, mayGo: mayGo})
+	}
+	return names[chosenNode(nodes, status, want, time.Now())], nil
+}
+
+// leavingNode is a node as the operator sees it when it takes one out. mayGo is false for
+// a node that is down or protected, or whose work it finds no other node for.
+type leavingNode struct {
+	id      string
+	allocs  int
+	created uint64
+	mayGo   bool
+}
+
+// chosenNode is the rule by which the operator chooses the node that goes. The table
+// testdata/scale_down_choice.json holds for it and for the operator (norca-platform,
+// nodescaler/operator/testdata).
+func chosenNode(nodes []leavingNode, status map[string]any, want int, now time.Time) string {
+	nodes = slices.DeleteFunc(slices.Clone(nodes), func(n leavingNode) bool { return !n.mayGo })
+	if list, ok := status["scaleDownNodes"].(map[string]any); ok {
+		at, err := time.Parse(time.RFC3339, list["time"].(string))
+		if err == nil && list["replicas"] == float64(want) && now.Sub(at) <= 10*time.Minute {
+			listed := map[string]bool{}
+			for _, raw := range list["nodes"].([]any) {
+				listed[raw.(map[string]any)["id"].(string)] = true
+			}
+			nodes = slices.DeleteFunc(nodes, func(n leavingNode) bool { return !listed[n.id] })
+		}
+	}
+	if len(nodes) == 0 {
+		return ""
+	}
+	return slices.MinFunc(nodes, func(a, b leavingNode) int {
+		return cmp.Or(cmp.Compare(a.allocs, b.allocs), cmp.Compare(a.created, b.created))
+	}).id
+}
+
 func (f *fleet) scale(name string) int {
 	obj, err := f.object(name)
 	if err != nil {
@@ -398,7 +456,22 @@ func (f *fleet) report(g *fleetGroup) error {
 	if g.noCapacity {
 		provisioned = map[string]any{"type": "Provisioned", "status": "False", "reason": "NoCapacity", "message": "no machine is left"}
 	}
-	obj.Status["conditions"] = []any{provisioned}
+	blocked := map[string]any{"type": "ScaleDownBlocked", "status": "False", "reason": "None"}
+	if until := f.vetoed[g.name]; time.Now().Before(until) {
+		blocked = map[string]any{"type": "ScaleDownBlocked", "status": "True", "reason": "NoCandidate",
+			"message": "no node of the group may go", "retryAfter": until.UTC().Format(time.RFC3339)}
+	}
+	// The conditions of the autoscaler stay.
+	conditions, _ := obj.Status["conditions"].([]any)
+	obj.Status["conditions"] = append(slices.DeleteFunc(conditions, func(raw any) bool {
+		c, _ := raw.(map[string]any)
+		return c["type"] == provisioned["type"] || c["type"] == blocked["type"]
+	}), any(provisioned), any(blocked))
+	if g.oldOperator {
+		delete(obj.Status, "supports")
+	} else {
+		obj.Status["supports"] = []any{"scaleDownNodes"}
+	}
 	return f.sim.State.UpsertCustomObject(structs.MsgTypeTestSetup, f.sim.Next(), obj, old.ModifyIndex)
 }
 
@@ -499,7 +572,17 @@ func (f *fleet) remove(g *fleetGroup, want int) error {
 		f.joining[g.name] = f.joining[g.name][:n-1]
 		return nil
 	}
-	name := slices.MinFunc(f.nodes[g.name], func(a, b string) int { return busy[s.Node(a).ID] - busy[s.Node(b).ID] })
+	if time.Now().Before(f.vetoed[g.name]) {
+		return nil
+	}
+	name, err := f.chooseNode(g, want, busy)
+	if err != nil {
+		return err
+	}
+	if name == "" {
+		f.vetoed[g.name] = time.Now().Add(10 * time.Minute)
+		return nil
+	}
 	f.leaving[g.name] = name
 	n := s.Node(name)
 	drain := &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: -1}, StartedAt: time.Now()}

@@ -265,21 +265,61 @@ func TestFleet_NewLeaders(t *testing.T) {
 // allocation that is bound to it. The other 4 nodes have 2 each that can run anywhere:
 // they fit on one node, so 3 nodes are too many.
 func TestFleet_OneImmovableAllocation(t *testing.T) {
-	openFix(t, "SR9-015")
-	pinned := fleetJob("pinned", 1, 200, 100, func(j *simtest.JobSpec) {
-		j.Constraints = []simtest.ConstraintSpec{{L: "${node.unique.name}", Op: "=", R: "a-1"}}
+	run := func(t *testing.T, web int, change func(*fleetGroup)) (*fleet, map[string]any) {
+		g := &fleetGroup{name: "a", node: fleetNode("dc1"), start: 5, min: 1, max: 5, spec: scaleDownSpec()}
+		if change != nil {
+			change(g)
+		}
+		bound := func(name, node, op string, count, cpu int) simtest.JobSpec {
+			return fleetJob(name, count, cpu, 100, func(j *simtest.JobSpec) {
+				j.Constraints = []simtest.ConstraintSpec{{L: "${node.unique.name}", Op: op, R: node}}
+				j.Groups[0].Spreads = []simtest.SpreadSpec{{Attribute: "${node.unique.name}", Weight: 100}}
+			})
+		}
+		jobs := []simtest.JobSpec{bound("pinned", "a-1", "=", 1, 200)}
+		if web > 0 {
+			jobs = append(jobs, bound("web", "a-1", "!=", web, 100))
+		} else {
+			for i := 2; i <= 5; i++ {
+				jobs = append(jobs, bound(fmt.Sprintf("pinned%d", i), fmt.Sprintf("a-%d", i), "=", 2, 100))
+			}
+		}
+		f := runFleet(t, 1, nil, []*fleetGroup{g}, jobs, 480)
+		t.Logf("scales %s, reasons %q", f.scales(), f.reasons)
+		obj, err := f.object("a")
+		must.NoError(t, err)
+		must.SliceEmpty(t, f.waiting)
+		must.SliceEmpty(t, f.unhelped)
+		held := map[string]any{}
+		for _, raw := range obj.Status["conditions"].([]any) {
+			if c := raw.(map[string]any); c["type"] == "ScaleDownHeld" {
+				held = c
+			}
+		}
+		t.Logf("held %v", held)
+		return f, held
+	}
+	t.Run("another node goes", func(t *testing.T) {
+		f, held := run(t, 8, nil)
+		// The rest is one node for each of the two jobs, and none of them may go.
+		must.Eq(t, 2, f.scale("a"))
+		must.Eq(t, []string{"a-1"}, slices.DeleteFunc(slices.Clone(f.nodes["a"]), func(name string) bool { return name != "a-1" }))
+		must.Eq(t, "True", held["status"])
 	})
-	web := fleetJob("web", 8, 100, 100, func(j *simtest.JobSpec) {
-		j.Constraints = []simtest.ConstraintSpec{{L: "${node.unique.name}", Op: "!=", R: "a-1"}}
-		j.Groups[0].Spreads = []simtest.SpreadSpec{{Attribute: "${node.unique.name}", Weight: 100}}
+	// It takes the node with the fewest allocations, so the scale must not be lowered.
+	t.Run("an operator that does not know the list", func(t *testing.T) {
+		f, held := run(t, 8, func(g *fleetGroup) { g.oldOperator = true })
+		must.Eq(t, 5, f.scale("a"))
+		must.Eq(t, "True", held["status"])
 	})
-	f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), start: 5, min: 1, max: 5, spec: scaleDownSpec()}},
-		[]simtest.JobSpec{pinned, web}, 480)
-	t.Logf("scales %s, reasons %q", f.scales(), f.reasons)
-	obj, err := f.object("a")
-	must.NoError(t, err)
-	t.Logf("status %v", obj.Status)
-	must.LessEq(t, 3, f.scale("a"))
+	t.Run("no node may go", func(t *testing.T) {
+		f, held := run(t, 0, nil)
+		must.Eq(t, 5, f.scale("a"))
+		must.Len(t, 1, f.reasons)
+		must.Eq(t, "True", held["status"])
+		must.StrContains(t, held["message"].(string), "job pinned on the node a-1 has no other place")
+		must.Eq(t, f.sim.Node("a-1").ID, held["node"].(string))
+	})
 }
 
 // TestFleet_CapacityReturns: the provider refuses for 4 minutes and then has machines.

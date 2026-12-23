@@ -1,0 +1,14 @@
+[
+  {"name": "without a list the least busy one goes, the oldest first", "nodes": [{"name": "a", "allocs": 1}, {"name": "b", "allocs": 1}, {"name": "c", "allocs": 2}], "chosen": "a"},
+  {"name": "a node outside the list stays", "nodes": [{"name": "a", "allocs": 1}, {"name": "b", "allocs": 2}, {"name": "c", "allocs": 3}], "list": ["b", "c"], "chosen": "b"},
+  {"name": "the order in the list does not matter", "nodes": [{"name": "a", "allocs": 3}, {"name": "b", "allocs": 2}, {"name": "c", "allocs": 1}], "list": ["a", "b"], "chosen": "b"},
+  {"name": "a protected node of the list stays", "nodes": [{"name": "a", "allocs": 1}, {"name": "b", "allocs": 1, "protected": true}, {"name": "c", "allocs": 2}], "list": ["b", "c"], "chosen": "c"},
+  {"name": "a node of the list with work that has no other node stays", "nodes": [{"name": "a", "allocs": 1}, {"name": "b", "allocs": 1, "irreplaceable": true}, {"name": "c", "allocs": 2}], "list": ["b", "c"], "chosen": "c"},
+  {"name": "a node of the list that is down stays", "nodes": [{"name": "a", "allocs": 1}, {"name": "b", "allocs": 1, "down": true}, {"name": "c", "allocs": 2}], "list": ["b", "c"], "chosen": "c"},
+  {"name": "no node of the list may go", "nodes": [{"name": "a"}, {"name": "b", "protected": true}], "list": ["b"], "chosen": ""},
+  {"name": "no node of the list is there", "nodes": [{"name": "a"}, {"name": "b"}], "list": ["z"], "chosen": ""},
+  {"name": "an empty list", "nodes": [{"name": "a"}, {"name": "b"}], "list": [], "chosen": ""},
+  {"name": "a list for another scale does not count", "nodes": [{"name": "a"}, {"name": "b"}, {"name": "c"}], "list": ["b"], "off": 1, "chosen": "a"},
+  {"name": "a list of nine minutes counts", "nodes": [{"name": "a"}, {"name": "b"}], "list": ["b"], "minutes": 9, "chosen": "b"},
+  {"name": "a list of eleven minutes does not", "nodes": [{"name": "a"}, {"name": "b"}], "list": ["b"], "minutes": 11, "chosen": "a"}
+]

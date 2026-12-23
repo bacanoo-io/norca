@@ -82,15 +82,20 @@ func (c *moveCluster) run(name string, memory int, setup func(*structs.Job), on 
 	return stored
 }
 
-func (c *moveCluster) immovable() string {
+// immovable says why the first node of the group stays, or with followsList all that one
+// try looks at.
+func (c *moveCluster) immovable(followsList bool) string {
 	c.t.Helper()
 	nodes, err := readGroupNodes(c.h.store)
 	must.NoError(c.t, err)
-	g := &demandGroup{name: "workers-a", members: nodes.of("workers-a", NodeGroupKey{})}
+	g := &demandGroup{name: "workers-a", members: nodes.of("workers-a", NodeGroupKey{}), followsList: followsList}
 	d := &demandRun{r: c.h.runner, now: c.h.clock.Now()}
-	reason, err := d.immovable(g)
+	_, held, err := d.mayLeave(g, &downCheck{stays: map[string]stay{}})
 	must.NoError(c.t, err)
-	return reason
+	if held == nil {
+		return ""
+	}
+	return held.reason
 }
 
 func ownNode(job *structs.Job) {
@@ -142,9 +147,9 @@ func TestImmovable(t *testing.T) {
 				tc.setup(c)
 			}
 			if tc.want == "" {
-				must.Eq(t, "", c.immovable())
+				must.Eq(t, "", c.immovable(false))
 			} else {
-				must.StrContains(t, c.immovable(), tc.want)
+				must.StrContains(t, c.immovable(false), tc.want)
 			}
 		})
 	}
@@ -185,28 +190,35 @@ func TestScaleDown_WorkWithoutAPlace(t *testing.T) {
 
 // BenchmarkImmovable measures the check of one group in a region of 10000 nodes that
 // are all 90 % full. The node that would go has 20 allocations. "none" is the worst
-// case: no node has a place, and each is asked.
+// case: no node has a place, and each is asked. With the list a few nodes are checked.
 func BenchmarkImmovable(b *testing.B) {
 	for _, tc := range []struct {
 		name  string
 		setup func(*structs.Job)
 		moves bool
+		list  bool
 	}{
 		{name: "place", moves: true},
 		{name: "none", setup: func(job *structs.Job) { job.TaskGroups[0].Tasks[0].Resources.MemoryMB = 900 }},
+		{name: "list", moves: true, list: true},
+		{name: "none of the list", list: true},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			h := newBenchHarness(b)
 			c := newMoveCluster(b, h, 10_000)
 			for n := range c.nodes {
 				if n > 0 {
-					c.run(fmt.Sprintf("j%d", n), 360, nil, repeated(n, 21)...)
+					memory, count := 360, 21
+					if tc.list && !tc.moves {
+						memory, count = 860, 9 // no allocation of any node has another place
+					}
+					c.run(fmt.Sprintf("j%d", n), memory, nil, repeated(n, count)...)
 				}
 			}
 			c.run("web", 20, tc.setup, repeated(0, 20)...)
 			b.ReportAllocs()
 			for b.Loop() {
-				must.Eq(b, tc.moves, c.immovable() == "")
+				must.Eq(b, tc.moves, c.immovable(tc.list) == "")
 			}
 		})
 	}

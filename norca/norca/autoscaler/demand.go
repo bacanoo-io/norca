@@ -244,6 +244,13 @@ type demandGroup struct {
 	demanded       bool
 	raised         bool
 	statusReplicas bool
+
+	// followsList says that the operator takes a node of status.scaleDownNodes, letGo
+	// are the nodes for it, and heldMsg is the message of the condition ScaleDownHeld
+	// (scaledown_nodes.go).
+	followsList bool
+	letGo       []*structs.Node
+	heldMsg     string
 }
 
 // vnode is a virtual node: the room that is left on it, whether any work was
@@ -406,6 +413,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		}
 		g.down = down
 		g.veto, g.vetoUntil, g.vetoMsg = scaleDownVeto(status)
+		g.followsList, g.heldMsg = followsList(status), heldMessage(status)
 
 		if v, ok := status["replicas"]; ok {
 			g.ready = asInt(v)

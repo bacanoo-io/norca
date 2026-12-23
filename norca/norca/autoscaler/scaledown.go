@@ -17,8 +17,9 @@ import (
 // The scale down of node groups. Only the scale_down block of a group lowers
 // its scale; the checks of its policy only raise it (a check that would lower
 // it is ignored, see evaluate). The decision is a number, spec.replicas lowered
-// by one: which node goes, and whether one may go at all, is the operator's
-// choice. A group is lowered when, for unneeded_for without a break:
+// by one: which node goes is the operator's choice, among those that the
+// autoscaler found free to go. A group is lowered when, for unneeded_for
+// without a break:
 //
 //   - no blocked work could use it, and none was given to it in this look;
 //   - it has all its nodes (none joining, none being removed) and is above min;
@@ -29,8 +30,8 @@ import (
 //     group is not in its cooldown;
 //   - the operator does not veto it: the condition ScaleDownBlocked, until
 //     its retryAfter;
-//   - the work of the node that would go has another place by the checks of the
-//     scheduler (scaledown_moves.go).
+//   - the work of a node that may go has another place by the checks of the
+//     scheduler (scaledown_moves.go, scaledown_nodes.go).
 //
 // When the operator vetoes a scale down that was already decided (no node of
 // the group may go), the scale is set back to the nodes the group has, so the
@@ -185,6 +186,8 @@ func (d *demandRun) scaleDown() {
 	}
 	byPool := map[turn][]*demandGroup{}
 	reasons := map[*demandGroup]string{}
+	isNeeded := map[*demandGroup]bool{}
+	defer func() { d.writeHeld(isNeeded) }()
 	for _, g := range d.groups {
 		// A veto whose retryAfter is past does not set the scale back: the
 		// scale down it held may go on (review finding ASC-2).
@@ -207,8 +210,11 @@ func (d *demandRun) scaleDown() {
 			if r.lastDown[g.name] == desired && g.isDryRun() {
 				continue
 			}
+			if d.staysFor(g) {
+				continue
+			}
 			reason := fmt.Sprintf("maximum %d (%s) [%d ready, spec %d]", g.max, g.windows, g.ready, g.spec)
-			held, err := r.scaleGroup(g, desired, sdk.ScaleDirectionDown, reason, checkSchedule)
+			held, err := d.lower(g, desired, reason, checkSchedule)
 			if err != nil {
 				r.logger.Warn("failed to lower a node group to the maximum of its window", "node_group", g.name, "error", err)
 				continue
@@ -222,6 +228,7 @@ func (d *demandRun) scaleDown() {
 		if !ok {
 			delete(r.unneededSince, g.name)
 			delete(r.lastDown, g.name)
+			isNeeded[g] = true
 			continue
 		}
 		since, seen := r.unneededSince[g.name]
@@ -274,7 +281,7 @@ func (d *demandRun) scaleDown() {
 			delete(r.unneededSince, g.name)
 			continue
 		}
-		held, err := r.scaleGroup(g, desired, sdk.ScaleDirectionDown, reason, checkScaleDown)
+		held, err := d.lower(g, desired, reason, checkScaleDown)
 		if err != nil {
 			r.logger.Warn("failed to lower the scale of a node group", "node_group", g.name, "error", err)
 			continue

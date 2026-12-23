@@ -42,7 +42,7 @@ func TestImmovable_CanaryDeployment(t *testing.T) {
 			c.index++
 			must.NoError(t, h.store.UpsertDeployment(c.index, d))
 
-			reason := c.immovable()
+			reason := c.immovable(false)
 			t.Logf("reason %q", reason)
 			if status == structs.DeploymentStatusRunning {
 				must.StrContains(t, reason, "not promoted")

@@ -22,12 +22,11 @@ import (
 // group would be raised for it again, for ever.
 //
 // The operator chooses the node (nodescaler): the one with the fewest allocations, the
-// oldest among them, without the protected ones. (It leaves out those whose
-// distinct_hosts work has no other node too, but then each node of the group has an
-// allocation of that job, and none may go.) The same node is looked at here, and the checks of the scheduler
-// are asked for a place for each of its allocations, one after the other, on the other
-// nodes of the region. A place that only preemption would make does not count. The
-// check is made when a group is about to be lowered, not at each look.
+// oldest among them, without the protected ones and among those that are found free to
+// go here (scaledown_nodes.go). The checks of the scheduler are asked for a place for
+// each allocation of a node, one after the other, on the other nodes of the region. A
+// place that only preemption would make does not count. The check is made when a group
+// is about to be lowered, not at each look.
 
 const (
 	// metaProtect is the meta of a node that the operator never chooses.
@@ -46,28 +45,16 @@ type mover struct {
 	nodes  []*structs.Node // the ready nodes of the region once they were read
 }
 
-// immovable says why the work of the node of the group that would go has no other
-// place; "" when it has one, or when the servers do not know the nodes of the group.
-func (d *demandRun) immovable(g *demandGroup) (string, error) {
-	if g.down.selector == selectorEmpty {
-		return "", nil
-	}
+// placeFinder returns the mover of this look.
+func (d *demandRun) placeFinder() (*mover, error) {
 	if d.mover == nil {
 		snap, err := d.r.deps.State().Snapshot()
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		d.mover = &mover{logger: d.r.logger, snap: snap}
 	}
-	m := d.mover
-	leavers, err := m.leavers(g)
-	if err != nil {
-		return "", err
-	}
-	if len(leavers) == 0 || len(leavers[0].allocs) == 0 {
-		return "", nil
-	}
-	return m.whyStays(leavers[0])
+	return d.mover, nil
 }
 
 // leaver is a node that may go, with its allocations of service and batch jobs.
@@ -102,12 +89,14 @@ func (m *mover) leavers(g *demandGroup) ([]leaver, error) {
 	return out, nil
 }
 
-// whyStays says why an allocation of the node has no other place, "" when all have
-// one.
-func (m *mover) whyStays(l leaver) (string, error) {
+// whyStays says which allocation of the node has no other place, nil when all have one.
+func (m *mover) whyStays(l leaver) (*stay, error) {
+	if len(l.allocs) == 0 {
+		return nil, nil
+	}
 	nodes, err := m.readNodes()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	sim := scheduler.NewPlacementSim(m.logger, m.snap)
 
@@ -118,14 +107,16 @@ func (m *mover) whyStays(l leaver) (string, error) {
 	})
 	for _, alloc := range allocs {
 		check, err := sim.Allocation(alloc)
+		held := &stay{node: l.node.ID, alloc: alloc.ID}
 		what := fmt.Sprintf("allocation %s of job %s on the node %s", alloc.Name, alloc.JobID, l.node.Name)
 		switch {
 		case errors.Is(err, scheduler.ErrNoPlacement):
 			continue
 		case errors.Is(err, scheduler.ErrNotCurrentVersion):
-			return what + " is in a deployment that is not promoted or approved yet", nil
+			held.reason = what + " is in a deployment that is not promoted or approved yet"
+			return held, nil
 		case err != nil:
-			return "", err
+			return nil, err
 		}
 		refusals, isPlaced := map[string]int{}, false
 		for _, node := range nodes {
@@ -141,10 +132,11 @@ func (m *mover) whyStays(l leaver) (string, error) {
 			refusals[p.Reason]++
 		}
 		if !isPlaced {
-			return what + " has no other place" + describeRefusals(refusals), nil
+			held.reason = what + " has no other place" + describeRefusals(refusals)
+			return held, nil
 		}
 	}
-	return "", nil
+	return nil, nil
 }
 
 // describeRefusals names the reason that most nodes have, the first by name among
@@ -219,30 +211,4 @@ func allocSize(alloc *structs.Allocation) int64 {
 	}
 	used := alloc.AllocatedResources.Comparable()
 	return used.Flattened.Cpu.CpuShares + used.Flattened.Memory.MemoryMB
-}
-
-// staysFor reports whether the group is not lowered because the work of its node has no
-// other place, and tells so once for each reason. An error counts as such: the next try
-// is when the group was unneeded for as long again.
-func (d *demandRun) staysFor(g *demandGroup) bool {
-	reason, err := d.immovable(g)
-	if err != nil {
-		d.r.logger.Warn("a node group is not lowered, its work could not be checked", "node_group", g.name, "error", err)
-		return true
-	}
-	if reason == "" {
-		delete(d.r.toldImmovable, g.name)
-		return false
-	}
-	if d.r.toldImmovable[g.name] == reason {
-		return true
-	}
-	d.r.toldImmovable[g.name] = reason
-	if d.r.deps.PublishEvent != nil {
-		d.r.deps.PublishEvent(structs.TypeScalingNodeBlocked, &structs.ScalingDecisionEvent{
-			Direction: "down", Group: g.name, Time: d.now.UnixNano(),
-			Reason: fmt.Sprintf("the node group %s is not lowered: %s", g.name, reason),
-		})
-	}
-	return true
 }
