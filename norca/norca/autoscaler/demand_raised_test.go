@@ -92,7 +92,7 @@ func (c *raisedCluster) joinAll() {
 
 func (c *raisedCluster) givenUp() bool {
 	byGroup := c.h.runner.raisedFor[blockedWork{"default", "web", "g"}]
-	return byGroup["workers-a"] != nil && byGroup["workers-a"].isStuck
+	return byGroup["workers-a"] != nil && byGroup["workers-a"].isStuck || len(c.h.runner.noPlaceFor["workers-a"]) > 0
 }
 
 // A node that joined for blocked work and gets none for two minutes is the evidence
@@ -158,7 +158,7 @@ func TestRaised_ProgressAsksForTheRest(t *testing.T) {
 }
 
 // What is given up is kept in the status of the group: a new leader does not buy the
-// nodes again. A higher maximum of the group ends it, with one node first.
+// nodes again.
 func TestRaised_NewLeader(t *testing.T) {
 	ci.Parallel(t)
 	c := newRaisedCluster(t)
@@ -185,13 +185,13 @@ func TestRaised_NewLeader(t *testing.T) {
 	c.h.newRunner()
 	must.Eq(t, int64(3), c.looks(20))
 
+	// The maximum says nothing of the place on a node.
 	c.setSpec("workers-a", "max", float64(30))
-	must.Eq(t, int64(4), c.looks(1))
+	must.Eq(t, int64(3), c.looks(20))
 }
 
-// Work that cannot be shown to fit a new node for a while is still the same work: a
-// group that was given up for it is so afterwards as well. The same work is new once it
-// had not been blocked for some time.
+// Work that cannot be shown to fit a new node for a while, or that is not blocked for a
+// while, is still the same work: a group that was given up for it is so afterwards as well.
 func TestRaised_KeptWhileUnverifiable(t *testing.T) {
 	ci.Parallel(t)
 	for _, isBlocked := range []bool{true, false} {
@@ -213,7 +213,7 @@ func TestRaised_KeptWhileUnverifiable(t *testing.T) {
 				return work
 			}
 			c.looks(30)
-			must.Eq(t, isBlocked, c.givenUp())
+			must.True(t, c.givenUp())
 		})
 	}
 }

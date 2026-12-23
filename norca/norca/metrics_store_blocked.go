@@ -66,6 +66,7 @@ func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[
 				EvalID:    eval.ID,
 				Count:     1 + metric.CoalescedFailures,
 				Exclusive: autoscaler.ExclusiveKeys(job, tg),
+				Asks:      autoscaler.AsksOf(job, tg),
 			}
 			if scheduler.AsksForDevices(tg) {
 				u.Devices = tg

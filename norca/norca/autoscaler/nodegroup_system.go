@@ -18,8 +18,8 @@ import (
 //
 // While the group has no node, nobody knows even whether its nodes have the driver of the
 // system job. Then the job takes room, but work that fits only without it gets one node to
-// try (needsBareNode), and that node tells the rest. What it told is kept
-// (nodegroup_system_seen.go).
+// try (needsBareNode), and that node tells the rest. When it takes none of the work, that is
+// kept (nodegroup_no_place.go).
 
 // systemWork is a task group of a system job.
 type systemWork struct {
@@ -50,21 +50,15 @@ func readSystemWork(store *state.StateStore) ([]systemWork, error) {
 
 // takeSystemWork sets the room of a new node: its size without the system jobs.
 func (g *demandGroup) takeSystemWork(all []systemWork) {
-	g.room, g.shownRoom = g.size, g.size
+	g.mark = g.nodesMark(all)
+	g.room = g.size
 	for _, w := range all {
-		isShown := len(g.members) > 0 || g.hasRun(w)
 		if !g.surelyRuns(w) {
 			continue
 		}
-		exclusive := ExclusiveKeys(w.job, w.tg)
 		g.system = append(g.system, w.tg)
-		g.systemExclusive = append(g.systemExclusive, exclusive...)
+		g.systemExclusive = append(g.systemExclusive, ExclusiveKeys(w.job, w.tg)...)
 		g.room = g.without(g.room, w.tg)
-		if isShown {
-			g.isSystemShown = true
-			g.shownExclusive = append(g.shownExclusive, exclusive...)
-			g.shownRoom = g.without(g.shownRoom, w.tg)
-		}
 	}
 }
 
@@ -78,6 +72,7 @@ func (g *demandGroup) without(room NodeSize, tg *structs.TaskGroup) NodeSize {
 			cores += task.Resources.Cores
 		}
 	}
+	g.isCoreUnknown = g.isCoreUnknown || cores > 0 && g.coreMHz == 0
 	room.CPU -= count * (float64(size.CPU) + float64(cores)*g.coreMHz)
 	room.Memory -= count * float64(size.MemoryMB)
 	if tg.EphemeralDisk != nil {
@@ -86,38 +81,37 @@ func (g *demandGroup) without(room NodeSize, tg *structs.TaskGroup) NodeSize {
 	return room
 }
 
+// knownRoom returns the room and what is taken of a node as far as a node of the group shows
+// it. Without a node, that is an empty one.
+func (g *demandGroup) knownRoom() (room NodeSize, exclusive []string) {
+	if len(g.members) == 0 {
+		return g.size, nil
+	}
+	return g.room, g.systemExclusive
+}
+
 // besideSystem says in an event that the room is not the whole node.
 func (g *demandGroup) besideSystem() string {
-	if !g.isSystemShown {
+	if len(g.members) == 0 || len(g.system) == 0 {
 		return ""
 	}
 	return " beside the system jobs"
 }
 
 // needsBareNode reports whether the allocation fits a node of the group only when the
-// system jobs do not run there, while no node told that they do.
+// system jobs do not run there, or take less than they may, while no node told that.
 func (g *demandGroup) needsBareNode(u Unplaced) bool {
-	return len(g.members) == 0 && (haveCommon(u.Exclusive, g.systemExclusive) || !g.sized(u).fits(g.room))
-}
-
-// isKeptOut reports whether the allocation has no room beside the system jobs that a node
-// of the group showed.
-func (g *demandGroup) isKeptOut(u Unplaced) bool {
-	return haveCommon(u.Exclusive, g.shownExclusive) || !g.sized(u).fits(g.shownRoom)
+	return len(g.members) == 0 && (g.isCoreUnknown || haveCommon(u.Exclusive, g.systemExclusive) || !g.sized(u).fits(g.room))
 }
 
 // surelyRuns reports whether a system job runs on each new node of the group. The newest
-// node of the group tells what they are like. Without one a job that ran on the last node
-// runs on the next one too. Of the others only the datacenter, the pool and the class are
-// known; the driver, the network of the host and the bridge are taken to be there. Whether
-// the volume of a plugin or of one allocation can be had there is never known.
+// node of the group tells what they are like. Without one only the datacenter, the pool and
+// the class are known; the driver, the network of the host and the bridge are taken to be
+// there. Whether the volume of a plugin or of one allocation can be had there is never known.
 func (g *demandGroup) surelyRuns(w systemWork) bool {
 	node := &structs.Node{Datacenter: g.dc, NodePool: g.pool, NodeClass: g.class}
 	if !node.IsInPool(w.job.NodePool) || !node.IsInAnyDC(w.job.Datacenters) {
 		return false
-	}
-	if len(g.members) == 0 && g.hasRun(w) {
-		return true
 	}
 	for _, volume := range w.tg.Volumes {
 		if volume.Type != structs.VolumeTypeHost || volume.PerAlloc {

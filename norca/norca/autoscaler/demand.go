@@ -197,15 +197,12 @@ type demandGroup struct {
 	// their task groups (nodegroup_system.go).
 	room   NodeSize
 	system []*structs.TaskGroup
-	// systemExclusive is what they take that a node has once only. shownRoom and
-	// shownExclusive are the same for those alone that a node of the group showed, if
-	// there is one of these (isSystemShown): the nodes it has, or what is known of the
-	// last ones, in seen (nodegroup_system_seen.go).
+	// systemExclusive is what they take that a node has once only, and isCoreUnknown says
+	// that they reserve cores whose MHz no node tells.
 	systemExclusive []string
-	shownRoom       NodeSize
-	shownExclusive  []string
-	isSystemShown   bool
-	seen            systemSeen
+	isCoreUnknown   bool
+	// mark stands for what an empty node of the group is (nodegroup_no_place.go).
+	mark string
 	// coreMHz is the MHz of one core of the group's nodes, for the work
 	// that reserves cores; 0 when it is not known.
 	coreMHz float64
@@ -229,16 +226,17 @@ type demandGroup struct {
 
 	// decision is status.decision of the group: what the last raise of the
 	// scale was made for, until its nodes are ready. raisedDoc is
-	// status.raisedFor (demand_raised.go).
-	decision  map[string]any
-	raisedDoc []any
-	template  string // what decides its new nodes (demand_raised.go)
+	// status.raisedFor (demand_raised.go), noPlaceDoc status.noPlaceFor.
+	decision   map[string]any
+	raisedDoc  []any
+	noPlaceDoc []any
+	template   string // what decides its new nodes (demand_raised.go)
 
-	// members are the nodes of the group, the newest first, and memberIDs
-	// their IDs once they were asked for. deviceNode stands for the devices of a
+	// members are the nodes of the group, the newest first, and memberIDs their
+	// CreateIndex by the ID once they were asked for. deviceNode stands for the devices of a
 	// new node, and hasDevices says whether they are enough for a task group.
 	members    []*structs.Node
-	memberIDs  map[string]bool
+	memberIDs  map[string]uint64
 	deviceNode *structs.Node
 	hasDevices map[*structs.TaskGroup]bool
 
@@ -410,6 +408,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		g.class = asString(spec["node_class"])
 		g.decision = asMap(status[decisionKey])
 		g.raisedDoc, _ = status[raisedForKey].([]any)
+		g.noPlaceDoc, _ = status[noPlaceForKey].([]any)
 		g.template = templateOf(spec)
 		g.members = nodes.of(name, g.key())
 		g.deviceNode = deviceNode(g.members)
@@ -474,9 +473,6 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		}
 		if g.headNodes > 0 || g.headPercent > 0 || r.cfg.NodeScaling.pool(g.pool).ReserveDatacenterLoss {
 			g.freeNodes, g.free, g.freeKnown = r.freeCapacity(p, now)
-		}
-		if err := r.seeSystemWork(g, status, system, store); err != nil {
-			return nil, err
 		}
 		g.takeSystemWork(system)
 		g.startPacking()

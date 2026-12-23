@@ -38,7 +38,7 @@ func TestFleet_TrialNodeGoesAgain(t *testing.T) {
 }
 
 // TestFleet_TrialForEachNewJob: a batch job with a new name each half hour that does not
-// fit beside the system job. What the first node told of the group counts for the others.
+// fit beside the system job. What became of the first node counts for the others.
 func TestFleet_TrialForEachNewJob(t *testing.T) {
 	var after []simtest.Event
 	name := func(i int) string { return fmt.Sprintf("run-%d", i) }
@@ -131,4 +131,45 @@ func TestFleet_SystemJobAlone(t *testing.T) {
 			t.Errorf("from %d nodes: %s", tc.start, f.scales())
 		}
 	}
+}
+
+// TestFleet_WorkOfManySizes: 5 jobs of other sizes that do not fit beside the system job, at
+// once and one each half hour. Each that takes less than all before it is new work.
+func TestFleet_WorkOfManySizes(t *testing.T) {
+	sizes := []int{3300, 2900, 3500, 3100, 3700}
+	var atOnce []simtest.JobSpec
+	var later []simtest.Event
+	for i, cpu := range sizes {
+		job := fleetJob(fmt.Sprintf("web-%d", i), 1, cpu, 500, nil)
+		atOnce = append(atOnce, job)
+		later = append(append(later, simtest.Event{Kind: simtest.JobRegister, Job: &job}), fleetTicks(60)...)
+	}
+	for name, tc := range map[string]struct {
+		jobs  []simtest.JobSpec
+		ticks int
+		after []simtest.Event
+		most  int
+	}{
+		"at once": {atOnce, 960, nil, 5},
+		"later":   {nil, 5, append(later, fleetTicks(660)...), 2},
+	} {
+		f := runFleet(t, 1, nil, oneGroup(scaleDownSpec()), append([]simtest.JobSpec{agentJob()}, tc.jobs...), tc.ticks, tc.after...)
+		t.Logf("%s: %d nodes made, scales %s", name, f.made, f.scales())
+		must.LessEq(t, tc.most, f.made, must.Sprint(name))
+		must.Eq(t, 0, f.scale("a"), must.Sprint(name))
+	}
+}
+
+// TestFleet_SystemJobChangesOften: a new version of the system job each 10 minutes for 8
+// hours. The work that has no room beside it gets one node at once and one in an hour.
+func TestFleet_SystemJobChangesOften(t *testing.T) {
+	var after []simtest.Event
+	for i := range 48 {
+		agent := agentJob()
+		agent.Rev = i + 1
+		after = append(append(after, simtest.Event{Kind: simtest.JobRegister, Job: &agent}), fleetTicks(20)...)
+	}
+	f := runFleet(t, 1, nil, oneGroup(scaleDownSpec()), []simtest.JobSpec{agentJob(), fleetJob("web", 4, 3000, 500, nil)}, 5, after...)
+	t.Logf("%d nodes made, scales %s", f.made, f.scales())
+	must.Between(t, 2, f.made, 10)
 }

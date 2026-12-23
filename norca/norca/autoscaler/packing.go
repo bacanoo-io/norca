@@ -41,6 +41,9 @@ type Unplaced struct {
 	// The size of one allocation: CPU in MHz, memory and disk in MB.
 	CPU, Memory, Disk float64
 
+	// Asks is a short sum of what else the work asks of a node (AsksOf).
+	Asks string
+
 	// Cores are the cores one allocation reserves (resources.cores). They
 	// are not in CPU: a group counts them with the MHz of a core of its
 	// nodes (review finding ASC-5).

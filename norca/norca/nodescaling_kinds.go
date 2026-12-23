@@ -36,7 +36,7 @@ const (
 // the spec; the status is written by the operator that creates the nodes
 // (replicas, joining, failed, nodes, capacity, allocatable, rollout,
 // lastRequest, join, strayNodes, removal, scaleDown, supports, deletion,
-// conditions) and by the autoscaler (decision, raisedFor, systemJobs, scaleDownNodes
+// conditions) and by the autoscaler (decision, raisedFor, noPlaceFor, scaleDownNodes
 // and the condition ScaleDownHeld).
 const nodeGroupKindSchema = `{
   "type": "object",
@@ -220,14 +220,7 @@ const nodeGroupKindSchema = `{
         },
         "decision": {"type": "object"},
         "raisedFor": {"type": "array", "items": {"type": "object"}},
-        "systemJobs": {
-          "type": "object",
-          "properties": {
-            "template": {"type": "string"},
-            "index": {"type": "integer", "minimum": 0},
-            "jobs": {"type": "array", "items": {"type": "object"}}
-          }
-        },
+        "noPlaceFor": {"type": "array", "items": {"type": "object"}},
         "lastRequest": {"type": "integer", "minimum": 0},
         "strayNodes": {"type": "array", "items": {"type": "object"}},
         "removal": {

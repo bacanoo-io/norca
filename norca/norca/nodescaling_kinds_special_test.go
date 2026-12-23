@@ -207,16 +207,16 @@ func TestNodeScalingKinds_OperatorStatus(t *testing.T) {
 	must.Error(t, write(map[string]any{"lastRequest": -1}))
 }
 
-// TestNodeScalingKinds_SystemJobs: a snapshot of an older server has the kind without
-// status.systemJobs, and a group without it. The leader brings the kind up to date, the
+// TestNodeScalingKinds_NoPlaceFor: a snapshot of an older server has the kind without
+// status.noPlaceFor, and a group without it. The leader brings the kind up to date, the
 // group stays as it is, and what the autoscaler writes then passes the schema and is in the
 // next snapshot.
-func TestNodeScalingKinds_SystemJobs(t *testing.T) {
+func TestNodeScalingKinds_NoPlaceFor(t *testing.T) {
 	ci.Parallel(t)
 
 	older := builtinNodeScalingKinds()[0].Copy()
 	must.Eq(t, structs.NodeGroupKind, older.Kind)
-	from := strings.Index(older.Schema, `"systemJobs"`)
+	from := strings.Index(older.Schema, `"noPlaceFor"`)
 	to := strings.Index(older.Schema, `"lastRequest"`)
 	must.True(t, 0 < from && from < to)
 	older.Schema = older.Schema[:from] + older.Schema[to:]
@@ -264,9 +264,9 @@ func TestNodeScalingKinds_SystemJobs(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, group.Status, stored.Status)
 	c := &objectClient{t: t, codec: rpcClient(t, s)}
-	write := func(systemJobs any) error {
+	write := func(noPlaceFor any) error {
 		status := structs.CopyObjectMap(stored.Status)
-		status["systemJobs"] = systemJobs
+		status["noPlaceFor"] = noPlaceFor
 		req := &structs.CustomObjectStatusRequest{
 			Group: group.Group, Kind: group.Kind, Name: group.Name,
 			Status: status, WriteRequest: structs.WriteRequest{Region: "global"},
@@ -274,13 +274,12 @@ func TestNodeScalingKinds_SystemJobs(t *testing.T) {
 		var resp structs.CustomObjectWriteResponse
 		return msgpackrpc.CallWithCodec(c.codec, "CustomObject.UpdateStatus", req, &resp)
 	}
-	must.Error(t, write("agent"))
-	seen := map[string]any{"template": "a1b2c3d4e5f6", "index": float64(12), "jobs": []any{
-		map[string]any{"namespace": "default", "job": "agent", "group": "g", "jobModifyIndex": float64(5)},
-	}}
-	must.NoError(t, write(seen))
+	must.Error(t, write("web"))
+	noPlace := []any{map[string]any{"asks": "a1b2c3d4e5f6", "cpu": float64(3000), "memory": float64(500),
+		"disk": float64(300), "nodes": "f6e5d4c3b2a1", "tried": float64(1800000000)}}
+	must.NoError(t, write(noPlace))
 	after, err := testSnapshotRestore(t, s.fsm).State().CustomObjectByName(nil, group.Group, group.Kind, "", group.Name)
 	must.NoError(t, err)
-	must.Eq(t, any(seen), after.Status["systemJobs"])
+	must.Eq(t, any(noPlace), after.Status["noPlaceFor"])
 	must.Eq(t, group.Status["raisedFor"], after.Status["raisedFor"])
 }

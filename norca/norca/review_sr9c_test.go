@@ -5,7 +5,6 @@ package norca
 
 import (
 	"fmt"
-	"os"
 	"testing"
 
 	"github.com/shoenig/test/must"
@@ -14,12 +13,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest"
 )
 
-func reviewRed(t *testing.T, id string) {
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skipf("open finding %s: set NORCA_REVIEW_RED to run it", id)
-	}
-}
-
 func oneGroup(spec map[string]any) []*fleetGroup {
 	return []*fleetGroup{{name: "a", node: fleetNode("dc1"), max: 30, spec: spec}}
 }
@@ -27,7 +20,6 @@ func oneGroup(spec map[string]any) []*fleetGroup {
 // The system job reserves a core of 1000 MHz. The MHz of a core is known only while the
 // group has a node.
 func TestReview_SystemJobWithCores(t *testing.T) {
-	reviewRed(t, "SR9-045")
 	agent := agentJob()
 	agent.Groups[0].Tasks[0].CPU, agent.Groups[0].Tasks[0].Cores = 0, 1
 	f := runFleet(t, 1, nil, oneGroup(scaleDownSpec()), []simtest.JobSpec{agent, fleetJob("web", 4, 3500, 500, nil)}, 960)
@@ -37,7 +29,6 @@ func TestReview_SystemJobWithCores(t *testing.T) {
 
 // The 101st system job is the one that leaves no room.
 func TestReview_SystemJobsAboveTheLimit(t *testing.T) {
-	reviewRed(t, "SR9-045")
 	for _, n := range []int{99, 100} {
 		var jobs []simtest.JobSpec
 		for i := range n {
@@ -55,7 +46,6 @@ func TestReview_SystemJobsAboveTheLimit(t *testing.T) {
 
 // The system job never gets past its start: its image cannot be pulled, say.
 func TestReview_SystemJobStaysPending(t *testing.T) {
-	reviewRed(t, "SR9-045")
 	setHooks(t, map[string]func(*fleet, *simtest.Sim) error{"pending": func(_ *fleet, s *simtest.Sim) error {
 		allocs, err := s.State.AllocsByJob(nil, "default", "agent", false)
 		if err != nil {
