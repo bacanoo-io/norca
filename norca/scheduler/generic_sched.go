@@ -1222,7 +1222,15 @@ func updateRescheduleTracker(alloc *structs.Allocation, prev *structs.Allocation
 			}
 		}
 	}
-	nextDelay := prev.NextDelay()
+	// (Norca) One that did not fail is replaced because its client is disconnected
+	failTime := now
+	switch prev.ClientStatus {
+	case structs.AllocClientStatusFailed:
+		failTime = prev.LastEventTime()
+	case structs.AllocClientStatusUnknown:
+		failTime = prev.LastUnknown()
+	}
+	nextDelay := prev.NextDelayAt(failTime)
 	rescheduleEvent := structs.NewRescheduleEvent(now.UnixNano(), prev.ID, prev.NodeID, nextDelay)
 	rescheduleEvents = append(rescheduleEvents, rescheduleEvent)
 	alloc.RescheduleTracker = &structs.RescheduleTracker{Events: rescheduleEvents}

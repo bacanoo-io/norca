@@ -6,7 +6,6 @@ package structs
 import (
 	"fmt"
 	"math/rand"
-	"os"
 	"testing"
 	"time"
 
@@ -448,9 +447,6 @@ func TestAllocation_Review_IndexOfName(t *testing.T) {
 // became healthy, soon after its start. A task that runs before the others ended then too.
 func TestAllocation_Review_DelayResetOfDisconnected(t *testing.T) {
 	ci.Parallel(t)
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding SR5-103")
-	}
 	policy := &ReschedulePolicy{Delay: 30 * time.Second, DelayFunction: "exponential", MaxDelay: time.Hour, Unlimited: true}
 	start := time.Unix(1_700_000_000, 0).UTC()
 	gone := start.Add(30 * 24 * time.Hour)

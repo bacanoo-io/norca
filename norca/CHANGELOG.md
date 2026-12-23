@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: After a run longer than `max_delay` the reschedule delays start at `delay` again also for an allocation whose client was disconnected (`max_client_disconnect`). Before, the end of the run was read from the last event of its tasks, not from the disconnect, so its replacement could wait for the longest delay.
+
 * scheduler: An allocation that was preempted is replaced also while a deployment of its job is paused, waits for the promotion of its canaries or waits for its approval, like a lost one. Before, the group ran with one allocation too few until the deployment went on.
 
 * scheduler: An allocation of a running deployment that was healthy and fails later is rescheduled as its `reschedule` block says, also a canary. Before, nothing rescheduled it: the deployment succeeded with one allocation too few, or a deployment that waited for the promotion of the canary failed at its progress deadline. The deployment succeeds only when the replacement is healthy, until then the failed allocation takes a place of `max_parallel`, and when no attempt is left the deployment fails.

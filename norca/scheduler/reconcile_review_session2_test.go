@@ -320,3 +320,36 @@ func TestReconciler_Review_BatchBackAfterReplacementFinished(t *testing.T) {
 	must.Eq(t, back.ID, r.stop[0].alloc.ID)
 	must.Eq(t, []int{}, rvPlaced(r))
 }
+
+// The replacement of a disconnected allocation that ran longer than max_delay begins a new
+// series of delays: the event that it stores has the first delay, or the next one would be
+// the longest again. One that failed long ago did not run until now.
+func TestUpdateRescheduleTracker_DelayAfterLongRun(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now().UTC()
+	start := now.Add(-30 * 24 * time.Hour)
+	for name, tc := range map[string]struct {
+		change func(*structs.Allocation)
+		want   time.Duration
+	}{
+		"disconnected now":    {change: func(*structs.Allocation) {}, want: 30 * time.Second},
+		"disconnected before": {change: rvUnknownSince(now.Add(-time.Minute)), want: 30 * time.Second},
+		"failed at once": {change: func(a *structs.Allocation) {
+			rvFailedAt(start.Add(time.Minute))(a)
+		}, want: time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			prev := rvAlloc(rvJob(1, func(tg *structs.TaskGroup) {
+				tg.ReschedulePolicy = &structs.ReschedulePolicy{Delay: 30 * time.Second, DelayFunction: "exponential", MaxDelay: time.Hour, Unlimited: true}
+			}), 0)
+			prev.RescheduleTracker = &structs.RescheduleTracker{Events: []*structs.RescheduleEvent{
+				structs.NewRescheduleEvent(start.UnixNano(), "prev", "node", time.Hour)}}
+			prev.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateRunning, StartedAt: start}}
+			tc.change(prev)
+			next := &structs.Allocation{}
+			updateRescheduleTracker(next, prev, now)
+			events := next.RescheduleTracker.Events
+			must.Eq(t, tc.want, events[len(events)-1].Delay)
+		})
+	}
+}

@@ -11482,7 +11482,7 @@ func (a *Allocation) NextRescheduleTime() (time.Time, bool) {
 }
 
 func (a *Allocation) nextRescheduleTime(failTime time.Time, reschedulePolicy *ReschedulePolicy) (time.Time, bool) {
-	nextDelay := a.NextDelay()
+	nextDelay := a.NextDelayAt(failTime)
 	nextRescheduleTime := failTime.Add(nextDelay)
 	rescheduleEligible := reschedulePolicy.Unlimited || (reschedulePolicy.Attempts > 0 && a.RescheduleTracker == nil)
 	if reschedulePolicy.Attempts > 0 && a.RescheduleTracker != nil && a.RescheduleTracker.Events != nil {
@@ -11608,6 +11608,12 @@ func (a *Allocation) SupportsDisconnectedClients(serverSupportsDisconnectedClien
 // NextDelay returns a duration after which the allocation can be rescheduled.
 // It is calculated according to the delay function and previous reschedule attempts.
 func (a *Allocation) NextDelay() time.Duration {
+	return a.NextDelayAt(a.LastEventTime())
+}
+
+// NextDelayAt is NextDelay for an allocation that failed at failTime, or whose client was
+// disconnected then: its tasks have no event for that (Norca).
+func (a *Allocation) NextDelayAt(failTime time.Time) time.Duration {
 	policy := a.ReschedulePolicy()
 	// Can be nil if the task group was updated to remove its reschedule policy
 	if policy == nil {
@@ -11620,7 +11626,7 @@ func (a *Allocation) NextDelay() time.Duration {
 	events := a.RescheduleTracker.Events
 	// (Norca) A run longer than the ceiling starts a new series, whatever the
 	// last delay was.
-	if a.ranLongerThan(policy.MaxDelay) {
+	if a.ranLongerThan(policy.MaxDelay, failTime) {
 		return delayDur
 	}
 	switch policy.DelayFunction {
@@ -11650,10 +11656,10 @@ func (a *Allocation) NextDelay() time.Duration {
 	return delayDur
 }
 
-// ranLongerThan returns whether the allocation failed more than maxDelay after it
+// ranLongerThan returns whether failTime is more than maxDelay after the allocation
 // was rescheduled. It returns false without a maxDelay, and when none of its tasks
 // was started: then it did not run, however long it took to fail. (Norca)
-func (a *Allocation) ranLongerThan(maxDelay time.Duration) bool {
+func (a *Allocation) ranLongerThan(maxDelay time.Duration, failTime time.Time) bool {
 	if maxDelay <= 0 || a.RescheduleTracker == nil || len(a.RescheduleTracker.Events) == 0 {
 		return false
 	}
@@ -11662,7 +11668,7 @@ func (a *Allocation) ranLongerThan(maxDelay time.Duration) bool {
 		started = started || state != nil && !state.StartedAt.IsZero()
 	}
 	last := a.RescheduleTracker.Events[len(a.RescheduleTracker.Events)-1]
-	return started && a.LastEventTime().UTC().UnixNano()-last.RescheduleTime > maxDelay.Nanoseconds()
+	return started && failTime.UnixNano()-last.RescheduleTime > maxDelay.Nanoseconds()
 }
 
 // Terminated returns if the allocation is in a terminal state on a client.
