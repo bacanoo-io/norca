@@ -46,6 +46,16 @@ const (
 	fleetInterval = 30 * time.Second
 )
 
+// unverifiableMark ends the text of waiting work that no node is added for as
+// documented: that a new node passes its checks cannot be shown.
+const unverifiableMark = " (unverifiable)"
+
+// givenUp returns the work that waits though a new node would take it and nothing
+// documented is in the way.
+func (f *fleet) givenUp() []string {
+	return slices.DeleteFunc(slices.Clone(f.waiting), func(what string) bool { return strings.HasSuffix(what, unverifiableMark) })
+}
+
 // fleetGroup is a node group.
 type fleetGroup struct {
 	name string
@@ -63,6 +73,8 @@ type fleetGroup struct {
 	silent bool
 	// noDisk says that the provider does not report the disk of a machine.
 	noDisk bool
+	// broken says that the driver of the jobs is unhealthy on every node.
+	broken bool
 }
 
 // fleet is the state of the operator, and what the run found.
@@ -88,6 +100,9 @@ type fleet struct {
 	limits []string
 	// reasons are the reasons of the events that say why work is not helped.
 	reasons []string
+	// unverifiable is the work, by job and group, of which an event said that a
+	// check cannot be shown to pass on a node that does not exist yet.
+	unverifiable map[string]bool
 	// decisions are the reasons of the changes of a scale.
 	decisions []string
 	// waiting is the work that has no place at the end though a new node of a
@@ -126,7 +141,7 @@ func runFleet(t *testing.T, seed uint64, scaling *autoscaler.NodeScalingConfig, 
 
 	t.Helper()
 	f := &fleet{groups: groups, scaling: scaling, nodes: map[string][]string{}, joining: map[string][]int{},
-		leaving: map[string]string{}, history: map[string][]int64{}}
+		leaving: map[string]string{}, history: map[string][]int64{}, unverifiable: map[string]bool{}}
 	cfg := simtest.Config{Known: simtest.OpenFindings(), Handlers: map[simtest.Kind]simtest.Handler{
 		fleetStart: f.start,
 		fleetTick:  f.tick,
@@ -210,6 +225,9 @@ func (f *fleet) startScaler() {
 				f.decisions = append(f.decisions, fmt.Sprintf("tick %d: %s", f.ticks, ev.Reason))
 			} else {
 				f.reasons = append(f.reasons, typ+": "+ev.Reason)
+				if typ == structs.TypeScalingNodeUnverifiable {
+					f.unverifiable[ev.JobID+"/"+ev.Group] = true
+				}
 			}
 		},
 		BlockedDemand: func() map[[2]string][]autoscaler.Unplaced {
@@ -313,6 +331,11 @@ func (f *fleet) add(g *fleetGroup) error {
 	maps.Copy(spec.Meta, g.node.Meta)
 	n := spec.Build()
 	n.StatusUpdatedAt = time.Now().Unix()
+	if g.broken {
+		for _, driver := range n.Drivers {
+			driver.Healthy = false
+		}
+	}
 	if err := f.sim.State.UpsertNode(structs.NodeRegisterRequestType, f.sim.Next(), n); err != nil {
 		return err
 	}
@@ -547,7 +570,11 @@ func (f *fleet) end(s *simtest.Sim, _ simtest.Event) error {
 				}
 			}
 			if len(takers) > 0 {
-				f.waiting = append(f.waiting, what+" though a node of "+strings.Join(takers, ", ")+" would take it")
+				what += " though a node of " + strings.Join(takers, ", ") + " would take it"
+				if f.unverifiable[job.ID+"/"+tg.Name] {
+					what += unverifiableMark
+				}
+				f.waiting = append(f.waiting, what)
 			} else {
 				f.unhelped = append(f.unhelped, what)
 			}

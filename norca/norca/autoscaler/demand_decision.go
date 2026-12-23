@@ -87,7 +87,7 @@ func decisionDoc(now time.Time, g *demandGroup, previous, replicas int64, check,
 // recordDecision writes status.decision after the scale of the group was
 // raised to replicas. It writes nothing when the scale was not changed (a dry
 // run, the rate limit, the oscillation guard) or the decision is already
-// there.
+// there. status.raisedFor goes with it, in one write.
 func (r *runner) recordDecision(g *demandGroup, replicas int64, check, reason string) {
 	obj, err := r.groupObject(g)
 	if err != nil || obj == nil {
@@ -100,7 +100,11 @@ func (r *runner) recordDecision(g *demandGroup, replicas int64, check, reason st
 		return
 	}
 	doc := decisionDoc(r.now(), g, g.spec, replicas, check, reason)
-	if err := r.writeGroupStatus(obj, doc); err != nil {
+	fields := map[string]any{decisionKey: doc}
+	if raised := raisedForDoc(r.raisedIn(g.name)); len(raised) > 0 {
+		fields[raisedForKey] = raised
+	}
+	if err := r.writeGroupStatus(obj, fields); err != nil {
 		r.logger.Warn("failed to write the decision of a node group", "node_group", g.name, "error", err)
 	}
 }
@@ -119,7 +123,7 @@ func (r *runner) settleDecision(g *demandGroup) {
 	if err != nil || obj == nil {
 		return
 	}
-	if err := r.writeGroupStatus(obj, nil); err != nil {
+	if err := r.writeGroupStatus(obj, map[string]any{decisionKey: nil}); err != nil {
 		r.logger.Warn("failed to clear the decision of a node group", "node_group", g.name, "error", err)
 		return
 	}
@@ -131,10 +135,9 @@ func (r *runner) groupObject(g *demandGroup) (*structs.CustomObject, error) {
 	return r.deps.State().CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", g.name)
 }
 
-// writeGroupStatus writes the status of the object with status.decision set
-// to decision (removed when nil), keeping every other field, with the index
-// the object was read at.
-func (r *runner) writeGroupStatus(obj *structs.CustomObject, decision map[string]any) error {
+// writeGroupStatus writes the status of the object with the fields (a nil one is
+// removed), keeping every other field, with the index the object was read at.
+func (r *runner) writeGroupStatus(obj *structs.CustomObject, fields map[string]any) error {
 	if r.deps.ObjectScaler == nil {
 		return fmt.Errorf("no object writer")
 	}
@@ -142,10 +145,12 @@ func (r *runner) writeGroupStatus(obj *structs.CustomObject, decision map[string
 	if status == nil {
 		status = map[string]any{}
 	}
-	if decision == nil {
-		delete(status, decisionKey)
-	} else {
-		status[decisionKey] = decision
+	for field, value := range fields {
+		if value == nil {
+			delete(status, field)
+		} else {
+			status[field] = value
+		}
 	}
 	cas := obj.ModifyIndex
 	return r.deps.ObjectScaler.UpdateObjectStatus(&structs.CustomObjectStatusRequest{

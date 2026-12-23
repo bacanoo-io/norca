@@ -63,6 +63,11 @@ type Unplaced struct {
 	// the class of its nodes passes all of them.
 	Classes []ClassConstraint
 
+	// Devices is the task group of the work when it asks for devices, nil
+	// otherwise: how many allocations the devices of a node are enough for is
+	// counted as the scheduler counts it.
+	Devices *structs.TaskGroup
+
 	// Exclusive is set when every allocation needs a node of its own
 	// (distinct_hosts, a static port that every node has taken).
 	Exclusive bool

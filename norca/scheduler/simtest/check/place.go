@@ -163,6 +163,11 @@ func offers(n *structs.Node, job *structs.Job, tg *structs.TaskGroup) string {
 	case !inDatacenters(job, n.Datacenter):
 		return "the node is in the datacenter " + n.Datacenter
 	}
+	for _, t := range tg.Tasks {
+		if d := n.Drivers[t.Driver]; d == nil || !d.Detected || !d.Healthy {
+			return "the node has no healthy driver " + t.Driver
+		}
+	}
 	for _, c := range constraintsOf(job, tg) {
 		holds, known := constraintHolds(n, c)
 		if !known {

@@ -14,8 +14,8 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
-	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
 	glob "github.com/ryanuber/go-glob"
 )
 
@@ -199,12 +199,25 @@ type demandGroup struct {
 	// fit the ones there are. bucket is the work given to the group.
 	nodes  []vnode
 	bucket []Unplaced
+	// openedFor is the work a node was opened for, not that which only shares
+	// one.
+	openedFor map[blockedWork]openedWork
 	// projected is the number of nodes the group would have with the work.
 	projected int64
 
 	// decision is status.decision of the group: what the last raise of the
-	// scale was made for, until its nodes are ready.
-	decision map[string]any
+	// scale was made for, until its nodes are ready. raisedDoc is
+	// status.raisedFor (demand_raised.go).
+	decision  map[string]any
+	raisedDoc []any
+
+	// members are the nodes of the group, the newest first, and memberIDs
+	// their IDs once they were asked for. deviceNode stands for the devices of a
+	// new node, and hasDevices says whether they are enough for a task group.
+	members    []*structs.Node
+	memberIDs  map[string]bool
+	deviceNode *structs.Node
+	hasDevices map[*structs.TaskGroup]bool
 
 	// The scale down (scaledown.go): the scale_down block, the veto of the
 	// operator, whether blocked work could use the group or raised it in
@@ -225,6 +238,11 @@ type vnode struct {
 	free      NodeSize
 	used      bool
 	exclusive bool
+
+	// devices are those left on it, nil until work asks for one. refused is the
+	// task group that they were last too few for.
+	devices *scheduler.NodeDevices
+	refused *structs.TaskGroup
 }
 
 // openNodes opens a virtual node for each of the nodes on their way, once
@@ -255,21 +273,23 @@ func (g *demandGroup) sized(u Unplaced) Unplaced {
 // fitIndex returns the virtual node the allocation fits, -1 if none.
 func (g *demandGroup) fitIndex(u Unplaced) int {
 	u = g.sized(u)
-	for i, n := range g.nodes {
+	for i := range g.nodes {
+		n := &g.nodes[i]
 		if u.Exclusive && n.exclusive {
 			continue
 		}
-		if u.CPU <= n.free.CPU && u.Memory <= n.free.Memory && u.Disk <= n.free.Disk {
+		if u.CPU <= n.free.CPU && u.Memory <= n.free.Memory && u.Disk <= n.free.Disk && g.devicesFit(n, u) {
 			return i
 		}
 	}
 	return -1
 }
 
-// place puts the allocation on a virtual node, a new one when i is -1.
-func (g *demandGroup) place(u Unplaced) {
+// place puts the allocation on a virtual node, and reports whether that is a new one.
+func (g *demandGroup) place(u Unplaced) bool {
 	i := g.fitIndex(u)
-	if i < 0 {
+	isNew := i < 0
+	if isNew {
 		g.nodes = append(g.nodes, vnode{free: g.size})
 		i = len(g.nodes) - 1
 	}
@@ -278,8 +298,12 @@ func (g *demandGroup) place(u Unplaced) {
 	n.free = NodeSize{n.free.CPU - cpu, n.free.Memory - u.Memory, n.free.Disk - u.Disk}
 	n.used = true
 	n.exclusive = n.exclusive || u.Exclusive
+	if u.Devices != nil && g.devicesFit(n, u) && n.devices != nil {
+		n.devices.Take(u.Devices)
+	}
 	g.bucket = append(g.bucket, u)
 	g.projected = g.spec + g.opened()
+	return isNew
 }
 
 // opened is the number of nodes the work opened beyond those on their way.
@@ -305,7 +329,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 	if err != nil {
 		return nil, err
 	}
-	marked, err := markedNodes(store)
+	nodes, err := readGroupNodes(store)
 	if err != nil {
 		return nil, err
 	}
@@ -341,6 +365,9 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		g.spill, _ = spec["spill"].(bool)
 		g.class = asString(spec["node_class"])
 		g.decision = asMap(status[decisionKey])
+		g.raisedDoc, _ = status[raisedForKey].([]any)
+		g.members = nodes.of(name, g.key())
+		g.deviceNode = deviceNode(g.members)
 
 		// The nodes the group has: as the operator reports them, or, when
 		// none does, the ready nodes of the cluster gauges.
@@ -371,10 +398,10 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		// The servers know that the nodes of a group went down before its
 		// operator reports fewer of them, and the work of those nodes is
 		// already on its way to the others.
-		if m, ok := marked[g.name]; ok && m.ready*2 < g.spec-g.pending {
-			g.isShort = true
+		if marked := nodes.marked[g.name]; len(marked) > 0 {
+			g.isShort = g.isShort || countReady(marked)*2 < g.spec-g.pending
+			g.coreMHz = coreMHz(marked)
 		}
-		g.coreMHz = marked[g.name].coreMHz
 
 		// The size of a node: what the operator reports, or what the spec
 		// says by hand, less the reserved resources.
@@ -405,43 +432,6 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 	}
 	sort.Slice(groups, func(i, j int) bool { return groups[i].name < groups[j].name })
 	return groups, nil
-}
-
-// markedCount are the nodes that name a node group in their meta.
-type markedCount struct {
-	total, ready int64
-	// coreMHz is the MHz of one core of the group's nodes (Norca, review
-	// finding ASC-5); 0 when no node tells.
-	coreMHz float64
-}
-
-// markedNodes counts the nodes of the node groups as the servers have them:
-// the nodes that name their group in their meta (the nodes an operator
-// made), and those of them that are ready. A group none of whose nodes is
-// marked is not in the result.
-func markedNodes(store *state.StateStore) (map[string]markedCount, error) {
-	iter, err := store.Nodes(nil)
-	if err != nil {
-		return nil, err
-	}
-	res := map[string]markedCount{}
-	for raw := iter.Next(); raw != nil; raw = iter.Next() {
-		node := raw.(*structs.Node)
-		group := node.Meta[structs.NodeMetaNodeGroup]
-		if group == "" {
-			continue
-		}
-		m := res[group]
-		m.total++
-		if node.Status == structs.NodeStatusReady {
-			m.ready++
-		}
-		if m.coreMHz == 0 && node.NodeResources != nil && node.NodeResources.Cpu.TotalCpuCores > 0 {
-			m.coreMHz = float64(node.NodeResources.Cpu.CpuShares) / float64(node.NodeResources.Cpu.TotalCpuCores)
-		}
-		res[group] = m
-	}
-	return res, nil
 }
 
 // readyNodes reads the ready nodes of the group's datacenter, pool and class
@@ -582,87 +572,11 @@ type demandRun struct {
 	// by task group, with the reason (capacity.go).
 	unhelped map[targetKey]string
 
-	// seenWork is the blocked work this look found, by workKey.
-	seenWork map[string]bool
-}
-
-// stuckAfter is how long blocked work may stay blocked after the nodes a node
-// group was raised for it joined, before it counts as stuck: the scheduler
-// tries it again when a node joins, which takes a moment.
-const stuckAfter = 2 * time.Minute
-
-// raisedRecord is what blocked work last raised a node group to.
-type raisedRecord struct {
-	group    string
-	want     int64  // the scale the group was raised to
-	jobIndex uint64 // the JobModifyIndex of the job then
-	// joinedAt is when the group was first seen with the nodes it was
-	// raised to ready; stuck is set once the work was still blocked
-	// stuckAfter later.
-	joinedAt time.Time
-	stuck    bool
-}
-
-// workKey is the key of blocked work in raisedFor.
-func workKey(u Unplaced) string {
-	return u.Namespace + "\x00" + u.Job + "\x00" + u.Group
-}
-
-// stuck tells whether blocked work is stuck (review finding ASC-1): a node
-// group was raised for it, the nodes it was raised to joined, and the work is
-// still blocked stuckAfter later. A check of the scheduler that a node of the
-// group fails as well (one the blocked evaluation does not show) is then the
-// likely reason, and more nodes would not help: the work does not grow a
-// group again, nor keep one from scaling down, until its job changes. It
-// returns the group to keep while the nodes have just joined, or the reason
-// the work is stuck.
-func (d *demandRun) stuck(item *demandItem) (waiting *demandGroup, reason string) {
-	r := d.r
-	key := workKey(item.Unplaced)
-	d.seenWork[key] = true
-	rec := r.raisedFor[key]
-	if rec == nil {
-		return nil, ""
-	}
-	if rec.jobIndex != item.JobIndex {
-		delete(r.raisedFor, key)
-		return nil, ""
-	}
-	stuckReason := fmt.Sprintf("the node group %s was raised to %d nodes for it, they joined, and the scheduler still "+
-		"cannot place it: a check that the new nodes fail as well is likely, so no node is added for it until its job changes",
-		rec.group, rec.want)
-	if rec.stuck {
-		return nil, stuckReason
-	}
-	var g *demandGroup
-	for _, cand := range d.groups {
-		if cand.name == rec.group {
-			g = cand
-			break
-		}
-	}
-	if g == nil || g.ready < rec.want || g.pending > 0 {
-		rec.joinedAt = time.Time{}
-		return nil, ""
-	}
-	if rec.joinedAt.IsZero() {
-		rec.joinedAt = d.now
-	}
-	if d.now.Sub(rec.joinedAt) < stuckAfter {
-		return g, ""
-	}
-	rec.stuck = true
-	return nil, stuckReason
-}
-
-// forgetWork drops what is remembered of blocked work that is not blocked
-// any more.
-func (d *demandRun) forgetWork() {
-	for key := range d.r.raisedFor {
-		if !d.seenWork[key] {
-			delete(d.r.raisedFor, key)
-		}
-	}
+	// index is that of the state at the start of the look. empty is since when
+	// the nodes this look asked about have been without work, the zero time for one
+	// that has some (nodegroup_nodes.go).
+	index uint64
+	empty map[string]time.Time
 }
 
 // noHelp notes that more nodes will not help the work of a task group.
@@ -714,8 +628,13 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 		r.capacity.replace(map[targetKey]string{})
 		return nil
 	}
+	index, err := r.deps.State().LatestIndex()
+	if err != nil {
+		return err
+	}
 	d := &demandRun{r: r, now: now, groups: groups, cfg: r.cfg.NodeScaling, unhelped: map[targetKey]string{},
-		seenWork: map[string]bool{}}
+		index: index, empty: map[string]time.Time{}}
+	d.readRaised()
 	d.setReserves()
 	var items []*demandItem
 	if r.deps.BlockedDemand != nil {
@@ -745,22 +664,19 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 		if item.Unverifiable != "" {
 			blocked["unverifiable/"+item.Namespace+"/"+item.Job+"/"+item.Group] = item.Unverifiable
 			d.noHelp(item.Unplaced, "a node that does not exist yet cannot be shown to pass "+item.Unverifiable)
+			d.stillBlocked(item)
 			continue
 		}
-		// Work that the nodes asked for it did not take is not asked for
-		// again until its job changes (review finding ASC-1).
-		if waiting, stuck := d.stuck(item); stuck != "" {
-			blocked["stuck/"+item.Namespace+"/"+item.Job+"/"+item.Group] = stuck
-			d.noHelp(item.Unplaced, stuck)
-			continue
-		} else if waiting != nil {
+		// A group whose nodes did not take the work is left out of it
+		// (demand_raised.go).
+		if waiting := d.tried(item); waiting != nil {
 			// The nodes joined a moment ago: the scheduler is still to try
 			// the work on them. The group keeps them meanwhile.
 			waiting.demanded = true
 			continue
 		}
 		var candidates []*demandGroup
-		var rejected []string
+		var rejected, givenUp []string
 		inPool := 0   // groups of the job's datacenters and pool (or spill)
 		classOut := 0 // of those, groups of a class the job's constraint does not allow
 		for _, g := range groups {
@@ -777,6 +693,10 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 			inPool++
 			if !classAllowed(item.Classes, g.class) {
 				classOut++
+				continue
+			}
+			if reason := d.givenUp(g, item); reason != "" {
+				givenUp = append(givenUp, reason)
 				continue
 			}
 			if slices.Contains(item.IneligibleGroups, g.name) {
@@ -820,6 +740,12 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 			}
 			candidates = healthy
 		}
+		if len(candidates) == 0 && len(givenUp) > 0 {
+			reason := strings.Join(append(givenUp, rejected...), "; ")
+			blocked["stuck/"+item.Namespace+"/"+item.Job+"/"+item.Group] = reason
+			d.noHelp(item.Unplaced, reason)
+			continue
+		}
 		if len(candidates) == 0 {
 			if item.pool == structs.NodePoolAll && inPool == 0 {
 				blocked["nogroup/"+item.Namespace+"/"+item.Job+"/"+item.Group] =
@@ -856,11 +782,17 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 		unit := item.Unplaced
 		unit.Count = 1
 		added := map[string]int{} // allocations given to each datacenter
+		// The nodes this look may still open in each group, -1 for any number.
+		mayOpen := map[*demandGroup]int{}
+		for _, g := range candidates {
+			mayOpen[g] = d.mayOpen(g, item)
+		}
 		for i := 0; i < count && units < maxDemandUnits; i++ {
 			units++
 			// Work that fits a node that is already on its way (or one the
 			// work opened) needs no new node, whatever the group is at.
 			var room, open []*demandGroup
+			isTrial := false
 			for _, g := range candidates {
 				if left[g] <= 0 {
 					continue
@@ -868,13 +800,20 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 				if g.fitIndex(unit) >= 0 {
 					room = append(room, g)
 				}
-				if g.projected < g.max {
+				switch {
+				case g.projected >= g.max:
+				case mayOpen[g] == 0:
+					isTrial = true
+				default:
 					open = append(open, g)
 				}
 			}
 			pick := room
 			if len(pick) == 0 {
 				pick = open
+			}
+			if len(pick) == 0 && isTrial {
+				break // the next node is asked for when this one took some of the work
 			}
 			if len(pick) == 0 {
 				blocked["atmax/"+item.pool+"/"+item.Job+"/"+item.Group] = "every group that could take the work is at its maximum"
@@ -884,14 +823,20 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 			// Where the job wants the allocation comes before what the
 			// pool's expander would choose.
 			g := d.expand(item.pool, preferByJob(item, pick, added))
-			g.place(unit)
+			if g.place(unit) {
+				g.noteOpened(item)
+				if mayOpen[g] > 0 {
+					mayOpen[g]--
+				}
+			}
 			left[g]--
 			added[g.dc]++
 		}
 	}
 
-	d.forgetWork()
 	d.apply(ctx, blocked)
+	d.forgetWork()
+	d.writeRaised()
 	d.scaleDown()
 	return nil
 }
@@ -1008,16 +953,11 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 				blocked["balance/"+g.pool] = note
 			}
 		}
+		if g.policy.Target["dry-run"] != "true" {
+			d.noteWork(g, add, desired)
+		}
 		r.recordDecision(g, desired, check, reason)
 		r.lastDemand[g.name] = desired
-		if blockedAdd > 0 {
-			for _, u := range g.bucket {
-				key := workKey(u)
-				if rec := r.raisedFor[key]; rec == nil || rec.jobIndex != u.JobIndex || !rec.stuck {
-					r.raisedFor[key] = &raisedRecord{group: g.name, want: desired, jobIndex: u.JobIndex}
-				}
-			}
-		}
 	}
 	for name := range r.lastDemand {
 		if !touched[name] {

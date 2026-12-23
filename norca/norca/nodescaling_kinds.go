@@ -218,6 +218,7 @@ const nodeGroupKindSchema = `{
           }
         },
         "decision": {"type": "object"},
+        "raisedFor": {"type": "array", "items": {"type": "object"}},
         "lastRequest": {"type": "integer", "minimum": 0},
         "strayNodes": {"type": "array", "items": {"type": "object"}},
         "removal": {

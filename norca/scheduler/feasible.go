@@ -1619,16 +1619,7 @@ func (c *DeviceChecker) hasDevices(option *structs.Node) (bool, string) {
 
 func (c *DeviceChecker) matchDevices(option *structs.Node) (bool, string) {
 	// The ranker assigns the devices in the same way, but without those in use
-	devices := newDeviceAllocator(c.ctx, option)
-	var asks []*structs.RequestedDevice
-	for _, req := range c.required {
-		if req.Count > 0 {
-			asks = append(asks, req)
-		} else if len(devices.modelsFor(req)) == 0 {
-			return false, ""
-		}
-	}
-	_, err := devices.AssignGroup(asks)
+	_, err := newDeviceAllocator(c.ctx, option).assignRequests(c.required)
 	if mixed := (*needsMixedModelsError)(nil); errors.As(err, &mixed) {
 		return false, fmt.Sprintf("%s: %q needs more instances than any one model has; %s",
 			FilterConstraintDevices, mixed.ask.Name, mixedModelsHint)
@@ -1678,26 +1669,7 @@ func NodeKindSuffices(node *structs.Node, tg *structs.TaskGroup) bool {
 			return false
 		}
 	}
-	if len(groupDeviceRequests(tg)) == 0 {
-		return true
-	}
-	fresh := *node
-	if node.NodeResources != nil {
-		resources := *node.NodeResources
-		resources.Devices = make([]*structs.NodeDeviceResource, 0, len(node.NodeResources.Devices))
-		for _, device := range node.NodeResources.Devices {
-			device = device.Copy()
-			for _, instance := range device.Instances {
-				instance.Healthy = true
-			}
-			resources.Devices = append(resources.Devices, device)
-		}
-		fresh.NodeResources = &resources
-	}
-	checker := NewDeviceChecker(ctx)
-	checker.SetTaskGroup(tg)
-	ok, _ := checker.hasDevices(&fresh)
-	return ok
+	return NewNodeDevices(node).Fits(tg)
 }
 
 // nodeDeviceMatches checks if the device matches the request and its

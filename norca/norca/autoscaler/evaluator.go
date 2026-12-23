@@ -146,9 +146,13 @@ type runner struct {
 	balanceLowered  map[string]balanceMark
 	balanceOffUntil map[string]time.Time
 
-	// raisedFor is what blocked work last raised a node group to, by the
-	// work (demand.go, stuck work); it belongs to the demand loop.
-	raisedFor map[string]*raisedRecord
+	// raisedFor is what blocked work last raised the node groups to, by the
+	// work and the group, and raisedRead the groups whose status was read for
+	// it (demand_raised.go). emptySince is when a node that joined for blocked
+	// work was first seen without any, by node ID. All belong to the demand loop.
+	raisedFor  map[blockedWork]map[string]*raisedRecord
+	raisedRead map[string]bool
+	emptySince map[string]time.Time
 
 	workCh   chan *compiledPolicy
 	resultCh chan evalResult
@@ -176,7 +180,9 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 		handles:  map[string]*policyHandle{},
 
 		lastDemand: map[string]int64{},
-		raisedFor:  map[string]*raisedRecord{},
+		raisedFor:  map[blockedWork]map[string]*raisedRecord{},
+		raisedRead: map[string]bool{},
+		emptySince: map[string]time.Time{},
 		told:       map[string]string{},
 		badWindows: map[string]string{},
 		readySeen:  map[string]int64{},

@@ -69,6 +69,9 @@ func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[
 					hasConstraint(tg.Constraints, structs.ConstraintDistinctHosts) ||
 					hasStaticPort(tg),
 			}
+			if scheduler.AsksForDevices(tg) {
+				u.Devices = tg
+			}
 			u.Datacenters = job.Datacenters
 			u.Spread = datacenterSpread(snap, job, tg)
 			u.PreferredDatacenters = preferredDatacenters(job, tg)

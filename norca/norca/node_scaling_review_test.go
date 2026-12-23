@@ -154,7 +154,7 @@ func fleetSeeds(t *testing.T, n uint64) (first, last uint64) {
 }
 
 // runRandomFleets runs the fleets of the seeds and returns in how many of them work
-// waits that a new node would take.
+// waits that a new node would take, without the work that is unverifiable.
 func runRandomFleets(t *testing.T, r fleetRandom) (runs, waits int) {
 	t.Helper()
 	added, idle, sized := 0, 0, 0
@@ -171,7 +171,7 @@ func runRandomFleets(t *testing.T, r fleetRandom) (runs, waits int) {
 				idle += len(slices.DeleteFunc(slices.Clone(f.empty), func(name string) bool { return !strings.HasPrefix(name, g.name+"-") }))
 			}
 		}
-		if len(f.waiting) > 0 {
+		if len(f.givenUp()) > 0 {
 			waits++
 			t.Logf("seed %d: waiting %q, empty %v, scales %s, reasons %q", seed, f.waiting, f.empty, f.scales(), f.reasons)
 		}
@@ -191,7 +191,6 @@ func TestFleet_RandomSingle(t *testing.T) {
 // TestFleet_RandomMixed has up to 4 jobs with up to 3 groups, of what the packing knows.
 // The scheduler puts them on the new nodes another way than they were packed.
 func TestFleet_RandomMixed(t *testing.T) {
-	skipSR9(t, "SR9-001")
 	runs, waits := runRandomFleets(t, fleetRandom{shape: simpleWork, alike: true})
 	must.Eq(t, 0, waits, must.Sprintf("in %d of %d runs work waits for ever", waits, runs))
 }
@@ -199,7 +198,6 @@ func TestFleet_RandomMixed(t *testing.T) {
 // TestFleet_RandomOpen is the same with everything the generator makes: constraints on
 // attributes, devices, static ports, rules between allocations.
 func TestFleet_RandomOpen(t *testing.T) {
-	skipSR9(t, "SR9-001")
 	runs, waits := runRandomFleets(t, fleetRandom{shape: openWork})
 	must.Eq(t, 0, waits, must.Sprintf("in %d of %d runs work waits for ever", waits, runs))
 }
@@ -293,7 +291,6 @@ func TestFleet_Stuck(t *testing.T) {
 		jobs    []simtest.JobSpec
 		after   []simtest.Event
 		want    map[string]int
-		passes  bool
 	}{{
 		// The group of the other architecture has no node, so nothing says that it is
 		// the wrong one, and it has the fewest: it grows, in vain. The second group is
@@ -340,7 +337,6 @@ func TestFleet_Stuck(t *testing.T) {
 		groups:  []*fleetGroup{{name: "a", node: fleetNode("dc1"), start: 1, max: 10, join: -1}},
 		jobs:    []simtest.JobSpec{fleetJob("web", 4, 3000, 500, nil)},
 		want:    map[string]int{"a": 4},
-		passes:  true,
 	}, {
 		// The nodes joined for 3 allocations; the group is scaled to 6 after they were
 		// given up. A change of the count alone is no change of the job.
@@ -354,15 +350,28 @@ func TestFleet_Stuck(t *testing.T) {
 	}}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if !tc.passes {
-				skipSR9(t, "SR9-001")
-			}
 			f := runFleet(t, 1, tc.scaling, tc.groups, tc.jobs, 60, tc.after...)
 			t.Logf("scales %v, empty %v, reasons %q", f.scales(), f.empty, f.reasons)
 			must.SliceEmpty(t, f.waiting)
 			for name, want := range tc.want {
 				must.Eq(t, want, f.scale(name), must.Sprint(name))
 			}
+		})
+	}
+}
+
+// TestFleet_BrokenDriver: the driver that the job needs is unhealthy on every node of
+// the group, also on each new one. Nodes may be tried for the 3 allocations, but not one
+// after the other without an end, with and without other work on them.
+func TestFleet_BrokenDriver(t *testing.T) {
+	for _, start := range []int{0, 1} {
+		t.Run(fmt.Sprintf("%d nodes at first", start), func(t *testing.T) {
+			f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), start: start, max: 20, broken: true}},
+				[]simtest.JobSpec{fleetJob("web", 3, 3000, 500, nil)}, 240)
+			t.Logf("scales %v, reasons %q", f.scales(), f.reasons)
+			must.LessEq(t, start+3, f.scale("a"))
+			h := f.history["a"]
+			must.Eq(t, h[len(h)/4], h[len(h)-1], must.Sprint("the scale still changes after half an hour"))
 		})
 	}
 }

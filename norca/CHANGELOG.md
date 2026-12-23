@@ -226,6 +226,10 @@ BUG FIXES:
 
 * scheduler: A port that is added to `reserved_ports` of a client while an allocation has it no longer stops other work on the node. Before, a change of any other job there that is made in place, such as its `restart` block, stopped the allocation of a `system` job without a replacement, and a `service` job stayed on its earlier version. The same held for two running allocations with one port, one core or one device. New allocations still get none of them.
 
+* autoscaler: Blocked work that needs several node groups, or more nodes than one, gets them. When the nodes that a node group was raised for joined and the work was still blocked two minutes later, no group was grown for it until its job changed: also when other work had taken the nodes, when a second group had nodes it can run on, when a part of it was placed, or when the maximum of the group was raised. Now only the group whose new nodes stay without work is given up for it. The next group is tried with one node first, and a higher `max` of the group or `max_nodes` of the pool tries it again. What was given up is kept in the status of the node group (`raisedFor`), so a new leader does not add the same nodes again.
+
+* autoscaler: Blocked work that asks for devices gets as many nodes as its devices need. The devices of a node were not counted, so for allocations that each take the only GPU of a node one node was added for several of them.
+
 * autoscaler: A blocked `sysbatch` job no longer asks for more nodes, as a `system` job does not: a new node gets an allocation of its own, and the full nodes stay full. It does not count in the `norca.cluster.blocked_*` metrics any more.
 
 * scheduler: A system or sysbatch job that a required `separate` or `colocate` rule keeps off a node waits for that node: it is placed there when the neighbour has gone or has come. Until then the node counts as a failed placement, with the rule as the reason. So `norca job run` ends with exit code 2, as for a node without room. Before, the node was left out as if a constraint refused it, and the job was not tried again.
