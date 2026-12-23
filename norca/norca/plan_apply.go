@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 
@@ -869,6 +870,9 @@ func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID stri
 	}
 	var usingNode, existingAlloc []*structs.Allocation
 	for _, alloc := range nodeAllocs {
+		if alloc.ServerTerminalStatus() && runsIn(updates, alloc.ID) {
+			return false, "the allocation to update is to stop", nil
+		}
 		if alloc.ClientTerminalStatus() {
 			continue
 		}
@@ -924,6 +928,11 @@ func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID stri
 	// (Norca) Volumes are between jobs too
 	fit, reason = scheduler.CheckCSIVolumes(snap, plan, node)
 	return fit, reason, nil
+}
+
+// runsIn returns whether the allocation is one of a plan that goes on (Norca).
+func runsIn(allocs []*structs.Allocation, id string) bool {
+	return slices.ContainsFunc(allocs, func(a *structs.Allocation) bool { return a.ID == id && !a.ServerTerminalStatus() })
 }
 
 // withoutEnded returns the allocations of a plan for one node without those

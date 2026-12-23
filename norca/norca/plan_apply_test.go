@@ -1276,7 +1276,7 @@ func TestPlanApply_EvalNodePlan_Stopping(t *testing.T) {
 }
 
 // TestPlanApply_EvalNodePlan_UpdateStopping: an update of an allocation that was
-// stopped since the plan was made is no update of something that runs: it is checked.
+// stopped since the plan was made does not let it run again, wherever its node is.
 func TestPlanApply_EvalNodePlan_UpdateStopping(t *testing.T) {
 	ci.Parallel(t)
 	node := mock.Node()
@@ -1296,7 +1296,7 @@ func TestPlanApply_EvalNodePlan_UpdateStopping(t *testing.T) {
 	fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
 	must.NoError(t, err)
 	must.False(t, fit)
-	must.Eq(t, "node is not eligible", reason)
+	must.Eq(t, "the allocation to update is to stop", reason)
 }
 
 func TestPlanApply_EvalNodePlan_NodeDown_EvictOnly(t *testing.T) {

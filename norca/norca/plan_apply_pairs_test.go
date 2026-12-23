@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"math/rand"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -26,15 +25,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest/check"
 )
-
-// skipSR7b skips a test that shows an open finding of the scheduler review.
-// NORCA_REVIEW_RED=1 runs it, to see it fail.
-func skipSR7b(t *testing.T, finding string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding " + finding)
-	}
-}
 
 // pairWorld is a state in which the plans of evaluations that ran on the same
 // snapshot reach the plan applier one after the other.
@@ -355,7 +345,6 @@ func TestPlanApply_NodeChangedSinceTheSnapshot(t *testing.T) {
 // must not make it run again.
 func TestPlanApply_UpdateOfAnEvictedAllocation(t *testing.T) {
 	ci.Parallel(t)
-	skipSR7b(t, "SR7-107")
 	w := newPairWorld(t)
 	low := w.job("low", nil)
 	must.Eq(t, 1, w.apply(w.plan(w.snapshot(), w.eval(low))))
@@ -381,7 +370,7 @@ func TestPlanApply_UpdateOfAnEvictedAllocation(t *testing.T) {
 	evicted.PreemptedByAllocation = uuid.Generate()
 	must.NoError(t, w.state.UpsertAllocs(structs.MsgTypeTestSetup, w.next(), []*structs.Allocation{evicted}))
 
-	w.apply(plan)
+	must.Eq(t, 0, w.apply(plan))
 	now, err := w.state.AllocByID(nil, old.ID)
 	must.NoError(t, err)
 	must.Eq(t, structs.AllocDesiredStatusEvict, now.DesiredStatus)
