@@ -1,0 +1,695 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norca
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	log "github.com/hashicorp/go-hclog"
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
+	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
+	"github.com/bacanoo-io/norca/norca/norca/state"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler/simtest"
+	"github.com/bacanoo-io/norca/norca/scheduler/simtest/check"
+)
+
+// A fleet is node scaling as a whole on the simulation of the schedulers: the
+// real blocked evaluations, the real demand, the real autoscaler with its loop,
+// and the real schedulers on the nodes that it asks for. Only the operator of the
+// node groups is written here, after its documentation: it makes the machines
+// that are missing, which join some time later, and drains and deletes the ones
+// that are too many, the one with the fewest allocations first. It does not look
+// whether the work of a node that goes finds another place.
+//
+// The time runs in ticks of 30 seconds. The autoscaler looks at the start of a tick,
+// the operator, the clients and the schedulers work in the middle of it.
+
+const (
+	fleetStart simtest.Kind = "fleet-start"
+	fleetTick  simtest.Kind = "fleet-tick"
+	fleetSet   simtest.Kind = "fleet-set"
+	fleetEnd   simtest.Kind = "fleet-end"
+
+	fleetInterval = 30 * time.Second
+)
+
+// fleetGroup is a node group.
+type fleetGroup struct {
+	name string
+	// node is what a node of the group is; it gets a name and the group.
+	node simtest.NodeSpec
+	// start is how many nodes it has at first.
+	start, min, max int
+	// spec has further fields of the spec of the object.
+	spec map[string]any
+	// join is how many ticks a machine takes to join, 3 when it is 0.
+	join int
+	// noCapacity says that the provider makes no machine for it.
+	noCapacity bool
+	// silent says that the operator does not get to the group.
+	silent bool
+	// noDisk says that the provider does not report the disk of a machine.
+	noDisk bool
+}
+
+// fleet is the state of the operator, and what the run found.
+type fleet struct {
+	groups  []*fleetGroup
+	scaling *autoscaler.NodeScalingConfig
+
+	// mu is held by what the autoscaler calls, and by the events of the run.
+	mu      sync.Mutex
+	sim     *simtest.Sim
+	scaler  *autoscaler.Autoscaler
+	began   time.Time
+	ticks   int
+	made    int
+	nodes   map[string][]string // the names of the nodes by group
+	joining map[string][]int    // the ticks at which machines join
+	leaving map[string]string   // the node that goes, by group
+	gauges  []map[string]float64
+
+	// history is spec.replicas of a group after each tick.
+	history map[string][]int64
+	// limits are the ticks at which a scale was out of its limits.
+	limits []string
+	// reasons are the reasons of the events that say why work is not helped.
+	reasons []string
+	// decisions are the reasons of the changes of a scale.
+	decisions []string
+	// waiting is the work that has no place at the end though a new node of a
+	// group below its maximum would take it, and unhelped the rest without one.
+	waiting, unhelped []string
+	// empty are the nodes with no allocation of a service or batch job.
+	empty []string
+	// sizes are the allocations whose size in the demand is not the one that the
+	// scheduler counts, and sized is how many were compared.
+	sizes []string
+	sized int
+}
+
+// fleetApplier stops the autoscaler when the run ends, however it ends.
+type fleetApplier struct {
+	simtest.Applier
+	f *fleet
+}
+
+func (a fleetApplier) Close() {
+	a.f.stop()
+	a.Applier.Close()
+}
+
+func (f *fleet) stop() {
+	if f.scaler != nil {
+		f.scaler.Stop()
+		f.scaler = nil
+	}
+}
+
+// runFleet registers the jobs on the nodes of the groups, and lets the ticks pass.
+// The events after come after them.
+func runFleet(t *testing.T, seed uint64, scaling *autoscaler.NodeScalingConfig, groups []*fleetGroup,
+	jobs []simtest.JobSpec, ticks int, after ...simtest.Event) *fleet {
+
+	t.Helper()
+	f := &fleet{groups: groups, scaling: scaling, nodes: map[string][]string{}, joining: map[string][]int{},
+		leaving: map[string]string{}, history: map[string][]int64{}}
+	cfg := simtest.Config{Known: simtest.OpenFindings(), Handlers: map[simtest.Kind]simtest.Handler{
+		fleetStart: f.start,
+		fleetTick:  f.tick,
+		fleetSet:   f.set,
+		fleetEnd:   f.end,
+	}}
+	s := simtest.Scenario{Seed: seed}
+	s.Events = append(s.Events, simtest.Event{Kind: fleetStart})
+	for i := range jobs {
+		s.Events = append(s.Events, simtest.Event{Kind: simtest.JobRegister, Job: &jobs[i]})
+	}
+	s.Events = append(s.Events, fleetTicks(ticks)...)
+	s.Events = append(s.Events, after...)
+	s.Events = append(s.Events, simtest.Event{Kind: fleetEnd})
+
+	r := simtest.NewRunner(t, cfg, func() simtest.Applier { return fleetApplier{newSimApplier(), f} })
+	for _, v := range r.Run(s).Violations {
+		t.Errorf("seed %d: %s", seed, v)
+	}
+	must.SliceEmpty(t, f.limits, must.Sprintf("seed %d", seed))
+	must.SliceEmpty(t, f.sizes, must.Sprintf("seed %d", seed))
+	return f
+}
+
+func fleetTicks(n int) []simtest.Event {
+	var out []simtest.Event
+	for range n {
+		out = append(out, simtest.Event{Kind: fleetTick}, simtest.Event{Kind: simtest.Clients, Share: 100})
+	}
+	return out
+}
+
+// setMax changes the maximum of a group.
+func setMax(group string, n int) simtest.Event {
+	return simtest.Event{Kind: fleetSet, Name: group, Count: n}
+}
+
+func (f *fleet) start(s *simtest.Sim, _ simtest.Event) error {
+	f.sim, f.began = s, time.Now()
+	for _, kind := range builtinNodeScalingKinds() {
+		if err := s.State.UpsertObjectKind(structs.MsgTypeTestSetup, s.Next(), kind); err != nil {
+			return err
+		}
+	}
+	for _, g := range f.groups {
+		spec := map[string]any{
+			"pool": g.node.Pool, "datacenter": g.node.DC, "node_class": g.node.Class, "provider": "lab",
+			"enforce": true, "engine": "builtin", "enabled": true,
+			"replicas": float64(g.start), "min": float64(g.min), "max": float64(g.max),
+		}
+		maps.Copy(spec, g.spec)
+		obj := &structs.CustomObject{
+			ID: simtest.ID("group", g.name), Group: structs.NodeScalingGroup, Kind: structs.NodeGroupKind, Name: g.name,
+			Generation: 1, Spec: spec, Status: map[string]any{},
+		}
+		if err := s.State.UpsertCustomObject(structs.MsgTypeTestSetup, s.Next(), obj, 0); err != nil {
+			return err
+		}
+		for range g.start {
+			if err := f.add(g); err != nil {
+				return err
+			}
+		}
+		if err := f.report(g); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *fleet) startScaler() {
+	cfg := autoscaler.DefaultConfig()
+	cfg.Enabled, cfg.NodeScaling = true, f.scaling
+	f.scaler = autoscaler.New(log.NewNullLogger(), cfg, &autoscaler.Deps{
+		State:        func() *state.StateStore { return f.sim.State },
+		ObjectScaler: fleetScaler{f},
+		PublishEvent: func(typ string, ev *structs.ScalingDecisionEvent) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if typ == structs.TypeScalingDecision {
+				f.decisions = append(f.decisions, fmt.Sprintf("tick %d: %s", f.ticks, ev.Reason))
+			} else {
+				f.reasons = append(f.reasons, typ+": "+ev.Reason)
+			}
+		},
+		BlockedDemand: func() map[[2]string][]autoscaler.Unplaced {
+			snap, err := f.sim.State.Snapshot()
+			if err != nil {
+				return nil
+			}
+			out := map[[2]string][]autoscaler.Unplaced{}
+			for k, d := range collectBlocked(snap, blockedEvals(snap)) {
+				out[k] = d.unplaced
+			}
+			return out
+		},
+		GaugeHistory: f.gauge,
+	})
+	f.scaler.SetLeader(true)
+}
+
+// blockedEvals returns the evaluations that BlockedEvals.Evals returns.
+func blockedEvals(snap *state.StateSnapshot) []*structs.Evaluation {
+	iter, err := snap.Evals(nil, state.SortDefault)
+	if err != nil {
+		return nil
+	}
+	var out []*structs.Evaluation
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		e := raw.(*structs.Evaluation)
+		if e.Status == structs.EvalStatusBlocked && e.Type != structs.JobTypeSystem && e.Type != structs.JobTypeSysBatch {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func gaugeKey(metric string, labels map[string]string) string {
+	return metric + "|" + labels["group"] + "|" + labels["dc"] + "|" + labels["pool"] + "|" + labels["class"]
+}
+
+// sample keeps the gauges of now. The metrics store has a point each 30 seconds, and
+// the autoscaler reads the mean of the last two minutes.
+func (f *fleet) sample() error {
+	snap, err := f.sim.State.Snapshot()
+	if err != nil {
+		return err
+	}
+	cluster, groups, err := (&Server{}).sampleCapacity(snap, &metricsstore.LiveUsage{})
+	if err != nil {
+		return err
+	}
+	point := map[string]float64{}
+	share := func(part, whole float64) float64 {
+		if whole <= 0 {
+			return 0
+		}
+		return part / whole * 100
+	}
+	for key, c := range cluster {
+		labels := map[string]string{"dc": key[0], "pool": key[1], "class": key[2]}
+		point[gaugeKey(metricsstore.MetricClusterNodesReady, labels)] = float64(c.ready)
+		point[gaugeKey(metricsstore.MetricClusterCPUAllocated, labels)] = share(c.allocCPU, c.cpu)
+		point[gaugeKey(metricsstore.MetricClusterMemoryAllocated, labels)] = share(c.allocMemory, c.memory)
+	}
+	for name, c := range groups {
+		labels := map[string]string{"group": name}
+		point[gaugeKey(metricsstore.MetricNodeGroupNodesReady, labels)] = float64(c.ready)
+		point[gaugeKey(metricsstore.MetricNodeGroupCPUAllocated, labels)] = share(c.allocCPU, c.cpu)
+		point[gaugeKey(metricsstore.MetricNodeGroupMemoryAllocated, labels)] = share(c.allocMemory, c.memory)
+	}
+	for _, g := range emptyGroupGauges(snap, cluster) {
+		point[gaugeKey(g.Metric, g.Labels)] = g.Value
+	}
+	f.gauges = append(f.gauges, point)
+	if len(f.gauges) > 4 {
+		f.gauges = f.gauges[1:]
+	}
+	return nil
+}
+
+func (f *fleet) gauge(metric string, labels map[string]string, _, _ time.Time) (float64, float64, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var sum, most float64
+	n := 0
+	for _, point := range f.gauges {
+		if v, ok := point[gaugeKey(metric, labels)]; ok {
+			sum, most, n = sum+v, max(most, v), n+1
+		}
+	}
+	if n == 0 {
+		return 0, 0, 0, nil
+	}
+	return sum / float64(n), most, n, nil
+}
+
+// add lets a machine of the group join.
+func (f *fleet) add(g *fleetGroup) error {
+	f.made++
+	spec := g.node
+	spec.Name = fmt.Sprintf("%s-%d", g.name, f.made)
+	spec.Meta = map[string]string{structs.NodeMetaNodeGroup: g.name}
+	maps.Copy(spec.Meta, g.node.Meta)
+	n := spec.Build()
+	n.StatusUpdatedAt = time.Now().Unix()
+	if err := f.sim.State.UpsertNode(structs.NodeRegisterRequestType, f.sim.Next(), n); err != nil {
+		return err
+	}
+	f.nodes[g.name] = append(f.nodes[g.name], spec.Name)
+	f.sim.NodeEvals(n)
+	return nil
+}
+
+func (f *fleet) object(name string) (*structs.CustomObject, error) {
+	obj, err := f.sim.State.CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", name)
+	if err == nil && obj == nil {
+		err = fmt.Errorf("no node group %s", name)
+	}
+	return obj, err
+}
+
+func (f *fleet) scale(name string) int {
+	obj, err := f.object(name)
+	if err != nil {
+		return 0
+	}
+	n, _ := obj.Spec["replicas"].(float64)
+	return int(n)
+}
+
+// report writes the status of the group, as the operator does.
+func (f *fleet) report(g *fleetGroup) error {
+	old, err := f.object(g.name)
+	if err != nil {
+		return err
+	}
+	obj := old.Copy()
+	if obj.Status == nil {
+		obj.Status = map[string]any{}
+	}
+	obj.Status["replicas"] = float64(len(f.nodes[g.name]))
+	obj.Status["joining"] = float64(len(f.joining[g.name]))
+	obj.Status["observedGeneration"] = float64(obj.Generation)
+	n := g.node
+	allocatable := map[string]any{"cpu": float64(n.CPU - n.ReservedCPU), "memory": float64(n.MemoryMB - n.ReservedMemoryMB)}
+	if !g.noDisk {
+		allocatable["disk"] = float64(n.DiskMB - n.ReservedDiskMB)
+	}
+	obj.Status["allocatable"] = allocatable
+	provisioned := map[string]any{"type": "Provisioned", "status": "True", "reason": "Requested"}
+	if g.noCapacity {
+		provisioned = map[string]any{"type": "Provisioned", "status": "False", "reason": "NoCapacity", "message": "no machine is left"}
+	}
+	obj.Status["conditions"] = []any{provisioned}
+	return f.sim.State.UpsertCustomObject(structs.MsgTypeTestSetup, f.sim.Next(), obj, old.ModifyIndex)
+}
+
+func (f *fleet) tick(s *simtest.Sim, _ simtest.Event) error {
+	if f.scaler == nil {
+		if err := f.sample(); err != nil {
+			return err
+		}
+		f.began = time.Now()
+		f.startScaler()
+	}
+	// The events since the last tick are done: the autoscaler may see what they wrote.
+	f.mu.Lock()
+	f.mu.Unlock() //nolint:staticcheck // the pair orders the memory, it guards nothing
+	time.Sleep(time.Until(f.began.Add(time.Duration(f.ticks)*fleetInterval + fleetInterval/2)))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ticks++
+	for _, g := range f.groups {
+		if err := f.operate(g); err != nil {
+			return err
+		}
+	}
+	return f.sample()
+}
+
+func (f *fleet) operate(g *fleetGroup) error {
+	want := f.scale(g.name)
+	f.history[g.name] = append(f.history[g.name], int64(want))
+	if want < g.min || want > g.max {
+		f.limits = append(f.limits, fmt.Sprintf("tick %d: %s has a scale of %d, allowed are %d to %d", f.ticks, g.name, want, g.min, g.max))
+	}
+	if g.silent {
+		return nil
+	}
+	left := f.joining[g.name][:0]
+	for _, at := range f.joining[g.name] {
+		if at > f.ticks {
+			left = append(left, at)
+			continue
+		}
+		if err := f.add(g); err != nil {
+			return err
+		}
+	}
+	f.joining[g.name] = left
+	if !g.noCapacity {
+		for len(f.nodes[g.name])+len(f.joining[g.name]) < want {
+			join := g.join
+			if join == 0 {
+				join = 3
+			}
+			f.joining[g.name] = append(f.joining[g.name], f.ticks+join)
+		}
+	}
+	if err := f.remove(g, want); err != nil {
+		return err
+	}
+	return f.report(g)
+}
+
+// remove takes a node that is too many out of service, and deletes it when it is
+// empty.
+func (f *fleet) remove(g *fleetGroup, want int) error {
+	s := f.sim
+	c := s.Cluster()
+	busy := map[string]int{}
+	for _, a := range c.Allocs {
+		if check.Live(a) || !a.ClientTerminalStatus() {
+			busy[a.NodeID]++
+		}
+	}
+	if name := f.leaving[g.name]; name != "" {
+		n := s.Node(name)
+		// The scale was raised again: the node stays, and its drain ends.
+		if len(f.nodes[g.name])+len(f.joining[g.name]) <= want {
+			delete(f.leaving, g.name)
+			if err := s.State.UpdateNodeDrain(structs.NodeUpdateDrainRequestType, s.Next(), n.ID, nil, true, time.Now().Unix(), nil, nil, ""); err != nil {
+				return err
+			}
+			s.NodeEvals(s.Node(name))
+			return nil
+		}
+		if busy[n.ID] > 0 {
+			return nil
+		}
+		if err := s.State.DeleteNode(structs.NodeDeregisterRequestType, s.Next(), []string{n.ID}); err != nil {
+			return err
+		}
+		f.nodes[g.name] = slices.DeleteFunc(f.nodes[g.name], func(other string) bool { return other == name })
+		delete(f.leaving, g.name)
+		return nil
+	}
+	if len(f.nodes[g.name])+len(f.joining[g.name]) <= want {
+		return nil
+	}
+	if n := len(f.joining[g.name]); n > 0 {
+		f.joining[g.name] = f.joining[g.name][:n-1]
+		return nil
+	}
+	name := slices.MinFunc(f.nodes[g.name], func(a, b string) int { return busy[s.Node(a).ID] - busy[s.Node(b).ID] })
+	f.leaving[g.name] = name
+	n := s.Node(name)
+	drain := &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: -1}, StartedAt: time.Now()}
+	if err := s.State.UpdateNodeDrain(structs.NodeUpdateDrainRequestType, s.Next(), n.ID, drain, false, time.Now().Unix(), nil, nil, ""); err != nil {
+		return err
+	}
+	marks := map[string]*structs.DesiredTransition{}
+	jobs := map[string]*structs.Job{}
+	for _, a := range c.Allocs {
+		if a.NodeID == n.ID && check.Live(a) {
+			marks[a.ID] = &structs.DesiredTransition{Migrate: pointer.Of(true)}
+			jobs[a.JobID] = a.Job
+		}
+	}
+	if len(marks) == 0 {
+		return nil
+	}
+	if err := s.State.UpdateAllocsDesiredTransitions(structs.AllocUpdateDesiredTransitionRequestType, s.Next(), marks, nil); err != nil {
+		return err
+	}
+	for _, id := range slices.Sorted(maps.Keys(jobs)) {
+		s.Enqueue(s.NewEval(jobs[id], structs.EvalTriggerNodeDrain))
+	}
+	return nil
+}
+
+// set changes the maximum of a group, as a person does.
+func (f *fleet) set(s *simtest.Sim, e simtest.Event) error {
+	old, err := f.object(e.Name)
+	if err != nil {
+		return err
+	}
+	obj := old.Copy()
+	obj.Spec["max"] = float64(e.Count)
+	obj.Generation++
+	for _, g := range f.groups {
+		if g.name == e.Name {
+			g.max = e.Count
+		}
+	}
+	return s.State.UpsertCustomObject(structs.MsgTypeTestSetup, s.Next(), obj, old.ModifyIndex)
+}
+
+// end stops the autoscaler, and says what has no place and which nodes have no work.
+// Whether a node would take the work is asked of the checker, which shares no code
+// with the scheduler.
+func (f *fleet) end(s *simtest.Sim, _ simtest.Event) error {
+	f.stop()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := s.Cluster()
+	busy := map[string]bool{}
+	for _, a := range c.Allocs {
+		if check.Live(a) && (a.Job.Type == structs.JobTypeService || a.Job.Type == structs.JobTypeBatch) {
+			busy[a.NodeID] = true
+		}
+	}
+	for _, g := range f.groups {
+		for _, name := range f.nodes[g.name] {
+			if n := s.Node(name); n != nil && !busy[n.ID] {
+				f.empty = append(f.empty, name)
+			}
+		}
+	}
+	if err := f.compareSizes(c); err != nil {
+		return err
+	}
+	for _, job := range c.Jobs {
+		if job.Stop || job.Type != structs.JobTypeService && job.Type != structs.JobTypeBatch {
+			continue
+		}
+		for _, tg := range job.TaskGroups {
+			missing := tg.Count - len(c.LiveOf(job.Namespace, job.ID, tg.Name))
+			if missing <= 0 {
+				continue
+			}
+			what := fmt.Sprintf("%d of %s/%s", missing, job.ID, tg.Name)
+			var takers []string
+			for _, g := range f.groups {
+				if f.scale(g.name) < g.max && f.wouldTake(g, job, tg.Name) {
+					takers = append(takers, g.name)
+				}
+			}
+			if len(takers) > 0 {
+				f.waiting = append(f.waiting, what+" though a node of "+strings.Join(takers, ", ")+" would take it")
+			} else {
+				f.unhelped = append(f.unhelped, what)
+			}
+		}
+	}
+	return nil
+}
+
+// compareSizes compares what the demand counts for an allocation of a group with what
+// the allocations of the group take of a node: the sum over the phases of the tasks.
+func (f *fleet) compareSizes(c *check.Cluster) error {
+	snap, err := f.sim.State.Snapshot()
+	if err != nil {
+		return err
+	}
+	for _, a := range c.Allocs {
+		n := c.Nodes[a.NodeID]
+		if !check.Live(a) || n == nil {
+			continue
+		}
+		demand := collectBlocked(snap, []*structs.Evaluation{{
+			Namespace: a.Namespace, JobID: a.JobID,
+			FailedTGAllocs: map[string]*structs.AllocMetric{a.TaskGroup: {NodesAvailable: map[string]int{n.Datacenter: 1}}},
+		}})
+		pool := a.Job.NodePool
+		if pool == "" {
+			pool = structs.NodePoolDefault
+		}
+		d := demand[[2]string{n.Datacenter, pool}]
+		if d == nil || len(d.unplaced) != 1 {
+			return fmt.Errorf("no demand for %s", a.Name)
+		}
+		u, r := d.unplaced[0], a.ComparableResources()
+		core := float64(n.NodeResources.Cpu.CpuShares) / float64(n.NodeResources.Cpu.TotalCpuCores)
+		want := []float64{float64(r.Flattened.Cpu.CpuShares), float64(len(r.Flattened.Cpu.ReservedCores)), float64(r.Flattened.Memory.MemoryMB), float64(r.Shared.DiskMB)}
+		got := []float64{u.CPU + float64(u.Cores)*core, float64(u.Cores), u.Memory, u.Disk}
+		f.sized++
+		if !slices.Equal(want, got) {
+			f.sizes = append(f.sizes, fmt.Sprintf("%s: MHz, cores, MB, disk are %v in the scheduler and %v in the demand", a.Name, want, got))
+		}
+	}
+	return nil
+}
+
+// wouldTake reports whether a new node of the group would take an allocation.
+func (f *fleet) wouldTake(g *fleetGroup, job *structs.Job, group string) bool {
+	if job.NodePool == structs.NodePoolAll && g.spec["spill"] != true {
+		return false
+	}
+	spec := g.node
+	spec.Name = "new"
+	n := spec.Build()
+	c := f.sim.Cluster()
+	c.Nodes[n.ID] = n
+	return slices.Contains(c.Fits(job, group), "new")
+}
+
+// moves returns how often the scale of the group went up, and how often down.
+func (f *fleet) moves(group string) (raises, lowers int) {
+	h := f.history[group]
+	for i := 1; i < len(h); i++ {
+		switch {
+		case h[i] > h[i-1]:
+			raises++
+		case h[i] < h[i-1]:
+			lowers++
+		}
+	}
+	return raises, lowers
+}
+
+// scales returns the scale of each group at the ticks at which it changed.
+func (f *fleet) scales() string {
+	var out []string
+	for _, g := range f.groups {
+		line, last := g.name+":", int64(-1)
+		for i, n := range f.history[g.name] {
+			if n != last {
+				line, last = fmt.Sprintf("%s %d@%d", line, n, i+1), n
+			}
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, ", ")
+}
+
+// fleetScaler writes the objects as the endpoints do.
+type fleetScaler struct{ f *fleet }
+
+func (w fleetScaler) ScaleObject(args *structs.CustomObjectScaleRequest) (*structs.CustomObjectScaleResponse, error) {
+	s := w.f.sim
+	w.f.mu.Lock()
+	defer w.f.mu.Unlock()
+	old, err := w.f.object(args.Name)
+	if err != nil {
+		return nil, err
+	}
+	if args.CAS != nil && *args.CAS != old.ModifyIndex {
+		return nil, errors.New("cas: object was changed")
+	}
+	obj := old.Copy()
+	previous := w.f.scale(args.Name)
+	obj.Spec["replicas"] = float64(args.Replicas)
+	obj.Generation++
+	if err := s.State.UpsertCustomObject(structs.MsgTypeTestSetup, s.Next(), obj, old.ModifyIndex); err != nil {
+		return nil, err
+	}
+	meta := map[string]string{
+		structs.ObjectEventMetaCount:         strconv.FormatInt(args.Replicas, 10),
+		structs.ObjectEventMetaPreviousCount: strconv.Itoa(previous),
+	}
+	maps.Copy(meta, args.Meta)
+	return &structs.CustomObjectScaleResponse{}, w.events(args.Name, &structs.ObjectEvent{Reason: structs.ObjectScaleReason, Message: args.Message, Meta: meta})
+}
+
+func (w fleetScaler) events(name string, events ...*structs.ObjectEvent) error {
+	obj, err := w.f.object(name)
+	if err != nil {
+		return err
+	}
+	return w.f.sim.State.AppendObjectEvents(structs.MsgTypeTestSetup, w.f.sim.Next(), &structs.CustomObjectEventsStateRequest{
+		Group: obj.Group, Kind: obj.Kind, Name: obj.Name, ObjectID: obj.ID, Events: events, Time: time.Now().UnixNano(),
+	})
+}
+
+func (w fleetScaler) RecordObjectEvents(args *structs.CustomObjectEventsRequest) error {
+	w.f.mu.Lock()
+	defer w.f.mu.Unlock()
+	return w.events(args.Name, args.Events...)
+}
+
+func (w fleetScaler) UpdateObjectStatus(args *structs.CustomObjectStatusRequest) error {
+	w.f.mu.Lock()
+	defer w.f.mu.Unlock()
+	old, err := w.f.object(args.Name)
+	if err != nil {
+		return err
+	}
+	if args.CAS != nil && *args.CAS != old.ModifyIndex {
+		return errors.New("cas: object was changed")
+	}
+	obj := old.Copy()
+	obj.Status = structs.CopyObjectMap(args.Status)
+	return w.f.sim.State.UpsertCustomObject(structs.MsgTypeTestSetup, w.f.sim.Next(), obj, old.ModifyIndex)
+}
