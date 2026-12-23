@@ -97,6 +97,9 @@ type State interface {
 	// EvalByID is used to lookup an evaluation by ID
 	EvalByID(ws memdb.WatchSet, id string) (*structs.Evaluation, error)
 
+	// EvalsByJob returns the evaluations of a job (Norca)
+	EvalsByJob(ws memdb.WatchSet, namespace, jobID string) ([]*structs.Evaluation, error)
+
 	// NodeByID is used to lookup a node by ID
 	NodeByID(ws memdb.WatchSet, nodeID string) (*structs.Node, error)
 

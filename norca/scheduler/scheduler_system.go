@@ -62,7 +62,7 @@ type SystemScheduler struct {
 	// updateWait is after which time an update may be made that max_parallel leaves
 	// for a later evaluation, 0 for none.
 	updateWait time.Duration
-	nextEval    *structs.Evaluation
+	nextEval   *structs.Evaluation
 
 	// followUpEvals wait for the end of max_client_disconnect of the
 	// allocations that become unknown (Norca).
@@ -145,8 +145,13 @@ func (s *SystemScheduler) Process(eval *structs.Evaluation) (err error) {
 			// (Norca) An evaluation that came forward and ran out of tries
 			// leaves work to do, and no blocked evaluation waits for it.
 			// Another one goes on after a while; each needs progress of its
-			// own to make the next one, so they come to an end.
-			if progressed && s.nextEval == nil {
+			// own to make the next one, so they come to an end. Without
+			// progress the updates that max_parallel holds back still go on.
+			if !progressed {
+				if err := s.continueUpdate(); err != nil {
+					return err
+				}
+			} else if s.nextEval == nil {
 				s.nextEval = s.eval.CreateFailedFollowUpEval(outOfTriesWait)
 				if err := s.planner.CreateEval(s.nextEval); err != nil {
 					s.logger.Error("failed to make next eval after the last try", "error", err)
@@ -222,18 +227,7 @@ func (s *SystemScheduler) process() (bool, error) {
 	// If the plan is a no-op, we can bail. If AnnotatePlan is set submit the plan
 	// anyways to get the annotations.
 	if s.plan.IsNoOp() && !s.eval.AnnotatePlan {
-		return true, nil
-	}
-
-	// If the limit of placements was reached we need to create an evaluation
-	// to pickup from here after the stagger period.
-	if s.updateWait > 0 && s.nextEval == nil {
-		s.nextEval = s.eval.NextRollingEval(s.updateWait)
-		if err := s.planner.CreateEval(s.nextEval); err != nil {
-			s.logger.Error("failed to make next eval for rolling update", "error", err)
-			return false, err
-		}
-		s.logger.Debug("rolling update limit reached, next eval created", "next_eval_id", s.nextEval.ID)
+		return true, s.continueUpdate()
 	}
 
 	for _, eval := range s.followUpEvals {
@@ -275,7 +269,7 @@ func (s *SystemScheduler) process() (bool, error) {
 	}
 
 	// Success!
-	return true, nil
+	return true, s.continueUpdate()
 }
 
 // setJob updates the stack with the given job and job's node pool scheduler
@@ -320,6 +314,7 @@ func (s *SystemScheduler) computeJobAllocs() error {
 	// (Norca) The evaluation that waits for the end of max_client_disconnect
 	// finds it over, also on a server whose clock is behind.
 	now := time.Now()
+	limits := newUpdateLimits(s.job, allocs, now)
 	if s.eval.WaitUntil.After(now) {
 		now = s.eval.WaitUntil
 	}
@@ -392,7 +387,7 @@ func (s *SystemScheduler) computeJobAllocs() error {
 	}
 
 	// Compute the placements, and the updates that replace their allocation
-	selected, waiting := s.computePlacements(diff.place, diff.update, newUpdateLimits(s.job))
+	selected, waiting := s.computePlacements(diff.place, diff.update, limits)
 
 	// (Norca) The updates that wait leave their allocation as it is.
 	for _, e := range waiting {
@@ -547,7 +542,7 @@ func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits u
 
 		onNode, held := s.placeOnNode(node.ID, w, limits)
 		for _, old := range held {
-			if wait := limits[old.TaskGroup.Name].strategy.Stagger; s.updateWait == 0 || wait < s.updateWait {
+			if wait := limits.wait(old.TaskGroup.Name); s.updateWait == 0 || wait < s.updateWait {
 				s.updateWait = wait
 			}
 		}

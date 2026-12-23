@@ -81,9 +81,11 @@ func (c *sr6Cluster) evaluate(job *structs.Job, trigger string, annotate bool) (
 		TriggeredBy: trigger, Status: structs.EvalStatusPending, AnnotatePlan: annotate,
 	}
 	must.NoError(c.t, c.State.UpsertEvals(structs.MsgTypeTestSetup, c.NextIndex(), []*structs.Evaluation{eval}))
-	plans := len(c.Plans)
+	plans, created := len(c.Plans), len(c.CreateEvals)
 	must.NoError(c.t, c.Process(sr6Factory(job.Type), eval))
 	ended := c.Evals[len(c.Evals)-1]
+	stored := append([]*structs.Evaluation{ended.Copy()}, c.CreateEvals[created:]...)
+	must.NoError(c.t, c.State.UpsertEvals(structs.MsgTypeTestSetup, c.NextIndex(), stored))
 	if len(c.Plans) == plans {
 		return nil, ended
 	}
@@ -240,7 +242,6 @@ func TestSched_UpdateWithoutRoomKeepsOldAllocs(t *testing.T) {
 // allocation is updated, whatever else evaluates the job in that second.
 func TestSystemSched_StaggerBetweenEvaluations(t *testing.T) {
 	ci.Parallel(t)
-	openSR6(t, "SR6-003")
 	c := newSR6Cluster(t, 6)
 	job := sr6Job(structs.JobTypeSystem, "web")
 	job.Update = structs.UpdateStrategy{MaxParallel: 1, Stagger: 30 * time.Second}
