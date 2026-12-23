@@ -228,9 +228,13 @@ func (t *targetState) existing() int64 {
 	if t.instances == nil {
 		return t.desired
 	}
+	byID := make(map[string]*structs.Allocation, len(t.instances))
+	for _, alloc := range t.instances {
+		byID[alloc.ID] = alloc
+	}
 	var n int64
 	for _, alloc := range t.instances {
-		if !alloc.TerminalStatus() || t.keepsPlace(alloc) {
+		if !alloc.TerminalStatus() || t.keepsPlace(alloc, byID) {
 			n++
 		}
 	}
@@ -238,16 +242,21 @@ func (t *targetState) existing() int64 {
 }
 
 // keepsPlace reports whether the scheduler places no allocation for one that
-// ended: it belongs to the current version of the job (scaling keeps it), has no
-// successor, and finished successfully in a batch job, or failed and is not
-// rescheduled any more. These are the rules of the scheduler (shouldFilter,
-// updateByReschedulable, filterOldTerminalAllocs).
-func (t *targetState) keepsPlace(alloc *structs.Allocation) bool {
-	if t.job == nil || alloc.Job == nil || alloc.NextAllocation != "" ||
+// ended: it belongs to the current version of the job (scaling keeps it), was not
+// replaced, and finished successfully in a batch job, or failed and is not
+// rescheduled any more. One of a batch job that was replaced while its client was
+// away, and finished there, keeps its place too, when no replacement has it. These are
+// the rules of the scheduler (shouldFilter, updateByReschedulable,
+// filterOldTerminalAllocs, filterByFinishedAway). byID holds the instances.
+func (t *targetState) keepsPlace(alloc *structs.Allocation, byID map[string]*structs.Allocation) bool {
+	if t.job == nil || alloc.Job == nil ||
 		alloc.Job.Version < t.job.Version || alloc.Job.CreateIndex < t.job.CreateIndex {
 		return false
 	}
 	isBatch := t.job.Type == structs.JobTypeBatch
+	if alloc.IsReplaced(byID[alloc.NextAllocation]) {
+		return isBatch && finishedAway(alloc) && !replacementHasPlace(alloc, byID)
+	}
 	switch alloc.DesiredStatus {
 	case structs.AllocDesiredStatusStop:
 		return isBatch && alloc.RanSuccessfully()
@@ -263,6 +272,26 @@ func (t *targetState) keepsPlace(alloc *structs.Allocation) bool {
 		}
 		_, again := alloc.NextRescheduleTime()
 		return !again
+	}
+	return false
+}
+
+// finishedAway reports whether the allocation did its work while its client was
+// disconnected, and was not stopped.
+func finishedAway(alloc *structs.Allocation) bool {
+	return alloc.ClientStatus == structs.AllocClientStatusComplete && !alloc.ServerTerminalStatus() &&
+		alloc.NeedsToReconnect() && alloc.RanSuccessfully()
+}
+
+// replacementHasPlace reports whether one of the allocations that were placed for the
+// given one, one after the other, still runs or did the work.
+func replacementHasPlace(alloc *structs.Allocation, byID map[string]*structs.Allocation) bool {
+	seen := map[string]bool{alloc.ID: true}
+	for next := byID[alloc.NextAllocation]; next != nil && !seen[next.ID]; next = byID[next.NextAllocation] {
+		if !next.TerminalStatus() || next.ClientStatus == structs.AllocClientStatusComplete && next.RanSuccessfully() {
+			return true
+		}
+		seen[next.ID] = true
 	}
 	return false
 }

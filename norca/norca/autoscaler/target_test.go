@@ -290,3 +290,61 @@ func TestTargetState_CooldownUntil(t *testing.T) {
 		})
 	}
 }
+
+// The replaced allocation of a batch job that finished while its client was away has its
+// place back: the scheduler stops what was placed for it. The quota ceiling counts one
+// allocation for the place, whatever the state of the replacements.
+func TestTargetState_Existing_FinishedAway(t *testing.T) {
+	ci.Parallel(t)
+	base := time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)
+	const (
+		running  = structs.AllocClientStatusRunning
+		complete = structs.AllocClientStatusComplete
+		failed   = structs.AllocClientStatusFailed
+	)
+	clientStatus := func(value string, at time.Duration) *structs.AllocState {
+		return &structs.AllocState{Field: structs.AllocStateFieldClientStatus, Value: value, Time: base.Add(at)}
+	}
+
+	for name, tc := range map[string]struct {
+		jobType  string
+		change   func(away, next *structs.Allocation)
+		expected int64
+	}{
+		"its replacement is stopped": {structs.JobTypeBatch, func(away, next *structs.Allocation) {}, 1},
+		"its replacement is not stopped yet": {structs.JobTypeBatch, func(away, next *structs.Allocation) {
+			next.DesiredStatus, next.ClientStatus = structs.AllocDesiredStatusRun, running
+		}, 1},
+		"its replacement did the work too": {structs.JobTypeBatch, func(away, next *structs.Allocation) {
+			next.DesiredStatus, next.ClientStatus = structs.AllocDesiredStatusRun, complete
+			next.TaskStates["web"] = instanceAlloc(base, complete, 11*time.Minute, 40*time.Minute).TaskStates["web"]
+		}, 1},
+		"its replacement is gone": {structs.JobTypeBatch, func(away, next *structs.Allocation) { next.ID = "other" }, 1},
+		"it failed": {structs.JobTypeBatch, func(away, next *structs.Allocation) {
+			away.ClientStatus = failed
+			away.TaskStates["web"].Failed = true
+		}, 0},
+		"it was stopped": {structs.JobTypeBatch, func(away, next *structs.Allocation) {
+			away.DesiredStatus = structs.AllocDesiredStatusStop
+		}, 0},
+		"a service": {structs.JobTypeService, func(away, next *structs.Allocation) {}, 0},
+		"it came back and finished later": {structs.JobTypeBatch, func(away, next *structs.Allocation) {
+			away.AllocStates = append(away.AllocStates, clientStatus(running, time.Hour))
+		}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			job := &structs.Job{ID: "job", Type: tc.jobType, TaskGroups: []*structs.TaskGroup{{Name: "web", Count: 3}}}
+			away := instanceAlloc(base, complete, time.Minute, 30*time.Minute)
+			away.ID, away.Job, away.DesiredStatus, away.NextAllocation = "away", job, structs.AllocDesiredStatusRun, "next"
+			away.AllocStates = []*structs.AllocState{clientStatus(structs.AllocClientStatusUnknown, 10*time.Minute)}
+			next := instanceAlloc(base, running, 11*time.Minute, 0)
+			next.ID, next.Job, next.DesiredStatus, next.PreviousAllocation = "next", job, structs.AllocDesiredStatusStop, "away"
+			next.ClientStatus, next.CreateTime = complete, base.Add(11*time.Minute).UnixNano()
+			next.TaskStates["web"].Failed = true // it was killed
+			tc.change(away, next)
+
+			target := &targetState{desired: 3, job: job, instances: []*structs.Allocation{away, next}}
+			must.Eq(t, tc.expected, target.existing())
+		})
+	}
+}

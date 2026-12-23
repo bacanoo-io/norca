@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: An allocation of a batch job that finished while its client was away counts for the group when a quota limits a scale up. Before, the count was capped lower than the quota allows, by one for each such allocation.
+
 * csi: The release of a volume with an index (`per_alloc`) wakes the job that waits for it also when another allocation of the group failed first, for a volume that is missing or in use. Before, the allocation waited until something else changed.
 
 * scheduler: A job that waits for a neighbour by a `colocate` or `separate` rule, for preemption to be turned on, or for the end of memory oversubscription is placed also when that happens around a change of the leader or while the evaluation broker is paused. Before, it waited until something else changed.
