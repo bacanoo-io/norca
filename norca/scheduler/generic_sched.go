@@ -481,6 +481,12 @@ func (s *GenericScheduler) computeJobAllocs() error {
 
 	// Handle the stop
 	for _, stop := range results.stop {
+		// (Norca) A replacement that is not needed, as the client of the first
+		// allocation is back, can be on a node that is down. Its own client does
+		// not report its end, and no other evaluation has to come.
+		if stop.statusDescription == allocReconnected && stop.clientStatus == "" && getsLost(stop.alloc, tainted, reconciler.now) {
+			stop.clientStatus = structs.AllocClientStatusLost
+		}
 		s.plan.AppendStoppedAlloc(stop.alloc, stop.statusDescription, stop.clientStatus, stop.followupEvalID)
 	}
 

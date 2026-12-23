@@ -979,6 +979,12 @@ func stops(plan *structs.Plan, alloc *structs.Allocation) bool {
 // stoppedGetsLost returns whether the allocation was stopped by the servers, and
 // is lost now because its client is gone (Norca).
 func stoppedGetsLost(alloc *structs.Allocation, tainted map[string]*structs.Node, now time.Time) bool {
+	return alloc.ServerTerminalStatus() && getsLost(alloc, tainted, now)
+}
+
+// getsLost returns whether the allocation is lost once the servers stop it, because its
+// client is gone and will not report the end (Norca).
+func getsLost(alloc *structs.Allocation, tainted map[string]*structs.Node, now time.Time) bool {
 	node, ok := tainted[alloc.NodeID]
 	if !ok {
 		return false
@@ -994,10 +1000,9 @@ func stoppedGetsLost(alloc *structs.Allocation, tainted map[string]*structs.Node
 	}
 
 	// If the alloc is already correctly marked lost, we're done
-	return alloc.ServerTerminalStatus() &&
-		(alloc.ClientStatus == structs.AllocClientStatusRunning ||
-			alloc.ClientStatus == structs.AllocClientStatusPending ||
-			alloc.ClientStatus == structs.AllocClientStatusUnknown)
+	return alloc.ClientStatus == structs.AllocClientStatusRunning ||
+		alloc.ClientStatus == structs.AllocClientStatusPending ||
+		alloc.ClientStatus == structs.AllocClientStatusUnknown
 }
 
 // genericAllocUpdateFn is a factory for the scheduler to create an allocUpdateType

@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: The replacement of an allocation is marked lost at once when it is stopped because the client of the first allocation is back, or that one had finished its batch work, while the client of the replacement is down. Before, it showed as running until the next evaluation of the job.
+
 * cli: `norca job restart -reschedule` of a `system` job stops nothing when the token may not evaluate the job, which takes the `submit-job` capability. Before, it stopped the first allocation and then ended with an error, and the node stayed without one until the next evaluation of the job.
 
 * autoscaler: An allocation of a batch job that finished while its client was away counts for the group when a quota limits a scale up. Before, the count was capped lower than the quota allows, by one for each such allocation.
