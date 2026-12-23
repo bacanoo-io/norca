@@ -101,6 +101,9 @@ var volumeClaimReasons = []string{
 	scheduler.FilterConstraintCSIVolumeNoWriteTemplate, // a claim as a reader
 }
 
+// volumeWaitReasons are the reasons that a change of the volume itself can remove.
+var volumeWaitReasons = append([]string{scheduler.FilterConstraintCSIVolumeNotFoundTemplate}, volumeClaimReasons...)
+
 // volumeReasons are all reasons that name a CSI volume.
 var volumeReasons = append([]string{
 	scheduler.FilterConstraintCSIVolumeNotFoundTemplate,
@@ -136,7 +139,7 @@ func blockedWaits(eval *structs.Evaluation) []blockedWait {
 			continue
 		}
 		for reason := range metric.ConstraintFiltered {
-			if id, ok := volumeOfReason(reason, volumeClaimReasons); ok {
+			if id, ok := volumeOfReason(reason, volumeWaitReasons); ok {
 				out = append(out, volumeWait(eval.Namespace, id))
 			}
 			if id, ok := volumeOfReason(reason, volumeReasons); ok {

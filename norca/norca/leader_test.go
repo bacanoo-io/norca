@@ -434,9 +434,9 @@ func TestLeader_PeriodicDispatcher_Restore_Adds(t *testing.T) {
 	})
 }
 
-// TestLeader_RestoreEvals_DeviceShortClasses: the tracker of a new leader does not
-// know what changed on the nodes before it. An evaluation from the state waits for
-// any change of its class, and the stored one keeps its record.
+// TestLeader_RestoreEvals_DeviceShortClasses: an evaluation from the state that found too
+// few devices on the nodes does not wait for the end of an allocation, but for a change of
+// a node.
 func TestLeader_RestoreEvals_DeviceShortClasses(t *testing.T) {
 	ci.Parallel(t)
 
@@ -446,7 +446,14 @@ func TestLeader_RestoreEvals_DeviceShortClasses(t *testing.T) {
 	defer cleanupS1()
 	testutil.WaitForLeader(t, s1.RPC)
 
+	node := mock.Node()
+	node.ComputedClass = "v1:gpu"
+	must.NoError(t, s1.State().UpsertNode(structs.MsgTypeTestSetup, 998, node))
+	alloc := mock.Alloc()
+	alloc.NodeID, alloc.ClientStatus = node.ID, structs.AllocClientStatusComplete
+	must.NoError(t, s1.State().UpsertAllocs(structs.MsgTypeTestSetup, 1000, []*structs.Allocation{alloc}))
 	eval := mock.BlockedEval()
+	eval.SnapshotIndex = 999
 	eval.ClassEligibility = map[string]bool{"v1:gpu": true}
 	eval.DeviceShortClasses = []string{"v1:gpu"}
 	must.NoError(t, s1.State().UpsertEvals(structs.MsgTypeTestSetup, 1000, []*structs.Evaluation{eval}))
@@ -454,15 +461,16 @@ func TestLeader_RestoreEvals_DeviceShortClasses(t *testing.T) {
 	must.NoError(t, s1.restoreEvals())
 	must.Len(t, 1, s1.blockedEvals.Evals())
 	s1.blockedEvals.UnblockClassAndQuota("v1:gpu", "", 1001)
+	out, _, err := s1.evalBroker.Dequeue([]string{eval.Type}, 200*time.Millisecond)
+	must.NoError(t, err)
+	must.Nil(t, out, must.Sprint("tried for nothing"))
+
+	s1.blockedEvals.Unblock("v1:gpu", 1002)
 	out, token, err := s1.evalBroker.Dequeue([]string{eval.Type}, 5*time.Second)
 	must.NoError(t, err)
 	must.NotNil(t, out, must.Sprint("the evaluation still waits"))
 	must.Eq(t, eval.ID, out.ID)
 	must.NoError(t, s1.evalBroker.Ack(eval.ID, token))
-
-	stored, err := s1.State().EvalByID(nil, eval.ID)
-	must.NoError(t, err)
-	must.Eq(t, []string{"v1:gpu"}, stored.DeviceShortClasses)
 }
 
 func TestLeader_PeriodicDispatcher_Restore_NoEvals(t *testing.T) {

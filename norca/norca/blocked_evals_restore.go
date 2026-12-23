@@ -5,6 +5,8 @@ package norca
 
 import (
 	"fmt"
+	"slices"
+	"sync"
 
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -16,11 +18,19 @@ import (
 // older than the last change is tried once more when it blocks.
 //
 // The state does not always tell what changed: a volume that changed may have no free
-// claim, and a new configuration may allow what the one before allowed. Such an
+// claim, and a new configuration may allow what the one before allowed. Nor does it tell
+// what the tracker before this one tried since the evaluation was written. Such an
 // evaluation is tried for nothing, once.
 type missedWaits struct {
 	state   *state.StateStore
 	tracker *BlockedEvals
+
+	// classes has a node of each class with nodes that can take work. All nodes of a
+	// class have the same datacenter and node pool.
+	classes map[string]*structs.Node
+
+	// quotas has the names of the quotas.
+	quotas map[string]struct{}
 
 	// namespaces has the changes of the allocations of the namespaces that an
 	// evaluation waits for. They are collected when the first one asks.
@@ -53,12 +63,141 @@ type missedEnd struct {
 }
 
 func newMissedWaits(state *state.StateStore, tracker *BlockedEvals) *missedWaits {
-	return &missedWaits{state: state, tracker: tracker, namespaces: make(map[string]*missedAllocs)}
+	return &missedWaits{state: state, tracker: tracker, classes: make(map[string]*structs.Node),
+		quotas: make(map[string]struct{}), namespaces: make(map[string]*missedAllocs)}
 }
 
-// note tells the tracker what happened that the evaluation waits for. It has to be
+// noteUnblocks tells the tracker when the nodes that can take work last changed, when an
+// allocation last ended on them, and when the use or the limits of the quotas last
+// changed. It has to be called before the first evaluation blocks.
+func (m *missedWaits) noteUnblocks() error {
+	nodes, err := m.state.Nodes(nil)
+	if err != nil {
+		return fmt.Errorf("looking up the nodes failed: %w", err)
+	}
+	changed := make(map[string]uint64)
+	ready := make(map[string]string) // to the class
+	for raw := nodes.Next(); raw != nil; raw = nodes.Next() {
+		// One that cannot take work changes once more before it can.
+		if node := raw.(*structs.Node); node.Ready() {
+			ready[node.ID] = node.ComputedClass
+			m.classes[node.ComputedClass] = node
+			changed[node.ComputedClass] = max(changed[node.ComputedClass], node.ModifyIndex)
+		}
+	}
+
+	allocs, err := m.state.Allocs(nil, state.SortDefault)
+	if err != nil {
+		return fmt.Errorf("looking up the allocations failed: %w", err)
+	}
+	freed := make(map[string]uint64)
+	for raw := allocs.Next(); raw != nil; raw = allocs.Next() {
+		alloc := raw.(*structs.Allocation)
+		if alloc.ClientStatus != structs.AllocClientStatusComplete && alloc.ClientStatus != structs.AllocClientStatusFailed {
+			continue
+		}
+		if class, ok := ready[alloc.NodeID]; ok {
+			freed[class] = max(freed[class], alloc.ModifyIndex)
+		}
+	}
+
+	usages, err := m.state.QuotaUsages(nil, state.SortDefault)
+	if err != nil {
+		return fmt.Errorf("looking up the use of the quotas failed: %w", err)
+	}
+	for raw := usages.Next(); raw != nil; raw = usages.Next() {
+		usage := raw.(*structs.QuotaUsage)
+		m.quotas[usage.Name] = struct{}{}
+		freed[usage.Name] = usage.ModifyIndex
+	}
+	m.tracker.noteUnblocks(changed, freed)
+	return nil
+}
+
+// concerns returns whether a change of a node class or of a quota, by its name, can make
+// room for the evaluation. The tracker asks it with its lock held, so that a change is
+// either in the state already or wakes the evaluation once it is tracked.
+func (m *missedWaits) concerns(eval *structs.Evaluation) func(id string) bool {
+	versions := sync.OnceValues(func() ([]*structs.Job, error) {
+		return m.state.JobVersionsByID(nil, eval.Namespace, eval.JobID)
+	})
+	return func(id string) bool {
+		if id == eval.QuotaLimitReached {
+			return m.quotaHasRoom(eval)
+		}
+		if _, ok := m.quotas[id]; ok {
+			return false
+		}
+		node := m.classes[id]
+		if _, known := eval.ClassEligibility[id]; known || node == nil {
+			return true
+		}
+		// The evaluation did not see the class: it is new, or out of reach.
+		jobs, err := versions()
+		return err != nil || len(jobs) == 0 || slices.ContainsFunc(jobs, func(job *structs.Job) bool {
+			return node.IsInPool(job.NodePool) && node.IsInAnyDC(job.Datacenters)
+		})
+	}
+}
+
+// quotaHasRoom returns whether the quota that stopped the evaluation has room for one of
+// its task groups now, or whether that is not known.
+func (m *missedWaits) quotaHasRoom(eval *structs.Evaluation) bool {
+	spec, err := m.state.QuotaForNamespace(nil, eval.Namespace)
+	if err != nil || spec == nil || spec.Name != eval.QuotaLimitReached {
+		return true
+	}
+	region := m.state.Config().Region
+	limit := spec.LimitForRegion(region)
+	usage, err := m.state.QuotaUsageByName(nil, spec.Name)
+	if err != nil || limit == nil {
+		return true
+	}
+	var used structs.QuotaResources
+	if entry := usage.RegionUsage(region); entry != nil {
+		used = entry.UsageResources()
+	}
+
+	// An allocation that takes the place of another one needs less than its size.
+	allocs, err := m.state.AllocsByJob(nil, eval.Namespace, eval.JobID, true)
+	if err != nil || slices.ContainsFunc(allocs, func(a *structs.Allocation) bool { return !a.TerminalStatus() }) {
+		return true
+	}
+	versions, err := m.state.JobVersionsByID(nil, eval.Namespace, eval.JobID)
+	if err != nil || len(versions) == 0 {
+		return true
+	}
+	known := false
+	for group, metric := range eval.FailedTGAllocs {
+		if metric == nil || len(metric.QuotaExhausted) == 0 {
+			continue
+		}
+		known = true
+		for _, job := range versions {
+			// At least that much: reserved cores and memory_max may come on top.
+			size := structs.TaskGroupQuotaResources(job.LookupTaskGroup(group), 0).WithMemoryOversubscription(false)
+			if len(limit.CheckAdditional(used, size)) == 0 {
+				return true
+			}
+		}
+	}
+	return !known
+}
+
+// note tells the tracker what else happened that the evaluation waits for. It has to be
 // called before the evaluation blocks.
 func (m *missedWaits) note(eval *structs.Evaluation) error {
+	if quota := eval.QuotaLimitReached; quota != "" {
+		ns, err := m.state.NamespaceByName(nil, eval.Namespace)
+		if err != nil {
+			return fmt.Errorf("looking up the namespace %q failed: %w", eval.Namespace, err)
+		}
+		if ns != nil && ns.Quota != quota {
+			// It does not wait for the quota any more, which may be gone.
+			m.quotas[quota] = struct{}{}
+			m.tracker.noteUnblocks(nil, map[string]uint64{quota: ns.ModifyIndex})
+		}
+	}
 	for _, wait := range blockedWaits(eval) {
 		index, err := m.lastChange(wait, eval.SnapshotIndex)
 		if err != nil {

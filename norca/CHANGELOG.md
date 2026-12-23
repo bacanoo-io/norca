@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A job that waits for room is placed also when the room comes around a change of the leader or while the evaluation broker is paused: a node that registers, changes, or is ready or eligible again, an allocation that ends, a CSI volume that is registered, or a quota that is raised or freed. Before, it waited until something else changed.
+
 * scheduler: An allocation whose volume (`per_alloc`) can be used is placed at once also in a group of which more than 50 other volumes are in use, take no work, or have no healthy plugin. Before, its turn could come with a later evaluation only. Volumes that no node can reach still count towards the 50 tries of an evaluation.
 
 * scheduler: The replacement of an allocation is marked lost at once when it is stopped because the client of the first allocation is back, or that one had finished its batch work, while the client of the replacement is down. Before, it showed as running until the next evaluation of the job.

@@ -179,7 +179,14 @@ func (b *BlockedEvals) SetTimetable(timetable *TimeTable) {
 // Block tracks the passed evaluation and enqueues it into the eval broker when
 // a suitable node calls unblock.
 func (b *BlockedEvals) Block(eval *structs.Evaluation) {
-	b.processBlock(eval, "")
+	b.processBlock(eval, "", nil)
+}
+
+// Restore is Block for an evaluation from the state, on a new tracker. concerns returns
+// whether a change of a node class or of a quota, by its name, that is newer than the
+// evaluation can make room for it.
+func (b *BlockedEvals) Restore(eval *structs.Evaluation, concerns func(id string) bool) {
+	b.processBlock(eval, "", concerns)
 }
 
 // Reblock tracks the passed evaluation and enqueues it into the eval broker when
@@ -187,13 +194,13 @@ func (b *BlockedEvals) Block(eval *structs.Evaluation) {
 // blocking is occurring by an outstanding evaluation. The token is the
 // evaluation's token.
 func (b *BlockedEvals) Reblock(eval *structs.Evaluation, token string) {
-	b.processBlock(eval, token)
+	b.processBlock(eval, token, nil)
 }
 
 // processBlock is the implementation of blocking an evaluation. It supports
 // taking an optional evaluation token to use when reblocking an evaluation that
-// may be outstanding.
-func (b *BlockedEvals) processBlock(eval *structs.Evaluation, token string) {
+// may be outstanding. concerns is that of Restore, or nil.
+func (b *BlockedEvals) processBlock(eval *structs.Evaluation, token string, concerns func(id string) bool) {
 	if !b.Enabled() {
 		return
 	}
@@ -221,7 +228,7 @@ func (b *BlockedEvals) processBlock(eval *structs.Evaluation, token string) {
 	// older index. The scheduler could have been invoked with a snapshot of
 	// state that was prior to additional capacity being added or allocations
 	// becoming terminal.
-	if b.missedWait(eval, waits) || b.missedUnblock(eval) {
+	if b.missedWait(eval, waits) || b.missedUnblock(eval, concerns) {
 		// Just re-enqueue the eval immediately. We pass the token so that the
 		// eval_broker can properly handle the case in which the evaluation is
 		// still outstanding.
@@ -344,10 +351,14 @@ func latestEvalIndex(eval *structs.Evaluation) uint64 {
 // the scheduler. Since the scheduler can operate at an index in the past, the
 // evaluation may have been processed missing data that would allow it to
 // complete. This method returns if that is the case and should be called with
-// the lock held.
-func (b *BlockedEvals) missedUnblock(eval *structs.Evaluation) bool {
+// the lock held. A change that does not concern the evaluation counts as none.
+func (b *BlockedEvals) missedUnblock(eval *structs.Evaluation, concerns func(id string) bool) bool {
 	var max uint64 = 0
 	for id, index := range b.unblockIndexes {
+		if concerns != nil && eval.SnapshotIndex < index && !concerns(id) {
+			index = 0
+		}
+
 		// Calculate the max unblock index
 		if max < index {
 			max = index
@@ -568,6 +579,23 @@ func (b *BlockedEvals) UnblockClassAndQuota(class, quota string, index uint64) {
 		quotaChange:   quota,
 		index:         index,
 	}:
+	}
+}
+
+// noteUnblocks notes changes of nodes, by their class, and room that became free on a
+// class of nodes or in a quota, each with its index, for the evaluations that block later.
+func (b *BlockedEvals) noteUnblocks(nodes, freed map[string]uint64) {
+	b.l.Lock()
+	defer b.l.Unlock()
+	if !b.enabled {
+		return
+	}
+	for class, index := range nodes {
+		b.nodeIndexes[class] = max(b.nodeIndexes[class], index)
+		b.unblockIndexes[class] = max(b.unblockIndexes[class], index)
+	}
+	for id, index := range freed {
+		b.unblockIndexes[id] = max(b.unblockIndexes[id], index)
 	}
 }
 

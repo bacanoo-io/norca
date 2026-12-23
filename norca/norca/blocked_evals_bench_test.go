@@ -4,10 +4,13 @@
 package norca
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -130,5 +133,117 @@ func BenchmarkBlockedEvals_SeparateOthers(b *testing.B) {
 		if n := blocked.Stats().TotalBlocked; n != 10000 {
 			b.Fatalf("%d evaluations wait", n)
 		}
+	}
+}
+
+// BenchmarkBlockedEvals_Restore is the time a new leader needs for 5000 blocked evaluations
+// in a region of 10000 nodes with 200000 allocations, half of them ended. The nodes are in
+// 5 node pools of 4 classes each. It reports how many evaluations are tried again.
+func BenchmarkBlockedEvals_Restore(b *testing.B) {
+	const pools, classes, nodes, jobs, allocs, snapshot = 5, 4, 10000, 5000, 200000, 1000
+	for name, size := range map[string]struct {
+		changed, ended int  // nodes with a change and with an allocation that ended since
+		unique         bool // each node has a class of its own
+	}{
+		"nothing changed":            {},
+		"one node changed":           {changed: 1},
+		"one allocation ended":       {ended: 1},
+		"all changed":                {changed: nodes, ended: nodes},
+		"nothing changed, unique":    {unique: true},
+		"one node changed, unique":   {changed: 1, unique: true},
+		"all nodes changed, unique":  {changed: nodes, unique: true},
+		"all of a node pool changed": {changed: nodes / pools},
+	} {
+		b.Run(name, func(b *testing.B) {
+			store := state.TestStateStore(b)
+			ids := make([]string, nodes)
+			for i := range ids {
+				node := mock.Node()
+				// The nodes of a pool follow each other
+				pool := i / (nodes / pools)
+				node.NodePool = fmt.Sprintf("pool-%d", pool)
+				node.ComputedClass = fmt.Sprintf("v1:%d-%d", pool, i%classes)
+				if size.unique {
+					node.ComputedClass = fmt.Sprintf("v1:%d", i)
+				}
+				index := uint64(snapshot - 1)
+				if i < size.changed {
+					index = snapshot + 1
+				}
+				if err := store.UpsertNode(structs.MsgTypeTestSetup, index, node, state.NodeUpsertWithNodePool); err != nil {
+					b.Fatal(err)
+				}
+				ids[i] = node.ID
+			}
+			elig := make([]map[string]bool, pools)
+			for i := range nodes {
+				node, _ := store.NodeByID(nil, ids[i])
+				pool := i / (nodes / pools)
+				if elig[pool] == nil {
+					elig[pool] = make(map[string]bool)
+				}
+				elig[pool][node.ComputedClass] = true
+			}
+
+			restore, err := store.Restore()
+			if err != nil {
+				b.Fatal(err)
+			}
+			for i := range jobs {
+				job := &structs.Job{ID: fmt.Sprintf("job-%d", i), Namespace: structs.DefaultNamespace, Type: structs.JobTypeService,
+					NodePool: fmt.Sprintf("pool-%d", i%pools), Datacenters: []string{"dc*"}, TaskGroups: []*structs.TaskGroup{{Name: "web"}}}
+				eval := mock.BlockedEval()
+				eval.JobID, eval.SnapshotIndex, eval.ClassEligibility = job.ID, snapshot, elig[i%pools]
+				eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {NodesExhausted: nodes / pools}}
+				err := errors.Join(restore.JobRestore(job), restore.JobVersionRestore(job), restore.EvalRestore(eval))
+				for k := i * allocs / jobs; k < (i+1)*allocs/jobs; k++ {
+					alloc := &structs.Allocation{ID: uuid.Generate(), EvalID: uuid.Generate(), NodeID: ids[k%nodes], Namespace: job.Namespace,
+						JobID: job.ID, Job: job, TaskGroup: "web", ClientStatus: structs.AllocClientStatusRunning, ModifyIndex: snapshot - 1}
+					if k < allocs/2 {
+						alloc.ClientStatus = structs.AllocClientStatusComplete
+					}
+					if k < size.ended {
+						alloc.ModifyIndex = snapshot + 1
+					}
+					err = errors.Join(err, restore.AllocRestore(alloc))
+				}
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			if err := restore.Commit(); err != nil {
+				b.Fatal(err)
+			}
+
+			blocked, broker := testBlockedEvals(b)
+			var retried int
+			for b.Loop() {
+				missed := newMissedWaits(store, blocked)
+				if err := missed.noteUnblocks(); err != nil {
+					b.Fatal(err)
+				}
+				iter, err := store.Evals(nil, false)
+				if err != nil {
+					b.Fatal(err)
+				}
+				for raw := iter.Next(); raw != nil; raw = iter.Next() {
+					eval := raw.(*structs.Evaluation)
+					if err := missed.note(eval); err != nil {
+						b.Fatal(err)
+					}
+					blocked.Restore(eval, missed.concerns(eval))
+				}
+				b.StopTimer()
+				retried = broker.Stats().TotalReady
+				if retried+blocked.Stats().TotalBlocked != jobs {
+					b.Fatalf("%d tried again and %d wait", retried, blocked.Stats().TotalBlocked)
+				}
+				blocked.Flush()
+				broker.SetEnabled(false)
+				broker.SetEnabled(true)
+				b.StartTimer()
+			}
+			b.ReportMetric(float64(retried), "retried")
+		})
 	}
 }
