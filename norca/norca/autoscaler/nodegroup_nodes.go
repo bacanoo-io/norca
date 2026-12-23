@@ -167,13 +167,24 @@ func (g *demandGroup) devicesFit(n *vnode, u Unplaced) bool {
 		return false
 	}
 	if n.devices == nil {
-		n.devices = scheduler.NewNodeDevices(g.deviceNode)
+		n.devices = g.newDevices()
 	}
 	if !n.devices.Fits(u.Devices) {
 		n.refused = u.Devices
 		return false
 	}
 	return true
+}
+
+// newDevices returns the devices of a new node that the system jobs leave.
+func (g *demandGroup) newDevices() *scheduler.NodeDevices {
+	devices := scheduler.NewNodeDevices(g.deviceNode)
+	for _, tg := range g.system {
+		if scheduler.AsksForDevices(tg) {
+			devices.Take(tg)
+		}
+	}
+	return devices
 }
 
 // countsDevices reports whether an empty node of the group has the devices of the
@@ -185,7 +196,7 @@ func (g *demandGroup) countsDevices(u Unplaced) bool {
 	if known, ok := g.hasDevices[u.Devices]; ok {
 		return known
 	}
-	suffice := scheduler.NewNodeDevices(g.deviceNode).Fits(u.Devices)
+	suffice := g.newDevices().Fits(u.Devices)
 	if g.hasDevices == nil {
 		g.hasDevices = map[*structs.TaskGroup]bool{}
 	}

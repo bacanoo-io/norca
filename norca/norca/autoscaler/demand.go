@@ -179,6 +179,10 @@ type demandGroup struct {
 
 	size      NodeSize
 	sizeKnown bool
+	// room is what the system jobs leave of the size to other work, and system
+	// their task groups (nodegroup_system.go).
+	room   NodeSize
+	system []*structs.TaskGroup
 	// coreMHz is the MHz of one core of the group's nodes, for the work
 	// that reserves cores; 0 when it is not known.
 	coreMHz float64
@@ -258,7 +262,7 @@ func (g *demandGroup) openNodes() {
 		return
 	}
 	for range g.pending {
-		g.nodes = append(g.nodes, vnode{free: g.size})
+		g.nodes = append(g.nodes, vnode{free: g.room})
 	}
 }
 
@@ -294,7 +298,7 @@ func (g *demandGroup) place(u Unplaced) bool {
 	i := g.fitIndex(u)
 	isNew := i < 0
 	if isNew {
-		g.nodes = append(g.nodes, vnode{free: g.size})
+		g.nodes = append(g.nodes, vnode{free: g.room})
 		i = len(g.nodes) - 1
 	}
 	n := &g.nodes[i]
@@ -334,6 +338,10 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		return nil, err
 	}
 	nodes, err := readGroupNodes(store)
+	if err != nil {
+		return nil, err
+	}
+	system, err := readSystemWork(store)
 	if err != nil {
 		return nil, err
 	}
@@ -432,6 +440,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		if g.headNodes > 0 || g.headPercent > 0 || r.cfg.NodeScaling.pool(g.pool).ReserveDatacenterLoss {
 			g.freeNodes, g.free, g.freeKnown = r.freeCapacity(p, now)
 		}
+		g.takeSystemWork(system)
 		g.projected = g.spec
 		g.openNodes()
 		groups = append(groups, g)
@@ -730,11 +739,11 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 				rejected = append(rejected, g.name+": the work reserves cores, and the MHz of a core of its nodes is not known")
 				continue
 			}
-			if !g.sized(restricted).fits(g.size) {
+			if !g.sized(restricted).fits(g.room) {
 				rejected = append(rejected, g.name+": allocation too large for a node")
 				blocked["toolarge/"+g.name+"/"+item.Namespace+"/"+item.Job+"/"+item.Group] = fmt.Sprintf(
-					"an allocation of %.0f MHz, %.0f MB memory, %.0f MB disk does not fit an empty node of %s (%.0f MHz, %.0f MB, %.0f MB)",
-					item.CPU, item.Memory, item.Disk, g.name, g.size.CPU, g.size.Memory, g.size.Disk)
+					"an allocation of %.0f MHz, %.0f MB memory, %.0f MB disk does not fit an empty node of %s (%.0f MHz, %.0f MB, %.0f MB%s)",
+					item.CPU, item.Memory, item.Disk, g.name, g.room.CPU, g.room.Memory, g.room.Disk, g.besideSystem())
 				continue
 			}
 			candidates = append(candidates, g)

@@ -558,7 +558,6 @@ func TestFleet_DistinctPropertyOfTwoGroups(t *testing.T) {
 // TestFleet_SystemJobTakesTheRoom: a system job takes 500 of the 4000 MHz of each node,
 // so an allocation of 3800 MHz fits none, and no node must be bought for it.
 func TestFleet_SystemJobTakesTheRoom(t *testing.T) {
-	skipSR9(t, "SR9-010")
 	f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), start: 1, max: 20}}, []simtest.JobSpec{
 		fleetJob("logs", 1, 500, 100, func(j *simtest.JobSpec) { j.Type = "system" }),
 		fleetJob("big", 3, 3800, 500, nil),
