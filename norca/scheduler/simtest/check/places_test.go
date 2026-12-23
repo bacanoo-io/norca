@@ -131,3 +131,23 @@ func TestPlaces_HeldOnceForAName(t *testing.T) {
 	after.Allocs = append(slices.Clone(before.Allocs), w.alloc(w.n0, 0))
 	must.SliceEmpty(t, check.Places(&before, &after, w.job, now))
 }
+
+// The count of a batch group went down to 2. g[0] had failed and stopped, so g[2] goes on in
+// its place, and g[3] ended its work while it was stopped: no place is left for g[3]. When g[2]
+// is drained, its replacement has the place.
+func TestPlaces_MovedAboveTheCount(t *testing.T) {
+	w := newWorld(t, func(j *simtest.JobSpec) { plain(j); j.Type = "batch" })
+	moves, done := w.alloc(w.n0, 2), w.alloc(w.n0, 3)
+	done.ClientStatus, done.DesiredStatus = "complete", "stop"
+	done.TaskStates = map[string]*structs.TaskState{"main": {State: "dead", Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated)}}}
+	w.a0.ClientStatus, w.a0.DesiredStatus = "failed", "stop"
+	before := *w.Cluster
+	before.Allocs = []*structs.Allocation{w.a0, w.a1, moves, done}
+
+	next, stopped := w.alloc(w.n1, 2), moves.Copy()
+	next.ID = "next"
+	next.PreviousAllocation, stopped.NextAllocation, stopped.DesiredStatus = moves.ID, next.ID, "stop"
+	after := *w.Cluster
+	after.Allocs = []*structs.Allocation{w.a0, w.a1, stopped, done, next}
+	must.SliceEmpty(t, check.Places(&before, &after, w.job, time.Now()))
+}

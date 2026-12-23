@@ -168,7 +168,7 @@ func (c *Cluster) heldUntil(a *structs.Allocation) time.Time {
 // one are the count already. One that takes the place of another in the same plan
 // is no more than before. What a batch job finished above the count has no place when
 // all the new ones replace an allocation below it, whose work is not done, or one that
-// failed and had its place until now, unless it has the place of an index that gave up.
+// had its place until now, unless it has the place of an index that gave up.
 func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation {
 	if job == nil || job.Stop || perNode(job) {
 		return nil
@@ -213,7 +213,7 @@ func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation
 		_, ran, waited := count(before, tg)
 		placed, running, held := count(after, tg)
 		finished, _ := after.done(job, tg)
-		if placed == after.replacedBelow(before, job, tg)+after.rescheduled(before, job, tg) {
+		if placed == after.replacedBelow(before, job, tg)+after.replacedAbove(before, job, tg) {
 			finished -= max(0, after.finishedAbove(job, tg)-after.gaveUpBelow(job, tg))
 		}
 		if placed > 0 && running+finished+held > tg.Count && (held == 0 || running+held > ran+waited) {
@@ -224,17 +224,23 @@ func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation
 	return out
 }
 
-// gaveUpBelow returns how many indexes below the count gave their place to a higher one:
-// an allocation of the index failed and was stopped as one too many.
+// gaveUpBelow returns how many indexes below the count gave their place to a higher one that
+// ended: an allocation of the index failed and was stopped as one too many, and no
+// allocation above the count goes on in its place.
 func (c *Cluster) gaveUpBelow(job *structs.Job, tg *structs.TaskGroup) int {
-	names := map[string]bool{}
+	names, above := map[string]bool{}, 0
+	for _, a := range c.LiveOf(job.Namespace, job.ID, tg.Name) {
+		if int(a.Index()) >= tg.Count && a.ClientStatus != "unknown" {
+			above++
+		}
+	}
 	for _, a := range c.Allocs {
 		if a.Namespace == job.Namespace && a.JobID == job.ID && a.TaskGroup == tg.Name && sameVersion(a, job) &&
 			int(a.Index()) < tg.Count && a.ClientStatus == "failed" && a.DesiredStatus == "stop" && a.NextAllocation == "" {
 			names[a.Name] = true
 		}
 	}
-	return len(names)
+	return max(0, len(names)-above)
 }
 
 // finishedAbove returns how many indexes that the count does not have any more did their
@@ -259,17 +265,18 @@ func (c *Cluster) ids() map[string]bool {
 	return ids
 }
 
-// rescheduled returns how many allocations of the group that before does not have replace
-// one with an index that the count does not have any more, which failed and had not been
-// stopped before.
-func (c *Cluster) rescheduled(before *Cluster, job *structs.Job, tg *structs.TaskGroup) int {
-	had, failed := before.ids(), map[string]bool{}
+// replacedAbove returns how many allocations of the group that before does not have replace
+// one with an index that the count does not have any more, which had a place before: it was
+// live, or had failed and was not stopped.
+func (c *Cluster) replacedAbove(before *Cluster, job *structs.Job, tg *structs.TaskGroup) int {
+	had, placed := before.ids(), map[string]bool{}
 	for _, a := range before.Allocs {
-		failed[a.ID] = a.ClientStatus == "failed" && a.DesiredStatus == "run" && a.NextAllocation == "" && int(a.Index()) >= tg.Count
+		failed := a.ClientStatus == "failed" && a.DesiredStatus == "run" && a.NextAllocation == ""
+		placed[a.ID] = (Live(a) || failed) && int(a.Index()) >= tg.Count
 	}
 	n := 0
 	for _, a := range c.LiveOrGone(job, tg.Name) {
-		if !had[a.ID] && failed[a.PreviousAllocation] {
+		if !had[a.ID] && placed[a.PreviousAllocation] {
 			n++
 		}
 	}
