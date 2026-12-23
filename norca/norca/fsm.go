@@ -26,6 +26,7 @@ import (
 	"github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/go-msgpack/codec"
+	"github.com/hashicorp/go-version"
 	"github.com/hashicorp/raft"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -2588,9 +2589,9 @@ func (n *nomadFSM) reconcileQueuedAllocations(index uint64) error {
 		if job.IsParameterized() || job.IsPeriodic() {
 			continue
 		}
-		planner := &scheduler.Harness{
+		planner := &summaryPlanner{&scheduler.Harness{
 			State: &snap.StateStore,
-		}
+		}}
 		// Create an eval and mark it as requiring annotations and insert that as well
 		eval := &structs.Evaluation{
 			ID:             uuid.Generate(),
@@ -2630,6 +2631,13 @@ func (n *nomadFSM) reconcileQueuedAllocations(index uint64) error {
 		}
 		for _, allocations := range planner.Plans[0].NodeAllocation {
 			for _, allocation := range allocations {
+				// (Norca) The plan has also what only changes: an update in
+				// place, or an allocation whose client is disconnected
+				if existing, err := n.state.AllocByID(nil, allocation.ID); err != nil {
+					return err
+				} else if existing != nil {
+					continue
+				}
 				tgSummary, ok := summary.Summary[allocation.TaskGroup]
 				if !ok {
 					return fmt.Errorf("task group %q not found while updating queued count", allocation.TaskGroup)
@@ -2666,6 +2674,15 @@ func (n *nomadFSM) reconcileQueuedAllocations(index uint64) error {
 	}
 	return nil
 }
+
+// summaryPlanner is the planner of reconcileQueuedAllocations. It has no list of the servers,
+// and all of them have to come to the same result (Norca).
+type summaryPlanner struct {
+	*scheduler.Harness
+}
+
+// ServersMeetMinimumVersion decides about allocations of disconnected clients.
+func (p *summaryPlanner) ServersMeetMinimumVersion(*version.Version, bool) bool { return true }
 
 func (n *nomadFSM) applyUpsertScalingEvent(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "upsert_scaling_event"}, time.Now())

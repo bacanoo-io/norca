@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* server: `norca system reconcile summaries` counts only the allocations that are still to be placed as queued. An allocation that waits for its disconnected client (`max_client_disconnect`) and one that only gets an update in place were counted too, until the next evaluation of the job. The number of queued allocations is in `norca job status`, in the metrics and in what the autoscaler reads.
+
 * scheduler: `norca job plan` marks a changed task of a system job with `forces create/destroy update` also when a new constraint only stops the allocation on some of the nodes. Before, the numbers said `1 destroy` and the task `forces in-place update`.
 
 * scheduler: `norca job plan` of a system job with `max_parallel` and the run that follows take the same nodes first. Each evaluation shuffled the nodes for itself, so with a new constraint the plan could show `1 destroy` and the run replace an allocation on another node. The first round of a new version now goes by the ID of the nodes; the next rounds still take them in a random order.
