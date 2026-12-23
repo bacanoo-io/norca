@@ -297,10 +297,9 @@ func TestPlanApply_NodeChangedSinceTheSnapshot(t *testing.T) {
 	ci.Parallel(t)
 
 	cases := []struct {
-		name    string
-		finding string
-		job     func(*structs.Job)
-		change  func(*structs.Node)
+		name   string
+		job    func(*structs.Job)
+		change func(*structs.Node)
 	}{
 		{name: "down", change: func(n *structs.Node) { n.Status = structs.NodeStatusDown }},
 		// A drain makes the node ineligible too
@@ -311,31 +310,28 @@ func TestPlanApply_NodeChangedSinceTheSnapshot(t *testing.T) {
 				j.TaskGroups[0].Tasks[0].Resources.Devices = structs.ResourceDevices{{Name: "gpu", Count: 1}}
 			},
 			change: func(n *structs.Node) { n.NodeResources.Devices[0].Instances[0].Healthy = false }},
-		{name: "driver unhealthy", finding: "SR7-106", change: func(n *structs.Node) { n.Drivers["exec"].Healthy = false }},
-		{name: "host volume gone", finding: "SR7-106",
+		{name: "driver unhealthy", change: func(n *structs.Node) { n.Drivers["exec"].Healthy = false }},
+		{name: "host volume gone",
 			job: func(j *structs.Job) {
 				j.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"d": {Name: "d", Type: structs.VolumeTypeHost, Source: "disk"}}
 			},
 			change: func(n *structs.Node) { n.HostVolumes = nil }},
-		{name: "host network gone", finding: "SR7-106",
+		{name: "host network gone",
 			job: func(j *structs.Job) {
 				j.TaskGroups[0].Networks = structs.Networks{{Mode: "host",
 					ReservedPorts: []structs.Port{{Label: "p", Value: 8080, HostNetwork: "public"}}}}
 			},
 			change: func(n *structs.Node) { n.NodeResources.NodeNetworks = n.NodeResources.NodeNetworks[:1] }},
-		{name: "constraint", finding: "SR7-106",
+		{name: "constraint",
 			job: func(j *structs.Job) {
 				j.Constraints = []*structs.Constraint{{LTarget: "${meta.rack}", RTarget: "r1", Operand: "="}}
 			},
 			change: func(n *structs.Node) { n.Meta["rack"] = "r2" }},
-		{name: "node pool", finding: "SR7-106", change: func(n *structs.Node) { n.NodePool = "other" }},
+		{name: "node pool", change: func(n *structs.Node) { n.NodePool = "other" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ci.Parallel(t)
-			if tc.finding != "" {
-				skipSR7b(t, tc.finding)
-			}
 			w := newPairWorld(t)
 			eval := w.eval(w.job("a", tc.job))
 			plan := w.plan(w.snapshot(), eval)

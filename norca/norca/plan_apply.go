@@ -854,6 +854,13 @@ func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID stri
 		return false, "node is not ready for placements", nil
 	}
 
+	// (Norca) The node can have changed since the scheduler looked at it
+	if node.ModifyIndex > plan.SnapshotIndex {
+		if ok, reason := scheduler.CheckChangedNode(snap, plan, node); !ok {
+			return false, reason, nil
+		}
+	}
+
 	// Get the allocations that use the node: until its client reports the end, a
 	// stopped one has its room too, as in ProposedAllocs of the scheduler
 	nodeAllocs, err := snap.AllocsByNode(ws, nodeID)

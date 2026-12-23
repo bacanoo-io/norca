@@ -678,7 +678,8 @@ func TestPlanApply_EvalPlan_Preemption(t *testing.T) {
 		},
 	}
 	plan := &structs.Plan{
-		Job: alloc.Job,
+		SnapshotIndex: 1001,
+		Job:           alloc.Job,
 		NodeAllocation: map[string][]*structs.Allocation{
 			node.ID: {alloc},
 		},

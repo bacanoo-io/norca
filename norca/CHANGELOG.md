@@ -228,6 +228,8 @@ BUG FIXES:
 
 * scheduler: A job that waits for a neighbour by a `colocate` or `separate` rule, for preemption to be turned on, or for the end of memory oversubscription is placed also when that happens around a change of the leader or while the evaluation broker is paused. Before, it waited until something else changed.
 
+* scheduler: The leader checks an allocation again on a node that changed after the scheduler had looked at it: its drivers, host volumes and networks, the constraints, the node pool and the datacenter. Before, the allocation was placed and failed on its client, or ran on a node that its constraints exclude.
+
 * jobs: Fixed `norca job periodic force` in the second of another launch of the job: it registered that instance again instead of a new one. The ID of the new instance has the next free second.
 
 * jobs: Fixed a periodic job that was launched once more, or was launched as it was before, when it was stopped or changed in the moment of a launch. A changed one could stay in its old version until its next registration.
