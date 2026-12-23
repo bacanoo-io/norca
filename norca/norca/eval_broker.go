@@ -299,7 +299,7 @@ func (b *EvalBroker) processEnqueue(eval *structs.Evaluation, token string) {
 
 	// Check if we need to enforce a wait
 	if eval.Wait > 0 {
-		b.processWaitingEnqueue(eval)
+		b.processWaitingEnqueue(eval, eval.Wait)
 		return
 	}
 
@@ -318,10 +318,9 @@ func (b *EvalBroker) processEnqueue(eval *structs.Evaluation, token string) {
 	b.enqueueLocked(eval, eval.Type)
 }
 
-// processWaitingEnqueue waits the given duration on the evaluation before
-// enqueuing.
-func (b *EvalBroker) processWaitingEnqueue(eval *structs.Evaluation) {
-	timer := time.AfterFunc(eval.Wait, func() {
+// processWaitingEnqueue waits the given duration before enqueuing the evaluation.
+func (b *EvalBroker) processWaitingEnqueue(eval *structs.Evaluation, wait time.Duration) {
+	timer := time.AfterFunc(wait, func() {
 		b.enqueueWaiting(eval)
 	})
 	b.timeWait[eval.ID] = timer
@@ -706,12 +705,11 @@ func (b *EvalBroker) Nack(evalID, token string) error {
 	if dequeues := b.evals[evalID]; dequeues >= b.deliveryLimit {
 		b.enqueueLocked(unack.Eval, failedQueue)
 	} else {
+		// See if there should be a delay before re-enqueuing. The evaluation is
+		// the object of the state store: it must not be written.
 		e := unack.Eval
-		e.Wait = b.nackReenqueueDelay(e, dequeues)
-
-		// See if there should be a delay before re-enqueuing
-		if e.Wait > 0 {
-			b.processWaitingEnqueue(e)
+		if wait := b.nackReenqueueDelay(e, dequeues); wait > 0 {
+			b.processWaitingEnqueue(e, wait)
 		} else {
 			b.enqueueLocked(e, e.Type)
 		}

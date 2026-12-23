@@ -89,7 +89,6 @@ func TestEvalBroker_ReadyOrder(t *testing.T) {
 // state, does not change, and a later wake-up of a blocked one has no delay.
 func TestEvalBroker_NackKeepsEvaluation(t *testing.T) {
 	ci.Parallel(t)
-	skipSR7(t, "SR7-007")
 	b := testBroker(t, 0)
 	b.initialNackDelay = 10 * time.Millisecond
 	b.SetEnabled(true)
