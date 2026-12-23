@@ -422,7 +422,7 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 	drainingNodes := make(map[string]bool, 4)
 	healthy := 0
 	remainingDrainingAlloc := false
-	var drainable, canaries []*structs.Allocation
+	var drainable, besides []*structs.Allocation
 
 	for _, alloc := range allocs {
 		// Check if the alloc is on a draining node.
@@ -455,9 +455,11 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 		// migration is not: the scheduler is about to stop it, and a pass
 		// between the mark and that stop would hand its slot of max_parallel
 		// to another alloc. Nor is a canary before its promotion (Norca): the
-		// count of the group is without it.
+		// count of the group is without it. Nor one whose client is
+		// disconnected: nobody knows whether it runs, and it keeps its health.
 		canary := alloc.DeploymentStatus.IsCanary()
-		if !batch && !canary && !alloc.TerminalStatus() && alloc.DeploymentStatus.HasHealth() &&
+		unknown := alloc.ClientStatus == structs.AllocClientStatusUnknown
+		if !batch && !canary && !unknown && !alloc.TerminalStatus() && alloc.DeploymentStatus.HasHealth() &&
 			!alloc.DesiredTransition.ShouldMigrate() {
 			healthy++
 		}
@@ -477,10 +479,10 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 		// it as eligible for draining.
 		if !batch && !alloc.DesiredTransition.ShouldMigrate() {
 			switch {
-			case !canary:
+			case !canary && !unknown:
 				drainable = append(drainable, alloc)
 			case !alloc.TerminalStatus():
-				canaries = append(canaries, alloc)
+				besides = append(besides, alloc)
 			}
 		}
 	}
@@ -501,17 +503,18 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 
 	// A disruption budget further limits which allocations can be drained;
 	// the stricter of the two limits applies.
-	if tg.Disruption != nil && len(drainable)+len(canaries) > 0 {
+	if tg.Disruption != nil && len(drainable)+len(besides) > 0 {
 		status, err := disruptionStatus(snap, tg, allocs)
 		if err != nil {
 			return err
 		}
-		drainable, canaries = status.Disruptable(drainable), status.Disruptable(canaries)
+		drainable, besides = status.Disruptable(drainable), status.Disruptable(besides)
 	}
 
-	// (Norca) Canaries take no place of max_parallel: what it leaves running is the
-	// count of the group, and they are not part of it.
-	result.drain = append(result.drain, canaries...)
+	// (Norca) Canaries and the ones of disconnected clients take no place of
+	// max_parallel: what it leaves running is the count of the group, and they are
+	// not counted there.
+	result.drain = append(result.drain, besides...)
 
 	numToDrain = min(len(drainable), numToDrain)
 	if numToDrain <= 0 {

@@ -5,6 +5,7 @@ package drainer
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -200,7 +201,6 @@ func TestDrain_UnhealthyReplacements(t *testing.T) {
 // client of the third is disconnected. count - max_parallel = 2 have to stay.
 func TestDrain_UnknownAllocation(t *testing.T) {
 	ci.Parallel(t)
-	skipSR10(t, "SR10-005")
 	for _, replaced := range []bool{false, true} {
 		t.Run(fmt.Sprintf("replaced %v", replaced), func(t *testing.T) {
 			job := reviewJob(3)
@@ -235,6 +235,10 @@ func TestDrain_UnknownAllocation(t *testing.T) {
 			must.Eq(t, 2+want, cl.healthy())
 			drained := cl.drainAll(runs[1], runs[2])
 			test.Len(t, want, drained, test.Sprintf("%d healthy ones run", cl.healthy()))
+
+			// Its own node may be drained: to move it takes no healthy one away.
+			unknown := cl.drainAll(runs[0])
+			test.True(t, slices.ContainsFunc(unknown, func(a *structs.Allocation) bool { return a.ID == runs[0].ID }))
 		})
 	}
 }

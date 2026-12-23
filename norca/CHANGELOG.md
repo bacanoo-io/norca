@@ -764,6 +764,8 @@ BUG FIXES:
 
 * disruption: A deployment keeps to the disruption budget while an allocation of its group is moved by a node drain, an eviction, `norca alloc move` or the rebalancer. Its next step then stops only as many healthy allocations as the budget can spare. The two together could leave fewer healthy allocations than the budget requires. A deployment without such a move is limited by `max_parallel` alone, as before.
 
+* drain: An allocation whose client is disconnected (`max_client_disconnect`) no longer counts as one that runs for `migrate.max_parallel`. A drain could stop the last healthy allocations of a group while the others were disconnected.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
