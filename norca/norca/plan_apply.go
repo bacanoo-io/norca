@@ -678,7 +678,7 @@ func evaluatePlanPlacements(pool *EvaluatePool, snap *state.StateSnapshot, plan 
 				//is resolved this log line is the only way to
 				//monitor the disagreement between workers and
 				//the plan applier.
-				logger.Info("plan for node rejected because of a resource conflict on the node (see upstream Nomad issue #9506)",
+				logger.Info("plan for node rejected because of a resource conflict on the node",
 					"node_id", nodeID, "reason", reason)
 			}
 			// Set that this is a partial commit and store the node that was

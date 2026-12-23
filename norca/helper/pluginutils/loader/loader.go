@@ -301,7 +301,7 @@ func (l *PluginLoader) reattachedApiVersion(raw interface{}) (string, error) {
 		return "", fmt.Errorf("failed to validate API versions %v for plugin %s: %v", i.PluginApiVersions, i.Name, err)
 	}
 	if apiVersion == "" {
-		return "", fmt.Errorf("failed to reattach to plugin because supported API versions for the plugin and Nomad do not overlap")
+		return "", fmt.Errorf("failed to reattach to plugin because supported API versions for the plugin and Norca do not overlap")
 	}
 	return apiVersion, nil
 }

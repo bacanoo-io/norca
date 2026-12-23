@@ -971,7 +971,7 @@ func TestAgent_HTTPCheckPath(t *testing.T) {
 	// Assert server check uses /v1/agent/health?type=server
 	isServer := true
 	check := a.agentHTTPCheck(isServer)
-	if expected := "Nomad Server HTTP Check"; check.Name != expected {
+	if expected := "Norca Server HTTP Check"; check.Name != expected {
 		t.Errorf("expected server check name to be %q but found %q", expected, check.Name)
 	}
 	if expected := "/v1/agent/health?type=server"; check.Path != expected {
@@ -981,7 +981,7 @@ func TestAgent_HTTPCheckPath(t *testing.T) {
 	// Assert client check uses /v1/agent/health?type=client
 	isServer = false
 	check = a.agentHTTPCheck(isServer)
-	if expected := "Nomad Client HTTP Check"; check.Name != expected {
+	if expected := "Norca Client HTTP Check"; check.Name != expected {
 		t.Errorf("expected client check name to be %q but found %q", expected, check.Name)
 	}
 	if expected := "/v1/agent/health?type=client"; check.Path != expected {

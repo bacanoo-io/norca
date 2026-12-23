@@ -409,7 +409,7 @@ func TestServiceCheck_validateNomad(t *testing.T) {
 				Path:     "/health",
 				Method:   "Invalid",
 			},
-			exp: `method type "Invalid" not supported in Nomad http check`,
+			exp: `method type "Invalid" not supported in Norca http check`,
 		},
 		{
 			name: "http with headers",

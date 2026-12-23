@@ -168,7 +168,7 @@ type TestServer struct {
 func NewTestServer(t testing.T, cb ServerConfigCallback) *TestServer {
 	path, err := discover.NomadExecutable()
 	if err != nil {
-		t.Skipf("nomad not found, skipping: %v", err)
+		t.Skipf("norca not found, skipping: %v", err)
 	}
 
 	// Check that we are actually running nomad

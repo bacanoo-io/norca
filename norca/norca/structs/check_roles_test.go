@@ -173,11 +173,11 @@ func TestServiceCheck_Role_validateConsulLiveness(t *testing.T) {
 	// liveness checks of consul services are executed by the nomad client
 	c := roleCheck(CheckRoleLiveness)
 	c.Type = ServiceCheckGRPC
-	must.ErrorContains(t, c.validateConsul(), "liveness checks are executed by the Nomad client")
+	must.ErrorContains(t, c.validateConsul(), "liveness checks are executed by the Norca client")
 
 	c = roleCheck(CheckRoleLiveness)
 	c.TLSSkipVerify = true
-	must.ErrorContains(t, c.validateConsul(), "liveness checks are executed by the Nomad client")
+	must.ErrorContains(t, c.validateConsul(), "liveness checks are executed by the Norca client")
 
 	// other roles keep the consul options
 	c = roleCheck(CheckRoleReadiness)

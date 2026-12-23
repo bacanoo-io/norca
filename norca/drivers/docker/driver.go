@@ -1007,7 +1007,7 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 	// Override Nomad plugin config pids limit, by user defined pids limit.
 	if driverConfig.PidsLimit > 0 {
 		if d.config.PidsLimit > 0 && driverConfig.PidsLimit > d.config.PidsLimit {
-			return c, fmt.Errorf("pids_limit cannot be greater than nomad plugin config pids_limit: %d", d.config.PidsLimit)
+			return c, fmt.Errorf("pids_limit cannot be greater than the pids_limit of the plugin config: %d", d.config.PidsLimit)
 		}
 		pidsLimit = driverConfig.PidsLimit
 	}
@@ -1102,7 +1102,7 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 
 	//  set privileged mode
 	if driverConfig.Privileged && !d.config.AllowPrivileged {
-		return c, fmt.Errorf(`Docker privileged mode is disabled on this Nomad agent`)
+		return c, fmt.Errorf(`Docker privileged mode is disabled on this Norca agent`)
 	}
 	hostConfig.Privileged = driverConfig.Privileged
 
@@ -1489,7 +1489,7 @@ func (d *Driver) detectIP(c *docker.Container, driverConfig *TaskConfig) (string
 	}
 
 	if n := len(c.NetworkSettings.Networks); n > 1 {
-		d.logger.Warn("multiple Docker networks for container found but Nomad only supports 1",
+		d.logger.Warn("multiple Docker networks for container found but Norca only supports 1",
 			"total_networks", n,
 			"container_id", c.ID,
 			"container_network", ipName)

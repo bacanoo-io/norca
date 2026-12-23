@@ -145,11 +145,11 @@ func DefaultConsulConfig() *ConsulConfig {
 	def := consul.DefaultConfig()
 	return &ConsulConfig{
 		ServerServiceName:    "nomad",
-		ServerHTTPCheckName:  "Nomad Server HTTP Check",
-		ServerSerfCheckName:  "Nomad Server Serf Check",
-		ServerRPCCheckName:   "Nomad Server RPC Check",
+		ServerHTTPCheckName:  "Norca Server HTTP Check",
+		ServerSerfCheckName:  "Norca Server Serf Check",
+		ServerRPCCheckName:   "Norca Server RPC Check",
 		ClientServiceName:    "nomad-client",
-		ClientHTTPCheckName:  "Nomad Client HTTP Check",
+		ClientHTTPCheckName:  "Norca Client HTTP Check",
 		AutoAdvertise:        pointer.Of(true),
 		ChecksUseAdvertise:   pointer.Of(false),
 		ServerAutoJoin:       pointer.Of(true),

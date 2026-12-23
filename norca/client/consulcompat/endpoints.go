@@ -201,8 +201,8 @@ func (s *Server) serviceChecks(inst *instance) consulapi.HealthChecks {
 		return checks
 	}
 
-	checks := consulapi.HealthChecks{check("nomad-health:"+reg.ID, "Nomad service health", instanceHealth(reg),
-		"Readiness of the instance as determined by its Nomad checks", "")}
+	checks := consulapi.HealthChecks{check("nomad-health:"+reg.ID, "Norca service health", instanceHealth(reg),
+		"Readiness of the instance as determined by its Norca checks", "")}
 	for i, c := range reg.Checks {
 		notes := ""
 		if c.Role != "" {

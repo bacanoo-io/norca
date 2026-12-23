@@ -81,7 +81,7 @@ func (h *identityHook) setToken() error {
 func (h *identityHook) writeToken(token string) error {
 	// Write token as owner readable only
 	if err := users.WriteFileFor(h.tokenPath, []byte(token), h.tr.taskUser()); err != nil {
-		return fmt.Errorf("failed to write nomad token: %w", err)
+		return fmt.Errorf("failed to write norca token: %w", err)
 	}
 
 	return nil

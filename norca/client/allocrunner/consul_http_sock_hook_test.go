@@ -119,7 +119,7 @@ func TestConsulHTTPSocketHook_Prerun_Error(t *testing.T) {
 		// an alloc with a native task should return an error when consul is not
 		// configured
 		h := newConsulHTTPSocketHook(logger, connectNativeAlloc, allocDir, consulConfig)
-		require.EqualError(t, h.Prerun(), "consul address must be set on nomad client")
+		require.EqualError(t, h.Prerun(), "consul address must be set on the Norca client")
 
 		// Postrun should be a noop
 		require.NoError(t, h.Postrun())

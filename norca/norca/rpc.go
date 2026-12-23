@@ -755,7 +755,7 @@ func (r *rpcHandler) getServer(serverID string) (*serverParts, error) {
 		}
 	}
 
-	return nil, fmt.Errorf("unknown Nomad server %s", serverID)
+	return nil, fmt.Errorf("unknown Norca server %s", serverID)
 }
 
 // streamingRpc creates a connection to the given server and conducts the

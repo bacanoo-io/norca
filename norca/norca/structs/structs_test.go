@@ -494,7 +494,7 @@ func TestJob_Warnings(t *testing.T) {
 		},
 		{
 			Name:     "Template.VaultGrace Deprecated",
-			Expected: []string{"VaultGrace has been deprecated as of Nomad 0.11 and ignored since Vault 0.5. Please remove VaultGrace / vault_grace from template block."},
+			Expected: []string{"VaultGrace is deprecated and ignored. Please remove VaultGrace / vault_grace from template block."},
 			Job: &Job{
 				Type: JobTypeService,
 				TaskGroups: []*TaskGroup{
@@ -4605,7 +4605,7 @@ func TestReschedulePolicy_Validate(t *testing.T) {
 				DelayFunction: "constant",
 			},
 			errors: []error{
-				fmt.Errorf("Nomad can only make %v attempts in %v with initial delay %v and"+
+				fmt.Errorf("Norca can only make %v attempts in %v with initial delay %v and"+
 					" delay function %q", 3, time.Hour, 20*time.Minute, "constant"),
 				fmt.Errorf("Set the interval to at least %v to accommodate %v attempts",
 					200*time.Minute, 10),
@@ -4623,7 +4623,7 @@ func TestReschedulePolicy_Validate(t *testing.T) {
 				DelayFunction: "exponential",
 			},
 			errors: []error{
-				fmt.Errorf("Nomad can only make %v attempts in %v with initial delay %v, "+
+				fmt.Errorf("Norca can only make %v attempts in %v with initial delay %v, "+
 					"delay function %q, and delay ceiling %v", 3, 30*time.Minute, 5*time.Minute,
 					"exponential", 40*time.Minute),
 				fmt.Errorf("Set the interval to at least %v to accommodate %v attempts",
@@ -4642,7 +4642,7 @@ func TestReschedulePolicy_Validate(t *testing.T) {
 				DelayFunction: "fibonacci",
 			},
 			errors: []error{
-				fmt.Errorf("Nomad can only make %v attempts in %v with initial delay %v, "+
+				fmt.Errorf("Norca can only make %v attempts in %v with initial delay %v, "+
 					"delay function %q, and delay ceiling %v", 4, 1*time.Hour, 20*time.Minute,
 					"fibonacci", 80*time.Minute),
 				fmt.Errorf("Set the interval to at least %v to accommodate %v attempts",

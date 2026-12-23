@@ -187,7 +187,7 @@ func (p *grpcSocketProxy) run(alloc *structs.Allocation) error {
 
 	// make sure either grpc or http consul address has been configured
 	if p.config.GRPCAddr == "" && p.config.Addr == "" {
-		return errors.New("consul address must be set on nomad client")
+		return errors.New("consul address must be set on the Norca client")
 	}
 
 	destAddr := p.config.GRPCAddr

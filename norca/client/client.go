@@ -751,7 +751,7 @@ func (c *Client) init() error {
 
 	} else {
 		// Otherwise make a temp directory to use.
-		p, err := os.MkdirTemp("", "NomadClient")
+		p, err := os.MkdirTemp("", "NorcaClient")
 		if err != nil {
 			return fmt.Errorf("failed creating temporary directory for the StateDir: %v", err)
 		}
@@ -792,7 +792,7 @@ func (c *Client) init() error {
 		}
 	} else {
 		// Otherwise make a temp directory to use.
-		p, err := os.MkdirTemp("", "NomadClient")
+		p, err := os.MkdirTemp("", "NorcaClient")
 		if err != nil {
 			return fmt.Errorf("failed creating temporary directory for the AllocDir: %v", err)
 		}
@@ -3586,7 +3586,7 @@ func (c *Client) consulDiscovery() {
 		select {
 		case <-c.triggerDiscoveryCh:
 			if err := c.consulDiscoveryImpl(); err != nil {
-				c.logger.Error("error discovering nomad servers", "error", err)
+				c.logger.Error("error discovering Norca servers", "error", err)
 			}
 		case <-c.shutdownCh:
 			return
@@ -3656,7 +3656,7 @@ DISCOLOOP:
 		if len(mErr.Errors) > 0 {
 			return mErr.ErrorOrNil()
 		}
-		return fmt.Errorf("no Nomad Servers advertising service %q in Consul datacenters: %+q", serviceName, dcs)
+		return fmt.Errorf("no Norca Servers advertising service %q in Consul datacenters: %+q", serviceName, dcs)
 	}
 
 	consulLogger.Info("discovered following servers", "servers", nomadServers)

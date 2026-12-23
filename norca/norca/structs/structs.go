@@ -6688,7 +6688,7 @@ func (r *RestartPolicy) Validate() error {
 	}
 	if time.Duration(r.Attempts)*r.Delay > r.Interval {
 		_ = multierror.Append(&mErr,
-			fmt.Errorf("Nomad can't restart the TaskGroup %v times in an interval of %v with a delay of %v", r.Attempts, r.Interval, r.Delay))
+			fmt.Errorf("Norca can't restart the TaskGroup %v times in an interval of %v with a delay of %v", r.Attempts, r.Interval, r.Delay))
 	}
 	return mErr.ErrorOrNil()
 }
@@ -6828,10 +6828,10 @@ func (r *ReschedulePolicy) validateDelayParams() error {
 	}
 	var mErr multierror.Error
 	if r.DelayFunction == "constant" {
-		_ = multierror.Append(&mErr, fmt.Errorf("Nomad can only make %v attempts in %v with initial delay %v and "+
+		_ = multierror.Append(&mErr, fmt.Errorf("Norca can only make %v attempts in %v with initial delay %v and "+
 			"delay function %q", possibleAttempts, r.Interval, r.Delay, r.DelayFunction))
 	} else {
-		_ = multierror.Append(&mErr, fmt.Errorf("Nomad can only make %v attempts in %v with initial delay %v, "+
+		_ = multierror.Append(&mErr, fmt.Errorf("Norca can only make %v attempts in %v with initial delay %v, "+
 			"delay function %q, and delay ceiling %v", possibleAttempts, r.Interval, r.Delay, r.DelayFunction, r.MaxDelay))
 	}
 	_ = multierror.Append(&mErr, fmt.Errorf("Set the interval to at least %v to accommodate %v attempts", recommendedInterval.Round(time.Second), r.Attempts))
@@ -7769,7 +7769,7 @@ func (tg *TaskGroup) Warnings(j *Job) error {
 
 	// Check for mbits network field
 	if len(tg.Networks) > 0 && tg.Networks[0].MBits > 0 {
-		mErr.Errors = append(mErr.Errors, fmt.Errorf("mbits has been deprecated as of Nomad 0.12.0. Please remove mbits from the network block"))
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("mbits is deprecated. Please remove mbits from the network block"))
 	}
 
 	for _, t := range tg.Tasks {
@@ -8572,11 +8572,11 @@ func (t *Task) Warnings() error {
 
 	// Validate the resources
 	if t.Resources != nil && t.Resources.IOPS != 0 {
-		mErr.Errors = append(mErr.Errors, fmt.Errorf("IOPS has been deprecated as of Nomad 0.9.0. Please remove IOPS from resource block."))
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("IOPS is deprecated. Please remove IOPS from resource block."))
 	}
 
 	if t.Resources != nil && len(t.Resources.Networks) != 0 {
-		mErr.Errors = append(mErr.Errors, fmt.Errorf("task network resources have been deprecated as of Nomad 0.12.0. Please configure networking via group network block."))
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("task network resources are deprecated. Please configure networking via group network block."))
 	}
 
 	for idx, tmpl := range t.Templates {
@@ -8940,7 +8940,7 @@ func (t *Template) Warnings() error {
 
 	// Deprecation notice for vault_grace
 	if t.VaultGrace != 0 {
-		mErr.Errors = append(mErr.Errors, fmt.Errorf("VaultGrace has been deprecated as of Nomad 0.11 and ignored since Vault 0.5. Please remove VaultGrace / vault_grace from template block."))
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("VaultGrace is deprecated and ignored. Please remove VaultGrace / vault_grace from template block."))
 	}
 
 	return mErr.ErrorOrNil()

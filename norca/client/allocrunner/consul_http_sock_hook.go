@@ -156,7 +156,7 @@ func (p *httpSocketProxy) run(alloc *structs.Allocation) error {
 	// consul http dest addr
 	destAddr := p.config.Addr
 	if destAddr == "" {
-		return errors.New("consul address must be set on nomad client")
+		return errors.New("consul address must be set on the Norca client")
 	}
 
 	hostHTTPSockPath := filepath.Join(p.allocDir.AllocDir, allocdir.AllocHTTPSocket)

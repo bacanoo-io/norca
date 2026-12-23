@@ -773,7 +773,7 @@ func (d *Driver) handleWait(ctx context.Context, handle *taskHandle, ch chan *dr
 func validateSocketPath(path string) error {
 	if maxSocketPathLen > 0 && len(path) > maxSocketPathLen {
 		return fmt.Errorf(
-			"socket path %s is longer than the maximum length allowed (%d), try to reduce the task name or Nomad's data_dir if possible.",
+			"socket path %s is longer than the maximum length allowed (%d), try to reduce the task name or Norca's data_dir if possible.",
 			path, maxSocketPathLen)
 	}
 

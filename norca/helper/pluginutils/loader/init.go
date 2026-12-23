@@ -137,7 +137,7 @@ func (l *PluginLoader) initInternal(plugins map[PluginID]*InternalPluginConfig, 
 			continue
 		}
 		if av == "" {
-			l.logger.Warn("skipping plugin because supported API versions for plugin and Nomad do not overlap", "plugin", k)
+			l.logger.Warn("skipping plugin because supported API versions for plugin and Norca do not overlap", "plugin", k)
 			continue
 		}
 		info.apiVersion = av
@@ -376,7 +376,7 @@ func (l *PluginLoader) fingerprintPlugin(pluginExe os.FileInfo, config *config.P
 		return nil, fmt.Errorf("failed to validate API versions %v for plugin %s (%v): %v", i.PluginApiVersions, i.Name, info.exePath, err)
 	}
 	if av == "" {
-		l.logger.Warn("skipping plugin because supported API versions for plugin and Nomad do not overlap", "plugin", i.Name, "path", info.exePath)
+		l.logger.Warn("skipping plugin because supported API versions for plugin and Norca do not overlap", "plugin", i.Name, "path", info.exePath)
 		return nil, nil
 	}
 	info.apiVersion = av

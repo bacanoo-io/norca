@@ -2,6 +2,10 @@
 
 BREAKING CHANGES:
 
+* consul: The default names of the checks that an agent registers for itself in Consul are `Norca Client HTTP Check`, `Norca Server HTTP Check`, `Norca Server Serf Check` and `Norca Server RPC Check`. A monitor that looks for the old names (`Nomad ...`) needs the new ones, or the old ones set with `client_http_check_name`, `server_http_check_name`, `server_serf_check_name` and `server_rpc_check_name` in the `consul` block.
+
+* cli: Messages, logs, events and the comments of `norca job init` name Norca instead of Nomad. A script that looks for a text needs the new one, such as `Norca Service Checks` in `norca alloc status` and `norca alloc checks`. The names of the HTTP headers (`X-Nomad-*`) are the same as before.
+
 * cli: `norca operator api` exits with 1 when the status of the response is 400 or above, and names the status on standard error (`Unexpected response code: 404 Not Found`); with `-verbose` the status line of the response tells it. The body still goes to standard output. Before, it exited with 0 for every status and printed nothing for an error without a body, such as the 404 of a path the API does not have.
 
 * client: A Linux client that runs as root outside dev mode no longer starts when it cannot set up the cgroups in which it runs tasks. It tries for up to 10 seconds, then exits with `client cannot run tasks without its cgroups` and the path, step and cause of the failure. Before, it logged a warning and ran tasks without cpuset management.

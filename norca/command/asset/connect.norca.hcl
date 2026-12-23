@@ -2,7 +2,7 @@
 # "countdash" so it will create a job with the ID and Name "countdash".
 
 # The "job" block is the top-most configuration option in the job
-# specification. A job is a declarative specification of tasks that Nomad
+# specification. A job is a declarative specification of tasks that Norca
 # should run. Jobs have a globally unique name, one or many task groups, which
 # are themselves collections of one or many tasks.
 #
@@ -129,7 +129,7 @@ job "countdash" {
     healthy_deadline = "5m"
   }
   # The "group" block defines a series of tasks that should be co-located on
-  # the same Nomad client. Any task within a group will be placed on the same
+  # the same Norca client. Any task within a group will be placed on the same
   # client.
   #
   # For more information and examples on the "group" block, please see
@@ -167,7 +167,7 @@ job "countdash" {
       mode = "fail"
     }
 
-    # The "ephemeral_disk" block instructs Nomad to utilize an ephemeral disk
+    # The "ephemeral_disk" block instructs Norca to utilize an ephemeral disk
     # instead of a hard disk requirement. Clients using this block should
     # not specify disk requirements in the resources block of the task. All
     # tasks in this group will share the same ephemeral disk.
@@ -205,7 +205,7 @@ job "countdash" {
     #   # attribute specifies the name of a node attribute or metadata
     #   attribute = "${node.datacenter}"
     #
-    #   # value specifies the desired attribute value. In this example Nomad
+    #   # value specifies the desired attribute value. In this example Norca
     #   # will prefer placement in the "us-west1" datacenter.
     #   value = "us-west1"
     #
@@ -287,7 +287,7 @@ job "countdash" {
 
       connect {
         # The "sidecar_service" block configures the Envoy sidecar admission
-        # controller. For each task group with a sidecar_service, Nomad  will
+        # controller. For each task group with a sidecar_service, Norca  will
         # inject an Envoy task into the task group. A group network will be
         # required and a dynamic port will be registered for remote services
         # to connect to Envoy with the name `connect-proxy-<service>`.
@@ -316,13 +316,13 @@ job "countdash" {
       config {
         image = "hashicorpdev/counter-api:v3"
 
-        # The "auth_soft_fail" configuration instructs Nomad to try public
+        # The "auth_soft_fail" configuration instructs Norca to try public
         # repositories if the task fails to authenticate when pulling images
         # and the Docker driver has an "auth" configuration block.
         auth_soft_fail = true
       }
 
-      # The "artifact" block instructs Nomad to download an artifact from a
+      # The "artifact" block instructs Norca to download an artifact from a
       # remote source prior to starting the task. This provides a convenient
       # mechanism for downloading configuration files or data needed to run the
       # task. It is possible to specify the "artifact" block multiple times to
@@ -341,7 +341,7 @@ job "countdash" {
       # }
 
 
-      # The "logs" block instructs the Nomad client on how many log files and
+      # The "logs" block instructs the Norca client on how many log files and
       # the maximum size of those logs files to retain. Logging is enabled by
       # default, but the "logs" block allows for finer-grained control over
       # the log rotation and storage configuration.
@@ -416,13 +416,13 @@ job "countdash" {
     # }
   }
   # This job has a second "group" block to define tasks that might be placed
-  # on a separate Nomad client from the group above.
+  # on a separate Norca client from the group above.
   #
   group "dashboard" {
     network {
       mode = "bridge"
 
-      # The `static = 9002` parameter requests the Nomad scheduler reserve
+      # The `static = 9002` parameter requests the Norca scheduler reserve
       # port 9002 on a host network interface. The `to = 9002` parameter
       # forwards that host port to port 9002 inside the network namespace.
       port "http" {

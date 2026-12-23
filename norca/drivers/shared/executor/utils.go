@@ -40,7 +40,7 @@ func CreateExecutor(logger hclog.Logger, driverConfig *base.ClientDriverConfig,
 	}
 	bin, err := os.Executable()
 	if err != nil {
-		return nil, nil, fmt.Errorf("unable to find the nomad binary: %v", err)
+		return nil, nil, fmt.Errorf("unable to find the norca binary: %v", err)
 	}
 
 	p := &ExecutorPlugin{

@@ -1056,7 +1056,7 @@ func (tr *TaskRunner) runDriver() error {
 		//TODO Nomad will be unable to restore this task; try to kill
 		//     it now and fail? In general we prefer to leave running
 		//     tasks running even if the agent encounters an error.
-		tr.logger.Warn("error persisting local task state; may be unable to restore after a Nomad restart",
+		tr.logger.Warn("error persisting local task state; may be unable to restore after a Norca restart",
 			"error", err, "task_id", handle.Config.ID)
 	}
 	tr.stateLock.Unlock()

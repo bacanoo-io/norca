@@ -1314,7 +1314,7 @@ func (a *Agent) agentHTTPCheck(server bool) *structs.ServiceCheck {
 		return &check
 	}
 	if a.config.TLSConfig.VerifyHTTPSClient {
-		a.logger.Warn("not registering Nomad HTTPS Health Check because verify_https_client enabled")
+		a.logger.Warn("not registering Norca HTTPS Health Check because verify_https_client enabled")
 		return nil
 	}
 

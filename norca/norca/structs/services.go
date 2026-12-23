@@ -389,7 +389,7 @@ func (sc *ServiceCheck) validateNomad() error {
 
 	if sc.Type == "http" {
 		if sc.Method != "" && !helper.IsMethodHTTP(sc.Method) {
-			return fmt.Errorf("method type %q not supported in Nomad http check", sc.Method)
+			return fmt.Errorf("method type %q not supported in Norca http check", sc.Method)
 		}
 	}
 
@@ -427,7 +427,7 @@ func (sc *ServiceCheck) validateConsul() error {
 	// Nomad client executes them, so they are limited to what it supports.
 	if sc.Role == CheckRoleLiveness {
 		if err := sc.validateNomad(); err != nil {
-			return fmt.Errorf("liveness checks are executed by the Nomad client: %v", err)
+			return fmt.Errorf("liveness checks are executed by the Norca client: %v", err)
 		}
 	}
 

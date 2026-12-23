@@ -321,7 +321,7 @@ func (a *TestAgent) Client() *api.Client {
 	conf.Address = a.HTTPAddr()
 	c, err := api.NewClient(conf)
 	if err != nil {
-		a.T.Fatalf("Error creating Nomad API client: %s", err)
+		a.T.Fatalf("Error creating Norca API client: %s", err)
 	}
 	return c
 }

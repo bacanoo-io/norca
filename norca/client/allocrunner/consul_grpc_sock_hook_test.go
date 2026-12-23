@@ -131,7 +131,7 @@ func TestConsulGRPCSocketHook_Prerun_Error(t *testing.T) {
 		// An alloc *with* a Connect proxy sidecar *should* return an error
 		// when Consul is not configured.
 		h := newConsulGRPCSocketHook(logger, connectAlloc, allocDir, consulConfig, map[string]string{})
-		require.EqualError(t, h.Prerun(), "consul address must be set on nomad client")
+		require.EqualError(t, h.Prerun(), "consul address must be set on the Norca client")
 
 		// Postrun should be a noop
 		require.NoError(t, h.Postrun())
@@ -146,7 +146,7 @@ func TestConsulGRPCSocketHook_Prerun_Error(t *testing.T) {
 		req := &interfaces.RunnerUpdateRequest{
 			Alloc: connectAlloc,
 		}
-		require.EqualError(t, h.Update(req), "consul address must be set on nomad client")
+		require.EqualError(t, h.Update(req), "consul address must be set on the Norca client")
 
 		// Postrun should be a noop
 		require.NoError(t, h.Postrun())

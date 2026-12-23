@@ -311,7 +311,7 @@ func (a *Agent) forwardFor(serverID string) (*serverParts, error) {
 
 	// Unable to find a server
 	if target == nil {
-		return nil, fmt.Errorf("unknown nomad server %s", serverID)
+		return nil, fmt.Errorf("unknown Norca server %s", serverID)
 	}
 
 	// ServerID is this current server,

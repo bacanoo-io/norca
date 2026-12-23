@@ -675,7 +675,7 @@ func TestAgentProfile_Server(t *testing.T) {
 			serverID:        uuid.Generate(),
 			origin:          nonLeader,
 			reqType:         pprof.CmdReq,
-			expectedErr:     "unknown Nomad server",
+			expectedErr:     "unknown Norca server",
 			expectedAgentID: "",
 		},
 	}
@@ -849,7 +849,7 @@ func TestAgentHost_Server(t *testing.T) {
 			desc:            "serverID is unknown",
 			serverID:        uuid.Generate(),
 			origin:          nonLeader,
-			expectedErr:     "unknown Nomad server",
+			expectedErr:     "unknown Norca server",
 			expectedAgentID: "",
 		},
 		{

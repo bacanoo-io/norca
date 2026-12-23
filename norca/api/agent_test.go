@@ -454,7 +454,7 @@ func TestAgentCPUProfile(t *testing.T) {
 		}
 		resp, err := agent.CPUProfile(opts, q)
 		must.Error(t, err)
-		must.ErrorContains(t, err, "500 (unknown Nomad server unknown.global)")
+		must.ErrorContains(t, err, "500 (unknown Norca server unknown.global)")
 		must.Nil(t, resp)
 	}
 

@@ -1259,7 +1259,7 @@ func (s *Server) setupBootstrapHandler() error {
 		}
 		consulQueryCount++
 
-		s.logger.Debug("lost contact with Nomad quorum, falling back to Consul for server list")
+		s.logger.Debug("lost contact with Norca quorum, falling back to Consul for server list")
 
 		dcs, err := s.consulCatalog.Datacenters()
 		if err != nil {
@@ -1291,7 +1291,7 @@ func (s *Server) setupBootstrapHandler() error {
 			consulServices, _, err := s.consulCatalog.Service(nomadServerServiceName, consul.ServiceTagSerf, consulOpts)
 			if err != nil {
 				err := fmt.Errorf("failed to query service %q in Consul datacenter %q: %v", nomadServerServiceName, dc, err)
-				s.logger.Warn("failed to query Nomad service in Consul datacenter", "service_name", nomadServerServiceName, "datacenter", dc, "error", err)
+				s.logger.Warn("failed to query Norca service in Consul datacenter", "service_name", nomadServerServiceName, "datacenter", dc, "error", err)
 				mErr.Errors = append(mErr.Errors, err)
 				continue
 			}
@@ -1319,7 +1319,7 @@ func (s *Server) setupBootstrapHandler() error {
 			// Log the error and return nil so future handlers
 			// can attempt to register the `nomad` service.
 			pollInterval := peersPollInterval + helper.RandomStagger(peersPollInterval/peersPollJitterFactor)
-			s.logger.Trace("no Nomad Servers advertising Nomad service in Consul datacenters", "service_name", nomadServerServiceName, "datacenters", dcs, "retry", pollInterval)
+			s.logger.Trace("no Norca Servers advertising Norca service in Consul datacenters", "service_name", nomadServerServiceName, "datacenters", dcs, "retry", pollInterval)
 			peersTimeout.Reset(pollInterval)
 			return nil
 		}
@@ -1327,11 +1327,11 @@ func (s *Server) setupBootstrapHandler() error {
 		numServersContacted, err := s.Join(nomadServerServices)
 		if err != nil {
 			peersTimeout.Reset(peersPollInterval + helper.RandomStagger(peersPollInterval/peersPollJitterFactor))
-			return fmt.Errorf("contacted %d Nomad Servers: %v", numServersContacted, err)
+			return fmt.Errorf("contacted %d Norca Servers: %v", numServersContacted, err)
 		}
 
 		peersTimeout.Reset(maxStaleLeadership)
-		s.logger.Info("successfully contacted Nomad servers", "num_servers", numServersContacted)
+		s.logger.Info("successfully contacted Norca servers", "num_servers", numServersContacted)
 
 		return nil
 	}
@@ -1348,7 +1348,7 @@ func (s *Server) setupBootstrapHandler() error {
 					// Only log if it worked last time
 					if lastOk {
 						lastOk = false
-						s.logger.Error("error looking up Nomad servers in Consul", "error", err)
+						s.logger.Error("error looking up Norca servers in Consul", "error", err)
 					}
 					d = defaultConsulDiscoveryIntervalRetry
 				}
@@ -2123,7 +2123,7 @@ func (s *Server) listenWorkerEvents() {
 				if err != nil {
 					s.logger.Debug("failed to encode event to JSON", "error", err)
 				}
-				s.logger.Warn("unexpected node port collision (see upstream Nomad issue #9506)",
+				s.logger.Warn("unexpected node port collision",
 					"node_id", event.Node.ID, "reason", event.Reason, "event", string(eventJson))
 				loggedAt[event.Node.ID] = time.Now()
 			}
@@ -2431,7 +2431,7 @@ func (s *Server) isSingleServerCluster() bool {
 const peersInfoContent = `
 The peers.json file is only used for recovery after an outage. It is a JSON
 array containing the node ID, address:port, and suffrage information of each
-Nomad server in the cluster, like this:
+Norca server in the cluster, like this:
 [
   {
     "id": "adf4238a-882b-9ddc-4a9d-5b6758e4159e",
@@ -2459,7 +2459,7 @@ clusters.
 
 Under normal operation, the peers.json file will not be present.
 
-When Nomad starts for the first time, it will create this peers.info file and
+When Norca starts for the first time, it will create this peers.info file and
 delete any existing peers.json file so that recovery doesn't occur on the first
 startup.
 

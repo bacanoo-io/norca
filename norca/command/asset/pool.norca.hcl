@@ -9,8 +9,8 @@ node_pool "example" {
     owner       = "sre"
   }
 
-  # A scheduler configuration specific to the node pool (the scheduler_config
-  # block of Nomad) is not supported: a node pool with a scheduler_config
+  # A scheduler configuration specific to the node pool (a scheduler_config
+  # block) is not supported: a node pool with a scheduler_config
   # block is rejected. The scheduling algorithm and memory oversubscription
   # are set for the whole cluster with 'norca operator scheduler set-config'.
 }

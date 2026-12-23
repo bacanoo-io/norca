@@ -47,7 +47,7 @@ Usage: norca acl binding-rule <subcommand> [options] [args]
   Update an ACL binding rule:
 
       $ norca acl binding-rule update \
-          -description="nomad engineering team" \
+          -description="norca engineering team" \
           <acl_binding_rule_id>
 
   Delete an ACL binding rule:
