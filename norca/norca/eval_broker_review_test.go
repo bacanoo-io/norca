@@ -27,7 +27,6 @@ func brokerEval(id, namespace, job, kind string, priority int, index uint64) *st
 // goes first, also when its queue has one of a lower priority.
 func TestEvalBroker_PriorityAcrossTypes(t *testing.T) {
 	ci.Parallel(t)
-	skipSR7(t, "SR7-005")
 	b := testBroker(t, 0)
 	b.SetEnabled(true)
 	b.Enqueue(brokerEval("high", "default", "a", structs.JobTypeService, 90, 1))

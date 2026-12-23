@@ -1025,11 +1025,10 @@ func (r *ReadyEvaluations) Pop() interface{} {
 
 // Peek is used to peek at the next element that would be popped
 func (r ReadyEvaluations) Peek() *structs.Evaluation {
-	n := len(r)
-	if n == 0 {
+	if len(r) == 0 {
 		return nil
 	}
-	return r[n-1]
+	return r[0]
 }
 
 // Len is for the sorting interface
