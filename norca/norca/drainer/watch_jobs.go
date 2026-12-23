@@ -286,6 +286,9 @@ func (w *drainingJobWatcher) watch() {
 		}
 
 		if len(allDrain) != 0 {
+			// The evaluation of a mark that is written now can be lost as well (Norca)
+			marked = true
+
 			// Create the request
 			req := NewDrainRequest(allDrain)
 			w.logger.Trace("sending drain request for allocs", "num_allocs", len(allDrain))

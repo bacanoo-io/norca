@@ -518,6 +518,8 @@ func TestDrain_Sysbatch(t *testing.T) {
 // TestDrain_LostEvaluation drains a node with an allocation that is marked already and
 // whose evaluation was deleted. Something has to evaluate the job, or the drain never
 // ends without a deadline.
+//
+// TestDrain_LostEvaluationOfOwnMark is the same for a mark that the drainer itself wrote.
 func TestDrain_LostEvaluation(t *testing.T) {
 	ci.Parallel(t)
 	cl := newReviewCluster(t, reviewJob(3))
@@ -527,6 +529,26 @@ func TestDrain_LostEvaluation(t *testing.T) {
 	must.NoError(t, cl.drainNode(a.NodeID, nil, ""))
 	r := startDrainer(t, cl.h, nil)
 	test.True(t, r.until(func() bool { return r.evals > 0 }), test.Sprint("nothing evaluates the job"))
+}
+
+func TestDrain_LostEvaluationOfOwnMark(t *testing.T) {
+	ci.Parallel(t)
+	cl := newReviewCluster(t, reviewJob(3))
+	a := cl.running()[0]
+	must.NoError(t, cl.drainNode(a.NodeID, nil, ""))
+	r := startDrainerWith(t, cl.h, nil, func(ctx context.Context, limiter *rate.Limiter, state *state.StateStore, logger hclog.Logger) DrainingJobWatcher {
+		return newDrainingJobWatcher(ctx, limiter, state, logger, 200*time.Millisecond)
+	})
+	must.True(t, r.until(func() bool { return r.evals == 1 }))
+	time.Sleep(100 * time.Millisecond) // the drainer waits for the next change
+	r.l.Lock()
+	evals, err := cl.h.State.EvalsByJob(nil, a.Namespace, a.JobID)
+	must.NoError(t, err)
+	i := slices.IndexFunc(evals, func(e *structs.Evaluation) bool { return e.Status == structs.EvalStatusPending })
+	must.NonNegative(t, i)
+	must.NoError(t, cl.h.State.DeleteEval(cl.h.NextIndex(), []string{evals[i].ID}, nil, false))
+	r.l.Unlock()
+	test.True(t, r.until(func() bool { return r.evals == 2 }), test.Sprint("nothing evaluates the job"))
 }
 
 // TestDrain_LostEvaluationAgain deletes each evaluation that the drainer creates for a
