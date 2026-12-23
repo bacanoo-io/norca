@@ -177,6 +177,36 @@ func TestAllocation_Review_DelaySeriesStartsAgain(t *testing.T) {
 	}
 }
 
+// The delays before were those of another reschedule block. The next one is not
+// shorter than the delay of the present block, nor longer than its max_delay.
+func TestAllocation_Review_DelayOfNewBlock(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	for _, c := range []struct {
+		function string
+		before   []int
+		want     int
+	}{
+		{function: "constant", before: []int{5}, want: 30},
+		{function: "exponential", before: []int{5}, want: 30},
+		{function: "exponential", before: []int{5, 5, 5}, want: 30},
+		{function: "exponential", before: []int{20}, want: 40},
+		{function: "exponential", before: []int{900}, want: 600},
+		{function: "fibonacci", before: []int{5}, want: 30},
+		{function: "fibonacci", before: []int{5, 5}, want: 30},
+		{function: "fibonacci", before: []int{20, 20}, want: 40},
+		{function: "fibonacci", before: []int{900, 900}, want: 600},
+	} {
+		policy := &ReschedulePolicy{Unlimited: true, DelayFunction: c.function, Delay: 30 * time.Second, MaxDelay: 10 * time.Minute}
+		var events []*RescheduleEvent
+		for i, delay := range c.before {
+			at := now.Add(-time.Duration(len(c.before)-i) * time.Second)
+			events = append(events, NewRescheduleEvent(at.UnixNano(), "prev", "node", time.Duration(delay)*time.Second))
+		}
+		must.Eq(t, time.Duration(c.want)*time.Second, reviewAlloc(policy, now, events...).NextDelay(), must.Sprint(c.function, c.before))
+	}
+}
+
 // The number of attempts in the interval stays the limit after a long run.
 func TestAllocation_Review_DelayResetKeepsAttempts(t *testing.T) {
 	ci.Parallel(t)

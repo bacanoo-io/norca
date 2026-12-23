@@ -11623,6 +11623,8 @@ func (a *Allocation) NextDelay() time.Duration {
 	default:
 		return delayDur
 	}
+	// (Norca) The delays before may be those of another reschedule block.
+	delayDur = max(delayDur, policy.Delay)
 	if policy.MaxDelay > 0 && delayDur > policy.MaxDelay {
 		delayDur = policy.MaxDelay
 	}

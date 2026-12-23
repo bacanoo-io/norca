@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: After a change of the `reschedule` block of a job the next delay is at least the new `delay`. Before, with the functions `exponential` and `fibonacci` it was calculated from the delays of the old block only, so it could be shorter.
+
 * scheduler: While a version of a job waits for its approval, an allocation whose client comes back is stopped when the version that runs has its count without it. Before, both it and the one that had been placed for it ran until the approval when the count had gone down and up again while the client was away.
 
 * scheduler: A failed allocation whose group was removed, or scaled down to 0, is not started again when the next version of the job waits for its approval. Before, it was when that version came before the servers had handled the removal.
