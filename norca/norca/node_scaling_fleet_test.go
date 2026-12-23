@@ -54,10 +54,34 @@ const (
 // documented: that a new node passes its checks cannot be shown.
 const unverifiableMark = " (unverifiable)"
 
+// tookTurnsMark ends the text of waiting work whose groups were all given up as documented
+// after 5 rounds of nodes that other work took.
+const tookTurnsMark = " (other work took the nodes of 5 rounds)"
+
 // givenUp returns the work that waits though a new node would take it and nothing
 // documented is in the way.
 func (f *fleet) givenUp() []string {
-	return slices.DeleteFunc(slices.Clone(f.waiting), func(what string) bool { return strings.HasSuffix(what, unverifiableMark) })
+	return slices.DeleteFunc(slices.Clone(f.waiting), func(what string) bool {
+		return strings.HasSuffix(what, unverifiableMark) || strings.HasSuffix(what, tookTurnsMark)
+	})
+}
+
+// hadItsRounds reports whether the group was given up for the work after 5 rounds in
+// which other work took the nodes that joined: the status says so, and none is empty.
+func (f *fleet) hadItsRounds(group string, job *structs.Job, taskGroup string) bool {
+	if slices.ContainsFunc(f.empty, func(node string) bool { return slices.Contains(f.nodes[group], node) }) {
+		return false
+	}
+	obj, err := f.object(group)
+	if err != nil {
+		return false
+	}
+	records, _ := obj.Status["raisedFor"].([]any)
+	return slices.ContainsFunc(records, func(raw any) bool {
+		rec, _ := raw.(map[string]any)
+		vain, _ := rec["vain"].(float64) // the rounds before the last one
+		return rec["namespace"] == job.Namespace && rec["job"] == job.ID && rec["group"] == taskGroup && rec["stuck"] == true && vain >= 4
+	})
 }
 
 // fleetGroup is a node group.
@@ -735,8 +759,11 @@ func (f *fleet) end(s *simtest.Sim, _ simtest.Event) error {
 			}
 			if len(takers) > 0 {
 				what += " though a node of " + strings.Join(takers, ", ") + " would take it"
-				if f.unverifiable[job.ID+"/"+tg.Name] {
+				switch {
+				case f.unverifiable[job.ID+"/"+tg.Name]:
 					what += unverifiableMark
+				case !slices.ContainsFunc(takers, func(g string) bool { return !f.hadItsRounds(g, job, tg.Name) }):
+					what += tookTurnsMark
 				}
 				f.waiting = append(f.waiting, what)
 			} else {
