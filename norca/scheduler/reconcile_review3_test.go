@@ -4,6 +4,7 @@
 package scheduler
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -232,5 +233,52 @@ func TestReconciler_Gate_HigherCountStartsNothing(t *testing.T) {
 		r = rvCase{job: v3, deployment: rvWaiting(v3), allocs: lost, nodes: rvNodes(structs.NodeStatusDown, lost[0])}.run(t)
 		must.Eq(t, []int{0}, rvStopped(r), must.Sprint(count))
 		must.Eq(t, []int{0}, rvPlaced(r), must.Sprint(count))
+	}
+}
+
+// web[0] failed and waits for its reschedule. The next version has a count of 0, or not
+// the group, and the one after it waits for its approval before an evaluation came. web[0]
+// is not part of the version that runs, so it does not start again.
+func TestServiceSched_Gate_LeftWhileFailedDoesNotStart(t *testing.T) {
+	ci.Parallel(t)
+	for name, change := range map[string]func(*structs.Job){
+		"group removed": func(j *structs.Job) { j.TaskGroups[0].Name = "other" },
+		"count 0":       func(j *structs.Job) { j.TaskGroups[0].Count = 0 },
+	} {
+		for _, seen := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s seen %v", name, seen), func(t *testing.T) {
+				g := newGatePrevious(t, 3, 1)
+				allocs, err := g.h.State.AllocsByJob(nil, g.job.Namespace, g.job.ID, true)
+				must.NoError(t, err)
+				must.Len(t, 1, allocs)
+				up := allocs[0].Copy()
+				rvFailedAt(time.Now().Add(-10 * time.Second))(up)
+				must.NoError(t, g.h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, g.h.NextIndex(), []*structs.Allocation{up}))
+				g.eval()
+				g.register(change)
+				if seen {
+					g.eval()
+				}
+				g.register(func(j *structs.Job) {
+					destructiveChange(j)
+					j.Gated, j.TaskGroups[0].Name, j.TaskGroups[0].Count = true, "web", 1
+				})
+				g.eval()
+
+				stored, err := g.h.State.AllocByID(nil, up.ID)
+				must.NoError(t, err)
+				if !stored.ServerTerminalStatus() {
+					later := stored.Copy()
+					rvFailedAt(time.Now().Add(-time.Hour))(later) // the delay of 30 s is over
+					must.NoError(t, g.h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, g.h.NextIndex(), []*structs.Allocation{later}))
+				}
+				g.room()
+				allocs, err = g.h.State.AllocsByJob(nil, g.job.Namespace, g.job.ID, true)
+				must.NoError(t, err)
+				for _, a := range allocs {
+					must.False(t, a.TaskGroup == "web" && !a.TerminalStatus(), must.Sprint(a.Name, a.Job.Version))
+				}
+			})
+		}
 	}
 }

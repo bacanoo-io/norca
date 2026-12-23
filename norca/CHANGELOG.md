@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A failed allocation whose group was removed, or scaled down to 0, is not started again when the next version of the job waits for its approval. Before, it was when that version came before the servers had handled the removal.
+
 * scheduler: While a version of a job waits for its approval, no more allocations run than the version that runs has. Before, a lost allocation that had found no room was placed again above that count when the version that waits has a higher one.
 
 * scheduler: After a scale down, an allocation whose client is disconnected no longer keeps the place of one that is lost: the lost one is replaced at once. Before, the group ran one allocation short until `max_client_disconnect` was over. A disconnected allocation that got no replacement because the count was reached, or because the deployment was running, now gets one when the group has a place for it and its reschedule delay is over.

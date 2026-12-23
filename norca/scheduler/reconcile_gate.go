@@ -219,12 +219,19 @@ func (a *allocReconciler) leftBehind(alloc *structs.Allocation, group *structs.T
 	})
 }
 
-// stoppedSince returns whether the user stopped the job after the version of alloc, and
-// nothing ran between that and the version that waits. When a version ran after the stop,
+// leftSince returns whether alloc, one of all, has no place in the version that runs,
+// which is newer: the user stopped the job, or removed the group, or lowered the count, and
+// nothing ran between that and the version that waits. When a version ran after that,
 // alloc is one of its own: no evaluation came before it was started again.
-func (a *allocReconciler) stoppedSince(alloc *structs.Allocation) bool {
-	return a.previous != nil && a.previous.Stop &&
-		a.previous.CreateIndex == alloc.Job.CreateIndex && a.previous.Version > alloc.Job.Version
+func (a *allocReconciler) leftSince(alloc *structs.Allocation, all allocSet) bool {
+	if a.previous == nil || a.previous.CreateIndex != alloc.Job.CreateIndex || a.previous.Version <= alloc.Job.Version {
+		return false
+	}
+	group := a.previous.LookupTaskGroup(alloc.TaskGroup)
+	if a.previous.Stop || group == nil {
+		return true
+	}
+	return int(alloc.Index()) >= group.Count && len(filterByTerminal(all)) >= group.Count
 }
 
 // runningCount returns how many allocations the group has now. While the gate

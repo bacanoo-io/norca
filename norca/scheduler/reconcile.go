@@ -474,11 +474,11 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 		all = all.difference(before)
 	}
 
-	// (Norca) The same for what failed before the job was stopped, when no evaluation
-	// ran between that and the version that waits now.
+	// (Norca) The same for what failed before the job was stopped, or lost the group or
+	// the index, when no evaluation ran between that and the version that waits now.
 	if !a.batch && a.gateHold {
 		before := all.filterByFailedUnreplaced()
-		maps.DeleteFunc(before, func(_ string, alloc *structs.Allocation) bool { return !a.stoppedSince(alloc) })
+		maps.DeleteFunc(before, func(_ string, alloc *structs.Allocation) bool { return !a.leftSince(alloc, all) })
 		a.markStop(before, "", allocNotNeeded)
 		desiredChanges.Stop += uint64(len(before))
 		all = all.difference(before)
