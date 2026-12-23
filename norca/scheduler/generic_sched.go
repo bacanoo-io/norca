@@ -914,7 +914,8 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				//
 				// (Norca) A canary stands beside the allocations of its index,
 				// however many these are. The free names are those of other canaries.
-				if !missing.Canary() && taskGroupNameIndex.IsDuplicate(allocIndex) {
+				// (Norca) Without a free index the name stays: any other one is taken.
+				if !missing.Canary() && taskGroupNameIndex.IsDuplicate(allocIndex) && taskGroupNameIndex.hasFree() {
 					oldAllocName := newAllocName
 					newAllocName = taskGroupNameIndex.Next(1)[0]
 					taskGroupNameIndex.UnsetIndex(allocIndex)

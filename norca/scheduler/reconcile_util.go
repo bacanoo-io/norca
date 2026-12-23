@@ -1097,6 +1097,11 @@ func (a *allocNameIndex) NextCanaries(n uint, existing, destructive allocSet) []
 	return next
 }
 
+// hasFree returns whether an index below the count has no name (Norca).
+func (a *allocNameIndex) hasFree() bool {
+	return a.count > 0 && len(a.b.IndexesInRange(false, 0, uint(a.count)-1)) > 0
+}
+
 // rank returns 1 for an index that Next gives after the others, and else 0 (Norca).
 func (a *allocNameIndex) rank(idx int) int {
 	if _, ok := a.last[structs.AllocName(a.job, a.taskGroup, uint(idx))]; ok {

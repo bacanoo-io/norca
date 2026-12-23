@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: When a service job has two allocations of one index and no index is free, the replacement of one of them keeps its name. Before, it got the name of the index 0, so that this one was there twice too.
+
 * scheduler: When two clients with allocations of one deployment disconnect within 5 seconds of each other and the deployment ends after that, both allocations are replaced when the reschedule delay is over. Before, the second one was not replaced until `max_client_disconnect` was over.
 
 * scheduler: When the `count` of a service or batch job goes down, an allocation with an index of `count` or above stops also when an index below the count was preempted, drained, lost or not needed before and has none at the moment. That index gets its allocation then. Before, the higher index stayed, for a service job for good.

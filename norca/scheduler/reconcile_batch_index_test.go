@@ -468,3 +468,35 @@ func TestBatchSched_PlacementKeepsItsIndex(t *testing.T) {
 		}
 	}
 }
+
+// A service job has web[1] twice, and the client of web[2] is away. One web[1] migrates. No
+// index is free, so its replacement keeps the name: it does not get that of web[0], which runs.
+func TestServiceSched_DoubledIndexWithoutAFreeOne(t *testing.T) {
+	ci.Parallel(t)
+	h := NewHarness(t)
+	nodes := []*structs.Node{mock.Node(), mock.Node()}
+	for _, n := range nodes {
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+	}
+	must.NoError(t, h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, h.NextIndex(), nodes[1].ID, structs.NodeStatusDisconnected, time.Now().Unix(), nil))
+	job := modelJob(3, rvMaxDisconnect(time.Hour))
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	job, err := h.State.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	allocs := []*structs.Allocation{rvAlloc(job, 0), rvAlloc(job, 1), rvAlloc(job, 1, rvMigrating), rvAlloc(job, 2, rvUnknownSince(time.Now()))}
+	for i, a := range allocs {
+		a.NodeID = nodes[i/3].ID
+	}
+	must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), allocs))
+	eval := &structs.Evaluation{Namespace: job.Namespace, ID: uuid.Generate(), Priority: 50, Type: job.Type,
+		TriggeredBy: structs.EvalTriggerNodeDrain, JobID: job.ID, Status: structs.EvalStatusPending}
+	must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+	must.NoError(t, h.Process(NewServiceScheduler, eval))
+	var placed []uint
+	for _, a := range placedAllocs(h.Plans[0]) {
+		if a.EvalID == eval.ID {
+			placed = append(placed, a.Index())
+		}
+	}
+	must.Eq(t, []uint{1}, placed)
+}
