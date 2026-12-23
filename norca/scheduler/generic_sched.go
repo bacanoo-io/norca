@@ -826,7 +826,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			}
 
 			// Find the preferred node
-			preferredNode, err := s.findPreferredNode(missing)
+			preferredNode, err := s.findPreferredNode(missing, placeJob)
 			if err != nil {
 				return err
 			}
@@ -1248,8 +1248,8 @@ func updateRescheduleTracker(alloc *structs.Allocation, prev *structs.Allocation
 	alloc.RescheduleTracker = &structs.RescheduleTracker{Events: rescheduleEvents}
 }
 
-// findPreferredNode finds the preferred node for an allocation
-func (s *GenericScheduler) findPreferredNode(place placementResult) (*structs.Node, error) {
+// findPreferredNode finds the preferred node for an allocation of a version of the job
+func (s *GenericScheduler) findPreferredNode(place placementResult, job *structs.Job) (*structs.Node, error) {
 	prev := place.PreviousAllocation()
 	if prev == nil {
 		return nil, nil
@@ -1262,7 +1262,7 @@ func (s *GenericScheduler) findPreferredNode(place placementResult) (*structs.No
 			return nil, err
 		}
 
-		if preferredNode != nil && preferredNode.Ready() && nodeServesJob(preferredNode, s.job) {
+		if preferredNode != nil && preferredNode.Ready() && nodeServesJob(preferredNode, job) {
 			return preferredNode, nil
 		}
 	}

@@ -988,6 +988,8 @@ BUG FIXES:
 
 * scheduler: A system job waits for a node that cannot take it because of a CSI volume that is not registered or in use, the largest number of volumes on the node, or a network policy that has to be enforced: it is queued, and it is placed when that ends. The same holds when a CSI plugin on the node starts or gets healthy. Before, the job was placed there only when something else evaluated it, and its next version stopped the running allocation.
 
+* scheduler: The replacement of an allocation of an older version, with a sticky ephemeral disk, is not placed on its node any more when only the new version of the job names the datacenter or the node pool of that node.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

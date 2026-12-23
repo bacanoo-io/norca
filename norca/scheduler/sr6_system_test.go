@@ -485,7 +485,6 @@ func TestGenericSched_InPlaceKeepsAllocs(t *testing.T) {
 // sticky, but its node is in a datacenter that version 0 does not name.
 func TestGenericSched_StickyDiskOfOldVersion(t *testing.T) {
 	ci.Parallel(t)
-	openSR6(t, "SR6-010")
 	h := NewHarness(t)
 	c := &sr6Cluster{Harness: h, t: t}
 	n1, n2 := sr6Node(t, h, "dc1", "default", ""), sr6Node(t, h, "dc1", "default", "")
