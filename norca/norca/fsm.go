@@ -881,12 +881,13 @@ func (n *nomadFSM) applyUpsertJob(msgType structs.MessageType, buf []byte, index
 		}
 
 		// Record the insertion time as a launch. We overload the launch table
-		// such that the first entry is the insertion time.
+		// such that the first entry is the insertion time. (Norca) It is that of
+		// the entry: a server that starts again applies it later.
 		if prevLaunch == nil {
 			launch := &structs.PeriodicLaunch{
 				ID:        req.Job.ID,
 				Namespace: req.Namespace,
-				Launch:    time.Now(),
+				Launch:    time.Unix(0, req.Job.SubmitTime),
 			}
 			if err := n.state.UpsertPeriodicLaunch(index, launch); err != nil {
 				n.logger.Error("UpsertPeriodicLaunch failed", "error", err)

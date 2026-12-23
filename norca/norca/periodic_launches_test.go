@@ -48,7 +48,7 @@ func TestFSM_PeriodicJob_SameOnAllServers(t *testing.T) {
 		// From December to January: the validation refuses it, the log may have it
 		{"range over the end of the year", "", "0 0 * 12-1 *", 0},
 		// As a server that starts again and reads its log
-		{"later", "SR7-110", "0 2 * * *", 1100 * time.Millisecond},
+		{"later", "", "0 2 * * *", 1100 * time.Millisecond},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,6 +57,8 @@ func TestFSM_PeriodicJob_SameOnAllServers(t *testing.T) {
 				skipSR7b(t, tc.finding)
 			}
 			job := cronJobUnchecked(tc.spec)
+			submitted := time.Now().Add(-time.Hour)
+			job.SubmitTime = submitted.UnixNano()
 			buf := registerLog(t, job)
 			leader, follower := testFSM(t), testFSM(t)
 			follower.periodicDispatcher.SetEnabled(false)
@@ -72,6 +74,7 @@ func TestFSM_PeriodicJob_SameOnAllServers(t *testing.T) {
 				}
 				return out
 			}
+			must.Eq(t, []time.Time{submitted.Truncate(time.Second)}, launches(leader))
 			must.Eq(t, launches(leader), launches(follower))
 
 			// Both can stop it
