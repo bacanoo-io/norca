@@ -40,7 +40,7 @@ func biDesired(status, description string) func(*structs.Allocation) {
 
 // biStates returns the states of the table of the rule for batch work.
 func biStates(now time.Time) []biState {
-	const stop, evict = structs.AllocDesiredStatusStop, structs.AllocDesiredStatusEvict
+	const stop, evict, run = structs.AllocDesiredStatusStop, structs.AllocDesiredStatusEvict, structs.AllocDesiredStatusRun
 	both := func(change ...func(*structs.Allocation)) func(*structs.Allocation) {
 		return func(a *structs.Allocation) {
 			for _, c := range change {
@@ -64,6 +64,8 @@ func biStates(now time.Time) []biState {
 		{name: "killed, preempted", asks: true, alloc: both(rvScaledDown, biDesired(evict, ""))},
 		{name: "killed, drained", asks: true, alloc: both(rvScaledDown, biDesired(stop, allocMigrating))},
 		{name: "killed, not needed", asks: true, alloc: rvScaledDown},
+		{name: "killed by its client", asks: true, alloc: both(rvScaledDown, biDesired(run, ""))},
+		{name: "killed by its client, down", asks: true, alloc: both(rvScaledDown, biDesired(run, "")), node: structs.NodeStatusDown},
 		{name: "lost before", asks: true, alloc: rvStoppedLost(now.Add(-time.Minute))},
 		{name: "runs", alloc: runs, runs: true},
 		{name: "pending", alloc: func(a *structs.Allocation) { a.ClientStatus = structs.AllocClientStatusPending }, runs: true},

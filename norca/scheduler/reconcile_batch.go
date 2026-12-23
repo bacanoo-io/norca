@@ -47,7 +47,7 @@ const (
 	batchHolds                  // it has the index and does not run: it failed, or its client is away
 	batchHeld                   // it is lost, and nothing runs in its place yet
 	batchDue                    // it failed, or its client is away: it is replaced now
-	batchLost                   // it is lost: a run is asked for
+	batchLost                   // it is lost, or its client stopped it: a run is asked for
 )
 
 // batchHolder is the allocation that has an index of the group.
@@ -148,6 +148,10 @@ func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates
 				}
 			case batchLost:
 				p.lost = true
+				if h.alloc.StoppedByClient() {
+					a.markStop(allocSet{h.alloc.ID: h.alloc}, "", allocStoppedByClient)
+					desiredChanges.Stop++
+				}
 			}
 			p.previousAlloc, p.minJobVersion = h.alloc, h.alloc.Job.Version
 		}
@@ -182,7 +186,10 @@ func (a *allocReconciler) batchParts(s batchStates, lostLater []*delayedReschedu
 		return func(*structs.Allocation) batchPart { return part }
 	}
 	add(s.here, func(alloc *structs.Allocation) batchPart {
-		if alloc.TerminalStatus() || a.isAway(alloc) {
+		switch {
+		case alloc.StoppedByClient():
+			return batchLost
+		case alloc.TerminalStatus() || a.isAway(alloc):
 			return batchHolds
 		}
 		return batchRuns

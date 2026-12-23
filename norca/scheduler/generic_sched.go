@@ -45,6 +45,10 @@ const (
 	// allocUpdating is the status used when a job requires an update
 	allocUpdating = "alloc is being updated due to job update"
 
+	// allocStoppedByClient is the status used when an allocation is replaced that its client
+	// stopped by itself (Norca)
+	allocStoppedByClient = "alloc was stopped by its client"
+
 	// allocLost is the status used when an allocation is lost
 	allocLost = "alloc is lost since its node is down"
 

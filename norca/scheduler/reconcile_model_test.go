@@ -245,7 +245,7 @@ func (r *modelRun) report(updates []*structs.Allocation) {
 		if old.ClientStatus == structs.AllocClientStatusUnknown {
 			trigger = structs.EvalTriggerReconnect
 		}
-		if trigger == "" && old.DoneNeedsEval(up, r.job()) {
+		if trigger == "" && old.EndNeedsEval(up, r.job()) {
 			trigger = structs.EvalTriggerAllocStop
 		}
 	}
@@ -398,6 +398,16 @@ func (r *modelRun) event() string {
 	}
 	if r.rng.Intn(25) == 0 {
 		return r.stopAndStart()
+	}
+	if group.StopAfterClientDisconnect != nil && r.rng.Intn(12) == 0 {
+		// The clients were away for some time, and nobody noticed
+		reports := r.some(30)
+		for _, up := range reports {
+			up.ClientStatus = structs.AllocClientStatusComplete
+			up.TaskStates = map[string]*structs.TaskState{"web": taskKilled()}
+		}
+		r.report(reports)
+		return fmt.Sprintf("%d stopped by their clients", len(reports))
 	}
 	switch r.rng.Intn(16) {
 	case 0, 1:

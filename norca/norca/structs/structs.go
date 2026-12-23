@@ -9244,6 +9244,22 @@ func (ts *TaskState) Successful() bool {
 	return ts.State == TaskStateDead && !ts.Failed
 }
 
+// wasKilled returns whether the client killed the last run of the task (Norca).
+func (ts *TaskState) wasKilled() bool {
+	if ts == nil || ts.State != TaskStateDead {
+		return false
+	}
+	for i := len(ts.Events) - 1; i >= 0; i-- {
+		switch ts.Events[i].Type {
+		case TaskKilled:
+			return true
+		case TaskStarted:
+			return false
+		}
+	}
+	return false
+}
+
 // EndedByItself returns whether the last run of the task ended with exit code 0 before
 // its client killed it (Norca). A killed task is dead and has not failed either, and may
 // answer the signal with exit code 0: the event Killed after its exit tells it.
@@ -11798,19 +11814,34 @@ func (a *Allocation) DidWork(job *Job) bool {
 		a.ClientStatus == AllocClientStatusComplete && a.RanSuccessfully()
 }
 
-// DoneNeedsEval returns whether the batch job needs an evaluation because update, which the
-// client sends for this allocation, tells that its work is done (Norca). The end of a run
-// needs none by itself. But the servers may have placed another allocation for one that they
-// had stopped or taken for lost, and one with an index above the count may have had the
-// place of a lower index that waits.
-func (a *Allocation) DoneNeedsEval(update *Allocation, job *Job) bool {
+// EndNeedsEval returns whether the job needs an evaluation because update, which the client
+// sends for this allocation, tells that it ended (Norca). The end of a run needs none by
+// itself. But the servers may have placed another allocation for a batch allocation that they
+// had stopped or taken for lost, and that did its work. And what the client stopped before
+// its end, without the servers, is to run again.
+func (a *Allocation) EndNeedsEval(update *Allocation, job *Job) bool {
 	ended := *a
 	ended.ClientStatus, ended.TaskStates = update.ClientStatus, update.TaskStates
-	if a.DidWork(job) || !ended.DidWork(job) {
+	if job == nil || job.LookupTaskGroup(a.TaskGroup) == nil {
 		return false
 	}
-	group := job.LookupTaskGroup(a.TaskGroup)
-	return group != nil && (a.ServerTerminalStatus() || int(a.Index()) >= group.Count)
+	if ended.StoppedByClient() {
+		return !a.StoppedByClient()
+	}
+	return a.ServerTerminalStatus() && !a.DidWork(job) && ended.DidWork(job)
+}
+
+// StoppedByClient returns whether the client stopped the allocation before its work was done,
+// and the servers did not ask for it (Norca): the time of stop_after_client_disconnect was
+// over, and the client is back before the servers took its node for down.
+func (a *Allocation) StoppedByClient() bool {
+	if a.DesiredStatus != AllocDesiredStatusRun || a.ClientStatus != AllocClientStatusComplete || a.Job == nil {
+		return false
+	}
+	group := a.Job.LookupTaskGroup(a.TaskGroup)
+	return group != nil && !a.RanSuccessfully() && slices.ContainsFunc(group.Tasks, func(task *Task) bool {
+		return (task.Leader || task.IsMain()) && a.TaskStates[task.Name].wasKilled()
+	})
 }
 
 // SettleBatch sorts out the work that is done in a group of the batch job (Norca). allocs

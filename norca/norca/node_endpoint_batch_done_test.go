@@ -18,8 +18,9 @@ import (
 
 // The task of a batch allocation ended by itself just before the client killed it. What
 // was placed for the allocation would do the work once more, so the job is evaluated when
-// the client reports the end. So it is when the allocation had an index above the count: a
-// lower index may wait for the place. Any other end needs no evaluation.
+// the client reports the end. So it is when the client stopped the allocation without the
+// servers (stop_after_client_disconnect), and its node never was down: it has to run again. Any
+// other end needs no evaluation.
 func TestClientEndpoint_UpdateAlloc_WorkDone(t *testing.T) {
 	ci.Parallel(t)
 	const (
@@ -30,15 +31,16 @@ func TestClientEndpoint_UpdateAlloc_WorkDone(t *testing.T) {
 		desired, client        string
 		service, killed, older bool
 		again                  bool // the client reports it a second time
-		index                  uint // the count is 1
 		evals                  int
 	}{
 		"stopped":             {desired: stop, client: running, evals: 1},
 		"preempted":           {desired: evict, client: running, evals: 1},
 		"lost":                {desired: stop, client: lost, evals: 1},
 		"reported twice":      {desired: stop, client: running, again: true, evals: 1},
-		"above the count":     {desired: run, client: running, index: 1, evals: 1},
+		"by the client":       {desired: run, client: running, killed: true, evals: 1},
+		"service, the client": {desired: run, client: running, killed: true, service: true, evals: 1},
 		"not stopped":         {desired: run, client: running},
+		"service, ended":      {desired: run, client: running, service: true},
 		"killed":              {desired: stop, client: running, killed: true},
 		"a service":           {desired: stop, client: running, service: true},
 		"of an older version": {desired: stop, client: running, older: true},
@@ -56,7 +58,7 @@ func TestClientEndpoint_UpdateAlloc_WorkDone(t *testing.T) {
 			}
 			node, job := mock.Node(), alloc.Job
 			job.TaskGroups[0].Count = 1
-			alloc.Name = structs.AllocName(job.ID, alloc.TaskGroup, tc.index)
+			alloc.Name = structs.AllocName(job.ID, alloc.TaskGroup, 0)
 			state := s1.fsm.State()
 			must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 100, node))
 			must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 101, nil, job))

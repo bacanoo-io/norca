@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: An allocation that its client stopped because `stop_after_client_disconnect` was over is placed again also when the client is back before the servers took its node for down. Before, a batch job lost the work without a message, and a service job ran one allocation less until something else happened to it.
+
 * scheduler: When a service job has two allocations of one index and no index is free, the replacement of one of them keeps its name. Before, it got the name of the index 0, so that this one was there twice too.
 
 * scheduler: When two clients with allocations of one deployment disconnect within 5 seconds of each other and the deployment ends after that, both allocations are replaced when the reschedule delay is over. Before, the second one was not replaced until `max_client_disconnect` was over.
