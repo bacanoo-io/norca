@@ -14,30 +14,32 @@ import (
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 )
 
-// NewDriverHandle returns a handle for task operations on a specific task
+// NewDriverHandle returns a handle for task operations on a specific task. task returns the
+// task as the last update of the allocation has it.
 func NewDriverHandle(
 	driver drivers.DriverPlugin,
 	taskID string,
-	task *structs.Task,
+	task func() *structs.Task,
 	maxKillTimeout time.Duration,
 	net *drivers.DriverNetwork) *DriverHandle {
 	return &DriverHandle{
-		driver:      driver,
-		net:         net,
-		taskID:      taskID,
-		killSignal:  task.KillSignal,
-		killTimeout: min(task.KillTimeout, maxKillTimeout),
+		driver:         driver,
+		net:            net,
+		taskID:         taskID,
+		task:           task,
+		maxKillTimeout: maxKillTimeout,
 	}
 }
 
 // DriverHandle encapsulates a driver plugin client and task identifier and exposes
 // an api to perform driver operations on the task
 type DriverHandle struct {
-	driver      drivers.DriverPlugin
-	net         *drivers.DriverNetwork
-	taskID      string
-	killSignal  string
-	killTimeout time.Duration
+	driver         drivers.DriverPlugin
+	net            *drivers.DriverNetwork
+	taskID         string
+	task           func() *structs.Task
+	maxKillTimeout time.Duration
+	killSignal     string // instead of the one of the task, if set
 }
 
 func (h *DriverHandle) ID() string {
@@ -53,8 +55,15 @@ func (h *DriverHandle) SetKillSignal(signal string) {
 	h.killSignal = signal
 }
 
+// Kill stops the task with the kill_timeout and the kill_signal that the job has now: an
+// update in place can have changed them since the task started (Norca).
 func (h *DriverHandle) Kill() error {
-	return h.driver.StopTask(h.taskID, h.killTimeout, h.killSignal)
+	task := h.task()
+	signal := task.KillSignal
+	if h.killSignal != "" {
+		signal = h.killSignal
+	}
+	return h.driver.StopTask(h.taskID, min(task.KillTimeout, h.maxKillTimeout), signal)
 }
 
 func (h *DriverHandle) Stats(ctx context.Context, interval time.Duration) (<-chan *cstructs.TaskResourceUsage, error) {

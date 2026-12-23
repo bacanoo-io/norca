@@ -18,6 +18,8 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 	"github.com/stretchr/testify/require"
 )
 
@@ -358,4 +360,52 @@ func TestLogmon_NewError(t *testing.T) {
 	w, err := newLogRotatorWrapper(path, logger, rotator)
 	require.Error(t, err)
 	require.Nil(t, w)
+}
+
+// Another Start gives new limits to the files of a task that writes. Without the pipes it
+// changes nothing else: a task that closed one of its outputs goes on with the other.
+func TestLogmon_Start_limits(t *testing.T) {
+	ci.Parallel(t)
+	cfg := stopTestConfig(t)
+	cfg.StdoutLogFile, cfg.MaxFiles, cfg.MaxFileSizeMB = "web.stdout", 10, 10
+	for i := range 5 {
+		must.NoError(t, os.WriteFile(filepath.Join(cfg.LogDir, fmt.Sprintf("%s.%d", cfg.StdoutLogFile, i)), nil, 0o644))
+	}
+	lm := NewLogMon(testlog.HCLogger(t))
+	must.NoError(t, lm.Start(&LogConfig{MaxFiles: 1, MaxFileSizeMB: 1})) // nothing runs yet
+	must.NoError(t, lm.Start(cfg))
+	stdout, err := fifo.OpenWriter(cfg.StdoutFifo)
+	must.NoError(t, err)
+	stderr, err := fifo.OpenWriter(cfg.StderrFifo)
+	must.NoError(t, err)
+
+	files := func(want int) {
+		t.Helper()
+		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+			found, err := filepath.Glob(filepath.Join(cfg.LogDir, cfg.StdoutLogFile+".*"))
+			if err == nil && len(found) != want {
+				err = fmt.Errorf("found %v, want %d files", found, want)
+			}
+			return err
+		}), wait.Timeout(5*time.Second), wait.Gap(5*time.Millisecond)))
+	}
+	files(5)
+	running := lm.(*logmonImpl).tl
+	next := *cfg
+	next.MaxFiles = 3
+	must.NoError(t, lm.Start(&next))
+	files(3)
+
+	must.NoError(t, stderr.Close())
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return !running.IsRunning() }),
+		wait.Timeout(5*time.Second), wait.Gap(5*time.Millisecond)))
+	must.NoError(t, lm.Start(&LogConfig{MaxFiles: 2, MaxFileSizeMB: 1}))
+	files(2)
+	_, err = stdout.Write([]byte("still here\n"))
+	must.NoError(t, err)
+	must.NoError(t, stdout.Close())
+	must.NoError(t, lm.Stop())
+	content, err := os.ReadFile(filepath.Join(cfg.LogDir, cfg.StdoutLogFile+".4"))
+	must.NoError(t, err)
+	must.Eq(t, "still here\n", string(content))
 }

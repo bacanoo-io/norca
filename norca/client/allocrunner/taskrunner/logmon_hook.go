@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
@@ -42,7 +43,21 @@ type logmonHook struct {
 
 	config *logmonHookConfig
 
+	// limits are the log sizes of the last update of the task, nil before the first
+	// one, and applied are those that logmon has (Norca).
+	limits  *logLimits
+	applied logLimits
+
+	// lock guards logmon, its client, limits and applied: updates come while the task
+	// starts, restarts or ends. It is not held in the pause between two attempts.
+	lock sync.Mutex
+
 	logger hclog.Logger
+}
+
+// logLimits are the fields of the logs block that a running task takes over.
+type logLimits struct {
+	maxFiles, maxFileSizeMB int
 }
 
 type logmonHookConfig struct {
@@ -135,14 +150,18 @@ func (h *logmonHook) Prestart(ctx context.Context,
 			// retry after killing process and ensure we start a new logmon process
 			attempts++
 			h.logger.Warn("logmon shutdown while making request; retrying", "attempts", attempts, "error", err)
+			h.lock.Lock()
 			h.logmonPluginClient.Kill()
+			h.lock.Unlock()
 			time.Sleep(1 * time.Second)
 			continue
 		} else if err != nil {
 			return err
 		}
 
+		h.lock.Lock()
 		rCfg := pstructs.ReattachConfigFromGoPlugin(h.logmonPluginClient.ReattachConfig())
+		h.lock.Unlock()
 		jsonCfg, err := json.Marshal(rCfg)
 		if err != nil {
 			return err
@@ -168,6 +187,9 @@ func (h *logmonHook) isLoggingDisabled() bool {
 }
 
 func (h *logmonHook) prestartOneLoop(ctx context.Context, req *interfaces.TaskPrestartRequest) error {
+	h.lock.Lock()
+	defer h.lock.Unlock()
+
 	// attach to a running logmon if state indicates one
 	if h.logmonPluginClient == nil {
 		reattachConfig, err := reattachConfigFromHookData(req.PreviousState)
@@ -200,20 +222,50 @@ func (h *logmonHook) prestartOneLoop(ctx context.Context, req *interfaces.TaskPr
 		}
 	}
 
+	limits := logLimits{req.Task.LogConfig.MaxFiles, req.Task.LogConfig.MaxFileSizeMB}
+	if h.limits != nil {
+		limits = *h.limits
+	}
 	err := h.logmon.Start(&logmon.LogConfig{
 		LogDir:        h.config.logDir,
 		StdoutLogFile: fmt.Sprintf("%s.stdout", req.Task.Name),
 		StderrLogFile: fmt.Sprintf("%s.stderr", req.Task.Name),
 		StdoutFifo:    h.config.stdoutFifo,
 		StderrFifo:    h.config.stderrFifo,
-		MaxFiles:      req.Task.LogConfig.MaxFiles,
-		MaxFileSizeMB: req.Task.LogConfig.MaxFileSizeMB,
+		MaxFiles:      limits.maxFiles,
+		MaxFileSizeMB: limits.maxFileSizeMB,
 	})
 	if err != nil {
 		h.logger.Error("failed to start logmon", "error", err)
 		return err
 	}
+	h.applied = limits
 
+	return nil
+}
+
+// Update gives new log sizes to the logmon of the running task (Norca). When logmon does
+// not run, the next Prestart gives them.
+func (h *logmonHook) Update(_ context.Context, req *interfaces.TaskUpdateRequest, _ *interfaces.TaskUpdateResponse) error {
+	if h.isLoggingDisabled() {
+		return nil
+	}
+	task := req.Alloc.LookupTask(h.runner.taskName)
+	if task == nil || task.LogConfig == nil {
+		return nil
+	}
+
+	h.lock.Lock()
+	defer h.lock.Unlock()
+	h.limits = &logLimits{task.LogConfig.MaxFiles, task.LogConfig.MaxFileSizeMB}
+	if h.logmon == nil || h.logmonPluginClient.Exited() || *h.limits == h.applied {
+		return nil
+	}
+	err := h.logmon.Start(&logmon.LogConfig{MaxFiles: h.limits.maxFiles, MaxFileSizeMB: h.limits.maxFileSizeMB})
+	if err != nil {
+		return fmt.Errorf("failed to change the log sizes: %w", err)
+	}
+	h.applied = *h.limits
 	return nil
 }
 
@@ -221,6 +273,9 @@ func (h *logmonHook) Stop(_ context.Context, req *interfaces.TaskStopRequest, _ 
 	if h.isLoggingDisabled() {
 		return nil
 	}
+
+	h.lock.Lock()
+	defer h.lock.Unlock()
 
 	// It's possible that Stop was called without calling Prestart on agent
 	// restarts. Attempt to reattach to an existing logmon.

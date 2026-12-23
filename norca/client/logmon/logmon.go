@@ -47,7 +47,15 @@ type LogConfig struct {
 	MaxFileSizeMB int
 }
 
+// maxFileSize is MaxFileSizeMB in bytes.
+func (c *LogConfig) maxFileSize() int64 {
+	return int64(c.MaxFileSizeMB) * 1024 * 1024
+}
+
 type LogMon interface {
+	// Start collects the output of the task. If it does so already, only the
+	// MaxFiles and MaxFileSizeMB are taken over. A config without the paths of
+	// the pipes changes only these two, whether the task still writes or not.
 	Start(*LogConfig) error
 	Stop() error
 }
@@ -68,6 +76,13 @@ func (l *logmonImpl) Start(cfg *LogConfig) error {
 	l.lock.Lock()
 	defer l.lock.Unlock()
 
+	if cfg.StdoutFifo == "" && cfg.StderrFifo == "" {
+		if l.tl != nil {
+			l.tl.setLimits(cfg)
+		}
+		return nil
+	}
+
 	// first time Start has been called
 	if l.tl == nil {
 		return l.start(cfg)
@@ -80,7 +95,8 @@ func (l *logmonImpl) Start(cfg *LogConfig) error {
 		return l.start(cfg)
 	}
 
-	// if the TaskLogger has been created and is currently running, noop
+	// the TaskLogger is running: only the limits can be others (Norca)
+	l.tl.setLimits(cfg)
 	return nil
 }
 
@@ -105,6 +121,9 @@ func (l *logmonImpl) Stop() error {
 type TaskLogger struct {
 	config *LogConfig
 
+	// rotators are the ones that lro and lre write to
+	rotators []*logging.FileRotator
+
 	// rotator for stdout
 	lro *logRotatorWrapper
 
@@ -118,6 +137,13 @@ func (tl *TaskLogger) IsRunning() bool {
 	lreRunning := tl.lre != nil && tl.lre.isRunning()
 
 	return lroRunning && lreRunning
+}
+
+// setLimits gives the number and the size of the files to both rotators (Norca).
+func (tl *TaskLogger) setLimits(cfg *LogConfig) {
+	for _, rotator := range tl.rotators {
+		rotator.SetLimits(cfg.MaxFiles, cfg.maxFileSize())
+	}
 }
 
 func (tl *TaskLogger) Close() {
@@ -142,7 +168,7 @@ func (tl *TaskLogger) Close() {
 func NewTaskLogger(cfg *LogConfig, logger hclog.Logger) (*TaskLogger, error) {
 	tl := &TaskLogger{config: cfg}
 
-	logFileSize := int64(cfg.MaxFileSizeMB * 1024 * 1024)
+	logFileSize := cfg.maxFileSize()
 	lro, err := logging.NewFileRotator(cfg.LogDir, cfg.StdoutLogFile,
 		cfg.MaxFiles, logFileSize, logger)
 	if err != nil {
@@ -155,6 +181,7 @@ func NewTaskLogger(cfg *LogConfig, logger hclog.Logger) (*TaskLogger, error) {
 	}
 
 	tl.lro = wrapperOut
+	tl.rotators = append(tl.rotators, lro)
 
 	lre, err := logging.NewFileRotator(cfg.LogDir, cfg.StderrLogFile,
 		cfg.MaxFiles, logFileSize, logger)
@@ -168,6 +195,7 @@ func NewTaskLogger(cfg *LogConfig, logger hclog.Logger) (*TaskLogger, error) {
 	}
 
 	tl.lre = wrapperErr
+	tl.rotators = append(tl.rotators, lre)
 
 	return tl, nil
 

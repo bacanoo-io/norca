@@ -491,14 +491,10 @@ func NewTaskRunner(config *Config) (*TaskRunner, error) {
 	tr.taskResources = tres
 
 	// Build the restart tracker.
-	rp := config.Task.RestartPolicy
-	if rp == nil {
-		tg := tr.alloc.Job.LookupTaskGroup(tr.alloc.TaskGroup)
-		if tg == nil {
-			tr.logger.Error("alloc missing task group")
-			return nil, fmt.Errorf("alloc missing task group")
-		}
-		rp = tg.RestartPolicy
+	rp, err := restartPolicy(tr.alloc, config.Task)
+	if err != nil {
+		tr.logger.Error("failed to find the restart policy", "error", err)
+		return nil, err
 	}
 	tr.restartTracker = restarts.NewRestartTracker(rp, tr.alloc.Job.Type, config.Task.Lifecycle)
 
@@ -523,6 +519,18 @@ func NewTaskRunner(config *Config) (*TaskRunner, error) {
 	tr.appendEvent(structs.NewTaskEvent(structs.TaskReceived))
 
 	return tr, nil
+}
+
+// restartPolicy returns the restart policy of a task: its own, or that of its group.
+func restartPolicy(alloc *structs.Allocation, task *structs.Task) (*structs.RestartPolicy, error) {
+	if task.RestartPolicy != nil {
+		return task.RestartPolicy, nil
+	}
+	tg := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
+	if tg == nil {
+		return nil, errors.New("alloc missing task group")
+	}
+	return tg.RestartPolicy, nil
 }
 
 func (tr *TaskRunner) initLabels() {
@@ -1073,7 +1081,7 @@ func (tr *TaskRunner) runDriver() error {
 	}
 	tr.stateLock.Unlock()
 
-	tr.setDriverHandle(NewDriverHandle(tr.driver, taskConfig.ID, tr.Task(), tr.clientConfig.MaxKillTimeout, net))
+	tr.setDriverHandle(NewDriverHandle(tr.driver, taskConfig.ID, tr.Task, tr.clientConfig.MaxKillTimeout, net))
 
 	// Emit an event that we started
 	tr.UpdateState(structs.TaskStateRunning, structs.NewTaskEvent(structs.TaskStarted))
@@ -1421,7 +1429,7 @@ func (tr *TaskRunner) restoreHandle(taskHandle *drivers.TaskHandle, net *drivers
 	}
 
 	// Update driver handle on task runner
-	tr.setDriverHandle(NewDriverHandle(tr.driver, taskHandle.Config.ID, tr.Task(), tr.clientConfig.MaxKillTimeout, net))
+	tr.setDriverHandle(NewDriverHandle(tr.driver, taskHandle.Config.ID, tr.Task, tr.clientConfig.MaxKillTimeout, net))
 	return true
 }
 
@@ -1581,6 +1589,12 @@ func (tr *TaskRunner) Update(update *structs.Allocation) {
 
 	// Update tr.alloc
 	tr.setAlloc(update, task)
+
+	// The next failure is judged by the policy that the job has now. The restarts
+	// of the current interval still count (Norca).
+	if rp, err := restartPolicy(update, task); err == nil && rp != nil {
+		tr.restartTracker.SetPolicy(rp)
+	}
 
 	// Trigger update hooks if not terminal
 	if !update.TerminalStatus() {

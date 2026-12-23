@@ -5,11 +5,15 @@
 package logging
 
 import (
+	"bytes"
 	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -311,4 +315,86 @@ func benchmarkRotatorWithInputSize(size int, b *testing.B) {
 		_, err = fr.Write(data)
 		require.NoError(b, err)
 	}
+}
+
+// New limits count at once for a rotator in use: files above the new number go, and the
+// next write goes to another file when the current one is above the new size.
+func TestFileRotator_SetLimits(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	path := t.TempDir()
+	fr, err := NewFileRotator(path, baseFileName, 10, 10, testlog.HCLogger(t))
+	require.NoError(t, err)
+	defer fr.Close()
+	files := func() (names []string) {
+		entries, err := os.ReadDir(path)
+		require.NoError(t, err)
+		for _, entry := range entries {
+			names = append(names, strings.TrimPrefix(entry.Name(), baseFileName+"."))
+		}
+		return names
+	}
+	write := func(lines ...string) {
+		for _, line := range lines {
+			_, err := fr.Write([]byte(line + "\n"))
+			require.NoError(t, err)
+		}
+	}
+	write("abcdefghi", "abcdefghi", "abcdefghi", "abcdef")
+	require.Equal(t, []string{"0", "1", "2", "3"}, files())
+
+	fr.SetLimits(2, 4)
+	require.Eventually(t, func() bool { return slices.Equal([]string{"2", "3"}, files()) },
+		5*time.Second, 5*time.Millisecond)
+
+	write("abc") // file 3 has 7 bytes, and 4 are allowed
+	require.Eventually(t, func() bool { return slices.Equal([]string{"3", "4"}, files()) },
+		5*time.Second, 5*time.Millisecond)
+
+	fr.SetLimits(3, 12)
+	write("abcdefg")
+	require.NoError(t, fr.Close())
+	content, err := os.ReadFile(filepath.Join(path, baseFileName+".4"))
+	require.NoError(t, err)
+	require.Equal(t, "abc\nabcdefg\n", string(content))
+	fr.SetLimits(1, 1) // no panic after Close
+}
+
+// New limits while the task writes: nothing is lost.
+func TestFileRotator_SetLimitsWhileWriting(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	path := t.TempDir()
+	fr, err := NewFileRotator(path, baseFileName, 100000, 4096, testlog.HCLogger(t))
+	require.NoError(t, err)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+				fr.SetLimits(100000, int64(64+i%7*1000))
+			}
+		}
+	}()
+	want := 0
+	for i := range 2000 {
+		n, err := fr.Write(bytes.Repeat([]byte("x"), i%300+1))
+		require.NoError(t, err)
+		want += n
+	}
+	close(stop)
+	<-done
+	require.NoError(t, fr.Close())
+	got := 0
+	entries, err := os.ReadDir(path)
+	require.NoError(t, err)
+	for _, entry := range entries {
+		info, err := entry.Info()
+		require.NoError(t, err)
+		got += int(info.Size())
+	}
+	require.Equal(t, want, got)
 }

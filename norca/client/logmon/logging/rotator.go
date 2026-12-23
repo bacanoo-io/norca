@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package logging
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	hclog "github.com/hashicorp/go-hclog"
@@ -37,8 +39,8 @@ const (
 
 // FileRotator writes bytes to a rotated set of files
 type FileRotator struct {
-	MaxFiles int   // MaxFiles is the maximum number of rotated files allowed in a path
-	FileSize int64 // FileSize is the size a rotated file is allowed to grow
+	maxFiles atomic.Int64 // maxFiles is the maximum number of rotated files allowed in a path
+	fileSize atomic.Int64 // fileSize is the size a rotated file is allowed to grow
 
 	path         string // path is the path on the file system where the rotated set of files are opened
 	baseFileName string // baseFileName is the base file name of the rotated files
@@ -64,9 +66,6 @@ func NewFileRotator(path string, baseFile string, maxFiles int,
 	fileSize int64, logger hclog.Logger) (*FileRotator, error) {
 	logger = logger.Named("rotator")
 	rotator := &FileRotator{
-		MaxFiles: maxFiles,
-		FileSize: fileSize,
-
 		path:         path,
 		baseFileName: baseFile,
 
@@ -76,12 +75,39 @@ func NewFileRotator(path string, baseFile string, maxFiles int,
 		doneCh:      make(chan struct{}),
 	}
 
+	rotator.maxFiles.Store(int64(maxFiles))
+	rotator.fileSize.Store(fileSize)
+
 	if err := rotator.lastFile(); err != nil {
 		return nil, err
 	}
+	rotator.requestPurge() // files of an earlier run, which could keep more (Norca)
 	go rotator.purgeOldFiles()
 	go rotator.flushPeriodically()
 	return rotator, nil
+}
+
+// SetLimits changes the number and the size of the files while the rotator is in use
+// (Norca). Files above the new number are removed at once. A file that is larger than the
+// new size stays, and the next write opens another one.
+func (f *FileRotator) SetLimits(maxFiles int, fileSize int64) {
+	f.maxFiles.Store(int64(maxFiles))
+	f.fileSize.Store(fileSize)
+
+	f.fileLock.Lock()
+	defer f.fileLock.Unlock()
+	f.requestPurge()
+}
+
+// requestPurge wakes up purgeOldFiles. The caller holds fileLock, except in the constructor.
+func (f *FileRotator) requestPurge() {
+	if f.closed {
+		return
+	}
+	select {
+	case f.purgeCh <- struct{}{}:
+	default:
+	}
 }
 
 // Write writes a byte array to a file and rotates the file if it's size becomes
@@ -91,20 +117,23 @@ func (f *FileRotator) Write(p []byte) (n int, err error) {
 	var forceRotate bool
 
 	for n < len(p) {
+		// SetLimits can change it meanwhile
+		fileSize := f.fileSize.Load()
+
 		// Check if we still have space in the current file, otherwise close and
 		// open the next file
-		if forceRotate || f.currentWr >= f.FileSize {
+		if forceRotate || f.currentWr >= fileSize {
 			forceRotate = false
 			f.flushBuffer()
 			f.currentFile.Close()
-			if err := f.nextFile(); err != nil {
+			if err := f.nextFile(fileSize); err != nil {
 				f.logger.Error("error creating next file", "error", err)
 				return 0, err
 			}
 		}
 		// Calculate the remaining size on this file and how much we have left
 		// to write
-		remainingSpace := f.FileSize - f.currentWr
+		remainingSpace := fileSize - f.currentWr
 		remainingToWrite := int64(len(p[n:]))
 
 		// Check if we are near the end of the file. If we are we attempt to
@@ -120,7 +149,7 @@ func (f *FileRotator) Write(p []byte) (n int, err error) {
 			} else if idx >= 0 {
 				// We found a new line but don't have space so just force rotate
 				forceRotate = true
-			} else if remainingToWrite > f.FileSize || f.FileSize-lineScanLimit < 0 {
+			} else if remainingToWrite > fileSize || fileSize-lineScanLimit < 0 {
 				// There is no new line remaining but there is no point in
 				// rotating since the remaining data will not even fit in the
 				// next file either so just fill this one up.
@@ -159,15 +188,15 @@ func (f *FileRotator) Write(p []byte) (n int, err error) {
 	return
 }
 
-// nextFile opens the next file and purges older files if the number of rotated
+// nextFile opens the next file that is below the size and purges older files if the number of rotated
 // files is larger than the maximum files configured by the user
-func (f *FileRotator) nextFile() error {
+func (f *FileRotator) nextFile(fileSize int64) error {
 	nextFileIdx := f.logFileIdx
 	for {
 		nextFileIdx += 1
 		logFileName := filepath.Join(f.path, fmt.Sprintf("%s.%d", f.baseFileName, nextFileIdx))
 		if fi, err := os.Stat(logFileName); err == nil {
-			if fi.IsDir() || fi.Size() >= f.FileSize {
+			if fi.IsDir() || fi.Size() >= fileSize {
 				continue
 			}
 		}
@@ -177,14 +206,11 @@ func (f *FileRotator) nextFile() error {
 		}
 		break
 	}
-	// Purge old files if we have more files than MaxFiles
+	// Purge old files if we have more files than maxFiles
 	f.fileLock.Lock()
 	defer f.fileLock.Unlock()
-	if f.logFileIdx-f.oldestLogFileIdx >= f.MaxFiles && !f.closed {
-		select {
-		case f.purgeCh <- struct{}{}:
-		default:
-		}
+	if int64(f.logFileIdx-f.oldestLogFileIdx) >= f.maxFiles.Load() {
+		f.requestPurge()
 	}
 	return nil
 }
@@ -296,15 +322,16 @@ func (f *FileRotator) purgeOldFiles() {
 			}
 
 			// Not continuing to delete files if the number of files is not more
-			// than MaxFiles
-			if len(fIndexes) <= f.MaxFiles {
+			// than maxFiles
+			maxFiles := int(f.maxFiles.Load())
+			if len(fIndexes) <= maxFiles {
 				continue
 			}
 
 			// Sorting the file indexes so that we can purge the older files and keep
 			// only the number of files as configured by the user
 			sort.Ints(fIndexes)
-			toDelete := fIndexes[0 : len(fIndexes)-f.MaxFiles]
+			toDelete := fIndexes[0 : len(fIndexes)-maxFiles]
 			for _, fIndex := range toDelete {
 				fname := filepath.Join(f.path, fmt.Sprintf("%s.%d", f.baseFileName, fIndex))
 				err := os.RemoveAll(fname)

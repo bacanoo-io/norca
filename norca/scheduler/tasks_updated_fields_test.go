@@ -4,16 +4,18 @@
 package scheduler
 
 import (
+	"bytes"
 	"fmt"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/go-msgpack/codec"
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -105,31 +107,36 @@ func eachChange(v reflect.Value, path string, f func(path string)) {
 const restarts = "restarts"
 
 // inPlaceFields are the fields of a task group whose change leaves the allocation where it
-// is, with the reason. A field that is not named here restarts the tasks. So a new field
-// of the job has to be compared in tasksUpdated, or to be named here. The longest name
-// counts; one with the reason restarts is an exception from a shorter one.
+// is, with the reason: the client takes the new value over for the running task, which a
+// test of the client shows, or it has no effect on a running task. A field that is not named
+// here restarts the tasks. So a new field of the job has to be compared in tasksUpdated, or
+// to be named here. The longest name counts; one with the reason restarts is an exception
+// from a shorter one.
 var inPlaceFields = map[string]string{
-	".Count":                     "allocations are placed or stopped",
-	".Update":                    "read by the scheduler and the deployment watcher",
-	".Migrate":                   "read by the drainer",
-	".Disruption":                "read by the servers before a stop",
-	".ReschedulePolicy":          "read by the scheduler",
-	".Scaling":                   "read by the autoscaler",
-	".Metrics":                   "read by the autoscaler and the client for each sample",
-	".Constraints":               "the node is checked again",
-	".Affinities":                "for the next placement",
-	".Spreads":                   "for the next placement",
-	".Colocate":                  "the node is checked again",
-	".Separate":                  "the node is checked again",
-	".MaxClientDisconnect":       "read by the servers",
-	".StopAfterClientDisconnect": "the client takes it from the update",
-	".ShutdownDelay":             "the client takes it from the update",
-	".Consul":                    "a job with a Consul namespace is refused",
-	".Services":                  "registered again",
-	".Services removed":          restarts, // here with Connect
-	".Services[].Name":           restarts, // here with Connect
-	".Services[].PortLabel":      restarts, // here with Connect
-	".Services[].Connect":        restarts,
+	".Count":                         "allocations are placed or stopped",
+	".Update":                        "read by the scheduler and the deployment watcher",
+	".Migrate":                       "read by the drainer",
+	".Disruption":                    "read by the servers before a stop",
+	".ReschedulePolicy":              "read by the scheduler",
+	".Scaling":                       "read by the autoscaler",
+	".Metrics":                       "read by the autoscaler, and by the client from the allocation for each sample",
+	".Constraints":                   "the node is checked again",
+	".Affinities":                    "for the next placement",
+	".Spreads":                       "for the next placement",
+	".Colocate":                      "the node is checked again",
+	".Separate":                      "the node is checked again",
+	".MaxClientDisconnect":           "read by the servers",
+	".StopAfterClientDisconnect":     "taken over, TestHeartbeatStop_UpdateInPlace",
+	".ShutdownDelay":                 "taken over, TestGroupServiceHook_ShutdownDelayUpdate",
+	".RestartPolicy":                 "taken over, TestTaskRunner_UpdateInPlace_RestartPolicy",
+	".RestartPolicy.RenderTemplates": restarts,
+	".RestartPolicy removed":         restarts, // here with RenderTemplates
+	".Consul":                        "a job with a Consul namespace is refused",
+	".Services":                      "registered again",
+	".Services removed":              restarts, // here with Connect
+	".Services[].Name":               restarts, // here with Connect
+	".Services[].PortLabel":          restarts, // here with Connect
+	".Services[].Connect":            restarts,
 	".Services[].Connect.SidecarService.Tags":                                          "registered again, the proxy reads it from Consul",
 	".Services[].Connect.SidecarService.Meta":                                          "registered again, the proxy reads it from Consul",
 	".Services[].Connect.SidecarService.DisableDefaultTCPCheck":                        "registered again",
@@ -142,14 +149,21 @@ var inPlaceFields = map[string]string{
 	".Secrets.NamespaceDefaultProvider": "set in the job, see SecretDefaultProvider",
 	".SecretAccess":                     "read by the servers at each access",
 
-	".Tasks[].Constraints":     "the node is checked again",
-	".Tasks[].Affinities":      "for the next placement",
-	".Tasks[].Services":        "registered again",
-	".Tasks[].ScalingPolicies": "read by the autoscaler",
-	".Tasks[].SecretAccess":    "read by the servers at each access",
-	".Tasks[].ShutdownDelay":   "read when the task is stopped",
-	".Tasks[].Kind":            "set by the servers for the proxy of a service, which is compared",
-	".Tasks[].DispatchPayload": "only in parameterized jobs, whose children have one version",
+	".Tasks[].Constraints":                   "the node is checked again",
+	".Tasks[].Affinities":                    "for the next placement",
+	".Tasks[].Services":                      "registered again",
+	".Tasks[].ScalingPolicies":               "read by the autoscaler",
+	".Tasks[].SecretAccess":                  "read by the servers at each access",
+	".Tasks[].ShutdownDelay":                 "taken over, TestTaskRunner_UpdateInPlace_Kill",
+	".Tasks[].KillTimeout":                   "taken over, TestTaskRunner_UpdateInPlace_Kill",
+	".Tasks[].KillSignal":                    "taken over, TestTaskRunner_UpdateInPlace_Kill",
+	".Tasks[].LogConfig.MaxFiles":            "taken over, TestTaskRunner_UpdateInPlace_LogSizes",
+	".Tasks[].LogConfig.MaxFileSizeMB":       "taken over, TestTaskRunner_UpdateInPlace_LogSizes",
+	".Tasks[].RestartPolicy":                 "taken over, TestTaskRunner_UpdateInPlace_RestartPolicy",
+	".Tasks[].RestartPolicy.RenderTemplates": restarts,
+	".Tasks[].RestartPolicy removed":         restarts, // here with RenderTemplates
+	".Tasks[].Kind":                          "set by the servers for the proxy of a service, which is compared",
+	".Tasks[].DispatchPayload":               "only in parameterized jobs, whose children have one version",
 
 	".Tasks[].Resources.DiskMB":                          "not in use, the disk is that of the group",
 	".Tasks[].Resources.IOPS":                            "not in use",
@@ -161,22 +175,6 @@ var inPlaceFields = map[string]string{
 	".Networks[].IP":                                     "set by the scheduler",
 	".Networks[].DynamicPorts[].Value":                   "set by the scheduler",
 	".Tasks[].Resources.Networks[].DynamicPorts[].Value": "set by the scheduler",
-}
-
-// ignoredByClient are the fields that are updated in place, but of which the client of a
-// running allocation reads only the values it started with.
-var ignoredByClient = map[string]string{
-	".Tasks[].Lifecycle":               "SR6-011",
-	".Tasks[].Leader":                  "SR6-011",
-	".Tasks[].RestartPolicy":           "SR6-011",
-	".RestartPolicy":                   "SR6-011",
-	".Tasks[].KillTimeout":             "SR6-011",
-	".Tasks[].KillSignal":              "SR6-011",
-	".Tasks[].LogConfig.MaxFiles":      "SR6-011",
-	".Tasks[].LogConfig.MaxFileSizeMB": "SR6-011",
-
-	".RestartPolicy.RenderTemplates":         restarts,
-	".Tasks[].RestartPolicy.RenderTemplates": restarts,
 }
 
 // longestPrefix returns the longest key of fields that path is or lies below.
@@ -219,15 +217,6 @@ func TestTasksUpdated_EveryField(t *testing.T) {
 		if back := tasksUpdated(b, a, "value").modified; back != destructive && path != ".Services[].Connect removed" {
 			t.Errorf("%s: destructive %v, and %v for the change back", path, destructive, back)
 		}
-		if field := longestPrefix(ignoredByClient, path); field != "" {
-			used[field] = true
-			if finding := ignoredByClient[field]; finding == restarts {
-				must.True(t, destructive, must.Sprint(path))
-			} else if !destructive && os.Getenv("NORCA_REVIEW_RED") != "" {
-				t.Errorf("%s: %s: the client does not take the change of a running allocation", finding, path)
-			}
-			return
-		}
 		field := longestPrefix(inPlaceFields, path)
 		used[field] = true
 		inPlace := field != "" && inPlaceFields[field] != restarts
@@ -238,11 +227,9 @@ func TestTasksUpdated_EveryField(t *testing.T) {
 			t.Errorf("%s: a change restarts the tasks, but it is named in inPlaceFields", path)
 		}
 	})
-	for _, fields := range []map[string]string{inPlaceFields, ignoredByClient} {
-		for field := range fields {
-			if !used[field] {
-				t.Errorf("%s is no field of a task group", field)
-			}
+	for field := range inPlaceFields {
+		if !used[field] {
+			t.Errorf("%s is no field of a task group", field)
 		}
 	}
 }
@@ -283,11 +270,10 @@ func TestAnnotate_AgreesWithTasksUpdated(t *testing.T) {
 }
 
 // Two main tasks of 500 MHz run at once and count 1000 MHz. A new version makes one of
-// them a poststop task. That is updated in place: the allocation counts
-// max(500 main, 500 poststop) = 500 MHz, but its client still runs both at once.
+// them a poststop task. Were that updated in place, the allocation counts
+// max(500 main, 500 poststop) = 500 MHz, but its client would still run both at once.
 func TestTasksUpdated_LifecycleKeepsResources(t *testing.T) {
 	ci.Parallel(t)
-	openSR6(t, "SR6-011")
 	c := newSR6Cluster(t, 1)
 	job := sr6Job(structs.JobTypeService, "web")
 	tg := job.TaskGroups[0]
@@ -307,10 +293,47 @@ func TestTasksUpdated_LifecycleKeepsResources(t *testing.T) {
 	must.NoError(t, next.Validate())
 	c.register(next)
 	c.evaluate(next, structs.EvalTriggerJobRegister, false)
-	for _, a := range c.live(job)[c.nodes[0].ID] {
-		if a.ID == before.ID {
-			must.Eq(t, int64(1000), a.ComparableResources().Flattened.Cpu.CpuShares,
-				must.Sprint("the allocation runs on, its two tasks too"))
+	live := c.live(job)[c.nodes[0].ID]
+	must.Len(t, 1, live)
+	must.NotEq(t, before.ID, live[0].ID, must.Sprint("the running tasks keep their order"))
+	must.Eq(t, int64(500), live[0].ComparableResources().Flattened.Cpu.CpuShares)
+}
+
+// The servers compare a job that they stored earlier with the one that is registered now, and
+// an allocation keeps the job it was placed with. A job of the same content restarts nothing,
+// whatever form the stored one has: written and read back, with an empty object where there
+// is none now, or without the defaults.
+func TestTasksUpdated_StoredJob(t *testing.T) {
+	ci.Parallel(t)
+	jobs := map[string]*structs.Job{
+		"service": mock.Job(), "batch": mock.BatchJob(), "system": mock.SystemJob(), "lifecycle": mock.LifecycleJob(),
+		"connect": mock.ConnectJob(), "every field": filledJob(),
+	}
+	for name, job := range jobs {
+		raw := job.Copy()
+		empty := job.Copy()
+		for _, tg := range empty.TaskGroups {
+			for _, task := range tg.Tasks {
+				if task.Lifecycle == nil {
+					task.Lifecycle = &structs.TaskLifecycleConfig{}
+				}
+			}
+		}
+		if name != "every field" {
+			job.Canonicalize()
+		}
+		for form, stored := range map[string]*structs.Job{"as it is": raw, "empty lifecycle": empty, "canonicalized": job.Copy()} {
+			var buf bytes.Buffer
+			must.NoError(t, codec.NewEncoder(&buf, structs.MsgpackHandle).Encode(stored))
+			var read structs.Job
+			must.NoError(t, codec.NewDecoder(&buf, structs.MsgpackHandle).Decode(&read))
+			for _, tg := range job.TaskGroups {
+				for _, before := range []*structs.Job{stored, &read} {
+					if c := tasksUpdated(before, job, tg.Name); c.modified {
+						t.Errorf("%s, %s, %s: %s: %v and %v", name, form, tg.Name, c.label, c.before, c.after)
+					}
+				}
+			}
 		}
 	}
 }

@@ -104,6 +104,10 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: The new `restart` block, `kill_timeout`, `kill_signal`, `max_files` and `max_file_size` of a job count for the tasks that run, without a restart. The allocations were updated in place and shown with the new version, but their tasks kept the values they had started with: a task that got a `kill_timeout` of 5 minutes was still killed after 5 seconds.
+
+* scheduler: A change of the `lifecycle` of a task or of `leader` places the group again. Before, it was updated in place, and the tasks went on in the old order. When a main task became a `poststop` task, the scheduler also counted the resources of only one of the two for the node, while both ran: other jobs could be placed on resources in use.
+
 * client: A new `stop_after_client_disconnect` of a group counts for the allocations that run, also when it is added or removed. They were updated in place, but the client kept the value it had read when it started them, until it was restarted itself.
 
 * scheduler: `norca job plan` counts each allocation of a system or sysbatch job once, as what the evaluation does with it. A lost allocation counts as `destroy`, one that waits for its disconnected client as `ignore`; both were missing. With `max_parallel` the updates of the next rounds count as `ignore`, as for a service job; before, all of them were shown as `create/destroy update`. A finished allocation of a sysbatch job counts as `create` when it runs again and as `ignore` when it does not, not as an update.

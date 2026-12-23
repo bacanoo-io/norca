@@ -365,6 +365,15 @@ func tasksUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
 		if at.Driver != bt.Driver {
 			return difference("task driver", at.Driver, bt.Driver)
 		}
+		// The tasks of a group start in an order that is set when the allocation
+		// starts, and its resources are counted by it: tasks that never run at
+		// the same time share theirs (Norca).
+		if la, lb := lifecycleOf(at), lifecycleOf(bt); la != lb {
+			return difference("task lifecycle", la, lb)
+		}
+		if at.Leader != bt.Leader {
+			return difference("task leader", at.Leader, bt.Leader)
+		}
 		if at.User != bt.User {
 			return difference("task user", at.User, bt.User)
 		}
@@ -435,6 +444,14 @@ func tasksUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
 	// none of the fields that trigger a destructive update were modified,
 	// indicating this group can be updated in-place or ignored
 	return same
+}
+
+// lifecycleOf returns the lifecycle of the task. An empty one is the same as none (Norca).
+func lifecycleOf(task *structs.Task) structs.TaskLifecycleConfig {
+	if task.Lifecycle == nil {
+		return structs.TaskLifecycleConfig{}
+	}
+	return *task.Lifecycle
 }
 
 func nonNetworkResourcesUpdated(a, b *structs.Resources) comparison {
