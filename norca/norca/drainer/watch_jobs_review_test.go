@@ -1,0 +1,518 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package drainer
+
+import (
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/shoenig/test"
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/state"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
+)
+
+// reviewJob is a service job with a group of the count and a max_parallel of 1.
+func reviewJob(count int) *structs.Job {
+	job := mock.Job()
+	job.CreateIndex, job.ModifyIndex, job.JobModifyIndex = 0, 0, 0
+	tg := job.TaskGroups[0]
+	tg.Count = count
+	tg.Migrate.MaxParallel = 1
+	return job
+}
+
+// reviewCluster runs one job with the real scheduler and hands out nodes.
+type reviewCluster struct {
+	*mix
+}
+
+// newReviewCluster places the job, each allocation on a node of its own, and makes
+// them healthy.
+func newReviewCluster(t *testing.T, job *structs.Job) *reviewCluster {
+	job.Constraints = append(job.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctHosts, RTarget: "true"})
+	m := &mix{t: t, h: scheduler.NewHarness(t), done: map[string]int{}, job: job.NamespacedID(), rnd: newRand(1)}
+	for range 3 * job.TaskGroups[0].Count {
+		n := mock.Node()
+		must.NoError(t, m.h.State.UpsertNode(structs.MsgTypeTestSetup, m.h.NextIndex(), n))
+		m.nodes = append(m.nodes, n)
+	}
+	c := &reviewCluster{m}
+	c.register(job)
+	c.settle()
+	must.Eq(t, job.TaskGroups[0].Count, c.healthy())
+	return c
+}
+
+func (c *reviewCluster) register(job *structs.Job) {
+	must.NoError(c.t, c.h.State.UpsertJob(structs.MsgTypeTestSetup, c.h.NextIndex(), nil, job))
+	c.pending = true
+}
+
+// settle runs the scheduler and the clients until nothing changes.
+func (c *reviewCluster) settle() {
+	for range 12 {
+		c.schedule()
+		c.clients(100)
+	}
+}
+
+// running returns the allocations that are to run.
+func (c *reviewCluster) running() []*structs.Allocation {
+	var out []*structs.Allocation
+	for _, a := range c.allocs() {
+		if !a.TerminalStatus() {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// drainAll drains the nodes of the allocations and returns what one pass of the
+// drainer takes.
+func (c *reviewCluster) drainAll(allocs ...*structs.Allocation) []*structs.Allocation {
+	for _, a := range allocs {
+		must.NoError(c.t, c.drainNode(a.NodeID, nil, ""))
+	}
+	return c.pass().drain
+}
+
+// pass returns what one pass of the drainer decides.
+func (c *reviewCluster) pass() *jobResult {
+	snap, err := c.h.State.Snapshot()
+	must.NoError(c.t, err)
+	res, err := handleJob(snap, c.current(), c.allocs(), 0)
+	must.NoError(c.t, err)
+	return res
+}
+
+// TestHandleTaskGroup_Limit is the formula of the drainer by hand:
+// min(|drainable|, healthy - (count - max_parallel)), at least 0. All allocations of
+// the draining node are drainable, but those marked already. An allocation whose
+// health check ended counts, whatever it found: the documentation lets a drain go on
+// when healthy_deadline is reached.
+func TestHandleTaskGroup_Limit(t *testing.T) {
+	ci.Parallel(t)
+
+	healthy, unhealthy := pointer.Of(true), pointer.Of(false)
+	for _, c := range []struct {
+		name               string
+		count, maxParallel int
+
+		// here and there are the health of the allocations on the draining node and
+		// on another one; marked is how many of here migrate already.
+		here, there []*bool
+		marked      int
+		want        int
+	}{
+		{"3 healthy, 1 at a time", 3, 1, []*bool{healthy, healthy, healthy}, nil, 0, 1},        // 3 - (3 - 1)
+		{"2 at a time", 5, 2, []*bool{healthy, healthy, healthy, healthy, healthy}, nil, 0, 2}, // 5 - (5 - 2)
+		{"fewer here than allowed", 5, 4, []*bool{healthy}, []*bool{healthy, healthy, healthy, healthy}, 0, 1},
+		{"one has no health yet", 3, 1, []*bool{healthy, healthy}, []*bool{nil}, 0, 0}, // 2 - 2
+		{"one is marked", 3, 1, []*bool{healthy, healthy, healthy}, nil, 1, 0},         // 2 - 2
+		{"two of three may go, one is marked", 3, 2, []*bool{healthy, healthy, healthy}, nil, 1, 1},
+		{"one is missing", 3, 1, []*bool{healthy, healthy}, nil, 0, 0},
+		{"max_parallel 0", 3, 0, []*bool{healthy, healthy, healthy}, nil, 0, 0},
+		{"max_parallel above the count", 2, 5, []*bool{healthy, healthy}, nil, 0, 2},
+		{"the only one", 1, 1, []*bool{healthy}, nil, 0, 1},
+		{"unhealthy ones count", 3, 1, []*bool{healthy, healthy}, []*bool{unhealthy}, 0, 1}, // 3 - 2
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			store := state.TestStateStore(t)
+			draining, other := testNodes(t, store)
+			job := reviewJob(c.count)
+			job.TaskGroups[0].Migrate.MaxParallel = c.maxParallel
+			must.NoError(t, job.TaskGroups[0].Migrate.Validate())
+			var allocs []*structs.Allocation
+			add := func(node *structs.Node, health *bool, marked bool) {
+				a := mock.Alloc()
+				a.Job, a.JobID, a.NodeID, a.ClientStatus = job, job.ID, node.ID, structs.AllocClientStatusRunning
+				a.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: health}
+				a.DesiredTransition.Migrate = &marked
+				allocs = append(allocs, a)
+			}
+			for i, health := range c.here {
+				add(draining, health, i < c.marked)
+			}
+			for _, health := range c.there {
+				add(other, health, false)
+			}
+			snap, err := store.Snapshot()
+			must.NoError(t, err)
+			res, err := handleJob(snap, job, allocs, 0)
+			must.NoError(t, err)
+			test.Len(t, c.want, res.drain)
+		})
+	}
+}
+
+// TestDrain_UnhealthyReplacements follows a drain whose replacements never get
+// healthy. Without a budget it goes on after each healthy_deadline, one at a time,
+// as documented, until none is healthy. With a budget it stops.
+func TestDrain_UnhealthyReplacements(t *testing.T) {
+	ci.Parallel(t)
+	for _, c := range []struct {
+		name   string
+		budget *structs.DisruptionBudget
+		want   int
+	}{
+		{"max_parallel only", nil, 0},
+		{"max_unavailable 1", &structs.DisruptionBudget{MaxUnavailable: "1"}, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			job := reviewJob(3)
+			job.TaskGroups[0].Disruption = c.budget
+			cl := newReviewCluster(t, job)
+			for _, a := range cl.running() {
+				must.NoError(t, cl.drainNode(a.NodeID, nil, ""))
+			}
+			for range 8 {
+				before := cl.done["drain"]
+				cl.drainer()
+				must.LessEq(t, 1, cl.done["drain"]-before)
+				cl.schedule()
+				var updates []*structs.Allocation
+				for _, a := range cl.running() {
+					if !a.DeploymentStatus.HasHealth() {
+						a = a.Copy()
+						a.ClientStatus = structs.AllocClientStatusRunning
+						a.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(false), Timestamp: time.Now()}
+						updates = append(updates, a)
+					}
+				}
+				must.NoError(t, cl.h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, cl.h.NextIndex(), updates))
+			}
+			test.Eq(t, c.want, cl.healthy())
+		})
+	}
+}
+
+// TestDrain_UnknownAllocation drains the nodes of two of three allocations while the
+// client of the third is disconnected. count - max_parallel = 2 have to stay.
+func TestDrain_UnknownAllocation(t *testing.T) {
+	ci.Parallel(t)
+	skipSR10(t, "SR10-005")
+	for _, replaced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaced %v", replaced), func(t *testing.T) {
+			job := reviewJob(3)
+			job.TaskGroups[0].MaxClientDisconnect = pointer.Of(time.Hour)
+			must.NoError(t, job.Validate())
+			// The least delay a job may have is 5 seconds, which a test need not wait.
+			job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Unlimited: true, Delay: time.Millisecond, DelayFunction: "constant"}
+			cl := newReviewCluster(t, job)
+			runs := cl.running()
+			must.NoError(t, cl.h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, cl.h.NextIndex(), runs[0].NodeID,
+				structs.NodeStatusDisconnected, time.Now().Unix(), nil))
+			cl.pending = true
+			cl.schedule()
+			want := 0 // 2 are healthy: none may go
+			if replaced {
+				time.Sleep(5 * time.Millisecond)
+				cl.pending = true
+				cl.schedule()
+				var updates []*structs.Allocation
+				for _, a := range cl.running() {
+					if a.ClientStatus == structs.AllocClientStatusPending {
+						a = a.Copy()
+						a.ClientStatus = structs.AllocClientStatusRunning
+						a.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true), Timestamp: time.Now()}
+						updates = append(updates, a)
+					}
+				}
+				must.Len(t, 1, updates)
+				must.NoError(t, cl.h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, cl.h.NextIndex(), updates))
+				want = 1 // 3 are healthy again
+			}
+			must.Eq(t, 2+want, cl.healthy())
+			drained := cl.drainAll(runs[1], runs[2])
+			test.Len(t, want, drained, test.Sprintf("%d healthy ones run", cl.healthy()))
+		})
+	}
+}
+
+// TestDrain_Canaries drains the nodes of the running version while as many canaries
+// wait for their promotion. One of the three may go at a time.
+func TestDrain_Canaries(t *testing.T) {
+	ci.Parallel(t)
+	skipSR10(t, "SR10-006")
+	for _, budget := range []*structs.DisruptionBudget{nil, {MaxUnavailable: "1"}} {
+		t.Run("budget "+budget.String(), func(t *testing.T) {
+			job := reviewJob(3)
+			tg := job.TaskGroups[0]
+			tg.Disruption = budget
+			tg.Update = structs.DefaultUpdateStrategy.Copy()
+			tg.Update.Canary = 3
+			tg.Update.MaxParallel = 1
+			cl := newReviewCluster(t, job)
+			old := cl.running()
+			next := cl.current().Copy()
+			next.TaskGroups[0].Tasks[0].Env = map[string]string{"VERSION": "2"}
+			cl.register(next)
+			cl.settle()
+			must.Len(t, 6, cl.running())
+			test.LessEq(t, 1, len(cl.drainAll(old...)), test.Sprint("allocations of the version that serves go at once"))
+		})
+	}
+}
+
+// TestDrain_Gate drains while a version waits for its approval. The version before
+// keeps its count and its groups (job-specification/gate), so max_parallel and the
+// budget are to be those of its count, 6: one at a time.
+func TestDrain_Gate(t *testing.T) {
+	ci.Parallel(t)
+	skipSR10(t, "SR10-004")
+	for _, c := range []struct {
+		name   string
+		budget *structs.DisruptionBudget
+		change func(*structs.Job)
+	}{
+		{"lower count", nil, func(j *structs.Job) { j.TaskGroups[0].Count = 2 }},
+		{"lower count, budget", &structs.DisruptionBudget{MaxUnavailable: "1"}, func(j *structs.Job) {
+			j.TaskGroups[0].Count = 2
+			j.TaskGroups[0].Migrate.MaxParallel = 6
+		}},
+		{"higher count", nil, func(j *structs.Job) { j.TaskGroups[0].Count = 10 }},
+		{"group removed", nil, func(j *structs.Job) { j.TaskGroups[0].Name = "other" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			job := reviewJob(6)
+			job.TaskGroups[0].Disruption = c.budget
+			job.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+			cl := newReviewCluster(t, job)
+			runs := cl.running()
+			next := cl.current().Copy()
+			next.Gated = true
+			next.TaskGroups[0].Tasks[0].Env = map[string]string{"VERSION": "2"}
+			c.change(next)
+			cl.register(next)
+			cl.settle()
+			d, err := cl.h.State.LatestDeploymentByJobID(nil, job.Namespace, job.ID)
+			must.NoError(t, err)
+			must.True(t, d.WaitsForApproval())
+			must.Len(t, 6, cl.running())
+
+			test.Len(t, 1, cl.drainAll(runs...))
+			test.False(t, cl.pass().done, test.Sprint("the job is watched no more, with allocations on draining nodes"))
+		})
+	}
+}
+
+// TestDisruption_ReserveAfterMoves drains allocations that a deployment placed. Their
+// replacements are placed by it too, so PlacedAllocs passes what it has updated: with
+// two of the old version left nothing is reserved for its next step.
+func TestDisruption_ReserveAfterMoves(t *testing.T) {
+	ci.Parallel(t)
+	skipSR10(t, "SR10-007")
+
+	const required = 3
+	job := reviewJob(6)
+	tg := job.TaskGroups[0]
+	tg.Disruption = &structs.DisruptionBudget{MinHealthy: fmt.Sprint(required)}
+	tg.Update = structs.DefaultUpdateStrategy.Copy()
+	tg.Update.MaxParallel = 2
+	cl := newReviewCluster(t, job)
+	next := cl.current().Copy()
+	next.TaskGroups[0].Tasks[0].Env = map[string]string{"VERSION": "2"}
+	cl.register(next)
+	cl.schedule()   // 2 are updated
+	cl.clients(100) // and healthy: 6
+
+	evict := func() (evicted int) {
+		for _, a := range cl.running() {
+			if a.Job.Version != 1 || !a.HealthyForDisruption() {
+				continue
+			}
+			ok, err := cl.h.State.EvictAlloc(structs.MsgTypeTestSetup, cl.h.NextIndex(), &structs.AllocEvictRequest{AllocID: a.ID})
+			if err != nil {
+				must.ErrorIs(t, err, structs.ErrDisruptionBudgetExceeded)
+				return evicted
+			}
+			must.True(t, ok)
+			evicted++
+			cl.pending = true
+		}
+		return evicted
+	}
+	for step := range 4 {
+		before := cl.healthy()
+		evicted := evict()
+		cl.schedule()
+		d, err := cl.h.State.LatestDeploymentByJobID(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		ds := d.TaskGroups[tg.Name]
+		must.GreaterEq(t, required, cl.healthy(), must.Sprintf(
+			"step %d: %d were healthy, %d evicted, then the deployment took its step (placed %d of %d)",
+			step, before, evicted, ds.PlacedAllocs, ds.DesiredTotal))
+		cl.clients(100)
+	}
+}
+
+// storeRaft writes to the store what the drainer sends to Raft. before, when set, runs
+// once before the first mark is written.
+type storeRaft struct {
+	t      *testing.T
+	h      *scheduler.Harness
+	l      sync.Mutex
+	before func()
+	evals  int
+	done   map[string]bool
+}
+
+func (r *storeRaft) AllocUpdateDesiredTransition(allocs map[string]*structs.DesiredTransition, evals []*structs.Evaluation) (uint64, error) {
+	r.l.Lock()
+	defer r.l.Unlock()
+	if r.before != nil {
+		r.before()
+		r.before = nil
+	}
+	r.evals += len(evals)
+	index := r.h.NextIndex()
+	return index, r.h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, index, allocs, evals)
+}
+
+func (r *storeRaft) NodesDrainComplete(nodes []string, _ *structs.NodeEvent) (uint64, error) {
+	r.l.Lock()
+	defer r.l.Unlock()
+	index := r.h.NextIndex()
+	for _, id := range nodes {
+		r.done[id] = true
+		if err := r.h.State.UpdateNodeDrain(structs.MsgTypeTestSetup, index, id, nil, false, time.Now().Unix(), nil, nil, ""); err != nil {
+			return 0, err
+		}
+	}
+	return index, nil
+}
+
+// until waits up to 5 seconds for f under the lock, and returns whether it held.
+func (r *storeRaft) until(f func() bool) bool {
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		r.l.Lock()
+		ok := f()
+		r.l.Unlock()
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+// startDrainer runs the real drainer on the state of h.
+func startDrainer(t *testing.T, h *scheduler.Harness, before func()) *storeRaft {
+	r := &storeRaft{t: t, h: h, before: before, done: map[string]bool{}}
+	d := NewNodeDrainer(&NodeDrainerConfig{
+		Logger: testlog.HCLogger(t), Raft: r, JobFactory: GetDrainingJobWatcher, NodeFactory: GetNodeWatcherFactory(),
+		DrainDeadlineFactory: GetDeadlineNotifier, StateQueriesPerSecond: 100, BatchUpdateInterval: 10 * time.Millisecond,
+	})
+	d.SetEnabled(true, h.State)
+	t.Cleanup(func() { d.SetEnabled(false, nil) })
+	return r
+}
+
+// TestDrain_EvictionBeforeTheMark evicts an allocation between the decision of the
+// drainer and its write, which waits for a batch of up to a second. The budget allows
+// one of the two.
+func TestDrain_EvictionBeforeTheMark(t *testing.T) {
+	ci.Parallel(t)
+	skipSR10(t, "SR10-008")
+
+	job := reviewJob(3)
+	job.TaskGroups[0].Disruption = &structs.DisruptionBudget{MaxUnavailable: "1"}
+	cl := newReviewCluster(t, job)
+	runs := cl.running()
+	must.NoError(t, cl.drainNode(runs[0].NodeID, nil, ""))
+	r := startDrainer(t, cl.h, func() {
+		ok, err := cl.h.State.EvictAlloc(structs.MsgTypeTestSetup, cl.h.NextIndex(), &structs.AllocEvictRequest{AllocID: runs[1].ID})
+		must.NoError(t, err)
+		must.True(t, ok)
+	})
+	must.True(t, r.until(func() bool { return r.evals > 0 }))
+	test.GreaterEq(t, 2, cl.healthy(), test.Sprint("healthy allocations of 3 with max_unavailable = 1"))
+}
+
+// TestDrain_Sysbatch drains a node with an allocation of a sysbatch job, which ends by
+// itself. The drain then has to end too, as with a batch job.
+func TestDrain_Sysbatch(t *testing.T) {
+	ci.Parallel(t)
+	for _, c := range []struct {
+		typ, finding string
+	}{{structs.JobTypeBatch, ""}, {structs.JobTypeSysBatch, "SR10-009"}} {
+		t.Run(c.typ, func(t *testing.T) {
+			if c.finding != "" {
+				skipSR10(t, c.finding)
+			}
+			h := scheduler.NewHarness(t)
+			node := mock.Node()
+			must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+			job := mock.BatchJob()
+			if c.typ == structs.JobTypeSysBatch {
+				job = mock.SystemBatchJob()
+			}
+			must.Eq(t, c.typ, job.Type)
+			must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+			a := mock.Alloc()
+			a.Job, a.JobID, a.NodeID, a.TaskGroup = job, job.ID, node.ID, job.TaskGroups[0].Name
+			a.ClientStatus = structs.AllocClientStatusRunning
+			must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{a}))
+			must.NoError(t, h.State.UpdateNodeDrain(structs.MsgTypeTestSetup, h.NextIndex(), node.ID,
+				&structs.DrainStrategy{StartedAt: time.Now()}, false, time.Now().Unix(), nil, nil, ""))
+			r := startDrainer(t, h, nil)
+			time.Sleep(300 * time.Millisecond) // the drainer looked at it
+			up := a.Copy()
+			up.ClientStatus = structs.AllocClientStatusComplete
+			r.l.Lock()
+			must.NoError(t, h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{up}))
+			r.l.Unlock()
+			test.True(t, r.until(func() bool { return r.done[node.ID] }), test.Sprint("the node still drains, and nothing runs on it"))
+		})
+	}
+}
+
+// TestDrain_LostEvaluation drains a node with an allocation that is marked already and
+// whose evaluation was deleted. Something has to evaluate the job, or the drain never
+// ends without a deadline.
+func TestDrain_LostEvaluation(t *testing.T) {
+	ci.Parallel(t)
+	skipSR10(t, "SR10-010")
+
+	cl := newReviewCluster(t, reviewJob(3))
+	a := cl.running()[0]
+	must.NoError(t, cl.h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, cl.h.NextIndex(),
+		map[string]*structs.DesiredTransition{a.ID: {Migrate: pointer.Of(true)}}, nil))
+	must.NoError(t, cl.drainNode(a.NodeID, nil, ""))
+	r := startDrainer(t, cl.h, nil)
+	test.True(t, r.until(func() bool { return r.evals > 0 }), test.Sprint("nothing evaluates the job"))
+}
+
+// TestEvict_DuringInPlaceUpdate evicts an allocation after the scheduler took its
+// snapshot and before its plan, which updates the allocation in place, is written.
+func TestEvict_DuringInPlaceUpdate(t *testing.T) {
+	ci.Parallel(t)
+	skipSR10(t, "SR10-011")
+
+	cl := newReviewCluster(t, reviewJob(3))
+	next := cl.current().Copy()
+	next.TaskGroups[0].Count = 4 // changes nothing in the tasks
+	cl.register(next)
+	a := cl.running()[0]
+	eval := cl.eval(next)
+	must.NoError(t, cl.h.State.UpsertEvals(structs.MsgTypeTestSetup, cl.h.NextIndex(), []*structs.Evaluation{eval}))
+	sched := cl.h.Scheduler(scheduler.NewServiceScheduler)
+	ok, err := cl.h.State.EvictAlloc(structs.MsgTypeTestSetup, cl.h.NextIndex(), &structs.AllocEvictRequest{AllocID: a.ID})
+	must.NoError(t, err)
+	must.True(t, ok)
+	must.NoError(t, sched.Process(eval))
+
+	got, err := cl.h.State.AllocByID(nil, a.ID)
+	must.NoError(t, err)
+	must.Eq(t, 1, got.Job.Version, must.Sprint("the plan did not update the allocation"))
+	test.True(t, got.DesiredTransition.ShouldMigrate(), test.Sprint("the eviction was answered with success and is gone"))
+}
