@@ -142,6 +142,20 @@ func (c *NodeScalingConfig) interval() time.Duration {
 	return DefaultNodeScalingInterval
 }
 
+// groupPacking is the work that a packing gave to a group (demand_pack.go).
+type groupPacking struct {
+	// nodes are the virtual nodes of the work: the nodes already on their
+	// way come first, empty, and a node is opened when the work does not
+	// fit the ones there are. bucket is the work given to the group.
+	nodes  []vnode
+	bucket []Unplaced
+	// openedFor is the work a node was opened for, not that which only shares
+	// one.
+	openedFor map[blockedWork]openedWork
+	// projected is the number of nodes the group would have with the work.
+	projected int64
+}
+
 // demandGroup is a NodeGroup as the blocked work trigger sees it.
 type demandGroup struct {
 	policy *structs.ScalingPolicy
@@ -202,16 +216,7 @@ type demandGroup struct {
 	reserve    float64
 	reserveFor string
 
-	// nodes are the virtual nodes of the work: the nodes already on their
-	// way come first, empty, and a node is opened when the work does not
-	// fit the ones there are. bucket is the work given to the group.
-	nodes  []vnode
-	bucket []Unplaced
-	// openedFor is the work a node was opened for, not that which only shares
-	// one.
-	openedFor map[blockedWork]openedWork
-	// projected is the number of nodes the group would have with the work.
-	projected int64
+	groupPacking
 
 	// decision is status.decision of the group: what the last raise of the
 	// scale was made for, until its nodes are ready. raisedDoc is
@@ -253,11 +258,21 @@ type vnode struct {
 	refused *structs.TaskGroup
 }
 
+// startPacking drops the work of the group.
+func (g *demandGroup) startPacking() {
+	g.groupPacking = groupPacking{projected: g.spec}
+	g.openNodes()
+}
+
+// isDryRun reports whether the group only reports what it would do.
+func (g *demandGroup) isDryRun() bool {
+	return g.policy.Target[targetKeyDryRun] == "true"
+}
+
 // openNodes opens a virtual node for each of the nodes on their way, once
 // the size of a node is known: the work is placed on them first, so it is not
 // asked for twice when it is split in another way than in the last look.
 func (g *demandGroup) openNodes() {
-	g.nodes = nil
 	if !g.sizeKnown {
 		return
 	}
@@ -441,8 +456,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 			g.freeNodes, g.free, g.freeKnown = r.freeCapacity(p, now)
 		}
 		g.takeSystemWork(system)
-		g.projected = g.spec
-		g.openNodes()
+		g.startPacking()
 		groups = append(groups, g)
 	}
 	sort.Slice(groups, func(i, j int) bool { return groups[i].name < groups[j].name })
@@ -527,6 +541,11 @@ type demandItem struct {
 	Unplaced
 	pool string
 	dcs  []string
+
+	// isClosed says that no node is asked for in this look, whatever the groups
+	// are, and isReportOnly that only dry runs could take the work.
+	isClosed     bool
+	isReportOnly bool
 }
 
 // mayRunIn reports whether the work may run in a datacenter: one it was
@@ -689,11 +708,17 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 	for _, g := range d.groups {
 		poolTotal[g.pool] += d.cfg.pool(g.pool).counted(g)
 	}
-	poolAdded := map[string]int64{}
+	// What the dry runs would add does not count against the limits of the pool
+	// for the others.
+	poolAdded, poolReported := map[string]int64{}, map[string]int64{}
 	touched := map[string]bool{}
 
 	for _, g := range d.groups {
 		r.settleDecision(g)
+		inPool := poolAdded
+		if g.isDryRun() {
+			inPool = poolReported
+		}
 
 		// The work that is blocked: the nodes it needs, less those on their
 		// way. What is left of the nodes on their way is free capacity for
@@ -730,10 +755,10 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 		add := min(total, g.max-g.spec)
 		ps := d.cfg.pool(g.pool)
 		if ps.MaxStep > 0 {
-			add = min(add, int64(ps.MaxStep)-poolAdded[g.pool])
+			add = min(add, int64(ps.MaxStep)-inPool[g.pool])
 		}
 		if ps.MaxNodes > 0 {
-			add = min(add, int64(ps.MaxNodes)-poolTotal[g.pool]-poolAdded[g.pool])
+			add = min(add, int64(ps.MaxNodes)-poolTotal[g.pool]-inPool[g.pool])
 		}
 		if add < total {
 			blocked["limit/"+g.name] = fmt.Sprintf("%s needs %d more nodes and may add %d (maximum of the group %d, of the pool %d, step %d)",
@@ -744,9 +769,9 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 		// spreads the nodes over more looks.
 		withoutStep := min(blockedAdd, g.max-g.spec)
 		if ps.MaxNodes > 0 {
-			withoutStep = min(withoutStep, int64(ps.MaxNodes)-poolTotal[g.pool]-poolAdded[g.pool])
+			withoutStep = min(withoutStep, int64(ps.MaxNodes)-poolTotal[g.pool]-inPool[g.pool])
 		}
-		if withoutStep < blockedAdd {
+		if withoutStep < blockedAdd && !g.isDryRun() {
 			for _, u := range g.bucket {
 				d.noHelp(u, fmt.Sprintf("the node group %s or its pool is at its maximum", g.name))
 			}
@@ -757,12 +782,12 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 		if add <= 0 {
 			continue
 		}
-		poolAdded[g.pool] += add
+		inPool[g.pool] += add
 		touched[g.name] = true
 		g.raised = true
 
 		desired := g.spec + add
-		if r.lastDemand[g.name] == desired && g.policy.Target["dry-run"] == "true" {
+		if r.lastDemand[g.name] == desired && g.isDryRun() {
 			continue
 		}
 		var reasons []string
@@ -791,12 +816,12 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 		if held != "" {
 			continue
 		}
-		if blockedAdd > 0 {
+		if blockedAdd > 0 && !g.isDryRun() {
 			if note := d.noteRaised(g); note != "" {
 				blocked["balance/"+g.pool] = note
 			}
 		}
-		if g.policy.Target["dry-run"] != "true" {
+		if !g.isDryRun() {
 			d.noteWork(g, add, desired)
 		}
 		r.recordDecision(g, desired, check, reason)

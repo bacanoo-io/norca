@@ -88,7 +88,7 @@ func (d *demandRun) overShare(pool string, unneeded *demandGroup) *demandGroup {
 	var over *demandGroup
 	floor, most := excess(unneeded), 0.0
 	for _, g := range d.groups {
-		if g.pool != pool || g == unneeded {
+		if g.pool != pool || g == unneeded || g.isDryRun() != unneeded.isDryRun() {
 			continue
 		}
 		e := excess(g)

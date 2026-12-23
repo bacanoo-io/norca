@@ -5,7 +5,10 @@ package autoscaler
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
@@ -174,7 +177,13 @@ func (d *demandRun) scaleDown() {
 		}
 	}
 
-	byPool := map[string][]*demandGroup{}
+	// The dry runs of a pool have a turn of their own: they are not lowered, and
+	// the others must not wait for them.
+	type turn struct {
+		pool     string
+		isDryRun bool
+	}
+	byPool := map[turn][]*demandGroup{}
 	reasons := map[*demandGroup]string{}
 	for _, g := range d.groups {
 		// A veto whose retryAfter is past does not set the scale back: the
@@ -195,7 +204,7 @@ func (d *demandRun) scaleDown() {
 				continue
 			}
 			desired := g.spec - 1
-			if r.lastDown[g.name] == desired && g.policy.Target["dry-run"] == "true" {
+			if r.lastDown[g.name] == desired && g.isDryRun() {
 				continue
 			}
 			reason := fmt.Sprintf("maximum %d (%s) [%d ready, spec %d]", g.max, g.windows, g.ready, g.spec)
@@ -224,19 +233,24 @@ func (d *demandRun) scaleDown() {
 			continue
 		}
 		reasons[g] = fmt.Sprintf("%s for %s", reason, now.Sub(since).Round(time.Second))
-		byPool[g.pool] = append(byPool[g.pool], g)
+		t := turn{g.pool, g.isDryRun()}
+		byPool[t] = append(byPool[t], g)
 	}
 
-	pools := make([]string, 0, len(byPool))
-	for pool := range byPool {
-		pools = append(pools, pool)
-	}
-	sort.Strings(pools)
-	for _, pool := range pools {
+	turns := slices.SortedFunc(maps.Keys(byPool), func(a, b turn) int {
+		if a.pool == b.pool && a.isDryRun != b.isDryRun {
+			if b.isDryRun {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.pool, b.pool)
+	})
+	for _, t := range turns {
+		pool, list := t.pool, byPool[t]
 		if removing[pool] {
 			continue
 		}
-		list := byPool[pool]
 		sort.SliceStable(list, func(i, j int) bool { return list[i].ready > list[j].ready })
 		g, reason := list[0], reasons[list[0]]
 
@@ -252,7 +266,7 @@ func (d *demandRun) scaleDown() {
 		}
 
 		desired := g.spec - 1
-		if r.lastDown[g.name] == desired && g.policy.Target["dry-run"] == "true" {
+		if r.lastDown[g.name] == desired && g.isDryRun() {
 			continue
 		}
 		if !isForBalance && d.staysFor(g) {
@@ -269,7 +283,7 @@ func (d *demandRun) scaleDown() {
 			continue
 		}
 		r.lastDown[g.name] = desired
-		if isForBalance {
+		if isForBalance && !t.isDryRun {
 			r.balanceLowered[pool] = balanceMark{group: g.name, at: now}
 		}
 	}

@@ -13,10 +13,18 @@ import (
 )
 
 // The packing of the blocked work onto virtual nodes of the node groups (demand.go).
+//
+// A group that is a dry run (enforce = false, the default) gets no nodes, so it must not
+// take work from the groups that do. The first pass gives the work to the enforced
+// groups alone, and their scale is that of this pass. A second one gives it to all
+// groups, as if each were enforced: what the dry runs get there is what they report.
 
 // packing is one pass over the blocked work.
 type packing struct {
 	*demandRun
+
+	// isReport is set in the pass for what the dry runs report.
+	isReport bool
 
 	// blocked are the reasons to tell, by id, and units the allocations that were
 	// looked at.
@@ -35,18 +43,62 @@ func (d *demandRun) pack(items []*demandItem, blocked map[string]string) {
 
 	p := &packing{demandRun: d, blocked: blocked}
 	for _, item := range items {
-		p.packItem(item)
+		if p.isOpen(item) {
+			p.packItem(item)
+		}
+	}
+	if !slices.ContainsFunc(d.groups, (*demandGroup).isDryRun) {
+		return
+	}
+
+	enforced := map[*demandGroup]groupPacking{}
+	for _, g := range d.groups {
+		if !g.isDryRun() {
+			enforced[g] = g.groupPacking
+		}
+		g.startPacking()
+	}
+	p = &packing{demandRun: d, blocked: blocked, isReport: true}
+	for _, item := range items {
+		if !item.isClosed {
+			p.packItem(item)
+		}
+	}
+	for g, packed := range enforced {
+		g.groupPacking = packed
 	}
 }
 
-// packItem gives the allocations of one task group to the groups that can take them.
-func (p *packing) packItem(item *demandItem) {
+// reasons returns the reasons to tell for the work; what is written there in the report
+// pass is dropped, unless only dry runs could take the work.
+func (p *packing) reasons(item *demandItem) map[string]string {
+	if p.isReport && !item.isReportOnly {
+		return map[string]string{}
+	}
+	return p.blocked
+}
+
+// tell notes why the work gets no node. The report pass tells it of the work that only
+// dry runs could take: of the rest the first pass did.
+func (p *packing) tell(item *demandItem, id, reason, noHelp string) {
+	if p.isReport && !item.isReportOnly {
+		return
+	}
+	if id != "" {
+		p.blocked[id] = reason
+	}
+	p.noHelp(item.Unplaced, noHelp)
+}
+
+// isOpen reports whether a node can be asked for at all for the work in this look.
+func (p *packing) isOpen(item *demandItem) bool {
 	d, blocked := p.demandRun, p.blocked
+	item.isClosed = true
 	if item.Unverifiable != "" {
 		blocked["unverifiable/"+item.Namespace+"/"+item.Job+"/"+item.Group] = item.Unverifiable
 		d.noHelp(item.Unplaced, "a node that does not exist yet cannot be shown to pass "+item.Unverifiable)
 		d.stillBlocked(item)
-		return
+		return false
 	}
 	// A group whose nodes did not take the work is left out of it
 	// (demand_raised.go).
@@ -54,8 +106,14 @@ func (p *packing) packItem(item *demandItem) {
 		// The nodes joined a moment ago: the scheduler is still to try
 		// the work on them. The group keeps them meanwhile.
 		waiting.demanded = true
-		return
+		return false
 	}
+	item.isClosed = false
+	return true
+}
+
+// packItem gives the allocations of one task group to the groups that can take them.
+func (p *packing) packItem(item *demandItem) {
 	if candidates := p.candidates(item); len(candidates) > 0 {
 		p.placeItem(item, candidates)
 	}
@@ -63,7 +121,7 @@ func (p *packing) packItem(item *demandItem) {
 
 // candidates returns the groups that can take the work. When there is none it notes why.
 func (p *packing) candidates(item *demandItem) []*demandGroup {
-	d, blocked := p.demandRun, p.blocked
+	d, blocked := p.demandRun, p.reasons(item)
 	var candidates []*demandGroup
 	var rejected, givenUp []string
 	inPool := 0   // groups of the job's datacenters and pool (or spill)
@@ -119,6 +177,14 @@ func (p *packing) candidates(item *demandItem) []*demandGroup {
 		candidates = append(candidates, g)
 		g.demanded = true
 	}
+	if !p.isReport {
+		dryRuns := len(candidates)
+		candidates = slices.DeleteFunc(candidates, (*demandGroup).isDryRun)
+		if dryRuns > 0 && len(candidates) == 0 {
+			item.isReportOnly = true
+			return nil
+		}
+	}
 	// A group whose nodes are missing takes the work only when no
 	// healthy group can.
 	if healthy := healthyGroups(candidates); len(healthy) > 0 && len(healthy) < len(candidates) {
@@ -132,27 +198,23 @@ func (p *packing) candidates(item *demandItem) []*demandGroup {
 	candidates = d.withoutRefused(item, candidates, blocked)
 	if len(candidates) == 0 && len(givenUp) > 0 {
 		reason := strings.Join(append(givenUp, rejected...), "; ")
-		blocked["stuck/"+item.Namespace+"/"+item.Job+"/"+item.Group] = reason
-		d.noHelp(item.Unplaced, reason)
+		p.tell(item, "stuck/"+item.Namespace+"/"+item.Job+"/"+item.Group, reason, reason)
 		return nil
 	}
 	if len(candidates) == 0 {
-		if item.pool == structs.NodePoolAll && inPool == 0 {
-			blocked["nogroup/"+item.Namespace+"/"+item.Job+"/"+item.Group] =
-				"the job may use any node pool; no node group allows it (spill = true) in its datacenters"
+		id, reason := "nogroup/"+item.Namespace+"/"+item.Job+"/"+item.Group, ""
+		switch {
+		case len(rejected) > 0:
+			reason = strings.Join(rejected, "; ")
+		case classOut > 0 && classOut == inPool:
+			reason = "the node class of every node group of the job's pool and datacenters fails its constraint on ${node.class}"
+		case item.pool == structs.NodePoolAll && inPool == 0:
+			reason = "the job may use any node pool; no node group allows it (spill = true) in its datacenters"
+		default:
+			// Nothing here is for this work: no event, as there is no group to change.
+			id, reason = "", "no node group of its datacenters and node pool"
 		}
-		if len(rejected) == 0 && classOut > 0 && classOut == inPool {
-			blocked["nogroup/"+item.Namespace+"/"+item.Job+"/"+item.Group] =
-				"the node class of every node group of the job's pool and datacenters fails its constraint on ${node.class}"
-		}
-		if len(rejected) > 0 {
-			blocked["nogroup/"+item.Namespace+"/"+item.Job+"/"+item.Group] = strings.Join(rejected, "; ")
-		}
-		reason := blocked["nogroup/"+item.Namespace+"/"+item.Job+"/"+item.Group]
-		if reason == "" {
-			reason = "no node group of its datacenters and node pool"
-		}
-		d.noHelp(item.Unplaced, "no node group can take it: "+reason)
+		p.tell(item, id, reason, "no node group can take it: "+reason)
 		return nil
 	}
 
@@ -161,7 +223,7 @@ func (p *packing) candidates(item *demandItem) []*demandGroup {
 
 // placeItem puts the allocations of the work on virtual nodes of the candidates.
 func (p *packing) placeItem(item *demandItem, candidates []*demandGroup) {
-	d, blocked := p.demandRun, p.blocked
+	d := p.demandRun
 	// How many allocations each group could take of this work: a
 	// distinct_property caps it by the value the group's nodes would have
 	// (one more in each datacenter that has room), and the work as a
@@ -212,8 +274,8 @@ func (p *packing) placeItem(item *demandItem, candidates []*demandGroup) {
 			break // the next node is asked for when this one took some of the work
 		}
 		if len(pick) == 0 {
-			blocked["atmax/"+item.pool+"/"+item.Job+"/"+item.Group] = "every group that could take the work is at its maximum"
-			d.noHelp(item.Unplaced, "every node group that could take it is at its maximum")
+			p.tell(item, "atmax/"+item.pool+"/"+item.Job+"/"+item.Group, "every group that could take the work is at its maximum",
+				"every node group that could take it is at its maximum")
 			break
 		}
 		// Where the job wants the allocation comes before what the

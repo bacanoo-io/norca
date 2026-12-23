@@ -480,7 +480,6 @@ func TestFleet_RemovalKeepsThePlace(t *testing.T) {
 // TestFleet_DryRunGroup: the second group of the pool is new and a dry run, the default.
 // The allocation needs one node, and only the first group gets one.
 func TestFleet_DryRunGroup(t *testing.T) {
-	skipSR9(t, "SR9-005")
 	f := runFleet(t, 1, nil, []*fleetGroup{
 		{name: "a", node: fleetNode("dc1"), start: 2, max: 10},
 		{name: "b", node: fleetNode("dc2"), start: 0, max: 10, spec: map[string]any{"enforce": false}},
