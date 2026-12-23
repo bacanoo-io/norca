@@ -71,13 +71,13 @@ func (tr *TaskRunner) setVaultToken(token string) {
 	tr.vaultToken = token
 
 	// Update the task's environment
-	taskNamespace := tr.task.Vault.Namespace
+	vault := tr.Task().Vault
 
 	ns := tr.clientConfig.VaultConfig.Namespace
-	if taskNamespace != "" {
-		ns = taskNamespace
+	if vault.Namespace != "" {
+		ns = vault.Namespace
 	}
-	tr.envBuilder.SetVaultToken(token, ns, tr.task.Vault.Env)
+	tr.envBuilder.SetVaultToken(token, ns, vault.Env)
 }
 
 func (tr *TaskRunner) getNomadToken() string {

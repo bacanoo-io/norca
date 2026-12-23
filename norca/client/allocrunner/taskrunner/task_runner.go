@@ -964,7 +964,7 @@ func (tr *TaskRunner) runDriver() error {
 
 	taskConfig := tr.buildTaskConfig()
 	if tr.cpusetCgroupPathGetter != nil {
-		tr.logger.Trace("waiting for cgroup to exist for", "alloc_id", tr.allocID, "task", tr.task.Name)
+		tr.logger.Trace("waiting for cgroup to exist for", "alloc_id", tr.allocID, "task", tr.taskName)
 		cpusetCgroupPath, err := tr.cpusetCgroupPathGetter(tr.killCtx)
 		if err != nil {
 			return err
@@ -993,7 +993,7 @@ func (tr *TaskRunner) runDriver() error {
 		tr.logger.Warn("some environment variables not available for rendering", "keys", strings.Join(keys, ", "))
 	}
 
-	val, diag, diagErrs := hclutils.ParseHclInterface(tr.task.Config, tr.taskSchema, vars)
+	val, diag, diagErrs := hclutils.ParseHclInterface(tr.Task().Config, tr.taskSchema, vars)
 	if diag.HasErrors() {
 		parseErr := multierror.Append(errors.New("failed to parse config: "), diagErrs...)
 		tr.EmitEvent(structs.NewTaskEvent(structs.TaskFailedValidation).SetValidationError(parseErr))
@@ -1109,7 +1109,7 @@ func (tr *TaskRunner) waitShutdownDelay(resultCh <-chan *drivers.ExitResult, rep
 	}
 
 	var ev *structs.TaskEvent
-	if tr.alloc.DesiredTransition.ShouldIgnoreShutdownDelay() {
+	if tr.Alloc().DesiredTransition.ShouldIgnoreShutdownDelay() {
 		tr.logger.Debug("skipping shutdown_delay", "shutdown_delay", delay)
 		ev = structs.NewTaskEvent(structs.TaskSkippingShutdownDelay).
 			SetDisplayMessage(fmt.Sprintf("Skipping shutdown_delay of %s before killing the task.", delay))
