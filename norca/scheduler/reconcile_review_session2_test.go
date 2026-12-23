@@ -283,7 +283,6 @@ func TestReconciler_Review_CountOnce(t *testing.T) {
 // are away. The count went from 5 to 3, so web[4] has no place, and the delay of its
 // reschedule is over. That of web[2] is not: nothing is placed until then.
 func TestReconciler_Review_UnknownAboveCountTakesNoPlace(t *testing.T) {
-	openFinding(t, "SR5-109")
 	ci.Parallel(t)
 	now := time.Now()
 	for _, kind := range []string{structs.JobTypeBatch, structs.JobTypeService} {

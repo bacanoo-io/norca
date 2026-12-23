@@ -685,6 +685,18 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	if len(a.unknown(present)) > 0 {
 		waiting = a.waiting(tg.Name, all, failedAway, lost.difference(replacedLost, waited)).placesBelow(count, present)
 	}
+	// (Norca) A disconnected one with an index above the count has no place, so it is not
+	// replaced and does not take the place of another unknown one. While the gate holds,
+	// only the number counts.
+	if !a.gateHold {
+		above := a.unknown(rescheduleNow)
+		if isCanarying {
+			above = above.difference(canaries)
+		}
+		above = above.difference(above.filterByIndexBelow(count))
+		rescheduleNow = rescheduleNow.difference(above)
+		desiredChanges.Ignore += uint64(len(above))
+	}
 	surplus := a.surplusUnknown(running, untainted, migrate, rescheduleNow, canaries, isCanarying, len(held)+waiting)
 	untainted = untainted.difference(surplus)
 	desiredChanges.Ignore += uint64(len(surplus))
@@ -1531,9 +1543,8 @@ func (a *allocReconciler) surplusUnknown(count int, untainted, migrate, reschedu
 
 // surplusDisconnected returns the allocations of rescheduleNow whose client is
 // disconnected and that the group does not need, the highest indexes first
-// (Norca). The replacement of one would be placed above the count, also when only its
-// index is above it: the replacement gets the name. The places that wait for another
-// replacement are part of the count.
+// (Norca). The replacement of one would be placed above the count. The places that wait
+// for another replacement are part of the count.
 func (a *allocReconciler) surplusDisconnected(count int, untainted, migrate, rescheduleNow, canaries allocSet, isCanarying bool, waiting int) allocSet {
 	if isCanarying {
 		untainted = untainted.difference(canaries)
@@ -1541,8 +1552,7 @@ func (a *allocReconciler) surplusDisconnected(count int, untainted, migrate, res
 	}
 	surplus := make(allocSet)
 	for _, alloc := range a.unknown(rescheduleNow).stopOrder() {
-		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus)+waiting <= count &&
-			(a.gateHold || int(alloc.Index()) < count) {
+		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus)+waiting <= count {
 			break
 		}
 		surplus[alloc.ID] = alloc
