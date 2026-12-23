@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/hashicorp/go-multierror"
 	"github.com/shoenig/test/must"
 )
 
@@ -100,6 +101,60 @@ func TestAllocAffinity_JobTypes(t *testing.T) {
 		}
 		must.Eq(t, colocate, gotColocate)
 		must.Eq(t, separate, gotSeparate)
+	}
+}
+
+// A sysbatch job gets one warning that names all blocks that have no effect in it, and where
+// they are.
+func TestJob_WarnsOfBlocksWithoutEffect(t *testing.T) {
+	ci.Parallel(t)
+	affinities := []*Affinity{{LTarget: "${node.class}", RTarget: "a", Operand: "=", Weight: 50}}
+	spreads := []*Spread{{Attribute: "${node.datacenter}", Weight: 50}}
+	rules := []*AllocAffinity{{Selector: map[string]string{"app": "x"}, Scope: AllocAffinityDefaultScope, Required: true}}
+	blocks := []struct {
+		want string
+		add  func(*Job)
+	}{
+		{`affinity (job)`, func(j *Job) { j.Affinities = affinities }},
+		{`affinity (group "web")`, func(j *Job) { j.TaskGroups[0].Affinities = affinities }},
+		{`affinity (task "web" of group "web")`, func(j *Job) { j.TaskGroups[0].Tasks[0].Affinities = affinities }},
+		{`spread (job)`, func(j *Job) { j.Spreads = spreads }},
+		{`spread (group "web")`, func(j *Job) { j.TaskGroups[0].Spreads = spreads }},
+		{`colocate (group "web")`, func(j *Job) { j.TaskGroups[0].Colocate = rules }},
+		{`separate (group "web")`, func(j *Job) { j.TaskGroups[0].Separate = rules }},
+		{`affinity (job, group "web", task "web" of group "web"), spread (job), colocate (group "web"), separate (group "web")`, func(j *Job) {
+			j.Affinities, j.Spreads = affinities, spreads
+			tg := j.TaskGroups[0]
+			tg.Affinities, tg.Tasks[0].Affinities, tg.Colocate, tg.Separate = affinities, affinities, rules, rules
+		}},
+		{"", func(*Job) {}},
+		// This one chooses among the devices of the node
+		{"", func(j *Job) {
+			j.TaskGroups[0].Tasks[0].Resources.Devices = []*RequestedDevice{{Name: "gpu", Count: 1, Affinities: affinities}}
+		}},
+	}
+	newJob := func(jobType string) *Job {
+		j := testJob()
+		j.Type, j.Periodic, j.Spreads, j.Affinities = jobType, nil, nil, nil
+		j.TaskGroups[0].Networks = nil
+		j.TaskGroups[0].Tasks[0].Resources.Networks = nil
+		return j
+	}
+	for _, block := range blocks {
+		for _, jobType := range []string{JobTypeService, JobTypeBatch, JobTypeSystem, JobTypeSysBatch} {
+			j := newJob(jobType)
+			before := newJob(jobType).Warnings()
+			block.add(j)
+			err := j.Warnings()
+			if jobType != JobTypeSysBatch || block.want == "" {
+				must.Eq(t, before, err, must.Sprint(jobType, block.want))
+				continue
+			}
+			must.Error(t, err)
+			must.Len(t, 1, err.(*multierror.Error).Errors)
+			must.EqError(t, err.(*multierror.Error).Errors[0], block.want+": no effect in a sysbatch job, it runs on every suitable node; "+
+				"use a constraint, a node pool or the datacenters")
+		}
 	}
 }
 

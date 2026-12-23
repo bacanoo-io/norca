@@ -5223,6 +5223,10 @@ func (j *Job) Warnings() error {
 		mErr.Errors = append(mErr.Errors, err)
 	}
 
+	if err := j.warnBlocksWithoutEffect(); err != nil {
+		mErr.Errors = append(mErr.Errors, err)
+	}
+
 	// cron -> crons
 	if j.Periodic != nil && j.Periodic.Spec != "" {
 		err := fmt.Errorf("cron is deprecated and may be removed in a future release. Use crons instead")

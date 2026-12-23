@@ -128,7 +128,7 @@ func TestSystemJob_BlocksWithoutEffect(t *testing.T) {
 				with := plan()
 				must.Eq(t, plain.Annotations.DesiredTGUpdates, with.Annotations.DesiredTGUpdates)
 				must.MapEmpty(t, with.FailedTGAllocs)
-				must.Eq(t, "", with.Warnings)
+				must.StrContains(t, with.Warnings, "no effect in a sysbatch job")
 				must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Register", &structs.JobRegisterRequest{Job: job, WriteRequest: write}, &structs.JobRegisterResponse{}))
 			} else {
 				must.NoError(t, s.State().UpsertJob(structs.MsgTypeTestSetup, 200, nil, job))
@@ -146,5 +146,62 @@ func TestSystemJob_BlocksWithoutEffect(t *testing.T) {
 				return nil
 			})))
 		})
+	}
+}
+
+// A sysbatch job with blocks that have no effect in it gets the warning when it is
+// registered, planned or validated. What a periodic or a parameterized one starts later runs
+// with nobody to warn.
+func TestJobEndpoint_WarnsOfBlocksOfSysBatchJob(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanup()
+	codec := rpcClient(t, s)
+	testutil.WaitForLeader(t, s.RPC)
+
+	for name, change := range map[string]func(*structs.Job){
+		"plain": func(*structs.Job) {},
+		"periodic": func(j *structs.Job) {
+			j.Periodic = &structs.PeriodicConfig{Enabled: true, SpecType: structs.PeriodicSpecCron, Specs: []string{"0 0 1 1 *"}}
+		},
+		"parameterized": func(j *structs.Job) {
+			j.ParameterizedJob = &structs.ParameterizedJobConfig{Payload: structs.DispatchPayloadOptional}
+		},
+	} {
+		for _, with := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, with the blocks %t", name, with), func(t *testing.T) {
+				job := mock.SystemBatchJob()
+				tg := job.TaskGroups[0]
+				tg.RestartPolicy = structs.NewRestartPolicy(structs.JobTypeBatch)
+				tg.ReschedulePolicy = &structs.ReschedulePolicy{}
+				change(job)
+				want := ""
+				if with {
+					job.Spreads = []*structs.Spread{{Attribute: "${node.datacenter}", Weight: 50}}
+					tg.Separate = []*structs.AllocAffinity{{Selector: map[string]string{"app": "db"}, Scope: "${node.unique.id}", Required: true}}
+					want = fmt.Sprintf("1 warning:\n\n* spread (job), separate (group %q): no effect in a sysbatch job, "+
+						"it runs on every suitable node; use a constraint, a node pool or the datacenters", tg.Name)
+				}
+				write := structs.WriteRequest{Region: "global", Namespace: job.Namespace}
+
+				var valid structs.JobValidateResponse
+				must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Validate", &structs.JobValidateRequest{Job: job.Copy(), WriteRequest: write}, &valid))
+				must.Eq(t, "", valid.Error)
+				must.Eq(t, want, valid.Warnings)
+				var plan structs.JobPlanResponse
+				must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Plan", &structs.JobPlanRequest{Job: job.Copy(), WriteRequest: write}, &plan))
+				must.Eq(t, want, plan.Warnings)
+				var registered structs.JobRegisterResponse
+				must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Register", &structs.JobRegisterRequest{Job: job.Copy(), WriteRequest: write}, &registered))
+				must.Eq(t, want, registered.Warnings)
+
+				switch name {
+				case "periodic":
+					must.NoError(t, msgpackrpc.CallWithCodec(codec, "Periodic.Force", &structs.PeriodicForceRequest{JobID: job.ID, WriteRequest: write}, &structs.PeriodicForceResponse{}))
+				case "parameterized":
+					must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Dispatch", &structs.JobDispatchRequest{JobID: job.ID, WriteRequest: write}, &structs.JobDispatchResponse{}))
+				}
+			})
+		}
 	}
 }

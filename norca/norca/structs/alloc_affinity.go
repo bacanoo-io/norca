@@ -320,14 +320,61 @@ func (tg *TaskGroup) validateAllocAffinities(j *Job) error {
 	return mErr.ErrorOrNil()
 }
 
+// choosesNodes returns whether the job chooses among the nodes that are suitable for it. A
+// system or sysbatch job does not, it runs on every one of them. So the blocks for the choice,
+// affinity, spread, colocate and separate, have no effect: a system job is refused with them,
+// and a sysbatch job gets a warning.
+func (j *Job) choosesNodes() bool {
+	return j.Type != JobTypeSystem && j.Type != JobTypeSysBatch
+}
+
 // NeighbourRules returns the colocate and separate rules that hold for the allocations of the
-// task group. A system or sysbatch job runs on every suitable node and does not choose among
-// them, so its rules have no effect. What acts on the rules of a group gets them here.
+// task group. What acts on the rules of a group gets them here.
 func (j *Job) NeighbourRules(tg *TaskGroup) (colocate, separate []*AllocAffinity) {
-	if j.Type == JobTypeSystem || j.Type == JobTypeSysBatch {
+	if !j.choosesNodes() {
 		return nil, nil
 	}
 	return tg.Colocate, tg.Separate
+}
+
+// warnBlocksWithoutEffect returns one warning that names the blocks that have no effect in
+// the job, and where they are.
+func (j *Job) warnBlocksWithoutEffect() error {
+	if j.choosesNodes() || j.Type == JobTypeSystem { // that one is refused
+		return nil
+	}
+	var affinity, spread, colocate, separate []string // the places of each
+	note := func(places *[]string, blocks int, place string) {
+		if blocks > 0 {
+			*places = append(*places, place)
+		}
+	}
+	note(&affinity, len(j.Affinities), "job")
+	note(&spread, len(j.Spreads), "job")
+	for _, tg := range j.TaskGroups {
+		group := fmt.Sprintf("group %q", tg.Name)
+		note(&affinity, len(tg.Affinities), group)
+		note(&spread, len(tg.Spreads), group)
+		note(&colocate, len(tg.Colocate), group)
+		note(&separate, len(tg.Separate), group)
+		for _, task := range tg.Tasks {
+			note(&affinity, len(task.Affinities), fmt.Sprintf("task %q of %s", task.Name, group))
+		}
+	}
+	var found []string
+	for _, block := range []struct {
+		name   string
+		places []string
+	}{{"affinity", affinity}, {"spread", spread}, {AllocAffinityKindColocate, colocate}, {AllocAffinityKindSeparate, separate}} {
+		if len(block.places) > 0 {
+			found = append(found, fmt.Sprintf("%s (%s)", block.name, strings.Join(block.places, ", ")))
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s: no effect in a %s job, it runs on every suitable node; use a constraint, a node pool or the datacenters",
+		strings.Join(found, ", "), j.Type)
 }
 
 // UsesAllocAffinities returns whether any task group of the job defines a
