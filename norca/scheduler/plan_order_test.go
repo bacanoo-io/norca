@@ -190,7 +190,8 @@ func TestDiffSystemAllocs_Order(t *testing.T) {
 }
 
 // The limit of a rolling update takes other nodes in another evaluation, but
-// the same ones when the same evaluation runs again on the same state.
+// the same ones when the same evaluation runs again on the same state. The first
+// round after a registration has a fixed order, see TestSystemSched_NodeOrder.
 func TestSystemSched_RollingUpdateNodes(t *testing.T) {
 	ci.Parallel(t)
 
@@ -219,7 +220,7 @@ func TestSystemSched_RollingUpdateNodes(t *testing.T) {
 		planner := &planCatcher{Harness: h}
 		must.NoError(t, NewSystemScheduler(testlog.HCLogger(t), nil, snap, planner).Process(&structs.Evaluation{
 			ID: evalID, Namespace: job.Namespace, JobID: job.ID, Type: job.Type, Priority: job.Priority,
-			TriggeredBy: structs.EvalTriggerJobRegister, Status: structs.EvalStatusPending,
+			TriggeredBy: structs.EvalTriggerRollingUpdate, Status: structs.EvalStatusPending,
 		}))
 		var nodes []string
 		for node := range planner.plan.NodeUpdate {
