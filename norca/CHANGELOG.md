@@ -298,6 +298,8 @@ BUG FIXES:
 
 * scheduler: A port that is added to `reserved_ports` of a client while an allocation has it no longer stops other work on the node. Before, a change of any other job there that is made in place, such as its `restart` block, stopped the allocation of a `system` job without a replacement, and a `service` job stayed on its earlier version. The same held for two running allocations with one port, one core or one device. New allocations still get none of them.
 
+* autoscaler: A node group that was given up for blocked work is tried again after its template changed also while empty nodes of the old template are there. The scale went from 0 to 1 and back for ever: each raise kept the last old node, no new one joined, and the work waited also when the template was repaired. The last old node now leaves first.
+
 * autoscaler: A `spread` on `${node.datacenter}` whose targets sum up to less than 100 percent wants the rest in the datacenters without a target, as the scheduler counts it. Node scaling gave them no share, so a node could be added elsewhere than the work goes first.
 
 * autoscaler: The room that `max_nodes` and `max_step` leave in a pool goes to the blocked work of all its node groups before the headroom and the reserve of any. The groups were served in the order of their names.

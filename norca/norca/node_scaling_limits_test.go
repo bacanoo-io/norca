@@ -421,6 +421,39 @@ func TestFleet_RepairedAfterScaleDown(t *testing.T) {
 	must.SliceEmpty(t, f.waiting)
 }
 
+// TestFleet_TemplateChangedWithNodesLeft: the template of a group that was given up
+// changes while empty nodes of the old one are still there. The last of them goes, and
+// then one new node is tried: the raise for it must not keep the old one.
+func TestFleet_TemplateChangedWithNodesLeft(t *testing.T) {
+	for _, isRepaired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("repaired %t", isRepaired), func(t *testing.T) {
+			setHooks(t, map[string]func(*fleet, *simtest.Sim) error{"change": func(f *fleet, s *simtest.Sim) error {
+				err := repair(f, s)
+				f.groups[0].broken = !isRepaired
+				return err
+			}})
+			groups := brokenFleet()
+			groups[0].spec = scaleDownSpec()
+			f := runFleet(t, 1, nil, groups, []simtest.JobSpec{fleetJob("web", 4, 3000, 500, nil)}, 45,
+				append([]simtest.Event{hook("change")}, fleetTicks(480)...)...)
+			t.Logf("scales %s, made %d, waiting %q", f.scales(), f.made, f.waiting)
+			if isRepaired {
+				must.SliceEmpty(t, f.waiting)
+				return
+			}
+			must.Eq(t, 1+3+1, f.made)
+			must.Eq(t, 0, f.scale("a"))
+			changes := 0
+			for i, n := range f.history["a"] {
+				if i > 0 && n != f.history["a"][i-1] {
+					changes++
+				}
+			}
+			must.LessEq(t, 5, changes)
+		})
+	}
+}
+
 // TestFleet_GivenUpIsNamed: one group is given up for the work and the other is at its
 // maximum. What the work waits for names both.
 func TestFleet_GivenUpIsNamed(t *testing.T) {

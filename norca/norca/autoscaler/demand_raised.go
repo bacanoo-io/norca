@@ -366,6 +366,10 @@ func (d *demandRun) mayOpen(g *demandGroup, item *demandItem) int {
 		return -1
 	case g.pending > 0:
 		return 0
+	case byGroup[g.name] != nil && !byGroup[g.name].hasJoined && countReady(g.members) > g.spec:
+		// An earlier node is on its way out. With a higher scale it would stay, and no
+		// new one would join.
+		return 0
 	}
 	return 1
 }
