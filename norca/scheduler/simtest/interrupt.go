@@ -48,6 +48,22 @@ func InterruptConfig() Config {
 	return cfg
 }
 
+// BatchConfig makes the runs of InterruptConfig with batch jobs only, whose work ends more
+// often, also in the moment in which it is stopped.
+func BatchConfig() Config {
+	cfg := InterruptConfig()
+	cfg.Shape = func(g *Gen, j *JobSpec) {
+		j.Type = "batch"
+		Interrupted(g, j)
+	}
+	cfg.Sources = append(cfg.Sources,
+		Source{15, func(g *Gen) (Event, bool) { return Event{Kind: Clients, Share: 100, Ends: Pick(g, 30, 60)}, true }},
+		Source{5, func(g *Gen) (Event, bool) { return Event{Kind: AllocFinish, Share: 30}, true }},
+		Source{8, func(g *Gen) (Event, bool) { return Event{Kind: AllocPreempt, Share: Pick(g, 20, 50)}, true }},
+	)
+	return cfg
+}
+
 // Interrupted is a Shape for service and batch jobs that say what happens when
 // their client disconnects. Some groups have an update block with max_parallel, and
 // so a deployment. There are no canaries: the checks pass over them. Such a group is

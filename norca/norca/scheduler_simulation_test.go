@@ -69,6 +69,7 @@ func simShapes() []simShape {
 		{"single-group", 300, 10 * time.Second, single},
 		{"large", 10, 20 * time.Second, large},
 		{"interrupted", 600, 20 * time.Second, simtest.InterruptConfig()},
+		{"batch", 400, 20 * time.Second, simtest.BatchConfig()},
 	}
 }
 
