@@ -126,7 +126,6 @@ func rvGateCase(t *testing.T, job, previous *structs.Job, allocs ...*structs.All
 // The client of web[0] was away, its node drains, and it is back while a version waits for
 // its approval. web[0] moves: it stops, and another one takes its place.
 func TestReconciler_Gate_BackOnDrainingNodeMoves(t *testing.T) {
-	openFinding(t, "SR5-105")
 	ci.Parallel(t)
 	v1 := rvJob(2, rvUpdate(1, 0), rvMaxDisconnect(time.Hour))
 	v2 := rvNext(v1)

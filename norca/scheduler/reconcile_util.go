@@ -369,6 +369,20 @@ func (a allocSet) filterByFinishedAway() (finished, again allocSet) {
 	return finished, again
 }
 
+// filterByMoving returns the allocations of the set that are to migrate, that did not
+// fail, and that no other one of all replaces (Norca).
+func (a allocSet) filterByMoving(all allocSet) allocSet {
+	moving := make(allocSet)
+	for id, alloc := range a {
+		if alloc.DesiredTransition.ShouldMigrate() && !alloc.ServerTerminalStatus() &&
+			alloc.ClientStatus != structs.AllocClientStatusFailed &&
+			!slices.ContainsFunc(replacementChain(alloc, all), func(next *structs.Allocation) bool { return !next.ServerTerminalStatus() }) {
+			moving[id] = alloc
+		}
+	}
+	return moving
+}
+
 // filterByIndexBelow returns the allocations of the set that have an index below
 // limit (Norca).
 func (a allocSet) filterByIndexBelow(limit int) allocSet {

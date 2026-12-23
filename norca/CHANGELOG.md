@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: While a version of a job waits for its approval, an allocation whose client was disconnected and is back on a draining node moves to another node. Before, it was stopped, and its replacement waited for the approval.
+
 * scheduler: While a version of a job waits for its approval, a failed allocation is not started again when the version that runs has no place for it: the group was scaled down, or enough others run.
 
 * scheduler: After a run longer than `max_delay` the reschedule delays start at `delay` again also for an allocation whose client was disconnected (`max_client_disconnect`). Before, the end of the run was read from the last event of its tasks, not from the disconnect, so its replacement could wait for the longest delay.

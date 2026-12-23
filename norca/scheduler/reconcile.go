@@ -535,6 +535,12 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 		// Pass all allocations because the replacements we need to find may be
 		// in any state, including themselves being reconnected.
 		superseded := a.superseded(tg, dstate, reconnecting, all)
+
+		// (Norca) One that is back to move, and that has no replacement, moves like
+		// one that was never away.
+		moving := reconnecting.filterByMoving(all).difference(superseded)
+		reconnecting = reconnecting.difference(moving)
+		migrate = migrate.union(moving)
 		reconnect, stop := a.reconcileReconnecting(reconnecting, all, func(alloc *structs.Allocation) bool {
 			_, found := superseded[alloc.ID]
 			return found
