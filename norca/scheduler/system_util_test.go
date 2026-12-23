@@ -57,10 +57,11 @@ func TestDiffSystemAllocsForNode_Sysbatch_terminal(t *testing.T) {
 	t.Run("current job", func(t *testing.T) {
 		terminal := structs.TerminalByNodeByName{
 			"node1": map[string]*structs.Allocation{
-				"my-sysbatch.pinger[0]": {
+				"pinger[0]": {
 					ID:           uuid.Generate(),
 					NodeID:       "node1",
 					Name:         "my-sysbatch.pinger[0]",
+					TaskGroup:    "pinger",
 					Job:          job,
 					ClientStatus: structs.AllocClientStatusComplete,
 				},
@@ -71,7 +72,7 @@ func TestDiffSystemAllocsForNode_Sysbatch_terminal(t *testing.T) {
 
 		assertDiffCount(t, diffResultCount{ignore: 1, place: 1}, diff)
 		if len(diff.ignore) > 0 {
-			must.Eq(t, terminal["node1"]["my-sysbatch.pinger[0]"], diff.ignore[0].Alloc)
+			must.Eq(t, terminal["node1"]["pinger[0]"], diff.ignore[0].Alloc)
 		}
 	})
 
@@ -80,11 +81,12 @@ func TestDiffSystemAllocsForNode_Sysbatch_terminal(t *testing.T) {
 		previousJob.JobModifyIndex -= 1
 		terminal := structs.TerminalByNodeByName{
 			"node1": map[string]*structs.Allocation{
-				"my-sysbatch.pinger[0]": {
-					ID:     uuid.Generate(),
-					NodeID: "node1",
-					Name:   "my-sysbatch.pinger[0]",
-					Job:    previousJob,
+				"pinger[0]": {
+					ID:        uuid.Generate(),
+					NodeID:    "node1",
+					Name:      "my-sysbatch.pinger[0]",
+					TaskGroup: "pinger",
+					Job:       previousJob,
 				},
 			},
 		}
@@ -186,22 +188,25 @@ func TestDiffSystemAllocsForNode_Stops(t *testing.T) {
 			// extraneous alloc for old version of job should be updated
 			// TODO(tgross): this should actually be stopped.
 			// See https://github.com/hashicorp/nomad/pull/16097
-			ID:     uuid.Generate(),
-			NodeID: node.ID,
-			Name:   "my-job.web[0]",
-			Job:    oldJob,
+			ID:        uuid.Generate(),
+			NodeID:    node.ID,
+			Name:      "my-job.web[0]",
+			TaskGroup: "web",
+			Job:       oldJob,
 		},
 		{ // most recent alloc for current version of job should be ignored
-			ID:     uuid.Generate(),
-			NodeID: node.ID,
-			Name:   "my-job.web[0]",
-			Job:    job,
+			ID:        uuid.Generate(),
+			NodeID:    node.ID,
+			Name:      "my-job.web[0]",
+			TaskGroup: "web",
+			Job:       job,
 		},
 		{ // task group not required, should be stopped
-			ID:     uuid.Generate(),
-			NodeID: node.ID,
-			Name:   "my-job.something-else[0]",
-			Job:    job,
+			ID:        uuid.Generate(),
+			NodeID:    node.ID,
+			Name:      "my-job.something-else[0]",
+			TaskGroup: "something-else",
+			Job:       job,
 		},
 	}
 
@@ -241,10 +246,11 @@ func TestDiffSystemAllocsForNode_IneligibleNode(t *testing.T) {
 
 	terminal := structs.TerminalByNodeByName{
 		ineligibleNode.ID: map[string]*structs.Allocation{
-			"my-job.web[0]": { // terminal allocs should not appear in diff
+			"web[0]": { // terminal allocs should not appear in diff
 				ID:           uuid.Generate(),
 				NodeID:       ineligibleNode.ID,
 				Name:         "my-job.web[0]",
+				TaskGroup:    "web",
 				Job:          job,
 				ClientStatus: structs.AllocClientStatusComplete,
 			},
@@ -271,10 +277,11 @@ func TestDiffSystemAllocsForNode_IneligibleNode(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			alloc := &structs.Allocation{
-				ID:     uuid.Generate(),
-				NodeID: tc.nodeID,
-				Name:   "my-job.web[0]",
-				Job:    job,
+				ID:        uuid.Generate(),
+				NodeID:    tc.nodeID,
+				Name:      "my-job.web[0]",
+				TaskGroup: "web",
+				Job:       job,
 			}
 
 			diff := diffSystemAllocsForNode(
@@ -306,10 +313,11 @@ func TestDiffSystemAllocsForNode_DrainingNode(t *testing.T) {
 	// Terminal allocs don't get touched
 	terminal := structs.TerminalByNodeByName{
 		drainNode.ID: map[string]*structs.Allocation{
-			"my-job.web[0]": {
+			"web[0]": {
 				ID:           uuid.Generate(),
 				NodeID:       drainNode.ID,
 				Name:         "my-job.web[0]",
+				TaskGroup:    "web",
 				Job:          job,
 				ClientStatus: structs.AllocClientStatusComplete,
 			},
@@ -318,19 +326,21 @@ func TestDiffSystemAllocsForNode_DrainingNode(t *testing.T) {
 
 	allocs := []*structs.Allocation{
 		{ // allocs for draining node should be migrated
-			ID:     uuid.Generate(),
-			NodeID: drainNode.ID,
-			Name:   "my-job.web[0]",
-			Job:    oldJob,
+			ID:        uuid.Generate(),
+			NodeID:    drainNode.ID,
+			Name:      "my-job.web[0]",
+			TaskGroup: "web",
+			Job:       oldJob,
 			DesiredTransition: structs.DesiredTransition{
 				Migrate: pointer.Of(true),
 			},
 		},
 		{ // allocs not marked for drain should be ignored
-			ID:     uuid.Generate(),
-			NodeID: drainNode.ID,
-			Name:   "my-job.web[0]",
-			Job:    job,
+			ID:        uuid.Generate(),
+			NodeID:    drainNode.ID,
+			Name:      "my-job.web[0]",
+			TaskGroup: "web",
+			Job:       job,
 		},
 	}
 
@@ -365,23 +375,25 @@ func TestDiffSystemAllocsForNode_LostNode(t *testing.T) {
 
 	allocs := []*structs.Allocation{
 		{ // current allocs on a lost node are lost, even if terminal
-			ID:     uuid.Generate(),
-			NodeID: deadNode.ID,
-			Name:   "my-job.web[0]",
-			Job:    job,
+			ID:        uuid.Generate(),
+			NodeID:    deadNode.ID,
+			Name:      "my-job.web[0]",
+			TaskGroup: "web",
+			Job:       job,
 		},
 		{ // old allocs on a lost node are also lost
-			ID:     uuid.Generate(),
-			NodeID: deadNode.ID,
-			Name:   "my-job.web[0]",
-			Job:    oldJob,
+			ID:        uuid.Generate(),
+			NodeID:    deadNode.ID,
+			Name:      "my-job.web[0]",
+			TaskGroup: "web",
+			Job:       oldJob,
 		},
 	}
 
 	// Terminal allocs don't get touched
 	terminal := structs.TerminalByNodeByName{
 		deadNode.ID: map[string]*structs.Allocation{
-			"my-job.web[0]": allocs[0],
+			"web[0]": allocs[0],
 		},
 	}
 
@@ -552,47 +564,52 @@ func TestDiffSystemAllocs(t *testing.T) {
 	allocs := []*structs.Allocation{
 		// Update allocation on baz
 		{
-			ID:     uuid.Generate(),
-			NodeID: "baz",
-			Name:   "my-job.web[0]",
-			Job:    oldJob,
+			ID:        uuid.Generate(),
+			NodeID:    "baz",
+			Name:      "my-job.web[0]",
+			TaskGroup: "web",
+			Job:       oldJob,
 		},
 
 		// Ignore allocation on bar
 		{
-			ID:     uuid.Generate(),
-			NodeID: "bar",
-			Name:   "my-job.web[0]",
-			Job:    job,
+			ID:        uuid.Generate(),
+			NodeID:    "bar",
+			Name:      "my-job.web[0]",
+			TaskGroup: "web",
+			Job:       job,
 		},
 
 		// Stop allocation on draining node.
 		{
-			ID:     uuid.Generate(),
-			NodeID: drainNode.ID,
-			Name:   "my-job.web[0]",
-			Job:    oldJob,
+			ID:        uuid.Generate(),
+			NodeID:    drainNode.ID,
+			Name:      "my-job.web[0]",
+			TaskGroup: "web",
+			Job:       oldJob,
 			DesiredTransition: structs.DesiredTransition{
 				Migrate: pointer.Of(true),
 			},
 		},
 		// Mark as lost on a dead node
 		{
-			ID:     uuid.Generate(),
-			NodeID: deadNode.ID,
-			Name:   "my-job.web[0]",
-			Job:    oldJob,
+			ID:        uuid.Generate(),
+			NodeID:    deadNode.ID,
+			Name:      "my-job.web[0]",
+			TaskGroup: "web",
+			Job:       oldJob,
 		},
 	}
 
 	// Have one terminal allocs
 	terminal := structs.TerminalByNodeByName{
 		"has-term": map[string]*structs.Allocation{
-			"my-job.web[0]": {
-				ID:     uuid.Generate(),
-				NodeID: "has-term",
-				Name:   "my-job.web[0]",
-				Job:    job,
+			"web[0]": {
+				ID:        uuid.Generate(),
+				NodeID:    "has-term",
+				Name:      "my-job.web[0]",
+				TaskGroup: "web",
+				Job:       job,
 			},
 		},
 	}
@@ -620,7 +637,7 @@ func TestDiffSystemAllocs(t *testing.T) {
 	for _, m := range terminal {
 		for _, alloc := range m {
 			for _, tuple := range diff.place {
-				if alloc.NodeID == tuple.Alloc.NodeID && alloc.TaskGroup == "web" {
+				if alloc.NodeID == tuple.Alloc.NodeID && alloc.TaskGroup == tuple.TaskGroup.Name {
 					must.Eq(t, alloc, tuple.Alloc)
 				}
 			}

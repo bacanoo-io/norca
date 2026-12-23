@@ -11,7 +11,6 @@ package scheduler
 // before moving it into util.go
 
 import (
-	"fmt"
 	"slices"
 	"time"
 
@@ -21,27 +20,28 @@ import (
 // systemTaskGroups holds the allocations a system or sysbatch job requires on
 // each of its nodes.
 type systemTaskGroups struct {
-	// names are the names of the allocations, in the order of the groups in
-	// the job.
-	names []string
+	// order has the group and index of each allocation (Allocation.GroupIndex), in
+	// the order of the groups in the job.
+	order []string
 
-	// groups maps each name to its group.
-	groups map[string]*structs.TaskGroup
+	// allocs maps each of them to the group, and to the name of a new allocation.
+	allocs map[string]allocTuple
 }
 
 // materializeSystemTaskGroups is used to materialize all the task groups
 // a system or sysbatch job requires.
 func materializeSystemTaskGroups(job *structs.Job) systemTaskGroups {
-	out := systemTaskGroups{groups: make(map[string]*structs.TaskGroup)}
+	out := systemTaskGroups{allocs: make(map[string]allocTuple)}
 	if job.Stopped() {
 		return out
 	}
 
 	for _, tg := range job.TaskGroups {
 		for i := 0; i < tg.Count; i++ {
-			name := fmt.Sprintf("%s.%s[%d]", job.Name, tg.Name, i)
-			out.names = append(out.names, name)
-			out.groups[name] = tg
+			name := structs.AllocName(job.Name, tg.Name, uint(i))
+			groupIndex := tg.Name + structs.AllocSuffix(name)
+			out.order = append(out.order, groupIndex)
+			out.allocs[groupIndex] = allocTuple{Name: name, TaskGroup: tg}
 		}
 	}
 	return out
@@ -71,22 +71,19 @@ func diffSystemAllocsForNode(
 	result := new(diffResult)
 
 	// Scan the existing updates
-	existing := make(map[string]struct{}) // set of alloc names
+	existing := make(map[string]struct{}) // set of groups and indexes
 	for _, exist := range allocs {
 		// Index the existing node
-		name := exist.Name
-		existing[name] = struct{}{}
+		groupIndex := exist.GroupIndex()
+		existing[groupIndex] = struct{}{}
 
 		// Check for the definition in the required set
-		tg, ok := required.groups[name]
+		req, ok := required.allocs[groupIndex]
+		name, tg := req.Name, req.TaskGroup
 
 		// If not required, we stop the alloc
 		if !ok {
-			result.stop = append(result.stop, allocTuple{
-				Name:      name,
-				TaskGroup: tg,
-				Alloc:     exist,
-			})
+			result.stop = append(result.stop, allocTuple{Name: exist.Name, Alloc: exist})
 			continue
 		}
 
@@ -250,16 +247,16 @@ func diffSystemAllocsForNode(
 	}
 
 	// Scan the required groups
-	for _, name := range required.names {
-		tg := required.groups[name]
+	for _, groupIndex := range required.order {
+		name, tg := required.allocs[groupIndex].Name, required.allocs[groupIndex].TaskGroup
 
 		// Check for an existing allocation
-		if _, ok := existing[name]; !ok {
+		if _, ok := existing[groupIndex]; !ok {
 
 			// Check for a terminal sysbatch allocation, which should be not placed
 			// again unless the job has been updated.
 			if job.Type == structs.JobTypeSysBatch {
-				if alloc, termExists := terminal.Get(nodeID, name); termExists {
+				if alloc, termExists := terminal.Get(nodeID, groupIndex); termExists {
 					// the alloc is terminal, but now the job has been updated
 					if job.JobModifyIndex != alloc.Job.JobModifyIndex {
 						result.update = append(result.update, allocTuple{
@@ -293,7 +290,7 @@ func diffSystemAllocsForNode(
 				continue
 			}
 
-			termOnNode, _ := terminal.Get(nodeID, name)
+			termOnNode, _ := terminal.Get(nodeID, groupIndex)
 			allocTuple := allocTuple{
 				Name:      name,
 				TaskGroup: tg,

@@ -970,6 +970,8 @@ BUG FIXES:
 
 * disruption: The disruption budget also holds for a drain, an eviction or a move that is written while the scheduler works on the first step of a deployment. As long as a version has no deployment yet and one of its evaluations is pending, the budget keeps room for `max_parallel` allocations, as it does in a running deployment. The two together could leave fewer healthy allocations than the budget requires.
 
+* scheduler: A new version of a system or sysbatch job with another `name` and the same ID keeps its allocations. Before, all of them were stopped and new ones started at once, whatever `max_parallel` was, and the ended ones of a sysbatch job ran again.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

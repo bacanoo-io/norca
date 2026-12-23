@@ -274,7 +274,6 @@ func TestSystemSched_StaggerBetweenEvaluations(t *testing.T) {
 // Only the name of a job changes, not its ID. It is updated at the rate of max_parallel.
 func TestSystemSched_RenamedJobKeepsRate(t *testing.T) {
 	ci.Parallel(t)
-	openSR6(t, "SR6-004")
 	c := newSR6Cluster(t, 5)
 	job := sr6Job(structs.JobTypeSystem, "web")
 	job.Update = structs.UpdateStrategy{MaxParallel: 1, Stagger: 30 * time.Second}
@@ -518,5 +517,32 @@ func TestSystemSched_UnhealthyDriverOfOneNode(t *testing.T) {
 		if live := len(c.live(job)); live != 3 {
 			t.Errorf("the job runs on %d of 3 nodes, %d queued, %d evaluations wait", live, eval.QueuedAllocations["web"], len(c.CreateEvals))
 		}
+	}
+}
+
+// The run of a sysbatch job has ended on the nodes, and only the name of the job changes. A
+// service or batch job with another name keeps its allocations, a system one too: the name
+// is no part of what runs. What is new gets the new name.
+func TestSystemSched_RenamedJobKeepsAllocs(t *testing.T) {
+	ci.Parallel(t)
+	for _, jobType := range []string{structs.JobTypeSystem, structs.JobTypeSysBatch} {
+		t.Run(jobType, func(t *testing.T) {
+			c := newSR6Cluster(t, 2)
+			job := sr6Job(jobType, "web")
+			c.register(job)
+			c.evaluate(job, structs.EvalTriggerJobRegister, false)
+			c.report(job, structs.AllocClientStatusRunning)
+			next := sr6Change(job, func(j *structs.Job) { j.Name = "other" })
+			c.register(next)
+			plan, _ := c.evaluate(next, structs.EvalTriggerJobRegister, false)
+			placed, stopped, inPlace := planned(c, plan, "web")
+			must.Eq(t, []int{0, 0, 2}, []int{placed, stopped, inPlace})
+
+			plan, _ = c.evaluate(next, structs.EvalTriggerNodeUpdate, false)
+			must.Nil(t, plan)
+			c.nodes = append(c.nodes, sr6Node(t, c.Harness, "dc1", "default", ""))
+			c.evaluate(next, structs.EvalTriggerNodeUpdate, false)
+			must.Eq(t, "other.web[0]", c.live(next)[c.nodes[2].ID][0].Name)
+		})
 	}
 }
