@@ -466,6 +466,19 @@ func TestSettled(t *testing.T) {
 		}},
 		{name: "too many", wrong: func(w *world) { w.job.TaskGroups[0].Count = 1 }, want: []string{"P9/index", "P9/over"}},
 		{name: "index too high", wrong: func(w *world) { w.a1.Name = "web.g[2]" }, want: []string{"P9/index"}},
+		// web.g[0] and web.g[1] were preempted, and web.g[2] runs on
+		{name: "missing index preempted", wrong: func(w *world) {
+			moved(w)
+			for _, a := range w.Allocs[2:] {
+				a.DesiredStatus, a.DesiredDescription = "evict", ""
+			}
+		}},
+		// web.g[0] was preempted and placed when there was room, and web.g[1] had to migrate
+		{name: "missing index after a preemption", wrong: func(w *world) {
+			moved(w)
+			w.a0.CreateIndex = 5
+			w.Allocs[2].DesiredStatus, w.Allocs[2].DesiredDescription = "evict", ""
+		}},
 		// web.g[1] had to migrate, and web.g[0] was placed
 		{name: "missing index moved", wrong: func(w *world) { moved(w); w.Stopped = map[string]bool{"before a0": true} }},
 		{name: "missing index is new", wrong: moved, want: []string{"P9/index"}},

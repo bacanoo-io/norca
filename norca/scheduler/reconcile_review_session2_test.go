@@ -399,3 +399,42 @@ func TestServiceSched_Review_ReplacementCountsForTheRunningDeployment(t *testing
 		})
 	}
 }
+
+// Some allocations of the group were preempted, no node had room for others, and the count
+// goes down before or after that: the group looks the same. What runs is not above the
+// count, so it goes on, also with an index above it: when it stopped for the lower index,
+// its work would be lost, and nothing says that the lower one finds room. The empty places
+// get the lowest indexes.
+func TestReconciler_Review_ScaleDownAfterPreemptionKeepsRunning(t *testing.T) {
+	ci.Parallel(t)
+	preempted := func(a *structs.Allocation) {
+		a.DesiredStatus, a.ClientStatus = structs.AllocDesiredStatusEvict, structs.AllocClientStatusComplete
+	}
+	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeBatch} {
+		for _, tc := range []struct {
+			name                    string
+			count                   int
+			preempted, runs         []int
+			wantStopped, wantPlaced []int
+		}{
+			{name: "6 to 4, one is missing", count: 4, preempted: []int{0, 3}, runs: []int{1, 2, 4}, wantStopped: []int{}, wantPlaced: []int{0}},
+			{name: "2 to 1, none is missing", count: 1, preempted: []int{0}, runs: []int{1}, wantStopped: []int{}, wantPlaced: []int{}},
+			{name: "6 to 3, one too many", count: 3, preempted: []int{0}, runs: []int{1, 2, 3, 4}, wantStopped: []int{4}, wantPlaced: []int{}},
+		} {
+			t.Run(jobType+"/"+tc.name, func(t *testing.T) {
+				job := rvJob(tc.count)
+				job.Type = jobType
+				var allocs []*structs.Allocation
+				for _, i := range tc.preempted {
+					allocs = append(allocs, rvAlloc(job, i, preempted))
+				}
+				for _, i := range tc.runs {
+					allocs = append(allocs, rvAlloc(job, i))
+				}
+				r := rvCase{job: job, allocs: allocs}.run(t)
+				must.Eq(t, tc.wantStopped, rvStopped(r))
+				must.Eq(t, tc.wantPlaced, rvPlaced(r))
+			})
+		}
+	}
+}

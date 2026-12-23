@@ -126,7 +126,7 @@ func Updates(before, after *Cluster, job *structs.Job) []Violation {
 //
 //   - each group has its count, with the names 0 to count-1, each once, all of
 //     the current version of the job. A higher index may stay for a lower one that
-//     failed, or that had no room before the count went down;
+//     failed or was preempted, or that had no room before the count went down;
 //   - what is missing is missing for a reason: no node can take it without
 //     stopping something, and a blocked evaluation waits for the room;
 //   - a system job is on every node that offers itself, or a blocked evaluation
@@ -312,7 +312,9 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 // leftOut returns whether an index of the group may be missing while a higher one
 // is live: its last allocation failed and was stopped as one too many, it did its work
 // in an older version of a batch job, or it was lost, preempted or had to migrate before the job
-// changed, when nothing could replace it. Or it had none when the job changed. waits is
+// changed, when nothing could replace it. Or it had none when the job changed. One that was
+// preempted may be missing also when the count went down first: its place is empty already
+// when the job is evaluated, and what runs does not stop for it. waits is
 // whether the last allocation went in this way and has no replacement, and was
 // whether the index was missing in this way before it got its last allocation.
 func (c *Cluster) leftOut(job *structs.Job, tg *structs.TaskGroup, index int) (leftOut, waits, was bool) {
@@ -325,17 +327,18 @@ func (c *Cluster) leftOut(job *structs.Job, tg *structs.TaskGroup, index int) (l
 			if last == nil || a.CreateIndex > last.CreateIndex {
 				last, a = a, last
 			}
-			// What finished in an older version gets another one only when there is room,
-			// and what failed and was stopped as one too many when one is missing
-			was = was || a != nil && a.NextAllocation == "" &&
-				(a.ClientStatus == "complete" && a.DesiredStatus == "run" && !sameVersion(a, job) || a.ClientStatus == "failed")
+			// What finished in an older version, or was preempted, gets another one only when
+			// there is room, and what failed and was stopped as one too many when one is missing
+			was = was || a != nil && a.NextAllocation == "" && (a.ClientStatus == "complete" && a.DesiredStatus == "run" && !sameVersion(a, job) ||
+				a.ClientStatus == "failed" || a.DesiredStatus == structs.AllocDesiredStatusEvict)
 		}
 	}
 	if last == nil {
 		return never, false, was
 	}
 	waits = WentWithout(last)
-	leftOut = last.ClientStatus == "failed" || last.ClientStatus == "complete" && !sameVersion(last, job) || c.Stopped[last.ID]
+	leftOut = last.ClientStatus == "failed" || last.ClientStatus == "complete" && !sameVersion(last, job) || c.Stopped[last.ID] ||
+		waits && last.DesiredStatus == structs.AllocDesiredStatusEvict
 	return leftOut, waits, was
 }
 
