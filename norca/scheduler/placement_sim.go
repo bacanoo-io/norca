@@ -700,7 +700,7 @@ func (c *PlacementCheck) newStack(state *placementSimState) (*placementSimStack,
 // allocations that the scheduler stops before it places an added one.
 func (c *PlacementCheck) newSettledTracker(stops []string) {
 	required := func(a *structs.AllocAffinity) bool { return a.Required }
-	if !slices.ContainsFunc(c.tg.Colocate, required) {
+	if colocate, _ := c.job.NeighbourRules(c.tg); !slices.ContainsFunc(colocate, required) {
 		return
 	}
 	// The allocations of the node it leaves do not count, and those of the

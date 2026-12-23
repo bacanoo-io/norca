@@ -22,10 +22,9 @@ func TestAllocAffinity_Validate(t *testing.T) {
 	}
 
 	cases := []struct {
-		name    string
-		mod     func(a *AllocAffinity)
-		jobType string
-		err     string
+		name string
+		mod  func(a *AllocAffinity)
+		err  string
 	}{
 		{name: "valid preferred", mod: func(*AllocAffinity) {}},
 		{name: "valid required", mod: func(a *AllocAffinity) { a.Weight = 0; a.Required = true }},
@@ -42,18 +41,12 @@ func TestAllocAffinity_Validate(t *testing.T) {
 		{name: "weight too large", mod: func(a *AllocAffinity) { a.Weight = 101 }, err: "Weight must be a non-zero"},
 		{name: "weight on required", mod: func(a *AllocAffinity) { a.Required = true }, err: "Weight must not be set"},
 		{name: "wildcard namespace", mod: func(a *AllocAffinity) { a.Namespace = "*" }, err: "Invalid namespace"},
-		{name: "system preferred", mod: func(*AllocAffinity) {}, jobType: JobTypeSystem, err: "only have required"},
-		{name: "system required", mod: func(a *AllocAffinity) { a.Weight = 0; a.Required = true }, jobType: JobTypeSystem},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a := valid()
 			tc.mod(a)
-			jobType := tc.jobType
-			if jobType == "" {
-				jobType = JobTypeService
-			}
-			err := a.Validate(AllocAffinityKindColocate, jobType)
+			err := a.Validate(AllocAffinityKindColocate, JobTypeService)
 			if tc.err == "" {
 				must.NoError(t, err)
 			} else {
@@ -80,31 +73,33 @@ func TestAllocAffinity_TaskGroupValidate(t *testing.T) {
 	must.ErrorContains(t, err, "Separate 1 validation failed")
 }
 
-// A job that runs on each suitable node may have colocate rules and no separate ones,
-// required or not. The error names what to use instead.
-func TestAllocAffinity_SeparateOfSystemJob(t *testing.T) {
+// A system job may have no colocate or separate rules, required or not, and the error names
+// what to use instead. Those of a sysbatch job are checked as others are, and hold for none
+// of its allocations.
+func TestAllocAffinity_JobTypes(t *testing.T) {
 	ci.Parallel(t)
 	for _, jobType := range []string{JobTypeService, JobTypeBatch, JobTypeSystem, JobTypeSysBatch} {
-		for _, required := range []bool{true, false} {
-			rule := &AllocAffinity{Selector: map[string]string{"app": "x"}, Scope: AllocAffinityDefaultScope, Required: required}
-			if !required {
-				rule.Weight = 10
-			}
-			err := rule.Validate(AllocAffinityKindSeparate, jobType)
-			if jobType == JobTypeService || jobType == JobTypeBatch {
-				must.NoError(t, err)
-				continue
-			}
-			must.ErrorContains(t, err, jobType+" jobs may not have separate rules: they run on every suitable node; use a constraint or a node pool, or a service job")
-			must.StrNotContains(t, err.Error(), "only have required")
-
-			err = rule.Validate(AllocAffinityKindColocate, jobType)
-			if required {
-				must.NoError(t, err)
-			} else {
-				must.ErrorContains(t, err, "only have required")
+		for _, kind := range []string{AllocAffinityKindColocate, AllocAffinityKindSeparate} {
+			for _, weight := range []int8{0, 10} {
+				rule := &AllocAffinity{Selector: map[string]string{"app": "x"}, Scope: AllocAffinityDefaultScope, Required: weight == 0, Weight: weight}
+				err := rule.Validate(kind, jobType)
+				if jobType != JobTypeSystem {
+					must.NoError(t, err)
+				} else {
+					must.ErrorContains(t, err, "System jobs may not have "+kind+
+						" rules: they run on every suitable node; use a constraint or a node pool, or a service job")
+				}
+				rule.Selector = nil
+				must.ErrorContains(t, rule.Validate(kind, jobType), "Missing selector")
 			}
 		}
+		colocate, separate := []*AllocAffinity{{Weight: 1}}, []*AllocAffinity{{Weight: 2}}
+		gotColocate, gotSeparate := (&Job{Type: jobType}).NeighbourRules(&TaskGroup{Colocate: colocate, Separate: separate})
+		if jobType == JobTypeSystem || jobType == JobTypeSysBatch {
+			colocate, separate = nil, nil
+		}
+		must.Eq(t, colocate, gotColocate)
+		must.Eq(t, separate, gotSeparate)
 	}
 }
 

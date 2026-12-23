@@ -48,7 +48,7 @@ func volumeName(tg *structs.TaskGroup, name string) string {
 // another node can meet or break: then a change of the plan on one node may
 // open other nodes for the group.
 func needsMoreThanNode(job *structs.Job, tg *structs.TaskGroup) bool {
-	if len(tg.Colocate) > 0 || len(tg.Separate) > 0 {
+	if colocate, separate := job.NeighbourRules(tg); len(colocate)+len(separate) > 0 {
 		return true
 	}
 	for _, volume := range tg.Volumes {

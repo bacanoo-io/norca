@@ -38,7 +38,7 @@ type systemRun struct {
 	replaced map[string][]replacedAlloc
 	resumed  int // evaluations that were due by themselves, after a wait
 
-	refusals map[string]int // evaluations that a neighbour or the quota left something queued in
+	overQuota int // evaluations in which the quota left something queued
 
 	// extra decides on a quota of the namespace, and on rules by which the job needs the
 	// other one in the zone. It draws apart, so that a run without them is not another one.
@@ -148,14 +148,6 @@ func (s *systemRun) clusterEvent(i, event, changes int) string {
 			tg.Tasks[0].Resources.CPU = 300 + 100*s.r.Intn(20)
 		case 7:
 			s.setUpdate(next)
-		}
-		if s.extra != nil && s.extra.Intn(5) == 0 {
-			s.logf("rule of %s for a neighbour: %t", tg.Name, tg.Colocate == nil)
-			if tg.Colocate == nil {
-				tg.Colocate = []*structs.AllocAffinity{{Selector: map[string]string{"app": "filler"}, Scope: "${meta.zone}", Required: true}}
-			} else {
-				tg.Colocate = nil
-			}
 		}
 		s.register(next)
 		s.job = next
@@ -484,12 +476,7 @@ func (s *systemRun) evaluate(eval *structs.Evaluation) {
 	s.logf("  %v queued %v", did, ended.QueuedAllocations)
 	for _, metric := range ended.FailedTGAllocs {
 		if len(metric.QuotaExhausted) > 0 {
-			s.refusals["quota"]++
-		}
-		for reason := range metric.ConstraintFiltered {
-			if strings.HasPrefix(reason, "colocate ") {
-				s.refusals["neighbour"]++
-			}
+			s.overQuota++
 		}
 	}
 	if os.Getenv("NORCA_SCHED_TRACE") != "" {
@@ -804,7 +791,7 @@ func (s *systemRun) check() {
 
 func runSystemRandom(t *testing.T, seed int64) *systemRun {
 	s := &systemRun{sr6Cluster: newSR6Cluster(t, 0), r: rand.New(rand.NewSource(seed)), noted: map[string]bool{},
-		replaced: map[string][]replacedAlloc{}, refusals: map[string]int{}}
+		replaced: map[string][]replacedAlloc{}}
 	h := s.sr6Cluster
 	h.OptimizePlan(true) // as the servers store it, with the time of a stop
 	must.NoError(t, h.State.UpsertNodePools(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.NodePool{{Name: "gpu"}}))
@@ -826,7 +813,12 @@ func runSystemRandom(t *testing.T, seed int64) *systemRun {
 		must.NoError(t, s.State.UpsertQuotaSpecs(structs.MsgTypeTestSetup, s.NextIndex(), []*structs.QuotaSpec{spec}))
 		must.NoError(t, s.State.UpsertNamespaces(s.NextIndex(), []*structs.Namespace{ns}))
 	}
+	withRules := s.job.Type == structs.JobTypeSysBatch && s.extra.Intn(3) == 0
 	for _, tg := range s.job.TaskGroups {
+		if withRules {
+			rule := []*structs.AllocAffinity{{Selector: map[string]string{"app": "filler"}, Scope: "${meta.zone}", Required: true}}
+			tg.Colocate, tg.Separate = rule, rule
+		}
 		tg.Tasks[0].Resources.CPU = 300 + 100*s.r.Intn(12)
 		if s.r.Intn(2) == 0 {
 			tg.MaxClientDisconnect = pointer.Of(time.Hour)
@@ -870,14 +862,12 @@ func TestSystemSched_Random(t *testing.T) {
 	if v := os.Getenv("NORCA_SCHED_RUNS"); v != "" {
 		runs, _ = strconv.ParseInt(v, 10, 64)
 	}
-	kinds, noted, refusals, resumed := map[string][]int64{}, map[string]int{}, map[string]int{}, 0
+	kinds, noted, overQuota, resumed := map[string][]int64{}, map[string]int{}, 0, 0
 	for seed := first; seed < first+runs; seed++ {
 		var s *systemRun
 		synctest.Test(t, func(t *testing.T) { s = runSystemRandom(t, seed) })
 		resumed += s.resumed
-		for reason, n := range s.refusals {
-			refusals[reason] += n
-		}
+		overQuota += s.overQuota
 		for finding := range s.noted {
 			noted[finding]++
 		}
@@ -891,10 +881,9 @@ func TestSystemSched_Random(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("open findings met: %v, evaluations after a wait: %d, refused: %v", noted, resumed, refusals)
+	t.Logf("open findings met: %v, evaluations after a wait: %d, over the quota: %d", noted, resumed, overQuota)
 	if runs >= 100 {
-		must.Positive(t, refusals["quota"])
-		must.Positive(t, refusals["neighbour"])
+		must.Positive(t, overQuota)
 		must.Positive(t, resumed)
 	}
 	for kind, seeds := range kinds {

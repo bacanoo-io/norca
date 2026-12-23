@@ -200,9 +200,9 @@ func (g *Gen) spread() SpreadSpec {
 	return s
 }
 
-func (g *Gen) rule(system bool) RuleSpec {
+func (g *Gen) rule() RuleSpec {
 	r := RuleSpec{App: g.app(), Scope: Pick(g, "", "", "${meta.rack}", "${node.datacenter}")}
-	if !system && g.Chance(50) {
+	if g.Chance(50) {
 		r.Weight = Pick(g, -50, 50, 100)
 	}
 	return r
@@ -268,15 +268,13 @@ func (g *Gen) Group(name, jobType string) GroupSpec {
 			tg.Spreads = append(tg.Spreads, g.spread())
 		}
 	}
-	if g.Chance(10) {
-		if rule := g.rule(system); system { // it may not have separate rules
-			tg.Colocate = append(tg.Colocate, rule)
-		} else {
-			tg.Separate = append(tg.Separate, rule)
+	if jobType != "system" { // for a sysbatch job they have no effect
+		if g.Chance(10) {
+			tg.Separate = append(tg.Separate, g.rule())
 		}
-	}
-	if g.Chance(8) {
-		tg.Colocate = append(tg.Colocate, g.rule(system))
+		if g.Chance(8) {
+			tg.Colocate = append(tg.Colocate, g.rule())
+		}
 	}
 	if (jobType == "service" || jobType == "system") && g.Chance(70) {
 		tg.Update = &UpdateSpec{MaxParallel: g.Between(1, 3)}

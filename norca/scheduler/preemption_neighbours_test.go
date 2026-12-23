@@ -16,6 +16,11 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
+func servicePreemption(t *testing.T, h *Harness) {
+	must.NoError(t, h.State.SchedulerSetConfig(h.NextIndex(), &structs.SchedulerConfiguration{
+		PreemptionConfig: structs.PreemptionConfig{ServiceSchedulerEnabled: true}}))
+}
+
 // TestPreemption_KeepsNeighbour: a preemption does not stop the last allocation
 // that a required colocate rule needs, of the group that is placed or of one
 // that the plan has placed already.
@@ -86,7 +91,7 @@ func TestPreemption_KeepsNeighbour(t *testing.T) {
 				{name: "db2", app: "db", priority: 90, cpu: 3000, node: 1},
 			},
 			groups:    []group{{cpu: 2000, colocate: "db", scope: "${node.datacenter}"}},
-			preempted: []string{"db1"}, placed: 1, blocked: true,
+			preempted: []string{"db1"}, placed: 1,
 		},
 		{
 			name: "a group placed before needs it", nodes: 1,
@@ -104,6 +109,7 @@ func TestPreemption_KeepsNeighbour(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := NewHarness(t)
+			servicePreemption(t, h)
 			var nodes []*structs.Node
 			for range tc.nodes {
 				node := mock.Node()
@@ -120,9 +126,8 @@ func TestPreemption_KeepsNeighbour(t *testing.T) {
 				must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{alloc}))
 			}
 
-			job := mock.SystemJob()
+			job := affinityJob("", 1)
 			job.Priority = 90
-			job.Constraints = nil
 			job.Meta = map[string]string{"app": tc.app}
 			template := job.TaskGroups[0]
 			job.TaskGroups = nil
@@ -147,7 +152,7 @@ func TestPreemption_KeepsNeighbour(t *testing.T) {
 			eval.Type, eval.Priority = job.Type, job.Priority
 			eval.TriggeredBy = structs.EvalTriggerJobRegister
 			must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
-			must.NoError(t, h.Process(NewSystemScheduler, eval))
+			must.NoError(t, h.Process(NewServiceScheduler, eval))
 
 			var preempted []string
 			placed := 0
@@ -182,6 +187,7 @@ func TestPreemption_KeepsNeighbour_TwoSteps(t *testing.T) {
 	for _, portFirst := range []bool{true, false} {
 		t.Run(fmt.Sprintf("the holder of the port is older: %t", portFirst), func(t *testing.T) {
 			h := NewHarness(t)
+			servicePreemption(t, h)
 			node := mock.Node()
 			must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
 
@@ -209,9 +215,8 @@ func TestPreemption_KeepsNeighbour_TwoSteps(t *testing.T) {
 			}
 			run("web", "web", 2200, 0)
 
-			job := mock.SystemJob()
+			job := affinityJob("", 1)
 			job.Priority = 90
-			job.Constraints = nil
 			tg := job.TaskGroups[0]
 			tg.Networks = []*structs.NetworkResource{{Mode: "host", ReservedPorts: []structs.Port{{Label: "http", Value: 8080}}}}
 			tg.Tasks[0].Resources = &structs.Resources{CPU: 1500, MemoryMB: 64}
@@ -224,7 +229,7 @@ func TestPreemption_KeepsNeighbour_TwoSteps(t *testing.T) {
 			eval.Type, eval.Priority = job.Type, job.Priority
 			eval.TriggeredBy = structs.EvalTriggerJobRegister
 			must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
-			must.NoError(t, h.Process(NewSystemScheduler, eval))
+			must.NoError(t, h.Process(NewServiceScheduler, eval))
 
 			must.Len(t, 1, h.Plans)
 			var preempted []string

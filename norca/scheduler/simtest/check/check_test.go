@@ -426,15 +426,6 @@ func TestSettled(t *testing.T) {
 	full := func(w *world) {
 		w.n1.ReservedResources.Cpu.CpuShares = 950
 	}
-	// On n1 is not the neighbour that the rule needs
-	neighbour := func(j *simtest.JobSpec) {
-		system(j)
-		j.Groups[0].Colocate = []simtest.RuleSpec{{App: "db"}}
-	}
-	waitFor := func(w *world, reason string) {
-		block(w)
-		w.Evals[0].FailedTGAllocs = map[string]*structs.AllocMetric{"g": {ConstraintFiltered: map[string]int{reason + " {app=db}": 1}}}
-	}
 	// web.g[0] and web.g[1] are gone, and web.g[0] and web.g[2] run
 	moved := func(client, desired string) func(w *world) {
 		return func(w *world) {
@@ -509,21 +500,11 @@ func TestSettled(t *testing.T) {
 			w.Evals[0].ClassEligibility = map[string]bool{w.n1.ComputedClass: false}
 			w.Quotas[0].Limits[0].Allocations = pointer.Of(1)
 		}},
-		{name: "system missing where a rule has no scope", job: func(j *simtest.JobSpec) {
+		{name: "sysbatch missing beside a rule, which has no effect", job: func(j *simtest.JobSpec) {
 			system(j)
-			j.Groups[0].Colocate = []simtest.RuleSpec{{App: "db", Scope: "${meta.zone}"}}
-		}, wrong: func(w *world) {
-			w.n0.Meta["zone"] = "z1"
-			drop(w)
-		}},
-		{name: "system missing because of a rule, waits for the neighbour", job: neighbour, wrong: func(w *world) {
-			drop(w)
-			waitFor(w, "colocate")
-		}},
-		{name: "system missing because of a rule, nobody waits for the neighbour", job: neighbour, wrong: func(w *world) {
-			drop(w)
-			waitFor(w, "missing drivers")
-		}, want: []string{"P9/forgotten"}},
+			j.Type = "sysbatch"
+			j.Groups[0].Colocate = []simtest.RuleSpec{{App: "db"}}
+		}, wrong: drop, want: []string{"P9/unplaced"}},
 		{name: "system old version", job: system, wrong: func(w *world) { old(w, w.a0) }, want: []string{"P9/unplaced"}},
 	}, func(w *world) []check.Violation { return check.Settled(w.Cluster) })
 }

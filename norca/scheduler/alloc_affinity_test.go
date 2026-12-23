@@ -14,6 +14,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-version"
 	"github.com/shoenig/test/must"
 )
@@ -104,6 +105,8 @@ func registerAndProcess(t testing.TB, h *Harness, job *structs.Job) {
 	switch job.Type {
 	case structs.JobTypeSystem:
 		factory = NewSystemScheduler
+	case structs.JobTypeSysBatch:
+		factory = NewSysBatchScheduler
 	case structs.JobTypeBatch:
 		factory = NewBatchScheduler
 	}
@@ -360,22 +363,99 @@ func TestAllocAffinity_OtherNamespace(t *testing.T) {
 	must.Eq(t, map[string]int{nodes[3].ID: 1}, placedByNode(t, h))
 }
 
-func TestAllocAffinity_SystemJob_ColocateRequired(t *testing.T) {
+// The rules of a system or sysbatch job have no effect: the plan is the one of the job
+// without them, also where it preempts, and the servers take it.
+func TestAllocAffinity_SystemJob(t *testing.T) {
 	ci.Parallel(t)
+	rule := func(app, scope string) *structs.AllocAffinity {
+		return &structs.AllocAffinity{Selector: map[string]string{"app": app}, Scope: scope, Required: true}
+	}
+	for _, jobType := range []string{structs.JobTypeSystem, structs.JobTypeSysBatch} {
+		t.Run(jobType, func(t *testing.T) {
+			run := func(change func(*structs.Job)) (placed, preempted map[string]int, eval *structs.Evaluation) {
+				h := NewHarness(t)
+				must.NoError(t, h.State.SchedulerSetConfig(h.NextIndex(), &structs.SchedulerConfiguration{
+					PreemptionConfig: structs.PreemptionConfig{SystemSchedulerEnabled: true, SysBatchSchedulerEnabled: true}}))
+				nodes := affinityNodes(t, h, 2, 2)
+				names := map[string]string{}
+				for i, node := range nodes {
+					names[node.ID] = fmt.Sprintf("n%d", i)
+				}
+				db := affinityJob("db", 1)
+				db.Priority = 10
+				upsertRunning(t, h, db, 3000, nodes[0]) // has to go
+				upsertRunning(t, h, affinityJob("busy", 3), 500, nodes[1:]...)
+				job := systemAffinityJob("sys", "g")
+				job.Type, job.Priority, job.TaskGroups[0].Tasks[0].Resources.CPU = jobType, 90, 2000
+				change(job)
+				before := h.Snapshot()
+				registerAndProcess(t, h, job)
 
-	h := NewHarness(t)
-	nodes := affinityNodes(t, h, 1, 4)
-	api := affinityJob("api", 1)
-	upsertRunning(t, h, api, 500, nodes[0])
+				placed, preempted = map[string]int{}, map[string]int{}
+				must.Len(t, 1, h.Plans)
+				for id, allocs := range h.Plans[0].NodeAllocation {
+					placed[names[id]] = len(allocs)
+				}
+				for id, allocs := range h.Plans[0].NodePreemptions {
+					preempted[names[id]] = len(allocs)
+				}
+				must.SliceEmpty(t, h.CreateEvals)
+				refused, err := NewAllocAffinityChecker(before, hclog.NewNullLogger()).Violations(h.Plans[0])
+				must.NoError(t, err)
+				must.SliceEmpty(t, refused, must.Sprint("the servers refuse the plan"))
+				return placed, preempted, h.Evals[0]
+			}
+			placed, preempted, eval := run(func(*structs.Job) {})
+			must.Eq(t, map[string]int{"n0": 1, "n1": 1, "n2": 1, "n3": 1}, placed)
+			must.Eq(t, map[string]int{"n0": 1}, preempted)
+			for name, change := range map[string]func(*structs.TaskGroup){
+				"separate from what runs there": func(tg *structs.TaskGroup) {
+					tg.Separate = []*structs.AllocAffinity{rule("busy", "${node.unique.id}"), rule("sys", "${meta.zone}")}
+				},
+				"colocate with what runs nowhere": func(tg *structs.TaskGroup) { tg.Colocate = []*structs.AllocAffinity{rule("web", "${meta.zone}")} },
+				"colocate with what is preempted": func(tg *structs.TaskGroup) { tg.Colocate = []*structs.AllocAffinity{rule("db", "${meta.zone}")} },
+				"colocate, no node has the scope": func(tg *structs.TaskGroup) { tg.Colocate = []*structs.AllocAffinity{rule("busy", "${meta.none}")} },
+			} {
+				gotPlaced, gotPreempted, got := run(func(job *structs.Job) { change(job.TaskGroups[0]) })
+				must.Eq(t, placed, gotPlaced, must.Sprint(name))
+				must.Eq(t, preempted, gotPreempted, must.Sprint(name))
+				must.Eq(t, eval.QueuedAllocations, got.QueuedAllocations, must.Sprint(name))
+				must.Eq(t, eval.FailedTGAllocs, got.FailedTGAllocs, must.Sprint(name))
+			}
+		})
+	}
+}
 
-	job := mock.SystemJob()
-	job.TaskGroups[0].Colocate = []*structs.AllocAffinity{{
-		Selector: map[string]string{"app": "api"},
-		Scope:    "${node.unique.id}",
-		Required: true,
-	}}
-	registerAndProcess(t, h, job)
-	must.Eq(t, map[string]int{nodes[0].ID: 1}, placedByNode(t, h))
+// The rules of a service job hold for the allocations of a system or sysbatch job, as for
+// those of any other job.
+func TestAllocAffinity_BesideSystemJob(t *testing.T) {
+	ci.Parallel(t)
+	rule := []*structs.AllocAffinity{{Selector: map[string]string{"app": "sys"}, Scope: "${meta.zone}", Required: true}}
+	for _, jobType := range []string{structs.JobTypeSystem, structs.JobTypeSysBatch} {
+		for _, kind := range []string{structs.AllocAffinityKindColocate, structs.AllocAffinityKindSeparate} {
+			t.Run(kind+" "+jobType, func(t *testing.T) {
+				h := NewHarness(t)
+				nodes := affinityNodes(t, h, 2, 2)
+				system := systemAffinityJob("sys", "g")
+				system.Type = jobType
+				upsertRunning(t, h, system, 500, nodes[0]) // in zone z0
+				job := affinityJob("web", 4)
+				want := "z1"
+				if kind == structs.AllocAffinityKindColocate {
+					job.TaskGroups[0].Colocate, want = rule, "z0"
+				} else {
+					job.TaskGroups[0].Separate = rule
+				}
+				registerAndProcess(t, h, job)
+				placed := 0
+				for id, n := range placedByNode(t, h) {
+					must.Eq(t, want, zoneOf(nodes, id))
+					placed += n
+				}
+				must.Eq(t, 4, placed)
+			})
+		}
+	}
 }
 
 func TestAllocAffinity_DestructiveUpdate_OwnReplicas(t *testing.T) {

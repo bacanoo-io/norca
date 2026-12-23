@@ -206,10 +206,9 @@ func (a *AllocAffinity) Validate(kind, jobType string) error {
 			a.Scope))
 	}
 
-	eachNode := jobType == JobTypeSystem || jobType == JobTypeSysBatch
-	if eachNode && kind == AllocAffinityKindSeparate {
+	if jobType == JobTypeSystem {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf(
-			"%s jobs may not have separate rules: they run on every suitable node; use a constraint or a node pool, or a service job", jobType))
+			"System jobs may not have %s rules: they run on every suitable node; use a constraint or a node pool, or a service job", kind))
 	}
 
 	if a.Required {
@@ -217,9 +216,6 @@ func (a *AllocAffinity) Validate(kind, jobType string) error {
 			mErr.Errors = append(mErr.Errors, errors.New("Weight must not be set on a required rule"))
 		}
 	} else {
-		if eachNode && kind == AllocAffinityKindColocate {
-			mErr.Errors = append(mErr.Errors, fmt.Errorf("%s jobs may only have required %s rules", jobType, kind))
-		}
 		if a.Weight == 0 || a.Weight < -100 || a.Weight > 100 {
 			mErr.Errors = append(mErr.Errors, errors.New("Weight must be a non-zero value between -100 and 100"))
 		}
@@ -322,6 +318,16 @@ func (tg *TaskGroup) validateAllocAffinities(j *Job) error {
 		}
 	}
 	return mErr.ErrorOrNil()
+}
+
+// NeighbourRules returns the colocate and separate rules that hold for the allocations of the
+// task group. A system or sysbatch job runs on every suitable node and does not choose among
+// them, so its rules have no effect. What acts on the rules of a group gets them here.
+func (j *Job) NeighbourRules(tg *TaskGroup) (colocate, separate []*AllocAffinity) {
+	if j.Type == JobTypeSystem || j.Type == JobTypeSysBatch {
+		return nil, nil
+	}
+	return tg.Colocate, tg.Separate
 }
 
 // UsesAllocAffinities returns whether any task group of the job defines a

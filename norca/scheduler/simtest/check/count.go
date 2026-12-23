@@ -193,34 +193,14 @@ func (c *Cluster) blockedFor(job *structs.Job, node *structs.Node) bool {
 }
 
 // watched returns whether an evaluation of the job waits for the end of what keeps
-// the group off the node: a quota and a missing neighbour wake only those that say
-// that they wait for them. An evaluation that waits for the quota is woken by it
-// whatever the class of the node, so it is enough also when the node has no room:
+// the group off the node: a quota wakes only those that say that they wait for it,
+// whatever the class of the node. So that is enough also when the node has no room:
 // nothing can be placed before the quota has.
 func (c *Cluster) watched(job *structs.Job, tg *structs.TaskGroup, node *structs.Node, skip ignored, why string) bool {
-	waiting := func(e *structs.Evaluation) bool {
-		return e.Status == "blocked" && e.Namespace == job.Namespace && e.JobID == job.ID
-	}
 	if c.quotaRefusal(node, job, tg, skip) != "" && slices.ContainsFunc(c.Evals, func(e *structs.Evaluation) bool {
-		return waiting(e) && e.QuotaLimitReached == c.Namespaces[job.Namespace]
+		return e.Status == "blocked" && e.Namespace == job.Namespace && e.JobID == job.ID && e.QuotaLimitReached == c.Namespaces[job.Namespace]
 	}) {
 		return true
-	}
-	// The neighbour can run on a node of any class: only the reason counts. These jobs
-	// have no separate rules.
-	if c.neighbourRefusal(node, job, tg, skip, nil) != "" {
-		return slices.ContainsFunc(c.Evals, func(e *structs.Evaluation) bool {
-			failed := e.FailedTGAllocs[tg.Name]
-			if !waiting(e) || failed == nil {
-				return false
-			}
-			for reason := range failed.ConstraintFiltered {
-				if strings.HasPrefix(reason, "colocate {") {
-					return true
-				}
-			}
-			return len(failed.QuotaExhausted) > 0
-		})
 	}
 	return !strings.HasPrefix(why, "quota") && c.blockedFor(job, node)
 }
@@ -315,9 +295,8 @@ func (c *Cluster) settledSystem(job *structs.Job, tg *structs.TaskGroup) []Viola
 	var out []Violation
 	for _, n := range c.sortedNodes() {
 		// A node that does not even have the devices is like one that a
-		// constraint refuses: it is evaluated again when the node changes. So is
-		// one without the property by which a rule compares.
-		if offers(n, job, tg) != "" || !equipped(n, tg) || !hasScopes(n, tg) {
+		// constraint refuses: it is evaluated again when the node changes.
+		if offers(n, job, tg) != "" || !equipped(n, tg) {
 			continue
 		}
 		if job.Type == "sysbatch" && slices.ContainsFunc(c.Allocs, func(a *structs.Allocation) bool {

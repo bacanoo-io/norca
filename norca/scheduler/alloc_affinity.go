@@ -156,13 +156,17 @@ func (t *allocAffinityTracker) SetJob(job *structs.Job) {
 // call, so it must be called before every placement.
 func (t *allocAffinityTracker) SetTaskGroup(tg *structs.TaskGroup) {
 	t.current = nil
-	if tg == nil || !tg.HasAllocAffinities() || t.job == nil {
+	if tg == nil || t.job == nil {
+		return
+	}
+	colocate, separate := t.job.NeighbourRules(tg)
+	if len(colocate)+len(separate) == 0 {
 		return
 	}
 
 	g, ok := t.groups[tg.Name]
 	if !ok {
-		g = t.buildGroup(tg)
+		g = t.buildGroup(tg, colocate, separate)
 		t.groups[tg.Name] = g
 	}
 	t.current = g
@@ -181,7 +185,7 @@ func (t *allocAffinityTracker) hasPreferred() bool {
 
 // buildGroup collects the existing allocations selected by the rules of the
 // task group.
-func (t *allocAffinityTracker) buildGroup(tg *structs.TaskGroup) *allocAffinityGroup {
+func (t *allocAffinityTracker) buildGroup(tg *structs.TaskGroup, colocate, separate []*structs.AllocAffinity) *allocAffinityGroup {
 	g := &allocAffinityGroup{
 		name:      tg.Name,
 		planNodes: make(map[string]*allocAffinityPlanNode),
@@ -223,10 +227,10 @@ func (t *allocAffinityTracker) buildGroup(tg *structs.TaskGroup) *allocAffinityG
 		}
 		g.rules = append(g.rules, r)
 	}
-	for _, a := range tg.Colocate {
+	for _, a := range colocate {
 		add(a, true)
 	}
-	for _, a := range tg.Separate {
+	for _, a := range separate {
 		add(a, false)
 	}
 
@@ -565,10 +569,6 @@ func isInplaceProbe(plan *structs.Plan, node *structs.Node, tgName string) bool 
 	return false
 }
 
-// allocAffinityNoScope ends the reason of a node that does not have the property by
-// which a rule compares. No allocation changes that.
-const allocAffinityNoScope = ": missing property"
-
 // satisfiesRequired returns whether the node satisfies the required rules of
 // the current task group, and if not the name of the first failing rule.
 func (t *allocAffinityTracker) satisfiesRequired(node *structs.Node) (bool, string) {
@@ -582,7 +582,7 @@ func (t *allocAffinityTracker) satisfiesRequired(node *structs.Node) (bool, stri
 		}
 		domain, ok := getProperty(node, r.rule.Scope)
 		if !ok {
-			return false, r.name + allocAffinityNoScope
+			return false, r.name + ": missing property"
 		}
 		present := r.count(domain) > 0
 		if r.colocate {

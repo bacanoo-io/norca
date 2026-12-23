@@ -23,7 +23,7 @@ import (
 // 3900 MHz, two in each zone.
 type twoGroupsCase struct {
 	size     twoGroupsSize
-	rule     string // that the new version adds
+	quota    bool // just enough for the old version
 	countA   int
 	partly   bool   // a runs on one zone only
 	parallel [2]int // max_parallel of a and of b, 0 for all at once
@@ -49,7 +49,7 @@ func TestSystemSched_TwoGroups(t *testing.T) {
 	cases, updated := 0, 0
 	var faults []string
 	for _, size := range sizes {
-		for _, rule := range []string{"", "colocate with the other", "quota"} {
+		for _, quota := range []bool{false, true} {
 			for _, countA := range []int{1, 2} {
 				if countA == 2 && size.old[0]*2+size.old[1] > 3900 && size.old[0] != 1500 {
 					continue
@@ -57,7 +57,7 @@ func TestSystemSched_TwoGroups(t *testing.T) {
 				for _, partly := range []bool{false, true} {
 					for _, a := range []int{0, 1, 2, 4} {
 						for _, b := range []int{0, 1, 2, 4} {
-							c := twoGroupsCase{size, rule, countA, partly, [2]int{a, b}}
+							c := twoGroupsCase{size, quota, countA, partly, [2]int{a, b}}
 							cases++
 							synctest.Test(t, func(t *testing.T) {
 								done, faultsOfCase := c.run(t)
@@ -94,7 +94,6 @@ func (tc twoGroupsCase) run(t *testing.T) (done bool, faults []string) {
 		job.TaskGroups[0].Constraints = []*structs.Constraint{{LTarget: "${meta.zone}", RTarget: "a", Operand: "="}}
 	}
 	for i, tg := range job.TaskGroups {
-		tg.Meta = map[string]string{"group": tg.Name}
 		tg.Tasks[0].Resources.CPU = tc.size.old[i]
 		if tc.parallel[i] > 0 {
 			tg.Update = &structs.UpdateStrategy{MaxParallel: tc.parallel[i], Stagger: 30 * time.Second}
@@ -103,9 +102,6 @@ func (tc twoGroupsCase) run(t *testing.T) (done bool, faults []string) {
 	next := sr6Change(job, func(j *structs.Job) {
 		for i, tg := range j.TaskGroups {
 			tg.Tasks[0].Resources.CPU = tc.size.next[i]
-		}
-		if tc.rule == "colocate with the other" {
-			j.TaskGroups[0].Colocate = []*structs.AllocAffinity{{Selector: map[string]string{"group": "b"}, Scope: "${meta.zone}", Required: true}}
 		}
 	})
 
@@ -173,7 +169,7 @@ func (tc twoGroupsCase) run(t *testing.T) (done bool, faults []string) {
 	c.register(job)
 	evaluate(job)
 	start, _ = live()
-	if tc.rule == "quota" {
+	if tc.quota {
 		used := start["a"]*tc.size.old[0] + start["b"]*tc.size.old[1]
 		ns := mock.Namespace()
 		ns.Name, ns.Quota = structs.DefaultNamespace, "q"
@@ -187,7 +183,7 @@ func (tc twoGroupsCase) run(t *testing.T) (done bool, faults []string) {
 
 	_, updated := live()
 	done = updated["a"] == start["a"] && updated["b"] == start["b"]
-	if tc.size.fits && tc.countA == 1 && tc.rule != "quota" && !done {
+	if tc.size.fits && tc.countA == 1 && !tc.quota && !done {
 		fail("only %v of %v are updated", updated, start)
 	}
 	return done, faults

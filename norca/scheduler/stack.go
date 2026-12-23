@@ -361,8 +361,6 @@ type SystemStack struct {
 	taskGroupNetPolicy   *NetworkPolicyChecker
 
 	distinctPropertyConstraint *DistinctPropertyIterator
-	allocAffinityTracker       *allocAffinityTracker
-	allocAffinityConstraint    *AllocAffinityFeasibilityIterator
 	binPack                    *BinPackIterator
 	scoreNorm                  *ScoreNormalizationIterator
 }
@@ -430,17 +428,12 @@ func NewSystemStack(sysbatch bool, ctx Context) *SystemStack {
 	// Filter on distinct property constraints.
 	s.distinctPropertyConstraint = NewDistinctPropertyIterator(ctx, s.wrappedChecks)
 
-	// Filter on the required colocate and separate rules. System jobs may
-	// only have required rules, so there is no rank counterpart.
-	s.allocAffinityTracker = newAllocAffinityTracker(ctx)
-	s.allocAffinityConstraint = NewAllocAffinityFeasibilityIterator(ctx, s.distinctPropertyConstraint, s.allocAffinityTracker)
-
 	// Create the quota iterator to determine if placements would result in
 	// the quota attached to the namespace of the job to go over.
 	// Note: the quota iterator must be the last feasibility iterator before
 	// we upgrade to ranking, or our quota usage will include ineligible
 	// nodes!
-	quota := NewQuotaIterator(ctx, s.allocAffinityConstraint).(*QuotaIterator)
+	quota := NewQuotaIterator(ctx, s.distinctPropertyConstraint).(*QuotaIterator)
 	quota.eachNode = true
 	s.quota = quota
 
@@ -467,7 +460,6 @@ func NewSystemStack(sysbatch bool, ctx Context) *SystemStack {
 
 	// Create binpack iterator
 	s.binPack = NewBinPackIterator(ctx, rankSource, enablePreemption, 0)
-	s.binPack.allocAffinity = s.allocAffinityTracker
 
 	// Apply score normalization
 	s.scoreNorm = NewScoreNormalizationIterator(ctx, s.binPack)
@@ -482,7 +474,6 @@ func (s *SystemStack) SetNodes(baseNodes []*structs.Node) {
 func (s *SystemStack) SetJob(job *structs.Job) {
 	s.jobConstraint.SetConstraints(job.Constraints)
 	s.distinctPropertyConstraint.SetJob(job)
-	s.allocAffinityTracker.SetJob(job)
 	s.binPack.SetJob(job)
 	s.ctx.Eligibility().SetJob(job)
 	s.taskGroupNetPolicy.SetJob(job)
@@ -534,8 +525,6 @@ func (s *SystemStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ran
 	s.taskGroupNetPolicy.SetTaskGroup(tg)
 	s.wrappedChecks.SetTaskGroup(tg.Name)
 	s.distinctPropertyConstraint.SetTaskGroup(tg)
-	s.allocAffinityTracker.SetTaskGroup(tg)
-	s.allocAffinityConstraint.SetTaskGroup(tg)
 	s.binPack.SetTaskGroup(tg)
 	s.binPack.update = nil
 	if options != nil {

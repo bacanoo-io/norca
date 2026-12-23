@@ -791,12 +791,13 @@ func TestJobRestartCommand_Run_system_standingFailure(t *testing.T) {
 		))
 		return id
 	}
-	run(api.NewServiceJob("db", "db", "global", 50).AddDatacenter("dc1").SetMeta("app", "db").
-		Constrain(api.NewConstraint("${node.class}", "=", "db")).AddTaskGroup(group()))
-	system := group()
-	system.Colocate = []*api.AllocAffinity{{
-		Selector: map[string]string{"app": "db"}, Scope: "${node.unique.id}", Required: true}}
-	stopped := run(api.NewSystemJob("sys", "sys", "global", 50).AddDatacenter("dc1").AddTaskGroup(system))
+	// Both jobs ask for the same port, so the system job has no room beside the service job
+	port := []*api.NetworkResource{{ReservedPorts: []api.Port{{Label: "web", Value: 21346}}}}
+	service, system := group(), group()
+	service.Networks, system.Networks = port, port
+	run(api.NewServiceJob("db", "db", "global", 50).AddDatacenter("dc1").
+		Constrain(api.NewConstraint("${node.class}", "=", "db")).AddTaskGroup(service))
+	stopped := run(api.NewSystemJob("sys", "sys", "global", 50).AddDatacenter("dc1").SetMeta("app", "sys").AddTaskGroup(system))
 
 	ui := cli.NewMockUi()
 	cmd := &JobRestartCommand{Meta: Meta{Ui: ui}}
@@ -804,17 +805,11 @@ func TestJobRestartCommand_Run_system_standingFailure(t *testing.T) {
 	must.Zero(t, code, must.Sprintf("stdout: %s\nstderr: %s", ui.OutputWriter.String(), ui.ErrorWriter.String()))
 	waitAllocsRescheduled(t, client, map[string]bool{stopped: true})
 
-	// The neighbour ends, and what runs beside it goes on: now the replacement is what fails
-	_, _, err := client.Jobs().Deregister("db", false, nil)
+	// No node can enforce a policy for allocations in the network of the host, and what runs
+	// goes on: now the replacement is what fails
+	_, err := client.NetworkPolicies().Register(&api.NetworkPolicy{Name: "deny", Selector: map[string]string{"app": "sys"},
+		DefaultDeny: []string{"ingress"}, Enforcement: "required"}, nil)
 	must.NoError(t, err)
-	must.Wait(t, wait.InitialSuccess(
-		wait.BoolFunc(func() bool {
-			allocs, _, err := client.Jobs().Allocations("db", true, nil)
-			return err == nil && len(allocs) == 1 && allocs[0].ClientStatus == api.AllocClientStatusComplete
-		}),
-		wait.Timeout(time.Minute),
-		wait.Gap(100*time.Millisecond),
-	))
 	code = cmd.Run([]string{"-address", url, "-yes", "-reschedule", "sys"})
 	must.One(t, code)
 	must.StrContains(t, ui.ErrorWriter.String(), "has placement failures")

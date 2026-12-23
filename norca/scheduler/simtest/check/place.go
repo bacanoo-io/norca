@@ -274,8 +274,12 @@ func selectsMeta(rule *structs.AllocAffinity, job *structs.Job, tg *structs.Task
 
 // neighbourRefusal returns which required separate or colocate rule does not
 // let one more allocation of the group on the node. notSeparated holds
-// allocations that a separate rule passes over, see Placements.
+// allocations that a separate rule passes over, see Placements. The rules of a job that
+// runs on each node have no effect.
 func (c *Cluster) neighbourRefusal(n *structs.Node, job *structs.Job, tg *structs.TaskGroup, skip, notSeparated ignored) string {
+	if perNode(job) {
+		return ""
+	}
 	look := func(rule *structs.AllocAffinity, pass ignored) (here, anywhere bool, why string) {
 		scope := rule.Scope
 		if scope == "" {
@@ -325,17 +329,6 @@ func (c *Cluster) neighbourRefusal(n *structs.Node, job *structs.Job, tg *struct
 		}
 	}
 	return ""
-}
-
-// hasScopes says whether the node has the properties by which the required rules of
-// the group compare.
-func hasScopes(n *structs.Node, tg *structs.TaskGroup) bool {
-	for _, rule := range slices.Concat(tg.Separate, tg.Colocate) {
-		if _, ok := attribute(n, rule.Scope); rule.Required && rule.Scope != "" && !ok {
-			return false
-		}
-	}
-	return true
 }
 
 // Placements checks the allocations of after that before does not have: their

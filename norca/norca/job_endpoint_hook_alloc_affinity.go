@@ -5,6 +5,7 @@ package norca
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -53,17 +54,16 @@ func (h jobAllocAffinityHook) Validate(job *structs.Job) ([]error, error) {
 	}
 
 	for _, tg := range job.TaskGroups {
-		for _, rules := range [][]*structs.AllocAffinity{tg.Colocate, tg.Separate} {
-			for _, rule := range rules {
-				n, err := h.countSelectedJobs(job, rule)
-				if err != nil {
-					return nil, err
-				}
-				if n > allocAffinityManyJobs {
-					warnings = append(warnings, fmt.Errorf(
-						"Task group %q: rule %s selects %d jobs; scheduling cost grows with the number of matching allocations",
-						tg.Name, rule, n))
-				}
+		colocate, separate := job.NeighbourRules(tg)
+		for _, rule := range slices.Concat(colocate, separate) {
+			n, err := h.countSelectedJobs(job, rule)
+			if err != nil {
+				return nil, err
+			}
+			if n > allocAffinityManyJobs {
+				warnings = append(warnings, fmt.Errorf(
+					"Task group %q: rule %s selects %d jobs; scheduling cost grows with the number of matching allocations",
+					tg.Name, rule, n))
 			}
 		}
 	}

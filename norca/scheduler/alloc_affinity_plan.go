@@ -159,9 +159,6 @@ func allocAffinityRefusal(state State, tracker *allocAffinityTracker,
 		return "", err
 	}
 	tg := tracker.job.LookupTaskGroup(alloc.TaskGroup)
-	if tg == nil || !tg.HasAllocAffinities() {
-		return "", nil
-	}
 	tracker.SetTaskGroup(tg)
 	if !tracker.hasRequired() {
 		return "", nil
@@ -195,11 +192,10 @@ func planRequiresAllocAffinity(plan *structs.Plan) bool {
 // colocate or separate rule.
 func requiresAllocAffinity(job *structs.Job) bool {
 	for _, tg := range job.TaskGroups {
-		for _, rules := range [][]*structs.AllocAffinity{tg.Colocate, tg.Separate} {
-			for _, r := range rules {
-				if r != nil && r.Required {
-					return true
-				}
+		colocate, separate := job.NeighbourRules(tg)
+		for _, r := range slices.Concat(colocate, separate) {
+			if r != nil && r.Required {
+				return true
 			}
 		}
 	}
