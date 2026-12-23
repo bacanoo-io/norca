@@ -1,0 +1,146 @@
+{
+  "Seed": 178,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "dc2",
+        "CPU": 100,
+        "MemoryMB": 256,
+        "DiskMB": 10
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node7",
+        "DC": "dc2",
+        "CPU": 500,
+        "MemoryMB": 2020,
+        "DiskMB": 50
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "batch",
+        "Priority": 50,
+        "App": "app1",
+        "Pool": "default",
+        "DCs": [
+          "dc1",
+          "dc2"
+        ],
+        "Constraints": [
+          {
+            "L": "${node.datacenter}",
+            "Op": "=",
+            "R": "dc2"
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 2,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 256
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "=",
+                "R": "dc1",
+                "Weight": 25
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${meta.rack}",
+                "Weight": 100
+              }
+            ],
+            "StopAfter": 10000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "batch",
+        "Priority": 50,
+        "App": "app1",
+        "Pool": "default",
+        "DCs": [
+          "dc1",
+          "dc2"
+        ],
+        "Constraints": [
+          {
+            "L": "${node.datacenter}",
+            "Op": "=",
+            "R": "dc2"
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 7,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 256
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "=",
+                "R": "dc1",
+                "Weight": 25
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${meta.rack}",
+                "Weight": 100
+              }
+            ],
+            "StopAfter": 10000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "clients",
+      "Share": 60,
+      "Hold": true,
+      "Workers": 2
+    },
+    {
+      "Kind": "alloc-finish",
+      "Share": 100,
+      "Workers": 2
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job0",
+      "Group": "g1",
+      "Count": 4
+    },
+    {
+      "Kind": "node-leave",
+      "Name": "node1",
+      "Workers": 4
+    }
+  ]
+}

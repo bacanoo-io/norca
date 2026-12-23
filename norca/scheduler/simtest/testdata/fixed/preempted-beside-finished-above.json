@@ -1,0 +1,167 @@
+{
+  "Seed": 903942066858,
+  "Cluster": {
+    "Preemption": true
+  },
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node3",
+        "DC": "dc1",
+        "CPU": 2835,
+        "MemoryMB": 6144,
+        "DiskMB": 1000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "batch",
+        "Priority": 20,
+        "App": "app3",
+        "Pool": "default",
+        "DCs": [
+          "dc1",
+          "dc1"
+        ],
+        "Spreads": [
+          {
+            "Attribute": "${node.datacenter}",
+            "Weight": 100,
+            "Targets": [
+              {
+                "Value": "dc1",
+                "Percent": 50
+              }
+            ]
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 5,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 256
+              }
+            ],
+            "DynamicPorts": 2,
+            "Affinities": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "=",
+                "R": "dc1",
+                "Weight": -50
+              }
+            ],
+            "MaxDisconnect": 10000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "batch",
+        "Priority": 20,
+        "App": "app3",
+        "Label": 1,
+        "Pool": "default",
+        "DCs": [
+          "dc1",
+          "dc1"
+        ],
+        "Spreads": [
+          {
+            "Attribute": "${node.datacenter}",
+            "Weight": 100,
+            "Targets": [
+              {
+                "Value": "dc1",
+                "Percent": 50
+              }
+            ]
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 5,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 256
+              }
+            ],
+            "DynamicPorts": 2,
+            "Affinities": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "=",
+                "R": "dc1",
+                "Weight": -50
+              }
+            ],
+            "MaxDisconnect": 10000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "clients",
+      "Share": 60
+    },
+    {
+      "Kind": "alloc-finish",
+      "Share": 100
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job0",
+      "Group": "g1",
+      "Count": 2
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job2",
+        "Type": "batch",
+        "Priority": 50,
+        "App": "app2",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 64
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${meta.rack}",
+                "Weight": 50,
+                "Targets": [
+                  {
+                    "Value": "r1",
+                    "Percent": 50
+                  }
+                ]
+              }
+            ],
+            "MaxDisconnect": 3600000000000
+          }
+        ]
+      }
+    }
+  ]
+}

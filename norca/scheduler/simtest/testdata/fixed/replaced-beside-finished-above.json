@@ -1,0 +1,118 @@
+{
+  "Seed": 844709328134,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node4",
+        "DC": "",
+        "Meta": {
+          "rack": "r1"
+        },
+        "CPU": 200,
+        "MemoryMB": 6144,
+        "DiskMB": 22
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node7",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "amd64"
+        },
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 2000,
+        "Cores": 2,
+        "MemoryMB": 2048,
+        "DiskMB": 1000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "batch",
+        "Priority": 20,
+        "App": "app1",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 6,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 128
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${meta.rack}",
+                "Op": "=",
+                "R": "r1",
+                "Weight": 100
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${meta.rack}",
+                "Weight": 30,
+                "Targets": [
+                  {
+                    "Value": "r1",
+                    "Percent": 70
+                  },
+                  {
+                    "Value": "r2",
+                    "Percent": 20
+                  },
+                  {
+                    "Value": "r3",
+                    "Percent": 10
+                  }
+                ]
+              }
+            ],
+            "MaxDisconnect": 60000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job0",
+      "Group": "g1",
+      "Count": 7,
+      "Workers": 3
+    },
+    {
+      "Kind": "clients",
+      "Share": 60,
+      "Workers": 4
+    },
+    {
+      "Kind": "alloc-finish",
+      "Share": 100,
+      "Workers": 4
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node4",
+      "Hold": true
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job0",
+      "Group": "g1",
+      "Count": 6
+    }
+  ]
+}
