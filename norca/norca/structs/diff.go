@@ -402,7 +402,8 @@ func (tg *TaskGroup) Diff(other *TaskGroup, contextual bool) (*TaskGroupDiff, er
 	}
 
 	// Tasks diff
-	tasks, err := taskDiffs(tg.Tasks, other.Tasks, contextual)
+	oldTasks, newTasks := hideGroupRestart(tg, other)
+	tasks, err := taskDiffs(oldTasks, newTasks, contextual)
 	if err != nil {
 		return nil, err
 	}
@@ -652,6 +653,36 @@ func (t *TaskDiff) GoString() string {
 	}
 
 	return out
+}
+
+// hideGroupRestart returns the tasks of two versions of a group for their diff (Norca). Each
+// task has the restart block of its group when it has none of its own, so the diff of the group
+// shows that one. It stays with a task only where the task differs from its group in one of the
+// versions; then both sides have the policy that holds for the task.
+func hideGroupRestart(old, new *TaskGroup) (oldTasks, newTasks []*Task) {
+	own := make(map[string]bool)
+	for _, tg := range []*TaskGroup{old, new} {
+		for _, task := range tg.Tasks {
+			if task.RestartPolicy != nil && !reflect.DeepEqual(task.RestartPolicy, tg.RestartPolicy) {
+				own[task.Name] = true
+			}
+		}
+	}
+	forDiff := func(tg *TaskGroup) []*Task {
+		tasks := make([]*Task, len(tg.Tasks))
+		for i, task := range tg.Tasks {
+			shown := *task
+			switch {
+			case !own[task.Name]:
+				shown.RestartPolicy = nil
+			case task.RestartPolicy == nil:
+				shown.RestartPolicy = tg.RestartPolicy
+			}
+			tasks[i] = &shown
+		}
+		return tasks
+	}
+	return forDiff(old), forDiff(new)
 }
 
 // taskDiffs diffs a set of tasks. If contextual diff is enabled, unchanged

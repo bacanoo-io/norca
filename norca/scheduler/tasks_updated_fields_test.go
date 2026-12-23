@@ -250,7 +250,7 @@ func TestAnnotate_AgreesWithTasksUpdated(t *testing.T) {
 	var wrong []string
 	eachChange(reflect.ValueOf(b.TaskGroups[0]).Elem(), "", func(path string) {
 		if path == ".Name" || path == ".Tasks[].Name" || path == ".Tasks removed" || strings.HasSuffix(path, "[] removed") ||
-			slices.Contains([]string{".Tasks[].Resources removed", ".Tasks[].LogConfig removed", ".EphemeralDisk removed"}, path) {
+			slices.Contains([]string{".Tasks[].RestartPolicy removed", ".Tasks[].Resources removed", ".Tasks[].LogConfig removed", ".EphemeralDisk removed"}, path) {
 			return
 		}
 		diff, err := a.Diff(b, false)
@@ -458,6 +458,8 @@ var notShown = map[string]string{
 	".Scaling.CreateIndex":     "set by the servers",
 	".Scaling.ModifyIndex":     "set by the servers",
 	".Tasks[].ScalingPolicies": "not in use, a scaling block belongs to a group",
+
+	".Tasks[].RestartPolicy removed": "a task without one has that of its group, which is the same here",
 }
 
 // job plan shows each change of a task group: every field of it, found by reflection, is in

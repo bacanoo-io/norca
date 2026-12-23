@@ -7,6 +7,7 @@ package structs
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -9378,4 +9379,50 @@ func TestDiff_TwoDevicesOfAName(t *testing.T) {
 	diffs = requestedDevicesDiffs(devices, devices[:1], false)
 	must.Len(t, 1, diffs)
 	must.Eq(t, DiffTypeDeleted, diffs[0].Type)
+}
+
+// The restart block that a task has from its group is shown for the group only.
+func TestDiff_RestartOfTheGroup(t *testing.T) {
+	ci.Parallel(t)
+	policy := func(attempts int) *RestartPolicy {
+		return &RestartPolicy{Attempts: attempts, Mode: RestartPolicyModeFail}
+	}
+	group := func(restart *RestartPolicy, tasks ...*RestartPolicy) *TaskGroup {
+		tg := &TaskGroup{Name: "web", RestartPolicy: restart}
+		for i, restart := range tasks {
+			tg.Tasks = append(tg.Tasks, &Task{Name: fmt.Sprint("task", i), RestartPolicy: restart})
+		}
+		return tg
+	}
+	for name, tc := range map[string]struct {
+		before, after *TaskGroup
+		want          []string // of the tasks
+	}{
+		"new group":                     {nil, group(policy(2), policy(2), policy(5)), []string{"RestartPolicy Added: Attempts  to 5"}},
+		"removed group":                 {group(policy(2), policy(2), policy(5)), nil, []string{"RestartPolicy Deleted: Attempts 5 to "}},
+		"the group changes":             {group(policy(2), policy(2), policy(5)), group(policy(3), policy(3), policy(5)), nil},
+		"a task gets its own":           {group(policy(2), policy(2)), group(policy(2), policy(3)), []string{"RestartPolicy Edited: Attempts 2 to 3"}},
+		"a task loses its own":          {group(policy(2), policy(5)), group(policy(3), policy(3)), []string{"RestartPolicy Edited: Attempts 5 to 3"}},
+		"the task has none":             {group(policy(2), nil), group(policy(2), policy(3)), []string{"RestartPolicy Edited: Attempts 2 to 3"}},
+		"the group goes past the task":  {group(policy(2), policy(2)), group(policy(3), policy(2)), nil},
+		"a new task has that of others": {group(policy(2), policy(2)), group(policy(2), policy(2), policy(2)), nil},
+	} {
+		diff, err := tc.before.Diff(tc.after, false)
+		must.NoError(t, err)
+		var got []string
+		for _, task := range diff.Tasks {
+			for _, line := range diffLines(task.Objects) {
+				if strings.HasPrefix(line, "RestartPolicy") {
+					line, _, _ = strings.Cut(line, ", ")
+					got = append(got, line)
+				}
+			}
+		}
+		must.Eq(t, tc.want, got, must.Sprint(name))
+		if tc.before != nil && tc.after != nil {
+			changed := tc.before.RestartPolicy.Attempts != tc.after.RestartPolicy.Attempts
+			shown := slices.ContainsFunc(diff.Objects, func(o *ObjectDiff) bool { return o.Name == "RestartPolicy" })
+			must.Eq(t, changed, shown, must.Sprint(name))
+		}
+	}
 }
