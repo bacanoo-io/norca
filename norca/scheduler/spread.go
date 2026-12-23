@@ -289,20 +289,25 @@ func (iter *SpreadIterator) computeSpreadInfo(tg *structs.TaskGroup) {
 
 	for _, spread := range iter.spreadBlocks(tg) {
 		si := &spreadInfo{weight: spread.Weight, desiredCounts: make(map[string]float64)}
-		sumDesiredCounts := 0.0
+		sumPercents := 0
 		for _, st := range spread.SpreadTarget {
-			desiredCount := (float64(st.Percent) / float64(100)) * float64(totalCount)
-			si.desiredCounts[st.Value] = desiredCount
-			sumDesiredCounts += desiredCount
+			si.desiredCounts[st.Value] = percentOf(int(st.Percent), totalCount)
+			sumPercents += int(st.Percent)
 		}
 		// Account for remaining count only if there is any spread targets. A
-		// target of 0 percent alone leaves everything for the other values.
-		if len(spread.SpreadTarget) > 0 && sumDesiredCounts < float64(totalCount) {
-			remainingCount := float64(totalCount) - sumDesiredCounts
-			si.desiredCounts[implicitTarget] = remainingCount
+		// target of 0 percent alone leaves everything for the other values. The
+		// percents are whole numbers, so a sum of 100 leaves nothing: the sum of
+		// the counts can be a tiny bit below the total.
+		if len(spread.SpreadTarget) > 0 && sumPercents < 100 {
+			si.desiredCounts[implicitTarget] = percentOf(100-sumPercents, totalCount)
 		}
 		spreads.blocks = append(spreads.blocks, si)
 		spreads.sumWeights += int(spread.Weight)
 	}
 	iter.tgSpreadInfo[tg.Name] = spreads
+}
+
+// percentOf is the part of the count of a group that a target asks for.
+func percentOf(percent, totalCount int) float64 {
+	return float64(percent) / 100 * float64(totalCount)
 }

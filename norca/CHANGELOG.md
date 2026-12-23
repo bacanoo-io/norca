@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: The targets of a `spread` that take 100 percent leave nothing for other values, whatever they are. With some, as `1`, `5` and `94`, rounding left a tiny rest, and the score of the other values was `-500000000000000` and not `-1`.
+
 * scheduler: When an evaluation places an earlier version of a job beside the current one, as for a canary deployment that lost an instance, a `spread` that only the earlier version has no longer applies to the current one.
 
 * scheduler: With preemption, the priority of the allocations that would be stopped decides between nodes too: of two nodes that are about as full, the one that loses the work of lower priority is taken. The score `preemption` was made for priorities around 2000, so it was `0.9999` for every priority from 1 to 100. It is `0.87` for one allocation of priority 10, `0.49` for 50 and `0.18` for 80 now.

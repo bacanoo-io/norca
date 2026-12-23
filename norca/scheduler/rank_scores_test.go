@@ -742,7 +742,6 @@ func TestTargetSpread_OnlyZeroPercent(t *testing.T) {
 // so these have a boost of -1, whatever the sum of the fractions rounds to.
 func TestTargetSpread_NoRest(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR2-013")
 
 	var wrong []string
 	lowest := 0.0
