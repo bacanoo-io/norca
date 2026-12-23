@@ -82,6 +82,19 @@ type fleetGroup struct {
 	// oldOperator says that the operator does not know status.scaleDownNodes, and
 	// does not ask the servers whether the work of a node has another place.
 	oldOperator bool
+	// operator takes the place of the one written here, nil for this one. norca-lab runs
+	// the operator of norca-platform with it (cases/nodescaler/real-operator).
+	operator fleetOperator
+	// failWrite says whether the next write of the scale or the status fails, nil for
+	// never.
+	failWrite func() bool
+}
+
+// fleetOperator makes the nodes of a group: begin the first ones, operate those that the
+// scale asks for at each tick.
+type fleetOperator interface {
+	begin(f *fleet, g *fleetGroup) error
+	operate(f *fleet, g *fleetGroup) error
 }
 
 // fleet is the state of the operator, and what the run found.
@@ -220,6 +233,12 @@ func (f *fleet) start(s *simtest.Sim, _ simtest.Event) error {
 		}
 		if err := s.State.UpsertCustomObject(structs.MsgTypeTestSetup, s.Next(), obj, 0); err != nil {
 			return err
+		}
+		if g.operator != nil {
+			if err := g.operator.begin(f, g); err != nil {
+				return err
+			}
+			continue
 		}
 		for range g.start {
 			if err := f.add(g); err != nil {
@@ -539,6 +558,10 @@ func (f *fleet) tick(s *simtest.Sim, _ simtest.Event) error {
 	return f.sample()
 }
 
+func (f *fleet) writeFails(name string) bool {
+	return slices.ContainsFunc(f.groups, func(g *fleetGroup) bool { return g.name == name && g.failWrite != nil && g.failWrite() })
+}
+
 func (f *fleet) operate(g *fleetGroup) error {
 	want := f.scale(g.name)
 	f.history[g.name] = append(f.history[g.name], int64(want))
@@ -547,6 +570,9 @@ func (f *fleet) operate(g *fleetGroup) error {
 	}
 	if g.silent {
 		return nil
+	}
+	if g.operator != nil {
+		return g.operator.operate(f, g)
 	}
 	left := f.joining[g.name][:0]
 	for _, at := range f.joining[g.name] {
@@ -813,6 +839,9 @@ func (w fleetScaler) ScaleObject(args *structs.CustomObjectScaleRequest) (*struc
 	if args.CAS != nil && *args.CAS != old.ModifyIndex {
 		return nil, errors.New("cas: object was changed")
 	}
+	if w.f.writeFails(args.Name) {
+		return nil, errors.New("scripted failure")
+	}
 	obj := old.Copy()
 	previous := w.f.scale(args.Name)
 	obj.Spec["replicas"] = float64(args.Replicas)
@@ -853,6 +882,9 @@ func (w fleetScaler) UpdateObjectStatus(args *structs.CustomObjectStatusRequest)
 	}
 	if args.CAS != nil && *args.CAS != old.ModifyIndex {
 		return errors.New("cas: object was changed")
+	}
+	if w.f.writeFails(args.Name) {
+		return errors.New("scripted failure")
 	}
 	obj := old.Copy()
 	obj.Status = structs.CopyObjectMap(args.Status)
