@@ -116,6 +116,12 @@ func (d *demandRun) staysFor(g *demandGroup) bool {
 	return true
 }
 
+// postpone puts the next check of the group off for unneeded_for: the executor holds its
+// scale.
+func (d *demandRun) postpone(g *demandGroup) {
+	d.r.downCheckOf(g).until = d.now.Add(cmp.Or(g.down.unneededFor, defaultUnneededFor))
+}
+
 // mayLeave returns nodes of the group whose work has another place, each of them alone.
 // Without one it says what holds the first node that the operator would take. It returns
 // neither when there is nothing to check: the operator takes empty nodes only, or the

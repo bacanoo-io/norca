@@ -221,6 +221,8 @@ func (d *demandRun) scaleDown() {
 			}
 			if held == "" {
 				r.lastDown[g.name] = desired
+			} else {
+				d.postpone(g)
 			}
 			continue
 		}
@@ -253,6 +255,7 @@ func (d *demandRun) scaleDown() {
 		}
 		return strings.Compare(a.pool, b.pool)
 	})
+	maps.DeleteFunc(r.toldOver, func(pool string, _ overMark) bool { return len(byPool[turn{pool, true}]) == 0 })
 	for _, t := range turns {
 		pool, list := t.pool, byPool[t]
 		if removing[pool] {
@@ -260,12 +263,17 @@ func (d *demandRun) scaleDown() {
 		}
 		sort.SliceStable(list, func(i, j int) bool { return list[i].ready > list[j].ready })
 		g, reason := list[0], reasons[list[0]]
+		unneeded := g
 
 		// The pool has a node too many; the one that goes is of the group
 		// furthest above its share (scaledown_balance.go).
 		isForBalance := false
 		if d.balanced(pool) {
-			if over := d.overShare(pool, g); over != nil && !d.staysFor(over) {
+			over := d.overShare(pool, g)
+			if over != nil && t.isDryRun && r.toldOver[pool] == (overMark{over.name, over.spec - 1}) {
+				continue
+			}
+			if over != nil && !d.staysFor(over) {
 				reason = fmt.Sprintf("to balance the pool %s: %s is unneeded (%s) and %s has %d of the pool's nodes",
 					pool, g.name, reason, over.name, over.ready)
 				g, isForBalance = over, true
@@ -287,10 +295,15 @@ func (d *demandRun) scaleDown() {
 			continue
 		}
 		if held != "" {
+			// The next check is after unneeded_for as well.
+			delete(r.unneededSince, unneeded.name)
 			continue
 		}
 		r.lastDown[g.name] = desired
-		if isForBalance && !t.isDryRun {
+		switch {
+		case isForBalance && t.isDryRun:
+			r.toldOver[pool] = overMark{g.name, desired}
+		case isForBalance:
 			r.balanceLowered[pool] = balanceMark{group: g.name, at: now}
 		}
 	}

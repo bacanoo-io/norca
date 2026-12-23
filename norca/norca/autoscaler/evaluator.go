@@ -143,6 +143,10 @@ type runner struct {
 	unneededSince map[string]time.Time
 	lastDown      map[string]int64
 
+	// toldOver is what was last told of a dry run that would be lowered for the
+	// balance, by pool: that group itself is not unneeded, so lastDown forgets it.
+	toldOver map[string]overMark
+
 	// balanceLowered is the last lowering of a group for the balance of its
 	// pool, and balanceOffUntil until when the balance of a pool is switched
 	// off, both by pool (scaledown_balance.go).
@@ -205,6 +209,7 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 
 		unneededSince: map[string]time.Time{},
 		lastDown:      map[string]int64{},
+		toldOver:      map[string]overMark{},
 
 		balanceLowered:  map[string]balanceMark{},
 		balanceOffUntil: map[string]time.Time{},

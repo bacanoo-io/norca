@@ -36,6 +36,12 @@ type balanceMark struct {
 	at    time.Time
 }
 
+// overMark is a group that would be lowered for the balance, and to what.
+type overMark struct {
+	group   string
+	desired int64
+}
+
 // mayGo tells whether the scale of a group may be lowered at all now,
 // whatever its use: the conditions of unneeded that are not the use of its
 // nodes. The reason says what holds it when it may not.

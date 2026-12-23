@@ -12,6 +12,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
+	"golang.org/x/time/rate"
 )
 
 // listScaler is an object scaler whose writes of a list can fail, and that keeps the list
@@ -181,5 +182,62 @@ func TestScaleDown_NodesLetGo_AboveTheMaximum(t *testing.T) {
 			must.Eq(t, any("True"), heldOf(scaler)["status"])
 			must.SliceContains(t, events.types, structs.TypeScalingNodeBlocked)
 		}
+	}
+}
+
+// The check of the places is not cheap: it is made at most once in unneeded_for (5
+// minutes here), also for the group that gives its node for the balance, and while the
+// executor holds the scale.
+func TestScaleDown_FewChecks(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name            string
+		isDryRun, isOne bool // isOne is a pool with the unneeded group alone
+		checks          int
+	}{
+		{name: "dry run of the balance", isDryRun: true, checks: 1},
+		{name: "dry run", isDryRun: true, isOne: true, checks: 1},
+		{name: "balance held by the executor", checks: 4},
+		{name: "held by the executor", isOne: true, checks: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groups := []testGroup{sizedDownGroup("workers-b", "dc-b", 5), sizedDownGroup("workers-a", "dc-a", 8)}
+			lowered := "workers-a"
+			if tc.isOne {
+				groups, lowered = groups[:1], "workers-b"
+			}
+			for _, g := range groups {
+				g.spec["enforce"] = !tc.isDryRun
+			}
+			h, objects, _ := demandHarness(t, groups, nil)
+			gaugesByDC(h, map[string]dcUse{"dc-a": {ready: 8, allocated: 90}, "dc-b": {ready: 5, allocated: 0}})
+			if !tc.isDryRun {
+				h.runner.exec.limiter = rate.NewLimiter(0, 0) // every action is dropped
+			}
+			checks, last := 0, time.Time{}
+			for range 48 {
+				must.NoError(t, h.runner.scaleForDemand(context.Background()))
+				if c := h.runner.downChecks[lowered]; c != nil && !c.checked.Equal(last) {
+					checks, last = checks+1, c.checked
+				}
+				h.clock.Advance(30 * time.Second)
+			}
+			must.MapEmpty(t, scaledTo(objects))
+			must.Between(t, 1, checks, tc.checks)
+
+			log, err := h.store.ObjectEventLog(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", lowered)
+			must.NoError(t, err)
+			told := 0
+			if log != nil {
+				for _, e := range log.Events {
+					if e.Reason == objectReasonDryRun {
+						told += int(e.Count)
+					}
+				}
+			}
+			if tc.isDryRun {
+				must.Eq(t, 1, told)
+			}
+		})
 	}
 }
