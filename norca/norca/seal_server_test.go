@@ -307,6 +307,9 @@ func TestSeal_RewrapOnline(t *testing.T) {
 		return nil
 	}
 	must.NoError(t, writeTestVariable(servers[0], "nomad/jobs/base", "v0"))
+	for _, s := range servers { // each reads its own state below
+		waitForSeal(t, "the first Variable", func() bool { _, err := readTestVariable(s, "nomad/jobs/base", true); return err == nil })
+	}
 
 	// Write and read Variables during the rewrap.
 	stop := make(chan struct{})

@@ -279,7 +279,10 @@ func TestPeriodicDispatch_Add_TriggersUpdate(t *testing.T) {
 		ID:        job.ID,
 		Namespace: job.Namespace,
 	}
-	if _, ok := m.Jobs[tuple]; ok {
+	m.lock.Lock()
+	_, launched := m.Jobs[tuple]
+	m.lock.Unlock()
+	if launched {
 		t.Fatalf("periodic dispatcher created eval at the wrong time")
 	}
 
