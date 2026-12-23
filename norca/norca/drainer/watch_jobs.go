@@ -111,19 +111,15 @@ func (w *drainingJobWatcher) RegisterJobs(jobs []structs.NamespacedID) {
 	w.l.Lock()
 	defer w.l.Unlock()
 
-	updated := false
 	for _, jns := range jobs {
-		if _, ok := w.jobs[jns]; ok {
-			continue
-		}
-
 		// Add the job and cancel the context
 		w.logger.Trace("registering job", "job_id", jns.ID, "namespace", jns.Namespace)
 		w.jobs[jns] = struct{}{}
-		updated = true
 	}
 
-	if updated {
+	// (Norca) Also for a job that is watched already: the pass that runs now may not see
+	// what it is registered for, and would end the watch of the job (see deregisterJob).
+	if len(jobs) > 0 {
 		w.queryCancel()
 
 		// Create a new query context
@@ -142,10 +138,15 @@ func (w *drainingJobWatcher) Migrated() <-chan []*structs.Allocation {
 	return w.migratedCh
 }
 
-// deregisterJob removes the job from being watched.
-func (w *drainingJobWatcher) deregisterJob(jobID, namespace string) {
+// deregisterJob removes the job from being watched. queryCtx is the query context of the
+// pass that found the job done. When jobs were registered since, the job stays, and the
+// next pass, which starts from the first index, decides again (Norca).
+func (w *drainingJobWatcher) deregisterJob(queryCtx context.Context, jobID, namespace string) {
 	w.l.Lock()
 	defer w.l.Unlock()
+	if w.queryCtx != queryCtx {
+		return
+	}
 	jns := structs.NamespacedID{
 		ID:        jobID,
 		Namespace: namespace,
@@ -254,7 +255,7 @@ func (w *drainingJobWatcher) watch() {
 				allMigrated = append(allMigrated, result.migrated...)
 				if result.done {
 					logger.Trace("purged job has no allocation left on a draining node")
-					w.deregisterJob(jns.ID, jns.Namespace)
+					w.deregisterJob(queryCtx, jns.ID, jns.Namespace)
 				}
 				continue
 			}
@@ -282,7 +283,7 @@ func (w *drainingJobWatcher) watch() {
 
 			// Stop tracking this job
 			if result.done {
-				w.deregisterJob(job.ID, job.Namespace)
+				w.deregisterJob(queryCtx, job.ID, job.Namespace)
 			}
 		}
 

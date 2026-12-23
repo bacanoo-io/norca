@@ -39,6 +39,10 @@ const (
 	// be coalesced together
 	NodeDeadlineCoalesceWindow = 5 * time.Second
 
+	// lateAllocsInterval is the time between two looks at the allocations of a draining
+	// node, for those that came after the start of its drain (Norca).
+	lateAllocsInterval = 1 * time.Second
+
 	// NodeDrainEventDrainSet is the message of the node event of the start
 	// of a drain. The rebalancer reads it to know whether the node events
 	// still reach back to the start of its drain.

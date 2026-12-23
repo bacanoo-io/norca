@@ -135,6 +135,7 @@ func testNodeDrainWatcher(t *testing.T) (*nodeDrainWatcher, *state.StateStore, *
 
 	drainer := &NodeDrainer{
 		enabled:          false,
+		ctx:              context.Background(),
 		logger:           logger,
 		nodes:            map[string]*drainingNode{},
 		jobWatcher:       &MockJobWatcher{jobs: map[structs.NamespacedID]struct{}{}},

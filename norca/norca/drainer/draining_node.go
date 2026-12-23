@@ -5,7 +5,10 @@
 package drainer
 
 import (
+	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,6 +20,11 @@ type drainingNode struct {
 	state *state.StateStore
 	node  *structs.Node
 	l     sync.RWMutex
+
+	// known are the allocations of the node whose jobs were returned for the job watcher,
+	// and stop ends the watch for others (Norca).
+	known map[string]struct{}
+	stop  context.CancelFunc
 }
 
 func NewDrainingNode(node *structs.Node, state *state.StateStore) *drainingNode {
@@ -126,8 +134,8 @@ func (n *drainingNode) RemainingAllocs() ([]*structs.Allocation, error) {
 // DrainingJobs returns the set of jobs on the node that can block a drain.
 // These include batch and service jobs.
 func (n *drainingNode) DrainingJobs() ([]structs.NamespacedID, error) {
-	n.l.RLock()
-	defer n.l.RUnlock()
+	n.l.Lock()
+	defer n.l.Unlock()
 
 	// Should never happen
 	if n.node == nil || n.node.DrainStrategy == nil {
@@ -139,6 +147,8 @@ func (n *drainingNode) DrainingJobs() ([]structs.NamespacedID, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	n.lateJobs(allocs) // those that come after these are late
 
 	jobIDs := make(map[structs.NamespacedID]struct{})
 	var jobs []structs.NamespacedID
@@ -160,4 +170,28 @@ func (n *drainingNode) DrainingJobs() ([]structs.NamespacedID, error) {
 	}
 
 	return jobs, nil
+}
+
+// LateJobs takes the allocations of the node and returns the jobs of those that came to the
+// node since the last call, or since DrainingJobs. The drain waits for them too. One that
+// has ended already counts as well: it may be the last one, and the job watcher reports it.
+func (n *drainingNode) LateJobs(allocs []*structs.Allocation) []structs.NamespacedID {
+	n.l.Lock()
+	defer n.l.Unlock()
+	return n.lateJobs(allocs)
+}
+
+// lateJobs is LateJobs for a caller that holds the lock.
+func (n *drainingNode) lateJobs(allocs []*structs.Allocation) []structs.NamespacedID {
+	known := make(map[string]struct{}, len(allocs))
+	late := make(map[structs.NamespacedID]struct{})
+	for _, alloc := range allocs {
+		known[alloc.ID] = struct{}{}
+		if _, ok := n.known[alloc.ID]; ok || alloc.Job.Type == structs.JobTypeSystem || alloc.Job.IsPlugin() {
+			continue
+		}
+		late[alloc.JobNamespacedID()] = struct{}{}
+	}
+	n.known = known
+	return slices.Collect(maps.Keys(late))
 }

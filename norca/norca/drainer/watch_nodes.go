@@ -6,6 +6,7 @@ package drainer
 
 import (
 	"context"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper"
 	log "github.com/hashicorp/go-hclog"
@@ -38,6 +39,9 @@ func (n *NodeDrainer) Remove(nodeID string) {
 	defer n.l.Unlock()
 
 	// Remove it from being tracked and remove it from the dealiner
+	if draining, ok := n.nodes[nodeID]; ok && draining.stop != nil {
+		draining.stop()
+	}
 	delete(n.nodes, nodeID)
 	n.deadlineNotifier.Remove(nodeID)
 }
@@ -72,6 +76,11 @@ func (n *NodeDrainer) Update(node *structs.Node) {
 
 	// Register interest in the draining jobs.
 	jobs, err := draining.DrainingJobs()
+	if draining.stop == nil {
+		var ctx context.Context
+		ctx, draining.stop = context.WithCancel(n.ctx)
+		go n.watchLateAllocs(ctx, draining, n.jobWatcher)
+	}
 	if err != nil {
 		logger.Error("error retrieving draining jobs on node", "error", err)
 		return
@@ -113,6 +122,46 @@ func (n *NodeDrainer) Update(node *structs.Node) {
 			logger.Error("failed to unset drain for node", "error", err)
 		} else {
 			logger.Info("node completed draining at index", "index", index)
+		}
+	}
+}
+
+// watchLateAllocs registers the jobs of the allocations that come to a node after the start
+// of its drain, until the drain ends. A plan that was checked before may be written behind
+// it, and the drain would not see the end of its allocations.
+//
+// These queries do not count for the limit of the drainer: each reads one node, at most once
+// in lateAllocsInterval, and many nodes would hold up the watch of the jobs.
+func (n *NodeDrainer) watchLateAllocs(ctx context.Context, draining *drainingNode, jobWatcher DrainingJobWatcher) {
+	nodeID := draining.GetNode().ID
+	query := func(ws memdb.WatchSet, state *state.StateStore) (any, uint64, error) {
+		allocs, err := state.AllocsByNode(ws, nodeID)
+		if err != nil {
+			return nil, 0, err
+		}
+		index, err := state.Index("allocs")
+		return allocs, index, err
+	}
+
+	for index := uint64(1); ; {
+		allocs, next, err := draining.state.BlockingQuery(query, index, ctx)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			n.logger.Error("error watching the allocations of a draining node", "node_id", nodeID, "error", err)
+		default:
+			index = next
+			if jobs := draining.LateJobs(allocs.([]*structs.Allocation)); len(jobs) > 0 {
+				n.logger.Debug("allocations came to a draining node", "node_id", nodeID, "num_jobs", len(jobs))
+				jobWatcher.RegisterJobs(jobs)
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(lateAllocsInterval):
 		}
 	}
 }

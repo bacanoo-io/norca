@@ -230,6 +230,8 @@ BUG FIXES:
 
 * scheduler: An allocation that is placed on a node in the moment in which the node gets ineligible or starts to drain is moved to another node. One of a system job stays where the node keeps its system jobs. Before, all of them ran there, and a drained node was not empty.
 
+* drain: A drain without a deadline ends also when the last allocation of the node was placed there in the moment in which the drain started. Before, the node drained on after the end of that allocation.
+
 * jobs: An instance of a periodic or parameterized job runs also when the job is purged at the moment of the launch. Before, the instance stayed `pending` for ever.
 
 * scheduler: Fixed an allocation that was evicted for one with a higher priority and ran on: an update of its job that was planned at the same time took the eviction back.
