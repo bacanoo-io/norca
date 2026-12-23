@@ -6,6 +6,8 @@ package drainer
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -159,12 +161,18 @@ func (p *watcherProbe) assertPassWithoutDrain(t *testing.T, jw DrainingJobWatche
 	}
 }
 
-// upsertMarkEval stores the evaluation that comes with the marks of a drain.
-func upsertMarkEval(t *testing.T, store *state.StateStore, index uint64, job *structs.Job) {
+// markDrained marks the allocations as the drainer does, with an evaluation of each job.
+func markDrained(t *testing.T, store *state.StateStore, index uint64, allocs []*structs.Allocation) {
 	t.Helper()
-	eval := mock.Eval()
-	eval.Namespace, eval.JobID, eval.TriggeredBy = job.Namespace, job.ID, structs.EvalTriggerNodeDrain
-	must.NoError(t, store.UpsertEvals(structs.MsgTypeTestSetup, index, []*structs.Evaluation{eval}))
+	marks := make(map[string]*structs.DesiredTransition)
+	evals := make(map[string]*structs.Evaluation)
+	for _, a := range allocs {
+		marks[a.ID] = &structs.DesiredTransition{Migrate: pointer.Of(true)}
+		eval := mock.Eval()
+		eval.Namespace, eval.JobID, eval.TriggeredBy = a.Namespace, a.JobID, structs.EvalTriggerNodeDrain
+		evals[a.JobID] = eval
+	}
+	must.NoError(t, store.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, index, marks, slices.Collect(maps.Values(evals))))
 }
 
 // TestDrainingJobWatcher_MaxParallel_Window drains both allocs of a group with
@@ -206,8 +214,7 @@ func TestDrainingJobWatcher_MaxParallel_Window(t *testing.T) {
 
 	// The drainer marks the alloc, the scheduler has not stopped it yet
 	first.DesiredTransition.Migrate = pointer.Of(true)
-	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 105, []*structs.Allocation{first}))
-	upsertMarkEval(t, store, 105, job)
+	markDrained(t, store, 105, drains.Allocs)
 	drains.Resp.Respond(105, nil)
 	probe.assertPassWithoutDrain(t, jobWatcher, 106)
 
@@ -297,10 +304,7 @@ func TestDrainingJobWatcher_DrainJobs(t *testing.T) {
 		a.DesiredTransition.Migrate = pointer.Of(true)
 		drainedAllocs[i] = a
 	}
-	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, index, drainedAllocs))
-	for _, job := range jobs {
-		upsertMarkEval(t, store, index, job)
-	}
+	markDrained(t, store, index, drainedAllocs)
 	drains.Resp.Respond(index, nil)
 	index++
 
@@ -375,7 +379,7 @@ func TestDrainingJobWatcher_DrainJobs(t *testing.T) {
 		a.DesiredTransition.Migrate = pointer.Of(true)
 		drainedAllocs[i] = a
 	}
-	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, index, drainedAllocs))
+	markDrained(t, store, index, drainedAllocs)
 	drains.Resp.Respond(index, nil)
 	index++
 
@@ -430,7 +434,7 @@ func TestDrainingJobWatcher_DrainJobs(t *testing.T) {
 		a.DesiredTransition.Migrate = pointer.Of(true)
 		drainedAllocs[i] = a
 	}
-	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, index, drainedAllocs))
+	markDrained(t, store, index, drainedAllocs)
 	drains.Resp.Respond(index, nil)
 	index++
 

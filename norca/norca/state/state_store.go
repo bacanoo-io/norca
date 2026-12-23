@@ -506,6 +506,17 @@ func (s *StateStore) UpsertPlanResults(msgType structs.MessageType, index uint64
 	// handle upgrade path
 	for _, alloc := range allocsToUpsert {
 		alloc.Canonicalize()
+
+		// (Norca) A plan has the marks for a migration or a new scheduling that
+		// the scheduler saw, and does not change them. An eviction can have
+		// written one since.
+		raw, err := txn.First("allocs", "id", alloc.ID)
+		if err != nil {
+			return fmt.Errorf("alloc lookup failed: %w", err)
+		}
+		if exist, ok := raw.(*structs.Allocation); ok {
+			alloc.DesiredTransition = exist.DesiredTransition
+		}
 	}
 
 	if err := s.upsertAllocsImpl(index, allocsToUpsert, txn); err != nil {

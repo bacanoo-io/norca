@@ -611,8 +611,6 @@ func TestMarkEvaluated(t *testing.T) {
 // snapshot and before its plan, which updates the allocation in place, is written.
 func TestEvict_DuringInPlaceUpdate(t *testing.T) {
 	ci.Parallel(t)
-	skipSR10(t, "SR10-011")
-
 	cl := newReviewCluster(t, reviewJob(3))
 	next := cl.current().Copy()
 	next.TaskGroups[0].Count = 4 // changes nothing in the tasks
