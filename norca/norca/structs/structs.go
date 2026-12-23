@@ -2936,13 +2936,16 @@ func (d *ResourceDevices) Equal(o *ResourceDevices) bool {
 	if len(*d) != len(*o) {
 		return false
 	}
-	left := slices.Clone(*o)
+	used := make([]bool, len(*o))
+next:
 	for _, e := range *d {
-		i := slices.IndexFunc(left, e.Equal)
-		if i < 0 {
-			return false
+		for i, other := range *o {
+			if !used[i] && e.Equal(other) {
+				used[i] = true
+				continue next
+			}
 		}
-		left = slices.Delete(left, i, i+1)
+		return false
 	}
 	return true
 }

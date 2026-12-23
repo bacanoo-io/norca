@@ -7,6 +7,7 @@ package scheduler
 import (
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"math/rand"
 	"time"
 
@@ -14,7 +15,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	log "github.com/hashicorp/go-hclog"
 	memdb "github.com/hashicorp/go-memdb"
-	"golang.org/x/exp/maps"
 	"golang.org/x/exp/slices"
 )
 
