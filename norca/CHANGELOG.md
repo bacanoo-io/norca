@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: A new version of a job whose work the last nodes did not help gets one node first, and more when that one takes an allocation. It got all the nodes again with each version, for example while the driver of the nodes was broken.
+
 * autoscaler: The use of a node group is right while a node joins or goes. It was the mean number of nodes times the mean of their use, which is too much then. With `reserve_datacenter_loss` another group of the pool got a node for this, and with `scale_down` the groups went down and up for hours.
 
 * scheduler: A group without `spread`, `affinity` or preferred rules scores as few nodes as it does alone when it is placed after a group that has one. Before, it scored at least 100, which is slower.

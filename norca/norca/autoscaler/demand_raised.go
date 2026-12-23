@@ -34,8 +34,8 @@ import (
 //   - the scheduler places an allocation of the task group on the group after all,
 //   - the maximum of the group or of its pool is raised.
 //
-// After the last three, and in each further group that is tried once one was given up,
-// one node is added first, and more when it takes an allocation. So work that fits
+// Then, and in each further group that is tried once one was given up, one node is added
+// first, and more when it takes an allocation. So work that fits
 // nowhere costs one node for each further group, not all that it would need.
 //
 // The records are kept in status.raisedFor of the node group, so a new leader goes on
@@ -224,8 +224,14 @@ func (d *demandRun) tried(item *demandItem) *demandGroup {
 			continue
 		}
 		if rec.jobIndex != item.JobIndex {
-			delete(byGroup, g.name)
-			continue
+			if !rec.wasNoHelp() {
+				delete(byGroup, g.name)
+				continue
+			}
+			// The nodes that did not help are still there, and most changes of a job
+			// have nothing to do with it.
+			rec.jobIndex = item.JobIndex
+			d.startAgain(rec)
 		}
 		if d.now.Sub(rec.seen) >= stuckAfter {
 			rec.blocked, rec.waiting = d.now, time.Time{}
@@ -236,6 +242,20 @@ func (d *demandRun) tried(item *demandItem) *demandGroup {
 		}
 	}
 	return waiting
+}
+
+// wasNoHelp reports whether no node of the last raise took any of the work.
+func (rec *raisedRecord) wasNoHelp() bool {
+	return rec.isTrial || rec.isStuck || rec.hasJoined && !rec.isPlaced
+}
+
+// startAgain forgets what became of the nodes, as something else is tried now: with one
+// node when the last ones did not help.
+func (d *demandRun) startAgain(rec *raisedRecord) {
+	rec.isTrial = rec.wasNoHelp()
+	rec.isStuck, rec.vain, rec.index = false, 0, d.index
+	rec.isPlaced, rec.hasJoined, rec.idle = false, false, idleNone
+	rec.waiting, rec.joinedAt, rec.blocked = time.Time{}, time.Time{}, d.now
 }
 
 // stillBlocked notes that the work is blocked in this look, for which no node is asked
@@ -254,10 +274,7 @@ func (d *demandRun) judge(g *demandGroup, rec *raisedRecord, isIneligible bool) 
 	if rec.template != g.template {
 		// What the nodes of the earlier template did says nothing of the next ones.
 		if isKnown := rec.template != ""; isKnown {
-			rec.isTrial = rec.isTrial || rec.isStuck || rec.hasJoined && !rec.isPlaced
-			rec.isStuck, rec.vain, rec.index = false, 0, d.index
-			rec.isPlaced, rec.hasJoined, rec.idle = false, false, idleNone
-			rec.waiting, rec.joinedAt, rec.blocked = time.Time{}, time.Time{}, d.now
+			d.startAgain(rec)
 		}
 		rec.template = g.template
 	}
