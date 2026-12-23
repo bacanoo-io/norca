@@ -90,6 +90,16 @@ func (w *waitServer) sleepsOn(write func()) {
 	must.True(w.t, before[0] == after[0], must.Sprint("the evaluation was woken"))
 }
 
+// whileOff makes the change while no tracker is on, as around a change of the leader,
+// and restores the evaluations.
+func (w *waitServer) whileOff(change func()) {
+	w.t.Helper()
+	w.s.blockedEvals.SetEnabled(false)
+	change()
+	w.s.blockedEvals.SetEnabled(true)
+	must.NoError(w.t, w.s.restoreEvals())
+}
+
 func (w *waitServer) placed(job *structs.Job) {
 	w.t.Helper()
 	must.Wait(w.t, wait.InitialSuccess(
@@ -163,13 +173,12 @@ func TestBlockedEvals_VolumeReleasedBeforeRestore(t *testing.T) {
 		w := newWaitServer(t)
 		waiting, claim := w.volumeWaiter()
 
-		w.s.blockedEvals.SetEnabled(false)
-		if released {
-			claim.State = structs.CSIVolumeClaimStateReadyToFree
-			w.apply(structs.CSIVolumeClaimRequestType, &claim)
-		}
-		w.s.blockedEvals.SetEnabled(true)
-		must.NoError(t, w.s.restoreEvals())
+		w.whileOff(func() {
+			if released {
+				claim.State = structs.CSIVolumeClaimStateReadyToFree
+				w.apply(structs.CSIVolumeClaimRequestType, &claim)
+			}
+		})
 		if released {
 			w.placed(waiting)
 		} else {

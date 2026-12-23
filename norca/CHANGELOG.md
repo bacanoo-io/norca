@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A job that waits for a neighbour by a `colocate` or `separate` rule, for preemption to be turned on, or for the end of memory oversubscription is placed also when that happens around a change of the leader or while the evaluation broker is paused. Before, it waited until something else changed.
+
 * scheduler: While a new version of a job with a lower count waits for its approval, an allocation whose client is disconnected is replaced with the version that runs, as a failed or lost one is. Before, the running version was one allocation short until the approval or until the client was back.
 
 * scheduler: An allocation of a `system` or `sysbatch` job whose client is disconnected is marked lost when `max_client_disconnect` of its group is over. Before, it stayed `unknown` until something else evaluated the job, or until the node was marked down, which waits for the longest `max_client_disconnect` on the node.

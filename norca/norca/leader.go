@@ -570,6 +570,7 @@ func (s *Server) restoreEvals() error {
 	if err != nil {
 		return fmt.Errorf("failed to get evaluations: %v", err)
 	}
+	missed := newMissedWaits(s.fsm.State(), s.blockedEvals)
 
 	for {
 		raw := iter.Next()
@@ -581,7 +582,9 @@ func (s *Server) restoreEvals() error {
 		if eval.ShouldEnqueue() {
 			s.evalBroker.Enqueue(eval)
 		} else if eval.ShouldBlock() {
-			s.noteVolumeChanges(eval)
+			if err := missed.note(eval); err != nil {
+				s.logger.Error("restoring what a blocked evaluation waits for failed", "eval_id", eval.ID, "error", err)
+			}
 			// The tracker does not know which nodes changed before it was
 			// on, so any change of a class has to wake the eval
 			if len(eval.DeviceShortClasses) > 0 {

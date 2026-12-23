@@ -22,9 +22,20 @@ import (
 // blockedWait names something that an evaluation can wait for.
 type blockedWait struct{ kind, scope, name string }
 
+// The kinds of a blockedWait. Each needs a way to find out in missedWaits.lastChange
+// when it happened last.
+const (
+	blockedWaitMemoryMax    = "memory_max"
+	blockedWaitVolume       = "volume"
+	blockedWaitPreemption   = "preemption"
+	blockedWaitColocate     = "colocate"
+	blockedWaitSeparate     = "separate"
+	blockedWaitSeparateRule = "separate rule"
+)
+
 // memoryMaxWait is waited for by work whose memory_max does not fit into its
 // quota: without memory oversubscription only its memory counts.
-var memoryMaxWait = blockedWait{kind: "memory_max"}
+var memoryMaxWait = blockedWait{kind: blockedWaitMemoryMax}
 
 // volumeWait is waited for by work that asks for a CSI volume whose claims do
 // not let it in.
@@ -32,24 +43,22 @@ func volumeWait(namespace, volumeID string) blockedWait {
 	return blockedWait{blockedWaitVolume, namespace, volumeID}
 }
 
-const blockedWaitVolume = "volume"
-
 // preemptionWait is waited for by work of the job type that found no room on
 // the nodes: preemption can make it.
 func preemptionWait(jobType string) blockedWait {
-	return blockedWait{kind: "preemption", name: jobType}
+	return blockedWait{kind: blockedWaitPreemption, name: jobType}
 }
 
 // colocateWait is waited for by work with a required colocate rule on
 // allocations of the namespace.
 func colocateWait(namespace string) blockedWait {
-	return blockedWait{kind: "colocate", scope: namespace}
+	return blockedWait{kind: blockedWaitColocate, scope: namespace}
 }
 
 // separateWait is waited for by work with a required separate rule on allocations
 // of the namespace.
 func separateWait(namespace string) blockedWait {
-	return blockedWait{kind: "separate", scope: namespace}
+	return blockedWait{kind: blockedWaitSeparate, scope: namespace}
 }
 
 // separateRuleWait is the selector of the rule of a separateWait. UnblockSeparated wakes
@@ -57,8 +66,6 @@ func separateWait(namespace string) blockedWait {
 func separateRuleWait(namespace, selector string) blockedWait {
 	return blockedWait{blockedWaitSeparateRule, namespace, selector}
 }
-
-const blockedWaitSeparateRule = "separate rule"
 
 // volumeClaimReasons are the reasons the scheduler records for a node when the
 // claims of a CSI volume are in the way.
@@ -246,27 +253,6 @@ func (n *nomadFSM) claimVolume(index uint64, req *structs.CSIVolumeClaimRequest)
 	return nil
 }
 
-// noteVolumeChanges tells the tracker when the volumes that a restored evaluation
-// waits for changed last. It does not know what happened before it was on, so a
-// claim that was released around a change of the leader would wake nobody. An
-// evaluation that is older than the change is tried once more when it blocks, also
-// when the change was no release.
-func (s *Server) noteVolumeChanges(eval *structs.Evaluation) {
-	for _, wait := range blockedWaits(eval) {
-		if wait.kind != blockedWaitVolume {
-			continue
-		}
-		vol, err := s.fsm.State().CSIVolumeByID(nil, wait.scope, wait.name)
-		if err != nil {
-			s.logger.Error("looking up the volume of a blocked evaluation failed", "volume_id", wait.name, "eval_id", eval.ID, "error", err)
-			continue
-		}
-		if vol != nil {
-			s.blockedEvals.noteWait(wait, vol.ModifyIndex)
-		}
-	}
-}
-
 // memoryOversubscriptionEnds reports whether one of the node pools gives its
 // allocations no memory_max any more once it is written.
 func (n *nomadFSM) memoryOversubscriptionEnds(pools []*structs.NodePool) bool {
@@ -296,22 +282,28 @@ func schedulerConfigWaits(before, after *structs.SchedulerConfiguration) []block
 		return nil
 	}
 	var out []blockedWait
-	was, is := before.PreemptionConfig, after.PreemptionConfig
-	for _, preemption := range []struct {
-		jobType string
-		was, is bool
-	}{
-		{structs.JobTypeService, was.ServiceSchedulerEnabled, is.ServiceSchedulerEnabled},
-		{structs.JobTypeBatch, was.BatchSchedulerEnabled, is.BatchSchedulerEnabled},
-		{structs.JobTypeSystem, was.SystemSchedulerEnabled, is.SystemSchedulerEnabled},
-		{structs.JobTypeSysBatch, was.SysBatchSchedulerEnabled, is.SysBatchSchedulerEnabled},
-	} {
-		if !preemption.was && preemption.is {
-			out = append(out, preemptionWait(preemption.jobType))
+	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeBatch, structs.JobTypeSystem, structs.JobTypeSysBatch} {
+		if !preemptionEnabled(before, jobType) && preemptionEnabled(after, jobType) {
+			out = append(out, preemptionWait(jobType))
 		}
 	}
 	if before.MemoryOversubscriptionEnabled && !after.MemoryOversubscriptionEnabled {
 		out = append(out, memoryMaxWait)
 	}
 	return out
+}
+
+// preemptionEnabled reports whether jobs of the type may preempt others.
+func preemptionEnabled(config *structs.SchedulerConfiguration, jobType string) bool {
+	switch jobType {
+	case structs.JobTypeService:
+		return config.PreemptionConfig.ServiceSchedulerEnabled
+	case structs.JobTypeBatch:
+		return config.PreemptionConfig.BatchSchedulerEnabled
+	case structs.JobTypeSystem:
+		return config.PreemptionConfig.SystemSchedulerEnabled
+	case structs.JobTypeSysBatch:
+		return config.PreemptionConfig.SysBatchSchedulerEnabled
+	}
+	return false
 }
