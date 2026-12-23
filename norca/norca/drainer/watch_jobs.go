@@ -374,11 +374,11 @@ func handleJob(snap *state.StateSnapshot, job *structs.Job, allocs []*structs.Al
 	}
 
 	r := newJobResult()
-	batch := job.Type == structs.JobTypeBatch
+	batch := job.Type == structs.JobTypeBatch || job.Type == structs.JobTypeSysBatch
 	taskGroups := make(map[string]*structs.TaskGroup, len(job.TaskGroups))
 	for _, tg := range job.TaskGroups {
 		// Only capture the groups that have a migrate strategy or we are just
-		// watching batch
+		// watching batch (and sysbatch, Norca)
 		if tg.Migrate != nil || batch {
 			taskGroups[tg.Name] = tg
 		}

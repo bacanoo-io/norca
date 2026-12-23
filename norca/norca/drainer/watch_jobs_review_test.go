@@ -485,21 +485,16 @@ func TestDrain_DeadlinePassesBudget(t *testing.T) {
 // itself. The drain then has to end too, as with a batch job.
 func TestDrain_Sysbatch(t *testing.T) {
 	ci.Parallel(t)
-	for _, c := range []struct {
-		typ, finding string
-	}{{structs.JobTypeBatch, ""}, {structs.JobTypeSysBatch, "SR10-009"}} {
-		t.Run(c.typ, func(t *testing.T) {
-			if c.finding != "" {
-				skipSR10(t, c.finding)
-			}
+	for _, typ := range []string{structs.JobTypeBatch, structs.JobTypeSysBatch} {
+		t.Run(typ, func(t *testing.T) {
 			h := scheduler.NewHarness(t)
 			node := mock.Node()
 			must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
 			job := mock.BatchJob()
-			if c.typ == structs.JobTypeSysBatch {
+			if typ == structs.JobTypeSysBatch {
 				job = mock.SystemBatchJob()
 			}
-			must.Eq(t, c.typ, job.Type)
+			must.Eq(t, typ, job.Type)
 			must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
 			a := mock.Alloc()
 			a.Job, a.JobID, a.NodeID, a.TaskGroup = job, job.ID, node.ID, job.TaskGroups[0].Name

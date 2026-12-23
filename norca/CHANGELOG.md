@@ -772,6 +772,8 @@ BUG FIXES:
 
 * drain: A node drain no longer waits for ever for an allocation that is marked to migrate and whose evaluation was deleted. The drainer creates a new evaluation of the job, at most one each 30 seconds while nothing else changes.
 
+* drain: The drain of a node ends when its last `sysbatch` allocation has ended. It waited for the deadline of the drain before, or for ever without one.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
