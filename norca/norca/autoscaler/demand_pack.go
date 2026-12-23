@@ -136,7 +136,10 @@ func largestNode(groups []*demandGroup) nodeMeasure {
 	var n nodeMeasure
 	for _, g := range groups {
 		if g.sizeKnown {
-			n.CPU, n.Memory, n.Disk = max(n.CPU, g.room.CPU), max(n.Memory, g.room.Memory), max(n.Disk, g.room.Disk)
+			n.CPU, n.Memory = max(n.CPU, g.room.CPU), max(n.Memory, g.room.Memory)
+			if g.size.isDiskKnown() {
+				n.Disk = max(n.Disk, g.room.Disk)
+			}
 			n.coreMHz = max(n.coreMHz, g.coreMHz)
 		}
 	}
@@ -238,8 +241,8 @@ func (p *packing) candidates(item *demandItem) []*demandGroup {
 		if !g.sized(restricted).fits(g.room) {
 			rejected = append(rejected, g.name+": allocation too large for a node")
 			blocked["toolarge/"+g.name+"/"+item.Namespace+"/"+item.Job+"/"+item.Group] = fmt.Sprintf(
-				"an allocation of %.0f MHz, %.0f MB memory, %.0f MB disk does not fit an empty node of %s (%.0f MHz, %.0f MB, %.0f MB%s)",
-				item.CPU, item.Memory, item.Disk, g.name, g.room.CPU, g.room.Memory, g.room.Disk, g.besideSystem())
+				"an allocation of %.0f MHz, %.0f MB memory, %.0f MB disk does not fit an empty node of %s (%.0f MHz, %.0f MB, %s%s)",
+				item.CPU, item.Memory, item.Disk, g.name, g.room.CPU, g.room.Memory, g.room.diskText(), g.besideSystem())
 			continue
 		}
 		candidates = append(candidates, g)

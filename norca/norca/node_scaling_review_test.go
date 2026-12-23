@@ -561,7 +561,6 @@ func TestFleet_SystemJobTakesTheRoom(t *testing.T) {
 // TestFleet_DiskIsNotReported: the disk of a node is optional in the status of a group
 // and in its spec. The work asks for 3000 MHz, and 1 of 2 allocations waits.
 func TestFleet_DiskIsNotReported(t *testing.T) {
-	skipSR9(t, "SR9-012")
 	f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), start: 1, max: 20, noDisk: true}},
 		[]simtest.JobSpec{fleetJob("web", 2, 3000, 500, nil)}, 20)
 	t.Logf("scales %v, reasons %q", f.scales(), f.reasons)

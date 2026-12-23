@@ -437,7 +437,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		// The size of a node: what the operator reports, or what the spec
 		// says by hand, less the reserved resources.
 		if alloc := asMap(status["allocatable"]); asInt(alloc["cpu"]) > 0 && asInt(alloc["memory"]) > 0 {
-			g.size = NodeSize{CPU: float64(asInt(alloc["cpu"])), Memory: float64(asInt(alloc["memory"])), Disk: float64(asInt(alloc["disk"]))}
+			g.size = NodeSize{CPU: float64(asInt(alloc["cpu"])), Memory: float64(asInt(alloc["memory"])), Disk: diskOf(alloc["disk"], 0)}
 			g.sizeKnown = true
 		} else if node := asMap(spec["node"]); node != nil {
 			if capc := asMap(node["capacity"]); asInt(capc["cpu"]) > 0 && asInt(capc["memory"]) > 0 {
@@ -445,11 +445,12 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 				g.size = NodeSize{
 					CPU:    float64(asInt(capc["cpu"]) - asInt(res["cpu"])),
 					Memory: float64(asInt(capc["memory"]) - asInt(res["memory"])),
-					Disk:   float64(asInt(capc["disk"]) - asInt(res["disk"])),
+					Disk:   diskOf(capc["disk"], asInt(res["disk"])),
 				}
 				g.sizeKnown = g.size.CPU > 0 && g.size.Memory > 0
 			}
 		}
+		r.warnDiskUnknown(g)
 		g.headNodes = asInt(spec["headroom_nodes"])
 		if v, ok := spec["headroom_percent"].(float64); ok {
 			g.headPercent = v

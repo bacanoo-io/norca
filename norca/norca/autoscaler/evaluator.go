@@ -128,7 +128,10 @@ type runner struct {
 	// badWindows is the error last logged for the windows of a group, so
 	// that a window that cannot be read is logged once, not every look.
 	badWindows map[string]string
-	readySeen  map[string]int64
+
+	// diskUnknown are the node groups that do not say how much disk a node has.
+	diskUnknown map[string]bool
+	readySeen   map[string]int64
 	// unreadySince is when a node group was first seen with fewer than
 	// half of its nodes ready, by group (nodegroup_health.go).
 	unreadySince map[string]time.Time
@@ -195,6 +198,7 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 		toldImmovable: map[string]string{},
 		told:          map[string]string{},
 		badWindows:    map[string]string{},
+		diskUnknown:   map[string]bool{},
 		readySeen:     map[string]int64{},
 
 		unreadySince: map[string]time.Time{},
