@@ -4,6 +4,7 @@
 package simtest
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -100,9 +101,10 @@ func TestShrink_OfFinding(t *testing.T) {
 	r := NewRunner(t, cfg, func() Applier { return commit{} })
 
 	shows := OfFinding("two nodes")
+	scales := func(e Event) bool { return e.Kind == JobScale } // a job without allocations may need it
 	var sc Scenario
 	for seed := uint64(0); ; seed++ {
-		if sc = Generate(seed, cfg); shows(r.Run(sc)) && len(sc.Events) > 15 {
+		if sc = Generate(seed, cfg); shows(r.Run(sc)) && len(sc.Events) > 15 && !slices.ContainsFunc(sc.Events, scales) {
 			break
 		}
 	}
