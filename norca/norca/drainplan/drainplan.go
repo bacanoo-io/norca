@@ -30,6 +30,10 @@ import (
 // deadlineNodes is after how many nodes the time is looked at.
 const deadlineNodes = 128
 
+// roomReasons are the reasons of the scheduler for a node without the room. Other reasons,
+// a distinct_property say, can end when an allocation moves away.
+var roomReasons = []string{"cpu", "memory", "disk"}
+
 // Planner looks for the places on one snapshot of the state.
 type Planner struct {
 	logger hclog.Logger
@@ -107,13 +111,13 @@ func (p *Planner) Check(nodeID string, allocs []*structs.Allocation, limits Limi
 	// The largest first, as in the packing: the small ones fit in what is left.
 	allocs = slices.Clone(allocs)
 	sortBySize(allocs)
-	refused := map[groupKey]Stuck{}
+	found := searches{refused: map[groupKey]Stuck{}, full: map[groupKey]map[int]string{}}
 	for _, alloc := range p.going {
 		if alloc.NodeID == nodeID {
 			continue
 		}
 		// One without a place takes none away, and holds its own node only.
-		_, isOver, err := p.place(sim, nodeID, alloc, refused, limits)
+		_, isOver, err := p.place(sim, nodeID, alloc, found, limits)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -126,7 +130,7 @@ func (p *Planner) Check(nodeID string, allocs []*structs.Allocation, limits Limi
 		if limits.Stuck > 0 && len(stuck) == limits.Stuck {
 			return stuck, len(allocs) - i, nil
 		}
-		s, isOver, err := p.place(sim, nodeID, alloc, refused, limits)
+		s, isOver, err := p.place(sim, nodeID, alloc, found, limits)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -140,17 +144,23 @@ func (p *Planner) Check(nodeID string, allocs []*structs.Allocation, limits Limi
 	return stuck, 0, nil
 }
 
+// searches is what the searches for a place in one simulation found out. It only fills
+// the nodes, so the next allocation of a group need not try again what failed.
+type searches struct {
+	refused map[groupKey]Stuck          // the groups that no node takes
+	full    map[groupKey]map[int]string // by group, the nodes without the room, with the reason
+}
+
 // place moves the allocation to another node than nodeID in the simulation, or returns
 // why it has no place. It reports whether the time was over before that was known.
-// Groups that found none are kept in refused.
-func (p *Planner) place(sim *scheduler.PlacementSim, nodeID string, alloc *structs.Allocation, refused map[groupKey]Stuck,
+func (p *Planner) place(sim *scheduler.PlacementSim, nodeID string, alloc *structs.Allocation, found searches,
 	limits Limits) (*Stuck, bool, error) {
 
 	if limits.isOver() {
 		return nil, true, nil
 	}
 	key, isAlike := keyOf(alloc)
-	if s, ok := refused[key]; ok && isAlike {
+	if s, ok := found.refused[key]; ok && isAlike {
 		s.Alloc = alloc
 		return &s, false, nil
 	}
@@ -164,7 +174,16 @@ func (p *Planner) place(sim *scheduler.PlacementSim, nodeID string, alloc *struc
 		return nil, false, fmt.Errorf("checking allocation %s: %w", alloc.ID, err)
 	}
 	refusals := map[string]int{}
+	full := found.full[key]
+	if full == nil && isAlike {
+		full = map[int]string{}
+		found.full[key] = full
+	}
 	for n, node := range p.nodes {
+		if reason, ok := full[n]; ok && isAlike {
+			refusals[reason]++
+			continue
+		}
 		if n%deadlineNodes == deadlineNodes-1 && limits.isOver() {
 			return nil, true, nil
 		}
@@ -177,11 +196,14 @@ func (p *Planner) place(sim *scheduler.PlacementSim, nodeID string, alloc *struc
 			return nil, false, nil
 		}
 		refusals[place.Reason]++
+		if isAlike && slices.Contains(roomReasons, place.Reason) {
+			full[n] = place.Reason
+		}
 	}
 	s := Stuck{Alloc: alloc, Kind: structs.DrainPlanNoPlace}
 	s.Reason, s.Nodes = mostOf(refusals)
 	if isAlike {
-		refused[key] = s
+		found.refused[key] = s
 	}
 	return &s, false, nil
 }

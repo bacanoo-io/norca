@@ -223,7 +223,7 @@ func BenchmarkPlanner_Check(b *testing.B) {
 		name       string
 		jobs, each int
 		setup      func(*structs.Job)
-		draining   int // nodes that drain already, with 21 allocations each
+		draining   int // nodes that drain already, with 20 allocations each
 	}{
 		{"10 allocations with a place", 10, 1, nil, 0},
 		{"300 allocations with a place", 300, 1, nil, 0},
@@ -238,8 +238,10 @@ func BenchmarkPlanner_Check(b *testing.B) {
 			for n := range all {
 				all[n] = n
 			}
-			for i := range 20 {
-				c.run(fmt.Sprintf("base-%d", i), "service", 100, 1, nil, all[1:]...)
+			for i := range 20 { // jobs of 100 allocations, 20 on each node
+				for first := 1; first < nodes; first += 100 {
+					c.run(fmt.Sprintf("base-%d-%d", i, first), "service", 100, 1, nil, all[first:min(first+100, nodes)]...)
+				}
 			}
 			for i := range bb.jobs {
 				c.run(fmt.Sprintf("job-%d", i), "service", 20, bb.each, bb.setup, 0)
