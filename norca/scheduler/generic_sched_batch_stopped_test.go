@@ -280,8 +280,8 @@ func TestBatchSched_StoppedRunsAgain(t *testing.T) {
 }
 
 // web[1] is drained and replaced at once, but it had finished its work before the stop
-// reached it. The replacement has its place and does the work once more; nothing else is
-// stopped or left out for it, and the work of web[1] counts once.
+// reached it. The work of web[1] counts once, and its replacement stops, unless it did the
+// work too. Nothing else is stopped or left out for it.
 func TestBatchSched_StoppedAfterItsEnd(t *testing.T) {
 	ci.Parallel(t)
 	for _, tc := range []struct {
@@ -291,8 +291,8 @@ func TestBatchSched_StoppedAfterItsEnd(t *testing.T) {
 		runs         []int
 		keepsRunning bool // web[0]
 	}{
-		{name: "web[0] runs", runs: []int{0, 1}, keepsRunning: true},
-		{name: "web[0] fails", web0: structs.AllocClientStatusFailed, runs: []int{0, 1}},
+		{name: "web[0] runs", runs: []int{0}, keepsRunning: true},
+		{name: "web[0] fails", web0: structs.AllocClientStatusFailed, runs: []int{0}},
 		{name: "both finished, web[0] runs", replacement: true, runs: []int{0}, keepsRunning: true},
 		{name: "both finished, web[0] fails", web0: structs.AllocClientStatusFailed, replacement: true, runs: []int{0}},
 	} {

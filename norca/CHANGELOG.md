@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: The work of an instance of a batch job is done when any allocation of that index did it in the current version of the job, also when that allocation was preempted, drained or lost in the moment its task ended. A replacement that was placed already is stopped. Before, both counted, and an allocation of another index could be stopped for them and never be placed again, so its work was lost.
+
 * autoscaler: An allocation of a batch job that finished and was preempted before the servers knew counts for the group when a quota limits a scale up. Before, the count was capped lower than the quota allows, by one for each such allocation.
 
 * client: A task that was being killed when the client restarted is reported as killed, also when it exits with code 0, and is not started again. Before, a batch allocation that was stopped during a restart of the client counted as finished, and its work was lost.

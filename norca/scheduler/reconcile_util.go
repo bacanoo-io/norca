@@ -285,8 +285,7 @@ func (a allocSet) surplusOrder(count int) []*structs.Allocation {
 // stopping, and that no other one replaced, since no node had room (Norca). It is by
 // name, as only the newest one of a name can miss its replacement: that of the newest
 // version, since a promoted canary may be older than the one of the version before that
-// it replaces. One of a batch job that did its work before it was preempted needs none.
-// Canaries are left out: they are placed anew as canaries. So is a replacement that
+// it replaces. Canaries are left out: they are placed anew as canaries. So is a replacement that
 // was stopped because the allocation that it replaced came back.
 func (a allocSet) filterByUnplaced(job *structs.Job, stopping allocSet) map[string]*structs.Allocation {
 	unplaced := make(map[string]*structs.Allocation)
@@ -309,7 +308,7 @@ func (a allocSet) filterByUnplaced(job *structs.Job, stopping allocSet) map[stri
 			return false
 		}
 		if alloc.DesiredStatus == structs.AllocDesiredStatusEvict {
-			return job.Type == structs.JobTypeBatch && alloc.RanSuccessfully()
+			return false
 		}
 		return !alloc.ServerTerminalStatus() ||
 			!slices.Contains([]string{allocLost, allocMigrating, allocRescheduled}, alloc.DesiredDescription)
@@ -340,35 +339,6 @@ func (a allocSet) filterByFailedUnreplaced() allocSet {
 		}
 	}
 	return failed
-}
-
-// filterByFinishedAway returns the allocations of a batch job that were replaced while
-// their client was disconnected, or as lost, and that did their work all the same, and
-// those that were placed for them and are not stopped yet (Norca). When one of these did
-// the work too, it has the place, and nothing is returned for it.
-func (a allocSet) filterByFinishedAway() (finished, again allocSet) {
-	finished, again = make(allocSet), make(allocSet)
-	for id, alloc := range a {
-		away := !alloc.ServerTerminalStatus() && alloc.NeedsToReconnect()
-		lost := alloc.DesiredStatus == structs.AllocDesiredStatusStop && alloc.DesiredDescription == allocLost
-		if alloc.ClientStatus != structs.AllocClientStatusComplete || alloc.NextAllocation == "" ||
-			!away && !lost || !alloc.RanSuccessfully() {
-			continue
-		}
-		chain := replacementChain(alloc, a)
-		if slices.ContainsFunc(chain, func(next *structs.Allocation) bool {
-			return next.ClientStatus == structs.AllocClientStatusComplete && next.RanSuccessfully()
-		}) {
-			continue
-		}
-		finished[id] = alloc
-		for _, next := range chain {
-			if !next.ServerTerminalStatus() {
-				again[next.ID] = next
-			}
-		}
-	}
-	return finished, again
 }
 
 // filterByMoving returns the allocations of the set that are to migrate, that did not
@@ -558,10 +528,8 @@ func (a allocSet) filterByTainted(taintedNodes map[string]*structs.Node, serverS
 			// Allocs the servers stopped, if supportsDisconnectedClient and
 			// not reconnect, are probably stopped replacements and should be
 			// ignored. (Norca) One that ended by itself is not: it failed and
-			// is rescheduled, or did the work of its batch job, also when the
-			// servers stopped it at that moment.
-			if supportsDisconnectedClients && alloc.ServerTerminalStatus() &&
-				(alloc.Job.Type != structs.JobTypeBatch || alloc.DesiredDescription == allocReconnected || !alloc.RanSuccessfully()) {
+			// is rescheduled.
+			if supportsDisconnectedClients && alloc.ServerTerminalStatus() {
 				ignore[alloc.ID] = alloc
 				continue
 			}
@@ -687,10 +655,27 @@ func (a allocSet) filterByRescheduleable(all allocSet, isBatch, isDisconnecting 
 	return untainted, rescheduleNow, rescheduleLater
 }
 
-// shouldFilter returns whether the alloc should be ignored or considered untainted
-// (structs.Allocation.KeepsPlace).
+// shouldFilter returns whether the alloc should be ignored or considered untainted.
+//
+// Ignored allocs are filtered out.
+// Untainted allocs count against the desired total.
+//
+// If desired state is stop or evict - ignore. The work of a batch job that is done is
+// settled before (settleBatch).
+//
+// Filtering logic for batch jobs:
+// If client status is not failed - untainted
+//
+// Filtering logic for service jobs:
+// If client status is complete/lost - ignore
 func shouldFilter(alloc *structs.Allocation, isBatch bool) (untainted, ignore bool) {
-	return alloc.KeepsPlace(isBatch)
+	if alloc.ServerTerminalStatus() {
+		return false, true
+	}
+	if isBatch {
+		return alloc.ClientStatus != structs.AllocClientStatusFailed, false
+	}
+	return false, alloc.ClientStatus == structs.AllocClientStatusComplete || alloc.ClientStatus == structs.AllocClientStatusLost
 }
 
 // failedAfterHealthy returns whether the allocation failed after its deployment had

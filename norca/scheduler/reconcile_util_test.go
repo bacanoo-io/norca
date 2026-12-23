@@ -857,8 +857,8 @@ func TestReconcile_shouldFilter(t *testing.T) {
 			failed:        false,
 			desiredStatus: structs.AllocDesiredStatusStop,
 			clientStatus:  structs.AllocClientStatusRunning,
-			untainted:     true,
-			ignore:        false,
+			untainted:     false,
+			ignore:        true,
 		},
 		{
 			description:   "batch stopped failed",
@@ -892,8 +892,8 @@ func TestReconcile_shouldFilter(t *testing.T) {
 			batch:         true,
 			desiredStatus: structs.AllocDesiredStatusEvict,
 			clientStatus:  structs.AllocClientStatusComplete,
-			untainted:     true,
-			ignore:        false,
+			untainted:     false,
+			ignore:        true,
 		},
 		{
 			description:   "batch failed",

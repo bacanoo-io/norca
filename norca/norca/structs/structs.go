@@ -11776,25 +11776,45 @@ func (a *Allocation) RanSuccessfully() bool {
 	return ended
 }
 
-// KeepsPlace returns whether the allocation, which no other one replaced, counts for the
-// desired count of its group, or is out of the count, so that another one is placed for it
-// (Norca). When it returns neither, the state of the client and the reschedule block
-// decide. The scheduler and the quota ceiling of the autoscaler share the rule.
+// DidWork returns whether the allocation did the work of its name for the batch job (Norca):
+// it ran successfully, in the version of the job. A new version does the work again. Why
+// the allocation was stopped does not matter.
+func (a *Allocation) DidWork(job *Job) bool {
+	return job != nil && job.Type == JobTypeBatch && a.Job != nil &&
+		a.Job.Version >= job.Version && a.Job.CreateIndex >= job.CreateIndex &&
+		a.ClientStatus == AllocClientStatusComplete && a.RanSuccessfully()
+}
+
+// SettleBatch sorts out the work that is done in a group of the batch job (Norca). allocs
+// holds the allocations of the group. The work of a name is done when an allocation with the
+// name did it, whatever happened to that allocation before the servers knew: also when it
+// was stopped, preempted, lost or replaced. Each index is a piece of work of its own.
 //
-// Of a batch job, an allocation that did its work keeps its place, also when it was
-// stopped or preempted afterwards. One that was stopped or preempted before is out. One
-// that failed may be rescheduled, and any other one keeps its place.
-//
-// Of a service job, an allocation that is stopped, preempted, complete or lost is out.
-func (a *Allocation) KeepsPlace(batch bool) (keeps, out bool) {
-	if a.ServerTerminalStatus() {
-		done := batch && a.RanSuccessfully()
-		return done, !done
+// done has one allocation for each such name, the oldest that did the work, which has the
+// place of the name for good. double has the others with these names: they have no place,
+// and are not needed. No allocation with another name is in either.
+func SettleBatch(job *Job, allocs map[string]*Allocation) (done, double map[string]*Allocation) {
+	done, double = make(map[string]*Allocation), make(map[string]*Allocation)
+	names := make(map[string]*Allocation)
+	for _, a := range allocs {
+		if !a.DidWork(job) {
+			continue
+		}
+		if best := names[a.Name]; best == nil || a.CreateIndex < best.CreateIndex ||
+			a.CreateIndex == best.CreateIndex && a.ID < best.ID {
+			names[a.Name] = a
+		}
 	}
-	if batch {
-		return a.ClientStatus != AllocClientStatusFailed, false
+	for id, a := range allocs {
+		switch best := names[a.Name]; {
+		case best == nil:
+		case best.ID == a.ID:
+			done[id] = a
+		default:
+			double[id] = a
+		}
 	}
-	return false, a.ClientStatus == AllocClientStatusComplete || a.ClientStatus == AllocClientStatusLost
+	return done, double
 }
 
 // ShouldMigrate returns if the allocation needs data migration

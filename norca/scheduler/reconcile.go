@@ -484,6 +484,17 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 		all = all.difference(before)
 	}
 
+	// (Norca) From here on, all has only names whose work is not done.
+	var done allocSet
+	if a.batch {
+		done, all = a.settleBatch(all, desiredChanges)
+		names := done.nameSet()
+		maps.DeleteFunc(stopping, func(_ string, alloc *structs.Allocation) bool {
+			_, settled := names[alloc.Name]
+			return settled
+		})
+	}
+
 	// Filter allocations that do not need to be considered because they are
 	// from an older job version and are terminal.
 	all, ignore := a.filterOldTerminalAllocs(all)
@@ -510,23 +521,8 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// (Norca) Those that failed while their client was away are stopped below.
 	failedAway := reconnecting.filterByClientStatus(structs.AllocClientStatusFailed)
 
-	// (Norca) What did the work of a batch job while its client was away is done: its
-	// replacement would do it once more.
-	if a.batch {
-		finished, again := all.filterByFinishedAway()
-		a.markStop(again, "", allocReconnected)
-		desiredChanges.Stop += uint64(len(again))
-		untainted = untainted.difference(again).union(finished)
-		migrate = migrate.difference(again)
-		lost = lost.difference(again)
-		disconnecting = disconnecting.difference(again)
-		reconnecting = reconnecting.difference(again)
-		rescheduleNow = rescheduleNow.difference(again)
-		rescheduleLater = slices.DeleteFunc(rescheduleLater, func(later *delayedRescheduleInfo) bool {
-			_, stopped := again[later.allocID]
-			return stopped
-		})
-	}
+	// (Norca) They count, and are named, like what runs.
+	untainted = untainted.union(done)
 
 	// If there are allocations reconnecting we need to reconcile them and
 	// their replacements first because there is specific logic when deciding
@@ -1492,31 +1488,6 @@ func (a *allocReconciler) waiting(group string, all, failedAway, lost allocSet) 
 	return waiting
 }
 
-// endedAbove returns the allocations of untainted, those of a batch job, that ended with
-// an index above the count and have no place in the group (Norca): one of present has it,
-// or an index below that one of waiting had. The others count, because they went on in
-// the place of a lower index that had failed.
-func (a *allocReconciler) endedAbove(count int, untainted, present allocSet, waiting func() allocSet) allocSet {
-	ended := make(allocSet)
-	for id, alloc := range untainted {
-		if int(alloc.Index()) >= count && alloc.TerminalStatus() && alloc.ClientStatus != structs.AllocClientStatusFailed {
-			ended[id] = alloc
-		}
-	}
-	if len(ended) == 0 {
-		return ended
-	}
-
-	present = present.difference(ended)
-	present = present.difference(a.unknown(present)).union(present.filterByIndexBelow(count))
-	taken := len(present) + waiting().placesBelow(count, present)
-	without := make(allocSet)
-	for _, alloc := range ended.nameOrder()[min(len(ended), max(0, count-taken)):] {
-		without[alloc.ID] = alloc
-	}
-	return without
-}
-
 // unknown returns the allocations of the set that are unknown, or become it with
 // this plan (Norca).
 func (a *allocReconciler) unknown(allocs allocSet) allocSet {
@@ -1654,11 +1625,7 @@ func (a *allocReconciler) reconcileReconnecting(reconnecting, all allocSet, supe
 			}
 
 			// Pick which allocation we want to keep.
-			// (Norca) A replacement that did the work of a batch job has the place.
 			keepAlloc := pickReconnectingAlloc(reconnectingAlloc, replacementAlloc)
-			if a.batch && replacementAlloc.RanSuccessfully() {
-				keepAlloc = replacementAlloc
-			}
 			if keepAlloc == replacementAlloc {
 				// The replacement allocation is preferred, so stop the one
 				// reconnecting if not stopped yet.

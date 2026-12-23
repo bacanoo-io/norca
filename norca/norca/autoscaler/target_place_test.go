@@ -58,3 +58,23 @@ func TestTargetState_Existing_Ended(t *testing.T) {
 		})
 	}
 }
+
+// Work of a batch job that is done counts once for its name, also while what was placed for
+// it still runs: the scheduler stops that, and places nothing.
+func TestTargetState_Existing_DoneTwice(t *testing.T) {
+	ci.Parallel(t)
+	job := &structs.Job{ID: "job", Type: structs.JobTypeBatch, TaskGroups: []*structs.TaskGroup{{
+		Name: "web", Count: 3, Tasks: []*structs.Task{{Name: "web"}}, ReschedulePolicy: &structs.ReschedulePolicy{},
+	}}}
+	alloc := func(id string, index uint, client string) *structs.Allocation {
+		a := instanceAlloc(time.Now(), client, time.Minute, 2*time.Minute)
+		a.ID, a.Name, a.Job, a.DesiredStatus = id, structs.AllocName("job", "web", index), job, structs.AllocDesiredStatusRun
+		a.TaskStates["web"].Events = []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated)}
+		return a
+	}
+	preempted := alloc("preempted", 0, structs.AllocClientStatusComplete)
+	preempted.DesiredStatus = structs.AllocDesiredStatusEvict
+	target := &targetState{desired: 3, job: job, instances: []*structs.Allocation{
+		preempted, alloc("again", 0, structs.AllocClientStatusRunning), alloc("other", 1, structs.AllocClientStatusRunning)}}
+	must.Eq(t, 2, target.existing())
+}

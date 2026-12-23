@@ -326,7 +326,7 @@ func TestTargetState_Existing_FinishedAway(t *testing.T) {
 		}, 0},
 		"it was stopped": {structs.JobTypeBatch, func(away, next *structs.Allocation) {
 			away.DesiredStatus = structs.AllocDesiredStatusStop
-		}, 0},
+		}, 1},
 		"a service": {structs.JobTypeService, func(away, next *structs.Allocation) {}, 0},
 		"it came back and finished later": {structs.JobTypeBatch, func(away, next *structs.Allocation) {
 			away.AllocStates = append(away.AllocStates, clientStatus(running, time.Hour))
