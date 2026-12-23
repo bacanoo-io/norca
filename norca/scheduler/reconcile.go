@@ -507,9 +507,10 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	desiredChanges.Ignore += uint64(len(ignore))
 
 	// (Norca) An unknown allocation that was replaced only waits for its client:
-	// the replacement has its place in the group.
-	replaced := untainted.filterByReplacedUnknown(all)
+	// the replacement has its place in the group, also when it is to migrate.
+	replaced := untainted.union(migrate).filterByReplacedUnknown(all)
 	untainted = untainted.difference(replaced)
+	migrate = migrate.difference(replaced)
 	// One whose time is over is lost, but its replacement stays the only one.
 	replacedLost := lost.filterByReplacedUnknown(all)
 	canaries = canaries.difference(replaced)

@@ -540,15 +540,15 @@ func (a allocSet) filterByTainted(taintedNodes map[string]*structs.Node, serverS
 			continue
 		}
 
-		// Non-terminal allocs that should migrate should always migrate
-		if alloc.DesiredTransition.ShouldMigrate() {
-			migrate[alloc.ID] = alloc
+		// Expired unknown allocs are lost, (Norca) also those that were to migrate
+		if supportsDisconnectedClients && alloc.Expired(now) {
+			lost[alloc.ID] = alloc
 			continue
 		}
 
-		// Expired unknown allocs are lost
-		if supportsDisconnectedClients && alloc.Expired(now) {
-			lost[alloc.ID] = alloc
+		// Non-terminal allocs that should migrate should always migrate
+		if alloc.DesiredTransition.ShouldMigrate() {
+			migrate[alloc.ID] = alloc
 			continue
 		}
 

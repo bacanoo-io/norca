@@ -62,6 +62,30 @@ func TestReconciler_Review_BothFinishedNotAgain(t *testing.T) {
 	must.Eq(t, []int{}, rvPlaced(r))
 }
 
+// The client of web[1] is away, and its replacement runs. When the node is drained too,
+// web[1] is marked to migrate: it has its replacement already, and gets no other one.
+func TestReconciler_Review_ReplacedUnknownDoesNotMigrate(t *testing.T) {
+	ci.Parallel(t)
+	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeBatch} {
+		t.Run(jobType, func(t *testing.T) {
+			job := rvJob(3, rvMaxDisconnect(time.Hour))
+			job.Type = jobType
+			now := time.Now()
+			away, next := rvAlloc(job, 1, rvUnknownSince(now.Add(-time.Minute)), rvMigrating), rvAlloc(job, 1)
+			rvReplacedBy(away, next)
+			allocs := []*structs.Allocation{rvAlloc(job, 0), away, next, rvAlloc(job, 2, rvUnknownSince(now.Add(-time.Second)))}
+			r := rvCase{job: job, now: now, allocs: allocs, nodes: rvNodes(structs.NodeStatusDisconnected, away, allocs[3])}.run(t)
+			must.Eq(t, []int{}, rvPlaced(r))
+			must.Eq(t, []int{}, rvStopped(r))
+
+			// When max_client_disconnect is over, it is lost
+			r = rvCase{job: job, now: now.Add(time.Hour), allocs: allocs[:3], nodes: rvNodes(structs.NodeStatusDisconnected, away)}.run(t)
+			must.Eq(t, []int{1}, rvStopped(r))
+			must.Eq(t, structs.AllocClientStatusLost, r.stop[0].clientStatus)
+		})
+	}
+}
+
 // The whole rule for the work of a batch job, for each state in which web[1] can be left and
 // each state of another allocation of that name: work that an allocation of the name did in
 // the current version is done, whyever that allocation was stopped. web[0] and web[2] work,
