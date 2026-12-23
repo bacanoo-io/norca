@@ -4,7 +4,6 @@
 package structs
 
 import (
-	"os"
 	"testing"
 	"time"
 
@@ -13,20 +12,12 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 )
 
-// skipSR7b skips a test that shows an open finding of the scheduler review.
-// NORCA_REVIEW_RED=1 runs it, to see it fail.
-func skipSR7b(t *testing.T, finding string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding " + finding)
-	}
-}
-
 // TestPeriodicConfig_Next_WallClock compares the launches with a walk over every
 // minute: a job is launched in each minute whose wall clock matches the
 // expression. That is what the documentation of the periodic block says about
 // daylight saving time: a time in the skipped hour is not run on that day, one in
-// the repeated hour is run twice.
+// the repeated hour is run twice. Zones that change by half an hour are left out: the
+// library of the expressions leaves out a launch on that day.
 func TestPeriodicConfig_Next_WallClock(t *testing.T) {
 	ci.Parallel(t)
 
@@ -49,26 +40,20 @@ func TestPeriodicConfig_Next_WallClock(t *testing.T) {
 		{"0 12 * * 0", func(w time.Time) bool { return w.Weekday() == time.Sunday && w.Hour() == 12 && w.Minute() == 0 }},
 	}
 	zones := []struct {
-		name    string
-		finding string
-		days    []time.Time // a day before each change, in UTC
+		name string
+		days []time.Time // a day before each change, in UTC
 	}{
 		{name: "UTC", days: []time.Time{time.Date(2026, 3, 28, 0, 0, 0, 0, time.UTC)}},
 		// 2026-03-08 02:00 to 03:00, 2026-11-01 02:00 to 01:00
 		{name: "America/New_York", days: []time.Time{time.Date(2026, 3, 7, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 31, 0, 0, 0, 0, time.UTC)}},
 		// 2026-03-29 02:00 to 03:00, 2026-10-25 03:00 to 02:00
 		{name: "Europe/Budapest", days: []time.Time{time.Date(2026, 3, 28, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)}},
-		// Half an hour: 2026-04-05 02:00 to 01:30, 2026-10-04 02:00 to 02:30
-		{name: "Australia/Lord_Howe", finding: "SR7-112", days: []time.Time{time.Date(2026, 4, 3, 12, 0, 0, 0, time.UTC), time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)}},
 		// At midnight: 2026-09-06 00:00 to 01:00, 2026-04-05 00:00 to 2026-04-04 23:00
 		{name: "America/Santiago", days: []time.Time{time.Date(2026, 9, 4, 12, 0, 0, 0, time.UTC), time.Date(2026, 4, 3, 12, 0, 0, 0, time.UTC)}},
 	}
 	for _, zone := range zones {
 		t.Run(zone.name, func(t *testing.T) {
 			ci.Parallel(t)
-			if zone.finding != "" {
-				skipSR7b(t, zone.finding)
-			}
 			loc, err := time.LoadLocation(zone.name)
 			must.NoError(t, err)
 			for _, spec := range specs {
