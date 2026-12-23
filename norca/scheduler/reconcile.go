@@ -1647,7 +1647,11 @@ func (a *allocReconciler) reconcileReconnecting(reconnecting, all allocSet, supe
 			}
 
 			// Pick which allocation we want to keep.
+			// (Norca) A replacement that did the work of a batch job has the place.
 			keepAlloc := pickReconnectingAlloc(reconnectingAlloc, replacementAlloc)
+			if a.batch && replacementAlloc.RanSuccessfully() {
+				keepAlloc = replacementAlloc
+			}
 			if keepAlloc == replacementAlloc {
 				// The replacement allocation is preferred, so stop the one
 				// reconnecting if not stopped yet.

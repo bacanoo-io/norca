@@ -304,7 +304,6 @@ func TestReconciler_Review_UnknownAboveCountTakesNoPlace(t *testing.T) {
 // web[0] of a batch job was replaced while its client was away, and the replacement did the
 // work. Then the client is back, and web[0] still works: it stops, because the work is done.
 func TestReconciler_Review_BatchBackAfterReplacementFinished(t *testing.T) {
-	openFinding(t, "SR5-110")
 	ci.Parallel(t)
 	job := rvJob(2, rvMaxDisconnect(time.Hour))
 	job.Type = structs.JobTypeBatch
