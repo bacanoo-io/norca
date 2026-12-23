@@ -228,6 +228,8 @@ BUG FIXES:
 
 * scheduler: A job that waits for a neighbour by a `colocate` or `separate` rule, for preemption to be turned on, or for the end of memory oversubscription is placed also when that happens around a change of the leader or while the evaluation broker is paused. Before, it waited until something else changed.
 
+* scheduler: An allocation that is placed on a node in the moment in which the node goes down is replaced on another node at once. Before, it stayed `pending` on the node until something else evaluated its job, or until the node was back.
+
 * scheduler: An evaluation whose placements the leader refused, because another evaluation took the room, now plans again on a state that has the placements of the other. Before, it could make the same plan again until its attempts were used up, and was then blocked although there was room elsewhere.
 
 * scheduler: When the servers refuse to store the placements of an evaluation, because the evaluation was deleted in between, the evaluation fails and is tried again. Before, the scheduler took the placements as done, and room that they would have made could be given to others.

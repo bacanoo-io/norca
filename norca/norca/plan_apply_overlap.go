@@ -160,10 +160,16 @@ var checkedLimits = []string{state.TableQuotaSpecs, state.TableNamespaces}
 // that the plan was checked on.
 //
 // Allocations are not looked at: only plans add some or let them take more, and
-// what clients report makes room.
+// what clients report makes room. A node can go down or get ineligible: what is placed
+// on it after that is in no evaluation of the change.
 func (v *planView) outdated(plan *structs.Plan, base uint64) (bool, error) {
 	for _, table := range checkedLimits {
 		if index, err := v.Index(table); err != nil || index > base {
+			return true, err
+		}
+	}
+	for nodeID := range plan.NodeAllocation {
+		if node, err := v.NodeByID(nil, nodeID); err != nil || node == nil || node.ModifyIndex > base {
 			return true, err
 		}
 	}

@@ -407,7 +407,6 @@ func TestPlanApply_Overlap_PlanBeforeFails(t *testing.T) {
 // b afterwards: it must not get onto the node.
 func TestPlanApply_Overlap_NodeDownWhileThePlanWaits(t *testing.T) {
 	ci.Parallel(t)
-	skipSR7b(t, "SR7-103")
 	r := newOverlapRig(t)
 	other := mock.Node()
 	r.write(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: other})

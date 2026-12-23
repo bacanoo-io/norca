@@ -1414,12 +1414,21 @@ func (n *nomadFSM) applyPlanResults(msgType structs.MessageType, buf []byte, ind
 		return existing.Job != nil && job != nil && job.Priority < existing.Job.Priority
 	})
 
+	eval, err := n.evalForLostPlacements(&req, index)
+	if err != nil {
+		n.logger.Error("looking up the nodes of a plan failed", "error", err)
+		return err
+	}
+	if eval != nil {
+		req.PreemptionEvals = append(req.PreemptionEvals, eval)
+	}
+
 	if err := n.state.UpsertPlanResults(msgType, index, &req); err != nil {
 		n.logger.Error("ApplyPlan failed", "error", err)
 		return err
 	}
 
-	// Add evals for jobs that were preempted
+	// Add evals for jobs that were preempted, or placed on a node that is gone
 	n.handleUpsertedEvals(req.PreemptionEvals, &req)
 
 	// Unblock evals waiting on quota released by stopped allocations
