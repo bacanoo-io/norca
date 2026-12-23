@@ -4,11 +4,15 @@
 package client
 
 import (
+	"bytes"
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/config"
@@ -16,12 +20,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
-
-func sr6dOpen(t *testing.T, finding string) {
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding " + finding)
-	}
-}
 
 func sr6dAlloc(client *Client, stopAfter time.Duration) *structs.Allocation {
 	alloc := mock.Alloc()
@@ -121,34 +119,69 @@ func TestHeartbeatStop_UpdateByReconnect(t *testing.T) {
 	must.Eq(t, time.Minute, client.heartbeatStop.allocInterval[alloc.ID])
 }
 
-// The client starts again after the time of an allocation is over. The allocation is stopped:
-// the client does not forget its runner.
+// The client starts again after the time of an allocation is over. It stops the task, which
+// ran on without a client, and does not forget the runner. Another allocation runs on.
 func TestClient_RestoreDueAlloc(t *testing.T) {
-	sr6dOpen(t, "SR6-027")
-	client, cleanup := TestClient(t, func(c *config.Config) { c.DevMode = false })
-	defer func() { _ = cleanup() }()
-	alloc := sr6dAlloc(client, 0)
-	must.NoError(t, client.addAlloc(alloc, "", nil))
-	ar, err := client.getAllocRunner(alloc.ID)
-	must.NoError(t, err)
-	for range 200 {
-		if ar.AllocState().ClientStatus == structs.AllocClientStatusRunning {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	ci.Parallel(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("the task is a shell script")
 	}
-	must.Eq(t, structs.AllocClientStatusRunning, ar.AllocState().ClientStatus)
+	client, cleanup := TestClient(t, func(c *config.Config) {
+		c.DevMode = false
+		c.Options["driver.raw_exec.enable"] = "1"
+	})
+	defer func() { _ = cleanup() }()
 
-	// As a restart of the client: the runner is gone, the task and the state on disk stay
-	ar.Shutdown()
-	<-ar.ShutdownCh()
-	stored := alloc.Copy()
+	dir := t.TempDir()
+	lines := func(alloc *structs.Allocation) int {
+		text, _ := os.ReadFile(filepath.Join(dir, alloc.ID))
+		return bytes.Count(text, []byte("\n"))
+	}
+	runsOn := func(alloc *structs.Allocation) bool {
+		before := lines(alloc)
+		time.Sleep(500 * time.Millisecond)
+		return lines(alloc) > before
+	}
+	var allocs []*structs.Allocation
+	for range 2 {
+		alloc := sr6dAlloc(client, 0)
+		task := alloc.Job.TaskGroups[0].Tasks[0]
+		task.Driver, task.Config = "raw_exec", map[string]any{"command": "/bin/sh",
+			"args": []string{"-c", "while true; do echo x >> " + filepath.Join(dir, alloc.ID) + "; sleep 0.05; done"}}
+		must.NoError(t, client.addAlloc(alloc, "", nil))
+		allocs = append(allocs, alloc)
+	}
+	due, other := allocs[0], allocs[1]
+	for _, alloc := range allocs {
+		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return lines(alloc) > 0 }),
+			wait.Timeout(20*time.Second), wait.Gap(20*time.Millisecond)))
+	}
+
+	// As a restart of the client: the runners are gone, the tasks and the state on disk stay
+	for _, alloc := range allocs {
+		ar, err := client.getAllocRunner(alloc.ID)
+		must.NoError(t, err)
+		ar.Shutdown()
+		<-ar.ShutdownCh()
+		client.allocLock.Lock()
+		delete(client.allocs, alloc.ID)
+		client.allocLock.Unlock()
+		must.True(t, runsOn(alloc))
+	}
+	stored := due.Copy()
 	stored.Job.TaskGroups[0].StopAfterClientDisconnect = pointer.Of(time.Nanosecond)
 	must.NoError(t, client.stateDB.PutAllocation(stored))
-	client.allocLock.Lock()
-	delete(client.allocs, alloc.ID)
-	client.allocLock.Unlock()
 	must.NoError(t, client.restoreState())
-	_, err = client.getAllocRunner(alloc.ID)
-	must.NoError(t, err, must.Sprint("the task runs on, and the client does not know it"))
+
+	ar, err := client.getAllocRunner(due.ID)
+	must.NoError(t, err, must.Sprint("the client does not know the runner"))
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(ar.IsDestroyed), wait.Timeout(20*time.Second), wait.Gap(20*time.Millisecond)))
+	must.Eq(t, structs.AllocClientStatusComplete, ar.AllocState().ClientStatus)
+	must.False(t, runsOn(due), must.Sprint("the task is not stopped"))
+	must.True(t, runsOn(other), must.Sprint("the other task is stopped"))
+
+	ar, err = client.getAllocRunner(other.ID)
+	must.NoError(t, err)
+	ar.Destroy()
+	<-ar.DestroyCh()
 }

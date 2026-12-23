@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: a client that starts again stops an allocation whose `stop_after_client_disconnect` is over. It logged `error stopping alloc` and forgot the allocation, while its task ran on.
+
 * client: a new `stop_after_client_disconnect` also counts from the moment at which the client reconnects. When the job changed while the client was away, the old time held until the next update of the allocation.
 
 * server: `norca system reconcile summaries` counts only the allocations that are still to be placed as queued. An allocation that waits for its disconnected client (`max_client_disconnect`) and one that only gets an update in place were counted too, until the next evaluation of the job. The leader counts them now and all servers store its numbers: each server ran the scheduler for itself, so two servers could store different numbers, and all other writes waited for it. The number of queued allocations is in `norca job status`, in the metrics and in what the autoscaler reads.

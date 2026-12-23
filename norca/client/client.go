@@ -1437,7 +1437,14 @@ func (c *Client) restoreState() error {
 			ar.AcknowledgeState(allocState)
 		}
 
-		// Maybe mark the alloc for halt on missing server heartbeats
+		//XXX is this locking necessary?
+		c.allocLock.Lock()
+		c.allocs[alloc.ID] = ar
+		c.allocLock.Unlock()
+
+		// Maybe mark the alloc for halt on missing server heartbeats. The runner of
+		// one that is due stays in the list: its destroy ends the task that ran on,
+		// and waits for Run, which is started below (Norca).
 		if c.heartbeatStop.shouldStop(alloc) {
 			err = c.heartbeatStop.stopAlloc(alloc.ID)
 			if err != nil {
@@ -1445,11 +1452,6 @@ func (c *Client) restoreState() error {
 			}
 			continue
 		}
-
-		//XXX is this locking necessary?
-		c.allocLock.Lock()
-		c.allocs[alloc.ID] = ar
-		c.allocLock.Unlock()
 
 		c.heartbeatStop.allocHook(alloc)
 	}
