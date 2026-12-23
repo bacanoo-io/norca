@@ -250,6 +250,8 @@ BUG FIXES:
 
 * scheduler: A port that is added to `reserved_ports` of a client while an allocation has it no longer stops other work on the node. Before, a change of any other job there that is made in place, such as its `restart` block, stopped the allocation of a `system` job without a replacement, and a `service` job stayed on its earlier version. The same held for two running allocations with one port, one core or one device. New allocations still get none of them.
 
+* autoscaler: A node group that was given up for blocked work, because the nodes that joined did not help it, is tried again with one node when its `node` block, provider, class or `rolling.generation` changes. A group with a repaired image stayed given up before, when the scale down had taken its nodes away.
+
 * autoscaler: One allocation without another place no longer keeps a whole node group from shrinking. The autoscaler checks some nodes of the group and writes those whose work has another place to `status.scaleDownNodes`, and the operator of the node groups takes one of them. This needs an operator that names `scaleDownNodes` in `status.supports`; with another one only the node with the fewest allocations is checked, as before. When no node may go the scale is not lowered, and the condition `ScaleDownHeld` of the group names the node and the allocation. The same holds for a group above the maximum of its `schedule` window.
 
 * autoscaler: A node group with `enforce = false` takes no part of the reserve for the loss of a datacenter from the enforced groups of its pool, and its state does not end their reserve. It does not count in the shares of the balance either.

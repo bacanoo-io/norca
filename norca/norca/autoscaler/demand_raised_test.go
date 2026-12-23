@@ -185,7 +185,7 @@ func TestRaised_NewLeader(t *testing.T) {
 	c.h.newRunner()
 	must.Eq(t, int64(3), c.looks(20))
 
-	c.setSpec("workers-a", "max", 30)
+	c.setSpec("workers-a", "max", float64(30))
 	must.Eq(t, int64(4), c.looks(1))
 }
 
@@ -218,7 +218,7 @@ func TestRaised_KeptWhileUnverifiable(t *testing.T) {
 	}
 }
 
-func (c *raisedCluster) setSpec(name, field string, value float64) {
+func (c *raisedCluster) setSpec(name, field string, value any) {
 	c.t.Helper()
 	obj, err := c.h.store.CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", name)
 	must.NoError(c.t, err)
@@ -226,4 +226,45 @@ func (c *raisedCluster) setSpec(name, field string, value float64) {
 	next.Spec[field] = value
 	c.objects.index++
 	must.NoError(c.t, c.h.store.UpsertCustomObject(structs.MsgTypeTestSetup, c.objects.index, next, obj.ModifyIndex))
+}
+
+// What decides the nodes of the group changed: what is known of the old ones says nothing
+// of the next, so one node is tried, also by a new leader.
+func TestRaised_TemplateChanged(t *testing.T) {
+	ci.Parallel(t)
+	for name, tc := range map[string]struct {
+		field string
+		value any
+		isNew bool
+	}{
+		"image":      {"node", map[string]any{"parameters": map[string]any{"image": "fixed"}}, true},
+		"provider":   {"provider", "other", true},
+		"generation": {"rolling", map[string]any{"generation": float64(2)}, true},
+		"class":      {"node_class", "large", true},
+		"weight":     {"weight", float64(3), false},
+		"mode":       {"rolling", map[string]any{"mode": "paused"}, false},
+	} {
+		for _, isRestarted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s restarted %t", name, isRestarted), func(t *testing.T) {
+				c := newRaisedCluster(t)
+				c.looks(1)
+				c.joinAll()
+				must.Eq(t, int64(3), c.looks(20))
+				must.True(t, c.givenUp())
+				if isRestarted {
+					c.h.newRunner()
+				}
+				c.setSpec("workers-a", tc.field, tc.value)
+				want := int64(3)
+				if tc.isNew {
+					want = 4
+				}
+				must.Eq(t, want, c.looks(1))
+				if c.joinAll(); tc.isNew {
+					must.Eq(t, want, c.looks(20))
+					must.True(t, c.givenUp())
+				}
+			})
+		}
+	}
 }

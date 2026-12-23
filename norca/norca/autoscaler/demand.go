@@ -225,6 +225,7 @@ type demandGroup struct {
 	// status.raisedFor (demand_raised.go).
 	decision  map[string]any
 	raisedDoc []any
+	template  string // what decides its new nodes (demand_raised.go)
 
 	// members are the nodes of the group, the newest first, and memberIDs
 	// their IDs once they were asked for. deviceNode stands for the devices of a
@@ -402,6 +403,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		g.class = asString(spec["node_class"])
 		g.decision = asMap(status[decisionKey])
 		g.raisedDoc, _ = status[raisedForKey].([]any)
+		g.template = templateOf(spec)
 		g.members = nodes.of(name, g.key())
 		g.deviceNode = deviceNode(g.members)
 

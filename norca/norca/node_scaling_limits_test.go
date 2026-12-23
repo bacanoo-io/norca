@@ -421,7 +421,6 @@ func TestFleet_WorstCasePurchase(t *testing.T) {
 // broken nodes away, and then a person repairs its image. No node is left that the
 // operator would replace, and a new one would take the work.
 func TestFleet_RepairedAfterScaleDown(t *testing.T) {
-	openFix(t, "SR9-014")
 	setHooks(t, map[string]func(*fleet, *simtest.Sim) error{"repair": repair})
 	groups := brokenFleet()
 	groups[0].spec = scaleDownSpec()
@@ -431,7 +430,7 @@ func TestFleet_RepairedAfterScaleDown(t *testing.T) {
 	must.SliceEmpty(t, f.waiting)
 }
 
-// repair changes the parameters of the first group; its next nodes are sound.
+// repair changes the parameters of the nodes of the first group; its next nodes are sound.
 func repair(f *fleet, _ *simtest.Sim) error {
 	f.groups[0].broken = false
 	old, err := f.object(f.groups[0].name)
@@ -439,7 +438,7 @@ func repair(f *fleet, _ *simtest.Sim) error {
 		return err
 	}
 	obj := old.Copy()
-	obj.Spec["parameters"] = map[string]any{"image": "fixed"}
+	obj.Spec["node"] = map[string]any{"parameters": map[string]any{"image": "fixed"}}
 	obj.Generation++
 	return f.sim.State.UpsertCustomObject(structs.MsgTypeTestSetup, f.sim.Next(), obj, old.ModifyIndex)
 }

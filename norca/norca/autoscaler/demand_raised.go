@@ -5,6 +5,9 @@ package autoscaler
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -27,10 +30,11 @@ import (
 // them. This ends when
 //
 //   - the job changes,
+//   - what decides the nodes of the group changes (templateOf): its image, say,
 //   - the scheduler places an allocation of the task group on the group after all,
 //   - the maximum of the group or of its pool is raised.
 //
-// After the last two, and in each further group that is tried once one was given up,
+// After the last three, and in each further group that is tried once one was given up,
 // one node is added first, and more when it takes an allocation. So work that fits
 // nowhere costs one node for each further group, not all that it would need.
 //
@@ -75,6 +79,7 @@ type raisedFacts struct {
 	vain     int64  // raises in a row whose nodes took none of the work
 	isStuck  bool   // the group is given up for the work
 	isTrial  bool   // one node at a time, until one of them takes an allocation
+	template string // what decided the nodes then (templateOf)
 }
 
 // raisedRecord is what a node group was last raised to for blocked work, and whether
@@ -101,6 +106,18 @@ const (
 	idleUnsound            // one has been longer, but it is broken
 	idleLongTime           // one has been longer
 )
+
+// templateOf returns a short sum of what decides the nodes that are made for a group:
+// the provider, its group there, the node block, the class, and the generation with which
+// a person asks for new nodes.
+func templateOf(spec map[string]any) string {
+	data, err := json.Marshal([]any{spec["provider"], spec["group"], spec["node"], spec["node_class"], asMap(spec["rolling"])["generation"]})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:6])
+}
 
 // readRaised loads the records of the groups that this leader has not read yet, and
 // looks at what became of the nodes of each.
@@ -234,6 +251,16 @@ func (d *demandRun) stillBlocked(item *demandItem) {
 // judge decides whether the group is given up for the work, or tried again, and
 // reports whether the scheduler is still to try the work on the nodes that joined.
 func (d *demandRun) judge(g *demandGroup, rec *raisedRecord, isIneligible bool) bool {
+	if rec.template != g.template {
+		// What the nodes of the earlier template did says nothing of the next ones.
+		if isKnown := rec.template != ""; isKnown {
+			rec.isTrial = rec.isTrial || rec.isStuck || rec.hasJoined && !rec.isPlaced
+			rec.isStuck, rec.vain, rec.index = false, 0, d.index
+			rec.isPlaced, rec.hasJoined, rec.idle = false, false, idleNone
+			rec.waiting, rec.joinedAt, rec.blocked = time.Time{}, time.Time{}, d.now
+		}
+		rec.template = g.template
+	}
 	if limit := d.limitOf(g); rec.isStuck {
 		if rec.isPlaced || limit > rec.limit {
 			rec.isStuck, rec.isTrial, rec.vain, rec.index = false, true, 0, d.index
@@ -301,7 +328,7 @@ func (d *demandRun) givenUp(g *demandGroup, item *demandItem) string {
 	}
 	return fmt.Sprintf("the node group %s was raised to %d nodes for it, they joined, and the scheduler still "+
 		"cannot place it: a check that the new nodes fail as well is likely, so no node of the group is added for it "+
-		"until its job or the maximum of the group changes, or an allocation of it is placed there",
+		"until its job, the template or the maximum of the group changes, or an allocation of it is placed there",
 		g.name, rec.want)
 }
 
@@ -353,7 +380,8 @@ func (d *demandRun) noteWork(g *demandGroup, add, want int64) {
 			continue
 		}
 		item := opened.item
-		rec := &raisedRecord{raisedFacts: raisedFacts{jobIndex: item.JobIndex, index: d.index, want: want, limit: d.limitOf(g)}}
+		rec := &raisedRecord{raisedFacts: raisedFacts{jobIndex: item.JobIndex, index: d.index, want: want,
+			limit: d.limitOf(g), template: g.template}}
 		rec.isTrial = d.mayOpen(g, item) >= 0
 		if old := d.r.raisedFor[work][g.name]; old != nil {
 			rec.vain, rec.seen, rec.blocked = old.vain, old.seen, old.blocked
@@ -425,6 +453,9 @@ func raisedForDoc(records map[blockedWork]*raisedRecord) []any {
 			"jobModifyIndex": float64(rec.jobIndex), "index": float64(rec.index),
 			"replicas": float64(rec.want), "limit": float64(rec.limit),
 		}
+		if rec.template != "" {
+			doc["template"] = rec.template
+		}
 		if rec.vain > 0 {
 			doc["vain"] = float64(rec.vain)
 		}
@@ -451,6 +482,7 @@ func parseRaisedFor(list []any) map[blockedWork]raisedFacts {
 		facts := raisedFacts{
 			jobIndex: uint64(asInt(doc["jobModifyIndex"])), index: uint64(asInt(doc["index"])),
 			want: asInt(doc["replicas"]), limit: asInt(doc["limit"]), vain: asInt(doc["vain"]),
+			template: asString(doc["template"]),
 		}
 		facts.isTrial, _ = doc["trial"].(bool)
 		facts.isStuck, _ = doc["stuck"].(bool)

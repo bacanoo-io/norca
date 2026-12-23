@@ -79,7 +79,7 @@ func TestRefused_AnotherGroupTakesTheWork(t *testing.T) {
 	ci.Parallel(t)
 	c := refusedCluster(t, "workers-a", "workers-b")
 	c.objects.setStatus("workers-b", map[string]any{"replicas": float64(2)})
-	c.setSpec("workers-b", "replicas", 2)
+	c.setSpec("workers-b", "replicas", float64(2))
 	must.Eq(t, int64(2), c.looks(1)) // a has the fewest nodes
 	c.objects.setStatus("workers-a", map[string]any{"joining": float64(0), "conditions": provisioned("False", "NoCapacity")})
 	must.Eq(t, int64(2), c.looks(3))
@@ -127,7 +127,7 @@ func TestRefused_PoolAtItsMaximum(t *testing.T) {
 func TestRefused_NoOtherGroupHasRoom(t *testing.T) {
 	ci.Parallel(t)
 	c := refusedCluster(t, "workers-a", "workers-b")
-	c.setSpec("workers-b", "max", 1)
+	c.setSpec("workers-b", "max", float64(1))
 	c.setWork(bigWork(3, "dc-a"))
 	c.looks(1)
 	c.objects.setStatus("workers-a", map[string]any{"joining": float64(0), "conditions": provisioned("False", "NoCapacity")})
@@ -149,7 +149,7 @@ func TestRefused_WorkIsGone(t *testing.T) {
 		c.setWork(bigWork(3, "dc-a"))
 		must.Eq(t, int64(4), c.looks(6))
 		if byPerson {
-			c.setSpec("workers-a", "replicas", 6)
+			c.setSpec("workers-a", "replicas", float64(6))
 		}
 		c.setWork(bigWork(2, "dc-a"))
 		want := int64(3)
