@@ -23,6 +23,7 @@ func BenchmarkNode_NodeEvals(b *testing.B) {
 				store := state.TestStateStore(b)
 				for i := range jobs {
 					job := mock.SystemBatchJob()
+					job.ID = fmt.Sprintf("job-%d", i) // the random ones are too short for so many
 					must.NoError(b, store.UpsertJob(structs.MsgTypeTestSetup, uint64(10+2*i), nil, job))
 					if finished {
 						alloc := mock.SysBatchAlloc()
