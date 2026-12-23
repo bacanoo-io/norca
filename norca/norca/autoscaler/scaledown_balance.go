@@ -65,7 +65,8 @@ func (d *demandRun) mayGo(g *demandGroup) (string, bool) {
 	return "", true
 }
 
-// overShare returns the group of the pool that may go and is furthest above
+// overShare returns the group of the pool that may go, keeps its headroom and its
+// reserve without the node, and is furthest above
 // its share of the pool's ready nodes, by at least one node and by more than
 // unneeded, the group that is unneeded; nil when unneeded is that group
 // itself or no group is. The shares are the weights of the groups.
@@ -96,6 +97,10 @@ func (d *demandRun) overShare(pool string, unneeded *demandGroup) *demandGroup {
 			continue
 		}
 		if _, ok := d.mayGo(g); !ok {
+			continue
+		}
+		// A node of the headroom or the reserve would only be asked for again.
+		if nodes, share, ok := d.r.groupUsage(g.policy, d.now); g.keepsAhead() && (!ok || !g.canSpare(nodes, share*nodes)) {
 			continue
 		}
 		over, most = g, e

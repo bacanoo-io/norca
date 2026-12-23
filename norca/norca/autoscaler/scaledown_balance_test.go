@@ -46,6 +46,11 @@ func sizedDownGroup(name, dc string, n int) testGroup {
 	return g
 }
 
+func withHeadroom(g testGroup, nodes int) testGroup {
+	g.spec["headroom_nodes"] = float64(nodes)
+	return g
+}
+
 // After a datacenter was lost and came back, the pool has the nodes that
 // were added to the other datacenter for its work, and its own, empty. The
 // node that goes is one of the datacenter that grew, so the work moves back.
@@ -113,6 +118,11 @@ func TestScaleDown_BalanceLeavesTheUnneededGroup(t *testing.T) {
 				sizedDownGroup("workers-b", "dc-b", 5),
 			},
 			use: map[string]dcUse{"dc-a": {ready: 8, allocated: 90}, "dc-b": {ready: 5, allocated: 0}},
+		},
+		{
+			name:   "the group above its share needs the node for its headroom",
+			groups: []testGroup{withHeadroom(sizedDownGroup("workers-a", "dc-a", 8), 2), sizedDownGroup("workers-b", "dc-b", 5)},
+			use:    map[string]dcUse{"dc-a": {ready: 8, allocated: 70}, "dc-b": {ready: 5, allocated: 0}},
 		},
 	}
 

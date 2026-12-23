@@ -147,14 +147,17 @@ func (d *demandRun) unneeded(g *demandGroup) (string, bool) {
 	if without >= g.down.utilizationBelow {
 		return "", false
 	}
-	if g.keepsAhead() {
-		wanted := g.aheadWanted(nodes - 1)
-		if free := nodes - used - 1; free < wanted {
-			return "", false
-		}
+	if !g.canSpare(nodes, used) {
+		return "", false
 	}
 	return fmt.Sprintf("allocated %.0f%% of %.0f nodes, %.0f%% without one node (below %.0f%%)",
 		share*100, nodes, without, g.down.utilizationBelow), true
+}
+
+// canSpare reports whether the free capacity of the group still covers its headroom and
+// its reserve without one of its nodes. used is the allocated part, in nodes.
+func (g *demandGroup) canSpare(nodes, used float64) bool {
+	return !g.keepsAhead() || nodes-used-1 >= g.aheadWanted(nodes-1)
 }
 
 // scaleDown lowers the scale of the groups that have been unneeded for long

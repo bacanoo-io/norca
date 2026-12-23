@@ -202,20 +202,11 @@ func TestFleet_RandomOpen(t *testing.T) {
 	must.Eq(t, 0, waits, must.Sprintf("in %d of %d runs work waits for ever", waits, runs))
 }
 
-// noBalance is a pool without the balance, with or without the reserve for the loss of
-// a datacenter.
-func noBalance(reserve bool) *autoscaler.NodeScalingConfig {
-	return &autoscaler.NodeScalingConfig{Pools: map[string]*autoscaler.NodePoolScaling{
-		"default": {Balance: pointer.Of(false), ReserveDatacenterLoss: reserve},
-	}}
-}
-
 // TestFleet_BalanceTakesTheHeadroom: the 6 allocations of a fill a node each, and its
 // headroom of 2 nodes makes 8. The other group is empty and gives its nodes one after
 // the other. No node of a may go for the balance of the pool: its headroom would be
 // short by one, and a node would be bought again.
 func TestFleet_BalanceTakesTheHeadroom(t *testing.T) {
-	skipSR9(t, "SR9-004")
 	down := map[string]any{"scale_down": map[string]any{}}
 	f := runFleet(t, 1, nil, []*fleetGroup{
 		{name: "a", node: fleetNode("dc1"), start: 8, min: 1, max: 20, spec: map[string]any{"policy": down, "headroom_nodes": 2.0}},
@@ -228,16 +219,23 @@ func TestFleet_BalanceTakesTheHeadroom(t *testing.T) {
 }
 
 // TestFleet_RandomAddAndRemove lets random work of one kind stand for four hours in
-// groups with a scale down and a random headroom, without the balance of the pool
-// (SR9-004). A scale may go up once after it went down, when the work of a node of
-// another group moved in and took of the headroom, but not again and again.
+// groups with a scale down and a random headroom, with and without the balance of the
+// pool and the reserve for the loss of a datacenter. A scale may go up once after it
+// went down, when the work of a node of another group moved in and took of the headroom,
+// but not again and again.
 func TestFleet_RandomAddAndRemove(t *testing.T) {
-	for _, reserve := range []bool{false, true} {
-		t.Run(fmt.Sprintf("reserve %t", reserve), func(t *testing.T) { addAndRemove(t, reserve) })
+	for _, balance := range []bool{false, true} {
+		for _, reserve := range []bool{false, true} {
+			t.Run(fmt.Sprintf("balance %t reserve %t", balance, reserve), func(t *testing.T) {
+				addAndRemove(t, &autoscaler.NodeScalingConfig{Pools: map[string]*autoscaler.NodePoolScaling{
+					"default": {Balance: pointer.Of(balance), ReserveDatacenterLoss: reserve},
+				}})
+			})
+		}
 	}
 }
 
-func addAndRemove(t *testing.T, reserve bool) {
+func addAndRemove(t *testing.T, scaling *autoscaler.NodeScalingConfig) {
 	t.Helper()
 	first, last := fleetSeeds(t, 15)
 	lowered := 0
@@ -250,7 +248,7 @@ func addAndRemove(t *testing.T, reserve bool) {
 				"headroom_nodes": float64((int(seed) + i) % 3),
 			}
 		}
-		f := runFleet(t, seed, noBalance(reserve), groups, jobs, 480)
+		f := runFleet(t, seed, scaling, groups, jobs, 480)
 		for _, g := range groups {
 			h, wentDown, again := f.history[g.name], false, 0
 			for i := 1; i < len(h); i++ {
