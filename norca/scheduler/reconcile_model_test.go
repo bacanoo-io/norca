@@ -195,9 +195,8 @@ func (r *modelRun) clients() {
 			up.ClientStatus = structs.AllocClientStatusRunning
 			up.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateRunning, StartedAt: time.Now()}}
 		case !a.ClientTerminalStatus() && a.ServerTerminalStatus():
-			// Killed: its work is not done, and it says so
 			up.ClientStatus = structs.AllocClientStatusComplete
-			up.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, Failed: true, FinishedAt: time.Now()}}
+			up.TaskStates = map[string]*structs.TaskState{"web": taskKilled()}
 		default:
 			continue
 		}
@@ -313,8 +312,9 @@ func (r *modelRun) setNode(id, status string) {
 
 func modelEnd(up *structs.Allocation, failed bool) {
 	up.ClientStatus = map[bool]string{true: structs.AllocClientStatusFailed, false: structs.AllocClientStatusComplete}[failed]
-	up.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, Failed: failed,
-		StartedAt: time.Now().Add(-time.Second), FinishedAt: time.Now()}}
+	state := taskFinished()
+	state.Failed, state.StartedAt = failed, time.Now().Add(-time.Second)
+	up.TaskStates = map[string]*structs.TaskState{"web": state}
 }
 
 // some returns a share of the allocations that run on a connected client.
