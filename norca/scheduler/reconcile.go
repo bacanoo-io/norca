@@ -1476,11 +1476,6 @@ func (a *allocReconciler) waiting(group string, all, failedAway, lost allocSet) 
 	for _, alloc := range a.unplaced(group, all, failedAway) {
 		waiting[alloc.ID] = alloc
 	}
-	for id, alloc := range all {
-		if alloc.DesiredStatus == structs.AllocDesiredStatusEvict && alloc.NextAllocation == "" && alloc.Job.CreateIndex == a.job.CreateIndex {
-			waiting[id] = alloc
-		}
-	}
 	return waiting
 }
 

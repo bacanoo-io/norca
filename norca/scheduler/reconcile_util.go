@@ -281,10 +281,11 @@ func (a allocSet) surplusOrder(count int) []*structs.Allocation {
 }
 
 // filterByUnplaced returns the allocations of the set that were stopped because
-// they were lost, had failed or had to migrate, or that are in stopping, and that no
-// other one replaced, since no node had room (Norca). It is by name, as only the
-// newest one of a name can miss its replacement: that of the newest version, since a
-// promoted canary may be older than the one of the version before that it replaces.
+// they were lost, had failed or had to migrate, that were preempted, or that are in
+// stopping, and that no other one replaced, since no node had room (Norca). It is by
+// name, as only the newest one of a name can miss its replacement: that of the newest
+// version, since a promoted canary may be older than the one of the version before that
+// it replaces. One of a batch job that did its work before it was preempted needs none.
 // Canaries are left out: they are placed anew as canaries. So is a replacement that
 // was stopped because the allocation that it replaced came back.
 func (a allocSet) filterByUnplaced(job *structs.Job, stopping allocSet) map[string]*structs.Allocation {
@@ -306,6 +307,9 @@ func (a allocSet) filterByUnplaced(job *structs.Job, stopping allocSet) map[stri
 		}
 		if _, ok := stopping[alloc.ID]; ok {
 			return false
+		}
+		if alloc.DesiredStatus == structs.AllocDesiredStatusEvict {
+			return job.Type == structs.JobTypeBatch && alloc.RanSuccessfully()
 		}
 		return !alloc.ServerTerminalStatus() ||
 			!slices.Contains([]string{allocLost, allocMigrating, allocRescheduled}, alloc.DesiredDescription)

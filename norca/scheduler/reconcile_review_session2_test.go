@@ -161,7 +161,6 @@ func TestReconciler_Review_DeploymentWaitsForItsOwnAboveScale(t *testing.T) {
 // canary, is paused, or waits for its approval. A lost allocation is replaced then with the
 // version before, and so is a preempted one.
 func TestReconciler_Review_PreemptedIsReplacedWhileDeploymentWaits(t *testing.T) {
-	openFinding(t, "SR5-107")
 	ci.Parallel(t)
 	old := rvJob(3, rvUpdate(1, 1))
 	job := rvNext(old)
