@@ -190,6 +190,12 @@ type rvCase struct {
 
 func (c rvCase) run(t *testing.T) *reconcileResults {
 	t.Helper()
+	return c.runWith(t, func(*allocReconciler) {})
+}
+
+// runWith is run with a reconciler that change completes.
+func (c rvCase) runWith(t *testing.T, change func(*allocReconciler)) *reconcileResults {
+	t.Helper()
 	if c.updateFn == nil {
 		c.updateFn = rvUpdateFn
 	}
@@ -201,6 +207,7 @@ func (c rvCase) run(t *testing.T) *reconcileResults {
 	if !c.now.IsZero() {
 		r.now = c.now
 	}
+	change(r)
 	return r.Compute()
 }
 

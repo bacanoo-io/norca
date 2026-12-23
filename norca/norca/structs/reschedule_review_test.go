@@ -6,6 +6,7 @@ package structs
 import (
 	"fmt"
 	"math/rand"
+	"os"
 	"testing"
 	"time"
 
@@ -439,4 +440,37 @@ func TestAllocation_Review_IndexOfName(t *testing.T) {
 		}
 	}
 	must.Eq(t, 0, AllocIndexFromName("", "job", "web"))
+}
+
+// max_delay is 1 hour, and the last delay was 1 hour. The allocation ran for 30 days until
+// its client was disconnected. After a run longer than max_delay the delays start at delay
+// again, so it is rescheduled 30 seconds after that. The servers wrote it last when it
+// became healthy, soon after its start. A task that runs before the others ended then too.
+func TestAllocation_Review_DelayResetOfDisconnected(t *testing.T) {
+	ci.Parallel(t)
+	if os.Getenv("NORCA_REVIEW_RED") == "" {
+		t.Skip("open finding SR5-103")
+	}
+	policy := &ReschedulePolicy{Delay: 30 * time.Second, DelayFunction: "exponential", MaxDelay: time.Hour, Unlimited: true}
+	start := time.Unix(1_700_000_000, 0).UTC()
+	gone := start.Add(30 * 24 * time.Hour)
+	for name, prestart := range map[string]bool{"one task": false, "prestart task": true} {
+		for _, unknown := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, unknown %v", name, unknown), func(t *testing.T) {
+				a := reviewAlloc(policy, start, NewRescheduleEvent(start.UnixNano(), "prev", "node", time.Hour))
+				a.ClientStatus, a.ModifyTime = AllocClientStatusRunning, start.Add(time.Minute).UnixNano()
+				a.TaskStates = map[string]*TaskState{"web": {State: TaskStateRunning, StartedAt: start}}
+				if prestart {
+					a.TaskStates["init"] = &TaskState{State: TaskStateDead, StartedAt: start, FinishedAt: start.Add(time.Second)}
+				}
+				if unknown {
+					a.ClientStatus, a.ModifyTime = AllocClientStatusUnknown, gone.UnixNano()
+					a.AllocStates = []*AllocState{{Field: AllocStateFieldClientStatus, Value: AllocClientStatusUnknown, Time: gone}}
+				}
+				at, eligible := a.NextRescheduleTimeByTime(gone)
+				must.True(t, eligible)
+				must.Eq(t, 30*time.Second, at.Sub(gone))
+			})
+		}
+	}
 }

@@ -1,0 +1,326 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package scheduler
+
+import (
+	"os"
+	"testing"
+	"time"
+
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// openFinding skips a test that shows a defect that is not fixed.
+// NORCA_REVIEW_RED=1 runs it, to see it fail.
+func openFinding(t *testing.T, id string) {
+	t.Helper()
+	if os.Getenv("NORCA_REVIEW_RED") == "" {
+		t.Skipf("open finding %s", id)
+	}
+}
+
+// Both allocations of the deployment were healthy, and web[1] failed since. As long as the
+// deployment runs, nothing reschedules it. The plan that ends the deployment has to
+// reschedule it, or to make the evaluation that does, or no other evaluation comes.
+func TestReconciler_Review_HealthyFailedInDeploymentIsRescheduled(t *testing.T) {
+	openFinding(t, "SR5-101")
+	ci.Parallel(t)
+	now := time.Now()
+	job := rvJob(2, rvUpdate(1, 0))
+	d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 2, PlacedAllocs: 2, HealthyAllocs: 2})
+	healthy := rvInDeployment(d, pointer.Of(true), false)
+	failed := rvAlloc(job, 1, healthy, rvFailedAt(now.Add(-time.Second)))
+	r := rvCase{job: job, deployment: d, now: now, allocs: []*structs.Allocation{rvAlloc(job, 0, healthy), failed}}.run(t)
+
+	ends := len(r.deploymentUpdates) == 1
+	waits := len(r.desiredFollowupEvals["web"]) > 0 || len(r.place) > 0
+	must.True(t, waits || !ends, must.Sprintf("deployment ends %v, an evaluation or a placement %v", ends, waits))
+}
+
+// A canary was healthy, waits for its promotion, and fails. The delay of its reschedule
+// block is over: another canary is placed, or the deployment can not be promoted any more.
+func TestReconciler_Review_HealthyCanaryFailedIsRescheduled(t *testing.T) {
+	openFinding(t, "SR5-101")
+	ci.Parallel(t)
+	old := rvJob(2, rvUpdate(1, 1))
+	job := rvNext(old)
+	d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 2, DesiredCanaries: 1, PlacedAllocs: 1, HealthyAllocs: 1})
+	canary := rvAlloc(job, 0, rvInDeployment(d, pointer.Of(true), true), rvFailedAt(time.Now().Add(-time.Hour)))
+	r := rvCase{job: job, deployment: d, allocs: append(rvAllocs(old, 2), canary)}.run(t)
+	must.Eq(t, []int{0}, rvPlaced(r))
+}
+
+// The node of web[0] was down and web[0] was placed again. Its client had only lost the
+// connection: it finished the work of web[0] before it was back. The replacement would do
+// it once more, so it stops, as it does when max_client_disconnect is not over.
+func TestReconciler_Review_BatchFinishedWhileLost(t *testing.T) {
+	openFinding(t, "SR5-102")
+	ci.Parallel(t)
+	job := rvJob(3)
+	job.Type = structs.JobTypeBatch
+	done := rvAlloc(job, 0, rvStoppedLost(time.Now().Add(-time.Minute)), rvDone)
+	again := rvAlloc(job, 0)
+	rvReplacedBy(done, again)
+	r := rvCase{job: job, allocs: []*structs.Allocation{done, again, rvAlloc(job, 1), rvAlloc(job, 2)}}.run(t)
+	must.Eq(t, []int{0}, rvStopped(r))
+	must.Eq(t, []int{}, rvPlaced(r))
+}
+
+// The same with max_client_disconnect when its time was over before the client came back.
+func TestReconciler_Review_BatchFinishedAfterExpiry(t *testing.T) {
+	openFinding(t, "SR5-102")
+	ci.Parallel(t)
+	job := rvJob(3, rvMaxDisconnect(time.Minute))
+	job.Type = structs.JobTypeBatch
+	done := rvAlloc(job, 0, rvUnknownSince(time.Now().Add(-time.Hour)), func(a *structs.Allocation) {
+		a.AllocStates = append(a.AllocStates, &structs.AllocState{Field: structs.AllocStateFieldClientStatus,
+			Value: structs.AllocClientStatusLost, Time: time.Now().Add(-time.Minute)})
+		rvDone(a)
+		a.DesiredStatus, a.DesiredDescription = structs.AllocDesiredStatusStop, allocLost
+	})
+	again := rvAlloc(job, 0)
+	rvReplacedBy(done, again)
+	r := rvCase{job: job, allocs: []*structs.Allocation{done, again, rvAlloc(job, 1), rvAlloc(job, 2)}}.run(t)
+	must.Eq(t, []int{0}, rvStopped(r))
+}
+
+// The group was scaled from 3 to 1, which keeps the version, and a version that waits for
+// its approval came before an evaluation. web[2] had failed: the version that runs has no
+// place for it, so it does not start again.
+func TestReconciler_Gate_ScaledDownWhileFailedDoesNotStart(t *testing.T) {
+	openFinding(t, "SR5-104")
+	ci.Parallel(t)
+	v1 := rvJob(3, rvUpdate(1, 0))
+	scaled := v1.Copy()
+	scaled.TaskGroups[0].Count = 1
+	for _, count := range []int{1, 3} {
+		v2 := rvNext(scaled, rvCount(count))
+		failed := rvAlloc(v1, 2, rvFailedAt(time.Now().Add(-time.Hour)))
+		r := rvGateCase(t, v2, scaled, rvAlloc(v1, 0), failed)
+		must.Eq(t, []int{}, rvPlaced(r), must.Sprint(count))
+	}
+}
+
+// Version 2 lowered the count from 3 to 1, and version 3 waits for its approval; no
+// evaluation came between. web[1] and web[2] run, web[0] failed. More than the count of
+// version 2 run already, so web[0] does not start again.
+func TestReconciler_Gate_FailedBelowTheCountDoesNotStart(t *testing.T) {
+	openFinding(t, "SR5-104")
+	ci.Parallel(t)
+	v1 := rvJob(3, rvUpdate(1, 0))
+	v2 := rvNext(v1, rvCount(1))
+	v3 := rvNext(v2)
+	failed := rvAlloc(v1, 0, rvFailedAt(time.Now().Add(-time.Hour)))
+	r := rvGateCase(t, v3, v2, failed, rvAlloc(v1, 1), rvAlloc(v1, 2))
+	must.Eq(t, []int{}, rvPlaced(r))
+}
+
+// rvGateCase reconciles job, which waits for its approval while previous runs.
+func rvGateCase(t *testing.T, job, previous *structs.Job, allocs ...*structs.Allocation) *reconcileResults {
+	t.Helper()
+	c := rvCase{job: job, deployment: rvWaiting(job), allocs: allocs}
+	return c.runWith(t, func(a *allocReconciler) { a.previous = previous })
+}
+
+// The client of web[0] was away, its node drains, and it is back while a version waits for
+// its approval. web[0] moves: it stops, and another one takes its place.
+func TestReconciler_Gate_BackOnDrainingNodeMoves(t *testing.T) {
+	openFinding(t, "SR5-105")
+	ci.Parallel(t)
+	v1 := rvJob(2, rvUpdate(1, 0), rvMaxDisconnect(time.Hour))
+	v2 := rvNext(v1)
+	back := rvAlloc(v1, 0, rvUnknownSince(time.Now().Add(-time.Minute)), rvMigrating, func(a *structs.Allocation) {
+		a.ClientStatus = structs.AllocClientStatusRunning
+	})
+	c := rvCase{job: v2, deployment: rvWaiting(v2), allocs: []*structs.Allocation{back, rvAlloc(v1, 1)},
+		nodes: rvNodes(structs.NodeStatusReady, back)}
+	r := c.runWith(t, func(a *allocReconciler) { a.previous = v1 })
+	must.Eq(t, []int{0}, rvStopped(r))
+	must.Eq(t, []int{0}, rvPlaced(r))
+}
+
+// A deployment for 3 replaced web[0], web[1] and web[4] (web[2] was missing when it began),
+// and the group was scaled to 5. web[4] is part of the deployment and moves: the deployment
+// does not end before its replacement is healthy.
+func TestReconciler_Review_DeploymentWaitsForItsOwnAboveScale(t *testing.T) {
+	openFinding(t, "SR5-106")
+	ci.Parallel(t)
+	job := rvJob(5, rvUpdate(1, 0))
+	d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 3, PlacedAllocs: 3, HealthyAllocs: 3, ScaleAdded: 2})
+	healthy := rvInDeployment(d, pointer.Of(true), false)
+	r := rvCase{job: job, deployment: d, allocs: []*structs.Allocation{rvAlloc(job, 0, healthy), rvAlloc(job, 1, healthy),
+		rvAlloc(job, 4, healthy, rvMigrating), rvAlloc(job, 2), rvAlloc(job, 3)}}.run(t)
+	must.Eq(t, []int{4}, rvPlaced(r))
+	must.Len(t, 0, r.deploymentUpdates)
+}
+
+// web[1] was preempted. The deployment of the next version waits for the promotion of its
+// canary, is paused, or waits for its approval. A lost allocation is replaced then with the
+// version before, and so is a preempted one.
+func TestReconciler_Review_PreemptedIsReplacedWhileDeploymentWaits(t *testing.T) {
+	openFinding(t, "SR5-107")
+	ci.Parallel(t)
+	old := rvJob(3, rvUpdate(1, 1))
+	job := rvNext(old)
+	canarying := rvDeployment(job, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 1, PlacedAllocs: 1})
+	canary := rvAlloc(job, 0, rvInDeployment(canarying, nil, true))
+	paused := rvDeployment(job, structs.DeploymentState{DesiredTotal: 3})
+	paused.Status = structs.DeploymentStatusPaused
+	for name, tc := range map[string]struct {
+		d      *structs.Deployment
+		allocs []*structs.Allocation
+	}{
+		"canary":   {d: canarying, allocs: []*structs.Allocation{canary}},
+		"paused":   {d: paused},
+		"approval": {d: rvWaiting(job)},
+	} {
+		for kind, gone := range map[string]func(*structs.Allocation){
+			"lost": rvStoppedLost(time.Now().Add(-time.Minute)),
+			"preempted": func(a *structs.Allocation) {
+				a.DesiredStatus, a.ClientStatus = structs.AllocDesiredStatusEvict, structs.AllocClientStatusComplete
+			},
+		} {
+			t.Run(name+" "+kind, func(t *testing.T) {
+				allocs := append([]*structs.Allocation{rvAlloc(old, 0), rvAlloc(old, 1, gone), rvAlloc(old, 2)}, tc.allocs...)
+				r := rvCase{job: job, deployment: tc.d, allocs: allocs}.runWith(t, func(a *allocReconciler) { a.previous = old })
+				must.Eq(t, []int{1}, rvPlaced(r))
+			})
+		}
+	}
+}
+
+// The counting table of the reconciler: web[0] is in the state of the case, and web[1] and
+// web[2] run. With a count of 3 a state that has a place in the group gets no other
+// allocation, one that is replaced gets one with its name, and nothing that runs stops.
+// With a count of 2 the state says which one goes: the highest index when web[0] runs, moves
+// or is replaced, only web[0] when it failed, and none when web[0] has no place.
+func TestReconciler_Review_CountOnce(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	job := func(count int, batch bool) *structs.Job {
+		j := rvJob(count, rvMaxDisconnect(time.Hour))
+		if batch {
+			j.Type = structs.JobTypeBatch
+		}
+		return j
+	}
+	runs := func(*structs.Allocation) {}
+	unknownFor := func(d time.Duration, eval string) func(*structs.Allocation) {
+		return func(a *structs.Allocation) {
+			rvUnknownSince(now.Add(-d))(a)
+			a.FollowupEvalID = eval
+		}
+	}
+	back := func(a *structs.Allocation) {
+		rvUnknownSince(now.Add(-time.Minute))(a)
+		a.ClientStatus = structs.AllocClientStatusRunning
+	}
+	pending := func(a *structs.Allocation) { a.ClientStatus = structs.AllocClientStatusPending }
+	gaveUp := func(a *structs.Allocation) {
+		rvFailedAt(now.Add(-time.Hour))(a)
+		a.RescheduleTracker = nil
+		j := a.Job.Copy()
+		j.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{}
+		a.Job = j
+	}
+	preempted := func(a *structs.Allocation) {
+		a.DesiredStatus, a.ClientStatus = structs.AllocDesiredStatusEvict, structs.AllocClientStatusComplete
+	}
+	type want struct{ stopped, placed []int }
+	none, first, last := []int{}, []int{0}, []int{2}
+
+	for _, tc := range []struct {
+		name  string
+		batch bool
+		state func(*structs.Allocation)
+		node  string // the status of the node of web[0]
+		three want
+		two   want
+	}{
+		{name: "running", state: runs, three: want{none, none}, two: want{last, none}},
+		{name: "pending", state: pending, three: want{none, none}, two: want{last, none}},
+		{name: "migrating", state: rvMigrating, three: want{first, first}, two: want{[]int{0, 2}, first}},
+		{name: "node down", state: runs, node: structs.NodeStatusDown, three: want{first, first}, two: want{[]int{0, 2}, first}},
+		{name: "failed, due", state: rvFailedAt(now.Add(-time.Hour)), three: want{first, first}, two: want{first, none}},
+		{name: "failed, later", state: rvFailedAt(now), three: want{none, none}, two: want{first, none}},
+		{name: "failed, gave up", state: gaveUp, three: want{none, none}, two: want{first, none}},
+		{name: "complete service", state: rvDone, three: want{none, first}, two: want{none, none}},
+		{name: "complete batch", batch: true, state: rvDone, three: want{none, none}, two: want{last, none}},
+		{name: "stopped", state: rvScaledDown, three: want{none, first}, two: want{none, none}},
+		{name: "lost before, no room", state: rvStoppedLost(now.Add(-time.Hour)), three: want{none, first}, two: want{none, none}},
+		{name: "preempted, no room", state: preempted, three: want{none, first}, two: want{none, none}},
+		{name: "disconnecting", state: runs, node: structs.NodeStatusDisconnected, three: want{none, none}, two: want{none, none}},
+		{name: "unknown, delay not over", state: unknownFor(5*time.Second, "other"), node: structs.NodeStatusDisconnected,
+			three: want{none, none}, two: want{none, none}},
+		{name: "unknown, delay over", state: unknownFor(10*time.Minute, "other"), node: structs.NodeStatusDisconnected,
+			three: want{none, first}, two: want{none, none}},
+		{name: "unknown, expired", state: unknownFor(2*time.Hour, "other"), node: structs.NodeStatusDisconnected,
+			three: want{first, first}, two: want{[]int{0, 2}, first}},
+		{name: "client back", state: back, node: structs.NodeStatusReady, three: want{none, none}, two: want{last, none}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for count, want := range map[int]want{3: tc.three, 2: tc.two} {
+				j := job(count, tc.batch)
+				web0 := rvAlloc(j, 0, tc.state)
+				c := rvCase{job: j, now: now, allocs: []*structs.Allocation{web0, rvAlloc(j, 1), rvAlloc(j, 2)}}
+				if tc.node != "" {
+					c.nodes = rvNodes(tc.node, web0)
+				}
+				r := c.run(t)
+				must.Eq(t, want.stopped, rvStopped(r), must.Sprintf("stopped, count %d", count))
+				must.Eq(t, want.placed, rvPlaced(r), must.Sprintf("placed, count %d", count))
+			}
+		})
+	}
+}
+
+// web[0] and web[1] did their work (or run, for a service). The clients of web[2] and web[4]
+// are away. The count went from 5 to 3, so web[4] has no place, and the delay of its
+// reschedule is over. That of web[2] is not: nothing is placed until then.
+func TestReconciler_Review_UnknownAboveCountTakesNoPlace(t *testing.T) {
+	openFinding(t, "SR5-109")
+	ci.Parallel(t)
+	now := time.Now()
+	for _, kind := range []string{structs.JobTypeBatch, structs.JobTypeService} {
+		t.Run(kind, func(t *testing.T) {
+			job := rvJob(3, rvMaxDisconnect(time.Hour))
+			job.Type = kind
+			here := func(*structs.Allocation) {}
+			if kind == structs.JobTypeBatch {
+				here = rvDone
+			}
+			away := func(index int, since time.Duration) *structs.Allocation {
+				a := rvAlloc(job, index, rvUnknownSince(now.Add(-since)))
+				a.FollowupEvalID = "other"
+				return a
+			}
+			web2, web4 := away(2, 5*time.Second), away(4, time.Minute)
+			r := rvCase{job: job, now: now, nodes: rvNodes(structs.NodeStatusDisconnected, web2, web4),
+				allocs: []*structs.Allocation{rvAlloc(job, 0, here), rvAlloc(job, 1, here), web2, web4}}.run(t)
+			must.Eq(t, []int{}, rvPlaced(r))
+		})
+	}
+}
+
+// web[0] of a batch job was replaced while its client was away, and the replacement did the
+// work. Then the client is back, and web[0] still works: it stops, because the work is done.
+func TestReconciler_Review_BatchBackAfterReplacementFinished(t *testing.T) {
+	openFinding(t, "SR5-110")
+	ci.Parallel(t)
+	job := rvJob(2, rvMaxDisconnect(time.Hour))
+	job.Type = structs.JobTypeBatch
+	back := rvAlloc(job, 0, rvUnknownSince(time.Now().Add(-10*time.Minute)), func(a *structs.Allocation) {
+		a.ClientStatus = structs.AllocClientStatusRunning
+	})
+	done := rvAlloc(job, 0, rvDone)
+	rvReplacedBy(back, done)
+	r := rvCase{job: job, allocs: []*structs.Allocation{back, done, rvAlloc(job, 1)}}.run(t)
+	must.Len(t, 1, r.stop)
+	must.Eq(t, back.ID, r.stop[0].alloc.ID)
+	must.Eq(t, []int{}, rvPlaced(r))
+}
