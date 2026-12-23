@@ -37,7 +37,7 @@ func TestBatchSched_StopOnDownNode(t *testing.T) {
 			must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
 			done := rvAlloc(job, 0, rvUnknownSince(now.Add(-time.Minute)), func(a *structs.Allocation) {
 				a.NodeID, a.ClientStatus = back.ID, structs.AllocClientStatusComplete
-				a.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, StartedAt: now.Add(-time.Hour), FinishedAt: now}}
+				a.TaskStates = map[string]*structs.TaskState{"web": taskEnded(0, false)}
 			})
 			next := rvAlloc(job, 0, func(a *structs.Allocation) { a.NodeID = other.ID })
 			done.NextAllocation, next.PreviousAllocation = next.ID, done.ID
