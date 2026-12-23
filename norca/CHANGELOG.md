@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: An even `spread` (one without `target`) has a score from `-1` to `1`, uses its `weight`, and fills a datacenter without any instance first. Before, the score had no limit, `19` for 1 instance beside 20, so one uneven spread decided alone over affinities and all other spreads, and nothing went to a new datacenter until the others were even. The weight had no effect. `-1`, the score of a node without the attribute, or with a value that no target names while the targets take 100 percent, is multiplied by the part of the weight too. The rebalancer compares these scores with `max_score_loss`: one spread can lose at most `2` now.
+
 * scheduler: A `spread` with targets counts as much for each group of a job. The weight of a spread was divided by the weights of all groups placed before it in the same evaluation, so with eight equal groups the spread of the last one had an eighth of its effect, and bin packing could put the whole group into one datacenter.
 
 * scheduler: The `spread` of a job no longer puts its instances on a few nodes, and a failed allocation is not placed again on the node it failed on while there is another one. The score of a node is the mean of its scores, and a penalty, for an instance of the group on the node or for a failure there, was one score more: when the others were below 0, as with an even spread, the penalty made the mean higher. 30 instances with a `spread` over one datacenter ran on one of 60 empty nodes. A penalty now always lowers the score, and a spread whose values are even scores `0` and not `-1`. The final scores that `norca alloc status -verbose` shows change for jobs with a spread and for nodes with two penalties.

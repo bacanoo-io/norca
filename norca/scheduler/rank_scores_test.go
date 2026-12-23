@@ -506,8 +506,8 @@ func evenBoost(counts map[string]uint64, datacenter string) float64 {
 }
 
 // TestEvenSpread_Table: with m and M the smallest and the largest count in use and c that of the
-// node: 1 for c = 0 < M, (m-c)/m for c > m, (M-m)/m for c = m < M, 0 for
-// c = m = M, also when all are 0, and -1 for a node without the attribute.
+// node: 1 for c = 0 < M, (M-m)/M for c = m, -(c-m)/c for c > m, and
+// -(1 + c/M)/2 when m is 0. A node without the attribute has -1.
 func TestEvenSpread_Table(t *testing.T) {
 	ci.Parallel(t)
 
@@ -520,9 +520,11 @@ func TestEvenSpread_Table(t *testing.T) {
 		{"unused, others in use", map[string]uint64{"dc0": 3}, "dc1", 1},
 		{"in use, another one cleared", map[string]uint64{"dc0": 3, "dc1": 0}, "dc0", -1},
 		{"all cleared", map[string]uint64{"dc0": 0, "dc1": 0}, "dc0", 0},
-		{"above the smallest", map[string]uint64{"dc0": 2, "dc1": 3}, "dc1", -0.5}, // (2-3)/2
-		{"far above", map[string]uint64{"dc0": 2, "dc1": 8}, "dc1", -3},            // (2-8)/2
-		{"the smallest", map[string]uint64{"dc0": 2, "dc1": 3}, "dc0", 0.5},        // (3-2)/2
+		{"above the smallest", map[string]uint64{"dc0": 2, "dc1": 3}, "dc1", -1. / 3},             // -(3-2)/3
+		{"far above", map[string]uint64{"dc0": 2, "dc1": 8}, "dc1", -0.75},                        // -(8-2)/8
+		{"the smallest", map[string]uint64{"dc0": 2, "dc1": 3}, "dc0", 1. / 3},                    // (3-2)/3
+		{"between", map[string]uint64{"dc0": 2, "dc1": 5, "dc2": 100}, "dc1", -0.6},               // -(5-2)/5
+		{"between, one cleared", map[string]uint64{"dc0": 0, "dc1": 5, "dc2": 20}, "dc1", -0.625}, // -(1 + 5/20)/2
 		{"even", map[string]uint64{"dc0": 2, "dc1": 2}, "dc0", 0},
 		{"nothing in use", map[string]uint64{}, "dc0", 0},
 	} {
@@ -580,47 +582,40 @@ func TestStack_LimitTable(t *testing.T) {
 	}
 }
 
-// TestEvenSpread_FewerIsBetter: a value with fewer allocations never has a lower
-// boost than one with more. A value without any is not among the counts.
+// TestEvenSpread_FewerIsBetter: a value with fewer allocations has a higher boost than
+// one with more, those with the same number have the same, and all are from -1 to 1. The
+// values without any are among them: unused, or emptied by a planned stop.
 func TestEvenSpread_FewerIsBetter(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR2-004")
 
 	const seed = 2
 	random := rand.New(rand.NewSource(seed))
-	for range 1000 {
+	for range 5000 {
 		counts := make(map[string]uint64)
-		for i := range 2 + random.Intn(4) {
-			if n := random.Intn(12); n > 0 {
-				counts[fmt.Sprintf("dc%d", i)] = uint64(n)
+		most := 1 + random.Intn(200)
+		for i := range 1 + random.Intn(5) {
+			counts[fmt.Sprintf("dc%d", i)] = uint64(max(0, random.Intn(most+most/4+1)-most/4))
+		}
+		values := append(slices.Sorted(maps.Keys(counts)), "unused")
+		for _, a := range values {
+			boost := evenBoost(counts, a)
+			must.Between(t, -1, boost, 1, must.Sprintf("seed %d: %v, %s", seed, counts, a))
+			for _, b := range values {
+				switch msg := must.Sprintf("seed %d: %v, %s against %s", seed, counts, a, b); {
+				case counts[a] < counts[b]:
+					must.Greater(t, evenBoost(counts, b), boost, msg)
+				case counts[a] == counts[b]:
+					must.Eq(t, evenBoost(counts, b), boost, msg)
+				}
 			}
 		}
-		if len(counts) == 0 {
-			continue
-		}
-		for a, n := range counts {
-			must.GreaterEq(t, evenBoost(counts, a), evenBoost(counts, "unused"),
-				must.Sprintf("seed %d: %v, a value with 0 against %s with %d", seed, counts, a, n))
-		}
 	}
-}
-
-// TestEvenSpread_Range: like all other scores the boost is from -1 to 1, or it decides
-// alone. With 1 and 10 it is (10 - 1) / 1 = 9 and (1 - 10) / 1 = -9 today.
-func TestEvenSpread_Range(t *testing.T) {
-	ci.Parallel(t)
-	skipSR1(t, "SR2-005")
-
-	counts := map[string]uint64{"dc0": 1, "dc1": 10}
-	must.Between(t, -1, evenBoost(counts, "dc0"), 1)
-	must.Between(t, -1, evenBoost(counts, "dc1"), 1)
 }
 
 // TestEvenSpread_NewDatacenter: 20 instances run in dc0, 1 in dc1, and dc2 is new. An
 // even spread of 9 more puts them where the fewest are: dc1 has 5 then and dc2 has 5.
 func TestEvenSpread_NewDatacenter(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR2-004")
 
 	c := newScoreCluster(t, 1, 60, datacenters(3))
 	job := scoreJob("web", 30, 50, 50)
@@ -654,7 +649,6 @@ func TestEvenSpread_NodesWithoutTheAttribute(t *testing.T) {
 // racks 18 and 2. With the weights 100 and 1 the datacenters decide.
 func TestEvenSpread_Weight(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR2-005")
 
 	c := newScoreCluster(t, 1, 90, func(i int, n *structs.Node) {
 		n.Datacenter, n.Meta["rack"] = "dc0", fmt.Sprintf("r%d", i%9)
@@ -693,8 +687,8 @@ func TestTargetSpread_Table(t *testing.T) {
 		{"two spreads", []*structs.Spread{
 			targetSpread("${node.datacenter}", 75, map[string]uint8{"dc0": 50, "dc1": 50}),
 			targetSpread("${node.unique.name}", 25, map[string]uint8{"n0": 50, "n1": 50})},
-			// n0: (5-2)/5 * 3/4 + (5-2)/5 * 1/4; n2 is in no share of either
-			[]int{1, 0, 0}, []float64{0.6, 0.8, -2}},
+			// n0: (5-2)/5 * 3/4 + (5-2)/5 * 1/4; n2 is in no share of either: -3/4 - 1/4
+			[]int{1, 0, 0}, []float64{0.6, 0.8, -1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newScoreCluster(t, 1, 3, datacenters(3))

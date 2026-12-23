@@ -59,6 +59,9 @@ type groupSpreads struct {
 
 // share returns the part of the weight of all spreads that the spread has.
 func (g *groupSpreads) share(spread *spreadInfo) float64 {
+	if g.sumWeights == 0 {
+		return 0 // no valid job has a spread of the weight 0
+	}
 	return float64(spread.weight) / float64(g.sumWeights)
 }
 
@@ -158,15 +161,9 @@ func (iter *SpreadIterator) Next() *RankedNode {
 
 			// Add one to include placement on this node in the scoring calculation
 			usedCount += 1
-			// Set score to -1 if there were errors in building this attribute
-			if errorMsg != "" {
-				iter.ctx.Logger().Named("spread").Debug("error building spread attributes for task group", "task_group", tgName, "error", errorMsg)
-				totalSpreadScore -= 1.0
-				continue
-			}
+
 			spreads := iter.tgSpreadInfo[tgName]
 			spreadDetails := spreads.byAttribute[pset.targetAttribute]
-
 			if spreadDetails == nil {
 				iter.ctx.Logger().Named("spread").Error(
 					"error reading spread attribute map for task group",
@@ -176,11 +173,21 @@ func (iter *SpreadIterator) Next() *RankedNode {
 				continue
 			}
 
+			// Calculate the relative weight of this specific spread attribute.
+			// It accounts for cases where the job has more than one.
+			spreadWeight := spreads.share(spreadDetails)
+
+			// Set boost to -1 if there were errors in building this attribute
+			if errorMsg != "" {
+				iter.ctx.Logger().Named("spread").Debug("error building spread attributes for task group", "task_group", tgName, "error", errorMsg)
+				totalSpreadScore -= spreadWeight
+				continue
+			}
+
 			if len(spreadDetails.desiredCounts) == 0 {
 				// When desired counts map is empty the user didn't specify any targets
 				// Use even spreading scoring algorithm for this scenario
-				scoreBoost := evenSpreadScoreBoost(pset, option.Node)
-				totalSpreadScore += scoreBoost
+				totalSpreadScore += evenSpreadScoreBoost(pset, option.Node) * spreadWeight
 			} else {
 				// Get the desired count
 				desiredCount, ok := spreadDetails.desiredCounts[nValue]
@@ -190,13 +197,10 @@ func (iter *SpreadIterator) Next() *RankedNode {
 					if !ok {
 						// The desired count for this attribute is zero if it gets here
 						// so use the default negative penalty for this node
-						totalSpreadScore -= 1.0
+						totalSpreadScore -= spreadWeight
 						continue
 					}
 				}
-
-				// Calculate the relative weight of this specific spread attribute
-				spreadWeight := spreads.share(spreadDetails)
 
 				if desiredCount == 0 {
 					totalSpreadScore += iter.lowestBoost()
@@ -205,8 +209,6 @@ func (iter *SpreadIterator) Next() *RankedNode {
 
 				// Score Boost is proportional the difference between current and desired count
 				// It is negative when the used count is greater than the desired count
-				// It is multiplied with the spread weight to account for cases where the job has
-				// more than one spread attribute
 				scoreBoost := targetBoost(desiredCount, usedCount) * spreadWeight
 				totalSpreadScore += scoreBoost
 			}
@@ -255,54 +257,47 @@ func (iter *SpreadIterator) lowestBoost() float64 {
 // evenSpreadScoreBoost is a scoring helper that calculates the score
 // for the option when even spread is desired (all attribute values get equal preference)
 func evenSpreadScoreBoost(pset *propertySet, option *structs.Node) float64 {
-	combinedUseMap := pset.GetCombinedUseMap()
-	if len(combinedUseMap) == 0 {
-		// Nothing placed yet, so return 0 as the score
-		return 0.0
-	}
-	// Get the nodes property value
 	nValue, ok := getProperty(option, pset.targetAttribute)
-
-	// Maximum possible penalty when the attribute isn't set on the node
 	if !ok {
-		return -1.0
+		// Maximum possible penalty when the attribute isn't set on the node
+		return -1
 	}
-	currentAttributeCount := combinedUseMap[nValue]
-	// A planned stop can leave a count of 0, which is a minimum like any
-	// other: the result must not depend on the order of the map walk
-	minCount := uint64(math.MaxUint64)
-	maxCount := uint64(0)
-	for _, value := range combinedUseMap {
-		minCount = min(minCount, value)
-		maxCount = max(maxCount, value)
+	combinedUseMap := pset.GetCombinedUseMap()
+	smallest, largest := uint64(math.MaxUint64), uint64(0)
+	for _, count := range combinedUseMap {
+		smallest = min(smallest, count)
+		largest = max(largest, count)
 	}
+	return evenCountBoost(combinedUseMap[nValue], smallest, largest)
+}
 
-	// calculate boost based on delta between the current and the minimum
-	var deltaBoost float64
-	if minCount == 0 {
-		deltaBoost = -1.0
-	} else {
-		delta := int(minCount - currentAttributeCount)
-		deltaBoost = float64(delta) / float64(minCount)
+// evenCountBoost returns the boost of a value with count allocations, when the values in use
+// have from smallest to largest. A planned stop can leave one with 0. The boost is
+//
+//	1                               for a value without any, when others have some
+//	0                               when all have the same, also when none has any
+//	(largest - smallest) / largest  for one that has the smallest count
+//	-(count - smallest) / count     for one that has more
+//
+// It is from -1 to 1, as the other preferences, and falls with the count. It is a part of the
+// larger count and not of the distance between the two, so that one instance more matters
+// less when each value has many.
+//
+// With a smallest count of 0 the last line would be -1 for every count, so there
+// the boost is from -0.5 to -1 by the part of the largest count.
+func evenCountBoost(count, smallest, largest uint64) float64 {
+	switch {
+	case largest == 0:
+		return 0
+	case count == 0:
+		return 1
+	case count == smallest:
+		return float64(largest-smallest) / float64(largest)
+	case smallest == 0:
+		return -(1 + float64(count)/float64(largest)) / 2
+	default:
+		return -float64(count-smallest) / float64(count)
 	}
-	if currentAttributeCount != minCount {
-		// Boost based on delta between current and min
-		return deltaBoost
-	} else if minCount == maxCount {
-		// The distribution is even, so no value is better or worse than another
-		// one that is in use
-		return 0.0
-	} else if minCount == 0 {
-		// Current attribute count is equal to min and both are zero. This means no allocations
-		// were placed for this attribute value yet. Should get the maximum possible boost.
-		return 1.0
-	}
-
-	// Penalty based on delta from max value
-	delta := int(maxCount - minCount)
-	deltaBoost = float64(delta) / float64(minCount)
-	return deltaBoost
-
 }
 
 // computeSpreadInfo computes and stores percentages and total values

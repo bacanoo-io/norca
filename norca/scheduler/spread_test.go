@@ -424,8 +424,8 @@ func TestSpreadIterator_EvenSpread(t *testing.T) {
 	// Expect nodes in dc2 to be penalized because there are 3 allocs there now
 	// dc1 nodes are boosted because that has 2 allocs
 	expectedScores = map[string]float64{
-		"dc1": 0.5,
-		"dc2": -0.5,
+		"dc1": 1.0 / 3,
+		"dc2": -1.0 / 3,
 	}
 	for _, rn := range out {
 		require.Equal(t, fmt.Sprintf("%3.3f", expectedScores[rn.Node.Datacenter]), fmt.Sprintf("%3.3f", rn.FinalScore))
@@ -705,7 +705,7 @@ func TestEvenSpreadScoreBoost_ZeroCount(t *testing.T) {
 			name:     "one value emptied by a planned stop",
 			existing: map[string]uint64{"a": 1, "b": 1, "c": 2},
 			cleared:  map[string]uint64{"a": 1},
-			expected: map[string]float64{"a": 1.0, "b": -1.0, "c": -1.0},
+			expected: map[string]float64{"a": 1.0, "b": -0.75, "c": -1.0},
 		},
 		{
 			name:     "one value emptied and one not used yet",
@@ -738,7 +738,7 @@ func TestEvenSpreadScoreBoost_ZeroCount(t *testing.T) {
 		{
 			name:     "uneven counts",
 			existing: map[string]uint64{"a": 1, "b": 2},
-			expected: map[string]float64{"a": 1.0, "b": -1.0},
+			expected: map[string]float64{"a": 0.5, "b": -0.5},
 		},
 	}
 
@@ -983,7 +983,7 @@ func upsertNodes(h *Harness, count int, racks map[string]int) error {
 func generateJob(jobSize int) *structs.Job {
 	job := mock.Job()
 	job.Datacenters = []string{"dc-1", "dc-2"}
-	job.Spreads = []*structs.Spread{{Attribute: "${meta.rack}"}}
+	job.Spreads = []*structs.Spread{{Attribute: "${meta.rack}", Weight: 50}}
 	job.Constraints = []*structs.Constraint{}
 	job.TaskGroups[0].Count = jobSize
 	job.TaskGroups[0].Networks = nil
