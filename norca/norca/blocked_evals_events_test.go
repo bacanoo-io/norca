@@ -4,7 +4,6 @@
 package norca
 
 import (
-	"os"
 	"testing"
 	"time"
 
@@ -15,15 +14,6 @@ import (
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
 )
-
-// skipSR7 skips a test that shows an open finding of the scheduler review.
-// NORCA_REVIEW_RED=1 runs it, to see it fail.
-func skipSR7(t *testing.T, finding string) {
-	t.Helper()
-	if finding != "" && os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding " + finding)
-	}
-}
 
 // Each event that makes room for a job that waits wakes its evaluation: while it is
 // tracked, and when the event comes after the snapshot of an evaluation that is
@@ -113,9 +103,9 @@ func TestBlockedEvals_Events(t *testing.T) {
 	var controller *structs.Node
 
 	for _, tc := range []struct {
-		name, finding string
-		waiting       func(w *waitServer) *structs.Job // made ready to be registered
-		event         func(w *waitServer)
+		name    string
+		waiting func(w *waitServer) *structs.Job // made ready to be registered
+		event   func(w *waitServer)
 	}{
 		{name: "new node",
 			waiting: func(*waitServer) *structs.Job { return sized("web", 9000) }, // of 3900 MHz
@@ -254,7 +244,6 @@ func TestBlockedEvals_Events(t *testing.T) {
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			skipSR7(t, tc.finding)
 			w := newWaitServer(t)
 			job := tc.waiting(w)
 			w.register(job)
@@ -313,21 +302,20 @@ func TestFSM_EndedByServers_Unblocks(t *testing.T) {
 		eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {ConstraintFiltered: map[string]int{"separate {app=db} by ${meta.rack}": 1}}}
 	}
 	for _, tc := range []struct {
-		name, finding string
-		waits         func(eval *structs.Evaluation, class string)
-		write         func(*structs.Allocation) (structs.MessageType, any)
+		name  string
+		waits func(eval *structs.Evaluation, class string)
+		write func(*structs.Allocation) (structs.MessageType, any)
 	}{
-		{"resync, quota", "", quota, resync},
-		{"resync, separate", "", separate, resync},
-		{"restore, quota", "", quota, lost},
-		{"restore, room", "", room, lost},
-		{"restore, separate", "", separate, lost},
-		{"restore, complete, quota", "", quota, complete},
-		{"restore, complete, room", "", room, complete},
-		{"restore, complete, separate", "", separate, complete},
+		{"resync, quota", quota, resync},
+		{"resync, separate", separate, resync},
+		{"restore, quota", quota, lost},
+		{"restore, room", room, lost},
+		{"restore, separate", separate, lost},
+		{"restore, complete, quota", quota, complete},
+		{"restore, complete, room", room, complete},
+		{"restore, complete, separate", separate, complete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			skipSR7(t, tc.finding)
 			fsm := testFSM(t)
 			fsm.blockedEvals.SetEnabled(true)
 			st := fsm.State()
