@@ -99,7 +99,7 @@ func TestSystemJob_NodeCanRunItLater(t *testing.T) {
 			event: func(w *waitServer) {
 				change(w, func(n *structs.Node) { n.NodeResources.Memory.MemoryMB = 16384 })
 			}},
-		{name: "node pool", finding: "SR6-007",
+		{name: "node pool",
 			waiting: func(w *waitServer) *structs.Job {
 				w.apply(structs.NodePoolUpsertRequestType, &structs.NodePoolUpsertRequest{NodePools: []*structs.NodePool{{Name: "gpu"}}})
 				job := sr6SystemJob()
@@ -150,9 +150,6 @@ func TestSystemJob_NodeCanRunItLater(t *testing.T) {
 // does not run on it any more.
 func TestSystemJob_NodeLeavesPool(t *testing.T) {
 	ci.Parallel(t)
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding SR6-007")
-	}
 	w := newWaitServer(t)
 	job := sr6SystemJob()
 	w.register(job)

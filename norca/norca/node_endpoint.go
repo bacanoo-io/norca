@@ -337,6 +337,7 @@ func shouldCreateNodeEval(original, updated *structs.Node) bool {
 		original.Datacenter == updated.Datacenter &&
 		original.Name == updated.Name &&
 		original.NodeClass == updated.NodeClass &&
+		original.NodePool == updated.NodePool &&
 		reflect.DeepEqual(original.Attributes, updated.Attributes) &&
 		reflect.DeepEqual(original.Meta, updated.Meta) &&
 		reflect.DeepEqual(original.Drivers, updated.Drivers) &&

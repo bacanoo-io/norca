@@ -4927,6 +4927,10 @@ func TestClientEndpoint_ShouldCreateNodeEval(t *testing.T) {
 			func(n *structs.Node) { n.Datacenter += "u" },
 		},
 		{
+			"node pool changes",
+			func(n *structs.Node) { n.NodePool = "gpu" },
+		},
+		{
 			"attribute change",
 			func(n *structs.Node) { n.Attributes["test.attribute"] = "something" },
 		},

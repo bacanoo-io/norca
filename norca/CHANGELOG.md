@@ -984,6 +984,8 @@ BUG FIXES:
 
 * scheduler: A rolling update of a system job replaces at most `max_parallel` allocations of a group within `stagger`, whatever evaluates the job in the meantime: a node that changes, a new version, `norca job eval`. Before, each evaluation replaced `max_parallel` more and added a round of its own, so an update with many node events went on at a multiple of the rate. Now one evaluation waits for the next round.
 
+* scheduler: A node whose agent starts again with another `node_pool` before it misses a heartbeat gets the system jobs of the new pool and loses those of the old one. Before, that waited for the next evaluation of each job.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
