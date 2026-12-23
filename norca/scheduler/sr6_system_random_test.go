@@ -11,12 +11,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -30,6 +32,15 @@ type systemRun struct {
 	log    []string
 	faults []string
 	noted  map[string]bool // the open findings that the run met
+
+	// replaced has the times when a live allocation was stopped for a new version, by group
+	replaced map[string][]replacedAlloc
+	resumed  int // evaluations that were due by themselves, after a wait
+}
+
+type replacedAlloc struct {
+	id string
+	at time.Time
 }
 
 // openSystemFaults are the faults of the random test that an open finding explains. They
@@ -83,11 +94,29 @@ func (s *systemRun) event() string {
 	setStatus := func(status string) {
 		must.NoError(s.t, s.State.UpdateNodeStatus(structs.MsgTypeTestSetup, s.NextIndex(), node.ID, status, 0, nil))
 	}
-	switch s.r.Intn(12) {
+	switch s.r.Intn(18) {
+	case 12, 13, 14, 15:
+		d := time.Duration(1+s.r.Intn(45)) * time.Second
+		if s.r.Intn(12) == 0 {
+			d = 2 * time.Hour // past max_client_disconnect
+		}
+		s.pass(d)
+	case 16:
+		if live := s.live(s.job)[node.ID]; len(live) > 0 {
+			a := live[s.r.Intn(len(live))]
+			s.logf("n%d stop %s", i, a.Name)
+			must.NoError(s.t, s.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, s.NextIndex(),
+				map[string]*structs.DesiredTransition{a.ID: {Migrate: pointer.Of(true)}}, nil))
+			return structs.EvalTriggerAllocStop
+		}
+	case 17:
+		if len(s.nodes) < 8 {
+			s.addNode()
+		}
 	case 0, 1:
 		next := s.job.Copy()
 		tg := next.TaskGroups[s.r.Intn(len(next.TaskGroups))]
-		switch s.r.Intn(6) {
+		switch s.r.Intn(8) {
 		case 0:
 			tg.Tasks[0].Env = map[string]string{"v": uuid.Short()}
 		case 1:
@@ -100,6 +129,10 @@ func (s *systemRun) event() string {
 			next.NodePool = []string{"default", "gpu", structs.NodePoolAll}[s.r.Intn(3)]
 		case 5:
 			tg.Tasks[0].KillTimeout += time.Second // in place
+		case 6:
+			tg.Tasks[0].Resources.CPU = 300 + 100*s.r.Intn(20)
+		case 7:
+			s.setUpdate(next)
 		}
 		s.register(next)
 		s.job = next
@@ -182,7 +215,7 @@ func (s *systemRun) clients(i int, wasDown bool) {
 	must.NoError(s.t, err)
 	var updates []*structs.Allocation
 	for _, a := range allocs {
-		if a.ClientTerminalStatus() {
+		if a.ClientTerminalStatus() || a.JobID != s.job.ID {
 			continue
 		}
 		update := a.Copy()
@@ -276,6 +309,20 @@ func (s *systemRun) allocsByID() map[string]*structs.Allocation {
 	return out
 }
 
+// process is Harness.Process without the goroutine that it leaves, for a bubble of synctest.
+func (s *systemRun) process(h *Harness, eval *structs.Evaluation) {
+	events := make(chan any, 100)
+	h.setGuard()
+	must.NoError(s.t, sr6Factory(s.job.Type)(testlog.HCLogger(s.t), events, h.Snapshot(), h).Process(eval))
+	h.checkGuard()
+	close(events)
+	for event := range events {
+		if collision, ok := event.(*PortCollisionEvent); ok {
+			s.fail("port-collision %s", collision.Reason)
+		}
+	}
+}
+
 // dryRun is what `norca job plan` does: the same evaluation on a snapshot, with
 // annotations and nothing stored.
 func (s *systemRun) dryRun(eval *structs.Evaluation) (*structs.Plan, *structs.Evaluation) {
@@ -284,24 +331,117 @@ func (s *systemRun) dryRun(eval *structs.Evaluation) (*structs.Plan, *structs.Ev
 	planner := &Harness{t: s.t, State: &snap.StateStore, serversMeetMinimumVersion: true, nextIndex: s.nextIndex + 1}
 	dry := eval.Copy()
 	dry.AnnotatePlan = true
-	must.NoError(s.t, planner.Process(sr6Factory(s.job.Type), dry))
+	s.process(planner, dry)
 	return planner.Plans[0], planner.Evals[0]
 }
 
+// addNode adds a node with a random datacenter, pool and zone.
+func (s *systemRun) addNode() {
+	i := len(s.nodes)
+	s.nodes = append(s.nodes, sr6Node(s.t, s.Harness, fmt.Sprintf("dc%d", 1+s.r.Intn(2)),
+		[]string{"default", "default", "gpu"}[s.r.Intn(3)], fmt.Sprintf("z%d", s.r.Intn(2))))
+	s.logf("n%d %s %s %s", i, s.nodes[i].Datacenter, s.nodes[i].NodePool, s.nodes[i].Meta["zone"])
+}
+
+// setUpdate gives the job or its groups random update blocks.
+func (s *systemRun) setUpdate(job *structs.Job) {
+	block := func() structs.UpdateStrategy {
+		if s.r.Intn(3) == 0 {
+			return structs.UpdateStrategy{}
+		}
+		return structs.UpdateStrategy{MaxParallel: 1 + s.r.Intn(2), Stagger: time.Duration(10*(1+s.r.Intn(4))) * time.Second}
+	}
+	job.Update = block()
+	for _, tg := range job.TaskGroups {
+		tg.Update = nil
+		if job.Type == structs.JobTypeSystem && s.r.Intn(2) == 0 {
+			tg.Update = pointer.Of(block())
+		}
+		s.logf("update of %s: %+v", tg.Name, *systemUpdateStrategy(job, tg))
+	}
+}
+
+func (s *systemRun) pending() (evals []*structs.Evaluation) {
+	all, err := s.State.EvalsByJob(nil, s.job.Namespace, s.job.ID)
+	must.NoError(s.t, err)
+	for _, eval := range all {
+		if eval.Status == structs.EvalStatusPending {
+			evals = append(evals, eval)
+		}
+	}
+	slices.SortFunc(evals, func(a, b *structs.Evaluation) int { return int(a.CreateIndex) - int(b.CreateIndex) })
+	return evals
+}
+
+func evalDue(eval *structs.Evaluation) time.Time {
+	if !eval.WaitUntil.IsZero() {
+		return eval.WaitUntil
+	}
+	return time.Unix(0, eval.CreateTime).Add(eval.Wait)
+}
+
+// pass lets time go by, and processes the evaluations that get due.
+func (s *systemRun) pass(d time.Duration) {
+	s.logf("%s pass", d)
+	for end := time.Now().Add(d); len(s.faults) == 0; {
+		pending := s.pending()
+		if len(pending) == 0 {
+			time.Sleep(time.Until(end))
+			return
+		}
+		next := slices.MinFunc(pending, func(a, b *structs.Evaluation) int { return evalDue(a).Compare(evalDue(b)) })
+		if evalDue(next).After(end) {
+			time.Sleep(time.Until(end))
+			return
+		}
+		time.Sleep(time.Until(evalDue(next)))
+		s.logf("%s is due", next.TriggeredBy)
+		s.resumed++
+		s.evaluate(next)
+	}
+}
+
 func (s *systemRun) step(trigger string) {
-	before := s.allocsByID()
 	eval := &structs.Evaluation{
 		ID: uuid.Generate(), Namespace: s.job.Namespace, Priority: s.job.Priority, Type: s.job.Type, JobID: s.job.ID,
-		TriggeredBy: trigger, Status: structs.EvalStatusPending,
+		TriggeredBy: trigger, Status: structs.EvalStatusPending, CreateTime: time.Now().UnixNano(),
 	}
 	must.NoError(s.t, s.State.UpsertEvals(structs.MsgTypeTestSetup, s.NextIndex(), []*structs.Evaluation{eval}))
+	s.evaluate(eval)
+}
+
+// store writes what an evaluation left, as the servers do: one blocked evaluation is kept
+// for the job.
+func (s *systemRun) store(ended *structs.Evaluation, created []*structs.Evaluation) {
+	all, err := s.State.EvalsByJob(nil, s.job.Namespace, s.job.ID)
+	must.NoError(s.t, err)
+	write := slices.Clone(created)
+	if slices.ContainsFunc(created, func(e *structs.Evaluation) bool { return e.Status == structs.EvalStatusBlocked }) {
+		for _, eval := range all {
+			if eval.Status == structs.EvalStatusBlocked {
+				eval = eval.Copy()
+				eval.Status = structs.EvalStatusCancelled
+				write = append(write, eval)
+			}
+		}
+	}
+	must.NoError(s.t, s.State.UpsertEvals(structs.MsgTypeTestSetup, s.NextIndex(), write))
+	must.NoError(s.t, s.State.UpsertEvals(structs.MsgTypeTestSetup, s.NextIndex(), []*structs.Evaluation{ended.Copy()}))
+}
+
+func (s *systemRun) evaluate(eval *structs.Evaluation) {
+	before := s.allocsByID()
+	stored, err := s.State.JobByID(nil, s.job.Namespace, s.job.ID)
+	must.NoError(s.t, err)
+	finished := stored.Finished()
 	dryPlan, dryEval := s.dryRun(eval)
 	annotated := dryPlan.Annotations.DesiredTGUpdates
 	dry := s.changesOfPlan(dryPlan, before)
 
-	plans := len(s.Plans)
-	must.NoError(s.t, s.Process(sr6Factory(s.job.Type), eval))
+	plans, created := len(s.Plans), len(s.CreateEvals)
+	s.process(s.Harness, eval)
 	ended := s.Evals[len(s.Evals)-1]
+	s.store(ended, s.CreateEvals[created:])
 	var plan *structs.Plan
 	if len(s.Plans) > plans {
 		plan = s.Plans[len(s.Plans)-1]
@@ -318,9 +458,10 @@ func (s *systemRun) step(trigger string) {
 		}
 	}
 
-	rolling := s.job.Update.Rolling()
+	s.checkRounds(before)
 	live := s.live(s.job)
 	for _, tg := range s.job.TaskGroups {
+		rolling := systemUpdateStrategy(s.job, tg).Rolling()
 		d, q := did[tg.Name], ended.QueuedAllocations[tg.Name]
 
 		// job plan and the run
@@ -350,6 +491,13 @@ func (s *systemRun) step(trigger string) {
 				}
 			}
 		}
+		if finished {
+			// A sysbatch job that has ended does not start again
+			if d.placed+d.stopped+d.inPlace+q > 0 || len(ended.FailedTGAllocs) > 0 {
+				s.fail("finished %s: %+v, %d queued", tg.Name, d, q)
+			}
+			continue
+		}
 		if q < missing || q > missing+outdated || !rolling && q != missing+outdated {
 			s.fail("queued-missing %s: %d queued, %d missing, %d outdated", tg.Name, q, missing, outdated)
 		}
@@ -373,6 +521,103 @@ func (s *systemRun) step(trigger string) {
 		}
 	}
 	s.check()
+}
+
+// checkRounds checks what an evaluation did for the rolling updates of the groups.
+func (s *systemRun) checkRounds(before map[string]*structs.Allocation) {
+	now := time.Now()
+	after := s.allocsByID()
+	round := map[string][]string{}
+	for id, old := range before {
+		if a := after[id]; old.TerminalStatus() || a.DesiredStatus != structs.AllocDesiredStatusStop || a.DesiredDescription != allocUpdating {
+			continue
+		}
+		round[old.TaskGroup] = append(round[old.TaskGroup], id)
+
+		// What is stopped for a new version has it in the same plan
+		node, tg := s.State, s.job.LookupTaskGroup(old.TaskGroup)
+		n, err := node.NodeByID(nil, old.NodeID)
+		must.NoError(s.t, err)
+		if s.serves(n, tg) && !slices.ContainsFunc(s.live(s.job)[old.NodeID], func(a *structs.Allocation) bool {
+			return a.GroupIndex() == old.GroupIndex() && before[a.ID] == nil
+		}) {
+			s.fail("update-lost %s on %s", old.Name, old.NodeID[:4])
+		}
+	}
+	for group, ids := range round {
+		strategy := systemUpdateStrategy(s.job, s.job.LookupTaskGroup(group))
+		if strategy.Rolling() {
+			recent := 0
+			for _, old := range s.replaced[group] {
+				// One that got no new version and whose node went down then is lost,
+				// and nothing tells any more that it was stopped for an update
+				lost := after[old.id].NextAllocation == "" && after[old.id].ClientStatus == structs.AllocClientStatusLost
+				if now.Sub(old.at) < strategy.Stagger && !lost {
+					recent++
+				}
+			}
+			if recent+len(ids) > strategy.MaxParallel {
+				s.fail("round %s: %d updated after %d within %s, max_parallel %d", group, len(ids), recent, strategy.Stagger, strategy.MaxParallel)
+			}
+		}
+		for _, id := range ids {
+			s.replaced[group] = append(s.replaced[group], replacedAlloc{id, now})
+		}
+	}
+
+	// A second one is made only when the next round comes earlier than the first one
+	var last time.Time
+	for _, eval := range s.pending() {
+		if eval.TriggeredBy != structs.EvalTriggerRollingUpdate {
+			continue
+		}
+		if due := evalDue(eval); !last.IsZero() && !due.Before(last) {
+			s.fail("rounds-pending: two evaluations wait for the next round")
+		} else {
+			last = due
+		}
+	}
+}
+
+// settle gives the update of the job the time that it needs, on nodes that all work. Then
+// nothing but room can be in the way of the present version.
+func (s *systemRun) settle() {
+	s.logf("settle")
+	for i := range s.nodes {
+		node := s.node(i)
+		wasDown := node.Status == structs.NodeStatusDown
+		must.NoError(s.t, s.State.UpdateNodeStatus(structs.MsgTypeTestSetup, s.NextIndex(), node.ID, structs.NodeStatusReady, 0, nil))
+		must.NoError(s.t, s.State.UpdateNodeDrain(structs.MsgTypeTestSetup, s.NextIndex(), node.ID, nil, true, 0, nil, nil, ""))
+		s.clients(i, wasDown)
+	}
+	s.step(structs.EvalTriggerNodeUpdate)
+	s.pass(time.Hour)
+	if len(s.faults) > 0 {
+		return
+	}
+	if waiting := s.pending(); len(waiting) > 0 {
+		s.fail("update-endless: %d evaluations after an hour", len(waiting))
+	}
+	queued := s.Evals[len(s.Evals)-1].QueuedAllocations
+	job, err := s.State.JobByID(nil, s.job.Namespace, s.job.ID)
+	must.NoError(s.t, err)
+	if job.Finished() {
+		return
+	}
+	live := s.live(s.job)
+	for _, tg := range s.job.TaskGroups {
+		left := 0
+		for i := range s.nodes {
+			for index := range tg.Count {
+				if node := s.node(i); s.serves(node, tg) && s.state(node.ID, tg.Name, index, live[node.ID]) != "" {
+					left++
+				}
+			}
+		}
+		if left != queued[tg.Name] {
+			s.fail("update-ended %s: %d left, %d queued", tg.Name, left, queued[tg.Name])
+		}
+	}
 }
 
 // state returns what the job has on a node for an index of a group: "" for an allocation of
@@ -429,13 +674,13 @@ func (s *systemRun) check() {
 }
 
 func runSystemRandom(t *testing.T, seed int64) *systemRun {
-	s := &systemRun{sr6Cluster: newSR6Cluster(t, 0), r: rand.New(rand.NewSource(seed)), noted: map[string]bool{}}
+	s := &systemRun{sr6Cluster: newSR6Cluster(t, 0), r: rand.New(rand.NewSource(seed)), noted: map[string]bool{},
+		replaced: map[string][]replacedAlloc{}}
 	h := s.sr6Cluster
+	h.OptimizePlan(true) // as the servers store it, with the time of a stop
 	must.NoError(t, h.State.UpsertNodePools(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.NodePool{{Name: "gpu"}}))
-	for i := range 2 + s.r.Intn(5) {
-		h.nodes = append(h.nodes, sr6Node(t, h.Harness, fmt.Sprintf("dc%d", 1+s.r.Intn(2)),
-			[]string{"default", "default", "gpu"}[s.r.Intn(3)], fmt.Sprintf("z%d", s.r.Intn(2))))
-		s.logf("n%d %s %s %s", i, h.nodes[i].Datacenter, h.nodes[i].NodePool, h.nodes[i].Meta["zone"])
+	for range 2 + s.r.Intn(5) {
+		s.addNode()
 	}
 	s.filler = affinityJob("filler", 10)
 	s.filler.Priority = []int{20, 50}[s.r.Intn(2)]
@@ -451,10 +696,10 @@ func runSystemRandom(t *testing.T, seed int64) *systemRun {
 			tg.Count = 1 + s.r.Intn(2)
 		}
 	}
-	if s.r.Intn(3) == 0 {
-		s.job.Update = structs.UpdateStrategy{MaxParallel: 1 + s.r.Intn(2), Stagger: 30 * time.Second}
+	s.logf("%s groups %d", s.job.Type, len(s.job.TaskGroups))
+	if s.r.Intn(2) == 0 {
+		s.setUpdate(s.job)
 	}
-	s.logf("%s groups %d rolling %v", s.job.Type, len(s.job.TaskGroups), s.job.Update.Rolling())
 	for i := range h.nodes {
 		if s.r.Intn(2) == 0 {
 			s.fill(i)
@@ -462,11 +707,16 @@ func runSystemRandom(t *testing.T, seed int64) *systemRun {
 	}
 	s.register(s.job)
 	s.step(structs.EvalTriggerJobRegister)
-	for range 25 {
+	for range 30 {
 		if len(s.faults) > 0 {
-			break
+			return s
 		}
-		s.step(s.event())
+		if trigger := s.event(); len(s.faults) == 0 {
+			s.step(trigger)
+		}
+	}
+	if len(s.faults) == 0 {
+		s.settle()
 	}
 	return s
 }
@@ -481,9 +731,11 @@ func TestSystemSched_Random(t *testing.T) {
 	if v := os.Getenv("NORCA_SCHED_RUNS"); v != "" {
 		runs, _ = strconv.ParseInt(v, 10, 64)
 	}
-	kinds, noted := map[string][]int64{}, map[string]int{}
+	kinds, noted, resumed := map[string][]int64{}, map[string]int{}, 0
 	for seed := first; seed < first+runs; seed++ {
-		s := runSystemRandom(t, seed)
+		var s *systemRun
+		synctest.Test(t, func(t *testing.T) { s = runSystemRandom(t, seed) })
+		resumed += s.resumed
 		for finding := range s.noted {
 			noted[finding]++
 		}
@@ -497,7 +749,10 @@ func TestSystemSched_Random(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("open findings met: %v", noted)
+	t.Logf("open findings met: %v, evaluations after a wait: %d", noted, resumed)
+	if runs >= 100 {
+		must.Positive(t, resumed)
+	}
 	for kind, seeds := range kinds {
 		t.Errorf("%s: %d seeds, such as %v", kind, len(seeds), seeds[:min(8, len(seeds))])
 	}
