@@ -270,7 +270,7 @@ func TestReconciler_Review_StopOfDoubleSaysWhy(t *testing.T) {
 func TestReconciler_Review_LostOneAfterTheOther(t *testing.T) {
 	ci.Parallel(t)
 	now := time.Now()
-	for _, jobType := range []string{structs.JobTypeBatch} {
+	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeBatch} {
 		for name, tc := range map[string]struct {
 			first, second   func(*structs.Allocation)
 			stopped, placed []int

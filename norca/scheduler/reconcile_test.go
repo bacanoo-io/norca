@@ -2585,14 +2585,14 @@ func TestReconciler_DontReschedule_PreviouslyRescheduled(t *testing.T) {
 	// Set up reschedule policy
 	job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 5, Interval: 24 * time.Hour}
 
-	// Create 7 existing allocations
+	// Create 7 existing allocations, the first three one after the other at the index 0
 	var allocs []*structs.Allocation
 	for i := 0; i < 7; i++ {
 		alloc := mock.Alloc()
 		alloc.Job = job
 		alloc.JobID = job.ID
 		alloc.NodeID = uuid.Generate()
-		alloc.Name = structs.AllocName(job.ID, job.TaskGroups[0].Name, uint(i))
+		alloc.Name = structs.AllocName(job.ID, job.TaskGroups[0].Name, uint(max(0, i-2)))
 		allocs = append(allocs, alloc)
 		alloc.ClientStatus = structs.AllocClientStatusRunning
 	}
@@ -2631,8 +2631,8 @@ func TestReconciler_DontReschedule_PreviouslyRescheduled(t *testing.T) {
 		},
 	})
 
-	// name index 0 is used for the replacement because its
-	assertNamesHaveIndexes(t, intRange(0, 0), placeResultsToNames(r.place))
+	// the replacement gets the index of the one that was stopped
+	assertNamesHaveIndexes(t, intRange(2, 2), placeResultsToNames(r.place))
 }
 
 // Tests the reconciler cancels an old deployment when the job is being stopped

@@ -332,13 +332,15 @@ func TestServiceSched_Scale_AddedTakesAPlaceOfTheDeployment(t *testing.T) {
 	for _, a := range allocs {
 		a = a.Copy()
 		if a.DeploymentID == d.ID && !a.DeploymentStatus.IsHealthy() {
-			a.ClientStatus, a.DesiredStatus = structs.AllocClientStatusLost, structs.AllocDesiredStatusStop
+			// It gave its place to one that runs
+			a.ClientStatus, a.DesiredStatus, a.DesiredDescription = structs.AllocClientStatusFailed, structs.AllocDesiredStatusStop, allocNotNeeded
 		} else {
 			a.ClientStatus = structs.AllocClientStatusRunning
 			a.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true)}
 		}
 		updates = append(updates, a)
 	}
+	must.NoError(t, h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, h.NextIndex(), updates))
 	must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), updates))
 
 	scale(3)

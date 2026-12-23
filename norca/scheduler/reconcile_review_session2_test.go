@@ -188,7 +188,7 @@ func TestReconciler_Review_PreemptedIsReplacedWhileDeploymentWaits(t *testing.T)
 // web[2] run. With a count of 3 a state that has a place in the group gets no other
 // allocation, one that is replaced gets one with its name, and nothing that runs stops.
 // With a count of 2 the state says which one goes: the highest index when web[0] runs, moves
-// or is replaced, only web[0] when it failed, and none when web[0] has no place.
+// or is replaced or missing, only web[0] when it failed, and none when its client is away.
 func TestReconciler_Review_CountOnce(t *testing.T) {
 	ci.Parallel(t)
 	now := time.Now()
@@ -239,11 +239,11 @@ func TestReconciler_Review_CountOnce(t *testing.T) {
 		{name: "failed, due", state: rvFailedAt(now.Add(-time.Hour)), three: want{first, first}, two: want{first, none}},
 		{name: "failed, later", state: rvFailedAt(now), three: want{none, none}, two: want{first, none}},
 		{name: "failed, gave up", state: gaveUp, three: want{none, none}, two: want{first, none}},
-		{name: "complete service", state: rvDone, three: want{none, first}, two: want{none, none}},
+		{name: "complete service", state: rvDone, three: want{none, first}, two: want{last, first}},
 		{name: "complete batch", batch: true, state: rvDone, three: want{none, none}, two: want{last, none}},
-		{name: "stopped", state: rvScaledDown, three: want{none, first}, two: want{none, none}},
-		{name: "lost before, no room", state: rvStoppedLost(now.Add(-time.Hour)), three: want{none, first}, two: want{none, none}},
-		{name: "preempted, no room", state: preempted, three: want{none, first}, two: want{none, none}},
+		{name: "stopped", state: rvScaledDown, three: want{none, first}, two: want{last, first}},
+		{name: "lost before, no room", state: rvStoppedLost(now.Add(-time.Hour)), three: want{none, first}, two: want{last, first}},
+		{name: "preempted, no room", state: preempted, three: want{none, first}, two: want{last, first}},
 		{name: "disconnecting", state: runs, node: structs.NodeStatusDisconnected, three: want{none, none}, two: want{none, none}},
 		{name: "unknown, delay not over", state: unknownFor(5*time.Second, "other"), node: structs.NodeStatusDisconnected,
 			three: want{none, none}, two: want{none, none}},
@@ -409,7 +409,7 @@ func TestReconciler_Review_ScaleDownAfterPreemption(t *testing.T) {
 	preempted := func(a *structs.Allocation) {
 		a.DesiredStatus, a.ClientStatus = structs.AllocDesiredStatusEvict, structs.AllocClientStatusComplete
 	}
-	for _, jobType := range []string{structs.JobTypeBatch} {
+	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeBatch} {
 		for _, tc := range []struct {
 			name                    string
 			count                   int
@@ -469,7 +469,8 @@ func TestReconciler_Review_HeldPlaceCountsOnce(t *testing.T) {
 	}
 }
 
-// A deployment for 3 has web[0] and web[1], both healthy, and web[3] has the third place.
+// A deployment for 3 has web[0] and web[1], both healthy. web[2] failed and was stopped as one
+// too many when the count went down, so web[3] has the third place.
 // The deployment ends when a scale up added web[3] since: nothing is left to place. It does
 // not when web[3] is older, or belongs to an earlier deployment of the same version: then
 // the deployment never counted it, and one of its own is missing.
@@ -494,9 +495,12 @@ func TestReconciler_Review_PlaceTakenByAdded(t *testing.T) {
 				d.CreateIndex = 0
 			}
 			healthy := rvInDeployment(d, pointer.Of(true), false)
+			gaveUp := rvAlloc(job, 2, rvFailedAt(time.Now().Add(-time.Hour)), func(a *structs.Allocation) {
+				a.DesiredStatus, a.DesiredDescription = structs.AllocDesiredStatusStop, allocNotNeeded
+			})
 			third := rvAlloc(job, 3)
 			third.DeploymentID, third.CreateIndex = tc.deploymentID, tc.createIndex
-			r := rvCase{job: job, deployment: d, allocs: []*structs.Allocation{rvAlloc(job, 0, healthy), rvAlloc(job, 1, healthy), third}}.run(t)
+			r := rvCase{job: job, deployment: d, allocs: []*structs.Allocation{rvAlloc(job, 0, healthy), rvAlloc(job, 1, healthy), gaveUp, third}}.run(t)
 			must.Eq(t, []int{}, rvPlaced(r))
 			must.Eq(t, tc.ends, len(r.deploymentUpdates) == 1)
 		})
@@ -524,4 +528,44 @@ func TestReconciler_Review_BatchPlaceOfLostNotOfFailed(t *testing.T) {
 	r = rvCase{job: job, now: now, allocs: rvApply(job, allocs, r)}.run(t)
 	must.Eq(t, []int{}, rvPlaced(r))
 	must.Eq(t, []int{}, rvStopped(r))
+}
+
+// The count of a service job went down from 4 to 3. web[0] had failed and stopped, so web[3]
+// runs in its place. web[1] was preempted: it gets the free place, and not web[0], and web[3]
+// goes on. When web[0] was not needed for another reason, web[3] stops for it.
+func TestReconciler_Review_PlaceOfAFailedOne(t *testing.T) {
+	ci.Parallel(t)
+	notNeeded := func(a *structs.Allocation) {
+		a.DesiredStatus, a.DesiredDescription = structs.AllocDesiredStatusStop, allocNotNeeded
+	}
+	for _, tc := range []struct {
+		failed          bool
+		stopped, placed []int
+	}{{true, []int{}, []int{1}}, {false, []int{3}, []int{0, 1}}} {
+		t.Run(fmt.Sprintf("failed %v", tc.failed), func(t *testing.T) {
+			job := rvJob(3)
+			end := rvScaledDown
+			if tc.failed {
+				end = rvFailedAt(time.Now().Add(-time.Hour))
+			}
+			preempted := rvAlloc(job, 1, func(a *structs.Allocation) { a.DesiredStatus = structs.AllocDesiredStatusEvict })
+			allocs := []*structs.Allocation{rvAlloc(job, 0, end, notNeeded), preempted, rvAlloc(job, 2), rvAlloc(job, 3)}
+			r := rvCase{job: job, allocs: allocs}.run(t)
+			must.Eq(t, tc.stopped, rvStopped(r))
+			must.Eq(t, tc.placed, rvPlaced(r))
+		})
+	}
+}
+
+// The count is 1 and web[1] runs. The client of web[0] is away, and its replacement was
+// preempted. When max_client_disconnect is over, web[0] is lost, and web[1] stops for it.
+func TestReconciler_Review_LostAfterItsReplacement(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(1, rvMaxDisconnect(time.Minute))
+	away := rvAlloc(job, 0, rvUnknownSince(time.Now().Add(-time.Hour)))
+	next := rvAlloc(job, 0, func(a *structs.Allocation) { a.DesiredStatus = structs.AllocDesiredStatusEvict })
+	rvReplacedBy(away, next)
+	r := rvCase{job: job, allocs: []*structs.Allocation{away, next, rvAlloc(job, 1)}, nodes: rvNodes(structs.NodeStatusDisconnected, away)}.run(t)
+	must.Eq(t, []int{0, 1}, rvStopped(r))
+	must.Eq(t, []int{0}, rvPlaced(r))
 }

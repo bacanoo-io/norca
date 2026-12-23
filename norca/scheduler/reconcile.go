@@ -456,7 +456,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 // computeTaskGroup reconciles the allocations of a task group, and returns
 // whether the deployment is complete for it.
 func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, desiredChanges *structs.DesiredUpdates) bool {
-	groupName := tg.Name
+	groupName, every := tg.Name, all
 	dstate, existingDeployment := a.initializeDeploymentState(groupName, tg)
 
 	// (Norca) Lost allocations that were stopped by an evaluation before, and that
@@ -652,15 +652,31 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// Stop any unneeded allocations and update the untainted set to not
 	// include stopped allocations.
 	heldBefore := a.heldStops
-	// (Norca) When one below the count is lost, what was lost before it and still waits for a
-	// node counts too. Else an index above the count stays for good when two are lost one
-	// after the other, but not when they are lost together.
-	missing := lost.difference(replacedLost).union(held)
-	if !a.gateHold && len(missing.filterByIndexBelow(count)) > 0 {
-		missing = a.waiting(tg.Name, all, failedAway, missing)
-	}
 	stop := a.computeStop(tg, nameIndex, untainted, migrate, rescheduleNow, lost, canaries,
-		missing, isCanarying, lostLaterEvals)
+		lost.difference(replacedLost).union(held), isCanarying, lostLaterEvals)
+	if !a.gateHold {
+		replacing := lost.difference(replacedLost).union(held).filterByIndexBelow(count)
+		here := untainted.union(migrate, rescheduleNow).difference(stop, canaries)
+		surplus := here.difference(a.unknown(here), here.filterByIndexBelow(count))
+		if len(surplus) > 0 {
+			// (Norca) One that failed and stops now has given its place away
+			failed := stop.filterByClientStatus(structs.AllocClientStatusFailed)
+			empty, given := a.emptyPlaces(tg, every, here.union(replacing, failed), lost)
+			nameIndex.last = given
+			if !a.fillsEmptyPlaces(tg, dstate, untainted, migrate, canaries) {
+				// What went without a replacement gets it whatever the deployment does
+				waiting := a.unplaced(tg.Name, all, failedAway)
+				maps.DeleteFunc(empty, func(name string, _ struct{}) bool { return waiting[name] == nil })
+			}
+			// One that runs in the place of a disconnected one stays
+			tooMany := len(here) - len(a.unknown(here)) + len(replacing) + len(empty) - count
+			surplus = a.stopAboveCount(surplus, nameIndex, min(len(empty), tooMany))
+			for _, set := range []allocSet{migrate, rescheduleNow} {
+				maps.DeleteFunc(set, func(id string, _ *structs.Allocation) bool { return surplus[id] != nil })
+			}
+			stop = stop.union(surplus)
+		}
+	}
 	heldStops := a.heldStops - heldBefore
 
 	desiredChanges.Stop += uint64(len(stop) - heldStops)
@@ -1490,6 +1506,60 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 	}
 
 	return stop
+}
+
+// stopAboveCount stops up to limit of the allocations above the count for the empty places
+// below it, which get an allocation now (Norca): the indexes of the group are 0 to count - 1.
+func (a *allocReconciler) stopAboveCount(above allocSet, nameIndex *allocNameIndex, limit int) allocSet {
+	stop := make(allocSet)
+	for _, alloc := range above.stopOrder()[:min(max(0, limit), len(above))] {
+		stop[alloc.ID] = alloc
+		nameIndex.UnsetIndex(alloc.Index())
+		delete(a.result.attributeUpdates, alloc.ID)
+	}
+	a.markStop(stop, "", allocNotNeeded)
+	return stop
+}
+
+// fillsEmptyPlaces returns whether this plan places what the group misses, whatever it
+// misses it for (Norca): no deployment, canary or gate holds the placements.
+func (a *allocReconciler) fillsEmptyPlaces(tg *structs.TaskGroup, dstate *structs.DeploymentState, untainted, migrate, canaries allocSet) bool {
+	if a.gateHold || a.deploymentPaused || a.deploymentFailed || hasUnpromotedCanaries(dstate) {
+		return false
+	}
+	older := make(allocSet)
+	for id, alloc := range untainted.union(migrate) {
+		if alloc.Job.Version != a.job.Version {
+			older[id] = alloc
+		}
+	}
+	return !a.requiresCanaries(tg, dstate, older, canaries) && a.computeUnderProvisionedBy(tg, untainted, older, migrate, false) > 0
+}
+
+// emptyPlaces returns the names below the count that no allocation of present has (Norca). An
+// index whose allocation failed and was stopped as one too many has given its place away:
+// these names are in given. That of a disconnected one is not empty, unless it is lost now.
+func (a *allocReconciler) emptyPlaces(tg *structs.TaskGroup, all, present, lost allocSet) (empty, given map[string]struct{}) {
+	taken := present.union(a.unknown(filterByServerTerminal(all)).difference(lost)).nameSet()
+	newest := make(map[string]*structs.Allocation)
+	for _, alloc := range all {
+		if last := newest[alloc.Name]; last == nil || last.CreateIndex < alloc.CreateIndex {
+			newest[alloc.Name] = alloc
+		}
+	}
+	empty, given = make(map[string]struct{}), make(map[string]struct{})
+	for index := range tg.Count {
+		name := structs.AllocName(a.jobID, tg.Name, uint(index))
+		if _, ok := taken[name]; ok {
+			continue
+		}
+		if last := newest[name]; last != nil && last.ClientStatus == structs.AllocClientStatusFailed && last.DesiredDescription == allocNotNeeded {
+			given[name] = struct{}{}
+		} else {
+			empty[name] = struct{}{}
+		}
+	}
+	return empty, given
 }
 
 // waiting returns the allocations of the group that wait for a replacement (Norca):
