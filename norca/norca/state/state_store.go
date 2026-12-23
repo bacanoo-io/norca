@@ -3481,7 +3481,7 @@ func (s *StateStore) nestedUpsertEval(txn *txn, index uint64, eval *structs.Eval
 	}
 
 	// Check if the job has any blocked evaluations and cancel them
-	if eval.Status == structs.EvalStatusComplete && len(eval.FailedTGAllocs) == 0 {
+	if eval.NothingBlocked() {
 		// Get the blocked evaluation for a job if it exists
 		iter, err := txn.Get("evals", "job", eval.Namespace, eval.JobID, structs.EvalStatusBlocked)
 		if err != nil {

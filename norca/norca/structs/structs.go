@@ -12999,6 +12999,18 @@ func (e *Evaluation) ShouldEnqueue() bool {
 	}
 }
 
+// NothingBlocked returns whether the evaluation leaves no blocked one of its job behind that
+// is needed: an earlier one waits for what is placed by now, or is not wanted any more. An
+// evaluation of a system or sysbatch job names its own blocked one, and a group that no node
+// can take fails without one (Norca).
+func (e *Evaluation) NothingBlocked() bool {
+	if e.Status != EvalStatusComplete {
+		return false
+	}
+	eachNode := e.Type == JobTypeSystem || e.Type == JobTypeSysBatch
+	return len(e.FailedTGAllocs) == 0 || eachNode && e.BlockedEval == ""
+}
+
 // ShouldBlock checks if a given evaluation should be entered into the blocked
 // eval tracker.
 func (e *Evaluation) ShouldBlock() bool {

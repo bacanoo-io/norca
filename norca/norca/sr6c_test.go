@@ -4,7 +4,6 @@
 package norca
 
 import (
-	"os"
 	"testing"
 	"time"
 
@@ -20,9 +19,6 @@ import (
 // must not wait for it.
 func TestPeriodicSysBatch_GroupWithoutNode(t *testing.T) {
 	ci.Parallel(t)
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding SR6-024")
-	}
 	w := newWaitServer(t)
 	job := sr6SystemJob()
 	job.Type = structs.JobTypeSysBatch

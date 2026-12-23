@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -179,7 +180,7 @@ func TestSysBatchJob_Finished(t *testing.T) {
 				w.apply(structs.AllocClientUpdateRequestType, &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{a}})
 			}
 			return job
-		}, structs.JobStatusPending, 2},
+		}, structs.JobStatusDead, 0},
 		{"it is stopped", func(w *waitServer) *structs.Job {
 			job := register(w, func(job *structs.Job) { job.Datacenters = []string{"new"} })
 			must.NoError(w.t, w.s.RPC("Job.Deregister", &structs.JobDeregisterRequest{JobID: job.ID,
@@ -237,4 +238,70 @@ func TestSysBatchJob_Finished(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A group that no node can take does not keep what waits for the end of a sysbatch job: a
+// dispatched child is dead when the other group has ended, and a hook of a release has its
+// result, which names the group.
+func TestSysBatchJob_EndsWithGroupWithoutNode(t *testing.T) {
+	ci.Parallel(t)
+	w := newWaitServer(t)
+	twoGroups := func(id string) *structs.Job {
+		job := sysBatchJob()
+		job.ID, job.Name = id, id
+		other := job.TaskGroups[0].Copy()
+		other.Name = "other"
+		other.Constraints = []*structs.Constraint{{LTarget: "${meta.new}", RTarget: "yes", Operand: "="}}
+		job.TaskGroups = append(job.TaskGroups, other)
+		return job
+	}
+
+	parent := twoGroups("dispatched")
+	parent.ParameterizedJob = &structs.ParameterizedJobConfig{Payload: structs.DispatchPayloadOptional}
+	w.register(parent)
+	var dispatched structs.JobDispatchResponse
+	must.NoError(t, w.s.RPC("Job.Dispatch", &structs.JobDispatchRequest{JobID: parent.ID,
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: parent.Namespace}}, &dispatched))
+	child, err := w.s.State().JobByID(nil, parent.Namespace, dispatched.DispatchedJobID)
+	must.NoError(t, err)
+	w.running(child, 1)
+	w.end(child, structs.AllocClientStatusComplete)
+
+	hook := twoGroups("hook")
+	hook.Meta = map[string]string{structs.ReleaseMetaRelease: "web", structs.ReleaseMetaReleaseNamespace: hook.Namespace}
+	w.register(hook)
+	w.running(hook, 1)
+	w.end(hook, structs.AllocClientStatusComplete)
+	op := &releaseOp{m: &releaseManager{srv: w.s}, namespace: hook.Namespace, name: "web"}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ok, message, err := op.waitHookJob(ctx, hook)
+	must.NoError(t, err)
+	must.False(t, ok)
+	must.Eq(t, `group "other": 0 of 1 allocations completed, 0 failed`, message)
+}
+
+// No group of the first version has a node, and an evaluation waits for one. The second
+// version runs, so that evaluation is not needed any more, and does not keep the job open.
+func TestSysBatchJob_NewVersionEndsTheWait(t *testing.T) {
+	ci.Parallel(t)
+	w := newWaitServer(t)
+	job := sysBatchJob()
+	never := []*structs.Constraint{{LTarget: "${meta.new}", RTarget: "yes", Operand: "="}}
+	other := job.TaskGroups[0].Copy()
+	other.Name = "other"
+	job.TaskGroups = append(job.TaskGroups, other)
+	job.TaskGroups[0].Constraints, job.TaskGroups[1].Constraints = never, never
+	w.register(job)
+	w.settled(job)
+	w.status(job, structs.JobStatusPending)
+	must.Eq(t, 1, w.s.blockedEvals.Stats().TotalBlocked+w.s.blockedEvals.Stats().TotalEscaped)
+
+	next := job.Copy()
+	next.TaskGroups[0].Constraints = nil
+	w.register(next)
+	w.running(next, 1)
+	w.settled(next)
+	must.Eq(t, 0, w.s.blockedEvals.Stats().TotalBlocked+w.s.blockedEvals.Stats().TotalEscaped)
+	w.end(next, structs.AllocClientStatusComplete)
 }

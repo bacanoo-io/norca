@@ -82,6 +82,9 @@ type SystemScheduler struct {
 	// node of a class only.
 	refusedClasses classesRefusedForNow
 
+	// blocked is the evaluation that waits for what this one could not place.
+	blocked *structs.Evaluation
+
 	// waitsFor is the first node that could take an allocation later, but not now.
 	waitsFor *structs.Node
 
@@ -167,14 +170,14 @@ func (s *SystemScheduler) Process(eval *structs.Evaluation) (err error) {
 					return err
 				}
 			}
-			return setStatus(s.logger, s.planner, s.eval, s.nextEval, nil, s.failedTGAllocs, statusErr.EvalStatus, err.Error(),
+			return setStatus(s.logger, s.planner, s.eval, s.nextEval, s.blocked, s.failedTGAllocs, statusErr.EvalStatus, err.Error(),
 				s.queuedAllocs, "")
 		}
 		return err
 	}
 
 	// Update the status to complete
-	return setStatus(s.logger, s.planner, s.eval, s.nextEval, nil, s.failedTGAllocs, structs.EvalStatusComplete, "",
+	return setStatus(s.logger, s.planner, s.eval, s.nextEval, s.blocked, s.failedTGAllocs, structs.EvalStatusComplete, "",
 		s.queuedAllocs, "")
 }
 
@@ -211,6 +214,7 @@ func (s *SystemScheduler) process() (bool, error) {
 	s.failedTGAllocs = nil
 	s.filteredMetrics = nil
 	s.waitsFor = nil
+	s.blocked = nil
 	s.refusedClasses = make(classesRefusedForNow)
 	s.updateWait = 0
 	s.followUpEvals = nil
@@ -439,9 +443,11 @@ func (s *SystemScheduler) computeJobAllocs() error {
 	}
 	s.reportFiltered(kept)
 
-	// (Norca) A sysbatch job waits also for a node that can take a group of which no
-	// allocation ran yet: without an evaluation it would count as finished.
-	if s.waitsFor != nil || s.sysbatch && len(s.failedTGAllocs) > 0 {
+	// (Norca) A sysbatch job of which no group ran yet waits also for the first node that can
+	// take one: without an evaluation it would count as finished. Once a group ran, one that
+	// has no node ran on all of its nodes, that is on none.
+	ran := len(kept) > 0 || slices.ContainsFunc(selected, func(sel selection) bool { return sel.option != nil })
+	if s.waitsFor != nil || s.sysbatch && !ran && len(s.failedTGAllocs) > 0 {
 		return s.addBlocked(s.waitsFor)
 	}
 	return nil
@@ -933,6 +939,7 @@ func (s *SystemScheduler) addBlocked(node *structs.Node) error {
 		blocked.NodeID = node.ID
 	}
 
+	s.blocked = blocked
 	return s.planner.CreateEval(blocked)
 }
 

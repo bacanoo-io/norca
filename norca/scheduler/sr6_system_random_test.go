@@ -791,6 +791,33 @@ func (s *systemRun) settle() {
 			s.fail("update-ended %s: %d left, %d queued", tg.Name, left, queued[tg.Name])
 		}
 	}
+	if s.job.Type == structs.JobTypeSysBatch && len(s.faults) == 0 {
+		s.end(queued)
+	}
+}
+
+// end lets all that runs of a sysbatch job end. The job is finished then, unless an
+// allocation waits for room, or no allocation of its version ever had a node.
+func (s *systemRun) end(queued map[string]int) {
+	var updates []*structs.Allocation
+	finished := false
+	for _, a := range s.allocsByID() {
+		finished = finished || a.Job.JobModifyIndex == s.job.JobModifyIndex
+		if !a.TerminalStatus() {
+			a = a.Copy()
+			a.ClientStatus = structs.AllocClientStatusComplete
+			updates = append(updates, a)
+		}
+	}
+	for _, waiting := range queued {
+		finished = finished && waiting == 0
+	}
+	must.NoError(s.t, s.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, s.NextIndex(), updates))
+	job, err := s.State.JobByID(nil, s.job.Namespace, s.job.ID)
+	must.NoError(s.t, err)
+	if job.Finished() != finished {
+		s.fail("sysbatch-end: status %s, finished %t, queued %v", job.Status, finished, queued)
+	}
 }
 
 // state returns what the job has on a node for an index of a group: "" for an allocation of

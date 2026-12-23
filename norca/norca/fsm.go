@@ -1094,8 +1094,7 @@ func (n *nomadFSM) handleUpsertedEval(eval *structs.Evaluation, req any) {
 		}
 	} else if eval.ShouldBlock() {
 		n.blockedEvals.Block(eval)
-	} else if eval.Status == structs.EvalStatusComplete &&
-		len(eval.FailedTGAllocs) == 0 {
+	} else if eval.NothingBlocked() {
 		// If we have a successful evaluation for a node, untrack any
 		// blocked evaluation
 		n.blockedEvals.Untrack(eval.JobID, eval.Namespace)

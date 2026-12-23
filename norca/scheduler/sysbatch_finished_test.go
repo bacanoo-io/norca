@@ -149,3 +149,93 @@ func TestSysBatch_NewVersionWhereOldStopped(t *testing.T) {
 	must.MapEmpty(t, c.live(next))
 	c.jobStatus(next, structs.JobStatusPending)
 }
+
+// A group that no node can take does not keep a sysbatch job open once another one ran: it
+// ran on all of its nodes, that is on none. One that waits for room does, and so does a job
+// of which no group fits any node.
+func TestSysBatch_FinishedWithGroupWithoutNode(t *testing.T) {
+	ci.Parallel(t)
+	in := func(zone string) []*structs.Constraint {
+		return []*structs.Constraint{{LTarget: "${meta.zone}", RTarget: zone, Operand: "="}}
+	}
+	newJob := func(first, second string) *structs.Job {
+		job := sr6Job(structs.JobTypeSysBatch, "first", "second")
+		job.TaskGroups[0].Constraints, job.TaskGroups[1].Constraints = in(first), in(second)
+		return job
+	}
+	start := func(t *testing.T, job *structs.Job) (*sr6Cluster, *structs.Evaluation) {
+		c := newSR6Cluster(t, 0)
+		sr6Node(t, c.Harness, "dc1", "default", "a")
+		c.register(job)
+		_, eval := c.evaluate(job, structs.EvalTriggerJobRegister, false)
+		return c, eval
+	}
+
+	t.Run("one group without a node", func(t *testing.T) {
+		job := newJob("a", "b")
+		c, eval := start(t, job)
+		must.MapContainsKey(t, eval.FailedTGAllocs, "second")
+		must.SliceEmpty(t, c.CreateEvals)
+		c.report(job, structs.AllocClientStatusRunning)
+		c.jobStatus(job, structs.JobStatusRunning)
+
+		// As long as the job is not finished, it runs on a node that joins
+		sr6Node(t, c.Harness, "dc1", "default", "b")
+		c.evaluate(job, structs.EvalTriggerNodeUpdate, false)
+		must.MapLen(t, 2, c.live(job))
+		c.report(job, structs.AllocClientStatusComplete)
+		c.jobStatus(job, structs.JobStatusDead)
+	})
+
+	t.Run("the other one has ended", func(t *testing.T) {
+		job := newJob("a", "b")
+		c, _ := start(t, job)
+		c.report(job, structs.AllocClientStatusRunning)
+		c.evaluate(job, structs.EvalTriggerNodeUpdate, false)
+		must.SliceEmpty(t, c.CreateEvals)
+		c.report(job, structs.AllocClientStatusComplete)
+		c.jobStatus(job, structs.JobStatusDead)
+	})
+
+	t.Run("one waits for room", func(t *testing.T) {
+		job := newJob("a", "a")
+		job.TaskGroups[1].Tasks[0].Resources.CPU = 9000
+		c, _ := start(t, job)
+		must.Len(t, 1, c.CreateEvals)
+		c.report(job, structs.AllocClientStatusComplete)
+		c.jobStatus(job, structs.JobStatusPending)
+	})
+
+	t.Run("no group has a node", func(t *testing.T) {
+		job := newJob("b", "c")
+		c, _ := start(t, job)
+		must.Len(t, 1, c.CreateEvals)
+		c.jobStatus(job, structs.JobStatusPending)
+
+		// The first one gets a node, and the second one does not wait any longer
+		sr6Node(t, c.Harness, "dc1", "default", "b")
+		must.NoError(t, c.State.UpsertEvals(structs.MsgTypeTestSetup, c.NextIndex(), []*structs.Evaluation{ended(c.CreateEvals[0])}))
+		c.evaluate(job, structs.EvalTriggerNodeUpdate, false)
+		must.Len(t, 1, c.CreateEvals)
+		c.report(job, structs.AllocClientStatusComplete)
+		c.jobStatus(job, structs.JobStatusDead)
+	})
+
+	t.Run("no group of the new version has a node", func(t *testing.T) {
+		job := newJob("a", "b")
+		c, _ := start(t, job)
+		c.report(job, structs.AllocClientStatusRunning)
+		next := sr6Change(job, func(j *structs.Job) { j.TaskGroups[0].Constraints = in("c") })
+		c.register(next)
+		c.evaluate(next, structs.EvalTriggerJobRegister, false)
+		must.MapEmpty(t, c.live(next))
+		must.Len(t, 1, c.CreateEvals)
+		c.jobStatus(next, structs.JobStatusPending)
+	})
+}
+
+func ended(eval *structs.Evaluation) *structs.Evaluation {
+	eval = eval.Copy()
+	eval.Status = structs.EvalStatusComplete
+	return eval
+}
