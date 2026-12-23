@@ -353,9 +353,9 @@ func (d *demandRun) givenUp(g *demandGroup, item *demandItem) string {
 // any number, and one at a time while it is a trial.
 func (d *demandRun) mayOpen(g *demandGroup, item *demandItem) int {
 	byGroup := d.r.raisedFor[workOf(item.Unplaced)]
-	isTrial := false
+	isTrial := g.needsBareNode(item.Unplaced)
 	if rec := byGroup[g.name]; rec != nil {
-		isTrial = rec.isTrial
+		isTrial = isTrial || rec.isTrial
 	} else {
 		for _, other := range byGroup {
 			isTrial = isTrial || other.isStuck

@@ -15,6 +15,10 @@ import (
 // before the blocked work does. Only what is sure to run on the node is taken off, as
 // work that is wrongly held to be too large would wait for ever, while a node too many
 // is only one (demand_raised.go). A sysbatch job ends, so it takes no room.
+//
+// While the group has no node, nobody knows even whether its nodes have the driver of the
+// system job. Then the job takes room, but work that fits only without it gets one node to
+// try (needsBareNode), and that node tells the rest.
 
 // systemWork is a task group of a system job.
 type systemWork struct {
@@ -76,15 +80,28 @@ func (g *demandGroup) besideSystem() string {
 	return " beside the system jobs"
 }
 
+// needsBareNode reports whether the allocation fits a node of the group only when the
+// system jobs do not run there, while the group has no node that tells.
+func (g *demandGroup) needsBareNode(u Unplaced) bool {
+	return len(g.members) == 0 && (haveCommon(u.Exclusive, g.systemExclusive) || !g.sized(u).fits(g.room))
+}
+
 // surelyRuns reports whether a system job runs on each new node of the group. The
 // newest node of the group tells what they are like. Without one only the datacenter,
-// the pool and the class are known.
+// the pool and the class are known, and the driver is taken to be there. Whether the
+// volume of a plugin or of one allocation can be had there is never known.
 func (g *demandGroup) surelyRuns(w systemWork) bool {
 	node := &structs.Node{Datacenter: g.dc, NodePool: g.pool, NodeClass: g.class}
 	if !node.IsInPool(w.job.NodePool) || !node.IsInAnyDC(w.job.Datacenters) {
 		return false
 	}
+	for _, volume := range w.tg.Volumes {
+		if volume.Type != structs.VolumeTypeHost || volume.PerAlloc {
+			return false
+		}
+	}
 	if len(g.members) == 0 {
+		node.NodeResources = &structs.NodeResources{Networks: structs.Networks{{Mode: "host"}}}
 		return knownWithoutNode(w) && meetsAll(node, w)
 	}
 	node = g.members[0]
@@ -98,7 +115,7 @@ func (g *demandGroup) surelyRuns(w systemWork) bool {
 
 func meetsAll(node *structs.Node, w systemWork) bool {
 	meets, isKnown := scheduler.NodeKindMeets(node, w.job, w.tg)
-	return meets && isKnown
+	return meets && isKnown && scheduler.NodeKindSuffices(node, w.tg)
 }
 
 // knownWithoutNode reports whether all constraints of the work are about what a node

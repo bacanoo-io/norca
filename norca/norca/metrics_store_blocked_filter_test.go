@@ -349,3 +349,31 @@ func TestCollectBlocked_FilteredWorkIsNotDemand(t *testing.T) {
 		must.True(t, found, must.Sprint(tc.name))
 	}
 }
+
+// A host volume comes from the configuration of a client, so a new node of the group has
+// those of the others. One of each allocation is not looked for.
+func TestIneligibleNodeGroups_HostVolumes(t *testing.T) {
+	ci.Parallel(t)
+	groups := map[string][]*structs.Node{}
+	for name, volumes := range map[string]map[string]*structs.ClientHostVolumeConfig{
+		"none":     nil,
+		"readonly": {"data": {Name: "data", ReadOnly: true}},
+		"data":     {"data": {Name: "data"}},
+	} {
+		node := mock.Node()
+		node.HostVolumes = volumes
+		must.NoError(t, node.ComputeClass())
+		groups[name] = []*structs.Node{node}
+	}
+	job := mock.Job()
+	tg := job.TaskGroups[0]
+	request := &structs.VolumeRequest{Name: "data", Type: structs.VolumeTypeHost, Source: "data"}
+	tg.Volumes = map[string]*structs.VolumeRequest{"data": request}
+	must.Eq(t, []string{"none", "readonly"}, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups))
+	request.ReadOnly = true
+	must.Eq(t, []string{"none"}, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups))
+	request.PerAlloc = true
+	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups))
+	request.PerAlloc, request.Type = false, structs.VolumeTypeCSI
+	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups))
+}

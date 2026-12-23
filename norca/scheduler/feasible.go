@@ -7,6 +7,7 @@ package scheduler
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"regexp"
@@ -1660,8 +1661,9 @@ func (c *NodeChecker) Feasible(option *structs.Node) bool {
 }
 
 // NodeKindSuffices returns whether a new node of the same kind as the node could
-// take the task group: one with the same networks and the same devices, all of
-// them healthy and free. The state of this node does not matter.
+// take the task group: one with the same networks, the same host volumes and the
+// same devices, all of them healthy and free. The state of this node does not
+// matter. A host volume of each allocation (per_alloc) is not looked for.
 func NodeKindSuffices(node *structs.Node, tg *structs.TaskGroup) bool {
 	ctx := NewEvalContext(nil, nil, nil, log.NewNullLogger())
 	if len(tg.Networks) > 0 && node.NodeResources != nil {
@@ -1671,7 +1673,11 @@ func NodeKindSuffices(node *structs.Node, tg *structs.TaskGroup) bool {
 			return false
 		}
 	}
-	return NewNodeDevices(node).Fits(tg)
+	shared := maps.Clone(tg.Volumes)
+	maps.DeleteFunc(shared, func(_ string, v *structs.VolumeRequest) bool { return v.PerAlloc })
+	volumes := NewHostVolumeChecker(ctx)
+	volumes.SetVolumes("", shared)
+	return volumes.Feasible(node) && NewNodeDevices(node).Fits(tg)
 }
 
 // nodeDeviceMatches checks if the device matches the request and its

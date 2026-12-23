@@ -15,6 +15,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest"
 )
 
@@ -258,6 +259,17 @@ func TestFleet_ReserveStandsStill(t *testing.T) {
 		must.SliceEmpty(t, slices.DeleteFunc(slices.Clone(h[len(h)/2:]), func(n int64) bool { return n == h[len(h)-1] }),
 			must.Sprintf("%s goes on: %s\n%s", g.name, f.scales(), strings.Join(f.decisions, "\n")))
 	}
+}
+
+// TestFleet_SystemWorkWithoutNode: the work is too large beside an agent on each node, but
+// nothing says that of an empty group. The first node tells it, and no other one is
+// tried.
+func TestFleet_SystemWorkWithoutNode(t *testing.T) {
+	agent := fleetJob("agent", 1, 1200, 100, func(j *simtest.JobSpec) { j.Type = structs.JobTypeSystem })
+	groups := []*fleetGroup{{name: "a", node: fleetNode("dc1"), max: 30, spec: scaleDownSpec()}}
+	f := runFleet(t, 1, nil, groups, []simtest.JobSpec{agent, fleetJob("web", 4, 3000, 500, nil)}, 480)
+	t.Logf("scales %s, reasons %q", f.scales(), f.reasons)
+	must.Eq(t, 1, f.made)
 }
 
 func addAndRemove(t *testing.T, scaling *autoscaler.NodeScalingConfig) {
