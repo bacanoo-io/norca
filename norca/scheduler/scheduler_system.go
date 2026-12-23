@@ -604,11 +604,11 @@ func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits u
 // for itself, beside those of the older version.
 func (s *SystemScheduler) placeOnNode(node *structs.Node, w *nodeWork, limits updateLimits) (selected []selection, held []allocTuple) {
 	if len(w.update) > 0 && len(w.place)+len(w.update) > 1 {
-		mark, quota := s.plan.MarkNode(node.ID), s.ctx.Eligibility().QuotaLimitReached()
+		rewind, quota := s.plan.MarkNode(node.ID), s.ctx.Eligibility().QuotaLimitReached()
 		if selected, held, ok := s.placeTogether(node, w, limits); ok {
 			return selected, held
 		}
-		s.plan.Rewind(mark)
+		rewind()
 		s.ctx.Eligibility().SetQuotaLimitReached(quota)
 	}
 

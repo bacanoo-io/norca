@@ -5,38 +5,22 @@ package structs
 
 import "maps"
 
-// PlanMark remembers what a plan does on one node (Plan.MarkNode).
-type PlanMark struct {
-	nodeID                                string
-	updates, allocations, preempts, steps int
-	preempted                             map[preemptedGroup]int
-}
-
-// MarkNode returns a mark to which Rewind can take the plan back.
-func (p *Plan) MarkNode(nodeID string) PlanMark {
-	return PlanMark{
-		nodeID:      nodeID,
-		updates:     len(p.NodeUpdate[nodeID]),
-		allocations: len(p.NodeAllocation[nodeID]),
-		preempts:    len(p.NodePreemptions[nodeID]),
-		steps:       len(p.Steps),
-		preempted:   maps.Clone(p.preempted),
-	}
-}
-
-// Rewind takes out of the plan what was appended since the mark, which must be about the
-// node of the mark only.
-func (p *Plan) Rewind(mark PlanMark) {
-	keep := func(byNode map[string][]*Allocation, n int) {
-		if n == 0 {
-			delete(byNode, mark.nodeID)
-		} else {
-			byNode[mark.nodeID] = byNode[mark.nodeID][:n:n]
+// MarkNode returns a function that takes out of the plan what was appended since, which must
+// be about this node only.
+func (p *Plan) MarkNode(nodeID string) (rewind func()) {
+	updates, allocations, preempts := len(p.NodeUpdate[nodeID]), len(p.NodeAllocation[nodeID]), len(p.NodePreemptions[nodeID])
+	steps, preempted := len(p.Steps), maps.Clone(p.preempted)
+	return func() {
+		keep := func(byNode map[string][]*Allocation, n int) {
+			if n == 0 {
+				delete(byNode, nodeID)
+			} else {
+				byNode[nodeID] = byNode[nodeID][:n:n]
+			}
 		}
+		keep(p.NodeUpdate, updates)
+		keep(p.NodeAllocation, allocations)
+		keep(p.NodePreemptions, preempts)
+		p.Steps, p.preempted = p.Steps[:steps], preempted
 	}
-	keep(p.NodeUpdate, mark.updates)
-	keep(p.NodeAllocation, mark.allocations)
-	keep(p.NodePreemptions, mark.preempts)
-	p.Steps = p.Steps[:mark.steps]
-	p.preempted = mark.preempted
 }
