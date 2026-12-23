@@ -41,17 +41,31 @@ const (
 //   - forces create/destroy update
 //   - forces in-place update
 //
-// The jobs are the two versions of the diff (Norca). A change of a task is marked by what
-// happens to its allocation: the tasks of a group restart together, so a task whose own
-// change needs no restart is marked as the others are.
-func Annotate(diff *structs.JobDiff, annotations *structs.PlanAnnotations, before, after *structs.Job) error {
+// The plan is the one that the scheduler made, and the jobs are the two versions of the diff
+// (Norca). A change of a task is marked by what happens to its allocation: the tasks of a group
+// restart together, so a task whose own change needs no restart is marked as the others are.
+func Annotate(diff *structs.JobDiff, plan *structs.Plan, before, after *structs.Job) error {
 	tgDiffs := diff.TaskGroups
 	if len(tgDiffs) == 0 {
 		return nil
 	}
+	if plan == nil {
+		plan = new(structs.Plan)
+	}
+
+	// The groups with an allocation that the plan stops for an update
+	stopped := make(map[string]bool)
+	for _, allocs := range plan.NodeUpdate {
+		for _, alloc := range allocs {
+			if alloc.DesiredDescription == allocUpdating {
+				stopped[alloc.TaskGroup] = true
+			}
+		}
+	}
 
 	for _, tgDiff := range tgDiffs {
-		if err := annotateTaskGroup(tgDiff, annotations, groupRestarts(annotations, before, after, tgDiff.Name)); err != nil {
+		restarts := stopped[tgDiff.Name] || groupRestarts(plan.Annotations, before, after, tgDiff.Name)
+		if err := annotateTaskGroup(tgDiff, plan.Annotations, restarts); err != nil {
 			return err
 		}
 	}
@@ -61,7 +75,8 @@ func Annotate(diff *structs.JobDiff, annotations *structs.PlanAnnotations, befor
 
 // groupRestarts returns whether the change of the job replaces allocations of the group. The
 // comparison of the scheduler decides, and the plan it made: an allocation is replaced too
-// when its node does not fit the new version (Norca).
+// when its node does not fit the new version (Norca). One of a system job is only stopped
+// then, which the numbers do not tell from a lost one, see Annotate.
 func groupRestarts(annotations *structs.PlanAnnotations, before, after *structs.Job, group string) bool {
 	if annotations != nil {
 		// A deployment places canaries only for allocations that it will replace

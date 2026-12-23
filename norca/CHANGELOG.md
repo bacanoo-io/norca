@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: `norca job plan` marks a changed task of a system job with `forces create/destroy update` also when a new constraint only stops the allocation on some of the nodes. Before, the numbers said `1 destroy` and the task `forces in-place update`.
+
 * scheduler: `norca job plan` of a system job with `max_parallel` and the run that follows take the same nodes first. Each evaluation shuffled the nodes for itself, so with a new constraint the plan could show `1 destroy` and the run replace an allocation on another node. The first round of a new version now goes by the ID of the nodes; the next rounds still take them in a random order.
 
 * client: The log files of a task are filled up to `max_file_size`. With much output the next file was opened a little early, for example after 992000 bytes of 1 MiB.

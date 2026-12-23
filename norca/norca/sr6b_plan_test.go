@@ -8,9 +8,11 @@ import (
 	"math/rand"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
@@ -256,8 +258,15 @@ func TestJobEndpoint_Plan_Random(t *testing.T) {
 				report("mark in place, but replaced")
 			}
 			if mark == scheduler.AnnotationForcesInplaceUpdate && got.Stop > 0 && system {
-				if bad["mark in place, but stopped"]++; bad["mark in place, but stopped"] <= 3 {
-					t.Log("mark in place, but stopped:", where)
+				// also right: the allocations are lost with their node, or not needed
+				updating := false
+				for _, list := range plan.NodeUpdate {
+					for _, alloc := range list {
+						updating = updating || strings.Contains(alloc.DesiredDescription, "updated")
+					}
+				}
+				if updating {
+					report("mark in place, but stopped")
 				}
 			}
 			if mark == scheduler.AnnotationForcesDestructiveUpdate && got.DestructiveUpdate == 0 {
@@ -298,9 +307,7 @@ func (r *recordPlanner) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, sch
 // A new constraint of a system job stops the allocation on a node that does not meet it. The
 // mark of the task does not say that it runs on everywhere.
 func TestJobEndpoint_Plan_SystemConstraintMark(t *testing.T) {
-	if os.Getenv("NORCA_REVIEW_RED") != "1" {
-		t.Skip("open finding of the review")
-	}
+	ci.Parallel(t)
 	r := newPlanRun(t, 3, func(job *structs.Job) {
 		job.Type, job.TaskGroups[0].Count, job.TaskGroups[0].Update = structs.JobTypeSystem, 1, nil
 		tg := job.TaskGroups[0]

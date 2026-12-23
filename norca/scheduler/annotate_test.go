@@ -183,9 +183,9 @@ func TestAnnotate_Group(t *testing.T) {
 			tc.change(after.TaskGroups[0])
 			diff, err := before.Diff(after, true)
 			must.NoError(t, err)
-			must.NoError(t, Annotate(diff, &structs.PlanAnnotations{
+			must.NoError(t, Annotate(diff, &structs.Plan{Annotations: &structs.PlanAnnotations{
 				DesiredTGUpdates: map[string]*structs.DesiredUpdates{"web": &tc.updates},
-			}, before, after))
+			}}, before, after))
 			for _, task := range diff.TaskGroups[0].Tasks {
 				switch task.Name {
 				case "web":
