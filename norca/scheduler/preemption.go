@@ -70,9 +70,11 @@ type Preemptor struct {
 
 	// kept are the IDs of the allocations that stay as such a neighbour, and
 	// chosen the victims of choose. tries limits how often it looks for others.
+	// steps counts how often it found victims.
 	kept   map[string]struct{}
 	chosen []*structs.Allocation
 	tries  int
+	steps  int
 
 	// ctx is the context from the scheduler stack
 	ctx Context
@@ -97,13 +99,17 @@ func NewPreemptor(jobPriority int, ctx Context, jobID *structs.NamespacedID) *Pr
 func (p *Preemptor) choose(candidates []*structs.Allocation, find func() []*structs.Allocation) []*structs.Allocation {
 	p.SetCandidates(candidates)
 	victims := find()
-	if len(victims) == 0 || p.neighbours == nil {
-		return victims
+	if len(victims) == 0 {
+		return nil
 	}
 	all := slices.Concat(p.chosen, victims)
-	needed := p.neighbours(all)
+	var needed []*structs.Allocation
+	if p.neighbours != nil {
+		needed = p.neighbours(all)
+	}
 	if len(needed) == 0 {
 		p.chosen = all
+		p.steps++
 		return victims
 	}
 
@@ -263,15 +269,39 @@ func (p *Preemptor) PreemptForTaskGroup(resourceAsk *structs.AllocatedResources)
 		return nil
 	}
 
+	spare := newSpareResources(availableResources, resourcesAsked)
 	return withoutUnneeded(bestAllocs, func(alloc *structs.Allocation) bool {
-		without := availableResources.Copy()
-		without.Subtract(p.allocDetails[alloc.ID].resources)
-		if enough, _ := without.Superset(resourcesAsked); !enough {
-			return false
-		}
-		availableResources = without
-		return true
+		return spare.take(p.allocDetails[alloc.ID].resources)
 	})
+}
+
+// spareResources are the CPU, memory and disk that are left on a node.
+type spareResources struct {
+	cpu, memory, disk int64
+}
+
+func newSpareResources(available, used *structs.ComparableResources) *spareResources {
+	return &spareResources{
+		cpu:    available.Flattened.Cpu.CpuShares - used.Flattened.Cpu.CpuShares,
+		memory: available.Flattened.Memory.MemoryMB - used.Flattened.Memory.MemoryMB,
+		disk:   available.Shared.DiskMB - used.Shared.DiskMB,
+	}
+}
+
+// has returns whether the resources fit into what is left.
+func (s *spareResources) has(r *structs.ComparableResources) bool {
+	return r.Flattened.Cpu.CpuShares <= s.cpu && r.Flattened.Memory.MemoryMB <= s.memory && r.Shared.DiskMB <= s.disk
+}
+
+// take takes the resources if they fit, and returns whether they do.
+func (s *spareResources) take(r *structs.ComparableResources) bool {
+	if !s.has(r) {
+		return false
+	}
+	s.cpu -= r.Flattened.Cpu.CpuShares
+	s.memory -= r.Flattened.Memory.MemoryMB
+	s.disk -= r.Shared.DiskMB
+	return true
 }
 
 // withoutUnneeded returns the victims without those that can stay. canStay returns

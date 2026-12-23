@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: Preemption for a group that needs several things, such as a port, a device and CPU, stops only the allocations that it needs for all of them together.
+
 * scheduler: Preemption for static ports finds the holder of a port also when it has the port as a dynamic one, on one of several addresses, or by the network of a task, and looks at the right host network. Before, a node was refused in these cases, or an allocation was listed twice among the preempted ones.
 
 * scheduler: Preemption first takes allocations that are being stopped already and only wait for their client. Before, a running allocation could be stopped for room that was about to be free.

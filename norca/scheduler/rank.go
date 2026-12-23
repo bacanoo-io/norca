@@ -7,6 +7,7 @@ package scheduler
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/lib/cpuset"
 
@@ -629,6 +630,13 @@ OUTER:
 
 			// The score is for the node without them
 			_, _, util, _ = structs.AllocsFit(option.Node, structs.RemoveAllocs(proposed, allocsToPreempt), nil, false)
+
+			// What one step chose can be enough for an earlier one too
+			if preemptor.steps > 1 {
+				if fewer := iter.withFewerVictims(option, preemptor.nodeRemainingResources, util); fewer != nil {
+					return fewer
+				}
+			}
 		}
 
 		// Score the fit normally otherwise
@@ -644,6 +652,61 @@ OUTER:
 		return option
 	}
 }
+
+// withFewerVictims returns the option with the victims without which the group does not
+// fit, or nil when it needs them all. Ports, bandwidth, devices and the rest are looked
+// for one after the other, and each step knows only the victims of those before it. The
+// group gets its ports and devices again for each victim that could stay. available is
+// what the node has to give, and used what is in use after the preemption, with the
+// group.
+func (iter *BinPackIterator) withFewerVictims(option *RankedNode, available, used *structs.ComparableResources) *RankedNode {
+	without := func(ctx Context, victims []*structs.Allocation) *RankedNode {
+		again := *iter
+		again.ctx, again.evict = ctx, false
+		again.source = NewStaticRankIterator(ctx, []*RankedNode{{
+			Node: option.Node, Proposed: structs.RemoveAllocs(option.Proposed, victims),
+		}})
+		return again.Next()
+	}
+
+	trial := &trialContext{Context: iter.ctx, metrics: new(structs.AllocMetric)}
+	goes, spare := option.PreemptedAllocs, newSpareResources(available, used)
+	victims := withoutUnneeded(goes, func(alloc *structs.Allocation) bool {
+		// Most of them are ruled out by their size
+		resources := alloc.ComparableResources()
+		if !spare.has(resources) {
+			return false
+		}
+		fewer := structs.RemoveAllocs(goes, []*structs.Allocation{alloc})
+		if without(trial, fewer) == nil {
+			return false
+		}
+		goes = fewer
+		return spare.take(resources)
+	})
+	if len(victims) == len(option.PreemptedAllocs) {
+		return nil
+	}
+
+	fewer := without(iter.ctx, victims)
+	if fewer == nil {
+		return nil
+	}
+	fewer.Scores = append(slices.Clip(option.Scores), fewer.Scores...)
+	fewer.Proposed, fewer.PreemptedAllocs = option.Proposed, victims
+	return fewer
+}
+
+// trialContext is the context of a placement that is only tried: its metrics are not
+// those of the evaluation, and nobody gets its events.
+type trialContext struct {
+	Context
+	metrics *structs.AllocMetric
+}
+
+func (c *trialContext) Metrics() *structs.AllocMetric { return c.metrics }
+
+func (c *trialContext) SendEvent(any) {}
 
 func (iter *BinPackIterator) Reset() {
 	iter.source.Reset()

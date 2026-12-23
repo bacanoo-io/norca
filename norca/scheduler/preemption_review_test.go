@@ -130,9 +130,10 @@ func placedOn(option *RankedNode, disk int) *structs.Allocation {
 }
 
 // TestPreemption_Properties: on random nodes the victims have a priority at least
-// 10 lower, none is named twice, the fit check of the plan applier accepts the node
-// without them, the same ones are chosen each time, and there are none only when
-// the node has no room without all that may go.
+// 10 lower, none is named twice and none could stay, the fit check of the plan applier
+// accepts the node without them, the same ones are chosen each time, and there are none
+// only when the node has no room without all that may go. Half of the allocations have a
+// port and bandwidth.
 func TestPreemption_Properties(t *testing.T) {
 	ci.Parallel(t)
 
@@ -140,10 +141,17 @@ func TestPreemption_Properties(t *testing.T) {
 	for seed := range uint64(300) {
 		rng := rand.New(rand.NewPCG(seed, 3))
 		node, existing := randomNode(rng, 4)
+		for i, alloc := range existing[:len(existing)/2] {
+			alloc.AllocatedResources.Tasks["web"].Networks = structs.Networks{{Device: "eth0", IP: "192.168.0.100",
+				MBits: 100 * rng.IntN(3), ReservedPorts: []structs.Port{{Label: "http", Value: 8000 + i}}}}
+		}
 		disk := 1000 * (1 + rng.IntN(60))
 		ask := &structs.Resources{CPU: 100 * (1 + rng.IntN(35)), MemoryMB: 128 * (1 + rng.IntN(56))}
 		if rng.IntN(2) == 0 {
 			ask.Devices = []*structs.RequestedDevice{{Name: "gpu", Count: uint64(1 + rng.IntN(4))}}
+		}
+		if rng.IntN(2) == 0 {
+			ask.Networks = structs.Networks{{MBits: 100 * rng.IntN(8), ReservedPorts: []structs.Port{{Label: "http", Value: 8000 + rng.IntN(6)}}}}
 		}
 		info := fmt.Sprintf("seed %d", seed)
 
@@ -160,6 +168,9 @@ func TestPreemption_Properties(t *testing.T) {
 			must.LessEq(t, 80, victim.Job.Priority, must.Sprint(info))
 			must.False(t, seen[victim.ID], must.Sprint(info, ": a victim is named twice"))
 			seen[victim.ID] = true
+			others := slices.DeleteFunc(slices.Clone(option.PreemptedAllocs), func(a *structs.Allocation) bool { return a.ID == victim.ID })
+			must.Nil(t, rankGroup(t, node, structs.RemoveAllocs(slices.Clone(existing), others), ask, disk, false),
+				must.Sprintf("%s: %d of %v could stay", info, victim.CreateIndex, createIndexes(option.PreemptedAllocs)))
 		}
 		after := append(structs.RemoveAllocs(slices.Clone(existing), option.PreemptedAllocs), placedOn(option, disk))
 		fit, dimension, _, err := structs.AllocsFit(node, after, nil, true)
@@ -470,7 +481,6 @@ func TestPreemptForDevice_MixedModelsUsable(t *testing.T) {
 // CPU. The older allocation has a GPU and enough MHz, so it is enough alone.
 func TestPreemption_MinimalOverSteps(t *testing.T) {
 	ci.Parallel(t)
-	skipSR3(t, "SR3-016")
 
 	node := gpuNode(2) // 3900 MHz to give
 	older, newer := gpuAlloc(node, 10, "gpu-0"), gpuAlloc(node, 10, "gpu-1")
