@@ -28,7 +28,7 @@ type genericRun struct {
 
 func (g *genericRun) event() string {
 	if g.r.Intn(4) > 0 {
-		return g.systemRun.event()
+		return g.clusterEvent(g.r.Intn(len(g.nodes)), g.r.Intn(12), 6)
 	}
 	next := g.job.Copy()
 	tg := next.TaskGroups[g.r.Intn(len(next.TaskGroups))]

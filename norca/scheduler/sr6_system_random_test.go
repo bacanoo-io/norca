@@ -90,11 +90,7 @@ func (s *systemRun) matches(node *structs.Node, tg *structs.TaskGroup) bool {
 // triggered by.
 func (s *systemRun) event() string {
 	i := s.r.Intn(len(s.nodes))
-	node := s.node(i)
-	setStatus := func(status string) {
-		must.NoError(s.t, s.State.UpdateNodeStatus(structs.MsgTypeTestSetup, s.NextIndex(), node.ID, status, 0, nil))
-	}
-	switch s.r.Intn(18) {
+	switch event := s.r.Intn(18); event {
 	case 12, 13, 14, 15:
 		d := time.Duration(1+s.r.Intn(45)) * time.Second
 		if s.r.Intn(12) == 0 {
@@ -102,7 +98,7 @@ func (s *systemRun) event() string {
 		}
 		s.pass(d)
 	case 16:
-		if live := s.live(s.job)[node.ID]; len(live) > 0 {
+		if live := s.live(s.job)[s.nodes[i].ID]; len(live) > 0 {
 			a := live[s.r.Intn(len(live))]
 			s.logf("n%d stop %s", i, a.Name)
 			must.NoError(s.t, s.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, s.NextIndex(),
@@ -113,10 +109,25 @@ func (s *systemRun) event() string {
 		if len(s.nodes) < 8 {
 			s.addNode()
 		}
+	default:
+		return s.clusterEvent(i, event, 8)
+	}
+	return structs.EvalTriggerNodeUpdate
+}
+
+// clusterEvent does one of 12 things to the node or the job. In none of them time passes,
+// so a run without a bubble of synctest can use it. The first 6 changes of the job are for
+// all types of jobs.
+func (s *systemRun) clusterEvent(i, event, changes int) string {
+	node := s.node(i)
+	setStatus := func(status string) {
+		must.NoError(s.t, s.State.UpdateNodeStatus(structs.MsgTypeTestSetup, s.NextIndex(), node.ID, status, 0, nil))
+	}
+	switch event {
 	case 0, 1:
 		next := s.job.Copy()
 		tg := next.TaskGroups[s.r.Intn(len(next.TaskGroups))]
-		switch s.r.Intn(8) {
+		switch s.r.Intn(changes) {
 		case 0:
 			tg.Tasks[0].Env = map[string]string{"v": uuid.Short()}
 		case 1:
