@@ -29,6 +29,7 @@ import (
 	"github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/go-multierror"
 	"github.com/hashicorp/go-set"
+	"github.com/hashicorp/go-version"
 )
 
 const (
@@ -2198,9 +2199,9 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 
 	// Create an in-memory Planner that returns no errors and stores the
 	// submitted plan and created evals.
-	planner := &scheduler.Harness{
+	planner := &planPlanner{srv: j.srv, Harness: &scheduler.Harness{
 		State: &snap.StateStore,
-	}
+	}}
 
 	// Create the scheduler and run it
 	sched, err := scheduler.NewScheduler(eval.Type, j.logger, j.srv.workersEventCh, snap, planner)
@@ -2249,6 +2250,18 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 	reply.CreatedEvals = planner.CreateEvals
 	reply.Index = index
 	return nil
+}
+
+// planPlanner is the planner of a job plan: it stores the plan, and answers the scheduler as
+// the worker does that runs the evaluation (Norca).
+type planPlanner struct {
+	*scheduler.Harness
+	srv *Server
+}
+
+// ServersMeetMinimumVersion decides about allocations of disconnected clients.
+func (p *planPlanner) ServersMeetMinimumVersion(minVersion *version.Version, checkFailedServers bool) bool {
+	return ServersMeetMinimumVersion(p.srv.Members(), p.srv.Region(), minVersion, checkFailedServers)
 }
 
 // validateJobUpdate ensures updates to a job are valid.
