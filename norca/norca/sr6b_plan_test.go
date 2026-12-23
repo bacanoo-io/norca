@@ -8,7 +8,6 @@ import (
 	"math/rand"
 	"os"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -173,7 +172,7 @@ func TestJobEndpoint_Plan_Random(t *testing.T) {
 				must.NoError(t, srv.RPC("Job.Plan", &structs.JobPlanRequest{Job: changed.Copy(), Diff: true, WriteRequest: write}, &again))
 				if a, b := resp.Annotations.DesiredTGUpdates[tg.Name], again.Annotations.DesiredTGUpdates[tg.Name]; a != nil && b != nil && *a != *b {
 					if bad["two plans differ"]++; bad["two plans differ"] <= 4 {
-						t.Logf("two plans differ: seed %d %v: %+v and %+v", seed, log, *a, *b)
+						t.Errorf("two plans differ: seed %d %v: %+v and %+v", seed, log, *a, *b)
 					}
 					break
 				}
@@ -219,9 +218,7 @@ func TestJobEndpoint_Plan_Random(t *testing.T) {
 				}
 			}
 			failed := len(resp.FailedTGAllocs) > 0
-			if placed != int(got.Place+got.DestructiveUpdate+got.Migrate+got.Canary) && !failed &&
-				(os.Getenv("NORCA_REVIEW_RED") == "1" || !system || !strings.Contains(strings.Join(log, " "), "constraint")) {
-				// open finding: a rolling update takes the nodes in another order each time
+			if placed != int(got.Place+got.DestructiveUpdate+got.Migrate+got.Canary) && !failed {
 				report("new")
 			}
 			if stops != int(got.Stop+got.DestructiveUpdate+got.Migrate) && !failed {

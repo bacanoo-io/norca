@@ -55,6 +55,9 @@ type SystemScheduler struct {
 	// progress is whether the last plan changed the state.
 	progress bool
 
+	// tried is whether this is not the first try of the evaluation (orderNodes).
+	tried bool
+
 	nodes         []*structs.Node
 	notReadyNodes map[string]struct{}
 	nodesByDC     map[string]int
@@ -299,6 +302,28 @@ func (s *SystemScheduler) setJob(job *structs.Job) error {
 	return nil
 }
 
+// orderNodes sets the order in which the nodes get their allocations (Norca). The limit of a
+// rolling update or of a quota may leave some of the nodes for later. Which ones is random, so
+// that nodes on which nothing can be done do not hold up the others for good, but the same
+// evaluation of the same state always takes the same ones.
+//
+// The first try after a registration goes by the ID of the nodes: it takes the nodes that job
+// plan has shown, whose evaluation is another one.
+func (s *SystemScheduler) orderNodes() error {
+	first := !s.tried && s.eval.TriggeredBy == structs.EvalTriggerJobRegister
+	s.tried = true
+	if first {
+		slices.SortFunc(s.nodes, func(a, b *structs.Node) int { return strings.Compare(a.ID, b.ID) })
+		return nil
+	}
+	index, err := s.state.LatestIndex()
+	if err != nil {
+		return fmt.Errorf("failed to get the index of the state: %v", err)
+	}
+	shuffleNodes(s.plan, index, s.nodes)
+	return nil
+}
+
 // computeJobAllocs is used to reconcile differences between the job,
 // existing allocations and node status to update the allocations.
 func (s *SystemScheduler) computeJobAllocs() error {
@@ -330,15 +355,9 @@ func (s *SystemScheduler) computeJobAllocs() error {
 	// Split out terminal allocations
 	live, term := structs.SplitTerminalAllocs(allocs)
 
-	// The limit of a rolling update or of a quota may leave some of the nodes
-	// for later. Which ones is random, so that nodes on which nothing can be
-	// done do not hold up the others for good, but the same evaluation of the
-	// same state always takes the same ones.
-	index, err := s.state.LatestIndex()
-	if err != nil {
-		return fmt.Errorf("failed to get the index of the state: %v", err)
+	if err := s.orderNodes(); err != nil {
+		return err
 	}
-	shuffleNodes(s.plan, index, s.nodes)
 
 	// Diff the required and existing allocations
 	diff := diffSystemAllocs(s.job, s.nodes, s.notReadyNodes, tainted, live, term,
