@@ -205,3 +205,40 @@ func TestJobEndpoint_WarnsOfBlocksOfSysBatchJob(t *testing.T) {
 		}
 	}
 }
+
+// A system or sysbatch job with a volume that one node can have is accepted with a warning
+// when it is registered, planned or validated.
+func TestJobEndpoint_WarnsOfVolumeOfOneNode(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanup()
+	codec := rpcClient(t, s)
+	testutil.WaitForLeader(t, s.RPC)
+
+	sysbatch := mock.SystemBatchJob()
+	sysbatch.TaskGroups[0].RestartPolicy = structs.NewRestartPolicy(structs.JobTypeBatch)
+	sysbatch.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{}
+	for _, job := range []*structs.Job{mock.SystemJob(), sysbatch} {
+		t.Run(job.Type, func(t *testing.T) {
+			tg := job.TaskGroups[0]
+			tg.Tasks[0].Resources.Networks = nil // has a warning of its own
+			tg.Volumes = map[string]*structs.VolumeRequest{"data": {Name: "data", Type: structs.VolumeTypeCSI, Source: "data",
+				AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}
+			want := fmt.Sprintf("1 warning:\n\n* volume \"data\" (group %q): access mode single-node-writer lets one allocation have it, "+
+				"but a %s job runs on every suitable node; use an access mode for several nodes, a host volume, "+
+				"or a constraint that leaves one node", tg.Name, job.Type)
+			write := structs.WriteRequest{Region: "global", Namespace: job.Namespace}
+
+			var valid structs.JobValidateResponse
+			must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Validate", &structs.JobValidateRequest{Job: job.Copy(), WriteRequest: write}, &valid))
+			must.Eq(t, "", valid.Error)
+			must.Eq(t, want, valid.Warnings)
+			var plan structs.JobPlanResponse
+			must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Plan", &structs.JobPlanRequest{Job: job.Copy(), WriteRequest: write}, &plan))
+			must.Eq(t, want, plan.Warnings)
+			var registered structs.JobRegisterResponse
+			must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Register", &structs.JobRegisterRequest{Job: job.Copy(), WriteRequest: write}, &registered))
+			must.Eq(t, want, registered.Warnings)
+		})
+	}
+}

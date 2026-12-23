@@ -5226,6 +5226,7 @@ func (j *Job) Warnings() error {
 	if err := j.warnBlocksWithoutEffect(); err != nil {
 		mErr.Errors = append(mErr.Errors, err)
 	}
+	mErr.Errors = append(mErr.Errors, j.warnVolumesOfOneNode()...)
 
 	// cron -> crons
 	if j.Periodic != nil && j.Periodic.Spec != "" {

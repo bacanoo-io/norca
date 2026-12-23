@@ -74,3 +74,44 @@ job "sysbatch-%t" {
 	}
 	must.Eq(t, map[string]int{"validate": 0, "plan": 1, "run": 0}, codes)
 }
+
+// The same commands tell of a volume that one node can have, for a system job too. The job is
+// accepted.
+func TestJobCommands_SystemVolumeOfOneNode(t *testing.T) {
+	ci.Parallel(t)
+	srv, client, url := testServer(t, true, nil)
+	defer srv.Shutdown()
+	waitForNodes(t, client)
+
+	for _, jobType := range []string{"system", "sysbatch"} {
+		file := filepath.Join(t.TempDir(), "job.hcl")
+		must.NoError(t, os.WriteFile(file, fmt.Appendf(nil, `
+job "%[1]s" {
+  type = "%[1]s"
+  group "g" {
+    volume "data" {
+      type            = "csi"
+      source          = "data"
+      access_mode     = "single-node-writer"
+      attachment_mode = "file-system"
+    }
+    task "t" {
+      driver = "mock_driver"
+    }
+  }
+}`, jobType), 0o600))
+		run := func(cmd cli.Command, ui *cli.MockUi, want int, args ...string) {
+			t.Helper()
+			code := cmd.Run(append(args, "-address", url, file))
+			out := ui.OutputWriter.String()
+			must.Eq(t, want, code, must.Sprint(out, ui.ErrorWriter.String()))
+			must.StrContains(t, out, `volume "data" (group "g"): access mode single-node-writer lets one allocation have it, but a `+jobType+` job`)
+		}
+		ui := cli.NewMockUi()
+		run(&JobValidateCommand{Meta: Meta{Ui: ui}}, ui, 0)
+		ui = cli.NewMockUi()
+		run(&JobPlanCommand{Meta: Meta{Ui: ui}}, ui, 1) // there are changes
+		ui = cli.NewMockUi()
+		run(&JobRunCommand{Meta: Meta{Ui: ui}}, ui, 0, "-detach") // the volume is not registered
+	}
+}

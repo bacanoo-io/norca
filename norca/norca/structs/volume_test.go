@@ -5,9 +5,12 @@
 package structs
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/hashicorp/go-multierror"
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
@@ -168,4 +171,68 @@ func TestVolumeMount_Equal(t *testing.T) {
 		Field: "PropogationMode",
 		Apply: func(vm *VolumeMount) { vm.PropagationMode = "mode2" },
 	}})
+}
+
+// A system or sysbatch job gets a warning for each CSI volume that not all of its nodes can
+// have at the same time.
+func TestJob_WarnsOfVolumesOfOneNode(t *testing.T) {
+	ci.Parallel(t)
+	newJob := func(jobType string, volumes map[string]*VolumeRequest) *Job {
+		return &Job{Type: jobType, TaskGroups: []*TaskGroup{{Name: "agent", Count: 1, Volumes: volumes}}}
+	}
+	const one, write, node = "lets one allocation have it", "lets one allocation write to it", "lets one node have it"
+	want := func(name string, mode CSIVolumeAccessMode, limit, jobType string) string {
+		return fmt.Sprintf("volume %q (group \"agent\"): access mode %s %s, but a %s job runs on every suitable node; "+
+			"use an access mode for several nodes, a host volume, or a constraint that leaves one node", name, mode, limit, jobType)
+	}
+	for _, tc := range []struct {
+		mode        CSIVolumeAccessMode
+		read, write string // the limit of a volume that is read only, and of one that is not
+	}{
+		{CSIVolumeAccessModeSingleNodeReader, one, one}, // to write with it is refused
+		{CSIVolumeAccessModeSingleNodeWriter, one, one},
+		{CSIVolumeAccessModeSingleNodeSingleWriter, one, one},
+		{CSIVolumeAccessModeSingleNodeMultiWriter, node, node},
+		{CSIVolumeAccessModeMultiNodeReader, "", ""},
+		{CSIVolumeAccessModeMultiNodeSingleWriter, "", write},
+		{CSIVolumeAccessModeMultiNodeMultiWriter, "", ""},
+		{CSIVolumeAccessModeUnknown, "", ""}, // refused
+	} {
+		for _, readOnly := range []bool{true, false} {
+			limit := tc.write
+			if readOnly {
+				limit = tc.read
+			}
+			volume := &VolumeRequest{Type: VolumeTypeCSI, Source: "data", AccessMode: tc.mode, ReadOnly: readOnly,
+				AttachmentMode: CSIVolumeAttachmentModeFilesystem}
+			// A service job with a count of 2 is refused for the same modes, but for the one that
+			// all allocations of a node can have
+			refused := volume.Validate(JobTypeService, 2, 0)
+			must.Eq(t, limit == one || limit == write, refused != nil && strings.Contains(refused.Error(), "allows only one"),
+				must.Sprint(tc.mode, readOnly, refused))
+			for _, jobType := range []string{JobTypeService, JobTypeBatch, JobTypeSystem, JobTypeSysBatch} {
+				err := newJob(jobType, map[string]*VolumeRequest{"data": volume}).Warnings()
+				if limit == "" || jobType == JobTypeService || jobType == JobTypeBatch {
+					must.NoError(t, err, must.Sprint(tc.mode, readOnly, jobType))
+					continue
+				}
+				must.Error(t, err, must.Sprint(tc.mode, readOnly, jobType))
+				must.Len(t, 1, err.(*multierror.Error).Errors)
+				must.EqError(t, err.(*multierror.Error).Errors[0], want("data", tc.mode, limit, jobType))
+			}
+		}
+	}
+
+	host := &VolumeRequest{Type: VolumeTypeHost, Source: "data"}
+	must.NoError(t, newJob(JobTypeSystem, map[string]*VolumeRequest{"data": host}).Warnings())
+
+	// Beside the warning of the blocks without effect, in the order of the names
+	csi := &VolumeRequest{Type: VolumeTypeCSI, Source: "x", AccessMode: CSIVolumeAccessModeSingleNodeWriter}
+	job := newJob(JobTypeSysBatch, map[string]*VolumeRequest{"b": csi, "a": csi, "host": host})
+	job.Spreads = []*Spread{{Attribute: "${node.datacenter}", Weight: 50}}
+	errs := job.Warnings().(*multierror.Error).Errors
+	must.Len(t, 3, errs)
+	must.StrContains(t, errs[0].Error(), "spread (job): no effect in a sysbatch job")
+	must.EqError(t, errs[1], want("a", csi.AccessMode, one, JobTypeSysBatch))
+	must.EqError(t, errs[2], want("b", csi.AccessMode, one, JobTypeSysBatch))
 }

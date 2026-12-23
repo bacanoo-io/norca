@@ -6,6 +6,8 @@ package structs
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	multierror "github.com/hashicorp/go-multierror"
 )
@@ -185,14 +187,8 @@ func (v *VolumeRequest) Validate(jobType string, taskGroupCount, canaries int) e
 			if !v.ReadOnly {
 				addErr("%s volumes must be read-only", v.AccessMode)
 			}
-			if taskGroupCount > 1 && !v.PerAlloc {
-				addErr("volume with %s access mode allows only one reader", v.AccessMode)
-			}
 		case CSIVolumeAccessModeSingleNodeWriter, CSIVolumeAccessModeSingleNodeSingleWriter:
 			// note: we allow read-only mount of this volume, but only one
-			if taskGroupCount > 1 && !v.PerAlloc {
-				addErr("volume with %s access mode allows only one reader or writer", v.AccessMode)
-			}
 		case CSIVolumeAccessModeSingleNodeMultiWriter:
 			// Any number of allocations, all on one node (the scheduler
 			// places them there).
@@ -201,11 +197,11 @@ func (v *VolumeRequest) Validate(jobType string, taskGroupCount, canaries int) e
 				addErr("%s volumes must be read-only", v.AccessMode)
 			}
 		case CSIVolumeAccessModeMultiNodeSingleWriter:
-			if !v.ReadOnly && taskGroupCount > 1 && !v.PerAlloc {
-				addErr("volume with %s access mode allows only one writer", v.AccessMode)
-			}
 		case CSIVolumeAccessModeMultiNodeMultiWriter:
 			// note: we intentionally allow read-only mount of this mode
+		}
+		if only := v.onlyOne(); only != "" && taskGroupCount > 1 && !v.PerAlloc {
+			addErr("volume with %s access mode allows only one %s", v.AccessMode, only)
 		}
 		if v.MountOptions != nil && v.MountOptions.MountGroup != "" && v.AttachmentMode == CSIVolumeAttachmentModeBlockDevice {
 			addErr("mount_group needs attachment mode %s", CSIVolumeAttachmentModeFilesystem)
@@ -213,6 +209,50 @@ func (v *VolumeRequest) Validate(jobType string, taskGroupCount, canaries int) e
 	}
 
 	return mErr.ErrorOrNil()
+}
+
+// onlyOne returns what the volume can have one of, when its access mode lets a single
+// allocation claim it as the request does, and "" otherwise.
+func (v *VolumeRequest) onlyOne() string {
+	switch {
+	case v.Type != VolumeTypeCSI:
+		return ""
+	case v.AccessMode == CSIVolumeAccessModeSingleNodeReader:
+		return "reader"
+	case v.AccessMode == CSIVolumeAccessModeSingleNodeWriter, v.AccessMode == CSIVolumeAccessModeSingleNodeSingleWriter:
+		return "reader or writer"
+	case v.AccessMode == CSIVolumeAccessModeMultiNodeSingleWriter && !v.ReadOnly:
+		return "writer"
+	}
+	return ""
+}
+
+// warnVolumesOfOneNode returns a warning for each volume that not all allocations of the job
+// can have, as it runs on several nodes. The job is right when a constraint leaves one node.
+func (j *Job) warnVolumesOfOneNode() []error {
+	if j.choosesNodes() {
+		return nil
+	}
+	var out []error
+	for _, tg := range j.TaskGroups {
+		for _, name := range slices.Sorted(maps.Keys(tg.Volumes)) {
+			v, limit := tg.Volumes[name], ""
+			switch only := v.onlyOne(); {
+			case only == "writer":
+				limit = "one allocation write to it"
+			case only != "":
+				limit = "one allocation have it"
+			case v.Type == VolumeTypeCSI && v.AccessMode == CSIVolumeAccessModeSingleNodeMultiWriter:
+				limit = "one node have it"
+			default:
+				continue
+			}
+			out = append(out, fmt.Errorf("volume %q (group %q): access mode %s lets %s, but a %s job runs on every suitable node; "+
+				"use an access mode for several nodes, a host volume, or a constraint that leaves one node",
+				name, tg.Name, v.AccessMode, limit, j.Type))
+		}
+	}
+	return out
 }
 
 func (v *VolumeRequest) Copy() *VolumeRequest {

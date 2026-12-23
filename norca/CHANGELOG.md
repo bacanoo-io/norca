@@ -1062,6 +1062,8 @@ BUG FIXES:
 
 * scheduler: The time to place a job in a namespace with a quota grows with the number of its allocations. Before, it grew with its square: one evaluation of a system job on 5000 nodes took most of a minute, and one on 10000 nodes never ended.
 
+* scheduler: A job of the type `system` or `sysbatch` gets a warning when it is registered, planned or validated and a group asks for a CSI volume with an access mode that one allocation or one node can have: `single-node-reader-only`, `single-node-writer`, `single-node-single-writer`, `single-node-multi-writer`, and `multi-node-single-writer` when the volume is not read only. The job runs on every suitable node, so the allocations on the other nodes wait for the volume. The job is accepted, as such a volume is right when a constraint leaves one node.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
