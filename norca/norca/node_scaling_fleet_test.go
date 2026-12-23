@@ -42,6 +42,7 @@ const (
 	fleetTick  simtest.Kind = "fleet-tick"
 	fleetSet   simtest.Kind = "fleet-set"
 	fleetEnd   simtest.Kind = "fleet-end"
+	fleetHook  simtest.Kind = "fleet-hook"
 
 	fleetInterval = 30 * time.Second
 )
@@ -147,6 +148,7 @@ func runFleet(t *testing.T, seed uint64, scaling *autoscaler.NodeScalingConfig, 
 		fleetTick:  f.tick,
 		fleetSet:   f.set,
 		fleetEnd:   f.end,
+		fleetHook:  func(s *simtest.Sim, e simtest.Event) error { return fleetHooks[e.Name](f, s) },
 	}}
 	s := simtest.Scenario{Seed: seed}
 	s.Events = append(s.Events, simtest.Event{Kind: fleetStart})
@@ -164,6 +166,18 @@ func runFleet(t *testing.T, seed uint64, scaling *autoscaler.NodeScalingConfig, 
 	must.SliceEmpty(t, f.limits, must.Sprintf("seed %d", seed))
 	must.SliceEmpty(t, f.sizes, must.Sprintf("seed %d", seed))
 	return f
+}
+
+// fleetHooks are what a fleetHook event does, by its name. A test sets them.
+var fleetHooks map[string]func(*fleet, *simtest.Sim) error
+
+// newLeader stops the autoscaler and starts another one, that knows only the state, for
+// the next look.
+func newLeader(f *fleet, _ *simtest.Sim) error {
+	f.stop()
+	time.Sleep(time.Until(f.began.Add(time.Duration(f.ticks) * fleetInterval)))
+	f.startScaler()
+	return nil
 }
 
 func fleetTicks(n int) []simtest.Event {
@@ -565,7 +579,7 @@ func (f *fleet) end(s *simtest.Sim, _ simtest.Event) error {
 			what := fmt.Sprintf("%d of %s/%s", missing, job.ID, tg.Name)
 			var takers []string
 			for _, g := range f.groups {
-				if f.scale(g.name) < g.max && f.wouldTake(g, job, tg.Name) {
+				if g.spec["enforce"] != false && f.scale(g.name) < g.max && f.wouldTake(g, job, tg.Name) {
 					takers = append(takers, g.name)
 				}
 			}
