@@ -1060,6 +1060,11 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 			// allocs
 			break
 		}
+		// (Norca) One above the count is not part of the group any more: an index that is
+		// missing gets the place. While the gate holds, only the number counts.
+		if !a.gateHold && int(alloc.Index()) >= group.Count {
+			continue
+		}
 
 		existing++
 		place = append(place, allocPlaceResult{

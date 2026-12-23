@@ -200,3 +200,22 @@ func TestReconciler_Review_BatchPlaceOfPreemptedNotOfFailed(t *testing.T) {
 	must.Eq(t, []int{3}, rvPlaced(r))
 	must.Eq(t, []int{}, rvStopped(r))
 }
+
+// The count went down to 0 and up to 4 while the client of web[4] is away, and no node had room
+// for web[2] and web[3]. When web[4] is lost, the place that it leaves is one of these: an index
+// above the count is not replaced.
+func TestReconciler_Review_LostAboveCountIsNotReplaced(t *testing.T) {
+	ci.Parallel(t)
+	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeBatch} {
+		t.Run(jobType, func(t *testing.T) {
+			job := rvJob(4, rvMaxDisconnect(time.Minute))
+			job.Type = jobType
+			now := time.Now()
+			away := rvAlloc(job, 4, rvUnknownSince(now.Add(-2*time.Minute)))
+			r := rvCase{job: job, now: now, allocs: []*structs.Allocation{rvAlloc(job, 0), rvAlloc(job, 1), away},
+				nodes: rvNodes(structs.NodeStatusDisconnected, away)}.run(t)
+			must.Eq(t, []int{4}, rvStopped(r))
+			must.Eq(t, []int{2, 3}, rvPlaced(r))
+		})
+	}
+}
