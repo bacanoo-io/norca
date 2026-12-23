@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: The evaluation with the highest priority goes first, also when others of its type, or a job with the same ID in another namespace, have a lower one. Before, evaluations of a lower priority of another job type often went first.
+
 * scheduler: A job that waits for room is placed by preemption when a running job gets a lower priority by an update in place. Before, it waited until something else changed.
 
 * metrics: `norca.server.blocked_evals.cpu` and `.memory` count each task group for the datacenters and node classes that it could not be placed on. Before, each of them had the sum of all groups of the job.
