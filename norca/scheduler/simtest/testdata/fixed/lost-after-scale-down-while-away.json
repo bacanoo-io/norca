@@ -1,0 +1,123 @@
+{
+  "Seed": 1022655,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node0",
+        "DC": "",
+        "CPU": 500,
+        "MemoryMB": 64,
+        "DiskMB": 10
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node3",
+        "DC": "",
+        "CPU": 500,
+        "MemoryMB": 64,
+        "DiskMB": 10
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node4",
+        "DC": "",
+        "CPU": 1965,
+        "MemoryMB": 2048,
+        "DiskMB": 1000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Namespace": "limited",
+        "Type": "service",
+        "Priority": 80,
+        "App": "app3",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64
+              }
+            ],
+            "Update": {
+              "MaxParallel": 1
+            },
+            "MaxDisconnect": 3600000000000
+          }
+        ]
+      },
+      "Hold": true
+    },
+    {
+      "Kind": "clients",
+      "Share": 100,
+      "Ends": 40,
+      "Workers": 2
+    },
+    {
+      "Kind": "clients",
+      "Share": 100
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node0"
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node3",
+      "Hold": true,
+      "Workers": 2
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job0",
+      "Group": "g1",
+      "Count": 8
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Namespace": "limited",
+        "Type": "service",
+        "Priority": 80,
+        "App": "app3",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 4,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 512
+              }
+            ],
+            "DiskMB": 800,
+            "Constraints": [
+              {
+                "Op": "distinct_hosts",
+                "R": "true"
+              }
+            ],
+            "StopAfter": 90000000000
+          }
+        ]
+      }
+    }
+  ]
+}
