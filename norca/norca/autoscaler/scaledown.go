@@ -208,6 +208,7 @@ func (d *demandRun) scaleDown() {
 	byPool := map[turn][]*demandGroup{}
 	reasons := map[*demandGroup]string{}
 	isNeeded := map[*demandGroup]bool{}
+	var tries []downTry
 	defer func() { d.writeHeld(isNeeded) }()
 	for _, g := range d.groups {
 		// A veto whose retryAfter is past does not set the scale back: the
@@ -224,27 +225,7 @@ func (d *demandRun) scaleDown() {
 		// nodes join or go, nor against a veto of the operator.
 		if g.spec > g.max {
 			delete(r.unneededSince, g.name)
-			if g.pending > 0 || g.spec != g.ready || g.vetoed(now) {
-				continue
-			}
-			desired := g.spec - 1
-			if r.lastDown[g.name] == desired && g.isDryRun() {
-				continue
-			}
-			if d.staysFor(g) {
-				continue
-			}
-			reason := fmt.Sprintf("maximum %d (%s) [%d ready, spec %d]", g.max, g.windows, g.ready, g.spec)
-			held, err := d.lower(g, desired, reason, checkSchedule)
-			if err != nil {
-				r.logger.Warn("failed to lower a node group to the maximum of its window", "node_group", g.name, "error", err)
-				continue
-			}
-			if held == "" {
-				r.lastDown[g.name] = desired
-			} else {
-				d.postpone(g)
-			}
+			tries = append(tries, downTry{d.lateAt(g), func() { d.lowerToMax(g) }})
 			continue
 		}
 		reason, ok := d.unneeded(g)
@@ -278,54 +259,108 @@ func (d *demandRun) scaleDown() {
 	})
 	maps.DeleteFunc(r.toldOver, func(pool string, _ overMark) bool { return len(byPool[turn{pool, true}]) == 0 })
 	for _, t := range turns {
-		pool, list := t.pool, byPool[t]
-		if removing[pool] {
+		if removing[t.pool] {
 			continue
 		}
-		sort.SliceStable(list, func(i, j int) bool { return list[i].ready > list[j].ready })
-		g, reason := list[0], reasons[list[0]]
-		unneeded := g
-
-		// The pool has a node too many; the one that goes is of the group
-		// furthest above its share (scaledown_balance.go).
-		isForBalance := false
-		if d.balanced(pool) {
-			over := d.overShare(pool, g)
-			if over != nil && t.isDryRun && r.toldOver[pool] == (overMark{over.name, over.spec - 1}) {
-				continue
-			}
-			if over != nil && !d.staysFor(over) {
-				reason = fmt.Sprintf("to balance the pool %s: %s is unneeded (%s) and %s has %d of the pool's nodes",
-					pool, g.name, reason, over.name, over.ready)
-				g, isForBalance = over, true
+		var late time.Time
+		for _, g := range d.groups {
+			if at := d.lateAt(g); g.pool == t.pool && at.After(late) {
+				late = at
 			}
 		}
+		tries = append(tries, downTry{late, func() { d.lowerPool(t.pool, t.isDryRun, byPool[t], reasons) }})
+	}
 
-		desired := g.spec - 1
-		if r.lastDown[g.name] == desired && g.isDryRun() {
-			continue
-		}
-		if !isForBalance && d.staysFor(g) {
-			// The check is not cheap: the next one is after unneeded_for.
-			delete(r.unneededSince, g.name)
-			continue
-		}
-		held, err := d.lower(g, desired, reason, checkScaleDown)
-		if err != nil {
-			r.logger.Warn("failed to lower the scale of a node group", "node_group", g.name, "error", err)
-			continue
-		}
-		if held != "" {
-			// The next check is after unneeded_for as well.
-			delete(r.unneededSince, unneeded.name)
-			continue
-		}
+	// The first check that takes too long is the last one of the look (mover). So what
+	// took too long before comes last, the longest ago first, and holds nobody else.
+	slices.SortStableFunc(tries, func(a, b downTry) int { return a.late.Compare(b.late) })
+	for _, try := range tries {
+		try.lower()
+	}
+}
+
+// downTry lowers one group, if its work has another place. late is when the last check of
+// its nodes took too long, zero when it did not.
+type downTry struct {
+	late  time.Time
+	lower func()
+}
+
+// lowerToMax lowers a group that is above the maximum of its window by one node.
+func (d *demandRun) lowerToMax(g *demandGroup) {
+	r := d.r
+	if g.pending > 0 || g.spec != g.ready || g.vetoed(d.now) {
+		return
+	}
+	desired := g.spec - 1
+	if r.lastDown[g.name] == desired && g.isDryRun() {
+		return
+	}
+	if d.staysFor(g) {
+		return
+	}
+	reason := fmt.Sprintf("maximum %d (%s) [%d ready, spec %d]", g.max, g.windows, g.ready, g.spec)
+	held, err := d.lower(g, desired, reason, checkSchedule)
+	if err != nil {
+		r.logger.Warn("failed to lower a node group to the maximum of its window", "node_group", g.name, "error", err)
+		return
+	}
+	if held == "" {
 		r.lastDown[g.name] = desired
-		switch {
-		case isForBalance && t.isDryRun:
-			r.toldOver[pool] = overMark{g.name, desired}
-		case isForBalance:
-			r.balanceLowered[pool] = balanceMark{group: g.name, at: now}
+	} else {
+		d.postpone(g)
+	}
+}
+
+// lowerPool lowers one of the unneeded groups of a pool by one node.
+func (d *demandRun) lowerPool(pool string, isDryRun bool, list []*demandGroup, reasons map[*demandGroup]string) {
+	r, now := d.r, d.now
+	sort.SliceStable(list, func(i, j int) bool { return list[i].ready > list[j].ready })
+	g, reason := list[0], reasons[list[0]]
+	unneeded := g
+
+	// The pool has a node too many; the one that goes is of the group
+	// furthest above its share (scaledown_balance.go).
+	isForBalance := false
+	if d.balanced(pool) {
+		over := d.overShare(pool, g)
+		if over != nil && isDryRun && r.toldOver[pool] == (overMark{over.name, over.spec - 1}) {
+			return
 		}
+		if over != nil && !d.staysFor(over) {
+			reason = fmt.Sprintf("to balance the pool %s: %s is unneeded (%s) and %s has %d of the pool's nodes",
+				pool, g.name, reason, over.name, over.ready)
+			g, isForBalance = over, true
+		}
+	}
+
+	desired := g.spec - 1
+	if r.lastDown[g.name] == desired && g.isDryRun() {
+		return
+	}
+	if !isForBalance && d.staysFor(g) {
+		// The check is not cheap: the next one is after unneeded_for. A group that was
+		// not checked, as another one took too long, is due at the next look.
+		if !r.downCheckOf(g).missed.Equal(now) {
+			delete(r.unneededSince, g.name)
+		}
+		return
+	}
+	held, err := d.lower(g, desired, reason, checkScaleDown)
+	if err != nil {
+		r.logger.Warn("failed to lower the scale of a node group", "node_group", g.name, "error", err)
+		return
+	}
+	if held != "" {
+		// The next check is after unneeded_for as well.
+		delete(r.unneededSince, unneeded.name)
+		return
+	}
+	r.lastDown[g.name] = desired
+	switch {
+	case isForBalance && isDryRun:
+		r.toldOver[pool] = overMark{g.name, desired}
+	case isForBalance:
+		r.balanceLowered[pool] = balanceMark{group: g.name, at: now}
 	}
 }

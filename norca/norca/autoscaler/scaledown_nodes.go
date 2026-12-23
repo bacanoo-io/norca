@@ -64,6 +64,9 @@ type downCheck struct {
 	// checked is when the last check was, and until when the next one may be after no
 	// node was found.
 	checked, until time.Time
+	// late is when the last check was, if it took too long, else zero. missed is the last
+	// look that had no time left for the group.
+	late, missed time.Time
 	// held is why the group is not lowered, and told the reason of the last event.
 	// hasResult is false until a leader knows whether it is held.
 	held      *stay
@@ -88,6 +91,12 @@ func (c *downCheck) setHeld(held *stay) {
 	}
 }
 
+// isLate reports whether a check of this look took too long.
+func (d *demandRun) isLate() bool { return d.mover != nil && d.mover.isLate }
+
+// lateAt is when the last check of the group was, if it took too long, else zero.
+func (d *demandRun) lateAt(g *demandGroup) time.Time { return d.r.downCheckOf(g).late }
+
 // staysFor reports whether the group is not lowered because the work of its nodes has no
 // other place, and tells so once for each reason. Otherwise g.letGo are the nodes that
 // may go. An error counts as such. The next check is after unneeded_for, or at the next
@@ -97,12 +106,19 @@ func (d *demandRun) staysFor(g *demandGroup) bool {
 	if d.now.Before(c.until) {
 		return true
 	}
+	wasLate := d.isLate()
 	letGo, held, err := d.mayLeave(g, c)
 	if errors.Is(err, errLookIsLate) {
+		c.missed = d.now
 		return true
 	}
 	c.checked = d.now
 	c.until = d.now.Add(cmp.Or(g.down.unneededFor, defaultUnneededFor))
+	c.late = time.Time{}
+	if d.isLate() && !wasLate {
+		// Not again at each look, which would cost the leader as much each time.
+		c.late, c.until = d.now, d.now.Add(max(g.down.unneededFor, defaultUnneededFor))
+	}
 	if err != nil {
 		d.r.logger.Warn("a node group is not lowered, its work could not be checked", "node_group", g.name, "error", err)
 		return true

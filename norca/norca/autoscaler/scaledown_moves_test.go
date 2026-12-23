@@ -225,6 +225,82 @@ func TestScaleDown_NoTime(t *testing.T) {
 	must.Eq(t, []bool{true, false}, stays)
 }
 
+// Groups whose checks always take too long hold the others for a few looks only. The nodes
+// of the others are empty, and every group has a pool of its own; the slow ones come first
+// by name.
+func TestScaleDown_LateGroups(t *testing.T) {
+	ci.Parallel(t)
+	const others = 2
+	for _, tc := range []struct {
+		name        string
+		slow        int
+		unneededFor string
+		isAbove     bool // the slow groups are above the maximum of their window
+	}{
+		{name: "one", slow: 1, unneededFor: "10m"},
+		{name: "one that is due at each look", slow: 1, unneededFor: "30s"},
+		{name: "one above its window", slow: 1, unneededFor: "10m", isAbove: true},
+		{name: "one above its window that is due at each look", slow: 1, unneededFor: "30s", isAbove: true},
+		{name: "more than there are looks in unneeded_for", slow: 30, unneededFor: "10m"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var groups []testGroup
+			use := map[string]dcUse{}
+			for i := range tc.slow + others {
+				name, dc := fmt.Sprintf("g%02d", i), fmt.Sprintf("dc-%02d", i)
+				g := sizedDownGroup(name, dc, 2)
+				g.spec["pool"] = name
+				g.spec["policy"] = map[string]any{"scale_down": map[string]any{"unneeded_for": tc.unneededFor}}
+				if tc.isAbove && i < tc.slow {
+					g.spec["schedule"] = map[string]any{"low": map[string]any{"start": "* * * * *", "duration": "1h", "max": 1.0}}
+				}
+				groups = append(groups, g)
+				use[dc] = dcUse{ready: 2, allocated: 5}
+			}
+			h, objects, _ := demandHarness(t, groups, nil)
+			gaugesByDC(h, use)
+			c := newMoveCluster(t, h, 2*len(groups))
+			for i, node := range c.nodes {
+				g := groups[i/2]
+				n := node.Copy()
+				n.Datacenter, n.NodePool, n.Meta = g.dc, g.name, map[string]string{structs.NodeMetaNodeGroup: g.name}
+				must.NoError(t, n.ComputeClass())
+				c.index++
+				must.NoError(t, h.store.UpsertNode(structs.MsgTypeTestSetup, c.index, n))
+				if i/2 < tc.slow {
+					c.run("web-"+n.Name, 10, nil, i)
+				}
+			}
+			unneededFor, err := time.ParseDuration(tc.unneededFor)
+			must.NoError(t, err)
+			looks := int(unneededFor/(30*time.Second)) + 1 + tc.slow + 1
+			late := 0
+			for range looks {
+				groups, err := h.runner.readDemandGroups(h.clock.Now())
+				must.NoError(t, err)
+				d := &demandRun{r: h.runner, now: h.clock.Now(), groups: groups, cfg: h.runner.cfg.NodeScaling, unhelped: map[targetKey]string{},
+					empty: map[string]time.Time{}, poolTotal: map[string]int64{}}
+				for _, g := range groups {
+					d.poolTotal[g.pool] += d.cfg.pool(g.pool).counted(g)
+				}
+				d.setReserves()
+				m, err := d.placeFinder()
+				must.NoError(t, err)
+				m.time = -time.Second // no time for a node with work
+				d.scaleDown()
+				if m.isLate {
+					late++
+				}
+				h.clock.Advance(30 * time.Second)
+			}
+			must.Positive(t, late)
+			lowered := scaledTo(objects)
+			t.Logf("%d of %d looks were late, lowered %v", late, looks, lowered)
+			must.MapLen(t, others, lowered)
+		})
+	}
+}
+
 // A group that is unneeded is not lowered while the work of its node has no place. That
 // is told once, and looked at again after unneeded_for.
 func TestScaleDown_WorkWithoutAPlace(t *testing.T) {
