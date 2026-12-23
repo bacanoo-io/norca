@@ -3,7 +3,10 @@
 
 package autoscaler
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // The reserve for the loss of a datacenter. The headroom of a node group is
 // measured against its own datacenter, so the capacity that replaces a lost
@@ -63,8 +66,22 @@ func (d *demandRun) setReserves() {
 		}
 	}
 	for _, groups := range byPool {
-		setPoolReserve(groups)
+		setGroupReserves(groups)
 	}
+}
+
+// setGroupReserves sets the reserve of the enforced groups of a pool from these alone:
+// a dry run gets no nodes, so it can hold no part of it, and its state is that of nodes
+// nobody makes. What a dry run reports is its part if all groups were enforced.
+func setGroupReserves(groups []*demandGroup) {
+	enforced := slices.DeleteFunc(slices.Clone(groups), (*demandGroup).isDryRun)
+	if len(enforced) < len(groups) {
+		setPoolReserve(groups)
+		for _, g := range enforced {
+			g.reserve, g.reserveFor = 0, ""
+		}
+	}
+	setPoolReserve(enforced)
 }
 
 // setPoolReserve sets the reserve of the groups of one pool: for each group

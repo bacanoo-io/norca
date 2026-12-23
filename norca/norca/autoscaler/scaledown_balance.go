@@ -69,11 +69,12 @@ func (d *demandRun) mayGo(g *demandGroup) (string, bool) {
 // reserve without the node, and is furthest above
 // its share of the pool's ready nodes, by at least one node and by more than
 // unneeded, the group that is unneeded; nil when unneeded is that group
-// itself or no group is. The shares are the weights of the groups.
+// itself or no group is. The shares are the weights of the groups, those of the dry runs
+// and of the others apart: the scale of a dry run does not follow its share.
 func (d *demandRun) overShare(pool string, unneeded *demandGroup) *demandGroup {
 	var ready, weights int64
 	for _, g := range d.groups {
-		if g.pool == pool {
+		if g.pool == pool && g.isDryRun() == unneeded.isDryRun() {
 			ready += g.ready
 			weights += g.weight
 		}

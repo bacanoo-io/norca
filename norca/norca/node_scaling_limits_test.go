@@ -180,7 +180,6 @@ func TestFleet_RandomLimits(t *testing.T) {
 // must have the same scale at each look. They cannot be left out, as each object moves
 // the index of the state, and with it the order in which the scheduler looks at nodes.
 func TestFleet_DryRunChangesNothing(t *testing.T) {
-	openFix(t, "SR9-013")
 	setHooks(t, limitHooks())
 	first, last := fleetSeeds(t, 25)
 	reports, noisy := 0, 0
@@ -337,7 +336,6 @@ func reserveFleet(more ...*fleetGroup) (*autoscaler.NodeScalingConfig, []*fleetG
 // TestFleet_DryRunAndReserve: a dry run group makes no nodes, so it can take no part of
 // the reserve, and that it is in a bad state takes the reserve from no other.
 func TestFleet_DryRunAndReserve(t *testing.T) {
-	openFix(t, "SR9-013")
 	dry := func(name string, change func(*fleetGroup)) *fleetGroup {
 		g := &fleetGroup{name: name, node: fleetNode("dc3"), start: 1, max: 20, spec: map[string]any{"enforce": false}}
 		if change != nil {
