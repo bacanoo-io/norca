@@ -22,12 +22,22 @@ import (
 // ineligible node would run the allocation, so it is marked to migrate, as by a drain.
 func TestFSM_ApplyPlanResults_NodeNotReady(t *testing.T) {
 	ci.Parallel(t)
+	ineligible := func(t *testing.T, f *nomadFSM, id string) {
+		must.NoError(t, f.state.UpdateNodeEligibility(structs.MsgTypeTestSetup, 50, id, structs.NodeSchedulingIneligible, 0, nil, false))
+	}
+	drain := func(ignoreSystem bool) func(*testing.T, *nomadFSM, string) {
+		return func(t *testing.T, f *nomadFSM, id string) {
+			must.NoError(t, f.state.UpdateNodeDrain(structs.MsgTypeTestSetup, 50, id,
+				&structs.DrainStrategy{DrainSpec: structs.DrainSpec{IgnoreSystemJobs: ignoreSystem}}, false, 0, nil, nil, ""))
+		}
+	}
 	cases := []struct {
 		name   string
 		node   func(*testing.T, *nomadFSM, string)
 		update bool // the allocation is on the node already
 		want   bool
-		mark   bool // the allocation is marked to migrate
+		mark   bool   // the allocation is marked to migrate
+		kind   string // of the job, a service when it is empty
 	}{
 		{name: "ready", node: func(*testing.T, *nomadFSM, string) {}},
 		{name: "down", want: true, node: func(t *testing.T, f *nomadFSM, id string) {
@@ -39,14 +49,17 @@ func TestFSM_ApplyPlanResults_NodeNotReady(t *testing.T) {
 		{name: "down, the allocation is there already", update: true, node: func(t *testing.T, f *nomadFSM, id string) {
 			must.NoError(t, f.state.UpdateNodeStatus(structs.MsgTypeTestSetup, 50, id, structs.NodeStatusDown, 0, nil))
 		}},
-		{name: "ineligible", want: true, mark: true, node: func(t *testing.T, f *nomadFSM, id string) {
-			must.NoError(t, f.state.UpdateNodeEligibility(structs.MsgTypeTestSetup, 50, id, structs.NodeSchedulingIneligible, 0, nil, false))
-		}},
-		{name: "draining", want: true, mark: true, node: func(t *testing.T, f *nomadFSM, id string) {
-			must.NoError(t, f.state.UpdateNodeDrain(structs.MsgTypeTestSetup, 50, id, &structs.DrainStrategy{}, false, 0, nil, nil, ""))
-		}},
-		{name: "ineligible, the allocation is there already", update: true, node: func(t *testing.T, f *nomadFSM, id string) {
-			must.NoError(t, f.state.UpdateNodeEligibility(structs.MsgTypeTestSetup, 50, id, structs.NodeSchedulingIneligible, 0, nil, false))
+		{name: "ineligible", want: true, mark: true, node: ineligible},
+		{name: "draining", want: true, mark: true, node: drain(false)},
+		{name: "ineligible, the allocation is there already", update: true, node: ineligible},
+		// Those that are there stay as well
+		{name: "system, ineligible", kind: structs.JobTypeSystem, node: ineligible},
+		{name: "sysbatch, ineligible", kind: structs.JobTypeSysBatch, node: ineligible},
+		{name: "system, draining without system jobs", kind: structs.JobTypeSystem, node: drain(true)},
+		{name: "system, draining", kind: structs.JobTypeSystem, want: true, mark: true, node: drain(false)},
+		{name: "sysbatch, draining without system jobs", kind: structs.JobTypeSysBatch, want: true, mark: true, node: drain(true)},
+		{name: "system, down", kind: structs.JobTypeSystem, want: true, node: func(t *testing.T, f *nomadFSM, id string) {
+			must.NoError(t, f.state.UpdateNodeStatus(structs.MsgTypeTestSetup, 50, id, structs.NodeStatusDown, 0, nil))
 		}},
 	}
 	for _, tc := range cases {
@@ -56,7 +69,14 @@ func TestFSM_ApplyPlanResults_NodeNotReady(t *testing.T) {
 			// The plan of a real scheduler for a job of one allocation, on a node beside
 			// another one
 			w := newPairWorld(t)
-			job := w.job("a", nil)
+			job := w.job("a", func(j *structs.Job) {
+				if tc.kind != "" {
+					j.Type = tc.kind
+				}
+				if tc.kind == structs.JobTypeSystem {
+					j.TaskGroups[0].ReschedulePolicy = nil
+				}
+			})
 			eval := w.eval(job)
 			plan := w.plan(w.snapshot(), eval)
 			must.NotNil(t, plan)

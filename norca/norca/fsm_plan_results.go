@@ -16,7 +16,8 @@ import (
 // the plan was checked, so what follows from that change does not know the allocation: no
 // client starts it on a node that is not ready. On an ineligible one the client would run
 // it, although the node was to be empty after its drain: the allocation is marked to
-// migrate, so the scheduler moves it. It has to be called before the plan is stored.
+// migrate, so the scheduler moves it. One of a system job stays where those that are there
+// stay (staysOnIneligible). It has to be called before the plan is stored.
 //
 // Every server does the same: it rests on the entry and the state only.
 func (n *nomadFSM) evalForLatePlacements(req *structs.ApplyPlanResultsRequest, index uint64) (*structs.Evaluation, error) {
@@ -47,6 +48,9 @@ func (n *nomadFSM) evalForLatePlacements(req *structs.ApplyPlanResultsRequest, i
 			continue
 		}
 
+		if ready && staysOnIneligible(req.Job, node) {
+			continue
+		}
 		if ready {
 			alloc.DesiredTransition.Migrate = pointer.Of(true)
 		}
@@ -72,4 +76,18 @@ func (n *nomadFSM) evalForLatePlacements(req *structs.ApplyPlanResultsRequest, i
 		}
 	}
 	return eval, nil
+}
+
+// staysOnIneligible returns whether the allocations of the job stay on a node that is
+// ready and ineligible. A system job belongs to its nodes: it is not moved, so it only goes
+// when a drain asks for it. A drain that ignores system jobs still waits for the end of
+// those of the type sysbatch.
+func staysOnIneligible(job *structs.Job, node *structs.Node) bool {
+	switch job.Type {
+	case structs.JobTypeSystem:
+		return node.DrainStrategy == nil || node.DrainStrategy.IgnoreSystemJobs
+	case structs.JobTypeSysBatch:
+		return node.DrainStrategy == nil
+	}
+	return false
 }
