@@ -898,6 +898,78 @@ func TestSpread_JobAndGroupOneAttribute(t *testing.T) {
 	must.InDelta(t, 0.25+0.75*0.5, dc1["allocation-spread"], 1e-9) // 1 for the unused value, (2-1)/2
 }
 
+// TestSpread_EachNodeByItself: with random spreads, some twice over one attribute, with targets
+// of 0 percent, and nodes without the attribute, the score of a node depends neither on the
+// order of the nodes nor on which others are asked about. It is always a number.
+func TestSpread_EachNodeByItself(t *testing.T) {
+	ci.Parallel(t)
+
+	const seed = 5
+	random := rand.New(rand.NewSource(seed))
+	attributes := map[string]string{"${node.datacenter}": "dc", "${meta.rack}": "r", "${node.unique.id}": "none"}
+	names := slices.Sorted(maps.Keys(attributes))
+	for round := range 300 {
+		msg := must.Sprintf("seed %d, round %d", seed, round)
+		c := newScoreCluster(t, 1+round, []int{1, 2, 9, 20}[random.Intn(4)], func(_ int, n *structs.Node) {
+			n.Datacenter = fmt.Sprintf("dc%d", random.Intn(4))
+			if random.Intn(4) > 0 {
+				n.Meta["rack"] = fmt.Sprintf("r%d", random.Intn(4))
+			}
+		})
+		spreads := func() []*structs.Spread {
+			var out []*structs.Spread
+			for range random.Intn(3) {
+				spread := evenSpread(names[random.Intn(len(names))], []int8{1, 7, 50, 100}[random.Intn(4)])
+				if random.Intn(2) == 0 {
+					left := 100
+					for i := range 1 + random.Intn(3) {
+						percent := random.Intn(left+1) * min(1, random.Intn(3))
+						left -= percent
+						spread.SpreadTarget = append(spread.SpreadTarget, &structs.SpreadTarget{
+							Value: fmt.Sprintf("%s%d", attributes[spread.Attribute], i), Percent: uint8(percent)})
+					}
+				}
+				out = append(out, spread)
+			}
+			return out
+		}
+		job := scoreJob("web", 1+random.Intn(30), 50, 50)
+		tg := job.TaskGroups[0]
+		job.Spreads, tg.Spreads = spreads(), spreads()
+		must.NoError(t, job.Validate(), msg)
+		_, ctx := c.scoreStack(job)
+		for i := range random.Intn(20) {
+			a := affinityAlloc(job, c.nodes[random.Intn(len(c.nodes))], i, 50)
+			a.ID = c.id()
+			ctx.Plan().AppendAlloc(a, nil)
+		}
+
+		rank := func(nodes []*structs.Node) map[string]float64 {
+			var options []*RankedNode
+			for _, n := range nodes {
+				options = append(options, &RankedNode{Node: n, Scores: []float64{0.5}})
+			}
+			spread := NewSpreadIterator(ctx, NewStaticRankIterator(ctx, options))
+			spread.SetJob(job)
+			spread.SetTaskGroup(tg)
+			out := make(map[string]float64)
+			for _, option := range collectRanked(NewScoreNormalizationIterator(ctx, spread)) {
+				must.False(t, math.IsNaN(option.FinalScore) || math.IsInf(option.FinalScore, 0), msg)
+				out[option.Node.ID] = option.FinalScore
+			}
+			return out
+		}
+		all := rank(c.nodes)
+		must.MapLen(t, len(c.nodes), all, msg)
+		shuffled := slices.Clone(c.nodes)
+		random.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+		must.Eq(t, all, rank(shuffled), msg)
+		for _, n := range c.nodes {
+			must.Eq(t, all[n.ID], rank([]*structs.Node{n})[n.ID], msg)
+		}
+	}
+}
+
 // TestSpread_VersionWithout: a plan can place an earlier version of the job and then the
 // current one. The current one has no spread, so its nodes get no score of one.
 func TestSpread_VersionWithout(t *testing.T) {
@@ -1231,6 +1303,37 @@ func TestCounts_Recount(t *testing.T) {
 			maps.DeleteFunc(got, func(_ string, n uint64) bool { return n == 0 })
 			must.Eq(t, want, got, must.Sprintf("seed %d", seed))
 			must.InDelta(t, (colocate-separate)/100, stack.allocAffinityTracker.score(node), 1e-9, must.Sprintf("seed %d", seed))
+		}
+	}
+}
+
+// TestNormalizedScore_Random: over preferences and penalties of very different sizes, a penalty
+// lowers the final score, a larger one lowers it more, and a better preference raises it.
+func TestNormalizedScore_Random(t *testing.T) {
+	ci.Parallel(t)
+
+	const seed = 77
+	random := rand.New(rand.NewSource(seed))
+	for range 200_000 {
+		scale := math.Pow(10, float64(random.Intn(8)-5))
+		preferences := make([]float64, random.Intn(7))
+		for i := range preferences {
+			switch random.Intn(5) {
+			case 0:
+			case 1:
+				preferences[i] = float64(random.Intn(3) - 1)
+			default:
+				preferences[i] = scale * (2*random.Float64() - 1)
+			}
+		}
+		penalty := -math.Pow(10, 4*random.Float64()-3)
+		msg := must.Sprintf("seed %d: %v, penalty %v", seed, preferences, penalty)
+		score := normalizedScore(preferences, penalty)
+		must.Less(t, normalizedScore(preferences, 0), score, msg)
+		must.Less(t, score, normalizedScore(preferences, 1.5*penalty), msg)
+		if n := len(preferences); n > 0 {
+			preferences[random.Intn(n)] += 0.01 * scale
+			must.Greater(t, score, normalizedScore(preferences, penalty), msg)
 		}
 	}
 }

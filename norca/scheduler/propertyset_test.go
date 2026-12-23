@@ -198,3 +198,62 @@ func TestPropertySet_KeptCounts(t *testing.T) {
 	set.SetTargetValues(targets)
 	must.Eq(t, map[string]uint64{"dc0": 1, "dc2": 1, "*": 2}, set.combinedUse().byValue)
 }
+
+// TestPropertySet_KeptCountsInStack: after each select of a stack, with stops, placements,
+// several groups, and an older version of the job in between, the counts that its spreads
+// and its distinct_property constraints have used are those that a new set calculates.
+func TestPropertySet_KeptCountsInStack(t *testing.T) {
+	ci.Parallel(t)
+
+	for seed := range int64(40) {
+		random := rand.New(rand.NewSource(seed))
+		c := newScoreCluster(t, 3000+int(seed), 12, datacenters(3))
+		job := scoreJob("web", 10, 10, 10)
+		second := job.TaskGroups[0].Copy()
+		second.Name = "api"
+		job.TaskGroups = append(job.TaskGroups, second)
+		job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 50)}
+		job.TaskGroups[0].Spreads = []*structs.Spread{
+			evenSpread("${node.unique.id}", 20), targetSpread("${node.datacenter}", 20, map[string]uint8{"dc1": 40})}
+		second.Constraints = []*structs.Constraint{
+			{Operand: structs.ConstraintDistinctProperty, LTarget: "${node.unique.id}", RTarget: "3"}}
+		var nodes []*structs.Node
+		for range random.Intn(10) {
+			nodes = append(nodes, c.nodes[random.Intn(len(c.nodes))])
+		}
+		stored := c.running(job, nodes...)
+		older := job.Copy()
+		older.Version, older.Spreads = job.Version+1, nil // another number is enough for the stack
+
+		stack, ctx := c.scoreStack(job)
+		for step := range 25 {
+			msg := must.Sprintf("seed %d, step %d", seed, step)
+			if len(stored) > 0 && random.Intn(3) == 0 {
+				ctx.Plan().AppendStoppedAlloc(stored[0], "", "", "")
+				stored = stored[1:]
+			}
+			version := job
+			if random.Intn(4) == 0 {
+				version = older
+			}
+			stack.SetJob(version)
+			tg := version.TaskGroups[random.Intn(2)]
+			option := stack.Select(tg, &SelectOptions{})
+			must.NotNil(t, option, msg)
+
+			sets := slices.Concat(stack.spread.groupPropertySets[tg.Name], stack.distinctPropertyConstraint.groupPropertySets[tg.Name])
+			must.Positive(t, len(sets), msg)
+			for _, used := range sets {
+				fresh := NewPropertySet(ctx, version)
+				fresh.SetTargetAttribute(used.targetAttribute, tg.Name)
+				fresh.SetTargetValues(used.targetValues.Slice())
+				fresh.PopulateProposed()
+				must.Eq(t, fresh.GetCombinedUseMap(), used.combinedUse().byValue, msg)
+			}
+
+			a := affinityAlloc(version, option.Node, step, 10)
+			a.ID, a.TaskGroup = c.id(), tg.Name
+			ctx.Plan().AppendAlloc(a, nil)
+		}
+	}
+}
