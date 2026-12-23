@@ -7,30 +7,35 @@ import (
 	"crypto/sha256"
 	"fmt"
 
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
-// evalForLostPlacements returns an evaluation of the job of the plan when the plan
-// places an allocation on a node that is not ready any more, nil otherwise. The node
-// changed after the plan was checked: the evaluations of that change do not know the
-// allocation, and no client starts it. It has to be called before the plan is stored.
+// evalForLatePlacements returns an evaluation of the job of the plan when the plan places
+// an allocation on a node that takes none any more, nil otherwise. The node changed after
+// the plan was checked, so what follows from that change does not know the allocation: no
+// client starts it on a node that is not ready. On an ineligible one the client would run
+// it, although the node was to be empty after its drain: the allocation is marked to
+// migrate, so the scheduler moves it. It has to be called before the plan is stored.
 //
-// Every server makes the same evaluation: it rests on the entry and the state only.
-func (n *nomadFSM) evalForLostPlacements(req *structs.ApplyPlanResultsRequest, index uint64) (*structs.Evaluation, error) {
+// Every server does the same: it rests on the entry and the state only.
+func (n *nomadFSM) evalForLatePlacements(req *structs.ApplyPlanResultsRequest, index uint64) (*structs.Evaluation, error) {
 	if req.Job == nil {
 		return nil, nil
 	}
-	ready := make(map[string]bool)
+	var eval *structs.Evaluation
+	takes := make(map[string]bool)
 	for _, alloc := range req.AllocsUpdated {
-		if alloc.TerminalStatus() || ready[alloc.NodeID] {
+		if alloc.TerminalStatus() || takes[alloc.NodeID] {
 			continue
 		}
 		node, err := n.state.NodeByID(nil, alloc.NodeID)
 		if err != nil {
 			return nil, err
 		}
-		if node != nil && node.Status == structs.NodeStatusReady {
-			ready[alloc.NodeID] = true
+		ready := node != nil && node.Status == structs.NodeStatusReady
+		if ready && node.SchedulingEligibility != structs.NodeSchedulingIneligible {
+			takes[alloc.NodeID] = true
 			continue
 		}
 		// An update of one that is there already is no placement
@@ -42,8 +47,14 @@ func (n *nomadFSM) evalForLostPlacements(req *structs.ApplyPlanResultsRequest, i
 			continue
 		}
 
+		if ready {
+			alloc.DesiredTransition.Migrate = pointer.Of(true)
+		}
+		if eval != nil {
+			continue
+		}
 		id := sha256.Sum256(fmt.Appendf(nil, "%s %d", req.EvalID, index))
-		eval := &structs.Evaluation{
+		eval = &structs.Evaluation{
 			ID:             fmt.Sprintf("%08x-%04x-%04x-%04x-%12x", id[0:4], id[4:6], id[6:8], id[8:10], id[10:16]),
 			Namespace:      req.Job.Namespace,
 			Priority:       req.Job.Priority,
@@ -59,7 +70,6 @@ func (n *nomadFSM) evalForLostPlacements(req *structs.ApplyPlanResultsRequest, i
 		if node != nil {
 			eval.NodeModifyIndex = node.ModifyIndex
 		}
-		return eval, nil
 	}
-	return nil, nil
+	return eval, nil
 }

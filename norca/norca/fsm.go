@@ -1397,7 +1397,7 @@ func (n *nomadFSM) applyPlanResults(msgType structs.MessageType, buf []byte, ind
 		return existing.Job != nil && job != nil && job.Priority < existing.Job.Priority
 	})
 
-	eval, err := n.evalForLostPlacements(&req, index)
+	eval, err := n.evalForLatePlacements(&req, index)
 	if err != nil {
 		n.logger.Error("looking up the nodes of a plan failed", "error", err)
 		return err
@@ -1411,7 +1411,7 @@ func (n *nomadFSM) applyPlanResults(msgType structs.MessageType, buf []byte, ind
 		return err
 	}
 
-	// Add evals for jobs that were preempted, or placed on a node that is gone
+	// Add evals for jobs that were preempted, or placed on a node that takes no more
 	n.handleUpsertedEvals(req.PreemptionEvals, &req)
 
 	// Unblock evals waiting on quota released by stopped allocations

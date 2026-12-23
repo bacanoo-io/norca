@@ -15,10 +15,11 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
-// TestFSM_ApplyPlanResults_NodeNotReady: a node goes down after the applier checked a
+// TestFSM_ApplyPlanResults_NodeNotReady: a node goes down or gets ineligible after the applier checked a
 // plan for it, and the entry of the plan comes behind that of the node. No evaluation of
 // the node knows the allocation, so the plan brings its own. It makes the scheduler
-// place the allocation elsewhere. Every server has the same evaluation.
+// place the allocation elsewhere. Every server has the same evaluation. The client of an
+// ineligible node would run the allocation, so it is marked to migrate, as by a drain.
 func TestFSM_ApplyPlanResults_NodeNotReady(t *testing.T) {
 	ci.Parallel(t)
 	cases := []struct {
@@ -26,6 +27,7 @@ func TestFSM_ApplyPlanResults_NodeNotReady(t *testing.T) {
 		node   func(*testing.T, *nomadFSM, string)
 		update bool // the allocation is on the node already
 		want   bool
+		mark   bool // the allocation is marked to migrate
 	}{
 		{name: "ready", node: func(*testing.T, *nomadFSM, string) {}},
 		{name: "down", want: true, node: func(t *testing.T, f *nomadFSM, id string) {
@@ -36,6 +38,15 @@ func TestFSM_ApplyPlanResults_NodeNotReady(t *testing.T) {
 		}},
 		{name: "down, the allocation is there already", update: true, node: func(t *testing.T, f *nomadFSM, id string) {
 			must.NoError(t, f.state.UpdateNodeStatus(structs.MsgTypeTestSetup, 50, id, structs.NodeStatusDown, 0, nil))
+		}},
+		{name: "ineligible", want: true, mark: true, node: func(t *testing.T, f *nomadFSM, id string) {
+			must.NoError(t, f.state.UpdateNodeEligibility(structs.MsgTypeTestSetup, 50, id, structs.NodeSchedulingIneligible, 0, nil, false))
+		}},
+		{name: "draining", want: true, mark: true, node: func(t *testing.T, f *nomadFSM, id string) {
+			must.NoError(t, f.state.UpdateNodeDrain(structs.MsgTypeTestSetup, 50, id, &structs.DrainStrategy{}, false, 0, nil, nil, ""))
+		}},
+		{name: "ineligible, the allocation is there already", update: true, node: func(t *testing.T, f *nomadFSM, id string) {
+			must.NoError(t, f.state.UpdateNodeEligibility(structs.MsgTypeTestSetup, 50, id, structs.NodeSchedulingIneligible, 0, nil, false))
 		}},
 	}
 	for _, tc := range cases {
@@ -89,6 +100,11 @@ func TestFSM_ApplyPlanResults_NodeNotReady(t *testing.T) {
 			leader, follower := apply(true), apply(false)
 			got := evals(leader)
 			must.Eq(t, got, evals(follower))
+			for _, f := range []*nomadFSM{leader, follower} {
+				alloc, err := f.state.AllocByID(nil, req.AllocsUpdated[0].ID)
+				must.NoError(t, err)
+				must.Eq(t, tc.mark, alloc.DesiredTransition.ShouldMigrate())
+			}
 			if !tc.want {
 				must.SliceEmpty(t, got)
 				return
