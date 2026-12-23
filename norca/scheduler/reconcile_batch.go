@@ -16,9 +16,25 @@ func (a *allocReconciler) settleBatch(all allocSet, desiredChanges *structs.Desi
 	done, double := structs.SettleBatch(a.job, all)
 	live := filterByServerTerminal(double).difference(filterByRanSuccessfully(double))
 	live, _ = a.filterOldTerminalAllocs(live)
+	before := len(a.result.stop)
 	desiredChanges.Stop += a.filterAndStopAll(live)
+	a.sayReconnected(done, a.result.stop[before:])
 	desiredChanges.Ignore += uint64(len(double) - len(live))
 	return done, all.difference(done, double)
+}
+
+// sayReconnected gives the stops of the names whose work an allocation did while its client
+// was away the text for it. The web UI knows by it why the replacement went.
+func (a *allocReconciler) sayReconnected(done allocSet, stops []allocStopResult) {
+	back := make(map[string]bool)
+	for _, alloc := range done {
+		back[alloc.Name] = alloc.NeedsToReconnect()
+	}
+	for i := range stops {
+		if back[stops[i].alloc.Name] {
+			stops[i].statusDescription = allocReconnected
+		}
+	}
 }
 
 // filterByRanSuccessfully returns the allocations of the set that did their work.

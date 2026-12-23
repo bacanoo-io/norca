@@ -219,3 +219,46 @@ func TestReconciler_Review_LostAboveCountIsNotReplaced(t *testing.T) {
 		})
 	}
 }
+
+// web[0] finished while its client was away. The web UI knows by the text of the stop that
+// its replacement went because the client is back. A double that has another reason says so.
+func TestReconciler_Review_StopOfDoubleSaysWhy(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Now()
+	job := rvJob(1, rvMaxDisconnect(time.Hour))
+	job.Type = structs.JobTypeBatch
+	for name, tc := range map[string]struct {
+		away     bool
+		down     bool
+		expected allocStopResult
+	}{
+		"the client is back": {away: true, expected: allocStopResult{statusDescription: allocReconnected}},
+		"the client is back, that of the replacement is down": {away: true, down: true,
+			expected: allocStopResult{statusDescription: allocReconnected, clientStatus: structs.AllocClientStatusLost}},
+		"it was drained": {expected: allocStopResult{statusDescription: allocNotNeeded}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			done, next := rvAlloc(job, 0), rvAlloc(job, 0)
+			if tc.away {
+				rvUnknownSince(now.Add(-time.Minute))(done)
+			} else {
+				done.DesiredStatus, done.DesiredDescription = structs.AllocDesiredStatusStop, allocMigrating
+			}
+			done.ClientStatus = structs.AllocClientStatusComplete
+			done.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, FinishedAt: now,
+				Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated)}}}
+			done.NextAllocation, next.PreviousAllocation = next.ID, done.ID
+			next.CreateIndex = done.CreateIndex + 10
+			c := rvCase{job: job, now: now, allocs: []*structs.Allocation{done, next}}
+			if tc.down {
+				c.nodes = rvNodes(structs.NodeStatusDown, next)
+			}
+			r := c.run(t)
+			must.Len(t, 1, r.stop)
+			must.Eq(t, next.ID, r.stop[0].alloc.ID)
+			must.Eq(t, tc.expected.statusDescription, r.stop[0].statusDescription)
+			must.Eq(t, tc.expected.clientStatus, r.stop[0].clientStatus)
+			must.SliceEmpty(t, r.place)
+		})
+	}
+}
