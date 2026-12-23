@@ -29,9 +29,6 @@ type missedWaits struct {
 	// class have the same datacenter and node pool.
 	classes map[string]*structs.Node
 
-	// quotas has the names of the quotas.
-	quotas map[string]struct{}
-
 	// namespaces has the changes of the allocations of the namespaces that an
 	// evaluation waits for. They are collected when the first one asks.
 	namespaces map[string]*missedAllocs
@@ -64,7 +61,7 @@ type missedEnd struct {
 
 func newMissedWaits(state *state.StateStore, tracker *BlockedEvals) *missedWaits {
 	return &missedWaits{state: state, tracker: tracker, classes: make(map[string]*structs.Node),
-		quotas: make(map[string]struct{}), namespaces: make(map[string]*missedAllocs)}
+		namespaces: make(map[string]*missedAllocs)}
 }
 
 // noteUnblocks tells the tracker when the nodes that can take work last changed, when an
@@ -105,17 +102,17 @@ func (m *missedWaits) noteUnblocks() error {
 	if err != nil {
 		return fmt.Errorf("looking up the use of the quotas failed: %w", err)
 	}
+	quotas := make(map[string]uint64)
 	for raw := usages.Next(); raw != nil; raw = usages.Next() {
 		usage := raw.(*structs.QuotaUsage)
-		m.quotas[usage.Name] = struct{}{}
-		freed[usage.Name] = usage.ModifyIndex
+		quotas[usage.Name] = usage.ModifyIndex
 	}
-	m.tracker.noteUnblocks(changed, freed)
+	m.tracker.noteUnblocks(changed, freed, quotas)
 	return nil
 }
 
-// concerns returns whether a change of a node class or of a quota, by its name, can make
-// room for the evaluation. The tracker asks it with its lock held, so that a change is
+// concerns returns whether a change of a node class or of the quota of the evaluation, by
+// its name, can make room for it. The tracker asks it with its lock held, so that a change is
 // either in the state already or wakes the evaluation once it is tracked.
 func (m *missedWaits) concerns(eval *structs.Evaluation) func(id string) bool {
 	versions := sync.OnceValues(func() ([]*structs.Job, error) {
@@ -124,9 +121,6 @@ func (m *missedWaits) concerns(eval *structs.Evaluation) func(id string) bool {
 	return func(id string) bool {
 		if id == eval.QuotaLimitReached {
 			return m.quotaHasRoom(eval)
-		}
-		if _, ok := m.quotas[id]; ok {
-			return false
 		}
 		node := m.classes[id]
 		if _, known := eval.ClassEligibility[id]; known || node == nil {
@@ -194,8 +188,7 @@ func (m *missedWaits) note(eval *structs.Evaluation) error {
 		}
 		if ns != nil && ns.Quota != quota {
 			// It does not wait for the quota any more, which may be gone.
-			m.quotas[quota] = struct{}{}
-			m.tracker.noteUnblocks(nil, map[string]uint64{quota: ns.ModifyIndex})
+			m.tracker.noteUnblocks(nil, nil, map[string]uint64{quota: ns.ModifyIndex})
 		}
 	}
 	for _, wait := range blockedWaits(eval) {

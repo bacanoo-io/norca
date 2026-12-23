@@ -62,11 +62,16 @@ type BlockedEvals struct {
 	// blocked eval exists for each job. The value is the blocked evaluation ID.
 	jobs map[structs.NamespacedID]string
 
-	// unblockIndexes maps computed node classes or quota name to the index in
-	// which they were unblocked. This is used to check if an evaluation could
-	// have been unblocked between the time they were in the scheduler and the
-	// time they are being blocked.
+	// unblockIndexes maps computed node classes to the index in which they
+	// were unblocked. This is used to check if an evaluation could have been
+	// unblocked between the time they were in the scheduler and the time they
+	// are being blocked.
 	unblockIndexes map[string]uint64
+
+	// quotaIndexes is the same for the names of the quotas. They have a map of
+	// their own: a class that the evaluation did not see wakes it, another quota
+	// does not (Norca).
+	quotaIndexes map[string]uint64
 
 	// waitIndexes maps the other things an evaluation can wait for to the
 	// index at which they last happened (Norca, blocked_evals_wait.go).
@@ -131,6 +136,7 @@ func NewBlockedEvals(evalBroker *EvalBroker, logger hclog.Logger) *BlockedEvals 
 		system:           newSystemEvals(),
 		jobs:             make(map[structs.NamespacedID]string),
 		unblockIndexes:   make(map[string]uint64),
+		quotaIndexes:     make(map[string]uint64),
 		waitIndexes:      make(map[blockedWait]uint64),
 		waiting:          make(map[blockedWait]map[string]struct{}),
 		separateRules:    make(map[blockedWait]map[string]struct{}),
@@ -353,6 +359,19 @@ func latestEvalIndex(eval *structs.Evaluation) uint64 {
 // complete. This method returns if that is the case and should be called with
 // the lock held. A change that does not concern the evaluation counts as none.
 func (b *BlockedEvals) missedUnblock(eval *structs.Evaluation, concerns func(id string) bool) bool {
+	// The evaluation is blocked because it has hit a quota limit not class
+	// eligibility. One that waits for a node as well is looked at for both.
+	if quota := eval.QuotaLimitReached; quota != "" {
+		if eval.SnapshotIndex < b.quotaIndexes[quota] && (concerns == nil || concerns(quota)) {
+			// The evaluation was processed before the quota specification was
+			// updated, so unblock the evaluation.
+			return true
+		}
+		if !waitsForNode(eval) {
+			return false
+		}
+	}
+
 	var max uint64 = 0
 	for id, index := range b.unblockIndexes {
 		if concerns != nil && eval.SnapshotIndex < index && !concerns(id) {
@@ -362,24 +381,6 @@ func (b *BlockedEvals) missedUnblock(eval *structs.Evaluation, concerns func(id 
 		// Calculate the max unblock index
 		if max < index {
 			max = index
-		}
-
-		// The evaluation is blocked because it has hit a quota limit not class
-		// eligibility. One that waits for a node as well is looked at for both.
-		if eval.QuotaLimitReached != "" && (eval.QuotaLimitReached == id || !waitsForNode(eval)) {
-			if eval.QuotaLimitReached != id {
-				// Not a match
-				continue
-			} else if eval.SnapshotIndex < index {
-				// The evaluation was processed before the quota specification was
-				// updated, so unblock the evaluation.
-				return true
-			} else if waitsForNode(eval) {
-				continue
-			}
-
-			// The evaluation was processed having seen all changes to the quota
-			return false
 		}
 
 		elig, ok := eval.ClassEligibility[id]
@@ -531,7 +532,7 @@ func (b *BlockedEvals) UnblockQuota(quota string, index uint64) {
 	// Store the index in which the unblock happened. We use this on subsequent
 	// block calls in case the evaluation was in the scheduler when a trigger
 	// occurred.
-	b.unblockIndexes[quota] = index
+	b.quotaIndexes[quota] = index
 	ch := b.capacityChangeCh
 	done := b.stopCh
 	b.l.Unlock()
@@ -561,7 +562,7 @@ func (b *BlockedEvals) UnblockClassAndQuota(class, quota string, index uint64) {
 	// block calls in case the evaluation was in the scheduler when a trigger
 	// occurred.
 	if quota != "" {
-		b.unblockIndexes[quota] = index
+		b.quotaIndexes[quota] = index
 	}
 	b.unblockIndexes[class] = index
 
@@ -582,9 +583,9 @@ func (b *BlockedEvals) UnblockClassAndQuota(class, quota string, index uint64) {
 	}
 }
 
-// noteUnblocks notes changes of nodes, by their class, and room that became free on a
-// class of nodes or in a quota, each with its index, for the evaluations that block later.
-func (b *BlockedEvals) noteUnblocks(nodes, freed map[string]uint64) {
+// noteUnblocks notes changes of nodes, by their class, room that became free on a class of
+// nodes, and changes of quotas, each with its index, for the evaluations that block later.
+func (b *BlockedEvals) noteUnblocks(nodes, freed, quotas map[string]uint64) {
 	b.l.Lock()
 	defer b.l.Unlock()
 	if !b.enabled {
@@ -594,8 +595,11 @@ func (b *BlockedEvals) noteUnblocks(nodes, freed map[string]uint64) {
 		b.nodeIndexes[class] = max(b.nodeIndexes[class], index)
 		b.unblockIndexes[class] = max(b.unblockIndexes[class], index)
 	}
-	for id, index := range freed {
-		b.unblockIndexes[id] = max(b.unblockIndexes[id], index)
+	for class, index := range freed {
+		b.unblockIndexes[class] = max(b.unblockIndexes[class], index)
+	}
+	for quota, index := range quotas {
+		b.quotaIndexes[quota] = max(b.quotaIndexes[quota], index)
 	}
 }
 
@@ -784,6 +788,7 @@ func (b *BlockedEvals) Flush() {
 	b.escaped = make(map[string]wrappedEval)
 	b.jobs = make(map[structs.NamespacedID]string)
 	b.unblockIndexes = make(map[string]uint64)
+	b.quotaIndexes = make(map[string]uint64)
 	b.waitIndexes = make(map[blockedWait]uint64)
 	b.waiting = make(map[blockedWait]map[string]struct{})
 	b.separateRules = make(map[blockedWait]map[string]struct{})
@@ -899,6 +904,11 @@ func (b *BlockedEvals) pruneUnblockIndexes(cutoff time.Time) {
 	for key, index := range b.unblockIndexes {
 		if index < oldThreshold {
 			delete(b.unblockIndexes, key)
+		}
+	}
+	for quota, index := range b.quotaIndexes {
+		if index < oldThreshold {
+			delete(b.quotaIndexes, quota)
 		}
 	}
 	for wait, index := range b.waitIndexes {

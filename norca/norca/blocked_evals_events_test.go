@@ -371,7 +371,6 @@ func TestFSM_EndedByServers_Unblocks(t *testing.T) {
 // evaluation, which waits for room on a node, has nothing new to try.
 func TestBlockedEvals_OtherQuotaMeanwhile(t *testing.T) {
 	ci.Parallel(t)
-	skipSR7(t, "SR7-010")
 	blocked, broker := testBlockedEvals(t)
 	blocked.UnblockQuota("other", 1000)
 	eval := mock.BlockedEval()
