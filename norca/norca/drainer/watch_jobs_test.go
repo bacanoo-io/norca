@@ -159,6 +159,14 @@ func (p *watcherProbe) assertPassWithoutDrain(t *testing.T, jw DrainingJobWatche
 	}
 }
 
+// upsertMarkEval stores the evaluation that comes with the marks of a drain.
+func upsertMarkEval(t *testing.T, store *state.StateStore, index uint64, job *structs.Job) {
+	t.Helper()
+	eval := mock.Eval()
+	eval.Namespace, eval.JobID, eval.TriggeredBy = job.Namespace, job.ID, structs.EvalTriggerNodeDrain
+	must.NoError(t, store.UpsertEvals(structs.MsgTypeTestSetup, index, []*structs.Evaluation{eval}))
+}
+
 // TestDrainingJobWatcher_MaxParallel_Window drains both allocs of a group with
 // max_parallel = 1. Another job wakes the watcher after the first alloc is
 // marked for migration and before the scheduler stops it: the second alloc
@@ -199,6 +207,7 @@ func TestDrainingJobWatcher_MaxParallel_Window(t *testing.T) {
 	// The drainer marks the alloc, the scheduler has not stopped it yet
 	first.DesiredTransition.Migrate = pointer.Of(true)
 	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 105, []*structs.Allocation{first}))
+	upsertMarkEval(t, store, 105, job)
 	drains.Resp.Respond(105, nil)
 	probe.assertPassWithoutDrain(t, jobWatcher, 106)
 
@@ -289,6 +298,9 @@ func TestDrainingJobWatcher_DrainJobs(t *testing.T) {
 		drainedAllocs[i] = a
 	}
 	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, index, drainedAllocs))
+	for _, job := range jobs {
+		upsertMarkEval(t, store, index, job)
+	}
 	drains.Resp.Respond(index, nil)
 	index++
 

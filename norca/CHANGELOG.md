@@ -770,6 +770,8 @@ BUG FIXES:
 
 * drain: The marks of a node drain are checked against the disruption budget when they are written, as those of an eviction are. An eviction or an allocation that failed after the drainer had decided could take the group below its budget.
 
+* drain: A node drain no longer waits for ever for an allocation that is marked to migrate and whose evaluation was deleted. The drainer creates a new evaluation of the job, at most one each 30 seconds while nothing else changes.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

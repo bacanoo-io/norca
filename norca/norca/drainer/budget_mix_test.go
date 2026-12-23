@@ -206,6 +206,9 @@ func (m *mix) process(job *structs.Job) (blocked bool) {
 	must.NoError(m.t, m.h.State.UpsertEvals(structs.MsgTypeTestSetup, m.h.NextIndex(), []*structs.Evaluation{eval}))
 	created := len(m.h.CreateEvals)
 	must.NoError(m.t, m.h.Process(scheduler.NewServiceScheduler, eval))
+	done := eval.Copy()
+	done.Status, done.SnapshotIndex = structs.EvalStatusComplete, eval.ModifyIndex
+	must.NoError(m.t, m.h.State.UpsertEvals(structs.MsgTypeTestSetup, m.h.NextIndex(), []*structs.Evaluation{done}))
 	return slices.ContainsFunc(m.h.CreateEvals[created:], func(e *structs.Evaluation) bool {
 		return e.Status == structs.EvalStatusBlocked
 	})

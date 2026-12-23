@@ -7,7 +7,9 @@ package drainer
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
+	"time"
 
 	log "github.com/hashicorp/go-hclog"
 	memdb "github.com/hashicorp/go-memdb"
@@ -62,6 +64,10 @@ type drainingJobWatcher struct {
 	queryCtx    context.Context
 	queryCancel context.CancelFunc
 
+	// markedCheckInterval is how often a job is looked at without a change, while
+	// an allocation of it that is marked still runs.
+	markedCheckInterval time.Duration
+
 	// drainCh and migratedCh are used to emit allocations
 	drainCh    chan *DrainRequest
 	migratedCh chan []*structs.Allocation
@@ -72,6 +78,11 @@ type drainingJobWatcher struct {
 // NewDrainingJobWatcher returns a new job watcher. The caller is expected to
 // cancel the context to clean up the drainer.
 func NewDrainingJobWatcher(ctx context.Context, limiter *rate.Limiter, state *state.StateStore, logger log.Logger) *drainingJobWatcher {
+	return newDrainingJobWatcher(ctx, limiter, state, logger, defaultMarkedCheckInterval)
+}
+
+func newDrainingJobWatcher(ctx context.Context, limiter *rate.Limiter, state *state.StateStore, logger log.Logger,
+	markedCheckInterval time.Duration) *drainingJobWatcher {
 
 	// Create a context that can cancel the blocking query so that when a new
 	// job gets registered it is handled.
@@ -87,6 +98,8 @@ func NewDrainingJobWatcher(ctx context.Context, limiter *rate.Limiter, state *st
 		jobs:        make(map[structs.NamespacedID]struct{}, 64),
 		drainCh:     make(chan *DrainRequest),
 		migratedCh:  make(chan []*structs.Allocation),
+
+		markedCheckInterval: markedCheckInterval,
 	}
 
 	go w.watch()
@@ -148,6 +161,7 @@ func (w *drainingJobWatcher) watch() {
 
 	waitIndex := uint64(1)
 	var lastQueryCtx context.Context
+	marked := false // an allocation that is marked still runs
 
 	for {
 		timer.Reset(stateReadErrorDelay)
@@ -165,7 +179,7 @@ func (w *drainingJobWatcher) watch() {
 		lastQueryCtx = queryCtx
 
 		w.logger.Trace("getting job allocs at index", "index", waitIndex)
-		jobAllocs, index, err := w.getJobAllocs(queryCtx, waitIndex)
+		jobAllocs, index, err := w.nextJobAllocs(queryCtx, waitIndex, marked)
 
 		if err != nil {
 			if err == context.Canceled {
@@ -203,6 +217,7 @@ func (w *drainingJobWatcher) watch() {
 			continue
 		}
 
+		marked = false
 		currentJobs := w.drainingJobs()
 		var allDrain, allMigrated []*structs.Allocation
 		for jns, allocs := range jobAllocs {
@@ -258,6 +273,15 @@ func (w *drainingJobWatcher) watch() {
 			logger.Trace("received result for job", "result", result)
 
 			allDrain = append(allDrain, result.drain...)
+			if result.marked != nil {
+				marked = true
+				// A new mark brings an evaluation of the job with it, and so does
+				// the same mark again.
+				if len(result.drain) == 0 && !result.evaluated {
+					logger.Debug("no evaluation for an allocation marked to migrate, creating one", "alloc_id", result.marked.ID)
+					allDrain = append(allDrain, result.marked)
+				}
+			}
 			allMigrated = append(allMigrated, result.migrated...)
 
 			// Stop tracking this job
@@ -320,6 +344,12 @@ type jobResult struct {
 
 	// done marks whether the job has been fully drained.
 	done bool
+
+	// marked is the allocation that was marked to migrate last, of those that still
+	// run on a draining node, and evaluated is whether an evaluation of the job
+	// follows or followed that mark (Norca).
+	marked    *structs.Allocation
+	evaluated bool
 }
 
 // newJobResult returns a jobResult with done=true. It is the responsibility of
@@ -370,8 +400,36 @@ func handleJob(snap *state.StateSnapshot, job *structs.Job, allocs []*structs.Al
 			return nil, fmt.Errorf("drain for task group %q failed: %v", name, err)
 		}
 	}
+	if r.marked != nil {
+		if r.evaluated, err = markEvaluated(snap, r.marked); err != nil {
+			return nil, fmt.Errorf("failed to look up the evaluations: %w", err)
+		}
+	}
 
 	return r, nil
+}
+
+// markEvaluated returns whether an evaluation of the job sees the mark of the
+// allocation, or has seen it. The evaluation that was written with the mark can be
+// deleted, and nothing else would stop the allocation. A blocked evaluation, and one
+// that waits for a time, may stay so for long and does not count.
+func markEvaluated(snap *state.StateSnapshot, alloc *structs.Allocation) (bool, error) {
+	evals, err := snap.EvalsByJob(nil, alloc.Namespace, alloc.JobID)
+	if err != nil {
+		return false, err
+	}
+	now := time.Now()
+	return slices.ContainsFunc(evals, func(e *structs.Evaluation) bool {
+		switch e.Status {
+		case structs.EvalStatusPending:
+			return !e.WaitUntil.After(now)
+		case structs.EvalStatusComplete, structs.EvalStatusFailed:
+			// It left the allocation as it is, and the next one would too. A failed
+			// one is tried again by the servers.
+			return e.SnapshotIndex >= alloc.AllocModifyIndex
+		}
+		return false
+	}), nil
 }
 
 // handlePurgedJob takes the allocations of a job that is no longer in the state
@@ -475,6 +533,11 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 		// for this job.
 		remainingDrainingAlloc = true
 
+		if alloc.DesiredTransition.ShouldMigrate() && !alloc.ServerTerminalStatus() &&
+			(result.marked == nil || result.marked.AllocModifyIndex < alloc.AllocModifyIndex) {
+			result.marked = alloc
+		}
+
 		// If we haven't marked this allocation for migration already, capture
 		// it as eligible for draining.
 		if !batch && !alloc.DesiredTransition.ShouldMigrate() {
@@ -533,6 +596,24 @@ func disruptionStatus(snap *state.StateSnapshot, tg *structs.TaskGroup, allocs [
 		return nil, err
 	}
 	return structs.NewDisruptionStatus(tg, allocs, deployment), nil
+}
+
+// nextJobAllocs is getJobAllocs, that also returns without a change after
+// markedCheckInterval if marked is set: that the evaluation of a marked allocation is
+// deleted changes nothing that is watched. The interval also bounds how often a new one
+// is created when that is deleted too.
+func (w *drainingJobWatcher) nextJobAllocs(ctx context.Context, minIndex uint64, marked bool) (map[structs.NamespacedID][]*structs.Allocation, uint64, error) {
+	if !marked {
+		return w.getJobAllocs(ctx, minIndex)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, w.markedCheckInterval)
+	defer cancel()
+	allocs, index, err := w.getJobAllocs(waitCtx, minIndex)
+	if err == nil || ctx.Err() != nil || waitCtx.Err() == nil {
+		return allocs, index, err
+	}
+	allocs, index, err = w.getJobAllocs(ctx, 0)
+	return allocs, max(index, minIndex), err
 }
 
 // getJobAllocs returns all allocations for draining jobs

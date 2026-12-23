@@ -21,6 +21,10 @@ var (
 	// stateReadErrorDelay is the delay to apply before retrying reading state
 	// when there is an error
 	stateReadErrorDelay = 1 * time.Second
+
+	// defaultMarkedCheckInterval is how often the drainer checks that a marked
+	// allocation that still runs has an evaluation.
+	defaultMarkedCheckInterval = 30 * time.Second
 )
 
 const (

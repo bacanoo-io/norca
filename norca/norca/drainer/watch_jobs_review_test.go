@@ -4,14 +4,17 @@
 package drainer
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
+	"golang.org/x/time/rate"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
@@ -429,9 +432,13 @@ func (r *storeRaft) until(f func() bool) bool {
 
 // startDrainer runs the real drainer on the state of h.
 func startDrainer(t *testing.T, h *scheduler.Harness, before func()) *storeRaft {
+	return startDrainerWith(t, h, before, GetDrainingJobWatcher)
+}
+
+func startDrainerWith(t *testing.T, h *scheduler.Harness, before func(), jobs DrainingJobWatcherFactory) *storeRaft {
 	r := &storeRaft{t: t, h: h, before: before, done: map[string]bool{}}
 	d := NewNodeDrainer(&NodeDrainerConfig{
-		Logger: testlog.HCLogger(t), Raft: r, JobFactory: GetDrainingJobWatcher, NodeFactory: GetNodeWatcherFactory(),
+		Logger: testlog.HCLogger(t), Raft: r, JobFactory: jobs, NodeFactory: GetNodeWatcherFactory(),
 		DrainDeadlineFactory: GetDeadlineNotifier, StateQueriesPerSecond: 100, BatchUpdateInterval: 10 * time.Millisecond,
 	})
 	d.SetEnabled(true, h.State)
@@ -517,8 +524,6 @@ func TestDrain_Sysbatch(t *testing.T) {
 // ends without a deadline.
 func TestDrain_LostEvaluation(t *testing.T) {
 	ci.Parallel(t)
-	skipSR10(t, "SR10-010")
-
 	cl := newReviewCluster(t, reviewJob(3))
 	a := cl.running()[0]
 	must.NoError(t, cl.h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, cl.h.NextIndex(),
@@ -526,6 +531,85 @@ func TestDrain_LostEvaluation(t *testing.T) {
 	must.NoError(t, cl.drainNode(a.NodeID, nil, ""))
 	r := startDrainer(t, cl.h, nil)
 	test.True(t, r.until(func() bool { return r.evals > 0 }), test.Sprint("nothing evaluates the job"))
+}
+
+// TestDrain_LostEvaluationAgain deletes each evaluation that the drainer creates for a
+// marked allocation. A new one comes once per interval, not in a loop, and none while
+// one waits or after one was processed.
+func TestDrain_LostEvaluationAgain(t *testing.T) {
+	ci.Parallel(t)
+
+	const interval = 200 * time.Millisecond
+	cl := newReviewCluster(t, reviewJob(3))
+	a := cl.running()[0]
+	must.NoError(t, cl.h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, cl.h.NextIndex(),
+		map[string]*structs.DesiredTransition{a.ID: {Migrate: pointer.Of(true)}}, nil))
+	must.NoError(t, cl.drainNode(a.NodeID, nil, ""))
+	pending := func() (ids []string) {
+		evals, err := cl.h.State.EvalsByJob(nil, a.Namespace, a.JobID)
+		must.NoError(t, err)
+		for _, e := range evals {
+			if e.Status == structs.EvalStatusPending {
+				ids = append(ids, e.ID)
+			}
+		}
+		return ids
+	}
+	start := time.Now()
+	r := startDrainerWith(t, cl.h, nil, func(ctx context.Context, limiter *rate.Limiter, state *state.StateStore, logger hclog.Logger) DrainingJobWatcher {
+		return newDrainingJobWatcher(ctx, limiter, state, logger, interval)
+	})
+	for round := range 3 {
+		must.True(t, r.until(func() bool { return r.evals == round+1 }), must.Sprintf("no evaluation after %d", round))
+		r.l.Lock()
+		must.Len(t, 1, pending())
+		must.NoError(t, cl.h.State.DeleteEval(cl.h.NextIndex(), pending(), nil, false))
+		r.l.Unlock()
+	}
+	must.True(t, r.until(func() bool { return r.evals == 4 }))
+	test.GreaterEq(t, 3*interval, time.Since(start))
+
+	// One waits now, and is processed: no more are created.
+	time.Sleep(3 * interval)
+	r.l.Lock()
+	defer r.l.Unlock()
+	test.Eq(t, 4, r.evals)
+}
+
+// TestMarkEvaluated tests which evaluations of a job see a mark that was written at the
+// index 100.
+func TestMarkEvaluated(t *testing.T) {
+	ci.Parallel(t)
+	for _, c := range []struct {
+		name   string
+		change func(*structs.Evaluation)
+		want   bool
+	}{
+		{"pending", func(*structs.Evaluation) {}, true},
+		{"waits for a time", func(e *structs.Evaluation) { e.WaitUntil = time.Now().Add(time.Hour) }, false},
+		{"the time is over", func(e *structs.Evaluation) { e.WaitUntil = time.Now().Add(-time.Hour) }, true},
+		{"blocked", func(e *structs.Evaluation) { e.Status = structs.EvalStatusBlocked }, false},
+		{"processed before the mark", func(e *structs.Evaluation) { e.Status, e.SnapshotIndex = structs.EvalStatusComplete, 99 }, false},
+		{"processed after it", func(e *structs.Evaluation) { e.Status, e.SnapshotIndex = structs.EvalStatusComplete, 100 }, true},
+		{"failed after it", func(e *structs.Evaluation) { e.Status, e.SnapshotIndex = structs.EvalStatusFailed, 100 }, true},
+		{"cancelled", func(e *structs.Evaluation) { e.Status, e.SnapshotIndex = structs.EvalStatusCancelled, 100 }, false},
+		{"of another job", func(e *structs.Evaluation) { e.JobID += "-2" }, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			store := state.TestStateStore(t)
+			alloc := mock.Alloc()
+			alloc.AllocModifyIndex = 100
+			e := mock.Eval()
+			e.JobID, e.Status = alloc.JobID, structs.EvalStatusPending
+			c.change(e)
+			must.NoError(t, store.UpsertEvals(structs.MsgTypeTestSetup, 110, []*structs.Evaluation{e}))
+			snap, err := store.Snapshot()
+			must.NoError(t, err)
+			got, err := markEvaluated(snap, alloc)
+			must.NoError(t, err)
+			must.Eq(t, c.want, got)
+		})
+	}
 }
 
 // TestEvict_DuringInPlaceUpdate evicts an allocation after the scheduler took its
