@@ -106,11 +106,11 @@ func (g *demandGroup) isKeptOut(u Unplaced) bool {
 	return haveCommon(u.Exclusive, g.shownExclusive) || !g.sized(u).fits(g.shownRoom)
 }
 
-// surelyRuns reports whether a system job runs on each new node of the group. The
-// newest node of the group tells what they are like. Without one a job that ran on the last
-// node runs on the next one too, and of the others only the datacenter,
-// the pool and the class are known, and the driver is taken to be there. Whether the
-// volume of a plugin or of one allocation can be had there is never known.
+// surelyRuns reports whether a system job runs on each new node of the group. The newest
+// node of the group tells what they are like. Without one a job that ran on the last node
+// runs on the next one too. Of the others only the datacenter, the pool and the class are
+// known; the driver, the network of the host and the bridge are taken to be there. Whether
+// the volume of a plugin or of one allocation can be had there is never known.
 func (g *demandGroup) surelyRuns(w systemWork) bool {
 	node := &structs.Node{Datacenter: g.dc, NodePool: g.pool, NodeClass: g.class}
 	if !node.IsInPool(w.job.NodePool) || !node.IsInAnyDC(w.job.Datacenters) {
@@ -125,7 +125,7 @@ func (g *demandGroup) surelyRuns(w systemWork) bool {
 		}
 	}
 	if len(g.members) == 0 {
-		node.NodeResources = &structs.NodeResources{Networks: structs.Networks{{Mode: "host"}}}
+		node.NodeResources = commonNetworks
 		return knownWithoutNode(w) && meetsAll(node, w)
 	}
 	node = g.members[0]
@@ -135,6 +135,14 @@ func (g *demandGroup) surelyRuns(w systemWork) bool {
 		}
 	}
 	return meetsAll(node, w)
+}
+
+// commonNetworks are the networks that the nodes are taken to have before one is there: that
+// of the host and the bridge. A CNI network and a further network of the host come from the
+// configuration of a client, so nobody knows of them.
+var commonNetworks = &structs.NodeResources{
+	Networks:     structs.Networks{{Mode: "host"}, {Mode: "bridge"}},
+	NodeNetworks: []*structs.NodeNetworkResource{{Mode: "host", Addresses: []structs.NodeNetworkAddress{{Alias: "default"}}}},
 }
 
 func meetsAll(node *structs.Node, w systemWork) bool {

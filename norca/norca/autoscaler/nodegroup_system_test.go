@@ -90,6 +90,18 @@ func TestSystemWork_NoNode(t *testing.T) {
 		{name: "a port of the system job", memory: 5000, want: 2, setup: func(job *structs.Job) {
 			job.TaskGroups[0].Networks = structs.Networks{{ReservedPorts: []structs.Port{{Label: "http", Value: 80}}}}
 		}},
+		{name: "a system job with a bridge network", memory: 6000, want: 2, setup: func(job *structs.Job) {
+			job.TaskGroups[0].Networks = structs.Networks{{Mode: "bridge"}}
+		}},
+		{name: "a system job with a port", memory: 6000, want: 2, setup: func(job *structs.Job) {
+			job.TaskGroups[0].Networks = structs.Networks{{DynamicPorts: []structs.Port{{Label: "http", HostNetwork: "default"}}}}
+		}},
+		{name: "a system job with a port in a network of the client", memory: 6000, want: 5, setup: func(job *structs.Job) {
+			job.TaskGroups[0].Networks = structs.Networks{{DynamicPorts: []structs.Port{{Label: "http", HostNetwork: "public"}}}}
+		}},
+		{name: "a system job with a CNI network", memory: 6000, want: 5, setup: func(job *structs.Job) {
+			job.TaskGroups[0].Networks = structs.Networks{{Mode: "cni/mesh"}}
+		}},
 		{name: "a system job with a device", memory: 6000, want: 5, setup: func(job *structs.Job) {
 			job.TaskGroups[0].Tasks[0].Resources.Devices = structs.ResourceDevices{{Name: "gpu", Count: 1}}
 		}},
