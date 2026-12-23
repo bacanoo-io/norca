@@ -845,6 +845,10 @@ func evaluateNodePlan(snap *state.StateSnapshot, volumes *scheduler.CSIVolumeUse
 	// XXX: There is a potential race between when we do this check and when
 	// the Raft commit happens.
 	if node == nil {
+		// (Norca) A disconnected node can be purged before its allocations are lost.
+		if onlyUnknown(updates) {
+			return true, "", nil
+		}
 		return false, "node does not exist", nil
 	} else if node.Status == structs.NodeStatusDisconnected {
 		if onlyUnknown(updates) {

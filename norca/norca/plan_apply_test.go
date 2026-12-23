@@ -6,6 +6,7 @@ package norca
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -1455,6 +1456,52 @@ func TestPlanApply_EvalNodePlan_UpdateWithoutRoom(t *testing.T) {
 			must.NoError(t, err)
 			must.False(t, fit)
 		})
+	}
+}
+
+// The node of a disconnected allocation was purged, and the deployment ends. The plan links the
+// allocation to the evaluation that replaces it: nothing of it is refused, else the end of
+// the deployment is lost with all_at_once. Nothing else is accepted for such a node.
+func TestPlanApply_EvalPlan_UnknownOnPurgedNode(t *testing.T) {
+	ci.Parallel(t)
+	state := testStateStore(t)
+	unknown := mock.Alloc()
+	unknown.ClientStatus = structs.AllocClientStatusUnknown
+	must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 1000, nil, unknown.Job))
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 1001, []*structs.Allocation{unknown}))
+	snap, err := state.Snapshot()
+	must.NoError(t, err)
+	pool := NewEvaluatePool(workerPoolSize, workerPoolBufferSize)
+	defer pool.Shutdown()
+
+	linked := unknown.Copy()
+	linked.FollowupEvalID = uuid.Generate()
+	added := mock.Alloc()
+	added.NodeID = unknown.NodeID
+	for _, atOnce := range []bool{false, true} {
+		for _, tc := range []struct {
+			name   string
+			allocs []*structs.Allocation
+			full   bool
+		}{
+			{"unknown", []*structs.Allocation{linked}, true},
+			{"unknown and new", []*structs.Allocation{linked, added}, false},
+		} {
+			t.Run(fmt.Sprintf("%s, all at once %v", tc.name, atOnce), func(t *testing.T) {
+				plan := &structs.Plan{
+					Job:               unknown.Job,
+					AllAtOnce:         atOnce,
+					NodeAllocation:    map[string][]*structs.Allocation{unknown.NodeID: tc.allocs},
+					DeploymentUpdates: []*structs.DeploymentStatusUpdate{{DeploymentID: uuid.Generate(), Status: structs.DeploymentStatusSuccessful}},
+				}
+				result, err := evaluatePlan(pool, snap, plan, testlog.HCLogger(t))
+				must.NoError(t, err)
+				full, _, _ := result.FullCommit(plan)
+				must.Eq(t, tc.full, full)
+				must.Eq(t, tc.full, len(result.RejectedNodes) == 0)
+				must.Eq(t, tc.full || !atOnce, len(result.DeploymentUpdates) == 1)
+			})
+		}
 	}
 }
 
