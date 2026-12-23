@@ -82,6 +82,20 @@ func (m *missedWaits) lastChange(wait blockedWait, after uint64) (uint64, error)
 		}
 		return vol.ModifyIndex, nil
 
+	case blockedWaitVolumes:
+		iter, err := m.state.CSIVolumesByIDPrefix(nil, wait.scope, wait.name+"[")
+		if err != nil {
+			return 0, err
+		}
+		var last uint64
+		for raw := iter.Next(); raw != nil; raw = iter.Next() {
+			vol := raw.(*structs.CSIVolume)
+			if source, ok := perAllocSource(vol.ID); ok && source == wait.name {
+				last = max(last, vol.ModifyIndex)
+			}
+		}
+		return last, nil
+
 	case blockedWaitPreemption:
 		index, config, err := m.state.SchedulerConfig()
 		if err != nil || config == nil || !preemptionEnabled(config, wait.name) {

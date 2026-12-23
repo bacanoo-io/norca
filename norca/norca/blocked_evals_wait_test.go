@@ -188,6 +188,60 @@ func TestBlockedEvals_VolumeReleasedBeforeRestore(t *testing.T) {
 	}
 }
 
+// Each allocation of a job has a volume of its own. The first one cannot have it, and
+// the second one waits for the job that has it. Only the first failure is recorded, and
+// the release of the second volume still wakes the job, also around a change of the leader.
+func TestBlockedEvals_WokenByVolumeOfAnother(t *testing.T) {
+	ci.Parallel(t)
+	for _, first := range []string{"missing", "in use"} {
+		for _, off := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, off %v", first, off), func(t *testing.T) {
+				ci.Parallel(t)
+				w := newWaitServer(t)
+				ids := []string{"data[1]", "log[1]"}
+				if first == "in use" {
+					ids = append(ids, "data[0]")
+				}
+				owner := affJob("owner")
+				w.register(owner)
+				w.placed(owner)
+				claims := map[string]*structs.CSIVolumeClaimRequest{}
+				for _, id := range ids {
+					w.apply(structs.CSIVolumeRegisterRequestType, &structs.CSIVolumeRegisterRequest{
+						Volumes: []*structs.CSIVolume{{ID: id, Name: id, Namespace: structs.DefaultNamespace, PluginID: "csi",
+							RequestedCapabilities: []*structs.CSIVolumeCapability{{
+								AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}}},
+						WriteRequest: structs.WriteRequest{Namespace: structs.DefaultNamespace}})
+					claims[id] = &structs.CSIVolumeClaimRequest{VolumeID: id, AllocationID: affLiveAllocs(t, w.s, owner)[0].ID, NodeID: w.node.ID,
+						Claim: structs.CSIVolumeClaimWrite, AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter,
+						AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem, WriteRequest: structs.WriteRequest{Namespace: structs.DefaultNamespace}}
+					w.apply(structs.CSIVolumeClaimRequestType, claims[id])
+				}
+
+				job := affJob("waiting")
+				job.TaskGroups[0].Count = 2
+				job.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"data": {Name: "data", Type: structs.VolumeTypeCSI, Source: "data",
+					PerAlloc: true, AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}
+				w.register(job)
+				w.blocked()
+
+				release := func(id string) {
+					claims[id].State = structs.CSIVolumeClaimStateReadyToFree
+					w.apply(structs.CSIVolumeClaimRequestType, claims[id])
+				}
+				w.sleepsOn(func() { release("log[1]") })
+				if off {
+					w.whileOff(func() { release("data[1]") })
+				} else {
+					release("data[1]")
+				}
+				w.placed(job)
+				must.Eq(t, job.ID+".web[1]", affLiveAllocs(t, w.s, job)[0].Name)
+			})
+		}
+	}
+}
+
 // Only the claim that is in the way wakes who waits for the volume: not a step
 // of its release, not another volume, and not a reader that leaves others.
 func TestFSM_CSIVolumeClaim_Unblocks(t *testing.T) {

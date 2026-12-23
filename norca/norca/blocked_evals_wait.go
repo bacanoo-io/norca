@@ -27,6 +27,7 @@ type blockedWait struct{ kind, scope, name string }
 const (
 	blockedWaitMemoryMax    = "memory_max"
 	blockedWaitVolume       = "volume"
+	blockedWaitVolumes      = "volumes"
 	blockedWaitPreemption   = "preemption"
 	blockedWaitColocate     = "colocate"
 	blockedWaitSeparate     = "separate"
@@ -41,6 +42,30 @@ var memoryMaxWait = blockedWait{kind: blockedWaitMemoryMax}
 // not let it in.
 func volumeWait(namespace, volumeID string) blockedWait {
 	return blockedWait{blockedWaitVolume, namespace, volumeID}
+}
+
+// volumesWait is waited for by work with a CSI volume for each allocation (per_alloc),
+// when one of them kept it out: a failed placement of a group records only its first
+// failure, and another volume of the group can be the one that is given back. source is
+// the ID of the volumes without the index of the allocation.
+func volumesWait(namespace, source string) blockedWait {
+	return blockedWait{blockedWaitVolumes, namespace, source}
+}
+
+// volumeWaits returns what the release of the claims of a volume ends.
+func volumeWaits(namespace, volumeID string) []blockedWait {
+	waits := []blockedWait{volumeWait(namespace, volumeID)}
+	if source, ok := perAllocSource(volumeID); ok {
+		waits = append(waits, volumesWait(namespace, source))
+	}
+	return waits
+}
+
+// perAllocSource returns the ID of the volume of one allocation without the index of the
+// allocation, "data" for "data[1]".
+func perAllocSource(volumeID string) (source string, ok bool) {
+	suffix := structs.AllocSuffix(volumeID)
+	return strings.TrimSuffix(volumeID, suffix), strings.HasSuffix(suffix, "]")
 }
 
 // preemptionWait is waited for by work of the job type that found no room on
@@ -76,6 +101,32 @@ var volumeClaimReasons = []string{
 	scheduler.FilterConstraintCSIVolumeNoWriteTemplate, // a claim as a reader
 }
 
+// volumeReasons are all reasons that name a CSI volume.
+var volumeReasons = append([]string{
+	scheduler.FilterConstraintCSIVolumeNotFoundTemplate,
+	scheduler.FilterConstraintCSIVolumeNoReadTemplate,
+}, volumeClaimReasons...)
+
+// volumeOfReason returns the ID of the volume that the reason names, if it is one of the
+// templates.
+func volumeOfReason(reason string, templates []string) (volumeID string, ok bool) {
+	for _, template := range templates {
+		before, after, _ := strings.Cut(template, "%s")
+		after, _, _ = strings.Cut(after, "%s")
+		rest, ok := strings.CutPrefix(reason, before)
+		if !ok {
+			continue
+		}
+		if after == "" {
+			return rest, true
+		}
+		if id, _, ok := strings.Cut(rest, after); ok {
+			return id, true
+		}
+	}
+	return "", false
+}
+
 // blockedWaits returns what the evaluation waits for, each once, as its failed
 // placements record it.
 func blockedWaits(eval *structs.Evaluation) []blockedWait {
@@ -85,14 +136,12 @@ func blockedWaits(eval *structs.Evaluation) []blockedWait {
 			continue
 		}
 		for reason := range metric.ConstraintFiltered {
-			for _, template := range volumeClaimReasons {
-				before, after, _ := strings.Cut(template, "%s")
-				after, _, _ = strings.Cut(after, "%s")
-				if rest, ok := strings.CutPrefix(reason, before); ok {
-					if id, _, ok := strings.Cut(rest, after); ok {
-						out = append(out, volumeWait(eval.Namespace, id))
-						break
-					}
+			if id, ok := volumeOfReason(reason, volumeClaimReasons); ok {
+				out = append(out, volumeWait(eval.Namespace, id))
+			}
+			if id, ok := volumeOfReason(reason, volumeReasons); ok {
+				if source, ok := perAllocSource(id); ok {
+					out = append(out, volumesWait(eval.Namespace, source))
 				}
 			}
 		}
@@ -248,7 +297,7 @@ func (n *nomadFSM) claimVolume(index uint64, req *structs.CSIVolumeClaimRequest)
 	// The end of a reader that leaves others behind lets nobody in.
 	unused := len(after.ReadClaims)+len(after.WriteClaims) == 0
 	if unused || !before.HasFreeWriteClaims() && after.HasFreeWriteClaims() {
-		n.blockedEvals.UnblockWaiting([]blockedWait{volumeWait(namespace, req.VolumeID)}, index)
+		n.blockedEvals.UnblockWaiting(volumeWaits(namespace, req.VolumeID), index)
 	}
 	return nil
 }
