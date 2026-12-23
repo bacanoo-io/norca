@@ -360,7 +360,7 @@ func TestAllocAffinity_OtherNamespace(t *testing.T) {
 	must.Eq(t, map[string]int{nodes[3].ID: 1}, placedByNode(t, h))
 }
 
-func TestAllocAffinity_SystemJob_SeparateRequired(t *testing.T) {
+func TestAllocAffinity_SystemJob_ColocateRequired(t *testing.T) {
 	ci.Parallel(t)
 
 	h := NewHarness(t)
@@ -369,16 +369,13 @@ func TestAllocAffinity_SystemJob_SeparateRequired(t *testing.T) {
 	upsertRunning(t, h, api, 500, nodes[0])
 
 	job := mock.SystemJob()
-	job.TaskGroups[0].Separate = []*structs.AllocAffinity{{
+	job.TaskGroups[0].Colocate = []*structs.AllocAffinity{{
 		Selector: map[string]string{"app": "api"},
 		Scope:    "${node.unique.id}",
 		Required: true,
 	}}
 	registerAndProcess(t, h, job)
-
-	placed := placedByNode(t, h)
-	must.MapLen(t, 3, placed)
-	must.MapNotContainsKey(t, placed, nodes[0].ID)
+	must.Eq(t, map[string]int{nodes[0].ID: 1}, placedByNode(t, h))
 }
 
 func TestAllocAffinity_DestructiveUpdate_OwnReplicas(t *testing.T) {

@@ -80,6 +80,34 @@ func TestAllocAffinity_TaskGroupValidate(t *testing.T) {
 	must.ErrorContains(t, err, "Separate 1 validation failed")
 }
 
+// A job that runs on each suitable node may have colocate rules and no separate ones,
+// required or not. The error names what to use instead.
+func TestAllocAffinity_SeparateOfSystemJob(t *testing.T) {
+	ci.Parallel(t)
+	for _, jobType := range []string{JobTypeService, JobTypeBatch, JobTypeSystem, JobTypeSysBatch} {
+		for _, required := range []bool{true, false} {
+			rule := &AllocAffinity{Selector: map[string]string{"app": "x"}, Scope: AllocAffinityDefaultScope, Required: required}
+			if !required {
+				rule.Weight = 10
+			}
+			err := rule.Validate(AllocAffinityKindSeparate, jobType)
+			if jobType == JobTypeService || jobType == JobTypeBatch {
+				must.NoError(t, err)
+				continue
+			}
+			must.ErrorContains(t, err, jobType+" jobs may not have separate rules: they run on every suitable node; use a constraint or a node pool, or a service job")
+			must.StrNotContains(t, err.Error(), "only have required")
+
+			err = rule.Validate(AllocAffinityKindColocate, jobType)
+			if required {
+				must.NoError(t, err)
+			} else {
+				must.ErrorContains(t, err, "only have required")
+			}
+		}
+	}
+}
+
 func TestAllocAffinity_Matches(t *testing.T) {
 	ci.Parallel(t)
 

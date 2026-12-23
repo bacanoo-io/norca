@@ -28,6 +28,8 @@ BREAKING CHANGES:
 
 * client: The data of a previous allocation (`ephemeral_disk { migrate = true }`) moves to the new allocation through the servers, over the RPC connections the two clients already keep with them, also across datacenters of the region. Clients no longer need to reach the HTTP port of each other, and the client HTTP endpoint `GET /v1/client/allocation/<id>/snapshot` is removed. Only the node of the new allocation can fetch the data: the servers check that the caller is a node with an allocation that replaces and migrates the requested one, and the previous node still checks the migrate token. An interrupted transfer is started again, up to 5 attempts. The previous node must still be up: when the data cannot be moved, the new allocation starts without it and its tasks get a `Previous Data Not Migrated` event with the reason. The client emits `norca.client.allocs.migrate.bytes`, `norca.client.allocs.migrate.duration` and `norca.client.allocs.migrate.failed`. A new allocation whose previous node is gone from the state now reaches its client at once; before, the index of the servers' answer to the client left it out, and the client did not see it until another allocation of the node changed.
 
+* scheduler: A job of the type `system` or `sysbatch` may not have `separate` rules, required or not: it runs on every suitable node. It is refused when it is registered, planned, validated or reverted to. Use a constraint or a node pool to keep it off nodes, or a service job. Required `colocate` rules are allowed as before.
+
 * scheduler: An enabled rebalancer with unchanged settings starts to drain nodes in larger pools. `min_improvement` (default `0.1`) is now by how much a drain makes the largest free block of CPU or of memory on one node larger, as a share of the drained node, whatever the number of nodes in the pool. Before, it was the drop of the fragmentation of the pool, which kept all but small pools from being drained. Look at the plans with `dry_run = true` before you let it drain, and set `min_improvement` anew when you changed it: the same value means something else. `Improvement` of the plans in the API has the new meaning too, and the events carry it as `ExpectedImprovement`.
 
 SECURITY:
@@ -432,7 +434,7 @@ BUG FIXES:
 
 * autoscaler: A blocked `sysbatch` job no longer asks for more nodes, as a `system` job does not: a new node gets an allocation of its own, and the full nodes stay full. It does not count in the `norca.cluster.blocked_*` metrics any more.
 
-* scheduler: A system or sysbatch job that a required `separate` or `colocate` rule keeps off a node waits for that node: it is placed there when the neighbour has gone or has come. Until then the node counts as a failed placement, with the rule as the reason. So `norca job run` ends with exit code 2, as for a node without room. Before, the node was left out as if a constraint refused it, and the job was not tried again.
+* scheduler: A system or sysbatch job that a required `colocate` rule keeps off a node waits for that node: it is placed there when the neighbour has come. Until then the node counts as a failed placement, with the rule as the reason. So `norca job run` ends with exit code 2, as for a node without room. Before, the node was left out as if a constraint refused it, and the job was not tried again.
 
 * cli: `norca job restart -reschedule` of a system job that cannot run on one of its nodes now goes on when the allocation of another node is replaced. Before, it took the failure of the first node for that of the replacement and stopped. It also waits until the stopped allocation has ended: while that still has its static port or its device, no replacement can be placed.
 
@@ -1036,7 +1038,7 @@ BUG FIXES:
 
 * scheduler: An allocation of a system job that is stopped with `norca alloc stop` is replaced on its node in the same evaluation, as for service jobs, when the node is eligible and does not drain. Before, the node stayed without the job until something else evaluated it. The same holds for an allocation whose `max_client_disconnect` ends while its node is back already.
 
-* scheduler: An allocation of a system job for whose new version its node has no room keeps running in the old version, as for a service job. The group is reported as a failed placement and as queued, an evaluation waits for room, and the update uses none of the places of `max_parallel`. Before, the allocation was stopped, nothing replaced it, and a rolling update did so node by node. The same holds when the quota or a required `separate` or `colocate` rule refuses the new version. But when the new allocation has a place as soon as those of older versions of the job are gone, they are stopped, `max_parallel` in each round, although the new one may have to wait for more of them: a required `separate` rule of the job against itself for a zone, or a larger version under a full quota.
+* scheduler: An allocation of a system job for whose new version its node has no room keeps running in the old version, as for a service job. The group is reported as a failed placement and as queued, an evaluation waits for room, and the update uses none of the places of `max_parallel`. Before, the allocation was stopped, nothing replaced it, and a rolling update did so node by node. The same holds when the quota or a required `colocate` rule refuses the new version. But when the new allocation has a place as soon as those of older versions of the job are gone, they are stopped, `max_parallel` in each round, although the new one may have to wait for more of them: a required `separate` rule of the job against itself for a zone, or a larger version under a full quota.
 
 * scheduler: The `update` block of a group of a system job is used: `max_parallel` and `stagger` hold for each group, and a group without a block of its own has that of the job. Before, only the block of the job counted, for all groups together, so a job with several groups and one block now updates `max_parallel` allocations of each group in a round.
 
@@ -1056,7 +1058,7 @@ BUG FIXES:
 
 * scheduler: The new version of a sysbatch job that waits for room on a node still waits for it when the allocation of the older version is stopped there with `norca alloc stop`.
 
-* scheduler: `norca job plan` of a system job counts every node on which the allocation has to wait. Before, one was missing when some nodes had no room and a `separate` or `colocate` rule, or a CSI volume, refused others.
+* scheduler: `norca job plan` of a system job counts every node on which the allocation has to wait. Before, one was missing when some nodes had no room and a `colocate` rule, or a CSI volume, refused others.
 
 * scheduler: When the quota of the namespace is used up, a node that does not meet the constraints of a system job does not count as queued, and the allocation of the older version on it is stopped. Before, it kept running until the quota had room.
 

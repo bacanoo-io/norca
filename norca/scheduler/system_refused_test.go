@@ -111,16 +111,12 @@ func TestSystemSched_PlanCountsNodesThatWait(t *testing.T) {
 	for range 10 { // the order of the nodes is another one each time
 		c := newSR6Cluster(t, 2)
 		other := sr6Job(structs.JobTypeSystem, "web")
-		other.Meta = map[string]string{"app": "other"}
+		other.Meta, other.Priority = map[string]string{"app": "other"}, 100
 		c.register(other)
-		full := sr6Job(structs.JobTypeSystem, "web")
-		full.Priority = 100
-		c.register(full)
-		must.NoError(t, c.State.UpsertAllocs(structs.MsgTypeTestSetup, c.NextIndex(), []*structs.Allocation{
-			affinityAlloc(other, c.nodes[0], 0, 100), affinityAlloc(full, c.nodes[1], 0, 3800),
-		}))
+		must.NoError(t, c.State.UpsertAllocs(structs.MsgTypeTestSetup, c.NextIndex(),
+			[]*structs.Allocation{affinityAlloc(other, c.nodes[0], 0, 3800)}))
 		job := sr6Job(structs.JobTypeSystem, "web")
-		job.TaskGroups[0].Separate = []*structs.AllocAffinity{{Selector: map[string]string{"app": "other"}, Scope: "${node.unique.id}", Required: true}}
+		job.TaskGroups[0].Colocate = []*structs.AllocAffinity{{Selector: map[string]string{"app": "other"}, Scope: "${node.unique.id}", Required: true}}
 		c.register(job)
 		_, eval := c.evaluate(job, structs.EvalTriggerJobRegister, true)
 		must.Eq(t, 2, eval.QueuedAllocations["web"])

@@ -206,13 +206,18 @@ func (a *AllocAffinity) Validate(kind, jobType string) error {
 			a.Scope))
 	}
 
+	eachNode := jobType == JobTypeSystem || jobType == JobTypeSysBatch
+	if eachNode && kind == AllocAffinityKindSeparate {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf(
+			"%s jobs may not have separate rules: they run on every suitable node; use a constraint or a node pool, or a service job", jobType))
+	}
+
 	if a.Required {
 		if a.Weight != 0 {
 			mErr.Errors = append(mErr.Errors, errors.New("Weight must not be set on a required rule"))
 		}
 	} else {
-		switch jobType {
-		case JobTypeSystem, JobTypeSysBatch:
+		if eachNode && kind == AllocAffinityKindColocate {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("%s jobs may only have required %s rules", jobType, kind))
 		}
 		if a.Weight == 0 || a.Weight < -100 || a.Weight > 100 {

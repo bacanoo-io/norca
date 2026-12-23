@@ -59,8 +59,8 @@ func TestSystemSched_WaitsForAllNodes(t *testing.T) {
 	}
 }
 
-// TestSystemSched_WaitsForNeighbours: a node on which a colocate or separate rule does
-// not hold now is one that the job waits for, unlike one that a constraint refuses.
+// TestSystemSched_WaitsForNeighbours: a node on which a colocate rule does not hold
+// now is one that the job waits for, unlike one that a constraint refuses.
 func TestSystemSched_WaitsForNeighbours(t *testing.T) {
 	ci.Parallel(t)
 
@@ -73,8 +73,6 @@ func TestSystemSched_WaitsForNeighbours(t *testing.T) {
 		refused  int
 		exhausts int
 	}{
-		{name: "separate", change: func(tg *structs.TaskGroup) { tg.Separate = rule }, placed: []int{2},
-			reason: "separate {app=db} by ${node.unique.id}", refused: 2},
 		{name: "colocate", change: func(tg *structs.TaskGroup) { tg.Colocate = rule }, placed: []int{0, 1},
 			reason: "colocate {app=db} by ${node.unique.id}", refused: 1},
 		// Both reasons are there, whichever node came first
@@ -133,28 +131,18 @@ func TestSystemSched_WaitsForNeighbours(t *testing.T) {
 func TestSystemSched_NodeWithoutScope(t *testing.T) {
 	ci.Parallel(t)
 
-	rule := []*structs.AllocAffinity{{Selector: map[string]string{"app": "db"}, Scope: "${meta.zone}", Required: true}}
-	for name, change := range map[string]func(*structs.TaskGroup){
-		"separate": func(tg *structs.TaskGroup) { tg.Separate = rule },
-		"colocate": func(tg *structs.TaskGroup) { tg.Colocate = rule },
-	} {
-		t.Run(name, func(t *testing.T) {
-			h := NewHarness(t)
-			nodes := affinityNodes(t, h, 2, 1)
-			outside := mock.Node()
-			must.NoError(t, outside.ComputeClass())
-			must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), outside))
-			if name == "colocate" {
-				upsertRunning(t, h, affinityJob("db", 2), 500, nodes...)
-			}
+	h := NewHarness(t)
+	nodes := affinityNodes(t, h, 2, 1)
+	outside := mock.Node()
+	must.NoError(t, outside.ComputeClass())
+	must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), outside))
+	upsertRunning(t, h, affinityJob("db", 2), 500, nodes...)
 
-			job := systemAffinityJob("sys", "g")
-			change(job.TaskGroups[0])
-			registerAndProcess(t, h, job)
-			must.Eq(t, map[string]int{nodes[0].ID: 1, nodes[1].ID: 1}, placedByNode(t, h))
-			must.SliceEmpty(t, h.CreateEvals)
-			must.MapEmpty(t, h.Evals[0].FailedTGAllocs)
-			must.Eq(t, 0, h.Evals[0].QueuedAllocations["g"])
-		})
-	}
+	job := systemAffinityJob("sys", "g")
+	job.TaskGroups[0].Colocate = []*structs.AllocAffinity{{Selector: map[string]string{"app": "db"}, Scope: "${meta.zone}", Required: true}}
+	registerAndProcess(t, h, job)
+	must.Eq(t, map[string]int{nodes[0].ID: 1, nodes[1].ID: 1}, placedByNode(t, h))
+	must.SliceEmpty(t, h.CreateEvals)
+	must.MapEmpty(t, h.Evals[0].FailedTGAllocs)
+	must.Eq(t, 0, h.Evals[0].QueuedAllocations["g"])
 }

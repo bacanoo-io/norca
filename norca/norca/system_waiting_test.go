@@ -25,7 +25,6 @@ import (
 func TestSystemJob_WaitsAndIsPlaced(t *testing.T) {
 	ci.Parallel(t)
 
-	rule := []*structs.AllocAffinity{{Selector: map[string]string{"app": "db"}, Scope: "${node.unique.id}", Required: true}}
 	for _, tc := range []struct {
 		name    string
 		blocker int // CPU of the allocations of app=db on the first two nodes
@@ -39,7 +38,6 @@ func TestSystemJob_WaitsAndIsPlaced(t *testing.T) {
 			tg.Constraints = []*structs.Constraint{{LTarget: "${meta.n}", RTarget: "2", Operand: "="}}
 			j.TaskGroups = append(j.TaskGroups, tg)
 		}},
-		{name: "separate", blocker: 100, change: func(j *structs.Job) { j.TaskGroups[0].Separate = rule }},
 		{name: "quota with cores", blocker: 100, quota: true, change: func(j *structs.Job) {
 			j.TaskGroups[0].Tasks[0].Resources = &structs.Resources{Cores: 1, MemoryMB: 64}
 		}},

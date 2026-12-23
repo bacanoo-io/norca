@@ -471,63 +471,55 @@ func TestBlockedEvals_MissedWakeUp(t *testing.T) {
 // in place takes away what the rule selects it by.
 func TestBlockedEvals_WokenByEndOfNeighbour(t *testing.T) {
 	ci.Parallel(t)
-	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeSystem} {
-		for _, end := range []string{"ended", "lost", "updated"} {
-			t.Run(jobType+" "+end, func(t *testing.T) {
-				ci.Parallel(t)
-				w := newWaitServer(t)
-				other := mock.Node()
-				w.node = w.node.Copy()
-				for node, role := range map[*structs.Node]string{w.node: "web", other: "db"} {
-					node.Meta["role"], node.Meta["rack"] = role, "r1"
-					must.NoError(t, node.ComputeClass())
-					w.apply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: node})
-				}
-				on := func(job *structs.Job, role string) *structs.Job {
-					job.Constraints = []*structs.Constraint{{LTarget: "${meta.role}", RTarget: role, Operand: "="}}
-					return job
-				}
-				db := on(affJob("db"), "db")
-				db.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{}
-				for _, task := range db.TaskGroups[0].Tasks {
-					task.Meta = map[string]string{"app": "task"} // not touched by the meta of the job
-				}
-				w.register(db)
-				w.placed(db)
+	for _, end := range []string{"ended", "lost", "updated"} {
+		t.Run(end, func(t *testing.T) {
+			ci.Parallel(t)
+			w := newWaitServer(t)
+			other := mock.Node()
+			w.node = w.node.Copy()
+			for node, role := range map[*structs.Node]string{w.node: "web", other: "db"} {
+				node.Meta["role"], node.Meta["rack"] = role, "r1"
+				must.NoError(t, node.ComputeClass())
+				w.apply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: node})
+			}
+			on := func(job *structs.Job, role string) *structs.Job {
+				job.Constraints = []*structs.Constraint{{LTarget: "${meta.role}", RTarget: role, Operand: "="}}
+				return job
+			}
+			db := on(affJob("db"), "db")
+			db.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{}
+			for _, task := range db.TaskGroups[0].Tasks {
+				task.Meta = map[string]string{"app": "task"} // not touched by the meta of the job
+			}
+			w.register(db)
+			w.placed(db)
 
-				job := on(affJob("web"), "web")
-				if jobType == structs.JobTypeSystem {
-					system := on(mock.SystemJob(), "web")
-					system.TaskGroups[0].Networks = nil
-					system.TaskGroups[0].Tasks[0].Services = nil
-					job = system
-				}
-				job.TaskGroups[0].Separate = []*structs.AllocAffinity{{
-					Selector: map[string]string{"app": "db"}, Scope: "${meta.rack}", Required: true}}
-				w.register(job)
-				w.settled(job)
-				must.SliceEmpty(t, affLiveAllocs(t, w.s, job))
-				must.Eq(t, 1, w.s.blockedEvals.Stats().TotalBlocked)
+			job := on(affJob("web"), "web")
+			job.TaskGroups[0].Separate = []*structs.AllocAffinity{{
+				Selector: map[string]string{"app": "db"}, Scope: "${meta.rack}", Required: true}}
+			w.register(job)
+			w.settled(job)
+			must.SliceEmpty(t, affLiveAllocs(t, w.s, job))
+			must.Eq(t, 1, w.s.blockedEvals.Stats().TotalBlocked)
 
-				neighbour := affLiveAllocs(t, w.s, db)[0]
-				switch end {
-				case "ended":
-					done := neighbour.Copy()
-					done.ClientStatus = structs.AllocClientStatusComplete
-					w.apply(structs.AllocClientUpdateRequestType, &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{done}})
-				case "updated":
-					next := db.Copy()
-					next.Meta = map[string]string{"app": "other"}
-					w.register(next)
-					w.settled(next)
-					must.Eq(t, neighbour.ID, affLiveAllocs(t, w.s, db)[0].ID)
-				default:
-					must.NoError(t, w.s.RPC("Node.UpdateStatus", &structs.NodeUpdateStatusRequest{NodeID: other.ID, Status: structs.NodeStatusDown,
-						WriteRequest: structs.WriteRequest{Region: "global", AuthToken: other.SecretID}}, &structs.NodeUpdateResponse{}))
-				}
-				w.placed(job)
-			})
-		}
+			neighbour := affLiveAllocs(t, w.s, db)[0]
+			switch end {
+			case "ended":
+				done := neighbour.Copy()
+				done.ClientStatus = structs.AllocClientStatusComplete
+				w.apply(structs.AllocClientUpdateRequestType, &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{done}})
+			case "updated":
+				next := db.Copy()
+				next.Meta = map[string]string{"app": "other"}
+				w.register(next)
+				w.settled(next)
+				must.Eq(t, neighbour.ID, affLiveAllocs(t, w.s, db)[0].ID)
+			default:
+				must.NoError(t, w.s.RPC("Node.UpdateStatus", &structs.NodeUpdateStatusRequest{NodeID: other.ID, Status: structs.NodeStatusDown,
+					WriteRequest: structs.WriteRequest{Region: "global", AuthToken: other.SecretID}}, &structs.NodeUpdateResponse{}))
+			}
+			w.placed(job)
+		})
 	}
 }
 

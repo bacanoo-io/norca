@@ -269,7 +269,11 @@ func (g *Gen) Group(name, jobType string) GroupSpec {
 		}
 	}
 	if g.Chance(10) {
-		tg.Separate = append(tg.Separate, g.rule(system))
+		if rule := g.rule(system); system { // it may not have separate rules
+			tg.Colocate = append(tg.Colocate, rule)
+		} else {
+			tg.Separate = append(tg.Separate, rule)
+		}
 	}
 	if g.Chance(8) {
 		tg.Colocate = append(tg.Colocate, g.rule(system))
