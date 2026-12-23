@@ -8078,6 +8078,13 @@ func TestAllocatedResources_Comparable_Lifecycles(t *testing.T) {
 
 // TestRequestedDevice_MixedModels checks the mixed_models flag of a device
 // request in its validation, equality and copy.
+func TestRequestedDevice_Validate_Count(t *testing.T) {
+	ci.Parallel(t)
+
+	must.NoError(t, (&RequestedDevice{Name: "gpu", Count: 1}).Validate())
+	must.ErrorContains(t, (&RequestedDevice{Name: "gpu"}).Validate(), `count of device "gpu" must be at least 1`)
+}
+
 func TestRequestedDevice_MixedModels(t *testing.T) {
 	ci.Parallel(t)
 

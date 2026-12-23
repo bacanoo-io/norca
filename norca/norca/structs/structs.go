@@ -3451,7 +3451,10 @@ func (r *RequestedDevice) Validate() error {
 	} else if id := r.ID(); r.MixedModels && id.Name != "" {
 		_ = multierror.Append(&mErr, fmt.Errorf("mixed_models needs a device name of a type or vendor/type: %q names one model", r.Name))
 	}
-	if r.Count > MaxDeviceCount {
+	if r.Count == 0 {
+		// (Norca) No node satisfies it, so the job would wait forever
+		_ = multierror.Append(&mErr, fmt.Errorf("count of device %q must be at least 1", r.Name))
+	} else if r.Count > MaxDeviceCount {
 		_ = multierror.Append(&mErr, fmt.Errorf("maximum count of device %q is %d; got %d", r.Name, MaxDeviceCount, r.Count))
 	}
 

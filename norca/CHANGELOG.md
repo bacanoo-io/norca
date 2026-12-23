@@ -98,6 +98,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* jobs: A job that asks for a `device` with `count = 0` is refused. Before, it was accepted and waited forever, as no node satisfies it.
+
 * scheduler: The score of a node on which allocations are preempted no longer counts what they use. Such a node got a better score by bin packing than an equal one without a preemption.
 
 * scheduler: With preemption, a placement failure names the reason also for the nodes on which no allocation can be stopped for a port or a device. Before, such a node was counted as evaluated only.
