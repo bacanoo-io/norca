@@ -432,6 +432,33 @@ func TestReconciler_Review_UnknownNotReplacedAboveCount(t *testing.T) {
 	must.Len(t, 0, r.stop)
 }
 
+// The group was scaled to 0 and back to 1 while the client of web[3] is away, and the
+// delay of web[3] is over. The one that is placed is web[0], not a replacement with an
+// index above the count, and web[3] waits for its client.
+func TestReconciler_Review_UnknownAboveCountNotReplaced(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(1, rvMaxDisconnect(time.Hour))
+	unknown := rvAlloc(job, 3, rvUnknownSince(time.Now().Add(-10*time.Minute)))
+	nodes := rvNodes(structs.NodeStatusDisconnected, unknown)
+	r := rvCase{job: job, allocs: []*structs.Allocation{unknown}, nodes: nodes}.run(t)
+	must.Eq(t, []int{0}, rvPlaced(r))
+	must.Len(t, 0, r.stop)
+
+	// It has no second replacement after that
+	r = rvCase{job: job, allocs: []*structs.Allocation{rvAlloc(job, 0), unknown}, nodes: nodes}.run(t)
+	must.Len(t, 0, r.place)
+	must.Len(t, 0, r.stop)
+
+	// While the lower count waits for its approval, it is replaced as before
+	before := rvJob(4, rvUpdate(1, 0), rvMaxDisconnect(time.Hour))
+	next := rvNext(before, rvCount(1))
+	unknown = rvAlloc(before, 3, rvUnknownSince(time.Now().Add(-10*time.Minute)))
+	r = rvCase{job: next, deployment: rvWaiting(next), allocs: []*structs.Allocation{unknown},
+		nodes: rvNodes(structs.NodeStatusDisconnected, unknown)}.run(t)
+	must.SliceContains(t, rvPlaced(r), 3)
+	must.Len(t, 0, r.stop)
+}
+
 // A version with a lower count waits for its approval. The failed allocation
 // that is due is rescheduled, and one that waits keeps its evaluation.
 func TestReconciler_Review_FailedAtGateIsKept(t *testing.T) {

@@ -1462,7 +1462,8 @@ func (a *allocReconciler) surplusUnknown(group *structs.TaskGroup, untainted, mi
 
 // surplusDisconnected returns the allocations of rescheduleNow whose client is
 // disconnected and that the group does not need, the highest indexes first
-// (Norca). The replacement of one would be placed above the count.
+// (Norca). The replacement of one would be placed above the count, also when only its
+// index is above it: the replacement gets the name.
 func (a *allocReconciler) surplusDisconnected(group *structs.TaskGroup, untainted, migrate, rescheduleNow, canaries allocSet, isCanarying bool) allocSet {
 	if isCanarying {
 		untainted = untainted.difference(canaries)
@@ -1470,7 +1471,8 @@ func (a *allocReconciler) surplusDisconnected(group *structs.TaskGroup, untainte
 	}
 	surplus := make(allocSet)
 	for _, alloc := range a.unknown(rescheduleNow).stopOrder() {
-		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus) <= group.Count {
+		if len(untainted)+len(migrate)+len(rescheduleNow)-len(surplus) <= group.Count &&
+			(a.gateHold || int(alloc.Index()) < group.Count) {
 			break
 		}
 		surplus[alloc.ID] = alloc
