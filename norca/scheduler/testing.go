@@ -140,9 +140,15 @@ func (h *Harness) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, State, er
 		stoppedAllocDiffs := make([]*structs.AllocationDiff, 0, len(result.NodeUpdate))
 		for _, updateList := range plan.NodeUpdate {
 			for _, stoppedAlloc := range updateList {
-				allocDiff := *stoppedAlloc.AllocationDiff()
-				allocDiff.ModifyTime = now
-				stoppedAllocDiffs = append(stoppedAllocDiffs, &allocDiff)
+				// As the servers send it: with the rest, a preempted allocation
+				// that is lost now would be stored as preempted once more
+				stoppedAllocDiffs = append(stoppedAllocDiffs, &structs.AllocationDiff{
+					ID:                 stoppedAlloc.ID,
+					DesiredDescription: stoppedAlloc.DesiredDescription,
+					ClientStatus:       stoppedAlloc.ClientStatus,
+					ModifyTime:         now,
+					FollowupEvalID:     stoppedAlloc.FollowupEvalID,
+				})
 			}
 		}
 		req.AllocsStopped = stoppedAllocDiffs

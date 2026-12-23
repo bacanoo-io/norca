@@ -176,6 +176,16 @@ func (r *modelRun) run(eval *structs.Evaluation) bool {
 	changed := false
 	for _, plan := range r.h.Plans[plans:] {
 		changed = changed || !plan.IsNoOp()
+		for _, stops := range plan.NodeUpdate {
+			for _, a := range stops {
+				r.logf("    stops %s %s %q", a.ID[:4], a.ClientStatus, a.DesiredDescription)
+			}
+		}
+		for _, allocs := range plan.NodeAllocation {
+			for _, a := range allocs {
+				r.logf("    has %s %s, evaluation %q", a.ID[:4], a.ClientStatus, a.FollowupEvalID)
+			}
+		}
 	}
 	r.logf("  evaluation %s: changed %v ->%s", eval.TriggeredBy, changed, r.show())
 	return changed
