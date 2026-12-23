@@ -6,6 +6,7 @@ package autoscaler
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
@@ -102,14 +103,19 @@ func (r *runner) readMissing(g *demandGroup, obj *structs.CustomObject, now time
 // withoutRefused leaves the refused groups out when another one can take the work.
 func (d *demandRun) withoutRefused(item *demandItem, groups []*demandGroup, blocked map[string]string) []*demandGroup {
 	var others []*demandGroup
-	canTake := false
+	// The refused nodes count against the maximum of the pool. Those that nothing
+	// needs any more are taken back in this look, and leave room at the next one.
+	promised := map[string]int64{}
 	for _, g := range groups {
 		if g.refused != "" {
-			continue
+			promised[g.pool] += max(g.spec-g.ready-g.joining, 0)
+		} else {
+			others = append(others, g)
 		}
-		others = append(others, g)
-		canTake = canTake || g.projected < g.max || g.fitIndex(item.Unplaced) >= 0
 	}
+	canTake := slices.ContainsFunc(others, func(g *demandGroup) bool {
+		return g.fitIndex(item.Unplaced) >= 0 || g.projected < g.max && !d.poolIsFull(g, promised[g.pool])
+	})
 	if !canTake || len(others) == len(groups) {
 		return groups
 	}

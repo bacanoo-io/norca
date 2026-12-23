@@ -606,6 +606,9 @@ type demandRun struct {
 	// by task group, with the reason (capacity.go).
 	unhelped map[targetKey]string
 
+	// poolTotal are the nodes that count against the maximum of each pool.
+	poolTotal map[string]int64
+
 	// index is that of the state at the start of the look. empty is since when
 	// the nodes this look asked about have been without work, the zero time for one
 	// that has some (nodegroup_nodes.go).
@@ -615,6 +618,23 @@ type demandRun struct {
 	// mover looks for other places of the work of a node (scaledown_moves.go), nil
 	// until a group is about to be lowered.
 	mover *mover
+}
+
+// poolIsFull reports whether the maximum of the pool of the group leaves no node, with
+// those that the packing opened. promised are nodes that count against the maximum and
+// are about to be given up.
+func (d *demandRun) poolIsFull(g *demandGroup, promised int64) bool {
+	most := int64(d.cfg.pool(g.pool).MaxNodes)
+	if most <= 0 {
+		return false
+	}
+	total := d.poolTotal[g.pool] - promised
+	for _, other := range d.groups {
+		if other.pool == g.pool {
+			total += other.opened()
+		}
+	}
+	return total >= most
 }
 
 // noHelp notes that more nodes will not help the work of a task group.
@@ -671,7 +691,10 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 		return err
 	}
 	d := &demandRun{r: r, now: now, groups: groups, cfg: r.cfg.NodeScaling, unhelped: map[targetKey]string{},
-		index: index, empty: map[string]time.Time{}}
+		index: index, empty: map[string]time.Time{}, poolTotal: map[string]int64{}}
+	for _, g := range groups {
+		d.poolTotal[g.pool] += d.cfg.pool(g.pool).counted(g)
+	}
 	d.readRaised()
 	d.setReserves()
 	var items []*demandItem
@@ -704,10 +727,6 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 // the group and of its pool, and tells what could not be done.
 func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 	r := d.r
-	poolTotal := map[string]int64{}
-	for _, g := range d.groups {
-		poolTotal[g.pool] += d.cfg.pool(g.pool).counted(g)
-	}
 	// What the dry runs would add does not count against the limits of the pool
 	// for the others.
 	poolAdded, poolReported := map[string]int64{}, map[string]int64{}
@@ -758,7 +777,7 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 			add = min(add, int64(ps.MaxStep)-inPool[g.pool])
 		}
 		if ps.MaxNodes > 0 {
-			add = min(add, int64(ps.MaxNodes)-poolTotal[g.pool]-inPool[g.pool])
+			add = min(add, int64(ps.MaxNodes)-d.poolTotal[g.pool]-inPool[g.pool])
 		}
 		if add < total {
 			blocked["limit/"+g.name] = fmt.Sprintf("%s needs %d more nodes and may add %d (maximum of the group %d, of the pool %d, step %d)",
@@ -769,7 +788,7 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 		// spreads the nodes over more looks.
 		withoutStep := min(blockedAdd, g.max-g.spec)
 		if ps.MaxNodes > 0 {
-			withoutStep = min(withoutStep, int64(ps.MaxNodes)-poolTotal[g.pool]-inPool[g.pool])
+			withoutStep = min(withoutStep, int64(ps.MaxNodes)-d.poolTotal[g.pool]-inPool[g.pool])
 		}
 		if withoutStep < blockedAdd && !g.isDryRun() {
 			for _, u := range g.bucket {

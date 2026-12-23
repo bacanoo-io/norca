@@ -250,7 +250,7 @@ func (p *packing) placeItem(item *demandItem, candidates []*demandGroup) {
 		// Work that fits a node that is already on its way (or one the
 		// work opened) needs no new node, whatever the group is at.
 		var room, open []*demandGroup
-		isTrial := false
+		isTrial, where := false, ""
 		for _, g := range candidates {
 			if left[g] <= 0 {
 				continue
@@ -260,6 +260,8 @@ func (p *packing) placeItem(item *demandItem, candidates []*demandGroup) {
 			}
 			switch {
 			case g.projected >= g.max:
+			case d.poolIsFull(g, 0):
+				where = ", or its pool is"
 			case mayOpen[g] == 0:
 				isTrial = true
 			default:
@@ -274,8 +276,8 @@ func (p *packing) placeItem(item *demandItem, candidates []*demandGroup) {
 			break // the next node is asked for when this one took some of the work
 		}
 		if len(pick) == 0 {
-			p.tell(item, "atmax/"+item.pool+"/"+item.Job+"/"+item.Group, "every group that could take the work is at its maximum",
-				"every node group that could take it is at its maximum")
+			p.tell(item, "atmax/"+item.pool+"/"+item.Job+"/"+item.Group, "every group that could take the work is at its maximum"+where,
+				"every node group that could take it is at its maximum"+where)
 			break
 		}
 		// Where the job wants the allocation comes before what the

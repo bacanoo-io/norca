@@ -491,7 +491,6 @@ func TestFleet_DryRunGroup(t *testing.T) {
 // TestFleet_PoolAtItsMaximum: a job of any pool may grow the groups of two pools. The
 // first pool is at its max_nodes, the second is not.
 func TestFleet_PoolAtItsMaximum(t *testing.T) {
-	skipSR9(t, "SR9-006")
 	extra := fleetNode("dc1")
 	extra.Pool = "extra"
 	spill := map[string]any{"spill": true}

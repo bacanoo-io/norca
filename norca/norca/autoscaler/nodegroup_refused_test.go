@@ -101,6 +101,28 @@ func TestRefused_AnotherGroupTakesTheWork(t *testing.T) {
 	must.Eq(t, int64(4), c.scale("workers-b"))
 }
 
+// The pool is at its maximum with the node that the provider refuses. That node is
+// taken back first, and the other group gets it at the next look. The scales of the pool
+// never go above the maximum.
+func TestRefused_PoolAtItsMaximum(t *testing.T) {
+	ci.Parallel(t)
+	c := refusedCluster(t, "workers-a", "workers-b")
+	c.h.cfg.NodeScaling = &NodeScalingConfig{Pools: map[string]*NodePoolScaling{"workers": {MaxNodes: 3}}}
+	c.h.newRunner()
+	c.looks(1)
+	must.Eq(t, int64(2), c.scale("workers-a"))
+	c.objects.setStatus("workers-a", map[string]any{"joining": float64(0), "conditions": provisioned("False", "NoCapacity")})
+	for range 10 {
+		c.looks(1)
+		must.LessEq(t, int64(3), c.scale("workers-a")+c.scale("workers-b"))
+		if c.scale("workers-b") == 2 {
+			c.objects.setStatus("workers-b", map[string]any{"joining": float64(1)})
+		}
+	}
+	must.Eq(t, int64(1), c.scale("workers-a"))
+	must.Eq(t, int64(2), c.scale("workers-b"))
+}
+
 // The other group is at its maximum: the work stays with the refused group.
 func TestRefused_NoOtherGroupHasRoom(t *testing.T) {
 	ci.Parallel(t)
