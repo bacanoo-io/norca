@@ -248,7 +248,7 @@ BUG FIXES:
 
 * jobs: A periodic job is refused when one of its cron expressions cannot be launched, such as `0 0 * 12-1 *` with the months from December to January, and `norca job run` warns about one that has no launch in the future, such as `0 0 31 2 *`. Before, the first was stored, the command failed, the job was never launched, and the servers differed in their state.
 
-* jobs: Fixed a periodic job with several `crons` that was not launched any more once one of them had no further launch, such as one for a year that is over. The others go on.
+* jobs: Fixed a periodic job with several `crons` that was not launched any more once one of them had no further launch, such as one for a year that is over. The others go on, and `norca job run` and `norca job status` show their next launch.
 
 * scheduler: Fixed two jobs that got a CSI volume with room for one of them. An allocation counts for the access mode of its volumes, and for the volumes that a node plugin takes, from its placement on; before, it did only when its client had claimed them, and the second allocation stayed pending. The job that waits is placed when the allocation in its way ends, also when it never claimed the volume.
 

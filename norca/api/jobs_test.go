@@ -2524,3 +2524,31 @@ func TestJobs_Parse(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, job1Canonicalized, job3Canonicalized)
 }
+
+// An expression without a further launch does not hide the launch of the others,
+// wherever it stands.
+func TestPeriodicConfig_Next_SeveralSpecs(t *testing.T) {
+	testutil.Parallel(t)
+	now := time.Date(2026, time.December, 23, 10, 0, 0, 0, time.UTC)
+	noon := time.Date(2026, time.December, 23, 12, 0, 0, 0, time.UTC)
+	const past, daily, later = "0 0 1 1 * 2020", "0 12 * * *", "0 18 * * *"
+	for _, tc := range []struct {
+		name  string
+		specs []string
+		want  time.Time
+	}{
+		{"earliest last", []string{later, daily}, noon},
+		{"past first", []string{past, daily}, noon},
+		{"past last", []string{daily, past}, noon},
+		{"past in the middle", []string{daily, past, later}, noon},
+		{"only past", []string{past}, time.Time{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &PeriodicConfig{Specs: tc.specs}
+			p.Canonicalize()
+			next, err := p.Next(now)
+			must.NoError(t, err)
+			must.Eq(t, tc.want, next)
+		})
+	}
+}

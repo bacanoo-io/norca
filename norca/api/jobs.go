@@ -823,7 +823,8 @@ func (p *PeriodicConfig) Next(fromTime time.Time) (time.Time, error) {
 		if err != nil {
 			return time.Time{}, fmt.Errorf("failed parsing cron expression %s: %v", spec, err)
 		}
-		if nextTime.IsZero() || t.Before(nextTime) {
+		// (Norca) One without a further launch does not count
+		if !t.IsZero() && (nextTime.IsZero() || t.Before(nextTime)) {
 			nextTime = t
 		}
 	}
