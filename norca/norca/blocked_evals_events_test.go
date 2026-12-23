@@ -5,6 +5,7 @@ package norca
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -385,6 +386,74 @@ func TestFSM_EndedByServers_Unblocks(t *testing.T) {
 				must.Sprint("the evaluation still waits"))
 		})
 	}
+}
+
+// Allocations that end together, on nodes of two classes and on one that is gone, wake who
+// waits for one of the classes, for a quota of any of them, and for one of the nodes.
+func TestFSM_EndedTogether_Unblocks(t *testing.T) {
+	ci.Parallel(t)
+	fsm := testFSM(t)
+	fsm.blockedEvals.SetEnabled(true)
+	st := fsm.State()
+	var specs []*structs.QuotaSpec
+	for _, name := range []string{"qa", "qb", "qc"} {
+		specs = append(specs, &structs.QuotaSpec{Name: name, Limits: []*structs.QuotaLimit{{Region: "global", RegionLimit: &structs.Resources{CPU: 1}}}})
+	}
+	must.NoError(t, st.UpsertQuotaSpecs(structs.MsgTypeTestSetup, 8, specs))
+	must.NoError(t, st.UpsertNamespaces(9, []*structs.Namespace{{Name: "a", Quota: "qa"}, {Name: "b", Quota: "qb"}, {Name: "c", Quota: "qc"}}))
+	var ended []*structs.Allocation
+	end := func(namespace, nodeID string) {
+		alloc := mock.Alloc()
+		alloc.Namespace, alloc.NodeID, alloc.ClientStatus = namespace, nodeID, structs.AllocClientStatusLost
+		alloc.Job.Namespace = namespace
+		ended = append(ended, alloc)
+	}
+	ids := make([]string, 4)
+	for i := range ids {
+		node := mock.Node()
+		node.ComputedClass = []string{"v1:1", "v1:1", "v1:2", "v1:2"}[i]
+		ids[i] = node.ID
+		must.NoError(t, st.UpsertNode(structs.MsgTypeTestSetup, uint64(10+i), node))
+		end([]string{"a", "a", "b", "b"}[i], node.ID)
+	}
+	end("c", uuid.Generate())
+	must.NoError(t, st.UpsertAllocs(structs.MsgTypeTestSetup, 20, ended))
+
+	block := func(name string, change func(*structs.Evaluation)) {
+		eval := mock.BlockedEval()
+		eval.ID, eval.JobID, eval.EscapedComputedClass, eval.SnapshotIndex = name, name, false, 25
+		eval.ClassEligibility = map[string]bool{"v1:1": false, "v1:2": false}
+		eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {NodesExhausted: 1}}
+		change(eval)
+		fsm.blockedEvals.Block(eval)
+	}
+	for _, class := range []string{"v1:1", "v1:2"} {
+		block(class, func(e *structs.Evaluation) { e.ClassEligibility[class] = true })
+	}
+	for _, quota := range []string{"qa", "qb", "qc", "other"} {
+		block(quota, func(e *structs.Evaluation) {
+			e.QuotaLimitReached = quota
+			e.FailedTGAllocs["web"] = &structs.AllocMetric{QuotaExhausted: []string{"cpu exhausted (2 > 1)"}}
+		})
+	}
+	for i, id := range append(slices.Clone(ids), uuid.Generate()) {
+		block(fmt.Sprint("system", i), func(e *structs.Evaluation) { e.Type, e.NodeID = structs.JobTypeSystem, id })
+	}
+
+	must.NoError(t, fsm.unblockEnded(ended, 30))
+	var left []string
+	_ = wait.InitialSuccess(wait.BoolFunc(func() bool {
+		b := fsm.blockedEvals
+		b.l.RLock()
+		defer b.l.RUnlock()
+		left = nil
+		for id := range b.jobs {
+			left = append(left, id.ID)
+		}
+		slices.Sort(left)
+		return slices.Equal(left, []string{"other", "system4"})
+	}), wait.Timeout(2*time.Second), wait.Gap(10*time.Millisecond)).Run()
+	must.Eq(t, []string{"other", "system4"}, left, must.Sprint("these still wait"))
 }
 
 // A quota that has nothing to do with an evaluation changes while the scheduler has it. The

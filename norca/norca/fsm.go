@@ -1206,16 +1206,9 @@ func (n *nomadFSM) applyAllocClientUpdate(msgType structs.MessageType, buf []byt
 
 	// Unblock evals for the nodes computed node class if the client has
 	// finished running an allocation.
-	for _, alloc := range req.Alloc {
-		if alloc.ClientStatus == structs.AllocClientStatusComplete ||
-			alloc.ClientStatus == structs.AllocClientStatusFailed {
-			if err := n.unblockRoomOf(alloc, index); err != nil {
-				return err
-			}
-		}
-	}
-
-	return nil
+	return n.unblockRoomOf(slices.DeleteFunc(slices.Clone(req.Alloc), func(alloc *structs.Allocation) bool {
+		return alloc.ClientStatus != structs.AllocClientStatusComplete && alloc.ClientStatus != structs.AllocClientStatusFailed
+	}), index)
 }
 
 // unblockEnded unblocks the evaluations that wait for the end of the allocations: for
@@ -1223,35 +1216,53 @@ func (n *nomadFSM) applyAllocClientUpdate(msgType structs.MessageType, buf []byt
 // they ended.
 func (n *nomadFSM) unblockEnded(ended []*structs.Allocation, index uint64) error {
 	n.blockedEvals.UnblockSeparated(ended, index)
-	for _, alloc := range ended {
-		if err := n.unblockRoomOf(alloc, index); err != nil {
-			return err
-		}
-	}
-	return nil
+	return n.unblockRoomOf(ended, index)
 }
 
-// unblockRoomOf unblocks the evaluations that wait for the room of an allocation that
-// ended on its node, or for its quota.
-func (n *nomadFSM) unblockRoomOf(alloc *structs.Allocation, index uint64) error {
-	quota, err := n.allocQuota(alloc.ID)
-	if err != nil {
-		n.logger.Error("looking up quota associated with alloc failed", "alloc_id", alloc.ID, "error", err)
-		return err
+// unblockRoomOf unblocks the evaluations that wait for the room of allocations that ended
+// on their nodes, or for their quotas. Each unblock goes over all evaluations that wait, so
+// there is one for each class and quota, however many allocations ended.
+func (n *nomadFSM) unblockRoomOf(ended []*structs.Allocation, index uint64) error {
+	type room struct{ class, quota string }
+	nodes := make(map[string]*structs.Node)
+	rooms := make(map[room]struct{})
+	gone := make(map[string]struct{}) // quotas of allocations on nodes that are gone
+	for _, alloc := range ended {
+		quota, err := n.allocQuota(alloc.ID)
+		if err != nil {
+			n.logger.Error("looking up quota associated with alloc failed", "alloc_id", alloc.ID, "error", err)
+			return err
+		}
+		node, known := nodes[alloc.NodeID]
+		if !known {
+			if node, err = n.state.NodeByID(nil, alloc.NodeID); err != nil {
+				n.logger.Error("looking up node failed", "node_id", alloc.NodeID, "error", err)
+				return err
+			}
+			nodes[alloc.NodeID] = node
+			if node == nil {
+				n.logger.Warn("an allocation ended on a node that is not known", "alloc_id", alloc.ID, "node_id", alloc.NodeID)
+			}
+		}
+		if node == nil {
+			// The node is gone: it has no room, but the quota has
+			gone[quota] = struct{}{}
+			continue
+		}
+		rooms[room{node.ComputedClass, quota}] = struct{}{}
 	}
-	node, err := n.state.NodeByID(nil, alloc.NodeID)
-	if err != nil {
-		n.logger.Error("looking up node failed", "node_id", alloc.NodeID, "error", err)
-		return err
+
+	for r := range rooms {
+		n.blockedEvals.UnblockClassAndQuota(r.class, r.quota, index)
 	}
-	if node == nil {
-		// The node is gone: it has no room, but the quota has
-		n.logger.Warn("an allocation ended on a node that is not known", "alloc_id", alloc.ID, "node_id", alloc.NodeID)
+	for quota := range gone {
 		n.blockedEvals.UnblockQuota(quota, index)
-		return nil
 	}
-	n.blockedEvals.UnblockClassAndQuota(node.ComputedClass, quota, index)
-	n.blockedEvals.UnblockNode(node.ID, index)
+	for id, node := range nodes {
+		if node != nil {
+			n.blockedEvals.UnblockNode(id, index)
+		}
+	}
 	return nil
 }
 

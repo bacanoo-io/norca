@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -259,6 +261,82 @@ func BenchmarkBlockedEvals_Restore(b *testing.B) {
 				b.StartTimer()
 			}
 			b.ReportMetric(float64(retried), "retried")
+		})
+	}
+}
+
+// BenchmarkFSM_RestoreReconcile_Ended is the time the state machine spends with the
+// reconcile of a restore that ends allocations, while 5000 evaluations wait for other
+// classes of nodes, and until the last wake-up is worked off.
+func BenchmarkFSM_RestoreReconcile_Ended(b *testing.B) {
+	const nodes, waiting = 1000, 5000
+	for _, ended := range []int{1000, 5000, 20000} {
+		b.Run(fmt.Sprint(ended), func(b *testing.B) {
+			var worked time.Duration
+			for b.Loop() {
+				b.StopTimer()
+				blocked, broker := testBlockedEvals(b)
+				logger := testlog.HCLogger(b)
+				fsm, err := NewFSM(&FSMConfig{EvalBroker: broker, Blocked: blocked, Logger: logger, Region: "global",
+					Periodic: NewPeriodicDispatch(logger, NewMockJobEvalDispatcher()), JobTrackedVersions: structs.JobDefaultTrackedVersions})
+				if err != nil {
+					b.Fatal(err)
+				}
+				restore, err := fsm.State().Restore()
+				if err != nil {
+					b.Fatal(err)
+				}
+				job := mock.Job()
+				err = errors.Join(restore.JobRestore(job), restore.JobSummaryRestore(&structs.JobSummary{JobID: job.ID, Namespace: job.Namespace,
+					Summary: map[string]structs.TaskGroupSummary{"web": {Running: ended}}}), restore.NamespaceRestore(&structs.Namespace{Name: job.Namespace, Quota: "q"}))
+				ids := make([]string, nodes)
+				for i := range ids {
+					node := mock.Node()
+					node.ComputedClass = fmt.Sprintf("v1:%d", i%4)
+					ids[i] = node.ID
+					err = errors.Join(err, restore.NodeRestore(node))
+				}
+				req := &structs.RestoreReconcileRequest{RestoreID: "r", Now: 1}
+				for i := range ended {
+					alloc := &structs.Allocation{ID: uuid.Generate(), EvalID: uuid.Generate(), NodeID: ids[i%nodes], Namespace: job.Namespace,
+						JobID: job.ID, Job: job, TaskGroup: "web", DesiredStatus: structs.AllocDesiredStatusRun, ClientStatus: structs.AllocClientStatusRunning}
+					req.Lost = append(req.Lost, alloc.ID)
+					err = errors.Join(err, restore.AllocRestore(alloc))
+				}
+				if err := errors.Join(err, restore.Commit()); err != nil {
+					b.Fatal(err)
+				}
+				for i := range waiting {
+					eval := mock.BlockedEval()
+					eval.JobID, eval.EscapedComputedClass = fmt.Sprint(i), false
+					eval.ClassEligibility = map[string]bool{"v1:0": false, "v1:1": false, "v1:2": false, "v1:3": false}
+					eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {NodesExhausted: 1}}
+					blocked.Block(eval)
+				}
+				buf, err := structs.Encode(structs.RestoreReconcileRequestType, req)
+				if err != nil {
+					b.Fatal(err)
+				}
+				log := makeLog(buf)
+				log.Index = 2000
+				b.StartTimer()
+				start := time.Now()
+				if err, ok := fsm.Apply(log).(error); ok {
+					b.Fatal(err)
+				}
+				b.StopTimer()
+				for len(blocked.capacityChangeCh) > 0 {
+					time.Sleep(time.Millisecond)
+				}
+				worked += time.Since(start)
+				if n := blocked.Stats().TotalBlocked; n != waiting {
+					b.Fatalf("%d of %d wait", n, waiting)
+				}
+				blocked.SetEnabled(false)
+				broker.SetEnabled(false)
+				b.StartTimer()
+			}
+			b.ReportMetric(float64(worked.Milliseconds())/float64(b.N), "ms-until-worked-off")
 		})
 	}
 }
