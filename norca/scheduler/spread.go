@@ -5,7 +5,6 @@
 package scheduler
 
 import (
-	"math"
 	"slices"
 
 	"github.com/bacanoo-io/norca/norca/helper"
@@ -231,7 +230,7 @@ func (iter *SpreadIterator) lowestBoost() float64 {
 			continue
 		}
 		details := spreads.blocks[i]
-		used := pset.GetCombinedUseMap()
+		used := pset.combinedUse().byValue
 		weight := spreads.share(details)
 		for value, desired := range details.desiredCounts {
 			if desired > 0 {
@@ -251,13 +250,8 @@ func evenSpreadScoreBoost(pset *propertySet, option *structs.Node) float64 {
 		// Maximum possible penalty when the attribute isn't set on the node
 		return -1
 	}
-	combinedUseMap := pset.GetCombinedUseMap()
-	smallest, largest := uint64(math.MaxUint64), uint64(0)
-	for _, count := range combinedUseMap {
-		smallest = min(smallest, count)
-		largest = max(largest, count)
-	}
-	return evenCountBoost(combinedUseMap[nValue], smallest, largest)
+	use := pset.combinedUse()
+	return evenCountBoost(use.byValue[nValue], use.smallest, use.largest)
 }
 
 // evenCountBoost returns the boost of a value with count allocations, when the values in use

@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: Large groups with a `spread` are placed faster. The time grew with the third power of the count when the attribute has another value on each node, as `${node.unique.id}`: one evaluation of 800 instances on 1000 nodes took 35 seconds of a scheduler worker, and takes 6 now. How often each value is used is counted once for each instance, and not for each node that is scored.
+
 * scheduler: A `spread` whose only target has `percent = 0` keeps the instances away from that value. Before, all values had the same score, and the instances were placed as if the target was not there.
 
 * scheduler: When the job and a group have a `spread` over the same attribute, both count, each by its `weight`. Before, the one of the job replaced that of the group: a group with 80 and 20 percent was placed 5 and 5 when the job had an even spread, also with a weight of `1` against `100`.

@@ -61,6 +61,19 @@ type propertySet struct {
 	// clearedValues is a mapping of the values of a property to the number of
 	// times the value has been used by proposed stopped allocations that exist.
 	clearedValues map[string]uint64
+
+	// combined is what the three maps above make together, nil until something
+	// asks for it. It is asked for with every node, and changes only between two
+	// placements: whatever changes one of the maps or targetValues must reset it.
+	combined *propertyUse
+}
+
+// propertyUse is how many allocations use each value of a property.
+type propertyUse struct {
+	byValue map[string]uint64
+
+	// smallest and largest are the limits of the counts, 0 without any
+	smallest, largest uint64
 }
 
 // NewPropertySet returns a new property set used to guarantee unique property
@@ -143,6 +156,7 @@ func (p *propertySet) setTargetAttributeWithCount(targetAttribute string, allowe
 
 func (p *propertySet) SetTargetValues(values []string) {
 	p.targetValues = set.From(values)
+	p.combined = nil
 }
 
 // populateExisting is a helper shared when setting the constraint to populate
@@ -173,6 +187,7 @@ func (p *propertySet) populateExisting() {
 	}
 
 	// Build existing properties map
+	p.combined = nil
 	p.populateProperties(allocs, nodes, p.existingValues)
 }
 
@@ -184,6 +199,7 @@ func (p *propertySet) PopulateProposed() {
 	// Reset the proposed properties
 	p.proposedValues = make(map[string]uint64)
 	p.clearedValues = make(map[string]uint64)
+	p.combined = nil
 
 	// Gather the set of proposed stops. One that did not count, as a failed or
 	// lost allocation, leaves no place.
@@ -260,9 +276,25 @@ func (p *propertySet) UsedCount(option *structs.Node, _ string) (string, string,
 	if !ok {
 		return nValue, fmt.Sprintf("missing property %q", p.targetAttribute), 0
 	}
-	combinedUse := p.GetCombinedUseMap()
-	usedCount := combinedUse[targetPropertyValue]
-	return targetPropertyValue, "", usedCount
+	return targetPropertyValue, "", p.combinedUse().byValue[targetPropertyValue]
+}
+
+// combinedUse returns the result of GetCombinedUseMap for the plan of the last
+// PopulateProposed. It is kept, so the caller must not change it.
+func (p *propertySet) combinedUse() *propertyUse {
+	if p.combined == nil {
+		use := &propertyUse{byValue: p.GetCombinedUseMap()}
+		first := true
+		for _, count := range use.byValue {
+			if first || count < use.smallest {
+				use.smallest = count
+			}
+			use.largest = max(use.largest, count)
+			first = false
+		}
+		p.combined = use
+	}
+	return p.combined
 }
 
 // GetCombinedUseMap counts how many times the property has been used by

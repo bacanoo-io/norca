@@ -1245,7 +1245,7 @@ func TestCounts_Recount(t *testing.T) {
 					colocate = 30
 				}
 			}
-			got := stack.spread.groupPropertySets["web"][0].GetCombinedUseMap()
+			got := maps.Clone(stack.spread.groupPropertySets["web"][0].combinedUse().byValue)
 			maps.DeleteFunc(got, func(_ string, n uint64) bool { return n == 0 })
 			must.Eq(t, want, got, must.Sprintf("seed %d", seed))
 			must.InDelta(t, (colocate-separate)/100, stack.allocAffinityTracker.score(node), 1e-9, must.Sprintf("seed %d", seed))
@@ -1283,19 +1283,19 @@ func TestScores_ShownAreThoseThatDecide(t *testing.T) {
 	}
 }
 
-// BenchmarkServiceSched_Spread places a group on 1000 nodes. With a spread the time grows with
-// the count, the nodes looked at (as many as the count) and the values in use.
+// BenchmarkServiceSched_Spread places a group. With a spread as many nodes are looked at as
+// the group has instances, and each is compared with the counts of all values in use.
 func BenchmarkServiceSched_Spread(b *testing.B) {
 	for _, attribute := range []string{"", "${node.datacenter}", "${node.unique.id}"} {
-		for _, count := range []int{100, 200, 400, 800} {
-			b.Run(fmt.Sprintf("attribute=%s/count=%d", attribute, count), func(b *testing.B) {
+		for _, size := range []struct{ nodes, count int }{{1000, 100}, {1000, 200}, {1000, 400}, {1000, 800}, {5000, 100}} {
+			b.Run(fmt.Sprintf("attribute=%s/nodes=%d/count=%d", attribute, size.nodes, size.count), func(b *testing.B) {
 				h := NewHarness(b)
-				for i := range 1000 {
+				for i := range size.nodes {
 					node := mock.Node()
 					datacenters(3)(i, node)
 					must.NoError(b, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
 				}
-				job := scoreJob("web", count, 100, 100)
+				job := scoreJob("web", size.count, 100, 100)
 				if attribute != "" {
 					job.Spreads = []*structs.Spread{evenSpread(attribute, 50)}
 				}
@@ -1308,7 +1308,7 @@ func BenchmarkServiceSched_Spread(b *testing.B) {
 					must.NoError(b, err)
 					stack.SetNodes(nodes)
 					stack.SetJob(job)
-					for i := range count {
+					for i := range size.count {
 						option := stack.Select(job.TaskGroups[0], &SelectOptions{})
 						a := affinityAlloc(job, option.Node, i, 100)
 						stack.ctx.Plan().AppendAlloc(a, nil)
