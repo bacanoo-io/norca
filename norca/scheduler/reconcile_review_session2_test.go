@@ -469,3 +469,37 @@ func TestReconciler_Review_HeldPlaceCountsOnce(t *testing.T) {
 		})
 	}
 }
+
+// A deployment for 3 has web[0] and web[1], both healthy, and web[3] has the third place.
+// The deployment ends when a scale up added web[3] since: nothing is left to place. It does
+// not when web[3] is older, or belongs to an earlier deployment of the same version: then
+// the deployment never counted it, and one of its own is missing.
+func TestReconciler_Review_PlaceTakenByAdded(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name         string
+		deploymentID string
+		createIndex  uint64
+		isNew, ends  bool
+	}{
+		{name: "added", createIndex: 20, ends: true},
+		{name: "older", createIndex: 5},
+		{name: "of a promoted deployment", deploymentID: "promoted", createIndex: 20},
+		{name: "deployment is not stored yet", createIndex: 5, isNew: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := rvJob(3, rvUpdate(1, 0))
+			d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 3, PlacedAllocs: 2, HealthyAllocs: 2})
+			d.CreateIndex = 10
+			if tc.isNew {
+				d.CreateIndex = 0
+			}
+			healthy := rvInDeployment(d, pointer.Of(true), false)
+			third := rvAlloc(job, 3)
+			third.DeploymentID, third.CreateIndex = tc.deploymentID, tc.createIndex
+			r := rvCase{job: job, deployment: d, allocs: []*structs.Allocation{rvAlloc(job, 0, healthy), rvAlloc(job, 1, healthy), third}}.run(t)
+			must.Eq(t, []int{}, rvPlaced(r))
+			must.Eq(t, tc.ends, len(r.deploymentUpdates) == 1)
+		})
+	}
+}

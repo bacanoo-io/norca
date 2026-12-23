@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -309,4 +310,42 @@ func TestServiceSched_Register_CountChangeIsAVersion(t *testing.T) {
 	must.NotNil(t, plan.Deployment)
 	must.Eq(t, uint64(1), plan.Deployment.JobVersion)
 	must.Eq(t, 5, plan.Deployment.TaskGroups["web"].DesiredTotal)
+}
+
+// The group is scaled from 3 to 5 during a deployment, one of its 3 allocations is lost,
+// and the group is scaled back: an added one has the place of the lost one. The deployment
+// has nothing left to do, so it ends.
+func TestServiceSched_Scale_AddedTakesAPlaceOfTheDeployment(t *testing.T) {
+	ci.Parallel(t)
+	h, job, d := deployedHarness(t, structs.DeploymentStatusRunning, 2)
+	scale := func(count int) {
+		_, err := h.State.ScaleJob(structs.MsgTypeTestSetup, h.NextIndex(), job.Namespace, job.ID, "web", count, 0)
+		must.NoError(t, err)
+	}
+	scale(5)
+	must.NoError(t, h.Process(NewServiceScheduler, scalingEval(t, h, job)))
+
+	allocs, err := h.State.AllocsByJob(nil, job.Namespace, job.ID, false)
+	must.NoError(t, err)
+	must.Len(t, 5, allocs)
+	var updates []*structs.Allocation
+	for _, a := range allocs {
+		a = a.Copy()
+		if a.DeploymentID == d.ID && !a.DeploymentStatus.IsHealthy() {
+			a.ClientStatus, a.DesiredStatus = structs.AllocClientStatusLost, structs.AllocDesiredStatusStop
+		} else {
+			a.ClientStatus = structs.AllocClientStatusRunning
+			a.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true)}
+		}
+		updates = append(updates, a)
+	}
+	must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), updates))
+
+	scale(3)
+	for range 2 {
+		must.NoError(t, h.Process(NewServiceScheduler, scalingEval(t, h, job)))
+	}
+	got, err := h.State.DeploymentByID(nil, d.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.DeploymentStatusSuccessful, got.Status)
 }

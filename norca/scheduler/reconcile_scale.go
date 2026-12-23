@@ -92,6 +92,22 @@ func outsideDeployment(place []allocPlaceResult, first int) []allocPlaceResult {
 	return res
 }
 
+// placesTaken returns how many places of the deployment have allocations that scaling added
+// (added is how many of them the count still has). When one of the deployment is lost and the
+// count goes down again, an added one stays in its place.
+func (a *allocReconciler) placesTaken(untainted allocSet, added int) int {
+	if a.deployment.CreateIndex == 0 {
+		return 0 // it begins with this plan
+	}
+	outside := 0
+	for _, alloc := range untainted {
+		if alloc.DeploymentID == "" && alloc.CreateIndex > a.deployment.CreateIndex {
+			outside++
+		}
+	}
+	return max(0, outside-added)
+}
+
 // placementDeploymentID returns the deployment a placed allocation is part
 // of: none for an allocation that a scale up added to the group after its
 // deployment started.

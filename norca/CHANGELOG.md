@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A deployment ends when an allocation that a scale up added has the place of one that was lost, after the group was scaled up and down again while it ran. Before, it waited for the missing one until its progress deadline.
+
 * scheduler: When a batch allocation finished its work although its node was seen as down, or `max_client_disconnect` was over, the next evaluation of the job stops the replacement. Before, the replacement did the work again.
 
 * scheduler: A batch allocation whose client was disconnected stops when the client is back and its replacement has done the work already. Before, it went on, and the work was done twice.

@@ -1324,7 +1324,8 @@ func (a *allocReconciler) isDeploymentComplete(groupName string, untainted, dest
 		if dstate.PlacedAllocs == 0 && dstate.DesiredCanaries == 0 && len(partOf) == 0 {
 			return true
 		}
-		if dstate.HealthyAllocs < max(dstate.DesiredTotal, dstate.DesiredCanaries) || // Make sure we have enough healthy allocs
+		wanted := dstate.DesiredTotal - a.placesTaken(untainted, dstate.ScaleAdded)
+		if dstate.HealthyAllocs < max(wanted, dstate.DesiredCanaries) || // Make sure we have enough healthy allocs
 			(dstate.DesiredCanaries > 0 && !dstate.Promoted) { // Make sure we are promoted if we have canaries
 			complete = false
 		}
