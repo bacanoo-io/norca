@@ -9,6 +9,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest"
+	"github.com/shoenig/test/must"
 )
 
 // agentJob is a system job that takes 1200 of the 4000 MHz of each node.
@@ -34,6 +35,86 @@ func TestFleet_TrialNodeGoesAgain(t *testing.T) {
 			t.Errorf("%d groups: %d nodes are left", n, left)
 		}
 	}
+}
+
+// TestFleet_TrialForEachNewJob: a batch job with a new name each half hour that does not
+// fit beside the system job. What the first node told of the group counts for the others.
+func TestFleet_TrialForEachNewJob(t *testing.T) {
+	var after []simtest.Event
+	name := func(i int) string { return fmt.Sprintf("run-%d", i) }
+	for i := range 16 {
+		job := fleetJob(name(i), 1, 3000, 500, func(j *simtest.JobSpec) { j.Type = structs.JobTypeBatch })
+		if i > 0 {
+			after = append(after, simtest.Event{Kind: simtest.JobStop, Name: name(i - 1), Job: &simtest.JobSpec{Name: name(i - 1)}})
+		}
+		after = append(append(after, simtest.Event{Kind: simtest.JobRegister, Job: &job}), fleetTicks(60)...)
+	}
+	f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), max: 30, spec: scaleDownSpec()}}, []simtest.JobSpec{agentJob()}, 5, after...)
+	t.Logf("%d nodes made, scales %s", f.made, f.scales())
+	must.LessEq(t, 1, f.made)
+	must.Eq(t, 0, f.scale("a"))
+}
+
+// TestFleet_WhatTheNodeShowed: a node showed that work has no room beside the system job,
+// and is gone. What changes that brings one node to try, and the others when it helps.
+// Nothing else does.
+func TestFleet_WhatTheNodeShowed(t *testing.T) {
+	other := fleetJob("other", 4, 3000, 500, nil)
+	next := func(cpu int) *simtest.JobSpec {
+		job := agentJob()
+		job.Rev, job.Groups[0].Tasks[0].CPU = 1, cpu
+		return &job
+	}
+	setHooks(t, map[string]func(*fleet, *simtest.Sim) error{
+		"leader": newLeader,
+		"template": func(f *fleet, s *simtest.Sim) error {
+			old, err := f.object("a")
+			if err != nil {
+				return err
+			}
+			obj := old.Copy()
+			obj.Spec["node"] = map[string]any{"parameters": map[string]any{"image": "next"}}
+			return s.State.UpsertCustomObject(structs.MsgTypeTestSetup, s.Next(), obj, old.ModifyIndex)
+		},
+	})
+	for _, tc := range []struct {
+		name        string
+		change      []simtest.Event
+		made, scale int
+	}{
+		{"nothing", nil, 1, 0},
+		{"a new leader", []simtest.Event{hook("leader")}, 1, 0},
+		{"another job", []simtest.Event{{Kind: simtest.JobRegister, Job: &other}}, 1, 0},
+		{"another job with a new leader", []simtest.Event{hook("leader"), {Kind: simtest.JobRegister, Job: &other}}, 1, 0},
+		{"a new template", []simtest.Event{hook("template")}, 2, 0},
+		{"a new template with a new leader", []simtest.Event{hook("template"), hook("leader")}, 2, 0},
+		{"the same size of the system job", []simtest.Event{{Kind: simtest.JobRegister, Job: next(1200)}}, 2, 0},
+		{"a smaller system job", []simtest.Event{{Kind: simtest.JobRegister, Job: next(500)}}, 5, 4},
+		{"no system job", []simtest.Event{{Kind: simtest.JobStop, Name: "agent", Job: &simtest.JobSpec{Name: "agent"}}}, 5, 4},
+		{"no system job with a new leader", []simtest.Event{
+			{Kind: simtest.JobStop, Name: "agent", Job: &simtest.JobSpec{Name: "agent"}}, hook("leader"),
+		}, 5, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), max: 30, spec: scaleDownSpec()}},
+				[]simtest.JobSpec{agentJob(), fleetJob("web", 4, 3000, 500, nil)}, 80, append(tc.change, fleetTicks(100)...)...)
+			t.Logf("%d nodes made, scales %s", f.made, f.scales())
+			must.Eq(t, tc.made, f.made)
+			must.Eq(t, tc.scale, f.scale("a"))
+		})
+	}
+}
+
+// TestFleet_JobsShareTheTrial: 5 jobs that do not fit beside the system job come at once.
+// One node tells it for all of them.
+func TestFleet_JobsShareTheTrial(t *testing.T) {
+	jobs := []simtest.JobSpec{agentJob()}
+	for i := range 5 {
+		jobs = append(jobs, fleetJob(fmt.Sprintf("web-%d", i), 1, 3000, 500, nil))
+	}
+	f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), max: 30, spec: scaleDownSpec()}}, jobs, 100)
+	must.Eq(t, 1, f.made)
+	must.Eq(t, 0, f.scale("a"))
 }
 
 // TestFleet_SystemJobAlone: a group with nothing but a system job goes to its minimum of 0.

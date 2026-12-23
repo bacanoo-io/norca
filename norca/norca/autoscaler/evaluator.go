@@ -159,7 +159,10 @@ type runner struct {
 	// work was first seen without any, by node ID. All belong to the demand loop.
 	raisedFor  map[blockedWork]map[string]*raisedRecord
 	raisedRead map[string]bool
-	emptySince map[string]time.Time
+	// templateSince is the template of each node group and when it changed
+	// (nodegroup_system_seen.go).
+	templateSince map[string]templateMark
+	emptySince    map[string]time.Time
 
 	// refused is what is known of the node groups whose nodes nobody makes, by
 	// name (nodegroup_refused.go); it belongs to the demand loop.
@@ -194,16 +197,17 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 		capacity: newCapacityBook(),
 		handles:  map[string]*policyHandle{},
 
-		lastDemand:  map[string]int64{},
-		raisedFor:   map[blockedWork]map[string]*raisedRecord{},
-		raisedRead:  map[string]bool{},
-		emptySince:  map[string]time.Time{},
-		refused:     map[string]*refusal{},
-		downChecks:  map[string]*downCheck{},
-		told:        map[string]string{},
-		badWindows:  map[string]string{},
-		diskUnknown: map[string]bool{},
-		readySeen:   map[string]int64{},
+		lastDemand:    map[string]int64{},
+		raisedFor:     map[blockedWork]map[string]*raisedRecord{},
+		raisedRead:    map[string]bool{},
+		templateSince: map[string]templateMark{},
+		emptySince:    map[string]time.Time{},
+		refused:       map[string]*refusal{},
+		downChecks:    map[string]*downCheck{},
+		told:          map[string]string{},
+		badWindows:    map[string]string{},
+		diskUnknown:   map[string]bool{},
+		readySeen:     map[string]int64{},
 
 		unreadySince: map[string]time.Time{},
 

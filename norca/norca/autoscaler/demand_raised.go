@@ -32,7 +32,8 @@ import (
 //   - the job changes,
 //   - what decides the nodes of the group changes (templateOf): its image, say,
 //   - the scheduler places an allocation of the task group on the group after all,
-//   - the maximum of the group or of its pool is raised.
+//   - the maximum of the group or of its pool is raised,
+//   - the system jobs that left no room for the work are gone, or have a new version.
 //
 // Then, and in each further group that is tried once one was given up, one node is added
 // first, and more when it takes an allocation. So work that fits
@@ -72,14 +73,15 @@ func workOf(u Unplaced) blockedWork {
 
 // raisedFacts are the fields of a raisedRecord that are kept in the status.
 type raisedFacts struct {
-	jobIndex uint64 // the JobModifyIndex of the job
-	index    uint64 // the index of the state when the group was raised or given up
-	want     int64  // the scale the group was raised to
-	limit    int64  // the maximum of the group then, with that of its pool
-	vain     int64  // raises in a row whose nodes took none of the work
-	isStuck  bool   // the group is given up for the work
-	isTrial  bool   // one node at a time, until one of them takes an allocation
-	template string // what decided the nodes then (templateOf)
+	jobIndex  uint64 // the JobModifyIndex of the job
+	index     uint64 // the index of the state when the group was raised or given up
+	want      int64  // the scale the group was raised to
+	limit     int64  // the maximum of the group then, with that of its pool
+	vain      int64  // raises in a row whose nodes took none of the work
+	isStuck   bool   // the group is given up for the work
+	isTrial   bool   // one node at a time, until one of them takes an allocation
+	isKeptOut bool   // of a group given up: the system jobs of its nodes keep the work out
+	template  string // what decided the nodes then (templateOf)
 }
 
 // raisedRecord is what a node group was last raised to for blocked work, and whether
@@ -237,7 +239,7 @@ func (d *demandRun) tried(item *demandItem) *demandGroup {
 			rec.blocked, rec.waiting = d.now, time.Time{}
 		}
 		rec.seen = d.now
-		if d.judge(g, rec, slices.Contains(item.IneligibleGroups, g.name)) {
+		if d.judge(g, rec, item) {
 			waiting = g
 		}
 	}
@@ -253,7 +255,7 @@ func (rec *raisedRecord) wasNoHelp() bool {
 // node when the last ones did not help.
 func (d *demandRun) startAgain(rec *raisedRecord) {
 	rec.isTrial = rec.wasNoHelp()
-	rec.isStuck, rec.vain, rec.index = false, 0, d.index
+	rec.isStuck, rec.isKeptOut, rec.vain, rec.index = false, false, 0, d.index
 	rec.isPlaced, rec.hasJoined, rec.idle = false, false, idleNone
 	rec.waiting, rec.joinedAt, rec.blocked = time.Time{}, time.Time{}, d.now
 }
@@ -270,7 +272,7 @@ func (d *demandRun) stillBlocked(item *demandItem) {
 
 // judge decides whether the group is given up for the work, or tried again, and
 // reports whether the scheduler is still to try the work on the nodes that joined.
-func (d *demandRun) judge(g *demandGroup, rec *raisedRecord, isIneligible bool) bool {
+func (d *demandRun) judge(g *demandGroup, rec *raisedRecord, item *demandItem) bool {
 	if rec.template != g.template {
 		// What the nodes of the earlier template did says nothing of the next ones.
 		if isKnown := rec.template != ""; isKnown {
@@ -278,9 +280,12 @@ func (d *demandRun) judge(g *demandGroup, rec *raisedRecord, isIneligible bool) 
 		}
 		rec.template = g.template
 	}
+	if rec.isKeptOut && !g.isKeptOut(item.Unplaced) {
+		d.startAgain(rec)
+	}
 	if limit := d.limitOf(g); rec.isStuck {
 		if rec.isPlaced || limit > rec.limit {
-			rec.isStuck, rec.isTrial, rec.vain, rec.index = false, true, 0, d.index
+			rec.isStuck, rec.isKeptOut, rec.isTrial, rec.vain, rec.index = false, false, true, 0, d.index
 			rec.limit = max(rec.limit, limit)
 			rec.isPlaced, rec.hasJoined = false, false
 		}
@@ -296,15 +301,15 @@ func (d *demandRun) judge(g *demandGroup, rec *raisedRecord, isIneligible bool) 
 	isRefused := rec.idle == idleLongTime || rec.idle == idleUnsound && !rec.isPlaced
 	isVain := rec.hasJoined && !rec.isPlaced && rec.idle == idleNone && g.pending == 0 && rec.vain >= maxVain-1
 	switch {
-	case isIneligible:
+	case slices.Contains(item.IneligibleGroups, g.name):
 		// The scheduler says it itself: the nodes that joined are of a kind that
 		// cannot take the work.
 		if rec.hasJoined {
-			d.giveUp(rec)
+			d.giveUp(g, rec, item)
 		}
 		return false
 	case isVain, isRefused && d.now.Sub(rec.blocked) >= stuckAfter:
-		d.giveUp(rec)
+		d.giveUp(g, rec, item)
 		return false
 	case !isRefused && rec.idle != idleNew:
 		rec.waiting = time.Time{}
@@ -319,8 +324,8 @@ func (d *demandRun) judge(g *demandGroup, rec *raisedRecord, isIneligible bool) 
 
 // giveUp notes that the nodes of the group do not help the work. From now on only
 // what is placed later counts.
-func (d *demandRun) giveUp(rec *raisedRecord) {
-	rec.isStuck, rec.index = true, d.index
+func (d *demandRun) giveUp(g *demandGroup, rec *raisedRecord, item *demandItem) {
+	rec.isStuck, rec.isKeptOut, rec.index = true, g.isKeptOut(item.Unplaced), d.index
 }
 
 // judgeUnknown is judge for a group whose nodes the servers do not know: the work is
@@ -353,7 +358,8 @@ func (d *demandRun) givenUp(g *demandGroup, item *demandItem) string {
 // any number, and one at a time while it is a trial.
 func (d *demandRun) mayOpen(g *demandGroup, item *demandItem) int {
 	byGroup := d.r.raisedFor[workOf(item.Unplaced)]
-	isTrial := g.needsBareNode(item.Unplaced)
+	isBare := g.needsBareNode(item.Unplaced)
+	isTrial := isBare
 	if rec := byGroup[g.name]; rec != nil {
 		isTrial = isTrial || rec.isTrial
 	} else {
@@ -364,8 +370,8 @@ func (d *demandRun) mayOpen(g *demandGroup, item *demandItem) int {
 	switch {
 	case !isTrial:
 		return -1
-	case g.pending > 0:
-		return 0
+	case g.pending > 0, isBare && len(g.openedFor) > 0:
+		return 0 // that node tells
 	case byGroup[g.name] != nil && !byGroup[g.name].hasJoined && countReady(g.members) > g.spec:
 		// An earlier node is on its way out. With a higher scale it would stay, and no
 		// new one would join.
@@ -433,24 +439,32 @@ func (d *demandRun) forgetWork() {
 	}
 }
 
-// writeRaised writes the records of the groups that changed to their status.
-func (d *demandRun) writeRaised() {
+// writeKept writes what is kept in the status of the groups where it changed: the
+// records of the blocked work, and the system jobs that ran on the nodes.
+func (d *demandRun) writeKept() {
 	for _, g := range d.groups {
-		doc := raisedForDoc(d.r.raisedIn(g.name))
 		obj, err := d.r.groupObject(g)
 		if err != nil || obj == nil {
 			continue
 		}
+		fields := map[string]any{}
+		doc := raisedForDoc(d.r.raisedIn(g.name))
 		have, _ := obj.Status[raisedForKey].([]any)
-		if maps.Equal(parseRaisedFor(have), parseRaisedFor(doc)) {
+		if !maps.Equal(parseRaisedFor(have), parseRaisedFor(doc)) {
+			fields[raisedForKey] = nil
+			if len(doc) > 0 {
+				fields[raisedForKey] = doc
+			}
+		}
+		value := systemJobsDoc(g.seen)
+		if seen, isWritten := parseSystemJobs(obj.Status[systemJobsKey]); isWritten != (value != nil) || isWritten && !seen.isEqual(g.seen) {
+			fields[systemJobsKey] = value
+		}
+		if len(fields) == 0 {
 			continue
 		}
-		var value any
-		if len(doc) > 0 {
-			value = doc
-		}
-		if err := d.r.writeGroupStatus(obj, map[string]any{raisedForKey: value}); err != nil {
-			d.r.logger.Warn("failed to write the work a node group was raised for", "node_group", g.name, "error", err)
+		if err := d.r.writeGroupStatus(obj, fields); err != nil {
+			d.r.logger.Warn("failed to write what is known of the nodes of a node group", "node_group", g.name, "error", err)
 		}
 	}
 }
@@ -486,6 +500,9 @@ func raisedForDoc(records map[blockedWork]*raisedRecord) []any {
 		if rec.isStuck {
 			doc["stuck"] = true
 		}
+		if rec.isKeptOut {
+			doc["keptOut"] = true
+		}
 		out = append(out, doc)
 	}
 	return out
@@ -507,6 +524,7 @@ func parseRaisedFor(list []any) map[blockedWork]raisedFacts {
 		}
 		facts.isTrial, _ = doc["trial"].(bool)
 		facts.isStuck, _ = doc["stuck"].(bool)
+		facts.isKeptOut, _ = doc["keptOut"].(bool)
 		out[work] = facts
 	}
 	return out

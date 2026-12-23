@@ -226,7 +226,7 @@ func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, given
 			rejected = append(rejected, g.name+": the size of a node is unknown (CapacityUnknown)")
 			continue
 		}
-		if len(g.members) > 0 && haveCommon(item.Exclusive, g.systemExclusive) {
+		if haveCommon(item.Exclusive, g.shownExclusive) {
 			rejected = append(rejected, g.name+": a system job has the static port of the work on each node")
 			continue
 		}
@@ -238,15 +238,11 @@ func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, given
 			rejected = append(rejected, g.name+": the work reserves cores, and the MHz of a core of its nodes is not known")
 			continue
 		}
-		room, beside := g.room, g.besideSystem()
-		if len(g.members) == 0 {
-			room, beside = g.size, "" // needsBareNode
-		}
-		if !g.sized(restricted).fits(room) {
+		if room := g.shownRoom; !g.sized(restricted).fits(room) {
 			rejected = append(rejected, g.name+": allocation too large for a node")
 			blocked["toolarge/"+g.name+"/"+item.Namespace+"/"+item.Job+"/"+item.Group] = fmt.Sprintf(
 				"an allocation of %.0f MHz, %.0f MB memory, %.0f MB disk does not fit an empty node of %s (%.0f MHz, %.0f MB, %s%s)",
-				item.CPU, item.Memory, item.Disk, g.name, room.CPU, room.Memory, room.diskText(), beside)
+				item.CPU, item.Memory, item.Disk, g.name, room.CPU, room.Memory, room.diskText(), g.besideSystem())
 			continue
 		}
 		candidates = append(candidates, g)

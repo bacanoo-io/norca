@@ -4,10 +4,12 @@
 package norca
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
@@ -203,4 +205,82 @@ func TestNodeScalingKinds_OperatorStatus(t *testing.T) {
 	}))
 	must.Error(t, write(map[string]any{"join": map[string]any{"failures": -1}}))
 	must.Error(t, write(map[string]any{"lastRequest": -1}))
+}
+
+// TestNodeScalingKinds_SystemJobs: a snapshot of an older server has the kind without
+// status.systemJobs, and a group without it. The leader brings the kind up to date, the
+// group stays as it is, and what the autoscaler writes then passes the schema and is in the
+// next snapshot.
+func TestNodeScalingKinds_SystemJobs(t *testing.T) {
+	ci.Parallel(t)
+
+	older := builtinNodeScalingKinds()[0].Copy()
+	must.Eq(t, structs.NodeGroupKind, older.Kind)
+	from := strings.Index(older.Schema, `"systemJobs"`)
+	to := strings.Index(older.Schema, `"lastRequest"`)
+	must.True(t, 0 < from && from < to)
+	older.Schema = older.Schema[:from] + older.Schema[to:]
+	fsm := testFSM(t)
+	must.NoError(t, fsm.State().UpsertObjectKind(structs.MsgTypeTestSetup, 10, older))
+	group := nodeGroupObject("workers-dc-a", validNodeGroupSpec())
+	group.ID, group.Generation = uuid.Generate(), 1
+	group.Status = map[string]any{"replicas": float64(1), "raisedFor": []any{
+		map[string]any{"namespace": "default", "job": "web", "group": "g", "stuck": true},
+	}}
+	must.NoError(t, fsm.State().UpsertCustomObject(structs.MsgTypeTestSetup, 11, group, 0))
+	restored := testSnapshotRestore(t, fsm).State()
+	oldKind, err := restored.ObjectKindByName(nil, older.Group, older.Kind)
+	must.NoError(t, err)
+	oldGroup, err := restored.CustomObjectByName(nil, group.Group, group.Kind, "", group.Name)
+	must.NoError(t, err)
+	must.Eq(t, group.Status, oldGroup.Status)
+
+	s, cleanup := TestServer(t, nil)
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	schemaOf := func() string {
+		kind, err := s.State().ObjectKindByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind)
+		must.NoError(t, err)
+		if kind == nil {
+			return ""
+		}
+		return kind.Schema
+	}
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return schemaOf() == nodeGroupKindSchema }),
+		wait.Timeout(10*time.Second), wait.Gap(50*time.Millisecond)))
+	apply := func(msg structs.MessageType, req any) {
+		t.Helper()
+		_, _, err := s.raftApply(msg|structs.IgnoreUnknownTypeFlag, req)
+		must.NoError(t, err)
+	}
+	apply(structs.ObjectKindUpsertRequestType, &structs.ObjectKindUpsertRequest{ObjectKind: oldKind})
+	s.objects.forget(oldKind.KindRef())
+	apply(structs.CustomObjectUpsertRequestType, &structs.CustomObjectUpsertStateRequest{Object: oldGroup})
+	must.Eq(t, older.Schema, schemaOf())
+	must.NoError(t, s.registerKinds(builtinNodeScalingKinds()))
+	must.Eq(t, nodeGroupKindSchema, schemaOf())
+
+	stored, err := s.State().CustomObjectByName(nil, group.Group, group.Kind, "", group.Name)
+	must.NoError(t, err)
+	must.Eq(t, group.Status, stored.Status)
+	c := &objectClient{t: t, codec: rpcClient(t, s)}
+	write := func(systemJobs any) error {
+		status := structs.CopyObjectMap(stored.Status)
+		status["systemJobs"] = systemJobs
+		req := &structs.CustomObjectStatusRequest{
+			Group: group.Group, Kind: group.Kind, Name: group.Name,
+			Status: status, WriteRequest: structs.WriteRequest{Region: "global"},
+		}
+		var resp structs.CustomObjectWriteResponse
+		return msgpackrpc.CallWithCodec(c.codec, "CustomObject.UpdateStatus", req, &resp)
+	}
+	must.Error(t, write("agent"))
+	seen := map[string]any{"template": "a1b2c3d4e5f6", "index": float64(12), "jobs": []any{
+		map[string]any{"namespace": "default", "job": "agent", "group": "g", "jobModifyIndex": float64(5)},
+	}}
+	must.NoError(t, write(seen))
+	after, err := testSnapshotRestore(t, s.fsm).State().CustomObjectByName(nil, group.Group, group.Kind, "", group.Name)
+	must.NoError(t, err)
+	must.Eq(t, any(seen), after.Status["systemJobs"])
+	must.Eq(t, group.Status["raisedFor"], after.Status["raisedFor"])
 }

@@ -197,8 +197,15 @@ type demandGroup struct {
 	// their task groups (nodegroup_system.go).
 	room   NodeSize
 	system []*structs.TaskGroup
-	// systemExclusive is what they take that a node has once only.
+	// systemExclusive is what they take that a node has once only. shownRoom and
+	// shownExclusive are the same for those alone that a node of the group showed, if
+	// there is one of these (isSystemShown): the nodes it has, or what is known of the
+	// last ones, in seen (nodegroup_system_seen.go).
 	systemExclusive []string
+	shownRoom       NodeSize
+	shownExclusive  []string
+	isSystemShown   bool
+	seen            systemSeen
 	// coreMHz is the MHz of one core of the group's nodes, for the work
 	// that reserves cores; 0 when it is not known.
 	coreMHz float64
@@ -467,6 +474,9 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		}
 		if g.headNodes > 0 || g.headPercent > 0 || r.cfg.NodeScaling.pool(g.pool).ReserveDatacenterLoss {
 			g.freeNodes, g.free, g.freeKnown = r.freeCapacity(p, now)
+		}
+		if err := r.seeSystemWork(g, status, system, store); err != nil {
+			return nil, err
 		}
 		g.takeSystemWork(system)
 		g.startPacking()
@@ -759,7 +769,7 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 	d.apply(ctx, blocked)
 	d.withdraw()
 	d.forgetWork()
-	d.writeRaised()
+	d.writeKept()
 	d.scaleDown()
 	return nil
 }
