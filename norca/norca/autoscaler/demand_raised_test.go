@@ -185,7 +185,7 @@ func TestRaised_NewLeader(t *testing.T) {
 	c.h.newRunner()
 	must.Eq(t, int64(3), c.looks(20))
 
-	c.setSpec("max", 30)
+	c.setSpec("workers-a", "max", 30)
 	must.Eq(t, int64(4), c.looks(1))
 }
 
@@ -218,9 +218,9 @@ func TestRaised_KeptWhileUnverifiable(t *testing.T) {
 	}
 }
 
-func (c *raisedCluster) setSpec(field string, value float64) {
+func (c *raisedCluster) setSpec(name, field string, value float64) {
 	c.t.Helper()
-	obj, err := c.h.store.CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", "workers-a")
+	obj, err := c.h.store.CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", name)
 	must.NoError(c.t, err)
 	next := obj.Copy()
 	next.Spec[field] = value

@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package autoscaler
+
+import (
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// Nodes that a group asked for and that nobody makes: its operator has not looked at
+// the scale yet, or the provider refuses the machines (a quota, no capacity in the
+// zone). status.joining does not count them, as there is no machine. They are on their
+// way all the same: the scale asks for them, and they come when the provider has
+// machines again. So they count as pending, or each look would ask for the same nodes
+// once more and the scale would climb to its maximum.
+//
+// A group that has been refused for refusedAfter gets blocked work only when no other
+// group can take it. What it still asks for and nothing needs any more, because another
+// group took the work or its job is gone, is taken back, so that the provider does not
+// make it once it can. Only what the autoscaler asked for itself is taken back, never
+// the scale that a person set.
+
+const (
+	// refusedAfter is how long nodes must be missing before the group counts as
+	// refused: an error of the provider can be gone at the next try.
+	refusedAfter = 2 * time.Minute
+
+	// refusedKept is how long the group counts as refused after the last sign of it.
+	// Without its ask there is no sign, and with two refused groups the work would
+	// go back and forth between them.
+	refusedKept = 10 * time.Minute
+
+	checkRefused = "refused"
+)
+
+// The reasons of a Provisioned condition that is False though the machines were not
+// refused: they are there, or none can be asked for (unableReason).
+const (
+	reasonNotListed   = "NotListed"
+	reasonJoinFailing = "JoinFailing"
+)
+
+// refusal is what is known of the nodes of a group that nobody makes.
+type refusal struct {
+	since, last time.Time // the first and the last look that found nodes missing
+	ready       int64     // the ready nodes at the last one
+	reason      string
+	isLasting   bool // it lasted refusedAfter
+}
+
+// missingReason says why nodes of the scale may have no machine; "" when nothing says
+// so and status.joining is all there is on the way.
+func missingReason(obj *structs.CustomObject) string {
+	if v, ok := obj.Status["observedGeneration"]; ok && uint64(asInt(v)) < obj.Generation {
+		return "its operator has not handled its scale"
+	}
+	switch st, reason, msg := groupCondition(obj.Status, condProvisioned); {
+	case st != "False":
+		return ""
+	case reason == reasonNotListed, reason == reasonJoinFailing, reason == reasonNoBootstrap:
+		return ""
+	default:
+		return describeCondition("its provider makes no nodes", reason, msg)
+	}
+}
+
+// readMissing counts the nodes of the group that nobody makes as pending, and notes
+// whether the group is refused.
+func (r *runner) readMissing(g *demandGroup, obj *structs.CustomObject, now time.Time) {
+	reason := missingReason(obj)
+	if missing := g.spec - g.ready; reason != "" && missing > g.joining {
+		g.pending = missing
+	} else {
+		reason = ""
+	}
+
+	ref := r.refused[g.name]
+	switch {
+	case reason != "" && ref == nil:
+		ref = &refusal{since: now}
+		r.refused[g.name] = ref
+		fallthrough
+	case reason != "":
+		ref.last, ref.ready, ref.reason = now, g.ready, reason
+		ref.isLasting = ref.isLasting || now.Sub(ref.since) >= refusedAfter
+	case ref == nil:
+		return
+	case !ref.isLasting, g.joining > 0, g.ready > ref.ready, now.Sub(ref.last) >= refusedKept:
+		delete(r.refused, g.name)
+		return
+	}
+	if ref.isLasting {
+		g.refused = ref.reason
+	}
+}
+
+// withoutRefused leaves the refused groups out when another one can take the work.
+func (d *demandRun) withoutRefused(item *demandItem, groups []*demandGroup, blocked map[string]string) []*demandGroup {
+	var others []*demandGroup
+	canTake := false
+	for _, g := range groups {
+		if g.refused != "" {
+			continue
+		}
+		others = append(others, g)
+		canTake = canTake || g.projected < g.max || g.fitIndex(item.Unplaced) >= 0
+	}
+	if !canTake || len(others) == len(groups) {
+		return groups
+	}
+	for _, g := range groups {
+		if g.refused != "" {
+			blocked["unhealthy/"+g.name] = g.refused
+		}
+	}
+	return others
+}
+
+// waitsFor says that the work of a refused group waits for its nodes; "" when it does
+// not.
+func (g *demandGroup) waitsFor() string {
+	missing := g.spec - g.ready - g.joining
+	if g.refused == "" || missing <= 0 || len(g.bucket) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("the node group %s waits for %d nodes: %s", g.name, missing, g.refused)
+}
+
+// withdraw takes back what the refused groups ask for and nothing needs any more.
+func (d *demandRun) withdraw() {
+	for _, g := range d.groups {
+		if g.refused == "" || g.raised || g.decision == nil || asInt(g.decision["replicas"]) != g.spec {
+			continue
+		}
+		made := g.ready + g.joining
+		unused := min(g.pendingFree(), g.spec-made)
+		if g.keepsAhead() {
+			if !g.freeKnown {
+				continue
+			}
+			spare := g.free + float64(g.pendingFree()) - g.aheadWanted(g.freeNodes)
+			unused = min(unused, int64(math.Floor(spare)))
+		}
+		desired := max(g.spec-unused, made, g.min, decisionBase(g))
+		if unused <= 0 || desired >= g.spec {
+			continue
+		}
+		reason := fmt.Sprintf("%d nodes that were asked for and not made are not needed any more: %s [%d ready, spec %d]",
+			g.spec-desired, g.refused, g.ready, g.spec)
+		held, err := d.r.scaleGroup(g, desired, sdk.ScaleDirectionDown, reason, checkRefused)
+		if err != nil {
+			d.r.logger.Warn("failed to take back the scale of a node group", "node_group", g.name, "error", err)
+			continue
+		}
+		if held == "" {
+			d.r.recordDecision(g, desired, checkRefused, reason)
+		}
+	}
+}

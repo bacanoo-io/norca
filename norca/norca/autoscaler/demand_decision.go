@@ -85,7 +85,7 @@ func decisionDoc(now time.Time, g *demandGroup, previous, replicas int64, check,
 }
 
 // recordDecision writes status.decision after the scale of the group was
-// raised to replicas. It writes nothing when the scale was not changed (a dry
+// changed to replicas. It writes nothing when the scale was not changed (a dry
 // run, the rate limit, the oscillation guard) or the decision is already
 // there. status.raisedFor goes with it, in one write.
 func (r *runner) recordDecision(g *demandGroup, replicas int64, check, reason string) {
@@ -100,6 +100,9 @@ func (r *runner) recordDecision(g *demandGroup, replicas int64, check, reason st
 		return
 	}
 	doc := decisionDoc(r.now(), g, g.spec, replicas, check, reason)
+	if base := decisionBase(g); base != g.spec {
+		doc["base"] = float64(base)
+	}
 	fields := map[string]any{decisionKey: doc}
 	if raised := raisedForDoc(r.raisedIn(g.name)); len(raised) > 0 {
 		fields[raisedForKey] = raised
@@ -107,6 +110,19 @@ func (r *runner) recordDecision(g *demandGroup, replicas int64, check, reason st
 	if err := r.writeGroupStatus(obj, fields); err != nil {
 		r.logger.Warn("failed to write the decision of a node group", "node_group", g.name, "error", err)
 	}
+}
+
+// decisionBase returns the scale the group had before the autoscaler raised it, over
+// all its raises whose nodes are not all there yet: status.decision.base, or previous
+// when it was raised once.
+func decisionBase(g *demandGroup) int64 {
+	if g.decision == nil || asInt(g.decision["replicas"]) != g.spec {
+		return g.spec
+	}
+	if base, ok := g.decision["base"]; ok {
+		return asInt(base)
+	}
+	return asInt(g.decision["previous"])
 }
 
 // settleDecision removes status.decision when what it asked for is done: the

@@ -82,7 +82,7 @@ func TestDegradedReason(t *testing.T) {
 
 	base := time.Unix(1_700_000_000, 0)
 	group := func(spec, ready, pending int64) *demandGroup {
-		return &demandGroup{name: "workers-b", spec: spec, ready: ready, pending: pending}
+		return &demandGroup{name: "workers-b", spec: spec, ready: ready, pending: pending, joining: pending}
 	}
 
 	t.Run("a group with its nodes is not degraded", func(t *testing.T) {

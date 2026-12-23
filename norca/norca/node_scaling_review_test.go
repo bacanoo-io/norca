@@ -427,7 +427,6 @@ func TestFleet_NoMachines(t *testing.T) {
 		{"the operator is down", fleetGroup{silent: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			skipSR9(t, "SR9-002")
 			g := tc.group
 			g.name, g.node, g.start, g.max = "a", fleetNode("dc1"), 1, 20
 			f := runFleet(t, 1, nil, []*fleetGroup{&g}, []simtest.JobSpec{fleetJob("web", 2, 3000, 500, nil)}, 30)

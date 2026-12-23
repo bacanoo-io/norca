@@ -105,7 +105,7 @@ func (p NodePoolScaling) counted(g *demandGroup) int64 {
 	if isHealthy || p.MaxNodesCounts == MaxNodesCountsSpec {
 		return g.spec
 	}
-	return min(g.spec, g.ready+g.pending)
+	return min(g.spec, g.ready+g.joining)
 }
 
 func validExpander(s string) bool {
@@ -152,6 +152,7 @@ type demandGroup struct {
 	spec     int64 // spec.replicas
 	ready    int64
 	pending  int64  // asked for and not joined yet
+	joining  int64  // of those, the ones that have a machine
 	min, max int64  // with the active windows of spec.schedule
 	windows  string // the active windows that changed min or max
 	priority int64
@@ -167,6 +168,9 @@ type demandGroup struct {
 	// group.
 	unable   string
 	degraded string
+	// refused says why nobody makes the nodes the group asks for
+	// (nodegroup_refused.go).
+	refused string
 	// isShort says that fewer than half of the nodes the group should have
 	// are ready at this look, for however short a time: degraded is the
 	// same after unreadyAfter. It is true as soon as the servers have the
@@ -392,6 +396,8 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		} else {
 			g.pending = max(g.spec-g.ready, 0)
 		}
+		g.joining = g.pending
+		r.readMissing(g, obj, now)
 		g.unable = unableReason(status)
 		g.degraded = degradedReason(g, r.unreadySince, now)
 		_, g.isShort = r.unreadySince[g.name]
@@ -399,7 +405,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		// operator reports fewer of them, and the work of those nodes is
 		// already on its way to the others.
 		if marked := nodes.marked[g.name]; len(marked) > 0 {
-			g.isShort = g.isShort || countReady(marked)*2 < g.spec-g.pending
+			g.isShort = g.isShort || countReady(marked)*2 < g.spec-g.joining
 			g.coreMHz = coreMHz(marked)
 		}
 
@@ -734,12 +740,13 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 		// healthy group can.
 		if healthy := healthyGroups(candidates); len(healthy) > 0 && len(healthy) < len(candidates) {
 			for _, g := range candidates {
-				if g.degraded != "" {
+				if g.degraded != "" && g.refused == "" {
 					blocked["unhealthy/"+g.name] = g.degraded
 				}
 			}
 			candidates = healthy
 		}
+		candidates = d.withoutRefused(item, candidates, blocked)
 		if len(candidates) == 0 && len(givenUp) > 0 {
 			reason := strings.Join(append(givenUp, rejected...), "; ")
 			blocked["stuck/"+item.Namespace+"/"+item.Job+"/"+item.Group] = reason
@@ -835,6 +842,7 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 	}
 
 	d.apply(ctx, blocked)
+	d.withdraw()
 	d.forgetWork()
 	d.writeRaised()
 	d.scaleDown()
@@ -910,6 +918,9 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 			for _, u := range g.bucket {
 				d.noHelp(u, fmt.Sprintf("the node group %s or its pool is at its maximum", g.name))
 			}
+		}
+		if reason := g.waitsFor(); reason != "" {
+			blocked["refused/"+g.name] = reason
 		}
 		if add <= 0 {
 			continue
@@ -1009,9 +1020,7 @@ func (d *demandRun) event(id, reason string) (string, *structs.ScalingDecisionEv
 		if len(parts) == 2 {
 			ev.Group = parts[0]
 		}
-	case "limit":
-		ev.Group = rest
-	case "balance":
+	case "limit", "balance", "refused":
 		ev.Group = rest
 	case "unhealthy":
 		ev.Group = rest
@@ -1020,11 +1029,12 @@ func (d *demandRun) event(id, reason string) (string, *structs.ScalingDecisionEv
 	return typ, ev
 }
 
-// healthyGroups returns the groups whose nodes are not missing.
+// healthyGroups returns the groups whose nodes are not missing. Whether another group
+// takes the work of a refused one is up to withoutRefused.
 func healthyGroups(groups []*demandGroup) []*demandGroup {
 	healthy := make([]*demandGroup, 0, len(groups))
 	for _, g := range groups {
-		if g.degraded == "" {
+		if g.degraded == "" || g.refused != "" {
 			healthy = append(healthy, g)
 		}
 	}

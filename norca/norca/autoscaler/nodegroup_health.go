@@ -81,7 +81,7 @@ func describeCondition(what, reason, message string) string {
 // since is when the group was first seen so, by group name; it is kept
 // between the looks of the demand loop.
 func degradedReason(g *demandGroup, since map[string]time.Time, now time.Time) string {
-	expected := g.spec - g.pending
+	expected := g.spec - g.joining
 	if expected <= 0 || g.ready*2 >= expected {
 		delete(since, g.name)
 		return ""
