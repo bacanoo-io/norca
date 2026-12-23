@@ -10,5 +10,9 @@
   {"name": "an empty list", "nodes": [{"name": "a"}, {"name": "b"}], "list": [], "chosen": ""},
   {"name": "a list for another scale does not count", "nodes": [{"name": "a"}, {"name": "b"}, {"name": "c"}], "list": ["b"], "off": 1, "chosen": "a"},
   {"name": "a list of nine minutes counts", "nodes": [{"name": "a"}, {"name": "b"}], "list": ["b"], "minutes": 9, "chosen": "b"},
-  {"name": "a list of eleven minutes does not", "nodes": [{"name": "a"}, {"name": "b"}], "list": ["b"], "minutes": 11, "chosen": "a"}
+  {"name": "a list of eleven minutes does not", "nodes": [{"name": "a"}, {"name": "b"}], "list": ["b"], "minutes": 11, "chosen": "a"},
+  {"name": "a node whose work has no other place stays", "nodes": [{"name": "a", "allocs": 1, "stuck": true}, {"name": "b", "allocs": 2}, {"name": "c", "allocs": 3}], "chosen": "b"},
+  {"name": "a node of the list whose place was lost stays", "nodes": [{"name": "a", "allocs": 1, "stuck": true}, {"name": "b", "allocs": 2}, {"name": "c", "allocs": 1}], "list": ["a", "b"], "chosen": "b"},
+  {"name": "an old list does not free the work of a node", "nodes": [{"name": "a", "allocs": 1, "stuck": true}, {"name": "b", "allocs": 2}], "list": ["a"], "minutes": 11, "chosen": "b"},
+  {"name": "no node has another place for its work", "nodes": [{"name": "a", "allocs": 1, "stuck": true}, {"name": "b", "allocs": 2, "stuck": true}], "chosen": ""}
 ]

@@ -20,6 +20,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
+	"github.com/bacanoo-io/norca/norca/norca/drainplan"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -78,7 +79,8 @@ type fleetGroup struct {
 	noDisk bool
 	// broken says that the driver of the jobs is unhealthy on every node.
 	broken bool
-	// oldOperator says that the operator does not know status.scaleDownNodes.
+	// oldOperator says that the operator does not know status.scaleDownNodes, and
+	// does not ask the servers whether the work of a node has another place.
 	oldOperator bool
 }
 
@@ -403,19 +405,36 @@ func (f *fleet) chooseNode(g *fleetGroup, want int, busy map[string]int) (string
 	if g.oldOperator {
 		status = nil
 	}
+	snap, err := f.sim.State.Snapshot()
+	if err != nil {
+		return "", err
+	}
+	servers := drainplan.New(log.NewNullLogger(), snap)
 	var nodes []leavingNode
 	names := map[string]string{}
 	for _, name := range f.nodes[g.name] {
 		n := f.sim.Node(name)
 		names[n.ID] = name
 		mayGo := n.Status == structs.NodeStatusReady && n.Meta["norca.scale.protect"] != "true"
+		if mayGo && !g.oldOperator {
+			// The operator asks the servers (Node.DrainPlan).
+			allocs, err := servers.Allocs(n.ID)
+			if err != nil {
+				return "", err
+			}
+			stuck, _, err := servers.Check(n.ID, allocs, drainplan.Limits{Stuck: 1})
+			if err != nil {
+				return "", err
+			}
+			mayGo = len(stuck) == 0
+		}
 		nodes = append(nodes, leavingNode{id: n.ID, allocs: busy[n.ID], created: n.CreateIndex, mayGo: mayGo})
 	}
 	return names[chosenNode(nodes, status, want, time.Now())], nil
 }
 
 // leavingNode is a node as the operator sees it when it takes one out. mayGo is false for
-// a node that is down or protected, or whose work it finds no other node for.
+// a node that is down or protected, or whose work has no other place.
 type leavingNode struct {
 	id      string
 	allocs  int

@@ -1,0 +1,245 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+// Package drainplan says which work of a node would find no other place when the node
+// is drained. The autoscaler asks it before it lowers a node group, and the servers
+// answer Node.DrainPlan with it, so that both follow one rule.
+//
+// The scheduler is asked for a place for each allocation, one after the other, on the
+// other nodes of the region (scheduler.PlacementSim). A place that only preemption would
+// make does not count. A drain stops the allocations also without a place, so this is
+// the only way to know before.
+package drainplan
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/norca/state"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
+	"github.com/hashicorp/go-hclog"
+)
+
+// deadlineNodes is after how many nodes the time is looked at.
+const deadlineNodes = 128
+
+// Planner looks for the places on one snapshot of the state.
+type Planner struct {
+	logger hclog.Logger
+	snap   *state.StateSnapshot
+	nodes  []*structs.Node // the ready nodes of the region once they were read
+}
+
+// New returns a planner on the snapshot.
+func New(logger hclog.Logger, snap *state.StateSnapshot) *Planner {
+	return &Planner{logger: logger, snap: snap}
+}
+
+// Stuck is an allocation without another place.
+type Stuck struct {
+	Alloc *structs.Allocation
+	// Kind is one of the structs.DrainPlan constants.
+	Kind string
+	// Reason is what most of the nodes that could take the job refuse it for, and
+	// Nodes how many do. They are empty when there is no such node.
+	Reason string
+	Nodes  int
+}
+
+// Limits bound a check. The zero value has none.
+type Limits struct {
+	// Stuck ends the check after so many allocations without a place.
+	Stuck int
+	// Deadline ends the check at that time.
+	Deadline time.Time
+}
+
+func (l Limits) isOver() bool { return !l.Deadline.IsZero() && !time.Now().Before(l.Deadline) }
+
+// Allocs returns the allocations that a drain of the node has to find a place for:
+// those that run, without the ones of system and sysbatch jobs.
+func (p *Planner) Allocs(nodeID string) ([]*structs.Allocation, error) {
+	allocs, err := p.snap.AllocsByNode(nil, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	var out []*structs.Allocation
+	for _, alloc := range allocs {
+		if !alloc.TerminalStatus() && !runsOnEveryNode(alloc) {
+			out = append(out, alloc)
+		}
+	}
+	return out, nil
+}
+
+func runsOnEveryNode(alloc *structs.Allocation) bool {
+	return alloc.Job != nil && (alloc.Job.Type == structs.JobTypeSystem || alloc.Job.Type == structs.JobTypeSysBatch)
+}
+
+// Check returns those of the allocations of the node that have no other place, and how
+// many were not looked at because a limit was reached.
+func (p *Planner) Check(nodeID string, allocs []*structs.Allocation, limits Limits) ([]Stuck, int, error) {
+	if len(allocs) == 0 {
+		return nil, 0, nil
+	}
+	nodes, err := p.readNodes()
+	if err != nil {
+		return nil, 0, err
+	}
+	sim := scheduler.NewPlacementSim(p.logger, p.snap)
+
+	// The largest first, as in the packing: the small ones fit in what is left.
+	allocs = slices.Clone(allocs)
+	slices.SortStableFunc(allocs, func(a, b *structs.Allocation) int {
+		return cmp.Compare(allocSize(b), allocSize(a))
+	})
+	var stuck []Stuck
+	refused := map[groupKey]Stuck{}
+	for i, alloc := range allocs {
+		if limits.Stuck > 0 && len(stuck) == limits.Stuck || limits.isOver() {
+			return stuck, len(allocs) - i, nil
+		}
+		key, isAlike := keyOf(alloc)
+		if s, ok := refused[key]; ok && isAlike {
+			s.Alloc = alloc
+			stuck = append(stuck, s)
+			continue
+		}
+		check, err := sim.Drained(alloc)
+		switch {
+		case errors.Is(err, scheduler.ErrNoPlacement):
+			continue
+		case errors.Is(err, scheduler.ErrNotCurrentVersion):
+			stuck = append(stuck, Stuck{Alloc: alloc, Kind: structs.DrainPlanVersionHeld})
+			continue
+		case err != nil:
+			return nil, 0, fmt.Errorf("checking allocation %s: %w", alloc.ID, err)
+		}
+		refusals, isPlaced := map[string]int{}, false
+		for n, node := range nodes {
+			if n%deadlineNodes == deadlineNodes-1 && limits.isOver() {
+				return stuck, len(allocs) - i, nil
+			}
+			if node.ID == nodeID || !check.Available(node) {
+				continue
+			}
+			place := check.On(node)
+			if place.Feasible {
+				sim.Place(check, place)
+				isPlaced = true
+				break
+			}
+			refusals[place.Reason]++
+		}
+		if !isPlaced {
+			s := Stuck{Alloc: alloc, Kind: structs.DrainPlanNoPlace}
+			s.Reason, s.Nodes = mostOf(refusals)
+			stuck = append(stuck, s)
+			if isAlike {
+				refused[key] = s
+			}
+		}
+	}
+	return stuck, 0, nil
+}
+
+// groupKey is what the place of an allocation depends on: when one finds none, the next
+// one of the same key finds none either, as the simulation only fills the nodes.
+type groupKey struct {
+	namespace, job, group string
+	version               uint64
+}
+
+// keyOf returns the key of the allocation, and false for one whose place depends on
+// more: a volume of its own, or the hint of a move.
+func keyOf(alloc *structs.Allocation) (groupKey, bool) {
+	if alloc.Job == nil || alloc.DesiredTransition.MigrateNode != nil || alloc.DesiredTransition.MigrateDatacenter != nil ||
+		alloc.DeploymentStatus.IsCanary() {
+		return groupKey{}, false
+	}
+	key := groupKey{alloc.Namespace, alloc.JobID, alloc.TaskGroup, alloc.Job.Version}
+	tg := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
+	if tg == nil {
+		return key, false
+	}
+	for _, volume := range tg.Volumes {
+		if volume.PerAlloc {
+			return key, false
+		}
+	}
+	return key, true
+}
+
+// mostOf returns the reason that most nodes have, the first by name among equals.
+func mostOf(refusals map[string]int) (string, int) {
+	most := ""
+	for reason, n := range refusals {
+		if most == "" || n > refusals[most] || n == refusals[most] && reason < most {
+			most = reason
+		}
+	}
+	return most, refusals[most]
+}
+
+// readNodes returns the ready nodes, those with the most free CPU and memory first:
+// that finds a place soon.
+func (p *Planner) readNodes() ([]*structs.Node, error) {
+	if p.nodes != nil {
+		return p.nodes, nil
+	}
+	iter, err := p.snap.Nodes(nil)
+	if err != nil {
+		return nil, err
+	}
+	type roomy struct {
+		node *structs.Node
+		free float64
+	}
+	var list []roomy
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		node := raw.(*structs.Node)
+		if !node.Ready() || node.NodeResources == nil {
+			continue
+		}
+		allocs, err := p.snap.AllocsByNode(nil, node.ID)
+		if err != nil {
+			return nil, err
+		}
+		cpu, memory := float64(node.NodeResources.Cpu.CpuShares), float64(node.NodeResources.Memory.MemoryMB)
+		free := 1.0
+		if cpu > 0 && memory > 0 {
+			usedCPU, usedMemory := 0.0, 0.0
+			for _, alloc := range allocs {
+				if alloc.ClientTerminalStatus() || alloc.AllocatedResources == nil {
+					continue
+				}
+				used := alloc.AllocatedResources.Comparable()
+				usedCPU += float64(used.Flattened.Cpu.CpuShares)
+				usedMemory += float64(used.Flattened.Memory.MemoryMB)
+			}
+			free = min((cpu-usedCPU)/cpu, (memory-usedMemory)/memory)
+		}
+		list = append(list, roomy{node, free})
+	}
+	slices.SortFunc(list, func(a, b roomy) int {
+		return cmp.Or(cmp.Compare(b.free, a.free), cmp.Compare(a.node.ID, b.node.ID))
+	})
+	p.nodes = make([]*structs.Node, len(list))
+	for i, l := range list {
+		p.nodes[i] = l.node
+	}
+	return p.nodes, nil
+}
+
+// allocSize orders the allocations of one node by their CPU and memory.
+func allocSize(alloc *structs.Allocation) int64 {
+	if alloc.AllocatedResources == nil {
+		return 0
+	}
+	used := alloc.AllocatedResources.Comparable()
+	return used.Flattened.Cpu.CpuShares + used.Flattened.Memory.MemoryMB
+}

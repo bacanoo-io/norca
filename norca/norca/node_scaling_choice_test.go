@@ -23,6 +23,7 @@ func TestFleet_ChosenNode(t *testing.T) {
 			Name                           string
 			Allocs                         int
 			Protected, Irreplaceable, Down bool
+			Stuck                          bool // the servers find no other place for its work
 		}
 		List         []string
 		Off, Minutes int
@@ -36,7 +37,7 @@ func TestFleet_ChosenNode(t *testing.T) {
 			var nodes []leavingNode
 			for i, n := range tc.Nodes {
 				nodes = append(nodes, leavingNode{id: n.Name, allocs: n.Allocs, created: uint64(i + 1),
-					mayGo: !n.Protected && !n.Irreplaceable && !n.Down})
+					mayGo: !n.Protected && !n.Irreplaceable && !n.Down && !n.Stuck})
 			}
 			want, status := len(nodes)-1, map[string]any{}
 			if tc.List != nil {
