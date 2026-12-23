@@ -935,9 +935,9 @@ func inplaceUpdate(ctx Context, eval *structs.Evaluation, job *structs.Job,
 }
 
 // desiredUpdates counts by task group what the plan of a system job does with each
-// allocation (Norca). It is called when evictAndPlace has added the updates of this round to
-// the placements. Those that the limit of a rolling update holds back are ignored, as in the
-// reconciler of the other jobs, and so is what only gets another status.
+// allocation (Norca). It is called when the updates of this round are in diff.place. Those
+// that the limit of a rolling update holds back are ignored, as in the reconciler of the
+// other jobs, and so is what only gets another status.
 func desiredUpdates(diff *diffResult, inplaceUpdates,
 	destructiveUpdates []allocTuple) map[string]*structs.DesiredUpdates {
 	desiredTgs := make(map[string]*structs.DesiredUpdates)
