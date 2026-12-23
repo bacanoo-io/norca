@@ -758,7 +758,7 @@ func TestTargetSpread_NoRest(t *testing.T) {
 			tg := &structs.TaskGroup{Name: "web", Count: 10, Spreads: []*structs.Spread{
 				targetSpread("${node.datacenter}", 50, map[string]uint8{"dc0": a, "dc1": b, "dc2": 100 - a - b})}}
 			iter.computeSpreadInfo(tg)
-			for _, info := range iter.tgSpreadInfo["web"] {
+			for _, info := range iter.tgSpreadInfo["web"].byAttribute {
 				if rest, ok := info.desiredCounts[implicitTarget]; ok {
 					wrong = append(wrong, fmt.Sprintf("%d %d %d", a, b, 100-a-b))
 					lowest = min(lowest, targetBoost(rest, 1))
@@ -776,7 +776,6 @@ func TestTargetSpread_NoRest(t *testing.T) {
 // group is spread like the first one.
 func TestSpread_GroupsAlike(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR2-002")
 
 	c := newScoreCluster(t, 1, 40, datacenters(2))
 	var busy []*structs.Node
@@ -813,30 +812,26 @@ func TestStack_GroupAfterAnother(t *testing.T) {
 	ci.Parallel(t)
 
 	for _, tc := range []struct {
-		name    string
-		finding string
-		edit    func(*structs.Job)
+		name string
+		edit func(*structs.Job)
 	}{
-		{"plain", "", func(*structs.Job) {}},
-		{"affinity", "", func(job *structs.Job) {
+		{"plain", func(*structs.Job) {}},
+		{"affinity", func(job *structs.Job) {
 			job.Affinities = []*structs.Affinity{{LTarget: "${node.datacenter}", RTarget: "dc1", Operand: "=", Weight: 30}}
 			job.TaskGroups[0].Affinities = []*structs.Affinity{{LTarget: "${node.datacenter}", RTarget: "dc0", Operand: "=", Weight: 70}}
 		}},
-		{"separate", "", func(job *structs.Job) {
+		{"separate", func(job *structs.Job) {
 			job.TaskGroups[1].Separate = []*structs.AllocAffinity{{
 				Selector: map[string]string{"app": "web"}, Scope: "${node.datacenter}", Weight: 50}}
 		}},
-		{"even spread", "", func(job *structs.Job) {
+		{"even spread", func(job *structs.Job) {
 			job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 50)}
 		}},
-		{"spread with targets", "SR2-002", func(job *structs.Job) {
+		{"spread with targets", func(job *structs.Job) {
 			job.Spreads = []*structs.Spread{targetSpread("${node.datacenter}", 50, map[string]uint8{"dc0": 30, "dc1": 70})}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.finding != "" {
-				skipSR1(t, tc.finding)
-			}
 			c := newScoreCluster(t, 1, 4, datacenters(2))
 			job := scoreJob("web", 10, 100, 100)
 			second := job.TaskGroups[0].Copy()

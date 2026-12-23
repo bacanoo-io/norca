@@ -31,11 +31,7 @@ type SpreadIterator struct {
 
 	// tgSpreadInfo is a map per task group with precomputed
 	// values for desired counts and weight
-	tgSpreadInfo map[string]spreadAttributeMap
-
-	// sumSpreadWeights tracks the total weight across all spread
-	// blocks
-	sumSpreadWeights int32
+	tgSpreadInfo map[string]*groupSpreads
 
 	// lowestSpreadBoost is the lowest spread boost of any value across all
 	// spread blocks of the task group, for the placement being made. It is
@@ -53,7 +49,18 @@ type SpreadIterator struct {
 	groupPropertySets map[string][]*propertySet
 }
 
-type spreadAttributeMap map[string]*spreadInfo
+// groupSpreads holds the spreads of a task group, those of the job among them.
+type groupSpreads struct {
+	byAttribute map[string]*spreadInfo
+
+	// sumWeights is the sum of the weights of all spread blocks
+	sumWeights int
+}
+
+// share returns the part of the weight of all spreads that the spread has.
+func (g *groupSpreads) share(spread *spreadInfo) float64 {
+	return float64(spread.weight) / float64(g.sumWeights)
+}
 
 type spreadInfo struct {
 	weight        int8
@@ -65,7 +72,7 @@ func NewSpreadIterator(ctx Context, source RankIterator) *SpreadIterator {
 		ctx:               ctx,
 		source:            source,
 		groupPropertySets: make(map[string][]*propertySet),
-		tgSpreadInfo:      make(map[string]spreadAttributeMap),
+		tgSpreadInfo:      make(map[string]*groupSpreads),
 	}
 	return iter
 }
@@ -89,7 +96,7 @@ func (iter *SpreadIterator) SetJob(job *structs.Job) {
 	// reset group spread/property so that when we temporarily SetJob
 	// to an older version to calculate stops we don't leak old
 	// versions of spread/properties to the new job version
-	iter.tgSpreadInfo = make(map[string]spreadAttributeMap)
+	iter.tgSpreadInfo = make(map[string]*groupSpreads)
 	iter.groupPropertySets = make(map[string][]*propertySet)
 }
 
@@ -157,8 +164,8 @@ func (iter *SpreadIterator) Next() *RankedNode {
 				totalSpreadScore -= 1.0
 				continue
 			}
-			spreadAttributeMap := iter.tgSpreadInfo[tgName]
-			spreadDetails := spreadAttributeMap[pset.targetAttribute]
+			spreads := iter.tgSpreadInfo[tgName]
+			spreadDetails := spreads.byAttribute[pset.targetAttribute]
 
 			if spreadDetails == nil {
 				iter.ctx.Logger().Named("spread").Error(
@@ -189,7 +196,7 @@ func (iter *SpreadIterator) Next() *RankedNode {
 				}
 
 				// Calculate the relative weight of this specific spread attribute
-				spreadWeight := float64(spreadDetails.weight) / float64(iter.sumSpreadWeights)
+				spreadWeight := spreads.share(spreadDetails)
 
 				if desiredCount == 0 {
 					totalSpreadScore += iter.lowestBoost()
@@ -228,12 +235,13 @@ func (iter *SpreadIterator) lowestBoost() float64 {
 	}
 	lowest := -1.0
 	for _, pset := range iter.groupPropertySets[iter.tg.Name] {
-		details := iter.tgSpreadInfo[iter.tg.Name][pset.targetAttribute]
+		spreads := iter.tgSpreadInfo[iter.tg.Name]
+		details := spreads.byAttribute[pset.targetAttribute]
 		if details == nil || pset.errorBuilding != nil {
 			continue
 		}
 		used := pset.GetCombinedUseMap()
-		weight := float64(details.weight) / float64(iter.sumSpreadWeights)
+		weight := spreads.share(details)
 		for value, desired := range details.desiredCounts {
 			if desired > 0 {
 				lowest = min(lowest, targetBoost(desired, used[value]+1)*weight)
@@ -300,7 +308,7 @@ func evenSpreadScoreBoost(pset *propertySet, option *structs.Node) float64 {
 // computeSpreadInfo computes and stores percentages and total values
 // from all spreads that apply to a specific task group
 func (iter *SpreadIterator) computeSpreadInfo(tg *structs.TaskGroup) {
-	spreadInfos := make(spreadAttributeMap, len(tg.Spreads))
+	spreads := &groupSpreads{byAttribute: make(map[string]*spreadInfo, len(tg.Spreads))}
 	totalCount := tg.Count
 
 	// Always combine any spread blocks defined at the job level here
@@ -320,8 +328,8 @@ func (iter *SpreadIterator) computeSpreadInfo(tg *structs.TaskGroup) {
 			remainingCount := float64(totalCount) - sumDesiredCounts
 			si.desiredCounts[implicitTarget] = remainingCount
 		}
-		spreadInfos[spread.Attribute] = si
-		iter.sumSpreadWeights += int32(spread.Weight)
+		spreads.byAttribute[spread.Attribute] = si
+		spreads.sumWeights += int(spread.Weight)
 	}
-	iter.tgSpreadInfo[tg.Name] = spreadInfos
+	iter.tgSpreadInfo[tg.Name] = spreads
 }
