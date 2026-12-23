@@ -369,9 +369,9 @@ func TestSpreadIterator_EvenSpread(t *testing.T) {
 	out = collectRanked(scoreNorm)
 
 	// Expect nodes in dc2 with existing allocs to get a boost
-	// dc1 nodes are penalized because they have allocs
+	// dc1 is the only value in use, so it is neither better nor worse than others in use
 	expectedScores = map[string]float64{
-		"dc1": -1,
+		"dc1": 0,
 		"dc2": 1,
 	}
 	for _, rn := range out {
@@ -463,11 +463,11 @@ func TestSpreadIterator_EvenSpread(t *testing.T) {
 	scoreNorm = NewScoreNormalizationIterator(ctx, spreadIter)
 	out = collectRanked(scoreNorm)
 
-	// Expect dc1 and dc2 to be penalized because they have 3 allocs
+	// dc1 and dc2 are even with 3 allocs each
 	// dc3 should get a boost because it has 0 allocs
 	expectedScores = map[string]float64{
-		"dc1": -1,
-		"dc2": -1,
+		"dc1": 0,
+		"dc2": 0,
 		"dc3": 1,
 	}
 	for _, rn := range out {
@@ -717,13 +717,13 @@ func TestEvenSpreadScoreBoost_ZeroCount(t *testing.T) {
 			name:     "every value emptied",
 			existing: map[string]uint64{"a": 1, "b": 1},
 			cleared:  map[string]uint64{"a": 1, "b": 1},
-			expected: map[string]float64{"a": -1.0, "c": -1.0},
+			expected: map[string]float64{"a": 0, "c": 0},
 		},
 		{
 			name:     "the only value emptied",
 			existing: map[string]uint64{"a": 1},
 			cleared:  map[string]uint64{"a": 1},
-			expected: map[string]float64{"a": -1.0},
+			expected: map[string]float64{"a": 0},
 		},
 		{
 			name:     "even counts and a value not used yet",
@@ -733,7 +733,7 @@ func TestEvenSpreadScoreBoost_ZeroCount(t *testing.T) {
 		{
 			name:     "even counts",
 			existing: map[string]uint64{"a": 1, "b": 1},
-			expected: map[string]float64{"a": -1.0, "b": -1.0},
+			expected: map[string]float64{"a": 0, "b": 0},
 		},
 		{
 			name:     "uneven counts",

@@ -300,43 +300,152 @@ func TestJobAntiAffinity_Namespace(t *testing.T) {
 	must.Eq(t, map[string]int{"ssd": 1}, c.count(placed, func(n *structs.Node) string { return n.Meta["disk"] }))
 }
 
-// TestScoreNormalization_PenaltyLowers: a penalty lowers the score of a node, whatever
-// the other scores are. All scores are of the range that their formulas allow.
-func TestScoreNormalization_PenaltyLowers(t *testing.T) {
+// TestNormalizedScore_Table: the mean m of the preferences, and with penalties of the sum p
+// m - (|m| + |p|)/(n + 1).
+func TestNormalizedScore_Table(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR2-001")
 
-	const seed = 1
-	random := rand.New(rand.NewSource(seed))
-	for range 1000 {
-		others := []float64{random.Float64()}
-		for range random.Intn(3) {
-			others = append(others, 2*random.Float64()-1)
-		}
-		count := 2 + random.Intn(100)
-		// The group has an allocation on the second node only
-		clean, collided := finalScore(t, others, count, 0), finalScore(t, others, count, 1)
-		must.Less(t, clean, collided, must.Sprintf("seed %d: the scores %v, and a penalty of -2/%d", seed, others, count))
+	for _, tc := range []struct {
+		name        string
+		preferences []float64
+		penalty     float64
+		want        float64
+	}{
+		{"one", []float64{0.4}, 0, 0.4},
+		{"mean", []float64{0.4, 1, -0.5}, 0, 0.3},           // 0.9/3
+		{"mean below 0", []float64{0, -1}, 0, -0.5},         // -1/2
+		{"penalty, above 0", []float64{0.4}, -0.2, 0.1},     // (0.4 - 0.2)/2
+		{"penalty, two", []float64{0.4, 1}, -0.2, 0.4},      // (1.4 - 0.2)/3
+		{"penalty, at 0", []float64{0.5, -0.5}, -0.6, -0.2}, // -0.6/3
+		{"penalty, below 0", []float64{0, -1}, -0.1, -0.7},  // -0.5 - 0.6/3
+		{"only a penalty", nil, -0.75, -0.75},
+		{"nothing", nil, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			must.InDelta(t, tc.want, normalizedScore(tc.preferences, tc.penalty), 1e-9)
+		})
 	}
 }
 
-// finalScore returns the final score of a node with other scores, and with a number of
-// allocations of the group.
-func finalScore(t *testing.T, others []float64, count, own int) float64 {
-	t.Helper()
-	_, ctx := testContext(t)
-	job := scoreJob("web", count, 100, 100)
-	node := mock.Node()
-	option := &RankedNode{Node: node, Scores: slices.Clone(others), Proposed: []*structs.Allocation{}}
-	for i := range own {
-		option.Proposed = append(option.Proposed, affinityAlloc(job, node, i, 100))
+// TestNormalizedScore_Properties checks on random nodes, with all scorers that come after
+// bin packing, what a user may expect of the final score:
+//
+//   - without a penalty it is the mean of the preferences
+//   - a penalty lowers it: a failed allocation on the node, one of the group, one more
+//   - a better preference raises it, with the same penalties
+//   - it has the range that the comment of normalizedScore gives
+//   - it does not depend on the order of the nodes
+func TestNormalizedScore_Properties(t *testing.T) {
+	ci.Parallel(t)
+
+	const seed = 1
+	random := rand.New(rand.NewSource(seed))
+	c := newScoreCluster(t, 1, 12, datacenters(3))
+	for round := range 300 {
+		msg := must.Sprintf("seed %d, round %d", seed, round)
+		job := scoreJob("web", 1+random.Intn(100), 100, 100)
+		if random.Intn(2) == 0 {
+			job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 50)}
+		}
+		if random.Intn(2) == 0 {
+			job.Affinities = []*structs.Affinity{{LTarget: "${node.datacenter}", RTarget: "dc1", Operand: "=", Weight: int8(1 - 2*random.Intn(2))}}
+		}
+		tg := job.TaskGroups[0]
+		_, ctx := c.scoreStack(job)
+
+		// The nodes with their bin packing score, some with the group and some
+		// where an allocation would be preempted
+		type input struct {
+			binpack   float64
+			own       int
+			preempted []*structs.Allocation
+		}
+		inputs := make(map[string]input)
+		failed := make(map[string]struct{})
+		for _, n := range c.nodes {
+			in := input{binpack: random.Float64(), own: max(0, random.Intn(6)-3)}
+			if random.Intn(3) == 0 {
+				in.preempted = []*structs.Allocation{{Job: &structs.Job{Priority: 1 + random.Intn(100)}}}
+			}
+			inputs[n.ID] = in
+			if random.Intn(3) == 0 {
+				failed[n.ID] = struct{}{}
+			}
+			for i := range in.own {
+				a := affinityAlloc(job, n, i, 100)
+				a.ID = c.id()
+				ctx.Plan().AppendAlloc(a, nil)
+			}
+		}
+		rank := func(nodes []*structs.Node, failed map[string]struct{}, edit func(*input)) map[string]*RankedNode {
+			var options []*RankedNode
+			for _, n := range nodes {
+				in := inputs[n.ID]
+				edit(&in)
+				option := &RankedNode{Node: n, Scores: []float64{in.binpack}, Proposed: []*structs.Allocation{}, PreemptedAllocs: in.preempted}
+				for i := range in.own {
+					option.Proposed = append(option.Proposed, affinityAlloc(job, n, i, 100))
+				}
+				options = append(options, option)
+			}
+			antiAffinity := NewJobAntiAffinityIterator(ctx, NewStaticRankIterator(ctx, options), "")
+			antiAffinity.SetJob(job)
+			antiAffinity.SetTaskGroup(tg)
+			penalty := NewNodeReschedulingPenaltyIterator(ctx, antiAffinity)
+			penalty.SetPenaltyNodes(failed)
+			affinity := NewNodeAffinityIterator(ctx, penalty)
+			affinity.SetJob(job)
+			affinity.SetTaskGroup(tg)
+			spread := NewSpreadIterator(ctx, affinity)
+			spread.SetJob(job)
+			spread.SetTaskGroup(tg)
+			out := make(map[string]*RankedNode)
+			for _, option := range collectRanked(NewScoreNormalizationIterator(ctx, NewPreemptionScoringIterator(ctx, spread))) {
+				out[option.Node.ID] = option
+			}
+			must.MapLen(t, len(nodes), out)
+			return out
+		}
+
+		same := func(*input) {}
+		all := make(map[string]struct{})
+		for _, n := range c.nodes {
+			all[n.ID] = struct{}{}
+		}
+		got := rank(c.nodes, failed, same)
+		clean := rank(c.nodes, nil, func(in *input) { in.own = 0 })
+		crowded := rank(c.nodes, failed, func(in *input) { in.own++ })
+		failedToo := rank(c.nodes, all, same)
+		better := rank(c.nodes, failed, func(in *input) { in.binpack += 0.1 })
+		shuffled := slices.Clone(c.nodes)
+		random.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+		reordered := rank(shuffled, failed, same)
+
+		for _, n := range c.nodes {
+			score := got[n.ID].FinalScore
+			sum := 0.0
+			for _, preference := range clean[n.ID].Scores {
+				sum += preference
+			}
+			mean := sum / float64(len(clean[n.ID].Scores))
+			must.InDelta(t, mean, clean[n.ID].FinalScore, 1e-9, msg)
+			_, hasFailed := failed[n.ID]
+			if inputs[n.ID].own > 0 || hasFailed {
+				must.Less(t, mean, score, msg)
+			}
+			must.Less(t, score, crowded[n.ID].FinalScore, msg)
+			if !hasFailed {
+				must.Less(t, score, failedToo[n.ID].FinalScore, msg)
+			}
+			must.Greater(t, score, better[n.ID].FinalScore, msg)
+			must.Eq(t, score, reordered[n.ID].FinalScore, msg)
+
+			preferences := got[n.ID].Scores
+			low, high := slices.Min(preferences), slices.Max(preferences)
+			lowest := low - (max(math.Abs(low), math.Abs(high))+math.Abs(got[n.ID].Penalty))/float64(len(preferences)+1)
+			must.Between(t, lowest-1e-9, score, high+1e-9, msg)
+		}
 	}
-	antiAffinity := NewJobAntiAffinityIterator(ctx, NewStaticRankIterator(ctx, []*RankedNode{option}), "")
-	antiAffinity.SetJob(job)
-	antiAffinity.SetTaskGroup(job.TaskGroups[0])
-	ranked := NewScoreNormalizationIterator(ctx, antiAffinity).Next()
-	must.NotNil(t, ranked)
-	return ranked.FinalScore
 }
 
 // TestServiceSched_InstancesApart: with twice as many equal empty nodes as instances, no
@@ -346,25 +455,21 @@ func TestServiceSched_InstancesApart(t *testing.T) {
 
 	for _, tc := range []struct {
 		name        string
-		finding     string
 		datacenters int
 		edit        func(*structs.Job)
 	}{
-		{"plain", "", 1, func(*structs.Job) {}},
-		{"spread over the only datacenter", "SR2-001", 1, func(job *structs.Job) {
+		{"plain", 1, func(*structs.Job) {}},
+		{"spread over the only datacenter", 1, func(job *structs.Job) {
 			job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 50)}
 		}},
-		{"spread over three datacenters", "SR2-001", 3, func(job *structs.Job) {
+		{"spread over three datacenters", 3, func(job *structs.Job) {
 			job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 50)}
 		}},
-		{"avoids what every node has", "SR2-001", 1, func(job *structs.Job) {
+		{"avoids what every node has", 1, func(job *structs.Job) {
 			job.Affinities = []*structs.Affinity{{LTarget: "${attr.kernel.name}", RTarget: "linux", Operand: "=", Weight: -100}}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.finding != "" {
-				skipSR1(t, tc.finding)
-			}
 			c := newScoreCluster(t, 1, 60, datacenters(tc.datacenters))
 			job := scoreJob("web", 30, 100, 100)
 			tc.edit(job)
@@ -379,7 +484,6 @@ func TestServiceSched_InstancesApart(t *testing.T) {
 // The failed node has -1 more, so another one is better.
 func TestServiceSched_RescheduleElsewhere(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR2-001")
 
 	c := newScoreCluster(t, 1, 40, datacenters(4))
 	job := scoreJob("web", 1, 500, 500)
@@ -402,8 +506,8 @@ func evenBoost(counts map[string]uint64, datacenter string) float64 {
 }
 
 // TestEvenSpread_Table: with m and M the smallest and the largest count in use and c that of the
-// node: 1 for c = 0 < M, (m-c)/m for c > m, (M-m)/m for c = m < M, and -1 for
-// c = m = M, also when all are 0, and for a node without the attribute.
+// node: 1 for c = 0 < M, (m-c)/m for c > m, (M-m)/m for c = m < M, 0 for
+// c = m = M, also when all are 0, and -1 for a node without the attribute.
 func TestEvenSpread_Table(t *testing.T) {
 	ci.Parallel(t)
 
@@ -415,11 +519,11 @@ func TestEvenSpread_Table(t *testing.T) {
 	}{
 		{"unused, others in use", map[string]uint64{"dc0": 3}, "dc1", 1},
 		{"in use, another one cleared", map[string]uint64{"dc0": 3, "dc1": 0}, "dc0", -1},
-		{"all cleared", map[string]uint64{"dc0": 0, "dc1": 0}, "dc0", -1},
+		{"all cleared", map[string]uint64{"dc0": 0, "dc1": 0}, "dc0", 0},
 		{"above the smallest", map[string]uint64{"dc0": 2, "dc1": 3}, "dc1", -0.5}, // (2-3)/2
 		{"far above", map[string]uint64{"dc0": 2, "dc1": 8}, "dc1", -3},            // (2-8)/2
 		{"the smallest", map[string]uint64{"dc0": 2, "dc1": 3}, "dc0", 0.5},        // (3-2)/2
-		{"even", map[string]uint64{"dc0": 2, "dc1": 2}, "dc0", -1},
+		{"even", map[string]uint64{"dc0": 2, "dc1": 2}, "dc0", 0},
 		{"nothing in use", map[string]uint64{}, "dc0", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -533,7 +637,6 @@ func TestEvenSpread_NewDatacenter(t *testing.T) {
 // boost, so with room for all instances in the racks none is outside.
 func TestEvenSpread_NodesWithoutTheAttribute(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR2-008")
 
 	c := newScoreCluster(t, 1, 40, func(i int, n *structs.Node) {
 		if i%4 < 2 {
@@ -616,7 +719,6 @@ func TestTargetSpread_Table(t *testing.T) {
 // equal otherwise, so dc1 is better.
 func TestTargetSpread_ZeroCounts(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR2-011")
 
 	c := newScoreCluster(t, 1, 60, datacenters(2))
 	job := scoreJob("web", 10, 500, 500)
@@ -1143,9 +1245,9 @@ func TestCounts_Recount(t *testing.T) {
 	}
 }
 
-// TestScores_ShownAreThoseThatDecide: the final score is the mean of the scores that are shown, over
-// those that counted: one of 0 of the anti-affinity, the reschedule penalty
-// and the spread does not count.
+// TestScores_ShownAreThoseThatDecide: the final score can be calculated from the scores that are
+// shown: the anti-affinity and the reschedule penalty are the penalties, all others the
+// preferences.
 func TestScores_ShownAreThoseThatDecide(t *testing.T) {
 	ci.Parallel(t)
 
@@ -1157,15 +1259,18 @@ func TestScores_ShownAreThoseThatDecide(t *testing.T) {
 	for _, a := range c.place(job) {
 		must.Positive(t, len(a.Metrics.ScoreMetaData))
 		for _, meta := range a.Metrics.ScoreMetaData {
-			sum, counted := 0.0, 0
+			var preferences []float64
+			penalty := 0.0
 			for scorer, score := range meta.Scores {
 				must.False(t, math.IsNaN(score) || math.IsInf(score, 0))
-				sum += score
-				if score != 0 || scorer == "node-affinity" {
-					counted++
+				if scorer == "job-anti-affinity" || scorer == "node-reschedule-penalty" {
+					penalty += score
+				} else {
+					preferences = append(preferences, score)
 				}
 			}
-			must.InDelta(t, sum/float64(counted), meta.NormScore, 1e-9, must.Sprintf("%v", meta))
+			must.Len(t, 3, preferences) // binpack, node-affinity and allocation-spread
+			must.InDelta(t, normalizedScore(preferences, penalty), meta.NormScore, 1e-9, must.Sprintf("%v", meta))
 		}
 	}
 }

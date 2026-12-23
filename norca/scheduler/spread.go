@@ -205,10 +205,10 @@ func (iter *SpreadIterator) Next() *RankedNode {
 			}
 		}
 
-		if totalSpreadScore != 0.0 {
-			option.Scores = append(option.Scores, totalSpreadScore)
-			iter.ctx.Metrics().ScoreNode(option.Node, "allocation-spread", totalSpreadScore)
-		}
+		// A score of 0 counts too: the final score is a mean, so without it the
+		// node would be compared by the other scores alone.
+		option.Scores = append(option.Scores, totalSpreadScore)
+		iter.ctx.Metrics().ScoreNode(option.Node, "allocation-spread", totalSpreadScore)
 		return option
 	}
 }
@@ -281,8 +281,9 @@ func evenSpreadScoreBoost(pset *propertySet, option *structs.Node) float64 {
 		// Boost based on delta between current and min
 		return deltaBoost
 	} else if minCount == maxCount {
-		// Maximum possible penalty when the distribution is even
-		return -1.0
+		// The distribution is even, so no value is better or worse than another
+		// one that is in use
+		return 0.0
 	} else if minCount == 0 {
 		// Current attribute count is equal to min and both are zero. This means no allocations
 		// were placed for this attribute value yet. Should get the maximum possible boost.

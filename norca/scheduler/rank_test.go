@@ -2171,9 +2171,9 @@ func TestScoreNormalizationIterator(t *testing.T) {
 
 	require.Equal(2, len(out))
 	require.Equal(out[0], nodes[0])
-	// Score should be averaged between both scorers
+	// The penalties are added, or the smaller one would make up for a part of the other:
 	// -0.75 from job anti affinity and -1 from node rescheduling penalty
-	require.Equal(-0.875, out[0].FinalScore)
+	require.Equal(-1.75, out[0].FinalScore)
 	require.Equal(out[1], nodes[1])
 	require.Equal(out[1].FinalScore, 0.0)
 }

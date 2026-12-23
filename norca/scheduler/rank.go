@@ -24,9 +24,18 @@ const (
 // along with a node when iterating. This state can be modified as
 // various rank methods are applied.
 type RankedNode struct {
-	Node           *structs.Node
-	FinalScore     float64
-	Scores         []float64
+	Node       *structs.Node
+	FinalScore float64
+
+	// Scores are the preferences: how good the node is by each scorer. The
+	// final score is their mean, so a scorer that has anything to say about
+	// the task group gives every node a score, also a 0.
+	Scores []float64
+
+	// Penalty is the sum of the penalties of the node, each below 0, and 0
+	// without any. It is no preference: only some nodes have one.
+	Penalty float64
+
 	TaskResources  map[string]*structs.AllocatedTaskResources
 	TaskLifecycles map[string]*structs.TaskLifecycleConfig
 	AllocResources *structs.AllocatedSharedResources
@@ -769,7 +778,7 @@ func (iter *JobAntiAffinityIterator) Next() *RankedNode {
 		// TODO(preetha): Figure out if batch jobs need a different scoring penalty where collisions matter less
 		if collisions > 0 {
 			scorePenalty := -1 * float64(collisions+1) / float64(iter.desiredCount)
-			option.Scores = append(option.Scores, scorePenalty)
+			option.Penalty += scorePenalty
 			iter.ctx.Metrics().ScoreNode(option.Node, "job-anti-affinity", scorePenalty)
 		} else {
 			iter.ctx.Metrics().ScoreNode(option.Node, "job-anti-affinity", 0)
@@ -813,7 +822,7 @@ func (iter *NodeReschedulingPenaltyIterator) Next() *RankedNode {
 
 	_, ok := iter.penaltyNodes[option.Node.ID]
 	if ok {
-		option.Scores = append(option.Scores, -1)
+		option.Penalty--
 		iter.ctx.Metrics().ScoreNode(option.Node, "node-reschedule-penalty", -1)
 	} else {
 		iter.ctx.Metrics().ScoreNode(option.Node, "node-reschedule-penalty", 0)
@@ -917,16 +926,15 @@ func matchesAffinity(ctx Context, affinity *structs.Affinity, option *structs.No
 	return checkAffinity(ctx, affinity.Operand, lVal, rVal, lOk, rOk)
 }
 
-// ScoreNormalizationIterator is used to combine scores from various prior
-// iterators and combine them into one final score. The current implementation
-// averages the scores together.
+// ScoreNormalizationIterator is used to combine the scores and the penalties of
+// various prior iterators into one final score, see normalizedScore.
 type ScoreNormalizationIterator struct {
 	ctx    Context
 	source RankIterator
 }
 
 // NewScoreNormalizationIterator is used to create a ScoreNormalizationIterator that
-// averages scores from various iterators into a final score.
+// combines scores from various iterators into a final score.
 func NewScoreNormalizationIterator(ctx Context, source RankIterator) *ScoreNormalizationIterator {
 	return &ScoreNormalizationIterator{
 		ctx:    ctx,
@@ -939,18 +947,47 @@ func (iter *ScoreNormalizationIterator) Reset() {
 
 func (iter *ScoreNormalizationIterator) Next() *RankedNode {
 	option := iter.source.Next()
-	if option == nil || len(option.Scores) == 0 {
+	if option == nil || len(option.Scores) == 0 && option.Penalty == 0 {
 		return option
 	}
-	numScorers := len(option.Scores)
-	sum := 0.0
-	for _, score := range option.Scores {
-		sum += score
-	}
-	option.FinalScore = sum / float64(numScorers)
+	option.FinalScore = normalizedScore(option.Scores, option.Penalty)
 	//TODO(preetha): Turn map in allocmetrics into a heap of topK scores
 	iter.ctx.Metrics().ScoreNode(option.Node, "normalized-score", option.FinalScore)
 	return option
+}
+
+// normalizedScore returns the score by which the nodes are compared. With m the mean of
+// the n preferences and p the sum of the penalties it is
+//
+//	m                       without a penalty
+//	m - (|m| + |p|)/(n + 1) with one
+//
+// For m >= 0 the second line is (n*m + p)/(n + 1): the penalty is one more score of
+// the mean. For m < 0 that mean would be above m when p is, and the penalty would
+// make the node better: with the preferences 0 and -1 and a penalty of -0.1 the
+// mean of the three is -0.37, but m is -0.5. So the distance by which m > 0 falls is
+// taken for m < 0 too.
+//
+// The penalties are one sum, and not a score each: in a mean, a small second penalty
+// would make up for a part of a large first one.
+//
+// So a penalty always lowers the score, a larger one lowers it more, and of two
+// nodes with the same penalty the one with the better preferences stays better. m is
+// in the range of the preferences, [-1, 1] if they are, and the result is
+// from -1 - (1 + |p|)/(n + 1) to 1.
+func normalizedScore(preferences []float64, penalty float64) float64 {
+	n := float64(len(preferences))
+	mean := 0.0
+	if n > 0 {
+		for _, score := range preferences {
+			mean += score
+		}
+		mean /= n
+	}
+	if penalty == 0 {
+		return mean
+	}
+	return mean - (math.Abs(mean)+math.Abs(penalty))/(n+1)
 }
 
 // PreemptionScoringIterator is used to score nodes according to the
