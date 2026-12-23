@@ -286,6 +286,88 @@ func TestDrain_Canaries(t *testing.T) {
 	}
 }
 
+// TestDrain_CanariesOfAnotherCount drains the nodes of the running version while the
+// canaries of a version with another count wait for their promotion. Until then no more
+// run than the version before has, so one of 3 may go when the count goes up.
+func TestDrain_CanariesOfAnotherCount(t *testing.T) {
+	ci.Parallel(t)
+	for _, c := range []struct {
+		name          string
+		counts        []int // of the versions, each with unpromoted canaries but the first
+		canaries      int
+		budget        *structs.DisruptionBudget
+		want, allowed int
+	}{
+		{name: "higher", counts: []int{3, 10}, canaries: 10, want: 1},
+		{name: "higher, one canary", counts: []int{3, 10}, canaries: 1, want: 1},
+		{name: "higher, budget", counts: []int{3, 10}, canaries: 1, budget: &structs.DisruptionBudget{MaxUnavailable: "1"}, want: 1, allowed: 1},
+		{name: "two versions that were not promoted", counts: []int{3, 6, 10}, canaries: 2, want: 1},
+		{name: "lower", counts: []int{5, 3}, canaries: 1, want: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			job := reviewJob(c.counts[0])
+			tg := job.TaskGroups[0]
+			tg.Update = structs.DefaultUpdateStrategy.Copy()
+			tg.Disruption = c.budget
+			cl := newReviewCluster(t, job)
+			for range 20 {
+				must.NoError(t, cl.h.State.UpsertNode(structs.MsgTypeTestSetup, cl.h.NextIndex(), mock.Node()))
+			}
+			for i, count := range c.counts[1:] {
+				next := cl.current().Copy()
+				next.TaskGroups[0].Count = count
+				next.TaskGroups[0].Update.Canary = c.canaries
+				next.TaskGroups[0].Tasks[0].Env = map[string]string{"VERSION": fmt.Sprint(i)}
+				cl.register(next)
+				cl.settle()
+			}
+			var old []*structs.Allocation
+			for _, a := range cl.running() {
+				if !a.DeploymentStatus.IsCanary() {
+					old = append(old, a)
+				}
+			}
+			must.Len(t, min(c.counts[0], c.counts[len(c.counts)-1]), old)
+			if c.budget != nil {
+				status, _, err := cl.h.State.DisruptionStatusByJob(nil, job.Namespace, job.ID)
+				must.NoError(t, err)
+				test.Eq(t, c.counts[0], status[tg.Name].DesiredCount)
+				test.Eq(t, c.allowed, status[tg.Name].DisruptionsAllowed)
+			}
+			test.Len(t, c.want, cl.drainAll(old...))
+		})
+	}
+}
+
+// TestDrain_ScaledAfterFailedCanaries scales the group up after the deployment failed
+// before the promotion. What is added runs then, beside the 3 of the version before: 5.
+func TestDrain_ScaledAfterFailedCanaries(t *testing.T) {
+	ci.Parallel(t)
+	job := reviewJob(3)
+	job.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+	cl := newReviewCluster(t, job)
+	for range 20 {
+		must.NoError(t, cl.h.State.UpsertNode(structs.MsgTypeTestSetup, cl.h.NextIndex(), mock.Node()))
+	}
+	next := cl.current().Copy()
+	next.TaskGroups[0].Count = 10
+	next.TaskGroups[0].Update.Canary = 1
+	next.TaskGroups[0].Tasks[0].Env = map[string]string{"VERSION": "2"}
+	cl.register(next)
+	cl.settle()
+	d, err := cl.h.State.LatestDeploymentByJobID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.NoError(t, cl.h.State.UpdateDeploymentStatus(structs.MsgTypeTestSetup, cl.h.NextIndex(), &structs.DeploymentStatusUpdateRequest{
+		DeploymentUpdate: &structs.DeploymentStatusUpdate{DeploymentID: d.ID, Status: structs.DeploymentStatusFailed}}))
+	_, err = cl.h.State.ScaleJob(structs.MsgTypeTestSetup, cl.h.NextIndex(), job.Namespace, job.ID, "web", 12, 0)
+	must.NoError(t, err)
+	cl.pending = true
+	cl.settle()
+	runs := cl.running()
+	must.Len(t, 5, runs)
+	test.Len(t, 1, cl.drainAll(runs...))
+}
+
 // TestDrain_Gate drains while a version waits for its approval. The version before
 // keeps its count and its groups (job-specification/gate), so max_parallel and the
 // budget are to be those of its count, 6: one at a time.

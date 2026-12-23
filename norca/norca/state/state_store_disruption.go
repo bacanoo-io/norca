@@ -190,7 +190,7 @@ func (s *StateStore) allocDisruptionStatusTxn(txn *txn, alloc *structs.Allocatio
 	if job == nil || job.Type != structs.JobTypeService {
 		return nil, nil
 	}
-	if tg := job.LookupTaskGroup(alloc.TaskGroup); !job.Gated && (tg == nil || tg.Disruption == nil) {
+	if tg := job.LookupTaskGroup(alloc.TaskGroup); !job.RunsOlderGroups() && (tg == nil || tg.Disruption == nil) {
 		return nil, nil
 	}
 	statuses, err := s.disruptionStatusTxn(txn, nil, job)
@@ -234,14 +234,14 @@ func (s *StateStore) HealthEndsMove(alloc, update *structs.Allocation) (bool, er
 }
 
 // RunningVersion returns the version of the job whose groups and counts hold now: job,
-// the current version, or the one before it while job waits for its approval
-// (structs.RunningVersion). allocs are the allocations of the job.
+// the current version, or the one before it while job waits for its approval or, for a
+// group, for the promotion of its canaries (structs.RunningVersion). allocs are the allocations of the job.
 func (s *StateStore) RunningVersion(ws memdb.WatchSet, job *structs.Job, allocs []*structs.Allocation) (*structs.Job, error) {
 	return s.runningVersionTxn(s.db.ReadTxn(), ws, job, allocs)
 }
 
 func (s *StateStore) runningVersionTxn(txn *txn, ws memdb.WatchSet, job *structs.Job, allocs []*structs.Allocation) (*structs.Job, error) {
-	if !job.Gated || job.Stopped() {
+	if !job.RunsOlderGroups() || job.Stopped() {
 		return job, nil
 	}
 	versions, err := s.jobVersionByID(txn, ws, job.Namespace, job.ID)
@@ -300,7 +300,7 @@ func (s *StateStore) DisruptionStatusByJob(ws memdb.WatchSet, namespace, jobID s
 // deployment. job is the current version, which may wait for its approval.
 func (s *StateStore) disruptionStatusTxn(txn *txn, ws memdb.WatchSet, job *structs.Job) (map[string]*structs.DisruptionStatus, error) {
 	out := make(map[string]*structs.DisruptionStatus)
-	if !job.Gated && !job.UsesDisruptionBudgets() {
+	if !job.RunsOlderGroups() && !job.UsesDisruptionBudgets() {
 		return out, nil
 	}
 

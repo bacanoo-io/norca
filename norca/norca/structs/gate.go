@@ -184,13 +184,74 @@ func (j *Job) HeldAtGate(deployments []*Deployment, allocs []*Allocation) bool {
 	})
 }
 
+// RunsOlderGroups returns whether the groups of an older version can hold while job is
+// the current one: it can wait for its approval, or for the promotion of its canaries.
+func (j *Job) RunsOlderGroups() bool {
+	return j.Gated || slices.ContainsFunc(j.TaskGroups, func(tg *TaskGroup) bool {
+		return !tg.Update.IsEmpty() && tg.Update.Canary > 0
+	})
+}
+
+// withServingGroups returns job, a current version that does not wait for its approval,
+// with the groups that serve now. Before the promotion of its canaries only as many
+// allocations run as the version before has, and what job adds to the count is placed
+// after it, except what a scale up added. So such a group is that of the version before,
+// with the scale up.
+func withServingGroups(job *Job, versions []*Job, deployments []*Deployment, allocs []*Allocation) *Job {
+	state := func(v *Job, group string) *DeploymentState {
+		var latest *Deployment
+		for _, d := range deployments {
+			if d.JobCreateIndex == v.CreateIndex && d.JobVersion == v.Version && (latest == nil || d.CreateIndex > latest.CreateIndex) {
+				latest = d
+			}
+		}
+		if latest == nil {
+			return nil
+		}
+		return latest.TaskGroups[group]
+	}
+	waits := func(s *DeploymentState) bool { return s != nil && s.DesiredCanaries > 0 && !s.Promoted }
+
+	serving := job
+	for i, tg := range job.TaskGroups {
+		current := state(job, tg.Name)
+		if !waits(current) {
+			continue
+		}
+		previous, before := VersionBeforeGate(job, versions, deployments, allocs)
+		if previous == nil {
+			break
+		}
+		for _, v := range append([]*Job{previous}, before...) {
+			if waits(state(v, tg.Name)) {
+				continue // its canaries were not promoted either
+			}
+			old := v.LookupTaskGroup(tg.Name)
+			if old == nil || v.Stop || old.Count+current.ScaleAdded >= tg.Count {
+				break
+			}
+			if serving == job {
+				c := *job
+				c.TaskGroups = slices.Clone(job.TaskGroups)
+				serving = &c
+			}
+			group := *old
+			group.Count += current.ScaleAdded
+			serving.TaskGroups[i] = &group
+			break
+		}
+	}
+	return serving
+}
+
 // RunningVersion returns the version of the job whose groups and counts hold now: job,
 // the current version, or the one before it while job waits for its approval. When that
 // is not stored any more, it is the newest one that an allocation that is not stopped has.
-// The parameters are those of VersionBeforeGate.
+// While canaries of job wait for their promotion, it is job with the group of the version
+// before, if that has a lower count. The parameters are those of VersionBeforeGate.
 func RunningVersion(job *Job, versions []*Job, deployments []*Deployment, allocs []*Allocation) *Job {
 	if !job.HeldAtGate(deployments, allocs) {
-		return job
+		return withServingGroups(job, versions, deployments, allocs)
 	}
 	if previous, _ := VersionBeforeGate(job, versions, deployments, allocs); previous != nil {
 		return previous
