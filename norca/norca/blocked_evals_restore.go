@@ -29,6 +29,12 @@ type missedWaits struct {
 	// class have the same datacenter and node pool.
 	classes map[string]*structs.Node
 
+	// updated has the jobs with allocations that were updated in place, and lowered the
+	// index of the last update by which running allocations got a lower priority, by that
+	// priority. It is made of updated when the first evaluation asks.
+	updated map[missedVersion]uint64
+	lowered map[int]uint64
+
 	// namespaces has the changes of the allocations of the namespaces that an
 	// evaluation waits for. They are collected when the first one asks.
 	namespaces map[string]*missedAllocs
@@ -49,6 +55,13 @@ type missedAllocs struct {
 	ended map[missedGroup]*missedEnd
 }
 
+// missedVersion is a version of a job, with its priority.
+type missedVersion struct {
+	namespace, jobID string
+	version          uint64
+	priority         int
+}
+
 type missedGroup struct {
 	jobID, group   string
 	jobModifyIndex uint64
@@ -61,7 +74,7 @@ type missedEnd struct {
 
 func newMissedWaits(state *state.StateStore, tracker *BlockedEvals) *missedWaits {
 	return &missedWaits{state: state, tracker: tracker, classes: make(map[string]*structs.Node),
-		namespaces: make(map[string]*missedAllocs)}
+		updated: make(map[missedVersion]uint64), namespaces: make(map[string]*missedAllocs)}
 }
 
 // noteUnblocks tells the tracker when the nodes that can take work last changed, when an
@@ -91,6 +104,10 @@ func (m *missedWaits) noteUnblocks() error {
 	for raw := allocs.Next(); raw != nil; raw = allocs.Next() {
 		alloc := raw.(*structs.Allocation)
 		if !alloc.ClientTerminalStatus() {
+			if job := alloc.Job; job != nil && alloc.CreateIndex < job.JobModifyIndex && !alloc.TerminalStatus() {
+				key := missedVersion{alloc.Namespace, alloc.JobID, job.Version, job.Priority}
+				m.updated[key] = max(m.updated[key], alloc.AllocModifyIndex)
+			}
 			continue
 		}
 		if class, ok := ready[alloc.NodeID]; ok {
@@ -192,7 +209,7 @@ func (m *missedWaits) note(eval *structs.Evaluation) error {
 		}
 	}
 	for _, wait := range blockedWaits(eval) {
-		index, err := m.lastChange(wait, eval.SnapshotIndex)
+		index, err := m.lastChange(wait, eval)
 		if err != nil {
 			return fmt.Errorf("looking up the last change of the %s %q failed: %w", wait.kind, wait.name, err)
 		}
@@ -203,9 +220,9 @@ func (m *missedWaits) note(eval *structs.Evaluation) error {
 	return nil
 }
 
-// lastChange returns an index after the given one at which the thing happened, or a
-// lower one when it did not happen since.
-func (m *missedWaits) lastChange(wait blockedWait, after uint64) (uint64, error) {
+// lastChange returns an index after the snapshot of the evaluation at which the thing
+// happened, or a lower one when it did not happen since.
+func (m *missedWaits) lastChange(wait blockedWait, eval *structs.Evaluation) (uint64, error) {
 	switch wait.kind {
 	case blockedWaitVolume:
 		vol, err := m.state.CSIVolumeByID(nil, wait.scope, wait.name)
@@ -236,6 +253,15 @@ func (m *missedWaits) lastChange(wait blockedWait, after uint64) (uint64, error)
 		index, config, err := m.state.SchedulerConfig()
 		if err != nil || config == nil || !preemptionEnabled(config, wait.name) {
 			return 0, err
+		}
+		lowered, err := m.loweredPriorities()
+		if err != nil {
+			return 0, err
+		}
+		for priority, at := range lowered {
+			if eval.Priority-priority >= preemptionDelta {
+				index = max(index, at)
+			}
 		}
 		return index, nil
 
@@ -271,12 +297,38 @@ func (m *missedWaits) lastChange(wait blockedWait, after uint64) (uint64, error)
 			return 0, err
 		}
 		for _, end := range allocs.ended {
-			if end.index > after && structs.AllocAffinitySelectorMatches(wait.name, end.pairs) {
+			if end.index > eval.SnapshotIndex && structs.AllocAffinitySelectorMatches(wait.name, end.pairs) {
 				return end.index, nil
 			}
 		}
 	}
 	return 0, nil
+}
+
+// loweredPriorities returns the index of the last update in place to a lower priority, by
+// that priority. An update of a job whose priority was lowered in one of the versions that
+// the state still has counts, whatever else the update changed.
+func (m *missedWaits) loweredPriorities() (map[int]uint64, error) {
+	if m.lowered != nil {
+		return m.lowered, nil
+	}
+	lowered := make(map[int]uint64)
+	for job, index := range m.updated {
+		if index <= lowered[job.priority] {
+			continue
+		}
+		versions, err := m.state.JobVersionsByID(nil, job.namespace, job.jobID)
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(versions, func(before *structs.Job) bool {
+			return before.Version < job.version && before.Priority > job.priority
+		}) {
+			lowered[job.priority] = index
+		}
+	}
+	m.lowered = lowered
+	return lowered, nil
 }
 
 // volumeChanged returns the index of the last change of the volume, or of when its plugin

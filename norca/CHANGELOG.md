@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A job that waits for room is placed by preemption when a running job gets a lower priority by an update in place. Before, it waited until something else changed.
+
 * metrics: `norca.server.blocked_evals.cpu` and `.memory` count each task group for the datacenters and node classes that it could not be placed on. Before, each of them had the sum of all groups of the job.
 
 * scheduler: A job that waits for room, for its quota or by a `separate` rule is placed when the servers end the allocation in its way: when a client starts anew without its state, and after a restore of the state. Before, it could wait until something else changed.

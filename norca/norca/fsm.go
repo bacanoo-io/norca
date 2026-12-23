@@ -1394,6 +1394,11 @@ func (n *nomadFSM) applyPlanResults(msgType structs.MessageType, buf []byte, ind
 	// before the plan
 	metaChanged := n.metaChangedInPlace(&req)
 
+	// The allocations that others may preempt now, as their job has a lower priority
+	lowered := n.changedInPlace(&req, func(existing *structs.Allocation, job *structs.Job) bool {
+		return existing.Job != nil && job != nil && job.Priority < existing.Job.Priority
+	})
+
 	if err := n.state.UpsertPlanResults(msgType, index, &req); err != nil {
 		n.logger.Error("ApplyPlan failed", "error", err)
 		return err
@@ -1412,7 +1417,20 @@ func (n *nomadFSM) applyPlanResults(msgType structs.MessageType, buf []byte, ind
 	// namespaces the plan placed allocations in.
 	n.unblockAllocAffinityForPlanResults(&req, index)
 	n.unblockSeparateForPlanResults(&req, metaChanged, index)
+	if len(lowered) > 0 {
+		n.unblockPreemption(index)
+	}
 	return nil
+}
+
+// unblockPreemption unblocks the evaluations that found no room and may preempt others.
+func (n *nomadFSM) unblockPreemption(index uint64) {
+	_, config, err := n.state.SchedulerConfig()
+	if err != nil {
+		n.logger.Error("looking up the scheduler configuration failed", "error", err)
+		return
+	}
+	n.blockedEvals.UnblockWaiting(preemptionWaits(&structs.SchedulerConfiguration{}, config), index)
 }
 
 // applyDeploymentStatusUpdate is used to update the status of an existing

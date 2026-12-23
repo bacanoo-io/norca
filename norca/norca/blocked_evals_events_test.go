@@ -232,7 +232,7 @@ func TestBlockedEvals_Events(t *testing.T) {
 				return job
 			},
 			event: func(w *waitServer) { controller = infra(w, controller, true) }},
-		{name: "lower priority of a running job", finding: "SR7-003",
+		{name: "lower priority of a running job",
 			waiting: func(w *waitServer) *structs.Job {
 				w.setConfig(func(c *structs.SchedulerConfiguration) { c.PreemptionConfig.ServiceSchedulerEnabled = true })
 				low, high := sized("low", 3000), sized("high", 3000)

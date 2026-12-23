@@ -197,6 +197,19 @@ func TestBlockedEvals_ChangedBeforeRestore(t *testing.T) {
 					AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}}}})
 	}
 
+	// priority updates the job "low", whose allocation runs on.
+	priority := func(w *waitServer, value int) {
+		before := affLiveAllocs(w.t, w.s, &structs.Job{ID: "low", Namespace: structs.DefaultNamespace})[0]
+		low := before.Job.Copy()
+		low.Priority = value
+		w.register(low)
+		w.settled(low)
+		after := affLiveAllocs(w.t, w.s, low)
+		must.Len(w.t, 1, after)
+		must.Eq(w.t, before.ID, after[0].ID, must.Sprint("not updated in place"))
+		must.Eq(w.t, value, after[0].Job.Priority)
+	}
+
 	for name, tc := range map[string]struct {
 		waiting func(w *waitServer) *structs.Job // made ready to be registered
 		other   func(w *waitServer)              // something that it does not wait for
@@ -240,6 +253,21 @@ func TestBlockedEvals_ChangedBeforeRestore(t *testing.T) {
 			change: func(w *waitServer) {
 				w.setConfig(func(c *structs.SchedulerConfiguration) { c.PreemptionConfig.ServiceSchedulerEnabled = true })
 			},
+		},
+		"lower priority of a running job": {
+			waiting: func(w *waitServer) *structs.Job {
+				w.setConfig(func(c *structs.SchedulerConfiguration) { c.PreemptionConfig.ServiceSchedulerEnabled = true })
+				low, high := affJob("low"), affJob("high")
+				low.ID, low.Priority, high.Priority = "low", 75, 80 // 10 apart are needed
+				for _, job := range []*structs.Job{low, high} {
+					job.TaskGroups[0].Tasks[0].Resources.CPU = 3000 // of 3900 MHz
+				}
+				w.register(low)
+				w.placed(low)
+				return high
+			},
+			other:  func(w *waitServer) { priority(w, 71) },
+			change: func(w *waitServer) { priority(w, 20) },
 		},
 		"memory_max": {
 			waiting: func(w *waitServer) *structs.Job {

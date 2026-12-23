@@ -342,17 +342,28 @@ func schedulerConfigWaits(before, after *structs.SchedulerConfiguration) []block
 	if before == nil || after == nil {
 		return nil
 	}
-	var out []blockedWait
-	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeBatch, structs.JobTypeSystem, structs.JobTypeSysBatch} {
-		if !preemptionEnabled(before, jobType) && preemptionEnabled(after, jobType) {
-			out = append(out, preemptionWait(jobType))
-		}
-	}
+	out := preemptionWaits(before, after)
 	if before.MemoryOversubscriptionEnabled && !after.MemoryOversubscriptionEnabled {
 		out = append(out, memoryMaxWait)
 	}
 	return out
 }
+
+// preemptionWaits returns the preemptionWait of the job types that may preempt others by
+// the configuration after, and not by the one before.
+func preemptionWaits(before, after *structs.SchedulerConfiguration) []blockedWait {
+	var out []blockedWait
+	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeBatch, structs.JobTypeSystem, structs.JobTypeSysBatch} {
+		if after != nil && !preemptionEnabled(before, jobType) && preemptionEnabled(after, jobType) {
+			out = append(out, preemptionWait(jobType))
+		}
+	}
+	return out
+}
+
+// preemptionDelta is how much higher the priority of a job has to be than that of the
+// allocations it preempts, as in the scheduler.
+const preemptionDelta = 10
 
 // preemptionEnabled reports whether jobs of the type may preempt others.
 func preemptionEnabled(config *structs.SchedulerConfiguration, jobType string) bool {

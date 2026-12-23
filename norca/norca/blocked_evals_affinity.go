@@ -143,10 +143,18 @@ func (b *BlockedEvals) UnblockSeparated(ended []*structs.Allocation, index uint6
 // with other meta, as they are before the plan. For a rule that selected one by the meta
 // it had, this is its end. It has to be called before the plan is written.
 func (n *nomadFSM) metaChangedInPlace(req *structs.ApplyPlanResultsRequest) []*structs.Allocation {
+	return n.changedInPlace(req, func(existing *structs.Allocation, job *structs.Job) bool {
+		return !sameSelectedMeta(existing.Job, job, existing.TaskGroup)
+	})
+}
+
+// changedInPlace returns the allocations that the plan updates in place to another version
+// of their job, as they are before the plan, if changed is true for them.
+func (n *nomadFSM) changedInPlace(req *structs.ApplyPlanResultsRequest, changed func(*structs.Allocation, *structs.Job) bool) []*structs.Allocation {
 	if !n.blockedEvals.Enabled() {
 		return nil
 	}
-	var changed []*structs.Allocation
+	var out []*structs.Allocation
 	for _, allocs := range [][]*structs.Allocation{req.AllocsUpdated, req.Alloc} {
 		for _, alloc := range allocs {
 			if alloc == nil || alloc.TerminalStatus() {
@@ -164,12 +172,12 @@ func (n *nomadFSM) metaChangedInPlace(req *structs.ApplyPlanResultsRequest) []*s
 			if job == nil {
 				job = req.Job
 			}
-			if !sameSelectedMeta(existing.Job, job, alloc.TaskGroup) {
-				changed = append(changed, existing)
+			if changed(existing, job) {
+				out = append(out, existing)
 			}
 		}
 	}
-	return changed
+	return out
 }
 
 // sameSelectedMeta reports whether the group has the same meta in both jobs, and the jobs
