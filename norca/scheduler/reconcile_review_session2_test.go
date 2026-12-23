@@ -28,7 +28,6 @@ func openFinding(t *testing.T, id string) {
 // deployment runs, nothing reschedules it. The plan that ends the deployment has to
 // reschedule it, or to make the evaluation that does, or no other evaluation comes.
 func TestReconciler_Review_HealthyFailedInDeploymentIsRescheduled(t *testing.T) {
-	openFinding(t, "SR5-101")
 	ci.Parallel(t)
 	now := time.Now()
 	job := rvJob(2, rvUpdate(1, 0))
@@ -45,7 +44,6 @@ func TestReconciler_Review_HealthyFailedInDeploymentIsRescheduled(t *testing.T) 
 // A canary was healthy, waits for its promotion, and fails. The delay of its reschedule
 // block is over: another canary is placed, or the deployment can not be promoted any more.
 func TestReconciler_Review_HealthyCanaryFailedIsRescheduled(t *testing.T) {
-	openFinding(t, "SR5-101")
 	ci.Parallel(t)
 	old := rvJob(2, rvUpdate(1, 1))
 	job := rvNext(old)

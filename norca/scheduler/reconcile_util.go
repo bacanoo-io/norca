@@ -715,6 +715,12 @@ func shouldFilter(alloc *structs.Allocation, isBatch bool) (untainted, ignore bo
 	return false, false
 }
 
+// failedAfterHealthy returns whether the allocation failed after its deployment had
+// counted it as healthy (Norca).
+func failedAfterHealthy(alloc *structs.Allocation) bool {
+	return alloc.ClientStatus == structs.AllocClientStatusFailed && alloc.DeploymentStatus.IsHealthy()
+}
+
 // updateByReschedulable is a helper method that encapsulates logic for whether a failed allocation
 // should be rescheduled now, later or left in the untainted set
 func updateByReschedulable(alloc *structs.Allocation, now time.Time, evalID string, d *structs.Deployment, isDisconnecting bool) (rescheduleNow, rescheduleLater bool, rescheduleTime time.Time) {
@@ -733,7 +739,10 @@ func updateByReschedulable(alloc *structs.Allocation, now time.Time, evalID stri
 
 	// If the allocation is part of an ongoing active deployment, we only allow it to reschedule
 	// if it has been marked eligible
-	if d != nil && alloc.DeploymentID == d.ID && d.Active() && !alloc.DesiredTransition.ShouldReschedule() {
+	// (Norca) One that was healthy before it failed needs no mark: its health is not
+	// changed any more, so the deployment watcher does not see it as unhealthy.
+	if d != nil && alloc.DeploymentID == d.ID && d.Active() && !alloc.DesiredTransition.ShouldReschedule() &&
+		!failedAfterHealthy(alloc) {
 		return
 	}
 

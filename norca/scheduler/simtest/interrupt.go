@@ -124,7 +124,9 @@ func ends(status string) Handler {
 
 			// The deployment watcher lets a failed allocation of a running
 			// deployment be rescheduled. The progress deadline does not pass.
-			if s.running(a.DeploymentID) && status == structs.AllocClientStatusFailed {
+			// The health is set once: one that was healthy stays so, and needs no
+			// permission.
+			if s.running(a.DeploymentID) && status == structs.AllocClientStatusFailed && !a.DeploymentStatus.IsHealthy() {
 				up.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(false), Timestamp: time.Now()}
 				allowed[a.ID] = &structs.DesiredTransition{Reschedule: pointer.Of(true)}
 				job := c.Job(a.Namespace, a.JobID)

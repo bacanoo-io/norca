@@ -29,7 +29,6 @@ const (
 	modelRuns  = "NORCA_SCHED_MODEL_RUNS"  // how many seeds of each kind, default 100
 	modelKind  = "NORCA_SCHED_MODEL_KIND"  // only this kind
 	modelTrace = "NORCA_SCHED_MODEL_TRACE" // set: log the steps of every run
-	modelOpen  = "NORCA_REVIEW_RED"        // set: also what is known and not fixed fails
 )
 
 // modelRun is one job, with a clock of its own. TestServiceSched_Random evaluates the job
@@ -50,7 +49,6 @@ type modelRun struct {
 
 	version int
 	done    map[string]time.Time // when the work of a name was known to be done, in this version
-	known   map[string]bool      // open findings that the run came by
 	steps   []string
 	failed  string
 }
@@ -246,7 +244,8 @@ func (r *modelRun) watch(before map[string]*structs.Allocation) {
 			continue
 		}
 		switch old := before[a.ID]; {
-		case a.DeploymentStatus.IsUnhealthy() && !a.RescheduleEligible(r.job().TaskGroups[0].ReschedulePolicy, time.Now()):
+		case (a.DeploymentStatus.IsUnhealthy() || failedAfterHealthy(a) && !a.ServerTerminalStatus() && a.NextAllocation == "") &&
+			!a.RescheduleEligible(r.job().TaskGroups[0].ReschedulePolicy, time.Now()):
 			r.logf("  the deployment fails")
 			r.setDeployment(structs.DeploymentStatusFailed)
 			return
@@ -551,12 +550,6 @@ func (r *modelRun) end() {
 		if _, eligible := a.NextRescheduleTime(); !eligible {
 			continue
 		}
-		if a.DeploymentStatus.IsHealthy() {
-			r.known["SR5-101"] = true
-			if os.Getenv(modelOpen) == "" {
-				return
-			}
-		}
 		r.fail("forgotten", "%s failed and nothing reschedules it:%s", a.Name, r.show())
 		return
 	}
@@ -571,20 +564,36 @@ func (r *modelRun) end() {
 	}
 }
 
+func newModelRun(t *testing.T, kind string, seed int64) *modelRun {
+	r := &modelRun{t: t, h: NewHarness(t), rng: rand.New(rand.NewSource(seed)), kind: kind, batch: kind == "batch", done: map[string]time.Time{}}
+	r.h.OptimizePlan(true)
+	for range 8 {
+		n := mock.Node()
+		must.NoError(t, r.h.State.UpsertNode(structs.MsgTypeTestSetup, r.h.NextIndex(), n))
+		r.nodes = append(r.nodes, n)
+	}
+	return r
+}
+
+func modelJob(count int, change ...func(*structs.TaskGroup)) *structs.Job {
+	job := rvJob(count, change...)
+	job.Namespace, job.Version = "default", 0
+	group := job.TaskGroups[0]
+	group.Networks, group.Tasks[0].Services, group.Services = nil, nil, nil
+	group.Tasks[0].Resources.CPU, group.Tasks[0].Resources.MemoryMB = 10, 10
+	return job
+}
+
+func (r *modelRun) register(job *structs.Job) {
+	must.NoError(r.t, r.h.State.UpsertJob(structs.MsgTypeTestSetup, r.h.NextIndex(), nil, job))
+	r.due(structs.EvalTriggerJobRegister)
+}
+
 func runModel(t *testing.T, kind string, seed int64) (r *modelRun) {
 	synctest.Test(t, func(t *testing.T) {
-		r = &modelRun{t: t, h: NewHarness(t), rng: rand.New(rand.NewSource(seed)), kind: kind, batch: kind == "batch", known: map[string]bool{}, done: map[string]time.Time{}}
-		r.h.OptimizePlan(true)
-		for range 8 {
-			n := mock.Node()
-			must.NoError(t, r.h.State.UpsertNode(structs.MsgTypeTestSetup, r.h.NextIndex(), n))
-			r.nodes = append(r.nodes, n)
-		}
-		job := rvJob(1 + r.rng.Intn(4))
-		job.Namespace, job.Version = "default", 0
+		r = newModelRun(t, kind, seed)
+		job := modelJob(1 + r.rng.Intn(4))
 		group := job.TaskGroups[0]
-		group.Networks, group.Tasks[0].Services, group.Services = nil, nil, nil
-		group.Tasks[0].Resources.CPU, group.Tasks[0].Resources.MemoryMB = 10, 10
 		policies := []*structs.ReschedulePolicy{
 			{Delay: 30 * time.Second, DelayFunction: "exponential", MaxDelay: time.Hour, Unlimited: true},
 			{Delay: 5 * time.Second, DelayFunction: "constant", Unlimited: true},
@@ -602,10 +611,9 @@ func runModel(t *testing.T, kind string, seed int64) (r *modelRun) {
 		case 2:
 			rvStopAfter(30 * time.Second)(group)
 		}
-		must.NoError(t, r.h.State.UpsertJob(structs.MsgTypeTestSetup, r.h.NextIndex(), nil, job))
 		r.logf("%s: count %d, update %v, max_client_disconnect %v, stop_after %v, reschedule %+v", kind, group.Count,
 			group.Update != nil, group.MaxClientDisconnect, group.StopAfterClientDisconnect, *group.ReschedulePolicy)
-		r.due(structs.EvalTriggerJobRegister)
+		r.register(job)
 		r.process()
 		for i := 0; i < 16 && r.failed == ""; i++ {
 			time.Sleep(time.Second)
@@ -648,12 +656,9 @@ func TestReconciler_Model(t *testing.T) {
 			continue
 		}
 		t.Run(kind, func(t *testing.T) {
-			seeds, known := map[string][]int64{}, map[string]int{}
+			seeds := map[string][]int64{}
 			for seed := first; seed < first+runs; seed++ {
 				r := runModel(t, kind, seed)
-				for id := range r.known {
-					known[id]++
-				}
 				if r.failed != "" {
 					seeds[r.failed] = append(seeds[r.failed], seed)
 					if len(seeds[r.failed]) <= 1 {
@@ -663,7 +668,7 @@ func TestReconciler_Model(t *testing.T) {
 					t.Logf("seed %d:\n%s", seed, strings.Join(r.steps, "\n"))
 				}
 			}
-			t.Logf("SUMMARY %s: seeds %d to %d, failed %v, open findings %v", kind, first, first+runs-1, seeds, known)
+			t.Logf("SUMMARY %s: seeds %d to %d, failed %v", kind, first, first+runs-1, seeds)
 		})
 	}
 }

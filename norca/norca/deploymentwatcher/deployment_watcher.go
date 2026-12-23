@@ -877,13 +877,21 @@ func (w *deploymentWatcher) shouldFail() (fail, rollback bool, err error) {
 	return fail, false, nil
 }
 
+// shouldFailEarly returns whether the deployment fails because of the allocation, before
+// its progress deadline.
+//
+// (Norca) An allocation that was healthy before it failed is not unhealthy, and the
+// scheduler reschedules it. Only when it has no attempt left the deployment can not
+// succeed any more.
 func (w *deploymentWatcher) shouldFailEarly(deployment *structs.Deployment, alloc *structs.AllocListStub, dstate *structs.DeploymentState) bool {
-	if !alloc.DeploymentStatus.IsUnhealthy() {
+	failedAfterHealthy := alloc.DeploymentStatus.IsHealthy() && alloc.ClientStatus == structs.AllocClientStatusFailed &&
+		alloc.DesiredStatus == structs.AllocDesiredStatusRun && alloc.NextAllocation == ""
+	if !alloc.DeploymentStatus.IsUnhealthy() && !failedAfterHealthy {
 		return false
 	}
 
 	// Fail on the first unhealthy allocation if no progress deadline is specified.
-	if dstate.ProgressDeadline == 0 {
+	if dstate.ProgressDeadline == 0 && !failedAfterHealthy {
 		w.logger.Debug("failing deployment because an allocation failed and the deployment is not progress based", "alloc_id", alloc.ID)
 		return true
 	}

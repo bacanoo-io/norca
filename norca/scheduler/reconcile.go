@@ -993,8 +993,9 @@ func (a *allocReconciler) computeUnderProvisionedBy(group *structs.TaskGroup, un
 		if alloc.DeploymentStatus.IsUnhealthy() {
 			return 0
 		}
-		// If not yet explicitly set to healthy (nil) decrement.
-		if !alloc.DeploymentStatus.IsHealthy() {
+		// If not yet explicitly set to healthy (nil) decrement. (Norca) One that failed
+		// since takes a place until its replacement is healthy.
+		if !alloc.DeploymentStatus.IsHealthy() || failedAfterHealthy(alloc) {
 			underProvisionedBy--
 		}
 	}
@@ -1320,10 +1321,10 @@ func (a *allocReconciler) isDeploymentComplete(groupName string, untainted, dest
 			(dstate.DesiredCanaries > 0 && !dstate.Promoted) { // Make sure we are promoted if we have canaries
 			complete = false
 		}
-		// (Norca) The count of the healthy ones holds also those that were
+		// (Norca) The count of the healthy ones holds also those that failed, were
 		// lost or migrated since, so it does not say that all that run are.
 		for _, alloc := range partOf {
-			if !alloc.DeploymentStatus.IsHealthy() {
+			if !alloc.DeploymentStatus.IsHealthy() || failedAfterHealthy(alloc) {
 				complete = false
 			}
 		}
