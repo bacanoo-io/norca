@@ -2059,7 +2059,9 @@ func Test_verifiedTasks(t *testing.T) {
 func TestClient_ReconnectAllocs(t *testing.T) {
 	ci.Parallel(t)
 
-	s1, _, cleanupS1 := testServer(t, nil)
+	// The test writes what the scheduler would, so the server has none: an evaluation
+	// of the node would write to the allocation too.
+	s1, _, cleanupS1 := testServer(t, func(c *norca.Config) { c.NumSchedulers = 0 })
 	defer cleanupS1()
 	testutil.WaitForLeader(t, s1.RPC)
 
@@ -2084,13 +2086,19 @@ func TestClient_ReconnectAllocs(t *testing.T) {
 	runningAlloc.ClientStatus = structs.AllocClientStatusPending
 
 	state := s1.State()
-	err := state.UpsertJob(structs.MsgTypeTestSetup, 100, nil, job)
+	// The indexes go on from those of raft, which writes to the same state
+	next := func() uint64 {
+		index, err := state.LatestIndex()
+		require.NoError(t, err)
+		return index + 1
+	}
+	err := state.UpsertJob(structs.MsgTypeTestSetup, next(), nil, job)
 	require.NoError(t, err)
 
-	err = state.UpsertJobSummary(101, mock.JobSummary(runningAlloc.JobID))
+	err = state.UpsertJobSummary(next(), mock.JobSummary(runningAlloc.JobID))
 	require.NoError(t, err)
 
-	err = state.UpsertAllocs(structs.MsgTypeTestSetup, 102, []*structs.Allocation{runningAlloc})
+	err = state.UpsertAllocs(structs.MsgTypeTestSetup, next(), []*structs.Allocation{runningAlloc})
 	require.NoError(t, err)
 
 	// Ensure allocation gets upserted with desired status.
@@ -2111,7 +2119,7 @@ func TestClient_ReconnectAllocs(t *testing.T) {
 	unknownAlloc := stored.Copy()
 	unknownAlloc.ClientStatus = structs.AllocClientStatusUnknown
 	unknownAlloc.AppendState(structs.AllocStateFieldClientStatus, structs.AllocClientStatusUnknown)
-	err = state.UpsertAllocs(structs.MsgTypeTestSetup, runningAlloc.AllocModifyIndex+1, []*structs.Allocation{unknownAlloc})
+	err = state.UpsertAllocs(structs.MsgTypeTestSetup, next(), []*structs.Allocation{unknownAlloc})
 	require.NoError(t, err)
 
 	updates := &allocUpdates{
