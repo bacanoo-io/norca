@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -78,6 +79,15 @@ func TestBlockedEvals_ChangedBeforeRestore(t *testing.T) {
 		done := affLiveAllocs(w.t, w.s, &structs.Job{ID: jobID, Namespace: structs.DefaultNamespace})[0].Copy()
 		done.ClientStatus = structs.AllocClientStatusComplete
 		w.apply(structs.AllocClientUpdateRequestType, &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{done}})
+	}
+
+	// filler starts a job "filler", whose end makes room that nobody waits for.
+	filler := func(w *waitServer) {
+		job := affJob("filler")
+		job.ID = "filler"
+		job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{}
+		w.register(job)
+		w.placed(job)
 	}
 
 	// node registers the node of the server after a change of it.
@@ -494,6 +504,50 @@ func TestBlockedEvals_ChangedBeforeRestore(t *testing.T) {
 			},
 			other:  func(w *waitServer) { controller(w, false) },
 			change: func(w *waitServer) { controller(w, true) },
+		},
+		"healthy driver": {
+			waiting: func(w *waitServer) *structs.Job {
+				filler(w)
+				node(w, func(n *structs.Node) { n.Drivers["exec"].Healthy = false })
+				job := affJob("web")
+				job.TaskGroups[0].Tasks[0].Driver = "exec"
+				return job
+			},
+			other:  func(w *waitServer) { end(w, "filler") },
+			change: func(w *waitServer) { node(w, func(n *structs.Node) { n.Drivers["exec"].Healthy = true }) },
+		},
+		"host network": {
+			waiting: func(w *waitServer) *structs.Job {
+				filler(w)
+				job := affJob("web")
+				job.TaskGroups[0].Networks = structs.Networks{{Mode: "host", DynamicPorts: []structs.Port{{Label: "http", HostNetwork: "public"}}}}
+				return job
+			},
+			other: func(w *waitServer) { end(w, "filler") },
+			change: func(w *waitServer) {
+				node(w, func(n *structs.Node) {
+					r := *n.NodeResources
+					r.NodeNetworks = append(slices.Clone(r.NodeNetworks), &structs.NodeNetworkResource{Mode: "host", Device: "eth1",
+						Addresses: []structs.NodeNetworkAddress{{Family: structs.NodeNetworkAF_IPv4, Alias: "public", Address: "10.0.0.1"}}})
+					n.NodeResources = &r
+				})
+			},
+		},
+		"CNI network": {
+			waiting: func(w *waitServer) *structs.Job {
+				filler(w)
+				job := affJob("web")
+				job.TaskGroups[0].Networks = structs.Networks{{Mode: "cni/mesh"}}
+				return job
+			},
+			other: func(w *waitServer) { end(w, "filler") },
+			change: func(w *waitServer) {
+				node(w, func(n *structs.Node) {
+					r := *n.NodeResources
+					r.Networks = append(slices.Clone(r.Networks), &structs.NetworkResource{Mode: "cni/mesh"})
+					n.NodeResources = &r
+				})
+			},
 		},
 		"registered volume": {
 			waiting: withVolume,
