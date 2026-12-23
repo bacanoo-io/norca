@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -18,15 +17,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
-
-// skipSR3 skips a test that shows an open finding of the scheduler review.
-// NORCA_REVIEW_RED=1 runs it, to see it fail.
-func skipSR3(t *testing.T, finding string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding " + finding)
-	}
-}
 
 // placingPriority is the priority of the job that is placed in these tests. Work
 // of a priority up to 80 may go for it.
@@ -133,7 +123,7 @@ func placedOn(option *RankedNode, disk int) *structs.Allocation {
 // 10 lower, none is named twice and none could stay, the fit check of the plan applier
 // accepts the node without them, the same ones are chosen each time, and there are none
 // only when the node has no room without all that may go. Half of the allocations have a
-// port and bandwidth.
+// port and bandwidth, and some have cores.
 func TestPreemption_Properties(t *testing.T) {
 	ci.Parallel(t)
 
@@ -145,8 +135,16 @@ func TestPreemption_Properties(t *testing.T) {
 			alloc.AllocatedResources.Tasks["web"].Networks = structs.Networks{{Device: "eth0", IP: "192.168.0.100",
 				MBits: 100 * rng.IntN(3), ReservedPorts: []structs.Port{{Label: "http", Value: 8000 + i}}}}
 		}
+		node.NodeResources.Cpu.TotalCpuCores = 4
+		node.NodeResources.Cpu.ReservableCpuCores = []uint16{0, 1, 2}
+		for i, core := range rng.Perm(3)[:min(len(existing), rng.IntN(4))] {
+			existing[i].AllocatedResources.Tasks["web"].Cpu.ReservedCores = []uint16{uint16(core)}
+		}
 		disk := 1000 * (1 + rng.IntN(60))
 		ask := &structs.Resources{CPU: 100 * (1 + rng.IntN(35)), MemoryMB: 128 * (1 + rng.IntN(56))}
+		if rng.IntN(3) == 0 {
+			ask.CPU, ask.Cores = 0, 1+rng.IntN(3)
+		}
 		if rng.IntN(2) == 0 {
 			ask.Devices = []*structs.RequestedDevice{{Name: "gpu", Count: uint64(1 + rng.IntN(4))}}
 		}
@@ -520,19 +518,46 @@ func TestPreemption_MinimalOverSteps(t *testing.T) {
 	must.Eq(t, []uint64{100}, createIndexes(option.PreemptedAllocs))
 }
 
-// TestPreemption_Cores: work of a lower priority that has the cores goes too.
+// TestPreemption_Cores: work of a lower priority that has the cores goes too, and no more
+// of it than needed.
 func TestPreemption_Cores(t *testing.T) {
 	ci.Parallel(t)
-	skipSR3(t, "SR3-017")
 
-	node := mock.Node() // 4000 MHz
+	node := mock.Node() // 1000 MHz for each core, 3900 to give
 	node.NodeResources.Cpu.TotalCpuCores = 4
-	node.NodeResources.Cpu.ReservableCpuCores = []uint16{0, 1}
-	low := numbered(node, 100, 10, 2000, 64, 0)
-	low.AllocatedResources.Tasks["web"].Cpu.ReservedCores = []uint16{0, 1}
-	option := rankGroup(t, node, []*structs.Allocation{low}, &structs.Resources{Cores: 1, MemoryMB: 64}, 10, true)
-	must.NotNil(t, option, must.Sprint("the node is refused"))
-	must.Eq(t, []uint64{100}, createIndexes(option.PreemptedAllocs))
+	node.NodeResources.Cpu.ReservableCpuCores = []uint16{0, 1, 2, 3}
+	node.ReservedResources.Cpu.ReservedCpuCores = []uint16{3}
+	withCores := func(index uint64, priority int, cores ...uint16) *structs.Allocation {
+		alloc := numbered(node, index, priority, int64(1000*len(cores)), 64, 0)
+		alloc.AllocatedResources.Tasks["web"].Cpu.ReservedCores = cores
+		return alloc
+	}
+	for _, tc := range []struct {
+		name     string
+		existing []*structs.Allocation
+		cores    int
+		want     []uint64 // nil when the node is refused
+	}{
+		{name: "a free one", existing: []*structs.Allocation{withCores(100, 10, 0, 1)}, cores: 1, want: []uint64{}},
+		{name: "all of one", existing: []*structs.Allocation{withCores(100, 10, 0, 1, 2)}, cores: 1, want: []uint64{100}},
+		{name: "one and a free one", existing: []*structs.Allocation{withCores(100, 10, 0), withCores(101, 10, 1)}, cores: 2, want: []uint64{101}},
+		{name: "the lowest priority", existing: []*structs.Allocation{withCores(100, 10, 0), withCores(101, 20, 1), withCores(102, 20, 2)}, cores: 1, want: []uint64{100}},
+		{name: "one that is enough", existing: []*structs.Allocation{withCores(100, 10, 0), withCores(101, 20, 1, 2)}, cores: 2, want: []uint64{101}},
+		{name: "too close a priority", existing: []*structs.Allocation{withCores(100, 81, 0, 1), withCores(101, 10, 2)}, cores: 2},
+		{name: "a core of the host", existing: []*structs.Allocation{withCores(100, 10, 0, 1, 2)}, cores: 4},
+		{name: "none has cores", existing: []*structs.Allocation{numbered(node, 100, 10, 3900, 64, 0)}, cores: 1, want: []uint64{100}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			option := rankGroup(t, node, tc.existing, &structs.Resources{Cores: tc.cores, MemoryMB: 64}, 10, true)
+			if tc.want == nil {
+				must.Nil(t, option)
+				return
+			}
+			must.NotNil(t, option, must.Sprint("the node is refused"))
+			must.Eq(t, tc.want, createIndexes(option.PreemptedAllocs))
+			must.Len(t, tc.cores, option.TaskResources["web"].Cpu.ReservedCores)
+		})
+	}
 }
 
 // portsNode returns a node with the host networks default on eth0 and public on eth1.

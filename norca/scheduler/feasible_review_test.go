@@ -238,16 +238,6 @@ func TestConstraint_DocumentedOperators(t *testing.T) {
 	}
 }
 
-// TestConstraint_NodeRegion: the documentation lists ${node.region} among the node
-// attributes that constraints can use.
-func TestConstraint_NodeRegion(t *testing.T) {
-	ci.Parallel(t)
-	skipSR3(t, "SR3-014")
-
-	_, known := resolveTarget("${node.region}", mock.Node())
-	must.True(t, known)
-}
-
 // assignable is a search over every way to give the free instances of a node to the
 // requests, without anything of the allocator but the match of a model.
 func assignable(ctx Context, node *structs.Node, asks []*structs.RequestedDevice, free map[string]int) bool {

@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A job that asks for `cores` can preempt allocations of a lower priority that have them. Before, the node was refused.
+
 * scheduler: `regexp`, `<`, `<=`, `>` and `>=` in a constraint on `${device.ids}` compare each device ID with the value. Before, the two sides were swapped, and `regexp` matched no device.
 
 * scheduler: Preemption spreads the allocations that it stops at once over several groups, by the `max_parallel` of their `migrate` block. Before, only those stopped by earlier placements counted.

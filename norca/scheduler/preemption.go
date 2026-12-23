@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/bacanoo-io/norca/norca/lib/cpuset"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -563,52 +564,86 @@ func (p *Preemptor) preemptOnAddress(ask *structs.NetworkResource, address, devi
 		ports = append(ports, ways)
 	}
 	victims := holdersOf(ports)
-	goes := idsOf(victims)
-
+	mbits := func(alloc *structs.Allocation) int { return bandwidthOn(alloc, device) }
 	spare := netIdx.AvailBandwidth[device] - netIdx.UsedBandwidth[device] - ask.MBits
-	for _, alloc := range victims {
-		spare += bandwidthOn(alloc, device)
-	}
-	if spare < 0 {
-		preemptions := p.numPreemptions()
-		for _, alloc := range victims {
-			preemptions[groupOf(alloc)]++
-		}
-		for _, group := range filterAndGroupPreemptibleAllocs(p.jobPriority, p.currentAllocs) {
-			candidates := slices.DeleteFunc(group.allocs, func(alloc *structs.Allocation) bool {
-				_, chosen := goes[alloc.ID]
-				return chosen || bandwidthOn(alloc, device) == 0
-			})
-			for spare < 0 && len(candidates) > 0 {
-				closest, bestDistance := 0, math.MaxFloat64
-				for i, alloc := range candidates {
-					distance := scoreForNetwork(bandwidthOn(alloc, device), ask.MBits,
-						p.allocDetails[alloc.ID].maxParallel, preemptions[groupOf(alloc)])
-					if distance < bestDistance {
-						closest, bestDistance = i, distance
-					}
-				}
-				alloc := candidates[closest]
-				spare += bandwidthOn(alloc, device)
-				goes[alloc.ID] = struct{}{}
-				victims = append(victims, alloc)
-				preemptions[groupOf(alloc)]++
-				candidates = slices.Delete(candidates, closest, closest+1)
-			}
-		}
-	}
+	victims, spare = p.addClosest(victims, ask.MBits, spare, mbits)
 	if spare < 0 {
 		return nil
 	}
 
+	goes := idsOf(victims)
 	return withoutUnneeded(victims, func(alloc *structs.Allocation) bool {
 		delete(goes, alloc.ID)
-		if mbits := bandwidthOn(alloc, device); mbits <= spare && allFreeWith(ports, goes) {
-			spare -= mbits
+		if mbits(alloc) <= spare && allFreeWith(ports, goes) {
+			spare -= mbits(alloc)
 			return true
 		}
 		goes[alloc.ID] = struct{}{}
 		return false
+	})
+}
+
+// addClosest adds candidates to the victims until they give enough of one resource. spare
+// is what is left of it before the victims go, below zero when it is not enough, asked is
+// what the job asks for, and gives what an allocation has of it. Of one priority the
+// one goes first that has the closest to what is asked for. It returns what is left
+// then: below zero when all that may go is not enough.
+func (p *Preemptor) addClosest(victims []*structs.Allocation, asked, spare int,
+	gives func(*structs.Allocation) int) ([]*structs.Allocation, int) {
+	goes := idsOf(victims)
+	preemptions := p.numPreemptions()
+	for _, alloc := range victims {
+		spare += gives(alloc)
+		preemptions[groupOf(alloc)]++
+	}
+	if spare >= 0 {
+		return victims, spare
+	}
+	for _, group := range filterAndGroupPreemptibleAllocs(p.jobPriority, p.currentAllocs) {
+		candidates := slices.DeleteFunc(group.allocs, func(alloc *structs.Allocation) bool {
+			_, chosen := goes[alloc.ID]
+			return chosen || gives(alloc) == 0
+		})
+		for spare < 0 && len(candidates) > 0 {
+			closest, bestDistance := 0, math.MaxFloat64
+			for i, alloc := range candidates {
+				distance := scoreForCount(gives(alloc), asked,
+					p.allocDetails[alloc.ID].maxParallel, preemptions[groupOf(alloc)])
+				if distance < bestDistance {
+					closest, bestDistance = i, distance
+				}
+			}
+			alloc := candidates[closest]
+			spare += gives(alloc)
+			victims = append(victims, alloc)
+			preemptions[groupOf(alloc)]++
+			candidates = slices.Delete(candidates, closest, closest+1)
+		}
+	}
+	return victims, spare
+}
+
+// PreemptForCores finds allocations to preempt for reserved cores of a task. free is how
+// many of the cores are free, and cores are all that the node can reserve.
+func (p *Preemptor) PreemptForCores(asked, free int, cores cpuset.CPUSet) []*structs.Allocation {
+	has := make(map[string]int)
+	for _, alloc := range p.currentAllocs {
+		reserved := p.allocDetails[alloc.ID].resources.Flattened.Cpu.ReservedCores
+		if len(reserved) > 0 {
+			has[alloc.ID] = cores.Size() - cores.Difference(cpuset.New(reserved...)).Size()
+		}
+	}
+	gives := func(alloc *structs.Allocation) int { return has[alloc.ID] }
+	victims, spare := p.addClosest(nil, asked, free-asked, gives)
+	if spare < 0 {
+		return nil
+	}
+	return withoutUnneeded(victims, func(alloc *structs.Allocation) bool {
+		if gives(alloc) > spare {
+			return false
+		}
+		spare -= gives(alloc)
+		return true
 	})
 }
 
@@ -842,14 +877,6 @@ func basicResourceDistance(resourceAsk *structs.ComparableResources, resourceUse
 	return originDist
 }
 
-// networkResourceDistance returns a distance based only on network megabits
-func networkResourceDistance(used, needed int) float64 {
-	if needed == 0 {
-		return 0
-	}
-	return math.Abs(float64(needed-used) / float64(needed))
-}
-
 // scoreForTaskGroup is used to calculate a score (lower is better) based on the distance between
 // the needed resource and requirements. A penalty is added when the choice already has some existing
 // allocations in the plan that are being preempted.
@@ -861,14 +888,17 @@ func scoreForTaskGroup(resourceAsk *structs.ComparableResources, resourceUsed *s
 	return basicResourceDistance(resourceAsk, resourceUsed) + maxParallelScorePenalty
 }
 
-// scoreForNetwork is similar to scoreForTaskGroup
-// but only uses network Mbits to calculate a preemption score
-func scoreForNetwork(used, needed int, maxParallel int, numPreemptedAllocs int) float64 {
-	maxParallelScorePenalty := 0.0
-	if maxParallel > 0 && numPreemptedAllocs >= maxParallel {
-		maxParallelScorePenalty = float64((numPreemptedAllocs+1)-maxParallel) * maxParallelPenalty
+// scoreForCount is similar to scoreForTaskGroup but for one resource that is counted:
+// the megabits of a network or the reserved cores.
+func scoreForCount(used, needed int, maxParallel int, numPreemptedAllocs int) float64 {
+	distance := 0.0
+	if needed != 0 {
+		distance = math.Abs(float64(needed-used) / float64(needed))
 	}
-	return networkResourceDistance(used, needed) + maxParallelScorePenalty
+	if maxParallel > 0 && numPreemptedAllocs >= maxParallel {
+		distance += float64((numPreemptedAllocs+1)-maxParallel) * maxParallelPenalty
+	}
+	return distance
 }
 
 // filterAndGroupPreemptibleAllocs groups allocations by priority after filtering allocs

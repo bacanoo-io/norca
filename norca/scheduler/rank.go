@@ -545,29 +545,36 @@ OUTER:
 
 			// Check if we need to allocate any reserved cores
 			if task.Resources.Cores > 0 {
-				// set of reservable CPUs for the node
-				nodeCPUSet := cpuset.New(option.Node.NodeResources.Cpu.ReservableCpuCores...)
-				// set of all reserved CPUs on the node, those of the host too
-				allocatedCPUSet := cpuset.New()
+				// The cores of the node that the host does not keep
+				reservable := cpuset.New(option.Node.NodeResources.Cpu.ReservableCpuCores...)
 				if reserved := option.Node.ReservedResources; reserved != nil {
-					allocatedCPUSet = cpuset.New(reserved.Cpu.ReservedCpuCores...)
+					reservable = reservable.Difference(cpuset.New(reserved.Cpu.ReservedCpuCores...))
 				}
-				for _, alloc := range proposed {
-					allocatedCPUSet = allocatedCPUSet.Union(cpuset.New(alloc.ComparableResources().Flattened.Cpu.ReservedCores...))
+				// Those that neither an allocation nor another task of the group has
+				freeCores := func() cpuset.CPUSet {
+					allocated := cpuset.New()
+					for _, alloc := range proposed {
+						allocated = allocated.Union(cpuset.New(alloc.ComparableResources().Flattened.Cpu.ReservedCores...))
+					}
+					for _, tr := range total.Tasks {
+						allocated = allocated.Union(cpuset.New(tr.Cpu.ReservedCores...))
+					}
+					return reservable.Difference(allocated)
 				}
-
-				// add any cores that were reserved for other tasks
-				for _, tr := range total.Tasks {
-					allocatedCPUSet = allocatedCPUSet.Union(cpuset.New(tr.Cpu.ReservedCores...))
+				availableCPUSet := freeCores()
+				if free := availableCPUSet.Size(); free < task.Resources.Cores && iter.evict {
+					victims := preemptor.choose(proposed, func() []*structs.Allocation {
+						return preemptor.PreemptForCores(task.Resources.Cores, free, reservable)
+					})
+					allocsToPreempt = append(allocsToPreempt, victims...)
+					proposed = structs.RemoveAllocs(proposed, victims)
+					availableCPUSet = freeCores()
 				}
-
-				// set of CPUs not yet reserved on the node
-				availableCPUSet := nodeCPUSet.Difference(allocatedCPUSet)
 
 				// If not enough cores are available mark the node as exhausted
 				if availableCPUSet.Size() < task.Resources.Cores {
-					// TODO preemption
 					iter.ctx.Metrics().ExhaustedNode(option.Node, "cores")
+					netIdx.Release()
 					continue OUTER
 				}
 
@@ -576,6 +583,7 @@ OUTER:
 				sharesPerCore := option.Node.NodeResources.Cpu.SharesPerCore()
 				if sharesPerCore == 0 {
 					iter.ctx.Metrics().ExhaustedNode(option.Node, "cores")
+					netIdx.Release()
 					continue OUTER
 				}
 
