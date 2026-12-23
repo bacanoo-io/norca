@@ -98,37 +98,6 @@ func separateRuleWait(namespace, selector string) blockedWait {
 	return blockedWait{blockedWaitSeparateRule, namespace, selector}
 }
 
-// volumeReasons are the reasons the scheduler records for a node when a CSI volume is
-// missing or its claims are in the way: a change of the volume can remove them.
-var volumeReasons = []string{
-	scheduler.FilterConstraintCSIVolumeNotFoundTemplate,
-	scheduler.FilterConstraintCSIVolumeInUseTemplate,
-	scheduler.FilterConstraintCSIVolumeGCdAllocationTemplate,
-	scheduler.FilterConstraintCSIVolumeOtherNodeTemplate,
-	scheduler.FilterConstraintCSIVolumeNoWriteTemplate, // a claim as a reader
-	scheduler.FilterConstraintCSIVolumeNoReadTemplate,  // the one claim of a single-node volume
-}
-
-// volumeOfReason returns the ID of the volume that the reason names, if it is one of the
-// templates.
-func volumeOfReason(reason string, templates []string) (volumeID string, ok bool) {
-	for _, template := range templates {
-		before, after, _ := strings.Cut(template, "%s")
-		after, _, _ = strings.Cut(after, "%s")
-		rest, ok := strings.CutPrefix(reason, before)
-		if !ok {
-			continue
-		}
-		if after == "" {
-			return rest, true
-		}
-		if id, _, ok := strings.Cut(rest, after); ok {
-			return id, true
-		}
-	}
-	return "", false
-}
-
 // blockedWaits returns what the evaluation waits for, each once, as its failed
 // placements record it.
 func blockedWaits(eval *structs.Evaluation) []blockedWait {
@@ -138,7 +107,7 @@ func blockedWaits(eval *structs.Evaluation) []blockedWait {
 			continue
 		}
 		for reason := range metric.ConstraintFiltered {
-			if id, ok := volumeOfReason(reason, volumeReasons); ok {
+			if id, ok := scheduler.VolumeOfReason(reason); ok {
 				out = append(out, volumeWaits(eval.Namespace, id)...)
 			}
 			if structs.NetworkPolicyFiltered(reason) {

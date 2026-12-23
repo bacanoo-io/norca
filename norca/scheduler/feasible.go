@@ -424,6 +424,45 @@ func (c *CSIVolumeChecker) withinMaxVolumes(n *structs.Node, asked map[string]ma
 	return true, ""
 }
 
+// filteredByClass is recorded for a node when another one of its computed class did not have
+// what is needed.
+const filteredByClass = "computed class ineligible"
+
+// volumeReasons are the reasons recorded for a node when a CSI volume is missing or its
+// claims are in the way: a change of the volume can remove them (Norca).
+var volumeReasons = []string{
+	FilterConstraintCSIVolumeNotFoundTemplate,
+	FilterConstraintCSIVolumeInUseTemplate,
+	FilterConstraintCSIVolumeGCdAllocationTemplate,
+	FilterConstraintCSIVolumeOtherNodeTemplate,
+	FilterConstraintCSIVolumeNoWriteTemplate, // a claim as a reader
+	FilterConstraintCSIVolumeNoReadTemplate,  // the one claim of a single-node volume
+}
+
+// VolumeOfReason returns the ID of the volume that the reason why a node is filtered names,
+// if it is one that a change of the volume can remove (Norca).
+func VolumeOfReason(reason string) (volumeID string, ok bool) {
+	for _, template := range volumeReasons {
+		if id, ok := nameInReason(reason, template); ok {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// nameInReason returns what stands for the first %s of the template in the reason, if the
+// reason is one of the template.
+func nameInReason(reason, template string) (name string, ok bool) {
+	before, after, _ := strings.Cut(template, "%s")
+	after, _, _ = strings.Cut(after, "%s")
+	rest, ok := strings.CutPrefix(reason, before)
+	if !ok || after == "" {
+		return rest, ok
+	}
+	name, _, ok = strings.Cut(rest, after)
+	return name, ok
+}
+
 // csiVolumeReason returns why the volume does not take the request of the job, whatever
 // the node: it takes no work, or its claims are in the way. It returns "" when it does
 // (Norca).
@@ -1342,7 +1381,7 @@ OUTER:
 		switch evalElig.JobStatus(option.ComputedClass) {
 		case EvalComputedClassIneligible:
 			// Fast path the ineligible case
-			metrics.FilterNode(option, "computed class ineligible")
+			metrics.FilterNode(option, filteredByClass)
 			continue
 		case EvalComputedClassEscaped:
 			jobEscaped = true
@@ -1378,7 +1417,7 @@ OUTER:
 		switch status {
 		case EvalComputedClassIneligible:
 			// Fast path the ineligible case
-			metrics.FilterNode(option, "computed class ineligible")
+			metrics.FilterNode(option, filteredByClass)
 			continue
 		case EvalComputedClassEligible:
 			// Fast path the eligible case

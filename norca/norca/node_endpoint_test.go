@@ -4918,6 +4918,17 @@ func TestClientEndpoint_ShouldCreateNodeEval(t *testing.T) {
 		require.False(t, shouldCreateNodeEval(n1, n2))
 	})
 
+	t.Run("health check of a CSI plugin doesn't require eval", func(t *testing.T) {
+		n1 := mock.Node()
+		n1.CSINodePlugins = map[string]*structs.CSIInfo{"ebs": {PluginID: "ebs", Healthy: true,
+			NodeInfo: &structs.CSINodeInfo{ID: "node", MaxVolumes: 3}}}
+		n2 := n1.Copy()
+		n2.CSINodePlugins["ebs"].UpdateTime = time.Now()
+		n2.CSINodePlugins["ebs"].HealthDescription = "healthy"
+
+		require.False(t, shouldCreateNodeEval(n1, n2))
+	})
+
 	positiveCases := []struct {
 		name     string
 		updateFn func(n *structs.Node)
@@ -4956,6 +4967,12 @@ func TestClientEndpoint_ShouldCreateNodeEval(t *testing.T) {
 			func(n *structs.Node) {
 				addresses := &n.NodeResources.NodeNetworks[0].Addresses
 				*addresses = append(*addresses, structs.NodeNetworkAddress{Alias: "public"})
+			},
+		},
+		{
+			"new CSI plugin",
+			func(n *structs.Node) {
+				n.CSINodePlugins = map[string]*structs.CSIInfo{"ebs": {PluginID: "ebs", Healthy: true}}
 			},
 		},
 		{

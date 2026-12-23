@@ -74,6 +74,11 @@ type SystemScheduler struct {
 	// filteredMetrics are the nodes that do not meet the constraints, by task group.
 	filteredMetrics map[string]*structs.AllocMetric
 
+	// refusedClasses are the node classes that a group waits for, although the class of a
+	// node has all that it needs (refusedForNow). The stack gives the reason for the first
+	// node of a class only.
+	refusedClasses map[classOfGroup]struct{}
+
 	// waitsFor is the first node that could take an allocation later, but not now.
 	waitsFor *structs.Node
 
@@ -202,6 +207,7 @@ func (s *SystemScheduler) process() (bool, error) {
 	s.failedTGAllocs = nil
 	s.filteredMetrics = nil
 	s.waitsFor = nil
+	s.refusedClasses = nil
 	s.updateWait = 0
 	s.followUpEvals = nil
 
@@ -431,9 +437,11 @@ func mergeNodeFiltered(acc, curr *structs.AllocMetric) *structs.AllocMetric {
 }
 
 // refusedForNow returns whether a node was filtered out for something that is not a
-// property of the node and ends without a change of it: a quota that is used up, or a
-// neighbour that is there or missing. The job waits for such a node, as for a full one,
-// but not for a node without the scope of the rule.
+// property of the node and ends without a change of it: a quota that is used up, a
+// neighbour that is there or missing, a CSI volume that is not registered or whose claims
+// are in the way, the largest number of volumes on the node, or a network policy. The job
+// waits for such a node, as for a full one, but not for a node without the scope of the
+// rule, or without the CSI plugin.
 func refusedForNow(metric *structs.AllocMetric) bool {
 	if len(metric.QuotaExhausted) > 0 {
 		return true
@@ -444,6 +452,12 @@ func refusedForNow(metric *structs.AllocMetric) bool {
 		}
 		if strings.HasPrefix(reason, structs.AllocAffinityKindSeparate+" {") ||
 			strings.HasPrefix(reason, structs.AllocAffinityKindColocate+" {") {
+			return true
+		}
+		if _, ok := VolumeOfReason(reason); ok || structs.NetworkPolicyFiltered(reason) {
+			return true
+		}
+		if _, ok := nameInReason(reason, FilterConstraintCSIPluginMaxVolumesTemplate); ok {
 			return true
 		}
 	}
@@ -495,13 +509,20 @@ type selection struct {
 	allocTuple
 	option  *RankedNode // nil when the node cannot take the allocation
 	metrics *structs.AllocMetric
+
+	// refusedForNow says that the node was filtered out for something that ends without a
+	// change of the node.
+	refusedForNow bool
 }
 
 // waits returns whether the node may take the allocation later, without a change of the
 // node itself. Otherwise the node is filtered out: it is not one for the group.
 func (sel *selection) waits() bool {
-	return sel.option == nil && (sel.metrics.NodesFiltered == 0 || refusedForNow(sel.metrics))
+	return sel.option == nil && (sel.metrics.NodesFiltered == 0 || sel.refusedForNow)
 }
+
+// classOfGroup is a computed node class for a task group.
+type classOfGroup struct{ group, class string }
 
 // computePlacements places the missing allocations, and replaces those of an older version
 // as far as the limits allow (Norca). It returns the answer for each allocation it tried,
@@ -540,7 +561,7 @@ func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits u
 		nodes[0] = node
 		s.stack.SetNodes(nodes)
 
-		onNode, held := s.placeOnNode(node.ID, w, limits)
+		onNode, held := s.placeOnNode(node, w, limits)
 		for _, old := range held {
 			if wait := limits.wait(old.TaskGroup.Name); s.updateWait == 0 || wait < s.updateWait {
 				s.updateWait = wait
@@ -564,10 +585,10 @@ func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits u
 // may update and places all: two groups may change a static port with each other, or one
 // takes the room that another gives up. When an update has no place that way, each is tried
 // for itself, beside those of the older version.
-func (s *SystemScheduler) placeOnNode(nodeID string, w *nodeWork, limits updateLimits) (selected []selection, held []allocTuple) {
+func (s *SystemScheduler) placeOnNode(node *structs.Node, w *nodeWork, limits updateLimits) (selected []selection, held []allocTuple) {
 	if len(w.update) > 0 && len(w.place)+len(w.update) > 1 {
-		mark, quota := s.plan.MarkNode(nodeID), s.ctx.Eligibility().QuotaLimitReached()
-		if selected, held, ok := s.placeTogether(w, limits); ok {
+		mark, quota := s.plan.MarkNode(node.ID), s.ctx.Eligibility().QuotaLimitReached()
+		if selected, held, ok := s.placeTogether(node, w, limits); ok {
 			return selected, held
 		}
 		s.plan.Rewind(mark)
@@ -575,7 +596,7 @@ func (s *SystemScheduler) placeOnNode(nodeID string, w *nodeWork, limits updateL
 	}
 
 	for _, missing := range w.place {
-		selected = append(selected, s.selectOn(missing))
+		selected = append(selected, s.selectOn(node, missing))
 	}
 	for _, old := range w.update {
 		if !limits.take(old.TaskGroup.Name) {
@@ -583,7 +604,7 @@ func (s *SystemScheduler) placeOnNode(nodeID string, w *nodeWork, limits updateL
 			continue
 		}
 		s.stopForUpdate(old)
-		sel := s.selectOn(old)
+		sel := s.selectOn(node, old)
 		if sel.waits() {
 			// The one of the older version stays, and the next update may be made
 			s.plan.WithdrawStoppedAlloc(old.Alloc, allocUpdating)
@@ -596,7 +617,7 @@ func (s *SystemScheduler) placeOnNode(nodeID string, w *nodeWork, limits updateL
 
 // placeTogether is the first try of placeOnNode. It returns false when an update has no
 // place: the caller takes the plan back.
-func (s *SystemScheduler) placeTogether(w *nodeWork, limits updateLimits) (selected []selection, held []allocTuple, ok bool) {
+func (s *SystemScheduler) placeTogether(node *structs.Node, w *nodeWork, limits updateLimits) (selected []selection, held []allocTuple, ok bool) {
 	var updates []allocTuple
 	for _, old := range w.update {
 		if !limits.take(old.TaskGroup.Name) {
@@ -607,10 +628,10 @@ func (s *SystemScheduler) placeTogether(w *nodeWork, limits updateLimits) (selec
 		s.stopForUpdate(old)
 	}
 	for _, missing := range w.place {
-		selected = append(selected, s.selectOn(missing))
+		selected = append(selected, s.selectOn(node, missing))
 	}
 	for _, old := range updates {
-		sel := s.selectOn(old)
+		sel := s.selectOn(node, old)
 		if sel.waits() {
 			for _, old := range updates {
 				limits.giveBack(old.TaskGroup.Name)
@@ -633,10 +654,20 @@ func (s *SystemScheduler) stopForUpdate(old allocTuple) {
 
 // selectOn asks the stack whether its node takes the allocation, and puts it into the plan
 // when it does.
-func (s *SystemScheduler) selectOn(missing allocTuple) selection {
+func (s *SystemScheduler) selectOn(node *structs.Node, missing allocTuple) selection {
 	option := s.stack.Select(missing.TaskGroup, &SelectOptions{AllocName: missing.Name})
 	sel := selection{allocTuple: missing, option: option, metrics: s.ctx.Metrics()}
 	if option == nil {
+		class := classOfGroup{missing.TaskGroup.Name, node.ComputedClass}
+		sel.refusedForNow = refusedForNow(sel.metrics)
+		if sel.refusedForNow {
+			if s.refusedClasses == nil {
+				s.refusedClasses = make(map[classOfGroup]struct{})
+			}
+			s.refusedClasses[class] = struct{}{}
+		} else if sel.metrics.ConstraintFiltered[filteredByClass] > 0 {
+			_, sel.refusedForNow = s.refusedClasses[class]
+		}
 		return sel
 	}
 

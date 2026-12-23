@@ -342,8 +342,17 @@ func shouldCreateNodeEval(original, updated *structs.Node) bool {
 		reflect.DeepEqual(original.Meta, updated.Meta) &&
 		reflect.DeepEqual(original.Drivers, updated.Drivers) &&
 		reflect.DeepEqual(original.HostVolumes, updated.HostVolumes) &&
+		equalCSINodePlugins(original.CSINodePlugins, updated.CSINodePlugins) &&
 		maps.Equal(networkNames(original), networkNames(updated)) &&
 		equalDevices(original, updated))
+}
+
+// equalCSINodePlugins returns whether the node plugins say the same about which volumes the
+// node can mount. The time and the text of the last health check do not matter.
+func equalCSINodePlugins(a, b map[string]*structs.CSIInfo) bool {
+	return maps.EqualFunc(a, b, func(a, b *structs.CSIInfo) bool {
+		return a.Healthy == b.Healthy && reflect.DeepEqual(a.NodeInfo, b.NodeInfo)
+	})
 }
 
 // networkNames returns the modes of the networks of a node, such as cni/mesh, and the

@@ -52,7 +52,6 @@ func TestSystemJob_NodeCanRunItLater(t *testing.T) {
 
 	for _, tc := range []struct {
 		name    string
-		finding string // the open finding that the case shows
 		waiting func(w *waitServer) *structs.Job
 		event   func(w *waitServer)
 	}{
@@ -107,17 +106,17 @@ func TestSystemJob_NodeCanRunItLater(t *testing.T) {
 				return job
 			},
 			event: func(w *waitServer) { change(w, func(n *structs.Node) { n.NodePool = "gpu" }) }},
-		{name: "CSI volume registered", finding: "SR6-008",
+		{name: "CSI volume registered",
 			waiting: func(*waitServer) *structs.Job { return withVolume() },
 			event:   volume},
-		{name: "CSI node plugin healthy", finding: "SR6-008",
+		{name: "CSI node plugin healthy",
 			waiting: func(w *waitServer) *structs.Job {
 				volume(w)
 				change(w, func(n *structs.Node) { n.CSINodePlugins["csi"].Healthy = false })
 				return withVolume()
 			},
 			event: func(w *waitServer) { change(w, func(n *structs.Node) { n.CSINodePlugins["csi"].Healthy = true }) }},
-		{name: "network policy deleted", finding: "SR6-008",
+		{name: "network policy deleted",
 			waiting: func(w *waitServer) *structs.Job {
 				w.apply(structs.NetworkPolicyUpsertRequestType, &structs.NetworkPolicyUpsertRequest{NetworkPolicies: []*structs.NetworkPolicy{{
 					Name: "deny", Namespace: structs.DefaultNamespace, Selector: map[string]string{"app": "web"},
@@ -132,9 +131,6 @@ func TestSystemJob_NodeCanRunItLater(t *testing.T) {
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.finding != "" && os.Getenv("NORCA_REVIEW_RED") == "" {
-				t.Skip("open finding " + tc.finding)
-			}
 			w := newWaitServer(t)
 			job := tc.waiting(w)
 			w.register(job)
