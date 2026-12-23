@@ -128,6 +128,8 @@ BUG FIXES:
 
 * scheduler: A node whose driver is not healthy, or that lacks a `host_network` or a CNI network, no longer decides for the other nodes of its computed class. Before, a job could stay blocked although other nodes of the class were free, or be placed on the node with the broken driver, and it did not wake when the driver was healthy again. A change that is made in place, such as of the `restart` block, stays in place while the driver of its node is not healthy.
 
+* scheduler: A system job is placed on a node when the node reports a host network or a CNI network that the job needs. Before, nothing looked at the node again for it.
+
 * scaling: A node group whose nodes lack a network of a waiting task group is not grown for it, also when other nodes of the same computed class have the network.
 
 * scheduler: A job with reserved cores that its quota does not take on the nodes there are is placed when a slower node comes while the scheduler works on the job, or around a change of the leader. Before, it could wait until something else changed.

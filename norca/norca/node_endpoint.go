@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
@@ -330,7 +331,8 @@ func shouldCreateNodeEval(original, updated *structs.Node) bool {
 	// added through a driver/volume check.
 	//
 	// Node Resources (e.g. CPU/Memory) are handled differently, using blocked evals,
-	// and not relevant in this check.
+	// and not relevant in this check. A node that lacks a network or a device is
+	// filtered, and a system job does not wait for it.
 	return !(original.ID == updated.ID &&
 		original.Datacenter == updated.Datacenter &&
 		original.Name == updated.Name &&
@@ -339,7 +341,27 @@ func shouldCreateNodeEval(original, updated *structs.Node) bool {
 		reflect.DeepEqual(original.Meta, updated.Meta) &&
 		reflect.DeepEqual(original.Drivers, updated.Drivers) &&
 		reflect.DeepEqual(original.HostVolumes, updated.HostVolumes) &&
+		maps.Equal(networkNames(original), networkNames(updated)) &&
 		equalDevices(original, updated))
+}
+
+// networkNames returns the modes of the networks of a node, such as cni/mesh, and the
+// names of its host networks: what a node has to have for a task group. The client can
+// list the networks in another order each time.
+func networkNames(n *structs.Node) map[string]struct{} {
+	names := make(map[string]struct{})
+	if n.NodeResources == nil {
+		return names
+	}
+	for _, network := range n.NodeResources.Networks {
+		names["mode "+network.Mode] = struct{}{}
+	}
+	for _, network := range n.NodeResources.NodeNetworks {
+		for _, address := range network.Addresses {
+			names["host network "+address.Alias] = struct{}{}
+		}
+	}
+	return names
 }
 
 func equalDevices(n1, n2 *structs.Node) bool {

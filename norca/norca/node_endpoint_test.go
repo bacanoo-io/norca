@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/rpc"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -4854,6 +4855,19 @@ func TestClientEndpoint_ShouldCreateNodeEval(t *testing.T) {
 		require.False(t, shouldCreateNodeEval(n1, n2))
 	})
 
+	t.Run("networks in another order don't require eval", func(t *testing.T) {
+		n1 := mock.Node()
+		n1.NodeResources.Networks = append(n1.NodeResources.Networks,
+			&structs.NetworkResource{Mode: "cni/a"}, &structs.NetworkResource{Mode: "cni/b"})
+		n1.NodeResources.NodeNetworks = append(n1.NodeResources.NodeNetworks,
+			&structs.NodeNetworkResource{Mode: "host", Device: "eth1", Addresses: []structs.NodeNetworkAddress{{Alias: "public"}}})
+		n2 := n1.Copy()
+		slices.Reverse(n2.NodeResources.Networks)
+		slices.Reverse(n2.NodeResources.NodeNetworks)
+
+		require.False(t, shouldCreateNodeEval(n1, n2))
+	})
+
 	positiveCases := []struct {
 		name     string
 		updateFn func(n *structs.Node)
@@ -4881,6 +4895,19 @@ func TestClientEndpoint_ShouldCreateNodeEval(t *testing.T) {
 					Detected: true,
 					Healthy:  true,
 				}
+			},
+		},
+		{
+			"new host network",
+			func(n *structs.Node) {
+				addresses := &n.NodeResources.NodeNetworks[0].Addresses
+				*addresses = append(*addresses, structs.NodeNetworkAddress{Alias: "public"})
+			},
+		},
+		{
+			"new CNI network",
+			func(n *structs.Node) {
+				n.NodeResources.Networks = append(n.NodeResources.Networks, &structs.NetworkResource{Mode: "cni/mesh"})
 			},
 		},
 	}
