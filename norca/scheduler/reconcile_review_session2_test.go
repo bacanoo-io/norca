@@ -91,7 +91,6 @@ func TestReconciler_Review_BatchFinishedAfterExpiry(t *testing.T) {
 // its approval came before an evaluation. web[2] had failed: the version that runs has no
 // place for it, so it does not start again.
 func TestReconciler_Gate_ScaledDownWhileFailedDoesNotStart(t *testing.T) {
-	openFinding(t, "SR5-104")
 	ci.Parallel(t)
 	v1 := rvJob(3, rvUpdate(1, 0))
 	scaled := v1.Copy()
@@ -108,7 +107,6 @@ func TestReconciler_Gate_ScaledDownWhileFailedDoesNotStart(t *testing.T) {
 // evaluation came between. web[1] and web[2] run, web[0] failed. More than the count of
 // version 2 run already, so web[0] does not start again.
 func TestReconciler_Gate_FailedBelowTheCountDoesNotStart(t *testing.T) {
-	openFinding(t, "SR5-104")
 	ci.Parallel(t)
 	v1 := rvJob(3, rvUpdate(1, 0))
 	v2 := rvNext(v1, rvCount(1))

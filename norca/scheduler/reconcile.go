@@ -1557,14 +1557,15 @@ func (a *allocReconciler) surplusDisconnected(count int, untainted, migrate, res
 }
 
 // surplusFailed returns the failed allocations of rescheduleNow that have no place
-// beside those that are held, the highest indexes first (Norca).
+// beside those that are held, or that the version that runs has no place for while the
+// gate holds, the highest indexes first (Norca).
 func (a *allocReconciler) surplusFailed(count int, untainted, migrate, rescheduleNow, canaries allocSet, isCanarying bool, held int) allocSet {
 	if isCanarying {
 		untainted = untainted.difference(canaries)
 		rescheduleNow = rescheduleNow.difference(canaries)
 	}
 	surplus := make(allocSet)
-	if held == 0 {
+	if held == 0 && !a.gateHold {
 		return surplus
 	}
 	for _, alloc := range rescheduleNow.difference(a.unknown(rescheduleNow)).stopOrder() {

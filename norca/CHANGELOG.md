@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: While a version of a job waits for its approval, a failed allocation is not started again when the version that runs has no place for it: the group was scaled down, or enough others run.
+
 * scheduler: After a run longer than `max_delay` the reschedule delays start at `delay` again also for an allocation whose client was disconnected (`max_client_disconnect`). Before, the end of the run was read from the last event of its tasks, not from the disconnect, so its replacement could wait for the longest delay.
 
 * scheduler: An allocation that was preempted is replaced also while a deployment of its job is paused, waits for the promotion of its canaries or waits for its approval, like a lost one. Before, the group ran with one allocation too few until the deployment went on.
