@@ -795,6 +795,12 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 		a.result.deployment = a.deployment
 	}
 
+	// (Norca) What is migrated or rescheduled now outside the deployment does not keep it
+	// from its end: no evaluation comes when the replacement runs.
+	if scaleFirst >= 0 {
+		migrate = migrate.filterByIndexBelow(scaleFirst)
+		rescheduleNow = rescheduleNow.filterByIndexBelow(scaleFirst)
+	}
 	deploymentComplete := a.isDeploymentComplete(groupName, untainted, destructive, inplace,
 		migrate, rescheduleNow, place, rescheduleLater, requiresCanaries) && heldPlaces == 0
 
@@ -1295,7 +1301,7 @@ func (a *allocReconciler) isDeploymentComplete(groupName string, untainted, dest
 		partOf, _ := untainted.filterByDeployment(a.deployment.ID)
 		// (Norca) One that has placed nothing, and has nothing left to place, had
 		// no room before what it was to replace was not needed any more.
-		if dstate.PlacedAllocs == 0 && dstate.DesiredCanaries == 0 && len(partOf) == 0 && len(place) == 0 {
+		if dstate.PlacedAllocs == 0 && dstate.DesiredCanaries == 0 && len(partOf) == 0 {
 			return true
 		}
 		if dstate.HealthyAllocs < max(dstate.DesiredTotal, dstate.DesiredCanaries) || // Make sure we have enough healthy allocs

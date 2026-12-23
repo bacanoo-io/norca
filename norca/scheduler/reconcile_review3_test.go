@@ -345,3 +345,55 @@ func TestServiceSched_Gate_LeftWhileFailedDoesNotStart(t *testing.T) {
 		}
 	}
 }
+
+// The deployment for 2 allocations has all it waits for, and a scale up has added 2 more
+// since. What the plan replaces of those is outside the deployment, and nothing evaluates
+// the job when it runs: so the deployment ends with this plan. With one of its own it does
+// not.
+func TestReconciler_Review_DeploymentEndsWithReplacementOfAdded(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(4, rvUpdate(1, 0))
+	now := time.Now()
+	failed := rvFailedAt(now.Add(-time.Hour))
+	migrates := func(a *structs.Allocation) { a.DesiredTransition.Migrate = pointer.Of(true) }
+	for _, tc := range []struct {
+		name  string
+		index int
+		gone  func(*structs.Allocation)
+		ends  bool
+	}{
+		{name: "nothing", index: 3, gone: func(*structs.Allocation) {}, ends: true},
+		{name: "added one failed", index: 3, gone: failed, ends: true},
+		{name: "added one migrates", index: 2, gone: migrates, ends: true},
+		{name: "one of the deployment failed", index: 1, gone: failed},
+		{name: "one of the deployment migrates", index: 0, gone: migrates},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 2, PlacedAllocs: 2, HealthyAllocs: 2, ScaleAdded: 2})
+			healthy := rvInDeployment(d, pointer.Of(true), false)
+			allocs := []*structs.Allocation{rvAlloc(job, 0, healthy), rvAlloc(job, 1, healthy), rvAlloc(job, 2), rvAlloc(job, 3)}
+			tc.gone(allocs[tc.index])
+			if tc.index < 2 {
+				allocs[tc.index].DesiredTransition.Reschedule = pointer.Of(true)
+			}
+			r := rvCase{job: job, deployment: d, now: now, allocs: allocs}.run(t)
+			if tc.name != "nothing" {
+				must.Eq(t, []int{tc.index}, rvPlaced(r))
+			}
+			must.Eq(t, tc.ends, len(r.deploymentUpdates) == 1)
+		})
+	}
+}
+
+// The deployment found no room for its 2 allocations. The count went to 0 and to 1, so what
+// is placed now was added, and the deployment has nothing left to do.
+func TestReconciler_Review_EmptyDeploymentEndsWithAdded(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(1, rvUpdate(1, 0))
+	for added, ends := range []bool{false, true} {
+		d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 2, ScaleAdded: added})
+		r := rvCase{job: job, deployment: d}.run(t)
+		must.Eq(t, []int{0}, rvPlaced(r))
+		must.Eq(t, ends, len(r.deploymentUpdates) == 1, must.Sprint(added))
+	}
+}

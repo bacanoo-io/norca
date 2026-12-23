@@ -1,0 +1,620 @@
+{
+  "Seed": 758968477659,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node0",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "arm64"
+        },
+        "Meta": {
+          "rack": "r1"
+        },
+        "CPU": 1000,
+        "Cores": 1,
+        "MemoryMB": 512,
+        "DiskMB": 1000,
+        "ReservedCPU": 100,
+        "ReservedMemoryMB": 128,
+        "ReservedDiskMB": 100,
+        "Devices": [
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "t4",
+            "Count": 2
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "dc1",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "amd64",
+          "zone.level": "11"
+        },
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 2000,
+        "Cores": 2,
+        "MemoryMB": 2048,
+        "DiskMB": 10000,
+        "MinDynamicPort": 21000,
+        "MaxDynamicPort": 21004,
+        "Devices": [
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "t4",
+            "Count": 3
+          },
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "a100",
+            "Count": 1
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node2",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "arm64"
+        },
+        "Meta": {
+          "rack": "r3"
+        },
+        "CPU": 3000,
+        "Cores": 3,
+        "MemoryMB": 1536,
+        "DiskMB": 1000,
+        "ReservedPorts": "22"
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node3",
+        "DC": "dc1",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "amd64"
+        },
+        "Meta": {
+          "rack": "r1"
+        },
+        "CPU": 4000,
+        "Cores": 4,
+        "MemoryMB": 4096,
+        "DiskMB": 10000,
+        "Devices": [
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "t4",
+            "Count": 1
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node4",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "arm64",
+          "zone.level": "10"
+        },
+        "Meta": {
+          "rack": "r1"
+        },
+        "CPU": 1000,
+        "Cores": 1,
+        "MemoryMB": 512,
+        "DiskMB": 1000
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node5",
+        "DC": "dc1",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "arm64",
+          "zone.level": "9"
+        },
+        "Meta": {
+          "rack": "r1"
+        },
+        "CPU": 3000,
+        "Cores": 3,
+        "MemoryMB": 1536,
+        "DiskMB": 10000,
+        "ReservedCPU": 100,
+        "ReservedMemoryMB": 128,
+        "ReservedDiskMB": 100,
+        "ReservedPorts": "8000-8001"
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node6",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "amd64",
+          "zone.level": "11"
+        },
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 1000,
+        "Cores": 1,
+        "MemoryMB": 512,
+        "DiskMB": 1000,
+        "MinDynamicPort": 21000,
+        "MaxDynamicPort": 21002
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node7",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "amd64",
+          "zone.level": "5"
+        },
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 3000,
+        "Cores": 3,
+        "MemoryMB": 6144,
+        "DiskMB": 10000
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node8",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "amd64"
+        },
+        "Meta": {
+          "rack": "r1"
+        },
+        "CPU": 4000,
+        "Cores": 4,
+        "MemoryMB": 2048,
+        "DiskMB": 10000,
+        "ReservedPorts": "22,8001",
+        "MinDynamicPort": 21000,
+        "MaxDynamicPort": 21003
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node9",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "arm64",
+          "zone.level": "1"
+        },
+        "CPU": 4000,
+        "Cores": 4,
+        "MemoryMB": 4096,
+        "DiskMB": 10000,
+        "ReservedPorts": "22,8001"
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node10",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "arm64"
+        },
+        "Meta": {
+          "rack": "r1"
+        },
+        "CPU": 3000,
+        "Cores": 3,
+        "MemoryMB": 1536,
+        "DiskMB": 10000,
+        "ReservedPorts": "22"
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Pool": "default",
+        "Spreads": [
+          {
+            "Attribute": "${meta.rack}",
+            "Weight": 30,
+            "Targets": [
+              {
+                "Value": "r1",
+                "Percent": 20
+              },
+              {
+                "Value": "r2",
+                "Percent": 20
+              },
+              {
+                "Value": "r3",
+                "Percent": 50
+              }
+            ]
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 256
+              }
+            ],
+            "StaticPorts": [
+              8002
+            ],
+            "Reschedule": {
+              "Attempts": 1,
+              "Delay": 30000000000,
+              "Function": "exponential"
+            },
+            "MaxDisconnect": 60000000000
+          },
+          {
+            "Name": "g2",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 256
+              }
+            ],
+            "StaticPorts": [
+              8002
+            ],
+            "Constraints": [
+              {
+                "L": "${node.unique.name}",
+                "Op": "!=",
+                "R": "node4"
+              }
+            ],
+            "Update": {
+              "MaxParallel": 3
+            },
+            "MaxDisconnect": 3600000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Rev": 1,
+        "Pool": "default",
+        "Spreads": [
+          {
+            "Attribute": "${meta.rack}",
+            "Weight": 30,
+            "Targets": [
+              {
+                "Value": "r1",
+                "Percent": 20
+              },
+              {
+                "Value": "r2",
+                "Percent": 20
+              },
+              {
+                "Value": "r3",
+                "Percent": 50
+              }
+            ]
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 256
+              }
+            ],
+            "StaticPorts": [
+              8002
+            ],
+            "Reschedule": {
+              "Attempts": 1,
+              "Delay": 30000000000,
+              "Function": "exponential"
+            },
+            "MaxDisconnect": 60000000000
+          },
+          {
+            "Name": "g2",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 256
+              }
+            ],
+            "StaticPorts": [
+              8002
+            ],
+            "Constraints": [
+              {
+                "L": "${node.unique.name}",
+                "Op": "!=",
+                "R": "node4"
+              }
+            ],
+            "MaxDisconnect": 3600000000000
+          }
+        ]
+      },
+      "Workers": 2
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job1",
+        "Type": "service",
+        "Priority": 20,
+        "App": "app3",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 8,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 64
+              }
+            ],
+            "StaticPorts": [
+              8002
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 30
+              }
+            ],
+            "Update": {
+              "MaxParallel": 1
+            },
+            "MaxDisconnect": 60000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node11",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "amd64"
+        },
+        "Meta": {
+          "rack": "r3"
+        },
+        "CPU": 4000,
+        "Cores": 4,
+        "MemoryMB": 8192,
+        "DiskMB": 10000,
+        "MinDynamicPort": 21000,
+        "MaxDynamicPort": 21003
+      },
+      "Workers": 2
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node6",
+      "Workers": 4
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node3"
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node5",
+      "Hold": true
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job1",
+      "Group": "g1",
+      "Count": 4,
+      "Workers": 4
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job1",
+        "Type": "service",
+        "Priority": 20,
+        "App": "app3",
+        "Rev": 1,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 4,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 64
+              }
+            ],
+            "StaticPorts": [
+              8002
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 30
+              }
+            ],
+            "Update": {
+              "MaxParallel": 3
+            },
+            "MaxDisconnect": 60000000000
+          }
+        ]
+      },
+      "Workers": 4
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node3"
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job1",
+      "Group": "g1",
+      "Count": 8,
+      "Workers": 4
+    },
+    {
+      "Kind": "clients",
+      "Share": 100
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node0",
+      "Workers": 4
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job2",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app2",
+        "Pool": "default",
+        "Spreads": [
+          {
+            "Attribute": "${node.datacenter}",
+            "Weight": 30
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 6,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 256
+              }
+            ],
+            "DynamicPorts": 2,
+            "Constraints": [
+              {
+                "L": "${node.unique.name}",
+                "Op": "!=",
+                "R": "node2"
+              }
+            ],
+            "Reschedule": {
+              "Attempts": 1,
+              "Delay": 5000000000,
+              "Function": "fibonacci"
+            },
+            "MaxDisconnect": 3600000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "alloc-fail",
+      "Share": 50
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node12"
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node0",
+      "Hold": true,
+      "Workers": 4
+    },
+    {
+      "Kind": "job-stop",
+      "Name": "job0"
+    },
+    {
+      "Kind": "clients",
+      "Share": 100
+    }
+  ]
+}

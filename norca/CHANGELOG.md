@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A deployment ends when all its allocations are healthy also when the last change of the job was a placement that a scale up had added. Before, it could stay `running`, because nothing evaluated the job after that placement.
+
 * scheduler: After a change of the `reschedule` block of a job the next delay is at least the new `delay`. Before, with the functions `exponential` and `fibonacci` it was calculated from the delays of the old block only, so it could be shorter.
 
 * scheduler: While a version of a job waits for its approval, an allocation whose client comes back is stopped when the version that runs has its count without it. Before, both it and the one that had been placed for it ran until the approval when the count had gone down and up again while the client was away.

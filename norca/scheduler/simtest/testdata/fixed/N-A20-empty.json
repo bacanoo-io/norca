@@ -1,0 +1,189 @@
+{
+  "Seed": 902416502733,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node2",
+        "DC": "",
+        "CPU": 900,
+        "MemoryMB": 2048,
+        "DiskMB": 942
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node3",
+        "DC": "dc1",
+        "Pool": "default",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "arm64",
+          "zone.level": "5"
+        },
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 3000,
+        "Cores": 3,
+        "MemoryMB": 6144,
+        "DiskMB": 1000,
+        "Devices": [
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "t4",
+            "Count": 2
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app2",
+        "Rev": 1,
+        "Pool": "default",
+        "Affinities": [
+          {
+            "L": "${node.class}",
+            "Op": "=",
+            "R": "large",
+            "Weight": -50
+          }
+        ],
+        "Spreads": [
+          {
+            "Attribute": "${node.datacenter}",
+            "Weight": 30
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 8,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 64
+              }
+            ],
+            "DiskMB": 800
+          }
+        ]
+      },
+      "Workers": 2
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job1",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Rev": 1,
+        "Pool": "default",
+        "Constraints": [
+          {
+            "Op": "distinct_hosts",
+            "R": "true"
+          }
+        ],
+        "Spreads": [
+          {
+            "Attribute": "${node.datacenter}",
+            "Weight": 50,
+            "Targets": [
+              {
+                "Value": "dc1",
+                "Percent": 70
+              }
+            ]
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 2,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 0,
+                "Cores": 1,
+                "MemoryMB": 256
+              }
+            ],
+            "DiskMB": 800,
+            "Update": {
+              "MaxParallel": 1
+            }
+          }
+        ]
+      },
+      "Hold": true,
+      "Workers": 2
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app2",
+        "Rev": 2,
+        "Pool": "default",
+        "Affinities": [
+          {
+            "L": "${node.class}",
+            "Op": "=",
+            "R": "large",
+            "Weight": -50
+          }
+        ],
+        "Spreads": [
+          {
+            "Attribute": "${node.datacenter}",
+            "Weight": 30
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 64
+              }
+            ],
+            "DiskMB": 800
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job1",
+      "Group": "g1",
+      "Hold": true
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job1",
+      "Group": "g1",
+      "Count": 1,
+      "Hold": true
+    },
+    {
+      "Kind": "pass",
+      "Wait": 31000000000
+    }
+  ]
+}
