@@ -14,11 +14,11 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
-// TestHandlePurgedJob covers the allocations of a purged job: one that still
+// TestHandleLeftAllocs covers the allocations of a purged job: one that still
 // runs on a draining node keeps the job watched, one that stopped there is
 // migrated (once: not again below the last handled index), and allocations
 // on other nodes and of system jobs do not count.
-func TestHandlePurgedJob(t *testing.T) {
+func TestHandleLeftAllocs(t *testing.T) {
 	ci.Parallel(t)
 
 	store := state.TestStateStore(t)
@@ -71,7 +71,7 @@ func TestHandlePurgedJob(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r, err := handlePurgedJob(snap, tc.allocs, tc.last)
+			r, err := handleLeftAllocs(snap, tc.allocs, tc.last)
 			must.NoError(t, err)
 			must.Len(t, tc.migrated, r.migrated)
 			must.Eq(t, tc.done, r.done)

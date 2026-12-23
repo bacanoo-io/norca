@@ -243,9 +243,10 @@ func (w *drainingJobWatcher) watch() {
 			// watched until they do, and reported as migrated, so the
 			// drainer checks their nodes again: without it a node whose
 			// last allocation stopped after its job was purged stayed
-			// draining until its deadline.
-			if job == nil {
-				result, err := handlePurgedJob(snap, allocs, lastHandled)
+			// draining until its deadline. Nor is anything migrated for a
+			// system job, and its own allocations hold up no drain.
+			if job == nil || job.Type == structs.JobTypeSystem {
+				result, err := handleLeftAllocs(snap, allocs, lastHandled)
 				if err != nil {
 					logger.Error("handling drain for purged job failed", "error", err)
 					continue
@@ -255,12 +256,6 @@ func (w *drainingJobWatcher) watch() {
 					logger.Trace("purged job has no allocation left on a draining node")
 					w.deregisterJob(jns.ID, jns.Namespace)
 				}
-				continue
-			}
-
-			// Ignore any system jobs
-			if job.Type == structs.JobTypeSystem {
-				w.deregisterJob(job.ID, job.Namespace)
 				continue
 			}
 
@@ -386,8 +381,10 @@ func handleJob(snap *state.StateSnapshot, job *structs.Job, allocs []*structs.Al
 
 	// Sort the allocations by TG
 	tgAllocs := make(map[string][]*structs.Allocation, len(taskGroups))
+	var left []*structs.Allocation
 	for _, alloc := range allocs {
 		if _, ok := taskGroups[alloc.TaskGroup]; !ok {
+			left = append(left, alloc)
 			continue
 		}
 
@@ -400,6 +397,15 @@ func handleJob(snap *state.StateSnapshot, job *structs.Job, allocs []*structs.Al
 			return nil, fmt.Errorf("drain for task group %q failed: %v", name, err)
 		}
 	}
+
+	// (Norca) The job does not have the group of these any more. The scheduler stops
+	// them, and the drain waits for that.
+	rest, err := handleLeftAllocs(snap, left, lastHandledIndex)
+	if err != nil {
+		return nil, fmt.Errorf("drain for removed task groups failed: %w", err)
+	}
+	r.migrated = append(r.migrated, rest.migrated...)
+	r.done = r.done && rest.done
 	if r.marked != nil {
 		if r.evaluated, err = markEvaluated(snap, r.marked); err != nil {
 			return nil, fmt.Errorf("failed to look up the evaluations: %w", err)
@@ -432,12 +438,13 @@ func markEvaluated(snap *state.StateSnapshot, alloc *structs.Allocation) (bool, 
 	}), nil
 }
 
-// handlePurgedJob takes the allocations of a job that is no longer in the state
-// store. Nothing is drained for it: its allocations were stopped with the job.
-// Those that are terminal on the client on a draining node, and changed since
-// the last handled index, are migrated; the job is done once none of them
-// still runs on a draining node.
-func handlePurgedJob(snap *state.StateSnapshot, allocs []*structs.Allocation, lastHandledIndex uint64) (*jobResult, error) {
+// handleLeftAllocs takes the allocations of a job that is no longer in the state
+// store, or those of the groups that a job does not have any more. Nothing is
+// drained for them: they were stopped with the job or the group. Those that are
+// terminal on the client on a draining node, and changed since the last handled
+// index, are migrated; the job is done once none of them still runs on a draining
+// node.
+func handleLeftAllocs(snap *state.StateSnapshot, allocs []*structs.Allocation, lastHandledIndex uint64) (*jobResult, error) {
 	r := newJobResult()
 	drainingNodes := make(map[string]bool, 4)
 	for _, alloc := range allocs {
@@ -539,13 +546,13 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 		}
 
 		// If we haven't marked this allocation for migration already, capture
-		// it as eligible for draining.
-		if !batch && !alloc.DesiredTransition.ShouldMigrate() {
-			switch {
-			case !canary && !unknown:
-				drainable = append(drainable, alloc)
-			case !alloc.TerminalStatus():
+		// it as eligible for draining. One that the servers stopped already only
+		// waits for its client, and takes no place (Norca).
+		if !batch && !alloc.DesiredTransition.ShouldMigrate() && !alloc.ServerTerminalStatus() {
+			if canary || unknown {
 				besides = append(besides, alloc)
+			} else {
+				drainable = append(drainable, alloc)
 			}
 		}
 	}

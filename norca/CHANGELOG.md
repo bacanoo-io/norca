@@ -778,6 +778,8 @@ BUG FIXES:
 
 * rebalancer: With `min_improvement = 0` a drain also has to make the largest free block of CPU or of memory larger. The rebalancer moved the same work from node to node for ever, slowed only by the cooldown of the nodes.
 
+* drain: The drain of a node ends when its client has ended an allocation that the servers had stopped before, by a lower `count`, a removed group, or a stopped job. Without a deadline it waited for ever when the allocation was still running as the drain began, or its group was removed during the drain.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

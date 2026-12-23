@@ -19,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -628,4 +629,100 @@ func TestEvict_DuringInPlaceUpdate(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, 1, got.Job.Version, must.Sprint("the plan did not update the allocation"))
 	test.True(t, got.DesiredTransition.ShouldMigrate(), test.Sprint("the eviction was answered with success and is gone"))
+}
+
+// TestDrain_StoppedByTheServers drains a node with an allocation that the servers stop,
+// before the drain or during it, and whose client ends it later. The drain has to end
+// then, whatever became of the group and the job of the allocation.
+func TestDrain_StoppedByTheServers(t *testing.T) {
+	ci.Parallel(t)
+	jobs := map[string]func() *structs.Job{
+		structs.JobTypeService:  mock.Job,
+		structs.JobTypeBatch:    mock.BatchJob,
+		structs.JobTypeSysBatch: mock.SystemBatchJob,
+		structs.JobTypeSystem:   mock.SystemJob,
+	}
+	changes := map[string]func(*structs.Job){
+		"scaled down":   func(j *structs.Job) { j.TaskGroups[0].Count = 0 },
+		"group removed": func(j *structs.Job) { j.TaskGroups[0].Name = "other" },
+		"job stopped":   func(j *structs.Job) { j.Stop = true },
+	}
+	for typ, newJob := range jobs {
+		for change, apply := range changes {
+			for _, during := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, %s, during the drain %v", typ, change, during), func(t *testing.T) {
+					ci.Parallel(t)
+					h := scheduler.NewHarness(t)
+					node := mock.Node()
+					must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+					job := newJob()
+					must.Eq(t, typ, job.Type)
+					must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+					a := mock.Alloc()
+					a.Job, a.JobID, a.NodeID, a.TaskGroup = job, job.ID, node.ID, job.TaskGroups[0].Name
+					a.ClientStatus = structs.AllocClientStatusRunning
+					must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{a}))
+
+					stop := func() {
+						next := job.Copy()
+						apply(next)
+						must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+						stopped := a.Copy()
+						stopped.DesiredStatus = structs.AllocDesiredStatusStop
+						must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{stopped}))
+					}
+					if !during {
+						stop()
+					}
+					must.NoError(t, h.State.UpdateNodeDrain(structs.MsgTypeTestSetup, h.NextIndex(), node.ID,
+						&structs.DrainStrategy{StartedAt: time.Now()}, false, time.Now().Unix(), nil, nil, ""))
+					r := startDrainer(t, h, nil)
+					locked := func(f func()) {
+						time.Sleep(300 * time.Millisecond) // the drainer looked at what is there
+						r.l.Lock()
+						defer r.l.Unlock()
+						f()
+					}
+					if during {
+						locked(stop)
+					}
+					locked(func() {
+						// A drain does not wait for the allocations of system jobs.
+						must.Eq(t, typ == structs.JobTypeSystem, r.done[node.ID], must.Sprint("the client still runs the allocation"))
+						stored, err := h.State.AllocByID(nil, a.ID)
+						must.NoError(t, err)
+						up := stored.Copy()
+						up.ClientStatus = structs.AllocClientStatusComplete
+						must.NoError(t, h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{up}))
+					})
+					test.True(t, r.until(func() bool { return r.done[node.ID] }), test.Sprint("the node still drains, and nothing runs on it"))
+				})
+			}
+		}
+	}
+}
+
+// TestDrain_StoppedTakesNoPlace drains two nodes with an allocation each that runs and one
+// that the servers stopped and the client still runs. max_parallel is 1: the drain moves
+// one that runs.
+func TestDrain_StoppedTakesNoPlace(t *testing.T) {
+	ci.Parallel(t)
+	cl := newReviewCluster(t, reviewJob(3))
+	runs := cl.running()
+	for _, a := range runs[:2] {
+		stopped := a.Copy()
+		stopped.ID = uuid.Generate()
+		stopped.DesiredStatus = structs.AllocDesiredStatusStop
+		must.NoError(t, cl.h.State.UpsertAllocs(structs.MsgTypeTestSetup, cl.h.NextIndex(), []*structs.Allocation{stopped}))
+	}
+	must.NoError(t, cl.drainNode(runs[0].NodeID, nil, ""))
+	must.NoError(t, cl.drainNode(runs[1].NodeID, nil, ""))
+	snap, err := cl.h.State.Snapshot()
+	must.NoError(t, err)
+	allocs := cl.allocs()
+	slices.Reverse(allocs) // the stopped ones first
+	res, err := handleJob(snap, cl.current(), allocs, 0)
+	must.NoError(t, err)
+	must.Len(t, 1, res.drain)
+	test.False(t, res.drain[0].ServerTerminalStatus())
 }

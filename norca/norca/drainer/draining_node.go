@@ -147,21 +147,10 @@ func (n *drainingNode) DrainingJobs() ([]structs.NamespacedID, error) {
 			continue
 		}
 
-		// An allocation the server stopped but the client still runs holds
-		// up the drain (IsDone waits for the client). Its job is watched
-		// only when it is gone (purged): the watcher then reports the
-		// allocation once the client stopped it, and the node is checked
-		// again. A job that still exists stops its allocations itself.
-		if alloc.TerminalStatus() {
-			job, err := n.state.JobByID(nil, alloc.Namespace, alloc.JobID)
-			if err != nil {
-				return nil, err
-			}
-			if job != nil {
-				continue
-			}
-		}
-
+		// (Norca) An allocation the server stopped but the client still runs
+		// holds up the drain too (IsDone waits for the client). Its job is
+		// watched, whether it still exists or not: the watcher reports the
+		// allocation once the client stopped it, and the node is checked again.
 		jns := structs.NamespacedID{Namespace: alloc.Namespace, ID: alloc.JobID}
 		if _, ok := jobIDs[jns]; ok {
 			continue
