@@ -80,6 +80,9 @@ type GenericStack struct {
 	ctx    Context
 	source *StaticIterator
 
+	// scoreLimit is how many nodes are scored for a group without preferences
+	scoreLimit int
+
 	wrappedChecks        *FeasibilityWrapper
 	quota                FeasibleIterator
 	jobVersion           *uint64
@@ -123,14 +126,14 @@ func (s *GenericStack) SetNodes(baseNodes []*structs.Node) {
 	// power of two choices. For services jobs we need to visit "enough".
 	// Using a log of the total number of nodes is a good restriction, with
 	// at least 2 as the floor
-	limit := 2
+	s.scoreLimit = 2
 	if n := len(baseNodes); !s.batch && n > 0 {
 		logLimit := int(math.Ceil(math.Log2(float64(n))))
-		if logLimit > limit {
-			limit = logLimit
+		if logLimit > s.scoreLimit {
+			s.scoreLimit = logLimit
 		}
 	}
-	s.limit.SetLimit(limit)
+	s.limit.SetLimit(s.scoreLimit)
 }
 
 func (s *GenericStack) SetJob(job *structs.Job) {
@@ -237,6 +240,7 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 	s.allocAffinityTracker.SetTaskGroup(tg)
 	s.allocAffinityConstraint.SetTaskGroup(tg)
 
+	s.limit.SetLimit(s.scoreLimit)
 	if s.nodeAffinity.hasAffinities() || s.spread.hasSpreads() || s.allocAffinityTracker.hasPreferred() {
 		// scoring spread across all nodes has quadratic behavior, so
 		// we need to consider a subset of nodes to keep evaluaton times

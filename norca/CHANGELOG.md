@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A group without `spread`, `affinity` or preferred rules scores as few nodes as it does alone when it is placed after a group that has one. Before, it scored at least 100, which is slower.
+
 * scheduler: The targets of a `spread` that take 100 percent leave nothing for other values, whatever they are. With some, as `1`, `5` and `94`, rounding left a tiny rest, and the score of the other values was `-500000000000000` and not `-1`.
 
 * scheduler: When an evaluation places an earlier version of a job beside the current one, as for a canary deployment that lost an instance, a `spread` that only the earlier version has no longer applies to the current one.

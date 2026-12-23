@@ -859,7 +859,6 @@ func TestStack_GroupAfterAnother(t *testing.T) {
 // also after one with a spread, which looks at 100.
 func TestStack_LimitOfTheNextGroup(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR2-014")
 
 	c := newScoreCluster(t, 1, 128, nil)
 	job := scoreJob("web", 1, 100, 100)
