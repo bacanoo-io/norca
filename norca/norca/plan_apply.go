@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper/telemetry"
@@ -40,7 +41,9 @@ type planner struct {
 
 	// inFlight is the plan that was given to Raft last, nil when it is known that it
 	// landed. lastIndex is the index of the last plan that landed. unsure is set while
-	// a plan that failed can still land. Only planApply uses the three.
+	// a plan that failed can still land. Only planApply uses the three, with applier
+	// held: there is one at a time, also when a server gets the leadership back.
+	applier   sync.Mutex
 	inFlight  *planInFlight
 	lastIndex uint64
 	unsure    bool
@@ -105,7 +108,14 @@ func newPlanner(s *Server) (*planner, error) {
 // in anticipation of this case we cannot respond to the plan until
 // the Raft log is updated. This means our schedulers will stall,
 // but there are many of those and only a single plan verifier.
+//
+// It ends with the leadership in which it was started: when the plan queue is
+// disabled, also when it is enabled again at once.
 func (p *planner) planApply() {
+	term := p.planQueue.Term()
+	p.applier.Lock()
+	defer p.applier.Unlock()
+
 	// view is the state that plans are checked on. While a plan is in flight it has
 	// that plan too, or it is nil.
 	var view *planView
@@ -120,7 +130,7 @@ func (p *planner) planApply() {
 
 	for {
 		// Pull the next pending plan, exit if we are no longer leader
-		pending, err := p.planQueue.Dequeue(0)
+		pending, err := p.planQueue.dequeueInTerm(term, 0)
 		if err != nil {
 			return
 		}
@@ -130,16 +140,13 @@ func (p *planner) planApply() {
 		if p.inFlight != nil {
 			select {
 			case <-p.inFlight.landed:
-				p.waitForFlight()
+				view = nil
 			default:
-				// Never check a plan on a state without the plan in flight
-				if view == nil {
-					p.waitForFlight()
-				}
 			}
 		}
-		if p.inFlight == nil {
-			view, err = p.newView(pending.plan)
+		if view == nil || p.inFlight == nil {
+			// Never check a plan on a state without the plan in flight
+			_, view, err = p.settledView(term, pending.plan)
 			if err != nil {
 				logger.Error("failed to snapshot state", "error", err)
 				pending.respond(nil, err)
@@ -149,7 +156,7 @@ func (p *planner) planApply() {
 
 		// Evaluate the plan
 		var result *structs.PlanResult
-		result, view, err = p.checkPlan(pool, view, pending, logger)
+		result, view, err = p.checkPlan(term, pool, view, pending, logger)
 		if err != nil {
 			logger.Error("failed to evaluate plan", "error", err)
 			pending.respond(nil, err)
@@ -187,7 +194,7 @@ func (p *planner) planApply() {
 // errors to a more descriptive error message. The snapshot is guaranteed to
 // include both the previous plan and all objects referenced by the plan or
 // return an error.
-func (p *planner) snapshotMinIndex(prevPlanResultIndex, planSnapshotIndex uint64) (*state.StateSnapshot, error) {
+func (p *planner) snapshotMinIndex(ctx context.Context, prevPlanResultIndex, planSnapshotIndex uint64) (*state.StateSnapshot, error) {
 	defer metrics.MeasureSince([]string{"server", "plan", "wait_for_index"}, time.Now())
 
 	// Minimum index the snapshot must include is the max of the previous
@@ -199,7 +206,7 @@ func (p *planner) snapshotMinIndex(prevPlanResultIndex, planSnapshotIndex uint64
 	// load across all servers and gives raft some CPU to catch up,
 	// because schedulers won't dequeue more work while waiting.
 	const timeout = 10 * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	snap, err := p.srv.fsm.State().SnapshotMinIndex(ctx, minIndex)
 	cancel()
 	if err == context.DeadlineExceeded {

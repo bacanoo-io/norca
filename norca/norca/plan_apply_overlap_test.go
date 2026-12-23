@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"testing"
@@ -358,7 +359,7 @@ func TestPlanApply_Overlap_OutcomeUnknown(t *testing.T) {
 	must.NoError(t, err)
 	p.unsure = true
 	time.AfterFunc(200*time.Millisecond, release)
-	view, err := p.newView(r.plan(b, evalB.ID, 0))
+	_, view, err := p.settledView(context.Background(), r.plan(b, evalB.ID, 0))
 	must.NoError(t, err)
 	must.False(t, p.unsure)
 	allocs, err := view.AllocsByNode(nil, r.node.ID)
@@ -404,7 +405,7 @@ func TestPlanApply_Overlap_PlanBeforeFails(t *testing.T) {
 // TestPlanApply_Overlap_NodeDownWhileThePlanWaits: the applier checks b, then it
 // waits for plan a. The node goes down in between. The evaluations of the
 // node are made from the allocations it has at that time, so nothing looks at
-// b afterwards: it must not get onto the node.
+// b afterwards: it must not get onto the node without an evaluation of its own.
 func TestPlanApply_Overlap_NodeDownWhileThePlanWaits(t *testing.T) {
 	ci.Parallel(t)
 	r := newOverlapRig(t)
@@ -441,7 +442,12 @@ func TestPlanApply_Overlap_NodeDownWhileThePlanWaits(t *testing.T) {
 	node, err := r.srv.State().NodeByID(nil, r.node.ID)
 	must.NoError(t, err)
 	must.Eq(t, structs.NodeStatusDown, node.Status)
-	must.Eq(t, 0, r.used(), must.Sprint("MHz of an allocation that was placed on a node that is down"))
+	// The node can change even after the second check. Then the plan brings an evaluation.
+	evals, err := r.srv.State().EvalsByJob(nil, b.Namespace, b.JobID)
+	must.NoError(t, err)
+	if len(evals) == 1 {
+		must.Eq(t, 0, r.used(), must.Sprint("MHz of an allocation that was placed on a node that is down"))
+	}
 }
 
 // TestPlanApply_Overlap_LeaderAgain: a server loses the leadership and gets it
@@ -450,21 +456,34 @@ func TestPlanApply_Overlap_NodeDownWhileThePlanWaits(t *testing.T) {
 // each other.
 func TestPlanApply_Overlap_LeaderAgain(t *testing.T) {
 	ci.Parallel(t)
-	skipSR7b(t, "SR7-116")
 	r := newOverlapRig(t)
 	a, evalA := r.alloc()
 	b, evalB := r.alloc()
 	b.AllocatedResources.Tasks[b.Job.TaskGroups[0].Tasks[0].Name].Cpu.CpuShares = 100
+	c, evalC := r.alloc()
 	last := r.srv.raft.LastIndex()
-	_, _, release := r.overlap(r.plan(a, evalA.ID, last))
-	r.enqueue(r.plan(b, evalB.ID, last))
+	futureA, _, release := r.overlap(r.plan(a, evalA.ID, last))
+	futureB := r.enqueue(r.plan(b, evalB.ID, last))
 	time.Sleep(200 * time.Millisecond) // the applier has b and waits for a
 	r.p.planQueue.SetEnabled(false)
 	r.p.planQueue.SetEnabled(true)
-	release()
 	select {
 	case <-r.done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("the applier of the first leadership still takes plans")
 	}
+	_, err := futureB.Wait()
+	must.ErrorIs(t, err, errPlanTermOver)
+
+	// The next applier waits for the plan of the first one, which is on its way
+	r.done = make(chan struct{})
+	go func() { defer close(r.done); r.p.planApply() }()
+	futureC := r.enqueue(r.plan(c, evalC.ID, last))
+	time.AfterFunc(200*time.Millisecond, release)
+	resultC, err := futureC.Wait()
+	must.NoError(t, err)
+	must.Eq(t, []string{r.node.ID}, resultC.RejectedNodes)
+	_, err = futureA.Wait()
+	must.NoError(t, err)
+	must.Eq(t, 600, r.used())
 }

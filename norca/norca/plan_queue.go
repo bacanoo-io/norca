@@ -6,6 +6,7 @@ package norca
 
 import (
 	"container/heap"
+	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -38,6 +39,11 @@ type PlanQueue struct {
 	ready  PendingPlans
 	waitCh chan struct{}
 
+	// term ends when the queue is disabled, and each time it is enabled it has a new
+	// one: the plans of one leadership (Norca).
+	term    context.Context
+	endTerm context.CancelFunc
+
 	l sync.RWMutex
 }
 
@@ -49,6 +55,8 @@ func NewPlanQueue() (*PlanQueue, error) {
 		ready:   make([]*pendingPlan, 0, 16),
 		waitCh:  make(chan struct{}, 1),
 	}
+	q.term, q.endTerm = context.WithCancel(context.Background())
+	q.endTerm()
 	return q, nil
 }
 
@@ -94,11 +102,24 @@ func (q *PlanQueue) Enabled() bool {
 // should only be enabled on the active leader.
 func (q *PlanQueue) SetEnabled(enabled bool) {
 	q.l.Lock()
+	if enabled && !q.enabled {
+		q.term, q.endTerm = context.WithCancel(context.Background())
+	} else if !enabled {
+		q.endTerm()
+	}
 	q.enabled = enabled
 	q.l.Unlock()
 	if !enabled {
 		q.Flush()
 	}
+}
+
+// Term returns a context that ends when the queue is disabled, also when it is enabled
+// again after that (Norca).
+func (q *PlanQueue) Term() context.Context {
+	q.l.RLock()
+	defer q.l.RUnlock()
+	return q.term
 }
 
 // Enqueue is used to enqueue a plan
@@ -141,11 +162,16 @@ func (q *PlanQueue) EnqueueTraced(plan *structs.Plan, traceParent string) (PlanF
 
 // Dequeue is used to perform a blocking dequeue
 func (q *PlanQueue) Dequeue(timeout time.Duration) (*pendingPlan, error) {
+	return q.dequeueInTerm(q.Term(), timeout)
+}
+
+// dequeueInTerm is Dequeue for as long as the given term lasts.
+func (q *PlanQueue) dequeueInTerm(term context.Context, timeout time.Duration) (*pendingPlan, error) {
 SCAN:
 	q.l.Lock()
 
 	// Do nothing if not enabled
-	if !q.enabled {
+	if !q.enabled || term.Err() != nil {
 		q.l.Unlock()
 		return nil, fmt.Errorf("plan queue is disabled")
 	}
@@ -171,6 +197,8 @@ SCAN:
 	// Wait for timeout or new work
 	select {
 	case <-q.waitCh:
+		goto SCAN
+	case <-term.Done():
 		goto SCAN
 	case <-timerCh:
 		return nil, nil
