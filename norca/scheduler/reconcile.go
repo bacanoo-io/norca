@@ -645,12 +645,17 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	if isCanarying {
 		named = named.difference(canaries)
 	}
+	var waitingBelow allocSet
 	if a.batch {
 		untainted = untainted.difference(a.endedAbove(count, untainted, untainted.union(migrate, rescheduleNow), func() allocSet {
-			return a.waiting(tg.Name, all, failedAway, lost.difference(replacedLost).union(held))
+			waitingBelow = a.waiting(tg.Name, all, failedAway, lost.difference(replacedLost).union(held)).filterByIndexBelow(count)
+			return waitingBelow
 		}))
 	}
 	nameIndex := newAllocNameIndex(a.jobID, groupName, count, named)
+	// (Norca) Beside work that ended above the count, an index that failed has given its
+	// place away: those that wait for a replacement come before it.
+	nameIndex.first = waitingBelow.nameSet()
 	a.result.taskGroupAllocNameIndexes[groupName] = nameIndex
 
 	// Stop any unneeded allocations and update the untainted set to not

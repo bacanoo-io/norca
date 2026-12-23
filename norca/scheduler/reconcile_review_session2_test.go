@@ -503,3 +503,26 @@ func TestReconciler_Review_PlaceTakenByAdded(t *testing.T) {
 		})
 	}
 }
+
+// The count of a batch job went from 5 to 4: web[0] had failed and stopped, and web[4] went
+// on in its place and did its work. Then web[1] was lost. The free place is that of web[1],
+// not of web[0], or the next evaluation places web[1] too and one work is done too often.
+func TestReconciler_Review_BatchPlaceOfLostNotOfFailed(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(4)
+	job.Type = structs.JobTypeBatch
+	now := time.Now()
+	allocs := []*structs.Allocation{
+		rvAlloc(job, 0, rvFailedAt(now.Add(-time.Hour)), func(a *structs.Allocation) {
+			a.DesiredStatus, a.DesiredDescription = structs.AllocDesiredStatusStop, allocNotNeeded
+		}),
+		rvAlloc(job, 1, rvStoppedLost(now.Add(-time.Minute))),
+		rvAlloc(job, 2, rvDone), rvAlloc(job, 3, rvDone), rvAlloc(job, 4, rvDone),
+	}
+	r := rvCase{job: job, now: now, allocs: allocs}.run(t)
+	must.Eq(t, []int{1}, rvPlaced(r))
+
+	r = rvCase{job: job, now: now, allocs: rvApply(job, allocs, r)}.run(t)
+	must.Eq(t, []int{}, rvPlaced(r))
+	must.Eq(t, []int{}, rvStopped(r))
+}

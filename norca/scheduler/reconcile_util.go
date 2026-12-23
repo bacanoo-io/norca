@@ -963,6 +963,9 @@ type allocNameIndex struct {
 	// single routine and multiple times per job scheduler invocation,
 	// therefore no lock is used.
 	duplicates map[uint]int
+
+	// first holds the names that Next gives before the lower free ones (Norca)
+	first map[string]struct{}
 }
 
 // newAllocNameIndex returns an allocNameIndex for use in selecting names of
@@ -1158,7 +1161,19 @@ func (a *allocNameIndex) Next(n uint) []string {
 
 	// Get the set of unset names that can be used
 	remainder := n
-	for _, idx := range a.b.IndexesInRange(false, uint(0), uint(a.count)-1) {
+	free := a.b.IndexesInRange(false, uint(0), uint(a.count)-1)
+	if len(a.first) > 0 {
+		first, others := make([]int, 0, len(a.first)), make([]int, 0, len(free))
+		for _, idx := range free {
+			if _, ok := a.first[structs.AllocName(a.job, a.taskGroup, uint(idx))]; ok {
+				first = append(first, idx)
+			} else {
+				others = append(others, idx)
+			}
+		}
+		free = slices.Concat(first, others)
+	}
+	for _, idx := range free {
 		next = append(next, structs.AllocName(a.job, a.taskGroup, uint(idx)))
 		a.b.Set(uint(idx))
 
