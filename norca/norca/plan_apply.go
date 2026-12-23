@@ -158,7 +158,7 @@ func (p *planner) planApply() {
 
 		// Fast-path the response if there is nothing to do
 		if result.IsNoOp() {
-			pending.respond(result, nil)
+			p.answerRefused(view, pending, result)
 			continue
 		}
 

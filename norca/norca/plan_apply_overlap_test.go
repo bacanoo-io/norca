@@ -315,7 +315,6 @@ func TestPlanApply_Overlap_PlanBeforeOnTheSnapshot(t *testing.T) {
 // plan before, or the scheduler makes the same plan again.
 func TestPlanApply_Overlap_RefreshIndex(t *testing.T) {
 	ci.Parallel(t)
-	skipSR7b(t, "SR7-104")
 	r := newOverlapRig(t)
 	a, evalA := r.alloc()
 	b, evalB := r.alloc()

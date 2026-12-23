@@ -127,6 +127,23 @@ func (p *planner) markBadNodes(result *structs.PlanResult) {
 	}
 }
 
+// answerRefused answers a plan that was refused as a whole on the view. While a plan is
+// in flight the answer waits for it, beside the applier: that plan can be the reason,
+// and the scheduler finds the reason only in a state that has it. Raft ends the wait,
+// also when the leadership is lost.
+func (p *planner) answerRefused(view *planView, pending *pendingPlan, result *structs.PlanResult) {
+	if p.inFlight == nil || result.RefreshIndex == 0 {
+		pending.respond(result, nil)
+		return
+	}
+	go func(flight *planInFlight) {
+		<-flight.landed
+		// The index that the plan has in the view is not the one it got
+		result.RefreshIndex = max(view.base, flight.index)
+		pending.respond(result, nil)
+	}(p.inFlight)
+}
+
 // evaluate is evaluatePlan in the span of the plan.
 func (p *planner) evaluate(pool *EvaluatePool, view *planView, pending *pendingPlan, logger log.Logger) (*structs.PlanResult, error) {
 	span := p.srv.startPlanSpan(pending, telemetry.SpanPlanEvaluate)
