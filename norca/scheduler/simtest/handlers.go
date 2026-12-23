@@ -55,7 +55,8 @@ func (s *Sim) Job(name string) *structs.Job {
 }
 
 // NodeEvals queues what a change of the node makes the servers evaluate: each
-// job with an allocation on it, and each system job.
+// job with an allocation on it, each system job, and each sysbatch job that is not
+// finished.
 func (s *Sim) NodeEvals(node *structs.Node) {
 	c := s.Cluster()
 	done := map[check.JobKey]bool{}
@@ -75,7 +76,7 @@ func (s *Sim) NodeEvals(node *structs.Node) {
 		}
 	}
 	for _, j := range c.Jobs {
-		if j.Type == structs.JobTypeSystem && !j.Stop && node.IsInPool(j.NodePool) && node.IsInAnyDC(j.Datacenters) {
+		if perNode(j) && !j.Stop && !j.Finished() && node.IsInPool(j.NodePool) && node.IsInAnyDC(j.Datacenters) {
 			add(j)
 		}
 	}

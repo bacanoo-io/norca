@@ -131,12 +131,10 @@ func Updates(before, after *Cluster, job *structs.Job) []Violation {
 //   - what is missing is missing for a reason: no node can take it without
 //     stopping something, and a blocked evaluation waits for the room;
 //   - a system job is on every node that offers itself, or a blocked evaluation
-//     waits for that node;
+//     waits for that node. So is a sysbatch job that is not finished, or it had an
+//     allocation there, which is not replaced;
 //   - nothing is live on a node that is gone, down or draining;
 //   - no evaluation is left over.
-//
-// Where a sysbatch job is missing is not checked: an allocation that ended is
-// not replaced, and the servers do not evaluate such a job when a node joins.
 func Settled(c *Cluster) []Violation {
 	var out []Violation
 	for _, a := range c.Allocs {
@@ -155,8 +153,10 @@ func Settled(c *Cluster) []Violation {
 		}
 		for _, tg := range job.TaskGroups {
 			switch job.Type {
-			case "system":
-				out = append(out, c.settledSystem(job, tg)...)
+			case "system", "sysbatch":
+				if !job.Finished() {
+					out = append(out, c.settledSystem(job, tg)...)
+				}
 			case "service", "batch":
 				out = append(out, c.settledGroup(job, tg)...)
 			}
@@ -359,6 +359,11 @@ func (c *Cluster) settledSystem(job *structs.Job, tg *structs.TaskGroup) []Viola
 		// constraint refuses: it is evaluated again when the node changes. So is
 		// one without the property by which a rule compares.
 		if offers(n, job, tg) != "" || !equipped(n, tg) || !hasScopes(n, tg) {
+			continue
+		}
+		if job.Type == "sysbatch" && slices.ContainsFunc(c.Allocs, func(a *structs.Allocation) bool {
+			return a.NodeID == n.ID && a.Namespace == job.Namespace && a.JobID == job.ID && a.TaskGroup == tg.Name && !Live(a)
+		}) {
 			continue
 		}
 		var mine []*structs.Allocation

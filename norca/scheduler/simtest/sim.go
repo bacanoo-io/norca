@@ -649,9 +649,6 @@ func (s *Sim) settle() {
 		s.Turn = &Turn{Eval: eval, Snapshot: snap, First: out.Plan, Plan: out.Plan, Before: snap}
 		again := stoppedAgain(snap, out.Plan)
 		s.Add(again...)
-		if job.Type == structs.JobTypeSysBatch {
-			continue // it runs on nodes that joined since, see check.Settled
-		}
 		stops := 0
 		for _, list := range out.Plan.NodeUpdate {
 			stops += len(list)
