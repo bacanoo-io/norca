@@ -42,20 +42,17 @@ func registerLog(t *testing.T, job *structs.Job) []byte {
 func TestFSM_PeriodicJob_SameOnAllServers(t *testing.T) {
 	ci.Parallel(t)
 	cases := []struct {
-		name, finding, spec string
-		later               time.Duration // the follower applies the entry so much later
+		name, spec string
+		later      time.Duration // the follower applies the entry so much later
 	}{
 		// From December to January: the validation refuses it, the log may have it
-		{"range over the end of the year", "", "0 0 * 12-1 *", 0},
+		{"range over the end of the year", "0 0 * 12-1 *", 0},
 		// As a server that starts again and reads its log
-		{"later", "", "0 2 * * *", 1100 * time.Millisecond},
+		{"later", "0 2 * * *", 1100 * time.Millisecond},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ci.Parallel(t)
-			if tc.finding != "" {
-				skipSR7b(t, tc.finding)
-			}
 			job := cronJobUnchecked(tc.spec)
 			submitted := time.Now().Add(-time.Hour)
 			job.SubmitTime = submitted.UnixNano()
@@ -248,15 +245,28 @@ func TestPeriodicDispatch_StaleLaunch(t *testing.T) {
 // instance, also in the second of another one.
 func TestPeriodicDispatch_TwoLaunchesOfOneSecond(t *testing.T) {
 	ci.Parallel(t)
-	skipSR7b(t, "SR7-114")
 	p, _ := testPeriodicDispatcher(t)
-	job := testPeriodicJob(time.Now().Add(time.Hour))
+	job, other := testPeriodicJob(time.Now().Add(time.Hour)), testPeriodicJob(time.Now().Add(time.Hour))
 	second := time.Now().Truncate(time.Second)
-	a, err := p.deriveJob(job, second)
-	must.NoError(t, err)
-	b, err := p.deriveJob(job, second.Add(500*time.Millisecond))
-	must.NoError(t, err)
-	must.NotEq(t, a.ID, b.ID)
+	for _, tc := range []struct {
+		job    *structs.Job
+		launch time.Time
+		want   time.Duration
+	}{
+		{job, second, 0},
+		{job, second.Add(500 * time.Millisecond), time.Second},
+		{job, second, 2 * time.Second},
+		{job, second.Add(time.Second), 3 * time.Second},
+		{other, second, 0},
+		{job, second.Add(time.Hour), time.Hour},
+		{job, second.Add(-time.Hour), -time.Hour},
+	} {
+		derived, err := p.deriveJob(tc.job, tc.launch)
+		must.NoError(t, err)
+		launched, err := p.LaunchTime(derived.ID)
+		must.NoError(t, err)
+		must.Eq(t, tc.want, launched.Sub(second))
+	}
 }
 
 // TestServer_RunningChildren_Allocations: with prohibit_overlap a launch waits

@@ -31,6 +31,9 @@ type PeriodicDispatch struct {
 	tracked map[structs.NamespacedID]*structs.Job
 	heap    *periodicHeap
 
+	// derived are, by job, the seconds that the IDs of its latest instances have (Norca).
+	derived map[structs.NamespacedID]secondRange
+
 	updateCh chan struct{}
 	stopFn   context.CancelFunc
 	logger   log.Logger
@@ -159,6 +162,7 @@ func NewPeriodicDispatch(logger log.Logger, dispatcher JobEvalDispatcher) *Perio
 		dispatcher: dispatcher,
 		tracked:    make(map[structs.NamespacedID]*structs.Job),
 		heap:       NewPeriodicHeap(),
+		derived:    make(map[structs.NamespacedID]secondRange),
 		updateCh:   make(chan struct{}, 1),
 		logger:     logger.Named("periodic"),
 	}
@@ -282,6 +286,7 @@ func (p *PeriodicDispatch) removeLocked(jobID structs.NamespacedID) error {
 	}
 
 	delete(p.tracked, jobID)
+	delete(p.derived, jobID)
 	if err := p.heap.Remove(job); err != nil {
 		return fmt.Errorf("failed to remove tracked job %q (%s): %v", jobID.ID, jobID.Namespace, err)
 	}
@@ -471,12 +476,33 @@ func (p *PeriodicDispatch) deriveJob(periodicJob *structs.Job, time time.Time) (
 	// non-periodic in initial status
 	derived = periodicJob.Copy()
 	derived.ParentID = periodicJob.ID
-	derived.ID = p.derivedJobID(periodicJob, time)
+	derived.ID = p.derivedJobID(periodicJob, p.freeSecond(periodicJob, time))
 	derived.Name = derived.ID
 	derived.Periodic = nil
 	derived.Status = ""
 	derived.StatusDescription = ""
 	return
+}
+
+// secondRange is a range of seconds without a gap, with both ends.
+type secondRange struct{ first, last int64 }
+
+// freeSecond returns the time of a launch, or the next second that no instance of the job
+// has yet. The ID of an instance has its second, and a launch with the ID of another one
+// would register that again (Norca).
+func (p *PeriodicDispatch) freeSecond(job *structs.Job, launch time.Time) time.Time {
+	p.l.Lock()
+	defer p.l.Unlock()
+	id := job.NamespacedID()
+	second := launch.Unix()
+	taken, ok := p.derived[id]
+	if !ok || second < taken.first || second > taken.last {
+		p.derived[id] = secondRange{second, second}
+		return launch
+	}
+	taken.last++
+	p.derived[id] = taken
+	return time.Unix(taken.last, 0).In(launch.Location())
 }
 
 // deriveJobID returns a job ID based on the parent periodic job and the launch
@@ -506,6 +532,7 @@ func (p *PeriodicDispatch) flush() {
 	p.updateCh = make(chan struct{}, 1)
 	p.tracked = make(map[structs.NamespacedID]*structs.Job)
 	p.heap = NewPeriodicHeap()
+	p.derived = make(map[structs.NamespacedID]secondRange)
 	p.stopFn = nil
 }
 
