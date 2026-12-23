@@ -636,6 +636,10 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	if isCanarying {
 		named = named.difference(canaries)
 	}
+	if a.batch {
+		untainted = untainted.difference(a.endedAbove(count, all, untainted,
+			untainted.union(migrate, rescheduleNow), lost.difference(replacedLost).union(held)))
+	}
 	nameIndex := newAllocNameIndex(a.jobID, groupName, count, named)
 	a.result.taskGroupAllocNameIndexes[groupName] = nameIndex
 
@@ -1429,6 +1433,48 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 	}
 
 	return stop
+}
+
+// endedAbove returns the allocations of untainted, those of a batch job, that ended with
+// an index above the count and have no place in the group (Norca): one of present has it,
+// or an index below that waits for a replacement, like those of replaced. The others
+// count, because they went on in the place of a lower index that had failed.
+func (a *allocReconciler) endedAbove(count int, all, untainted, present, replaced allocSet) allocSet {
+	ended := make(allocSet)
+	for id, alloc := range untainted {
+		if int(alloc.Index()) >= count && alloc.TerminalStatus() && alloc.ClientStatus != structs.AllocClientStatusFailed {
+			ended[id] = alloc
+		}
+	}
+	if len(ended) == 0 {
+		return ended
+	}
+
+	present = present.difference(ended)
+	present = present.difference(a.unknown(present)).union(present.filterByIndexBelow(count))
+	names, taken := present.nameSet(), len(present)
+
+	waiting := maps.Clone(replaced)
+	for _, alloc := range all.filterByUnplaced(a.job, nil) {
+		waiting[alloc.ID] = alloc
+	}
+	for id, alloc := range all {
+		if alloc.DesiredStatus == structs.AllocDesiredStatusEvict && alloc.NextAllocation == "" {
+			waiting[id] = alloc
+		}
+	}
+	for _, alloc := range waiting.filterByIndexBelow(count) {
+		if _, ok := names[alloc.Name]; !ok {
+			names[alloc.Name] = struct{}{}
+			taken++
+		}
+	}
+
+	without := make(allocSet)
+	for _, alloc := range ended.nameOrder()[min(len(ended), max(0, count-taken)):] {
+		without[alloc.ID] = alloc
+	}
+	return without
 }
 
 // unknown returns the allocations of the set that are unknown, or become it with

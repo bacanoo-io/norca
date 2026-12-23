@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: When a `batch` job is scaled down, an allocation that ended with an index above the new count no longer has a place in the group. Before, one that worked was stopped in its place: with 3 to 2 and `web[2]` complete, `web[1]` stopped with its work unfinished. The allocations that the lower count had stopped counted in the same way, so that a later evaluation of the job stopped more, and a lost allocation was not replaced.
+
 * scheduler: A job that asks for `cores` can preempt allocations of a lower priority that have them. Before, the node was refused.
 
 * scheduler: `regexp`, `<`, `<=`, `>` and `>=` in a constraint on `${device.ids}` compare each device ID with the value. Before, the two sides were swapped, and `regexp` matched no device.
