@@ -158,6 +158,10 @@ type runner struct {
 	// name (nodegroup_refused.go); it belongs to the demand loop.
 	refused map[string]*refusal
 
+	// toldImmovable is why the work of a node group that is unneeded has no other
+	// place, as it was told, by name (scaledown_moves.go).
+	toldImmovable map[string]string
+
 	workCh   chan *compiledPolicy
 	resultCh chan evalResult
 }
@@ -183,14 +187,15 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 		capacity: newCapacityBook(),
 		handles:  map[string]*policyHandle{},
 
-		lastDemand: map[string]int64{},
-		raisedFor:  map[blockedWork]map[string]*raisedRecord{},
-		raisedRead: map[string]bool{},
-		emptySince: map[string]time.Time{},
-		refused:    map[string]*refusal{},
-		told:       map[string]string{},
-		badWindows: map[string]string{},
-		readySeen:  map[string]int64{},
+		lastDemand:    map[string]int64{},
+		raisedFor:     map[blockedWork]map[string]*raisedRecord{},
+		raisedRead:    map[string]bool{},
+		emptySince:    map[string]time.Time{},
+		refused:       map[string]*refusal{},
+		toldImmovable: map[string]string{},
+		told:          map[string]string{},
+		badWindows:    map[string]string{},
+		readySeen:     map[string]int64{},
 
 		unreadySince: map[string]time.Time{},
 

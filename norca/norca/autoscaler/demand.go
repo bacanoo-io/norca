@@ -583,6 +583,10 @@ type demandRun struct {
 	// that has some (nodegroup_nodes.go).
 	index uint64
 	empty map[string]time.Time
+
+	// mover looks for other places of the work of a node (scaledown_moves.go), nil
+	// until a group is about to be lowered.
+	mover *mover
 }
 
 // noHelp notes that more nodes will not help the work of a task group.

@@ -1,0 +1,230 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package autoscaler
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/state"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/hashicorp/go-hclog"
+	"github.com/shoenig/test/must"
+)
+
+// moveCluster is a state with nodes of 4000 MHz and 8192 MB in the group workers-a.
+type moveCluster struct {
+	t     testing.TB
+	h     *harness
+	nodes []*structs.Node
+	index uint64
+}
+
+func newMoveCluster(t testing.TB, h *harness, nodes int) *moveCluster {
+	c := &moveCluster{t: t, h: h, index: 6000}
+	must.NoError(t, h.store.UpsertNodePools(structs.MsgTypeTestSetup, c.index, []*structs.NodePool{{Name: "workers"}}))
+	for i := range nodes {
+		node := mock.Node()
+		node.Name, node.Datacenter, node.NodePool, node.NodeClass = fmt.Sprintf("n%d", i), "dc-a", "workers", ""
+		node.Meta = map[string]string{structs.NodeMetaNodeGroup: "workers-a"}
+		node.NodeResources.Cpu.CpuShares = 4000
+		node.NodeResources.Memory.MemoryMB = 8192
+		node.ReservedResources = nil
+		must.NoError(t, node.ComputeClass())
+		c.index++
+		must.NoError(t, h.store.UpsertNode(structs.MsgTypeTestSetup, c.index, node))
+		c.nodes = append(c.nodes, node)
+	}
+	return c
+}
+
+// run stores a service job whose allocations take memory (in MB) and run on the nodes
+// with the numbers.
+func (c *moveCluster) run(name string, memory int, setup func(*structs.Job), on ...int) *structs.Job {
+	c.t.Helper()
+	job := mock.Job()
+	job.ID, job.Name, job.Datacenters, job.NodePool = name, name, []string{"dc-a"}, "workers"
+	job.Constraints = nil
+	tg := job.TaskGroups[0]
+	tg.Name, tg.Count, tg.Networks, tg.Constraints, tg.Update = "g", len(on), nil, nil, nil
+	tg.Tasks[0].Resources = &structs.Resources{CPU: 100, MemoryMB: memory}
+	tg.Tasks[0].Services, tg.Services = nil, nil
+	if setup != nil {
+		setup(job)
+	}
+	c.index++
+	must.NoError(c.t, c.h.store.UpsertJob(structs.MsgTypeTestSetup, c.index, nil, job))
+	stored, err := c.h.store.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(c.t, err)
+	var allocs []*structs.Allocation
+	for i, n := range on {
+		alloc := mock.Alloc()
+		alloc.ID, alloc.Namespace, alloc.Job, alloc.JobID = uuid.Generate(), job.Namespace, stored, job.ID
+		alloc.TaskGroup, alloc.Name = "g", structs.AllocName(job.ID, "g", uint(i))
+		alloc.NodeID, alloc.NodeName, alloc.DeploymentID = c.nodes[n].ID, c.nodes[n].Name, ""
+		alloc.ClientStatus = structs.AllocClientStatusPending
+		alloc.AllocatedResources = &structs.AllocatedResources{
+			Tasks: map[string]*structs.AllocatedTaskResources{tg.Tasks[0].Name: {
+				Cpu: structs.AllocatedCpuResources{CpuShares: 100}, Memory: structs.AllocatedMemoryResources{MemoryMB: int64(memory)},
+			}},
+			Shared: structs.AllocatedSharedResources{DiskMB: int64(tg.EphemeralDisk.SizeMB)},
+		}
+		allocs = append(allocs, alloc)
+	}
+	c.index++
+	must.NoError(c.t, c.h.store.UpsertAllocs(structs.MsgTypeTestSetup, c.index, allocs))
+	return stored
+}
+
+func (c *moveCluster) immovable() string {
+	c.t.Helper()
+	nodes, err := readGroupNodes(c.h.store)
+	must.NoError(c.t, err)
+	g := &demandGroup{name: "workers-a", members: nodes.of("workers-a", NodeGroupKey{})}
+	d := &demandRun{r: c.h.runner, now: c.h.clock.Now()}
+	reason, err := d.immovable(g)
+	must.NoError(c.t, err)
+	return reason
+}
+
+func ownNode(job *structs.Job) {
+	job.Constraints = []*structs.Constraint{{Operand: structs.ConstraintDistinctHosts}}
+}
+
+func TestImmovable(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name  string
+		nodes int
+		setup func(*moveCluster)
+		want  string // a part of the reason, "" when the node may go
+	}{
+		{name: "no nodes are known"},
+		{name: "an empty node goes", nodes: 2, setup: func(c *moveCluster) { c.run("web", 6000, nil, 0) }},
+		{name: "there is room", nodes: 2, setup: func(c *moveCluster) { c.run("web", 2000, nil, 0, 1) }},
+		{name: "there is none", nodes: 2, want: "allocation web.g[0] of job web on the node n0 has no other place (memory on 1 nodes)",
+			setup: func(c *moveCluster) { c.run("web", 5000, nil, 0, 1) }},
+		// Each of the two alone has a place, both together have not: 4000 MB are free.
+		{name: "room for one of two", nodes: 2, want: "has no other place", setup: func(c *moveCluster) {
+			c.run("web", 3000, nil, 0, 0)
+			c.run("small", 1000, nil, 1, 1, 1, 1)
+		}},
+		{name: "each node has one of its own", nodes: 3, want: "distinct_hosts on 2 nodes", setup: func(c *moveCluster) {
+			c.run("own", 100, ownNode, 0, 1, 2)
+		}},
+		{name: "a protected node stays", nodes: 2, want: "has no other place", setup: func(c *moveCluster) {
+			node := c.nodes[0].Copy()
+			node.Meta[metaProtect] = "true"
+			c.index++
+			must.NoError(c.t, c.h.store.UpsertNode(structs.MsgTypeTestSetup, c.index, node))
+			c.run("web", 5000, nil, 0, 1)
+		}},
+		{name: "a stopped job needs no place", nodes: 2, setup: func(c *moveCluster) {
+			job := c.run("web", 5000, nil, 0, 1).Copy()
+			job.Stop = true
+			c.index++
+			must.NoError(c.t, c.h.store.UpsertJob(structs.MsgTypeTestSetup, c.index, nil, job))
+		}},
+		{name: "system jobs need no place", nodes: 2, setup: func(c *moveCluster) {
+			c.run("agent", 5000, func(job *structs.Job) { job.Type = structs.JobTypeSystem }, 0, 1)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, _ := demandHarness(t, []testGroup{{name: "workers-a", dc: "dc-a"}}, nil)
+			c := newMoveCluster(t, h, tc.nodes)
+			if tc.setup != nil {
+				tc.setup(c)
+			}
+			if tc.want == "" {
+				must.Eq(t, "", c.immovable())
+			} else {
+				must.StrContains(t, c.immovable(), tc.want)
+			}
+		})
+	}
+}
+
+// A group that is unneeded is not lowered while the work of its node has no place. That
+// is told once, and looked at again after unneeded_for.
+func TestScaleDown_WorkWithoutAPlace(t *testing.T) {
+	ci.Parallel(t)
+	ctx := context.Background()
+	h, objects, events := demandHarness(t, []testGroup{sizedDownGroup("workers-a", "dc-a", 2)}, nil)
+	gaugesByDC(h, map[string]dcUse{"dc-a": {ready: 2, allocated: 5}})
+	c := newMoveCluster(t, h, 2)
+	c.run("web", 5000, nil, 0, 1)
+	for range 100 {
+		must.NoError(t, h.runner.scaleForDemand(ctx))
+		h.clock.Advance(30 * time.Second)
+	}
+	must.MapEmpty(t, scaledTo(objects))
+	told := 0
+	for _, ev := range events.events {
+		if ev.Direction == "down" {
+			told++
+			must.StrContains(t, ev.Reason, "workers-a is not lowered: allocation web.g[")
+		}
+	}
+	must.Eq(t, 1, told)
+
+	// The job is gone, and the node may go.
+	c.index = 9000
+	must.NoError(t, h.store.DeleteJob(c.index, structs.DefaultNamespace, "web"))
+	for range 25 {
+		must.NoError(t, h.runner.scaleForDemand(ctx))
+		h.clock.Advance(30 * time.Second)
+	}
+	must.Eq(t, map[string]int64{"workers-a": 1}, scaledTo(objects))
+}
+
+// BenchmarkImmovable measures the check of one group in a region of 10000 nodes that
+// are all 90 % full. The node that would go has 20 allocations. "none" is the worst
+// case: no node has a place, and each is asked.
+func BenchmarkImmovable(b *testing.B) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*structs.Job)
+		moves bool
+	}{
+		{name: "place", moves: true},
+		{name: "none", setup: func(job *structs.Job) { job.TaskGroups[0].Tasks[0].Resources.MemoryMB = 900 }},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			h := newBenchHarness(b)
+			c := newMoveCluster(b, h, 10_000)
+			for n := range c.nodes {
+				if n > 0 {
+					c.run(fmt.Sprintf("j%d", n), 360, nil, repeated(n, 21)...)
+				}
+			}
+			c.run("web", 20, tc.setup, repeated(0, 20)...)
+			b.ReportAllocs()
+			for b.Loop() {
+				must.Eq(b, tc.moves, c.immovable() == "")
+			}
+		})
+	}
+}
+
+func repeated(n, times int) []int {
+	out := make([]int, times)
+	for i := range out {
+		out[i] = n
+	}
+	return out
+}
+
+func newBenchHarness(b *testing.B) *harness {
+	h := &harness{store: state.TestStateStore(b), clock: &fakeClock{now: time.Unix(1_700_000_000, 0)}, cfg: DefaultConfig()}
+	h.deps = &Deps{State: func() *state.StateStore { return h.store }}
+	host, err := newPluginHost(hclog.NewNullLogger(), h.cfg, h.deps, nil)
+	must.NoError(b, err)
+	h.runner = newRunner(hclog.NewNullLogger(), h.cfg, h.deps, h.clock.Now, host)
+	return h
+}

@@ -25,7 +25,9 @@ import (
 //   - delay_after_add has passed since the scale was last raised, and the
 //     group is not in its cooldown;
 //   - the operator does not veto it: the condition ScaleDownBlocked, until
-//     its retryAfter.
+//     its retryAfter;
+//   - the work of the node that would go has another place by the checks of the
+//     scheduler (scaledown_moves.go).
 //
 // When the operator vetoes a scale down that was already decided (no node of
 // the group may go), the scale is set back to the nodes the group has, so the
@@ -54,6 +56,7 @@ type scaleDownSpec struct {
 	unneededFor      time.Duration
 	delayAfterAdd    time.Duration
 	utilizationBelow float64
+	selector         string // which node the operator takes
 }
 
 // scaleDownOf reads the scale_down block of the spec of a group.
@@ -67,6 +70,7 @@ func scaleDownOf(spec map[string]any) (scaleDownSpec, error) {
 		unneededFor:      defaultUnneededFor,
 		delayAfterAdd:    defaultDelayAfterAdd,
 		utilizationBelow: defaultUtilizationBelow,
+		selector:         asString(block["selector"]),
 	}
 	for key, dst := range map[string]*time.Duration{"unneeded_for": &s.unneededFor, "delay_after_add": &s.delayAfterAdd} {
 		if raw := asString(block[key]); raw != "" {
@@ -237,7 +241,7 @@ func (d *demandRun) scaleDown() {
 		// furthest above its share (scaledown_balance.go).
 		isForBalance := false
 		if d.balanced(pool) {
-			if over := d.overShare(pool, g); over != nil {
+			if over := d.overShare(pool, g); over != nil && !d.staysFor(over) {
 				reason = fmt.Sprintf("to balance the pool %s: %s is unneeded (%s) and %s has %d of the pool's nodes",
 					pool, g.name, reason, over.name, over.ready)
 				g, isForBalance = over, true
@@ -246,6 +250,11 @@ func (d *demandRun) scaleDown() {
 
 		desired := g.spec - 1
 		if r.lastDown[g.name] == desired && g.policy.Target["dry-run"] == "true" {
+			continue
+		}
+		if !isForBalance && d.staysFor(g) {
+			// The check is not cheap: the next one is after unneeded_for.
+			delete(r.unneededSince, g.name)
 			continue
 		}
 		held, err := r.scaleGroup(g, desired, sdk.ScaleDirectionDown, reason, checkScaleDown)

@@ -229,8 +229,7 @@ func TestFleet_BalanceTakesTheHeadroom(t *testing.T) {
 
 // TestFleet_RandomAddAndRemove lets random work of one kind stand for four hours in
 // groups with a scale down and a random headroom, without the balance of the pool
-// (SR9-004) and without a disk and distinct_hosts, which the scale down does not see
-// (SR9-003). A scale may go up once after it went down, when the work of a node of
+// (SR9-004). A scale may go up once after it went down, when the work of a node of
 // another group moved in and took of the headroom, but not again and again.
 func TestFleet_RandomAddAndRemove(t *testing.T) {
 	for _, reserve := range []bool{false, true} {
@@ -244,7 +243,6 @@ func addAndRemove(t *testing.T, reserve bool) {
 	lowered := 0
 	for seed := first; seed < last; seed++ {
 		groups, jobs := randomFleet(seed, fleetRandom{shape: simpleWork, alike: true, single: true})
-		jobs[0].Constraints, jobs[0].Groups[0].Constraints, jobs[0].Groups[0].DiskMB = nil, nil, 0
 		for i, g := range groups {
 			g.start, g.min = 6, 1
 			g.spec = map[string]any{
@@ -444,22 +442,19 @@ func TestFleet_AddAndRemove(t *testing.T) {
 	gpu := fleetNode("dc1")
 	gpu.Devices = gpus(1)
 	for _, tc := range []struct {
-		name, finding string
-		node          simtest.NodeSpec
-		job           simtest.JobSpec
+		name string
+		node simtest.NodeSpec
+		job  simtest.JobSpec
 	}{
-		{"static port", "SR9-003", fleetNode("dc1"), fleetJob("proxy", 3, 200, 200, func(j *simtest.JobSpec) { j.Groups[0].StaticPorts = []int{80} })},
-		{"devices", "SR9-003", gpu, fleetJob("train", 3, 200, 200, func(j *simtest.JobSpec) {
+		{"static port", fleetNode("dc1"), fleetJob("proxy", 3, 200, 200, func(j *simtest.JobSpec) { j.Groups[0].StaticPorts = []int{80} })},
+		{"devices", gpu, fleetJob("train", 3, 200, 200, func(j *simtest.JobSpec) {
 			j.Groups[0].Tasks[0].Devices = []simtest.RequestSpec{{Name: "nvidia/gpu", Count: 1}}
 		})},
-		{"disk", "SR9-003", fleetNode("dc1"), fleetJob("cache", 3, 200, 200, func(j *simtest.JobSpec) { j.Groups[0].DiskMB = 15000 })},
+		{"disk", fleetNode("dc1"), fleetJob("cache", 3, 200, 200, func(j *simtest.JobSpec) { j.Groups[0].DiskMB = 15000 })},
 		// 3 nodes at 45 % would be 67 % on 2
-		{"used", "", fleetNode("dc1"), fleetJob("web", 3, 1800, 200, nil)},
+		{"used", fleetNode("dc1"), fleetJob("web", 3, 1800, 200, nil)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.finding != "" {
-				skipSR9(t, tc.finding)
-			}
 			f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: tc.node, start: 3, min: 1, max: 10, spec: down}},
 				[]simtest.JobSpec{tc.job}, 480)
 			raises, lowers := f.moves("a")

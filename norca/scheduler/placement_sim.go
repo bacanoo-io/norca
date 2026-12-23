@@ -483,6 +483,12 @@ func (c *PlacementCheck) newUpdateFn() (allocUpdateType, error) {
 	}, nil
 }
 
+// Available returns whether the scheduler would ask its checks about the node at all:
+// it is ready, eligible, not draining, and in the pool and datacenters of the job.
+func (c *PlacementCheck) Available(node *structs.Node) bool {
+	return c.unavailable(node) == ""
+}
+
 // On checks one named node: ready, eligible, not draining, in the pool and
 // datacenters of the job and on the migrate hint of the allocation, then every
 // check of the stack without preemption. After a later Place or Vacate no
