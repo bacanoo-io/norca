@@ -375,6 +375,10 @@ func (a *Alloc) UpdateDesiredTransition(args *structs.AllocUpdateDesiredTransiti
 		}
 	}
 
+	// Only the drainer leaves out marks for the disruption budget, and tries them
+	// again (Norca). A caller would be told that they were written.
+	args.InBudget = false
+
 	// Commit this update via Raft
 	_, index, err := a.srv.raftApply(structs.AllocUpdateDesiredTransitionRequestType, args)
 	if err != nil {

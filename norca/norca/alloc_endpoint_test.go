@@ -1198,6 +1198,34 @@ func TestAllocEndpoint_UpdateDesiredTransition_HintSoft(t *testing.T) {
 	must.Nil(t, out.DesiredTransition.MigrateHintSoft)
 }
 
+// TestAllocEndpoint_UpdateDesiredTransition_InBudget checks that a caller cannot ask for
+// the disruption budget: the marks that it does not allow would be left out, and the
+// answer would not say so. Alloc.Evict is the request that keeps to the budget.
+func TestAllocEndpoint_UpdateDesiredTransition_InBudget(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, root, cleanupS1 := TestACLServer(t, nil)
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	alloc := mock.Alloc()
+	alloc.Job.TaskGroups[0].Disruption = &structs.DisruptionBudget{MaxUnavailable: "0"}
+	state := s1.fsm.State()
+	must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 998, nil, alloc.Job))
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 1000, []*structs.Allocation{alloc}))
+
+	req := &structs.AllocUpdateDesiredTransitionRequest{
+		Allocs:       map[string]*structs.DesiredTransition{alloc.ID: {Migrate: pointer.Of(true)}},
+		InBudget:     true,
+		WriteRequest: structs.WriteRequest{Region: "global", AuthToken: root.SecretID},
+	}
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Alloc.UpdateDesiredTransition", req, &structs.GenericResponse{}))
+	out, err := state.AllocByID(nil, alloc.ID)
+	must.NoError(t, err)
+	must.True(t, out.DesiredTransition.ShouldMigrate())
+}
+
 func TestAllocEndpoint_Stop_ACL(t *testing.T) {
 	ci.Parallel(t)
 	require := require.New(t)

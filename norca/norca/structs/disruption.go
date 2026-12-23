@@ -363,7 +363,7 @@ func (s *DisruptionStatus) Disruptable(candidates []*Allocation) []*Allocation {
 // why the status does not allow a disruption.
 func (s *DisruptionStatus) Error() error {
 	if s.DeploymentReserved > 0 {
-		return fmt.Errorf("%w: task group %q has %d healthy allocations, requires %d and reserves %d for an active deployment",
+		return fmt.Errorf("%w: task group %q has %d healthy allocations, requires %d and reserves %d for the next step of a deployment",
 			ErrDisruptionBudgetExceeded, s.TaskGroup, s.Healthy, s.RequiredHealthy, s.DeploymentReserved)
 	}
 	return fmt.Errorf("%w: task group %q has %d healthy allocations and requires %d",

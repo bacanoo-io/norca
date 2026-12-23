@@ -483,5 +483,26 @@ func (n *NodeDrainer) drainAllocs(future *structs.BatchFuture, store *state.Stat
 		future.Respond(0, err)
 		return
 	}
+	n.logRefused(store, allocs, stop)
 	future.Respond(firstIndex, nil)
+}
+
+// logRefused logs those of allocs that the disruption budget kept from being marked. The
+// write says nothing of them, and the job watcher tries them again. stop are the marks
+// that were written without the budget.
+func (n *NodeDrainer) logRefused(store *state.StateStore, allocs []*structs.Allocation, stop map[string]*structs.DesiredTransition) {
+	if store == nil || !n.logger.IsDebug() {
+		return
+	}
+	for _, alloc := range allocs {
+		if _, ok := stop[alloc.ID]; ok {
+			continue
+		}
+		now, err := store.AllocByID(nil, alloc.ID)
+		if err != nil || now == nil || now.TerminalStatus() || now.DesiredTransition.ShouldMigrate() {
+			continue
+		}
+		n.logger.Debug("the disruption budget did not allow to mark an allocation, trying again when the job changes",
+			"alloc_id", alloc.ID, "job_id", alloc.JobID, "namespace", alloc.Namespace, "task_group", alloc.TaskGroup)
+	}
 }

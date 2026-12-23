@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -519,9 +520,13 @@ func startDrainer(t *testing.T, h *scheduler.Harness, before func()) *storeRaft 
 }
 
 func startDrainerWith(t *testing.T, h *scheduler.Harness, before func(), jobs DrainingJobWatcherFactory) *storeRaft {
+	return startDrainerLogging(t, h, before, jobs, testlog.HCLogger(t))
+}
+
+func startDrainerLogging(t *testing.T, h *scheduler.Harness, before func(), jobs DrainingJobWatcherFactory, logger hclog.Logger) *storeRaft {
 	r := &storeRaft{t: t, h: h, before: before, done: map[string]bool{}}
 	d := NewNodeDrainer(&NodeDrainerConfig{
-		Logger: testlog.HCLogger(t), Raft: r, JobFactory: jobs, NodeFactory: GetNodeWatcherFactory(),
+		Logger: logger, Raft: r, JobFactory: jobs, NodeFactory: GetNodeWatcherFactory(),
 		DrainDeadlineFactory: GetDeadlineNotifier, StateQueriesPerSecond: 100, BatchUpdateInterval: 10 * time.Millisecond,
 	})
 	d.SetEnabled(true, h.State)
@@ -539,13 +544,38 @@ func TestDrain_EvictionBeforeTheMark(t *testing.T) {
 	cl := newReviewCluster(t, job)
 	runs := cl.running()
 	must.NoError(t, cl.drainNode(runs[0].NodeID, nil, ""))
-	r := startDrainer(t, cl.h, func() {
+	var log lockedBuffer
+	r := startDrainerLogging(t, cl.h, func() {
 		ok, err := cl.h.State.EvictAlloc(structs.MsgTypeTestSetup, cl.h.NextIndex(), &structs.AllocEvictRequest{AllocID: runs[1].ID})
 		must.NoError(t, err)
 		must.True(t, ok)
-	})
+	}, GetDrainingJobWatcher, hclog.New(&hclog.LoggerOptions{Output: &log, Level: hclog.Debug}))
 	must.True(t, r.until(func() bool { return r.evals > 0 }))
 	test.GreaterEq(t, 2, cl.healthy(), test.Sprint("healthy allocations of 3 with max_unavailable = 1"))
+
+	// Nobody asked for the mark, so only the log says that it was refused.
+	refused := "the disruption budget did not allow to mark an allocation"
+	test.True(t, r.until(func() bool { return strings.Contains(log.String(), refused) }))
+	test.StrContains(t, log.String(), "alloc_id="+runs[0].ID)
+	test.StrNotContains(t, log.String(), "alloc_id="+runs[1].ID)
+}
+
+// lockedBuffer is a buffer that the drainer writes while the test reads.
+type lockedBuffer struct {
+	l sync.Mutex
+	b strings.Builder
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.l.Lock()
+	defer b.l.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.l.Lock()
+	defer b.l.Unlock()
+	return b.b.String()
 }
 
 // TestDrain_DeadlinePassesBudget drains every node of a job with a deadline that is over:
