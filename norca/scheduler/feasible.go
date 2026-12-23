@@ -19,7 +19,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	psstructs "github.com/bacanoo-io/norca/norca/plugins/shared/structs"
 	log "github.com/hashicorp/go-hclog"
-	"github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/go-version"
 	"golang.org/x/exp/constraints"
 )
@@ -248,16 +247,17 @@ type CSIVolumeChecker struct {
 	// source (Norca, csi_snmw.go).
 	pinned map[string]string
 
-	// unclaimed are the claims that allocations of other jobs are about to make, by
-	// volume ID (Norca, csi_unclaimed.go).
-	unclaimed map[string][]*structs.CSIVolumeClaim
+	// uses has the volumes with the claims that allocations of other jobs are about to
+	// make (Norca, csi_unclaimed.go).
+	uses *CSIVolumeUses
 }
 
 func NewCSIVolumeChecker(ctx Context) *CSIVolumeChecker {
-	return &CSIVolumeChecker{
-		ctx:     ctx,
-		plugins: make(map[structs.NamespacedID]string),
+	c := &CSIVolumeChecker{ctx: ctx, plugins: make(map[structs.NamespacedID]string)}
+	if ctx != nil {
+		c.uses = NewCSIVolumeUses(ctx.State())
 	}
+	return c
 }
 
 func (c *CSIVolumeChecker) SetJobID(jobID string) {
@@ -288,7 +288,6 @@ func (c *CSIVolumeChecker) SetVolumes(allocName string, volumes map[string]*stru
 	}
 	c.volumes = xs
 	c.pinned = c.singleNodeVolumeNodes(xs)
-	c.unclaimed = nil
 }
 
 func (c *CSIVolumeChecker) Feasible(n *structs.Node) bool {
@@ -312,22 +311,17 @@ func (c *CSIVolumeChecker) isFeasible(n *structs.Node) (bool, string) {
 		return true, ""
 	}
 
-	ws := memdb.NewWatchSet()
-
 	// The volumes of the group by their plugin, for those with a limit
 	asked := make(map[string]map[structs.NamespacedID]struct{})
 
 	// For volume requests, find volumes and determine feasibility
 	for _, req := range c.volumes {
-		vol, err := c.ctx.State().CSIVolumeByID(ws, c.namespace, req.Source)
+		vol, err := c.uses.volume(c.namespace, c.jobID, req.Source)
 		if err != nil {
 			return false, FilterConstraintCSIVolumesLookupFailed
 		}
 		if vol == nil {
 			return false, fmt.Sprintf(FilterConstraintCSIVolumeNotFoundTemplate, req.Source)
-		}
-		if err := c.withUnclaimed(vol); err != nil {
-			return false, FilterConstraintCSIVolumesLookupFailed
 		}
 
 		// Check that this node has a healthy running plugin with the right PluginID

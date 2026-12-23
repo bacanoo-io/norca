@@ -15,6 +15,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	memdb "github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/raft"
@@ -837,7 +838,7 @@ func TestPlanApply_EvalNodePlan_Simple(t *testing.T) {
 		},
 	}
 
-	fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+	fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -865,7 +866,7 @@ func TestPlanApply_EvalNodePlan_NodeNotReady(t *testing.T) {
 		},
 	}
 
-	fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+	fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -892,7 +893,7 @@ func TestPlanApply_EvalNodePlan_NodeDrain(t *testing.T) {
 		},
 	}
 
-	fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+	fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -918,7 +919,7 @@ func TestPlanApply_EvalNodePlan_NodeNotExist(t *testing.T) {
 		},
 	}
 
-	fit, reason, err := evaluateNodePlan(snap, plan, nodeID)
+	fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, nodeID)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -954,7 +955,7 @@ func TestPlanApply_EvalNodePlan_NodeFull(t *testing.T) {
 		},
 	}
 
-	fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+	fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -1014,7 +1015,7 @@ func TestPlanApply_EvalNodePlan_NodeFull_Device(t *testing.T) {
 		},
 	}
 
-	fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+	fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
 	require.NoError(err)
 	require.False(fit)
 	require.Equal("device oversubscribed", reason)
@@ -1040,7 +1041,7 @@ func TestPlanApply_EvalNodePlan_UpdateExisting(t *testing.T) {
 		},
 	}
 
-	fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+	fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -1073,7 +1074,7 @@ func TestPlanApply_EvalNodePlan_UpdateExisting_Ineligible(t *testing.T) {
 		},
 	}
 
-	fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+	fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -1151,7 +1152,7 @@ func TestPlanApply_EvalNodePlan_UpdateResources(t *testing.T) {
 					tc.update(updated[0].AllocatedResources.Tasks["web"], updated[1].AllocatedResources.Tasks["web"])
 				}
 				plan := &structs.Plan{Job: job, NodeAllocation: map[string][]*structs.Allocation{node.ID: updated}}
-				fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+				fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
 				must.NoError(t, err)
 				must.StrContains(t, reason, tc.want)
 				must.Eq(t, tc.want == "", fit, must.Sprint(reason))
@@ -1186,7 +1187,7 @@ func TestPlanApply_EvalNodePlan_NodeFull_Evict(t *testing.T) {
 		},
 	}
 
-	fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+	fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -1256,7 +1257,7 @@ func TestPlanApply_EvalNodePlan_Stopping(t *testing.T) {
 					must.NoError(t, err)
 					plan.Job = placed.Job
 					plan.NodeAllocation = map[string][]*structs.Allocation{node.ID: {placed}}
-					fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+					fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
 					must.NoError(t, err)
 					must.StrContains(t, reason, want)
 					must.Eq(t, want == "", fit, must.Sprint(reason))
@@ -1293,7 +1294,7 @@ func TestPlanApply_EvalNodePlan_UpdateStopping(t *testing.T) {
 	update := alloc.Copy()
 	update.DesiredStatus = structs.AllocDesiredStatusRun
 	plan := &structs.Plan{Job: alloc.Job, NodeAllocation: map[string][]*structs.Allocation{node.ID: {update}}}
-	fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+	fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
 	must.NoError(t, err)
 	must.False(t, fit)
 	must.Eq(t, "the allocation to update is to stop", reason)
@@ -1322,7 +1323,7 @@ func TestPlanApply_EvalNodePlan_NodeDown_EvictOnly(t *testing.T) {
 		},
 	}
 
-	fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+	fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -1402,7 +1403,7 @@ func TestPlanApply_EvalNodePlan_Node_Disconnected(t *testing.T) {
 				NodeAllocation: tc.nodeAllocs,
 			}
 
-			fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+			fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
 			require.NoError(t, err)
 			require.Equal(t, tc.expectedFit, fit)
 			require.Equal(t, tc.expectedReason, reason)
@@ -1445,12 +1446,12 @@ func TestPlanApply_EvalNodePlan_UpdateWithoutRoom(t *testing.T) {
 			update.FollowupEvalID = uuid.Generate()
 			added.NodeID = node.ID
 			plan := &structs.Plan{Job: alloc.Job, NodeAllocation: map[string][]*structs.Allocation{node.ID: {update}}}
-			fit, reason, err := evaluateNodePlan(snap, plan, node.ID)
+			fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
 			must.NoError(t, err)
 			must.True(t, fit, must.Sprint(reason))
 
 			plan.NodeAllocation[node.ID] = append(plan.NodeAllocation[node.ID], added)
-			fit, _, err = evaluateNodePlan(snap, plan, node.ID)
+			fit, _, err = evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
 			must.NoError(t, err)
 			must.False(t, fit)
 		})
@@ -1495,7 +1496,7 @@ func TestPlanApply_EvalPlan_InvalidReservedPort(t *testing.T) {
 	must.MapNotContainsKey(t, result.NodeAllocation, bad.ID)
 	must.Eq(t, []string{bad.ID}, result.RejectedNodes)
 
-	fit, reason, err := evaluateNodePlan(snap, plan, bad.ID)
+	fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, bad.ID)
 	must.NoError(t, err)
 	must.False(t, fit)
 	must.StrContains(t, reason, "port must be < 65536 but found 65536")

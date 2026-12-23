@@ -713,6 +713,7 @@ func evaluatePlanPlacements(pool *EvaluatePool, snap *state.StateSnapshot, plan 
 	resp := pool.ResultCh()
 	outstanding := 0
 	didCancel := false
+	volumes := scheduler.NewCSIVolumeUses(snap)
 
 	// Evaluate each node in the plan, handling results as they are ready to
 	// avoid blocking.
@@ -720,7 +721,7 @@ OUTER:
 	for len(nodeIDList) > 0 {
 		nodeID := nodeIDList[0]
 		select {
-		case req <- evaluateRequest{snap, plan, nodeID}:
+		case req <- evaluateRequest{snap, plan, nodeID, volumes}:
 			outstanding++
 			nodeIDList = nodeIDList[1:]
 		case r := <-resp:
@@ -813,7 +814,7 @@ func correctDeploymentCanaries(result *structs.PlanResult) {
 
 // evaluateNodePlan is used to evaluate the plan for a single node,
 // returning if the plan is valid or if an error is encountered
-func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID string) (bool, string, error) {
+func evaluateNodePlan(snap *state.StateSnapshot, volumes *scheduler.CSIVolumeUses, plan *structs.Plan, nodeID string) (bool, string, error) {
 	// If this is an evict-only plan, it always 'fits' since we are removing things.
 	if len(plan.NodeAllocation[nodeID]) == 0 {
 		return true, "", nil
@@ -926,7 +927,7 @@ func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID stri
 	}
 
 	// (Norca) Volumes are between jobs too
-	fit, reason = scheduler.CheckCSIVolumes(snap, plan, node)
+	fit, reason = scheduler.CheckCSIVolumes(snap, volumes, plan, node)
 	return fit, reason, nil
 }
 

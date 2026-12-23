@@ -78,6 +78,8 @@ func TestCSIVolumeChecker_SingleNodeModesAndMountGroup(t *testing.T) {
 		AccessMode: structs.CSIVolumeAccessModeSingleNodeMultiWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
 	}))
 
+	checker = NewCSIVolumeChecker(ctx) // one is for one state
+	checker.SetNamespace(structs.DefaultNamespace)
 	checker.SetVolumes("web[1]", request(""))
 	must.True(t, checker.Feasible(capable))
 	must.False(t, checker.Feasible(capable2), must.Sprint("claimed on another node"))

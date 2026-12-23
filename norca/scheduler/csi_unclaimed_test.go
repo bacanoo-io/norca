@@ -4,9 +4,13 @@
 package scheduler
 
 import (
+	"errors"
+	"sync/atomic"
 	"testing"
 
+	"github.com/hashicorp/go-memdb"
 	"github.com/shoenig/test/must"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
@@ -89,6 +93,91 @@ func TestCSIVolumeChecker_Unclaimed(t *testing.T) {
 				ok, reason := checker.isFeasible(nodes[i])
 				must.Eq(t, want, ok, must.Sprintf("node %d: %s", i, reason))
 			}
+		})
+	}
+}
+
+// countingState counts the lookups that go over all users of a volume.
+type countingState struct {
+	State
+	volumes, users atomic.Int32
+}
+
+func (s *countingState) CSIVolumeByID(ws memdb.WatchSet, namespace, id string) (*structs.CSIVolume, error) {
+	s.volumes.Add(1)
+	return s.State.CSIVolumeByID(ws, namespace, id)
+}
+
+func (s *countingState) AllocsByCSIVolume(ws memdb.WatchSet, namespace, id string) ([]*structs.Allocation, error) {
+	s.users.Add(1)
+	return s.State.AllocsByCSIVolume(ws, namespace, id)
+}
+
+// The users of a volume are counted once for the state, not for each node and allocation
+// of a plan, and not at all when the mode of the volume has no limit. The plan applier
+// checks the nodes of a plan side by side.
+func TestCheckCSIVolumes_CountsOnce(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name    string
+		mode    structs.CSIVolumeAccessMode
+		claimed bool
+		users   int32
+	}{
+		{"readers, before a claim", structs.CSIVolumeAccessModeMultiNodeReader, false, 1},
+		{"readers", structs.CSIVolumeAccessModeMultiNodeReader, true, 0},
+		{"writers", structs.CSIVolumeAccessModeMultiNodeMultiWriter, true, 0},
+		{"readers beside one writer", structs.CSIVolumeAccessModeMultiNodeSingleWriter, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ci.Parallel(t)
+			store, _ := testContext(t)
+			state := &countingState{State: store}
+			vol := structs.NewCSIVolume("data", 20)
+			vol.PluginID, vol.Namespace, vol.Schedulable = "csi", structs.DefaultNamespace, true
+			vol.RequestedCapabilities = []*structs.CSIVolumeCapability{{AccessMode: tc.mode, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}
+			withVolume := func(node *structs.Node) *structs.Allocation {
+				alloc := mock.Alloc()
+				alloc.NodeID, alloc.ClientStatus = node.ID, structs.AllocClientStatusPending
+				alloc.Job.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"data": {Name: "data", Type: structs.VolumeTypeCSI,
+					Source: "data", ReadOnly: true, AccessMode: tc.mode, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}
+				return alloc
+			}
+			plan := &structs.Plan{NodeAllocation: map[string][]*structs.Allocation{}}
+			var nodes []*structs.Node
+			for i := range uint64(4) {
+				node := mock.Node()
+				node.CSINodePlugins = map[string]*structs.CSIInfo{"csi": {PluginID: "csi", Healthy: true, NodeInfo: &structs.CSINodeInfo{MaxVolumes: 10}}}
+				must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 10+i, node))
+				nodes = append(nodes, node)
+				for range 3 {
+					alloc := withVolume(node)
+					alloc.JobID, alloc.Job.ID = "new", "new"
+					plan.Job = alloc.Job
+					plan.NodeAllocation[node.ID] = append(plan.NodeAllocation[node.ID], alloc)
+				}
+			}
+			must.NoError(t, store.UpsertCSIVolume(20, []*structs.CSIVolume{vol}))
+			other := withVolume(nodes[0])
+			must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 30, []*structs.Allocation{other}))
+			if tc.claimed {
+				must.NoError(t, store.CSIVolumeClaim(31, structs.DefaultNamespace, "data", &structs.CSIVolumeClaim{AllocationID: other.ID,
+					NodeID: other.NodeID, Mode: structs.CSIVolumeClaimRead, AccessMode: tc.mode, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}))
+			}
+
+			uses := NewCSIVolumeUses(state)
+			var g errgroup.Group
+			for _, node := range nodes {
+				g.Go(func() error {
+					if ok, reason := CheckCSIVolumes(state, uses, plan, node); !ok {
+						return errors.New(reason)
+					}
+					return nil
+				})
+			}
+			must.NoError(t, g.Wait())
+			must.Eq(t, 1, state.volumes.Load())
+			must.Eq(t, tc.users, state.users.Load())
 		})
 	}
 }

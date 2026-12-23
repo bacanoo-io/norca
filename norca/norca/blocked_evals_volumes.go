@@ -20,6 +20,7 @@ func (n *nomadFSM) unblockUnclaimedVolumes(ended []*structs.Allocation, index ui
 		return
 	}
 	var waits []blockedWait
+	volumes := make(map[structs.NamespacedID]*structs.CSIVolume) // a lookup copies all claims
 	for _, alloc := range ended {
 		if alloc.Job == nil {
 			continue
@@ -33,10 +34,15 @@ func (n *nomadFSM) unblockUnclaimedVolumes(ended []*structs.Allocation, index ui
 				continue
 			}
 			id := req.VolumeID(alloc.Name)
-			vol, err := n.state.CSIVolumeByID(nil, alloc.Namespace, id)
-			if err != nil {
-				n.logger.Error("looking up the volume of an allocation that ended failed", "volume_id", id, "alloc_id", alloc.ID, "error", err)
-				continue
+			key := structs.NewNamespacedID(id, alloc.Namespace)
+			vol, ok := volumes[key]
+			if !ok {
+				var err error
+				if vol, err = n.state.CSIVolumeByID(nil, alloc.Namespace, id); err != nil {
+					n.logger.Error("looking up the volume of an allocation that ended failed", "volume_id", id, "alloc_id", alloc.ID, "error", err)
+					continue
+				}
+				volumes[key] = vol
 			}
 			if vol != nil && !hasClaim(vol, alloc.ID) {
 				waits = append(waits, volumeWaits(alloc.Namespace, id)...)

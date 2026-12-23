@@ -56,8 +56,9 @@ func BenchmarkCheckCSIVolumes(b *testing.B) {
 					}
 				}
 				for b.Loop() {
+					uses := NewCSIVolumeUses(state)
 					for _, node := range nodes {
-						ok, reason := CheckCSIVolumes(state, plan, node)
+						ok, reason := CheckCSIVolumes(state, uses, plan, node)
 						must.True(b, ok, must.Sprint(reason))
 					}
 				}

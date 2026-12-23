@@ -7,6 +7,7 @@ package norca
 import (
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
 )
 
 const (
@@ -30,6 +31,9 @@ type evaluateRequest struct {
 	snap   *state.StateSnapshot
 	plan   *structs.Plan
 	nodeID string
+
+	// volumes are the uses of the CSI volumes in snap, shared by the nodes of the plan
+	volumes *scheduler.CSIVolumeUses
 }
 
 type evaluateResult struct {
@@ -107,7 +111,7 @@ func (p *EvaluatePool) run(stopCh chan struct{}) {
 	for {
 		select {
 		case req := <-p.req:
-			fit, reason, err := evaluateNodePlan(req.snap, req.plan, req.nodeID)
+			fit, reason, err := evaluateNodePlan(req.snap, req.volumes, req.plan, req.nodeID)
 			p.res <- evaluateResult{req.nodeID, fit, reason, err}
 
 		case <-stopCh:

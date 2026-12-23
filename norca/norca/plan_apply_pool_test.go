@@ -10,6 +10,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
 )
 
 func TestEvaluatePool(t *testing.T) {
@@ -31,7 +32,7 @@ func TestEvaluatePool(t *testing.T) {
 
 	// Push a request
 	req := pool.RequestCh()
-	req <- evaluateRequest{snap, plan, node.ID}
+	req <- evaluateRequest{snap: snap, plan: plan, nodeID: node.ID, volumes: scheduler.NewCSIVolumeUses(snap)}
 
 	// Get the response
 	res := <-pool.ResultCh()
