@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: A node group whose nodes run nothing but system jobs is lowered to its minimum, also to 0, whatever part of the nodes these jobs take. Before, their use counted as work, so the last node was always kept, and a group with a system job that takes 40 percent of each node was not lowered at all. The headroom and the reserve of a group hold as before. A `sysbatch` allocation that still runs has until the `drain_deadline` of its node to end; with the selector `empty`, which drains no node, it keeps the group as it is.
+
 * autoscaler: Blocked work of a job whose `spread` gives a datacenter 0 percent gets no node there while a node group of another datacenter can take it. Before, such a group was offered again as soon as the other datacenters had their shares.
 
 * scheduler: After a scale down beside disconnected allocations, an allocation with an index above the count stops when the disconnected ones are lost, also when they are lost one after the other and no node has room for the first. Before, it stayed, and an index below the count was missing for good.

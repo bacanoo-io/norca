@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
 // The scale down of node groups. Only the scale_down block of a group lowers
@@ -24,8 +25,9 @@ import (
 //   - no blocked work could use it, and none was given to it in this look;
 //   - it has all its nodes (none joining, none being removed) and is above min;
 //   - its allocated share, without one node of the group, is below
-//     utilization_below, and the free capacity without that node still covers
-//     the headroom and the reserve for the loss of a datacenter (reserve.go);
+//     utilization_below, or nothing but system jobs runs on its nodes; and the
+//     free capacity without that node still covers the headroom and the reserve
+//     for the loss of a datacenter (reserve.go);
 //   - delay_after_add has passed since the scale was last raised, and the
 //     group is not in its cooldown;
 //   - the operator does not veto it: the condition ScaleDownBlocked, until
@@ -148,14 +150,32 @@ func (d *demandRun) unneeded(g *demandGroup) (string, bool) {
 	case used == 0:
 		without = 0
 	}
+	reason := fmt.Sprintf("allocated %.0f%% of %.0f nodes, %.0f%% without one node (below %.0f%%)",
+		share*100, nodes, without, g.down.utilizationBelow)
 	if without >= g.down.utilizationBelow {
-		return "", false
+		if !d.isWithoutWork(g) {
+			return "", false
+		}
+		reason = fmt.Sprintf("only system jobs run on its %.0f nodes", nodes)
+		used -= share // that of the node goes with it
 	}
 	if !g.canSpare(nodes, used) {
 		return "", false
 	}
-	return fmt.Sprintf("allocated %.0f%% of %.0f nodes, %.0f%% without one node (below %.0f%%)",
-		share*100, nodes, without, g.down.utilizationBelow), true
+	return reason, true
+}
+
+// isWithoutWork reports whether nothing runs on the nodes of the group but what runs on
+// every node: system jobs, which need no node of their own. A sysbatch allocation that
+// runs is such work too, as the drain of its node waits for its end, up to the drain
+// deadline. An operator that takes empty nodes only drains none, so there it counts.
+func (d *demandRun) isWithoutWork(g *demandGroup) bool {
+	if len(g.members) == 0 || int64(len(g.members)) < g.ready {
+		return false // not all of its nodes are known
+	}
+	return !slices.ContainsFunc(g.members, func(node *structs.Node) bool {
+		return d.hasWork(node.ID) || g.down.selector == selectorEmpty && d.runsSysbatch(node.ID)
+	})
 }
 
 // canSpare reports whether the free capacity of the group still covers its headroom and

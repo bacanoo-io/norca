@@ -617,6 +617,9 @@ func TestDrain_Sysbatch(t *testing.T) {
 				&structs.DrainStrategy{StartedAt: time.Now()}, false, time.Now().Unix(), nil, nil, ""))
 			r := startDrainer(t, h, nil)
 			time.Sleep(300 * time.Millisecond) // the drainer looked at it
+			stored, err := h.State.AllocByID(nil, a.ID)
+			must.NoError(t, err)
+			must.False(t, stored.DesiredTransition.ShouldMigrate(), must.Sprint("the drain does not wait for the end"))
 			up := a.Copy()
 			up.ClientStatus = structs.AllocClientStatusComplete
 			r.l.Lock()
@@ -625,6 +628,33 @@ func TestDrain_Sysbatch(t *testing.T) {
 			test.True(t, r.until(func() bool { return r.done[node.ID] }), test.Sprint("the node still drains, and nothing runs on it"))
 		})
 	}
+}
+
+// TestDrain_SysbatchDeadline: a sysbatch allocation that does not end is stopped when the
+// deadline of the drain comes, not before.
+func TestDrain_SysbatchDeadline(t *testing.T) {
+	ci.Parallel(t)
+	h := scheduler.NewHarness(t)
+	node := mock.Node()
+	must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+	job := mock.SystemBatchJob()
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	a := mock.Alloc()
+	a.Job, a.JobID, a.NodeID, a.TaskGroup = job, job.ID, node.ID, job.TaskGroups[0].Name
+	a.ClientStatus = structs.AllocClientStatusRunning
+	must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{a}))
+	deadline := time.Now().Add(time.Second)
+	must.NoError(t, h.State.UpdateNodeDrain(structs.MsgTypeTestSetup, h.NextIndex(), node.ID,
+		&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Second}, ForceDeadline: deadline, StartedAt: time.Now()},
+		false, time.Now().Unix(), nil, nil, ""))
+	r := startDrainer(t, h, nil)
+	isStopped := func() bool {
+		stored, err := h.State.AllocByID(nil, a.ID)
+		must.NoError(t, err)
+		return stored.DesiredTransition.ShouldMigrate()
+	}
+	must.True(t, r.until(isStopped))
+	must.False(t, time.Now().Before(deadline), must.Sprint("it was stopped before the deadline"))
 }
 
 // TestDrain_LostEvaluation drains a node with an allocation that is marked already and

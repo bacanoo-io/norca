@@ -140,16 +140,23 @@ func (d *demandRun) emptyFor(node *structs.Node) (time.Duration, bool) {
 // hasWork reports whether a service or batch allocation is on the node, also one
 // that is about to stop.
 func (d *demandRun) hasWork(nodeID string) bool {
+	return d.hasAlloc(nodeID, func(alloc *structs.Allocation) bool { return !runsOnEveryNode(alloc) })
+}
+
+// runsSysbatch reports whether an allocation of a sysbatch job runs on the node.
+func (d *demandRun) runsSysbatch(nodeID string) bool {
+	return d.hasAlloc(nodeID, func(alloc *structs.Allocation) bool {
+		return alloc.Job != nil && alloc.Job.Type == structs.JobTypeSysBatch
+	})
+}
+
+// hasAlloc reports whether an allocation on the node that has not ended is one of
+// those, or the allocations cannot be read.
+func (d *demandRun) hasAlloc(nodeID string, isOne func(*structs.Allocation) bool) bool {
 	allocs, err := d.r.deps.State().AllocsByNode(nil, nodeID)
-	if err != nil {
-		return true
-	}
-	for _, alloc := range allocs {
-		if !alloc.ClientTerminalStatus() && !runsOnEveryNode(alloc) {
-			return true
-		}
-	}
-	return false
+	return err != nil || slices.ContainsFunc(allocs, func(alloc *structs.Allocation) bool {
+		return !alloc.ClientTerminalStatus() && isOne(alloc)
+	})
 }
 
 func runsOnEveryNode(alloc *structs.Allocation) bool {
