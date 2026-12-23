@@ -11785,6 +11785,21 @@ func (a *Allocation) DidWork(job *Job) bool {
 		a.ClientStatus == AllocClientStatusComplete && a.RanSuccessfully()
 }
 
+// DoneNeedsEval returns whether the batch job needs an evaluation because update, which the
+// client sends for this allocation, tells that its work is done (Norca). The end of a run
+// needs none by itself. But the servers may have placed another allocation for one that they
+// had stopped or taken for lost, and one with an index above the count may have had the
+// place of a lower index that waits.
+func (a *Allocation) DoneNeedsEval(update *Allocation, job *Job) bool {
+	ended := *a
+	ended.ClientStatus, ended.TaskStates = update.ClientStatus, update.TaskStates
+	if a.DidWork(job) || !ended.DidWork(job) {
+		return false
+	}
+	group := job.LookupTaskGroup(a.TaskGroup)
+	return group != nil && (a.ServerTerminalStatus() || int(a.Index()) >= group.Count)
+}
+
 // SettleBatch sorts out the work that is done in a group of the batch job (Norca). allocs
 // holds the allocations of the group. The work of a name is done when an allocation with the
 // name did it, whatever happened to that allocation before the servers knew: also when it

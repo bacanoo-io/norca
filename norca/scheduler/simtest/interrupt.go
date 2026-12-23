@@ -196,5 +196,8 @@ func (s *Sim) clientEvals(c *check.Cluster, a, up *structs.Allocation) []*struct
 		a.RescheduleEligible(tg.ReschedulePolicy, time.Now()) {
 		return []*structs.Evaluation{s.NewEval(job, structs.EvalTriggerRetryFailedAlloc)}
 	}
+	if a.DoneNeedsEval(up, job) {
+		return []*structs.Evaluation{s.NewEval(job, structs.EvalTriggerAllocStop)}
+	}
 	return nil
 }

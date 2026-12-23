@@ -1740,6 +1740,12 @@ func (n *Node) UpdateAlloc(args *structs.AllocUpdateRequest, reply *structs.Gene
 			evalTriggerBy = structs.EvalTriggerDeploymentWatcher
 		}
 
+		// Norca: what was placed for the allocation is not needed any more, or a lower
+		// index that waited can have the place.
+		if evalTriggerBy == "" && alloc.DoneNeedsEval(allocToUpdate, job) {
+			evalTriggerBy = structs.EvalTriggerAllocStop
+		}
+
 		// If we weren't able to determine one of our expected eval triggers,
 		// continue and don't create an eval.
 		if evalTriggerBy == "" {

@@ -79,3 +79,27 @@ func TestSettleBatch(t *testing.T) {
 		})
 	}
 }
+
+func TestAllocation_DoneNeedsEval(t *testing.T) {
+	ci.Parallel(t)
+	const running, complete = AllocClientStatusRunning, AllocClientStatusComplete
+	update := func(killed bool) *Allocation {
+		return &Allocation{ClientStatus: complete, TaskStates: settleAlloc("", 0, 0, "", complete, killed).TaskStates}
+	}
+	runs, above := settleAlloc("a", 1, 1, AllocDesiredStatusRun, running, false), settleAlloc("a", 2, 1, AllocDesiredStatusRun, running, false)
+	stopped := settleAlloc("a", 0, 1, AllocDesiredStatusStop, running, false)
+	next, service, other := stopped.Job.Copy(), stopped.Job.Copy(), stopped.Job.Copy()
+	next.Version, service.Type, other.TaskGroups[0].Name = 2, JobTypeService, "other"
+
+	must.True(t, stopped.DoneNeedsEval(update(false), stopped.Job))
+	must.True(t, above.DoneNeedsEval(update(false), above.Job))
+	must.False(t, runs.DoneNeedsEval(update(false), runs.Job))
+	must.False(t, stopped.DoneNeedsEval(update(true), stopped.Job))
+	must.False(t, above.DoneNeedsEval(update(true), above.Job))
+	must.False(t, settleAlloc("a", 0, 1, AllocDesiredStatusStop, complete, false).DoneNeedsEval(update(false), stopped.Job))
+	for _, job := range []*Job{nil, next, service, other} {
+		must.False(t, stopped.DoneNeedsEval(update(false), job))
+	}
+	must.Eq(t, running, stopped.ClientStatus)
+	must.Eq(t, TaskStateRunning, stopped.TaskStates["web"].State)
+}
