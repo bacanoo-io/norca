@@ -11776,6 +11776,27 @@ func (a *Allocation) RanSuccessfully() bool {
 	return ended
 }
 
+// KeepsPlace returns whether the allocation, which no other one replaced, counts for the
+// desired count of its group, or is out of the count, so that another one is placed for it
+// (Norca). When it returns neither, the state of the client and the reschedule block
+// decide. The scheduler and the quota ceiling of the autoscaler share the rule.
+//
+// Of a batch job, an allocation that did its work keeps its place, also when it was
+// stopped or preempted afterwards. One that was stopped or preempted before is out. One
+// that failed may be rescheduled, and any other one keeps its place.
+//
+// Of a service job, an allocation that is stopped, preempted, complete or lost is out.
+func (a *Allocation) KeepsPlace(batch bool) (keeps, out bool) {
+	if a.ServerTerminalStatus() {
+		done := batch && a.RanSuccessfully()
+		return done, !done
+	}
+	if batch {
+		return a.ClientStatus != AllocClientStatusFailed, false
+	}
+	return false, a.ClientStatus == AllocClientStatusComplete || a.ClientStatus == AllocClientStatusLost
+}
+
 // ShouldMigrate returns if the allocation needs data migration
 func (a *Allocation) ShouldMigrate() bool {
 	if a.PreviousAllocation == "" {

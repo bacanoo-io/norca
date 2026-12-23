@@ -257,23 +257,15 @@ func (t *targetState) keepsPlace(alloc *structs.Allocation, byID map[string]*str
 	if alloc.IsReplaced(byID[alloc.NextAllocation]) {
 		return isBatch && finishedAway(alloc) && !replacementHasPlace(alloc, byID)
 	}
-	switch alloc.DesiredStatus {
-	case structs.AllocDesiredStatusStop:
-		return isBatch && alloc.RanSuccessfully()
-	case structs.AllocDesiredStatusEvict:
+	if keeps, out := alloc.KeepsPlace(isBatch); keeps || out {
+		return keeps
+	}
+	// it failed: the reschedule block decides
+	if alloc.DesiredTransition.ShouldForceReschedule() || alloc.ReschedulePolicy() == nil {
 		return false
 	}
-	switch alloc.ClientStatus {
-	case structs.AllocClientStatusComplete:
-		return isBatch
-	case structs.AllocClientStatusFailed:
-		if alloc.DesiredTransition.ShouldForceReschedule() || alloc.ReschedulePolicy() == nil {
-			return false
-		}
-		_, again := alloc.NextRescheduleTime()
-		return !again
-	}
-	return false
+	_, again := alloc.NextRescheduleTime()
+	return !again
 }
 
 // finishedAway reports whether the allocation did its work while its client was

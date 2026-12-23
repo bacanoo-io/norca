@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: An allocation of a batch job that finished and was preempted before the servers knew counts for the group when a quota limits a scale up. Before, the count was capped lower than the quota allows, by one for each such allocation.
+
 * client: A task that was being killed when the client restarted is reported as killed, also when it exits with code 0, and is not started again. Before, a batch allocation that was stopped during a restart of the client counted as finished, and its work was lost.
 
 * autoscaler: Nodes for blocked work are added where the scheduler wants it also when a `spread` has a target of 0 percent. With no other target than that one, no datacenter was wanted. And a datacenter with 0 percent still got nodes when the job has another `spread`.

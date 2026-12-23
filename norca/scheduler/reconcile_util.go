@@ -687,52 +687,10 @@ func (a allocSet) filterByRescheduleable(all allocSet, isBatch, isDisconnecting 
 	return untainted, rescheduleNow, rescheduleLater
 }
 
-// shouldFilter returns whether the alloc should be ignored or considered untainted.
-//
-// Ignored allocs are filtered out.
-// Untainted allocs count against the desired total.
-// Filtering logic for batch jobs:
-// If complete, and ran successfully - untainted
-// If desired state is stop or evict - ignore
-//
-// Filtering logic for service jobs:
-// If desired state is stop/evict - ignore
-// If client status is complete/lost - ignore
+// shouldFilter returns whether the alloc should be ignored or considered untainted
+// (structs.Allocation.KeepsPlace).
 func shouldFilter(alloc *structs.Allocation, isBatch bool) (untainted, ignore bool) {
-	// Allocs from batch jobs should be filtered when the desired status
-	// is terminal and the client did not finish or when the client
-	// status is failed so that they will be replaced. If they are
-	// complete but not failed, they shouldn't be replaced.
-	if isBatch {
-		switch alloc.DesiredStatus {
-		case structs.AllocDesiredStatusStop, structs.AllocDesiredStatusEvict:
-			if alloc.RanSuccessfully() {
-				return true, false
-			}
-
-			return false, true
-		}
-
-		switch alloc.ClientStatus {
-		case structs.AllocClientStatusFailed:
-			return false, false
-		}
-
-		return true, false
-	}
-
-	// Handle service jobs
-	switch alloc.DesiredStatus {
-	case structs.AllocDesiredStatusStop, structs.AllocDesiredStatusEvict:
-		return false, true
-	}
-
-	switch alloc.ClientStatus {
-	case structs.AllocClientStatusComplete, structs.AllocClientStatusLost:
-		return false, true
-	}
-
-	return false, false
+	return alloc.KeepsPlace(isBatch)
 }
 
 // failedAfterHealthy returns whether the allocation failed after its deployment had
