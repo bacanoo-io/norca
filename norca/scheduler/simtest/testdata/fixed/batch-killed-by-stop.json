@@ -1,0 +1,99 @@
+{
+  "Seed": 933160413027,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "",
+        "Pool": "extra",
+        "CPU": 2,
+        "Cores": 2,
+        "MemoryMB": 4096,
+        "DiskMB": 1182
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node5",
+        "DC": "dc2",
+        "Pool": "extra",
+        "Class": "large",
+        "Attr": {
+          "cpu.arch": "amd64",
+          "zone.level": "5"
+        },
+        "Meta": {
+          "rack": "r1"
+        },
+        "CPU": 4000,
+        "Cores": 4,
+        "MemoryMB": 8192,
+        "DiskMB": 10000,
+        "MinDynamicPort": 21000,
+        "MaxDynamicPort": 21004
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job2",
+        "Type": "batch",
+        "Priority": 50,
+        "App": "app2",
+        "Pool": "extra",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 8,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 0,
+                "Cores": 2,
+                "MemoryMB": 64
+              }
+            ],
+            "DiskMB": 800,
+            "StaticPorts": [
+              8000
+            ],
+            "DynamicPorts": 2,
+            "Constraints": [
+              {
+                "Op": "distinct_hosts",
+                "R": "true"
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${meta.rack}",
+                "Weight": 100
+              }
+            ],
+            "Colocate": [
+              {
+                "App": "app3",
+                "Weight": 100
+              }
+            ]
+          }
+        ]
+      },
+      "Workers": 2
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job2",
+      "Group": "g1"
+    },
+    {
+      "Kind": "job-scale",
+      "Name": "job2",
+      "Group": "g1",
+      "Count": 4
+    }
+  ]
+}

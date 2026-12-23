@@ -97,13 +97,17 @@ func endedAt(a *structs.Allocation) time.Time {
 	return at
 }
 
-// succeeded returns whether the allocation of a batch job ran to its end.
+// succeeded returns whether the allocation of a batch job ran to its end: all its tasks
+// ended with exit code 0, and its client did not kill them.
 func succeeded(a *structs.Allocation) bool {
 	if a.Job.Type != "batch" || a.ClientStatus != "complete" || len(a.TaskStates) == 0 {
 		return false
 	}
 	for _, s := range a.TaskStates {
-		if s.Failed {
+		if s.Failed || len(s.Events) == 0 {
+			return false
+		}
+		if last := s.Events[len(s.Events)-1]; last.Type != structs.TaskTerminated || last.ExitCode != 0 {
 			return false
 		}
 	}

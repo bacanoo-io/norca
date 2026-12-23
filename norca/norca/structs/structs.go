@@ -9200,6 +9200,24 @@ func (ts *TaskState) Successful() bool {
 	return ts.State == TaskStateDead && !ts.Failed
 }
 
+// EndedByItself returns whether the last run of the task ended with exit code 0 before
+// its client killed it (Norca). A killed task is dead and has not failed either, and may
+// answer the signal with exit code 0: the event Killed after its exit tells it.
+func (ts *TaskState) EndedByItself() bool {
+	if ts == nil || !ts.Successful() {
+		return false
+	}
+	for i := len(ts.Events) - 1; i >= 0; i-- {
+		switch event := ts.Events[i]; event.Type {
+		case TaskKilled:
+			return false
+		case TaskTerminated:
+			return event.ExitCode == 0 && event.Signal == 0
+		}
+	}
+	return false
+}
+
 func (ts *TaskState) Equal(o *TaskState) bool {
 	if ts.State != o.State {
 		return false
@@ -11684,6 +11702,9 @@ func (a *Allocation) AppendState(field AllocStateField, value string) {
 // with exit code 0 on all task groups. This doesn't really have meaning on a
 // non-batch allocation because a service and system allocation should not
 // finish.
+// (Norca) An allocation that the servers stopped before its work was done has not. The
+// main tasks decide, or the leader alone when there is one: the client kills the other
+// tasks when these have ended.
 func (a *Allocation) RanSuccessfully() bool {
 	// Handle the case the client hasn't started the allocation.
 	if len(a.TaskStates) == 0 {
@@ -11695,8 +11716,27 @@ func (a *Allocation) RanSuccessfully() bool {
 	for _, state := range a.TaskStates {
 		allSuccess = allSuccess && state.Successful()
 	}
+	if !allSuccess {
+		return false
+	}
 
-	return allSuccess
+	var group *TaskGroup
+	if a.Job != nil {
+		group = a.Job.LookupTaskGroup(a.TaskGroup)
+	}
+	if group == nil {
+		return false
+	}
+	ended := true
+	for _, task := range group.Tasks {
+		if task.Leader {
+			return a.TaskStates[task.Name].EndedByItself()
+		}
+		if task.IsMain() {
+			ended = ended && a.TaskStates[task.Name].EndedByItself()
+		}
+	}
+	return ended
 }
 
 // ShouldMigrate returns if the allocation needs data migration

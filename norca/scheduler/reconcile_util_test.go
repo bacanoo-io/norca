@@ -835,6 +835,7 @@ func TestReconcile_shouldFilter(t *testing.T) {
 		description   string
 		batch         bool
 		failed        bool
+		killed        bool // by its client, before the end
 		desiredStatus string
 		clientStatus  string
 
@@ -869,12 +870,30 @@ func TestReconcile_shouldFilter(t *testing.T) {
 			ignore:        true,
 		},
 		{
+			description:   "batch stopped killed",
+			batch:         true,
+			killed:        true,
+			desiredStatus: structs.AllocDesiredStatusStop,
+			clientStatus:  structs.AllocClientStatusComplete,
+			untainted:     false,
+			ignore:        true,
+		},
+		{
 			description:   "batch evicted",
 			batch:         true,
+			killed:        true,
 			desiredStatus: structs.AllocDesiredStatusEvict,
 			clientStatus:  structs.AllocClientStatusComplete,
 			untainted:     false,
 			ignore:        true,
+		},
+		{
+			description:   "batch evicted success",
+			batch:         true,
+			desiredStatus: structs.AllocDesiredStatusEvict,
+			clientStatus:  structs.AllocClientStatusComplete,
+			untainted:     true,
+			ignore:        false,
 		},
 		{
 			description:   "batch failed",
@@ -924,9 +943,14 @@ func TestReconcile_shouldFilter(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.description, func(t *testing.T) {
+			state := taskEnded(0, tc.killed)
+			state.Failed = tc.failed
+			job := mock.BatchJob()
 			alloc := &structs.Allocation{
+				Job:           job,
+				TaskGroup:     "web",
 				DesiredStatus: tc.desiredStatus,
-				TaskStates:    map[string]*structs.TaskState{"task": {State: structs.TaskStateDead, Failed: tc.failed}},
+				TaskStates:    map[string]*structs.TaskState{"web": state},
 				ClientStatus:  tc.clientStatus,
 			}
 

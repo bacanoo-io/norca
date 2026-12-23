@@ -685,7 +685,7 @@ func TestReconciler_Review_BatchFinishedWhileAway(t *testing.T) {
 	now := time.Now()
 	finished := func(a *structs.Allocation) {
 		a.ClientStatus = structs.AllocClientStatusComplete
-		a.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, StartedAt: now.Add(-time.Hour), FinishedAt: now}}
+		a.TaskStates = map[string]*structs.TaskState{"web": taskFinished()}
 	}
 	for _, c := range []struct {
 		name         string

@@ -2193,10 +2193,7 @@ func TestSystemSched_NodeDisconnected(t *testing.T) {
 	}
 
 	successTaskState := map[string]*structs.TaskState{
-		systemJob.TaskGroups[0].Tasks[0].Name: {
-			State:  structs.TaskStateDead,
-			Failed: false,
-		},
+		sysBatchJob.TaskGroups[0].Tasks[0].Name: taskFinished(),
 	}
 
 	type testCase struct {

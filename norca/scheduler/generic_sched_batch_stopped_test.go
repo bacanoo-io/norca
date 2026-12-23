@@ -1,0 +1,367 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package scheduler
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// The states that a client reports of a task. One that it kills gets the event Killed
+// after its exit, whatever the exit code is.
+
+func taskEnded(exit int, killed bool) *structs.TaskState {
+	now := time.Now()
+	s := &structs.TaskState{State: structs.TaskStateDead, StartedAt: now.Add(-time.Minute), FinishedAt: now,
+		Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskReceived), structs.NewTaskEvent(structs.TaskStarted)}}
+	if killed {
+		s.Events = append(s.Events, structs.NewTaskEvent(structs.TaskKilling))
+	}
+	s.Events = append(s.Events, structs.NewTaskEvent(structs.TaskTerminated).SetExitCode(exit))
+	if killed {
+		s.Events = append(s.Events, structs.NewTaskEvent(structs.TaskKilled))
+	}
+	return s
+}
+
+func taskFinished() *structs.TaskState { return taskEnded(0, false) }
+
+func taskKilled() *structs.TaskState { return taskEnded(143, true) }
+
+// withLifecycle adds tasks that end around the main task.
+func withLifecycle(tg *structs.TaskGroup) {
+	for name, l := range map[string]*structs.TaskLifecycleConfig{
+		"prestart": {Hook: structs.TaskLifecycleHookPrestart},
+		"sidecar":  {Hook: structs.TaskLifecycleHookPrestart, Sidecar: true},
+		"poststop": {Hook: structs.TaskLifecycleHookPoststop},
+	} {
+		task := tg.Tasks[0].Copy()
+		task.Name, task.Lifecycle = name, l
+		task.Resources = &structs.Resources{CPU: 10, MemoryMB: 10}
+		tg.Tasks = append(tg.Tasks, task)
+	}
+}
+
+// taskStates returns the states of all tasks of the allocation when its main task has the
+// given one. The client kills a sidecar also when the main task has finished.
+func taskStates(a *structs.Allocation, main *structs.TaskState) map[string]*structs.TaskState {
+	states := map[string]*structs.TaskState{"web": main.Copy()}
+	if len(a.Job.TaskGroups[0].Tasks) > 1 {
+		states["prestart"], states["sidecar"], states["poststop"] = taskFinished(), taskEnded(0, true), taskFinished()
+	}
+	return states
+}
+
+// batchStop is a batch job of 2 allocations on nodes that have room for one each.
+type batchStop struct {
+	t     *testing.T
+	h     *Harness
+	job   *structs.Job
+	nodes map[string]*structs.Node
+}
+
+func newBatchStop(t *testing.T, change ...func(*structs.TaskGroup)) *batchStop {
+	b := &batchStop{t: t, h: NewHarness(t), nodes: map[string]*structs.Node{}}
+	b.h.OptimizePlan(true)
+	b.addNode()
+	b.addNode()
+	b.job = mock.BatchJob()
+	b.job.Priority = 20
+	tg := b.job.TaskGroups[0]
+	tg.Count, tg.Networks = 2, nil
+	tg.Tasks[0].Resources = &structs.Resources{CPU: 2500, MemoryMB: 256}
+	for _, c := range change {
+		c(tg)
+	}
+	must.NoError(t, b.h.State.UpsertJob(structs.MsgTypeTestSetup, b.h.NextIndex(), nil, b.job))
+	b.eval()
+	for _, a := range b.live() {
+		b.report(a, structs.AllocClientStatusRunning, map[string]*structs.TaskState{"web": {State: structs.TaskStateRunning, StartedAt: time.Now()}})
+	}
+	b.runs(0, 1)
+	return b
+}
+
+func (b *batchStop) addNode() {
+	b.t.Helper()
+	n := mock.Node()
+	must.NoError(b.t, b.h.State.UpsertNode(structs.MsgTypeTestSetup, b.h.NextIndex(), n))
+	b.nodes[n.ID] = n
+}
+
+func (b *batchStop) eval() { b.t.Helper(); b.evalOf(b.job, NewBatchScheduler) }
+
+func (b *batchStop) evalOf(job *structs.Job, factory Factory) {
+	b.t.Helper()
+	eval := &structs.Evaluation{Namespace: job.Namespace, ID: uuid.Generate(), Priority: job.Priority, Type: job.Type,
+		TriggeredBy: structs.EvalTriggerNodeUpdate, JobID: job.ID, Status: structs.EvalStatusPending}
+	must.NoError(b.t, b.h.State.UpsertEvals(structs.MsgTypeTestSetup, b.h.NextIndex(), []*structs.Evaluation{eval}))
+	must.NoError(b.t, b.h.Process(factory, eval))
+}
+
+func (b *batchStop) live() (live []*structs.Allocation) {
+	b.t.Helper()
+	allocs, err := b.h.State.AllocsByJob(nil, b.job.Namespace, b.job.ID, true)
+	must.NoError(b.t, err)
+	for _, a := range allocs {
+		if !a.TerminalStatus() {
+			live = append(live, a)
+		}
+	}
+	return live
+}
+
+func (b *batchStop) runs(want ...int) {
+	b.t.Helper()
+	must.Eq(b.t, append([]int{}, want...), rvRunning(b.live()))
+}
+
+func (b *batchStop) at(index int) *structs.Allocation {
+	b.t.Helper()
+	for _, a := range b.live() {
+		if int(a.Index()) == index {
+			return a
+		}
+	}
+	b.t.Fatalf("web[%d] does not run", index)
+	return nil
+}
+
+func (b *batchStop) report(a *structs.Allocation, status string, states map[string]*structs.TaskState) {
+	b.t.Helper()
+	stored, err := b.h.State.AllocByID(nil, a.ID)
+	must.NoError(b.t, err)
+	up := stored.Copy()
+	up.ClientStatus, up.TaskStates, up.ModifyTime = status, states, time.Now().UnixNano()
+	must.NoError(b.t, b.h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, b.h.NextIndex(), []*structs.Allocation{up}))
+}
+
+func (b *batchStop) scale(count int) {
+	b.t.Helper()
+	_, err := b.h.State.ScaleJob(structs.MsgTypeTestSetup, b.h.NextIndex(), b.job.Namespace, b.job.ID, "web", count, time.Now().UnixNano())
+	must.NoError(b.t, err)
+	b.eval()
+}
+
+func (b *batchStop) migrate(a *structs.Allocation) {
+	b.t.Helper()
+	must.NoError(b.t, b.h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, b.h.NextIndex(),
+		map[string]*structs.DesiredTransition{a.ID: {Migrate: pointer.Of(true)}}, nil))
+}
+
+func (b *batchStop) nodeStatus(id, status string) {
+	b.t.Helper()
+	must.NoError(b.t, b.h.State.UpdateNodeStatus(structs.MsgTypeTestSetup, b.h.NextIndex(), id, status, time.Now().UnixNano(), nil))
+}
+
+// batchStops are the ways in which the servers stop web[1] when no other node has room.
+// The function that each returns makes room again.
+var batchStops = map[string]func(b *batchStop, a *structs.Allocation) (room func()){
+	"node drain": func(b *batchStop, a *structs.Allocation) func() {
+		must.NoError(b.t, b.h.State.UpdateNodeDrain(structs.MsgTypeTestSetup, b.h.NextIndex(), a.NodeID,
+			&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}, false, time.Now().UnixNano(), nil, nil, ""))
+		b.migrate(a)
+		b.eval()
+		return b.addNode
+	},
+	"alloc stop": func(b *batchStop, a *structs.Allocation) func() {
+		must.NoError(b.t, b.h.State.UpdateNodeEligibility(structs.MsgTypeTestSetup, b.h.NextIndex(), a.NodeID,
+			structs.NodeSchedulingIneligible, time.Now().UnixNano(), nil, false))
+		b.migrate(a)
+		b.eval()
+		return b.addNode
+	},
+	"node down and back": func(b *batchStop, a *structs.Allocation) func() {
+		b.nodeStatus(a.NodeID, structs.NodeStatusDown)
+		b.eval()
+		return func() { b.nodeStatus(a.NodeID, structs.NodeStatusReady) }
+	},
+	"preemption": func(b *batchStop, a *structs.Allocation) func() {
+		must.NoError(b.t, b.h.State.SchedulerSetConfig(b.h.NextIndex(), &structs.SchedulerConfiguration{
+			PreemptionConfig: structs.PreemptionConfig{ServiceSchedulerEnabled: true}}))
+		other := mock.Job()
+		other.Priority = 90
+		other.Constraints = append(other.Constraints, &structs.Constraint{LTarget: "${node.unique.id}", RTarget: a.NodeID, Operand: "="})
+		tg := other.TaskGroups[0]
+		tg.Count, tg.Networks, tg.Update = 1, nil, nil
+		tg.Tasks[0].Resources, tg.Tasks[0].Services = &structs.Resources{CPU: 2500, MemoryMB: 256}, nil
+		must.NoError(b.t, b.h.State.UpsertJob(structs.MsgTypeTestSetup, b.h.NextIndex(), nil, other))
+		b.evalOf(other, NewServiceScheduler)
+		b.eval()
+		return b.addNode
+	},
+	"scale down and up": func(b *batchStop, _ *structs.Allocation) func() {
+		b.scale(1)
+		return func() { b.addNode(); b.scale(2) }
+	},
+}
+
+// The servers stop web[1] of a batch job and no node has room for its replacement. When it
+// had not done its work, it runs again as soon as there is room, whether its client says
+// before or after that how it ended. When it had, it does not.
+func TestBatchSched_StoppedRunsAgain(t *testing.T) {
+	ci.Parallel(t)
+	ends := map[string]struct {
+		status string
+		state  *structs.TaskState
+		done   bool
+	}{
+		"killed":                     {status: structs.AllocClientStatusComplete, state: taskKilled()},
+		"exit code 0 on the signal":  {status: structs.AllocClientStatusComplete, state: taskEnded(0, true)},
+		"never started":              {status: structs.AllocClientStatusComplete, state: &structs.TaskState{State: structs.TaskStateDead, FinishedAt: time.Now()}},
+		"finished before the signal": {status: structs.AllocClientStatusComplete, state: taskFinished(), done: true},
+	}
+	groups := map[string]func(*structs.TaskGroup){
+		"one task":              func(*structs.TaskGroup) {},
+		"lifecycle tasks":       withLifecycle,
+		"max_client_disconnect": rvMaxDisconnect(time.Hour),
+	}
+	type run struct {
+		group, way, end string
+		late            bool
+	}
+	var runs []run
+	for group := range groups {
+		for way := range batchStops {
+			for end := range ends {
+				runs = append(runs, run{group, way, end, false}, run{group, way, end, true})
+			}
+		}
+	}
+	for _, r := range runs {
+		t.Run(fmt.Sprintf("%s, %s, %s, reported late %v", r.group, r.way, r.end, r.late), func(t *testing.T) {
+			ci.Parallel(t)
+			tc, late := ends[r.end], r.late
+			b := newBatchStop(t, groups[r.group])
+			web0, web1 := b.at(0), b.at(1)
+			room := batchStops[r.way](b, web1)
+			b.runs(0)
+			report := func() {
+				b.report(web1, tc.status, taskStates(web1, tc.state))
+				b.eval()
+			}
+			if !late {
+				report()
+				b.runs(0)
+			}
+			room()
+			b.eval()
+			if late {
+				b.runs(0, 1)
+				report()
+			}
+			if tc.done {
+				b.runs(0)
+			} else {
+				b.runs(0, 1)
+			}
+			must.Eq(t, web0.ID, b.at(0).ID, must.Sprint("web[0] goes on"))
+
+			// The rest is finished: nothing starts again
+			for _, a := range b.live() {
+				b.report(a, structs.AllocClientStatusComplete, taskStates(a, taskFinished()))
+			}
+			b.addNode()
+			b.eval()
+			b.eval()
+			b.runs()
+		})
+	}
+}
+
+// web[1] is drained and replaced at once, but it had finished its work before the stop
+// reached it. The replacement has its place and does the work once more; nothing else is
+// stopped or left out for it, and the work of web[1] counts once.
+func TestBatchSched_StoppedAfterItsEnd(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name         string
+		web0         string // what its client reports together with the end of web[1]
+		replacement  bool   // finishes too
+		runs         []int
+		keepsRunning bool // web[0]
+	}{
+		{name: "web[0] runs", runs: []int{0, 1}, keepsRunning: true},
+		{name: "web[0] fails", web0: structs.AllocClientStatusFailed, runs: []int{0, 1}},
+		{name: "both finished, web[0] runs", replacement: true, runs: []int{0}, keepsRunning: true},
+		{name: "both finished, web[0] fails", web0: structs.AllocClientStatusFailed, replacement: true, runs: []int{0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ci.Parallel(t)
+			b := newBatchStop(t, func(tg *structs.TaskGroup) {
+				tg.ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 5, Interval: time.Hour, DelayFunction: "constant"}
+			})
+			b.addNode()
+			web0, web1 := b.at(0), b.at(1)
+			batchStops["node drain"](b, web1)
+			b.runs(0, 1)
+			replacement := b.at(1)
+			b.report(web1, structs.AllocClientStatusComplete, taskStates(web1, taskFinished()))
+			if tc.replacement {
+				b.report(replacement, structs.AllocClientStatusComplete, taskStates(replacement, taskFinished()))
+			}
+			if tc.web0 != "" {
+				failed := taskEnded(1, false)
+				failed.Failed = true
+				b.report(web0, tc.web0, taskStates(web0, failed))
+			}
+			b.addNode()
+			b.eval()
+			b.eval()
+			b.runs(tc.runs...)
+			must.Eq(t, tc.keepsRunning, b.at(0).ID == web0.ID)
+		})
+	}
+}
+
+// A sysbatch job runs until it ends, is stopped or is preempted: what the servers
+// stopped on a node is not started there again. A new node gets its allocation.
+func TestSysBatch_StoppedStaysStopped(t *testing.T) {
+	ci.Parallel(t)
+	for _, way := range []string{"node drain", "alloc stop", "node down and back"} {
+		t.Run(way, func(t *testing.T) {
+			ci.Parallel(t)
+			b := &batchStop{t: t, h: NewHarness(t), job: mock.SystemBatchJob(), nodes: map[string]*structs.Node{}}
+			b.addNode()
+			must.NoError(t, b.h.State.UpsertJob(structs.MsgTypeTestSetup, b.h.NextIndex(), nil, b.job))
+			run := func() []*structs.Allocation { b.evalOf(b.job, NewSysBatchScheduler); return b.live() }
+			must.Len(t, 1, run())
+			a := b.live()[0]
+			b.report(a, structs.AllocClientStatusRunning, map[string]*structs.TaskState{"ping-example": {State: structs.TaskStateRunning}})
+			back := func() {}
+			switch way {
+			case "node down and back":
+				b.nodeStatus(a.NodeID, structs.NodeStatusDown)
+				back = func() { b.nodeStatus(a.NodeID, structs.NodeStatusReady) }
+			case "node drain":
+				must.NoError(t, b.h.State.UpdateNodeDrain(structs.MsgTypeTestSetup, b.h.NextIndex(), a.NodeID,
+					&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}, false, time.Now().UnixNano(), nil, nil, ""))
+				back = func() {
+					must.NoError(t, b.h.State.UpdateNodeDrain(structs.MsgTypeTestSetup, b.h.NextIndex(), a.NodeID, nil, true, time.Now().UnixNano(), nil, nil, ""))
+				}
+				b.migrate(a)
+			default:
+				b.migrate(a)
+			}
+			must.Len(t, 0, run())
+			b.report(a, structs.AllocClientStatusComplete, map[string]*structs.TaskState{"ping-example": taskKilled()})
+			must.Len(t, 0, run())
+			back()
+			must.Len(t, 0, run())
+			b.addNode()
+			live := run()
+			must.Len(t, 1, live)
+			must.NotEq(t, a.NodeID, live[0].NodeID)
+		})
+	}
+}

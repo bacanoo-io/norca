@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package structs
+
+import (
+	"testing"
+
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+)
+
+// The work of an allocation is done when its main tasks, or its leader, ended with exit
+// code 0 before the client killed them. How the client ends the other tasks makes no
+// difference, but none may have failed.
+func TestAllocation_RanSuccessfully(t *testing.T) {
+	ci.Parallel(t)
+	state := func(events ...*TaskEvent) *TaskState {
+		return &TaskState{State: TaskStateDead, Events: events}
+	}
+	started, killing, killed := NewTaskEvent(TaskStarted), NewTaskEvent(TaskKilling), NewTaskEvent(TaskKilled)
+	exit := func(code int) *TaskEvent { return NewTaskEvent(TaskTerminated).SetExitCode(code) }
+	finished := state(started, exit(0))
+	stopped := state(started, killing, exit(143), killed)
+	failed := state(started, exit(1))
+	failed.Failed = true
+	running := &TaskState{State: TaskStateRunning, Events: []*TaskEvent{started}}
+
+	group := func(leader bool) *TaskGroup {
+		return &TaskGroup{Name: "web", Tasks: []*Task{
+			{Name: "prestart", Lifecycle: &TaskLifecycleConfig{Hook: TaskLifecycleHookPrestart}},
+			{Name: "sidecar", Lifecycle: &TaskLifecycleConfig{Hook: TaskLifecycleHookPoststart, Sidecar: true}},
+			{Name: "main", Leader: leader},
+			{Name: "second"},
+			{Name: "poststop", Lifecycle: &TaskLifecycleConfig{Hook: TaskLifecycleHookPoststop}},
+		}}
+	}
+	for _, tc := range []struct {
+		name   string
+		leader bool
+		change map[string]*TaskState // of an allocation whose tasks all finished
+		want   bool
+	}{
+		{name: "all finished", want: true},
+		{name: "sidecar killed after the main tasks", change: map[string]*TaskState{"sidecar": stopped}, want: true},
+		{name: "one main task killed", change: map[string]*TaskState{"second": stopped}},
+		{name: "exit code 0 on the signal", change: map[string]*TaskState{"main": state(started, killing, exit(0), killed)}},
+		{name: "killed after its end", change: map[string]*TaskState{"main": state(started, exit(0), killing)}, want: true},
+		{name: "ended in the shutdown delay", change: map[string]*TaskState{"main": state(started, killing, NewTaskEvent(TaskWaitingShuttingDownDelay), exit(0))}, want: true},
+		{name: "exit code 143 without the event", change: map[string]*TaskState{"main": state(started, exit(143))}},
+		{name: "ended by a signal", change: map[string]*TaskState{"main": state(started, NewTaskEvent(TaskTerminated).SetSignal(9))}},
+		{name: "never started", change: map[string]*TaskState{"main": state(killing)}},
+		{name: "finished after a restart", change: map[string]*TaskState{"main": state(started, exit(1), NewTaskEvent(TaskRestarting), started, exit(0))}, want: true},
+		{name: "killed after a restart", change: map[string]*TaskState{"main": state(started, exit(1), NewTaskEvent(TaskRestarting), started, killing, exit(1), killed)}},
+		{name: "killed while it waited for a restart", change: map[string]*TaskState{"main": state(started, exit(1), NewTaskEvent(TaskRestarting), killing)}},
+		{name: "still running", change: map[string]*TaskState{"main": running}},
+		{name: "poststop failed", change: map[string]*TaskState{"poststop": failed}},
+		{name: "poststop still running", change: map[string]*TaskState{"poststop": running}},
+		{name: "main task without a state", change: map[string]*TaskState{"main": nil}},
+		{name: "leader finished", leader: true, change: map[string]*TaskState{"second": stopped}, want: true},
+		{name: "leader killed", leader: true, change: map[string]*TaskState{"main": stopped}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &Allocation{TaskGroup: "web", Job: &Job{TaskGroups: []*TaskGroup{group(tc.leader)}}, TaskStates: map[string]*TaskState{}}
+			for _, task := range a.Job.TaskGroups[0].Tasks {
+				a.TaskStates[task.Name] = finished
+			}
+			for name, s := range tc.change {
+				if s == nil {
+					delete(a.TaskStates, name)
+					continue
+				}
+				a.TaskStates[name] = s
+			}
+			must.Eq(t, tc.want, a.RanSuccessfully())
+			a.TaskStates = nil
+			must.False(t, a.RanSuccessfully())
+		})
+	}
+}

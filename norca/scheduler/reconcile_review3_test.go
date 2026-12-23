@@ -19,13 +19,13 @@ import (
 // rvDone makes an allocation one that did its work.
 func rvDone(a *structs.Allocation) {
 	a.ClientStatus = structs.AllocClientStatusComplete
-	a.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, FinishedAt: time.Now()}}
+	a.TaskStates = map[string]*structs.TaskState{"web": taskFinished()}
 }
 
-// rvScaledDown makes an allocation one that ran and was stopped by a lower count. The
-// client reports its tasks like those of one that did its work.
+// rvScaledDown makes an allocation one that ran and was stopped by a lower count.
 func rvScaledDown(a *structs.Allocation) {
-	rvDone(a)
+	a.ClientStatus = structs.AllocClientStatusComplete
+	a.TaskStates = map[string]*structs.TaskState{"web": taskKilled()}
 	a.DesiredStatus = structs.AllocDesiredStatusStop
 	a.DesiredDescription = allocNotNeeded
 }
@@ -47,6 +47,7 @@ func TestReconciler_Review_BatchEndedAboveCount(t *testing.T) {
 	}
 	preempted := func(a *structs.Allocation) {
 		a.DesiredStatus, a.ClientStatus = structs.AllocDesiredStatusEvict, structs.AllocClientStatusComplete
+		a.TaskStates = map[string]*structs.TaskState{"web": taskKilled()}
 	}
 	gaveUp := func(a *structs.Allocation) {
 		failed(a)

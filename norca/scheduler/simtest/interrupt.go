@@ -114,12 +114,11 @@ func ends(status string) Handler {
 			up := a.Copy()
 			up.ModifyTime = time.Now().UnixNano()
 			up.ClientStatus = status
-			up.TaskStates = map[string]*structs.TaskState{}
-			for name := range a.AllocatedResources.Tasks {
-				up.TaskStates[name] = &structs.TaskState{
-					State: structs.TaskStateDead, Failed: status == structs.AllocClientStatusFailed, FinishedAt: time.Now(),
-				}
+			exit := 0
+			if status == structs.AllocClientStatusFailed {
+				exit = 1
 			}
+			up.TaskStates = deadTasks(a, exit, false)
 			updates = append(updates, up)
 			evals = append(evals, s.clientEvals(c, a, up)...)
 
@@ -149,6 +148,21 @@ func ends(status string) Handler {
 		s.Enqueue(append(evals, watched...)...)
 		return nil
 	}
+}
+
+// deadTasks returns the states of the tasks of an allocation that ended with the exit
+// code, by themselves or killed by the client: one that failed is not killed.
+func deadTasks(a *structs.Allocation, exit int, killed bool) map[string]*structs.TaskState {
+	states := map[string]*structs.TaskState{}
+	for name := range a.AllocatedResources.Tasks {
+		s := &structs.TaskState{State: structs.TaskStateDead, Failed: exit != 0 && !killed, FinishedAt: time.Now()}
+		s.Events = append(s.Events, structs.NewTaskEvent(structs.TaskTerminated).SetExitCode(exit))
+		if killed {
+			s.Events = append(s.Events, structs.NewTaskEvent(structs.TaskKilled))
+		}
+		states[name] = s
+	}
+	return states
 }
 
 // running returns whether the deployment with the ID is active.

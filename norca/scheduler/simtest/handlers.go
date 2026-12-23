@@ -296,6 +296,10 @@ func clients(s *Sim, e Event) error {
 				continue
 			}
 			up.ClientStatus = structs.AllocClientStatusComplete
+			// Some tasks end with exit code 0 when they are killed
+			h := fnv.New32a()
+			fmt.Fprint(h, a.ID)
+			up.TaskStates = deadTasks(a, 143*int(h.Sum32()%2), true)
 		default:
 			waiting := a.DeploymentID != "" && (a.DeploymentStatus == nil || a.DeploymentStatus.Healthy == nil)
 			if a.ClientStatus == structs.AllocClientStatusRunning && !waiting {

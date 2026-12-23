@@ -538,8 +538,10 @@ func (a allocSet) filterByTainted(taintedNodes map[string]*structs.Node, serverS
 			// Allocs the servers stopped, if supportsDisconnectedClient and
 			// not reconnect, are probably stopped replacements and should be
 			// ignored. (Norca) One that ended by itself is not: it failed and
-			// is rescheduled, or did the work of its batch job.
-			if supportsDisconnectedClients && alloc.ServerTerminalStatus() {
+			// is rescheduled, or did the work of its batch job, also when the
+			// servers stopped it at that moment.
+			if supportsDisconnectedClients && alloc.ServerTerminalStatus() &&
+				(alloc.Job.Type != structs.JobTypeBatch || alloc.DesiredDescription == allocReconnected || !alloc.RanSuccessfully()) {
 				ignore[alloc.ID] = alloc
 				continue
 			}
@@ -671,7 +673,7 @@ func (a allocSet) filterByRescheduleable(all allocSet, isBatch, isDisconnecting 
 // Untainted allocs count against the desired total.
 // Filtering logic for batch jobs:
 // If complete, and ran successfully - untainted
-// If desired state is stop - ignore
+// If desired state is stop or evict - ignore
 //
 // Filtering logic for service jobs:
 // If desired state is stop/evict - ignore
@@ -683,13 +685,11 @@ func shouldFilter(alloc *structs.Allocation, isBatch bool) (untainted, ignore bo
 	// complete but not failed, they shouldn't be replaced.
 	if isBatch {
 		switch alloc.DesiredStatus {
-		case structs.AllocDesiredStatusStop:
+		case structs.AllocDesiredStatusStop, structs.AllocDesiredStatusEvict:
 			if alloc.RanSuccessfully() {
 				return true, false
 			}
 
-			return false, true
-		case structs.AllocDesiredStatusEvict:
 			return false, true
 		}
 
