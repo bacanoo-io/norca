@@ -195,3 +195,22 @@ func TestDemand_FollowsTheSpreadOfTheJob(t *testing.T) {
 		})
 	}
 }
+
+// The scheduler gives what the targets leave of 100 percent to the datacenters without a
+// target, to each of them all of it.
+func TestDatacenterSpread_ShareWithoutATarget(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		targets map[string]int
+		want    map[string]float64
+	}{
+		{map[string]int{"dc-a": 60}, map[string]float64{"dc-a": 6, "dc-b": 4, "dc-c": 4}},
+		{map[string]int{"dc-a": 60, "dc-b": 40}, map[string]float64{"dc-a": 6, "dc-b": 4, "dc-c": 0}},
+		{map[string]int{"dc-a": 0}, map[string]float64{"dc-a": 0, "dc-b": 0}},
+	} {
+		s := &DatacenterSpread{Total: 10, Blocks: []SpreadBlock{{Weight: 50, Targets: tc.targets}}}
+		for dc, want := range tc.want {
+			must.Eq(t, want, s.wanted(dc, 3), must.Sprintf("%v %s", tc.targets, dc))
+		}
+	}
+}

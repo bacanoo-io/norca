@@ -29,9 +29,25 @@ type SpreadBlock struct {
 	Weight int
 
 	// Targets are the shares of the datacenters the spread names, in
-	// percent. Without targets the spread is even over the datacenters the
-	// allocations may go to.
+	// percent. What they leave of 100 is wanted in each other datacenter, as the
+	// scheduler counts it. Without targets the spread is even over the
+	// datacenters the allocations may go to.
 	Targets map[string]int
+}
+
+// target returns the share of a datacenter in percent, for a spread with targets.
+func (b SpreadBlock) target(dc string) int {
+	if share, ok := b.Targets[dc]; ok {
+		return share
+	}
+	named := 0
+	for _, share := range b.Targets {
+		named += share
+	}
+	if named == 0 {
+		return 0
+	}
+	return max(100-named, 0)
 }
 
 // wanted returns how many allocations of the group the spreads want in a
@@ -43,7 +59,7 @@ func (s *DatacenterSpread) wanted(dc string, dcs int) float64 {
 		weights += weight
 		switch {
 		case len(block.Targets) > 0:
-			share += weight * float64(block.Targets[dc]) / 100
+			share += weight * float64(block.target(dc)) / 100
 		case dcs > 0:
 			share += weight / float64(dcs)
 		}
