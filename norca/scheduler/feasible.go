@@ -238,10 +238,6 @@ type CSIVolumeChecker struct {
 	// node has its volumes already.
 	update *structs.Allocation
 
-	// plugins are the plugins of the volumes that were looked up for the limit of
-	// a node, "" for one that does not exist.
-	plugins map[structs.NamespacedID]string
-
 	// pinned is the node of the allocations of the job that use a
 	// single-node-multi-writer volume without a claim on it yet, by volume
 	// source (Norca, csi_snmw.go).
@@ -253,7 +249,7 @@ type CSIVolumeChecker struct {
 }
 
 func NewCSIVolumeChecker(ctx Context) *CSIVolumeChecker {
-	c := &CSIVolumeChecker{ctx: ctx, plugins: make(map[structs.NamespacedID]string)}
+	c := &CSIVolumeChecker{ctx: ctx}
 	if ctx != nil {
 		c.uses = NewCSIVolumeUses(ctx.State())
 	}
@@ -413,7 +409,7 @@ func (c *CSIVolumeChecker) withinMaxVolumes(n *structs.Node, asked map[string]ma
 		}
 		used := int64(added)
 		for id := range there {
-			plugin, err := c.pluginOf(id)
+			plugin, err := c.uses.pluginOf(id)
 			if err != nil {
 				return false, FilterConstraintCSIVolumesLookupFailed
 			}
@@ -499,23 +495,6 @@ func (c *CSIVolumeChecker) addVolumes(volumes map[structs.NamespacedID]struct{},
 			volumes[structs.NewNamespacedID(req.VolumeID(alloc.Name), alloc.Namespace)] = struct{}{}
 		}
 	}
-}
-
-// pluginOf returns the ID of the plugin of a volume, "" when there is no such volume.
-func (c *CSIVolumeChecker) pluginOf(id structs.NamespacedID) (string, error) {
-	if plugin, ok := c.plugins[id]; ok {
-		return plugin, nil
-	}
-	vol, err := c.ctx.State().CSIVolumeByID(nil, id.Namespace, id.ID)
-	if err != nil {
-		return "", err
-	}
-	plugin := ""
-	if vol != nil {
-		plugin = vol.PluginID
-	}
-	c.plugins[id] = plugin
-	return plugin, nil
 }
 
 // NetworkChecker is a FeasibilityChecker which returns whether a node has the

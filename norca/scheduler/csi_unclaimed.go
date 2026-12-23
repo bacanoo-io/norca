@@ -28,6 +28,10 @@ type CSIVolumeUses struct {
 
 	lock    sync.Mutex
 	volumes map[csiVolumeForJob]func() (*structs.CSIVolume, error)
+
+	// plugins are the plugins of the volumes that were looked up for the limit of a
+	// node, "" for one that does not exist.
+	plugins map[structs.NamespacedID]string
 }
 
 // csiVolumeForJob is a volume as one job finds it: its own allocations do not count.
@@ -38,7 +42,8 @@ type csiVolumeForJob struct {
 // NewCSIVolumeUses returns the volumes of the state, which must not change as long as they
 // are used.
 func NewCSIVolumeUses(state State) *CSIVolumeUses {
-	return &CSIVolumeUses{state: state, volumes: make(map[csiVolumeForJob]func() (*structs.CSIVolume, error))}
+	return &CSIVolumeUses{state: state, volumes: make(map[csiVolumeForJob]func() (*structs.CSIVolume, error)),
+		plugins: make(map[structs.NamespacedID]string)}
 }
 
 // volume returns the volume with the claims that allocations of other jobs are about to
@@ -59,6 +64,25 @@ func (u *CSIVolumeUses) volume(namespace, jobID, volumeID string) (*structs.CSIV
 	}
 	u.lock.Unlock()
 	return get() // others wait only for the volume that they need
+}
+
+// pluginOf returns the ID of the plugin of a volume, "" when there is no such volume.
+func (u *CSIVolumeUses) pluginOf(id structs.NamespacedID) (string, error) {
+	u.lock.Lock()
+	defer u.lock.Unlock()
+	if plugin, ok := u.plugins[id]; ok {
+		return plugin, nil
+	}
+	vol, err := u.state.CSIVolumeByID(nil, id.Namespace, id.ID)
+	if err != nil {
+		return "", err
+	}
+	plugin := ""
+	if vol != nil {
+		plugin = vol.PluginID
+	}
+	u.plugins[id] = plugin
+	return plugin, nil
 }
 
 // addUnclaimed adds to the volume, which has to be a copy, the claims that allocations of
