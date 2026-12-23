@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -17,16 +16,13 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/telemetry"
-	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
-	"github.com/bacanoo-io/norca/norca/scheduler"
 	"github.com/hashicorp/go-bexpr"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/go-msgpack/codec"
-	"github.com/hashicorp/go-version"
 	"github.com/hashicorp/raft"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -1292,10 +1288,11 @@ func (n *nomadFSM) applyAllocUpdateDesiredTransition(msgType structs.MessageType
 
 // applyReconcileSummaries reconciles summaries for all the jobs
 func (n *nomadFSM) applyReconcileSummaries(buf []byte, index uint64) interface{} {
-	if err := n.state.ReconcileJobSummaries(index); err != nil {
-		return err
+	var req structs.JobSummariesReconcileRequest
+	if err := structs.Decode(buf, &req); err != nil {
+		panic(fmt.Errorf("failed to decode request: %v", err))
 	}
-	return n.reconcileQueuedAllocations(index)
+	return n.state.ReconcileJobSummaries(index, req.Queued)
 }
 
 // applyUpsertNodeEvent tracks the given node events.
@@ -2560,129 +2557,6 @@ func (n *nomadFSM) failLeakedDeployments(store *state.StateStore) error {
 
 	return nil
 }
-
-// reconcileQueuedAllocations re-calculates the queued allocations for every job that we
-// created a Job Summary during the snap shot restore
-func (n *nomadFSM) reconcileQueuedAllocations(index uint64) error {
-	// Get all the jobs
-	ws := memdb.NewWatchSet()
-	iter, err := n.state.Jobs(ws)
-	if err != nil {
-		return err
-	}
-
-	snap, err := n.state.Snapshot()
-	if err != nil {
-		return fmt.Errorf("unable to create snapshot: %v", err)
-	}
-
-	// Invoking the scheduler for every job so that we can populate the number
-	// of queued allocations for every job
-	for {
-		rawJob := iter.Next()
-		if rawJob == nil {
-			break
-		}
-		job := rawJob.(*structs.Job)
-
-		// Nothing to do for queued allocations if the job is a parent periodic/parameterized job
-		if job.IsParameterized() || job.IsPeriodic() {
-			continue
-		}
-		planner := &summaryPlanner{&scheduler.Harness{
-			State: &snap.StateStore,
-		}}
-		// Create an eval and mark it as requiring annotations and insert that as well
-		eval := &structs.Evaluation{
-			ID:             uuid.Generate(),
-			Namespace:      job.Namespace,
-			Priority:       job.Priority,
-			Type:           job.Type,
-			TriggeredBy:    structs.EvalTriggerJobRegister,
-			JobID:          job.ID,
-			JobModifyIndex: job.JobModifyIndex + 1,
-			Status:         structs.EvalStatusPending,
-			AnnotatePlan:   true,
-		}
-		// Ignore eval event creation during snapshot restore
-		snap.UpsertEvals(structs.IgnoreUnknownTypeFlag, 100, []*structs.Evaluation{eval})
-		// Create the scheduler and run it
-		sched, err := scheduler.NewScheduler(eval.Type, n.logger, nil, snap, planner)
-		if err != nil {
-			return err
-		}
-
-		if err := sched.Process(eval); err != nil {
-			return err
-		}
-
-		// Get the job summary from the fsm state store
-		originalSummary, err := n.state.JobSummaryByID(ws, job.Namespace, job.ID)
-		if err != nil {
-			return err
-		}
-		summary := originalSummary.Copy()
-
-		// Add the allocations scheduler has made to queued since these
-		// allocations are never getting placed until the scheduler is invoked
-		// with a real planner
-		if l := len(planner.Plans); l != 1 {
-			return fmt.Errorf("unexpected number of plans during restore %d. Please file an issue including the logs", l)
-		}
-		for _, allocations := range planner.Plans[0].NodeAllocation {
-			for _, allocation := range allocations {
-				// (Norca) The plan has also what only changes: an update in
-				// place, or an allocation whose client is disconnected
-				if existing, err := n.state.AllocByID(nil, allocation.ID); err != nil {
-					return err
-				} else if existing != nil {
-					continue
-				}
-				tgSummary, ok := summary.Summary[allocation.TaskGroup]
-				if !ok {
-					return fmt.Errorf("task group %q not found while updating queued count", allocation.TaskGroup)
-				}
-				tgSummary.Queued += 1
-				summary.Summary[allocation.TaskGroup] = tgSummary
-			}
-		}
-
-		// Add the queued allocations attached to the evaluation to the queued
-		// counter of the job summary
-		if l := len(planner.Evals); l != 1 {
-			return fmt.Errorf("unexpected number of evals during restore %d. Please file an issue including the logs", l)
-		}
-		for tg, queued := range planner.Evals[0].QueuedAllocations {
-			tgSummary, ok := summary.Summary[tg]
-			if !ok {
-				return fmt.Errorf("task group %q not found while updating queued count", tg)
-			}
-
-			// We add instead of setting here because we want to take into
-			// consideration what the scheduler with a mock planner thinks it
-			// placed. Those should be counted as queued as well
-			tgSummary.Queued += queued
-			summary.Summary[tg] = tgSummary
-		}
-
-		if !reflect.DeepEqual(summary, originalSummary) {
-			summary.ModifyIndex = index
-			if err := n.state.UpsertJobSummary(index, summary); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// summaryPlanner is the planner of reconcileQueuedAllocations. It has no list of the servers,
-// and all of them have to come to the same result (Norca).
-type summaryPlanner struct {
-	*scheduler.Harness
-}
-
-// ServersMeetMinimumVersion decides about allocations of disconnected clients.
-func (p *summaryPlanner) ServersMeetMinimumVersion(*version.Version, bool) bool { return true }
 
 func (n *nomadFSM) applyUpsertScalingEvent(buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "upsert_scaling_event"}, time.Now())

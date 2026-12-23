@@ -68,9 +68,7 @@ func TestFSM_ReconcileSummaries_Queued(t *testing.T) {
 				must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 1004, nil, next))
 			}
 
-			buf, err := structs.Encode(structs.ReconcileJobSummariesRequestType, structs.GenericRequest{})
-			must.NoError(t, err)
-			must.Nil(t, fsm.Apply(makeLog(buf)))
+			must.Nil(t, fsm.Apply(makeLog(summariesEntry(t, fsm))))
 			summary, err := state.JobSummaryByID(nil, job.Namespace, job.ID)
 			must.NoError(t, err)
 			must.Eq(t, tc.want, summary.Summary["web"].Queued, must.Sprintf("%+v", summary.Summary["web"]))

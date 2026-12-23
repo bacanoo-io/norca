@@ -4,12 +4,12 @@
 package norca
 
 import (
-	"os"
 	"testing"
 	"time"
 
 	"github.com/shoenig/test/must"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -19,9 +19,7 @@ import (
 // slow follower, or a server that reads its log again after a restart. They must come to the
 // same state.
 func TestFSM_ReconcileSummaries_TwoServers(t *testing.T) {
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding SR6-025")
-	}
+	ci.Parallel(t)
 	for name, status := range map[string]string{
 		"max_client_disconnect ends": structs.AllocClientStatusUnknown,
 		"a reschedule delay ends":    structs.AllocClientStatusFailed,
@@ -54,8 +52,7 @@ func TestFSM_ReconcileSummaries_TwoServers(t *testing.T) {
 				must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 1002, nil, job.Copy()))
 				must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 1003, []*structs.Allocation{alloc.Copy()}))
 			}
-			buf, err := structs.Encode(structs.ReconcileJobSummariesRequestType, structs.GenericRequest{})
-			must.NoError(t, err)
+			buf := summariesEntry(t, servers[0])
 			var queued []int
 			for i, fsm := range servers {
 				if i == 1 {

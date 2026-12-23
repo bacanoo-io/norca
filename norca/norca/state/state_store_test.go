@@ -7387,7 +7387,7 @@ func TestStateStore_ReconcileJobSummary(t *testing.T) {
 	// DeleteJobSummary is a helper method and doesn't modify the indexes table
 	state.DeleteJobSummary(130, alloc.Namespace, alloc.Job.ID)
 
-	state.ReconcileJobSummaries(120)
+	state.ReconcileJobSummaries(120, nil)
 
 	ws := memdb.NewWatchSet()
 	summary, _ := state.JobSummaryByID(ws, alloc.Namespace, alloc.Job.ID)
@@ -7470,7 +7470,7 @@ func TestStateStore_ReconcileParentJobSummary(t *testing.T) {
 	// Delete the child job summary
 	state.DeleteJobSummary(125, childJob.Namespace, childJob.ID)
 
-	state.ReconcileJobSummaries(120)
+	state.ReconcileJobSummaries(120, nil)
 
 	ws := memdb.NewWatchSet()
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/hashicorp/go-hclog"
+	"github.com/hashicorp/go-version"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -75,7 +76,17 @@ func (s *System) ReconcileJobSummaries(args *structs.GenericRequest, reply *stru
 		return structs.ErrPermissionDenied
 	}
 
-	_, index, err := s.srv.raftApply(structs.ReconcileJobSummariesRequestType, args)
+	// (Norca) The numbers of the queued allocations come from the scheduler. It reads the
+	// clock, and takes ports, IDs and victims at random, so the leader runs it, and all
+	// servers store what it found.
+	queued, err := queuedForSummaries(s.srv.shutdownCtx, s.logger, s.srv.fsm.State(), func(min *version.Version, checkFailed bool) bool {
+		return ServersMeetMinimumVersion(s.srv.Members(), s.srv.Region(), min, checkFailed)
+	})
+	if err != nil {
+		return fmt.Errorf("reconciliation of job summaries failed: %v", err)
+	}
+	_, index, err := s.srv.raftApply(structs.ReconcileJobSummariesRequestType,
+		&structs.JobSummariesReconcileRequest{Queued: queued})
 	if err != nil {
 		return fmt.Errorf("reconciliation of job summaries failed: %v", err)
 	}

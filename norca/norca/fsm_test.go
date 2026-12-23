@@ -3166,13 +3166,7 @@ func TestFSM_ReconcileSummaries(t *testing.T) {
 	require.NoError(t, state.DeleteJobSummary(1030, job1.Namespace, job1.ID))
 	require.NoError(t, state.DeleteJobSummary(1040, alloc.Namespace, alloc.Job.ID))
 
-	req := structs.GenericRequest{}
-	buf, err := structs.Encode(structs.ReconcileJobSummariesRequestType, req)
-	if err != nil {
-		t.Fatalf("err: %v", err)
-	}
-
-	resp := fsm.Apply(makeLog(buf))
+	resp := fsm.Apply(makeLog(summariesEntry(t, fsm)))
 	if resp != nil {
 		t.Fatalf("resp: %v", resp)
 	}
@@ -3269,11 +3263,7 @@ func TestFSM_ReconcileParentJobSummary(t *testing.T) {
 		Queued: 1,
 	}
 
-	req := structs.GenericRequest{}
-	buf, err := structs.Encode(structs.ReconcileJobSummariesRequestType, req)
-	require.Nil(err)
-
-	resp := fsm.Apply(makeLog(buf))
+	resp := fsm.Apply(makeLog(summariesEntry(t, fsm)))
 	require.Nil(resp)
 
 	ws := memdb.NewWatchSet()

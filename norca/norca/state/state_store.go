@@ -5420,8 +5420,15 @@ func (s *StateStore) Indexes() (memdb.ResultIterator, error) {
 }
 
 // ReconcileJobSummaries re-creates summaries for all jobs present in the state
-// store
-func (s *StateStore) ReconcileJobSummaries(index uint64) error {
+// store. The queued allocations cannot be counted here, as they have no
+// object: a job keeps its number, unless queued has another one for it and
+// the job and its summary are those that it was made from (Norca).
+func (s *StateStore) ReconcileJobSummaries(index uint64, queued []*structs.JobQueuedAllocations) error {
+	queuedByJob := make(map[structs.NamespacedID]*structs.JobQueuedAllocations, len(queued))
+	for _, q := range queued {
+		queuedByJob[structs.NamespacedID{Namespace: q.Namespace, ID: q.JobID}] = q
+	}
+
 	txn := s.db.WriteTxn(index)
 	defer txn.Abort()
 
@@ -5517,8 +5524,24 @@ func (s *StateStore) ReconcileJobSummaries(index uint64) error {
 			Namespace: job.Namespace,
 			Summary:   make(map[string]structs.TaskGroupSummary),
 		}
+		var old *structs.JobSummary
+		if raw, err := txn.First("job_summary", "id", job.Namespace, job.ID); err != nil {
+			return err
+		} else if raw != nil {
+			old = raw.(*structs.JobSummary)
+		}
+		counted := queuedByJob[job.NamespacedID()]
+		if counted != nil && !counted.MadeFrom(job, old) {
+			counted = nil
+		}
 		for _, tg := range job.TaskGroups {
-			summary.Summary[tg.Name] = structs.TaskGroupSummary{}
+			var groupSummary structs.TaskGroupSummary
+			if counted != nil {
+				groupSummary.Queued = counted.Queued[tg.Name]
+			} else if old != nil {
+				groupSummary.Queued = old.Summary[tg.Name].Queued
+			}
+			summary.Summary[tg.Name] = groupSummary
 		}
 
 		// Find all the allocations for the jobs

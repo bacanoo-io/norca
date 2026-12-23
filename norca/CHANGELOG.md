@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* server: `norca system reconcile summaries` counts only the allocations that are still to be placed as queued. An allocation that waits for its disconnected client (`max_client_disconnect`) and one that only gets an update in place were counted too, until the next evaluation of the job. The leader counts them now and all servers store its numbers: each server ran the scheduler for itself, so two servers could store different numbers, and all other writes waited for it. The number of queued allocations is in `norca job status`, in the metrics and in what the autoscaler reads.
+
 * scheduler: A canary that ended without a failure, for example because its client stopped it after `stop_after_client_disconnect`, is replaced. Before, the deployment waited for its promotion for good.
 
 * client: A task that is restarted on request runs again also when the client restarts while it stops the task. Before, a task that answered the signal with exit code 0 counted as finished.
