@@ -506,7 +506,6 @@ func TestFleet_PoolAtItsMaximum(t *testing.T) {
 // TestFleet_JobsWithOwnNodes: two jobs under distinct_hosts share nodes with each other.
 // 2 allocations of each need 2 nodes; one is there.
 func TestFleet_JobsWithOwnNodes(t *testing.T) {
-	skipSR9(t, "SR9-007")
 	own := func(j *simtest.JobSpec) {
 		j.Constraints = []simtest.ConstraintSpec{{Op: "distinct_hosts", R: "true"}}
 	}

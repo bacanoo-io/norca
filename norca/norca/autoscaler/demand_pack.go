@@ -159,6 +159,10 @@ func (p *packing) candidates(item *demandItem) []*demandGroup {
 			rejected = append(rejected, g.name+": the size of a node is unknown (CapacityUnknown)")
 			continue
 		}
+		if haveCommon(item.Exclusive, g.systemExclusive) {
+			rejected = append(rejected, g.name+": a system job has the static port of the work on each node")
+			continue
+		}
 		restricted, ok := item.Unplaced.Restrict(g.key())
 		if !ok {
 			continue

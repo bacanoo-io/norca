@@ -72,7 +72,7 @@ func TestDemandSpecial_DistinctPropertyCapsTheCount(t *testing.T) {
 	ci.Parallel(t)
 	// Five allocations are blocked, but the job may have two more in the
 	// datacenter (limit three, one there): two nodes, not five.
-	u := Unplaced{Namespace: "default", Job: "ha", Group: "g", Count: 5, CPU: 10, Memory: 10, Exclusive: true,
+	u := Unplaced{Namespace: "default", Job: "ha", Group: "g", Count: 5, CPU: 10, Memory: 10, Exclusive: []string{"own"},
 		Distinct: []DistinctProperty{{Target: "${node.datacenter}", Limit: 3, Used: map[string]int{"dc-a": 1}}}}
 	h, objects, _ := demandHarness(t, []testGroup{{name: "workers-a", dc: "dc-a"}}, workIn("workers", []string{"dc-a"}, u))
 	must.NoError(t, h.runner.scaleForDemand(context.Background()))
@@ -84,7 +84,7 @@ func TestDemandSpecial_ExclusiveSharesNodeWithOthers(t *testing.T) {
 	// A proxy with a static port (3 instances) and small apps that fit next
 	// to them: three nodes, not four or six.
 	work := map[[2]string][]Unplaced{{"dc-a", "workers"}: {
-		{Namespace: "default", Job: "proxy", Group: "g", Count: 3, CPU: 50, Memory: 100, Exclusive: true},
+		{Namespace: "default", Job: "proxy", Group: "g", Count: 3, CPU: 50, Memory: 100, Exclusive: []string{"own"}},
 		{Namespace: "default", Job: "app", Group: "g", Count: 3, CPU: 500, Memory: 1000},
 	}}
 	h, objects, _ := demandHarness(t, []testGroup{{name: "workers-a", dc: "dc-a"}}, work)
@@ -322,7 +322,7 @@ func TestDemandSpecial_DistinctPropertyRoomIsPerDatacenter(t *testing.T) {
 	// Two datacenters, a limit of two per datacenter, one allocation in each:
 	// each can take one more, so one node is asked for in each group, not one
 	// in total and not three.
-	u := Unplaced{Namespace: "default", Job: "ha", Group: "g", Count: 3, CPU: 10, Memory: 10, Exclusive: true,
+	u := Unplaced{Namespace: "default", Job: "ha", Group: "g", Count: 3, CPU: 10, Memory: 10, Exclusive: []string{"own"},
 		Distinct: []DistinctProperty{{Target: "${node.datacenter}", Limit: 2, Used: map[string]int{"dc-a": 1, "dc-b": 1}}}}
 	h, objects, _ := demandHarness(t,
 		[]testGroup{{name: "workers-a", dc: "dc-a"}, {name: "workers-b", dc: "dc-b"}},

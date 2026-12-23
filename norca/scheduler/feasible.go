@@ -750,15 +750,17 @@ func NewDistinctHostsIterator(ctx Context, source FeasibleIterator) *DistinctHos
 
 func (iter *DistinctHostsIterator) SetTaskGroup(tg *structs.TaskGroup) {
 	iter.tg = tg
-	iter.tgDistinctHosts = iter.hasDistinctHostsConstraint(tg.Constraints)
+	iter.tgDistinctHosts = EnforcesDistinctHosts(tg.Constraints)
 }
 
 func (iter *DistinctHostsIterator) SetJob(job *structs.Job) {
 	iter.job = job
-	iter.jobDistinctHosts = iter.hasDistinctHostsConstraint(job.Constraints)
+	iter.jobDistinctHosts = EnforcesDistinctHosts(job.Constraints)
 }
 
-func (iter *DistinctHostsIterator) hasDistinctHostsConstraint(constraints []*structs.Constraint) bool {
+// EnforcesDistinctHosts returns whether the constraints of a job or a task group ask for a
+// node of its own for each of the allocations.
+func EnforcesDistinctHosts(constraints []*structs.Constraint) bool {
 	for _, con := range constraints {
 		if con.Operand == structs.ConstraintDistinctHosts {
 			// distinct_hosts defaults to true

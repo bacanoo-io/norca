@@ -68,9 +68,10 @@ type Unplaced struct {
 	// counted as the scheduler counts it.
 	Devices *structs.TaskGroup
 
-	// Exclusive is set when every allocation needs a node of its own
-	// (distinct_hosts, a static port that every node has taken).
-	Exclusive bool
+	// Exclusive names what a node can have once only and each allocation of
+	// the work takes (ExclusiveKeys). Two allocations share a node when they
+	// have none of it in common.
+	Exclusive []string
 }
 
 // DistinctProperty is a distinct_property constraint: at most Limit

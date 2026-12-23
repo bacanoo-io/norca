@@ -184,7 +184,7 @@ func TestMetricsStore_BlockedStaticPort(t *testing.T) {
 	must.NotNil(t, d)
 	must.Len(t, 2, d.unplaced)
 	for _, u := range d.unplaced {
-		must.Eq(t, u.Job == proxy.ID, u.Exclusive, must.Sprintf("job %s (dynamic is %s)", u.Job, dynamic.ID))
+		must.Eq(t, u.Job == proxy.ID, len(u.Exclusive) > 0, must.Sprintf("job %s (dynamic is %s)", u.Job, dynamic.ID))
 	}
 }
 

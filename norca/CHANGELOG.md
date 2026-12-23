@@ -226,6 +226,8 @@ BUG FIXES:
 
 * scheduler: A port that is added to `reserved_ports` of a client while an allocation has it no longer stops other work on the node. Before, a change of any other job there that is made in place, such as its `restart` block, stopped the allocation of a `system` job without a replacement, and a `service` job stayed on its earlier version. The same held for two running allocations with one port, one core or one device. New allocations still get none of them.
 
+* autoscaler: Allocations of different jobs that each need a node of their own (`distinct_hosts`, a static port) share the new nodes, when their jobs and ports differ. Four such jobs of three allocations got nine nodes, and three are enough. A `distinct_hosts` constraint with the value `false` asks for no node of its own. Work whose static port a `system` job has on each node gets no node.
+
 * autoscaler: Blocked work of a job that may use several node pools goes to a node group whose pool has room below its `max_nodes`. A part of it was given to the group of a full pool at each look, and waited.
 
 * autoscaler: A node group with `enforce = false`, the default of a new one, takes no work, no turn of the scale down and no part of `max_step` and `max_nodes` from the enforced groups of its pool. Blocked work went to it at each look and got no node. It reports what it would do if it were enforced.

@@ -51,6 +51,7 @@ func (g *demandGroup) takeSystemWork(all []systemWork) {
 			continue
 		}
 		g.system = append(g.system, w.tg)
+		g.systemExclusive = append(g.systemExclusive, ExclusiveKeys(w.job, w.tg)...)
 		count := float64(w.tg.Count)
 		size := structs.TaskGroupQuotaResources(w.tg, 0)
 		cores := 0

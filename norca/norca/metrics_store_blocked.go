@@ -65,9 +65,7 @@ func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[
 				Group:     name,
 				EvalID:    eval.ID,
 				Count:     1 + metric.CoalescedFailures,
-				Exclusive: hasConstraint(job.Constraints, structs.ConstraintDistinctHosts) ||
-					hasConstraint(tg.Constraints, structs.ConstraintDistinctHosts) ||
-					hasStaticPort(tg),
+				Exclusive: autoscaler.ExclusiveKeys(job, tg),
 			}
 			if scheduler.AsksForDevices(tg) {
 				u.Devices = tg
@@ -153,7 +151,7 @@ func blockedGauges(snap *state.StateSnapshot, evals []*structs.Evaluation, clust
 			}
 			cpu += u.CPU * float64(u.Count)
 			memory += u.Memory * float64(u.Count)
-			if u.Exclusive {
+			if len(u.Exclusive) > 0 {
 				exclusive += u.Count
 			}
 		}
@@ -298,45 +296,6 @@ func preferredDatacenters(job *structs.Job, tg *structs.TaskGroup) []string {
 		}
 	}
 	return out
-}
-
-// hasStaticPort reports whether the task group asks for a port by number on
-// the host: two of its allocations cannot share a node, whatever their size,
-// and a node that has the port taken by other work cannot take it either. A
-// proxy on ports 80 and 443 is blocked this way.
-func hasStaticPort(tg *structs.TaskGroup) bool {
-	static := func(networks structs.Networks) bool {
-		for _, n := range networks {
-			if n == nil {
-				continue
-			}
-			for _, p := range n.ReservedPorts {
-				if p.Value > 0 {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	if static(tg.Networks) {
-		return true
-	}
-	for _, task := range tg.Tasks {
-		if task.Resources != nil && static(task.Resources.Networks) {
-			return true
-		}
-	}
-	return false
-}
-
-// hasConstraint reports whether one of the constraints has the operand.
-func hasConstraint(constraints []*structs.Constraint, operand string) bool {
-	for _, c := range constraints {
-		if c.Operand == operand {
-			return true
-		}
-	}
-	return false
 }
 
 // classConstraints returns the constraints of a task group on the class of

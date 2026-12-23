@@ -197,6 +197,8 @@ type demandGroup struct {
 	// their task groups (nodegroup_system.go).
 	room   NodeSize
 	system []*structs.TaskGroup
+	// systemExclusive is what they take that a node has once only.
+	systemExclusive []string
 	// coreMHz is the MHz of one core of the group's nodes, for the work
 	// that reserves cores; 0 when it is not known.
 	coreMHz float64
@@ -250,7 +252,7 @@ type demandGroup struct {
 type vnode struct {
 	free      NodeSize
 	used      bool
-	exclusive bool
+	exclusive []string // what the allocations on it take that a node has once only
 
 	// devices are those left on it, nil until work asks for one. refused is the
 	// task group that they were last too few for.
@@ -298,7 +300,7 @@ func (g *demandGroup) fitIndex(u Unplaced) int {
 	u = g.sized(u)
 	for i := range g.nodes {
 		n := &g.nodes[i]
-		if u.Exclusive && n.exclusive {
+		if haveCommon(u.Exclusive, n.exclusive) {
 			continue
 		}
 		if u.CPU <= n.free.CPU && u.Memory <= n.free.Memory && u.Disk <= n.free.Disk && g.devicesFit(n, u) {
@@ -320,7 +322,7 @@ func (g *demandGroup) place(u Unplaced) bool {
 	cpu := g.sized(u).CPU
 	n.free = NodeSize{n.free.CPU - cpu, n.free.Memory - u.Memory, n.free.Disk - u.Disk}
 	n.used = true
-	n.exclusive = n.exclusive || u.Exclusive
+	n.exclusive = append(n.exclusive, u.Exclusive...)
 	if u.Devices != nil && g.devicesFit(n, u) && n.devices != nil {
 		n.devices.Take(u.Devices)
 	}

@@ -249,7 +249,7 @@ func TestDemand_Rules(t *testing.T) {
 
 	// A static port: one node per allocation, however small.
 	h, objects, _ = demandHarness(t, []testGroup{{name: "workers-a", dc: "dc-a"}}, map[[2]string][]Unplaced{
-		{"dc-a", "workers"}: {{Namespace: "default", Job: "proxy", Group: "g", Count: 3, CPU: 50, Memory: 32, Exclusive: true}},
+		{"dc-a", "workers"}: {{Namespace: "default", Job: "proxy", Group: "g", Count: 3, CPU: 50, Memory: 32, Exclusive: []string{"own"}}},
 	})
 	must.NoError(t, h.runner.scaleForDemand(context.Background()))
 	must.Eq(t, map[string]int64{"workers-a": 4}, scaledTo(objects))
@@ -385,7 +385,7 @@ func TestDemand_ResplitKeepsPendingNodes(t *testing.T) {
 	work := map[[2]string][]Unplaced{}
 	for _, dc := range []string{"dc-a", "dc-b"} {
 		work[[2]string{dc, "workers"}] = []Unplaced{{
-			Namespace: "default", Job: "proxy", Group: "g", Count: 3, CPU: 50, Memory: 32, Exclusive: true,
+			Namespace: "default", Job: "proxy", Group: "g", Count: 3, CPU: 50, Memory: 32, Exclusive: []string{"own"},
 		}}
 	}
 	// Three nodes were asked for before: two for a, one for b. The spread
