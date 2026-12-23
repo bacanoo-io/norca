@@ -1354,7 +1354,10 @@ func TestPreemption(t *testing.T) {
 
 			require.Nil(err)
 			if tc.currentPreemptions != nil {
-				ctx.plan.NodePreemptions[node.ID] = tc.currentPreemptions
+				for _, alloc := range tc.currentPreemptions {
+					alloc.NodeID = node.ID
+					ctx.plan.AppendPreemptedAlloc(alloc, "")
+				}
 			}
 			static := NewStaticRankIterator(ctx, nodes)
 			binPackIter := NewBinPackIterator(ctx, static, true, tc.jobPriority)

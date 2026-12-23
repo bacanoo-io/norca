@@ -12983,6 +12983,22 @@ type Plan struct {
 	// not tell it, and a colocate or separate rule holds for the allocations
 	// that were there when one was placed (Norca).
 	Steps []string
+
+	// preempted counts the allocations of NodePreemptions by task group. The
+	// scheduler asks for it at each node, so AppendPreemptedAlloc keeps it. It is
+	// not sent to the leader.
+	preempted map[preemptedGroup]int
+}
+
+// preemptedGroup is a task group of which a plan preempts allocations.
+type preemptedGroup struct {
+	job   NamespacedID
+	group string
+}
+
+// NumPreempted returns how many allocations of a task group the plan preempts.
+func (p *Plan) NumPreempted(job NamespacedID, group string) int {
+	return p.preempted[preemptedGroup{job: job, group: group}]
 }
 
 func (p *Plan) GoString() string {
@@ -13113,6 +13129,10 @@ func (p *Plan) AppendPreemptedAlloc(alloc *Allocation, preemptingAllocID string)
 	existing := p.NodePreemptions[node]
 	p.NodePreemptions[node] = append(existing, newAlloc)
 	p.Steps = append(p.Steps, alloc.ID)
+	if p.preempted == nil {
+		p.preempted = make(map[preemptedGroup]int)
+	}
+	p.preempted[preemptedGroup{job: NewNamespacedID(alloc.JobID, alloc.Namespace), group: alloc.TaskGroup}]++
 }
 
 // AppendUnknownAlloc marks an allocation as unknown.

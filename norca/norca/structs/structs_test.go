@@ -7,6 +7,7 @@ package structs
 import (
 	"fmt"
 	"math"
+	"math/rand"
 	"net"
 	"os"
 	"reflect"
@@ -5116,6 +5117,47 @@ func TestPlan_AppendPreemptedAllocAppendsAllocWithUpdatedAttrs(t *testing.T) {
 		SharedResources:       alloc.SharedResources,
 	}
 	assert.Equal(t, expectedAlloc, appendedAlloc)
+}
+
+// TestPlan_NumPreempted: the count of the preempted allocations of each task group that
+// a plan keeps is that of its preemptions, whatever else is added to it and taken out.
+func TestPlan_NumPreempted(t *testing.T) {
+	ci.Parallel(t)
+	for seed := range int64(50) {
+		random := rand.New(rand.NewSource(seed))
+		plan := (&Evaluation{ID: uuid.Generate()}).MakePlan(nil)
+		groupOf := make(map[string]string)
+		for step := range 60 {
+			alloc := MockAlloc()
+			alloc.JobID, alloc.TaskGroup = fmt.Sprint("job", random.Intn(3)), fmt.Sprint("group", random.Intn(2))
+			alloc.Namespace, alloc.NodeID = fmt.Sprint("ns", random.Intn(2)), fmt.Sprint("node", random.Intn(4))
+			key := alloc.Namespace + alloc.JobID + alloc.TaskGroup
+			switch random.Intn(5) {
+			case 0:
+				plan.AppendStoppedAlloc(alloc, "stopped", "", "")
+			case 1:
+				plan.AppendStoppedAlloc(alloc, "stopped", "", "")
+				plan.PopUpdate(alloc)
+			case 2:
+				plan.AppendAlloc(alloc, nil)
+			default:
+				plan.AppendPreemptedAlloc(alloc, "")
+				groupOf[alloc.ID] = key
+			}
+
+			fresh := make(map[string]int)
+			for _, allocs := range plan.NodePreemptions {
+				for _, preempted := range allocs {
+					fresh[groupOf[preempted.ID]]++
+				}
+			}
+			for i := range 12 {
+				namespace, job, group := fmt.Sprint("ns", i%2), fmt.Sprint("job", i/4), fmt.Sprint("group", i/2%2)
+				must.Eq(t, fresh[namespace+job+group], plan.NumPreempted(NewNamespacedID(job, namespace), group),
+					must.Sprintf("seed %d, step %d", seed, step))
+			}
+		}
+	}
 }
 
 func TestAllocation_MsgPackTags(t *testing.T) {

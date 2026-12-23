@@ -371,14 +371,6 @@ OUTER:
 			}
 		}
 
-		// Count the number of existing preemptions
-		allPreemptions := iter.ctx.Plan().NodePreemptions
-		var currentPreemptions []*structs.Allocation
-		for _, allocs := range allPreemptions {
-			currentPreemptions = append(currentPreemptions, allocs...)
-		}
-		preemptor.SetPreemptions(currentPreemptions)
-
 		// Check if we need task group network resource
 		if len(iter.taskGroup.Networks) > 0 {
 			ask := iter.taskGroup.Networks[0].Copy()

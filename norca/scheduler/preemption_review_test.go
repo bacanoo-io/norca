@@ -418,6 +418,50 @@ func TestPreemption_MaxParallelInOnePass(t *testing.T) {
 	}
 }
 
+// TestPreemption_MaxParallelInOnePlan: a system job needs the room of one allocation on
+// each of 6 nodes, which have one of a and one of b, equal but for their age. Their
+// migrate.max_parallel is 1, so the victims are of both groups in turn.
+func TestPreemption_MaxParallelInOnePlan(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+	must.NoError(t, h.State.SchedulerSetConfig(h.NextIndex(), &structs.SchedulerConfiguration{
+		PreemptionConfig: structs.PreemptionConfig{SystemSchedulerEnabled: true}}))
+	a, b := mock.Job(), mock.Job()
+	groupOf := make(map[string]string)
+	for range 6 {
+		node := mock.Node()
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+		for _, job := range []*structs.Job{b, a} {
+			job.TaskGroups[0].Migrate = &structs.MigrateStrategy{MaxParallel: 1}
+			alloc := runningAlloc(node, job, 10, 1900)
+			groupOf[alloc.ID] = job.ID
+			must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{alloc}))
+		}
+	}
+	job := mock.SystemJob()
+	job.Priority, job.Constraints = placingPriority, nil
+	job.TaskGroups[0].Networks = nil
+	job.TaskGroups[0].Tasks[0].Resources = &structs.Resources{CPU: 1000, MemoryMB: 64}
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	eval := mock.Eval()
+	eval.JobID, eval.Type, eval.Priority, eval.TriggeredBy = job.ID, job.Type, job.Priority, structs.EvalTriggerJobRegister
+	must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+	must.NoError(t, h.Process(NewSystemScheduler, eval))
+
+	must.Len(t, 1, h.Plans)
+	victims := make(map[string]int)
+	for _, allocs := range h.Plans[0].NodePreemptions {
+		for _, alloc := range allocs {
+			victims[groupOf[alloc.ID]]++
+		}
+	}
+	must.Eq(t, map[string]int{a.ID: 3, b.ID: 3}, victims)
+	for _, filler := range []*structs.Job{a, b} {
+		must.Eq(t, victims[filler.ID], h.Plans[0].NumPreempted(filler.NamespacedID(), "web"))
+	}
+}
+
 // TestPreemption_StoppingFirst: an allocation that the servers have stopped, and whose
 // client has not reported the end yet, gives its room back in any case. No running one
 // has to go for the same room, whatever its priority. Of a priority that is too close,
