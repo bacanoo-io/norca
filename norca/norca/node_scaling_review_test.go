@@ -21,15 +21,6 @@ import (
 // These tests set the random sources of the process (simtest.NewRunner), so none of
 // them is parallel.
 
-// skipSR9 skips a test that shows an open finding of the scheduler review.
-// NORCA_REVIEW_RED=1 runs it, to see it fail.
-func skipSR9(t *testing.T, finding string) {
-	t.Helper()
-	if os.Getenv("NORCA_REVIEW_RED") == "" {
-		t.Skip("open finding " + finding)
-	}
-}
-
 // fleetNode is a node with 4 cores of 1000 MHz and 4000 MB.
 func fleetNode(dc string) simtest.NodeSpec {
 	return simtest.NodeSpec{DC: dc, Pool: "default", CPU: 4000, Cores: 4, MemoryMB: 4000, DiskMB: 20000}
