@@ -895,8 +895,8 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 			switch {
 			case !g.freeKnown:
 				// The gauges can't be read: no guess.
-			case have < wanted:
-				headAdd = int64(math.Ceil(wanted - have))
+			case have < wanted-nodeRounding:
+				headAdd = int64(math.Ceil(wanted - have - nodeRounding))
 				headReason = g.aheadReason(wanted, pendingLeft)
 			}
 		}

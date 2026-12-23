@@ -157,7 +157,7 @@ func (d *demandRun) unneeded(g *demandGroup) (string, bool) {
 // canSpare reports whether the free capacity of the group still covers its headroom and
 // its reserve without one of its nodes. used is the allocated part, in nodes.
 func (g *demandGroup) canSpare(nodes, used float64) bool {
-	return !g.keepsAhead() || nodes-used-1 >= g.aheadWanted(nodes-1)
+	return !g.keepsAhead() || nodes-used-1 >= g.aheadWanted(nodes-1)-nodeRounding
 }
 
 // scaleDown lowers the scale of the groups that have been unneeded for long

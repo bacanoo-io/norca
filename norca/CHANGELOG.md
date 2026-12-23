@@ -226,6 +226,8 @@ BUG FIXES:
 
 * scheduler: A port that is added to `reserved_ports` of a client while an allocation has it no longer stops other work on the node. Before, a change of any other job there that is made in place, such as its `restart` block, stopped the allocation of a `system` job without a replacement, and a `service` job stayed on its earlier version. The same held for two running allocations with one port, one core or one device. New allocations still get none of them.
 
+* autoscaler: A node group whose headroom or reserve is there exactly asks for no further node. By a rounding error one free node could read as a little less than one, so a node was added, and with a `scale_down` block removed again.
+
 * autoscaler: The balance of a node pool takes no node from a group that needs it for its headroom or its reserve for the loss of a datacenter. Such a node was removed and asked for again after the cooldown, once for each node that the other group had too many.
 
 * autoscaler: A node group is not grown for a task group whose constraints its nodes do not meet, also when another task group of the same job can run on them. The scheduler answers for a whole job whether a class of nodes is eligible, so a group of arm64 nodes grew for the amd64 part of a job.

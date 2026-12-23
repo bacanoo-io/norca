@@ -28,6 +28,10 @@ import "fmt"
 // being short of its reserve. Nor is one kept when the use of a group can't
 // be read, or the pool is in one datacenter.
 
+// nodeRounding is the difference in free nodes that is none: the free capacity comes from
+// a mean of shares in percent, so exactly one free node can read as a little less.
+const nodeRounding = 1e-6
+
 // aheadWanted returns the free capacity the group keeps ahead of the work, in
 // nodes: its headroom (a number of nodes, or a share of the nodes it has) or
 // its reserve for the loss of a datacenter, whichever is the most.

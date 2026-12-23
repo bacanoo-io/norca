@@ -351,6 +351,19 @@ func TestDemand_Headroom(t *testing.T) {
 	must.Eq(t, map[string]int64{"workers-a": 1}, scaledTo(objects))
 }
 
+// One node of the group is free and one is wanted: nothing is asked for, whatever the
+// rounding of the shares in the gauges makes of it.
+func TestDemand_HeadroomIsExact(t *testing.T) {
+	ci.Parallel(t)
+	for nodes := 2.0; nodes <= 100; nodes++ {
+		h, objects, _ := demandHarness(t,
+			[]testGroup{{name: "workers-a", dc: "dc-a", spec: map[string]any{"headroom_nodes": float64(1)}}}, nil)
+		gauges(h, nodes, (nodes-1)/nodes*100)
+		must.NoError(t, h.runner.scaleForDemand(context.Background()))
+		must.Len(t, 0, objects.requests(), must.Sprintf("%.0f nodes", nodes))
+	}
+}
+
 func TestDemand_HeadroomOnTopOfBlockedWork(t *testing.T) {
 	ci.Parallel(t)
 	// The work needs two nodes (4 x 6 GB split over... one group: four

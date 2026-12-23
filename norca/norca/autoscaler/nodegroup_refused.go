@@ -144,7 +144,7 @@ func (d *demandRun) withdraw() {
 				continue
 			}
 			spare := g.free + float64(g.pendingFree()) - g.aheadWanted(g.freeNodes)
-			unused = min(unused, int64(math.Floor(spare)))
+			unused = min(unused, int64(math.Floor(spare+nodeRounding)))
 		}
 		desired := max(g.spec-unused, made, g.min, decisionBase(g))
 		if unused <= 0 || desired >= g.spec {
