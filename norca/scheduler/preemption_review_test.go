@@ -1,0 +1,606 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package scheduler
+
+import (
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"os"
+	"slices"
+	"testing"
+
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// skipSR3 skips a test that shows an open finding of the scheduler review.
+// NORCA_REVIEW_RED=1 runs it, to see it fail.
+func skipSR3(t *testing.T, finding string) {
+	t.Helper()
+	if os.Getenv("NORCA_REVIEW_RED") == "" {
+		t.Skip("open finding " + finding)
+	}
+}
+
+// placingPriority is the priority of the job that is placed in these tests. Work
+// of a priority up to 80 may go for it.
+const placingPriority = 90
+
+// newPreemptor returns a preemptor for a job of placingPriority that looks at the
+// allocations of node.
+func newPreemptor(t *testing.T, node *structs.Node, existing ...*structs.Allocation) (*Preemptor, *EvalContext) {
+	t.Helper()
+	_, ctx := testContext(t)
+	p := NewPreemptor(placingPriority, ctx, &structs.NamespacedID{ID: "placing", Namespace: "default"})
+	p.SetNode(node)
+	p.SetCandidates(existing)
+	return p, ctx
+}
+
+// createIndexes returns the sorted create indexes of allocations: their names here.
+func createIndexes(allocs []*structs.Allocation) []uint64 {
+	out := []uint64{}
+	for _, alloc := range allocs {
+		out = append(out, alloc.CreateIndex)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// numbered returns a running allocation with the create index.
+func numbered(node *structs.Node, index uint64, priority int, cpu, memory, disk int64) *structs.Allocation {
+	alloc := runningAlloc(node, mock.Job(), priority, cpu)
+	alloc.CreateIndex = index
+	alloc.AllocatedResources.Tasks["web"].Memory.MemoryMB = memory
+	alloc.AllocatedResources.Shared.DiskMB = disk
+	return alloc
+}
+
+func askFor(cpu, memory, disk int64) *structs.AllocatedResources {
+	return &structs.AllocatedResources{
+		Tasks: map[string]*structs.AllocatedTaskResources{"web": {
+			Cpu:    structs.AllocatedCpuResources{CpuShares: cpu},
+			Memory: structs.AllocatedMemoryResources{MemoryMB: memory},
+		}},
+		Shared: structs.AllocatedSharedResources{DiskMB: disk},
+	}
+}
+
+// randomNode returns a node with GPUs of one model and allocations that fit on it,
+// of priorities on both sides of the limit.
+func randomNode(rng *rand.Rand, gpus int) (*structs.Node, []*structs.Allocation) {
+	node := modelNode("a", gpus)
+	device := node.NodeResources.Devices[0]
+	freeGPUs := make([]string, 0, gpus)
+	for _, instance := range device.Instances {
+		freeGPUs = append(freeGPUs, instance.ID)
+	}
+	priorities := []int{1, 10, 20, 50, 79, 80, 81, 85, 90, 100}
+	var allocs []*structs.Allocation
+	for i := range 12 {
+		alloc := numbered(node, uint64(100+i), priorities[rng.IntN(len(priorities))],
+			int64(100*(1+rng.IntN(12))), int64(128*(1+rng.IntN(16))), int64(1000*rng.IntN(20)))
+		if n := rng.IntN(3); n > 0 && n <= len(freeGPUs) {
+			alloc.AllocatedResources.Tasks["web"].Devices = []*structs.AllocatedDeviceResource{{
+				Vendor: device.Vendor, Type: device.Type, Name: device.Name, DeviceIDs: slices.Clone(freeGPUs[:n]),
+			}}
+			freeGPUs = freeGPUs[n:]
+		}
+		if fit, _, _, _ := structs.AllocsFit(node, append(slices.Clone(allocs), alloc), nil, true); fit {
+			allocs = append(allocs, alloc)
+		}
+	}
+	return node, allocs
+}
+
+// rankGroup ranks node for a group with one task.
+func rankGroup(t *testing.T, node *structs.Node, existing []*structs.Allocation, ask *structs.Resources, disk int, evict bool) *RankedNode {
+	t.Helper()
+	state, ctx := testContext(t)
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 50, node.Copy()))
+	for _, alloc := range existing {
+		// One index for each: the store sets it as the create index
+		must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, alloc.CreateIndex, []*structs.Allocation{alloc.Copy()}))
+	}
+	stored, err := state.NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	job := mock.Job()
+	job.Priority = placingPriority
+	iter := NewBinPackIterator(ctx, NewStaticRankIterator(ctx, []*RankedNode{{Node: stored}}), evict, job.Priority)
+	iter.SetJob(job)
+	iter.SetTaskGroup(&structs.TaskGroup{
+		Name: "web", EphemeralDisk: &structs.EphemeralDisk{SizeMB: disk},
+		Tasks: []*structs.Task{{Name: "web", Resources: ask}},
+	})
+	return iter.Next()
+}
+
+// placedOn is the allocation of an option of rankGroup, as the plan has it.
+func placedOn(option *RankedNode, disk int) *structs.Allocation {
+	return &structs.Allocation{ID: "placed", AllocatedResources: &structs.AllocatedResources{
+		Tasks:  option.TaskResources,
+		Shared: structs.AllocatedSharedResources{DiskMB: int64(disk)},
+	}}
+}
+
+// TestPreemption_Properties: on random nodes the victims have a priority at least
+// 10 lower, none is named twice, the fit check of the plan applier accepts the node
+// without them, the same ones are chosen each time, and there are none only when
+// the node has no room without all that may go.
+func TestPreemption_Properties(t *testing.T) {
+	ci.Parallel(t)
+
+	preempted, refused := 0, 0
+	for seed := range uint64(300) {
+		rng := rand.New(rand.NewPCG(seed, 3))
+		node, existing := randomNode(rng, 4)
+		disk := 1000 * (1 + rng.IntN(60))
+		ask := &structs.Resources{CPU: 100 * (1 + rng.IntN(35)), MemoryMB: 128 * (1 + rng.IntN(56))}
+		if rng.IntN(2) == 0 {
+			ask.Devices = []*structs.RequestedDevice{{Name: "gpu", Count: uint64(1 + rng.IntN(4))}}
+		}
+		info := fmt.Sprintf("seed %d", seed)
+
+		option := rankGroup(t, node, existing, ask, disk, true)
+		if option == nil {
+			refused++
+			stays := slices.DeleteFunc(slices.Clone(existing), func(a *structs.Allocation) bool { return placingPriority-a.Job.Priority >= 10 })
+			must.Nil(t, rankGroup(t, node, stays, ask, disk, false), must.Sprint(info, ": the node has room without what may go"))
+			continue
+		}
+
+		seen := map[string]bool{}
+		for _, victim := range option.PreemptedAllocs {
+			must.LessEq(t, 80, victim.Job.Priority, must.Sprint(info))
+			must.False(t, seen[victim.ID], must.Sprint(info, ": a victim is named twice"))
+			seen[victim.ID] = true
+		}
+		after := append(structs.RemoveAllocs(slices.Clone(existing), option.PreemptedAllocs), placedOn(option, disk))
+		fit, dimension, _, err := structs.AllocsFit(node, after, nil, true)
+		must.NoError(t, err)
+		must.True(t, fit, must.Sprint(info, ": the applier refuses the node: ", dimension))
+		if len(option.PreemptedAllocs) == 0 {
+			continue
+		}
+
+		preempted++
+		for range 3 {
+			rng.Shuffle(len(existing), func(i, j int) { existing[i], existing[j] = existing[j], existing[i] })
+			again := rankGroup(t, node, existing, ask, disk, true)
+			must.NotNil(t, again, must.Sprint(info))
+			must.Eq(t, createIndexes(option.PreemptedAllocs), createIndexes(again.PreemptedAllocs), must.Sprint(info, ": other victims"))
+		}
+	}
+	// The seeds have to reach both cases
+	must.Greater(t, 50, preempted)
+	must.Greater(t, 10, refused)
+}
+
+// TestPreemption_PriorityDelta: "at least 10 lower", for each of the three things
+// that can be missing. 80 goes for 90, 81 does not.
+func TestPreemption_PriorityDelta(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		priority int
+		goes     bool
+	}{{1, true}, {79, true}, {80, true}, {81, false}, {90, false}, {100, false}} {
+		t.Run(fmt.Sprint(tc.priority), func(t *testing.T) {
+			node := modelNode("a", 1)
+			alloc := numbered(node, 100, tc.priority, 3000, 64, 0)
+			web := alloc.AllocatedResources.Tasks["web"]
+			web.Networks = []*structs.NetworkResource{{
+				Device: "eth0", IP: "192.168.0.100", MBits: 10, ReservedPorts: []structs.Port{{Label: "http", Value: 80}},
+			}}
+			web.Devices = []*structs.AllocatedDeviceResource{{Vendor: "acme", Type: "gpu", Name: "a", DeviceIDs: []string{"a-0"}}}
+			p, ctx := newPreemptor(t, node, alloc)
+
+			index := structs.NewNetworkIndex()
+			must.NoError(t, index.SetNode(node))
+			index.AddAllocs([]*structs.Allocation{alloc})
+			devices := newDeviceAllocator(ctx, node)
+			devices.AddAllocs([]*structs.Allocation{alloc})
+			for what, victims := range map[string][]*structs.Allocation{
+				"group": p.PreemptForTaskGroup(askFor(2000, 64, 0)),
+				"network": p.PreemptForNetwork(&structs.NetworkResource{
+					ReservedPorts: []structs.Port{{Label: "http", Value: 80}}}, index),
+				"device": p.PreemptForDevice(&structs.RequestedDevice{Name: "gpu", Count: 1}, devices),
+			} {
+				must.Eq(t, tc.goes, len(victims) == 1, must.Sprint(what))
+			}
+		})
+	}
+}
+
+// TestPreemption_DocumentedExample is the example of the documentation: webapp of
+// priority 75 asks for 2 GB of memory and 1 GB of disk. a1 and a2 have 1 GB of
+// memory together, so one of batch-analytics has to go too; a4 and a5 are equal
+// and the newer one goes. cache is only 5 lower.
+func TestPreemption_DocumentedExample(t *testing.T) {
+	ci.Parallel(t)
+
+	node := mock.Node()
+	node.ReservedResources, node.Reserved = nil, nil
+	node.NodeResources.Cpu.CpuShares = 4000
+	node.NodeResources.Memory.MemoryMB = 5120
+	node.NodeResources.Disk.DiskMB = 2560
+	existing := []*structs.Allocation{
+		numbered(node, 101, 20, 1, 512, 800),    // a1
+		numbered(node, 102, 20, 1, 512, 200),    // a2
+		numbered(node, 105, 50, 500, 1024, 500), // a4
+		numbered(node, 104, 50, 500, 1024, 500), // a5
+		numbered(node, 106, 70, 1000, 2048, 500),
+	}
+	_, ctx := testContext(t)
+	p := NewPreemptor(75, ctx, &structs.NamespacedID{ID: "webapp", Namespace: "default"})
+	p.SetNode(node)
+	p.SetCandidates(existing)
+	must.Eq(t, []uint64{101, 102, 105}, createIndexes(p.PreemptForTaskGroup(askFor(100, 2048, 1024))))
+}
+
+// TestPreemption_Distance: sqrt(sum(((ask - used) / ask)^2)), a dimension that is
+// not asked for counts 0, and 50 * (n + 1 - max_parallel) from n = max_parallel on.
+func TestPreemption_Distance(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name                string
+		ask, used           *structs.AllocatedResources
+		maxParallel, before int
+		want                float64
+	}{
+		{name: "the same", ask: askFor(1000, 1000, 1000), used: askFor(1000, 1000, 1000), want: 0},
+		{name: "half of each", ask: askFor(1000, 1000, 1000), used: askFor(500, 500, 500), want: math.Sqrt(0.75)},
+		{name: "twice one", ask: askFor(1000, 1000, 1000), used: askFor(2000, 1000, 1000), want: 1},
+		{name: "3 4 5", ask: askFor(1000, 1000, 0), used: askFor(700, 600, 5000), want: 0.5},
+		{name: "nothing asked", ask: askFor(0, 0, 0), used: askFor(700, 600, 5000), want: 0},
+		{name: "no max_parallel", ask: askFor(1000, 0, 0), used: askFor(1000, 0, 0), before: 5, want: 0},
+		{name: "below max_parallel", ask: askFor(1000, 0, 0), used: askFor(1000, 0, 0), maxParallel: 2, before: 1, want: 0},
+		{name: "at max_parallel", ask: askFor(1000, 0, 0), used: askFor(1000, 0, 0), maxParallel: 2, before: 2, want: 50},
+		{name: "one above", ask: askFor(1000, 0, 0), used: askFor(500, 0, 0), maxParallel: 2, before: 3, want: 100.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := scoreForTaskGroup(tc.ask.Comparable(), tc.used.Comparable(), tc.maxParallel, tc.before)
+			must.InDelta(t, tc.want, got, 1e-9)
+		})
+	}
+}
+
+// TestPreemption_Minimal: no victim could stay. One of 1000 MHz is enough on its own;
+// the one of 300 goes with it only because its priority is lower.
+func TestPreemption_Minimal(t *testing.T) {
+	ci.Parallel(t)
+	skipSR3(t, "SR3-003")
+
+	node := mock.Node() // 3900 MHz to give
+	p, _ := newPreemptor(t, node,
+		numbered(node, 100, 10, 300, 64, 0),
+		numbered(node, 101, 20, 1000, 64, 0),
+		numbered(node, 102, 90, 2600, 64, 0))
+	must.Eq(t, []uint64{101}, createIndexes(p.PreemptForTaskGroup(askFor(1000, 64, 0))))
+}
+
+// TestPreemption_MinimalRandom is TestPreemption_Minimal for random nodes.
+func TestPreemption_MinimalRandom(t *testing.T) {
+	ci.Parallel(t)
+	skipSR3(t, "SR3-003")
+
+	preempted, more := 0, 0
+	first := ""
+	for seed := range uint64(500) {
+		rng := rand.New(rand.NewPCG(seed, 4))
+		node, existing := randomNode(rng, 0)
+		ask := askFor(int64(100*(1+rng.IntN(35))), int64(128*(1+rng.IntN(56))), int64(1000*rng.IntN(60)))
+		p, _ := newPreemptor(t, node, existing...)
+		victims := p.PreemptForTaskGroup(ask)
+		if len(victims) < 2 {
+			continue
+		}
+		preempted++
+		for i, victim := range victims {
+			rest := structs.RemoveAllocs(slices.Clone(existing), slices.Delete(slices.Clone(victims), i, i+1))
+			if fit, _, _, _ := structs.AllocsFit(node, append(rest, &structs.Allocation{AllocatedResources: ask}), nil, true); fit {
+				more++
+				if first == "" {
+					first = fmt.Sprintf("seed %d: %d of %v could stay", seed, victim.CreateIndex, createIndexes(victims))
+				}
+				break
+			}
+		}
+	}
+	must.Greater(t, 50, preempted)
+	must.Eq(t, 0, more, must.Sprintf("of %d preemptions with two victims or more; %s", preempted, first))
+}
+
+// TestPreemptForDevice_Minimal: 4 GPUs, one is free, 3 are asked for. The allocation
+// with 2 is enough together with the free one.
+func TestPreemptForDevice_Minimal(t *testing.T) {
+	ci.Parallel(t)
+	skipSR3(t, "SR3-004")
+
+	node := gpuNode(4)
+	one, two := gpuAlloc(node, 10, "gpu-0"), gpuAlloc(node, 20, "gpu-1", "gpu-2")
+	one.CreateIndex, two.CreateIndex = 100, 101
+	p, ctx := newPreemptor(t, node, one, two)
+	devices := newDeviceAllocator(ctx, node)
+	devices.AddAllocs([]*structs.Allocation{one, two})
+	must.Eq(t, []uint64{101}, createIndexes(p.PreemptForDevice(&structs.RequestedDevice{Name: "gpu", Count: 3}, devices)))
+}
+
+// TestPreemptForDevice_UsableInstances: only the instances that the request can use
+// count. The newer allocation has one that is broken, or that the request does not
+// want, so the older one has to go.
+func TestPreemptForDevice_UsableInstances(t *testing.T) {
+	ci.Parallel(t)
+	skipSR3(t, "SR3-005")
+
+	for _, tc := range []struct {
+		name   string
+		broken bool
+		ask    *structs.RequestedDevice
+	}{
+		{name: "a broken one", broken: true, ask: &structs.RequestedDevice{Name: "gpu", Count: 1}},
+		{name: "another ID", ask: &structs.RequestedDevice{Name: "gpu", Count: 1, Constraints: structs.Constraints{
+			{LTarget: "${device.ids}", Operand: "set_contains", RTarget: "gpu-0"},
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := gpuNode(2)
+			node.NodeResources.Devices[0].Instances[1].Healthy = !tc.broken
+			older, newer := gpuAlloc(node, 10, "gpu-0"), gpuAlloc(node, 10, "gpu-1")
+			older.CreateIndex, newer.CreateIndex = 100, 101
+			option := rankGroup(t, node, []*structs.Allocation{older, newer},
+				&structs.Resources{CPU: 100, MemoryMB: 64, Devices: []*structs.RequestedDevice{tc.ask}}, 10, true)
+			must.NotNil(t, option, must.Sprint("the node is refused"))
+			must.Eq(t, []uint64{100}, createIndexes(option.PreemptedAllocs))
+		})
+	}
+}
+
+// TestPreemption_MaxParallelInOnePass: migrate.max_parallel of the group of a is 1.
+// After the first victim of a, one of b costs 0 and another one of a 50. All have the
+// same size and priority.
+func TestPreemption_MaxParallelInOnePass(t *testing.T) {
+	ci.Parallel(t)
+	skipSR3(t, "SR3-006")
+
+	node := mock.Node() // 3900 MHz to give
+	a, b := mock.Job(), mock.Job()
+	var existing []*structs.Allocation
+	for i, job := range []*structs.Job{b, b, a, a} {
+		job.TaskGroups[0].Migrate = &structs.MigrateStrategy{MaxParallel: 1}
+		alloc := runningAlloc(node, job, 10, 900)
+		alloc.CreateIndex = uint64(100 + i)
+		existing = append(existing, alloc)
+	}
+	p, _ := newPreemptor(t, node, existing...)
+	victims := p.PreemptForTaskGroup(askFor(2000, 64, 0)) // 300 are free: two have to go
+	must.Len(t, 2, victims)
+	must.NotEq(t, victims[0].JobID, victims[1].JobID, must.Sprint("both victims are of one group"))
+}
+
+// TestPreemption_StoppingFirst: an allocation that the servers have stopped, and whose
+// client has not reported the end yet, gives its room back in any case. No running one
+// has to go for the same room.
+func TestPreemption_StoppingFirst(t *testing.T) {
+	ci.Parallel(t)
+	skipSR3(t, "SR3-007")
+
+	node := mock.Node() // 3900 MHz to give
+	stopping, running := numbered(node, 100, 10, 1900, 64, 0), numbered(node, 101, 10, 1900, 64, 0)
+	stopping.DesiredStatus = structs.AllocDesiredStatusStop
+	option := rankGroup(t, node, []*structs.Allocation{stopping, running}, &structs.Resources{CPU: 1500, MemoryMB: 64}, 10, true)
+	must.NotNil(t, option)
+	must.Eq(t, []uint64{100}, createIndexes(option.PreemptedAllocs))
+}
+
+// TestPreemption_MinimalOverSteps: the victims for a GPU are chosen before those for the
+// CPU. The older allocation has a GPU and enough MHz, so it is enough alone.
+func TestPreemption_MinimalOverSteps(t *testing.T) {
+	ci.Parallel(t)
+	skipSR3(t, "SR3-016")
+
+	node := gpuNode(2) // 3900 MHz to give
+	older, newer := gpuAlloc(node, 10, "gpu-0"), gpuAlloc(node, 10, "gpu-1")
+	older.CreateIndex, newer.CreateIndex = 100, 101
+	older.AllocatedResources.Tasks["web"].Cpu.CpuShares = 3000
+	option := rankGroup(t, node, []*structs.Allocation{older, newer}, &structs.Resources{CPU: 2000, MemoryMB: 64,
+		Devices: []*structs.RequestedDevice{{Name: "gpu", Count: 1}}}, 10, true)
+	must.NotNil(t, option)
+	must.Eq(t, []uint64{100}, createIndexes(option.PreemptedAllocs))
+}
+
+// TestPreemption_Cores: work of a lower priority that has the cores goes too.
+func TestPreemption_Cores(t *testing.T) {
+	ci.Parallel(t)
+	skipSR3(t, "SR3-017")
+
+	node := mock.Node() // 4000 MHz
+	node.NodeResources.Cpu.TotalCpuCores = 4
+	node.NodeResources.Cpu.ReservableCpuCores = []uint16{0, 1}
+	low := numbered(node, 100, 10, 2000, 64, 0)
+	low.AllocatedResources.Tasks["web"].Cpu.ReservedCores = []uint16{0, 1}
+	option := rankGroup(t, node, []*structs.Allocation{low}, &structs.Resources{Cores: 1, MemoryMB: 64}, 10, true)
+	must.NotNil(t, option, must.Sprint("the node is refused"))
+	must.Eq(t, []uint64{100}, createIndexes(option.PreemptedAllocs))
+}
+
+// portsNode returns a node with the host networks default on eth0 and public on eth1.
+func portsNode() *structs.Node {
+	node := mock.Node()
+	node.NodeResources.Networks = append(node.NodeResources.Networks,
+		&structs.NetworkResource{Mode: "host", Device: "eth1", CIDR: "10.0.0.1/32", MBits: 1000})
+	node.NodeResources.NodeNetworks = append(node.NodeResources.NodeNetworks, &structs.NodeNetworkResource{
+		Mode: "host", Device: "eth1", Speed: 1000,
+		Addresses: []structs.NodeNetworkAddress{{Alias: "public", Address: "10.0.0.1", Family: structs.NodeNetworkAF_IPv4}},
+	})
+	return node
+}
+
+// withPorts gives an allocation ports of the network of its group.
+func withPorts(alloc *structs.Allocation, dynamic bool, network string, ports ...int) *structs.Allocation {
+	ip := map[string]string{"default": "192.168.0.100", "public": "10.0.0.1"}[network]
+	nw := &structs.NetworkResource{Mode: "host", IP: ip}
+	for _, value := range ports {
+		port := structs.Port{Label: fmt.Sprintf("p%d", value), Value: value, HostNetwork: network}
+		if dynamic {
+			nw.DynamicPorts = append(nw.DynamicPorts, port)
+		} else {
+			nw.ReservedPorts = append(nw.ReservedPorts, port)
+		}
+		alloc.AllocatedResources.Shared.Ports = append(alloc.AllocatedResources.Shared.Ports,
+			structs.AllocatedPortMapping{Label: port.Label, Value: value, HostIP: ip})
+	}
+	alloc.AllocatedResources.Shared.Networks = structs.Networks{nw}
+	return alloc
+}
+
+// TestPreemptForNetwork_Holders: the holder of each static port has to go, once, and
+// nobody else.
+func TestPreemptForNetwork_Holders(t *testing.T) {
+	ci.Parallel(t)
+
+	onTask := func(alloc *structs.Allocation, mbits int, ports ...int) *structs.Allocation {
+		nw := &structs.NetworkResource{Device: "eth0", IP: "192.168.0.100", MBits: mbits}
+		for _, value := range ports {
+			nw.ReservedPorts = append(nw.ReservedPorts, structs.Port{Label: fmt.Sprintf("p%d", value), Value: value})
+		}
+		alloc.AllocatedResources.Tasks["web"].Networks = structs.Networks{nw}
+		return alloc
+	}
+	static := func(network string, values ...int) *structs.NetworkResource {
+		ask := &structs.NetworkResource{Mode: "host"}
+		for _, value := range values {
+			ask.ReservedPorts = append(ask.ReservedPorts, structs.Port{Label: fmt.Sprintf("p%d", value), Value: value, HostNetwork: network})
+		}
+		return ask
+	}
+
+	for _, tc := range []struct {
+		name     string
+		finding  string
+		existing func(alloc func(index uint64) *structs.Allocation) []*structs.Allocation
+		ask      *structs.NetworkResource
+		task     bool // the ask is that of a task
+		want     []uint64
+	}{
+		{
+			name: "one port",
+			existing: func(alloc func(uint64) *structs.Allocation) []*structs.Allocation {
+				return []*structs.Allocation{withPorts(alloc(100), false, "default", 80), withPorts(alloc(101), false, "default", 81)}
+			},
+			ask: static("default", 80), want: []uint64{100},
+		},
+		{
+			name: "two ports of two allocations",
+			existing: func(alloc func(uint64) *structs.Allocation) []*structs.Allocation {
+				return []*structs.Allocation{withPorts(alloc(100), false, "default", 80), withPorts(alloc(101), false, "default", 443)}
+			},
+			ask: static("default", 80, 443), want: []uint64{100, 101},
+		},
+		{
+			name: "bandwidth of a task",
+			existing: func(alloc func(uint64) *structs.Allocation) []*structs.Allocation {
+				return []*structs.Allocation{onTask(alloc(100), 300), onTask(alloc(101), 600)}
+			},
+			ask: &structs.NetworkResource{MBits: 600}, task: true, want: []uint64{101},
+		},
+		{
+			name: "two ports of one allocation", finding: "SR3-009",
+			existing: func(alloc func(uint64) *structs.Allocation) []*structs.Allocation {
+				return []*structs.Allocation{withPorts(alloc(100), false, "default", 80, 443)}
+			},
+			ask: static("default", 80, 443), want: []uint64{100},
+		},
+		{
+			// The oldest holder of the number is found, whatever its host network
+			name: "the port on another host network", finding: "SR3-008",
+			existing: func(alloc func(uint64) *structs.Allocation) []*structs.Allocation {
+				return []*structs.Allocation{withPorts(alloc(100), false, "public", 80), withPorts(alloc(101), false, "default", 80)}
+			},
+			ask: static("default", 80), want: []uint64{101},
+		},
+		{
+			// 20000 is in the range of the dynamic ports, and the holder got it from there
+			name: "a dynamic port", finding: "SR3-010",
+			existing: func(alloc func(uint64) *structs.Allocation) []*structs.Allocation {
+				return []*structs.Allocation{withPorts(alloc(100), true, "default", 20000)}
+			},
+			ask: static("default", 20000), want: []uint64{100},
+		},
+		{
+			// The networks of groups have no device, and come before eth0
+			name: "the holder has it by its task", finding: "SR3-010",
+			existing: func(alloc func(uint64) *structs.Allocation) []*structs.Allocation {
+				return []*structs.Allocation{onTask(alloc(100), 0, 80), withPorts(alloc(101), false, "default", 81)}
+			},
+			ask: static("default", 80), want: []uint64{100},
+		},
+		{
+			// 1000 MBits, all in use: the holder of the port gives 500 back
+			name: "the port and the bandwidth",
+			existing: func(alloc func(uint64) *structs.Allocation) []*structs.Allocation {
+				return []*structs.Allocation{onTask(alloc(100), 500, 80), onTask(alloc(101), 500)}
+			},
+			ask:  &structs.NetworkResource{MBits: 400, ReservedPorts: []structs.Port{{Label: "p80", Value: 80}}},
+			task: true, want: []uint64{100},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.finding != "" {
+				skipSR3(t, tc.finding)
+			}
+			node := portsNode()
+			if tc.task {
+				node.NodeResources.Networks = node.NodeResources.Networks[:1] // eth0 only, with 1000 MBits
+			}
+			existing := tc.existing(func(index uint64) *structs.Allocation { return numbered(node, index, 10, 100, 64, 0) })
+			index := structs.NewNetworkIndex()
+			must.NoError(t, index.SetNode(node))
+			index.AddAllocs(existing)
+			assign := func(index *structs.NetworkIndex) error {
+				if tc.task {
+					_, err := index.AssignTaskNetwork(tc.ask.Copy())
+					return err
+				}
+				_, err := index.AssignPorts(tc.ask.Copy())
+				return err
+			}
+			must.Error(t, assign(index), must.Sprint("the node has room"))
+
+			p, _ := newPreemptor(t, node, existing...)
+			victims := p.PreemptForNetwork(tc.ask, index)
+			must.Eq(t, tc.want, createIndexes(victims))
+			without := structs.NewNetworkIndex()
+			must.NoError(t, without.SetNode(node))
+			without.AddAllocs(structs.RemoveAllocs(slices.Clone(existing), victims))
+			must.NoError(t, assign(without))
+		})
+	}
+}
+
+// TestPreemptForNetwork_KeepsTheHolder: the second pass, which drops the victims that are
+// not needed, looks at the bandwidth only. 100 has port 80 and 100 MBits, 101 has 900 MBits.
+// Port 80 and 500 MBits need both: without 100 the port is taken, without 101 only 100
+// MBits are free.
+func TestPreemptForNetwork_KeepsTheHolder(t *testing.T) {
+	ci.Parallel(t)
+	skipSR3(t, "SR3-010")
+
+	node := mock.Node() // 1000 MBits
+	holder, wide := numbered(node, 100, 10, 100, 64, 0), numbered(node, 101, 10, 100, 64, 0)
+	holder.AllocatedResources.Tasks["web"].Networks = structs.Networks{{
+		Device: "eth0", IP: "192.168.0.100", MBits: 100, ReservedPorts: []structs.Port{{Label: "http", Value: 80}}}}
+	wide.AllocatedResources.Tasks["web"].Networks = structs.Networks{{Device: "eth0", IP: "192.168.0.100", MBits: 900}}
+	for _, mbits := range []int{500, 200} {
+		option := rankGroup(t, node, []*structs.Allocation{holder, wide}, &structs.Resources{CPU: 100, MemoryMB: 64,
+			Networks: structs.Networks{{MBits: mbits, ReservedPorts: []structs.Port{{Label: "http", Value: 80}}}}}, 10, true)
+		must.NotNil(t, option, must.Sprintf("%d MBits: the node is refused", mbits))
+		must.Eq(t, []uint64{100, 101}, createIndexes(option.PreemptedAllocs))
+	}
+}
