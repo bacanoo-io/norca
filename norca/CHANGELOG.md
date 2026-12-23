@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: Preemption first takes allocations that are being stopped already and only wait for their client. Before, a running allocation could be stopped for room that was about to be free.
+
 * scheduler: Preemption for devices stops only as many allocations as the free devices leave open, and counts only devices that the request can use. Before, an allocation could be stopped for nothing, and a node was refused when the chosen one had a broken device or one that a constraint on `${device.ids}` excludes.
 
 * scheduler: Preemption for CPU, memory and disk stops no allocation that could stay. Before, a small allocation of a low priority was stopped too, although a larger one that had to go gave enough room alone.

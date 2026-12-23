@@ -382,17 +382,87 @@ func TestPreemption_MaxParallelInOnePass(t *testing.T) {
 
 // TestPreemption_StoppingFirst: an allocation that the servers have stopped, and whose
 // client has not reported the end yet, gives its room back in any case. No running one
-// has to go for the same room.
+// has to go for the same room, whatever its priority. Of a priority that is too close,
+// also a stopped one is left alone.
 func TestPreemption_StoppingFirst(t *testing.T) {
 	ci.Parallel(t)
-	skipSR3(t, "SR3-007")
 
-	node := mock.Node() // 3900 MHz to give
-	stopping, running := numbered(node, 100, 10, 1900, 64, 0), numbered(node, 101, 10, 1900, 64, 0)
-	stopping.DesiredStatus = structs.AllocDesiredStatusStop
-	option := rankGroup(t, node, []*structs.Allocation{stopping, running}, &structs.Resources{CPU: 1500, MemoryMB: 64}, 10, true)
-	must.NotNil(t, option)
-	must.Eq(t, []uint64{100}, createIndexes(option.PreemptedAllocs))
+	for _, tc := range []struct {
+		name     string
+		priority int
+		ask      *structs.Resources
+		want     []uint64
+	}{
+		{name: "CPU", priority: 10, ask: &structs.Resources{CPU: 1500, MemoryMB: 64}, want: []uint64{100}},
+		{name: "of a higher priority", priority: 80, ask: &structs.Resources{CPU: 1500, MemoryMB: 64}, want: []uint64{100}},
+		{name: "of a priority too close", priority: 81, ask: &structs.Resources{CPU: 1500, MemoryMB: 64}, want: []uint64{101}},
+		{name: "a device", priority: 80, ask: &structs.Resources{CPU: 10, MemoryMB: 64,
+			Devices: []*structs.RequestedDevice{{Name: "gpu", Count: 1}}}, want: []uint64{100}},
+		{name: "bandwidth", priority: 80, ask: &structs.Resources{CPU: 10, MemoryMB: 64,
+			Networks: structs.Networks{{MBits: 400}}}, want: []uint64{100}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := gpuNode(2) // 3900 MHz to give, and 1000 MBits
+			stopping, running := gpuAlloc(node, tc.priority, "gpu-0"), gpuAlloc(node, 10, "gpu-1")
+			stopping.CreateIndex, running.CreateIndex = 100, 101
+			for _, alloc := range []*structs.Allocation{stopping, running} {
+				web := alloc.AllocatedResources.Tasks["web"]
+				web.Cpu.CpuShares = 1900
+				web.Networks = structs.Networks{{Device: "eth0", IP: "192.168.0.100", MBits: 500}}
+			}
+			stopping.DesiredStatus = structs.AllocDesiredStatusStop
+			option := rankGroup(t, node, []*structs.Allocation{stopping, running}, tc.ask, 10, true)
+			must.NotNil(t, option)
+			must.Eq(t, tc.want, createIndexes(option.PreemptedAllocs))
+		})
+	}
+}
+
+// TestPreemptForDevice_StoppingModel: of two models, the one goes whose allocation the
+// servers have stopped.
+func TestPreemptForDevice_StoppingModel(t *testing.T) {
+	ci.Parallel(t)
+
+	node := twoModelNode()
+	var existing []*structs.Allocation
+	for i, model := range node.NodeResources.Devices {
+		alloc := numbered(node, uint64(100+i), 10+10*i, 100, 64, 0)
+		alloc.AllocatedResources.Tasks["web"].Devices = []*structs.AllocatedDeviceResource{{
+			Vendor: model.Vendor, Type: model.Type, Name: model.Name,
+			DeviceIDs: []string{model.Instances[0].ID, model.Instances[1].ID},
+		}}
+		existing = append(existing, alloc)
+	}
+	existing[1].DesiredStatus = structs.AllocDesiredStatusStop
+	p, ctx := newPreemptor(t, node, existing...)
+	devices := newDeviceAllocator(ctx, node)
+	devices.AddAllocs(existing)
+	must.Eq(t, []uint64{101}, createIndexes(p.PreemptForDevice(&structs.RequestedDevice{Name: "nvidia/gpu", Count: 1}, devices)))
+}
+
+// TestPreemptForDevice_MixedModelsUsable: a broken instance does not count for a request
+// over several models either. 101 has the broken one, so 100 has to go beside 102.
+func TestPreemptForDevice_MixedModelsUsable(t *testing.T) {
+	ci.Parallel(t)
+
+	node := twoModelNode()
+	a, b := node.NodeResources.Devices[0], node.NodeResources.Devices[1]
+	b.Instances[1].Healthy = false
+	holds := func(index uint64, model *structs.NodeDeviceResource, instances ...*structs.NodeDevice) *structs.Allocation {
+		alloc := numbered(node, index, 10, 100, 64, 0)
+		device := &structs.AllocatedDeviceResource{Vendor: model.Vendor, Type: model.Type, Name: model.Name}
+		for _, instance := range instances {
+			device.DeviceIDs = append(device.DeviceIDs, instance.ID)
+		}
+		alloc.AllocatedResources.Tasks["web"].Devices = []*structs.AllocatedDeviceResource{device}
+		return alloc
+	}
+	existing := []*structs.Allocation{holds(100, b, b.Instances[0]), holds(101, b, b.Instances[1]), holds(102, a, a.Instances...)}
+	p, ctx := newPreemptor(t, node, existing...)
+	devices := newDeviceAllocator(ctx, node)
+	devices.AddAllocs(existing)
+	must.Eq(t, []uint64{100, 102}, createIndexes(p.PreemptForDevice(
+		&structs.RequestedDevice{Name: "nvidia/gpu", Count: 3, MixedModels: true}, devices)))
 }
 
 // TestPreemption_MinimalOverSteps: the victims for a GPU are chosen before those for the

@@ -336,10 +336,23 @@ func withoutUnneeded(victims []*structs.Allocation, canStay func(*structs.Alloca
 	return needed
 }
 
+// stoppingPriority is the priority of the allocations that the servers have stopped
+// and whose client has not reported the end yet. They give their room back in any
+// case, so they go before all that keeps running.
+const stoppingPriority = math.MinInt
+
+// victimPriority returns the priority by which an allocation is chosen to go.
+func victimPriority(alloc *structs.Allocation) int {
+	if alloc.ServerTerminalStatus() {
+		return stoppingPriority
+	}
+	return alloc.Job.Priority
+}
+
 // staysBefore is the order in which victims are kept when not all of them have to
 // go: those of the highest priority first and then the oldest.
 func staysBefore(a, b *structs.Allocation) int {
-	return cmp.Or(cmp.Compare(b.Job.Priority, a.Job.Priority),
+	return cmp.Or(cmp.Compare(victimPriority(b), victimPriority(a)),
 		cmp.Compare(a.CreateIndex, b.CreateIndex), cmp.Compare(a.ID, b.ID))
 }
 
@@ -746,11 +759,12 @@ func selectBestAllocs(preemptionOptions []*deviceGroupAllocs) []*structs.Allocat
 			return false
 		})
 
-		// Find unique priorities and add them to calculate net priority
+		// Find unique priorities and add them to calculate net priority. What the
+		// servers have stopped costs nothing.
 		priorities := map[int]struct{}{}
 		netPriority := 0
 		for _, alloc := range filteredAllocs {
-			if _, ok := priorities[alloc.Job.Priority]; !ok {
+			if _, ok := priorities[alloc.Job.Priority]; !ok && !alloc.ServerTerminalStatus() {
 				priorities[alloc.Job.Priority] = struct{}{}
 				netPriority += alloc.Job.Priority
 			}
@@ -819,7 +833,8 @@ func scoreForNetwork(resourceUsed *structs.NetworkResource, resourceNeeded *stru
 }
 
 // filterAndGroupPreemptibleAllocs groups allocations by priority after filtering allocs
-// that are not preemptible based on the jobPriority arg
+// that are not preemptible based on the jobPriority arg. Those that the servers have
+// stopped are the first group.
 func filterAndGroupPreemptibleAllocs(jobPriority int, current []*structs.Allocation) []*groupedAllocs {
 	allocsByPriority := make(map[int][]*structs.Allocation)
 	for _, alloc := range current {
@@ -833,12 +848,8 @@ func filterAndGroupPreemptibleAllocs(jobPriority int, current []*structs.Allocat
 		if jobPriority-alloc.Job.Priority < 10 {
 			continue
 		}
-		grpAllocs, ok := allocsByPriority[alloc.Job.Priority]
-		if !ok {
-			grpAllocs = make([]*structs.Allocation, 0)
-		}
-		grpAllocs = append(grpAllocs, alloc)
-		allocsByPriority[alloc.Job.Priority] = grpAllocs
+		priority := victimPriority(alloc)
+		allocsByPriority[priority] = append(allocsByPriority[priority], alloc)
 	}
 
 	var groupedSortedAllocs []*groupedAllocs
