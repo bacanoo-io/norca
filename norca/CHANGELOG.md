@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: `norca job plan` counts each allocation of a system or sysbatch job once, as what the evaluation does with it. A lost allocation counts as `destroy`, one that waits for its disconnected client as `ignore`; both were missing. With `max_parallel` the updates of the next rounds count as `ignore`, as for a service job; before, all of them were shown as `create/destroy update`. A finished allocation of a sysbatch job counts as `create` when it runs again and as `ignore` when it does not, not as an update.
+
 * scheduler: `norca job plan` shows the right numbers for a system job whose new constraint leaves out nodes on which the job runs: their allocations count as `destroy`. Before, each was also taken off the number of the created ones, so that the plan showed `18446744073709551614 create`.
 
 * autoscaler: A system job with a `bridge` network or a port counts for the room on the nodes of a node group that has none yet, as one without them does. Blocked work that fits only without it gets one node to try. Before, it got all its nodes at once.

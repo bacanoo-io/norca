@@ -6,6 +6,7 @@ package scheduler
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -1292,62 +1293,44 @@ func TestProgressMade(t *testing.T) {
 		progressMade(deployment) && progressMade(deploymentUpdates))
 }
 
+// Each allocation counts once, as what the plan does with it.
 func TestDesiredUpdates(t *testing.T) {
 	ci.Parallel(t)
 
-	tg1 := &structs.TaskGroup{Name: "foo"}
-	tg2 := &structs.TaskGroup{Name: "bar"}
-	a2 := &structs.Allocation{TaskGroup: "bar"}
+	foo, bar := &structs.TaskGroup{Name: "foo"}, &structs.TaskGroup{Name: "bar"}
+	tuples := func(tg *structs.TaskGroup, n int) (out []allocTuple) {
+		for range n {
+			out = append(out, allocTuple{TaskGroup: tg, Alloc: &structs.Allocation{
+				ID: uuid.Generate(), TaskGroup: tg.Name, ClientStatus: structs.AllocClientStatusRunning,
+			}})
+		}
+		return out
+	}
+	ended := tuples(bar, 3)
+	for _, tuple := range ended {
+		tuple.Alloc.ClientStatus = structs.AllocClientStatusComplete
+	}
+	starts := []allocTuple{{TaskGroup: foo, Alloc: &structs.Allocation{NodeID: "a"}}, {TaskGroup: foo, Alloc: &structs.Allocation{NodeID: "b"}}}
+	updates := slices.Concat(tuples(foo, 1), tuples(bar, 2), ended[:2])
+	removed := tuples(&structs.TaskGroup{Name: "gone"}, 1)
+	removed[0].TaskGroup = nil
 
-	place := []allocTuple{
-		{TaskGroup: tg1},
-		{TaskGroup: tg1},
-		{TaskGroup: tg1},
-		{TaskGroup: tg2},
-	}
-	stop := []allocTuple{
-		{TaskGroup: tg2, Alloc: a2},
-		{TaskGroup: tg2, Alloc: a2},
-	}
-	ignore := []allocTuple{
-		{TaskGroup: tg1},
-	}
-	migrate := []allocTuple{
-		{TaskGroup: tg2},
-	}
-	inplace := []allocTuple{
-		{TaskGroup: tg1},
-		{TaskGroup: tg1},
-	}
-	destructive := []allocTuple{
-		{TaskGroup: tg1},
-		{TaskGroup: tg2},
-		{TaskGroup: tg2},
-	}
 	diff := &diffResult{
-		place:   place,
-		stop:    stop,
-		ignore:  ignore,
-		migrate: migrate,
+		// The limit holds back the last update of bar that runs, and the last one that ended
+		place:         slices.Concat(starts, updates[:2], updates[3:4]),
+		update:        updates,
+		stop:          slices.Concat(removed, tuples(bar, 1)),
+		lost:          tuples(bar, 1),
+		ignore:        tuples(foo, 1),
+		disconnecting: tuples(foo, 1),
+		migrate:       tuples(bar, 1),
 	}
-
-	expected := map[string]*structs.DesiredUpdates{
-		"foo": {
-			Place:             3,
-			Ignore:            1,
-			InPlaceUpdate:     2,
-			DestructiveUpdate: 1,
-		},
-		"bar": {
-			Place:             1,
-			Stop:              2,
-			Migrate:           1,
-			DestructiveUpdate: 2,
-		},
-	}
-
-	desired := desiredUpdates(diff, inplace, destructive)
-	require.True(t, reflect.DeepEqual(desired, expected), "desiredUpdates() returned %#v; want %#v", desired, expected)
+	inplace := slices.Concat(tuples(foo, 2), ended[2:])
+	must.Eq(t, map[string]*structs.DesiredUpdates{
+		"foo":  {Place: 2, Ignore: 2, InPlaceUpdate: 2, DestructiveUpdate: 1},
+		"bar":  {Place: 1, Stop: 2, Migrate: 1, DestructiveUpdate: 1, Ignore: 3},
+		"gone": {Stop: 1},
+	}, desiredUpdates(diff, inplace, updates))
 }
 
 func TestUtil_AdjustQueuedAllocations(t *testing.T) {

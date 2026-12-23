@@ -863,79 +863,61 @@ func inplaceUpdate(ctx Context, eval *structs.Evaluation, job *structs.Job,
 	return updates[:n], updates[n:]
 }
 
-// desiredUpdates takes the diffResult as well as the set of inplace and
-// destructive updates and returns a map of task groups to their set of desired
-// updates.
+// desiredUpdates counts by task group what the plan of a system job does with each
+// allocation (Norca). It is called when evictAndPlace has added the updates of this round to
+// the placements. Those that the limit of a rolling update holds back are ignored, as in the
+// reconciler of the other jobs, and so is what only gets another status.
 func desiredUpdates(diff *diffResult, inplaceUpdates,
 	destructiveUpdates []allocTuple) map[string]*structs.DesiredUpdates {
 	desiredTgs := make(map[string]*structs.DesiredUpdates)
+	of := func(group string) *structs.DesiredUpdates {
+		des, ok := desiredTgs[group]
+		if !ok {
+			des = &structs.DesiredUpdates{}
+			desiredTgs[group] = des
+		}
+		return des
+	}
 
+	placed := make(map[string]struct{}, len(diff.place))
 	for _, tuple := range diff.place {
-		name := tuple.TaskGroup.Name
-		des, ok := desiredTgs[name]
-		if !ok {
-			des = &structs.DesiredUpdates{}
-			desiredTgs[name] = des
+		if tuple.Alloc != nil {
+			placed[tuple.Alloc.ID] = struct{}{}
 		}
-
-		des.Place++
-	}
-
-	for _, tuple := range diff.stop {
-		name := tuple.Alloc.TaskGroup
-		des, ok := desiredTgs[name]
-		if !ok {
-			des = &structs.DesiredUpdates{}
-			desiredTgs[name] = des
+		if tuple.replacesLive() {
+			of(tuple.TaskGroup.Name).DestructiveUpdate++
+		} else {
+			of(tuple.TaskGroup.Name).Place++
 		}
-
-		des.Stop++
 	}
-
-	for _, tuple := range diff.ignore {
-		name := tuple.TaskGroup.Name
-		des, ok := desiredTgs[name]
-		if !ok {
-			des = &structs.DesiredUpdates{}
-			desiredTgs[name] = des
-		}
-
-		des.Ignore++
-	}
-
-	for _, tuple := range diff.migrate {
-		name := tuple.TaskGroup.Name
-		des, ok := desiredTgs[name]
-		if !ok {
-			des = &structs.DesiredUpdates{}
-			desiredTgs[name] = des
-		}
-
-		des.Migrate++
-	}
-
-	for _, tuple := range inplaceUpdates {
-		name := tuple.TaskGroup.Name
-		des, ok := desiredTgs[name]
-		if !ok {
-			des = &structs.DesiredUpdates{}
-			desiredTgs[name] = des
-		}
-
-		des.InPlaceUpdate++
-	}
-
 	for _, tuple := range destructiveUpdates {
-		name := tuple.TaskGroup.Name
-		des, ok := desiredTgs[name]
-		if !ok {
-			des = &structs.DesiredUpdates{}
-			desiredTgs[name] = des
+		if _, ok := placed[tuple.Alloc.ID]; !ok {
+			of(tuple.TaskGroup.Name).Ignore++
 		}
-
-		des.DestructiveUpdate++
 	}
-
+	for _, tuple := range inplaceUpdates {
+		if tuple.Alloc.TerminalStatus() {
+			of(tuple.TaskGroup.Name).Ignore++ // not in the plan, see inplaceUpdate
+		} else {
+			of(tuple.TaskGroup.Name).InPlaceUpdate++
+		}
+	}
+	// The group of a stopped allocation can be gone
+	for _, tuple := range diff.stop {
+		of(tuple.Alloc.TaskGroup).Stop++
+	}
+	for _, tuple := range diff.lost {
+		of(tuple.Alloc.TaskGroup).Stop++
+	}
+	for _, tuple := range diff.migrate {
+		of(tuple.TaskGroup.Name).Migrate++
+	}
+	for _, tuple := range diff.ignore {
+		of(tuple.TaskGroup.Name).Ignore++
+	}
+	for _, tuple := range diff.disconnecting {
+		of(tuple.TaskGroup.Name).Ignore++
+	}
 	return desiredTgs
 }
 

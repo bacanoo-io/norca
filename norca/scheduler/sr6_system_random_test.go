@@ -45,10 +45,7 @@ type replacedAlloc struct {
 
 // openSystemFaults are the faults of the random test that an open finding explains. They
 // do not fail it without NORCA_REVIEW_RED=1.
-var openSystemFaults = map[string]string{
-	"annotation-stop": "SR6-012",
-	"annotation-none": "SR6-012",
-}
+var openSystemFaults = map[string]string{}
 
 func (s *systemRun) logf(format string, args ...any) {
 	s.log = append(s.log, fmt.Sprintf(format, args...))
@@ -518,13 +515,55 @@ func (s *systemRun) evaluate(eval *structs.Evaluation) {
 			if place < 0 {
 				s.fail("annotation-below-0 %s: create %d", tg.Name, u.Place)
 			}
-			if !rolling && int(place+destroy) != dry[tg.Name].placed+dryEval.QueuedAllocations[tg.Name] {
+			if int(place+destroy) != dry[tg.Name].placed+dryEval.QueuedAllocations[tg.Name] {
 				s.fail("annotation-place %s: create %d and destructive %d, plan places %d and %d wait", tg.Name, place, destroy,
 					dry[tg.Name].placed, dryEval.QueuedAllocations[tg.Name])
 			}
-			if stops := int64(u.Stop+u.Migrate) + destroy; !rolling && int(stops) != dry[tg.Name].stopped+outdated {
+			if stops := int64(u.Stop+u.Migrate) + destroy; int(stops) < dry[tg.Name].stopped || int(stops) > dry[tg.Name].stopped+q-missing {
 				s.fail("annotation-stop %s: stop %d, migrate %d, destructive %d, plan stops %d", tg.Name, u.Stop, u.Migrate,
 					destroy, dry[tg.Name].stopped)
+			}
+			if !rolling {
+				exact := dry[tg.Name].stopped
+				back := 0
+				for i := range s.nodes {
+					node := s.node(i)
+					for _, l := range live[node.ID] {
+						if l.TaskGroup != tg.Name || !s.serves(node, tg) || l.ServerTerminalStatus() {
+							continue
+						}
+						index := -1
+						for i := range tg.Count {
+							if l.GroupIndex() == fmt.Sprintf("%s[%d]", tg.Name, i) {
+								index = i
+							}
+						}
+						if index < 0 || before[l.ID] == nil || s.state(node.ID, tg.Name, index, live[node.ID]) != "outdated" {
+							continue
+						}
+						if b := before[l.ID]; b != nil && b.DesiredTransition.ShouldMigrate() {
+							continue // stopped before: a create
+						}
+						exact++
+						if b := before[l.ID]; b != nil && b.ClientStatus == structs.AllocClientStatusUnknown || b != nil && b.NeedsToReconnect() {
+							back++
+						}
+					}
+				}
+				if got := int(u.Stop + u.Migrate + u.DestructiveUpdate); got != exact {
+					for _, b := range before {
+						if l := s.allocsByID()[b.ID]; b.TaskGroup == tg.Name {
+							s.logf("   %s on %s before %s/%s after %s/%s %q migrate %v", b.ID[:4], b.Name, b.DesiredStatus, b.ClientStatus, l.DesiredStatus, l.ClientStatus, l.DesiredDescription, b.DesiredTransition.ShouldMigrate())
+						}
+					}
+					s.fail("exact-stop %s: %+v, plan %+v, want %d", tg.Name, *u, dry[tg.Name], exact)
+				}
+				if got := int(u.InPlaceUpdate); got+back != dry[tg.Name].inPlace && got != dry[tg.Name].inPlace {
+					s.fail("exact-in-place %s: %+v, plan %+v, back %d", tg.Name, *u, dry[tg.Name], back)
+				}
+			}
+			if held := dry[tg.Name].inPlace - int(u.InPlaceUpdate); held < 0 || held > int(u.Ignore)+int(u.DestructiveUpdate) {
+				s.fail("annotation-in-place %s: %d, plan %d", tg.Name, u.InPlaceUpdate, dry[tg.Name].inPlace)
 			}
 		} else if d.placed+d.stopped > 0 {
 			s.fail("annotation-none %s: %+v", tg.Name, d)

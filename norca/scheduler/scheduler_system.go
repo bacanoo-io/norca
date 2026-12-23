@@ -407,6 +407,11 @@ func (s *SystemScheduler) computeJobAllocs() error {
 		}
 	}
 	if s.eval.AnnotatePlan {
+		for i := range selected {
+			if sel := &selected[i]; slices.ContainsFunc(destructiveUpdates, func(u allocTuple) bool { return u.Alloc.ID == sel.Alloc.ID }) {
+				diff.place = append(diff.place, sel.allocTuple)
+			}
+		}
 		s.annotate(desiredUpdates(diff, inplaceUpdates, destructiveUpdates), selected)
 	}
 	kept := groupsKeepingAllocs(diff.ignore, diff.disconnecting, inplaceUpdates, waiting)

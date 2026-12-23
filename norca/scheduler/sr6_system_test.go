@@ -210,7 +210,6 @@ func TestCountFiltered(t *testing.T) {
 // stopped, and job plan shows a stop, as it does for a service job.
 func TestSystemSched_PlanCountsLost(t *testing.T) {
 	ci.Parallel(t)
-	openSR6(t, "SR6-012")
 	c := newSR6Cluster(t, 2)
 	job := sr6Job(structs.JobTypeSystem, "web")
 	c.register(job)
@@ -221,7 +220,25 @@ func TestSystemSched_PlanCountsLost(t *testing.T) {
 	_, stopped, _ := planned(c, plan, "web")
 	must.Eq(t, 1, stopped)
 	must.MapContainsKey(t, plan.Annotations.DesiredTGUpdates, "web")
-	must.Eq(t, uint64(1), plan.Annotations.DesiredTGUpdates["web"].Stop)
+	must.Eq(t, structs.DesiredUpdates{Stop: 1, Ignore: 1}, *plan.Annotations.DesiredTGUpdates["web"])
+}
+
+// A rolling update of 5 nodes, one at a time: job plan shows one update, like for a service
+// job, and not the four that wait for the next rounds.
+func TestSystemSched_PlanCountsHeldBack(t *testing.T) {
+	ci.Parallel(t)
+	c := newSR6Cluster(t, 5)
+	job := sr6Job(structs.JobTypeSystem, "web")
+	job.Update = structs.UpdateStrategy{MaxParallel: 1, Stagger: 30 * time.Second}
+	c.register(job)
+	c.evaluate(job, structs.EvalTriggerJobRegister, false)
+	c.report(job, structs.AllocClientStatusRunning)
+	next := sr6Change(job, func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Env = map[string]string{"v": "2"} })
+	c.register(next)
+	plan, _ := c.evaluate(next, structs.EvalTriggerJobRegister, true)
+	_, stopped, _ := planned(c, plan, "web")
+	must.Eq(t, 1, stopped)
+	must.Eq(t, structs.DesiredUpdates{DestructiveUpdate: 1, Ignore: 4}, *plan.Annotations.DesiredTGUpdates["web"])
 }
 
 // The new version of a job asks for 5000 MHz, a node has 3900. "An allocation for whose new
