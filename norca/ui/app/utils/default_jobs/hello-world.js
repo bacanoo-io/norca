@@ -36,7 +36,7 @@ export default `job "hello-world" {
       port     = "www"
     }
 
-    // Tasks are individual units of work that are run by Nomad.
+    // Tasks are individual units of work that are run by Norca.
     task "web" {
       // This particular task starts a simple web server within a Docker container
       driver = "docker"
