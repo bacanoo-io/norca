@@ -63,21 +63,6 @@ func (n *NetworkPreemptionResource) Distance() float64 {
 	return networkResourceDistance(n.availableResources, n.resourceNeeded)
 }
 
-// BasePreemptionResource implements PreemptionResource for CPU/Memory/Disk
-type BasePreemptionResource struct {
-	availableResources *structs.ComparableResources
-	resourceNeeded     *structs.ComparableResources
-}
-
-func (b *BasePreemptionResource) MeetsRequirements() bool {
-	super, _ := b.availableResources.Superset(b.resourceNeeded)
-	return super
-}
-
-func (b *BasePreemptionResource) Distance() float64 {
-	return basicResourceDistance(b.resourceNeeded, b.availableResources)
-}
-
 // PreemptionResourceFactory returns a new PreemptionResource
 type PreemptionResourceFactory func(availableResources *structs.ComparableResources, resourceAsk *structs.ComparableResources) PreemptionResource
 
@@ -88,16 +73,6 @@ func GetNetworkPreemptionResourceFactory() PreemptionResourceFactory {
 		return &NetworkPreemptionResource{
 			availableResources: available,
 			resourceNeeded:     resourceNeeded.Flattened.Networks[0],
-		}
-	}
-}
-
-// GetBasePreemptionResourceFactory returns a preemption resource factory for CPU/Memory/Disk
-func GetBasePreemptionResourceFactory() PreemptionResourceFactory {
-	return func(availableResources *structs.ComparableResources, resourceNeeded *structs.ComparableResources) PreemptionResource {
-		return &BasePreemptionResource{
-			availableResources: availableResources,
-			resourceNeeded:     resourceNeeded,
 		}
 	}
 }
@@ -180,10 +155,7 @@ func (p *Preemptor) choose(candidates []*structs.Allocation, find func() []*stru
 	needed = slices.DeleteFunc(slices.Clone(needed), func(alloc *structs.Allocation) bool {
 		return slices.ContainsFunc(p.chosen, func(gone *structs.Allocation) bool { return gone.ID == alloc.ID })
 	})
-	slices.SortFunc(needed, func(a, b *structs.Allocation) int {
-		return cmp.Or(cmp.Compare(b.Job.Priority, a.Job.Priority),
-			cmp.Compare(a.CreateIndex, b.CreateIndex), cmp.Compare(a.ID, b.ID))
-	})
+	slices.SortFunc(needed, staysBefore)
 	for _, alloc := range needed {
 		if p.tries == 0 {
 			break
@@ -339,13 +311,36 @@ func (p *Preemptor) PreemptForTaskGroup(resourceAsk *structs.AllocatedResources)
 		return nil
 	}
 
-	// We do another pass to eliminate unnecessary preemptions
-	// This filters out allocs whose resources are already covered by another alloc
-	basePreemptionResource := GetBasePreemptionResourceFactory()
-	resourcesNeeded = resourceAsk.Comparable()
-	filteredBestAllocs := p.filterSuperset(bestAllocs, remainingResources, resourcesNeeded, basePreemptionResource)
-	return filteredBestAllocs
+	return withoutUnneeded(bestAllocs, func(alloc *structs.Allocation) bool {
+		without := availableResources.Copy()
+		without.Subtract(p.allocDetails[alloc.ID].resources)
+		if enough, _ := without.Superset(resourcesAsked); !enough {
+			return false
+		}
+		availableResources = without
+		return true
+	})
+}
 
+// withoutUnneeded returns the victims without those that can stay. canStay returns
+// whether the others give enough without the allocation, and then counts it as one
+// that stays. The allocations are asked in the order of staysBefore, so what is left
+// is a set of which none can stay.
+func withoutUnneeded(victims []*structs.Allocation, canStay func(*structs.Allocation) bool) []*structs.Allocation {
+	needed := slices.Clone(victims)
+	for _, alloc := range slices.SortedFunc(slices.Values(victims), staysBefore) {
+		if canStay(alloc) {
+			needed = slices.DeleteFunc(needed, func(a *structs.Allocation) bool { return a.ID == alloc.ID })
+		}
+	}
+	return needed
+}
+
+// staysBefore is the order in which victims are kept when not all of them have to
+// go: those of the highest priority first and then the oldest.
+func staysBefore(a, b *structs.Allocation) int {
+	return cmp.Or(cmp.Compare(b.Job.Priority, a.Job.Priority),
+		cmp.Compare(a.CreateIndex, b.CreateIndex), cmp.Compare(a.ID, b.ID))
 }
 
 // PreemptForNetwork tries to find allocations to preempt to meet network resources.

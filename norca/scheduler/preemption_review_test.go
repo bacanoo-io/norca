@@ -275,7 +275,6 @@ func TestPreemption_Distance(t *testing.T) {
 // the one of 300 goes with it only because its priority is lower.
 func TestPreemption_Minimal(t *testing.T) {
 	ci.Parallel(t)
-	skipSR3(t, "SR3-003")
 
 	node := mock.Node() // 3900 MHz to give
 	p, _ := newPreemptor(t, node,
@@ -288,7 +287,6 @@ func TestPreemption_Minimal(t *testing.T) {
 // TestPreemption_MinimalRandom is TestPreemption_Minimal for random nodes.
 func TestPreemption_MinimalRandom(t *testing.T) {
 	ci.Parallel(t)
-	skipSR3(t, "SR3-003")
 
 	preempted, more := 0, 0
 	first := ""

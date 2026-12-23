@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: Preemption for CPU, memory and disk stops no allocation that could stay. Before, a small allocation of a low priority was stopped too, although a larger one that had to go gave enough room alone.
+
 * csi: A node gets no more volumes than its plugin allows (`MaxVolumes`), and is no longer refused while it has room. The scheduler counts each volume of the node, of the plan and of the new allocation once, with the index of a `per_alloc` volume. Before, two volumes of one group or two allocations of one plan could go past the limit, and at the limit a node was refused also for a volume that it had, for an update of the job that uses it, and because of finished batch allocations.
 
 * csi: A `read_only` request is not placed while a volume with a single-node access mode has the claim of another job, and waits until the claim is released. Before, it was placed, and the claim failed on the client.
