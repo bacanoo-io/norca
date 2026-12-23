@@ -5,6 +5,7 @@ package structs
 
 import (
 	"fmt"
+	"slices"
 )
 
 // The approval gate (Norca): a job with gate { approval = true } holds every
@@ -123,4 +124,103 @@ func (g *DeploymentGate) Copy() *DeploymentGate {
 // for approval: pending, with a gate.
 func (d *Deployment) WaitsForApproval() bool {
 	return d != nil && d.Status == DeploymentStatusPending && d.Gate != nil
+}
+
+// VersionBeforeGate returns the version of the job that runs while job, the current
+// one, waits for its approval, as it is stored: with the counts that a scaling set
+// since, and marked as stopped when the user stopped it. It is the newest older version
+// that was not held at the gate itself, nil when no such version is stored any more. The
+// versions that ran before it come with it. versions, deployments and allocs are those
+// of the job, the versions with the newest first.
+func VersionBeforeGate(job *Job, versions []*Job, deployments []*Deployment, allocs []*Allocation) (previous *Job, before []*Job) {
+	// A gated version ran when it was approved, when it has an allocation (its
+	// deployment may be gone), or when it had nothing to hold: it has no
+	// deployment, and all its counts are 0.
+	ran := make(map[uint64]bool)
+	for _, v := range versions {
+		ran[v.Version] = !slices.ContainsFunc(v.TaskGroups, func(tg *TaskGroup) bool { return tg.Count > 0 })
+	}
+	for _, d := range deployments {
+		if d.JobCreateIndex == job.CreateIndex && d.Gate != nil {
+			ran[d.JobVersion] = d.Gate.Decision == DeploymentGateApproved
+		}
+	}
+	for _, alloc := range allocs {
+		if alloc.Job != nil && alloc.Job.CreateIndex == job.CreateIndex {
+			ran[alloc.Job.Version] = true
+		}
+	}
+	for _, v := range versions {
+		switch {
+		case v.CreateIndex != job.CreateIndex || v.Version >= job.Version || v.Gated && !ran[v.Version] && !v.Stop:
+		case previous == nil:
+			previous = v
+		default:
+			before = append(before, v)
+		}
+	}
+	return previous, before
+}
+
+// HeldAtGate returns whether the job, a current version, waits for its approval: its
+// deployment does, or the first evaluation of the version, which creates that, did not
+// run yet.
+func (j *Job) HeldAtGate(deployments []*Deployment, allocs []*Allocation) bool {
+	if !j.Gated || j.Stopped() {
+		return false
+	}
+	var own *Deployment
+	for _, d := range deployments {
+		if d.JobCreateIndex == j.CreateIndex && d.JobVersion == j.Version && (own == nil || d.CreateIndex > own.CreateIndex) {
+			own = d
+		}
+	}
+	if own != nil {
+		return own.WaitsForApproval()
+	}
+	// The deployment of a version that ran may be gone
+	return !slices.ContainsFunc(allocs, func(a *Allocation) bool {
+		return a.Job != nil && a.Job.CreateIndex == j.CreateIndex && a.Job.Version == j.Version
+	})
+}
+
+// RunningVersion returns the version of the job whose groups and counts hold now: job,
+// the current version, or the one before it while job waits for its approval. When that
+// is not stored any more, it is the newest one that an allocation that is not stopped has.
+// The parameters are those of VersionBeforeGate.
+func RunningVersion(job *Job, versions []*Job, deployments []*Deployment, allocs []*Allocation) *Job {
+	if !job.HeldAtGate(deployments, allocs) {
+		return job
+	}
+	if previous, _ := VersionBeforeGate(job, versions, deployments, allocs); previous != nil {
+		return previous
+	}
+
+	var newest *Job
+	older := func(a *Allocation) bool {
+		return !a.ServerTerminalStatus() && a.Job != nil && a.Job.CreateIndex == job.CreateIndex && a.Job.Version < job.Version
+	}
+	for _, a := range allocs {
+		if older(a) && (newest == nil || a.Job.Version > newest.Version) {
+			newest = a.Job
+		}
+	}
+	if newest == nil {
+		return job
+	}
+	// Each allocation has the version as it was when it was placed, so with different
+	// counts after a scaling: the largest one
+	running := *newest
+	running.TaskGroups = slices.Clone(newest.TaskGroups)
+	for _, a := range allocs {
+		if !older(a) || a.Job.Version != newest.Version {
+			continue
+		}
+		for i, tg := range running.TaskGroups {
+			if other := a.Job.LookupTaskGroup(tg.Name); other != nil && other.Count > tg.Count {
+				running.TaskGroups[i] = other
+			}
+		}
+	}
+	return &running
 }

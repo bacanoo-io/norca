@@ -645,3 +645,51 @@ func TestStateStore_DesiredTransition_NewMarker(t *testing.T) {
 		})
 	}
 }
+
+// TestStateStore_EvictAlloc_Gate evicts while a version waits for its approval: the
+// budget and the count are those of the version that runs.
+func TestStateStore_EvictAlloc_Gate(t *testing.T) {
+	ci.Parallel(t)
+
+	s := testStateStore(t)
+	job, allocs := disruptionTestJob(t, s, 100, 4, &structs.DisruptionBudget{MaxUnavailable: "1"})
+	group := job.TaskGroups[0].Name
+
+	next := job.Copy()
+	next.Gated = true
+	next.TaskGroups[0].Count = 1
+	next.TaskGroups[0].Tasks[0].Env = map[string]string{"VERSION": "2"}
+	must.NoError(t, s.UpsertJob(structs.MsgTypeTestSetup, 110, nil, next))
+	evict := func(index uint64, alloc *structs.Allocation) error {
+		_, err := s.EvictAlloc(structs.AllocEvictRequestType, index, &structs.AllocEvictRequest{AllocID: alloc.ID})
+		return err
+	}
+	required := func() int {
+		out, _, err := s.DisruptionStatusByJob(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		must.MapContainsKey(t, out, group)
+		return out[group].RequiredHealthy
+	}
+
+	// Before the evaluation that creates the deployment, and while that waits
+	must.Eq(t, 3, required())
+	must.NoError(t, evict(120, allocs[0]))
+	must.ErrorIs(t, evict(121, allocs[1]), structs.ErrDisruptionBudgetExceeded)
+	stored, err := s.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	d := structs.NewDeployment(stored, 50)
+	d.Status = structs.DeploymentStatusPending
+	d.Gate = &structs.DeploymentGate{}
+	d.TaskGroups[group] = &structs.DeploymentState{DesiredTotal: 1}
+	must.NoError(t, s.UpsertDeployment(130, d))
+	must.Eq(t, 3, required())
+	must.ErrorIs(t, evict(131, allocs[1]), structs.ErrDisruptionBudgetExceeded)
+
+	// Approved: 3 are healthy, none has to be
+	d = d.Copy()
+	d.Status = structs.DeploymentStatusRunning
+	d.Gate.Decision = structs.DeploymentGateApproved
+	must.NoError(t, s.UpsertDeployment(140, d))
+	must.Eq(t, 0, required())
+	must.NoError(t, evict(141, allocs[1]))
+}

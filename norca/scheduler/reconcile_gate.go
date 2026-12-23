@@ -137,11 +137,9 @@ func (a *allocReconciler) superseded(group *structs.TaskGroup, dstate *structs.D
 }
 
 // versionBeforeGate returns the version of the job that runs while the current one
-// waits for approval, as it is stored: with the counts that a scaling set since, and
-// marked as stopped when the user stopped it. It is the newest older version that
-// was not held at the gate itself. It is nil when the current version does not
-// wait, or when no such version is stored any more. The versions that ran before it
-// come with it.
+// waits for approval, and the versions that ran before it (structs.VersionBeforeGate).
+// It is nil when the current version does not wait, or when no such version is stored
+// any more.
 func (s *GenericScheduler) versionBeforeGate(allocs []*structs.Allocation) (previous *structs.Job, before []*structs.Job, err error) {
 	if s.job.Stopped() || !s.job.Gated {
 		return nil, nil, nil
@@ -159,33 +157,7 @@ func (s *GenericScheduler) versionBeforeGate(allocs []*structs.Allocation) (prev
 		return nil, nil, fmt.Errorf("failed to look up the deployments of job %q: %w", s.job.ID, err)
 	}
 
-	// A gated version ran when it was approved, when it has an allocation (its
-	// deployment may be gone), or when it had nothing to hold: it has no
-	// deployment, and all its counts are 0.
-	ran := make(map[uint64]bool)
-	for _, job := range versions {
-		ran[job.Version] = !slices.ContainsFunc(job.TaskGroups, func(tg *structs.TaskGroup) bool { return tg.Count > 0 })
-	}
-	for _, d := range deployments {
-		if d.JobCreateIndex == s.job.CreateIndex && d.Gate != nil {
-			ran[d.JobVersion] = d.Gate.Decision == structs.DeploymentGateApproved
-		}
-	}
-	for _, alloc := range allocs {
-		if alloc.Job.CreateIndex == s.job.CreateIndex {
-			ran[alloc.Job.Version] = true
-		}
-	}
-	for _, job := range versions {
-		switch {
-		case job.CreateIndex != s.job.CreateIndex || job.Version >= s.job.Version ||
-			job.Gated && !ran[job.Version] && !job.Stop:
-		case previous == nil:
-			previous = job
-		default:
-			before = append(before, job)
-		}
-	}
+	previous, before = structs.VersionBeforeGate(s.job, versions, deployments, allocs)
 	return previous, before, nil
 }
 

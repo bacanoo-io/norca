@@ -355,3 +355,20 @@ func TestDrainingJobWatcher_DisruptionBudget_JobUpdate(t *testing.T) {
 	drains, _ := assertJobWatcherOps(t, jobWatcher, 1, 0)
 	drains.Resp.Respond(112, nil)
 }
+
+// TestDisruptionBudgetIndex_Gate tests that the approval of a waiting version is seen by a
+// drain, also without a disruption budget: another count holds from then on.
+func TestDisruptionBudgetIndex_Gate(t *testing.T) {
+	ci.Parallel(t)
+
+	store := state.TestStateStore(t)
+	job := mock.Job()
+	job.Gated = true
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 100, nil, job))
+	d := structs.NewDeployment(job, 50)
+	must.NoError(t, store.UpsertDeployment(110, d))
+
+	index, err := disruptionBudgetIndex(nil, store, job.NamespacedID())
+	must.NoError(t, err)
+	must.Eq(t, 110, index)
+}

@@ -335,7 +335,14 @@ func (r *jobResult) String() string {
 }
 
 // handleJob takes the state of a draining job and returns the desired actions.
+// While the job waits for its approval, the groups and the counts are those of the
+// version that runs (Norca).
 func handleJob(snap *state.StateSnapshot, job *structs.Job, allocs []*structs.Allocation, lastHandledIndex uint64) (*jobResult, error) {
+	job, err := snap.RunningVersion(nil, job, allocs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up the version that runs: %w", err)
+	}
+
 	r := newJobResult()
 	batch := job.Type == structs.JobTypeBatch
 	taskGroups := make(map[string]*structs.TaskGroup, len(job.TaskGroups))
@@ -572,7 +579,8 @@ func (w *drainingJobWatcher) getJobAllocsImpl(ws memdb.WatchSet, state *state.St
 			}
 		}
 
-		// Disruption budgets also depend on the job and its deployment.
+		// Disruption budgets and the approval gate also depend on the job and its
+		// deployment.
 		budgetIndex, err := disruptionBudgetIndex(ws, state, jns)
 		if err != nil {
 			return nil, index, err
@@ -590,12 +598,12 @@ func (w *drainingJobWatcher) getJobAllocsImpl(ws memdb.WatchSet, state *state.St
 }
 
 // disruptionBudgetIndex watches the job and, if the job has a disruption
-// budget, its latest deployment, and returns the highest modify index of the
-// two so that changes to the budget or to the deployment re-evaluate the
-// drain. It returns 0 for jobs without a disruption budget.
+// budget or an approval gate, its latest deployment, and returns the highest
+// modify index of the two so that changes to the budget or to the deployment
+// re-evaluate the drain. It returns 0 for the other jobs.
 func disruptionBudgetIndex(ws memdb.WatchSet, state *state.StateStore, jns structs.NamespacedID) (uint64, error) {
 	job, err := state.JobByID(ws, jns.Namespace, jns.ID)
-	if err != nil || job == nil || !job.UsesDisruptionBudgets() {
+	if err != nil || job == nil || !job.Gated && !job.UsesDisruptionBudgets() {
 		return 0, err
 	}
 	index := job.ModifyIndex

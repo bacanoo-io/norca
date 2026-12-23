@@ -6,6 +6,7 @@ package structs
 import (
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/shoenig/test/must"
 )
 
@@ -116,4 +117,57 @@ func TestJob_Validate_GateWithoutApproval(t *testing.T) {
 	other.Update = nil
 	two.TaskGroups = append(two.TaskGroups, other)
 	must.ErrorContains(t, two.validateGate(), "update strategy")
+}
+
+// TestRunningVersion tests whose groups and counts hold: those of the current version,
+// or of the one that runs while it waits for its approval.
+func TestRunningVersion(t *testing.T) {
+	ci.Parallel(t)
+
+	const create = 10
+	version := func(v uint64, gated bool, count int) *Job {
+		return &Job{ID: "web", CreateIndex: create, Version: v, Gated: gated, TaskGroups: []*TaskGroup{{Name: "web", Count: count}}}
+	}
+	alloc := func(job *Job, desired string) *Allocation {
+		return &Allocation{Job: job, TaskGroup: "web", DesiredStatus: desired}
+	}
+	deployment := func(v uint64, status, decision string) *Deployment {
+		return &Deployment{JobCreateIndex: create, JobVersion: v, CreateIndex: 100 + v, Status: status, Gate: &DeploymentGate{Decision: decision}}
+	}
+	waits := deployment(2, DeploymentStatusPending, "")
+	v0, v1, v2 := version(0, false, 6), version(1, true, 4), version(2, true, 2)
+	run := AllocDesiredStatusRun
+	other := version(0, false, 9)
+	other.CreateIndex = 5
+	stopped := version(2, true, 2)
+	stopped.Stop = true
+
+	for _, c := range []struct {
+		name        string
+		job         *Job
+		versions    []*Job
+		deployments []*Deployment
+		allocs      []*Allocation
+		version     uint64
+		count       int
+	}{
+		{"not gated", version(2, false, 2), []*Job{v0}, nil, nil, 2, 2},
+		{"stopped", stopped, []*Job{stopped, v0}, nil, nil, 2, 2},
+		{"waits, the version before was never approved", v2, []*Job{v2, v1, v0}, []*Deployment{waits}, nil, 0, 6},
+		{"waits, the version before was approved", v2, []*Job{v2, v1, v0},
+			[]*Deployment{waits, deployment(1, DeploymentStatusSuccessful, DeploymentGateApproved)}, nil, 1, 4},
+		{"no evaluation yet", v2, []*Job{v2, v0}, []*Deployment{deployment(1, DeploymentStatusCancelled, "")}, nil, 0, 6},
+		{"approved", v2, []*Job{v2, v0}, []*Deployment{deployment(2, DeploymentStatusRunning, DeploymentGateApproved)}, nil, 2, 2},
+		{"approved, and the deployment is gone", v2, []*Job{v2, v0}, nil, []*Allocation{alloc(v2, run)}, 2, 2},
+		{"the version is not stored any more", v2, []*Job{v2, v1}, []*Deployment{waits, deployment(1, DeploymentStatusCancelled, "")},
+			[]*Allocation{alloc(version(0, false, 3), run), alloc(v0, run), alloc(version(0, false, 8), AllocDesiredStatusStop), alloc(other, run)}, 0, 6},
+		{"the first version", v2, []*Job{v2, other}, []*Deployment{waits}, []*Allocation{alloc(other, run)}, 2, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := RunningVersion(c.job, c.versions, c.deployments, c.allocs)
+			must.Eq(t, c.version, got.Version)
+			must.Eq(t, c.count, got.TaskGroups[0].Count)
+		})
+	}
+	must.Eq(t, 6, v0.TaskGroups[0].Count)
 }

@@ -244,7 +244,8 @@ func NewDisruptionStatus(tg *TaskGroup, allocs []*Allocation, d *Deployment) *Di
 // deploymentDisruptionReserve returns the number of disruptions held back for
 // the next step of an active deployment.
 func deploymentDisruptionReserve(tg *TaskGroup, d *Deployment) int {
-	if d == nil || tg.Update.IsEmpty() {
+	// One that waits for its approval makes no step before that.
+	if d == nil || tg.Update.IsEmpty() || d.WaitsForApproval() {
 		return 0
 	}
 	switch d.Status {

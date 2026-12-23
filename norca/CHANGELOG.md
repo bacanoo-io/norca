@@ -760,6 +760,8 @@ BUG FIXES:
 
 * drain: Canaries that wait for their promotion no longer count as healthy allocations of the group, neither for `migrate.max_parallel` nor for the disruption budget. They stand beside the count, so with as many canaries as the count a drain stopped all allocations of the running version at once. A drain moves the canaries themselves without taking places of `max_parallel`; an exceeded disruption budget still holds them.
 
+* drain: While a version of a job waits at its approval gate, a node drain, an eviction, `norca alloc move` and the state of the disruption budget go by the version that runs: its groups, its `count` and its `migrate` and `disruption` blocks. They took those of the version that waits, so a lower count let a drain stop most allocations at once, a higher one held it until the deadline, and a group that the version removes was not drained.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

@@ -124,9 +124,9 @@ func (s *StateStore) checkAllocMoveTxn(txn Txn, alloc *structs.Allocation, move 
 }
 
 // allocDisruptionStatusTxn returns the disruption budget status of the task
-// group of the allocation, or nil if the current version of its job has no
+// group of the allocation, or nil if the version of its job that runs has no
 // disruption budget for the group.
-func (s *StateStore) allocDisruptionStatusTxn(txn Txn, alloc *structs.Allocation) (*structs.DisruptionStatus, error) {
+func (s *StateStore) allocDisruptionStatusTxn(txn *txn, alloc *structs.Allocation) (*structs.DisruptionStatus, error) {
 	job, err := s.JobByIDTxn(nil, alloc.Namespace, alloc.JobID, txn)
 	if err != nil {
 		return nil, err
@@ -134,15 +134,50 @@ func (s *StateStore) allocDisruptionStatusTxn(txn Txn, alloc *structs.Allocation
 	if job == nil || job.Type != structs.JobTypeService {
 		return nil, nil
 	}
-	tg := job.LookupTaskGroup(alloc.TaskGroup)
-	if tg == nil || tg.Disruption == nil {
+	if tg := job.LookupTaskGroup(alloc.TaskGroup); !job.Gated && (tg == nil || tg.Disruption == nil) {
 		return nil, nil
 	}
-	statuses, err := disruptionStatusTxn(txn, nil, job)
+	statuses, err := s.disruptionStatusTxn(txn, nil, job)
 	if err != nil {
 		return nil, err
 	}
-	return statuses[tg.Name], nil
+	return statuses[alloc.TaskGroup], nil
+}
+
+// RunningVersion returns the version of the job whose groups and counts hold now: job,
+// the current version, or the one before it while job waits for its approval
+// (structs.RunningVersion). allocs are the allocations of the job.
+func (s *StateStore) RunningVersion(ws memdb.WatchSet, job *structs.Job, allocs []*structs.Allocation) (*structs.Job, error) {
+	return s.runningVersionTxn(s.db.ReadTxn(), ws, job, allocs)
+}
+
+func (s *StateStore) runningVersionTxn(txn *txn, ws memdb.WatchSet, job *structs.Job, allocs []*structs.Allocation) (*structs.Job, error) {
+	if !job.Gated || job.Stopped() {
+		return job, nil
+	}
+	versions, err := s.jobVersionByID(txn, ws, job.Namespace, job.ID)
+	if err != nil {
+		return nil, fmt.Errorf("job version lookup failed: %w", err)
+	}
+	deployments, err := deploymentsOfJobTxn(txn, ws, job.Namespace, job.ID)
+	if err != nil {
+		return nil, err
+	}
+	return structs.RunningVersion(job, versions, deployments, allocs), nil
+}
+
+// deploymentsOfJobTxn returns the deployments of every job that had the ID.
+func deploymentsOfJobTxn(txn Txn, ws memdb.WatchSet, namespace, jobID string) ([]*structs.Deployment, error) {
+	iter, err := txn.Get("deployment", "job", namespace, jobID)
+	if err != nil {
+		return nil, fmt.Errorf("deployment lookup failed: %w", err)
+	}
+	ws.Add(iter.WatchCh())
+	var out []*structs.Deployment
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		out = append(out, raw.(*structs.Deployment))
+	}
+	return out, nil
 }
 
 // DisruptionStatusByJob returns the disruption budget status of each task
@@ -166,16 +201,17 @@ func (s *StateStore) DisruptionStatusByJob(ws memdb.WatchSet, namespace, jobID s
 	if err != nil || job == nil {
 		return nil, index, err
 	}
-	out, err := disruptionStatusTxn(txn, ws, job)
+	out, err := s.disruptionStatusTxn(txn, ws, job)
 	return out, index, err
 }
 
 // disruptionStatusTxn computes the disruption budget status of each task
-// group of the job that has a disruption block, from the allocations of the
-// job (with the job's create index) and its latest deployment.
-func disruptionStatusTxn(txn Txn, ws memdb.WatchSet, job *structs.Job) (map[string]*structs.DisruptionStatus, error) {
+// group that has a disruption block in the version of the job that runs, from
+// the allocations of the job (with the job's create index) and its latest
+// deployment. job is the current version, which may wait for its approval.
+func (s *StateStore) disruptionStatusTxn(txn *txn, ws memdb.WatchSet, job *structs.Job) (map[string]*structs.DisruptionStatus, error) {
 	out := make(map[string]*structs.DisruptionStatus)
-	if !job.UsesDisruptionBudgets() {
+	if !job.Gated && !job.UsesDisruptionBudgets() {
 		return out, nil
 	}
 
@@ -193,20 +229,23 @@ func disruptionStatusTxn(txn Txn, ws memdb.WatchSet, job *structs.Job) (map[stri
 		allocs = append(allocs, alloc)
 	}
 
-	dIter, err := txn.Get("deployment", "job", job.Namespace, job.ID)
+	running, err := s.runningVersionTxn(txn, ws, job, allocs)
 	if err != nil {
 		return nil, err
 	}
-	ws.Add(dIter.WatchCh())
+
+	deployments, err := deploymentsOfJobTxn(txn, ws, job.Namespace, job.ID)
+	if err != nil {
+		return nil, err
+	}
 	var deployment *structs.Deployment
-	for raw := dIter.Next(); raw != nil; raw = dIter.Next() {
-		d := raw.(*structs.Deployment)
+	for _, d := range deployments {
 		if deployment == nil || deployment.CreateIndex < d.CreateIndex {
 			deployment = d
 		}
 	}
 
-	for _, tg := range job.TaskGroups {
+	for _, tg := range running.TaskGroups {
 		if status := structs.NewDisruptionStatus(tg, allocs, deployment); status != nil {
 			out[tg.Name] = status
 		}

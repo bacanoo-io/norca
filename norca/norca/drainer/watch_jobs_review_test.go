@@ -283,7 +283,6 @@ func TestDrain_Canaries(t *testing.T) {
 // budget are to be those of its count, 6: one at a time.
 func TestDrain_Gate(t *testing.T) {
 	ci.Parallel(t)
-	skipSR10(t, "SR10-004")
 	for _, c := range []struct {
 		name   string
 		budget *structs.DisruptionBudget
