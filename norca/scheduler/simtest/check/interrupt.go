@@ -294,9 +294,9 @@ func Replacements(c *Cluster) []Violation {
 		if !sameVersion(old, a.Job) {
 			continue
 		}
-		// While its client was away nobody knew of the work: what was placed then is
-		// stopped, or did it too
-		if succeeded(old) && !(endedAway(old) && (a.ServerTerminalStatus() || succeeded(a))) {
+		// Before its client reported the work nobody knew of it, and what was placed then is
+		// stopped, or did it too: Settled looks at that
+		if succeeded(old) && created.After(endedAt(old)) && !(endedAway(old) && (a.ServerTerminalStatus() || succeeded(a))) {
 			add("rerun", "its predecessor did the work already")
 		}
 		if old.ClientStatus != "failed" || endedAway(old) {

@@ -24,6 +24,9 @@ const (
 	// AllocFinish lets a Share of the allocations of batch jobs that run
 	// end successfully.
 	AllocFinish Kind = "alloc-finish"
+	// AllocPreempt preempts a Share of the allocations of batch jobs that run, as a
+	// plan of another job does.
+	AllocPreempt Kind = "alloc-preempt"
 )
 
 // InterruptConfig makes runs in which clients disconnect and come back, and
@@ -37,6 +40,7 @@ func InterruptConfig() Config {
 		}},
 		{12, func(g *Gen) (Event, bool) { return Event{Kind: AllocFail, Share: Pick(g, 20, 50, 100)}, true }},
 		{5, func(g *Gen) (Event, bool) { return Event{Kind: AllocFinish, Share: Pick(g, 30, 100)}, true }},
+		{4, func(g *Gen) (Event, bool) { return Event{Kind: AllocPreempt, Share: Pick(g, 20, 50)}, true }},
 		{10, func(g *Gen) (Event, bool) {
 			return Event{Kind: Pass, Wait: Pick(g, 2*time.Second, 6*time.Second, 40*time.Second, 2*time.Minute)}, true
 		}},
@@ -150,6 +154,40 @@ func ends(status string) Handler {
 		s.Enqueue(append(evals, watched...)...)
 		return nil
 	}
+}
+
+// allocPreempt stops a share of the running allocations of batch jobs. Their room stays
+// free: the allocation that needed it is not made.
+func allocPreempt(s *Sim, e Event) error {
+	c := s.Cluster()
+	var updates []*structs.Allocation
+	var evals []*structs.Evaluation
+	for _, a := range c.Allocs {
+		if a.Job.Type != structs.JobTypeBatch || !check.Live(a) || a.ClientStatus != structs.AllocClientStatusRunning {
+			continue
+		}
+		h := fnv.New32a()
+		fmt.Fprint(h, a.ID, "preempt")
+		if int(h.Sum32()%100) >= e.Share {
+			continue
+		}
+		up := a.Copy()
+		up.DesiredStatus, up.PreemptedByAllocation = structs.AllocDesiredStatusEvict, ID("preempts", a.ID)
+		up.DesiredDescription = "Preempted by alloc ID " + up.PreemptedByAllocation
+		up.ModifyTime = time.Now().UnixNano()
+		updates = append(updates, up)
+		if job := c.Job(a.Namespace, a.JobID); job != nil && !job.Stop {
+			evals = append(evals, s.NewEval(job, structs.EvalTriggerPreemption))
+		}
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	if err := s.State.UpsertAllocs(structs.AllocUpdateRequestType, s.Next(), updates); err != nil {
+		return err
+	}
+	s.Enqueue(evals...)
+	return nil
 }
 
 // deadTasks returns the states of the tasks of an allocation that ended with the exit

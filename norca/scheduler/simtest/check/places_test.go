@@ -55,3 +55,31 @@ func TestPlaces_AboveTheCount(t *testing.T) {
 		})
 	}
 }
+
+// g[0] of a batch group was stopped while it ended its work, and g[0] was placed again. It is
+// a fault when the work was known before, or when the second one goes on afterwards.
+func TestWorkDoneAgain(t *testing.T) {
+	now := time.Now()
+	for name, c := range map[string]struct {
+		placed              time.Duration // after the end of the work
+		client, desired     string
+		replacement, settle []string
+	}{
+		"placed after the work was known": {placed: time.Second, client: "running", desired: "run", replacement: []string{"P9/rerun"}, settle: []string{"P9/rerun"}},
+		"placed before, goes on":          {placed: -time.Second, client: "running", desired: "run", replacement: []string{}, settle: []string{"P9/rerun"}},
+		"placed before, stopped":          {placed: -time.Second, client: "complete", desired: "stop", replacement: []string{}, settle: []string{}},
+		"placed after the work, stopped":  {placed: time.Second, client: "complete", desired: "stop", replacement: []string{"P9/rerun"}, settle: []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, func(j *simtest.JobSpec) { plain(j); j.Type = "batch" })
+			again := w.alloc(w.n0, 0)
+			again.ClientStatus, again.DesiredStatus, again.CreateTime, again.PreviousAllocation = c.client, c.desired, now.Add(c.placed).UnixNano(), w.a0.ID
+			w.a0.ClientStatus, w.a0.DesiredStatus, w.a0.NextAllocation = "complete", "stop", again.ID
+			w.a0.TaskStates = map[string]*structs.TaskState{"main": {State: "dead", FinishedAt: now,
+				Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated)}}}
+			w.Allocs = append(w.Allocs, again)
+			must.Eq(t, c.replacement, kinds(check.Replacements(w.Cluster)))
+			must.Eq(t, c.settle, kinds(check.Settled(w.Cluster)))
+		})
+	}
+}

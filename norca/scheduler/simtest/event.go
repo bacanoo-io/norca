@@ -42,7 +42,9 @@ const (
 	JobStop Kind = "job-stop"
 
 	// Clients lets the clients work: a Share (in percent) of the
-	// allocations starts, reports healthy, and shuts down what was stopped.
+	// allocations starts, reports healthy, and shuts down what was stopped. Of what
+	// is shut down in batch jobs, or was lost, the share Ends had ended by itself just
+	// before.
 	Clients Kind = "clients"
 	// Pass lets the time Wait pass.
 	Pass Kind = "pass"
@@ -57,6 +59,7 @@ type Event struct {
 	Group string            `json:",omitempty"`
 	Count int               `json:",omitempty"`
 	Share int               `json:",omitempty"`
+	Ends  int               `json:",omitempty"`
 	Purge bool              `json:",omitempty"`
 	Wait  time.Duration     `json:",omitempty"`
 	Node  *NodeSpec         `json:",omitempty"`
@@ -90,6 +93,9 @@ func (e Event) String() string {
 	}
 	if e.Share != 0 {
 		word("%d%%", e.Share)
+	}
+	if e.Ends != 0 {
+		word("ends=%d%%", e.Ends)
 	}
 	if e.Purge {
 		word("purge")

@@ -489,6 +489,9 @@ func Generate(seed uint64, cfg Config) Scenario {
 		if g.Chance(30) {
 			e.Workers = g.Between(2, 4)
 		}
+		if e.Kind == Clients && len(s.Events)%3 == 0 {
+			e.Ends = 40
+		}
 		s.Events = append(s.Events, e)
 	}
 	return s

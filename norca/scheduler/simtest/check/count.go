@@ -126,7 +126,8 @@ func Updates(before, after *Cluster, job *structs.Job) []Violation {
 //
 //   - each group has its count, with the names 0 to count-1, each once, all of
 //     the current version of the job. A higher index may stay for a lower one that
-//     failed or was preempted, or that had no room before the count went down;
+//     failed or was preempted, or that had no room before the count went down. No name
+//     of a batch job is live whose work is done;
 //   - what is missing is missing for a reason: no node can take it without
 //     stopping something, and a blocked evaluation waits for the room;
 //   - a system job is on every node that offers itself, or a blocked evaluation
@@ -242,6 +243,15 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 	}
 
 	live := c.LiveOf(job.Namespace, job.ID, tg.Name)
+	done := map[string]bool{}
+	for _, a := range c.LiveOrGone(job, tg.Name) {
+		done[a.Name] = done[a.Name] || sameVersion(a, job) && succeeded(a)
+	}
+	for _, a := range live {
+		if done[a.Name] {
+			add("rerun", "%s is live, but its work is done", a.Name)
+		}
+	}
 	names := map[int]int{}
 	var old, above []*structs.Allocation
 	for _, a := range live {

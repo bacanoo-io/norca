@@ -33,6 +33,7 @@ var handlers = map[Kind]Handler{
 	NodeDisconnect: nodeDisconnect,
 	AllocFail:      ends(structs.AllocClientStatusFailed),
 	AllocFinish:    ends(structs.AllocClientStatusComplete),
+	AllocPreempt:   allocPreempt,
 	Pass:           func(_ *Sim, e Event) error { time.Sleep(e.Wait); return nil },
 }
 
@@ -289,17 +290,20 @@ func clients(s *Sim, e Event) error {
 		up := a.Copy()
 		up.ModifyTime = time.Now().UnixNano()
 		switch {
-		case a.ClientStatus == structs.AllocClientStatusLost:
-			continue
 		case !check.Live(a):
-			if a.ClientTerminalStatus() {
+			h := fnv.New32a()
+			fmt.Fprint(h, a.ID)
+			ended := a.Job.Type == structs.JobTypeBatch && a.ClientStatus != structs.AllocClientStatusPending &&
+				int(h.Sum32()%100) < e.Ends
+			if a.ClientTerminalStatus() && (a.ClientStatus != structs.AllocClientStatusLost || !ended) {
 				continue
 			}
 			up.ClientStatus = structs.AllocClientStatusComplete
 			// Some tasks end with exit code 0 when they are killed
-			h := fnv.New32a()
-			fmt.Fprint(h, a.ID)
 			up.TaskStates = deadTasks(a, 143*int(h.Sum32()%2), true)
+			if ended {
+				up.TaskStates = deadTasks(a, 0, false)
+			}
 		default:
 			waiting := a.DeploymentID != "" && (a.DeploymentStatus == nil || a.DeploymentStatus.Healthy == nil)
 			if a.ClientStatus == structs.AllocClientStatusRunning && !waiting {
