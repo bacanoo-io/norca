@@ -101,39 +101,91 @@ func (r *reconcileResults) changesAllocations(job *structs.Job) bool {
 	return false
 }
 
-// superseded reports whether the group goes on without alloc, whose client is back.
-// An allocation of an older version is stopped, and one of the job takes its place.
+// superseded returns the allocations of reconnecting that the group goes on without.
+// One of an older version is stopped, and one of the job takes its place.
 // While places wait (at the gate, before the promotion of the canaries, and with a
 // paused or failed deployment) the version before keeps running, and its allocations
-// reconnect: all but one whose place a newer version has, and at the gate one above
-// the count of the version that runs.
-func (a *allocReconciler) superseded(group *structs.TaskGroup, dstate *structs.DeploymentState, alloc *structs.Allocation, all allocSet) bool {
+// reconnect: all but one whose place a newer version has, and at the gate those that the
+// version that runs has no place for.
+func (a *allocReconciler) superseded(group *structs.TaskGroup, dstate *structs.DeploymentState, reconnecting, all allocSet) allocSet {
+	superseded := make(allocSet)
 	if !a.gateHold {
-		if alloc.Job.CreateIndex < a.job.CreateIndex {
-			return true
-		}
 		canaries := hasUnpromotedCanaries(dstate) || a.deployment == nil && !group.Update.IsEmpty() && group.Update.Canary > 0
-		if !a.deploymentPaused && !a.deploymentFailed && !canaries {
-			return alloc.Job.Version < a.job.Version
+		waits := a.deploymentPaused || a.deploymentFailed || canaries
+		for id, alloc := range reconnecting {
+			if alloc.Job.CreateIndex < a.job.CreateIndex || !waits && alloc.Job.Version < a.job.Version {
+				superseded[id] = alloc
+			}
+		}
+		if !waits {
+			return superseded
 		}
 	}
 
-	others := 0
-	for id, other := range all {
-		if id == alloc.ID || other.TerminalStatus() || other.DeploymentStatus.IsCanary() ||
-			other.ClientStatus == structs.AllocClientStatusUnknown {
+	live := maps.Clone(all)
+	maps.DeleteFunc(live, func(_ string, alloc *structs.Allocation) bool {
+		return alloc.TerminalStatus() || alloc.DeploymentStatus.IsCanary() || alloc.ClientStatus == structs.AllocClientStatusUnknown
+	})
+	newest := make(map[string]uint64, len(live))
+	for _, alloc := range live {
+		newest[alloc.Name] = max(newest[alloc.Name], alloc.Job.Version)
+	}
+	for id, alloc := range reconnecting {
+		if newest[alloc.Name] > alloc.Job.Version {
+			superseded[id] = alloc
+		}
+	}
+	if a.gateHold {
+		if previous := a.previousGroup(group.Name); previous != nil {
+			return superseded.union(backAboveCount(previous.Count, reconnecting, live.difference(superseded), all))
+		}
+	}
+	return superseded
+}
+
+// backAboveCount returns the allocations of reconnecting that are above the count beside
+// the others of live, those that run: first those with an index above it, then those with
+// an index that another one has, and the highest indexes first. One that is back and its
+// replacement have one place, and the one of them that is better keeps it.
+func backAboveCount(count int, reconnecting, live, all allocSet) allocSet {
+	back, replaced := make(allocSet), make(allocSet)
+	names := make(map[string]bool)
+	taken := len(live)
+	for id, alloc := range live {
+		if _, ok := reconnecting[id]; !ok {
+			names[alloc.Name] = true
 			continue
 		}
-		others++
-		if other.Name == alloc.Name && other.Job.Version > alloc.Job.Version {
-			return true
+		if slices.ContainsFunc(replacementChain(alloc, all), func(next *structs.Allocation) bool { return live[next.ID] != nil }) {
+			taken--
+			replaced[id] = alloc
+			continue
+		}
+		back[id] = alloc
+	}
+
+	order := back.stopOrder()
+	rank := func(alloc *structs.Allocation) int {
+		switch {
+		case int(alloc.Index()) >= count:
+			return 0
+		case names[alloc.Name]:
+			return 1
+		}
+		return 2
+	}
+	slices.SortStableFunc(order, func(x, y *structs.Allocation) int { return rank(x) - rank(y) })
+	above := make(allocSet)
+	for _, alloc := range order[:min(len(order), max(0, taken-count))] {
+		above[alloc.ID] = alloc
+	}
+	// Without the replacement, the one that is back would have the place again
+	for id, alloc := range replaced {
+		if !slices.ContainsFunc(replacementChain(alloc, all), func(next *structs.Allocation) bool { return live[next.ID] != nil && above[next.ID] == nil }) {
+			above[id] = alloc
 		}
 	}
-	if !a.gateHold {
-		return false
-	}
-	previous := a.previousGroup(group.Name)
-	return previous != nil && int(alloc.Index()) >= previous.Count && others >= previous.Count
+	return above
 }
 
 // versionBeforeGate returns the version of the job that runs while the current one

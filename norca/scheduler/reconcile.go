@@ -534,8 +534,10 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	if len(reconnecting) > 0 {
 		// Pass all allocations because the replacements we need to find may be
 		// in any state, including themselves being reconnected.
+		superseded := a.superseded(tg, dstate, reconnecting, all)
 		reconnect, stop := a.reconcileReconnecting(reconnecting, all, func(alloc *structs.Allocation) bool {
-			return a.superseded(tg, dstate, alloc, all)
+			_, found := superseded[alloc.ID]
+			return found
 		})
 
 		// Stop the reconciled allocations and remove them from the other sets

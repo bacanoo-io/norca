@@ -236,6 +236,69 @@ func TestReconciler_Gate_HigherCountStartsNothing(t *testing.T) {
 	}
 }
 
+// The count went down and up again while clients were away, so what was placed then has no
+// link to those that come back. A version waits for its approval: of the ones that come
+// back, those stop that the version that runs has no place for.
+func TestReconciler_Gate_BackAboveCountStops(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(3, rvUpdate(1, 0), rvMaxDisconnect(time.Hour))
+	back := func(index int) *structs.Allocation {
+		return rvAlloc(v1, index, rvUnknownSince(time.Now().Add(-time.Minute)), func(a *structs.Allocation) {
+			a.ClientStatus = structs.AllocClientStatusRunning
+		})
+	}
+	for _, tc := range []struct {
+		name    string
+		runs    []int
+		back    []int
+		stopped []int
+	}{
+		{name: "same index", runs: []int{0, 1, 2}, back: []int{2}, stopped: []int{2}},
+		{name: "a higher index in its place", runs: []int{1, 2, 3}, back: []int{0}, stopped: []int{0}},
+		{name: "two back, one place", runs: []int{0, 1}, back: []int{0, 2}, stopped: []int{0}},
+		{name: "two back, no place", runs: []int{0, 1, 2}, back: []int{0, 1}, stopped: []int{0, 1}},
+		{name: "one above the count", runs: []int{0, 1}, back: []int{2, 3}, stopped: []int{3}},
+		{name: "a place is free", runs: []int{0, 1}, back: []int{2}, stopped: []int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var allocs []*structs.Allocation
+			returned := map[string]bool{}
+			for _, index := range tc.runs {
+				allocs = append(allocs, rvAlloc(v1, index))
+			}
+			for _, index := range tc.back {
+				allocs = append(allocs, back(index))
+				returned[allocs[len(allocs)-1].ID] = true
+			}
+			for _, count := range []int{1, 3, 5} {
+				v2 := rvNext(v1, rvCount(count))
+				r := rvCase{job: v2, deployment: rvWaiting(v2), allocs: allocs, nodes: rvNodes(structs.NodeStatusReady, allocs...)}.run(t)
+				must.Eq(t, tc.stopped, rvStopped(r), must.Sprint(count))
+				for _, s := range r.stop {
+					must.True(t, returned[s.alloc.ID], must.Sprint(count))
+				}
+				must.Eq(t, []int{}, rvPlaced(r), must.Sprint(count))
+				must.MapLen(t, len(tc.back)-len(tc.stopped), r.reconnectUpdates, must.Sprint(count))
+			}
+		})
+	}
+
+	// One with a link to its replacement is compared with it, and one of the two stays
+	old, replacement := back(2), rvAlloc(v1, 2)
+	rvReplacedBy(old, replacement)
+	v2 := rvNext(v1)
+	r := rvCase{job: v2, deployment: rvWaiting(v2), allocs: append(rvAllocs(v1, 2), old, replacement)}.run(t)
+	must.Len(t, 1, r.stop)
+	must.Eq(t, replacement.ID, r.stop[0].alloc.ID)
+
+	// Both are back and the group has its count without them: both stop
+	old, replacement = back(2), back(2)
+	rvReplacedBy(old, replacement)
+	r = rvCase{job: v2, deployment: rvWaiting(v2), allocs: append(rvAllocs(v1, 3), old, replacement)}.run(t)
+	must.Eq(t, []int{2, 2}, rvStopped(r))
+	must.MapLen(t, 0, r.reconnectUpdates)
+}
+
 // web[0] failed and waits for its reschedule. The next version has a count of 0, or not
 // the group, and the one after it waits for its approval before an evaluation came. web[0]
 // is not part of the version that runs, so it does not start again.

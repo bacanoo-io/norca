@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: While a version of a job waits for its approval, an allocation whose client comes back is stopped when the version that runs has its count without it. Before, both it and the one that had been placed for it ran until the approval when the count had gone down and up again while the client was away.
+
 * scheduler: A failed allocation whose group was removed, or scaled down to 0, is not started again when the next version of the job waits for its approval. Before, it was when that version came before the servers had handled the removal.
 
 * scheduler: While a version of a job waits for its approval, no more allocations run than the version that runs has. Before, a lost allocation that had found no room was placed again above that count when the version that waits has a higher one.
