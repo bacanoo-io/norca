@@ -161,6 +161,29 @@ func TestHeartbeatStop_StopsEveryDueAlloc(t *testing.T) {
 	must.True(t, h.watching("busy"))
 }
 
+// An allocation that comes while the client shuts down does not wait for the watcher, which has
+// ended.
+func TestHeartbeatStop_allocHook_Shutdown(t *testing.T) {
+	ci.Parallel(t)
+
+	shutdownCh := make(chan struct{})
+	close(shutdownCh)
+	h := newHeartbeatStop(nil, time.Second, testlog.HCLogger(t), shutdownCh)
+	alloc := mock.Alloc()
+	alloc.Job.TaskGroups[0].StopAfterClientDisconnect = pointer.Of(time.Minute)
+
+	done := make(chan struct{})
+	go func() {
+		h.allocHook(alloc)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the hook waits for a watcher that has ended")
+	}
+}
+
 // An update in place adds, changes and removes stop_after_client_disconnect.
 func TestHeartbeatStop_UpdateInPlace(t *testing.T) {
 	ci.Parallel(t)

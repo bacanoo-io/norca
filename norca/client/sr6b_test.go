@@ -4,7 +4,6 @@
 package client
 
 import (
-	"os"
 	"testing"
 	"time"
 
@@ -18,10 +17,7 @@ import (
 
 // Allocations with stop_after_client_disconnect come while others are due.
 func TestHeartbeatStop_AddWhileDue(t *testing.T) {
-	if os.Getenv("NORCA_REVIEW_RED") != "1" {
-		t.Skip("open finding of the review")
-	}
-	client, _ := TestClient(t, nil) // no cleanup: it would wait for ever
+	client, cleanup := TestClient(t, nil)
 	done := make(chan struct{})
 	n := 0
 	go func() {
@@ -40,9 +36,11 @@ func TestHeartbeatStop_AddWhileDue(t *testing.T) {
 	}()
 	select {
 	case <-done:
+		must.NoError(t, cleanup())
 	case <-time.After(40 * time.Second):
 		locked := client.allocLock.TryRLock()
-		must.True(t, locked, must.Sprintf("the client hangs at allocation %d", n))
+		must.True(t, locked, must.Sprintf("the client hangs at allocation %d", n)) // no cleanup: it would hang too
+		t.Fatalf("the client is slow, at allocation %d", n)
 	}
 }
 

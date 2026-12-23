@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: A client no longer hangs when it gets an allocation with `stop_after_client_disconnect` at the moment at which it stops another one of that kind. Adding the allocation and the watcher waited for each other for ever, so the client started, changed and stopped nothing until it was restarted. The shutdown of a client does not wait for this watcher either.
+
 * scheduler: A task that becomes the one of a Consul Connect `native` service, or stops to be, is placed again. Before, the job was updated in place, and the running task never got the token and the environment that such a service needs.
 
 * scheduler: `norca job plan` marks a changed task with what the run does with it. `forces create/destroy update` and `forces in-place update` come from the comparison that the scheduler makes. Before, a new `kill_signal`, `shutdown_delay` or `affinity` was shown as a restart that did not happen, and a new constraint that the node does not meet as an update in place although the allocation was replaced. The tasks of a group restart together, so all changed ones have the same mark.

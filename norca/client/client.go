@@ -3271,19 +3271,34 @@ func (c *Client) updateAlloc(update *structs.Allocation) {
 // directMigrate are what the servers gave for the migration of the data of
 // its previous allocation, if any.
 func (c *Client) addAlloc(alloc *structs.Allocation, migrateToken string, directMigrate *structs.DirectMigrate) error {
+	started, err := c.startAlloc(alloc, migrateToken, directMigrate)
+	if err != nil || !started {
+		return err
+	}
+
+	// Maybe mark the alloc for halt on missing server heartbeats. The caller must
+	// not hold allocLock: the watcher takes it to stop the allocations that are
+	// due, and takes no new one before (Norca).
+	c.heartbeatStop.allocHook(alloc)
+	return nil
+}
+
+// startAlloc creates and runs the alloc runner of addAlloc. It returns false when the
+// allocation has one already.
+func (c *Client) startAlloc(alloc *structs.Allocation, migrateToken string, directMigrate *structs.DirectMigrate) (bool, error) {
 	c.allocLock.Lock()
 	defer c.allocLock.Unlock()
 
 	// Check if we already have an alloc runner
 	if _, ok := c.allocs[alloc.ID]; ok {
 		c.logger.Debug("dropping duplicate add allocation request", "alloc_id", alloc.ID)
-		return nil
+		return false, nil
 	}
 
 	// Initialize local copy of alloc before creating the alloc runner so
 	// we can't end up with an alloc runner that does not have an alloc.
 	if err := c.stateDB.PutAllocation(alloc); err != nil {
-		return err
+		return false, err
 	}
 
 	// Collect any preempted allocations to pass into the previous alloc watcher
@@ -3335,17 +3350,14 @@ func (c *Client) addAlloc(alloc *structs.Allocation, migrateToken string, direct
 
 	ar, err := c.allocrunnerFactory(arConf)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	// Store the alloc runner.
 	c.allocs[alloc.ID] = ar
 
-	// Maybe mark the alloc for halt on missing server heartbeats
-	c.heartbeatStop.allocHook(alloc)
-
 	go ar.Run()
-	return nil
+	return true, nil
 }
 
 // setupConsulTokenClient configures a tokenClient for managing consul service

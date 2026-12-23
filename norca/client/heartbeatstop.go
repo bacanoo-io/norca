@@ -52,7 +52,7 @@ func newHeartbeatStop(
 func (h *heartbeatStop) allocHook(alloc *structs.Allocation) {
 	tg := allocTaskGroup(alloc)
 	if tg.StopAfterClientDisconnect != nil {
-		h.allocHookCh <- alloc
+		h.register(alloc)
 	}
 }
 
@@ -64,8 +64,15 @@ func (h *heartbeatStop) updateHook(before, update *structs.Allocation) {
 		pointer.Eq(was.StopAfterClientDisconnect, now.StopAfterClientDisconnect) {
 		return
 	}
+	h.register(update)
+}
+
+// register gives an allocation to watch, and waits until it is taken or the client shuts
+// down. The caller must not hold a lock that getRunner takes: watch may be stopping
+// allocations, and would wait for the caller (Norca).
+func (h *heartbeatStop) register(alloc *structs.Allocation) {
 	select {
-	case h.allocHookCh <- update:
+	case h.allocHookCh <- alloc:
 	case <-h.shutdownCh:
 	}
 }
