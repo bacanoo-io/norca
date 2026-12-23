@@ -522,9 +522,6 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// (Norca) Those that failed while their client was away are stopped below.
 	failedAway := reconnecting.filterByClientStatus(structs.AllocClientStatusFailed)
 
-	// (Norca) They count, and are named, like what runs.
-	untainted = untainted.union(done)
-
 	// If there are allocations reconnecting we need to reconcile them and
 	// their replacements first because there is specific logic when deciding
 	// which ones to keep that can only be applied when the client reconnects.
@@ -582,6 +579,13 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 		// Find delays for any disconnecting allocs that have max_client_disconnect,
 		// create followup evals, and update the ClientStatus to unknown.
 		timeoutLaterEvals = a.createTimeoutLaterEvals(disconnecting, tg.Name)
+	}
+
+	// (Norca) From here on a group of a batch job goes by index, not by numbers
+	if a.batch {
+		a.computeBatchGroup(tg, batchStates{done: done, here: untainted, migrate: migrate, due: rescheduleNow, later: rescheduleLater,
+			lost: lost, stopping: stopping, replaced: replacedLost, timeouts: timeoutLaterEvals}, desiredChanges)
+		return true
 	}
 
 	// Find delays for any lost allocs that have stop_after_client_disconnect
@@ -643,13 +647,6 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 		named = named.difference(canaries)
 	}
 	nameIndex := newAllocNameIndex(a.jobID, groupName, count, named)
-	if a.batch {
-		// (Norca) An index that failed has given its place away: those that wait for a
-		// replacement come before it.
-		waiting := a.waiting(tg.Name, all, failedAway, lost.difference(replacedLost).union(held)).filterByIndexBelow(count)
-		untainted = untainted.difference(a.endedAbove(count, untainted, untainted.union(migrate, rescheduleNow), waiting))
-		nameIndex.first = waiting.nameSet()
-	}
 	a.result.taskGroupAllocNameIndexes[groupName] = nameIndex
 
 	// Stop any unneeded allocations and update the untainted set to not

@@ -70,9 +70,11 @@ func TestReconciler_Review_BatchEndedAboveCount(t *testing.T) {
 		{name: "failed", allocs: map[int]func(*structs.Allocation){0: runs, 1: failed, 2: rvDone}, stopped: []int{1}, placed: []int{1}},
 		{name: "lost without room", allocs: map[int]func(*structs.Allocation){0: runs, 1: noRoom(allocLost), 2: rvDone}, stopped: []int{}, placed: []int{1}},
 		{name: "preempted", allocs: map[int]func(*structs.Allocation){0: runs, 1: preempted, 2: rvDone}, stopped: []int{}, placed: []int{1}},
-		// web[0] failed when the count went down, so web[2] went on in its place
-		{name: "in the place of a failed one", allocs: map[int]func(*structs.Allocation){0: gaveUp, 1: runs, 2: rvDone}, stopped: []int{}, placed: []int{}},
-		{name: "one that works is in that place", allocs: map[int]func(*structs.Allocation){0: gaveUp, 1: runs, 2: runs, 3: rvDone}, stopped: []int{}, placed: []int{}},
+		{name: "never placed", allocs: map[int]func(*structs.Allocation){0: runs, 2: rvDone}, stopped: []int{}, placed: []int{1}},
+		{name: "not needed before", allocs: map[int]func(*structs.Allocation){0: runs, 1: rvScaledDown, 2: rvDone}, stopped: []int{}, placed: []int{1}},
+		// web[0] had failed and was not needed for some time. Its work is not done
+		{name: "failed and stopped", allocs: map[int]func(*structs.Allocation){0: gaveUp, 1: runs, 2: rvDone}, stopped: []int{}, placed: []int{0}},
+		{name: "failed and stopped, one above works", allocs: map[int]func(*structs.Allocation){0: gaveUp, 1: runs, 2: runs, 3: rvDone}, stopped: []int{2}, placed: []int{0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := rvCase{job: job, now: now}

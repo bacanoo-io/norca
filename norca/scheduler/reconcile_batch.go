@@ -4,8 +4,200 @@
 package scheduler
 
 import (
+	"maps"
+	"slices"
+
+	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
+
+// In a batch job each index of a group is a piece of work of its own. So the reconciler
+// goes by index, not by numbers: for each index below the count the work is done, or one
+// allocation has it, or exactly one run is asked for. What happens with an index does not
+// depend on any other one. A batch job has no deployment, and so no canaries, no approval gate
+// and no max_parallel, which need the numbers.
+
+// batchStates are the allocations of a group of a batch job by what became of them.
+type batchStates struct {
+	// done has one allocation for each name whose work is done.
+	done allocSet
+	// here run, wait to start, or have failed and are not rescheduled now. The clients of
+	// some of them are away.
+	here allocSet
+	// migrate are to move to another node.
+	migrate allocSet
+	// due have failed, or their clients are away, and are replaced now.
+	due allocSet
+	// later has the delays of those in here that are replaced later.
+	later []*delayedRescheduleInfo
+	// lost are lost now, and stopping were before; their clients may still run some of them.
+	lost, stopping allocSet
+	// replaced are those of lost that have a replacement.
+	replaced allocSet
+	// timeouts are the evaluations at the end of max_client_disconnect.
+	timeouts map[string]string
+}
+
+// batchPart says which part an allocation has at its index. The lower one wins.
+type batchPart int
+
+const (
+	batchRuns  batchPart = iota // it runs, or waits to start
+	batchMoves                  // it runs, and is to move
+	batchHolds                  // it has the index and does not run: it failed, or its client is away
+	batchHeld                   // it is lost, and nothing runs in its place yet
+	batchDue                    // it failed, or its client is away: it is replaced now
+	batchLost                   // it is lost: a run is asked for
+)
+
+// batchHolder is the allocation that has an index of the group.
+type batchHolder struct {
+	alloc *structs.Allocation
+	part  batchPart
+}
+
+// before returns whether h has the index and not other. One that runs comes first, of the
+// newest version and then the oldest one. Of the others the newest one tells what
+// became of the index.
+func (h batchHolder) before(other batchHolder) bool {
+	if other.alloc == nil {
+		return true
+	}
+	if h.part <= batchMoves || other.part <= batchMoves {
+		if h.part != other.part {
+			return h.part < other.part
+		}
+		if h.alloc.Job.Version != other.alloc.Job.Version {
+			return h.alloc.Job.Version > other.alloc.Job.Version
+		}
+		h, other = other, h
+	}
+	if h.alloc.CreateIndex != other.alloc.CreateIndex {
+		return h.alloc.CreateIndex > other.alloc.CreateIndex
+	}
+	return h.alloc.ID > other.alloc.ID
+}
+
+// computeBatchGroup decides for each index of a group of a batch job.
+func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates, desiredChanges *structs.DesiredUpdates) {
+	// Lost allocations are stopped, whatever index they have. An evaluation comes when
+	// their clients do not run them any more (stop_after_client_disconnect).
+	unattended := s.stopping.filterByNoFollowup(a.evalID)
+	lostLater := s.lost.delayByStopAfterClientDisconnect(a.now)
+	lostEvals := a.createLostLaterEvals(slices.Concat(lostLater, unattended.delayByStopAfterClientDisconnect(a.now)), tg.Name)
+	a.markDelayed(unattended, structs.AllocClientStatusLost, allocLost, lostEvals)
+	a.markDelayed(s.lost, structs.AllocClientStatusLost, allocLost, helper.MergeMapStringString(lostEvals, s.timeouts))
+	desiredChanges.Stop += uint64(len(s.lost))
+
+	// Find the allocation that has each index
+	holders := make([]batchHolder, tg.Count)
+	parts := a.batchParts(s, lostLater)
+	for _, h := range parts {
+		if index := int(h.alloc.Index()); index < tg.Count && h.before(holders[index]) {
+			holders[index] = h
+		}
+	}
+
+	// The others are not needed: those above the count, and a second one of an index. One
+	// whose client is away is left until the client is back.
+	surplus := make(allocSet)
+	for _, h := range parts {
+		if index := int(h.alloc.Index()); index < tg.Count && holders[index].alloc == h.alloc {
+			continue
+		}
+		if h.part == batchHeld || h.part == batchLost {
+			continue
+		}
+		if a.isAway(h.alloc) || h.alloc.ClientStatus == structs.AllocClientStatusComplete {
+			desiredChanges.Ignore++
+			continue
+		}
+		surplus[h.alloc.ID] = h.alloc
+		delete(a.result.reconnectUpdates, h.alloc.ID)
+	}
+	a.markStop(surplus, "", allocNotNeeded)
+	desiredChanges.Stop += uint64(len(surplus))
+	a.createRescheduleLaterEvals(slices.DeleteFunc(s.later, func(later *delayedRescheduleInfo) bool {
+		return surplus[later.allocID] != nil
+	}), s.here, tg.Name)
+
+	finished := s.done.nameSet()
+	here, migrate := make(allocSet), make(allocSet)
+	desiredChanges.Ignore += uint64(len(s.done))
+	for index, h := range holders {
+		p := allocPlaceResult{name: structs.AllocName(a.jobID, tg.Name, uint(index)), taskGroup: tg}
+		if h.alloc == nil {
+			if _, done := finished[p.name]; done {
+				continue
+			}
+		} else {
+			switch h.part {
+			case batchRuns, batchHolds:
+				here[h.alloc.ID] = h.alloc
+				continue
+			case batchMoves:
+				migrate[h.alloc.ID] = h.alloc
+				continue
+			case batchHeld:
+				continue
+			case batchDue:
+				p.reschedule = true
+				if !a.isAway(h.alloc) {
+					a.markStop(allocSet{h.alloc.ID: h.alloc}, "", allocRescheduled)
+					desiredChanges.Stop++
+				}
+			case batchLost:
+				p.lost = true
+			}
+			p.previousAlloc, p.minJobVersion = h.alloc, h.alloc.Job.Version
+		}
+		a.result.place = append(a.result.place, p)
+		desiredChanges.Place++
+	}
+
+	ignore, inplace, destructive := a.computeUpdates(tg, here)
+	desiredChanges.Ignore += uint64(len(ignore))
+	desiredChanges.InPlaceUpdate += uint64(len(inplace))
+	a.computeDestructiveUpdates(destructive.nameOrder(), len(destructive), desiredChanges, tg)
+	a.computeMigrations(desiredChanges, migrate, tg, false, -1)
+
+	// Each placement has its index already: the scheduler gives it no other name.
+	a.result.taskGroupAllocNameIndexes[tg.Name] = newAllocNameIndex(a.jobID, tg.Name, tg.Count, nil)
+}
+
+// batchParts returns the allocations that can have an index, by name order. lostLater has the
+// lost ones that their clients may still run.
+func (a *allocReconciler) batchParts(s batchStates, lostLater []*delayedRescheduleInfo) []batchHolder {
+	var parts []batchHolder
+	add := func(set allocSet, part func(*structs.Allocation) batchPart) {
+		for _, alloc := range set.nameOrder() {
+			parts = append(parts, batchHolder{alloc, part(alloc)})
+		}
+	}
+	held := maps.Clone(s.stopping)
+	for _, later := range lostLater {
+		held[later.allocID] = later.alloc
+	}
+	always := func(part batchPart) func(*structs.Allocation) batchPart {
+		return func(*structs.Allocation) batchPart { return part }
+	}
+	add(s.here, func(alloc *structs.Allocation) batchPart {
+		if alloc.TerminalStatus() || a.isAway(alloc) {
+			return batchHolds
+		}
+		return batchRuns
+	})
+	add(s.migrate, always(batchMoves))
+	add(s.due, always(batchDue))
+	add(held.difference(s.replaced), always(batchHeld))
+	add(s.lost.difference(held, s.replaced), always(batchLost))
+	return parts
+}
+
+// isAway returns whether the client of the allocation is away, or goes with this plan.
+func (a *allocReconciler) isAway(alloc *structs.Allocation) bool {
+	return alloc.ClientStatus == structs.AllocClientStatusUnknown || a.result.disconnectUpdates[alloc.ID] != nil
+}
 
 // settleBatch takes the names out of a group of a batch job whose work is done
 // (structs.SettleBatch). It returns the allocations that keep the places of these names,
@@ -46,30 +238,4 @@ func filterByRanSuccessfully(allocs allocSet) allocSet {
 		}
 	}
 	return ran
-}
-
-// endedAbove returns the allocations of untainted that ended with an index above the count
-// and have no place in the group: one of present has it, or an index below the count that
-// one of waiting had. Each index is a piece of work of its own, so none below the count
-// stays without its work for one above. The others count, because they went on in the place
-// of a lower index that had failed.
-func (a *allocReconciler) endedAbove(count int, untainted, present, waiting allocSet) allocSet {
-	ended := make(allocSet)
-	for id, alloc := range untainted {
-		if int(alloc.Index()) >= count && alloc.TerminalStatus() && alloc.ClientStatus != structs.AllocClientStatusFailed {
-			ended[id] = alloc
-		}
-	}
-	if len(ended) == 0 {
-		return ended
-	}
-
-	present = present.difference(ended)
-	present = present.difference(a.unknown(present)).union(present.filterByIndexBelow(count))
-	taken := len(present) + waiting.placesBelow(count, present)
-	without := make(allocSet)
-	for _, alloc := range ended.nameOrder()[min(len(ended), max(0, count-taken)):] {
-		without[alloc.ID] = alloc
-	}
-	return without
 }

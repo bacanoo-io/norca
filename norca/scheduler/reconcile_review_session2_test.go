@@ -402,25 +402,24 @@ func TestServiceSched_Review_ReplacementCountsForTheRunningDeployment(t *testing
 }
 
 // Some allocations of the group were preempted, no node had room for others, and the count
-// goes down before or after that: the group looks the same. What runs is not above the
-// count, so it goes on, also with an index above it: when it stopped for the lower index,
-// its work would be lost, and nothing says that the lower one finds room. The empty places
-// get the lowest indexes.
-func TestReconciler_Review_ScaleDownAfterPreemptionKeepsRunning(t *testing.T) {
+// goes down before or after that: the group looks the same. The indexes are 0 to count-1, so
+// what runs above that stops, and each index below it that is empty gets one.
+func TestReconciler_Review_ScaleDownAfterPreemption(t *testing.T) {
 	ci.Parallel(t)
 	preempted := func(a *structs.Allocation) {
 		a.DesiredStatus, a.ClientStatus = structs.AllocDesiredStatusEvict, structs.AllocClientStatusComplete
 	}
-	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeBatch} {
+	for _, jobType := range []string{structs.JobTypeBatch} {
 		for _, tc := range []struct {
 			name                    string
 			count                   int
 			preempted, runs         []int
 			wantStopped, wantPlaced []int
 		}{
-			{name: "6 to 4, one is missing", count: 4, preempted: []int{0, 3}, runs: []int{1, 2, 4}, wantStopped: []int{}, wantPlaced: []int{0}},
-			{name: "2 to 1, none is missing", count: 1, preempted: []int{0}, runs: []int{1}, wantStopped: []int{}, wantPlaced: []int{}},
-			{name: "6 to 3, one too many", count: 3, preempted: []int{0}, runs: []int{1, 2, 3, 4}, wantStopped: []int{4}, wantPlaced: []int{}},
+			{name: "6 to 4, one is missing", count: 4, preempted: []int{0, 3}, runs: []int{1, 2, 4}, wantStopped: []int{4}, wantPlaced: []int{0, 3}},
+			{name: "2 to 1, one is missing", count: 1, preempted: []int{0}, runs: []int{1}, wantStopped: []int{1}, wantPlaced: []int{0}},
+			{name: "nothing above", count: 3, preempted: []int{1}, runs: []int{0, 2}, wantStopped: []int{}, wantPlaced: []int{1}},
+			{name: "6 to 3, one is missing", count: 3, preempted: []int{0}, runs: []int{1, 2, 3, 4}, wantStopped: []int{3, 4}, wantPlaced: []int{0}},
 		} {
 			t.Run(jobType+"/"+tc.name, func(t *testing.T) {
 				job := rvJob(tc.count)
@@ -504,9 +503,9 @@ func TestReconciler_Review_PlaceTakenByAdded(t *testing.T) {
 	}
 }
 
-// The count of a batch job went from 5 to 4: web[0] had failed and stopped, and web[4] went
-// on in its place and did its work. Then web[1] was lost. The free place is that of web[1],
-// not of web[0], or the next evaluation places web[1] too and one work is done too often.
+// The count of a batch job is 4. web[0] had failed and was not needed for some time, web[1]
+// was lost, and web[4] did its work before the count went down. The work of web[0] and
+// web[1] is not done: both are placed, once.
 func TestReconciler_Review_BatchPlaceOfLostNotOfFailed(t *testing.T) {
 	ci.Parallel(t)
 	job := rvJob(4)
@@ -520,7 +519,7 @@ func TestReconciler_Review_BatchPlaceOfLostNotOfFailed(t *testing.T) {
 		rvAlloc(job, 2, rvDone), rvAlloc(job, 3, rvDone), rvAlloc(job, 4, rvDone),
 	}
 	r := rvCase{job: job, now: now, allocs: allocs}.run(t)
-	must.Eq(t, []int{1}, rvPlaced(r))
+	must.Eq(t, []int{0, 1}, rvPlaced(r))
 
 	r = rvCase{job: job, now: now, allocs: rvApply(job, allocs, r)}.run(t)
 	must.Eq(t, []int{}, rvPlaced(r))

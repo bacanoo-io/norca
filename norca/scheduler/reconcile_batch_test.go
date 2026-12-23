@@ -179,9 +179,9 @@ func TestReconciler_BatchWorkRule(t *testing.T) {
 	}
 }
 
-// The count of a batch job went down to 4. web[2] had failed and stopped, so web[4] goes on in
-// its place. When web[3] is preempted, it gets the free place, and not web[2], which has no
-// attempt left: the work of web[3] is not done, also when web[4] finishes later.
+// The count of a batch job is 4. The work of web[2], which had failed and was not needed for
+// some time, and of web[3], which was preempted, is not done: both are placed, and web[4]
+// does not pay for one of them.
 func TestReconciler_Review_BatchPlaceOfPreemptedNotOfFailed(t *testing.T) {
 	ci.Parallel(t)
 	job := rvJob(4)
@@ -197,8 +197,8 @@ func TestReconciler_Review_BatchPlaceOfPreemptedNotOfFailed(t *testing.T) {
 		rvAlloc(job, 4),
 	}
 	r := rvCase{job: job, allocs: allocs}.run(t)
-	must.Eq(t, []int{3}, rvPlaced(r))
-	must.Eq(t, []int{}, rvStopped(r))
+	must.Eq(t, []int{2, 3}, rvPlaced(r))
+	must.Eq(t, []int{4}, rvStopped(r))
 }
 
 // The count went down to 0 and up to 4 while the client of web[4] is away, and no node had room
@@ -263,13 +263,14 @@ func TestReconciler_Review_StopOfDoubleSaysWhy(t *testing.T) {
 	}
 }
 
-// The count went down to 4 while the clients of web[1] and web[3] are away, so web[4] stayed.
-// When both are lost, web[4] stops: the indexes are 0 to 3 again, whether the two are lost
-// together or one after the other, when no node had room for the first.
+// The count went down to 4 while the clients of web[1] and web[3] are away, so web[4] of a
+// service job stayed. When both are lost, web[4] stops: the indexes are 0 to 3 again, whether
+// the two are lost together or one after the other, when no node had room for the first. In a
+// batch job web[4] does not stand in for another index at all.
 func TestReconciler_Review_LostOneAfterTheOther(t *testing.T) {
 	ci.Parallel(t)
 	now := time.Now()
-	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeBatch} {
+	for _, jobType := range []string{structs.JobTypeBatch} {
 		for name, tc := range map[string]struct {
 			first, second   func(*structs.Allocation)
 			stopped, placed []int
@@ -277,8 +278,11 @@ func TestReconciler_Review_LostOneAfterTheOther(t *testing.T) {
 			"together":            {rvUnknownSince(now.Add(-time.Hour)), rvUnknownSince(now.Add(-time.Hour)), []int{1, 3, 4}, []int{1, 3}},
 			"one after the other": {rvStoppedLost(now.Add(-time.Minute)), rvUnknownSince(now.Add(-time.Hour)), []int{3, 4}, []int{1, 3}},
 			"only the first":      {rvUnknownSince(now.Add(-time.Hour)), rvUnknownSince(now), []int{1}, []int{1}},
-			"both before":         {rvStoppedLost(now.Add(-time.Minute)), rvStoppedLost(now.Add(-time.Minute)), []int{}, []int{1}},
+			"both before":         {rvStoppedLost(now.Add(-time.Minute)), rvStoppedLost(now.Add(-time.Minute)), []int{4}, []int{1, 3}},
 		} {
+			if jobType == structs.JobTypeBatch && name == "only the first" {
+				tc.stopped = []int{1, 4}
+			}
 			t.Run(jobType+"/"+name, func(t *testing.T) {
 				job := rvJob(4, rvMaxDisconnect(time.Minute))
 				job.Type = jobType

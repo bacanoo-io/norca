@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: Each index of a group of a batch job is decided for itself: its work is done, one allocation has it, or exactly one is placed for it. Before, the group was counted: when an allocation above the `count` had finished before the count went down and up again, an index below it was never placed, and its work was lost without a message. A replacement could also get the name of an index whose work was done, and did it again. When the count of a batch job goes down, the allocations with an index of `count` or above stop, and no other ones: one below it that failed is rescheduled as before.
+
 * server: `norca system reconcile summaries` counts only the allocations that are still to be placed as queued. An allocation that waits for its disconnected client (`max_client_disconnect`) and one that only gets an update in place were counted too, until the next evaluation of the job. The number of queued allocations is in `norca job status`, in the metrics and in what the autoscaler reads.
 
 * scheduler: `norca job plan` marks a changed task of a system job with `forces create/destroy update` also when a new constraint only stops the allocation on some of the nodes. Before, the numbers said `1 destroy` and the task `forces in-place update`.

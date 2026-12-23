@@ -1498,14 +1498,15 @@ func TestReconciler_RescheduleLater_Batch(t *testing.T) {
 	job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 3, Interval: 24 * time.Hour, Delay: delayDur, DelayFunction: "constant"}
 	tgName := job.TaskGroups[0].Name
 
-	// Create 6 existing allocations - 2 running, 1 complete and 3 failed
+	// Create 6 existing allocations - 2 running, 1 complete and 3 failed,
+	// each of which replaced the one before it at the index 0
 	var allocs []*structs.Allocation
 	for i := 0; i < 6; i++ {
 		alloc := mock.Alloc()
 		alloc.Job = job
 		alloc.JobID = job.ID
 		alloc.NodeID = uuid.Generate()
-		alloc.Name = structs.AllocName(job.ID, job.TaskGroups[0].Name, uint(i))
+		alloc.Name = structs.AllocName(job.ID, job.TaskGroups[0].Name, uint(max(0, i-2)))
 		allocs = append(allocs, alloc)
 		alloc.ClientStatus = structs.AllocClientStatusRunning
 	}
@@ -1567,7 +1568,7 @@ func TestReconciler_RescheduleLater_Batch(t *testing.T) {
 			},
 		},
 	})
-	assertNamesHaveIndexes(t, intRange(2, 2), attributeUpdatesToNames(r.attributeUpdates))
+	assertNamesHaveIndexes(t, intRange(0, 0), attributeUpdatesToNames(r.attributeUpdates))
 
 	// Verify that the followup evalID field is set correctly
 	var annotated *structs.Allocation
@@ -1679,14 +1680,15 @@ func TestReconciler_RescheduleNow_Batch(t *testing.T) {
 	// Set up reschedule policy
 	job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 3, Interval: 24 * time.Hour, Delay: 5 * time.Second, DelayFunction: "constant"}
 	tgName := job.TaskGroups[0].Name
-	// Create 6 existing allocations - 2 running, 1 complete and 3 failed
+	// Create 6 existing allocations - 2 running, 1 complete and 3 failed,
+	// each of which replaced the one before it at the index 0
 	var allocs []*structs.Allocation
 	for i := 0; i < 6; i++ {
 		alloc := mock.Alloc()
 		alloc.Job = job
 		alloc.JobID = job.ID
 		alloc.NodeID = uuid.Generate()
-		alloc.Name = structs.AllocName(job.ID, job.TaskGroups[0].Name, uint(i))
+		alloc.Name = structs.AllocName(job.ID, job.TaskGroups[0].Name, uint(max(0, i-2)))
 		allocs = append(allocs, alloc)
 		alloc.ClientStatus = structs.AllocClientStatusRunning
 	}
@@ -1745,7 +1747,7 @@ func TestReconciler_RescheduleNow_Batch(t *testing.T) {
 		},
 	})
 
-	assertNamesHaveIndexes(t, intRange(2, 2), placeResultsToNames(r.place))
+	assertNamesHaveIndexes(t, intRange(0, 0), placeResultsToNames(r.place))
 	assertPlaceResultsHavePreviousAllocs(t, 1, r.place)
 	assertPlacementsAreRescheduled(t, 1, r.place)
 
@@ -5167,14 +5169,15 @@ func TestReconciler_RescheduleNot_Batch(t *testing.T) {
 		DelayFunction: "constant",
 	}
 	tgName := job.TaskGroups[0].Name
-	// Create 6 existing allocations - 2 running, 1 complete and 3 failed
+	// Create 6 existing allocations - 2 running, 1 complete and 3 failed,
+	// each of which replaced the one before it at the index 0
 	var allocs []*structs.Allocation
 	for i := 0; i < 6; i++ {
 		alloc := mock.Alloc()
 		alloc.Job = job
 		alloc.JobID = job.ID
 		alloc.NodeID = uuid.Generate()
-		alloc.Name = structs.AllocName(job.ID, job.TaskGroups[0].Name, uint(i))
+		alloc.Name = structs.AllocName(job.ID, job.TaskGroups[0].Name, uint(max(0, i-2)))
 		allocs = append(allocs, alloc)
 		alloc.ClientStatus = structs.AllocClientStatusRunning
 	}

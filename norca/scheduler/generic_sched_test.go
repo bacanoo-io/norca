@@ -5133,7 +5133,7 @@ func TestBatchSched_ReRun_SuccessfullyFinishedAlloc(t *testing.T) {
 	alloc.Job = job
 	alloc.JobID = job.ID
 	alloc.NodeID = node.ID
-	alloc.Name = "my-job.web[0]"
+	alloc.Name = structs.AllocName(job.ID, "web", 0)
 	alloc.ClientStatus = structs.AllocClientStatusComplete
 	alloc.TaskStates = map[string]*structs.TaskState{
 		"web": {
@@ -5209,7 +5209,7 @@ func TestBatchSched_JobModify_InPlace_Terminal(t *testing.T) {
 		alloc.Job = job
 		alloc.JobID = job.ID
 		alloc.NodeID = nodes[i].ID
-		alloc.Name = fmt.Sprintf("my-job.web[%d]", i)
+		alloc.Name = structs.AllocName(job.ID, "web", uint(i))
 		alloc.ClientStatus = structs.AllocClientStatusComplete
 		allocs = append(allocs, alloc)
 	}
@@ -5263,7 +5263,7 @@ func TestBatchSched_JobModify_Destructive_Terminal(t *testing.T) {
 		alloc.Job = job
 		alloc.JobID = job.ID
 		alloc.NodeID = nodes[i].ID
-		alloc.Name = fmt.Sprintf("my-job.web[%d]", i)
+		alloc.Name = structs.AllocName(job.ID, "web", uint(i))
 		alloc.ClientStatus = structs.AllocClientStatusComplete
 		allocs = append(allocs, alloc)
 	}
@@ -5283,7 +5283,7 @@ func TestBatchSched_JobModify_Destructive_Terminal(t *testing.T) {
 		alloc.Job = job2
 		alloc.JobID = job2.ID
 		alloc.NodeID = nodes[i].ID
-		alloc.Name = fmt.Sprintf("my-job.web[%d]", i)
+		alloc.Name = structs.AllocName(job.ID, "web", uint(i))
 		alloc.ClientStatus = structs.AllocClientStatusComplete
 		alloc.TaskStates = map[string]*structs.TaskState{
 			"web": {
@@ -5421,7 +5421,7 @@ func TestBatchSched_NodeDrain_Complete(t *testing.T) {
 	alloc.Job = job
 	alloc.JobID = job.ID
 	alloc.NodeID = node.ID
-	alloc.Name = "my-job.web[0]"
+	alloc.Name = structs.AllocName(job.ID, "web", 0)
 	alloc.ClientStatus = structs.AllocClientStatusComplete
 	alloc.TaskStates = make(map[string]*structs.TaskState)
 	alloc.TaskStates["web"] = &structs.TaskState{
