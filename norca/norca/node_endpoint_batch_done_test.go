@@ -4,13 +4,16 @@
 package norca
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -93,6 +96,95 @@ func TestClientEndpoint_UpdateAlloc_WorkDone(t *testing.T) {
 				must.Eq(t, structs.EvalTriggerAllocStop, eval.TriggeredBy)
 				must.Eq(t, job.Type, eval.Type)
 			}
+		})
+	}
+}
+
+// The work ended between the plan that stops its allocation and places another one, and the
+// time when that plan was made. Whichever of the plan and the report is stored last makes an
+// evaluation, so that the other allocation does not do the work again.
+func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
+	ci.Parallel(t)
+	const complete = structs.AllocClientStatusComplete
+	for name, tc := range map[string]struct {
+		service, killed bool
+		reportFirst     bool // the report is stored before the plan
+		evals           int
+	}{
+		"report, plan":          {reportFirst: true, evals: 1},
+		"plan, report":          {evals: 1},
+		"report, plan, killed":  {reportFirst: true, killed: true},
+		"plan, report, killed":  {killed: true},
+		"report, plan, service": {reportFirst: true, service: true},
+		"plan, report, service": {service: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			s1, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+			defer cleanup()
+			testutil.WaitForLeader(t, s1.RPC)
+
+			alloc := mock.BatchAlloc()
+			if tc.service {
+				alloc = mock.Alloc()
+			}
+			node, job, state := mock.Node(), alloc.Job, s1.fsm.State()
+			must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 100, node))
+			must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 101, nil, job))
+			alloc.NodeID, alloc.ClientStatus = node.ID, structs.AllocClientStatusRunning
+			must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 102, []*structs.Allocation{alloc}))
+
+			// Both were made when the allocation ran
+			next := alloc.Copy()
+			next.ID, next.PreviousAllocation, next.ClientStatus = uuid.Generate(), alloc.ID, structs.AllocClientStatusPending
+			plan := &structs.Plan{Job: job, NodeUpdate: map[string][]*structs.Allocation{}, NodeAllocation: map[string][]*structs.Allocation{node.ID: {next}}}
+			plan.AppendStoppedAlloc(alloc, "alloc is being migrated", "", "")
+			events := []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated)}
+			if tc.killed {
+				events = append(events, structs.NewTaskEvent(structs.TaskKilled))
+			}
+			up := &structs.Allocation{ID: alloc.ID, NodeID: node.ID, ClientStatus: complete, TaskStates: map[string]*structs.TaskState{
+				job.TaskGroups[0].Tasks[0].Name: {State: structs.TaskStateDead, FinishedAt: time.Now(), Events: events}}}
+
+			steps := []func(){
+				func() {
+					pending, err := s1.planQueue.Enqueue(plan)
+					must.NoError(t, err)
+					result, err := pending.Wait()
+					must.NoError(t, err)
+					must.MapLen(t, 1, result.NodeAllocation)
+				},
+				func() {
+					future := structs.NewBatchFuture()
+					NewNodeEndpoint(s1, nil).batchUpdate(future, []*structs.Allocation{up}, nil)
+					must.NoError(t, future.Wait())
+				},
+			}
+			if tc.reportFirst {
+				slices.Reverse(steps)
+			}
+			for _, step := range steps {
+				step()
+			}
+
+			stored, err := state.AllocByID(nil, alloc.ID)
+			must.NoError(t, err)
+			must.Eq(t, complete, stored.ClientStatus)
+			must.True(t, stored.ServerTerminalStatus())
+			evals := func() int {
+				evals, err := state.EvalsByJob(nil, job.Namespace, job.ID)
+				must.NoError(t, err)
+				for _, eval := range evals {
+					must.Eq(t, structs.EvalTriggerAllocStop, eval.TriggeredBy)
+				}
+				return len(evals)
+			}
+			if tc.evals > 0 {
+				must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return evals() > 0 }), wait.Timeout(5*time.Second), wait.Gap(20*time.Millisecond)))
+			} else {
+				time.Sleep(200 * time.Millisecond)
+			}
+			must.Eq(t, tc.evals, evals())
 		})
 	}
 }

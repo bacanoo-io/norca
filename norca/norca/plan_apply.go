@@ -492,6 +492,10 @@ func (p *planner) asyncPlanWait(flight *planInFlight, future raft.ApplyFuture,
 	}
 	flight.index = index
 	pending.respond(result, nil)
+
+	// Norca: a client may have reported the end of the work since the plan was made. The
+	// next plan does not wait for this.
+	go p.srv.evalWorkDoneBeforePlan(pending.plan.Job, result)
 }
 
 // planLogger returns the logger of the application of a plan: with the IDs

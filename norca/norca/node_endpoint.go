@@ -1851,10 +1851,14 @@ func (n *Node) batchUpdate(future *structs.BatchFuture, updates []*structs.Alloc
 	}
 
 	// Commit this update via Raft
+	open := n.srv.notDone(updates)
 	_, index, err := n.srv.raftApply(structs.AllocClientUpdateRequestType, batch)
 	if err != nil {
 		n.logger.Error("alloc update failed", "error", err)
 		mErr.Errors = append(mErr.Errors, err)
+	} else {
+		// Norca: a plan may have stopped one of them since the update came
+		n.srv.evalWorkDoneAfterPlan(open, evalsByJobId)
 	}
 
 	// For each allocation we are updating, check if we should revoke any
