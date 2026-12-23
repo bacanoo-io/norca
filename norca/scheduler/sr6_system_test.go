@@ -362,7 +362,6 @@ func TestSystemSched_ReconnectOnChangedNode(t *testing.T) {
 // does not take the place of the other node in the rolling update.
 func TestSysBatchSched_EndedOnIneligibleNode(t *testing.T) {
 	ci.Parallel(t)
-	openSR6(t, "SR6-006")
 	c := newSR6Cluster(t, 1)
 	job := sr6Job(structs.JobTypeSysBatch, "once", "long")
 	c.register(job)

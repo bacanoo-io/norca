@@ -70,6 +70,11 @@ func diffSystemAllocsForNode(
 ) *diffResult {
 	result := new(diffResult)
 
+	// takesWork is whether the node is one on which the job may start allocations
+	_, tainted := taintedNodes[nodeID]
+	_, eligible := eligibleNodes[nodeID]
+	takesWork := eligible && !tainted
+
 	// Scan the existing updates
 	existing := make(map[string]struct{}) // set of groups and indexes
 	for _, exist := range allocs {
@@ -255,11 +260,15 @@ func diffSystemAllocsForNode(
 				if alloc, termExists := terminal.Get(nodeID, groupIndex); termExists {
 					// the alloc is terminal, but now the job has been updated
 					if job.JobModifyIndex != alloc.Job.JobModifyIndex {
-						result.update = append(result.update, allocTuple{
-							Name:      name,
-							TaskGroup: tg,
-							Alloc:     alloc,
-						})
+						// (Norca) A node that takes no new work does not run
+						// the new version, and nothing waits for it there.
+						if takesWork {
+							result.update = append(result.update, allocTuple{
+								Name:      name,
+								TaskGroup: tg,
+								Alloc:     alloc,
+							})
+						}
 					} else {
 						// alloc is terminal and job unchanged, leave it alone
 						result.ignore = append(result.ignore, allocTuple{
@@ -279,10 +288,7 @@ func diffSystemAllocsForNode(
 
 			// Tainted and ineligible nodes for a non existing alloc
 			// should be filtered out and not count towards ignore or place
-			if _, tainted := taintedNodes[nodeID]; tainted {
-				continue
-			}
-			if _, eligible := eligibleNodes[nodeID]; !eligible {
+			if !takesWork {
 				continue
 			}
 
