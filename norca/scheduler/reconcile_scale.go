@@ -39,21 +39,32 @@ import "github.com/bacanoo-io/norca/norca/norca/structs"
 // the allocation they replace: the replacement of an added allocation is
 // outside the deployment too (review finding SCH-1), and it does not take a
 // place of the deployment's max_parallel (SCH-2).
+//
+// When the names of the group had a gap, the deployment may have an allocation of its own
+// among the highest indexes. Its deployment ID tells it, and its replacement is the work
+// of the deployment.
 
 // markOutsideDeployment marks the placements that a scale up added to a
 // group after its deployment started, new allocations and replacements of
 // them alike: those whose index is first or above. Canaries are the
-// deployment's own.
-func markOutsideDeployment(jobID string, place []allocPlaceResult, first int) {
+// deployment's own, and so are the replacements of its allocations.
+func (a *allocReconciler) markOutsideDeployment(place []allocPlaceResult, first int) {
 	for i := range place {
 		p := &place[i]
-		if p.canary {
+		if p.canary || p.previousAlloc != nil && p.previousAlloc.DeploymentID == a.deployment.ID {
 			continue
 		}
-		if int(structs.AllocIndexFromName(p.name, jobID, p.taskGroup.Name)) >= first {
+		if int(structs.AllocIndexFromName(p.name, a.jobID, p.taskGroup.Name)) >= first {
 			p.outsideDeployment = true
 		}
 	}
+}
+
+// workOfDeployment returns the allocations of the set whose replacements are the work of
+// the deployment: not those that a scale up added, with the index first or above.
+func (a *allocReconciler) workOfDeployment(allocs allocSet, first int) allocSet {
+	own, _ := allocs.filterByDeployment(a.deployment.ID)
+	return own.union(allocs.filterByIndexBelow(first))
 }
 
 // insideDeployment returns the number of placements that are the work of the

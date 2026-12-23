@@ -267,7 +267,8 @@ func TestMarkOutsideDeployment(t *testing.T) {
 		{name: name(4), taskGroup: tg},
 		{name: name(5), taskGroup: tg, canary: true},
 	}
-	markOutsideDeployment("shop", place, 3)
+	r := &allocReconciler{jobID: "shop", deployment: &structs.Deployment{ID: "d"}}
+	r.markOutsideDeployment(place, 3)
 
 	var outside []int
 	for i, p := range place {
@@ -283,7 +284,7 @@ func TestMarkOutsideDeployment(t *testing.T) {
 	// A rescheduling outside the deployment is placed with the stop of
 	// the allocation it replaces, not by outsideDeployment.
 	resched := []allocPlaceResult{{name: name(4), taskGroup: tg, previousAlloc: &structs.Allocation{}, reschedule: true}}
-	markOutsideDeployment("shop", resched, 3)
+	r.markOutsideDeployment(resched, 3)
 	must.True(t, resched[0].OutsideDeployment())
 	must.SliceEmpty(t, outsideDeployment(resched, 0))
 	must.Eq(t, "", placementDeploymentID(place[3], "d1"))

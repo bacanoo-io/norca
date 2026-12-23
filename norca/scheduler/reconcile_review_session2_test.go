@@ -146,7 +146,6 @@ func TestReconciler_Gate_BackOnDrainingNodeMoves(t *testing.T) {
 // and the group was scaled to 5. web[4] is part of the deployment and moves: the deployment
 // does not end before its replacement is healthy.
 func TestReconciler_Review_DeploymentWaitsForItsOwnAboveScale(t *testing.T) {
-	openFinding(t, "SR5-106")
 	ci.Parallel(t)
 	job := rvJob(5, rvUpdate(1, 0))
 	d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 3, PlacedAllocs: 3, HealthyAllocs: 3, ScaleAdded: 2})

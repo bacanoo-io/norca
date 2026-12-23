@@ -772,7 +772,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 		// (Norca) What a scale up added to the group after its
 		// deployment started is not the work of the deployment: the
 		// allocations with the highest indexes of the group.
-		markOutsideDeployment(a.jobID, place, tg.Count-dstate.ScaleAdded)
+		a.markOutsideDeployment(place, tg.Count-dstate.ScaleAdded)
 	}
 
 	// (Norca) The migrations of the allocations a scale up added are outside
@@ -781,7 +781,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	scaleFirst := -1
 	if existingDeployment && dstate.ScaleAdded > 0 {
 		scaleFirst = tg.Count - dstate.ScaleAdded
-		heldPlaces = min(heldPlaces, len(held.filterByIndexBelow(scaleFirst)))
+		heldPlaces = min(heldPlaces, len(a.workOfDeployment(held, scaleFirst)))
 	}
 
 	// (Norca) A held place is an allocation that is down, and takes a place of
@@ -810,8 +810,8 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// (Norca) What is migrated or rescheduled now outside the deployment does not keep it
 	// from its end: no evaluation comes when the replacement runs.
 	if scaleFirst >= 0 {
-		migrate = migrate.filterByIndexBelow(scaleFirst)
-		rescheduleNow = rescheduleNow.filterByIndexBelow(scaleFirst)
+		migrate = a.workOfDeployment(migrate, scaleFirst)
+		rescheduleNow = a.workOfDeployment(rescheduleNow, scaleFirst)
 	}
 	deploymentComplete := a.isDeploymentComplete(groupName, untainted, destructive, inplace,
 		migrate, rescheduleNow, place, rescheduleLater, requiresCanaries) && heldPlaces == 0
@@ -1249,7 +1249,7 @@ func (a *allocReconciler) computeMigrations(desiredChanges *structs.DesiredUpdat
 		})
 	}
 	if scaleFirst >= 0 {
-		markOutsideDeployment(a.jobID, places, scaleFirst)
+		a.markOutsideDeployment(places, scaleFirst)
 	}
 	if a.gateHold {
 		keepPreviousVersions(places)
