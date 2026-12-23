@@ -138,13 +138,14 @@ func TestAllocRunner_Restore_RunningTerminal(t *testing.T) {
 		require.Equal(t, "remove", op.Op)
 	}
 
-	// Assert terminated task event was emitted
+	// Assert the terminated and the killed task event were emitted
 	events := ar2.AllocState().TaskStates[task.Name].Events
-	require.Len(t, events, 4)
+	require.Len(t, events, 5)
 	require.Equal(t, events[0].Type, structs.TaskReceived)
 	require.Equal(t, events[1].Type, structs.TaskSetup)
 	require.Equal(t, events[2].Type, structs.TaskStarted)
 	require.Equal(t, events[3].Type, structs.TaskTerminated)
+	require.Equal(t, events[4].Type, structs.TaskKilled)
 }
 
 // TestAllocRunner_Restore_CompletedBatch asserts that restoring a completed

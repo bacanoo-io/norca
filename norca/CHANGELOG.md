@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: A task that was being killed when the client restarted is reported as killed, also when it exits with code 0, and is not started again. Before, a batch allocation that was stopped during a restart of the client counted as finished, and its work was lost.
+
 * autoscaler: Nodes for blocked work are added where the scheduler wants it also when a `spread` has a target of 0 percent. With no other target than that one, no datacenter was wanted. And a datacenter with 0 percent still got nodes when the job has another `spread`.
 
 * autoscaler: Blocked work gets a node when a system job cannot run on the nodes of the group, because they lack its device, network or host volume. The room of the system job was taken off, and the work was held to be too large for a node for ever. While a group has no node, one node is added to find out. No node is added for work whose host volume the nodes of a group do not have.

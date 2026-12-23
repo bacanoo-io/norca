@@ -175,6 +175,9 @@ func (tr *TaskRunner) Kill(ctx context.Context, event *structs.TaskEvent) (err e
 	_, span := tr.startPhaseSpan(ctx, telemetry.SpanTaskStop)
 	defer func() { telemetry.EndSpan(span, err) }()
 
+	// A client that restarts from here on has to know of the kill (Norca)
+	tr.storeKillAsked()
+
 	// Cancel the task runner to break out of restart delay or the main run
 	// loop.
 	tr.killCtxCancel()
@@ -192,6 +195,20 @@ func (tr *TaskRunner) Kill(ctx context.Context, event *structs.TaskEvent) (err e
 	}
 
 	return tr.getKillErr()
+}
+
+// storeKillAsked persists that the task is to be killed, unless it is dead already
+// (Norca).
+func (tr *TaskRunner) storeKillAsked() {
+	tr.stateLock.Lock()
+	defer tr.stateLock.Unlock()
+	if tr.state.State == structs.TaskStateDead || tr.localState.KillAsked {
+		return
+	}
+	tr.localState.KillAsked = true
+	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {
+		tr.logger.Warn("error persisting that the task is to be killed", "error", err)
+	}
 }
 
 func (tr *TaskRunner) IsRunning() bool {

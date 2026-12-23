@@ -126,6 +126,10 @@ type TaskRunner struct {
 	// killCtxCancel is called when killing a task.
 	killCtxCancel context.CancelFunc
 
+	// killRestored is true from Restore until Run reports the task as killed, when the
+	// client restarted before that. Only Restore, before Run, and Run use it (Norca).
+	killRestored bool
+
 	// shutDownBeforeStart is set when Run returned for a shutdown before
 	// its first start attempt: nothing of the task changed, so Shutdown
 	// persists nothing (Norca). A task runner of an allocation whose prerun
@@ -803,6 +807,14 @@ MAIN:
 		if err := tr.exited(); err != nil {
 			tr.logger.Error("exited hooks failed while cleaning up terminal task", "error", err)
 		}
+		tr.killRestored = true
+	}
+
+	// The exit code of a killed task may be 0: the event tells that it did not end
+	// by itself (Norca).
+	if tr.killRestored {
+		tr.EmitEvent(structs.NewTaskEvent(structs.TaskKilled))
+		tr.killRestored = false
 	}
 
 	// Mark the task as dead
@@ -1330,6 +1342,12 @@ func (tr *TaskRunner) Restore() error {
 		tr.state = ts
 	}
 
+	// The client restarted while it killed the task: Run goes on with it (Norca).
+	if tr.localState.KillAsked {
+		tr.killRestored = tr.state.State != structs.TaskStateDead
+		tr.killCtxCancel()
+	}
+
 	// take back the dynamic user before the task handle is recovered
 	tr.restoreDynamicUser()
 
@@ -1347,7 +1365,8 @@ func (tr *TaskRunner) Restore() error {
 		}
 
 		alloc := tr.Alloc()
-		if tr.state.State == structs.TaskStateDead || alloc.TerminalStatus() || alloc.Job.Type == structs.JobTypeSystem {
+		if tr.state.State == structs.TaskStateDead || alloc.TerminalStatus() || alloc.Job.Type == structs.JobTypeSystem ||
+			tr.localState.KillAsked {
 			return nil
 		}
 

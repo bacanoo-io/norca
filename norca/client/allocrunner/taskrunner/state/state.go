@@ -25,6 +25,11 @@ type LocalState struct {
 	// It is used to distinguish between a dead task that could be restarted
 	// and one that will never run again.
 	RunComplete bool
+
+	// KillAsked is set before the task is killed for good (Norca). The runner of a
+	// restarted client goes on with the kill, and reports the task as killed. False
+	// means that no kill is known.
+	KillAsked bool
 }
 
 func NewLocalState() *LocalState {
@@ -62,6 +67,7 @@ func (s *LocalState) Copy() *LocalState {
 		DriverNetwork: s.DriverNetwork.Copy(),
 		TaskHandle:    s.TaskHandle.Copy(),
 		RunComplete:   s.RunComplete,
+		KillAsked:     s.KillAsked,
 	}
 
 	// Copy the hook state
