@@ -4552,6 +4552,49 @@ func TestStateStore_CSIVolume(t *testing.T) {
 	require.Equal(t, 1, len(vs))
 }
 
+// TestStateStore_CSIVolumesByNodeID: the volumes of the allocations on a node, in order.
+// A per_alloc one has the index of the allocation in its ID, two namespaces can have
+// one of the same name, and one that does not exist hides no other.
+func TestStateStore_CSIVolumesByNodeID(t *testing.T) {
+	ci.Parallel(t)
+	state := testStateStore(t)
+
+	must.NoError(t, state.UpsertNamespaces(10, []*structs.Namespace{{Name: "web"}}))
+	var volumes []*structs.CSIVolume
+	for _, id := range []structs.NamespacedID{{ID: "a", Namespace: "default"}, {ID: "p[1]", Namespace: "default"}, {ID: "a", Namespace: "web"}} {
+		volume := structs.NewCSIVolume(id.ID, 11)
+		volume.Namespace, volume.PluginID = id.Namespace, "csi"
+		volumes = append(volumes, volume)
+	}
+	must.NoError(t, state.UpsertCSIVolume(11, volumes))
+
+	request := func(source string, perAlloc bool) *structs.VolumeRequest {
+		return &structs.VolumeRequest{Name: source, Type: structs.VolumeTypeCSI, Source: source, PerAlloc: perAlloc}
+	}
+	nodeID := uuid.Generate()
+	var allocs []*structs.Allocation
+	for _, namespace := range []string{"default", "web"} {
+		alloc := mock.Alloc()
+		alloc.NodeID, alloc.Namespace, alloc.Job.Namespace = nodeID, namespace, namespace
+		alloc.Name = structs.AllocName(alloc.JobID, "web", 1)
+		alloc.Job.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{
+			"a": request("a", false), "p": request("p", true), "gone": request("gone", false)}
+		allocs = append(allocs, alloc)
+	}
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 12, allocs))
+
+	for prefix, want := range map[string][]string{"": {"default/a", "default/p[1]", "web/a"}, "p": {"default/p[1]"}} {
+		iter, err := state.CSIVolumesByNodeID(nil, prefix, nodeID)
+		must.NoError(t, err)
+		var got []string
+		for raw := iter.Next(); raw != nil; raw = iter.Next() {
+			volume := raw.(*structs.CSIVolume)
+			got = append(got, volume.Namespace+"/"+volume.ID)
+		}
+		must.Eq(t, want, got)
+	}
+}
+
 func TestStateStore_CSIPlugin_Lifecycle(t *testing.T) {
 	ci.Parallel(t)
 

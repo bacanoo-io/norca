@@ -2766,13 +2766,13 @@ func (s *StateStore) CSIVolumesByNodeID(ws memdb.WatchSet, prefix, nodeID string
 	}
 
 	// Find volume ids for CSI volumes in running allocs, or allocs that we desire to run
-	ids := map[string]string{} // Map volumeID to Namespace
+	ids := map[structs.NamespacedID]struct{}{}
 	for _, a := range allocs {
 		tg := a.Job.LookupTaskGroup(a.TaskGroup)
 
 		if !(a.DesiredStatus == structs.AllocDesiredStatusRun ||
 			a.ClientStatus == structs.AllocClientStatusRunning) ||
-			len(tg.Volumes) == 0 {
+			tg == nil {
 			continue
 		}
 
@@ -2780,20 +2780,33 @@ func (s *StateStore) CSIVolumesByNodeID(ws memdb.WatchSet, prefix, nodeID string
 			if v.Type != structs.VolumeTypeCSI {
 				continue
 			}
-			ids[v.Source] = a.Namespace
+			ids[structs.NewNamespacedID(v.VolumeID(a.Name), a.Namespace)] = struct{}{}
 		}
 	}
 
 	// Lookup the raw CSIVolumes to match the other list interfaces
 	iter := NewSliceIterator()
 	txn := s.db.ReadTxn()
-	for id, namespace := range ids {
-		if strings.HasPrefix(id, prefix) {
-			watchCh, raw, err := txn.FirstWatch("csi_volumes", "id", namespace, id)
-			if err != nil {
-				return nil, fmt.Errorf("volume lookup failed: %s %v", id, err)
-			}
-			ws.Add(watchCh)
+	// In the order of the table: the list endpoint makes pages of it
+	sorted := make([]structs.NamespacedID, 0, len(ids))
+	for id := range ids {
+		sorted = append(sorted, id)
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		a, b := sorted[i], sorted[j]
+		return a.Namespace < b.Namespace || a.Namespace == b.Namespace && a.ID < b.ID
+	})
+	for _, id := range sorted {
+		if !strings.HasPrefix(id.ID, prefix) {
+			continue
+		}
+		watchCh, raw, err := txn.FirstWatch("csi_volumes", "id", id.Namespace, id.ID)
+		if err != nil {
+			return nil, fmt.Errorf("volume lookup failed: %s %v", id.ID, err)
+		}
+		ws.Add(watchCh)
+		// A nil would end the iteration before the volumes behind it
+		if raw != nil {
 			iter.Add(raw)
 		}
 	}

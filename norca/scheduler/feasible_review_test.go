@@ -384,36 +384,40 @@ func TestCSIVolumeChecker_MaxVolumes(t *testing.T) {
 		stopped  bool // by the plan
 	}
 	for _, tc := range []struct {
-		name, finding string
-		max           int64
-		running       []alloc
-		ask           []string
-		want          bool
+		name    string
+		max     int64
+		running []alloc
+		ask     []string
+		update  bool // of the first one that runs, in place
+		want    bool
 	}{
 		{name: "below", max: 2, running: []alloc{{volumes: []string{"v1"}}}, ask: []string{"v2"}, want: true},
 		{name: "full", max: 1, running: []alloc{{volumes: []string{"v1"}}}, ask: []string{"v2"}},
 		{name: "none allowed", max: 0, ask: []string{"v1"}},
 		{name: "two allocations with one volume", max: 2, running: []alloc{{volumes: []string{"v1"}}, {volumes: []string{"v1"}}}, ask: []string{"v2"}, want: true},
-		{name: "two of the group", finding: "SR3-011", max: 1, ask: []string{"v1", "v2"}},
-		{name: "those of the plan", finding: "SR3-011", max: 1, running: []alloc{{volumes: []string{"v1"}, planned: true}}, ask: []string{"v2"}},
-		{name: "per_alloc ones", finding: "SR3-011", max: 1, running: []alloc{{volumes: []string{"p"}, perAlloc: true}}, ask: []string{"v1"}},
-		{name: "one that is there", finding: "SR3-012", max: 1, running: []alloc{{volumes: []string{"v1"}}}, ask: []string{"v1"}, want: true},
-		{name: "the one of a stopped allocation", finding: "SR3-012", max: 1, running: []alloc{{volumes: []string{"v1"}, stopped: true}}, ask: []string{"v2"}, want: true},
-		{name: "the one of an ended allocation", finding: "SR3-012", max: 1, running: []alloc{{volumes: []string{"v1"}, ended: true}}, ask: []string{"v2"}, want: true},
+		{name: "two of the group", max: 1, ask: []string{"v1", "v2"}},
+		{name: "those of the plan", max: 1, running: []alloc{{volumes: []string{"v1"}, planned: true}}, ask: []string{"v2"}},
+		{name: "per_alloc ones", max: 1, running: []alloc{{volumes: []string{"p"}, perAlloc: true}}, ask: []string{"v1"}},
+		{name: "one that is there", max: 1, running: []alloc{{volumes: []string{"v1"}}}, ask: []string{"v1"}, want: true},
+		{name: "the one of a stopped allocation", max: 1, running: []alloc{{volumes: []string{"v1"}, stopped: true}}, ask: []string{"v2"}, want: true},
+		{name: "in place on a node over its limit", max: 1, running: []alloc{{volumes: []string{"v1"}, stopped: true}, {volumes: []string{"v2"}}}, ask: []string{"v1"}, update: true, want: true},
+		{name: "one of another plugin", max: 1, running: []alloc{{volumes: []string{"other"}}}, ask: []string{"v1"}, want: true},
+		{name: "one that does not exist", max: 1, running: []alloc{{volumes: []string{"gone"}}}, ask: []string{"v1"}, want: true},
+		{name: "the one of an ended allocation", max: 1, running: []alloc{{volumes: []string{"v1"}, ended: true}}, ask: []string{"v2"}, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.finding != "" {
-				skipSR3(t, tc.finding)
-			}
 			state, ctx := testContext(t)
 			node := mock.Node()
 			node.CSINodePlugins = map[string]*structs.CSIInfo{"ebs": {
 				PluginID: "ebs", Healthy: true, NodeInfo: &structs.CSINodeInfo{MaxVolumes: tc.max}}}
 			must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 10, node))
 			var volumes []*structs.CSIVolume
-			for _, id := range []string{"v1", "v2", "p[0]"} {
+			for _, id := range []string{"v1", "v2", "p[0]", "other"} {
 				volume := structs.NewCSIVolume(id, 11)
 				volume.PluginID, volume.Namespace, volume.Schedulable = "ebs", structs.DefaultNamespace, true
+				if id == "other" {
+					volume.PluginID = "nfs"
+				}
 				volume.RequestedCapabilities = []*structs.CSIVolumeCapability{{
 					AccessMode: structs.CSIVolumeAccessModeMultiNodeMultiWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}
 				volumes = append(volumes, volume)
@@ -427,11 +431,15 @@ func TestCSIVolumeChecker_MaxVolumes(t *testing.T) {
 				}
 				return out
 			}
+			checker := NewCSIVolumeChecker(ctx)
 			for i, spec := range tc.running {
 				job := mock.Job()
 				job.TaskGroups[0].Volumes = request(spec.volumes, spec.perAlloc)
 				alloc := runningAlloc(node, job, 50, 100)
 				alloc.Name = structs.AllocName(job.ID, "web", 0)
+				if tc.update && i == 0 {
+					checker.update = alloc
+				}
 				if spec.ended {
 					alloc.ClientStatus = structs.AllocClientStatusComplete
 				}
@@ -444,7 +452,6 @@ func TestCSIVolumeChecker_MaxVolumes(t *testing.T) {
 					ctx.Plan().NodeUpdate[node.ID] = append(ctx.Plan().NodeUpdate[node.ID], alloc)
 				}
 			}
-			checker := NewCSIVolumeChecker(ctx)
 			checker.SetNamespace(structs.DefaultNamespace)
 			checker.SetJobID("placing")
 			checker.SetVolumes("placing.web[0]", request(tc.ask, false))
@@ -487,8 +494,14 @@ func TestCSIVolumeChecker_ReadClaims(t *testing.T) {
 			checker.SetVolumes("reader.web[0]", map[string]*structs.VolumeRequest{"v": {
 				Name: "v", Type: structs.VolumeTypeCSI, Source: "v1", ReadOnly: true, AccessMode: mode,
 				AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}})
-			ok, _ := checker.isFeasible(node)
+			ok, reason := checker.isFeasible(node)
 			must.False(t, ok, must.Sprint("placed, and its claim is refused"))
+			must.Eq(t, "CSI volume v1 is unschedulable or has exhausted its available reader claims", reason)
+
+			// The claim of the own job goes with the allocation that is replaced
+			checker.SetJobID(holder.JobID)
+			ok, reason = checker.isFeasible(node)
+			must.True(t, ok, must.Sprint(reason))
 		})
 	}
 }

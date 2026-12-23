@@ -287,7 +287,7 @@ func TestCSIVolumeChecker(t *testing.T) {
 			PluginID: "foo",
 			Healthy:  true,
 			NodeInfo: &structs.CSINodeInfo{
-				MaxVolumes: 1,
+				MaxVolumes: 2, // the group asks for two
 				AccessibleTopology: &structs.CSITopology{
 					Segments: map[string]string{"rack": "R1"},
 				},
