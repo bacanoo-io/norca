@@ -1054,6 +1054,7 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 
 	// Add replacements for lost
 	count := groupCount - held
+	var above []*structs.Allocation
 	for _, alloc := range lost.nameOrder() {
 		if existing >= count {
 			// Reached desired count, do not replace remaining lost
@@ -1063,6 +1064,7 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 		// (Norca) One above the count is not part of the group any more: an index that is
 		// missing gets the place. While the gate holds, only the number counts.
 		if !a.gateHold && int(alloc.Index()) >= group.Count {
+			above = append(above, alloc)
 			continue
 		}
 
@@ -1082,11 +1084,16 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 	// Add remaining placement results
 	if existing < count {
 		for _, name := range nameIndex.Next(uint(count - existing)) {
-			place = append(place, allocPlaceResult{
+			p := allocPlaceResult{
 				name:               name,
 				taskGroup:          group,
 				downgradeNonCanary: isCanarying,
-			})
+			}
+			if len(above) > 0 {
+				// (Norca) It is there for one that was lost: no deployment holds it
+				p.lost, p.minJobVersion, above = true, above[0].Job.Version, above[1:]
+			}
+			place = append(place, p)
 		}
 		existing = count
 	}
@@ -1101,7 +1108,7 @@ func replaceUnplaced(place []allocPlaceResult, unplaced map[string]*structs.Allo
 	for i := range place {
 		p := &place[i]
 		if old := unplaced[p.name]; old != nil && p.previousAlloc == nil {
-			p.previousAlloc, p.minJobVersion, p.unplaced = old, old.Job.Version, true
+			p.previousAlloc, p.minJobVersion, p.unplaced, p.lost = old, old.Job.Version, true, false
 		}
 	}
 }

@@ -262,3 +262,22 @@ func TestReconciler_Review_StopOfDoubleSaysWhy(t *testing.T) {
 		})
 	}
 }
+
+// web[1] failed and stopped when the count went down to 4, and web[4] goes on in its place. The
+// deployment has failed. When web[4] is lost its place is not empty for good: an index below
+// the count gets it, also in this deployment, which starts nothing else.
+func TestReconciler_Review_LostAboveCountInFailedDeployment(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(4)
+	d := structs.NewDeployment(job, 50)
+	d.Status = structs.DeploymentStatusFailed
+	d.TaskGroups[job.TaskGroups[0].Name] = &structs.DeploymentState{DesiredTotal: 4}
+	failed := rvAlloc(job, 1, rvFailedAt(time.Now().Add(-time.Hour)), func(a *structs.Allocation) {
+		a.DesiredStatus, a.DesiredDescription = structs.AllocDesiredStatusStop, allocNotNeeded
+	})
+	lost := rvAlloc(job, 4)
+	r := rvCase{job: job, deployment: d, nodes: rvNodes(structs.NodeStatusDown, lost),
+		allocs: []*structs.Allocation{rvAlloc(job, 0), failed, rvAlloc(job, 2), rvAlloc(job, 3), lost}}.run(t)
+	must.Eq(t, []int{4}, rvStopped(r))
+	must.Eq(t, []int{1}, rvPlaced(r))
+}
