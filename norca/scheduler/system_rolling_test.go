@@ -270,3 +270,27 @@ func TestSystemSched_RollingUpdateOutOfTries(t *testing.T) {
 	must.Eq(t, structs.EvalTriggerRollingUpdate, c.CreateEvals[0].TriggeredBy)
 	must.Eq(t, c.CreateEvals[0].ID, eval.NextEval)
 }
+
+// A sysbatch job ran on nodes that its new version leaves out. What it left there is no
+// update that waits for a round, so the update comes to its end.
+func TestSysBatch_RollingUpdateLeavesNodesOut(t *testing.T) {
+	ci.Parallel(t)
+	synctest.Test(t, func(t *testing.T) {
+		job := sr6Job(structs.JobTypeSysBatch, "web")
+		job.Update = structs.UpdateStrategy{MaxParallel: 1, Stagger: 30 * time.Second}
+		r := newRollingRun(t, 3, job)
+		node := r.nodes[0].Copy()
+		node.Meta["zone"] = "one"
+		must.NoError(t, node.ComputeClass())
+		must.NoError(t, r.State.UpsertNode(structs.MsgTypeTestSetup, r.NextIndex(), node))
+		r.version(func(j *structs.Job) {
+			j.Constraints = []*structs.Constraint{{LTarget: "${meta.zone}", RTarget: "one", Operand: "="}}
+			j.TaskGroups[0].Tasks[0].Env = map[string]string{"version": "2"}
+		})
+		r.pass(3 * time.Minute)
+		must.Eq(t, map[uint64]int{1: 1}, r.versions())
+		must.SliceEmpty(t, r.waiting())
+		r.trigger(structs.EvalTriggerNodeUpdate)
+		must.SliceEmpty(t, r.waiting(), must.Sprint("the update goes on"))
+	})
+}

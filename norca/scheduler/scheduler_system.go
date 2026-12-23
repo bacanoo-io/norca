@@ -532,6 +532,12 @@ func (sel *selection) waits() bool {
 	return sel.option == nil && (sel.metrics.NodesFiltered == 0 || sel.refusedForNow)
 }
 
+// changesNothing returns whether an update leaves its node as it is: the new version has no
+// place, and the older one stays, or was stopped before.
+func (sel *selection) changesNothing() bool {
+	return sel.waits() || sel.option == nil && sel.Alloc.ServerTerminalStatus()
+}
+
 // classOfGroup is a computed node class for a task group.
 type classOfGroup struct{ group, class string }
 
@@ -619,6 +625,8 @@ func (s *SystemScheduler) placeOnNode(node *structs.Node, w *nodeWork, limits up
 		if sel.waits() {
 			// The one of the older version stays, and the next update may be made
 			s.plan.WithdrawStoppedAlloc(old.Alloc, allocUpdating)
+		}
+		if sel.changesNothing() {
 			limits.giveBack(old.TaskGroup.Name)
 		}
 		selected = append(selected, sel)
@@ -627,7 +635,7 @@ func (s *SystemScheduler) placeOnNode(node *structs.Node, w *nodeWork, limits up
 }
 
 // placeTogether is the first try of placeOnNode. It returns false when an update has no
-// place: the caller takes the plan back.
+// place, or leaves its place of the round to another one: the caller takes the plan back.
 func (s *SystemScheduler) placeTogether(node *structs.Node, w *nodeWork, limits updateLimits) (selected []selection, held []allocTuple, ok bool) {
 	var updates []allocTuple
 	for _, old := range w.update {
@@ -643,13 +651,19 @@ func (s *SystemScheduler) placeTogether(node *structs.Node, w *nodeWork, limits 
 	}
 	for _, old := range updates {
 		sel := s.selectOn(node, old)
-		if sel.waits() {
+		// One that changes nothing leaves its place to one that is held back
+		if sel.waits() || sel.changesNothing() && len(held) > 0 {
 			for _, old := range updates {
 				limits.giveBack(old.TaskGroup.Name)
 			}
 			return nil, nil, false
 		}
 		selected = append(selected, sel)
+	}
+	for i := range selected[len(w.place):] {
+		if sel := &selected[len(w.place)+i]; sel.changesNothing() {
+			limits.giveBack(sel.TaskGroup.Name)
+		}
 	}
 	return selected, held, true
 }
