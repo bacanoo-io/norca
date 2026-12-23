@@ -228,6 +228,8 @@ BUG FIXES:
 
 * scheduler: A job that waits for a neighbour by a `colocate` or `separate` rule, for preemption to be turned on, or for the end of memory oversubscription is placed also when that happens around a change of the leader or while the evaluation broker is paused. Before, it waited until something else changed.
 
+* jobs: Fixed a periodic job that was launched once more, or was launched as it was before, when it was stopped or changed in the moment of a launch. A changed one could stay in its old version until its next registration.
+
 * jobs: Fixed `prohibit_overlap` of a periodic job: the next instance no longer starts beside one that was stopped and whose tasks still run, up to their `kill_timeout`.
 
 * jobs: Fixed a new leader that launched periodic jobs that had missed no launch: one that was just started again after a stop, one whose schedule was just changed, and one whose launch was skipped by `prohibit_overlap`. The job ran at a time that is not in its schedule. A skipped launch publishes the event `PeriodicLaunchSkipped` of the topic `Job`, with the job and the time of the launch.

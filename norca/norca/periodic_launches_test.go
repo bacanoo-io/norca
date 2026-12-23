@@ -204,8 +204,7 @@ func TestLeader_PeriodicDispatcher_Restore_NotMissed(t *testing.T) {
 // dispatcher takes its lock the job is changed or stopped.
 func TestPeriodicDispatch_StaleLaunch(t *testing.T) {
 	ci.Parallel(t)
-	skipSR7b(t, "SR7-113")
-	launch := time.Now().Add(time.Hour)
+	launch := time.Now().Add(time.Hour).Truncate(time.Second)
 
 	t.Run("stopped", func(t *testing.T) {
 		p, m := testPeriodicDispatcher(t)
@@ -216,15 +215,32 @@ func TestPeriodicDispatch_StaleLaunch(t *testing.T) {
 		must.Len(t, 0, m.dispatchedJobs(job), must.Sprint("launches of a stopped job"))
 	})
 	t.Run("changed", func(t *testing.T) {
-		p, _ := testPeriodicDispatcher(t)
+		p, m := testPeriodicDispatcher(t)
 		job := testPeriodicJob(launch, launch.Add(time.Hour))
 		must.NoError(t, p.Add(job))
 		changed := job.Copy()
 		changed.Priority = 77
 		must.NoError(t, p.Add(changed))
 		p.dispatch(job, launch)
-		next, _ := p.nextLaunch()
+		next, at := p.nextLaunch()
 		must.Eq(t, 77, next.Priority, must.Sprint("the next launch has the version from before the change"))
+		must.Eq(t, launch.Add(time.Hour).Unix(), at.Unix())
+		launched := m.dispatchedJobs(job)
+		must.Len(t, 1, launched)
+		must.Eq(t, 77, launched[0].Priority)
+	})
+	t.Run("another schedule", func(t *testing.T) {
+		p, m := testPeriodicDispatcher(t)
+		job := testPeriodicJob(launch)
+		must.NoError(t, p.Add(job))
+		later := launch.Add(time.Hour)
+		changed := testPeriodicJob(later)
+		changed.ID = job.ID
+		must.NoError(t, p.Add(changed))
+		p.dispatch(job, launch)
+		must.Len(t, 0, m.dispatchedJobs(job))
+		_, at := p.nextLaunch()
+		must.Eq(t, later.Unix(), at.Unix())
 	})
 }
 

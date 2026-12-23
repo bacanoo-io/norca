@@ -358,6 +358,12 @@ func (p *PeriodicDispatch) run(ctx context.Context, updateCh <-chan struct{}) {
 func (p *PeriodicDispatch) dispatch(job *structs.Job, launchTime time.Time) {
 	p.l.Lock()
 
+	// (Norca) The job can have changed or stopped since the timer ended
+	if job = p.dueLocked(job, launchTime); job == nil {
+		p.l.Unlock()
+		return
+	}
+
 	nextLaunch, err := job.Periodic.Next(launchTime)
 	if err != nil {
 		p.logger.Error("failed to parse next periodic launch", "job_id", job.ID, "namespace", job.Namespace, "error", err)
@@ -389,6 +395,22 @@ func (p *PeriodicDispatch) dispatch(job *structs.Job, launchTime time.Time) {
 	p.logger.Debug(" launching job", "job_id", job.ID, "namespace", job.Namespace, "launch_time", launchTime)
 	p.l.Unlock()
 	p.createEval(job, launchTime)
+}
+
+// dueLocked returns the job as it is now, or nil when it is not to be launched at the time
+// any more. It assumes this is called while a lock is held (Norca).
+func (p *PeriodicDispatch) dueLocked(job *structs.Job, launch time.Time) *structs.Job {
+	now := p.tracked[job.NamespacedID()]
+	if now == nil || now == job {
+		return now
+	}
+	// The next launch of a changed job is after the change. It is due if its schedule
+	// has the launch.
+	next, err := now.Periodic.Next(launch.Add(-time.Second).In(now.Periodic.GetLocation()))
+	if err != nil || next.Unix() != launch.Unix() {
+		return nil
+	}
+	return now
 }
 
 // nextLaunch returns the next job to launch and when it should be launched. If
