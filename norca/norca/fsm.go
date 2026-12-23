@@ -883,12 +883,10 @@ func (n *nomadFSM) applyUpsertJob(msgType structs.MessageType, buf []byte, index
 		if err != nil {
 			n.logger.Error("JobByID lookup for parent failed", "parent_id", parentID, "namespace", req.Namespace, "error", err)
 			return err
-		} else if parent == nil {
-			// The parent has been deregistered.
-			return nil
 		}
 
-		if parent.IsPeriodic() && !parent.IsParameterized() {
+		// One that was purged meanwhile has no launch time to keep
+		if parent != nil && parent.IsPeriodic() && !parent.IsParameterized() {
 			t, err := n.periodicDispatcher.LaunchTime(req.Job.ID)
 			if err != nil {
 				n.logger.Error("LaunchTime failed", "job_id", req.Job.ID, "namespace", req.Job.Namespace, "error", err)

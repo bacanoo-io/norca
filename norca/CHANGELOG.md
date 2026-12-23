@@ -228,6 +228,8 @@ BUG FIXES:
 
 * scheduler: A job that waits for a neighbour by a `colocate` or `separate` rule, for preemption to be turned on, or for the end of memory oversubscription is placed also when that happens around a change of the leader or while the evaluation broker is paused. Before, it waited until something else changed.
 
+* jobs: An instance of a periodic or parameterized job runs also when the job is purged at the moment of the launch. Before, the instance stayed `pending` for ever.
+
 * scheduler: Fixed an allocation that was evicted for one with a higher priority and ran on: an update of its job that was planned at the same time took the eviction back.
 
 * scheduler: The leader checks an allocation again on a node that changed after the scheduler had looked at it: its drivers, host volumes and networks, the constraints, the node pool and the datacenter. Before, the allocation was placed and failed on its client, or ran on a node that its constraints exclude.

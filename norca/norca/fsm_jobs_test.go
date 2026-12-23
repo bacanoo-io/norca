@@ -102,3 +102,46 @@ func TestFSM_RegisterJob_EnforceIndex(t *testing.T) {
 	must.NotNil(t, eval)
 	must.Eq(t, uint64(17), eval.JobModifyIndex)
 }
+
+// The parent of an instance was purged after the instance was made: the registration
+// stores the instance, so it stores its evaluation too. Without that the instance is
+// there and nothing ever runs it.
+func TestFSM_RegisterJob_ParentPurged(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name   string
+		parent *structs.Job
+		suffix string
+	}{
+		{"periodic", mock.PeriodicJob(), structs.PeriodicLaunchSuffix + "1789000000"},
+		{"dispatched", mock.BatchJob(), structs.DispatchLaunchSuffix + "1789000000-0a1b2c3d"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ci.Parallel(t)
+			fsm := testFSM(t)
+			fsm.evalBroker.SetEnabled(true)
+			instance := tc.parent.Copy()
+			instance.ID, instance.ParentID, instance.Periodic = tc.parent.ID+tc.suffix, tc.parent.ID, nil
+			eval := mock.Eval()
+			eval.JobID, eval.Namespace, eval.Type = instance.ID, instance.Namespace, instance.Type
+			buf, err := structs.Encode(structs.JobRegisterRequestType, &structs.JobRegisterRequest{Job: instance, Eval: eval,
+				WriteRequest: structs.WriteRequest{Namespace: instance.Namespace}})
+			must.NoError(t, err)
+			must.Nil(t, fsm.Apply(&raft.Log{Index: 10, Term: 1, Type: raft.LogCommand, Data: buf}))
+
+			stored, err := fsm.State().JobByID(nil, instance.Namespace, instance.ID)
+			must.NoError(t, err)
+			must.NotNil(t, stored)
+			got, err := fsm.State().EvalByID(nil, eval.ID)
+			must.NoError(t, err)
+			must.NotNil(t, got, must.Sprint("the instance has no evaluation"))
+			must.Eq(t, 10, got.JobModifyIndex)
+			must.Eq(t, 1, fsm.evalBroker.Stats().TotalReady)
+
+			// The purged parent does not get a record of its launches back
+			launch, err := fsm.State().PeriodicLaunchByID(nil, instance.Namespace, tc.parent.ID)
+			must.NoError(t, err)
+			must.Nil(t, launch)
+		})
+	}
+}
