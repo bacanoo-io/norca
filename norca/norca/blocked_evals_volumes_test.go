@@ -30,6 +30,9 @@ func TestBlockedEvals_WokenByEndWithoutClaim(t *testing.T) {
 				AllocUpdateRequest: structs.AllocUpdateRequest{Job: alloc.Job, AllocsStopped: []*structs.AllocationDiff{{
 					ID: alloc.ID, DesiredDescription: "test"}}}})
 		},
+		"the reconcile after a restore": func(w *waitServer, _ *structs.Job, alloc *structs.Allocation) {
+			w.apply(structs.RestoreReconcileRequestType, structs.RestoreReconcileRequest{Lost: []string{alloc.ID}, Now: 1})
+		},
 		"its client lost it": func(w *waitServer, _ *structs.Job, alloc *structs.Allocation) {
 			w.apply(structs.NodeResyncRequestType, &structs.NodeResyncRequest{NodeID: alloc.NodeID, Lost: []string{alloc.ID},
 				Reason: "test", UpdatedAt: time.Now().UnixNano()})
