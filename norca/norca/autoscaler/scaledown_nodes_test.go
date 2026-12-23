@@ -162,6 +162,35 @@ func TestScaleDown_Held(t *testing.T) {
 	must.MapEmpty(t, scaledTo(scaler.fakeObjectScaler))
 }
 
+// A group that is switched to a dry run is held by nothing, also for a new leader. The
+// condition comes back with enforce.
+func TestScaleDown_Held_DryRun(t *testing.T) {
+	ci.Parallel(t)
+	for _, isRestarted := range []bool{false, true} {
+		c, scaler, _ := heldCluster(t, 12, knowsList)
+		c.look(30)
+		must.Eq(t, any("True"), heldOf(scaler)["status"])
+		if isRestarted {
+			c.h.newRunner()
+		}
+		for i, isEnforced := range []bool{false, true} {
+			_, obj := scaler.object(structs.NodeScalingGroup, structs.NodeGroupKind, "", "workers-a")
+			next := obj.Copy()
+			next.Spec = structs.CopyObjectMap(obj.Spec)
+			next.Spec["enforce"] = isEnforced
+			must.NoError(t, c.h.store.UpsertCustomObject(structs.MsgTypeTestSetup, 4900+uint64(i), next, obj.ModifyIndex))
+			c.look(1)
+			writes := scaler.statusWrites
+			c.look(100)
+			want := map[bool]string{false: "False", true: "True"}[isEnforced]
+			must.Eq(t, any(want), heldOf(scaler)["status"])
+			if !isEnforced {
+				must.Eq(t, writes, scaler.statusWrites)
+			}
+		}
+	}
+}
+
 // Above the maximum of its window a group is lowered whatever its use, but not by a node
 // whose work has no other place.
 func TestScaleDown_NodesLetGo_AboveTheMaximum(t *testing.T) {

@@ -228,8 +228,8 @@ func (d *demandRun) writeLetGo(g *demandGroup, replicas int64) error {
 }
 
 // writeHeld brings the condition ScaleDownHeld of the groups up to date. A group with
-// needed nodes that was not checked again when it could be is held no longer. A dry run
-// gets no condition, as it is not lowered anyway.
+// needed nodes that was not checked again when it could be is held no longer. Nothing
+// holds a dry run, as it is not lowered anyway.
 func (d *demandRun) writeHeld(isNeeded map[*demandGroup]bool) {
 	maps.DeleteFunc(d.r.downChecks, func(name string, _ *downCheck) bool {
 		return !slices.ContainsFunc(d.groups, func(g *demandGroup) bool { return g.name == name })
@@ -239,12 +239,15 @@ func (d *demandRun) writeHeld(isNeeded map[*demandGroup]bool) {
 		if isNeeded[g] && !c.checked.Equal(d.now) && !d.now.Before(c.until) {
 			c.setHeld(nil)
 		}
-		if !c.hasResult || g.isDryRun() {
+		held, message := c.held, ""
+		switch {
+		case g.isDryRun():
+			held = nil
+		case !c.hasResult:
 			continue
 		}
-		message := ""
-		if c.held != nil {
-			message = c.held.reason
+		if held != nil {
+			message = held.reason
 		}
 		if message == g.heldMsg {
 			continue
@@ -254,7 +257,7 @@ func (d *demandRun) writeHeld(isNeeded map[*demandGroup]bool) {
 			continue
 		}
 		list, _ := obj.Status["conditions"].([]any)
-		conditions := withCondition(list, heldCondition(c.held), d.now)
+		conditions := withCondition(list, heldCondition(held), d.now)
 		if err := d.r.writeGroupStatus(obj, map[string]any{"conditions": conditions}); err != nil {
 			d.r.logger.Warn("failed to write what holds the scale down of a node group", "node_group", g.name, "error", err)
 		}
