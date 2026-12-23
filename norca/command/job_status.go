@@ -200,7 +200,9 @@ func (c *JobStatusCommand) Run(args []string) int {
 			if err == nil {
 				now := time.Now().In(location)
 				next, err := job.Periodic.Next(now)
-				if err == nil {
+				if err == nil && next.IsZero() { // (Norca)
+					basic = append(basic, "Next Periodic Launch|none (no launch in the future)")
+				} else if err == nil {
 					basic = append(basic, fmt.Sprintf("Next Periodic Launch|%s",
 						fmt.Sprintf("%s (%s from now)",
 							formatTime(next), formatTimeDifference(now, next, time.Second))))

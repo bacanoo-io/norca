@@ -406,6 +406,8 @@ func (c *JobRunCommand) Run(args []string) int {
 				next, err := job.Periodic.Next(now)
 				if err != nil {
 					c.Ui.Error(fmt.Sprintf("Error determining next launch time: %v", err))
+				} else if next.IsZero() { // (Norca)
+					c.Ui.Output("The job has no launch in the future")
 				} else {
 					c.Ui.Output(fmt.Sprintf("Approximate next launch time: %s (%s from now)",
 						formatTime(next), formatTimeDifference(now, next, time.Second)))
