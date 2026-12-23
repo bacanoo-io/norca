@@ -123,7 +123,6 @@ func TestReview_BackFromZero(t *testing.T) {
 
 // utilization_below 0 kept a group as it is, also without any work.
 func TestReview_UtilizationZero(t *testing.T) {
-	reviewRed(t, "SR9-046")
 	g := oneGroup(map[string]any{"policy": map[string]any{"scale_down": map[string]any{"utilization_below": 0.0}}})
 	g[0].start = 3
 	f := runFleet(t, 1, nil, g, nil, 240)

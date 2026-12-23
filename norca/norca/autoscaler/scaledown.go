@@ -153,7 +153,8 @@ func (d *demandRun) unneeded(g *demandGroup) (string, bool) {
 	reason := fmt.Sprintf("allocated %.0f%% of %.0f nodes, %.0f%% without one node (below %.0f%%)",
 		share*100, nodes, without, g.down.utilizationBelow)
 	if without >= g.down.utilizationBelow {
-		if !d.isWithoutWork(g) {
+		// The allocated share is never below 0: with that the group keeps its nodes.
+		if g.down.utilizationBelow <= 0 || !d.isWithoutWork(g) {
 			return "", false
 		}
 		reason = fmt.Sprintf("only system jobs run on its %.0f nodes", nodes)
