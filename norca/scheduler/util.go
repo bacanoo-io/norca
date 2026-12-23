@@ -375,6 +375,11 @@ func tasksUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
 		if at.Leader != bt.Leader {
 			return difference("task leader", at.Leader, bt.Leader)
 		}
+		// The client chooses by it, when it starts the task, whether the task gets a
+		// token and the environment of a Consul Connect native service (Norca)
+		if at.Kind != bt.Kind {
+			return difference("task kind", at.Kind, bt.Kind)
+		}
 		if at.User != bt.User {
 			return difference("task user", at.User, bt.User)
 		}

@@ -165,7 +165,6 @@ var inPlaceFields = map[string]string{
 	".Tasks[].RestartPolicy":                 "taken over, TestTaskRunner_UpdateInPlace_RestartPolicy",
 	".Tasks[].RestartPolicy.RenderTemplates": restarts,
 	".Tasks[].RestartPolicy removed":         restarts, // here with RenderTemplates
-	".Tasks[].Kind":                          "set by the servers for the proxy of a service, which is compared",
 	".Tasks[].DispatchPayload":               "only in parameterized jobs, whose children have one version",
 
 	".Tasks[].Resources.DiskMB":                          "not in use, the disk is that of the group",
@@ -355,6 +354,18 @@ func TestTasksUpdated_NoNeedlessRestart(t *testing.T) {
 			t.Errorf("a change of %s restarts the tasks", name)
 		}
 	}
+}
+
+// A task that becomes the one of a Connect native service, or no longer is, is placed again.
+// The servers write the kind of the task when the job is registered.
+func TestTasksUpdated_ConnectNative(t *testing.T) {
+	ci.Parallel(t)
+	plain, native := mock.Job(), mock.Job()
+	native.TaskGroups[0].Services = []*structs.Service{{Name: "api", TaskName: "web", Connect: &structs.ConsulConnect{Native: true}}}
+	native.TaskGroups[0].Tasks[0].Kind = structs.NewTaskKind(structs.ConnectNativePrefix, "api")
+	must.True(t, tasksUpdated(native, plain, "web").modified)
+	must.True(t, tasksUpdated(plain, native, "web").modified)
+	must.False(t, tasksUpdated(native.Copy(), native, "web").modified)
 }
 
 // The new sticky counts for the next placement, although the allocation got it in place:

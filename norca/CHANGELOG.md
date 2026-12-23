@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A task that becomes the one of a Consul Connect `native` service, or stops to be, is placed again. Before, the job was updated in place, and the running task never got the token and the environment that such a service needs.
+
 * scheduler: `norca job plan` marks a changed task with what the run does with it. `forces create/destroy update` and `forces in-place update` come from the comparison that the scheduler makes. Before, a new `kill_signal`, `shutdown_delay` or `affinity` was shown as a restart that did not happen, and a new constraint that the node does not meet as an update in place although the allocation was replaced. The tasks of a group restart together, so all changed ones have the same mark.
 
 * server: `norca job plan` shows changes that were missing in its diff: the `restart`, `lifecycle`, `csi_plugin` and `volume_mount` blocks of a task, the `constraint` and `affinity` blocks of a `device`, `spread` blocks, the `datacenters` of a `service_lookup`, the `args` of a check, and with Consul Connect the tags, the `config` of an upstream and the two delays of the `sidecar_task`. A new `volume_mount` restarted the tasks, and the plan did not name it. A `restart` block of a group is shown for each task too, as each task has it.
