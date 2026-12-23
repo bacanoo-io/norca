@@ -9,15 +9,14 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/shoenig/test/must"
 )
 
 // A file is filled up to max_file_size before the next one is opened.
 func TestFileRotator_LinesFillTheFile(t *testing.T) {
-	if os.Getenv("NORCA_REVIEW_RED") != "1" {
-		t.Skip("open finding of the review")
-	}
+	ci.Parallel(t)
 	const size = 1024 * 1024
 	dir := t.TempDir()
 	fr, err := NewFileRotator(dir, "out", 100, size, testlog.HCLogger(t))

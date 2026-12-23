@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: The log files of a task are filled up to `max_file_size`. With much output the next file was opened a little early, for example after 992000 bytes of 1 MiB.
+
 * scheduler: A change of a `device` block is seen also when the task has two of the same name. Before, only the last one was compared: a new `count` of the first restarted nothing, and `norca job plan` did not show it. The order of the blocks still does not count.
 
 * scheduler: A new, renamed or removed `upstreams` block of a Consul Connect sidecar, or a new `local_bind_port` in it, places the group again. The tasks find an upstream by variables as `NORCA_UPSTREAM_ADDR_<name>`, which they get when they start. Before, the job was updated in place: the proxy listened on the new port, and the tasks called the old one. Other changes of an upstream need no restart, as before.
