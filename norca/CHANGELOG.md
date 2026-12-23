@@ -106,7 +106,7 @@ BUG FIXES:
 
 * scheduler: `regexp`, `<`, `<=`, `>` and `>=` in a constraint on `${device.ids}` compare each device ID with the value. Before, the two sides were swapped, and `regexp` matched no device.
 
-* scheduler: Preemption spreads the allocations that it stops over several groups, by the `max_parallel` of their `migrate` block. Those of one node and those of the other nodes of the same evaluation count. Before, none of them counted.
+* scheduler: Preemption spreads the allocations that it stops over several groups of the same priority, by the `max_parallel` of their `migrate` block (default 1). Those of the same node and those of the other nodes of the evaluation count. Before, the choice was made for each node by itself: the plan kept a preempted allocation without its task group, so the count over the nodes was always 0, and a job that needed room on many nodes could stop every allocation of one small group while other groups lost none. It stays a preference and never keeps a job waiting. More work can be stopped in all than before, since a larger allocation of another group can go instead of one more small one.
 
 * scheduler: The time to place a system job that preempts allocations on many nodes grows with the number of nodes. Before, it grew with its square, because each node counted the preemptions of all others.
 
