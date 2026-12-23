@@ -114,11 +114,23 @@ func (l updateLimits) giveBack(group string) {
 	}
 }
 
-// wait returns after which time a place of a group gets free that has none.
-func (l updateLimits) wait(group string) time.Duration {
-	limit := l[group]
-	until := slices.SortedFunc(slices.Values(limit.until), time.Time.Compare)
-	return until[len(until)-limit.strategy.MaxParallel].Sub(limit.now)
+// wait returns after which time the first of the groups gets a place whose updates are held
+// back, 0 when there are none.
+func (l updateLimits) wait(held []allocTuple) (first time.Duration) {
+	asked := make(map[string]struct{}, len(l))
+	for _, tuple := range held {
+		group := tuple.TaskGroup.Name
+		if _, ok := asked[group]; ok {
+			continue
+		}
+		asked[group] = struct{}{}
+		limit := l[group]
+		until := slices.SortedFunc(slices.Values(limit.until), time.Time.Compare)
+		if wait := until[len(until)-limit.strategy.MaxParallel].Sub(limit.now); first == 0 || wait < first {
+			first = wait
+		}
+	}
+	return first
 }
 
 // continueUpdate makes sure that an evaluation goes on with the updates that max_parallel

@@ -593,6 +593,7 @@ func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits u
 	selects := newSelectSpans(s.computeTracer)
 	defer selects.end()
 
+	var heldBack []allocTuple // by max_parallel
 	nodes := make([]*structs.Node, 1)
 	for _, node := range s.nodes {
 		w := work[node.ID]
@@ -603,12 +604,7 @@ func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits u
 		s.stack.SetNodes(nodes)
 
 		onNode, held := s.placeOnNode(node, w, limits)
-		for _, old := range held {
-			if wait := limits.wait(old.TaskGroup.Name); s.updateWait == 0 || wait < s.updateWait {
-				s.updateWait = wait
-			}
-		}
-		waiting = append(waiting, held...)
+		heldBack = append(heldBack, held...)
 		for i := range onNode {
 			sel := &onNode[i]
 			s.record(sel, node, &selects)
@@ -618,7 +614,8 @@ func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits u
 		}
 		selected = append(selected, onNode...)
 	}
-	return selected, waiting
+	s.updateWait = limits.wait(heldBack)
+	return selected, append(waiting, heldBack...)
 }
 
 // placeOnNode returns the answers for the allocations of one node, the missing ones first,

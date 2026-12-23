@@ -248,7 +248,7 @@ func TestUpdateLimits_Clock(t *testing.T) {
 			continue
 		}
 		must.False(t, limits.take("web"))
-		must.Eq(t, tc.wait, limits.wait("web"))
+		must.Eq(t, tc.wait, limits.wait([]allocTuple{{TaskGroup: &structs.TaskGroup{Name: "web"}}}))
 	}
 }
 
