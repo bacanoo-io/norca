@@ -245,6 +245,15 @@ func (m *missedWaits) lastChange(wait blockedWait, after uint64) (uint64, error)
 	case blockedWaitMemoryMax:
 		return m.oversubscriptionEnded()
 
+	case blockedWaitPolicy:
+		// The state has no trace of a policy that is deleted but the index of its table.
+		policies, err := m.state.Index(state.TableNetworkPolicies)
+		if err != nil {
+			return 0, err
+		}
+		admin, err := m.state.Index(state.TableAdminNetworkPolicies)
+		return max(policies, admin), err
+
 	case blockedWaitColocate:
 		allocs, err := m.allocs(wait.scope)
 		if err != nil {

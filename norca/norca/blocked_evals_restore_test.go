@@ -167,6 +167,11 @@ func TestBlockedEvals_ChangedBeforeRestore(t *testing.T) {
 		w.placed(job)
 	}
 
+	networkPolicy := func(w *waitServer, enforcement string) {
+		w.apply(structs.NetworkPolicyUpsertRequestType, &structs.NetworkPolicyUpsertRequest{NetworkPolicies: []*structs.NetworkPolicy{{
+			Name: "deny", Namespace: structs.DefaultNamespace, Selector: map[string]string{"app": "web"},
+			DefaultDeny: []string{"ingress"}, Enforcement: enforcement}}})
+	}
 	volume := func(w *waitServer, id string) {
 		w.apply(structs.CSIVolumeRegisterRequestType, &structs.CSIVolumeRegisterRequest{
 			WriteRequest: structs.WriteRequest{Namespace: structs.DefaultNamespace},
@@ -237,6 +242,31 @@ func TestBlockedEvals_ChangedBeforeRestore(t *testing.T) {
 			},
 			other:  func(w *waitServer) { ofPool(w, true) },
 			change: func(w *waitServer) { ofPool(w, false) },
+		},
+		"deleted network policy": {
+			waiting: func(w *waitServer) *structs.Job { networkPolicy(w, "required"); return affJob("web") },
+			other:   func(w *waitServer) { namespace(w, "others", "") },
+			change: func(w *waitServer) {
+				w.apply(structs.NetworkPolicyDeleteRequestType, &structs.NetworkPolicyDeleteRequest{
+					Names: []string{"deny"}, WriteRequest: structs.WriteRequest{Namespace: structs.DefaultNamespace}})
+			},
+		},
+		"network policy that is not required": {
+			waiting: func(w *waitServer) *structs.Job { networkPolicy(w, "required"); return affJob("web") },
+			other:   elsewhere,
+			change:  func(w *waitServer) { networkPolicy(w, "best_effort") },
+		},
+		"deleted admin network policy": {
+			waiting: func(w *waitServer) *structs.Job {
+				w.apply(structs.AdminNetworkPolicyUpsertRequestType, &structs.AdminNetworkPolicyUpsertRequest{
+					AdminNetworkPolicies: []*structs.AdminNetworkPolicy{{Name: "deny", Selector: map[string]string{"app": "web"},
+						Enforcement: "required"}}})
+				return affJob("web")
+			},
+			other: elsewhere,
+			change: func(w *waitServer) {
+				w.apply(structs.AdminNetworkPolicyDeleteRequestType, &structs.AdminNetworkPolicyDeleteRequest{Names: []string{"deny"}})
+			},
 		},
 		"end of a neighbour": {
 			waiting: neighbours,

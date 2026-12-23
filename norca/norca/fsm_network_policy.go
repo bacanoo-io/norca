@@ -39,6 +39,7 @@ func (n *nomadFSM) applyNetworkPolicyUpsert(msgType structs.MessageType, buf []b
 		}
 		return err
 	}
+	n.blockedEvals.UnblockWaiting([]blockedWait{networkPolicyWait}, index)
 	return nil
 }
 
@@ -53,6 +54,7 @@ func (n *nomadFSM) applyNetworkPolicyDelete(msgType structs.MessageType, buf []b
 		n.logger.Error("DeleteNetworkPolicies failed", "error", err)
 		return err
 	}
+	n.blockedEvals.UnblockWaiting([]blockedWait{networkPolicyWait}, index)
 	return nil
 }
 
@@ -67,6 +69,7 @@ func (n *nomadFSM) applyAdminNetworkPolicyUpsert(msgType structs.MessageType, bu
 		n.logger.Error("UpsertAdminNetworkPolicies failed", "error", err)
 		return err
 	}
+	n.blockedEvals.UnblockWaiting([]blockedWait{networkPolicyWait}, index)
 	return nil
 }
 
@@ -81,6 +84,7 @@ func (n *nomadFSM) applyAdminNetworkPolicyDelete(msgType structs.MessageType, bu
 		n.logger.Error("DeleteAdminNetworkPolicies failed", "error", err)
 		return err
 	}
+	n.blockedEvals.UnblockWaiting([]blockedWait{networkPolicyWait}, index)
 	return nil
 }
 

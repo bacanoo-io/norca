@@ -477,17 +477,29 @@ func NetworkPolicyModeNeedsNftables(mode string) bool {
 	return mode != "none"
 }
 
+const (
+	networkPolicyReasonMode     = "network mode %q cannot enforce network policies"
+	networkPolicyReasonNftables = "node does not support nftables network policy enforcement"
+)
+
+// NetworkPolicyFiltered reports whether the reason why a node is filtered is one of
+// NetworkPolicyNodeCanEnforce.
+func NetworkPolicyFiltered(reason string) bool {
+	_, mode, _ := strings.Cut(networkPolicyReasonMode, "%q")
+	return reason == networkPolicyReasonNftables || strings.HasSuffix(reason, mode)
+}
+
 // NetworkPolicyNodeCanEnforce reports whether network rules can be enforced
 // for an allocation in the network mode on the node, and the reason if not.
 func NetworkPolicyNodeCanEnforce(node *Node, mode string) (bool, string) {
 	if !NetworkPolicyModeEnforceable(mode) {
-		return false, fmt.Sprintf("network mode %q cannot enforce network policies", mode)
+		return false, fmt.Sprintf(networkPolicyReasonMode, mode)
 	}
 	if !NetworkPolicyModeNeedsNftables(mode) {
 		return true, ""
 	}
 	if node == nil || node.Attributes[NetworkPolicyNftablesAttr] != "true" {
-		return false, "node does not support nftables network policy enforcement"
+		return false, networkPolicyReasonNftables
 	}
 	return true, ""
 }

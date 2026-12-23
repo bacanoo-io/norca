@@ -212,12 +212,12 @@ func TestBlockedEvals_Events(t *testing.T) {
 			event: func(w *waitServer) {
 				w.setConfig(func(c *structs.SchedulerConfiguration) { c.PreemptionConfig.ServiceSchedulerEnabled = true })
 			}},
-		{name: "network policy deleted", finding: "SR7-001", waiting: restricted,
+		{name: "network policy deleted", waiting: restricted,
 			event: func(w *waitServer) {
 				w.apply(structs.NetworkPolicyDeleteRequestType, &structs.NetworkPolicyDeleteRequest{
 					Names: []string{"deny"}, WriteRequest: structs.WriteRequest{Namespace: structs.DefaultNamespace}})
 			}},
-		{name: "network policy best effort", finding: "SR7-001", waiting: restricted,
+		{name: "network policy best effort", waiting: restricted,
 			event: func(w *waitServer) { policy(w, structs.NetworkPolicyEnforcementBestEffort) }},
 		{name: "CSI controller healthy on a node that the job excludes", finding: "SR7-002",
 			waiting: func(w *waitServer) *structs.Job {

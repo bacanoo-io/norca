@@ -26,6 +26,7 @@ type blockedWait struct{ kind, scope, name string }
 // when it happened last.
 const (
 	blockedWaitMemoryMax    = "memory_max"
+	blockedWaitPolicy       = "network policy"
 	blockedWaitVolume       = "volume"
 	blockedWaitVolumes      = "volumes"
 	blockedWaitPreemption   = "preemption"
@@ -37,6 +38,11 @@ const (
 // memoryMaxWait is waited for by work whose memory_max does not fit into its
 // quota: without memory oversubscription only its memory counts.
 var memoryMaxWait = blockedWait{kind: blockedWaitMemoryMax}
+
+// networkPolicyWait is waited for by work that no node takes because a network policy with
+// enforcement "required" selects it. Such a node class counts as ineligible, so a change of
+// a node does not wake it.
+var networkPolicyWait = blockedWait{kind: blockedWaitPolicy}
 
 // volumeWait is waited for by work that asks for a CSI volume whose claims do
 // not let it in.
@@ -146,6 +152,9 @@ func blockedWaits(eval *structs.Evaluation) []blockedWait {
 				if source, ok := perAllocSource(id); ok {
 					out = append(out, volumesWait(eval.Namespace, source))
 				}
+			}
+			if structs.NetworkPolicyFiltered(reason) {
+				out = append(out, networkPolicyWait)
 			}
 		}
 		if metric.NodesExhausted > 0 {
