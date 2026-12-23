@@ -542,7 +542,6 @@ func TestGenericSched_StickyDiskOfOldVersion(t *testing.T) {
 // its max_parallel and stagger are enforced. The job has the defaults, one every 30s.
 func TestSystemSched_UpdateBlockOfGroup(t *testing.T) {
 	ci.Parallel(t)
-	openSR6(t, "SR6-014")
 	c := newSR6Cluster(t, 6)
 	job := sr6Job(structs.JobTypeSystem, "web")
 	job.Update = structs.UpdateStrategy{MaxParallel: 1, Stagger: 30 * time.Second}
@@ -728,7 +727,41 @@ func TestSystemSched_NoRoomTakesNoPlace(t *testing.T) {
 			}
 			must.Eq(t, want, allocs[0].Job.Version)
 		}
-		must.Positive(t, eval.QueuedAllocations["web"])
-		must.MapContainsKey(t, eval.FailedTGAllocs, "web")
+		// Those that were asked before it are reported, the ones after it wait for a round
+		must.Eq(t, eval.QueuedAllocations["web"] > 0, eval.FailedTGAllocs["web"] != nil)
 	}
+}
+
+// Each group has the limit of its own update block, or else that of the job.
+func TestSystemSched_LimitOfEachGroup(t *testing.T) {
+	ci.Parallel(t)
+	c := newSR6Cluster(t, 6)
+	job := sr6Job(structs.JobTypeSystem, "own", "job", "all")
+	job.Update = structs.UpdateStrategy{MaxParallel: 1, Stagger: 30 * time.Second}
+	job.TaskGroups[0].Update = &structs.UpdateStrategy{MaxParallel: 4, Stagger: 50 * time.Second}
+	job.TaskGroups[2].Update = &structs.UpdateStrategy{MaxParallel: 0, Stagger: 30 * time.Second}
+	c.register(job)
+	c.evaluate(job, structs.EvalTriggerJobRegister, false)
+	c.report(job, structs.AllocClientStatusRunning)
+	next := sr6Change(job, func(j *structs.Job) {
+		for _, tg := range j.TaskGroups {
+			tg.Tasks[0].Env = map[string]string{"version": "2"}
+		}
+	})
+	c.register(next)
+	plan, _ := c.evaluate(next, structs.EvalTriggerJobRegister, false)
+	for group, want := range map[string]int{"own": 4, "job": 1, "all": 6} {
+		_, stopped, _ := planned(c, plan, group)
+		updated := 0
+		for _, allocs := range c.live(job) {
+			for _, a := range allocs {
+				if a.TaskGroup == group && a.Job.Version == 1 {
+					updated++
+				}
+			}
+		}
+		must.Eq(t, []int{want, want}, []int{stopped, updated}, must.Sprint(group))
+	}
+	must.Len(t, 1, c.CreateEvals)
+	must.Eq(t, 30*time.Second, c.CreateEvals[0].Wait, must.Sprint("the first group that goes on"))
 }

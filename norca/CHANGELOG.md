@@ -980,6 +980,8 @@ BUG FIXES:
 
 * scheduler: An allocation of a system job for whose new version its node has no room keeps running in the old version, as for a service job. The group is reported as a failed placement and as queued, an evaluation waits for room, and the update uses none of the places of `max_parallel`. Before, the allocation was stopped, nothing replaced it, and a rolling update did so node by node. The same holds when the quota or a required `separate` or `colocate` rule refuses the new version.
 
+* scheduler: The `update` block of a group of a system job is used: `max_parallel` and `stagger` hold for each group, and a group without a block of its own has that of the job. Before, only the block of the job counted, for all groups together, so a job with several groups and one block now updates `max_parallel` allocations of each group in a round.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

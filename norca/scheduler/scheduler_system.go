@@ -59,8 +59,9 @@ type SystemScheduler struct {
 	notReadyNodes map[string]struct{}
 	nodesByDC     map[string]int
 
-	// updatesWait is whether max_parallel leaves updates for a later evaluation.
-	updatesWait bool
+	// updateWait is after which time an update may be made that max_parallel leaves
+	// for a later evaluation, 0 for none.
+	updateWait time.Duration
 	nextEval    *structs.Evaluation
 
 	// followUpEvals wait for the end of max_client_disconnect of the
@@ -196,7 +197,7 @@ func (s *SystemScheduler) process() (bool, error) {
 	s.failedTGAllocs = nil
 	s.filteredMetrics = nil
 	s.waitsFor = nil
-	s.updatesWait = false
+	s.updateWait = 0
 	s.followUpEvals = nil
 
 	// Create an evaluation context
@@ -226,8 +227,8 @@ func (s *SystemScheduler) process() (bool, error) {
 
 	// If the limit of placements was reached we need to create an evaluation
 	// to pickup from here after the stagger period.
-	if s.updatesWait && s.nextEval == nil {
-		s.nextEval = s.eval.NextRollingEval(s.job.Update.Stagger)
+	if s.updateWait > 0 && s.nextEval == nil {
+		s.nextEval = s.eval.NextRollingEval(s.updateWait)
 		if err := s.planner.CreateEval(s.nextEval); err != nil {
 			s.logger.Error("failed to make next eval for rolling update", "error", err)
 			return false, err
@@ -512,7 +513,7 @@ func (sel *selection) waits() bool {
 // and the updates that wait, for a later round or for room on their node. An allocation of
 // an older version is stopped only when the new one has its place in the same plan, or when
 // the constraints of the new version leave its node out.
-func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits *updateLimits) (selected []selection, waiting []allocTuple) {
+func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits updateLimits) (selected []selection, waiting []allocTuple) {
 	work := make(map[string]*nodeWork, len(s.nodes))
 	on := func(tuple allocTuple) *nodeWork {
 		w := work[tuple.Alloc.NodeID]
@@ -545,7 +546,11 @@ func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits *
 		s.stack.SetNodes(nodes)
 
 		onNode, held := s.placeOnNode(node.ID, w, limits)
-		s.updatesWait = s.updatesWait || len(held) > 0
+		for _, old := range held {
+			if wait := limits[old.TaskGroup.Name].strategy.Stagger; s.updateWait == 0 || wait < s.updateWait {
+				s.updateWait = wait
+			}
+		}
 		waiting = append(waiting, held...)
 		for i := range onNode {
 			sel := &onNode[i]
@@ -564,7 +569,7 @@ func (s *SystemScheduler) computePlacements(place, update []allocTuple, limits *
 // may update and places all: two groups may change a static port with each other, or one
 // takes the room that another gives up. When an update has no place that way, each is tried
 // for itself, beside those of the older version.
-func (s *SystemScheduler) placeOnNode(nodeID string, w *nodeWork, limits *updateLimits) (selected []selection, held []allocTuple) {
+func (s *SystemScheduler) placeOnNode(nodeID string, w *nodeWork, limits updateLimits) (selected []selection, held []allocTuple) {
 	if len(w.update) > 0 && len(w.place)+len(w.update) > 1 {
 		mark, quota := s.plan.MarkNode(nodeID), s.ctx.Eligibility().QuotaLimitReached()
 		if selected, held, ok := s.placeTogether(w, limits); ok {
@@ -596,7 +601,7 @@ func (s *SystemScheduler) placeOnNode(nodeID string, w *nodeWork, limits *update
 
 // placeTogether is the first try of placeOnNode. It returns false when an update has no
 // place: the caller takes the plan back.
-func (s *SystemScheduler) placeTogether(w *nodeWork, limits *updateLimits) (selected []selection, held []allocTuple, ok bool) {
+func (s *SystemScheduler) placeTogether(w *nodeWork, limits updateLimits) (selected []selection, held []allocTuple, ok bool) {
 	var updates []allocTuple
 	for _, old := range w.update {
 		if !limits.take(old.TaskGroup.Name) {
