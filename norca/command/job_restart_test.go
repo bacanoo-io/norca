@@ -856,8 +856,10 @@ func TestJobRestartCommand_Run_system_staticPort(t *testing.T) {
 	waitAllocsRescheduled(t, client, map[string]bool{stopped: true})
 }
 
-// TestJobRestartCommand_Run_neverReplaced: while the stopped allocation ends, something
-// happens that keeps its replacement away for good. The command says so and ends.
+// TestJobRestartCommand_Run_neverReplaced: before the restart, or while the stopped
+// allocation ends, something happens that keeps its replacement away for good. The command
+// says so and ends. The replacement of a system job is there as soon as the allocation is
+// stopped, so an ineligible node does not keep it away then.
 func TestJobRestartCommand_Run_neverReplaced(t *testing.T) {
 	ci.Parallel(t)
 	stop := func(t *testing.T, client *api.Client, _ string) {
@@ -873,14 +875,15 @@ func TestJobRestartCommand_Run_neverReplaced(t *testing.T) {
 		must.NoError(t, err)
 	}
 	for _, tc := range []struct {
-		name, jobType string
-		during        func(*testing.T, *api.Client, string)
-		want          string
+		name, jobType  string
+		before, during func(*testing.T, *api.Client, string)
+		want           string // the error, none when the restart succeeds
 	}{
-		{"service job stopped", api.JobTypeService, stop, `Job "test" was stopped`},
-		{"service job purged", api.JobTypeService, purge, `Job "test" was stopped`},
-		{"system job stopped", api.JobTypeSystem, stop, `Job "test" was stopped`},
-		{"system job on an ineligible node", api.JobTypeSystem, ineligible, "is ineligible"},
+		{"service job stopped", api.JobTypeService, nil, stop, `Job "test" was stopped`},
+		{"service job purged", api.JobTypeService, nil, purge, `Job "test" was stopped`},
+		{"system job stopped", api.JobTypeSystem, nil, stop, `Job "test" was stopped`},
+		{"system job on an ineligible node", api.JobTypeSystem, ineligible, nil, "is ineligible"},
+		{"system job, ineligible after the stop", api.JobTypeSystem, nil, ineligible, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ci.Parallel(t)
@@ -913,18 +916,23 @@ func TestJobRestartCommand_Run_neverReplaced(t *testing.T) {
 				}), wait.Timeout(time.Minute), wait.Gap(50*time.Millisecond)))
 				return found
 			}
-			find(func(a *api.AllocationListStub) bool { return a.ClientStatus == api.AllocClientStatusRunning })
+			running := find(func(a *api.AllocationListStub) bool { return a.ClientStatus == api.AllocClientStatusRunning })
+			if tc.before != nil {
+				tc.before(t, client, running.NodeID)
+			}
 
 			ui := cli.NewMockUi()
 			cmd := &JobRestartCommand{Meta: Meta{Ui: ui}}
 			codeCh := make(chan int, 1)
 			go func() { codeCh <- cmd.Run([]string{"-address", url, "-yes", "-reschedule", "test"}) }()
 			stopped := find(func(a *api.AllocationListStub) bool { return a.DesiredStatus == api.AllocDesiredStatusStop })
-			tc.during(t, client, stopped.NodeID)
+			if tc.during != nil {
+				tc.during(t, client, stopped.NodeID)
+			}
 
 			select {
 			case code := <-codeCh:
-				must.One(t, code)
+				must.Eq(t, map[bool]int{true: 1}[tc.want != ""], code, must.Sprint(ui.ErrorWriter.String()))
 				must.StrContains(t, ui.ErrorWriter.String(), tc.want)
 			case <-time.After(20 * time.Second):
 				t.Fatal("the command still waits")
