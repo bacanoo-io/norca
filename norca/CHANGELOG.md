@@ -104,6 +104,8 @@ BUG FIXES:
 
 * csi: A node gets no more volumes than its plugin allows (`MaxVolumes`), and is no longer refused while it has room. The scheduler counts each volume of the node, of the plan and of the new allocation once, with the index of a `per_alloc` volume. Before, two volumes of one group or two allocations of one plan could go past the limit, and at the limit a node was refused also for a volume that it had, for an update of the job that uses it, and because of finished batch allocations.
 
+* csi: A `read_only` request is not placed while a volume with a single-node access mode has the claim of another job, and waits until the claim is released. Before, it was placed, and the claim failed on the client.
+
 * csi: The list of the volumes of a node (`GET /v1/volumes?node_id=`) has the `per_alloc` volumes too. Before, one `per_alloc` volume could also hide others in the list.
 
 * scheduler: A node whose driver is not healthy, or that lacks a `host_network` or a CNI network, no longer decides for the other nodes of its computed class. Before, a job could stay blocked although other nodes of the class were free, or be placed on the node with the broken driver, and it did not wake when the driver was healthy again. A change that is made in place, such as of the `restart` block, stays in place while the driver of its node is not healthy.

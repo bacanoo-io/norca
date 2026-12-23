@@ -247,9 +247,10 @@ func TestBlockedEvals_WokenByVolumeOfAnother(t *testing.T) {
 func TestFSM_CSIVolumeClaim_Unblocks(t *testing.T) {
 	ci.Parallel(t)
 	const (
-		writer  = structs.CSIVolumeAccessModeMultiNodeSingleWriter
-		reader  = structs.CSIVolumeAccessModeMultiNodeReader
-		oneNode = structs.CSIVolumeAccessModeSingleNodeMultiWriter
+		writer    = structs.CSIVolumeAccessModeMultiNodeSingleWriter
+		oneReader = structs.CSIVolumeAccessModeSingleNodeReader
+		reader    = structs.CSIVolumeAccessModeMultiNodeReader
+		oneNode   = structs.CSIVolumeAccessModeSingleNodeMultiWriter
 	)
 	type claims map[string]structs.CSIVolumeClaimMode
 	read, write := structs.CSIVolumeClaimRead, structs.CSIVolumeClaimWrite
@@ -264,6 +265,7 @@ func TestFSM_CSIVolumeClaim_Unblocks(t *testing.T) {
 		"the writer":                   {writer, claims{"a": write}, "data", structs.CSIVolumeClaimStateReadyToFree, scheduler.FilterConstraintCSIVolumeInUseTemplate, true},
 		"the writer, readers stay":     {writer, claims{"a": write, "b": read}, "data", structs.CSIVolumeClaimStateReadyToFree, scheduler.FilterConstraintCSIVolumeInUseTemplate, true},
 		"a reader, the writer stays":   {writer, claims{"a": read, "b": write}, "data", structs.CSIVolumeClaimStateReadyToFree, scheduler.FilterConstraintCSIVolumeInUseTemplate, false},
+		"the reader, for another one":  {oneReader, claims{"a": read}, "data", structs.CSIVolumeClaimStateReadyToFree, scheduler.FilterConstraintCSIVolumeNoReadTemplate, true},
 		"a step":                       {writer, claims{"a": write}, "data", structs.CSIVolumeClaimStateNodeDetached, scheduler.FilterConstraintCSIVolumeInUseTemplate, false},
 		"another volume":               {writer, claims{"a": write}, "other", structs.CSIVolumeClaimStateReadyToFree, scheduler.FilterConstraintCSIVolumeInUseTemplate, false},
 		"the last reader":              {reader, claims{"a": read}, "data", structs.CSIVolumeClaimStateReadyToFree, scheduler.FilterConstraintCSIVolumeNoWriteTemplate, true},

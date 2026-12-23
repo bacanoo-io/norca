@@ -465,7 +465,6 @@ func TestCSIVolumeChecker_MaxVolumes(t *testing.T) {
 // when a single-node volume has a claim already, so the checker has to refuse it before.
 func TestCSIVolumeChecker_ReadClaims(t *testing.T) {
 	ci.Parallel(t)
-	skipSR3(t, "SR3-015")
 
 	for _, mode := range []structs.CSIVolumeAccessMode{structs.CSIVolumeAccessModeSingleNodeReader, structs.CSIVolumeAccessModeSingleNodeWriter} {
 		t.Run(string(mode), func(t *testing.T) {

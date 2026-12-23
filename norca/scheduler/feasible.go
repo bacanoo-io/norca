@@ -433,6 +433,11 @@ func csiVolumeReason(state State, vol *structs.CSIVolume, req *structs.VolumeReq
 		if !vol.ReadSchedulable() {
 			return fmt.Sprintf(FilterConstraintCSIVolumeNoReadTemplate, vol.ID)
 		}
+		// As for a writer, the claims of the own job are not in the way:
+		// they are of the allocations that the new ones replace.
+		if !vol.HasFreeReadClaims() && !(ownClaims(state, vol.ReadAllocs, namespace, jobID) && ownClaims(state, vol.WriteAllocs, namespace, jobID)) {
+			return fmt.Sprintf(FilterConstraintCSIVolumeNoReadTemplate, vol.ID)
+		}
 		return ""
 	}
 	if !vol.WriteSchedulable() {
@@ -458,6 +463,18 @@ func csiVolumeReason(state State, vol *structs.CSIVolume, req *structs.VolumeReq
 		}
 	}
 	return ""
+}
+
+// ownClaims returns whether the allocations with claims on a volume are all of the
+// job. One that is garbage collected is not: its claim is about to be released.
+func ownClaims(state State, claims map[string]*structs.Allocation, namespace, jobID string) bool {
+	for id := range claims {
+		alloc, err := state.AllocByID(nil, id)
+		if err != nil || alloc == nil || alloc.Namespace != namespace || alloc.JobID != jobID {
+			return false
+		}
+	}
+	return true
 }
 
 // addVolumes adds the CSI volumes of the allocation to volumes.

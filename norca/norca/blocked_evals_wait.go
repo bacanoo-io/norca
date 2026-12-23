@@ -98,23 +98,16 @@ func separateRuleWait(namespace, selector string) blockedWait {
 	return blockedWait{blockedWaitSeparateRule, namespace, selector}
 }
 
-// volumeClaimReasons are the reasons the scheduler records for a node when the
-// claims of a CSI volume are in the way.
-var volumeClaimReasons = []string{
+// volumeReasons are the reasons the scheduler records for a node when a CSI volume is
+// missing or its claims are in the way: a change of the volume can remove them.
+var volumeReasons = []string{
+	scheduler.FilterConstraintCSIVolumeNotFoundTemplate,
 	scheduler.FilterConstraintCSIVolumeInUseTemplate,
 	scheduler.FilterConstraintCSIVolumeGCdAllocationTemplate,
 	scheduler.FilterConstraintCSIVolumeOtherNodeTemplate,
 	scheduler.FilterConstraintCSIVolumeNoWriteTemplate, // a claim as a reader
+	scheduler.FilterConstraintCSIVolumeNoReadTemplate,  // the one claim of a single-node volume
 }
-
-// volumeWaitReasons are the reasons that a change of the volume itself can remove.
-var volumeWaitReasons = append([]string{scheduler.FilterConstraintCSIVolumeNotFoundTemplate}, volumeClaimReasons...)
-
-// volumeReasons are all reasons that name a CSI volume.
-var volumeReasons = append([]string{
-	scheduler.FilterConstraintCSIVolumeNotFoundTemplate,
-	scheduler.FilterConstraintCSIVolumeNoReadTemplate,
-}, volumeClaimReasons...)
 
 // volumeOfReason returns the ID of the volume that the reason names, if it is one of the
 // templates.
@@ -145,13 +138,8 @@ func blockedWaits(eval *structs.Evaluation) []blockedWait {
 			continue
 		}
 		for reason := range metric.ConstraintFiltered {
-			if id, ok := volumeOfReason(reason, volumeWaitReasons); ok {
-				out = append(out, volumeWait(eval.Namespace, id))
-			}
 			if id, ok := volumeOfReason(reason, volumeReasons); ok {
-				if source, ok := perAllocSource(id); ok {
-					out = append(out, volumesWait(eval.Namespace, source))
-				}
+				out = append(out, volumeWaits(eval.Namespace, id)...)
 			}
 			if structs.NetworkPolicyFiltered(reason) {
 				out = append(out, networkPolicyWait)
