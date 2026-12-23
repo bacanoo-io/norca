@@ -112,6 +112,16 @@ func (tr *TaskRunner) restartImpl(ctx context.Context, event *structs.TaskEvent,
 		return nil
 	}
 
+	// A client that restarts from here on has to know of the restart (Norca). After a
+	// failure the exit code decides, which the restarted client sees too.
+	if !failure {
+		tr.storeRestartAsked(true)
+	}
+	return tr.stopForRestart(ctx, handle)
+}
+
+// stopForRestart stops the task that the run loop then runs again.
+func (tr *TaskRunner) stopForRestart(ctx context.Context, handle *DriverHandle) error {
 	// Signals wait for the task that comes of the restart; the run loop
 	// clears the mark with the handle of the stopped task.
 	tr.setRestarting(true)
@@ -208,6 +218,20 @@ func (tr *TaskRunner) storeKillAsked() {
 	tr.localState.KillAsked = true
 	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {
 		tr.logger.Warn("error persisting that the task is to be killed", "error", err)
+	}
+}
+
+// storeRestartAsked persists that the task is to be restarted on request, or that it is not
+// any more (Norca).
+func (tr *TaskRunner) storeRestartAsked(asked bool) {
+	tr.stateLock.Lock()
+	defer tr.stateLock.Unlock()
+	if tr.localState.RestartAsked == asked {
+		return
+	}
+	tr.localState.RestartAsked = asked
+	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {
+		tr.logger.Warn("error persisting whether the task is to be restarted", "error", err)
 	}
 }
 

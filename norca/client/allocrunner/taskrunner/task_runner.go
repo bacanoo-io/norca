@@ -130,6 +130,10 @@ type TaskRunner struct {
 	// client restarted before that. Only Restore, before Run, and Run use it (Norca).
 	killRestored bool
 
+	// restartRestored is true from Restore until Run goes on with the restart, when the
+	// client restarted while it stopped the task to restart it (Norca).
+	restartRestored bool
+
 	// shutDownBeforeStart is set when Run returned for a shutdown before
 	// its first start attempt: nothing of the task changed, so Shutdown
 	// persists nothing (Norca). A task runner of an allocation whose prerun
@@ -741,6 +745,12 @@ MAIN:
 		}
 		endStart(nil)
 
+		// The client restarted while it restarted the task: go on with it (Norca).
+		if handle := tr.getDriverHandle(); tr.restartRestored && handle != nil {
+			go func() { _ = tr.stopForRestart(tr.killCtx, handle) }()
+		}
+		tr.restartRestored = false
+
 		// Grab the result proxy and wait for task to exit
 	WAIT:
 		{
@@ -783,6 +793,7 @@ MAIN:
 
 	RESTART:
 		restart, restartDelay := tr.shouldRestart()
+		tr.storeRestartAsked(false)
 		if !restart {
 			break MAIN
 		}
@@ -1356,6 +1367,10 @@ func (tr *TaskRunner) Restore() error {
 		tr.killCtxCancel()
 	}
 
+	// A task that is not running any more is past the restart that was asked for.
+	restarting := tr.localState.RestartAsked && !tr.localState.KillAsked && tr.state.State == structs.TaskStateRunning
+	tr.localState.RestartAsked = restarting
+
 	// take back the dynamic user before the task handle is recovered
 	tr.restoreDynamicUser()
 
@@ -1369,8 +1384,13 @@ func (tr *TaskRunner) Restore() error {
 		// non-terminal, and the task isn't a system job: wait until
 		// servers have been contacted before running. #1795
 		if restored {
+			if restarting {
+				tr.restartRestored = true
+				tr.restartTracker.SetRestartTriggered(false)
+			}
 			return nil
 		}
+		tr.localState.RestartAsked = false // it runs again anyway
 
 		alloc := tr.Alloc()
 		if tr.state.State == structs.TaskStateDead || alloc.TerminalStatus() || alloc.Job.Type == structs.JobTypeSystem ||

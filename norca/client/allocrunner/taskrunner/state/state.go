@@ -30,6 +30,11 @@ type LocalState struct {
 	// restarted client goes on with the kill, and reports the task as killed. False
 	// means that no kill is known.
 	KillAsked bool
+
+	// RestartAsked is set before the task is stopped to run again on request (Norca), until
+	// it is to run again. The runner of a restarted client goes on with it. False means that
+	// no request is known.
+	RestartAsked bool
 }
 
 func NewLocalState() *LocalState {
@@ -68,6 +73,7 @@ func (s *LocalState) Copy() *LocalState {
 		TaskHandle:    s.TaskHandle.Copy(),
 		RunComplete:   s.RunComplete,
 		KillAsked:     s.KillAsked,
+		RestartAsked:  s.RestartAsked,
 	}
 
 	// Copy the hook state

@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: A task that is restarted on request runs again also when the client restarts while it stops the task. Before, a task that answered the signal with exit code 0 counted as finished.
+
 * scheduler: A task of a batch job that was restarted on request and killed before it ran again no longer counts as finished work.
 
 * server: When the work of a batch allocation ended in the moment in which another allocation was placed for it, the other one is stopped. Before, it did the work again.

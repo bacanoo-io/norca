@@ -91,3 +91,80 @@ func TestTaskRunner_Restore_Killed(t *testing.T) {
 		})
 	}
 }
+
+// The client restarts while it stops a task to restart it. The task runs again after the
+// client is back, though it answered the signal with exit code 0, and it does so once.
+func TestTaskRunner_Restore_Restarting(t *testing.T) {
+	ci.Parallel(t)
+	for name, tc := range map[string]struct {
+		restart, kill bool // what was asked for before the client restarted
+		gone          bool // the task ended while the client was away
+		started       int
+	}{
+		"no restart":           {started: 1},
+		"restart":              {restart: true, started: 2},
+		"restart, gone":        {restart: true, gone: true, started: 2},
+		"restart, then a kill": {restart: true, kill: true, started: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			alloc := mock.BatchAlloc()
+			task := alloc.Job.TaskGroups[0].Tasks[0]
+			task.Driver, task.KillTimeout = "mock_driver", 10*time.Millisecond
+			task.Config = map[string]interface{}{"run_for": "3s"}
+			conf, cleanup := testTaskRunnerConfig(t, alloc, task.Name)
+			t.Cleanup(cleanup)
+			db, err := cstate.NewBoltStateDB(conf.Logger, t.TempDir())
+			must.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			conf.StateDB = db
+
+			before, err := NewTaskRunner(conf)
+			must.NoError(t, err)
+			go before.Run()
+			testWaitForTaskToStart(t, before)
+			taskID := before.getDriverHandle().ID()
+			before.Shutdown()
+			// the client got no further than to ask for it
+			if tc.restart {
+				before.storeRestartAsked(true)
+			}
+			if tc.kill {
+				must.NoError(t, before.Kill(context.Background(), structs.NewTaskEvent(structs.TaskKilling)))
+			}
+			if tc.gone {
+				must.NoError(t, before.driver.DestroyTask(taskID, true))
+			}
+
+			after, err := NewTaskRunner(conf)
+			must.NoError(t, err)
+			must.NoError(t, after.Restore())
+			if after.waitOnServers {
+				after.serversContactedCh = closedCh()
+			}
+			go after.Run()
+			t.Cleanup(func() { _ = after.Kill(context.Background(), nil) })
+			testWaitForTaskToDie(t, after)
+
+			state := after.TaskState()
+			must.False(t, state.Failed)
+			must.Eq(t, !tc.kill, state.EndedByItself())
+			started := 0
+			for _, event := range state.Events {
+				if event.Type == structs.TaskStarted {
+					started++
+				}
+			}
+			must.Eq(t, tc.started, started)
+			after.stateLock.RLock()
+			defer after.stateLock.RUnlock()
+			must.False(t, after.localState.RestartAsked)
+		})
+	}
+}
+
+func closedCh() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}
