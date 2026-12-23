@@ -108,6 +108,31 @@ func versionOnlyJobEvents(changes Changes) []structs.Event {
 	return events
 }
 
+// skippedLaunchEvents returns the event of a launch of a periodic job that was skipped. The
+// payload is the job, as in the other events of its topic, and the time of the launch.
+func skippedLaunchEvents(tx ReadTxn, changes Changes) []structs.Event {
+	var events []structs.Event
+	for _, change := range changes.Changes {
+		launch, ok := change.After.(*structs.PeriodicLaunch)
+		if !ok {
+			continue
+		}
+		raw, err := tx.First("jobs", "id", launch.Namespace, launch.ID)
+		if err != nil || raw == nil {
+			continue
+		}
+		events = append(events, structs.Event{
+			Topic:     structs.TopicJob,
+			Type:      structs.TypePeriodicLaunchSkipped,
+			Key:       launch.ID,
+			Namespace: launch.Namespace,
+			Index:     changes.Index,
+			Payload:   &structs.JobEvent{Job: raw.(*structs.Job), SkippedLaunch: &launch.Launch},
+		})
+	}
+	return events
+}
+
 // csiVolumeEventFromChange returns the event of a change of the CSI volumes
 // table: a registration (insert or update) or a deregistration. The
 // payload is the list stub of the volume, without its secrets, mount

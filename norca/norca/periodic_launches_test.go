@@ -115,52 +115,64 @@ func TestLeader_PeriodicDispatcher_Restore_NotMissed(t *testing.T) {
 	ci.Parallel(t)
 	const hourly, yearly = "0 * * * *", "0 0 1 1 *"
 	register := func(s *Server, job *structs.Job) {
+		job.SubmitTime = time.Now().UnixNano()
 		_, _, err := s.raftApply(structs.JobRegisterRequestType, &structs.JobRegisterRequest{
 			Job: job.Copy(), WriteRequest: structs.WriteRequest{Namespace: job.Namespace}})
 		must.NoError(t, err)
 	}
+	// runs starts an instance of the job, which ends with the function it returns
+	runs := func(s *Server, job *structs.Job) func() {
+		child := job.Copy()
+		child.ID, child.ParentID, child.Periodic = job.ID+structs.PeriodicLaunchSuffix+"1", job.ID, nil
+		eval := mock.Eval()
+		eval.JobID = child.ID
+		must.NoError(t, s.State().UpsertJob(structs.MsgTypeTestSetup, 1001, nil, child))
+		must.NoError(t, s.State().UpsertEvals(structs.MsgTypeTestSetup, 1002, []*structs.Evaluation{eval}))
+		return func() {
+			done := eval.Copy()
+			done.Status = structs.EvalStatusComplete
+			must.NoError(t, s.State().UpsertEvals(structs.MsgTypeTestSetup, 1003, []*structs.Evaluation{done}))
+		}
+	}
 	cases := []struct {
-		name, finding string
-		spec          string
+		name, spec string
 		// after runs after the last launch, three hours ago
 		after func(*Server, *structs.Job)
 		want  int // launches of the new leader
 	}{
-		{"missed three", "", hourly, func(*Server, *structs.Job) {}, 1},
-		{"next launch later", "", yearly, func(*Server, *structs.Job) {}, 0},
-		{"stopped, and started now", "SR7-111", hourly, func(s *Server, job *structs.Job) {
+		{"missed three", hourly, func(*Server, *structs.Job) {}, 1},
+		{"next launch later", yearly, func(*Server, *structs.Job) {}, 0},
+		{"stopped, and started now", hourly, func(s *Server, job *structs.Job) {
 			_, _, err := s.raftApply(structs.JobDeregisterRequestType, &structs.JobDeregisterRequest{
 				JobID: job.ID, WriteRequest: structs.WriteRequest{Namespace: job.Namespace}})
 			must.NoError(t, err)
 			register(s, job)
 		}, 0},
-		{"another schedule since now", "SR7-111", yearly, func(s *Server, job *structs.Job) {
+		{"another schedule since now", yearly, func(s *Server, job *structs.Job) {
 			job.Periodic.Spec = hourly
 			register(s, job)
 		}, 0},
-		{"skipped, as the last one still ran", "SR7-111", hourly, func(s *Server, job *structs.Job) {
-			// The child of the last launch runs, two launches are skipped
-			child := job.ID + structs.PeriodicLaunchSuffix + "1"
-			c := job.Copy()
-			c.ID, c.ParentID, c.Periodic = child, job.ID, nil
-			eval := mock.Eval()
-			eval.JobID = child
-			must.NoError(t, s.State().UpsertJob(structs.MsgTypeTestSetup, 1001, nil, c))
-			must.NoError(t, s.State().UpsertEvals(structs.MsgTypeTestSetup, 1002, []*structs.Evaluation{eval}))
-			for _, hours := range []time.Duration{2, 1} {
+		{"changed, but not its schedule", hourly, func(s *Server, job *structs.Job) {
+			job.Priority = 70
+			register(s, job)
+		}, 1},
+		{"skipped, as the last one still ran", hourly, func(s *Server, job *structs.Job) {
+			end := runs(s, job)
+			for _, hours := range []time.Duration{2, 1, 0} {
 				s.periodicDispatcher.dispatch(job, time.Now().Add(-hours*time.Hour).Truncate(time.Hour))
 			}
-			// and ends
-			done := eval.Copy()
-			done.Status = structs.EvalStatusComplete
-			must.NoError(t, s.State().UpsertEvals(structs.MsgTypeTestSetup, 1003, []*structs.Evaluation{done}))
+			end()
+		}, 0},
+		{"skipped by the leader before", hourly, func(s *Server, job *structs.Job) {
+			end := runs(s, job)
+			s.periodicDispatcher.SetEnabled(false)
+			s.periodicDispatcher.SetEnabled(true)
+			must.NoError(t, s.restorePeriodicDispatcher())
+			end()
 		}, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.finding != "" {
-				skipSR7b(t, tc.finding)
-			}
 			s1, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
 			defer cleanup()
 			testutil.WaitForLeader(t, s1.RPC)

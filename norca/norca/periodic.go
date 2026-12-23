@@ -46,6 +46,10 @@ type JobEvalDispatcher interface {
 
 	// RunningChildren returns whether the passed job has any running children.
 	RunningChildren(job *structs.Job) (bool, error)
+
+	// SkipLaunch notes that a launch of the job was skipped, so that a new leader does
+	// not make up for it (Norca).
+	SkipLaunch(job *structs.Job, launch time.Time) error
 }
 
 // DispatchJob creates an evaluation for the passed job and commits both the
@@ -82,6 +86,17 @@ func (s *Server) DispatchJob(job *structs.Job) (*structs.Evaluation, error) {
 	eval.ModifyIndex = index
 
 	return eval, nil
+}
+
+// SkipLaunch commits a skipped launch to the raft log.
+func (s *Server) SkipLaunch(job *structs.Job, launch time.Time) error {
+	resp, _, err := s.raftApply(structs.PeriodicLaunchSkipRequestType|structs.IgnoreUnknownTypeFlag, &structs.PeriodicLaunchSkipRequest{
+		JobID: job.ID, Launch: launch, WriteRequest: structs.WriteRequest{Region: s.config.Region, Namespace: job.Namespace}})
+	if err != nil {
+		return err
+	}
+	err, _ = resp.(error)
+	return err
 }
 
 // RunningChildren checks whether the passed job has any running children.
@@ -361,7 +376,11 @@ func (p *PeriodicDispatch) dispatch(job *structs.Job, launchTime time.Time) {
 
 		if running {
 			p.logger.Debug("skipping launch of periodic job because job prohibits overlap", "job_id", job.ID, "namespace", job.Namespace)
+			// The state machine takes the lock as well
 			p.l.Unlock()
+			if err := p.dispatcher.SkipLaunch(job, launchTime); err != nil {
+				p.logger.Error("failed to note a skipped launch", "job_id", job.ID, "namespace", job.Namespace, "error", err)
+			}
 			return
 		}
 	}

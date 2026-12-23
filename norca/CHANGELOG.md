@@ -228,6 +228,8 @@ BUG FIXES:
 
 * scheduler: A job that waits for a neighbour by a `colocate` or `separate` rule, for preemption to be turned on, or for the end of memory oversubscription is placed also when that happens around a change of the leader or while the evaluation broker is paused. Before, it waited until something else changed.
 
+* jobs: Fixed a new leader that launched periodic jobs that had missed no launch: one that was just started again after a stop, one whose schedule was just changed, and one whose launch was skipped by `prohibit_overlap`. The job ran at a time that is not in its schedule. A skipped launch publishes the event `PeriodicLaunchSkipped` of the topic `Job`, with the job and the time of the launch.
+
 * jobs: Fixed a first launch of a periodic job that was forgotten: a server that started again noted the time of its start as that of the registration, and as the leader it did not make up for a launch that was missed before.
 
 * jobs: A periodic job is refused when one of its cron expressions cannot be launched, such as `0 0 * 12-1 *` with the months from December to January, and `norca job run` warns about one that has no launch in the future, such as `0 0 31 2 *`. Before, the first was stored, the command failed, the job was never launched, and the servers differed in their state.

@@ -25,8 +25,9 @@ import (
 )
 
 type MockJobEvalDispatcher struct {
-	Jobs map[structs.NamespacedID]*structs.Job
-	lock sync.Mutex
+	Jobs    map[structs.NamespacedID]*structs.Job
+	Skipped []time.Time
+	lock    sync.Mutex
 }
 
 func NewMockJobEvalDispatcher() *MockJobEvalDispatcher {
@@ -42,6 +43,13 @@ func (m *MockJobEvalDispatcher) DispatchJob(job *structs.Job) (*structs.Evaluati
 	}
 	m.Jobs[tuple] = job
 	return nil, nil
+}
+
+func (m *MockJobEvalDispatcher) SkipLaunch(_ *structs.Job, launch time.Time) error {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	m.Skipped = append(m.Skipped, launch)
+	return nil
 }
 
 func (m *MockJobEvalDispatcher) RunningChildren(parent *structs.Job) (bool, error) {

@@ -475,6 +475,8 @@ func (n *nomadFSM) apply(log *raft.Log) interface{} {
 		return n.applyRestoreReconcile(msgType, buf[1:], log.Index)
 	case structs.NodeResyncRequestType:
 		return n.applyNodeResync(msgType, buf[1:], log.Index)
+	case structs.PeriodicLaunchSkipRequestType:
+		return n.applyPeriodicLaunchSkip(msgType, buf[1:], log.Index)
 	case structs.RiggerOperationWriteRequestType:
 		return n.applyRiggerOperationWrite(msgType, buf[1:], log.Index)
 	case structs.MTLSLinkCAUpsertRequestType, structs.MTLSLinkCAInstallRequestType:
@@ -834,12 +836,12 @@ func (n *nomadFSM) applyUpsertJob(msgType structs.MessageType, buf []byte, index
 
 	// Norca: the check-and-set of the registration holds when it is
 	// applied, not only on the snapshot the endpoint checked it on.
+	existing, err := n.state.JobByID(nil, req.Job.Namespace, req.Job.ID)
+	if err != nil {
+		n.logger.Error("JobByID lookup failed", "error", err)
+		return err
+	}
 	if req.EnforceIndex {
-		existing, err := n.state.JobByID(nil, req.Job.Namespace, req.Job.ID)
-		if err != nil {
-			n.logger.Error("JobByID lookup failed", "error", err)
-			return err
-		}
 		if err := checkJobEnforceIndex(existing, true, req.JobModifyIndex); err != nil {
 			// An answer for the writer, which reads the job again: not an
 			// error of the servers.
@@ -868,32 +870,10 @@ func (n *nomadFSM) applyUpsertJob(msgType structs.MessageType, buf []byte, index
 	// Create a watch set
 	ws := memdb.NewWatchSet()
 
-	// If it is an active periodic job, record the time it was inserted. This is
-	// necessary for recovering during leader election. It is possible that from
-	// the time it is added to when it was suppose to launch, leader election
-	// occurs and the job was not launched. In this case, we use the insertion
-	// time to determine if a launch was missed.
-	if req.Job.IsPeriodicActive() {
-		prevLaunch, err := n.state.PeriodicLaunchByID(ws, req.Namespace, req.Job.ID)
-		if err != nil {
-			n.logger.Error("PeriodicLaunchByID failed", "error", err)
-			return err
-		}
-
-		// Record the insertion time as a launch. We overload the launch table
-		// such that the first entry is the insertion time. (Norca) It is that of
-		// the entry: a server that starts again applies it later.
-		if prevLaunch == nil {
-			launch := &structs.PeriodicLaunch{
-				ID:        req.Job.ID,
-				Namespace: req.Namespace,
-				Launch:    time.Unix(0, req.Job.SubmitTime),
-			}
-			if err := n.state.UpsertPeriodicLaunch(index, launch); err != nil {
-				n.logger.Error("UpsertPeriodicLaunch failed", "error", err)
-				return err
-			}
-		}
+	// If it is an active periodic job, record the time from which a launch can be
+	// missed.
+	if err := n.noteScheduleStart(existing, req.Job, req.Namespace, index); err != nil {
+		return err
 	}
 
 	// Check if the parent job is periodic and mark the launch time.

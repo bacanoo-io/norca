@@ -224,6 +224,9 @@ const (
 	// set.
 	MTLSLinkCAUpsertRequestType  MessageType = 122
 	MTLSLinkCAInstallRequestType MessageType = 123
+	// Norca periodic jobs (124): a launch that was skipped as an instance of
+	// the job ran. Sent with the IgnoreUnknownTypeFlag set.
+	PeriodicLaunchSkipRequestType MessageType = 124
 )
 
 const (

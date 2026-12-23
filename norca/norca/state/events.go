@@ -70,6 +70,7 @@ var MsgTypeEvents = map[structs.MessageType]string{
 	structs.SecretLeasePurgeRequestType:         structs.TypeSecretLeaseDeleted,
 	structs.RestoreReconcileRequestType:         structs.TypeBackupRestoreReconciled,
 	structs.NodeResyncRequestType:               structs.TypeNodeResyncRequired,
+	structs.PeriodicLaunchSkipRequestType:       structs.TypePeriodicLaunchSkipped,
 }
 
 func eventsFromChanges(tx ReadTxn, changes Changes) *structs.Events {
@@ -134,6 +135,9 @@ func eventsFromChanges(tx ReadTxn, changes Changes) *structs.Events {
 	for _, event := range versionOnlyJobEvents(changes) {
 		event.Index = changes.Index
 		events = append(events, event)
+	}
+	if changes.MsgType == structs.PeriodicLaunchSkipRequestType {
+		events = append(events, skippedLaunchEvents(tx, changes)...)
 	}
 	events = append(events, quotaEvents...)
 

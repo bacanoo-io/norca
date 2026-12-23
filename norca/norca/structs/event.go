@@ -4,6 +4,8 @@
 
 package structs
 
+import "time"
+
 // EventStreamRequest is used to stream events from a servers EventBroker
 type EventStreamRequest struct {
 	Topics map[Topic][]string
@@ -123,6 +125,10 @@ func (j *EventJson) Copy() *EventJson {
 // JobEvent holds a newly updated Job.
 type JobEvent struct {
 	Job *Job
+
+	// SkippedLaunch is the time of the launch that a PeriodicLaunchSkipped event is
+	// about (Norca).
+	SkippedLaunch *time.Time `json:",omitempty"`
 }
 
 // EvaluationEvent holds a newly updated Eval.

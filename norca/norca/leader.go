@@ -759,6 +759,10 @@ func (s *Server) restorePeriodicDispatcher() error {
 			return fmt.Errorf("failed to get job status: %v", err)
 		}
 		if !allowed {
+			// Skipped as by the dispatcher, for the next leader too
+			if err := s.SkipLaunch(job, now); err != nil {
+				logger.Error("failed to note a skipped launch", "job_id", job.ID, "namespace", job.Namespace, "error", err)
+			}
 			continue
 		}
 
