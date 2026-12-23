@@ -755,10 +755,13 @@ OUTER:
 		}
 	}
 
-	// A request with mixed_models that no single model can serve may be
-	// served by the free and preempted instances of several
-	if len(preemptionOptions) == 0 && ask.MixedModels {
+	// A request with mixed_models may be served by the free and preempted
+	// instances of several models. They count for the victims of one model too
+	if ask.MixedModels {
 		if option := p.mixedModelsOption(ask, devAlloc, deviceToAllocs); option != nil {
+			for _, single := range preemptionOptions {
+				single.deviceInstances, single.missing = option.deviceInstances, option.missing
+			}
 			preemptionOptions = append(preemptionOptions, option)
 		}
 	}

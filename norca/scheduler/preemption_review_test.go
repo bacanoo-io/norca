@@ -547,6 +547,29 @@ func TestPreemptForDevice_MixedModelsUsable(t *testing.T) {
 		&structs.RequestedDevice{Name: "nvidia/gpu", Count: 3, MixedModels: true}, devices)))
 }
 
+// TestPreemptForDevice_MixedModelsFree: the request takes 4 instances of any model. The
+// allocations use all 4 of a, and 2 of b are free. The one of the lowest priority has 2,
+// so the others can stay, also when all have the same priority.
+func TestPreemptForDevice_MixedModelsFree(t *testing.T) {
+	ci.Parallel(t)
+
+	for name, priority := range map[string]int{"higher priority": 50, "same priority": 10} {
+		t.Run(name, func(t *testing.T) {
+			node := modelNode("a", 4, "b", 2)
+			holds := func(index uint64, priority int, ids ...string) *structs.Allocation {
+				alloc := numbered(node, index, priority, 100, 64, 0)
+				alloc.AllocatedResources.Tasks["web"].Devices = []*structs.AllocatedDeviceResource{{
+					Vendor: "acme", Type: "gpu", Name: "a", DeviceIDs: ids}}
+				return alloc
+			}
+			option := rankGroup(t, node, []*structs.Allocation{holds(102, 10, "a-2", "a-3"), holds(100, priority, "a-0"), holds(101, priority, "a-1")},
+				&structs.Resources{CPU: 100, MemoryMB: 64, Devices: []*structs.RequestedDevice{{Name: "gpu", Count: 4, MixedModels: true}}}, 10, true)
+			must.NotNil(t, option)
+			must.Eq(t, []uint64{102}, createIndexes(option.PreemptedAllocs))
+		})
+	}
+}
+
 // TestPreemption_MinimalOverSteps: the victims for a GPU are chosen before those for the
 // CPU. The older allocation has a GPU and enough MHz, so it is enough alone.
 func TestPreemption_MinimalOverSteps(t *testing.T) {
