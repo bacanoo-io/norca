@@ -306,6 +306,7 @@ func TestSpreadIterator_EvenSpread(t *testing.T) {
 
 	static := NewStaticRankIterator(ctx, nodes)
 	job := mock.Job()
+	job.Datacenters = []string{"dc1", "dc2", "dc3"}
 	tg := job.TaskGroups[0]
 	job.TaskGroups[0].Count = 10
 
@@ -685,7 +686,7 @@ func Test_evenSpreadScoreBoost(t *testing.T) {
 	opt := &structs.Node{
 		Datacenter: "dc2",
 	}
-	boost := evenSpreadScoreBoost(pset, opt, nil)
+	boost := evenSpreadScoreBoost(pset, opt, []string{"dc1", "dc2", "dc3"})
 	require.False(t, math.IsInf(boost, 1))
 	require.Equal(t, 1.0, boost)
 }
@@ -699,45 +700,53 @@ func TestEvenSpreadScoreBoost_ZeroCount(t *testing.T) {
 		name     string
 		existing map[string]uint64
 		cleared  map[string]uint64
+		ready    int // how many of a, b and c have a ready node
 		expected map[string]float64
 	}{
 		{
 			name:     "one value emptied by a planned stop",
 			existing: map[string]uint64{"a": 1, "b": 1, "c": 2},
 			cleared:  map[string]uint64{"a": 1},
-			expected: map[string]float64{"a": 1.0, "b": 0.5, "c": -0.5},
+			ready:    3,
+			expected: map[string]float64{"a": 1.0, "b": 0, "c": -1.0},
 		},
 		{
 			name:     "one value emptied and one not used yet",
 			existing: map[string]uint64{"a": 1, "b": 2},
 			cleared:  map[string]uint64{"a": 1},
+			ready:    3,
 			expected: map[string]float64{"c": 1.0},
 		},
 		{
 			name:     "every value emptied",
 			existing: map[string]uint64{"a": 1, "b": 1},
 			cleared:  map[string]uint64{"a": 1, "b": 1},
+			ready:    3,
 			expected: map[string]float64{"a": 0, "c": 0},
 		},
 		{
 			name:     "the only value emptied",
 			existing: map[string]uint64{"a": 1},
 			cleared:  map[string]uint64{"a": 1},
+			ready:    1,
 			expected: map[string]float64{"a": 0},
 		},
 		{
 			name:     "even counts and a value not used yet",
 			existing: map[string]uint64{"a": 1, "b": 1},
+			ready:    3,
 			expected: map[string]float64{"c": 1.0},
 		},
 		{
 			name:     "even counts",
 			existing: map[string]uint64{"a": 1, "b": 1},
+			ready:    2,
 			expected: map[string]float64{"a": 0, "b": 0},
 		},
 		{
 			name:     "uneven counts",
 			existing: map[string]uint64{"a": 1, "b": 2},
+			ready:    2,
 			expected: map[string]float64{"a": 0.5, "b": -0.5},
 		},
 	}
@@ -757,7 +766,7 @@ func TestEvenSpreadScoreBoost_ZeroCount(t *testing.T) {
 
 				// The order of a map walk changes from one call to the next
 				for range 200 {
-					must.Eq(t, expected, evenSpreadScoreBoost(pset, node, nil),
+					must.Eq(t, expected, evenSpreadScoreBoost(pset, node, []string{"a", "b", "c"}[:tc.ready]),
 						must.Sprintf("node in %q", datacenter))
 				}
 			}

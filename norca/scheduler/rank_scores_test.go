@@ -495,8 +495,12 @@ func TestServiceSched_RescheduleElsewhere(t *testing.T) {
 	must.NotEq(t, c.nodes[7].Name, placed[0].NodeName, must.Sprint("placed again on the node it failed on"))
 }
 
-// evenBoost is the boost of a datacenter with the counts.
+// evenBoost is the boost of a datacenter with the counts. ready are the datacenters with a ready
+// node, all of the counts if none is given.
 func evenBoost(counts map[string]uint64, datacenter string, ready ...string) float64 {
+	if len(ready) == 0 {
+		ready = slices.Collect(maps.Keys(counts))
+	}
 	return evenSpreadScoreBoost(&propertySet{
 		existingValues:  counts,
 		targetAttribute: "${node.datacenter}",
@@ -505,35 +509,52 @@ func evenBoost(counts map[string]uint64, datacenter string, ready ...string) flo
 }
 
 // TestEvenSpread_Table: from a count to the next larger one the boost falls by
-// 2*(larger-smaller)/smaller, at most half of what is left of the range. The range is 2, half
-// above 0, or 1 below 0 when a value is unused. Without any the boost is 1, and -1 without
-// the attribute.
+// 2*(larger-smaller)/smaller, at most 1. The range is 2, half above 0, or 1 below 0 when a ready
+// value is unused. When the steps need more, the widest are cut to one limit. Without any the
+// boost is 1, and -1 without the attribute.
 func TestEvenSpread_Table(t *testing.T) {
 	ci.Parallel(t)
 
+	dcs := func(numbers ...int) (out []string) {
+		for _, n := range numbers {
+			out = append(out, fmt.Sprintf("dc%d", n))
+		}
+		return out
+	}
 	for _, tc := range []struct {
 		name   string
-		counts map[string]uint64
+		counts []uint64 // of dc0, dc1, ...
 		ready  []string
-		want   map[string]float64
+		want   []float64
 	}{
-		{"nothing in use", map[string]uint64{}, []string{"dc0"}, map[string]float64{"dc0": 0}},
-		{"all cleared", map[string]uint64{"dc0": 0, "dc1": 0}, nil, map[string]float64{"dc0": 0}},
-		{"even", map[string]uint64{"dc0": 2, "dc1": 2}, nil, map[string]float64{"dc0": 0, "dc1": 0}},
-		{"even and one unused", map[string]uint64{"dc0": 3, "dc1": 3}, []string{"dc0", "dc1", "dc2"}, map[string]float64{"dc0": 0, "dc1": 0, "dc2": 1}},
-		{"even and one lost", map[string]uint64{"dc0": 3, "dc1": 0}, []string{"dc0"}, map[string]float64{"dc0": 0}},
-		{"10 and 11", map[string]uint64{"dc0": 10, "dc1": 11}, nil, map[string]float64{"dc0": 0.1, "dc1": -0.1}},                                                               // 2*1/10
-		{"10, 11 and one unused", map[string]uint64{"dc0": 10, "dc1": 11}, []string{"dc2"}, map[string]float64{"dc0": 0, "dc1": -0.2, "dc2": 1}},                               // the same, below 0
-		{"3 and 4", map[string]uint64{"dc0": 3, "dc1": 4}, nil, map[string]float64{"dc0": 1. / 3, "dc1": -1. / 3}},                                                             // 2*1/3
-		{"1 and 20", map[string]uint64{"dc0": 1, "dc1": 20}, nil, map[string]float64{"dc0": 0.5, "dc1": -0.5}},                                                                 // half of 2
-		{"1, 20 and one unused", map[string]uint64{"dc0": 1, "dc1": 20}, []string{"dc2"}, map[string]float64{"dc0": 0, "dc1": -0.5, "dc2": 1}},                                 // half of 1
-		{"2, 5 and 100", map[string]uint64{"dc0": 2, "dc1": 5, "dc2": 100}, nil, map[string]float64{"dc0": 0.75, "dc1": -0.25, "dc2": -0.75}},                                  // 1, then half of 1
-		{"3, 20 and 21", map[string]uint64{"dc0": 3, "dc1": 20, "dc2": 21}, nil, map[string]float64{"dc0": 0.55, "dc1": -0.45, "dc2": -0.55}},                                  // 1, then 2*1/20
-		{"cleared and unused", map[string]uint64{"dc0": 0, "dc1": 5, "dc2": 20}, []string{"dc0", "dc1", "dc2"}, map[string]float64{"dc0": 1, "dc1": 0, "dc2": -0.5, "dc3": 1}}, // half of 1
+		{"nothing in use", []uint64{0}, dcs(0), []float64{0}},
+		{"all cleared", []uint64{0, 0}, dcs(0, 1), []float64{0, 0}},
+		{"even", []uint64{2, 2}, dcs(0, 1), []float64{0, 0}},
+		{"even and one unused", []uint64{3, 3, 0}, dcs(0, 1, 2), []float64{0, 0, 1}},
+		{"even and one lost", []uint64{3, 0}, dcs(0), []float64{0}},
+		{"10 and 11", []uint64{10, 11}, dcs(0, 1), []float64{0.1, -0.1}},
+		{"10, 11 and one unused", []uint64{10, 11, 0}, dcs(0, 1, 2), []float64{0, -0.2, 1}},
+		{"3 and 4", []uint64{3, 4}, dcs(0, 1), []float64{1. / 3, -1. / 3}},
+		{"1 and 20", []uint64{1, 20}, dcs(0, 1), []float64{0.5, -0.5}},
+		{"1, 20 and one unused", []uint64{1, 20, 0}, dcs(0, 1, 2), []float64{0, -1, 1}},
+		{"2, 5 and 100", []uint64{2, 5, 100}, dcs(0, 1, 2), []float64{1, 0, -1}},
+		{"3, 20 and 21", []uint64{3, 20, 21}, dcs(0, 1, 2), []float64{0.55, -0.45, -0.55}},
+		{"cleared and unused", []uint64{0, 5, 20, 0}, dcs(0, 1, 2, 3), []float64{1, 0, -1, 1}},
+		// Steps of 1, 1, 1 and 0.2: 0.2 stays, the others share 1.8
+		{"1, 3, 9, 30 and 33", []uint64{1, 3, 9, 30, 33}, dcs(0, 1, 2, 3, 4), []float64{1, 0.4, -0.2, -0.8, -1}},
+		// The same with a range of 1: the others share 0.8
+		{"those and one unused", []uint64{1, 3, 9, 30, 33, 0}, dcs(0, 1, 2, 3, 4, 5), []float64{0, -0.8 / 3, -1.6 / 3, -0.8, -1, 1}},
+		// Those that are not ready change nothing, and dc2 is asked for an allocation that runs there
+		{"30 and 33, others not ready", []uint64{30, 33, 9, 1, 0}, dcs(0, 1), []float64{0.1, -0.1, 0.6}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for datacenter, want := range tc.want {
-				must.InDelta(t, want, evenBoost(tc.counts, datacenter, tc.ready...), 1e-9, must.Sprint(datacenter))
+			counts := make(map[string]uint64)
+			for i, count := range tc.counts {
+				counts[fmt.Sprintf("dc%d", i)] = count
+			}
+			for i, want := range tc.want {
+				datacenter := fmt.Sprintf("dc%d", i)
+				must.InDelta(t, want, evenBoost(counts, datacenter, tc.ready...), 1e-9, must.Sprint(datacenter))
 			}
 		})
 	}
@@ -603,14 +624,14 @@ func TestEvenSpread_FewerIsBetter(t *testing.T) {
 		}
 		values := append(slices.Sorted(maps.Keys(counts)), "unused")
 		for _, a := range values {
-			boost := evenBoost(counts, a)
+			boost := evenBoost(counts, a, values...)
 			must.Between(t, -1, boost, 1, must.Sprintf("seed %d: %v, %s", seed, counts, a))
 			for _, b := range values {
 				switch msg := must.Sprintf("seed %d: %v, %s against %s", seed, counts, a, b); {
 				case counts[a] < counts[b]:
-					must.Greater(t, evenBoost(counts, b), boost, msg)
+					must.Greater(t, evenBoost(counts, b, values...), boost, msg)
 				case counts[a] == counts[b]:
-					must.Eq(t, evenBoost(counts, b), boost, msg)
+					must.Eq(t, evenBoost(counts, b, values...), boost, msg)
 				}
 			}
 		}

@@ -262,63 +262,84 @@ func evenSpreadScoreBoost(pset *propertySet, option *structs.Node, readyValues [
 	if use.evenBoosts == nil {
 		use.evenBoosts = evenBoosts(use.byValue, readyValues)
 	}
-	return use.evenBoosts[use.byValue[nValue]]
+	count := use.byValue[nValue]
+	boost, ok := use.evenBoosts[count]
+	if !ok {
+		// Not a ready node: an allocation that runs there can be updated in place
+		boost = evenBoosts(use.byValue, append(slices.Clip(readyValues), nValue))[count]
+	}
+	return boost
 }
 
-// evenBoosts returns the boost of a value by the number of its allocations. readyValues are the
-// values of the nodes that the job can use.
+// evenBoosts returns the boost of a value by the number of its allocations. values are
+// those that count: the ones of the nodes that the job can use. A value whose nodes are all
+// down or not eligible takes nothing, so it must not change the others.
 //
 // The boost is from -1 to 1, as the other preferences. It is 0 when all values have the same
 // number, and falls with the number. From one number in use to the next larger one it falls by
 //
-//	2 * (larger - smaller) / smaller, at most half of what is left of the range
+//	2 * (larger - smaller) / smaller, at most 1
 //
-// So a few allocations more matter less when each value has many. What a third value has
-// changes the difference between two others only when the numbers are far apart: it can
-// have nodes that are full or down, and would then keep the others uneven.
+// So a few allocations more matter less when each value has many, and one more never matters
+// more than an affinity. The range that the values in use share is 2, half above and half below
+// 0. A value without any allocation has 1. When there is one, those in use share the range from
+// 0 to -1, so that the empty value is ahead by at least 1, the most that bin packing gives.
 //
-// The range that the values in use share is 2, half above and half below 0. A value without
-// any allocation has 1. When a ready node has such a value, those in use share the range from 0
-// to -1, so that the empty value is ahead by at least 1, the most that bin packing gives.
-func evenBoosts(byValue map[string]uint64, readyValues []string) map[uint64]float64 {
-	// Many values, such as the names of the nodes, have few different counts. A count
-	// is 0 when the allocations of the value are stopped in the plan.
-	boosts := map[uint64]float64{0: 0}
-	for _, count := range byValue {
+// When the steps are too large for the range, the widest ones are cut to one common limit. The
+// steps between values with nearly the same number stay as they are. This matters because the
+// nodes of a value can be full, which is not known here: such values fall behind, each with a
+// number of its own, and would otherwise take the range from those that can be made even.
+func evenBoosts(byValue map[string]uint64, values []string) map[uint64]float64 {
+	// Many values, such as the names of the nodes, have few different counts.
+	boosts := make(map[uint64]float64)
+	for _, value := range values {
+		count := byValue[value]
 		if _, ok := boosts[count]; !ok {
 			boosts[count] = 0
 		}
 	}
-	if len(boosts) == 1 {
-		return boosts
-	}
-	counts := slices.Sorted(maps.Keys(boosts))[1:]
-	boosts[0] = 1
-	if len(counts) == 1 {
-		return boosts // even, whether a value is unused or not
-	}
-
-	unused := slices.ContainsFunc(readyValues, func(value string) bool { return byValue[value] == 0 })
+	counts := slices.Sorted(maps.Keys(boosts))
 	left := 2.0
-	if unused {
+	if len(counts) > 0 && counts[0] == 0 {
+		counts = counts[1:]
 		left = 1
 	}
-	fall, last := 0.0, counts[0]
-	for _, count := range counts {
-		step := min(2*float64(count-last)/float64(last), left/2)
-		left -= step
-		fall += step
-		boosts[count] = fall
-		last = count
+	if len(counts) == 0 {
+		return map[uint64]float64{0: 0}
 	}
-	highest := fall / 2
-	if unused {
-		highest = 0
+
+	steps := make([]float64, len(counts)-1)
+	for i := range steps {
+		steps[i] = min(2*float64(counts[i+1]-counts[i])/float64(counts[i]), 1)
 	}
-	for _, count := range counts {
-		boosts[count] = highest - boosts[count]
+	limit := stepLimit(steps, left)
+	fall := 0.0
+	boosts[counts[0]] = 0
+	for i, step := range steps {
+		fall = min(fall+min(step, limit), left) // not above by rounding
+		boosts[counts[i+1]] = -fall
 	}
+	if left == 2 {
+		for _, count := range counts {
+			boosts[count] += fall / 2
+		}
+	}
+	boosts[0] = 1
 	return boosts
+}
+
+// stepLimit returns the limit with which the steps add up to total, or 1 if they are
+// not larger than that without one. No step is larger than 1.
+func stepLimit(steps []float64, total float64) float64 {
+	sorted := slices.Sorted(slices.Values(steps))
+	for i, step := range sorted {
+		share := total / float64(len(sorted)-i)
+		if step > share {
+			return share
+		}
+		total -= step
+	}
+	return 1
 }
 
 // readyValuesReader finds the values that an attribute has on the ready nodes in the
