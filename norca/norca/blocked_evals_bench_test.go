@@ -144,6 +144,7 @@ func BenchmarkBlockedEvals_Restore(b *testing.B) {
 	for name, size := range map[string]struct {
 		changed, ended int  // nodes with a change and with an allocation that ended since
 		unique         bool // each node has a class of its own
+		lowered        bool // each job got a lower priority in place before
 	}{
 		"nothing changed":            {},
 		"one node changed":           {changed: 1},
@@ -153,6 +154,7 @@ func BenchmarkBlockedEvals_Restore(b *testing.B) {
 		"one node changed, unique":   {changed: 1, unique: true},
 		"all nodes changed, unique":  {changed: nodes, unique: true},
 		"all of a node pool changed": {changed: nodes / pools},
+		"lower priorities":           {lowered: true},
 	} {
 		b.Run(name, func(b *testing.B) {
 			store := state.TestStateStore(b)
@@ -185,6 +187,11 @@ func BenchmarkBlockedEvals_Restore(b *testing.B) {
 				elig[pool][node.ComputedClass] = true
 			}
 
+			config := &structs.SchedulerConfiguration{PreemptionConfig: structs.PreemptionConfig{ServiceSchedulerEnabled: size.lowered}}
+			if err := store.SchedulerSetConfig(snapshot-1, config); err != nil {
+				b.Fatal(err)
+			}
+
 			restore, err := store.Restore()
 			if err != nil {
 				b.Fatal(err)
@@ -195,6 +202,14 @@ func BenchmarkBlockedEvals_Restore(b *testing.B) {
 				eval := mock.BlockedEval()
 				eval.JobID, eval.SnapshotIndex, eval.ClassEligibility = job.ID, snapshot, elig[i%pools]
 				eval.FailedTGAllocs = map[string]*structs.AllocMetric{"web": {NodesExhausted: nodes / pools}}
+				if size.lowered {
+					before := job.Copy()
+					before.Priority = 30
+					if err := restore.JobVersionRestore(before); err != nil {
+						b.Fatal(err)
+					}
+					job.Version, job.Priority, job.JobModifyIndex = 1, 20, snapshot-1
+				}
 				err := errors.Join(restore.JobRestore(job), restore.JobVersionRestore(job), restore.EvalRestore(eval))
 				for k := i * allocs / jobs; k < (i+1)*allocs/jobs; k++ {
 					alloc := &structs.Allocation{ID: uuid.Generate(), EvalID: uuid.Generate(), NodeID: ids[k%nodes], Namespace: job.Namespace,
