@@ -301,9 +301,10 @@ func tasksUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
 		return difference("number of tasks", lenA, lenB)
 	}
 
-	// Check ephemeral disk
-	if !a.EphemeralDisk.Equal(b.EphemeralDisk) {
-		return difference("ephemeral disk", a.EphemeralDisk, b.EphemeralDisk)
+	// Check the size of the ephemeral disk. Sticky and migrate are for the allocation
+	// that replaces this one (Norca).
+	if sa, sb := diskSize(a), diskSize(b); sa != sb {
+		return difference("ephemeral disk size", sa, sb)
 	}
 
 	// Check that the network resources haven't changed
@@ -446,6 +447,14 @@ func tasksUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
 	return same
 }
 
+// diskSize returns the size in MB of the ephemeral disk of the group.
+func diskSize(tg *structs.TaskGroup) int {
+	if tg.EphemeralDisk == nil {
+		return 0
+	}
+	return tg.EphemeralDisk.SizeMB
+}
+
 // lifecycleOf returns the lifecycle of the task. An empty one is the same as none (Norca).
 func lifecycleOf(task *structs.Task) structs.TaskLifecycleConfig {
 	if task.Lifecycle == nil {
@@ -465,10 +474,27 @@ func nonNetworkResourcesUpdated(a, b *structs.Resources) comparison {
 		return difference("task memory", a.MemoryMB, b.MemoryMB)
 	case a.MemoryMaxMB != b.MemoryMaxMB:
 		return difference("task memory max", a.MemoryMaxMB, b.MemoryMaxMB)
-	case !a.Devices.Equal(&b.Devices):
+	case !a.Devices.Equal(&b.Devices) && !sameDevices(a.Devices, b.Devices):
 		return difference("task devices", a.Devices, b.Devices)
 	}
 	return same
+}
+
+// sameDevices compares what the tasks need of their devices. The affinities are left out:
+// they only choose among the nodes and devices of the next placement (Norca).
+func sameDevices(a, b structs.ResourceDevices) bool {
+	needs := func(devices structs.ResourceDevices) *structs.ResourceDevices {
+		out := make(structs.ResourceDevices, len(devices))
+		for i, device := range devices {
+			if device != nil {
+				need := *device
+				need.Affinities = nil
+				out[i] = &need
+			}
+		}
+		return &out
+	}
+	return needs(a).Equal(needs(b))
 }
 
 // consulNamespaceUpdated returns true if the Consul namespace in the task group

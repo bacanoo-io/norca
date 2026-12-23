@@ -113,7 +113,10 @@ const restarts = "restarts"
 // to be named here. The longest name counts; one with the reason restarts is an exception
 // from a shorter one.
 var inPlaceFields = map[string]string{
-	".Count":                         "allocations are placed or stopped",
+	".Count":                 "allocations are placed or stopped",
+	".EphemeralDisk.Sticky":  "for the next placement",
+	".EphemeralDisk.Migrate": "for the next placement, whose client reads it from the new allocation",
+	".Tasks[].Resources.Devices[].Affinities": "for the next placement",
 	".Update":                        "read by the scheduler and the deployment watcher",
 	".Migrate":                       "read by the drainer",
 	".Disruption":                    "read by the servers before a stop",
@@ -339,10 +342,9 @@ func TestTasksUpdated_StoredJob(t *testing.T) {
 }
 
 // These fields matter only for the choice of the next node, or for the next allocation that
-// takes over the disk. Nothing changes for running tasks, which restart all the same.
+// takes over the disk. Nothing changes for running tasks.
 func TestTasksUpdated_NoNeedlessRestart(t *testing.T) {
 	ci.Parallel(t)
-	openSR6(t, "SR6-016")
 	for name, change := range map[string]func(*structs.TaskGroup){
 		"ephemeral_disk.sticky":  func(tg *structs.TaskGroup) { tg.EphemeralDisk.Sticky = !tg.EphemeralDisk.Sticky },
 		"ephemeral_disk.migrate": func(tg *structs.TaskGroup) { tg.EphemeralDisk.Migrate = !tg.EphemeralDisk.Migrate },
@@ -354,4 +356,82 @@ func TestTasksUpdated_NoNeedlessRestart(t *testing.T) {
 			t.Errorf("a change of %s restarts the tasks", name)
 		}
 	}
+}
+
+// The new sticky counts for the next placement, although the allocation got it in place:
+// the replacement stays on its node, not on the one that bin packing prefers.
+func TestServiceSched_StickyForNextPlacement(t *testing.T) {
+	ci.Parallel(t)
+	for _, sticky := range []bool{true, false} {
+		c := newSR6Cluster(t, 1)
+		job := sr6Job(structs.JobTypeService, "web")
+		c.register(job)
+		c.evaluate(job, structs.EvalTriggerJobRegister, false)
+		c.report(job, structs.AllocClientStatusRunning)
+		home := c.nodes[0].ID
+		before := c.live(job)[home][0]
+
+		// Another node, fuller than the first one, which bin packing prefers
+		full := sr6Node(t, c.Harness, "dc1", structs.NodePoolDefault, "")
+		other := sr6Job(structs.JobTypeSystem, "other")
+		other.TaskGroups[0].Tasks[0].Resources.CPU = 2000
+		other.Constraints = []*structs.Constraint{{LTarget: "${node.unique.id}", RTarget: full.ID, Operand: "="}}
+		c.register(other)
+		c.evaluate(other, structs.EvalTriggerJobRegister, false)
+
+		next := sr6Change(job, func(j *structs.Job) { j.TaskGroups[0].EphemeralDisk.Sticky = sticky })
+		next.Priority++ // a change for both runs
+		c.register(next)
+		c.evaluate(next, structs.EvalTriggerJobRegister, false)
+		must.Eq(t, before.ID, c.live(job)[home][0].ID)
+
+		last := sr6Change(next, func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Env = map[string]string{"v": "2"} })
+		c.register(last)
+		c.evaluate(last, structs.EvalTriggerJobRegister, false)
+		want := full.ID
+		if sticky {
+			want = home
+		}
+		must.MapLen(t, 1, c.live(job))
+		must.MapContainsKey(t, c.live(job), want, must.Sprintf("sticky %v", sticky))
+	}
+}
+
+// The new affinity of a device counts for the next placement too.
+func TestServiceSched_DeviceAffinityForNextPlacement(t *testing.T) {
+	ci.Parallel(t)
+	c := newSR6Cluster(t, 0)
+	nodes := map[string]*structs.Node{}
+	for _, model := range []string{"small", "large"} {
+		node := mock.NvidiaNode()
+		node.NodeResources.Devices[0].Name = model
+		must.NoError(t, node.ComputeClass())
+		must.NoError(t, c.State.UpsertNode(structs.MsgTypeTestSetup, c.NextIndex(), node))
+		nodes[model] = node
+	}
+	prefer := func(tg *structs.TaskGroup, model string) {
+		tg.Tasks[0].Resources.Devices = structs.ResourceDevices{{Name: "nvidia/gpu", Count: 1, Affinities: structs.Affinities{
+			{LTarget: "${device.model}", RTarget: model, Operand: "=", Weight: 100},
+		}}}
+	}
+	job := sr6Job(structs.JobTypeService, "web")
+	prefer(job.TaskGroups[0], "small")
+	c.register(job)
+	c.evaluate(job, structs.EvalTriggerJobRegister, false)
+	c.report(job, structs.AllocClientStatusRunning)
+	must.MapContainsKey(t, c.live(job), nodes["small"].ID)
+	before := c.live(job)[nodes["small"].ID][0]
+
+	next := sr6Change(job, func(j *structs.Job) { prefer(j.TaskGroups[0], "large") })
+	c.register(next)
+	c.evaluate(next, structs.EvalTriggerJobRegister, false)
+	after := c.live(job)[nodes["small"].ID][0]
+	must.Eq(t, before.ID, after.ID)
+	must.Eq(t, before.AllocatedResources, after.AllocatedResources)
+
+	last := sr6Change(next, func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Env = map[string]string{"v": "2"} })
+	c.register(last)
+	c.evaluate(last, structs.EvalTriggerJobRegister, false)
+	must.MapLen(t, 1, c.live(job))
+	must.MapContainsKey(t, c.live(job), nodes["large"].ID)
 }

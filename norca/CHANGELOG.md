@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A change of `sticky` or `migrate` of the `ephemeral_disk`, or of an `affinity` of a `device`, no longer restarts the tasks of a job. They say where the next allocation is placed and what it takes along, so the running one is updated in place, and its replacement follows the new value.
+
 * client: The new `restart` block, `kill_timeout`, `kill_signal`, `max_files` and `max_file_size` of a job count for the tasks that run, without a restart. The allocations were updated in place and shown with the new version, but their tasks kept the values they had started with: a task that got a `kill_timeout` of 5 minutes was still killed after 5 seconds.
 
 * scheduler: A change of the `lifecycle` of a task or of `leader` places the group again. Before, it was updated in place, and the tasks went on in the old order. When a main task became a `poststop` task, the scheduler also counted the resources of only one of the two for the node, while both ran: other jobs could be placed on resources in use.

@@ -462,7 +462,7 @@ func TestTasksUpdated(t *testing.T) {
 	must.True(t, tasksUpdated(j1, j15, name).modified)
 
 	j16 := mock.Job()
-	j16.TaskGroups[0].EphemeralDisk.Sticky = true
+	j16.TaskGroups[0].EphemeralDisk.SizeMB++
 	must.True(t, tasksUpdated(j1, j16, name).modified)
 
 	// Change group meta
