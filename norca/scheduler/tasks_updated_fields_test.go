@@ -144,6 +144,10 @@ var inPlaceFields = map[string]string{
 	".Services[].Connect.SidecarService.Meta":                                          "registered again, the proxy reads it from Consul",
 	".Services[].Connect.SidecarService.DisableDefaultTCPCheck":                        "registered again",
 	".Services[].Connect.SidecarService.Proxy":                                         "registered again, the proxy reads it from Consul",
+	".Services[].Connect.SidecarService.Proxy removed":                                 restarts, // here with upstreams
+	".Services[].Connect.SidecarService.Proxy.Upstreams removed":                       restarts,
+	".Services[].Connect.SidecarService.Proxy.Upstreams[].DestinationName":             restarts, // in the environment of the tasks
+	".Services[].Connect.SidecarService.Proxy.Upstreams[].LocalBindPort":               restarts, // in the environment of the tasks
 	".Services[].Connect.SidecarTask.Resources.Networks[].DNS":                         "a sidecar task has the network of its group",
 	".Services[].Connect.SidecarTask.Resources.Networks[].ReservedPorts[].HostNetwork": "a sidecar task has the network of its group",
 	".Services[].Connect.SidecarTask.Resources.Networks[].DynamicPorts[].HostNetwork":  "a sidecar task has the network of its group",

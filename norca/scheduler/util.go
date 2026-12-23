@@ -325,6 +325,12 @@ func tasksUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
 		return c
 	}
 
+	// The tasks find the upstreams of the sidecars by variables that they get when they
+	// start (Norca)
+	if ua, ub := upstreamPorts(a), upstreamPorts(b); !maps.Equal(ua, ub) {
+		return difference("connect upstreams", ua, ub)
+	}
+
 	// Check native mTLS enabled or disabled: the certificate hook of the
 	// task runner is set up when the task starts (Norca)
 	if a.UsesMTLS() != b.UsesMTLS() {
@@ -543,6 +549,22 @@ func connectServiceUpdated(servicesA, servicesB []*structs.Service) comparison {
 	return same
 }
 
+// upstreamPorts returns the local ports of the upstreams of the group by name, as the tasks
+// have them in their environment (taskenv.Builder).
+func upstreamPorts(tg *structs.TaskGroup) map[string]int {
+	ports := make(map[string]int)
+	for _, service := range tg.Services {
+		if !service.Connect.HasSidecar() || !service.Connect.SidecarService.HasUpstreams() {
+			continue
+		}
+		for _, upstream := range service.Connect.SidecarService.Proxy.Upstreams {
+			ports[upstream.DestinationName] = upstream.LocalBindPort
+			ports[helper.CleanEnvVar(upstream.DestinationName, '_')] = upstream.LocalBindPort
+		}
+	}
+	return ports
+}
+
 // connectUpdated returns true if the connect block has been updated in a manner
 // that will require a destructive update.
 //
@@ -600,7 +622,8 @@ func connectSidecarServiceUpdated(ssA, ssB *structs.ConsulSidecarService) compar
 
 	// sidecar_service.tags (handled in-place via registration)
 
-	// sidecar_service.proxy (handled in-place via registration + xDS)
+	// sidecar_service.proxy (handled in-place via registration + xDS, except the names
+	// and local ports of the upstreams, see upstreamPorts)
 
 	return same
 }

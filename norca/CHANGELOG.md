@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A new, renamed or removed `upstreams` block of a Consul Connect sidecar, or a new `local_bind_port` in it, places the group again. The tasks find an upstream by variables as `NORCA_UPSTREAM_ADDR_<name>`, which they get when they start. Before, the job was updated in place: the proxy listened on the new port, and the tasks called the old one. Other changes of an upstream need no restart, as before.
+
 * client: A client no longer hangs when it gets an allocation with `stop_after_client_disconnect` at the moment at which it stops another one of that kind. Adding the allocation and the watcher waited for each other for ever, so the client started, changed and stopped nothing until it was restarted. The shutdown of a client does not wait for this watcher either.
 
 * scheduler: A task that becomes the one of a Consul Connect `native` service, or stops to be, is placed again. Before, the job was updated in place, and the running task never got the token and the environment that such a service needs.

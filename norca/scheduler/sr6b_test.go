@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -16,9 +17,7 @@ import (
 // The environment of a running task does not change. So a change that gives the task other
 // variables than it has needs a new allocation.
 func TestTasksUpdated_UpstreamVariables(t *testing.T) {
-	if os.Getenv("NORCA_REVIEW_RED") != "1" {
-		t.Skip("open finding of the review")
-	}
+	ci.Parallel(t)
 	alloc := mock.ConnectAlloc()
 	tg := alloc.Job.TaskGroups[0]
 	tg.Services[0].Connect.SidecarService.Proxy = &structs.ConsulProxy{
@@ -33,6 +32,18 @@ func TestTasksUpdated_UpstreamVariables(t *testing.T) {
 	must.Eq(t, "127.0.0.1:8080", env(alloc))
 	must.Eq(t, "127.0.0.1:9090", env(after))
 	must.True(t, tasksUpdated(alloc.Job, after.Job, tg.Name).modified, must.Sprint("the task keeps the old address, the proxy listens on the new one"))
+
+	// Other values of an upstream are only for the proxy, and so is the order
+	proxy := after.Job.TaskGroups[0].Services[0].Connect.SidecarService.Proxy
+	proxy.Upstreams = []structs.ConsulUpstream{{DestinationName: "db", LocalBindPort: 5432}, {DestinationName: "count-api", LocalBindPort: 8080}}
+	other := after.Job.Copy()
+	upstreams := other.TaskGroups[0].Services[0].Connect.SidecarService.Proxy.Upstreams
+	upstreams[0], upstreams[1] = upstreams[1], upstreams[0]
+	upstreams[0].Datacenter = "dc2"
+	must.False(t, tasksUpdated(after.Job, other, tg.Name).modified)
+
+	// One more upstream is one more variable
+	must.True(t, tasksUpdated(alloc.Job, after.Job, tg.Name).modified)
 }
 
 // Two device blocks of the same name: a change of the first one is seen too.
