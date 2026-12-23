@@ -50,3 +50,41 @@ func TestPlan_MarkNode(t *testing.T) {
 		must.Eq(t, 1, p.NumPreempted(NewNamespacedID("job-b", DefaultNamespace), "web"))
 	}
 }
+
+// What is added to a plan or withdrawn from it does not change its fork, nor the other way.
+func TestPlan_Fork(t *testing.T) {
+	ci.Parallel(t)
+	alloc := func(id string) *Allocation {
+		return &Allocation{ID: id, NodeID: "node", JobID: "job-" + id, Namespace: DefaultNamespace, TaskGroup: "web", Job: &Job{}}
+	}
+	ids := func(allocs []*Allocation) (out []string) {
+		for _, a := range allocs {
+			out = append(out, a.ID)
+		}
+		return out
+	}
+	p := &Plan{Job: &Job{}, NodeUpdate: map[string][]*Allocation{}, NodeAllocation: map[string][]*Allocation{},
+		NodePreemptions: map[string][]*Allocation{}}
+	for _, id := range []string{"a", "b", "c"} { // the slice has room for a fourth
+		p.AppendStoppedAlloc(alloc(id), "gone", "", "")
+	}
+	p.AppendPreemptedAlloc(alloc("d"), "e")
+	p.AppendAlloc(alloc("e"), nil)
+
+	fork := p.Fork()
+	must.Eq(t, p.Job, fork.Job)
+	p.AppendStoppedAlloc(alloc("p"), "gone", "", "")
+	fork.AppendStoppedAlloc(alloc("f"), "gone", "", "")
+	fork.WithdrawStoppedAlloc(alloc("a"), "gone")
+	fork.AppendPreemptedAlloc(alloc("g"), "f")
+	fork.AppendAlloc(alloc("h"), nil)
+
+	must.Eq(t, []string{"a", "b", "c", "p"}, ids(p.NodeUpdate["node"]))
+	must.Eq(t, []string{"b", "c", "f"}, ids(fork.NodeUpdate["node"]))
+	must.Eq(t, []string{"d"}, ids(p.NodePreemptions["node"]))
+	must.Eq(t, []string{"d", "g"}, ids(fork.NodePreemptions["node"]))
+	must.Eq(t, []string{"e"}, ids(p.NodeAllocation["node"]))
+	must.Eq(t, []string{"e", "h"}, ids(fork.NodeAllocation["node"]))
+	must.Eq(t, 0, p.NumPreempted(NewNamespacedID("job-g", DefaultNamespace), "web"))
+	must.Eq(t, 1, fork.NumPreempted(NewNamespacedID("job-d", DefaultNamespace), "web"))
+}

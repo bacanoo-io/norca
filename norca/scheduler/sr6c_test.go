@@ -18,7 +18,6 @@ import (
 func TestSystemSched_NewVersionAgainstOld(t *testing.T) {
 	type scenario struct {
 		name    string
-		finding string
 		setup   func(c *sr6Cluster)
 		first   func(*structs.Job)
 		next    func(*structs.Job)
@@ -62,7 +61,7 @@ func TestSystemSched_NewVersionAgainstOld(t *testing.T) {
 		{name: "full node", nodes: 3, updated: 3, live: 3, first: cpu(3800), next: cpu(3700)},
 		{name: "full quota", nodes: 3, updated: 3, live: 3, setup: quota(1500), first: cpu(500),
 			next: func(j *structs.Job) { j.Meta = map[string]string{"new": "1"} }},
-		{name: "a rule against its own allocations of the zone", finding: "SR6-023", nodes: 3, updated: 1, live: 1,
+		{name: "a rule against its own allocations of the zone", nodes: 3, updated: 1, live: 1,
 			first: func(j *structs.Job) { j.Meta = map[string]string{"app": "web"} },
 			next: func(j *structs.Job) {
 				j.TaskGroups[0].Tasks[0].Resources.CPU = 600
@@ -71,9 +70,6 @@ func TestSystemSched_NewVersionAgainstOld(t *testing.T) {
 	} {
 		for _, parallel := range []int{0, 1} {
 			t.Run(tc.name, func(t *testing.T) {
-				if tc.finding != "" {
-					openSR6(t, tc.finding)
-				}
 				{
 					c := newSR6Cluster(t, 0)
 					for range tc.nodes {

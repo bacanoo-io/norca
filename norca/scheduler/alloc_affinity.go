@@ -60,6 +60,9 @@ type allocAffinityTracker struct {
 	// the one of the state if that has one, and can be shared by trackers.
 	selection selectedAllocsReader
 
+	// samePlan is SelectOptions.SamePlan.
+	samePlan bool
+
 	// versions are the versions of the job that a plan which is still to come
 	// has placements of, for the plan applier. Those of the plan and the job
 	// that is set need not be among them.
@@ -166,7 +169,7 @@ func (t *allocAffinityTracker) SetTaskGroup(tg *structs.TaskGroup) {
 		t.groups[tg.Name] = g
 	}
 	t.current = g
-	if g.err == nil {
+	if g.err == nil && !(ok && t.samePlan) {
 		t.refreshPlan(g)
 	}
 }

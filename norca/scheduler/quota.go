@@ -47,6 +47,7 @@ type QuotaIterator struct {
 	tg        *structs.TaskGroup
 	usesCores bool
 	planDelta structs.QuotaResources
+	samePlan  bool // SelectOptions.SamePlan
 	exhausted []string
 	reported  map[string]struct{}
 }
@@ -120,12 +121,14 @@ func (iter *QuotaIterator) SetTaskGroup(tg *structs.TaskGroup) {
 		return
 	}
 
-	delta, err := structs.QuotaPlanDelta(iter.ctx.Plan(), iter.namespaceInQuota, iter.existingUsage)
-	if err != nil {
-		iter.ctx.Logger().Error("failed to compute quota usage of plan", "quota", iter.quota, "error", err)
-		delta = structs.QuotaResources{}
+	if !iter.samePlan {
+		delta, err := structs.QuotaPlanDelta(iter.ctx.Plan(), iter.namespaceInQuota, iter.existingUsage)
+		if err != nil {
+			iter.ctx.Logger().Error("failed to compute quota usage of plan", "quota", iter.quota, "error", err)
+			delta = structs.QuotaResources{}
+		}
+		iter.planDelta = delta
 	}
-	iter.planDelta = delta
 
 	iter.usesCores = structs.TaskGroupUsesCores(tg)
 	if !iter.usesCores {
