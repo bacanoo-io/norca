@@ -135,7 +135,8 @@ func (s *SystemScheduler) continueUpdate() error {
 	}
 	due := time.Now().Add(s.updateWait)
 	for _, eval := range evals {
-		if eval.TriggeredBy != structs.EvalTriggerRollingUpdate || eval.Status != structs.EvalStatusPending || eval.ID == s.eval.ID {
+		if eval.TriggeredBy != structs.EvalTriggerRollingUpdate || eval.Status != structs.EvalStatusPending || eval.ID == s.eval.ID ||
+			s.eval.AnnotatePlan { // a dry run, which tells when the next round comes
 			continue
 		}
 		// It was made a little later than the allocations of its round

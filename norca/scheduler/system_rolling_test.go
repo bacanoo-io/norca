@@ -294,3 +294,21 @@ func TestSysBatch_RollingUpdateLeavesNodesOut(t *testing.T) {
 		must.SliceEmpty(t, r.waiting(), must.Sprint("the update goes on"))
 	})
 }
+
+// `norca job plan` tells when the next round comes, also while an evaluation waits for it.
+func TestSystemSched_RollingUpdatePlan(t *testing.T) {
+	ci.Parallel(t)
+	c := newSR6Cluster(t, 3)
+	job := sr6Job(structs.JobTypeSystem, "web")
+	job.Update = structs.UpdateStrategy{MaxParallel: 1, Stagger: 30 * time.Second}
+	c.register(job)
+	c.evaluate(job, structs.EvalTriggerJobRegister, false)
+	next := sr6Change(job, func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Env = map[string]string{"version": "2"} })
+	c.register(next)
+	c.evaluate(next, structs.EvalTriggerJobRegister, false)
+	must.Len(t, 1, c.CreateEvals)
+	c.evaluate(next, structs.EvalTriggerJobRegister, true)
+	must.Len(t, 2, c.CreateEvals)
+	must.Eq(t, structs.EvalTriggerRollingUpdate, c.CreateEvals[1].TriggeredBy)
+	must.LessEq(t, 30*time.Second, c.CreateEvals[1].Wait)
+}
