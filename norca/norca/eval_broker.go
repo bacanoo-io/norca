@@ -998,8 +998,8 @@ func (r ReadyEvaluations) Len() int {
 // so that the "min" in the min-heap is the element with the
 // highest priority
 func (r ReadyEvaluations) Less(i, j int) bool {
-	if r[i].JobID != r[j].JobID && r[i].Priority != r[j].Priority {
-		return !(r[i].Priority < r[j].Priority)
+	if r[i].Priority != r[j].Priority {
+		return r[i].Priority > r[j].Priority
 	}
 	return r[i].CreateIndex < r[j].CreateIndex
 }

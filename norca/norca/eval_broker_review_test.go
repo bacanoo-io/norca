@@ -44,7 +44,6 @@ func TestEvalBroker_PriorityAcrossTypes(t *testing.T) {
 // Jobs of two namespaces can have the same ID. The priority counts between them too.
 func TestEvalBroker_PriorityAcrossNamespaces(t *testing.T) {
 	ci.Parallel(t)
-	skipSR7(t, "SR7-006")
 	b := testBroker(t, 0)
 	b.SetEnabled(true)
 	b.Enqueue(brokerEval("dev", "dev", "web", structs.JobTypeService, 10, 1))
@@ -52,6 +51,38 @@ func TestEvalBroker_PriorityAcrossNamespaces(t *testing.T) {
 	eval, _, err := b.Dequeue([]string{structs.JobTypeService}, time.Second)
 	must.NoError(t, err)
 	must.Eq(t, "prod", eval.ID)
+}
+
+// Random jobs of three namespaces and types: each time the one with the highest priority of
+// all goes, and the oldest in its queue among those with the same priority.
+func TestEvalBroker_ReadyOrder(t *testing.T) {
+	ci.Parallel(t)
+	seed := time.Now().UnixNano()
+	t.Logf("seed %d", seed)
+	rng := rand.New(rand.NewSource(seed))
+	types := []string{structs.JobTypeService, structs.JobTypeBatch, structs.JobTypeSystem}
+	for range 200 {
+		b := testBroker(t, 0)
+		b.SetEnabled(true)
+		waiting := map[string]*structs.Evaluation{}
+		for i := range 40 {
+			eval := brokerEval(fmt.Sprint("e", i), fmt.Sprint("ns", i/14), fmt.Sprint("job", i%14), // one of each job
+				types[rng.Intn(3)], 1+rng.Intn(10), uint64(i+1))
+			waiting[eval.ID] = eval
+			b.Enqueue(eval)
+		}
+		for len(waiting) > 0 {
+			got, _, err := b.Dequeue(types, time.Second)
+			must.NoError(t, err)
+			for _, eval := range waiting {
+				must.LessEq(t, got.Priority, eval.Priority)
+				if eval.Priority == got.Priority && eval.Type == got.Type {
+					must.GreaterEq(t, got.CreateIndex, eval.CreateIndex)
+				}
+			}
+			delete(waiting, got.ID)
+		}
+	}
 }
 
 // The delay after a nack is of the broker: the evaluation, which is the object of the
