@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: Preemption for static ports finds the holder of a port also when it has the port as a dynamic one, on one of several addresses, or by the network of a task, and looks at the right host network. Before, a node was refused in these cases, or an allocation was listed twice among the preempted ones.
+
 * scheduler: Preemption first takes allocations that are being stopped already and only wait for their client. Before, a running allocation could be stopped for room that was about to be free.
 
 * scheduler: Preemption for devices stops only as many allocations as the free devices leave open, and counts only devices that the request can use. Before, an allocation could be stopped for nothing, and a node was refused when the chosen one had a broken device or one that a constraint on `${device.ids}` excludes.

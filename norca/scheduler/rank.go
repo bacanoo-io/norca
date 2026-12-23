@@ -418,7 +418,7 @@ OUTER:
 				// Look for preemptible allocations to satisfy the network resource for this task
 				refused := err
 				netPreemptions := preemptor.choose(proposed, func() []*structs.Allocation {
-					return preemptor.PreemptForNetwork(ask, netIdx)
+					return preemptor.PreemptForPorts(ask, netIdx)
 				})
 				if netPreemptions == nil {
 					iter.ctx.Logger().Named("binpack").Debug("preemption not possible ", "network_resource", ask)

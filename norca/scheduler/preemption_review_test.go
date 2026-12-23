@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/shoenig/test/must"
@@ -549,7 +550,6 @@ func TestPreemptForNetwork_Holders(t *testing.T) {
 
 	for _, tc := range []struct {
 		name     string
-		finding  string
 		existing func(alloc func(index uint64) *structs.Allocation) []*structs.Allocation
 		ask      *structs.NetworkResource
 		task     bool // the ask is that of a task
@@ -577,7 +577,7 @@ func TestPreemptForNetwork_Holders(t *testing.T) {
 			ask: &structs.NetworkResource{MBits: 600}, task: true, want: []uint64{101},
 		},
 		{
-			name: "two ports of one allocation", finding: "SR3-009",
+			name: "two ports of one allocation",
 			existing: func(alloc func(uint64) *structs.Allocation) []*structs.Allocation {
 				return []*structs.Allocation{withPorts(alloc(100), false, "default", 80, 443)}
 			},
@@ -585,7 +585,7 @@ func TestPreemptForNetwork_Holders(t *testing.T) {
 		},
 		{
 			// The oldest holder of the number is found, whatever its host network
-			name: "the port on another host network", finding: "SR3-008",
+			name: "the port on another host network",
 			existing: func(alloc func(uint64) *structs.Allocation) []*structs.Allocation {
 				return []*structs.Allocation{withPorts(alloc(100), false, "public", 80), withPorts(alloc(101), false, "default", 80)}
 			},
@@ -593,7 +593,7 @@ func TestPreemptForNetwork_Holders(t *testing.T) {
 		},
 		{
 			// 20000 is in the range of the dynamic ports, and the holder got it from there
-			name: "a dynamic port", finding: "SR3-010",
+			name: "a dynamic port",
 			existing: func(alloc func(uint64) *structs.Allocation) []*structs.Allocation {
 				return []*structs.Allocation{withPorts(alloc(100), true, "default", 20000)}
 			},
@@ -601,7 +601,7 @@ func TestPreemptForNetwork_Holders(t *testing.T) {
 		},
 		{
 			// The networks of groups have no device, and come before eth0
-			name: "the holder has it by its task", finding: "SR3-010",
+			name: "the holder has it by its task",
 			existing: func(alloc func(uint64) *structs.Allocation) []*structs.Allocation {
 				return []*structs.Allocation{onTask(alloc(100), 0, 80), withPorts(alloc(101), false, "default", 81)}
 			},
@@ -618,9 +618,6 @@ func TestPreemptForNetwork_Holders(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.finding != "" {
-				skipSR3(t, tc.finding)
-			}
 			node := portsNode()
 			if tc.task {
 				node.NodeResources.Networks = node.NodeResources.Networks[:1] // eth0 only, with 1000 MBits
@@ -640,7 +637,11 @@ func TestPreemptForNetwork_Holders(t *testing.T) {
 			must.Error(t, assign(index), must.Sprint("the node has room"))
 
 			p, _ := newPreemptor(t, node, existing...)
-			victims := p.PreemptForNetwork(tc.ask, index)
+			preempt := p.PreemptForPorts
+			if tc.task {
+				preempt = p.PreemptForNetwork
+			}
+			victims := preempt(tc.ask, index)
 			must.Eq(t, tc.want, createIndexes(victims))
 			without := structs.NewNetworkIndex()
 			must.NoError(t, without.SetNode(node))
@@ -650,13 +651,139 @@ func TestPreemptForNetwork_Holders(t *testing.T) {
 	}
 }
 
+// TestPreemptForPorts_TwoAddresses: a host network with two addresses needs the port on
+// one of them, so the holder of the lower priority goes.
+func TestPreemptForPorts_TwoAddresses(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name          string
+		first, second int // the priorities of the holders
+		want          []uint64
+	}{
+		{name: "the second is lower", first: 50, second: 20, want: []uint64{101}},
+		{name: "the first is lower", first: 20, second: 50, want: []uint64{100}},
+		{name: "the first stays", first: 85, second: 20, want: []uint64{101}},
+		{name: "both stay", first: 85, second: 85, want: []uint64{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := portsNode()
+			node.NodeResources.NodeNetworks[1].Addresses[0].Alias = "default" // 10.0.0.1
+			existing := []*structs.Allocation{
+				withPorts(numbered(node, 100, tc.first, 100, 64, 0), false, "default", 80),
+				withPorts(numbered(node, 101, tc.second, 100, 64, 0), false, "public", 80),
+			}
+			index := structs.NewNetworkIndex()
+			must.NoError(t, index.SetNode(node))
+			index.AddAllocs(existing)
+			p, _ := newPreemptor(t, node, existing...)
+			must.Eq(t, tc.want, createIndexes(p.PreemptForPorts(&structs.NetworkResource{
+				ReservedPorts: []structs.Port{{Label: "http", Value: 80, HostNetwork: "default"}}}, index)))
+		})
+	}
+}
+
+// TestPreemptForNetwork_Random: on random nodes the ask fits without the victims, not
+// without any one of them, and there are none only when it does not fit without all that
+// may go.
+func TestPreemptForNetwork_Random(t *testing.T) {
+	ci.Parallel(t)
+
+	preempted, several, refused := 0, 0, 0
+	for seed := range uint64(1000) {
+		rng := rand.New(rand.NewPCG(seed, 5))
+		task := seed%2 == 0
+		node := portsNode()
+		if rng.IntN(2) == 0 {
+			node.NodeResources.NodeNetworks[1].Addresses[0].Alias = "default"
+		}
+		priorities := []int{10, 20, 50, 80, 85, 90}
+		index := structs.NewNetworkIndex()
+		must.NoError(t, index.SetNode(node))
+		var existing []*structs.Allocation
+		for i := range 8 {
+			alloc := numbered(node, uint64(100+i), priorities[rng.IntN(len(priorities))], 100, 64, 0)
+			var ports []int
+			for _, port := range rng.Perm(5)[:rng.IntN(3)] {
+				ports = append(ports, 20000+port)
+			}
+			if name := []string{"default", "public"}[rng.IntN(2)]; rng.IntN(2) == 0 {
+				withPorts(alloc, rng.IntN(2) == 0, name, ports...)
+			} else {
+				device := node.NodeResources.Networks[rng.IntN(2)]
+				network := &structs.NetworkResource{Device: device.Device, IP: strings.TrimSuffix(device.CIDR, "/32"), MBits: 100 * rng.IntN(6)}
+				for _, port := range ports {
+					network.ReservedPorts = append(network.ReservedPorts, structs.Port{Label: fmt.Sprint(port), Value: port})
+				}
+				alloc.AllocatedResources.Tasks["web"].Networks = structs.Networks{network}
+			}
+			without := index.Copy()
+			if collide, _ := without.AddAllocs([]*structs.Allocation{alloc}); collide {
+				continue // the port is taken
+			}
+			index = without
+			existing = append(existing, alloc)
+		}
+		ask := &structs.NetworkResource{}
+		for _, port := range rng.Perm(5)[:rng.IntN(4)] {
+			ask.ReservedPorts = append(ask.ReservedPorts, structs.Port{Label: fmt.Sprint(port), Value: 20000 + port, HostNetwork: "default"})
+		}
+		if task {
+			ask.MBits = 100 * rng.IntN(10)
+		}
+		fits := func(gone []*structs.Allocation) bool {
+			index := structs.NewNetworkIndex()
+			must.NoError(t, index.SetNode(node))
+			index.AddAllocs(structs.RemoveAllocs(slices.Clone(existing), gone))
+			var err error
+			if task {
+				_, err = index.AssignTaskNetwork(ask.Copy())
+			} else {
+				_, err = index.AssignPorts(ask.Copy())
+			}
+			return err == nil
+		}
+		if fits(nil) {
+			continue
+		}
+
+		p, _ := newPreemptor(t, node, existing...)
+		preempt := p.PreemptForPorts
+		if task {
+			preempt = p.PreemptForNetwork
+		}
+		victims := preempt(ask, index)
+		info := must.Sprintf("seed %d: %v", seed, createIndexes(victims))
+		if len(victims) == 0 {
+			refused++
+			must.False(t, fits(slices.DeleteFunc(slices.Clone(existing), func(a *structs.Allocation) bool {
+				return placingPriority-a.Job.Priority < 10
+			})), info)
+			continue
+		}
+		preempted++
+		if len(victims) > 1 {
+			several++
+		}
+		must.MapLen(t, len(victims), idsOf(victims), info)
+		must.True(t, fits(victims), info)
+		for i, victim := range victims {
+			must.LessEq(t, 80, victim.Job.Priority, info)
+			must.False(t, fits(slices.Delete(slices.Clone(victims), i, i+1)), info)
+		}
+	}
+	// The seeds have to reach all cases
+	must.Greater(t, 50, preempted)
+	must.Greater(t, 20, several)
+	must.Greater(t, 50, refused)
+}
+
 // TestPreemptForNetwork_KeepsTheHolder: the second pass, which drops the victims that are
 // not needed, looks at the bandwidth only. 100 has port 80 and 100 MBits, 101 has 900 MBits.
 // Port 80 and 500 MBits need both: without 100 the port is taken, without 101 only 100
 // MBits are free.
 func TestPreemptForNetwork_KeepsTheHolder(t *testing.T) {
 	ci.Parallel(t)
-	skipSR3(t, "SR3-010")
 
 	node := mock.Node() // 1000 MBits
 	holder, wide := numbered(node, 100, 10, 100, 64, 0), numbered(node, 101, 10, 100, 64, 0)

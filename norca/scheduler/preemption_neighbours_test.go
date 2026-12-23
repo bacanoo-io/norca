@@ -243,26 +243,21 @@ func TestPreemption_KeepsNeighbour_TwoSteps(t *testing.T) {
 func TestPreemptor_PortsOfHostNetworks(t *testing.T) {
 	ci.Parallel(t)
 
-	node := mock.Node()
+	node := portsNode()
 	cases := []struct {
 		name    string
 		network string // of port 80 that stays
 		free    bool
 	}{
 		{name: "another host network", network: "public", free: true},
-		{name: "the same host network", network: "private"},
+		{name: "the same host network", network: "default"},
 	}
 	for _, own := range []bool{true, false} {
 		for _, tc := range cases {
 			t.Run(fmt.Sprintf("%s, own allocation: %t", tc.name, own), func(t *testing.T) {
 				_, ctx := testContext(t)
 				holder := func(job *structs.Job, priority, port int, network string) *structs.Allocation {
-					alloc := runningAlloc(node, job, priority, 100)
-					alloc.AllocatedResources.Shared.Networks = []*structs.NetworkResource{{
-						Mode: "host", Device: "eth0", IP: "192.168.0.100",
-						ReservedPorts: []structs.Port{{Label: "p", Value: port, HostNetwork: network}},
-					}}
-					return alloc
+					return withPorts(runningAlloc(node, job, priority, 100), false, network, port)
 				}
 				placing := mock.Job()
 				other := placing
@@ -270,15 +265,16 @@ func TestPreemptor_PortsOfHostNetworks(t *testing.T) {
 					other = mock.Job()
 				}
 				stays := holder(other, 90, 80, tc.network)
-				goes := holder(mock.Job(), 10, 443, "private")
+				goes := holder(mock.Job(), 10, 443, "default")
 
 				p := NewPreemptor(90, ctx, &structs.NamespacedID{ID: placing.ID, Namespace: placing.Namespace})
 				p.SetNode(node)
 				p.SetCandidates([]*structs.Allocation{stays, goes})
 				index := structs.NewNetworkIndex()
 				must.NoError(t, index.SetNode(node))
-				victims := p.PreemptForNetwork(&structs.NetworkResource{ReservedPorts: []structs.Port{
-					{Label: "a", Value: 80, HostNetwork: "private"}, {Label: "b", Value: 443, HostNetwork: "private"},
+				index.AddAllocs([]*structs.Allocation{stays, goes})
+				victims := p.PreemptForPorts(&structs.NetworkResource{ReservedPorts: []structs.Port{
+					{Label: "a", Value: 80, HostNetwork: "default"}, {Label: "b", Value: 443, HostNetwork: "default"},
 				}}, index)
 				if tc.free {
 					must.Eq(t, []*structs.Allocation{goes}, victims)
