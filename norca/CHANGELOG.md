@@ -226,6 +226,8 @@ BUG FIXES:
 
 * scheduler: A port that is added to `reserved_ports` of a client while an allocation has it no longer stops other work on the node. Before, a change of any other job there that is made in place, such as its `restart` block, stopped the allocation of a `system` job without a replacement, and a `service` job stayed on its earlier version. The same held for two running allocations with one port, one core or one device. New allocations still get none of them.
 
+* autoscaler: A node group is not grown for a task group whose constraints its nodes do not meet, also when another task group of the same job can run on them. The scheduler answers for a whole job whether a class of nodes is eligible, so a group of arm64 nodes grew for the amd64 part of a job.
+
 * autoscaler: The room that `system` jobs take of each node is counted when nodes are added for blocked work. An allocation of 3800 MHz on nodes of 4000 MHz with a system job of 500 MHz got a node each time it could not run on, and work that shares nodes got too few. The event `ScalingNodeAllocationTooLarge` names the room beside the system jobs.
 
 * autoscaler: A node group with a `scale_down` block is no longer lowered when the work of the node that would go has no other place by the checks of the scheduler, such as for a static port, a device, the disk or a constraint. Only the use of CPU and memory was looked at: the node was drained, its work was blocked, and the group was raised for it again, every 20 minutes. This holds for the balance of the pool too. An event `ScalingNodeBlocked` with the direction `down` names the allocation. A lower maximum of a schedule window lowers the group as before.

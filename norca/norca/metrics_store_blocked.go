@@ -80,7 +80,7 @@ func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[
 			if u.Unverifiable == "" {
 				u.Unverifiable = filteredForNewNodes(job, tg, metric)
 			}
-			u.IneligibleGroups = ineligibleNodeGroups(eval, tg, groupNodes)
+			u.IneligibleGroups = ineligibleNodeGroups(eval, job, tg, groupNodes)
 			// Tasks that never run together share the CPU and the memory, as
 			// for the scheduler, but each has its own reserved cores.
 			size := structs.TaskGroupQuotaResources(tg, 0)
@@ -465,14 +465,19 @@ func nodeGroupNodes(snap *state.StateSnapshot) map[string][]*structs.Node {
 // An evaluation that escaped the class tracking (a constraint on something a
 // class does not stand for) knows of no such class. Nor can a node that has
 // too few devices, also if all of them were healthy and free, or that lacks a
-// network of the group; the nodes of a class can differ in that.
-func ineligibleNodeGroups(eval *structs.Evaluation, tg *structs.TaskGroup, groupNodes map[string][]*structs.Node) []string {
+// network of the group; the nodes of a class can differ in that. The class has one
+// answer for all task groups of the job, so the constraints of this one are checked
+// as well.
+func ineligibleNodeGroups(eval *structs.Evaluation, job *structs.Job, tg *structs.TaskGroup, groupNodes map[string][]*structs.Node) []string {
 	var out []string
 	for group, nodes := range groupNodes {
 		ineligible := len(nodes) > 0
 		for _, node := range nodes {
 			eligible, known := eval.ClassEligibility[node.ComputedClass]
 			if known && !eligible && !eval.EscapedComputedClass {
+				continue
+			}
+			if meets, _ := scheduler.NodeKindMeets(node, job, tg); !meets {
 				continue
 			}
 			if scheduler.NodeKindSuffices(node, tg) {

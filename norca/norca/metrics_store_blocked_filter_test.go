@@ -87,14 +87,45 @@ func TestIneligibleNodeGroups(t *testing.T) {
 		"unknown":    of("v1:3"),
 		"no-classes": nil,
 	}
-	tg := mock.Job().TaskGroups[0]
+	job := mock.Job()
+	tg := job.TaskGroups[0]
+	job.Constraints, tg.Constraints = nil, nil
 	eval := &structs.Evaluation{ClassEligibility: map[string]bool{"v1:1": false, "v1:2": true}}
-	must.Eq(t, []string{"gpu-pool"}, ineligibleNodeGroups(eval, tg, classes))
+	must.Eq(t, []string{"gpu-pool"}, ineligibleNodeGroups(eval, job, tg, classes))
 
 	escaped := eval.Copy()
 	escaped.EscapedComputedClass = true
-	must.SliceEmpty(t, ineligibleNodeGroups(escaped, tg, classes))
-	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, tg, classes))
+	must.SliceEmpty(t, ineligibleNodeGroups(escaped, job, tg, classes))
+	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, classes))
+}
+
+// The class of the arm64 nodes is eligible for the job, because one of its task groups can
+// run there. For the one that needs amd64 the group does not grow. A constraint on the
+// name of a node says nothing about a new one.
+func TestIneligibleNodeGroups_TaskGroup(t *testing.T) {
+	ci.Parallel(t)
+
+	node := func(arch string) []*structs.Node {
+		return []*structs.Node{{Name: arch, ComputedClass: arch, Attributes: map[string]string{"cpu.arch": arch}}}
+	}
+	groups := map[string][]*structs.Node{"amd": node("amd64"), "arm": node("arm64")}
+	eval := &structs.Evaluation{ClassEligibility: map[string]bool{"amd64": true, "arm64": true}}
+	amd64 := &structs.Constraint{LTarget: "${attr.cpu.arch}", RTarget: "amd64", Operand: "="}
+
+	job := mock.Job()
+	job.Constraints = []*structs.Constraint{{LTarget: "${node.unique.name}", RTarget: "arm64", Operand: "="}}
+	tg := job.TaskGroups[0]
+	tg.Constraints = nil
+	must.SliceEmpty(t, ineligibleNodeGroups(eval, job, tg, groups))
+
+	tg.Constraints = []*structs.Constraint{amd64}
+	must.Eq(t, []string{"arm"}, ineligibleNodeGroups(eval, job, tg, groups))
+
+	tg.Constraints, tg.Tasks[0].Constraints = nil, []*structs.Constraint{amd64}
+	must.Eq(t, []string{"arm"}, ineligibleNodeGroups(eval, job, tg, groups))
+
+	tg.Tasks[0].Constraints, job.Constraints = nil, []*structs.Constraint{amd64}
+	must.Eq(t, []string{"arm"}, ineligibleNodeGroups(eval, job, tg, groups))
 }
 
 // A node group whose nodes lack a network of the work does not grow for it, also when
@@ -120,11 +151,12 @@ func TestIneligibleNodeGroups_Networks(t *testing.T) {
 		})},
 	}
 	eval := &structs.Evaluation{ClassEligibility: map[string]bool{plain.ComputedClass: true}}
-	tg := mock.Job().TaskGroups[0]
+	job := mock.Job()
+	tg := job.TaskGroups[0]
 	tg.Networks = structs.Networks{{Mode: "cni/mesh"}}
-	must.Eq(t, []string{"plain", "public"}, ineligibleNodeGroups(eval, tg, groups))
+	must.Eq(t, []string{"plain", "public"}, ineligibleNodeGroups(eval, job, tg, groups))
 	tg.Networks = structs.Networks{{Mode: "host", DynamicPorts: []structs.Port{{Label: "http", HostNetwork: "public"}}}}
-	must.Eq(t, []string{"mesh", "plain"}, ineligibleNodeGroups(eval, tg, groups))
+	must.Eq(t, []string{"mesh", "plain"}, ineligibleNodeGroups(eval, job, tg, groups))
 
 	// Each of them is looked at, although they share a group and a class
 	s, cleanup := TestServer(t, nil)

@@ -395,7 +395,6 @@ func TestFleet_BrokenDriver(t *testing.T) {
 // nodes of arm are ineligible for the first group only, and the evaluation says of a
 // class only whether some group can use it.
 func TestFleet_ClassOfAnotherGroup(t *testing.T) {
-	skipSR9(t, "SR9-011")
 	node := func(arch string) simtest.NodeSpec {
 		n := fleetNode("dc1")
 		n.Attr = map[string]string{"cpu.arch": arch}
