@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/lib/fifo"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/shoenig/test/must"
@@ -17,9 +18,7 @@ import (
 // A task has closed its stderr and goes on with stdout. The client restarts and calls Start
 // again: the task can go on writing.
 func TestLogmon_StartAgain_OneOutputClosed(t *testing.T) {
-	if os.Getenv("NORCA_REVIEW_RED") != "1" {
-		t.Skip("open finding of the review")
-	}
+	ci.Parallel(t)
 	dir := t.TempDir()
 	cfg := &LogConfig{LogDir: dir, StdoutLogFile: "out", StderrLogFile: "err", MaxFiles: 2, MaxFileSizeMB: 1,
 		StdoutFifo: filepath.Join(dir, "o.fifo"), StderrFifo: filepath.Join(dir, "e.fifo")}
