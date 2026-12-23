@@ -9,6 +9,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -167,6 +168,22 @@ func TestBlockedEvals_ChangedBeforeRestore(t *testing.T) {
 		w.placed(job)
 	}
 
+	withVolume := func(*waitServer) *structs.Job {
+		job := affJob("web")
+		job.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"data": {Name: "data", Type: structs.VolumeTypeCSI, Source: "data",
+			AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}
+		return job
+	}
+	// controller registers a node with the controller of the plugin "csi".
+	controllerID := uuid.Generate()
+	controller := func(w *waitServer, healthy bool) {
+		n := mock.Node()
+		n.ID, n.Meta["role"] = controllerID, "infra"
+		n.CSIControllerPlugins = map[string]*structs.CSIInfo{"csi": {PluginID: "csi", Healthy: healthy,
+			RequiresControllerPlugin: true, ControllerInfo: &structs.CSIControllerInfo{SupportsAttachDetach: true}}}
+		must.NoError(w.t, n.ComputeClass())
+		w.apply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: n})
+	}
 	networkPolicy := func(w *waitServer, enforcement string) {
 		w.apply(structs.NetworkPolicyUpsertRequestType, &structs.NetworkPolicyUpsertRequest{NetworkPolicies: []*structs.NetworkPolicy{{
 			Name: "deny", Namespace: structs.DefaultNamespace, Selector: map[string]string{"app": "web"},
@@ -411,15 +428,25 @@ func TestBlockedEvals_ChangedBeforeRestore(t *testing.T) {
 				w.apply(structs.QuotaSpecDeleteRequestType, &structs.QuotaSpecDeleteRequest{Names: []string{"q"}})
 			},
 		},
-		"registered volume": {
+		"healthy controller of a volume": {
 			waiting: func(w *waitServer) *structs.Job {
-				job := small(w)
-				job.TaskGroups[0].Volumes = map[string]*structs.VolumeRequest{"data": {Name: "data", Type: structs.VolumeTypeCSI, Source: "data",
-					AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}
+				node(w, func(n *structs.Node) {
+					n.Meta["role"] = "web"
+					n.CSINodePlugins["csi"].RequiresControllerPlugin = true
+				})
+				controller(w, false)
+				volume(w, "data")
+				job := withVolume(w)
+				job.Constraints = append(job.Constraints, &structs.Constraint{LTarget: "${meta.role}", RTarget: "web", Operand: "="})
 				return job
 			},
-			other:  func(w *waitServer) { volume(w, "other") },
-			change: func(w *waitServer) { volume(w, "data") },
+			other:  func(w *waitServer) { controller(w, false) },
+			change: func(w *waitServer) { controller(w, true) },
+		},
+		"registered volume": {
+			waiting: withVolume,
+			other:   func(w *waitServer) { volume(w, "other") },
+			change:  func(w *waitServer) { volume(w, "data") },
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

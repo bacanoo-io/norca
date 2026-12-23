@@ -219,7 +219,7 @@ func (m *missedWaits) lastChange(wait blockedWait, after uint64) (uint64, error)
 		if err != nil || vol == nil {
 			return 0, err
 		}
-		return vol.ModifyIndex, nil
+		return m.volumeChanged(vol)
 
 	case blockedWaitVolumes:
 		iter, err := m.state.CSIVolumesByIDPrefix(nil, wait.scope, wait.name+"[")
@@ -230,7 +230,11 @@ func (m *missedWaits) lastChange(wait blockedWait, after uint64) (uint64, error)
 		for raw := iter.Next(); raw != nil; raw = iter.Next() {
 			vol := raw.(*structs.CSIVolume)
 			if source, ok := perAllocSource(vol.ID); ok && source == wait.name {
-				last = max(last, vol.ModifyIndex)
+				index, err := m.volumeChanged(vol)
+				if err != nil {
+					return 0, err
+				}
+				last = max(last, index)
 			}
 		}
 		return last, nil
@@ -280,6 +284,30 @@ func (m *missedWaits) lastChange(wait blockedWait, after uint64) (uint64, error)
 		}
 	}
 	return 0, nil
+}
+
+// volumeChanged returns the index of the last change of the volume, or of when its plugin
+// got a healthy controller again, if it needs one.
+func (m *missedWaits) volumeChanged(vol *structs.CSIVolume) (uint64, error) {
+	plug, err := m.state.CSIPluginByID(nil, vol.PluginID)
+	if err != nil || plug == nil || !plug.ControllerRequired {
+		return vol.ModifyIndex, err
+	}
+	// With one that did not change since, the plugin took work all the time.
+	var back uint64
+	for nodeID, info := range plug.Controllers {
+		if info == nil || !info.Healthy {
+			continue
+		}
+		node, err := m.state.NodeByID(nil, nodeID)
+		if err != nil {
+			return 0, err
+		}
+		if node != nil && (back == 0 || node.ModifyIndex < back) {
+			back = node.ModifyIndex
+		}
+	}
+	return max(vol.ModifyIndex, back), nil
 }
 
 // oversubscriptionEnded returns the index of the last change after which a node pool has

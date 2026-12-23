@@ -219,7 +219,7 @@ func TestBlockedEvals_Events(t *testing.T) {
 			}},
 		{name: "network policy best effort", waiting: restricted,
 			event: func(w *waitServer) { policy(w, structs.NetworkPolicyEnforcementBestEffort) }},
-		{name: "CSI controller healthy on a node that the job excludes", finding: "SR7-002",
+		{name: "CSI controller healthy on a node that the job excludes",
 			waiting: func(w *waitServer) *structs.Job {
 				node(w, func(n *structs.Node) {
 					n.Meta["role"] = "web"

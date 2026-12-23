@@ -529,10 +529,12 @@ func (n *nomadFSM) applyUpsertNode(reqType structs.MessageType, buf []byte, inde
 		opts = append(opts, state.NodeUpsertWithResyncCompleted())
 	}
 
+	controllersBack := n.controllersBack(req.Node)
 	if err := n.state.UpsertNode(reqType, index, req.Node, opts...); err != nil {
 		n.logger.Error("UpsertNode failed", "error", err)
 		return err
 	}
+	n.unblockForControllers(controllersBack, index)
 
 	// Unblock evals for the nodes computed node class if it is in a ready
 	// state.
@@ -1707,6 +1709,51 @@ func (n *nomadFSM) unblockForCSIVolumes(volumes []*structs.CSIVolume, index uint
 	for class := range classes {
 		n.blockedEvals.Unblock(class, index)
 	}
+}
+
+// controllersBack returns the CSI plugins that have no healthy controller, and get one with
+// the node. It has to be called before the node is written.
+func (n *nomadFSM) controllersBack(node *structs.Node) map[string]struct{} {
+	if !n.blockedEvals.Enabled() {
+		return nil
+	}
+	back := make(map[string]struct{})
+	for _, info := range node.CSIControllerPlugins {
+		if info == nil || !info.Healthy {
+			continue
+		}
+		plug, err := n.state.CSIPluginByID(nil, info.PluginID)
+		if err != nil {
+			n.logger.Error("looking up the CSI plugin of a node failed", "plugin_id", info.PluginID, "error", err)
+			continue
+		}
+		if plug == nil || plug.ControllersHealthy == 0 {
+			back[info.PluginID] = struct{}{}
+		}
+	}
+	return back
+}
+
+// unblockForControllers unblocks the evaluations that wait for a volume of one of the
+// plugins, which take work again. The node with the controller can be one that the job
+// does not use, so its class does not wake them.
+func (n *nomadFSM) unblockForControllers(plugins map[string]struct{}, index uint64) {
+	if len(plugins) == 0 {
+		return
+	}
+	iter, err := n.state.CSIVolumes(nil)
+	if err != nil {
+		n.logger.Error("looking up the volumes of CSI plugins failed", "error", err)
+		return
+	}
+	var waits []blockedWait
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		vol := raw.(*structs.CSIVolume)
+		if _, ok := plugins[vol.PluginID]; ok {
+			waits = append(waits, volumeWaits(vol.Namespace, vol.ID)...)
+		}
+	}
+	n.blockedEvals.UnblockWaiting(waits, index)
 }
 
 func (n *nomadFSM) applyCSIVolumeDeregister(buf []byte, index uint64) interface{} {
