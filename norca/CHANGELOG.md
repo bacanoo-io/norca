@@ -786,6 +786,8 @@ BUG FIXES:
 
 * drain: While canaries of a version with a higher `count` wait for their promotion, a node drain, an eviction, `norca alloc move` and the state of the disruption budget go by the group of the version before, with its `count`, because no more allocations than that run. A drain took nothing until the promotion, and without a deadline it waited for ever when none came.
 
+* disruption: The disruption budget also holds for a drain, an eviction or a move that is written while the scheduler works on the first step of a deployment. As long as a version has no deployment yet and one of its evaluations is pending, the budget keeps room for `max_parallel` allocations, as it does in a running deployment. The two together could leave fewer healthy allocations than the budget requires.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

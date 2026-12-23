@@ -255,6 +255,32 @@ func (s *StateStore) runningVersionTxn(txn *txn, ws memdb.WatchSet, job *structs
 	return structs.RunningVersion(job, versions, deployments, allocs), nil
 }
 
+// StartingVersion returns job, a current version, when an evaluation can make the first
+// step of its deployment without having seen what is written now, else nil
+// (structs.Job.StartsDeployment). latest is the latest deployment of the job.
+func (s *StateStore) StartingVersion(ws memdb.WatchSet, job *structs.Job, latest *structs.Deployment) (*structs.Job, error) {
+	return startingVersionTxn(s.db.ReadTxn(), ws, job, latest)
+}
+
+func startingVersionTxn(txn Txn, ws memdb.WatchSet, job *structs.Job, latest *structs.Deployment) (*structs.Job, error) {
+	if !job.AwaitsDeployment(latest) {
+		return nil, nil
+	}
+	iter, err := txn.Get("evals", "job_prefix", job.Namespace, job.ID)
+	if err != nil {
+		return nil, fmt.Errorf("evaluation lookup failed: %w", err)
+	}
+	ws.Add(iter.WatchCh())
+	var evals []*structs.Evaluation
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		evals = append(evals, raw.(*structs.Evaluation))
+	}
+	if !job.StartsDeployment(latest, evals) {
+		return nil, nil
+	}
+	return job, nil
+}
+
 // deploymentsOfJobTxn returns the deployments of every job that had the ID.
 func deploymentsOfJobTxn(txn Txn, ws memdb.WatchSet, namespace, jobID string) ([]*structs.Deployment, error) {
 	iter, err := txn.Get("deployment", "job", namespace, jobID)
@@ -276,7 +302,7 @@ func (s *StateStore) DisruptionStatusByJob(ws memdb.WatchSet, namespace, jobID s
 	txn := s.db.ReadTxn()
 
 	var index uint64
-	for _, table := range []string{"jobs", "allocs", "deployment"} {
+	for _, table := range []string{"jobs", "allocs", "deployment", "evals"} {
 		raw, err := txn.First("index", "id", table)
 		if err != nil {
 			return nil, 0, err
@@ -334,8 +360,13 @@ func (s *StateStore) disruptionStatusTxn(txn *txn, ws memdb.WatchSet, job *struc
 		}
 	}
 
+	starting, err := startingVersionTxn(txn, ws, job, deployment)
+	if err != nil {
+		return nil, err
+	}
+
 	for _, tg := range running.TaskGroups {
-		if status := structs.NewDisruptionStatus(tg, allocs, deployment); status != nil {
+		if status := structs.NewDisruptionStatus(tg, allocs, deployment, starting); status != nil {
 			out[tg.Name] = status
 		}
 	}

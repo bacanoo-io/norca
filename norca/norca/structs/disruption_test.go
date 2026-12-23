@@ -146,7 +146,7 @@ func TestNewDisruptionStatus(t *testing.T) {
 	ci.Parallel(t)
 
 	tg := &TaskGroup{Name: "web", Count: 6, Disruption: &DisruptionBudget{MinHealthy: "4"}}
-	must.Nil(t, NewDisruptionStatus(&TaskGroup{Name: "web", Count: 6}, nil, nil))
+	must.Nil(t, NewDisruptionStatus(&TaskGroup{Name: "web", Count: 6}, nil, nil, nil))
 
 	var allocs []*Allocation
 	for i := 0; i < 5; i++ {
@@ -156,7 +156,7 @@ func TestNewDisruptionStatus(t *testing.T) {
 	// allocs of other groups are ignored
 	allocs = append(allocs, disruptionTestAlloc("other", true))
 
-	s := NewDisruptionStatus(tg, allocs, nil)
+	s := NewDisruptionStatus(tg, allocs, nil, nil)
 	must.Eq(t, &DisruptionStatus{
 		TaskGroup:          "web",
 		MinHealthy:         "4",
@@ -176,7 +176,7 @@ func TestNewDisruptionStatus(t *testing.T) {
 	// unhealthy allocations
 	allocs[0].DeploymentStatus.Healthy = pointer.Of(false)
 	allocs[1].DeploymentStatus.Healthy = pointer.Of(false)
-	s = NewDisruptionStatus(tg, allocs, nil)
+	s = NewDisruptionStatus(tg, allocs, nil, nil)
 	must.Eq(t, 3, s.Healthy)
 	must.Eq(t, 0, s.DisruptionsAllowed)
 	must.SliceEmpty(t, s.Disruptable(allocs[:6]))
@@ -250,9 +250,63 @@ func TestNewDisruptionStatus_DeploymentReserve(t *testing.T) {
 			if c.change != nil {
 				c.change(d, allocs)
 			}
-			s := NewDisruptionStatus(tg, allocs, d)
+			s := NewDisruptionStatus(tg, allocs, d, nil)
 			must.Eq(t, c.reserved, s.DeploymentReserved)
 			must.Eq(t, c.disruption, s.DisruptionsAllowed)
+		})
+	}
+}
+
+// TestNewDisruptionStatus_Starting tests the room for the first step of a deployment that
+// does not exist yet, and when it is kept.
+func TestNewDisruptionStatus_Starting(t *testing.T) {
+	ci.Parallel(t)
+	open := func(e *Evaluation) {}
+	for name, c := range map[string]struct {
+		change   func(job *Job, d *Deployment)
+		eval     func(e *Evaluation)
+		reserved int
+	}{
+		"open evaluation":     {eval: open, reserved: 2},
+		"no evaluation":       {},
+		"complete evaluation": {eval: func(e *Evaluation) { e.Status = EvalStatusComplete }},
+		"blocked evaluation":  {eval: func(e *Evaluation) { e.Status = EvalStatusBlocked }},
+		"of another job":      {eval: func(e *Evaluation) { e.JobID = "web-2" }},
+		"has its deployment":  {eval: open, change: func(_ *Job, d *Deployment) { d.JobVersion = 1 }},
+		"canaries first":      {eval: open, change: func(j *Job, _ *Deployment) { j.TaskGroups[0].Update.Canary = 1 }},
+		"no rolling update":   {eval: open, change: func(j *Job, _ *Deployment) { j.TaskGroups[0].Update = nil }},
+		"group removed":       {eval: open, change: func(j *Job, _ *Deployment) { j.TaskGroups[0].Name = "other" }},
+		"stopped":             {eval: open, change: func(j *Job, _ *Deployment) { j.Stop = true }},
+		"approval gate":       {eval: open, change: func(j *Job, _ *Deployment) { j.Gated = true }},
+		"nothing older":       {eval: open, change: func(j *Job, d *Deployment) { j.Version, d.JobVersion = 0, 9 }},
+		"larger max_parallel": {eval: open, change: func(j *Job, _ *Deployment) { j.TaskGroups[0].Update.MaxParallel = 9 }, reserved: 6},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tg := &TaskGroup{Name: "web", Count: 6, Disruption: &DisruptionBudget{MinHealthy: "3"}, Update: &UpdateStrategy{MaxParallel: 2}}
+			job := &Job{Namespace: "default", ID: "web", Type: JobTypeService, Version: 1, TaskGroups: []*TaskGroup{tg.Copy()}}
+			d := &Deployment{ID: "d", Status: DeploymentStatusSuccessful}
+			var allocs []*Allocation
+			for range 6 {
+				a := disruptionTestAlloc("web", true)
+				a.Job = &Job{Version: 0}
+				allocs = append(allocs, a)
+			}
+			var evals []*Evaluation
+			if c.eval != nil {
+				e := &Evaluation{Namespace: "default", JobID: "web", Status: EvalStatusPending}
+				c.eval(e)
+				evals = append(evals, e)
+			}
+			if c.change != nil {
+				c.change(job, d)
+			}
+			var starting *Job
+			if job.StartsDeployment(d, evals) {
+				starting = job
+			}
+			s := NewDisruptionStatus(tg, allocs, d, starting)
+			must.Eq(t, c.reserved, s.DeploymentReserved)
+			must.Eq(t, max(0, 3-c.reserved), s.DisruptionsAllowed)
 		})
 	}
 }

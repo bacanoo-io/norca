@@ -161,7 +161,7 @@ func (w *drainingJobWatcher) watch() {
 
 	waitIndex := uint64(1)
 	var lastQueryCtx context.Context
-	marked := false // an allocation that is marked still runs
+	again := false // look again after markedCheckInterval, also without a change
 
 	for {
 		timer.Reset(stateReadErrorDelay)
@@ -179,7 +179,7 @@ func (w *drainingJobWatcher) watch() {
 		lastQueryCtx = queryCtx
 
 		w.logger.Trace("getting job allocs at index", "index", waitIndex)
-		jobAllocs, index, err := w.nextJobAllocs(queryCtx, waitIndex, marked)
+		jobAllocs, index, err := w.nextJobAllocs(queryCtx, waitIndex, again)
 
 		if err != nil {
 			if err == context.Canceled {
@@ -217,7 +217,7 @@ func (w *drainingJobWatcher) watch() {
 			continue
 		}
 
-		marked = false
+		again = false
 		currentJobs := w.drainingJobs()
 		var allDrain, allMigrated []*structs.Allocation
 		for jns, allocs := range jobAllocs {
@@ -267,9 +267,10 @@ func (w *drainingJobWatcher) watch() {
 
 			logger.Trace("received result for job", "result", result)
 
+			again = again || result.starting
 			allDrain = append(allDrain, result.drain...)
 			if result.marked != nil {
-				marked = true
+				again = true
 				// A new mark brings an evaluation of the job with it, and so does
 				// the same mark again.
 				if len(result.drain) == 0 && !result.evaluated {
@@ -287,7 +288,7 @@ func (w *drainingJobWatcher) watch() {
 
 		if len(allDrain) != 0 {
 			// The evaluation of a mark that is written now can be lost as well (Norca)
-			marked = true
+			again = true
 
 			// Create the request
 			req := NewDrainRequest(allDrain)
@@ -348,6 +349,11 @@ type jobResult struct {
 	// follows or followed that mark (Norca).
 	marked    *structs.Allocation
 	evaluated bool
+
+	// starting is whether the disruption budget keeps room for the first step of a
+	// deployment. That also ends when the evaluation is complete without one, and
+	// nothing that is watched changes then (Norca).
+	starting bool
 
 	// running are the allocations that handleLeftAllocs found on draining nodes and
 	// whose client still runs them (Norca).
@@ -594,10 +600,11 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 	// A disruption budget further limits which allocations can be drained;
 	// the stricter of the two limits applies.
 	if tg.Disruption != nil && len(drainable)+len(besides) > 0 {
-		status, err := disruptionStatus(snap, tg, allocs)
+		status, starting, err := disruptionStatus(snap, tg, allocs)
 		if err != nil {
 			return err
 		}
+		result.starting = result.starting || starting
 		drainable, besides = status.Disruptable(drainable), status.Disruptable(besides)
 	}
 
@@ -616,21 +623,32 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 }
 
 // disruptionStatus returns the state of the disruption budget of the task group,
-// whose job has the allocations. There is at least one.
-func disruptionStatus(snap *state.StateSnapshot, tg *structs.TaskGroup, allocs []*structs.Allocation) (*structs.DisruptionStatus, error) {
+// whose job has the allocations, and whether it keeps room for the first step of a
+// deployment that an open evaluation can make. There is at least one allocation.
+func disruptionStatus(snap *state.StateSnapshot, tg *structs.TaskGroup, allocs []*structs.Allocation) (*structs.DisruptionStatus, bool, error) {
 	deployment, err := snap.LatestDeploymentByJobID(nil, allocs[0].Namespace, allocs[0].JobID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return structs.NewDisruptionStatus(tg, allocs, deployment), nil
+	var starting *structs.Job
+	job, err := snap.JobByID(nil, allocs[0].Namespace, allocs[0].JobID)
+	if err != nil {
+		return nil, false, err
+	}
+	if job != nil {
+		if starting, err = snap.StartingVersion(nil, job, deployment); err != nil {
+			return nil, false, err
+		}
+	}
+	return structs.NewDisruptionStatus(tg, allocs, deployment, starting), starting != nil, nil
 }
 
 // nextJobAllocs is getJobAllocs, that also returns without a change after
-// markedCheckInterval if marked is set: that the evaluation of a marked allocation is
-// deleted changes nothing that is watched. The interval also bounds how often a new one
-// is created when that is deleted too.
-func (w *drainingJobWatcher) nextJobAllocs(ctx context.Context, minIndex uint64, marked bool) (map[structs.NamespacedID][]*structs.Allocation, uint64, error) {
-	if !marked {
+// markedCheckInterval if again is set: an evaluation that is deleted, or ends without a
+// plan, changes nothing that is watched. The interval also bounds how often a new one of
+// a marked allocation is created when that is deleted too.
+func (w *drainingJobWatcher) nextJobAllocs(ctx context.Context, minIndex uint64, again bool) (map[structs.NamespacedID][]*structs.Allocation, uint64, error) {
+	if !again {
 		return w.getJobAllocs(ctx, minIndex)
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, w.markedCheckInterval)

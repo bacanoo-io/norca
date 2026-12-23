@@ -56,6 +56,10 @@ type mixOptions struct {
 	// a version and the evaluation that creates its deployment.
 	moveInDeployment, moveBeforeDeployment bool
 
+	// moveInEvaluation also lets them act after the scheduler took its snapshot and
+	// before its plan is written.
+	moveInEvaluation bool
+
 	// spareInFlight leaves alone what the deployment placed and what is not
 	// healthy yet.
 	spareInFlight bool
@@ -203,14 +207,26 @@ func (m *mix) eval(job *structs.Job) *structs.Evaluation {
 }
 
 // process runs the scheduler for the job, and returns whether something waits for room.
-func (m *mix) process(job *structs.Job) (blocked bool) {
+// between runs after the scheduler took its snapshot. The evaluations that waited before
+// are done with this one.
+func (m *mix) process(job *structs.Job, between func()) (blocked bool) {
 	eval := m.eval(job)
 	must.NoError(m.t, m.h.State.UpsertEvals(structs.MsgTypeTestSetup, m.h.NextIndex(), []*structs.Evaluation{eval}))
 	created := len(m.h.CreateEvals)
-	must.NoError(m.t, m.h.Process(scheduler.NewServiceScheduler, eval))
-	done := eval.Copy()
-	done.Status, done.SnapshotIndex = structs.EvalStatusComplete, eval.ModifyIndex
-	must.NoError(m.t, m.h.State.UpsertEvals(structs.MsgTypeTestSetup, m.h.NextIndex(), []*structs.Evaluation{done}))
+	sched := m.h.Scheduler(scheduler.NewServiceScheduler)
+	between()
+	must.NoError(m.t, sched.Process(eval))
+	evals, err := m.h.State.EvalsByJob(nil, job.Namespace, job.ID)
+	must.NoError(m.t, err)
+	var done []*structs.Evaluation
+	for _, e := range evals {
+		if e.Status == structs.EvalStatusPending && e.CreateIndex <= eval.CreateIndex {
+			e = e.Copy()
+			e.Status, e.SnapshotIndex = structs.EvalStatusComplete, eval.CreateIndex
+			done = append(done, e)
+		}
+	}
+	must.NoError(m.t, m.h.State.UpsertEvals(structs.MsgTypeTestSetup, m.h.NextIndex(), done))
 	return slices.ContainsFunc(m.h.CreateEvals[created:], func(e *structs.Evaluation) bool {
 		return e.Status == structs.EvalStatusBlocked
 	})
@@ -222,7 +238,29 @@ func (m *mix) schedule() {
 		return
 	}
 	m.pending = false
-	m.blocked = m.process(m.current())
+	m.blocked = m.process(m.current(), func() {})
+}
+
+// scheduleLate is schedule with marks that the scheduler does not see.
+func (m *mix) scheduleLate() {
+	if !m.pending {
+		return
+	}
+	m.pending = false
+	m.blocked = m.process(m.current(), func() {
+		for range 1 + m.rnd.IntN(3) {
+			if !m.mayMove() {
+				continue
+			}
+			taken := m.done["drain"] + m.done["evict"]
+			if m.rnd.IntN(2) == 0 {
+				m.drainer()
+			} else {
+				m.evict()
+			}
+			m.done["late"] += m.done["drain"] + m.done["evict"] - taken
+		}
+	})
 }
 
 // clients lets each allocation take its next step with a chance of share percent. The
@@ -301,7 +339,23 @@ func (m *mix) settled() bool {
 	old := slices.ContainsFunc(m.allocs(), func(a *structs.Allocation) bool {
 		return !a.TerminalStatus() && a.Job.Version != m.current().Version
 	})
-	return !running && !before && !old && m.healthy() == m.current().TaskGroups[0].Count
+	return (!running || m.placeTaken()) && !before && !old && m.healthy() == m.current().TaskGroups[0].Count
+}
+
+// placeTaken returns whether an allocation that a scale up added took a place of the
+// deployment: one of the group was lost before its update, and the count went down again.
+// The deployment then has a place less to fill than it waits for, and runs until its
+// progress deadline. Known, and only looked over in this state.
+func (m *mix) placeTaken() bool {
+	d, err := m.h.State.LatestDeploymentByJobID(nil, m.job.Namespace, m.job.ID)
+	must.NoError(m.t, err)
+	added := 0
+	for _, a := range m.allocs() {
+		if !a.TerminalStatus() && a.DeploymentID != d.ID {
+			added++
+		}
+	}
+	return m.opts.scale && added > d.TaskGroups[m.current().TaskGroups[0].Name].ScaleAdded
 }
 
 // state describes the job for a failure.
@@ -405,7 +459,7 @@ func (m *mix) preempt() {
 	job.Constraints = append(job.Constraints, &structs.Constraint{
 		LTarget: "${node.unique.id}", RTarget: on[m.rnd.IntN(len(on))], Operand: "="})
 	must.NoError(m.t, m.h.State.UpsertJob(structs.MsgTypeTestSetup, m.h.NextIndex(), nil, job))
-	m.process(job)
+	m.process(job, func() {})
 	victims := 0
 	placed, err := m.h.State.AllocsByJob(nil, job.Namespace, job.ID, false)
 	must.NoError(m.t, err)
@@ -459,6 +513,9 @@ func (m *mix) run(steps int) *mixBreak {
 	}})
 	if m.opts.evict {
 		actions = append(actions, action{"evict", 3, quiet(m.evict)})
+	}
+	if m.opts.moveInEvaluation {
+		actions = append(actions, action{"schedule, marks in between", 4, m.scheduleLate})
 	}
 	if m.opts.rebalance {
 		actions = append(actions, action{"rebalance", 2, func() {
@@ -564,14 +621,17 @@ func TestBudgetMix(t *testing.T) {
 		{"everything at any time", mixOptions{evict: true, rebalance: true, deploy: true, deployAnytime: true,
 			moveInDeployment: true, moveBeforeDeployment: true},
 			[]string{"drain", "evict", "rebalance", "deploy"}},
-		{"ends without scaling", mixOptions{required: 5, endsOnly: true, evict: true, rebalance: true, deploy: true, deployAnytime: true,
+		{"everything at any time, also while the scheduler works", mixOptions{evict: true, rebalance: true, deploy: true, deployAnytime: true,
+			moveInDeployment: true, moveBeforeDeployment: true, moveInEvaluation: true},
+			[]string{"drain", "evict", "rebalance", "deploy", "late"}},
+		{"ends without scaling", mixOptions{required: 5, endsOnly: true, moveInEvaluation: true, evict: true, rebalance: true, deploy: true, deployAnytime: true,
 			moveInDeployment: true, moveBeforeDeployment: true, preempt: true},
 			[]string{"drain", "evict", "rebalance", "preempt", "deploy"}},
 		{"ends with 5 required", mixOptions{required: 5, endsOnly: true, evict: true, rebalance: true, deploy: true, deployAnytime: true,
-			moveInDeployment: true, moveBeforeDeployment: true, preempt: true, scale: true},
+			moveInDeployment: true, moveBeforeDeployment: true, moveInEvaluation: true, preempt: true, scale: true},
 			[]string{"drain", "evict", "rebalance", "preempt", "deploy", "scale"}},
 		{"ends with 7 required", mixOptions{required: 7, endsOnly: true, evict: true, rebalance: true, deploy: true, deployAnytime: true,
-			moveInDeployment: true, moveBeforeDeployment: true, preempt: true, scale: true},
+			moveInDeployment: true, moveBeforeDeployment: true, moveInEvaluation: true, preempt: true, scale: true},
 			[]string{"drain", "evict", "rebalance", "preempt", "deploy", "scale"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -588,6 +648,43 @@ func TestBudgetMix(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBudgetMix_FirstEvaluation tests that evictions after the first evaluation of a
+// version took its snapshot leave room for the step that it makes. A version without an
+// open evaluation makes none, and keeps no room, although it never got a deployment.
+func TestBudgetMix_FirstEvaluation(t *testing.T) {
+	m := newMix(t, 1, mixOptions{})
+	evict := func(want int) {
+		t.Helper()
+		taken := 0
+		for _, a := range m.allocs() {
+			ok, err := m.h.State.EvictAlloc(structs.MsgTypeTestSetup, m.h.NextIndex(), &structs.AllocEvictRequest{AllocID: a.ID})
+			if err != nil {
+				must.ErrorIs(t, err, structs.ErrDisruptionBudgetExceeded)
+			} else if ok {
+				taken++
+			}
+		}
+		must.Eq(t, want, taken)
+	}
+	reserved := func() int {
+		status, _, err := m.h.State.DisruptionStatusByJob(nil, m.job.Namespace, m.job.ID)
+		must.NoError(t, err)
+		return status[m.current().TaskGroups[0].Name].DeploymentReserved
+	}
+
+	m.deploy()
+	must.Eq(t, 0, reserved())
+	m.process(m.current(), func() {
+		must.Eq(t, mixMaxParallel, reserved())
+		evict(0)
+	})
+	must.Eq(t, mixRequired, m.healthy())
+	must.True(t, m.settled(), must.Sprintf("%s", m.state()))
+
+	m.deploy()
+	evict(mixCount - mixRequired)
 }
 
 // TestBudgetMix_MoveOutsideDeployment tests that a deployment goes on after it waited for

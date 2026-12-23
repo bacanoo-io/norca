@@ -633,6 +633,34 @@ func TestDrain_LostEvaluationOfOwnMark(t *testing.T) {
 	test.True(t, r.until(func() bool { return r.evals == 2 }), test.Sprint("nothing evaluates the job"))
 }
 
+// TestDrain_FirstEvaluationLost drains a node while the first evaluation of a version is
+// open. The budget keeps room for its step. The evaluation is deleted, so that the
+// version has no deployment: the drain goes on without a change of the job.
+func TestDrain_FirstEvaluationLost(t *testing.T) {
+	ci.Parallel(t)
+	job := reviewJob(3)
+	job.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+	job.TaskGroups[0].Disruption = &structs.DisruptionBudget{MaxUnavailable: "1"}
+	cl := newReviewCluster(t, job)
+	next := cl.current().Copy()
+	next.TaskGroups[0].Tasks[0].Env = map[string]string{"VERSION": "2"}
+	cl.register(next)
+	eval := mock.Eval()
+	eval.Namespace, eval.JobID, eval.Type = job.Namespace, job.ID, job.Type
+	must.NoError(t, cl.h.State.UpsertEvals(structs.MsgTypeTestSetup, cl.h.NextIndex(), []*structs.Evaluation{eval}))
+	must.NoError(t, cl.drainNode(cl.running()[0].NodeID, nil, ""))
+
+	r := startDrainerWith(t, cl.h, nil, func(ctx context.Context, limiter *rate.Limiter, state *state.StateStore, logger hclog.Logger) DrainingJobWatcher {
+		return newDrainingJobWatcher(ctx, limiter, state, logger, 200*time.Millisecond)
+	})
+	time.Sleep(500 * time.Millisecond)
+	r.l.Lock()
+	test.Eq(t, 0, r.evals)
+	must.NoError(t, cl.h.State.DeleteEval(cl.h.NextIndex(), []string{eval.ID}, nil, false))
+	r.l.Unlock()
+	test.True(t, r.until(func() bool { return r.evals > 0 }), test.Sprint("the drain waits for a step that does not come"))
+}
+
 // TestDrain_LostEvaluationAgain deletes each evaluation that the drainer creates for a
 // marked allocation. A new one comes once per interval, not in a loop, and none while
 // one waits or after one was processed.

@@ -6,6 +6,7 @@ package structs
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -35,8 +36,9 @@ var ErrAllocMoveChanged = errors.New("the allocation, its job or the target chan
 // percentage of the group count ("25%"). Percentages are rounded up, as
 // Kubernetes does for PodDisruptionBudgets.
 //
-// The budget does not apply to reducing the group count, to deployments
-// (those are governed by the update block) or to involuntary disruptions.
+// The budget does not apply to reducing the group count or to involuntary
+// disruptions. A deployment is governed by the update block; it keeps to the
+// budget only while a voluntary disruption of the group is under way.
 type DisruptionBudget struct {
 	// MinHealthy is the number of allocations that must remain healthy.
 	MinHealthy string
@@ -196,7 +198,8 @@ type DisruptionStatus struct {
 	Healthy int
 
 	// DeploymentReserved is the number of disruptions held back for the next
-	// step of an active deployment of the job.
+	// step of an active deployment of the job, or for the first one of a
+	// version that is evaluated now.
 	DeploymentReserved int
 
 	// DisruptionsAllowed is the number of healthy allocations that may be
@@ -216,7 +219,12 @@ type DisruptionStatus struct {
 // step: update.max_parallel minus the allocations the deployment already has in
 // flight (placed but without health). So a drain or an eviction does not hold
 // up the deployment, which keeps to the budget only while one is under way.
-func NewDisruptionStatus(tg *TaskGroup, allocs []*Allocation, d *Deployment) *DisruptionStatus {
+//
+// starting is the current version of the job when the scheduler can be at work
+// on the first step of its deployment (StartsDeployment), else nil. That
+// evaluation may not see a disruption that is allowed now, so the room for
+// the first step is kept as well.
+func NewDisruptionStatus(tg *TaskGroup, allocs []*Allocation, d *Deployment, starting *Job) *DisruptionStatus {
 	if tg == nil || tg.Disruption == nil {
 		return nil
 	}
@@ -235,9 +243,55 @@ func NewDisruptionStatus(tg *TaskGroup, allocs []*Allocation, d *Deployment) *Di
 		}
 	}
 
-	s.DeploymentReserved = deploymentDisruptionReserve(tg, allocs, d)
+	if starting != nil {
+		s.DeploymentReserved = firstStepReserve(tg.Name, allocs, starting)
+	} else {
+		s.DeploymentReserved = deploymentDisruptionReserve(tg, allocs, d)
+	}
 	s.DisruptionsAllowed = max(0, s.Healthy-s.RequiredHealthy-s.DeploymentReserved)
 	return s
+}
+
+// StartsDeployment returns whether an evaluation of the job, its current version, can
+// make the first step of a deployment without having seen what is written now: the
+// version has no deployment yet, and the evaluation is not complete. latest is the
+// latest deployment of the job. While the job waits for its approval nothing is stopped.
+//
+// Without an open evaluation there is no such step, however long the version stays
+// without a deployment: the evaluation of a new mark comes with the mark, and sees it.
+func (j *Job) StartsDeployment(latest *Deployment, evals []*Evaluation) bool {
+	return j.AwaitsDeployment(latest) && slices.ContainsFunc(evals, func(e *Evaluation) bool {
+		return e.Namespace == j.Namespace && e.JobID == j.ID && e.Status == EvalStatusPending
+	})
+}
+
+// AwaitsDeployment returns whether the job has disruption budgets and no deployment of
+// its current version. latest is the latest deployment of the job.
+func (j *Job) AwaitsDeployment(latest *Deployment) bool {
+	return j.Type == JobTypeService && !j.Stopped() && !j.Gated && j.UsesDisruptionBudgets() &&
+		(latest == nil || latest.JobCreateIndex != j.CreateIndex || latest.JobVersion != j.Version)
+}
+
+// firstStepReserve returns how many healthy allocations of the group the first step of
+// the deployment of job can stop.
+func firstStepReserve(group string, allocs []*Allocation, job *Job) int {
+	tg := job.LookupTaskGroup(group)
+	if tg == nil || tg.Update.IsEmpty() || tg.Update.Canary > 0 {
+		// No step, or one of canaries only, which stop nothing.
+		return 0
+	}
+	older := 0
+	for _, alloc := range allocs {
+		if alloc.TaskGroup == group && alloc.HealthyForDisruption() && alloc.olderThan(job.CreateIndex, job.Version) {
+			older++
+		}
+	}
+	return min(older, tg.Update.MaxParallel)
+}
+
+// olderThan returns whether the allocation is of a version before the given one.
+func (a *Allocation) olderThan(jobCreateIndex, version uint64) bool {
+	return a.Job != nil && (a.Job.CreateIndex < jobCreateIndex || a.Job.Version < version)
 }
 
 // deploymentDisruptionReserve returns the number of disruptions held back for
@@ -270,8 +324,7 @@ func deploymentDisruptionReserve(tg *TaskGroup, allocs []*Allocation, d *Deploym
 			if !alloc.DeploymentStatus.HasHealth() {
 				inFlight++
 			}
-		case alloc.HealthyForDisruption() && alloc.Job != nil &&
-			(alloc.Job.CreateIndex < d.JobCreateIndex || alloc.Job.Version < d.JobVersion):
+		case alloc.HealthyForDisruption() && alloc.olderThan(d.JobCreateIndex, d.JobVersion):
 			remaining++
 		}
 	}
