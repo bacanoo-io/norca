@@ -523,7 +523,6 @@ func TestFleet_JobsWithOwnNodes(t *testing.T) {
 // demand sorts by the CPU without the cores, so the 4 small ones share a node, and the
 // 4 large ones need 4 more.
 func TestFleet_CoresAreSortedSmall(t *testing.T) {
-	skipSR9(t, "SR9-008")
 	jobs := []simtest.JobSpec{
 		fleetJob("cores", 5, 0, 100, func(j *simtest.JobSpec) { j.Groups[0].Tasks[0].Cores = 3 }),
 		fleetJob("shares", 5, 1000, 100, nil),

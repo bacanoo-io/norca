@@ -68,3 +68,19 @@ func TestPack_DryRunDoesNotHoldTheScaleDown(t *testing.T) {
 	must.NoError(t, h.runner.scaleForDemand(ctx))
 	must.Eq(t, map[string]int64{"workers-b": 4}, scaledTo(objects))
 }
+
+// The share of the resource that an allocation takes the most of decides, also when that
+// is reserved cores or the disk.
+func TestNodeMeasure(t *testing.T) {
+	ci.Parallel(t)
+	n := largestNode([]*demandGroup{
+		{sizeKnown: true, room: NodeSize{CPU: 4000, Memory: 2000, Disk: 10000}, coreMHz: 1000},
+		{sizeKnown: true, room: NodeSize{CPU: 2000, Memory: 8000}},
+		{room: NodeSize{CPU: 90000}},
+	})
+	must.Eq(t, nodeMeasure{NodeSize{CPU: 4000, Memory: 8000, Disk: 10000}, 1000}, n)
+	must.Eq(t, 0.75, n.share(Unplaced{Cores: 3, Memory: 100}))
+	must.Eq(t, 0.5, n.share(Unplaced{CPU: 1000, Memory: 4000}))
+	must.Eq(t, 0.9, n.share(Unplaced{CPU: 1000, Disk: 9000}))
+	must.Eq(t, 0.0, nodeMeasure{}.share(Unplaced{CPU: 1000}))
+}

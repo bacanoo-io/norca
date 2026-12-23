@@ -37,8 +37,9 @@ type packing struct {
 func (d *demandRun) pack(items []*demandItem, blocked map[string]string) {
 	// The largest allocations first, so the packing of a bucket does not
 	// depend on the order the work was found in.
+	largest := largestNode(d.groups)
 	sort.SliceStable(items, func(i, j int) bool {
-		return items[i].CPU+items[i].Memory > items[j].CPU+items[j].Memory
+		return largest.share(items[i].Unplaced) > largest.share(items[j].Unplaced)
 	})
 
 	p := &packing{demandRun: d, blocked: blocked}
@@ -88,6 +89,35 @@ func (p *packing) tell(item *demandItem, id, reason, noHelp string) {
 		p.blocked[id] = reason
 	}
 	p.noHelp(item.Unplaced, noHelp)
+}
+
+// nodeMeasure is a node that has the most of each resource that a new node of any group
+// has. The size of the work is compared by it.
+type nodeMeasure struct {
+	NodeSize
+	coreMHz float64
+}
+
+func largestNode(groups []*demandGroup) nodeMeasure {
+	var n nodeMeasure
+	for _, g := range groups {
+		if g.sizeKnown {
+			n.CPU, n.Memory, n.Disk = max(n.CPU, g.room.CPU), max(n.Memory, g.room.Memory), max(n.Disk, g.room.Disk)
+			n.coreMHz = max(n.coreMHz, g.coreMHz)
+		}
+	}
+	return n
+}
+
+// share returns the largest part that the allocation takes of any resource of the node.
+func (n nodeMeasure) share(u Unplaced) float64 {
+	most := 0.0
+	for _, r := range [][2]float64{{u.CPU + float64(u.Cores)*n.coreMHz, n.CPU}, {u.Memory, n.Memory}, {u.Disk, n.Disk}} {
+		if r[1] > 0 {
+			most = max(most, r[0]/r[1])
+		}
+	}
+	return most
 }
 
 // isOpen reports whether a node can be asked for at all for the work in this look.
