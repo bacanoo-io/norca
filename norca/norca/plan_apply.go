@@ -910,7 +910,13 @@ func evaluateNodePlan(snap *state.StateSnapshot, plan *structs.Plan, nodeID stri
 
 	// Check if these allocations fit
 	fit, reason, _, err := structs.AllocsFit(node, proposed, nil, true)
-	return fit, reason, err
+	if err != nil || !fit {
+		return false, reason, err
+	}
+
+	// (Norca) Volumes are between jobs too
+	fit, reason = scheduler.CheckCSIVolumes(snap, plan, node)
+	return fit, reason, nil
 }
 
 // withoutEnded returns the allocations of a plan for one node without those

@@ -1203,6 +1203,7 @@ func (n *nomadFSM) applyAllocClientUpdate(msgType structs.MessageType, buf []byt
 	// Unblock evals waiting for a required separate rule on an allocation that
 	// ended.
 	n.blockedEvals.UnblockSeparated(ended, index)
+	n.unblockUnclaimedVolumes(ended, index)
 
 	// Unblock evals for the nodes computed node class if the client has
 	// finished running an allocation.
@@ -1212,10 +1213,11 @@ func (n *nomadFSM) applyAllocClientUpdate(msgType structs.MessageType, buf []byt
 }
 
 // unblockEnded unblocks the evaluations that wait for the end of the allocations: for
-// their room, their quota, or by a separate rule. The allocations are as they were before
-// they ended.
+// their room, their quota, a volume that they had not claimed, or by a separate rule. The
+// allocations are as they were before they ended.
 func (n *nomadFSM) unblockEnded(ended []*structs.Allocation, index uint64) error {
 	n.blockedEvals.UnblockSeparated(ended, index)
+	n.unblockUnclaimedVolumes(ended, index)
 	return n.unblockRoomOf(ended, index)
 }
 

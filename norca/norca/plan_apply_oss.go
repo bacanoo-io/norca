@@ -33,5 +33,9 @@ func refreshIndex(snap *state.StateSnapshot) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return maxUint64(nodeIndex, allocIndex, quotaIndex, namespaceIndex), nil
+	volumeIndex, err := snap.Index("csi_volumes")
+	if err != nil {
+		return 0, err
+	}
+	return maxUint64(nodeIndex, allocIndex, quotaIndex, namespaceIndex, volumeIndex), nil
 }

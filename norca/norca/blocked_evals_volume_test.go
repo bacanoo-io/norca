@@ -59,9 +59,14 @@ func TestBlockedEvals_ClaimAndController(t *testing.T) {
 					owner, waiting := withVolume("owner"), withVolume("waiting")
 					w.register(owner)
 					w.placed(owner)
-					claim := structs.CSIVolumeClaimRequest{VolumeID: "data", AllocationID: affLiveAllocs(t, w.s, owner)[0].ID, NodeID: w.node.ID,
+					alloc := affLiveAllocs(t, w.s, owner)[0]
+					claim := structs.CSIVolumeClaimRequest{VolumeID: "data", AllocationID: alloc.ID, NodeID: w.node.ID,
 						Claim: mode, AccessMode: access, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem, WriteRequest: namespace}
 					w.apply(structs.CSIVolumeClaimRequestType, &claim)
+					// Its tasks start after the claim. Before that it would claim the volume again.
+					running := alloc.Copy()
+					running.ClientStatus = structs.AllocClientStatusRunning
+					w.apply(structs.AllocClientUpdateRequestType, &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{running}})
 					controller(false)
 					w.register(waiting)
 					w.blocked()

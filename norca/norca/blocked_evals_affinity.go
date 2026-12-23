@@ -197,16 +197,23 @@ func (n *nomadFSM) unblockSeparateForPlanResults(req *structs.ApplyPlanResultsRe
 	if !n.blockedEvals.Enabled() {
 		return
 	}
-	ended := metaChanged
-	for _, id := range allocsEndedByPlan(req) {
+	stopped := n.allocsByID(allocsEndedByPlan(req))
+	n.unblockUnclaimedVolumes(stopped, index)
+	n.blockedEvals.UnblockSeparated(append(metaChanged, stopped...), index)
+}
+
+// allocsByID returns the allocations that ended, as the state has them now.
+func (n *nomadFSM) allocsByID(ids []string) []*structs.Allocation {
+	allocs := make([]*structs.Allocation, 0, len(ids))
+	for _, id := range ids {
 		alloc, err := n.state.AllocByID(nil, id)
 		if err != nil {
 			n.logger.Error("looking up a stopped allocation failed", "alloc_id", id, "error", err)
 			continue
 		}
 		if alloc != nil {
-			ended = append(ended, alloc)
+			allocs = append(allocs, alloc)
 		}
 	}
-	n.blockedEvals.UnblockSeparated(ended, index)
+	return allocs
 }

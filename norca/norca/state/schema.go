@@ -40,6 +40,7 @@ const (
 	indexName        = "name"
 	indexSigningKey  = "signing_key"
 	indexAuthMethod  = "auth_method"
+	indexCSIVolume   = "csi_volume"
 )
 
 var (
@@ -771,6 +772,15 @@ func allocTableSchema() *memdb.TableSchema {
 				Indexer: &memdb.UUIDFieldIndex{
 					Field: "DeploymentID",
 				},
+			},
+
+			// csi_volume index is used to lookup allocations by the CSI volumes
+			// that they ask for
+			indexCSIVolume: {
+				Name:         indexCSIVolume,
+				AllowMissing: true,
+				Unique:       false,
+				Indexer:      allocCSIVolumeIndexer{},
 			},
 
 			// signing_key index is used to lookup live allocations by signing

@@ -127,6 +127,10 @@ type State interface {
 	// CSIVolumeByID fetch CSI volumes, containing controller jobs
 	CSIVolumeByID(memdb.WatchSet, string, string) (*structs.CSIVolume, error)
 
+	// AllocsByCSIVolume returns the allocations that ask for a CSI volume, with a
+	// claim on it or without (Norca).
+	AllocsByCSIVolume(ws memdb.WatchSet, namespace, volumeID string) ([]*structs.Allocation, error)
+
 	// LatestIndex returns the greatest index value for all indexes.
 	LatestIndex() (uint64, error)
 }

@@ -247,6 +247,10 @@ type CSIVolumeChecker struct {
 	// single-node-multi-writer volume without a claim on it yet, by volume
 	// source (Norca, csi_snmw.go).
 	pinned map[string]string
+
+	// unclaimed are the claims that allocations of other jobs are about to make, by
+	// volume ID (Norca, csi_unclaimed.go).
+	unclaimed map[string][]*structs.CSIVolumeClaim
 }
 
 func NewCSIVolumeChecker(ctx Context) *CSIVolumeChecker {
@@ -284,6 +288,7 @@ func (c *CSIVolumeChecker) SetVolumes(allocName string, volumes map[string]*stru
 	}
 	c.volumes = xs
 	c.pinned = c.singleNodeVolumeNodes(xs)
+	c.unclaimed = nil
 }
 
 func (c *CSIVolumeChecker) Feasible(n *structs.Node) bool {
@@ -320,6 +325,9 @@ func (c *CSIVolumeChecker) isFeasible(n *structs.Node) (bool, string) {
 		}
 		if vol == nil {
 			return false, fmt.Sprintf(FilterConstraintCSIVolumeNotFoundTemplate, req.Source)
+		}
+		if err := c.withUnclaimed(vol); err != nil {
+			return false, FilterConstraintCSIVolumesLookupFailed
 		}
 
 		// Check that this node has a healthy running plugin with the right PluginID

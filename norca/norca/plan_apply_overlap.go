@@ -158,8 +158,8 @@ func (p *planner) evaluate(pool *EvaluatePool, view *planView, pending *pendingP
 	return result, err
 }
 
-// checkedLimits are the tables whose limits a plan as a whole is checked against.
-var checkedLimits = []string{state.TableQuotaSpecs, state.TableNamespaces}
+// checkedLimits are the tables whose limits a plan is checked against, beside its nodes.
+var checkedLimits = []string{state.TableQuotaSpecs, state.TableNamespaces, "csi_volumes"}
 
 // outdated returns whether something that the check of the plan rests on, other than
 // the plan that was in flight, is newer in the view than the given base of the view

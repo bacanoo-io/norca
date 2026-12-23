@@ -119,9 +119,8 @@ func (w *waitServer) setConfig(change func(*structs.SchedulerConfiguration)) {
 	must.NoError(w.t, w.s.RPC("Operator.SchedulerSetConfiguration", req, &structs.SchedulerSetConfigurationResponse{}))
 }
 
-// volumeWaiter registers a job that waits for a volume with one writer, and returns
-// it and the claim that is in its way.
-func (w *waitServer) volumeWaiter() (*structs.Job, structs.CSIVolumeClaimRequest) {
+// volumeJobs registers a volume with one writer, and returns two jobs that write to it.
+func (w *waitServer) volumeJobs() (*structs.Job, *structs.Job) {
 	w.t.Helper()
 	vol := &structs.CSIVolume{ID: "data", Name: "data", Namespace: structs.DefaultNamespace, PluginID: "csi",
 		RequestedCapabilities: []*structs.CSIVolumeCapability{{
@@ -135,13 +134,25 @@ func (w *waitServer) volumeWaiter() (*structs.Job, structs.CSIVolumeClaimRequest
 			AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}
 		return job
 	}
-	owner, waiting := withVolume("owner"), withVolume("waiting")
+	return withVolume("owner"), withVolume("waiting")
+}
+
+// volumeWaiter registers a job that waits for a volume with one writer, and returns
+// it and the claim that is in its way.
+func (w *waitServer) volumeWaiter() (*structs.Job, structs.CSIVolumeClaimRequest) {
+	w.t.Helper()
+	owner, waiting := w.volumeJobs()
 	w.register(owner)
 	w.placed(owner)
-	claim := structs.CSIVolumeClaimRequest{VolumeID: "data", AllocationID: affLiveAllocs(w.t, w.s, owner)[0].ID, NodeID: w.node.ID,
+	alloc := affLiveAllocs(w.t, w.s, owner)[0]
+	claim := structs.CSIVolumeClaimRequest{VolumeID: "data", AllocationID: alloc.ID, NodeID: w.node.ID,
 		Claim: structs.CSIVolumeClaimWrite, AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter,
-		AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem, WriteRequest: structs.WriteRequest{Namespace: vol.Namespace}}
+		AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem, WriteRequest: structs.WriteRequest{Namespace: owner.Namespace}}
 	w.apply(structs.CSIVolumeClaimRequestType, &claim)
+	// Its tasks start after the claim. Before that it would claim the volume again.
+	running := alloc.Copy()
+	running.ClientStatus = structs.AllocClientStatusRunning
+	w.apply(structs.AllocClientUpdateRequestType, &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{running}})
 	w.register(waiting)
 	w.blocked()
 	return waiting, claim

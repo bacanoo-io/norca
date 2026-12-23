@@ -331,12 +331,16 @@ func (m *missedWaits) loweredPriorities() (map[int]uint64, error) {
 	return lowered, nil
 }
 
-// volumeChanged returns the index of the last change of the volume, or of when its plugin
-// got a healthy controller again, if it needs one.
+// volumeChanged returns the index of the last change of the volume or of who is about to
+// claim it, or of when its plugin got a healthy controller again, if it needs one.
 func (m *missedWaits) volumeChanged(vol *structs.CSIVolume) (uint64, error) {
+	last, err := volumeLastChange(m.state, vol)
+	if err != nil {
+		return 0, err
+	}
 	plug, err := m.state.CSIPluginByID(nil, vol.PluginID)
 	if err != nil || plug == nil || !plug.ControllerRequired {
-		return vol.ModifyIndex, err
+		return last, err
 	}
 	// With one that did not change since, the plugin took work all the time.
 	var back uint64
@@ -352,7 +356,7 @@ func (m *missedWaits) volumeChanged(vol *structs.CSIVolume) (uint64, error) {
 			back = node.ModifyIndex
 		}
 	}
-	return max(vol.ModifyIndex, back), nil
+	return max(last, back), nil
 }
 
 // oversubscriptionEnded returns the index of the last change after which a node pool has

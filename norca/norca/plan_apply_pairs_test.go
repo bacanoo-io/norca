@@ -184,11 +184,7 @@ func TestPlanApply_TwoPlansOfOneSnapshot(t *testing.T) {
 	writer, multi := structs.CSIVolumeAccessModeMultiNodeSingleWriter, structs.CSIVolumeAccessModeSingleNodeMultiWriter
 
 	cases := []struct {
-		name    string
-		finding string // open finding: the applier does not repeat the check
-		// blind: the scheduler does not see the first allocation either until its
-		// client has claimed the volume
-		blind bool
+		name  string
 		setup func(*pairWorld)
 		a, b  func(*structs.Job)
 	}{
@@ -220,17 +216,17 @@ func TestPlanApply_TwoPlansOfOneSnapshot(t *testing.T) {
 					Selector: map[string]string{"app": "x"}, Scope: "${node.unique.id}", Required: true}}
 			}},
 		// One writer for all nodes
-		{name: "CSI writer", finding: "SR7-105", blind: true,
+		{name: "CSI writer",
 			setup: func(w *pairWorld) { w.volume("vol", writer) },
 			a:     func(j *structs.Job) { j.TaskGroups[0].Volumes = csiRequest("vol", writer) }},
 		// The plugin of the node takes one volume, and these are two
-		{name: "CSI volumes of a node", finding: "SR7-105", blind: true,
+		{name: "CSI volumes of a node",
 			setup: func(w *pairWorld) { w.volume("vol", multi); w.volume("vol2", multi) },
 			a:     func(j *structs.Job) { j.TaskGroups[0].Volumes = csiRequest("vol", multi) },
 			b:     func(j *structs.Job) { j.TaskGroups[0].Volumes = csiRequest("vol2", multi) }},
 		// All allocations of the volume must be on one node: the second job may not
 		// run on the first node, for its rack, and takes the second
-		{name: "CSI volume of one node", finding: "SR7-105", blind: true,
+		{name: "CSI volume of one node",
 			setup: func(w *pairWorld) {
 				w.volume("vol", multi)
 				n := w.addNode("n2").Copy()
@@ -250,9 +246,6 @@ func TestPlanApply_TwoPlansOfOneSnapshot(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ci.Parallel(t)
-			if tc.finding != "" {
-				skipSR7b(t, tc.finding)
-			}
 			w := newPairWorld(t)
 			if tc.setup != nil {
 				tc.setup(w)
@@ -267,9 +260,7 @@ func TestPlanApply_TwoPlansOfOneSnapshot(t *testing.T) {
 			must.NotNil(t, planB, must.Sprint("b alone is placed"))
 
 			must.Eq(t, 1, w.apply(planA))
-			if !tc.blind {
-				must.Nil(t, w.plan(w.snapshot(), evalB), must.Sprint("the scheduler does not place b beside a"))
-			}
+			must.Nil(t, w.plan(w.snapshot(), evalB), must.Sprint("the scheduler does not place b beside a"))
 			must.Eq(t, 0, w.apply(planB), must.Sprint("the plan of b was applied beside that of a"))
 		})
 	}
