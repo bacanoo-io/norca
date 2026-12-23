@@ -622,12 +622,7 @@ func (b *EvalBroker) Ack(evalID, token string) error {
 
 	// Update the stats
 	b.stats.TotalUnacked -= 1
-	queue := unack.Eval.Type
-	if b.evals[evalID] > b.deliveryLimit {
-		queue = failedQueue
-	}
-	bySched := b.stats.ByScheduler[queue]
-	bySched.Unacked -= 1
+	b.stats.ByScheduler[b.queueOf(unack.Eval)].Unacked -= 1
 
 	// Cleanup
 	delete(b.unack, evalID)
@@ -704,8 +699,7 @@ func (b *EvalBroker) Nack(evalID, token string) error {
 
 	// Update the stats
 	b.stats.TotalUnacked -= 1
-	bySched := b.stats.ByScheduler[unack.Eval.Type]
-	bySched.Unacked -= 1
+	b.stats.ByScheduler[b.queueOf(unack.Eval)].Unacked -= 1
 
 	// Check if we've hit the delivery limit, and re-enqueue
 	// in the failedQueue
@@ -724,6 +718,15 @@ func (b *EvalBroker) Nack(evalID, token string) error {
 	}
 
 	return nil
+}
+
+// queueOf returns the queue that an outstanding evaluation was taken from. It must be
+// called with the lock held (Norca).
+func (b *EvalBroker) queueOf(eval *structs.Evaluation) string {
+	if b.evals[eval.ID] > b.deliveryLimit {
+		return failedQueue
+	}
+	return eval.Type
 }
 
 // nackReenqueueDelay is used to determine the delay that should be applied on

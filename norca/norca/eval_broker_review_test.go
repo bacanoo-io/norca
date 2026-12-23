@@ -108,7 +108,6 @@ func TestEvalBroker_NackKeepsEvaluation(t *testing.T) {
 // nacked once more, as when the leader cannot write that it failed.
 func TestEvalBroker_StatsOfFailed(t *testing.T) {
 	ci.Parallel(t)
-	skipSR7(t, "SR7-008")
 	b := testBroker(t, 0)
 	b.initialNackDelay, b.subsequentNackDelay = 0, 0
 	b.SetEnabled(true)
