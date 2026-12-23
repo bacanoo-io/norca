@@ -238,6 +238,19 @@ func (a *allocReconciler) runningCount(group *structs.TaskGroup) int {
 	return group.Count
 }
 
+// runningLimit returns how many of the allocations that do not stop may run. That is
+// count, which is without the stops that the gate holds, and at the gate not more than the
+// version that runs has: what a higher count adds waits for the approval.
+func (a *allocReconciler) runningLimit(group *structs.TaskGroup, count, heldStops int) int {
+	if !a.gateHold || a.previousJob() == nil {
+		return count
+	}
+	if previous := a.previousGroup(group.Name); previous != nil {
+		return min(count, previous.Count-heldStops)
+	}
+	return min(count, -heldStops)
+}
+
 // unplaced returns the allocations that wait for a replacement: those that were
 // stopped before, and those of stopping, which this plan stops. While the
 // gate holds, only those that have a place in the version that runs do: the others
@@ -290,5 +303,21 @@ func keepPreviousVersions(places []allocPlaceResult) {
 		if places[i].previousAlloc != nil {
 			places[i].keepPreviousVersion = true
 		}
+	}
+}
+
+// holdAboveCount leaves out the replacements of lost allocations, and those of an earlier
+// evaluation, for which the version that runs has no room: its count has room for so many.
+// They are placed with the version that waits.
+func holdAboveCount(places []allocPlaceResult, room int) {
+	for i := range places {
+		p := &places[i]
+		if !p.lost && !p.unplaced {
+			continue
+		}
+		if room <= 0 {
+			p.lost, p.unplaced = false, false
+		}
+		room--
 	}
 }

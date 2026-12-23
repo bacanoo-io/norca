@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: While a version of a job waits for its approval, no more allocations run than the version that runs has. Before, a lost allocation that had found no room was placed again above that count when the version that waits has a higher one.
+
 * scheduler: After a scale down, an allocation whose client is disconnected no longer keeps the place of one that is lost: the lost one is replaced at once. Before, the group ran one allocation short until `max_client_disconnect` was over. A disconnected allocation that got no replacement because the count was reached, or because the deployment was running, now gets one when the group has a place for it and its reschedule delay is over.
 
 * scheduler: When a `batch` job is scaled down, an allocation that ended with an index above the new count no longer has a place in the group. Before, one that worked was stopped in its place: with 3 to 2 and `web[2]` complete, `web[1]` stopped with its work unfinished. The allocations that the lower count had stopped counted in the same way, so that a later evaluation of the job stopped more, and a lost allocation was not replaced.

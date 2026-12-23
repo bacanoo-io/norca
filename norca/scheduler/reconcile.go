@@ -672,29 +672,29 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 
 	// (Norca) An unknown allocation beyond the count is left until its client is
 	// back, but it is not updated: that would place one more. While the gate holds,
-	// the count is that of the version before, which goes on. What waits for its
+	// the count is that of the version before, which goes on (running). What waits for its
 	// replacement comes before an unknown one: when one with an index above the count
 	// runs in the place of the unknown one, both would keep the place else.
 	present := untainted.union(migrate, rescheduleNow)
 	if isCanarying {
 		present = present.difference(canaries)
 	}
-	waiting := 0
+	waiting, running := 0, a.runningLimit(tg, count, heldStops)
 	if len(a.unknown(present)) > 0 {
 		waiting = a.waiting(tg.Name, all, failedAway, lost.difference(replacedLost, waited)).placesBelow(count, present)
 	}
-	surplus := a.surplusUnknown(count, untainted, migrate, rescheduleNow, canaries, isCanarying, len(held)+waiting)
+	surplus := a.surplusUnknown(running, untainted, migrate, rescheduleNow, canaries, isCanarying, len(held)+waiting)
 	untainted = untainted.difference(surplus)
 	desiredChanges.Ignore += uint64(len(surplus))
 
 	// (Norca) Nor is it replaced: it waits for its client without a place.
-	surplus = a.surplusDisconnected(count, untainted, migrate, rescheduleNow, canaries, isCanarying, waiting)
+	surplus = a.surplusDisconnected(running, untainted, migrate, rescheduleNow, canaries, isCanarying, waiting)
 	rescheduleNow = rescheduleNow.difference(surplus)
 	desiredChanges.Ignore += uint64(len(surplus))
 
 	// (Norca) What failed waits as well when the places of the group are held,
 	// or it would be stopped without a replacement.
-	surplus = a.surplusFailed(count, untainted, migrate, rescheduleNow, canaries, isCanarying, len(held))
+	surplus = a.surplusFailed(running, untainted, migrate, rescheduleNow, canaries, isCanarying, len(held))
 	untainted = untainted.union(surplus)
 	rescheduleNow = rescheduleNow.difference(surplus)
 	nameIndex.hold(held)
@@ -745,6 +745,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	}
 	if a.gateHold {
 		keepPreviousVersions(place)
+		holdAboveCount(place, running-len(untainted)-len(migrate)-len(rescheduleNow))
 	}
 	if !existingDeployment {
 		dstate.DesiredTotal += len(place) + heldPlaces

@@ -207,3 +207,30 @@ func TestReconciler_Review_UnknownRescheduledAfterDeployment(t *testing.T) {
 		})
 	}
 }
+
+// Version 2 has a count of 3 and runs web[0], web[1] and web[3]. web[2] of version 1 was
+// lost before without room. Version 3 waits for its approval with a higher count: the
+// version that runs has its count, so web[2] does not start again.
+func TestReconciler_Gate_HigherCountStartsNothing(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(4, rvUpdate(1, 0))
+	v2 := rvNext(v1, rvCount(3))
+	for _, count := range []int{3, 4, 8} {
+		v3 := rvNext(v2, rvCount(count))
+		gone := rvAlloc(v1, 2, rvStoppedLost(time.Now().Add(-time.Minute)))
+		allocs := []*structs.Allocation{rvAlloc(v2, 0), rvAlloc(v2, 1), gone, rvAlloc(v2, 3)}
+		r := rvCase{job: v3, deployment: rvWaiting(v3), allocs: allocs}.run(t)
+		must.Eq(t, []int{}, rvPlaced(r), must.Sprint(count))
+		must.Eq(t, []int{}, rvStopped(r), must.Sprint(count))
+
+		// Without web[3] the version that runs is one short
+		r = rvCase{job: v3, deployment: rvWaiting(v3), allocs: allocs[:3]}.run(t)
+		must.Eq(t, []int{2}, rvPlaced(r), must.Sprint(count))
+
+		// A lost one is replaced, but not a second one above the count
+		lost := []*structs.Allocation{rvAlloc(v2, 0), rvAlloc(v2, 1), gone, rvAlloc(v2, 3)}
+		r = rvCase{job: v3, deployment: rvWaiting(v3), allocs: lost, nodes: rvNodes(structs.NodeStatusDown, lost[0])}.run(t)
+		must.Eq(t, []int{0}, rvStopped(r), must.Sprint(count))
+		must.Eq(t, []int{0}, rvPlaced(r), must.Sprint(count))
+	}
+}
