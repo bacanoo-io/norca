@@ -491,6 +491,11 @@ func TestBlockedEvals_CoresOverQuotaMeanwhile(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, escaped %v", tc.name, escaped), func(t *testing.T) {
 				blocked, broker := testBlockedEvals(t)
 				tc.change(blocked)
+				// The tracker works off a change in the background, and it must not find
+				// the evaluation: when it takes the next one, it is done with this one.
+				blocked.UnblockQuota("next", 1000)
+				must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return len(blocked.capacityChangeCh) == 0 }),
+					wait.Timeout(5*time.Second), wait.Gap(100*time.Microsecond)))
 				eval := mock.BlockedEval()
 				eval.EscapedComputedClass, eval.SnapshotIndex, eval.QuotaLimitReached = escaped, 999, "q"
 				eval.ClassEligibility = map[string]bool{"v1:1": true}
