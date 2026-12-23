@@ -178,3 +178,25 @@ func TestReconciler_BatchWorkRule(t *testing.T) {
 		}
 	}
 }
+
+// The count of a batch job went down to 4. web[2] had failed and stopped, so web[4] goes on in
+// its place. When web[3] is preempted, it gets the free place, and not web[2], which has no
+// attempt left: the work of web[3] is not done, also when web[4] finishes later.
+func TestReconciler_Review_BatchPlaceOfPreemptedNotOfFailed(t *testing.T) {
+	ci.Parallel(t)
+	job := rvJob(4)
+	job.Type = structs.JobTypeBatch
+	allocs := []*structs.Allocation{
+		rvAlloc(job, 0), rvAlloc(job, 1),
+		rvAlloc(job, 2, rvFailedAt(time.Now().Add(-time.Hour)), func(a *structs.Allocation) {
+			a.DesiredStatus, a.DesiredDescription = structs.AllocDesiredStatusStop, allocNotNeeded
+		}),
+		rvAlloc(job, 3, rvScaledDown, func(a *structs.Allocation) {
+			a.DesiredStatus, a.DesiredDescription = structs.AllocDesiredStatusEvict, ""
+		}),
+		rvAlloc(job, 4),
+	}
+	r := rvCase{job: job, allocs: allocs}.run(t)
+	must.Eq(t, []int{3}, rvPlaced(r))
+	must.Eq(t, []int{}, rvStopped(r))
+}

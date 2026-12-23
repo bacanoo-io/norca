@@ -104,6 +104,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: When an allocation of a batch job is preempted or lost, the free place in the group goes to its index, and not to a lower index that failed and was stopped when the count went down.
+
 * scheduler: An allocation whose client is disconnected and that has its replacement already gets no second one when its node is drained too. And one that was to migrate is marked lost when `max_client_disconnect` is over. Before, it was stopped but stayed unknown.
 
 * server: When a client reports that a batch allocation did its work, and the servers had stopped it, preempted it or taken it for lost, the job is evaluated at once, so that the allocation that was placed for it stops. So it is when an allocation with an index above the count finished and a lower index waits for its place. Before, this waited for the next change of the job.

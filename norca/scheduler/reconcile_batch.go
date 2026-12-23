@@ -37,7 +37,7 @@ func filterByRanSuccessfully(allocs allocSet) allocSet {
 // one of waiting had. Each index is a piece of work of its own, so none below the count
 // stays without its work for one above. The others count, because they went on in the place
 // of a lower index that had failed.
-func (a *allocReconciler) endedAbove(count int, untainted, present allocSet, waiting func() allocSet) allocSet {
+func (a *allocReconciler) endedAbove(count int, untainted, present, waiting allocSet) allocSet {
 	ended := make(allocSet)
 	for id, alloc := range untainted {
 		if int(alloc.Index()) >= count && alloc.TerminalStatus() && alloc.ClientStatus != structs.AllocClientStatusFailed {
@@ -50,7 +50,7 @@ func (a *allocReconciler) endedAbove(count int, untainted, present allocSet, wai
 
 	present = present.difference(ended)
 	present = present.difference(a.unknown(present)).union(present.filterByIndexBelow(count))
-	taken := len(present) + waiting().placesBelow(count, present)
+	taken := len(present) + waiting.placesBelow(count, present)
 	without := make(allocSet)
 	for _, alloc := range ended.nameOrder()[min(len(ended), max(0, count-taken)):] {
 		without[alloc.ID] = alloc
