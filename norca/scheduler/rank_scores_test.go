@@ -752,7 +752,7 @@ func TestTargetSpread_NoRest(t *testing.T) {
 			tg := &structs.TaskGroup{Name: "web", Count: 10, Spreads: []*structs.Spread{
 				targetSpread("${node.datacenter}", 50, map[string]uint8{"dc0": a, "dc1": b, "dc2": 100 - a - b})}}
 			iter.computeSpreadInfo(tg)
-			for _, info := range iter.tgSpreadInfo["web"].byAttribute {
+			for _, info := range iter.tgSpreadInfo["web"].blocks {
 				if rest, ok := info.desiredCounts[implicitTarget]; ok {
 					wrong = append(wrong, fmt.Sprintf("%d %d %d", a, b, 100-a-b))
 					lowest = min(lowest, targetBoost(rest, 1))
@@ -877,19 +877,37 @@ func TestStack_LimitOfTheNextGroup(t *testing.T) {
 	must.Eq(t, 7, ctx.Metrics().NodesEvaluated)
 }
 
-// TestSpread_JobAndGroupOneAttribute: the job spreads evenly with weight 1, the group asks for
-// 80 % in dc0 with weight 100, over the same attribute. The group is what counts, or
-// nearly so: about 8 and 2.
+// TestSpread_JobAndGroupOneAttribute: the job spreads evenly over the datacenters, the group
+// asks for 80 % in dc0. Both count by their weight: with 1 and 100 the group gets about 8
+// and 2, with 100 and 1 it is even.
 func TestSpread_JobAndGroupOneAttribute(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR2-006")
 
-	c := newScoreCluster(t, 1, 60, datacenters(2))
+	for _, tc := range []struct {
+		job, group int8
+		low, high  int // instances in dc0
+	}{{1, 100, 7, 8}, {100, 1, 5, 6}} {
+		c := newScoreCluster(t, 1, 60, datacenters(2))
+		job := scoreJob("web", 10, 100, 100)
+		job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", tc.job)}
+		job.TaskGroups[0].Spreads = []*structs.Spread{
+			targetSpread("${node.datacenter}", tc.group, map[string]uint8{"dc0": 80, "dc1": 20})}
+		got := c.count(c.place(job), nodeDatacenter)
+		must.Between(t, tc.low, got["dc0"], tc.high, must.Sprintf("weights %d and %d: %v", tc.job, tc.group, got))
+	}
+
+	// One instance, in dc0: 0 of the even spread for dc0, and (8-2)/8 of the targets
+	c := newScoreCluster(t, 1, 2, datacenters(2))
 	job := scoreJob("web", 10, 100, 100)
-	job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 1)}
-	job.TaskGroups[0].Spreads = []*structs.Spread{targetSpread("${node.datacenter}", 100, map[string]uint8{"dc0": 80, "dc1": 20})}
-	got := c.count(c.place(job), nodeDatacenter)
-	must.GreaterEq(t, 7, got["dc0"], must.Sprintf("%v", got))
+	job.Spreads = []*structs.Spread{evenSpread("${node.datacenter}", 25)}
+	job.TaskGroups[0].Spreads = []*structs.Spread{
+		targetSpread("${node.datacenter}", 75, map[string]uint8{"dc0": 80, "dc1": 20})}
+	c.running(job, c.nodes[0])
+	stack, _ := c.scoreStack(job)
+	dc0, _ := scores(t, stack, job.TaskGroups[0], c.nodes[0])
+	dc1, _ := scores(t, stack, job.TaskGroups[0], c.nodes[1])
+	must.InDelta(t, 0.75*0.75, dc0["allocation-spread"], 1e-9)
+	must.InDelta(t, 0.25+0.75*0.5, dc1["allocation-spread"], 1e-9) // 1 for the unused value, (2-1)/2
 }
 
 // TestSpread_VersionWithout: a plan can place an earlier version of the job and then the

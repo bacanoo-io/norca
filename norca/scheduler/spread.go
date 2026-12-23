@@ -6,6 +6,7 @@ package scheduler
 
 import (
 	"math"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -51,7 +52,9 @@ type SpreadIterator struct {
 
 // groupSpreads holds the spreads of a task group, those of the job among them.
 type groupSpreads struct {
-	byAttribute map[string]*spreadInfo
+	// blocks has an entry for each spread block, in the order of the property
+	// sets. Two of them can have the same attribute.
+	blocks []*spreadInfo
 
 	// sumWeights is the sum of the weights of all spread blocks
 	sumWeights int
@@ -109,17 +112,7 @@ func (iter *SpreadIterator) SetTaskGroup(tg *structs.TaskGroup) {
 
 	// Build the property set at the taskgroup level
 	if _, ok := iter.groupPropertySets[tg.Name]; !ok {
-		// First add property sets that are at the job level for this task group
-		for _, spread := range iter.jobSpreads {
-			pset := NewPropertySet(iter.ctx, iter.job)
-			pset.SetTargetAttribute(spread.Attribute, tg.Name)
-			pset.SetTargetValues(helper.ConvertSlice(spread.SpreadTarget,
-				func(t *structs.SpreadTarget) string { return t.Value }))
-			iter.groupPropertySets[tg.Name] = append(iter.groupPropertySets[tg.Name], pset)
-		}
-
-		// Include property sets at the task group level
-		for _, spread := range tg.Spreads {
+		for _, spread := range iter.spreadBlocks(tg) {
 			pset := NewPropertySet(iter.ctx, iter.job)
 			pset.SetTargetAttribute(spread.Attribute, tg.Name)
 			pset.SetTargetValues(helper.ConvertSlice(spread.SpreadTarget,
@@ -138,6 +131,12 @@ func (iter *SpreadIterator) SetTaskGroup(tg *structs.TaskGroup) {
 
 }
 
+// spreadBlocks returns the spread blocks that apply to the task group: those of the job,
+// then its own.
+func (iter *SpreadIterator) spreadBlocks(tg *structs.TaskGroup) []*structs.Spread {
+	return slices.Concat(iter.jobSpreads, tg.Spreads)
+}
+
 func (iter *SpreadIterator) hasSpreads() bool {
 	return iter.hasSpread
 }
@@ -153,28 +152,18 @@ func (iter *SpreadIterator) Next() *RankedNode {
 		}
 
 		tgName := iter.tg.Name
-		propertySets := iter.groupPropertySets[tgName]
-		// Iterate over each spread attribute's property set and add a weighted score
+		spreads := iter.tgSpreadInfo[tgName]
+		// Iterate over each spread block's property set and add a weighted score
 		totalSpreadScore := 0.0
-		for _, pset := range propertySets {
+		for i, pset := range iter.groupPropertySets[tgName] {
 			nValue, errorMsg, usedCount := pset.UsedCount(option.Node, tgName)
 
 			// Add one to include placement on this node in the scoring calculation
 			usedCount += 1
 
-			spreads := iter.tgSpreadInfo[tgName]
-			spreadDetails := spreads.byAttribute[pset.targetAttribute]
-			if spreadDetails == nil {
-				iter.ctx.Logger().Named("spread").Error(
-					"error reading spread attribute map for task group",
-					"task_group", tgName,
-					"target", pset.targetAttribute,
-				)
-				continue
-			}
-
-			// Calculate the relative weight of this specific spread attribute.
+			// Calculate the relative weight of this specific spread block.
 			// It accounts for cases where the job has more than one.
+			spreadDetails := spreads.blocks[i]
 			spreadWeight := spreads.share(spreadDetails)
 
 			// Set boost to -1 if there were errors in building this attribute
@@ -236,12 +225,12 @@ func (iter *SpreadIterator) lowestBoost() float64 {
 		return iter.lowestSpreadBoost
 	}
 	lowest := -1.0
-	for _, pset := range iter.groupPropertySets[iter.tg.Name] {
-		spreads := iter.tgSpreadInfo[iter.tg.Name]
-		details := spreads.byAttribute[pset.targetAttribute]
-		if details == nil || pset.errorBuilding != nil {
+	spreads := iter.tgSpreadInfo[iter.tg.Name]
+	for i, pset := range iter.groupPropertySets[iter.tg.Name] {
+		if pset.errorBuilding != nil {
 			continue
 		}
+		details := spreads.blocks[i]
 		used := pset.GetCombinedUseMap()
 		weight := spreads.share(details)
 		for value, desired := range details.desiredCounts {
@@ -303,14 +292,10 @@ func evenCountBoost(count, smallest, largest uint64) float64 {
 // computeSpreadInfo computes and stores percentages and total values
 // from all spreads that apply to a specific task group
 func (iter *SpreadIterator) computeSpreadInfo(tg *structs.TaskGroup) {
-	spreads := &groupSpreads{byAttribute: make(map[string]*spreadInfo, len(tg.Spreads))}
+	spreads := &groupSpreads{}
 	totalCount := tg.Count
 
-	// Always combine any spread blocks defined at the job level here
-	combinedSpreads := make([]*structs.Spread, 0, len(tg.Spreads)+len(iter.jobSpreads))
-	combinedSpreads = append(combinedSpreads, tg.Spreads...)
-	combinedSpreads = append(combinedSpreads, iter.jobSpreads...)
-	for _, spread := range combinedSpreads {
+	for _, spread := range iter.spreadBlocks(tg) {
 		si := &spreadInfo{weight: spread.Weight, desiredCounts: make(map[string]float64)}
 		sumDesiredCounts := 0.0
 		for _, st := range spread.SpreadTarget {
@@ -323,7 +308,7 @@ func (iter *SpreadIterator) computeSpreadInfo(tg *structs.TaskGroup) {
 			remainingCount := float64(totalCount) - sumDesiredCounts
 			si.desiredCounts[implicitTarget] = remainingCount
 		}
-		spreads.byAttribute[spread.Attribute] = si
+		spreads.blocks = append(spreads.blocks, si)
 		spreads.sumWeights += int(spread.Weight)
 	}
 	iter.tgSpreadInfo[tg.Name] = spreads
