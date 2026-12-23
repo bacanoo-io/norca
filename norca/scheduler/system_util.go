@@ -147,24 +147,6 @@ func diffSystemAllocsForNode(
 
 		node, nodeIsTainted := taintedNodes[exist.NodeID]
 
-		// Filter allocs on a node that is now re-connected to reconnecting.
-		if supportsDisconnectedClients &&
-			!nodeIsTainted &&
-			reconnect {
-
-			// Record the new ClientStatus to indicate to future evals that the
-			// alloc has already reconnected.
-			reconnecting := exist.Copy()
-			reconnecting.AppendState(structs.AllocStateFieldClientStatus, exist.ClientStatus)
-			reconnecting.FollowupEvalID = "" // (Norca) Nothing waits for its client
-			result.reconnecting = append(result.reconnecting, allocTuple{
-				Name:      name,
-				TaskGroup: tg,
-				Alloc:     reconnecting,
-			})
-			continue
-		}
-
 		// If we are on a tainted node, we must migrate if we are a service or
 		// if the batch allocation did not finish
 		if nodeIsTainted {
@@ -213,7 +195,7 @@ func diffSystemAllocsForNode(
 		// For an existing allocation, if the nodeID is no longer
 		// eligible, the diff should be ignored
 		if _, ineligible := notReadyNodes[nodeID]; ineligible {
-			goto IGNORE
+			goto KEEP
 		}
 
 		// Existing allocations on nodes that are no longer targeted
@@ -229,6 +211,9 @@ func diffSystemAllocsForNode(
 
 		// If the definition is updated we need to update
 		if job.JobModifyIndex != exist.Job.JobModifyIndex {
+			if reconnect {
+				exist = reconnected(exist)
+			}
 			result.update = append(result.update, allocTuple{
 				Name:      name,
 				TaskGroup: tg,
@@ -237,7 +222,18 @@ func diffSystemAllocsForNode(
 			continue
 		}
 
-		// Everything is up-to-date
+	KEEP:
+		// The allocation stays as it is, in its version. When its client is back
+		// after it was disconnected, that is recorded.
+		if reconnect {
+			result.reconnecting = append(result.reconnecting, allocTuple{
+				Name:      name,
+				TaskGroup: tg,
+				Alloc:     reconnected(exist),
+			})
+			continue
+		}
+
 	IGNORE:
 		result.ignore = append(result.ignore, allocTuple{
 			Name:      name,
@@ -308,6 +304,15 @@ func diffSystemAllocsForNode(
 		}
 	}
 	return result
+}
+
+// reconnected returns a copy of an allocation whose client is back, with the state that
+// tells the next evaluations so.
+func reconnected(alloc *structs.Allocation) *structs.Allocation {
+	back := alloc.CopySkipJob()
+	back.AppendState(structs.AllocStateFieldClientStatus, alloc.ClientStatus)
+	back.FollowupEvalID = "" // (Norca) Nothing waits for its client
+	return back
 }
 
 // diffSystemAllocs is like diffSystemAllocsForNode however, the allocations in the

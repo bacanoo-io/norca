@@ -972,6 +972,8 @@ BUG FIXES:
 
 * scheduler: A new version of a system or sysbatch job with another `name` and the same ID keeps its allocations. Before, all of them were stopped and new ones started at once, whatever `max_parallel` was, and the ended ones of a sysbatch job ran again.
 
+* scheduler: An allocation of a system job whose client is back after `max_client_disconnect` began, on a node that is not eligible, keeps running, also when the job has a new version by then. It was stopped, and nothing replaced it. When the version is the same, a change of the attributes of the node since then does not stop it either.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

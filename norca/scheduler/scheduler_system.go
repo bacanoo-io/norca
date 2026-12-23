@@ -368,13 +368,15 @@ func (s *SystemScheduler) computeJobAllocs() error {
 	}
 
 	// Attempt to do the upgrades in place.
-	// Reconnecting allocations need to be updated to persists alloc state
-	// changes.
-	updates := make([]allocTuple, 0, len(diff.update)+len(diff.reconnecting))
-	updates = append(updates, diff.update...)
-	updates = append(updates, diff.reconnecting...)
-	destructiveUpdates, inplaceUpdates := inplaceUpdate(s.ctx, s.eval, s.job, s.stack, updates)
+	destructiveUpdates, inplaceUpdates := inplaceUpdate(s.ctx, s.eval, s.job, s.stack, diff.update)
 	diff.update = destructiveUpdates
+
+	// Reconnecting allocations need to be updated to persists alloc state
+	// changes. They keep their version, and no check of the node may stop them.
+	for _, e := range diff.reconnecting {
+		s.plan.AppendAlloc(e.Alloc, keptJob(s.job, e.Alloc))
+	}
+	inplaceUpdates = append(inplaceUpdates, diff.reconnecting...)
 
 	if s.eval.AnnotatePlan {
 		s.plan.Annotations = &structs.PlanAnnotations{

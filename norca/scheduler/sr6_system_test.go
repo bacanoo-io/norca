@@ -294,13 +294,10 @@ func TestSystemSched_RenamedJobKeepsRate(t *testing.T) {
 func TestSystemSched_ReconnectOnIneligibleNode(t *testing.T) {
 	ci.Parallel(t)
 	for _, tc := range []struct {
-		name, finding string
-		disconnects   bool
-	}{{"connected", "", false}, {"reconnected", "SR6-005", true}} {
+		name        string
+		disconnects bool
+	}{{"connected", false}, {"reconnected", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.finding != "" {
-				openSR6(t, tc.finding)
-			}
 			c := newSR6Cluster(t, 1)
 			job := sr6Job(structs.JobTypeSystem, "web")
 			job.TaskGroups[0].MaxClientDisconnect = pointer.Of(time.Hour)
@@ -327,6 +324,37 @@ func TestSystemSched_ReconnectOnIneligibleNode(t *testing.T) {
 			must.Eq(t, 0, eval.QueuedAllocations["web"])
 		})
 	}
+}
+
+// An allocation comes back in the version of the job, and its node has another zone since
+// then. That stops no allocation that never was disconnected, and none that is back.
+func TestSystemSched_ReconnectOnChangedNode(t *testing.T) {
+	ci.Parallel(t)
+	c := newSR6Cluster(t, 0)
+	c.nodes = append(c.nodes, sr6Node(t, c.Harness, "dc1", "default", "a"))
+	job := sr6Job(structs.JobTypeSystem, "web")
+	job.TaskGroups[0].MaxClientDisconnect = pointer.Of(time.Hour)
+	job.Constraints = []*structs.Constraint{{LTarget: "${meta.zone}", RTarget: "a", Operand: "="}}
+	c.register(job)
+	c.evaluate(job, structs.EvalTriggerJobRegister, false)
+	c.report(job, structs.AllocClientStatusRunning)
+	id := c.nodes[0].ID
+	must.NoError(t, c.State.UpdateNodeStatus(structs.MsgTypeTestSetup, c.NextIndex(), id, structs.NodeStatusDisconnected, 0, nil))
+	c.evaluate(job, structs.EvalTriggerNodeUpdate, false)
+	node, err := c.State.NodeByID(nil, id)
+	must.NoError(t, err)
+	node = node.Copy()
+	node.Status, node.Meta["zone"] = structs.NodeStatusReady, "b"
+	must.NoError(t, node.ComputeClass())
+	must.NoError(t, c.State.UpsertNode(structs.MsgTypeTestSetup, c.NextIndex(), node))
+	c.report(job, structs.AllocClientStatusRunning)
+
+	c.evaluate(job, structs.EvalTriggerReconnect, false)
+	live := c.live(job)[id]
+	must.Len(t, 1, live)
+	must.False(t, live[0].NeedsToReconnect())
+	plan, _ := c.evaluate(job, structs.EvalTriggerNodeUpdate, false)
+	must.Nil(t, plan)
 }
 
 // A sysbatch job had its run on two nodes, and still runs one more group. One of the nodes

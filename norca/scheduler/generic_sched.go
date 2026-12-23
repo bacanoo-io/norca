@@ -507,7 +507,7 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	// Handle reconnect updates.
 	// Reconnected allocs have a new AllocState entry.
 	for _, update := range allocSet(results.reconnectUpdates).nameOrder() {
-		s.ctx.Plan().AppendAlloc(update, s.keptJob(update))
+		s.ctx.Plan().AppendAlloc(update, keptJob(s.job, update))
 	}
 
 	// Handle the in-place updates
@@ -521,7 +521,7 @@ func (s *GenericScheduler) computeJobAllocs() error {
 
 	// Handle the annotation updates
 	for _, update := range allocSet(results.attributeUpdates).nameOrder() {
-		s.ctx.Plan().AppendAlloc(update, s.keptJob(update))
+		s.ctx.Plan().AppendAlloc(update, keptJob(s.job, update))
 	}
 
 	// Nothing remaining to do if placement is not required
@@ -558,8 +558,8 @@ func (s *GenericScheduler) computeJobAllocs() error {
 // applier attaches the job of the plan to an allocation without one, so one of
 // an older version, which waits for its update or for the approval of the newer
 // version (reconcile_gate.go), has to bring its own.
-func (s *GenericScheduler) keptJob(update *structs.Allocation) *structs.Job {
-	if update.Job.JobModifyIndex != s.job.JobModifyIndex {
+func keptJob(job *structs.Job, update *structs.Allocation) *structs.Job {
+	if update.Job.JobModifyIndex != job.JobModifyIndex {
 		return update.Job
 	}
 	return nil
