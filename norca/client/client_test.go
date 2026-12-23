@@ -2232,6 +2232,7 @@ func TestClient_AllocPrerunErrorDuringRestore(t *testing.T) {
 		// after prerun error during restore
 		structs.TaskSetupFailure,
 		structs.TaskTerminated, // this whole test is to ensure this happens.
+		structs.TaskKilled,     // the client stopped the task, it did not end by itself
 	}
 	var actual []string
 	for _, event := range ts.Events {
