@@ -1056,6 +1056,8 @@ BUG FIXES:
 
 * scheduler: `norca job plan` of a system job counts every node on which the allocation has to wait. Before, one was missing when some nodes had no room and a `separate` or `colocate` rule, or a CSI volume, refused others.
 
+* scheduler: When the quota of the namespace is used up, a node that does not meet the constraints of a system job does not count as queued, and the allocation of the older version on it is stopped. Before, it kept running until the quota had room.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

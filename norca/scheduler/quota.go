@@ -35,6 +35,9 @@ type QuotaIterator struct {
 	ctx    Context
 	source FeasibleIterator
 
+	// eachNode says that the stack has the nodes one by one, for a system job.
+	eachNode bool
+
 	// Set per job
 	quota    string
 	oversub  bool
@@ -181,7 +184,12 @@ func (iter *QuotaIterator) Next() *structs.Node {
 	}
 
 	if len(iter.exhausted) > 0 {
-		// The demand doesn't depend on the node: no node is feasible.
+		// The demand doesn't depend on the node: no node is feasible. A system job has an
+		// answer for each node: one that is not for the group does not wait for the quota,
+		// and loses what it has of an older version.
+		if iter.eachNode && iter.source.Next() == nil {
+			return nil
+		}
 		iter.markExhausted(iter.exhausted)
 		return nil
 	}

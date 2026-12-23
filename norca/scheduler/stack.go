@@ -445,7 +445,9 @@ func NewSystemStack(sysbatch bool, ctx Context) *SystemStack {
 	// Note: the quota iterator must be the last feasibility iterator before
 	// we upgrade to ranking, or our quota usage will include ineligible
 	// nodes!
-	s.quota = NewQuotaIterator(ctx, s.allocAffinityConstraint)
+	quota := NewQuotaIterator(ctx, s.allocAffinityConstraint).(*QuotaIterator)
+	quota.eachNode = true
+	s.quota = quota
 
 	// Upgrade from feasible to rank iterator
 	rankSource := NewFeasibleRankIterator(ctx, s.quota)

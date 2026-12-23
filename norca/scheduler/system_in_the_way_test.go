@@ -78,6 +78,12 @@ func TestSystemSched_OlderInTheWay(t *testing.T) {
 			next: cpu(9000), placed: 0, stopped: 0, queued: 4, updated: 0, live: 4},
 		{name: "quota", nodes: 3, between: quota(1500),
 			next: cpu(800), placed: 1, stopped: 2, queued: 2, updated: 1, live: 2},
+		{name: "larger than the quota, and not for one node", nodes: 3, between: quota(1500),
+			next: func(j *structs.Job) {
+				cpu(1600)(j)
+				j.Constraints = []*structs.Constraint{{LTarget: "${node.unique.name}", RTarget: "left-out", Operand: "!="}}
+			},
+			placed: 0, stopped: 1, queued: 2, updated: 0, live: 2},
 		{name: "larger than the quota", nodes: 3, between: quota(1500),
 			next: cpu(1600), placed: 0, stopped: 0, queued: 3, updated: 0, live: 3},
 	} {
@@ -86,6 +92,10 @@ func TestSystemSched_OlderInTheWay(t *testing.T) {
 			for range tc.nodes {
 				c.nodes = append(c.nodes, sr6Node(t, c.Harness, "dc1", "default", "a"))
 			}
+			last := c.nodes[len(c.nodes)-1].Copy()
+			last.Name = "left-out"
+			must.NoError(t, last.ComputeClass())
+			must.NoError(t, c.State.UpsertNode(structs.MsgTypeTestSetup, c.NextIndex(), last))
 			job := sr6Job(structs.JobTypeSystem, "web")
 			job.Meta = map[string]string{"app": "web"}
 			cpu(500)(job)

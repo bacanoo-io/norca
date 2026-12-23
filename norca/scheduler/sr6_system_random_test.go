@@ -530,10 +530,6 @@ func (s *systemRun) evaluate(eval *structs.Evaluation) {
 			}
 			continue
 		}
-		if s.quota > 0 {
-			// A quota that is used up refuses before the constraints are asked
-			outdated = max(outdated, q-missing)
-		}
 		if q < missing || q > missing+outdated || !rolling && q != missing+outdated {
 			s.fail("queued-missing %s: %d queued, %d missing, %d outdated", tg.Name, q, missing, outdated)
 		}
@@ -791,7 +787,7 @@ func (s *systemRun) settle() {
 				}
 			}
 		}
-		if left > queued[tg.Name] || s.quota == 0 && left != queued[tg.Name] {
+		if left != queued[tg.Name] {
 			s.fail("update-ended %s: %d left, %d queued", tg.Name, left, queued[tg.Name])
 		}
 	}
