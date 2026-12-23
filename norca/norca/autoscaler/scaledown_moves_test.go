@@ -194,6 +194,37 @@ func TestImmovable_NoTime(t *testing.T) {
 	must.StrContains(t, c.whyStays(0, -time.Second), "the places for the work of the node n0 were not found in")
 }
 
+// The first node that runs out of time ends the checks of a look, also those of the other
+// groups: the work of the nodes that drain would take as long for each. A group that was
+// not checked for this is the first one at the next look.
+func TestScaleDown_NoTime(t *testing.T) {
+	ci.Parallel(t)
+	h, _, _ := demandHarness(t, []testGroup{{name: "workers-a", dc: "dc-a"}, {name: "workers-b", dc: "dc-a"}}, nil)
+	c := newMoveCluster(t, h, 3)
+	c.run("web", 10, nil, 0, 1, 2)
+	groups := []*demandGroup{}
+	for _, name := range []string{"workers-a", "workers-b"} {
+		groups = append(groups, &demandGroup{name: name, members: c.nodes, followsList: true})
+	}
+	look := func(limit time.Duration) (stays []bool, checked []int) {
+		d := &demandRun{r: h.runner, now: h.clock.Now()}
+		m, err := d.placeFinder()
+		must.NoError(t, err)
+		m.time = limit
+		for _, g := range groups {
+			stays = append(stays, d.staysFor(g))
+			checked = append(checked, len(h.runner.downCheckOf(g).stays))
+		}
+		h.clock.Advance(30 * time.Second)
+		return stays, checked
+	}
+	stays, checked := look(-time.Second)
+	must.Eq(t, []bool{true, true}, stays)
+	must.Eq(t, []int{1, 0}, checked)
+	stays, _ = look(placesTime)
+	must.Eq(t, []bool{true, false}, stays)
+}
+
 // A group that is unneeded is not lowered while the work of its node has no place. That
 // is told once, and looked at again after unneeded_for.
 func TestScaleDown_WorkWithoutAPlace(t *testing.T) {

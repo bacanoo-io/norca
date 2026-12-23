@@ -5,6 +5,7 @@ package autoscaler
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -22,7 +23,8 @@ import (
 // that does not say it takes the first node in its order, so only that one is checked,
 // and no list is written.
 //
-// A check is not cheap in a large region, so a try ends after a few nodes that stay.
+// A check is not cheap in a large region, so a try ends after a few nodes that stay, or
+// after one that took too long. Then the other groups wait for the next look.
 // These come last in the next try, which is after unneeded_for. When no node was found
 // the scale is not lowered, and the condition ScaleDownHeld of the group names the node
 // and the allocation until that is over.
@@ -50,6 +52,10 @@ type stay struct {
 	reason      string
 	at          time.Time // of the check
 }
+
+// errLookIsLate says that a check of another group took so long that this one has to wait
+// for the next look.
+var errLookIsLate = errors.New("the check of another node group took too long")
 
 // downCheck is what the checks of a group found, kept for the next ones.
 type downCheck struct {
@@ -84,13 +90,17 @@ func (c *downCheck) setHeld(held *stay) {
 
 // staysFor reports whether the group is not lowered because the work of its nodes has no
 // other place, and tells so once for each reason. Otherwise g.letGo are the nodes that
-// may go. An error counts as such. The next check is after unneeded_for.
+// may go. An error counts as such. The next check is after unneeded_for, or at the next
+// look when there was no time for this group.
 func (d *demandRun) staysFor(g *demandGroup) bool {
 	c := d.r.downCheckOf(g)
 	if d.now.Before(c.until) {
 		return true
 	}
 	letGo, held, err := d.mayLeave(g, c)
+	if errors.Is(err, errLookIsLate) {
+		return true
+	}
 	c.checked = d.now
 	c.until = d.now.Add(cmp.Or(g.down.unneededFor, defaultUnneededFor))
 	if err != nil {
@@ -144,6 +154,9 @@ func (d *demandRun) mayLeave(g *demandGroup, c *downCheck) ([]*structs.Node, *st
 	if len(leavers) == 0 {
 		return nil, nil, nil
 	}
+	if m.isLate {
+		return nil, nil, errLookIsLate
+	}
 	maps.DeleteFunc(c.stays, func(id string, _ stay) bool {
 		return !slices.ContainsFunc(leavers, func(l leaver) bool { return l.node.ID == id })
 	})
@@ -171,7 +184,7 @@ func (d *demandRun) mayLeave(g *demandGroup, c *downCheck) ([]*structs.Node, *st
 		}
 		held.at = d.now
 		c.stays[id] = *held
-		if stayed++; stayed == maxStays {
+		if stayed++; stayed == maxStays || m.isLate {
 			break
 		}
 	}

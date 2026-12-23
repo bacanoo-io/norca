@@ -43,6 +43,9 @@ const (
 type mover struct {
 	plan *drainplan.Planner
 	time time.Duration // for the check of one node
+	// isLate says that a check took longer. The work of the nodes that drain is most of
+	// it, and the same for each node, so this look makes no other check.
+	isLate bool
 }
 
 // placeFinder returns the mover of this look.
@@ -90,6 +93,7 @@ func (m *mover) whyStays(l leaver) (*stay, error) {
 	case err != nil || len(stuck)+unchecked == 0:
 		return nil, err
 	case len(stuck) == 0:
+		m.isLate = true
 		return &stay{node: l.node.ID, reason: fmt.Sprintf("the places for the work of the node %s were not found in %s", l.node.Name, m.time)}, nil
 	}
 	s := stuck[0]
