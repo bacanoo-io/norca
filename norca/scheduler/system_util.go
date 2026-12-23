@@ -75,6 +75,10 @@ func diffSystemAllocsForNode(
 	_, eligible := eligibleNodes[nodeID]
 	takesWork := eligible && !tainted
 
+	// (Norca) An allocation of a system job that is stopped or lost is replaced when its
+	// node still takes work. One of a sysbatch job runs until it ends or is stopped.
+	replaceStopped := takesWork && job.Type == structs.JobTypeSystem
+
 	// Scan the existing updates
 	existing := make(map[string]struct{}) // set of groups and indexes
 	for _, exist := range allocs {
@@ -115,6 +119,9 @@ func diffSystemAllocsForNode(
 				TaskGroup: tg,
 				Alloc:     exist,
 			})
+			if replaceStopped {
+				result.place = append(result.place, replacementOfStopped(name, tg, exist))
+			}
 			continue
 		}
 
@@ -135,6 +142,10 @@ func diffSystemAllocsForNode(
 				TaskGroup: tg,
 				Alloc:     exist,
 			})
+			// The node can be back while its client did not report yet
+			if replaceStopped {
+				result.place = append(result.place, replacementOfStopped(name, tg, exist))
+			}
 			continue
 		}
 
@@ -310,6 +321,16 @@ func diffSystemAllocsForNode(
 		}
 	}
 	return result
+}
+
+// replacementOfStopped returns the placement that replaces an allocation the plan stops for
+// another reason than an update (Norca). It is made in the same evaluation, as for service
+// jobs: no other one follows when the client has ended the old allocation.
+func replacementOfStopped(name string, tg *structs.TaskGroup, alloc *structs.Allocation) allocTuple {
+	stopped := new(structs.Allocation)
+	*stopped = *alloc
+	stopped.DesiredStatus = structs.AllocDesiredStatusStop
+	return allocTuple{Name: name, TaskGroup: tg, Alloc: stopped}
 }
 
 // reconnected returns a copy of an allocation whose client is back, with the state that

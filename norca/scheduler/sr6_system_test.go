@@ -357,6 +357,68 @@ func TestSystemSched_ReconnectOnChangedNode(t *testing.T) {
 	must.Nil(t, plan)
 }
 
+// An allocation of a system job is marked to be stopped, by `norca alloc stop` or a drain, or
+// its client is away for too long. Its replacement comes in the same evaluation when the node
+// still takes work, in the version that the job has now.
+func TestSystemSched_StoppedIsReplaced(t *testing.T) {
+	ci.Parallel(t)
+	mark := func(c *sr6Cluster, a *structs.Allocation) {
+		must.NoError(c.t, c.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, c.NextIndex(),
+			map[string]*structs.DesiredTransition{a.ID: {Migrate: pointer.Of(true)}}, nil))
+	}
+	for _, tc := range []struct {
+		name     string
+		replaced bool
+		stop     func(c *sr6Cluster, a *structs.Allocation)
+	}{
+		{"alloc stop", true, mark},
+		{"alloc stop, node ineligible", false, func(c *sr6Cluster, a *structs.Allocation) {
+			mark(c, a)
+			must.NoError(c.t, c.State.UpdateNodeEligibility(structs.MsgTypeTestSetup, c.NextIndex(), a.NodeID, structs.NodeSchedulingIneligible, 0, nil, false))
+		}},
+		{"node drain", false, func(c *sr6Cluster, a *structs.Allocation) {
+			mark(c, a)
+			must.NoError(c.t, c.State.UpdateNodeDrain(structs.MsgTypeTestSetup, c.NextIndex(), a.NodeID,
+				&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}, false, 0, nil, nil, ""))
+		}},
+		{"job outside of the datacenter", false, func(c *sr6Cluster, a *structs.Allocation) {
+			mark(c, a)
+			c.register(sr6Change(a.Job, func(j *structs.Job) { j.Datacenters = []string{"dc2"} }))
+		}},
+		{"expired, node back", true, func(c *sr6Cluster, a *structs.Allocation) {
+			unknown := a.Copy()
+			unknown.ClientStatus = structs.AllocClientStatusUnknown
+			unknown.AllocStates = []*structs.AllocState{{Field: structs.AllocStateFieldClientStatus,
+				Value: structs.AllocClientStatusUnknown, Time: time.Now().Add(-2 * time.Hour)}}
+			must.NoError(c.t, c.State.UpsertAllocs(structs.MsgTypeTestSetup, c.NextIndex(), []*structs.Allocation{unknown}))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newSR6Cluster(t, 2)
+			job := sr6Job(structs.JobTypeSystem, "web")
+			job.TaskGroups[0].MaxClientDisconnect = pointer.Of(time.Hour)
+			c.register(job)
+			c.evaluate(job, structs.EvalTriggerJobRegister, false)
+			c.report(job, structs.AllocClientStatusRunning)
+			a := c.live(job)[c.nodes[0].ID][0]
+			tc.stop(c, a)
+			now, err := c.State.JobByID(nil, job.Namespace, job.ID)
+			must.NoError(t, err)
+			_, eval := c.evaluate(now, structs.EvalTriggerAllocStop, false)
+			must.Eq(t, 0, eval.QueuedAllocations["web"])
+			live := c.live(job)[a.NodeID]
+			if !tc.replaced {
+				must.SliceEmpty(t, live)
+				return
+			}
+			must.Len(t, 1, live)
+			must.Eq(t, a.ID, live[0].PreviousAllocation)
+			plan, _ := c.evaluate(now, structs.EvalTriggerNodeUpdate, false)
+			must.Nil(t, plan)
+		})
+	}
+}
+
 // A sysbatch job had its run on two nodes, and still runs one more group. One of the nodes
 // takes no new work. The next version cannot run there: nothing is queued for it, and it
 // does not take the place of the other node in the rolling update.

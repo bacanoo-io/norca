@@ -168,14 +168,11 @@ func TestSystemJob_NodeLeavesPool(t *testing.T) {
 // "When the allocation has been shut down, it is rescheduled."
 func TestSystemJob_StoppedAllocIsReplaced(t *testing.T) {
 	ci.Parallel(t)
-	for _, tc := range []struct{ name, finding string }{{"service", ""}, {"system", "SR6-009"}} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.finding != "" && os.Getenv("NORCA_REVIEW_RED") == "" {
-				t.Skip("open finding " + tc.finding)
-			}
+	for _, jobType := range []string{structs.JobTypeService, structs.JobTypeSystem} {
+		t.Run(jobType, func(t *testing.T) {
 			w := newWaitServer(t)
 			job := sr6SystemJob()
-			if tc.name == "service" {
+			if jobType == structs.JobTypeService {
 				job = affJob("web")
 			}
 			w.register(job)

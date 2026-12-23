@@ -976,6 +976,8 @@ BUG FIXES:
 
 * scheduler: A new version of a sysbatch job no longer counts an allocation as queued on a node that is not eligible, drains or is down, where an allocation of the version before has ended. Nothing would ever place it, and it took a place of `max_parallel`.
 
+* scheduler: An allocation of a system job that is stopped with `norca alloc stop` is replaced on its node in the same evaluation, as for service jobs, when the node is eligible and does not drain. Before, the node stayed without the job until something else evaluated it. The same holds for an allocation whose `max_client_disconnect` ends while its node is back already.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
