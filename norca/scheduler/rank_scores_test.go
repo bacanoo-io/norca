@@ -684,6 +684,8 @@ func TestTargetSpread_Table(t *testing.T) {
 			[]int{0, 0, 0}, []float64{5. / 6, 0.75, -1}},
 		{"zero percent", []*structs.Spread{targetSpread("${node.datacenter}", 100, map[string]uint8{"dc0": 60, "dc1": 40, "dc2": 0})},
 			[]int{0, 0, 0}, []float64{5. / 6, 0.75, -1}},
+		{"only zero percent", []*structs.Spread{targetSpread("${node.datacenter}", 100, map[string]uint8{"dc2": 0})},
+			[]int{1, 2, 0}, []float64{0.6, 0.6, -1}}, // (10-(3+1))/10 for both
 		{"two spreads", []*structs.Spread{
 			targetSpread("${node.datacenter}", 75, map[string]uint8{"dc0": 50, "dc1": 50}),
 			targetSpread("${node.unique.name}", 25, map[string]uint8{"n0": 50, "n1": 50})},
@@ -728,7 +730,6 @@ func TestTargetSpread_ZeroCounts(t *testing.T) {
 // instances belong to the other two.
 func TestTargetSpread_OnlyZeroPercent(t *testing.T) {
 	ci.Parallel(t)
-	skipSR1(t, "SR2-012")
 
 	c := newScoreCluster(t, 1, 60, datacenters(3))
 	job := scoreJob("web", 12, 500, 500)

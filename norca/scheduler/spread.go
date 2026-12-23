@@ -303,8 +303,9 @@ func (iter *SpreadIterator) computeSpreadInfo(tg *structs.TaskGroup) {
 			si.desiredCounts[st.Value] = desiredCount
 			sumDesiredCounts += desiredCount
 		}
-		// Account for remaining count only if there is any spread targets
-		if sumDesiredCounts > 0 && sumDesiredCounts < float64(totalCount) {
+		// Account for remaining count only if there is any spread targets. A
+		// target of 0 percent alone leaves everything for the other values.
+		if len(spread.SpreadTarget) > 0 && sumDesiredCounts < float64(totalCount) {
 			remainingCount := float64(totalCount) - sumDesiredCounts
 			si.desiredCounts[implicitTarget] = remainingCount
 		}

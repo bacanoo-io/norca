@@ -102,6 +102,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A `spread` whose only target has `percent = 0` keeps the instances away from that value. Before, all values had the same score, and the instances were placed as if the target was not there.
+
 * scheduler: When the job and a group have a `spread` over the same attribute, both count, each by its `weight`. Before, the one of the job replaced that of the group: a group with 80 and 20 percent was placed 5 and 5 when the job had an even spread, also with a weight of `1` against `100`.
 
 * scheduler: An even `spread` (one without `target`) has a score from `-1` to `1`, uses its `weight`, and fills a datacenter without any instance first. Before, the score had no limit, `19` for 1 instance beside 20, so one uneven spread decided alone over affinities and all other spreads, and nothing went to a new datacenter until the others were even. The weight had no effect. `-1`, the score of a node without the attribute, or with a value that no target names while the targets take 100 percent, is multiplied by the part of the weight too. The rebalancer compares these scores with `max_score_loss`: one spread can lose at most `2` now.
