@@ -736,6 +736,18 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 	return nil
 }
 
+// neededBy returns how many nodes the blocked work and the minimum of the groups need
+// that share the limits of the pool with g.
+func (d *demandRun) neededBy(g *demandGroup, groups []*demandGroup) int64 {
+	var needed int64
+	for _, other := range groups {
+		if other.pool == g.pool && other.isDryRun() == g.isDryRun() {
+			needed += max(min(max(other.opened(), other.min-other.spec), other.max-other.spec), 0)
+		}
+	}
+	return needed
+}
+
 // apply raises the scale of the groups that got work, within the limits of
 // the group and of its pool, and tells what could not be done.
 func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
@@ -745,7 +757,7 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 	poolAdded, poolReported := map[string]int64{}, map[string]int64{}
 	touched := map[string]bool{}
 
-	for _, g := range d.groups {
+	for i, g := range d.groups {
 		r.settleDecision(g)
 		inPool := poolAdded
 		if g.isDryRun() {
@@ -786,11 +798,17 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 		total := max(blockedAdd+headAdd, minAdd)
 		add := min(total, g.max-g.spec)
 		ps := d.cfg.pool(g.pool)
+		room := int64(math.MaxInt64)
 		if ps.MaxStep > 0 {
-			add = min(add, int64(ps.MaxStep)-inPool[g.pool])
+			room = min(room, int64(ps.MaxStep)-inPool[g.pool])
 		}
 		if ps.MaxNodes > 0 {
-			add = min(add, int64(ps.MaxNodes)-d.poolTotal[g.pool]-inPool[g.pool])
+			room = min(room, int64(ps.MaxNodes)-d.poolTotal[g.pool]-inPool[g.pool])
+		}
+		if add = min(add, room); headAdd > 0 && room < math.MaxInt64 {
+			// What is kept ahead of the work comes after the work of the groups
+			// that are still to come.
+			add = max(min(add, room-d.neededBy(g, d.groups[i+1:])), min(max(blockedAdd, minAdd), add))
 		}
 		if add < total {
 			blocked["limit/"+g.name] = fmt.Sprintf("%s needs %d more nodes and may add %d (maximum of the group %d, of the pool %d, step %d)",

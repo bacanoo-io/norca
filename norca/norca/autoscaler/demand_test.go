@@ -592,3 +592,31 @@ func TestRunner_GroupUsage(t *testing.T) {
 		})
 	}
 }
+
+// The room that is left in a pool is for the blocked work of all its groups before it is
+// for the headroom of any, whatever their names are.
+func TestDemand_HeadroomAfterTheWorkOfOthers(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name     string
+		pool     NodePoolScaling
+		expected map[string]int64
+	}{
+		{"no limit", NodePoolScaling{}, map[string]int64{"workers-a": 3, "workers-b": 3}},
+		{"room for the work", NodePoolScaling{MaxNodes: 4}, map[string]int64{"workers-b": 3}},
+		{"room for one more", NodePoolScaling{MaxNodes: 5}, map[string]int64{"workers-a": 2, "workers-b": 3}},
+		{"too little room", NodePoolScaling{MaxNodes: 3}, map[string]int64{"workers-b": 2}},
+		{"step", NodePoolScaling{MaxStep: 3}, map[string]int64{"workers-a": 2, "workers-b": 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, objects, _ := demandHarness(t, []testGroup{
+				{name: "workers-a", dc: "dc-a", spec: map[string]any{"headroom_nodes": float64(2)}},
+				{name: "workers-b", dc: "dc-b"},
+			}, bigWork(2, "dc-b"))
+			h.cfg.NodeScaling = &NodeScalingConfig{Pools: map[string]*NodePoolScaling{"workers": &tc.pool}}
+			gaugesByDC(h, map[string]dcUse{"dc-a": {ready: 1, allocated: 100}, "dc-b": {ready: 1, allocated: 100}})
+			must.NoError(t, h.runner.scaleForDemand(context.Background()))
+			must.Eq(t, tc.expected, scaledTo(objects))
+		})
+	}
+}

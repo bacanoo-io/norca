@@ -250,6 +250,8 @@ BUG FIXES:
 
 * scheduler: A port that is added to `reserved_ports` of a client while an allocation has it no longer stops other work on the node. Before, a change of any other job there that is made in place, such as its `restart` block, stopped the allocation of a `system` job without a replacement, and a `service` job stayed on its earlier version. The same held for two running allocations with one port, one core or one device. New allocations still get none of them.
 
+* autoscaler: The room that `max_nodes` and `max_step` leave in a pool goes to the blocked work of all its node groups before the headroom and the reserve of any. The groups were served in the order of their names.
+
 * autoscaler: When blocked work waits because one node group was given up for it and the others are at their maximum, the event and the reason in the capacity report name the group that was given up too.
 
 * autoscaler: Whether the work of a node has another place is checked at most once in `unneeded_for` for a group, also for node groups with `enforce = false` that would be lowered for the balance of their pool, and while the rate limit or the oscillation guard holds the scale. It was checked at every look.
