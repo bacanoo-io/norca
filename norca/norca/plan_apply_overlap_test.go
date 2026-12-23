@@ -29,6 +29,7 @@ type slowRaft struct {
 	raft.FSM
 
 	l     sync.Mutex
+	round time.Duration // what each write into the log takes
 	store chan struct{} // closed: the log stores; nil: it does not wait
 	plan  chan struct{} // the same for the apply of a plan
 }
@@ -50,6 +51,10 @@ func (s *slowRaft) set(gate *chan struct{}, ch chan struct{}) {
 
 func (s *slowRaft) StoreLogs(logs []*raft.Log) error {
 	s.wait(&s.store)
+	s.l.Lock()
+	round := s.round
+	s.l.Unlock()
+	time.Sleep(round)
 	return s.LogStore.StoreLogs(logs)
 }
 
@@ -150,17 +155,17 @@ func (r *overlapRig) enqueue(plan *structs.Plan) PlanFuture {
 
 // overlap brings plan a in this place: the log holds three entries that are not
 // applied yet and the plan behind them. When it returns, those three are
-// applied, the plan is not. The last of the three deletes the given evaluations.
-// It returns the index of the plan and the function that lets it go on.
-func (r *overlapRig) overlap(a *structs.Plan, deleted ...string) (future PlanFuture, index uint64, release func()) {
+// applied, the plan is not. The last of the three is the given one, if any. It
+// returns the index of the plan and the function that lets it go on.
+func (r *overlapRig) overlap(a *structs.Plan, last ...func()) (future PlanFuture, index uint64, release func()) {
 	store, plan := make(chan struct{}), make(chan struct{})
 	r.slow.set(&r.slow.store, store)
 	r.slow.set(&r.slow.plan, plan)
 	base := r.srv.raft.LastIndex()
 	for i := range 3 {
 		go func() {
-			if i == 2 && len(deleted) > 0 {
-				_, _, _ = r.srv.raftApply(structs.EvalDeleteRequestType, &structs.EvalReapRequest{Evals: deleted})
+			if i == 2 && len(last) > 0 {
+				last[0]()
 				return
 			}
 			_, _, _ = r.srv.raftApply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: mock.Node()})
@@ -188,6 +193,13 @@ func (r *overlapRig) overlap(a *structs.Plan, deleted ...string) (future PlanFut
 	must.NoError(r.t, err)
 	must.Eq(r.t, index-1, latest, must.Sprint("the plan is not applied yet"))
 	return future, index, release
+}
+
+// deleteEval returns the deletion of an evaluation.
+func (r *overlapRig) deleteEval(id string) func() {
+	return func() {
+		_, _, _ = r.srv.raftApply(structs.EvalDeleteRequestType, &structs.EvalReapRequest{Evals: []string{id}})
+	}
 }
 
 func (r *overlapRig) waitIndex(index uint64) {
@@ -218,7 +230,6 @@ func (r *overlapRig) used() (mhz int64) {
 // get onto a node of 1000 MHz.
 func TestPlanApply_Overlap_SnapshotWithoutThePlanBefore(t *testing.T) {
 	ci.Parallel(t)
-	skipSR7b(t, "SR7-101")
 	r := newOverlapRig(t)
 	a, evalA := r.alloc()
 	b, evalB := r.alloc()
@@ -236,6 +247,45 @@ func TestPlanApply_Overlap_SnapshotWithoutThePlanBefore(t *testing.T) {
 	resultB, err := futureB.Wait()
 	must.NoError(t, err)
 	must.LessEq(t, 1000, r.used(), must.Sprintf("MHz used on a node of 1000; nodes of b refused: %v", resultB.RejectedNodes))
+}
+
+// TestPlanApply_Overlap_LimitSeenByTheScheduler: a quota is lowered to one
+// allocation before plan a, and the scheduler of plan b has seen that. The snapshot
+// on which the applier checks b beside a still has the old quota of two.
+func TestPlanApply_Overlap_LimitSeenByTheScheduler(t *testing.T) {
+	ci.Parallel(t)
+	r := newOverlapRig(t)
+	quota := func(allocs int) *structs.QuotaSpec {
+		q := &structs.QuotaSpec{Name: "few", Limits: []*structs.QuotaLimit{{Region: "global", Allocations: &allocs}}}
+		q.Canonicalize()
+		q.SetHash()
+		return q
+	}
+	r.write(structs.QuotaSpecUpsertRequestType, &structs.QuotaSpecUpsertRequest{Quotas: []*structs.QuotaSpec{quota(2)}})
+	r.write(structs.NamespaceUpsertRequestType, &structs.NamespaceUpsertRequest{Namespaces: []*structs.Namespace{{Name: "small", Quota: "few"}}})
+	plan := func() *structs.Plan {
+		a, eval := r.alloc()
+		a.Namespace, a.Job.Namespace = "small", "small"
+		a.AllocatedResources.Tasks[a.Job.TaskGroups[0].Tasks[0].Name].Cpu.CpuShares = 100
+		return r.plan(a, eval.ID, r.srv.raft.LastIndex())
+	}
+	planA, planB := plan(), plan()
+
+	futureA, index, release := r.overlap(planA, func() {
+		_, _, _ = r.srv.raftApply(structs.QuotaSpecUpsertRequestType, &structs.QuotaSpecUpsertRequest{Quotas: []*structs.QuotaSpec{quota(1)}})
+	})
+	defer release()
+	planB.SnapshotIndex = index - 1
+	futureB := r.enqueue(planB)
+	time.Sleep(200 * time.Millisecond)
+	release()
+	_, err := futureA.Wait()
+	must.NoError(t, err)
+	resultB, err := futureB.Wait()
+	must.NoError(t, err)
+	must.MapEmpty(t, resultB.NodeAllocation)
+	must.GreaterEq(t, index, resultB.RefreshIndex)
+	must.Eq(t, 100, r.used())
 }
 
 // TestPlanApply_Overlap_PlanBeforeOnTheSnapshot is the control: b was made on
@@ -289,7 +339,7 @@ func TestPlanApply_Overlap_StateRefusesThePlan(t *testing.T) {
 	skipSR7b(t, "SR7-102")
 	r := newOverlapRig(t)
 	a, evalA := r.alloc()
-	future, _, release := r.overlap(r.plan(a, evalA.ID, r.srv.raft.LastIndex()), evalA.ID)
+	future, _, release := r.overlap(r.plan(a, evalA.ID, r.srv.raft.LastIndex()), r.deleteEval(evalA.ID))
 	release()
 	result, err := future.Wait()
 	must.Eq(t, 0, r.used())
@@ -316,7 +366,7 @@ func TestPlanApply_Overlap_PlanBeforeFails(t *testing.T) {
 	// "lost": the room is free at once, without a report of the client
 	planA.AppendStoppedAlloc(old, "stopped", structs.AllocClientStatusLost, "")
 
-	futureA, _, release := r.overlap(planA, evalA.ID)
+	futureA, _, release := r.overlap(planA, r.deleteEval(evalA.ID))
 	defer release()
 	futureB := r.enqueue(r.plan(b, evalB.ID, last))
 	time.Sleep(200 * time.Millisecond)

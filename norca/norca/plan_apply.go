@@ -37,6 +37,12 @@ type planner struct {
 	// scheduling, but repeated rejections for the same node may indicate an
 	// undetected issue, so we need to track rejection history.
 	badNodeTracker BadNodeTracker
+
+	// inFlight is the plan that was given to Raft last, nil when it is known that it
+	// landed. lastIndex is the index of the last plan that landed. Only planApply
+	// uses the two.
+	inFlight  *planInFlight
+	lastIndex uint64
 }
 
 // newPlanner returns a new planner to be used for managing allocation plans.
@@ -84,7 +90,8 @@ func newPlanner(s *Server) (*planner, error) {
 // To avoid this, we overlap verification with apply. This means once
 // we've verified plan N we attempt to apply it. However, while waiting
 // for apply, we begin to verify plan N+1 under the assumption that plan
-// N has succeeded.
+// N has succeeded. When N lands, what N+1 rests on is looked at again on
+// the state that has N, before N+1 is applied (checkPlan).
 //
 // In this sense, we track two parallel versions of the world. One is
 // the pessimistic one driven by the Raft log which is replicated. The
@@ -98,21 +105,9 @@ func newPlanner(s *Server) (*planner, error) {
 // the Raft log is updated. This means our schedulers will stall,
 // but there are many of those and only a single plan verifier.
 func (p *planner) planApply() {
-	// planIndexCh is used to track an outstanding application and receive
-	// its committed index while snap holds an optimistic state which
-	// includes that plan application.
-	var planIndexCh chan uint64
-	var snap *state.StateSnapshot
-
-	// prevPlanResultIndex is the index when the last PlanResult was
-	// committed. Since only the last plan is optimistically applied to the
-	// snapshot, it's possible the current snapshot's and plan's indexes
-	// are less than the index the previous plan result was committed at.
-	// prevPlanResultIndex also guards against the previous plan committing
-	// during Dequeue, thus causing the snapshot containing the optimistic
-	// commit to be discarded and potentially evaluating the current plan
-	// against an index older than the previous plan was committed at.
-	var prevPlanResultIndex uint64
+	// view is the state that plans are checked on. While a plan is in flight it has
+	// that plan too, or it is nil.
+	var view *planView
 
 	// Setup a worker pool with half the cores, with at least 1
 	poolSize := runtime.NumCPU() / 2
@@ -129,37 +124,21 @@ func (p *planner) planApply() {
 			return
 		}
 
-		// If last plan has completed get a new snapshot
-		select {
-		case idx := <-planIndexCh:
-			// Previous plan committed. Discard snapshot and ensure
-			// future snapshots include this plan. idx may be 0 if
-			// plan failed to apply, so use max(prev, idx)
-			prevPlanResultIndex = max(prevPlanResultIndex, idx)
-			planIndexCh = nil
-			snap = nil
-		default:
-		}
-
 		logger := telemetry.LogWithTraceParent(planLogger(p.srv.logger, pending.plan), pending.traceParent)
 
-		if snap != nil {
-			// If snapshot doesn't contain the previous plan
-			// result's index and the current plan's snapshot it,
-			// discard it and get a new one below.
-			minIndex := max(prevPlanResultIndex, pending.plan.SnapshotIndex)
-			if idx, err := snap.LatestIndex(); err != nil || idx < minIndex {
-				snap = nil
+		if p.inFlight != nil {
+			select {
+			case <-p.inFlight.landed:
+				p.waitForFlight()
+			default:
+				// Never check a plan on a state without the plan in flight
+				if view == nil {
+					p.waitForFlight()
+				}
 			}
 		}
-
-		// Snapshot the state so that we have a consistent view of the world
-		// if no snapshot is available.
-		//  - planIndexCh will be nil if the previous plan result applied
-		//    during Dequeue
-		//  - snap will be nil if its index < max(prevIndex, curIndex)
-		if planIndexCh == nil || snap == nil {
-			snap, err = p.snapshotMinIndex(prevPlanResultIndex, pending.plan.SnapshotIndex)
+		if p.inFlight == nil {
+			view, err = p.newView(pending.plan)
 			if err != nil {
 				logger.Error("failed to snapshot state", "error", err)
 				pending.respond(nil, err)
@@ -168,20 +147,12 @@ func (p *planner) planApply() {
 		}
 
 		// Evaluate the plan
-		evalSpan := p.srv.startPlanSpan(pending, telemetry.SpanPlanEvaluate)
-		result, err := evaluatePlan(pool, snap, pending.plan, logger)
-		endPlanEvaluateSpan(evalSpan, result, err)
+		var result *structs.PlanResult
+		result, view, err = p.checkPlan(pool, view, pending, logger)
 		if err != nil {
 			logger.Error("failed to evaluate plan", "error", err)
 			pending.respond(nil, err)
 			continue
-		}
-
-		// Check if any of the rejected nodes should be made ineligible.
-		for _, nodeID := range result.RejectedNodes {
-			if p.badNodeTracker.Add(nodeID) {
-				result.IneligibleNodes = append(result.IneligibleNodes, nodeID)
-			}
 		}
 
 		// Fast-path the response if there is nothing to do
@@ -190,33 +161,24 @@ func (p *planner) planApply() {
 			continue
 		}
 
-		// Ensure any parallel apply is complete before starting the next one.
-		// This also limits how out of date our snapshot can be.
-		if planIndexCh != nil {
-			idx := <-planIndexCh
-			planIndexCh = nil
-			prevPlanResultIndex = max(prevPlanResultIndex, idx)
-			snap, err = p.snapshotMinIndex(prevPlanResultIndex, pending.plan.SnapshotIndex)
-			if err != nil {
-				logger.Error("failed to update snapshot state", "error", err)
-				pending.respond(nil, err)
-				continue
-			}
-		}
-
 		// Dispatch the Raft transaction for the plan
 		applySpan := p.srv.startPlanSpan(pending, telemetry.SpanPlanApply)
-		future, err := p.applyPlanTraced(pending.plan, result, snap, applySpan)
-		if err != nil {
+		future, err := p.applyPlanTraced(pending.plan, result, view.StateSnapshot, applySpan)
+		if future == nil {
 			telemetry.EndSpan(applySpan, err)
 			logger.Error("failed to submit plan", "error", err)
 			pending.respond(nil, err)
 			continue
 		}
+		if err != nil {
+			// The plan is on its way, but the view does not have it
+			logger.Warn("failed to write the plan into the snapshot", "error", err)
+			view = nil
+		}
 
-		// Respond to the plan in async; receive plan's committed index via chan
-		planIndexCh = make(chan uint64, 1)
-		go p.asyncPlanWait(planIndexCh, future, result, pending, applySpan)
+		// Respond to the plan in async
+		p.inFlight = &planInFlight{landed: make(chan struct{})}
+		go p.asyncPlanWait(p.inFlight, future, result, pending, applySpan)
 	}
 }
 
@@ -486,12 +448,11 @@ func signAllocIdentities(signer claimSigner, job *structs.Job, allocations []*st
 }
 
 // asyncPlanWait is used to apply and respond to a plan async. On successful
-// commit the plan's index will be sent on the chan. On error the chan will be
-// closed.
-func (p *planner) asyncPlanWait(indexCh chan<- uint64, future raft.ApplyFuture,
+// commit the plan in flight gets the plan's index.
+func (p *planner) asyncPlanWait(flight *planInFlight, future raft.ApplyFuture,
 	result *structs.PlanResult, pending *pendingPlan, span trace.Span) {
 	defer metrics.MeasureSince([]string{"server", "plan", "apply"}, time.Now())
-	defer close(indexCh)
+	defer close(flight.landed)
 
 	// Wait for the plan to apply
 	err := future.Error()
@@ -514,8 +475,8 @@ func (p *planner) asyncPlanWait(indexCh chan<- uint64, future raft.ApplyFuture,
 	if result.RefreshIndex != 0 {
 		result.RefreshIndex = maxUint64(result.RefreshIndex, result.AllocIndex)
 	}
+	flight.index = index
 	pending.respond(result, nil)
-	indexCh <- index
 }
 
 // planLogger returns the logger of the application of a plan: with the IDs
