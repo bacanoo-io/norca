@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 )
@@ -46,11 +47,15 @@ func TestDemandSpecial_ReadyNodesUnknown(t *testing.T) {
 	ci.Parallel(t)
 	// No status of an operator and no gauges: the nodes on their way can't
 	// be told, so the group is left alone, however much work waits.
+	node := mock.Node()
+	node.Datacenter, node.NodePool, node.NodeClass = "dc-a", "workers", ""
 	h, objects, events := demandHarness(t, []testGroup{{name: "workers-a", dc: "dc-a",
 		status: map[string]any{"replicas": nil, "joining": nil}}}, bigWork(4, "dc-a"))
 	must.NoError(t, h.runner.scaleForDemand(context.Background()))
 	must.Len(t, 0, objects.requests())
 	must.Eq(t, 0, events.count(structs.TypeScalingNodeBlocked))
+
+	must.NoError(t, h.store.UpsertNode(structs.MsgTypeTestSetup, 3500, node))
 
 	// With a gauge it works; if the gauge then fails, the last count is used
 	// and the work is not asked for again.
@@ -481,27 +486,29 @@ func TestDemandSpill_UsedUpIsNotNoGroup(t *testing.T) {
 	}
 }
 
-func TestDemandClass_EmptyGroupGrowsFromNothing(t *testing.T) {
+func TestDemandClass_EmptyGroupGetsItsMinimum(t *testing.T) {
 	ci.Parallel(t)
-	// A group of a class no node has: the gauges say zero ready (not unknown),
-	// so the one node asked for is on its way and two more are needed.
+	// A group of a class no node has: the gauges say zero ready (not unknown). It gets its
+	// minimum, and nothing for the work until a node shows what its machines are.
 	u := Unplaced{Namespace: "default", Job: "g", Group: "g", Count: 3, CPU: 10, Memory: 6000,
 		Classes: []ClassConstraint{{Operand: "=", Value: "gpu"}}}
 	h, objects, _ := demandHarness(t, []testGroup{{name: "gpu-a", dc: "dc-a",
-		spec:   map[string]any{"node_class": "gpu"},
+		spec:   map[string]any{"node_class": "gpu", "replicas": float64(0)},
 		status: map[string]any{"replicas": nil, "joining": nil}}}, workIn("workers", []string{"dc-a"}, u))
 	h.deps.GaugeHistory = gaugeFunc(0, 0, 0)
 	h.newRunner()
 	must.NoError(t, h.runner.scaleForDemand(context.Background()))
-	must.Eq(t, map[string]int64{"gpu-a": 3}, scaledTo(objects))
+	must.Eq(t, map[string]int64{"gpu-a": 1}, scaledTo(objects))
+	must.NoError(t, h.runner.scaleForDemand(context.Background()))
+	must.Eq(t, map[string]int64{"gpu-a": 1}, scaledTo(objects))
 }
 
-func TestHeadroomSpecial_EmptyGroupGetsItsHeadroom(t *testing.T) {
+func TestHeadroomSpecial_EmptyGroupGetsItsMinimum(t *testing.T) {
 	ci.Parallel(t)
-	// No node ready, nothing allocated, nothing on its way: a headroom of one
-	// node asks for one.
+	// No node ready, nothing allocated, nothing on its way: the headroom waits for the
+	// first node as well.
 	h, objects, _ := demandHarness(t, []testGroup{{name: "workers-a", dc: "dc-a",
-		spec:   map[string]any{"replicas": float64(0), "headroom_nodes": float64(1)},
+		spec:   map[string]any{"replicas": float64(0), "headroom_nodes": float64(2)},
 		status: map[string]any{"replicas": nil, "joining": nil}}}, nil)
 	h.deps.GaugeHistory = gaugeFunc(0, 0, 0)
 	h.newRunner()

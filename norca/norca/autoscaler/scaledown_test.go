@@ -133,15 +133,15 @@ func TestScaleDown_NotWhenNeeded(t *testing.T) {
 func TestScaleDown_EmptySingleNode(t *testing.T) {
 	ci.Parallel(t)
 	ctx := context.Background()
-	// One empty node of a group with min 0 may go.
+	// A group keeps one node, also when its minimum was left out.
 	g := downGroup("workers-a", "dc-a", nil)
-	g.spec["replicas"], g.spec["min"], g.status["replicas"] = float64(1), float64(0), float64(1)
+	g.spec["replicas"], g.spec["min"], g.status["replicas"] = float64(1), nil, float64(1)
 	h, objects, _ := demandHarness(t, []testGroup{g}, nil)
 	gauges(h, 1, 0)
 	must.NoError(t, h.runner.scaleForDemand(ctx))
 	h.clock.Advance(6 * time.Minute)
 	must.NoError(t, h.runner.scaleForDemand(ctx))
-	must.Eq(t, map[string]int64{"workers-a": 0}, scaledTo(objects))
+	must.MapEmpty(t, scaledTo(objects))
 }
 
 func TestScaleDown_TimerResets(t *testing.T) {

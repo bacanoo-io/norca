@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
 // What became of the nodes that were added for blocked work. The scheduler has more
@@ -93,7 +95,6 @@ type raisedRecord struct {
 	seen      time.Time // the last look that found the work blocked
 	blocked   time.Time // since when it has been blocked without a break
 	waiting   time.Time // since when it has been waiting for the scheduler to try the new nodes
-	joinedAt  time.Time // when all nodes were first ready, of a group whose nodes are not known
 	isPlaced  bool      // a node that joined after newFrom took an allocation after index
 	hasJoined bool      // a node of the group joined after index
 	idle      idleNodes
@@ -273,7 +274,7 @@ func (d *demandRun) startAgain(rec *raisedRecord) {
 	rec.isTrial = rec.wasNoHelp()
 	rec.countFrom(d.index)
 	rec.isStuck, rec.vain, rec.idle = false, 0, idleNone
-	rec.waiting, rec.joinedAt, rec.blocked = time.Time{}, time.Time{}, d.now
+	rec.waiting, rec.blocked = time.Time{}, d.now
 }
 
 // stillBlocked notes that the work is blocked in this look, for which no node is asked
@@ -304,9 +305,6 @@ func (d *demandRun) judge(g *demandGroup, rec *raisedRecord, item *demandItem) b
 			rec.limit = max(rec.limit, limit)
 		}
 		return false
-	}
-	if len(g.members) == 0 {
-		return d.judgeUnknown(g, rec)
 	}
 	if rec.isPlaced {
 		rec.vain, rec.isTrial = 0, false
@@ -348,20 +346,6 @@ func (d *demandRun) giveUp(g *demandGroup, rec *raisedRecord, item *demandItem, 
 	rec.isStuck = true
 }
 
-// judgeUnknown is judge for a group whose nodes the servers do not know: the work is
-// stuck when it is still blocked stuckAfter after the group had them all.
-func (d *demandRun) judgeUnknown(g *demandGroup, rec *raisedRecord) bool {
-	if g.ready < rec.want || g.pending > 0 {
-		rec.joinedAt = time.Time{}
-		return false
-	}
-	if rec.joinedAt.IsZero() {
-		rec.joinedAt = d.now
-	}
-	rec.isStuck = d.now.Sub(rec.joinedAt) >= stuckAfter
-	return !rec.isStuck
-}
-
 // givenUp says why the group is given up for the work; "" when it is not.
 func (d *demandRun) givenUp(g *demandGroup, item *demandItem) string {
 	rec := d.r.raisedFor[workOf(item.Unplaced)][g.name]
@@ -381,12 +365,11 @@ func (d *demandRun) givenUp(g *demandGroup, item *demandItem) string {
 // any number, and one at a time while it is a trial.
 func (d *demandRun) mayOpen(g *demandGroup, item *demandItem) int {
 	rec := d.r.raisedFor[workOf(item.Unplaced)][g.name]
-	isBare := g.needsBareNode(item.Unplaced)
 	known, tried := d.noPlace(g, item.Unplaced)
 	switch {
-	case !isBare && known == placeUnknown && !d.isTrial(rec, item):
+	case known == placeUnknown && !d.isTrial(g, rec, item):
 		return -1
-	case g.pending > 0, isBare && len(g.openedFor) > 0:
+	case g.pending > 0:
 		return 0 // that node tells
 	case known != placeUnknown && !d.mayRetry(tried):
 		return 0
@@ -399,10 +382,14 @@ func (d *demandRun) mayOpen(g *demandGroup, item *demandItem) int {
 }
 
 // isTrial reports whether what the nodes did for the work until now asks for one node
-// first: those of the group, or of another one when this one was not raised for it.
-func (d *demandRun) isTrial(rec *raisedRecord, item *demandItem) bool {
+// first: those of the group, or of another one when this one was not raised for it. The
+// first one is a trial as well when each node that is there has something broken.
+func (d *demandRun) isTrial(g *demandGroup, rec *raisedRecord, item *demandItem) bool {
 	if rec != nil {
 		return rec.isTrial
+	}
+	if !slices.ContainsFunc(g.members, func(node *structs.Node) bool { return node.Status == structs.NodeStatusReady && isSound(node) }) {
+		return true
 	}
 	byGroup := d.r.raisedFor[workOf(item.Unplaced)]
 	return slices.ContainsFunc(d.groups, func(other *demandGroup) bool {

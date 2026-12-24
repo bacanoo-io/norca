@@ -227,7 +227,7 @@ func TestFleet_BalanceFollowsTheExpander(t *testing.T) {
 
 // TestFleet_BalanceOfBoundWork: the work of a is bound to its datacenter and fills its 6
 // nodes, and b has 3 empty ones. a is far above its share, but its work cannot move: the
-// nodes of b go, and a never gives one that would be bought again.
+// nodes of b go but one, and a never gives one that would be bought again.
 func TestFleet_BalanceOfBoundWork(t *testing.T) {
 	for _, isOld := range []bool{false, true} {
 		t.Run(fmt.Sprintf("an operator that does not know the list %t", isOld), func(t *testing.T) {
@@ -238,7 +238,7 @@ func TestFleet_BalanceOfBoundWork(t *testing.T) {
 			t.Logf("scales %s", f.scales())
 			raised, lowered := f.moves("a")
 			must.Eq(t, 0, raised+lowered)
-			must.Eq(t, 0, f.scale("b"))
+			must.Eq(t, 1, f.scale("b"))
 		})
 	}
 }
@@ -375,8 +375,8 @@ func TestFleet_Stuck(t *testing.T) {
 		want    map[string]int
 	}{{
 		// The group of the other architecture has no node, so nothing says that it is
-		// the wrong one, and it has the fewest: it grows, in vain. The second group is
-		// the right one: 2 nodes for 2 allocations.
+		// the wrong one, and it has the fewest. It gets its minimum only. The second group
+		// is the right one: 2 nodes for 2 allocations.
 		name: "the wrong group first",
 		groups: []*fleetGroup{
 			{name: "amd", node: arch("amd64"), start: 1, max: 10},
@@ -619,8 +619,8 @@ func TestFleet_CoresAreSortedSmall(t *testing.T) {
 }
 
 // TestFleet_DistinctPropertyOfTwoGroups: the job may have 3 allocations in a datacenter,
-// 1 is placed, so there is room for 2 of the 4 that wait: 2 nodes, whichever of the two
-// groups of the datacenter gets them.
+// 1 is placed, so there is room for 2 of the 4 that wait: 2 nodes in the group that has one.
+// The other group gets the one of its minimum.
 func TestFleet_DistinctPropertyOfTwoGroups(t *testing.T) {
 	job := fleetJob("web", 5, 3000, 500, func(j *simtest.JobSpec) {
 		j.Constraints = []simtest.ConstraintSpec{{L: "${node.datacenter}", Op: "distinct_property", R: "3"}}
@@ -630,7 +630,7 @@ func TestFleet_DistinctPropertyOfTwoGroups(t *testing.T) {
 		{name: "b", node: fleetNode("dc1"), start: 0, max: 20},
 	}, []simtest.JobSpec{job}, 40)
 	t.Logf("scales %v, empty %v", f.scales(), f.empty)
-	must.Eq(t, 3, f.scale("a")+f.scale("b"))
+	must.Eq(t, 3+1, f.scale("a")+f.scale("b"))
 }
 
 // TestFleet_SystemJobTakesTheRoom: a system job takes 500 of the 4000 MHz of each node,

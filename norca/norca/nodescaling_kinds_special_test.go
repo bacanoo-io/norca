@@ -49,14 +49,14 @@ func TestNodeScalingKinds_SpecialCases(t *testing.T) {
 	threshold := map[string]any{"threshold": map[string]any{}}
 
 	valid := map[string]func(map[string]any){
-		"a group that may not grow": func(sp map[string]any) { sp["max"] = 0 },
-		"min equals max":            func(sp map[string]any) { sp["min"] = 4; sp["max"] = 4; sp["replicas"] = 4 },
-		"replicas at the maximum":   func(sp map[string]any) { sp["replicas"] = 10 },
-		"disabled":                  func(sp map[string]any) { sp["enabled"] = false },
-		"a share of 100 percent":    func(sp map[string]any) { sp["headroom_percent"] = 100 },
-		"a day count":               func(sp map[string]any) { sp["rolling"] = map[string]any{"max_node_age": "45d", "jitter": "15%"} },
-		"a wide network":            func(sp map[string]any) { sp["network"] = "10.0.0.0/8" },
-		"a node class":              func(sp map[string]any) { sp["node_class"] = "gpu" },
+		"a group of one node":     func(sp map[string]any) { sp["max"] = 1; sp["replicas"] = 1 },
+		"min equals max":          func(sp map[string]any) { sp["min"] = 4; sp["max"] = 4; sp["replicas"] = 4 },
+		"replicas at the maximum": func(sp map[string]any) { sp["replicas"] = 10 },
+		"disabled":                func(sp map[string]any) { sp["enabled"] = false },
+		"a share of 100 percent":  func(sp map[string]any) { sp["headroom_percent"] = 100 },
+		"a day count":             func(sp map[string]any) { sp["rolling"] = map[string]any{"max_node_age": "45d", "jitter": "15%"} },
+		"a wide network":          func(sp map[string]any) { sp["network"] = "10.0.0.0/8" },
+		"a node class":            func(sp map[string]any) { sp["node_class"] = "gpu" },
 		"node attributes and meta": func(sp map[string]any) {
 			sp["node"] = map[string]any{"meta": map[string]any{"tier": "x"}, "attributes": map[string]any{"unique.storage": "ssd"}}
 		},
@@ -112,6 +112,21 @@ func TestNodeScalingKinds_SpecialCases(t *testing.T) {
 	}
 	for name, mutate := range invalid {
 		must.Error(t, dry("i", mutate), must.Sprint(name))
+	}
+
+	// A group has at least one node, and the answer says so.
+	window := func(field string) func(map[string]any) {
+		return func(sp map[string]any) {
+			sp["schedule"] = map[string]any{"w": map[string]any{"start": "0 7 * * *", "duration": "1h", field: 0}}
+		}
+	}
+	for name, mutate := range map[string]func(map[string]any){
+		"min of 0":             func(sp map[string]any) { sp["min"] = 0 },
+		"max of 0":             func(sp map[string]any) { sp["min"] = 0; sp["max"] = 0; sp["replicas"] = 0 },
+		"min of 0 in a window": window("min"),
+		"max of 0 in a window": window("max"),
+	} {
+		must.ErrorContains(t, dry("i", mutate), "a node group has at least one node", must.Sprint(name))
 	}
 
 	// The class and the datacenter can not change.

@@ -18,9 +18,9 @@ func agentJob() simtest.JobSpec {
 	return fleetJob("agent", 1, 1200, 100, func(j *simtest.JobSpec) { j.Type = structs.JobTypeSystem })
 }
 
-// TestFleet_TrialNodeGoesAgain: work fits only without the system job. One node of each
-// group tells it, and must go again when nothing but the system job runs there.
-func TestFleet_TrialNodeGoesAgain(t *testing.T) {
+// TestFleet_FirstNodeTells: work fits only without the system job. The one node of each
+// group tells it, and no other is made.
+func TestFleet_FirstNodeTells(t *testing.T) {
 	for _, n := range []int{1, 20} {
 		var groups []*fleetGroup
 		for i := range n {
@@ -32,14 +32,13 @@ func TestFleet_TrialNodeGoesAgain(t *testing.T) {
 			left += f.scale(g.name)
 		}
 		t.Logf("%d groups: %d nodes made, %d left after 8 hours", n, f.made, left)
-		if left > 0 {
-			t.Errorf("%d groups: %d nodes are left", n, left)
-		}
+		must.Eq(t, n, f.made)
+		must.Eq(t, n, left)
 	}
 }
 
 // TestFleet_TrialForEachNewJob: a batch job with a new name each half hour that does not
-// fit beside the system job. What became of the first node counts for the others.
+// fit beside the system job. The node that stands there tells it for each.
 func TestFleet_TrialForEachNewJob(t *testing.T) {
 	var after []simtest.Event
 	name := func(i int) string { return fmt.Sprintf("run-%d", i) }
@@ -52,14 +51,13 @@ func TestFleet_TrialForEachNewJob(t *testing.T) {
 	}
 	f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), max: 30, spec: scaleDownSpec()}}, []simtest.JobSpec{agentJob()}, 5, after...)
 	t.Logf("%d nodes made, scales %s", f.made, f.scales())
-	must.LessEq(t, 1, f.made)
-	must.Eq(t, 0, f.scale("a"))
+	must.Eq(t, 1, f.made)
+	must.Eq(t, 1, f.scale("a"))
 }
 
-// TestFleet_WhatTheNodeShowed: a node showed that work has no room beside the system job,
-// and is gone. What changes that brings one node to try, and the others when it helps.
-// Nothing else does.
-func TestFleet_WhatTheNodeShowed(t *testing.T) {
+// TestFleet_WhatTheNodeShows: the node of the group shows that work has no room beside the
+// system job. What changes that brings the nodes at once. Nothing else brings any.
+func TestFleet_WhatTheNodeShows(t *testing.T) {
 	other := fleetJob("other", 4, 3000, 500, nil)
 	next := func(cpu int) *simtest.JobSpec {
 		job := agentJob()
@@ -83,18 +81,18 @@ func TestFleet_WhatTheNodeShowed(t *testing.T) {
 		change      []simtest.Event
 		made, scale int
 	}{
-		{"nothing", nil, 1, 0},
-		{"a new leader", []simtest.Event{hook("leader")}, 1, 0},
-		{"another job", []simtest.Event{{Kind: simtest.JobRegister, Job: &other}}, 1, 0},
-		{"another job with a new leader", []simtest.Event{hook("leader"), {Kind: simtest.JobRegister, Job: &other}}, 1, 0},
-		{"a new template", []simtest.Event{hook("template")}, 2, 0},
-		{"a new template with a new leader", []simtest.Event{hook("template"), hook("leader")}, 2, 0},
-		{"the same size of the system job", []simtest.Event{{Kind: simtest.JobRegister, Job: next(1200)}}, 2, 0},
-		{"a smaller system job", []simtest.Event{{Kind: simtest.JobRegister, Job: next(500)}}, 5, 4},
-		{"no system job", []simtest.Event{{Kind: simtest.JobStop, Name: "agent", Job: &simtest.JobSpec{Name: "agent"}}}, 5, 4},
+		{"nothing", nil, 1, 1},
+		{"a new leader", []simtest.Event{hook("leader")}, 1, 1},
+		{"another job", []simtest.Event{{Kind: simtest.JobRegister, Job: &other}}, 1, 1},
+		{"another job with a new leader", []simtest.Event{hook("leader"), {Kind: simtest.JobRegister, Job: &other}}, 1, 1},
+		{"a new template", []simtest.Event{hook("template")}, 1, 1},
+		{"a new template with a new leader", []simtest.Event{hook("template"), hook("leader")}, 1, 1},
+		{"the same size of the system job", []simtest.Event{{Kind: simtest.JobRegister, Job: next(1200)}}, 1, 1},
+		{"a smaller system job", []simtest.Event{{Kind: simtest.JobRegister, Job: next(500)}}, 5, 5},
+		{"no system job", []simtest.Event{{Kind: simtest.JobStop, Name: "agent", Job: &simtest.JobSpec{Name: "agent"}}}, 5, 5},
 		{"no system job with a new leader", []simtest.Event{
 			{Kind: simtest.JobStop, Name: "agent", Job: &simtest.JobSpec{Name: "agent"}}, hook("leader"),
-		}, 5, 4},
+		}, 5, 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), max: 30, spec: scaleDownSpec()}},
@@ -115,10 +113,10 @@ func TestFleet_JobsShareTheTrial(t *testing.T) {
 	}
 	f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), max: 30, spec: scaleDownSpec()}}, jobs, 100)
 	must.Eq(t, 1, f.made)
-	must.Eq(t, 0, f.scale("a"))
+	must.Eq(t, 1, f.scale("a"))
 }
 
-// TestFleet_SystemJobAlone: a group with nothing but a system job goes to its minimum of 0.
+// TestFleet_SystemJobAlone: a group with nothing but a system job goes to its one node.
 func TestFleet_SystemJobAlone(t *testing.T) {
 	light := agentJob()
 	light.Groups[0].Tasks[0].CPU = 100
@@ -128,14 +126,14 @@ func TestFleet_SystemJobAlone(t *testing.T) {
 	}{{1, light}, {5, light}, {2, agentJob()}} {
 		g := &fleetGroup{name: "a", node: fleetNode("dc1"), start: tc.start, max: 30, spec: scaleDownSpec()}
 		f := runFleet(t, 1, nil, []*fleetGroup{g}, []simtest.JobSpec{tc.agent}, 480)
-		if f.scale("a") > 0 {
+		if f.scale("a") != 1 {
 			t.Errorf("from %d nodes: %s", tc.start, f.scales())
 		}
 	}
 }
 
 // TestFleet_WorkOfManySizes: 5 jobs of other sizes that do not fit beside the system job, at
-// once and one each half hour. Each that takes less than all before it is new work.
+// once and one each half hour. The node that stands there tells it for each.
 func TestFleet_WorkOfManySizes(t *testing.T) {
 	sizes := []int{3300, 2900, 3500, 3100, 3700}
 	var atOnce []simtest.JobSpec
@@ -149,20 +147,19 @@ func TestFleet_WorkOfManySizes(t *testing.T) {
 		jobs  []simtest.JobSpec
 		ticks int
 		after []simtest.Event
-		most  int
 	}{
-		"at once": {atOnce, 960, nil, 5},
-		"later":   {nil, 5, append(later, fleetTicks(660)...), 2},
+		"at once": {atOnce, 960, nil},
+		"later":   {nil, 5, append(later, fleetTicks(660)...)},
 	} {
 		f := runFleet(t, 1, nil, oneGroup(scaleDownSpec()), append([]simtest.JobSpec{agentJob()}, tc.jobs...), tc.ticks, tc.after...)
 		t.Logf("%s: %d nodes made, scales %s", name, f.made, f.scales())
-		must.LessEq(t, tc.most, f.made, must.Sprint(name))
-		must.Eq(t, 0, f.scale("a"), must.Sprint(name))
+		must.Eq(t, 1, f.made, must.Sprint(name))
+		must.Eq(t, 1, f.scale("a"), must.Sprint(name))
 	}
 }
 
 // TestFleet_SystemJobChangesOften: a new version of the system job each 10 minutes for 8
-// hours. The work that has no room beside it gets one node at once and one in an hour.
+// hours. The work that has no room beside it gets no node.
 func TestFleet_SystemJobChangesOften(t *testing.T) {
 	var after []simtest.Event
 	for i := range 48 {
@@ -172,7 +169,7 @@ func TestFleet_SystemJobChangesOften(t *testing.T) {
 	}
 	f := runFleet(t, 1, nil, oneGroup(scaleDownSpec()), []simtest.JobSpec{agentJob(), fleetJob("web", 4, 3000, 500, nil)}, 5, after...)
 	t.Logf("%d nodes made, scales %s", f.made, f.scales())
-	must.Between(t, 2, f.made, 10)
+	must.Eq(t, 1, f.made)
 }
 
 // hour is an hour of a fleet in ticks.
@@ -311,4 +308,35 @@ func TestFleet_NodesUsableLate(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestFleet_FirstNodeFirst: a new group gets its minimum, and the nodes for the work once
+// that node is ready. When its only node is down, nothing is bought for work until it is
+// back.
+func TestFleet_FirstNodeFirst(t *testing.T) {
+	f := runFleet(t, 1, nil, oneGroup(nil), []simtest.JobSpec{fleetJob("web", 5, 3000, 500, nil)}, 20)
+	must.Eq(t, "a: 1@1 5@5", f.scales())
+	must.SliceEmpty(t, f.waiting)
+
+	status := func(ready bool) func(*fleet, *simtest.Sim) error {
+		return func(f *fleet, s *simtest.Sim) error {
+			node := s.Node(f.nodes["a"][0])
+			value := structs.NodeStatusDown
+			if ready {
+				value = structs.NodeStatusReady
+			}
+			err := s.State.UpdateNodeStatus(structs.NodeUpdateStatusRequestType, s.Next(), node.ID, value, time.Now().Unix(), nil)
+			s.NodeEvals(s.Node(node.Name))
+			return err
+		}
+	}
+	setHooks(t, map[string]func(*fleet, *simtest.Sim) error{"down": status(false), "up": status(true)})
+	web := fleetJob("web", 5, 3000, 500, nil)
+	events := append([]simtest.Event{hook("down"), {Kind: simtest.JobRegister, Job: &web}}, fleetTicks(100)...)
+	events = append(append(events, hook("up")), fleetTicks(20)...)
+	f = runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), start: 1, max: 30}}, nil, 5, events...)
+	t.Logf("scales %s", f.scales())
+	must.Eq(t, 1, f.history["a"][100], must.Sprint("the node is down"))
+	must.SliceEmpty(t, f.waiting)
+	must.StrContains(t, f.reasons[0], "none of its nodes is ready")
 }

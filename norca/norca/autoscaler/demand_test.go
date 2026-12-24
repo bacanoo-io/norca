@@ -11,6 +11,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 )
@@ -60,7 +61,8 @@ type testGroup struct {
 }
 
 // demandHarness has node groups of the pool "workers", a node of 8000 MB
-// and 4000 MHz, and the given blocked work.
+// and 4000 MHz, and the given blocked work. A group that reports ready nodes has one in the
+// state, until a test adds nodes that name the group.
 func demandHarness(t *testing.T, groups []testGroup, work map[[2]string][]Unplaced) (*harness, *fakeObjectScaler, *demandEvents) {
 	h := newHarness(t, structs.ScalingPolicyEngineExternal, targetValuePolicy(nil), nil)
 	objects := &fakeObjectScaler{t: t, store: h.store, clock: h.clock, index: 5000}
@@ -75,7 +77,7 @@ func demandHarness(t *testing.T, groups []testGroup, work map[[2]string][]Unplac
 	}))
 	for i, g := range groups {
 		spec := map[string]any{
-			"pool": "workers", "datacenter": g.dc, "min": float64(0), "max": float64(10),
+			"pool": "workers", "datacenter": g.dc, "min": float64(1), "max": float64(10),
 			"replicas": float64(1), "provider": "lab", "engine": "builtin", "enforce": true,
 		}
 		for k, v := range g.spec {
@@ -96,6 +98,12 @@ func demandHarness(t *testing.T, groups []testGroup, work map[[2]string][]Unplac
 			ID: "ng-" + g.name, Group: structs.NodeScalingGroup, Kind: structs.NodeGroupKind, Name: g.name,
 			Generation: 1, Spec: spec, Status: status,
 		}, 0))
+		if asInt(status["replicas"]) > 0 {
+			node := mock.Node()
+			node.Datacenter, node.NodePool, node.NodeClass = g.dc, asString(spec["pool"]), asString(spec["node_class"])
+			node.SchedulingEligibility = structs.NodeSchedulingIneligible // it takes no work of the tests
+			must.NoError(t, h.store.UpsertNode(structs.MsgTypeTestSetup, uint64(3000+i), node))
+		}
 	}
 	h.newRunner()
 	return h, objects, events
@@ -409,8 +417,8 @@ func TestDemand_ResplitKeepsPendingNodes(t *testing.T) {
 }
 
 // A job that names its datacenters by a pattern (the default is "*") can
-// make the node group of a datacenter without nodes grow: the work is
-// reported only in the datacenters that have nodes, or in none.
+// make the node group of a datacenter grow that the work is not reported in,
+// once the group has a node. One without a node gets its minimum.
 func TestDemand_DatacenterPatterns(t *testing.T) {
 	ci.Parallel(t)
 
@@ -427,7 +435,7 @@ func TestDemand_DatacenterPatterns(t *testing.T) {
 		}
 		return out
 	}
-	// empty is a group without nodes, grown is one with its single node.
+	// empty is a group without nodes.
 	empty := func(name, dc string) testGroup {
 		return testGroup{name: name, dc: dc,
 			spec: map[string]any{"replicas": float64(0)}, status: map[string]any{"replicas": float64(0)}}
@@ -440,26 +448,26 @@ func TestDemand_DatacenterPatterns(t *testing.T) {
 		expected map[string]int64
 	}{
 		{
-			name:     "a wildcard job grows the empty datacenter too",
-			groups:   []testGroup{{name: "workers-a", dc: "dc-a"}, empty("workers-b", "dc-b")},
+			name:     "a wildcard job grows the other datacenter too",
+			groups:   []testGroup{{name: "workers-a", dc: "dc-a"}, {name: "workers-b", dc: "dc-b"}},
 			work:     work([]string{"*"}, "dc-a"),
-			expected: map[string]int64{"workers-a": 3, "workers-b": 2},
+			expected: map[string]int64{"workers-a": 3, "workers-b": 3},
 		},
 		{
 			name:     "no datacenter has a node",
 			groups:   []testGroup{empty("workers-a", "dc-a"), empty("workers-b", "dc-b")},
 			work:     work([]string{"*"}, ""),
-			expected: map[string]int64{"workers-a": 2, "workers-b": 2},
+			expected: map[string]int64{"workers-a": 1, "workers-b": 1},
 		},
 		{
 			name:     "a pattern that leaves a datacenter out",
-			groups:   []testGroup{empty("workers-a", "dc-a"), empty("workers-b", "eu-b")},
+			groups:   []testGroup{{name: "workers-a", dc: "dc-a"}, {name: "workers-b", dc: "eu-b"}},
 			work:     work([]string{"dc-*"}, ""),
-			expected: map[string]int64{"workers-a": 4},
+			expected: map[string]int64{"workers-a": 5},
 		},
 		{
 			name:     "names only: the datacenters the work is reported in",
-			groups:   []testGroup{{name: "workers-a", dc: "dc-a"}, empty("workers-b", "dc-b")},
+			groups:   []testGroup{{name: "workers-a", dc: "dc-a"}, {name: "workers-b", dc: "dc-b"}},
 			work:     work([]string{"dc-a"}, "dc-a"),
 			expected: map[string]int64{"workers-a": 5},
 		},

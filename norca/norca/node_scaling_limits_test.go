@@ -232,7 +232,8 @@ func scaleDownSpec() map[string]any {
 	return map[string]any{"policy": map[string]any{"scale_down": map[string]any{}}}
 }
 
-// brokenFleet has a full healthy group and one whose driver is broken on each node.
+// brokenFleet has a full healthy group and one whose driver is broken on each node: its first one says
+// nothing of the work, so one more is tried, and that is all.
 func brokenFleet() []*fleetGroup {
 	return []*fleetGroup{
 		{name: "a", node: fleetNode("dc1"), start: 0, max: 30, broken: true},
@@ -241,8 +242,8 @@ func brokenFleet() []*fleetGroup {
 }
 
 // TestFleet_NewVersionsOfStuckWork: 3 allocations wait that no node of the group can
-// run, and the job is registered again each 15 minutes, 6 times. The 3 empty nodes of
-// the first try are still there: nothing says that 3 more would help.
+// run, and the job is registered again each 15 minutes, 6 times. The empty nodes of the
+// first try are still there: nothing says that more would help.
 func TestFleet_NewVersionsOfStuckWork(t *testing.T) {
 	var after []simtest.Event
 	for rev := range 6 {
@@ -252,7 +253,7 @@ func TestFleet_NewVersionsOfStuckWork(t *testing.T) {
 	}
 	f := runFleet(t, 1, nil, brokenFleet(), []simtest.JobSpec{fleetJob("web", 4, 3000, 500, nil)}, 30, after...)
 	t.Logf("scales %s, empty %d", f.scales(), len(f.empty))
-	must.LessEq(t, 3+6, f.scale("a"))
+	must.LessEq(t, 2+6, f.scale("a"))
 }
 
 // TestFleet_NewLeaders: a new leader each 5 minutes buys nothing more for work that
@@ -265,7 +266,7 @@ func TestFleet_NewLeaders(t *testing.T) {
 	}
 	f := runFleet(t, 1, nil, brokenFleet(), []simtest.JobSpec{fleetJob("web", 4, 3000, 500, nil)}, 30, after...)
 	t.Logf("scales %s", f.scales())
-	must.Eq(t, 3, f.scale("a"))
+	must.Eq(t, 2, f.scale("a"))
 }
 
 // TestFleet_OneImmovableAllocation: 5 nodes at 5 %, and one of them has the only
@@ -421,7 +422,7 @@ func TestFleet_WorstCasePurchase(t *testing.T) {
 	groups = append(groups, &fleetGroup{name: "ok", node: fleetNode("dc1"), start: 1, max: 1})
 	f := runFleet(t, 1, nil, groups, []simtest.JobSpec{fleetJob("web", 11, 3000, 500, nil)}, 240)
 	t.Logf("scales %s, made %d", f.scales(), f.made)
-	must.LessEq(t, 10+2, f.scale("a")+f.scale("b")+f.scale("c"))
+	must.LessEq(t, 3*2, f.scale("a")+f.scale("b")+f.scale("c"))
 }
 
 // TestFleet_RepairedAfterScaleDown: the group was given up, the scale down took its
@@ -457,8 +458,8 @@ func TestFleet_TemplateChangedWithNodesLeft(t *testing.T) {
 				must.SliceEmpty(t, f.waiting)
 				return
 			}
-			must.Eq(t, 1+3+1, f.made)
-			must.Eq(t, 0, f.scale("a"))
+			must.Eq(t, 1+2+1, f.made)
+			must.Eq(t, 1, f.scale("a"))
 			changes := 0
 			for i, n := range f.history["a"] {
 				if i > 0 && n != f.history["a"][i-1] {
@@ -477,7 +478,7 @@ func TestFleet_GivenUpIsNamed(t *testing.T) {
 	t.Logf("scales %s, reasons %q", f.scales(), f.reasons)
 	last := f.reasons[len(f.reasons)-1]
 	must.StrContains(t, last, "is at its maximum")
-	must.StrContains(t, last, "the node group a was raised to 3 nodes for it")
+	must.StrContains(t, last, "the node group a was raised to 2 nodes for it")
 }
 
 // repair changes the parameters of the nodes of the first group; its next nodes are sound.

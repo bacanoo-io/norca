@@ -222,12 +222,17 @@ func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, given
 			blocked["unhealthy/"+g.name] = g.unable
 			continue
 		}
+		if !g.hasNode {
+			rejected = append(rejected, g.name+": "+noReadyNode)
+			blocked["unhealthy/"+g.name] = noReadyNode
+			continue
+		}
 		if !g.sizeKnown {
 			rejected = append(rejected, g.name+": the size of a node is unknown (CapacityUnknown)")
 			continue
 		}
-		room, taken := g.knownRoom()
-		if haveCommon(item.Exclusive, taken) {
+		room := g.room
+		if haveCommon(item.Exclusive, g.systemExclusive) {
 			rejected = append(rejected, g.name+": a system job has the static port of the work on each node")
 			continue
 		}

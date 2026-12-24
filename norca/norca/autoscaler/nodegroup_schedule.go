@@ -28,12 +28,16 @@ type groupBounds struct {
 	windows string
 }
 
+// minNodes returns the minimum of a node group outside its windows. A group has at least
+// one node, which shows what its machines are.
+func minNodes(spec map[string]any) int64 { return max(asInt(spec["min"]), 1) }
+
 // nodeGroupBounds returns the bounds of a group at now: spec.min and spec.max,
 // changed by the active windows of spec.schedule. A window that cannot be
 // read is left out and reported in the error; the others still apply. When
 // the windows ask for a minimum above the maximum, the maximum holds.
 func nodeGroupBounds(spec map[string]any, now time.Time) (groupBounds, error) {
-	b := groupBounds{min: asInt(spec["min"]), max: asInt(spec["max"])}
+	b := groupBounds{min: minNodes(spec), max: asInt(spec["max"])}
 	windows := asMap(spec["schedule"])
 	if len(windows) == 0 {
 		return b, nil

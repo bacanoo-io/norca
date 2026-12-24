@@ -26,23 +26,23 @@ func TestScaleDown_OnlySystemJobs(t *testing.T) {
 		setup    func(*moveCluster)
 		want     int64
 	}{
-		{name: "one node", nodes: 1, want: 0},
+		{name: "one node", nodes: 1, want: 1},
 		{name: "two nodes", nodes: 2, want: 1},
-		{name: "the minimum", nodes: 1, want: 1, spec: map[string]any{"min": float64(1)}},
+		{name: "the minimum", nodes: 2, want: 2, spec: map[string]any{"min": float64(2)}},
 		{name: "the headroom in nodes", nodes: 2, want: 2, spec: map[string]any{"headroom_nodes": float64(1)}},
-		{name: "the headroom in percent", nodes: 1, want: 0, spec: map[string]any{"headroom_percent": float64(20)}},
+		{name: "the headroom in percent", nodes: 2, want: 1, spec: map[string]any{"headroom_percent": float64(20)}},
 		{name: "a node that the servers do not know", nodes: 1, reported: 2, want: 2},
 		{name: "a service on one of them", nodes: 2, want: 2, setup: func(c *moveCluster) { c.run("web", 100, nil, 1) }},
-		{name: "a sysbatch job, its node is drained", nodes: 1, want: 0, setup: func(c *moveCluster) { c.run("scan", 100, sysbatch, 0) }},
-		{name: "a sysbatch job, no node is drained", nodes: 1, want: 1, block: map[string]any{"selector": selectorEmpty},
+		{name: "a sysbatch job, its node is drained", nodes: 2, want: 1, setup: func(c *moveCluster) { c.run("scan", 100, sysbatch, 0, 1) }},
+		{name: "a sysbatch job, no node is drained", nodes: 2, want: 2, block: map[string]any{"selector": selectorEmpty},
 			setup: func(c *moveCluster) { c.run("scan", 100, sysbatch, 0) }},
 		{name: "a share that is never reached", nodes: 2, want: 2, block: map[string]any{"utilization_below": float64(0)}},
-		{name: "a system job, no node is drained", nodes: 1, want: 0, block: map[string]any{"selector": selectorEmpty}},
+		{name: "a system job, no node is drained", nodes: 2, want: 1, block: map[string]any{"selector": selectorEmpty}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reported := max(tc.reported, tc.nodes)
 			g := downGroup("workers-a", "dc-a", tc.block)
-			g.spec["min"], g.spec["replicas"], g.status["replicas"] = float64(0), float64(reported), float64(reported)
+			g.spec["min"], g.spec["replicas"], g.status["replicas"] = float64(1), float64(reported), float64(reported)
 			for key, value := range tc.spec {
 				g.spec[key] = value
 			}

@@ -32,6 +32,10 @@ const (
 	unreadyAfter = 2 * time.Minute
 )
 
+// noReadyNode says why work buys no node in a group: only a ready node shows what the
+// machines are, and that they come to serve. The group gets its minimum meanwhile.
+const noReadyNode = "none of its nodes is ready: it gets its minimum, and nodes for work once one is"
+
 // groupCondition returns the status, reason and message of a condition of a
 // node group; the status is "" when the condition is not set.
 func groupCondition(status map[string]any, typ string) (condStatus, reason, message string) {
@@ -75,8 +79,7 @@ func describeCondition(what, reason, message string) string {
 // the group should have (its scale less those still joining), fewer than
 // half have been ready for unreadyAfter. A datacenter that is cut off looks
 // like this before any condition tells. Such a group is given blocked work
-// only when no healthy group can take it: one node that died in the only
-// group there is must still be replaced.
+// only when no healthy group can take it, and none while no node of it is ready.
 //
 // since is when the group was first seen so, by group name; it is kept
 // between the looks of the demand loop.

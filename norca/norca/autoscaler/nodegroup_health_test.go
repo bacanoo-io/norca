@@ -167,9 +167,9 @@ func TestDemand_UnhealthyGroups(t *testing.T) {
 		must.Eq(t, map[string]int64{"workers-a": 9}, scaledTo(objects))
 	})
 
-	t.Run("the only group there is still grows when its nodes are missing", func(t *testing.T) {
+	t.Run("the only group there is gets nothing for work until a node of it is ready", func(t *testing.T) {
 		work := map[[2]string][]Unplaced{}
-		h, objects, _ := demandHarness(t, []testGroup{five("workers-b", "dc-b", lost)}, work)
+		h, objects, events := demandHarness(t, []testGroup{five("workers-b", "dc-b", lost)}, work)
 
 		must.NoError(t, h.runner.scaleForDemand(ctx))
 		h.clock.Advance(unreadyAfter)
@@ -178,7 +178,10 @@ func TestDemand_UnhealthyGroups(t *testing.T) {
 		}
 
 		must.NoError(t, h.runner.scaleForDemand(ctx))
-		must.Eq(t, map[string]int64{"workers-b": 9}, scaledTo(objects))
+		must.MapEmpty(t, scaledTo(objects))
+		must.Eq(t, 1, events.countFor(structs.TypeScalingNodeBlocked, "workers-b"))
+		key := targetKey{namespace: "default", job: "web", group: "g"}
+		must.StrContains(t, h.runner.capacity.unhelped(key), noReadyNode)
 	})
 
 	t.Run("the only group there is gets nothing when it cannot make machines", func(t *testing.T) {

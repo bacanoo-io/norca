@@ -2,6 +2,8 @@
 
 BREAKING CHANGES:
 
+* autoscaler: A node group always has at least one node, which shows what its machines are. `min` is 1 when it is left out, and a `min` or `max` of 0, of the group or of a window of its `schedule`, is refused. Blocked work buys nodes only in a group that has a ready node. A new group, or one whose nodes are all down, gets its minimum, and the nodes for the work once a node is ready; the event at the group and the reason at the job say so. When something is broken on every node of a group, one more is tried for the work, not all that it would need. Before, a group without a node bought for work on what its spec says, and could be given up for it without a node that shows why.
+
 * consul: The default names of the checks that an agent registers for itself in Consul are `Norca Client HTTP Check`, `Norca Server HTTP Check`, `Norca Server Serf Check` and `Norca Server RPC Check`. A monitor that looks for the old names (`Nomad ...`) needs the new ones, or the old ones set with `client_http_check_name`, `server_http_check_name`, `server_serf_check_name` and `server_rpc_check_name` in the `consul` block.
 
 * cli: Messages, logs, events and the comments of `norca job init` name Norca instead of Nomad. A script that looks for a text needs the new one, such as `Norca Service Checks` in `norca alloc status` and `norca alloc checks`. The names of the HTTP headers (`X-Nomad-*`) are the same as before.
@@ -164,11 +166,9 @@ BUG FIXES:
 
 * autoscaler: `balance` of a node pool has no effect with the expanders `fill` and `priority`, which give the node groups an order and no shares. The pool bought nodes in one group by that order, and then the balance lowered another one, whose work moved. A pool also no longer goes without its balance for 6 hours after a group was raised again: whether the work of a group can move is checked before the group is lowered.
 
-* autoscaler: A system job with a `bridge` network or a port counts for the room on the nodes of a node group that has none yet, as one without them does. Blocked work that fits only without it gets one node to try. Before, it got all its nodes at once.
-
 * autoscaler: Work that found no place on an empty node of a node group gets no other node there, whatever the reason was, for example a system job that leaves no room. This holds for all work that asks for the same, or for more of it, and it is kept while the group has no node. One node is tried again when the template of the group or a system job in its pool and datacenter changes: at once the first time, then at most once in an hour. The new field `status.noPlaceFor` of the `NodeGroup` object holds this. Before, each new job and each new version cost a node again.
 
-* autoscaler: A node group whose nodes run nothing but system jobs is lowered to its minimum, also to 0, whatever part of the nodes these jobs take. Before, their use counted as work, so the last node was always kept, and a group with a system job that takes 40 percent of each node was not lowered at all. With `utilization_below = 0` a group keeps its nodes. The headroom and the reserve of a group hold as before. A `sysbatch` allocation that still runs has until the `drain_deadline` of its node to end; with the selector `empty`, which drains no node, it keeps the group as it is.
+* autoscaler: A node group whose nodes run nothing but system jobs is lowered to its minimum, whatever part of the nodes these jobs take. Before, their use counted as work, so the last node was always kept, and a group with a system job that takes 40 percent of each node was not lowered at all. With `utilization_below = 0` a group keeps its nodes. The headroom and the reserve of a group hold as before. A `sysbatch` allocation that still runs has until the `drain_deadline` of its node to end; with the selector `empty`, which drains no node, it keeps the group as it is.
 
 * autoscaler: Blocked work of a job whose `spread` gives a datacenter 0 percent gets no node there while a node group of another datacenter can take it. Before, such a group was offered again as soon as the other datacenters had their shares.
 

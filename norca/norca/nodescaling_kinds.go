@@ -52,7 +52,7 @@ const nodeGroupKindSchema = `{
         "datacenter": {"type": "string", "minLength": 1},
         "node_class": {"type": "string"},
         "replicas": {"type": "integer", "minimum": 0},
-        "min": {"type": "integer", "minimum": 0, "default": 0},
+        "min": {"type": "integer", "minimum": 0, "default": 1},
         "max": {"type": "integer", "minimum": 0},
         "priority": {"type": "integer", "default": 0},
         "weight": {"type": "integer", "minimum": 1, "default": 1},
@@ -334,6 +334,14 @@ func builtinNodeScalingKinds() []*structs.ObjectKind {
 			Schema:      nodeGroupKindSchema,
 			Scale:       &structs.ObjectKindScale{SpecPath: "spec.replicas", StatusPath: "status.replicas"},
 			Rules: []*structs.ObjectKindRule{
+				{
+					Expression: "(!has(self.spec.min) || self.spec.min >= 1) && self.spec.max >= 1",
+					Message:    "a node group has at least one node, which shows what its machines are: min and max can't be below 1",
+				},
+				{
+					Expression: "!has(self.spec.schedule) || self.spec.schedule.all(k, (!has(self.spec.schedule[k].min) || self.spec.schedule[k].min >= 1) && (!has(self.spec.schedule[k].max) || self.spec.schedule[k].max >= 1))",
+					Message:    "a node group has at least one node, which shows what its machines are: min and max of a window of schedule can't be below 1",
+				},
 				{
 					Expression: "!has(self.spec.min) || self.spec.min <= self.spec.max",
 					Message:    "min must not exceed max",

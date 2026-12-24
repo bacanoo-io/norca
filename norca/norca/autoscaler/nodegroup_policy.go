@@ -106,7 +106,7 @@ func nodeGroupPolicy(obj *structs.CustomObject) (*structs.ScalingPolicy, error) 
 	p := &structs.ScalingPolicy{
 		ID:          nodeGroupPolicyPrefix + obj.Name,
 		Type:        structs.ScalingPolicyTypeHorizontal,
-		Min:         asInt(spec["min"]),
+		Min:         minNodes(spec),
 		Max:         asInt(spec["max"]),
 		Engine:      structs.ScalingPolicyEngineBuiltin,
 		Enabled:     true,

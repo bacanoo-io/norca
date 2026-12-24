@@ -170,6 +170,7 @@ type demandGroup struct {
 	pending  int64  // asked for and not joined yet
 	joining  int64  // of those, the ones that have a machine
 	min, max int64  // with the active windows of spec.schedule
+	hasNode  bool   // a node of it is ready, and shows what its machines are
 	windows  string // the active windows that changed min or max
 	priority int64
 	weight   int64
@@ -199,10 +200,8 @@ type demandGroup struct {
 	// their task groups (nodegroup_system.go).
 	room   NodeSize
 	system []*structs.TaskGroup
-	// systemExclusive is what they take that a node has once only, and isCoreUnknown says
-	// that they reserve cores whose MHz no node tells.
+	// systemExclusive is what they take that a node has once only.
 	systemExclusive []string
-	isCoreUnknown   bool
 	// mark stands for what an empty node of the group is (nodegroup_no_place.go).
 	mark string
 	// coreMHz is the MHz of one core of the group's nodes, for the work
@@ -444,6 +443,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		g.unable = unableReason(status)
 		g.degraded = degradedReason(g, r.unreadySince, now)
 		_, g.isShort = r.unreadySince[g.name]
+		g.hasNode = g.ready > 0 && countReady(g.members) > 0
 		// The servers know that the nodes of a group went down before its
 		// operator reports fewer of them, and the work of those nodes is
 		// already on its way to the others.
@@ -813,7 +813,7 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 		// of the group; the blocked work does not.
 		var headAdd int64
 		var headReason string
-		if g.keepsAhead() {
+		if g.keepsAhead() && g.hasNode {
 			wanted := g.aheadWanted(g.freeNodes)
 			have := g.free + float64(pendingLeft)
 			switch {

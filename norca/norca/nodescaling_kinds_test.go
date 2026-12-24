@@ -57,7 +57,7 @@ func TestNodeScalingKinds(t *testing.T) {
 	must.Eq[any](t, true, resp.Object.Spec["enabled"])
 	must.Eq[any](t, false, resp.Object.Spec["enforce"])
 	must.Eq[any](t, "builtin", resp.Object.Spec["engine"])
-	must.Eq[any](t, float64(0), resp.Object.Spec["min"])
+	must.Eq[any](t, float64(1), resp.Object.Spec["min"])
 
 	// The repair of nodes that are down while their instance runs.
 	withRepair := validNodeGroupSpec()

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 )
@@ -38,11 +39,25 @@ func TestDemand_StuckWorkDoesNotGrowTheGroup(t *testing.T) {
 	gauges(h, 3, 0)
 	key := targetKey{namespace: "default", job: "win", group: "g"}
 
+	joined := []string{"", "", ""}
 	look := func() int64 {
 		t.Helper()
 		must.NoError(t, h.runner.scaleForDemand(ctx))
 		n := specReplicas(t, h, "workers-a")
-		// The operator brings up every node asked for before the next look.
+		// The operator brings up every node asked for, and removes the others, before the next look.
+		for ; int64(len(joined)) > n; joined = joined[:len(joined)-1] {
+			if id := joined[len(joined)-1]; id != "" {
+				objects.index++
+				must.NoError(t, h.store.DeleteNode(structs.MsgTypeTestSetup, objects.index, []string{id}))
+			}
+		}
+		for int64(len(joined)) < n {
+			node := mock.Node()
+			node.Datacenter, node.NodePool, node.NodeClass = "dc-a", "workers", ""
+			objects.index++
+			must.NoError(t, h.store.UpsertNode(structs.MsgTypeTestSetup, objects.index, node))
+			joined = append(joined, node.ID)
+		}
 		objects.setStatus("workers-a", map[string]any{"replicas": float64(n), "joining": float64(0)})
 		return n
 	}
@@ -58,21 +73,21 @@ func TestDemand_StuckWorkDoesNotGrowTheGroup(t *testing.T) {
 
 	// Still blocked well after the node joined: the work is stuck.
 	var seq []int64
-	for range 8 {
-		h.clock.Advance(20 * time.Minute)
+	for range 60 {
+		h.clock.Advance(time.Minute)
 		seq = append(seq, look())
 	}
 	for _, n := range seq {
 		must.LessEq(t, int64(4), n, must.Sprintf("the group grew for stuck work: %v", seq))
 	}
-	must.StrContains(t, h.runner.capacity.unhelped(key), "they joined, and the scheduler still cannot place it")
+	must.StrContains(t, h.runner.capacity.unhelped(key), "was there for it, or for work that asks for no more than it")
 	// It does not keep the group from scaling down.
 	must.Less(t, int64(4), seq[len(seq)-1], must.Sprintf("the group was not lowered: %v", seq))
 
-	// A change of the job is new work: it may raise the group again.
+	// A change of what the job asks for is new work: it may raise the group again.
 	h.runner.deps.BlockedDemand = func() map[[2]string][]Unplaced {
 		return map[[2]string][]Unplaced{{"dc-a", "workers"}: {{
-			Namespace: "default", Job: "win", JobIndex: 8, Group: "g", Count: 1, CPU: 100, Memory: 256,
+			Namespace: "default", Job: "win", JobIndex: 8, Group: "g", Count: 1, CPU: 100, Memory: 256, Asks: "other",
 		}}}
 	}
 	before := specReplicas(t, h, "workers-a")
