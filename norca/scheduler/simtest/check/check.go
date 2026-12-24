@@ -118,6 +118,12 @@ type Cluster struct {
 	// noted it: the state may have it wrong.
 	Lost map[string]Moment
 
+	// NewWork has, for each job and group, the versions of the job from which on the tasks
+	// are other ones than before, and those for which all work was asked for again, in
+	// ascending order. The caller noted it when it registered them. A version that is not
+	// here has the work of the one before.
+	NewWork map[JobKey]map[string][]uint64
+
 	// Region is the region of the servers.
 	Region string
 }

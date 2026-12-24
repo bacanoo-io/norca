@@ -48,7 +48,8 @@ type modelRun struct {
 	created int                   // evaluations of the harness that were looked at
 
 	version int
-	done    map[string]time.Time // when the work of a name was known to be done, in this version
+	work    int                  // the version in which the work was last another one, or asked for again
+	done    map[string]time.Time // when the work of a name was known to be done
 	steps   []string
 	failed  string
 }
@@ -489,14 +490,21 @@ func (r *modelRun) event() string {
 	case 11:
 		job := r.job().Copy()
 		r.version++
-		clear(r.done)
 		what := "new count"
 		if r.rng.Intn(3) > 0 {
 			what = "new tasks"
+			r.work = r.version
+			clear(r.done)
 			job.TaskGroups[0].Tasks[0].Env = map[string]string{"V": strconv.Itoa(r.version)}
 		}
 		job.TaskGroups[0].Count = 1 + r.rng.Intn(5)
-		must.NoError(r.t, r.h.State.UpsertJob(structs.MsgTypeTestSetup, r.h.NextIndex(), nil, job))
+		upsert := r.h.State.UpsertJob
+		if r.batch && r.rng.Intn(5) == 0 {
+			what += ", new run"
+			upsert, r.work = r.h.State.UpsertJobRerun, r.version
+			clear(r.done)
+		}
+		must.NoError(r.t, upsert(structs.MsgTypeTestSetup, r.h.NextIndex(), nil, job))
 		r.due(structs.EvalTriggerJobRegister)
 		return fmt.Sprintf("version: %s, count %d", what, job.TaskGroups[0].Count)
 	case 12:
@@ -528,13 +536,13 @@ func (r *modelRun) check() {
 		case canarying && a.DeploymentID == d.ID && a.DeploymentStatus.IsCanary():
 		case !a.TerminalStatus() && a.ClientStatus != structs.AllocClientStatusUnknown:
 			live++
-		case r.batch && a.ClientStatus == structs.AllocClientStatusComplete && a.RanSuccessfully() && a.Job.Version == job.Version:
+		case r.batch && a.ClientStatus == structs.AllocClientStatusComplete && a.RanSuccessfully() && int(a.Job.Version) >= r.work:
 			if _, ok := r.done[a.Name]; !ok {
 				r.done[a.Name] = time.Now()
 			}
 		}
 		// What was placed while nobody knew of the work may do it too
-		if done, ok := r.done[a.Name]; ok && a.Job.Version == job.Version && time.Unix(0, a.CreateTime).After(done) {
+		if done, ok := r.done[a.Name]; ok && int(a.Job.Version) >= r.work && time.Unix(0, a.CreateTime).After(done) {
 			r.fail("twice", "%s did its work, and another one was placed after that:%s", a.Name, r.show())
 		}
 	}
@@ -546,11 +554,11 @@ func (r *modelRun) check() {
 	}
 }
 
-// doneNow returns the names whose work is done in the version of the job.
+// doneNow returns the names whose work is done, also in an older version with the same tasks.
 func (r *modelRun) doneNow() map[string]bool {
 	done := map[string]bool{}
 	for _, a := range r.allocs() {
-		if r.batch && a.RanSuccessfully() && a.Job.Version == r.job().Version {
+		if r.batch && a.RanSuccessfully() && int(a.Job.Version) >= r.work {
 			done[a.Name] = true
 		}
 	}
@@ -562,7 +570,6 @@ func (r *modelRun) stopAndStart() string {
 	register := func(stop bool, trigger string) {
 		job := r.job().Copy()
 		r.version++
-		clear(r.done)
 		job.Stop = stop
 		if !stop {
 			job.TaskGroups[0].Count = 1 + r.rng.Intn(5)

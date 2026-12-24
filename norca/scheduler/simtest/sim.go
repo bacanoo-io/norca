@@ -62,6 +62,10 @@ type Report struct {
 	// Known counts the violations by the ID of the finding.
 	Known map[string]int
 
+	// Repeated is how often work of a batch job was done that was done before
+	// (check.Repeated).
+	Repeated int
+
 	// Evals and Plans say how much was done.
 	Evals, Plans, Placed, Rejected int
 }
@@ -145,6 +149,9 @@ type Sim struct {
 	// lost maps the allocations that were lost to when they were.
 	lost map[string]check.Moment
 
+	// newWork is check.Cluster.NewWork.
+	newWork map[check.JobKey]map[string][]uint64
+
 	// evals counts the evaluations made for each job, for their IDs.
 	evals map[string]int
 }
@@ -158,7 +165,8 @@ func newSim(r *Runner, s Scenario) *Sim {
 	}
 	sim := &Sim{
 		State: store, Scenario: s, Config: r.Config, t: r.t, trace: r.Trace, applier: r.NewApplier(), index: 10,
-		evals: map[string]int{}, blamed: map[check.JobKey]string{}, lost: map[string]check.Moment{}, Report: Report{Known: map[string]int{}},
+		evals: map[string]int{}, blamed: map[check.JobKey]string{}, lost: map[string]check.Moment{},
+		newWork: map[check.JobKey]map[string][]uint64{}, Report: Report{Known: map[string]int{}},
 	}
 	sim.must(store.SchedulerSetConfig(sim.Next(), &structs.SchedulerConfiguration{
 		SchedulerAlgorithm: structs.SchedulerAlgorithm(cmp.Or(s.Cluster.Algorithm, "binpack")),
@@ -220,7 +228,7 @@ func (s *Sim) Cluster() *check.Cluster {
 			s.lost[a.ID] = check.Moment{Time: time.Now(), Index: a.ModifyIndex}
 		}
 	}
-	c.Lost = maps.Clone(s.lost)
+	c.Lost, c.NewWork = maps.Clone(s.lost), s.newWork
 	return c
 }
 
@@ -591,6 +599,7 @@ func (s *Sim) settle() {
 	s.checkStep()
 	c := s.Cluster()
 	s.Add(check.Settled(c)...)
+	s.Report.Repeated = check.Repeated(c)
 	if s.failed() {
 		return
 	}
@@ -752,6 +761,7 @@ func (w *worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.
 		s.Add(check.QuotaGrowth(before, after)...)
 		s.Add(check.Placements(before, after, plan.Steps)...)
 		s.Add(check.Updates(before, after, plan.Job)...)
+		s.Add(check.Preempted(before, after)...)
 		if full {
 			// Else the new one may be there and the stop of the old one refused
 			s.Add(check.Places(before, after, plan.Job, time.Now())...)

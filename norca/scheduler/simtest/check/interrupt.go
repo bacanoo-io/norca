@@ -21,6 +21,77 @@ func sameVersion(a *structs.Allocation, job *structs.Job) bool {
 	return a.Job.Version == job.Version && a.Job.CreateIndex == job.CreateIndex
 }
 
+// sameWork returns whether what the allocation does is the work of the job as it is: no
+// version since that of the allocation has other tasks.
+func (c *Cluster) sameWork(a *structs.Allocation, job *structs.Job) bool {
+	if a.Job.CreateIndex != job.CreateIndex {
+		return false
+	}
+	since := uint64(0)
+	for _, version := range c.NewWork[JobKey{job.Namespace, job.ID}][a.TaskGroup] {
+		if version <= job.Version {
+			since = version
+		}
+	}
+	return a.Job.Version >= since
+}
+
+// Interrupted returns the names of the group whose work was interrupted, when the group says
+// that such work is not done again: the last allocation of the name that has this work was
+// stopped by the servers or its client before its end, after it had started, and nobody asked
+// for the work since. One that failed by itself is not interrupted, however it is replaced.
+// With known, only these allocations count, as they were before a plan. One that this plan
+// replaced for a new version, on whose node the group may not run any more, is not
+// interrupted either.
+func (c *Cluster) Interrupted(job *structs.Job, tg *structs.TaskGroup, known map[string]*structs.Allocation) map[string]*structs.Allocation {
+	if job.Type != "batch" || job.Stop || tg.ReschedulePolicy == nil || tg.ReschedulePolicy.Interrupted != "fail" {
+		return nil
+	}
+	last, settled := map[string]*structs.Allocation{}, map[string]bool{}
+	for _, a := range c.LiveOrGone(job, tg.Name) {
+		if known != nil && known[a.ID] == nil || !c.sameWork(a, job) {
+			continue
+		}
+		settled[a.Name] = settled[a.Name] || succeeded(a) || Live(a) && a.ClientStatus != "unknown"
+		if best := last[a.Name]; best == nil || best.CreateIndex < a.CreateIndex {
+			last[a.Name] = a
+		}
+	}
+	for name, a := range last {
+		stopped := a.DesiredStatus != "run" || a.ClientStatus == "complete"
+		asked := a.DesiredTransition.ForceReschedule != nil && *a.DesiredTransition.ForceReschedule
+		if was := known[a.ID]; was != nil && was.DesiredStatus == "run" && (was.ClientStatus == "failed" || c.updated(was, job)) {
+			stopped = false
+		}
+		if settled[name] || !stopped || asked || !started(a) {
+			delete(last, name)
+		}
+	}
+	return last
+}
+
+// updated returns whether the allocation could have stayed where it runs, but for a newer
+// version of the job.
+func (c *Cluster) updated(a *structs.Allocation, job *structs.Job) bool {
+	n := c.Nodes[a.NodeID]
+	return Live(a) && a.ClientStatus != "unknown" && a.Job.Version < job.Version && n != nil && n.Status == "ready" &&
+		n.DrainStrategy == nil && (a.DesiredTransition.Migrate == nil || !*a.DesiredTransition.Migrate)
+}
+
+// started returns whether a task of the allocation may have run: only its client can tell
+// that none did, at the end.
+func started(a *structs.Allocation) bool {
+	if a.ClientStatus != "complete" && a.ClientStatus != "failed" {
+		return true
+	}
+	for _, s := range a.TaskStates {
+		if !s.StartedAt.IsZero() {
+			return true
+		}
+	}
+	return false
+}
+
 // endedAway returns whether the client of the allocation was disconnected and not
 // back yet when the last task ended.
 func endedAway(a *structs.Allocation) bool {
@@ -91,16 +162,25 @@ func endedAt(a *structs.Allocation) time.Time {
 }
 
 // succeeded returns whether the allocation of a batch job ran to its end: all its tasks
-// ended with exit code 0, and its client did not kill them.
+// ended with exit code 0, and its client did not kill them, or kill_exit_done says that the
+// main tasks had done their work then.
 func succeeded(a *structs.Allocation) bool {
 	if a.Job.Type != "batch" || a.ClientStatus != "complete" || len(a.TaskStates) == 0 {
 		return false
 	}
+	// The groups here have one main task
+	killedToo := slices.ContainsFunc(groupOf(a.Job, a.TaskGroup).Tasks, func(t *structs.Task) bool {
+		return t.Lifecycle == nil && t.KillExitDone
+	})
 	for _, s := range a.TaskStates {
-		if s.Failed || len(s.Events) == 0 {
+		events := s.Events
+		if n := len(events); killedToo && n > 0 && events[n-1].Type == structs.TaskKilled {
+			events = events[:n-1]
+		}
+		if s.Failed || len(events) == 0 {
 			return false
 		}
-		if last := s.Events[len(s.Events)-1]; last.Type != structs.TaskTerminated || last.ExitCode != 0 {
+		if last := events[len(events)-1]; last.Type != structs.TaskTerminated || last.ExitCode != 0 {
 			return false
 		}
 	}
@@ -203,9 +283,13 @@ func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation
 
 // batchPlaces is Places for a batch job.
 func batchPlaces(before, after *Cluster, job *structs.Job, now time.Time) []Violation {
-	had := before.ids()
+	had := make(map[string]*structs.Allocation, len(before.Allocs))
+	for _, a := range before.Allocs {
+		had[a.ID] = a
+	}
 	var out []Violation
 	for _, tg := range job.TaskGroups {
+		interrupted := after.Interrupted(job, tg, had)
 		running, done, held, ran := map[string]int{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 		for _, a := range before.LiveOf(job.Namespace, job.ID, tg.Name) {
 			ran[a.Name] = ran[a.Name] || a.ClientStatus != "unknown"
@@ -215,11 +299,11 @@ func batchPlaces(before, after *Cluster, job *structs.Job, now time.Time) []Viol
 			if Live(a) && a.ClientStatus != "unknown" {
 				running[a.Name]++
 			}
-			done[a.Name] = done[a.Name] || sameVersion(a, job) && succeeded(a)
+			done[a.Name] = done[a.Name] || after.sameWork(a, job) && succeeded(a)
 			held[a.Name] = held[a.Name] || a.NextAllocation == "" && after.heldUntil(a).After(now.Add(time.Second))
 		}
 		for _, a := range group {
-			if had[a.ID] {
+			if had[a.ID] != nil {
 				continue
 			}
 			why := ""
@@ -228,6 +312,8 @@ func batchPlaces(before, after *Cluster, job *structs.Job, now time.Time) []Viol
 				why = fmt.Sprintf("the count is %d", tg.Count)
 			case done[a.Name]:
 				why = "its work is done"
+			case interrupted[a.Name] != nil:
+				why = "its work was interrupted and is not done again"
 			case running[a.Name] > 1:
 				why = "another one runs"
 			case held[a.Name] && !ran[a.Name]:
@@ -249,6 +335,62 @@ func (c *Cluster) ids() map[string]bool {
 		ids[a.ID] = true
 	}
 	return ids
+}
+
+// Preempted checks that one plan preempts nothing of a group that may not be preempted.
+func Preempted(before, after *Cluster) []Violation {
+	was := make(map[string]*structs.Allocation, len(before.Allocs))
+	for _, a := range before.Allocs {
+		was[a.ID] = a
+	}
+	var out []Violation
+	for _, a := range after.Allocs {
+		old := was[a.ID]
+		if old == nil || old.DesiredStatus != "run" || a.DesiredStatus != "evict" {
+			continue
+		}
+		if may := groupOf(old.Job, old.TaskGroup).Preemptible; may != nil && !*may {
+			out = append(out, Violation{Rule: RuleCount, Check: "preempted", Namespace: a.Namespace, Job: a.JobID, Group: a.TaskGroup,
+				Alloc: a.Name, Detail: "it is preempted, but its group is not preemptible"})
+		}
+	}
+	return out
+}
+
+// Repeated returns how many allocations of batch jobs ran to exit code 0 after another one of
+// the same name and work had done so, whatever the job says about such an end.
+func Repeated(c *Cluster) int {
+	type work struct {
+		job   JobKey
+		name  string
+		index uint64
+		since int
+	}
+	ended := map[work]int{}
+	for _, a := range c.Allocs {
+		if a.Job.Type != "batch" || a.ClientStatus != "complete" || !started(a) {
+			continue
+		}
+		ok := true
+		for _, s := range a.TaskStates {
+			ok = ok && slices.ContainsFunc(s.Events, func(e *structs.TaskEvent) bool { return e.Type == structs.TaskTerminated && e.ExitCode == 0 })
+		}
+		if !ok {
+			continue
+		}
+		key := work{job: JobKey{a.Namespace, a.JobID}, name: a.Name, index: a.Job.CreateIndex}
+		for i, version := range c.NewWork[key.job][a.TaskGroup] {
+			if version <= a.Job.Version {
+				key.since = i + 1
+			}
+		}
+		ended[key]++
+	}
+	n := 0
+	for _, runs := range ended {
+		n += runs - 1
+	}
+	return n
 }
 
 // Replacements checks the time of each replacement: a lost allocation is not
@@ -276,13 +418,16 @@ func Replacements(c *Cluster) []Violation {
 		if until := c.heldUntil(old); created.Before(until) && a.CreateIndex >= c.Lost[old.ID].Index {
 			add("held", "its lost predecessor is replaced %s before its client has stopped it", until.Sub(created))
 		}
-		if !sameVersion(old, a.Job) {
+		if !c.sameWork(old, a.Job) {
 			continue
 		}
 		// Before its client reported the work nobody knew of it, and what was placed then is
 		// stopped, or did it too: Settled looks at that
 		if succeeded(old) && created.After(endedAt(old)) && !(endedAway(old) && (a.ServerTerminalStatus() || succeeded(a))) {
 			add("rerun", "its predecessor did the work already")
+		}
+		if !sameVersion(old, a.Job) {
+			continue
 		}
 		if old.ClientStatus != "failed" || endedAway(old) {
 			continue

@@ -70,7 +70,9 @@
 //
 // Of the events: deployments that are promoted, paused or failed; a change of a quota or of the
 // configuration of the scheduler while the cluster runs. Clients that disconnect
-// and allocations that fail and finish are only in the runs of InterruptConfig.
+// and allocations that fail and finish are only in the runs of InterruptConfig and of those
+// made from it, a forced rescheduling and a new run of a batch job in those of
+// BatchRulesConfig.
 //
 // Of the servers: the evaluation broker, the tracker of blocked evaluations, the
 // drainer, the deployment watcher and the garbage collection. The simulation

@@ -36,6 +36,9 @@ type Config struct {
 	// compare the plans (P1). 0 turns the comparison off.
 	Replays int
 
+	// Preemption turns preemption on in every run, and not only in some.
+	Preemption bool
+
 	// Shape changes every job the generator made, nil for no change.
 	Shape func(*Gen, *JobSpec)
 }
@@ -391,7 +394,7 @@ func Generate(seed uint64, cfg Config) Scenario {
 	if g.Chance(25) {
 		s.Cluster.Algorithm = "spread"
 	}
-	s.Cluster.Preemption = g.Chance(20)
+	s.Cluster.Preemption = g.Chance(20) || cfg.Preemption
 	if g.Chance(30) {
 		g.quota = true
 		s.Cluster.Quota = &QuotaSpec{}

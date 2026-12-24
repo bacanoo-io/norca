@@ -205,6 +205,9 @@ type TaskSpec struct {
 	Cores    int `json:",omitempty"`
 	MemoryMB int
 	Devices  []RequestSpec `json:",omitempty"`
+
+	// ExitDone is kill_exit_done.
+	ExitDone bool `json:",omitempty"`
 }
 
 // UpdateSpec is the update block of a service job. The rest of the block has
@@ -246,6 +249,11 @@ type GroupSpec struct {
 	// stop_after_client_disconnect. A job may have one of them.
 	MaxDisconnect time.Duration `json:",omitempty"`
 	StopAfter     time.Duration `json:",omitempty"`
+
+	// Hold is interrupted = "fail" of the reschedule block, and Protected is
+	// preemptible = false.
+	Hold      bool `json:",omitempty"`
+	Protected bool `json:",omitempty"`
 }
 
 // JobSpec is a job.
@@ -400,6 +408,8 @@ func (g GroupSpec) build(j *structs.Job, rev int) *structs.TaskGroup {
 			Env:       map[string]string{"REV": fmt.Sprint(rev)},
 			LogConfig: structs.DefaultLogConfig(),
 			Resources: &structs.Resources{CPU: t.CPU, Cores: t.Cores, MemoryMB: t.MemoryMB},
+
+			KillExitDone: t.ExitDone,
 		}
 		task.LogConfig.MaxFiles, task.LogConfig.MaxFileSizeMB = 1, 1
 		if t.Hook != "" {
@@ -437,6 +447,12 @@ func (g GroupSpec) build(j *structs.Job, rev int) *structs.TaskGroup {
 				tg.ReschedulePolicy = &structs.ReschedulePolicy{}
 			}
 		}
+	}
+	if g.Hold {
+		tg.ReschedulePolicy.Interrupted = structs.RescheduleInterruptedFail
+	}
+	if g.Protected {
+		tg.Preemptible = pointer.Of(false)
 	}
 	if g.MaxDisconnect != 0 {
 		tg.MaxClientDisconnect = &g.MaxDisconnect

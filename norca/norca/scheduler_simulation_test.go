@@ -70,6 +70,7 @@ func simShapes() []simShape {
 		{"large", 10, 20 * time.Second, large},
 		{"interrupted", 600, 20 * time.Second, simtest.InterruptConfig()},
 		{"batch", 400, 20 * time.Second, simtest.BatchConfig()},
+		{"batch-rules", 600, 25 * time.Second, simtest.BatchRulesConfig()},
 	}
 }
 
@@ -80,10 +81,11 @@ func TestSchedulerSimulation(t *testing.T) {
 				shape.config.Known = simtest.OpenFindings()
 			}
 			r := simtest.NewRunner(t, shape.config, newSimApplier)
-			start, known, ran := time.Now(), map[string]int{}, 0
+			start, known, ran, repeated := time.Now(), map[string]int{}, 0, 0
 			run := func(seed uint64) {
 				ran++
 				report := r.Run(simtest.Generate(seed, r.Config))
+				repeated += report.Repeated
 				for id, n := range report.Known {
 					known[id] += n
 				}
@@ -116,7 +118,7 @@ func TestSchedulerSimulation(t *testing.T) {
 				}
 				run(seed)
 			}
-			t.Logf("%d of %d seeds, open findings met: %v", ran, shape.seeds, known)
+			t.Logf("%d of %d seeds, open findings met: %v, work done twice: %d", ran, shape.seeds, known, repeated)
 		})
 	}
 }

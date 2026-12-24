@@ -41,11 +41,13 @@ func TestGenerate(t *testing.T) {
 		must.Between(t, cfg.Nodes[0], nodes, cfg.Nodes[1]+cfg.Events)
 		must.LessEq(t, cfg.Jobs[1], len(jobs))
 	}
-	for seed := range uint64(100) {
-		for _, e := range Generate(seed, InterruptConfig()).Events {
-			kinds[e.Kind]++
-			if e.Job != nil {
-				countFeatures(features, e.Job)
+	for _, cfg := range []Config{InterruptConfig(), BatchRulesConfig()} {
+		for seed := range uint64(100) {
+			for _, e := range Generate(seed, cfg).Events {
+				kinds[e.Kind]++
+				if e.Job != nil {
+					countFeatures(features, e.Job)
+				}
 			}
 		}
 	}
@@ -57,6 +59,7 @@ func TestGenerate(t *testing.T) {
 		"distinct_hosts", "distinct_property", "separate", "colocate", "preferred", "update", "reschedule", "pool", "quota",
 		"max_client_disconnect", "stop_after_client_disconnect", "update with a disconnect rule",
 		"service", "batch", "system", "sysbatch", "groups",
+		"interrupted = fail", "not preemptible", "kill_exit_done",
 	} {
 		must.Positive(t, features[name], must.Sprintf("no job with %s", name))
 	}
@@ -73,6 +76,8 @@ func countFeatures(n map[string]int, j *JobSpec) {
 	add("quota", j.Namespace == QuotaNamespace)
 	add("groups", len(j.Groups) > 1)
 	for _, g := range j.Groups {
+		add("interrupted = fail", g.Hold)
+		add("not preemptible", g.Protected)
 		add("static port", len(g.StaticPorts) > 0)
 		add("dynamic port", g.DynamicPorts > 0)
 		add("disk", g.DiskMB > 0)
@@ -99,6 +104,7 @@ func countFeatures(n map[string]int, j *JobSpec) {
 			add("cores", task.Cores > 0)
 			add("devices", len(task.Devices) > 0)
 			add("sidecar", task.Sidecar)
+			add("kill_exit_done", task.ExitDone)
 		}
 	}
 }

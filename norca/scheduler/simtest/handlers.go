@@ -29,6 +29,8 @@ var handlers = map[Kind]Handler{
 	JobRegister:    jobRegister,
 	JobScale:       jobScale,
 	JobStop:        jobStop,
+	JobRerun:       jobRerun,
+	JobForce:       jobForce,
 	Clients:        clients,
 	NodeDisconnect: nodeDisconnect,
 	AllocFail:      ends(structs.AllocClientStatusFailed),
@@ -225,6 +227,7 @@ func jobRegister(s *Sim, e Event) error {
 		if err := s.State.UpsertJob(structs.JobRegisterRequestType, s.Next(), nil, j); err != nil {
 			return err
 		}
+		s.noteWork(old, s.Job(j.ID), false)
 	}
 	s.Enqueue(s.NewEval(s.Job(j.ID), structs.EvalTriggerJobRegister))
 	return nil

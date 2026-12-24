@@ -115,3 +115,75 @@ func TestPlaces_HeldOnceForAName(t *testing.T) {
 	after.Allocs = append(slices.Clone(before.Allocs), w.alloc(w.n0, 0))
 	must.SliceEmpty(t, check.Places(&before, &after, w.job, now))
 }
+
+// g[0] of a batch group with interrupted = "fail" was stopped, or did its work, in an older
+// version of the job. The tasks are the same since, so g[0] is not placed again.
+func TestPlaces_WorkOfAnOlderVersion(t *testing.T) {
+	now := time.Now()
+	ran := func(exit int, killed bool) map[string]*structs.TaskState {
+		s := &structs.TaskState{State: "dead", StartedAt: now, FinishedAt: now, Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated).SetExitCode(exit)}}
+		if killed {
+			s.Events = append(s.Events, structs.NewTaskEvent(structs.TaskKilled))
+		}
+		return map[string]*structs.TaskState{"main": s}
+	}
+	for name, c := range map[string]struct {
+		change  func(a *structs.Allocation, j *structs.Job)
+		newWork []uint64
+		faults  int
+	}{
+		"done":                    {change: func(a *structs.Allocation, _ *structs.Job) { a.TaskStates = ran(0, false) }, faults: 1},
+		"done, then other tasks":  {change: func(a *structs.Allocation, _ *structs.Job) { a.TaskStates = ran(0, false) }, newWork: []uint64{0, 1}},
+		"done before a later one": {change: func(a *structs.Allocation, _ *structs.Job) { a.TaskStates = ran(0, false) }, newWork: []uint64{0, 2}, faults: 1},
+		"interrupted":             {change: func(a *structs.Allocation, _ *structs.Job) { a.TaskStates = ran(143, true) }, faults: 1},
+		"interrupted, then asked for": {change: func(a *structs.Allocation, _ *structs.Job) {
+			again := true
+			a.TaskStates, a.DesiredTransition.ForceReschedule = ran(143, true), &again
+		}},
+		"never started": {change: func(a *structs.Allocation, _ *structs.Job) {
+			a.TaskStates = ran(143, true)
+			a.TaskStates["main"].StartedAt = time.Time{}
+		}},
+		"may run again": {change: func(a *structs.Allocation, j *structs.Job) {
+			a.TaskStates, j.TaskGroups[0].ReschedulePolicy.Interrupted = ran(143, true), "rerun"
+		}},
+		"exit code 0 on the signal": {change: func(a *structs.Allocation, j *structs.Job) {
+			a.TaskStates, j.TaskGroups[0].ReschedulePolicy.Interrupted = ran(0, true), "rerun"
+		}},
+		"exit code 0 on the signal, kill_exit_done": {change: func(a *structs.Allocation, j *structs.Job) {
+			a.TaskStates, j.TaskGroups[0].ReschedulePolicy.Interrupted = ran(0, true), "rerun"
+			a.Job.TaskGroups[0].Tasks[0].KillExitDone = true
+		}, faults: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, func(j *simtest.JobSpec) {
+				plain(j)
+				j.Type, j.Groups[0].Hold = "batch", true
+			})
+			w.a0.Job = w.job.Copy()
+			w.a0.ClientStatus, w.a0.DesiredStatus = "complete", "stop"
+			w.job.Version = 1
+			c.change(w.a0, w.job)
+			if c.newWork == nil {
+				c.newWork = []uint64{0}
+			}
+			w.NewWork = map[check.JobKey]map[string][]uint64{{Namespace: w.job.Namespace, ID: w.job.ID}: {w.job.TaskGroups[0].Name: c.newWork}}
+			before, after := *w.Cluster, *w.Cluster
+			after.Allocs = append(slices.Clone(before.Allocs), w.alloc(w.n0, 0))
+			must.Len(t, c.faults, check.Places(&before, &after, w.job, now))
+		})
+	}
+}
+
+// Nothing of a group that may not be preempted is preempted.
+func TestPreempted(t *testing.T) {
+	for protected, want := range map[bool][]string{false: {}, true: {"P9/preempted"}} {
+		w := newWorld(t, func(j *simtest.JobSpec) { plain(j); j.Groups[0].Protected = protected })
+		before, after := *w.Cluster, *w.Cluster
+		evicted := w.a0.Copy()
+		evicted.DesiredStatus = "evict"
+		after.Allocs = []*structs.Allocation{evicted, w.a1}
+		must.Eq(t, want, kinds(check.Preempted(&before, &after)))
+		must.SliceEmpty(t, check.Preempted(&after, &after))
+	}
+}

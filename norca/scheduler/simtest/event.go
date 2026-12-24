@@ -40,6 +40,11 @@ const (
 	JobScale Kind = "job-scale"
 	// JobStop stops the job Name; Purge also deletes it.
 	JobStop Kind = "job-stop"
+	// JobRerun registers the batch job Name as it is once more, and asks for all of its work.
+	JobRerun Kind = "job-rerun"
+	// JobForce asks for the work of the job Name that failed or was interrupted, as an
+	// evaluation of the job with forced rescheduling does.
+	JobForce Kind = "job-force"
 
 	// Clients lets the clients work: a Share (in percent) of the
 	// allocations starts, reports healthy, and shuts down what was stopped. Of what

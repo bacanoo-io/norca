@@ -182,6 +182,9 @@ func allocPreempt(s *Sim, e Event) error {
 		if a.Job.Type != structs.JobTypeBatch || !check.Live(a) || a.ClientStatus != structs.AllocClientStatusRunning {
 			continue
 		}
+		if may := a.Job.LookupTaskGroup(a.TaskGroup).Preemptible; may != nil && !*may {
+			continue
+		}
 		h := fnv.New32a()
 		fmt.Fprint(h, a.ID, "preempt")
 		if int(h.Sum32()%100) >= e.Share {
@@ -212,6 +215,10 @@ func deadTasks(a *structs.Allocation, exit int, killed bool) map[string]*structs
 	states := map[string]*structs.TaskState{}
 	for name := range a.AllocatedResources.Tasks {
 		s := &structs.TaskState{State: structs.TaskStateDead, Failed: exit != 0 && !killed, FinishedAt: time.Now()}
+		if a.ClientStatus != structs.AllocClientStatusPending {
+			s.StartedAt = time.Now()
+			s.Events = append(s.Events, structs.NewTaskEvent(structs.TaskStarted))
+		}
 		s.Events = append(s.Events, structs.NewTaskEvent(structs.TaskTerminated).SetExitCode(exit))
 		if killed {
 			s.Events = append(s.Events, structs.NewTaskEvent(structs.TaskKilled))
