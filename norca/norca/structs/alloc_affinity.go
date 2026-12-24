@@ -337,44 +337,98 @@ func (j *Job) NeighbourRules(tg *TaskGroup) (colocate, separate []*AllocAffinity
 	return tg.Colocate, tg.Separate
 }
 
-// warnBlocksWithoutEffect returns one warning that names the blocks that have no effect in
-// the job, and where they are.
-func (j *Job) warnBlocksWithoutEffect() error {
-	if j.choosesNodes() || j.Type == JobTypeSystem { // that one is refused
+// warnBlocksWithoutEffect returns a warning for the blocks that would choose nodes, one for
+// the fields of update that need a deployment, and one for reschedule, when the job has some
+// that have no effect in it. Each names them and where they are.
+func (j *Job) warnBlocksWithoutEffect() []error {
+	if j.choosesNodes() {
 		return nil
 	}
-	var affinity, spread, colocate, separate []string // the places of each
-	note := func(places *[]string, blocks int, place string) {
-		if blocks > 0 {
-			*places = append(*places, place)
-		}
+	var nodes, update, reschedule placesOfBlocks
+	nodes.addConstraints(j.Constraints, "job")
+	if j.Type == JobTypeSysBatch { // a system job is refused with the others
+		nodes.add("affinity", len(j.Affinities) > 0, "job")
+		nodes.add("spread", len(j.Spreads) > 0, "job")
 	}
-	note(&affinity, len(j.Affinities), "job")
-	note(&spread, len(j.Spreads), "job")
 	for _, tg := range j.TaskGroups {
 		group := fmt.Sprintf("group %q", tg.Name)
-		note(&affinity, len(tg.Affinities), group)
-		note(&spread, len(tg.Spreads), group)
-		note(&colocate, len(tg.Colocate), group)
-		note(&separate, len(tg.Separate), group)
+		nodes.addConstraints(tg.Constraints, group)
+		if j.Type == JobTypeSystem {
+			update.addDeploymentFields(tg.Update, group)
+			continue
+		}
+		nodes.add("affinity", len(tg.Affinities) > 0, group)
+		nodes.add("spread", len(tg.Spreads) > 0, group)
+		nodes.add(AllocAffinityKindColocate, len(tg.Colocate) > 0, group)
+		nodes.add(AllocAffinityKindSeparate, len(tg.Separate) > 0, group)
 		for _, task := range tg.Tasks {
-			note(&affinity, len(task.Affinities), fmt.Sprintf("task %q of %s", task.Name, group))
+			nodes.add("affinity", len(task.Affinities) > 0, fmt.Sprintf("task %q of %s", task.Name, group))
+		}
+		// Without the block all of its values are zero
+		reschedule.add("reschedule", tg.ReschedulePolicy != nil && *tg.ReschedulePolicy != ReschedulePolicy{}, group)
+	}
+
+	var warnings []error
+	warn := func(places placesOfBlocks, why string) {
+		if len(places) > 0 {
+			warnings = append(warnings, fmt.Errorf("%s: no effect in a %s job, %s", places, j.Type, why))
 		}
 	}
-	var found []string
-	for _, block := range []struct {
-		name   string
-		places []string
-	}{{"affinity", affinity}, {"spread", spread}, {AllocAffinityKindColocate, colocate}, {AllocAffinityKindSeparate, separate}} {
-		if len(block.places) > 0 {
-			found = append(found, fmt.Sprintf("%s (%s)", block.name, strings.Join(block.places, ", ")))
-		}
+	warn(nodes, "it runs on every suitable node; use a constraint, a node pool or the datacenters")
+	warn(update, "it has no deployment; the next step of an update comes after stagger")
+	warn(reschedule, "a failed allocation goes to no other node; use the restart block")
+	return warnings
+}
+
+// placesOfBlocks are the names of blocks or fields, each with the places in the job where it
+// is, in the order in which they were found.
+type placesOfBlocks []blockPlaces
+
+type blockPlaces struct {
+	name   string
+	places []string
+}
+
+func (p *placesOfBlocks) add(name string, isThere bool, place string) {
+	if !isThere {
+		return
 	}
-	if len(found) == 0 {
-		return nil
+	i := slices.IndexFunc(*p, func(b blockPlaces) bool { return b.name == name })
+	if i < 0 {
+		i = len(*p)
+		*p = append(*p, blockPlaces{name: name})
 	}
-	return fmt.Errorf("%s: no effect in a %s job, it runs on every suitable node; use a constraint, a node pool or the datacenters",
-		strings.Join(found, ", "), j.Type)
+	(*p)[i].places = append((*p)[i].places, place)
+}
+
+func (p *placesOfBlocks) addConstraints(constraints []*Constraint, place string) {
+	p.add(ConstraintDistinctHosts, slices.ContainsFunc(constraints, func(c *Constraint) bool {
+		return c.Operand == ConstraintDistinctHosts
+	}), place)
+}
+
+// addDeploymentFields adds the fields of an update block that only a deployment reads. One
+// with its default value cannot be told from one that was left out.
+func (p *placesOfBlocks) addDeploymentFields(u *UpdateStrategy, place string) {
+	if u == nil {
+		return
+	}
+	d := DefaultUpdateStrategy
+	p.add("canary", u.Canary != d.Canary, place)
+	p.add("auto_promote", u.AutoPromote != d.AutoPromote, place)
+	p.add("auto_revert", u.AutoRevert != d.AutoRevert, place)
+	p.add("health_check", u.HealthCheck != d.HealthCheck, place)
+	p.add("min_healthy_time", u.MinHealthyTime != d.MinHealthyTime, place)
+	p.add("healthy_deadline", u.HealthyDeadline != d.HealthyDeadline, place)
+	p.add("progress_deadline", u.ProgressDeadline != d.ProgressDeadline, place)
+}
+
+func (p placesOfBlocks) String() string {
+	names := make([]string, len(p))
+	for i, block := range p {
+		names[i] = fmt.Sprintf("%s (%s)", block.name, strings.Join(block.places, ", "))
+	}
+	return strings.Join(names, ", ")
 }
 
 // UsesAllocAffinities returns whether any task group of the job defines a

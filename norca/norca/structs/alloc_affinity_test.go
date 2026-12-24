@@ -4,7 +4,9 @@
 package structs
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/hashicorp/go-multierror"
@@ -104,6 +106,78 @@ func TestAllocAffinity_JobTypes(t *testing.T) {
 	}
 }
 
+// distinct_hosts, the fields of update for a deployment and reschedule are accepted in jobs in
+// which they do nothing. A warning says so, unless they have the default value.
+func TestJob_WarnsOfFieldsWithoutEffect(t *testing.T) {
+	ci.Parallel(t)
+	const (
+		nodes      = "it runs on every suitable node; use a constraint, a node pool or the datacenters"
+		deployment = "it has no deployment; the next step of an update comes after stagger"
+		noOther    = "a failed allocation goes to no other node; use the restart block"
+	)
+	hosts := []*Constraint{{Operand: ConstraintDistinctHosts}}
+	update := func(change func(*UpdateStrategy)) func(*Job) {
+		return func(j *Job) {
+			j.TaskGroups[0].Update = DefaultUpdateStrategy.Copy()
+			change(j.TaskGroups[0].Update)
+		}
+	}
+	for name, tc := range map[string]struct {
+		add              func(*Job)
+		system, sysbatch string
+	}{
+		"nothing": {add: func(*Job) {}},
+		"distinct_hosts": {
+			add:      func(j *Job) { j.Constraints, j.TaskGroups[0].Constraints = hosts, hosts },
+			system:   `distinct_hosts (job, group "web"): no effect in a system job, ` + nodes,
+			sysbatch: `distinct_hosts (job, group "web"): no effect in a sysbatch job, ` + nodes,
+		},
+		"another constraint": {add: func(j *Job) {
+			j.Constraints = []*Constraint{{Operand: ConstraintDistinctProperty, LTarget: "${node.datacenter}", RTarget: "2"}}
+		}},
+		"steps only": {add: update(func(u *UpdateStrategy) { u.MaxParallel, u.Stagger = 3, time.Minute })},
+		"canary": {
+			add:    update(func(u *UpdateStrategy) { u.Canary, u.AutoPromote, u.AutoRevert = 1, true, true }),
+			system: `canary (group "web"), auto_promote (group "web"), auto_revert (group "web"): no effect in a system job, ` + deployment,
+		},
+		"health": {
+			add: update(func(u *UpdateStrategy) {
+				u.HealthCheck, u.MinHealthyTime = UpdateStrategyHealthCheck_TaskStates, time.Second
+				u.HealthyDeadline, u.ProgressDeadline = time.Minute, time.Hour
+			}),
+			system: `health_check (group "web"), min_healthy_time (group "web"), healthy_deadline (group "web"), progress_deadline (group "web"): ` +
+				`no effect in a system job, ` + deployment,
+		},
+		"reschedule": {
+			add: func(j *Job) {
+				j.TaskGroups[0].ReschedulePolicy = &ReschedulePolicy{Attempts: 3, Interval: time.Hour, Delay: time.Minute, DelayFunction: "constant"}
+			},
+			sysbatch: `reschedule (group "web"): no effect in a sysbatch job, ` + noOther,
+		},
+	} {
+		for jobType, want := range map[string]string{JobTypeSystem: tc.system, JobTypeSysBatch: tc.sysbatch, JobTypeService: "", JobTypeBatch: ""} {
+			j := testJob()
+			j.Type, j.Periodic, j.Spreads, j.Affinities, j.Constraints = jobType, nil, nil, nil, nil
+			tg := j.TaskGroups[0]
+			tg.Networks, tg.Update, tg.ReschedulePolicy, tg.Tasks[0].Resources.Networks = nil, nil, &ReschedulePolicy{}, nil
+			tc.add(j)
+			var got []string
+			if err := j.Warnings(); err != nil {
+				for _, e := range err.(*multierror.Error).Errors {
+					if strings.Contains(e.Error(), "no effect") {
+						got = append(got, e.Error())
+					}
+				}
+			}
+			if want == "" {
+				must.SliceEmpty(t, got, must.Sprint(name, jobType))
+				continue
+			}
+			must.Eq(t, []string{want}, got, must.Sprint(name, jobType))
+		}
+	}
+}
+
 // A sysbatch job gets one warning that names all blocks that have no effect in it, and where
 // they are.
 func TestJob_WarnsOfBlocksWithoutEffect(t *testing.T) {
@@ -136,7 +210,7 @@ func TestJob_WarnsOfBlocksWithoutEffect(t *testing.T) {
 	newJob := func(jobType string) *Job {
 		j := testJob()
 		j.Type, j.Periodic, j.Spreads, j.Affinities = jobType, nil, nil, nil
-		j.TaskGroups[0].Networks = nil
+		j.TaskGroups[0].Networks, j.TaskGroups[0].ReschedulePolicy = nil, nil
 		j.TaskGroups[0].Tasks[0].Resources.Networks = nil
 		return j
 	}

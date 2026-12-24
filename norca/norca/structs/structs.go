@@ -5223,9 +5223,7 @@ func (j *Job) Warnings() error {
 		mErr.Errors = append(mErr.Errors, err)
 	}
 
-	if err := j.warnBlocksWithoutEffect(); err != nil {
-		mErr.Errors = append(mErr.Errors, err)
-	}
+	mErr.Errors = append(mErr.Errors, j.warnBlocksWithoutEffect()...)
 	mErr.Errors = append(mErr.Errors, j.warnVolumesOfOneNode()...)
 
 	// cron -> crons

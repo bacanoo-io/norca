@@ -151,3 +151,40 @@ job "scaled" {
 		must.StrContains(t, out, "Task groups with job type system do not support scaling blocks", must.Sprint(name))
 	}
 }
+
+// The defaults that the job file parser fills in do not count as given.
+func TestJobCommands_FieldsWithoutEffect(t *testing.T) {
+	ci.Parallel(t)
+	srv, client, url := testServer(t, true, nil)
+	defer srv.Shutdown()
+	waitForNodes(t, client)
+
+	for _, tc := range []struct{ jobType, block, want string }{
+		{"system", `update { max_parallel = 2 }`, ""},
+		{"system", "update {\n auto_revert = true\n }", `auto_revert (group "g"): no effect in a system job`},
+		{"sysbatch", "", ""},
+		{"sysbatch", "reschedule {\n attempts = 2\n interval = \"1h\"\n delay = \"1m\"\n delay_function = \"constant\"\n }",
+			`reschedule (group "g"): no effect in a sysbatch job`},
+	} {
+		file := filepath.Join(t.TempDir(), "job.hcl")
+		must.NoError(t, os.WriteFile(file, fmt.Appendf(nil, `
+job "fields" {
+  type = %q
+  group "g" {
+    %s
+    task "t" {
+      driver = "mock_driver"
+    }
+  }
+}`, tc.jobType, tc.block), 0o600))
+		ui := cli.NewMockUi()
+		code := (&JobValidateCommand{Meta: Meta{Ui: ui}}).Run([]string{"-address", url, file})
+		out := ui.OutputWriter.String()
+		must.Zero(t, code, must.Sprint(out, ui.ErrorWriter.String()))
+		if tc.want == "" {
+			must.StrNotContains(t, out, "no effect", must.Sprint(tc))
+			continue
+		}
+		must.StrContains(t, out, tc.want, must.Sprint(tc))
+	}
+}
