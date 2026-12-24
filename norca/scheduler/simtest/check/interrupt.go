@@ -397,7 +397,7 @@ func Repeated(c *Cluster) int {
 // replaced while its client may run it, one that did its work is not replaced,
 // and one that failed is when the reschedule block allows it. What failed while
 // its client was disconnected is left out, because the documentation does not
-// say from when on its delay counts.
+// say from when on its delay counts, and so is one that an operator wants rescheduled.
 func Replacements(c *Cluster) []Violation {
 	byID := make(map[string]*structs.Allocation, len(c.Allocs))
 	for _, a := range c.Allocs {
@@ -429,7 +429,8 @@ func Replacements(c *Cluster) []Violation {
 		if !sameVersion(old, a.Job) {
 			continue
 		}
-		if old.ClientStatus != "failed" || endedAway(old) {
+		// What an operator asked for does not wait
+		if old.ClientStatus != "failed" || endedAway(old) || old.DesiredTransition.ShouldForceReschedule() {
 			continue
 		}
 		// It was replaced while its client was away, and failed after the return

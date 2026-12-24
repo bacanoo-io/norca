@@ -112,6 +112,9 @@ func jobForce(s *Sim, e Event) error {
 		for _, a := range c.Interrupted(j, tg, nil) {
 			marks[a.ID] = &structs.DesiredTransition{ForceReschedule: pointer.Of(true)}
 		}
+		if !tg.ReschedulePolicy.Enabled() {
+			continue
+		}
 		for _, a := range c.LiveOrGone(j, tg.Name) {
 			if a.ClientStatus == structs.AllocClientStatusFailed && a.NextAllocation == "" {
 				marks[a.ID] = &structs.DesiredTransition{ForceReschedule: pointer.Of(true)}
