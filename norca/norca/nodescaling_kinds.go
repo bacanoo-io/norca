@@ -121,7 +121,8 @@ const nodeGroupKindSchema = `{
           "type": "object",
           "properties": {
             "enabled": {"type": "boolean"},
-            "after": {"type": "string", ` + nodeDuration + `}
+            "after": {"type": "string", ` + nodeDuration + `},
+            "retry_after": {"type": "string", ` + nodeDuration + `}
           },
           "additionalProperties": false
         },
@@ -369,6 +370,11 @@ func builtinNodeScalingKinds() []*structs.ObjectKind {
 				{
 					Expression: "!has(oldSelf) || (has(self.spec.node_class) ? self.spec.node_class : '') == (has(oldSelf.spec.node_class) ? oldSelf.spec.node_class : '')",
 					Message:    "node_class can't be changed",
+				},
+				{
+					// A duration of the expressions has no days.
+					Expression: "!has(self.spec.repair) || !has(self.spec.repair.retry_after) || self.spec.repair.retry_after == '1d' || !self.spec.repair.retry_after.contains('d') && duration(self.spec.repair.retry_after) >= duration('10m') && duration(self.spec.repair.retry_after) <= duration('24h')",
+					Message:    "repair.retry_after must be from 10m to 24h: a machine needs some minutes to join, and a group whose nodes are down should not wait for more than a day",
 				},
 				{
 					Expression: "!has(self.spec.schedule) || self.spec.schedule.all(k, has(self.spec.schedule[k].end) != has(self.spec.schedule[k].duration))",
