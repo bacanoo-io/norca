@@ -267,6 +267,17 @@ func (tg *TaskGroup) Diff(other *TaskGroup, contextual bool) (*TaskGroupDiff, er
 		}
 	}
 
+	// Preemptible diff (Norca)
+	if oldPrimitiveFlat != nil && newPrimitiveFlat != nil {
+		oldPrimitiveFlat["Preemptible"], newPrimitiveFlat["Preemptible"] = "", ""
+		if tg.Preemptible != nil {
+			oldPrimitiveFlat["Preemptible"] = strconv.FormatBool(*tg.Preemptible)
+		}
+		if other.Preemptible != nil {
+			newPrimitiveFlat["Preemptible"] = strconv.FormatBool(*other.Preemptible)
+		}
+	}
+
 	// StopAfterClientDisconnect diff
 	if oldPrimitiveFlat != nil && newPrimitiveFlat != nil {
 		if tg.StopAfterClientDisconnect == nil {

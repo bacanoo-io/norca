@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
@@ -148,6 +149,22 @@ func TestPolicyEngine_Evaluate(t *testing.T) {
 	req := map[string]any{"operation": "register", "namespace": "default"}
 
 	privileged := `!job.TaskGroups.exists(g, g.Tasks.exists(t, t.Driver == 'docker' && has(t.Config.privileged) && t.Config.privileged))`
+
+	// preemptible can be read whether the job sets it or not
+	for _, tc := range []struct {
+		value *bool
+		found int
+	}{{nil, 0}, {pointer.Of(true), 0}, {pointer.Of(false), 1}} {
+		other := job.Copy()
+		other.TaskGroups[0].Preemptible = tc.value
+		other.Canonicalize()
+		raw, err := EncodeJob(other)
+		must.NoError(t, err)
+		val, err := JobValue(raw)
+		must.NoError(t, err)
+		must.Len(t, tc.found, e.Evaluate(context.Background(), []*structs.AdmissionPolicy{
+			testPolicy("protected", "deny", `job.TaskGroups.all(g, g.Preemptible) || job.Priority >= 70`)}, val, req))
+	}
 
 	// violated deny rule
 	v := e.Evaluate(context.Background(), []*structs.AdmissionPolicy{testPolicy("p1", "deny", privileged)}, jobVal, req)

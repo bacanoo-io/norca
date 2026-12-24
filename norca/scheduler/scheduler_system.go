@@ -513,6 +513,7 @@ func refusedForNow(metric *structs.AllocMetric) bool {
 func mergeNodeExhausted(acc, curr *structs.AllocMetric) {
 	*acc = *mergeNodeFiltered(acc, curr)
 	acc.NodesExhausted += curr.NodesExhausted
+	acc.NodesHeld += curr.NodesHeld
 	for k, v := range curr.ClassExhausted {
 		if acc.ClassExhausted == nil {
 			acc.ClassExhausted = make(map[string]int)

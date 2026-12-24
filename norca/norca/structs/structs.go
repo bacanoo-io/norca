@@ -7171,6 +7171,10 @@ type TaskGroup struct {
 	// allocations for tasks in this group to attempt to resume running without a restart.
 	MaxClientDisconnect *time.Duration
 
+	// Preemptible says whether a job of a higher priority may preempt the allocations of
+	// the group (Norca). nil is true, see IsPreemptible.
+	Preemptible *bool
+
 	// Secrets is the group's secrets block: the default secret provider of
 	// its tasks (Norca).
 	Secrets *SecretsConfig
@@ -7242,6 +7246,7 @@ func (tg *TaskGroup) Copy() *TaskGroup {
 	if tg.MaxClientDisconnect != nil {
 		ntg.MaxClientDisconnect = tg.MaxClientDisconnect
 	}
+	ntg.Preemptible = pointer.Copy(tg.Preemptible)
 
 	ntg.Secrets = tg.Secrets.Copy()
 	ntg.SecretAccess = copySecretAccess(tg.SecretAccess)
@@ -7250,6 +7255,12 @@ func (tg *TaskGroup) Copy() *TaskGroup {
 }
 
 // Canonicalize is used to canonicalize fields in the TaskGroup.
+// IsPreemptible returns whether a job of a higher priority may preempt the allocations of the
+// group (Norca).
+func (tg *TaskGroup) IsPreemptible() bool {
+	return tg == nil || tg.Preemptible == nil || *tg.Preemptible
+}
+
 func (tg *TaskGroup) Canonicalize(job *Job) {
 	// Ensure that an empty and nil map are treated the same to avoid scheduling
 	// problems since we use reflect DeepEquals.
@@ -7274,6 +7285,11 @@ func (tg *TaskGroup) Canonicalize(job *Job) {
 	// Set a default ephemeral disk object if the user has not requested for one
 	if tg.EphemeralDisk == nil {
 		tg.EphemeralDisk = DefaultEphemeralDisk()
+	}
+
+	// (Norca) So that an admission rule can read it
+	if tg.Preemptible == nil {
+		tg.Preemptible = pointer.Of(true)
 	}
 
 	if job.Type == JobTypeSystem && tg.Count == 0 {
@@ -11950,6 +11966,12 @@ func (a *Allocation) EndNeedsEval(update *Allocation, job *Job) bool {
 		a.Interrupted(job) && ended.StoppedUnstarted(job)
 }
 
+// IsPreemptible returns whether a job of a higher priority may preempt the allocation
+// (Norca). One that the servers have stopped gives its room back in any case.
+func (a *Allocation) IsPreemptible() bool {
+	return a.ServerTerminalStatus() || a.Job == nil || a.Job.LookupTaskGroup(a.TaskGroup).IsPreemptible()
+}
+
 // StoppedByClient returns whether the client stopped the allocation before its work was done,
 // and the servers did not ask for it (Norca): the time of stop_after_client_disconnect was
 // over, and the client is back before the servers took its node for down.
@@ -12419,6 +12441,10 @@ type AllocMetric struct {
 	// NodesExhausted is the number of nodes skipped due to being
 	// exhausted of at least one resource
 	NodesExhausted int
+
+	// NodesHeld is the number of the exhausted nodes on which preemption would make the
+	// room, if the allocations there could be preempted (Norca, TaskGroup.Preemptible)
+	NodesHeld int
 
 	// ClassExhausted is the number of nodes exhausted by class
 	ClassExhausted map[string]int

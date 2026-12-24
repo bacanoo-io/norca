@@ -1389,9 +1389,10 @@ func (n *nomadFSM) applyPlanResults(msgType structs.MessageType, buf []byte, ind
 	// before the plan
 	metaChanged := n.metaChangedInPlace(&req)
 
-	// The allocations that others may preempt now, as their job has a lower priority
+	// The allocations that others may preempt now, as their job has a lower priority, or as
+	// their group protects them no more
 	lowered := n.changedInPlace(&req, func(existing *structs.Allocation, job *structs.Job) bool {
-		return existing.Job != nil && job != nil && job.Priority < existing.Job.Priority
+		return easierToPreempt(existing.Job, job, existing.TaskGroup)
 	})
 
 	eval, err := n.evalForLatePlacements(&req, index)

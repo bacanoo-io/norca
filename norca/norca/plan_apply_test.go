@@ -1277,6 +1277,34 @@ func TestPlanApply_EvalNodePlan_Stopping(t *testing.T) {
 	}
 }
 
+// The group of an allocation became one that may not be preempted after the scheduler looked at
+// it. The plan that preempts it is refused for the node, unless the servers have stopped it.
+func TestPlanApply_EvalNodePlan_Protected(t *testing.T) {
+	ci.Parallel(t)
+	node := mock.Node()
+	low, placed := mock.Alloc(), mock.Alloc()
+	low.NodeID, placed.NodeID, placed.CreateIndex = node.ID, node.ID, 0
+	state := testStateStore(t)
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+	check := func(index uint64, preemptible bool, desired, want string) {
+		t.Helper()
+		alloc := low.Copy()
+		alloc.Job.TaskGroups[0].Preemptible, alloc.DesiredStatus = &preemptible, desired
+		must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, index, []*structs.Allocation{alloc}))
+		snap, err := state.Snapshot()
+		must.NoError(t, err)
+		plan := &structs.Plan{Job: placed.Job, NodeAllocation: map[string][]*structs.Allocation{node.ID: {placed}},
+			NodePreemptions: map[string][]*structs.Allocation{node.ID: {{ID: low.ID, DesiredStatus: structs.AllocDesiredStatusEvict}}}}
+		fit, reason, err := evaluateNodePlan(snap, scheduler.NewCSIVolumeUses(snap), plan, node.ID)
+		must.NoError(t, err)
+		must.Eq(t, want, reason)
+		must.Eq(t, want == "", fit)
+	}
+	check(1001, true, structs.AllocDesiredStatusRun, "")
+	check(1002, false, structs.AllocDesiredStatusRun, "an allocation may not be preempted any more")
+	check(1003, false, structs.AllocDesiredStatusStop, "")
+}
+
 // TestPlanApply_EvalNodePlan_UpdateStopping: an update of an allocation that was
 // stopped since the plan was made does not let it run again, wherever its node is.
 func TestPlanApply_EvalNodePlan_UpdateStopping(t *testing.T) {

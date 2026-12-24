@@ -166,6 +166,7 @@ job "binstore-storagelocker" {
 
     stop_after_client_disconnect = "120s"
     max_client_disconnect        = "120h"
+    preemptible                  = false
 
     task "binstore" {
       driver = "docker"

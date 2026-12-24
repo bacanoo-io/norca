@@ -1049,6 +1049,7 @@ func ApiTgToStructsTG(job *structs.Job, taskGroup *api.TaskGroup, tg *structs.Ta
 	if taskGroup.MaxClientDisconnect != nil {
 		tg.MaxClientDisconnect = taskGroup.MaxClientDisconnect
 	}
+	tg.Preemptible = taskGroup.Preemptible
 
 	if taskGroup.ReschedulePolicy != nil {
 		tg.ReschedulePolicy = &structs.ReschedulePolicy{

@@ -290,3 +290,11 @@ func TestMonitor_monitorExitCode(t *testing.T) {
 	// the blocked evaluation placed the rest and the deployment succeeded
 	must.Eq(t, 0, monitorExitCode(true, api.DeploymentStatusSuccessful))
 }
+
+// Whoever may change preemptible has to see that this is what keeps the work waiting.
+func TestMonitor_formatAllocMetrics_NodesHeld(t *testing.T) {
+	ci.Parallel(t)
+	out := formatAllocMetrics(&api.AllocationMetric{NodesEvaluated: 3, NodesExhausted: 3, NodesHeld: 2}, false, "  ")
+	must.StrContains(t, out, "  * The room on 2 nodes is held by allocations that may not be preempted")
+	must.StrNotContains(t, formatAllocMetrics(&api.AllocationMetric{NodesEvaluated: 3, NodesExhausted: 3}, false, ""), "preempted")
+}

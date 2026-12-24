@@ -847,6 +847,7 @@ func Test_NewDefaultReschedulePolicy(t *testing.T) {
 				DelayFunction: pointerOf("constant"),
 				MaxDelay:      pointerOf(time.Duration(0)),
 				Unlimited:     pointerOf(false),
+				Interrupted:   pointerOf("rerun"),
 			},
 		},
 		{

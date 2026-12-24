@@ -6,6 +6,7 @@ package scheduler
 
 import (
 	"cmp"
+	"maps"
 	"math"
 	"net/netip"
 	"slices"
@@ -66,12 +67,17 @@ type Preemptor struct {
 	neighbours func(victims []*structs.Allocation) []*structs.Allocation
 
 	// kept are the IDs of the allocations that stay as such a neighbour, and
-	// chosen the victims of choose. tries limits how often it looks for others.
+	// chosen the victims of search. tries limits how often it looks for others.
 	// steps counts how often it found victims.
 	kept   map[string]struct{}
 	chosen []*structs.Allocation
 	tries  int
 	steps  int
+
+	// protected is whether an allocation stays only because it may not be preempted
+	// (structs.TaskGroup.Preemptible), and ignoreProtection lets such ones go: to find
+	// out what is wrong, not to preempt them.
+	protected, ignoreProtection bool
 
 	// ctx is the context from the scheduler stack
 	ctx Context
@@ -88,11 +94,31 @@ func NewPreemptor(jobPriority int, ctx Context, jobID *structs.NamespacedID) *Pr
 	}
 }
 
-// choose returns the victims that find finds among the candidates. When they
+// choose returns the victims that find finds among the candidates, nil when there are none.
+// When only those that may not be preempted would make the room, it counts the node as held
+// by them: that is what an operator has to know, and no more room is made.
+func (p *Preemptor) choose(candidates []*structs.Allocation, find func() []*structs.Allocation) []*structs.Allocation {
+	if victims := p.search(candidates, find); len(victims) > 0 {
+		return victims
+	}
+	if !p.protected {
+		return nil
+	}
+	without := *p
+	without.kept = maps.Clone(p.kept)
+	p.ignoreProtection, p.tries = true, maxNeighbourTries
+	if len(p.search(candidates, find)) > 0 {
+		p.ctx.Metrics().NodesHeld++
+	}
+	*p = without
+	return nil
+}
+
+// search returns the victims that find finds among the candidates. When they
 // have the last neighbour a placement needs, it looks again with one of them
 // kept, those of the highest priority first and then the oldest. It returns nil
 // when there are no victims without it.
-func (p *Preemptor) choose(candidates []*structs.Allocation, find func() []*structs.Allocation) []*structs.Allocation {
+func (p *Preemptor) search(candidates []*structs.Allocation, find func() []*structs.Allocation) []*structs.Allocation {
 	p.SetCandidates(candidates)
 	victims := find()
 	if len(victims) == 0 {
@@ -120,7 +146,7 @@ func (p *Preemptor) choose(candidates []*structs.Allocation, find func() []*stru
 		}
 		p.tries--
 		p.kept[alloc.ID] = struct{}{}
-		if victims := p.choose(candidates, find); len(victims) > 0 {
+		if victims := p.search(candidates, find); len(victims) > 0 {
 			return victims
 		}
 		delete(p.kept, alloc.ID)
@@ -144,13 +170,17 @@ func (p *Preemptor) SetNode(node *structs.Node) {
 func (p *Preemptor) SetCandidates(allocs []*structs.Allocation) {
 	// Reset candidate set
 	p.currentAllocs = []*structs.Allocation{}
-	p.staying = nil
+	p.staying, p.protected = nil, false
 	for _, alloc := range allocs {
 		// Ignore any allocations of the job being placed
 		// This filters out any previous allocs of the job, and any new allocs in the plan
 		_, kept := p.kept[alloc.ID]
 		if kept || alloc.JobID == p.jobID.ID && alloc.Namespace == p.jobID.Namespace {
 			p.staying = append(p.staying, alloc)
+			continue
+		}
+		if !p.ignoreProtection && !alloc.IsPreemptible() {
+			p.staying, p.protected = append(p.staying, alloc), true
 			continue
 		}
 

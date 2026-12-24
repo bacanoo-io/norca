@@ -882,6 +882,10 @@ func evaluateNodePlan(snap *state.StateSnapshot, volumes *scheduler.CSIVolumeUse
 		if alloc.ServerTerminalStatus() && runsIn(updates, alloc.ID) {
 			return false, "the allocation to update is to stop", nil
 		}
+		// An update in place can have changed that since the scheduler looked at it
+		if !alloc.IsPreemptible() && slices.ContainsFunc(plan.NodePreemptions[nodeID], func(a *structs.Allocation) bool { return a.ID == alloc.ID }) {
+			return false, "an allocation may not be preempted any more", nil
+		}
 		if alloc.ClientTerminalStatus() {
 			continue
 		}

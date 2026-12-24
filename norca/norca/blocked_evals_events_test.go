@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -274,6 +275,22 @@ func TestBlockedEvals_Events(t *testing.T) {
 				if len(after) == 1 { // none when it is preempted already
 					must.Eq(w.t, before.ID, after[0].ID, must.Sprint("not updated in place"))
 				}
+			}},
+		{name: "running job may be preempted",
+			waiting: func(w *waitServer) *structs.Job {
+				w.setConfig(func(c *structs.SchedulerConfiguration) { c.PreemptionConfig.ServiceSchedulerEnabled = true })
+				low, high := sized("low", 3000), sized("high", 3000)
+				low.ID, low.Priority, high.Priority = "low", 20, 80
+				low.TaskGroups[0].Preemptible = pointer.Of(false)
+				w.register(low)
+				w.placed(low)
+				return high
+			},
+			event: func(w *waitServer) {
+				low := affLiveAllocs(w.t, w.s, &structs.Job{ID: "low", Namespace: structs.DefaultNamespace})[0].Job.Copy()
+				low.TaskGroups[0].Preemptible = pointer.Of(true)
+				w.register(low)
+				w.settled(low)
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

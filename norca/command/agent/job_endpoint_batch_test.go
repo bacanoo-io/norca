@@ -21,7 +21,8 @@ const batchJobFile = `
 job "invoices" {
   type = "batch"
   group "send" {
-    count = 3
+    count       = 3
+    preemptible = false
     reschedule {
       interrupted = "fail"
     }
@@ -39,6 +40,7 @@ func TestJobs_BatchSettings(t *testing.T) {
 	must.NoError(t, err)
 	stored := apiJobToStructs(t, job)
 	must.True(t, stored.TaskGroups[0].Tasks[0].KillExitDone)
+	must.Eq(t, pointer.Of(false), stored.TaskGroups[0].Preemptible)
 	must.Eq(t, structs.RescheduleInterruptedFail, stored.TaskGroups[0].ReschedulePolicy.Interrupted)
 
 	job, err = jobspec2.Parse("", strings.NewReader(`job "plain" {
@@ -50,6 +52,7 @@ func TestJobs_BatchSettings(t *testing.T) {
 	must.NoError(t, err)
 	stored = apiJobToStructs(t, job)
 	must.False(t, stored.TaskGroups[0].Tasks[0].KillExitDone)
+	must.Eq(t, pointer.Of(true), stored.TaskGroups[0].Preemptible)
 	must.Eq(t, structs.RescheduleInterruptedRerun, stored.TaskGroups[0].ReschedulePolicy.Interrupted)
 }
 

@@ -2941,6 +2941,7 @@ func TestJobs_ApiJobToStructsJob(t *testing.T) {
 					},
 				},
 				MaxClientDisconnect: pointer.Of(30 * time.Second),
+				Preemptible:         pointer.Of(true),
 				Tasks: []*structs.Task{
 					{
 						Name:   "task1",
@@ -3299,8 +3300,9 @@ func TestJobs_ApiJobToStructsJob(t *testing.T) {
 		},
 		TaskGroups: []*structs.TaskGroup{
 			{
-				Name:  "group1",
-				Count: 5,
+				Name:        "group1",
+				Count:       5,
+				Preemptible: pointer.Of(true),
 				Constraints: []*structs.Constraint{
 					{
 						LTarget: "x",

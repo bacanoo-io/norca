@@ -305,7 +305,15 @@ func (m *missedWaits) lastChange(wait blockedWait, eval *structs.Evaluation) (ui
 	return 0, nil
 }
 
-// loweredPriorities returns the index of the last update in place to a lower priority, by
+// easierToPreempt returns whether the allocations of the group can be preempted by more jobs
+// in the version after than in the one before.
+func easierToPreempt(before, after *structs.Job, group string) bool {
+	return before != nil && after != nil && (after.Priority < before.Priority ||
+		!before.LookupTaskGroup(group).IsPreemptible() && after.LookupTaskGroup(group).IsPreemptible())
+}
+
+// loweredPriorities returns the index of the last update in place to a lower priority, or
+// that ended the protection of a group (preemptible), by
 // that priority. An update of a job whose priority was lowered in one of the versions that
 // the state still has counts, whatever else the update changed.
 func (m *missedWaits) loweredPriorities() (map[int]uint64, error) {
@@ -321,8 +329,12 @@ func (m *missedWaits) loweredPriorities() (map[int]uint64, error) {
 		if err != nil {
 			return nil, err
 		}
+		i := slices.IndexFunc(versions, func(j *structs.Job) bool { return j.Version == job.version })
 		if slices.ContainsFunc(versions, func(before *structs.Job) bool {
-			return before.Version < job.version && before.Priority > job.priority
+			return before.Version < job.version && (before.Priority > job.priority ||
+				i >= 0 && slices.ContainsFunc(before.TaskGroups, func(tg *structs.TaskGroup) bool {
+					return easierToPreempt(before, versions[i], tg.Name)
+				}))
 		}) {
 			lowered[job.priority] = index
 		}

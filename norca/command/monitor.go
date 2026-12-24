@@ -360,6 +360,9 @@ func formatAllocMetrics(metrics *api.AllocationMetric, scores bool, prefix strin
 	if ne := metrics.NodesExhausted; ne > 0 {
 		out += fmt.Sprintf("%s* Resources exhausted on %d nodes\n", prefix, ne)
 	}
+	if held := metrics.NodesHeld; held > 0 {
+		out += fmt.Sprintf("%s* The room on %d nodes is held by allocations that may not be preempted\n", prefix, held)
+	}
 	for class, num := range metrics.ClassExhausted {
 		out += fmt.Sprintf("%s* Class %q exhausted on %d nodes\n", prefix, class, num)
 	}

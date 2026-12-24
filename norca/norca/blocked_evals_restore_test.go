@@ -220,6 +220,15 @@ func TestBlockedEvals_ChangedBeforeRestore(t *testing.T) {
 		must.Eq(w.t, value, after[0].Job.Priority)
 	}
 
+	// preemptible updates the job "low" too, with other meta.
+	preemptible := func(w *waitServer, value bool) {
+		low := affLiveAllocs(w.t, w.s, &structs.Job{ID: "low", Namespace: structs.DefaultNamespace})[0].Job.Copy()
+		low.TaskGroups[0].Preemptible = pointer.Of(value)
+		low.Meta = map[string]string{"changed": "yes"}
+		w.register(low)
+		w.settled(low)
+	}
+
 	for name, tc := range map[string]struct {
 		waiting func(w *waitServer) *structs.Job // made ready to be registered
 		other   func(w *waitServer)              // something that it does not wait for
@@ -278,6 +287,22 @@ func TestBlockedEvals_ChangedBeforeRestore(t *testing.T) {
 			},
 			other:  func(w *waitServer) { priority(w, 71) },
 			change: func(w *waitServer) { priority(w, 20) },
+		},
+		"running job may be preempted": {
+			waiting: func(w *waitServer) *structs.Job {
+				w.setConfig(func(c *structs.SchedulerConfiguration) { c.PreemptionConfig.ServiceSchedulerEnabled = true })
+				low, high := affJob("low"), affJob("high")
+				low.ID, low.Priority, high.Priority = "low", 20, 80
+				low.TaskGroups[0].Preemptible = pointer.Of(false)
+				for _, job := range []*structs.Job{low, high} {
+					job.TaskGroups[0].Tasks[0].Resources.CPU = 3000 // of 3900 MHz
+				}
+				w.register(low)
+				w.placed(low)
+				return high
+			},
+			other:  func(w *waitServer) { preemptible(w, false) },
+			change: func(w *waitServer) { preemptible(w, true) },
 		},
 		"slower node for a quota on cores": {
 			waiting: func(w *waitServer) *structs.Job {

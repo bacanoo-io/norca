@@ -129,6 +129,7 @@ var inPlaceFields = map[string]string{
 	".Colocate":                      "the node is checked again",
 	".Separate":                      "the node is checked again",
 	".MaxClientDisconnect":           "read by the servers",
+	".Preemptible":                   "read by the servers",
 	".StopAfterClientDisconnect":     "taken over, TestHeartbeatStop_UpdateInPlace",
 	".ShutdownDelay":                 "taken over, TestGroupServiceHook_ShutdownDelayUpdate",
 	".RestartPolicy":                 "taken over, TestTaskRunner_UpdateInPlace_RestartPolicy",

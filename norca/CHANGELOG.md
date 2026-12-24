@@ -50,6 +50,8 @@ SECURITY:
 
 FEATURES:
 
+* jobs: `preemptible = false` in a `group` says that a job of a higher priority may not preempt its allocations, whatever the other job needs: CPU, memory, disk, cores, ports or devices. It is for jobs of every type. A placement that finds no room for it says on how many nodes the room is held by such allocations. An admission rule can read `Preemptible` of each group and so say who may set it. The default is `true`, and a change of it restarts nothing.
+
 * jobs: `interrupted = "fail"` in the `reschedule` block of a batch job says that work that was started and then stopped, preempted or lost before its end is not done again. The place of the allocation stays held, `norca job plan` counts it as interrupted and `norca alloc status` has the reason. `norca job eval -force-reschedule` runs the work again. An allocation that its client surely never started is placed again. The default `"rerun"` is what every batch job does without the setting. In a sysbatch job it has no effect, which the registration says as a warning.
 
 * jobs: `kill_exit_done = true` in a `task` of a batch or sysbatch job says that exit code 0 after the kill signal means that the work is done. An allocation that a drain, a preemption or a lost node stops while it finishes its work is then not run again. A task that was killed by force, that ran out of memory or that never started has not done its work. Without the setting nothing changes: a stopped task runs again whatever its exit code is.
