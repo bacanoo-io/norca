@@ -81,7 +81,6 @@ func TestNodeScalingKinds(t *testing.T) {
 		"bad metric scope":      func(sp map[string]any) { sp["policy"] = withScope("total") },
 		"min above max":         func(sp map[string]any) { sp["min"] = 11 },
 		"replicas above max":    func(sp map[string]any) { sp["replicas"] = 11 },
-		"replicas below min":    func(sp map[string]any) { sp["min"] = 3; sp["replicas"] = 2 },
 		"no provider":           func(sp map[string]any) { delete(sp, "provider") },
 		"no pool":               func(sp map[string]any) { delete(sp, "pool") },
 		"bad engine":            func(sp map[string]any) { sp["engine"] = "magic" },

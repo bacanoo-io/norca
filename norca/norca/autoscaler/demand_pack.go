@@ -191,7 +191,8 @@ func (p *packing) packItem(item *demandItem) {
 func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, givenUp []string) {
 	d, blocked := p.demandRun, p.reasons(item)
 	var rejected []string
-	inPool := 0   // groups of the job's datacenters and pool (or spill)
+	inPool := 0 // groups of the job's datacenters and pool (or spill)
+	isFirstComing := false
 	classOut := 0 // of those, groups of a class the job's constraint does not allow
 	for _, g := range d.groups {
 		if !item.mayRunIn(g.dc) {
@@ -222,12 +223,14 @@ func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, given
 			blocked["unhealthy/"+g.name] = g.unable
 			continue
 		}
-		if !g.hasNode {
+		isFirstComing = isFirstComing || g.isFirstComing()
+		// The first node beside those that stand by takes what fits on it.
+		if !g.hasNode && !g.isFirst() && !(g.isFirstComing() && g.sizeKnown) {
 			rejected = append(rejected, g.name+": "+noReadyNode)
 			blocked["unhealthy/"+g.name] = noReadyNode
 			continue
 		}
-		if !g.sizeKnown {
+		if !g.sizeKnown && !g.isFirst() {
 			rejected = append(rejected, g.name+": the size of a node is unknown (CapacityUnknown)")
 			continue
 		}
@@ -240,11 +243,11 @@ func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, given
 		if !ok {
 			continue
 		}
-		if restricted.Cores > 0 && g.coreMHz == 0 {
+		if restricted.Cores > 0 && g.coreMHz == 0 && g.hasNode {
 			rejected = append(rejected, g.name+": the work reserves cores, and the MHz of a core of its nodes is not known")
 			continue
 		}
-		if !g.sized(restricted).fits(room) {
+		if g.sizeKnown && !g.sized(restricted).fits(room) {
 			rejected = append(rejected, g.name+": allocation too large for a node")
 			blocked["toolarge/"+g.name+"/"+item.Namespace+"/"+item.Job+"/"+item.Group] = fmt.Sprintf(
 				"an allocation of %.0f MHz, %.0f MB memory, %.0f MB disk does not fit an empty node of %s (%.0f MHz, %.0f MB, %s%s)",
@@ -253,6 +256,10 @@ func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, given
 		}
 		candidates = append(candidates, g)
 		g.demanded = true
+	}
+	if isFirstComing {
+		// One first node is enough for the work to wait for.
+		candidates = slices.DeleteFunc(candidates, (*demandGroup).isFirst)
 	}
 	if !p.isReport {
 		dryRuns := len(candidates)
@@ -307,8 +314,16 @@ func (p *packing) placeItem(item *demandItem, candidates []*demandGroup, givenUp
 	added := map[string]int{} // allocations given to each datacenter
 	// The nodes this look may still open in each group, -1 for any number.
 	mayOpen := map[*demandGroup]int{}
+	isOpened := slices.ContainsFunc(candidates, func(g *demandGroup) bool { return g.isFirst() && g.opened() > 0 })
 	for _, g := range candidates {
 		mayOpen[g] = d.mayOpen(g, item)
+		switch {
+		case g.hasNode || mayOpen[g] == 0:
+		case g.isFirst() && !isOpened:
+			mayOpen[g] = 1
+		default:
+			mayOpen[g] = 0
+		}
 	}
 	for i := 0; i < item.Count && p.units < maxDemandUnits; i++ {
 		p.units++
@@ -342,6 +357,9 @@ func (p *packing) placeItem(item *demandItem, candidates []*demandGroup, givenUp
 			pick = open
 		}
 		if len(pick) == 0 && isTrial {
+			if !slices.ContainsFunc(candidates, func(g *demandGroup) bool { return g.hasNode }) {
+				p.tell(item, "", "", "the first node of its node group is on its way, and nodes for the rest are added once it is ready")
+			}
 			break // the next node is asked for when this one took some of the work
 		}
 		if len(pick) == 0 {
@@ -359,6 +377,11 @@ func (p *packing) placeItem(item *demandItem, candidates []*demandGroup, givenUp
 			g.noteOpened(item)
 			if mayOpen[g] > 0 {
 				mayOpen[g]--
+			}
+			for _, other := range candidates {
+				if g.isFirst() && other.isFirst() {
+					mayOpen[other] = 0
+				}
 			}
 		}
 		_, counts := p.distinctRoom(item, g)

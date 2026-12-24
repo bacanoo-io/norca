@@ -150,6 +150,9 @@ func (d *demandRun) unneeded(g *demandGroup) (string, bool) {
 		without = used / (nodes - 1) * 100
 	case used == 0:
 		without = 0
+	case len(g.steady) > 0:
+		// Its work can go to the nodes that stand by, if it has a place there.
+		without = used * 100
 	}
 	reason := fmt.Sprintf("allocated %.0f%% of %.0f nodes, %.0f%% without one node (below %.0f%%)",
 		share*100, nodes, without, g.down.utilizationBelow)
@@ -161,7 +164,7 @@ func (d *demandRun) unneeded(g *demandGroup) (string, bool) {
 		case d.isWithoutWork(g):
 			reason = fmt.Sprintf("only system jobs run on its %.0f nodes", nodes)
 			used -= share // that of the node goes with it
-		case g.hasStandby && int64(len(d.standing(g))) > g.headNodes:
+		case g.hasStandby && int64(len(d.standing(g, g.steady))) > g.headNodes:
 			reason = fmt.Sprintf("more nodes stand ready without work than the headroom of %d", g.headNodes)
 		default:
 			return "", false
@@ -189,10 +192,10 @@ func (d *demandRun) isWithoutWork(g *demandGroup) bool {
 // canSpare reports whether the group still has its headroom and its reserve without one of
 // its nodes. used is the allocated part, in nodes.
 func (d *demandRun) canSpare(g *demandGroup, nodes, used float64) bool {
-	if g.headNodes > 0 && int64(len(d.standing(g))) <= g.headNodes {
+	if g.headNodes > 0 && int64(len(d.standing(g, g.steady))) <= g.headNodes {
 		return false
 	}
-	return !g.keepsShare() || nodes-used-1 >= g.aheadWanted(nodes-1)-nodeRounding
+	return !g.keepsShare() || nodes-used-1+d.freeOn(g, g.steady) >= g.aheadWanted(nodes-1)-nodeRounding
 }
 
 // scaleDown lowers the scale of the groups that have been unneeded for long

@@ -50,11 +50,11 @@ func (g *demandGroup) keepsShare() bool {
 	return g.headPercent > 0 || g.reserve > 0
 }
 
-// standing returns the nodes of the group that stand ready for work: nothing is broken on
-// them, and nothing but system jobs runs there.
-func (d *demandRun) standing(g *demandGroup) []*structs.Node {
+// standing returns the nodes that stand ready for the work of the group, those that stand
+// by for it first: nothing is broken on them, and nothing but system jobs runs there.
+func (d *demandRun) standing(g *demandGroup, standby []*structs.Node) []*structs.Node {
 	var out []*structs.Node
-	for _, node := range g.members {
+	for _, node := range slices.Concat(standby, g.members) {
 		if node.Ready() && isSound(node) && !d.hasWork(node.ID) {
 			out = append(out, node)
 		}
@@ -66,7 +66,7 @@ func (d *demandRun) standing(g *demandGroup) []*structs.Node {
 // and what it is short of. pending are the nodes on their way that no work was put on.
 func (d *demandRun) aheadShort(g *demandGroup, pending int64) (add int64, reason string) {
 	if g.headNodes > 0 {
-		standing := int64(len(d.standing(g)))
+		standing := int64(len(d.standing(g, g.standby)))
 		add = max(g.headNodes-standing-pending, 0)
 		reason = fmt.Sprintf("headroom: %d nodes stand ready (and %d on their way), %d wanted", standing, pending, g.headNodes)
 	}

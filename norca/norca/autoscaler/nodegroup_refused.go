@@ -146,7 +146,7 @@ func (d *demandRun) withdraw() {
 		made := g.ready + g.joining
 		unused := min(g.pendingFree(), g.spec-made)
 		if g.headNodes > 0 {
-			unused = min(unused, int64(len(d.standing(g)))+g.pendingFree()-g.headNodes)
+			unused = min(unused, int64(len(d.standing(g, g.standby)))+g.pendingFree()-g.headNodes)
 		}
 		if g.keepsShare() {
 			if !g.freeKnown {
@@ -155,7 +155,7 @@ func (d *demandRun) withdraw() {
 			spare := g.free + float64(g.pendingFree()) - g.aheadWanted(g.freeNodes)
 			unused = min(unused, int64(math.Floor(spare+nodeRounding)))
 		}
-		desired := max(g.spec-unused, made, g.min, decisionBase(g))
+		desired := max(g.spec-unused, made, g.ownMin(g.standby), decisionBase(g))
 		if unused <= 0 || desired >= g.spec {
 			continue
 		}

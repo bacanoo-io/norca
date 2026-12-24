@@ -61,7 +61,7 @@ func (d *demandRun) placeFinder() (*mover, error) {
 		d.mover = &mover{plan: drainplan.New(d.r.logger, snap), time: placesTime, keep: map[string]bool{}}
 		for _, g := range d.groups {
 			if g.headNodes > 0 {
-				standing := d.standing(g)
+				standing := d.standing(g, g.standby)
 				for _, node := range standing[:min(len(standing), int(g.headNodes))] {
 					d.mover.keep[node.ID] = true
 				}

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 )
 
@@ -181,6 +183,33 @@ func TestSchedule_LowersToTheWindowMaximum(t *testing.T) {
 	h.clock.Advance(time.Minute)
 	must.NoError(t, h.runner.scaleForDemand(ctx))
 	must.Len(t, 1, objects.requests())
+}
+
+// The minimum that a check is held to is less the nodes that stand by.
+func TestNodeGroupPolicy_ChecksBesideStandby(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		replicas  float64
+		isStandby bool
+		want      []int64
+	}{{2, false, []int64{3}}, {2, true, nil}, {3, true, nil}} {
+		spec := nodeGroupSpec()
+		spec["enforce"], spec["min"], spec["replicas"] = true, 3.0, tc.replicas
+		h, objects := nodeGroupHarness(t, spec)
+		h.apm.value = 1
+		if tc.isStandby {
+			node := mock.Node()
+			node.NodePool, node.Datacenter = "workers", "dc-a"
+			node.Meta[structs.NodeMetaScaleStandby] = "workers-dc-a"
+			must.NoError(t, h.store.UpsertNode(structs.MsgTypeTestSetup, 4500, node))
+		}
+		must.NoError(t, evaluateNodeGroup(t, h))
+		var got []int64
+		for _, r := range objects.requests() {
+			got = append(got, r.Replicas)
+		}
+		must.Eq(t, tc.want, got, must.Sprintf("%+v", tc))
+	}
 }
 
 // The checks of a group are capped by the maximum of an active window, so a

@@ -349,8 +349,8 @@ func builtinNodeScalingKinds() []*structs.ObjectKind {
 					Message:    "min must not exceed max",
 				},
 				{
-					Expression: "!has(self.spec.replicas) || (self.spec.replicas <= self.spec.max && (!has(self.spec.min) || self.spec.replicas >= self.spec.min))",
-					Message:    "replicas must be between min and max",
+					Expression: "!has(self.spec.replicas) || self.spec.replicas <= self.spec.max",
+					Message:    "replicas must not exceed max",
 				},
 				{
 					Expression: "(has(self.spec.engine) && self.spec.engine == 'external') || (has(self.spec.provider) && self.spec.provider != '')",

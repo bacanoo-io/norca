@@ -129,6 +129,10 @@ type runner struct {
 	// that a window that cannot be read is logged once, not every look.
 	badWindows map[string]string
 
+	// standbySince is since when a node that names node groups to stand by for has been
+	// ready without a break (nodegroup_standby.go).
+	standbySince map[string]time.Time
+
 	// diskUnknown are the node groups that do not say how much disk a node has.
 	diskUnknown map[string]bool
 	readySeen   map[string]int64
@@ -191,17 +195,19 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 		capacity: newCapacityBook(),
 		handles:  map[string]*policyHandle{},
 
-		lastDemand:  map[string]int64{},
-		raisedFor:   map[blockedWork]map[string]*raisedRecord{},
-		raisedRead:  map[string]bool{},
-		noPlaceFor:  map[string][]noPlace{},
-		emptySince:  map[string]time.Time{},
-		refused:     map[string]*refusal{},
-		downChecks:  map[string]*downCheck{},
-		told:        map[string]string{},
-		badWindows:  map[string]string{},
-		diskUnknown: map[string]bool{},
-		readySeen:   map[string]int64{},
+		lastDemand: map[string]int64{},
+		raisedFor:  map[blockedWork]map[string]*raisedRecord{},
+		raisedRead: map[string]bool{},
+		noPlaceFor: map[string][]noPlace{},
+		emptySince: map[string]time.Time{},
+		refused:    map[string]*refusal{},
+		downChecks: map[string]*downCheck{},
+		told:       map[string]string{},
+		badWindows: map[string]string{},
+
+		standbySince: map[string]time.Time{},
+		diskUnknown:  map[string]bool{},
+		readySeen:    map[string]int64{},
 
 		unreadySince: map[string]time.Time{},
 
@@ -416,6 +422,11 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 		if obj, err := store.CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", c.key.job); err == nil && obj != nil {
 			b, _ := nodeGroupBounds(obj.Spec, now) // a bad window is logged by the demand loop
 			c.policy.Min, c.policy.Max = b.min, b.max
+			// The nodes that stand by for the group count for its minimum.
+			if standby, err := readStandby(store); err == nil {
+				count := int64(len(standsBy(standby[obj.Name], asString(obj.Spec["pool"]), asString(obj.Spec["datacenter"]))))
+				c.policy.Min = max(b.min-count, 0)
+			}
 			// ... and by the limits of its pool (review finding ASC-3).
 			c.policy.Max = min(c.policy.Max, checkPoolCap(store, r.cfg.NodeScaling, obj))
 			// The maximum holds, as nodeGroupBounds has it: a minimum above

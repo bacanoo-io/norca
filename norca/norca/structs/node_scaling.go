@@ -24,4 +24,7 @@ const (
 	// NodeMetaLeaving is the meta key of an ineligible node that leaves the load
 	// balancers before its drain: "true", written by the node scaling operator.
 	NodeMetaLeaving = "norca.lb.leaving"
+	// NodeMetaScaleStandby is the meta key of a node that no provider made, with the
+	// names of the NodeGroups that it stands by for, separated by commas.
+	NodeMetaScaleStandby = "norca.scale_standby"
 )

@@ -34,7 +34,7 @@ func (d *demandRun) mayGo(g *demandGroup) (string, bool) {
 		return "", false
 	case g.raised || g.demanded:
 		return "blocked work could use the group", false
-	case g.spec <= g.min:
+	case g.spec <= g.ownMin(g.steady):
 		return "at its minimum", false
 	case g.pending > 0 || g.spec != g.ready:
 		return "nodes are joining or being removed", false

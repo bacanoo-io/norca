@@ -167,10 +167,15 @@ type demandGroup struct {
 
 	spec     int64 // spec.replicas
 	ready    int64
-	pending  int64  // asked for and not joined yet
-	joining  int64  // of those, the ones that have a machine
-	min, max int64  // with the active windows of spec.schedule
-	hasNode  bool   // a node of it is ready, and shows what its machines are
+	pending  int64 // asked for and not joined yet
+	joining  int64 // of those, the ones that have a machine
+	min, max int64 // with the active windows of spec.schedule
+	hasNode  bool  // a node of it is ready, and shows what its machines are
+
+	// standby are the nodes that no provider made and that stand by for the group, and
+	// steady those that have for a while (nodegroup_standby.go).
+	standby, steady []*structs.Node
+
 	windows  string // the active windows that changed min or max
 	priority int64
 	weight   int64
@@ -744,6 +749,10 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 	}
 	d.readRaised()
 	d.setReserves()
+	blocked := map[string]string{} // reasons to tell, by id
+	if err := d.takeStandby(blocked); err != nil {
+		return err
+	}
 	var items []*demandItem
 	if r.deps.BlockedDemand != nil {
 		items = collectDemandItems(r.deps.BlockedDemand())
@@ -760,7 +769,6 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 		return nil
 	}
 
-	blocked := map[string]string{} // reasons to tell, by id
 	d.pack(items, blocked)
 	d.apply(ctx, blocked)
 	d.withdraw()
@@ -776,7 +784,7 @@ func (d *demandRun) neededBy(g *demandGroup, groups []*demandGroup) int64 {
 	var needed int64
 	for _, other := range groups {
 		if other.pool == g.pool && other.isDryRun() == g.isDryRun() {
-			needed += max(min(max(other.opened(), other.min-other.spec), other.max-other.spec), 0)
+			needed += max(min(max(other.opened(), other.ownMin(other.standby)-other.spec), other.max-other.spec), 0)
 		}
 	}
 	return needed
@@ -811,8 +819,12 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 		// of the group; the blocked work does not.
 		var headAdd int64
 		var headReason string
-		if g.hasNode {
+		switch {
+		case g.hasNode:
 			headAdd, headReason = d.aheadShort(g, pendingLeft)
+		case g.isFirst() && blockedAdd == 0:
+			headAdd, headReason = d.aheadShort(g, pendingLeft)
+			headAdd = min(headAdd, 1)
 		}
 		switch {
 		case headAdd <= 0:
@@ -826,7 +838,7 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 
 		// A window of spec.schedule raises the minimum: the group is raised
 		// to it, as the blocked work, without waiting for the cooldown.
-		minAdd := max(g.min-g.spec, 0)
+		minAdd := max(g.ownMin(g.standby)-g.spec, 0)
 		total := max(blockedAdd+headAdd, minAdd)
 		add := min(total, g.max-g.spec)
 		ps := d.cfg.pool(g.pool)
@@ -880,7 +892,7 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 			reasons = append(reasons, headReason)
 		}
 		if minAdd > 0 && minAdd >= blockedAdd+headAdd {
-			reasons = append(reasons, fmt.Sprintf("minimum %d (%s)", g.min, g.windows))
+			reasons = append(reasons, fmt.Sprintf("minimum %d (%s)%s", g.min, g.windows, g.besideStandby()))
 		}
 		check := checkBlockedDemand
 		switch {
@@ -954,7 +966,7 @@ func (d *demandRun) event(id, reason string) (string, *structs.ScalingDecisionEv
 		if len(parts) == 2 {
 			ev.Group = parts[0]
 		}
-	case "limit", "refused", "standby":
+	case "limit", "refused", "standby", "meta":
 		ev.Group = rest
 	case "unhealthy":
 		ev.Group = rest

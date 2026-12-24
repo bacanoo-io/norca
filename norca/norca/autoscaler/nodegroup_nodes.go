@@ -38,6 +38,9 @@ func readGroupNodes(store *state.StateStore) (*groupNodes, error) {
 			res.marked[group] = append(res.marked[group], node)
 			continue
 		}
+		if node.Meta[structs.NodeMetaScaleStandby] != "" {
+			continue // it stands by for groups, and is of none (nodegroup_standby.go)
+		}
 		key := NodeGroupKey{Pool: node.NodePool, Datacenter: node.Datacenter, Class: node.NodeClass}
 		res.others[key] = append(res.others[key], node)
 	}
