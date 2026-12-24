@@ -59,6 +59,16 @@ func TestUnableReason(t *testing.T) {
 			expected: "its nodes fail to join (JoinTimeout)",
 		},
 		{
+			name:     "one still joins",
+			status:   groupConditions(cond(condJoinFailing, "True", "WaitingForJoin", "")),
+			expected: "its nodes fail to join (WaitingForJoin)",
+		},
+		{
+			name:     "nodes failed to join, and the next may be tried",
+			status:   groupConditions(cond(condJoinFailing, "True", reasonRetryDue, "")),
+			expected: "",
+		},
+		{
 			name:     "nothing to bootstrap a node with",
 			status:   groupConditions(cond(condProvisioned, "False", reasonNoBootstrap, "no Variable nodescaler/bootstrap/eu")),
 			expected: "its nodes cannot be bootstrapped (no Variable nodescaler/bootstrap/eu)",

@@ -6,6 +6,7 @@ package norca
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -113,6 +114,7 @@ const nodeGroupKindSchema = `{
             "slow_after": {"type": "string", ` + nodeDuration + `},
             "max_failures": {"type": "integer", "minimum": 1},
             "resume_generation": {"type": "integer", "minimum": 0},
+            "retry_after": {"type": "string", ` + nodeDuration + `},
             "key_store": {"type": "string", "enum": ["file", "tpm", "auto"]}
           },
           "additionalProperties": false
@@ -329,6 +331,14 @@ const nodeProviderKindSchema = `{
   }
 }`
 
+// retryAfterRule is the rule that retry_after of a block of the spec is from 10m to 24h. A
+// duration of the expressions has no days.
+func retryAfterRule(block string) string {
+	return strings.ReplaceAll("!has(self.spec.B) || !has(self.spec.B.retry_after) || self.spec.B.retry_after == '1d' || "+
+		"!self.spec.B.retry_after.contains('d') && duration(self.spec.B.retry_after) >= duration('10m') && "+
+		"duration(self.spec.B.retry_after) <= duration('24h')", "B", block)
+}
+
 // builtinNodeScalingKinds returns the kinds of node groups and node
 // providers.
 func builtinNodeScalingKinds() []*structs.ObjectKind {
@@ -372,9 +382,12 @@ func builtinNodeScalingKinds() []*structs.ObjectKind {
 					Message:    "node_class can't be changed",
 				},
 				{
-					// A duration of the expressions has no days.
-					Expression: "!has(self.spec.repair) || !has(self.spec.repair.retry_after) || self.spec.repair.retry_after == '1d' || !self.spec.repair.retry_after.contains('d') && duration(self.spec.repair.retry_after) >= duration('10m') && duration(self.spec.repair.retry_after) <= duration('24h')",
+					Expression: retryAfterRule("repair"),
 					Message:    "repair.retry_after must be from 10m to 24h: a machine needs some minutes to join, and a group whose nodes are down should not wait for more than a day",
+				},
+				{
+					Expression: retryAfterRule("join"),
+					Message:    "join.retry_after must be from 10m to 24h: a machine needs some minutes to join, and a group whose nodes did not join should not wait for more than a day",
 				},
 				{
 					Expression: "!has(self.spec.schedule) || self.spec.schedule.all(k, has(self.spec.schedule[k].end) != has(self.spec.schedule[k].duration))",

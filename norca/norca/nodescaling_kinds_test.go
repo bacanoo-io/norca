@@ -65,20 +65,22 @@ func TestNodeScalingKinds(t *testing.T) {
 	_, err = c.apply(nodeGroupObject("workers-dc-b", withRepair), nil, false, "")
 	must.NoError(t, err)
 
-	for after, isValid := range map[string]bool{
-		"10m": true, "600s": true, "1h30m": true, "24h": true, "1d": true,
-		"9m": false, "0s": false, "24h1s": false, "2d": false, "0d": false, "1d1h": false, "9999999999999h": false, "later": false,
-	} {
-		spec := validNodeGroupSpec()
-		spec["repair"] = map[string]any{"retry_after": after}
-		_, err := c.apply(nodeGroupObject("retried", spec), nil, true, "")
-		if isValid {
-			must.NoError(t, err, must.Sprint(after))
-			continue
-		}
-		must.Error(t, err, must.Sprint(after))
-		if after != "later" && after != "9999999999999h" {
-			must.StrContains(t, err.Error(), "repair.retry_after must be from 10m to 24h")
+	for _, block := range []string{"repair", "join"} {
+		for after, isValid := range map[string]bool{
+			"10m": true, "600s": true, "1h30m": true, "24h": true, "1d": true,
+			"9m": false, "0s": false, "24h1s": false, "2d": false, "0d": false, "1d1h": false, "9999999999999h": false, "later": false,
+		} {
+			spec := validNodeGroupSpec()
+			spec[block] = map[string]any{"retry_after": after}
+			_, err := c.apply(nodeGroupObject("retried", spec), nil, true, "")
+			if isValid {
+				must.NoError(t, err, must.Sprint(block, after))
+				continue
+			}
+			must.Error(t, err, must.Sprint(block, after))
+			if after != "later" && after != "9999999999999h" {
+				must.StrContains(t, err.Error(), block+".retry_after must be from 10m to 24h")
+			}
 		}
 	}
 
