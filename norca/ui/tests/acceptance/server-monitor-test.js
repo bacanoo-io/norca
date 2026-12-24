@@ -5,11 +5,11 @@
  */
 
 import { currentURL } from '@ember/test-helpers';
-import { _cancelTimers as cancelTimers, later } from '@ember/runloop';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
 import a11yAudit from 'nomad-ui/tests/helpers/a11y-audit';
+import stopMonitorPoll from 'nomad-ui/tests/helpers/stop-monitor-poll';
 import ServerMonitor from 'nomad-ui/tests/pages/servers/monitor';
 import Layout from 'nomad-ui/tests/pages/layout';
 
@@ -20,6 +20,7 @@ let clientToken;
 module('Acceptance | server monitor', function (hooks) {
   setupApplicationTest(hooks);
   setupMirage(hooks);
+  stopMonitorPoll(hooks);
 
   hooks.beforeEach(function () {
     agent = server.create('agent');
@@ -28,8 +29,6 @@ module('Acceptance | server monitor', function (hooks) {
     clientToken = server.create('token');
 
     window.localStorage.nomadTokenSecret = managementToken.secretId;
-
-    later(cancelTimers, 500);
   });
 
   test('it passes an accessibility audit', async function (assert) {

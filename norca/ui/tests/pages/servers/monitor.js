@@ -11,7 +11,6 @@ import {
   text,
   visitable,
 } from 'ember-cli-page-object';
-import { _cancelTimers as cancelTimers, later } from '@ember/runloop';
 import { select } from '@ember/test-helpers';
 
 export default create({
@@ -27,7 +26,6 @@ export default create({
   },
 
   async selectLogLevel(level) {
-    later(cancelTimers, 500);
     await select('[data-test-level-switcher]', level.toLowerCase());
   },
 });
