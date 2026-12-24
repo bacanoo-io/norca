@@ -13,6 +13,8 @@ export default class PlacementFailure extends Fragment {
 
   @attr('number') nodesEvaluated;
   @attr('number') nodesExhausted;
+  // The exhausted nodes whose room is held by allocations that may not be preempted
+  @attr('number') nodesHeld;
 
   // Maps keyed by relevant dimension (dc, class, constraint, etc)ith count values
   @attr() nodesAvailable;

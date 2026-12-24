@@ -28,6 +28,14 @@ export default class JobSummary extends ApplicationSerializer {
           (allocKey) => (summary[`${allocKey}Allocs`] = allocStats[allocKey])
         );
 
+        // How much of the work of a batch job is done
+        const work = hash.Work?.[key];
+        if (work) {
+          summary.DesiredWork = work.Desired;
+          summary.DoneWork = work.Done;
+          summary.InterruptedWork = work.Interrupted;
+        }
+
         return summary;
       });
 

@@ -71,6 +71,31 @@ module('Integration | Component | jobs/task-groups-table', function (hooks) {
     await componentA11yAudit(this.element, assert);
   });
 
+  test('a group of a batch job shows how much of its work is done', async function (assert) {
+    const group = (name, work) => ({ name, summary: { name, ...work } });
+    this.setProperties(
+      props({
+        taskGroups: [
+          group('a', { desiredWork: 3, doneWork: 0, interruptedWork: 0 }),
+          group('b', { desiredWork: 3, doneWork: 1, interruptedWork: 2 }),
+          group('c', {}),
+        ],
+      })
+    );
+
+    await render(hbs`<Jobs::TaskGroupsTable @job={{this.job}} />`);
+
+    assert.deepEqual(
+      findAll('[data-test-task-group]').map((row) =>
+        row
+          .querySelector('[data-test-task-group-work]')
+          ?.textContent.trim()
+          .replace(/\s+/g, ' ')
+      ),
+      ['0 of 3 done', '1 of 3 done, 2 interrupted, not run again', undefined]
+    );
+  });
+
   test('each row in the task group table should show basic information about the task group', async function (assert) {
     this.server.create('job', {
       createAllocations: false,

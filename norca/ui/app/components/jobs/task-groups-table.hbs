@@ -27,6 +27,12 @@
         </r.Cell>
         <r.Cell @key="allocations" class="w-25" data-test-task-group-allocs>
           <Jobs::AllocationSummary @summary={{taskGroup.summary}} @job={{@job}} @compact={{true}} @noLegend={{true}} />
+          {{#if taskGroup.summary.desiredWork}}
+            <span class="text-secondary tabular-nums" data-test-task-group-work>
+              {{taskGroup.summary.doneWork}} of {{taskGroup.summary.desiredWork}} done
+              {{~#if taskGroup.summary.interruptedWork}}, {{taskGroup.summary.interruptedWork}} interrupted, not run again{{/if}}
+            </span>
+          {{/if}}
         </r.Cell>
         <r.Cell @key="volume" data-test-task-group-volume>{{if taskGroup.volumes.length "Yes"}}</r.Cell>
         <r.Cell @key="cpu" class="tabular-nums" data-test-task-group-cpu>{{format-scheduled-hertz taskGroup.reservedCPU}}</r.Cell>

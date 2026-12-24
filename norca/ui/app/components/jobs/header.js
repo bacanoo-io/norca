@@ -16,7 +16,7 @@ import { jobOwner } from 'nomad-ui/utils/job-owner';
  * The header of the job page (all tabs): breadcrumbs, the name and status,
  * the scope (region, namespace), the type and the owner (a release or an
  * operator object), and the actions: exec, force launch (periodic),
- * dispatch (parameterized), stop, start and purge.
+ * dispatch (parameterized), run again (batch), stop, start and purge.
  */
 export default class JobsHeader extends Component {
   @service router;
@@ -105,10 +105,16 @@ export default class JobsHeader extends Component {
     }
   }
 
-  @task({ drop: true })
-  *startJob(withNotifications = false) {
-    const job = this.args.job;
+  /**
+   * Whether the job has work of its own that can be done: a batch job that
+   * does not only start others.
+   */
+  get canRunAgain() {
+    const { type, periodic, parameterized } = this.args.job;
+    return type === 'batch' && !periodic && !parameterized;
+  }
 
+  *loadDefinition(job) {
     // Try to get the submission/hcl sourced specification first. In the
     // event that this fails, fall back to the raw definition.
     try {
@@ -127,6 +133,12 @@ export default class JobsHeader extends Component {
       delete definition.Stop;
       job.set('_newDefinition', JSON.stringify(definition));
     }
+  }
+
+  @task({ drop: true })
+  *startJob(withNotifications = false) {
+    const job = this.args.job;
+    yield* this.loadDefinition(job);
 
     try {
       yield job.parse();
@@ -140,6 +152,25 @@ export default class JobsHeader extends Component {
       this.handleError({
         title: 'Could Not Start Job',
         description: messageFromAdapterError(err, 'start jobs'),
+      });
+    }
+  }
+
+  @task({ drop: true })
+  *runAgain() {
+    const job = this.args.job;
+    yield* this.loadDefinition(job);
+
+    try {
+      yield job.parse();
+      yield job.update({ rerun: true });
+      // Eagerly update the job status to avoid flickering
+      job.set('status', 'running');
+      this.notify('Job Runs Again', `${job.name} does all of its work again`);
+    } catch (err) {
+      this.handleError({
+        title: 'Could Not Run Job Again',
+        description: messageFromAdapterError(err, 'submit jobs'),
       });
     }
   }

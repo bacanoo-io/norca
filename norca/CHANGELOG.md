@@ -50,6 +50,8 @@ SECURITY:
 
 FEATURES:
 
+* ui: the page of a batch job shows for each task group how much of its work is done, and the button "Run again" does all of its work again. The page of an allocation says why its work runs again, and a placement failure says when the room is held by allocations that may not be preempted.
+
 * job: finished work of a batch job stays done in a new version that updates the allocations of its group in place. `norca job run -rerun` makes a new version that does all work again, and `norca job plan` shows how many instances stay done and how many run again
 
 * jobs: `norca job status` says for each group of a batch job how much of its work is done, "2 of 3", and how much was interrupted and does not run again. The API has it as `Work` in the summary of a job. An allocation that does the work of its place once more says why in its description, for example "runs again, allocation 8d3c1a2b was preempted".

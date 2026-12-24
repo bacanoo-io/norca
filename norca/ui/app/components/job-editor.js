@@ -134,7 +134,7 @@ export default class JobEditor extends Component {
       if (this.args.context === 'new') {
         yield this.args.job.run();
       } else {
-        yield this.args.job.update(this.args.format);
+        yield this.args.job.update();
       }
 
       const id = this.args.job.plainId;

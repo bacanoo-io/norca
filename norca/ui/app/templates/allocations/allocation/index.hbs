@@ -75,6 +75,9 @@
       </g.Item>
       <g.Item @title="Namespace">{{this.model.job.namespace.name}}</g.Item>
       <g.Item @title="Version">{{this.model.jobVersion}}</g.Item>
+      {{#if this.model.desiredDescription}}
+        <g.Item @title="Description"><span data-test-desired-description>{{this.model.desiredDescription}}</span></g.Item>
+      {{/if}}
     </Ui::Datagrid>
   </Ui::Card>
 

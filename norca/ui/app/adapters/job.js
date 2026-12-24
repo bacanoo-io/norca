@@ -107,7 +107,8 @@ export default class JobAdapter extends WatchableNamespaceIDs {
     });
   }
 
-  update(job) {
+  // With rerun a batch job does all of its work again, also what is done.
+  update(job, { rerun = false } = {}) {
     const jobId = job.get('id') || job.get('_idBeforeSaving');
 
     let Submission;
@@ -129,6 +130,7 @@ export default class JobAdapter extends WatchableNamespaceIDs {
       data: {
         Job: job.get('_newDefinitionJSON'),
         Submission,
+        ...(rerun ? { Rerun: true } : {}),
       },
     });
   }

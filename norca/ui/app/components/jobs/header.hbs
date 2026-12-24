@@ -69,6 +69,17 @@
         >Dispatch job</Ui::Button>
       {{/if}}
     {{/if}}
+    {{#if this.canRunAgain}}
+      <Ui::ConfirmButton
+        @label="Run again"
+        @icon="refresh"
+        @message="Do all work of the job again, also what is done?"
+        @confirmLabel="Yes, run again"
+        @isRunning={{this.runAgain.isRunning}}
+        @onConfirm={{perform this.runAgain}}
+        data-test-run-again
+      />
+    {{/if}}
     {{#if (not (eq @job.status "dead"))}}
       <Ui::ConfirmButton
         @label="Stop job"

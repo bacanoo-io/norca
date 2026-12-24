@@ -125,6 +125,19 @@ module('Integration | Component | placement failures', function (hooks) {
     await componentA11yAudit(this.element, assert);
   });
 
+  test('should say when the room is held by allocations that may not be preempted', async function (assert) {
+    this.set('taskGroup', createFixture({ nodesHeld: 2 }));
+    await render(commonTemplate);
+    assert
+      .dom('[data-test-placement-failure-nodes-held]')
+      .hasText(
+        'The room on 2 nodes is held by allocations that may not be preempted'
+      );
+
+    this.set('taskGroup', createFixture());
+    assert.dom('[data-test-placement-failure-nodes-held]').doesNotExist();
+  });
+
   function createFixture(obj = {}, name = 'Placement Failure') {
     return {
       name: name,

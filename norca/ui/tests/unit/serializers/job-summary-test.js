@@ -99,6 +99,24 @@ module('Unit | Serializer | JobSummary', function (hooks) {
     },
   ];
 
+  test('the work of a batch job goes to its groups', async function (assert) {
+    const { data } = this.subject().normalize(JobSummaryModel, {
+      JobID: 'work',
+      Summary: { a: { Complete: 5 }, b: { Running: 1 } },
+      Work: { a: { Desired: 3, Done: 2, Interrupted: 1 } },
+    });
+    assert.deepEqual(data.attributes.taskGroupSummaries, [
+      {
+        name: 'a',
+        completeAllocs: 5,
+        desiredWork: 3,
+        doneWork: 2,
+        interruptedWork: 1,
+      },
+      { name: 'b', runningAllocs: 1 },
+    ]);
+  });
+
   normalizationTestCases.forEach((testCase) => {
     test(`normalization: ${testCase.name}`, async function (assert) {
       assert.deepEqual(

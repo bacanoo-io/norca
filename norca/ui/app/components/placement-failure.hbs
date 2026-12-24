@@ -28,6 +28,9 @@
       {{#if failures.nodesExhausted}}
         <li data-test-placement-failure-nodes-exhausted>Resources exhausted on {{failures.nodesExhausted}} {{pluralize "node" failures.nodesExhausted}}</li>
       {{/if}}
+      {{#if failures.nodesHeld}}
+        <li data-test-placement-failure-nodes-held>The room on {{failures.nodesHeld}} {{pluralize "node" failures.nodesHeld}} is held by allocations that may not be preempted</li>
+      {{/if}}
       {{#each-in failures.classExhausted as |class count|}}
         <li data-test-placement-failure-class-exhausted="{{class}}">Class {{class}} exhausted on {{count}} {{pluralize "node" count}}</li>
       {{/each-in}}

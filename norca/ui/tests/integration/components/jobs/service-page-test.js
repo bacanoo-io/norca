@@ -11,6 +11,7 @@ import hbs from 'htmlbars-inline-precompile';
 import startMirage from 'ember-cli-mirage/start-mirage';
 import {
   startJob,
+  jobURL,
   stopJob,
   purgeJob,
   expectError,
@@ -141,6 +142,55 @@ module(
 
       await startJob();
       await expectError(assert, 'Could Not Start Job');
+    });
+
+    test('Running a batch job again asks for all of its work', async function (assert) {
+      const mirageJob = makeMirageJob(this.server, { type: 'batch' });
+      await this.store.findAll('job');
+      const job = this.store.peekAll('job').findBy('plainId', mirageJob.id);
+
+      this.setProperties(commonProperties(job));
+      await render(hbs`<Jobs::Header @job={{this.job}} />`);
+
+      await click('[data-test-run-again] [data-test-idle-button]');
+      await click('[data-test-run-again] [data-test-confirm-button]');
+
+      const request = this.server.pretender.handledRequests.find(
+        ({ method, url }) => method === 'POST' && url === jobURL(job)
+      );
+      assert.true(JSON.parse(request.requestBody).Rerun);
+    });
+
+    test('Starting a job does not ask for its work again', async function (assert) {
+      const mirageJob = makeMirageJob(this.server, {
+        type: 'batch',
+        status: 'dead',
+      });
+      await this.store.findAll('job');
+      const job = this.store.peekAll('job').findBy('plainId', mirageJob.id);
+
+      this.setProperties(commonProperties(job));
+      await render(hbs`<Jobs::Header @job={{this.job}} />`);
+      await startJob();
+
+      const request = this.server.pretender.handledRequests.find(
+        ({ method, url }) => method === 'POST' && url === jobURL(job)
+      );
+      assert.notOk('Rerun' in JSON.parse(request.requestBody));
+    });
+
+    test('Only a batch job that runs itself can run again', async function (assert) {
+      const jobs = [
+        { type: 'service' },
+        { type: 'sysbatch' },
+        { type: 'batch', periodic: true },
+        { type: 'batch', parameterized: true },
+      ];
+      for (const attrs of jobs) {
+        this.set('job', { name: 'job', status: 'running', ...attrs });
+        await render(hbs`<Jobs::Header @job={{this.job}} />`);
+        assert.dom('[data-test-run-again]').doesNotExist(JSON.stringify(attrs));
+      }
     });
 
     test('Purging a job sends a purge request for the job', async function (assert) {

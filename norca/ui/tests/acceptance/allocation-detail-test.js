@@ -98,6 +98,21 @@ module('Acceptance | allocation detail', function (hooks) {
     );
   });
 
+  test('/allocation/:id says what the scheduler told of the allocation', async function (assert) {
+    assert.dom('[data-test-desired-description]').doesNotExist();
+
+    const again = server.create('allocation', {
+      clientStatus: 'running',
+      desiredDescription:
+        'runs again, allocation 8d3c1a2b was lost with its node',
+    });
+    await Allocation.visit({ id: again.id });
+
+    assert
+      .dom('[data-test-desired-description]')
+      .hasText('runs again, allocation 8d3c1a2b was lost with its node');
+  });
+
   test('/allocation/:id should include resource utilization graphs', async function (assert) {
     assert.equal(
       Allocation.resourceCharts.length,
