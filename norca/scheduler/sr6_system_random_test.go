@@ -539,7 +539,16 @@ func (s *systemRun) evaluate(eval *structs.Evaluation) {
 			if place < 0 {
 				s.fail("annotation-below-0 %s: create %d", tg.Name, u.Place)
 			}
-			if int(place+destroy) != dry[tg.Name].placed+dryEval.QueuedAllocations[tg.Name] {
+			// Of the updates without room, a rolling one names those of one round
+			most := dry[tg.Name].placed + dryEval.QueuedAllocations[tg.Name]
+			fewest := most
+			if rolling {
+				fewest = dry[tg.Name].placed + missing
+				if limit := systemUpdateStrategy(s.job, tg).MaxParallel; int(destroy) > limit {
+					s.fail("annotation-round %s: destructive %d, max_parallel %d", tg.Name, destroy, limit)
+				}
+			}
+			if got := int(place + destroy); got > most || got < fewest {
 				s.fail("annotation-place %s: create %d and destructive %d, plan places %d and %d wait", tg.Name, place, destroy,
 					dry[tg.Name].placed, dryEval.QueuedAllocations[tg.Name])
 			}

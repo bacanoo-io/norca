@@ -122,6 +122,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: `norca job plan` of a system job whose new version has no room names as many updates as `max_parallel` allows at a time, as for a service job. The others are ignored until their turn. Before, it named one for each node without room.
+
 * autoscaler: A node whose work failed and waits for its reschedule delay no longer counts as one without work when the servers look for a node that may go. The node stays when that work has no other place. The answer of `/v1/node/:node_id/drain/plan` names such allocations too.
 
 * client: a client that starts again stops an allocation whose `stop_after_client_disconnect` is over. It logged `error stopping alloc` and forgot the allocation, while its task ran on.

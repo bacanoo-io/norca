@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/shoenig/test/must"
 
@@ -14,6 +15,48 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
+
+// `norca job plan` names as many updates without room as one round makes, as for a service
+// job. The others wait.
+func TestSystemSched_PlanOfUpdatesWithoutRoom(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name     string
+		parallel int
+		roomOn   int // nodes that take the new version
+		want     structs.DesiredUpdates
+		updated  int
+	}{
+		{name: "at once", want: structs.DesiredUpdates{DestructiveUpdate: 5}},
+		{name: "one at a time", parallel: 1, want: structs.DesiredUpdates{DestructiveUpdate: 1, Ignore: 4}},
+		{name: "two at a time", parallel: 2, want: structs.DesiredUpdates{DestructiveUpdate: 2, Ignore: 3}},
+		{name: "two at a time, room for one", parallel: 2, roomOn: 1, want: structs.DesiredUpdates{DestructiveUpdate: 2, Ignore: 3}, updated: 1},
+		{name: "one at a time, room for two", parallel: 1, roomOn: 2, want: structs.DesiredUpdates{DestructiveUpdate: 1, Ignore: 4}, updated: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newSR6Cluster(t, 5)
+			for _, node := range c.nodes[:tc.roomOn] {
+				node = node.Copy()
+				node.NodeResources.Cpu.CpuShares = 20000
+				must.NoError(t, c.State.UpsertNode(structs.MsgTypeTestSetup, c.NextIndex(), node))
+			}
+			job := sr6Job(structs.JobTypeSystem, "web")
+			job.Update = structs.UpdateStrategy{MaxParallel: tc.parallel, Stagger: 30 * time.Second}
+			c.register(job)
+			c.evaluate(job, structs.EvalTriggerJobRegister, false)
+			c.report(job, structs.AllocClientStatusRunning)
+			next := sr6Change(job, func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Resources.CPU = 9000 })
+			c.register(next)
+			plan, eval := c.evaluate(next, structs.EvalTriggerJobRegister, true)
+			must.Eq(t, tc.want, *plan.Annotations.DesiredTGUpdates["web"])
+			must.MapLen(t, tc.updated, plan.NodeUpdate)
+			// A round that is full before it comes to a node without room finds none
+			if tc.updated == 0 || tc.updated < tc.parallel {
+				must.Positive(t, eval.QueuedAllocations["web"])
+			}
+		})
+	}
+}
 
 // An allocation of a system job is stopped for a new version only when that one has its
 // place in the same plan, or when a constraint leaves the node out. Otherwise it goes on,

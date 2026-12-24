@@ -436,9 +436,16 @@ func (s *SystemScheduler) computeJobAllocs() error {
 		}
 		for i := range selected {
 			sel := &selected[i]
-			if _, ok := updates[sel.Alloc.ID]; ok {
-				diff.place = append(diff.place, sel.allocTuple)
+			if _, ok := updates[sel.Alloc.ID]; !ok {
+				continue
 			}
+			// An update without room gave its place of the round back, and the next one
+			// was tried. No more of them are named than the round could make: the others
+			// are ignored, as in the plan of a service job.
+			if sel.waits && !limits.take(sel.TaskGroup.Name) {
+				continue
+			}
+			diff.place = append(diff.place, sel.allocTuple)
 		}
 		s.annotate(desiredUpdates(diff, inplaceUpdates, destructiveUpdates), selected)
 	}
