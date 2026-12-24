@@ -13,7 +13,7 @@
       <Ui::Table
         @inCard={{true}}
         @caption="Instances"
-        @columns={{array (hash key="instance" label="Instance") (hash key="node" label="Node") (hash key="state" label="State") (hash key="created" label="Created") (hash key="notes" label="")}}
+        @columns={{array (hash key="instance" label="Instance") (hash key="node" label="Node") (hash key="state" label="State") (hash key="created" label="Created") (hash key="notes" label="Notes")}}
         @rows={{this.instances}}
         @emptyMessage="The provider has no instance of this group."
         as |i|
@@ -33,6 +33,28 @@
     </Ui::Card>
   </div>
 </div>
+
+<Objects::NodeGroupStandby @object={{@object}} class="mb-3" />
+
+{{#if this.windows.length}}
+  <Ui::Card @title="Schedule" @subtitle="Windows that change the scale while they are active, in UTC" @flush={{true}} class="mb-3" data-test-node-group-schedule>
+    <Ui::Table
+      @inCard={{true}}
+      @caption="Windows of the schedule"
+      @columns={{array (hash key="name" label="Window") (hash key="start" label="Start") (hash key="until" label="Lasts") (hash key="min" label="Min") (hash key="max" label="Max") (hash key="headroomNodes" label="Headroom nodes") (hash key="headroomPercent" label="Headroom percent")}}
+      @rows={{this.windows}}
+      as |w|
+    >
+      <td data-test-window={{w.name}}>{{w.name}}</td>
+      <td class="font-monospace">{{w.start}}</td>
+      <td class="font-monospace">{{w.until}}</td>
+      <td>{{w.min}}</td>
+      <td>{{w.max}}</td>
+      <td>{{w.headroomNodes}}</td>
+      <td>{{w.headroomPercent}}</td>
+    </Ui::Table>
+  </Ui::Card>
+{{/if}}
 
 {{#if this.removal}}
   <Ui::Alert @tone="info" @title="Scale down in progress" class="mb-3" data-test-node-group-removal>

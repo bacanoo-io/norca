@@ -5,6 +5,7 @@
 
 import { apiRequest } from 'nomad-ui/utils/norca-api';
 import { conditionTone, worstCondition } from 'nomad-ui/utils/conditions';
+import { NODE_GROUP, nodeGroupSpecSchema } from 'nomad-ui/utils/node-scaling';
 import { RELEASE_KIND } from 'nomad-ui/utils/releases';
 
 // Object kinds (type definitions) and custom objects (K8s item 8). A kind
@@ -226,8 +227,16 @@ export function objectDocument(object, kind) {
   return doc;
 }
 
+/** Whether a kind is the one of the node groups. */
+export function isNodeGroupKind(kind) {
+  return kind?.Group === NODE_GROUP.group && kind?.Kind === NODE_GROUP.kind;
+}
+
 // The schema of the editable document, with the spec schema of the kind.
-export function objectDocumentSchema(kind) {
+// object is the stored object, when one is edited.
+export function objectDocumentSchema(kind, object) {
+  let spec = specSchema(kind);
+  if (isNodeGroupKind(kind)) spec = nodeGroupSpecSchema(spec, object?.Spec);
   const properties = {
     Name: {
       type: 'string',
@@ -239,7 +248,7 @@ export function objectDocumentSchema(kind) {
       type: ['object', 'null'],
       additionalProperties: { type: 'string' },
     },
-    Spec: specSchema(kind) || { type: 'object' },
+    Spec: spec || { type: 'object' },
   };
   if (kind?.Namespaced) properties.Namespace = { type: 'string', minLength: 1 };
   return {

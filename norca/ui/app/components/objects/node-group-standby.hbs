@@ -1,0 +1,26 @@
+{{!
+  SPDX-FileCopyrightText: 2026 Norca contributors
+  SPDX-License-Identifier: MPL-2.0
+~}}
+<Ui::Card
+  @title="Standby"
+  @subtitle="Nodes and free capacity that the group keeps ready ahead of the work"
+  data-test-node-group-standby
+  {{this.setup @object}}
+  ...attributes
+>
+  <Ui::Datagrid @items={{this.items}} data-test-node-group-standby-items />
+  {{#if this.statics.length}}
+    <div class="mt-3" data-test-node-group-statics>
+      {{#each this.statics as |n|}}
+        <LinkTo @route="clients.client" @model={{n.id}} class="me-2" data-test-static-node={{n.id}}>{{n.name}}</LinkTo>
+      {{/each}}
+    </div>
+  {{/if}}
+  <p class="text-secondary small mt-2 mb-0">
+    A node stands ready when it is ready and eligible, no driver or device of it is broken, and only system and sysbatch jobs run on it.
+    A static node counts when its meta <span class="font-monospace">norca.scale_standby</span> names the group and it is in the pool and datacenter of the group:
+    for the minimum, and for the headroom before a node of the provider.
+    {{#if this.showsBound}}<span data-test-node-group-standby-bound>Your token may not see the jobs of all namespaces, so there can be fewer.</span>{{/if}}
+  </p>
+</Ui::Card>

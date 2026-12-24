@@ -36,6 +36,23 @@ const TRUE_IS_BAD = {
   RepairHeld: 'warning',
 };
 
+// What some reasons of a condition mean for a person, by type and reason.
+const REASON_HELP = {
+  RepairHeld: {
+    TooManyDown:
+      'Half or more of the nodes are down. They are replaced one at a time, the next one when the last replacement is ready.',
+    ReplacementFailed:
+      'The last replacement did not join or is down too. The next one takes its place at the time that the message names (repair.retry_after), or at once for a new template or rolling.generation.',
+    NotReplaced:
+      'Half or more of the nodes are down and none can be replaced now: they are protected, or no new node can be asked for.',
+  },
+};
+
+// reasonHelp returns what the reason of a condition means, '' when its message has to do.
+export function reasonHelp(type, reason) {
+  return REASON_HELP[type]?.[reason] || '';
+}
+
 // Conditions whose True is work in progress.
 const TRUE_IS_WORK = new Set([
   'Progressing',

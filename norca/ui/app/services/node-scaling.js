@@ -20,6 +20,8 @@ export default class NodeScalingService extends Service {
   @tracked groups = [];
   @tracked index = nodeIndex([]);
   @tracked loaded = false;
+  // Whether the last load got the groups (no right, no such kind: false).
+  @tracked canRead = false;
 
   loadedAt = 0;
   loading = null;
@@ -38,6 +40,7 @@ export default class NodeScalingService extends Service {
 
   async load() {
     let groups = [];
+    let canRead = true;
     try {
       const { body } = await listObjects(
         this.token,
@@ -46,9 +49,10 @@ export default class NodeScalingService extends Service {
       );
       groups = Array.isArray(body) ? body : [];
     } catch {
-      groups = [];
+      canRead = false;
     }
     this.groups = groups;
+    this.canRead = canRead;
     this.index = nodeIndex(groups);
     this.loaded = true;
     this.loadedAt = Date.now();

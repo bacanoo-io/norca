@@ -12,7 +12,7 @@ import { modifier } from 'ember-modifier';
 import { waitForPromise } from '@ember/test-waiters';
 import moment from 'moment';
 import { errorMessage } from 'nomad-ui/utils/norca-api';
-import { conditionTone } from 'nomad-ui/utils/conditions';
+import { conditionTone, reasonHelp } from 'nomad-ui/utils/conditions';
 import {
   getObject,
   getKind,
@@ -216,6 +216,7 @@ export default class ObjectsDetail extends Component {
         status,
         reason: c.reason || c.Reason || '–',
         message: c.message || c.Message || '',
+        help: status === 'True' ? reasonHelp(type, c.reason || c.Reason) : '',
         since: c.lastTransitionTime
           ? moment(c.lastTransitionTime).fromNow()
           : '',

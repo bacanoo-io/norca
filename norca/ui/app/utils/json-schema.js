@@ -64,12 +64,15 @@ export function validate(schema, value, path = []) {
     }
     if (schema.pattern && !new RegExp(schema.pattern, 'u').test(value)) {
       add(schema.patternMessage || `must match ${schema.pattern}`);
+    } else if (schema.problem?.(value)) {
+      // Not of JSON Schema: a check of the UI that returns what is wrong.
+      add(schema.problem(value));
     }
   }
 
   if (typeof value === 'number') {
     if (schema.minimum !== undefined && value < schema.minimum) {
-      add(`must be at least ${schema.minimum}`);
+      add(schema.minimumMessage || `must be at least ${schema.minimum}`);
     }
     if (schema.maximum !== undefined && value > schema.maximum) {
       add(`must be at most ${schema.maximum}`);

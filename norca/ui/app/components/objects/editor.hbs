@@ -8,6 +8,17 @@
     type while you type; Dry run checks it on the server (schema defaults, CEL rules, admission webhooks)
     before anything is written. The status belongs to the controller and is not edited here.
   </p>
+  {{#if this.hints.length}}
+    <details class="mb-3" data-test-object-hints>
+      <summary>What the scale fields of the spec mean</summary>
+      <dl class="row small mt-2 mb-0">
+        {{#each this.hints as |hint|}}
+          <dt class="col-sm-3 font-monospace">{{hint.field}}</dt>
+          <dd class="col-sm-9" data-test-object-hint={{hint.field}}>{{hint.text}}</dd>
+        {{/each}}
+      </dl>
+    </details>
+  {{/if}}
   <Ui::Editor
     @label={{concat this.kindId " object"}}
     @language="json"

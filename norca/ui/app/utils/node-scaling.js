@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: MPL-2.0
  */
 
+import { apiRequest } from 'nomad-ui/utils/norca-api';
+
 // The nodes of the node scaling operator (norca-nodescaler) as the UI shows
 // them. What a node is (autoscaled, joining, being removed or replaced,
 // outdated, unverified) comes from the status of its NodeGroup object:
@@ -23,6 +25,8 @@ export const META = {
   replace: 'norca.scale.replace',
   protect: 'norca.scale.protect',
   leaving: 'norca.lb.leaving',
+  // On a node that no provider made: the groups it stands by for.
+  standby: 'norca.scale_standby',
 };
 
 const PHASES = {
@@ -242,4 +246,262 @@ export function replacementTimes(meta, spec, name) {
 /** A readable phase of a removal or a replacement. */
 export function phaseLabel(phase) {
   return PHASES[phase] || phase || '';
+}
+
+/**
+ * A min or max of a node group as the servers read it: at least 1, also a 0
+ * that was stored before; fallback when it is left out.
+ */
+export function atLeastOne(value, fallback) {
+  return value === undefined || value === null ? fallback : Math.max(value, 1);
+}
+
+const ONE_NODE =
+  'must be at least 1: a node group always has one node, which shows what its machines are';
+
+// The properties of a group or of a window with min and max from 1, but for
+// the fields that are stored below 1: the servers take those again.
+function fromOne(properties, stored) {
+  const out = { ...properties };
+  for (const key of ['min', 'max']) {
+    if (out[key] && !(stored?.[key] < 1))
+      out[key] = { ...out[key], minimum: 1, minimumMessage: ONE_NODE };
+  }
+  return out;
+}
+
+// What the operator takes when repair.after and repair.retry_after are left out.
+const REPAIR_AFTER = '15m';
+const RETRY_AFTER = '1h';
+
+// The servers refuse a repair.retry_after out of these limits.
+function retryAfterProblem(value) {
+  const after = parseDuration(value);
+  return after >= parseDuration('10m') && after <= parseDuration('24h')
+    ? ''
+    : 'must be from 10m to 24h: a machine needs some minutes to join, and a group whose nodes are down should not wait for more than a day';
+}
+
+/** How the nodes of a group that stay down are replaced, in words. */
+export function repairText(spec) {
+  const repair = spec?.repair || {};
+  if (repair.enabled === false) return 'off';
+  return `after ${repair.after || REPAIR_AFTER}; again ${
+    repair.retry_after || RETRY_AFTER
+  } after a replacement that failed`;
+}
+
+/**
+ * The spec schema of node groups for the editor. The schema of the kind
+ * allows a min and a max of 0, as groups with a 0 may be stored; a rule of
+ * the kind refuses a new one. Here the schema says so while one types.
+ * stored is the spec of the object that is edited.
+ */
+export function nodeGroupSpecSchema(schema, stored) {
+  if (!schema?.properties) return schema;
+  const properties = fromOne(schema.properties, stored);
+  const repair = properties.repair?.properties;
+  if (repair?.retry_after) {
+    properties.repair = {
+      ...properties.repair,
+      properties: {
+        ...repair,
+        retry_after: { ...repair.retry_after, problem: retryAfterProblem },
+      },
+    };
+  }
+  const window = properties.schedule?.additionalProperties;
+  if (window?.properties) {
+    const windowSchema = (w) => ({
+      ...window,
+      properties: fromOne(window.properties, w),
+    });
+    properties.schedule = {
+      ...properties.schedule,
+      properties: Object.fromEntries(
+        Object.entries(stored?.schedule || {}).map(([name, w]) => [
+          name,
+          windowSchema(w),
+        ])
+      ),
+      additionalProperties: windowSchema(null),
+    };
+  }
+  return { ...schema, properties };
+}
+
+/** What the scale fields of a node group mean, for its editor. */
+export const NODE_GROUP_HINTS = [
+  {
+    field: 'min',
+    text: 'The fewest nodes, at least 1 (the default): one node always shows what the machines of the group are. Static nodes that stand by count for it.',
+  },
+  {
+    field: 'max',
+    text: 'The most nodes that the provider makes, at least 1. Static nodes do not count.',
+  },
+  {
+    field: 'replicas',
+    text: 'The nodes of the provider. With enforce the autoscaler sets it; it can be below min by the static nodes that stand by.',
+  },
+  {
+    field: 'headroom_nodes',
+    text: 'Nodes that stand ready without work. When work takes one, the next is bought, up to max.',
+  },
+  {
+    field: 'headroom_percent',
+    text: 'Share of the capacity that stays free, on any of the nodes. With headroom_nodes both have to be there.',
+  },
+  {
+    field: 'repair.retry_after',
+    text: 'When half or more of the nodes are down and a replacement fails: the time until the next one takes its place, from 10m to 24h, 1h when it is left out.',
+  },
+  {
+    field: 'schedule',
+    text: 'Windows by name: start (cron, UTC) with end (cron) or duration, and min, max, headroom_nodes or headroom_percent. While a window is active its headroom takes the place of that of the group, also a smaller one.',
+  },
+];
+
+/** The windows of the schedule of a node group, as rows. */
+export function scheduleWindows(spec) {
+  return Object.entries(spec?.schedule || {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, w]) => ({
+      name,
+      start: w.start,
+      until: w.end ? `until ${w.end}` : `for ${w.duration}`,
+      min: atLeastOne(w.min, '–'),
+      max: atLeastOne(w.max, '–'),
+      headroomNodes: w.headroom_nodes ?? '–',
+      headroomPercent:
+        w.headroom_percent === undefined ? '–' : `${w.headroom_percent} %`,
+    }));
+}
+
+/** The names of the groups that a node stands by for, by its meta. */
+export function standbyGroups(meta) {
+  const names = String(meta?.[META.standby] || '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
+  return [...new Set(names)];
+}
+
+/**
+ * Why a node does not stand by for a group now, '' when it does. node is
+ * { pool, datacenter, ready, meta }, spec the spec of the group.
+ */
+export function standbyProblem(node, spec) {
+  if (node.meta?.[META.group]) return 'a provider made this node';
+  if (node.pool !== spec.pool || node.datacenter !== spec.datacenter)
+    return `the group is in pool ${spec.pool}, datacenter ${spec.datacenter}`;
+  if (!node.ready) return 'the node is not ready and eligible';
+  return '';
+}
+
+function stubReady(n) {
+  return (
+    n.Status === 'ready' && n.SchedulingEligibility === 'eligible' && !n.Drain
+  );
+}
+
+// A node with a broken driver or device does not stand ready.
+function stubSound(n) {
+  return (
+    Object.values(n.Drivers || {}).every((d) => !d?.Detected || d.Healthy) &&
+    list(n.NodeResources?.Devices).every((d) =>
+      list(d.Instances).every((i) => i.Healthy)
+    )
+  );
+}
+
+function listNodes(token, filter) {
+  return apiRequest(token, '/v1/nodes', {
+    params: { filter, resources: 'true' },
+  }).then(({ body }) => list(body));
+}
+
+// How many IDs one request names, which bounds its length.
+const IDS_PER_REQUEST = 200;
+
+// The IDs of those of the nodes that have work: an allocation that has not
+// ended, of a job that does not run on every node.
+async function nodesWithWork(token, ids) {
+  const requests = [];
+  for (let i = 0; i < ids.length; i += IDS_PER_REQUEST) {
+    const some = ids.slice(i, i + IDS_PER_REQUEST).join('|');
+    requests.push(
+      apiRequest(token, '/v1/allocations', {
+        params: {
+          namespace: '*',
+          filter: `ClientStatus matches "^(pending|running|unknown)$" and NodeID matches "^(${some})$"`,
+        },
+      })
+    );
+  }
+  const busy = new Set();
+  for (const { body } of await Promise.all(requests)) {
+    for (const a of list(body)) {
+      if (a.JobType !== 'system' && a.JobType !== 'sysbatch')
+        busy.add(a.NodeID);
+    }
+  }
+  return busy;
+}
+
+/**
+ * The standby of a node group as the token can see it, from the node list
+ * and the allocations:
+ *
+ *   statics: [{ id, name, idle }] the static nodes that count for the group,
+ *            idle when one stands ready without work
+ *   ready:   how many nodes stand ready without work, null when the group
+ *            asks for none
+ *
+ * Throws an ApiError: 403 when the token can't read nodes. A token that
+ * reads the jobs of some namespaces only sees too little work: ready is the
+ * most it can be then.
+ */
+export async function loadStandby(token, object) {
+  const spec = object.Spec || {};
+  const name = object.Name;
+  const pattern = name.replace(/[.]/g, '\\.');
+  const wantsNodes =
+    spec.headroom_nodes > 0 ||
+    Object.values(spec.schedule || {}).some((w) => w.headroom_nodes > 0);
+  const [named, made] = await Promise.all([
+    listNodes(
+      token,
+      `Meta["${META.standby}"] matches \`(^|,)\\s*${pattern}\\s*(,|$)\` and Meta["${META.group}"] is empty`
+    ),
+    wantsNodes ? listNodes(token, `Meta["${META.group}"] == "${name}"`) : [],
+  ]);
+  const statics = named.filter(
+    (n) =>
+      stubReady(n) &&
+      n.NodePool === spec.pool &&
+      n.Datacenter === spec.datacenter
+  );
+  const own = new Set(list(object.Status?.nodes).map((n) => n.node));
+  const sound = [
+    ...statics,
+    ...made.filter((n) => own.has(n.ID) && stubReady(n)),
+  ].filter(stubSound);
+  const busy = wantsNodes
+    ? await nodesWithWork(
+        token,
+        sound.map((n) => n.ID)
+      )
+    : new Set();
+  const idle = new Set(
+    wantsNodes ? sound.map((n) => n.ID).filter((id) => !busy.has(id)) : []
+  );
+  return {
+    statics: statics.map((n) => ({
+      id: n.ID,
+      name: n.Name,
+      idle: idle.has(n.ID),
+    })),
+    ready: wantsNodes ? idle.size : null,
+  };
 }

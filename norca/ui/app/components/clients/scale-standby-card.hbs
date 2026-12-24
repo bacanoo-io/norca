@@ -1,0 +1,21 @@
+{{!
+  SPDX-FileCopyrightText: 2026 Norca contributors
+  SPDX-License-Identifier: MPL-2.0
+~}}
+{{#if this.rows.length}}
+  <Ui::Card @title="Scale standby" @subtitle="The node groups this node stands by for (norca.scale_standby in its meta)" class="mb-3" data-test-scale-standby-card>
+    {{#each this.rows as |row|}}
+      <div class="d-flex flex-wrap gap-2 mb-1" data-test-scale-standby={{row.name}}>
+        {{#if row.exists}}
+          <LinkTo @route="objects.object" @models={{array "norca.io" "NodeGroup" row.name}}>{{row.name}}</LinkTo>
+        {{else}}
+          <span>{{row.name}}</span>
+        {{/if}}
+        <Ui::StatusIndicator @tone={{row.tone}} @label={{row.label}} />
+      </div>
+    {{/each}}
+    <p class="text-secondary small mt-2 mb-0">
+      While it counts, the node is part of the minimum and the headroom of each of these groups. They never drain, replace or remove it.
+    </p>
+  </Ui::Card>
+{{/if}}

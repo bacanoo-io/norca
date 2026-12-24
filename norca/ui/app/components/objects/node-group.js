@@ -5,7 +5,12 @@
 
 import Component from '@glimmer/component';
 import moment from 'moment';
-import { phaseLabel } from 'nomad-ui/utils/node-scaling';
+import {
+  atLeastOne,
+  phaseLabel,
+  repairText,
+  scheduleWindows,
+} from 'nomad-ui/utils/node-scaling';
 
 function ago(t) {
   if (!t) return '–';
@@ -33,15 +38,32 @@ export default class ObjectsNodeGroup extends Component {
     return this.args.object?.Status || {};
   }
 
+  // Without replicas the operator makes min nodes, but where the autoscaler
+  // of the servers sets the scale: it waits for that then.
+  get scale() {
+    const sp = this.spec;
+    if (sp.replicas !== undefined && sp.replicas !== null) return sp.replicas;
+    return sp.enforce === true && sp.engine !== 'external'
+      ? 'not decided yet'
+      : atLeastOne(sp.min, 1);
+  }
+
+  get windows() {
+    return scheduleWindows(this.spec);
+  }
+
   get summary() {
     const sp = this.spec;
     const st = this.status;
     const items = [
-      { title: 'Scale', value: sp.replicas ?? sp.min ?? '–' },
+      { title: 'Scale', value: this.scale },
       { title: 'Ready', value: st.replicas ?? 'not reported' },
       { title: 'Joining', value: st.joining ?? 0 },
       { title: 'Failed', value: st.failed ?? 0 },
-      { title: 'Min / max', value: `${sp.min ?? 0} / ${sp.max ?? '–'}` },
+      {
+        title: 'Min / max',
+        value: `${atLeastOne(sp.min, 1)} / ${atLeastOne(sp.max, '–')}`,
+      },
       {
         title: 'Where',
         value: `pool ${sp.pool}, datacenter ${sp.datacenter}${
@@ -49,6 +71,10 @@ export default class ObjectsNodeGroup extends Component {
         }`,
       },
     ];
+    items.push({
+      title: 'Repair of nodes that are down',
+      value: repairText(sp),
+    });
     if (sp.provider)
       items.push({
         title: 'Provider',

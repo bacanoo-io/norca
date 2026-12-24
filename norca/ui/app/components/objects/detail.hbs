@@ -115,6 +115,7 @@
               <td><Ui::StatusIndicator @tone={{c.tone}} @label={{c.status}} /></td>
               <td>
                 {{c.reason}}
+                {{#if c.help}}<div class="small" data-test-condition-help>{{c.help}}</div>{{/if}}
                 {{#if c.message}}<div class="small text-secondary">{{c.message}}</div>{{/if}}
                 {{#if c.since}}<div class="small text-secondary">since {{c.since}}</div>{{/if}}
               </td>

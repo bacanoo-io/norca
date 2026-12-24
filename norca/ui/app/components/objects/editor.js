@@ -10,10 +10,12 @@ import { action } from '@ember/object';
 import { editorError, prettyJSON } from 'nomad-ui/utils/norca-editor';
 import {
   applyObject,
+  isNodeGroupKind,
   kindId,
   objectDocument,
   objectDocumentSchema,
 } from 'nomad-ui/utils/objects';
+import { NODE_GROUP_HINTS } from 'nomad-ui/utils/node-scaling';
 
 const PERMISSION = 'write objects of this kind (object write)';
 
@@ -46,7 +48,12 @@ export default class ObjectsEditor extends Component {
   }
 
   get schema() {
-    return objectDocumentSchema(this.args.kind);
+    return objectDocumentSchema(this.args.kind, this.args.object);
+  }
+
+  // What the fields mean, for the kinds that have hints.
+  get hints() {
+    return isNodeGroupKind(this.args.kind) ? NODE_GROUP_HINTS : [];
   }
 
   get kindId() {

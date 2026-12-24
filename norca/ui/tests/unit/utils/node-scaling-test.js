@@ -5,13 +5,20 @@
 
 import { module, test } from 'qunit';
 import {
+  atLeastOne,
   fnv32a,
   jitterOf,
   nodeBadges,
+  nodeGroupSpecSchema,
   nodeIndex,
   parseDuration,
+  repairText,
   replacementTimes,
+  scheduleWindows,
+  standbyGroups,
+  standbyProblem,
 } from 'nomad-ui/utils/node-scaling';
+import { validate } from 'nomad-ui/utils/json-schema';
 
 const groups = [
   {
@@ -64,6 +71,135 @@ module('Unit | Utility | node-scaling', function () {
     );
     assert.deepEqual(labels(index, 'n6', 'z', {}), [], 'a node added by hand');
     assert.deepEqual(labels(null, 'n1', 'node-1', {}), [], 'not loaded yet');
+  });
+
+  test('min and max of a node group are at least 1', function (assert) {
+    assert.strictEqual(atLeastOne(0, 1), 1, 'a stored 0');
+    assert.strictEqual(atLeastOne(3, 1), 3);
+    assert.strictEqual(atLeastOne(undefined, '–'), '–');
+
+    const count = { type: 'integer', minimum: 0 };
+    const kind = {
+      type: 'object',
+      properties: {
+        min: count,
+        max: count,
+        headroom_nodes: count,
+        schedule: {
+          type: 'object',
+          additionalProperties: {
+            type: 'object',
+            properties: { min: count, max: count, headroom_nodes: count },
+            additionalProperties: false,
+          },
+        },
+      },
+    };
+    const paths = (spec, stored) =>
+      validate(nodeGroupSpecSchema(kind, stored), spec).map((e) => e.path);
+    const zeros = {
+      min: 0,
+      max: 0,
+      headroom_nodes: 0,
+      schedule: { night: { min: 0, max: 0, headroom_nodes: 0 } },
+    };
+    assert.deepEqual(paths(zeros), [
+      'min',
+      'max',
+      'schedule.night.min',
+      'schedule.night.max',
+    ]);
+    assert.deepEqual(paths(zeros, zeros), [], 'what is stored stays writable');
+    assert.deepEqual(
+      paths(zeros, { min: 1, max: 0, schedule: { day: { min: 0 } } }),
+      ['min', 'schedule.night.min', 'schedule.night.max'],
+      'only the fields that are stored with a 0'
+    );
+    assert.ok(
+      validate(nodeGroupSpecSchema(kind), { min: 0 })[0].message.includes(
+        'a node group always has one node, which shows what its machines are'
+      )
+    );
+    assert.strictEqual(nodeGroupSpecSchema(null), null, 'no schema');
+  });
+
+  test('the repair of a node group', function (assert) {
+    assert.expect(17);
+    const schema = nodeGroupSpecSchema({
+      type: 'object',
+      properties: {
+        repair: {
+          type: 'object',
+          properties: {
+            retry_after: { type: 'string', pattern: '^([0-9]+(s|m|h|d))+$' },
+          },
+        },
+      },
+    });
+    const problems = (after) =>
+      validate(schema, { repair: { retry_after: after } });
+    for (const after of ['10m', '600s', '1h30m', '24h', '1d'])
+      assert.deepEqual(problems(after), [], after);
+    for (const after of ['9m', '25h', '2d', '0s']) {
+      assert.strictEqual(problems(after).length, 1, after);
+      assert.ok(problems(after)[0].message.includes('from 10m to 24h'), after);
+    }
+    assert.strictEqual(problems('later').length, 1);
+
+    assert.strictEqual(
+      repairText({}),
+      'after 15m; again 1h after a replacement that failed'
+    );
+    assert.strictEqual(
+      repairText({ repair: { after: '20m', retry_after: '10m' } }),
+      'after 20m; again 10m after a replacement that failed'
+    );
+    assert.strictEqual(repairText({ repair: { enabled: false } }), 'off');
+  });
+
+  test('the windows of a schedule', function (assert) {
+    const [day, night] = scheduleWindows({
+      schedule: {
+        night: { start: '0 20 * * *', duration: '10h', min: 0 },
+        day: {
+          start: '0 6 * * *',
+          end: '0 20 * * *',
+          headroom_nodes: 0,
+          headroom_percent: 12.5,
+        },
+      },
+    });
+    assert.strictEqual(day.until, 'until 0 20 * * *');
+    assert.strictEqual(day.min, '–');
+    assert.strictEqual(day.headroomNodes, 0);
+    assert.strictEqual(day.headroomPercent, '12.5 %');
+    assert.strictEqual(night.until, 'for 10h');
+    assert.strictEqual(night.min, 1);
+    assert.strictEqual(night.headroomNodes, '–');
+    assert.deepEqual(scheduleWindows({}), []);
+  });
+
+  test('the groups that a node stands by for', function (assert) {
+    assert.deepEqual(
+      standbyGroups({ 'norca.scale_standby': ' workers, batch,,workers' }),
+      ['workers', 'batch']
+    );
+    assert.deepEqual(standbyGroups({}), []);
+    const spec = { pool: 'default', datacenter: 'dc1' };
+    const node = { ...spec, ready: true, meta: {} };
+    assert.strictEqual(standbyProblem(node, spec), '');
+    assert.ok(
+      standbyProblem({ ...node, pool: 'gpu' }, spec).includes('pool default')
+    );
+    assert.ok(
+      standbyProblem({ ...node, ready: false }, spec).includes('not ready')
+    );
+    assert.ok(
+      standbyProblem(
+        { ...node, meta: { 'norca.node_group': 'workers' } },
+        spec
+      ).includes('provider')
+    );
   });
 
   test('durations of the NodeGroup schema', function (assert) {

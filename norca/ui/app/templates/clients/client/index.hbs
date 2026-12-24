@@ -124,6 +124,7 @@
   </Ui::Card>
 
   <Clients::NodeGroupCard @node={{this.model}} />
+  <Clients::ScaleStandbyCard @node={{this.model}} />
 
   {{#if this.model.drainStrategy}}
     <Clients::DrainDetails @client={{this.model}} @onForce={{perform this.forceDrain}} @isForcing={{this.forceDrain.isRunning}} />
