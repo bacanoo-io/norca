@@ -4,12 +4,15 @@
 package command
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/command/agent"
 	"github.com/mitchellh/cli"
 	"github.com/shoenig/test/must"
 )
@@ -322,6 +325,39 @@ spec {
 
 	ui = cli.NewMockUi()
 	must.Eq(t, 0, run(&ObjectKindDeleteCommand{Meta: Meta{Ui: ui}}, ui, "db.example.com/PostgresCluster"), must.Sprint(ui.ErrorWriter.String()))
+}
+
+// The view of a node group tells how many static nodes stand by for it, which its status
+// does not have.
+func TestObjectGetCommand_StaticStandbyNodes(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, client, url := testServer(t, true, func(c *agent.Config) {
+		c.Client.Meta = map[string]string{"norca.scale_standby": "edge.dc1, workers"}
+	})
+	defer srv.Shutdown()
+	waitForNodes(t, client)
+
+	get := func(name, pool string, extra map[string]any) string {
+		spec := map[string]any{"pool": pool, "datacenter": "dc1", "max": 3, "provider": "fake"}
+		maps.Copy(spec, extra)
+		_, _, err := client.Objects().Apply(&api.CustomObject{Group: "norca.io", Kind: "NodeGroup", Name: name, Spec: spec}, nil, nil)
+		must.NoError(t, err)
+		ui := cli.NewMockUi()
+		code := (&ObjectGetCommand{Meta: Meta{Ui: ui}}).Run([]string{"-address", url, "norca.io/NodeGroup", name})
+		must.Zero(t, code, must.Sprint(ui.ErrorWriter.String()))
+		for line := range strings.Lines(ui.OutputWriter.String()) {
+			if name, count, ok := strings.Cut(line, "="); ok && strings.TrimSpace(name) == "Static Standby Nodes" {
+				return strings.TrimSpace(count)
+			}
+		}
+		return "none"
+	}
+	must.Eq(t, "1", get("workers", "default", nil))
+	must.Eq(t, "1", get("edge.dc1", "default", nil))
+	must.Eq(t, "0", get("edge-dc1", "default", nil), must.Sprint("a dot is no wildcard"))
+	must.Eq(t, "0", get("work", "default", nil), must.Sprint("a part of a name is not the name"))
+	must.Eq(t, "0", get("gpu", "gpu", nil))
 }
 
 // A repeated delete in the orphan mode of an object that waits for what it

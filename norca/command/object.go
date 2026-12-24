@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/api"
 	flaghelper "github.com/bacanoo-io/norca/norca/helper/flags"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/mitchellh/cli"
 	"github.com/posener/complete"
 )
@@ -508,7 +510,7 @@ func (c *ObjectGetCommand) Run(args []string) int {
 	if kind, _, err := client.ObjectKinds().Info(group, kindName, nil); err == nil {
 		columns = kind.Columns
 	}
-	out := formatObject(obj, columns)
+	out := formatObject(obj, columns, standbyNodes(client, obj)...)
 	// The event log is shown when the token may read it.
 	if events, _, err := client.Objects().Events(group, kindName, args[1], nil); err == nil && len(events) > 0 {
 		out += "\n\n[bold]Recent Events[reset]\n" + formatObjectEvents(events)
@@ -517,8 +519,31 @@ func (c *ObjectGetCommand) Run(args []string) int {
 	return 0
 }
 
-// formatObject formats an object for display.
-func formatObject(o *api.CustomObject, columns []*api.ObjectKindColumn) string {
+// standbyNodes returns the line of a node group on the static nodes that stand by for it:
+// they count for its minimum and its headroom, but its status does not have them. There is
+// none for another kind, or when the token can't read nodes.
+func standbyNodes(client *api.Client, o *api.CustomObject) []string {
+	if o.Group != structs.NodeScalingGroup || o.Kind != structs.NodeGroupKind {
+		return nil
+	}
+	nodes, _, err := client.Nodes().List(&api.QueryOptions{Filter: fmt.Sprintf(
+		"Meta[%q] matches `(^|,)\\s*%s\\s*(,|$)` and Meta[%q] is empty",
+		structs.NodeMetaScaleStandby, regexp.QuoteMeta(o.Name), structs.NodeMetaNodeGroup)})
+	if err != nil {
+		return nil
+	}
+	count := 0
+	for _, node := range nodes {
+		if node.Status == api.NodeStatusReady && node.SchedulingEligibility == api.NodeSchedulingEligible && !node.Drain &&
+			node.NodePool == o.Spec["pool"] && node.Datacenter == o.Spec["datacenter"] {
+			count++
+		}
+	}
+	return []string{fmt.Sprintf("Static Standby Nodes|%d", count)}
+}
+
+// formatObject formats an object for display. extra are more lines for its first part.
+func formatObject(o *api.CustomObject, columns []*api.ObjectKindColumn, extra ...string) string {
 	namespace := o.Namespace
 	if namespace == "" {
 		namespace = "<cluster>"
@@ -568,6 +593,7 @@ func formatObject(o *api.CustomObject, columns []*api.ObjectKindColumn) string {
 			basic = append(basic, fmt.Sprintf("%s|%s", col.Name, api.FormatObjectValue(v)))
 		}
 	}
+	basic = append(basic, extra...)
 	if o.CreateTime > 0 {
 		basic = append(basic, fmt.Sprintf("Created|%s", formatTime(time.Unix(0, o.CreateTime))))
 	}
