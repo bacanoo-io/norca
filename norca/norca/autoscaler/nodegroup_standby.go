@@ -172,7 +172,9 @@ func (g *demandGroup) besideStandby() string {
 
 // isFirst reports whether the next node of the group is the one that shows what its
 // machines are: only nodes of other makes stand by.
-func (g *demandGroup) isFirst() bool { return !g.hasNode && len(g.standby) > 0 && g.spec == 0 }
+func (g *demandGroup) isFirst() bool {
+	return !g.hasNode && len(g.standby) > 0 && g.spec == 0 && g.brokenOwn == ""
+}
 
 // isFirstComing reports whether that node was asked for and nothing says that it does not
 // come.

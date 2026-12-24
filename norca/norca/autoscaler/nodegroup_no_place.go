@@ -38,10 +38,10 @@ const (
 
 // noPlace is an entry of status.noPlaceFor.
 type noPlace struct {
-	asks  string   // what the work asks for beside its size (AsksOf)
+	asks  string   // what the work asks for beside its size (AsksOf), or allWork
 	size  NodeSize // the size of one allocation
 	nodes string   // the nodesMark of the group, "" when the work got a place there after all
-	tried int64    // when a node was last added in spite of the entry, in seconds, or 0
+	tried int64    // when a node was last added in spite of the entry, in seconds, or 0; since when, for allWork
 }
 
 // AsksOf returns a short sum of all that a task group asks of a node beside its CPU, memory
@@ -104,7 +104,11 @@ func (d *demandRun) noteNoPlace(g *demandGroup, u Unplaced) {
 		return isCovered
 	})
 	list = append(list, next)
-	d.r.noPlaceFor[g.name] = list[max(len(list)-maxNoPlaceFor, 0):]
+	if len(list) > maxNoPlaceFor {
+		i := slices.IndexFunc(list, func(e noPlace) bool { return e.asks != allWork })
+		list = slices.Delete(list, i, i+1)
+	}
+	d.r.noPlaceFor[g.name] = list
 }
 
 // noPlace returns what is known of the work in the group: unknown, that it had no place on

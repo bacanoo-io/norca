@@ -238,8 +238,10 @@ type demandGroup struct {
 	raisedDoc  []any
 	noPlaceDoc []any
 	template   string // what decides its new nodes (demand_raised.go)
-	// repair is what its operator says of the nodes that are down.
-	repair string
+	// brokenOwn says why the group gets no node for work, after its own ones were broken or
+	// did not join (nodegroup_unseen.go), and repair what its operator says of the nodes
+	// that are down.
+	brokenOwn, repair string
 
 	// members are the nodes of the group, the newest first, and memberIDs their
 	// CreateIndex by the ID once they were asked for. deviceNode stands for the devices of a
@@ -773,6 +775,7 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 	if err := d.takeStandby(blocked); err != nil {
 		return err
 	}
+	d.lookAtOwn()
 	var items []*demandItem
 	if r.deps.BlockedDemand != nil {
 		items = collectDemandItems(r.deps.BlockedDemand())

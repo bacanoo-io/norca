@@ -202,7 +202,7 @@ func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, given
 	d, blocked := p.demandRun, p.reasons(item)
 	var rejected []string
 	inPool := 0 // groups of the job's datacenters and pool (or spill)
-	isFirstComing := false
+	isFirstComing, isBrokenOwn := false, false
 	classOut := 0 // of those, groups of a class the job's constraint does not allow
 	for _, g := range d.groups {
 		if !item.isFor(g) || item.Unverifiable != "" && !g.isUnseen() {
@@ -224,6 +224,12 @@ func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, given
 		if g.unable != "" {
 			rejected = append(rejected, g.name+": "+g.unable)
 			blocked["unhealthy/"+g.name] = g.unable
+			continue
+		}
+		if g.brokenOwn != "" {
+			isBrokenOwn = true
+			rejected = append(rejected, g.name+": "+g.brokenOwn)
+			blocked["unhealthy/"+g.name] = g.brokenOwn
 			continue
 		}
 		isFirstComing = isFirstComing || g.isFirstComing()
@@ -290,7 +296,7 @@ func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, given
 		p.tell(item, "stuck/"+item.Namespace+"/"+item.Job+"/"+item.Group, reason, reason)
 		return nil, nil
 	}
-	if len(candidates) == 0 && item.Unverifiable != "" && !isFirstComing {
+	if len(candidates) == 0 && item.Unverifiable != "" && !isFirstComing && !isBrokenOwn {
 		p.tellUnverifiable(item)
 		return nil, nil
 	}
