@@ -32,6 +32,17 @@ func TestRun_ModuleTest(t *testing.T) {
 		}
 	}
 
+	// nats calls the module lib/placement beside it, which it reaches from the root of the
+	// repository. A copy with a .git has that root, also where the sources have none.
+	registry := t.TempDir()
+	if err := os.CopyFS(registry, os.DirFS("../../examples/registry")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(filepath.Join(registry, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
 	tests := []struct {
 		name           string
 		args           []string
@@ -40,7 +51,7 @@ func TestRun_ModuleTest(t *testing.T) {
 	}{
 		{
 			name:           "the tests of nats",
-			args:           []string{cmdModule, cmdTest, "../../examples/registry/modules/nats"},
+			args:           []string{cmdModule, cmdTest, filepath.Join(registry, "modules", "nats")},
 			expectedCode:   exitOK,
 			expectedStdout: []string{"ok   tests/nats.riggertest.hcl: three servers form a cluster over the datacenters", "6 passed, 0 failed"},
 		},
