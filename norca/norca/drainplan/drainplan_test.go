@@ -81,6 +81,27 @@ func only(number string) func(*structs.Job) {
 	}
 }
 
+// fail lets the allocations of the job fail. They wait for a follow-up evaluation of the
+// status.
+func (c *cluster) fail(job *structs.Job, evalStatus string) {
+	eval := mock.Eval()
+	eval.JobID, eval.Status, eval.WaitUntil = job.ID, evalStatus, time.Now().Add(time.Hour)
+	c.index++
+	must.NoError(c.t, c.store.UpsertEvals(structs.MsgTypeTestSetup, c.index, []*structs.Evaluation{eval}))
+	allocs, err := c.store.AllocsByJob(nil, job.Namespace, job.ID, false)
+	must.NoError(c.t, err)
+	for _, alloc := range allocs {
+		failed := alloc.Copy()
+		failed.FollowupEvalID = eval.ID
+		c.index++
+		must.NoError(c.t, c.store.UpsertAllocs(structs.MsgTypeTestSetup, c.index, []*structs.Allocation{failed}))
+		failed = failed.Copy()
+		failed.ClientStatus = structs.AllocClientStatusFailed
+		c.index++
+		must.NoError(c.t, c.store.UpdateAllocsFromClient(structs.MsgTypeTestSetup, c.index, []*structs.Allocation{failed}))
+	}
+}
+
 // drain starts a drain of the node.
 func (c *cluster) drain(n int) {
 	c.index++
@@ -127,6 +148,21 @@ func TestPlanner_Check(t *testing.T) {
 	}{
 		{name: "an empty node", nodes: 2, setup: func(*cluster) {}},
 		{name: "all have a place", nodes: 2, setup: func(c *cluster) { c.run("web", "service", 1000, 3, nil, 0) }},
+		{name: "work that waits for its reschedule delay", nodes: 2, setup: func(c *cluster) {
+			c.fail(c.run("web", "service", 1000, 1, only("0"), 0), structs.EvalStatusPending)
+			c.fail(c.run("free", "service", 1000, 1, nil, 0), structs.EvalStatusPending)
+		}, want: []string{"web no_place ${meta.number} = 0 1"}},
+		{name: "work that failed and does not wait", nodes: 2, setup: func(c *cluster) {
+			c.fail(c.run("web", "service", 1000, 1, only("0"), 0), structs.EvalStatusComplete)
+		}},
+		{name: "work that waits, of a job that was stopped", nodes: 2, setup: func(c *cluster) {
+			job := c.run("web", "service", 1000, 1, only("0"), 0)
+			c.fail(job, structs.EvalStatusPending)
+			stopped := job.Copy()
+			stopped.Stop = true
+			c.index++
+			must.NoError(c.t, c.store.UpsertJob(structs.MsgTypeTestSetup, c.index, nil, stopped))
+		}},
 		{name: "no other node", nodes: 1, setup: func(c *cluster) { c.run("web", "service", 1000, 2, nil, 0) },
 			want: []string{"web no_place  0", "web no_place  0"}},
 		{name: "system jobs do not count", nodes: 1, setup: func(c *cluster) {

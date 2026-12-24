@@ -77,7 +77,8 @@ type Limits struct {
 func (l Limits) isOver() bool { return !l.Deadline.IsZero() && !time.Now().Before(l.Deadline) }
 
 // Allocs returns the allocations that a drain of the node has to find a place for:
-// those that run, without the ones of system and sysbatch jobs.
+// those that run, and those that failed and wait for their reschedule delay, as they may
+// come back to the node. Those of system and sysbatch jobs are left out.
 func (p *Planner) Allocs(nodeID string) ([]*structs.Allocation, error) {
 	allocs, err := p.snap.AllocsByNode(nil, nodeID)
 	if err != nil {
@@ -85,11 +86,29 @@ func (p *Planner) Allocs(nodeID string) ([]*structs.Allocation, error) {
 	}
 	var out []*structs.Allocation
 	for _, alloc := range allocs {
-		if !alloc.TerminalStatus() && !runsOnEveryNode(alloc) {
+		if runsOnEveryNode(alloc) {
+			continue
+		}
+		waits, err := p.waits(alloc)
+		if err != nil {
+			return nil, err
+		}
+		if waits || !alloc.TerminalStatus() {
 			out = append(out, alloc)
 		}
 	}
 	return out, nil
+}
+
+// waits reports whether the allocation failed and is placed again after its reschedule
+// delay.
+func (p *Planner) waits(alloc *structs.Allocation) (bool, error) {
+	if alloc.ClientStatus != structs.AllocClientStatusFailed || alloc.ServerTerminalStatus() ||
+		alloc.NextAllocation != "" || alloc.FollowupEvalID == "" {
+		return false, nil
+	}
+	eval, err := p.snap.EvalByID(nil, alloc.FollowupEvalID)
+	return eval != nil && eval.Status == structs.EvalStatusPending, err
 }
 
 // isGoing reports a node that drains, or that the node scaling operator drains as soon
