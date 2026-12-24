@@ -430,8 +430,13 @@ func (s *SystemScheduler) computeJobAllocs() error {
 		}
 	}
 	if s.eval.AnnotatePlan {
+		updates := make(map[string]struct{}, len(destructiveUpdates))
+		for _, u := range destructiveUpdates {
+			updates[u.Alloc.ID] = struct{}{}
+		}
 		for i := range selected {
-			if sel := &selected[i]; slices.ContainsFunc(destructiveUpdates, func(u allocTuple) bool { return u.Alloc.ID == sel.Alloc.ID }) {
+			sel := &selected[i]
+			if _, ok := updates[sel.Alloc.ID]; ok {
 				diff.place = append(diff.place, sel.allocTuple)
 			}
 		}
