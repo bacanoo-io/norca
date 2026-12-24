@@ -264,12 +264,14 @@ func TestFleet_BalanceTakesTheHeadroom(t *testing.T) {
 // pool and the reserve for the loss of a datacenter. A scale may go up after it went down,
 // when the work of a node of another group moved in and took of the headroom: by no more
 // nodes than the other groups gave up until then, and nothing changes any more in the last
-// quarter of the time.
+// quarter of the time. With the reserve it may also get a node back that it gave up itself:
+// its work took of the headroom of another group, which got a node for that, and a larger
+// group wants a larger reserve. That is once for each node that the other one got.
 func TestFleet_RandomAddAndRemove(t *testing.T) {
 	for _, balance := range []bool{false, true} {
 		for _, reserve := range []bool{false, true} {
 			t.Run(fmt.Sprintf("balance %t reserve %t", balance, reserve), func(t *testing.T) {
-				addAndRemove(t, &autoscaler.NodeScalingConfig{Pools: map[string]*autoscaler.NodePoolScaling{
+				addAndRemove(t, reserve, &autoscaler.NodeScalingConfig{Pools: map[string]*autoscaler.NodePoolScaling{
 					"default": {Balance: pointer.Of(balance), ReserveDatacenterLoss: reserve},
 				}})
 			})
@@ -322,7 +324,7 @@ func TestFleet_SystemWorkWithoutNode(t *testing.T) {
 	must.Eq(t, 1, f.made)
 }
 
-func addAndRemove(t *testing.T, scaling *autoscaler.NodeScalingConfig) {
+func addAndRemove(t *testing.T, reserve bool, scaling *autoscaler.NodeScalingConfig) {
 	t.Helper()
 	first, last := fleetSeeds(t, 15)
 	lowered := 0
@@ -338,23 +340,27 @@ func addAndRemove(t *testing.T, scaling *autoscaler.NodeScalingConfig) {
 		f := runFleet(t, seed, scaling, groups, jobs, 480)
 		for _, g := range groups {
 			h, wentDown := f.history[g.name], false
-			var again, left int64
+			var again, left, gave, grown int64
 			for i := 1; i < len(h); i++ {
 				for _, other := range groups {
 					if o := f.history[other.name]; other != g {
 						left += max(o[i-1]-o[i], 0)
+						if reserve && wentDown {
+							grown += max(o[i]-o[i-1], 0)
+						}
 					}
 				}
 				if h[i] < h[i-1] {
 					wentDown = true
+					gave += h[i-1] - h[i]
 					lowered++
 				}
 				if h[i] > h[i-1] && wentDown {
 					again += h[i] - h[i-1]
 				}
-				if again > left {
-					t.Errorf("seed %d: %s got %d nodes back at tick %d, and the others gave up %d: %s\n%s",
-						seed, g.name, again, i+1, left, f.scales(), strings.Join(f.decisions, "\n"))
+				if again > left+min(grown, gave) {
+					t.Errorf("seed %d: %s got %d nodes back at tick %d, the others gave up %d and got %d: %s\n%s",
+						seed, g.name, again, i+1, left, grown, f.scales(), strings.Join(f.decisions, "\n"))
 					break
 				}
 			}
