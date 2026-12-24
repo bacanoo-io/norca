@@ -112,6 +112,9 @@ type fleetGroup struct {
 	// failWrite says whether the next write of the scale or the status fails, nil for
 	// never.
 	failWrite func() bool
+	// keepsIndex says that the events and the status that the autoscaler writes for the
+	// group take no new index of the state.
+	keepsIndex bool
 }
 
 // fleetOperator makes the nodes of a group: begin the first ones, operate those that the
@@ -884,12 +887,24 @@ func (w fleetScaler) ScaleObject(args *structs.CustomObjectScaleRequest) (*struc
 	return &structs.CustomObjectScaleResponse{}, w.events(args.Name, &structs.ObjectEvent{Reason: structs.ObjectScaleReason, Message: args.Message, Meta: meta})
 }
 
+// next returns the index for a write of an event or a status of the group.
+func (w fleetScaler) next(name string) (uint64, error) {
+	if slices.ContainsFunc(w.f.groups, func(g *fleetGroup) bool { return g.name == name && g.keepsIndex }) {
+		return w.f.sim.State.LatestIndex()
+	}
+	return w.f.sim.Next(), nil
+}
+
 func (w fleetScaler) events(name string, events ...*structs.ObjectEvent) error {
 	obj, err := w.f.object(name)
 	if err != nil {
 		return err
 	}
-	return w.f.sim.State.AppendObjectEvents(structs.MsgTypeTestSetup, w.f.sim.Next(), &structs.CustomObjectEventsStateRequest{
+	index, err := w.next(name)
+	if err != nil {
+		return err
+	}
+	return w.f.sim.State.AppendObjectEvents(structs.MsgTypeTestSetup, index, &structs.CustomObjectEventsStateRequest{
 		Group: obj.Group, Kind: obj.Kind, Name: obj.Name, ObjectID: obj.ID, Events: events, Time: time.Now().UnixNano(),
 	})
 }
@@ -915,5 +930,9 @@ func (w fleetScaler) UpdateObjectStatus(args *structs.CustomObjectStatusRequest)
 	}
 	obj := old.Copy()
 	obj.Status = structs.CopyObjectMap(args.Status)
-	return w.f.sim.State.UpsertCustomObject(structs.MsgTypeTestSetup, w.f.sim.Next(), obj, old.ModifyIndex)
+	index, err := w.next(args.Name)
+	if err != nil {
+		return err
+	}
+	return w.f.sim.State.UpsertCustomObject(structs.MsgTypeTestSetup, index, obj, old.ModifyIndex)
 }

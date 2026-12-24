@@ -183,6 +183,8 @@ func TestFleet_RandomLimits(t *testing.T) {
 // nodes with the same one where these groups are in a pool that no job uses: the others
 // must have the same scale at each look. They cannot be left out, as each object moves
 // the index of the state, and with it the order in which the scheduler looks at nodes.
+// For the same reason what the autoscaler writes for them takes no new index: a dry run
+// that work waits for tells more, and other places for the work are not what is tested.
 func TestFleet_DryRunChangesNothing(t *testing.T) {
 	setHooks(t, limitHooks())
 	first, last := fleetSeeds(t, 25)
@@ -196,6 +198,7 @@ func TestFleet_DryRunChangesNothing(t *testing.T) {
 					dry.name, dry.start, dry.min = fmt.Sprintf("a-dry%d", i), 0, 0
 					dry.spec = maps.Clone(g.spec)
 					dry.spec["enforce"] = false
+					dry.keepsIndex = true
 					if !with {
 						dry.node.Pool = "unused"
 					}
