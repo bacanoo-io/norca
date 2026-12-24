@@ -151,6 +151,14 @@ func (d *demandRun) hasWork(nodeID string) bool {
 	return d.hasAlloc(nodeID, func(alloc *structs.Allocation) bool { return !runsOnEveryNode(alloc) })
 }
 
+// hadWork reports whether a service or batch allocation runs or ran on the node.
+func (d *demandRun) hadWork(nodeID string) bool {
+	allocs, err := d.r.deps.State().AllocsByNode(nil, nodeID)
+	return err == nil && slices.ContainsFunc(allocs, func(alloc *structs.Allocation) bool {
+		return !runsOnEveryNode(alloc) && alloc.ClientStatus != structs.AllocClientStatusPending && alloc.ClientStatus != structs.AllocClientStatusFailed
+	})
+}
+
 // runsSysbatch reports whether an allocation of a sysbatch job runs on the node.
 func (d *demandRun) runsSysbatch(nodeID string) bool {
 	return d.hasAlloc(nodeID, func(alloc *structs.Allocation) bool {

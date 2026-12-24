@@ -41,7 +41,12 @@ type noPlace struct {
 	asks  string   // what the work asks for beside its size (AsksOf), or allWork
 	size  NodeSize // the size of one allocation
 	nodes string   // the nodesMark of the group, "" when the work got a place there after all
-	tried int64    // when a node was last added in spite of the entry, in seconds, or 0; since when, for allWork
+	tried int64    // when a node was last added in spite of the entry, in seconds, or 0
+
+	// Of the entry for allWork: the index at which its template was first seen, and whether a
+	// node of the template has taken work.
+	after     uint64
+	hasWorked bool
 }
 
 // AsksOf returns a short sum of all that a task group asks of a node beside its CPU, memory
@@ -157,7 +162,7 @@ func (d *demandRun) hadNoPlace(g *demandGroup, u Unplaced) string {
 // noteTried notes that a node is added for the work.
 func (d *demandRun) noteTried(g *demandGroup, u Unplaced) {
 	for i, e := range d.r.noPlaceFor[g.name] {
-		if e.covers(u) {
+		if e.covers(u) || e.asks == allWork && e.tried > 0 {
 			d.r.noPlaceFor[g.name][i].tried = d.now.Unix()
 		}
 	}
@@ -186,6 +191,9 @@ func noPlaceForDoc(list []noPlace) []any {
 		if e.tried > 0 {
 			doc["tried"] = float64(e.tried)
 		}
+		if e.asks == allWork {
+			doc["after"], doc["hasWorked"] = float64(e.after), e.hasWorked
+		}
 		out = append(out, doc)
 	}
 	return out
@@ -200,7 +208,9 @@ func parseNoPlaceFor(list []any) []noPlace {
 			continue
 		}
 		size := NodeSize{CPU: float64(asInt(doc["cpu"])), Memory: float64(asInt(doc["memory"])), Disk: float64(asInt(doc["disk"]))}
-		out = append(out, noPlace{asks: asString(doc["asks"]), size: size, nodes: asString(doc["nodes"]), tried: asInt(doc["tried"])})
+		hasWorked, _ := doc["hasWorked"].(bool)
+		out = append(out, noPlace{asks: asString(doc["asks"]), size: size, nodes: asString(doc["nodes"]), tried: asInt(doc["tried"]),
+			after: uint64(max(asInt(doc["after"]), 0)), hasWorked: hasWorked})
 	}
 	return out
 }

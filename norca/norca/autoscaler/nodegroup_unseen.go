@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
 // Work that every node is filtered out for, by a check that a new node may fail as well: a
@@ -20,10 +22,12 @@ import (
 
 // When no own node that is ready is sound, or the one that was asked for does not join, that
 // says nothing of the work but of the group: the next node would be the same. So the group
-// gets no other node for any work, for firstAfter or until its template changes. An entry of
-// status.noPlaceFor for all work keeps that. Its minimum and its headroom have their own
-// bounds. Without a node that stands by the scheduler says it itself, as every node there is
-// refuses the work.
+// gets no other node for any work, for firstAfter or until its template changes, and then
+// one. An entry of status.noPlaceFor for all work keeps that, with the time of the last node.
+// It is not so once a node of the template has taken work: something on it is broken that the
+// work does not need. A node is of the template when it joined after the template was first
+// seen here. The minimum and the headroom have their own bounds. Without a node that stands by
+// the scheduler says it itself, as every node there is refuses the work.
 
 const (
 	// allWork stands in the entry for what the work asks for.
@@ -39,19 +43,30 @@ func (d *demandRun) lookAtOwn() {
 		}
 		list := d.r.noPlaceFor[g.name]
 		i := slices.IndexFunc(list, func(e noPlace) bool { return e.asks == allWork })
-		if i >= 0 && (list[i].nodes != g.template || d.now.Sub(time.Unix(list[i].tried, 0)) >= firstAfter ||
-			slices.ContainsFunc(g.members, isReadySound)) {
-			list, i = slices.Delete(list, i, i+1), -1
+		if i < 0 {
+			i, list = len(list), append(list, noPlace{asks: allWork, nodes: g.template})
+		}
+		own := &list[i]
+		if own.nodes != g.template {
+			*own = noPlace{asks: allWork, nodes: g.template, after: d.index}
+		}
+		isReadyOne := false // of the template
+		for _, node := range g.members {
+			if node.CreateIndex > own.after {
+				isReadyOne = isReadyOne || node.Status == structs.NodeStatusReady
+				own.hasWorked = own.hasWorked || d.hadWork(node.ID)
+			}
 		}
 		hasNotJoined := len(g.members) == 0 && g.degraded != "" && d.r.refused[g.name] == nil
-		isBroken := g.hasNode && !slices.ContainsFunc(g.members, isReadySound)
-		if i < 0 && g.spec > 0 && (isBroken || hasNotJoined) {
-			i = len(list)
-			list = append(list, noPlace{asks: allWork, nodes: g.template, tried: d.now.Unix()})
+		switch {
+		case own.hasWorked, slices.ContainsFunc(g.members, isReadySound):
+			own.tried = 0
+		case own.tried == 0 && g.spec > 0 && (isReadyOne || hasNotJoined):
+			own.tried = d.now.Unix()
 		}
-		if i >= 0 {
+		if next := time.Unix(own.tried, 0).Add(firstAfter); own.tried > 0 && d.now.Before(next) {
 			g.brokenOwn = fmt.Sprintf("its last own node was broken or did not join: it gets no other one until %s, or its template changes",
-				time.Unix(list[i].tried, 0).Add(firstAfter).UTC().Format(time.RFC3339))
+				next.UTC().Format(time.RFC3339))
 		}
 		d.r.noPlaceFor[g.name] = list
 	}
