@@ -12129,7 +12129,8 @@ type SettledWork struct {
 //
 // The oldest allocation that did the work has the place of the name for good. Of a name
 // whose work is not done the newest allocation tells whether it was interrupted; one that
-// still runs goes on, and so does one whose client is away: it is in none of the sets.
+// still runs goes on, and so does one whose client is away, unless the servers stopped it: it
+// is in none of the sets.
 func SettleBatch(job *Job, allocs map[string]*Allocation) SettledWork {
 	work := SettledWork{Done: make(map[string]*Allocation), Interrupted: make(map[string]*Allocation),
 		Double: make(map[string]*Allocation)}
@@ -12153,7 +12154,7 @@ func SettleBatch(job *Job, allocs map[string]*Allocation) SettledWork {
 	for id, a := range allocs {
 		switch best := names[a.Name]; {
 		case best == nil:
-		case a.ClientStatus == AllocClientStatusUnknown && !best.DidWork(job):
+		case a.ClientStatus == AllocClientStatusUnknown && !a.ServerTerminalStatus() && !best.DidWork(job):
 		case best.ID != a.ID:
 			work.Double[id] = a
 		case a.DidWork(job):

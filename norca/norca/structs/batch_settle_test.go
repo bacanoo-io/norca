@@ -120,6 +120,8 @@ func TestSettleBatch_Interrupted(t *testing.T) {
 		"lost":                     {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, AllocClientStatusLost, false)}, interrupted: []string{"a"}},
 		"stopped, still runs":      {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, running, false)}, interrupted: []string{"a"}},
 		"stopped, nobody knows":    {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, AllocClientStatusPending, false)}, interrupted: []string{"a"}},
+		"stopped, client is away":  {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, AllocClientStatusUnknown, false)}, interrupted: []string{"a"}},
+		"client is away":           {allocs: []*Allocation{settleAlloc("a", 0, 1, run, AllocClientStatusUnknown, false)}},
 		"never started":            {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, complete, true)}},
 		"an operator asked for it": {allocs: []*Allocation{change(killed("a", 1, stop), func(a *Allocation) { a.DesiredTransition.ForceReschedule = pointer.Of(true) })}},
 		"failed":                   {allocs: []*Allocation{change(killed("a", 1, run), failed)}},

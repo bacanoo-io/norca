@@ -440,6 +440,33 @@ func TestBatchSched_InterruptedIsNotDoneAgain(t *testing.T) {
 	}
 }
 
+// The clients are away when the job is stopped, so nobody knows how far the work is. The job
+// runs again, and nothing is placed for it: the clients may still end the work.
+func TestBatchSched_InterruptedWhileAway(t *testing.T) {
+	ci.Parallel(t)
+	b := newBatchStop(t, holdInterrupted, func(tg *structs.TaskGroup) { tg.MaxClientDisconnect = pointer.Of(time.Hour) })
+	b.addNode()
+	running := &structs.TaskState{State: structs.TaskStateRunning, StartedAt: time.Now()}
+	for _, a := range b.live() {
+		b.nodeStatus(a.NodeID, structs.NodeStatusDisconnected)
+		b.report(a, structs.AllocClientStatusUnknown, taskStates(a, running))
+	}
+	b.eval()
+	for _, stop := range []bool{true, false} {
+		stored, err := b.h.State.JobByID(nil, b.job.Namespace, b.job.ID)
+		must.NoError(t, err)
+		job := stored.Copy()
+		job.Stop = stop
+		must.NoError(t, b.h.State.UpsertJob(structs.MsgTypeTestSetup, b.h.NextIndex(), nil, job))
+		b.eval()
+	}
+	b.addNode()
+	b.eval()
+	allocs, err := b.h.State.AllocsByJob(nil, b.job.Namespace, b.job.ID, true)
+	must.NoError(t, err)
+	must.Len(t, 2, allocs, must.Sprint("nothing is placed"))
+}
+
 // The client stopped web[1] by itself (stop_after_client_disconnect). It gets the mark of
 // the servers, so that one sees why nothing runs.
 func TestBatchSched_InterruptedByItsClient(t *testing.T) {
