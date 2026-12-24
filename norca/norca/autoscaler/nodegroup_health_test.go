@@ -181,7 +181,33 @@ func TestDemand_UnhealthyGroups(t *testing.T) {
 		must.MapEmpty(t, scaledTo(objects))
 		must.Eq(t, 1, events.countFor(structs.TypeScalingNodeBlocked, "workers-b"))
 		key := targetKey{namespace: "default", job: "web", group: "g"}
-		must.StrContains(t, h.runner.capacity.unhelped(key), noReadyNode)
+		must.StrContains(t, h.runner.capacity.unhelped(key), allDown)
+	})
+
+	// The operator of the group replaces its nodes one after the other: the work waits for
+	// them. When that is at its end the ready node brings nodes for the work.
+	for reason, want := range map[string]map[string]int64{reasonTooManyDown: {}, "ReplacementFailed": {"workers-b": 7}} {
+		t.Run("one node is ready, the repair says "+reason, func(t *testing.T) {
+			g := five("workers-b", "dc-b", groupConditions(map[string]any{
+				"type": condRepairHeld, "status": "True", "reason": reason,
+			}))
+			g.status["replicas"] = float64(1)
+			h, objects, _ := demandHarness(t, []testGroup{g}, bigWork(2, "dc-b"))
+			must.NoError(t, h.runner.scaleForDemand(ctx))
+			must.Eq(t, want, scaledTo(objects))
+		})
+	}
+
+	t.Run("the reason at the job names the repair", func(t *testing.T) {
+		const says = "5 of the 5 nodes of the group are down"
+		g := five("workers-b", "dc-b", groupConditions(map[string]any{
+			"type": condRepairHeld, "status": "True", "reason": reasonTooManyDown, "message": says,
+		}))
+		g.status["replicas"] = float64(0)
+		h, objects, _ := demandHarness(t, []testGroup{g}, bigWork(2, "dc-b"))
+		must.NoError(t, h.runner.scaleForDemand(ctx))
+		must.MapEmpty(t, scaledTo(objects))
+		must.StrContains(t, h.runner.capacity.unhelped(targetKey{namespace: "default", job: "web", group: "g"}), allDown+"; "+says)
 	})
 
 	t.Run("the only group there is gets nothing when it cannot make machines", func(t *testing.T) {

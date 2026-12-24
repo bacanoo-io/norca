@@ -229,8 +229,8 @@ func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, given
 		isFirstComing = isFirstComing || g.isFirstComing()
 		// The first node beside those that stand by takes what fits on it.
 		if !g.hasNode && !g.isFirst() && !(g.isFirstComing() && g.sizeKnown) {
-			rejected = append(rejected, g.name+": "+noReadyNode)
-			blocked["unhealthy/"+g.name] = noReadyNode
+			rejected = append(rejected, g.name+": "+g.whyNoNode())
+			blocked["unhealthy/"+g.name] = g.whyNoNode()
 			continue
 		}
 		if !g.sizeKnown && !g.isFirst() {

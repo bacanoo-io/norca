@@ -21,6 +21,8 @@ const (
 	condProviderAvailable = "ProviderAvailable"
 	condProvisioned       = "Provisioned"
 	condJoinFailing       = "JoinFailing"
+	condRepairHeld        = "RepairHeld"
+	reasonTooManyDown     = "TooManyDown"
 
 	// reasonNoBootstrap is the reason of a Provisioned condition that is
 	// False because the operator has nothing to start a node with.
@@ -35,6 +37,10 @@ const (
 // noReadyNode says why work buys no node in a group: only a ready node shows what the
 // machines are, and that they come to serve. The group gets its minimum meanwhile.
 const noReadyNode = "none of its nodes is ready: it gets its minimum, and nodes for work once one is"
+
+// allDown says it when no node is on its way: the operator of the group replaces those that
+// stay down (repair.after), and work brings none beside them.
+const allDown = "none of its nodes is ready, and work gets nodes once one is: those that stay down are replaced by the repair of the group"
 
 // groupCondition returns the status, reason and message of a condition of a
 // node group; the status is "" when the condition is not set.
@@ -63,6 +69,33 @@ func unableReason(status map[string]any) string {
 		return describeCondition("its nodes cannot be bootstrapped", reason, msg)
 	}
 	return ""
+}
+
+// repairReason is what the operator says of the repair while too many nodes of the group are
+// down, "" otherwise.
+func repairReason(status map[string]any) string {
+	if st, _, msg := groupCondition(status, condRepairHeld); st == "True" {
+		return msg
+	}
+	return ""
+}
+
+// isReplacing reports whether the operator replaces the nodes of the group that are down one
+// after the other.
+func isReplacing(status map[string]any) bool {
+	st, reason, _ := groupCondition(status, condRepairHeld)
+	return st == "True" && reason == reasonTooManyDown
+}
+
+// whyNoNode says why work brings no node in a group without a ready one.
+func (g *demandGroup) whyNoNode() string {
+	switch {
+	case g.repair != "":
+		return allDown + "; " + g.repair
+	case g.spec == 0 || g.pending > 0:
+		return noReadyNode
+	}
+	return allDown
 }
 
 func describeCondition(what, reason, message string) string {

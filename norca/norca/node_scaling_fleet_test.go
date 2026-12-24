@@ -460,6 +460,9 @@ func (f *fleet) chooseNode(g *fleetGroup, want int, busy map[string]int) (string
 	names := map[string]string{}
 	for _, name := range f.nodes[g.name] {
 		n := f.sim.Node(name)
+		if n == nil {
+			continue
+		}
 		names[n.ID] = name
 		mayGo := n.Status == structs.NodeStatusReady && n.Meta["norca.scale.protect"] != "true"
 		if mayGo && !g.oldOperator {
@@ -530,7 +533,13 @@ func (f *fleet) report(g *fleetGroup) error {
 	if obj.Status == nil {
 		obj.Status = map[string]any{}
 	}
-	obj.Status["replicas"] = float64(len(f.nodes[g.name]))
+	ready := 0
+	for _, name := range f.nodes[g.name] {
+		if n := f.sim.Node(name); n != nil && n.Status == structs.NodeStatusReady {
+			ready++
+		}
+	}
+	obj.Status["replicas"] = float64(ready)
 	obj.Status["joining"] = float64(len(f.joining[g.name]))
 	obj.Status["observedGeneration"] = float64(obj.Generation)
 	n := g.node

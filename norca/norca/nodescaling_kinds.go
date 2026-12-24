@@ -38,7 +38,7 @@ const (
 // nodeGroupKindSchema is the JSON Schema of node groups. The settings are in
 // the spec; the status is written by the operator that creates the nodes
 // (replicas, joining, failed, nodes, capacity, allocatable, rollout,
-// lastRequest, join, strayNodes, removal, scaleDown, supports, deletion,
+// lastRequest, repair, join, strayNodes, removal, scaleDown, supports, deletion,
 // conditions) and by the autoscaler (decision, raisedFor, noPlaceFor, scaleDownNodes
 // and the condition ScaleDownHeld).
 const nodeGroupKindSchema = `{
@@ -227,6 +227,7 @@ const nodeGroupKindSchema = `{
         "raisedFor": {"type": "array", "items": {"type": "object"}},
         "noPlaceFor": {"type": "array", "items": {"type": "object"}},
         "lastRequest": {"type": "integer", "minimum": 0},
+        "repair": {"type": "object"},
         "strayNodes": {"type": "array", "items": {"type": "object"}},
         "removal": {
           "type": "object",

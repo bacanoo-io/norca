@@ -238,6 +238,8 @@ type demandGroup struct {
 	raisedDoc  []any
 	noPlaceDoc []any
 	template   string // what decides its new nodes (demand_raised.go)
+	// repair is what its operator says of the nodes that are down.
+	repair string
 
 	// members are the nodes of the group, the newest first, and memberIDs their
 	// CreateIndex by the ID once they were asked for. deviceNode stands for the devices of a
@@ -447,8 +449,14 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		}
 		g.joining = g.pending
 		r.readMissing(g, obj, now)
+		if isReplacing(status) {
+			// Its nodes come one after the other: work waits for them, and
+			// brings no others beside them.
+			g.pending = max(g.pending, g.spec-g.ready)
+		}
 		g.unable = unableReason(status)
 		g.degraded = degradedReason(g, r.unreadySince, now)
+		g.repair = repairReason(status)
 		_, g.isShort = r.unreadySince[g.name]
 		g.hasNode = g.ready > 0 && countReady(g.members) > 0
 		// The servers know that the nodes of a group went down before its
