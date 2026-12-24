@@ -33,6 +33,7 @@ func TestClientEndpoint_UpdateAlloc_WorkDone(t *testing.T) {
 	for name, tc := range map[string]struct {
 		desired, client        string
 		service, killed, older bool
+		counts                 bool // kill_exit_done
 		again                  bool // the client reports it a second time
 		evals                  int
 	}{
@@ -45,6 +46,7 @@ func TestClientEndpoint_UpdateAlloc_WorkDone(t *testing.T) {
 		"not stopped":         {desired: run, client: running},
 		"service, ended":      {desired: run, client: running, service: true},
 		"killed":              {desired: stop, client: running, killed: true},
+		"killed, it counts":   {desired: stop, client: running, killed: true, counts: true, evals: 1},
 		"a service":           {desired: stop, client: running, service: true},
 		"of an older version": {desired: stop, client: running, older: true},
 	} {
@@ -60,7 +62,7 @@ func TestClientEndpoint_UpdateAlloc_WorkDone(t *testing.T) {
 				alloc = mock.Alloc()
 			}
 			node, job := mock.Node(), alloc.Job
-			job.TaskGroups[0].Count = 1
+			job.TaskGroups[0].Count, job.TaskGroups[0].Tasks[0].KillExitDone = 1, tc.counts
 			alloc.Name = structs.AllocName(job.ID, alloc.TaskGroup, 0)
 			state := s1.fsm.State()
 			must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 100, node))

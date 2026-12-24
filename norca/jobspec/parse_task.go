@@ -27,6 +27,7 @@ var (
 		"meta",
 		"logs",
 		"kill_timeout",
+		"kill_exit_done",
 		"shutdown_delay",
 		"kill_signal",
 		"scaling",

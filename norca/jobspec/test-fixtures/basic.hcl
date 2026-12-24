@@ -287,6 +287,8 @@ job "binstore-storagelocker" {
 
       kill_timeout = "22s"
 
+      kill_exit_done = true
+
       shutdown_delay = "11s"
 
       artifact {

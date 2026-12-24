@@ -350,6 +350,7 @@ func TestParse(t *testing.T) {
 									},
 								},
 								KillTimeout:   timeToPtr(22 * time.Second),
+								KillExitDone:  true,
 								ShutdownDelay: 11 * time.Second,
 								LogConfig: &api.LogConfig{
 									MaxFiles:      intToPtr(14),

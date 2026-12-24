@@ -164,6 +164,7 @@ var inPlaceFields = map[string]string{
 	".Tasks[].ShutdownDelay":                 "taken over, TestTaskRunner_UpdateInPlace_Kill",
 	".Tasks[].KillTimeout":                   "taken over, TestTaskRunner_UpdateInPlace_Kill",
 	".Tasks[].KillSignal":                    "taken over, TestTaskRunner_UpdateInPlace_Kill",
+	".Tasks[].KillExitDone":                  "read by the servers when the task has ended",
 	".Tasks[].LogConfig.MaxFiles":            "taken over, TestTaskRunner_UpdateInPlace_LogSizes",
 	".Tasks[].LogConfig.MaxFileSizeMB":       "taken over, TestTaskRunner_UpdateInPlace_LogSizes",
 	".Tasks[].RestartPolicy":                 "taken over, TestTaskRunner_UpdateInPlace_RestartPolicy",

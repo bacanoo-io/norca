@@ -8105,6 +8105,11 @@ type Task struct {
 	// specification and defaults to SIGINT
 	KillSignal string
 
+	// KillExitDone says what exit code 0 after the kill signal means in a batch or
+	// sysbatch job (Norca): true, that the task has done its work, false, that it was
+	// stopped before and the work is to be done again.
+	KillExitDone bool
+
 	// Used internally to manage tasks according to their TaskKind. Initial use case
 	// is for Consul Connect
 	Kind TaskKind
@@ -8308,6 +8313,9 @@ func (t *Task) Validate(jobType string, tg *TaskGroup) error {
 	}
 	if t.ShutdownDelay < 0 {
 		mErr.Errors = append(mErr.Errors, errors.New("ShutdownDelay must be a positive value"))
+	}
+	if t.KillExitDone && jobType != JobTypeBatch && jobType != JobTypeSysBatch {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("kill_exit_done can only be set in batch and sysbatch jobs: the work of a %s job has no end", jobType))
 	}
 
 	// Validate the resources.
@@ -9271,18 +9279,28 @@ func (ts *TaskState) wasKilled() bool {
 
 // EndedByItself returns whether the last run of the task ended with exit code 0 before
 // its client killed it (Norca). A killed task is dead and has not failed either, and may
-// answer the signal with exit code 0: the event Killed after its exit tells it. A task that
-// was to run again after its exit has not done its work either.
-func (ts *TaskState) EndedByItself() bool {
+// answer the signal with exit code 0: the event Killed after its exit tells it. With
+// killExitDone (Task.KillExitDone) such an answer is the end of the work, but not when the
+// task was killed by force. A task that was to run again after its exit has not done its
+// work either.
+func (ts *TaskState) EndedByItself(killExitDone bool) bool {
 	if ts == nil || !ts.Successful() {
 		return false
 	}
+	killed := false
 	for i := len(ts.Events) - 1; i >= 0; i-- {
 		switch event := ts.Events[i]; event.Type {
-		case TaskKilled, TaskRestarting, TaskStarted:
+		case TaskKilled:
+			if !killExitDone {
+				return false
+			}
+			killed = true
+		case TaskRestarting, TaskStarted:
 			return false
 		case TaskTerminated:
-			return event.ExitCode == 0 && event.Signal == 0
+			// A driver can report exit code 0 for what the kernel killed for its memory
+			byForce := killed && event.Details["oom_killed"] == "true"
+			return event.ExitCode == 0 && event.Signal == 0 && !byForce
 		}
 	}
 	return false
@@ -11806,10 +11824,10 @@ func (a *Allocation) RanSuccessfully() bool {
 	ended := true
 	for _, task := range group.Tasks {
 		if task.Leader {
-			return a.TaskStates[task.Name].EndedByItself()
+			return a.TaskStates[task.Name].EndedByItself(task.KillExitDone)
 		}
 		if task.IsMain() {
-			ended = ended && a.TaskStates[task.Name].EndedByItself()
+			ended = ended && a.TaskStates[task.Name].EndedByItself(task.KillExitDone)
 		}
 	}
 	return ended

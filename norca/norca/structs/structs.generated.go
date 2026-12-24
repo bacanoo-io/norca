@@ -416703,9 +416703,9 @@ func (x *Task) CodecEncodeSelf(e *codec1978.Encoder) {
 			_, _ = yysep2, yy2arr2
 			const yyr2 bool = false // struct tag has 'toArray'
 			if yyr2 || yy2arr2 {
-				r.WriteArrayStart(29)
+				r.WriteArrayStart(30)
 			} else {
-				r.WriteMapStart(29)
+				r.WriteMapStart(30)
 			}
 			if yyr2 || yy2arr2 {
 				r.WriteArrayElem()
@@ -417368,6 +417368,25 @@ func (x *Task) CodecEncodeSelf(e *codec1978.Encoder) {
 			}
 			if yyr2 || yy2arr2 {
 				r.WriteArrayElem()
+				if false {
+				} else {
+					r.EncodeBool(bool(x.KillExitDone))
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"KillExitDone\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8100, `KillExitDone`)
+				}
+				r.WriteMapElemValue()
+				if false {
+				} else {
+					r.EncodeBool(bool(x.KillExitDone))
+				}
+			}
+			if yyr2 || yy2arr2 {
+				r.WriteArrayElem()
 				x.Kind.CodecEncodeSelf(e)
 			} else {
 				r.WriteMapElemKey()
@@ -417379,14 +417398,14 @@ func (x *Task) CodecEncodeSelf(e *codec1978.Encoder) {
 				r.WriteMapElemValue()
 				x.Kind.CodecEncodeSelf(e)
 			}
-			var yyn75 bool
+			var yyn78 bool
 			if x.CSIPluginConfig == nil {
-				yyn75 = true
-				goto LABEL75
+				yyn78 = true
+				goto LABEL78
 			}
-		LABEL75:
+		LABEL78:
 			if yyr2 || yy2arr2 {
-				if yyn75 {
+				if yyn78 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -417405,7 +417424,7 @@ func (x *Task) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `CSIPluginConfig`)
 				}
 				r.WriteMapElemValue()
-				if yyn75 {
+				if yyn78 {
 					r.EncodeNil()
 				} else {
 					if x.CSIPluginConfig == nil {
@@ -417415,14 +417434,14 @@ func (x *Task) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn78 bool
+			var yyn81 bool
 			if x.Identity == nil {
-				yyn78 = true
-				goto LABEL78
+				yyn81 = true
+				goto LABEL81
 			}
-		LABEL78:
+		LABEL81:
 			if yyr2 || yy2arr2 {
-				if yyn78 {
+				if yyn81 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -417441,7 +417460,7 @@ func (x *Task) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `Identity`)
 				}
 				r.WriteMapElemValue()
-				if yyn78 {
+				if yyn81 {
 					r.EncodeNil()
 				} else {
 					if x.Identity == nil {
@@ -417803,6 +417822,12 @@ func (x *Task) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 			} else {
 				x.KillSignal = (string)(r.DecodeString())
 			}
+		case "KillExitDone":
+			if r.TryDecodeAsNil() {
+				x.KillExitDone = false
+			} else {
+				x.KillExitDone = (bool)(r.DecodeBool())
+			}
 		case "Kind":
 			if r.TryDecodeAsNil() {
 				x.Kind = ""
@@ -417871,16 +417896,16 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 	var h codecSelfer100
 	z, r := codec1978.GenHelperDecoder(d)
 	_, _, _ = h, z, r
-	var yyj48 int
-	var yyb48 bool
-	var yyhl48 bool = l >= 0
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	var yyj49 int
+	var yyb49 bool
+	var yyhl49 bool = l >= 0
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -417890,13 +417915,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 	} else {
 		x.Name = (string)(r.DecodeString())
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -417906,13 +417931,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 	} else {
 		x.Driver = (string)(r.DecodeString())
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -417922,13 +417947,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 	} else {
 		x.User = (string)(r.DecodeString())
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -417941,13 +417966,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 			z.F.DecMapStringIntfX(&x.Config, d)
 		}
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -417960,13 +417985,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 			z.F.DecMapStringStringX(&x.Env, d)
 		}
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -417979,13 +418004,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 			h.decSlicePtrtoService((*[]*Service)(&x.Services), d)
 		}
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418001,13 +418026,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 
 		x.Vault.CodecDecodeSelf(d)
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418020,13 +418045,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 			h.decSlicePtrtoTemplate((*[]*Template)(&x.Templates), d)
 		}
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418039,13 +418064,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 			h.decSlicePtrtoConstraint((*[]*Constraint)(&x.Constraints), d)
 		}
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418058,13 +418083,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 			h.decSlicePtrtoAffinity((*[]*Affinity)(&x.Affinities), d)
 		}
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418080,13 +418105,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 
 		x.Resources.CodecDecodeSelf(d)
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418102,13 +418127,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 
 		x.RestartPolicy.CodecDecodeSelf(d)
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418124,13 +418149,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 
 		x.DispatchPayload.CodecDecodeSelf(d)
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418146,13 +418171,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 
 		x.Lifecycle.CodecDecodeSelf(d)
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418165,13 +418190,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 			z.F.DecMapStringStringX(&x.Meta, d)
 		}
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418180,19 +418205,19 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 		x.KillTimeout = 0
 	} else {
 		if false {
-		} else if yyxt72 := z.Extension(z.I2Rtid(x.KillTimeout)); yyxt72 != nil {
-			z.DecExtension(x.KillTimeout, yyxt72)
+		} else if yyxt73 := z.Extension(z.I2Rtid(x.KillTimeout)); yyxt73 != nil {
+			z.DecExtension(x.KillTimeout, yyxt73)
 		} else {
 			x.KillTimeout = (time.Duration)(r.DecodeInt64())
 		}
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418208,13 +418233,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 
 		x.LogConfig.CodecDecodeSelf(d)
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418227,13 +418252,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 			h.decSlicePtrtoTaskArtifact((*[]*TaskArtifact)(&x.Artifacts), d)
 		}
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418243,13 +418268,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 	} else {
 		x.Leader = (bool)(r.DecodeBool())
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418258,19 +418283,19 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 		x.ShutdownDelay = 0
 	} else {
 		if false {
-		} else if yyxt78 := z.Extension(z.I2Rtid(x.ShutdownDelay)); yyxt78 != nil {
-			z.DecExtension(x.ShutdownDelay, yyxt78)
+		} else if yyxt79 := z.Extension(z.I2Rtid(x.ShutdownDelay)); yyxt79 != nil {
+			z.DecExtension(x.ShutdownDelay, yyxt79)
 		} else {
 			x.ShutdownDelay = (time.Duration)(r.DecodeInt64())
 		}
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418283,13 +418308,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 			h.decSlicePtrtoVolumeMount((*[]*VolumeMount)(&x.VolumeMounts), d)
 		}
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418302,13 +418327,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 			h.decSlicePtrtoScalingPolicy((*[]*ScalingPolicy)(&x.ScalingPolicies), d)
 		}
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418318,13 +418343,29 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 	} else {
 		x.KillSignal = (string)(r.DecodeString())
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		x.KillExitDone = false
+	} else {
+		x.KillExitDone = (bool)(r.DecodeBool())
+	}
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
+	} else {
+		yyb49 = r.CheckBreak()
+	}
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418334,13 +418375,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 	} else {
 		x.Kind.CodecDecodeSelf(d)
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418356,13 +418397,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 
 		x.CSIPluginConfig.CodecDecodeSelf(d)
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418378,13 +418419,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 
 		x.Identity.CodecDecodeSelf(d)
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418397,13 +418438,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 			h.decSlicePtrtoTaskSecret((*[]*TaskSecret)(&x.Secrets), d)
 		}
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418416,13 +418457,13 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 			h.decSlicePtrtoSecretAccess((*[]*SecretAccess)(&x.SecretAccess), d)
 		}
 	}
-	yyj48++
-	if yyhl48 {
-		yyb48 = yyj48 > l
+	yyj49++
+	if yyhl49 {
+		yyb49 = yyj49 > l
 	} else {
-		yyb48 = r.CheckBreak()
+		yyb49 = r.CheckBreak()
 	}
-	if yyb48 {
+	if yyb49 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -418436,17 +418477,17 @@ func (x *Task) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 		}
 	}
 	for {
-		yyj48++
-		if yyhl48 {
-			yyb48 = yyj48 > l
+		yyj49++
+		if yyhl49 {
+			yyb49 = yyj49 > l
 		} else {
-			yyb48 = r.CheckBreak()
+			yyb49 = r.CheckBreak()
 		}
-		if yyb48 {
+		if yyb49 {
 			break
 		}
 		r.ReadArrayElem()
-		z.DecStructFieldNotFound(yyj48-1, "")
+		z.DecStructFieldNotFound(yyj49-1, "")
 	}
 	r.ReadArrayEnd()
 }

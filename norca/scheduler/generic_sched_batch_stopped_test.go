@@ -210,7 +210,8 @@ var batchStops = map[string]func(b *batchStop, a *structs.Allocation) (room func
 
 // The servers stop web[1] of a batch job and no node has room for its replacement. When it
 // had not done its work, it runs again as soon as there is room, whether its client says
-// before or after that how it ended. When it had, it does not.
+// before or after that how it ended. When it had, it does not. With kill_exit_done it had
+// also when it answered the signal with exit code 0.
 func TestBatchSched_StoppedRunsAgain(t *testing.T) {
 	ci.Parallel(t)
 	ends := map[string]struct {
@@ -224,6 +225,7 @@ func TestBatchSched_StoppedRunsAgain(t *testing.T) {
 		"finished before the signal": {status: structs.AllocClientStatusComplete, state: taskFinished(), done: true},
 	}
 	groups := map[string]func(*structs.TaskGroup){
+		"kill_exit_done":        func(tg *structs.TaskGroup) { tg.Tasks[0].KillExitDone = true },
 		"one task":              func(*structs.TaskGroup) {},
 		"lifecycle tasks":       withLifecycle,
 		"max_client_disconnect": rvMaxDisconnect(time.Hour),
@@ -244,6 +246,9 @@ func TestBatchSched_StoppedRunsAgain(t *testing.T) {
 		t.Run(fmt.Sprintf("%s, %s, %s, reported late %v", r.group, r.way, r.end, r.late), func(t *testing.T) {
 			ci.Parallel(t)
 			tc, late := ends[r.end], r.late
+			if r.group == "kill_exit_done" && r.end == "exit code 0 on the signal" {
+				tc.done = true
+			}
 			b := newBatchStop(t, groups[r.group])
 			web0, web1 := b.at(0), b.at(1)
 			room := batchStops[r.way](b, web1)

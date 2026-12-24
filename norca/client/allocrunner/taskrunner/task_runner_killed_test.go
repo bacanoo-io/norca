@@ -76,7 +76,10 @@ func TestTaskRunner_Restore_Killed(t *testing.T) {
 
 			state := after.TaskState()
 			must.False(t, state.Failed)
-			must.Eq(t, tc.ended, state.EndedByItself())
+			must.Eq(t, tc.ended, state.EndedByItself(false))
+			if !tc.gone {
+				must.True(t, state.EndedByItself(true), must.Sprint("the task answers with exit code 0"))
+			}
 			var started, killed int
 			for _, event := range state.Events {
 				switch event.Type {
@@ -148,7 +151,7 @@ func TestTaskRunner_Restore_Restarting(t *testing.T) {
 
 			state := after.TaskState()
 			must.False(t, state.Failed)
-			must.Eq(t, !tc.kill, state.EndedByItself())
+			must.Eq(t, !tc.kill, state.EndedByItself(false))
 			started := 0
 			for _, event := range state.Events {
 				if event.Type == structs.TaskStarted {
