@@ -103,8 +103,7 @@ func (p NodePoolScaling) balance() bool {
 // counted returns the nodes of a group that count against the pool's
 // MaxNodes.
 func (p NodePoolScaling) counted(g *demandGroup) int64 {
-	isHealthy := g.unable == "" && g.degraded == ""
-	if isHealthy || p.MaxNodesCounts == MaxNodesCountsSpec {
+	if g.isHealthy() || p.MaxNodesCounts == MaxNodesCountsSpec {
 		return g.spec
 	}
 	return min(g.spec, g.ready+g.joining)
@@ -190,9 +189,10 @@ type demandGroup struct {
 	// group.
 	unable   string
 	degraded string
-	// refused says why nobody makes the nodes the group asks for
-	// (nodegroup_refused.go).
-	refused string
+	// refused says why nobody makes the nodes the group asks for, and isStopped that it
+	// is because they did not join (nodegroup_refused.go).
+	refused   string
+	isStopped bool
 	// isShort says that fewer than half of the nodes the group should have
 	// are ready at this look, for however short a time: degraded is the
 	// same after unreadyAfter. It is true as soon as the servers have the
@@ -284,6 +284,11 @@ type vnode struct {
 	// task group that they were last too few for.
 	devices *scheduler.NodeDevices
 	refused *structs.TaskGroup
+}
+
+// isHealthy reports whether machines can be made for the group, join, and come to serve.
+func (g *demandGroup) isHealthy() bool {
+	return g.unable == "" && g.degraded == "" && !g.isStopped
 }
 
 // startPacking drops the work of the group.
@@ -899,6 +904,11 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 		if reason := g.waitsFor(); reason != "" {
 			blocked["refused/"+g.name] = reason
 		}
+		if g.isStopped && !g.isDryRun() {
+			for _, u := range g.bucket {
+				d.noHelp(u, fmt.Sprintf("the node group %s, which would take it, makes no nodes for now: %s", g.name, g.refused))
+			}
+		}
 		if add <= 0 {
 			continue
 		}
@@ -1002,13 +1012,19 @@ func (d *demandRun) event(id, reason string) (string, *structs.ScalingDecisionEv
 }
 
 // healthyGroups returns the groups whose nodes are not missing. Whether another group
-// takes the work of a refused one is up to withoutRefused.
+// takes the work of a refused one is up to withoutRefused, but one that has stopped is no
+// reason to leave out those whose nodes are missing.
 func healthyGroups(groups []*demandGroup) []*demandGroup {
 	healthy := make([]*demandGroup, 0, len(groups))
+	hasOther := false
 	for _, g := range groups {
 		if g.degraded == "" || g.refused != "" {
 			healthy = append(healthy, g)
+			hasOther = hasOther || !g.isStopped
 		}
+	}
+	if !hasOther {
+		return nil
 	}
 	return healthy
 }

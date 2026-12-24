@@ -28,6 +28,8 @@ import (
 // work does not need. A node is of the template when it joined after the template was first
 // seen here. The minimum and the headroom have their own bounds. Without a node that stands by
 // the scheduler says it itself, as every node there is refuses the work.
+// That nodes do not join is not kept while the group has stopped (JoinFailing): its operator
+// says when the next one is tried.
 
 const (
 	// allWork stands in the entry for what the work asks for.
@@ -57,9 +59,9 @@ func (d *demandRun) lookAtOwn() {
 				own.hasWorked = own.hasWorked || d.hadWork(node.ID)
 			}
 		}
-		hasNotJoined := len(g.members) == 0 && g.degraded != "" && d.r.refused[g.name] == nil
+		hasNotJoined := !g.isStopped && len(g.members) == 0 && g.degraded != "" && d.r.refused[g.name] == nil
 		switch {
-		case own.hasWorked, slices.ContainsFunc(g.members, isReadySound):
+		case own.hasWorked, slices.ContainsFunc(g.members, isReadySound), g.isStopped && !isReadyOne:
 			own.tried = 0
 		case own.tried == 0 && g.spec > 0 && (isReadyOne || hasNotJoined):
 			own.tried = d.now.Unix()

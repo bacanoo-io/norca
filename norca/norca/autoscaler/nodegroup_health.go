@@ -24,10 +24,6 @@ const (
 	condRepairHeld        = "RepairHeld"
 	reasonTooManyDown     = "TooManyDown"
 
-	// reasonRetryDue is the reason of JoinFailing when the time to the next try
-	// (join.retry_after) is over and the group is not short of its scale.
-	reasonRetryDue = "RetryDue"
-
 	// reasonNoBootstrap is the reason of a Provisioned condition that is
 	// False because the operator has nothing to start a node with.
 	reasonNoBootstrap = "NoBootstrap"
@@ -80,14 +76,10 @@ func groupCondition(status map[string]any, typ string) (condStatus, reason, mess
 // unableReason says why no machine can be made for a node group, from the
 // conditions of its operator; "" when nothing says so. Such a group is never
 // given blocked work: raising its scale would change nothing. A group whose nodes did not
-// join gets work again when its operator may try the next one: it asks for one node, whatever
-// the scale is, and for the rest when that one has joined.
+// join is not one of them: its operator tries again (nodegroup_refused.go).
 func unableReason(status map[string]any) string {
 	if st, reason, msg := groupCondition(status, condProviderAvailable); st == "False" {
 		return describeCondition("its provider is not available", reason, msg)
-	}
-	if st, reason, msg := groupCondition(status, condJoinFailing); st == "True" && reason != reasonRetryDue {
-		return describeCondition("its nodes fail to join", reason, msg)
 	}
 	if st, reason, msg := groupCondition(status, condProvisioned); st == "False" && reason == reasonNoBootstrap {
 		return describeCondition("its nodes cannot be bootstrapped", reason, msg)

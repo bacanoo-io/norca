@@ -25,6 +25,12 @@ import (
 // group took the work or its job is gone, is taken back, so that the provider does not
 // make it once it can. Only what the autoscaler asked for itself is taken back, never
 // the scale that a person set.
+//
+// A group that has stopped because its nodes do not join (JoinFailing) is refused as well,
+// at once and for as long as the condition says so, also when it has all its nodes. Its
+// operator tries one node from time to time, as long as the scale asks for more than there
+// are, and asks for the rest when one joins. So the scale must ask for what something needs
+// now and no more: work that no other group can take, the minimum and the headroom.
 
 const (
 	// refusedAfter is how long nodes must be missing before the group counts as
@@ -39,12 +45,10 @@ const (
 	checkRefused = "refused"
 )
 
-// The reasons of a Provisioned condition that is False though the machines were not
-// refused: they are there, or none can be asked for (unableReason).
-const (
-	reasonNotListed   = "NotListed"
-	reasonJoinFailing = "JoinFailing"
-)
+// reasonNotListed is a reason of a Provisioned condition that is False though the machines
+// were not refused: they are there. With reasonNoBootstrap none can be asked for
+// (unableReason).
+const reasonNotListed = "NotListed"
 
 // refusal is what is known of the nodes of a group that nobody makes.
 type refusal struct {
@@ -63,16 +67,30 @@ func missingReason(obj *structs.CustomObject) string {
 	switch st, reason, msg := groupCondition(obj.Status, condProvisioned); {
 	case st != "False":
 		return ""
-	case reason == reasonNotListed, reason == reasonJoinFailing, reason == reasonNoBootstrap:
+	case reason == reasonNotListed, reason == reasonNoBootstrap:
 		return ""
 	default:
 		return describeCondition("its provider makes no nodes", reason, msg)
 	}
 }
 
+// stoppedReason says why a group has stopped asking for nodes, "" when it has not.
+func stoppedReason(status map[string]any) string {
+	if st, reason, msg := groupCondition(status, condJoinFailing); st == "True" {
+		return describeCondition("its nodes fail to join", reason, msg)
+	}
+	return ""
+}
+
 // readMissing counts the nodes of the group that nobody makes as pending, and notes
 // whether the group is refused.
 func (r *runner) readMissing(g *demandGroup, obj *structs.CustomObject, now time.Time) {
+	if reason := stoppedReason(obj.Status); reason != "" {
+		g.isStopped, g.refused = true, reason
+		g.pending = max(g.pending, g.spec-g.ready)
+		delete(r.refused, g.name)
+		return
+	}
 	reason := missingReason(obj)
 	if missing := g.spec - g.ready; reason != "" && missing > g.joining {
 		g.pending = missing
@@ -108,7 +126,7 @@ func (d *demandRun) withoutRefused(item *demandItem, groups []*demandGroup, bloc
 	promised := map[string]int64{}
 	for _, g := range groups {
 		if g.refused != "" {
-			promised[g.pool] += max(g.spec-g.ready-g.joining, 0)
+			promised[g.pool] += max(d.cfg.pool(g.pool).counted(g)-g.ready-g.joining, 0)
 		} else {
 			others = append(others, g)
 		}

@@ -136,7 +136,7 @@ func setPoolReserve(groups []*demandGroup) {
 	// nodes.
 	isSized := true
 	for _, g := range groups {
-		if g.unable != "" || g.degraded != "" || g.isShort || !g.freeKnown {
+		if !g.isHealthy() || g.isShort || !g.freeKnown {
 			return
 		}
 		isSized = isSized && g.sizeKnown

@@ -54,18 +54,8 @@ func TestUnableReason(t *testing.T) {
 			expected: "its provider is not available (the heartbeat of provider \"lab\" is 5m0s old)",
 		},
 		{
-			name:     "nodes fail to join",
-			status:   groupConditions(cond(condJoinFailing, "True", "JoinTimeout", "")),
-			expected: "its nodes fail to join (JoinTimeout)",
-		},
-		{
-			name:     "one still joins",
-			status:   groupConditions(cond(condJoinFailing, "True", "WaitingForJoin", "")),
-			expected: "its nodes fail to join (WaitingForJoin)",
-		},
-		{
-			name:     "nodes failed to join, and the next may be tried",
-			status:   groupConditions(cond(condJoinFailing, "True", reasonRetryDue, "")),
+			name:     "nodes that fail to join do not close the group, its operator tries again",
+			status:   groupConditions(cond(condJoinFailing, "True", "TooManyFailures", "")),
 			expected: "",
 		},
 		{

@@ -177,9 +177,9 @@ func (g *demandGroup) isFirst() bool {
 }
 
 // isFirstComing reports whether that node was asked for and nothing says that it does not
-// come.
+// come, or its operator tries it from time to time.
 func (g *demandGroup) isFirstComing() bool {
-	return !g.hasNode && len(g.standby) > 0 && g.spec > 0 && g.degraded == "" && g.refused == ""
+	return !g.hasNode && len(g.standby) > 0 && g.spec > 0 && (g.degraded == "" && g.refused == "" || g.isStopped)
 }
 
 // freeOn returns the free capacity of the nodes, in nodes of the group.
