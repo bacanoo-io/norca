@@ -152,6 +152,10 @@ type GenericScheduler struct {
 	// same way.
 	csiPlugins map[string]bool
 
+	// again says why work of a batch job is done once more, by the name of the
+	// allocation (Norca, reconcileResults).
+	again map[string]string
+
 	// updates holds the updates that are not in the plan (Norca).
 	updates updatesLeft
 
@@ -477,6 +481,8 @@ func (s *GenericScheduler) computeJobAllocs() error {
 			DesiredTGUpdates: results.desiredTGUpdates,
 		}
 	}
+
+	s.again = results.again
 
 	// Add the deployment changes to the plan
 	s.plan.Deployment = results.deployment
@@ -953,6 +959,11 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 						DiskMB:   tg.EphemeralDisk.SizeMB,
 						Networks: resources.Shared.Networks,
 					},
+				}
+
+				// (Norca) One sees at the allocation why it does the work once more
+				if s.batch {
+					alloc.DesiredDescription = s.again[newAllocName]
 				}
 
 				// If the new allocation is replacing an older allocation then we

@@ -648,6 +648,18 @@ func (j *Job) Summary(args *structs.JobSummaryRequest, reply *structs.JobSummary
 			reply.JobSummary = out
 			if out != nil {
 				reply.Index = out.ModifyIndex
+
+				// (Norca) A change that does not move the numbers of the summary can
+				// change what is done
+				work, index, err := batchWork(ws, state, args.RequestNamespace(), args.JobID)
+				if err != nil {
+					return err
+				}
+				if work != nil {
+					reply.JobSummary = out.Copy()
+					reply.JobSummary.Work = work
+					reply.Index = max(reply.Index, index)
+				}
 			} else {
 				// Use the last index that affected the job_summary table
 				index, err := state.Index("job_summary")
@@ -662,6 +674,24 @@ func (j *Job) Summary(args *structs.JobSummaryRequest, reply *structs.JobSummary
 			return nil
 		}}
 	return j.srv.blockingRPC(&opts)
+}
+
+// batchWork returns how much of the work of a batch job is done, and the index of the last
+// change that it depends on. It returns nil for any other job.
+func batchWork(ws memdb.WatchSet, state *state.StateStore, namespace, jobID string) (map[string]structs.TaskGroupWork, uint64, error) {
+	job, err := state.JobByID(ws, namespace, jobID)
+	if err != nil || job == nil || job.Type != structs.JobTypeBatch {
+		return nil, 0, err
+	}
+	allocs, err := state.AllocsByJob(ws, namespace, jobID, true)
+	if err != nil {
+		return nil, 0, err
+	}
+	index := job.ModifyIndex
+	for _, alloc := range allocs {
+		index = max(index, alloc.ModifyIndex)
+	}
+	return structs.BatchWork(job, allocs), index, nil
 }
 
 // Validate validates a job.

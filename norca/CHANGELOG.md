@@ -50,6 +50,8 @@ SECURITY:
 
 FEATURES:
 
+* jobs: `norca job status` says for each group of a batch job how much of its work is done, "2 of 3", and how much was interrupted and does not run again. The API has it as `Work` in the summary of a job. An allocation that does the work of its place once more says why in its description, for example "runs again, allocation 8d3c1a2b was preempted".
+
 * jobs: `preemptible = false` in a `group` says that a job of a higher priority may not preempt its allocations, whatever the other job needs: CPU, memory, disk, cores, ports or devices. It is for jobs of every type. A placement that finds no room for it says on how many nodes the room is held by such allocations. An admission rule can read `Preemptible` of each group and so say who may set it. The default is `true`, and a change of it restarts nothing.
 
 * jobs: `interrupted = "fail"` in the `reschedule` block of a batch job says that work that was started and then stopped, preempted or lost before its end is not done again. The place of the allocation stays held, `norca job plan` counts it as interrupted and `norca alloc status` has the reason. `norca job eval -force-reschedule` runs the work again. An allocation that its client surely never started is placed again. The default `"rerun"` is what every batch job does without the setting. In a sysbatch job it has no effect, which the registration says as a warning.

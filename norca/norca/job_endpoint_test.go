@@ -5252,6 +5252,46 @@ func TestJobEndpoint_Summary_ACL(t *testing.T) {
 	require.Equal(expectedJobSummary, authResp.JobSummary)
 }
 
+// The summary of a batch job says how much of its work is done, and a query that waits
+// returns when that changes. The stored summary, that of the job list, does not have it.
+func TestJobEndpoint_GetJobSummary_Work(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+
+	job := mock.BatchJob()
+	job.TaskGroups[0].Count = 3
+	must.NoError(t, s.State().UpsertJob(structs.MsgTypeTestSetup, 1000, nil, job))
+	alloc := mock.BatchAlloc()
+	alloc.Job, alloc.JobID, alloc.Name = job, job.ID, structs.AllocName(job.ID, alloc.TaskGroup, 0)
+	must.NoError(t, s.State().UpsertAllocs(structs.MsgTypeTestSetup, 1001, []*structs.Allocation{alloc}))
+
+	get := func(min uint64) *structs.JobSummaryResponse {
+		var resp structs.JobSummaryResponse
+		must.NoError(t, s.RPC("Job.Summary", &structs.JobSummaryRequest{JobID: job.ID,
+			QueryOptions: structs.QueryOptions{Region: "global", Namespace: job.Namespace, MinQueryIndex: min, MaxQueryTime: 5 * time.Second}}, &resp))
+		return &resp
+	}
+	first := get(0)
+	must.Eq(t, map[string]structs.TaskGroupWork{"web": {Desired: 3}}, first.JobSummary.Work)
+
+	time.AfterFunc(50*time.Millisecond, func() {
+		up := alloc.Copy()
+		up.ClientStatus = structs.AllocClientStatusComplete
+		up.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, FinishedAt: time.Now(),
+			Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated)}}}
+		_ = s.State().UpdateAllocsFromClient(structs.MsgTypeTestSetup, 1002, []*structs.Allocation{up})
+	})
+	second := get(first.Index)
+	must.Eq(t, 1002, second.Index)
+	must.Eq(t, map[string]structs.TaskGroupWork{"web": {Desired: 3, Done: 1}}, second.JobSummary.Work)
+
+	stored, err := s.State().JobSummaryByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.MapEmpty(t, stored.Work)
+}
+
 func TestJobEndpoint_GetJobSummary_Blocking(t *testing.T) {
 	ci.Parallel(t)
 

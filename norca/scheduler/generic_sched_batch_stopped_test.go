@@ -286,6 +286,73 @@ func TestBatchSched_StoppedRunsAgain(t *testing.T) {
 	}
 }
 
+// What runs again says at itself why: what became of the allocation that had the work before.
+func TestBatchSched_SaysWhyItRunsAgain(t *testing.T) {
+	ci.Parallel(t)
+	reasons := map[string]string{
+		"node drain":         "was stopped before its end",
+		"alloc stop":         "was stopped before its end",
+		"node down and back": "was lost with its node",
+		"preemption":         "was preempted",
+		"scale down and up":  "was stopped before its end",
+	}
+	why := func(b *batchStop, before *structs.Allocation, want string) {
+		t.Helper()
+		must.Eq(b.t, fmt.Sprintf("runs again, allocation %s %s", before.ID[:8], want), b.at(1).DesiredDescription)
+	}
+	for way, stop := range batchStops {
+		t.Run(way, func(t *testing.T) {
+			ci.Parallel(t)
+			b := newBatchStop(t)
+			must.Eq(t, "", b.at(1).DesiredDescription, must.Sprint("the first run"))
+			web1 := b.at(1)
+			room := stop(b, web1)
+			if way != "node down and back" {
+				b.report(web1, structs.AllocClientStatusComplete, taskStates(web1, taskKilled()))
+			}
+			room()
+			b.eval()
+			why(b, web1, reasons[way])
+			must.Eq(t, "", b.at(0).DesiredDescription)
+		})
+	}
+	t.Run("failure", func(t *testing.T) {
+		ci.Parallel(t)
+		b := newBatchStop(t, func(tg *structs.TaskGroup) {
+			tg.ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 5, Interval: time.Hour, DelayFunction: "constant"}
+		})
+		b.addNode()
+		web1, failed := b.at(1), taskEnded(1, false)
+		failed.Failed = true
+		b.report(web1, structs.AllocClientStatusFailed, taskStates(web1, failed))
+		b.eval()
+		why(b, web1, "failed")
+	})
+	t.Run("new version", func(t *testing.T) {
+		ci.Parallel(t)
+		b := newBatchStop(t)
+		web1 := b.at(1)
+		next := b.job.Copy()
+		next.TaskGroups[0].Tasks[0].Env = map[string]string{"new": "yes"}
+		must.NoError(t, b.h.State.UpsertJob(structs.MsgTypeTestSetup, b.h.NextIndex(), nil, next))
+		b.eval()
+		why(b, web1, "had other work than version 1 of the job")
+	})
+	t.Run("operator", func(t *testing.T) {
+		ci.Parallel(t)
+		b := newBatchStop(t, holdInterrupted)
+		b.addNode()
+		web1 := b.at(1)
+		b.migrate(web1)
+		b.eval()
+		b.runs(0)
+		must.NoError(t, b.h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, b.h.NextIndex(),
+			map[string]*structs.DesiredTransition{web1.ID: {ForceReschedule: pointer.Of(true)}}, nil))
+		b.eval()
+		why(b, web1, "failed or was interrupted, and an operator asked for the work")
+	})
+}
+
 // holdInterrupted is a group whose interrupted work is not done again.
 func holdInterrupted(tg *structs.TaskGroup) {
 	policy := structs.DefaultBatchJobReschedulePolicy

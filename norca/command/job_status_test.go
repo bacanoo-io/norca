@@ -230,6 +230,15 @@ func TestJobStatusCommand_Run(t *testing.T) {
 	}
 }
 
+func TestJobStatusCommand_formatBatchWork(t *testing.T) {
+	ci.Parallel(t)
+	must.Eq(t, "", formatBatchWork(nil))
+	must.Eq(t, "Task Group  Done\na           2 of 3\nb           0 of 1",
+		formatBatchWork(map[string]api.TaskGroupWork{"b": {Desired: 1}, "a": {Desired: 3, Done: 2}}))
+	must.Eq(t, "Task Group  Done    Interrupted, not run again\na           2 of 3  1\nb           0 of 1  0",
+		formatBatchWork(map[string]api.TaskGroupWork{"b": {Desired: 1}, "a": {Desired: 3, Done: 2, Interrupted: 1}}))
+}
+
 func TestJobStatusCommand_Fails(t *testing.T) {
 	ci.Parallel(t)
 	ui := cli.NewMockUi()

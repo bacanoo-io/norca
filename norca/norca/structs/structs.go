@@ -5554,6 +5554,10 @@ type JobSummary struct {
 	// Children contains a summary for the children of this job.
 	Children *JobChildrenSummary
 
+	// Work says per task group of a batch job how much of its work is done (Norca). It is
+	// not stored: the endpoint counts it when somebody asks, see BatchWork.
+	Work map[string]TaskGroupWork
+
 	// Raft Indexes
 	CreateIndex uint64
 	ModifyIndex uint64
@@ -5568,8 +5572,54 @@ func (js *JobSummary) Copy() *JobSummary {
 		newTGSummary[k] = v
 	}
 	newJobSummary.Summary = newTGSummary
+	newJobSummary.Work = maps.Clone(js.Work)
 	newJobSummary.Children = newJobSummary.Children.Copy()
 	return newJobSummary
+}
+
+// TaskGroupWork says how much of the work of a group of a batch job is done (Norca).
+type TaskGroupWork struct {
+	// Desired is the number of pieces of work, the count of the group.
+	Desired int
+
+	// Done are those that are done and do not run again in this version of the job.
+	Done int
+
+	// Interrupted are those that were interrupted and are not done again
+	// (ReschedulePolicy.Interrupted).
+	Interrupted int
+}
+
+// BatchWork counts the work of each group of a batch job that is done, by the rule of the
+// scheduler (Norca, SettleBatch). allocs are the allocations of the job. It returns nil for
+// a job of another type and for one that only starts others.
+func BatchWork(job *Job, allocs []*Allocation) map[string]TaskGroupWork {
+	if job == nil || job.Type != JobTypeBatch || job.IsPeriodic() || job.IsParameterized() {
+		return nil
+	}
+	groups := make(map[string]map[string]*Allocation, len(job.TaskGroups))
+	for _, tg := range job.TaskGroups {
+		groups[tg.Name] = make(map[string]*Allocation)
+	}
+	for _, alloc := range allocs {
+		if group := groups[alloc.TaskGroup]; group != nil {
+			group[alloc.ID] = alloc
+		}
+	}
+	work := make(map[string]TaskGroupWork, len(job.TaskGroups))
+	for _, tg := range job.TaskGroups {
+		settled := SettleBatch(job, groups[tg.Name])
+		below := func(allocs map[string]*Allocation) (n int) {
+			for _, alloc := range allocs {
+				if alloc.Index() < uint(tg.Count) {
+					n++
+				}
+			}
+			return n
+		}
+		work[tg.Name] = TaskGroupWork{Desired: tg.Count, Done: below(settled.Done), Interrupted: below(settled.Interrupted)}
+	}
+	return work
 }
 
 // JobChildrenSummary contains the summary of children job statuses

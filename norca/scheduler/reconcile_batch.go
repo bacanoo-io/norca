@@ -4,6 +4,7 @@
 package scheduler
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 
@@ -193,6 +194,65 @@ func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates
 
 	// Each placement has its index already: the scheduler gives it no other name.
 	a.result.taskGroupAllocNameIndexes[tg.Name] = newAllocNameIndex(a.jobID, tg.Name, tg.Count, nil)
+}
+
+// sayAgain notes for each allocation that is asked for in a group of a batch job why the work
+// is done once more, when the newest one with its name was started. all are the allocations of
+// the group, and lost are those that are lost now.
+func (a *allocReconciler) sayAgain(tg *structs.TaskGroup, all, lost allocSet) {
+	earlier := make(map[string]*structs.Allocation)
+	ask := func(name string, group *structs.TaskGroup) {
+		if group.Name == tg.Name {
+			earlier[name] = nil
+		}
+	}
+	for _, p := range a.result.place {
+		ask(p.name, p.taskGroup)
+	}
+	for _, u := range a.result.destructiveUpdate {
+		ask(u.placeName, u.placeTaskGroup)
+	}
+	if len(earlier) == 0 {
+		return
+	}
+	for _, alloc := range all {
+		best, asked := earlier[alloc.Name]
+		if asked && alloc.MayHaveStarted() && (best == nil || best.CreateIndex < alloc.CreateIndex ||
+			best.CreateIndex == alloc.CreateIndex && best.ID < alloc.ID) {
+			earlier[alloc.Name] = alloc
+		}
+	}
+	for name, alloc := range earlier {
+		if alloc == nil {
+			continue
+		}
+		if a.result.again == nil {
+			a.result.again = make(map[string]string)
+		}
+		_, isLost := lost[alloc.ID]
+		a.result.again[name] = fmt.Sprintf("runs again, allocation %.8s %s", alloc.ID, a.whyAgain(alloc, isLost))
+	}
+}
+
+// whyAgain says what became of the allocation whose work is done once more.
+func (a *allocReconciler) whyAgain(alloc *structs.Allocation, lost bool) string {
+	switch {
+	case !alloc.HasWorkOf(a.job):
+		return fmt.Sprintf("had other work than version %d of the job", a.job.Version)
+	case alloc.DesiredTransition.ShouldForceReschedule():
+		return "failed or was interrupted, and an operator asked for the work"
+	case alloc.DesiredStatus == structs.AllocDesiredStatusEvict:
+		return "was preempted"
+	case lost || alloc.ClientStatus == structs.AllocClientStatusLost:
+		return "was lost with its node"
+	case a.isAway(alloc):
+		return "is on a node that does not answer"
+	case alloc.StoppedByClient():
+		return "was stopped by its client"
+	case alloc.ClientStatus == structs.AllocClientStatusFailed:
+		return "failed"
+	}
+	return "was stopped before its end"
 }
 
 // isInterruptedNow returns whether the allocation has the work of the job, may have been

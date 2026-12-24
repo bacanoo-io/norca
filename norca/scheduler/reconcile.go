@@ -184,6 +184,10 @@ type reconcileResults struct {
 	// before submitting the plan. This is always non-nil and is handled within
 	// a single routine, so does not require a mutex.
 	taskGroupAllocNameIndexes map[string]*allocNameIndex
+
+	// again says why the work of a batch job is done once more, by the name of the
+	// allocation that is asked for (Norca).
+	again map[string]string
 }
 
 // delayedRescheduleInfo contains the allocation id and a time when its eligible to be rescheduled.
@@ -485,6 +489,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	}
 
 	// (Norca) From here on, all has only names whose work is still to be done.
+	group := all
 	var settled map[string]struct{}
 	if a.batch {
 		settled, all = a.settleBatch(all, desiredChanges)
@@ -584,6 +589,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	if a.batch {
 		a.computeBatchGroup(tg, batchStates{settled: settled, here: untainted, migrate: migrate, due: rescheduleNow, later: rescheduleLater,
 			lost: lost, stopping: stopping, replaced: replacedLost, timeouts: timeoutLaterEvals}, desiredChanges)
+		a.sayAgain(tg, group, lost)
 		return true
 	}
 

@@ -6,6 +6,8 @@ package command
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -553,6 +555,10 @@ func (c *JobStatusCommand) outputJobSummary(client *api.Client, job *api.Job) er
 			)
 		}
 		c.Ui.Output(formatList(summaries))
+		if work := formatBatchWork(summary.Work); work != "" {
+			c.Ui.Output(c.Colorize().Color("\n[bold]Work[reset]"))
+			c.Ui.Output(work)
+		}
 	}
 
 	// Always display the summary if we are periodic or parameterized, but
@@ -571,6 +577,30 @@ func (c *JobStatusCommand) outputJobSummary(client *api.Client, job *api.Job) er
 	}
 
 	return nil
+}
+
+// formatBatchWork says for each group of a batch job how much of its work is done. The column
+// for interrupted work is there only when some is.
+func formatBatchWork(work map[string]api.TaskGroupWork) string {
+	if len(work) == 0 {
+		return ""
+	}
+	interrupted := false
+	for _, group := range work {
+		interrupted = interrupted || group.Interrupted > 0
+	}
+	rows := []string{"Task Group|Done"}
+	if interrupted {
+		rows[0] += "|Interrupted, not run again"
+	}
+	for _, name := range slices.Sorted(maps.Keys(work)) {
+		row := fmt.Sprintf("%s|%d of %d", name, work[name].Done, work[name].Desired)
+		if interrupted {
+			row += fmt.Sprintf("|%d", work[name].Interrupted)
+		}
+		rows = append(rows, row)
+	}
+	return formatList(rows)
 }
 
 // outputReschedulingEvals displays eval IDs and time for any

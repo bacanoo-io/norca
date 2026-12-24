@@ -5,11 +5,13 @@
 package command
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/command/agent"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
@@ -484,4 +486,44 @@ func TestAllocStatusCommand_NSD_Checks(t *testing.T) {
 	must.StrContains(t, out, `Norca Service Checks:`)
 	must.RegexMatch(t, regexp.MustCompile(`Service\s+Task\s+Name\s+Mode\s+Status`), out)
 	must.RegexMatch(t, regexp.MustCompile(`service1\s+\(group\)\s+check1\s+healthiness\s+(pending|failure)`), out)
+}
+
+// The description of a preempted or lost allocation says only why it was stopped.
+func TestAllocStatusCommand_notRunAgain(t *testing.T) {
+	ci.Parallel(t)
+	started := func(killed bool, exit int) *api.TaskState {
+		s := &api.TaskState{StartedAt: time.Now(), Events: []*api.TaskEvent{{Type: api.TaskStarted}, {Type: api.TaskTerminated, ExitCode: exit}}}
+		if killed {
+			s.Events = append(s.Events, &api.TaskEvent{Type: api.TaskKilled})
+		}
+		return s
+	}
+	for name, tc := range map[string]struct {
+		policy, jobType, desired, client string
+		counts                           bool // kill_exit_done
+		state                            *api.TaskState
+		want                             bool
+	}{
+		"lost":                 {client: "lost", want: true},
+		"preempted":            {desired: "evict", client: "complete", state: started(true, 143), want: true},
+		"preempted at its end": {desired: "evict", client: "complete", state: started(false, 0)},
+		"exit code 0 counts":   {desired: "evict", client: "complete", state: started(true, 0), counts: true},
+		"exit code 0 does not": {desired: "evict", client: "complete", state: started(true, 0), want: true},
+		"never started":        {desired: "evict", client: "complete", state: &api.TaskState{Events: []*api.TaskEvent{{Type: api.TaskKilled}}}},
+		"still runs":           {desired: "evict", client: "running", state: &api.TaskState{StartedAt: time.Now()}},
+		"runs again":           {policy: "rerun", client: "lost"},
+		"service":              {jobType: "service", client: "lost"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy, jobType := cmp.Or(tc.policy, "fail"), cmp.Or(tc.jobType, "batch")
+			group := api.NewTaskGroup("web", 1)
+			group.ReschedulePolicy = &api.ReschedulePolicy{Interrupted: &policy}
+			group.Tasks = []*api.Task{{Name: "main", KillExitDone: tc.counts}}
+			alloc := &api.Allocation{TaskGroup: "web", DesiredStatus: cmp.Or(tc.desired, "stop"), ClientStatus: tc.client,
+				Job: &api.Job{Type: &jobType, TaskGroups: []*api.TaskGroup{group}}, TaskStates: map[string]*api.TaskState{"main": tc.state}}
+			must.Eq(t, tc.want, notRunAgain(alloc) != "")
+			alloc.NextAllocation = "next"
+			must.Eq(t, "", notRunAgain(alloc))
+		})
+	}
 }

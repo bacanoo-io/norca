@@ -1095,9 +1095,26 @@ type JobSummary struct {
 	Summary   map[string]TaskGroupSummary
 	Children  *JobChildrenSummary
 
+	// Work says per task group of a batch job how much of its work is done. Only
+	// Jobs.Summary fills it, a list of jobs has none.
+	Work map[string]TaskGroupWork
+
 	// Raft Indexes
 	CreateIndex uint64
 	ModifyIndex uint64
+}
+
+// TaskGroupWork says how much of the work of a group of a batch job is done.
+type TaskGroupWork struct {
+	// Desired is the number of pieces of work, the count of the group.
+	Desired int
+
+	// Done are those that are done and do not run again in this version of the job.
+	Done int
+
+	// Interrupted are those that were interrupted and are not done again
+	// (reschedule.interrupted).
+	Interrupted int
 }
 
 // JobChildrenSummary contains the summary of children job status

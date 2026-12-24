@@ -147,6 +147,31 @@ func TestSettleBatch_Interrupted(t *testing.T) {
 	}
 }
 
+// Each piece of work counts once, and what is above the count does not.
+func TestBatchWork(t *testing.T) {
+	ci.Parallel(t)
+	const run, stop, complete = AllocDesiredStatusRun, AllocDesiredStatusStop, AllocClientStatusComplete
+	allocs := []*Allocation{
+		settleAlloc("a", 0, 1, run, complete, false), settleAlloc("again", 0, 2, run, complete, false),
+		settleAlloc("b", 1, 1, stop, AllocClientStatusLost, false), settleAlloc("above", 2, 1, run, complete, false),
+	}
+	job := allocs[0].Job
+	must.Eq(t, map[string]TaskGroupWork{"web": {Desired: 2, Done: 1}}, BatchWork(job, allocs))
+	job.TaskGroups[0].ReschedulePolicy = &ReschedulePolicy{Interrupted: RescheduleInterruptedFail}
+	must.Eq(t, map[string]TaskGroupWork{"web": {Desired: 2, Done: 1, Interrupted: 1}}, BatchWork(job, allocs))
+	must.Eq(t, map[string]TaskGroupWork{"web": {Desired: 2}}, BatchWork(job, nil))
+
+	for _, change := range []func(*Job){
+		func(j *Job) { j.Type = JobTypeService }, func(j *Job) { j.Type = JobTypeSysBatch },
+		func(j *Job) { j.Periodic = &PeriodicConfig{} }, func(j *Job) { j.ParameterizedJob = &ParameterizedJobConfig{} },
+	} {
+		other := job.Copy()
+		change(other)
+		must.MapEmpty(t, BatchWork(other, allocs))
+	}
+	must.MapEmpty(t, BatchWork(nil, allocs))
+}
+
 // The client tells that it had never started what the servers stopped: the work is to be
 // done, and nothing was placed for it before.
 func TestAllocation_EndNeedsEval_NeverStarted(t *testing.T) {
