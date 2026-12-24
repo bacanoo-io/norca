@@ -34,16 +34,16 @@ type groupBounds struct {
 	windows string
 }
 
-// minNodes returns the minimum of a node group outside its windows. A group has at least
-// one node, which shows what its machines are.
-func minNodes(spec map[string]any) int64 { return max(asInt(spec["min"]), 1) }
+// atLeastOne reads a min or max of a node group, which has at least one node: it shows what
+// its machines are. A stored 0 is read as 1.
+func atLeastOne(v any) int64 { return max(asInt(v), 1) }
 
 // nodeGroupBounds returns the bounds of a group at now: spec.min and spec.max,
 // changed by the active windows of spec.schedule. A window that cannot be
 // read is left out and reported in the error; the others still apply. When
 // the windows ask for a minimum above the maximum, the maximum holds.
 func nodeGroupBounds(spec map[string]any, now time.Time) (groupBounds, error) {
-	b := groupBounds{min: minNodes(spec), max: asInt(spec["max"]), headNodes: asInt(spec["headroom_nodes"])}
+	b := groupBounds{min: atLeastOne(spec["min"]), max: atLeastOne(spec["max"]), headNodes: asInt(spec["headroom_nodes"])}
 	b.headPercent, _ = spec["headroom_percent"].(float64)
 	b.hasStandby = b.headNodes > 0 || b.headPercent > 0
 	windows := asMap(spec["schedule"])
@@ -73,16 +73,12 @@ func nodeGroupBounds(spec map[string]any, now time.Time) (groupBounds, error) {
 		}
 		var parts []string
 		if v, ok := w["min"]; ok {
-			if m := asInt(v); m > b.min {
-				b.min = m
-			}
-			parts = append(parts, fmt.Sprintf("min %d", asInt(v)))
+			b.min = max(b.min, atLeastOne(v))
+			parts = append(parts, fmt.Sprintf("min %d", atLeastOne(v)))
 		}
 		if v, ok := w["max"]; ok {
-			if m := asInt(v); m < b.max {
-				b.max = m
-			}
-			parts = append(parts, fmt.Sprintf("max %d", asInt(v)))
+			b.max = min(b.max, atLeastOne(v))
+			parts = append(parts, fmt.Sprintf("max %d", atLeastOne(v)))
 		}
 		if hasNodes {
 			nodes := asInt(w["headroom_nodes"])

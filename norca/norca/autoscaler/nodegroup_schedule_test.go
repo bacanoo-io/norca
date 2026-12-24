@@ -70,6 +70,11 @@ func TestNodeGroupBounds(t *testing.T) {
 			now: at(9, 10), min: 2, max: 2,
 			windowed: `schedule "busy": min 4; schedule "quiet": max 2; the minimum 4 is above the maximum 2, the maximum holds`,
 		},
+		{
+			name:    "a stored 0 is read as 1",
+			windows: map[string]any{"off": window("0 * * * *", "1h", map[string]float64{"min": 0, "max": 0})},
+			now:     at(9, 10), min: 1, max: 1, windowed: `schedule "off": min 1, max 1`,
+		},
 		{name: "a duration in days", windows: map[string]any{"w": window("0 0 9 11 *", "2d", map[string]float64{"min": 3})}, now: at(10, 23), min: 3, max: 8, windowed: `schedule "w": min 3`},
 		{
 			name: "a bad window is left out, the others hold",

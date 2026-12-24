@@ -29,6 +29,9 @@ const (
         "cpu": {"type": "integer", "minimum": 0},
         "memory": {"type": "integer", "minimum": 0},
         "disk": {"type": "integer", "minimum": 0}}, "additionalProperties": false}`
+	// hadWindow is the part of a rule that says that the window k of the schedule is not new.
+	hadWindow = "has(oldSelf) && has(oldSelf.spec.schedule) && k in oldSelf.spec.schedule"
+
 	nodeStringMap = `{"type": "object", "additionalProperties": {"type": "string"}}`
 )
 
@@ -335,21 +338,23 @@ func builtinNodeScalingKinds() []*structs.ObjectKind {
 			Namespaced:  false,
 			Schema:      nodeGroupKindSchema,
 			Scale:       &structs.ObjectKindScale{SpecPath: "spec.replicas", StatusPath: "status.replicas"},
+			// Groups that were stored with a min or max of 0 stay writable: the 0 is
+			// read as 1, here as in the autoscaler, and only a new one is refused.
 			Rules: []*structs.ObjectKindRule{
 				{
-					Expression: "(!has(self.spec.min) || self.spec.min >= 1) && self.spec.max >= 1",
+					Expression: "(!has(self.spec.min) || self.spec.min >= 1 || has(oldSelf) && has(oldSelf.spec.min) && oldSelf.spec.min < 1) && (self.spec.max >= 1 || has(oldSelf) && oldSelf.spec.max < 1)",
 					Message:    "a node group has at least one node, which shows what its machines are: min and max can't be below 1",
 				},
 				{
-					Expression: "!has(self.spec.schedule) || self.spec.schedule.all(k, (!has(self.spec.schedule[k].min) || self.spec.schedule[k].min >= 1) && (!has(self.spec.schedule[k].max) || self.spec.schedule[k].max >= 1))",
+					Expression: "!has(self.spec.schedule) || self.spec.schedule.all(k, (!has(self.spec.schedule[k].min) || self.spec.schedule[k].min >= 1 || " + hadWindow + " && has(oldSelf.spec.schedule[k].min) && oldSelf.spec.schedule[k].min < 1) && (!has(self.spec.schedule[k].max) || self.spec.schedule[k].max >= 1 || " + hadWindow + " && has(oldSelf.spec.schedule[k].max) && oldSelf.spec.schedule[k].max < 1))",
 					Message:    "a node group has at least one node, which shows what its machines are: min and max of a window of schedule can't be below 1",
 				},
 				{
-					Expression: "!has(self.spec.min) || self.spec.min <= self.spec.max",
+					Expression: "!has(self.spec.min) || self.spec.min <= 1 || self.spec.min <= self.spec.max",
 					Message:    "min must not exceed max",
 				},
 				{
-					Expression: "!has(self.spec.replicas) || self.spec.replicas <= self.spec.max",
+					Expression: "!has(self.spec.replicas) || self.spec.replicas <= 1 || self.spec.replicas <= self.spec.max",
 					Message:    "replicas must not exceed max",
 				},
 				{
@@ -373,15 +378,15 @@ func builtinNodeScalingKinds() []*structs.ObjectKind {
 					Message:    "a window of schedule needs min, max, headroom_nodes or headroom_percent",
 				},
 				{
-					Expression: "!has(self.spec.schedule) || self.spec.schedule.all(k, !has(self.spec.schedule[k].min) || !has(self.spec.schedule[k].max) || self.spec.schedule[k].min <= self.spec.schedule[k].max)",
+					Expression: "!has(self.spec.schedule) || self.spec.schedule.all(k, !has(self.spec.schedule[k].min) || !has(self.spec.schedule[k].max) || self.spec.schedule[k].min <= 1 || self.spec.schedule[k].min <= self.spec.schedule[k].max)",
 					Message:    "the min of a window of schedule must not exceed its max",
 				},
 				{
-					Expression: "!has(self.spec.schedule) || self.spec.schedule.all(k, !has(self.spec.schedule[k].min) || self.spec.schedule[k].min <= self.spec.max)",
+					Expression: "!has(self.spec.schedule) || self.spec.schedule.all(k, !has(self.spec.schedule[k].min) || self.spec.schedule[k].min <= 1 || self.spec.schedule[k].min <= self.spec.max)",
 					Message:    "the min of a window of schedule must not exceed max",
 				},
 				{
-					Expression: "!has(self.spec.schedule) || self.spec.schedule.all(k, !has(self.spec.schedule[k].max) || !has(self.spec.min) || self.spec.schedule[k].max >= self.spec.min)",
+					Expression: "!has(self.spec.schedule) || self.spec.schedule.all(k, !has(self.spec.schedule[k].max) || !has(self.spec.min) || self.spec.min <= 1 || self.spec.schedule[k].max >= self.spec.min)",
 					Message:    "the max of a window of schedule must not be below min",
 				},
 			},

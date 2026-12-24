@@ -129,6 +129,9 @@ func TestNodeScalingKinds_SpecialCases(t *testing.T) {
 		must.ErrorContains(t, dry("i", mutate), "a node group has at least one node", must.Sprint(name))
 	}
 
+	// A 0 that is stored stays writable, and is not written anew.
+	storedZero(t, s, c, window)
+
 	// The class and the datacenter can not change.
 	spec := validNodeGroupSpec()
 	spec["node_class"] = "gpu"
@@ -297,4 +300,59 @@ func TestNodeScalingKinds_NoPlaceFor(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, any(noPlace), after.Status["noPlaceFor"])
 	must.Eq(t, group.Status["raisedFor"], after.Status["raisedFor"])
+}
+
+// storedZero checks the groups that were stored with a min or max of 0, of the group or of
+// a window: the scale, the status and every other field can be written, the 0 is read as 1,
+// and it is refused where it was not there before.
+func storedZero(t *testing.T, s *Server, c *objectClient, window func(string) func(map[string]any)) {
+	t.Helper()
+	status := func(name string) error {
+		var resp structs.CustomObjectWriteResponse
+		return msgpackrpc.CallWithCodec(c.codec, "CustomObject.UpdateStatus", &structs.CustomObjectStatusRequest{
+			Group: structs.NodeScalingGroup, Kind: structs.NodeGroupKind, Name: name, Status: map[string]any{"replicas": 1},
+			WriteRequest: structs.WriteRequest{Region: "global"},
+		}, &resp)
+	}
+	apply := func(name string, mutate ...func(map[string]any)) error {
+		spec := validNodeGroupSpec()
+		for _, change := range mutate {
+			change(spec)
+		}
+		_, err := c.apply(nodeGroupObject(name, spec), nil, false, "")
+		return err
+	}
+	set := func(field string, value any) func(map[string]any) {
+		return func(sp map[string]any) { sp[field] = value }
+	}
+	const refused = "a node group has at least one node"
+
+	for name, zero := range map[string]func(map[string]any){
+		"old-min":        set("min", 0),
+		"old-max":        func(sp map[string]any) { sp["min"], sp["max"], sp["replicas"] = 0, 0, 0 },
+		"old-window-min": window("min"),
+		"old-window-max": window("max"),
+	} {
+		must.NoError(t, apply(name))
+		stored, err := s.State().CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", name)
+		must.NoError(t, err)
+		old := stored.Copy()
+		zero(old.Spec)
+		index, err := s.State().LatestIndex()
+		must.NoError(t, err)
+		must.NoError(t, s.State().UpsertCustomObject(structs.MsgTypeTestSetup, index+1, old, stored.ModifyIndex))
+
+		_, err = scaleNodeGroup(c, name, 1)
+		must.NoError(t, err, must.Sprint(name))
+		must.NoError(t, status(name), must.Sprint(name))
+		replicas := set("replicas", 1)
+		must.NoError(t, apply(name, zero, replicas, set("priority", 7)), must.Sprint(name))
+		if name == "old-max" {
+			// As the file was written first, without a min.
+			must.NoError(t, apply(name, set("max", 0), replicas, func(sp map[string]any) { delete(sp, "min") }))
+			must.ErrorContains(t, apply(name, set("max", 0), set("min", 1), set("replicas", 2)), "replicas must not exceed max")
+		}
+		must.NoError(t, apply(name, replicas), must.Sprint(name))
+		must.ErrorContains(t, apply(name, zero, replicas), refused, must.Sprint(name))
+	}
 }
