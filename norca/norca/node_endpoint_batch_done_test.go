@@ -105,18 +105,29 @@ func TestClientEndpoint_UpdateAlloc_WorkDone(t *testing.T) {
 // evaluation, so that the other allocation does not do the work again.
 func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 	ci.Parallel(t)
-	const complete = structs.AllocClientStatusComplete
+	const (
+		complete = structs.AllocClientStatusComplete
+		lost     = structs.AllocClientStatusLost
+		unknown  = structs.AllocClientStatusUnknown
+	)
 	for name, tc := range map[string]struct {
 		service, killed bool
-		reportFirst     bool // the report is stored before the plan
+		reportFirst     bool   // the report is stored before the plan
+		gone            string // the plan takes the allocation for lost or unknown, its node is away
 		evals           int
 	}{
-		"report, plan":          {reportFirst: true, evals: 1},
-		"plan, report":          {evals: 1},
-		"report, plan, killed":  {reportFirst: true, killed: true},
-		"plan, report, killed":  {killed: true},
-		"report, plan, service": {reportFirst: true, service: true},
-		"plan, report, service": {service: true},
+		"report, plan, lost":            {reportFirst: true, gone: lost, evals: 1},
+		"plan, report, lost":            {gone: lost, evals: 1},
+		"report, plan, unknown":         {reportFirst: true, gone: unknown, evals: 1},
+		"plan, report, unknown":         {gone: unknown, evals: 1},
+		"report, plan, unknown, killed": {reportFirst: true, gone: unknown, killed: true},
+		"report, plan, lost, service":   {reportFirst: true, gone: lost, service: true},
+		"report, plan":                  {reportFirst: true, evals: 1},
+		"plan, report":                  {evals: 1},
+		"report, plan, killed":          {reportFirst: true, killed: true},
+		"plan, report, killed":          {killed: true},
+		"report, plan, service":         {reportFirst: true, service: true},
+		"plan, report, service":         {service: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ci.Parallel(t)
@@ -138,7 +149,23 @@ func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 			next := alloc.Copy()
 			next.ID, next.PreviousAllocation, next.ClientStatus = uuid.Generate(), alloc.ID, structs.AllocClientStatusPending
 			plan := &structs.Plan{Job: job, NodeUpdate: map[string][]*structs.Allocation{}, NodeAllocation: map[string][]*structs.Allocation{node.ID: {next}}}
-			plan.AppendStoppedAlloc(alloc, "alloc is being migrated", "", "")
+			if tc.gone != "" {
+				other := mock.Node()
+				must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 103, other))
+				status := map[string]string{lost: structs.NodeStatusDown, unknown: structs.NodeStatusDisconnected}[tc.gone]
+				must.NoError(t, state.UpdateNodeStatus(structs.MsgTypeTestSetup, 104, node.ID, status, 0, nil))
+				next.NodeID = other.ID
+				plan.NodeAllocation = map[string][]*structs.Allocation{other.ID: {next}}
+			}
+			switch tc.gone {
+			case unknown:
+				away := alloc.Copy()
+				away.ClientStatus = unknown
+				away.AppendState(structs.AllocStateFieldClientStatus, unknown)
+				plan.AppendUnknownAlloc(away)
+			default:
+				plan.AppendStoppedAlloc(alloc, "alloc is being migrated", tc.gone, "")
+			}
 			events := []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated)}
 			if tc.killed {
 				events = append(events, structs.NewTaskEvent(structs.TaskKilled))
@@ -152,7 +179,7 @@ func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 					must.NoError(t, err)
 					result, err := pending.Wait()
 					must.NoError(t, err)
-					must.MapLen(t, 1, result.NodeAllocation)
+					must.SliceNotEmpty(t, result.NodeAllocation[next.NodeID])
 				},
 				func() {
 					future := structs.NewBatchFuture()
@@ -170,7 +197,10 @@ func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 			stored, err := state.AllocByID(nil, alloc.ID)
 			must.NoError(t, err)
 			must.Eq(t, complete, stored.ClientStatus)
-			must.True(t, stored.ServerTerminalStatus())
+			must.Eq(t, tc.gone != unknown, stored.ServerTerminalStatus())
+			if tc.reportFirst {
+				must.SliceEmpty(t, stored.AllocStates)
+			}
 			evals := func() int {
 				evals, err := state.EvalsByJob(nil, job.Namespace, job.ID)
 				must.NoError(t, err)

@@ -4186,8 +4186,15 @@ func (s *StateStore) upsertAllocsImpl(index uint64, allocs []*structs.Allocation
 
 			// If the scheduler is marking this allocation as lost or unknown we do not
 			// want to reuse the status of the existing allocation.
-			if alloc.ClientStatus != structs.AllocClientStatusLost &&
-				alloc.ClientStatus != structs.AllocClientStatusUnknown {
+			gone := alloc.ClientStatus == structs.AllocClientStatusLost ||
+				alloc.ClientStatus == structs.AllocClientStatusUnknown
+			// (Norca) But an allocation that ended is not lost any more: its client
+			// reported the end after the scheduler looked.
+			ended := gone && exist.ClientTerminalStatus()
+			if ended {
+				alloc.AllocStates = exist.AllocStates
+			}
+			if !gone || ended {
 				alloc.ClientStatus = exist.ClientStatus
 				alloc.ClientDescription = exist.ClientDescription
 			}

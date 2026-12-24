@@ -55,11 +55,12 @@ func (s *Server) notDone(updates []*structs.Allocation) []*structs.Allocation {
 }
 
 // evalWorkDoneAfterPlan makes an evaluation for each job that has none in evaluated, and of
-// which one of the stored updates did its work while a plan stopped it.
+// which one of the stored updates did its work while a plan stopped it, or while a plan took
+// it for disconnected and placed another allocation for it.
 func (s *Server) evalWorkDoneAfterPlan(updates []*structs.Allocation, evaluated map[structs.NamespacedID]struct{}) {
 	for _, update := range updates {
 		alloc, job := s.allocAndJob(update.ID)
-		if job == nil || !alloc.ServerTerminalStatus() || !alloc.DidWork(job) {
+		if job == nil || !alloc.DidWork(job) || (!alloc.ServerTerminalStatus() && alloc.NextAllocation == "") {
 			continue
 		}
 		if _, ok := evaluated[job.NamespacedID()]; !ok {

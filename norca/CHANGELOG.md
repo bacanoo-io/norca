@@ -134,7 +134,7 @@ BUG FIXES:
 
 * scheduler: A task of a batch job that was restarted on request and killed before it ran again no longer counts as finished work.
 
-* server: When the work of a batch allocation ended in the moment in which another allocation was placed for it, the other one is stopped. Before, it did the work again.
+* server: When the work of a batch allocation ended in the moment in which another allocation was placed for it, the other one is stopped, also when it was placed because the node was taken for lost or disconnected. The status that the client reported stays, such as `complete`. Before, it did the work again.
 
 * autoscaler: The ceiling that a quota sets for a batch job no longer counts finished allocations with an index above the count, nor those that their client stopped.
 
