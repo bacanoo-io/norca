@@ -175,6 +175,42 @@ func TestPlaces_WorkOfAnOlderVersion(t *testing.T) {
 	}
 }
 
+// Two allocations of g[0] ended one after the other. The work is done twice when the second one
+// did it to the end, whether the first one was stopped at its end or not.
+func TestRepeated(t *testing.T) {
+	now := time.Now()
+	run := func(a *structs.Allocation, exit int, killed bool, end time.Time) {
+		s := &structs.TaskState{State: "dead", StartedAt: now, FinishedAt: end, Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated).SetExitCode(exit)}}
+		if killed {
+			s.Events = append(s.Events, structs.NewTaskEvent(structs.TaskKilled))
+		}
+		a.ClientStatus, a.TaskStates = "complete", map[string]*structs.TaskState{"main": s}
+	}
+	for name, c := range map[string]struct {
+		exit               int
+		killed, killedNext bool
+		version, want      int
+	}{
+		"both to the end":                {want: 1},
+		"the first one ended on signal":  {killed: true, want: 1},
+		"the second one ended on signal": {killedNext: true},
+		"the first one was interrupted":  {exit: 143, killed: true},
+		"other tasks since":              {version: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, func(j *simtest.JobSpec) { plain(j); j.Type = "batch" })
+			next := w.alloc(w.n0, 0)
+			next.Job = w.job.Copy()
+			next.Job.Version = uint64(c.version)
+			run(w.a0, c.exit, c.killed, now)
+			run(next, 0, c.killedNext, now.Add(time.Minute))
+			w.NewWork = map[check.JobKey]map[string][]uint64{{Namespace: w.job.Namespace, ID: w.job.ID}: {w.job.TaskGroups[0].Name: {0, 1}}}
+			w.Allocs = []*structs.Allocation{w.a0, next}
+			must.Eq(t, c.want, check.Repeated(w.Cluster))
+		})
+	}
+}
+
 // Nothing of a group that may not be preempted is preempted.
 func TestPreempted(t *testing.T) {
 	for protected, want := range map[bool][]string{false: {}, true: {"P9/preempted"}} {

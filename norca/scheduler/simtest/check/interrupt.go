@@ -357,8 +357,9 @@ func Preempted(before, after *Cluster) []Violation {
 	return out
 }
 
-// Repeated returns how many allocations of batch jobs ran to exit code 0 after another one of
-// the same name and work had done so, whatever the job says about such an end.
+// Repeated returns how many allocations of batch jobs did work that was done: they ran to exit
+// code 0 by themselves after another one of the same name and work had ended with exit code 0,
+// whatever the job says about such an end after the kill signal.
 func Repeated(c *Cluster) int {
 	type work struct {
 		job   JobKey
@@ -366,14 +367,19 @@ func Repeated(c *Cluster) int {
 		index uint64
 		since int
 	}
-	ended := map[work]int{}
+	type run struct {
+		end      time.Time
+		byItself bool
+	}
+	ended := map[work][]run{}
 	for _, a := range c.Allocs {
 		if a.Job.Type != "batch" || a.ClientStatus != "complete" || !started(a) {
 			continue
 		}
-		ok := true
+		ok, r := true, run{end: endedAt(a), byItself: true}
 		for _, s := range a.TaskStates {
 			ok = ok && slices.ContainsFunc(s.Events, func(e *structs.TaskEvent) bool { return e.Type == structs.TaskTerminated && e.ExitCode == 0 })
+			r.byItself = r.byItself && !slices.ContainsFunc(s.Events, func(e *structs.TaskEvent) bool { return e.Type == structs.TaskKilled })
 		}
 		if !ok {
 			continue
@@ -384,11 +390,16 @@ func Repeated(c *Cluster) int {
 				key.since = i + 1
 			}
 		}
-		ended[key]++
+		ended[key] = append(ended[key], r)
 	}
 	n := 0
 	for _, runs := range ended {
-		n += runs - 1
+		first := slices.MinFunc(runs, func(a, b run) int { return a.end.Compare(b.end) })
+		for _, r := range runs {
+			if r.byItself && r.end.After(first.end) {
+				n++
+			}
+		}
 	}
 	return n
 }
