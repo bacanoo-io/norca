@@ -6,6 +6,7 @@ package norca
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest"
@@ -172,4 +173,142 @@ func TestFleet_SystemJobChangesOften(t *testing.T) {
 	f := runFleet(t, 1, nil, oneGroup(scaleDownSpec()), []simtest.JobSpec{agentJob(), fleetJob("web", 4, 3000, 500, nil)}, 5, after...)
 	t.Logf("%d nodes made, scales %s", f.made, f.scales())
 	must.Between(t, 2, f.made, 10)
+}
+
+// hour is an hour of a fleet in ticks.
+const hour = 120
+
+// TestFleet_NewMachinesDiffer: the machines that a group makes now do not take the work that
+// its older node takes: their driver is unhealthy, or they are of another sort that the
+// constraint of the job leaves out, under the same template. A job of 4 has one allocation on
+// the old node and 3 that wait. That one fails every 2 minutes and is placed on the old node
+// again, after a constant delay or after those of the default policy. This says nothing of the
+// machines that are made now, so it must not buy nodes for the 3 again each time.
+func TestFleet_NewMachinesDiffer(t *testing.T) {
+	const hours = 4
+	setHooks(t, map[string]func(*fleet, *simtest.Sim) error{
+		"broken": func(f *fleet, _ *simtest.Sim) error {
+			f.groups[0].broken = true
+			return nil
+		},
+		"other sort": func(f *fleet, _ *simtest.Sim) error {
+			f.groups[0].node.Attr = map[string]string{"cpu.sort": "new"}
+			return nil
+		},
+	})
+	for _, machines := range []string{"broken", "other sort"} {
+		for _, churn := range []string{"", "constant delay", "default delay"} {
+			for _, isLowered := range []bool{false, true} {
+				// The old node and 3 for those that wait. A sound node that did not help is tried
+				// again once in an hour. With the default delay, which grows to an hour, nothing is
+				// blocked for more than forgetAfter at times: the work counts as new after that.
+				most := 1 + 3
+				switch {
+				case churn == "default delay":
+					most += 2 * hours
+				case machines == "other sort":
+					most += hours
+				}
+				t.Run(fmt.Sprintf("%s, %q, scale down %t", machines, churn, isLowered), func(t *testing.T) {
+					web := fleetJob("web", 4, 3000, 500, func(j *simtest.JobSpec) {
+						if churn == "constant delay" {
+							j.Groups[0].Reschedule = &simtest.RescheduleSpec{Delay: 30 * time.Second, Function: "constant"}
+						}
+						if machines == "other sort" {
+							j.Constraints = []simtest.ConstraintSpec{{L: "${attr.cpu.sort}", Op: "=", R: "old"}}
+						}
+					})
+					events := []simtest.Event{hook(machines), {Kind: simtest.JobRegister, Job: &web}}
+					for range hours * hour / 4 {
+						events = append(events, fleetTicks(4)...)
+						if churn != "" {
+							events = append(events, simtest.Event{Kind: simtest.AllocFail, Share: 100})
+						}
+					}
+					g := &fleetGroup{name: "a", node: fleetNode("dc1"), start: 1, max: 30}
+					g.node.Attr = map[string]string{"cpu.sort": "old"}
+					if isLowered {
+						g.spec = scaleDownSpec()
+					}
+					f := runFleet(t, 1, nil, []*fleetGroup{g}, nil, 2, events...)
+					t.Logf("%d nodes made, scales %s", f.made, f.scales())
+					must.LessEq(t, most, f.made)
+				})
+			}
+		}
+	}
+}
+
+// TestFleet_NodesUsableLate: a node can run the work only 4 minutes after it is ready, as with
+// a plugin that starts late. It counts as one that did not take the work by then, but it takes
+// it later. The next work of the same kind must get all its nodes at once.
+func TestFleet_NodesUsableLate(t *testing.T) {
+	const late = 8 // ticks
+	for _, isUnsound := range []bool{false, true} {
+		for _, isSameJob := range []bool{false, true} {
+			t.Run(fmt.Sprintf("driver unhealthy %t, same job %t", isUnsound, isSameJob), func(t *testing.T) {
+				first := map[string]int{} // the tick at which a node was first seen
+				setHooks(t, map[string]func(*fleet, *simtest.Sim) error{
+					"late": func(f *fleet, _ *simtest.Sim) error {
+						f.groups[0].broken = isUnsound
+						if !isUnsound {
+							f.groups[0].node.Attr = nil
+						}
+						return nil
+					},
+					"tick": func(f *fleet, s *simtest.Sim) error {
+						nodes, err := s.State.Nodes(nil)
+						if err != nil {
+							return err
+						}
+						for raw := nodes.Next(); raw != nil; raw = nodes.Next() {
+							node := raw.(*structs.Node)
+							if _, ok := first[node.ID]; !ok {
+								first[node.ID] = f.ticks
+							}
+							if f.ticks-first[node.ID] != late {
+								continue
+							}
+							node = node.Copy()
+							node.Attributes["plugin"] = "ready"
+							for _, driver := range node.Drivers {
+								driver.Healthy = true
+							}
+							if err := node.ComputeClass(); err != nil {
+								return err
+							}
+							if err := s.State.UpsertNode(structs.NodeRegisterRequestType, s.Next(), node); err != nil {
+								return err
+							}
+							s.NodeEvals(node)
+						}
+						return nil
+					},
+				})
+				job := func(name string, count int) *simtest.JobSpec {
+					spec := fleetJob(name, count, 3000, 500, func(j *simtest.JobSpec) {
+						j.Constraints = []simtest.ConstraintSpec{{L: "${attr.plugin}", Op: "=", R: "ready"}}
+					})
+					return &spec
+				}
+				ticks := func(n int) (out []simtest.Event) {
+					for range n {
+						out = append(append(out, fleetTicks(1)...), hook("tick"))
+					}
+					return out
+				}
+				next := job("next", 6)
+				if isSameJob {
+					next = job("web", 10)
+				}
+				events := append([]simtest.Event{hook("late"), {Kind: simtest.JobRegister, Job: job("web", 4)}}, ticks(hour)...)
+				events = append(append(events, simtest.Event{Kind: simtest.JobRegister, Job: next}), ticks(hour)...)
+				g := &fleetGroup{name: "a", node: fleetNode("dc1"), start: 1, max: 30}
+				g.node.Attr = map[string]string{"plugin": "ready"}
+				f := runFleet(t, 1, nil, []*fleetGroup{g}, nil, 2, events...)
+				t.Logf("%d nodes made, scales %s", f.made, f.scales())
+				must.Eq(t, 10, f.scale("a"))
+			})
+		}
+	}
 }

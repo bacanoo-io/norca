@@ -27,12 +27,16 @@ import (
 //
 //   - the job changes,
 //   - what decides the nodes of the group changes (templateOf): its image, say,
-//   - the scheduler places an allocation of the task group on the group after all,
+//   - a node that was added for the task group takes an allocation of it after all,
 //   - the maximum of the group or of its pool is raised.
 //
 // Then, and in each further group that is tried once one was given up, one node is added
 // first, and more when it takes an allocation. So work that fits
 // nowhere costs one node for each further group, not all that it would need.
+//
+// Only the nodes that were added for the work say whether more of them help. An allocation
+// on an older node says nothing of that: the machines that are made now can differ from it
+// under the same template, and work that fails is placed there again and again.
 //
 // The records are kept in status.raisedFor of the node group, so a new leader goes on
 // with them.
@@ -70,6 +74,7 @@ func workOf(u Unplaced) blockedWork {
 type raisedFacts struct {
 	jobIndex uint64 // the JobModifyIndex of the job
 	index    uint64 // the index of the state when the group was raised or given up
+	newFrom  uint64 // a node that joined after this index was added for the work, and none of them had taken any
 	want     int64  // the scale the group was raised to
 	limit    int64  // the maximum of the group then, with that of its pool
 	vain     int64  // raises in a row whose nodes took none of the work
@@ -89,7 +94,7 @@ type raisedRecord struct {
 	blocked   time.Time // since when it has been blocked without a break
 	waiting   time.Time // since when it has been waiting for the scheduler to try the new nodes
 	joinedAt  time.Time // when all nodes were first ready, of a group whose nodes are not known
-	isPlaced  bool      // an allocation was placed on a node of the group after index
+	isPlaced  bool      // a node that joined after newFrom took an allocation after index
 	hasJoined bool      // a node of the group joined after index
 	idle      idleNodes
 }
@@ -154,9 +159,9 @@ func (d *demandRun) setRaised(work blockedWork, group string, rec *raisedRecord)
 
 // lookAt finds out what the nodes that joined after the raise are used for.
 func (d *demandRun) lookAt(g *demandGroup, work blockedWork, rec *raisedRecord) {
-	placed, isOnNew := d.placedSince(g, work, rec.index)
-	rec.isPlaced, rec.hasJoined, rec.idle = placed, false, idleNone
-	if placed && rec.asked != nil {
+	isOnAny, isOnNew := d.placedSince(g, work, rec)
+	rec.isPlaced, rec.hasJoined, rec.idle = isOnNew, false, idleNone
+	if isOnAny && rec.asked != nil {
 		d.gotPlace(g, *rec.asked, isOnNew)
 	}
 	for _, node := range g.members {
@@ -177,20 +182,21 @@ func (d *demandRun) lookAt(g *demandGroup, work blockedWork, rec *raisedRecord) 
 	}
 }
 
-// placedSince reports whether an allocation of the work was placed on a node of the
-// group after the index, whatever became of it, and whether that node joined after it too.
-func (d *demandRun) placedSince(g *demandGroup, work blockedWork, index uint64) (isPlaced, isOnNew bool) {
+// placedSince reports whether an allocation of the work was placed on a node of the group
+// after the index of the record, whatever became of it, and whether that was on one of the
+// nodes that were added for the work.
+func (d *demandRun) placedSince(g *demandGroup, work blockedWork, rec *raisedRecord) (isOnAny, isOnNew bool) {
 	allocs, err := d.r.deps.State().AllocsByJob(nil, work.namespace, work.job, false)
 	if err != nil {
 		return false, false
 	}
 	for _, alloc := range allocs {
-		if alloc.TaskGroup == work.group && alloc.CreateIndex > index {
+		if alloc.TaskGroup == work.group && alloc.CreateIndex > rec.index {
 			joined, ok := g.memberIndex(alloc.NodeID)
-			isPlaced, isOnNew = isPlaced || ok, isOnNew || joined > index
+			isOnAny, isOnNew = isOnAny || ok, isOnNew || ok && joined > rec.newFrom
 		}
 	}
-	return isPlaced, isOnNew
+	return isOnAny, isOnNew
 }
 
 // memberIndex returns the CreateIndex of the node, and whether it is one of the group.
@@ -251,12 +257,22 @@ func (rec *raisedRecord) wasNoHelp() bool {
 	return rec.isTrial || rec.isStuck || rec.hasJoined && !rec.isPlaced
 }
 
+// countFrom lets only what happens after the index count. The nodes that were added until
+// then stay those for the work, unless one of them took some: then they are known, and only
+// later ones tell something new.
+func (rec *raisedRecord) countFrom(index uint64) {
+	if rec.isPlaced {
+		rec.newFrom = index
+	}
+	rec.index, rec.isPlaced, rec.hasJoined = index, false, false
+}
+
 // startAgain forgets what became of the nodes, as something else is tried now: with one
 // node when the last ones did not help.
 func (d *demandRun) startAgain(rec *raisedRecord) {
 	rec.isTrial = rec.wasNoHelp()
-	rec.isStuck, rec.vain, rec.index = false, 0, d.index
-	rec.isPlaced, rec.hasJoined, rec.idle = false, false, idleNone
+	rec.countFrom(d.index)
+	rec.isStuck, rec.vain, rec.idle = false, 0, idleNone
 	rec.waiting, rec.joinedAt, rec.blocked = time.Time{}, time.Time{}, d.now
 }
 
@@ -277,14 +293,15 @@ func (d *demandRun) judge(g *demandGroup, rec *raisedRecord, item *demandItem) b
 		// What the nodes of the earlier template did says nothing of the next ones.
 		if isKnown := rec.template != ""; isKnown {
 			d.startAgain(rec)
+			rec.newFrom = d.index
 		}
 		rec.template = g.template
 	}
 	if limit := d.limitOf(g); rec.isStuck {
 		if rec.isPlaced || limit > rec.limit {
-			rec.isStuck, rec.isTrial, rec.vain, rec.index = false, true, 0, d.index
+			rec.countFrom(d.index)
+			rec.isStuck, rec.isTrial, rec.vain = false, true, 0
 			rec.limit = max(rec.limit, limit)
-			rec.isPlaced, rec.hasJoined = false, false
 		}
 		return false
 	}
@@ -327,7 +344,8 @@ func (d *demandRun) giveUp(g *demandGroup, rec *raisedRecord, item *demandItem, 
 		d.startAgain(rec)
 		return
 	}
-	rec.isStuck, rec.index = true, d.index
+	rec.countFrom(d.index)
+	rec.isStuck = true
 }
 
 // judgeUnknown is judge for a group whose nodes the servers do not know: the work is
@@ -355,7 +373,7 @@ func (d *demandRun) givenUp(g *demandGroup, item *demandItem) string {
 	}
 	return fmt.Sprintf("the node group %s was raised to %d nodes for it, they joined, and the scheduler still "+
 		"cannot place it: a check that the new nodes fail as well is likely, so no node of the group is added for it "+
-		"until its job, the template or the maximum of the group changes, or an allocation of it is placed there",
+		"until its job, the template or the maximum of the group changes, or a node that was added for it takes an allocation of it",
 		g.name, rec.want)
 }
 
@@ -420,11 +438,14 @@ func (d *demandRun) noteWork(g *demandGroup, add, want int64) {
 			continue
 		}
 		item := opened.item
-		rec := &raisedRecord{asked: &item.Unplaced, raisedFacts: raisedFacts{jobIndex: item.JobIndex, index: d.index, want: want,
-			limit: d.limitOf(g), template: g.template}}
+		rec := &raisedRecord{asked: &item.Unplaced, raisedFacts: raisedFacts{jobIndex: item.JobIndex, index: d.index, newFrom: d.index,
+			want: want, limit: d.limitOf(g), template: g.template}}
 		rec.isTrial = d.mayOpen(g, item) >= 0
 		if old := d.r.raisedFor[work][g.name]; old != nil {
 			rec.vain, rec.seen, rec.blocked = old.vain, old.seen, old.blocked
+			if !old.isPlaced {
+				rec.newFrom = old.newFrom
+			}
 			if old.hasJoined && !old.isPlaced {
 				rec.vain++
 				rec.isTrial = true
@@ -503,7 +524,7 @@ func raisedForDoc(records map[blockedWork]*raisedRecord) []any {
 		rec := records[work]
 		doc := map[string]any{
 			"namespace": work.namespace, "job": work.job, "group": work.group,
-			"jobModifyIndex": float64(rec.jobIndex), "index": float64(rec.index),
+			"jobModifyIndex": float64(rec.jobIndex), "index": float64(rec.index), "newFrom": float64(rec.newFrom),
 			"replicas": float64(rec.want), "limit": float64(rec.limit),
 		}
 		if rec.template != "" {
@@ -534,7 +555,7 @@ func parseRaisedFor(list []any) map[blockedWork]raisedFacts {
 		}
 		facts := raisedFacts{
 			jobIndex: uint64(asInt(doc["jobModifyIndex"])), index: uint64(asInt(doc["index"])),
-			want: asInt(doc["replicas"]), limit: asInt(doc["limit"]), vain: asInt(doc["vain"]),
+			newFrom: uint64(asInt(doc["newFrom"])), want: asInt(doc["replicas"]), limit: asInt(doc["limit"]), vain: asInt(doc["vain"]),
 			template: asString(doc["template"]),
 		}
 		facts.isTrial, _ = doc["trial"].(bool)

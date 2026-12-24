@@ -128,13 +128,18 @@ func TestNoPlace_PlacedAfterAll(t *testing.T) {
 	must.SliceEmpty(t, c.h.runner.noPlaceFor["workers-a"])
 }
 
-// The scheduler was late, and places the work on the node that joined for it: the next
-// node is tried again at once.
+// The scheduler was late, and places the work on the nodes that joined for it: they help
+// after all, and the rest gets its nodes at once. On an older node, which may differ from the
+// next, it brings one node to try.
 func TestNoPlace_PlacedLate(t *testing.T) {
 	ci.Parallel(t)
 	c := noPlaceCluster(t)
 	c.place("web", 2)
 	c.place("web", 3)
+	must.Eq(t, int64(5), c.looks(1))
+
+	c = noPlaceCluster(t)
+	c.place("web", 1)
 	must.Eq(t, int64(4), c.looks(1))
 }
 

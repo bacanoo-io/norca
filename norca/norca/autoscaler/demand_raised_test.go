@@ -135,13 +135,38 @@ func TestRaised_NodesTakenByOthers(t *testing.T) {
 	// were followed by more and took none.
 	must.Eq(t, 1+2+2+maxVain-2, c.made)
 
-	// An allocation of the work gets a place there: the group is tried again with one
-	// node, and with all that are needed once that one took some of the work.
+	// An allocation of the work gets a place on the oldest node, which was not added for it.
 	c.place("web", 1)
+	must.Eq(t, int64(c.made), c.looks(1))
+
+	// The others leave a node of the first round, and an allocation of the work gets a place
+	// there: the group is tried again with one node, and with all that are needed once that
+	// one took some of the work. A new leader knows which nodes were added for it.
+	c.h.newRunner()
+	c.place("web", 2)
 	must.Eq(t, int64(c.made+1), c.looks(1))
 	c.joinAll()
 	c.place("web", c.made)
 	must.Eq(t, int64(c.made+2), c.looks(1))
+}
+
+// The nodes that join are broken, and the allocation that runs on the older node fails and is
+// placed there again and again. That says nothing of the nodes that are made now, also to a
+// new leader.
+func TestRaised_OlderNodeSaysNothing(t *testing.T) {
+	ci.Parallel(t)
+	c := newRaisedCluster(t)
+	c.broken = true
+	must.Eq(t, int64(3), c.looks(1))
+	c.joinAll()
+	for round := range 20 {
+		if round%5 == 4 {
+			c.h.newRunner()
+		}
+		c.place("web", 1)
+		must.Eq(t, int64(3), c.looks(5), must.Sprint("round ", round))
+	}
+	must.True(t, c.givenUp())
 }
 
 // One of the two allocations got a place on the nodes that joined, which are full: the
