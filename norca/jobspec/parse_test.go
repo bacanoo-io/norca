@@ -226,6 +226,8 @@ func TestParse(t *testing.T) {
 						ReschedulePolicy: &api.ReschedulePolicy{
 							Interval: timeToPtr(12 * time.Hour),
 							Attempts: intToPtr(5),
+
+							Interrupted: stringToPtr("fail"),
 						},
 						EphemeralDisk: &api.EphemeralDisk{
 							Sticky: boolToPtr(true),

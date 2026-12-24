@@ -286,6 +286,113 @@ func TestBatchSched_StoppedRunsAgain(t *testing.T) {
 	}
 }
 
+// holdInterrupted is a group whose interrupted work is not done again.
+func holdInterrupted(tg *structs.TaskGroup) {
+	policy := structs.DefaultBatchJobReschedulePolicy
+	policy.Interrupted = structs.RescheduleInterruptedFail
+	tg.ReschedulePolicy = &policy
+}
+
+// With interrupted = "fail" nothing is placed for web[1] after the servers stopped it, until
+// its client tells that it had never started it, or an operator asks for it. No evaluation
+// waits for room for it.
+func TestBatchSched_InterruptedIsNotDoneAgain(t *testing.T) {
+	ci.Parallel(t)
+	ends := map[string]struct {
+		state *structs.TaskState
+		again bool
+	}{
+		"killed":                     {state: taskKilled()},
+		"exit code 0 on the signal":  {state: taskEnded(0, true)},
+		"never started":              {state: &structs.TaskState{State: structs.TaskStateDead, FinishedAt: time.Now()}, again: true},
+		"finished before the signal": {state: taskFinished()},
+	}
+	for way := range batchStops {
+		for end, tc := range ends {
+			for _, late := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, %s, reported late %v", way, end, late), func(t *testing.T) {
+					ci.Parallel(t)
+					b := newBatchStop(t, holdInterrupted)
+					web1 := b.at(1)
+					room := batchStops[way](b, web1)
+					b.runs(0)
+					report := func() {
+						b.report(web1, structs.AllocClientStatusComplete, taskStates(web1, tc.state))
+						b.eval()
+					}
+					if !late {
+						report()
+						b.runs(0)
+					}
+					room()
+					b.eval()
+					if late {
+						b.runs(0)
+						report()
+					}
+					if tc.again {
+						b.runs(0, 1)
+						return
+					}
+					b.runs(0)
+					must.Zero(t, b.h.Evals[len(b.h.Evals)-1].QueuedAllocations["web"])
+
+					// An operator asks for it
+					must.NoError(t, b.h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, b.h.NextIndex(),
+						map[string]*structs.DesiredTransition{web1.ID: {ForceReschedule: pointer.Of(true)}}, nil))
+					b.eval()
+					if end == "finished before the signal" {
+						b.runs(0)
+						return
+					}
+					b.runs(0, 1)
+
+					// And what is interrupted after that is not done again either
+					again := b.at(1)
+					b.report(again, structs.AllocClientStatusRunning, map[string]*structs.TaskState{"web": {State: structs.TaskStateRunning, StartedAt: time.Now()}})
+					b.addNode()
+					b.migrate(again)
+					b.eval()
+					b.runs(0)
+					stored, err := b.h.State.AllocByID(nil, again.ID)
+					must.NoError(t, err)
+					must.Eq(t, allocInterrupted, stored.DesiredDescription)
+				})
+			}
+		}
+	}
+}
+
+// The client stopped web[1] by itself (stop_after_client_disconnect). It gets the mark of
+// the servers, so that one sees why nothing runs.
+func TestBatchSched_InterruptedByItsClient(t *testing.T) {
+	ci.Parallel(t)
+	b := newBatchStop(t, holdInterrupted)
+	b.addNode()
+	web1 := b.at(1)
+	b.report(web1, structs.AllocClientStatusComplete, taskStates(web1, taskKilled()))
+	b.eval()
+	b.eval()
+	b.runs(0)
+	stored, err := b.h.State.AllocByID(nil, web1.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.AllocDesiredStatusStop, stored.DesiredStatus)
+	must.Eq(t, allocInterrupted, stored.DesiredDescription)
+}
+
+// A task that fails by itself is placed again as the rest of the reschedule block says.
+func TestBatchSched_InterruptedPolicyLeavesFailures(t *testing.T) {
+	ci.Parallel(t)
+	b := newBatchStop(t, holdInterrupted, func(tg *structs.TaskGroup) { tg.ReschedulePolicy.Delay = 0 })
+	b.addNode()
+	web1 := b.at(1)
+	failed := taskEnded(1, false)
+	failed.Failed = true
+	b.report(web1, structs.AllocClientStatusFailed, taskStates(web1, failed))
+	b.eval()
+	b.runs(0, 1)
+}
+
 // web[1] is drained and replaced at once, but it had finished its work before the stop
 // reached it. The work of web[1] counts once, and its replacement stops, unless it did the
 // work too. Nothing else is stopped or left out for it.

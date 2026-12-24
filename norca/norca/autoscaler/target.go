@@ -232,15 +232,17 @@ func (t *targetState) existing() int64 {
 	for _, alloc := range t.instances {
 		instances[alloc.ID] = alloc
 	}
-	done, double := structs.SettleBatch(t.job, instances)
+	work := structs.SettleBatch(t.job, instances)
 	n := int64(0)
-	for _, alloc := range done {
-		if int64(alloc.Index()) < t.desired {
-			n++
+	for _, settled := range []map[string]*structs.Allocation{work.Done, work.Interrupted} {
+		for _, alloc := range settled {
+			if int64(alloc.Index()) < t.desired {
+				n++
+			}
 		}
 	}
 	for id, alloc := range instances {
-		if done[id] != nil || double[id] != nil {
+		if work.Done[id] != nil || work.Interrupted[id] != nil || work.Double[id] != nil {
 			continue
 		}
 		if !alloc.TerminalStatus() || t.keepsPlace(alloc, instances[alloc.NextAllocation]) {

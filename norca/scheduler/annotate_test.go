@@ -27,6 +27,7 @@ func TestAnnotateTaskGroup_Updates(t *testing.T) {
 				InPlaceUpdate:     5,
 				DestructiveUpdate: 6,
 				Canary:            7,
+				Interrupted:       8,
 			},
 		},
 	}
@@ -46,6 +47,7 @@ func TestAnnotateTaskGroup_Updates(t *testing.T) {
 			UpdateTypeInplaceUpdate:     5,
 			UpdateTypeDestructiveUpdate: 6,
 			UpdateTypeCanary:            7,
+			UpdateTypeInterrupted:       8,
 		},
 	}
 

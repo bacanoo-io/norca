@@ -2480,6 +2480,12 @@ func TestTaskGroupDiff(t *testing.T) {
 								New:  "",
 							},
 							{
+								Type: DiffTypeNone,
+								Name: "Interrupted",
+								Old:  "",
+								New:  "",
+							},
+							{
 								Type: DiffTypeEdited,
 								Name: "Interval",
 								Old:  "1000000000",

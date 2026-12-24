@@ -1059,6 +1059,9 @@ func ApiTgToStructsTG(job *structs.Job, taskGroup *api.TaskGroup, tg *structs.Ta
 			MaxDelay:      *taskGroup.ReschedulePolicy.MaxDelay,
 			Unlimited:     *taskGroup.ReschedulePolicy.Unlimited,
 		}
+		if interrupted := taskGroup.ReschedulePolicy.Interrupted; interrupted != nil {
+			tg.ReschedulePolicy.Interrupted = *interrupted
+		}
 	}
 
 	if taskGroup.Migrate != nil {

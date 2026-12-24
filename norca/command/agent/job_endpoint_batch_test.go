@@ -22,6 +22,9 @@ job "invoices" {
   type = "batch"
   group "send" {
     count = 3
+    reschedule {
+      interrupted = "fail"
+    }
     task "main" {
       driver         = "docker"
       kill_exit_done = true
@@ -36,6 +39,7 @@ func TestJobs_BatchSettings(t *testing.T) {
 	must.NoError(t, err)
 	stored := apiJobToStructs(t, job)
 	must.True(t, stored.TaskGroups[0].Tasks[0].KillExitDone)
+	must.Eq(t, structs.RescheduleInterruptedFail, stored.TaskGroups[0].ReschedulePolicy.Interrupted)
 
 	job, err = jobspec2.Parse("", strings.NewReader(`job "plain" {
   type = "batch"
@@ -46,6 +50,7 @@ func TestJobs_BatchSettings(t *testing.T) {
 	must.NoError(t, err)
 	stored = apiJobToStructs(t, job)
 	must.False(t, stored.TaskGroups[0].Tasks[0].KillExitDone)
+	must.Eq(t, structs.RescheduleInterruptedRerun, stored.TaskGroups[0].ReschedulePolicy.Interrupted)
 }
 
 // apiJobToStructs converts the job as a registration does.

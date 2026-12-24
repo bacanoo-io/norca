@@ -102,6 +102,7 @@ func parseReschedulePolicy(final **api.ReschedulePolicy, list *ast.ObjectList) e
 		"delay",
 		"max_delay",
 		"delay_function",
+		"interrupted",
 	}
 	if err := checkHCLKeys(obj.Val, valid); err != nil {
 		return err

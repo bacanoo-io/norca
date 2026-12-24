@@ -6,11 +6,14 @@ package structs
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 )
 
 // settleAlloc returns an allocation of a batch job with two instances whose task ended with
@@ -73,9 +76,122 @@ func TestSettleBatch(t *testing.T) {
 			for _, a := range tc.allocs {
 				allocs[a.ID] = a
 			}
-			done, double := SettleBatch(settleAlloc("", 0, 0, "", "", false).Job, allocs)
-			must.Eq(t, tc.done, slices.Sorted(maps.Keys(done)))
-			must.Eq(t, tc.double, slices.Sorted(maps.Keys(double)))
+			job := settleAlloc("", 0, 0, "", "", false).Job
+			work := SettleBatch(job, allocs)
+			must.Eq(t, tc.done, slices.Sorted(maps.Keys(work.Done)))
+			must.Eq(t, tc.double, slices.Sorted(maps.Keys(work.Double)))
+			must.MapEmpty(t, work.Interrupted)
+
+			// What is done stays so when interrupted work is not done again
+			job.TaskGroups[0].ReschedulePolicy = &ReschedulePolicy{Interrupted: RescheduleInterruptedFail}
+			must.Eq(t, tc.done, slices.Sorted(maps.Keys(SettleBatch(job, allocs).Done)))
+		})
+	}
+}
+
+// Work that was started and stopped before its end is not done again with
+// interrupted = "fail". The newest allocation of the name tells it.
+func TestSettleBatch_Interrupted(t *testing.T) {
+	ci.Parallel(t)
+	const (
+		run, stop, evict = AllocDesiredStatusRun, AllocDesiredStatusStop, AllocDesiredStatusEvict
+		complete         = AllocClientStatusComplete
+		running          = AllocClientStatusRunning
+	)
+	change := func(a *Allocation, do func(*Allocation)) *Allocation { do(a); return a }
+	started := func(a *Allocation) {
+		for _, state := range a.TaskStates {
+			state.StartedAt = time.Now()
+		}
+	}
+	killed := func(id string, created uint64, desired string) *Allocation {
+		return change(settleAlloc(id, 0, created, desired, complete, true), started)
+	}
+	failed := func(a *Allocation) { a.ClientStatus = AllocClientStatusFailed; started(a) }
+	older := func(a *Allocation) { a.Job = a.Job.Copy(); a.Job.Version = 0 }
+
+	for name, tc := range map[string]struct {
+		allocs              []*Allocation
+		interrupted, double []string
+	}{
+		"drained":                  {allocs: []*Allocation{killed("a", 1, stop)}, interrupted: []string{"a"}},
+		"preempted":                {allocs: []*Allocation{killed("a", 1, evict)}, interrupted: []string{"a"}},
+		"stopped by its client":    {allocs: []*Allocation{killed("a", 1, run)}, interrupted: []string{"a"}},
+		"lost":                     {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, AllocClientStatusLost, false)}, interrupted: []string{"a"}},
+		"stopped, still runs":      {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, running, false)}, interrupted: []string{"a"}},
+		"stopped, nobody knows":    {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, AllocClientStatusPending, false)}, interrupted: []string{"a"}},
+		"never started":            {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, complete, true)}},
+		"an operator asked for it": {allocs: []*Allocation{change(killed("a", 1, stop), func(a *Allocation) { a.DesiredTransition.ForceReschedule = pointer.Of(true) })}},
+		"failed":                   {allocs: []*Allocation{change(killed("a", 1, run), failed)}},
+		"older version":            {allocs: []*Allocation{change(killed("a", 1, stop), older)}},
+		"another one runs":         {allocs: []*Allocation{killed("a", 1, stop), settleAlloc("b", 0, 2, run, running, false)}},
+		"an older one runs":        {allocs: []*Allocation{settleAlloc("a", 0, 1, run, running, false), killed("b", 2, stop)}},
+		"the next one failed":      {allocs: []*Allocation{killed("a", 1, stop), change(killed("b", 2, run), failed)}},
+		"both interrupted":         {allocs: []*Allocation{killed("a", 1, stop), killed("b", 2, evict)}, interrupted: []string{"b"}, double: []string{"a"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			job := settleAlloc("", 0, 0, "", "", false).Job
+			job.TaskGroups[0].ReschedulePolicy = &ReschedulePolicy{Interrupted: RescheduleInterruptedFail}
+			allocs := map[string]*Allocation{}
+			for _, a := range tc.allocs {
+				allocs[a.ID] = a
+			}
+			work := SettleBatch(job, allocs)
+			must.MapEmpty(t, work.Done)
+			must.Eq(t, tc.interrupted, slices.Sorted(maps.Keys(work.Interrupted)))
+			must.Eq(t, tc.double, slices.Sorted(maps.Keys(work.Double)))
+
+			job.TaskGroups[0].ReschedulePolicy.Interrupted = RescheduleInterruptedRerun
+			must.MapEmpty(t, SettleBatch(job, allocs).Interrupted)
+		})
+	}
+}
+
+// The client tells that it had never started what the servers stopped: the work is to be
+// done, and nothing was placed for it before.
+func TestAllocation_EndNeedsEval_NeverStarted(t *testing.T) {
+	ci.Parallel(t)
+	stopped := settleAlloc("a", 0, 1, AllocDesiredStatusStop, AllocClientStatusPending, false)
+	end := settleAlloc("a", 0, 1, AllocDesiredStatusStop, AllocClientStatusComplete, true)
+	job := stopped.Job.Copy()
+	must.False(t, stopped.EndNeedsEval(end, job))
+	job.TaskGroups[0].ReschedulePolicy = &ReschedulePolicy{Interrupted: RescheduleInterruptedFail}
+	must.True(t, stopped.EndNeedsEval(end, job))
+	must.False(t, end.EndNeedsEval(end, job), must.Sprint("it was told before"))
+
+	end.TaskStates["web"].StartedAt = time.Now()
+	must.False(t, stopped.EndNeedsEval(end, job))
+}
+
+func TestReschedulePolicy_Interrupted(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct{ jobType, value, err, warning string }{
+		{jobType: JobTypeBatch, value: ""},
+		{jobType: JobTypeBatch, value: "rerun"},
+		{jobType: JobTypeBatch, value: "fail"},
+		{jobType: JobTypeBatch, value: "no", err: `invalid value "no" for interrupted`},
+		{jobType: JobTypeSysBatch, value: "fail", warning: "interrupted of the reschedule block has no effect in a sysbatch job"},
+		{jobType: JobTypeSysBatch, value: "no", err: `invalid value "no" for interrupted`, warning: "has no effect in a sysbatch job"},
+		{jobType: JobTypeService, value: "fail", err: "can only be set in batch jobs, not in a service job"},
+	} {
+		t.Run(tc.jobType+" "+tc.value, func(t *testing.T) {
+			job := testJob()
+			job.Type = tc.jobType
+			policy := DefaultBatchJobReschedulePolicy
+			policy.Interrupted = tc.value
+			group := job.TaskGroups[0]
+			group.ReschedulePolicy = &policy
+			text := func(err error) string {
+				if err == nil {
+					return ""
+				}
+				return err.Error()
+			}
+			err, warning := text(group.Validate(job)), text(group.Warnings(job))
+			must.Eq(t, tc.err != "", strings.Contains(err, "interrupted"), must.Sprint(err))
+			must.StrContains(t, err, tc.err)
+			must.Eq(t, tc.warning != "", strings.Contains(warning, "interrupted"), must.Sprint(warning))
+			must.StrContains(t, warning, tc.warning)
 		})
 	}
 }

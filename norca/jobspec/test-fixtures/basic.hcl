@@ -112,8 +112,9 @@ job "binstore-storagelocker" {
     }
 
     reschedule {
-      attempts = 5
-      interval = "12h"
+      attempts    = 5
+      interval    = "12h"
+      interrupted = "fail"
     }
 
     ephemeral_disk {

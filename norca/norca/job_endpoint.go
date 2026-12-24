@@ -8,7 +8,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -945,6 +947,12 @@ func (j *Job) Evaluate(args *structs.JobEvaluateRequest, reply *structs.JobRegis
 				forceRescheduleAllocs[alloc.ID] = allowForceRescheduleTransition
 			}
 		}
+
+		// (Norca) And the interrupted ones, whose work is done again only when one
+		// asks for it, also when rescheduling is not enabled
+		for _, id := range interruptedAllocs(job, allocs) {
+			forceRescheduleAllocs[id] = allowForceRescheduleTransition
+		}
 	}
 
 	// Create a new evaluation
@@ -980,6 +988,22 @@ func (j *Job) Evaluate(args *structs.JobEvaluateRequest, reply *structs.JobRegis
 	reply.JobModifyIndex = job.ModifyIndex
 	reply.Index = evalIndex
 	return nil
+}
+
+// interruptedAllocs returns the IDs of the allocations of a batch job whose work was
+// interrupted and is not done again (structs.SettleBatch).
+func interruptedAllocs(job *structs.Job, allocs []*structs.Allocation) []string {
+	var interrupted []string
+	for _, tg := range job.TaskGroups {
+		group := make(map[string]*structs.Allocation)
+		for _, alloc := range allocs {
+			if alloc.TaskGroup == tg.Name {
+				group[alloc.ID] = alloc
+			}
+		}
+		interrupted = slices.AppendSeq(interrupted, maps.Keys(structs.SettleBatch(job, group).Interrupted))
+	}
+	return interrupted
 }
 
 // Deregister is used to remove a job the cluster.

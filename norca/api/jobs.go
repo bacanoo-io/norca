@@ -1478,6 +1478,10 @@ type DesiredUpdates struct {
 	DestructiveUpdate uint64
 	Canary            uint64
 	Preemptions       uint64
+
+	// Interrupted are the instances of a batch job whose work was interrupted and is not
+	// done again (reschedule.interrupted).
+	Interrupted uint64
 }
 
 type JobDispatchRequest struct {

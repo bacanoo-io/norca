@@ -83,4 +83,12 @@ func TestTargetState_Existing_DoneTwice(t *testing.T) {
 	target := &targetState{desired: 3, job: job, instances: []*structs.Allocation{
 		preempted, alloc("again", 0, structs.AllocClientStatusRunning), alloc("other", 1, structs.AllocClientStatusRunning)}}
 	must.Eq(t, 2, target.existing())
+
+	// Work that was interrupted keeps its place when it is not done again
+	lost := alloc("lost", 2, structs.AllocClientStatusLost)
+	lost.DesiredStatus = structs.AllocDesiredStatusStop
+	target.instances = append(target.instances, lost)
+	must.Eq(t, 2, target.existing())
+	job.TaskGroups[0].ReschedulePolicy.Interrupted = structs.RescheduleInterruptedFail
+	must.Eq(t, 3, target.existing())
 }

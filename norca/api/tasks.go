@@ -135,6 +135,11 @@ type ReschedulePolicy struct {
 
 	// Unlimited allows rescheduling attempts until they succeed
 	Unlimited *bool `mapstructure:"unlimited" hcl:"unlimited,optional"`
+
+	// Interrupted says what becomes of the work of an allocation of a batch job that was
+	// started and then stopped, preempted or lost before its end: "rerun", it is done again
+	// from the start, or "fail", it is not, until an operator asks for it.
+	Interrupted *string `mapstructure:"interrupted" hcl:"interrupted,optional" json:",omitempty"`
 }
 
 func (r *ReschedulePolicy) Merge(rp *ReschedulePolicy) {
@@ -159,6 +164,9 @@ func (r *ReschedulePolicy) Merge(rp *ReschedulePolicy) {
 	if rp.Unlimited != nil {
 		r.Unlimited = rp.Unlimited
 	}
+	if rp.Interrupted != nil {
+		r.Interrupted = rp.Interrupted
+	}
 }
 
 func (r *ReschedulePolicy) Canonicalize(jobType string) {
@@ -180,6 +188,9 @@ func (r *ReschedulePolicy) Canonicalize(jobType string) {
 	}
 	if r.Unlimited == nil {
 		r.Unlimited = dp.Unlimited
+	}
+	if r.Interrupted == nil {
+		r.Interrupted = dp.Interrupted
 	}
 }
 
@@ -232,6 +243,8 @@ func NewDefaultReschedulePolicy(jobType string) *ReschedulePolicy {
 
 			MaxDelay:  pointerOf(time.Duration(0)),
 			Unlimited: pointerOf(false),
+
+			Interrupted: pointerOf("rerun"),
 		}
 
 	case "system":

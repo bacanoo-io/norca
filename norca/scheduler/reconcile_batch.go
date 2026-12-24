@@ -19,8 +19,8 @@ import (
 
 // batchStates are the allocations of a group of a batch job by what became of them.
 type batchStates struct {
-	// done has one allocation for each name whose work is done.
-	done allocSet
+	// settled are the names whose work is done, or was interrupted and is not done again.
+	settled map[string]struct{}
 	// here run, wait to start, or have failed and are not rescheduled now. The clients of
 	// some of them are away.
 	here allocSet
@@ -81,7 +81,9 @@ func (h batchHolder) before(other batchHolder) bool {
 	return h.alloc.ID > other.alloc.ID
 }
 
-// computeBatchGroup decides for each index of a group of a batch job.
+// computeBatchGroup decides for each index of a group of a batch job. When interrupted work
+// is not done again, nothing is placed for what stops here and may have been started: the
+// index is held from then on (structs.SettleBatch).
 func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates, desiredChanges *structs.DesiredUpdates) {
 	// Lost allocations are stopped, whatever index they have. An evaluation comes when
 	// their clients do not run them any more (stop_after_client_disconnect).
@@ -98,6 +100,15 @@ func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates
 	for _, h := range parts {
 		if index := int(h.alloc.Index()); index < tg.Count && h.before(holders[index]) {
 			holders[index] = h
+		}
+	}
+	holds := tg.ReschedulePolicy.HoldsInterrupted()
+	if holds {
+		// One of an older version has no index whose work is interrupted
+		for _, h := range parts {
+			if index := int(h.alloc.Index()); index < tg.Count && h.isInterruptedNow(a) && !holders[index].alloc.HasWorkOf(a.job) {
+				holders[index] = h
+			}
 		}
 	}
 
@@ -124,16 +135,25 @@ func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates
 		return surplus[later.allocID] != nil
 	}), s.here, tg.Name)
 
-	finished := s.done.nameSet()
-	here, migrate := make(allocSet), make(allocSet)
-	desiredChanges.Ignore += uint64(len(s.done))
+	here, migrate, interrupted := make(allocSet), make(allocSet), make(allocSet)
 	for index, h := range holders {
 		p := allocPlaceResult{name: structs.AllocName(a.jobID, tg.Name, uint(index)), taskGroup: tg}
 		if h.alloc == nil {
-			if _, done := finished[p.name]; done {
+			if _, settled := s.settled[p.name]; settled {
 				continue
 			}
 		} else {
+			if holds && h.isInterruptedNow(a) {
+				desiredChanges.Interrupted++
+				if h.part == batchMoves {
+					interrupted[h.alloc.ID] = h.alloc
+				}
+				continue
+			}
+			if holds && h.part == batchDue && a.isAway(h.alloc) && h.alloc.HasWorkOf(a.job) {
+				// Its client may still do the work
+				h.part = batchHolds
+			}
 			switch h.part {
 			case batchRuns, batchHolds:
 				here[h.alloc.ID] = h.alloc
@@ -162,6 +182,9 @@ func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates
 		desiredChanges.Place++
 	}
 
+	a.markStop(interrupted, "", allocInterrupted)
+	desiredChanges.Stop += uint64(len(interrupted))
+
 	ignore, inplace, destructive := a.computeUpdates(tg, here)
 	desiredChanges.Ignore += uint64(len(ignore))
 	desiredChanges.InPlaceUpdate += uint64(len(inplace))
@@ -170,6 +193,13 @@ func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates
 
 	// Each placement has its index already: the scheduler gives it no other name.
 	a.result.taskGroupAllocNameIndexes[tg.Name] = newAllocNameIndex(a.jobID, tg.Name, tg.Count, nil)
+}
+
+// isInterruptedNow returns whether the allocation has the work of the job, may have been
+// started, and is lost or has to stop now. An operator can ask for the work all the same.
+func (h batchHolder) isInterruptedNow(a *allocReconciler) bool {
+	return (h.part == batchMoves || h.part == batchLost) && h.alloc.HasWorkOf(a.job) &&
+		h.alloc.MayHaveStarted() && !h.alloc.DesiredTransition.ShouldForceReschedule()
 }
 
 // batchParts returns the allocations that can have an index, by name order. lostLater has the
@@ -209,20 +239,27 @@ func (a *allocReconciler) isAway(alloc *structs.Allocation) bool {
 	return alloc.ClientStatus == structs.AllocClientStatusUnknown || a.result.disconnectUpdates[alloc.ID] != nil
 }
 
-// settleBatch takes the names out of a group of a batch job whose work is done
-// (structs.SettleBatch). It returns the allocations that keep the places of these names,
-// which nothing below replaces or stops for another allocation of the name, and the ones
-// of the other names. What else has a name whose work is done is stopped: it would do the
-// work once more.
-func (a *allocReconciler) settleBatch(all allocSet, desiredChanges *structs.DesiredUpdates) (done, rest allocSet) {
-	done, double := structs.SettleBatch(a.job, all)
+// settleBatch takes the names out of a group of a batch job whose work is done, or was
+// interrupted and is not done again (structs.SettleBatch). It returns these names, for which
+// nothing below places anything, and the allocations of the other names. What else has a
+// name whose work is done is stopped: it would do the work once more.
+func (a *allocReconciler) settleBatch(all allocSet, desiredChanges *structs.DesiredUpdates) (settled map[string]struct{}, rest allocSet) {
+	work := structs.SettleBatch(a.job, all)
+	double, interrupted := allocSet(work.Double), allocSet(work.Interrupted)
 	live := filterByServerTerminal(double).difference(filterByRanSuccessfully(double))
 	live, _ = a.filterOldTerminalAllocs(live)
 	before := len(a.result.stop)
 	desiredChanges.Stop += a.filterAndStopAll(live)
-	a.sayReconnected(done, a.result.stop[before:])
-	desiredChanges.Ignore += uint64(len(double) - len(live))
-	return done, all.difference(done, double)
+	a.sayReconnected(work.Done, a.result.stop[before:])
+
+	// What the client stopped by itself is marked, so that one sees what became of it
+	unmarked := filterByServerTerminal(interrupted)
+	a.markStop(unmarked, "", allocInterrupted)
+	desiredChanges.Stop += uint64(len(unmarked))
+	desiredChanges.Interrupted += uint64(len(interrupted))
+
+	desiredChanges.Ignore += uint64(len(double) - len(live) + len(work.Done) + len(interrupted) - len(unmarked))
+	return allocSet(work.Done).union(interrupted).nameSet(), all.difference(work.Done, double, interrupted)
 }
 
 // sayReconnected gives the stops of the names whose work an allocation did while its client

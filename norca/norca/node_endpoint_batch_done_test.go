@@ -34,21 +34,26 @@ func TestClientEndpoint_UpdateAlloc_WorkDone(t *testing.T) {
 		desired, client        string
 		service, killed, older bool
 		counts                 bool // kill_exit_done
+		holds, never           bool // interrupted = "fail"; it was never started
 		again                  bool // the client reports it a second time
 		evals                  int
 	}{
-		"stopped":             {desired: stop, client: running, evals: 1},
-		"preempted":           {desired: evict, client: running, evals: 1},
-		"lost":                {desired: stop, client: lost, evals: 1},
-		"reported twice":      {desired: stop, client: running, again: true, evals: 1},
-		"by the client":       {desired: run, client: running, killed: true, evals: 1},
-		"service, the client": {desired: run, client: running, killed: true, service: true, evals: 1},
-		"not stopped":         {desired: run, client: running},
-		"service, ended":      {desired: run, client: running, service: true},
-		"killed":              {desired: stop, client: running, killed: true},
-		"killed, it counts":   {desired: stop, client: running, killed: true, counts: true, evals: 1},
-		"a service":           {desired: stop, client: running, service: true},
-		"of an older version": {desired: stop, client: running, older: true},
+		"stopped":              {desired: stop, client: running, evals: 1},
+		"preempted":            {desired: evict, client: running, evals: 1},
+		"lost":                 {desired: stop, client: lost, evals: 1},
+		"reported twice":       {desired: stop, client: running, again: true, evals: 1},
+		"by the client":        {desired: run, client: running, killed: true, evals: 1},
+		"service, the client":  {desired: run, client: running, killed: true, service: true, evals: 1},
+		"not stopped":          {desired: run, client: running},
+		"service, ended":       {desired: run, client: running, service: true},
+		"killed":               {desired: stop, client: running, killed: true},
+		"killed, it counts":    {desired: stop, client: running, killed: true, counts: true, evals: 1},
+		"a service":            {desired: stop, client: running, service: true},
+		"interrupted":          {desired: stop, client: running, holds: true, killed: true},
+		"never started":        {desired: stop, client: structs.AllocClientStatusPending, holds: true, never: true, evals: 1},
+		"never started, evict": {desired: evict, client: structs.AllocClientStatusPending, holds: true, never: true, again: true, evals: 1},
+		"never started, rerun": {desired: stop, client: structs.AllocClientStatusPending, never: true},
+		"of an older version":  {desired: stop, client: running, older: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ci.Parallel(t)
@@ -63,6 +68,9 @@ func TestClientEndpoint_UpdateAlloc_WorkDone(t *testing.T) {
 			}
 			node, job := mock.Node(), alloc.Job
 			job.TaskGroups[0].Count, job.TaskGroups[0].Tasks[0].KillExitDone = 1, tc.counts
+			if tc.holds {
+				job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Interrupted: structs.RescheduleInterruptedFail}
+			}
 			alloc.Name = structs.AllocName(job.ID, alloc.TaskGroup, 0)
 			state := s1.fsm.State()
 			must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 100, node))
@@ -79,7 +87,10 @@ func TestClientEndpoint_UpdateAlloc_WorkDone(t *testing.T) {
 			up := &structs.Allocation{ID: alloc.ID, NodeID: node.ID, ClientStatus: structs.AllocClientStatusComplete}
 			events := []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated)}
 			if tc.killed {
-				events = append(events, structs.NewTaskEvent(structs.TaskKilled))
+				events = []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskStarted), events[0], structs.NewTaskEvent(structs.TaskKilled)}
+			}
+			if tc.never {
+				events = []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskKilled)}
 			}
 			up.TaskStates = map[string]*structs.TaskState{
 				job.TaskGroups[0].Tasks[0].Name: {State: structs.TaskStateDead, FinishedAt: time.Now(), Events: events},
@@ -104,7 +115,9 @@ func TestClientEndpoint_UpdateAlloc_WorkDone(t *testing.T) {
 
 // The work ended between the plan that stops its allocation and places another one, and the
 // time when that plan was made. Whichever of the plan and the report is stored last makes an
-// evaluation, so that the other allocation does not do the work again.
+// evaluation, so that the other allocation does not do the work again. It is the same for one
+// that was never started, and that the plan stopped without another one in its place
+// (interrupted = "fail").
 func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 	ci.Parallel(t)
 	const (
@@ -116,6 +129,7 @@ func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 		service, killed bool
 		reportFirst     bool   // the report is stored before the plan
 		gone            string // the plan takes the allocation for lost or unknown, its node is away
+		never           bool
 		evals           int
 	}{
 		"report, plan, lost":            {reportFirst: true, gone: lost, evals: 1},
@@ -130,6 +144,10 @@ func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 		"plan, report, killed":          {killed: true},
 		"report, plan, service":         {reportFirst: true, service: true},
 		"plan, report, service":         {service: true},
+		"report, plan, never":           {reportFirst: true, never: true, evals: 1},
+		"plan, report, never":           {never: true, evals: 1},
+		"report, plan, never, lost":     {reportFirst: true, never: true, gone: lost, evals: 1},
+		"plan, report, never, lost":     {never: true, gone: lost, evals: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ci.Parallel(t)
@@ -142,6 +160,9 @@ func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 				alloc = mock.Alloc()
 			}
 			node, job, state := mock.Node(), alloc.Job, s1.fsm.State()
+			if tc.never {
+				job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Interrupted: structs.RescheduleInterruptedFail}
+			}
 			must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 100, node))
 			must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 101, nil, job))
 			alloc.NodeID, alloc.ClientStatus = node.ID, structs.AllocClientStatusRunning
@@ -172,6 +193,10 @@ func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 			if tc.killed {
 				events = append(events, structs.NewTaskEvent(structs.TaskKilled))
 			}
+			if tc.never {
+				plan.NodeAllocation = map[string][]*structs.Allocation{}
+				events = []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskKilled)}
+			}
 			up := &structs.Allocation{ID: alloc.ID, NodeID: node.ID, ClientStatus: complete, TaskStates: map[string]*structs.TaskState{
 				job.TaskGroups[0].Tasks[0].Name: {State: structs.TaskStateDead, FinishedAt: time.Now(), Events: events}}}
 
@@ -181,7 +206,7 @@ func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 					must.NoError(t, err)
 					result, err := pending.Wait()
 					must.NoError(t, err)
-					must.SliceNotEmpty(t, result.NodeAllocation[next.NodeID])
+					must.Eq(t, len(plan.NodeAllocation[next.NodeID]), len(result.NodeAllocation[next.NodeID]))
 				},
 				func() {
 					future := structs.NewBatchFuture()

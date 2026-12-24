@@ -484,14 +484,13 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 		all = all.difference(before)
 	}
 
-	// (Norca) From here on, all has only names whose work is not done.
-	var done allocSet
+	// (Norca) From here on, all has only names whose work is still to be done.
+	var settled map[string]struct{}
 	if a.batch {
-		done, all = a.settleBatch(all, desiredChanges)
-		names := done.nameSet()
+		settled, all = a.settleBatch(all, desiredChanges)
 		maps.DeleteFunc(stopping, func(_ string, alloc *structs.Allocation) bool {
-			_, settled := names[alloc.Name]
-			return settled
+			_, isSettled := settled[alloc.Name]
+			return isSettled
 		})
 	}
 
@@ -583,7 +582,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 
 	// (Norca) From here on a group of a batch job goes by index, not by numbers
 	if a.batch {
-		a.computeBatchGroup(tg, batchStates{done: done, here: untainted, migrate: migrate, due: rescheduleNow, later: rescheduleLater,
+		a.computeBatchGroup(tg, batchStates{settled: settled, here: untainted, migrate: migrate, due: rescheduleNow, later: rescheduleLater,
 			lost: lost, stopping: stopping, replaced: replacedLost, timeouts: timeoutLaterEvals}, desiredChanges)
 		return true
 	}

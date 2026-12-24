@@ -26,6 +26,10 @@ const (
 	UpdateTypeCanary            = "canary"
 	UpdateTypeInplaceUpdate     = "in-place update"
 	UpdateTypeDestructiveUpdate = "create/destroy update"
+
+	// UpdateTypeInterrupted is for the work of a batch job that was interrupted and is not
+	// done again (Norca).
+	UpdateTypeInterrupted = "interrupted"
 )
 
 // Annotate takes the diff between the old and new version of a Job, the
@@ -121,6 +125,9 @@ func annotateTaskGroup(diff *structs.TaskGroupDiff, annotations *structs.PlanAnn
 			}
 			if tg.DestructiveUpdate != 0 {
 				diff.Updates[UpdateTypeDestructiveUpdate] = tg.DestructiveUpdate
+			}
+			if tg.Interrupted != 0 {
+				diff.Updates[UpdateTypeInterrupted] = tg.Interrupted
 			}
 		}
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -31,6 +32,7 @@ type biState struct {
 	runs  bool // it goes on running, unless it is stopped
 	waits bool // it has the index, or waits for its client, without running
 	asks  bool // alone, it gets one that runs in its place
+	cut   bool // its work is interrupted: with interrupted = "fail" it is not done again
 }
 
 // biDesired makes an allocation one that the servers stopped.
@@ -57,37 +59,47 @@ func biStates(now time.Time) []biState {
 		rvUnknownSince(now.Add(-time.Minute))(a)
 		a.ClientStatus = structs.AllocClientStatusRunning
 	}
+	unstarted := both(rvScaledDown, func(a *structs.Allocation) {
+		a.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, FinishedAt: now,
+			Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskReceived), structs.NewTaskEvent(structs.TaskKilling), structs.NewTaskEvent(structs.TaskKilled)}}}
+	})
+	asked := both(rvScaledDown, func(a *structs.Allocation) { a.DesiredTransition.ForceReschedule = pointer.Of(true) })
 	return []biState{
+		{name: "never started", asks: true, alloc: unstarted},
+		{name: "never started, its client", asks: true, alloc: both(unstarted, biDesired(run, ""))},
+		{name: "killed, asked for", asks: true, alloc: asked},
+		{name: "killed by its client, asked for", asks: true, alloc: both(asked, biDesired(run, ""))},
 		{name: "done", alloc: rvDone, did: true},
 		{name: "done, preempted", alloc: both(rvDone, biDesired(evict, "")), did: true},
 		{name: "done, not needed", alloc: both(rvDone, biDesired(stop, allocNotNeeded)), did: true},
-		{name: "killed, preempted", asks: true, alloc: both(rvScaledDown, biDesired(evict, ""))},
-		{name: "killed, drained", asks: true, alloc: both(rvScaledDown, biDesired(stop, allocMigrating))},
-		{name: "killed, not needed", asks: true, alloc: rvScaledDown},
-		{name: "killed by its client", asks: true, alloc: both(rvScaledDown, biDesired(run, ""))},
-		{name: "killed by its client, down", asks: true, alloc: both(rvScaledDown, biDesired(run, "")), node: structs.NodeStatusDown},
-		{name: "lost before", asks: true, alloc: rvStoppedLost(now.Add(-time.Minute))},
+		{name: "killed, preempted", asks: true, cut: true, alloc: both(rvScaledDown, biDesired(evict, ""))},
+		{name: "killed, drained", asks: true, cut: true, alloc: both(rvScaledDown, biDesired(stop, allocMigrating))},
+		{name: "killed, not needed", asks: true, cut: true, alloc: rvScaledDown},
+		{name: "killed by its client", asks: true, cut: true, alloc: both(rvScaledDown, biDesired(run, ""))},
+		{name: "killed by its client, down", asks: true, cut: true, alloc: both(rvScaledDown, biDesired(run, "")), node: structs.NodeStatusDown},
+		{name: "lost before", asks: true, cut: true, alloc: rvStoppedLost(now.Add(-time.Minute))},
 		{name: "runs", alloc: runs, runs: true},
 		{name: "pending", alloc: func(a *structs.Allocation) { a.ClientStatus = structs.AllocClientStatusPending }, runs: true},
-		{name: "migrates", asks: true, alloc: rvMigrating, runs: true},
-		{name: "node down", asks: true, alloc: runs, node: structs.NodeStatusDown},
+		{name: "migrates", asks: true, cut: true, alloc: rvMigrating, runs: true},
+		{name: "node down", asks: true, cut: true, alloc: runs, node: structs.NodeStatusDown},
 		{name: "failed, due", asks: true, alloc: rvFailedAt(now.Add(-time.Hour)), waits: true},
 		{name: "failed, later", alloc: rvFailedAt(now), waits: true},
 		{name: "failed, gave up", alloc: gaveUp, waits: true},
 		{name: "goes away", alloc: runs, node: structs.NodeStatusDisconnected, waits: true},
 		{name: "away", alloc: rvUnknownSince(now.Add(-time.Second)), node: structs.NodeStatusDisconnected, waits: true},
 		{name: "away, due", asks: true, alloc: rvUnknownSince(now.Add(-10 * time.Minute)), node: structs.NodeStatusDisconnected, waits: true},
-		{name: "away, expired", asks: true, alloc: rvUnknownSince(now.Add(-2 * time.Hour)), node: structs.NodeStatusDisconnected},
+		{name: "away, expired", asks: true, cut: true, alloc: rvUnknownSince(now.Add(-2 * time.Hour)), node: structs.NodeStatusDisconnected},
 		{name: "back", alloc: back, node: structs.NodeStatusReady, runs: true},
 		{name: "older, runs", asks: true, alloc: runs, older: true, runs: true},
 		{name: "older, done", asks: true, alloc: rvDone, older: true},
 	}
 }
 
-func biJob(count int) *structs.Job {
+func biJob(count int, interrupted string) *structs.Job {
 	job := rvJob(count, rvMaxDisconnect(time.Hour))
 	job.Type, job.Version = structs.JobTypeBatch, 1
-	job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 1, Interval: 24 * time.Hour, Delay: 30 * time.Second, DelayFunction: "constant"}
+	job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 1, Interval: 24 * time.Hour, Delay: 30 * time.Second, DelayFunction: "constant",
+		Interrupted: interrupted}
 	return job
 }
 
@@ -211,7 +223,7 @@ func (g biGroup) check() string {
 	for i, index := range g.indexes {
 		res := results[i]
 		done, live, waiting := false, 0, 0
-		if len(index.states) == 1 && i < g.count && index.states[0].asks != (res.asked == 1) {
+		if len(index.states) == 1 && i < g.count && g.asks(index.states[0]) != (res.asked == 1) {
 			return fmt.Sprintf("[%d] alone, %q: %d asked for", i, index.states[0].name, res.asked)
 		}
 		for n, s := range index.states {
@@ -240,11 +252,40 @@ func (g biGroup) check() string {
 		case done:
 		case res.asked+live > 1:
 			return fmt.Sprintf("[%d] has more than one: %d asked for, %d run", i, res.asked, live)
-		case res.asked+live+waiting == 0:
+		case g.isCut(index) && res.asked > 0:
+			return fmt.Sprintf("the work of [%d] was interrupted: %d asked for", i, res.asked)
+		case res.asked+live+waiting == 0 && !g.hasCut(index):
 			return fmt.Sprintf("[%d] has none", i)
 		}
 	}
 	return g.checkNext(allocs, nodes, r)
+}
+
+func (g biGroup) holds() bool { return g.job.TaskGroups[0].ReschedulePolicy.HoldsInterrupted() }
+
+// asks returns whether something is placed for an allocation that is alone at its index.
+// While interrupted work is not done again, one whose client is away has no replacement.
+func (g biGroup) asks(s biState) bool {
+	return s.asks && !(g.holds() && (s.cut || s.name == "away, due"))
+}
+
+// isCut returns whether the work of the index was interrupted and is not done again: that
+// tells the newest allocation of the version. No server places one of an older version as a
+// replacement, so nothing is asked of such a pair.
+func (g biGroup) isCut(x biIndex) bool {
+	if x.linked && x.states[1].older {
+		return false
+	}
+	for _, s := range slices.Backward(x.states) {
+		if !s.older {
+			return g.holds() && s.cut
+		}
+	}
+	return false
+}
+
+func (g biGroup) hasCut(x biIndex) bool {
+	return g.holds() && slices.ContainsFunc(x.states, func(s biState) bool { return s.cut })
 }
 
 // checkNext applies the plan and reconciles again a minute later, when the delays of those that
@@ -264,6 +305,8 @@ func (g biGroup) checkNext(allocs []*structs.Allocation, nodes map[string]*struc
 	}
 	for i := range g.indexes {
 		switch asked := results[i].asked; {
+		case asked > 0 && g.isCut(g.indexes[i]):
+			return fmt.Sprintf("[%d] was interrupted, later %d are asked for", i, asked)
 		case before[i].asked > 0 && (asked > 0 || run[i] != 1):
 			return fmt.Sprintf("[%d] was asked for, then %d run and %d more are asked for", i, run[i], asked)
 		case asked > 1 || asked > 0 && (done[i] || run[i] > 0 || i >= g.count):
@@ -360,23 +403,25 @@ func TestReconciler_BatchByIndex(t *testing.T) {
 		"count 2, two of a few":      {2, [][]biIndex{few, few, single[:2]}},
 		"count 3, one of a few":      {3, [][]biIndex{single, single, single, single[:2]}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			ci.Parallel(t)
-			g := biGroup{job: biJob(tc.count), count: tc.count, now: now}
-			g.before = g.job.Copy()
-			g.before.Version, g.before.JobModifyIndex = 0, g.job.JobModifyIndex-1
-			failed, seen := map[string]int{}, 0
-			biEach(tc.options, func(indexes []biIndex) {
-				seen++
-				g.indexes = indexes
-				if text := g.check(); text != "" {
-					if failed[text]++; failed[text] == 1 {
-						t.Errorf("%v: %s", g, text)
+		for _, interrupted := range []string{structs.RescheduleInterruptedRerun, structs.RescheduleInterruptedFail} {
+			t.Run(name+", "+interrupted, func(t *testing.T) {
+				ci.Parallel(t)
+				g := biGroup{job: biJob(tc.count, interrupted), count: tc.count, now: now}
+				g.before = g.job.Copy()
+				g.before.Version, g.before.JobModifyIndex = 0, g.job.JobModifyIndex-1
+				failed, seen := map[string]int{}, 0
+				biEach(tc.options, func(indexes []biIndex) {
+					seen++
+					g.indexes = indexes
+					if text := g.check(); text != "" {
+						if failed[text]++; failed[text] == 1 {
+							t.Errorf("%v: %s", g, text)
+						}
 					}
-				}
+				})
+				t.Logf("%d groups, failed: %v", seen, failed)
 			})
-			t.Logf("%d groups, failed: %v", seen, failed)
-		})
+		}
 	}
 }
 
@@ -384,9 +429,18 @@ func TestReconciler_BatchByIndex(t *testing.T) {
 // group that has nothing else.
 func TestReconciler_BatchIndexesAreIndependent(t *testing.T) {
 	ci.Parallel(t)
+	for _, interrupted := range []string{structs.RescheduleInterruptedRerun, structs.RescheduleInterruptedFail} {
+		t.Run(interrupted, func(t *testing.T) {
+			ci.Parallel(t)
+			biIndependent(t, biJob(3, interrupted))
+		})
+	}
+}
+
+func biIndependent(t *testing.T, job *structs.Job) {
+	t.Helper()
 	now := time.Now()
 	options := biOptions(biStates(now), true)
-	job := biJob(3)
 	before := job.Copy()
 	before.Version, before.JobModifyIndex = 0, job.JobModifyIndex-1
 	group := func(indexes ...biIndex) map[int]biResult {

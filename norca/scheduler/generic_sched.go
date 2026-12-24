@@ -49,6 +49,10 @@ const (
 	// stopped by itself (Norca)
 	allocStoppedByClient = "alloc was stopped by its client"
 
+	// allocInterrupted is the status used when the work of a batch allocation is not done
+	// again after its stop (Norca, structs.RescheduleInterruptedFail)
+	allocInterrupted = "alloc was interrupted and is not run again"
+
 	// allocLost is the status used when an allocation is lost
 	allocLost = "alloc is lost since its node is down"
 

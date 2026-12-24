@@ -3333,6 +3333,38 @@ func TestJobEndpoint_ForceRescheduleEvaluate_AfterReturn(t *testing.T) {
 	}
 }
 
+// The work of a batch job that was interrupted and is not done again is done again when an
+// operator asks for it, also when failed allocations are not rescheduled.
+func TestJobEndpoint_ForceRescheduleEvaluate_Interrupted(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+
+	job := mock.BatchJob()
+	job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Interrupted: structs.RescheduleInterruptedFail}
+	must.NoError(t, s.State().UpsertJob(structs.MsgTypeTestSetup, 1000, nil, job))
+	alloc := func(index uint, desired, client string) *structs.Allocation {
+		a := mock.BatchAlloc()
+		a.Job, a.JobID, a.Name = job, job.ID, structs.AllocName(job.ID, a.TaskGroup, index)
+		a.DesiredStatus, a.ClientStatus = desired, client
+		return a
+	}
+	lost := alloc(0, structs.AllocDesiredStatusStop, structs.AllocClientStatusLost)
+	runs := alloc(1, structs.AllocDesiredStatusRun, structs.AllocClientStatusRunning)
+	before := alloc(1, structs.AllocDesiredStatusStop, structs.AllocClientStatusLost)
+	must.NoError(t, s.State().UpsertAllocs(structs.MsgTypeTestSetup, 1001, []*structs.Allocation{lost, runs, before}))
+
+	must.NoError(t, s.RPC("Job.Evaluate", &structs.JobEvaluateRequest{JobID: job.ID,
+		EvalOptions:  structs.EvalOptions{ForceReschedule: true},
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, new(structs.JobRegisterResponse)))
+	for a, want := range map[*structs.Allocation]bool{lost: true, runs: false, before: false} {
+		stored, err := s.State().AllocByID(nil, a.ID)
+		must.NoError(t, err)
+		must.Eq(t, want, stored.DesiredTransition.ShouldForceReschedule())
+	}
+}
+
 func TestJobEndpoint_ForceRescheduleEvaluate(t *testing.T) {
 	ci.Parallel(t)
 	require := require.New(t)

@@ -6344,7 +6344,17 @@ var (
 		Interval:      24 * time.Hour,
 		Delay:         5 * time.Second,
 		DelayFunction: "constant",
+		Interrupted:   RescheduleInterruptedRerun,
 	}
+)
+
+// The values of ReschedulePolicy.Interrupted (Norca).
+const (
+	// RescheduleInterruptedRerun does interrupted work again from the start.
+	RescheduleInterruptedRerun = "rerun"
+
+	// RescheduleInterruptedFail leaves it, until an operator asks for it.
+	RescheduleInterruptedFail = "fail"
 )
 
 const (
@@ -6784,6 +6794,11 @@ type ReschedulePolicy struct {
 	// Unlimited allows infinite rescheduling attempts. Only allowed when delay is set
 	// between reschedule attempts.
 	Unlimited bool
+
+	// Interrupted says what becomes of the work of an allocation of a batch job that
+	// was started and then stopped, preempted or lost before its end (Norca). Empty is
+	// RescheduleInterruptedRerun.
+	Interrupted string
 }
 
 func (r *ReschedulePolicy) Copy() *ReschedulePolicy {
@@ -6793,6 +6808,11 @@ func (r *ReschedulePolicy) Copy() *ReschedulePolicy {
 	nrp := new(ReschedulePolicy)
 	*nrp = *r
 	return nrp
+}
+
+// HoldsInterrupted returns whether interrupted work is not done again (Norca).
+func (r *ReschedulePolicy) HoldsInterrupted() bool {
+	return r != nil && r.Interrupted == RescheduleInterruptedFail
 }
 
 func (r *ReschedulePolicy) Enabled() bool {
@@ -6862,6 +6882,21 @@ func (r *ReschedulePolicy) Validate() error {
 		}
 	}
 	return mErr.ErrorOrNil()
+}
+
+// validateInterrupted checks the value of interrupted. In a service job nothing that was
+// stopped has a work of its own.
+func (r *ReschedulePolicy) validateInterrupted(jobType string) error {
+	switch {
+	case r.Interrupted == "":
+		return nil
+	case jobType != JobTypeBatch && jobType != JobTypeSysBatch:
+		return fmt.Errorf("interrupted of the reschedule block can only be set in batch jobs, not in a %s job", jobType)
+	case r.Interrupted != RescheduleInterruptedRerun && r.Interrupted != RescheduleInterruptedFail:
+		return fmt.Errorf("invalid value %q for interrupted of the reschedule block, must be %q or %q",
+			r.Interrupted, RescheduleInterruptedRerun, RescheduleInterruptedFail)
+	}
+	return nil
 }
 
 func isValidDelayFunction(delayFunc string) bool {
@@ -7382,6 +7417,9 @@ func (tg *TaskGroup) Validate(j *Job) error {
 			if err := tg.ReschedulePolicy.Validate(); err != nil {
 				mErr.Errors = append(mErr.Errors, err)
 			}
+			if err := tg.ReschedulePolicy.validateInterrupted(j.Type); err != nil {
+				mErr.Errors = append(mErr.Errors, err)
+			}
 		} else {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("Task Group %v should have a reschedule policy", tg.Name))
 		}
@@ -7827,6 +7865,11 @@ func (tg *TaskGroup) Warnings(j *Job) error {
 	// Check for mbits network field
 	if len(tg.Networks) > 0 && tg.Networks[0].MBits > 0 {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("mbits is deprecated. Please remove mbits from the network block"))
+	}
+
+	if j.Type == JobTypeSysBatch && tg.ReschedulePolicy != nil && tg.ReschedulePolicy.Interrupted != "" {
+		mErr.Errors = append(mErr.Errors, errors.New("interrupted of the reschedule block has no effect in a sysbatch job: "+
+			"an allocation that was stopped on a node is not started there again"))
 	}
 
 	for _, t := range tg.Tasks {
@@ -11583,10 +11626,11 @@ func (a *Allocation) nextRescheduleTime(failTime time.Time, reschedulePolicy *Re
 
 // NextRescheduleTimeByTime works like NextRescheduleTime but allows callers
 // specify a failure time. Useful for things like determining whether to reschedule
-// an alloc on a disconnected node.
+// an alloc on a disconnected node. (Norca) That one still runs its work, so nothing else
+// does it when interrupted work is not done again.
 func (a *Allocation) NextRescheduleTimeByTime(t time.Time) (time.Time, bool) {
 	reschedulePolicy := a.ReschedulePolicy()
-	if reschedulePolicy == nil {
+	if reschedulePolicy == nil || reschedulePolicy.HoldsInterrupted() {
 		return time.Time{}, false
 	}
 
@@ -11837,16 +11881,62 @@ func (a *Allocation) RanSuccessfully() bool {
 // it ran successfully, in the version of the job. A new version does the work again. Why
 // the allocation was stopped does not matter.
 func (a *Allocation) DidWork(job *Job) bool {
+	return a.HasWorkOf(job) && a.ClientStatus == AllocClientStatusComplete && a.RanSuccessfully()
+}
+
+// HasWorkOf returns whether the work of the allocation is that of the batch job as it is
+// now (Norca).
+func (a *Allocation) HasWorkOf(job *Job) bool {
 	return job != nil && job.Type == JobTypeBatch && a.Job != nil &&
-		a.Job.Version >= job.Version && a.Job.CreateIndex >= job.CreateIndex &&
-		a.ClientStatus == AllocClientStatusComplete && a.RanSuccessfully()
+		a.Job.Version >= job.Version && a.Job.CreateIndex >= job.CreateIndex
+}
+
+// MayHaveStarted returns whether a task of the allocation was started, or may have been
+// (Norca): before the client reports the end nobody knows, and of a lost one never.
+func (a *Allocation) MayHaveStarted() bool {
+	if a.ClientStatus != AllocClientStatusComplete && a.ClientStatus != AllocClientStatusFailed {
+		return true
+	}
+	for _, state := range a.TaskStates {
+		if state != nil && (!state.StartedAt.IsZero() ||
+			slices.ContainsFunc(state.Events, func(event *TaskEvent) bool { return event.Type == TaskStarted })) {
+			return true
+		}
+	}
+	return false
+}
+
+// holdsInterrupted returns whether interrupted work of the allocation is not done again in
+// the job (Norca). In a stopped job nothing is done anyway.
+func (a *Allocation) holdsInterrupted(job *Job) bool {
+	if job.Stopped() || !a.HasWorkOf(job) {
+		return false
+	}
+	group := job.LookupTaskGroup(a.TaskGroup)
+	return group != nil && group.ReschedulePolicy.HoldsInterrupted()
+}
+
+// Interrupted returns whether the allocation was, or may have been, started and stopped
+// before its end, and the batch job does not do such work again (Norca). An operator can ask
+// for it.
+func (a *Allocation) Interrupted(job *Job) bool {
+	return a.holdsInterrupted(job) && (a.ServerTerminalStatus() || a.StoppedByClient()) &&
+		!a.DesiredTransition.ShouldForceReschedule() && a.MayHaveStarted() && !a.DidWork(job)
+}
+
+// StoppedUnstarted returns whether the servers stopped the allocation, nothing was placed
+// for it since interrupted work is not done again, and its client told that it had not
+// started it (Norca). Its work is still to be done.
+func (a *Allocation) StoppedUnstarted(job *Job) bool {
+	return a.holdsInterrupted(job) && a.ServerTerminalStatus() && a.NextAllocation == "" && !a.MayHaveStarted()
 }
 
 // EndNeedsEval returns whether the job needs an evaluation because update, which the client
 // sends for this allocation, tells that it ended (Norca). The end of a run needs none by
 // itself. But the servers may have placed another allocation for a batch allocation that they
-// had stopped or taken for lost, and that did its work. And what the client stopped before
-// its end, without the servers, is to run again.
+// had stopped or taken for lost, and that did its work. What the client stopped before
+// its end, without the servers, is to run again. And so is work for which nothing was placed
+// because it might have been interrupted, when it was never started.
 func (a *Allocation) EndNeedsEval(update *Allocation, job *Job) bool {
 	ended := *a
 	ended.ClientStatus, ended.TaskStates = update.ClientStatus, update.TaskStates
@@ -11856,7 +11946,8 @@ func (a *Allocation) EndNeedsEval(update *Allocation, job *Job) bool {
 	if ended.StoppedByClient() {
 		return !a.StoppedByClient()
 	}
-	return a.ServerTerminalStatus() && !a.DidWork(job) && ended.DidWork(job)
+	return a.ServerTerminalStatus() && !a.DidWork(job) && ended.DidWork(job) ||
+		a.Interrupted(job) && ended.StoppedUnstarted(job)
 }
 
 // StoppedByClient returns whether the client stopped the allocation before its work was done,
@@ -11878,36 +11969,83 @@ func (a *Allocation) StoppedByClient() bool {
 	return false
 }
 
+// SettledWork is the work of a group of a batch job for which nothing is to be placed
+// (Norca). The allocations are by ID.
+type SettledWork struct {
+	// Done has one allocation for each name whose work is done.
+	Done map[string]*Allocation
+
+	// Interrupted has one allocation for each name whose work was interrupted and is not
+	// done again (ReschedulePolicy.Interrupted).
+	Interrupted map[string]*Allocation
+
+	// Double has the others with these names: they have no place, and are not needed.
+	Double map[string]*Allocation
+}
+
 // SettleBatch sorts out the work that is done in a group of the batch job (Norca). allocs
 // holds the allocations of the group. The work of a name is done when an allocation with the
 // name did it, whatever happened to that allocation before the servers knew: also when it
 // was stopped, preempted, lost or replaced. Each index is a piece of work of its own.
 //
-// done has one allocation for each such name, the oldest that did the work, which has the
-// place of the name for good. double has the others with these names: they have no place,
-// and are not needed. No allocation with another name is in either.
-func SettleBatch(job *Job, allocs map[string]*Allocation) (done, double map[string]*Allocation) {
-	done, double = make(map[string]*Allocation), make(map[string]*Allocation)
+// The oldest allocation that did the work has the place of the name for good. Of a name
+// whose work is not done the newest allocation tells whether it was interrupted; one that
+// still runs goes on, and so does one whose client is away: it is in none of the sets.
+func SettleBatch(job *Job, allocs map[string]*Allocation) SettledWork {
+	work := SettledWork{Done: make(map[string]*Allocation), Interrupted: make(map[string]*Allocation),
+		Double: make(map[string]*Allocation)}
 	names := make(map[string]*Allocation)
+	holds := false
 	for _, a := range allocs {
-		if !a.DidWork(job) {
-			continue
+		holds = holds || a.holdsInterrupted(job)
+		if a.DidWork(job) {
+			if best := names[a.Name]; best == nil || a.createdBefore(best) {
+				names[a.Name] = a
+			}
 		}
-		if best := names[a.Name]; best == nil || a.CreateIndex < best.CreateIndex ||
-			a.CreateIndex == best.CreateIndex && a.ID < best.ID {
-			names[a.Name] = a
+	}
+	if holds {
+		for name, a := range interruptedNames(job, allocs) {
+			if names[name] == nil {
+				names[name] = a
+			}
 		}
 	}
 	for id, a := range allocs {
 		switch best := names[a.Name]; {
 		case best == nil:
-		case best.ID == a.ID:
-			done[id] = a
+		case a.ClientStatus == AllocClientStatusUnknown && !best.DidWork(job):
+		case best.ID != a.ID:
+			work.Double[id] = a
+		case a.DidWork(job):
+			work.Done[id] = a
 		default:
-			double[id] = a
+			work.Interrupted[id] = a
 		}
 	}
-	return done, double
+	return work
+}
+
+// interruptedNames returns the newest allocation of each name of which none runs, when that
+// one was interrupted. One whose client is away had a replacement then.
+func interruptedNames(job *Job, allocs map[string]*Allocation) map[string]*Allocation {
+	newest, runs := make(map[string]*Allocation), make(map[string]bool)
+	for _, a := range allocs {
+		if !a.HasWorkOf(job) {
+			continue
+		}
+		runs[a.Name] = runs[a.Name] || !a.TerminalStatus() && a.ClientStatus != AllocClientStatusUnknown
+		if best := newest[a.Name]; best == nil || best.createdBefore(a) {
+			newest[a.Name] = a
+		}
+	}
+	maps.DeleteFunc(newest, func(name string, a *Allocation) bool { return runs[name] || !a.Interrupted(job) })
+	return newest
+}
+
+// createdBefore orders the allocations by age.
+func (a *Allocation) createdBefore(b *Allocation) bool {
+	return a.CreateIndex < b.CreateIndex || a.CreateIndex == b.CreateIndex && a.ID < b.ID
 }
 
 // ShouldMigrate returns if the allocation needs data migration
@@ -13580,12 +13718,16 @@ type DesiredUpdates struct {
 	DestructiveUpdate uint64
 	Canary            uint64
 	Preemptions       uint64
+
+	// Interrupted are the names of a batch job whose work was interrupted and is not done
+	// again (Norca).
+	Interrupted uint64
 }
 
 func (d *DesiredUpdates) GoString() string {
 	return fmt.Sprintf(
-		"(place %d) (inplace %d) (destructive %d) (stop %d) (migrate %d) (ignore %d) (canary %d) (preempt %d)",
-		d.Place, d.InPlaceUpdate, d.DestructiveUpdate, d.Stop, d.Migrate, d.Ignore, d.Canary, d.Preemptions)
+		"(place %d) (inplace %d) (destructive %d) (stop %d) (migrate %d) (ignore %d) (canary %d) (preempt %d) (interrupted %d)",
+		d.Place, d.InPlaceUpdate, d.DestructiveUpdate, d.Stop, d.Migrate, d.Ignore, d.Canary, d.Preemptions, d.Interrupted)
 }
 
 // msgpackHandle is a shared handle for encoding/decoding of structs
