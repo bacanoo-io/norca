@@ -30,7 +30,7 @@ func TestTasksUpdated_UpstreamVariables(t *testing.T) {
 	after.Job.TaskGroups[0].Services[0].Connect.SidecarService.Proxy.Upstreams[0].LocalBindPort = 9090
 	must.Eq(t, "127.0.0.1:8080", env(alloc))
 	must.Eq(t, "127.0.0.1:9090", env(after))
-	must.True(t, tasksUpdated(alloc.Job, after.Job, tg.Name).modified, must.Sprint("the task keeps the old address, the proxy listens on the new one"))
+	must.True(t, structs.TasksUpdated(alloc.Job, after.Job, tg.Name).Modified, must.Sprint("the task keeps the old address, the proxy listens on the new one"))
 
 	// Other values of an upstream are only for the proxy, and so is the order
 	proxy := after.Job.TaskGroups[0].Services[0].Connect.SidecarService.Proxy
@@ -39,10 +39,10 @@ func TestTasksUpdated_UpstreamVariables(t *testing.T) {
 	upstreams := other.TaskGroups[0].Services[0].Connect.SidecarService.Proxy.Upstreams
 	upstreams[0], upstreams[1] = upstreams[1], upstreams[0]
 	upstreams[0].Datacenter = "dc2"
-	must.False(t, tasksUpdated(after.Job, other, tg.Name).modified)
+	must.False(t, structs.TasksUpdated(after.Job, other, tg.Name).Modified)
 
 	// One more upstream is one more variable
-	must.True(t, tasksUpdated(alloc.Job, after.Job, tg.Name).modified)
+	must.True(t, structs.TasksUpdated(alloc.Job, after.Job, tg.Name).Modified)
 }
 
 // Two device blocks of the same name: a change of the first one is seen too.
@@ -53,11 +53,11 @@ func TestTasksUpdated_TwoDevicesOfAName(t *testing.T) {
 	after := before.Copy()
 	after.TaskGroups[0].Tasks[0].Resources.Devices[0].Count = 2
 	must.NoError(t, after.TaskGroups[0].Tasks[0].Resources.Validate())
-	must.True(t, tasksUpdated(after, before, "web").modified) // as the scheduler asks
+	must.True(t, structs.TasksUpdated(after, before, "web").Modified) // as the scheduler asks
 
 	// The order of the blocks does not count
 	other := after.Copy()
 	devices := other.TaskGroups[0].Tasks[0].Resources.Devices
 	devices[0], devices[1] = devices[1], devices[0]
-	must.False(t, tasksUpdated(other, after, "web").modified)
+	must.False(t, structs.TasksUpdated(other, after, "web").Modified)
 }

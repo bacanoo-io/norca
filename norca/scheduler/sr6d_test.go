@@ -123,7 +123,7 @@ func TestTasksUpdated_Upstreams(t *testing.T) {
 		"ports change places":   {job(up("a", 1), up("b", 2)), job(up("a", 2), up("b", 1)), true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			must.Eq(t, tc.restarts, tasksUpdated(tc.a, tc.b, tc.a.TaskGroups[0].Name).modified)
+			must.Eq(t, tc.restarts, structs.TasksUpdated(tc.a, tc.b, tc.a.TaskGroups[0].Name).Modified)
 		})
 	}
 }

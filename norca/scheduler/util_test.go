@@ -25,7 +25,7 @@ func BenchmarkTasksUpdated(b *testing.B) {
 	jobA := mock.BigBenchmarkJob()
 	jobB := jobA.Copy()
 	for n := 0; n < b.N; n++ {
-		if c := tasksUpdated(jobA, jobB, jobA.TaskGroups[0].Name); c.modified {
+		if c := structs.TasksUpdated(jobA, jobB, jobA.TaskGroups[0].Name); c.Modified {
 			b.Errorf("tasks should be the same")
 		}
 	}
@@ -247,7 +247,7 @@ func TestTaskUpdatedAffinity(t *testing.T) {
 	j1 := mock.Job()
 	j2 := mock.Job()
 	name := j1.TaskGroups[0].Name
-	must.False(t, tasksUpdated(j1, j2, name).modified)
+	must.False(t, structs.TasksUpdated(j1, j2, name).Modified)
 
 	// TaskGroup Affinity
 	j2.TaskGroups[0].Affinities = []*structs.Affinity{
@@ -258,8 +258,8 @@ func TestTaskUpdatedAffinity(t *testing.T) {
 			Weight:  100,
 		},
 	}
-	must.True(t, placementPreferencesUpdated(j1, j2, name).modified)
-	must.False(t, tasksUpdated(j1, j2, name).modified)
+	must.True(t, placementPreferencesUpdated(j1, j2, name).Modified)
+	must.False(t, structs.TasksUpdated(j1, j2, name).Modified)
 
 	// TaskGroup Task Affinity
 	j3 := mock.Job()
@@ -271,7 +271,7 @@ func TestTaskUpdatedAffinity(t *testing.T) {
 			Weight:  100,
 		},
 	}
-	must.True(t, placementPreferencesUpdated(j1, j3, name).modified)
+	must.True(t, placementPreferencesUpdated(j1, j3, name).Modified)
 
 	j4 := mock.Job()
 	j4.TaskGroups[0].Tasks[0].Affinities = []*structs.Affinity{
@@ -282,7 +282,7 @@ func TestTaskUpdatedAffinity(t *testing.T) {
 			Weight:  100,
 		},
 	}
-	must.True(t, placementPreferencesUpdated(j1, j4, name).modified)
+	must.True(t, placementPreferencesUpdated(j1, j4, name).Modified)
 
 	// check different level of same affinity
 	j5 := mock.Job()
@@ -305,7 +305,7 @@ func TestTaskUpdatedAffinity(t *testing.T) {
 			Weight:  100,
 		},
 	}
-	must.False(t, placementPreferencesUpdated(j5, j6, name).modified)
+	must.False(t, placementPreferencesUpdated(j5, j6, name).Modified)
 }
 
 func TestTaskUpdatedSpread(t *testing.T) {
@@ -315,7 +315,7 @@ func TestTaskUpdatedSpread(t *testing.T) {
 	j2 := mock.Job()
 	name := j1.TaskGroups[0].Name
 
-	must.False(t, tasksUpdated(j1, j2, name).modified)
+	must.False(t, structs.TasksUpdated(j1, j2, name).Modified)
 
 	// TaskGroup Spread
 	j2.TaskGroups[0].Spreads = []*structs.Spread{
@@ -334,8 +334,8 @@ func TestTaskUpdatedSpread(t *testing.T) {
 			},
 		},
 	}
-	must.True(t, placementPreferencesUpdated(j1, j2, name).modified)
-	must.False(t, tasksUpdated(j1, j2, name).modified)
+	must.True(t, placementPreferencesUpdated(j1, j2, name).Modified)
+	must.False(t, structs.TasksUpdated(j1, j2, name).Modified)
 
 	// check different level of same constraint
 	j5 := mock.Job()
@@ -374,7 +374,7 @@ func TestTaskUpdatedSpread(t *testing.T) {
 		},
 	}
 
-	must.False(t, placementPreferencesUpdated(j5, j6, name).modified)
+	must.False(t, placementPreferencesUpdated(j5, j6, name).Modified)
 }
 
 func TestTasksUpdated(t *testing.T) {
@@ -383,23 +383,23 @@ func TestTasksUpdated(t *testing.T) {
 	j1 := mock.Job()
 	j2 := mock.Job()
 	name := j1.TaskGroups[0].Name
-	must.False(t, tasksUpdated(j1, j2, name).modified)
+	must.False(t, structs.TasksUpdated(j1, j2, name).Modified)
 
 	j2.TaskGroups[0].Tasks[0].Config["command"] = "/bin/other"
-	must.True(t, tasksUpdated(j1, j2, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j2, name).Modified)
 
 	j3 := mock.Job()
 	j3.TaskGroups[0].Tasks[0].Name = "foo"
-	must.True(t, tasksUpdated(j1, j3, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j3, name).Modified)
 
 	j4 := mock.Job()
 	j4.TaskGroups[0].Tasks[0].Driver = "foo"
-	must.True(t, tasksUpdated(j1, j4, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j4, name).Modified)
 
 	j5 := mock.Job()
 	j5.TaskGroups[0].Tasks = append(j5.TaskGroups[0].Tasks,
 		j5.TaskGroups[0].Tasks[0])
-	must.True(t, tasksUpdated(j1, j5, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j5, name).Modified)
 
 	j6 := mock.Job()
 	j6.TaskGroups[0].Networks[0].DynamicPorts = []structs.Port{
@@ -407,15 +407,15 @@ func TestTasksUpdated(t *testing.T) {
 		{Label: "https", Value: 0},
 		{Label: "admin", Value: 0},
 	}
-	must.True(t, tasksUpdated(j1, j6, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j6, name).Modified)
 
 	j7 := mock.Job()
 	j7.TaskGroups[0].Tasks[0].Env["NEW_ENV"] = "NEW_VALUE"
-	must.True(t, tasksUpdated(j1, j7, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j7, name).Modified)
 
 	j8 := mock.Job()
 	j8.TaskGroups[0].Tasks[0].User = "foo"
-	must.True(t, tasksUpdated(j1, j8, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j8, name).Modified)
 
 	j9 := mock.Job()
 	j9.TaskGroups[0].Tasks[0].Artifacts = []*structs.TaskArtifact{
@@ -423,15 +423,15 @@ func TestTasksUpdated(t *testing.T) {
 			GetterSource: "http://foo.com/bar",
 		},
 	}
-	must.True(t, tasksUpdated(j1, j9, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j9, name).Modified)
 
 	j10 := mock.Job()
 	j10.TaskGroups[0].Tasks[0].Meta["baz"] = "boom"
-	must.True(t, tasksUpdated(j1, j10, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j10, name).Modified)
 
 	j11 := mock.Job()
 	j11.TaskGroups[0].Tasks[0].Resources.CPU = 1337
-	must.True(t, tasksUpdated(j1, j11, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j11, name).Modified)
 
 	j11d1 := mock.Job()
 	j11d1.TaskGroups[0].Tasks[0].Resources.Devices = structs.ResourceDevices{
@@ -447,38 +447,38 @@ func TestTasksUpdated(t *testing.T) {
 			Count: 2,
 		},
 	}
-	must.True(t, tasksUpdated(j11d1, j11d2, name).modified)
+	must.True(t, structs.TasksUpdated(j11d1, j11d2, name).Modified)
 
 	j13 := mock.Job()
 	j13.TaskGroups[0].Networks[0].DynamicPorts[0].Label = "foobar"
-	must.True(t, tasksUpdated(j1, j13, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j13, name).Modified)
 
 	j14 := mock.Job()
 	j14.TaskGroups[0].Networks[0].ReservedPorts = []structs.Port{{Label: "foo", Value: 1312}}
-	must.True(t, tasksUpdated(j1, j14, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j14, name).Modified)
 
 	j15 := mock.Job()
 	j15.TaskGroups[0].Tasks[0].Vault = &structs.Vault{Policies: []string{"foo"}}
-	must.True(t, tasksUpdated(j1, j15, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j15, name).Modified)
 
 	j16 := mock.Job()
 	j16.TaskGroups[0].EphemeralDisk.SizeMB++
-	must.True(t, tasksUpdated(j1, j16, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j16, name).Modified)
 
 	// Change group meta
 	j17 := mock.Job()
 	j17.TaskGroups[0].Meta["j17_test"] = "roll_baby_roll"
-	must.True(t, tasksUpdated(j1, j17, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j17, name).Modified)
 
 	// Change job meta
 	j18 := mock.Job()
 	j18.Meta["j18_test"] = "roll_baby_roll"
-	must.True(t, tasksUpdated(j1, j18, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j18, name).Modified)
 
 	// Change network mode
 	j19 := mock.Job()
 	j19.TaskGroups[0].Networks[0].Mode = "bridge"
-	must.True(t, tasksUpdated(j1, j19, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j19, name).Modified)
 
 	// Change cores resource
 	j20 := mock.Job()
@@ -487,7 +487,7 @@ func TestTasksUpdated(t *testing.T) {
 	j21 := mock.Job()
 	j21.TaskGroups[0].Tasks[0].Resources.CPU = 0
 	j21.TaskGroups[0].Tasks[0].Resources.Cores = 4
-	must.True(t, tasksUpdated(j20, j21, name).modified)
+	must.True(t, structs.TasksUpdated(j20, j21, name).Modified)
 
 	// Compare identical Template wait configs
 	j22 := mock.Job()
@@ -508,10 +508,10 @@ func TestTasksUpdated(t *testing.T) {
 			},
 		},
 	}
-	must.False(t, tasksUpdated(j22, j23, name).modified)
+	must.False(t, structs.TasksUpdated(j22, j23, name).Modified)
 	// Compare changed Template wait configs
 	j23.TaskGroups[0].Tasks[0].Templates[0].Wait.Max = pointer.Of(10 * time.Second)
-	must.True(t, tasksUpdated(j22, j23, name).modified)
+	must.True(t, structs.TasksUpdated(j22, j23, name).Modified)
 
 	// Add a volume
 	j24 := mock.Job()
@@ -522,12 +522,12 @@ func TestTasksUpdated(t *testing.T) {
 			Type:   "csi",
 			Source: "test-volume[0]",
 		}}
-	must.True(t, tasksUpdated(j24, j25, name).modified)
+	must.True(t, structs.TasksUpdated(j24, j25, name).Modified)
 
 	// Alter a volume
 	j26 := j25.Copy()
 	j26.TaskGroups[0].Volumes["myvolume"].ReadOnly = true
-	must.True(t, tasksUpdated(j25, j26, name).modified)
+	must.True(t, structs.TasksUpdated(j25, j26, name).Modified)
 
 	// Alter a CSI plugin
 	j27 := mock.Job()
@@ -537,7 +537,7 @@ func TestTasksUpdated(t *testing.T) {
 	}
 	j28 := j27.Copy()
 	j28.TaskGroups[0].Tasks[0].CSIPluginConfig.Type = "monolith"
-	must.True(t, tasksUpdated(j27, j28, name).modified)
+	must.True(t, structs.TasksUpdated(j27, j28, name).Modified)
 
 	// Compare identical Template ErrMissingKey
 	j29 := mock.Job()
@@ -552,158 +552,11 @@ func TestTasksUpdated(t *testing.T) {
 			ErrMissingKey: false,
 		},
 	}
-	must.False(t, tasksUpdated(j29, j30, name).modified)
+	must.False(t, structs.TasksUpdated(j29, j30, name).Modified)
 
 	// Compare changed Template ErrMissingKey
 	j30.TaskGroups[0].Tasks[0].Templates[0].ErrMissingKey = true
-	must.True(t, tasksUpdated(j29, j30, name).modified)
-}
-
-func TestTasksUpdated_connectServiceUpdated(t *testing.T) {
-	ci.Parallel(t)
-
-	servicesA := []*structs.Service{{
-		Name:      "service1",
-		PortLabel: "1111",
-		Connect: &structs.ConsulConnect{
-			SidecarService: &structs.ConsulSidecarService{
-				Tags: []string{"a"},
-			},
-		},
-	}}
-
-	t.Run("service not updated", func(t *testing.T) {
-		servicesB := []*structs.Service{{
-			Name: "service0",
-		}, {
-			Name:      "service1",
-			PortLabel: "1111",
-			Connect: &structs.ConsulConnect{
-				SidecarService: &structs.ConsulSidecarService{
-					Tags: []string{"a"},
-				},
-			},
-		}, {
-			Name: "service2",
-		}}
-		updated := connectServiceUpdated(servicesA, servicesB).modified
-		must.False(t, updated)
-	})
-
-	t.Run("service connect tags updated", func(t *testing.T) {
-		servicesB := []*structs.Service{{
-			Name: "service0",
-		}, {
-			Name:      "service1",
-			PortLabel: "1111",
-			Connect: &structs.ConsulConnect{
-				SidecarService: &structs.ConsulSidecarService{
-					Tags: []string{"b"}, // in-place update
-				},
-			},
-		}}
-		updated := connectServiceUpdated(servicesA, servicesB).modified
-		must.False(t, updated)
-	})
-
-	t.Run("service connect port updated", func(t *testing.T) {
-		servicesB := []*structs.Service{{
-			Name: "service0",
-		}, {
-			Name:      "service1",
-			PortLabel: "1111",
-			Connect: &structs.ConsulConnect{
-				SidecarService: &structs.ConsulSidecarService{
-					Tags: []string{"a"},
-					Port: "2222", // destructive update
-				},
-			},
-		}}
-		updated := connectServiceUpdated(servicesA, servicesB).modified
-		must.True(t, updated)
-	})
-
-	t.Run("service port label updated", func(t *testing.T) {
-		servicesB := []*structs.Service{{
-			Name: "service0",
-		}, {
-			Name:      "service1",
-			PortLabel: "1112", // destructive update
-			Connect: &structs.ConsulConnect{
-				SidecarService: &structs.ConsulSidecarService{
-					Tags: []string{"1"},
-				},
-			},
-		}}
-		updated := connectServiceUpdated(servicesA, servicesB).modified
-		must.True(t, updated)
-	})
-}
-
-func TestNetworkUpdated(t *testing.T) {
-	ci.Parallel(t)
-
-	cases := []struct {
-		name    string
-		a       []*structs.NetworkResource
-		b       []*structs.NetworkResource
-		updated bool
-	}{
-		{
-			name: "mode updated",
-			a: []*structs.NetworkResource{
-				{Mode: "host"},
-			},
-			b: []*structs.NetworkResource{
-				{Mode: "bridge"},
-			},
-			updated: true,
-		},
-		{
-			name: "host_network updated",
-			a: []*structs.NetworkResource{
-				{DynamicPorts: []structs.Port{
-					{Label: "http", To: 8080},
-				}},
-			},
-			b: []*structs.NetworkResource{
-				{DynamicPorts: []structs.Port{
-					{Label: "http", To: 8080, HostNetwork: "public"},
-				}},
-			},
-			updated: true,
-		},
-		{
-			name: "port.To updated",
-			a: []*structs.NetworkResource{
-				{DynamicPorts: []structs.Port{
-					{Label: "http", To: 8080},
-				}},
-			},
-			b: []*structs.NetworkResource{
-				{DynamicPorts: []structs.Port{
-					{Label: "http", To: 8088},
-				}},
-			},
-			updated: true,
-		},
-		{
-			name: "hostname updated",
-			a: []*structs.NetworkResource{
-				{Hostname: "foo"},
-			},
-			b: []*structs.NetworkResource{
-				{Hostname: "bar"},
-			},
-			updated: true,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			must.Eq(t, tc.updated, networkUpdated(tc.a, tc.b).modified)
-		})
-	}
+	must.True(t, structs.TasksUpdated(j29, j30, name).Modified)
 }
 
 func TestSetStatus(t *testing.T) {
@@ -1105,84 +958,6 @@ func TestInplaceUpdate_NodePools(t *testing.T) {
 	must.Eq(t, alloc2.ID, destructive[0].Alloc.ID)
 }
 
-func TestUtil_connectUpdated(t *testing.T) {
-	ci.Parallel(t)
-
-	t.Run("both nil", func(t *testing.T) {
-		must.False(t, connectUpdated(nil, nil).modified)
-	})
-
-	t.Run("one nil", func(t *testing.T) {
-		must.True(t, connectUpdated(nil, new(structs.ConsulConnect)).modified)
-	})
-
-	t.Run("native differ", func(t *testing.T) {
-		a := &structs.ConsulConnect{Native: true}
-		b := &structs.ConsulConnect{Native: false}
-		must.True(t, connectUpdated(a, b).modified)
-	})
-
-	t.Run("gateway differ", func(t *testing.T) {
-		a := &structs.ConsulConnect{Gateway: &structs.ConsulGateway{
-			Ingress: new(structs.ConsulIngressConfigEntry),
-		}}
-		b := &structs.ConsulConnect{Gateway: &structs.ConsulGateway{
-			Terminating: new(structs.ConsulTerminatingConfigEntry),
-		}}
-		must.True(t, connectUpdated(a, b).modified)
-	})
-
-	t.Run("sidecar task differ", func(t *testing.T) {
-		a := &structs.ConsulConnect{SidecarTask: &structs.SidecarTask{
-			Driver: "exec",
-		}}
-		b := &structs.ConsulConnect{SidecarTask: &structs.SidecarTask{
-			Driver: "docker",
-		}}
-		must.True(t, connectUpdated(a, b).modified)
-	})
-
-	t.Run("sidecar service differ", func(t *testing.T) {
-		a := &structs.ConsulConnect{SidecarService: &structs.ConsulSidecarService{
-			Port: "1111",
-		}}
-		b := &structs.ConsulConnect{SidecarService: &structs.ConsulSidecarService{
-			Port: "2222",
-		}}
-		must.True(t, connectUpdated(a, b).modified)
-	})
-
-	t.Run("same", func(t *testing.T) {
-		a := new(structs.ConsulConnect)
-		b := new(structs.ConsulConnect)
-		must.False(t, connectUpdated(a, b).modified)
-	})
-}
-
-func TestUtil_connectSidecarServiceUpdated(t *testing.T) {
-	ci.Parallel(t)
-
-	t.Run("both nil", func(t *testing.T) {
-		require.False(t, connectSidecarServiceUpdated(nil, nil).modified)
-	})
-
-	t.Run("one nil", func(t *testing.T) {
-		require.True(t, connectSidecarServiceUpdated(nil, new(structs.ConsulSidecarService)).modified)
-	})
-
-	t.Run("ports differ", func(t *testing.T) {
-		a := &structs.ConsulSidecarService{Port: "1111"}
-		b := &structs.ConsulSidecarService{Port: "2222"}
-		require.True(t, connectSidecarServiceUpdated(a, b).modified)
-	})
-
-	t.Run("same", func(t *testing.T) {
-		a := &structs.ConsulSidecarService{Port: "1111"}
-		b := &structs.ConsulSidecarService{Port: "1111"}
-		require.False(t, connectSidecarServiceUpdated(a, b).modified)
-	})
-}
-
 func TestTasksUpdated_Identity(t *testing.T) {
 	ci.Parallel(t)
 
@@ -1192,12 +967,12 @@ func TestTasksUpdated_Identity(t *testing.T) {
 
 	j2 := j1.Copy()
 
-	must.False(t, tasksUpdated(j1, j2, name).modified)
+	must.False(t, structs.TasksUpdated(j1, j2, name).Modified)
 
 	// Set identity on j1 and assert update
 	j1.TaskGroups[0].Tasks[0].Identity = &structs.WorkloadIdentity{}
 
-	must.True(t, tasksUpdated(j1, j2, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j2, name).Modified)
 }
 
 func TestTaskGroupConstraints(t *testing.T) {
@@ -1436,12 +1211,12 @@ func TestTaskGroupUpdated_Restart(t *testing.T) {
 	j2 := j1.Copy()
 	j3 := j1.Copy()
 
-	must.False(t, tasksUpdated(j1, j2, name).modified)
+	must.False(t, structs.TasksUpdated(j1, j2, name).Modified)
 	j2.TaskGroups[0].RestartPolicy.RenderTemplates = true
-	must.True(t, tasksUpdated(j1, j2, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j2, name).Modified)
 
 	j3.TaskGroups[0].Tasks[0].RestartPolicy.RenderTemplates = true
-	must.True(t, tasksUpdated(j1, j3, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j3, name).Modified)
 }
 
 func TestTasksUpdated_serviceLookups(t *testing.T) {
@@ -1461,14 +1236,14 @@ func TestTasksUpdated_serviceLookups(t *testing.T) {
 	name := mock.Job().TaskGroups[0].Name
 
 	base := jobWith(lookup())
-	must.False(t, tasksUpdated(base, jobWith(lookup()), name).modified)
+	must.False(t, structs.TasksUpdated(base, jobWith(lookup()), name).Modified)
 
 	changed := lookup()
 	changed.Min = 3
-	must.True(t, tasksUpdated(base, jobWith(changed), name).modified)
+	must.True(t, structs.TasksUpdated(base, jobWith(changed), name).Modified)
 
 	extra := lookup()
 	extra.Label = "cache"
-	must.True(t, tasksUpdated(base, jobWith(lookup(), extra), name).modified)
-	must.True(t, tasksUpdated(jobWith(), base, name).modified)
+	must.True(t, structs.TasksUpdated(base, jobWith(lookup(), extra), name).Modified)
+	must.True(t, structs.TasksUpdated(jobWith(), base, name).Modified)
 }

@@ -768,7 +768,7 @@ func (s *systemRun) state(nodeID, group string, index int, live []*structs.Alloc
 		return "missing"
 	case !last.TerminalStatus() && last.ClientStatus == structs.AllocClientStatusUnknown:
 		return "" // its client is away
-	case last.Job.JobModifyIndex != s.job.JobModifyIndex && tasksUpdated(s.job, last.Job, group).modified:
+	case last.Job.JobModifyIndex != s.job.JobModifyIndex && structs.TasksUpdated(s.job, last.Job, group).Modified:
 		return "outdated"
 	}
 	return ""

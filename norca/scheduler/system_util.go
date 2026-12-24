@@ -80,7 +80,7 @@ func diffSystemAllocsForNode(
 	// a new version runs also where the older one was stopped, unless it can take over
 	// what the older one did (inplaceUpdate).
 	replaceStopped := func(alloc *structs.Allocation) bool {
-		return takesWork && (job.Type == structs.JobTypeSystem || tasksUpdated(job, alloc.Job, alloc.TaskGroup).modified)
+		return takesWork && (job.Type == structs.JobTypeSystem || structs.TasksUpdated(job, alloc.Job, alloc.TaskGroup).Modified)
 	}
 
 	// Scan the existing updates

@@ -69,7 +69,7 @@ func gateDryRunUpdateFn(existing *structs.Allocation, newJob *structs.Job,
 	if existing.Job.JobModifyIndex == newJob.JobModifyIndex {
 		return true, false, nil
 	}
-	if c := tasksUpdated(newJob, existing.Job, newTG.Name); c.modified {
+	if c := structs.TasksUpdated(newJob, existing.Job, newTG.Name); c.Modified {
 		return false, true, nil
 	}
 	if existing.TerminalStatus() {

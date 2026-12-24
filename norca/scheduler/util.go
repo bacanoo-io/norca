@@ -7,11 +7,9 @@ package scheduler
 import (
 	"encoding/binary"
 	"fmt"
-	"maps"
 	"math/rand"
 	"time"
 
-	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	log "github.com/hashicorp/go-hclog"
 	memdb "github.com/hashicorp/go-memdb"
@@ -261,445 +259,22 @@ func shuffleNodes(plan *structs.Plan, index uint64, nodes []*structs.Node) {
 	}
 }
 
-// comparison records the _first_ detected difference between two groups during
-// a comparison in tasksUpdated
-//
-// This is useful to provide context when debugging the result of tasksUpdated.
-type comparison struct {
-	modified bool
-	label    string
-	before   any
-	after    any
-}
-
-func difference(label string, before, after any) comparison {
-	// push string formatting into String(), so that we never call it in the
-	// hot path unless someone adds a log line to debug with this result
-	return comparison{
-		modified: true,
-		label:    label,
-		before:   before,
-		after:    after,
-	}
-}
-
-func (c comparison) String() string {
-	return fmt.Sprintf("%s changed; before: %#v, after: %#v", c.label, c.before, c.after)
-}
-
-// same indicates no destructive difference between two task groups
-var same = comparison{modified: false}
-
-// tasksUpdated creates a comparison between task groups to see if the tasks, their
-// drivers, environment variables or config have been modified.
-func tasksUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
-	a := jobA.LookupTaskGroup(taskGroup)
-	b := jobB.LookupTaskGroup(taskGroup)
-
-	// If the number of tasks do not match, clearly there is an update
-	if lenA, lenB := len(a.Tasks), len(b.Tasks); lenA != lenB {
-		return difference("number of tasks", lenA, lenB)
-	}
-
-	// Check the size of the ephemeral disk. Sticky and migrate are for the allocation
-	// that replaces this one (Norca).
-	if sa, sb := diskSize(a), diskSize(b); sa != sb {
-		return difference("ephemeral disk size", sa, sb)
-	}
-
-	// Check that the network resources haven't changed
-	if c := networkUpdated(a.Networks, b.Networks); c.modified {
-		return c
-	}
-
-	// Affinities and spreads are not compared here: they are soft placement
-	// preferences (see placementPreferencesUpdated).
-
-	// Check consul namespace updated
-	if c := consulNamespaceUpdated(a, b); c.modified {
-		return c
-	}
-
-	// Check connect service(s) updated
-	if c := connectServiceUpdated(a.Services, b.Services); c.modified {
-		return c
-	}
-
-	// The tasks find the upstreams of the sidecars by variables that they get when they
-	// start (Norca)
-	if ua, ub := upstreamPorts(a), upstreamPorts(b); !maps.Equal(ua, ub) {
-		return difference("connect upstreams", ua, ub)
-	}
-
-	// Check native mTLS enabled or disabled: the certificate hook of the
-	// task runner is set up when the task starts (Norca)
-	if a.UsesMTLS() != b.UsesMTLS() {
-		return difference("mtls", a.UsesMTLS(), b.UsesMTLS())
-	}
-	// A change of only the upstreams of a sidecar mode service is in place:
-	// the client renders the configuration of the running Envoy task again.
-	if structs.MTLSProxiesChanged(a, b) {
-		return difference("mtls proxy", a.Services, b.Services)
-	}
-
-	// Check the secret default providers: the secret hook resolves the
-	// providers when the task starts (Norca). secret_access bindings are
-	// checked by the servers against the allocation's job and need no new
-	// allocation.
-	if pa, pb := jobA.SecretDefaultProvider(a), jobB.SecretDefaultProvider(b); pa != pb {
-		return difference("secrets default provider", pa, pb)
-	}
-
-	// Check if volumes are updated (no task driver can support
-	// altering mounts in-place)
-	if !maps.EqualFunc(a.Volumes, b.Volumes, func(a, b *structs.VolumeRequest) bool { return a.Equal(b) }) {
-		return difference("volume request", a.Volumes, b.Volumes)
-	}
-
-	// Check if restart.render_templates is updated
-	// this requires a destructive update for template hook to receive the new config
-	if c := renderTemplatesUpdated(a.RestartPolicy, b.RestartPolicy,
-		"group restart render_templates"); c.modified {
-		return c
-	}
-
-	// Check each task
-	for _, at := range a.Tasks {
-		bt := b.LookupTask(at.Name)
-		if bt == nil {
-			return difference("task deleted", at.Name, "(nil)")
-		}
-		if at.Driver != bt.Driver {
-			return difference("task driver", at.Driver, bt.Driver)
-		}
-		// The tasks of a group start in an order that is set when the allocation
-		// starts, and its resources are counted by it: tasks that never run at
-		// the same time share theirs (Norca).
-		if la, lb := lifecycleOf(at), lifecycleOf(bt); la != lb {
-			return difference("task lifecycle", la, lb)
-		}
-		if at.Leader != bt.Leader {
-			return difference("task leader", at.Leader, bt.Leader)
-		}
-		// The client chooses by it, when it starts the task, whether the task gets a
-		// token and the environment of a Consul Connect native service (Norca)
-		if at.Kind != bt.Kind {
-			return difference("task kind", at.Kind, bt.Kind)
-		}
-		if at.User != bt.User {
-			return difference("task user", at.User, bt.User)
-		}
-		if !helper.OpaqueMapsEqual(at.Config, bt.Config) {
-			return difference("task config", at.Config, bt.Config)
-		}
-		if !maps.Equal(at.Env, bt.Env) {
-			return difference("task env", at.Env, bt.Env)
-		}
-		if !slices.EqualFunc(at.Artifacts, bt.Artifacts, func(a, b *structs.TaskArtifact) bool { return a.Equal(b) }) {
-			return difference("task artifacts", at.Artifacts, bt.Artifacts)
-		}
-		if !at.Vault.Equal(bt.Vault) {
-			return difference("task vault", at.Vault, bt.Vault)
-		}
-		if !slices.EqualFunc(at.Templates, bt.Templates, func(a, b *structs.Template) bool { return a.Equal(b) }) {
-			return difference("task templates", at.Templates, bt.Templates)
-		}
-		if !slices.EqualFunc(at.ServiceLookups, bt.ServiceLookups, func(a, b *structs.ServiceLookup) bool { return a.Equal(b) }) {
-			return difference("task service lookups", at.ServiceLookups, bt.ServiceLookups)
-		}
-		if !structs.TaskSecretsEqual(at.Secrets, bt.Secrets) {
-			return difference("task secrets", at.Secrets, bt.Secrets)
-		}
-		if !at.CSIPluginConfig.Equal(bt.CSIPluginConfig) {
-			return difference("task csi config", at.CSIPluginConfig, bt.CSIPluginConfig)
-		}
-		if !slices.EqualFunc(at.VolumeMounts, bt.VolumeMounts, func(a, b *structs.VolumeMount) bool { return a.Equal(b) }) {
-			return difference("task volume mount", at.VolumeMounts, bt.VolumeMounts)
-		}
-
-		// Check the metadata
-		metaA := jobA.CombinedTaskMeta(taskGroup, at.Name)
-		metaB := jobB.CombinedTaskMeta(taskGroup, bt.Name)
-		if !maps.Equal(metaA, metaB) {
-			return difference("task meta", metaA, metaB)
-		}
-
-		// Inspect the network to see if the dynamic ports are different
-		if c := networkUpdated(at.Resources.Networks, bt.Resources.Networks); c.modified {
-			return c
-		}
-
-		if c := nonNetworkResourcesUpdated(at.Resources, bt.Resources); c.modified {
-			return c
-		}
-
-		// Inspect Identity being exposed
-		if !at.Identity.Equal(bt.Identity) {
-			return difference("task identity", at.Identity, bt.Identity)
-		}
-
-		// Most LogConfig updates are in-place but if we change Disabled we need
-		// to recreate the task to stop/start log collection and change the
-		// stdout/stderr of the task
-		if at.LogConfig.Disabled != bt.LogConfig.Disabled {
-			return difference("task log disabled", at.LogConfig.Disabled, bt.LogConfig.Disabled)
-		}
-
-		// Check if restart.render_templates is updated
-		if c := renderTemplatesUpdated(at.RestartPolicy, bt.RestartPolicy,
-			"task restart render_templates"); c.modified {
-			return c
-		}
-
-	}
-
-	// none of the fields that trigger a destructive update were modified,
-	// indicating this group can be updated in-place or ignored
-	return same
-}
-
-// diskSize returns the size in MB of the ephemeral disk of the group.
-func diskSize(tg *structs.TaskGroup) int {
-	if tg.EphemeralDisk == nil {
-		return 0
-	}
-	return tg.EphemeralDisk.SizeMB
-}
-
-// lifecycleOf returns the lifecycle of the task. An empty one is the same as none (Norca).
-func lifecycleOf(task *structs.Task) structs.TaskLifecycleConfig {
-	if task.Lifecycle == nil {
-		return structs.TaskLifecycleConfig{}
-	}
-	return *task.Lifecycle
-}
-
-func nonNetworkResourcesUpdated(a, b *structs.Resources) comparison {
-	// Inspect the non-network resources
-	switch {
-	case a.CPU != b.CPU:
-		return difference("task cpu", a.CPU, b.CPU)
-	case a.Cores != b.Cores:
-		return difference("task cores", a.Cores, b.Cores)
-	case a.MemoryMB != b.MemoryMB:
-		return difference("task memory", a.MemoryMB, b.MemoryMB)
-	case a.MemoryMaxMB != b.MemoryMaxMB:
-		return difference("task memory max", a.MemoryMaxMB, b.MemoryMaxMB)
-	case !a.Devices.Equal(&b.Devices) && !sameDevices(a.Devices, b.Devices):
-		return difference("task devices", a.Devices, b.Devices)
-	}
-	return same
-}
-
-// sameDevices compares what the tasks need of their devices. The affinities are left out:
-// they only choose among the nodes and devices of the next placement (Norca).
-func sameDevices(a, b structs.ResourceDevices) bool {
-	needs := func(devices structs.ResourceDevices) *structs.ResourceDevices {
-		out := make(structs.ResourceDevices, len(devices))
-		for i, device := range devices {
-			if device != nil {
-				need := *device
-				need.Affinities = nil
-				out[i] = &need
-			}
-		}
-		return &out
-	}
-	return needs(a).Equal(needs(b))
-}
-
-// consulNamespaceUpdated returns true if the Consul namespace in the task group
-// has been changed.
-//
-// This is treated as a destructive update unlike ordinary Consul service configuration
-// because Namespaces directly impact networking validity among Consul intentions.
-// Forcing the task through a reschedule is a sure way of breaking no-longer valid
-// network connections.
-func consulNamespaceUpdated(tgA, tgB *structs.TaskGroup) comparison {
-	// job.ConsulNamespace is pushed down to the TGs, just check those
-	if a, b := tgA.Consul.GetNamespace(), tgB.Consul.GetNamespace(); a != b {
-		return difference("consul namespace", a, b)
-	}
-	return same
-}
-
-// connectServiceUpdated returns true if any services with a connect block have
-// been changed in such a way that requires a destructive update.
-//
-// Ordinary services can be updated in-place by updating the service definition
-// in Consul. Connect service changes mostly require destroying the task.
-func connectServiceUpdated(servicesA, servicesB []*structs.Service) comparison {
-	for _, serviceA := range servicesA {
-		if serviceA.Connect != nil {
-			for _, serviceB := range servicesB {
-				if serviceA.Name == serviceB.Name {
-					if c := connectUpdated(serviceA.Connect, serviceB.Connect); c.modified {
-						return c
-					}
-					// Part of the Connect plumbing is derived from port label,
-					// if that changes we need to destroy the task.
-					if serviceA.PortLabel != serviceB.PortLabel {
-						return difference("connect service port label", serviceA.PortLabel, serviceB.PortLabel)
-					}
-					break
-				}
-			}
-		}
-	}
-	return same
-}
-
-// upstreamPorts returns the local ports of the upstreams of the group by name, as the tasks
-// have them in their environment (taskenv.Builder).
-func upstreamPorts(tg *structs.TaskGroup) map[string]int {
-	ports := make(map[string]int)
-	for _, service := range tg.Services {
-		if !service.Connect.HasSidecar() || !service.Connect.SidecarService.HasUpstreams() {
-			continue
-		}
-		for _, upstream := range service.Connect.SidecarService.Proxy.Upstreams {
-			ports[upstream.DestinationName] = upstream.LocalBindPort
-			ports[helper.CleanEnvVar(upstream.DestinationName, '_')] = upstream.LocalBindPort
-		}
-	}
-	return ports
-}
-
-// connectUpdated returns true if the connect block has been updated in a manner
-// that will require a destructive update.
-//
-// Fields that can be updated through consul-sync do not need a destructive
-// update.
-func connectUpdated(connectA, connectB *structs.ConsulConnect) comparison {
-	if connectA == nil && connectB == nil {
-		return same
-	}
-
-	if connectA == nil && connectB != nil {
-		return difference("connect added", connectA, connectB)
-	}
-
-	if connectA != nil && connectB == nil {
-		return difference("connect removed", connectA, connectB)
-	}
-
-	if connectA.Native != connectB.Native {
-		return difference("connect native", connectA.Native, connectB.Native)
-	}
-
-	if !connectA.Gateway.Equal(connectB.Gateway) {
-		return difference("connect gateway", connectA.Gateway, connectB.Gateway)
-	}
-
-	if !connectA.SidecarTask.Equal(connectB.SidecarTask) {
-		return difference("connect sidecar task", connectA.SidecarTask, connectB.SidecarTask)
-	}
-
-	// not everything in sidecar_service needs task destruction
-	if c := connectSidecarServiceUpdated(connectA.SidecarService, connectB.SidecarService); c.modified {
-		return c
-	}
-
-	return same
-}
-
-func connectSidecarServiceUpdated(ssA, ssB *structs.ConsulSidecarService) comparison {
-	if ssA == nil && ssB == nil {
-		return same
-	}
-
-	if ssA == nil && ssB != nil {
-		return difference("connect service add", ssA, ssB)
-	}
-
-	if ssA != nil && ssB == nil {
-		return difference("connect service delete", ssA, ssB)
-	}
-
-	if ssA.Port != ssB.Port {
-		return difference("connect port", ssA.Port, ssB.Port)
-	}
-
-	// sidecar_service.tags (handled in-place via registration)
-
-	// sidecar_service.proxy (handled in-place via registration + xDS, except the names
-	// and local ports of the upstreams, see upstreamPorts)
-
-	return same
-}
-
-func networkUpdated(netA, netB []*structs.NetworkResource) comparison {
-	if lenNetA, lenNetB := len(netA), len(netB); lenNetA != lenNetB {
-		return difference("network lengths", lenNetA, lenNetB)
-	}
-	for idx := range netA {
-		an := netA[idx]
-		bn := netB[idx]
-
-		if an.Mode != bn.Mode {
-			return difference("network mode", an.Mode, bn.Mode)
-		}
-
-		if an.MBits != bn.MBits {
-			return difference("network mbits", an.MBits, bn.MBits)
-		}
-
-		if an.Hostname != bn.Hostname {
-			return difference("network hostname", an.Hostname, bn.Hostname)
-		}
-
-		if !an.DNS.Equal(bn.DNS) {
-			return difference("network dns", an.DNS, bn.DNS)
-		}
-
-		aPorts, bPorts := networkPortMap(an), networkPortMap(bn)
-		if !aPorts.Equal(bPorts) {
-			return difference("network port map", aPorts, bPorts)
-		}
-	}
-	return same
-}
-
-// networkPortMap takes a network resource and returns a AllocatedPorts.
-// The value for dynamic ports is disregarded even if it is set. This
-// makes this function suitable for comparing two network resources for changes.
-func networkPortMap(n *structs.NetworkResource) structs.AllocatedPorts {
-	var m structs.AllocatedPorts
-	for _, p := range n.ReservedPorts {
-		m = append(m, structs.AllocatedPortMapping{
-			Label:  p.Label,
-			Value:  p.Value,
-			To:     p.To,
-			HostIP: p.HostNetwork,
-		})
-	}
-	for _, p := range n.DynamicPorts {
-		m = append(m, structs.AllocatedPortMapping{
-			Label:  p.Label,
-			Value:  -1,
-			To:     p.To,
-			HostIP: p.HostNetwork,
-		})
-	}
-	return m
-}
-
 // placementPreferencesUpdated compares the soft placement preferences of a
 // task group: its affinities (of the job, the group and its tasks) and its
 // spreads (of the job and the group). They only rank the nodes a new
 // allocation may go to; they never decide whether a running allocation may
 // stay where it is. So a change of them alone is not destructive, and
-// tasksUpdated leaves them out: the allocations are updated in place, and
+// structs.TasksUpdated leaves them out: the allocations are updated in place, and
 // the placements made from then on follow the new preferences. A change that
-// tasksUpdated finds next to them still replaces the allocations.
-func placementPreferencesUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
-	if c := affinitiesUpdated(jobA, jobB, taskGroup); c.modified {
+// structs.TasksUpdated finds next to them still replaces the allocations.
+func placementPreferencesUpdated(jobA, jobB *structs.Job, taskGroup string) structs.Comparison {
+	if c := affinitiesUpdated(jobA, jobB, taskGroup); c.Modified {
 		return c
 	}
 	return spreadsUpdated(jobA, jobB, taskGroup)
 }
 
-func affinitiesUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
+func affinitiesUpdated(jobA, jobB *structs.Job, taskGroup string) structs.Comparison {
 	var affinitiesA structs.Affinities
 	var affinitiesB structs.Affinities
 
@@ -729,13 +304,13 @@ func affinitiesUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
 
 	// finally check if all the affinities from both jobs match
 	if !affinitiesA.Equal(&affinitiesB) {
-		return difference("affinities", affinitiesA, affinitiesB)
+		return structs.Difference("affinities", affinitiesA, affinitiesB)
 	}
 
-	return same
+	return structs.Comparison{}
 }
 
-func spreadsUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
+func spreadsUpdated(jobA, jobB *structs.Job, taskGroup string) structs.Comparison {
 	var spreadsA []*structs.Spread
 	var spreadsB []*structs.Spread
 
@@ -754,27 +329,10 @@ func spreadsUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
 	if !slices.EqualFunc(spreadsA, spreadsB, func(a, b *structs.Spread) bool {
 		return a.Equal(b)
 	}) {
-		return difference("spreads", spreadsA, spreadsB)
+		return structs.Difference("spreads", spreadsA, spreadsB)
 	}
 
-	return same
-}
-
-// renderTemplatesUpdated returns the difference in the RestartPolicy's
-// render_templates field, if set
-func renderTemplatesUpdated(a, b *structs.RestartPolicy, msg string) comparison {
-
-	noRenderA := a == nil || !a.RenderTemplates
-	noRenderB := b == nil || !b.RenderTemplates
-
-	if noRenderA && !noRenderB {
-		return difference(msg, false, true)
-	}
-	if !noRenderA && noRenderB {
-		return difference(msg, true, false)
-	}
-
-	return same // both nil, or one nil and the other false
+	return structs.Comparison{}
 }
 
 // setStatus is used to update the status of the evaluation
@@ -826,7 +384,7 @@ func inplaceUpdate(ctx Context, eval *structs.Evaluation, job *structs.Job,
 		// Check if the task drivers or config has changed, requires
 		// a rolling upgrade since that cannot be done in-place.
 		existing := update.Alloc.Job
-		if c := tasksUpdated(job, existing, update.TaskGroup.Name); c.modified {
+		if c := structs.TasksUpdated(job, existing, update.TaskGroup.Name); c.Modified {
 			continue
 		}
 
@@ -1100,12 +658,12 @@ func genericAllocUpdateFn(ctx Context, stack Stack, evalID string) allocUpdateTy
 
 		// Check if the task drivers or config has changed, requires
 		// a destructive upgrade since that cannot be done in-place.
-		if c := tasksUpdated(newJob, existing.Job, newTG.Name); c.modified {
+		if c := structs.TasksUpdated(newJob, existing.Job, newTG.Name); c.Modified {
 			return false, true, nil
 		}
-		if c := placementPreferencesUpdated(newJob, existing.Job, newTG.Name); c.modified {
+		if c := placementPreferencesUpdated(newJob, existing.Job, newTG.Name); c.Modified {
 			ctx.Logger().Trace("placement preferences changed, the allocation is updated in place",
-				"alloc_id", existing.ID, "change", c.label)
+				"alloc_id", existing.ID, "change", c.Label)
 		}
 
 		// Terminal batch allocations are not filtered when they are completed

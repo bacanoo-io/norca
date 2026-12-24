@@ -25,16 +25,16 @@ func TestTasksUpdated_MTLSProxy(t *testing.T) {
 	name := j1.TaskGroups[0].Name
 
 	j2 := j1.Copy()
-	must.False(t, tasksUpdated(j1, j2, name).modified)
+	must.False(t, structs.TasksUpdated(j1, j2, name).Modified)
 
 	// the port label is part of the Envoy configuration of the start
 	j2.TaskGroups[0].Services[0].PortLabel = "9090"
-	must.True(t, tasksUpdated(j1, j2, name).modified)
+	must.True(t, structs.TasksUpdated(j1, j2, name).Modified)
 
 	// tags of the service are an in-place update
 	j3 := j1.Copy()
 	j3.TaskGroups[0].Services[0].Tags = []string{"v2"}
-	must.False(t, tasksUpdated(j1, j3, name).modified)
+	must.False(t, structs.TasksUpdated(j1, j3, name).Modified)
 }
 
 // TestTasksUpdated_MTLSUpstreamsInPlace checks that a change of only the
@@ -63,12 +63,12 @@ func TestTasksUpdated_MTLSUpstreamsInPlace(t *testing.T) {
 		m.Upstreams[0].LocalPort = 5433
 		m.Upstreams = append(m.Upstreams, &structs.ServiceMTLSUpstream{Name: "cache", Service: "redis", LocalPort: 6379})
 	})
-	c := tasksUpdated(base, inPlace, name)
-	must.False(t, c.modified, must.Sprint(c))
-	must.False(t, tasksUpdated(inPlace, base, name).modified)
+	c := structs.TasksUpdated(base, inPlace, name)
+	must.False(t, c.Modified, must.Sprint(c))
+	must.False(t, structs.TasksUpdated(inPlace, base, name).Modified)
 
 	mode := jobWith(func(m *structs.ServiceMTLS) { m.Mode = structs.MTLSModeApp; m.Upstreams = nil })
-	must.True(t, tasksUpdated(base, mode, name).modified)
+	must.True(t, structs.TasksUpdated(base, mode, name).Modified)
 	changeOn := jobWith(func(m *structs.ServiceMTLS) { m.ChangeOn = structs.MTLSChangeOnBundle })
-	must.True(t, tasksUpdated(base, changeOn, name).modified)
+	must.True(t, structs.TasksUpdated(base, changeOn, name).Modified)
 }

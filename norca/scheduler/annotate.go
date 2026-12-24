@@ -91,7 +91,7 @@ func groupRestarts(annotations *structs.PlanAnnotations, before, after *structs.
 	if before == nil || after == nil || before.LookupTaskGroup(group) == nil || after.LookupTaskGroup(group) == nil {
 		return false
 	}
-	return tasksUpdated(after, before, group).modified
+	return structs.TasksUpdated(after, before, group).Modified
 }
 
 // annotateTaskGroup takes a task group diff and annotates it. restarts is whether the

@@ -109,7 +109,7 @@ const restarts = "restarts"
 // inPlaceFields are the fields of a task group whose change leaves the allocation where it
 // is, with the reason: the client takes the new value over for the running task, which a
 // test of the client shows, or it has no effect on a running task. A field that is not named
-// here restarts the tasks. So a new field of the job has to be compared in tasksUpdated, or
+// here restarts the tasks. So a new field of the job has to be compared in structs.TasksUpdated, or
 // to be named here. The longest name counts; one with the reason restarts is an exception
 // from a shorter one.
 var inPlaceFields = map[string]string{
@@ -206,12 +206,12 @@ func filledJob() *structs.Job {
 	return job
 }
 
-// Every field of a task group, found by reflection, is either compared by tasksUpdated or
+// Every field of a task group, found by reflection, is either compared by structs.TasksUpdated or
 // named above with the reason why its change needs no new allocation.
 func TestTasksUpdated_EveryField(t *testing.T) {
 	ci.Parallel(t)
 	a, b := filledJob(), filledJob()
-	must.False(t, tasksUpdated(a, b, "value").modified)
+	must.False(t, structs.TasksUpdated(a, b, "value").Modified)
 
 	used := map[string]bool{}
 	eachChange(reflect.ValueOf(b.TaskGroups[0]).Elem(), "", func(path string) {
@@ -221,15 +221,15 @@ func TestTasksUpdated_EveryField(t *testing.T) {
 		if slices.Contains([]string{".Tasks[].Resources removed", ".Tasks[].LogConfig removed", ".EphemeralDisk removed"}, path) {
 			return // they always have a value after Job.Canonicalize
 		}
-		destructive := tasksUpdated(a, b, "value").modified
-		if back := tasksUpdated(b, a, "value").modified; back != destructive && path != ".Services[].Connect removed" {
+		destructive := structs.TasksUpdated(a, b, "value").Modified
+		if back := structs.TasksUpdated(b, a, "value").Modified; back != destructive && path != ".Services[].Connect removed" {
 			t.Errorf("%s: destructive %v, and %v for the change back", path, destructive, back)
 		}
 		field := longestPrefix(inPlaceFields, path)
 		used[field] = true
 		inPlace := field != "" && inPlaceFields[field] != restarts
 		if !inPlace && !destructive {
-			t.Errorf("%s: a change is not noticed. Compare it in tasksUpdated, or name it in inPlaceFields", path)
+			t.Errorf("%s: a change is not noticed. Compare it in structs.TasksUpdated, or name it in inPlaceFields", path)
 		}
 		if inPlace && destructive {
 			t.Errorf("%s: a change restarts the tasks, but it is named in inPlaceFields", path)
@@ -244,7 +244,7 @@ func TestTasksUpdated_EveryField(t *testing.T) {
 
 // job plan marks a changed task with "forces create/destroy update" or "forces in-place
 // update". It says what the scheduler does: the change of each field of a task, one at a
-// time, is annotated as tasksUpdated decides.
+// time, is annotated as structs.TasksUpdated decides.
 func TestAnnotate_AgreesWithTasksUpdated(t *testing.T) {
 	ci.Parallel(t)
 	a, b := filledJob(), filledJob()
@@ -258,7 +258,7 @@ func TestAnnotate_AgreesWithTasksUpdated(t *testing.T) {
 		diff, err := a.Diff(b, false)
 		must.NoError(t, err)
 		must.NoError(t, Annotate(diff, nil, a, b))
-		does := tasksUpdated(b, a, "value").modified
+		does := structs.TasksUpdated(b, a, "value").Modified
 		if len(diff.TaskGroups) == 0 || diff.TaskGroups[0].Type == structs.DiffTypeNone {
 			if does {
 				wrong = append(wrong, path+": restarts, but is not in the diff")
@@ -336,8 +336,8 @@ func TestTasksUpdated_StoredJob(t *testing.T) {
 			must.NoError(t, codec.NewDecoder(&buf, structs.MsgpackHandle).Decode(&read))
 			for _, tg := range job.TaskGroups {
 				for _, before := range []*structs.Job{stored, &read} {
-					if c := tasksUpdated(before, job, tg.Name); c.modified {
-						t.Errorf("%s, %s, %s: %s: %v and %v", name, form, tg.Name, c.label, c.before, c.after)
+					if c := structs.TasksUpdated(before, job, tg.Name); c.Modified {
+						t.Errorf("%s, %s, %s: %s: %v and %v", name, form, tg.Name, c.Label, c.Before, c.After)
 					}
 				}
 			}
@@ -356,7 +356,7 @@ func TestTasksUpdated_NoNeedlessRestart(t *testing.T) {
 	} {
 		a, b := filledJob(), filledJob()
 		change(b.TaskGroups[0])
-		if tasksUpdated(b, a, "value").modified {
+		if structs.TasksUpdated(b, a, "value").Modified {
 			t.Errorf("a change of %s restarts the tasks", name)
 		}
 	}
@@ -369,9 +369,9 @@ func TestTasksUpdated_ConnectNative(t *testing.T) {
 	plain, native := mock.Job(), mock.Job()
 	native.TaskGroups[0].Services = []*structs.Service{{Name: "api", TaskName: "web", Connect: &structs.ConsulConnect{Native: true}}}
 	native.TaskGroups[0].Tasks[0].Kind = structs.NewTaskKind(structs.ConnectNativePrefix, "api")
-	must.True(t, tasksUpdated(native, plain, "web").modified)
-	must.True(t, tasksUpdated(plain, native, "web").modified)
-	must.False(t, tasksUpdated(native.Copy(), native, "web").modified)
+	must.True(t, structs.TasksUpdated(native, plain, "web").Modified)
+	must.True(t, structs.TasksUpdated(plain, native, "web").Modified)
+	must.False(t, structs.TasksUpdated(native.Copy(), native, "web").Modified)
 }
 
 // The new sticky counts for the next placement, although the allocation got it in place:
