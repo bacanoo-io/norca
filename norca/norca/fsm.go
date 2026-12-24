@@ -854,7 +854,11 @@ func (n *nomadFSM) applyUpsertJob(msgType structs.MessageType, buf []byte, index
 		return err
 	}
 
-	if err := n.state.UpsertJob(msgType, index, req.Submission, req.Job); err != nil {
+	upsert := n.state.UpsertJob
+	if req.Rerun {
+		upsert = n.state.UpsertJobRerun
+	}
+	if err := upsert(msgType, index, req.Submission, req.Job); err != nil {
 		n.logger.Error("UpsertJob failed", "error", err)
 		return err
 	}

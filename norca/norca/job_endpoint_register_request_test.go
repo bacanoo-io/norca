@@ -23,6 +23,7 @@ func TestClearServerOwnedFields(t *testing.T) {
 	filled := func() *structs.JobRegisterRequest {
 		job := mock.Job()
 		job.Gated = true
+		job.WorkVersions = map[string]uint64{"web": 0}
 		job.Stable = true
 		return &structs.JobRegisterRequest{
 			Submission:     &structs.JobSubmission{Source: "job {}"},
@@ -31,6 +32,7 @@ func TestClearServerOwnedFields(t *testing.T) {
 			JobModifyIndex: 7,
 			PreserveCounts: true,
 			ResetCounts:    true,
+			Rerun:          true,
 			PolicyOverride: true,
 			ScaleGroup:     job.TaskGroups[0].Name,
 			ScalingEvent: &structs.ScalingEventRequest{
@@ -71,6 +73,18 @@ func TestClearServerOwnedFields(t *testing.T) {
 			of:            func(r *structs.JobRegisterRequest) any { return r.Job.Gated },
 			afterRegister: false,
 			afterRevert:   false,
+		},
+		{
+			field:         "Job.WorkVersions",
+			of:            func(r *structs.JobRegisterRequest) any { return r.Job.WorkVersions },
+			afterRegister: map[string]uint64(nil),
+			afterRevert:   map[string]uint64(nil),
+		},
+		{
+			field:         "Rerun",
+			of:            func(r *structs.JobRegisterRequest) any { return r.Rerun },
+			afterRegister: true,
+			afterRevert:   true,
 		},
 		{
 			field:         "Job.Stable",

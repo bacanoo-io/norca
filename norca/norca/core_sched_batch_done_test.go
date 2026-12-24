@@ -103,3 +103,44 @@ func TestCoreScheduler_EvalGC_BatchWorkDone(t *testing.T) {
 		must.Len(t, want, allocs())
 	}
 }
+
+// The work that an older version of the job has done keeps its allocations too, as long as the
+// tasks are the same. Those of a version with other tasks go.
+func TestCoreScheduler_EvalGC_BatchWorkOfOlderVersion(t *testing.T) {
+	ci.Parallel(t)
+	h := scheduler.NewHarness(t)
+	job := mock.BatchJob()
+	upsert := func(change func(*structs.Job)) {
+		next := job.Copy()
+		change(next)
+		must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, next))
+		job = next
+	}
+	upsert(func(*structs.Job) {})
+	eval := mock.Eval()
+	eval.JobID, eval.Type, eval.Status = job.ID, job.Type, structs.EvalStatusComplete
+	must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+	alloc := mock.BatchAlloc()
+	alloc.Job, alloc.JobID, alloc.EvalID = job, job.ID, eval.ID
+	alloc.ClientStatus = structs.AllocClientStatusComplete
+	alloc.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, FinishedAt: time.Now(), Events: []*structs.TaskEvent{
+		structs.NewTaskEvent(structs.TaskStarted), structs.NewTaskEvent(structs.TaskTerminated).SetExitCode(0)}}}
+	must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Allocation{alloc}))
+
+	collected := func() (bool, []string) {
+		snap, err := h.State.Snapshot()
+		must.NoError(t, err)
+		gc, ids, err := (&CoreScheduler{snap: snap, logger: testlog.HCLogger(t)}).gcEval(eval, math.MaxUint64, false)
+		must.NoError(t, err)
+		return gc, ids
+	}
+	upsert(func(j *structs.Job) { j.Priority++ })
+	gc, ids := collected()
+	must.False(t, gc)
+	must.SliceEmpty(t, ids)
+
+	upsert(func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Env = map[string]string{"new": "yes"} })
+	gc, ids = collected()
+	must.True(t, gc)
+	must.Eq(t, []string{alloc.ID}, ids)
+}

@@ -180,6 +180,7 @@ func (s *HTTPServer) jobPlan(resp http.ResponseWriter, req *http.Request,
 		PolicyOverride: args.PolicyOverride,
 		DryRunCapacity: args.DryRunCapacity || queryBool(req, "dry_run_capacity"),
 		ResetCounts:    args.ResetCounts,
+		Rerun:          args.Rerun,
 		WriteRequest:   *writeReq,
 	}
 
@@ -471,6 +472,7 @@ func (s *HTTPServer) jobUpdate(resp http.ResponseWriter, req *http.Request, jobI
 		EvalPriority:   args.EvalPriority,
 		DryRunCapacity: args.DryRunCapacity || queryBool(req, "dry_run_capacity"),
 		ResetCounts:    args.ResetCounts,
+		Rerun:          args.Rerun,
 		WriteRequest:   *writeReq,
 	}
 

@@ -494,12 +494,12 @@ type TaskGroup struct {
 
 	// Preemptible says whether a job of a higher priority may preempt the allocations of the
 	// group. nil is true.
-	Preemptible *bool `mapstructure:"preemptible" hcl:"preemptible,optional" json:",omitempty"`
-	Scaling                   *ScalingPolicy            `hcl:"scaling,block"`
-	Metrics                   *TaskGroupMetrics         `hcl:"metrics,block"`
-	Consul                    *Consul                   `hcl:"consul,block"`
-	Secrets                   *SecretsConfig            `hcl:"secrets,block" json:",omitempty"`
-	SecretAccess              []*SecretAccess           `mapstructure:"secret_access" hcl:"secret_access,block" json:",omitempty"`
+	Preemptible  *bool             `mapstructure:"preemptible" hcl:"preemptible,optional" json:",omitempty"`
+	Scaling      *ScalingPolicy    `hcl:"scaling,block"`
+	Metrics      *TaskGroupMetrics `hcl:"metrics,block"`
+	Consul       *Consul           `hcl:"consul,block"`
+	Secrets      *SecretsConfig    `hcl:"secrets,block" json:",omitempty"`
+	SecretAccess []*SecretAccess   `mapstructure:"secret_access" hcl:"secret_access,block" json:",omitempty"`
 }
 
 // NewTaskGroup creates a new TaskGroup.

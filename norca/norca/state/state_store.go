@@ -1891,7 +1891,18 @@ func (s *StateStore) Nodes(ws memdb.WatchSet) (memdb.ResultIterator, error) {
 func (s *StateStore) UpsertJob(msgType structs.MessageType, index uint64, sub *structs.JobSubmission, job *structs.Job) error {
 	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
-	if err := s.upsertJobImpl(index, sub, job, false, txn); err != nil {
+	if err := s.upsertJobImpl(index, sub, job, false, false, txn); err != nil {
+		return err
+	}
+	return txn.Commit()
+}
+
+// UpsertJobRerun is UpsertJob for a batch job whose work is all to be done again, also what
+// an older version has done (Norca).
+func (s *StateStore) UpsertJobRerun(msgType structs.MessageType, index uint64, sub *structs.JobSubmission, job *structs.Job) error {
+	txn := s.db.WriteTxnMsgT(msgType, index)
+	defer txn.Abort()
+	if err := s.upsertJobImpl(index, sub, job, false, true, txn); err != nil {
 		return err
 	}
 	return txn.Commit()
@@ -1900,11 +1911,11 @@ func (s *StateStore) UpsertJob(msgType structs.MessageType, index uint64, sub *s
 // UpsertJobTxn is used to register a job or update a job definition, like UpsertJob,
 // but in a transaction.  Useful for when making multiple modifications atomically
 func (s *StateStore) UpsertJobTxn(index uint64, sub *structs.JobSubmission, job *structs.Job, txn Txn) error {
-	return s.upsertJobImpl(index, sub, job, false, txn)
+	return s.upsertJobImpl(index, sub, job, false, false, txn)
 }
 
 // upsertJobImpl is the implementation for registering a job or updating a job definition
-func (s *StateStore) upsertJobImpl(index uint64, sub *structs.JobSubmission, job *structs.Job, keepVersion bool, txn *txn) error {
+func (s *StateStore) upsertJobImpl(index uint64, sub *structs.JobSubmission, job *structs.Job, keepVersion, rerun bool, txn *txn) error {
 	// Assert the namespace exists
 	if exists, err := s.namespaceExists(txn, job.Namespace); err != nil {
 		return err
@@ -1950,6 +1961,7 @@ func (s *StateStore) upsertJobImpl(index uint64, sub *structs.JobSubmission, job
 				}
 				job.Version = existingJob.Version + 1
 			}
+			job.SetWorkVersions(existingJob, rerun)
 		}
 
 		// Compute the job status
@@ -1972,6 +1984,7 @@ func (s *StateStore) upsertJobImpl(index uint64, sub *structs.JobSubmission, job
 		job.CreateIndex = index
 		job.ModifyIndex = index
 		job.JobModifyIndex = index
+		job.SetWorkVersions(nil, rerun)
 		if job.Finished() {
 			job.Status = "" // (Norca) A new job did not run yet, whatever the request says
 		}
@@ -4959,7 +4972,7 @@ func (s *StateStore) UpdateDeploymentStatusApplied(msgType structs.MessageType, 
 		if err != nil {
 			return false, err
 		}
-		if err := s.upsertJobImpl(index, nil, job, false, txn); err != nil {
+		if err := s.upsertJobImpl(index, nil, job, false, false, txn); err != nil {
 			return false, err
 		}
 	}
@@ -5078,7 +5091,7 @@ func (s *StateStore) clearJobGatedImpl(index uint64, d *structs.Deployment, txn 
 	}
 	copy := job.Copy()
 	copy.Gated = false
-	return s.upsertJobImpl(index, nil, copy, true, txn)
+	return s.upsertJobImpl(index, nil, copy, true, false, txn)
 }
 
 // UpdateJobStability updates the stability of the given job and version to the
@@ -5131,7 +5144,7 @@ func (s *StateStore) updateJobStabilityImpl(index uint64, namespace, jobID strin
 		}
 		return nil
 	}
-	return s.upsertJobImpl(index, nil, copy, true, txn)
+	return s.upsertJobImpl(index, nil, copy, true, false, txn)
 }
 
 // UpdateDeploymentPromotion is used to promote canaries in a deployment and
@@ -5365,7 +5378,7 @@ func (s *StateStore) UpdateDeploymentAllocHealth(msgType structs.MessageType, in
 		if err != nil {
 			return err
 		}
-		if err := s.upsertJobImpl(index, nil, job, false, txn); err != nil {
+		if err := s.upsertJobImpl(index, nil, job, false, false, txn); err != nil {
 			return err
 		}
 	}

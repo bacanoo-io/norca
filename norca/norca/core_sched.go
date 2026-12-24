@@ -373,12 +373,13 @@ func (c *CoreScheduler) gcEval(eval *structs.Evaluation, thresholdIndex uint64, 
 }
 
 // olderVersionTerminalAllocs returns a list of terminal allocations that belong to the evaluation and may be
-// GCed. An allocation that was updated in place is older than the version it runs.
+// GCed. An allocation that was updated in place is older than the version it runs. One that
+// tells that work of a batch job is done, or interrupted, stays (Norca): the work would run again.
 func olderVersionTerminalAllocs(allocs []*structs.Allocation, job *structs.Job, thresholdIndex uint64) []string {
 	var ret []string
 	for _, alloc := range allocs {
 		if alloc.CreateIndex < job.JobModifyIndex && alloc.Job.JobModifyIndex != job.JobModifyIndex && alloc.ModifyIndex < thresholdIndex && alloc.TerminalStatus() &&
-			!alloc.ClientMayStillRun(time.Now()) {
+			!alloc.ClientMayStillRun(time.Now()) && !alloc.DidWork(job) && !alloc.Interrupted(job) {
 			ret = append(ret, alloc.ID)
 		}
 	}

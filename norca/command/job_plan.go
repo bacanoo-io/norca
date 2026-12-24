@@ -111,6 +111,10 @@ Plan Options:
     of the job file also for the task groups scaled by an enabled scaling
     policy, whose count is kept otherwise.
 
+  -rerun
+    Plan the job as "job run -rerun" would store it: a new version of a batch
+    job that does all of its work again.
+
   -vault-token
     Used to validate if the user submitting the job has permission to run the job
     according to its Vault policies. A Vault token must be supplied if the vault
@@ -150,6 +154,7 @@ func (c *JobPlanCommand) AutocompleteFlags() complete.Flags {
 			"-dry-run-capacity": complete.PredictNothing,
 			"-policy-override":  complete.PredictNothing,
 			"-reset-counts":     complete.PredictNothing,
+			"-rerun":            complete.PredictNothing,
 			"-verbose":          complete.PredictNothing,
 			"-json":             complete.PredictNothing,
 			"-hcl1":             complete.PredictNothing,
@@ -171,7 +176,7 @@ func (c *JobPlanCommand) AutocompleteArgs() complete.Predictor {
 
 func (c *JobPlanCommand) Name() string { return "job plan" }
 func (c *JobPlanCommand) Run(args []string) int {
-	var diff, policyOverride, verbose, dryRunCapacity, resetCounts bool
+	var diff, policyOverride, verbose, dryRunCapacity, resetCounts, rerun bool
 	var vaultToken, vaultNamespace string
 
 	flagSet := c.Meta.FlagSet(c.Name(), FlagSetClient)
@@ -181,6 +186,7 @@ func (c *JobPlanCommand) Run(args []string) int {
 	flagSet.BoolVar(&verbose, "verbose", false, "")
 	flagSet.BoolVar(&dryRunCapacity, "dry-run-capacity", false, "")
 	flagSet.BoolVar(&resetCounts, "reset-counts", false, "")
+	flagSet.BoolVar(&rerun, "rerun", false, "")
 	flagSet.BoolVar(&c.JobGetter.JSON, "json", false, "")
 	flagSet.BoolVar(&c.JobGetter.HCL1, "hcl1", false, "")
 	flagSet.BoolVar(&c.JobGetter.Strict, "hcl2-strict", true, "")
@@ -261,6 +267,7 @@ func (c *JobPlanCommand) Run(args []string) int {
 		Diff:           true,
 		DryRunCapacity: dryRunCapacity,
 		ResetCounts:    resetCounts,
+		Rerun:          rerun,
 	}
 	// Submit the job
 	resp, _, err := client.Jobs().PlanOpts(job, opts, nil)
@@ -273,6 +280,9 @@ func (c *JobPlanCommand) Run(args []string) int {
 	if resetCounts {
 		// Without it the run keeps the scaled counts: not the planned job.
 		runArgs.WriteString("-reset-counts ")
+	}
+	if rerun {
+		runArgs.WriteString("-rerun ")
 	}
 	for _, varArg := range c.JobGetter.Vars {
 		runArgs.WriteString(fmt.Sprintf("-var=%q ", varArg))
@@ -529,7 +539,7 @@ func formatTaskGroupDiff(tg *api.TaskGroupDiff, tgPrefix int, verbose bool) stri
 				color = "[blue]"
 			case scheduler.UpdateTypeInplaceUpdate:
 				color = "[cyan]"
-			case scheduler.UpdateTypeDestructiveUpdate, scheduler.UpdateTypeInterrupted:
+			case scheduler.UpdateTypeDestructiveUpdate, scheduler.UpdateTypeInterrupted, scheduler.UpdateTypeRerun:
 				color = "[yellow]"
 			case scheduler.UpdateTypeCanary:
 				color = "[light_yellow]"

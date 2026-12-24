@@ -135,6 +135,11 @@ Run Options:
     file says. If set, the counts of the job file are taken for those groups
     too. Can't be used together with -preserve-counts.
 
+  -rerun
+    Do all the work of a batch job again. Without it the work that is done stays
+    done, also in a new version of the job, unless the version changes the tasks.
+    An allocation that still runs goes on.
+
   -consul-token
     If set, the passed Consul token is stored in the job before sending to the
     Norca servers. This allows passing the Consul token without storing it in
@@ -192,6 +197,7 @@ func (c *JobRunCommand) AutocompleteFlags() complete.Flags {
 			"-policy-override":  complete.PredictNothing,
 			"-preserve-counts":  complete.PredictNothing,
 			"-reset-counts":     complete.PredictNothing,
+			"-rerun":            complete.PredictNothing,
 			"-json":             complete.PredictNothing,
 			"-hcl1":             complete.PredictNothing,
 			"-hcl2-strict":      complete.PredictNothing,
@@ -213,7 +219,7 @@ func (c *JobRunCommand) AutocompleteArgs() complete.Predictor {
 func (c *JobRunCommand) Name() string { return "job run" }
 
 func (c *JobRunCommand) Run(args []string) int {
-	var detach, verbose, output, override, preserveCounts, resetCounts, dryRunCapacity bool
+	var detach, verbose, output, override, preserveCounts, resetCounts, rerun, dryRunCapacity bool
 	var checkIndexStr, consulToken, consulNamespace, vaultToken, vaultNamespace string
 	var evalPriority int
 
@@ -225,6 +231,7 @@ func (c *JobRunCommand) Run(args []string) int {
 	flagSet.BoolVar(&override, "policy-override", false, "")
 	flagSet.BoolVar(&preserveCounts, "preserve-counts", false, "")
 	flagSet.BoolVar(&resetCounts, "reset-counts", false, "")
+	flagSet.BoolVar(&rerun, "rerun", false, "")
 	flagSet.BoolVar(&dryRunCapacity, "dry-run-capacity", false, "")
 	flagSet.BoolVar(&c.JobGetter.JSON, "json", false, "")
 	flagSet.BoolVar(&c.JobGetter.HCL1, "hcl1", false, "")
@@ -357,6 +364,7 @@ func (c *JobRunCommand) Run(args []string) int {
 	opts := &api.RegisterOptions{
 		PreserveCounts: preserveCounts,
 		ResetCounts:    resetCounts,
+		Rerun:          rerun,
 		EvalPriority:   evalPriority,
 		Submission:     sub,
 		DryRunCapacity: dryRunCapacity,

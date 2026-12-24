@@ -50,6 +50,8 @@ SECURITY:
 
 FEATURES:
 
+* job: finished work of a batch job stays done in a new version that updates the allocations of its group in place. `norca job run -rerun` makes a new version that does all work again, and `norca job plan` shows how many instances stay done and how many run again
+
 * jobs: `norca job status` says for each group of a batch job how much of its work is done, "2 of 3", and how much was interrupted and does not run again. The API has it as `Work` in the summary of a job. An allocation that does the work of its place once more says why in its description, for example "runs again, allocation 8d3c1a2b was preempted".
 
 * jobs: `preemptible = false` in a `group` says that a job of a higher priority may not preempt its allocations, whatever the other job needs: CPU, memory, disk, cores, ports or devices. It is for jobs of every type. A placement that finds no room for it says on how many nodes the room is held by such allocations. An admission rule can read `Preemptible` of each group and so say who may set it. The default is `true`, and a change of it restarts nothing.

@@ -892,6 +892,10 @@ type JobRegisterRequest struct {
 	// PreserveCounts.
 	ResetCounts bool
 
+	// Rerun (Norca) makes a new version of a batch job, also when nothing changed, whose
+	// work is all to be done, also what an older version has done.
+	Rerun bool
+
 	// PolicyOverride is ignored: overriding admission policies is not
 	// supported. The field is kept for wire compatibility.
 	PolicyOverride bool
@@ -1047,6 +1051,9 @@ type JobPlanRequest struct {
 	// ResetCounts: with the task group counts of the job spec also for
 	// the groups scaled by an enabled scaling policy.
 	ResetCounts bool
+
+	// Rerun (Norca) plans the job as Job.Register would with Rerun.
+	Rerun bool
 	WriteRequest
 }
 
@@ -4891,6 +4898,12 @@ type Job struct {
 	// Job.Scale and an automatic revert never set it.
 	Gated bool
 
+	// WorkVersions has, for a batch job, the groups whose work is still that of an
+	// older version, and that version (Norca): nothing changed since then that replaces a
+	// running allocation, so what is done stays done. The state store sets it when it
+	// stores a version, see WorkVersion. A caller's value is ignored.
+	WorkVersions map[string]uint64
+
 	// ConsulToken is the Consul token that proves the submitter of the job has
 	// access to the Service Identity policies associated with the job's
 	// Consul Connect enabled services. This field is only used to transfer the
@@ -5035,7 +5048,60 @@ func (j *Job) Copy() *Job {
 	nj.ParameterizedJob = nj.ParameterizedJob.Copy()
 	nj.Secrets = nj.Secrets.Copy()
 	nj.Gate = nj.Gate.Copy()
+	nj.WorkVersions = maps.Clone(nj.WorkVersions)
 	return nj
+}
+
+// WorkVersion returns the version of the job in which the work of the group last changed
+// (Norca): what an allocation of that version or a later one has done is done.
+func (j *Job) WorkVersion(group string) uint64 {
+	if version, ok := j.WorkVersions[group]; ok {
+		return version
+	}
+	return j.Version
+}
+
+// workVersionsAfter returns the WorkVersions of the job as the version after before. The
+// versions of both have to be set.
+func (j *Job) workVersionsAfter(before *Job) map[string]uint64 {
+	if before == nil || before.Type != JobTypeBatch || j.Type != JobTypeBatch || before.CreateIndex != j.CreateIndex {
+		return nil
+	}
+	var versions map[string]uint64
+	for _, tg := range j.TaskGroups {
+		if !SameWork(before, j, tg.Name) {
+			continue
+		}
+		if versions == nil {
+			versions = make(map[string]uint64)
+		}
+		versions[tg.Name] = before.WorkVersion(tg.Name)
+	}
+	return versions
+}
+
+// SetWorkVersions sets the WorkVersions of a job that is stored as the version after before,
+// nil for a new job. With rerun all work is to be done again.
+func (j *Job) SetWorkVersions(before *Job, rerun bool) {
+	j.WorkVersions = nil
+	if !rerun {
+		j.WorkVersions = j.workVersionsAfter(before)
+	}
+}
+
+// SameWork returns whether a running allocation of the group goes on when the job changes from
+// before to after. A group that is not complete, as none is that was registered, has other
+// work: the comparison needs all of it.
+func SameWork(before, after *Job, group string) bool {
+	for _, job := range []*Job{before, after} {
+		tg := job.LookupTaskGroup(group)
+		if tg == nil || slices.ContainsFunc(tg.Tasks, func(task *Task) bool {
+			return task == nil || task.Resources == nil || task.LogConfig == nil
+		}) {
+			return false
+		}
+	}
+	return !TasksUpdated(before, after, group).Modified
 }
 
 // Validate is used to check a job for reasonable configuration
@@ -5502,6 +5568,7 @@ func (j *Job) SpecChanged(new *Job) bool {
 	c.SubmitTime = j.SubmitTime
 	// The mark of the approval gate is the server's, not the spec's.
 	c.Gated = j.Gated
+	c.WorkVersions = j.WorkVersions
 	// The server records which token submitted the job; the same job sent
 	// with another token is the same spec (the job diff ignores it as well).
 	c.NomadTokenID = j.NomadTokenID
@@ -11954,7 +12021,7 @@ func (a *Allocation) DidWork(job *Job) bool {
 // now (Norca).
 func (a *Allocation) HasWorkOf(job *Job) bool {
 	return job != nil && job.Type == JobTypeBatch && a.Job != nil &&
-		a.Job.Version >= job.Version && a.Job.CreateIndex >= job.CreateIndex
+		a.Job.Version >= job.WorkVersion(a.TaskGroup) && a.Job.CreateIndex >= job.CreateIndex
 }
 
 // MayHaveStarted returns whether a task of the allocation was started, or may have been
@@ -13798,12 +13865,17 @@ type DesiredUpdates struct {
 	// Interrupted are the names of a batch job whose work was interrupted and is not done
 	// again (Norca).
 	Interrupted uint64
+
+	// Done are the names of a batch job whose work is done and stays so, and Rerun those of
+	// which work that was started before is done once more (Norca). The first ones are in
+	// Ignore too, the others in the number of what places them.
+	Done, Rerun uint64
 }
 
 func (d *DesiredUpdates) GoString() string {
 	return fmt.Sprintf(
-		"(place %d) (inplace %d) (destructive %d) (stop %d) (migrate %d) (ignore %d) (canary %d) (preempt %d) (interrupted %d)",
-		d.Place, d.InPlaceUpdate, d.DestructiveUpdate, d.Stop, d.Migrate, d.Ignore, d.Canary, d.Preemptions, d.Interrupted)
+		"(place %d) (inplace %d) (destructive %d) (stop %d) (migrate %d) (ignore %d) (canary %d) (preempt %d) (interrupted %d) (done %d) (rerun %d)",
+		d.Place, d.InPlaceUpdate, d.DestructiveUpdate, d.Stop, d.Migrate, d.Ignore, d.Canary, d.Preemptions, d.Interrupted, d.Done, d.Rerun)
 }
 
 // msgpackHandle is a shared handle for encoding/decoding of structs

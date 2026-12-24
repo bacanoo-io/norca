@@ -28,6 +28,8 @@ func TestAnnotateTaskGroup_Updates(t *testing.T) {
 				DestructiveUpdate: 6,
 				Canary:            7,
 				Interrupted:       8,
+				Done:              9,
+				Rerun:             10,
 			},
 		},
 	}
@@ -48,6 +50,8 @@ func TestAnnotateTaskGroup_Updates(t *testing.T) {
 			UpdateTypeDestructiveUpdate: 6,
 			UpdateTypeCanary:            7,
 			UpdateTypeInterrupted:       8,
+			UpdateTypeDone:              9,
+			UpdateTypeRerun:             10,
 		},
 	}
 

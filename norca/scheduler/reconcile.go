@@ -589,7 +589,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	if a.batch {
 		a.computeBatchGroup(tg, batchStates{settled: settled, here: untainted, migrate: migrate, due: rescheduleNow, later: rescheduleLater,
 			lost: lost, stopping: stopping, replaced: replacedLost, timeouts: timeoutLaterEvals}, desiredChanges)
-		a.sayAgain(tg, group, lost)
+		a.sayAgain(tg, group, lost, desiredChanges)
 		return true
 	}
 

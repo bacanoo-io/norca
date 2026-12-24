@@ -30,6 +30,11 @@ const (
 	// UpdateTypeInterrupted is for the work of a batch job that was interrupted and is not
 	// done again (Norca).
 	UpdateTypeInterrupted = "interrupted"
+
+	// UpdateTypeDone is for the work of a batch job that is done and stays so, and
+	// UpdateTypeRerun for what is started once more (Norca).
+	UpdateTypeDone  = "stay done"
+	UpdateTypeRerun = "run again"
 )
 
 // Annotate takes the diff between the old and new version of a Job, the
@@ -128,6 +133,12 @@ func annotateTaskGroup(diff *structs.TaskGroupDiff, annotations *structs.PlanAnn
 			}
 			if tg.Interrupted != 0 {
 				diff.Updates[UpdateTypeInterrupted] = tg.Interrupted
+			}
+			if tg.Done != 0 {
+				diff.Updates[UpdateTypeDone] = tg.Done
+			}
+			if tg.Rerun != 0 {
+				diff.Updates[UpdateTypeRerun] = tg.Rerun
 			}
 		}
 	}

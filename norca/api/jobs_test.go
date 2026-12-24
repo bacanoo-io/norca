@@ -46,6 +46,35 @@ func TestJobs_Register(t *testing.T) {
 	must.Eq(t, *job.ID, resp[0].ID)
 }
 
+// Rerun reaches the server with a registration and with a plan.
+func TestJobs_Rerun(t *testing.T) {
+	testutil.Parallel(t)
+
+	c, s := makeClient(t, nil, nil)
+	defer s.Stop()
+	jobs := c.Jobs()
+
+	job := testJob()
+	job.Type = pointerOf(JobTypeBatch)
+	for want, opts := range []*RegisterOptions{nil, {Rerun: true}} {
+		_, _, err := jobs.RegisterOpts(job, opts, nil)
+		must.NoError(t, err)
+		stored, _, err := jobs.Info(*job.ID, nil)
+		must.NoError(t, err)
+		must.Eq(t, uint64(want), *stored.Version)
+	}
+	_, _, err := jobs.RegisterOpts(job, nil, nil)
+	must.NoError(t, err)
+	stored, _, err := jobs.Info(*job.ID, nil)
+	must.NoError(t, err)
+	must.Eq(t, 1, *stored.Version, must.Sprint("the same job without Rerun"))
+
+	service := testJob()
+	service.Type = pointerOf(JobTypeService)
+	_, _, err = jobs.PlanOpts(service, &PlanOptions{Rerun: true}, nil)
+	must.ErrorContains(t, err, "Rerun is for batch jobs")
+}
+
 func TestJobs_Register_PreserveCounts(t *testing.T) {
 	testutil.Parallel(t)
 

@@ -136,6 +136,10 @@ type RegisterOptions struct {
 	// keeps otherwise (Norca). It can't be set together with PreserveCounts.
 	ResetCounts bool
 
+	// Rerun makes a new version of a batch job, also when nothing changed, that does all of
+	// its work again, also what an older version has done.
+	Rerun bool
+
 	EvalPriority int
 	Submission   *JobSubmission
 
@@ -170,6 +174,7 @@ func (j *Jobs) RegisterOpts(job *Job, opts *RegisterOptions, q *WriteOptions) (*
 		req.PolicyOverride = opts.PolicyOverride
 		req.PreserveCounts = opts.PreserveCounts
 		req.ResetCounts = opts.ResetCounts
+		req.Rerun = opts.Rerun
 		req.EvalPriority = opts.EvalPriority
 		req.Submission = opts.Submission
 		req.DryRunCapacity = opts.DryRunCapacity
@@ -461,6 +466,9 @@ type PlanOptions struct {
 	// ResetCounts plans the job as a registration with ResetCounts would
 	// store it (Norca).
 	ResetCounts bool
+
+	// Rerun plans the job as a registration with Rerun would store it.
+	Rerun bool
 }
 
 func (j *Jobs) Plan(job *Job, diff bool, q *WriteOptions) (*JobPlanResponse, *WriteMeta, error) {
@@ -485,6 +493,7 @@ func (j *Jobs) PlanOpts(job *Job, opts *PlanOptions, q *WriteOptions) (*JobPlanR
 		req.PolicyOverride = opts.PolicyOverride
 		req.DryRunCapacity = opts.DryRunCapacity
 		req.ResetCounts = opts.ResetCounts
+		req.Rerun = opts.Rerun
 	}
 
 	var resp JobPlanResponse
@@ -1347,6 +1356,10 @@ type JobRegisterRequest struct {
 	// groups scaled by an enabled scaling policy (Norca).
 	ResetCounts bool `json:",omitempty"`
 
+	// Rerun makes a new version of a batch job, also when nothing changed, that does all of
+	// its work again, also what an older version has done.
+	Rerun bool `json:",omitempty"`
+
 	// EvalPriority is an optional priority to use on any evaluation created as
 	// a result on this job registration. This value must be between 1-100
 	// inclusively, where a larger value corresponds to a higher priority. This
@@ -1421,6 +1434,9 @@ type JobPlanRequest struct {
 	// ResetCounts plans the job as a registration with ResetCounts would
 	// store it (Norca).
 	ResetCounts bool `json:",omitempty"`
+
+	// Rerun plans the job as a registration with Rerun would store it.
+	Rerun bool `json:",omitempty"`
 
 	WriteRequest
 }
@@ -1499,6 +1515,11 @@ type DesiredUpdates struct {
 	// Interrupted are the instances of a batch job whose work was interrupted and is not
 	// done again (reschedule.interrupted).
 	Interrupted uint64
+
+	// Done are the instances of a batch job whose work is done and stays so, and Rerun those
+	// of which work that was started before is done once more. The first ones are in Ignore
+	// too, the others in the number of what places them.
+	Done, Rerun uint64
 }
 
 type JobDispatchRequest struct {

@@ -199,7 +199,7 @@ func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates
 // sayAgain notes for each allocation that is asked for in a group of a batch job why the work
 // is done once more, when the newest one with its name was started. all are the allocations of
 // the group, and lost are those that are lost now.
-func (a *allocReconciler) sayAgain(tg *structs.TaskGroup, all, lost allocSet) {
+func (a *allocReconciler) sayAgain(tg *structs.TaskGroup, all, lost allocSet, desiredChanges *structs.DesiredUpdates) {
 	earlier := make(map[string]*structs.Allocation)
 	ask := func(name string, group *structs.TaskGroup) {
 		if group.Name == tg.Name {
@@ -230,6 +230,7 @@ func (a *allocReconciler) sayAgain(tg *structs.TaskGroup, all, lost allocSet) {
 			a.result.again = make(map[string]string)
 		}
 		_, isLost := lost[alloc.ID]
+		desiredChanges.Rerun++
 		a.result.again[name] = fmt.Sprintf("runs again, allocation %.8s %s", alloc.ID, a.whyAgain(alloc, isLost))
 	}
 }
@@ -237,6 +238,8 @@ func (a *allocReconciler) sayAgain(tg *structs.TaskGroup, all, lost allocSet) {
 // whyAgain says what became of the allocation whose work is done once more.
 func (a *allocReconciler) whyAgain(alloc *structs.Allocation, lost bool) string {
 	switch {
+	case !alloc.HasWorkOf(a.job) && alloc.Job.CreateIndex == a.job.CreateIndex && structs.SameWork(alloc.Job, a.job, alloc.TaskGroup):
+		return fmt.Sprintf("is of an older version, and an operator asked for all work again in version %d", a.job.Version)
 	case !alloc.HasWorkOf(a.job):
 		return fmt.Sprintf("had other work than version %d of the job", a.job.Version)
 	case alloc.DesiredTransition.ShouldForceReschedule():
@@ -317,6 +320,7 @@ func (a *allocReconciler) settleBatch(all allocSet, desiredChanges *structs.Desi
 	a.markStop(unmarked, "", allocInterrupted)
 	desiredChanges.Stop += uint64(len(unmarked))
 	desiredChanges.Interrupted += uint64(len(interrupted))
+	desiredChanges.Done += uint64(len(work.Done))
 
 	desiredChanges.Ignore += uint64(len(double) - len(live) + len(work.Done) + len(interrupted) - len(unmarked))
 	return allocSet(work.Done).union(interrupted).nameSet(), all.difference(work.Done, double, interrupted)

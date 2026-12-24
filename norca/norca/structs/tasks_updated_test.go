@@ -236,3 +236,52 @@ func TestUtil_connectSidecarServiceUpdated(t *testing.T) {
 		require.False(t, connectSidecarServiceUpdated(a, b).Modified)
 	})
 }
+
+// The work of a group is that of the oldest version since which nothing changed that
+// replaces a running allocation. Each group has its own.
+func TestJob_SetWorkVersions(t *testing.T) {
+	ci.Parallel(t)
+	group := func(name, image string) *TaskGroup {
+		return &TaskGroup{Name: name, Count: 1, Tasks: []*Task{{Name: "main", Driver: "docker", Config: map[string]any{"image": image},
+			Resources: DefaultResources(), LogConfig: DefaultLogConfig()}}}
+	}
+	first := &Job{Type: JobTypeBatch, CreateIndex: 5, Version: 3, TaskGroups: []*TaskGroup{group("a", "1"), group("b", "1")}}
+	next := func(before *Job, change func(*Job)) *Job {
+		job := before.Copy()
+		job.Version++
+		change(job)
+		job.SetWorkVersions(before, false)
+		return job
+	}
+	first.SetWorkVersions(nil, false)
+	must.Eq(t, 3, first.WorkVersion("a"))
+
+	inPlace := next(next(first, func(j *Job) { j.Priority++ }), func(j *Job) { j.TaskGroups[0].Count = 7 })
+	must.Eq(t, map[string]uint64{"a": 3, "b": 3}, inPlace.WorkVersions)
+
+	oneGroup := next(inPlace, func(j *Job) { j.TaskGroups[1] = group("b", "2") })
+	must.Eq(t, map[string]uint64{"a": 3}, oneGroup.WorkVersions)
+	must.Eq(t, 6, oneGroup.WorkVersion("b"))
+	must.Eq(t, map[string]uint64{"a": 3, "b": 6}, next(oneGroup, func(*Job) {}).WorkVersions)
+
+	rerun := oneGroup.Copy()
+	rerun.Version++
+	rerun.SetWorkVersions(oneGroup, true)
+	must.MapEmpty(t, rerun.WorkVersions)
+
+	for name, change := range map[string]func(*Job){
+		"other type":          func(j *Job) { j.Type = JobTypeService },
+		"registered again":    func(j *Job) { j.CreateIndex++ },
+		"group with new name": func(j *Job) { j.TaskGroups = []*TaskGroup{group("c", "1")} },
+		"no resources":        func(j *Job) { j.TaskGroups[0].Tasks[0].Resources = nil; j.TaskGroups = j.TaskGroups[:1] },
+		"no log config":       func(j *Job) { j.TaskGroups[0].Tasks[0].LogConfig = nil; j.TaskGroups = j.TaskGroups[:1] },
+	} {
+		must.MapEmpty(t, next(first, change).WorkVersions, must.Sprint(name))
+	}
+
+	// What a new version is compared with does not see the versions of the work
+	must.False(t, first.SpecChanged(inPlace) && !inPlace.SpecChanged(first))
+	same := inPlace.Copy()
+	same.WorkVersions = nil
+	must.False(t, inPlace.SpecChanged(same))
+}

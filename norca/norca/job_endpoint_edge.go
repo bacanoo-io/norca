@@ -76,6 +76,7 @@ func (j *Job) capacityCheck(args *structs.JobRegisterRequest) *structs.JobCapaci
 	planArgs := &structs.JobPlanRequest{
 		Job:            args.Job.Copy(),
 		PolicyOverride: args.PolicyOverride,
+		Rerun:          args.Rerun,
 		WriteRequest:   args.WriteRequest,
 	}
 	var reply structs.JobPlanResponse

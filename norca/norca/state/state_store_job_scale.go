@@ -60,7 +60,7 @@ func (s *StateStore) ScaleJobWithEval(msgType structs.MessageType, index uint64,
 	tg.Count = count
 	job.SubmitTime = submitTime
 
-	if err := s.upsertJobImpl(index, nil, job, true, txn); err != nil {
+	if err := s.upsertJobImpl(index, nil, job, true, false, txn); err != nil {
 		return nil, err
 	}
 	if err := s.recordScaleAdded(index, job, group, delta, txn); err != nil {

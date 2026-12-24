@@ -338,6 +338,16 @@ func TestBatchSched_SaysWhyItRunsAgain(t *testing.T) {
 		b.eval()
 		why(b, web1, "had other work than version 1 of the job")
 	})
+	t.Run("new run", func(t *testing.T) {
+		ci.Parallel(t)
+		b := newBatchStop(t)
+		b.addNode()
+		web1 := b.at(1)
+		b.report(web1, structs.AllocClientStatusComplete, taskStates(web1, taskFinished()))
+		must.NoError(t, b.h.State.UpsertJobRerun(structs.MsgTypeTestSetup, b.h.NextIndex(), nil, b.job.Copy()))
+		b.eval()
+		why(b, web1, "is of an older version, and an operator asked for all work again in version 1")
+	})
 	t.Run("operator", func(t *testing.T) {
 		ci.Parallel(t)
 		b := newBatchStop(t, holdInterrupted)
@@ -553,4 +563,92 @@ func TestSysBatch_StoppedStaysStopped(t *testing.T) {
 			must.Len(t, 0, run())
 		})
 	}
+}
+
+// Work that is done stays done in a new version that updates what runs in place, however many
+// such versions follow, and work that was interrupted is held. What runs goes on in the new
+// version. A version with other tasks has other work, and an operator can ask for all of it.
+func TestBatchSched_NewVersionKeepsWorkDone(t *testing.T) {
+	ci.Parallel(t)
+	version := func(b *batchStop, change func(*structs.Job)) {
+		b.t.Helper()
+		stored, err := b.h.State.JobByID(nil, b.job.Namespace, b.job.ID)
+		must.NoError(b.t, err)
+		next := stored.Copy()
+		change(next)
+		must.NoError(b.t, b.h.State.UpsertJob(structs.MsgTypeTestSetup, b.h.NextIndex(), nil, next))
+		b.eval()
+	}
+	inPlace := map[string]func(*structs.Job){
+		"priority":     func(j *structs.Job) { j.Priority++ },
+		"restart":      func(j *structs.Job) { j.TaskGroups[0].RestartPolicy.Attempts++ },
+		"kill_timeout": func(j *structs.Job) { j.TaskGroups[0].Tasks[0].KillTimeout++ },
+	}
+	otherTasks := func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Env = map[string]string{"new": "yes"} }
+
+	for name, change := range inPlace {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			b := newBatchStop(t)
+			b.addNode()
+			web0, web1 := b.at(0), b.at(1)
+			b.report(web0, structs.AllocClientStatusComplete, taskStates(web0, taskFinished()))
+			version(b, change)
+			version(b, change)
+			b.runs(1)
+			must.Eq(t, web1.ID, b.at(1).ID, must.Sprint("what runs goes on"))
+			must.Eq(t, 2, b.at(1).Job.Version)
+
+			// It ends in the third version, and the count grows in the fourth
+			b.report(web1, structs.AllocClientStatusComplete, taskStates(web1, taskFinished()))
+			b.eval()
+			b.runs()
+			version(b, func(j *structs.Job) { j.TaskGroups[0].Count = 3 })
+			b.runs(2)
+			version(b, otherTasks)
+			b.runs(0, 1, 2)
+		})
+	}
+	t.Run("stopped job", func(t *testing.T) {
+		ci.Parallel(t)
+		b := newBatchStop(t)
+		b.addNode()
+		web0, web1 := b.at(0), b.at(1)
+		b.report(web0, structs.AllocClientStatusComplete, taskStates(web0, taskFinished()))
+		version(b, func(j *structs.Job) { j.Stop = true })
+		b.report(web1, structs.AllocClientStatusComplete, taskStates(web1, taskKilled()))
+		b.runs()
+		version(b, func(j *structs.Job) { j.Stop = false })
+		b.runs(1)
+	})
+	t.Run("interrupted", func(t *testing.T) {
+		ci.Parallel(t)
+		b := newBatchStop(t, holdInterrupted)
+		b.addNode()
+		web1 := b.at(1)
+		b.migrate(web1)
+		b.eval()
+		b.report(web1, structs.AllocClientStatusComplete, taskStates(web1, taskKilled()))
+		version(b, inPlace["priority"])
+		b.runs(0)
+		version(b, otherTasks)
+		b.runs(0, 1)
+	})
+	t.Run("new run", func(t *testing.T) {
+		ci.Parallel(t)
+		b := newBatchStop(t)
+		b.addNode()
+		web0, web1 := b.at(0), b.at(1)
+		b.report(web0, structs.AllocClientStatusComplete, taskStates(web0, taskFinished()))
+		must.NoError(t, b.h.State.UpsertJobRerun(structs.MsgTypeTestSetup, b.h.NextIndex(), nil, b.job.Copy()))
+		b.eval()
+		b.runs(0, 1)
+		must.Eq(t, web1.ID, b.at(1).ID, must.Sprint("what runs goes on"))
+
+		// Once: a later version leaves what this run has done
+		again := b.at(0)
+		b.report(again, structs.AllocClientStatusComplete, taskStates(again, taskFinished()))
+		version(b, inPlace["priority"])
+		b.runs(1)
+	})
 }

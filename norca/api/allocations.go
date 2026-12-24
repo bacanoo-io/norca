@@ -294,7 +294,7 @@ type AllocationMetric struct {
 	NodesExhausted     int
 	// NodesHeld are those of the exhausted nodes on which preemption would make the room,
 	// if the allocations there could be preempted (preemptible = false of their groups).
-	NodesHeld int
+	NodesHeld          int
 	ClassExhausted     map[string]int
 	DimensionExhausted map[string]int
 	QuotaExhausted     []string

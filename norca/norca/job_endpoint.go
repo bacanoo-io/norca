@@ -167,9 +167,23 @@ func clearServerOwnedFields(args *structs.JobRegisterRequest, gate bool) {
 		return
 	}
 	args.Job.Gated = false
+	args.Job.WorkVersions = nil
 	if gate {
 		args.Job.Stable = false
 	}
+}
+
+// checkRerun refuses Rerun for a job that has no finished work of its own.
+func checkRerun(job *structs.Job, rerun bool) error {
+	switch {
+	case !rerun:
+		return nil
+	case job.Type != structs.JobTypeBatch:
+		return structs.NewErrRPCCoded(http.StatusBadRequest, fmt.Sprintf("Rerun is for batch jobs, not for a %s job", job.Type))
+	case job.IsPeriodic() || job.IsParameterized():
+		return structs.NewErrRPCCoded(http.StatusBadRequest, "Rerun is not for a periodic or parameterized job: each job that it starts does all of its work")
+	}
+	return nil
 }
 
 // Register is used to upsert a job for scheduling
@@ -455,6 +469,10 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 	// Clear the Consul token
 	args.Job.ConsulToken = ""
 
+	if err := checkRerun(args.Job, args.Rerun); err != nil {
+		return err
+	}
+
 	// Keep the task group counts that are not the job spec's to set: those
 	// of the groups an enabled scaling policy scales, or all if so requested.
 	if args.PreserveCounts && args.ResetCounts {
@@ -502,7 +520,7 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 	}
 
 	// Check if the job has changed at all
-	specChanged := existingJob.SpecChanged(args.Job)
+	specChanged := args.Rerun || existingJob.SpecChanged(args.Job)
 
 	// Whether the version waits for approval (Norca, review finding M14):
 	// the new one, or the stored one when nothing changed.
@@ -2166,6 +2184,10 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 		return err
 	}
 
+	if err := checkRerun(args.Job, args.Rerun); err != nil {
+		return err
+	}
+
 	// Ensure that all scaling policies have an appropriate ID
 	// The counts as Job.Register would store them.
 	keepScaledCounts(oldJob, args.Job, false, args.ResetCounts)
@@ -2176,7 +2198,7 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 
 	// Whether the registration would wait for approval (Norca): a version
 	// is registered only when the spec changed.
-	args.Job.Gated = false
+	args.Job.Gated, args.Job.WorkVersions = false, nil
 	if oldJob == nil || oldJob.SpecChanged(args.Job) {
 		if reply.Gated, err = gatedVersion(snap, oldJob, args.Job); err != nil {
 			return err
@@ -2216,10 +2238,14 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 
 		// We want to reuse deployments where possible, so only insert the job if
 		// it has changed or the job didn't exist
-		if oldJob.SpecChanged(args.Job) {
+		if args.Rerun || oldJob.SpecChanged(args.Job) {
 			// Insert the updated Job into the snapshot
 			updatedIndex = oldJob.JobModifyIndex + 1
-			if err := snap.UpsertJob(structs.IgnoreUnknownTypeFlag, updatedIndex, nil, args.Job); err != nil {
+			upsert := snap.UpsertJob
+			if args.Rerun {
+				upsert = snap.UpsertJobRerun
+			}
+			if err := upsert(structs.IgnoreUnknownTypeFlag, updatedIndex, nil, args.Job); err != nil {
 				return err
 			}
 		}

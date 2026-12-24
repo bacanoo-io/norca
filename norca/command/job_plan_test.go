@@ -6,6 +6,7 @@ package command
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -362,6 +363,29 @@ func TestPlanCommand_PolicyOverrideWarning(t *testing.T) {
 	must.NotEq(t, 255, code, must.Sprint(ui.ErrorWriter.String()))
 	must.StrContains(t, ui.ErrorWriter.String(), policyOverrideWarning)
 	must.StrContains(t, ui.OutputWriter.String(), "Job:")
+}
+
+// The "job run" command that the plan suggests has -rerun when the plan was made with it.
+func TestPlanCommand_RunHintRerun(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, _, addr := testServer(t, false, nil)
+	defer srv.Shutdown()
+
+	file := filepath.Join(t.TempDir(), "batch.norca.hcl")
+	must.NoError(t, os.WriteFile(file, []byte(`job "work" {
+  type = "batch"
+  group "work" {
+    task "work" {
+      driver = "mock_driver"
+    }
+  }
+}`), 0o600))
+	ui := cli.NewMockUi()
+	cmd := &JobPlanCommand{Meta: Meta{Ui: ui}}
+	code := cmd.Run([]string{"-rerun", "-address", addr, file})
+	must.NotEq(t, 255, code, must.Sprint(ui.ErrorWriter.String()))
+	must.StrContains(t, ui.OutputWriter.String(), "norca job run -check-index 0 -rerun "+file)
 }
 
 // TestPlanCommand_RunHintResetCounts asserts that the "job run" command the
