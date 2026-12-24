@@ -17,6 +17,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
+	"github.com/hashicorp/raft"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
 )
@@ -35,6 +36,16 @@ type fullRestoreTest struct {
 }
 
 func newFullRestoreTest(t *testing.T, followers int, configure ...func(*Config)) (*fullRestoreTest, func()) {
+	// The tests with followers choose when the leadership changes. The lease of the test
+	// servers, 50 ms, is shorter than a break of the process on a busy machine: the leader
+	// would step down on its own in the middle of a test.
+	raftTiming := func(c *Config) {
+		if followers > 0 {
+			c.RaftConfig.LeaderLeaseTimeout = 500 * time.Millisecond
+			c.RaftConfig.HeartbeatTimeout = 500 * time.Millisecond
+			c.RaftConfig.ElectionTimeout = 500 * time.Millisecond
+		}
+	}
 	s3 := s3fake.New()
 	identity, err := age.GenerateX25519Identity()
 	must.NoError(t, err)
@@ -44,6 +55,7 @@ func newFullRestoreTest(t *testing.T, followers int, configure ...func(*Config))
 		c.DataDir = t.TempDir()
 		c.NumSchedulers = 0
 		c.Backup = testBackupConfig(s3, identity, false)
+		raftTiming(c)
 		for _, cb := range configure {
 			cb(c)
 		}
@@ -62,6 +74,7 @@ func newFullRestoreTest(t *testing.T, followers int, configure ...func(*Config))
 			c.BootstrapExpect = 0
 			c.ACLEnabled = true
 			c.Backup = testBackupConfig(s3, identity, false)
+			raftTiming(c)
 		})
 		cleanups = append(cleanups, cleanup)
 		TestJoin(t, srv, follower)
@@ -70,6 +83,20 @@ func newFullRestoreTest(t *testing.T, followers int, configure ...func(*Config))
 	for _, f := range ft.followers {
 		testutil.WaitForLeader(t, f.RPC)
 	}
+	// A follower joins without a vote and gets it a moment later. Raft refuses a restore while
+	// a change of the servers is under way, so the last one has to be behind.
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		servers := srv.raft.GetConfiguration()
+		if servers.Error() != nil || len(servers.Configuration().Servers) != followers+1 {
+			return false
+		}
+		for _, server := range servers.Configuration().Servers {
+			if server.Suffrage != raft.Voter {
+				return false
+			}
+		}
+		return srv.raft.Barrier(10*time.Second).Error() == nil
+	}), wait.Timeout(20*time.Second), wait.Gap(20*time.Millisecond)), must.Sprint("every follower has a vote"))
 	must.True(t, srv.IsLeader())
 	waitForKeyring(t, srv)
 
