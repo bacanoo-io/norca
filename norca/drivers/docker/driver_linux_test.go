@@ -86,7 +86,7 @@ func TestDockerDriver_PluginConfig_PidsLimit(t *testing.T) {
 	cfg.PidsLimit = 7
 	_, err := driver.createContainerConfig(task, cfg, "org/repo:0.1")
 	require.Error(t, err)
-	require.Contains(t, err.Error(), `pids_limit cannot be greater than nomad plugin config pids_limit`)
+	require.Contains(t, err.Error(), `pids_limit cannot be greater than the pids_limit of the plugin config`)
 
 	// Task PidsLimit should override plugin PidsLimit.
 	cfg.PidsLimit = 3
