@@ -8,6 +8,7 @@ import moment from 'moment';
 import {
   atLeastOne,
   phaseLabel,
+  joinText,
   repairText,
   scheduleWindows,
 } from 'nomad-ui/utils/node-scaling';
@@ -75,6 +76,7 @@ export default class ObjectsNodeGroup extends Component {
       title: 'Repair of nodes that are down',
       value: repairText(sp),
     });
+    items.push({ title: 'Nodes that do not join', value: joinText(sp) });
     if (sp.provider)
       items.push({
         title: 'Provider',

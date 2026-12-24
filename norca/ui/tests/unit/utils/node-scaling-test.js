@@ -12,6 +12,7 @@ import {
   nodeGroupSpecSchema,
   nodeIndex,
   parseDuration,
+  joinText,
   repairText,
   replacementTimes,
   scheduleWindows,
@@ -123,28 +124,33 @@ module('Unit | Utility | node-scaling', function () {
     assert.strictEqual(nodeGroupSpecSchema(null), null, 'no schema');
   });
 
-  test('the repair of a node group', function (assert) {
-    assert.expect(17);
+  test('the repair and the join of a node group', function (assert) {
+    assert.expect(33);
+    const retryAfter = {
+      type: 'string',
+      pattern: '^([0-9]+(s|m|h|d))+$',
+    };
     const schema = nodeGroupSpecSchema({
       type: 'object',
       properties: {
-        repair: {
-          type: 'object',
-          properties: {
-            retry_after: { type: 'string', pattern: '^([0-9]+(s|m|h|d))+$' },
-          },
-        },
+        repair: { type: 'object', properties: { retry_after: retryAfter } },
+        join: { type: 'object', properties: { retry_after: retryAfter } },
       },
     });
-    const problems = (after) =>
-      validate(schema, { repair: { retry_after: after } });
-    for (const after of ['10m', '600s', '1h30m', '24h', '1d'])
-      assert.deepEqual(problems(after), [], after);
-    for (const after of ['9m', '25h', '2d', '0s']) {
-      assert.strictEqual(problems(after).length, 1, after);
-      assert.ok(problems(after)[0].message.includes('from 10m to 24h'), after);
+    for (const block of ['repair', 'join']) {
+      const problems = (after) =>
+        validate(schema, { [block]: { retry_after: after } });
+      for (const after of ['10m', '600s', '1h30m', '24h', '1d'])
+        assert.deepEqual(problems(after), [], after);
+      for (const after of ['9m', '25h', '2d', '0s']) {
+        assert.strictEqual(problems(after).length, 1, after);
+        assert.ok(
+          problems(after)[0].message.includes('from 10m to 24h'),
+          after
+        );
+      }
+      assert.strictEqual(problems('later').length, 1);
     }
-    assert.strictEqual(problems('later').length, 1);
 
     assert.strictEqual(
       repairText({}),
@@ -155,6 +161,14 @@ module('Unit | Utility | node-scaling', function () {
       'after 20m; again 10m after a replacement that failed'
     );
     assert.strictEqual(repairText({ repair: { enabled: false } }), 'off');
+    assert.strictEqual(
+      joinText({}),
+      'stops after 3 in a row; tries one again each 1h'
+    );
+    assert.strictEqual(
+      joinText({ join: { max_failures: 5, retry_after: '10m' } }),
+      'stops after 5 in a row; tries one again each 10m'
+    );
   });
 
   test('the windows of a schedule', function (assert) {

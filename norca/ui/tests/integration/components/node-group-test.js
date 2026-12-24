@@ -264,6 +264,7 @@ module('Integration | Component | node group', function (hooks) {
       'replicas',
       'headroom_nodes',
       'repair.retry_after',
+      'join.retry_after',
     ])
       assert.dom(`[data-test-object-hint="${field}"]`).exists();
     await componentA11yAudit(this.element, assert, STRICT);

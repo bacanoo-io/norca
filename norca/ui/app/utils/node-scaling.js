@@ -270,16 +270,23 @@ function fromOne(properties, stored) {
   return out;
 }
 
-// What the operator takes when repair.after and repair.retry_after are left out.
+// What the operator takes when the fields are left out: repair.after, and retry_after of
+// repair and of join.
 const REPAIR_AFTER = '15m';
 const RETRY_AFTER = '1h';
+const MAX_FAILURES = 3;
 
-// The servers refuse a repair.retry_after out of these limits.
-function retryAfterProblem(value) {
-  const after = parseDuration(value);
-  return after >= parseDuration('10m') && after <= parseDuration('24h')
-    ? ''
-    : 'must be from 10m to 24h: a machine needs some minutes to join, and a group whose nodes are down should not wait for more than a day';
+// The blocks with a retry_after, and whose nodes a group waits for. The servers refuse a
+// retry_after out of these limits.
+const RETRY_BLOCKS = { repair: 'are down', join: 'did not join' };
+
+function retryAfterProblem(what) {
+  return (value) => {
+    const after = parseDuration(value);
+    return after >= parseDuration('10m') && after <= parseDuration('24h')
+      ? ''
+      : `must be from 10m to 24h: a machine needs some minutes to join, and a group whose nodes ${what} should not wait for more than a day`;
+  };
 }
 
 /** How the nodes of a group that stay down are replaced, in words. */
@@ -291,6 +298,14 @@ export function repairText(spec) {
   } after a replacement that failed`;
 }
 
+/** What the group does when its nodes do not join, in words. */
+export function joinText(spec) {
+  const join = spec?.join || {};
+  const failures = join.max_failures || MAX_FAILURES;
+  const after = join.retry_after || RETRY_AFTER;
+  return `stops after ${failures} in a row; tries one again each ${after}`;
+}
+
 /**
  * The spec schema of node groups for the editor. The schema of the kind
  * allows a min and a max of 0, as groups with a 0 may be stored; a rule of
@@ -300,13 +315,17 @@ export function repairText(spec) {
 export function nodeGroupSpecSchema(schema, stored) {
   if (!schema?.properties) return schema;
   const properties = fromOne(schema.properties, stored);
-  const repair = properties.repair?.properties;
-  if (repair?.retry_after) {
-    properties.repair = {
-      ...properties.repair,
+  for (const [name, what] of Object.entries(RETRY_BLOCKS)) {
+    const block = properties[name]?.properties;
+    if (!block?.retry_after) continue;
+    properties[name] = {
+      ...properties[name],
       properties: {
-        ...repair,
-        retry_after: { ...repair.retry_after, problem: retryAfterProblem },
+        ...block,
+        retry_after: {
+          ...block.retry_after,
+          problem: retryAfterProblem(what),
+        },
       },
     };
   }
@@ -355,6 +374,10 @@ export const NODE_GROUP_HINTS = [
   {
     field: 'repair.retry_after',
     text: 'When half or more of the nodes are down and a replacement fails: the time until the next one takes its place, from 10m to 24h, 1h when it is left out.',
+  },
+  {
+    field: 'join.retry_after',
+    text: 'After join.max_failures nodes in a row that did not join: the time from the last one until one more is tried, from 10m to 24h, 1h when it is left out. When it joins, the group gets the rest.',
   },
   {
     field: 'schedule',

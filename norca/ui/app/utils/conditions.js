@@ -38,6 +38,14 @@ const TRUE_IS_BAD = {
 
 // What some reasons of a condition mean for a person, by type and reason.
 const REASON_HELP = {
+  JoinFailing: {
+    TooManyFailures:
+      'Too many nodes in a row did not join. The group tries one again at the time that the message names (join.retry_after), or at once for a new template or a raised join.resume_generation.',
+    WaitingForJoin:
+      'Too many nodes in a row did not join, and one is on its way. When it joins, the group gets the rest of its nodes.',
+    RetryDue:
+      'Too many nodes in a row did not join, and the time to the next try is over. One node is tried as soon as the group needs one.',
+  },
   RepairHeld: {
     TooManyDown:
       'Half or more of the nodes are down. They are replaced one at a time, the next one when the last replacement is ready.',
