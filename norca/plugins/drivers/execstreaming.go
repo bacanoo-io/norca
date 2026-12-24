@@ -33,8 +33,17 @@ func StreamToExecOptions(
 		// clean room bugfix: inWriter was left open when the input stream
 		// ended or failed, so a command reading stdin waited forever for
 		// input that could no longer arrive. Close it on every exit path.
+		// Not when the stream of a TTY session ends without an error: docker
+		// ends the output of a terminal with its input, before the command
+		// has written it (as in ExecTaskStreamingRaw of the client).
+		// The driver closes the input when the command has ended.
 		var inErr error
-		defer func() { inWriter.CloseWithError(inErr) }()
+		isOpen := false
+		defer func() {
+			if !isOpen {
+				inWriter.CloseWithError(inErr)
+			}
+		}()
 
 		// clean room bugfix: every unexpected message was sent to errCh inside
 		// the loop, so more of them than errCh has room for (one slot per
@@ -51,6 +60,7 @@ func StreamToExecOptions(
 		for {
 			msg, err := stream.Recv()
 			if err == io.EOF {
+				isOpen = tty
 				return
 			} else if err != nil {
 				inErr = err
