@@ -325,8 +325,7 @@ func TestFleet_OneImmovableAllocation(t *testing.T) {
 		must.Eq(t, 5, f.scale("a"))
 		must.Len(t, 1, f.reasons)
 		must.Eq(t, "True", held["status"])
-		must.StrContains(t, held["message"].(string), "job pinned on the node a-1 has no other place")
-		must.Eq(t, f.sim.Node("a-1").ID, held["node"].(string))
+		must.StrContains(t, held["message"].(string), "work on its nodes has no other place")
 	})
 }
 

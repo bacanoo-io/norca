@@ -95,7 +95,7 @@ func (c *moveCluster) immovable(followsList bool) string {
 	if held == nil {
 		return ""
 	}
-	return held.reason
+	return held.reason + "; refused for " + held.refused
 }
 
 func ownNode(job *structs.Job) {
@@ -113,14 +113,14 @@ func TestImmovable(t *testing.T) {
 		{name: "no nodes are known"},
 		{name: "an empty node goes", nodes: 2, setup: func(c *moveCluster) { c.run("web", 6000, nil, 0) }},
 		{name: "there is room", nodes: 2, setup: func(c *moveCluster) { c.run("web", 2000, nil, 0, 1) }},
-		{name: "there is none", nodes: 2, want: "allocation web.g[0] of job web on the node n0 has no other place (memory on 1 nodes)",
+		{name: "there is none", nodes: 2, want: "work on its nodes has no other place (memory on 1 nodes)",
 			setup: func(c *moveCluster) { c.run("web", 5000, nil, 0, 1) }},
 		// Each of the two alone has a place, both together have not: 4000 MB are free.
 		{name: "room for one of two", nodes: 2, want: "has no other place", setup: func(c *moveCluster) {
 			c.run("web", 3000, nil, 0, 0)
 			c.run("small", 1000, nil, 1, 1, 1, 1)
 		}},
-		{name: "each node has one of its own", nodes: 3, want: "distinct_hosts on 2 nodes", setup: func(c *moveCluster) {
+		{name: "each node has one of its own", nodes: 3, want: "has no other place; refused for distinct_hosts", setup: func(c *moveCluster) {
 			c.run("own", 100, ownNode, 0, 1, 2)
 		}},
 		{name: "a protected node stays", nodes: 2, want: "has no other place", setup: func(c *moveCluster) {
@@ -191,7 +191,7 @@ func TestImmovable_NoTime(t *testing.T) {
 	h, _, _ := demandHarness(t, []testGroup{{name: "workers-a", dc: "dc-a"}}, nil)
 	c := newMoveCluster(t, h, 2)
 	c.run("web", 10, nil, 0)
-	must.StrContains(t, c.whyStays(0, -time.Second), "the places for the work of the node n0 were not found in")
+	must.StrContains(t, c.whyStays(0, -time.Second), "the places for the work of a node were not found in")
 }
 
 // The first node that runs out of time ends the checks of a look, also those of the other
@@ -319,7 +319,7 @@ func TestScaleDown_WorkWithoutAPlace(t *testing.T) {
 	for _, ev := range events.events {
 		if ev.Direction == "down" {
 			told++
-			must.StrContains(t, ev.Reason, "workers-a is not lowered: allocation web.g[")
+			must.StrContains(t, ev.Reason, "workers-a is not lowered: work on its nodes has no other place (memory on 1 nodes)")
 		}
 	}
 	must.Eq(t, 1, told)

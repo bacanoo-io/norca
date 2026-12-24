@@ -97,7 +97,7 @@ func (m *mover) leavers(g *demandGroup) ([]leaver, error) {
 	return out, nil
 }
 
-// whyStays says which allocation of the node has no other place, nil when all have one.
+// whyStays says why the work of the node has no other place, nil when it has one.
 func (m *mover) whyStays(l leaver) (*stay, error) {
 	stuck, unchecked, err := m.plan.Check(l.node.ID, l.allocs, drainplan.Limits{Stuck: 1, Deadline: time.Now().Add(m.time), Keep: m.keep})
 	switch {
@@ -105,18 +105,17 @@ func (m *mover) whyStays(l leaver) (*stay, error) {
 		return nil, err
 	case len(stuck) == 0:
 		m.isLate = true
-		return &stay{node: l.node.ID, reason: fmt.Sprintf("the places for the work of the node %s were not found in %s", l.node.Name, m.time)}, nil
+		return &stay{node: l.node, reason: fmt.Sprintf("the places for the work of a node were not found in %s", m.time)}, nil
 	}
 	s := stuck[0]
-	what := fmt.Sprintf("allocation %s of job %s on the node %s", s.Alloc.Name, s.Alloc.JobID, l.node.Name)
-	held := &stay{node: l.node.ID, alloc: s.Alloc.ID}
+	held := &stay{node: l.node, alloc: s.Alloc, refused: s.Reason}
 	switch {
 	case s.Kind == structs.DrainPlanVersionHeld:
-		held.reason = what + " is in a deployment that is not promoted or approved yet"
-	case s.Reason == "":
-		held.reason = what + " has no other place"
+		held.reason = "work on its nodes is in a deployment that is not promoted or approved yet"
+	case !s.IsRoom():
+		held.reason = "work on its nodes has no other place"
 	default:
-		held.reason = fmt.Sprintf("%s has no other place (%s on %d nodes)", what, s.Reason, s.Nodes)
+		held.reason = fmt.Sprintf("work on its nodes has no other place (%s on %d nodes)", s.Reason, s.Nodes)
 	}
 	return held, nil
 }

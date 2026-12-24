@@ -26,8 +26,9 @@ import (
 // A check is not cheap in a large region, so a try ends after a few nodes that stay, or
 // after one that took too long. Then the other groups wait for the next look.
 // These come last in the next try, which is after unneeded_for. When no node was found
-// the scale is not lowered, and the condition ScaleDownHeld of the group names the node
-// and the allocation until that is over.
+// the scale is not lowered, and the condition ScaleDownHeld of the group says why until
+// that is over. Who reads node groups may have no right to read jobs or nodes, so the
+// condition and the event name neither; the log of the leader does.
 
 const (
 	// supportsKey is the status field in which the operator lists the fields of the
@@ -48,9 +49,13 @@ const (
 
 // stay is why a node of a group may not go.
 type stay struct {
-	node, alloc string // the IDs
-	reason      string
-	at          time.Time // of the check
+	node   *structs.Node
+	alloc  *structs.Allocation // nil when there was no time to find it
+	reason string              // without names
+	// refused is what most nodes refuse the allocation for. It can have a constraint of
+	// the job in it.
+	refused string
+	at      time.Time // of the check
 }
 
 // errLookIsLate says that a check of another group took so long that this one has to wait
@@ -129,6 +134,11 @@ func (d *demandRun) staysFor(g *demandGroup) bool {
 		return false
 	}
 	c.setHeld(held)
+	names := []any{"node_group", g.name, "node", held.node.Name, "reason", held.reason}
+	if held.alloc != nil {
+		names = append(names, "allocation", held.alloc.ID, "namespace", held.alloc.Namespace, "job", held.alloc.JobID, "refused_for", held.refused)
+	}
+	d.r.logger.Info("a node group is not lowered", names...)
 	if c.told == held.reason {
 		return true
 	}
@@ -297,11 +307,7 @@ func heldCondition(held *stay) map[string]any {
 	if held == nil {
 		return map[string]any{"type": condScaleDownHeld, "status": "False", "reason": "None"}
 	}
-	c := map[string]any{"type": condScaleDownHeld, "status": "True", "reason": reasonNoOtherPlace, "message": held.reason, "node": held.node}
-	if held.alloc != "" {
-		c["allocation"] = held.alloc
-	}
-	return c
+	return map[string]any{"type": condScaleDownHeld, "status": "True", "reason": reasonNoOtherPlace, "message": held.reason}
 }
 
 // heldMessage reads the condition ScaleDownHeld, "" when it is not set.

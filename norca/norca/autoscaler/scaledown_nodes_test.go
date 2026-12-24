@@ -6,6 +6,8 @@ package autoscaler
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -100,8 +102,9 @@ func TestScaleDown_NodesLetGo(t *testing.T) {
 	held := heldOf(scaler)
 	must.Eq(t, any("True"), held["status"])
 	must.Eq(t, any(reasonNoOtherPlace), held["reason"])
-	must.Eq(t, any(c.nodes[0].ID), held["node"])
-	must.StrContains(t, held["message"].(string), "of job pinned-n0 on the node n0 has no other place")
+	// Who reads the group may not have the right to read the nodes and the jobs.
+	must.Eq(t, any("work on its nodes has no other place"), held["message"])
+	must.Eq(t, []string{"lastTransitionTime", "message", "reason", "status", "type"}, slices.Sorted(maps.Keys(held)))
 
 	c.look(15)
 	must.Eq(t, map[string]int64{"workers-a": 11}, scaledTo(scaler.fakeObjectScaler))

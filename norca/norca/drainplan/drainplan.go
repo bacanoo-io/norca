@@ -60,6 +60,10 @@ type Stuck struct {
 	Nodes  int
 }
 
+// IsRoom reports whether the nodes have too little CPU, memory or disk. Every other
+// reason can be a text of the job, such as a constraint with the name of a node.
+func (s Stuck) IsRoom() bool { return slices.Contains(roomReasons, s.Reason) }
+
 // Limits bound a check. The zero value has none.
 type Limits struct {
 	// Stuck ends the check after so many allocations without a place.
