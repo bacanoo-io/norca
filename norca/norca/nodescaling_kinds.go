@@ -69,7 +69,9 @@ const nodeGroupKindSchema = `{
               "end": {"type": "string", "pattern": "^[^ ]+( +[^ ]+){4}$"},
               "duration": {"type": "string", ` + nodeDuration + `},
               "min": {"type": "integer", "minimum": 0},
-              "max": {"type": "integer", "minimum": 0}
+              "max": {"type": "integer", "minimum": 0},
+              "headroom_nodes": {"type": "integer", "minimum": 0},
+              "headroom_percent": {"type": "number", "minimum": 0, "maximum": 100}
             },
             "additionalProperties": false
           }
@@ -367,8 +369,8 @@ func builtinNodeScalingKinds() []*structs.ObjectKind {
 					Message:    "a window of schedule needs exactly one of end and duration",
 				},
 				{
-					Expression: "!has(self.spec.schedule) || self.spec.schedule.all(k, has(self.spec.schedule[k].min) || has(self.spec.schedule[k].max))",
-					Message:    "a window of schedule needs min or max",
+					Expression: "!has(self.spec.schedule) || self.spec.schedule.all(k, has(self.spec.schedule[k].min) || has(self.spec.schedule[k].max) || has(self.spec.schedule[k].headroom_nodes) || has(self.spec.schedule[k].headroom_percent))",
+					Message:    "a window of schedule needs min, max, headroom_nodes or headroom_percent",
 				},
 				{
 					Expression: "!has(self.spec.schedule) || self.spec.schedule.all(k, !has(self.spec.schedule[k].min) || !has(self.spec.schedule[k].max) || self.spec.schedule[k].min <= self.spec.schedule[k].max)",

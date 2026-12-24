@@ -97,6 +97,44 @@ func TestNodeGroupBounds(t *testing.T) {
 	}
 }
 
+// The headroom of a window takes the place of that of the group, also a smaller one, each
+// field for itself; of overlapping windows the largest holds.
+func TestNodeGroupBounds_Headroom(t *testing.T) {
+	ci.Parallel(t)
+	w := func(field string, value float64) map[string]any {
+		return window("0 * * * *", "1h", map[string]float64{field: value})
+	}
+	closed := window("0 3 * * *", "1h", map[string]float64{"headroom_nodes": 9})
+	for _, tc := range []struct {
+		name          string
+		nodes, share  any
+		windows       map[string]any
+		want          int64
+		wantShare     float64
+		namesHeadroom bool
+	}{
+		{name: "none"},
+		{name: "0 is none", nodes: 0.0},
+		{name: "of the group", nodes: 2.0, share: 5.0, want: 2, wantShare: 5, namesHeadroom: true},
+		{name: "a larger one", nodes: 2.0, windows: map[string]any{"a": w("headroom_nodes", 4)}, want: 4, namesHeadroom: true},
+		{name: "a smaller one", nodes: 2.0, windows: map[string]any{"a": w("headroom_nodes", 0)}, want: 0, namesHeadroom: true},
+		{name: "two windows", nodes: 9.0, windows: map[string]any{"a": w("headroom_nodes", 3), "b": w("headroom_nodes", 1)}, want: 3, namesHeadroom: true},
+		{name: "two windows, the other way round", nodes: 9.0, windows: map[string]any{"a": w("headroom_nodes", 1), "b": w("headroom_nodes", 3)}, want: 3, namesHeadroom: true},
+		{name: "the share for itself", nodes: 2.0, share: 50.0, windows: map[string]any{"a": w("headroom_percent", 10)}, want: 2, wantShare: 10, namesHeadroom: true},
+		{name: "a window that is closed", windows: map[string]any{"a": closed}, namesHeadroom: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := map[string]any{"max": 8.0, "headroom_nodes": tc.nodes, "headroom_percent": tc.share, "schedule": tc.windows}
+			b, err := nodeGroupBounds(spec, time.Date(2026, 11, 9, 10, 30, 0, 0, time.UTC))
+			must.NoError(t, err)
+			must.Eq(t, tc.want, b.headNodes)
+			must.Eq(t, tc.wantShare, b.headPercent)
+			must.Eq(t, tc.namesHeadroom, b.hasStandby)
+			must.Eq(t, 1, b.min)
+		})
+	}
+}
+
 // always is a window that is active whenever it is looked at.
 func always(bounds map[string]float64) map[string]any {
 	return map[string]any{"now": window("* * * * *", "1h", bounds)}

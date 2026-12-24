@@ -295,77 +295,70 @@ func gauges(h *harness, ready, allocated float64) {
 	h.newRunner()
 }
 
-func TestDemand_Headroom(t *testing.T) {
-	ci.Parallel(t)
-	ctx := context.Background()
-
-	// Four nodes, 75% allocated: one node free; two wanted.
-	h, objects, _ := demandHarness(t,
-		[]testGroup{{name: "workers-a", dc: "dc-a", spec: map[string]any{"headroom_nodes": float64(2)}}}, nil)
-	gauges(h, 4, 75)
-	must.NoError(t, h.runner.scaleForDemand(ctx))
-	must.Eq(t, map[string]int64{"workers-a": 2}, scaledTo(objects))
-
-	// The cooldown of the group holds the headroom (the nodes asked for do
-	// not show in the gauges yet, so it would ask again) until it is over.
-	h.clock.Advance(time.Minute)
-	must.NoError(t, h.runner.scaleForDemand(ctx))
-	must.Len(t, 1, objects.requests())
-	h.clock.Advance(10 * time.Minute)
-	must.NoError(t, h.runner.scaleForDemand(ctx))
-	must.Len(t, 2, objects.requests())
-
-	// A share of the nodes of the group: half of four is two.
-	h, objects, _ = demandHarness(t,
-		[]testGroup{{name: "workers-a", dc: "dc-a", spec: map[string]any{"headroom_percent": float64(50)}}}, nil)
-	gauges(h, 4, 75)
-	must.NoError(t, h.runner.scaleForDemand(ctx))
-	must.Eq(t, map[string]int64{"workers-a": 2}, scaledTo(objects))
-
-	// The larger of the two applies.
-	h, objects, _ = demandHarness(t,
-		[]testGroup{{name: "workers-a", dc: "dc-a", spec: map[string]any{"headroom_percent": float64(50), "headroom_nodes": float64(3)}}}, nil)
-	gauges(h, 4, 75)
-	must.NoError(t, h.runner.scaleForDemand(ctx))
-	must.Eq(t, map[string]int64{"workers-a": 3}, scaledTo(objects)) // 3 wanted, 1 free: 2 more
-
-	// Nodes on their way count as free capacity.
-	h, objects, _ = demandHarness(t,
-		[]testGroup{{name: "workers-a", dc: "dc-a", spec: map[string]any{"headroom_nodes": float64(2), "replicas": float64(2)},
-			status: map[string]any{"joining": float64(1)}}}, nil)
-	gauges(h, 4, 75)
-	must.NoError(t, h.runner.scaleForDemand(ctx))
-	must.Len(t, 0, objects.requests())
-
-	// Enough free capacity, and gauges that can't be read: nothing.
-	h, objects, _ = demandHarness(t,
-		[]testGroup{{name: "workers-a", dc: "dc-a", spec: map[string]any{"headroom_nodes": float64(2)}}}, nil)
-	gauges(h, 4, 25)
-	must.NoError(t, h.runner.scaleForDemand(ctx))
-	must.Len(t, 0, objects.requests())
-	h.deps.GaugeHistory = func(string, map[string]string, time.Time, time.Time) (float64, float64, int, error) {
-		return 0, 0, 0, nil
+// headroomGroup has 4 nodes, and work on so many of them.
+func headroomGroup(t *testing.T, spec map[string]any, busy int) (*raisedCluster, *fakeObjectScaler) {
+	spec["replicas"] = float64(4)
+	h, objects, _ := demandHarness(t, []testGroup{{name: "workers-a", dc: "dc-a", spec: spec}}, nil)
+	c := &raisedCluster{t: t, h: h, objects: objects}
+	c.join(4)
+	for i := range busy {
+		c.place("web", i+1)
 	}
-	h.newRunner()
-	must.NoError(t, h.runner.scaleForDemand(ctx))
-	must.Len(t, 0, objects.requests())
-
-	// A group with no node at all (min = 0) gets the headroom.
-	h, objects, _ = demandHarness(t,
-		[]testGroup{{name: "workers-a", dc: "dc-a", spec: map[string]any{"headroom_nodes": float64(1), "replicas": float64(0)},
-			status: map[string]any{"replicas": float64(0)}}}, nil)
-	gauges(h, 0, 0)
-	must.NoError(t, h.runner.scaleForDemand(ctx))
-	must.Eq(t, map[string]int64{"workers-a": 1}, scaledTo(objects))
+	gauges(h, 4, 75)
+	return c, objects
 }
 
-// One node of the group is free and one is wanted: nothing is asked for, whatever the
+func TestDemand_Headroom(t *testing.T) {
+	ci.Parallel(t)
+
+	// Four nodes, one without work; two wanted. What the gauges say does not matter.
+	c, objects := headroomGroup(t, map[string]any{"headroom_nodes": float64(2)}, 3)
+	must.Eq(t, 5, c.looks(1))
+
+	// The cooldown of the group holds the headroom until it is over.
+	c.objects.setStatus("workers-a", map[string]any{"replicas": float64(5)})
+	must.Eq(t, 5, c.looks(1))
+	c.h.clock.Advance(10 * time.Minute)
+	must.Eq(t, 6, c.looks(1))
+	must.Len(t, 2, objects.requests())
+
+	// A share of the nodes of the group: half of four is two, and one is free.
+	c, _ = headroomGroup(t, map[string]any{"headroom_percent": float64(50)}, 4)
+	must.Eq(t, 5, c.looks(1))
+
+	// Each of the two has to be there: 3 nodes without work, or half of the capacity.
+	c, _ = headroomGroup(t, map[string]any{"headroom_percent": float64(50), "headroom_nodes": float64(3)}, 3)
+	must.Eq(t, 6, c.looks(1))
+	c, _ = headroomGroup(t, map[string]any{"headroom_percent": float64(75), "headroom_nodes": float64(1)}, 3)
+	must.Eq(t, 6, c.looks(1))
+
+	// Nodes on their way count.
+	c, objects = headroomGroup(t, map[string]any{"headroom_nodes": float64(2)}, 2)
+	c.setSpec("workers-a", "replicas", float64(5))
+	c.objects.setStatus("workers-a", map[string]any{"joining": float64(1)})
+	c.place("web", 3)
+	must.Eq(t, 5, c.looks(1))
+	must.Len(t, 0, objects.requests())
+
+	// Enough nodes, and a share when the gauges can't be read: nothing.
+	c, objects = headroomGroup(t, map[string]any{"headroom_nodes": float64(2)}, 2)
+	must.Eq(t, 4, c.looks(1))
+	c, objects = headroomGroup(t, map[string]any{"headroom_percent": float64(50)}, 4)
+	c.h.deps.GaugeHistory = func(string, map[string]string, time.Time, time.Time) (float64, float64, int, error) {
+		return 0, 0, 0, nil
+	}
+	c.h.newRunner()
+	must.Eq(t, 4, c.looks(1))
+	must.Len(t, 0, objects.requests())
+}
+
+// One node of the group is free and that share is wanted: nothing is asked for, whatever the
 // rounding of the shares in the gauges makes of it.
 func TestDemand_HeadroomIsExact(t *testing.T) {
 	ci.Parallel(t)
 	for nodes := 2.0; nodes <= 100; nodes++ {
 		h, objects, _ := demandHarness(t,
-			[]testGroup{{name: "workers-a", dc: "dc-a", spec: map[string]any{"headroom_nodes": float64(1)}}}, nil)
+			[]testGroup{{name: "workers-a", dc: "dc-a", spec: map[string]any{"headroom_percent": 100 / nodes}}}, nil)
 		gauges(h, nodes, (nodes-1)/nodes*100)
 		must.NoError(t, h.runner.scaleForDemand(context.Background()))
 		must.Len(t, 0, objects.requests(), must.Sprintf("%.0f nodes", nodes))

@@ -145,7 +145,10 @@ func (d *demandRun) withdraw() {
 		}
 		made := g.ready + g.joining
 		unused := min(g.pendingFree(), g.spec-made)
-		if g.keepsAhead() {
+		if g.headNodes > 0 {
+			unused = min(unused, int64(len(d.standing(g)))+g.pendingFree()-g.headNodes)
+		}
+		if g.keepsShare() {
 			if !g.freeKnown {
 				continue
 			}

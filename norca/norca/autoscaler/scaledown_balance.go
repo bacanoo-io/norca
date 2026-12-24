@@ -89,7 +89,7 @@ func (d *demandRun) overShare(pool string, unneeded *demandGroup) *demandGroup {
 			continue
 		}
 		// A node of the headroom or the reserve would only be asked for again.
-		if nodes, share, ok := d.r.groupUsage(g.policy, d.now); g.keepsAhead() && (!ok || !g.canSpare(nodes, share*nodes)) {
+		if nodes, share, ok := d.r.groupUsage(g.policy, d.now); !ok && g.keepsShare() || !d.canSpare(g, nodes, share*nodes) {
 			continue
 		}
 		over, most = g, e

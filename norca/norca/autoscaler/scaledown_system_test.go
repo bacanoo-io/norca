@@ -29,7 +29,7 @@ func TestScaleDown_OnlySystemJobs(t *testing.T) {
 		{name: "one node", nodes: 1, want: 1},
 		{name: "two nodes", nodes: 2, want: 1},
 		{name: "the minimum", nodes: 2, want: 2, spec: map[string]any{"min": float64(2)}},
-		{name: "the headroom in nodes", nodes: 2, want: 2, spec: map[string]any{"headroom_nodes": float64(1)}},
+		{name: "the headroom in nodes", nodes: 3, want: 2, spec: map[string]any{"headroom_nodes": float64(2)}},
 		{name: "the headroom in percent", nodes: 2, want: 1, spec: map[string]any{"headroom_percent": float64(20)}},
 		{name: "a node that the servers do not know", nodes: 1, reported: 2, want: 2},
 		{name: "a service on one of them", nodes: 2, want: 2, setup: func(c *moveCluster) { c.run("web", 100, nil, 1) }},

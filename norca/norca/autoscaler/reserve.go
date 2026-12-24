@@ -5,7 +5,10 @@ package autoscaler
 
 import (
 	"fmt"
+	"math"
 	"slices"
+
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
 // The reserve for the loss of a datacenter. The headroom of a node group is
@@ -17,8 +20,8 @@ import (
 // datacenters still holds the allocated work. For n even datacenters that is
 // 1/(n-1) more capacity.
 //
-// The reserve of a group is free capacity like its headroom, and the larger
-// of the two applies: it raises the scale ahead of the work (after the
+// The reserve of a group is free capacity like its headroom in percent, and the
+// larger of the two applies: it raises the scale ahead of the work (after the
 // cooldown of the group) and keeps the scale down from taking it.
 //
 // No reserve is kept while a group of the pool is not healthy: a datacenter
@@ -36,16 +39,55 @@ import (
 const nodeRounding = 1e-6
 
 // aheadWanted returns the free capacity the group keeps ahead of the work, in
-// nodes: its headroom (a number of nodes, or a share of the nodes it has) or
-// its reserve for the loss of a datacenter, whichever is the most.
+// nodes, wherever it is: its headroom in percent of the nodes it has or its reserve
+// for the loss of a datacenter, whichever is the most.
 func (g *demandGroup) aheadWanted(nodes float64) float64 {
-	return max(float64(g.headNodes), g.headPercent/100*nodes, g.reserve)
+	return max(g.headPercent/100*nodes, g.reserve)
 }
 
-// keepsAhead reports whether the group keeps any capacity free ahead of the
-// work.
-func (g *demandGroup) keepsAhead() bool {
-	return g.headNodes > 0 || g.headPercent > 0 || g.reserve > 0
+// keepsShare reports whether the group keeps free capacity, wherever it is.
+func (g *demandGroup) keepsShare() bool {
+	return g.headPercent > 0 || g.reserve > 0
+}
+
+// standing returns the nodes of the group that stand ready for work: nothing is broken on
+// them, and nothing but system jobs runs there.
+func (d *demandRun) standing(g *demandGroup) []*structs.Node {
+	var out []*structs.Node
+	for _, node := range g.members {
+		if node.Ready() && isSound(node) && !d.hasWork(node.ID) {
+			out = append(out, node)
+		}
+	}
+	return out
+}
+
+// aheadShort returns how many nodes the group is short of for its headroom and its reserve,
+// and what it is short of. pending are the nodes on their way that no work was put on.
+func (d *demandRun) aheadShort(g *demandGroup, pending int64) (add int64, reason string) {
+	if g.headNodes > 0 {
+		standing := int64(len(d.standing(g)))
+		add = max(g.headNodes-standing-pending, 0)
+		reason = fmt.Sprintf("headroom: %d nodes stand ready (and %d on their way), %d wanted", standing, pending, g.headNodes)
+	}
+	// Without the gauges there is no guess.
+	if g.keepsShare() && g.freeKnown {
+		wanted := g.aheadWanted(g.freeNodes)
+		if short := int64(math.Ceil(wanted - g.free - float64(pending) - nodeRounding)); short > add {
+			add, reason = short, g.aheadReason(wanted, pending)
+		}
+	}
+	return add, reason
+}
+
+// isStandbyBroken reports whether the nodes that were bought last are all broken, twice as
+// many as the headroom is short of: the broken ones were replaced once, and more nodes of
+// this group would only break too.
+func (g *demandGroup) isStandbyBroken(short int64) bool {
+	newest := int(max(short, g.headNodes)) * 2
+	return len(g.members) >= newest && !slices.ContainsFunc(g.members[:newest], func(node *structs.Node) bool {
+		return node.Status == structs.NodeStatusReady && isSound(node)
+	})
 }
 
 // aheadReason says what the free capacity of the group is short of.

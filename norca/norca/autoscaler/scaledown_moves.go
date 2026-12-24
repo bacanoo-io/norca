@@ -43,6 +43,9 @@ const (
 type mover struct {
 	plan *drainplan.Planner
 	time time.Duration // for the check of one node
+	// keep are the nodes that stand ready as the headroom of the groups. Work that moves
+	// there would only make its group buy the next.
+	keep map[string]bool
 	// isLate says that a check took longer. The work of the nodes that drain is most of
 	// it, and the same for each node, so this look makes no other check.
 	isLate bool
@@ -55,7 +58,15 @@ func (d *demandRun) placeFinder() (*mover, error) {
 		if err != nil {
 			return nil, err
 		}
-		d.mover = &mover{plan: drainplan.New(d.r.logger, snap), time: placesTime}
+		d.mover = &mover{plan: drainplan.New(d.r.logger, snap), time: placesTime, keep: map[string]bool{}}
+		for _, g := range d.groups {
+			if g.headNodes > 0 {
+				standing := d.standing(g)
+				for _, node := range standing[:min(len(standing), int(g.headNodes))] {
+					d.mover.keep[node.ID] = true
+				}
+			}
+		}
 	}
 	return d.mover, nil
 }
@@ -88,7 +99,7 @@ func (m *mover) leavers(g *demandGroup) ([]leaver, error) {
 
 // whyStays says which allocation of the node has no other place, nil when all have one.
 func (m *mover) whyStays(l leaver) (*stay, error) {
-	stuck, unchecked, err := m.plan.Check(l.node.ID, l.allocs, drainplan.Limits{Stuck: 1, Deadline: time.Now().Add(m.time)})
+	stuck, unchecked, err := m.plan.Check(l.node.ID, l.allocs, drainplan.Limits{Stuck: 1, Deadline: time.Now().Add(m.time), Keep: m.keep})
 	switch {
 	case err != nil || len(stuck)+unchecked == 0:
 		return nil, err

@@ -45,8 +45,8 @@ func sizedDownGroup(name, dc string, n int) testGroup {
 	return g
 }
 
-func withHeadroom(g testGroup, nodes int) testGroup {
-	g.spec["headroom_nodes"] = float64(nodes)
+func withHeadroom(g testGroup, percent int) testGroup {
+	g.spec["headroom_percent"] = float64(percent)
 	return g
 }
 
@@ -120,7 +120,7 @@ func TestScaleDown_BalanceLeavesTheUnneededGroup(t *testing.T) {
 		},
 		{
 			name:   "the group above its share needs the node for its headroom",
-			groups: []testGroup{withHeadroom(sizedDownGroup("workers-a", "dc-a", 8), 2), sizedDownGroup("workers-b", "dc-b", 5)},
+			groups: []testGroup{withHeadroom(sizedDownGroup("workers-a", "dc-a", 8), 25), sizedDownGroup("workers-b", "dc-b", 5)},
 			use:    map[string]dcUse{"dc-a": {ready: 8, allocated: 70}, "dc-b": {ready: 5, allocated: 0}},
 		},
 	}

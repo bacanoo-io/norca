@@ -208,11 +208,12 @@ type demandGroup struct {
 	// that reserves cores; 0 when it is not known.
 	coreMHz float64
 
-	// The headroom: free capacity worth this many nodes of the group, or
-	// this share of the nodes it has (the larger applies), and the free
-	// capacity the cluster gauges show, in nodes.
+	// The headroom: this many nodes that stand ready without work, and free
+	// capacity worth this share of the nodes the group has. free is the
+	// capacity that the cluster gauges show, in nodes.
 	headNodes   int64
 	headPercent float64
+	hasStandby  bool // the group or one of its windows names a headroom
 	free        float64
 	freeNodes   float64 // ready, eligible nodes the free capacity is in
 	freeKnown   bool
@@ -405,6 +406,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 			delete(r.badWindows, name)
 		}
 		g.min, g.max, g.windows = bounds.min, bounds.max, bounds.windows
+		g.headNodes, g.headPercent, g.hasStandby = bounds.headNodes, bounds.headPercent, bounds.hasStandby
 		g.spill, _ = spec["spill"].(bool)
 		g.class = asString(spec["node_class"])
 		g.decision = asMap(status[decisionKey])
@@ -469,11 +471,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 			}
 		}
 		r.warnDiskUnknown(g)
-		g.headNodes = asInt(spec["headroom_nodes"])
-		if v, ok := spec["headroom_percent"].(float64); ok {
-			g.headPercent = v
-		}
-		if g.headNodes > 0 || g.headPercent > 0 || r.cfg.NodeScaling.pool(g.pool).ReserveDatacenterLoss {
+		if g.headPercent > 0 || r.cfg.NodeScaling.pool(g.pool).ReserveDatacenterLoss {
 			g.freeNodes, g.free, g.freeKnown = r.freeCapacity(p, now)
 		}
 		g.takeSystemWork(system)
@@ -808,23 +806,21 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 		pendingLeft := g.pendingFree()
 
 		// The headroom, and the reserve for the loss of a datacenter
-		// (reserve.go): free capacity worth a number of nodes ahead of the
+		// (reserve.go): nodes without work and free capacity ahead of the
 		// work. It is an ahead-of-time trigger, so it waits for the cooldown
 		// of the group; the blocked work does not.
 		var headAdd int64
 		var headReason string
-		if g.keepsAhead() && g.hasNode {
-			wanted := g.aheadWanted(g.freeNodes)
-			have := g.free + float64(pendingLeft)
-			switch {
-			case !g.freeKnown:
-				// The gauges can't be read: no guess.
-			case have < wanted-nodeRounding:
-				headAdd = int64(math.Ceil(wanted - have - nodeRounding))
-				headReason = g.aheadReason(wanted, pendingLeft)
-			}
+		if g.hasNode {
+			headAdd, headReason = d.aheadShort(g, pendingLeft)
 		}
-		if headAdd > 0 && r.cooling(g) {
+		switch {
+		case headAdd <= 0:
+		case g.isStandbyBroken(headAdd):
+			headAdd = 0
+			blocked["standby/"+g.name] = fmt.Sprintf("the newest nodes of the node group %s are all broken: "+
+				"no more nodes are bought for the headroom until one of them is ready", g.name)
+		case r.cooling(g):
 			headAdd = 0
 		}
 
@@ -958,7 +954,7 @@ func (d *demandRun) event(id, reason string) (string, *structs.ScalingDecisionEv
 		if len(parts) == 2 {
 			ev.Group = parts[0]
 		}
-	case "limit", "refused":
+	case "limit", "refused", "standby":
 		ev.Group = rest
 	case "unhealthy":
 		ev.Group = rest

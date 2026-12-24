@@ -189,7 +189,7 @@ func TestHeadroomSpecial_LimitedByTheMaximum(t *testing.T) {
 func TestHeadroomSpecial_MemoryIsTheScarcerDimension(t *testing.T) {
 	ci.Parallel(t)
 	h, objects, _ := demandHarness(t, []testGroup{{name: "workers-a", dc: "dc-a",
-		spec: map[string]any{"headroom_nodes": float64(2)}}}, nil)
+		spec: map[string]any{"headroom_percent": float64(50)}}}, nil)
 	h.deps.GaugeHistory = gaugeFunc(4, 10, 90) // CPU 10%, memory 90%
 	h.newRunner()
 	must.NoError(t, h.runner.scaleForDemand(context.Background()))

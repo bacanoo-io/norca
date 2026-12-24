@@ -25,9 +25,10 @@ import (
 //   - no blocked work could use it, and none was given to it in this look;
 //   - it has all its nodes (none joining, none being removed) and is above min;
 //   - its allocated share, without one node of the group, is below
-//     utilization_below, or nothing but system jobs runs on its nodes; and the
-//     free capacity without that node still covers the headroom and the reserve
-//     for the loss of a datacenter (reserve.go);
+//     utilization_below, or nothing but system jobs runs on its nodes, or more
+//     nodes stand ready than the headroom that it names asks for; and what is
+//     left without that node still covers the headroom and the reserve for the
+//     loss of a datacenter (reserve.go);
 //   - delay_after_add has passed since the scale was last raised, and the
 //     group is not in its cooldown;
 //   - the operator does not veto it: the condition ScaleDownBlocked, until
@@ -154,13 +155,19 @@ func (d *demandRun) unneeded(g *demandGroup) (string, bool) {
 		share*100, nodes, without, g.down.utilizationBelow)
 	if without >= g.down.utilizationBelow {
 		// The allocated share is never below 0: with that the group keeps its nodes.
-		if g.down.utilizationBelow <= 0 || !d.isWithoutWork(g) {
+		switch {
+		case g.down.utilizationBelow <= 0:
+			return "", false
+		case d.isWithoutWork(g):
+			reason = fmt.Sprintf("only system jobs run on its %.0f nodes", nodes)
+			used -= share // that of the node goes with it
+		case g.hasStandby && int64(len(d.standing(g))) > g.headNodes:
+			reason = fmt.Sprintf("more nodes stand ready without work than the headroom of %d", g.headNodes)
+		default:
 			return "", false
 		}
-		reason = fmt.Sprintf("only system jobs run on its %.0f nodes", nodes)
-		used -= share // that of the node goes with it
 	}
-	if !g.canSpare(nodes, used) {
+	if !d.canSpare(g, nodes, used) {
 		return "", false
 	}
 	return reason, true
@@ -179,10 +186,13 @@ func (d *demandRun) isWithoutWork(g *demandGroup) bool {
 	})
 }
 
-// canSpare reports whether the free capacity of the group still covers its headroom and
-// its reserve without one of its nodes. used is the allocated part, in nodes.
-func (g *demandGroup) canSpare(nodes, used float64) bool {
-	return !g.keepsAhead() || nodes-used-1 >= g.aheadWanted(nodes-1)-nodeRounding
+// canSpare reports whether the group still has its headroom and its reserve without one of
+// its nodes. used is the allocated part, in nodes.
+func (d *demandRun) canSpare(g *demandGroup, nodes, used float64) bool {
+	if g.headNodes > 0 && int64(len(d.standing(g))) <= g.headNodes {
+		return false
+	}
+	return !g.keepsShare() || nodes-used-1 >= g.aheadWanted(nodes-1)-nodeRounding
 }
 
 // scaleDown lowers the scale of the groups that have been unneeded for long

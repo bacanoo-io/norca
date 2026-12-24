@@ -47,6 +47,8 @@ func TestNodeScalingKinds_Schedule(t *testing.T) {
 		"a maximum with an end":     w(map[string]any{"start": "0 22 * * *", "end": "0 6 * * *", "max": 2}),
 		"both, in days":             w(map[string]any{"start": "0 0 1 * *", "duration": "2d", "min": 2, "max": 5}),
 		"the bounds of the group":   w(map[string]any{"start": "0 0 * * *", "duration": "1h", "min": 10, "max": 1}),
+		"a headroom in nodes":       w(map[string]any{"start": "0 7 * * *", "duration": "1h", "headroom_nodes": 0}),
+		"a headroom in percent":     w(map[string]any{"start": "0 7 * * *", "duration": "1h", "headroom_percent": 12.5}),
 		"two windows": {
 			"day":   map[string]any{"start": "0 7 * * *", "duration": "12h", "min": 4},
 			"night": map[string]any{"start": "0 22 * * *", "duration": "8h", "max": 2},
@@ -68,7 +70,8 @@ func TestNodeScalingKinds_Schedule(t *testing.T) {
 		"a start of four fields":    w(map[string]any{"start": "0 7 * *", "duration": "1h", "min": 2}),
 		"an end and a duration":     w(map[string]any{"start": "0 7 * * *", "end": "0 8 * * *", "duration": "1h", "min": 2}),
 		"neither end nor duration":  w(map[string]any{"start": "0 7 * * *", "min": 2}),
-		"neither min nor max":       w(map[string]any{"start": "0 7 * * *", "duration": "1h"}),
+		"a share above 100":         w(map[string]any{"start": "0 7 * * *", "duration": "1h", "headroom_percent": 101}),
+		"nothing that changes":      w(map[string]any{"start": "0 7 * * *", "duration": "1h"}),
 		"a min above its max":       w(map[string]any{"start": "0 7 * * *", "duration": "1h", "min": 4, "max": 3}),
 		"a min above the max":       w(map[string]any{"start": "0 7 * * *", "duration": "1h", "min": 11}),
 		"a max below the min":       w(map[string]any{"start": "0 7 * * *", "duration": "1h", "max": 0}),

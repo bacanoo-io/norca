@@ -66,6 +66,8 @@ type Limits struct {
 	Stuck int
 	// Deadline ends the check at that time.
 	Deadline time.Time
+	// Keep are the nodes, by ID, that are no place for the work: they are to stay free.
+	Keep map[string]bool
 }
 
 func (l Limits) isOver() bool { return !l.Deadline.IsZero() && !time.Now().Before(l.Deadline) }
@@ -187,7 +189,7 @@ func (p *Planner) place(sim *scheduler.PlacementSim, nodeID string, alloc *struc
 		if n%deadlineNodes == deadlineNodes-1 && limits.isOver() {
 			return nil, true, nil
 		}
-		if node.ID == nodeID || !check.Available(node) {
+		if node.ID == nodeID || limits.Keep[node.ID] || !check.Available(node) {
 			continue
 		}
 		place := check.On(node)
