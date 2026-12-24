@@ -159,17 +159,22 @@ func (n nodeMeasure) share(u Unplaced) float64 {
 
 // isOpen reports whether a node can be asked for at all for the work in this look.
 func (p *packing) isOpen(item *demandItem) bool {
-	d, blocked := p.demandRun, p.blocked
+	d := p.demandRun
 	item.isClosed = true
+	among := d.groups
 	if item.Unverifiable != "" {
-		blocked["unverifiable/"+item.Namespace+"/"+item.Job+"/"+item.Group] = item.Unverifiable
-		d.noHelp(item.Unplaced, "a node that does not exist yet cannot be shown to pass "+item.Unverifiable)
-		d.stillBlocked(item)
-		return false
+		d.noteRefusals(item)
+		if among = d.unseenFor(item); len(among) == 0 {
+			p.tellUnverifiable(item)
+			d.stillBlocked(item)
+			return false
+		}
 	}
 	// A group whose nodes did not take the work is left out of it
 	// (demand_raised.go).
-	if waiting := d.tried(item); waiting != nil {
+	waiting := d.tried(item, among)
+	d.stillBlocked(item)
+	if waiting != nil {
 		// The nodes joined a moment ago: the scheduler is still to try
 		// the work on them. The group keeps them meanwhile.
 		waiting.demanded = true
@@ -177,6 +182,11 @@ func (p *packing) isOpen(item *demandItem) bool {
 	}
 	item.isClosed = false
 	return true
+}
+
+func (p *packing) tellUnverifiable(item *demandItem) {
+	p.tell(item, "unverifiable/"+item.Namespace+"/"+item.Job+"/"+item.Group, item.Unverifiable,
+		"a node that does not exist yet cannot be shown to pass "+item.Unverifiable)
 }
 
 // packItem gives the allocations of one task group to the groups that can take them.
@@ -195,14 +205,7 @@ func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, given
 	isFirstComing := false
 	classOut := 0 // of those, groups of a class the job's constraint does not allow
 	for _, g := range d.groups {
-		if !item.mayRunIn(g.dc) {
-			continue
-		}
-		// A job of a node pool uses the groups of that pool. A job
-		// that may run in any pool ("all") uses the groups that allow
-		// it with spill: by default work does not grow the groups of
-		// pools it was not meant for.
-		if g.pool != item.pool && !(item.pool == structs.NodePoolAll && g.spill) {
+		if !item.isFor(g) || item.Unverifiable != "" && !g.isUnseen() {
 			continue
 		}
 		inPool++
@@ -239,7 +242,9 @@ func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, given
 			rejected = append(rejected, g.name+": a system job has the static port of the work on each node")
 			continue
 		}
-		restricted, ok := item.Unplaced.Restrict(g.key())
+		unit := item.Unplaced
+		unit.Unverifiable = "" // the node is to show that
+		restricted, ok := unit.Restrict(g.key())
 		if !ok {
 			continue
 		}
@@ -283,6 +288,10 @@ func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, given
 	if len(candidates) == 0 && len(givenUp) > 0 {
 		reason := strings.Join(append(givenUp, rejected...), "; ")
 		p.tell(item, "stuck/"+item.Namespace+"/"+item.Job+"/"+item.Group, reason, reason)
+		return nil, nil
+	}
+	if len(candidates) == 0 && item.Unverifiable != "" && !isFirstComing {
+		p.tellUnverifiable(item)
 		return nil, nil
 	}
 	if len(candidates) == 0 {

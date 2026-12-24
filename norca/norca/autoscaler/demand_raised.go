@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
 // What became of the nodes that were added for blocked work. The scheduler has more
@@ -221,13 +219,13 @@ func (d *demandRun) limitOf(g *demandGroup) int64 {
 	return g.max
 }
 
-// tried looks at the records of blocked work. It returns a group whose nodes have
+// tried looks at the records of blocked work in the groups. It returns a group whose nodes have
 // just joined: the scheduler is still to try the work on them, and the group keeps
 // them meanwhile.
-func (d *demandRun) tried(item *demandItem) *demandGroup {
+func (d *demandRun) tried(item *demandItem, among []*demandGroup) *demandGroup {
 	var waiting *demandGroup
 	byGroup := d.r.raisedFor[workOf(item.Unplaced)]
-	for _, g := range d.groups {
+	for _, g := range among {
 		rec := byGroup[g.name]
 		if rec == nil {
 			continue
@@ -388,7 +386,7 @@ func (d *demandRun) isTrial(g *demandGroup, rec *raisedRecord, item *demandItem)
 	if rec != nil {
 		return rec.isTrial
 	}
-	if !slices.ContainsFunc(g.members, func(node *structs.Node) bool { return node.Status == structs.NodeStatusReady && isSound(node) }) {
+	if !slices.ContainsFunc(g.members, isReadySound) {
 		return true
 	}
 	byGroup := d.r.raisedFor[workOf(item.Unplaced)]
@@ -453,6 +451,7 @@ func (d *demandRun) forgetWork() {
 			delete(d.r.raisedFor, work)
 		}
 	}
+	d.r.refusedSince = d.refused
 	clear(d.r.emptySince)
 	for id, since := range d.empty {
 		if !since.IsZero() {

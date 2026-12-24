@@ -62,6 +62,10 @@ type Unplaced struct {
 	Distinct     []DistinctProperty
 	Unverifiable string
 
+	// NoNewNode says of unverifiable work that no new node takes it, whatever the
+	// node is made of. The first node of a group is not added for it either.
+	NoNewNode bool
+
 	// Classes are the constraints on ${node.class}: a node group helps only if
 	// the class of its nodes passes all of them.
 	Classes []ClassConstraint

@@ -132,6 +132,9 @@ type runner struct {
 	// standbySince is since when a node that names node groups to stand by for has been
 	// ready without a break (nodegroup_standby.go).
 	standbySince map[string]time.Time
+	// refusedSince is since when the own nodes of a group have refused work
+	// (nodegroup_unseen.go).
+	refusedSince map[filteredWork]time.Time
 
 	// diskUnknown are the node groups that do not say how much disk a node has.
 	diskUnknown map[string]bool
@@ -206,6 +209,7 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 		badWindows: map[string]string{},
 
 		standbySince: map[string]time.Time{},
+		refusedSince: map[filteredWork]time.Time{},
 		diskUnknown:  map[string]bool{},
 		readySeen:    map[string]int64{},
 

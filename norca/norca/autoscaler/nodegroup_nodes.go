@@ -97,6 +97,11 @@ func deviceNode(nodes []*structs.Node) *structs.Node {
 	return best
 }
 
+// isReadySound reports whether the node is ready and nothing of it is broken.
+func isReadySound(node *structs.Node) bool {
+	return node.Status == structs.NodeStatusReady && isSound(node)
+}
+
 // isSound reports whether all drivers, devices and CSI plugins of the node are
 // healthy. A node with a broken one says nothing about a new node.
 func isSound(node *structs.Node) bool {

@@ -616,6 +616,14 @@ func (d *demandItem) mayRunIn(dc string) bool {
 	return false
 }
 
+// isFor reports whether the group is one of those that the work may use. A job of a node
+// pool uses the groups of that pool. A job that may run in any pool ("all") uses the
+// groups that allow it with spill: by default work does not grow the groups of pools it was
+// not meant for.
+func (d *demandItem) isFor(g *demandGroup) bool {
+	return d.mayRunIn(g.dc) && (g.pool == d.pool || d.pool == structs.NodePoolAll && g.spill)
+}
+
 // collectDemandItems merges the demand by datacenter and pool into one item
 // per task group: the same work is reported in each datacenter it could use,
 // but it is placed once.
@@ -666,6 +674,10 @@ type demandRun struct {
 	// that has some (nodegroup_nodes.go).
 	index uint64
 	empty map[string]time.Time
+
+	// refused is the work that the own nodes of a group refuse in this look
+	// (nodegroup_unseen.go).
+	refused map[filteredWork]time.Time
 
 	// mover looks for other places of the work of a node (scaledown_moves.go), nil
 	// until a group is about to be lowered.
@@ -743,7 +755,7 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 		return err
 	}
 	d := &demandRun{r: r, now: now, groups: groups, cfg: r.cfg.NodeScaling, unhelped: map[targetKey]string{},
-		index: index, empty: map[string]time.Time{}, poolTotal: map[string]int64{}}
+		index: index, empty: map[string]time.Time{}, refused: map[filteredWork]time.Time{}, poolTotal: map[string]int64{}}
 	for _, g := range groups {
 		d.poolTotal[g.pool] += d.cfg.pool(g.pool).counted(g)
 	}

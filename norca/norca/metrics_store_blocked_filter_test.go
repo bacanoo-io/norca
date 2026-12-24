@@ -13,6 +13,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/shoenig/test/must"
 )
@@ -376,4 +377,47 @@ func TestIneligibleNodeGroups_HostVolumes(t *testing.T) {
 	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups))
 	request.PerAlloc, request.Type = false, structs.VolumeTypeCSI
 	must.SliceEmpty(t, ineligibleNodeGroups(&structs.Evaluation{}, job, tg, groups))
+}
+
+// TestNoNewNodeHelps: what no new node brings, whatever it is made of.
+func TestNoNewNodeHelps(t *testing.T) {
+	ci.Parallel(t)
+	constraint := func(l, op, r string) func(*structs.TaskGroup) {
+		return func(tg *structs.TaskGroup) {
+			tg.Tasks[0].Constraints = []*structs.Constraint{{LTarget: l, Operand: op, RTarget: r}}
+		}
+	}
+	same := func(*structs.TaskGroup) {}
+	for _, tc := range []struct {
+		reason string
+		change func(*structs.TaskGroup)
+		want   bool
+	}{
+		{"missing devices", same, false},
+		{"missing drivers", same, false},
+		{"missing compatible host volumes", same, false},
+		{"missing network", same, false},
+		{`missing host network "storage" for port "http"`, same, false},
+		{fmt.Sprintf(scheduler.FilterConstraintCSIPluginTemplate, "p", "n"), same, false},
+		{fmt.Sprintf(scheduler.FilterConstraintCSIPluginUnhealthyTemplate, "p", "n"), same, false},
+		{fmt.Sprintf(scheduler.FilterConstraintCSIPluginMaxVolumesTemplate, "p", "n"), same, false},
+		{scheduler.FilterConstraintsCSIPluginTopology, same, false},
+		{"unique names that must not be", constraint("${node.unique.name}", "!=", "x"), false},
+		{"separate", func(tg *structs.TaskGroup) { tg.Separate = []*structs.AllocAffinity{{Required: true}} }, false},
+		{"colocate that is a wish", func(tg *structs.TaskGroup) { tg.Colocate = []*structs.AllocAffinity{{Weight: 50}} }, false},
+
+		{"colocate", func(tg *structs.TaskGroup) { tg.Colocate = []*structs.AllocAffinity{{Required: true}} }, true},
+		{"missing devices", constraint("${node.unique.id}", "=", "x"), true},
+		{"missing devices", constraint("x", "is", "${attr.unique.hostname}"), true},
+		{scheduler.FilterConstraintQuotaExhausted, same, true},
+		{fmt.Sprintf(scheduler.FilterConstraintCSIVolumeNotFoundTemplate, "v"), same, true},
+		{fmt.Sprintf(scheduler.FilterConstraintCSIVolumeNoWriteTemplate, "v"), same, true},
+		{fmt.Sprintf(scheduler.FilterConstraintCSIVolumeInUseTemplate, "v"), same, true},
+		{fmt.Sprintf(scheduler.FilterConstraintCSIVolumeOtherNodeTemplate, "v"), same, true},
+	} {
+		job := mock.Job()
+		tc.change(job.TaskGroups[0])
+		metric := &structs.AllocMetric{ConstraintFiltered: map[string]int{tc.reason: 1}}
+		must.Eq(t, tc.want, noNewNodeHelps(job, job.TaskGroups[0], metric), must.Sprint(tc.reason))
+	}
 }

@@ -79,6 +79,7 @@ func collectBlocked(snap *state.StateSnapshot, evals []*structs.Evaluation) map[
 			if u.Unverifiable == "" {
 				u.Unverifiable = filteredForNewNodes(job, tg, metric)
 			}
+			u.NoNewNode = u.Unverifiable != "" && noNewNodeHelps(job, tg, metric)
 			u.IneligibleGroups = ineligibleNodeGroups(eval, job, tg, groupNodes)
 			// Tasks that never run together share the CPU and the memory, as
 			// for the scheduler, but each has its own reserved cores.
@@ -374,6 +375,38 @@ func filteredForNewNodes(job *structs.Job, tg *structs.TaskGroup, metric *struct
 		return "every node was filtered out for a reason a new node would have too: " + reason
 	}
 	return ""
+}
+
+// noNewNodeHelps reports whether work that every node was filtered out for waits for
+// something that no new node brings, whatever it is made of: a node that is there, room in
+// the quota, a volume that is not there or is in use, or the allocations that a colocate
+// rule asks for.
+func noNewNodeHelps(job *structs.Job, tg *structs.TaskGroup, metric *structs.AllocMetric) bool {
+	constraints := slices.Concat(job.Constraints, tg.Constraints)
+	for _, task := range tg.Tasks {
+		constraints = append(constraints, task.Constraints...)
+	}
+	if slices.ContainsFunc(constraints, namesNode) ||
+		slices.ContainsFunc(tg.Colocate, func(rule *structs.AllocAffinity) bool { return rule.Required }) {
+		return true
+	}
+	for reason := range metric.ConstraintFiltered {
+		if reason == scheduler.FilterConstraintQuotaExhausted ||
+			strings.HasPrefix(reason, "CSI volume ") || strings.HasPrefix(reason, "missing CSI Volume ") {
+			return true
+		}
+	}
+	return false
+}
+
+// namesNode reports whether the constraint asks for one of the nodes that it names, by an
+// attribute that is unique to each.
+func namesNode(c *structs.Constraint) bool {
+	switch c.Operand {
+	case "=", "==", "is", structs.ConstraintSetContains, structs.ConstraintSetContainsAll, structs.ConstraintSetContainsAny:
+		return strings.Contains(c.LTarget, "unique.") || strings.Contains(c.RTarget, "unique.")
+	}
+	return false
 }
 
 // nodeGroupNodes returns the nodes of each node group, by the name the nodes
