@@ -7427,6 +7427,11 @@ func (tg *TaskGroup) Validate(j *Job) error {
 		mErr.Errors = append(mErr.Errors, err)
 	}
 
+	// (Norca) The HTTP API refuses it before the job gets here, but only at the registration
+	if tg.Scaling != nil && j.Type == JobTypeSystem {
+		mErr.Errors = append(mErr.Errors, errors.New("Task groups with job type system do not support scaling blocks"))
+	}
+
 	// Check that there is only one leader task if any
 	tasks := make(map[string]int)
 	leaderTasks := 0

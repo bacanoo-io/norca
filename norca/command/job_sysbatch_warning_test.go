@@ -115,3 +115,39 @@ job "%[1]s" {
 		run(&JobRunCommand{Meta: Meta{Ui: ui}}, ui, 0, "-detach") // the volume is not registered
 	}
 }
+
+// job validate and plan refuse the scaling block of a system job, as job run does.
+func TestJobCommands_SystemScaling(t *testing.T) {
+	ci.Parallel(t)
+	srv, client, url := testServer(t, true, nil)
+	defer srv.Shutdown()
+	waitForNodes(t, client)
+
+	file := filepath.Join(t.TempDir(), "job.hcl")
+	must.NoError(t, os.WriteFile(file, []byte(`
+job "scaled" {
+  type = "system"
+  group "g" {
+    scaling {
+      min = 1
+      max = 3
+    }
+    task "t" {
+      driver = "mock_driver"
+    }
+  }
+}`), 0o600))
+	for name, want := range map[string]int{"validate": 1, "plan": 255, "run": 1} {
+		ui := cli.NewMockUi()
+		meta := Meta{Ui: ui}
+		cmd := map[string]cli.Command{
+			"validate": &JobValidateCommand{Meta: meta},
+			"plan":     &JobPlanCommand{Meta: meta},
+			"run":      &JobRunCommand{Meta: meta},
+		}[name]
+		code := cmd.Run([]string{"-address", url, file})
+		out := ui.OutputWriter.String() + ui.ErrorWriter.String()
+		must.Eq(t, want, code, must.Sprint(name, out))
+		must.StrContains(t, out, "Task groups with job type system do not support scaling blocks", must.Sprint(name))
+	}
+}
