@@ -199,3 +199,23 @@ func TestFleet_NewImageIsBroken(t *testing.T) {
 		})
 	}
 }
+
+// TestFleet_SlowNodes: machines take 50 minutes to join, so they no longer count as joining.
+// The work and the headroom that got them ask for no others.
+func TestFleet_SlowNodes(t *testing.T) {
+	for _, tc := range []struct {
+		headroom float64
+		want     int
+	}{{0, 5}, {2, 7}} {
+		t.Run(fmt.Sprintf("a headroom of %.0f", tc.headroom), func(t *testing.T) {
+			setHooks(t, map[string]hookFunc{"leader": newLeader})
+			g := &fleetGroup{name: "a", node: fleetNode("dc1"), start: 1, min: 1, max: 20, join: 100,
+				spec: mergeMin(map[string]any{"headroom_nodes": tc.headroom})}
+			f := runFleet(t, 1, nil, []*fleetGroup{g}, nil, 2, slices.Concat(
+				[]simtest.Event{jobEvent(fleetJob("web", 5, 3000, 500, nil))}, fleetTicks(30), []simtest.Event{hook("leader")}, fleetTicks(3*hour))...)
+			t.Logf("%d nodes made, scales %s", f.made, f.scales())
+			must.SliceEmpty(t, f.waiting)
+			must.Eq(t, tc.want, f.made)
+		})
+	}
+}

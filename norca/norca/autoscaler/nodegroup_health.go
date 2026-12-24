@@ -42,6 +42,24 @@ const noReadyNode = "none of its nodes is ready: it gets its minimum, and nodes 
 // stay down (repair.after), and work brings none beside them.
 const allDown = "none of its nodes is ready, and work gets nodes once one is: those that stay down are replaced by the repair of the group"
 
+// nodesAreSlow says why work that got nodes gets no others while nodes take long to join: the
+// scale would grow with each look by nodes that do not come. The operator deletes those that
+// never join and asks for them again. A replacement of a node that is down can stay for
+// longer, so while the repair is held that ends when a node for the work has joined.
+const nodesAreSlow = "nodes were added for it, and not all nodes of the group have joined yet: they take long"
+
+// slowNodes returns how many nodes of the group take long to join (join.slow_after).
+func slowNodes(status map[string]any) int64 {
+	var n int64
+	nodes, _ := status["nodes"].([]any)
+	for _, raw := range nodes {
+		if isSlow, _ := asMap(raw)["slow"].(bool); isSlow {
+			n++
+		}
+	}
+	return n
+}
+
 // groupCondition returns the status, reason and message of a condition of a
 // node group; the status is "" when the condition is not set.
 func groupCondition(status map[string]any, typ string) (condStatus, reason, message string) {

@@ -232,6 +232,11 @@ func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, given
 			blocked["unhealthy/"+g.name] = g.brokenOwn
 			continue
 		}
+		if rec := d.r.raisedFor[workOf(item.Unplaced)][g.name]; rec != nil && g.slow > 0 && (!rec.hasJoined || g.repair == "") {
+			rejected = append(rejected, g.name+": "+nodesAreSlow)
+			blocked["unhealthy/"+g.name] = nodesAreSlow
+			continue
+		}
 		isFirstComing = isFirstComing || g.isFirstComing()
 		// The first node beside those that stand by takes what fits on it.
 		if !g.hasNode && !g.isFirst() && !(g.isFirstComing() && g.sizeKnown) {

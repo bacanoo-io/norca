@@ -242,6 +242,8 @@ type demandGroup struct {
 	// did not join (nodegroup_unseen.go), and repair what its operator says of the nodes
 	// that are down.
 	brokenOwn, repair string
+	// slow is how many nodes the operator no longer counts as joining, as they take long.
+	slow int64
 
 	// members are the nodes of the group, the newest first, and memberIDs their
 	// CreateIndex by the ID once they were asked for. deviceNode stands for the devices of a
@@ -450,6 +452,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 			g.pending = max(g.spec-g.ready, 0)
 		}
 		g.joining = g.pending
+		g.slow = slowNodes(status)
 		r.readMissing(g, obj, now)
 		if isReplacing(status) {
 			// Its nodes come one after the other: work waits for them, and
@@ -844,9 +847,9 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 		var headReason string
 		switch {
 		case g.hasNode:
-			headAdd, headReason = d.aheadShort(g, pendingLeft)
+			headAdd, headReason = d.aheadShort(g, pendingLeft+g.slow)
 		case g.isFirst() && blockedAdd == 0:
-			headAdd, headReason = d.aheadShort(g, pendingLeft)
+			headAdd, headReason = d.aheadShort(g, pendingLeft+g.slow)
 			headAdd = min(headAdd, 1)
 		}
 		switch {

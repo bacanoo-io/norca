@@ -540,7 +540,16 @@ func (f *fleet) report(g *fleetGroup) error {
 		}
 	}
 	obj.Status["replicas"] = float64(ready)
-	obj.Status["joining"] = float64(len(f.joining[g.name]))
+	// A machine that takes more than 5 minutes is slow, and no longer counts as joining.
+	joining, nodes := 0, []any{}
+	for _, at := range f.joining[g.name] {
+		if isSlow := g.join > 10 && f.ticks-(at-g.join) > 10; isSlow {
+			nodes = append(nodes, map[string]any{"slow": true})
+		} else {
+			joining++
+		}
+	}
+	obj.Status["joining"], obj.Status["nodes"] = float64(joining), nodes
 	obj.Status["observedGeneration"] = float64(obj.Generation)
 	n := g.node
 	allocatable := map[string]any{"cpu": float64(n.CPU - n.ReservedCPU), "memory": float64(n.MemoryMB - n.ReservedMemoryMB)}
