@@ -124,6 +124,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* server: A node gets the event `Node drain complete` once at the end of its drain, and none after the drain was canceled. When the last allocations of two jobs ended shortly after each other, some nodes got it twice.
+
 * jobs: `norca job validate` and `norca job plan` refuse the `scaling` block of a `system` job, as `norca job run` does. So do the servers when a job is registered without the HTTP API.
 
 * scheduler: `norca job plan` of a system job whose new version has no room names as many updates as `max_parallel` allows at a time, as for a service job. The others are ignored until their turn. Before, it named one for each node without room.

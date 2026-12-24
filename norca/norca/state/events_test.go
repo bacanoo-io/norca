@@ -601,6 +601,35 @@ func TestEventsFromChanges_BatchNodeUpdateDrainRequestType(t *testing.T) {
 	}
 }
 
+// The drainer can report the end of a drain twice. The second report adds no event to the
+// node, changes nothing of it, and publishes nothing (Norca).
+func TestEventsFromChanges_DrainCompleteTwice(t *testing.T) {
+	ci.Parallel(t)
+	s := TestStateStoreCfg(t, TestStateStorePublisher(t))
+	defer s.StopEventBroker()
+	node := mock.DrainNode()
+	require.NoError(t, s.UpsertNode(structs.MsgTypeTestSetup, 10, node))
+
+	complete := func(index uint64) *structs.Node {
+		event := structs.NewNodeEvent().SetSubsystem(structs.NodeEventSubsystemDrain).SetMessage(structs.NodeDrainEventComplete)
+		require.NoError(t, s.BatchUpdateNodeDrain(structs.BatchNodeUpdateDrainRequestType, index, time.Now().Unix(),
+			map[string]*structs.DrainUpdate{node.ID: {}}, map[string]*structs.NodeEvent{node.ID: event}))
+		stored, err := s.NodeByID(nil, node.ID)
+		require.NoError(t, err)
+		return stored
+	}
+	first := complete(100)
+	require.Nil(t, first.DrainStrategy)
+	require.Equal(t, structs.DrainStatusComplete, first.LastDrain.Status)
+	require.Equal(t, first, complete(101))
+
+	// A later change comes next in the stream
+	require.NoError(t, s.UpdateNodeEligibility(structs.NodeUpdateEligibilityRequestType, 102, node.ID, structs.NodeSchedulingEligible, 1, nil, false))
+	events := WaitForEvents(t, s, 100, 2, time.Second)
+	require.Len(t, events, 2)
+	require.Equal(t, []uint64{100, 102}, []uint64{events[0].Index, events[1].Index})
+}
+
 func TestEventsFromChanges_NodeUpdateEligibilityRequestType(t *testing.T) {
 	ci.Parallel(t)
 	s := TestStateStoreCfg(t, TestStateStorePublisher(t))

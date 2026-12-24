@@ -1263,6 +1263,13 @@ func (s *StateStore) updateNodeDrainImpl(txn *txn, index uint64, nodeID string,
 	// Copy the existing node
 	existingNode := existing.(*structs.Node)
 
+	// Norca: the drainer can report the end of a drain twice, as the end of the last
+	// allocations of two jobs, before it sees that the drain is over. It can also have been
+	// canceled meanwhile. There is nothing to end then, and nothing to tell.
+	if drainCompleted && drain == nil && existingNode.DrainStrategy == nil {
+		return nil
+	}
+
 	// Norca: a start or a cancel of the rebalancer applies only to the
 	// drain it read; the endpoint checked its snapshot, this check closes
 	// the window up to the apply.
