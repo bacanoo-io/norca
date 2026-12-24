@@ -51,7 +51,7 @@
       <Ui::EmptyState
         @icon="clock"
         @title="No job launches"
-        @message={{if @job.parameterized "Dispatch the job to start a launch." "The next launch starts at the next time of the schedule, or force a launch now."}}
+        @message={{if @job.parameterized "Dispatch the job to start a launch." "A launch starts at each time of the schedule. You can also force one now."}}
         data-test-empty-children
       />
     </:empty>
