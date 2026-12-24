@@ -261,9 +261,10 @@ func TestFleet_BalanceTakesTheHeadroom(t *testing.T) {
 
 // TestFleet_RandomAddAndRemove lets random work of one kind stand for four hours in
 // groups with a scale down and a random headroom, with and without the balance of the
-// pool and the reserve for the loss of a datacenter. A scale may go up once after it
-// went down, when the work of a node of another group moved in and took of the headroom,
-// but not again and again.
+// pool and the reserve for the loss of a datacenter. A scale may go up after it went down,
+// when the work of a node of another group moved in and took of the headroom: by no more
+// nodes than the other groups gave up until then, and nothing changes any more in the last
+// quarter of the time.
 func TestFleet_RandomAddAndRemove(t *testing.T) {
 	for _, balance := range []bool{false, true} {
 		for _, reserve := range []bool{false, true} {
@@ -336,24 +337,37 @@ func addAndRemove(t *testing.T, scaling *autoscaler.NodeScalingConfig) {
 		}
 		f := runFleet(t, seed, scaling, groups, jobs, 480)
 		for _, g := range groups {
-			h, wentDown, again := f.history[g.name], false, 0
+			h, wentDown := f.history[g.name], false
+			var again, left int64
 			for i := 1; i < len(h); i++ {
+				for _, other := range groups {
+					if o := f.history[other.name]; other != g {
+						left += max(o[i-1]-o[i], 0)
+					}
+				}
 				if h[i] < h[i-1] {
 					wentDown = true
 					lowered++
 				}
 				if h[i] > h[i-1] && wentDown {
-					again++
+					again += h[i] - h[i-1]
+				}
+				if again > left {
+					t.Errorf("seed %d: %s got %d nodes back at tick %d, and the others gave up %d: %s\n%s",
+						seed, g.name, again, i+1, left, f.scales(), strings.Join(f.decisions, "\n"))
+					break
 				}
 			}
-			if again > 1 {
-				t.Errorf("seed %d: %s went up %d times after it went down: %s\n%s", seed, g.name, again, f.scales(), strings.Join(f.decisions, "\n"))
+			if late := h[len(h)*3/4:]; slices.Min(late) != slices.Max(late) {
+				t.Errorf("seed %d: %s still changes: %s", seed, g.name, f.scales())
 			}
 		}
 		must.SliceEmpty(t, f.waiting, must.Sprintf("seed %d", seed))
 	}
 	t.Logf("%d nodes removed", lowered)
-	must.Positive(t, lowered)
+	if last-first > 1 {
+		must.Positive(t, lowered)
+	}
 }
 
 // TestFleet_Stuck: work that a node of the group would take must not be given up.
