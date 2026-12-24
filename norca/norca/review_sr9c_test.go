@@ -95,12 +95,12 @@ func TestReview_SystemJobChangesBetween(t *testing.T) {
 		}
 		f := runFleet(t, 1, nil, oneGroup(scaleDownSpec()), []simtest.JobSpec{agentJob()}, 5, after...)
 		t.Logf("versions %t: %d nodes made for 5 versions of the system job, scales %s", versions, f.made, f.scales())
-		must.LessEq(t, 5, f.made)
-		must.Eq(t, 0, f.scale("a"))
+		must.Eq(t, 1, f.made)
+		must.Eq(t, 1, f.scale("a"))
 	}
 }
 
-// The group went to 0 with a system job, then a service that fits beside it comes.
+// The group went to its minimum with a system job, then a service that fits beside it comes.
 func TestReview_BackFromZero(t *testing.T) {
 	web := fleetJob("web", 3, 2500, 500, nil)
 	g := oneGroup(scaleDownSpec())
