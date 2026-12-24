@@ -78,7 +78,8 @@ type NodePoolScaling struct {
 
 	// Balance makes the scale down of the pool lower the group that is
 	// furthest above its share when a group is unneeded
-	// (scaledown_balance.go). Nil is on.
+	// (scaledown_balance.go). Nil is on. With the expanders fill and priority the
+	// groups have an order and no shares: then there is no balance to keep.
 	Balance *bool
 
 	// ReserveDatacenterLoss makes the groups of the pool keep free what the
@@ -95,7 +96,8 @@ const (
 
 // balance reports whether the scale down of the pool keeps its balance.
 func (p NodePoolScaling) balance() bool {
-	return p.Balance == nil || *p.Balance
+	hasShares := p.Expander != ExpanderFill && p.Expander != ExpanderPriority
+	return hasShares && (p.Balance == nil || *p.Balance)
 }
 
 // counted returns the nodes of a group that count against the pool's
@@ -900,11 +902,6 @@ func (d *demandRun) apply(ctx context.Context, blocked map[string]string) {
 		if held != "" {
 			continue
 		}
-		if blockedAdd > 0 && !g.isDryRun() {
-			if note := d.noteRaised(g); note != "" {
-				blocked["balance/"+g.pool] = note
-			}
-		}
 		if !g.isDryRun() {
 			d.noteWork(g, add, desired)
 		}
@@ -961,7 +958,7 @@ func (d *demandRun) event(id, reason string) (string, *structs.ScalingDecisionEv
 		if len(parts) == 2 {
 			ev.Group = parts[0]
 		}
-	case "limit", "balance", "refused":
+	case "limit", "refused":
 		ev.Group = rest
 	case "unhealthy":
 		ev.Group = rest
@@ -1018,8 +1015,7 @@ func (r *runner) scaleGroupUp(g *demandGroup, desired int64, reason, check strin
 // the oscillation guard and the dry run of the group. It returns the reason
 // the executor held the action for, one of the Hold constants, and "" for an
 // action that was made: the callers note a scaling only when it was made
-// (review finding ASC-6: a held scale down of the balance switched the
-// balance of the pool off for hours when the group was raised after it).
+// (review finding ASC-6).
 func (r *runner) scaleGroup(g *demandGroup, desired int64, dir sdk.ScaleDirection, reason, check string) (string, error) {
 	c, t, err := r.groupTarget(g)
 	if err != nil {

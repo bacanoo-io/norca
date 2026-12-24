@@ -162,6 +162,8 @@ BUG FIXES:
 
 * scheduler: `norca job plan` shows the right numbers for a system job whose new constraint leaves out nodes on which the job runs: their allocations count as `destroy`. Before, each was also taken off the number of the created ones, so that the plan showed `18446744073709551614 create`.
 
+* autoscaler: `balance` of a node pool has no effect with the expanders `fill` and `priority`, which give the node groups an order and no shares. The pool bought nodes in one group by that order, and then the balance lowered another one, whose work moved. A pool also no longer goes without its balance for 6 hours after a group was raised again: whether the work of a group can move is checked before the group is lowered.
+
 * autoscaler: A system job with a `bridge` network or a port counts for the room on the nodes of a node group that has none yet, as one without them does. Blocked work that fits only without it gets one node to try. Before, it got all its nodes at once.
 
 * autoscaler: Work that found no place on an empty node of a node group gets no other node there, whatever the reason was, for example a system job that leaves no room. This holds for all work that asks for the same, or for more of it, and it is kept while the group has no node. One node is tried again when the template of the group or a system job in its pool and datacenter changes: at once the first time, then at most once in an hour. The new field `status.noPlaceFor` of the `NodeGroup` object holds this. Before, each new job and each new version cost a node again.

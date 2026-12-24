@@ -3,11 +3,6 @@
 
 package autoscaler
 
-import (
-	"fmt"
-	"time"
-)
-
 // The balance of a pool in the scale down. A node group is unneeded when its
 // own nodes are little used (scaledown.go). After a datacenter was lost and
 // has come back, that is the group of the returned datacenter: its nodes are
@@ -20,21 +15,8 @@ import (
 // the node that goes is one of the group that is furthest above its share of
 // the pool. Its allocations are placed again where there is room, which is
 // the unneeded group, and the datacenters come back into balance a node at a
-// time.
-
-const (
-	// balanceRetry is how long after a group was lowered for the balance
-	// blocked work that raises it again counts as proof that its work could
-	// not move, and balanceOffFor how long the pool then goes without it.
-	balanceRetry  = 30 * time.Minute
-	balanceOffFor = 6 * time.Hour
-)
-
-// balanceMark is the last lowering of a group of a pool for the balance.
-type balanceMark struct {
-	group string
-	at    time.Time
-}
+// time. Work that has no place there, as it is bound to its datacenter, holds
+// its node (staysFor), and the unneeded group is lowered.
 
 // overMark is a group that would be lowered for the balance, and to what.
 type overMark struct {
@@ -113,32 +95,4 @@ func (d *demandRun) overShare(pool string, unneeded *demandGroup) *demandGroup {
 		over, most = g, e
 	}
 	return over
-}
-
-// balanced reports whether the scale down of a pool keeps its balance: its
-// setting, unless the balance was switched off for a while because the work
-// of a group that was lowered for it could not move (noteRaised).
-func (d *demandRun) balanced(pool string) bool {
-	if !d.cfg.pool(pool).balance() {
-		return false
-	}
-	return !d.now.Before(d.r.balanceOffUntil[pool])
-}
-
-// noteRaised is told when blocked work raises a group. A group that was
-// lowered for the balance a short while ago is being raised for the work it
-// held: the work could not move to the unneeded group (the jobs are bound to
-// its datacenter, most likely). The balance of the pool is switched off for
-// balanceOffFor, so the pool is not lowered and raised in turns; the
-// unneeded group itself goes then, as without the balance.
-func (d *demandRun) noteRaised(g *demandGroup) string {
-	r := d.r
-	mark, ok := r.balanceLowered[g.pool]
-	if !ok || mark.group != g.name || d.now.Sub(mark.at) > balanceRetry {
-		return ""
-	}
-	delete(r.balanceLowered, g.pool)
-	r.balanceOffUntil[g.pool] = d.now.Add(balanceOffFor)
-	return fmt.Sprintf("the node group %s was lowered to balance the pool %s and is raised again for blocked work: "+
-		"its work could not move, so the pool is lowered without the balance for %s", g.name, g.pool, balanceOffFor)
 }

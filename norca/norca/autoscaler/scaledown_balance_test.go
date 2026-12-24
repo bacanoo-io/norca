@@ -11,7 +11,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
-	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 )
 
@@ -139,15 +138,15 @@ func TestScaleDown_BalanceLeavesTheUnneededGroup(t *testing.T) {
 	}
 }
 
-// The work of the group that was lowered for the balance could not move: it
-// is blocked and raises the group again. The pool then goes without the
-// balance for a while, so it is not lowered and raised in turns.
-func TestScaleDown_BalanceSwitchedOffWhenTheWorkCannotMove(t *testing.T) {
+// The work of the group that was lowered for the balance could not move: it is blocked and
+// raises the group again, and the unneeded group goes down. The servers do not know the
+// nodes here; with nodes the work is found before (TestFleet_BalanceOfBoundWork).
+func TestScaleDown_BalanceWhenTheWorkCannotMove(t *testing.T) {
 	ci.Parallel(t)
 	ctx := context.Background()
 
 	work := map[[2]string][]Unplaced{}
-	h, objects, events := demandHarness(t,
+	h, objects, _ := demandHarness(t,
 		[]testGroup{sizedDownGroup("workers-a", "dc-a", 8), sizedDownGroup("workers-b", "dc-b", 5)}, work)
 	gaugesByDC(h, map[string]dcUse{"dc-a": {ready: 8, allocated: 90}, "dc-b": {ready: 5, allocated: 0}})
 
@@ -164,8 +163,6 @@ func TestScaleDown_BalanceSwitchedOffWhenTheWorkCannotMove(t *testing.T) {
 	h.clock.Advance(time.Minute)
 	must.NoError(t, h.runner.scaleForDemand(ctx))
 	must.Eq(t, int64(8), scaledTo(objects)["workers-a"])
-	must.Eq(t, 1, events.countFor(structs.TypeScalingNodeBlocked, "workers"))
-	must.True(t, h.runner.balanceOffUntil["workers"].After(h.clock.Now()))
 
 	// The work is placed. From now the unneeded group itself is lowered.
 	delete(work, [2]string{"dc-a", "workers"})

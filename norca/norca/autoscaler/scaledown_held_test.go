@@ -14,8 +14,7 @@ import (
 )
 
 // A scale down of the balance that the executor held (here by the rate limit)
-// is not a lowering: a raise of the group for blocked work after it does not
-// switch the balance of the pool off (review finding ASC-6).
+// is not a lowering, and blocked work raises the group after it (review finding ASC-6).
 func TestScaleDown_HeldBalanceIsNotNoted(t *testing.T) {
 	ci.Parallel(t)
 	ctx := context.Background()
@@ -32,10 +31,9 @@ func TestScaleDown_HeldBalanceIsNotNoted(t *testing.T) {
 	h.clock.Advance(6 * time.Minute)
 	must.NoError(t, h.runner.scaleForDemand(ctx))
 	must.MapEmpty(t, scaledTo(objects))
-	must.MapNotContainsKey(t, h.runner.balanceLowered, "workers")
 	must.MapNotContainsKey(t, h.runner.lastDown, "workers-a")
 
-	// Blocked work of dc-a raises the group; the balance stays on.
+	// Blocked work of dc-a raises the group.
 	h.runner.exec.limiter = limiter
 	work[[2]string{"dc-a", "workers"}] = []Unplaced{{
 		Namespace: "default", Job: "pinned", Group: "g", Count: 1, CPU: 100, Memory: 6000,
@@ -43,5 +41,4 @@ func TestScaleDown_HeldBalanceIsNotNoted(t *testing.T) {
 	h.clock.Advance(time.Minute)
 	must.NoError(t, h.runner.scaleForDemand(ctx))
 	must.Eq(t, int64(9), scaledTo(objects)["workers-a"])
-	must.False(t, h.runner.balanceOffUntil["workers"].After(h.clock.Now()))
 }

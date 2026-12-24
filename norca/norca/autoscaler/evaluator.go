@@ -147,12 +147,6 @@ type runner struct {
 	// balance, by pool: that group itself is not unneeded, so lastDown forgets it.
 	toldOver map[string]overMark
 
-	// balanceLowered is the last lowering of a group for the balance of its
-	// pool, and balanceOffUntil until when the balance of a pool is switched
-	// off, both by pool (scaledown_balance.go).
-	balanceLowered  map[string]balanceMark
-	balanceOffUntil map[string]time.Time
-
 	// raisedFor is what blocked work last raised the node groups to, by the
 	// work and the group, and raisedRead the groups whose status was read for
 	// it (demand_raised.go). emptySince is when a node that joined for blocked
@@ -215,10 +209,8 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 		lastDown:      map[string]int64{},
 		toldOver:      map[string]overMark{},
 
-		balanceLowered:  map[string]balanceMark{},
-		balanceOffUntil: map[string]time.Time{},
-		workCh:          make(chan *compiledPolicy),
-		resultCh:        make(chan evalResult),
+		workCh:   make(chan *compiledPolicy),
+		resultCh: make(chan evalResult),
 	}
 }
 

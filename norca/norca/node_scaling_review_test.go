@@ -194,6 +194,55 @@ func TestFleet_RandomOpen(t *testing.T) {
 	must.Eq(t, 0, waits, must.Sprintf("in %d of %d runs work waits for ever", waits, runs))
 }
 
+// TestFleet_BalanceFollowsTheExpander: the preferred group is full at its maximum of 6
+// nodes. Three times a burst of an hour needs 3 nodes, which the other group gets. When it
+// is over they go again: with an order of the groups, no node of the first one goes in
+// their place.
+func TestFleet_BalanceFollowsTheExpander(t *testing.T) {
+	for _, expander := range []string{autoscaler.ExpanderPriority, autoscaler.ExpanderFill} {
+		t.Run(expander, func(t *testing.T) {
+			group := func(name, dc string, priority float64) *fleetGroup {
+				spec := scaleDownSpec()
+				spec["priority"] = priority
+				return &fleetGroup{name: name, node: fleetNode(dc), max: 6, spec: spec}
+			}
+			a, b := group("a", "dc1", 1), group("b", "dc2", 2)
+			a.start = 6
+			burst := fleetJob("burst", 3, 3000, 500, nil)
+			var after []simtest.Event
+			for range 3 {
+				after = append(append(after, simtest.Event{Kind: simtest.JobRegister, Job: &burst}), fleetTicks(120)...)
+				after = append(append(after, simtest.Event{Kind: simtest.JobStop, Name: "burst", Job: &simtest.JobSpec{Name: "burst"}}), fleetTicks(480)...)
+			}
+			scaling := &autoscaler.NodeScalingConfig{Expander: expander, Pools: map[string]*autoscaler.NodePoolScaling{"default": {Balance: pointer.Of(true)}}}
+			f := runFleet(t, 1, scaling, []*fleetGroup{a, b}, []simtest.JobSpec{fleetJob("web", 6, 3000, 500, nil)}, 10, after...)
+			raised, lowered := f.moves("a")
+			t.Logf("a was raised %d and lowered %d times, scales %s", raised, lowered, f.scales())
+			must.Eq(t, 0, raised)
+			must.Eq(t, 0, lowered)
+			must.SliceEmpty(t, f.waiting)
+		})
+	}
+}
+
+// TestFleet_BalanceOfBoundWork: the work of a is bound to its datacenter and fills its 6
+// nodes, and b has 3 empty ones. a is far above its share, but its work cannot move: the
+// nodes of b go, and a never gives one that would be bought again.
+func TestFleet_BalanceOfBoundWork(t *testing.T) {
+	for _, isOld := range []bool{false, true} {
+		t.Run(fmt.Sprintf("an operator that does not know the list %t", isOld), func(t *testing.T) {
+			f := runFleet(t, 1, nil, []*fleetGroup{
+				{name: "a", node: fleetNode("dc1"), start: 6, max: 10, spec: scaleDownSpec(), oldOperator: isOld},
+				{name: "b", node: fleetNode("dc2"), start: 3, max: 10, spec: scaleDownSpec(), oldOperator: isOld},
+			}, []simtest.JobSpec{fleetJob("web", 6, 3000, 500, func(j *simtest.JobSpec) { j.DCs = []string{"dc1"} })}, 960)
+			t.Logf("scales %s", f.scales())
+			raised, lowered := f.moves("a")
+			must.Eq(t, 0, raised+lowered)
+			must.Eq(t, 0, f.scale("b"))
+		})
+	}
+}
+
 // TestFleet_BalanceTakesTheHeadroom: the 6 allocations of a fill a node each, and its
 // headroom of 2 nodes makes 8. The other group is empty and gives its nodes one after
 // the other. No node of a may go for the balance of the pool: its headroom would be

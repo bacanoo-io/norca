@@ -322,7 +322,7 @@ func (d *demandRun) lowerPool(pool string, isDryRun bool, list []*demandGroup, r
 	// The pool has a node too many; the one that goes is of the group
 	// furthest above its share (scaledown_balance.go).
 	isForBalance := false
-	if d.balanced(pool) {
+	if d.cfg.pool(pool).balance() {
 		over := d.overShare(pool, g)
 		if over != nil && isDryRun && r.toldOver[pool] == (overMark{over.name, over.spec - 1}) {
 			return
@@ -357,10 +357,7 @@ func (d *demandRun) lowerPool(pool string, isDryRun bool, list []*demandGroup, r
 		return
 	}
 	r.lastDown[g.name] = desired
-	switch {
-	case isForBalance && isDryRun:
+	if isForBalance && isDryRun {
 		r.toldOver[pool] = overMark{g.name, desired}
-	case isForBalance:
-		r.balanceLowered[pool] = balanceMark{group: g.name, at: now}
 	}
 }
