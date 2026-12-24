@@ -187,6 +187,16 @@ func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates
 	desiredChanges.Stop += uint64(len(interrupted))
 
 	ignore, inplace, destructive := a.computeUpdates(tg, here)
+	if holds {
+		// The stop does not reach a client that is away, and it may still do the work
+		maps.DeleteFunc(destructive, func(id string, alloc *structs.Allocation) bool {
+			stays := a.isAway(alloc) && alloc.HasWorkOf(a.job)
+			if stays {
+				ignore[id] = alloc
+			}
+			return stays
+		})
+	}
 	desiredChanges.Ignore += uint64(len(ignore))
 	desiredChanges.InPlaceUpdate += uint64(len(inplace))
 	a.computeDestructiveUpdates(destructive.nameOrder(), len(destructive), desiredChanges, tg)

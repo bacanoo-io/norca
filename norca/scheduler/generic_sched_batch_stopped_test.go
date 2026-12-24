@@ -467,6 +467,38 @@ func TestBatchSched_InterruptedWhileAway(t *testing.T) {
 	must.Len(t, 2, allocs, must.Sprint("nothing is placed"))
 }
 
+// A new version has a constraint that the nodes do not meet. What runs is replaced. The client
+// of web[1] is away: the stop does not reach it, and it may still end the work.
+func TestBatchSched_InterruptedAwayFromNewConstraint(t *testing.T) {
+	ci.Parallel(t)
+	b := newBatchStop(t, holdInterrupted, func(tg *structs.TaskGroup) { tg.MaxClientDisconnect = pointer.Of(time.Hour) })
+	web0, web1 := b.at(0), b.at(1)
+	running := &structs.TaskState{State: structs.TaskStateRunning, StartedAt: time.Now()}
+	b.report(web0, structs.AllocClientStatusRunning, taskStates(web0, running))
+	b.nodeStatus(web1.NodeID, structs.NodeStatusDisconnected)
+	b.report(web1, structs.AllocClientStatusUnknown, taskStates(web1, running))
+	b.addNode()
+	b.addNode()
+
+	stored, err := b.h.State.JobByID(nil, b.job.Namespace, b.job.ID)
+	must.NoError(t, err)
+	job := stored.Copy()
+	for _, a := range []*structs.Allocation{web0, web1} {
+		job.Constraints = append(job.Constraints, &structs.Constraint{LTarget: "${node.unique.id}", RTarget: a.NodeID, Operand: "!="})
+	}
+	must.NoError(t, b.h.State.UpsertJob(structs.MsgTypeTestSetup, b.h.NextIndex(), nil, job))
+	b.eval()
+
+	names := map[string]int{}
+	allocs, err := b.h.State.AllocsByJob(nil, b.job.Namespace, b.job.ID, true)
+	must.NoError(t, err)
+	for _, a := range allocs {
+		names[a.Name]++
+		must.True(t, a.ID != web1.ID || a.DesiredStatus == structs.AllocDesiredStatusRun)
+	}
+	must.Eq(t, map[string]int{web0.Name: 2, web1.Name: 1}, names)
+}
+
 // The client stopped web[1] by itself (stop_after_client_disconnect). It gets the mark of
 // the servers, so that one sees why nothing runs.
 func TestBatchSched_InterruptedByItsClient(t *testing.T) {
