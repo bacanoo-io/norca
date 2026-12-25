@@ -17,6 +17,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler"
+	"github.com/bacanoo-io/norca/norca/testutil"
 )
 
 // All work of a batch job is done, that of one allocation just before a drain stopped
@@ -143,4 +144,79 @@ func TestCoreScheduler_EvalGC_BatchWorkOfOlderVersion(t *testing.T) {
 	gc, ids = collected()
 	must.True(t, gc)
 	must.Eq(t, []string{alloc.ID}, ids)
+}
+
+// What a batch job has done, and what was interrupted and is not to be done again, is known as
+// long as the job is there: no garbage collection takes it from a stopped job that stays, so
+// that `norca job run` goes on with the rest. It goes when the job goes.
+func TestCoreScheduler_GC_StoppedBatchJobRemembers(t *testing.T) {
+	ci.Parallel(t)
+	srv, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanup()
+	testutil.WaitForLeader(t, srv.RPC)
+	store, index := srv.fsm.State(), uint64(1000)
+	next := func() uint64 { index++; return index }
+
+	job := mock.BatchJob()
+	job.TaskGroups[0].Count = 5
+	job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Interrupted: structs.RescheduleInterruptedFail}
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, next(), nil, job))
+	alloc := func(at uint, desired, client string, exit int, killed bool) *structs.Allocation {
+		eval := mock.Eval()
+		eval.JobID, eval.Type, eval.Status = job.ID, job.Type, structs.EvalStatusComplete
+		must.NoError(t, store.UpsertEvals(structs.MsgTypeTestSetup, next(), []*structs.Evaluation{eval}))
+		a := mock.BatchAlloc()
+		a.Job, a.JobID, a.EvalID, a.Name = job, job.ID, eval.ID, structs.AllocName(job.ID, "web", at)
+		a.DesiredStatus, a.ClientStatus = desired, client
+		events := []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskStarted), structs.NewTaskEvent(structs.TaskTerminated).SetExitCode(exit)}
+		if killed {
+			events = append(events, structs.NewTaskEvent(structs.TaskKilled))
+		}
+		a.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead, Failed: exit != 0 && !killed,
+			StartedAt: time.Now(), FinishedAt: time.Now(), Events: events}}
+		must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, next(), []*structs.Allocation{a}))
+		return a
+	}
+	done := alloc(0, structs.AllocDesiredStatusRun, structs.AllocClientStatusComplete, 0, false)
+	interrupted := alloc(1, structs.AllocDesiredStatusStop, structs.AllocClientStatusComplete, 143, true)
+	failed := alloc(2, structs.AllocDesiredStatusRun, structs.AllocClientStatusFailed, 1, false)
+	// Its client has not ended it yet: the job cannot go
+	ending := alloc(3, structs.AllocDesiredStatusStop, structs.AllocClientStatusRunning, 0, false)
+
+	stopped := job.Copy()
+	stopped.Stop = true
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, next(), nil, stopped))
+	stored, err := store.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.JobStatusDead, stored.Status)
+
+	collect := func(kind string) (left []string) {
+		snap, err := store.Snapshot()
+		must.NoError(t, err)
+		must.NoError(t, NewCoreScheduler(srv, snap).Process(srv.coreJobEval(kind, next())))
+		allocs, err := store.AllocsByJob(nil, job.Namespace, job.ID, true)
+		must.NoError(t, err)
+		for _, a := range allocs {
+			left = append(left, a.ID)
+		}
+		return left
+	}
+	must.SliceContainsAll(t, []string{done.ID, interrupted.ID, ending.ID}, collect(structs.CoreJobForceGC))
+	must.SliceNotContains(t, collect(structs.CoreJobEvalGC), failed.ID)
+
+	started := job.Copy()
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, next(), nil, started))
+	allocs, err := store.AllocsByJob(nil, job.Namespace, job.ID, true)
+	must.NoError(t, err)
+	must.Eq(t, structs.TaskGroupWork{Desired: 5, Done: 1, Interrupted: 2}, structs.BatchWork(started, allocs)["web"])
+
+	stopped = stopped.Copy()
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, next(), nil, stopped))
+	ended := ending.Copy()
+	ended.ClientStatus = structs.AllocClientStatusComplete
+	must.NoError(t, store.UpdateAllocsFromClient(structs.MsgTypeTestSetup, next(), []*structs.Allocation{ended}))
+	must.SliceEmpty(t, collect(structs.CoreJobForceGC))
+	gone, err := store.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.Nil(t, gone)
 }

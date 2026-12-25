@@ -5664,18 +5664,10 @@ func BatchWork(job *Job, allocs []*Allocation) map[string]TaskGroupWork {
 	if job == nil || job.Type != JobTypeBatch || job.IsPeriodic() || job.IsParameterized() {
 		return nil
 	}
-	groups := make(map[string]map[string]*Allocation, len(job.TaskGroups))
-	for _, tg := range job.TaskGroups {
-		groups[tg.Name] = make(map[string]*Allocation)
-	}
-	for _, alloc := range allocs {
-		if group := groups[alloc.TaskGroup]; group != nil {
-			group[alloc.ID] = alloc
-		}
-	}
+	groups := SettleGroups(job, allocs)
 	work := make(map[string]TaskGroupWork, len(job.TaskGroups))
 	for _, tg := range job.TaskGroups {
-		settled := SettleBatch(job, groups[tg.Name])
+		settled := groups[tg.Name]
 		below := func(allocs map[string]*Allocation) (n int) {
 			for _, alloc := range allocs {
 				if alloc.Index() < uint(tg.Count) {
@@ -12040,9 +12032,9 @@ func (a *Allocation) MayHaveStarted() bool {
 }
 
 // holdsInterrupted returns whether interrupted work of the allocation is not done again in
-// the job (Norca). In a stopped job nothing is done anyway.
+// the job (Norca). It holds in a stopped job too: the job can be started again.
 func (a *Allocation) holdsInterrupted(job *Job) bool {
-	if job.Stopped() || !a.HasWorkOf(job) {
+	if !a.HasWorkOf(job) {
 		return false
 	}
 	group := job.LookupTaskGroup(a.TaskGroup)
@@ -12059,9 +12051,9 @@ func (a *Allocation) Interrupted(job *Job) bool {
 
 // StoppedUnstarted returns whether the servers stopped the allocation, nothing was placed
 // for it since interrupted work is not done again, and its client told that it had not
-// started it (Norca). Its work is still to be done.
+// started it (Norca). Its work is still to be done, unless the job is stopped.
 func (a *Allocation) StoppedUnstarted(job *Job) bool {
-	return a.holdsInterrupted(job) && a.ServerTerminalStatus() && a.NextAllocation == "" && !a.MayHaveStarted()
+	return !job.Stopped() && a.holdsInterrupted(job) && a.ServerTerminalStatus() && a.NextAllocation == "" && !a.MayHaveStarted()
 }
 
 // EndNeedsEval returns whether the job needs an evaluation because update, which the client
@@ -12164,6 +12156,25 @@ func SettleBatch(job *Job, allocs map[string]*Allocation) SettledWork {
 		}
 	}
 	return work
+}
+
+// SettleGroups is SettleBatch for each group of the batch job, by its name (Norca). allocs
+// are the allocations of the job.
+func SettleGroups(job *Job, allocs []*Allocation) map[string]SettledWork {
+	groups := make(map[string]map[string]*Allocation, len(job.TaskGroups))
+	for _, tg := range job.TaskGroups {
+		groups[tg.Name] = make(map[string]*Allocation)
+	}
+	for _, alloc := range allocs {
+		if group := groups[alloc.TaskGroup]; group != nil {
+			group[alloc.ID] = alloc
+		}
+	}
+	settled := make(map[string]SettledWork, len(groups))
+	for name, group := range groups {
+		settled[name] = SettleBatch(job, group)
+	}
+	return settled
 }
 
 // interruptedNames returns the newest allocation of each name of which none runs, when that

@@ -2252,7 +2252,7 @@ func TestAllocation_GCEligible_ClientMayStillRun(t *testing.T) {
 	}
 	newer := alloc.Job.Copy()
 	newer.JobModifyIndex = 1000
-	must.Len(t, 0, olderVersionTerminalAllocs([]*structs.Allocation{alloc}, newer, math.MaxUint64))
+	must.False(t, olderVersionTerminal(alloc, newer, time.Now(), math.MaxUint64))
 }
 
 // A failed allocation waits to be rescheduled. It names a replacement from the

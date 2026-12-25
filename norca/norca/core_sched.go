@@ -30,6 +30,9 @@ type CoreScheduler struct {
 	snap   *state.StateSnapshot
 	logger log.Logger
 
+	// settled has the result of settledWork for the jobs of the snapshot (Norca).
+	settled map[structs.NamespacedID]map[string]struct{}
+
 	// evals creates the evaluation that goes on with work the core job ran
 	// out of time for: the worker that holds the token of the evaluation in
 	// progress, which Eval.Create checks.
@@ -302,8 +305,8 @@ func (c *CoreScheduler) evalGC(eval *structs.Evaluation) error {
 // threshold index. The eval disqualifies for garbage collection if it or its
 // allocs are not older than the threshold. If the eval should be garbage
 // collected, the associated alloc ids that should also be removed are also
-// returned
-func (c *CoreScheduler) gcEval(eval *structs.Evaluation, thresholdIndex uint64, allowBatch bool) (
+// returned. withJob says that they are removed only together with the job (Norca).
+func (c *CoreScheduler) gcEval(eval *structs.Evaluation, thresholdIndex uint64, withJob bool) (
 	bool, []string, error) {
 	// Ignore non-terminal and new evaluations
 	if !eval.TerminalStatus() || eval.ModifyIndex > thresholdIndex {
@@ -327,6 +330,9 @@ func (c *CoreScheduler) gcEval(eval *structs.Evaluation, thresholdIndex uint64, 
 		return false, nil, err
 	}
 
+	now := time.Now()
+	eligible := func(alloc *structs.Allocation) bool { return allocGCEligible(alloc, job, now, thresholdIndex) }
+
 	// If the eval is from a running "batch" job we don't want to garbage
 	// collect its most current allocations. If there is a long running batch job and its
 	// terminal allocations get GC'd the scheduler would re-run the allocations. However,
@@ -338,52 +344,72 @@ func (c *CoreScheduler) gcEval(eval *structs.Evaluation, thresholdIndex uint64, 
 	// (Norca) The same holds for a sysbatch job until it is finished: nothing starts it
 	// again after that, and its allocations are not needed.
 	if eval.Type == structs.JobTypeBatch || eval.Type == structs.JobTypeSysBatch {
-		// Check if the job is running
-
-		// Can collect if either holds:
+		// All old allocations can go if either holds:
 		//   - Job doesn't exist
 		//   - Job is Stopped and dead
-		//   - allowBatch and the job is dead
+		//   - The job goes with them and is dead
 		//   - Job is a finished sysbatch job
 		//
-		// If we cannot collect outright, check if a partial GC may occur
-		collect := job == nil || job.Finished() || job.Status == structs.JobStatusDead && (job.Stop || allowBatch)
-		if !collect {
-			oldAllocs := olderVersionTerminalAllocs(allocs, job, thresholdIndex)
-			gcEval := (len(oldAllocs) == len(allocs))
-			return gcEval, oldAllocs, nil
+		// If not, those of older versions can
+		if job != nil && !job.Finished() && (job.Status != structs.JobStatusDead || !job.Stop && !withJob) {
+			eligible = func(alloc *structs.Allocation) bool { return olderVersionTerminal(alloc, job, now, thresholdIndex) }
 		}
 	}
 
-	// Scan the allocations to ensure they are terminal and old
-	gcEval := true
+	// (Norca) Whatever the state of a batch job and whichever collection this is, what
+	// tells that work is done, or not to be done again, goes with the job and not before
+	var settled map[string]struct{}
+	if !withJob {
+		if settled, err = c.settledWork(job); err != nil {
+			return false, nil, err
+		}
+	}
+
+	// The evaluation goes when all its allocations do
 	var gcAllocIDs []string
 	for _, alloc := range allocs {
-		if !allocGCEligible(alloc, job, time.Now(), thresholdIndex) {
-			// Can't GC the evaluation since not all of the allocations are
-			// terminal
-			gcEval = false
-		} else {
-			// The allocation is eligible to be GC'd
+		if _, keep := settled[alloc.ID]; !keep && eligible(alloc) {
 			gcAllocIDs = append(gcAllocIDs, alloc.ID)
 		}
 	}
-
-	return gcEval, gcAllocIDs, nil
+	return len(gcAllocIDs) == len(allocs), gcAllocIDs, nil
 }
 
-// olderVersionTerminalAllocs returns a list of terminal allocations that belong to the evaluation and may be
-// GCed. An allocation that was updated in place is older than the version it runs. One that
-// tells that work of a batch job is done, or interrupted, stays (Norca): the work would run again.
-func olderVersionTerminalAllocs(allocs []*structs.Allocation, job *structs.Job, thresholdIndex uint64) []string {
-	var ret []string
-	for _, alloc := range allocs {
-		if alloc.CreateIndex < job.JobModifyIndex && alloc.Job.JobModifyIndex != job.JobModifyIndex && alloc.ModifyIndex < thresholdIndex && alloc.TerminalStatus() &&
-			!alloc.ClientMayStillRun(time.Now()) && !alloc.DidWork(job) && !alloc.Interrupted(job) {
-			ret = append(ret, alloc.ID)
+// settledWork returns the IDs of the allocations by which the scheduler knows what is done of
+// the work of a batch job, and what was interrupted and is not to be done again (Norca,
+// structs.SettleBatch).
+func (c *CoreScheduler) settledWork(job *structs.Job) (map[string]struct{}, error) {
+	if job == nil || job.Type != structs.JobTypeBatch {
+		return nil, nil
+	}
+	if settled, ok := c.settled[job.NamespacedID()]; ok {
+		return settled, nil
+	}
+	allocs, err := c.snap.AllocsByJob(nil, job.Namespace, job.ID, true)
+	if err != nil {
+		return nil, err
+	}
+	settled := make(map[string]struct{})
+	for _, work := range structs.SettleGroups(job, allocs) {
+		for id := range work.Done {
+			settled[id] = struct{}{}
+		}
+		for id := range work.Interrupted {
+			settled[id] = struct{}{}
 		}
 	}
-	return ret
+	if c.settled == nil {
+		c.settled = make(map[structs.NamespacedID]map[string]struct{})
+	}
+	c.settled[job.NamespacedID()] = settled
+	return settled, nil
+}
+
+// olderVersionTerminal returns whether a terminal allocation of an older version of a batch job may be
+// GCed. An allocation that was updated in place is older than the version it runs (Norca).
+func olderVersionTerminal(alloc *structs.Allocation, job *structs.Job, now time.Time, thresholdIndex uint64) bool {
+	return alloc.CreateIndex < job.JobModifyIndex && alloc.Job.JobModifyIndex != job.JobModifyIndex &&
+		alloc.ModifyIndex < thresholdIndex && alloc.TerminalStatus() && !alloc.ClientMayStillRun(now)
 }
 
 // evalReap contacts the leader and issues a reap on the passed evals and

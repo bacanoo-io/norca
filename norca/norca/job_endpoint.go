@@ -1042,14 +1042,11 @@ func (j *Job) Evaluate(args *structs.JobEvaluateRequest, reply *structs.JobRegis
 // interrupted and is not done again (structs.SettleBatch).
 func interruptedAllocs(job *structs.Job, allocs []*structs.Allocation) []string {
 	var interrupted []string
-	for _, tg := range job.TaskGroups {
-		group := make(map[string]*structs.Allocation)
-		for _, alloc := range allocs {
-			if alloc.TaskGroup == tg.Name {
-				group[alloc.ID] = alloc
-			}
-		}
-		interrupted = slices.AppendSeq(interrupted, maps.Keys(structs.SettleBatch(job, group).Interrupted))
+	if job.Stopped() {
+		return nil
+	}
+	for _, work := range structs.SettleGroups(job, allocs) {
+		interrupted = slices.AppendSeq(interrupted, maps.Keys(work.Interrupted))
 	}
 	return interrupted
 }
