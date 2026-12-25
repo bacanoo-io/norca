@@ -284,7 +284,7 @@ func TestReconciler_Review_LostOneAfterTheOther(t *testing.T) {
 			case jobType == structs.JobTypeBatch && name == "only the first":
 				tc.stopped = []int{1, 4}
 			case jobType == structs.JobTypeService && name == "one after the other":
-				tc.stopped, tc.placed = []int{3}, []int{3}
+				tc.stopped, tc.placed = []int{3}, []int{1}
 			case jobType == structs.JobTypeService && name == "both before":
 				tc.stopped, tc.placed = []int{}, []int{1}
 			}

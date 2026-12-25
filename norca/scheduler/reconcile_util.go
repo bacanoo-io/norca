@@ -316,6 +316,18 @@ func (a allocSet) filterByUnplaced(job *structs.Job, stopping allocSet) map[stri
 	return unplaced
 }
 
+// filterByLostUnplaced returns those of filterByUnplaced that were lost, so that a replacement
+// placed later knows them as one placed at once does (Norca). One with a migrate hint is left
+// out: the hint is for the first try, and could hold the place for good.
+func (a allocSet) filterByLostUnplaced(job *structs.Job) map[string]*structs.Allocation {
+	unplaced := a.filterByUnplaced(job, nil)
+	maps.DeleteFunc(unplaced, func(_ string, alloc *structs.Allocation) bool {
+		_, hint := migrateHintFilter(alloc)
+		return alloc.DesiredDescription != allocLost || alloc.ClientStatus != structs.AllocClientStatusLost || hint != ""
+	})
+	return unplaced
+}
+
 // filterByFailedBefore returns the allocations of the set that failed and that belong
 // to a job with the same ID that was purged before job was registered (Norca).
 func (a allocSet) filterByFailedBefore(job *structs.Job) allocSet {
@@ -1122,7 +1134,15 @@ func (a *allocNameIndex) NextCanaries(n uint, existing, destructive allocSet) []
 
 // hasFree returns whether an index below the count has no name (Norca).
 func (a *allocNameIndex) hasFree() bool {
-	return a.count > 0 && len(a.b.IndexesInRange(false, 0, uint(a.count)-1)) > 0
+	return len(a.free()) > 0
+}
+
+// free returns the indexes below the count that no allocation has, in their order (Norca).
+func (a *allocNameIndex) free() []int {
+	if a.count == 0 {
+		return nil
+	}
+	return a.b.IndexesInRange(false, 0, uint(a.count)-1)
 }
 
 // Next returns the next n names for use as new placements and sets them as

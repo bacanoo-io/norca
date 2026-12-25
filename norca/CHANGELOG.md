@@ -150,6 +150,10 @@ BUG FIXES:
 
 * jobs: `norca job validate` and `norca job plan` refuse the `scaling` block of a `system` job, as `norca job run` does. So do the servers when a job is registered without the HTTP API.
 
+* scheduler: When a running allocation above the count stands in for one of two lower indexes that wait, the lowest one gets the next free node, unless each allocation has a volume of its own. Before, the one that was lost last got it, and the lower index stayed missing.
+
+* scheduler: A replacement of a lost allocation that waited for a node names the allocation that it replaces, as one that is placed at once does. Before, it had no previous allocation when a later evaluation placed it.
+
 * scheduler: With `delay_function = "fibonacci"`, the delays after a run longer than `max_delay` are those of a new series from the first one on. Before, the second delay was the third one of the series, when the allocation had failed once or twice before the long run.
 
 * scheduler: When a group with a volume for each allocation (`per_alloc`) has many volumes that no node with room reaches, by their topology, one evaluation places all allocations that fit. Before, it tried 50 of the others, and one that fits could wait for a later evaluation.

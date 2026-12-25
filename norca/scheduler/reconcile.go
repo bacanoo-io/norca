@@ -10,6 +10,7 @@ package scheduler
 // reconciler.
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -800,6 +801,8 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	var unplaced map[string]*structs.Allocation
 	if !deploymentPlaceReady {
 		unplaced = a.unplaced(groupName, all, failedAway)
+	} else if len(untainted)+len(migrate)+len(rescheduleNow)+len(held) < count {
+		unplaced = all.filterByLostUnplaced(a.job)
 	}
 	place, heldPlaces := a.computePlacements(tg, count, nameIndex, untainted, migrate, rescheduleNow, lost.difference(replacedLost, waited), unplaced, isCanarying, len(held))
 
@@ -1094,6 +1097,8 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 
 	// Add replacements for lost
 	count := groupCount - held
+	rescheduled := len(place)
+	behind := a.behindMissing(group, lost, nameIndex, count-existing)
 	var above []*structs.Allocation
 	for _, alloc := range lost.nameOrder() {
 		if existing >= count {
@@ -1102,8 +1107,9 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 			break
 		}
 		// (Norca) One above the count is not part of the group any more: an index that is
-		// missing gets the place. While the gate holds, only the number counts.
-		if !a.gateHold && int(alloc.Index()) >= group.Count {
+		// missing gets the place, and so does a lower one that is missing when there is no
+		// place for both. While the gate holds, only the number counts.
+		if _, ok := behind[alloc.ID]; ok || !a.gateHold && int(alloc.Index()) >= group.Count {
 			above = append(above, alloc)
 			continue
 		}
@@ -1142,7 +1148,40 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 		existing = count
 	}
 
+	// (Norca) A node with room is for the lowest index. A lost allocation with a higher one
+	// keeps its link: it is in unplaced of the next evaluation.
+	slices.SortStableFunc(place[rescheduled:], func(x, y allocPlaceResult) int {
+		return cmp.Compare(structs.AllocIndexFromName(x.name, a.jobID, group.Name), structs.AllocIndexFromName(y.name, a.jobID, group.Name))
+	})
 	return place, max(0, min(held, groupCount-existing))
+}
+
+// behindMissing returns the lost allocations whose places go to lower indexes that no
+// allocation has, when places are fewer than both (Norca): a running one with an index above
+// the count has the place of one of them. The missing index gets the place then, whatever the
+// deployment does, as that of a lost one does. A group with a volume for each allocation has
+// none: the nodes of the lower index may be other ones, and the lost one would wait for them.
+func (a *allocReconciler) behindMissing(group *structs.TaskGroup, lost allocSet, nameIndex *allocNameIndex, places int) allocSet {
+	behind := make(allocSet)
+	if a.gateHold || places <= 0 || len(lost) == 0 || volumeName(group, group.Name) != "" {
+		return behind
+	}
+	missing := nameIndex.free()
+	below, ahead := 0, 0 // the missing indexes and the lost ones before alloc
+	for _, alloc := range lost.nameOrder() {
+		index := alloc.Index()
+		if alloc.DeploymentStatus.IsCanary() || int(index) >= group.Count {
+			continue
+		}
+		for below < len(missing) && missing[below] < int(index) {
+			below++
+		}
+		if below+ahead >= places {
+			behind[alloc.ID] = alloc
+		}
+		ahead++
+	}
+	return behind
 }
 
 // computeReplacements either applies the placements calculated by computePlacements,
