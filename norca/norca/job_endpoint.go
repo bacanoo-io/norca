@@ -234,6 +234,10 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 		return fmt.Errorf("mismatched request namespace in request: %q, %q", args.RequestNamespace(), args.Job.Namespace)
 	}
 
+	if err := j.keepJobParent(args.RequestNamespace(), args.Job); err != nil {
+		return err
+	}
+
 	// Run admission controllers
 	job, warnings, err := j.admissionControllers(args.Job, &admissionRequest{
 		operation: structs.AdmissionOperationRegister, args: args})
@@ -2113,6 +2117,10 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 	// be the same, as for a registration.
 	if args.RequestNamespace() != args.Job.Namespace {
 		return fmt.Errorf("mismatched request namespace in request: %q, %q", args.RequestNamespace(), args.Job.Namespace)
+	}
+
+	if err := j.keepJobParent(args.RequestNamespace(), args.Job); err != nil {
+		return err
 	}
 
 	// Run admission controllers

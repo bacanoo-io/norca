@@ -40,6 +40,9 @@ func (j *Job) edgeValidateRegister(args *structs.JobRegisterRequest) error {
 
 	copied := *args
 	copied.Job = job.Copy()
+	if err := j.keepJobParent(job.Namespace, copied.Job); err != nil {
+		return nil
+	}
 	areq := &admissionRequest{operation: structs.AdmissionOperationRegister, args: &copied}
 	out := copied.Job
 	for _, mutator := range j.mutators {

@@ -82,6 +82,19 @@ func TestJobEndpoint_Register_ParentIDSetByServersOnly(t *testing.T) {
 	// a token that holds the policy (review finding JOG-2).
 	must.ErrorContains(t, register(update.Copy(), team.SecretID), `"ctrl-policy"`)
 	must.NoError(t, register(update, root.SecretID))
+	// Without a parent, as each definition over HTTP comes, it keeps the one it has. But what
+	// was dispatched is not changed into a job of its own.
+	unnamed := update.Copy()
+	unnamed.ParentID, unnamed.Meta = "", map[string]string{"changed": "again"}
+	must.ErrorContains(t, register(unnamed.Copy(), team.SecretID), `"ctrl-policy"`)
+	must.NoError(t, register(unnamed, root.SecretID))
+	child, err = store.JobByID(nil, ctrl.Namespace, child.ID)
+	must.NoError(t, err)
+	must.Eq(t, ctrl.ID, child.ParentID)
+	must.Eq(t, "again", child.Meta["changed"])
+	unnamed.ParentID, unnamed.Dispatched = "", false
+	must.ErrorContains(t, register(unnamed, root.SecretID), `dispatch "ctrl" again`)
+
 	moved := child.Copy()
 	moved.ParentID, moved.Payload = "other", nil
 	must.ErrorContains(t, register(moved, team.SecretID), "parent")
