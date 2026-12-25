@@ -145,13 +145,22 @@ func TestRelease_GateBlockingRead(t *testing.T) {
 		succeedDeployment(t, c.srv, d)
 	}()
 	start := time.Now()
-	var resp structs.SingleReleaseResponse
-	must.NoError(t, msgpackrpc.CallWithCodec(c.codec, "Release.GetRelease", &structs.ReleaseSpecificRequest{
-		Name: "block", QueryOptions: structs.QueryOptions{Region: "global", Namespace: "default", AuthToken: c.token,
-			MinQueryIndex: first.Index, MaxQueryTime: 10 * time.Second},
-	}, &resp))
+	// A read returns on each write to the job too, and the end of its evaluation is one, which
+	// can come after the deployment: then the release waits still, and the next read goes on
+	// from there.
+	index := first.Index
+	var reason string
+	for reason = structs.ReleaseReadyAwaitingApproval; reason == structs.ReleaseReadyAwaitingApproval && time.Since(start) < 5*time.Second; {
+		var resp structs.SingleReleaseResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(c.codec, "Release.GetRelease", &structs.ReleaseSpecificRequest{
+			Name: "block", QueryOptions: structs.QueryOptions{Region: "global", Namespace: "default", AuthToken: c.token,
+				MinQueryIndex: index, MaxQueryTime: 10 * time.Second},
+		}, &resp))
+		must.Greater(t, index, resp.Index, must.Sprint("the blocking read returns on a change"))
+		index, reason = resp.Index, resp.Release.Status.Condition(structs.ReleaseConditionReady).Reason
+	}
 	must.Less(t, 5*time.Second, time.Since(start), must.Sprint("the blocking read returns on the change"))
-	must.Eq(t, structs.ReleaseReadyDeployed, resp.Release.Status.Condition(structs.ReleaseConditionReady).Reason)
+	must.Eq(t, structs.ReleaseReadyDeployed, reason)
 }
 
 // Re-review finding N2: the approval clears the mark of the job, which is
