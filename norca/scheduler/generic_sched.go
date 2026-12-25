@@ -56,6 +56,11 @@ const (
 	// allocLost is the status used when an allocation is lost
 	allocLost = "alloc is lost since its node is down"
 
+	// allocPlaceGone is the status used when an allocation of a service job waited for a
+	// replacement, or was lost, when an evaluation found the job stopped or without the group
+	// (Norca). Nothing starts for it while a later version waits for its approval.
+	allocPlaceGone = "alloc is not replaced, since its job was stopped or its group removed"
+
 	// allocUnknown is the status used when an allocation is unknown
 	allocUnknown = "alloc is unknown since its node is disconnected"
 
@@ -155,6 +160,10 @@ type GenericScheduler struct {
 	// again says why work of a batch job is done once more, by the name of the
 	// allocation (Norca, reconcileResults).
 	again map[string]string
+
+	// beforeGate is the version that runs while the current one waits for its approval, nil
+	// when it does not wait (Norca).
+	beforeGate *structs.Job
 
 	// compared is the last answer of onlyCountsChanged, which many placements ask for.
 	compared struct {
@@ -471,6 +480,7 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	if reconciler.previous, reconciler.beforePrevious, err = s.versionBeforeGate(allocs); err != nil {
 		return err
 	}
+	s.beforeGate = reconciler.previous
 
 	// (Norca) The leader found the evaluation to be due. When the clock of this
 	// server is behind, the evaluation does its work all the same: no other one
@@ -677,11 +687,16 @@ func (s *GenericScheduler) onlyCountsChanged(older *structs.Job) bool {
 // previousVersionForPlacement returns the job version of the allocation a
 // placement replaces (Norca, reconcile_gate.go): the stored version, else
 // the job the allocation carries. It is nil for a placement that replaces
-// nothing.
+// nothing. When the version that runs was rolled out to the end, every place is one of
+// that version, also that of an allocation that was lost before.
 func (s *GenericScheduler) previousVersionForPlacement(p placementResult) (*structs.Job, error) {
 	prev := p.PreviousAllocation()
 	if prev == nil || prev.Job == nil {
 		return nil, nil
+	}
+	if runs := s.beforeGate; runs != nil && runs.Stable && runs.CreateIndex == prev.Job.CreateIndex &&
+		runs.Version > prev.Job.Version && runs.LookupTaskGroup(p.TaskGroup().Name) != nil {
+		return runs, nil
 	}
 	job, err := s.state.JobByIDAndVersion(nil, s.job.Namespace, s.job.ID, prev.Job.Version)
 	if err != nil {

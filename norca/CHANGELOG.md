@@ -150,6 +150,10 @@ BUG FIXES:
 
 * jobs: `norca job validate` and `norca job plan` refuse the `scaling` block of a `system` job, as `norca job run` does. So do the servers when a job is registered without the HTTP API.
 
+* scheduler: At an approval gate, a lost allocation that had no room for its replacement gets it when a node has room, also when the job was stopped and started again, or lost the group and got it again, before an evaluation ran. Before, one allocation was missing until the approval. When an evaluation did find the job stopped, nothing of it starts, also after many more versions.
+
+* scheduler: At an approval gate, a lost allocation of an older version is replaced with the version that runs, when that was rolled out to its end. Before, after the group was scaled down and up again, the older version started once more.
+
 * scheduler: The servers keep the version of a job that runs as long as later versions wait for the promotion of their canaries or for their approval, also when more of these are registered than `job_tracked_versions` allows, 6 by default. Before, that version was forgotten if it was never marked stable: a lost allocation of it was replaced with the newest version, without a promotion, and ran beside the new one when its client came back.
 
 * scheduler: While canaries wait for their promotion, a lost allocation is no longer replaced with a version that was rejected at its approval gate, or that still waited there when the next one came.

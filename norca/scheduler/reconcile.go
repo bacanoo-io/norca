@@ -390,6 +390,7 @@ func (a *allocReconciler) handleStop(m allocMatrix) {
 		as := filterByTerminal(m[group]).union(m[group].filterByFailedUnreplaced())
 		desiredChanges := new(structs.DesiredUpdates)
 		desiredChanges.Stop = a.filterAndStopAll(as)
+		a.markPlacesGone(m[group].difference(as))
 		a.result.desiredTGUpdates[group] = desiredChanges
 	}
 }
@@ -400,11 +401,36 @@ func (a *allocReconciler) filterAndStopAll(set allocSet) uint64 {
 	untainted, migrate, lost, disconnecting, reconnecting, ignore := set.filterByTainted(a.taintedNodes, a.supportsDisconnectedClients, a.now)
 	a.markStop(untainted, "", allocNotNeeded)
 	a.markStop(migrate, "", allocNotNeeded)
-	a.markStop(lost, structs.AllocClientStatusLost, allocLost)
+	if a.batch {
+		a.markStop(lost, structs.AllocClientStatusLost, allocLost)
+	} else {
+		a.markStop(lost, structs.AllocClientStatusLost, allocPlaceGone)
+	}
 	a.markStop(disconnecting, "", allocNotNeeded)
 	a.markStop(reconnecting, "", allocNotNeeded)
 	a.markStop(ignore.filterByClientStatus(structs.AllocClientStatusUnknown), "", allocNotNeeded)
 	return uint64(len(set))
+}
+
+// markPlacesGone notes at the allocations of the set, a group that runs no more, that an
+// evaluation saw that (Norca): at those that wait for a replacement, and at those that were
+// stopped and are lost now, which would look so. When the job is started again before an
+// evaluation, the places are its own. After a purge no version of the job comes.
+func (a *allocReconciler) markPlacesGone(set allocSet) {
+	if a.batch || a.job == nil {
+		return
+	}
+	unplaced := set.filterByUnplaced(a.job, nil)
+	waiting, lost := make(allocSet), make(allocSet)
+	for id, alloc := range set {
+		if stoppedGetsLost(alloc, a.taintedNodes, a.now) {
+			lost[id] = alloc
+		} else if unplaced[alloc.Name] == alloc && alloc.DesiredDescription != allocPlaceGone {
+			waiting[id] = alloc
+		}
+	}
+	a.markStop(waiting, "", allocPlaceGone)
+	a.markStop(lost, structs.AllocClientStatusLost, allocPlaceGone)
 }
 
 // markStop is a helper for marking a set of allocation for stop with a
@@ -451,7 +477,9 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 			a.computeRemovedGroup(groupName, all, desiredChanges)
 			return true
 		}
-		desiredChanges.Stop = a.filterAndStopAll(filterByServerTerminal(all))
+		live := filterByServerTerminal(all)
+		desiredChanges.Stop = a.filterAndStopAll(live)
+		a.markPlacesGone(all.difference(live))
 		return true
 	}
 	return a.computeTaskGroup(tg, all, desiredChanges)

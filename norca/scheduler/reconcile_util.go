@@ -311,7 +311,7 @@ func (a allocSet) filterByUnplaced(job *structs.Job, stopping allocSet) map[stri
 			return false
 		}
 		return !alloc.ServerTerminalStatus() ||
-			!slices.Contains([]string{allocLost, allocMigrating, allocRescheduled}, alloc.DesiredDescription)
+			!slices.Contains([]string{allocLost, allocMigrating, allocRescheduled, allocPlaceGone}, alloc.DesiredDescription)
 	})
 	return unplaced
 }

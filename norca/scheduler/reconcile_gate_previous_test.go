@@ -450,3 +450,144 @@ func TestReconciler_Gate_CollectedVersionAfterScaling(t *testing.T) {
 		must.Eq(t, []int{3}, rvPlaced(r))
 	}
 }
+
+// web[0] was lost and had no room. The job is stopped, or loses the group, and is started
+// again. At the gate of the next version web[0] is placed when no evaluation saw that: the
+// place is one of the version that runs. When one saw it, nothing starts.
+func TestServiceSched_Gate_StartedAgain(t *testing.T) {
+	ci.Parallel(t)
+	for name, change := range map[string]func(*structs.Job){
+		"stopped":       func(j *structs.Job) { j.Stop = true },
+		"group removed": func(j *structs.Job) { j.TaskGroups[0].Name = "other" },
+	} {
+		for _, seen := range []bool{false, true} {
+			for _, versions := range []int{0, 8} {
+				t.Run(fmt.Sprintf("%s, seen %v, then %d versions", name, seen, versions), func(t *testing.T) {
+					g := newGatePrevious(t, 1, 1)
+					g.lose(0)
+					g.register(change)
+					if seen {
+						g.eval()
+					}
+					g.register(func(j *structs.Job) { j.Stop, j.TaskGroups[0].Name = false, "web" })
+					g.eval()
+					for i := range versions {
+						g.register(func(j *structs.Job) { j.Meta = map[string]string{"version": fmt.Sprint(i)} })
+						g.eval()
+					}
+					g.gated(1)
+					g.eval()
+					g.room()
+					if seen {
+						g.runs()
+					} else {
+						g.runs(0)
+					}
+				})
+			}
+		}
+	}
+}
+
+// web[0] runs when the job is stopped, and its node goes down before it has ended. The job is
+// started again without room. At the gate of the next version nothing starts.
+func TestServiceSched_Gate_StoppedThenLost(t *testing.T) {
+	ci.Parallel(t)
+	for name, change := range map[string]func(*structs.Job){
+		"stopped":       func(j *structs.Job) { j.Stop = true },
+		"group removed": func(j *structs.Job) { j.TaskGroups[0].Name = "other" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGatePrevious(t, 1, 1)
+			g.register(change)
+			g.eval()
+			g.node(g.nodes[0].ID, structs.NodeStatusDown)
+			g.eval()
+			g.register(func(j *structs.Job) { j.Stop, j.TaskGroups[0].Name = false, "web" })
+			g.eval()
+			g.gated(1)
+			g.eval()
+			g.room()
+			g.runs()
+		})
+	}
+}
+
+// An evaluation that finds the job stopped notes it once at what waits for a replacement, and
+// the state publishes that.
+func TestServiceSched_StopMarksUnplaced(t *testing.T) {
+	ci.Parallel(t)
+	g := newGatePrevious(t, 2, 2)
+	g.lose(1)
+	g.runs(0)
+	g.register(func(j *structs.Job) { j.Stop = true })
+	g.eval()
+	allocs, err := g.h.State.AllocsByJob(nil, g.job.Namespace, g.job.ID, true)
+	must.NoError(t, err)
+	must.Len(t, 2, allocs)
+	marked := uint64(0)
+	for _, a := range allocs {
+		must.Eq(t, structs.AllocDesiredStatusStop, a.DesiredStatus)
+		if a.Index() == 1 {
+			must.Eq(t, allocPlaceGone, a.DesiredDescription)
+			must.Eq(t, structs.AllocClientStatusLost, a.ClientStatus)
+			marked = a.ModifyIndex
+		} else {
+			must.Eq(t, allocNotNeeded, a.DesiredDescription)
+		}
+	}
+	g.eval()
+	allocs, err = g.h.State.AllocsByJob(nil, g.job.Namespace, g.job.ID, true)
+	must.NoError(t, err)
+	for _, a := range allocs {
+		must.LessEq(t, marked, a.ModifyIndex)
+	}
+}
+
+// web[2] of version 1 was lost and had no room, and the group was scaled down to 2. Version 2
+// was rolled out, and scaled up to 3 without room. At the gate of version 3 web[2] is one of
+// version 2. While the rollout of version 2 is not finished, it stays one of version 1.
+func TestServiceSched_Gate_OlderVersionAfterScaling(t *testing.T) {
+	ci.Parallel(t)
+	for _, finished := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rolled out %v", finished), func(t *testing.T) {
+			g := newGatePrevious(t, 3, 3)
+			first := g.job.Version
+			g.lose(2)
+			g.runs(0, 1)
+			g.scale(2)
+			g.register(func(j *structs.Job) {
+				destructiveChange(j)
+				j.TaskGroups[0].Count = 2
+			})
+			second := g.job.Version
+			g.eval()
+			if finished {
+				for range 3 {
+					allocs, err := g.h.State.AllocsByJob(nil, g.job.Namespace, g.job.ID, true)
+					must.NoError(t, err)
+					for _, a := range allocs {
+						if a.Job.Version == second && !a.DeploymentStatus.IsHealthy() {
+							replHealthy(t, g.h, a.DeploymentID, a.ID)
+						}
+					}
+					g.eval()
+				}
+				must.Eq(t, []int{0, 1}, rvLive(t, g.h, g.job)[second])
+				g.stored()
+				must.True(t, g.job.Stable)
+			}
+			g.scale(3)
+			g.runs(0, 1)
+			g.gated(3)
+			g.eval()
+			g.room()
+			g.runs(0, 1, 2)
+			if finished {
+				must.Eq(t, []int{0, 1, 2}, rvLive(t, g.h, g.job)[second])
+			} else {
+				must.SliceContains(t, rvLive(t, g.h, g.job)[first], 2)
+			}
+		})
+	}
+}

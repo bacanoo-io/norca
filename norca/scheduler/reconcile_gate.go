@@ -260,17 +260,17 @@ func (a *allocReconciler) previousGroup(name string) *structs.TaskGroup {
 }
 
 // leftBehind returns whether alloc has no place in group, that of the version that
-// runs, or in a version between that of alloc and this one: the job was stopped, or did
-// not have the group or the index. A version whose rollout is under way has the
-// allocations of the version before too.
+// runs, or lost it before: an evaluation found the job stopped or without the group, or a
+// version between that of alloc and this one did not have the index. A version whose
+// rollout is under way has the allocations of the version before too.
 func (a *allocReconciler) leftBehind(alloc *structs.Allocation, group *structs.TaskGroup) bool {
 	index := int(alloc.Index())
-	if group == nil || index >= group.Count {
+	if group == nil || index >= group.Count || alloc.DesiredDescription == allocPlaceGone {
 		return true
 	}
 	return slices.ContainsFunc(a.beforePrevious, func(job *structs.Job) bool {
 		tg := job.LookupTaskGroup(alloc.TaskGroup)
-		return job.Version > alloc.Job.Version && (job.Stop || tg == nil || index >= tg.Count)
+		return job.Version > alloc.Job.Version && tg != nil && index >= tg.Count
 	})
 }
 
