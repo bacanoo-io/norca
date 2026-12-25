@@ -16,6 +16,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest/check"
 )
@@ -73,6 +74,7 @@ func newWorld(t *testing.T, change func(*simtest.JobSpec)) *world {
 
 	w := &world{n0: node("n0", "dc1"), n1: node("n1", "dc2"), job: job}
 	w.Cluster = &check.Cluster{
+		Window:     scheduler.RescheduleWindowSize,
 		Nodes:      map[string]*structs.Node{w.n0.ID: w.n0, w.n1.ID: w.n1},
 		Jobs:       []*structs.Job{job},
 		Namespaces: map[string]string{simtest.QuotaNamespace: "limit"},

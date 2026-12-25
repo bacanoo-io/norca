@@ -13,6 +13,8 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
+	"github.com/bacanoo-io/norca/norca/scheduler/simtest"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest/check"
 )
 
@@ -44,6 +46,34 @@ func TestReplacements_WhilePoststopRuns(t *testing.T) {
 			old.TaskStates = map[string]*structs.TaskState{"web": end(failed, true), "post": end(failed.Add(poststop), false)}
 			found := check.Replacements(&check.Cluster{Jobs: []*structs.Job{job}, Allocs: []*structs.Allocation{old, next}})
 			must.Len(t, 1, found)
+		})
+	}
+}
+
+// g[0] was lost, and its client may run it for one minute and the kill timeout. The scheduler
+// takes that time as over when no more than its window is left: a replacement that comes
+// then is right, and one that comes earlier is a fault.
+func TestReplacements_LostWithinTheWindow(t *testing.T) {
+	ci.Parallel(t)
+	for name, c := range map[string]struct {
+		left time.Duration
+		want []string
+	}{
+		"after the time":       {left: 0, want: []string{}},
+		"at the window":        {left: scheduler.RescheduleWindowSize, want: []string{}},
+		"just before it":       {left: scheduler.RescheduleWindowSize + time.Millisecond, want: []string{"P9/held"}},
+		"as soon as it's lost": {left: time.Minute, want: []string{"P9/held"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, func(j *simtest.JobSpec) { plain(j); j.Groups[0].StopAfter = time.Minute })
+			lost := time.Now().Add(-time.Hour)
+			next := w.alloc(w.n1, 0)
+			next.ID, next.PreviousAllocation = uuid.Generate(), w.a0.ID
+			next.CreateTime = lost.Add(time.Minute + 5*time.Second - c.left).UnixNano()
+			w.a0.ClientStatus, w.a0.DesiredStatus, w.a0.NextAllocation = "lost", "stop", next.ID
+			w.Lost = map[string]check.Moment{w.a0.ID: {Time: lost}}
+			w.Allocs = append(w.Allocs, next)
+			must.Eq(t, c.want, kinds(check.Replacements(w.Cluster)))
 		})
 	}
 }

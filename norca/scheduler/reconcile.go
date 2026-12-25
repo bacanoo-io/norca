@@ -31,10 +31,11 @@ const (
 	// to batch up failed allocations before creating an eval
 	batchedFailedAllocWindowSize = 5 * time.Second
 
-	// rescheduleWindowSize is the window size relative to
+	// RescheduleWindowSize is the window size relative to
 	// current time within which reschedulable allocations are placed.
-	// This helps protect against small clock drifts between servers
-	rescheduleWindowSize = 1 * time.Second
+	// This helps protect against small clock drifts between servers.
+	// (Norca) The simulation checks the times with the same window.
+	RescheduleWindowSize = 1 * time.Second
 )
 
 // allocUpdateType takes an existing allocation and a new job definition and

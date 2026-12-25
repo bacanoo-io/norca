@@ -342,10 +342,10 @@ func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation
 		return batchPlaces(before, after, job, now)
 	}
 	had := before.ids()
-	// One evaluation comes for several that were lost within a second
+	// The scheduler takes a time that is over within its window as over
 	holds := map[string]bool{}
 	for _, a := range after.Allocs {
-		holds[a.ID] = a.NextAllocation == "" && after.heldUntil(a).After(now.Add(time.Second))
+		holds[a.ID] = a.NextAllocation == "" && after.heldUntil(a).After(now.Add(after.Window))
 	}
 	// A name has one place, however many of its allocations were lost, and none is held
 	// for a name that runs
@@ -405,7 +405,7 @@ func batchPlaces(before, after *Cluster, job *structs.Job, now time.Time) []Viol
 				running[a.Name]++
 			}
 			done[a.Name] = done[a.Name] || after.sameWork(a, job) && succeeded(a)
-			held[a.Name] = held[a.Name] || a.NextAllocation == "" && after.heldUntil(a).After(now.Add(time.Second))
+			held[a.Name] = held[a.Name] || a.NextAllocation == "" && after.heldUntil(a).After(now.Add(after.Window))
 		}
 		for _, a := range group {
 			if had[a.ID] != nil {
@@ -535,8 +535,9 @@ func Replacements(c *Cluster) []Violation {
 				Alloc: a.Name, Detail: fmt.Sprintf(format, args...)})
 		}
 		created := time.Unix(0, a.CreateTime)
-		// One that was replaced before it was lost is held by nobody
-		if until := c.heldUntil(old); created.Before(until) && a.CreateIndex >= c.Lost[old.ID].Index {
+		// One that was replaced before it was lost is held by nobody, and the scheduler takes
+		// a time that is over within its window as over
+		if until := c.heldUntil(old); until.Sub(created) > c.Window && a.CreateIndex >= c.Lost[old.ID].Index {
 			add("held", "its lost predecessor is replaced %s before its client has stopped it", until.Sub(created))
 		}
 		if !c.sameWork(old, a.Job) {

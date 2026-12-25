@@ -228,7 +228,7 @@ func (r *randomRun) evaluate() (changed bool) {
 	r.followed = false
 	for ; r.createEvals < len(r.h.CreateEvals); r.createEvals++ {
 		wait := r.h.CreateEvals[r.createEvals].WaitUntil
-		r.followed = r.followed || !wait.IsZero() && time.Until(wait) <= rescheduleWindowSize
+		r.followed = r.followed || !wait.IsZero() && time.Until(wait) <= RescheduleWindowSize
 		must.NoError(r.t, r.h.State.UpsertEvals(structs.MsgTypeTestSetup, r.h.NextIndex(),
 			[]*structs.Evaluation{r.h.CreateEvals[r.createEvals].Copy()}))
 	}

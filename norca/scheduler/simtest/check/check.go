@@ -118,6 +118,10 @@ type Cluster struct {
 	// noted it: the state may have it wrong.
 	Lost map[string]Moment
 
+	// Window is how much of a time may be left when the scheduler takes it as over, so that
+	// evaluations come together. It is a rule of the scheduler: the caller has it from there.
+	Window time.Duration
+
 	// NewWork has, for each job and group, the versions of the job from which on the tasks
 	// are other ones than before, and those for which all work was asked for again, in
 	// ascending order. The caller noted it when it registered them. A version that is not

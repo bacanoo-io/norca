@@ -11,6 +11,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest/check"
 )
 
@@ -18,6 +19,7 @@ import (
 // the state: nobody may change them.
 func Load(s *state.StateStore) (*check.Cluster, error) {
 	c := &check.Cluster{
+		Window:     scheduler.RescheduleWindowSize,
 		Nodes:      map[string]*structs.Node{},
 		Pools:      map[string]*structs.NodePool{},
 		Namespaces: map[string]string{},

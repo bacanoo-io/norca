@@ -743,7 +743,7 @@ func updateByReschedulable(alloc *structs.Allocation, now time.Time, evalID stri
 		rescheduleTime, eligible = alloc.NextRescheduleTime()
 	}
 
-	if eligible && (alloc.FollowupEvalID == evalID || rescheduleTime.Sub(now) <= rescheduleWindowSize) {
+	if eligible && (alloc.FollowupEvalID == evalID || rescheduleTime.Sub(now) <= RescheduleWindowSize) {
 		rescheduleNow = true
 		return
 	}
@@ -841,7 +841,7 @@ func (a allocSet) filterByClientStop(tainted map[string]*structs.Node, now time.
 			continue
 		}
 		left := alloc.WaitClientStop().Sub(now)
-		if left > rescheduleWindowSize || left > 0 && alloc.FollowupEvalID != evalID && alloc.FollowupEvalID != "" {
+		if left > RescheduleWindowSize || left > 0 && alloc.FollowupEvalID != evalID && alloc.FollowupEvalID != "" {
 			stopping[id] = alloc
 		}
 	}
