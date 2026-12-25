@@ -2316,8 +2316,10 @@ func waitAllocsRescheduled(t *testing.T, client *api.Client, reschedules map[str
 // getRestartBatches returns a list of allocations per batch of restarts.
 //
 // Since restarts are issued concurrently, it's expected that allocations in
-// the same batch have fairly close LastRestart times, so a 1s delay between
-// restarts may be enough to indicate a new batch.
+// the same batch were asked to restart at fairly close times, so a 1s delay
+// between them may be enough to indicate a new batch. The times are those of the
+// event that waitTasksRestarted waits for: the client sets LastRestart only
+// later, once the old task has ended.
 func getRestartBatches(allocs []*api.Allocation, groups []string, task string) [][]*api.Allocation {
 	groupsSet := set.From(groups)
 	batches := [][]*api.Allocation{}
@@ -2333,10 +2335,13 @@ func getRestartBatches(allocs []*api.Allocation, groups []string, task string) [
 			continue
 		}
 
-		restarts = append(restarts, allocRestart{
-			alloc:   alloc,
-			restart: alloc.TaskStates[task].LastRestart,
-		})
+		r := allocRestart{alloc: alloc}
+		for _, ev := range alloc.TaskStates[task].Events {
+			if ev.Type == api.TaskRestartSignal {
+				r.restart = time.Unix(0, ev.Time)
+			}
+		}
+		restarts = append(restarts, r)
 	}
 
 	sort.Slice(restarts, func(i, j int) bool {
