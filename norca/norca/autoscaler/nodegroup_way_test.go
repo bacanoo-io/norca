@@ -94,8 +94,9 @@ func TestWay_ALaterTryDoesNotHold(t *testing.T) {
 }
 
 // The operator of a is gone while two machines are to join, so its status says so for good. The
-// nodes count until their time is over. Then the work goes to b, and what a asked for is taken
-// back.
+// nodes count until their time is over. Then the work goes to b. The scale of a is not taken
+// back: there are machines for it, and an operator that is there after all, with a clock that is
+// far behind, would delete them as nodes that are not needed, and never count that they failed.
 func TestWay_OperatorIsGone(t *testing.T) {
 	ci.Parallel(t)
 	for _, tc := range []struct {
@@ -117,6 +118,13 @@ func TestWay_OperatorIsGone(t *testing.T) {
 		must.Eq(t, int64(5), c.scale("workers-b"))
 		c.looks(6)
 		must.Eq(t, int64(7), c.scale("workers-b"))
+		must.Eq(t, int64(3), c.scale("workers-a"))
+
+		// The operator is back, and has deleted them.
+		c.setObserved("workers-a")
+		c.objects.setStatus("workers-a", map[string]any{"joining": float64(0), "nodes": nil,
+			"conditions": provisioned("False", "Quota")})
+		c.looks(6)
 		must.Eq(t, int64(1), c.scale("workers-a"))
 	}
 }

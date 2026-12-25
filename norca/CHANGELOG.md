@@ -206,7 +206,7 @@ BUG FIXES:
 
 * autoscaler: The try of a node group that has stopped (`JoinFailing`) is no longer broken off for a group whose provider refused machines a while ago (a quota). That one counted as sound again after 10 minutes, took the work, and was refused again, so a node that takes longer than that to join was deleted each time, and the work waited for good. It is asked again when the try is over.
 
-* autoscaler: Blocked work no longer waits for good for the nodes of a node group whose operator is gone. The nodes that were to join count as on their way for `join.deadline` and 5 minutes after their machines were asked for. Then other groups take the work, and what the group asked for and nothing needs is taken back. Nodes that joined in the meantime count as nodes of the group, also while its status does not name them.
+* autoscaler: Blocked work no longer waits for good for the nodes of a node group whose operator is gone. The nodes that were to join count as on their way for `join.deadline` and 5 minutes after their machines were asked for. Then other groups take the work. Nodes that joined in the meantime count as nodes of the group, also while its status does not name them.
 
 * autoscaler: The oscillation protection of a node group no longer counts when nodes are taken back that were asked for and never made. When work came and went three times in 10 minutes while the provider made no machines, the group was suspended for 15 minutes with the scale raised, so machines were made later that nothing needed.
 

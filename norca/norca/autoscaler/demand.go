@@ -168,7 +168,7 @@ type demandGroup struct {
 	ready    int64
 	pending  int64 // asked for and not joined yet
 	joining  int64 // of those, the ones that have a machine
-	isLate   bool  // nodes that were to join are not on their way any more (readWay)
+	late     int64 // nodes that have a machine and did not join in their time (readWay)
 	min, max int64 // with the active windows of spec.schedule
 	hasNode  bool  // a node of it is ready, and shows what its machines are
 

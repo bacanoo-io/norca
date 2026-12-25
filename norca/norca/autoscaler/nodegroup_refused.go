@@ -21,7 +21,7 @@ import (
 // once more and the scale would climb to its maximum.
 //
 // The same holds for nodes that have a machine and are not on their way any more, as their time
-// to join is over and no operator is there to say so (readWay).
+// to join is over and no operator is there to say so (readWay). But they are not taken back.
 //
 // A group that has been refused for refusedAfter gets blocked work only when no other
 // group can take it. What it still asks for and nothing needs any more, because another
@@ -104,7 +104,7 @@ func (r *runner) readMissing(g *demandGroup, obj *structs.CustomObject, tries []
 // been asked for refusedAfter. Nodes that nobody makes count as pending.
 func (r *runner) unmadeReason(g *demandGroup, obj *structs.CustomObject, tries []nodeTry, now time.Time) string {
 	reason := missingReason(obj)
-	if reason == "" && g.isLate {
+	if reason == "" && g.late > 0 {
 		reason = "its nodes have not joined in their time, and its operator has not said so"
 	}
 	if missing := g.spec - g.ready; reason != "" && missing > g.joining {
@@ -177,7 +177,7 @@ func (d *demandRun) notNeeded(g *demandGroup) int64 {
 	if g.refused == "" || g.raised || g.decision == nil || asInt(g.decision["replicas"]) != g.spec {
 		return 0
 	}
-	made := g.ready + g.joining
+	made := g.ready + g.joining + g.late
 	unused := min(g.pendingFree(), g.spec-made)
 	if g.headNodes > 0 {
 		unused = min(unused, int64(len(d.standing(g, g.standby)))+g.pendingFree()-g.headNodes)

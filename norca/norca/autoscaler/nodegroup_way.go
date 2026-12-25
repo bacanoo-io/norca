@@ -87,19 +87,24 @@ func (g *demandGroup) isRefusalOver(ref *refusal, tries []nodeTry, now time.Time
 // readWay sets the nodes that the group has and those that are on their way, as its operator
 // reports them. The status stays as it is when the operator is gone, so a node in it that is to
 // join counts no longer than wayTime. After that the servers know better: when it has joined it
-// is a node of the group, and otherwise nobody makes it (isLate). A running operator has no such
-// node: it reports one that is slow, and deletes it at join.deadline.
+// is a node of the group, and otherwise it is late. A running operator has no such node: it
+// reports one that is slow, and deletes it at join.deadline. Only one whose clock is far behind
+// has, and it is still to delete the machine and to count that it failed. So a node that is late
+// holds no work, but its scale is not taken back (notNeeded).
 //
 // marked returns the nodes that name the group. It is called only when a node is late.
 func (g *demandGroup) readWay(spec, status map[string]any, now time.Time, marked func() []*structs.Node) {
-	g.joining = joiningNodes(status, g)
+	g.joining, g.late = joiningNodes(status, g), 0
 	young, late := joiningSince(status, now.Add(-wayTime(asMap(spec["join"]))))
 	if late == 0 || g.joining <= young {
 		return
 	}
-	late, g.joining, g.isLate = g.joining-young, young, true
+	late, g.joining = g.joining-young, young
 	// One that was slow then can have joined as well.
-	g.ready += min(late+slowNodes(status), max(countReady(marked())-g.ready, 0))
+	unjoined := late + slowNodes(status)
+	arrived := min(unjoined, max(countReady(marked())-g.ready, 0))
+	g.ready += arrived
+	g.late = min(late, unjoined-arrived)
 }
 
 // joiningSince counts the nodes that are to join by the status of a group: those that were asked
