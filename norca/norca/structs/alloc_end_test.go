@@ -85,7 +85,7 @@ func TestAllocation_HowItEnded(t *testing.T) {
 					run = i + 1
 				}
 				if slices.Contains([]string{TaskSiblingFailed, TaskLeaderDead, TaskMainDead, TaskKilling}, event.Type) {
-					break // the kill and its reason are always among the last ones
+					break // what comes from here on is kept: a reason that is dropped is lost
 				}
 			}
 			state.Events = state.Events[run:]
