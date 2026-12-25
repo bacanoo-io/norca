@@ -1079,7 +1079,7 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 			canary:        alloc.DeploymentStatus.IsCanary(),
 
 			downgradeNonCanary: isCanarying && !alloc.DeploymentStatus.IsCanary(),
-			minJobVersion:      alloc.Job.Version,
+			minJob:             alloc.Job,
 			lost:               false,
 		})
 	}
@@ -1123,7 +1123,7 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 			reschedule:         false,
 			canary:             alloc.DeploymentStatus.IsCanary(),
 			downgradeNonCanary: isCanarying && !alloc.DeploymentStatus.IsCanary(),
-			minJobVersion:      alloc.Job.Version,
+			minJob:             alloc.Job,
 			lost:               true,
 		})
 	}
@@ -1140,9 +1140,9 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 			// that of the allocation of unplaced with its name, or else it is there for one
 			// above the count that was lost.
 			if old := unplaced[name]; old != nil {
-				p.previousAlloc, p.minJobVersion, p.unplaced = old, old.Job.Version, true
+				p.previousAlloc, p.minJob, p.unplaced = old, old.Job, true
 			} else if len(above) > 0 {
-				p.lost, p.minJobVersion, above = true, above[0].Job.Version, above[1:]
+				p.lost, p.minJob, above = true, above[0].Job, above[1:]
 			}
 			place = append(place, p)
 		}
@@ -1335,7 +1335,7 @@ func (a *allocReconciler) computeMigrations(desiredChanges *structs.DesiredUpdat
 			previousAlloc: alloc,
 
 			downgradeNonCanary: isCanarying && !alloc.DeploymentStatus.IsCanary(),
-			minJobVersion:      alloc.Job.Version,
+			minJob:             alloc.Job,
 		})
 	}
 	if scaleFirst >= 0 {

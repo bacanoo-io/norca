@@ -166,7 +166,7 @@ BUG FIXES:
 
 * scheduler: At an approval gate, a lost allocation of an older version is replaced with the version that runs, when that was rolled out to its end. Before, after the group was scaled down and up again, the older version started once more.
 
-* scheduler: The servers keep the version of a job that runs as long as later versions wait for the promotion of their canaries or for their approval, also when more of these are registered than `job_tracked_versions` allows, 6 by default. Before, that version was forgotten if it was never marked stable: a lost allocation of it was replaced with the newest version, without a promotion, and ran beside the new one when its client came back.
+* scheduler: The servers keep the version of a job that runs as long as later versions wait for the promotion of their canaries or for their approval, also when more of these are registered than `job_tracked_versions` allows, 6 by default. Before, that version was forgotten if it was never marked stable: a lost allocation of it was replaced with the newest version, without a promotion, and ran beside the new one when its client came back. An allocation that runs with a still older version, as in a group without an `update` block when a node with room is missing, is replaced with its own version too.
 
 * scheduler: While canaries wait for their promotion, a lost allocation is no longer replaced with a version that was rejected at its approval gate, or that still waited there when the next one came.
 

@@ -644,32 +644,47 @@ func waitsForFollowup(alloc, next *structs.Allocation) bool {
 
 // downgradedJobForPlacement returns the job appropriate for non-canary placement replacement
 func (s *GenericScheduler) downgradedJobForPlacement(p placementResult) (string, *structs.Job, error) {
-	return stableJob(s.state, s.job.Namespace, s.job.ID, p.TaskGroup().Name, p.MinJobVersion())
+	return stableJob(s.state, s.job, p.TaskGroup().Name, p.MinJob())
 }
 
 // stableJob returns the version of the job that is placed for a group while the canaries
-// of a later one are not promoted, and its deployment. minVersion is the version of the
+// of current, a later one, are not promoted, and its deployment. replaced is the job of the
 // allocation that is replaced. It returns no job when it finds none.
-func stableJob(state State, ns, jobID, tgName string, minVersion uint64) (string, *structs.Job, error) {
+func stableJob(state State, current *structs.Job, tgName string, replaced *structs.Job) (string, *structs.Job, error) {
 	// find deployments and use the latest promoted or canaried version
-	deployments, err := state.DeploymentsByJobID(nil, ns, jobID, false)
+	deployments, err := state.DeploymentsByJobID(nil, current.Namespace, current.ID, false)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to lookup job deployments: %v", err)
 	}
 
 	if d := structs.StableDeployment(tgName, deployments); d != nil {
-		job, err := state.JobByIDAndVersion(nil, ns, jobID, d.JobVersion)
+		job, err := state.JobByIDAndVersion(nil, current.Namespace, current.ID, d.JobVersion)
 		return d.ID, job, err
 	}
 
 	// check if the non-promoted version is a job without update block. This version should be the latest "stable" version,
 	// as all subsequent versions must be canaried deployments.  Otherwise, we would have found a deployment above,
 	// or the alloc would have been replaced already by a newer non-deployment job.
-	if job, err := state.JobByIDAndVersion(nil, ns, jobID, minVersion); err == nil && job != nil && job.Update.IsEmpty() {
-		return "", job, err
+	// (Norca) Or it runs beside a newer one without update block that has no room for it.
+	if replaced == nil || replaced.CreateIndex != current.CreateIndex || !replaced.Update.IsEmpty() {
+		return "", nil, nil
 	}
+	job, err := storedVersion(state, replaced)
+	return "", job, err
+}
 
-	return "", nil, nil
+// storedVersion returns the version of an allocation, whose job is given, as the state has
+// it, which is with the counts of a later scaling. When the state does not have it any more
+// it is the job itself: the allocation carries its version (Norca).
+func storedVersion(state State, job *structs.Job) (*structs.Job, error) {
+	stored, err := state.JobByIDAndVersion(nil, job.Namespace, job.ID, job.Version)
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up version %d of job %q: %w", job.Version, job.ID, err)
+	}
+	if stored == nil || stored.CreateIndex != job.CreateIndex {
+		return job, nil
+	}
+	return stored, nil
 }
 
 // onlyCountsChanged returns whether an older version of the job differs from the current one
@@ -699,14 +714,7 @@ func (s *GenericScheduler) previousVersionForPlacement(p placementResult) (*stru
 		runs.Version > prev.Job.Version && runs.LookupTaskGroup(p.TaskGroup().Name) != nil {
 		return runs, nil
 	}
-	job, err := s.state.JobByIDAndVersion(nil, s.job.Namespace, s.job.ID, prev.Job.Version)
-	if err != nil {
-		return nil, fmt.Errorf("failed to look up version %d of job %q: %v", prev.Job.Version, s.job.ID, err)
-	}
-	if job == nil || job.CreateIndex != prev.Job.CreateIndex {
-		return prev.Job, nil
-	}
-	return job, nil
+	return storedVersion(s.state, prev.Job)
 }
 
 // computePlacements computes placements for allocations. It is given the set of
@@ -790,7 +798,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				if job != nil && s.onlyCountsChanged(job) {
 					// (Norca) The next evaluation would raise it to the current version in
 					// place, and none comes when the deployment has failed
-				} else if job != nil && job.Version >= missing.MinJobVersion() && job.LookupTaskGroup(tg.Name) != nil {
+				} else if job != nil && (missing.MinJob() == nil || job.Version >= missing.MinJob().Version) && job.LookupTaskGroup(tg.Name) != nil {
 					tg = job.LookupTaskGroup(tg.Name)
 					downgradedJob = job
 					// (Norca) A version can have two deployments: a promoted one, and one
@@ -803,11 +811,14 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 						placeDeploymentID = jobDeploymentID
 					}
 				} else {
-					jobVersion := -1
-					if job != nil {
-						jobVersion = int(job.Version)
+					expected, found := -1, -1
+					if missing.MinJob() != nil {
+						expected = int(missing.MinJob().Version)
 					}
-					s.logger.Debug("failed to find appropriate job; using the latest", "expected_version", missing.MinJobVersion, "found_version", jobVersion)
+					if job != nil {
+						found = int(job.Version)
+					}
+					s.logger.Debug("failed to find appropriate job; using the latest", "expected_version", expected, "found_version", found)
 				}
 			}
 

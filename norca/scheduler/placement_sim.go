@@ -156,7 +156,7 @@ func (s *PlacementSim) Drained(alloc *structs.Allocation) (*PlacementCheck, erro
 	case alloc.DeploymentStatus.IsCanary():
 		return nil, ErrNoPlacement
 	}
-	_, stable, err := stableJob(s.base, job.Namespace, job.ID, tg.Name, alloc.Job.Version)
+	_, stable, err := stableJob(s.base, job, tg.Name, alloc.Job)
 	if err != nil {
 		return nil, err
 	}
