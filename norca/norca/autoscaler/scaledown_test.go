@@ -154,11 +154,12 @@ func TestScaleDown_TimerResets(t *testing.T) {
 	h.clock.Advance(4 * time.Minute)
 
 	// The load comes back for a moment: the wait starts again.
-	unneeded := h.runner.unneededSince
+	waits := h.runner.waits
+	must.MapLen(t, 1, waits["workers-a"].byKey)
 	gauges(h, 3, 60)
-	h.runner.unneededSince = unneeded
+	h.runner.waits = waits
 	must.NoError(t, h.runner.scaleForDemand(ctx))
-	must.MapEmpty(t, h.runner.unneededSince)
+	must.MapEmpty(t, h.runner.waits["workers-a"].byKey)
 
 	gauges(h, 3, 20)
 	must.NoError(t, h.runner.scaleForDemand(ctx))

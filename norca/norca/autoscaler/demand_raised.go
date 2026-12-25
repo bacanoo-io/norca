@@ -88,13 +88,16 @@ type raisedFacts struct {
 type raisedRecord struct {
 	raisedFacts
 
-	// These are known to this leader only; a new one starts to count again.
-	asked     *Unplaced // the work in the last look that found it blocked
-	seen      time.Time // the last look that found the work blocked
-	blocked   time.Time // since when it has been blocked without a break
-	waiting   time.Time // since when it has been waiting for the scheduler to try the new nodes
-	isPlaced  bool      // a node that joined after newFrom took an allocation after index
-	hasJoined bool      // a node of the group joined after index
+	asked *Unplaced // the work in the last look of this leader that found it blocked
+
+	// The times are kept in the waits of the group.
+	seen    time.Time // the last look that found the work blocked
+	blocked time.Time // since when it has been blocked without a break
+	waiting time.Time // since when it has been waiting for the scheduler to try the new nodes
+
+	// These are found out at each look.
+	isPlaced  bool // a node that joined after newFrom took an allocation after index
+	hasJoined bool // a node of the group joined after index
 	idle      idleNodes
 }
 
@@ -123,7 +126,11 @@ func (d *demandRun) readRaised() {
 		if !r.raisedRead[g.name] {
 			r.raisedRead[g.name] = true
 			for work, facts := range parseRaisedFor(g.raisedDoc) {
-				d.setRaised(work, g.name, &raisedRecord{raisedFacts: facts})
+				rec := &raisedRecord{raisedFacts: facts}
+				rec.seen, _ = g.waits.since(waitUnblocked + work.sum())
+				rec.blocked, _ = g.waits.since(waitBlocked + work.sum())
+				rec.waiting, _ = g.waits.since(waitForSched + work.sum())
+				d.setRaised(work, g.name, rec)
 			}
 			r.noPlaceFor[g.name] = parseNoPlaceFor(g.noPlaceDoc)
 		}
@@ -151,7 +158,10 @@ func (d *demandRun) setRaised(work blockedWork, group string, rec *raisedRecord)
 		d.r.raisedFor[work] = byGroup
 	}
 	if rec.seen.IsZero() {
-		rec.seen, rec.blocked = d.now, d.now
+		rec.seen = d.now
+	}
+	if rec.blocked.IsZero() {
+		rec.blocked = d.now
 	}
 	byGroup[group] = rec
 }
@@ -168,7 +178,7 @@ func (d *demandRun) lookAt(g *demandGroup, work blockedWork, rec *raisedRecord) 
 			break // the newest come first
 		}
 		rec.hasJoined = true
-		idle, ok := d.emptyFor(node)
+		idle, ok := d.emptyFor(g, node)
 		switch {
 		case !ok:
 		case idle < stuckAfter:
@@ -451,20 +461,35 @@ func (d *demandRun) forgetWork() {
 			delete(d.r.raisedFor, work)
 		}
 	}
-	d.r.refusedSince = d.refused
-	clear(d.r.emptySince)
-	for id, since := range d.empty {
-		if !since.IsZero() {
-			d.r.emptySince[id] = since
+	for _, g := range d.groups {
+		for work, rec := range d.r.raisedIn(g.name) {
+			gone := d.now.Sub(rec.seen)
+			if gone > 0 {
+				g.waits.set(waitUnblocked+work.sum(), rec.seen)
+			}
+			if gone >= stuckAfter {
+				continue
+			}
+			g.waits.set(waitBlocked+work.sum(), rec.blocked)
+			if !rec.waiting.IsZero() {
+				g.waits.set(waitForSched+work.sum(), rec.waiting)
+			}
 		}
 	}
 }
 
 // writeKept writes what is kept in the status of the groups where it changed: the
-// records of the blocked work, the work that found no place on an empty node, and what is
-// known of its refusal.
+// records of the blocked work, the work that found no place on an empty node, what is known of
+// its refusal, and its waits.
 func (d *demandRun) writeKept() {
+	maps.DeleteFunc(d.r.waits, func(name string, _ *waits) bool {
+		return !slices.ContainsFunc(d.groups, func(g *demandGroup) bool { return g.name == name })
+	})
 	for _, g := range d.groups {
+		for id, held := range d.r.downCheckOf(g).stays {
+			g.waits.set(waitStays+shortID(id), held.at)
+		}
+		g.waits.endLook()
 		obj, err := d.r.groupObject(g)
 		if err != nil || obj == nil {
 			continue
@@ -492,12 +517,16 @@ func (d *demandRun) writeKept() {
 				fields[refusalKey] = refused
 			}
 		}
-		if len(fields) == 0 {
+		kept, written, ok := g.waits.toWrite(len(fields) > 0)
+		if !ok {
 			continue
 		}
+		fields[waitsKey] = kept
 		if err := d.r.writeGroupStatus(obj, fields); err != nil {
 			d.r.logger.Warn("failed to write what is known of the nodes of a node group", "node_group", g.name, "error", err)
+			continue
 		}
+		written()
 	}
 }
 

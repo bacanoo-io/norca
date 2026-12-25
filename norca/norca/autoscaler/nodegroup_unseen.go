@@ -74,12 +74,6 @@ func (d *demandRun) lookAtOwn() {
 	}
 }
 
-// filteredWork is work that the own nodes of a group refuse.
-type filteredWork struct {
-	work  blockedWork
-	group string
-}
-
 // isUnseen reports whether the next node of the group is one that shows what its nodes
 // are, or is on its way.
 func (g *demandGroup) isUnseen() bool {
@@ -110,16 +104,12 @@ func (d *demandRun) noteRefusals(item *demandItem) {
 		if wasPlaced, _ := d.placedSince(g, work, &raisedRecord{}); wasPlaced {
 			continue
 		}
-		key := filteredWork{work: work, group: g.name}
-		since, ok := d.r.refusedSince[key]
-		if !ok {
-			since = d.now
-		}
-		if d.now.Sub(since) < stuckAfter {
-			d.refused[key] = since
+		key := waitRefused + work.sum()
+		if g.waits.goOn(key) < stuckAfter {
 			g.demanded = g.demanded || rec != nil && rec.hasJoined && !rec.isPlaced
 			continue
 		}
+		g.waits.stop(key)
 		switch hasSound := slices.ContainsFunc(g.members, isReadySound); {
 		case rec != nil:
 			d.giveUp(g, rec, item, hasSound)

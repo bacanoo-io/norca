@@ -84,35 +84,40 @@ func TestDegradedReason(t *testing.T) {
 	group := func(spec, ready, pending int64) *demandGroup {
 		return &demandGroup{name: "workers-b", spec: spec, ready: ready, pending: pending, joining: pending}
 	}
+	degraded := func(g *demandGroup, w *waits, now time.Time) string {
+		g.waits, w.now = w, now
+		defer w.endLook()
+		return degradedReason(g)
+	}
 
 	t.Run("a group with its nodes is not degraded", func(t *testing.T) {
-		since := map[string]time.Time{}
-		must.Eq(t, "", degradedReason(group(5, 5, 0), since, base))
-		must.Eq(t, "", degradedReason(group(5, 3, 0), since, base.Add(time.Hour)))
-		must.MapEmpty(t, since)
+		w := readWaits(&structs.CustomObject{}, base)
+		must.Eq(t, "", degraded(group(5, 5, 0), w, base))
+		must.Eq(t, "", degraded(group(5, 3, 0), w, base.Add(time.Hour)))
+		must.MapEmpty(t, w.byKey)
 	})
 
 	t.Run("nodes that are still joining are not missing", func(t *testing.T) {
-		since := map[string]time.Time{}
-		must.Eq(t, "", degradedReason(group(5, 1, 4), since, base))
-		must.Eq(t, "", degradedReason(group(5, 1, 4), since, base.Add(time.Hour)))
-		must.MapEmpty(t, since)
+		w := readWaits(&structs.CustomObject{}, base)
+		must.Eq(t, "", degraded(group(5, 1, 4), w, base))
+		must.Eq(t, "", degraded(group(5, 1, 4), w, base.Add(time.Hour)))
+		must.MapEmpty(t, w.byKey)
 	})
 
 	t.Run("an empty group is not degraded", func(t *testing.T) {
-		since := map[string]time.Time{}
-		must.Eq(t, "", degradedReason(group(0, 0, 0), since, base))
-		must.Eq(t, "", degradedReason(group(0, 0, 0), since, base.Add(time.Hour)))
+		w := readWaits(&structs.CustomObject{}, base)
+		must.Eq(t, "", degraded(group(0, 0, 0), w, base))
+		must.Eq(t, "", degraded(group(0, 0, 0), w, base.Add(time.Hour)))
 	})
 
 	t.Run("missing nodes count after a while, and no longer when they are back", func(t *testing.T) {
-		since := map[string]time.Time{}
-		must.Eq(t, "", degradedReason(group(5, 0, 0), since, base))
-		must.Eq(t, "", degradedReason(group(5, 2, 0), since, base.Add(unreadyAfter-time.Second)))
-		must.Eq(t, "2 of its 5 nodes are ready, for 2m0s", degradedReason(group(5, 2, 0), since, base.Add(unreadyAfter)))
+		w := readWaits(&structs.CustomObject{}, base)
+		must.Eq(t, "", degraded(group(5, 0, 0), w, base))
+		must.Eq(t, "", degraded(group(5, 2, 0), w, base.Add(unreadyAfter-time.Second)))
+		must.Eq(t, "2 of its 5 nodes are ready, for 2m0s", degraded(group(5, 2, 0), w, base.Add(unreadyAfter)))
 
-		must.Eq(t, "", degradedReason(group(5, 5, 0), since, base.Add(3*time.Minute)))
-		must.Eq(t, "", degradedReason(group(5, 0, 0), since, base.Add(4*time.Minute)))
+		must.Eq(t, "", degraded(group(5, 5, 0), w, base.Add(3*time.Minute)))
+		must.Eq(t, "", degraded(group(5, 0, 0), w, base.Add(4*time.Minute)))
 	})
 }
 

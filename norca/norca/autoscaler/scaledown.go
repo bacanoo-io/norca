@@ -237,26 +237,20 @@ func (d *demandRun) scaleDown() {
 		// time, whatever its use and its scale_down block, but not while
 		// nodes join or go, nor against a veto of the operator.
 		if g.spec > g.max {
-			delete(r.unneededSince, g.name)
 			tries = append(tries, downTry{d.lateAt(g), func() { d.lowerToMax(g) }})
 			continue
 		}
 		reason, ok := d.unneeded(g)
 		if !ok {
-			delete(r.unneededSince, g.name)
 			delete(r.lastDown, g.name)
 			isNeeded[g] = true
 			continue
 		}
-		since, seen := r.unneededSince[g.name]
-		if !seen {
-			r.unneededSince[g.name] = now
+		lasted := g.waits.goOn(waitUnneeded)
+		if lasted == 0 || lasted < g.down.unneededFor {
 			continue
 		}
-		if now.Sub(since) < g.down.unneededFor {
-			continue
-		}
-		reasons[g] = fmt.Sprintf("%s for %s", reason, now.Sub(since).Round(time.Second))
+		reasons[g] = fmt.Sprintf("%s for %s", reason, lasted.Round(time.Second))
 		t := turn{g.pool, g.isDryRun()}
 		byPool[t] = append(byPool[t], g)
 	}
@@ -355,7 +349,7 @@ func (d *demandRun) lowerPool(pool string, isDryRun bool, list []*demandGroup, r
 		// The check is not cheap: the next one is after unneeded_for. A group that was
 		// not checked, as another one took too long, is due at the next look.
 		if !r.downCheckOf(g).missed.Equal(now) {
-			delete(r.unneededSince, g.name)
+			g.waits.restart(waitUnneeded)
 		}
 		return
 	}
@@ -366,7 +360,7 @@ func (d *demandRun) lowerPool(pool string, isDryRun bool, list []*demandGroup, r
 	}
 	if held != "" {
 		// The next check is after unneeded_for as well.
-		delete(r.unneededSince, unneeded.name)
+		unneeded.waits.restart(waitUnneeded)
 		return
 	}
 	r.lastDown[g.name] = desired

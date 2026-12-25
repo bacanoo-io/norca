@@ -51,7 +51,7 @@ const (
 type stay struct {
 	node   *structs.Node
 	alloc  *structs.Allocation // nil when there was no time to find it
-	reason string              // without names
+	reason string              // without names, "" when an earlier leader checked the node
 	// refused is what most nodes refuse the allocation for. It can have a constraint of
 	// the job in it.
 	refused string
@@ -83,6 +83,11 @@ func (r *runner) downCheckOf(g *demandGroup) *downCheck {
 	c := r.downChecks[g.name]
 	if c == nil {
 		c = &downCheck{stays: map[string]stay{}, told: g.heldMsg}
+		for _, node := range g.members {
+			if at, ok := g.waits.since(waitStays + shortID(node.ID)); ok {
+				c.stays[node.ID] = stay{node: node, at: at}
+			}
+		}
 		r.downChecks[g.name] = c
 	}
 	return c
@@ -218,7 +223,7 @@ func (d *demandRun) mayLeave(g *demandGroup, c *downCheck) ([]*structs.Node, *st
 		return letGo, nil, nil
 	}
 	for _, l := range leavers {
-		if held, ok := c.stays[l.node.ID]; ok {
+		if held, ok := c.stays[l.node.ID]; ok && held.reason != "" {
 			return nil, &held, nil
 		}
 	}

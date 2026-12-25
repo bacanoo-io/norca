@@ -6,6 +6,7 @@ package autoscaler
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 	"sync"
 	"testing"
@@ -29,7 +30,8 @@ type fakeObjectScaler struct {
 	reqs  []*structs.CustomObjectScaleRequest
 
 	statusWrites int
-	isBusy       bool // another writer is faster each time
+	fieldWrites  map[string]int // those that change a field of the status
+	isBusy       bool           // another writer is faster each time
 }
 
 func (f *fakeObjectScaler) object(group, kind, ns, name string) (*structs.ObjectKind, *structs.CustomObject) {
@@ -77,6 +79,14 @@ func (f *fakeObjectScaler) UpdateObjectStatus(args *structs.CustomObjectStatusRe
 		return fmt.Errorf("cas: object was changed")
 	}
 	f.statusWrites++
+	if f.fieldWrites == nil {
+		f.fieldWrites = map[string]int{}
+	}
+	for _, key := range []string{"conditions", refusalKey, waitsKey} {
+		if !reflect.DeepEqual(obj.Status[key], args.Status[key]) {
+			f.fieldWrites[key]++
+		}
+	}
 	next := obj.Copy()
 	next.Status = structs.CopyObjectMap(args.Status)
 	f.index++

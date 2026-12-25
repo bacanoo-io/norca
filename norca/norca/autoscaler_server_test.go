@@ -279,6 +279,74 @@ func TestScalingEndpoint_ListPolicies_EngineFilter(t *testing.T) {
 	must.SliceContainsAll(t, []string{pExternal.ID, pDefault.ID}, ids)
 }
 
+// TestAutoscaler_WaitsEvents checks that the event stream tells of a change of the waits of a
+// group. One that an earlier leader wrote goes on, and one that is over is taken out.
+func TestAutoscaler_WaitsEvents(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root, cleanup := TestACLServer(t, func(c *Config) {
+		testAutoscalerConfig(c)
+		c.Autoscaler.NodeScaling = &autoscaler.NodeScalingConfig{Interval: 100 * time.Millisecond}
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	c := &objectClient{t: t, codec: rpcClient(t, s)}
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		g, err := s.State().ObjectKindByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind)
+		return err == nil && g != nil && s.getAutoscalerSecret() != ""
+	}), wait.Timeout(10*time.Second), wait.Gap(50*time.Millisecond)))
+
+	// The group is there, and no autoscaler looks at it until its engine is changed.
+	spec := validNodeGroupSpec()
+	spec["engine"], spec["replicas"] = "external", 4
+	_, err := c.apply(nodeGroupObject("workers-dc-a", spec), nil, false, root.SecretID)
+	must.NoError(t, err)
+	stored, err := s.State().CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", "workers-dc-a")
+	must.NoError(t, err)
+	must.NoError(t, s.RPC("CustomObject.UpdateStatus", &structs.CustomObjectStatusRequest{
+		Group: structs.NodeScalingGroup, Kind: structs.NodeGroupKind, Name: "workers-dc-a", CAS: &stored.ModifyIndex,
+		Status: map[string]any{"replicas": 1, "joining": 0, "waits": map[string]any{
+			"at":      time.Now().UTC().Format(time.RFC3339),
+			"seconds": map[string]any{"unready": 600, "empty/12345678-1234": 600},
+		}},
+		WriteRequest: structs.WriteRequest{Region: "global", AuthToken: root.SecretID},
+	}, &structs.CustomObjectWriteResponse{}))
+
+	broker, err := s.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics: map[structs.Topic][]string{structs.TopicCustomObject: {structs.NodeScalingGroup + "/" + structs.NodeGroupKind}},
+		Token:  root.SecretID,
+	})
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+	spec["engine"] = "builtin"
+	_, err = c.apply(nodeGroupObject("workers-dc-a", spec), nil, false, root.SecretID)
+	must.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for {
+		events, err := sub.Next(ctx)
+		must.NoError(t, err)
+		for _, e := range events.Events {
+			ev, ok := e.Payload.(*structs.CustomObjectEvent)
+			if !ok || ev.Object == nil {
+				continue
+			}
+			waits, _ := ev.Object.Status["waits"].(map[string]any)
+			seconds, _ := waits["seconds"].(map[string]any)
+			if _, hasOld := seconds["empty/12345678-1234"]; len(seconds) == 0 || hasOld {
+				continue
+			}
+			must.MapContainsKeys(t, seconds, []string{"unready"})
+			must.MapLen(t, 1, seconds)
+			must.StrContains(t, fmt.Sprint(seconds["unready"]), "60")
+			return
+		}
+	}
+}
+
 // TestAutoscaler_RefusalEvents checks that the event stream tells when the autoscaler finds that
 // nobody makes the nodes of a group, and when that is over, with the group as it is stored.
 func TestAutoscaler_RefusalEvents(t *testing.T) {

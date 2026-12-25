@@ -110,6 +110,9 @@ type targetState struct {
 	// (Norca); 0 for a task group.
 	modifyIndex uint64
 
+	// modified is when an object target was last written; not set for a task group.
+	modified time.Time
+
 	// isMigrating is set while allocations of the group are marked to
 	// migrate (a node drain) and have not stopped yet: the running count is
 	// about to drop.

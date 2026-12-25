@@ -195,6 +195,7 @@ type demandGroup struct {
 	refused   string
 	isStopped bool
 	refusal   *refusal // kept in the status
+	waits     *waits   // nodegroup_waits.go
 	// turn is its place among the groups whose nodes do not come (nodegroup_turn.go).
 	turn turn
 	// isShort says that fewer than half of the nodes the group should have
@@ -385,6 +386,10 @@ func (g *demandGroup) pendingFree() int64 {
 // readDemandGroups returns the enabled NodeGroups of the built-in engine.
 func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 	store := r.deps.State()
+	index, err := store.LatestIndex()
+	if err != nil {
+		return nil, err
+	}
 	policies, _, err := nodeGroupPolicies(nil, store)
 	if err != nil {
 		return nil, err
@@ -466,9 +471,9 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 			g.pending = max(g.pending, g.spec-g.ready)
 		}
 		g.unable = unableReason(status)
-		g.degraded = degradedReason(g, r.unreadySince, now)
+		g.waits = r.waitsOf(g, obj, index, now)
+		g.degraded = degradedReason(g)
 		g.repair = repairReason(status)
-		_, g.isShort = r.unreadySince[g.name]
 		g.hasNode = g.ready > 0 && countReady(g.members) > 0
 		// The servers know that the nodes of a group went down before its
 		// operator reports fewer of them, and the work of those nodes is
@@ -697,15 +702,10 @@ type demandRun struct {
 	// poolTotal are the nodes that count against the maximum of each pool.
 	poolTotal map[string]int64
 
-	// index is that of the state at the start of the look. empty is since when
-	// the nodes this look asked about have been without work, the zero time for one
-	// that has some (nodegroup_nodes.go).
+	// index is that of the state at the start of the look. empty says which of
+	// the nodes this look asked about are without work (nodegroup_nodes.go).
 	index uint64
-	empty map[string]time.Time
-
-	// refused is the work that the own nodes of a group refuse in this look
-	// (nodegroup_unseen.go).
-	refused map[filteredWork]time.Time
+	empty map[string]bool
 
 	// mover looks for other places of the work of a node (scaledown_moves.go), nil
 	// until a group is about to be lowered.
@@ -790,7 +790,7 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 		return err
 	}
 	d := &demandRun{r: r, now: now, groups: groups, cfg: r.cfg.NodeScaling, unhelped: map[targetKey]string{},
-		index: index, empty: map[string]time.Time{}, refused: map[filteredWork]time.Time{}, poolTotal: map[string]int64{}}
+		index: index, empty: map[string]bool{}, poolTotal: map[string]int64{}}
 	for _, g := range groups {
 		d.poolTotal[g.pool] += d.cfg.pool(g.pool).counted(g)
 	}
@@ -822,8 +822,8 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 	d.apply(ctx, blocked)
 	d.withdraw()
 	d.forgetWork()
-	d.writeKept()
 	d.scaleDown()
+	d.writeKept()
 	return nil
 }
 

@@ -129,20 +129,17 @@ func isSound(node *structs.Node) bool {
 
 // emptyFor returns for how long the node has been able to take work and has had
 // none but that of system jobs, which run on every node; false when it has some, or
-// takes none. A new leader counts from its first look.
-func (d *demandRun) emptyFor(node *structs.Node) (time.Duration, bool) {
-	if since, ok := d.empty[node.ID]; ok {
-		return d.now.Sub(since), !since.IsZero()
+// takes none.
+func (d *demandRun) emptyFor(g *demandGroup, node *structs.Node) (time.Duration, bool) {
+	isEmpty, ok := d.empty[node.ID]
+	if !ok {
+		isEmpty = node.Ready() && !d.hasWork(node.ID)
+		d.empty[node.ID] = isEmpty
 	}
-	since := time.Time{}
-	if node.Ready() && !d.hasWork(node.ID) {
-		since = d.now
-		if first, ok := d.r.emptySince[node.ID]; ok {
-			since = first
-		}
+	if !isEmpty {
+		return 0, false
 	}
-	d.empty[node.ID] = since
-	return d.now.Sub(since), !since.IsZero()
+	return g.waits.goOn(waitEmpty + shortID(node.ID)), true
 }
 
 // hasWork reports whether a service or batch allocation is on the node, also one

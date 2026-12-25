@@ -204,7 +204,7 @@ func TestScaleDown_NoTime(t *testing.T) {
 	c.run("web", 10, nil, 0, 1, 2)
 	groups := []*demandGroup{}
 	for _, name := range []string{"workers-a", "workers-b"} {
-		groups = append(groups, &demandGroup{name: name, members: c.nodes, followsList: true})
+		groups = append(groups, &demandGroup{name: name, members: c.nodes, followsList: true, waits: readWaits(&structs.CustomObject{}, h.clock.Now())})
 	}
 	look := func(limit time.Duration) (stays []bool, checked []int) {
 		d := &demandRun{r: h.runner, now: h.clock.Now()}
@@ -279,7 +279,7 @@ func TestScaleDown_LateGroups(t *testing.T) {
 				groups, err := h.runner.readDemandGroups(h.clock.Now())
 				must.NoError(t, err)
 				d := &demandRun{r: h.runner, now: h.clock.Now(), groups: groups, cfg: h.runner.cfg.NodeScaling, unhelped: map[targetKey]string{},
-					empty: map[string]time.Time{}, poolTotal: map[string]int64{}}
+					empty: map[string]bool{}, poolTotal: map[string]int64{}}
 				for _, g := range groups {
 					d.poolTotal[g.pool] += d.cfg.pool(g.pool).counted(g)
 				}

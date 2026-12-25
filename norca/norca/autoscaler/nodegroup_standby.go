@@ -85,28 +85,15 @@ func standsBy(nodes []*structs.Node, pool, dc string) []*structs.Node {
 // takeStandby gives the groups the nodes that stand by for them, and tells which do not
 // count.
 func (d *demandRun) takeStandby(blocked map[string]string) error {
-	store, since := d.r.deps.State(), d.r.standbySince
+	store := d.r.deps.State()
 	byGroup, err := readStandby(store)
 	if err != nil {
 		return err
 	}
-	isReady := map[string]bool{}
-	for _, nodes := range byGroup {
-		for _, node := range nodes {
-			if node.Ready() {
-				isReady[node.ID] = true
-				if _, ok := since[node.ID]; !ok {
-					since[node.ID] = d.now
-				}
-			}
-		}
-	}
-	maps.DeleteFunc(since, func(id string, _ time.Time) bool { return !isReady[id] })
-
 	for _, g := range d.groups {
 		g.standby = standsBy(byGroup[g.name], g.pool, g.dc)
 		g.steady = slices.DeleteFunc(slices.Clone(g.standby), func(node *structs.Node) bool {
-			return d.now.Sub(since[node.ID]) < standbySteady
+			return g.waits.goOn(waitStandby+shortID(node.ID)) < standbySteady
 		})
 		if len(g.standby) > 0 && len(g.members) == 0 {
 			// The gauges of its pool and datacenter are those of the other nodes there.

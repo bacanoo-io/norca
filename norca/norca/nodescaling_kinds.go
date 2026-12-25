@@ -41,7 +41,7 @@ const (
 // (replicas, joining, failed, nodes, capacity, allocatable, rollout,
 // lastRequest, repair, join, strayNodes, removal, scaleDown, supports, deletion,
 // conditions) and by the autoscaler (decision, raisedFor, noPlaceFor, refusal,
-// scaleDownNodes and the condition ScaleDownHeld).
+// waits, scaleDownNodes and the condition ScaleDownHeld).
 const nodeGroupKindSchema = `{
   "type": "object",
   "properties": {
@@ -230,6 +230,7 @@ const nodeGroupKindSchema = `{
         "raisedFor": {"type": "array", "items": {"type": "object"}},
         "noPlaceFor": {"type": "array", "items": {"type": "object"}},
         "refusal": {"type": "object"},
+        "waits": {"type": "object"},
         "lastRequest": {"type": "integer", "minimum": 0},
         "repair": {"type": "object"},
         "strayNodes": {"type": "array", "items": {"type": "object"}},

@@ -151,11 +151,11 @@ func TestScaleDown_Held(t *testing.T) {
 	c, scaler, events := heldCluster(t, 12, knowsList)
 	c.look(100)
 	must.Eq(t, 1, events.count(structs.TypeScalingNodeBlocked))
-	writes := scaler.statusWrites
+	writes := scaler.fieldWrites["conditions"]
 	c.h.newRunner()
 	c.look(100)
 	must.Eq(t, 1, events.count(structs.TypeScalingNodeBlocked))
-	must.Eq(t, writes, scaler.statusWrites)
+	must.Eq(t, writes, scaler.fieldWrites["conditions"])
 	must.Eq(t, any("True"), heldOf(scaler)["status"])
 
 	// The nodes are in use again.
@@ -183,12 +183,12 @@ func TestScaleDown_Held_DryRun(t *testing.T) {
 			next.Spec["enforce"] = isEnforced
 			must.NoError(t, c.h.store.UpsertCustomObject(structs.MsgTypeTestSetup, 4900+uint64(i), next, obj.ModifyIndex))
 			c.look(1)
-			writes := scaler.statusWrites
+			writes := scaler.fieldWrites["conditions"]
 			c.look(100)
 			want := map[bool]string{false: "False", true: "True"}[isEnforced]
 			must.Eq(t, any(want), heldOf(scaler)["status"])
 			if !isEnforced {
-				must.Eq(t, writes, scaler.statusWrites)
+				must.Eq(t, writes, scaler.fieldWrites["conditions"])
 			}
 		}
 	}

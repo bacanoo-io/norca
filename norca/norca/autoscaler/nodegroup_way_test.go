@@ -5,7 +5,6 @@ package autoscaler
 
 import (
 	"fmt"
-	"reflect"
 	"testing"
 	"time"
 
@@ -335,20 +334,6 @@ func TestWay_WhatEndsTheRefusal(t *testing.T) {
 	}
 }
 
-// refusalCounter counts the writes that change status.refusal.
-type refusalCounter struct {
-	*fakeObjectScaler
-	writes int
-}
-
-func (c *refusalCounter) UpdateObjectStatus(args *structs.CustomObjectStatusRequest) error {
-	_, obj := c.object(args.Group, args.Kind, args.Namespace, args.Name)
-	if !reflect.DeepEqual(obj.Status[refusalKey], args.Status[refusalKey]) {
-		c.writes++
-	}
-	return c.fakeObjectScaler.UpdateObjectStatus(args)
-}
-
 // The refusal is written when something changes, not at each look and not for each request that
 // the operator tells of: not at all while no other group can take the work. When all groups are
 // refused the work goes from one to the next, and each refusal is written three times: when it
@@ -381,9 +366,6 @@ func TestWay_WritesOfTheRefusal(t *testing.T) {
 				list = append(list, g)
 			}
 			h, objects, _ := demandHarness(t, list, work)
-			counter := &refusalCounter{fakeObjectScaler: objects}
-			h.deps.ObjectScaler = counter
-			h.newRunner()
 			c := &raisedCluster{t: t, h: h, objects: objects}
 			looks := func(n int) {
 				for i := range n {
@@ -400,10 +382,10 @@ func TestWay_WritesOfTheRefusal(t *testing.T) {
 				}
 			}
 			looks(120)
-			writes, scales := counter.writes, len(objects.requests())
+			writes, scales := objects.fieldWrites[refusalKey], len(objects.requests())
 			must.Positive(t, writes)
 			looks(5 * 120)
-			writes, scales = counter.writes-writes, len(objects.requests())-scales
+			writes, scales = objects.fieldWrites[refusalKey]-writes, len(objects.requests())-scales
 			t.Logf("%d writes and %d changes of a scale in an hour", writes/5, scales/5)
 			if tc.isAlone {
 				must.Zero(t, writes)

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -257,6 +258,7 @@ func readObjectTarget(store *state.StateStore, key targetKey, o *objectTarget) (
 		status:      &sdk.TargetStatus{Ready: !obj.Deleting(), Count: count, Meta: map[string]string{}},
 		desired:     scale.Replicas,
 		modifyIndex: obj.ModifyIndex,
+		modified:    time.Unix(0, obj.ModifyTime),
 	}
 
 	if key.kind == "" {

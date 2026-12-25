@@ -129,29 +129,19 @@ type runner struct {
 	// that a window that cannot be read is logged once, not every look.
 	badWindows map[string]string
 
-	// standbySince is since when a node that names node groups to stand by for has been
-	// ready without a break (nodegroup_standby.go).
-	standbySince map[string]time.Time
-	// refusedSince is since when the own nodes of a group have refused work
-	// (nodegroup_unseen.go).
-	refusedSince map[filteredWork]time.Time
+	// waits are the waits of the node groups, by name (nodegroup_waits.go).
+	waits map[string]*waits
 
 	// diskUnknown are the node groups that do not say how much disk a node has.
 	diskUnknown map[string]bool
 	readySeen   map[string]int64
-	// unreadySince is when a node group was first seen with fewer than
-	// half of its nodes ready, by group (nodegroup_health.go).
-	unreadySince map[string]time.Time
 	// degraded says why the nodes of a group are missing, by group, for the checks, which
 	// run beside the demand loop. The map is not changed once it is stored.
 	degraded atomic.Pointer[map[string]string]
 
-	// unneededSince is when a node group was first seen with a node it
-	// does not need, by group; lastDown is the scale last decided down, so
-	// that a dry run says it once (scaledown.go). A leader change starts the
-	// wait again.
-	unneededSince map[string]time.Time
-	lastDown      map[string]int64
+	// lastDown is the scale last decided down, by group, so that a dry run says
+	// it once (scaledown.go).
+	lastDown map[string]int64
 
 	// toldOver is what was last told of a dry run that would be lowered for the
 	// balance, by pool: that group itself is not unneeded, so lastDown forgets it.
@@ -159,14 +149,12 @@ type runner struct {
 
 	// raisedFor is what blocked work last raised the node groups to, by the
 	// work and the group, and raisedRead the groups whose status was read for
-	// it (demand_raised.go). emptySince is when a node that joined for blocked
-	// work was first seen without any, by node ID. All belong to the demand loop.
+	// it (demand_raised.go). All belong to the demand loop.
 	raisedFor  map[blockedWork]map[string]*raisedRecord
 	raisedRead map[string]bool
 	// noPlaceFor is the work that found no place on an empty node of a node group
 	// (nodegroup_no_place.go).
 	noPlaceFor map[string][]noPlace
-	emptySince map[string]time.Time
 
 	// downChecks is what is known of the nodes that may leave a group, by name
 	// (scaledown_nodes.go).
@@ -201,21 +189,16 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 		raisedFor:  map[blockedWork]map[string]*raisedRecord{},
 		raisedRead: map[string]bool{},
 		noPlaceFor: map[string][]noPlace{},
-		emptySince: map[string]time.Time{},
 		downChecks: map[string]*downCheck{},
 		told:       map[string]string{},
 		badWindows: map[string]string{},
 
-		standbySince: map[string]time.Time{},
-		refusedSince: map[filteredWork]time.Time{},
-		diskUnknown:  map[string]bool{},
-		readySeen:    map[string]int64{},
+		waits:       map[string]*waits{},
+		diskUnknown: map[string]bool{},
+		readySeen:   map[string]int64{},
 
-		unreadySince: map[string]time.Time{},
-
-		unneededSince: map[string]time.Time{},
-		lastDown:      map[string]int64{},
-		toldOver:      map[string]overMark{},
+		lastDown: map[string]int64{},
+		toldOver: map[string]overMark{},
 
 		workCh:   make(chan *compiledPolicy),
 		resultCh: make(chan evalResult),
@@ -477,7 +460,14 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 	// Since when the target does not run what was asked for: it holds the
 	// scale downs below.
 	isSettled := t.isSettled()
-	unsettledFor := r.settle.observe(c.key, isSettled, now)
+	unsettledFor := r.settle.observe(c.key, isSettled, now, func() time.Time {
+		since, err := t.unsettledSince(store, now)
+		if err != nil {
+			logger.Warn("failed to read since when the target is not settled", "error", err)
+			return now
+		}
+		return since
+	})
 
 	// No scaling during an active deployment, unless the policy allows
 	// scaling up during deployments and no canary waits for promotion.

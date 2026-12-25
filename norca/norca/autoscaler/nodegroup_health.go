@@ -130,21 +130,15 @@ func describeCondition(what, reason, message string) string {
 // like this before any condition tells. Such a group is given blocked work
 // only when no healthy group can take it, and none while no node of it is ready.
 //
-// since is when the group was first seen so, by group name; it is kept
-// between the looks of the demand loop.
-func degradedReason(g *demandGroup, since map[string]time.Time, now time.Time) string {
+// It sets isShort, which is so from the first look on.
+func degradedReason(g *demandGroup) string {
 	expected := g.spec - g.joining
-	if expected <= 0 || g.ready*2 >= expected {
-		delete(since, g.name)
+	if g.isShort = expected > 0 && g.ready*2 < expected; !g.isShort {
 		return ""
 	}
-	first, ok := since[g.name]
-	if !ok {
-		since[g.name] = now
+	lasted := g.waits.goOn(waitUnready)
+	if lasted < unreadyAfter {
 		return ""
 	}
-	if now.Sub(first) < unreadyAfter {
-		return ""
-	}
-	return fmt.Sprintf("%d of its %d nodes are ready, for %s", g.ready, expected, now.Sub(first).Round(time.Second))
+	return fmt.Sprintf("%d of its %d nodes are ready, for %s", g.ready, expected, lasted.Round(time.Second))
 }

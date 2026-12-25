@@ -169,7 +169,7 @@ func TestRunner_Evaluate_CapacityHold(t *testing.T) {
 
 			// The group is seen unsettled now; the policy is evaluated
 			// after the wait.
-			h.runner.settle.observe(key, false, h.clock.Now())
+			h.runner.settle.observe(key, false, h.clock.Now(), h.clock.Now)
 			h.clock.Advance(tt.wait)
 			must.NoError(t, h.evaluate())
 
