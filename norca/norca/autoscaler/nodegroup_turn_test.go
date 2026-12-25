@@ -153,3 +153,27 @@ func TestTurn_PoolThatCountsTheScales(t *testing.T) {
 		must.Eq(t, int64(4), c.scale("workers-b"))
 	}
 }
+
+// Most nodes of a are down, and its operator replaces them one after the other. It keeps a
+// replacement that does not join, so a nearly always has one without a node. That is no try of
+// its turn: b gets the work when its time is over.
+func TestTurn_ReplacementIsNoTry(t *testing.T) {
+	ci.Parallel(t)
+	for _, isSlow := range []bool{false, true} {
+		c := refusedCluster(t, "workers-a", "workers-b")
+		c.setWork(bigWork(3, "dc-a"))
+		c.setJoin("workers-b", "TooManyFailures", 10*time.Minute)
+		c.setJoin("workers-a", "TooManyFailures", 20*time.Minute)
+		joining := 1
+		if isSlow {
+			joining = 0
+		}
+		c.setStopped("workers-a", "TooManyFailures", joining, isSlow)
+		must.Greater(t, 1, c.looks(1))
+
+		c.setJoin("workers-b", reasonRetryDue, time.Hour)
+		c.looks(1)
+		must.Eq(t, int64(4), c.scale("workers-b"))
+		must.LessEq(t, int64(2), c.scale("workers-a"))
+	}
+}

@@ -60,7 +60,9 @@ func (g *demandGroup) readTurn(spec, status map[string]any, isUnmade bool) {
 	// The time of the last failure, or of the request for the node that is to join.
 	since, _ := time.Parse(time.RFC3339, asString(asMap(status["join"])["since"]))
 	_, reason, _ := groupCondition(status, condJoinFailing)
-	if reason == reasonWaitingForJoin || g.joining > 0 || g.slow > 0 {
+	// The replacement of a node that is down (RepairHeld) is no try: it is kept, or followed by
+	// the next one, for as long as the nodes are down. The reason is another one then.
+	if reason == reasonWaitingForJoin {
 		g.turn = turn{class: turnTrial, at: since}
 		return
 	}
