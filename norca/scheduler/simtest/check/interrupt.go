@@ -94,14 +94,18 @@ func failed(a *structs.Allocation) bool {
 }
 
 // killed returns whether the client killed the main task of the allocation, of which the groups
-// here have one, because the servers stopped the allocation: it notes before the signal when
-// another task is the reason.
+// here have one, or kept it from running again, because the servers stopped the allocation. It
+// notes before the signal when another task is the reason.
 func killed(a *structs.Allocation) bool {
 	return slices.ContainsFunc(mains(a), func(s *structs.TaskState) bool {
-		first := slices.IndexFunc(s.Events, func(e *structs.TaskEvent) bool {
-			return e.Type == structs.TaskSiblingFailed || e.Type == structs.TaskKilled
-		})
-		return !s.Failed && first >= 0 && s.Events[first].Type == structs.TaskKilled
+		at := func(kind string) int {
+			return slices.IndexFunc(s.Events, func(e *structs.TaskEvent) bool { return e.Type == kind })
+		}
+		signal, reason := at(structs.TaskKilling), at(structs.TaskSiblingFailed)
+		if s.Failed || signal < 0 || reason >= 0 && reason < signal {
+			return false
+		}
+		return at(structs.TaskKilled) >= 0 || s.Events[len(s.Events)-1].Type == structs.TaskRestarting
 	})
 }
 

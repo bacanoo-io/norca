@@ -217,6 +217,10 @@ const (
 	mainEnds     taskEnd = iota // by itself, with the exit code
 	sidecarFails                // and the client kills the main task for it
 	stopped                     // the servers asked for it. The main task answers with the exit code
+
+	// The same two, when the main task had just ended with the exit code and was to run again
+	sidecarFailsBetween
+	stoppedBetween
 )
 
 // deadTasks returns the states of the tasks of an allocation that ended. Their events have the
@@ -224,6 +228,10 @@ const (
 // all tasks when one failed, or when only sidecars are left, and notes the signal also for those
 // that have ended.
 func deadTasks(a *structs.Allocation, end taskEnd, exit int) map[string]*structs.TaskState {
+	between := end == sidecarFailsBetween || end == stoppedBetween
+	if between {
+		end -= sidecarFailsBetween - sidecarFails
+	}
 	states := map[string]*structs.TaskState{}
 	tasks, now := a.Job.LookupTaskGroup(a.TaskGroup).Tasks, time.Now()
 	sidecars := slices.ContainsFunc(tasks, func(t *structs.Task) bool { return t.IsPrestart() && t.Lifecycle.Sidecar })
@@ -275,10 +283,17 @@ func deadTasks(a *structs.Allocation, end taskEnd, exit int) map[string]*structs
 				note(structs.TaskKilling)
 			}
 		case task.IsMain():
+			if between {
+				ends(exit)
+			}
 			if end == sidecarFails {
 				note(structs.TaskSiblingFailed)
 			}
 			note(structs.TaskKilling)
+			if between {
+				note(structs.TaskRestarting)
+				continue
+			}
 			ends(exit)
 			note(structs.TaskKilled)
 		default:
@@ -315,6 +330,9 @@ func failedTasks(a *structs.Allocation, other int) map[string]*structs.TaskState
 			return states
 		}
 		if slices.ContainsFunc(a.Job.LookupTaskGroup(a.TaskGroup).Tasks, func(t *structs.Task) bool { return t.IsPrestart() && t.Lifecycle.Sidecar }) {
+			if h.Sum32()/200%3 == 0 {
+				return deadTasks(a, sidecarFailsBetween, 1)
+			}
 			return deadTasks(a, sidecarFails, 143)
 		}
 	}

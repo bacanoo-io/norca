@@ -45,6 +45,9 @@ func TestDeadTasks(t *testing.T) {
 		"prestart sidecar, main fails":      {mainEnds, 1},
 		"prestart sidecar, main is stopped": {stopped, 0},
 		"prestart sidecar fails, main runs": {sidecarFails, 0},
+
+		"main is stopped before it restarts":          {stoppedBetween, 1},
+		"prestart sidecar fails before main restarts": {sidecarFailsBetween, 1},
 	}
 	compared := 0
 	for _, end := range ends {
