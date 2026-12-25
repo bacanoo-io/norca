@@ -656,6 +656,16 @@ func genericAllocUpdateFn(ctx Context, stack Stack, evalID string) allocUpdateTy
 			return true, false, nil
 		}
 
+		// (Norca) Work that must not start twice goes on where it is: the tasks and all
+		// that they have are the same, so nobody asks whether the node suits, or has
+		// room beside an allocation that still stops there.
+		if newTG.ReschedulePolicy.HoldsInterrupted() && existing.HasWorkOf(newJob) {
+			if existing.TerminalStatus() {
+				return true, false, nil
+			}
+			return false, false, inPlace(existing, evalID, existing.AllocatedResources)
+		}
+
 		// Check if the task drivers or config has changed, requires
 		// a destructive upgrade since that cannot be done in-place.
 		if c := structs.TasksUpdated(newJob, existing.Job, newTG.Name); c.Modified {
@@ -738,15 +748,7 @@ func genericAllocUpdateFn(ctx Context, stack Stack, evalID string) allocUpdateTy
 			resources.Devices = devices
 		}
 
-		// Create a shallow copy
-		newAlloc := new(structs.Allocation)
-		*newAlloc = *existing
-
-		// Update the allocation
-		newAlloc.EvalID = evalID
-		newAlloc.Job = nil       // Use the Job in the Plan
-		newAlloc.Resources = nil // Computed in Plan Apply
-		newAlloc.AllocatedResources = &structs.AllocatedResources{
+		allocated := &structs.AllocatedResources{
 			Tasks:          option.TaskResources,
 			TaskLifecycles: option.TaskLifecycles,
 			Shared: structs.AllocatedSharedResources{
@@ -761,16 +763,31 @@ func genericAllocUpdateFn(ctx Context, stack Stack, evalID string) allocUpdateTy
 		// existing.AllocatedResources is nil on Allocations created by
 		// Nomad v0.8 or earlier.
 		if existing.AllocatedResources != nil {
-			newAlloc.AllocatedResources.Shared.Networks = existing.AllocatedResources.Shared.Networks
-			newAlloc.AllocatedResources.Shared.Ports = existing.AllocatedResources.Shared.Ports
+			allocated.Shared.Networks = existing.AllocatedResources.Shared.Networks
+			allocated.Shared.Ports = existing.AllocatedResources.Shared.Ports
 		}
-
-		// Use metrics from existing alloc for in place upgrade
-		// This is because if the inplace upgrade succeeded, any scoring metadata from
-		// when it first went through the scheduler should still be preserved. Using scoring
-		// metadata from the context would incorrectly replace it with metadata only from a single node that the
-		// allocation is already on.
-		newAlloc.Metrics = existing.Metrics.Copy()
-		return false, false, newAlloc
+		return false, false, inPlace(existing, evalID, allocated)
 	}
+}
+
+// inPlace returns the allocation as the evaluation updates it in place, with the resources
+// that it has from then on. It gets the job of the plan.
+func inPlace(existing *structs.Allocation, evalID string, allocated *structs.AllocatedResources) *structs.Allocation {
+	// Create a shallow copy
+	newAlloc := new(structs.Allocation)
+	*newAlloc = *existing
+
+	// Update the allocation
+	newAlloc.EvalID = evalID
+	newAlloc.Job = nil       // Use the Job in the Plan
+	newAlloc.Resources = nil // Computed in Plan Apply
+	newAlloc.AllocatedResources = allocated
+
+	// Use metrics from existing alloc for in place upgrade
+	// This is because if the inplace upgrade succeeded, any scoring metadata from
+	// when it first went through the scheduler should still be preserved. Using scoring
+	// metadata from the context would incorrectly replace it with metadata only from a single node that the
+	// allocation is already on.
+	newAlloc.Metrics = existing.Metrics.Copy()
+	return newAlloc
 }

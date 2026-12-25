@@ -225,7 +225,7 @@ func (c *Cluster) settledGroup(job *structs.Job, tg *structs.TaskGroup) []Violat
 	names := map[int]int{}
 	var old, above []*structs.Allocation
 	for _, a := range live {
-		if a.Job.Version != job.Version && !c.goesOnOld(a, job, tg) {
+		if a.Job.Version != job.Version {
 			old = append(old, a)
 		}
 		index := -1

@@ -538,12 +538,13 @@ func interruptedInNewVersion(t *testing.T, change func(*batchStop, []*structs.Al
 	want := map[bool]int{true: 1, false: 2}[interrupted == structs.RescheduleInterruptedFail]
 	must.Eq(t, want, names[web0.Name])
 	must.Eq(t, want == 1, b.at(0).ID == web0.ID)
+	must.Eq(t, 1, b.at(0).Job.Version)
 	must.Greater(t, 0, names[web1.Name])
 }
 
 // A new version comes while the client of web[1] is away, and then the client is back with the
-// work still running. With interrupted = "fail" it goes on, in the new version when its node
-// suits, whether an evaluation saw the new version before or after that.
+// work still running. With interrupted = "fail" it goes on, in the new version, whether an
+// evaluation saw that version before or after that.
 func TestBatchSched_InterruptedBackInNewVersion(t *testing.T) {
 	ci.Parallel(t)
 	priority := func(job *structs.Job, _ *structs.Allocation) { job.Priority++ }
@@ -562,8 +563,8 @@ func TestBatchSched_InterruptedBackInNewVersion(t *testing.T) {
 	}{
 		"priority":                   {structs.RescheduleInterruptedFail, priority, true, true, 1},
 		"priority, seen later":       {structs.RescheduleInterruptedFail, priority, false, true, 1},
-		"constraint":                 {structs.RescheduleInterruptedFail, constraint, true, true, 0},
-		"constraint, seen later":     {structs.RescheduleInterruptedFail, constraint, false, true, 0},
+		"constraint":                 {structs.RescheduleInterruptedFail, constraint, true, true, 1},
+		"constraint, seen later":     {structs.RescheduleInterruptedFail, constraint, false, true, 1},
 		"other tasks":                {structs.RescheduleInterruptedFail, tasks, true, false, 1},
 		"other tasks, seen later":    {structs.RescheduleInterruptedFail, tasks, false, false, 1},
 		"rerun, priority":            {structs.RescheduleInterruptedRerun, priority, true, true, 1},

@@ -36,28 +36,6 @@ func (c *Cluster) sameWork(a *structs.Allocation, job *structs.Job) bool {
 	return a.Job.Version >= since
 }
 
-// goesOnOld returns whether the allocation keeps its older version: it does the work of the job
-// as it is, a stop would interrupt that for good, and its node is none for the group any more.
-func (c *Cluster) goesOnOld(a *structs.Allocation, job *structs.Job, tg *structs.TaskGroup) bool {
-	n := c.Nodes[a.NodeID]
-	if n == nil || job.Type != "batch" || !holds(tg) || !c.sameWork(a, job) {
-		return false
-	}
-	// One that runs is updated in place on a node that takes no new ones too
-	open := n.Copy()
-	open.SchedulingEligibility = "eligible"
-	return c.refusal(open, job, tg, ignored{a.ID: true}) != ""
-}
-
-// GoOnOld returns whether the group says that interrupted work is not done again, and all that
-// runs in an older version does the work of the job as it is.
-func (c *Cluster) GoOnOld(job *structs.Job, group string) bool {
-	tg := groupOf(job, group)
-	return tg != nil && job.Type == "batch" && holds(tg) && !slices.ContainsFunc(c.LiveOf(job.Namespace, job.ID, group), func(a *structs.Allocation) bool {
-		return a.Job.Version != job.Version && !c.sameWork(a, job)
-	})
-}
-
 // holds returns whether the group says that interrupted work is not done again.
 func holds(tg *structs.TaskGroup) bool {
 	return tg.ReschedulePolicy != nil && tg.ReschedulePolicy.Interrupted == "fail"

@@ -476,7 +476,7 @@ func TestSettled(t *testing.T) {
 			old(w, w.a0)
 			w.n0.SchedulingEligibility = "ineligible"
 		}, want: []string{"P9/outdated"}},
-		{name: "old version, a stop would end the work, the node does not suit", job: hold, wrong: func(w *world) { old(w, w.a0); leave(w) }},
+		{name: "old version, a stop would end the work, the node does not suit", job: hold, wrong: func(w *world) { old(w, w.a0); leave(w) }, want: []string{"P9/outdated"}},
 		{name: "old version, the node does not suit", job: batch, wrong: func(w *world) { old(w, w.a0); leave(w) }, want: []string{"P9/outdated"}},
 		{name: "old version with other work, the node does not suit", job: hold, wrong: func(w *world) {
 			old(w, w.a0)
