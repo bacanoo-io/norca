@@ -248,7 +248,9 @@ func (a *allocReconciler) sayAgain(tg *structs.TaskGroup, all, lost allocSet, de
 // whyAgain says what became of the allocation whose work is done once more.
 func (a *allocReconciler) whyAgain(alloc *structs.Allocation, lost bool) string {
 	switch {
-	case !alloc.HasWorkOf(a.job) && alloc.Job.CreateIndex == a.job.CreateIndex && structs.SameWork(alloc.Job, a.job, alloc.TaskGroup):
+	case alloc.Job.CreateIndex < a.job.CreateIndex:
+		return "is of a job with the same ID that was purged"
+	case !alloc.HasWorkOf(a.job) && structs.SameWork(alloc.Job, a.job, alloc.TaskGroup):
 		return fmt.Sprintf("is of an older version, and an operator asked for all work again in version %d", a.job.Version)
 	case !alloc.HasWorkOf(a.job):
 		return fmt.Sprintf("had other work than version %d of the job", a.job.Version)

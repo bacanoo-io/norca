@@ -338,6 +338,17 @@ func TestBatchSched_SaysWhyItRunsAgain(t *testing.T) {
 		b.eval()
 		why(b, web1, "had other work than version 1 of the job")
 	})
+	t.Run("purged", func(t *testing.T) {
+		ci.Parallel(t)
+		b := newBatchStop(t)
+		b.addNode()
+		web1 := b.at(1)
+		b.report(web1, structs.AllocClientStatusComplete, taskStates(web1, taskFinished()))
+		must.NoError(t, b.h.State.DeleteJob(b.h.NextIndex(), b.job.Namespace, b.job.ID))
+		must.NoError(t, b.h.State.UpsertJob(structs.MsgTypeTestSetup, b.h.NextIndex(), nil, b.job.Copy()))
+		b.eval()
+		why(b, web1, "is of a job with the same ID that was purged")
+	})
 	t.Run("new run", func(t *testing.T) {
 		ci.Parallel(t)
 		b := newBatchStop(t)
