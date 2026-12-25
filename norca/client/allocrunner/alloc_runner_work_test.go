@@ -6,6 +6,8 @@ package allocrunner
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -16,6 +18,9 @@ import (
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/client/serviceregistration"
+	"github.com/bacanoo-io/norca/norca/client/serviceregistration/wrapper"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -45,6 +50,14 @@ type taskEnd struct {
 	Events  []string // a Terminated has its exit code
 }
 
+// slowToLeave takes its time to deregister the services of a task, as Consul may.
+type slowToLeave struct{ serviceregistration.Handler }
+
+func (h slowToLeave) RemoveWorkload(w *serviceregistration.WorkloadServices) {
+	time.Sleep(2 * time.Second)
+	h.Handler.RemoveWorkload(w)
+}
+
 // The client reports what TestAllocation_HowItEnded and the simulation of the schedulers know of
 // the events of the tasks, in this order.
 func TestAllocRunner_TaskEnds(t *testing.T) {
@@ -64,6 +77,10 @@ func TestAllocRunner_TaskEnds(t *testing.T) {
 		restarts string // this task restarts after a failure, with a long delay
 		again    bool   // main is restarted by hand first
 		slow     bool   // main gets its signal 3 seconds after Killing
+		leaves   bool   // the service of main takes 2 seconds to leave after the end of main
+		loads    bool   // main is stopped while it downloads an artifact, which fails then
+		all      bool   // all tasks are restarted by hand first, also those that ended
+		delay    bool   // the group has a shutdown_delay of 3 seconds
 		work     string
 	}
 	scenarios := map[string]struct {
@@ -83,6 +100,21 @@ func TestAllocRunner_TaskEnds(t *testing.T) {
 		"main 2 fails, main done":      {tasks{task("main", long, 0), task("main 2", "600ms", 1)}, how{work: "failed"}},
 		"main 2 fails while main stops": {tasks{task("main", runs, 0), task("main 2", "1500ms", 1)},
 			how{stop: true, slow: true, work: "stopped"}},
+
+		// The client notes Restarting after Killing, and does not start the task again
+		"main is stopped before it restarts": {tasks{task("main", long, 1)},
+			how{restarts: "main", leaves: true, stop: true, work: "stopped"}},
+		"main ends in its restart, is stopped": {tasks{task("main", "1s", 0)},
+			how{leaves: true, again: true, stop: true, work: "stopped"}},
+		"main is stopped in its download": {tasks{task("prestart", "10ms", 0), task("main", runs, 0)},
+			how{restarts: "main", loads: true, stop: true, work: "stopped"}},
+		"prestart sidecar fails before main restarts": {tasks{task("prestart sidecar", "1s", 1), task("main", long, 1)},
+			how{restarts: "main", leaves: true, work: "failed"}},
+		// It notes the reason, and the task runs again before Killing
+		"prestart sidecar fails, main restarts in the delay": {tasks{task("prestart sidecar", long, 1), task("main", "2s", 1)},
+			how{restarts: "main", delay: true, work: "failed"}},
+		"all restarted, main 2 is stopped": {tasks{task("main", long, 0), task("main 2", runs, 0)},
+			how{all: true, stop: true, work: "stopped"}},
 
 		"the leader ends":                 {tasks{task("leader", long, 0), task("main", runs, 0)}, how{work: "done"}},
 		"the leader fails":                {tasks{task("leader", long, 1), task("main", runs, 0)}, how{work: "failed"}},
@@ -141,13 +173,36 @@ func TestAllocRunner_TaskEnds(t *testing.T) {
 			task.RestartPolicy, task.Leader = group.RestartPolicy, task.Name == "leader"
 			if task.Name == how.restarts {
 				task.RestartPolicy = &structs.RestartPolicy{Attempts: 1, Interval: time.Hour, Delay: time.Hour, Mode: structs.RestartPolicyModeFail}
+				if how.delay {
+					task.RestartPolicy.Delay = 0
+				}
 			}
 			if how.slow && task.Name == "main" {
 				task.ShutdownDelay = 3 * time.Second
 			}
 		}
+		if how.delay {
+			group.ShutdownDelay = pointer.Of(3 * time.Second)
+		}
+		asked, answer := make(chan struct{}, 10), make(chan struct{})
+		if how.loads {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				asked <- struct{}{}
+				<-answer
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			defer srv.Close()
+			alloc.LookupTask("main").Artifacts = []*structs.TaskArtifact{{GetterSource: srv.URL + "/data", RelativeDest: "local/"}}
+		}
+		if how.leaves {
+			alloc.LookupTask("main").Services = []*structs.Service{{Name: "web", Provider: structs.ServiceProviderConsul}}
+		}
 		conf, cleanup := testAllocRunnerConfig(t, alloc)
 		defer cleanup()
+		if how.leaves {
+			slow := slowToLeave{conf.Consul}
+			conf.ServiceRegWrapper = wrapper.NewHandlerWrapper(conf.Logger, slow, slow)
+		}
 		created, err := NewAllocRunner(conf)
 		must.NoError(t, err)
 		ar := created.(*allocRunner)
@@ -176,20 +231,51 @@ func TestAllocRunner_TaskEnds(t *testing.T) {
 			return true, nil
 		}
 		fatal := func(err error) { t.Fatal(err) }
+		// count returns how many events of the kind main has
+		count := func(kind string) (n int) {
+			if state := ar.AllocState().TaskStates["main"]; state != nil {
+				for _, event := range state.Events {
+					if event.Type == kind {
+						n++
+					}
+				}
+			}
+			return n
+		}
+		if how.leaves {
+			steady = func() (bool, error) { return count(structs.TaskTerminated) == 1, fmt.Errorf("main has not ended") }
+		}
+		if how.loads {
+			steady = func() (bool, error) { return len(asked) > 0, fmt.Errorf("no download") }
+		}
+		if how.leaves && how.again {
+			testutil.WaitForResult(func() (bool, error) { return count(structs.TaskStarted) == 1, fmt.Errorf("not started") }, fatal)
+			go func() { _ = ar.RestartTask("main", structs.NewTaskEvent(structs.TaskRestartSignal)) }()
+		}
 		if how.stop || how.killAs != "" {
 			testutil.WaitForResult(steady, fatal)
 		}
-		if how.again {
+		if how.again && !how.leaves {
 			must.NoError(t, ar.RestartTask("main", structs.NewTaskEvent(structs.TaskRestartSignal)))
 			testutil.WaitForResult(func() (bool, error) {
-				events := ar.AllocState().TaskStates["main"].Events
-				return events[len(events)-1].Type == structs.TaskStarted && len(events) > 4, fmt.Errorf("not restarted")
+				return count(structs.TaskStarted) == 2, fmt.Errorf("not restarted")
 			}, fatal)
+		}
+		if how.all {
+			must.NoError(t, ar.RestartAll(structs.NewTaskEvent(structs.TaskRestartSignal)))
+			testutil.WaitForResult(func() (bool, error) {
+				return count(structs.TaskTerminated) == 2, fmt.Errorf("not restarted")
+			}, fatal)
+			testutil.WaitForResult(steady, fatal)
 		}
 		if how.stop {
 			stopped := alloc.Copy()
 			stopped.DesiredStatus = structs.AllocDesiredStatusStop
 			ar.Update(stopped)
+		}
+		if how.loads {
+			testutil.WaitForResult(func() (bool, error) { return count(structs.TaskKilling) > 0, fmt.Errorf("not stopped") }, fatal)
+			close(answer)
 		}
 		if how.killAs != "" {
 			go func() {

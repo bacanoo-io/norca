@@ -9465,13 +9465,17 @@ const (
 )
 
 // lastRun walks the events of the task in their order and returns what became of its last run
-// (Norca). The client works like this (TestAllocRunner_TaskEnds has its real events):
+// (Norca). A task that is dead does not run any more, whatever its events say. The client works
+// like this (TestAllocRunner_TaskEnds has its real events, and TestTaskState_lastRun_AllPairs
+// each step of the walk):
 //
 //   - It notes Killing for each task of an allocation that it stops, also for one that has ended.
 //     Such a signal after the end changes nothing.
+//   - A kill is final. The client can still note Restarting when the signal came between the end,
+//     or a failed start, and the decision to run the task again: the kill kept it from running.
 //   - It notes Killed only for a run that the kill has ended.
-//   - Before it kills because of another task it notes that reason. One that comes after the
-//     signal is not the reason.
+//   - Before it kills because of another task it notes that reason, which is final too: the task
+//     can run again before the signal, but not after it. A reason after the signal is none.
 //   - It keeps the last events only. A task with a start time has run, also when that event is
 //     dropped.
 func (ts *TaskState) lastRun() string {
@@ -9487,34 +9491,33 @@ func (ts *TaskState) lastRun() string {
 		run = taskStillRuns
 	}
 	for _, event := range ts.Events {
+		if signaled {
+			if event.Type == TaskKilled || event.Type == TaskRestarting {
+				run = stopped
+			}
+			continue
+		}
 		switch event.Type {
-		case TaskRestarting:
-			run, stopped, signaled = taskStillRuns, taskStoppedOutside, false
-		case TaskStarted:
-			// A task can be killed while it starts, and is not started again then
-			if !signaled {
-				run, stopped = taskStillRuns, taskStoppedOutside
-			}
+		case TaskRestarting, TaskStarted:
+			run = taskStillRuns
 		case TaskSiblingFailed, TaskLeaderDead, TaskMainDead:
-			if !signaled {
-				stopped = taskStoppedInside
-			}
+			stopped = taskStoppedInside
 		case TaskKilling:
+			signaled = true
 			if run == taskNeverStarted || run == taskStillRuns {
 				run = stopped
 			}
-			signaled = true
 		case TaskKilled:
-			run = stopped
+			run, signaled = stopped, true
 		case TaskTerminated:
-			if run == taskStoppedOutside || run == taskStoppedInside {
-				continue
-			}
 			run = taskFailed
 			if event.ExitCode == 0 && event.Signal == 0 {
 				run = taskSucceeded
 			}
 		}
+	}
+	if run == taskStillRuns && ts.State == TaskStateDead {
+		return stopped
 	}
 	return run
 }

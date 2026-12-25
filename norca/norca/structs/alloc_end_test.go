@@ -6,12 +6,14 @@ package structs
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -81,6 +83,9 @@ func TestAllocation_HowItEnded(t *testing.T) {
 			for i, event := range state.Events {
 				if event.Type == TaskStarted || event.Type == TaskRestarting {
 					run = i + 1
+				}
+				if slices.Contains([]string{TaskSiblingFailed, TaskLeaderDead, TaskMainDead, TaskKilling}, event.Type) {
+					break // the kill and its reason are always among the last ones
 				}
 			}
 			state.Events = state.Events[run:]
@@ -170,6 +175,124 @@ func TestTaskState_lastRun(t *testing.T) {
 		}
 	}
 	must.Eq(t, taskNeverStarted, (*TaskState)(nil).lastRun())
+}
+
+// Every state of the walk of lastRun with every event that changes something. The client can note
+// those that are marked real. The others have an answer too, which leaves what is known as it is.
+func TestTaskState_lastRun_AllPairs(t *testing.T) {
+	ci.Parallel(t)
+	const ok, bad = TaskTerminated, "exit 1"
+	const never, runs, done, fails, out, in = taskNeverStarted, taskStillRuns, taskSucceeded, taskFailed, taskStoppedOutside, taskStoppedInside
+	// A dead task does not run: this one was killed for another task
+	const runsIn = "still running, with a reason to be killed"
+	kinds := []string{TaskRestarting, TaskStarted, TaskSiblingFailed, TaskKilling, TaskKilled, ok, bad}
+	started := func(events ...string) []string { return append([]string{TaskStarted}, events...) }
+	for _, tc := range []struct {
+		state  string
+		events []string
+		real   string // one letter for each kind: x is real
+		want   []string
+	}{
+		// A start can fail. A client that restarted goes on with a kill, and notes Killed only
+		{"never started", []string{TaskReceived}, "xxxxx--", []string{runs, runs, never, out, out, done, fails}},
+		{"never started, reason", []string{TaskReceived, TaskSiblingFailed}, "xxxxx--", []string{runsIn, runsIn, never, in, in, done, fails}},
+		// The end is not noted when the driver lost the task
+		{"runs", started(), "x-xxxxx", []string{runs, runs, runsIn, out, out, done, fails}},
+		// Between the reason and the signal is the shutdown_delay of the group
+		{"runs, reason", started(TaskSiblingFailed), "x-xxxxx", []string{runsIn, runsIn, runsIn, in, in, done, fails}},
+		{"waits", started(bad, TaskRestarting), "xxxxx--", []string{runs, runs, runsIn, out, out, done, fails}},
+		{"waits, reason", started(bad, TaskSiblingFailed, TaskRestarting), "xxxxx--", []string{runsIn, runsIn, runsIn, in, in, done, fails}},
+		// It ended, and the client decides whether it runs again, as somebody may have asked for
+		{"succeeded", started(ok), "x-xxx--", []string{runs, runs, done, done, out, done, fails}},
+		{"succeeded, reason", started(ok, TaskSiblingFailed), "x-xxx--", []string{runsIn, runsIn, done, done, in, done, fails}},
+		{"failed", started(bad), "x-xxx--", []string{runs, runs, fails, fails, out, done, fails}},
+		{"failed, reason", started(bad, TaskSiblingFailed), "x-xxx--", []string{runsIn, runsIn, fails, fails, in, done, fails}},
+
+		// A kill is final. The client can still note that the task would have run again, after
+		// its end or a failed start, and that the start was not over when the signal came
+		{"signal", started(TaskKilling), "xxxxxxx", []string{out, out, out, out, out, out, out}},
+		{"signal, reason", started(TaskSiblingFailed, TaskKilling), "xxxxxxx", []string{in, in, in, in, in, in, in}},
+		{"signal before the start", []string{TaskKilling}, "xxxxxxx", []string{out, out, out, out, out, out, out}},
+		{"succeeded, signal", started(ok, TaskKilling), "x-xxx--", []string{out, done, done, done, out, done, done}},
+		{"succeeded, reason, signal", started(ok, TaskSiblingFailed, TaskKilling), "x-xxx--", []string{in, done, done, done, in, done, done}},
+		{"failed, signal", started(bad, TaskKilling), "x-xxx--", []string{out, fails, fails, fails, out, fails, fails}},
+		{"failed, reason, signal", started(bad, TaskSiblingFailed, TaskKilling), "x-xxx--", []string{in, fails, fails, fails, in, fails, fails}},
+		{"signal, would run again", started(bad, TaskKilling, TaskRestarting), "--xx---", []string{out, out, out, out, out, out, out}},
+		{"reason, signal, would run again", started(bad, TaskSiblingFailed, TaskKilling, TaskRestarting), "--xx---", []string{in, in, in, in, in, in, in}},
+		// The signal can be noted after its effect. A restart of all tasks can come with it
+		{"killed", started(ok, TaskKilled), "x--x---", []string{out, out, out, out, out, out, out}},
+		{"killed, reason", started(TaskSiblingFailed, ok, TaskKilled), "x--x---", []string{in, in, in, in, in, in, in}},
+	} {
+		must.Eq(t, len(kinds), len(tc.want))
+		must.Eq(t, len(kinds), len(tc.real))
+		for i, kind := range kinds {
+			for _, dead := range []bool{false, true} {
+				state, want := &TaskState{State: TaskStateRunning}, tc.want[i]
+				for _, kind := range append(slices.Clone(tc.events), kind) {
+					event := NewTaskEvent(kind)
+					if kind == bad {
+						event = NewTaskEvent(TaskTerminated).SetExitCode(1)
+					}
+					if kind == TaskStarted {
+						state.StartedAt = time.Now()
+					}
+					state.Events = append(state.Events, event)
+				}
+				switch {
+				case dead && want == runs:
+					want = out
+				case dead && want == runsIn:
+					want = in
+				case want == runsIn:
+					want = runs
+				}
+				if dead {
+					state.State = TaskStateDead
+				}
+				test.Eq(t, want, state.lastRun(), test.Sprintf("%s, then %s, dead %v, real %c", tc.state, kind, dead, tc.real[i]))
+			}
+		}
+	}
+}
+
+// Whatever the client notes, and however much of it is dropped: a dead task does not run, one that
+// is marked as failed has failed, and nothing that comes after a kill takes it back.
+func TestTaskState_lastRun_AnyOrder(t *testing.T) {
+	ci.Parallel(t)
+	kinds := []string{TaskReceived, TaskSetup, TaskStarted, TaskStarted, TaskTerminated, TaskTerminated, TaskRestarting, TaskRestartSignal,
+		TaskSiblingFailed, TaskLeaderDead, TaskMainDead, TaskKilling, TaskKilling, TaskKilled, TaskWaitingShuttingDownDelay, TaskArtifactDownloadFailed}
+	seed := uint64(time.Now().UnixNano())
+	g := rand.New(rand.NewPCG(seed, 0))
+	for range 50000 {
+		state := &TaskState{State: []string{TaskStatePending, TaskStateRunning, TaskStateDead}[g.IntN(3)]}
+		if g.IntN(2) == 0 {
+			state.StartedAt = time.Now()
+		}
+		var told []string
+		for range g.IntN(11) {
+			event := NewTaskEvent(kinds[g.IntN(len(kinds))]).SetExitCode(g.IntN(2))
+			state.Events, told = append(state.Events, event), append(told, event.Type)
+		}
+		run, what := state.lastRun(), must.Sprintf("seed %d: %s, %v", seed, state.State, told)
+		must.False(t, state.State == TaskStateDead && run == taskStillRuns, what)
+		after := func(kind string) string {
+			next := state.Copy()
+			next.Events = append(next.Events, NewTaskEvent(kind))
+			return next.lastRun()
+		}
+		if slices.Contains(told, TaskKilled) {
+			for _, kind := range kinds {
+				must.Eq(t, run, after(kind), what)
+			}
+		}
+		if slices.Contains(told, TaskKilling) {
+			must.SliceContains(t, []string{taskStoppedOutside, taskStoppedInside}, after(TaskRestarting), what)
+			must.Eq(t, run, after(TaskKilling), what)
+			must.Eq(t, run, after(TaskSiblingFailed), what)
+		}
+		state.Failed = true
+		must.Eq(t, taskFailed, state.lastRun(), what)
+	}
 }
 
 // The rules of the servers for the end of an allocation before a group could say that interrupted
