@@ -49,6 +49,15 @@ func (c *Cluster) goesOnOld(a *structs.Allocation, job *structs.Job, tg *structs
 	return c.refusal(open, job, tg, ignored{a.ID: true}) != ""
 }
 
+// GoOnOld returns whether the group says that interrupted work is not done again, and all that
+// runs in an older version does the work of the job as it is.
+func (c *Cluster) GoOnOld(job *structs.Job, group string) bool {
+	tg := groupOf(job, group)
+	return tg != nil && job.Type == "batch" && holds(tg) && !slices.ContainsFunc(c.LiveOf(job.Namespace, job.ID, group), func(a *structs.Allocation) bool {
+		return a.Job.Version != job.Version && !c.sameWork(a, job)
+	})
+}
+
 // holds returns whether the group says that interrupted work is not done again.
 func holds(tg *structs.TaskGroup) bool {
 	return tg.ReschedulePolicy != nil && tg.ReschedulePolicy.Interrupted == "fail"

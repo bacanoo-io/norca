@@ -39,12 +39,24 @@ func (f Finding) explains(s *Sim, v check.Violation) bool {
 	return false
 }
 
-// OpenFindings returns the known findings that are not fixed, none at present. Each has a
+// OpenFindings returns the known findings that are not fixed. Each has a
 // scenario in testdata that shows it. The commit that fixes one takes out its
 // entry here, and turns its scenario into a regression test: see the test of
 // the open findings in the server package.
 func OpenFindings() []Finding {
-	return nil
+	return []Finding{
+		{
+			// An update in place looks for room beside the allocation before, which still stops on
+			// the node. Nothing is asked for then, so nobody tries again when it has ended.
+			ID:    "BJ-008",
+			What:  "work that must not start twice keeps the older version, when the new one comes while the allocation before stops",
+			Kinds: []string{"P9/outdated"},
+			Applies: func(s *Sim, v check.Violation) bool {
+				job := s.Job(v.Job)
+				return job != nil && s.Cluster().GoOnOld(job, v.Group)
+			},
+		},
+	}
 }
 
 func perNode(job *structs.Job) bool {
