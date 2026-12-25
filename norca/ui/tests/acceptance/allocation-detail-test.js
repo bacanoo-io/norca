@@ -111,6 +111,20 @@ module('Acceptance | allocation detail', function (hooks) {
     assert
       .dom('[data-test-desired-description]')
       .hasText('runs again, allocation 8d3c1a2b was lost with its node');
+
+    // What the servers add when interrupted work is not done again
+    const held = server.create('allocation', {
+      clientStatus: 'lost',
+      desiredDescription:
+        'alloc is lost since its node is down; its work was interrupted and is not done again',
+    });
+    await Allocation.visit({ id: held.id });
+
+    assert
+      .dom('[data-test-desired-description]')
+      .hasText(
+        'alloc is lost since its node is down; its work was interrupted and is not done again'
+      );
   });
 
   test('/allocation/:id should include resource utilization graphs', async function (assert) {

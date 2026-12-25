@@ -107,8 +107,9 @@ export default class JobAdapter extends WatchableNamespaceIDs {
     });
   }
 
-  // With rerun a batch job does all of its work again, also what is done.
-  update(job, { rerun = false } = {}) {
+  // With rerun a batch job does all of its work again, also what is done. With
+  // preserveCounts its groups keep the counts that they have now.
+  update(job, { rerun = false, preserveCounts = false } = {}) {
     const jobId = job.get('id') || job.get('_idBeforeSaving');
 
     let Submission;
@@ -131,6 +132,7 @@ export default class JobAdapter extends WatchableNamespaceIDs {
         Job: job.get('_newDefinitionJSON'),
         Submission,
         ...(rerun ? { Rerun: true } : {}),
+        ...(preserveCounts ? { PreserveCounts: true } : {}),
       },
     });
   }

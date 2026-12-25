@@ -10,13 +10,28 @@
     <span class="d-inline-flex flex-wrap align-items-center gap-2">
       <span data-test-job-name>{{or @title @job.trimmedName @job.name}}</span>
       <Ui::StatusIndicator @status={{@job.status}} data-test-job-status />
-      {{#if @job.periodic}}<Ui::Badge @color="azure" data-test-job-kind>periodic</Ui::Badge>{{/if}}
-      {{#if @job.parameterized}}<Ui::Badge @color="azure" data-test-job-kind>parameterized</Ui::Badge>{{/if}}
+      {{#if @job.periodic}}<Ui::Badge
+          @color="azure"
+          data-test-job-kind
+        >periodic</Ui::Badge>{{/if}}
+      {{#if @job.parameterized}}<Ui::Badge
+          @color="azure"
+          data-test-job-kind
+        >parameterized</Ui::Badge>{{/if}}
       {{#if @job.meta.structured.pack}}
-        <Ui::Badge @icon="package" @color="purple" data-test-pack-tag>Pack</Ui::Badge>
+        <Ui::Badge
+          @icon="package"
+          @color="purple"
+          data-test-pack-tag
+        >Pack</Ui::Badge>
       {{/if}}
       {{#if @job.hasApprovalGate}}
-        <Ui::Badge @icon="shield-lock" @color="azure" title="Every submitted version waits for approval" data-test-job-gate>Approval gate</Ui::Badge>
+        <Ui::Badge
+          @icon="shield-lock"
+          @color="azure"
+          title="Every submitted version waits for approval"
+          data-test-job-gate
+        >Approval gate</Ui::Badge>
       {{/if}}
     </span>
   </:title>
@@ -25,18 +40,31 @@
       {{#if this.system.shouldShowNamespaces}}
         <span data-test-job-namespace>Namespace {{@job.namespace.name}}</span>
       {{/if}}
-      <span data-test-job-type>{{@job.displayType.type}}{{#if @job.displayType.isPack}} (pack){{/if}}</span>
+      <span data-test-job-type>{{@job.displayType.type}}{{#if
+          @job.displayType.isPack
+        }} (pack){{/if}}</span>
       {{#if this.owner}}
         <span data-test-job-owner>
           Managed by
           {{#if this.owner.route}}
-            <LinkTo @route={{this.owner.route}} @models={{this.owner.models}} @query={{or this.owner.query (hash)}} data-test-job-owner-link>
-              <Ui::Badge @icon={{if (eq this.owner.kind "release") "package" "box"}} @color="purple">{{if (eq this.owner.kind "release") "release" this.owner.kind}} {{this.owner.name}}</Ui::Badge>
+            <LinkTo
+              @route={{this.owner.route}}
+              @models={{this.owner.models}}
+              @query={{or this.owner.query (hash)}}
+              data-test-job-owner-link
+            >
+              <Ui::Badge
+                @icon={{if (eq this.owner.kind "release") "package" "box"}}
+                @color="purple"
+              >{{if (eq this.owner.kind "release") "release" this.owner.kind}}
+                {{this.owner.name}}</Ui::Badge>
             </LinkTo>
           {{else if (eq this.owner.kind "release")}}
-            <Ui::Badge @icon="package" @color="purple">release {{this.owner.name}}</Ui::Badge>
+            <Ui::Badge @icon="package" @color="purple">release
+              {{this.owner.name}}</Ui::Badge>
           {{else}}
-            <Ui::Badge @icon="box" @color="purple">{{this.owner.kind}} {{this.owner.name}}</Ui::Badge>
+            <Ui::Badge @icon="box" @color="purple">{{this.owner.kind}}
+              {{this.owner.name}}</Ui::Badge>
           {{/if}}
         </span>
       {{/if}}
@@ -56,7 +84,13 @@
     {{/if}}
     {{#if (and @job.parameterized (not this.isDispatchPage))}}
       {{#if (can "dispatch job" namespace=@job.namespaceName)}}
-        <Ui::Button @route="jobs.job.dispatch" @model={{@job}} @icon="send" @variant="primary" data-test-dispatch-button>
+        <Ui::Button
+          @route="jobs.job.dispatch"
+          @model={{@job}}
+          @icon="send"
+          @variant="primary"
+          data-test-dispatch-button
+        >
           Dispatch job
         </Ui::Button>
       {{else}}
@@ -96,21 +130,23 @@
         }}
       />
     {{else}}
-      <Ui::ConfirmButton
-        @label="Start job"
-        @icon="player-play"
-        @variant="primary"
-        @message="Start the job again from its latest version?"
-        @confirmLabel="Yes, start job"
-        @isRunning={{this.startJob.isRunning}}
-        @onConfirm={{perform this.startJob}}
-        data-test-start
-        {{keyboard-shortcut
-          label="Start"
-          pattern=(array "s" "t" "a" "r" "t")
-          action=(perform this.startJob true)
-        }}
-      />
+      {{#if this.canStart}}
+        <Ui::ConfirmButton
+          @label="Start job"
+          @icon="player-play"
+          @variant="primary"
+          @message="Start the job again from its latest version?"
+          @confirmLabel="Yes, start job"
+          @isRunning={{this.startJob.isRunning}}
+          @onConfirm={{perform this.startJob}}
+          data-test-start
+          {{keyboard-shortcut
+            label="Start"
+            pattern=(array "s" "t" "a" "r" "t")
+            action=(perform this.startJob true)
+          }}
+        />
+      {{/if}}
       <Ui::ConfirmButton
         @label="Purge job"
         @icon="trash"
@@ -131,8 +167,15 @@
 
 {{#if this.errorMessage}}
   <Ui::PageBody class="pb-0">
-    <Ui::Alert @tone="danger" @onDismiss={{this.clearError}} data-test-job-error>
-      <strong class="d-block" data-test-job-error-title>{{this.errorMessage.title}}</strong>
+    <Ui::Alert
+      @tone="danger"
+      @onDismiss={{this.clearError}}
+      data-test-job-error
+    >
+      <strong
+        class="d-block"
+        data-test-job-error-title
+      >{{this.errorMessage.title}}</strong>
       <span data-test-job-error-body>{{this.errorMessage.description}}</span>
     </Ui::Alert>
   </Ui::PageBody>

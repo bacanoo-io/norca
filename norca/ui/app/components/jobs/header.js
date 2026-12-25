@@ -106,12 +106,21 @@ export default class JobsHeader extends Component {
   }
 
   /**
-   * Whether the job has work of its own that can be done: a batch job that
-   * does not only start others.
+   * Whether the job has work of its own that can be done again: a batch job
+   * that does not only start others, and that no other job started. Of those
+   * another launch does the work again.
    */
   get canRunAgain() {
-    const { type, periodic, parameterized } = this.args.job;
-    return type === 'batch' && !periodic && !parameterized;
+    const { type, periodic, parameterized, isLaunch } = this.args.job;
+    return type === 'batch' && !periodic && !parameterized && !isLaunch;
+  }
+
+  /**
+   * A dispatched job cannot be registered again: its payload and meta are
+   * those of the dispatch.
+   */
+  get canStart() {
+    return !this.args.job.dispatched;
   }
 
   *loadDefinition(job) {
@@ -143,6 +152,13 @@ export default class JobsHeader extends Component {
     try {
       yield job.parse();
       yield job.update();
+      if (job.isAllWorkSettled) {
+        this.notify(
+          'Nothing to Run',
+          `${job.name} is registered, and no work of it is open. "Run again" does all of it once more.`
+        );
+        return;
+      }
       // Eagerly update the job status to avoid flickering
       job.set('status', 'running');
       if (withNotifications === true) {
@@ -163,7 +179,7 @@ export default class JobsHeader extends Component {
 
     try {
       yield job.parse();
-      yield job.update({ rerun: true });
+      yield job.update({ rerun: true, preserveCounts: true });
       // Eagerly update the job status to avoid flickering
       job.set('status', 'running');
       this.notify('Job Runs Again', `${job.name} does all of its work again`);

@@ -8,6 +8,7 @@ import { module, test } from 'qunit';
 import { setupRenderingTest } from 'ember-qunit';
 import { click, find, render } from '@ember/test-helpers';
 import hbs from 'htmlbars-inline-precompile';
+import sinon from 'sinon';
 import startMirage from 'ember-cli-mirage/start-mirage';
 import {
   startJob,
@@ -158,7 +159,78 @@ module(
       const request = this.server.pretender.handledRequests.find(
         ({ method, url }) => method === 'POST' && url === jobURL(job)
       );
-      assert.true(JSON.parse(request.requestBody).Rerun);
+      const body = JSON.parse(request.requestBody);
+      assert.true(body.Rerun);
+      assert.true(body.PreserveCounts, 'a scaling is not undone');
+    });
+
+    test('A launch cannot run again, and a dispatched one cannot start', async function (assert) {
+      assert.expect(8);
+
+      const launches = [
+        { kind: 'periodic', start: true },
+        { kind: 'parameterized', start: false },
+      ];
+      for (const { kind, start } of launches) {
+        const parent = this.server.create('job', kind, {
+          type: 'batch',
+          childrenCount: 0,
+          createAllocations: false,
+        });
+        const id = `${parent.id}/${kind}-1`;
+        this.server.create('job', `${kind}Child`, {
+          id,
+          name: id,
+          parentId: parent.id,
+          status: 'dead',
+          createAllocations: false,
+        });
+        const job = await this.store.findRecord(
+          'job',
+          JSON.stringify([id, 'default'])
+        );
+
+        this.setProperties({ job });
+        await render(hbs`<Jobs::Header @job={{this.job}} />`);
+
+        assert.true(job.isLaunch, kind);
+        assert.dom('[data-test-run-again]').doesNotExist(kind);
+        assert.dom('[data-test-start]').exists({ count: start ? 1 : 0 }, kind);
+        assert.dom('[data-test-purge]').exists(kind);
+      }
+    });
+
+    test('Starting a batch job without open work says so', async function (assert) {
+      const mirageJob = makeMirageJob(this.server, {
+        type: 'batch',
+        status: 'dead',
+      });
+      await this.store.findAll('job');
+      const job = this.store.peekAll('job').findBy('plainId', mirageJob.id);
+      const summary = await job.summary;
+      const settle = (done) =>
+        summary.taskGroupSummaries.forEach((group) =>
+          group.setProperties({
+            desiredWork: 3,
+            doneWork: done,
+            interruptedWork: 1,
+          })
+        );
+      const notify = sinon.spy(
+        this.owner.lookup('service:notifications'),
+        'add'
+      );
+      this.setProperties(commonProperties(job));
+      await render(hbs`<Jobs::Header @job={{this.job}} />`);
+
+      settle(2);
+      await startJob();
+      assert.equal(job.status, 'dead');
+      assert.equal(notify.lastCall.args[0].title, 'Nothing to Run');
+
+      settle(1);
+      await startJob();
+      assert.equal(job.status, 'running');
     });
 
     test('Starting a job does not ask for its work again', async function (assert) {

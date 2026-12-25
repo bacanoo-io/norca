@@ -80,6 +80,25 @@ export default class Job extends Model {
   @belongsTo('job', { inverse: 'children' }) parent;
   @hasMany('job', { inverse: 'parent' }) children;
 
+  // Whether a periodic job launched the job, or it was dispatched from a
+  // parameterized one. The parent itself may be gone.
+  get isLaunch() {
+    return Boolean(this.belongsTo('parent').id());
+  }
+
+  // Whether all work of a batch job is done, or was interrupted and is not
+  // done again: a start of the job runs nothing.
+  get isAllWorkSettled() {
+    const groups = this.get('taskGroupSummaries') ?? [];
+    return (
+      groups.length > 0 &&
+      groups.every(
+        ({ desiredWork, doneWork, interruptedWork }) =>
+          desiredWork >= 0 && doneWork + interruptedWork >= desiredWork
+      )
+    );
+  }
+
   // The parent job name is prepended to child launch job names
   @computed('name', 'parent.content')
   get trimmedName() {
