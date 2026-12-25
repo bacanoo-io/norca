@@ -37,7 +37,7 @@ func TestTargetState_Existing_Ended(t *testing.T) {
 		"batch, preempted before it finished":  {jobType: structs.JobTypeBatch, desired: evict, client: complete, killed: true},
 		"batch, failed, then preempted":        {jobType: structs.JobTypeBatch, desired: evict, client: failed},
 		"batch, stopped by its client":         {jobType: structs.JobTypeBatch, desired: run, client: complete, killed: true},
-		"batch, stopped, then poststop fails":  {jobType: structs.JobTypeBatch, desired: run, client: failed, killed: true},
+		"batch, stopped, then poststop fails":  {jobType: structs.JobTypeBatch, desired: run, client: failed, killed: true, expected: 1},
 		"batch, failed, not placed again":      {jobType: structs.JobTypeBatch, desired: run, client: failed, expected: 1},
 		"batch, finished above the count":      {jobType: structs.JobTypeBatch, desired: run, client: complete, index: 3},
 		"batch, failed above the count":        {jobType: structs.JobTypeBatch, desired: run, client: failed, index: 3},
