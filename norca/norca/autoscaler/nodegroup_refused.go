@@ -40,7 +40,8 @@ const (
 
 	// refusedKept is how long the group counts as refused after the last sign of it.
 	// Without its ask there is no sign, and with two refused groups the work would
-	// go back and forth between them.
+	// go back and forth between them. It is longer while another group tries a node
+	// (isRefusalOver).
 	refusedKept = 10 * time.Minute
 
 	checkRefused = "refused"
@@ -85,8 +86,8 @@ func stoppedReason(status map[string]any) string {
 
 // readMissing counts the nodes of the group that nobody makes as pending, and notes
 // whether the group is refused, and when it is its turn.
-func (r *runner) readMissing(g *demandGroup, obj *structs.CustomObject, now time.Time) {
-	unmade, stopped := r.unmadeReason(g, obj, now), stoppedReason(obj.Status)
+func (r *runner) readMissing(g *demandGroup, obj *structs.CustomObject, tries []nodeTry, now time.Time) {
+	unmade, stopped := r.unmadeReason(g, obj, tries, now), stoppedReason(obj.Status)
 	if g.isStopped = stopped != ""; g.isStopped {
 		g.refused = stopped
 		g.pending = max(g.pending, g.spec-g.ready)
@@ -98,7 +99,7 @@ func (r *runner) readMissing(g *demandGroup, obj *structs.CustomObject, now time
 
 // unmadeReason says why the provider makes no nodes for the group, "" when it does or has not
 // been asked for refusedAfter. Nodes that nobody makes count as pending.
-func (r *runner) unmadeReason(g *demandGroup, obj *structs.CustomObject, now time.Time) string {
+func (r *runner) unmadeReason(g *demandGroup, obj *structs.CustomObject, tries []nodeTry, now time.Time) string {
 	reason := missingReason(obj)
 	if missing := g.spec - g.ready; reason != "" && missing > g.joining {
 		g.pending = missing
@@ -117,7 +118,7 @@ func (r *runner) unmadeReason(g *demandGroup, obj *structs.CustomObject, now tim
 		ref.isLasting = ref.isLasting || now.Sub(ref.since) >= refusedAfter
 	case ref == nil:
 		return ""
-	case !ref.isLasting, g.joining > 0, g.ready > ref.ready, now.Sub(ref.last) >= refusedKept:
+	case !ref.isLasting, g.joining > 0, g.ready > ref.ready, g.isRefusalOver(ref, tries, now):
 		delete(r.refused, g.name)
 		return ""
 	}

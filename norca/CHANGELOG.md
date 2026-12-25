@@ -204,6 +204,8 @@ BUG FIXES:
 
 * server: When the work of a batch allocation ended in the moment in which another allocation was placed for it, the other one is stopped, also when it was placed because the node was taken for lost or disconnected. The status that the client reported stays, such as `complete`. Before, it did the work again.
 
+* autoscaler: The try of a node group that has stopped (`JoinFailing`) is no longer broken off for a group whose provider refused machines a while ago (a quota). That one counted as sound again after 10 minutes, took the work, and was refused again, so a node that takes longer than that to join was deleted each time, and the work waited for good. It is asked again when the try is over.
+
 * autoscaler: The ceiling that a quota sets for a batch job no longer counts finished allocations with an index above the count, nor those that their client stopped.
 
 * scheduler: An allocation that its client stopped because `stop_after_client_disconnect` was over is placed again also when the client is back before the servers took its node for down. Before, a batch job lost the work without a message, and a service job ran one allocation less until something else happened to it.

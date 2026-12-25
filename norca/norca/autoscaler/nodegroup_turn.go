@@ -17,7 +17,7 @@ import (
 // joined or failed, and then it goes to the one whose time comes next. The scale of a group
 // moves when its turn begins and ends, not at each look.
 //
-// A turn ends by itself after the time that a try can take at most (turnTime), whatever the
+// A turn ends by itself after the time that a try can take at most (wayTime), whatever the
 // status says: the operator of the group can be gone. For a node that is to join it counts from
 // the request (status.join.since), else from the decision that asked for one (status.decision).
 // A group whose turn ran out comes after all others that can try a node. Of those the one that
@@ -38,10 +38,6 @@ const (
 	// group that does not name them.
 	defaultRetryAfter   = time.Hour
 	defaultJoinDeadline = 15 * time.Minute
-
-	// turnGrace is what a try takes beside join.deadline, from the time of its machine: until
-	// the provider has made and lists it, and until the operator has seen that it failed.
-	turnGrace = 5 * time.Minute
 )
 
 // turnClass is the first thing that the order goes by.
@@ -67,12 +63,6 @@ type turn struct {
 	at     time.Time
 }
 
-// turnTime returns how long a turn lasts at most: a node joins or fails in join.deadline. One
-// that is slow to join (join.slow_after) has no longer.
-func turnTime(join map[string]any) time.Duration {
-	return durationOr(join["deadline"], defaultJoinDeadline) + turnGrace
-}
-
 // durationOr returns the duration of a field of the spec, or the default when it has none.
 func durationOr(v any, def time.Duration) time.Duration {
 	if d, err := parseNodeDuration(asString(v)); err == nil && d > 0 {
@@ -89,18 +79,13 @@ func (g *demandGroup) readTurn(spec, status map[string]any, isUnmade bool, now t
 		}
 		return
 	}
-	// The time of the last failure, or of the request for the node that is to join.
-	since, _ := time.Parse(time.RFC3339, asString(asMap(status["join"])["since"]))
-	_, reason, _ := groupCondition(status, condJoinFailing)
-	join := asMap(spec["join"])
-	// The replacement of a node that is down (RepairHeld) is no try: it is kept, or followed by
-	// the next one, for as long as the nodes are down. The reason is another one then.
-	if reason == reasonWaitingForJoin && now.Before(since.Add(turnTime(join))) {
+	if since, ok := tryOf(spec, status, now); ok {
 		g.turn = turn{class: turnTrial, at: since}
 		return
 	}
-	g.turn = turn{class: turnWaiting, at: since.Add(durationOr(join["retry_after"], defaultRetryAfter))}
-	if reason != reasonRetryDue || isUnmade {
+	join := asMap(spec["join"])
+	g.turn = turn{class: turnWaiting, at: joinSince(status).Add(durationOr(join["retry_after"], defaultRetryAfter))}
+	if _, reason, _ := groupCondition(status, condJoinFailing); reason != reasonRetryDue || isUnmade {
 		return
 	}
 	g.turn.class = turnDue
@@ -115,7 +100,7 @@ func (g *demandGroup) readTurn(spec, status map[string]any, isUnmade bool, now t
 			asked = at
 		}
 	}
-	if g.turn.isOver = !now.Before(asked.Add(turnTime(join))); !g.turn.isOver {
+	if g.turn.isOver = !now.Before(asked.Add(wayTime(join))); !g.turn.isOver {
 		g.turn.class = turnAsked
 	}
 }

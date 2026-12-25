@@ -395,6 +395,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 	if err != nil {
 		return nil, err
 	}
+	tries := r.readTries(store, policies, now)
 	var groups []*demandGroup
 	for _, p := range policies {
 		if !r.isBuiltinPolicy(p) {
@@ -456,7 +457,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		g.joining = joiningNodes(status, g)
 		g.pending = g.joining
 		g.slow = slowNodes(status)
-		r.readMissing(g, obj, now)
+		r.readMissing(g, obj, tries, now)
 		if isReplacing(status) {
 			// Its nodes come one after the other: work waits for them, and
 			// brings no others beside them.
