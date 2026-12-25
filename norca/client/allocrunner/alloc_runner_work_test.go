@@ -313,8 +313,14 @@ func TestAllocRunner_TaskEnds(t *testing.T) {
 				}
 				got.Events = append(got.Events, kind)
 			}
-			// It stops the task before it notes the signal, so this can come after the end that
-			// it brought. The file has it before.
+			// It stops the task before it notes the signal, so this can come after the wait of
+			// shutdown_delay that begins then. The file has it before.
+			for i := 1; i < len(got.Events); i++ {
+				if got.Events[i-1] == structs.TaskWaitingShuttingDownDelay && got.Events[i] == structs.TaskKilling {
+					got.Events[i-1], got.Events[i] = got.Events[i], got.Events[i-1]
+				}
+			}
+			// And so it can come after the end that it brought.
 			last := slices.IndexFunc(got.Events, func(kind string) bool { return kind == structs.TaskKilling })
 			if end := len(got.Events) - 2; slices.Contains(got.Events, structs.TaskKilled) && last >= end {
 				got.Events = slices.Delete(got.Events, last, last+1)
