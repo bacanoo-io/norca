@@ -146,6 +146,8 @@ BUG FIXES:
 
 * jobs: `count = 0` in a group of a `system` job gets a warning, in the answers of the API too: it counts as 1, as before, and the job runs on every suitable node. Before, nothing said so.
 
+* rpc: A connection between two servers is free again when a streaming request that went through it has ended, such as logs, `alloc exec`, `monitor`, events or a snapshot. Before, it counted as in use for good: it was not closed when it was idle, and could stay open until the server stopped. When the connection was broken, streaming requests failed on it until another request replaced it; now the next one gets a new connection.
+
 * server: A node gets the event `Node drain complete` once at the end of its drain, and none after the drain was canceled. When the last allocations of two jobs ended shortly after each other, some nodes got it twice.
 
 * jobs: `norca job validate` and `norca job plan` refuse the `scaling` block of a `system` job, as `norca job run` does. So do the servers when a job is registered without the HTTP API.

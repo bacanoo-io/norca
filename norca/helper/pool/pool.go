@@ -488,17 +488,35 @@ func (p *ConnPool) StreamingRPC(region string, addr net.Addr) (net.Conn, error) 
 		return nil, fmt.Errorf("failed to get conn: %v", err)
 	}
 
-	s, err := conn.session.Open()
+	s, err := conn.session.OpenStream()
 	if err != nil {
+		p.clearConn(conn)
+		conn.releaseUse()
 		return nil, fmt.Errorf("failed to open a streaming connection: %v", err)
 	}
 
 	if _, err := s.Write([]byte{byte(RpcStreaming)}); err != nil {
-		conn.Close()
+		p.clearConn(conn)
+		conn.releaseUse()
 		return nil, err
 	}
 
-	return s, nil
+	return &outgoingStream{Stream: s, parent: conn}, nil
+}
+
+// outgoingStream is the stream of a streaming RPC. The connection is in use until it is
+// closed; the callers may close it more than once.
+type outgoingStream struct {
+	*yamux.Stream
+
+	parent  *Conn
+	release sync.Once
+}
+
+func (s *outgoingStream) Close() error {
+	err := s.Stream.Close()
+	s.release.Do(s.parent.releaseUse)
+	return err
 }
 
 // RPC is used to make an RPC call to a remote host

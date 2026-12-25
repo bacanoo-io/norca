@@ -484,6 +484,7 @@ func TestRPC_streamingRpcConn_goodMethod_Plaintext(t *testing.T) {
 	conn, err := s1.streamingRpc(server, "FileSystem.Logs")
 	require.NotNil(conn)
 	require.NoError(err)
+	defer conn.Close()
 
 	decoder := codec.NewDecoder(conn, structs.MsgpackHandle)
 	encoder := codec.NewEncoder(conn, structs.MsgpackHandle)
@@ -557,6 +558,7 @@ func TestRPC_streamingRpcConn_goodMethod_TLS(t *testing.T) {
 	conn, err := s1.streamingRpc(server, "FileSystem.Logs")
 	require.NotNil(conn)
 	require.NoError(err)
+	defer conn.Close()
 
 	decoder := codec.NewDecoder(conn, structs.MsgpackHandle)
 	encoder := codec.NewEncoder(conn, structs.MsgpackHandle)
