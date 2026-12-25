@@ -249,6 +249,12 @@ func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 			} else {
 				time.Sleep(200 * time.Millisecond)
 			}
+			if tc.evals > 0 && !tc.reportFirst {
+				// The answer about the plan comes before its look at the state, so the report
+				// can be stored in between. Both see both then, and each makes an evaluation.
+				must.Between(t, tc.evals, evals(), tc.evals+1)
+				return
+			}
 			must.Eq(t, tc.evals, evals())
 		})
 	}
