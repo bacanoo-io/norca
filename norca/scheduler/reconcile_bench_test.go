@@ -188,3 +188,73 @@ func BenchmarkFailingUpdates(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkBatchSched_Finished evaluates a batch job with 1000 allocations whose work is done,
+// and the same job with 500 of them still running, on 100 nodes.
+func BenchmarkBatchSched_Finished(b *testing.B) {
+	const count = 1000
+	for _, bc := range []struct {
+		name    string
+		running int
+	}{
+		{name: "all done"},
+		{name: "half done", running: count / 2},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			h := NewHarness(b)
+			nodes := make([]*structs.Node, 100)
+			for i := range nodes {
+				nodes[i] = mock.Node()
+				if err := h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), nodes[i]); err != nil {
+					b.Fatal(err)
+				}
+			}
+			job := mock.BatchJob()
+			job.TaskGroups[0].Count = count
+			if err := h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job); err != nil {
+				b.Fatal(err)
+			}
+			allocs := make([]*structs.Allocation, count)
+			reports := make([]*structs.Allocation, count)
+			for i := range allocs {
+				a := mock.BatchAlloc()
+				a.Job, a.JobID, a.NodeID = job, job.ID, nodes[i%len(nodes)].ID
+				a.TaskGroup = job.TaskGroups[0].Name
+				a.Name = structs.AllocName(job.ID, a.TaskGroup, uint(i))
+				a.ClientStatus = structs.AllocClientStatusPending
+				allocs[i], reports[i] = a, a.Copy()
+				reports[i].ClientStatus = structs.AllocClientStatusRunning
+				if i >= bc.running {
+					reports[i].ClientStatus = structs.AllocClientStatusComplete
+					reports[i].TaskStates = map[string]*structs.TaskState{job.TaskGroups[0].Tasks[0].Name: {
+						State:      structs.TaskStateDead,
+						StartedAt:  time.Now(),
+						FinishedAt: time.Now(),
+						Events:     []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated).SetExitCode(0)},
+					}}
+				}
+			}
+			if err := h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), allocs); err != nil {
+				b.Fatal(err)
+			}
+			if err := h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, h.NextIndex(), reports); err != nil {
+				b.Fatal(err)
+			}
+			eval := &structs.Evaluation{
+				Namespace: job.Namespace, ID: uuid.Generate(), JobID: job.ID, Priority: job.Priority,
+				TriggeredBy: structs.EvalTriggerNodeUpdate, Status: structs.EvalStatusPending, Type: job.Type,
+			}
+
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := NewBatchScheduler(hclog.NewNullLogger(), nil, h.State, h).Process(eval); err != nil {
+					b.Fatal(err)
+				}
+				if len(h.Plans) > 0 || len(h.Evals) != 1 || h.Evals[0].Status != structs.EvalStatusComplete {
+					b.Fatal("the evaluation did not end, or changed something")
+				}
+				h.Evals = h.Evals[:0]
+			}
+		})
+	}
+}
