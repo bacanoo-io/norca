@@ -164,6 +164,10 @@ func TestPolicyEngine_Evaluate(t *testing.T) {
 		must.NoError(t, err)
 		must.Len(t, tc.found, e.Evaluate(context.Background(), []*structs.AdmissionPolicy{
 			testPolicy("protected", "deny", `job.TaskGroups.all(g, g.Preemptible) || job.Priority >= 70`)}, val, req))
+		// Only one namespace may set it
+		one := testPolicy("one", "deny", `request.namespace == 'training' || job.TaskGroups.all(g, g.Preemptible)`)
+		must.Len(t, tc.found, e.Evaluate(context.Background(), []*structs.AdmissionPolicy{one}, val, req))
+		must.Len(t, 0, e.Evaluate(context.Background(), []*structs.AdmissionPolicy{one}, val, map[string]any{"operation": "register", "namespace": "training"}))
 	}
 
 	// violated deny rule
