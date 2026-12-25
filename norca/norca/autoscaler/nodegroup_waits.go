@@ -52,7 +52,7 @@ const (
 	waitUnready   = "unready"    // fewer than half of the nodes are ready
 	waitUnneeded  = "unneeded"   // the group has a node too many
 	waitEmpty     = "empty/"     // a node that joined for work has none
-	waitStandby   = "standby/"   // a node that stands by is there
+	waitStandby   = "standby/"   // a node that stands by is there; not in the status (readySince)
 	waitRefused   = "refused/"   // the own nodes refuse the work
 	waitBlocked   = "blocked/"   // the work is blocked
 	waitForSched  = "waiting/"   // the scheduler is to try the new nodes for the work
@@ -78,6 +78,7 @@ type waits struct {
 	// renewed is when it last wrote all of them.
 	stored  map[string]time.Time
 	renewed time.Time
+	read    time.Time // the first look of this leader at the group
 }
 
 // waitsOf returns the waits of the group for this look. A leader reads them once, and knows
@@ -98,7 +99,7 @@ func (r *runner) waitsOf(g *demandGroup, obj *structs.CustomObject, index uint64
 }
 
 func readWaits(obj *structs.CustomObject, now time.Time) *waits {
-	w := &waits{objectID: obj.ID, now: now, byKey: map[string]*waitEntry{}, stored: map[string]time.Time{},
+	w := &waits{objectID: obj.ID, now: now, read: now, byKey: map[string]*waitEntry{}, stored: map[string]time.Time{},
 		renewed: now.Add(waitsSeen - waitsRenewed)}
 	doc := asMap(obj.Status[waitsKey])
 	at, err := time.Parse(time.RFC3339, asString(doc["at"]))
@@ -124,6 +125,15 @@ func (w *waits) goOn(key string) time.Duration {
 	}
 	w.set(key, since)
 	return w.now.Sub(since)
+}
+
+// goOnFrom is goOn. When the wait is on at the first look of this leader at the group, first says
+// since when.
+func (w *waits) goOnFrom(key string, first func() time.Time) time.Duration {
+	if _, ok := w.since(key); !ok && w.now.Equal(w.read) {
+		w.set(key, first())
+	}
+	return w.goOn(key)
 }
 
 // restart lets the wait begin again, now.
@@ -178,6 +188,9 @@ func (w *waits) isToRenew() bool {
 		}
 	}
 	for key, e := range w.byKey {
+		if isStandby(key) {
+			continue
+		}
 		if isStay(key) && !w.isStored(key) || !isStay(key) && w.now.Sub(e.since) >= waitsSeen {
 			return true
 		}
@@ -206,7 +219,7 @@ func (w *waits) toWrite(isWritten bool) (doc any, written func(), ok bool) {
 func (w *waits) next(isRenewal bool) (doc any, stored map[string]time.Time) {
 	var keys []string
 	for key, e := range w.byKey {
-		if isStay(key) || w.isStored(key) || isRenewal && w.now.Sub(e.since) >= waitsSeen {
+		if !isStandby(key) && (isStay(key) || w.isStored(key) || isRenewal && w.now.Sub(e.since) >= waitsSeen) {
 			keys = append(keys, key)
 		}
 	}
@@ -234,6 +247,8 @@ func (w *waits) next(isRenewal bool) (doc any, stored map[string]time.Time) {
 	}
 	return map[string]any{"at": w.now.UTC().Format(time.RFC3339), "index": float64(w.index), "seconds": seconds}, stored
 }
+
+func isStandby(key string) bool { return strings.HasPrefix(key, waitStandby) }
 
 func isStay(key string) bool { return strings.HasPrefix(key, waitStays) }
 

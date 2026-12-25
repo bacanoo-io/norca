@@ -4,6 +4,7 @@
 package autoscaler
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -114,12 +115,33 @@ func standbyCluster(t *testing.T) *raisedCluster {
 	gauges(h, 1, 0)
 	c := &raisedCluster{t: t, h: h, objects: objects}
 	c.join(1)
-	node := mock.Node()
-	node.Datacenter, node.NodePool, node.NodeClass = "dc-a", "workers", ""
-	node.Meta = map[string]string{structs.NodeMetaScaleStandby: "workers-a"}
-	c.objects.index++
-	must.NoError(t, h.store.UpsertNode(structs.MsgTypeTestSetup, c.objects.index, node))
+	c.standBy(1)
 	return c
+}
+
+// standBy adds n nodes that stand by for the group workers-a from now on.
+func (c *raisedCluster) standBy(n int) []*structs.Node {
+	c.t.Helper()
+	var out []*structs.Node
+	for range n {
+		node := mock.Node()
+		node.Datacenter, node.NodePool, node.NodeClass = "dc-a", "workers", ""
+		node.Meta = map[string]string{structs.NodeMetaScaleStandby: "workers-a"}
+		node.StatusUpdatedAt = c.h.clock.Now().Unix()
+		c.objects.index++
+		must.NoError(c.t, c.h.store.UpsertNode(structs.MsgTypeTestSetup, c.objects.index, node))
+		out = append(out, node)
+	}
+	return out
+}
+
+// nodeStatus sets the status of the node as its heartbeat, or the lack of it, does.
+func (c *raisedCluster) nodeStatus(id, status string) {
+	c.t.Helper()
+	c.objects.index++
+	now := c.h.clock.Now()
+	event := structs.NewNodeEvent().SetSubsystem(structs.NodeEventSubsystemCluster).SetMessage(status).SetTimestamp(now)
+	must.NoError(c.t, c.h.store.UpdateNodeStatus(structs.MsgTypeTestSetup, c.objects.index, id, status, now.Unix(), event))
 }
 
 // The own node goes an hour after the other one is there without a break.
@@ -131,6 +153,75 @@ func TestWaits_Standby(t *testing.T) {
 			took := c.looksUntil(4*120, each, func() bool { return c.scale("workers-a") == 0 })
 			must.Between(t, standbySteady, took, standbySteady+30*time.Minute)
 		})
+	}
+}
+
+// However many nodes stand by for a group, it is lowered when it has a node too many.
+func TestWaits_ManyStandby(t *testing.T) {
+	ci.Parallel(t)
+	for _, nodes := range []int{5, 99, 100, 120, 1000} {
+		for name, each := range leaders {
+			t.Run(fmt.Sprintf("%d stand by, %s", nodes, name), func(t *testing.T) {
+				c := unneededCluster(t)
+				c.standBy(nodes)
+				c.setSpec("workers-a", "policy", map[string]any{}) // it may not be lowered yet
+				c.lookEach(130, each)
+				must.Eq(t, int64(3), c.scale("workers-a"))
+				c.setSpec("workers-a", "policy", map[string]any{"scale_down": map[string]any{
+					"unneeded_for": "10m", "delay_after_add": "0s", "utilization_below": float64(40)}})
+				took := c.looksUntil(240, each, func() bool { return c.scale("workers-a") < 3 })
+				must.Between(t, 10*time.Minute, took, 15*time.Minute)
+			})
+		}
+	}
+}
+
+// A node that stands by and is gone for a while must be there for an hour again, whoever leads.
+func TestWaits_StandbyComesAndGoes(t *testing.T) {
+	ci.Parallel(t)
+	for name, each := range leaders {
+		t.Run(name, func(t *testing.T) {
+			c := standbyCluster(t)
+			node := c.standBy(1)[0]
+			nodes, err := readStandby(c.h.store)
+			must.NoError(t, err)
+			for _, other := range nodes["workers-a"] {
+				if other.ID != node.ID {
+					c.nodeStatus(other.ID, structs.NodeStatusDown) // only one stands by
+				}
+			}
+			for range 6 { // it is down for a minute, and there for 50
+				c.nodeStatus(node.ID, structs.NodeStatusDown)
+				c.lookEach(2, each)
+				c.nodeStatus(node.ID, structs.NodeStatusReady)
+				c.lookEach(100, each)
+				must.Eq(t, int64(1), c.scale("workers-a"))
+			}
+			took := c.looksUntil(120, each, func() bool { return c.scale("workers-a") == 0 })
+			must.Between(t, 10*time.Minute, took, 20*time.Minute)
+		})
+	}
+}
+
+func TestReadySince(t *testing.T) {
+	ci.Parallel(t)
+	now := time.Unix(1_700_000_000, 0)
+	event := func(subsystem string, minutes int) *structs.NodeEvent {
+		return structs.NewNodeEvent().SetSubsystem(subsystem).SetTimestamp(now.Add(-time.Duration(minutes) * time.Minute))
+	}
+	for name, tc := range map[string]struct {
+		events []*structs.NodeEvent
+		want   int
+	}{
+		"no events":               {nil, 0},
+		"it joined":               {[]*structs.NodeEvent{event(structs.NodeEventSubsystemCluster, 90)}, 90},
+		"it came back":            {[]*structs.NodeEvent{event(structs.NodeEventSubsystemCluster, 90), event(structs.NodeEventSubsystemCluster, 5)}, 5},
+		"it was drained":          {[]*structs.NodeEvent{event(structs.NodeEventSubsystemCluster, 90), event(structs.NodeEventSubsystemDrain, 7)}, 7},
+		"its driver was broken":   {[]*structs.NodeEvent{event(structs.NodeEventSubsystemCluster, 90), event(structs.NodeEventSubsystemDriver, 5)}, 90},
+		"the older ones are gone": {[]*structs.NodeEvent{event(structs.NodeEventSubsystemDriver, 40), event(structs.NodeEventSubsystemDriver, 5)}, 40},
+		"another clock":           {[]*structs.NodeEvent{event(structs.NodeEventSubsystemCluster, -4)}, 0},
+	} {
+		must.Eq(t, time.Duration(tc.want)*time.Minute, now.Sub(readySince(&structs.Node{Events: tc.events}, now)), must.Sprint(name))
 	}
 }
 

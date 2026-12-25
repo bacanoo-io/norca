@@ -29,7 +29,9 @@ import (
 //
 // The group buys its minimum as soon as the node is gone. A node of the provider goes again
 // only after the other one was there for standbySteady without a break, so one that comes
-// and goes does not lead to nodes that are bought and removed in turns.
+// and goes does not lead to nodes that are bought and removed in turns. A leader counts that
+// from when it first saw the node stand by. For those that it finds at its first look the
+// events of the node say it (readySince), so nothing is kept for them, however many they are.
 
 const (
 	standbySteady = time.Hour
@@ -60,6 +62,28 @@ func readStandby(store *state.StateStore) (map[string][]*structs.Node, error) {
 		}
 	}
 	return out, nil
+}
+
+// readySince returns since when the node has been ready without a break, as far as its events
+// tell. When it went down or came back, was drained, or its eligibility changed is one of them.
+// Where they do not go back that far it is a time after the right one, now at the latest.
+func readySince(node *structs.Node, now time.Time) time.Time {
+	var first, last time.Time // all of them are later than first
+	for _, event := range node.Events {
+		if first.IsZero() || event.Timestamp.Before(first) {
+			first = event.Timestamp
+		}
+		if event.Subsystem == structs.NodeEventSubsystemCluster || event.Subsystem == structs.NodeEventSubsystemDrain {
+			last = later(last, event.Timestamp)
+		}
+	}
+	if last.IsZero() {
+		last = first
+	}
+	if len(node.Events) == 0 || last.After(now) {
+		return now
+	}
+	return last
 }
 
 // wrongStandby says why the node can never stand by for a group of the pool and
@@ -93,7 +117,7 @@ func (d *demandRun) takeStandby(blocked map[string]string) error {
 	for _, g := range d.groups {
 		g.standby = standsBy(byGroup[g.name], g.pool, g.dc)
 		g.steady = slices.DeleteFunc(slices.Clone(g.standby), func(node *structs.Node) bool {
-			return g.waits.goOn(waitStandby+shortID(node.ID)) < standbySteady
+			return g.waits.goOnFrom(waitStandby+shortID(node.ID), func() time.Time { return readySince(node, d.now) }) < standbySteady
 		})
 		if len(g.standby) > 0 && len(g.members) == 0 {
 			// The gauges of its pool and datacenter are those of the other nodes there.
