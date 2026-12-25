@@ -101,7 +101,7 @@ func (p NodePoolScaling) balance() bool {
 }
 
 // counted returns the nodes of a group that count against the pool's
-// MaxNodes.
+// MaxNodes, for the blocked work and for the checks of the groups.
 func (p NodePoolScaling) counted(g *demandGroup) int64 {
 	if g.isHealthy() || p.MaxNodesCounts == MaxNodesCountsSpec {
 		return g.spec
@@ -453,12 +453,8 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 			r.logger.Debug("node group left alone, its ready nodes are not known", "node_group", name)
 			continue
 		}
-		if v, ok := status["joining"]; ok {
-			g.pending = asInt(v)
-		} else {
-			g.pending = max(g.spec-g.ready, 0)
-		}
-		g.joining = g.pending
+		g.joining = joiningNodes(status, g)
+		g.pending = g.joining
 		g.slow = slowNodes(status)
 		r.readMissing(g, obj, now)
 		if isReplacing(status) {
@@ -505,6 +501,15 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 	}
 	sort.Slice(groups, func(i, j int) bool { return groups[i].name < groups[j].name })
 	return groups, nil
+}
+
+// joiningNodes returns the nodes of the group that have a machine and are to join, as its
+// operator reports them, or all that are missing.
+func joiningNodes(status map[string]any, g *demandGroup) int64 {
+	if v, ok := status["joining"]; ok {
+		return asInt(v)
+	}
+	return max(g.spec-g.ready, 0)
 }
 
 // readyNodes reads the ready nodes of the group's datacenter, pool and class
@@ -764,6 +769,13 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	degraded := map[string]string{}
+	for _, g := range groups {
+		if g.degraded != "" {
+			degraded[g.name] = g.degraded
+		}
+	}
+	r.degraded.Store(&degraded)
 	// Without node groups and without policies nothing uses what the
 	// blocked work needs: the blocked evaluations are not even read.
 	if len(groups) == 0 && r.policyCount.Load() == 0 {

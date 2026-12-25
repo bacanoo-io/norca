@@ -142,6 +142,9 @@ type runner struct {
 	// unreadySince is when a node group was first seen with fewer than
 	// half of its nodes ready, by group (nodegroup_health.go).
 	unreadySince map[string]time.Time
+	// degraded says why the nodes of a group are missing, by group, for the checks, which
+	// run beside the demand loop. The map is not changed once it is stored.
+	degraded atomic.Pointer[map[string]string]
 
 	// unneededSince is when a node group was first seen with a node it
 	// does not need, by group; lastDown is the scale last decided down, so
@@ -432,7 +435,11 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 				c.policy.Min = max(b.min-count, 0)
 			}
 			// ... and by the limits of its pool (review finding ASC-3).
-			c.policy.Max = min(c.policy.Max, checkPoolCap(store, r.cfg.NodeScaling, obj))
+			var degraded map[string]string
+			if last := r.degraded.Load(); last != nil {
+				degraded = *last
+			}
+			c.policy.Max = min(c.policy.Max, checkPoolCap(store, r.cfg.NodeScaling, obj, degraded))
 			// The maximum holds, as nodeGroupBounds has it: a minimum above
 			// it would raise the group past the limit.
 			c.policy.Min = min(c.policy.Min, c.policy.Max)

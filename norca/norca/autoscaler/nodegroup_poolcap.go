@@ -16,8 +16,9 @@ import (
 // the headroom were held to them (demand.go, apply); the checks of the group
 // went up to the group's own maximum. It returns math.MaxInt64 when the pool
 // has no limit. It never returns less than the scale the group has: the
-// limits hold a raise, not a scale down.
-func checkPoolCap(store *state.StateStore, cfg *NodeScalingConfig, group *structs.CustomObject) int64 {
+// limits hold a raise, not a scale down. degraded are the groups whose nodes are missing,
+// as the last look at the blocked work found them.
+func checkPoolCap(store *state.StateStore, cfg *NodeScalingConfig, group *structs.CustomObject, degraded map[string]string) int64 {
 	ps := cfg.pool(asString(group.Spec["pool"]))
 	if ps.MaxNodes <= 0 && ps.MaxStep <= 0 {
 		return math.MaxInt64
@@ -28,7 +29,7 @@ func checkPoolCap(store *state.StateStore, cfg *NodeScalingConfig, group *struct
 		capped = spec + int64(ps.MaxStep)
 	}
 	if ps.MaxNodes > 0 {
-		total, err := poolNodes(store, ps, asString(group.Spec["pool"]))
+		total, err := poolNodes(store, ps, asString(group.Spec["pool"]), degraded)
 		if err != nil {
 			return spec
 		}
@@ -37,10 +38,9 @@ func checkPoolCap(store *state.StateStore, cfg *NodeScalingConfig, group *struct
 	return max(capped, spec)
 }
 
-// poolNodes counts the nodes of the node groups of a pool as max_nodes counts
-// them (NodePoolScaling.counted): spec.replicas, but of a group that cannot
-// get its nodes only those it has, unless the pool counts the spec.
-func poolNodes(store *state.StateStore, ps NodePoolScaling, pool string) (int64, error) {
+// poolNodes counts the nodes of the node groups of a pool, each as the blocked work counts
+// it (NodePoolScaling.counted).
+func poolNodes(store *state.StateStore, ps NodePoolScaling, pool string, degraded map[string]string) (int64, error) {
 	iter, err := store.CustomObjects(nil, structs.NodeScalingGroup, structs.NodeGroupKind,
 		structs.AllNamespacesSentinel, state.SortDefault)
 	if err != nil {
@@ -52,11 +52,10 @@ func poolNodes(store *state.StateStore, ps NodePoolScaling, pool string) (int64,
 		if obj.Deleting() || asString(obj.Spec["pool"]) != pool {
 			continue
 		}
-		spec := asInt(obj.Spec["replicas"])
-		if ps.MaxNodesCounts != MaxNodesCountsSpec && unableReason(obj.Status) != "" {
-			spec = min(spec, asInt(obj.Status["replicas"])+asInt(obj.Status["joining"]))
-		}
-		total += spec
+		g := &demandGroup{spec: asInt(obj.Spec["replicas"]), ready: asInt(obj.Status["replicas"]), degraded: degraded[obj.Name],
+			unable: unableReason(obj.Status), isStopped: stoppedReason(obj.Status) != ""}
+		g.joining = joiningNodes(obj.Status, g)
+		total += ps.counted(g)
 	}
 	return total, nil
 }
