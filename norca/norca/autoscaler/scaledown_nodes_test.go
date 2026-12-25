@@ -292,9 +292,9 @@ func TestScaleDown_UnheardNodes(t *testing.T) {
 	ci.Parallel(t)
 	t.Run("its own node", func(t *testing.T) {
 		c := unneededCluster(t)
-		iter, err := c.h.store.Nodes(nil)
+		nodes, err := readGroupNodes(c.h.store)
 		must.NoError(t, err)
-		c.setUnheard(iter.Next().(*structs.Node))
+		c.setUnheard(nodes.marked["workers-a"][0])
 		c.lookEach(40, 0)
 		must.Eq(t, int64(3), c.scale("workers-a"))
 		c.setUnheard()

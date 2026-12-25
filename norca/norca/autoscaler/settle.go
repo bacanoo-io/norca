@@ -79,6 +79,11 @@ func (t *targetState) unsettledSince(store *state.StateStore, now time.Time) (ti
 		}
 		if asked := t.askedSince(versions); !asked.IsZero() {
 			since = later(asked, lastRunning(t.instances, t.desired))
+			placed, err := t.lastUnexplained(store)
+			if err != nil {
+				return now, err
+			}
+			since = later(since, placed)
 		}
 	}
 	if t.isMigrating {
@@ -110,8 +115,8 @@ func (t *targetState) askedSince(versions []*structs.Job) time.Time {
 
 // lastRunning returns when count instances ran for the last time, the zero time when they never
 // did. An instance that does not run any more ran until its last change, which is by the clock
-// of the servers. The one of its client could be behind. One that is not in the state any more
-// ended an hour ago or more, as the garbage collector keeps it that long.
+// of the servers. The one of its client could be behind. For those that are not in the state any
+// more see lastUnexplained.
 func lastRunning(instances []*structs.Allocation, count int64) time.Time {
 	type change struct {
 		at    time.Time
@@ -145,6 +150,40 @@ func lastRunning(instances []*structs.Allocation, count int64) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+// lastUnexplained returns the last time that an instance was placed that does not run yet and
+// takes the place of none in the state, or that no place was found for one. The one before it can
+// have been removed ("system gc", or a short eval_gc_threshold), and ran until about then.
+func (t *targetState) lastUnexplained(store *state.StateStore) (time.Time, error) {
+	known := make(map[string]bool, len(t.instances))
+	for _, alloc := range t.instances {
+		known[alloc.ID] = true
+	}
+	var last time.Time
+	live := int64(0)
+	for _, alloc := range t.instances {
+		if alloc.TerminalStatus() {
+			continue
+		}
+		live++
+		if alloc.ClientStatus != structs.AllocClientStatusRunning && !known[alloc.PreviousAllocation] {
+			last = later(last, time.Unix(0, alloc.CreateTime))
+		}
+	}
+	if live >= t.desired {
+		return last, nil
+	}
+	evals, err := store.EvalsByJob(nil, t.job.Namespace, t.job.ID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	for _, eval := range evals {
+		if _, isMissing := eval.FailedTGAllocs[t.group.Name]; isMissing && eval.Status == structs.EvalStatusBlocked {
+			last = later(last, time.Unix(0, eval.CreateTime))
+		}
+	}
+	return last, nil
 }
 
 // migratingSince returns since when instances are about to leave their nodes, the zero time when
