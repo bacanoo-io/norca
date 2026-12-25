@@ -208,6 +208,8 @@ BUG FIXES:
 
 * autoscaler: Blocked work no longer waits for good for the nodes of a node group whose operator is gone. The nodes that were to join count as on their way for `join.deadline` and 5 minutes after their machines were asked for. Then other groups take the work, and what the group asked for and nothing needs is taken back. Nodes that joined in the meantime count as nodes of the group, also while its status does not name them.
 
+* autoscaler: The oscillation protection of a node group no longer counts when nodes are taken back that were asked for and never made. When work came and went three times in 10 minutes while the provider made no machines, the group was suspended for 15 minutes with the scale raised, so machines were made later that nothing needed.
+
 * autoscaler: The ceiling that a quota sets for a batch job no longer counts finished allocations with an index above the count, nor those that their client stopped.
 
 * scheduler: An allocation that its client stopped because `stop_after_client_disconnect` was over is placed again also when the client is back before the servers took its node for down. Before, a batch job lost the work without a message, and a service job ran one allocation less until something else happened to it.

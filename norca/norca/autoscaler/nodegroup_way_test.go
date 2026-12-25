@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
@@ -180,4 +181,46 @@ func TestWay_PoolMaximumCountsAlike(t *testing.T) {
 				map[string]string{"workers-a": "its nodes are missing"}, c.h.clock.Now()))
 		})
 	}
+}
+
+// Work comes and goes within minutes, and no machine is made for it. The scale follows it each
+// time: what nobody made is no change of direction.
+func TestWay_NeverMadeIsNoOscillation(t *testing.T) {
+	ci.Parallel(t)
+	c := refusedCluster(t, "workers-a")
+	c.setJoin("workers-a", "TooManyFailures", 0)
+	for i := range 4 {
+		c.setWork(bigWork(3, "dc-a"))
+		c.looks(1)
+		c.setObserved("workers-a")
+		must.Eq(t, int64(4), c.scale("workers-a"), must.Sprintf("round %d", i))
+		c.setWork(nil)
+		c.looks(1)
+		c.setObserved("workers-a")
+		must.Eq(t, int64(1), c.scale("workers-a"), must.Sprintf("round %d", i))
+	}
+	must.Eq(t, 0, c.h.runner.exec.suspendedCount(c.h.clock.Now()))
+}
+
+// Nodes that a check takes away and asks for again still suspend the group, also when a scale
+// was taken back in between.
+func TestWay_RealChangesStillOscillate(t *testing.T) {
+	ci.Parallel(t)
+	c := refusedCluster(t, "workers-a")
+	now := c.h.clock.Now()
+	n, m := int64(3), int64(1)
+	event := func(count, previous int64, meta map[string]any) *structs.ScalingEvent {
+		meta[metaKeyEngine] = structs.ScalingPolicyEngineBuiltin
+		return &structs.ScalingEvent{Time: now.UnixNano(), Count: &count, PreviousCount: previous, Meta: meta}
+	}
+	target := &targetState{events: []*structs.ScalingEvent{ // the newest first
+		event(n, m, map[string]any{}),
+		event(m, n, map[string]any{metaKeyTakenBack: "true"}),
+		event(n, m, map[string]any{}),
+		event(m, n, map[string]any{}),
+		event(n, m, map[string]any{}),
+	}}
+	dirs := target.recentDirections(now.Add(-time.Minute))
+	must.Eq(t, []sdk.ScaleDirection{sdk.ScaleDirectionUp, sdk.ScaleDirectionDown, sdk.ScaleDirectionUp, sdk.ScaleDirectionUp}, dirs)
+	must.Eq(t, metaKeyTakenBack, ReservedMetaKey(map[string]string{metaKeyTakenBack: "true"}))
 }

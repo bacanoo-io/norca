@@ -168,8 +168,8 @@ func (e *executor) execute(c *compiledPolicy, t *targetState, action sdk.Scaling
 
 	// Oscillation protection: if this action would make the group change
 	// direction OscillationThreshold times within OscillationWindow, the
-	// group is suspended instead.
-	if !dryRun && (action.Direction == sdk.ScaleDirectionUp || action.Direction == sdk.ScaleDirectionDown) {
+	// group is suspended instead. To take back what nobody made changes no direction.
+	if !dryRun && check != checkRefused && (action.Direction == sdk.ScaleDirectionUp || action.Direction == sdk.ScaleDirectionDown) {
 		dirs := append(t.recentDirections(now.Add(-e.cfg.OscillationWindow)), action.Direction)
 		if directionChanges(dirs) >= e.cfg.OscillationThreshold {
 			e.suspend(c, now, logger)

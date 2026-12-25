@@ -27,6 +27,9 @@ func (e *executor) executeObject(c *compiledPolicy, t *targetState, action sdk.S
 		metaKeyEngine:     structs.ScalingPolicyEngineBuiltin,
 		"nomad_policy_id": c.policy.ID,
 	}
+	if check == checkRefused {
+		meta[metaKeyTakenBack] = "true"
+	}
 	namespace := structs.WriteRequest{Namespace: o.namespace}
 
 	if dryRun {

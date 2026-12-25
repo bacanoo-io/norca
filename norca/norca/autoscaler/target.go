@@ -24,6 +24,11 @@ const (
 	// oscillation protection suspends a task group. Its value is the end of
 	// the suspension as Unix nanoseconds, formatted as a decimal string.
 	metaKeySuspendedUntil = "nomad_autoscaler.suspended_until"
+
+	// metaKeyTakenBack is set on the event of a scale that was lowered for nodes that nobody
+	// made. No node came or went, so it is no change of direction (recentDirections), and the
+	// oscillation protection does not hold it.
+	metaKeyTakenBack = "nomad_autoscaler.taken_back"
 )
 
 // ReservedMetaKey returns a key of the meta of a scaling request or event
@@ -33,7 +38,7 @@ const (
 // accept them from its identity only: the meta says nothing about who sent
 // a request.
 func ReservedMetaKey[V any](meta map[string]V) string {
-	for _, key := range []string{metaKeyEngine, metaKeySuspendedUntil} {
+	for _, key := range []string{metaKeyEngine, metaKeySuspendedUntil, metaKeyTakenBack} {
 		if _, ok := meta[key]; ok {
 			return key
 		}
@@ -431,7 +436,8 @@ func (t *targetState) suspendedUntil() time.Time {
 }
 
 // recentDirections returns the directions of the count changes made by the
-// built-in autoscaler since the given time, oldest first.
+// built-in autoscaler since the given time, oldest first, without those that took back
+// what nobody made.
 func (t *targetState) recentDirections(since time.Time) []sdk.ScaleDirection {
 	var dirs []sdk.ScaleDirection
 	for _, e := range t.events {
@@ -439,6 +445,9 @@ func (t *targetState) recentDirections(since time.Time) []sdk.ScaleDirection {
 			break
 		}
 		if e.Count == nil || e.Error || e.Meta == nil || e.Meta[metaKeyEngine] != structs.ScalingPolicyEngineBuiltin {
+			continue
+		}
+		if _, ok := e.Meta[metaKeyTakenBack]; ok {
 			continue
 		}
 		switch {
