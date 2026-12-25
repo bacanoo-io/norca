@@ -376,7 +376,7 @@ func (c *CoreScheduler) gcEval(eval *structs.Evaluation, thresholdIndex uint64, 
 }
 
 // settledWork returns the IDs of the allocations by which the scheduler knows what is done of
-// the work of a batch job, and what was interrupted and is not to be done again (Norca,
+// the work of a batch job, and what was interrupted or failed and is not to be done again (Norca,
 // structs.SettleBatch).
 func (c *CoreScheduler) settledWork(job *structs.Job) (map[string]struct{}, error) {
 	if job == nil || job.Type != structs.JobTypeBatch {
@@ -394,7 +394,7 @@ func (c *CoreScheduler) settledWork(job *structs.Job) (map[string]struct{}, erro
 		for id := range work.Done {
 			settled[id] = struct{}{}
 		}
-		for id := range work.Interrupted {
+		for id := range work.Held() {
 			settled[id] = struct{}{}
 		}
 	}

@@ -91,4 +91,13 @@ func TestTargetState_Existing_DoneTwice(t *testing.T) {
 	must.Eq(t, 2, target.existing())
 	job.TaskGroups[0].ReschedulePolicy.Interrupted = structs.RescheduleInterruptedFail
 	must.Eq(t, 3, target.existing())
+
+	// So does work that failed for good in an older version
+	job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Interrupted: structs.RescheduleInterruptedFail}
+	lost.ClientStatus, lost.DesiredStatus = structs.AllocClientStatusFailed, structs.AllocDesiredStatusRun
+	lost.Job = job.Copy()
+	job.Version, job.WorkVersions = job.Version+1, map[string]uint64{"web": job.Version}
+	must.Eq(t, 3, target.existing())
+	job.TaskGroups[0].ReschedulePolicy.Interrupted = structs.RescheduleInterruptedRerun
+	must.Eq(t, 2, target.existing())
 }

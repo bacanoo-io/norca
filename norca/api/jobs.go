@@ -1124,6 +1124,10 @@ type TaskGroupWork struct {
 	// Interrupted are those that were interrupted and are not done again
 	// (reschedule.interrupted).
 	Interrupted int
+
+	// Failed are those that failed, have no attempt left, and are not done again for the same
+	// reason. It is 0 in a group that does interrupted work again.
+	Failed int
 }
 
 // JobChildrenSummary contains the summary of children job status
@@ -1513,8 +1517,9 @@ type DesiredUpdates struct {
 	Preemptions       uint64
 
 	// Interrupted are the instances of a batch job whose work was interrupted and is not
-	// done again (reschedule.interrupted).
-	Interrupted uint64
+	// done again (reschedule.interrupted), and Failed those whose work failed, has no attempt
+	// left, and is not done again for the same reason.
+	Interrupted, Failed uint64
 
 	// Done are the instances of a batch job whose work is done and stays so, and Rerun those
 	// of which work that was started before is done once more. The first ones are in Ignore

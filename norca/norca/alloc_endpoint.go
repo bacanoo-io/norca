@@ -220,7 +220,7 @@ func describeHeldWork(ws memdb.WatchSet, state *state.StateStore, alloc *structs
 		index, err := state.Index("jobs")
 		return alloc, index, err
 	}
-	if !alloc.Interrupted(job) {
+	if !alloc.Interrupted(job) && !alloc.FailedForGood(job) {
 		return alloc, job.ModifyIndex, nil
 	}
 	allocs, err := state.AllocsByJob(nil, alloc.Namespace, alloc.JobID, true)
@@ -228,8 +228,12 @@ func describeHeldWork(ws memdb.WatchSet, state *state.StateStore, alloc *structs
 		return nil, 0, err
 	}
 	if alloc.IsHeld(job, allocs) {
+		became := "was interrupted"
+		if alloc.FailedForGood(job) {
+			became = "failed"
+		}
 		alloc = alloc.CopySkipJob()
-		alloc.DesiredDescription = strings.TrimPrefix(alloc.DesiredDescription+"; its work was interrupted and is not done again", "; ")
+		alloc.DesiredDescription = strings.TrimPrefix(alloc.DesiredDescription+"; its work "+became+" and is not done again", "; ")
 	}
 	return alloc, job.ModifyIndex, nil
 }

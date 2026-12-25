@@ -146,7 +146,7 @@ func TestCoreScheduler_EvalGC_BatchWorkOfOlderVersion(t *testing.T) {
 	must.Eq(t, []string{alloc.ID}, ids)
 }
 
-// What a batch job has done, and what was interrupted and is not to be done again, is known as
+// What a batch job has done, and what was interrupted or failed and is not to be done again, is known as
 // long as the job is there: no garbage collection takes it from a stopped job that stays, so
 // that `norca job run` goes on with the rest. It goes when the job goes.
 func TestCoreScheduler_GC_StoppedBatchJobRemembers(t *testing.T) {
@@ -179,6 +179,7 @@ func TestCoreScheduler_GC_StoppedBatchJobRemembers(t *testing.T) {
 	}
 	done := alloc(0, structs.AllocDesiredStatusRun, structs.AllocClientStatusComplete, 0, false)
 	interrupted := alloc(1, structs.AllocDesiredStatusStop, structs.AllocClientStatusComplete, 143, true)
+	earlier := alloc(2, structs.AllocDesiredStatusStop, structs.AllocClientStatusFailed, 1, false)
 	failed := alloc(2, structs.AllocDesiredStatusRun, structs.AllocClientStatusFailed, 1, false)
 	// Its client has not ended it yet: the job cannot go
 	ending := alloc(3, structs.AllocDesiredStatusStop, structs.AllocClientStatusRunning, 0, false)
@@ -201,14 +202,14 @@ func TestCoreScheduler_GC_StoppedBatchJobRemembers(t *testing.T) {
 		}
 		return left
 	}
-	must.SliceContainsAll(t, []string{done.ID, interrupted.ID, ending.ID}, collect(structs.CoreJobForceGC))
-	must.SliceNotContains(t, collect(structs.CoreJobEvalGC), failed.ID)
+	must.SliceContainsAll(t, []string{done.ID, interrupted.ID, failed.ID, ending.ID}, collect(structs.CoreJobForceGC))
+	must.SliceNotContains(t, collect(structs.CoreJobEvalGC), earlier.ID)
 
 	started := job.Copy()
 	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, next(), nil, started))
 	allocs, err := store.AllocsByJob(nil, job.Namespace, job.ID, true)
 	must.NoError(t, err)
-	must.Eq(t, structs.TaskGroupWork{Desired: 5, Done: 1, Interrupted: 2}, structs.BatchWork(started, allocs)["web"])
+	must.Eq(t, structs.TaskGroupWork{Desired: 5, Done: 1, Interrupted: 2, Failed: 1}, structs.BatchWork(started, allocs)["web"])
 
 	stopped = stopped.Copy()
 	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, next(), nil, stopped))

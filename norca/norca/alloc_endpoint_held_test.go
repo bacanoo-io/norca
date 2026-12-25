@@ -27,7 +27,7 @@ func TestAllocEndpoint_GetAlloc_InterruptedWork(t *testing.T) {
 
 	job := mock.BatchJob()
 	group := job.TaskGroups[0]
-	group.Count = 5
+	group.Count = 6
 	group.ReschedulePolicy = &structs.ReschedulePolicy{Interrupted: structs.RescheduleInterruptedFail}
 	group.Tasks[0].Leader = true
 	helper := group.Tasks[0].Copy()
@@ -60,6 +60,10 @@ func TestAllocEndpoint_GetAlloc_InterruptedWork(t *testing.T) {
 	runs.DesiredStatus = structs.AllocDesiredStatusRun
 	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, next(), []*structs.Allocation{unstarted, runs}))
 
+	broken := alloc(5, structs.AllocClientStatusFailed, ended(1, false))
+	broken.TaskStates["web"].Failed, broken.DesiredStatus, broken.DesiredDescription = true, structs.AllocDesiredStatusRun, ""
+	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, next(), []*structs.Allocation{broken}))
+
 	get := func(a *structs.Allocation, after uint64) (string, uint64) {
 		var resp structs.SingleAllocResponse
 		must.NoError(t, srv.RPC("Alloc.GetAlloc", &structs.AllocSpecificRequest{AllocID: a.ID,
@@ -70,7 +74,8 @@ func TestAllocEndpoint_GetAlloc_InterruptedWork(t *testing.T) {
 	for name, tc := range map[string]struct {
 		alloc *structs.Allocation
 		want  string
-	}{"cut": {cut, held}, "lost": {lost, held}, "leader done": {done, plain}, "not started": {unstarted, plain}, "replaced": {replaced, plain}} {
+	}{"cut": {cut, held}, "lost": {lost, held}, "leader done": {done, plain}, "not started": {unstarted, plain}, "replaced": {replaced, plain},
+		"failed": {broken, "its work failed and is not done again"}} {
 		got, _ := get(tc.alloc, 0)
 		must.Eq(t, tc.want, got, must.Sprint(name))
 	}

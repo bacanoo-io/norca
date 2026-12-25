@@ -21,10 +21,11 @@ export default class TaskGroupSummary extends Fragment {
   @attr('number') unknownAllocs;
 
   // Only for batch jobs: how many instances the group has to run to their end,
-  // how many did, and how many were interrupted and do not run again.
+  // how many did, and how many were interrupted or failed and do not run again.
   @attr('number') desiredWork;
   @attr('number') doneWork;
   @attr('number') interruptedWork;
+  @attr('number') failedWork;
 
   @collect(
     'queuedAllocs',

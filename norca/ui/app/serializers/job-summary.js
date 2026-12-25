@@ -34,6 +34,7 @@ export default class JobSummary extends ApplicationSerializer {
           summary.DesiredWork = work.Desired;
           summary.DoneWork = work.Done;
           summary.InterruptedWork = work.Interrupted;
+          summary.FailedWork = work.Failed;
         }
 
         return summary;

@@ -86,15 +86,16 @@ export default class Job extends Model {
     return Boolean(this.belongsTo('parent').id());
   }
 
-  // Whether all work of a batch job is done, or was interrupted and is not
-  // done again: a start of the job runs nothing.
+  // Whether all work of a batch job is done, or was interrupted or failed and
+  // is not done again: a start of the job runs nothing.
   get isAllWorkSettled() {
     const groups = this.get('taskGroupSummaries') ?? [];
     return (
       groups.length > 0 &&
       groups.every(
-        ({ desiredWork, doneWork, interruptedWork }) =>
-          desiredWork >= 0 && doneWork + interruptedWork >= desiredWork
+        ({ desiredWork, doneWork, interruptedWork, failedWork }) =>
+          desiredWork >= 0 &&
+          doneWork + interruptedWork + (failedWork ?? 0) >= desiredWork
       )
     );
   }

@@ -31,6 +31,7 @@
             <span class="text-secondary tabular-nums" data-test-task-group-work>
               {{taskGroup.summary.doneWork}} of {{taskGroup.summary.desiredWork}} done
               {{~#if taskGroup.summary.interruptedWork}}, {{taskGroup.summary.interruptedWork}} interrupted, not run again{{/if}}
+              {{~#if taskGroup.summary.failedWork}}, {{taskGroup.summary.failedWork}} failed, not run again{{/if}}
             </span>
           {{/if}}
         </r.Cell>

@@ -5,6 +5,7 @@ package autoscaler
 
 import (
 	"fmt"
+	"maps"
 	"strconv"
 	"time"
 
@@ -233,8 +234,9 @@ func (t *targetState) existing() int64 {
 		instances[alloc.ID] = alloc
 	}
 	work := structs.SettleBatch(t.job, instances)
-	n := int64(0)
-	for _, settled := range []map[string]*structs.Allocation{work.Done, work.Interrupted} {
+	n, seen := int64(0), maps.Clone(work.Double)
+	for _, settled := range []map[string]*structs.Allocation{work.Done, work.Held()} {
+		maps.Copy(seen, settled)
 		for _, alloc := range settled {
 			if int64(alloc.Index()) < t.desired {
 				n++
@@ -242,7 +244,7 @@ func (t *targetState) existing() int64 {
 		}
 	}
 	for id, alloc := range instances {
-		if work.Done[id] != nil || work.Interrupted[id] != nil || work.Double[id] != nil {
+		if seen[id] != nil {
 			continue
 		}
 		if !alloc.TerminalStatus() || t.keepsPlace(alloc, instances[alloc.NextAllocation]) {

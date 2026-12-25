@@ -31,6 +31,10 @@ const (
 	// done again (Norca).
 	UpdateTypeInterrupted = "interrupted"
 
+	// UpdateTypeFailed is for the work of a batch job that failed, has no attempt left, and is
+	// not done again for the same reason
+	UpdateTypeFailed = "stay failed"
+
 	// UpdateTypeDone is for the work of a batch job that is done and stays so, and
 	// UpdateTypeRerun for what is started once more (Norca).
 	UpdateTypeDone  = "stay done"
@@ -133,6 +137,9 @@ func annotateTaskGroup(diff *structs.TaskGroupDiff, annotations *structs.PlanAnn
 			}
 			if tg.Interrupted != 0 {
 				diff.Updates[UpdateTypeInterrupted] = tg.Interrupted
+			}
+			if tg.Failed != 0 {
+				diff.Updates[UpdateTypeFailed] = tg.Failed
 			}
 			if tg.Done != 0 {
 				diff.Updates[UpdateTypeDone] = tg.Done

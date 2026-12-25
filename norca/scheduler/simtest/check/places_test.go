@@ -11,6 +11,7 @@ import (
 
 	"github.com/shoenig/test/must"
 
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest/check"
@@ -127,6 +128,12 @@ func TestPlaces_WorkOfAnOlderVersion(t *testing.T) {
 		}
 		return map[string]*structs.TaskState{"main": s}
 	}
+	fails := func(a *structs.Allocation, j *structs.Job, attempts int) {
+		a.ClientStatus, a.DesiredStatus, a.TaskStates = "failed", "run", ran(1, false)
+		a.TaskStates["main"].Failed = true
+		p := j.TaskGroups[0].ReschedulePolicy
+		p.Unlimited, p.Attempts, p.Interval = false, attempts, time.Hour
+	}
 	for name, c := range map[string]struct {
 		change  func(a *structs.Allocation, j *structs.Job)
 		newWork []uint64
@@ -139,6 +146,16 @@ func TestPlaces_WorkOfAnOlderVersion(t *testing.T) {
 		"interrupted, then asked for": {change: func(a *structs.Allocation, _ *structs.Job) {
 			again := true
 			a.TaskStates, a.DesiredTransition.ForceReschedule = ran(143, true), &again
+		}},
+		"failed for good": {change: func(a *structs.Allocation, j *structs.Job) { fails(a, j, 0) }, faults: 1},
+		"failed for good, asked for": {change: func(a *structs.Allocation, j *structs.Job) {
+			fails(a, j, 0)
+			a.DesiredTransition.ForceReschedule = pointer.Of(true)
+		}},
+		"failed, another attempt": {change: func(a *structs.Allocation, j *structs.Job) { fails(a, j, 1) }},
+		"failed, may run again": {change: func(a *structs.Allocation, j *structs.Job) {
+			fails(a, j, 0)
+			j.TaskGroups[0].ReschedulePolicy.Interrupted = "rerun"
 		}},
 		"never started": {change: func(a *structs.Allocation, _ *structs.Job) {
 			a.TaskStates = ran(143, true)

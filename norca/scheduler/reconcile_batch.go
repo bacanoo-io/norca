@@ -20,7 +20,8 @@ import (
 
 // batchStates are the allocations of a group of a batch job by what became of them.
 type batchStates struct {
-	// settled are the names whose work is done, or was interrupted and is not done again.
+	// settled are the names whose work is done, or was interrupted or failed and is not done
+	// again.
 	settled map[string]struct{}
 	// here run, wait to start, or have failed and are not rescheduled now. The clients of
 	// some of them are away.
@@ -315,12 +316,13 @@ func (a *allocReconciler) isAway(alloc *structs.Allocation) bool {
 }
 
 // settleBatch takes the names out of a group of a batch job whose work is done, or was
-// interrupted and is not done again (structs.SettleBatch). It returns these names, for which
+// interrupted or failed and is not done again (structs.SettleBatch). It returns these names, for which
 // nothing below places anything, and the allocations of the other names. What else has a
 // name whose work is done is stopped: it would do the work once more.
 func (a *allocReconciler) settleBatch(all allocSet, desiredChanges *structs.DesiredUpdates) (settled map[string]struct{}, rest allocSet) {
 	work := structs.SettleBatch(a.job, all)
 	double, interrupted := allocSet(work.Double), allocSet(work.Interrupted)
+	held := allocSet(work.Held())
 	live := filterByServerTerminal(double).difference(filterByRanSuccessfully(double))
 	live, _ = a.filterOldTerminalAllocs(live)
 	before := len(a.result.stop)
@@ -332,10 +334,11 @@ func (a *allocReconciler) settleBatch(all allocSet, desiredChanges *structs.Desi
 	a.markStop(unmarked, "", allocInterrupted)
 	desiredChanges.Stop += uint64(len(unmarked))
 	desiredChanges.Interrupted += uint64(len(interrupted))
+	desiredChanges.Failed += uint64(len(work.Failed))
 	desiredChanges.Done += uint64(len(work.Done))
 
-	desiredChanges.Ignore += uint64(len(double) - len(live) + len(work.Done) + len(interrupted) - len(unmarked))
-	return allocSet(work.Done).union(interrupted).nameSet(), all.difference(work.Done, double, interrupted)
+	desiredChanges.Ignore += uint64(len(double) - len(live) + len(work.Done) + len(held) - len(unmarked))
+	return allocSet(work.Done).union(held).nameSet(), all.difference(work.Done, double, held)
 }
 
 // sayReconnected gives the stops of the names whose work an allocation did while its client

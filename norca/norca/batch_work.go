@@ -156,13 +156,14 @@ func named(allocs []*structs.Allocation, names map[string]struct{}) []*structs.A
 	return out
 }
 
-// addWork adds the done and the interrupted work of some names to that of the job, or takes
+// addWork adds the done and the held work of some names to that of the job, or takes
 // it away.
 func addWork(work, some map[string]structs.TaskGroupWork, sign int) {
 	for group, w := range some {
 		sum := work[group]
 		sum.Done += sign * w.Done
 		sum.Interrupted += sign * w.Interrupted
+		sum.Failed += sign * w.Failed
 		work[group] = sum
 	}
 }

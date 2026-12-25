@@ -211,9 +211,10 @@ module(
       const settle = (done) =>
         summary.taskGroupSummaries.forEach((group) =>
           group.setProperties({
-            desiredWork: 3,
+            desiredWork: 4,
             doneWork: done,
             interruptedWork: 1,
+            failedWork: 1,
           })
         );
       const notify = sinon.spy(

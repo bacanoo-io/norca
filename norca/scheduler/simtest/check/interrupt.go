@@ -44,6 +44,57 @@ func (c *Cluster) sameWork(a *structs.Allocation, job *structs.Job) bool {
 // replaced for a new version, on whose node the group may not run any more, is not
 // interrupted either.
 func (c *Cluster) Interrupted(job *structs.Job, tg *structs.TaskGroup, known map[string]*structs.Allocation) map[string]*structs.Allocation {
+	last := c.lastOfWork(job, tg, known)
+	for name, a := range last {
+		stopped := a.DesiredStatus != "run" || a.ClientStatus == "complete"
+		if was := known[a.ID]; was != nil && was.DesiredStatus == "run" && c.updated(was, job) {
+			stopped = false
+		}
+		if !stopped || failed(a) || !started(a) {
+			delete(last, name)
+		}
+	}
+	return last
+}
+
+// FailedForGood returns the names of the group whose work failed as often as the job as it is
+// allows, when the group says that interrupted work is not done again. known is as for
+// Interrupted.
+func (c *Cluster) FailedForGood(job *structs.Job, tg *structs.TaskGroup, known map[string]*structs.Allocation) map[string]*structs.Allocation {
+	last := c.lastOfWork(job, tg, known)
+	for name, a := range last {
+		attempts := 0
+		if a.RescheduleTracker != nil {
+			for _, event := range a.RescheduleTracker.Events {
+				if endedAt(a).UnixNano()-event.RescheduleTime < tg.ReschedulePolicy.Interval.Nanoseconds() {
+					attempts++
+				}
+			}
+		}
+		if !failed(a) || tg.ReschedulePolicy.Unlimited || attempts < tg.ReschedulePolicy.Attempts {
+			delete(last, name)
+		}
+	}
+	return last
+}
+
+// failed returns whether the allocation failed by itself.
+func failed(a *structs.Allocation) bool {
+	if a.ClientStatus != "failed" {
+		return false
+	}
+	for _, s := range a.TaskStates {
+		if s.Failed {
+			return true
+		}
+	}
+	return a.DesiredStatus == "run"
+}
+
+// lastOfWork returns for each name of a group that does not do interrupted work again the
+// allocation that had its place last, when it has the work of the job, this is not done, none
+// runs, and nobody asked for it since.
+func (c *Cluster) lastOfWork(job *structs.Job, tg *structs.TaskGroup, known map[string]*structs.Allocation) map[string]*structs.Allocation {
 	if job.Type != "batch" || job.Stop || tg.ReschedulePolicy == nil || tg.ReschedulePolicy.Interrupted != "fail" {
 		return nil
 	}
@@ -58,12 +109,8 @@ func (c *Cluster) Interrupted(job *structs.Job, tg *structs.TaskGroup, known map
 		}
 	}
 	for name, a := range last {
-		stopped := a.DesiredStatus != "run" || a.ClientStatus == "complete"
 		asked := a.DesiredTransition.ForceReschedule != nil && *a.DesiredTransition.ForceReschedule
-		if was := known[a.ID]; was != nil && was.DesiredStatus == "run" && (was.ClientStatus == "failed" || c.updated(was, job)) {
-			stopped = false
-		}
-		if settled[name] || !stopped || asked || !started(a) {
+		if settled[name] || asked {
 			delete(last, name)
 		}
 	}
@@ -301,7 +348,7 @@ func batchPlaces(before, after *Cluster, job *structs.Job, now time.Time) []Viol
 	}
 	var out []Violation
 	for _, tg := range job.TaskGroups {
-		interrupted := after.Interrupted(job, tg, had)
+		interrupted, broken := after.Interrupted(job, tg, had), after.FailedForGood(job, tg, had)
 		running, done, held, ran := map[string]int{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 		for _, a := range before.LiveOf(job.Namespace, job.ID, tg.Name) {
 			ran[a.Name] = ran[a.Name] || a.ClientStatus != "unknown"
@@ -326,6 +373,8 @@ func batchPlaces(before, after *Cluster, job *structs.Job, now time.Time) []Viol
 				why = "its work is done"
 			case interrupted[a.Name] != nil:
 				why = "its work was interrupted and is not done again"
+			case broken[a.Name] != nil:
+				why = "its work failed for good and is not done again"
 			case running[a.Name] > 1:
 				why = "another one runs"
 			case held[a.Name] && !ran[a.Name]:

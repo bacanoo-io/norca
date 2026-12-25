@@ -237,6 +237,10 @@ func TestJobStatusCommand_formatBatchWork(t *testing.T) {
 		formatBatchWork(map[string]api.TaskGroupWork{"b": {Desired: 1}, "a": {Desired: 3, Done: 2}}))
 	must.Eq(t, "Task Group  Done    Interrupted, not run again\na           2 of 3  1\nb           0 of 1  0",
 		formatBatchWork(map[string]api.TaskGroupWork{"b": {Desired: 1}, "a": {Desired: 3, Done: 2, Interrupted: 1}}))
+	must.Eq(t, "Task Group  Done    Interrupted, not run again  Failed, not run again\na           1 of 3  1                           1",
+		formatBatchWork(map[string]api.TaskGroupWork{"a": {Desired: 3, Done: 1, Interrupted: 1, Failed: 1}}))
+	must.Eq(t, "Task Group  Done    Failed, not run again\na           2 of 3  1",
+		formatBatchWork(map[string]api.TaskGroupWork{"a": {Desired: 3, Done: 2, Failed: 1}}))
 }
 
 func TestJobStatusCommand_Fails(t *testing.T) {

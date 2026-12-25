@@ -982,9 +982,9 @@ func (j *Job) Evaluate(args *structs.JobEvaluateRequest, reply *structs.JobRegis
 			}
 		}
 
-		// (Norca) And the interrupted ones, whose work is done again only when one
-		// asks for it, also when rescheduling is not enabled
-		for _, id := range interruptedAllocs(job, allocs) {
+		// (Norca) And those that were interrupted or failed for good, whose work is
+		// done again only when one asks for it, also when rescheduling is not enabled
+		for _, id := range heldAllocs(job, allocs) {
 			forceRescheduleAllocs[id] = allowForceRescheduleTransition
 		}
 	}
@@ -1024,17 +1024,17 @@ func (j *Job) Evaluate(args *structs.JobEvaluateRequest, reply *structs.JobRegis
 	return nil
 }
 
-// interruptedAllocs returns the IDs of the allocations of a batch job whose work was
-// interrupted and is not done again (structs.SettleBatch).
-func interruptedAllocs(job *structs.Job, allocs []*structs.Allocation) []string {
-	var interrupted []string
+// heldAllocs returns the IDs of the allocations of a batch job whose work was interrupted or
+// failed, and is not done again (structs.SettleBatch).
+func heldAllocs(job *structs.Job, allocs []*structs.Allocation) []string {
+	var held []string
 	if job.Stopped() {
 		return nil
 	}
 	for _, work := range structs.SettleGroups(job, allocs) {
-		interrupted = slices.AppendSeq(interrupted, maps.Keys(work.Interrupted))
+		held = slices.AppendSeq(held, maps.Keys(work.Held()))
 	}
-	return interrupted
+	return held
 }
 
 // Deregister is used to remove a job the cluster.

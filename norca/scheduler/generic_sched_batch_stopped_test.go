@@ -643,6 +643,68 @@ func TestBatchSched_InterruptedPolicyFailedThenStopped(t *testing.T) {
 	}
 }
 
+// web[1] failed as often as the reschedule block allows. With interrupted = "fail" no new
+// version does it again, until its tasks change, it has another attempt, or one asks for it.
+func TestBatchSched_FailedForGood(t *testing.T) {
+	ci.Parallel(t)
+	failedOnce := func(t *testing.T, interrupted string) *batchStop {
+		b := newBatchStop(t, func(tg *structs.TaskGroup) {
+			tg.ReschedulePolicy = &structs.ReschedulePolicy{Interrupted: interrupted}
+		})
+		b.addNode()
+		b.addNode()
+		web1 := b.at(1)
+		b.report(web1, structs.AllocClientStatusFailed, taskStates(web1, taskFailed()))
+		b.eval()
+		b.runs(0)
+		return b
+	}
+	count := func(j *structs.Job) { j.TaskGroups[0].Count = 3 }
+	for name, tc := range map[string]struct {
+		interrupted string
+		changes     []func(*structs.Job)
+		runs        []int
+	}{
+		"count":        {"fail", []func(*structs.Job){count}, []int{0, 2}},
+		"count twice":  {"fail", []func(*structs.Job){count, func(j *structs.Job) { j.TaskGroups[0].Count = 4 }}, []int{0, 2, 3}},
+		"count, rerun": {"rerun", []func(*structs.Job){count}, []int{0, 1, 2}},
+		"priority":     {"fail", []func(*structs.Job){func(j *structs.Job) { j.Priority++ }}, []int{0}},
+		// web[0] is interrupted by the stop
+		"stopped, started":   {"fail", []func(*structs.Job){func(j *structs.Job) { j.Stop = true }, func(j *structs.Job) { j.Stop = false }}, nil},
+		"other tasks":        {"fail", []func(*structs.Job){func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Env = map[string]string{"a": "b"} }}, []int{0, 1}},
+		"another attempt":    {"fail", []func(*structs.Job){func(j *structs.Job) { p := j.TaskGroups[0].ReschedulePolicy; p.Attempts, p.Interval = 1, time.Hour }}, []int{0, 1}},
+		"rerun from now on":  {"fail", []func(*structs.Job){func(j *structs.Job) { j.TaskGroups[0].ReschedulePolicy.Interrupted = "rerun" }}, []int{0, 1}},
+		"fail only from now": {"rerun", []func(*structs.Job){func(j *structs.Job) { j.TaskGroups[0].ReschedulePolicy.Interrupted = "fail" }}, []int{0}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			b := failedOnce(t, tc.interrupted)
+			for _, change := range tc.changes {
+				b.newVersion(change)
+			}
+			b.runs(tc.runs...)
+		})
+	}
+
+	t.Run("an operator asks for it", func(t *testing.T) {
+		ci.Parallel(t)
+		b := failedOnce(t, structs.RescheduleInterruptedFail)
+		id := ""
+		allocs, err := b.h.State.AllocsByJob(nil, b.job.Namespace, b.job.ID, true)
+		must.NoError(t, err)
+		for _, a := range allocs {
+			if a.Index() == 1 {
+				id = a.ID
+			}
+		}
+		b.newVersion(count)
+		must.NoError(t, b.h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, b.h.NextIndex(),
+			map[string]*structs.DesiredTransition{id: {ForceReschedule: pointer.Of(true)}}, nil))
+		b.eval()
+		b.runs(0, 1, 2)
+	})
+}
+
 // A replacement of web[1] was stopped as not needed when the client of the first one was back.
 // Then the job gets interrupted = "fail", and the first one fails by itself. The replacement
 // had no place any more, so it does not tell that the work was interrupted.

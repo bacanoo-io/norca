@@ -580,23 +580,29 @@ func (c *JobStatusCommand) outputJobSummary(client *api.Client, job *api.Job) er
 }
 
 // formatBatchWork says for each group of a batch job how much of its work is done. The column
-// for interrupted work is there only when some is.
+// for interrupted work is there only when some is, and so is that for work that failed for good.
 func formatBatchWork(work map[string]api.TaskGroupWork) string {
 	if len(work) == 0 {
 		return ""
 	}
-	interrupted := false
+	interrupted, failed := false, false
 	for _, group := range work {
-		interrupted = interrupted || group.Interrupted > 0
+		interrupted, failed = interrupted || group.Interrupted > 0, failed || group.Failed > 0
 	}
 	rows := []string{"Task Group|Done"}
 	if interrupted {
 		rows[0] += "|Interrupted, not run again"
 	}
+	if failed {
+		rows[0] += "|Failed, not run again"
+	}
 	for _, name := range slices.Sorted(maps.Keys(work)) {
 		row := fmt.Sprintf("%s|%d of %d", name, work[name].Done, work[name].Desired)
 		if interrupted {
 			row += fmt.Sprintf("|%d", work[name].Interrupted)
+		}
+		if failed {
+			row += fmt.Sprintf("|%d", work[name].Failed)
 		}
 		rows = append(rows, row)
 	}

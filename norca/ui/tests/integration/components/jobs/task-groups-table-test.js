@@ -77,7 +77,7 @@ module('Integration | Component | jobs/task-groups-table', function (hooks) {
       props({
         taskGroups: [
           group('a', { desiredWork: 3, doneWork: 0, interruptedWork: 0 }),
-          group('b', { desiredWork: 3, doneWork: 1, interruptedWork: 2 }),
+          group('b', { desiredWork: 3, doneWork: 1, interruptedWork: 1, failedWork: 1 }),
           group('c', {}),
         ],
       })
@@ -92,7 +92,7 @@ module('Integration | Component | jobs/task-groups-table', function (hooks) {
           ?.textContent.trim()
           .replace(/\s+/g, ' ')
       ),
-      ['0 of 3 done', '1 of 3 done, 2 interrupted, not run again', undefined]
+      ['0 of 3 done', '1 of 3 done, 1 interrupted, not run again, 1 failed, not run again', undefined]
     );
   });
 

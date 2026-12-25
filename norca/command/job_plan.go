@@ -539,7 +539,7 @@ func formatTaskGroupDiff(tg *api.TaskGroupDiff, tgPrefix int, verbose bool) stri
 				color = "[blue]"
 			case scheduler.UpdateTypeInplaceUpdate:
 				color = "[cyan]"
-			case scheduler.UpdateTypeDestructiveUpdate, scheduler.UpdateTypeInterrupted, scheduler.UpdateTypeRerun:
+			case scheduler.UpdateTypeDestructiveUpdate, scheduler.UpdateTypeInterrupted, scheduler.UpdateTypeFailed, scheduler.UpdateTypeRerun:
 				color = "[yellow]"
 			case scheduler.UpdateTypeCanary:
 				color = "[light_yellow]"

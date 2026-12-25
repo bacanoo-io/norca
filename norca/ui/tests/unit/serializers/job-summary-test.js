@@ -103,7 +103,7 @@ module('Unit | Serializer | JobSummary', function (hooks) {
     const { data } = this.subject().normalize(JobSummaryModel, {
       JobID: 'work',
       Summary: { a: { Complete: 5 }, b: { Running: 1 } },
-      Work: { a: { Desired: 3, Done: 2, Interrupted: 1 } },
+      Work: { a: { Desired: 3, Done: 2, Interrupted: 1, Failed: 1 } },
     });
     assert.deepEqual(data.attributes.taskGroupSummaries, [
       {
@@ -112,6 +112,7 @@ module('Unit | Serializer | JobSummary', function (hooks) {
         desiredWork: 3,
         doneWork: 2,
         interruptedWork: 1,
+        failedWork: 1,
       },
       { name: 'b', runningAllocs: 1 },
     ]);

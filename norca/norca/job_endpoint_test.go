@@ -3353,12 +3353,13 @@ func TestJobEndpoint_ForceRescheduleEvaluate_Interrupted(t *testing.T) {
 	lost := alloc(0, structs.AllocDesiredStatusStop, structs.AllocClientStatusLost)
 	runs := alloc(1, structs.AllocDesiredStatusRun, structs.AllocClientStatusRunning)
 	before := alloc(1, structs.AllocDesiredStatusStop, structs.AllocClientStatusLost)
-	must.NoError(t, s.State().UpsertAllocs(structs.MsgTypeTestSetup, 1001, []*structs.Allocation{lost, runs, before}))
+	failed := alloc(2, structs.AllocDesiredStatusRun, structs.AllocClientStatusFailed)
+	must.NoError(t, s.State().UpsertAllocs(structs.MsgTypeTestSetup, 1001, []*structs.Allocation{lost, runs, before, failed}))
 
 	must.NoError(t, s.RPC("Job.Evaluate", &structs.JobEvaluateRequest{JobID: job.ID,
 		EvalOptions:  structs.EvalOptions{ForceReschedule: true},
 		WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, new(structs.JobRegisterResponse)))
-	for a, want := range map[*structs.Allocation]bool{lost: true, runs: false, before: false} {
+	for a, want := range map[*structs.Allocation]bool{lost: true, runs: false, before: false, failed: true} {
 		stored, err := s.State().AllocByID(nil, a.ID)
 		must.NoError(t, err)
 		must.Eq(t, want, stored.DesiredTransition.ShouldForceReschedule())
