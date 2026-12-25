@@ -39,8 +39,12 @@ func BatchRulesConfig() Config {
 			tg.Protected = rules%3 == 0
 			tg.Hold = j.Type == "batch" && rules/3%5 < 2
 			tg.Tasks[0].ExitDone = j.Type == "batch" && rules/15%2 == 0
-			if len(tg.Tasks) > 1 && rules/30%2 == 0 {
-				tg.Tasks[1].Hook, tg.Tasks[1].Sidecar = "poststop", false
+			// A task that runs after the main one can fail when the work is done or was stopped.
+			// With a sidecar the client notes its signal for the main task that has ended, too
+			if rules/30%3 == 0 {
+				side := TaskSpec{Name: "side", Hook: "prestart", Sidecar: true, CPU: 100, MemoryMB: 64}
+				after := TaskSpec{Name: "after", Hook: "poststop", CPU: 100, MemoryMB: 64}
+				tg.Tasks = append(tg.Tasks[:1:1], side, after)
 			}
 		}
 	}

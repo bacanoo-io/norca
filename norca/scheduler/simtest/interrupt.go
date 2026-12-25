@@ -6,6 +6,7 @@ package simtest
 import (
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
@@ -19,7 +20,8 @@ const (
 	// comes back with NodeReturn, and its client reports with Clients.
 	NodeDisconnect Kind = "node-disconnect"
 
-	// AllocFail lets a Share of the allocations that run fail.
+	// AllocFail lets a Share of the allocations that run fail. For the share Fails of them it is
+	// not the main task that fails, if they have another one that can.
 	AllocFail Kind = "alloc-fail"
 	// AllocFinish lets a Share of the allocations of batch jobs that run
 	// end successfully.
@@ -134,11 +136,10 @@ func ends(status string) Handler {
 			up := a.Copy()
 			up.ModifyTime = time.Now().UnixNano()
 			up.ClientStatus = status
-			exit := 0
+			up.TaskStates = deadTasks(a, mainEnds, 0)
 			if status == structs.AllocClientStatusFailed {
-				exit = 1
+				up.TaskStates = failedTasks(a, e.Fails)
 			}
-			up.TaskStates = deadTasks(a, exit, false)
 			updates = append(updates, up)
 			evals = append(evals, s.clientEvals(c, a, up)...)
 
@@ -209,36 +210,115 @@ func allocPreempt(s *Sim, e Event) error {
 	return nil
 }
 
-// deadTasks returns the states of the tasks of an allocation that ended with the exit
-// code, by themselves or killed by the client: one that failed is not killed.
-func deadTasks(a *structs.Allocation, exit int, killed bool) map[string]*structs.TaskState {
+// taskEnd is how the work of an allocation ends in the simulation.
+type taskEnd int
+
+const (
+	mainEnds     taskEnd = iota // by itself, with the exit code
+	sidecarFails                // and the client kills the main task for it
+	stopped                     // the servers asked for it. The main task answers with the exit code
+)
+
+// deadTasks returns the states of the tasks of an allocation that ended. Their events have the
+// order of a real client: TestDeadTasks compares them with those that it reported. A client kills
+// all tasks when one failed, or when only sidecars are left, and notes the signal also for those
+// that have ended.
+func deadTasks(a *structs.Allocation, end taskEnd, exit int) map[string]*structs.TaskState {
 	states := map[string]*structs.TaskState{}
-	for name := range a.AllocatedResources.Tasks {
-		s := &structs.TaskState{State: structs.TaskStateDead, Failed: exit != 0 && !killed, FinishedAt: time.Now()}
-		if a.ClientStatus != structs.AllocClientStatusPending {
-			s.StartedAt = time.Now()
-			s.Events = append(s.Events, structs.NewTaskEvent(structs.TaskStarted))
+	tasks, now := a.Job.LookupTaskGroup(a.TaskGroup).Tasks, time.Now()
+	sidecars := slices.ContainsFunc(tasks, func(t *structs.Task) bool { return t.IsPrestart() && t.Lifecycle.Sidecar })
+	started, fails := a.ClientStatus != structs.AllocClientStatusPending, end == mainEnds && exit != 0
+	for _, task := range tasks {
+		s := &structs.TaskState{State: structs.TaskStateDead, FinishedAt: now}
+		note := func(kinds ...string) {
+			for _, kind := range kinds {
+				s.Events = append(s.Events, structs.NewTaskEvent(kind))
+			}
 		}
-		s.Events = append(s.Events, structs.NewTaskEvent(structs.TaskTerminated).SetExitCode(exit))
-		if killed {
-			s.Events = append(s.Events, structs.NewTaskEvent(structs.TaskKilled))
+		ends := func(exit int) {
+			s.Events = append(s.Events, structs.NewTaskEvent(structs.TaskTerminated).SetExitCode(exit))
 		}
-		states[name] = s
+		failed := func(exit int) {
+			ends(exit)
+			note(structs.TaskNotRestarting)
+			s.Failed = true
+		}
+		states[task.Name] = s
+		if started || task.IsPoststop() {
+			s.StartedAt = now
+			note(structs.TaskStarted)
+		}
+		sidecar := task.IsPrestart() && task.Lifecycle.Sidecar
+		switch {
+		case task.IsPoststop():
+			ends(0)
+		case !started:
+			note(structs.TaskKilling)
+		case sidecar && end == sidecarFails:
+			failed(1)
+			note(structs.TaskKilling)
+		case sidecar:
+			reason := structs.TaskMainDead
+			if fails {
+				reason = structs.TaskSiblingFailed
+			}
+			note(reason, structs.TaskKilling)
+			ends(0)
+			note(structs.TaskKilled)
+		case task.IsMain() && end == mainEnds:
+			if fails {
+				failed(exit)
+			} else {
+				ends(0)
+			}
+			if sidecars {
+				note(structs.TaskKilling)
+			}
+		case task.IsMain():
+			if end == sidecarFails {
+				note(structs.TaskSiblingFailed)
+			}
+			note(structs.TaskKilling)
+			ends(exit)
+			note(structs.TaskKilled)
+		default:
+			// It ran before the main task, or beside it for a moment
+			ends(0)
+			if sidecars || end != mainEnds {
+				note(structs.TaskKilling)
+			}
+		}
 	}
 	return states
 }
 
-// poststopFails lets the tasks fail that run after the others, and returns whether there is one.
-// Nobody kills them.
+// poststopFails lets the task fail that runs after the others, and returns whether there is one.
 func poststopFails(a *structs.Allocation, states map[string]*structs.TaskState) bool {
 	found := false
 	for _, task := range a.Job.LookupTaskGroup(a.TaskGroup).Tasks {
 		if state := states[task.Name]; task.IsPoststop() && state != nil {
 			found, state.Failed = true, true
-			state.Events = []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskStarted), structs.NewTaskEvent(structs.TaskTerminated).SetExitCode(1)}
+			state.Events = []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskStarted),
+				structs.NewTaskEvent(structs.TaskTerminated).SetExitCode(1), structs.NewTaskEvent(structs.TaskNotRestarting)}
 		}
 	}
 	return found
+}
+
+// failedTasks returns the states of the tasks of an allocation that failed: its main task did, or
+// another one, for the share other of the allocations that have one.
+func failedTasks(a *structs.Allocation, other int) map[string]*structs.TaskState {
+	h := fnv.New32a()
+	fmt.Fprint(h, a.ID, "fails")
+	if int(h.Sum32()%100) < other {
+		if states := deadTasks(a, mainEnds, 0); h.Sum32()/100%2 == 0 && poststopFails(a, states) {
+			return states
+		}
+		if slices.ContainsFunc(a.Job.LookupTaskGroup(a.TaskGroup).Tasks, func(t *structs.Task) bool { return t.IsPrestart() && t.Lifecycle.Sidecar }) {
+			return deadTasks(a, sidecarFails, 143)
+		}
+	}
+	return deadTasks(a, mainEnds, 1)
 }
 
 // running returns whether the deployment with the ID is active.

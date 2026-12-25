@@ -298,9 +298,9 @@ func clients(s *Sim, e Event) error {
 			}
 			up.ClientStatus = structs.AllocClientStatusComplete
 			// Some tasks end with exit code 0 when they are killed
-			up.TaskStates = deadTasks(a, 143*int(h.Sum32()%2), true)
+			up.TaskStates = deadTasks(a, stopped, 143*int(h.Sum32()%2))
 			if ended {
-				up.TaskStates = deadTasks(a, 0, false)
+				up.TaskStates = deadTasks(a, mainEnds, 0)
 			}
 			if a.ClientStatus != structs.AllocClientStatusPending && int(h.Sum32()/100%100) < e.Fails && poststopFails(a, up.TaskStates) {
 				up.ClientStatus = structs.AllocClientStatusFailed

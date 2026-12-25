@@ -94,13 +94,25 @@ func failed(a *structs.Allocation) bool {
 }
 
 // killed returns whether the client killed the main task of the allocation, of which the groups
-// here have one, and it did not fail.
+// here have one, because the servers stopped the allocation: it notes before the signal when
+// another task is the reason.
 func killed(a *structs.Allocation) bool {
-	return slices.ContainsFunc(groupOf(a.Job, a.TaskGroup).Tasks, func(t *structs.Task) bool {
-		s := a.TaskStates[t.Name]
-		return t.Lifecycle == nil && s != nil && !s.Failed &&
-			slices.ContainsFunc(s.Events, func(e *structs.TaskEvent) bool { return e.Type == structs.TaskKilled })
+	return slices.ContainsFunc(mains(a), func(s *structs.TaskState) bool {
+		first := slices.IndexFunc(s.Events, func(e *structs.TaskEvent) bool {
+			return e.Type == structs.TaskSiblingFailed || e.Type == structs.TaskKilled
+		})
+		return !s.Failed && first >= 0 && s.Events[first].Type == structs.TaskKilled
 	})
+}
+
+// mains returns the states of the main tasks of the allocation.
+func mains(a *structs.Allocation) (states []*structs.TaskState) {
+	for _, t := range groupOf(a.Job, a.TaskGroup).Tasks {
+		if s := a.TaskStates[t.Name]; t.Lifecycle == nil && s != nil {
+			states = append(states, s)
+		}
+	}
+	return states
 }
 
 // lastOfWork returns for each name of a group that does not do interrupted work again the
@@ -230,26 +242,46 @@ func endedAt(a *structs.Allocation) time.Time {
 	return at
 }
 
-// succeeded returns whether the allocation of a batch job ran to its end: all its tasks
-// ended with exit code 0, and its client did not kill them, or kill_exit_done says that the
-// main tasks had done their work then.
+// failedAt returns when the first task of the allocation failed, which its client reports at once:
+// other tasks can end later.
+func failedAt(a *structs.Allocation) time.Time {
+	var at time.Time
+	for _, s := range a.TaskStates {
+		if s.Failed && (at.IsZero() || s.FinishedAt.Before(at)) {
+			at = s.FinishedAt
+		}
+	}
+	if at.IsZero() {
+		return endedAt(a)
+	}
+	return at
+}
+
+// succeeded returns whether the allocation of a batch job ran to its end: no task failed, and
+// the main tasks ended with exit code 0 before their client killed them, or kill_exit_done says
+// that they had done their work then. A signal for a task that has ended changes nothing.
 func succeeded(a *structs.Allocation) bool {
-	if a.Job.Type != "batch" || a.ClientStatus != "complete" || len(a.TaskStates) == 0 {
+	main := mains(a)
+	if a.Job.Type != "batch" || a.ClientStatus != "complete" || len(main) == 0 {
 		return false
+	}
+	for _, s := range a.TaskStates {
+		if s.Failed {
+			return false
+		}
 	}
 	// The groups here have one main task
 	killedToo := slices.ContainsFunc(groupOf(a.Job, a.TaskGroup).Tasks, func(t *structs.Task) bool {
 		return t.Lifecycle == nil && t.KillExitDone
 	})
-	for _, s := range a.TaskStates {
-		events := s.Events
-		if n := len(events); killedToo && n > 0 && events[n-1].Type == structs.TaskKilled {
-			events = events[:n-1]
+	for _, s := range main {
+		var last *structs.TaskEvent
+		for _, e := range s.Events {
+			if e.Type != structs.TaskKilling && (e.Type != structs.TaskKilled || !killedToo) {
+				last = e
+			}
 		}
-		if s.Failed || len(events) == 0 {
-			return false
-		}
-		if last := events[len(events)-1]; last.Type != structs.TaskTerminated || last.ExitCode != 0 {
+		if last == nil || last.Type != structs.TaskTerminated || last.ExitCode != 0 {
 			return false
 		}
 	}
@@ -451,7 +483,7 @@ func Repeated(c *Cluster) int {
 		if Live(a) {
 			r.end = time.Unix(1<<40, 0)
 		}
-		for _, s := range a.TaskStates {
+		for _, s := range mains(a) {
 			ok = ok && (Live(a) || slices.ContainsFunc(s.Events, func(e *structs.TaskEvent) bool { return e.Type == structs.TaskTerminated && e.ExitCode == 0 }))
 			r.byItself = r.byItself && !slices.ContainsFunc(s.Events, func(e *structs.TaskEvent) bool { return e.Type == structs.TaskKilled })
 		}
@@ -520,7 +552,7 @@ func Replacements(c *Cluster) []Violation {
 			continue
 		}
 		// It was replaced before it failed: it was stopped, or its client was away
-		if created.Before(endedAt(old)) {
+		if created.Before(failedAt(old)) {
 			continue
 		}
 		policy := groupOf(old.Job, old.TaskGroup).ReschedulePolicy
@@ -528,8 +560,8 @@ func Replacements(c *Cluster) []Violation {
 			add("reschedule", "its predecessor failed, and rescheduling is disabled")
 			continue
 		}
-		if due := endedAt(old).Add(policy.Delay - batched); created.Before(due) {
-			add("reschedule", "it is rescheduled %s after the failure, the delay is %s", created.Sub(endedAt(old)), policy.Delay)
+		if due := failedAt(old).Add(policy.Delay - batched); created.Before(due) {
+			add("reschedule", "it is rescheduled %s after the failure, the delay is %s", created.Sub(failedAt(old)), policy.Delay)
 		}
 	}
 	return out

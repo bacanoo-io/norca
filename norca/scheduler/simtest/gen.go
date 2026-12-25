@@ -497,7 +497,7 @@ func Generate(seed uint64, cfg Config) Scenario {
 		if e.Kind == Clients && len(s.Events)%3 == 0 {
 			e.Ends = 40
 		}
-		if e.Kind == Clients && len(s.Events)%2 == 0 {
+		if (e.Kind == Clients || e.Kind == AllocFail) && len(s.Events)%2 == 0 {
 			e.Fails = 60
 		}
 		s.Events = append(s.Events, e)
