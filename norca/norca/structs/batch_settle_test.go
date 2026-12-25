@@ -145,6 +145,9 @@ func TestSettleBatch_Interrupted(t *testing.T) {
 		})}, failed: []string{"a"}},
 		"interrupted, the next failed too often": {allocs: []*Allocation{killed("a", 1, stop), change(change(killed("b", 2, run), failed), tooOften)},
 			failed: []string{"b"}, double: []string{"a"}},
+		"failed, nobody knows how, stopped": {allocs: []*Allocation{change(killed("a", 1, stop), func(a *Allocation) {
+			a.ClientStatus, a.TaskStates = AllocClientStatusFailed, map[string]*TaskState{"web": {FinishedAt: time.Now()}}
+		})}, interrupted: []string{"a"}},
 		"older version":       {allocs: []*Allocation{change(killed("a", 1, stop), older)}},
 		"another one runs":    {allocs: []*Allocation{killed("a", 1, stop), settleAlloc("b", 0, 2, run, running, false)}},
 		"an older one runs":   {allocs: []*Allocation{settleAlloc("a", 0, 1, run, running, false), killed("b", 2, stop)}},
@@ -279,16 +282,18 @@ func TestAllocation_MayHaveStarted(t *testing.T) {
 		noJob  bool
 		want   bool
 	}{
-		"never":            {client: complete, states: map[string]*TaskState{"web": never, "pre": never, "post": never}},
-		"no state":         {client: complete},
-		"ran":              {client: complete, states: map[string]*TaskState{"web": ran, "pre": ran, "post": ran}, want: true},
-		"only poststop":    {client: complete, states: map[string]*TaskState{"web": never, "pre": never, "post": ran}},
-		"only prestart":    {client: complete, states: map[string]*TaskState{"web": never, "pre": ran, "post": never}, want: true},
-		"poststop, no job": {client: complete, states: map[string]*TaskState{"web": never, "post": ran}, noJob: true, want: true},
-		"failed, never":    {client: failed, states: map[string]*TaskState{"web": never, "pre": never, "post": never}},
-		"failed, poststop": {client: failed, states: map[string]*TaskState{"web": never, "pre": never, "post": ran}},
-		"still running":    {client: AllocClientStatusRunning, states: map[string]*TaskState{"web": never}, want: true},
-		"lost":             {client: AllocClientStatusLost, want: true},
+		"never":                {client: complete, states: map[string]*TaskState{"web": never, "pre": never, "post": never}},
+		"no state":             {client: complete},
+		"ran":                  {client: complete, states: map[string]*TaskState{"web": ran, "pre": ran, "post": ran}, want: true},
+		"only poststop":        {client: complete, states: map[string]*TaskState{"web": never, "pre": never, "post": ran}},
+		"only prestart":        {client: complete, states: map[string]*TaskState{"web": never, "pre": ran, "post": never}, want: true},
+		"poststop, no job":     {client: complete, states: map[string]*TaskState{"web": never, "post": ran}, noJob: true, want: true},
+		"failed, never":        {client: failed, states: map[string]*TaskState{"web": never, "pre": never, "post": never}},
+		"failed, poststop":     {client: failed, states: map[string]*TaskState{"web": never, "pre": never, "post": ran}},
+		"failed, nobody knows": {client: failed, states: map[string]*TaskState{"web": {FinishedAt: time.Now()}, "pre": {FinishedAt: time.Now()}, "post": {FinishedAt: time.Now()}}, want: true},
+		"failed, no state":     {client: failed, want: true},
+		"still running":        {client: AllocClientStatusRunning, states: map[string]*TaskState{"web": never}, want: true},
+		"lost":                 {client: AllocClientStatusLost, want: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := settleAlloc("a", 0, 1, AllocDesiredStatusStop, tc.client, true)

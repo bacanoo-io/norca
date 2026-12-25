@@ -376,6 +376,17 @@ func TestPlanAllocMove_Refusals(t *testing.T) {
 			reason: "job default/web is a batch job: the replacement starts over",
 			forced: true,
 		},
+		{
+			name: "batch job, interrupted work is not done again",
+			job: func(j *structs.Job) {
+				j.Type = structs.JobTypeBatch
+				j.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Interrupted: structs.RescheduleInterruptedFail}
+			},
+			kind: KindBatchRestart,
+			reason: "job default/web is a batch job that does not do interrupted work again: " +
+				"the move ends the work, and nothing takes its place",
+			forced: true,
+		},
 	}
 
 	for _, tc := range cases {

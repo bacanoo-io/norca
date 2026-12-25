@@ -94,8 +94,9 @@ Move Specific Options:
   -force
     Accept what the move loses or changes: data of the allocation that stays on
     its node, a batch job that starts over, and a replacement that runs another
-    version of the job. The move is refused without it, with the reasons. It
-    accepts no other refusal.
+    version of the job. With interrupted = "fail" in the reschedule block, a
+    batch job does not start over: the move ends the work. The move is refused
+    without -force, with the reasons. It accepts no other refusal.
 
   -detach
     Return once the move is written, instead of following it. The ID of its

@@ -382,8 +382,11 @@ func (m *allocMove) forceable() []Refusal {
 			"the data of the allocation stays on node %s: the group has %s", m.node.Name, strings.Join(pins, " and "))})
 	}
 	if running.Type == structs.JobTypeBatch {
-		out = append(out, Refusal{KindBatchRestart, fmt.Sprintf(
-			"job %s is a batch job: the replacement starts over", m.jobName())})
+		what := ": the replacement starts over"
+		if m.alloc.HasWorkOf(m.job) && m.job.LookupTaskGroup(m.alloc.TaskGroup).ReschedulePolicy.HoldsInterrupted() {
+			what = " that does not do interrupted work again: the move ends the work, and nothing takes its place"
+		}
+		out = append(out, Refusal{KindBatchRestart, fmt.Sprintf("job %s is a batch job%s", m.jobName(), what)})
 	}
 	return out
 }
