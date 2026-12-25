@@ -177,3 +177,95 @@ func TestTurn_ReplacementIsNoTry(t *testing.T) {
 		must.LessEq(t, int64(2), c.scale("workers-a"))
 	}
 }
+
+// The operator of a is gone while its node is to join, so its status says so for good. Its turn
+// ends after join.deadline and a few minutes, the same for each new leader, and the work goes to
+// b, which can try a node. It does not come back while b has not tried.
+func TestTurn_EndsWithoutAnAnswer(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		deadline string
+		most     time.Duration
+	}{{"", 20 * time.Minute}, {"40m", 45 * time.Minute}} {
+		c := refusedCluster(t, "workers-a", "workers-b")
+		if tc.deadline != "" {
+			c.setSpec("workers-a", "join", map[string]any{"deadline": tc.deadline})
+		}
+		c.setWork(bigWork(3, "dc-a"))
+		c.setJoin("workers-a", reasonWaitingForJoin, 0)
+		c.setJoin("workers-b", reasonRetryDue, 2*time.Hour)
+		began := c.h.clock.Now()
+		for range 120 {
+			isOver := c.h.clock.Now().Sub(began) >= tc.most
+			c.h.newRunner()
+			c.looks(1)
+			c.setObserved("workers-a")
+			c.setObserved("workers-b")
+			must.Eq(t, isOver, c.scale("workers-b") == 4)
+			if isOver {
+				c.setJoin("workers-b", reasonWaitingForJoin, 0)
+			}
+		}
+		must.LessEq(t, int64(2), c.scale("workers-a"))
+	}
+}
+
+// Two groups say that they can try a node, and never do. Each has its turn once, and then the
+// third one gets it, whatever the names and the times are. When only the two are left, the
+// work goes from one to the other once in each turn. Only one is asked at a time.
+func TestTurn_TwoNeverAnswer(t *testing.T) {
+	ci.Parallel(t)
+	const turnLooks = 40 // 20 minutes
+	for _, sound := range []string{"workers-a", "workers-b", "workers-c"} {
+		c := refusedCluster(t, "workers-a", "workers-b", "workers-c")
+		names := []string{"workers-a", "workers-b", "workers-c"}
+		c.setWork(bigWork(3, "dc-a"))
+		for i, name := range names {
+			ago := time.Duration(5-i) * time.Hour
+			if name == sound {
+				ago = time.Hour // the last one
+			}
+			c.setJoin(name, reasonRetryDue, ago)
+		}
+		look := func() (asked string) {
+			t.Helper()
+			c.h.newRunner()
+			c.looks(1)
+			for _, name := range names {
+				c.setObserved(name)
+				if c.scale(name) > 1 {
+					must.Eq(t, "", asked)
+					asked = name
+				}
+			}
+			return asked
+		}
+		looks := 0
+		for look() != sound {
+			looks++
+			must.LessEq(t, 2*turnLooks+2, looks)
+		}
+		must.Greater(t, turnLooks, looks)
+
+		// Its node does not join, and it can try none for a while.
+		c.setJoin(sound, "TooManyFailures", 0)
+		last, moves := look(), 0
+		for range 4 * turnLooks {
+			asked := look()
+			must.NotEq(t, "", asked)
+			if asked != last {
+				moves++
+			}
+			last = asked
+		}
+		must.Between(t, 2, moves, 4)
+
+		// Its time is over again: the turn that is on ends first.
+		c.setJoin(sound, reasonRetryDue, time.Hour)
+		looks = 0
+		for look() != sound {
+			looks++
+			must.LessEq(t, turnLooks+1, looks)
+		}
+	}
+}

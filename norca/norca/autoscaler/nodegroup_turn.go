@@ -17,6 +17,13 @@ import (
 // joined or failed, and then it goes to the one whose time comes next. The scale of a group
 // moves when its turn begins and ends, not at each look.
 //
+// A turn ends by itself after the time that a try can take at most (turnTime), whatever the
+// status says: the operator of the group can be gone. For a node that is to join it counts from
+// the request (status.join.since), else from the decision that asked for one (status.decision).
+// A group whose turn ran out comes after all others that can try a node. Of those the one that
+// was asked last for work comes last (status.raisedFor), so several groups that do not answer
+// do not pass the turn among themselves.
+//
 // The order comes from status.join and the conditions, which the operator writes, so a new
 // leader goes on with it. Only that the provider makes no machine for the group of the turn is
 // kept in memory, as for any group (nodegroup_refused.go): a new leader waits refusedAfter
@@ -27,8 +34,14 @@ const (
 	reasonWaitingForJoin = "WaitingForJoin"
 	reasonRetryDue       = "RetryDue"
 
-	// defaultRetryAfter is join.retry_after of a group that does not name it.
-	defaultRetryAfter = time.Hour
+	// defaultRetryAfter and defaultJoinDeadline are join.retry_after and join.deadline of a
+	// group that does not name them.
+	defaultRetryAfter   = time.Hour
+	defaultJoinDeadline = 15 * time.Minute
+
+	// turnGrace is what a try takes beside join.deadline, from the time of its machine: until
+	// the provider has made and lists it, and until the operator has seen that it failed.
+	turnGrace = 5 * time.Minute
 )
 
 // turnClass is the first thing that the order goes by.
@@ -37,20 +50,39 @@ type turnClass int
 const (
 	turnSound   turnClass = iota // its nodes join
 	turnTrial                    // stopped, and a node is to join
+	turnAsked                    // stopped, and it was asked for a node a moment ago
 	turnDue                      // stopped, and it tries a node as soon as it is asked for one
 	turnRefused                  // its provider makes no machine for now
 	turnWaiting                  // stopped, and it tries none now
 )
 
 // turn is the place of a group in the order. at decides between stopped groups of one
-// class: when the node was asked for that is to join, or when the next one is tried.
+// class: when the node was asked for that is to join, or when the next one is tried. Before
+// that, isOver says that a group was asked for a node and did not try it, and raised is the
+// index of the state when a group that could try one was raised for work the last time.
 type turn struct {
-	class turnClass
-	at    time.Time
+	class  turnClass
+	isOver bool
+	raised uint64
+	at     time.Time
+}
+
+// turnTime returns how long a turn lasts at most: a node joins or fails in join.deadline. One
+// that is slow to join (join.slow_after) has no longer.
+func turnTime(join map[string]any) time.Duration {
+	return durationOr(join["deadline"], defaultJoinDeadline) + turnGrace
+}
+
+// durationOr returns the duration of a field of the spec, or the default when it has none.
+func durationOr(v any, def time.Duration) time.Duration {
+	if d, err := parseNodeDuration(asString(v)); err == nil && d > 0 {
+		return d
+	}
+	return def
 }
 
 // readTurn sets the place of the group. isUnmade says that its provider makes no machine.
-func (g *demandGroup) readTurn(spec, status map[string]any, isUnmade bool) {
+func (g *demandGroup) readTurn(spec, status map[string]any, isUnmade bool, now time.Time) {
 	if !g.isStopped {
 		if g.refused != "" {
 			g.turn.class = turnRefused
@@ -60,25 +92,58 @@ func (g *demandGroup) readTurn(spec, status map[string]any, isUnmade bool) {
 	// The time of the last failure, or of the request for the node that is to join.
 	since, _ := time.Parse(time.RFC3339, asString(asMap(status["join"])["since"]))
 	_, reason, _ := groupCondition(status, condJoinFailing)
+	join := asMap(spec["join"])
 	// The replacement of a node that is down (RepairHeld) is no try: it is kept, or followed by
 	// the next one, for as long as the nodes are down. The reason is another one then.
-	if reason == reasonWaitingForJoin {
+	if reason == reasonWaitingForJoin && now.Before(since.Add(turnTime(join))) {
 		g.turn = turn{class: turnTrial, at: since}
 		return
 	}
-	retryAfter, err := parseNodeDuration(asString(asMap(spec["join"])["retry_after"]))
-	if err != nil || retryAfter <= 0 {
-		retryAfter = defaultRetryAfter
+	g.turn = turn{class: turnWaiting, at: since.Add(durationOr(join["retry_after"], defaultRetryAfter))}
+	if reason != reasonRetryDue || isUnmade {
+		return
 	}
-	g.turn = turn{class: turnWaiting, at: since.Add(retryAfter)}
-	if reason == reasonRetryDue && !isUnmade {
-		g.turn.class = turnDue
+	g.turn.class = turnDue
+	if g.spec <= g.ready+g.joining {
+		return // it was not asked for a node
+	}
+	// Raises one after the other are one turn, whose begin is not known: then it was asked
+	// before its time was over, at the latest.
+	asked := g.turn.at
+	if _, isRaisedAgain := g.decision["base"]; !isRaisedAgain && asInt(g.decision["replicas"]) == g.spec {
+		if at, err := time.Parse(time.RFC3339, asString(g.decision["time"])); err == nil {
+			asked = at
+		}
+	}
+	if g.turn.isOver = !now.Before(asked.Add(turnTime(join))); !g.turn.isOver {
+		g.turn.class = turnAsked
+	}
+}
+
+// readRaisedTurns completes the turns with what is kept of the work that the groups were
+// raised for.
+func (d *demandRun) readRaisedTurns() {
+	for _, g := range d.groups {
+		if g.turn.class != turnDue {
+			continue
+		}
+		for _, rec := range d.r.raisedIn(g.name) {
+			g.turn.raised = max(g.turn.raised, rec.index)
+		}
 	}
 }
 
 // compareTurns orders the groups by their turn.
 func compareTurns(a, b *demandGroup) int {
-	return cmp.Or(cmp.Compare(a.turn.class, b.turn.class), a.turn.at.Compare(b.turn.at), strings.Compare(a.name, b.name))
+	isOver := 0
+	if a.turn.isOver != b.turn.isOver {
+		isOver = -1
+		if a.turn.isOver {
+			isOver = 1
+		}
+	}
+	return cmp.Or(cmp.Compare(a.turn.class, b.turn.class), isOver, cmp.Compare(a.turn.raised, b.turn.raised),
+		a.turn.at.Compare(b.turn.at), strings.Compare(a.name, b.name))
 }
 
 // inTurn leaves of the groups that can take an allocation those whose turn it is: one stopped

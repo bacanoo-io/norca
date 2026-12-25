@@ -93,7 +93,7 @@ func (r *runner) readMissing(g *demandGroup, obj *structs.CustomObject, now time
 	} else {
 		g.refused = unmade
 	}
-	g.readTurn(obj.Spec, obj.Status, unmade != "")
+	g.readTurn(obj.Spec, obj.Status, unmade != "", now)
 }
 
 // unmadeReason says why the provider makes no nodes for the group, "" when it does or has not

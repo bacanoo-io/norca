@@ -792,6 +792,7 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 		d.poolTotal[g.pool] += d.cfg.pool(g.pool).counted(g)
 	}
 	d.readRaised()
+	d.readRaisedTurns()
 	d.setReserves()
 	blocked := map[string]string{} // reasons to tell, by id
 	if err := d.takeStandby(blocked); err != nil {
