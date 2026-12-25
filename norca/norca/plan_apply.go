@@ -238,6 +238,7 @@ func (p *planner) applyPlanTraced(plan *structs.Plan, result *structs.PlanResult
 		Deployment:        result.Deployment,
 		DeploymentUpdates: result.DeploymentUpdates,
 		IneligibleNodes:   result.IneligibleNodes,
+		PlacesGone:        result.PlacesGone,
 		EvalID:            plan.EvalID,
 		UpdatedAt:         now,
 	}
@@ -616,6 +617,7 @@ func evaluatePlanPlacements(pool *EvaluatePool, snap *state.StateSnapshot, plan 
 		Deployment:        plan.Deployment.Copy(),
 		DeploymentUpdates: plan.DeploymentUpdates,
 		NodePreemptions:   make(map[string][]*structs.Allocation),
+		PlacesGone:        plan.PlacesGone,
 	}
 
 	// Collect all the nodeIDs
@@ -675,6 +677,7 @@ func evaluatePlanPlacements(pool *EvaluatePool, snap *state.StateSnapshot, plan 
 				result.DeploymentUpdates = nil
 				result.Deployment = nil
 				result.NodePreemptions = nil
+				result.PlacesGone = nil
 				return true
 			}
 

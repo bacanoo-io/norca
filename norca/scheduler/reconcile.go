@@ -160,6 +160,9 @@ type reconcileResults struct {
 	// stop is the set of allocations to stop
 	stop []allocStopResult
 
+	// placesGone are the IDs of the allocations that get Allocation.PlaceGone (Norca)
+	placesGone []string
+
 	// attributeUpdates are updates to the allocation that are not from a
 	// jobspec change.
 	attributeUpdates map[string]*structs.Allocation
@@ -392,7 +395,7 @@ func (a *allocReconciler) handleStop(m allocMatrix) {
 		as := filterByTerminal(m[group]).union(m[group].filterByFailedUnreplaced())
 		desiredChanges := new(structs.DesiredUpdates)
 		desiredChanges.Stop = a.filterAndStopAll(as)
-		a.markPlacesGone(m[group].difference(as))
+		a.markPlacesGone(m[group].difference(as), false)
 		a.result.desiredTGUpdates[group] = desiredChanges
 	}
 }
@@ -403,36 +406,29 @@ func (a *allocReconciler) filterAndStopAll(set allocSet) uint64 {
 	untainted, migrate, lost, disconnecting, reconnecting, ignore := set.filterByTainted(a.taintedNodes, a.supportsDisconnectedClients, a.now)
 	a.markStop(untainted, "", allocNotNeeded)
 	a.markStop(migrate, "", allocNotNeeded)
-	if a.batch {
-		a.markStop(lost, structs.AllocClientStatusLost, allocLost)
-	} else {
-		a.markStop(lost, structs.AllocClientStatusLost, allocPlaceGone)
-	}
+	a.markStop(lost, structs.AllocClientStatusLost, allocLost)
+	a.markPlacesGone(lost, true)
 	a.markStop(disconnecting, "", allocNotNeeded)
 	a.markStop(reconnecting, "", allocNotNeeded)
 	a.markStop(ignore.filterByClientStatus(structs.AllocClientStatusUnknown), "", allocNotNeeded)
 	return uint64(len(set))
 }
 
-// markPlacesGone notes at the allocations of the set, a group that runs no more, that an
-// evaluation saw that (Norca): at those that wait for a replacement, and at those that were
-// stopped and are lost now, which would look so. When the job is started again before an
-// evaluation, the places are its own. After a purge no version of the job comes.
-func (a *allocReconciler) markPlacesGone(set allocSet) {
+// markPlacesGone notes at the allocations of the set, of a group that runs no more, that an
+// evaluation saw that (Norca). With lost, all of them get lost with this plan. Else they were
+// stopped before: at those that wait for a replacement, and at those that get lost now, which
+// would look so. When the job is started again before an evaluation, the places are its own.
+// After a purge no version of the job comes.
+func (a *allocReconciler) markPlacesGone(set allocSet, lost bool) {
 	if a.batch || a.job == nil {
 		return
 	}
 	unplaced := set.filterByUnplaced(a.job, nil)
-	waiting, lost := make(allocSet), make(allocSet)
-	for id, alloc := range set {
-		if stoppedGetsLost(alloc, a.taintedNodes, a.now) {
-			lost[id] = alloc
-		} else if unplaced[alloc.Name] == alloc && alloc.DesiredDescription != allocPlaceGone {
-			waiting[id] = alloc
+	for _, alloc := range set.nameOrder() {
+		if !alloc.PlaceGone && (lost || unplaced[alloc.Name] == alloc || stoppedGetsLost(alloc, a.taintedNodes, a.now)) {
+			a.result.placesGone = append(a.result.placesGone, alloc.ID)
 		}
 	}
-	a.markStop(waiting, "", allocPlaceGone)
-	a.markStop(lost, structs.AllocClientStatusLost, allocPlaceGone)
 }
 
 // markStop is a helper for marking a set of allocation for stop with a
@@ -481,7 +477,7 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 		}
 		live := filterByServerTerminal(all)
 		desiredChanges.Stop = a.filterAndStopAll(live)
-		a.markPlacesGone(all.difference(live))
+		a.markPlacesGone(all.difference(live), false)
 		return true
 	}
 	return a.computeTaskGroup(tg, all, desiredChanges)

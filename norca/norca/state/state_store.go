@@ -502,6 +502,9 @@ func (s *StateStore) UpsertPlanResults(msgType structs.MessageType, index uint64
 	allocsToUpsert = append(allocsToUpsert, allocsStopped...)
 	allocsToUpsert = append(allocsToUpsert, results.AllocsUpdated...)
 	allocsToUpsert = append(allocsToUpsert, allocsPreempted...)
+	if allocsToUpsert, err = snapshot.markPlacesGone(allocsToUpsert, results.PlacesGone, results.UpdatedAt); err != nil {
+		return err
+	}
 
 	// handle upgrade path
 	for _, alloc := range allocsToUpsert {
@@ -7685,6 +7688,38 @@ func (s *StateSnapshot) DenormalizeAllocationDiffSlice(allocDiffs []*structs.All
 	// Retain only the denormalized Allocations in the slice
 	denormalizedAllocs = denormalizedAllocs[:j]
 	return denormalizedAllocs, nil
+}
+
+// markPlacesGone sets PlaceGone of the allocations with the IDs, in allocs when they are among
+// them, and adds the others as they are stored. One that is not stored any more is left
+// out (Norca).
+func (s *StateSnapshot) markPlacesGone(allocs []*structs.Allocation, ids []string, now int64) ([]*structs.Allocation, error) {
+	if len(ids) == 0 {
+		return allocs, nil
+	}
+	changed := make(map[string]*structs.Allocation, len(allocs))
+	for _, alloc := range allocs {
+		changed[alloc.ID] = alloc
+	}
+	for _, id := range ids {
+		alloc := changed[id]
+		if alloc == nil {
+			stored, err := s.AllocByID(nil, id)
+			if err != nil {
+				return nil, fmt.Errorf("alloc lookup failed: %w", err)
+			}
+			if stored == nil {
+				continue
+			}
+			alloc = stored.Copy()
+			if now != 0 {
+				alloc.ModifyTime = now
+			}
+			allocs = append(allocs, alloc)
+		}
+		alloc.PlaceGone = true
+	}
+	return allocs, nil
 }
 
 func getPreemptedAllocDesiredDescription(preemptedByAllocID string) string {

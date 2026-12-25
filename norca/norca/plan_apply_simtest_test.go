@@ -41,6 +41,7 @@ func (a *simApplier) Request(plan *structs.Plan, result *structs.PlanResult, now
 		Deployment:         result.Deployment.Copy(),
 		DeploymentUpdates:  result.DeploymentUpdates,
 		IneligibleNodes:    result.IneligibleNodes,
+		PlacesGone:         result.PlacesGone,
 		EvalID:             plan.EvalID,
 		UpdatedAt:          at,
 	}

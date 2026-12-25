@@ -265,7 +265,7 @@ func (a *allocReconciler) previousGroup(name string) *structs.TaskGroup {
 // rollout is under way has the allocations of the version before too.
 func (a *allocReconciler) leftBehind(alloc *structs.Allocation, group *structs.TaskGroup) bool {
 	index := int(alloc.Index())
-	if group == nil || index >= group.Count || alloc.DesiredDescription == allocPlaceGone {
+	if group == nil || index >= group.Count || alloc.PlaceGone {
 		return true
 	}
 	return slices.ContainsFunc(a.beforePrevious, func(job *structs.Job) bool {

@@ -51,7 +51,7 @@ func (r recorder) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler
 	}
 	return &structs.PlanResult{
 		NodeUpdate: plan.NodeUpdate, NodeAllocation: plan.NodeAllocation, NodePreemptions: plan.NodePreemptions,
-		Deployment: plan.Deployment, DeploymentUpdates: plan.DeploymentUpdates,
+		Deployment: plan.Deployment, DeploymentUpdates: plan.DeploymentUpdates, PlacesGone: plan.PlacesGone,
 	}, nil, nil
 }
 

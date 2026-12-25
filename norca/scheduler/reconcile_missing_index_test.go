@@ -130,7 +130,7 @@ func TestReconciler_LinkOfUnplaced(t *testing.T) {
 		"drained": {func(a *structs.Allocation) {
 			a.DesiredDescription, a.ClientStatus = allocMigrating, structs.AllocClientStatusComplete
 		}, false},
-		"the job was stopped": {func(a *structs.Allocation) { a.DesiredDescription = allocPlaceGone }, false},
+		"the job was stopped": {func(a *structs.Allocation) { a.PlaceGone = true }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			job := rvJob(2, rvUpdate(1, 0))

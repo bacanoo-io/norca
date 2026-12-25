@@ -313,19 +313,20 @@ func (a allocSet) filterByUnplaced(job *structs.Job, stopping allocSet) map[stri
 			return false
 		}
 		return !alloc.ServerTerminalStatus() ||
-			!slices.Contains([]string{allocLost, allocMigrating, allocRescheduled, allocPlaceGone}, alloc.DesiredDescription)
+			!slices.Contains([]string{allocLost, allocMigrating, allocRescheduled}, alloc.DesiredDescription)
 	})
 	return unplaced
 }
 
 // filterByLostUnplaced returns those of filterByUnplaced that were lost, so that a replacement
 // placed later knows them as one placed at once does (Norca). One with a migrate hint is left
-// out: the hint is for the first try, and could hold the place for good.
+// out: the hint is for the first try, and could hold the place for good. So is one whose job was
+// stopped since: what is placed when it starts again takes the place of nothing.
 func (a allocSet) filterByLostUnplaced(job *structs.Job) map[string]*structs.Allocation {
 	unplaced := a.filterByUnplaced(job, nil)
 	maps.DeleteFunc(unplaced, func(_ string, alloc *structs.Allocation) bool {
 		_, hint := migrateHintFilter(alloc)
-		return alloc.DesiredDescription != allocLost || alloc.ClientStatus != structs.AllocClientStatusLost || hint != ""
+		return alloc.DesiredDescription != allocLost || alloc.ClientStatus != structs.AllocClientStatusLost || hint != "" || alloc.PlaceGone
 	})
 	return unplaced
 }

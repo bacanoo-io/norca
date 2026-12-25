@@ -56,11 +56,6 @@ const (
 	// allocLost is the status used when an allocation is lost
 	allocLost = "alloc is lost since its node is down"
 
-	// allocPlaceGone is the status used when an allocation of a service job waited for a
-	// replacement, or was lost, when an evaluation found the job stopped or without the group
-	// (Norca). Nothing starts for it while a later version waits for its approval.
-	allocPlaceGone = "alloc is not replaced, since its job was stopped or its group removed"
-
 	// allocUnknown is the status used when an allocation is unknown
 	allocUnknown = "alloc is unknown since its node is disconnected"
 
@@ -525,6 +520,8 @@ func (s *GenericScheduler) computeJobAllocs() error {
 		}
 		s.plan.AppendStoppedAlloc(stop.alloc, stop.statusDescription, stop.clientStatus, stop.followupEvalID)
 	}
+
+	s.plan.PlacesGone = results.placesGone
 
 	// Update the allocations which are in pending/running/unknown state on
 	// tainted nodes to lost, but only if the scheduler has already marked them

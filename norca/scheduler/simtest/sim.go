@@ -624,7 +624,7 @@ func (s *Sim) settle() {
 		for _, list := range out.Plan.NodeUpdate {
 			stops += len(list)
 		}
-		if stops > len(again) || len(out.Plan.NodeAllocation) > 0 || out.Plan.Deployment != nil || len(out.Plan.DeploymentUpdates) > 0 {
+		if stops > len(again) || len(out.Plan.NodeAllocation) > 0 || out.Plan.Deployment != nil || len(out.Plan.DeploymentUpdates) > 0 || len(out.Plan.PlacesGone) > 0 {
 			s.Add(check.Violation{Rule: check.RuleCount, Check: "restless", Namespace: job.Namespace, Job: job.ID,
 				Detail: fmt.Sprintf("another evaluation on the settled cluster still wants %v", out.Parts)})
 		}
@@ -727,6 +727,7 @@ func (w *worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.
 	full, asked, got := result.FullCommit(plan)
 	s.Turn.Partial = !full && !result.IsNoOp()
 	s.Add(stoppedAgain(w.snap, plan)...)
+	s.Add(wrongPlacesGone(w.snap, plan)...)
 	s.Report.Placed += got
 	if result.RefreshIndex != 0 {
 		s.Report.Rejected++
@@ -815,9 +816,6 @@ func stoppedAgain(seen *state.StateSnapshot, plan *structs.Plan) []check.Violati
 			if stop.FollowupEvalID != "" && stop.FollowupEvalID != a.FollowupEvalID {
 				continue
 			}
-			if placeGone(seen, a, stop) {
-				continue
-			}
 			if stop.ClientStatus == "" || stop.ClientStatus == a.ClientStatus {
 				out = append(out, check.Violation{Rule: check.RuleCount, Check: "stopped-again", Namespace: a.Namespace, Job: a.JobID,
 					Group: a.TaskGroup, Alloc: a.Name, Detail: fmt.Sprintf("it is stopped already (%q) and is stopped again (%q)", a.DesiredDescription, stop.DesiredDescription)})
@@ -827,18 +825,24 @@ func stoppedAgain(seen *state.StateSnapshot, plan *structs.Plan) []check.Violati
 	return out
 }
 
-// descPlaceGone is the description of an allocation that waited for a replacement when an
-// evaluation found its job stopped or its group removed.
-const descPlaceGone = "alloc is not replaced, since its job was stopped or its group removed"
-
-// placeGone returns whether the stop notes that, for the first time and rightly: a service job
-// that starts again before an evaluation is told from one that never stopped by it only.
-func placeGone(seen *state.StateSnapshot, a, stop *structs.Allocation) bool {
-	if stop.DesiredDescription != descPlaceGone || a.DesiredDescription == descPlaceGone {
-		return false
+// wrongPlacesGone returns a finding for each allocation that the plan notes as one whose place is
+// gone (Allocation.PlaceGone), and that is noted already or whose job still has a place for it.
+// Only a service job needs the note.
+func wrongPlacesGone(seen *state.StateSnapshot, plan *structs.Plan) []check.Violation {
+	var out []check.Violation
+	for _, id := range plan.PlacesGone {
+		a, err := seen.AllocByID(nil, id)
+		if err != nil || a == nil {
+			continue
+		}
+		job, err := seen.JobByID(nil, a.Namespace, a.JobID)
+		gone := err == nil && job != nil && job.Type == structs.JobTypeService && (job.Stopped() || job.LookupTaskGroup(a.TaskGroup) == nil)
+		if a.PlaceGone || !gone {
+			out = append(out, check.Violation{Rule: check.RuleCount, Check: "place-gone", Namespace: a.Namespace, Job: a.JobID,
+				Group: a.TaskGroup, Alloc: a.Name, Detail: fmt.Sprintf("its place is noted as gone, noted before: %v", a.PlaceGone)})
+		}
 	}
-	job, err := seen.JobByID(nil, a.Namespace, a.JobID)
-	return err == nil && job != nil && job.Type == structs.JobTypeService && (job.Stopped() || job.LookupTaskGroup(a.TaskGroup) == nil)
+	return out
 }
 
 func copyLists(in map[string][]*structs.Allocation) map[string][]*structs.Allocation {

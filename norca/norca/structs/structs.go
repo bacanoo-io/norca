@@ -1307,6 +1307,10 @@ type ApplyPlanResultsRequest struct {
 	// that are preempted. Preempted allocations are marked as evicted.
 	AllocsPreempted []*AllocationDiff
 
+	// PlacesGone are the IDs of the allocations that get Allocation.PlaceGone. What
+	// else the plan changes of them is in the lists above (Norca).
+	PlacesGone []string
+
 	// PreemptionEvals is a slice of follow up evals for jobs whose allocations
 	// have been preempted to place allocs in this plan
 	PreemptionEvals []*Evaluation
@@ -11582,6 +11586,13 @@ type Allocation struct {
 	// to stop running because it got preempted
 	PreemptedByAllocation string
 
+	// PlaceGone is set for an allocation of a service job that waits for a replacement, or
+	// is lost, when an evaluation finds the job stopped or without the group (Norca).
+	// Nothing starts for it while a later version waits for its approval. A job that was
+	// stopped and started again before an evaluation is told from that by it. Only the
+	// scheduler reads it: the desired status and its description say why it stopped.
+	PlaceGone bool `json:"-"`
+
 	// SignedIdentities is a map of task names to signed identity/capability
 	// claim tokens for those tasks. If needed, it is populated in the plan
 	// applier.
@@ -13744,6 +13755,9 @@ type Plan struct {
 	// as evicted.
 	NodePreemptions map[string][]*Allocation
 
+	// PlacesGone are the IDs of the allocations that get Allocation.PlaceGone (Norca).
+	PlacesGone []string
+
 	// SnapshotIndex is the Raft index of the snapshot used to create the
 	// Plan. The leader will wait to evaluate the plan until its StateStore
 	// has reached at least this index.
@@ -14012,7 +14026,8 @@ func (p *Plan) IsNoOp() bool {
 	return len(p.NodeUpdate) == 0 &&
 		len(p.NodeAllocation) == 0 &&
 		p.Deployment == nil &&
-		len(p.DeploymentUpdates) == 0
+		len(p.DeploymentUpdates) == 0 &&
+		len(p.PlacesGone) == 0
 }
 
 // NormalizeAllocations normalizes allocations to remove fields that can
@@ -14058,6 +14073,9 @@ type PlanResult struct {
 	// as stopped.
 	NodePreemptions map[string][]*Allocation
 
+	// PlacesGone are the allocations that were committed as such (Norca).
+	PlacesGone []string
+
 	// RejectedNodes are nodes the scheduler worker has rejected placements for
 	// and should be considered for ineligibility by the plan applier to avoid
 	// retrying them repeatedly.
@@ -14083,7 +14101,7 @@ type PlanResult struct {
 func (p *PlanResult) IsNoOp() bool {
 	return len(p.IneligibleNodes) == 0 && len(p.NodeUpdate) == 0 &&
 		len(p.NodeAllocation) == 0 && len(p.DeploymentUpdates) == 0 &&
-		p.Deployment == nil
+		p.Deployment == nil && len(p.PlacesGone) == 0
 }
 
 // FullCommit is used to check if all the allocations in a plan

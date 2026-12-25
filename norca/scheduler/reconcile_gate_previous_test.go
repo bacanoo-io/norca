@@ -514,33 +514,52 @@ func TestServiceSched_Gate_StoppedThenLost(t *testing.T) {
 }
 
 // An evaluation that finds the job stopped notes it once at what waits for a replacement, and
-// the state publishes that.
+// the state publishes that. Why the allocation stopped stays as it was.
 func TestServiceSched_StopMarksUnplaced(t *testing.T) {
 	ci.Parallel(t)
-	g := newGatePrevious(t, 2, 2)
-	g.lose(1)
-	g.runs(0)
-	g.register(func(j *structs.Job) { j.Stop = true })
-	g.eval()
-	allocs, err := g.h.State.AllocsByJob(nil, g.job.Namespace, g.job.ID, true)
-	must.NoError(t, err)
-	must.Len(t, 2, allocs)
-	marked := uint64(0)
-	for _, a := range allocs {
-		must.Eq(t, structs.AllocDesiredStatusStop, a.DesiredStatus)
-		if a.Index() == 1 {
-			must.Eq(t, allocPlaceGone, a.DesiredDescription)
-			must.Eq(t, structs.AllocClientStatusLost, a.ClientStatus)
-			marked = a.ModifyIndex
-		} else {
-			must.Eq(t, allocNotNeeded, a.DesiredDescription)
-		}
-	}
-	g.eval()
-	allocs, err = g.h.State.AllocsByJob(nil, g.job.Namespace, g.job.ID, true)
-	must.NoError(t, err)
-	for _, a := range allocs {
-		must.LessEq(t, marked, a.ModifyIndex)
+	for _, optimized := range []bool{false, true} {
+		t.Run(fmt.Sprintf("optimized plan %v", optimized), func(t *testing.T) {
+			g := newGatePrevious(t, 3, 3)
+			g.h.OptimizePlan(optimized)
+			g.lose(1)
+			stored := func() map[int]*structs.Allocation {
+				allocs, err := g.h.State.AllocsByJob(nil, g.job.Namespace, g.job.ID, true)
+				must.NoError(t, err)
+				byIndex := make(map[int]*structs.Allocation)
+				for _, a := range allocs {
+					byIndex[int(a.Index())] = a
+				}
+				must.MapLen(t, 3, byIndex)
+				must.Len(t, 3, allocs)
+				return byIndex
+			}
+			preempted := stored()[2].Copy()
+			preempted.DesiredStatus, preempted.ClientStatus = structs.AllocDesiredStatusEvict, structs.AllocClientStatusComplete
+			preempted.DesiredDescription, preempted.PreemptedByAllocation = "Preempted by alloc ID other", "other"
+			must.NoError(t, g.h.State.UpsertAllocs(structs.MsgTypeTestSetup, g.h.NextIndex(), []*structs.Allocation{preempted}))
+			g.runs(0)
+			before := stored()
+
+			g.register(func(j *structs.Job) { j.Stop = true })
+			g.eval()
+			after := stored()
+			must.Eq(t, allocNotNeeded, after[0].DesiredDescription)
+			must.False(t, after[0].PlaceGone)
+			for _, index := range []int{1, 2} {
+				must.Eq(t, before[index].DesiredStatus, after[index].DesiredStatus)
+				must.Eq(t, before[index].DesiredDescription, after[index].DesiredDescription)
+				must.Eq(t, before[index].ClientStatus, after[index].ClientStatus)
+				must.True(t, after[index].PlaceGone)
+				must.Greater(t, before[index].ModifyIndex, after[index].ModifyIndex)
+			}
+			must.Eq(t, structs.AllocDesiredStatusEvict, after[2].DesiredStatus)
+			must.Eq(t, allocLost, after[1].DesiredDescription)
+
+			g.eval()
+			for index, a := range stored() {
+				must.Eq(t, after[index].ModifyIndex, a.ModifyIndex)
+			}
+		})
 	}
 }
 
