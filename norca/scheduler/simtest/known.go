@@ -4,6 +4,8 @@
 package simtest
 
 import (
+	"slices"
+
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest/check"
 )
@@ -50,13 +52,39 @@ func OpenFindings() []Finding {
 			// the node. Nothing is asked for then, so nobody tries again when it has ended.
 			ID:    "BJ-008",
 			What:  "work that must not start twice keeps the older version, when the new one comes while the allocation before stops",
-			Kinds: []string{"P9/outdated"},
+			Kinds: []string{"P9/outdated", "P9/restless"},
 			Applies: func(s *Sim, v check.Violation) bool {
 				job := s.Job(v.Job)
-				return job != nil && s.Cluster().GoOnOld(job, v.Group)
+				if job == nil {
+					return false
+				}
+				if v.Check == "restless" {
+					return onlyUpdatesOld(s, job)
+				}
+				return s.Cluster().GoOnOld(job, v.Group)
 			},
 		},
 	}
+}
+
+// onlyUpdatesOld returns whether the last plan changes nothing but the version of allocations
+// that run in an older one, in groups that say that interrupted work is not done again.
+func onlyUpdatesOld(s *Sim, job *structs.Job) bool {
+	plan := s.Turn.Plan
+	if len(plan.NodeUpdate) > 0 || len(plan.NodePreemptions) > 0 || plan.Deployment != nil || len(plan.DeploymentUpdates) > 0 {
+		return false
+	}
+	c := s.Cluster()
+	old := make(map[string]bool)
+	for _, a := range c.Allocs {
+		old[a.ID] = check.Live(a) && a.Job.Version != job.Version && c.GoOnOld(job, a.TaskGroup)
+	}
+	for _, placed := range plan.NodeAllocation {
+		if slices.ContainsFunc(placed, func(a *structs.Allocation) bool { return !old[a.ID] }) {
+			return false
+		}
+	}
+	return true
 }
 
 func perNode(job *structs.Job) bool {
