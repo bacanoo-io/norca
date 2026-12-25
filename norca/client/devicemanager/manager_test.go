@@ -478,7 +478,7 @@ func TestManager_Run_ShutdownOld(t *testing.T) {
 
 	// Create a new manager with the same config so that it reads the old state
 	m2 := New(config)
-	go m2.Run()
+	m2.Run()
 	defer m2.Shutdown()
 
 	testutil.WaitForResult(func() (bool, error) {
