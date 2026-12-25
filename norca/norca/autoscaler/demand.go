@@ -193,6 +193,8 @@ type demandGroup struct {
 	// is because they did not join (nodegroup_refused.go).
 	refused   string
 	isStopped bool
+	// turn is its place among the groups whose nodes do not come (nodegroup_turn.go).
+	turn turn
 	// isShort says that fewer than half of the nodes the group should have
 	// are ready at this look, for however short a time: degraded is the
 	// same after unreadyAfter. It is true as soon as the servers have the

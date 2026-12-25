@@ -30,7 +30,8 @@ import (
 // at once and for as long as the condition says so, also when it has all its nodes. Its
 // operator tries one node from time to time, as long as the scale asks for more than there
 // are, and asks for the rest when one joins. So the scale must ask for what something needs
-// now and no more: work that no other group can take, the minimum and the headroom.
+// now and no more: work that no other group can take, the minimum and the headroom. Several
+// stopped groups take turns for such work (nodegroup_turn.go).
 
 const (
 	// refusedAfter is how long nodes must be missing before the group counts as
@@ -47,7 +48,7 @@ const (
 
 // reasonNotListed is a reason of a Provisioned condition that is False though the machines
 // were not refused: they are there. With reasonNoBootstrap none can be asked for
-// (unableReason).
+// (unableReason), and with condJoinFailing the operator itself asks for none.
 const reasonNotListed = "NotListed"
 
 // refusal is what is known of the nodes of a group that nobody makes.
@@ -67,7 +68,7 @@ func missingReason(obj *structs.CustomObject) string {
 	switch st, reason, msg := groupCondition(obj.Status, condProvisioned); {
 	case st != "False":
 		return ""
-	case reason == reasonNotListed, reason == reasonNoBootstrap:
+	case reason == reasonNotListed, reason == reasonNoBootstrap, reason == condJoinFailing:
 		return ""
 	default:
 		return describeCondition("its provider makes no nodes", reason, msg)
@@ -83,14 +84,21 @@ func stoppedReason(status map[string]any) string {
 }
 
 // readMissing counts the nodes of the group that nobody makes as pending, and notes
-// whether the group is refused.
+// whether the group is refused, and when it is its turn.
 func (r *runner) readMissing(g *demandGroup, obj *structs.CustomObject, now time.Time) {
-	if reason := stoppedReason(obj.Status); reason != "" {
-		g.isStopped, g.refused = true, reason
+	unmade, stopped := r.unmadeReason(g, obj, now), stoppedReason(obj.Status)
+	if g.isStopped = stopped != ""; g.isStopped {
+		g.refused = stopped
 		g.pending = max(g.pending, g.spec-g.ready)
-		delete(r.refused, g.name)
-		return
+	} else {
+		g.refused = unmade
 	}
+	g.readTurn(obj.Spec, obj.Status, unmade != "")
+}
+
+// unmadeReason says why the provider makes no nodes for the group, "" when it does or has not
+// been asked for refusedAfter. Nodes that nobody makes count as pending.
+func (r *runner) unmadeReason(g *demandGroup, obj *structs.CustomObject, now time.Time) string {
 	reason := missingReason(obj)
 	if missing := g.spec - g.ready; reason != "" && missing > g.joining {
 		g.pending = missing
@@ -108,14 +116,15 @@ func (r *runner) readMissing(g *demandGroup, obj *structs.CustomObject, now time
 		ref.last, ref.ready, ref.reason = now, g.ready, reason
 		ref.isLasting = ref.isLasting || now.Sub(ref.since) >= refusedAfter
 	case ref == nil:
-		return
+		return ""
 	case !ref.isLasting, g.joining > 0, g.ready > ref.ready, now.Sub(ref.last) >= refusedKept:
 		delete(r.refused, g.name)
-		return
+		return ""
 	}
 	if ref.isLasting {
-		g.refused = ref.reason
+		return ref.reason
 	}
+	return ""
 }
 
 // withoutRefused leaves the refused groups out when another one can take the work.
@@ -155,30 +164,37 @@ func (g *demandGroup) waitsFor() string {
 	return fmt.Sprintf("the node group %s waits for %d nodes: %s", g.name, missing, g.refused)
 }
 
+// notNeeded returns how many nodes of a refused group are not made and that nothing needs
+// any more, with the work as it is packed by now.
+func (d *demandRun) notNeeded(g *demandGroup) int64 {
+	if g.refused == "" || g.raised || g.decision == nil || asInt(g.decision["replicas"]) != g.spec {
+		return 0
+	}
+	made := g.ready + g.joining
+	unused := min(g.pendingFree(), g.spec-made)
+	if g.headNodes > 0 {
+		unused = min(unused, int64(len(d.standing(g, g.standby)))+g.pendingFree()-g.headNodes)
+	}
+	if g.keepsShare() {
+		if !g.freeKnown {
+			return 0
+		}
+		spare := g.free + float64(g.pendingFree()) - g.aheadWanted(g.freeNodes)
+		unused = min(unused, int64(math.Floor(spare+nodeRounding)))
+	}
+	return max(min(unused, g.spec-max(made, g.ownMin(g.standby), decisionBase(g))), 0)
+}
+
 // withdraw takes back what the refused groups ask for and nothing needs any more.
 func (d *demandRun) withdraw() {
 	for _, g := range d.groups {
-		if g.refused == "" || g.raised || g.decision == nil || asInt(g.decision["replicas"]) != g.spec {
+		extra := d.notNeeded(g)
+		if extra == 0 {
 			continue
 		}
-		made := g.ready + g.joining
-		unused := min(g.pendingFree(), g.spec-made)
-		if g.headNodes > 0 {
-			unused = min(unused, int64(len(d.standing(g, g.standby)))+g.pendingFree()-g.headNodes)
-		}
-		if g.keepsShare() {
-			if !g.freeKnown {
-				continue
-			}
-			spare := g.free + float64(g.pendingFree()) - g.aheadWanted(g.freeNodes)
-			unused = min(unused, int64(math.Floor(spare+nodeRounding)))
-		}
-		desired := max(g.spec-unused, made, g.ownMin(g.standby), decisionBase(g))
-		if unused <= 0 || desired >= g.spec {
-			continue
-		}
+		desired := g.spec - extra
 		reason := fmt.Sprintf("%d nodes that were asked for and not made are not needed any more: %s [%d ready, spec %d]",
-			g.spec-desired, g.refused, g.ready, g.spec)
+			extra, g.refused, g.ready, g.spec)
 		held, err := d.r.scaleGroup(g, desired, sdk.ScaleDirectionDown, reason, checkRefused)
 		if err != nil {
 			d.r.logger.Warn("failed to take back the scale of a node group", "node_group", g.name, "error", err)

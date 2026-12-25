@@ -350,7 +350,7 @@ func (p *packing) placeItem(item *demandItem, candidates []*demandGroup, givenUp
 		p.units++
 		// Work that fits a node that is already on its way (or one the
 		// work opened) needs no new node, whatever the group is at.
-		var room, open []*demandGroup
+		var room, open, held []*demandGroup
 		isTrial, isCapped, where := false, true, ""
 		for _, g := range candidates {
 			if left, _ := p.distinctRoom(item, g); left <= 0 {
@@ -364,6 +364,9 @@ func (p *packing) placeItem(item *demandItem, candidates []*demandGroup, givenUp
 			case g.projected >= g.max:
 			case d.poolIsFull(g, 0):
 				where = ", or its pool is"
+				if g.isStopped && !d.poolIsFull(g, d.heldBehind(g)) {
+					held = append(held, g)
+				}
 			case mayOpen[g] == 0:
 				isTrial = true
 			default:
@@ -372,6 +375,11 @@ func (p *packing) placeItem(item *demandItem, candidates []*demandGroup, givenUp
 		}
 		if isCapped {
 			break // a distinct_property leaves no room, whatever the nodes
+		}
+		room, open, isHeld := inTurn(room, open, held)
+		if isHeld {
+			p.tell(item, "", "", "it is for the next node group that tries a node, once the pool has room for that one")
+			break
 		}
 		pick := room
 		if len(pick) == 0 {
