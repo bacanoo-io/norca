@@ -5579,6 +5579,18 @@ func (j *Job) SpecChanged(new *Job) bool {
 	return !reflect.DeepEqual(j, c)
 }
 
+// OnlyCountsChanged returns whether the two versions of a job differ at most in the counts of
+// their groups and the limits of their scaling (Norca).
+func (j *Job) OnlyCountsChanged(next *Job) bool {
+	c := next.Copy()
+	for _, tg := range c.TaskGroups {
+		if old := j.LookupTaskGroup(tg.Name); old != nil {
+			tg.Count, tg.Scaling = old.Count, old.Scaling
+		}
+	}
+	return !j.SpecChanged(c)
+}
+
 func (j *Job) SetSubmitTime() {
 	j.SubmitTime = time.Now().UTC().UnixNano()
 }

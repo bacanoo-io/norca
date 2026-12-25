@@ -2285,30 +2285,73 @@ func (s *StateStore) upsertJobVersion(index uint64, job *structs.Job, txn *txn) 
 		return nil
 	}
 
-	// We have to delete a historic job to make room.
-	// Find index of the highest versioned stable job
-	stableIdx := -1
-	for i, j := range all {
+	// We have to delete historic jobs to make room, the oldest ones first. The newest stable
+	// one stays, and (Norca) those that run beside the current one: what is lost of them is
+	// replaced with their version, which only this table has.
+	keep, err := s.servingVersions(txn, all)
+	if err != nil {
+		return err
+	}
+	keep[all[0].Version] = true
+	for _, j := range all {
 		if j.Stable {
-			stableIdx = i
+			keep[j.Version] = true
 			break
 		}
 	}
-
-	// If the stable job is the oldest version, do a swap to bring it into the
-	// keep set.
-	max := s.config.JobTrackedVersions
-	if stableIdx == max {
-		all[max-1], all[max] = all[max], all[max-1]
-	}
-
-	// Delete the job outside of the set that are being kept.
-	d := all[max]
-	if err := txn.Delete("job_version", d); err != nil {
-		return fmt.Errorf("failed to delete job %v (%d) from job_version", d.ID, d.Version)
+	for i, left := len(all)-1, len(all); i > 0 && left > s.config.JobTrackedVersions; i-- {
+		d := all[i]
+		if keep[d.Version] {
+			continue
+		}
+		if err := txn.Delete("job_version", d); err != nil {
+			return fmt.Errorf("failed to delete job %v (%d) from job_version", d.ID, d.Version)
+		}
+		left--
 	}
 
 	return nil
+}
+
+// servingVersions returns the versions of a job that run while its current one, the first
+// of versions, waits for its approval or for the promotion of its canaries (Norca).
+func (s *StateStore) servingVersions(txn *txn, versions []*structs.Job) (map[uint64]bool, error) {
+	job := versions[0]
+	if job.Stopped() || !job.RunsOlderGroups() {
+		return map[uint64]bool{}, nil
+	}
+	var deployments []*structs.Deployment
+	iter, err := txn.Get("deployment", "job", job.Namespace, job.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up the deployments of job %q: %w", job.ID, err)
+	}
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		if d := raw.(*structs.Deployment); d.JobCreateIndex == job.CreateIndex {
+			deployments = append(deployments, d)
+		}
+	}
+	serving, unknown := structs.ServingVersions(job, deployments)
+	if len(unknown) == 0 {
+		return serving, nil
+	}
+
+	// The deployment is collected, or there never was one. The allocations tell it.
+	newest := make(map[string]uint64, len(unknown))
+	iter, err = txn.Get("allocs", "job", job.Namespace, job.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up the allocations of job %q: %w", job.ID, err)
+	}
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		alloc := raw.(*structs.Allocation)
+		if alloc.Job != nil && alloc.Job.CreateIndex == job.CreateIndex && !alloc.ServerTerminalStatus() &&
+			!alloc.DeploymentStatus.IsCanary() && slices.Contains(unknown, alloc.TaskGroup) {
+			newest[alloc.TaskGroup] = max(newest[alloc.TaskGroup], alloc.Job.Version)
+		}
+	}
+	for _, version := range newest {
+		serving[version] = true
+	}
+	return serving, nil
 }
 
 // JobSubmission returns the original HCL/Variables context of a job, if available.

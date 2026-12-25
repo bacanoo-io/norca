@@ -9,7 +9,6 @@ import (
 	"maps"
 	"runtime/debug"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper"
@@ -156,6 +155,12 @@ type GenericScheduler struct {
 	// again says why work of a batch job is done once more, by the name of the
 	// allocation (Norca, reconcileResults).
 	again map[string]string
+
+	// compared is the last answer of onlyCountsChanged, which many placements ask for.
+	compared struct {
+		current, older *structs.Job
+		same           bool
+	}
 
 	// updates holds the updates that are not in the plan (Norca).
 	updates updatesLeft
@@ -641,20 +646,9 @@ func stableJob(state State, ns, jobID, tgName string, minVersion uint64) (string
 		return "", nil, fmt.Errorf("failed to lookup job deployments: %v", err)
 	}
 
-	sort.Slice(deployments, func(i, j int) bool {
-		return deployments[i].JobVersion > deployments[j].JobVersion
-	})
-
-	for _, d := range deployments {
-		// It's unexpected to have a recent deployment that doesn't contain the TaskGroup; as all allocations
-		// should be destroyed. In such cases, attempt to find the deployment for that TaskGroup and hopefully
-		// we will kill it soon.  This is a defensive measure, have not seen it in practice
-		//
-		// Zero dstate.DesiredCanaries indicates that the TaskGroup allocates were updated in-place without using canaries.
-		if dstate := d.TaskGroups[tgName]; dstate != nil && (dstate.Promoted || dstate.DesiredCanaries == 0) {
-			job, err := state.JobByIDAndVersion(nil, ns, jobID, d.JobVersion)
-			return d.ID, job, err
-		}
+	if d := structs.StableDeployment(tgName, deployments); d != nil {
+		job, err := state.JobByIDAndVersion(nil, ns, jobID, d.JobVersion)
+		return d.ID, job, err
 	}
 
 	// check if the non-promoted version is a job without update block. This version should be the latest "stable" version,
@@ -665,6 +659,19 @@ func stableJob(state State, ns, jobID, tgName string, minVersion uint64) (string
 	}
 
 	return "", nil, nil
+}
+
+// onlyCountsChanged returns whether an older version of the job differs from the current one
+// in the counts only (Norca).
+func (s *GenericScheduler) onlyCountsChanged(older *structs.Job) bool {
+	if older.Version == s.job.Version {
+		return false
+	}
+	if s.compared.current != s.job || s.compared.older != older {
+		s.compared.current, s.compared.older = s.job, older
+		s.compared.same = older.OnlyCountsChanged(s.job)
+	}
+	return s.compared.same
 }
 
 // previousVersionForPlacement returns the job version of the allocation a
@@ -764,8 +771,10 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 					return err
 				}
 
-				// Defensive check - if there is no appropriate deployment for this job, use the latest
-				if job != nil && job.Version >= missing.MinJobVersion() && job.LookupTaskGroup(tg.Name) != nil {
+				if job != nil && s.onlyCountsChanged(job) {
+					// (Norca) The next evaluation would raise it to the current version in
+					// place, and none comes when the deployment has failed
+				} else if job != nil && job.Version >= missing.MinJobVersion() && job.LookupTaskGroup(tg.Name) != nil {
 					tg = job.LookupTaskGroup(tg.Name)
 					downgradedJob = job
 					// (Norca) A version can have two deployments: a promoted one, and one

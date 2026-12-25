@@ -150,6 +150,10 @@ BUG FIXES:
 
 * jobs: `norca job validate` and `norca job plan` refuse the `scaling` block of a `system` job, as `norca job run` does. So do the servers when a job is registered without the HTTP API.
 
+* scheduler: The servers keep the version of a job that runs as long as later versions wait for the promotion of their canaries or for their approval, also when more of these are registered than `job_tracked_versions` allows, 6 by default. Before, that version was forgotten if it was never marked stable: a lost allocation of it was replaced with the newest version, without a promotion, and ran beside the new one when its client came back.
+
+* scheduler: While canaries wait for their promotion, a lost allocation is no longer replaced with a version that was rejected at its approval gate, or that still waited there when the next one came.
+
 * scheduler: A failed allocation that has its replacement is stopped also when the servers refused that stop, because the plan had no room for something else on the same node. Before, it kept the desired status `run`: until the next evaluation after the end of the work in a batch job, for good in a service job.
 
 * scheduler: With `interrupted = "fail"` in the `reschedule` block of a batch job, work that failed because of another task is tried again also when its own task restarted often before it was stopped. And work that ended with success in the `shutdown_delay` of its task counts as ended by itself, so that a `poststop` task that fails after it makes the allocation a failed one. Before, both counted as interrupted, and the work was not done again.

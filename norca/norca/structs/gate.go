@@ -4,6 +4,7 @@
 package structs
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 )
@@ -182,6 +183,45 @@ func (j *Job) HeldAtGate(deployments []*Deployment, allocs []*Allocation) bool {
 	return !slices.ContainsFunc(allocs, func(a *Allocation) bool {
 		return a.Job != nil && a.Job.CreateIndex == j.CreateIndex && a.Job.Version == j.Version
 	})
+}
+
+// StableDeployment returns the deployment of the version of a group that is placed while the
+// canaries of a later one are not promoted: the newest one whose canaries are promoted, or that
+// has none. A version that waits for its approval, or that was rejected, never ran. deployments
+// are those of the job. It is nil when there is none.
+func StableDeployment(group string, deployments []*Deployment) *Deployment {
+	var stable *Deployment
+	for _, d := range deployments {
+		state := d.TaskGroups[group]
+		if state == nil || !state.Promoted && state.DesiredCanaries > 0 ||
+			d.Gate != nil && d.Gate.Decision != DeploymentGateApproved {
+			continue
+		}
+		if stable == nil || cmp.Or(cmp.Compare(d.JobVersion, stable.JobVersion), cmp.Compare(d.CreateIndex, stable.CreateIndex)) > 0 {
+			stable = d
+		}
+	}
+	return stable
+}
+
+// ServingVersions returns the versions that the groups of the job have by its deployments while
+// job, the current version, waits for its approval or for the promotion of its canaries, those
+// of a group that job removes too, and the groups of job of which no deployment tells it.
+func ServingVersions(job *Job, deployments []*Deployment) (versions map[uint64]bool, unknown []string) {
+	versions = make(map[uint64]bool)
+	for _, d := range deployments {
+		for group := range d.TaskGroups {
+			if stable := StableDeployment(group, deployments); stable != nil {
+				versions[stable.JobVersion] = true
+			}
+		}
+	}
+	for _, tg := range job.TaskGroups {
+		if StableDeployment(tg.Name, deployments) == nil {
+			unknown = append(unknown, tg.Name)
+		}
+	}
+	return versions, unknown
 }
 
 // RunsOlderGroups returns whether the groups of an older version can hold while job is
