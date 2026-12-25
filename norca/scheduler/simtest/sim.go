@@ -12,7 +12,6 @@ import (
 	"math/rand"
 	"slices"
 	"testing"
-	"testing/cryptotest"
 	"testing/synctest"
 	"time"
 
@@ -102,6 +101,7 @@ func NewRunner(t *testing.T, cfg Config, applier func() Applier) *Runner {
 // calls time.Now.
 func (r *Runner) Run(s Scenario) Report {
 	r.t.Helper()
+	defer random.reset()
 	var report Report
 	synctest.Test(r.t, func(*testing.T) {
 		sim := newSim(r, s)
@@ -287,7 +287,7 @@ func (s *Sim) reseed(words ...any) {
 	h := fnv.New64a()
 	fmt.Fprint(h, s.Scenario.Seed)
 	fmt.Fprintln(h, words...)
-	cryptotest.SetGlobalRandom(s.t, h.Sum64())
+	random.seed(h.Sum64())
 	rand.Seed(int64(h.Sum64())) //nolint:staticcheck // the only way to fix the global source
 }
 
