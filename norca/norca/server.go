@@ -471,6 +471,9 @@ type Server struct {
 	// Nomad router.
 	statsFetcher *StatsFetcher
 
+	// batchWork counts how much of the work of the batch jobs is done (Norca).
+	batchWork *batchWorkCounter
+
 	// EnterpriseState is used to fill in state for Pro/Ent builds
 	EnterpriseState
 
@@ -573,6 +576,8 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 
 	// Create the periodic dispatcher for launching periodic jobs.
 	s.periodicDispatcher = NewPeriodicDispatch(s.logger, s)
+
+	s.batchWork = newBatchWorkCounter()
 
 	// Initialize the stats fetcher that autopilot will use.
 	s.statsFetcher = NewStatsFetcher(s.logger, s.connPool, s.config.Region)

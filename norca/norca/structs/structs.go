@@ -5622,7 +5622,7 @@ type JobSummary struct {
 	Children *JobChildrenSummary
 
 	// Work says per task group of a batch job how much of its work is done (Norca). It is
-	// not stored: the endpoint counts it when somebody asks, see BatchWork.
+	// not stored: the servers count it when somebody asks, see BatchWork.
 	Work map[string]TaskGroupWork
 
 	// Raft Indexes
