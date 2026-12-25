@@ -88,8 +88,8 @@ func (g *demandGroup) isRefusalOver(ref *refusal, tries []nodeTry, now time.Time
 // reports them. The status stays as it is when the operator is gone, so a node in it that is to
 // join counts no longer than wayTime. After that the servers know better: when it has joined it
 // is a node of the group, and otherwise it is late. A running operator has no such node: it
-// reports one that is slow, and deletes it at join.deadline. Only one whose clock is far behind
-// has, and it is still to delete the machine and to count that it failed. So a node that is late
+// reports one that is slow, and deletes it at join.deadline. Only one whose provider has a clock
+// far behind has, and it is still to delete the machine and to count that it failed. So a node that is late
 // holds no work, but its scale is not taken back (notNeeded).
 //
 // marked returns the nodes that name the group. It is called only when a node is late.

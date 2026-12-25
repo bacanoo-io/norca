@@ -210,7 +210,7 @@ BUG FIXES:
 
 * autoscaler: The oscillation protection of a node group no longer counts when nodes are taken back that were asked for and never made. When work came and went three times in 10 minutes while the provider made no machines, the group was suspended for 15 minutes with the scale raised, so machines were made later that nothing needed.
 
-* node scaling: The machines that a node group asked for before its template changed, or `join.resume_generation` was raised, no longer count for its join failures. When those of a bad template failed after the change, the group stopped (`JoinFailing`) for `join.retry_after`, though no machine of the new one had failed. They are still deleted when they do not join.
+* node scaling: The machines that a node group asked for before its template changed, or `join.resume_generation` was raised, no longer count for its join failures. When those of a bad template failed after the change, the group stopped (`JoinFailing`) for `join.retry_after`, though no machine of the new one had failed. They are still deleted when they do not join. Each machine carries its template as the label `norca.join_revision`, so those that are made after the change for a request from before it count.
 
 * autoscaler: An allocation that failed and waits for its reschedule delay no longer keeps a node from being removed when that node could not take it any more either: the node does not meet a constraint of the job, is not in its pool or datacenters, or is too small. The same holds for the drain plan of a node (`Node.DrainPlan`).
 
@@ -219,6 +219,10 @@ BUG FIXES:
 * autoscaler: What a node group waits for goes on when the leader changes, in `status.waits` of the group. A new leader acts on it once it has seen the same itself for two minutes, as without a leader nobody could place work or report. It is written when a wait begins and ends, not while it lasts. Before, a new leader began to wait again, so with leaders that changed more often than `unneeded_for` a node group was never lowered, and its own node was not removed beside a node that stands by when they changed each hour. A scale down of a job that waits for `settle_timeout` goes on as well, from the times of its allocations.
 
 * autoscaler: After a change of the leader no node group is lowered that counts on a node of which the new leader has not heard yet: one that stays in the group, stands by for it, or would take the work. Such a node looks ready until `failover_heartbeat_ttl` is over, also when it was lost together with the leader, as when a datacenter goes down, and its work was sent there. The drain plan of a node (`Node.DrainPlan`) counts work that only such a node would take in `Unchecked`.
+
+* node scaling: A machine counts for `join.deadline` and `join.slow_after` from when the operator saw it first, by the clock of the operator (`seen` in `status.nodes`). The time at which the provider made it was compared with that clock before. With a clock 12 minutes ahead machines were deleted 3 minutes after they were made and the group stopped, and with one hours behind a machine that did not join was not deleted. The sweep of orphaned machines counts in the same way, so `-orphan-after` begins again with a new leader of the operator.
+
+* autoscaler: A new leader that begins just after `system gc`, or after a short `eval_gc_threshold`, keeps the scale of a job for `settle_timeout` when instances of it were lost. It took a job whose lost instances were removed from the state for one that has not been settled since its count was set, and scaled it down at once.
 
 * autoscaler: The ceiling that a quota sets for a batch job no longer counts finished allocations with an index above the count, nor those that their client stopped.
 
