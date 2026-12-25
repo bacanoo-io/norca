@@ -643,6 +643,23 @@ func TestBatchSched_InterruptedPolicyFailedThenStopped(t *testing.T) {
 	}
 }
 
+// The main task of web[1] waited for something when the servers stopped it, and never started.
+// Its client ran the poststop task all the same, which does none of the work.
+func TestBatchSched_InterruptedOnlyPoststopRan(t *testing.T) {
+	ci.Parallel(t)
+	b := newBatchStop(t, holdInterrupted, withLifecycle)
+	b.addNode()
+	web1 := b.at(1)
+	b.migrate(web1)
+	b.eval()
+	b.runs(0)
+	never := &structs.TaskState{State: structs.TaskStateDead, FinishedAt: time.Now()}
+	b.report(web1, structs.AllocClientStatusComplete, map[string]*structs.TaskState{
+		"web": never, "prestart": never.Copy(), "sidecar": never.Copy(), "poststop": taskFinished()})
+	b.eval()
+	b.runs(0, 1)
+}
+
 // web[1] failed as often as the reschedule block allows. With interrupted = "fail" no new
 // version does it again, until its tasks change, it has another attempt, or one asks for it.
 func TestBatchSched_FailedForGood(t *testing.T) {

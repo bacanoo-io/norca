@@ -12023,12 +12023,22 @@ func (a *Allocation) HasWorkOf(job *Job) bool {
 }
 
 // MayHaveStarted returns whether a task of the allocation was started, or may have been
-// (Norca): before the client reports the end nobody knows, and of a lost one never.
+// (Norca): before the client reports the end nobody knows, and of a lost one never. A poststop
+// task does not count: its client runs it also when no other one was started.
 func (a *Allocation) MayHaveStarted() bool {
 	if a.ClientStatus != AllocClientStatusComplete && a.ClientStatus != AllocClientStatusFailed {
 		return true
 	}
-	for _, state := range a.TaskStates {
+	var group *TaskGroup
+	if a.Job != nil {
+		group = a.Job.LookupTaskGroup(a.TaskGroup)
+	}
+	for name, state := range a.TaskStates {
+		if group != nil {
+			if task := group.LookupTask(name); task != nil && task.IsPoststop() {
+				continue
+			}
+		}
 		if state != nil && (!state.StartedAt.IsZero() ||
 			slices.ContainsFunc(state.Events, func(event *TaskEvent) bool { return event.Type == TaskStarted })) {
 			return true

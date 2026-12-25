@@ -138,13 +138,17 @@ func (c *Cluster) updated(a *structs.Allocation, job *structs.Job) bool {
 }
 
 // started returns whether a task of the allocation may have run: only its client can tell
-// that none did, at the end.
+// that none did, at the end. A poststop task does none of the work.
 func started(a *structs.Allocation) bool {
 	if a.ClientStatus != "complete" && a.ClientStatus != "failed" {
 		return true
 	}
-	for _, s := range a.TaskStates {
-		if !s.StartedAt.IsZero() {
+	after := map[string]bool{}
+	for _, t := range groupOf(a.Job, a.TaskGroup).Tasks {
+		after[t.Name] = t.Lifecycle != nil && t.Lifecycle.Hook == "poststop"
+	}
+	for name, s := range a.TaskStates {
+		if !s.StartedAt.IsZero() && !after[name] {
 			return true
 		}
 	}

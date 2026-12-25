@@ -266,6 +266,44 @@ func TestAllocation_EndNeedsEval_NeverStarted(t *testing.T) {
 	must.False(t, stopped.EndNeedsEval(end, job))
 }
 
+// Whether a task was started decides whether work can be placed again without doing a part of
+// it twice. What runs after the main tasks does no work of its own.
+func TestAllocation_MayHaveStarted(t *testing.T) {
+	ci.Parallel(t)
+	never := &TaskState{State: TaskStateDead, FinishedAt: time.Now(), Events: []*TaskEvent{NewTaskEvent(TaskReceived), NewTaskEvent(TaskKilled)}}
+	ran := &TaskState{State: TaskStateDead, StartedAt: time.Now(), FinishedAt: time.Now(), Events: []*TaskEvent{NewTaskEvent(TaskStarted)}}
+	const complete, failed = AllocClientStatusComplete, AllocClientStatusFailed
+	for name, tc := range map[string]struct {
+		client string
+		states map[string]*TaskState
+		noJob  bool
+		want   bool
+	}{
+		"never":            {client: complete, states: map[string]*TaskState{"web": never, "pre": never, "post": never}},
+		"no state":         {client: complete},
+		"ran":              {client: complete, states: map[string]*TaskState{"web": ran, "pre": ran, "post": ran}, want: true},
+		"only poststop":    {client: complete, states: map[string]*TaskState{"web": never, "pre": never, "post": ran}},
+		"only prestart":    {client: complete, states: map[string]*TaskState{"web": never, "pre": ran, "post": never}, want: true},
+		"poststop, no job": {client: complete, states: map[string]*TaskState{"web": never, "post": ran}, noJob: true, want: true},
+		"failed, never":    {client: failed, states: map[string]*TaskState{"web": never, "pre": never, "post": never}},
+		"failed, poststop": {client: failed, states: map[string]*TaskState{"web": never, "pre": never, "post": ran}},
+		"still running":    {client: AllocClientStatusRunning, states: map[string]*TaskState{"web": never}, want: true},
+		"lost":             {client: AllocClientStatusLost, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := settleAlloc("a", 0, 1, AllocDesiredStatusStop, tc.client, true)
+			a.Job.TaskGroups[0].Tasks = append(a.Job.TaskGroups[0].Tasks,
+				&Task{Name: "pre", Lifecycle: &TaskLifecycleConfig{Hook: TaskLifecycleHookPrestart}},
+				&Task{Name: "post", Lifecycle: &TaskLifecycleConfig{Hook: TaskLifecycleHookPoststop}})
+			a.TaskStates = tc.states
+			if tc.noJob {
+				a.Job = nil
+			}
+			must.Eq(t, tc.want, a.MayHaveStarted())
+		})
+	}
+}
+
 func TestReschedulePolicy_Interrupted(t *testing.T) {
 	ci.Parallel(t)
 	for _, tc := range []struct{ jobType, value, err, warning string }{
