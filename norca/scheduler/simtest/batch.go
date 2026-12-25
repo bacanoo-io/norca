@@ -39,6 +39,9 @@ func BatchRulesConfig() Config {
 			tg.Protected = rules%3 == 0
 			tg.Hold = j.Type == "batch" && rules/3%5 < 2
 			tg.Tasks[0].ExitDone = j.Type == "batch" && rules/15%2 == 0
+			if len(tg.Tasks) > 1 && rules/30%2 == 0 {
+				tg.Tasks[1].Hook, tg.Tasks[1].Sidecar = "poststop", false
+			}
 		}
 	}
 	batch := func(g *Gen) (int, bool) {

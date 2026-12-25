@@ -605,6 +605,48 @@ func TestBatchSched_InterruptedBackInNewVersion(t *testing.T) {
 	}
 }
 
+// The work of web[1] was stopped, and the task that runs after it fails. That is no failure of
+// the work: with "fail" it is held, and with "rerun" it runs again without an attempt.
+func TestBatchSched_InterruptedThenPoststopFails(t *testing.T) {
+	ci.Parallel(t)
+	for _, interrupted := range []string{structs.RescheduleInterruptedFail, structs.RescheduleInterruptedRerun} {
+		for _, attempts := range []int{0, 1} {
+			for _, by := range []string{"servers", "servers, seen before the end", "client"} {
+				t.Run(fmt.Sprintf("%s, %d attempts, by the %s", interrupted, attempts, by), func(t *testing.T) {
+					ci.Parallel(t)
+					b := newBatchStop(t, withLifecycle, func(tg *structs.TaskGroup) {
+						tg.ReschedulePolicy = &structs.ReschedulePolicy{Attempts: attempts, Interval: time.Hour, Delay: time.Minute,
+							DelayFunction: "constant", Interrupted: interrupted}
+						if by == "client" {
+							tg.StopAfterClientDisconnect = pointer.Of(time.Minute)
+						}
+					})
+					b.addNode()
+					web1 := b.at(1)
+					if by != "client" {
+						b.migrate(web1)
+						b.eval()
+					}
+					if by == "servers, seen before the end" {
+						b.eval()
+					}
+					states := taskStates(web1, taskKilled())
+					states["poststop"] = taskFailed()
+					b.report(web1, structs.AllocClientStatusFailed, states)
+					b.eval()
+					b.eval()
+					if interrupted == structs.RescheduleInterruptedFail {
+						b.runs(0)
+						return
+					}
+					b.runs(0, 1)
+					must.Nil(t, b.at(1).RescheduleTracker)
+				})
+			}
+		}
+	}
+}
+
 // The client stopped web[1] by itself (stop_after_client_disconnect). It gets the mark of
 // the servers, so that one sees why nothing runs.
 func TestBatchSched_InterruptedByItsClient(t *testing.T) {

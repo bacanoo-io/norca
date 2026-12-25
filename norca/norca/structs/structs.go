@@ -9433,17 +9433,22 @@ func (ts *TaskState) Successful() bool {
 	return ts.State == TaskStateDead && !ts.Failed
 }
 
-// wasKilled returns whether the client killed the last run of the task, or the task while it
-// was to run again (Norca). A task that did not run then has no event Killed.
-func (ts *TaskState) wasKilled() bool {
-	if ts == nil || ts.State != TaskStateDead {
-		return false
+// stoppedFromOutside returns whether the client killed the last run of the task, or the task
+// while it was to run again, and not because of another task of the allocation (Norca): the
+// client notes that before it kills. What it notes later changes nothing. A task that did not
+// run then has no event Killed.
+func (ts *TaskState) stoppedFromOutside() bool {
+	run := 0
+	for i, event := range ts.Events {
+		if event.Type == TaskStarted {
+			run = i
+		}
 	}
-	for i := len(ts.Events) - 1; i >= 0; i-- {
-		switch ts.Events[i].Type {
-		case TaskKilled, TaskKilling:
+	for _, event := range ts.Events[run:] {
+		switch event.Type {
+		case TaskKilling, TaskKilled:
 			return true
-		case TaskStarted:
+		case TaskSiblingFailed, TaskLeaderDead, TaskMainDead:
 			return false
 		}
 	}
@@ -12061,10 +12066,37 @@ func (a *Allocation) holdsInterrupted(job *Job) bool {
 	return group != nil && group.ReschedulePolicy.HoldsInterrupted()
 }
 
-// failedByItself returns whether the allocation failed, and not because the servers stopped it
-// (Norca). A task that the client kills has not failed.
+// stoppedFromOutside returns whether the work of the allocation was stopped for a reason that
+// is not in the allocation (Norca): the servers stopped it, or the time of
+// stop_after_client_disconnect was over. The tasks that do the work tell it, the leader alone
+// when there is one: they were killed, and none of them failed. A task that fails because of the
+// stop, as one that runs after it may, changes nothing.
+func (a *Allocation) stoppedFromOutside() bool {
+	var group *TaskGroup
+	if a.Job != nil {
+		group = a.Job.LookupTaskGroup(a.TaskGroup)
+	}
+	if group == nil {
+		return false
+	}
+	stopped, failed := false, false
+	for _, task := range group.Tasks {
+		state := a.TaskStates[task.Name]
+		switch {
+		case state == nil:
+		case task.Leader:
+			return !state.Failed && state.stoppedFromOutside()
+		case task.IsMain():
+			stopped, failed = stopped || state.stoppedFromOutside(), failed || state.Failed
+		}
+	}
+	return stopped && !failed
+}
+
+// failedByItself returns whether the allocation failed, and not because it was stopped (Norca).
+// A task that the client kills has not failed.
 func (a *Allocation) failedByItself() bool {
-	if a.ClientStatus != AllocClientStatusFailed {
+	if a.ClientStatus != AllocClientStatusFailed || a.stoppedFromOutside() {
 		return false
 	}
 	for _, state := range a.TaskStates {
@@ -12145,19 +12177,8 @@ func (a *Allocation) IsPreemptible() bool {
 // and the servers did not ask for it (Norca): the time of stop_after_client_disconnect was
 // over, and the client is back before the servers took its node for down.
 func (a *Allocation) StoppedByClient() bool {
-	if a.DesiredStatus != AllocDesiredStatusRun || a.ClientStatus != AllocClientStatusComplete || a.Job == nil {
-		return false
-	}
-	group := a.Job.LookupTaskGroup(a.TaskGroup)
-	if group == nil || a.RanSuccessfully() {
-		return false
-	}
-	for _, task := range group.Tasks {
-		if (task.Leader || task.IsMain()) && a.TaskStates[task.Name].wasKilled() {
-			return true
-		}
-	}
-	return false
+	ended := a.ClientStatus == AllocClientStatusComplete || a.ClientStatus == AllocClientStatusFailed
+	return ended && a.DesiredStatus == AllocDesiredStatusRun && !a.RanSuccessfully() && a.stoppedFromOutside()
 }
 
 // SettledWork is the work of a group of a batch job for which nothing is to be placed

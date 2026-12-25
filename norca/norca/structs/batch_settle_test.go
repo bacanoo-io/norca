@@ -368,20 +368,30 @@ func TestAllocation_EndNeedsEval(t *testing.T) {
 	must.Eq(t, TaskStateRunning, stopped.TaskStates["web"].State)
 }
 
-// The last run of a task counts: one that was killed and restarted before is not killed.
-func TestTaskState_wasKilled(t *testing.T) {
+// The last run of a task counts: one that was killed and restarted before is not killed. The
+// reason comes before the kill, and one that comes later does not count.
+func TestTaskState_stoppedFromOutside(t *testing.T) {
 	ci.Parallel(t)
-	state := func(events ...string) *TaskState {
+	for _, tc := range []struct {
+		events []string
+		want   bool
+	}{
+		{nil, false},
+		{[]string{TaskStarted, TaskKilling, TaskTerminated, TaskKilled}, true},
+		{[]string{TaskStarted, TaskKilling}, true},
+		{[]string{TaskReceived, TaskKilling, TaskKilled}, true},
+		{[]string{TaskStarted, TaskTerminated, TaskRestarting, TaskKilling}, true},
+		{[]string{TaskStarted, TaskTerminated}, false},
+		{[]string{TaskStarted, TaskKilled, TaskStarted, TaskTerminated}, false},
+		{[]string{TaskStarted, TaskSiblingFailed, TaskKilling, TaskTerminated, TaskKilled}, false},
+		{[]string{TaskStarted, TaskLeaderDead, TaskKilling, TaskTerminated, TaskKilled}, false},
+		{[]string{TaskStarted, TaskMainDead, TaskKilling, TaskTerminated, TaskKilled}, false},
+		{[]string{TaskStarted, TaskKilling, TaskSiblingFailed, TaskTerminated, TaskKilled}, true},
+	} {
 		ts := &TaskState{State: TaskStateDead}
-		for _, event := range events {
+		for _, event := range tc.events {
 			ts.Events = append(ts.Events, NewTaskEvent(event))
 		}
-		return ts
+		must.Eq(t, tc.want, ts.stoppedFromOutside(), must.Sprint(tc.events))
 	}
-	var none *TaskState
-	must.False(t, none.wasKilled())
-	must.True(t, state(TaskStarted, TaskKilling, TaskTerminated, TaskKilled).wasKilled())
-	must.True(t, state(TaskStarted, TaskTerminated, TaskRestarting, TaskKilling).wasKilled())
-	must.False(t, state(TaskStarted, TaskTerminated).wasKilled())
-	must.False(t, state(TaskStarted, TaskKilled, TaskStarted, TaskTerminated).wasKilled())
 }

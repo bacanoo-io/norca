@@ -79,9 +79,10 @@ func (c *Cluster) FailedForGood(job *structs.Job, tg *structs.TaskGroup, known m
 	return last
 }
 
-// failed returns whether the allocation failed by itself.
+// failed returns whether the allocation failed by itself. A task that fails after its client
+// killed the main task does not make it so.
 func failed(a *structs.Allocation) bool {
-	if a.ClientStatus != "failed" {
+	if a.ClientStatus != "failed" || killed(a) {
 		return false
 	}
 	for _, s := range a.TaskStates {
@@ -90,6 +91,16 @@ func failed(a *structs.Allocation) bool {
 		}
 	}
 	return a.DesiredStatus == "run"
+}
+
+// killed returns whether the client killed the main task of the allocation, of which the groups
+// here have one, and it did not fail.
+func killed(a *structs.Allocation) bool {
+	return slices.ContainsFunc(groupOf(a.Job, a.TaskGroup).Tasks, func(t *structs.Task) bool {
+		s := a.TaskStates[t.Name]
+		return t.Lifecycle == nil && s != nil && !s.Failed &&
+			slices.ContainsFunc(s.Events, func(e *structs.TaskEvent) bool { return e.Type == structs.TaskKilled })
+	})
 }
 
 // lastOfWork returns for each name of a group that does not do interrupted work again the
@@ -501,12 +512,13 @@ func Replacements(c *Cluster) []Violation {
 		if !sameVersion(old, a.Job) {
 			continue
 		}
-		// What an operator asked for does not wait
-		if old.ClientStatus != "failed" || endedAway(old) || old.DesiredTransition.ShouldForceReschedule() {
+		// What an operator asked for does not wait, and what takes the place of one that was
+		// stopped neither, whatever failed after that
+		if old.ClientStatus != "failed" || killed(old) || endedAway(old) || old.DesiredTransition.ShouldForceReschedule() {
 			continue
 		}
-		// It was replaced while its client was away, and failed after the return
-		if _, returned := old.LastReconnect(); returned && created.Before(endedAt(old)) {
+		// It was replaced before it failed: it was stopped, or its client was away
+		if created.Before(endedAt(old)) {
 			continue
 		}
 		policy := groupOf(old.Job, old.TaskGroup).ReschedulePolicy

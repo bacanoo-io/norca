@@ -228,6 +228,19 @@ func deadTasks(a *structs.Allocation, exit int, killed bool) map[string]*structs
 	return states
 }
 
+// poststopFails lets the tasks fail that run after the others, and returns whether there is one.
+// Nobody kills them.
+func poststopFails(a *structs.Allocation, states map[string]*structs.TaskState) bool {
+	found := false
+	for _, task := range a.Job.LookupTaskGroup(a.TaskGroup).Tasks {
+		if state := states[task.Name]; task.IsPoststop() && state != nil {
+			found, state.Failed = true, true
+			state.Events = []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskStarted), structs.NewTaskEvent(structs.TaskTerminated).SetExitCode(1)}
+		}
+	}
+	return found
+}
+
 // running returns whether the deployment with the ID is active.
 func (s *Sim) running(id string) bool {
 	if id == "" {

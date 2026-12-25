@@ -673,7 +673,8 @@ func shouldFilter(alloc *structs.Allocation, isBatch bool) (untainted, ignore bo
 		return false, true
 	}
 	if isBatch {
-		return alloc.ClientStatus != structs.AllocClientStatusFailed, false
+		// (Norca) What was stopped has not failed, also when a task failed because of it
+		return alloc.ClientStatus != structs.AllocClientStatusFailed || alloc.StoppedByClient(), false
 	}
 	return false, alloc.ClientStatus == structs.AllocClientStatusComplete || alloc.ClientStatus == structs.AllocClientStatusLost
 }
