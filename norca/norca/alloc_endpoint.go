@@ -7,6 +7,7 @@ package norca
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
@@ -181,6 +182,15 @@ func (a *Alloc) GetAlloc(args *structs.AllocSpecificRequest,
 				}
 
 				reply.Index = out.ModifyIndex
+
+				// (Norca) Whether interrupted work is done again depends on the job too
+				if out.TerminalStatus() && out.Job != nil && out.Job.Type == structs.JobTypeBatch {
+					var index uint64
+					if reply.Alloc, index, err = describeHeldWork(ws, state, out); err != nil {
+						return err
+					}
+					reply.Index = max(reply.Index, index)
+				}
 			} else {
 				// Use the last index that affected the allocs table
 				index, err := state.Index("allocs")
@@ -195,6 +205,33 @@ func (a *Alloc) GetAlloc(args *structs.AllocSpecificRequest,
 			return nil
 		}}
 	return a.srv.blockingRPC(&opts)
+}
+
+// describeHeldWork returns the allocation of a batch job as the API shows it, and the index of
+// the job that this depends on (Norca). The stored description says why the allocation was
+// stopped; that its work is not done again is added here, because it is so only until a new
+// version or an operator asks for the work.
+func describeHeldWork(ws memdb.WatchSet, state *state.StateStore, alloc *structs.Allocation) (*structs.Allocation, uint64, error) {
+	job, err := state.JobByID(ws, alloc.Namespace, alloc.JobID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if job == nil {
+		index, err := state.Index("jobs")
+		return alloc, index, err
+	}
+	if !alloc.Interrupted(job) {
+		return alloc, job.ModifyIndex, nil
+	}
+	allocs, err := state.AllocsByJob(nil, alloc.Namespace, alloc.JobID, true)
+	if err != nil {
+		return nil, 0, err
+	}
+	if alloc.IsHeld(job, allocs) {
+		alloc = alloc.CopySkipJob()
+		alloc.DesiredDescription = strings.TrimPrefix(alloc.DesiredDescription+"; its work was interrupted and is not done again", "; ")
+	}
+	return alloc, job.ModifyIndex, nil
 }
 
 // GetAllocs is used to lookup a set of allocations

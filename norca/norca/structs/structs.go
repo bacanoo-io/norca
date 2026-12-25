@@ -12049,6 +12049,21 @@ func (a *Allocation) Interrupted(job *Job) bool {
 		!a.DesiredTransition.ShouldForceReschedule() && a.MayHaveStarted() && !a.DidWork(job)
 }
 
+// IsHeld returns whether the work of the allocation is not done again in the batch job because
+// it was interrupted (Norca, SettleBatch). allocs are the allocations of the job.
+func (a *Allocation) IsHeld(job *Job, allocs []*Allocation) bool {
+	if !a.Interrupted(job) {
+		return false
+	}
+	named := make(map[string]*Allocation)
+	for _, other := range allocs {
+		if other.Name == a.Name {
+			named[other.ID] = other
+		}
+	}
+	return SettleBatch(job, named).Interrupted[a.ID] != nil
+}
+
 // StoppedUnstarted returns whether the servers stopped the allocation, nothing was placed
 // for it since interrupted work is not done again, and its client told that it had not
 // started it (Norca). Its work is still to be done, unless the job is stopped.

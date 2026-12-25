@@ -283,10 +283,6 @@ func formatAllocBasicInfo(alloc *api.Allocation, client *api.Client, uuidLength 
 		fmt.Sprintf("Modified|%s", formattedModifyTime),
 	}
 
-	if line := notRunAgain(alloc); line != "" {
-		basic = append(basic, "Not Run Again|"+line)
-	}
-
 	if alloc.DeploymentID != "" {
 		health := "unset"
 		canary := false
@@ -340,47 +336,6 @@ func formatAllocBasicInfo(alloc *api.Allocation, client *api.Client, uuidLength 
 	}
 
 	return formatKV(basic), nil
-}
-
-// notRunAgain says that the work of a preempted or lost allocation of a batch job is not done
-// again (interrupted = "fail"). Its description says only why it was stopped; that of any
-// other stop says this too.
-func notRunAgain(alloc *api.Allocation) string {
-	if alloc.Job == nil || alloc.Job.Type == nil || *alloc.Job.Type != api.JobTypeBatch || alloc.NextAllocation != "" {
-		return ""
-	}
-	group := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
-	if group == nil || group.ReschedulePolicy == nil || group.ReschedulePolicy.Interrupted == nil ||
-		*group.ReschedulePolicy.Interrupted != "fail" {
-		return ""
-	}
-	const line = `its work was interrupted, and the reschedule block has interrupted = "fail"`
-	if alloc.ClientStatus == api.AllocClientStatusLost {
-		return line
-	}
-	if alloc.DesiredStatus != api.AllocDesiredStatusEvict || alloc.ClientStatus != api.AllocClientStatusComplete {
-		return ""
-	}
-	for _, task := range group.Tasks {
-		state := alloc.TaskStates[task.Name]
-		if state == nil || state.StartedAt.IsZero() {
-			continue
-		}
-		exit, killed := 0, false
-		for _, event := range state.Events {
-			switch event.Type {
-			case api.TaskTerminated:
-				exit = event.ExitCode
-			case api.TaskKilled:
-				killed = true
-			}
-		}
-		// Only the end of a main task tells about the work
-		if task.Lifecycle == nil && killed && (exit != 0 || !task.KillExitDone) {
-			return line
-		}
-	}
-	return ""
 }
 
 func formatAllocNetworkInfo(alloc *api.Allocation) string {
