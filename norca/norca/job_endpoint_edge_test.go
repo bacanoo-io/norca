@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -120,4 +121,39 @@ func TestJob_Register_EdgeAndCapacity(t *testing.T) {
 	}, &planReply))
 	must.NotNil(t, planReply.Annotations)
 	must.MapNotEmpty(t, planReply.FailedTGAllocs)
+}
+
+// The dry run of the placements asks for the counts that the registration would store.
+func TestJob_CapacityCheck_Counts(t *testing.T) {
+	ci.Parallel(t)
+	srv, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanup()
+	testutil.WaitForLeader(t, srv.RPC)
+	stored := mock.Job()
+	stored.TaskGroups[0].Count = 3
+	scaled := stored.TaskGroups[0].Copy()
+	scaled.Name = "scaled"
+	scaled.Scaling = &structs.ScalingPolicy{Min: 1, Max: 2, Enabled: true, Type: structs.ScalingPolicyTypeHorizontal}
+	scaled.Count = 2
+	scaled.Scaling.ID = uuid.Generate()
+	stored.TaskGroups = append(stored.TaskGroups, scaled)
+	scaled.Scaling.TargetTaskGroup(stored, scaled)
+	must.NoError(t, srv.State().UpsertJob(structs.MsgTypeTestSetup, 1000, nil, stored))
+	job := stored.Copy()
+	job.TaskGroups[0].Count, job.TaskGroups[1].Count = 8, 6
+	job.TaskGroups[1].Scaling.Max = 7
+
+	for name, tc := range map[string]struct {
+		preserve, reset bool
+		web, scaled     int
+	}{"plain": {web: 8, scaled: 2}, "preserve": {preserve: true, web: 3, scaled: 2}, "reset": {reset: true, web: 8, scaled: 6}} {
+		t.Run(name, func(t *testing.T) {
+			check := NewJobEndpoints(srv, nil).capacityCheck(&structs.JobRegisterRequest{Job: job.Copy(), PreserveCounts: tc.preserve, ResetCounts: tc.reset,
+				WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}})
+			must.Eq(t, "", check.Error)
+			// There is no node
+			must.Eq(t, tc.web, check.FailedTGAllocs["web"].CoalescedFailures+1)
+			must.Eq(t, tc.scaled, check.FailedTGAllocs["scaled"].CoalescedFailures+1)
+		})
+	}
 }

@@ -80,7 +80,18 @@ func (j *Job) capacityCheck(args *structs.JobRegisterRequest) *structs.JobCapaci
 		Job:            args.Job.Copy(),
 		PolicyOverride: args.PolicyOverride,
 		Rerun:          args.Rerun,
+		ResetCounts:    args.ResetCounts,
 		WriteRequest:   args.WriteRequest,
+	}
+	if args.PreserveCounts {
+		// A plan does not know PreserveCounts: it takes the counts as they are here
+		existing, err := j.srv.State().JobByID(nil, args.RequestNamespace(), args.Job.ID)
+		if err != nil {
+			check.Error = err.Error()
+			return check
+		}
+		keepScaledCounts(existing, planArgs.Job, true, false)
+		planArgs.ResetCounts = true
 	}
 	var reply structs.JobPlanResponse
 	if err := j.plan(planArgs, &reply); err != nil {
