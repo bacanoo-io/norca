@@ -84,22 +84,26 @@ func only(number string) func(*structs.Job) {
 // fail lets the allocations of the job fail. They wait for a follow-up evaluation of the
 // status.
 func (c *cluster) fail(job *structs.Job, evalStatus string) {
-	eval := mock.Eval()
-	eval.JobID, eval.Status, eval.WaitUntil = job.ID, evalStatus, time.Now().Add(time.Hour)
-	c.index++
-	must.NoError(c.t, c.store.UpsertEvals(structs.MsgTypeTestSetup, c.index, []*structs.Evaluation{eval}))
 	allocs, err := c.store.AllocsByJob(nil, job.Namespace, job.ID, false)
 	must.NoError(c.t, err)
 	for _, alloc := range allocs {
-		failed := alloc.Copy()
-		failed.FollowupEvalID = eval.ID
-		c.index++
-		must.NoError(c.t, c.store.UpsertAllocs(structs.MsgTypeTestSetup, c.index, []*structs.Allocation{failed}))
-		failed = failed.Copy()
-		failed.ClientStatus = structs.AllocClientStatusFailed
-		c.index++
-		must.NoError(c.t, c.store.UpdateAllocsFromClient(structs.MsgTypeTestSetup, c.index, []*structs.Allocation{failed}))
+		c.failAlloc(alloc, evalStatus)
 	}
+}
+
+func (c *cluster) failAlloc(alloc *structs.Allocation, evalStatus string) {
+	eval := mock.Eval()
+	eval.JobID, eval.Status, eval.WaitUntil = alloc.JobID, evalStatus, time.Now().Add(time.Hour)
+	c.index++
+	must.NoError(c.t, c.store.UpsertEvals(structs.MsgTypeTestSetup, c.index, []*structs.Evaluation{eval}))
+	failed := alloc.Copy()
+	failed.FollowupEvalID = eval.ID
+	c.index++
+	must.NoError(c.t, c.store.UpsertAllocs(structs.MsgTypeTestSetup, c.index, []*structs.Allocation{failed}))
+	failed = failed.Copy()
+	failed.ClientStatus = structs.AllocClientStatusFailed
+	c.index++
+	must.NoError(c.t, c.store.UpdateAllocsFromClient(structs.MsgTypeTestSetup, c.index, []*structs.Allocation{failed}))
 }
 
 // drain starts a drain of the node.

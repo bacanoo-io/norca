@@ -12,6 +12,10 @@
 //
 // The work that is still on other nodes that go gets its places first: nodes that drain
 // together would be promised the same ones otherwise.
+//
+// Work that failed and waits for its reschedule delay may come back to its node, so it holds
+// the node when it has no other place. It does not when the node cannot take it any more
+// either: then nothing is lost with the node (isRefusedAtHome).
 package drainplan
 
 import (
@@ -162,11 +166,82 @@ func (p *Planner) Check(nodeID string, allocs []*structs.Allocation, limits Limi
 		if isOver {
 			return stuck, len(allocs) - i, nil
 		}
-		if s != nil {
+		if s == nil {
+			continue
+		}
+		isRefused, err := p.isRefusedAtHome(alloc)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !isRefused {
 			stuck = append(stuck, *s)
 		}
 	}
 	return stuck, 0, nil
+}
+
+// isRefusedAtHome reports whether the allocation waits for its reschedule delay, and its own
+// node would refuse it for good: the node is not one of the job, does not meet a constraint, or
+// has too little CPU, memory or disk beside its system jobs. The other work on the node does
+// not count, as it can go. Any other reason may end by itself, a volume in use or an unhealthy
+// driver say, and is none.
+func (p *Planner) isRefusedAtHome(alloc *structs.Allocation) (bool, error) {
+	if waits, err := p.waits(alloc); err != nil || !waits {
+		return false, err
+	}
+	node, err := p.snap.NodeByID(nil, alloc.NodeID)
+	if err != nil || node == nil || node.Status != structs.NodeStatusReady {
+		return false, err
+	}
+	// It is asked as if nobody had taken it out of service yet.
+	node = node.Copy()
+	node.DrainStrategy, node.SchedulingEligibility = nil, structs.NodeSchedulingEligible
+
+	others, err := p.snap.AllocsByNode(nil, node.ID)
+	if err != nil {
+		return false, err
+	}
+	others = slices.DeleteFunc(slices.Clone(others), func(other *structs.Allocation) bool {
+		return other.ID == alloc.ID || runsOnEveryNode(other)
+	})
+	sim := scheduler.NewPlacementSim(p.logger, p.snap)
+	sim.Vacate(others...)
+	check, err := sim.Drained(alloc)
+	switch {
+	case errors.Is(err, scheduler.ErrNoPlacement), errors.Is(err, scheduler.ErrNotCurrentVersion):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("checking allocation %s on its node: %w", alloc.ID, err)
+	case !check.Available(node):
+		return true, nil
+	}
+	place := check.On(node)
+	if place.Feasible {
+		return false, nil
+	}
+	if slices.Contains(roomReasons, place.Reason) {
+		return true, nil
+	}
+	job, err := p.snap.JobByID(nil, alloc.Namespace, alloc.JobID)
+	return isConstraintOf(alloc.Job, alloc.TaskGroup, place.Reason) || isConstraintOf(job, alloc.TaskGroup, place.Reason), err
+}
+
+// isConstraintOf reports whether the reason is a constraint of the group that only the node
+// itself can meet or not. Those on distinct values depend on where the other allocations run.
+func isConstraintOf(job *structs.Job, group, reason string) bool {
+	if job == nil {
+		return false
+	}
+	constraints := slices.Clone(job.Constraints)
+	if tg := job.LookupTaskGroup(group); tg != nil {
+		constraints = append(constraints, tg.Constraints...)
+		for _, task := range tg.Tasks {
+			constraints = append(constraints, task.Constraints...)
+		}
+	}
+	return slices.ContainsFunc(constraints, func(c *structs.Constraint) bool {
+		return c.Operand != structs.ConstraintDistinctHosts && c.Operand != structs.ConstraintDistinctProperty && c.String() == reason
+	})
 }
 
 // searches is what the searches for a place in one simulation found out. It only fills

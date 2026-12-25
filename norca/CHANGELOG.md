@@ -212,6 +212,8 @@ BUG FIXES:
 
 * node scaling: The machines that a node group asked for before its template changed, or `join.resume_generation` was raised, no longer count for its join failures. When those of a bad template failed after the change, the group stopped (`JoinFailing`) for `join.retry_after`, though no machine of the new one had failed. They are still deleted when they do not join.
 
+* autoscaler: An allocation that failed and waits for its reschedule delay no longer keeps a node from being removed when that node could not take it any more either: the node does not meet a constraint of the job, is not in its pool or datacenters, or is too small. The same holds for the drain plan of a node (`Node.DrainPlan`).
+
 * autoscaler: The ceiling that a quota sets for a batch job no longer counts finished allocations with an index above the count, nor those that their client stopped.
 
 * scheduler: An allocation that its client stopped because `stop_after_client_disconnect` was over is placed again also when the client is back before the servers took its node for down. Before, a batch job lost the work without a message, and a service job ran one allocation less until something else happened to it.
