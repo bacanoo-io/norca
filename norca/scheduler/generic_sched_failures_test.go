@@ -5,6 +5,8 @@ package scheduler
 
 import (
 	"fmt"
+	"math/rand"
+	"strings"
 	"testing"
 	"time"
 
@@ -635,34 +637,94 @@ func TestServiceSched_ManyUnusableVolumes(t *testing.T) {
 	}
 }
 
-// The volumes exist, but most of them cannot be reached from any node. Not all of these are
-// tried in one evaluation, and the ones that can be placed all are after a few.
+// The volumes exist, but most of them cannot be reached from any node, or only from one
+// without room, or from many without room. One evaluation places those that fit.
 func TestServiceSched_ManyVolumesOutOfReach(t *testing.T) {
 	ci.Parallel(t)
-	h, job := volumeCase(t, 3, 200, structs.VolumeTypeCSI)
-	volumeCreate(t, h, "plugin", withoutVolume()...)
-	for _, i := range withoutVolume() {
-		vol, err := h.State.CSIVolumeByID(nil, structs.DefaultNamespace, fmt.Sprintf("data[%d]", i))
-		must.NoError(t, err)
-		vol = vol.Copy()
-		vol.Topologies = []*structs.CSITopology{{Segments: map[string]string{"rack": "none"}}}
-		must.NoError(t, h.State.UpsertCSIVolume(h.NextIndex(), []*structs.CSIVolume{vol}))
+	rack := func(i int) map[string]string { return map[string]string{"rack": fmt.Sprintf("r%d", i)} }
+	for name, tc := range map[string]struct {
+		full     int // so many nodes without room, each in a rack of its own
+		topology func(i int) map[string]string
+		failures int
+	}{
+		"nowhere":           {0, func(int) map[string]string { return map[string]string{"rack": "none"} }, 196},
+		"other each":        {0, func(i int) map[string]string { return map[string]string{"rack": fmt.Sprint("none", i)} }, 196},
+		"one full node":     {200, rack, 196},
+		"many full nodes":   {200, func(int) map[string]string { return map[string]string{"zone": "full"} }, 196},
+		"another each full": {200, func(i int) map[string]string { return map[string]string{"zone": "full", "rack": rack(i)["rack"]} }, 196},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			for range 3 { // the order of the tries is another one each time
+				h, job := volumeCase(t, 3, 200, structs.VolumeTypeCSI)
+				for i := range tc.full {
+					n := mock.Node()
+					n.NodeResources.Cpu.CpuShares, n.ReservedResources = 1, nil
+					topology := &structs.CSITopology{Segments: map[string]string{"zone": "full", "rack": rack(i)["rack"]}}
+					n.CSINodePlugins = map[string]*structs.CSIInfo{"plugin": {PluginID: "plugin", Healthy: true,
+						NodeInfo: &structs.CSINodeInfo{MaxVolumes: 1000, AccessibleTopology: topology}}}
+					must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+				}
+				volumeCreate(t, h, "plugin", withoutVolume()...)
+				var volumes []*structs.CSIVolume
+				for _, i := range withoutVolume() {
+					vol, err := h.State.CSIVolumeByID(nil, structs.DefaultNamespace, fmt.Sprintf("data[%d]", i))
+					must.NoError(t, err)
+					vol = vol.Copy()
+					vol.Topologies = []*structs.CSITopology{{Segments: tc.topology(i)}}
+					volumes = append(volumes, vol)
+				}
+				must.NoError(t, h.State.UpsertCSIVolume(h.NextIndex(), volumes))
+				volumeCreate(t, h, "plugin", 77, 150, 199)
+				replProcess(t, h, job, structs.EvalTriggerJobRegister)
+				must.Eq(t, map[uint64][]int{job.Version: {77, 150, 199}}, rvLive(t, h, job))
+				must.Eq(t, tc.failures, h.Evals[0].FailedTGAllocs["web"].CoalescedFailures)
+			}
+		})
 	}
-	volumeCreate(t, h, "plugin", 77, 150, 199)
-	for range 60 {
-		replProcess(t, h, job, structs.EvalTriggerQueuedAllocs)
-		must.NotNil(t, h.Evals[len(h.Evals)-1].FailedTGAllocs["web"])
-		if len(rvLive(t, h, job)[job.Version]) == 3 {
-			break
+}
+
+// The nodes that reach a volume are those that the check of the node lets in.
+func TestVolumeNodes_AsTheChecker(t *testing.T) {
+	ci.Parallel(t)
+	rng := rand.New(rand.NewSource(1))
+	topology := func(least int) *structs.CSITopology {
+		segments := map[string]string{}
+		for _, name := range []string{"zone", "rack", "host"}[:least+rng.Intn(4-least)] {
+			segments[name] = fmt.Sprint(rng.Intn(3))
 		}
+		return &structs.CSITopology{Segments: segments}
 	}
-	must.Eq(t, map[uint64][]int{job.Version: {77, 150, 199}}, rvLive(t, h, job))
+	var nodes []*structs.Node
+	for range 40 {
+		n := mock.Node()
+		info := &structs.CSIInfo{PluginID: "p", Healthy: rng.Intn(5) > 0, NodeInfo: &structs.CSINodeInfo{}}
+		if rng.Intn(5) > 0 {
+			info.NodeInfo.AccessibleTopology = topology(0)
+		}
+		n.CSINodePlugins = map[string]*structs.CSIInfo{"p": info}
+		nodes = append(nodes, n)
+	}
+	plugin := newVolumeNodes(nodes).csi["p"]
+	for range 300 {
+		topologies := []*structs.CSITopology{topology(0)}
+		for range rng.Intn(3) {
+			topologies = append(topologies, topology(1))
+		}
+		var want []string
+		for _, n := range nodes {
+			if info := n.CSINodePlugins["p"]; info.Healthy && info.NodeInfo.AccessibleTopology.MatchFound(topologies) {
+				want = append(want, n.ID)
+			}
+		}
+		must.Eq(t, want, plugin.within("p", topologies, topologyKey(topologies)))
+	}
 }
 
 // BenchmarkServiceSched_VolumesNotFound is one evaluation of a job with 1000
 // allocations, each with a volume that it cannot use, on 1000 nodes.
 func BenchmarkServiceSched_VolumesNotFound(b *testing.B) {
-	for _, name := range []string{"csi missing", "host missing", "csi without plugin"} {
+	for _, name := range []string{"csi missing", "host missing", "csi without plugin", "csi full rack each", "csi full zone"} {
 		b.Run(name, func(b *testing.B) {
 			kind := structs.VolumeTypeCSI
 			if name == "host missing" {
@@ -676,6 +738,9 @@ func BenchmarkServiceSched_VolumesNotFound(b *testing.B) {
 				}
 				volumeCreate(b, h, "none", all...)
 			}
+			if strings.HasPrefix(name, "csi full") {
+				volumesOnFullNodes(b, h, 1000, name == "csi full zone")
+			}
 			for b.Loop() {
 				eval := &structs.Evaluation{
 					Namespace: job.Namespace, ID: uuid.Generate(), JobID: job.ID, Priority: job.Priority,
@@ -686,4 +751,32 @@ func BenchmarkServiceSched_VolumesNotFound(b *testing.B) {
 			}
 		})
 	}
+}
+
+// volumesOnFullNodes gives each of the nodes a rack of its own and no room, and creates as
+// many volumes: in the zone of all nodes, or each in a rack.
+func volumesOnFullNodes(t testing.TB, h *Harness, count int, zone bool) {
+	t.Helper()
+	iter, err := h.State.Nodes(nil)
+	must.NoError(t, err)
+	i := 0
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		n := raw.(*structs.Node).Copy()
+		n.NodeResources.Cpu.CpuShares, n.ReservedResources = 1, nil
+		n.CSINodePlugins["plugin"].NodeInfo.AccessibleTopology = &structs.CSITopology{Segments: map[string]string{"zone": "z", "rack": fmt.Sprint(i)}}
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), n))
+		i++
+	}
+	var volumes []*structs.CSIVolume
+	for i := range count {
+		v := structs.NewCSIVolume(fmt.Sprintf("data[%d]", i), h.NextIndex())
+		v.PluginID, v.Namespace = "plugin", structs.DefaultNamespace
+		segments := map[string]string{"rack": fmt.Sprint(i)}
+		if zone {
+			segments = map[string]string{"zone": "z"}
+		}
+		v.Topologies = []*structs.CSITopology{{Segments: segments}}
+		volumes = append(volumes, v)
+	}
+	must.NoError(t, h.State.UpsertCSIVolume(h.NextIndex(), volumes))
 }

@@ -29,8 +29,9 @@ type placementKind struct {
 	version uint64 // the version of the job that is placed
 	hint    string // the migrate hint, "" for none
 
-	// name is the name of the allocation in a group with a volume for each of
-	// them, else "": each asks for another volume.
+	// name is the name of the allocation in a group with a volume for each of them, else "":
+	// each asks for another volume. After a failure of the group it is what their nodes have
+	// in common (volumeReach.key).
 	name string
 }
 
@@ -262,53 +263,4 @@ func (u *updatesLeft) takePlace(p placementResult) {
 func (u *updatesLeft) hasPlace(p placementResult) bool {
 	update, ok := p.(allocDestructiveResult)
 	return !ok || u.places[update.placeTaskGroup.Name] > 0
-}
-
-// volumeUnusable returns whether the allocation has a volume of its own that it can use on
-// no node: one that does not exist, that is in use or takes no work, or that none of the
-// nodes has or has a healthy plugin for. The answer needs no look at each node, and a
-// group can have many of them.
-func (s *GenericScheduler) volumeUnusable(tg *structs.TaskGroup, name string, nodes []*structs.Node) (bool, error) {
-	for _, volume := range tg.Volumes {
-		if !volume.PerAlloc {
-			continue
-		}
-		source := volume.Source + structs.AllocSuffix(name)
-		switch volume.Type {
-		case structs.VolumeTypeCSI:
-			stored, err := s.state.CSIVolumeByID(nil, s.job.Namespace, source)
-			if err != nil {
-				return false, fmt.Errorf("failed to look up the volume %q: %w", source, err)
-			}
-			if stored == nil || csiVolumeReason(s.state, stored, volume, s.job.Namespace, s.job.ID) != "" {
-				return true, nil
-			}
-			if s.csiPlugins == nil {
-				s.csiPlugins = make(map[string]bool)
-				for _, node := range nodes {
-					for id, plugin := range node.CSINodePlugins {
-						if plugin.Healthy {
-							s.csiPlugins[id] = true
-						}
-					}
-				}
-			}
-			if !s.csiPlugins[stored.PluginID] {
-				return true, nil
-			}
-		case structs.VolumeTypeHost:
-			if s.hostVolumes == nil {
-				s.hostVolumes = make(map[string]bool)
-				for _, node := range nodes {
-					for source := range node.HostVolumes {
-						s.hostVolumes[source] = true
-					}
-				}
-			}
-			if !s.hostVolumes[source] {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
 }

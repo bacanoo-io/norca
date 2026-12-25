@@ -13355,6 +13355,11 @@ type Evaluation struct {
 	// node does (Norca).
 	DeviceShortClasses []string
 
+	// WaitsForVolumes are the sources of the per_alloc CSI volumes of which one kept work
+	// from its place, because it does not exist or its claims are in the way, without the
+	// index of the allocation. FailedTGAllocs has only the first failure of a group (Norca).
+	WaitsForVolumes []string
+
 	// QuotaLimitReached marks whether a quota limit was reached for the
 	// evaluation.
 	QuotaLimitReached string
@@ -13513,6 +13518,7 @@ func (e *Evaluation) Copy() *Evaluation {
 		ne.ClassEligibility = classes
 	}
 	ne.DeviceShortClasses = slices.Clone(e.DeviceShortClasses)
+	ne.WaitsForVolumes = slices.Clone(e.WaitsForVolumes)
 
 	// Copy FailedTGAllocs
 	if e.FailedTGAllocs != nil {

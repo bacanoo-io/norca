@@ -149,13 +149,12 @@ type GenericScheduler struct {
 	// node, or not at all (generic_sched_failures.go).
 	failures placementFailures
 
-	// hostVolumes holds the names of the host volumes that the nodes of the job have,
-	// nil before it is needed (Norca).
-	hostVolumes map[string]bool
+	// volumeNodes holds which nodes of the job have a volume, nil before it is needed
+	// (Norca).
+	volumeNodes *volumeNodes
 
-	// csiPlugins holds the CSI plugins that are healthy on one of these nodes, in the
-	// same way.
-	csiPlugins map[string]bool
+	// waitsForVolumes is Evaluation.WaitsForVolumes of what is not placed.
+	waitsForVolumes map[string]struct{}
 
 	// again says why work of a batch job is done once more, by the name of the
 	// allocation (Norca, reconcileResults).
@@ -271,6 +270,7 @@ func (s *GenericScheduler) Process(eval *structs.Evaluation) (err error) {
 		newEval.EscapedComputedClass = e.HasEscaped()
 		newEval.ClassEligibility = e.GetClasses()
 		newEval.DeviceShortClasses = e.DeviceShortClasses()
+		newEval.WaitsForVolumes = slices.Sorted(maps.Keys(s.waitsForVolumes))
 		newEval.QuotaLimitReached = e.QuotaLimitReached()
 		newEval.FailedTGAllocs = s.failedTGAllocs
 		return s.planner.ReblockEval(newEval)
@@ -316,6 +316,7 @@ func (s *GenericScheduler) createBlockedEval(planFailure bool) error {
 
 	s.blocked = s.eval.CreateBlockedEval(classEligibility, escaped, e.QuotaLimitReached(), s.failedTGAllocs)
 	s.blocked.DeviceShortClasses = e.DeviceShortClasses()
+	s.blocked.WaitsForVolumes = slices.Sorted(maps.Keys(s.waitsForVolumes))
 	if planFailure {
 		s.blocked.TriggeredBy = structs.EvalTriggerMaxPlans
 		s.blocked.StatusDescription = blockedEvalMaxPlanDesc
@@ -360,8 +361,8 @@ func (s *GenericScheduler) process() (bool, error) {
 	s.failedTGAllocs = nil
 	s.failedTGHints = nil
 	s.failures = placementFailures{}
-	s.hostVolumes = nil
-	s.csiPlugins = nil
+	s.volumeNodes = nil
+	s.waitsForVolumes = nil
 
 	// Create an evaluation context
 	s.ctx = NewEvalContext(s.eventsCh, s.state, s.plan, s.logger)
@@ -826,19 +827,24 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			kind := placementKind{group: tg.Name, version: placeJob.Version, hint: hintName, name: volumeName(tg, missing.Name())}
 			quotaReached := s.ctx.Eligibility().QuotaLimitReached() != ""
 			moreThanNode := needsMoreThanNode(placeJob, tg) || quotaReached
-			volumeUnusable := false
-			if s.failedTGAllocs[tg.Name] != nil && (downgradedJob == nil || !needsToSetNodes(downgradedJob, s.job)) {
-				if volumeUnusable, err = s.volumeUnusable(tg, missing.Name(), nodes); err != nil {
+			var reach volumeReach
+			if kind.name != "" && s.failedTGAllocs[tg.Name] != nil && (downgradedJob == nil || !needsToSetNodes(downgradedJob, s.job)) {
+				if reach, err = s.volumeReach(tg, missing.Name(), nodes); err != nil {
 					return err
 				}
+				kind.name = reach.key
 			}
-			if !again && !volumeUnusable && s.failures.needsAllNodes(kind, hintSoft, missing, moreThanNode) {
+			needsAll := s.failures.needsAllNodes(kind, hintSoft, missing, moreThanNode)
+			if !again && !reach.unusable && needsAll {
 				later = append(later, missing)
 				results = append(results, s.updates.instead(missing)...)
 				continue
 			}
-			retryNodes, try := s.failures.nodesToTry(kind, hintSoft, missing, moreThanNode)
-			if !try || volumeUnusable {
+			retryNodes, try := reach.nodes, true
+			if !needsAll || retryNodes == nil {
+				retryNodes, try = s.failures.nodesToTry(kind, hintSoft, missing, moreThanNode)
+			}
+			if !try || reach.unusable {
 				s.ctx.Eligibility().SetFailed(placeJob)
 				s.coalesceFailedPlacement(tg)
 				selects.failed(tg.Name)

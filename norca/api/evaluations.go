@@ -120,6 +120,7 @@ type Evaluation struct {
 	FailedTGAllocs       map[string]*AllocationMetric
 	ClassEligibility     map[string]bool
 	DeviceShortClasses   []string
+	WaitsForVolumes      []string
 	EscapedComputedClass bool
 	QuotaLimitReached    string
 	AnnotatePlan         bool

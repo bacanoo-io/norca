@@ -52,8 +52,9 @@ func volumeWait(namespace, volumeID string) blockedWait {
 
 // volumesWait is waited for by work with a CSI volume for each allocation (per_alloc),
 // when one of them kept it out: a failed placement of a group records only its first
-// failure, and another volume of the group can be the one that is given back. source is
-// the ID of the volumes without the index of the allocation.
+// failure, and another volume of the group can be the one that is given back
+// (Evaluation.WaitsForVolumes). source is the ID of the volumes without the index of the
+// allocation.
 func volumesWait(namespace, source string) blockedWait {
 	return blockedWait{blockedWaitVolumes, namespace, source}
 }
@@ -122,6 +123,9 @@ func blockedWaits(eval *structs.Evaluation) []blockedWait {
 				out = append(out, memoryMaxWait)
 			}
 		}
+	}
+	for _, source := range eval.WaitsForVolumes {
+		out = append(out, volumesWait(eval.Namespace, source))
 	}
 	for _, target := range allocAffinityTargets(eval, structs.AllocAffinityKindColocate) {
 		out = append(out, colocateWait(target.namespace))

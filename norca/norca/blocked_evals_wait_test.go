@@ -204,7 +204,7 @@ func TestBlockedEvals_VolumeReleasedBeforeRestore(t *testing.T) {
 // the release of the second volume still wakes the job, also around a change of the leader.
 func TestBlockedEvals_WokenByVolumeOfAnother(t *testing.T) {
 	ci.Parallel(t)
-	for _, first := range []string{"missing", "in use"} {
+	for _, first := range []string{"missing", "in use", "out of reach"} {
 		for _, off := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, off %v", first, off), func(t *testing.T) {
 				ci.Parallel(t)
@@ -212,6 +212,14 @@ func TestBlockedEvals_WokenByVolumeOfAnother(t *testing.T) {
 				ids := []string{"data[1]", "log[1]"}
 				if first == "in use" {
 					ids = append(ids, "data[0]")
+				}
+				if first == "out of reach" { // the failure names no volume
+					w.apply(structs.CSIVolumeRegisterRequestType, &structs.CSIVolumeRegisterRequest{
+						Volumes: []*structs.CSIVolume{{ID: "data[0]", Name: "data[0]", Namespace: structs.DefaultNamespace, PluginID: "csi",
+							Topologies: []*structs.CSITopology{{Segments: map[string]string{"rack": "none"}}},
+							RequestedCapabilities: []*structs.CSIVolumeCapability{{
+								AccessMode: structs.CSIVolumeAccessModeSingleNodeWriter, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem}}}},
+						WriteRequest: structs.WriteRequest{Namespace: structs.DefaultNamespace}})
 				}
 				owner := affJob("owner")
 				w.register(owner)

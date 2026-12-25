@@ -150,6 +150,10 @@ BUG FIXES:
 
 * jobs: `norca job validate` and `norca job plan` refuse the `scaling` block of a `system` job, as `norca job run` does. So do the servers when a job is registered without the HTTP API.
 
+* scheduler: When a group with a volume for each allocation (`per_alloc`) has many volumes that no node with room reaches, by their topology, one evaluation places all allocations that fit. Before, it tried 50 of the others, and one that fits could wait for a later evaluation.
+
+* scheduler: A job with a volume for each allocation (`per_alloc`) that waits for a CSI volume in use is evaluated when the volume is given back, also when another allocation of the group failed first for a reason that names no volume, as a topology or a plugin that is missing. Before, it waited until something else changed.
+
 * scheduler: At an approval gate, a lost allocation that had no room for its replacement gets it when a node has room, also when the job was stopped and started again, or lost the group and got it again, before an evaluation ran. Before, one allocation was missing until the approval. When an evaluation did find the job stopped, nothing of it starts, also after many more versions.
 
 * scheduler: At an approval gate, a lost allocation of an older version is replaced with the version that runs, when that was rolled out to its end. Before, after the group was scaled down and up again, the older version started once more.
@@ -364,7 +368,7 @@ BUG FIXES:
 
 * scheduler: A job that waits for room is placed also when the room comes around a change of the leader or while the evaluation broker is paused: a node that registers, changes, or is ready or eligible again, an allocation that ends, a CSI volume that is registered, or a quota that is raised or freed. Before, it waited until something else changed.
 
-* scheduler: An allocation whose volume (`per_alloc`) can be used is placed at once also in a group of which more than 50 other volumes are in use, take no work, or have no healthy plugin. Before, its turn could come with a later evaluation only. Volumes that no node can reach still count towards the 50 tries of an evaluation.
+* scheduler: An allocation whose volume (`per_alloc`) can be used is placed at once also in a group of which more than 50 other volumes are in use, take no work, or have no healthy plugin. Before, its turn could come with a later evaluation only.
 
 * scheduler: The replacement of an allocation is marked lost at once when it is stopped because the client of the first allocation is back, or that one had finished its batch work, while the client of the replacement is down. Before, it showed as running until the next evaluation of the job.
 
