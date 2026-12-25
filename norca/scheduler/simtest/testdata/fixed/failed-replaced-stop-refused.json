@@ -1,0 +1,105 @@
+{
+  "Seed": 43606358932,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node0",
+        "DC": "",
+        "CPU": 1319,
+        "MemoryMB": 3072,
+        "DiskMB": 10000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Namespace": "limited",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app2",
+        "Pool": "default",
+        "Spreads": [
+          {
+            "Attribute": "${meta.rack}",
+            "Weight": 30
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 7,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 256
+              }
+            ],
+            "DynamicPorts": 1,
+            "Constraints": [
+              {
+                "L": "${node.class}",
+                "Op": "!=",
+                "R": "small"
+              }
+            ],
+            "MaxDisconnect": 3600000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Namespace": "limited",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app2",
+        "Pool": "default",
+        "Spreads": [
+          {
+            "Attribute": "${meta.rack}",
+            "Weight": 30
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 7,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 900,
+                "MemoryMB": 128
+              }
+            ],
+            "DynamicPorts": 1,
+            "Constraints": [
+              {
+                "L": "${node.class}",
+                "Op": "!=",
+                "R": "small"
+              }
+            ],
+            "MaxDisconnect": 3600000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "clients",
+      "Share": 100,
+      "Ends": 40,
+      "Fails": 60
+    },
+    {
+      "Kind": "alloc-fail",
+      "Share": 100,
+      "Workers": 3
+    }
+  ]
+}

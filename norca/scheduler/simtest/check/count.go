@@ -134,6 +134,7 @@ func Updates(before, after *Cluster, job *structs.Job) []Violation {
 //     waits for that node. So is a sysbatch job that is not finished, or it had an
 //     allocation there, which is not replaced;
 //   - nothing is live on a node that is gone, down or draining;
+//   - one that failed and has a live replacement is stopped;
 //   - no evaluation is left over.
 func Settled(c *Cluster) []Violation {
 	var out []Violation
@@ -146,6 +147,7 @@ func Settled(c *Cluster) []Violation {
 				Node: c.nodeName(a.NodeID), Alloc: a.Name, Detail: "it is live on a node that is gone, down or draining"})
 		}
 	}
+	out = append(out, c.replacedNotStopped()...)
 	for _, job := range c.Jobs {
 		out = append(out, Counts(c, job.Namespace, job.ID)...)
 		if job.Stop {
@@ -172,6 +174,26 @@ func Settled(c *Cluster) []Violation {
 			out = append(out, Violation{Rule: RuleCount, Check: "evaluation", Namespace: e.Namespace, Job: e.JobID,
 				Detail: fmt.Sprintf("the evaluation %s is blocked, but its job is stopped", e.ID)})
 		}
+	}
+	return out
+}
+
+// replacedNotStopped reports the allocations that failed, have a live replacement, and
+// were never told to stop. In a batch job what ended in an older version is left alone.
+func (c *Cluster) replacedNotStopped() []Violation {
+	byID := map[string]*structs.Allocation{}
+	for _, a := range c.Allocs {
+		byID[a.ID] = a
+	}
+	var out []Violation
+	for _, a := range c.Allocs {
+		job, next := c.Job(a.Namespace, a.JobID), byID[a.NextAllocation]
+		if a.DesiredStatus != "run" || a.ClientStatus != "failed" || next == nil || !Live(next) || job == nil || job.Stop ||
+			job.Type == "batch" && a.Job.Version != job.Version {
+			continue
+		}
+		out = append(out, Violation{Rule: RuleCount, Check: "replaced", Namespace: a.Namespace, Job: a.JobID, Group: a.TaskGroup,
+			Node: c.nodeName(a.NodeID), Alloc: a.Name, Detail: "it failed and was replaced, but is still to run"})
 	}
 	return out
 }

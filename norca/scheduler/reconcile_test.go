@@ -1558,13 +1558,14 @@ func TestReconciler_RescheduleLater_Batch(t *testing.T) {
 		place:             0,
 		inplace:           0,
 		attributeUpdates:  1,
-		stop:              0,
+		// (Norca) What failed and was replaced is stopped, when no plan did it before
+		stop: 2,
 		desiredTGUpdates: map[string]*structs.DesiredUpdates{
 			job.TaskGroups[0].Name: {
 				Place:         0,
 				InPlaceUpdate: 0,
 				Ignore:        4,
-				Stop:          0,
+				Stop:          2,
 			},
 		},
 	})
@@ -1736,12 +1737,13 @@ func TestReconciler_RescheduleNow_Batch(t *testing.T) {
 		createDeployment:  nil,
 		deploymentUpdates: nil,
 		place:             1,
-		stop:              1,
-		inplace:           0,
+		// (Norca) What failed and was replaced is stopped, when no plan did it before
+		stop:    3,
+		inplace: 0,
 		desiredTGUpdates: map[string]*structs.DesiredUpdates{
 			job.TaskGroups[0].Name: {
 				Place:  1,
-				Stop:   1,
+				Stop:   3,
 				Ignore: 3,
 				Rerun:  1,
 			},
@@ -2623,11 +2625,13 @@ func TestReconciler_DontReschedule_PreviouslyRescheduled(t *testing.T) {
 		deploymentUpdates: nil,
 		place:             1,
 		inplace:           0,
-		stop:              0,
+		// (Norca) What failed and was replaced is stopped, when no plan did it before
+		stop: 1,
 		desiredTGUpdates: map[string]*structs.DesiredUpdates{
 			job.TaskGroups[0].Name: {
 				Place:  1,
 				Ignore: 4,
+				Stop:   1,
 			},
 		},
 	})
@@ -5225,12 +5229,13 @@ func TestReconciler_RescheduleNot_Batch(t *testing.T) {
 		createDeployment:  nil,
 		deploymentUpdates: nil,
 		place:             0,
-		stop:              0,
-		inplace:           0,
+		// (Norca) What failed and was replaced is stopped, when no plan did it before
+		stop:    2,
+		inplace: 0,
 		desiredTGUpdates: map[string]*structs.DesiredUpdates{
 			job.TaskGroups[0].Name: {
 				Place:  0,
-				Stop:   0,
+				Stop:   2,
 				Ignore: 4,
 			},
 		},

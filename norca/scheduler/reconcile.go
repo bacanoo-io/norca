@@ -520,6 +520,13 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	canaries = canaries.difference(replaced)
 	desiredChanges.Ignore += uint64(len(replaced))
 
+	// (Norca) What failed and has its replacement already is stopped once more: the applier
+	// had no room for something else on its node, and refused the stop with that.
+	unstopped := untainted.filterByFailedReplaced(all)
+	a.markStop(unstopped, "", allocRescheduled)
+	desiredChanges.Stop += uint64(len(unstopped))
+	untainted = untainted.difference(unstopped)
+
 	// Determine what set of terminal allocations need to be rescheduled
 	untainted, rescheduleNow, rescheduleLater := untainted.filterByRescheduleable(all, a.job, a.batch, false, a.now, a.evalID, a.deployment)
 

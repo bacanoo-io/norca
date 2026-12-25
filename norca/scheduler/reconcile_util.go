@@ -882,6 +882,19 @@ func (a allocSet) filterByReplacedUnknown(all allocSet) allocSet {
 	return replaced
 }
 
+// filterByFailedReplaced returns the allocations of the set that failed and have a
+// replacement, but are not stopped; all holds the allocations of the group (Norca).
+func (a allocSet) filterByFailedReplaced(all allocSet) allocSet {
+	replaced := make(allocSet)
+	for id, alloc := range a {
+		if alloc.ClientStatus == structs.AllocClientStatusFailed && !alloc.ServerTerminalStatus() &&
+			alloc.IsReplaced(all[alloc.NextAllocation]) {
+			replaced[id] = alloc
+		}
+	}
+	return replaced
+}
+
 // filterOutByClientStatus returns all allocs from the set without the specified client status.
 func (a allocSet) filterOutByClientStatus(clientStatus string) allocSet {
 	allocs := make(allocSet)

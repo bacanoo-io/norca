@@ -150,6 +150,8 @@ BUG FIXES:
 
 * jobs: `norca job validate` and `norca job plan` refuse the `scaling` block of a `system` job, as `norca job run` does. So do the servers when a job is registered without the HTTP API.
 
+* scheduler: A failed allocation that has its replacement is stopped also when the servers refused that stop, because the plan had no room for something else on the same node. Before, it kept the desired status `run`: until the next evaluation after the end of the work in a batch job, for good in a service job.
+
 * scheduler: `norca job plan` of a system job whose new version has no room names as many updates as `max_parallel` allows at a time, as for a service job. The others are ignored until their turn. Before, it named one for each node without room.
 
 * autoscaler: A node whose work failed and waits for its reschedule delay no longer counts as one without work when the servers look for a node that may go. The node stays when that work has no other place. The answer of `/v1/node/:node_id/drain/plan` names such allocations too.
