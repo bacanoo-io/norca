@@ -69,7 +69,7 @@ func TestClientEndpoint_UpdateAlloc_WorkDone(t *testing.T) {
 			node, job := mock.Node(), alloc.Job
 			job.TaskGroups[0].Count, job.TaskGroups[0].Tasks[0].KillExitDone = 1, tc.counts
 			if tc.holds {
-				job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Interrupted: structs.RescheduleInterruptedFail}
+				job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 1, Interval: time.Hour, Interrupted: structs.RescheduleInterruptedFail}
 			}
 			alloc.Name = structs.AllocName(job.ID, alloc.TaskGroup, 0)
 			state := s1.fsm.State()
@@ -129,7 +129,7 @@ func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 		service, killed bool
 		reportFirst     bool   // the report is stored before the plan
 		gone            string // the plan takes the allocation for lost or unknown, its node is away
-		never           bool
+		never, fails    bool
 		evals           int
 	}{
 		"report, plan, lost":            {reportFirst: true, gone: lost, evals: 1},
@@ -148,6 +148,10 @@ func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 		"plan, report, never":           {never: true, evals: 1},
 		"report, plan, never, lost":     {reportFirst: true, never: true, gone: lost, evals: 1},
 		"plan, report, never, lost":     {never: true, gone: lost, evals: 1},
+		"report, plan, failed":          {reportFirst: true, fails: true, evals: 1},
+		"plan, report, failed":          {fails: true, evals: 1},
+		"report, plan, failed, lost":    {reportFirst: true, fails: true, gone: lost, evals: 1},
+		"plan, report, failed, lost":    {fails: true, gone: lost, evals: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ci.Parallel(t)
@@ -160,8 +164,8 @@ func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 				alloc = mock.Alloc()
 			}
 			node, job, state := mock.Node(), alloc.Job, s1.fsm.State()
-			if tc.never {
-				job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Interrupted: structs.RescheduleInterruptedFail}
+			if tc.never || tc.fails {
+				job.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 1, Interval: time.Hour, Interrupted: structs.RescheduleInterruptedFail}
 			}
 			must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 100, node))
 			must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 101, nil, job))
@@ -199,6 +203,10 @@ func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 			}
 			up := &structs.Allocation{ID: alloc.ID, NodeID: node.ID, ClientStatus: complete, TaskStates: map[string]*structs.TaskState{
 				job.TaskGroups[0].Tasks[0].Name: {State: structs.TaskStateDead, FinishedAt: time.Now(), Events: events}}}
+			if tc.fails {
+				plan.NodeAllocation = map[string][]*structs.Allocation{}
+				up.ClientStatus, up.TaskStates = structs.AllocClientStatusFailed, endedWith(1)
+			}
 
 			steps := []func(){
 				func() {
@@ -223,7 +231,7 @@ func TestServer_BatchWorkDoneWhilePlanned(t *testing.T) {
 
 			stored, err := state.AllocByID(nil, alloc.ID)
 			must.NoError(t, err)
-			must.Eq(t, complete, stored.ClientStatus)
+			must.Eq(t, up.ClientStatus, stored.ClientStatus)
 			must.Eq(t, tc.gone != unknown, stored.ServerTerminalStatus())
 			if tc.reportFirst {
 				must.SliceEmpty(t, stored.AllocStates)

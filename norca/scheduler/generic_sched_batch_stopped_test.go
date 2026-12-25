@@ -540,6 +540,109 @@ func TestBatchSched_InterruptedPolicyLeavesFailures(t *testing.T) {
 	b.runs(0, 1)
 }
 
+// partialPlanner refuses the placements of the first plan, as the plan applier does when their
+// node has changed, and applies the stops on the other nodes.
+type partialPlanner struct {
+	*Harness
+	refused bool
+}
+
+// plain gives the harness as it is without this planner: it calls its planner with the lock
+// held, and takes the lock itself. The other result brings the planner back.
+func (p *partialPlanner) plain() (*Harness, func()) {
+	h := p.Harness
+	h.Planner = nil
+	h.planLock.Unlock()
+	return h, func() {
+		h.planLock.Lock()
+		h.Planner = p
+	}
+}
+
+func (p *partialPlanner) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, State, error) {
+	h, back := p.plain()
+	defer back()
+	if p.refused {
+		return h.SubmitPlan(plan)
+	}
+	p.refused = true
+	part := *plan
+	part.NodeAllocation = map[string][]*structs.Allocation{}
+	result, _, err := h.SubmitPlan(&part)
+	if err != nil {
+		return nil, nil, err
+	}
+	state, err := h.State.Snapshot()
+	return result, state, err
+}
+
+func (p *partialPlanner) UpdateEval(eval *structs.Evaluation) error {
+	h, back := p.plain()
+	defer back()
+	return h.UpdateEval(eval)
+}
+
+func (p *partialPlanner) CreateEval(eval *structs.Evaluation) error {
+	h, back := p.plain()
+	defer back()
+	return h.CreateEval(eval)
+}
+
+// newVersion registers a new version of the job and evaluates it.
+func (b *batchStop) newVersion(change func(*structs.Job)) {
+	b.t.Helper()
+	stored, err := b.h.State.JobByID(nil, b.job.Namespace, b.job.ID)
+	must.NoError(b.t, err)
+	next := stored.Copy()
+	change(next)
+	must.NoError(b.t, b.h.State.UpsertJob(structs.MsgTypeTestSetup, b.h.NextIndex(), nil, next))
+	b.eval()
+}
+
+func taskFailed() *structs.TaskState {
+	s := taskEnded(1, false)
+	s.Failed = true
+	return s
+}
+
+// A task that failed by itself and has an attempt left is not interrupted when its allocation
+// is stopped after that: by the plan that would place the next one, or with the job.
+func TestBatchSched_InterruptedPolicyFailedThenStopped(t *testing.T) {
+	ci.Parallel(t)
+	for _, interrupted := range []string{structs.RescheduleInterruptedRerun, structs.RescheduleInterruptedFail} {
+		policy := func(delay time.Duration) func(tg *structs.TaskGroup) {
+			return func(tg *structs.TaskGroup) {
+				holdInterrupted(tg)
+				tg.ReschedulePolicy.Delay, tg.ReschedulePolicy.Interrupted = delay, interrupted
+			}
+		}
+		t.Run("plan applied in part, "+interrupted, func(t *testing.T) {
+			ci.Parallel(t)
+			b := newBatchStop(t, policy(0))
+			b.addNode()
+			web1 := b.at(1)
+			b.report(web1, structs.AllocClientStatusFailed, taskStates(web1, taskFailed()))
+			b.h.Planner = &partialPlanner{Harness: b.h}
+			b.eval()
+			b.h.Planner = nil
+			b.eval()
+			b.runs(0, 1)
+		})
+		t.Run("job stopped and started, "+interrupted, func(t *testing.T) {
+			ci.Parallel(t)
+			b := newBatchStop(t, policy(time.Hour))
+			b.addNode()
+			web0, web1 := b.at(0), b.at(1)
+			b.report(web0, structs.AllocClientStatusComplete, taskStates(web0, taskFinished()))
+			b.report(web1, structs.AllocClientStatusFailed, taskStates(web1, taskFailed()))
+			b.eval()
+			b.newVersion(func(j *structs.Job) { j.Stop = true })
+			b.newVersion(func(j *structs.Job) { j.Stop = false })
+			b.runs(1)
+		})
+	}
+}
+
 // web[1] is drained and replaced at once, but it had finished its work before the stop
 // reached it. The work of web[1] counts once, and its replacement stops, unless it did the
 // work too. Nothing else is stopped or left out for it.

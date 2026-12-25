@@ -107,33 +107,39 @@ func TestSettleBatch_Interrupted(t *testing.T) {
 	killed := func(id string, created uint64, desired string) *Allocation {
 		return change(settleAlloc(id, 0, created, desired, complete, true), started)
 	}
-	failed := func(a *Allocation) { a.ClientStatus = AllocClientStatusFailed; started(a) }
+	failed := func(a *Allocation) { started(a); failByItself(a) }
+	tooOften := func(a *Allocation) {
+		a.RescheduleTracker = &RescheduleTracker{Events: []*RescheduleEvent{{RescheduleTime: time.Now().UnixNano()}}}
+	}
 	older := func(a *Allocation) { a.Job = a.Job.Copy(); a.Job.Version = 0 }
 
 	for name, tc := range map[string]struct {
 		allocs              []*Allocation
 		interrupted, double []string
 	}{
-		"drained":                  {allocs: []*Allocation{killed("a", 1, stop)}, interrupted: []string{"a"}},
-		"preempted":                {allocs: []*Allocation{killed("a", 1, evict)}, interrupted: []string{"a"}},
-		"stopped by its client":    {allocs: []*Allocation{killed("a", 1, run)}, interrupted: []string{"a"}},
-		"lost":                     {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, AllocClientStatusLost, false)}, interrupted: []string{"a"}},
-		"stopped, still runs":      {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, running, false)}, interrupted: []string{"a"}},
-		"stopped, nobody knows":    {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, AllocClientStatusPending, false)}, interrupted: []string{"a"}},
-		"stopped, client is away":  {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, AllocClientStatusUnknown, false)}, interrupted: []string{"a"}},
-		"client is away":           {allocs: []*Allocation{settleAlloc("a", 0, 1, run, AllocClientStatusUnknown, false)}},
-		"never started":            {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, complete, true)}},
-		"an operator asked for it": {allocs: []*Allocation{change(killed("a", 1, stop), func(a *Allocation) { a.DesiredTransition.ForceReschedule = pointer.Of(true) })}},
-		"failed":                   {allocs: []*Allocation{change(killed("a", 1, run), failed)}},
-		"older version":            {allocs: []*Allocation{change(killed("a", 1, stop), older)}},
-		"another one runs":         {allocs: []*Allocation{killed("a", 1, stop), settleAlloc("b", 0, 2, run, running, false)}},
-		"an older one runs":        {allocs: []*Allocation{settleAlloc("a", 0, 1, run, running, false), killed("b", 2, stop)}},
-		"the next one failed":      {allocs: []*Allocation{killed("a", 1, stop), change(killed("b", 2, run), failed)}},
-		"both interrupted":         {allocs: []*Allocation{killed("a", 1, stop), killed("b", 2, evict)}, interrupted: []string{"b"}, double: []string{"a"}},
+		"drained":                        {allocs: []*Allocation{killed("a", 1, stop)}, interrupted: []string{"a"}},
+		"preempted":                      {allocs: []*Allocation{killed("a", 1, evict)}, interrupted: []string{"a"}},
+		"stopped by its client":          {allocs: []*Allocation{killed("a", 1, run)}, interrupted: []string{"a"}},
+		"lost":                           {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, AllocClientStatusLost, false)}, interrupted: []string{"a"}},
+		"stopped, still runs":            {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, running, false)}, interrupted: []string{"a"}},
+		"stopped, nobody knows":          {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, AllocClientStatusPending, false)}, interrupted: []string{"a"}},
+		"stopped, client is away":        {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, AllocClientStatusUnknown, false)}, interrupted: []string{"a"}},
+		"client is away":                 {allocs: []*Allocation{settleAlloc("a", 0, 1, run, AllocClientStatusUnknown, false)}},
+		"never started":                  {allocs: []*Allocation{settleAlloc("a", 0, 1, stop, complete, true)}},
+		"an operator asked for it":       {allocs: []*Allocation{change(killed("a", 1, stop), func(a *Allocation) { a.DesiredTransition.ForceReschedule = pointer.Of(true) })}},
+		"failed":                         {allocs: []*Allocation{change(killed("a", 1, run), failed)}},
+		"failed, then stopped":           {allocs: []*Allocation{change(killed("a", 1, stop), failed)}},
+		"failed, then replaced":          {allocs: []*Allocation{change(killed("a", 1, stop), failed), killed("b", 2, stop)}, interrupted: []string{"b"}, double: []string{"a"}},
+		"failed too often, then stopped": {allocs: []*Allocation{change(change(killed("a", 1, stop), failed), tooOften)}, interrupted: []string{"a"}},
+		"older version":                  {allocs: []*Allocation{change(killed("a", 1, stop), older)}},
+		"another one runs":               {allocs: []*Allocation{killed("a", 1, stop), settleAlloc("b", 0, 2, run, running, false)}},
+		"an older one runs":              {allocs: []*Allocation{settleAlloc("a", 0, 1, run, running, false), killed("b", 2, stop)}},
+		"the next one failed":            {allocs: []*Allocation{killed("a", 1, stop), change(killed("b", 2, run), failed)}},
+		"both interrupted":               {allocs: []*Allocation{killed("a", 1, stop), killed("b", 2, evict)}, interrupted: []string{"b"}, double: []string{"a"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			job := settleAlloc("", 0, 0, "", "", false).Job
-			job.TaskGroups[0].ReschedulePolicy = &ReschedulePolicy{Interrupted: RescheduleInterruptedFail}
+			job.TaskGroups[0].ReschedulePolicy = &ReschedulePolicy{Attempts: 1, Interval: time.Hour, Interrupted: RescheduleInterruptedFail}
 			allocs := map[string]*Allocation{}
 			for _, a := range tc.allocs {
 				allocs[a.ID] = a
@@ -145,6 +151,48 @@ func TestSettleBatch_Interrupted(t *testing.T) {
 
 			job.TaskGroups[0].ReschedulePolicy.Interrupted = RescheduleInterruptedRerun
 			must.MapEmpty(t, SettleBatch(job, allocs).Interrupted)
+		})
+	}
+}
+
+func failByItself(a *Allocation) {
+	a.ClientStatus = AllocClientStatusFailed
+	for _, state := range a.TaskStates {
+		state.State, state.Failed, state.FinishedAt = TaskStateDead, true, time.Now()
+	}
+}
+
+// The work goes on in a newer version of the job. Which allocation had the place of the name
+// last tells whether it was interrupted, and one that failed too often is done again.
+func TestSettleBatch_InterruptedInNewVersion(t *testing.T) {
+	ci.Parallel(t)
+	const run, stop = AllocDesiredStatusRun, AllocDesiredStatusStop
+	alloc := func(id string, created, version uint64, desired string, failed bool) *Allocation {
+		a := settleAlloc(id, 0, created, desired, AllocClientStatusComplete, true)
+		a.Job.Version = version
+		a.TaskStates["web"].StartedAt = time.Now()
+		if failed {
+			failByItself(a)
+		}
+		return a
+	}
+	for name, tc := range map[string]struct {
+		allocs      []*Allocation
+		interrupted []string
+	}{
+		"interrupted":                    {allocs: []*Allocation{alloc("a", 1, 1, stop, false)}, interrupted: []string{"a"}},
+		"failed for good, then stopped":  {allocs: []*Allocation{alloc("a", 1, 1, stop, true)}, interrupted: []string{"a"}},
+		"placed for one that had failed": {allocs: []*Allocation{alloc("a", 1, 1, run, true), alloc("b", 2, 2, stop, false)}, interrupted: []string{"b"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			job := settleAlloc("", 0, 0, "", "", false).Job
+			job.Version, job.WorkVersions = 2, map[string]uint64{"web": 1}
+			job.TaskGroups[0].ReschedulePolicy = &ReschedulePolicy{Interrupted: RescheduleInterruptedFail}
+			allocs := map[string]*Allocation{}
+			for _, a := range tc.allocs {
+				allocs[a.ID] = a
+			}
+			must.Eq(t, tc.interrupted, slices.Sorted(maps.Keys(SettleBatch(job, allocs).Interrupted)))
 		})
 	}
 }

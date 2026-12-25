@@ -12041,12 +12041,28 @@ func (a *Allocation) holdsInterrupted(job *Job) bool {
 	return group != nil && group.ReschedulePolicy.HoldsInterrupted()
 }
 
+// failsAgain returns whether a task of the allocation failed by itself, and the reschedule
+// block of the batch job allows another attempt (Norca). A task that the client kills has not
+// failed.
+func (a *Allocation) failsAgain(job *Job) bool {
+	if a.ClientStatus != AllocClientStatusFailed {
+		return false
+	}
+	for _, state := range a.TaskStates {
+		if state != nil && state.Failed {
+			return a.RescheduleEligible(job.LookupTaskGroup(a.TaskGroup).ReschedulePolicy, a.LastEventTime())
+		}
+	}
+	return false
+}
+
 // Interrupted returns whether the allocation was, or may have been, started and stopped
 // before its end, and the batch job does not do such work again (Norca). An operator can ask
-// for it.
+// for it. What failed by itself and has an attempt left was not interrupted, also when it was
+// stopped later.
 func (a *Allocation) Interrupted(job *Job) bool {
 	return a.holdsInterrupted(job) && (a.ServerTerminalStatus() || a.StoppedByClient()) &&
-		!a.DesiredTransition.ShouldForceReschedule() && a.MayHaveStarted() && !a.DidWork(job)
+		!a.DesiredTransition.ShouldForceReschedule() && a.MayHaveStarted() && !a.DidWork(job) && !a.failsAgain(job)
 }
 
 // IsHeld returns whether the work of the allocation is not done again in the batch job because
@@ -12064,11 +12080,13 @@ func (a *Allocation) IsHeld(job *Job, allocs []*Allocation) bool {
 	return SettleBatch(job, named).Interrupted[a.ID] != nil
 }
 
-// StoppedUnstarted returns whether the servers stopped the allocation, nothing was placed
-// for it since interrupted work is not done again, and its client told that it had not
-// started it (Norca). Its work is still to be done, unless the job is stopped.
-func (a *Allocation) StoppedUnstarted(job *Job) bool {
-	return !job.Stopped() && a.holdsInterrupted(job) && a.ServerTerminalStatus() && a.NextAllocation == "" && !a.MayHaveStarted()
+// StoppedStillDue returns whether the servers stopped the allocation, nothing was placed
+// for it since interrupted work is not done again, and its client told that it was not
+// interrupted: it had not started it, or it failed by itself (Norca). Its work is still to
+// be done, unless the job is stopped.
+func (a *Allocation) StoppedStillDue(job *Job) bool {
+	return !job.Stopped() && a.holdsInterrupted(job) && a.ServerTerminalStatus() && a.NextAllocation == "" &&
+		(!a.MayHaveStarted() || a.failsAgain(job))
 }
 
 // EndNeedsEval returns whether the job needs an evaluation because update, which the client
@@ -12076,7 +12094,7 @@ func (a *Allocation) StoppedUnstarted(job *Job) bool {
 // itself. But the servers may have placed another allocation for a batch allocation that they
 // had stopped or taken for lost, and that did its work. What the client stopped before
 // its end, without the servers, is to run again. And so is work for which nothing was placed
-// because it might have been interrupted, when it was never started.
+// because it might have been interrupted, when it was not.
 func (a *Allocation) EndNeedsEval(update *Allocation, job *Job) bool {
 	ended := *a
 	ended.ClientStatus, ended.TaskStates = update.ClientStatus, update.TaskStates
@@ -12087,7 +12105,7 @@ func (a *Allocation) EndNeedsEval(update *Allocation, job *Job) bool {
 		return !a.StoppedByClient()
 	}
 	return a.ServerTerminalStatus() && !a.DidWork(job) && ended.DidWork(job) ||
-		a.Interrupted(job) && ended.StoppedUnstarted(job)
+		a.Interrupted(job) && ended.StoppedStillDue(job)
 }
 
 // IsPreemptible returns whether a job of a higher priority may preempt the allocation

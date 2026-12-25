@@ -20,7 +20,7 @@ import (
 // evalWorkDoneBeforePlan makes an evaluation when the applied plan of a batch job placed an
 // allocation for one that did its work before the plan was applied. It makes one too when the
 // plan stopped an allocation and placed none for it, since the work might have been
-// interrupted, but the client had never started it.
+// interrupted, but it was not: the client had never started it, or it failed by itself.
 func (s *Server) evalWorkDoneBeforePlan(planned *structs.Job, result *structs.PlanResult) {
 	if planned == nil || planned.Type != structs.JobTypeBatch {
 		return
@@ -42,7 +42,7 @@ func (s *Server) evalWorkDoneBeforePlan(planned *structs.Job, result *structs.Pl
 	}
 	for _, stopped := range result.NodeUpdate {
 		for _, stop := range stopped {
-			if alloc, err := s.State().AllocByID(nil, stop.ID); err == nil && alloc != nil && alloc.StoppedUnstarted(job) {
+			if alloc, err := s.State().AllocByID(nil, stop.ID); err == nil && alloc != nil && alloc.StoppedStillDue(job) {
 				s.evalWorkDone(job)
 				return
 			}
@@ -51,7 +51,7 @@ func (s *Server) evalWorkDoneBeforePlan(planned *structs.Job, result *structs.Pl
 }
 
 // notDone returns the updates about the end of an allocation whose work the state does not
-// know as done, or as never started, yet.
+// know as done, or as still due, yet.
 func (s *Server) notDone(updates []*structs.Allocation) []*structs.Allocation {
 	var open []*structs.Allocation
 	for _, update := range updates {
@@ -59,7 +59,7 @@ func (s *Server) notDone(updates []*structs.Allocation) []*structs.Allocation {
 			continue
 		}
 		if alloc, job := s.allocAndJob(update.ID); job != nil && job.Type == structs.JobTypeBatch &&
-			!alloc.DidWork(job) && !alloc.StoppedUnstarted(job) {
+			!alloc.DidWork(job) && !alloc.StoppedStillDue(job) {
 			open = append(open, update)
 		}
 	}
@@ -68,8 +68,8 @@ func (s *Server) notDone(updates []*structs.Allocation) []*structs.Allocation {
 
 // evalWorkDoneAfterPlan makes an evaluation for each job that has none in evaluated, and of
 // which one of the stored updates did its work while a plan stopped it, or while a plan took
-// it for disconnected and placed another allocation for it, or told that it had not started it
-// while a plan stopped it.
+// it for disconnected and placed another allocation for it, or told that the work is
+// still due while a plan stopped it.
 func (s *Server) evalWorkDoneAfterPlan(updates []*structs.Allocation, evaluated map[structs.NamespacedID]struct{}) {
 	for _, update := range updates {
 		alloc, job := s.allocAndJob(update.ID)
@@ -77,7 +77,7 @@ func (s *Server) evalWorkDoneAfterPlan(updates []*structs.Allocation, evaluated 
 			continue
 		}
 		replaced := alloc.ServerTerminalStatus() || alloc.NextAllocation != ""
-		if !(replaced && alloc.DidWork(job)) && !alloc.StoppedUnstarted(job) {
+		if !(replaced && alloc.DidWork(job)) && !alloc.StoppedStillDue(job) {
 			continue
 		}
 		if _, ok := evaluated[job.NamespacedID()]; !ok {
