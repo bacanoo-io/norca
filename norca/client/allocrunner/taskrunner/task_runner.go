@@ -1578,9 +1578,20 @@ func (tr *TaskRunner) appendEvent(event *structs.TaskEvent) error {
 	tr.logger.Info("task event", "type", event.Type, "message", event.DisplayMessage, "failed", event.FailsTask)
 
 	// Append event to slice
-	appendTaskEvent(tr.state, event, tr.maxEvents)
+	appendTaskEvent(tr.state, event, tr.maxEvents, tr.holdsInterrupted())
 
 	return nil
+}
+
+// holdsInterrupted returns whether the servers do not do the work of the task again when it is
+// interrupted (Norca). They ask the events then whether it was.
+func (tr *TaskRunner) holdsInterrupted() bool {
+	alloc := tr.Alloc()
+	if alloc.Job == nil || alloc.Job.Type != structs.JobTypeBatch {
+		return false
+	}
+	group := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
+	return group != nil && group.ReschedulePolicy.HoldsInterrupted()
 }
 
 // WaitCh is closed when TaskRunner.Run exits.
@@ -1791,7 +1802,10 @@ func (tr *TaskRunner) emitStats(ru *cstructs.TaskResourceUsage) {
 }
 
 // appendTaskEvent updates the task status by appending the new event.
-func appendTaskEvent(state *structs.TaskState, event *structs.TaskEvent, capacity int) {
+//
+// (Norca) With keepReason the first reason for which the task is killed stays (TaskState.lastRun):
+// the task can run again many times between that and the signal.
+func appendTaskEvent(state *structs.TaskState, event *structs.TaskEvent, capacity int, keepReason bool) {
 	if state.Events == nil {
 		state.Events = make([]*structs.TaskEvent, 1, capacity)
 		state.Events[0] = event
@@ -1800,9 +1814,13 @@ func appendTaskEvent(state *structs.TaskState, event *structs.TaskEvent, capacit
 
 	// If we hit capacity, then shift it.
 	if len(state.Events) == capacity {
-		old := state.Events
+		old, drop := state.Events, 0
+		if keepReason && len(old) > 1 && old[0].TellsKillReason() {
+			drop = 1
+		}
 		state.Events = make([]*structs.TaskEvent, 0, capacity)
-		state.Events = append(state.Events, old[1:]...)
+		state.Events = append(state.Events, old[:drop]...)
+		state.Events = append(state.Events, old[drop+1:]...)
 	}
 
 	state.Events = append(state.Events, event)

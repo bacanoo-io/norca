@@ -221,6 +221,9 @@ const (
 	// The same two, when the main task had just ended with the exit code and was to run again
 	sidecarFailsBetween
 	stoppedBetween
+
+	// The servers asked for it, and the main task ended by itself in its shutdown_delay
+	stoppedInDelay
 )
 
 // deadTasks returns the states of the tasks of an allocation that ended. Their events have the
@@ -290,6 +293,11 @@ func deadTasks(a *structs.Allocation, end taskEnd, exit int) map[string]*structs
 				note(structs.TaskSiblingFailed)
 			}
 			note(structs.TaskKilling)
+			if end == stoppedInDelay {
+				note(structs.TaskWaitingShuttingDownDelay)
+				ends(exit)
+				continue
+			}
 			if between {
 				note(structs.TaskRestarting)
 				continue

@@ -304,6 +304,9 @@ func clients(s *Sim, e Event) error {
 			}
 			if ended {
 				up.TaskStates = deadTasks(a, mainEnds, 0)
+				if h.Sum32()/4%2 == 0 {
+					up.TaskStates = deadTasks(a, stoppedInDelay, 0)
+				}
 			}
 			if a.ClientStatus != structs.AllocClientStatusPending && int(h.Sum32()/100%100) < e.Fails && poststopFails(a, up.TaskStates) {
 				up.ClientStatus = structs.AllocClientStatusFailed

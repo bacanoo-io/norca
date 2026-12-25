@@ -9476,8 +9476,10 @@ const (
 //   - It notes Killed only for a run that the kill has ended.
 //   - Before it kills because of another task it notes that reason, which is final too: the task
 //     can run again before the signal, but not after it. A reason after the signal is none.
-//   - It keeps the last events only. A task with a start time has run, also when that event is
-//     dropped.
+//   - What ends after the signal and has no Killed or Restarting after it has ended by itself, in
+//     the shutdown_delay of the task. That is known when the task is dead.
+//   - It keeps the last events only, and the reason of a kill. A task with a start time has run,
+//     also when that event is dropped.
 func (ts *TaskState) lastRun() string {
 	if ts == nil {
 		return taskNeverStarted
@@ -9490,17 +9492,23 @@ func (ts *TaskState) lastRun() string {
 	if !ts.StartedAt.IsZero() {
 		run = taskStillRuns
 	}
+	final := false // the kill ended the last run, or kept the task from running again
 	for _, event := range ts.Events {
 		if signaled {
-			if event.Type == TaskKilled || event.Type == TaskRestarting {
-				run = stopped
+			switch event.Type {
+			case TaskKilled, TaskRestarting:
+				run, final = stopped, true
+			case TaskTerminated:
+				if ts.State == TaskStateDead && !final && run == stopped {
+					run = endOfRun(event)
+				}
 			}
 			continue
 		}
 		switch event.Type {
 		case TaskRestarting, TaskStarted:
 			run = taskStillRuns
-		case TaskSiblingFailed, TaskLeaderDead, TaskMainDead:
+		case TaskSiblingFailed, TaskLeaderDead, TaskMainDead: // TellsKillReason
 			stopped = taskStoppedInside
 		case TaskKilling:
 			signaled = true
@@ -9508,18 +9516,30 @@ func (ts *TaskState) lastRun() string {
 				run = stopped
 			}
 		case TaskKilled:
-			run, signaled = stopped, true
+			run, signaled, final = stopped, true, true
 		case TaskTerminated:
-			run = taskFailed
-			if event.ExitCode == 0 && event.Signal == 0 {
-				run = taskSucceeded
-			}
+			run = endOfRun(event)
 		}
 	}
 	if run == taskStillRuns && ts.State == TaskStateDead {
 		return stopped
 	}
 	return run
+}
+
+// endOfRun returns how a run ended that the event Terminated tells of, when the task ended by
+// itself.
+func endOfRun(terminated *TaskEvent) string {
+	if terminated.ExitCode == 0 && terminated.Signal == 0 {
+		return taskSucceeded
+	}
+	return taskFailed
+}
+
+// TellsKillReason returns whether the event is the reason for which the client kills a task
+// because of another one of the allocation (Norca). lastRun needs it.
+func (e *TaskEvent) TellsKillReason() bool {
+	return e.Type == TaskSiblingFailed || e.Type == TaskLeaderDead || e.Type == TaskMainDead
 }
 
 // EndedByItself returns whether the last run of the task ended with exit code 0 before

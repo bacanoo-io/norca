@@ -794,6 +794,60 @@
   ]
  },
  {
+  "Name": "main ends in its shutdown_delay",
+  "Work": "done",
+  "Client": "complete",
+  "Tasks": [
+   {
+    "Name": "main",
+    "State": "dead",
+    "Started": true,
+    "Events": [
+     "Received",
+     "Task Setup",
+     "Started",
+     "Killing",
+     "Waiting for shutdown delay",
+     "Terminated 0"
+    ]
+   }
+  ]
+ },
+ {
+  "Name": "main ends in its shutdown_delay, poststop fails",
+  "Work": "failed",
+  "Client": "failed",
+  "Tasks": [
+   {
+    "Name": "main",
+    "State": "dead",
+    "Started": true,
+    "Events": [
+     "Received",
+     "Task Setup",
+     "Started",
+     "Killing",
+     "Waiting for shutdown delay",
+     "Terminated 0"
+    ]
+   },
+   {
+    "Name": "poststop",
+    "Hook": "poststop",
+    "State": "dead",
+    "Started": true,
+    "Failed": true,
+    "Events": [
+     "Received",
+     "Task Setup",
+     "Started",
+     "Terminated 1",
+     "Not Restarting"
+    ]
+   }
+  ]
+ },
+ {
   "Name": "main ends, poststop ends",
   "Work": "done",
   "Client": "complete",
@@ -3111,6 +3165,100 @@
      "Task Setup",
      "Started",
      "Sibling Task Failed",
+     "Terminated 1",
+     "Restarting",
+     "Started",
+     "Killing",
+     "Terminated 1",
+     "Killed"
+    ]
+   },
+   {
+    "Name": "poststop",
+    "Hook": "poststop",
+    "State": "dead",
+    "Started": true,
+    "Failed": true,
+    "Events": [
+     "Received",
+     "Task Setup",
+     "Started",
+     "Terminated 1",
+     "Not Restarting"
+    ]
+   }
+  ]
+ },
+ {
+  "Name": "prestart sidecar fails, main restarts often in the delay",
+  "Work": "failed",
+  "Client": "failed",
+  "Tasks": [
+   {
+    "Name": "prestart sidecar",
+    "Hook": "prestart",
+    "Sidecar": true,
+    "State": "dead",
+    "Started": true,
+    "Failed": true,
+    "Events": [
+     "Received",
+     "Task Setup",
+     "Started",
+     "Terminated 1",
+     "Not Restarting",
+     "Killing"
+    ]
+   },
+   {
+    "Name": "main",
+    "State": "dead",
+    "Started": true,
+    "Events": [
+     "Sibling Task Failed",
+     "Terminated 1",
+     "Restarting",
+     "Started",
+     "Terminated 1",
+     "Restarting",
+     "Started",
+     "Killing",
+     "Terminated 1",
+     "Killed"
+    ]
+   }
+  ]
+ },
+ {
+  "Name": "prestart sidecar fails, main restarts often in the delay, poststop fails",
+  "Work": "failed",
+  "Client": "failed",
+  "Tasks": [
+   {
+    "Name": "prestart sidecar",
+    "Hook": "prestart",
+    "Sidecar": true,
+    "State": "dead",
+    "Started": true,
+    "Failed": true,
+    "Events": [
+     "Received",
+     "Task Setup",
+     "Started",
+     "Terminated 1",
+     "Not Restarting",
+     "Killing"
+    ]
+   },
+   {
+    "Name": "main",
+    "State": "dead",
+    "Started": true,
+    "Events": [
+     "Sibling Task Failed",
+     "Terminated 1",
+     "Restarting",
+     "Started",
      "Terminated 1",
      "Restarting",
      "Started",

@@ -185,6 +185,9 @@ func TestTaskState_lastRun_AllPairs(t *testing.T) {
 	const never, runs, done, fails, out, in = taskNeverStarted, taskStillRuns, taskSucceeded, taskFailed, taskStoppedOutside, taskStoppedInside
 	// A dead task does not run: this one was killed for another task
 	const runsIn = "still running, with a reason to be killed"
+	// An end after the signal is that of the task itself when it is dead without a Killed. Before
+	// that, it is not known
+	const endedOut, endedIn, failedOut, failedIn = "ended, or " + out, "ended, or " + in, "failed, or " + out, "failed, or " + in
 	kinds := []string{TaskRestarting, TaskStarted, TaskSiblingFailed, TaskKilling, TaskKilled, ok, bad}
 	started := func(events ...string) []string { return append([]string{TaskStarted}, events...) }
 	for _, tc := range []struct {
@@ -210,9 +213,14 @@ func TestTaskState_lastRun_AllPairs(t *testing.T) {
 
 		// A kill is final. The client can still note that the task would have run again, after
 		// its end or a failed start, and that the start was not over when the signal came
-		{"signal", started(TaskKilling), "xxxxxxx", []string{out, out, out, out, out, out, out}},
-		{"signal, reason", started(TaskSiblingFailed, TaskKilling), "xxxxxxx", []string{in, in, in, in, in, in, in}},
-		{"signal before the start", []string{TaskKilling}, "xxxxxxx", []string{out, out, out, out, out, out, out}},
+		// An end without Killed is one in the shutdown_delay of the task
+		{"signal", started(TaskKilling), "xxxxxxx", []string{out, out, out, out, out, endedOut, failedOut}},
+		{"signal, reason", started(TaskSiblingFailed, TaskKilling), "xxxxxxx", []string{in, in, in, in, in, endedIn, failedIn}},
+		{"signal before the start", []string{TaskKilling}, "xxxxxxx", []string{out, out, out, out, out, endedOut, failedOut}},
+		{"signal, succeeded", started(TaskKilling, ok), "--xxx--", []string{out, endedOut, endedOut, endedOut, out, endedOut, endedOut}},
+		{"reason, signal, succeeded", started(TaskSiblingFailed, TaskKilling, ok), "--xxx--", []string{in, endedIn, endedIn, endedIn, in, endedIn, endedIn}},
+		{"signal, failed", started(TaskKilling, bad), "x-xxx--", []string{out, failedOut, failedOut, failedOut, out, failedOut, failedOut}},
+		{"reason, signal, failed", started(TaskSiblingFailed, TaskKilling, bad), "x-xxx--", []string{in, failedIn, failedIn, failedIn, in, failedIn, failedIn}},
 		{"succeeded, signal", started(ok, TaskKilling), "x-xxx--", []string{out, done, done, done, out, done, done}},
 		{"succeeded, reason, signal", started(ok, TaskSiblingFailed, TaskKilling), "x-xxx--", []string{in, done, done, done, in, done, done}},
 		{"failed, signal", started(bad, TaskKilling), "x-xxx--", []string{out, fails, fails, fails, out, fails, fails}},
@@ -242,6 +250,14 @@ func TestTaskState_lastRun_AllPairs(t *testing.T) {
 				case dead && want == runs:
 					want = out
 				case dead && want == runsIn:
+					want = in
+				case dead && (want == endedOut || want == endedIn):
+					want = done
+				case dead && (want == failedOut || want == failedIn):
+					want = fails
+				case want == endedOut || want == failedOut:
+					want = out
+				case want == endedIn || want == failedIn:
 					want = in
 				case want == runsIn:
 					want = runs
@@ -289,6 +305,7 @@ func TestTaskState_lastRun_AnyOrder(t *testing.T) {
 			must.SliceContains(t, []string{taskStoppedOutside, taskStoppedInside}, after(TaskRestarting), what)
 			must.Eq(t, run, after(TaskKilling), what)
 			must.Eq(t, run, after(TaskSiblingFailed), what)
+			must.SliceContains(t, []string{taskStoppedOutside, taskStoppedInside}, after(TaskKilled), what)
 		}
 		state.Failed = true
 		must.Eq(t, taskFailed, state.lastRun(), what)

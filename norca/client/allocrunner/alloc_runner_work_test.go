@@ -113,6 +113,11 @@ func TestAllocRunner_TaskEnds(t *testing.T) {
 		// It notes the reason, and the task runs again before Killing
 		"prestart sidecar fails, main restarts in the delay": {tasks{task("prestart sidecar", long, 1), task("main", "2s", 1)},
 			how{restarts: "main", delay: true, work: "failed"}},
+		// It keeps the reason when it drops the events before and after it
+		"prestart sidecar fails, main restarts often in the delay": {tasks{task("prestart sidecar", long, 1), task("main", "900ms", 1)},
+			how{restarts: "main", delay: true, work: "failed"}},
+		// The end came of itself, before the signal: no Killed follows
+		"main ends in its shutdown_delay": {tasks{task("main", "1500ms", 0)}, how{stop: true, slow: true, work: "done"}},
 		"all restarted, main 2 is stopped": {tasks{task("main", long, 0), task("main 2", runs, 0)},
 			how{all: true, stop: true, work: "stopped"}},
 
@@ -169,12 +174,13 @@ func TestAllocRunner_TaskEnds(t *testing.T) {
 		alloc.Job.Type = structs.JobTypeBatch
 		group := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
 		group.RestartPolicy = &structs.RestartPolicy{Mode: structs.RestartPolicyModeFail}
+		group.ReschedulePolicy = &structs.ReschedulePolicy{Interrupted: structs.RescheduleInterruptedFail}
 		for _, task := range group.Tasks {
 			task.RestartPolicy, task.Leader = group.RestartPolicy, task.Name == "leader"
 			if task.Name == how.restarts {
 				task.RestartPolicy = &structs.RestartPolicy{Attempts: 1, Interval: time.Hour, Delay: time.Hour, Mode: structs.RestartPolicyModeFail}
 				if how.delay {
-					task.RestartPolicy.Delay = 0
+					task.RestartPolicy.Attempts, task.RestartPolicy.Delay = 5, 0
 				}
 			}
 			if how.slow && task.Name == "main" {
