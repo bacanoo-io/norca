@@ -218,6 +218,8 @@ BUG FIXES:
 
 * autoscaler: What a node group waits for goes on when the leader changes, in `status.waits` of the group. A new leader acts on it once it has seen the same itself for two minutes, as without a leader nobody could place work or report. It is written when a wait begins and ends, not while it lasts. Before, a new leader began to wait again, so with leaders that changed more often than `unneeded_for` a node group was never lowered, and its own node was not removed beside a node that stands by when they changed each hour. A scale down of a job that waits for `settle_timeout` goes on as well, from the times of its allocations.
 
+* autoscaler: After a change of the leader no node group is lowered that counts on a node of which the new leader has not heard yet: one that stays in the group, stands by for it, or would take the work. Such a node looks ready until `failover_heartbeat_ttl` is over, also when it was lost together with the leader, as when a datacenter goes down, and its work was sent there. The drain plan of a node (`Node.DrainPlan`) counts work that only such a node would take in `Unchecked`.
+
 * autoscaler: The ceiling that a quota sets for a batch job no longer counts finished allocations with an index above the count, nor those that their client stopped.
 
 * scheduler: An allocation that its client stopped because `stop_after_client_disconnect` was over is placed again also when the client is back before the servers took its node for down. Before, a batch job lost the work without a message, and a service job ran one allocation less until something else happened to it.

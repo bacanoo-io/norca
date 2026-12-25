@@ -6,6 +6,7 @@ package norca
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	memdb "github.com/hashicorp/go-memdb"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 	"github.com/stretchr/testify/require"
 )
 
@@ -413,4 +415,92 @@ func heartbeatTimerCount(s *Server) int {
 	s.heartbeatTimersLock.Lock()
 	defer s.heartbeatTimersLock.Unlock()
 	return len(s.heartbeatTimers)
+}
+
+// TestHeartbeat_UnheardNodes: a new leader has heard of no node. Each one is heard of with its
+// first heartbeat or registration, or once its time is over and it was marked as down.
+func TestHeartbeat_UnheardNodes(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, func(c *Config) { c.FailoverHeartbeatTTL = time.Hour })
+	defer cleanupS1()
+	testutil.WaitForLeader(t, s1.RPC)
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return s1.unheardNodes() == nil }),
+		wait.Timeout(10*time.Second), wait.Gap(10*time.Millisecond)))
+
+	beats, registers, expires, purged, early := mock.Node(), mock.Node(), mock.Node(), mock.Node(), mock.Node()
+	down := mock.Node()
+	down.Status = structs.NodeStatusDown
+	for i, node := range []*structs.Node{beats, registers, expires, purged, early, down} {
+		must.NoError(t, s1.State().UpsertNode(structs.MsgTypeTestSetup, 1000+uint64(i), node))
+	}
+	must.NoError(t, s1.clearAllHeartbeatTimers())
+	unheard := s1.unheardNodes()
+	must.True(t, unheard(beats.ID)) // the timers are not set up yet
+
+	_, err := s1.resetHeartbeatTimer(early.ID)
+	must.NoError(t, err)
+	must.NoError(t, s1.initializeHeartbeatTimers())
+	want := func(nodes ...*structs.Node) {
+		t.Helper()
+		unheard := s1.unheardNodes()
+		for _, node := range []*structs.Node{beats, registers, expires, purged, early, down} {
+			must.Eq(t, slices.Contains(nodes, node), unheard != nil && unheard(node.ID))
+		}
+	}
+	want(beats, registers, expires, purged)
+	_, err = s1.resetHeartbeatTimer(beats.ID)
+	must.NoError(t, err)
+	want(registers, expires, purged)
+	must.NoError(t, s1.RPC("Node.Register", &structs.NodeRegisterRequest{Node: registers.Copy(),
+		WriteRequest: structs.WriteRequest{Region: "global"}}, &structs.NodeUpdateResponse{}))
+	want(expires, purged)
+	s1.invalidateHeartbeat(expires.ID)
+	node, err := s1.State().NodeByID(nil, expires.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.NodeStatusDown, node.Status)
+	want(purged)
+	must.NoError(t, s1.clearHeartbeatTimer(purged.ID))
+	must.Nil(t, s1.unheardNodes())
+}
+
+// serverB lets a benchmark start a server.
+type serverB struct{ *testing.B }
+
+func (serverB) Parallel() {}
+
+// BenchmarkHeartbeat_NewLeader is what the heartbeats of a large region cost a new leader.
+func BenchmarkHeartbeat_NewLeader(b *testing.B) {
+	const nodes = 10_000
+	s1, cleanupS1 := TestServer(serverB{b}, nil)
+	defer cleanupS1()
+	testutil.WaitForLeader(b, s1.RPC)
+	var ids []string
+	for i := range nodes {
+		node := mock.Node()
+		must.NoError(b, s1.State().UpsertNode(structs.MsgTypeTestSetup, 1000+uint64(i), node))
+		ids = append(ids, node.ID)
+	}
+	b.Run("set up the timers", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			must.NoError(b, s1.clearAllHeartbeatTimers())
+			must.NoError(b, s1.initializeHeartbeatTimers())
+		}
+	})
+	b.Run("a heartbeat", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; b.Loop(); i++ {
+			_, err := s1.resetHeartbeatTimer(ids[i%nodes])
+			must.NoError(b, err)
+		}
+	})
+	b.Run("ask for the nodes that were not heard of", func(b *testing.B) {
+		must.NoError(b, s1.clearAllHeartbeatTimers())
+		must.NoError(b, s1.initializeHeartbeatTimers())
+		b.ReportAllocs()
+		for b.Loop() {
+			must.True(b, s1.unheardNodes()(ids[0]))
+		}
+	})
 }

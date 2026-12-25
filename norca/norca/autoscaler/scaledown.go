@@ -34,7 +34,9 @@ import (
 //   - the operator does not veto it: the condition ScaleDownBlocked, until
 //     its retryAfter;
 //   - the work of a node that may go has another place by the checks of the
-//     scheduler (scaledown_moves.go, scaledown_nodes.go).
+//     scheduler (scaledown_moves.go, scaledown_nodes.go);
+//   - the leader has heard of the nodes that it counts on since it took over: its
+//     own and those that take the work (unheardNodes).
 //
 // When the operator vetoes a scale down that was already decided (no node of
 // the group may go), the scale is set back to the nodes the group has, so the
@@ -335,6 +337,9 @@ func (d *demandRun) lowerPool(pool string, isDryRun bool, list []*demandGroup, r
 	isForBalance := false
 	if d.cfg.pool(pool).balance() {
 		over := d.overShare(pool, g)
+		if over != nil && !d.isHeard(over) {
+			return // it is known at one of the next looks
+		}
 		if over != nil && isDryRun && r.toldOver[pool] == (overMark{over.name, over.spec - 1}) {
 			return
 		}

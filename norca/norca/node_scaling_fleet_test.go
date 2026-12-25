@@ -162,7 +162,17 @@ type fleet struct {
 	// scheduler counts, and sized is how many were compared.
 	sizes []string
 	sized int
+
+	// unheard are the IDs of the nodes that the leader has not heard of. They change only while
+	// there is none.
+	unheard map[string]bool
 }
+
+func (f *fleet) unheardNodes() func(nodeID string) bool {
+	return f.isUnheard
+}
+
+func (f *fleet) isUnheard(nodeID string) bool { return f.unheard[nodeID] }
 
 // fleetApplier stops the autoscaler when the run ends, however it ends.
 type fleetApplier struct {
@@ -310,6 +320,7 @@ func (f *fleet) startScaler() {
 		},
 		GaugeHistory: f.gauge,
 		GaugePoints:  f.gaugePoints,
+		UnheardNodes: f.unheardNodes,
 	})
 	f.scaler.SetLeader(true)
 }
@@ -471,7 +482,7 @@ func (f *fleet) chooseNode(g *fleetGroup, want int, busy map[string]int) (string
 			if err != nil {
 				return "", err
 			}
-			stuck, _, err := servers.Check(n.ID, allocs, drainplan.Limits{Stuck: 1})
+			stuck, _, err := servers.Check(n.ID, allocs, drainplan.Limits{Stuck: 1, Unheard: f.isUnheard})
 			if err != nil {
 				return "", err
 			}

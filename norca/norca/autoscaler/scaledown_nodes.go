@@ -63,6 +63,10 @@ type stay struct {
 // for the next look.
 var errLookIsLate = errors.New("the check of another node group took too long")
 
+// errUnheard says that the work of a node may have another place only on nodes of which this
+// leader has not heard yet. The next look says more.
+var errUnheard = errors.New("the leader has not heard yet of the nodes that would take the work")
+
 // downCheck is what the checks of a group found, kept for the next ones.
 type downCheck struct {
 	// stays are the nodes that may not go, by ID.
@@ -74,7 +78,7 @@ type downCheck struct {
 	// node was found.
 	checked, until time.Time
 	// late is when the last check was, if it took too long, else zero. missed is the last
-	// look that had no time left for the group.
+	// look that could not tell: it had no time left for the group, or has not heard of nodes.
 	late, missed time.Time
 	// held is why the group is not lowered, and told the reason of the last event.
 	// hasResult is false until a leader knows whether it is held.
@@ -112,15 +116,19 @@ func (d *demandRun) lateAt(g *demandGroup) time.Time { return d.r.downCheckOf(g)
 // staysFor reports whether the group is not lowered because the work of its nodes has no
 // other place, and tells so once for each reason. Otherwise g.letGo are the nodes that
 // may go. An error counts as such. The next check is after unneeded_for, or at the next
-// look when there was no time for this group.
+// look when there was no time for this group, or nodes were not heard of yet.
 func (d *demandRun) staysFor(g *demandGroup) bool {
 	c := d.r.downCheckOf(g)
 	if d.now.Before(c.until) {
 		return true
 	}
+	if !d.isHeard(g) {
+		c.missed = d.now
+		return true
+	}
 	wasLate := d.isLate()
 	letGo, held, err := d.mayLeave(g, c)
-	if errors.Is(err, errLookIsLate) {
+	if errors.Is(err, errLookIsLate) || errors.Is(err, errUnheard) {
 		c.missed = d.now
 		return true
 	}
@@ -203,13 +211,19 @@ func (d *demandRun) mayLeave(g *demandGroup, c *downCheck) ([]*structs.Node, *st
 	}
 	slices.SortStableFunc(order, func(a, b leaver) int { return c.stays[a.node.ID].at.Compare(c.stays[b.node.ID].at) })
 	var letGo []*structs.Node
-	stayed := 0
+	stayed, isUnheard := 0, false
 	for _, l := range order {
 		id := l.node.ID
 		if _, didStay := c.stays[id]; didStay && len(letGo) > 0 {
 			break
 		}
 		held, err := m.whyStays(l)
+		if errors.Is(err, errUnheard) {
+			if isUnheard, stayed = true, stayed+1; stayed == maxStays {
+				break
+			}
+			continue
+		}
 		if err != nil {
 			return nil, nil, err
 		}
@@ -228,6 +242,9 @@ func (d *demandRun) mayLeave(g *demandGroup, c *downCheck) ([]*structs.Node, *st
 	}
 	if len(letGo) > 0 {
 		return letGo, nil, nil
+	}
+	if isUnheard {
+		return nil, nil, errUnheard
 	}
 	for _, l := range leavers {
 		if held, ok := c.stays[l.node.ID]; ok {

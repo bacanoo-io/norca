@@ -6,6 +6,7 @@ package norca
 
 import (
 	"errors"
+	"maps"
 	"sync"
 	"time"
 
@@ -43,6 +44,13 @@ type nodeHeartbeater struct {
 	// a TTL. On expiration, the node status is updated to be 'down'.
 	heartbeatTimers     map[string]*time.Timer
 	heartbeatTimersLock sync.Mutex
+
+	// unheard are the nodes, by ID, that were not down when this server became the leader, and of
+	// which it has not heard since. They look ready in the state and can be gone all the same.
+	// A node leaves it with its first heartbeat, or once its timer expired and it was marked, so
+	// it is empty after FailoverHeartbeatTTL. It is nil until the timers are set up, and has the
+	// lock of the timers.
+	unheard map[string]struct{}
 }
 
 // newNodeHeartbeater returns a new node heartbeater used to detect and act on
@@ -73,6 +81,7 @@ func (h *nodeHeartbeater) initializeHeartbeatTimers() error {
 
 	h.heartbeatTimersLock.Lock()
 	defer h.heartbeatTimersLock.Unlock()
+	h.unheard = map[string]struct{}{}
 
 	// Handle each node
 	for {
@@ -83,6 +92,10 @@ func (h *nodeHeartbeater) initializeHeartbeatTimers() error {
 		node := raw.(*structs.Node)
 		if node.TerminalStatus() {
 			continue
+		}
+		// One with a timer sent a heartbeat while the leader still began.
+		if _, isHeard := h.heartbeatTimers[node.ID]; !isHeard {
+			h.unheard[node.ID] = struct{}{}
 		}
 		h.resetHeartbeatTimerLocked(node.ID, h.srv.config.FailoverHeartbeatTTL)
 	}
@@ -103,6 +116,8 @@ func (h *nodeHeartbeater) resetHeartbeatTimer(id string) (time.Duration, error) 
 		return 0, heartbeatNotLeaderErr
 	}
 
+	delete(h.unheard, id)
+
 	// Compute the target TTL value
 	n := len(h.heartbeatTimers)
 	ttl := helper.RateScaledInterval(h.srv.config.MaxHeartbeatsPerSecond, h.srv.config.MinHeartbeatTTL, n)
@@ -111,6 +126,24 @@ func (h *nodeHeartbeater) resetHeartbeatTimer(id string) (time.Duration, error) 
 	// Reset the TTL
 	h.resetHeartbeatTimerLocked(id, ttl+h.srv.config.HeartbeatGrace)
 	return ttl, nil
+}
+
+// unheardNodes returns a function that reports whether the leader has not heard of the node since
+// it took over, nil when it has heard of all. Until the timers are set up it has heard of none.
+func (h *nodeHeartbeater) unheardNodes() func(nodeID string) bool {
+	h.heartbeatTimersLock.Lock()
+	defer h.heartbeatTimersLock.Unlock()
+	switch {
+	case h.unheard == nil:
+		return func(string) bool { return true }
+	case len(h.unheard) == 0:
+		return nil
+	}
+	unheard := maps.Clone(h.unheard)
+	return func(nodeID string) bool {
+		_, ok := unheard[nodeID]
+		return ok
+	}
 }
 
 // resetHeartbeatTimerLocked is used to reset a heartbeat timer
@@ -145,6 +178,13 @@ func (h *nodeHeartbeater) invalidateHeartbeat(id string) {
 		delete(h.heartbeatTimers, id)
 	}
 	h.heartbeatTimersLock.Unlock()
+
+	// It looks ready until its new status is written below.
+	defer func() {
+		h.heartbeatTimersLock.Lock()
+		defer h.heartbeatTimersLock.Unlock()
+		delete(h.unheard, id)
+	}()
 
 	// Do not invalidate the node since we are not the leader. This check avoids
 	// the race in which leadership is lost but a timer is created on this
@@ -249,6 +289,7 @@ func (h *nodeHeartbeater) clearHeartbeatTimer(id string) error {
 		timer.Stop()
 		delete(h.heartbeatTimers, id)
 	}
+	delete(h.unheard, id)
 	return nil
 }
 
@@ -261,7 +302,7 @@ func (h *nodeHeartbeater) clearAllHeartbeatTimers() error {
 	for _, t := range h.heartbeatTimers {
 		t.Stop()
 	}
-	h.heartbeatTimers = nil
+	h.heartbeatTimers, h.unheard = nil, nil
 	return nil
 }
 

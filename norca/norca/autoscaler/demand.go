@@ -704,6 +704,10 @@ type demandRun struct {
 	index uint64
 	empty map[string]bool
 
+	// unheard is what unheardNodes returns, once isUnheardRead says that this look asked.
+	unheard       func(nodeID string) bool
+	isUnheardRead bool
+
 	// mover looks for other places of the work of a node (scaledown_moves.go), nil
 	// until a group is about to be lowered.
 	mover *mover

@@ -42,7 +42,8 @@ const (
 //
 // A server makes a few plans at a time. A few more requests wait for their turn, up to
 // 5 seconds, and the others are refused with 429. A plan ends after 10 seconds, and says
-// how many allocations it did not look at.
+// how many allocations it did not look at. Those that only a node would take of which a new
+// leader has not heard yet count as such too: the node can be gone.
 func (n *Node) DrainPlan(args *structs.NodeSpecificRequest, reply *structs.NodeDrainPlanResponse) error {
 	authErr := n.srv.Authenticate(n.ctx, args)
 	if done, err := n.srv.forward("Node.DrainPlan", args, args, reply); done {
@@ -89,12 +90,20 @@ func (n *Node) DrainPlan(args *structs.NodeSpecificRequest, reply *structs.NodeD
 	if err != nil {
 		return err
 	}
-	stuck, unchecked, err := planner.Check(node.ID, allocs, drainplan.Limits{Deadline: time.Now().Add(n.srv.drainPlanTime)})
+	limits := drainplan.Limits{Deadline: time.Now().Add(n.srv.drainPlanTime)}
+	if n.srv.IsLeader() {
+		limits.Unheard = n.srv.unheardNodes()
+	}
+	stuck, unchecked, err := planner.Check(node.ID, allocs, limits)
 	if err != nil {
 		return err
 	}
 	plan := &structs.NodeDrainPlan{NodeID: node.ID, Unchecked: unchecked}
 	for _, s := range stuck {
+		if s.Kind == drainplan.Unheard {
+			plan.Unchecked++
+			continue
+		}
 		if aclObj != nil && !aclObj.AllowNsOp(s.Alloc.Namespace, acl.NamespaceCapabilityReadJob) {
 			if plan.Hidden == nil {
 				plan.Hidden = map[string]int{}

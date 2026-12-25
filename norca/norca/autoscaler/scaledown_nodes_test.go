@@ -6,12 +6,14 @@ package autoscaler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 	"golang.org/x/time/rate"
@@ -272,4 +274,72 @@ func TestScaleDown_FewChecks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// setUnheard lets the leader have heard of all nodes but these.
+func (c *raisedCluster) setUnheard(nodes ...*structs.Node) {
+	c.h.deps.UnheardNodes = func() func(string) bool {
+		return func(id string) bool {
+			return slices.ContainsFunc(nodes, func(n *structs.Node) bool { return n.ID == id })
+		}
+	}
+}
+
+// A new leader has not heard of a node that looks ready. No group goes that counts on it: its own,
+// one that it stands by for, and one whose work has no other place. The group is lowered at the
+// next look after the leader heard of the node.
+func TestScaleDown_UnheardNodes(t *testing.T) {
+	ci.Parallel(t)
+	t.Run("its own node", func(t *testing.T) {
+		c := unneededCluster(t)
+		iter, err := c.h.store.Nodes(nil)
+		must.NoError(t, err)
+		c.setUnheard(iter.Next().(*structs.Node))
+		c.lookEach(40, 0)
+		must.Eq(t, int64(3), c.scale("workers-a"))
+		c.setUnheard()
+		c.lookEach(1, 0)
+		must.Eq(t, int64(2), c.scale("workers-a"))
+	})
+	t.Run("above the maximum of a window", func(t *testing.T) {
+		c := unneededCluster(t)
+		c.setSpec("workers-a", "max", float64(2))
+		node := c.standBy(1)[0]
+		c.setUnheard(node)
+		c.lookEach(4, 0)
+		must.Eq(t, int64(3), c.scale("workers-a"))
+		c.setUnheard()
+		c.lookEach(1, 0)
+		must.Eq(t, int64(2), c.scale("workers-a"))
+	})
+	t.Run("a node that stands by", func(t *testing.T) {
+		c := standbyCluster(t)
+		c.lookEach(110, 0)
+		must.Eq(t, int64(1), c.scale("workers-a"))
+		nodes, err := readStandby(c.h.store)
+		must.NoError(t, err)
+		c.setUnheard(nodes["workers-a"]...)
+		c.lookEach(60, 0)
+		must.Eq(t, int64(1), c.scale("workers-a"))
+		c.setUnheard()
+		c.lookEach(1, 0)
+		must.Eq(t, int64(0), c.scale("workers-a"))
+	})
+	t.Run("the nodes that would take its work", func(t *testing.T) {
+		m, scaler, _ := heldCluster(t, 12, knowsList)
+		c := &raisedCluster{t: t, h: m.h, objects: scaler.fakeObjectScaler}
+		other := mock.Node() // the work of n0 can run there, as it has the name
+		other.Name, other.Datacenter, other.NodePool, other.NodeClass = "n0", "dc-a", "workers", ""
+		must.NoError(t, other.ComputeClass())
+		c.objects.index++
+		must.NoError(t, m.h.store.UpsertNode(structs.MsgTypeTestSetup, c.objects.index, other))
+		c.setUnheard(other)
+		c.lookEach(60, 0)
+		must.Eq(t, int64(12), c.scale("workers-a"))
+		must.Nil(t, heldOf(scaler)) // that is not known
+		c.setUnheard()
+		c.lookEach(1, 0)
+		must.Eq(t, int64(11), c.scale("workers-a"))
+		must.StrContains(t, fmt.Sprint(scaler.status("workers-a")[scaleDownNodesKey]), "name:n0")
+	})
 }

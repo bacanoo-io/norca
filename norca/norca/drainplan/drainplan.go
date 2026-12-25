@@ -31,6 +31,10 @@ import (
 	"github.com/hashicorp/go-hclog"
 )
 
+// Unheard is the kind of an allocation that only nodes would take of which the leader has not
+// heard since it took over (Limits.Unheard). Whether it has a place is not known yet.
+const Unheard = "unheard"
+
 // deadlineNodes is after how many nodes the time is looked at.
 const deadlineNodes = 128
 
@@ -56,7 +60,7 @@ func New(logger hclog.Logger, snap *state.StateSnapshot) *Planner {
 // Stuck is an allocation without another place.
 type Stuck struct {
 	Alloc *structs.Allocation
-	// Kind is one of the structs.DrainPlan constants.
+	// Kind is one of the structs.DrainPlan constants, or Unheard.
 	Kind string
 	// Reason is what most of the nodes that could take the job refuse it for, and
 	// Nodes how many do. They are empty when there is no such node.
@@ -76,6 +80,9 @@ type Limits struct {
 	Deadline time.Time
 	// Keep are the nodes, by ID, that are no place for the work: they are to stay free.
 	Keep map[string]bool
+	// Unheard reports whether nobody can say yet that the node is still there, though it looks
+	// ready: the leader is new, and has not heard of it. It is no place. nil for none.
+	Unheard func(nodeID string) bool
 }
 
 func (l Limits) isOver() bool { return !l.Deadline.IsZero() && !time.Now().Before(l.Deadline) }
@@ -273,6 +280,7 @@ func (p *Planner) place(sim *scheduler.PlacementSim, nodeID string, alloc *struc
 	case err != nil:
 		return nil, false, fmt.Errorf("checking allocation %s: %w", alloc.ID, err)
 	}
+	kind := structs.DrainPlanNoPlace
 	refusals := map[string]int{}
 	full := found.full[key]
 	if full == nil && isAlike {
@@ -291,6 +299,10 @@ func (p *Planner) place(sim *scheduler.PlacementSim, nodeID string, alloc *struc
 			continue
 		}
 		place := check.On(node)
+		if place.Feasible && limits.Unheard != nil && limits.Unheard(node.ID) {
+			kind = Unheard
+			continue
+		}
 		if place.Feasible {
 			sim.Place(check, place)
 			return nil, false, nil
@@ -300,7 +312,7 @@ func (p *Planner) place(sim *scheduler.PlacementSim, nodeID string, alloc *struc
 			full[n] = place.Reason
 		}
 	}
-	s := Stuck{Alloc: alloc, Kind: structs.DrainPlanNoPlace}
+	s := Stuck{Alloc: alloc, Kind: kind}
 	s.Reason, s.Nodes = mostOf(refusals)
 	if isAlike {
 		found.refused[key] = s

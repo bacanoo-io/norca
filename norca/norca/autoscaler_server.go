@@ -81,6 +81,7 @@ func (s *Server) setupAutoscaler() {
 		},
 		GaugeHistory: s.autoscalerGaugeHistory,
 		GaugePoints:  s.autoscalerGaugePoints,
+		UnheardNodes: s.unheardNodes,
 		ServersReady: func() bool {
 			return ServersMeetMinimumNorcaVersion(s.Members(), s.Region(), false)
 		},

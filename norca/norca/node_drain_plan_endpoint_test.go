@@ -210,3 +210,35 @@ func TestNode_DrainPlan_Follower(t *testing.T) {
 		must.Len(t, 2, resp.Plan.Unplaced)
 	}
 }
+
+// TestNode_DrainPlan_NewLeader: the only other node for an allocation is one of which the new
+// leader has not heard yet. The answer is not complete until it has.
+func TestNode_DrainPlan_NewLeader(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, func(c *Config) { c.FailoverHeartbeatTTL = time.Hour })
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	node, _ := drainPlanState(t, s.State())
+	ask := func() *structs.NodeDrainPlan {
+		var resp structs.NodeDrainPlanResponse
+		must.NoError(t, s.RPC("Node.DrainPlan", &structs.NodeSpecificRequest{NodeID: node.ID,
+			QueryOptions: structs.QueryOptions{Region: "global"}}, &resp))
+		return resp.Plan
+	}
+	must.NoError(t, s.clearAllHeartbeatTimers())
+	must.NoError(t, s.initializeHeartbeatTimers())
+	plan := ask()
+	must.Len(t, 2, plan.Unplaced) // the pinned ones, whoever is there
+	must.Eq(t, 1, plan.Unchecked)
+
+	iter, err := s.State().Nodes(nil)
+	must.NoError(t, err)
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		_, err := s.resetHeartbeatTimer(raw.(*structs.Node).ID)
+		must.NoError(t, err)
+	}
+	plan = ask()
+	must.Len(t, 2, plan.Unplaced)
+	must.Eq(t, 0, plan.Unchecked)
+}

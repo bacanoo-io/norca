@@ -4,9 +4,11 @@
 package norca
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest"
 	"github.com/shoenig/test/must"
 )
@@ -71,5 +73,65 @@ func TestFleet_LeadersAndWaits(t *testing.T) {
 			must.LessEq(t, took[0]+10, took[hour])
 			must.LessEq(t, took[0]+10, took[10])
 		})
+	}
+}
+
+// loseDatacenter is the hook that stops the leader and all nodes of the groups at the same time.
+// The next leader takes these nodes for ready until their time is over (nodesOf).
+func loseDatacenter(groups ...string) hookFunc {
+	return func(f *fleet, s *simtest.Sim) error {
+		f.stop()
+		f.unheard = map[string]bool{}
+		for _, group := range groups {
+			for _, name := range f.nodes[group] {
+				if n := s.Node(name); n != nil {
+					f.unheard[n.ID] = true
+				}
+			}
+		}
+		return newLeader(f, s)
+	}
+}
+
+// TestFleet_DatacenterGoesWithTheLeader: the datacenter dc2 is lost with the leader, just before
+// or after a node of dc1 is to go whose work has a place only in dc2. The nodes of dc2 look ready
+// for 5 minutes. No node goes in that time, and none after it, as then there is no place. When
+// only the leader is lost, or a node of dc1 has room, the group is lowered as ever.
+func TestFleet_DatacenterGoesWithTheLeader(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		isLost bool // the datacenter
+		spread bool // each allocation of the job has a node of its own
+		want   int64
+	}{
+		{name: "the work has a place in the lost one only", isLost: true, spread: true, want: 2},
+		{name: "there is a place in the other one", isLost: true, want: 1},
+		{name: "only the leader is lost", spread: true, want: 1},
+	} {
+		for _, before := range []int{1, 10, 18, 19, 20, 21} { // looks after the group has a node too many
+			t.Run(fmt.Sprintf("%s, after %d looks", tc.name, before), func(t *testing.T) {
+				hooks := map[string]hookFunc{"lose": loseDatacenter(), "down": loseDatacenter(), "extra": func(*fleet, *simtest.Sim) error { return nil }}
+				if tc.isLost {
+					hooks["lose"], hooks["down"] = loseDatacenter("b"), nodesOf(structs.NodeStatusDown, "b")
+				}
+				setHooks(t, hooks)
+				a, b := downGroup("a", 2, 2, scaleDownSpec()), downGroup("b", 2, 2, nil)
+				b.node, b.min = fleetNode("dc2"), 2
+				web := fleetJob("web", 2, 400, 400, func(j *simtest.JobSpec) {
+					j.DCs = []string{"dc1", "dc2"}
+					j.Affinities = []simtest.AffinitySpec{{L: "${node.datacenter}", R: "dc1", Op: "=", Weight: 100}}
+					if tc.spread {
+						j.Constraints = []simtest.ConstraintSpec{{Op: structs.ConstraintDistinctHosts, R: "true"}}
+					}
+				})
+				f := runFleet(t, 1, nil, []*fleetGroup{a, b}, []simtest.JobSpec{web}, 0, slices.Concat(fleetTicks(before),
+					[]simtest.Event{hook("lose")}, fleetTicks(10), []simtest.Event{hook("down")}, fleetTicks(hour))...)
+				t.Log(f.scales())
+				must.Eq(t, tc.want, int64(f.scale("a")))
+				if tc.want == 2 && before <= 20 {
+					must.Eq(t, "a: 2@1, b: 2@1", f.scales())
+				}
+			})
+		}
 	}
 }

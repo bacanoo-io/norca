@@ -296,3 +296,41 @@ func BenchmarkPlanner_Check(b *testing.B) {
 		})
 	}
 }
+
+// A node of which the leader has not heard is no place, and says only that nobody knows yet. One
+// that would not take the work anyway changes nothing.
+func TestPlanner_Check_Unheard(t *testing.T) {
+	ci.Parallel(t)
+	c := newCluster(t, 4)
+	c.run("web", structs.JobTypeService, 1000, 1, nil, 0)
+	c.run("pinned", structs.JobTypeService, 1000, 1, only("0"), 0)
+	for _, tc := range []struct {
+		unheard []int
+		want    map[string]string
+	}{
+		{nil, map[string]string{"pinned": structs.DrainPlanNoPlace}},
+		{[]int{1, 2}, map[string]string{"pinned": structs.DrainPlanNoPlace}},
+		{[]int{1, 2, 3}, map[string]string{"pinned": structs.DrainPlanNoPlace, "web": Unheard}},
+	} {
+		snap, err := c.store.Snapshot()
+		must.NoError(t, err)
+		plan := New(hclog.NewNullLogger(), snap)
+		allocs, err := plan.Allocs(c.nodes[0].ID)
+		must.NoError(t, err)
+		stuck, unchecked, err := plan.Check(c.nodes[0].ID, allocs, Limits{Unheard: func(id string) bool {
+			for _, n := range tc.unheard {
+				if c.nodes[n].ID == id {
+					return true
+				}
+			}
+			return false
+		}})
+		must.NoError(t, err)
+		must.Zero(t, unchecked)
+		got := map[string]string{}
+		for _, s := range stuck {
+			got[s.Alloc.JobID] = s.Kind
+		}
+		must.Eq(t, tc.want, got)
+	}
+}

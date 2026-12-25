@@ -69,6 +69,11 @@ type Deps struct {
 	// GaugeHistory count as one interval.
 	GaugePoints func(metric string, labels map[string]string, from, to time.Time) (map[int64]float64, error)
 
+	// UnheardNodes returns a function that reports whether the leader has not heard of a node since
+	// it took over: it looks ready and can be gone. The function is nil when it has heard of all.
+	// Optional; without it all nodes count as heard of.
+	UnheardNodes func() func(nodeID string) bool
+
 	// BlockedDemand returns the demand of the blocked evaluations by
 	// datacenter and node pool ([2]string{dc, pool}). Optional; the blocked
 	// work trigger of node scaling needs it.

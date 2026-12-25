@@ -28,7 +28,8 @@ type NodeDrainPlan struct {
 	Hidden map[string]int
 
 	// Unchecked is how many allocations were not looked at, because the time for
-	// the answer was over.
+	// the answer was over, or have a place only on nodes of which a new leader has
+	// not heard yet.
 	Unchecked int
 }
 
