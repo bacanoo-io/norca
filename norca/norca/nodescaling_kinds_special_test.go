@@ -223,6 +223,8 @@ func TestNodeScalingKinds_OperatorStatus(t *testing.T) {
 	}))
 	must.Error(t, write(map[string]any{"join": map[string]any{"failures": -1}}))
 	must.Error(t, write(map[string]any{"lastRequest": -1}))
+	must.NoError(t, write(map[string]any{"refusal": map[string]any{"since": "2026-11-05T12:00:00Z", "ready": 1}}))
+	must.Error(t, write(map[string]any{"refusal": "quota"}))
 }
 
 // TestNodeScalingKinds_NoPlaceFor: a snapshot of an older server has the kind without

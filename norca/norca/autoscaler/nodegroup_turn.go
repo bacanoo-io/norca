@@ -24,10 +24,8 @@ import (
 // was asked last for work comes last (status.raisedFor), so several groups that do not answer
 // do not pass the turn among themselves.
 //
-// The order comes from status.join and the conditions, which the operator writes, so a new
-// leader goes on with it. Only that the provider makes no machine for the group of the turn is
-// kept in memory, as for any group (nodegroup_refused.go): a new leader waits refusedAfter
-// for it once more.
+// The order comes from status.join and the conditions, which the operator writes, and from
+// status.refusal (nodegroup_refused.go), so a new leader goes on with it.
 
 // The reasons of JoinFailing that say how far a stopped group is with its next try.
 const (

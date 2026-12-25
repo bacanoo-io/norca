@@ -59,7 +59,7 @@ func (d *demandRun) lookAtOwn() {
 				own.hasWorked = own.hasWorked || d.hadWork(node.ID)
 			}
 		}
-		hasNotJoined := !g.isStopped && len(g.members) == 0 && g.degraded != "" && d.r.refused[g.name] == nil
+		hasNotJoined := !g.isStopped && len(g.members) == 0 && g.degraded != "" && g.refusal == nil
 		switch {
 		case own.hasWorked, slices.ContainsFunc(g.members, isReadySound), g.isStopped && !isReadyOne:
 			own.tried = 0

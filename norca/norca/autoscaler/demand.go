@@ -194,6 +194,7 @@ type demandGroup struct {
 	// is because they did not join (nodegroup_refused.go).
 	refused   string
 	isStopped bool
+	refusal   *refusal // kept in the status
 	// turn is its place among the groups whose nodes do not come (nodegroup_turn.go).
 	turn turn
 	// isShort says that fewer than half of the nodes the group should have
@@ -458,7 +459,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		g.readWay(spec, status, now, func() []*structs.Node { return nodes.marked[name] })
 		g.pending = g.joining
 		g.slow = slowNodes(status)
-		r.readMissing(g, obj, tries, now)
+		g.readMissing(obj, tries, now)
 		if isReplacing(status) {
 			// Its nodes come one after the other: work waits for them, and
 			// brings no others beside them.

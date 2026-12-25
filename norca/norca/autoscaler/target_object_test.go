@@ -29,6 +29,7 @@ type fakeObjectScaler struct {
 	reqs  []*structs.CustomObjectScaleRequest
 
 	statusWrites int
+	isBusy       bool // another writer is faster each time
 }
 
 func (f *fakeObjectScaler) object(group, kind, ns, name string) (*structs.ObjectKind, *structs.CustomObject) {
@@ -72,7 +73,7 @@ func (f *fakeObjectScaler) UpdateObjectStatus(args *structs.CustomObjectStatusRe
 	f.l.Lock()
 	defer f.l.Unlock()
 	_, obj := f.object(args.Group, args.Kind, args.Namespace, args.Name)
-	if args.CAS != nil && *args.CAS != obj.ModifyIndex {
+	if f.isBusy || args.CAS != nil && *args.CAS != obj.ModifyIndex {
 		return fmt.Errorf("cas: object was changed")
 	}
 	f.statusWrites++

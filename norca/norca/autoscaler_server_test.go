@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -12,10 +13,12 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 )
 
 // fixedValuePolicy is a scaling policy document with a single fixed-value
@@ -274,6 +277,83 @@ func TestScalingEndpoint_ListPolicies_EngineFilter(t *testing.T) {
 	ids, err := list(structs.ScalingPolicyEngineExternal, structs.DefaultNamespace)
 	must.NoError(t, err)
 	must.SliceContainsAll(t, []string{pExternal.ID, pDefault.ID}, ids)
+}
+
+// TestAutoscaler_RefusalEvents checks that the event stream tells when the autoscaler finds that
+// nobody makes the nodes of a group, and when that is over, with the group as it is stored.
+func TestAutoscaler_RefusalEvents(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root, cleanup := TestACLServer(t, func(c *Config) {
+		testAutoscalerConfig(c)
+		c.Autoscaler.NodeScaling = &autoscaler.NodeScalingConfig{Interval: 100 * time.Millisecond}
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	c := &objectClient{t: t, codec: rpcClient(t, s)}
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		g, err := s.State().ObjectKindByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind)
+		return err == nil && g != nil && s.getAutoscalerSecret() != ""
+	}), wait.Timeout(10*time.Second), wait.Gap(50*time.Millisecond)))
+	broker, err := s.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics: map[structs.Topic][]string{structs.TopicCustomObject: {structs.NodeScalingGroup + "/" + structs.NodeGroupKind}},
+		Token:  root.SecretID,
+	})
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+	next := func(isRefused bool) map[string]any {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		for {
+			events, err := sub.Next(ctx)
+			must.NoError(t, err)
+			for _, e := range events.Events {
+				ev, ok := e.Payload.(*structs.CustomObjectEvent)
+				if !ok || ev.Object == nil || ev.Object.Status["replicas"] == nil {
+					continue
+				}
+				if refusal, ok := ev.Object.Status["refusal"].(map[string]any); ok == isRefused {
+					return refusal
+				}
+			}
+		}
+	}
+
+	spec := validNodeGroupSpec()
+	spec["engine"], spec["replicas"] = "builtin", 2
+	_, err = c.apply(nodeGroupObject("workers-dc-a", spec), nil, false, root.SecretID)
+	must.NoError(t, err)
+	setProvisioned := func(status string) {
+		t.Helper()
+		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+			obj, err := s.State().CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", "workers-dc-a")
+			if err != nil {
+				return err
+			}
+			doc := structs.CopyObjectMap(obj.Status)
+			if doc == nil {
+				doc = map[string]any{}
+			}
+			doc["replicas"], doc["joining"] = 1, 0
+			doc["conditions"] = []any{map[string]any{"type": "Provisioned", "status": status, "reason": "Quota"}}
+			cas := obj.ModifyIndex
+			req := &structs.CustomObjectStatusRequest{
+				Group: structs.NodeScalingGroup, Kind: structs.NodeGroupKind, Name: "workers-dc-a", Status: doc, CAS: &cas,
+				WriteRequest: structs.WriteRequest{Region: "global", AuthToken: root.SecretID},
+			}
+			var resp structs.CustomObjectWriteResponse
+			return msgpackrpc.CallWithCodec(c.codec, "CustomObject.UpdateStatus", req, &resp)
+		}), wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
+	}
+	setProvisioned("False")
+	refusal := next(true)
+	must.Eq(t, any("its provider makes no nodes (Quota)"), refusal["reason"])
+	must.NotEq(t, any(nil), refusal["since"])
+	setProvisioned("True")
+	next(false)
 }
 
 // TestAutoscaler_WritesTheStatusOfNodeGroups checks that the system identity

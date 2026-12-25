@@ -74,11 +74,11 @@ func (r *runner) readTries(store *state.StateStore, policies []*structs.ScalingP
 }
 
 // isRefusalOver reports whether a group that its provider refused counts as sound again and is
-// asked: refusedKept after the last sign of it, and not while a group that can take the same
-// work tries a node that was asked for before that. Tries that begin later do not hold it up,
-// so it waits for one turn at most.
+// asked: refusedKept after there was no sign of it any more, and not while a group that can take
+// the same work tries a node that was asked for before that. Tries that begin later do not hold
+// it up, so it waits for one turn at most.
 func (g *demandGroup) isRefusalOver(ref *refusal, tries []nodeTry, now time.Time) bool {
-	end := ref.last.Add(refusedKept)
+	end := ref.ended.Add(refusedKept)
 	return !now.Before(end) && !slices.ContainsFunc(tries, func(t nodeTry) bool {
 		return (t.pool == g.pool || t.spill && g.spill) && t.since.Before(end)
 	})

@@ -214,6 +214,7 @@ BUG FIXES:
 
 * autoscaler: An allocation that failed and waits for its reschedule delay no longer keeps a node from being removed when that node could not take it any more either: the node does not meet a constraint of the job, is not in its pool or datacenters, or is too small. The same holds for the drain plan of a node (`Node.DrainPlan`).
 
+* autoscaler: A new leader knows that the provider of a node group refused its machines. Only the leader knew this once the scale was taken back, so a new one gave the work to the refused group again for two minutes, and broke off the node that another group was trying at that time. The new field `status.refusal` of the `NodeGroup` object holds it: since when nodes are missing, when that ended, and the reason. It goes when nodes come, when the template or the provider of the group changes, and at the latest after the time that the group is left out. It is written only when it changes.
 * autoscaler: The ceiling that a quota sets for a batch job no longer counts finished allocations with an index above the count, nor those that their client stopped.
 
 * scheduler: An allocation that its client stopped because `stop_after_client_disconnect` was over is placed again also when the client is back before the servers took its node for down. Before, a batch job lost the work without a message, and a service job ran one allocation less until something else happened to it.

@@ -22,6 +22,7 @@ type raisedCluster struct {
 	h       *harness
 	objects *fakeObjectScaler
 	made    int
+	looked  int // by lookEach
 	// broken says that the driver of the nodes that join is unhealthy.
 	broken bool
 }

@@ -168,10 +168,6 @@ type runner struct {
 	noPlaceFor map[string][]noPlace
 	emptySince map[string]time.Time
 
-	// refused is what is known of the node groups whose nodes nobody makes, by
-	// name (nodegroup_refused.go); it belongs to the demand loop.
-	refused map[string]*refusal
-
 	// downChecks is what is known of the nodes that may leave a group, by name
 	// (scaledown_nodes.go).
 	downChecks map[string]*downCheck
@@ -206,7 +202,6 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 		raisedRead: map[string]bool{},
 		noPlaceFor: map[string][]noPlace{},
 		emptySince: map[string]time.Time{},
-		refused:    map[string]*refusal{},
 		downChecks: map[string]*downCheck{},
 		told:       map[string]string{},
 		badWindows: map[string]string{},

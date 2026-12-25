@@ -41,13 +41,16 @@ const (
 	// refused: an error of the provider can be gone at the next try.
 	refusedAfter = 2 * time.Minute
 
-	// refusedKept is how long the group counts as refused after the last sign of it.
+	// refusedKept is how long the group counts as refused after there is no sign of it.
 	// Without its ask there is no sign, and with two refused groups the work would
 	// go back and forth between them. It is longer while another group tries a node
 	// (isRefusalOver).
 	refusedKept = 10 * time.Minute
 
 	checkRefused = "refused"
+
+	// refusalKey is the field of the status with what is known of the refusal.
+	refusalKey = "refusal"
 )
 
 // reasonNotListed is a reason of a Provisioned condition that is False though the machines
@@ -55,27 +58,65 @@ const (
 // (unableReason), and with condJoinFailing the operator itself asks for none.
 const reasonNotListed = "NotListed"
 
-// refusal is what is known of the nodes of a group that nobody makes.
+// refusal is what is known of the nodes of a group that nobody makes. It is kept in the status
+// of the group (status.refusal) and nowhere else, so a new leader knows it as well. The
+// autoscaler writes it, with its own clock: one record says it for all the signs of
+// unmadeReason, also when the operator is gone. It is written when it changes, so the message
+// of the provider, which can be another one at each request, is not in it.
+//
+// The clocks of two leaders can differ. A time that has not come yet counts as now, so a clock
+// that is ahead or behind can only begin the times of the refusal anew, or end them early.
 type refusal struct {
-	since, last time.Time // the first and the last look that found nodes missing
-	ready       int64     // the ready nodes at the last one
-	reason      string
-	isLasting   bool // it lasted refusedAfter
+	since    time.Time // the first look that found nodes missing
+	ended    time.Time // the first one after that with no sign of it; zero while there is one
+	ready    int64     // the ready nodes while there was a sign
+	reason   string
+	template string // of the nodes that were refused (templateOf)
+}
+
+// parseRefusal reads status.refusal, nil without one.
+func parseRefusal(status map[string]any) *refusal {
+	doc := asMap(status[refusalKey])
+	since, err := time.Parse(time.RFC3339, asString(doc["since"]))
+	if err != nil {
+		return nil
+	}
+	ended, _ := time.Parse(time.RFC3339, asString(doc["ended"]))
+	return &refusal{since: since, ended: ended, ready: asInt(doc["ready"]), reason: asString(doc["reason"]), template: asString(doc["template"])}
+}
+
+// doc builds status.refusal, nil without a refusal.
+func (ref *refusal) doc() map[string]any {
+	if ref == nil {
+		return nil
+	}
+	doc := map[string]any{
+		"since":    ref.since.UTC().Format(time.RFC3339),
+		"ready":    float64(ref.ready),
+		"reason":   ref.reason,
+		"template": ref.template,
+	}
+	if !ref.ended.IsZero() {
+		doc["ended"] = ref.ended.UTC().Format(time.RFC3339)
+	}
+	return doc
 }
 
 // missingReason says why nodes of the scale may have no machine; "" when nothing says
-// so and status.joining is all there is on the way.
-func missingReason(obj *structs.CustomObject) string {
+// so and status.joining is all there is on the way. kept is the same without the message.
+func missingReason(obj *structs.CustomObject) (reason, kept string) {
 	if v, ok := obj.Status["observedGeneration"]; ok && uint64(asInt(v)) < obj.Generation {
-		return "its operator has not handled its scale"
+		reason = "its operator has not handled its scale"
+		return reason, reason
 	}
+	const what = "its provider makes no nodes"
 	switch st, reason, msg := groupCondition(obj.Status, condProvisioned); {
 	case st != "False":
-		return ""
+		return "", ""
 	case reason == reasonNotListed, reason == reasonNoBootstrap, reason == condJoinFailing:
-		return ""
+		return "", ""
 	default:
-		return describeCondition("its provider makes no nodes", reason, msg)
+		return describeCondition(what, reason, msg), describeCondition(what, reason, "")
 	}
 }
 
@@ -89,8 +130,8 @@ func stoppedReason(status map[string]any) string {
 
 // readMissing counts the nodes of the group that nobody makes as pending, and notes
 // whether the group is refused, and when it is its turn.
-func (r *runner) readMissing(g *demandGroup, obj *structs.CustomObject, tries []nodeTry, now time.Time) {
-	unmade, stopped := r.unmadeReason(g, obj, tries, now), stoppedReason(obj.Status)
+func (g *demandGroup) readMissing(obj *structs.CustomObject, tries []nodeTry, now time.Time) {
+	unmade, stopped := g.unmadeReason(obj, tries, now), stoppedReason(obj.Status)
 	if g.isStopped = stopped != ""; g.isStopped {
 		g.refused = stopped
 		g.pending = max(g.pending, g.spec-g.ready)
@@ -101,11 +142,13 @@ func (r *runner) readMissing(g *demandGroup, obj *structs.CustomObject, tries []
 }
 
 // unmadeReason says why the provider makes no nodes for the group, "" when it does or has not
-// been asked for refusedAfter. Nodes that nobody makes count as pending.
-func (r *runner) unmadeReason(g *demandGroup, obj *structs.CustomObject, tries []nodeTry, now time.Time) string {
-	reason := missingReason(obj)
+// been asked for refusedAfter. Nodes that nobody makes count as pending. What is known of the
+// refusal after this look is in g.refusal.
+func (g *demandGroup) unmadeReason(obj *structs.CustomObject, tries []nodeTry, now time.Time) string {
+	reason, kept := missingReason(obj)
 	if reason == "" && g.late > 0 {
 		reason = "its nodes have not joined in their time, and its operator has not said so"
+		kept = reason
 	}
 	if missing := g.spec - g.ready; reason != "" && missing > g.joining {
 		g.pending = missing
@@ -113,25 +156,45 @@ func (r *runner) unmadeReason(g *demandGroup, obj *structs.CustomObject, tries [
 		reason = ""
 	}
 
-	ref := r.refused[g.name]
+	ref := parseRefusal(obj.Status)
+	if ref != nil && ref.template != g.template {
+		ref = nil
+	}
+	now = now.UTC().Truncate(time.Second) // as it is kept
 	switch {
-	case reason != "" && ref == nil:
-		ref = &refusal{since: now}
-		r.refused[g.name] = ref
-		fallthrough
 	case reason != "":
-		ref.last, ref.ready, ref.reason = now, g.ready, reason
-		ref.isLasting = ref.isLasting || now.Sub(ref.since) >= refusedAfter
+		if ref == nil {
+			ref = &refusal{since: now, template: g.template}
+		}
+		ref.since, ref.ended = earliest(ref.since, now), time.Time{}
+		ref.ready, ref.reason = g.ready, kept
 	case ref == nil:
+		g.refusal = nil
 		return ""
-	case !ref.isLasting, g.joining > 0, g.ready > ref.ready, g.isRefusalOver(ref, tries, now):
-		delete(r.refused, g.name)
+	default:
+		if ref.ended.IsZero() && now.Sub(ref.since) >= refusedAfter {
+			ref.ended = now
+		}
+		ref.since, ref.ended = earliest(ref.since, now), earliest(ref.ended, now)
+		if ref.ended.IsZero() || g.joining > 0 || g.ready > ref.ready || g.isRefusalOver(ref, tries, now) {
+			g.refusal = nil
+			return ""
+		}
+		reason = ref.reason
+	}
+	g.refusal = ref
+	if ref.ended.IsZero() && now.Sub(ref.since) < refusedAfter {
 		return ""
 	}
-	if ref.isLasting {
-		return ref.reason
+	return reason
+}
+
+// earliest returns the earlier one of two times.
+func earliest(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
 	}
-	return ""
+	return a
 }
 
 // withoutRefused leaves the refused groups out when another one can take the work.

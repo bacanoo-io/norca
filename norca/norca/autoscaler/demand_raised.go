@@ -461,7 +461,8 @@ func (d *demandRun) forgetWork() {
 }
 
 // writeKept writes what is kept in the status of the groups where it changed: the
-// records of the blocked work, and the work that found no place on an empty node.
+// records of the blocked work, the work that found no place on an empty node, and what is
+// known of its refusal.
 func (d *demandRun) writeKept() {
 	for _, g := range d.groups {
 		obj, err := d.r.groupObject(g)
@@ -483,6 +484,12 @@ func (d *demandRun) writeKept() {
 			fields[noPlaceForKey] = nil
 			if len(doc) > 0 {
 				fields[noPlaceForKey] = doc
+			}
+		}
+		if refused := g.refusal.doc(); !maps.Equal(parseRefusal(obj.Status).doc(), refused) {
+			fields[refusalKey] = nil
+			if refused != nil {
+				fields[refusalKey] = refused
 			}
 		}
 		if len(fields) == 0 {
