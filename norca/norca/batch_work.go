@@ -51,13 +51,21 @@ func newBatchWorkCounter() *batchWorkCounter {
 // changed last. It returns nil for any other job. The caller does not change the result.
 func (c *batchWorkCounter) count(ws memdb.WatchSet, state *state.StateStore, namespace, jobID string) (map[string]structs.TaskGroupWork, uint64, error) {
 	job, err := state.JobByID(ws, namespace, jobID)
-	if err != nil || job == nil || job.Type != structs.JobTypeBatch {
+	if err != nil {
 		return nil, 0, err
 	}
-	id := job.NamespacedID()
+	id := structs.NamespacedID{Namespace: namespace, ID: jobID}
+	if job == nil || job.Type != structs.JobTypeBatch {
+		c.jobs.Remove(id)
+		return nil, 0, nil
+	}
 	c.lock.Lock()
 	counted, ok := c.jobs.Get(id)
 	if !ok {
+		if err := c.forgetPurged(state); err != nil {
+			c.lock.Unlock()
+			return nil, 0, err
+		}
 		counted = &countedWork{}
 		c.jobs.Add(id, counted)
 	}
@@ -72,6 +80,21 @@ func (c *batchWorkCounter) count(ws memdb.WatchSet, state *state.StateStore, nam
 		maps.Copy(ws, counted.changed)
 	}
 	return counted.work, counted.index, nil
+}
+
+// forgetPurged drops the jobs that the state does not have any more: what was counted keeps the
+// allocations of the job in memory.
+func (c *batchWorkCounter) forgetPurged(state *state.StateStore) error {
+	for _, id := range c.jobs.Keys() {
+		job, err := state.JobByID(nil, id.Namespace, id.ID)
+		if err != nil {
+			return err
+		}
+		if job == nil {
+			c.jobs.Remove(id)
+		}
+	}
+	return nil
 }
 
 // update brings the numbers to those of the state, of which job is the stored job.

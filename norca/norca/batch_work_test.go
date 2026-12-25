@@ -123,3 +123,37 @@ func TestBatchWorkCounter_RandomChanges(t *testing.T) {
 		}
 	}
 }
+
+// The counter keeps the allocations that it counted. Those of a purged job go when somebody asks
+// for that job, or for one that was not counted yet.
+func TestBatchWorkCounter_ForgetsPurgedJobs(t *testing.T) {
+	ci.Parallel(t)
+	h := scheduler.NewHarness(t)
+	counter := newBatchWorkCounter()
+	count := func(id string) {
+		_, _, err := counter.count(nil, h.State, structs.DefaultNamespace, id)
+		must.NoError(t, err)
+	}
+	register := func(id string) {
+		job := mock.BatchJob()
+		job.ID = id
+		must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+		count(id)
+	}
+	purge := func(id string) {
+		must.NoError(t, h.State.DeleteJob(h.NextIndex(), structs.DefaultNamespace, id))
+	}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		register(id)
+	}
+	must.Eq(t, 4, counter.jobs.Len())
+	purge("a")
+	count("a")
+	must.Eq(t, 3, counter.jobs.Len())
+	purge("b")
+	purge("c")
+	register("e")
+	must.Eq(t, 2, counter.jobs.Len())
+	count("d")
+	must.Eq(t, 2, counter.jobs.Len())
+}
