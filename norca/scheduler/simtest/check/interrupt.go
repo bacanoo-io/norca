@@ -357,9 +357,9 @@ func Preempted(before, after *Cluster) []Violation {
 	return out
 }
 
-// Repeated returns how many allocations of batch jobs did work that was done: they ran to exit
+// Repeated returns how many allocations of batch jobs do work that was done: they ran to exit
 // code 0 by themselves after another one of the same name and work had ended with exit code 0,
-// whatever the job says about such an end after the kill signal.
+// whatever the job says about such an end after the kill signal, or they still run.
 func Repeated(c *Cluster) int {
 	type work struct {
 		job   JobKey
@@ -373,12 +373,15 @@ func Repeated(c *Cluster) int {
 	}
 	ended := map[work][]run{}
 	for _, a := range c.Allocs {
-		if a.Job.Type != "batch" || a.ClientStatus != "complete" || !started(a) {
+		if a.Job.Type != "batch" || !Live(a) && (a.ClientStatus != "complete" || !started(a)) {
 			continue
 		}
 		ok, r := true, run{end: endedAt(a), byItself: true}
+		if Live(a) {
+			r.end = time.Unix(1<<40, 0)
+		}
 		for _, s := range a.TaskStates {
-			ok = ok && slices.ContainsFunc(s.Events, func(e *structs.TaskEvent) bool { return e.Type == structs.TaskTerminated && e.ExitCode == 0 })
+			ok = ok && (Live(a) || slices.ContainsFunc(s.Events, func(e *structs.TaskEvent) bool { return e.Type == structs.TaskTerminated && e.ExitCode == 0 }))
 			r.byItself = r.byItself && !slices.ContainsFunc(s.Events, func(e *structs.TaskEvent) bool { return e.Type == structs.TaskKilled })
 		}
 		if !ok {

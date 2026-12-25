@@ -207,6 +207,12 @@ func TestRepeated(t *testing.T) {
 			w.NewWork = map[check.JobKey]map[string][]uint64{{Namespace: w.job.Namespace, ID: w.job.ID}: {w.job.TaskGroups[0].Name: {0, 1}}}
 			w.Allocs = []*structs.Allocation{w.a0, next}
 			must.Eq(t, c.want, check.Repeated(w.Cluster))
+			next.ClientStatus, next.TaskStates = "running", nil
+			still := 1
+			if c.exit != 0 || c.version != 0 {
+				still = 0
+			}
+			must.Eq(t, still, check.Repeated(w.Cluster), must.Sprint("the second one still runs"))
 		})
 	}
 }
