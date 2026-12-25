@@ -40,16 +40,12 @@ func (c *Cluster) sameWork(a *structs.Allocation, job *structs.Job) bool {
 // that such work is not done again: the last allocation of the name that has this work was
 // stopped by the servers or its client before its end, after it had started, and nobody asked
 // for the work since. One that failed by itself is not interrupted, however it is replaced.
-// With known, only these allocations count, as they were before a plan. One that this plan
-// replaced for a new version, on whose node the group may not run any more, is not
-// interrupted either.
+// With known, only these allocations count, as they were before a plan. What this plan stops
+// for a new version of the job is interrupted too: it was to stay where it runs.
 func (c *Cluster) Interrupted(job *structs.Job, tg *structs.TaskGroup, known map[string]*structs.Allocation) map[string]*structs.Allocation {
 	last := c.lastOfWork(job, tg, known)
 	for name, a := range last {
 		stopped := a.DesiredStatus != "run" || a.ClientStatus == "complete"
-		if was := known[a.ID]; was != nil && was.DesiredStatus == "run" && c.updated(was, job) {
-			stopped = false
-		}
 		if !stopped || failed(a) || !started(a) {
 			delete(last, name)
 		}
@@ -127,14 +123,6 @@ func hadPlaceLater(a, b *structs.Allocation) bool {
 		return waits(a)
 	}
 	return b.CreateIndex < a.CreateIndex
-}
-
-// updated returns whether the allocation could have stayed where it runs, but for a newer
-// version of the job.
-func (c *Cluster) updated(a *structs.Allocation, job *structs.Job) bool {
-	n := c.Nodes[a.NodeID]
-	return Live(a) && a.ClientStatus != "unknown" && a.Job.Version < job.Version && n != nil && n.Status == "ready" &&
-		n.DrainStrategy == nil && (a.DesiredTransition.Migrate == nil || !*a.DesiredTransition.Migrate)
 }
 
 // started returns whether a task of the allocation may have run: only its client can tell

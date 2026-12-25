@@ -478,11 +478,45 @@ func TestBatchSched_InterruptedWhileAway(t *testing.T) {
 	must.Len(t, 2, allocs, must.Sprint("nothing is placed"))
 }
 
-// A new version has a constraint that the nodes do not meet. What runs is replaced. The client
-// of web[1] is away: the stop does not reach it, and it may still end the work.
-func TestBatchSched_InterruptedAwayFromNewConstraint(t *testing.T) {
+// A new version has a constraint that the nodes do not meet, or an attribute of the nodes has
+// changed since and the new version has another count. The tasks are the same, so what runs
+// stays where it is, and so does web[1], whose client is away: a stop would end the work for good.
+func TestBatchSched_InterruptedStaysInNewVersion(t *testing.T) {
 	ci.Parallel(t)
-	b := newBatchStop(t, holdInterrupted, func(tg *structs.TaskGroup) { tg.MaxClientDisconnect = pointer.Of(time.Hour) })
+	for name, change := range map[string]func(b *batchStop, live []*structs.Allocation){
+		"constraint": func(b *batchStop, live []*structs.Allocation) {
+			b.newVersion(func(job *structs.Job) {
+				for _, a := range live {
+					job.Constraints = append(job.Constraints, &structs.Constraint{LTarget: "${node.unique.id}", RTarget: a.NodeID, Operand: "!="})
+				}
+			})
+		},
+		"count, after the nodes changed": func(b *batchStop, live []*structs.Allocation) {
+			for _, a := range live {
+				node, err := b.h.State.NodeByID(nil, a.NodeID)
+				must.NoError(b.t, err)
+				node = node.Copy()
+				node.Attributes["kernel.name"] = "other"
+				must.NoError(b.t, node.ComputeClass())
+				must.NoError(b.t, b.h.State.UpsertNode(structs.MsgTypeTestSetup, b.h.NextIndex(), node))
+			}
+			b.newVersion(func(job *structs.Job) { job.TaskGroups[0].Count++ })
+		},
+	} {
+		for _, interrupted := range []string{structs.RescheduleInterruptedFail, structs.RescheduleInterruptedRerun} {
+			t.Run(name+", "+interrupted, func(t *testing.T) {
+				ci.Parallel(t)
+				interruptedInNewVersion(t, change, interrupted)
+			})
+		}
+	}
+}
+
+func interruptedInNewVersion(t *testing.T, change func(*batchStop, []*structs.Allocation), interrupted string) {
+	b := newBatchStop(t, holdInterrupted, func(tg *structs.TaskGroup) {
+		tg.MaxClientDisconnect, tg.ReschedulePolicy.Interrupted = pointer.Of(time.Hour), interrupted
+		tg.Constraints = append(tg.Constraints, &structs.Constraint{LTarget: "${attr.kernel.name}", RTarget: "linux", Operand: "="})
+	})
 	web0, web1 := b.at(0), b.at(1)
 	running := &structs.TaskState{State: structs.TaskStateRunning, StartedAt: time.Now()}
 	b.report(web0, structs.AllocClientStatusRunning, taskStates(web0, running))
@@ -491,13 +525,7 @@ func TestBatchSched_InterruptedAwayFromNewConstraint(t *testing.T) {
 	b.addNode()
 	b.addNode()
 
-	stored, err := b.h.State.JobByID(nil, b.job.Namespace, b.job.ID)
-	must.NoError(t, err)
-	job := stored.Copy()
-	for _, a := range []*structs.Allocation{web0, web1} {
-		job.Constraints = append(job.Constraints, &structs.Constraint{LTarget: "${node.unique.id}", RTarget: a.NodeID, Operand: "!="})
-	}
-	must.NoError(t, b.h.State.UpsertJob(structs.MsgTypeTestSetup, b.h.NextIndex(), nil, job))
+	change(b, []*structs.Allocation{web0, web1})
 	b.eval()
 
 	names := map[string]int{}
@@ -507,7 +535,10 @@ func TestBatchSched_InterruptedAwayFromNewConstraint(t *testing.T) {
 		names[a.Name]++
 		must.True(t, a.ID != web1.ID || a.DesiredStatus == structs.AllocDesiredStatusRun)
 	}
-	must.Eq(t, map[string]int{web0.Name: 2, web1.Name: 1}, names)
+	want := map[bool]int{true: 1, false: 2}[interrupted == structs.RescheduleInterruptedFail]
+	must.Eq(t, want, names[web0.Name])
+	must.Eq(t, want == 1, b.at(0).ID == web0.ID)
+	must.Greater(t, 0, names[web1.Name])
 }
 
 // The client stopped web[1] by itself (stop_after_client_disconnect). It gets the mark of

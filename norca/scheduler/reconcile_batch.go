@@ -189,9 +189,10 @@ func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates
 
 	ignore, inplace, destructive := a.computeUpdates(tg, here)
 	if holds {
-		// The stop does not reach a client that is away, and it may still do the work
+		// It has the tasks of the job, so only its node is not one for the group any more. A
+		// stop would end the work, or do it twice: it goes on where it is.
 		maps.DeleteFunc(destructive, func(id string, alloc *structs.Allocation) bool {
-			stays := a.isAway(alloc) && alloc.HasWorkOf(a.job)
+			stays := alloc.HasWorkOf(a.job)
 			if stays {
 				ignore[id] = alloc
 			}
