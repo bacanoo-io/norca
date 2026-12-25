@@ -5,6 +5,7 @@ package taskrunner
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -91,6 +92,43 @@ func TestTaskRunner_Restore_Killed(t *testing.T) {
 			}
 			must.Eq(t, 1, started)
 			must.Eq(t, !tc.ended, killed == 1)
+		})
+	}
+}
+
+// The driver reports exit code 0 with an error: it could not learn how the task ended. The task
+// has failed when it ended by itself. When it was killed it has not, but its work does not
+// count as done either, also not with kill_exit_done.
+func TestTaskRunner_ExitNotKnown(t *testing.T) {
+	ci.Parallel(t)
+	for _, kill := range []bool{false, true} {
+		t.Run(fmt.Sprintf("killed %v", kill), func(t *testing.T) {
+			ci.Parallel(t)
+			alloc := mock.BatchAlloc()
+			group := alloc.Job.TaskGroups[0]
+			group.RestartPolicy = &structs.RestartPolicy{Mode: structs.RestartPolicyModeFail}
+			task := group.Tasks[0]
+			task.Driver, task.KillTimeout, task.RestartPolicy = "mock_driver", 10*time.Millisecond, group.RestartPolicy
+			task.Config = map[string]interface{}{"run_for": "10ms", "exit_err_msg": "connection to the driver lost"}
+			if kill {
+				task.Config["run_for"] = "60s"
+			}
+			conf, cleanup := testTaskRunnerConfig(t, alloc, task.Name)
+			t.Cleanup(cleanup)
+			tr, err := NewTaskRunner(conf)
+			must.NoError(t, err)
+			go tr.Run()
+			t.Cleanup(func() { _ = tr.Kill(context.Background(), nil) })
+			if kill {
+				testWaitForTaskToStart(t, tr)
+				_ = tr.Kill(context.Background(), structs.NewTaskEvent(structs.TaskKilling))
+			}
+			testWaitForTaskToDie(t, tr)
+
+			state := tr.TaskState()
+			must.Eq(t, !kill, state.Failed)
+			must.False(t, state.EndedByItself(false))
+			must.False(t, state.EndedByItself(true))
 		})
 	}
 }

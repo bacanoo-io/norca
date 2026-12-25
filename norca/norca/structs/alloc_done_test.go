@@ -4,6 +4,7 @@
 package structs
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -72,6 +73,10 @@ func TestAllocation_RanSuccessfully(t *testing.T) {
 		{name: "it counts, but the exit code is not 0", counts: []string{"main"}, change: map[string]*TaskState{"main": stopped}},
 		{name: "it counts, but the task was killed by force", counts: []string{"main"}, change: map[string]*TaskState{"main": state(started, killing, exit(137).SetSignal(9), killed)}},
 		{name: "it counts, but a signal ended the task", counts: []string{"main"}, change: map[string]*TaskState{"main": state(started, killing, exit(0).SetSignal(9), killed)}},
+		// The client marks such a task as failed: the events alone do not tell it
+		{name: "the driver could not learn the exit, not failed", change: map[string]*TaskState{"main": state(started, exit(0).SetExitMessage(errors.New("connection lost")))}, want: true},
+		{name: "the driver could not learn the exit, failed", change: map[string]*TaskState{"main": {State: TaskStateDead, Failed: true, Events: []*TaskEvent{started, exit(0).SetExitMessage(errors.New("connection lost"))}}}},
+		{name: "it counts, but the driver could not learn the exit", counts: []string{"main"}, change: map[string]*TaskState{"main": state(started, killing, exit(0).SetExitMessage(errors.New("connection lost")), killed)}},
 		{name: "it counts, but the memory was at its end", counts: []string{"main"}, change: map[string]*TaskState{"main": state(started, killing, exit(0).SetOOMKilled(true), killed)}},
 		{name: "it counts, but the task never started", counts: []string{"main"}, change: map[string]*TaskState{"main": state(killing, killed)}},
 		{name: "it counts, but the task was to restart", counts: []string{"main"}, change: map[string]*TaskState{"main": state(started, exit(0), NewTaskEvent(TaskRestarting), killing, killed)}},

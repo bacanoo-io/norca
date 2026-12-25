@@ -9454,7 +9454,7 @@ func (ts *TaskState) wasKilled() bool {
 // its client killed it (Norca). A killed task is dead and has not failed either, and may
 // answer the signal with exit code 0: the event Killed after its exit tells it. With
 // killExitDone (Task.KillExitDone) such an answer is the end of the work, but not when the
-// task was killed by force. A task that was to run again after its exit has not done its
+// task was killed by force, or its driver could not learn how it ended. A task that was to run again after its exit has not done its
 // work either.
 func (ts *TaskState) EndedByItself(killExitDone bool) bool {
 	if ts == nil || !ts.Successful() {
@@ -9471,9 +9471,10 @@ func (ts *TaskState) EndedByItself(killExitDone bool) bool {
 		case TaskRestarting, TaskStarted:
 			return false
 		case TaskTerminated:
-			// A driver can report exit code 0 for what the kernel killed for its memory
-			byForce := killed && event.Details["oom_killed"] == "true"
-			return event.ExitCode == 0 && event.Signal == 0 && !byForce
+			// A driver can report exit code 0 for what the kernel killed for its memory, and
+			// with an error when it could not learn how the task ended
+			noAnswer := killed && (event.Details["oom_killed"] == "true" || event.Details["exit_message"] != "")
+			return event.ExitCode == 0 && event.Signal == 0 && !noAnswer
 		}
 	}
 	return false
