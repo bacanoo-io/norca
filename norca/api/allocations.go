@@ -292,8 +292,9 @@ type AllocationMetric struct {
 	ClassFiltered      map[string]int
 	ConstraintFiltered map[string]int
 	NodesExhausted     int
-	// NodesHeld are those of the exhausted nodes on which preemption would make the room,
-	// if the allocations there could be preempted (preemptible = false of their groups).
+	// NodesHeld are those of the exhausted nodes on which allocations that may not be
+	// preempted (preemptible = false of their groups) hold some of what is missing. Such a
+	// node can lack something else too.
 	NodesHeld          int
 	ClassExhausted     map[string]int
 	DimensionExhausted map[string]int

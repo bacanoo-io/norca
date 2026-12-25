@@ -12662,8 +12662,9 @@ type AllocMetric struct {
 	// exhausted of at least one resource
 	NodesExhausted int
 
-	// NodesHeld is the number of the exhausted nodes on which preemption would make the
-	// room, if the allocations there could be preempted (Norca, TaskGroup.Preemptible)
+	// NodesHeld is the number of the exhausted nodes on which allocations that may not be
+	// preempted hold some of what is missing (Norca, TaskGroup.Preemptible). Such a node
+	// can lack something else too.
 	NodesHeld int
 
 	// ClassExhausted is the number of nodes exhausted by class
