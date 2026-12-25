@@ -647,6 +647,50 @@ func TestBatchSched_InterruptedThenPoststopFails(t *testing.T) {
 	}
 }
 
+// The client of web[1] was away and is back, so its replacement was stopped. Then web[1] fails
+// with attempts left, and a version comes that says "fail": the failure of web[1] counts, and
+// not the stop of the replacement.
+func TestBatchSched_KeptOneFailsAfterReturn(t *testing.T) {
+	ci.Parallel(t)
+	for _, first := range []string{"failure", "version"} {
+		t.Run(first+" first", func(t *testing.T) {
+			ci.Parallel(t)
+			b := newBatchStop(t, func(tg *structs.TaskGroup) {
+				tg.MaxClientDisconnect = pointer.Of(time.Hour)
+				tg.ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 5, Interval: time.Hour, DelayFunction: "constant"}
+			})
+			b.addNode()
+			running := &structs.TaskState{State: structs.TaskStateRunning, StartedAt: time.Now()}
+			web1 := b.at(1)
+			b.nodeStatus(web1.NodeID, structs.NodeStatusDisconnected)
+			b.eval()
+			for _, a := range b.live() {
+				if a.Name == web1.Name && a.ID != web1.ID {
+					b.report(a, structs.AllocClientStatusRunning, taskStates(a, running))
+				}
+			}
+			b.nodeStatus(web1.NodeID, structs.NodeStatusReady)
+			b.report(web1, structs.AllocClientStatusRunning, taskStates(web1, running))
+			b.eval()
+			must.Eq(t, web1.ID, b.at(1).ID)
+
+			fails := func() { b.report(b.at(1), structs.AllocClientStatusFailed, taskStates(b.at(1), taskFailed())) }
+			if first == "failure" {
+				fails()
+			}
+			b.newVersion(func(job *structs.Job) {
+				job.TaskGroups[0].ReschedulePolicy.Interrupted = structs.RescheduleInterruptedFail
+			})
+			if first == "version" {
+				fails()
+			}
+			b.addNode()
+			b.eval()
+			b.runs(0, 1)
+		})
+	}
+}
+
 // The client stopped web[1] by itself (stop_after_client_disconnect). It gets the mark of
 // the servers, so that one sees why nothing runs.
 func TestBatchSched_InterruptedByItsClient(t *testing.T) {

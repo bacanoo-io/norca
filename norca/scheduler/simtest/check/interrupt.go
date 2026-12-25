@@ -130,13 +130,15 @@ func (c *Cluster) lastOfWork(job *structs.Job, tg *structs.TaskGroup, known map[
 }
 
 // hadPlaceLater returns whether a had the place of the name after b: it is newer, unless one
-// of them failed and still waits for what comes next. The other one was not needed then.
+// of them failed and still waits for what comes next. The other one was not needed then, also
+// when the first one names it: it was placed while the client of the first one was away.
 func hadPlaceLater(a, b *structs.Allocation) bool {
-	waits := func(x *structs.Allocation) bool {
-		return x.DesiredStatus == "run" && x.ClientStatus == "failed" && x.NextAllocation == ""
+	waits := func(x, other *structs.Allocation) bool {
+		kept := x.NextAllocation == other.ID && other.DesiredStatus != "run" && endedAt(x).After(time.Unix(0, other.CreateTime))
+		return x.DesiredStatus == "run" && x.ClientStatus == "failed" && (x.NextAllocation == "" || kept)
 	}
-	if a.Job.Version == b.Job.Version && waits(a) != waits(b) {
-		return waits(a)
+	if a.Job.Version == b.Job.Version && waits(a, b) != waits(b, a) {
+		return waits(a, b)
 	}
 	return b.CreateIndex < a.CreateIndex
 }

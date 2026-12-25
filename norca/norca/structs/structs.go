@@ -12280,7 +12280,7 @@ func heldNames(job *Job, allocs map[string]*Allocation) map[string]*Allocation {
 			continue
 		}
 		runs[a.Name] = runs[a.Name] || !a.TerminalStatus() && a.ClientStatus != AllocClientStatusUnknown
-		if best := last[a.Name]; best == nil || a.hadPlaceAfter(best) {
+		if best := last[a.Name]; best == nil || a.hadPlaceAfter(best, allocs) {
 			last[a.Name] = a
 		}
 	}
@@ -12292,13 +12292,14 @@ func heldNames(job *Job, allocs map[string]*Allocation) map[string]*Allocation {
 
 // hadPlaceAfter returns whether the allocation had the place of the name, of which none runs,
 // after b had it. That is the newest one, but for a replacement that the servers stopped when
-// the client of the first one was back: the first one went on, also into newer versions.
-func (a *Allocation) hadPlaceAfter(b *Allocation) bool {
+// the client of the first one was back: the first one went on, also into newer versions, and
+// may still name its replacement (IsReplaced). allocs has both.
+func (a *Allocation) hadPlaceAfter(b *Allocation, allocs map[string]*Allocation) bool {
 	if a.Job.Version != b.Job.Version {
 		return a.Job.Version > b.Job.Version
 	}
 	goesOn := func(x *Allocation) bool {
-		return !x.ServerTerminalStatus() && !x.StoppedByClient() && x.NextAllocation == ""
+		return !x.ServerTerminalStatus() && !x.StoppedByClient() && !x.IsReplaced(allocs[x.NextAllocation])
 	}
 	if goesOn(a) != goesOn(b) {
 		return goesOn(a)
