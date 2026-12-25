@@ -117,7 +117,7 @@ func (d *demandRun) takeStandby(blocked map[string]string) error {
 	for _, g := range d.groups {
 		g.standby = standsBy(byGroup[g.name], g.pool, g.dc)
 		g.steady = slices.DeleteFunc(slices.Clone(g.standby), func(node *structs.Node) bool {
-			return g.waits.goOnFrom(waitStandby+shortID(node.ID), func() time.Time { return readySince(node, d.now) }) < standbySteady
+			return g.waits.goOnFrom(waitStandby+node.ID, func() time.Time { return readySince(node, d.now) }) < standbySteady
 		})
 		if len(g.standby) > 0 && len(g.members) == 0 {
 			// The gauges of its pool and datacenter are those of the other nodes there.

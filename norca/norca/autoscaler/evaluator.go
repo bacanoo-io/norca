@@ -460,7 +460,7 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 	// Since when the target does not run what was asked for: it holds the
 	// scale downs below.
 	isSettled := t.isSettled()
-	unsettledFor := r.settle.observe(c.key, isSettled, now, func() time.Time {
+	unsettledFor, seenFor := r.settle.observe(c.key, isSettled, now, func() time.Time {
 		since, err := t.unsettledSince(store, now)
 		if err != nil {
 			logger.Warn("failed to read since when the target is not settled", "error", err)
@@ -580,8 +580,10 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 	// A target that is not settled is not scaled down: what it shows is the
 	// load on fewer instances than it will have, and the capacity is coming
 	// (back). The hold ends with the settle timeout, so that a count that
-	// can never run does not keep the target large for good.
-	if action.Direction == sdk.ScaleDirectionDown && !isSettled && unsettledFor < r.cfg.SettleTimeout {
+	// can never run does not keep the target large for good. A new leader looks
+	// for itself first: without a leader no client could say that something runs.
+	if action.Direction == sdk.ScaleDirectionDown && !isSettled &&
+		(unsettledFor < r.cfg.SettleTimeout || seenFor < min(ownLook, r.cfg.SettleTimeout)) {
 		metrics.IncrCounter([]string{"autoscaler", "evaluate", "settling"}, 1)
 		logger.Debug("skipping scale down, the target is not settled", "desired", t.desired,
 			"running", t.status.Count, "migrating", t.isMigrating, "for", unsettledFor)

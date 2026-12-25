@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
@@ -51,7 +52,7 @@ const (
 type stay struct {
 	node   *structs.Node
 	alloc  *structs.Allocation // nil when there was no time to find it
-	reason string              // without names, "" when an earlier leader checked the node
+	reason string              // without names
 	// refused is what most nodes refuse the allocation for. It can have a constraint of
 	// the job in it.
 	refused string
@@ -66,6 +67,9 @@ var errLookIsLate = errors.New("the check of another node group took too long")
 type downCheck struct {
 	// stays are the nodes that may not go, by ID.
 	stays map[string]stay
+	// seed is not "" when the leader before found that nodes may not go. It does not say which,
+	// so the checks begin with any of them, and not each leader with the same ones.
+	seed string
 	// checked is when the last check was, and until when the next one may be after no
 	// node was found.
 	checked, until time.Time
@@ -83,10 +87,8 @@ func (r *runner) downCheckOf(g *demandGroup) *downCheck {
 	c := r.downChecks[g.name]
 	if c == nil {
 		c = &downCheck{stays: map[string]stay{}, told: g.heldMsg}
-		for _, node := range g.members {
-			if at, ok := g.waits.since(waitStays + shortID(node.ID)); ok {
-				c.stays[node.ID] = stay{node: node, at: at}
-			}
+		if g.heldMsg != "" {
+			c.seed = r.now().String()
 		}
 		r.downChecks[g.name] = c
 	}
@@ -194,6 +196,11 @@ func (d *demandRun) mayLeave(g *demandGroup, c *downCheck) ([]*structs.Node, *st
 
 	// Those that stayed come last, the one that was checked longest ago first.
 	order := slices.Clone(leavers)
+	if c.seed != "" {
+		slices.SortFunc(order, func(a, b leaver) int {
+			return strings.Compare(shortSum([]string{c.seed, a.node.ID}), shortSum([]string{c.seed, b.node.ID}))
+		})
+	}
 	slices.SortStableFunc(order, func(a, b leaver) int { return c.stays[a.node.ID].at.Compare(c.stays[b.node.ID].at) })
 	var letGo []*structs.Node
 	stayed := 0
@@ -223,7 +230,7 @@ func (d *demandRun) mayLeave(g *demandGroup, c *downCheck) ([]*structs.Node, *st
 		return letGo, nil, nil
 	}
 	for _, l := range leavers {
-		if held, ok := c.stays[l.node.ID]; ok && held.reason != "" {
+		if held, ok := c.stays[l.node.ID]; ok {
 			return nil, &held, nil
 		}
 	}

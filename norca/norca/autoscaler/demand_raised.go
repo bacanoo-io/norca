@@ -81,6 +81,10 @@ type raisedFacts struct {
 	isStuck  bool   // the group is given up for the work
 	isTrial  bool   // one node at a time, until one of them takes an allocation
 	template string // what decided the nodes then (templateOf)
+
+	// unblocked is since when the work has not been blocked any more, in seconds, once that is
+	// stuckAfter ago; 0 otherwise. The record is dropped after forgetAfter.
+	unblocked int64
 }
 
 // raisedRecord is what a node group was last raised to for blocked work, and whether
@@ -90,7 +94,7 @@ type raisedRecord struct {
 
 	asked *Unplaced // the work in the last look of this leader that found it blocked
 
-	// The times are kept in the waits of the group.
+	read    time.Time // when this leader read the record, zero when it made it
 	seen    time.Time // the last look that found the work blocked
 	blocked time.Time // since when it has been blocked without a break
 	waiting time.Time // since when it has been waiting for the scheduler to try the new nodes
@@ -126,10 +130,10 @@ func (d *demandRun) readRaised() {
 		if !r.raisedRead[g.name] {
 			r.raisedRead[g.name] = true
 			for work, facts := range parseRaisedFor(g.raisedDoc) {
-				rec := &raisedRecord{raisedFacts: facts}
-				rec.seen, _ = g.waits.since(waitUnblocked + work.sum())
-				rec.blocked, _ = g.waits.since(waitBlocked + work.sum())
-				rec.waiting, _ = g.waits.since(waitForSched + work.sum())
+				rec := &raisedRecord{raisedFacts: facts, read: d.now}
+				if facts.unblocked > 0 {
+					rec.seen = earliest(time.Unix(facts.unblocked, 0), d.now)
+				}
 				d.setRaised(work, g.name, rec)
 			}
 			r.noPlaceFor[g.name] = parseNoPlaceFor(g.noPlaceDoc)
@@ -451,28 +455,21 @@ func (d *demandRun) noteWork(g *demandGroup, add, want int64) {
 	}
 }
 
-// forgetWork drops what is known of work that has not been blocked for a while.
+// forgetWork drops what is known of work that has not been blocked for a while. Just after a new
+// leader began the scheduler may still be to say that it is.
 func (d *demandRun) forgetWork() {
 	for work, byGroup := range d.r.raisedFor {
 		maps.DeleteFunc(byGroup, func(_ string, rec *raisedRecord) bool {
-			return d.now.Sub(rec.seen) >= forgetAfter
+			return d.now.Sub(rec.seen) >= forgetAfter && d.now.Sub(rec.read) >= ownLook
 		})
 		if len(byGroup) == 0 {
 			delete(d.r.raisedFor, work)
 		}
 	}
 	for _, g := range d.groups {
-		for work, rec := range d.r.raisedIn(g.name) {
-			gone := d.now.Sub(rec.seen)
-			if gone > 0 {
-				g.waits.set(waitUnblocked+work.sum(), rec.seen)
-			}
-			if gone >= stuckAfter {
-				continue
-			}
-			g.waits.set(waitBlocked+work.sum(), rec.blocked)
-			if !rec.waiting.IsZero() {
-				g.waits.set(waitForSched+work.sum(), rec.waiting)
+		for _, rec := range d.r.raisedIn(g.name) {
+			if rec.unblocked = 0; d.now.Sub(rec.seen) >= stuckAfter {
+				rec.unblocked = rec.seen.Unix()
 			}
 		}
 	}
@@ -482,13 +479,8 @@ func (d *demandRun) forgetWork() {
 // records of the blocked work, the work that found no place on an empty node, what is known of
 // its refusal, and its waits.
 func (d *demandRun) writeKept() {
-	maps.DeleteFunc(d.r.waits, func(name string, _ *waits) bool {
-		return !slices.ContainsFunc(d.groups, func(g *demandGroup) bool { return g.name == name })
-	})
+	d.r.dropWaits(d.groups)
 	for _, g := range d.groups {
-		for id, held := range d.r.downCheckOf(g).stays {
-			g.waits.set(waitStays+shortID(id), held.at)
-		}
 		g.waits.endLook()
 		obj, err := d.r.groupObject(g)
 		if err != nil || obj == nil {
@@ -517,16 +509,18 @@ func (d *demandRun) writeKept() {
 				fields[refusalKey] = refused
 			}
 		}
-		kept, written, ok := g.waits.toWrite(len(fields) > 0)
-		if !ok {
+		if doc, isChanged := g.waits.doc(obj.Status, d.index); isChanged {
+			fields[waitsKey] = nil
+			if doc != nil {
+				fields[waitsKey] = doc
+			}
+		}
+		if len(fields) == 0 {
 			continue
 		}
-		fields[waitsKey] = kept
 		if err := d.r.writeGroupStatus(obj, fields); err != nil {
 			d.r.logger.Warn("failed to write what is known of the nodes of a node group", "node_group", g.name, "error", err)
-			continue
 		}
-		written()
 	}
 }
 
@@ -561,6 +555,9 @@ func raisedForDoc(records map[blockedWork]*raisedRecord) []any {
 		if rec.isStuck {
 			doc["stuck"] = true
 		}
+		if rec.unblocked > 0 {
+			doc["unblocked"] = time.Unix(rec.unblocked, 0).UTC().Format(time.RFC3339)
+		}
 		out = append(out, doc)
 	}
 	return out
@@ -582,6 +579,9 @@ func parseRaisedFor(list []any) map[blockedWork]raisedFacts {
 		}
 		facts.isTrial, _ = doc["trial"].(bool)
 		facts.isStuck, _ = doc["stuck"].(bool)
+		if at, err := time.Parse(time.RFC3339, asString(doc["unblocked"])); err == nil {
+			facts.unblocked = max(at.Unix(), 0)
+		}
 		out[work] = facts
 	}
 	return out

@@ -61,13 +61,15 @@ const reasonNotListed = "NotListed"
 // refusal is what is known of the nodes of a group that nobody makes. It is kept in the status
 // of the group (status.refusal) and nowhere else, so a new leader knows it as well. The
 // autoscaler writes it, with its own clock: one record says it for all the signs of
-// unmadeReason, also when the operator is gone. It is written when it changes, so the message
-// of the provider, which can be another one at each request, is not in it.
+// unmadeReason, also when the operator is gone. It is written once a leader has found nodes
+// missing for refusedAfter itself. Then it is a fact for the leaders after it, and each of them
+// goes by it from its first look on. It is written again when it changes, so the message of the
+// provider, which can be another one at each request, is not in it.
 //
 // The clocks of two leaders can differ. A time that has not come yet counts as now, so a clock
-// that is ahead or behind can only begin the times of the refusal anew, or end them early.
+// that is ahead or behind can only make the time after its end longer or shorter.
 type refusal struct {
-	since    time.Time // the first look that found nodes missing
+	since    time.Time // the first look that found nodes missing, for who reads it
 	ended    time.Time // the first one after that with no sign of it; zero while there is one
 	ready    int64     // the ready nodes while there was a sign
 	reason   string
@@ -161,32 +163,29 @@ func (g *demandGroup) unmadeReason(obj *structs.CustomObject, tries []nodeTry, n
 		ref = nil
 	}
 	now = now.UTC().Truncate(time.Second) // as it is kept
-	switch {
-	case reason != "":
-		if ref == nil {
-			ref = &refusal{since: now, template: g.template}
-		}
-		ref.since, ref.ended = earliest(ref.since, now), time.Time{}
-		ref.ready, ref.reason = g.ready, kept
-	case ref == nil:
-		g.refusal = nil
-		return ""
-	default:
-		if ref.ended.IsZero() && now.Sub(ref.since) >= refusedAfter {
-			ref.ended = now
-		}
-		ref.since, ref.ended = earliest(ref.since, now), earliest(ref.ended, now)
-		if ref.ended.IsZero() || g.joining > 0 || g.ready > ref.ready || g.isRefusalOver(ref, tries, now) {
-			g.refusal = nil
+	if g.isUnmade = reason != ""; g.isUnmade {
+		lasted := g.waits.goOn(waitUnmade + g.template)
+		if ref == nil && lasted < refusedAfter {
 			return ""
 		}
-		reason = ref.reason
+		if ref == nil {
+			ref = &refusal{since: now.Add(-lasted), template: g.template}
+		}
+		ref.ended, ref.ready, ref.reason = time.Time{}, g.ready, kept
+		g.refusal = ref
+		return reason
 	}
-	g.refusal = ref
-	if ref.ended.IsZero() && now.Sub(ref.since) < refusedAfter {
+	if ref == nil {
 		return ""
 	}
-	return reason
+	if ref.ended.IsZero() || ref.ended.After(now) {
+		ref.ended = now
+	}
+	if g.joining > 0 || g.ready > ref.ready || g.isRefusalOver(ref, tries, now) {
+		return ""
+	}
+	g.refusal = ref
+	return ref.reason
 }
 
 // earliest returns the earlier one of two times.

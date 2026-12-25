@@ -19,7 +19,8 @@ func TestSettleTracker_Observe(t *testing.T) {
 	other := targetKey{namespace: "default", job: "api", group: "api"}
 	tracker := newSettleTracker()
 	observe := func(key targetKey, isSettled bool, now time.Time) time.Duration {
-		return tracker.observe(key, isSettled, now, func() time.Time { return now })
+		lasted, _ := tracker.observe(key, isSettled, now, func() time.Time { return now })
+		return lasted
 	}
 
 	// A settled target has no wait.
@@ -45,7 +46,8 @@ func TestSettleTracker_Forget(t *testing.T) {
 	key := targetKey{namespace: "default", job: "web", group: "web"}
 	tracker := newSettleTracker()
 	observe := func(key targetKey, isSettled bool, now time.Time) time.Duration {
-		return tracker.observe(key, isSettled, now, func() time.Time { return now })
+		lasted, _ := tracker.observe(key, isSettled, now, func() time.Time { return now })
+		return lasted
 	}
 
 	must.Eq(t, 0, observe(key, false, base))

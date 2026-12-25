@@ -59,7 +59,7 @@ func (d *demandRun) lookAtOwn() {
 				own.hasWorked = own.hasWorked || d.hadWork(node.ID)
 			}
 		}
-		hasNotJoined := !g.isStopped && len(g.members) == 0 && g.degraded != "" && g.refusal == nil
+		hasNotJoined := !g.isStopped && len(g.members) == 0 && g.degraded != "" && g.refusal == nil && !g.isUnmade
 		switch {
 		case own.hasWorked, slices.ContainsFunc(g.members, isReadySound), g.isStopped && !isReadyOne:
 			own.tried = 0
@@ -104,7 +104,7 @@ func (d *demandRun) noteRefusals(item *demandItem) {
 		if wasPlaced, _ := d.placedSince(g, work, &raisedRecord{}); wasPlaced {
 			continue
 		}
-		key := waitRefused + work.sum()
+		key := fmt.Sprintf("%s%q", waitRefused, work)
 		if g.waits.goOn(key) < stuckAfter {
 			g.demanded = g.demanded || rec != nil && rec.hasJoined && !rec.isPlaced
 			continue

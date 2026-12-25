@@ -247,7 +247,11 @@ func (d *demandRun) scaleDown() {
 			continue
 		}
 		lasted := g.waits.goOn(waitUnneeded)
-		if lasted == 0 || lasted < g.down.unneededFor {
+		if lasted == 0 || lasted < g.down.unneededFor || !g.waits.hasLooked(waitUnneeded, g.down.unneededFor) {
+			continue
+		}
+		// It could not go at the last check. The others of the pool have their turn until the next.
+		if now.Before(r.downCheckOf(g).until) {
 			continue
 		}
 		reasons[g] = fmt.Sprintf("%s for %s", reason, lasted.Round(time.Second))
@@ -321,7 +325,7 @@ func (d *demandRun) lowerToMax(g *demandGroup) {
 
 // lowerPool lowers one of the unneeded groups of a pool by one node.
 func (d *demandRun) lowerPool(pool string, isDryRun bool, list []*demandGroup, reasons map[*demandGroup]string) {
-	r, now := d.r, d.now
+	r := d.r
 	sort.SliceStable(list, func(i, j int) bool { return list[i].ready > list[j].ready })
 	g, reason := list[0], reasons[list[0]]
 	unneeded := g
@@ -346,11 +350,6 @@ func (d *demandRun) lowerPool(pool string, isDryRun bool, list []*demandGroup, r
 		return
 	}
 	if !isForBalance && d.staysFor(g) {
-		// The check is not cheap: the next one is after unneeded_for. A group that was
-		// not checked, as another one took too long, is due at the next look.
-		if !r.downCheckOf(g).missed.Equal(now) {
-			g.waits.restart(waitUnneeded)
-		}
 		return
 	}
 	held, err := d.lower(g, desired, reason, checkScaleDown)
@@ -360,7 +359,7 @@ func (d *demandRun) lowerPool(pool string, isDryRun bool, list []*demandGroup, r
 	}
 	if held != "" {
 		// The next check is after unneeded_for as well.
-		unneeded.waits.restart(waitUnneeded)
+		d.postpone(unneeded)
 		return
 	}
 	r.lastDown[g.name] = desired

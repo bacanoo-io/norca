@@ -16,35 +16,39 @@ import (
 // settleTracker remembers since when a target has not been settled (see
 // targetState.isSettled), for the settle timeout of the scale downs. It lives
 // in the leader's memory. Where a target has no entry, the wait starts when the
-// state says it did (unsettledSince), so a new leader goes on with it.
+// state says it did (unsettledSince), so a new leader goes on with it. As with the waits of the
+// node groups it acts on that after ownLook only.
 type settleTracker struct {
 	l     sync.Mutex
-	since map[targetKey]time.Time
+	since map[targetKey]unsettled
+}
+
+type unsettled struct {
+	since time.Time
+	seen  time.Time // the first evaluation of this leader that saw it
 }
 
 func newSettleTracker() *settleTracker {
-	return &settleTracker{since: map[targetKey]time.Time{}}
+	return &settleTracker{since: map[targetKey]unsettled{}}
 }
 
 // observe records what an evaluation saw of a target and returns for how long
-// the target has not been settled; zero for a settled one. first says since when
-// that is for a target without an entry.
-func (s *settleTracker) observe(key targetKey, isSettled bool, now time.Time, first func() time.Time) time.Duration {
+// the target has not been settled, and for how long this leader has seen that itself; zero for
+// a settled one. first says since when that is for a target without an entry.
+func (s *settleTracker) observe(key targetKey, isSettled bool, now time.Time, first func() time.Time) (lasted, seen time.Duration) {
 	s.l.Lock()
 	defer s.l.Unlock()
 
 	if isSettled {
 		delete(s.since, key)
-		return 0
+		return 0, 0
 	}
-	since, ok := s.since[key]
+	entry, ok := s.since[key]
 	if !ok {
-		if since = first(); since.After(now) {
-			since = now
-		}
-		s.since[key] = since
+		entry = unsettled{since: earliest(first(), now), seen: now}
+		s.since[key] = entry
 	}
-	return now.Sub(since)
+	return now.Sub(entry.since), now.Sub(entry.seen)
 }
 
 // forget drops a target whose policy is gone, or that an evaluation did not

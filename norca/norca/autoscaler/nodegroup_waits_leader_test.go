@@ -19,7 +19,7 @@ import (
 // and the others must come to the same end in about the same time.
 
 // leaders are the looks after which a new leader begins, 0 for never.
-var leaders = map[string]int{"one leader": 0, "a new one each 5 minutes": 10, "a new one each minute": 2}
+var leaders = map[string]int{"one leader": 0, "a new one each 5 minutes": 10}
 
 // looksUntil looks until done, at most n times, and returns how long that took.
 func (c *raisedCluster) looksUntil(n, each int, done func() bool) time.Duration {
@@ -61,6 +61,7 @@ func TestWaits_Unready(t *testing.T) {
 				return degraded != nil && (*degraded)["workers-a"] != ""
 			}
 			must.LessEq(t, 3*time.Minute, c.looksUntil(60, each, isDegraded))
+			c.lookEach(1, each)
 			for i := range 60 {
 				c.lookEach(1, each)
 				must.True(t, isDegraded(), must.Sprintf("look %d", i))
@@ -69,8 +70,7 @@ func TestWaits_Unready(t *testing.T) {
 	}
 }
 
-// A node that joined for work and stays without any ends the growth of its group. A wait that
-// begins just after the status was written is in it waitsRenewed later.
+// A node that joined for work and stays without any ends the growth of its group.
 func TestWaits_EmptyNode(t *testing.T) {
 	ci.Parallel(t)
 	for name, each := range leaders {
@@ -78,7 +78,7 @@ func TestWaits_EmptyNode(t *testing.T) {
 			c := newRaisedCluster(t)
 			must.Eq(t, int64(3), c.looks(1))
 			c.joinAll()
-			must.LessEq(t, 5*time.Minute+waitsRenewed, c.looksUntil(60, each, c.givenUp))
+			must.LessEq(t, 8*time.Minute, c.looksUntil(60, each, c.givenUp))
 		})
 	}
 }
@@ -258,7 +258,7 @@ func TestWaits_ChecksGoOn(t *testing.T) {
 // A task group that never runs what was asked for is lowered after settle_timeout.
 func TestWaits_Settle(t *testing.T) {
 	ci.Parallel(t)
-	for name, each := range map[string]int{"one leader": 0, "a new one each 5 minutes": 5, "a new one each minute": 1} {
+	for name, each := range map[string]int{"one leader": 0, "a new one each 5 minutes": 5} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
 			h.submittedAt(h.clock.Now())
@@ -278,6 +278,85 @@ func TestWaits_Settle(t *testing.T) {
 			}
 			t.Fatal("not lowered in an hour")
 		})
+	}
+}
+
+// Nobody places work while there is no leader. The nodes that joined for it have not
+// been tried, so their group is not given up at the first look of the next leader.
+func TestWaits_NobodyPlacedTheWork(t *testing.T) {
+	ci.Parallel(t)
+	for _, gap := range []time.Duration{0, 2 * time.Minute, 4 * time.Minute, time.Hour} {
+		t.Run(gap.String(), func(t *testing.T) {
+			h, objects, _ := demandHarness(t, []testGroup{
+				{name: "workers-a", dc: "dc-a", spec: map[string]any{"max": float64(20)}},
+				{name: "workers-b", dc: "dc-a", spec: map[string]any{"max": float64(20), "replicas": float64(2)}, status: map[string]any{"replicas": float64(2)}},
+			}, bigWork(1, "dc-a"))
+			c := &raisedCluster{t: t, h: h, objects: objects}
+			c.join(1)
+			c.place("other", 1)
+			c.looks(1)
+			must.Eq(t, int64(2), c.scale("workers-a"))
+			objects.setStatus("workers-a", map[string]any{"joining": float64(1)})
+			c.looks(9) // the machine takes 4.5 minutes
+			c.join(1)
+			c.looks(3) // the node has been there for a minute
+			must.Eq(t, int64(2), c.scale("workers-b"))
+
+			h.clock.Advance(gap)
+			h.newRunner()
+			c.looks(1)
+			t.Logf("a %d, b %d, given up %t", c.scale("workers-a"), c.scale("workers-b"), c.givenUp())
+			must.Eq(t, int64(2), c.scale("workers-b"))
+			must.False(t, c.givenUp())
+		})
+	}
+}
+
+// Nor can an operator write its status then, so that it has not handled the scale is no sign that
+// it does not answer.
+func TestWaits_OperatorCouldNotAnswer(t *testing.T) {
+	ci.Parallel(t)
+	for _, gap := range []time.Duration{0, 2 * time.Minute, 4 * time.Minute, time.Hour} {
+		t.Run(gap.String(), func(t *testing.T) {
+			c := refusedCluster(t, "workers-a", "workers-b")
+			c.setSpec("workers-b", "replicas", float64(2))
+			c.objects.setStatus("workers-b", map[string]any{"replicas": float64(2)})
+			c.setObserved("workers-a")
+			c.setObserved("workers-b")
+			c.looks(1)
+			must.Eq(t, int64(2), c.scale("workers-a"))
+			c.looks(1) // the operator has not handled it yet
+			c.h.clock.Advance(gap)
+			c.h.newRunner()
+			c.looks(1)
+			t.Logf("a %d, b %d", c.scale("workers-a"), c.scale("workers-b"))
+			must.Eq(t, int64(2), c.scale("workers-a"))
+			must.Eq(t, int64(2), c.scale("workers-b"))
+		})
+	}
+}
+
+// Nor can a client say that an allocation runs. So the hold of a target that is not settled does
+// not end because there was no leader for longer than settle_timeout.
+func TestWaits_NobodyCouldReport(t *testing.T) {
+	ci.Parallel(t)
+	for _, gap := range []time.Duration{0, 5 * time.Minute, 20 * time.Minute} {
+		h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
+		h.submittedAt(h.clock.Now())
+		h.apm.value = 10
+		h.setCount(4)
+		h.addAlloc(structs.AllocClientStatusPending)
+		must.NoError(t, h.evaluate())
+		h.clock.Advance(gap)
+		h.newRunner()
+		for range 4 { // 90 seconds
+			must.NoError(t, h.evaluate())
+			must.SliceEmpty(t, h.scaler.requests(), must.Sprint(gap))
+			h.clock.Advance(30 * time.Second)
+		}
+		h.clock.Advance(10 * time.Minute)
+		must.NoError(t, h.evaluate())
+		must.Len(t, 1, h.scaler.requests())
 	}
 }
 

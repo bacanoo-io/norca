@@ -278,12 +278,16 @@ func refuseA(t *testing.T, each int) *raisedCluster {
 }
 
 // A new leader knows what the one before knew of a group that its provider refused: it does not
-// ask it again in the middle of the try of another one, and it counts the 2 minutes on.
+// ask it again in the middle of the try of another one.
 func TestWay_NewLeaderKnowsTheRefusal(t *testing.T) {
 	ci.Parallel(t)
 	for name, each := range map[string]int{"each look": 1, "each 5 minutes": 10, "once in the try": 25} {
 		t.Run(name, func(t *testing.T) {
-			c := refuseA(t, each)
+			before := each
+			if each == 1 {
+				before = 0 // no leader would see for two minutes that a is refused
+			}
+			c := refuseA(t, before)
 			c.setJoin("workers-b", reasonWaitingForJoin, 0)
 			for i := range 2 * 17 { // 17 minutes
 				c.lookEach(1, each)

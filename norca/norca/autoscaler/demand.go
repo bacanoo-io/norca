@@ -195,6 +195,7 @@ type demandGroup struct {
 	refused   string
 	isStopped bool
 	refusal   *refusal // kept in the status
+	isUnmade  bool     // nobody makes its nodes at this look
 	waits     *waits   // nodegroup_waits.go
 	// turn is its place among the groups whose nodes do not come (nodegroup_turn.go).
 	turn turn
@@ -386,10 +387,6 @@ func (g *demandGroup) pendingFree() int64 {
 // readDemandGroups returns the enabled NodeGroups of the built-in engine.
 func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 	store := r.deps.State()
-	index, err := store.LatestIndex()
-	if err != nil {
-		return nil, err
-	}
 	policies, _, err := nodeGroupPolicies(nil, store)
 	if err != nil {
 		return nil, err
@@ -464,6 +461,7 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 		g.readWay(spec, status, now, func() []*structs.Node { return nodes.marked[name] })
 		g.pending = g.joining
 		g.slow = slowNodes(status)
+		g.waits = r.waitsOf(g, obj, now)
 		g.readMissing(obj, tries, now)
 		if isReplacing(status) {
 			// Its nodes come one after the other: work waits for them, and
@@ -471,7 +469,6 @@ func (r *runner) readDemandGroups(now time.Time) ([]*demandGroup, error) {
 			g.pending = max(g.pending, g.spec-g.ready)
 		}
 		g.unable = unableReason(status)
-		g.waits = r.waitsOf(g, obj, index, now)
 		g.degraded = degradedReason(g)
 		g.repair = repairReason(status)
 		g.hasNode = g.ready > 0 && countReady(g.members) > 0

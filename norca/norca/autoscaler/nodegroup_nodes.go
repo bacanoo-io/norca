@@ -139,7 +139,7 @@ func (d *demandRun) emptyFor(g *demandGroup, node *structs.Node) (time.Duration,
 	if !isEmpty {
 		return 0, false
 	}
-	return g.waits.goOn(waitEmpty + shortID(node.ID)), true
+	return g.waits.goOn(waitEmpty + node.ID), true
 }
 
 // hasWork reports whether a service or batch allocation is on the node, also one

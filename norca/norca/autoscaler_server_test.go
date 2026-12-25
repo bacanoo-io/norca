@@ -5,6 +5,9 @@ package norca
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -303,11 +306,11 @@ func TestAutoscaler_WaitsEvents(t *testing.T) {
 	must.NoError(t, err)
 	stored, err := s.State().CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", "workers-dc-a")
 	must.NoError(t, err)
+	since := time.Now().Add(-10 * time.Minute).UTC().Format(time.RFC3339)
 	must.NoError(t, s.RPC("CustomObject.UpdateStatus", &structs.CustomObjectStatusRequest{
 		Group: structs.NodeScalingGroup, Kind: structs.NodeGroupKind, Name: "workers-dc-a", CAS: &stored.ModifyIndex,
 		Status: map[string]any{"replicas": 1, "joining": 0, "waits": map[string]any{
-			"at":      time.Now().UTC().Format(time.RFC3339),
-			"seconds": map[string]any{"unready": 600, "empty/12345678-1234": 600},
+			"unready": since, "unneeded": since, "index": 1,
 		}},
 		WriteRequest: structs.WriteRequest{Region: "global", AuthToken: root.SecretID},
 	}, &structs.CustomObjectWriteResponse{}))
@@ -335,20 +338,19 @@ func TestAutoscaler_WaitsEvents(t *testing.T) {
 				continue
 			}
 			waits, _ := ev.Object.Status["waits"].(map[string]any)
-			seconds, _ := waits["seconds"].(map[string]any)
-			if _, hasOld := seconds["empty/12345678-1234"]; len(seconds) == 0 || hasOld {
+			if _, hasOld := waits["unneeded"]; len(waits) == 0 || hasOld {
 				continue
 			}
-			must.MapContainsKeys(t, seconds, []string{"unready"})
-			must.MapLen(t, 1, seconds)
-			must.StrContains(t, fmt.Sprint(seconds["unready"]), "60")
+			must.Eq(t, any(since), waits["unready"])
+			must.MapLen(t, 2, waits) // and the index
 			return
 		}
 	}
 }
 
-// TestAutoscaler_RefusalEvents checks that the event stream tells when the autoscaler finds that
-// nobody makes the nodes of a group, and when that is over, with the group as it is stored.
+// TestAutoscaler_RefusalEvents checks that the event stream tells when what the autoscaler knows
+// of the refusal of a group changes, and when that is over, with the group as it is stored. An
+// earlier leader found it, as that takes two minutes.
 func TestAutoscaler_RefusalEvents(t *testing.T) {
 	ci.Parallel(t)
 
@@ -371,7 +373,7 @@ func TestAutoscaler_RefusalEvents(t *testing.T) {
 	})
 	must.NoError(t, err)
 	defer sub.Unsubscribe()
-	next := func(isRefused bool) map[string]any {
+	next := func(reason any) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
@@ -383,8 +385,9 @@ func TestAutoscaler_RefusalEvents(t *testing.T) {
 				if !ok || ev.Object == nil || ev.Object.Status["replicas"] == nil {
 					continue
 				}
-				if refusal, ok := ev.Object.Status["refusal"].(map[string]any); ok == isRefused {
-					return refusal
+				refusal, _ := ev.Object.Status["refusal"].(map[string]any)
+				if refusal["reason"] == reason && refusal["ended"] == nil {
+					return
 				}
 			}
 		}
@@ -394,6 +397,9 @@ func TestAutoscaler_RefusalEvents(t *testing.T) {
 	spec["engine"], spec["replicas"] = "builtin", 2
 	_, err = c.apply(nodeGroupObject("workers-dc-a", spec), nil, false, root.SecretID)
 	must.NoError(t, err)
+	template, err := json.Marshal([]any{spec["provider"], spec["group"], spec["node"], spec["node_class"], nil})
+	must.NoError(t, err)
+	sum := sha256.Sum256(template)
 	setProvisioned := func(status string) {
 		t.Helper()
 		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
@@ -406,6 +412,11 @@ func TestAutoscaler_RefusalEvents(t *testing.T) {
 				doc = map[string]any{}
 			}
 			doc["replicas"], doc["joining"] = 1, 0
+			if status == "True" {
+				doc["replicas"] = 2 // the node came
+			} else {
+				doc["refusal"] = map[string]any{"since": "2026-01-01T00:00:00Z", "ready": 1, "reason": "old", "template": hex.EncodeToString(sum[:6])}
+			}
 			doc["conditions"] = []any{map[string]any{"type": "Provisioned", "status": status, "reason": "Quota"}}
 			cas := obj.ModifyIndex
 			req := &structs.CustomObjectStatusRequest{
@@ -417,11 +428,9 @@ func TestAutoscaler_RefusalEvents(t *testing.T) {
 		}), wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
 	}
 	setProvisioned("False")
-	refusal := next(true)
-	must.Eq(t, any("its provider makes no nodes (Quota)"), refusal["reason"])
-	must.NotEq(t, any(nil), refusal["since"])
+	next("its provider makes no nodes (Quota)")
 	setProvisioned("True")
-	next(false)
+	next(nil)
 }
 
 // TestAutoscaler_WritesTheStatusOfNodeGroups checks that the system identity

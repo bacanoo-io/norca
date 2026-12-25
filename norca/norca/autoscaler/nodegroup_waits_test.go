@@ -4,7 +4,6 @@
 package autoscaler
 
 import (
-	"encoding/json"
 	"fmt"
 	"math/rand"
 	"testing"
@@ -32,152 +31,134 @@ func newWaitsSim() *waitsSim {
 
 func (s *waitsSim) newLeader() { s.r = &runner{waits: map[string]*waits{}} }
 
-// look is one look in which the waits go on. It returns how long they have lasted.
+// look is one look in which the waits go on. It returns for how long the leader may take each of
+// them to have lasted, 0 while it has not looked long enough itself.
 func (s *waitsSim) look(keys ...string) map[string]time.Duration {
-	w := s.r.waitsOf(s.g, s.obj, 100, s.now)
+	w := s.r.waitsOf(s.g, s.obj, s.now)
 	lasted := map[string]time.Duration{}
 	for _, key := range keys {
-		lasted[key] = w.goOn(key)
+		if n := w.goOn(key); w.hasLooked(key, time.Hour) {
+			lasted[key] = n
+		}
 	}
 	w.endLook()
-	if doc, written, ok := w.toWrite(false); ok {
+	if doc, isChanged := w.doc(s.obj.Status, 100); isChanged {
 		s.writes++
 		s.obj = s.obj.Copy()
 		s.obj.Status = map[string]any{}
 		if doc != nil {
 			s.obj.Status[waitsKey] = doc
 		}
-		written()
 	}
 	s.now = s.now.Add(30 * time.Second)
 	return lasted
 }
 
-// Waits begin and end at random, and leaders change at random. A wait never lasts longer than it
-// was on, but for the seconds that a time in the status is rounded by at each change. One that
-// is on without a break lasts as long as it was on in the end, less what a leader saw and did
-// not write.
+// Waits begin and end at random, and leaders change at random. A leader never takes a wait to be
+// longer than it was on, but for the second that a time in the status is rounded by. One that is
+// on for good is known in its full length two minutes after a leader began, less what the
+// leaders before saw and did not write.
 func TestWaits_Random(t *testing.T) {
 	ci.Parallel(t)
 	for seed := range int64(300) {
 		rng := rand.New(rand.NewSource(seed))
 		s := newWaitsSim()
-		on, since, changes := map[string]bool{}, map[string]time.Time{}, 0
-		ends, each := []float64{0, 0.05, 0.3, 0.9}[rng.Intn(4)], []int{0, 2, 10, 120}[rng.Intn(4)]
+		since := map[string]time.Time{}
+		ends, each := []float64{0, 0.05, 0.3, 0.9}[rng.Intn(4)], []int{0, 10, 30, 120}[rng.Intn(4)]
+		began := s.now
 		for look := range 1000 {
 			if each > 0 && rng.Intn(each) == 0 {
 				s.newLeader()
-				changes++
+				began = s.now
 			}
-			keys := []string{waitUnready}
-			for i := range 4 {
-				key := fmt.Sprint(waitEmpty, i)
-				if on[key] = rng.Float64() >= ends; on[key] {
-					keys = append(keys, key)
-				} else {
+			var keys []string
+			for _, key := range []string{waitUnready, waitUnneeded, waitEmpty + "1", waitUnmade} {
+				if key != waitUnready && rng.Float64() < ends {
 					delete(since, key)
+					continue
 				}
-			}
-			for _, key := range keys {
 				if _, ok := since[key]; !ok {
 					since[key] = s.now
 				}
+				keys = append(keys, key)
 			}
 			now := s.now
-			for key, lasted := range s.look(keys...) {
-				must.LessEq(t, now.Sub(since[key])+time.Duration(changes)*time.Second, lasted, must.Sprintf("seed %d, look %d, %s", seed, look, key))
+			lasted := s.look(keys...)
+			for key := range lasted {
+				must.LessEq(t, now.Sub(since[key])+time.Second, lasted[key], must.Sprintf("seed %d, look %d, %s", seed, look, key))
+				must.GreaterEq(t, ownLook, now.Sub(began), must.Sprintf("seed %d, look %d, %s", seed, look, key))
 			}
 		}
-		if ends == 0.9 || each == 2 {
-			continue
+		for range 5 {
+			s.look(waitUnready)
 		}
-		must.GreaterEq(t, s.now.Sub(since[waitUnready])*9/10, s.look(waitUnready)[waitUnready], must.Sprintf("seed %d", seed))
+		must.GreaterEq(t, s.now.Sub(since[waitUnready])*8/10, s.look(waitUnready)[waitUnready], must.Sprintf("seed %d", seed))
 	}
 }
 
-// How often the status is written in an hour, by what the waits do.
-func TestWaits_WritesInAnHour(t *testing.T) {
+// How often the status is written, by what the waits do and how often leaders change.
+func TestWaits_WritesInTenHours(t *testing.T) {
 	ci.Parallel(t)
 	for name, tc := range map[string]struct {
 		most  int
 		waits func(look int) []string
 	}{
-		"nothing waits":        {0, func(int) []string { return nil }},
-		"one goes on":          {12, func(int) []string { return []string{waitUnneeded} }},
-		"many go on":           {12, func(int) []string { return []string{waitUnneeded, waitUnready, "empty/1", "standby/2"} }},
-		"on at each 2nd look":  {0, func(i int) []string { return []string{waitUnneeded}[:i%2] }},
-		"off at each 3rd look": {24, func(i int) []string { return []string{waitUnneeded}[:min(i%3, 1)] }},
-		"off at each 9th look": {24, func(i int) []string { return []string{waitUnneeded}[:min(i%9, 1)] }},
-		"two in turn, 2 looks each": {24, func(i int) []string {
-			return []string{[]string{"empty/1", "empty/2"}[i/2%2]}
-		}},
-		"three, each off at another look": {48, func(i int) []string {
-			keys := []string{"empty/1", "empty/2", "empty/3"}
-			return append(keys[:i%3:i%3], keys[i%3+1:]...)
-		}},
+		"nothing waits":         {0, func(int) []string { return nil }},
+		"one goes on":           {1, func(int) []string { return []string{waitUnneeded} }},
+		"many go on":            {1, func(int) []string { return []string{waitUnneeded, waitUnready, "empty/1", "standby/2"} }},
+		"on at each 2nd look":   {0, func(i int) []string { return []string{waitUnneeded}[:i%2] }},
+		"off at each 4th look":  {0, func(i int) []string { return []string{waitUnneeded}[:min(i%4, 1)] }},
+		"off at each 6th look":  {400, func(i int) []string { return []string{waitUnneeded}[:min(i%6, 1)] }},
+		"off at each 40th look": {60, func(i int) []string { return []string{waitUnneeded}[:min(i%40, 1)] }},
+		"another at each look":  {0, func(i int) []string { return []string{fmt.Sprint(waitEmpty, i)} }},
 	} {
-		t.Run(name, func(t *testing.T) {
-			s := newWaitsSim()
-			for i := range 11 * 120 {
-				if i == 120 {
-					s.writes = 0
+		for _, each := range []int{0, 120, 10} {
+			t.Run(fmt.Sprintf("%s, a new leader each %d looks", name, each), func(t *testing.T) {
+				s := newWaitsSim()
+				for i := range 10 * 120 {
+					if each > 0 && i%each == 0 {
+						s.newLeader()
+					}
+					s.look(tc.waits(i)...)
 				}
-				s.look(tc.waits(i)...)
-			}
-			t.Logf("%.1f writes in an hour", float64(s.writes)/10)
-			must.LessEq(t, tc.most*10, s.writes)
-		})
+				t.Logf("%d writes in 10 hours", s.writes)
+				must.LessEq(t, tc.most, s.writes)
+			})
+		}
 	}
 }
 
-// The status holds the waits that have lasted longest, and stays small in a large group.
-func TestWaits_Size(t *testing.T) {
-	ci.Parallel(t)
-	s := newWaitsSim()
-	keys := []string{waitUnneeded}
-	for i := range 1000 {
-		keys = append(keys, waitEmpty+shortID(fmt.Sprintf("%08x-1234-1234-1234-123456789012", i)))
-	}
-	s.look(keys[0])
-	for range 20 {
-		s.look(keys...)
-	}
-	doc := asMap(s.obj.Status[waitsKey])
-	must.MapLen(t, maxWaits, asMap(doc["seconds"]))
-	must.MapContainsKey(t, asMap(doc["seconds"]), waitUnneeded)
-	data, err := json.Marshal(doc)
-	must.NoError(t, err)
-	t.Logf("%d bytes", len(data))
-	must.Less(t, 4<<10, len(data))
-}
-
-// What a new leader makes of a wait of 20 minutes that was last written a while ago, by its own
-// clock or by one that is behind or ahead.
+// What a new leader makes of a wait that began 20 minutes before the last leader was lost, by its
+// own clock or by one that is behind or ahead: nothing for two minutes.
 func TestWaits_TimeWithoutALeader(t *testing.T) {
 	ci.Parallel(t)
 	for gap, want := range map[time.Duration]time.Duration{
-		0: 20 * time.Minute, 4 * time.Minute: 24 * time.Minute, 5 * time.Minute: 25 * time.Minute, 10 * time.Minute: 25 * time.Minute,
-		11 * time.Minute: 0, 24 * time.Hour: 0, -time.Minute: 20 * time.Minute, -24 * time.Hour: 20 * time.Minute,
+		0: 22 * time.Minute, 4 * time.Minute: 26 * time.Minute, time.Hour: 82 * time.Minute,
+		-time.Minute: 21 * time.Minute, -24 * time.Hour: 2 * time.Minute,
 	} {
 		s := newWaitsSim()
-		s.obj.Status[waitsKey] = map[string]any{"at": s.now.Add(-gap).UTC().Format(time.RFC3339), "seconds": map[string]any{waitUnready: float64(20 * 60)}}
+		s.obj.Status[waitsKey] = map[string]any{waitUnready: s.now.Add(-gap - 20*time.Minute).UTC().Format(time.RFC3339)}
+		for range 4 {
+			must.Zero(t, s.look(waitUnready)[waitUnready])
+		}
 		must.Eq(t, want, s.look(waitUnready)[waitUnready], must.Sprint(gap))
+		must.LessEq(t, 1, s.writes) // a time that has not come yet
 	}
 
 	// What is no wait is left out.
-	for _, doc := range []any{"x", map[string]any{"at": "x"}, map[string]any{"at": "2023-11-14T22:13:20Z", "seconds": "x"},
-		map[string]any{"at": "2023-11-14T22:13:20Z", "seconds": map[string]any{waitUnready: float64(-5)}}} {
+	for _, doc := range []any{"x", map[string]any{waitUnready: "x"}, map[string]any{waitUnready: float64(5)}} {
 		s := newWaitsSim()
 		s.obj.Status[waitsKey] = doc
-		must.Zero(t, s.look(waitUnready)[waitUnready])
+		s.look()
+		must.Nil(t, s.obj.Status[waitsKey])
 	}
 }
 
 // Servers with clocks some minutes apart lead in turn, 5 minutes each. A wait of 20 minutes
-// comes to its end, and earlier by no more than the clocks differ.
+// comes to its end, and earlier or later by no more than the clocks differ and a leader looks.
 func TestWaits_OtherClocks(t *testing.T) {
 	ci.Parallel(t)
-	for _, shift := range []time.Duration{time.Second, time.Minute, 4 * time.Minute} {
+	for _, shift := range []time.Duration{time.Second, time.Minute, 4 * time.Minute, time.Hour} {
 		s := newWaitsSim()
 		took := time.Duration(0)
 		for i := range 400 {
@@ -186,7 +167,7 @@ func TestWaits_OtherClocks(t *testing.T) {
 				s.newLeader()
 			}
 			s.now = s.now.Add(ahead)
-			lasted := s.look(waitUnready)[waitUnready]
+			lasted := s.look(waitUnneeded)[waitUnneeded]
 			s.now = s.now.Add(-ahead)
 			if lasted >= 20*time.Minute {
 				took = time.Duration(i) * 30 * time.Second
@@ -194,7 +175,7 @@ func TestWaits_OtherClocks(t *testing.T) {
 			}
 		}
 		t.Logf("clocks %s apart: after %s", shift, took)
-		must.Between(t, 20*time.Minute-2*shift, took, 20*time.Minute+4*shift+30*time.Second)
+		must.Between(t, max(20*time.Minute-shift, ownLook), took, 20*time.Minute+min(shift, 5*time.Minute)+3*time.Minute)
 	}
 }
 
@@ -218,28 +199,36 @@ func unneededCluster(t *testing.T) *raisedCluster {
 	return c
 }
 
-// A new leader finds a node that is newer than the wait: another one could be the node too many,
-// so the wait begins again. The leader that saw the node come goes on.
+// The group does not wait while a node of it is missing. A new leader that finds one that is newer
+// than the wait knows that it was broken, and begins again.
 func TestWaits_NodeReplaced(t *testing.T) {
 	ci.Parallel(t)
-	for _, isNew := range []bool{false, true} {
-		c := unneededCluster(t)
-		c.lookEach(16, 0) // 8 minutes
-		must.Eq(t, int64(3), c.scale("workers-a"))
-		nodes, err := c.h.store.Nodes(nil)
-		must.NoError(t, err)
-		c.join(1)
-		c.objects.index++
-		must.NoError(t, c.h.store.DeleteNode(structs.MsgTypeTestSetup, c.objects.index, []string{nodes.Next().(*structs.Node).ID}))
-		c.objects.setStatus("workers-a", map[string]any{"replicas": float64(3)})
-		if isNew {
-			c.h.newRunner()
-		}
-		c.lookEach(8, 0) // 12 minutes in all
-		must.Eq(t, isNew, c.scale("workers-a") == 3)
-		took := c.looksUntil(30, 0, func() bool { return c.scale("workers-a") == 2 })
-		must.LessEq(t, 7*time.Minute, took)
-	}
+	c := unneededCluster(t)
+	c.lookEach(16, 0) // 8 minutes
+	must.Eq(t, int64(3), c.scale("workers-a"))
+	nodes, err := c.h.store.Nodes(nil)
+	must.NoError(t, err)
+	c.join(1)
+	c.objects.index++
+	must.NoError(t, c.h.store.DeleteNode(structs.MsgTypeTestSetup, c.objects.index, []string{nodes.Next().(*structs.Node).ID}))
+	c.objects.setStatus("workers-a", map[string]any{"replicas": float64(3)})
+	c.h.newRunner()
+	took := c.looksUntil(60, 0, func() bool { return c.scale("workers-a") == 2 })
+	must.Between(t, 10*time.Minute, took, 11*time.Minute)
+}
+
+// A person turns the policy of the group off for some hours. What was before does not count.
+func TestWaits_PolicyIsOff(t *testing.T) {
+	ci.Parallel(t)
+	c := unneededCluster(t)
+	c.lookEach(16, 0)
+	_, obj := c.objects.object(structs.NodeScalingGroup, structs.NodeGroupKind, "", "workers-a")
+	policy := obj.Spec["policy"]
+	c.setSpec("workers-a", "policy", map[string]any{"enabled": false})
+	c.lookEach(240, 0)
+	c.setSpec("workers-a", "policy", policy)
+	took := c.looksUntil(60, 0, func() bool { return c.scale("workers-a") == 2 })
+	must.Between(t, 10*time.Minute, took, 11*time.Minute)
 }
 
 // Another writer is faster for a while: the waits are written when it is not any more.
@@ -253,6 +242,35 @@ func TestWaits_WriteIsLost(t *testing.T) {
 	c.h.newRunner()
 	c.lookEach(5, 0)
 	must.Eq(t, int64(2), c.scale("workers-a"))
+}
+
+// A new leader does nothing on the time before it for two minutes, however long there was none.
+func TestWaits_ANewLeaderLooksItself(t *testing.T) {
+	ci.Parallel(t)
+	for _, gap := range []time.Duration{0, 2 * time.Minute, time.Hour} {
+		c := unneededCluster(t)
+		c.lookEach(19, 0)
+		c.h.clock.Advance(gap)
+		c.h.newRunner()
+		took := c.looksUntil(60, 0, func() bool { return c.scale("workers-a") == 2 })
+		must.Eq(t, ownLook+30*time.Second, took, must.Sprint(gap)) // the look at two minutes is the fifth
+	}
+}
+
+// A group that has a node too many for good, but whose nodes may not go, is checked each
+// unneeded_for, and nothing is written.
+func TestWaits_NothingIsWrittenAtRest(t *testing.T) {
+	ci.Parallel(t)
+	m, scaler, _ := heldCluster(t, 12, knowsList)
+	c := &raisedCluster{t: t, h: m.h, objects: scaler.fakeObjectScaler}
+	c.standBy(100)
+	c.lookEach(120, 0)
+	must.Eq(t, int64(12), c.scale("workers-a"))
+	before := c.objects.fieldWrites[waitsKey]
+	must.Positive(t, before)
+	c.lookEach(5*120, 0)
+	must.Eq(t, int64(12), c.scale("workers-a"))
+	must.Eq(t, before, c.objects.fieldWrites[waitsKey])
 }
 
 // 50 groups whose load goes up and down, so that each has a node too many at every other look, or
@@ -284,9 +302,9 @@ func TestWaits_WritesOf50Groups(t *testing.T) {
 			must.NoError(t, h.runner.scaleForDemand(t.Context()))
 			h.clock.Advance(30 * time.Second)
 		}
-		writes := objects.fieldWrites[waitsKey] / 3
-		t.Logf("busy at each look %d: %d writes in an hour", each, writes)
-		must.LessEq(t, 50*24, writes)
+		writes := objects.fieldWrites[waitsKey]
+		t.Logf("busy at each look %d: %d writes in 3 hours", each, writes)
+		must.LessEq(t, 50, writes) // one for each group
 	}
 }
 
