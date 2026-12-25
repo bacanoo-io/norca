@@ -815,6 +815,9 @@ func stoppedAgain(seen *state.StateSnapshot, plan *structs.Plan) []check.Violati
 			if stop.FollowupEvalID != "" && stop.FollowupEvalID != a.FollowupEvalID {
 				continue
 			}
+			if placeGone(seen, a, stop) {
+				continue
+			}
 			if stop.ClientStatus == "" || stop.ClientStatus == a.ClientStatus {
 				out = append(out, check.Violation{Rule: check.RuleCount, Check: "stopped-again", Namespace: a.Namespace, Job: a.JobID,
 					Group: a.TaskGroup, Alloc: a.Name, Detail: fmt.Sprintf("it is stopped already (%q) and is stopped again (%q)", a.DesiredDescription, stop.DesiredDescription)})
@@ -822,6 +825,20 @@ func stoppedAgain(seen *state.StateSnapshot, plan *structs.Plan) []check.Violati
 		}
 	}
 	return out
+}
+
+// descPlaceGone is the description of an allocation that waited for a replacement when an
+// evaluation found its job stopped or its group removed.
+const descPlaceGone = "alloc is not replaced, since its job was stopped or its group removed"
+
+// placeGone returns whether the stop notes that, for the first time and rightly: a service job
+// that starts again before an evaluation is told from one that never stopped by it only.
+func placeGone(seen *state.StateSnapshot, a, stop *structs.Allocation) bool {
+	if stop.DesiredDescription != descPlaceGone || a.DesiredDescription == descPlaceGone {
+		return false
+	}
+	job, err := seen.JobByID(nil, a.Namespace, a.JobID)
+	return err == nil && job != nil && job.Type == structs.JobTypeService && (job.Stopped() || job.LookupTaskGroup(a.TaskGroup) == nil)
 }
 
 func copyLists(in map[string][]*structs.Allocation) map[string][]*structs.Allocation {
