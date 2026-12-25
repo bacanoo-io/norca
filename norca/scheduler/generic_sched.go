@@ -1283,6 +1283,7 @@ func updateRescheduleTracker(alloc *structs.Allocation, prev *structs.Allocation
 	}
 	nextDelay := prev.NextDelayAt(failTime)
 	rescheduleEvent := structs.NewRescheduleEvent(now.UnixNano(), prev.ID, prev.NodeID, nextDelay)
+	rescheduleEvent.NewSeries = prev.StartsNewSeries(failTime)
 	rescheduleEvents = append(rescheduleEvents, rescheduleEvent)
 	alloc.RescheduleTracker = &structs.RescheduleTracker{Events: rescheduleEvents}
 }

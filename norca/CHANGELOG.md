@@ -150,6 +150,8 @@ BUG FIXES:
 
 * jobs: `norca job validate` and `norca job plan` refuse the `scaling` block of a `system` job, as `norca job run` does. So do the servers when a job is registered without the HTTP API.
 
+* scheduler: With `delay_function = "fibonacci"`, the delays after a run longer than `max_delay` are those of a new series from the first one on. Before, the second delay was the third one of the series, when the allocation had failed once or twice before the long run.
+
 * scheduler: When a group with a volume for each allocation (`per_alloc`) has many volumes that no node with room reaches, by their topology, one evaluation places all allocations that fit. Before, it tried 50 of the others, and one that fits could wait for a later evaluation.
 
 * scheduler: A job with a volume for each allocation (`per_alloc`) that waits for a CSI volume in use is evaluated when the volume is given back, also when another allocation of the group failed first for a reason that names no volume, as a topology or a plugin that is missing. Before, it waited until something else changed.

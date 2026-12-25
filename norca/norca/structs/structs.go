@@ -11330,6 +11330,11 @@ type RescheduleEvent struct {
 
 	// Delay is the reschedule delay associated with the attempt
 	Delay time.Duration
+
+	// NewSeries is set when the allocation had run longer than max_delay, so that its
+	// delays began again with this one (Norca). For fibonacci the next one is then the
+	// second of a series: the event before belongs to another.
+	NewSeries bool
 }
 
 func NewRescheduleEvent(rescheduleTime int64, prevAllocID string, prevNodeID string, delay time.Duration) *RescheduleEvent {
@@ -11993,14 +11998,14 @@ func (a *Allocation) NextDelayAt(failTime time.Time) time.Duration {
 	events := a.RescheduleTracker.Events
 	// (Norca) A run longer than the ceiling starts a new series, whatever the
 	// last delay was.
-	if a.ranLongerThan(policy.MaxDelay, failTime) {
+	if a.StartsNewSeries(failTime) {
 		return delayDur
 	}
 	switch policy.DelayFunction {
 	case "exponential":
 		delayDur = a.RescheduleTracker.Events[len(a.RescheduleTracker.Events)-1].Delay * 2
 	case "fibonacci":
-		if len(events) >= 2 {
+		if len(events) >= 2 && !events[len(events)-1].NewSeries {
 			fibN1Delay := events[len(events)-1].Delay
 			fibN2Delay := events[len(events)-2].Delay
 			// Handle reset of the delay which should cause a new series to
@@ -12021,6 +12026,13 @@ func (a *Allocation) NextDelayAt(failTime time.Time) time.Duration {
 	}
 
 	return delayDur
+}
+
+// StartsNewSeries returns whether an allocation that failed at failTime ran so long after it
+// was rescheduled that the delays begin again (Norca).
+func (a *Allocation) StartsNewSeries(failTime time.Time) bool {
+	policy := a.ReschedulePolicy()
+	return policy != nil && a.ranLongerThan(policy.MaxDelay, failTime)
 }
 
 // ranLongerThan returns whether failTime is more than maxDelay after the allocation
