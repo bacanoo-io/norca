@@ -1743,6 +1743,7 @@ func TestReconciler_RescheduleNow_Batch(t *testing.T) {
 				Place:  1,
 				Stop:   1,
 				Ignore: 3,
+				Rerun:  1,
 			},
 		},
 	})
