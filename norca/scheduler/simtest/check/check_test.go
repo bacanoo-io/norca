@@ -439,6 +439,10 @@ func TestSettled(t *testing.T) {
 		}
 	}
 	batch := func(j *simtest.JobSpec) { plain(j); j.Type = "batch" }
+	hold := func(j *simtest.JobSpec) { batch(j); j.Groups[0].Hold = true }
+	leave := func(w *world) {
+		w.job.Constraints = append(w.job.Constraints, &structs.Constraint{LTarget: "${node.unique.id}", RTarget: w.n1.ID, Operand: "="})
+	}
 	finish := func(a *structs.Allocation) {
 		a.ClientStatus = "complete"
 		a.TaskStates = map[string]*structs.TaskState{"main": {State: "dead", Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskTerminated)}}}
@@ -467,6 +471,18 @@ func TestSettled(t *testing.T) {
 			want: []string{"P9/forgotten", "P9/unplaced"}},
 		{name: "name twice", wrong: func(w *world) { w.a1.Name = w.a0.Name }, want: []string{"P9/names"}},
 		{name: "old version", wrong: func(w *world) { old(w, w.a0) }, want: []string{"P9/outdated"}},
+		{name: "old version, a stop would end the work, the node suits", job: hold, wrong: func(w *world) { old(w, w.a0) }, want: []string{"P9/outdated"}},
+		{name: "old version, a stop would end the work, the node suits and takes no new ones", job: hold, wrong: func(w *world) {
+			old(w, w.a0)
+			w.n0.SchedulingEligibility = "ineligible"
+		}, want: []string{"P9/outdated"}},
+		{name: "old version, a stop would end the work, the node does not suit", job: hold, wrong: func(w *world) { old(w, w.a0); leave(w) }},
+		{name: "old version, the node does not suit", job: batch, wrong: func(w *world) { old(w, w.a0); leave(w) }, want: []string{"P9/outdated"}},
+		{name: "old version with other work, the node does not suit", job: hold, wrong: func(w *world) {
+			old(w, w.a0)
+			leave(w)
+			w.NewWork = map[check.JobKey]map[string][]uint64{{Namespace: w.job.Namespace, ID: w.job.ID}: {"g": {1}}}
+		}, want: []string{"P9/outdated"}},
 		{name: "node down", wrong: func(w *world) { w.n0.Status = "down" }, want: []string{"P9/node"}},
 		{name: "node drains", wrong: func(w *world) { w.n0.DrainStrategy = &structs.DrainStrategy{} }, want: []string{"P9/node"}},
 		{name: "evaluation left over", wrong: func(w *world) { block(w); w.Evals[0].Status = "pending" }, want: []string{"P9/evaluation"}},

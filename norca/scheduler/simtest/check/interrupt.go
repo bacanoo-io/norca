@@ -36,6 +36,24 @@ func (c *Cluster) sameWork(a *structs.Allocation, job *structs.Job) bool {
 	return a.Job.Version >= since
 }
 
+// goesOnOld returns whether the allocation keeps its older version: it does the work of the job
+// as it is, a stop would interrupt that for good, and its node is none for the group any more.
+func (c *Cluster) goesOnOld(a *structs.Allocation, job *structs.Job, tg *structs.TaskGroup) bool {
+	n := c.Nodes[a.NodeID]
+	if n == nil || job.Type != "batch" || !holds(tg) || !c.sameWork(a, job) {
+		return false
+	}
+	// One that runs is updated in place on a node that takes no new ones too
+	open := n.Copy()
+	open.SchedulingEligibility = "eligible"
+	return c.refusal(open, job, tg, ignored{a.ID: true}) != ""
+}
+
+// holds returns whether the group says that interrupted work is not done again.
+func holds(tg *structs.TaskGroup) bool {
+	return tg.ReschedulePolicy != nil && tg.ReschedulePolicy.Interrupted == "fail"
+}
+
 // Interrupted returns the names of the group whose work was interrupted, when the group says
 // that such work is not done again: the last allocation of the name that has this work was
 // stopped by the servers or its client before its end, after it had started, and nobody asked
@@ -91,7 +109,7 @@ func failed(a *structs.Allocation) bool {
 // allocation that had its place last, when it has the work of the job, this is not done, none
 // runs, and nobody asked for it since.
 func (c *Cluster) lastOfWork(job *structs.Job, tg *structs.TaskGroup, known map[string]*structs.Allocation) map[string]*structs.Allocation {
-	if job.Type != "batch" || job.Stop || tg.ReschedulePolicy == nil || tg.ReschedulePolicy.Interrupted != "fail" {
+	if job.Type != "batch" || job.Stop || !holds(tg) {
 		return nil
 	}
 	last, settled := map[string]*structs.Allocation{}, map[string]bool{}
