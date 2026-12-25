@@ -502,6 +502,15 @@ func deploymentSchema() *memdb.TableSchema {
 					},
 				},
 			},
+
+			// serving index is used to look up the deployment of the version that
+			// a group runs (Norca).
+			indexServing: {
+				Name:         indexServing,
+				AllowMissing: true,
+				Unique:       false,
+				Indexer:      servingGroupIndexer{},
+			},
 		},
 	}
 }

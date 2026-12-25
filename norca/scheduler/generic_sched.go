@@ -652,12 +652,11 @@ func (s *GenericScheduler) downgradedJobForPlacement(p placementResult) (string,
 // allocation that is replaced. It returns no job when it finds none.
 func stableJob(state State, current *structs.Job, tgName string, replaced *structs.Job) (string, *structs.Job, error) {
 	// find deployments and use the latest promoted or canaried version
-	deployments, err := state.DeploymentsByJobID(nil, current.Namespace, current.ID, false)
+	d, err := state.ServingDeployment(nil, current.Namespace, current.ID, current.CreateIndex, tgName)
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to lookup job deployments: %v", err)
+		return "", nil, err
 	}
-
-	if d := structs.StableDeployment(tgName, deployments); d != nil {
+	if d != nil {
 		job, err := state.JobByIDAndVersion(nil, current.Namespace, current.ID, d.JobVersion)
 		return d.ID, job, err
 	}
