@@ -38,6 +38,7 @@ func TestTaskGroup_Canonicalize_ReschedulePolicy(t *testing.T) {
 				DelayFunction: pointer.Of(structs.DefaultBatchJobReschedulePolicy.DelayFunction),
 				MaxDelay:      pointer.Of(structs.DefaultBatchJobReschedulePolicy.MaxDelay),
 				Unlimited:     pointer.Of(structs.DefaultBatchJobReschedulePolicy.Unlimited),
+				Interrupted:   pointer.Of("rerun"),
 			},
 		},
 		{
@@ -58,6 +59,7 @@ func TestTaskGroup_Canonicalize_ReschedulePolicy(t *testing.T) {
 				MaxDelay:      pointer.Of(time.Duration(0)),
 				DelayFunction: pointer.Of(""),
 				Unlimited:     pointer.Of(false),
+				Interrupted:   pointer.Of("rerun"),
 			},
 		},
 		{
@@ -78,6 +80,7 @@ func TestTaskGroup_Canonicalize_ReschedulePolicy(t *testing.T) {
 				MaxDelay:      pointer.Of(10 * time.Minute),
 				DelayFunction: pointer.Of("constant"),
 				Unlimited:     pointer.Of(false),
+				Interrupted:   pointer.Of("rerun"),
 			},
 		},
 		{
@@ -98,6 +101,7 @@ func TestTaskGroup_Canonicalize_ReschedulePolicy(t *testing.T) {
 				MaxDelay:      pointer.Of(10 * time.Minute),
 				DelayFunction: pointer.Of("constant"),
 				Unlimited:     pointer.Of(false),
+				Interrupted:   pointer.Of("rerun"),
 			},
 		},
 		{
@@ -119,6 +123,7 @@ func TestTaskGroup_Canonicalize_ReschedulePolicy(t *testing.T) {
 				MaxDelay:      pointer.Of(10 * time.Minute),
 				DelayFunction: pointer.Of("constant"),
 				Unlimited:     pointer.Of(false),
+				Interrupted:   pointer.Of("rerun"),
 			},
 		},
 		{
@@ -141,6 +146,7 @@ func TestTaskGroup_Canonicalize_ReschedulePolicy(t *testing.T) {
 				MaxDelay:      pointer.Of(20 * time.Minute),
 				DelayFunction: pointer.Of("constant"),
 				Unlimited:     pointer.Of(false),
+				Interrupted:   pointer.Of("rerun"),
 			},
 		},
 		{
@@ -156,6 +162,35 @@ func TestTaskGroup_Canonicalize_ReschedulePolicy(t *testing.T) {
 				DelayFunction: pointer.Of(structs.DefaultBatchJobReschedulePolicy.DelayFunction),
 				MaxDelay:      pointer.Of(structs.DefaultBatchJobReschedulePolicy.MaxDelay),
 				Unlimited:     pointer.Of(structs.DefaultBatchJobReschedulePolicy.Unlimited),
+				Interrupted:   pointer.Of("rerun"),
+			},
+		},
+		{
+			desc:                 "Interrupted from job",
+			jobReschedulePolicy:  &api.ReschedulePolicy{Interrupted: pointer.Of("fail")},
+			taskReschedulePolicy: nil,
+			expected: &api.ReschedulePolicy{
+				Attempts:      pointer.Of(structs.DefaultBatchJobReschedulePolicy.Attempts),
+				Interval:      pointer.Of(structs.DefaultBatchJobReschedulePolicy.Interval),
+				Delay:         pointer.Of(structs.DefaultBatchJobReschedulePolicy.Delay),
+				DelayFunction: pointer.Of(structs.DefaultBatchJobReschedulePolicy.DelayFunction),
+				MaxDelay:      pointer.Of(structs.DefaultBatchJobReschedulePolicy.MaxDelay),
+				Unlimited:     pointer.Of(structs.DefaultBatchJobReschedulePolicy.Unlimited),
+				Interrupted:   pointer.Of("fail"),
+			},
+		},
+		{
+			desc:                 "Interrupted of the group over the job",
+			jobReschedulePolicy:  &api.ReschedulePolicy{Interrupted: pointer.Of("fail")},
+			taskReschedulePolicy: &api.ReschedulePolicy{Interrupted: pointer.Of("rerun")},
+			expected: &api.ReschedulePolicy{
+				Attempts:      pointer.Of(structs.DefaultBatchJobReschedulePolicy.Attempts),
+				Interval:      pointer.Of(structs.DefaultBatchJobReschedulePolicy.Interval),
+				Delay:         pointer.Of(structs.DefaultBatchJobReschedulePolicy.Delay),
+				DelayFunction: pointer.Of(structs.DefaultBatchJobReschedulePolicy.DelayFunction),
+				MaxDelay:      pointer.Of(structs.DefaultBatchJobReschedulePolicy.MaxDelay),
+				Unlimited:     pointer.Of(structs.DefaultBatchJobReschedulePolicy.Unlimited),
+				Interrupted:   pointer.Of("rerun"),
 			},
 		},
 	}
