@@ -41,7 +41,9 @@ Eval Options:
 
   -force-reschedule
     Force reschedule failed allocations even if they are not currently
-    eligible for rescheduling.
+    eligible for rescheduling. Groups that have rescheduling turned off are
+    left out. Work of a batch job that is held by interrupted = "fail" runs
+    again in every group.
 
   -detach
     Return immediately instead of entering monitor mode. The ID

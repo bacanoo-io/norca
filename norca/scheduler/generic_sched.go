@@ -52,7 +52,7 @@ const (
 	// allocInterrupted is the status used when a batch allocation is stopped and nothing takes
 	// its place (Norca, structs.RescheduleInterruptedFail). The API adds that its work is not
 	// done again, as long as that is so.
-	allocInterrupted = "alloc was interrupted"
+	allocInterrupted = "alloc was stopped before its end"
 
 	// allocLost is the status used when an allocation is lost
 	allocLost = "alloc is lost since its node is down"
