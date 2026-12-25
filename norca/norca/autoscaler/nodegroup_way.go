@@ -83,3 +83,49 @@ func (g *demandGroup) isRefusalOver(ref *refusal, tries []nodeTry, now time.Time
 		return (t.pool == g.pool || t.spill && g.spill) && t.since.Before(end)
 	})
 }
+
+// readWay sets the nodes that the group has and those that are on their way, as its operator
+// reports them. The status stays as it is when the operator is gone, so a node in it that is to
+// join counts no longer than wayTime. After that the servers know better: when it has joined it
+// is a node of the group, and otherwise nobody makes it (isLate). A running operator has no such
+// node: it reports one that is slow, and deletes it at join.deadline.
+//
+// marked returns the nodes that name the group. It is called only when a node is late.
+func (g *demandGroup) readWay(spec, status map[string]any, now time.Time, marked func() []*structs.Node) {
+	g.joining = joiningNodes(status, g)
+	young, late := joiningSince(status, now.Add(-wayTime(asMap(spec["join"]))))
+	if late == 0 || g.joining <= young {
+		return
+	}
+	late, g.joining, g.isLate = g.joining-young, young, true
+	// One that was slow then can have joined as well.
+	g.ready += min(late+slowNodes(status), max(countReady(marked())-g.ready, 0))
+}
+
+// joiningSince counts the nodes that are to join by the status of a group: those that were asked
+// for since the time, and those from before. One whose time is not known is not from before.
+func joiningSince(status map[string]any, start time.Time) (young, late int64) {
+	count := func(at any, n int64) {
+		if t, err := time.Parse(time.RFC3339, asString(at)); err == nil && !t.IsZero() && t.Before(start) {
+			late += n
+		} else {
+			young += n
+		}
+	}
+	nodes, _ := status["nodes"].([]any)
+	for _, raw := range nodes {
+		node := asMap(raw)
+		isSlow, _ := node["slow"].(bool)
+		if state := asString(node["state"]); asString(node["node"]) != "" || isSlow || state != "creating" && state != "running" {
+			continue
+		}
+		count(node["created"], 1)
+	}
+	requests, _ := status["pendingRequests"].([]any)
+	for _, raw := range requests {
+		request := asMap(raw)
+		listed, _ := request["listed"].([]any)
+		count(request["at"], max(asInt(request["count"])-int64(len(listed)), 0))
+	}
+	return young, late
+}

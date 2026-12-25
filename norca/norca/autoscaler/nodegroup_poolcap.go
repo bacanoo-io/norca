@@ -5,6 +5,7 @@ package autoscaler
 
 import (
 	"math"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -18,7 +19,7 @@ import (
 // has no limit. It never returns less than the scale the group has: the
 // limits hold a raise, not a scale down. degraded are the groups whose nodes are missing,
 // as the last look at the blocked work found them.
-func checkPoolCap(store *state.StateStore, cfg *NodeScalingConfig, group *structs.CustomObject, degraded map[string]string) int64 {
+func checkPoolCap(store *state.StateStore, cfg *NodeScalingConfig, group *structs.CustomObject, degraded map[string]string, now time.Time) int64 {
 	ps := cfg.pool(asString(group.Spec["pool"]))
 	if ps.MaxNodes <= 0 && ps.MaxStep <= 0 {
 		return math.MaxInt64
@@ -29,7 +30,7 @@ func checkPoolCap(store *state.StateStore, cfg *NodeScalingConfig, group *struct
 		capped = spec + int64(ps.MaxStep)
 	}
 	if ps.MaxNodes > 0 {
-		total, err := poolNodes(store, ps, asString(group.Spec["pool"]), degraded)
+		total, err := poolNodes(store, ps, asString(group.Spec["pool"]), degraded, now)
 		if err != nil {
 			return spec
 		}
@@ -40,12 +41,14 @@ func checkPoolCap(store *state.StateStore, cfg *NodeScalingConfig, group *struct
 
 // poolNodes counts the nodes of the node groups of a pool, each as the blocked work counts
 // it (NodePoolScaling.counted).
-func poolNodes(store *state.StateStore, ps NodePoolScaling, pool string, degraded map[string]string) (int64, error) {
+func poolNodes(store *state.StateStore, ps NodePoolScaling, pool string, degraded map[string]string, now time.Time) (int64, error) {
 	iter, err := store.CustomObjects(nil, structs.NodeScalingGroup, structs.NodeGroupKind,
 		structs.AllNamespacesSentinel, state.SortDefault)
 	if err != nil {
 		return 0, err
 	}
+	var nodes *groupNodes // read once, and only when a group has nodes that are late
+	var nodesErr error
 	var total int64
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
 		obj := raw.(*structs.CustomObject)
@@ -54,7 +57,18 @@ func poolNodes(store *state.StateStore, ps NodePoolScaling, pool string, degrade
 		}
 		g := &demandGroup{spec: asInt(obj.Spec["replicas"]), ready: asInt(obj.Status["replicas"]), degraded: degraded[obj.Name],
 			unable: unableReason(obj.Status), isStopped: stoppedReason(obj.Status) != ""}
-		g.joining = joiningNodes(obj.Status, g)
+		g.readWay(obj.Spec, obj.Status, now, func() []*structs.Node {
+			if nodes == nil && nodesErr == nil {
+				nodes, nodesErr = readGroupNodes(store)
+			}
+			if nodesErr != nil {
+				return nil
+			}
+			return nodes.marked[obj.Name]
+		})
+		if nodesErr != nil {
+			return 0, nodesErr
+		}
 		total += ps.counted(g)
 	}
 	return total, nil

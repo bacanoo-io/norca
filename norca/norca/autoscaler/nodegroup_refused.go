@@ -20,6 +20,9 @@ import (
 // machines again. So they count as pending, or each look would ask for the same nodes
 // once more and the scale would climb to its maximum.
 //
+// The same holds for nodes that have a machine and are not on their way any more, as their time
+// to join is over and no operator is there to say so (readWay).
+//
 // A group that has been refused for refusedAfter gets blocked work only when no other
 // group can take it. What it still asks for and nothing needs any more, because another
 // group took the work or its job is gone, is taken back, so that the provider does not
@@ -101,6 +104,9 @@ func (r *runner) readMissing(g *demandGroup, obj *structs.CustomObject, tries []
 // been asked for refusedAfter. Nodes that nobody makes count as pending.
 func (r *runner) unmadeReason(g *demandGroup, obj *structs.CustomObject, tries []nodeTry, now time.Time) string {
 	reason := missingReason(obj)
+	if reason == "" && g.isLate {
+		reason = "its nodes have not joined in their time, and its operator has not said so"
+	}
 	if missing := g.spec - g.ready; reason != "" && missing > g.joining {
 		g.pending = missing
 	} else {

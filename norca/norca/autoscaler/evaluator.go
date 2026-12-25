@@ -439,7 +439,7 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 			if last := r.degraded.Load(); last != nil {
 				degraded = *last
 			}
-			c.policy.Max = min(c.policy.Max, checkPoolCap(store, r.cfg.NodeScaling, obj, degraded))
+			c.policy.Max = min(c.policy.Max, checkPoolCap(store, r.cfg.NodeScaling, obj, degraded, now))
 			// The maximum holds, as nodeGroupBounds has it: a minimum above
 			// it would raise the group past the limit.
 			c.policy.Min = min(c.policy.Min, c.policy.Max)

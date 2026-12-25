@@ -206,6 +206,8 @@ BUG FIXES:
 
 * autoscaler: The try of a node group that has stopped (`JoinFailing`) is no longer broken off for a group whose provider refused machines a while ago (a quota). That one counted as sound again after 10 minutes, took the work, and was refused again, so a node that takes longer than that to join was deleted each time, and the work waited for good. It is asked again when the try is over.
 
+* autoscaler: Blocked work no longer waits for good for the nodes of a node group whose operator is gone. The nodes that were to join count as on their way for `join.deadline` and 5 minutes after their machines were asked for. Then other groups take the work, and what the group asked for and nothing needs is taken back. Nodes that joined in the meantime count as nodes of the group, also while its status does not name them.
+
 * autoscaler: The ceiling that a quota sets for a batch job no longer counts finished allocations with an index above the count, nor those that their client stopped.
 
 * scheduler: An allocation that its client stopped because `stop_after_client_disconnect` was over is placed again also when the client is back before the servers took its node for down. Before, a batch job lost the work without a message, and a service job ran one allocation less until something else happened to it.

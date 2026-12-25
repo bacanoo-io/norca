@@ -71,7 +71,7 @@ func TestNodeGroupCheck_CountsThePoolAsTheWork(t *testing.T) {
 			c.looks(6)
 			obj, err := c.h.store.CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", "workers-a")
 			must.NoError(t, err)
-			must.Eq(t, tc.want, checkPoolCap(c.h.store, c.h.cfg.NodeScaling, obj, *c.h.runner.degraded.Load()))
+			must.Eq(t, tc.want, checkPoolCap(c.h.store, c.h.cfg.NodeScaling, obj, *c.h.runner.degraded.Load(), c.h.clock.Now()))
 
 			c.setWork(bigWork(9, "dc-a"))
 			c.looks(1)

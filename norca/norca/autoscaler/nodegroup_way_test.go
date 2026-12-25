@@ -8,8 +8,22 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 )
+
+// setMade reports n machines of the group that were made ago before now and have no node.
+func (c *raisedCluster) setMade(group string, n int, ago time.Duration) {
+	c.t.Helper()
+	var nodes []any
+	for range n {
+		nodes = append(nodes, map[string]any{"instance": "i", "state": "running",
+			"created": c.h.clock.Now().Add(-ago).UTC().Format(time.RFC3339)})
+	}
+	c.setObserved(group)
+	c.objects.setStatus(group, map[string]any{"joining": float64(n), "nodes": nodes})
+}
 
 // The provider refuses the machines of a, and b has stopped and tries a node, which is slow.
 // While it is to join nobody asks a, so nothing says any more that a is refused. The work stays
@@ -76,4 +90,94 @@ func TestWay_ALaterTryDoesNotHold(t *testing.T) {
 	c.setJoin("workers-b", "TooManyFailures", 0)
 	c.looks(1)
 	must.False(t, isRefused())
+}
+
+// The operator of a is gone while two machines are to join, so its status says so for good. The
+// nodes count until their time is over. Then the work goes to b, and what a asked for is taken
+// back.
+func TestWay_OperatorIsGone(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		deadline string
+		most     time.Duration
+	}{{"", 20 * time.Minute}, {"40m", 45 * time.Minute}} {
+		c := refusedCluster(t, "workers-a", "workers-b")
+		c.setSpec("workers-b", "replicas", float64(5))
+		c.objects.setStatus("workers-b", map[string]any{"replicas": float64(5)})
+		if tc.deadline != "" {
+			c.setSpec("workers-a", "join", map[string]any{"deadline": tc.deadline})
+		}
+		c.setWork(bigWork(2, "dc-a"))
+		c.looks(1)
+		must.Eq(t, int64(3), c.scale("workers-a"))
+		c.setMade("workers-a", 2, 0)
+		c.looks(int(tc.most / (30 * time.Second)))
+		must.Eq(t, int64(3), c.scale("workers-a"))
+		must.Eq(t, int64(5), c.scale("workers-b"))
+		c.looks(6)
+		must.Eq(t, int64(7), c.scale("workers-b"))
+		must.Eq(t, int64(1), c.scale("workers-a"))
+	}
+}
+
+// The nodes did join, and only the operator, which is gone, has not said so: they are there,
+// and the scale is not taken back below them.
+func TestWay_NodesJoinedWithoutTheOperator(t *testing.T) {
+	ci.Parallel(t)
+	c := refusedCluster(t, "workers-a", "workers-b")
+	c.setSpec("workers-b", "replicas", float64(5))
+	c.objects.setStatus("workers-b", map[string]any{"replicas": float64(5)})
+	c.setWork(bigWork(2, "dc-a"))
+	c.looks(1)
+	c.setMade("workers-a", 2, 0)
+	for range 3 {
+		node := mock.Node()
+		node.Datacenter, node.NodePool, node.NodeClass = "dc-a", "workers", ""
+		node.Meta = map[string]string{structs.NodeMetaNodeGroup: "workers-a"}
+		c.objects.index++
+		must.NoError(t, c.h.store.UpsertNode(structs.MsgTypeTestSetup, c.objects.index, node))
+	}
+	c.setWork(nil)
+	must.Eq(t, int64(3), c.looks(60))
+
+	// Work for one node more: a does not make it, and b does.
+	c.setObserved("workers-b")
+	c.setWork(bigWork(1, "dc-a"))
+	c.looks(8)
+	must.Eq(t, int64(3), c.scale("workers-a"))
+	must.Eq(t, int64(6), c.scale("workers-b"))
+}
+
+// The checks of the other groups count the pool as the blocked work does: nodes that are late
+// take no room once the group counts by its nodes, unless they are there.
+func TestWay_PoolMaximumCountsAlike(t *testing.T) {
+	ci.Parallel(t)
+	for name, tc := range map[string]struct {
+		ago    time.Duration
+		joined int
+		want   int64
+	}{
+		"on their way": {ago: 19 * time.Minute, want: 5},
+		"late":         {ago: 21 * time.Minute, want: 7},
+		"joined":       {ago: 21 * time.Minute, joined: 3, want: 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := refusedCluster(t, "workers-a", "workers-b")
+			c.h.cfg.NodeScaling = &NodeScalingConfig{Pools: map[string]*NodePoolScaling{
+				"workers": {MaxNodes: 8, MaxNodesCounts: MaxNodesCountsReady}}}
+			c.h.newRunner()
+			c.setSpec("workers-a", "replicas", float64(3))
+			c.setMade("workers-a", 2, tc.ago)
+			for range tc.joined {
+				node := mock.Node()
+				node.Meta = map[string]string{structs.NodeMetaNodeGroup: "workers-a"}
+				c.objects.index++
+				must.NoError(t, c.h.store.UpsertNode(structs.MsgTypeTestSetup, c.objects.index, node))
+			}
+			obj, err := c.h.store.CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", "workers-b")
+			must.NoError(t, err)
+			must.Eq(t, tc.want, checkPoolCap(c.h.store, c.h.cfg.NodeScaling, obj,
+				map[string]string{"workers-a": "its nodes are missing"}, c.h.clock.Now()))
+		})
+	}
 }
