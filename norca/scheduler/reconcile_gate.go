@@ -106,14 +106,17 @@ func (r *reconcileResults) changesAllocations(job *structs.Job) bool {
 // While places wait (at the gate, before the promotion of the canaries, and with a
 // paused or failed deployment) the version before keeps running, and its allocations
 // reconnect: all but one whose place a newer version has, and at the gate those that the
-// version that runs has no place for.
+// version that runs has no place for. Work that must not start twice goes on as well, unless
+// the job has other work now.
 func (a *allocReconciler) superseded(group *structs.TaskGroup, dstate *structs.DeploymentState, reconnecting, all allocSet) allocSet {
 	superseded := make(allocSet)
 	if !a.gateHold {
 		canaries := hasUnpromotedCanaries(dstate) || a.deployment == nil && !group.Update.IsEmpty() && group.Update.Canary > 0
 		waits := a.deploymentPaused || a.deploymentFailed || canaries
+		holds := group.ReschedulePolicy.HoldsInterrupted()
 		for id, alloc := range reconnecting {
-			if alloc.Job.CreateIndex < a.job.CreateIndex || !waits && alloc.Job.Version < a.job.Version {
+			goesOn := waits || holds && alloc.HasWorkOf(a.job)
+			if alloc.Job.CreateIndex < a.job.CreateIndex || !goesOn && alloc.Job.Version < a.job.Version {
 				superseded[id] = alloc
 			}
 		}

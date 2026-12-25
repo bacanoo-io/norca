@@ -541,6 +541,69 @@ func interruptedInNewVersion(t *testing.T, change func(*batchStop, []*structs.Al
 	must.Greater(t, 0, names[web1.Name])
 }
 
+// A new version comes while the client of web[1] is away, and then the client is back with the
+// work still running. With interrupted = "fail" it goes on, in the new version when its node
+// suits, whether an evaluation saw the new version before or after that.
+func TestBatchSched_InterruptedBackInNewVersion(t *testing.T) {
+	ci.Parallel(t)
+	priority := func(job *structs.Job, _ *structs.Allocation) { job.Priority++ }
+	constraint := func(job *structs.Job, web1 *structs.Allocation) {
+		job.Constraints = append(job.Constraints, &structs.Constraint{LTarget: "${node.unique.id}", RTarget: web1.NodeID, Operand: "!="})
+	}
+	tasks := func(job *structs.Job, _ *structs.Allocation) {
+		job.TaskGroups[0].Tasks[0].Env = map[string]string{"a": "b"}
+	}
+	for name, tc := range map[string]struct {
+		interrupted string
+		change      func(*structs.Job, *structs.Allocation)
+		seenAway    bool // an evaluation saw the new version while the client was away
+		stays       bool
+		version     uint64
+	}{
+		"priority":                   {structs.RescheduleInterruptedFail, priority, true, true, 1},
+		"priority, seen later":       {structs.RescheduleInterruptedFail, priority, false, true, 1},
+		"constraint":                 {structs.RescheduleInterruptedFail, constraint, true, true, 0},
+		"constraint, seen later":     {structs.RescheduleInterruptedFail, constraint, false, true, 0},
+		"other tasks":                {structs.RescheduleInterruptedFail, tasks, true, false, 1},
+		"other tasks, seen later":    {structs.RescheduleInterruptedFail, tasks, false, false, 1},
+		"rerun, priority":            {structs.RescheduleInterruptedRerun, priority, true, true, 1},
+		"rerun, constraint, later":   {structs.RescheduleInterruptedRerun, constraint, false, false, 1},
+		"rerun, seen later, stopped": {structs.RescheduleInterruptedRerun, priority, false, false, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			b := newBatchStop(t, func(tg *structs.TaskGroup) {
+				tg.MaxClientDisconnect = pointer.Of(time.Hour)
+				tg.ReschedulePolicy = &structs.ReschedulePolicy{Interrupted: tc.interrupted}
+			})
+			web1 := b.at(1)
+			b.nodeStatus(web1.NodeID, structs.NodeStatusDisconnected)
+			b.eval()
+			stored, err := b.h.State.JobByID(nil, b.job.Namespace, b.job.ID)
+			must.NoError(t, err)
+			next := stored.Copy()
+			tc.change(next, web1)
+			must.NoError(t, b.h.State.UpsertJob(structs.MsgTypeTestSetup, b.h.NextIndex(), nil, next))
+			if tc.seenAway {
+				b.eval()
+			}
+			b.addNode()
+			b.nodeStatus(web1.NodeID, structs.NodeStatusReady)
+			b.report(web1, structs.AllocClientStatusRunning, taskStates(web1, &structs.TaskState{State: structs.TaskStateRunning, StartedAt: time.Now()}))
+			b.eval()
+
+			b.runs(0, 1)
+			now := b.at(1)
+			must.Eq(t, tc.stays, now.ID == web1.ID)
+			must.Eq(t, tc.version, now.Job.Version)
+			must.False(t, now.NeedsToReconnect())
+			plans := len(b.h.Plans)
+			b.eval()
+			must.Len(t, plans, b.h.Plans, must.Sprint("nothing is left to do"))
+		})
+	}
+}
+
 // The client stopped web[1] by itself (stop_after_client_disconnect). It gets the mark of
 // the servers, so that one sees why nothing runs.
 func TestBatchSched_InterruptedByItsClient(t *testing.T) {

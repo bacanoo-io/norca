@@ -1,0 +1,232 @@
+{
+  "Seed": 886411964672,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "dc1",
+        "Meta": {
+          "rack": "r3"
+        },
+        "CPU": 900,
+        "MemoryMB": 1024,
+        "DiskMB": 312,
+        "ReservedMemoryMB": 128
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "batch",
+        "Priority": 50,
+        "App": "app1",
+        "Pool": "default",
+        "DCs": [
+          "dc1"
+        ],
+        "Spreads": [
+          {
+            "Attribute": "${node.datacenter}",
+            "Weight": 100,
+            "Targets": [
+              {
+                "Value": "dc1",
+                "Percent": 0
+              },
+              {
+                "Value": "dc2",
+                "Percent": 0
+              },
+              {
+                "Value": "dc3",
+                "Percent": 0
+              }
+            ]
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 64
+              },
+              {
+                "Name": "side",
+                "Hook": "prestart",
+                "CPU": 100,
+                "MemoryMB": 300
+              }
+            ],
+            "Reschedule": {
+              "Attempts": 1,
+              "Delay": 30000000000,
+              "Function": "exponential"
+            },
+            "MaxDisconnect": 10000000000
+          },
+          {
+            "Name": "g2",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 256
+              }
+            ],
+            "Separate": [
+              {
+                "App": "app2",
+                "Scope": "${meta.rack}"
+              }
+            ],
+            "MaxDisconnect": 10000000000,
+            "Hold": true
+          },
+          {
+            "Name": "g3",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 256,
+                "ExitDone": true
+              }
+            ],
+            "DiskMB": 300,
+            "Hold": true
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "clients",
+      "Share": 100,
+      "Hold": true
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node1"
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "batch",
+        "Priority": 50,
+        "App": "app1",
+        "Pool": "default",
+        "DCs": [
+          "dc1"
+        ],
+        "Spreads": [
+          {
+            "Attribute": "${node.datacenter}",
+            "Weight": 100,
+            "Targets": [
+              {
+                "Value": "dc1",
+                "Percent": 0
+              },
+              {
+                "Value": "dc2",
+                "Percent": 0
+              },
+              {
+                "Value": "dc3",
+                "Percent": 0
+              }
+            ]
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 64
+              },
+              {
+                "Name": "side",
+                "Hook": "prestart",
+                "CPU": 100,
+                "MemoryMB": 300
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "set_contains_any",
+                "R": "r4,r2"
+              }
+            ],
+            "Reschedule": {
+              "Attempts": 1,
+              "Delay": 30000000000,
+              "Function": "exponential"
+            },
+            "MaxDisconnect": 10000000000,
+            "Protected": true
+          },
+          {
+            "Name": "g2",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 256
+              }
+            ],
+            "Separate": [
+              {
+                "App": "app2",
+                "Scope": "${meta.rack}"
+              }
+            ],
+            "MaxDisconnect": 10000000000,
+            "Hold": true
+          },
+          {
+            "Name": "g3",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 256,
+                "ExitDone": true
+              }
+            ],
+            "DiskMB": 300,
+            "Reschedule": {
+              "Delay": 0,
+              "Function": "",
+              "Off": true
+            },
+            "StopAfter": 90000000000,
+            "Hold": true
+          }
+        ]
+      },
+      "Hold": true,
+      "Workers": 3
+    },
+    {
+      "Kind": "node-return",
+      "Name": "node1",
+      "Hold": true
+    }
+  ]
+}

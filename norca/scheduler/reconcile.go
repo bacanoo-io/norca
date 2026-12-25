@@ -1764,6 +1764,11 @@ func (a *allocReconciler) computeUpdates(group *structs.TaskGroup, untainted all
 				inplaceAlloc.FollowupEvalID = waits.FollowupEvalID
 				delete(a.result.attributeUpdates, alloc.ID)
 			}
+			// (Norca) And so does the note that its client is back
+			if back, ok := a.result.reconnectUpdates[alloc.ID]; ok {
+				inplaceAlloc.AllocStates, inplaceAlloc.FollowupEvalID = back.AllocStates, back.FollowupEvalID
+				delete(a.result.reconnectUpdates, alloc.ID)
+			}
 			if at, changed := a.changedTimeout(alloc, group); changed {
 				timeouts = append(timeouts, &delayedRescheduleInfo{allocID: alloc.ID, alloc: alloc, rescheduleTime: at})
 				updated[alloc.ID] = inplaceAlloc
