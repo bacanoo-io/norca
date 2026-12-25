@@ -173,7 +173,7 @@ func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates
 				}
 			case batchLost:
 				p.lost = true
-				if h.alloc.StoppedByClient() {
+				if h.alloc.StoppedByClient(a.job) {
 					a.markStop(allocSet{h.alloc.ID: h.alloc}, "", allocStoppedByClient)
 					desiredChanges.Stop++
 				}
@@ -253,7 +253,7 @@ func (a *allocReconciler) whyAgain(alloc *structs.Allocation, lost bool) string 
 		return "was lost with its node"
 	case a.isAway(alloc):
 		return "is on a node that does not answer"
-	case alloc.StoppedByClient():
+	case alloc.StoppedByClient(a.job):
 		return "was stopped by its client"
 	case alloc.ClientStatus == structs.AllocClientStatusFailed:
 		return "failed"
@@ -286,7 +286,7 @@ func (a *allocReconciler) batchParts(s batchStates, lostLater []*delayedReschedu
 	}
 	add(s.here, func(alloc *structs.Allocation) batchPart {
 		switch {
-		case alloc.StoppedByClient():
+		case alloc.StoppedByClient(a.job):
 			return batchLost
 		case alloc.TerminalStatus() || a.isAway(alloc):
 			return batchHolds

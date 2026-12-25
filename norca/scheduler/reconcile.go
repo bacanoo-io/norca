@@ -521,7 +521,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	desiredChanges.Ignore += uint64(len(replaced))
 
 	// Determine what set of terminal allocations need to be rescheduled
-	untainted, rescheduleNow, rescheduleLater := untainted.filterByRescheduleable(all, a.batch, false, a.now, a.evalID, a.deployment)
+	untainted, rescheduleNow, rescheduleLater := untainted.filterByRescheduleable(all, a.job, a.batch, false, a.now, a.evalID, a.deployment)
 
 	// (Norca) Those that failed while their client was away are stopped below.
 	failedAway := reconnecting.filterByClientStatus(structs.AllocClientStatusFailed)
@@ -574,7 +574,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// which ones later and which ones can't be rescheduled at all.
 	timeoutLaterEvals := map[string]string{}
 	if len(disconnecting) > 0 {
-		untaintedDisconnecting, rescheduleDisconnecting, laterDisconnecting := disconnecting.filterByRescheduleable(all, a.batch, true, a.now, a.evalID, a.deployment)
+		untaintedDisconnecting, rescheduleDisconnecting, laterDisconnecting := disconnecting.filterByRescheduleable(all, a.job, a.batch, true, a.now, a.evalID, a.deployment)
 
 		rescheduleNow = rescheduleNow.union(rescheduleDisconnecting)
 		untainted = untainted.union(untaintedDisconnecting)

@@ -954,7 +954,7 @@ func TestReconcile_shouldFilter(t *testing.T) {
 				ClientStatus:  tc.clientStatus,
 			}
 
-			untainted, ignore := shouldFilter(alloc, tc.batch)
+			untainted, ignore := shouldFilter(alloc, alloc.Job, tc.batch)
 			must.Eq(t, tc.untainted, untainted)
 			must.Eq(t, tc.ignore, ignore)
 		})
@@ -1432,7 +1432,7 @@ func TestAllocSet_filterByRescheduleable(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			untainted, resNow, resLater := tc.all.filterByRescheduleable(tc.all, tc.isBatch,
+			untainted, resNow, resLater := tc.all.filterByRescheduleable(tc.all, nil, tc.isBatch,
 				tc.isDisconnecting, now, "evailID", tc.deployment)
 			must.Eq(t, tc.untainted, untainted, must.Sprintf("with-nodes: untainted"))
 			must.Eq(t, tc.resNow, resNow, must.Sprintf("with-nodes: reschedule-now"))

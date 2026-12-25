@@ -270,7 +270,7 @@ func (t *targetState) keepsPlace(alloc, next *structs.Allocation) bool {
 	if isBatch && int64(alloc.Index()) >= t.desired {
 		return false
 	}
-	if isBatch && alloc.StoppedByClient() {
+	if isBatch && alloc.StoppedByClient(t.job) {
 		return false
 	}
 	if alloc.ClientStatus != structs.AllocClientStatusFailed {

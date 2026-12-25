@@ -9433,26 +9433,90 @@ func (ts *TaskState) Successful() bool {
 	return ts.State == TaskStateDead && !ts.Failed
 }
 
-// stoppedFromOutside returns whether the client killed the last run of the task, or the task
-// while it was to run again, and not because of another task of the allocation (Norca): the
-// client notes that before it kills. What it notes later changes nothing. A task that did not
-// run then has no event Killed.
-func (ts *TaskState) stoppedFromOutside() bool {
-	run := 0
-	for i, event := range ts.Events {
-		if event.Type == TaskStarted {
-			run = i
-		}
+// wasKilled returns whether the client killed the last run of the task, or the task while it
+// was to run again (Norca). A task that did not run then has no event Killed. How the work of a
+// group ended that does not do interrupted work again is told by lastRun.
+func (ts *TaskState) wasKilled() bool {
+	if ts == nil || ts.State != TaskStateDead {
+		return false
 	}
-	for _, event := range ts.Events[run:] {
-		switch event.Type {
-		case TaskKilling, TaskKilled:
+	for i := len(ts.Events) - 1; i >= 0; i-- {
+		switch ts.Events[i].Type {
+		case TaskKilled, TaskKilling:
 			return true
-		case TaskSiblingFailed, TaskLeaderDead, TaskMainDead:
+		case TaskStarted:
 			return false
 		}
 	}
 	return false
+}
+
+// What became of the last run of a task.
+const (
+	taskNeverStarted = "never started"
+	taskStillRuns    = "still running, or waiting to run again"
+	taskSucceeded    = "ended by itself with success"
+	taskFailed       = "ended by itself with a failure"
+
+	// The task was killed, also before its start and while it waited to run again: for a reason
+	// that is not in the allocation, or because of another task of it.
+	taskStoppedOutside = "killed from outside"
+	taskStoppedInside  = "killed from inside"
+)
+
+// lastRun walks the events of the task in their order and returns what became of its last run
+// (Norca). The client works like this (TestAllocRunner_TaskEnds has its real events):
+//
+//   - It notes Killing for each task of an allocation that it stops, also for one that has ended.
+//     Such a signal after the end changes nothing.
+//   - It notes Killed only for a run that the kill has ended.
+//   - Before it kills because of another task it notes that reason. One that comes after the
+//     signal is not the reason.
+//   - It keeps the last events only. A task with a start time has run, also when that event is
+//     dropped.
+func (ts *TaskState) lastRun() string {
+	if ts == nil {
+		return taskNeverStarted
+	}
+	if ts.Failed {
+		// Also one that its client killed as failed
+		return taskFailed
+	}
+	run, stopped, signaled := taskNeverStarted, taskStoppedOutside, false
+	if !ts.StartedAt.IsZero() {
+		run = taskStillRuns
+	}
+	for _, event := range ts.Events {
+		switch event.Type {
+		case TaskRestarting:
+			run, stopped, signaled = taskStillRuns, taskStoppedOutside, false
+		case TaskStarted:
+			// A task can be killed while it starts, and is not started again then
+			if !signaled {
+				run, stopped = taskStillRuns, taskStoppedOutside
+			}
+		case TaskSiblingFailed, TaskLeaderDead, TaskMainDead:
+			if !signaled {
+				stopped = taskStoppedInside
+			}
+		case TaskKilling:
+			if run == taskNeverStarted || run == taskStillRuns {
+				run = stopped
+			}
+			signaled = true
+		case TaskKilled:
+			run = stopped
+		case TaskTerminated:
+			if run == taskStoppedOutside || run == taskStoppedInside {
+				continue
+			}
+			run = taskFailed
+			if event.ExitCode == 0 && event.Signal == 0 {
+				run = taskSucceeded
+			}
+		}
+	}
+	return run
 }
 
 // EndedByItself returns whether the last run of the task ended with exit code 0 before
@@ -12068,9 +12132,9 @@ func (a *Allocation) holdsInterrupted(job *Job) bool {
 
 // stoppedFromOutside returns whether the work of the allocation was stopped for a reason that
 // is not in the allocation (Norca): the servers stopped it, or the time of
-// stop_after_client_disconnect was over. The tasks that do the work tell it, the leader alone
-// when there is one: they were killed, and none of them failed. A task that fails because of the
-// stop, as one that runs after it may, changes nothing.
+// stop_after_client_disconnect was over. The last runs of the tasks that do the work tell it, of
+// the leader alone when there is one: they were killed from outside, and none of them failed. The
+// other tasks change nothing. Only groups that do not do interrupted work again ask this.
 func (a *Allocation) stoppedFromOutside() bool {
 	var group *TaskGroup
 	if a.Job != nil {
@@ -12081,13 +12145,12 @@ func (a *Allocation) stoppedFromOutside() bool {
 	}
 	stopped, failed := false, false
 	for _, task := range group.Tasks {
-		state := a.TaskStates[task.Name]
-		switch {
-		case state == nil:
-		case task.Leader:
-			return !state.Failed && state.stoppedFromOutside()
-		case task.IsMain():
-			stopped, failed = stopped || state.stoppedFromOutside(), failed || state.Failed
+		run := a.TaskStates[task.Name].lastRun()
+		if task.Leader {
+			return run == taskStoppedOutside
+		}
+		if task.IsMain() {
+			stopped, failed = stopped || run == taskStoppedOutside, failed || run == taskFailed
 		}
 	}
 	return stopped && !failed
@@ -12119,7 +12182,7 @@ func (a *Allocation) FailedForGood(job *Job) bool {
 // before its end, and the batch job does not do such work again (Norca). An operator can ask
 // for it. What failed by itself was not interrupted, also when it was stopped later.
 func (a *Allocation) Interrupted(job *Job) bool {
-	return a.holdsInterrupted(job) && (a.ServerTerminalStatus() || a.StoppedByClient()) &&
+	return a.holdsInterrupted(job) && (a.ServerTerminalStatus() || a.StoppedByClient(job)) &&
 		!a.DesiredTransition.ShouldForceReschedule() && a.MayHaveStarted() && !a.DidWork(job) && !a.failedByItself()
 }
 
@@ -12160,8 +12223,8 @@ func (a *Allocation) EndNeedsEval(update *Allocation, job *Job) bool {
 	if job == nil || job.LookupTaskGroup(a.TaskGroup) == nil {
 		return false
 	}
-	if ended.StoppedByClient() {
-		return !a.StoppedByClient()
+	if ended.StoppedByClient(job) {
+		return !a.StoppedByClient(job)
 	}
 	return a.ServerTerminalStatus() && !a.DidWork(job) && ended.DidWork(job) ||
 		a.Interrupted(job) && ended.StoppedStillDue(job)
@@ -12176,9 +12239,27 @@ func (a *Allocation) IsPreemptible() bool {
 // StoppedByClient returns whether the client stopped the allocation before its work was done,
 // and the servers did not ask for it (Norca): the time of stop_after_client_disconnect was
 // over, and the client is back before the servers took its node for down.
-func (a *Allocation) StoppedByClient() bool {
-	ended := a.ClientStatus == AllocClientStatusComplete || a.ClientStatus == AllocClientStatusFailed
-	return ended && a.DesiredStatus == AllocDesiredStatusRun && !a.RanSuccessfully() && a.stoppedFromOutside()
+//
+// When a task of it failed, only a group of the job that does not do interrupted work again
+// looks at how the work ended (stoppedFromOutside). For all others the allocation has failed.
+func (a *Allocation) StoppedByClient(job *Job) bool {
+	if a.DesiredStatus != AllocDesiredStatusRun || a.Job == nil {
+		return false
+	}
+	if a.holdsInterrupted(job) {
+		ended := a.ClientStatus == AllocClientStatusComplete || a.ClientStatus == AllocClientStatusFailed
+		return ended && !a.RanSuccessfully() && a.stoppedFromOutside()
+	}
+	group := a.Job.LookupTaskGroup(a.TaskGroup)
+	if a.ClientStatus != AllocClientStatusComplete || group == nil || a.RanSuccessfully() {
+		return false
+	}
+	for _, task := range group.Tasks {
+		if (task.Leader || task.IsMain()) && a.TaskStates[task.Name].wasKilled() {
+			return true
+		}
+	}
+	return false
 }
 
 // SettledWork is the work of a group of a batch job for which nothing is to be placed
@@ -12280,7 +12361,7 @@ func heldNames(job *Job, allocs map[string]*Allocation) map[string]*Allocation {
 			continue
 		}
 		runs[a.Name] = runs[a.Name] || !a.TerminalStatus() && a.ClientStatus != AllocClientStatusUnknown
-		if best := last[a.Name]; best == nil || a.hadPlaceAfter(best, allocs) {
+		if best := last[a.Name]; best == nil || a.hadPlaceAfter(best, job, allocs) {
 			last[a.Name] = a
 		}
 	}
@@ -12294,12 +12375,12 @@ func heldNames(job *Job, allocs map[string]*Allocation) map[string]*Allocation {
 // after b had it. That is the newest one, but for a replacement that the servers stopped when
 // the client of the first one was back: the first one went on, also into newer versions, and
 // may still name its replacement (IsReplaced). allocs has both.
-func (a *Allocation) hadPlaceAfter(b *Allocation, allocs map[string]*Allocation) bool {
+func (a *Allocation) hadPlaceAfter(b *Allocation, job *Job, allocs map[string]*Allocation) bool {
 	if a.Job.Version != b.Job.Version {
 		return a.Job.Version > b.Job.Version
 	}
 	goesOn := func(x *Allocation) bool {
-		return !x.ServerTerminalStatus() && !x.StoppedByClient() && !x.IsReplaced(allocs[x.NextAllocation])
+		return !x.ServerTerminalStatus() && !x.StoppedByClient(job) && !x.IsReplaced(allocs[x.NextAllocation])
 	}
 	if goesOn(a) != goesOn(b) {
 		return goesOn(a)

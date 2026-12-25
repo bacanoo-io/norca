@@ -603,8 +603,8 @@ func (a allocSet) filterByTainted(taintedNodes map[string]*structs.Node, serverS
 // untainted or a set of allocations that must be rescheduled now. Allocations that can be rescheduled
 // at a future time are also returned so that we can create follow up evaluations for them. Allocs are
 // skipped or considered untainted according to logic defined in shouldFilter method.
-// all holds the allocations of the group (Norca).
-func (a allocSet) filterByRescheduleable(all allocSet, isBatch, isDisconnecting bool, now time.Time, evalID string, deployment *structs.Deployment) (allocSet, allocSet, []*delayedRescheduleInfo) {
+// all holds the allocations of the group, and job is the job as it is now (Norca).
+func (a allocSet) filterByRescheduleable(all allocSet, job *structs.Job, isBatch, isDisconnecting bool, now time.Time, evalID string, deployment *structs.Deployment) (allocSet, allocSet, []*delayedRescheduleInfo) {
 	untainted := make(map[string]*structs.Allocation)
 	rescheduleNow := make(map[string]*structs.Allocation)
 	rescheduleLater := []*delayedRescheduleInfo{}
@@ -626,7 +626,7 @@ func (a allocSet) filterByRescheduleable(all allocSet, isBatch, isDisconnecting 
 			continue
 		}
 
-		isUntainted, ignore := shouldFilter(alloc, isBatch)
+		isUntainted, ignore := shouldFilter(alloc, job, isBatch)
 		if isUntainted && !isDisconnecting {
 			untainted[alloc.ID] = alloc
 		}
@@ -668,13 +668,14 @@ func (a allocSet) filterByRescheduleable(all allocSet, isBatch, isDisconnecting 
 //
 // Filtering logic for service jobs:
 // If client status is complete/lost - ignore
-func shouldFilter(alloc *structs.Allocation, isBatch bool) (untainted, ignore bool) {
+func shouldFilter(alloc *structs.Allocation, job *structs.Job, isBatch bool) (untainted, ignore bool) {
 	if alloc.ServerTerminalStatus() {
 		return false, true
 	}
 	if isBatch {
-		// (Norca) What was stopped has not failed, also when a task failed because of it
-		return alloc.ClientStatus != structs.AllocClientStatusFailed || alloc.StoppedByClient(), false
+		// (Norca) Where interrupted work is not done again, what was stopped has not failed, also
+		// when a task failed because of it
+		return alloc.ClientStatus != structs.AllocClientStatusFailed || alloc.StoppedByClient(job), false
 	}
 	return false, alloc.ClientStatus == structs.AllocClientStatusComplete || alloc.ClientStatus == structs.AllocClientStatusLost
 }
