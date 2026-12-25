@@ -7363,13 +7363,13 @@ func (tg *TaskGroup) Copy() *TaskGroup {
 	return ntg
 }
 
-// Canonicalize is used to canonicalize fields in the TaskGroup.
 // IsPreemptible returns whether a job of a higher priority may preempt the allocations of the
 // group (Norca).
 func (tg *TaskGroup) IsPreemptible() bool {
 	return tg == nil || tg.Preemptible == nil || *tg.Preemptible
 }
 
+// Canonicalize is used to canonicalize fields in the TaskGroup.
 func (tg *TaskGroup) Canonicalize(job *Job) {
 	// Ensure that an empty and nil map are treated the same to avoid scheduling
 	// problems since we use reflect DeepEquals.
