@@ -164,3 +164,23 @@ func TestRefused_WorkIsGone(t *testing.T) {
 		must.Eq(t, want, c.looks(2))
 	}
 }
+
+// The pool is at its maximum with the nodes that are there, and most nodes of the refused
+// group have been missing for long, so they do not count in the pool. To give them up leaves
+// no room for the other group: the work stays, and nothing is taken back.
+func TestRefused_MissingNodesLeaveNoRoom(t *testing.T) {
+	ci.Parallel(t)
+	c := refusedCluster(t, "workers-a", "workers-b")
+	c.setSpec("workers-b", "max", float64(1))
+	c.setWork(bigWork(3, "dc-a"))
+	must.Eq(t, int64(4), c.looks(1))
+	c.setObserved("workers-a")
+	c.objects.setStatus("workers-a", map[string]any{"joining": float64(0), "conditions": provisioned("False", "Quota")})
+	c.looks(6)
+	c.h.runner.cfg.NodeScaling = &NodeScalingConfig{Pools: map[string]*NodePoolScaling{"workers": {MaxNodes: 2}}}
+	c.setSpec("workers-b", "max", float64(20))
+	for range 10 {
+		must.Eq(t, int64(4), c.looks(1))
+	}
+	must.Eq(t, int64(1), c.scale("workers-b"))
+}
