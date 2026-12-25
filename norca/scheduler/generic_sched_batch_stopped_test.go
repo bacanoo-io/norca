@@ -643,6 +643,37 @@ func TestBatchSched_InterruptedPolicyFailedThenStopped(t *testing.T) {
 	}
 }
 
+// A replacement of web[1] was stopped as not needed when the client of the first one was back.
+// Then the job gets interrupted = "fail", and the first one fails by itself. The replacement
+// had no place any more, so it does not tell that the work was interrupted.
+func TestBatchSched_InterruptedPolicyAfterSurplus(t *testing.T) {
+	ci.Parallel(t)
+	b := newBatchStop(t, func(tg *structs.TaskGroup) {
+		tg.MaxClientDisconnect = pointer.Of(time.Hour)
+		tg.ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 5, Interval: time.Hour, DelayFunction: "constant"}
+	})
+	b.addNode()
+	web1 := b.at(1)
+	b.nodeStatus(web1.NodeID, structs.NodeStatusDisconnected)
+	b.eval()
+	b.nodeStatus(web1.NodeID, structs.NodeStatusReady)
+	b.report(web1, structs.AllocClientStatusRunning, taskStates(web1, &structs.TaskState{State: structs.TaskStateRunning, StartedAt: time.Now()}))
+	b.eval()
+	b.newVersion(func(j *structs.Job) {
+		j.TaskGroups[0].ReschedulePolicy.Interrupted = structs.RescheduleInterruptedFail
+	})
+	b.runs(0, 1)
+	must.Eq(t, web1.ID, b.at(1).ID)
+	allocs, err := b.h.State.AllocsByJob(nil, b.job.Namespace, b.job.ID, true)
+	must.NoError(t, err)
+	must.Len(t, 3, allocs, must.Sprint("it had a replacement"))
+
+	b.report(b.at(1), structs.AllocClientStatusFailed, taskStates(web1, taskFailed()))
+	b.addNode()
+	b.eval()
+	b.runs(0, 1)
+}
+
 // web[1] is drained and replaced at once, but it had finished its work before the stop
 // reached it. The work of web[1] counts once, and its replacement stops, unless it did the
 // work too. Nothing else is stopped or left out for it.

@@ -12153,7 +12153,7 @@ type SettledWork struct {
 // was stopped, preempted, lost or replaced. Each index is a piece of work of its own.
 //
 // The oldest allocation that did the work has the place of the name for good. Of a name
-// whose work is not done the newest allocation tells whether it was interrupted; one that
+// whose work is not done the one that had its place last tells whether it was interrupted; one that
 // still runs goes on, and so does one whose client is away, unless the servers stopped it: it
 // is in none of the sets.
 func SettleBatch(job *Job, allocs map[string]*Allocation) SettledWork {
@@ -12210,21 +12210,37 @@ func SettleGroups(job *Job, allocs []*Allocation) map[string]SettledWork {
 	return settled
 }
 
-// interruptedNames returns the newest allocation of each name of which none runs, when that
-// one was interrupted. One whose client is away had a replacement then.
+// interruptedNames returns the allocation of each name of which none runs that had its place
+// last, when that one was interrupted. One whose client is away had a replacement then.
 func interruptedNames(job *Job, allocs map[string]*Allocation) map[string]*Allocation {
-	newest, runs := make(map[string]*Allocation), make(map[string]bool)
+	last, runs := make(map[string]*Allocation), make(map[string]bool)
 	for _, a := range allocs {
 		if !a.HasWorkOf(job) {
 			continue
 		}
 		runs[a.Name] = runs[a.Name] || !a.TerminalStatus() && a.ClientStatus != AllocClientStatusUnknown
-		if best := newest[a.Name]; best == nil || best.createdBefore(a) {
-			newest[a.Name] = a
+		if best := last[a.Name]; best == nil || a.hadPlaceAfter(best) {
+			last[a.Name] = a
 		}
 	}
-	maps.DeleteFunc(newest, func(name string, a *Allocation) bool { return runs[name] || !a.Interrupted(job) })
-	return newest
+	maps.DeleteFunc(last, func(name string, a *Allocation) bool { return runs[name] || !a.Interrupted(job) })
+	return last
+}
+
+// hadPlaceAfter returns whether the allocation had the place of the name, of which none runs,
+// after b had it. That is the newest one, but for a replacement that the servers stopped when
+// the client of the first one was back: the first one went on, also into newer versions.
+func (a *Allocation) hadPlaceAfter(b *Allocation) bool {
+	if a.Job.Version != b.Job.Version {
+		return a.Job.Version > b.Job.Version
+	}
+	goesOn := func(x *Allocation) bool {
+		return !x.ServerTerminalStatus() && !x.StoppedByClient() && x.NextAllocation == ""
+	}
+	if goesOn(a) != goesOn(b) {
+		return goesOn(a)
+	}
+	return b.createdBefore(a)
 }
 
 // createdBefore orders the allocations by age.

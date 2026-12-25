@@ -270,10 +270,14 @@ func (g biGroup) asks(s biState) bool {
 }
 
 // isCut returns whether the work of the index was interrupted and is not done again: that
-// tells the newest allocation of the version. No server places one of an older version as a
+// tells the newest allocation of the version, but for one that still waits and was not replaced:
+// the other one was not needed any more. No server places one of an older version as a
 // replacement, so nothing is asked of such a pair.
 func (g biGroup) isCut(x biIndex) bool {
 	if x.linked && x.states[1].older {
+		return false
+	}
+	if !x.linked && slices.ContainsFunc(x.states, func(s biState) bool { return s.waits && !s.older }) {
 		return false
 	}
 	for _, s := range slices.Backward(x.states) {

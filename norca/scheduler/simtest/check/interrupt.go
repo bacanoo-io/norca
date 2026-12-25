@@ -53,7 +53,7 @@ func (c *Cluster) Interrupted(job *structs.Job, tg *structs.TaskGroup, known map
 			continue
 		}
 		settled[a.Name] = settled[a.Name] || succeeded(a) || Live(a) && a.ClientStatus != "unknown"
-		if best := last[a.Name]; best == nil || best.CreateIndex < a.CreateIndex {
+		if best := last[a.Name]; best == nil || hadPlaceLater(a, best) {
 			last[a.Name] = a
 		}
 	}
@@ -68,6 +68,18 @@ func (c *Cluster) Interrupted(job *structs.Job, tg *structs.TaskGroup, known map
 		}
 	}
 	return last
+}
+
+// hadPlaceLater returns whether a had the place of the name after b: it is newer, unless one
+// of them failed and still waits for what comes next. The other one was not needed then.
+func hadPlaceLater(a, b *structs.Allocation) bool {
+	waits := func(x *structs.Allocation) bool {
+		return x.DesiredStatus == "run" && x.ClientStatus == "failed" && x.NextAllocation == ""
+	}
+	if a.Job.Version == b.Job.Version && waits(a) != waits(b) {
+		return waits(a)
+	}
+	return b.CreateIndex < a.CreateIndex
 }
 
 // updated returns whether the allocation could have stayed where it runs, but for a newer

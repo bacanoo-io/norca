@@ -180,9 +180,11 @@ func TestSettleBatch_InterruptedInNewVersion(t *testing.T) {
 		allocs      []*Allocation
 		interrupted []string
 	}{
-		"interrupted":                    {allocs: []*Allocation{alloc("a", 1, 1, stop, false)}, interrupted: []string{"a"}},
-		"failed for good, then stopped":  {allocs: []*Allocation{alloc("a", 1, 1, stop, true)}, interrupted: []string{"a"}},
-		"placed for one that had failed": {allocs: []*Allocation{alloc("a", 1, 1, run, true), alloc("b", 2, 2, stop, false)}, interrupted: []string{"b"}},
+		"interrupted":                            {allocs: []*Allocation{alloc("a", 1, 1, stop, false)}, interrupted: []string{"a"}},
+		"failed for good, then stopped":          {allocs: []*Allocation{alloc("a", 1, 1, stop, true)}, interrupted: []string{"a"}},
+		"the first one went on and failed":       {allocs: []*Allocation{alloc("a", 1, 2, run, true), alloc("b", 2, 1, stop, false)}},
+		"the first one failed before the change": {allocs: []*Allocation{alloc("a", 1, 1, run, true), alloc("b", 2, 1, stop, false)}},
+		"placed for one that had failed":         {allocs: []*Allocation{alloc("a", 1, 1, run, true), alloc("b", 2, 2, stop, false)}, interrupted: []string{"b"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			job := settleAlloc("", 0, 0, "", "", false).Job
