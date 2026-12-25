@@ -10,6 +10,7 @@ import (
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -50,5 +51,35 @@ func TestReconciler_FailedReplacedIsStopped(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The deployment wants two canaries. The one with index 0 failed and has its replacement, but
+// the applier refused its stop. The one with index 1 is lost: it is placed again. The failed one
+// is no canary that is there.
+func TestReconciler_LostCanaryBesideRefusedStop(t *testing.T) {
+	ci.Parallel(t)
+	for _, refused := range []bool{false, true} {
+		now := time.Now()
+		old := rvJob(3, rvUpdate(1, 2))
+		job := rvNext(old)
+		d := rvDeployment(job, structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: 2})
+		d.ID = uuid.Generate()
+		canary := func(index int, change ...func(*structs.Allocation)) *structs.Allocation {
+			a := rvAlloc(job, index, append(change, func(a *structs.Allocation) {
+				a.DeploymentID, a.DeploymentStatus = d.ID, &structs.AllocDeploymentStatus{Canary: true}
+			})...)
+			d.TaskGroups["web"].PlacedCanaries = append(d.TaskGroups["web"].PlacedCanaries, a.ID)
+			return a
+		}
+		failed, next, lost := canary(0, rvFailedAt(now)), canary(0), canary(1)
+		rvReplacedBy(failed, next)
+		if !refused {
+			failed.DesiredStatus, failed.DesiredDescription = structs.AllocDesiredStatusStop, allocRescheduled
+		}
+		r := rvCase{job: job, deployment: d, now: now,
+			allocs: []*structs.Allocation{rvAlloc(old, 0), rvAlloc(old, 1), rvAlloc(old, 2), failed, next, lost},
+			nodes:  rvNodes(structs.NodeStatusDown, lost)}.run(t)
+		must.Eq(t, 1, len(r.place), must.Sprintf("canaries placed, stop refused before: %v", refused))
 	}
 }

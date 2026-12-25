@@ -556,6 +556,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	a.markStop(unstopped, "", allocRescheduled)
 	desiredChanges.Stop += uint64(len(unstopped))
 	untainted = untainted.difference(unstopped)
+	canaries = canaries.difference(unstopped)
 
 	// Determine what set of terminal allocations need to be rescheduled
 	untainted, rescheduleNow, rescheduleLater := untainted.filterByRescheduleable(all, a.job, a.batch, false, a.now, a.evalID, a.deployment)
