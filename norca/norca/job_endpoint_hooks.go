@@ -137,7 +137,7 @@ func (j *Job) admissionValidators(origJob *structs.Job) ([]error, error) {
 }
 
 // jobCanonicalizer calls job.Canonicalize (sets defaults and initializes
-// fields) and returns any errors as warnings.
+// fields) and returns the warnings for what that changes.
 type jobCanonicalizer struct {
 	srv *Server
 }
@@ -147,14 +147,14 @@ func (c *jobCanonicalizer) Name() string {
 }
 
 func (c *jobCanonicalizer) Mutate(job *structs.Job) (*structs.Job, []error, error) {
-	job.Canonicalize()
+	warnings := job.CanonicalizeSubmitted()
 
 	// If the job priority is not set, we fallback on the defaults specified in the server config
 	if job.Priority == 0 {
 		job.Priority = c.srv.GetConfig().JobDefaultPriority
 	}
 
-	return job, nil, nil
+	return job, warnings, nil
 }
 
 // jobImpliedConstraints adds constraints to a job implied by other job fields

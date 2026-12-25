@@ -380,6 +380,23 @@ func (j *Job) warnBlocksWithoutEffect() []error {
 	return warnings
 }
 
+// CanonicalizeSubmitted canonicalizes a job that a user gives, and returns the warnings for
+// what that changes: Warnings sees the job only after it. A count that was left out is not 0
+// here, as the API makes it 1 before.
+func (j *Job) CanonicalizeSubmitted() []error {
+	var counts placesOfBlocks
+	if j.Type == JobTypeSystem {
+		for _, tg := range j.TaskGroups {
+			counts.add("count = 0", tg.Count == 0, fmt.Sprintf("group %q", tg.Name))
+		}
+	}
+	j.Canonicalize()
+	if len(counts) == 0 {
+		return nil
+	}
+	return []error{fmt.Errorf("%s: counts as 1 in a system job, it runs on every suitable node; stop the job to run nothing", counts)}
+}
+
 // placesOfBlocks are the names of blocks or fields, each with the places in the job where it
 // is, in the order in which they were found.
 type placesOfBlocks []blockPlaces

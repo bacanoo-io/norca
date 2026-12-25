@@ -215,7 +215,7 @@ func (c *JobValidateCommand) validateLocal(aj *api.Job) (*api.JobValidateRespons
 	var out api.JobValidateResponse
 
 	job := agent.ApiJobToStructJob(aj)
-	job.Canonicalize()
+	warnings := job.CanonicalizeSubmitted()
 
 	if vErr := job.Validate(); vErr != nil {
 		if merr, ok := vErr.(*multierror.Error); ok {
@@ -229,6 +229,6 @@ func (c *JobValidateCommand) validateLocal(aj *api.Job) (*api.JobValidateRespons
 		}
 	}
 
-	out.Warnings = helper.MergeMultierrorWarnings(job.Warnings())
+	out.Warnings = helper.MergeMultierrorWarnings(append(warnings, job.Warnings())...)
 	return &out, nil
 }

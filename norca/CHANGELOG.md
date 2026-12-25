@@ -124,6 +124,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* jobs: `count = 0` in a group of a `system` job gets a warning, in the answers of the API too: it counts as 1, as before, and the job runs on every suitable node. Before, nothing said so.
+
 * server: A node gets the event `Node drain complete` once at the end of its drain, and none after the drain was canceled. When the last allocations of two jobs ended shortly after each other, some nodes got it twice.
 
 * jobs: `norca job validate` and `norca job plan` refuse the `scaling` block of a `system` job, as `norca job run` does. So do the servers when a job is registered without the HTTP API.

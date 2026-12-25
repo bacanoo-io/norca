@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mitchellh/cli"
@@ -186,5 +187,65 @@ job "fields" {
 			continue
 		}
 		must.StrContains(t, out, tc.want, must.Sprint(tc))
+	}
+}
+
+// A count of 0 is 1 in a system job, and the commands say so, also job validate without an
+// agent. The job is accepted. Nothing is said when count is left out, nor in a sysbatch job,
+// where 0 is 0.
+func TestJobCommands_SystemCountOfZero(t *testing.T) {
+	ci.Parallel(t)
+	srv, client, url := testServer(t, true, nil)
+	defer srv.Shutdown()
+	waitForNodes(t, client)
+
+	const warning = `count = 0 (group "g"): counts as 1 in a system job`
+	for _, tc := range []struct {
+		name, jobType, count string
+		stored               int
+		warns                bool
+	}{
+		{name: "zero", jobType: "system", count: "count = 0", stored: 1, warns: true},
+		{name: "one", jobType: "system", count: "count = 1", stored: 1},
+		{name: "left-out", jobType: "system", stored: 1},
+		{name: "sysbatch", jobType: "sysbatch", count: "count = 0", stored: 0},
+	} {
+		file := filepath.Join(t.TempDir(), "job.hcl")
+		must.NoError(t, os.WriteFile(file, fmt.Appendf(nil, `
+job %q {
+  type = %q
+  group "g" {
+    %s
+    task "t" {
+      driver = "mock_driver"
+      config {
+        run_for = "10m"
+      }
+    }
+  }
+}`, tc.name, tc.jobType, tc.count), 0o600))
+		run := func(what string, cmd cli.Command, ui *cli.MockUi, want int, args ...string) {
+			t.Helper()
+			code := cmd.Run(append(args, file))
+			out := ui.OutputWriter.String()
+			must.Eq(t, want, code, must.Sprint(tc.name, what, out, ui.ErrorWriter.String()))
+			must.Eq(t, tc.warns, strings.Contains(out, warning), must.Sprint(tc.name, what, out))
+		}
+		changes := 1
+		if tc.stored == 0 {
+			changes = 0
+		}
+		ui := cli.NewMockUi()
+		run("validate", &JobValidateCommand{Meta: Meta{Ui: ui}}, ui, 0, "-address", url)
+		ui = cli.NewMockUi()
+		run("validate without an agent", &JobValidateCommand{Meta: Meta{Ui: ui}}, ui, 0, "-address", "http://127.0.0.1:1")
+		ui = cli.NewMockUi()
+		run("plan", &JobPlanCommand{Meta: Meta{Ui: ui}}, ui, changes, "-address", url)
+		ui = cli.NewMockUi()
+		run("run", &JobRunCommand{Meta: Meta{Ui: ui}}, ui, 0, "-address", url, "-detach")
+
+		job, _, err := client.Jobs().Info(tc.name, nil)
+		must.NoError(t, err)
+		must.Eq(t, tc.stored, *job.TaskGroups[0].Count, must.Sprint(tc.name))
 	}
 }
