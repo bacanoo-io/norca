@@ -6,6 +6,7 @@
 package taskfs
 
 import (
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -226,4 +227,79 @@ func TestExchangedMeanwhile(t *testing.T) {
 		must.NoError(t, err)
 		must.Eq(t, mode, fi.Mode().Perm())
 	}
+}
+
+// MkdirAllInside follows a link that stays in the directory, and no other.
+func TestMkdirAllInside(t *testing.T) {
+	ci.Parallel(t)
+	top := t.TempDir()
+	host := filepath.Join(top, "host")
+	must.NoError(t, os.Mkdir(host, 0o755))
+	dir := filepath.Join(top, "id", "web")
+	must.NoError(t, os.MkdirAll(filepath.Join(dir, "releases", "1"), 0o755))
+	must.NoError(t, os.Symlink("releases/1", filepath.Join(dir, "current")))
+	must.NoError(t, os.Symlink(host, filepath.Join(dir, "abs")))
+	must.NoError(t, os.Symlink("../../host", filepath.Join(dir, "up")))
+
+	write := func(path string) error {
+		d, err := MkdirAllInside(dir, path, 0o755)
+		if err != nil {
+			return err
+		}
+		defer d.Close()
+		return d.WriteFile("f", []byte("x"), 0o600, NoOwner)
+	}
+	for _, name := range []string{"", "a", "a/b/c", "current", "current/sub"} {
+		must.NoError(t, write(filepath.Join(dir, name)), must.Sprint(name))
+		b, err := os.ReadFile(filepath.Join(dir, name, "f"))
+		must.NoError(t, err)
+		must.Eq(t, "x", string(b))
+	}
+	must.FileExists(t, filepath.Join(dir, "releases", "1", "sub", "f"))
+	for _, name := range []string{"abs", "abs/sub", "up", "up/sub", "..", "../db"} {
+		must.Error(t, write(filepath.Join(dir, name)), must.Sprint(name))
+	}
+	entries, err := os.ReadDir(host)
+	must.NoError(t, err)
+	must.Len(t, 0, entries)
+}
+
+// ReplaceFile writes a new file whose mode and owner the caller sets, whatever
+// had the name.
+func TestDir_ReplaceFile(t *testing.T) {
+	ci.Parallel(t)
+	top := t.TempDir()
+	host := filepath.Join(top, "host")
+	must.NoError(t, os.WriteFile(host, []byte("host"), 0o600))
+	path := filepath.Join(top, "id", "web", "f")
+	must.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	must.NoError(t, os.Symlink(host, path))
+	d, err := OpenDir(filepath.Join(top, "id"), filepath.Dir(path))
+	must.NoError(t, err)
+	defer d.Close()
+
+	must.NoError(t, d.ReplaceFile("f", []byte("new"), func(f *os.File) error {
+		fi, err := f.Stat()
+		must.NoError(t, err)
+		must.Eq(t, 0o600, fi.Mode())
+		return f.Chmod(0o666)
+	}))
+	fi, err := os.Lstat(path)
+	must.NoError(t, err)
+	must.Eq(t, 0o666, fi.Mode())
+	uid, gid := Owner(fi)
+	must.Eq(t, os.Getuid(), uid)
+	must.Eq(t, os.Getgid(), gid)
+
+	refused := errors.New("refused")
+	must.ErrorIs(t, d.ReplaceFile("f", []byte("newer"), func(*os.File) error { return refused }), refused)
+	b, err := os.ReadFile(path)
+	must.NoError(t, err)
+	must.Eq(t, "new", string(b))
+	b, err = os.ReadFile(host)
+	must.NoError(t, err)
+	must.Eq(t, "host", string(b))
+	entries, err := os.ReadDir(filepath.Dir(path))
+	must.NoError(t, err)
+	must.Len(t, 1, entries)
 }

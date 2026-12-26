@@ -73,60 +73,44 @@ func TestLoadTemplateEnv_Links(t *testing.T) {
 	}
 }
 
-// The trigger file of the secrets is the client's own, whatever has its name.
-func TestSecretTrigger_Links(t *testing.T) {
+// The trigger file is beside the directory of the task, where the task can't write.
+func TestRenderTrigger(t *testing.T) {
 	ci.Parallel(t)
-	top := t.TempDir()
-	host := filepath.Join(top, "host")
-	must.NoError(t, os.WriteFile(host, []byte("host"), 0o600))
-	taskDir := filepath.Join(top, "id", "web")
-	private := filepath.Join(taskDir, "private")
-	must.NoError(t, os.MkdirAll(private, 0o755))
-	trigger := secretTriggerPath(taskDir)
-	must.NoError(t, os.Symlink(host, trigger))
-	must.NoError(t, os.Symlink(host, trigger+".tmp"))
-
-	source := secrets.NewTemplateSource(&secrets.TemplateSourceConfig{})
-	defer source.Stop()
+	allocDir := t.TempDir()
+	taskDir := filepath.Join(allocDir, "web")
+	must.NoError(t, os.MkdirAll(taskDir, 0o755))
 	cfg := &TaskTemplateManagerConfig{
-		TaskDir: taskDir, Secrets: source,
+		TaskDir:      taskDir,
 		EnvBuilder:   taskenv.NewEmptyBuilder().SetClientTaskRoot(taskDir),
 		ClientConfig: &config.Config{TemplateConfig: &config.ClientTemplateConfig{}},
-		Templates:    []*structs.Template{{EmbeddedTmpl: `{{ norcaSecret "a" }}`, DestPath: "local/f"}},
+		Templates:    []*structs.Template{{EmbeddedTmpl: "static", DestPath: "local/f"}},
 	}
-	tmpl, err := secretTriggerTemplate(cfg)
+	tmpl, err := renderTriggerTemplate(cfg)
+	must.NoError(t, err)
+	must.Nil(t, tmpl)
+
+	cfg.Templates[0].EmbeddedTmpl = `{{ file "f" }}`
+	tmpl, err = renderTriggerTemplate(cfg)
 	must.NoError(t, err)
 	must.NotNil(t, tmpl)
-	fi, err := os.Lstat(trigger)
+	trigger := renderTriggerPath(taskDir)
+	must.Eq(t, filepath.Join(allocDir, ".templates", "web", "trigger"), trigger)
+	must.Error(t, structs.CheckTaskDirName(renderTriggerDir))
+	fi, err := os.Lstat(filepath.Join(allocDir, ".templates"))
 	must.NoError(t, err)
-	must.Eq(t, 0o600, fi.Mode())
-
-	must.NoError(t, os.Remove(trigger))
-	must.NoError(t, os.Link(host, trigger))
-	tm := &TaskTemplateManager{config: cfg, secretTrigger: trigger}
-	must.NoError(t, tm.writeSecretTrigger(1))
+	must.Eq(t, os.ModeDir|0o700, fi.Mode())
+	must.NoError(t, writeRenderTrigger(trigger, renderTriggerContent(1)))
 	b, err := os.ReadFile(trigger)
 	must.NoError(t, err)
-	must.Eq(t, secretTriggerContent(1), b)
-	b, err = os.ReadFile(host)
-	must.NoError(t, err)
-	must.Eq(t, "host", string(b))
-
-	// a link in place of the directory
-	must.NoError(t, os.RemoveAll(private))
-	hostDir := filepath.Join(top, "hostdir")
-	must.NoError(t, os.Mkdir(hostDir, 0o700))
-	must.NoError(t, os.Symlink(hostDir, private))
-	_, err = secretTriggerTemplate(cfg)
-	must.Error(t, err)
-	entries, err := os.ReadDir(hostDir)
+	must.Eq(t, renderTriggerContent(1), b)
+	entries, err := os.ReadDir(taskDir)
 	must.NoError(t, err)
 	must.Len(t, 0, entries)
 }
 
 // The search for the secret functions in a template source does not wait for a
 // fifo, and takes a source that it can't read for one that uses them.
-func TestUsesNorcaSecret_Source(t *testing.T) {
+func TestUsesTriggeredFunc_Source(t *testing.T) {
 	ci.Parallel(t)
 	taskDir := filepath.Join(t.TempDir(), "id", "web")
 	must.NoError(t, os.MkdirAll(taskDir, 0o755))
@@ -137,10 +121,11 @@ func TestUsesNorcaSecret_Source(t *testing.T) {
 	defer source.Stop()
 	for name, uses := range map[string]bool{"fifo": true, "plain": false, "secret": true, "missing": false} {
 		within(t, func() {
-			must.Eq(t, uses, usesNorcaSecret(&TaskTemplateManagerConfig{
+			must.Eq(t, uses, usesTriggeredFunc(&TaskTemplateManagerConfig{
 				TaskDir: taskDir, Secrets: source,
-				EnvBuilder: taskenv.NewEmptyBuilder().SetClientTaskRoot(taskDir),
-				Templates:  []*structs.Template{{SourcePath: name, DestPath: "out"}},
+				EnvBuilder:   taskenv.NewEmptyBuilder().SetClientTaskRoot(taskDir),
+				ClientConfig: &config.Config{TemplateConfig: &config.ClientTemplateConfig{}},
+				Templates:    []*structs.Template{{SourcePath: name, DestPath: "out"}},
 			}), must.Sprint(name))
 		})
 	}

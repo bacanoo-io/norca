@@ -383,15 +383,24 @@ func (t *TaskEnv) ClientPath(rawPath string, joinEscape bool) (string, bool) {
 // regular file is opened. A path outside of both, which the caller has to allow
 // first, is opened as it is.
 func (t *TaskEnv) OpenClientFile(path string) (*os.File, error) {
+	if dir, ok := t.ClientDirOf(path); ok {
+		return taskfs.OpenInside(dir, path)
+	}
+	return os.Open(path)
+}
+
+// ClientDirOf returns the directory of the task or the shared directory when path, one
+// that ClientPath returned, is in it (Norca). Links are not looked at.
+func (t *TaskEnv) ClientDirOf(path string) (dir string, ok bool) {
 	for _, dir := range []string{t.clientTaskDir, t.clientSharedAllocDir} {
 		if dir == "" {
 			continue
 		}
 		if rel, err := filepath.Rel(dir, path); err == nil && filepath.IsLocal(rel) {
-			return taskfs.OpenInside(dir, path)
+			return dir, true
 		}
 	}
-	return os.Open(path)
+	return "", false
 }
 
 // Builder is used to build task environment's and is safe for concurrent use.

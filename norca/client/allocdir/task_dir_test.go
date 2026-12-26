@@ -133,7 +133,7 @@ func TestTaskDir_NonRoot(t *testing.T) {
 func TestTaskDir_Build_ReservedName(t *testing.T) {
 	ci.Parallel(t)
 
-	for _, name := range []string{"..", ".", "alloc", ".containers"} {
+	for _, name := range []string{"..", ".", "alloc", ".containers", ".templates"} {
 		root := t.TempDir()
 		d := NewAllocDir(testlog.HCLogger(t), root, "test")
 		must.NoError(t, d.Build())

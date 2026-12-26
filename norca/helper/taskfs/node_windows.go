@@ -15,6 +15,9 @@ const (
 	asDir    = ""
 )
 
+// Owner returns -1 for both: files have no such owner here.
+func Owner(os.FileInfo) (uid, gid int) { return -1, -1 }
+
 // linkCount needs the open file. The check before the open has none, and only
 // the one after it counts.
 func linkCount(f *os.File, _ os.FileInfo) (uint64, error) {

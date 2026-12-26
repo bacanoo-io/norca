@@ -2021,7 +2021,7 @@ func TestTask_Validate_Name(t *testing.T) {
 		}
 		return task.Validate(JobTypeBatch, &TaskGroup{EphemeralDisk: DefaultEphemeralDisk()})
 	}
-	for _, name := range []string{".", "..", "...", ". .", "alloc", "Alloc", "alloc.", "alloc ", ".containers"} {
+	for _, name := range []string{".", "..", "...", ". .", "alloc", "Alloc", "alloc.", "alloc ", ".containers", ".templates"} {
 		must.ErrorContains(t, validate(name), "is reserved", must.Sprintf("name %q", name))
 	}
 	for _, name := range []string{"web", "web.1", ".web", "..web", "allocs", "my-alloc", "containers"} {

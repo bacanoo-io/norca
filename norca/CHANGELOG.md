@@ -70,9 +70,9 @@ SECURITY:
 
 * scaling: `GET /v1/scaling/policy/:policy_id` answers with a policy only when the token has the rights in the namespace of the policy (`read-scaling-policy`, or `list-jobs` and `read-job`), and with 404 otherwise. Before, the rights were checked in the namespace of the request only, so a token with the rights in any namespace could read a policy of another one, with its queries and bounds, when it knew the ID. `norca scaling policy info` with `-namespace '*'` now shows the last evaluation of the policy too.
 
-* client: The tokens, certificates, sockets, log files and log pipes of a task, and the directories that the client makes for it, are read and written only where they belong: a link that a task puts in place of one leads neither to the host nor to another task any more. A log file or pipe that is something else is made again, with an error in the log of the client. A mount or an image of a docker or qemu task that a link leads out of the directories of the task is refused. A task without isolation that runs as root (`raw_exec`) can do what root can, as before.
+* client: The tokens, certificates, sockets, log files and log pipes of a task, and the directories that the client makes for it, are read and written only where they belong: a link that a task puts in place of one leads neither to the host nor to another task any more. A log file or pipe that is something else is made again, with an error in the log of the client. The same holds for the files of a `template` block: its source, its destination, and what the function `file` reads. A mount or an image of a docker or qemu task that a link leads out of the directories of the task is refused. A task without isolation that runs as root (`raw_exec`) can do what root can, as before.
 
-* jobs: A task can't have the name of a directory that the client uses itself (`alloc`, `.containers`), nor a name of dots only. The servers refuse such a job, and the client such a task.
+* jobs: A task can't have the name of a directory that the client uses itself (`alloc`, `.containers`, `.templates`), nor a name of dots only. The servers refuse such a job, and the client such a task.
 
 FEATURES:
 

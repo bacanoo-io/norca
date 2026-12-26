@@ -41,6 +41,31 @@ func OpenInside(dir, path string) (*os.File, error) {
 	return f, nil
 }
 
+// MkdirAllInside opens the directory path below dir and makes the missing ones with
+// perm. Like OpenInside it follows links that stay below dir.
+func MkdirAllInside(dir, path string, perm os.FileMode) (*Dir, error) {
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	if rel == "." {
+		return &Dir{root: root, path: dir}, nil
+	}
+	defer root.Close()
+	if err := root.MkdirAll(rel, perm); err != nil {
+		return nil, err
+	}
+	sub, err := root.OpenRoot(rel)
+	if err != nil {
+		return nil, err
+	}
+	return &Dir{root: sub, path: path}, nil
+}
+
 // AddModeInside adds the permission bits add to the regular file path below dir,
 // which OpenInside would open. A file with another name is refused: it could be a
 // file elsewhere, which a hard link brought here.

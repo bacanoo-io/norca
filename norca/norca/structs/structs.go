@@ -8505,12 +8505,13 @@ func (t *Task) GoString() string {
 
 // CheckTaskDirName returns an error for the name of a task that can't be the name of
 // its directory in that of the allocation: "." and ".." lead to the directory of the
-// allocation and to that of all allocations, "alloc" is the shared directory, and
-// ".containers" has the state of the containers (Norca). Windows takes no notice of
-// the case, nor of dots and spaces at the end.
+// allocation and to that of all allocations, "alloc" is the shared directory,
+// ".containers" has the state of the containers, and ".templates" files of the client
+// for the templates (Norca). Windows takes no notice of the case, nor of dots and
+// spaces at the end.
 func CheckTaskDirName(name string) error {
 	switch strings.ToLower(strings.TrimRight(name, ". ")) {
-	case "", "alloc", ".containers":
+	case "", "alloc", ".containers", ".templates":
 		return fmt.Errorf("Task name %q is reserved", name)
 	}
 	return nil

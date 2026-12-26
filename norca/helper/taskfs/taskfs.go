@@ -390,10 +390,32 @@ const NoOwner = -1
 // On Windows a file that a program holds open can refuse the rename. Then the
 // file itself is written, if it is a regular file with one name.
 func (d *Dir) WriteFile(name string, contents []byte, perm os.FileMode, uid int) error {
+	return d.replaceFile(name, contents, perm, func(f *os.File) error {
+		if uid == NoOwner {
+			return nil
+		}
+		return f.Chown(uid, -1)
+	})
+}
+
+// ReplaceFile gives the name a new file with these contents like WriteFile, for a
+// caller that sets the mode and the owner itself: finish gets the written file, which
+// has the mode 0600 and the owner of the process, before it has the name. The file is
+// synced.
+func (d *Dir) ReplaceFile(name string, contents []byte, finish func(*os.File) error) error {
+	return d.replaceFile(name, contents, 0o600, func(f *os.File) error {
+		if err := finish(f); err != nil {
+			return err
+		}
+		return f.Sync()
+	})
+}
+
+func (d *Dir) replaceFile(name string, contents []byte, perm os.FileMode, finish func(*os.File) error) error {
 	if err := checkName(name); err != nil {
 		return err
 	}
-	tmp, err := d.writeTemp(contents, perm, uid)
+	tmp, err := d.writeTemp(contents, perm, finish)
 	if err != nil {
 		return err
 	}
@@ -408,7 +430,7 @@ func (d *Dir) WriteFile(name string, contents []byte, perm os.FileMode, uid int)
 	return d.withPath(name, err)
 }
 
-func (d *Dir) writeTemp(contents []byte, perm os.FileMode, uid int) (name string, err error) {
+func (d *Dir) writeTemp(contents []byte, perm os.FileMode, finish func(*os.File) error) (name string, err error) {
 	var f *os.File
 	for {
 		name = ".norca-tmp-" + randomSuffix()
@@ -421,8 +443,8 @@ func (d *Dir) writeTemp(contents []byte, perm os.FileMode, uid int) (name string
 		}
 	}
 	_, err = f.Write(contents)
-	if err == nil && uid != NoOwner {
-		err = f.Chown(uid, -1)
+	if err == nil {
+		err = finish(f)
 	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr

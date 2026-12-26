@@ -57,13 +57,15 @@ type TaskTemplateManager struct {
 	lookup map[string][]*structs.Template
 
 	// hidden are the IDs of the internal templates of the runner that are
-	// not task templates: the trigger of the norcaSecret re-renders.
+	// not task templates: the trigger of the re-renders.
 	hidden map[string]struct{}
 
-	// secretTrigger is the file whose change makes the templates render
-	// again after a secret of a norcaSecret call changed; "" if there is
-	// none.
-	secretTrigger string
+	// trigger is the file whose change makes the templates render again after
+	// a secret or a file that they read changed; "" if there is none.
+	trigger string
+
+	// files reads and writes the files of the templates (Norca)
+	files *templateFiles
 
 	// runner is the consul-template runner
 	runner *manager.Runner
@@ -191,7 +193,10 @@ func NewTaskTemplateManager(config *TaskTemplateManagerConfig) (*TaskTemplateMan
 	}
 
 	// Build the consul-template runner
-	runner, lookup, err := templateRunner(config)
+	if len(config.Templates) > 0 {
+		tm.files = newTemplateFiles(config)
+	}
+	runner, lookup, err := templateRunner(config, tm.files)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +207,7 @@ func NewTaskTemplateManager(config *TaskTemplateManagerConfig) (*TaskTemplateMan
 		if len(tmpls) == 0 {
 			tm.hidden[id] = struct{}{}
 			delete(tm.lookup, id)
-			tm.secretTrigger = secretTriggerPath(config.TaskDir)
+			tm.trigger = renderTriggerPath(config.TaskDir)
 		}
 	}
 
@@ -267,9 +272,9 @@ func (tm *TaskTemplateManager) run() {
 	// Start the runner
 	go tm.runner.Start()
 
-	// Render again when a secret of a norcaSecret call changes (Norca)
-	if tm.secretTrigger != "" && tm.config.Secrets != nil {
-		go tm.relaySecretChanges()
+	// Render again when a secret or a file changes that a template read (Norca)
+	if tm.trigger != "" {
+		go tm.relayChanges()
 	}
 
 	// Block till all the templates have been rendered
@@ -714,7 +719,7 @@ func (tm *TaskTemplateManager) allTemplatesNoop() bool {
 // templateRunner returns a consul-template runner for the given templates and a
 // lookup by destination to the template. If no templates are in the config, a
 // nil template runner and lookup is returned.
-func templateRunner(config *TaskTemplateManagerConfig) (
+func templateRunner(config *TaskTemplateManagerConfig, files *templateFiles) (
 	*manager.Runner, map[string][]*structs.Template, error) {
 
 	if len(config.Templates) == 0 {
@@ -727,8 +732,15 @@ func templateRunner(config *TaskTemplateManagerConfig) (
 		return nil, nil, err
 	}
 
-	// Add the trigger of the norcaSecret re-renders (Norca)
-	if trigger, err := secretTriggerTemplate(config); err != nil {
+	// Without the sandbox a template may read any file (Norca)
+	if files.sandbox {
+		for ctmpl := range ctmplMapping {
+			ctmpl.ExtFuncMap[fileTemplateFunc] = files.file
+		}
+	}
+
+	// Add the trigger of the re-renders (Norca)
+	if trigger, err := renderTriggerTemplate(config); err != nil {
 		return nil, nil, err
 	} else if trigger != nil {
 		ctmplMapping[trigger] = nil
@@ -739,6 +751,8 @@ func templateRunner(config *TaskTemplateManagerConfig) (
 	if err != nil {
 		return nil, nil, err
 	}
+
+	files.configure(runnerConfig)
 
 	runner, err := manager.NewRunner(runnerConfig, false)
 	if err != nil {
