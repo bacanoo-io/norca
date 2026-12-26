@@ -93,6 +93,10 @@ type allocReconciler struct {
 	// beforePrevious holds the versions that ran before previous.
 	beforePrevious []*structs.Job
 
+	// servingCount (Norca) returns the count of a group in the version that serves it while
+	// the canaries of the current one are not promoted, 0 when none is known.
+	servingCount func(group string) int
+
 	// heldInplace counts the in-place updates held at the gate; they still
 	// make the version one that creates a deployment.
 	heldInplace int
@@ -1242,6 +1246,26 @@ func (a *allocReconciler) computeReplacements(deploymentPlaceReady bool, desired
 	if a.deploymentFailed {
 		for _, p := range outsideDeployment(place, 0) {
 			if !p.lost && !p.unplaced {
+				desiredChanges.Place++
+				a.result.place = append(a.result.place, p)
+			}
+		}
+	}
+
+	// (Norca) Nor does one whose canaries failed hold the places of the version that serves,
+	// which had no room when that was rolled out. What only the current version has is not
+	// placed: that one failed.
+	if a.deploymentFailed && a.servingCount != nil {
+		count := -1
+		for _, p := range place {
+			if !p.downgradeNonCanary || p.lost || p.unplaced || p.reschedule || p.outsideDeployment {
+				continue
+			}
+			if count < 0 {
+				count = a.servingCount(p.taskGroup.Name)
+			}
+			if int(structs.AllocIndexFromName(p.name, a.jobID, p.taskGroup.Name)) < count {
+				p.outsideDeployment = true
 				desiredChanges.Place++
 				a.result.place = append(a.result.place, p)
 			}

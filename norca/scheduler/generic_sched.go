@@ -5,6 +5,7 @@
 package scheduler
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"runtime/debug"
@@ -472,6 +473,13 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	}
 	s.beforeGate = reconciler.previous
 
+	versions, countErr := &placeVersions{state: s.state, job: s.job}, error(nil)
+	reconciler.servingCount = func(group string) int {
+		count, err := versions.servingCount(group)
+		countErr = errors.Join(countErr, err)
+		return count
+	}
+
 	// (Norca) The leader found the evaluation to be due. When the clock of this
 	// server is behind, the evaluation does its work all the same: no other one
 	// comes after it.
@@ -480,6 +488,9 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	}
 
 	results := reconciler.Compute()
+	if countErr != nil {
+		return countErr
+	}
 	s.logger.Debug("reconciled current state with desired state", "results", log.Fmt("%#v", results))
 
 	if s.eval.AnnotatePlan {

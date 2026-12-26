@@ -163,7 +163,7 @@ var placeStates = []struct {
 		p.serve("s")
 		p.canaryWaits("c")
 		p.status(structs.DeploymentStatusFailed)
-	}, [2]string{"s", "s"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"-", "-"}, nil},
+	}, [2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"s", "s/s"}, [2]string{"-", "-"}, nil},
 	{"two canaries, waits", func(p *versionCase) { p.serve("s"); p.canaryWaits("x"); p.canaryWaits("c") }, [2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"c*/c", "c*/c"}, nil},
 	{"two canaries, failed", func(p *versionCase) {
 		p.serve("s")
@@ -171,7 +171,7 @@ var placeStates = []struct {
 		p.status(structs.DeploymentStatusFailed)
 		p.canaryWaits("c")
 		p.status(structs.DeploymentStatusFailed)
-	}, [2]string{"s", "s"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"-", "-"}, nil},
+	}, [2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"s", "s/s"}, [2]string{"-", "-"}, nil},
 	{"older one too, waits", func(p *versionCase) { p.older(); p.canaryWaits("c") }, [2]string{"-", "-"}, [2]string{}, [2]string{"s", "s/s"}, [2]string{"c*/c", "c*/c"}, nil},
 	{"older one too, failed", func(p *versionCase) {
 		p.older()
@@ -183,8 +183,9 @@ var placeStates = []struct {
 		p.blockOut()
 		p.canaryWaits("c")
 		p.status(structs.DeploymentStatusFailed)
-	}, [2]string{"s", "s"}, [2]string{"-", "-"}, [2]string{"s", "s"}, [2]string{"-", "-"}, nil},
+	}, [2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"-", "-"}, nil},
 	{"rollout after a promotion, waits", func(p *versionCase) { p.promoted(); p.canaryWaits("c") }, [2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s/s", "s/s"}, [2]string{"c*/c", "c*/c"}, nil},
+	// The promoted canary is the third allocation, so no place is empty
 	{"rollout after a promotion, failed", func(p *versionCase) {
 		p.promoted()
 		p.canaryWaits("c")
@@ -196,14 +197,14 @@ var placeStates = []struct {
 		p.collect()
 		p.canaryWaits("c")
 		p.status(structs.DeploymentStatusFailed)
-	}, [2]string{"s", "s"}, [2]string{"-", "-"}, [2]string{"s", "s"}, [2]string{"-", "-"}, nil},
+	}, [2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"-", "-"}, nil},
 	{"rejected, canary waits", func(p *versionCase) { p.serve("s"); p.rejected(); p.canaryWaits("c") }, [2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"c*/c", "c*/c"}, nil},
 	{"rejected, canary failed", func(p *versionCase) {
 		p.serve("s")
 		p.rejected()
 		p.canaryWaits("c")
 		p.status(structs.DeploymentStatusFailed)
-	}, [2]string{"s", "s"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"-", "-"}, nil},
+	}, [2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"s", "s/s"}, [2]string{"-", "-"}, nil},
 	{"stopped, started, waits", func(p *versionCase) {
 		p.serve("s")
 		p.register(func(j *structs.Job) { j.Stop = true })
@@ -222,7 +223,7 @@ var placeStates = []struct {
 		p.eval()
 		p.report()
 		p.status(structs.DeploymentStatusFailed)
-	}, [2]string{"s", "s"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"-", "-"}, nil},
+	}, [2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"s", "s/s"}, [2]string{"-", "-"}, nil},
 	{"revert after a failed canary", func(p *versionCase) {
 		p.serve("s")
 		served, err := p.h.State.JobByIDAndVersion(nil, p.job.Namespace, p.job.ID, p.job.Version)
@@ -471,4 +472,38 @@ func TestServiceSched_NotInTheDeploymentBefore(t *testing.T) {
 		}
 	}
 	must.Eq(t, 3, placed)
+}
+
+// The place that no node had room for when version s was rolled out stays empty while the
+// canaries of version c wait. When they have failed, it gets version s, as one that a scaling
+// adds. A place that only version c has does not: that one failed.
+func TestServiceSched_EmptyPlaceAfterFailedCanary(t *testing.T) {
+	ci.Parallel(t)
+	for _, count := range []int{2, 3, 5} {
+		t.Run(fmt.Sprintf("count %d in the version that failed", count), func(t *testing.T) {
+			p := newVersionCase(t, 0, true, true)
+			p.serve("s")
+			p.version("c", 1, func(j *structs.Job) { j.TaskGroups[0].Count = count })
+			p.add(1)
+			p.eval()
+			p.report()
+			p.add(4)
+			p.eval()
+			running := func() (of map[string]int) {
+				of = map[string]int{}
+				for _, a := range p.allocs() {
+					if !a.TerminalStatus() && !a.DeploymentStatus.IsCanary() {
+						of[p.names[a.Job.Version]]++
+					}
+				}
+				return of
+			}
+			must.Eq(t, map[string]int{"s": 2}, running(), must.Sprint("the canary waits"))
+			p.status(structs.DeploymentStatusFailed)
+			p.eval()
+			must.Eq(t, map[string]int{"s": min(count, 3)}, running())
+			p.scale(count + 1)
+			must.Eq(t, map[string]int{"s": min(count, 3) + 1}, running())
+		})
+	}
 }

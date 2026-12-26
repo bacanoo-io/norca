@@ -19,7 +19,9 @@ import (
 //     deployment: the place gets the version that serves the group. That is the newest one
 //     that did not wait for anything: its canaries were promoted, or it had none, and its gate
 //     was approved. The deployments tell it, and the allocations for a version that has no
-//     deployment: it has no update block, or its deployment is collected.
+//     deployment: it has no update block, or its deployment is collected. A place that none
+//     had waits for the promotion. When the canaries failed, it is filled up to the count of
+//     the version that serves (servingCount, computeReplacements).
 //   - The current version waits for its approval: nothing changes until then. The place gets
 //     the version of the allocation that it replaces, or the one that runs when that was
 //     rolled out to the end. A place that replaces nothing is not filled at all
@@ -64,7 +66,7 @@ type placeVersions struct {
 	// beforeGate is the version that runs while the current one waits for its approval.
 	beforeGate *structs.Job
 
-	// serving has the answers of servingVersion, countsOnly those of onlyCountsChanged by
+	// serving has the answers of newestServing, countsOnly those of onlyCountsChanged by
 	// version, and placed is nil before the first one.
 	serving    map[string]placedVersion
 	countsOnly map[uint64]bool
@@ -82,8 +84,10 @@ func (v *placeVersions) of(group string, hold versionHold, replaced *structs.All
 		job, err := v.versionAtGate(group, replaced.Job)
 		return placedVersion{job: job}, err
 	case holdPromotion:
-		serving, err := v.servingVersion(group)
-		if err != nil || serving.job == nil {
+		serving, err := v.newestServing(group)
+		// When only the counts differ, the next evaluation would raise the place to the
+		// current version, and none comes when the deployment has failed.
+		if err != nil || serving.job == nil || v.onlyCountsChanged(serving.job) {
 			return v.current(), err
 		}
 		// A version can have two deployments: a promoted one, and one that a scale up began
@@ -117,11 +121,22 @@ func (v *placeVersions) versionAtGate(group string, own *structs.Job) (*structs.
 	return storedVersion(v.state, own)
 }
 
-// servingVersion returns the version that serves the group while the canaries of the current
-// one are not promoted. It has no job when the place gets the current version: no other one is
-// known to have run, or the one that serves differs from it in the counts only. The next
-// evaluation would raise that in place, and none comes when the deployment has failed.
-func (v *placeVersions) servingVersion(group string) (serving placedVersion, err error) {
+// servingCount returns the count of the group in the version that serves it, 0 when none is
+// known.
+func (v *placeVersions) servingCount(group string) (int, error) {
+	serving, err := v.newestServing(group)
+	if err != nil || serving.job == nil {
+		return 0, err
+	}
+	if tg := serving.job.LookupTaskGroup(group); tg != nil {
+		return tg.Count, nil
+	}
+	return 0, nil
+}
+
+// newestServing returns the version that serves the group while the canaries of the current
+// one are not promoted. It has no job when no other one is known to have run.
+func (v *placeVersions) newestServing(group string) (serving placedVersion, err error) {
 	if known, ok := v.serving[group]; ok {
 		return known, nil
 	}
@@ -157,7 +172,7 @@ func (v *placeVersions) servingVersion(group string) (serving placedVersion, err
 		}
 	}
 
-	if serving.job == nil || v.onlyCountsChanged(serving.job) {
+	if serving.job == nil {
 		serving = placedVersion{}
 	}
 	if v.serving == nil {

@@ -172,6 +172,8 @@ BUG FIXES:
 
 * scheduler: While the canaries of a version are not promoted, also after its deployment failed, each new allocation that is no canary has the newest version that was rolled out before it, whether a scaling added it or it replaces another one. Before, the version that nobody promoted was started in three cases: for what a scaling added to a group whose running version has no `update` block, after the deployment of the new one had failed; for a replacement, when the running version had lost its `update` block; and for a replacement, when the `update` block is that of the job and the deployment of the running version was garbage collected. And in a group without an `update` block, of which a part still ran an older version, a lost allocation of that part started that older version again.
 
+* scheduler: When the canaries of a version have failed, an allocation that had no room when the version before was rolled out is placed as soon as a node has room, with that version. Before, it stayed missing until the next version of the job was registered.
+
 * scheduler: A version without an `update` block is not placed as part of the deployment of the version before, when that still ran. That deployment is cancelled, as before.
 
 * scheduler: The placement score of a canary in a group that was scaled to 0 is a number. Before, it was minus infinity on a node that ran an allocation of the group.
