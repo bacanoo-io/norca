@@ -152,6 +152,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* rigger: `rigger stack plan` shows the warnings of the servers, the lines of what changes in a job, and which changes the servers would refuse or did not check, and it exits with 1 when they would refuse one. Before, the client dropped these fields and the plan looked good. The types of the `api` module now have every field that the servers send of a plan, a revision and a module.
+
 * backup: Keys of the Consul KV that are not UTF-8 are restored. Before, a backup changed them without a warning, and with one such key no key of the Consul KV could be restored. A backup that was made before this change still has the changed keys: make a new one.
 
 * consul_compat: A key of the Consul KV that is too long for a request to NATS, about 3800 bytes with its namespace, its path and three bytes for each escaped character, is refused with status 400. Before, NATS closed the connection, and the KV answered with errors until the agent was started again. A connection that NATS has closed is now replaced by the next request.

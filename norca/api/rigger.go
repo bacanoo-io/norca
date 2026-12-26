@@ -291,12 +291,49 @@ type RiggerInstallRequest struct {
 
 // RiggerModuleRef is the module a release records.
 type RiggerModuleRef struct {
-	Name    string   `json:"name"`
-	Source  string   `json:"source"`
-	Version string   `json:"version"`
-	Ref     string   `json:"ref,omitempty"`
+	Name    string `json:"name"`
+	Source  string `json:"source"`
+	Version string `json:"version"`
+	Ref     string `json:"ref,omitempty"`
+	// Commit is the git commit the module was fetched at.
+	Commit  string   `json:"commit,omitempty"`
 	Digest  string   `json:"digest"`
 	Signers []string `json:"signers,omitempty"`
+	// Requires are the requirements of the module on the cluster.
+	Requires *RiggerModuleRequires `json:"requires,omitempty"`
+	// Signatures are the signatures of the digest, verified or not.
+	Signatures []RiggerSignature `json:"signatures,omitempty"`
+}
+
+// RiggerModuleRequires are what a module requires of the cluster.
+type RiggerModuleRequires struct {
+	// Norca is a version constraint on the cluster, such as ">= 0.3.0".
+	Norca string `json:"norca,omitempty"`
+	// Features are features the cluster must announce.
+	Features []string `json:"features,omitempty"`
+	// Modules are modules a stack must install next to the module.
+	Modules []RiggerRequiredModule `json:"modules,omitempty"`
+}
+
+// RiggerRequiredModule is a module that must be installed next to another.
+type RiggerRequiredModule struct {
+	// Name is the name of the module, or one of the requiring module's own
+	// for it when Source is set.
+	Name string `json:"name"`
+	// Source is the address of the module; empty means the module Name of
+	// the same registry.
+	Source string `json:"source,omitempty"`
+	// Version is a version constraint.
+	Version string `json:"version,omitempty"`
+	// When is the variable that makes the requirement apply; empty for
+	// always.
+	When string `json:"when,omitempty"`
+}
+
+// RiggerSignature is a signed statement about the digest of a module.
+type RiggerSignature struct {
+	Payload   string `json:"payload"`
+	Signature string `json:"signature"`
 }
 
 // RiggerChange is what an apply would change of a resource.
@@ -311,6 +348,16 @@ type RiggerChange struct {
 	// resource over from, or RiggerUnowned for a resource that exists and
 	// that no release owns: either is taken over only with Adopt.
 	Owner string `json:"owner,omitempty"`
+	// Error is why the servers would refuse the change; empty when it would
+	// be made, and when it is not checked (NotChecked).
+	Error string `json:"error,omitempty"`
+	// NotChecked says why the servers did not check the change: the token
+	// may not write (or read) the resource. It is no refusal: a token that
+	// may write applies the change, or the servers refuse it then.
+	NotChecked string `json:"not_checked,omitempty"`
+	// Diff are the lines of what changes in a job; empty for the other
+	// kinds and for a new job.
+	Diff []string `json:"diff,omitempty"`
 }
 
 // RiggerUnowned is the Owner of a change of a resource that exists and that
@@ -327,6 +374,9 @@ type RiggerModuleOrigin struct {
 	Commit     string   `json:"commit,omitempty"`
 	Digest     string   `json:"digest"`
 	Signers    []string `json:"signers,omitempty"`
+	// Signatures is how many signatures the version carries, verified or
+	// not.
+	Signatures int      `json:"signatures,omitempty"`
 	Warnings   []string `json:"warnings,omitempty"`
 }
 

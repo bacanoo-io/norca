@@ -61,13 +61,15 @@ type RiggerReleaseRef struct {
 
 // RiggerReleasePlan is what a plan of a stack does to a release.
 type RiggerReleasePlan struct {
-	Release   RiggerReleaseRef `json:"release"`
-	Action    string           `json:"action"`
-	Module    RiggerModuleRef  `json:"module"`
-	Digest    string           `json:"digest,omitempty"`
-	Revision  uint64           `json:"revision,omitempty"`
-	Changes   []RiggerChange   `json:"changes,omitempty"`
-	DependsOn []string         `json:"depends_on,omitempty"`
+	Release  RiggerReleaseRef `json:"release"`
+	Action   string           `json:"action"`
+	Module   RiggerModuleRef  `json:"module"`
+	Digest   string           `json:"digest,omitempty"`
+	Revision uint64           `json:"revision,omitempty"`
+	Changes  []RiggerChange   `json:"changes,omitempty"`
+	// Warnings are what the servers said of the release.
+	Warnings  []string `json:"warnings,omitempty"`
+	DependsOn []string `json:"depends_on,omitempty"`
 	// TakesOver says whose the release is when an apply takes it over,
 	// which needs Adopt.
 	TakesOver string `json:"takes_over,omitempty"`
@@ -111,9 +113,22 @@ type RiggerRevision struct {
 	Release RiggerReleaseRef `json:"release"`
 	Number  uint64           `json:"number"`
 	Module  RiggerModuleRef  `json:"module"`
+	// Digest covers the module, the values and the settings of the revision.
+	Digest string `json:"digest"`
 	// Owner is the stack: <namespace>/<name>.
-	Owner  string `json:"owner,omitempty"`
-	Status string `json:"status"`
+	Owner string `json:"owner,omitempty"`
+	// ForeignManager is the package manager that applied the revision when
+	// that is not Rigger.
+	ForeignManager string `json:"foreign_manager,omitempty"`
+	Status         string `json:"status"`
+	// CreatedAt is when the servers made the revision.
+	CreatedAt time.Time `json:"created_at"`
+	// Warnings are what the servers said of the apply that made the
+	// revision; none for a revision that was read.
+	Warnings []string `json:"warnings,omitempty"`
+	// Gate says which deployments of the revision wait for an operator's
+	// approval, or were rejected or failed after it; empty when none.
+	Gate string `json:"gate,omitempty"`
 }
 
 // RiggerDrift is what differs of a resource of a release.
