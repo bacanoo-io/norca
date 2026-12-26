@@ -144,6 +144,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* server: A server that comes back with its data directory under a new name, such as a container or VM with a new host name and its old volume, stays in the Raft configuration. Before, the leader took it out because its old name had left or failed, often within a second and again at each look at the members, once a minute and after a change of the leader. The region then ran with fewer servers than it seemed to, down to the leader alone. When the address stayed the same, other servers could also lose the way to it, and answered with `No cluster leader` when it was the leader. The names in `norca operator raft list-peers` are those of the live servers.
+
 * jobs: `count = 0` in a group of a `system` job gets a warning, in the answers of the API too: it counts as 1, as before, and the job runs on every suitable node. Before, nothing said so.
 
 * rpc: A connection between two servers is free again when a streaming request that went through it has ended, such as logs, `alloc exec`, `monitor`, events or a snapshot. Before, it counted as in use for good: it was not closed when it was idle, and could stay open until the server stopped. When the connection was broken, streaming requests failed on it until another request replaced it; now the next one gets a new connection.

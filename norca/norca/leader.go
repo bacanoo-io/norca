@@ -1366,7 +1366,9 @@ func (s *Server) reconcileMember(member serf.Member) error {
 	case serf.StatusAlive:
 		err = s.addRaftPeer(member, parts)
 	case serf.StatusLeft, StatusReap:
-		err = s.removeRaftPeer(member, parts)
+		err = s.removeRaftPeer(parts)
+	case serf.StatusFailed:
+		s.removeOldName(parts)
 	}
 	if err != nil {
 		s.logger.Error("failed to reconcile member", "member", member, "error", err)
@@ -1443,10 +1445,8 @@ func (s *Server) addRaftPeer(m serf.Member, parts *serverParts) error {
 }
 
 // removeRaftPeer is used to remove a Raft peer when a Nomad server leaves
-// or is reaped
-func (s *Server) removeRaftPeer(m serf.Member, parts *serverParts) error {
-	addr := (&net.TCPAddr{IP: m.Addr, Port: parts.Port}).String()
-
+// or is reaped. A live server with the ID of the member stays (Norca).
+func (s *Server) removeRaftPeer(parts *serverParts) error {
 	// See if it's already in the configuration. It's harmless to re-remove it
 	// but we want to avoid doing that if possible to prevent useless Raft
 	// log entries.
@@ -1456,18 +1456,16 @@ func (s *Server) removeRaftPeer(m serf.Member, parts *serverParts) error {
 		return err
 	}
 
-	for _, server := range configFuture.Configuration().Servers {
-		if server.ID == raft.ServerID(parts.ID) || server.Address == raft.ServerAddress(addr) {
-			s.logger.Info("removing server by ID", "server_id", server.ID)
-			future := s.raft.RemoveServer(server.ID, 0, 0)
-			if err := future.Error(); err != nil {
-				s.logger.Error("failed to remove raft peer", "server_id", server.ID, "error", err)
-				return err
-			}
-			break
-		}
+	server := s.peerOfGoneMember(configFuture.Configuration().Servers, parts, s.serf.Members())
+	if server == nil {
+		return nil
 	}
-
+	s.logger.Info("removing server by ID", "server_id", server.ID)
+	future := s.raft.RemoveServer(server.ID, 0, 0)
+	if err := future.Error(); err != nil {
+		s.logger.Error("failed to remove raft peer", "server_id", server.ID, "error", err)
+		return err
+	}
 	return nil
 }
 

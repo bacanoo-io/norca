@@ -85,8 +85,11 @@ func (s *Server) raftConfiguration() (*structs.RaftConfigurationResponse, error)
 			continue
 		}
 
-		addr := (&net.TCPAddr{IP: member.Addr, Port: parts.Port}).String()
-		serverMap[raft.ServerAddress(addr)] = member
+		addr := raft.ServerAddress((&net.TCPAddr{IP: member.Addr, Port: parts.Port}).String())
+		if other, ok := serverMap[addr]; ok && !standsForServer(member, other) {
+			continue
+		}
+		serverMap[addr] = member
 	}
 
 	// Fill out the reply.

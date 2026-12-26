@@ -228,8 +228,16 @@ func (s *Server) nodeFailed(me serf.MemberEvent) {
 		}
 		s.logger.Info("removing server", "server", parts)
 
+		// Norca: a live server can have the address: this one under a new name, or another.
+		addr := parts.Addr.String()
+		live := s.liveServer(s.serf.Members(), func(p *serverParts) bool { return p.Addr.String() == addr })
+
 		s.peerLock.Lock()
-		delete(s.localPeers, raft.ServerAddress(parts.Addr.String()))
+		if live != nil {
+			s.localPeers[raft.ServerAddress(addr)] = live
+		} else {
+			delete(s.localPeers, raft.ServerAddress(addr))
+		}
 		s.peerLock.Unlock()
 	}
 }

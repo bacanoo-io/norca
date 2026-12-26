@@ -150,6 +150,7 @@ func (s *Server) GetClusterHealth() *structs.OperatorHealthReply {
 
 func (s *Server) autopilotServers() map[raft.ServerID]*autopilot.Server {
 	servers := make(map[raft.ServerID]*autopilot.Server)
+	stands := make(map[raft.ServerID]serf.Member) // for the server with the ID (Norca)
 
 	for _, member := range s.serf.Members() {
 		srv, err := s.autopilotServer(member)
@@ -161,6 +162,10 @@ func (s *Server) autopilotServers() map[raft.ServerID]*autopilot.Server {
 			continue
 		}
 
+		if other, ok := stands[srv.ID]; ok && !standsForServer(member, other) {
+			continue
+		}
+		stands[srv.ID] = member
 		servers[srv.ID] = srv
 	}
 
