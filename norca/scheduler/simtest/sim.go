@@ -154,6 +154,8 @@ type Sim struct {
 
 	// evals counts the evaluations made for each job, for their IDs.
 	evals map[string]int
+
+	cut cutOff
 }
 
 func newSim(r *Runner, s Scenario) *Sim {
@@ -167,6 +169,7 @@ func newSim(r *Runner, s Scenario) *Sim {
 		State: store, Scenario: s, Config: r.Config, t: r.t, trace: r.Trace, applier: r.NewApplier(), index: 10,
 		evals: map[string]int{}, blamed: map[check.JobKey]string{}, lost: map[string]check.Moment{},
 		newWork: map[check.JobKey]map[string][]uint64{}, Report: Report{Known: map[string]int{}},
+		cut: cutOff{has: map[string]stopTimes{}, until: map[string]time.Time{}, away: map[string]time.Time{}},
 	}
 	sim.must(store.SchedulerSetConfig(sim.Next(), &structs.SchedulerConfiguration{
 		SchedulerAlgorithm: structs.SchedulerAlgorithm(cmp.Or(s.Cluster.Algorithm, "binpack")),
@@ -228,7 +231,7 @@ func (s *Sim) Cluster() *check.Cluster {
 			s.lost[a.ID] = check.Moment{Time: time.Now(), Index: a.ModifyIndex}
 		}
 	}
-	c.Lost, c.NewWork = maps.Clone(s.lost), s.newWork
+	c.Lost, c.NewWork, c.ClientEnd = maps.Clone(s.lost), s.newWork, maps.Clone(s.cut.until)
 	return c
 }
 
@@ -238,6 +241,7 @@ func (s *Sim) run() {
 		time.Sleep(10 * time.Millisecond)
 		s.reseed("event", i, e.Kind, e.Name)
 		s.tracef("event %d: %s", i, e)
+		s.pull()
 		handler := handlers[e.Kind]
 		if h, ok := s.Config.Handlers[e.Kind]; ok {
 			handler = h
@@ -564,6 +568,7 @@ func compare(eval *structs.Evaluation, a, b *Outcome) []check.Violation {
 
 // settle lets the cluster come to rest and checks P9.
 func (s *Sim) settle() {
+	s.endCutOffs()
 	limit := s.maxRounds()
 	for round := 0; ; round++ {
 		if round == limit {
@@ -571,6 +576,7 @@ func (s *Sim) settle() {
 			return
 		}
 		before := s.index
+		s.pull()
 		s.do(clients, Event{Kind: Clients, Share: 100})
 		s.Process(1)
 		s.finishDrains()
@@ -717,6 +723,9 @@ func (w *worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.
 		first.NodeUpdate = copyLists(plan.NodeUpdate)
 		first.NodePreemptions = copyLists(plan.NodePreemptions)
 		w.first.Plan, s.Turn.First = &first, &first
+	}
+	if err := s.glimpse(plan); err != nil {
+		return nil, nil, err
 	}
 	before := s.Cluster()
 	unchanged := w.unchanged()

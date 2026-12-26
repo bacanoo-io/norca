@@ -1,0 +1,165 @@
+{
+  "Seed": 393,
+  "Cluster": {
+    "Algorithm": "spread"
+  },
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node3",
+        "DC": "dc4",
+        "Class": "large",
+        "Meta": {
+          "rack": "r4"
+        },
+        "CPU": 3932,
+        "MemoryMB": 2048,
+        "DiskMB": 10000
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node5",
+        "DC": "dc4",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "arm64"
+        },
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 1000,
+        "Cores": 1,
+        "MemoryMB": 1024,
+        "DiskMB": 10000,
+        "MinDynamicPort": 21000,
+        "MaxDynamicPort": 21003
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node6",
+        "DC": "dc3",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "amd64",
+          "zone.level": "4"
+        },
+        "Meta": {
+          "rack": "r1"
+        },
+        "CPU": 3000,
+        "Cores": 3,
+        "MemoryMB": 6144,
+        "DiskMB": 10000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 80,
+        "App": "app1",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 5,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "distinct_property"
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${node.class}",
+                "Op": "=",
+                "R": "large",
+                "Weight": -50
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${meta.rack}",
+                "Weight": 50
+              }
+            ],
+            "StopAfter": 30000000000
+          }
+        ]
+      },
+      "Hold": true,
+      "Workers": 4
+    },
+    {
+      "Kind": "alloc-finish",
+      "Share": 100
+    },
+    {
+      "Kind": "job-stop",
+      "Name": "job0"
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 80,
+        "App": "app1",
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 5,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${node.datacenter}",
+                "Op": "distinct_property"
+              }
+            ],
+            "Affinities": [
+              {
+                "L": "${node.class}",
+                "Op": "=",
+                "R": "large",
+                "Weight": -50
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${meta.rack}",
+                "Weight": 50
+              }
+            ],
+            "StopAfter": 30000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "node-glimpse",
+      "Name": "node3"
+    }
+  ]
+}

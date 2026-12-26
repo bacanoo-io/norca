@@ -122,7 +122,7 @@ func ends(status string) Handler {
 		allowed := map[string]*structs.DesiredTransition{}
 		for _, a := range c.Allocs {
 			n := c.Nodes[a.NodeID]
-			if n == nil || n.Status != structs.NodeStatusReady || !check.Live(a) || a.ClientStatus == structs.AllocClientStatusPending {
+			if !s.connected(n) || !check.Live(a) || a.ClientStatus == structs.AllocClientStatusPending {
 				continue
 			}
 			if status == structs.AllocClientStatusComplete && a.Job.Type != structs.JobTypeBatch {

@@ -33,6 +33,8 @@ var handlers = map[Kind]Handler{
 	JobForce:       jobForce,
 	Clients:        clients,
 	NodeDisconnect: nodeDisconnect,
+	NodeCutOff:     nodeCutOff,
+	NodeGlimpse:    nodeGlimpse,
 	AllocFail:      ends(structs.AllocClientStatusFailed),
 	AllocFinish:    ends(structs.AllocClientStatusComplete),
 	AllocPreempt:   allocPreempt,
@@ -108,6 +110,7 @@ func nodeStatus(status string) Handler {
 		if n == nil || n.Status == status {
 			return nil
 		}
+		s.statusChanges(n, status)
 		if err := s.State.UpdateNodeStatus(structs.NodeUpdateStatusRequestType, s.Next(), n.ID, status, time.Now().Unix(), nil); err != nil {
 			return err
 		}
@@ -121,6 +124,7 @@ func nodeLeave(s *Sim, e Event) error {
 	if n == nil {
 		return nil
 	}
+	s.cut.purged(s.Cluster().Allocs, n.ID)
 	if err := s.State.DeleteNode(structs.NodeDeregisterRequestType, s.Next(), []string{n.ID}); err != nil {
 		return err
 	}
@@ -281,7 +285,7 @@ func clients(s *Sim, e Event) error {
 	c := s.Cluster()
 	for _, a := range c.Allocs {
 		n := c.Nodes[a.NodeID]
-		if n == nil || n.Status != structs.NodeStatusReady {
+		if !s.connected(n) {
 			continue
 		}
 		h := fnv.New32a()

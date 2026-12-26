@@ -303,7 +303,7 @@ func (c *Cluster) gaveUp(job *structs.Job, tg *structs.TaskGroup) map[string]boo
 			continue
 		}
 		old := groupOf(a.Job, tg.Name)
-		if !sameVersion(a, job) && (old == nil || !reflect.DeepEqual(old.Tasks, tg.Tasks)) {
+		if !sameVersion(a, job) && (old == nil || !sameTasks(old.Tasks, tg.Tasks)) {
 			continue
 		}
 		if a.ClientStatus == "failed" && a.DesiredStatus == "run" && a.NextAllocation == "" && !old.ReschedulePolicy.Unlimited {
@@ -313,11 +313,32 @@ func (c *Cluster) gaveUp(job *structs.Job, tg *structs.TaskGroup) map[string]boo
 	return names
 }
 
+// sameTasks returns whether the tasks do the same work: another kill_timeout changes in place.
+func sameTasks(old, now []*structs.Task) bool {
+	return slices.EqualFunc(old, now, func(a, b *structs.Task) bool {
+		was := *a
+		was.KillTimeout = b.KillTimeout
+		return reflect.DeepEqual(&was, b)
+	})
+}
+
 // heldUntil returns until when no other allocation may take the place of a lost
 // one: its client may run it for the time of stop_after_client_disconnect, and
 // then has the kill timeout to end it. One that was stopped has its place until its client
 // reports the end, since a client that is cut off does not get the stop.
 func (c *Cluster) heldUntil(a *structs.Allocation) time.Time {
+	until, tg := c.heldByServers(a), groupOf(a.Job, a.TaskGroup)
+	if a.ClientStatus == "complete" || a.ClientStatus == "failed" || tg == nil || tg.MaxClientDisconnect != nil {
+		return until // with a max_client_disconnect two may run
+	}
+	if end := c.ClientEnd[a.ID]; end.After(until) {
+		return end // the client may count another time than the servers
+	}
+	return until
+}
+
+// heldByServers is heldUntil for a client that has the job as the servers have it.
+func (c *Cluster) heldByServers(a *structs.Allocation) time.Time {
 	tg, lost := groupOf(a.Job, a.TaskGroup), c.Lost[a.ID].Time
 	if tg != nil && tg.StopAfterClientDisconnect != nil && *tg.StopAfterClientDisconnect > 0 &&
 		a.DesiredStatus != "run" && (a.ClientStatus == "running" || a.ClientStatus == "pending") {

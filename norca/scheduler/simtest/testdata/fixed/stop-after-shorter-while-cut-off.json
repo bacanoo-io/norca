@@ -1,0 +1,92 @@
+{
+  "Seed": 1,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "dc1",
+        "CPU": 2000,
+        "MemoryMB": 2048,
+        "DiskMB": 10000
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64
+              }
+            ],
+            "StopAfter": 120000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "clients",
+      "Share": 100
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node2",
+        "DC": "dc1",
+        "CPU": 1000,
+        "MemoryMB": 1024,
+        "DiskMB": 10000
+      }
+    },
+    {
+      "Kind": "node-cut-off",
+      "Name": "node1"
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "Pool": "default",
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 64
+              }
+            ],
+            "StopAfter": 5000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "node-disconnect",
+      "Name": "node1"
+    },
+    {
+      "Kind": "pass",
+      "Wait": 30000000000
+    },
+    {
+      "Kind": "pass",
+      "Wait": 240000000000
+    }
+  ]
+}

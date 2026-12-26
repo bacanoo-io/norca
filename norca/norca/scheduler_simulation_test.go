@@ -72,6 +72,7 @@ func simShapes() []simShape {
 		{"batch", 400, 20 * time.Second, simtest.BatchConfig()},
 		{"batch-rules", 600, 25 * time.Second, simtest.BatchRulesConfig()},
 		{"canary", 600, 20 * time.Second, simtest.CanaryConfig()},
+		{"cut-off", 600, 20 * time.Second, simtest.CutOffConfig()},
 	}
 }
 

@@ -41,7 +41,7 @@ func TestGenerate(t *testing.T) {
 		must.Between(t, cfg.Nodes[0], nodes, cfg.Nodes[1]+cfg.Events)
 		must.LessEq(t, cfg.Jobs[1], len(jobs))
 	}
-	for _, cfg := range []Config{InterruptConfig(), BatchRulesConfig(), CanaryConfig()} {
+	for _, cfg := range []Config{InterruptConfig(), BatchRulesConfig(), CanaryConfig(), CutOffConfig()} {
 		for seed := range uint64(100) {
 			for _, e := range Generate(seed, cfg).Events {
 				kinds[e.Kind]++
@@ -59,7 +59,7 @@ func TestGenerate(t *testing.T) {
 		"distinct_hosts", "distinct_property", "separate", "colocate", "preferred", "update", "reschedule", "pool", "quota",
 		"max_client_disconnect", "stop_after_client_disconnect", "update with a disconnect rule",
 		"service", "batch", "system", "sysbatch", "groups",
-		"interrupted = fail", "not preemptible", "kill_exit_done", "canary",
+		"interrupted = fail", "not preemptible", "kill_exit_done", "kill_timeout", "canary",
 	} {
 		must.Positive(t, features[name], must.Sprintf("no job with %s", name))
 	}
@@ -106,6 +106,7 @@ func countFeatures(n map[string]int, j *JobSpec) {
 			add("devices", len(task.Devices) > 0)
 			add("sidecar", task.Sidecar)
 			add("kill_exit_done", task.ExitDone)
+			add("kill_timeout", task.Kill != 0)
 		}
 	}
 }

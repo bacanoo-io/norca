@@ -121,6 +121,11 @@ type Cluster struct {
 	// noted it: the state may have it wrong.
 	Lost map[string]Moment
 
+	// ClientEnd maps the allocations whose client is cut off to when it will have stopped them,
+	// by what it has of the changes of the servers. The caller noted it: the servers do not
+	// know it. Only those are here that the client stops by itself.
+	ClientEnd map[string]time.Time
+
 	// Window is how much of a time may be left when the scheduler takes it as over, so that
 	// evaluations come together. It is a rule of the scheduler: the caller has it from there.
 	Window time.Duration

@@ -206,8 +206,9 @@ type TaskSpec struct {
 	MemoryMB int
 	Devices  []RequestSpec `json:",omitempty"`
 
-	// ExitDone is kill_exit_done.
-	ExitDone bool `json:",omitempty"`
+	// ExitDone is kill_exit_done, and Kill kill_timeout.
+	ExitDone bool          `json:",omitempty"`
+	Kill     time.Duration `json:",omitempty"`
 }
 
 // UpdateSpec is the update block of a service job. The rest of the block has
@@ -411,6 +412,7 @@ func (g GroupSpec) build(j *structs.Job, rev int) *structs.TaskGroup {
 			Resources: &structs.Resources{CPU: t.CPU, Cores: t.Cores, MemoryMB: t.MemoryMB},
 
 			KillExitDone: t.ExitDone,
+			KillTimeout:  t.Kill,
 		}
 		task.LogConfig.MaxFiles, task.LogConfig.MaxFileSizeMB = 1, 1
 		if t.Hook != "" {
