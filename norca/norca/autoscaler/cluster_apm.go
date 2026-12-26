@@ -12,6 +12,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
 // Config keys of a target that scopes a cluster check. A policy that scales
@@ -46,6 +47,10 @@ type clusterAPM struct {
 
 	// history reads a gauge over a range (Deps.GaugeHistory).
 	history func(metric string, labels map[string]string, from, to time.Time) (avg, max float64, samples int, err error)
+
+	// onNodesNow lays a share of the nodes on those that are ready now, nil for a
+	// policy that does not scale the nodes (runner.shareOnNodesNow).
+	onNodesNow func(query *clusterQuery, value float64, from, to time.Time) float64
 }
 
 var _ plugins.Looker = (*clusterAPM)(nil)
@@ -55,6 +60,17 @@ type clusterQuery struct {
 	metric string
 	labels map[string]string
 	max    bool
+}
+
+// isShare says whether the gauge is a share of the resources of the nodes, in percent.
+func (q *clusterQuery) isShare() bool {
+	switch q.metric {
+	case metricsstore.MetricClusterCPUAllocated, metricsstore.MetricClusterCPUUsed,
+		metricsstore.MetricClusterMemoryAllocated, metricsstore.MetricClusterMemoryUsed,
+		metricsstore.MetricClusterDiskAllocated:
+		return true
+	}
+	return false
 }
 
 func (c *clusterAPM) parseQuery(q string) (*clusterQuery, error) {
@@ -128,6 +144,9 @@ func (c *clusterAPM) Query(q string, r sdk.TimeRange) (sdk.TimestampedMetrics, e
 	if query.max {
 		value = max
 	}
+	if c.onNodesNow != nil && query.isShare() {
+		value = c.onNodesNow(query, value, from, to)
+	}
 	return sdk.TimestampedMetrics{{Timestamp: r.To, Value: value}}, nil
 }
 
@@ -152,5 +171,68 @@ func (r *runner) clusterLooker(policy *sdk.ScalingPolicy) plugins.Looker {
 			scope[key] = policy.Target.Config[key]
 		}
 	}
-	return &clusterAPM{target: scope, history: r.deps.GaugeHistory}
+	apm := &clusterAPM{target: scope, history: r.deps.GaugeHistory}
+	if strings.HasPrefix(policy.ID, nodeGroupPolicyPrefix) {
+		apm.onNodesNow = r.shareOnNodesNow
+	}
+	return apm
+}
+
+// shareOnNodesNow returns what the value of a gauge over a range would be had the nodes that are
+// ready now been there all the time. The nodes that joined in the range take their part of the same
+// work, and the group got them for it: taken as it is, the value asks for them once more. Each sample
+// counts with its own nodes, as the mean of the shares times the mean of the nodes is more than the
+// work while nodes join. For nodes that went away, and where the samples can't be read, the value
+// stays as it is.
+func (r *runner) shareOnNodesNow(query *clusterQuery, value float64, from, to time.Time) float64 {
+	if r.deps.GaugePoints == nil {
+		return value
+	}
+	shares, ok := r.gaugePoints(query.metric, query.labels, from, to)
+	if !ok {
+		return value
+	}
+	counts, ok := r.gaugePoints(metricsstore.MetricClusterNodesReady, query.labels, from, to)
+	if !ok {
+		return value
+	}
+	now, err := r.readyInSeries(query.labels)
+	if err != nil || now == 0 {
+		return value
+	}
+	var before, after float64 // the sum of the samples, or the largest with op=max
+	for at, share := range shares {
+		count, ok := counts[at]
+		if !ok {
+			continue
+		}
+		laid := share * min(count/now, 1)
+		if query.max {
+			before, after = max(before, share), max(after, laid)
+		} else {
+			before, after = before+share, after+laid
+		}
+	}
+	if before <= 0 {
+		return value
+	}
+	return value * after / before
+}
+
+// readyInSeries returns how many nodes the cluster gauges with the labels are of now.
+func (r *runner) readyInSeries(labels map[string]string) (float64, error) {
+	iter, err := r.deps.State().Nodes(nil)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		node := raw.(*structs.Node)
+		if node.Status == structs.NodeStatusReady && node.SchedulingEligibility == structs.NodeSchedulingEligible &&
+			node.Datacenter == labels["dc"] && node.NodePool == labels["pool"] &&
+			(labels["class"] == "" || node.NodeClass == labels["class"]) {
+			n++
+		}
+	}
+	return float64(n), nil
 }
