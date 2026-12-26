@@ -20,7 +20,9 @@ busl,javascript,"ui/tests/pages/components/lifecycle-chart.js","ui/tests/pages/a
 busl,javascript,"ui/tests/pages/topology.js","ui/tests/pages/access-control.js",0.6708,9,108,false,mpl,1.0000,,false
 busl,javascript,"ui/app/abilities/token.js","ui/app/abilities/role.js",0.6452,8,20,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/pages/jobs/run.js","ui/tests/pages/access-control.js",0.6400,4,16,false,mpl,1.0000,,false
+bugfix,char,"b8fd5e0e6895 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.6395,221,5601,false,,,,
 busl,javascript,"ui/mirage/models/job.js","ui/mirage/models/token.js",0.6364,7,14,false,mpl,1.0000,,false
+bugfix,char,"77aa0af7e00e nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.6270,119,6217,false,,,,
 busl,javascript,"ui/tests/pages/jobs/job/deployments.js","ui/tests/pages/access-control.js",0.6238,8,63,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/pages/components/job-editor.js","ui/tests/pages/access-control.js",0.6180,9,55,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/pages/allocations/detail.js","ui/tests/pages/access-control.js",0.6179,10,131,false,mpl,1.0000,,false
@@ -29,29 +31,45 @@ busl,javascript,"ui/tests/pages/storage/plugins/detail.js","ui/tests/pages/acces
 busl,javascript,"ui/mirage/models/storage-controller.js","ui/mirage/models/token.js",0.5882,5,10,false,mpl,1.0000,,false
 busl,javascript,"ui/mirage/models/storage-node.js","ui/mirage/models/token.js",0.5882,5,10,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/pages/allocations/task/detail.js","ui/tests/pages/access-control.js",0.5854,10,72,false,mpl,1.0000,,false
+bugfix,char,"aea038a4f358 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.5836,140,14858,false,,,,
+bugfix,char,"112ee67371bc nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.5794,140,6577,false,,,,
 bugfix,char,"aea038a4f358 nomad/structs/structs.generated.go","nomad/structs/structs.generated.go",0.5726,432,236645,true,,,,
 busl,javascript,"ui/app/routes/access-control/policies/policy.js","ui/app/routes/access-control/roles/role.js",0.5714,12,40,false,mpl,0.5714,,false
 busl,javascript,"ui/tests/pages/jobs/job/services.js","ui/tests/pages/access-control.js",0.5714,6,12,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/pages/jobs/list.js","ui/tests/pages/access-control.js",0.5659,9,73,false,mpl,1.0000,,false
+busl,javascript,"ui/tests/pages/clients/monitor.js","ui/tests/pages/access-control.js",0.5652,9,26,false,mpl,1.0000,,false
+busl,javascript,"ui/tests/pages/servers/monitor.js","ui/tests/pages/access-control.js",0.5652,9,26,false,mpl,1.0000,,false
 busl,javascript,"ui/mirage/models/csi-volume.js","ui/mirage/models/token.js",0.5600,7,14,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/acceptance/token-test.js","ui/tests/acceptance/roles-test.js",0.5594,43,1601,false,mpl,0.5594,,false
 busl,javascript,"ui/tests/pages/storage/volumes/list.js","ui/tests/pages/access-control.js",0.5476,8,46,false,mpl,1.0000,,false
+bugfix,char,"abf20de3cbca nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.5472,40,3650,false,,,,
+bugfix,char,"1ae821d0c226 nomad/structs/structs.generated.go","nomad/structs/structs.generated.go",0.5459,424,223121,true,,,,
 busl,javascript,"ui/tests/acceptance/objects-test.js","ui/tests/acceptance/roles-test.js",0.5431,16,712,false,new,0.5594,,false
 bugfix,char,"76f935c9b70b nomad/structs/structs.generated.go","nomad/structs/structs.generated.go",0.5416,352,217657,true,,,,
 busl,javascript,"ui/tests/pages/components/allocations.js","ui/tests/pages/access-control.js",0.5339,8,63,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/pages/allocations/fs.js","ui/tests/pages/access-control.js",0.5333,13,56,false,mpl,1.0000,,false
+bugfix,char,"6cecfcb12bff client/structs/structs.generated.go","client/structs/structs.generated.go",0.5328,326,6376,true,,,,
+bugfix,char,"32e5db0980b2 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.5327,40,3504,false,,,,
 busl,javascript,"ui/tests/acceptance/rigger-catalog-test.js","ui/tests/acceptance/roles-test.js",0.5297,14,785,false,new,0.5594,,false
 busl,javascript,"ui/tests/acceptance/certificates-test.js","ui/tests/acceptance/roles-test.js",0.5284,11,530,false,new,0.5594,,false
+bugfix,char,"76f935c9b70b nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.5265,106,7390,false,,,,
 busl,javascript,"ui/tests/acceptance/packages-test.js","ui/tests/acceptance/roles-test.js",0.5216,13,496,false,new,0.5594,,false
+bugfix,char,"133d998e9573 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.5179,52,2789,false,,,,
 busl,javascript,"ui/tests/pages/components/topo-viz/node.js","ui/tests/pages/access-control.js",0.5176,8,44,false,mpl,1.0000,,false
 busl,javascript,"ui/mirage/serializers/job.js","ui/mirage/serializers/role.js",0.5161,14,32,false,mpl,0.7639,,false
 busl,javascript,"ui/mirage/models/csi-volume.js","ui/tests/pages/access-control.js",0.5161,8,16,false,mpl,1.0000,,false
+bugfix,char,"2914fa12fb95 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.5152,40,3024,false,,,,
 busl,javascript,"ui/tests/pages/storage/plugins/list.js","ui/tests/pages/access-control.js",0.5152,8,34,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/pages/jobs/job/definition.js","ui/tests/pages/access-control.js",0.5135,7,19,false,mpl,1.0000,,false
 bugfix,char,"112ee67371bc nomad/structs/structs.generated.go","nomad/structs/structs.generated.go",0.5121,432,204418,true,,,,
+bugfix,char,"ba20a5370914 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.5121,40,4532,false,,,,
+bugfix,char,"997c99dcd239 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.5103,44,3529,false,,,,
+bugfix,char,"1ae821d0c226 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.5075,127,10609,false,,,,
 busl,javascript,"ui/tests/acceptance/services-network-test.js","ui/tests/acceptance/roles-test.js",0.5069,11,478,false,new,0.5594,,false
 bugfix,char,"77aa0af7e00e nomad/structs/structs.generated.go","nomad/structs/structs.generated.go",0.5067,361,201544,true,,,,
+bugfix,char,"8dd43588bbb7 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.5023,40,3599,false,,,,
 busl,javascript,"ui/tests/acceptance/rigger-stacks-test.js","ui/tests/acceptance/roles-test.js",0.5016,12,468,false,new,0.5594,,false
+bugfix,char,"6cecfcb12bff client/structs/structs.generated.go","nomad/structs/structs.generated.go",0.5016,148,200508,false,,,,
 busl,char,"ui/app/components/trigger.hbs","ui/app/templates/access-control/roles.hbs",0.5000,7,14,false,mpl,0.5000,,false
 busl,javascript,"ui/mirage/models/allocation.js","ui/tests/pages/access-control.js",0.5000,2,12,false,mpl,1.0000,,false
 busl,javascript,"ui/mirage/models/csi-plugin.js","ui/tests/pages/access-control.js",0.5000,2,12,false,mpl,1.0000,,false
@@ -60,10 +78,12 @@ bugfix,char,"b8fd5e0e6895 nomad/structs/structs.generated.go","nomad/structs/str
 busl,go,"e2e/rescheduling/rescheduling.go","e2e/rescheduling/rescheduling_test.go",0.4966,17,1088,false,restored,0.2503,,false
 busl,javascript,"ui/tests/pages/clients/list.js","ui/tests/pages/access-control.js",0.4961,9,63,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/acceptance/object-lifecycle-test.js","ui/tests/acceptance/roles-test.js",0.4949,11,529,false,new,0.5594,,false
+bugfix,char,"50a5c862f5a1 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.4940,44,3817,false,,,,
 busl,javascript,"ui/tests/acceptance/backups-test.js","ui/tests/acceptance/roles-test.js",0.4931,15,817,false,new,0.5594,,false
 busl,javascript,"ui/mirage/serializers/deployment.js","ui/mirage/serializers/role.js",0.4918,15,30,false,mpl,0.7639,,false
 busl,javascript,"ui/mirage/serializers/job-scale.js","ui/mirage/serializers/role.js",0.4918,15,30,false,mpl,0.7639,,false
 busl,javascript,"ui/tests/acceptance/deployments-test.js","ui/tests/acceptance/roles-test.js",0.4914,13,485,false,new,0.5594,,false
+bugfix,char,"aa0b3daec683 client/structs/structs.generated.go","client/structs/structs.generated.go",0.4894,72,2155,true,,,,
 busl,javascript,"ui/tests/pages/storage/volumes/detail.js","ui/tests/pages/access-control.js",0.4861,10,35,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/acceptance/quotas-test.js","ui/tests/acceptance/roles-test.js",0.4857,14,426,false,new,0.5594,,false
 busl,javascript,"ui/tests/acceptance/secrets-test.js","ui/tests/acceptance/roles-test.js",0.4857,15,662,false,new,0.5594,,false
@@ -73,9 +93,9 @@ busl,char,"ui/app/templates/settings.hbs","ui/app/templates/access-control/roles
 bugfix,char,"2081803025ed command/var.go","command/var.go",0.4800,18,36,true,,,,
 busl,javascript,"ui/tests/acceptance/endpoints-test.js","ui/tests/acceptance/roles-test.js",0.4797,11,566,false,new,0.5594,,false
 busl,javascript,"ui/tests/acceptance/acl-tokens-test.js","ui/tests/acceptance/roles-test.js",0.4786,13,380,false,new,0.5594,,false
+bugfix,char,"17fcccaec70d nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.4773,40,2579,false,,,,
+bugfix,char,"3322c428f533 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.4747,40,3334,false,,,,
 busl,javascript,"ui/tests/pages/components/task-groups.js","ui/tests/pages/access-control.js",0.4746,8,28,false,mpl,1.0000,,false
-busl,javascript,"ui/tests/pages/clients/monitor.js","ui/tests/pages/access-control.js",0.4727,9,26,false,mpl,1.0000,,false
-busl,javascript,"ui/tests/pages/servers/monitor.js","ui/tests/pages/access-control.js",0.4727,9,26,false,mpl,1.0000,,false
 busl,char,"ui/app/templates/settings.hbs","ui/app/templates/access-control/policies.hbs",0.4667,7,14,false,mpl,0.4828,,false
 busl,char,"ui/app/templates/settings.hbs","ui/app/templates/access-control/tokens.hbs",0.4667,7,14,false,mpl,0.4828,,false
 busl,javascript,"ui/tests/acceptance/policies-test.js","ui/tests/acceptance/roles-test.js",0.4667,12,420,false,mpl,0.5594,,false
@@ -83,16 +103,22 @@ busl,javascript,"ui/mirage/models/job.js","ui/tests/pages/access-control.js",0.4
 busl,javascript,"ui/tests/pages/components/topo-viz.js","ui/tests/pages/access-control.js",0.4615,2,12,false,mpl,1.0000,,false
 busl,javascript,"ui/app/components/page-layout.js","ui/app/components/access-control-subnav.js",0.4615,1,6,false,mpl,0.7500,,false
 busl,javascript,"ui/app/components/providers/actors-relationships.js","ui/app/components/access-control-subnav.js",0.4615,1,6,false,mpl,0.7500,,false
+bugfix,char,"d803ce6443e3 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.4552,40,3769,false,,,,
+bugfix,char,"16f9f5914859 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.4550,40,2616,false,,,,
 busl,javascript,"ui/tests/acceptance/variables-test.js","ui/tests/acceptance/roles-test.js",0.4524,13,1198,false,mpl,0.5594,,false
 busl,javascript,"ui/tests/pages/storage/plugins/plugin/allocations.js","ui/tests/pages/access-control.js",0.4510,8,23,false,mpl,1.0000,,false
 busl,javascript,"ui/app/components/job-editor/alert.js","ui/app/components/access-control-subnav.js",0.4500,3,9,false,mpl,0.7500,,false
+bugfix,char,"50a5c862f5a1 nomad/structs/structs.generated.go","nomad/structs/structs.generated.go",0.4493,249,177713,true,,,,
 busl,javascript,"ui/tests/pages/components/alert.js","ui/tests/pages/access-control.js",0.4483,5,13,false,new,1.0000,,false
 busl,javascript,"ui/app/components/exec/open-button.js","ui/app/components/access-control-subnav.js",0.4474,5,17,false,mpl,0.7500,,false
+bugfix,char,"33984514ed41 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.4452,40,2403,false,,,,
 busl,javascript,"ui/tests/pages/components/topo-viz/datacenter.js","ui/tests/pages/access-control.js",0.4444,2,12,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/pages/jobs/detail.js","ui/tests/pages/access-control.js",0.4396,9,91,false,mpl,1.0000,,false
+busl,javascript,"ui/tests/acceptance/scaling-test.js","ui/tests/acceptance/roles-test.js",0.4367,11,514,false,new,0.5594,,false
 busl,javascript,"ui/app/routes/access-control/policies/new.js","ui/app/routes/access-control/tokens/new.js",0.4359,11,34,false,mpl,0.4359,,false
-busl,javascript,"ui/tests/acceptance/scaling-test.js","ui/tests/acceptance/roles-test.js",0.4341,11,497,false,new,0.5594,,false
+bugfix,char,"51dca5cb31c8 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.4321,44,2069,false,,,,
 busl,javascript,"ui/tests/acceptance/job-approval-gate-test.js","ui/tests/acceptance/roles-test.js",0.4315,15,353,false,new,0.5594,,false
+bugfix,char,"28d61c6825e5 nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.4313,40,2093,false,,,,
 busl,javascript,"ui/app/components/placement-failure.js","ui/app/abilities/role.js",0.4286,6,12,false,mpl,1.0000,,false
 busl,javascript,"ui/mirage/models/token.js","ui/tests/pages/access-control.js",0.4286,2,12,false,new,1.0000,,false
 busl,javascript,"ui/tests/acceptance/acl-roles-test.js","ui/tests/acceptance/roles-test.js",0.4278,11,391,false,new,0.5594,,false
@@ -105,11 +131,15 @@ busl,javascript,"ui/tests/acceptance/job-run-test.js","ui/tests/acceptance/roles
 busl,javascript,"ui/app/routes/csi/plugins/plugin/index.js","ui/app/abilities/role.js",0.4222,3,19,false,mpl,1.0000,,false
 bugfix,char,"d803ce6443e3 nomad/structs/structs.generated.go","nomad/structs/structs.generated.go",0.4210,163,166747,true,,,,
 busl,go,"client/structs/allochook.go","testutil/mock_calls.go",0.4202,13,50,false,mpl,0.4202,,false
+bugfix,char,"0a926616752b nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.4184,40,2409,false,,,,
 busl,javascript,"ui/tests/pages/jobs/job/versions.js","ui/tests/pages/access-control.js",0.4182,8,23,false,mpl,1.0000,,false
 busl,go,"nomad/state/state_store_restore_test.go","nomad/state/iterator_test.go",0.4115,11,502,false,mpl,0.4115,,false
+bugfix,char,"ba20a5370914 nomad/structs/structs.generated.go","nomad/structs/structs.generated.go",0.4114,338,163180,true,,,,
 bugfix,char,"8dd43588bbb7 nomad/structs/structs.generated.go","nomad/structs/structs.generated.go",0.4098,346,161841,true,,,,
 bugfix,char,"2914fa12fb95 nomad/structs/structs.generated.go","nomad/structs/structs.generated.go",0.4064,346,160008,true,,,,
 busl,javascript,"ui/app/routes/csi/plugins/index.js","ui/app/abilities/role.js",0.4043,3,19,false,mpl,1.0000,,false
+bugfix,char,"997c99dcd239 nomad/structs/structs.generated.go","nomad/structs/structs.generated.go",0.4037,338,159341,true,,,,
+bugfix,char,"c70006ac1aaf nomad/structs/structs.generated.go","client/structs/structs.generated.go",0.4020,40,2785,false,,,,
 busl,char,"ui/app/components/providers/actors-relationships.hbs","ui/app/templates/access-control/roles.hbs",0.4000,7,14,false,mpl,0.5000,,false
 busl,javascript,"ui/mirage/models/deployment-task-group-summary.js","ui/mirage/models/token.js",0.4000,3,6,false,mpl,1.0000,,false
 busl,javascript,"ui/mirage/models/scale-event.js","ui/mirage/models/token.js",0.4000,3,6,false,mpl,1.0000,,false
