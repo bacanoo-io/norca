@@ -449,15 +449,19 @@ func TestEncrypter_SignClaims_WaitsForKey(t *testing.T) {
 	_, err = e.activeKeySet()
 	require.Error(t, err)
 
+	added := make(chan error, 1)
 	go func() {
 		time.Sleep(200 * time.Millisecond)
-		_ = e.AddKey(&structs.RootKey{Meta: keyMeta, Key: key})
+		added <- e.AddKey(&structs.RootKey{Meta: keyMeta, Key: key})
 	}()
 
 	start := time.Now()
 	token, keyID, err := e.SignClaims(mock.Alloc().ToTaskIdentityClaims(nil, "web"))
+	took := time.Since(start)
+	// The key signs before its file is written, which needs the directory (Norca)
+	require.NoError(t, <-added)
 	require.NoError(t, err)
 	require.NotEmpty(t, token)
 	require.Equal(t, keyMeta.KeyID, keyID)
-	require.Less(t, time.Since(start), 4*time.Second)
+	require.Less(t, took, 4*time.Second)
 }
