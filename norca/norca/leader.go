@@ -1445,7 +1445,7 @@ func (s *Server) addRaftPeer(m serf.Member, parts *serverParts) error {
 }
 
 // removeRaftPeer is used to remove a Raft peer when a Nomad server leaves
-// or is reaped. A live server with the ID of the member stays (Norca).
+// or is reaped. A server with its ID that has not left stays (Norca).
 func (s *Server) removeRaftPeer(parts *serverParts) error {
 	// See if it's already in the configuration. It's harmless to re-remove it
 	// but we want to avoid doing that if possible to prevent useless Raft

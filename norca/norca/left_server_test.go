@@ -251,6 +251,127 @@ func TestLeader_ServerComesBack(t *testing.T) {
 	}
 }
 
+// TestLeader_RenamedServerFails has three servers, of which one came back under a new name, and
+// its old name has left. Then it fails. The leader keeps it in Raft, as it does one that was
+// never renamed. Only autopilot, within its limits, or an operator takes it out.
+func TestLeader_RenamedServerFails(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name       string
+		notRenamed bool
+		cleanup    bool // cleanup_dead_servers
+		minQuorum  uint
+		forceLeave bool
+		goes       bool // it is taken out of Raft
+	}{
+		{name: "not renamed, no cleanup", notRenamed: true, minQuorum: 3},
+		{name: "no cleanup", minQuorum: 3},
+		{name: "cleanup, but min_quorum", cleanup: true, minQuorum: 3},
+		{name: "cleanup", cleanup: true, goes: true},
+		{name: "server force-leave", forceLeave: true, goes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ci.Parallel(t)
+			root := t.TempDir()
+			conf := func(c *Config) {
+				c.AutopilotConfig.CleanupDeadServers = tc.cleanup
+				c.AutopilotConfig.MinQuorum = tc.minQuorum
+				c.SerfConfig.MemberlistConfig.DeadNodeReclaimTime = time.Millisecond
+			}
+			var servers []*Server
+			for i := range 3 {
+				name := fmt.Sprintf("srv%d", i)
+				servers = append(servers, startNamedServer(t, name, uuid.Generate(), filepath.Join(root, name), nil, conf))
+			}
+			TestJoin(t, servers...)
+			waitForRegion(t, "three voters", func() error { return onlyVoters(servers) })
+			for i, s := range servers { // the last one is not the leader
+				if s.IsLeader() {
+					servers[0], servers[i] = servers[i], servers[0]
+				}
+			}
+
+			last := servers[2]
+			name, id, dir := last.config.NodeName, last.config.NodeID, last.config.DataDir
+			// The other server can miss the leave of one that it did not see fail yet
+			waitStatus := func(name string, want ...serf.MemberStatus) {
+				t.Helper()
+				waitForRegion(t, "the status of "+name, func() error {
+					if got := statusOf(servers[0], name); !slices.Contains(want, got) {
+						return fmt.Errorf("%s is %s", name, got)
+					}
+					return nil
+				})
+			}
+			restart := func(name string) {
+				t.Helper()
+				servers[2] = startNamedServer(t, name, id, dir, last.config.RPCAddr, conf)
+				TestJoin(t, servers[0], servers[2])
+				waitStatus(name, serf.StatusAlive)
+			}
+			if !tc.notRenamed {
+				must.NoError(t, last.Shutdown())
+				waitStatus(name, serf.StatusFailed, serf.StatusLeft)
+				restart(name + "-new")
+				waitForRegion(t, "three voters again", func() error { return onlyVoters(servers) })
+				if tc.cleanup {
+					// The leader does it with its next look at the members, once a minute
+					for _, m := range servers[0].Members() {
+						must.NoError(t, servers[0].reconcileMember(m))
+					}
+				} else {
+					must.NoError(t, servers[0].RemoveFailedNode(name+".global"))
+				}
+				waitStatus(name, serf.StatusLeft)
+				name += "-new"
+				waitForRegion(t, "three voters again", func() error { return onlyVoters(servers) })
+			}
+
+			must.NoError(t, servers[2].Shutdown())
+			if tc.forceLeave {
+				waitStatus(name, serf.StatusFailed)
+				must.NoError(t, servers[0].RemoveFailedNode(name+".global"))
+			}
+			if tc.goes {
+				waitForRegion(t, "two voters", func() error { return onlyVoters(servers[:2]) })
+				return
+			}
+
+			// Down for a moment, in which the leader looks at the members and autopilot runs
+			waitStatus(name, serf.StatusFailed)
+			leader := leaderOf(servers[:2])
+			must.NotNil(t, leader)
+			for range 5 {
+				for _, m := range leader.Members() {
+					must.NoError(t, leader.reconcileMember(m))
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			must.Eq(t, serf.StatusFailed, statusOf(leader, name))
+			must.True(t, slices.ContainsFunc(leader.raft.GetConfiguration().Configuration().Servers,
+				func(p raft.Server) bool { return p.ID == raft.ServerID(id) }), must.Sprint("it is not in Raft any more"))
+
+			// Another one goes down before the first is back: two of three run then.
+			must.NoError(t, servers[1].Shutdown())
+			servers[2] = startNamedServer(t, name, id, dir, last.config.RPCAddr, conf)
+			TestJoin(t, servers[0], servers[2])
+			waitForRegion(t, "a write with two of three", func() error {
+				return writeTestVariable(servers[0], "nomad/jobs/after", "v1")
+			})
+		})
+	}
+}
+
+// statusOf returns the status that a server has for the member with the name.
+func statusOf(s *Server, name string) serf.MemberStatus {
+	for _, m := range s.Members() {
+		if m.Name == name+".global" {
+			return m.Status
+		}
+	}
+	return serf.StatusNone
+}
+
 // TestServer_PeerOfGoneMember has the cases that three servers do not reach.
 func TestServer_PeerOfGoneMember(t *testing.T) {
 	ci.Parallel(t)
@@ -277,7 +398,11 @@ func TestServer_PeerOfGoneMember(t *testing.T) {
 		{"its new address is not in Raft yet", []raft.Server{peer("a", 1)}, members{member("new", "a", 2, serf.StatusAlive)}, ""},
 		{"its new name is leaving", []raft.Server{peer("a", 1)}, members{member("new", "a", 1, serf.StatusLeaving)}, ""},
 		{"its new name has left too", []raft.Server{peer("a", 1)}, members{member("new", "a", 1, serf.StatusLeft)}, "a"},
-		{"its new name has failed", []raft.Server{peer("a", 1)}, members{member("new", "a", 1, serf.StatusFailed)}, "a"},
+		{"its new name has failed", []raft.Server{peer("a", 1)}, members{member("new", "a", 1, serf.StatusFailed)}, ""},
+		{"it leaves under its new name, and the old one has failed", []raft.Server{peer("a", 2)}, members{member("older", "a", 2, serf.StatusFailed)}, ""},
+		{"its new name has failed at a new address", []raft.Server{peer("a", 2)}, members{member("new", "a", 2, serf.StatusFailed)}, ""},
+		{"an older ID has its address and has failed", []raft.Server{peer("z", 1)}, members{member("z", "z", 1, serf.StatusFailed)}, ""},
+		{"another server with its address has failed", []raft.Server{peer("a", 1)}, members{member("b", "b", 1, serf.StatusFailed)}, "a"},
 		{"another server has its address", []raft.Server{peer("b", 1)}, members{member("b", "b", 1, serf.StatusAlive)}, ""},
 		{"another server gets its address", []raft.Server{peer("a", 1)}, members{member("b", "b", 1, serf.StatusAlive)}, "a"},
 		{"an older ID has its address", []raft.Server{peer("z", 1)}, nil, "z"},

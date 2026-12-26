@@ -42,9 +42,14 @@ func standsForServer(a, b serf.Member) bool {
 // liveServer returns a live server of the region, the first by name, for which match returns
 // true, or nil.
 func (s *Server) liveServer(members []serf.Member, match func(*serverParts) bool) *serverParts {
+	return s.serverAmong(members, memberIsLive, match)
+}
+
+// serverAmong is liveServer for members with another status than live.
+func (s *Server) serverAmong(members []serf.Member, status func(serf.MemberStatus) bool, match func(*serverParts) bool) *serverParts {
 	var found *serverParts
 	for _, m := range members {
-		if !memberIsLive(m.Status) {
+		if !status(m.Status) {
 			continue
 		}
 		ok, parts := isNomadServer(m)
@@ -57,7 +62,9 @@ func (s *Server) liveServer(members []serf.Member, match func(*serverParts) bool
 
 // peerOfGoneMember returns the peer that a member which has left takes out of Raft, or nil. It
 // is the one with its ID, else the one with its address. A peer with the ID of a live member
-// stays: that server came back under another name, or has the address now.
+// stays: that server came back under another name, or has the address now. So does one with the
+// ID of a member that has failed: autopilot alone takes that out, within min_quorum and if
+// cleanup_dead_servers is on, or an operator does.
 func (s *Server) peerOfGoneMember(peers []raft.Server, gone *serverParts, members []serf.Member) *raft.Server {
 	var peer *raft.Server
 	for i := range peers {
@@ -72,7 +79,8 @@ func (s *Server) peerOfGoneMember(peers []raft.Server, gone *serverParts, member
 	if peer == nil {
 		return nil
 	}
-	if s.liveServer(members, func(p *serverParts) bool { return raft.ServerID(p.ID) == peer.ID }) != nil {
+	hasNotLeft := func(status serf.MemberStatus) bool { return memberIsLive(status) || status == serf.StatusFailed }
+	if s.serverAmong(members, hasNotLeft, func(p *serverParts) bool { return raft.ServerID(p.ID) == peer.ID }) != nil {
 		return nil
 	}
 	return peer
