@@ -11,6 +11,7 @@ import (
 	hclog "github.com/hashicorp/go-hclog"
 
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
+	arstate "github.com/bacanoo-io/norca/norca/client/allocrunner/state"
 	"github.com/bacanoo-io/norca/norca/client/state"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper"
@@ -262,17 +263,32 @@ func (h *heartbeatStop) stopDue(now time.Time) {
 }
 
 // forgetEnded stops watching the allocations that have ended, or whose runner is gone: there is
-// nothing left to stop. One that is being stopped still counts, its tasks run on.
+// nothing left to stop. One that is being stopped still counts, its tasks run on. So does a
+// failed one with a task left: after a restart of the client the others can run on.
 func (h *heartbeatStop) forgetEnded() {
 	for allocID := range h.allocs {
 		runner, err := h.getRunner(allocID)
-		if err == nil && !runner.IsDestroyed() && !runner.AllocState().ClientTerminalStatus() {
+		if err == nil && !runner.IsDestroyed() && !hasEnded(runner.AllocState()) {
 			continue
 		}
 		h.lock.Lock()
 		delete(h.allocs, allocID)
 		h.lock.Unlock()
 	}
+}
+
+// hasEnded returns whether an allocation has ended with all of its tasks. One failed task makes its
+// status failed, whatever the others do.
+func hasEnded(alloc *arstate.State) bool {
+	if !alloc.ClientTerminalStatus() {
+		return false
+	}
+	for _, task := range alloc.TaskStates {
+		if task.State == structs.TaskStateRunning || task.State == structs.TaskStatePending {
+			return false
+		}
+	}
+	return true
 }
 
 // heartbeatOk records a heartbeat that the servers answered now. When they could have given the

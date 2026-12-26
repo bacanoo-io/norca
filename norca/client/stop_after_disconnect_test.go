@@ -274,3 +274,45 @@ func TestHeartbeatStop_RestartClockSetBack(t *testing.T) {
 		must.Eq(t, 30*time.Second, (<-stopped).Sub(start))
 	})
 }
+
+// One failed task makes the status of the allocation failed. The others can run on, after a restart
+// of the client for example, and are stopped in time all the same (Norca).
+func TestHeartbeatStop_FailedTask(t *testing.T) {
+	failed := &structs.TaskState{State: structs.TaskStateDead, Failed: true}
+	for _, tc := range []struct {
+		name  string
+		other string
+		stops bool
+	}{
+		{"the other task runs", structs.TaskStateRunning, true},
+		{"the other task is still to start", structs.TaskStatePending, true},
+		{"all tasks have ended", structs.TaskStateDead, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start, stopped, down := time.Now(), make(chan time.Time, 1), make(chan struct{})
+				defer close(down)
+				alloc := stopAfterAlloc(30 * time.Second)
+				runner := &destroyRecorder{
+					emptyAllocRunner: &emptyAllocRunner{alloc: alloc, allocState: &cstate.State{
+						ClientStatus: structs.AllocClientStatusFailed,
+						TaskStates:   map[string]*structs.TaskState{"failed": failed, "other": {State: tc.other}},
+					}},
+					destroyed: func() { stopped <- time.Now() },
+				}
+				h := newHeartbeatStop(func(string) (interfaces.AllocRunner, error) { return runner, nil },
+					func() (map[string]uint64, error) { return nil, nil }, state.NewMemDB(testlog.HCLogger(t)), testlog.HCLogger(t), down)
+				h.run()
+				h.allocHook(alloc)
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if !tc.stops {
+					must.Eq(t, 0, len(stopped))
+					return
+				}
+				must.Eq(t, 1, len(stopped), must.Sprint("the task that runs is never stopped"))
+				must.Eq(t, 30*time.Second, (<-stopped).Sub(start))
+			})
+		})
+	}
+}
