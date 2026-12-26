@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,7 +130,12 @@ func TestEventStream_Exact(t *testing.T) {
 	})
 
 	t.Run("without exact the closest index is used", func(t *testing.T) {
+		// The closest is the oldest of a full buffer. An event that the server publishes
+		// before the stream has read that one drops it, and the stream ends rightly.
 		rpcErr, events := nextTestStreamEvents(t, openTestEventStream(t, s1, newReq(first, false)))
+		for i := 0; i < 20 && rpcErr != nil && strings.Contains(rpcErr.Message, "event dropped from buffer"); i++ {
+			rpcErr, events = nextTestStreamEvents(t, openTestEventStream(t, s1, newReq(first, false)))
+		}
 		must.Nil(t, rpcErr)
 		must.Greater(t, first, events.Index)
 	})
