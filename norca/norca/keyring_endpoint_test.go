@@ -243,6 +243,12 @@ func TestKeyringEndpoint_Rotate(t *testing.T) {
 	testutil.WaitForLeader(t, srv.RPC)
 	codec := rpcClient(t, srv)
 
+	// The leader makes its first key beside its other work, and only while there is no active one.
+	testutil.WaitForResult(func() (bool, error) {
+		active, err := srv.fsm.State().GetActiveRootKeyMeta(nil)
+		return active != nil, err
+	}, func(err error) { t.Fatalf("no first key: %v", err) })
+
 	// Setup an existing key
 	key, err := structs.NewRootKey(structs.EncryptionAlgorithmAES256GCM)
 	require.NoError(t, err)
