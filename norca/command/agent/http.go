@@ -113,6 +113,10 @@ type HTTPServer struct {
 	// that the server reads (limits exec_max_frame_bytes, Norca); 0 is no
 	// limit.
 	execMaxFrameBytes int64
+
+	// specs parses the job files and the files of external services of the
+	// requests (limits parse_*, Norca).
+	specs *specParser
 }
 
 // NewHTTPServers starts an HTTP server for every address.http configured in
@@ -140,6 +144,12 @@ func NewHTTPServers(agent *Agent, config *Config) ([]*HTTPServer, error) {
 
 	// The largest input frame of an exec session (Norca).
 	execMaxFrameBytes, err := config.Limits.ExecMaxFrame()
+	if err != nil {
+		return srvs, err
+	}
+
+	// The parser of the files of the requests (Norca).
+	specs, err := newSpecParser(config.Limits)
 	if err != nil {
 		return srvs, err
 	}
@@ -217,6 +227,7 @@ func NewHTTPServers(agent *Agent, config *Config) ([]*HTTPServer, error) {
 			rateLimiter: limiter,
 
 			execMaxFrameBytes: execMaxFrameBytes,
+			specs:             specs,
 		}
 		srv.registerHandlers(config.EnableDebug)
 
@@ -258,6 +269,7 @@ func NewHTTPServers(agent *Agent, config *Config) ([]*HTTPServer, error) {
 			wsUpgrader: wsUpgrader,
 
 			execMaxFrameBytes: execMaxFrameBytes,
+			specs:             specs,
 		}
 
 		srv.registerHandlers(config.EnableDebug)

@@ -78,7 +78,8 @@ func TestLimits_Merge(t *testing.T) {
 
 	// Use short struct initialization style so it fails to compile if
 	// fields are added
-	expected := Limits{"10s", pointer.Of(100), "5s", pointer.Of(100), nil, nil, nil, nil, pointer.Of(1 << 20)}
+	expected := Limits{"10s", pointer.Of(100), "5s", pointer.Of(100), nil, nil, nil, nil, pointer.Of(1 << 20),
+		"512MiB", "10s", pointer.Of(4), "8MiB"}
 	require.Equal(t, expected, m2)
 
 	// The token rate limits (Norca) merge like the other pointers.
@@ -141,6 +142,53 @@ func TestLimits_ExecMaxFrameBytes(t *testing.T) {
 			got, err := l.ExecMaxFrame()
 			if tc.wantErr != "" {
 				require.EqualError(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// TestLimits_Parse: the parse_* limits (Norca) have defaults, merge and copy as
+// the others, and none of them can be turned off.
+func TestLimits_Parse(t *testing.T) {
+	ci.Parallel(t)
+
+	defaults := ParseLimits{Memory: 512 << 20, Time: 10 * time.Second, Concurrent: 4, RequestSize: 8 << 20}
+	d := DefaultLimits()
+	set := d.Merge(Limits{ParseMaxMemory: "1GiB", ParseMaxTime: "30s", ParseMaxConcurrent: pointer.Of(2), ParseMaxRequestSize: "16MiB"})
+	unset := set.Merge(Limits{})
+	c := set.Copy()
+	*c.ParseMaxConcurrent = 9
+	changed := ParseLimits{Memory: 1 << 30, Time: 30 * time.Second, Concurrent: 2, RequestSize: 16 << 20}
+
+	for name, tc := range map[string]struct {
+		limits  Limits
+		want    ParseLimits
+		wantErr string
+	}{
+		"defaults":           {limits: d, want: defaults},
+		"nothing set":        {want: defaults},
+		"set":                {limits: set, want: changed},
+		"merged with unset":  {limits: unset, want: changed},
+		"least memory":       {limits: d.Merge(Limits{ParseMaxMemory: "64MiB"}), want: ParseLimits{64 << 20, 10 * time.Second, 4, 8 << 20}},
+		"too little memory":  {limits: Limits{ParseMaxMemory: "63MiB"}, wantErr: `parse_max_memory must be a size of at least 64 MiB, not "63MiB"`},
+		"no memory":          {limits: Limits{ParseMaxMemory: "0"}, wantErr: "parse_max_memory"},
+		"too much memory":    {limits: Limits{ParseMaxMemory: "10EiB"}, wantErr: "parse_max_memory"},
+		"memory of a word":   {limits: Limits{ParseMaxMemory: "much"}, wantErr: "parse_max_memory"},
+		"no time":            {limits: Limits{ParseMaxTime: "0s"}, wantErr: `parse_max_time must be a duration above 0, not "0s"`},
+		"negative time":      {limits: Limits{ParseMaxTime: "-1s"}, wantErr: "parse_max_time"},
+		"time without unit":  {limits: Limits{ParseMaxTime: "10"}, wantErr: "parse_max_time"},
+		"none at a time":     {limits: Limits{ParseMaxConcurrent: pointer.Of(0)}, wantErr: "parse_max_concurrent must be above 0, not 0"},
+		"negative at a time": {limits: Limits{ParseMaxConcurrent: pointer.Of(-1)}, wantErr: "parse_max_concurrent"},
+		"no request size":    {limits: Limits{ParseMaxRequestSize: "0"}, wantErr: `parse_max_request_size must be a size above 0, not "0"`},
+		"negative size":      {limits: Limits{ParseMaxRequestSize: "-1MiB"}, wantErr: "parse_max_request_size"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := tc.limits.Parse()
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
 				return
 			}
 			require.NoError(t, err)

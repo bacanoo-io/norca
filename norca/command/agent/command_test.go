@@ -282,6 +282,15 @@ func TestIsValidConfig(t *testing.T) {
 			},
 		},
 		{
+			name: "ParseLimitOff",
+			conf: Config{
+				DataDir: dataDir,
+				Client:  &ClientConfig{Enabled: true},
+				Limits:  config.Limits{ParseMaxTime: "0s"},
+			},
+			err: `limits: parse_max_time must be a duration above 0, not "0s"`,
+		},
+		{
 			name: "NoMode",
 			conf: Config{
 				Client: &ClientConfig{Enabled: false},

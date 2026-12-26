@@ -5,7 +5,12 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
+	"math"
+	"time"
+
+	"github.com/dustin/go-humanize"
 
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 )
@@ -29,6 +34,14 @@ const (
 	// frames of up to 2754 bytes (2048 bytes of input, base64 in JSON); a
 	// smaller limit would end its sessions at the first full read.
 	MinExecMaxFrameBytes = 4096
+
+	// The defaults of the parse_* limits, and the least memory that
+	// parse_max_memory takes (Norca).
+	DefaultParseMaxMemory      = "512MiB"
+	DefaultParseMaxTime        = "10s"
+	DefaultParseMaxConcurrent  = 4
+	DefaultParseMaxRequestSize = "8MiB"
+	MinParseMaxMemory          = 64 << 20
 )
 
 // Limits configures timeout limits similar to Consul's limits configuration
@@ -84,6 +97,53 @@ type Limits struct {
 	// nil means DefaultExecMaxFrameBytes, 0 means no limit. A value under
 	// MinExecMaxFrameBytes is refused (ExecMaxFrame).
 	ExecMaxFrameBytes *int `hcl:"exec_max_frame_bytes"`
+
+	// An agent parses each job file and each file of external services that
+	// a request brings in a process of its own (Norca). ParseMaxMemory is
+	// the memory of such a process, ParseMaxTime its time,
+	// ParseMaxConcurrent how many there are at a time, and
+	// ParseMaxRequestSize the size of the request. There is no value for no
+	// limit: a small file can ask for any amount (Parse).
+	ParseMaxMemory      string `hcl:"parse_max_memory"`
+	ParseMaxTime        string `hcl:"parse_max_time"`
+	ParseMaxConcurrent  *int   `hcl:"parse_max_concurrent"`
+	ParseMaxRequestSize string `hcl:"parse_max_request_size"`
+}
+
+// ParseLimits are the parse_* limits, with their defaults.
+type ParseLimits struct {
+	Memory      int64 // in bytes
+	Time        time.Duration
+	Concurrent  int
+	RequestSize int64 // in bytes
+}
+
+// Parse returns the parse_* limits, or an error for one that is not positive or
+// is too small.
+func (l *Limits) Parse() (ParseLimits, error) {
+	var out ParseLimits
+
+	memory, err := humanize.ParseBytes(cmp.Or(l.ParseMaxMemory, DefaultParseMaxMemory))
+	if err != nil || memory < MinParseMaxMemory || memory > math.MaxInt64 {
+		return out, fmt.Errorf("parse_max_memory must be a size of at least %s, not %q", humanize.IBytes(MinParseMaxMemory), l.ParseMaxMemory)
+	}
+	duration, err := time.ParseDuration(cmp.Or(l.ParseMaxTime, DefaultParseMaxTime))
+	if err != nil || duration <= 0 {
+		return out, fmt.Errorf("parse_max_time must be a duration above 0, not %q", l.ParseMaxTime)
+	}
+	concurrent := DefaultParseMaxConcurrent
+	if l.ParseMaxConcurrent != nil {
+		concurrent = *l.ParseMaxConcurrent
+	}
+	if concurrent <= 0 {
+		return out, fmt.Errorf("parse_max_concurrent must be above 0, not %d", concurrent)
+	}
+	size, err := humanize.ParseBytes(cmp.Or(l.ParseMaxRequestSize, DefaultParseMaxRequestSize))
+	if err != nil || size == 0 || size > math.MaxInt64 {
+		return out, fmt.Errorf("parse_max_request_size must be a size above 0, not %q", l.ParseMaxRequestSize)
+	}
+
+	return ParseLimits{Memory: int64(memory), Time: duration, Concurrent: concurrent, RequestSize: int64(size)}, nil
 }
 
 // ExecMaxFrame returns the limit that exec_max_frame_bytes sets, in bytes;
@@ -112,6 +172,10 @@ func DefaultLimits() Limits {
 		RPCHandshakeTimeout:   "5s",
 		RPCMaxConnsPerClient:  pointer.Of(100),
 		ExecMaxFrameBytes:     pointer.Of(DefaultExecMaxFrameBytes),
+		ParseMaxMemory:        DefaultParseMaxMemory,
+		ParseMaxTime:          DefaultParseMaxTime,
+		ParseMaxConcurrent:    pointer.Of(DefaultParseMaxConcurrent),
+		ParseMaxRequestSize:   DefaultParseMaxRequestSize,
 	}
 }
 
@@ -147,6 +211,12 @@ func (l *Limits) Merge(o Limits) Limits {
 	if o.ExecMaxFrameBytes != nil {
 		m.ExecMaxFrameBytes = pointer.Of(*o.ExecMaxFrameBytes)
 	}
+	m.ParseMaxMemory = cmp.Or(o.ParseMaxMemory, m.ParseMaxMemory)
+	m.ParseMaxTime = cmp.Or(o.ParseMaxTime, m.ParseMaxTime)
+	if o.ParseMaxConcurrent != nil {
+		m.ParseMaxConcurrent = pointer.Of(*o.ParseMaxConcurrent)
+	}
+	m.ParseMaxRequestSize = cmp.Or(o.ParseMaxRequestSize, m.ParseMaxRequestSize)
 
 	return m
 }
@@ -165,5 +235,6 @@ func (l *Limits) Copy() Limits {
 	c.TokenWriteRequestsPerSecond = pointer.Copy(l.TokenWriteRequestsPerSecond)
 	c.TokenWriteBurst = pointer.Copy(l.TokenWriteBurst)
 	c.ExecMaxFrameBytes = pointer.Copy(l.ExecMaxFrameBytes)
+	c.ParseMaxConcurrent = pointer.Copy(l.ParseMaxConcurrent)
 	return c
 }

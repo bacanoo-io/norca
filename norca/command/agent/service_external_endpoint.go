@@ -78,7 +78,7 @@ func (s *HTTPServer) externalServiceFile(resp http.ResponseWriter, req *http.Req
 
 	if op == "format" {
 		var in api.ExternalServiceFormatRequest
-		if err := decodeSpecBody(resp, req, &in); err != nil {
+		if err := s.specs.decodeBody(resp, req, &in); err != nil {
 			return nil, err
 		}
 		items := make([]*externalspec.Item, 0, len(in.Items))
@@ -92,10 +92,10 @@ func (s *HTTPServer) externalServiceFile(resp http.ResponseWriter, req *http.Req
 	}
 
 	var in api.ExternalServiceParseRequest
-	if err := decodeSpecBody(resp, req, &in); err != nil {
+	if err := s.specs.decodeBody(resp, req, &in); err != nil {
 		return nil, err
 	}
-	return nil, parseSpec(resp, req, &specRequest{External: &in})
+	return nil, s.specs.parse(resp, req, &specRequest{External: &in})
 }
 
 // parseExternalServices parses a file of external services, in the process of

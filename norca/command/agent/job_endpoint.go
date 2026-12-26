@@ -756,13 +756,13 @@ func (s *HTTPServer) JobsParseRequest(resp http.ResponseWriter, req *http.Reques
 	}
 
 	args := &api.JobsParseRequest{}
-	if err := decodeSpecBody(resp, req, args); err != nil {
+	if err := s.specs.decodeBody(resp, req, args); err != nil {
 		return nil, err
 	}
 	if args.JobHCL == "" {
 		return nil, CodedError(400, "Job spec is empty")
 	}
-	return nil, parseSpec(resp, req, &specRequest{Job: args})
+	return nil, s.specs.parse(resp, req, &specRequest{Job: args})
 }
 
 // parseJobFile parses a job file, in the process of the files.

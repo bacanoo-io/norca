@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -15,7 +17,9 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/shoenig/test/must"
 )
 
@@ -140,21 +144,68 @@ func TestHTTP_ParseLargeJob(t *testing.T) {
 	}
 }
 
-// A request waits for its turn, and gives up when its client does.
-func TestHTTP_ParseTurn(t *testing.T) {
-	for range cap(specSlots) {
-		specSlots <- struct{}{}
-	}
-	defer func() {
-		for range cap(specSlots) {
-			<-specSlots
+// The limits come from the configuration of the agent, and the error names the
+// setting of the one that a file is past.
+func TestHTTP_ParseLimits(t *testing.T) {
+	ci.Parallel(t)
+
+	httpTest(t, func(c *Config) {
+		c.Limits.ParseMaxMemory = "64MiB"
+		c.Limits.ParseMaxTime = "2s"
+		c.Limits.ParseMaxConcurrent = pointer.Of(1)
+		c.Limits.ParseMaxRequestSize = "4KiB"
+	}, func(s *TestAgent) {
+		must.Eq(t, 1, cap(s.Server.specs.slots))
+
+		for file, want := range map[string]string{
+			laughs(8):                 "400 (the file needs more than 64 MiB of memory (limits.parse_max_memory of the agent configuration))",
+			strings.Repeat("#", 4096): "413 (the request is larger than 4.0 KiB (limits.parse_max_request_size of the agent configuration))",
+			`job "j" { region = "${bcrypt("x", 20)}" }`: "400 (the file takes longer than 2s to parse (limits.parse_max_time of the agent configuration))",
+		} {
+			_, err := s.Client().Jobs().ParseHCL(file, false)
+			must.ErrorContains(t, err, want)
 		}
-	}()
+
+		_, err := s.Client().Jobs().ParseHCL(`job "j" {}`, false)
+		must.NoError(t, err)
+	})
+}
+
+// A request waits for its turn, and gives up when its client does.
+func TestSpecParser_Turn(t *testing.T) {
+	ci.Parallel(t)
+
+	p, err := newSpecParser(config.Limits{ParseMaxConcurrent: pointer.Of(1)})
+	must.NoError(t, err)
+	p.slots <- struct{}{}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/v1/jobs/parse", nil)
 	must.NoError(t, err)
-	err = parseSpec(httptest.NewRecorder(), req, &specRequest{Job: &api.JobsParseRequest{JobHCL: `job "j" {}`}})
-	must.ErrorContains(t, err, "too many files")
+	in := &specRequest{Job: &api.JobsParseRequest{JobHCL: `job "j" {}`}}
+	must.ErrorContains(t, p.parse(httptest.NewRecorder(), req, in), "too many files")
+
+	<-p.slots
+	must.NoError(t, p.parse(httptest.NewRecorder(), req.WithContext(t.Context()), in))
+	must.Eq(t, 0, len(p.slots))
+}
+
+// The limits are in the limits block of a configuration file.
+func TestConfig_ParseLimits(t *testing.T) {
+	ci.Parallel(t)
+
+	path := filepath.Join(t.TempDir(), "agent.hcl")
+	must.NoError(t, os.WriteFile(path, []byte(`limits {
+  parse_max_memory       = "1GiB"
+  parse_max_time         = "30s"
+  parse_max_concurrent   = 8
+  parse_max_request_size = "16MiB"
+}`), 0o600))
+	file, err := ParseConfigFile(path)
+	must.NoError(t, err)
+
+	got, err := DefaultConfig().Merge(file).Limits.Parse()
+	must.NoError(t, err)
+	must.Eq(t, config.ParseLimits{Memory: 1 << 30, Time: 30 * time.Second, Concurrent: 8, RequestSize: 16 << 20}, got)
 }

@@ -327,6 +327,11 @@ func (c *Command) IsValidConfig(config, cmdConfig *Config) bool {
 		return false
 	}
 
+	if _, err := config.Limits.Parse(); err != nil {
+		c.Ui.Error("limits: " + err.Error())
+		return false
+	}
+
 	// Check that the region does not contain invalid characters: a region
 	// names the server TLS names, URL paths and the files of the region
 	// values of Rigger (regions/<region>.vars.hcl), so no '/'
