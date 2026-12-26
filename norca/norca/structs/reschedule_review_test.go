@@ -400,6 +400,30 @@ func TestAllocation_Review_ClientStopTable(t *testing.T) {
 		must.True(t, a.ShouldClientStop())
 		must.Eq(t, lost.Add(c.want), a.WaitClientStop(), must.Sprintf("kill timeouts %v", c.kill))
 	}
+
+	// The client waits the shutdown_delay of the group and those of the tasks too, and stops
+	// the leader first and the sidecars last.
+	const s = time.Second
+	sidecar := &TaskLifecycleConfig{Hook: TaskLifecycleHookPrestart, Sidecar: true}
+	for name, c := range map[string]struct {
+		group time.Duration
+		tasks []*Task
+		want  time.Duration
+	}{
+		"group":         {20 * s, []*Task{{KillTimeout: 15 * s}}, 35 * s},
+		"short":         {2 * s, []*Task{{KillTimeout: 1 * s}}, 5 * s},
+		"same step":     {0, []*Task{{KillTimeout: 15 * s}, {ShutdownDelay: 12 * s, KillTimeout: 5 * s}}, 17 * s},
+		"with a leader": {0, []*Task{{KillTimeout: 15 * s, Leader: true}, {KillTimeout: 10 * s}}, 25 * s},
+		"with a sidecar": {3 * s, []*Task{{ShutdownDelay: 4 * s, KillTimeout: 15 * s},
+			{ShutdownDelay: 5 * s, KillTimeout: 10 * s, Lifecycle: sidecar}}, 37 * s},
+	} {
+		a := reviewAlloc(nil, lost)
+		tg := a.Job.TaskGroups[0]
+		tg.StopAfterClientDisconnect, tg.ShutdownDelay, tg.Tasks = pointer.Of(90*s), &c.group, c.tasks
+		a.AllocStates = []*AllocState{{Field: AllocStateFieldClientStatus, Value: AllocClientStatusLost, Time: lost}}
+		must.Eq(t, lost.Add(90*s+c.want), a.WaitClientStop(), must.Sprint(name))
+	}
+
 	a := reviewAlloc(nil, lost)
 	must.False(t, a.ShouldClientStop(), must.Sprint("not set"))
 	a.Job.TaskGroups[0].StopAfterClientDisconnect = pointer.Of(time.Duration(0))

@@ -11900,7 +11900,8 @@ func (a *Allocation) ShouldClientStop() bool {
 }
 
 // WaitClientStop uses the reschedule delay mechanism to block rescheduling until
-// StopAfterClientDisconnect's block interval passes
+// StopAfterClientDisconnect's block interval passes, and the client had the time to
+// stop the tasks
 func (a *Allocation) WaitClientStop() time.Time {
 	tg := a.Job.LookupTaskGroup(a.TaskGroup)
 
@@ -11922,15 +11923,31 @@ func (a *Allocation) WaitClientStop() time.Time {
 		t = time.Now().UTC()
 	}
 
-	// Find the max kill timeout
-	kill := DefaultKillTimeout
-	for _, t := range tg.Tasks {
-		if t.KillTimeout > kill {
-			kill = t.KillTimeout
-		}
-	}
+	return t.Add(*tg.StopAfterClientDisconnect + max(DefaultKillTimeout, tg.stopTime()))
+}
 
-	return t.Add(*tg.StopAfterClientDisconnect + kill)
+// stopTime is how long a client may take to stop an allocation of the group, in
+// the order in which it does so (Norca): the shutdown_delay of the group, the
+// leader task, the sidecars last and the other tasks before them. The tasks of
+// one step stop at the same time, each after its shutdown_delay and its
+// kill_timeout.
+func (tg *TaskGroup) stopTime() time.Duration {
+	var leader, others, sidecars time.Duration
+	for _, t := range tg.Tasks {
+		step := &others
+		switch {
+		case t.Leader:
+			step = &leader
+		case t.Lifecycle != nil && t.Lifecycle.Sidecar:
+			step = &sidecars
+		}
+		*step = max(*step, t.ShutdownDelay+t.KillTimeout)
+	}
+	total := leader + others + sidecars
+	if tg.ShutdownDelay != nil {
+		total += *tg.ShutdownDelay
+	}
+	return total
 }
 
 // WasLost returns whether the allocation holds the time at which it was lost

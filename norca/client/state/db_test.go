@@ -580,7 +580,9 @@ func TestStateDB_DeleteAllAllocations(t *testing.T) {
 		// Everything that must survive.
 		meta := map[string]*string{"k": new(string)}
 		must.NoError(t, db.PutNodeMeta(meta))
-		must.NoError(t, db.PutNodeRegistration(&cstructs.NodeRegistration{HasRegistered: true}))
+		registration := &cstructs.NodeRegistration{HasRegistered: true,
+			HeartbeatSent: time.Unix(1700000000, 5).UTC(), HeartbeatTTL: 14 * time.Second}
+		must.NoError(t, db.PutNodeRegistration(registration))
 		must.NoError(t, db.PutDevicePluginState(&dmstate.PluginState{}))
 		must.NoError(t, db.PutDriverPluginState(&driverstate.PluginState{}))
 		must.NoError(t, db.PutDynamicPluginRegistryState(&dynamicplugins.RegistryState{}))
@@ -623,7 +625,7 @@ func TestStateDB_DeleteAllAllocations(t *testing.T) {
 		must.Eq(t, meta, gotMeta)
 		reg, err := db.GetNodeRegistration()
 		must.NoError(t, err)
-		must.Eq(t, &cstructs.NodeRegistration{HasRegistered: true}, reg)
+		must.Eq(t, registration, reg)
 		dev, err := db.GetDevicePluginState()
 		must.NoError(t, err)
 		must.NotNil(t, dev)

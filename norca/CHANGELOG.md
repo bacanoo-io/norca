@@ -190,6 +190,10 @@ BUG FIXES:
 
 * api: a registration with `DryRunCapacity` and `PreserveCounts`, or with `ResetCounts`, tells which groups find no room for the counts that it stores. It told it for other counts.
 
+* client: The time of `stop_after_client_disconnect` counts from the heartbeat that was due and did not get through, no longer from the last one that did. A client sends its heartbeats 10 to 20 seconds apart, and 200 to 400 seconds with 10,000 clients in the region. When the time was shorter than that, a client with nothing wrong stopped the allocation between two heartbeats, and it was placed again, over and over. A client that restarts while it is disconnected goes on with the count; it began again before.
+
+* scheduler: The replacement of an allocation that was lost with `stop_after_client_disconnect` also waits for the `shutdown_delay` of the group and of its tasks, and for the sidecars, which stop after the other tasks. Before, it waited for the longest `kill_timeout` only.
+
 * client: a client that starts again stops an allocation whose `stop_after_client_disconnect` is over. It logged `error stopping alloc` and forgot the allocation, while its task ran on.
 
 * client: a new `stop_after_client_disconnect` also counts from the moment at which the client reconnects. When the job changed while the client was away, the old time held until the next update of the allocation.

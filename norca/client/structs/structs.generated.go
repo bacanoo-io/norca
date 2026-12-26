@@ -13907,9 +13907,9 @@ func (x *NodeRegistration) CodecEncodeSelf(e *codec1978.Encoder) {
 			_, _ = yysep2, yy2arr2
 			const yyr2 bool = false // struct tag has 'toArray'
 			if yyr2 || yy2arr2 {
-				r.WriteArrayStart(1)
+				r.WriteArrayStart(3)
 			} else {
-				r.WriteMapStart(1)
+				r.WriteMapStart(3)
 			}
 			if yyr2 || yy2arr2 {
 				r.WriteArrayElem()
@@ -13928,6 +13928,64 @@ func (x *NodeRegistration) CodecEncodeSelf(e *codec1978.Encoder) {
 				if false {
 				} else {
 					r.EncodeBool(bool(x.HasRegistered))
+				}
+			}
+			if yyr2 || yy2arr2 {
+				r.WriteArrayElem()
+				if false {
+				} else if !z.EncBasicHandle().TimeNotBuiltin {
+					r.EncodeTime(x.HeartbeatSent)
+				} else if yyxt7 := z.Extension(z.I2Rtid(x.HeartbeatSent)); yyxt7 != nil {
+					z.EncExtension(x.HeartbeatSent, yyxt7)
+				} else if z.EncBinary() {
+					z.EncBinaryMarshal(x.HeartbeatSent)
+				} else if !z.EncBinary() && z.IsJSONHandle() {
+					z.EncJSONMarshal(x.HeartbeatSent)
+				} else {
+					z.EncFallback(x.HeartbeatSent)
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"HeartbeatSent\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8102, `HeartbeatSent`)
+				}
+				r.WriteMapElemValue()
+				if false {
+				} else if !z.EncBasicHandle().TimeNotBuiltin {
+					r.EncodeTime(x.HeartbeatSent)
+				} else if yyxt8 := z.Extension(z.I2Rtid(x.HeartbeatSent)); yyxt8 != nil {
+					z.EncExtension(x.HeartbeatSent, yyxt8)
+				} else if z.EncBinary() {
+					z.EncBinaryMarshal(x.HeartbeatSent)
+				} else if !z.EncBinary() && z.IsJSONHandle() {
+					z.EncJSONMarshal(x.HeartbeatSent)
+				} else {
+					z.EncFallback(x.HeartbeatSent)
+				}
+			}
+			if yyr2 || yy2arr2 {
+				r.WriteArrayElem()
+				if false {
+				} else if yyxt10 := z.Extension(z.I2Rtid(x.HeartbeatTTL)); yyxt10 != nil {
+					z.EncExtension(x.HeartbeatTTL, yyxt10)
+				} else {
+					r.EncodeInt(int64(x.HeartbeatTTL))
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"HeartbeatTTL\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8102, `HeartbeatTTL`)
+				}
+				r.WriteMapElemValue()
+				if false {
+				} else if yyxt11 := z.Extension(z.I2Rtid(x.HeartbeatTTL)); yyxt11 != nil {
+					z.EncExtension(x.HeartbeatTTL, yyxt11)
+				} else {
+					r.EncodeInt(int64(x.HeartbeatTTL))
 				}
 			}
 			if yyr2 || yy2arr2 {
@@ -13993,6 +14051,34 @@ func (x *NodeRegistration) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 			} else {
 				x.HasRegistered = (bool)(r.DecodeBool())
 			}
+		case "HeartbeatSent":
+			if r.TryDecodeAsNil() {
+				x.HeartbeatSent = time.Time{}
+			} else {
+				if false {
+				} else if !z.DecBasicHandle().TimeNotBuiltin {
+					x.HeartbeatSent = r.DecodeTime()
+				} else if yyxt6 := z.Extension(z.I2Rtid(x.HeartbeatSent)); yyxt6 != nil {
+					z.DecExtension(x.HeartbeatSent, yyxt6)
+				} else if z.DecBinary() {
+					z.DecBinaryUnmarshal(&x.HeartbeatSent)
+				} else if !z.DecBinary() && z.IsJSONHandle() {
+					z.DecJSONUnmarshal(&x.HeartbeatSent)
+				} else {
+					z.DecFallback(&x.HeartbeatSent, false)
+				}
+			}
+		case "HeartbeatTTL":
+			if r.TryDecodeAsNil() {
+				x.HeartbeatTTL = 0
+			} else {
+				if false {
+				} else if yyxt8 := z.Extension(z.I2Rtid(x.HeartbeatTTL)); yyxt8 != nil {
+					z.DecExtension(x.HeartbeatTTL, yyxt8)
+				} else {
+					x.HeartbeatTTL = (time.Duration)(r.DecodeInt64())
+				}
+			}
 		default:
 			z.DecStructFieldNotFound(-1, yys3)
 		} // end switch yys3
@@ -14004,16 +14090,16 @@ func (x *NodeRegistration) codecDecodeSelfFromArray(l int, d *codec1978.Decoder)
 	var h codecSelfer102
 	z, r := codec1978.GenHelperDecoder(d)
 	_, _, _ = h, z, r
-	var yyj5 int
-	var yyb5 bool
-	var yyhl5 bool = l >= 0
-	yyj5++
-	if yyhl5 {
-		yyb5 = yyj5 > l
+	var yyj9 int
+	var yyb9 bool
+	var yyhl9 bool = l >= 0
+	yyj9++
+	if yyhl9 {
+		yyb9 = yyj9 > l
 	} else {
-		yyb5 = r.CheckBreak()
+		yyb9 = r.CheckBreak()
 	}
-	if yyb5 {
+	if yyb9 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -14023,18 +14109,66 @@ func (x *NodeRegistration) codecDecodeSelfFromArray(l int, d *codec1978.Decoder)
 	} else {
 		x.HasRegistered = (bool)(r.DecodeBool())
 	}
-	for {
-		yyj5++
-		if yyhl5 {
-			yyb5 = yyj5 > l
+	yyj9++
+	if yyhl9 {
+		yyb9 = yyj9 > l
+	} else {
+		yyb9 = r.CheckBreak()
+	}
+	if yyb9 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		x.HeartbeatSent = time.Time{}
+	} else {
+		if false {
+		} else if !z.DecBasicHandle().TimeNotBuiltin {
+			x.HeartbeatSent = r.DecodeTime()
+		} else if yyxt12 := z.Extension(z.I2Rtid(x.HeartbeatSent)); yyxt12 != nil {
+			z.DecExtension(x.HeartbeatSent, yyxt12)
+		} else if z.DecBinary() {
+			z.DecBinaryUnmarshal(&x.HeartbeatSent)
+		} else if !z.DecBinary() && z.IsJSONHandle() {
+			z.DecJSONUnmarshal(&x.HeartbeatSent)
 		} else {
-			yyb5 = r.CheckBreak()
+			z.DecFallback(&x.HeartbeatSent, false)
 		}
-		if yyb5 {
+	}
+	yyj9++
+	if yyhl9 {
+		yyb9 = yyj9 > l
+	} else {
+		yyb9 = r.CheckBreak()
+	}
+	if yyb9 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		x.HeartbeatTTL = 0
+	} else {
+		if false {
+		} else if yyxt14 := z.Extension(z.I2Rtid(x.HeartbeatTTL)); yyxt14 != nil {
+			z.DecExtension(x.HeartbeatTTL, yyxt14)
+		} else {
+			x.HeartbeatTTL = (time.Duration)(r.DecodeInt64())
+		}
+	}
+	for {
+		yyj9++
+		if yyhl9 {
+			yyb9 = yyj9 > l
+		} else {
+			yyb9 = r.CheckBreak()
+		}
+		if yyb9 {
 			break
 		}
 		r.ReadArrayElem()
-		z.DecStructFieldNotFound(yyj5-1, "")
+		z.DecStructFieldNotFound(yyj9-1, "")
 	}
 	r.ReadArrayEnd()
 }

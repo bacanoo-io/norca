@@ -429,6 +429,14 @@ var DriverStatsNotImplemented = errors.New("stats not implemented for driver")
 // NodeRegistration stores data about the client's registration with the server
 type NodeRegistration struct {
 	HasRegistered bool
+
+	// HeartbeatSent is when the client sent the last heartbeat that a server
+	// answered, and HeartbeatTTL the time that it got until the next. They are
+	// kept up to date while the client has allocations with a
+	// stop_after_client_disconnect, for which it counts on after a restart
+	// (Norca).
+	HeartbeatSent time.Time
+	HeartbeatTTL  time.Duration
 }
 
 // ResyncPending is the persisted intent to resync the client after the

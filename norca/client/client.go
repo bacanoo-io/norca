@@ -626,7 +626,7 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 
 	// create heartbeatStop. We go after the first attempt to connect to the server, so
 	// that our grace period for connection goes for the full time
-	c.heartbeatStop = newHeartbeatStop(c.getAllocRunner, batchFirstFingerprintsTimeout, logger, c.shutdownCh)
+	c.heartbeatStop = newHeartbeatStop(c.getAllocRunner, c.stateDB, logger, c.shutdownCh)
 
 	// Watch for disconnection, and heartbeatStopAllocs configured to have a maximum
 	// lifetime when out of touch with the server
@@ -2386,6 +2386,7 @@ func (c *Client) registerNodeLocked(authToken string) error {
 		},
 	}
 
+	start := time.Now()
 	var resp structs.NodeUpdateResponse
 	if err := c.UnauthenticatedRPC("Node.Register", &req, &resp); err != nil {
 		return err
@@ -2422,7 +2423,7 @@ func (c *Client) registerNodeLocked(authToken string) error {
 
 	c.heartbeatLock.Lock()
 	defer c.heartbeatLock.Unlock()
-	c.heartbeatStop.setLastOk(time.Now())
+	c.heartbeatStop.heartbeatOk(start, resp.HeartbeatTTL)
 	c.heartbeatTTL = resp.HeartbeatTTL
 
 	return nil
@@ -2472,7 +2473,7 @@ func (c *Client) updateNodeStatus() error {
 	last := c.lastHeartbeat()
 	oldTTL := c.heartbeatTTL
 	haveHeartbeated := c.haveHeartbeated
-	c.heartbeatStop.setLastOk(time.Now())
+	c.heartbeatStop.heartbeatOk(start, resp.HeartbeatTTL)
 	c.heartbeatTTL = resp.HeartbeatTTL
 	c.haveHeartbeated = true
 	c.heartbeatLock.Unlock()
