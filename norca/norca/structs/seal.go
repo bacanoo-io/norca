@@ -39,6 +39,10 @@ var (
 	// keyring of backups) while the server is sealed.
 	ErrSealed = errors.New(errSealed)
 
+	// ErrSealConfigChanged is returned when a seal configuration was not
+	// written, because the one it was made from is not the current one.
+	ErrSealConfigChanged = errors.New("the keyring seals of the region have changed")
+
 	// ErrSecretStoreSealed is returned while the core of the built-in secret
 	// store is sealed or not initialized. It wraps ErrSealed.
 	ErrSecretStoreSealed = fmt.Errorf("secret store: %w", ErrSealed)
@@ -149,6 +153,15 @@ func (c *SealConfig) Copy() *SealConfig {
 	return &nc
 }
 
+// ActiveRewrap returns the rewrap the servers take part in, or nil: a rewrap
+// that is only proposed (SealRewrap.Proposed) is none.
+func (c *SealConfig) ActiveRewrap() *SealRewrap {
+	if c == nil || c.Rewrap.Proposed() {
+		return nil
+	}
+	return c.Rewrap
+}
+
 // Stub returns a copy without key checks, for API responses.
 func (c *SealConfig) Stub() *SealConfig {
 	if c == nil {
@@ -163,6 +176,7 @@ func (c *SealConfig) Stub() *SealConfig {
 			nc.Rewrap.To[i] = s.Stub()
 		}
 		nc.Rewrap.Keys = nil
+		nc.Rewrap.Answered = false
 	}
 	return nc
 }
@@ -214,6 +228,12 @@ func copySealInfos(in []*SealInfo) []*SealInfo {
 // reports when it is done. When every server of the region is done, the
 // leader makes To the region's seals and the servers drop the other wraps.
 // Until then both the old and the new seals unwrap the keys.
+//
+// A rewrap to shares is first a proposal: only the server that made the
+// shares can give them out, and it does so only when it knows that this
+// record is stored. If it goes before that, nobody has the shares. So nothing
+// is wrapped with the new seal until that server has recorded that its answer
+// has the shares (Answered), and until then the next rewrap replaces this one.
 type SealRewrap struct {
 	// ID identifies the rewrap.
 	ID string
@@ -244,6 +264,17 @@ type SealRewrap struct {
 	// region, which has no root key yet: its servers are unsealed with the
 	// new shares. Never in API responses (see SealConfig.Stub).
 	Keys []*SealKeyWraps
+
+	// Answered is set once the server that started a rewrap to shares
+	// answers with the shares. Never in API responses.
+	Answered bool `json:",omitempty"`
+}
+
+// Proposed reports whether this is a rewrap to shares that, as far as the
+// region knows, were not given out.
+func (r *SealRewrap) Proposed() bool {
+	return r != nil && !r.Answered &&
+		slices.ContainsFunc(r.To, func(s *SealInfo) bool { return s.Type == SealTypeShares })
 }
 
 // Copy returns a deep copy.
@@ -290,6 +321,12 @@ func (k *SealKeyWraps) Copy() *SealKeyWraps {
 // is applied through Raft by the leader only (SealConfigUpsertRequestType).
 type SealConfigUpsertRequest struct {
 	Config *SealConfig
+
+	// Check makes the entry fail with ErrSealConfigChanged, and change
+	// nothing, when the ModifyIndex of the current configuration (0: none) is
+	// not CheckIndex.
+	Check      bool
+	CheckIndex uint64
 	WriteRequest
 }
 
@@ -303,6 +340,10 @@ type SealRewrapDoneRequest struct {
 	// Sealed (Norca seal hardening) reports instead that the server is
 	// sealed and can't take part in the rewrap (SealRewrap.Sealed).
 	Sealed bool
+
+	// Answered reports instead that the server has started the rewrap and
+	// answers with its shares (SealRewrap.Answered).
+	Answered bool
 	WriteRequest
 }
 

@@ -175,11 +175,12 @@ func decodeShare(s string) ([]byte, error) {
 }
 
 // SealRewrapDone records on the leader that a server has wrapped its keys
-// with the seals of a rewrap. Only servers may call it, each for itself: a
-// server reports in process (sealManager.reportRewrap) and forwards that to
-// the leader, so the only report that arrives over a connection is the one a
-// follower forwarded to the leader. No ACL token stands for a server, and a
-// management token is not one either.
+// with the seals of a rewrap, or that it has given out the shares of a rewrap
+// that it started. Only servers may call it, each for itself: a server reports
+// in process (sealManager.reportRewrap) and forwards that to the leader, so
+// the only report that arrives over a connection is the one a follower
+// forwarded to the leader. No ACL token stands for a server, and a management
+// token is not one either.
 func (op *Operator) SealRewrapDone(args *structs.SealRewrapDoneRequest, reply *structs.GenericResponse) error {
 	authErr := op.srv.Authenticate(op.ctx, args)
 	if err := validateTLSCertificateLevel(op.srv, op.ctx, tlsCertificateLevelServer); err != nil {
@@ -253,11 +254,12 @@ func (op *Operator) sealRewrapReporter(args *structs.SealRewrapDoneRequest) erro
 		RewrapID:     args.RewrapID,
 		ServerID:     args.ServerID,
 		Sealed:       args.Sealed,
+		Answered:     args.Answered,
 		WriteRequest: structs.WriteRequest{Region: op.srv.Region()},
 	}
 	if err := op.srv.forwardServer(target, "Operator.SealRewrapConfirm", confirm, &structs.GenericResponse{}); err != nil {
 		op.logger.Warn("rewrap report refused: the server it names does not confirm it",
-			"rewrap_id", args.RewrapID, "server_id", args.ServerID, "sealed", args.Sealed, "error", err)
+			"rewrap_id", args.RewrapID, "server_id", args.ServerID, "sealed", args.Sealed, "answered", args.Answered, "error", err)
 		return structs.ErrPermissionDenied
 	}
 	return nil
@@ -265,11 +267,11 @@ func (op *Operator) sealRewrapReporter(args *structs.SealRewrapDoneRequest) erro
 
 // SealRewrapConfirm answers the leader whether a rewrap report about this
 // server is true: without an error when this server, in this process, has
-// wrapped its keys with the seals of the rewrap (Sealed unset) or has found
-// that it can't take part in it (Sealed set). It is an internal RPC of the
-// servers of the region, is never forwarded and changes nothing; the leader
-// calls it before it records a report that reached it over a connection
-// (sealRewrapReporter).
+// wrapped its keys with the seals of the rewrap, has found that it can't take
+// part in it (Sealed set), or has answered the start of the rewrap with its
+// shares (Answered set). It is an internal RPC of the servers of the region,
+// is never forwarded and changes nothing; the leader calls it before it
+// records a report that reached it over a connection (sealRewrapReporter).
 func (op *Operator) SealRewrapConfirm(args *structs.SealRewrapDoneRequest, reply *structs.GenericResponse) error {
 	if err := validateTLSCertificateLevel(op.srv, op.ctx, tlsCertificateLevelServer); err != nil {
 		return err
@@ -277,7 +279,9 @@ func (op *Operator) SealRewrapConfirm(args *structs.SealRewrapDoneRequest, reply
 	if args.RequestRegion() != op.srv.Region() || args.ServerID != op.srv.seal.localID() {
 		return structs.ErrPermissionDenied
 	}
-	if args.RewrapID == "" || !op.srv.seal.rewrapStateIs(args.RewrapID, args.Sealed) {
+	m := op.srv.seal
+	if args.RewrapID == "" || (args.Answered && !m.answeredRewrap(args.RewrapID)) ||
+		(!args.Answered && !m.rewrapStateIs(args.RewrapID, args.Sealed)) {
 		return structs.NewErrRPCCoded(http.StatusConflict, "this server did not report that for the rewrap")
 	}
 	return nil
@@ -286,7 +290,8 @@ func (op *Operator) SealRewrapConfirm(args *structs.SealRewrapDoneRequest, reply
 // Rewrap moves the keys of the region to another seal online (Norca): every
 // server adds wraps of the new seal to its keys, and once all are done the
 // old wraps are dropped; until then both seals unwrap the keys. A rewrap to
-// shares generates the unseal key and returns its shares once; in a new
+// shares generates the unseal key and returns its shares once; when that ends
+// with an error the seals stay as they are, and it can be run again. In a new
 // region configured with a shares seal it initializes the keyring. It needs
 // operator:write.
 func (k *Keyring) Rewrap(args *structs.KeyringRewrapRequest, reply *structs.KeyringRewrapResponse) (retErr error) {

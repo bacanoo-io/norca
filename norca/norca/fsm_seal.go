@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -26,6 +27,17 @@ func (n *nomadFSM) applySealConfigUpsert(msgType structs.MessageType, buf []byte
 		panic(fmt.Errorf("failed to decode request: %v", err))
 	}
 
+	if req.Check {
+		// a change is the answer to the leader that tried, and no fault
+		err := n.state.CheckAndSetSealConfig(msgType, index, req.Config, req.CheckIndex)
+		if err != nil {
+			if !errors.Is(err, structs.ErrSealConfigChanged) {
+				n.logger.Error("CheckAndSetSealConfig failed", "error", err)
+			}
+			return err
+		}
+		return nil
+	}
 	if err := n.state.UpsertSealConfig(msgType, index, req.Config); err != nil {
 		n.logger.Error("UpsertSealConfig failed", "error", err)
 		return err
@@ -40,6 +52,13 @@ func (n *nomadFSM) applySealRewrapDone(msgType structs.MessageType, buf []byte, 
 		panic(fmt.Errorf("failed to decode request: %v", err))
 	}
 
+	if req.Answered {
+		if err := n.state.SealRewrapAnswered(msgType, index, req.RewrapID); err != nil {
+			n.logger.Error("SealRewrapAnswered failed", "error", err)
+			return err
+		}
+		return nil
+	}
 	if err := n.state.SealRewrapReport(msgType, index, req.RewrapID, req.ServerID, req.Sealed); err != nil {
 		n.logger.Error("SealRewrapDone failed", "error", err)
 		return err

@@ -52,6 +52,17 @@ func (s *StateStore) SealConfig(ws memdb.WatchSet) (*structs.SealConfig, error) 
 
 // UpsertSealConfig writes the seal configuration of the region.
 func (s *StateStore) UpsertSealConfig(msgType structs.MessageType, index uint64, cfg *structs.SealConfig) error {
+	return s.upsertSealConfig(msgType, index, cfg, nil)
+}
+
+// CheckAndSetSealConfig writes the seal configuration of the region if the
+// ModifyIndex of the current one (0: none) is checkIndex. Otherwise it
+// changes nothing and fails with structs.ErrSealConfigChanged.
+func (s *StateStore) CheckAndSetSealConfig(msgType structs.MessageType, index uint64, cfg *structs.SealConfig, checkIndex uint64) error {
+	return s.upsertSealConfig(msgType, index, cfg, &checkIndex)
+}
+
+func (s *StateStore) upsertSealConfig(msgType structs.MessageType, index uint64, cfg *structs.SealConfig, checkIndex *uint64) error {
 	if cfg == nil {
 		return fmt.Errorf("missing seal config")
 	}
@@ -63,10 +74,15 @@ func (s *StateStore) UpsertSealConfig(msgType structs.MessageType, index uint64,
 	if err != nil {
 		return fmt.Errorf("seal config lookup failed: %w", err)
 	}
+	var modifyIndex uint64
 	if existing != nil {
 		cfg.CreateIndex = existing.(*structs.SealConfig).CreateIndex
+		modifyIndex = existing.(*structs.SealConfig).ModifyIndex
 	} else {
 		cfg.CreateIndex = index
+	}
+	if checkIndex != nil && *checkIndex != modifyIndex {
+		return structs.ErrSealConfigChanged
 	}
 	cfg.ModifyIndex = index
 	if err := txn.Insert(TableSealConfig, cfg); err != nil {
@@ -113,6 +129,36 @@ func (s *StateStore) SealRewrapReport(msgType structs.MessageType, index uint64,
 		slices.Sort(cfg.Rewrap.Done)
 		cfg.Rewrap.Sealed = slices.DeleteFunc(cfg.Rewrap.Sealed, func(id string) bool { return id == serverID })
 	}
+	cfg.ModifyIndex = index
+	if err := txn.Insert(TableSealConfig, cfg); err != nil {
+		return fmt.Errorf("seal config insert failed: %w", err)
+	}
+	if err := txn.Insert(tableIndex, &IndexEntry{TableSealConfig, index}); err != nil {
+		return fmt.Errorf("index update failed: %w", err)
+	}
+	return txn.Commit()
+}
+
+// SealRewrapAnswered records that the shares of the rewrap with the given ID
+// were given out: it is no proposal any more. An answer to another rewrap than
+// the one in the configuration is ignored.
+func (s *StateStore) SealRewrapAnswered(msgType structs.MessageType, index uint64, rewrapID string) error {
+	txn := s.db.WriteTxnMsgT(msgType, index)
+	defer txn.Abort()
+
+	raw, err := txn.First(TableSealConfig, indexID)
+	if err != nil {
+		return fmt.Errorf("seal config lookup failed: %w", err)
+	}
+	if raw == nil {
+		return nil
+	}
+	cfg := raw.(*structs.SealConfig)
+	if cfg.Rewrap == nil || cfg.Rewrap.ID != rewrapID || cfg.Rewrap.Answered {
+		return nil
+	}
+	cfg = cfg.Copy()
+	cfg.Rewrap.Answered = true
 	cfg.ModifyIndex = index
 	if err := txn.Insert(TableSealConfig, cfg); err != nil {
 		return fmt.Errorf("seal config insert failed: %w", err)

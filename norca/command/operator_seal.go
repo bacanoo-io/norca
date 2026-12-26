@@ -384,6 +384,10 @@ Usage: norca operator keyring rewrap -to <seal> [options]
   configured with seal "shares", the first rewrap to shares initializes the
   keyring; unseal every other server with the new shares.
 
+  When a rewrap to "shares" ends with an error, or its output is lost, run it
+  again before any server restarts: the servers can only be unsealed with
+  shares that you have.
+
   A rewrap does not rotate the keys: after leaving the aead seal, rotate the
   root keys (norca operator root keyring rotate -full), since copies of the
   old key files or backups may still hold the keys unprotected.

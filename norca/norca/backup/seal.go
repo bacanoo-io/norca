@@ -21,8 +21,8 @@ func SealsOf(store *state.StateStore) []*structs.SealInfo {
 	for _, s := range cfg.Seals {
 		out = append(out, s.Stub())
 	}
-	if cfg.Rewrap != nil {
-		for _, s := range cfg.Rewrap.To {
+	if rewrap := cfg.ActiveRewrap(); rewrap != nil {
+		for _, s := range rewrap.To {
 			out = append(out, s.Stub())
 		}
 	}
