@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
+	"github.com/bacanoo-io/norca/norca/client/lib/fifo"
 	ctestutils "github.com/bacanoo-io/norca/norca/client/testutil"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/executor"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/hclutils"
@@ -654,6 +656,33 @@ func TestExecDriver_HandlerExec(t *testing.T) {
 	require.NoError(t, harness.DestroyTask(task.ID, true))
 }
 
+// readFifo makes the log fifo path, and returns a function that waits for its end and
+// returns what was written to it.
+func readFifo(t *testing.T, path string) func() string {
+	open, err := fifo.CreateAndRead(path)
+	require.NoError(t, err)
+	out := make(chan string, 1)
+	go func() {
+		defer close(out)
+		r, err := open()
+		if err != nil {
+			return
+		}
+		defer r.Close()
+		b, _ := io.ReadAll(r)
+		out <- string(b)
+	}()
+	return func() string {
+		select {
+		case s := <-out:
+			return s
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no end of %s", path)
+			return ""
+		}
+	}
+}
+
 func TestExecDriver_DevicesAndMounts(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
@@ -697,8 +726,8 @@ func TestExecDriver_DevicesAndMounts(t *testing.T) {
 		},
 	}
 
-	require.NoError(t, os.WriteFile(task.StdoutPath, []byte{}, 660))
-	require.NoError(t, os.WriteFile(task.StderrPath, []byte{}, 660))
+	readStdout := readFifo(t, task.StdoutPath)
+	readStderr := readFifo(t, task.StderrPath)
 
 	tc := &TaskConfig{
 		Command: "/bin/bash",
@@ -727,18 +756,16 @@ exit 0
 	result := <-ch
 	require.NoError(t, harness.DestroyTask(task.ID, true))
 
-	stdout, err := os.ReadFile(task.StdoutPath)
-	require.NoError(t, err)
+	stdout := readStdout()
 	require.Equal(t, `mounted device /inserted-random: 1:8
 reading from ro path: from-host
 reading from rw path: from-host
 overwriting file in rw succeeded
-writing new file in rw succeeded`, strings.TrimSpace(string(stdout)))
+writing new file in rw succeeded`, strings.TrimSpace(stdout))
 
-	stderr, err := os.ReadFile(task.StderrPath)
-	require.NoError(t, err)
+	stderr := readStderr()
 	require.Equal(t, `touch: cannot touch '/tmp/task-path-ro/testfile': Read-only file system
-touch: cannot touch '/tmp/task-path-ro/testfile-from-ro': Read-only file system`, strings.TrimSpace(string(stderr)))
+touch: cannot touch '/tmp/task-path-ro/testfile-from-ro': Read-only file system`, strings.TrimSpace(stderr))
 
 	// testing exit code last so we can inspect output first
 	require.Zero(t, result.ExitCode)

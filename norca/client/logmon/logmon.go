@@ -7,7 +7,6 @@ package logmon
 import (
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -177,6 +176,7 @@ func NewTaskLogger(cfg *LogConfig, logger hclog.Logger) (*TaskLogger, error) {
 
 	wrapperOut, err := newLogRotatorWrapper(cfg.StdoutFifo, logger, lro)
 	if err != nil {
+		lro.Close()
 		return nil, err
 	}
 
@@ -186,11 +186,14 @@ func NewTaskLogger(cfg *LogConfig, logger hclog.Logger) (*TaskLogger, error) {
 	lre, err := logging.NewFileRotator(cfg.LogDir, cfg.StderrLogFile,
 		cfg.MaxFiles, logFileSize, logger)
 	if err != nil {
+		tl.Close() // it reads stdout already (Norca)
 		return nil, fmt.Errorf("failed to create stderr logfile for %q: %v", cfg.StderrLogFile, err)
 	}
 
 	wrapperErr, err := newLogRotatorWrapper(cfg.StderrFifo, logger, lre)
 	if err != nil {
+		lre.Close()
+		tl.Close()
 		return nil, err
 	}
 
@@ -229,20 +232,13 @@ func (l *logRotatorWrapper) isRunning() bool {
 func newLogRotatorWrapper(path string, logger hclog.Logger, rotator io.WriteCloser) (*logRotatorWrapper, error) {
 	logger.Debug("opening fifo", "path", path)
 
-	var openFn func() (io.ReadCloser, error)
-	var err error
-
-	_, serr := os.Stat(path)
-	if os.IsNotExist(serr) {
-		openFn, err = fifo.CreateAndRead(path)
-	} else {
-		openFn = func() (io.ReadCloser, error) {
-			return fifo.OpenReader(path)
-		}
+	openFn, replaced, err := fifo.CreateOrRead(path)
+	if replaced != nil {
+		// A task did it. The task that is about to start gets its fifo again (Norca).
+		logger.Error("found something else in place of a log fifo, removed it", "error", replaced)
 	}
-
 	if err != nil {
-		logger.Error("failed to create FIFO", "stat_error", serr, "create_error", err)
+		logger.Error("failed to create FIFO", "error", err)
 		return nil, fmt.Errorf("failed to create fifo for extracting logs: %v", err)
 	}
 

@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/client/lib/fifo"
 	"github.com/bacanoo-io/norca/norca/drivers/exec2/pkg/resources"
 	"github.com/bacanoo-io/norca/norca/drivers/exec2/pkg/resources/process"
 	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
@@ -166,10 +167,10 @@ func (e *exe) Start(ctx context.Context) error {
 }
 
 func (e *exe) fixPipes(uid, gid int) error {
-	if err := os.Chown(e.env.OutPipe, uid, gid); err != nil {
+	if err := fifo.Chown(e.env.OutPipe, uid, gid); err != nil {
 		return err
 	}
-	if err := os.Chown(e.env.ErrPipe, uid, gid); err != nil {
+	if err := fifo.Chown(e.env.ErrPipe, uid, gid); err != nil {
 		return err
 	}
 	return nil

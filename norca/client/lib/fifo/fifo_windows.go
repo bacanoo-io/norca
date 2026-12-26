@@ -98,6 +98,17 @@ func CreateAndRead(path string) (func() (io.ReadCloser, error), error) {
 	}, nil
 }
 
+// CreateOrRead returns an open function for reading like CreateAndRead, and takes
+// a pipe that exists (Norca). The name of a pipe is not in a directory that a task
+// can write, so nothing has to be replaced here.
+func CreateOrRead(path string) (open func() (io.ReadCloser, error), replaced, err error) {
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		open, err := CreateAndRead(path)
+		return open, nil, err
+	}
+	return func() (io.ReadCloser, error) { return OpenReader(path) }, nil, nil
+}
+
 func OpenReader(path string) (io.ReadCloser, error) {
 	l, err := winio.ListenOnlyPipe(path, nil)
 	if err != nil {

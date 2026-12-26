@@ -7,9 +7,9 @@ package logging
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	hclog "github.com/hashicorp/go-hclog"
 )
 
@@ -188,20 +189,33 @@ func (f *FileRotator) Write(p []byte) (n int, err error) {
 	return
 }
 
+// openDir opens the log directory. The task can write it, and the rotator is not in
+// the container of the task: it follows no link there, and none in place of the
+// directory (Norca).
+func (f *FileRotator) openDir() (*taskfs.Dir, error) {
+	return taskfs.OpenDir(taskfs.AllocDirOf(f.path), f.path)
+}
+
+func (f *FileRotator) fileName(idx int) string {
+	return fmt.Sprintf("%s.%d", f.baseFileName, idx)
+}
+
 // nextFile opens the next file that is below the size and purges older files if the number of rotated
 // files is larger than the maximum files configured by the user
 func (f *FileRotator) nextFile(fileSize int64) error {
+	dir, err := f.openDir()
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
 	nextFileIdx := f.logFileIdx
 	for {
 		nextFileIdx += 1
-		logFileName := filepath.Join(f.path, fmt.Sprintf("%s.%d", f.baseFileName, nextFileIdx))
-		if fi, err := os.Stat(logFileName); err == nil {
-			if fi.IsDir() || fi.Size() >= fileSize {
-				continue
-			}
+		if fi, err := dir.Lstat(f.fileName(nextFileIdx)); err == nil && fi.Mode().IsRegular() && fi.Size() >= fileSize {
+			continue
 		}
 		f.logFileIdx = nextFileIdx
-		if err := f.createFile(); err != nil {
+		if err := f.createFile(dir); err != nil {
 			return err
 		}
 		break
@@ -217,7 +231,12 @@ func (f *FileRotator) nextFile(fileSize int64) error {
 
 // lastFile finds out the rotated file with the largest index in a path.
 func (f *FileRotator) lastFile() error {
-	finfos, err := os.ReadDir(f.path)
+	dir, err := f.openDir()
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	finfos, err := dir.ReadDir()
 	if err != nil {
 		return err
 	}
@@ -238,28 +257,43 @@ func (f *FileRotator) lastFile() error {
 			}
 		}
 	}
-	if err := f.createFile(); err != nil {
-		return err
-	}
-	return nil
+	return f.createFile(dir)
 }
 
 // createFile opens a new or existing file for writing
-func (f *FileRotator) createFile() error {
-	logFileName := filepath.Join(f.path, fmt.Sprintf("%s.%d", f.baseFileName, f.logFileIdx))
-	cFile, err := os.OpenFile(logFileName, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0644)
+func (f *FileRotator) createFile(dir *taskfs.Dir) error {
+	cFile, err := f.openFile(dir)
 	if err != nil {
 		return err
 	}
 
-	f.currentFile = cFile
-	fi, err := f.currentFile.Stat()
+	fi, err := cFile.Stat()
 	if err != nil {
+		cFile.Close()
 		return err
 	}
+	f.currentFile = cFile
 	f.currentWr = fi.Size()
 	f.createOrResetBuffer()
 	return nil
+}
+
+// openFile opens the file of the current index. The task can put anything at its name:
+// a link or another file that is not the rotator's own is removed, and the file made
+// again, so that the files keep their names. What can't be removed, a directory that
+// is not empty, is left, and the next index taken (Norca).
+func (f *FileRotator) openFile(dir *taskfs.Dir) (*os.File, error) {
+	for {
+		name := f.fileName(f.logFileIdx)
+		file, err := dir.OpenAppend(name, 0644)
+		if !errors.Is(err, taskfs.ErrWrongType) {
+			return file, err
+		}
+		f.logger.Error("found something else in place of a log file", "error", err)
+		if err := dir.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			f.logFileIdx++
+		}
+	}
 }
 
 // flushPeriodically flushes the buffered writer every 100ms to the underlying
@@ -303,10 +337,16 @@ func (f *FileRotator) purgeOldFiles() {
 		select {
 		case <-f.purgeCh:
 			var fIndexes []int
-			files, err := os.ReadDir(f.path)
+			dir, err := f.openDir()
 			if err != nil {
+				f.logger.Error("error opening the log directory", "error", err)
+				continue
+			}
+			files, err := dir.ReadDir()
+			if err != nil {
+				dir.Close()
 				f.logger.Error("error getting directory listing", "error", err)
-				return
+				continue
 			}
 			// Inserting all the rotated files in a slice
 			for _, fi := range files {
@@ -325,6 +365,7 @@ func (f *FileRotator) purgeOldFiles() {
 			// than maxFiles
 			maxFiles := int(f.maxFiles.Load())
 			if len(fIndexes) <= maxFiles {
+				dir.Close()
 				continue
 			}
 
@@ -333,12 +374,13 @@ func (f *FileRotator) purgeOldFiles() {
 			sort.Ints(fIndexes)
 			toDelete := fIndexes[0 : len(fIndexes)-maxFiles]
 			for _, fIndex := range toDelete {
-				fname := filepath.Join(f.path, fmt.Sprintf("%s.%d", f.baseFileName, fIndex))
-				err := os.RemoveAll(fname)
+				fname := f.fileName(fIndex)
+				err := dir.RemoveAll(fname)
 				if err != nil {
-					f.logger.Error("error removing file", "filename", fname, "error", err)
+					f.logger.Error("error removing file", "filename", dir.Path(fname), "error", err)
 				}
 			}
+			dir.Close()
 
 			f.fileLock.Lock()
 			f.oldestLogFileIdx = fIndexes[0]
