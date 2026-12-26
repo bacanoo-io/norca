@@ -798,6 +798,7 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 	}
 	d.readRaised()
 	d.readRaisedTurns()
+	d.countJoined()
 	d.setReserves()
 	blocked := map[string]string{} // reasons to tell, by id
 	if err := d.takeStandby(blocked); err != nil {

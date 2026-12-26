@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -97,6 +98,41 @@ func (g *demandGroup) aheadReason(wanted float64, pending int64) string {
 		what = "reserve for the loss of datacenter " + g.reserveFor
 	}
 	return fmt.Sprintf("%s: %.1f nodes free (and %d on their way), %.1f wanted", what, g.free, pending, wanted)
+}
+
+// countJoined adds the nodes to the free capacity of the groups that the gauges do not have yet. The
+// gauges are a mean of the last minutes (groupUsage), and a node that joined does not count as on
+// its way any more: in between it was in neither, and the headroom and the reserve were bought
+// again. The nodes that were ready last are those that the mean lacks. Each counts by the part that
+// is lacking, and with the room that it has now.
+func (d *demandRun) countJoined() {
+	for _, g := range d.groups {
+		if !g.freeKnown {
+			continue
+		}
+		since := map[string]time.Time{}
+		var ready []*structs.Node
+		for _, node := range g.members {
+			if node.Ready() {
+				ready = append(ready, node)
+				since[node.ID] = readySince(node, d.now)
+			}
+		}
+		lacking := float64(len(ready)) - g.freeNodes
+		if lacking <= nodeRounding {
+			continue
+		}
+		slices.SortStableFunc(ready, func(a, b *structs.Node) int { return since[b.ID].Compare(since[a.ID]) })
+		for _, node := range ready {
+			part := min(lacking, 1)
+			if part <= 0 {
+				break
+			}
+			g.freeNodes += part
+			g.free += part * d.freeOn(g, []*structs.Node{node})
+			lacking -= part
+		}
+	}
 }
 
 // setReserves sets the reserve of the groups of the pools that keep one.

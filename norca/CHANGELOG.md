@@ -516,6 +516,8 @@ BUG FIXES:
 
 * autoscaler: A node group whose headroom or reserve is there exactly asks for no further node. By a rounding error one free node could read as a little less than one, so a node was added, and with a `scale_down` block removed again.
 
+* autoscaler: `reserve_datacenter_loss` and `headroom_percent` are bought once, whatever time a node takes to join. A node that had just joined was not counted as on its way any more, and not in the free capacity yet, which is a mean of the last 2 minutes. When the cooldown of the group ended just then, as with nodes that take about 4 minutes or more to join, the same nodes were bought again.
+
 * autoscaler: The balance of a node pool takes no node from a group that needs it for its headroom or its reserve for the loss of a datacenter. Such a node was removed and asked for again after the cooldown, once for each node that the other group had too many.
 
 * autoscaler: A node group is not grown for a task group whose constraints its nodes do not meet, also when another task group of the same job can run on them. The scheduler answers for a whole job whether a class of nodes is eligible, so a group of arm64 nodes grew for the amd64 part of a job.

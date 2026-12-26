@@ -380,6 +380,28 @@ func reserveFleet(more ...*fleetGroup) (*autoscaler.NodeScalingConfig, []*fleetG
 		"default": {ReserveDatacenterLoss: true}}}, groups, []simtest.JobSpec{web}
 }
 
+// TestFleet_ReserveIsBoughtOnce: whatever time a node takes to join, the reserve and a headroom in
+// percent are bought once. A node that joined was not on its way any more and not in the gauges yet,
+// so they were bought again when the cooldown (10 looks) ended just then.
+func TestFleet_ReserveIsBoughtOnce(t *testing.T) {
+	for _, join := range []int{1, 3, 5, 7, 8, 9, 10, 11, 12, 14, 20} {
+		t.Run(fmt.Sprintf("reserve, %d looks", join), func(t *testing.T) {
+			scaling, groups, jobs := reserveFleet()
+			groups[1].join = join
+			f := runFleet(t, 1, scaling, groups, jobs, 80)
+			t.Logf("scales %s", f.scales())
+			must.Eq(t, 4, f.scale("b"))
+		})
+		t.Run(fmt.Sprintf("headroom, %d looks", join), func(t *testing.T) {
+			// 4 nodes are full: 4 more are half of the 8.
+			f := runFleet(t, 1, nil, []*fleetGroup{{name: "a", node: fleetNode("dc1"), start: 4, max: 20, join: join,
+				spec: map[string]any{"headroom_percent": 50.0}}}, []simtest.JobSpec{fleetJob("web", 4, 3900, 500, nil)}, 160)
+			t.Logf("scales %s", f.scales())
+			must.Eq(t, 8, f.scale("a"))
+		})
+	}
+}
+
 // TestFleet_DryRunAndReserve: a dry run group makes no nodes, so it can take no part of
 // the reserve, and that it is in a bad state takes the reserve from no other.
 func TestFleet_DryRunAndReserve(t *testing.T) {
