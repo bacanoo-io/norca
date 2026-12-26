@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -27,6 +28,16 @@ func (n *nomadFSM) applySecretStoreBlobsUpsert(msgType structs.MessageType, buf 
 		panic(fmt.Errorf("failed to decode request: %v", err))
 	}
 
+	if req.Create {
+		// a conflict is the answer to the leader that tried, and no fault
+		if err := n.state.CreateSecretStoreBlobs(msgType, index, req.Blobs, req.SealConfigIndex); err != nil {
+			if !errors.Is(err, structs.ErrSecretConflict) {
+				n.logger.Error("CreateSecretStoreBlobs failed", "error", err)
+			}
+			return err
+		}
+		return nil
+	}
 	if err := n.state.UpsertSecretStoreBlobs(msgType, index, req.Blobs); err != nil {
 		n.logger.Error("UpsertSecretStoreBlobs failed", "error", err)
 		return err

@@ -116,3 +116,29 @@ func TestStateStore_SecretStoreBlobRestore(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, blob, out)
 }
+
+// TestStateStore_CreateSecretStoreBlobs: a new store is written once, and only with the seals that
+// wrapped its key.
+func TestStateStore_CreateSecretStoreBlobs(t *testing.T) {
+	ci.Parallel(t)
+	blobs := func(value string) []*structs.SecretStoreBlob {
+		return []*structs.SecretStoreBlob{{Path: "sys/token/" + value, Value: []byte(value)}, {Path: "core/keyring", Value: []byte(value)}}
+	}
+	store := testStateStore(t)
+	must.NoError(t, store.UpsertSealConfig(structs.MsgTypeTestSetup, 5, &structs.SealConfig{}))
+
+	must.ErrorIs(t, store.CreateSecretStoreBlobs(structs.MsgTypeTestSetup, 10, blobs("a"), 0), structs.ErrSecretConflict)
+	must.ErrorIs(t, store.CreateSecretStoreBlobs(structs.MsgTypeTestSetup, 11, blobs("a"), 4), structs.ErrSecretConflict)
+	must.NoError(t, store.CreateSecretStoreBlobs(structs.MsgTypeTestSetup, 12, blobs("b"), 5))
+	must.ErrorIs(t, store.CreateSecretStoreBlobs(structs.MsgTypeTestSetup, 13, blobs("c"), 5), structs.ErrSecretConflict)
+
+	iter, err := store.SecretStoreBlobsByPrefix(nil, "")
+	must.NoError(t, err)
+	var got []string
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		blob := raw.(*structs.SecretStoreBlob)
+		must.Eq(t, 12, blob.CreateIndex)
+		got = append(got, blob.Path+"="+string(blob.Value))
+	}
+	must.Eq(t, []string{"core/keyring=b", "sys/token/b=b"}, got)
+}

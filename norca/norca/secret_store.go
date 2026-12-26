@@ -178,6 +178,13 @@ func createSecretCore(ctx context.Context, store *secretstore.Backend, coreSeal 
 	}
 	defer func() { _ = lock.Release(context.Background()) }()
 
+	// The master key is wrapped by the seals of this configuration. The entry is refused when
+	// another one is there by then, or a store: this server can have stood still, and lost the
+	// leadership and won it again, since it took the lock.
+	sealConfigIndex, err := store.SealConfigIndex()
+	if err != nil {
+		return false, err
+	}
 	c := core.New(store, core.WithSeal(coreSeal))
 	defer c.Seal()
 	batchCtx, batch := secretstore.WithBatch(ctx)
@@ -193,7 +200,7 @@ func createSecretCore(ctx context.Context, store *secretstore.Backend, coreSeal 
 	for _, k := range res.RecoveryKeys {
 		clear(k)
 	}
-	if err := store.WriteBatch(ctx, batch); err != nil {
+	if err := store.CreateStore(ctx, batch, sealConfigIndex); err != nil {
 		return false, err
 	}
 	return true, nil

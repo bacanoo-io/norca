@@ -24,6 +24,15 @@ type SecretStoreBlob struct {
 // through Raft by the leader only; there is no RPC endpoint for it.
 type SecretStoreBlobsUpsertRequest struct {
 	Blobs []*SecretStoreBlob
+
+	// Create is set by the first setup of the store. The entry changes
+	// nothing and fails with ErrSecretConflict when one of the blobs exists
+	// already, or when the ModifyIndex of the seal configuration (0: none)
+	// is not SealConfigIndex: the key among the blobs is wrapped by the
+	// seals of that configuration.
+	Create          bool
+	SealConfigIndex uint64
+
 	WriteRequest
 }
 

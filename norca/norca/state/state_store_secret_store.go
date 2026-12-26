@@ -102,6 +102,42 @@ func (s *StateStore) UpsertSecretStoreBlobs(msgType structs.MessageType, index u
 	return txn.Commit()
 }
 
+// CreateSecretStoreBlobs inserts the blobs of a new secret store in one transaction. It fails with
+// structs.ErrSecretConflict, without changing anything, if one of them exists already or if the
+// ModifyIndex of the seal configuration (0: none) is not sealConfigIndex.
+func (s *StateStore) CreateSecretStoreBlobs(msgType structs.MessageType, index uint64, blobs []*structs.SecretStoreBlob, sealConfigIndex uint64) error {
+	txn := s.db.WriteTxnMsgT(msgType, index)
+	defer txn.Abort()
+
+	raw, err := txn.First(TableSealConfig, indexID)
+	if err != nil {
+		return fmt.Errorf("seal config lookup failed: %w", err)
+	}
+	var sealed uint64
+	if raw != nil {
+		sealed = raw.(*structs.SealConfig).ModifyIndex
+	}
+	if sealed != sealConfigIndex {
+		return fmt.Errorf("%w: the seals have changed", structs.ErrSecretConflict)
+	}
+	for _, blob := range blobs {
+		if blob == nil {
+			continue
+		}
+		existing, err := txn.First(TableSecretStoreBlobs, indexID, blob.Path)
+		if err != nil {
+			return fmt.Errorf("secret store blob lookup failed: %w", err)
+		}
+		if existing != nil {
+			return fmt.Errorf("%w: %s exists already", structs.ErrSecretConflict, blob.Path)
+		}
+	}
+	if err := upsertSecretStoreBlobsTxn(txn, index, blobs); err != nil {
+		return err
+	}
+	return txn.Commit()
+}
+
 // DeleteSecretStoreBlobs removes the secret store blobs at the given paths.
 // Paths without a blob are ignored, as the storage interface of the secret
 // store requires.

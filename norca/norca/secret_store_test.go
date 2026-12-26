@@ -305,3 +305,165 @@ func TestSecretStore_FirstUseFails(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, []byte("canary"), e.Value)
 }
+
+// TestSecretStore_LateSetupKeepsTheStore: a setup that is held up between its look at the
+// state and its write, while the leadership of its server ends and begins again and another call
+// sets the store up, must not replace that store.
+func TestSecretStore_LateSetupKeepsTheStore(t *testing.T) {
+	ci.Parallel(t)
+	s1, cleanup := TestServer(t, nil)
+	defer cleanup()
+	testutil.WaitForLeader(t, s1.RPC)
+
+	var term atomic.Uint64
+	term.Store(1)
+	var calls atomic.Int32
+	held, goOn := make(chan struct{}), make(chan struct{})
+	store := secretstore.New(&secretstore.Deps{
+		State: s1.State,
+		Apply: func(msgType structs.MessageType, req any) (uint64, error) {
+			_, index, err := s1.raftApply(msgType, req)
+			return index, err
+		},
+		// The check before the write asks this first: the first call waits here.
+		ServersReady: func() bool {
+			if calls.Add(1) == 1 {
+				close(held)
+				<-goOn
+			}
+			return true
+		},
+		Leader: func() (string, string) { return "", "" },
+		Term:   term.Load,
+	})
+	store.SetLeader(true)
+	create := func() (bool, error) {
+		return createSecretCore(context.Background(), store, &seal.CoreSeal{Keyring: s1.seal}, "test")
+	}
+	waitForSecretStore(t, "the keyring", func() bool { ks, err := s1.encrypter.activeKeySet(); return err == nil && ks != nil })
+	value := func(path string) []byte {
+		blob, err := s1.State().SecretStoreBlobByPath(nil, path)
+		must.NoError(t, err)
+		must.NotNil(t, blob)
+		return blob.Value
+	}
+
+	type result struct {
+		created bool
+		err     error
+	}
+	first := make(chan result, 1)
+	go func() {
+		created, err := create()
+		first <- result{created, err}
+	}()
+	<-held
+
+	// The leadership ends and the same server wins it again; the next call sets the store up.
+	store.SetLeader(false)
+	term.Store(2)
+	store.SetLeader(true)
+	created, err := create()
+	must.NoError(t, err)
+	must.True(t, created)
+	keyring := value(secretCoreKeyringPath)
+
+	// Another handle holds the lock, as the loop of the server's core does.
+	lock := store.HALock("", "active", "", storage.LockOptions{})
+	_, err = lock.Acquire(context.Background())
+	must.NoError(t, err)
+
+	close(goOn)
+	res := <-first
+	must.ErrorIs(t, res.err, structs.ErrSecretConflict)
+	must.False(t, res.created)
+	must.Eq(t, keyring, value(secretCoreKeyringPath), must.Sprint("the late setup replaced the keyring of the store"))
+}
+
+// TestSecretStore_SetupBesideRekey: a setup whose key is wrapped before a rekey of the
+// shares seal and written after it: it is refused, and the next one has the new shares.
+func TestSecretStore_SetupBesideRekey(t *testing.T) {
+	ci.Parallel(t)
+	s1, cleanup := testSealServer(t, t.TempDir(), "", 1, sharesSealConfig(2, 3))
+	defer cleanup()
+	waitForSeal(t, "leader", s1.IsLeader)
+	sealRewrap(t, s1, structs.SealTypeShares)
+	waitRewrapComplete(t, s1, structs.SealTypeShares)
+	waitForSeal(t, "the keyring", func() bool { ks, err := s1.encrypter.activeKeySet(); return err == nil && ks != nil })
+	keyID := func() string { cfg, _ := s1.State().SealConfig(nil); return cfg.Seals[0].KeyID }
+	old := keyID()
+
+	var calls atomic.Int32
+	held, goOn := make(chan struct{}), make(chan struct{})
+	store := secretstore.New(&secretstore.Deps{
+		State: s1.State,
+		Apply: func(msgType structs.MessageType, req any) (uint64, error) {
+			_, index, err := s1.raftApply(msgType, req)
+			return index, err
+		},
+		ServersReady: func() bool {
+			if calls.Add(1) == 1 {
+				close(held)
+				<-goOn
+			}
+			return true
+		},
+		Leader: func() (string, string) { return "", "" },
+		Term:   func() uint64 { return 1 },
+	})
+	store.SetLeader(true)
+	create := func() error {
+		_, err := createSecretCore(context.Background(), store, &seal.CoreSeal{Keyring: s1.seal}, "test")
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- create() }()
+	<-held
+	sealRewrap(t, s1, structs.SealTypeShares)
+	waitForSeal(t, "the rekey", func() bool {
+		held := s1.seal.heldSharesKeys()
+		return keyID() != old && len(held) == 1 && held[0] != old
+	})
+	close(goOn)
+	must.ErrorIs(t, <-done, structs.ErrSecretConflict)
+	waitForSeal(t, "the setup after the rekey", func() bool { return create() == nil })
+	must.False(t, s1.secretCoreNeedsRecovery(), must.Sprint("the new store is wrapped by the old shares only"))
+}
+
+// TestSecretStore_ErrorButStored: the entry of the setup is stored though its caller got an
+// error, as when the next leader commits it. The next call finds the store and leaves it.
+func TestSecretStore_ErrorButStored(t *testing.T) {
+	ci.Parallel(t)
+	s1, cleanup := TestServer(t, nil)
+	defer cleanup()
+	testutil.WaitForLeader(t, s1.RPC)
+	waitForSecretStore(t, "the keyring", func() bool { ks, err := s1.encrypter.activeKeySet(); return err == nil && ks != nil })
+
+	lost := errors.New("leadership lost while committing log")
+	store := secretstore.New(&secretstore.Deps{
+		State: s1.State,
+		Apply: func(msgType structs.MessageType, req any) (uint64, error) {
+			_, _, err := s1.raftApply(msgType, req)
+			return 0, errors.Join(lost, err)
+		},
+		ServersReady: func() bool { return true },
+		Leader:       func() (string, string) { return "", "" },
+		Term:         func() uint64 { return 1 },
+	})
+	store.SetLeader(true)
+	create := func() (bool, error) {
+		return createSecretCore(context.Background(), store, &seal.CoreSeal{Keyring: s1.seal}, "test")
+	}
+	_, err := create()
+	must.ErrorIs(t, err, lost)
+	before, err := s1.State().SecretStoreBlobByPath(nil, secretCoreKeyringPath)
+	must.NoError(t, err)
+	must.NotNil(t, before)
+	created, err := create()
+	must.NoError(t, err)
+	must.False(t, created)
+	after, err := s1.State().SecretStoreBlobByPath(nil, secretCoreKeyringPath)
+	must.NoError(t, err)
+	must.Eq(t, before, after)
+	waitForSecretStore(t, "the core", func() bool { _, err := s1.secretCore(); return err == nil })
+}
