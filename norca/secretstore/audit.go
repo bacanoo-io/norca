@@ -18,6 +18,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/secretstore/ubix/export/audit"
 	"github.com/hashicorp/go-hclog"
+	metrics "github.com/hashicorp/go-metrics"
 )
 
 // The audit trail of the secret store uses uBixVault's audit broker: every
@@ -66,7 +67,19 @@ const (
 	// auditReportInterval is the shortest time between two warnings about
 	// failed rotations.
 	auditReportInterval = time.Minute
+
+	// The operations that the counter of the failures names: a record that was
+	// refused because it could not be written, and a rotation that failed.
+	auditOpWrite  = "write"
+	auditOpRotate = "rotate"
 )
+
+// countAuditError counts a failure of the audit file, also one that the log
+// leaves out.
+func countAuditError(operation string) {
+	metrics.IncrCounterWithLabels([]string{"server", "secrets", "audit_errors"}, 1,
+		[]metrics.Label{{Name: "operation", Value: operation}})
+}
 
 // AuditFile is an audit device that appends one JSON line per record to a
 // file and rotates it by size and age. A rotated file is renamed to
@@ -75,7 +88,8 @@ const (
 //
 // A record is refused only if it cannot be written. A rotation that fails is
 // not a reason: the device goes on with the file it has, reports the failure in
-// the log and tries again after a pause.
+// the log and tries again after a pause. The counter
+// norca.server.secrets.audit_errors has both failures.
 type AuditFile struct {
 	cfg    AuditFileConfig
 	now    func() time.Time
@@ -228,6 +242,7 @@ func (d *AuditFile) Log(ctx context.Context, e *audit.Entry) error {
 	}
 	if d.f == nil {
 		if err := d.reopen(); err != nil {
+			countAuditError(auditOpWrite)
 			return err
 		}
 	}
@@ -240,6 +255,7 @@ func (d *AuditFile) Log(ctx context.Context, e *audit.Entry) error {
 		// The next record opens the file again and sees where it ends
 		_ = d.f.Close()
 		d.f = nil
+		countAuditError(auditOpWrite)
 		return fmt.Errorf("secret store audit: write: %w", err)
 	}
 	d.halfLine = false
@@ -291,9 +307,10 @@ func (d *AuditFile) startNewFile() error {
 	return d.open(d.cfg.Path)
 }
 
-// report writes a failure to the log, but not more often than once in
-// auditReportInterval.
+// report counts a failure of a rotation and writes it to the log, but to the log
+// not more often than once in auditReportInterval.
 func (d *AuditFile) report(msg string, err error) {
+	countAuditError(auditOpRotate)
 	now := d.now()
 	if !d.reported.IsZero() && now.Sub(d.reported) < auditReportInterval {
 		return

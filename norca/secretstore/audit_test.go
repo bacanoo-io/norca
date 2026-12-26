@@ -20,6 +20,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/secretstore/ubix/export/audit"
 	"github.com/hashicorp/go-hclog"
+	metrics "github.com/hashicorp/go-metrics"
 	"github.com/shoenig/test/must"
 )
 
@@ -382,4 +383,79 @@ func TestAuditFile_HalfLine(t *testing.T) {
 			must.Eq(t, int64(len(data)), d.size)
 		})
 	}
+}
+
+// auditErrors runs fn and returns how often it counted a failure, by operation.
+// The metrics are global: the caller must not be a parallel test.
+func auditErrors(t *testing.T, fn func()) map[string]int {
+	t.Helper()
+	sink := metrics.NewInmemSink(time.Hour, 2*time.Hour)
+	cfg := metrics.DefaultConfig("norca")
+	cfg.EnableHostname, cfg.EnableRuntimeMetrics = false, false
+	_, err := metrics.NewGlobal(cfg, sink)
+	must.NoError(t, err)
+	defer func() { _, _ = metrics.NewGlobal(cfg, &metrics.BlackholeSink{}) }()
+	fn()
+
+	got := map[string]int{}
+	for _, interval := range sink.Data() {
+		for _, c := range interval.Counters {
+			must.Eq(t, "norca.server.secrets.audit_errors", c.Name)
+			must.Len(t, 1, c.Labels)
+			must.Eq(t, "operation", c.Labels[0].Name)
+			got[c.Labels[0].Value] += int(c.Sum)
+		}
+	}
+	return got
+}
+
+// Every failure is counted, also those that the log leaves out: a rotation that
+// fails, and a record that is refused.
+func TestAuditFile_CountsFailures(t *testing.T) {
+	noRename := func(string, string) error { return errors.New("no rename today") }
+
+	t.Run("no failure", func(t *testing.T) {
+		r := newAuditRig(t)
+		must.MapEmpty(t, auditErrors(t, func() {
+			must.NoError(t, r.record())
+			must.NoError(t, r.record())
+			must.Len(t, 1, r.Rotated())
+			// A device that is closed on purpose has not failed
+			must.NoError(t, r.Close())
+			must.Error(t, r.record())
+		}))
+	})
+	t.Run("rotation", func(t *testing.T) {
+		r := newAuditRig(t)
+		r.renameHook = noRename
+		must.Eq(t, map[string]int{"rotate": 3}, auditErrors(t, func() {
+			must.NoError(t, r.record())
+			for range 3 {
+				must.NoError(t, r.record())
+				must.NoError(t, r.record()) // in the pause: no other try
+				r.clock = r.clock.Add(auditRotateRetry)
+			}
+		}))
+		must.Eq(t, 1, r.warnings())
+	})
+	t.Run("write", func(t *testing.T) {
+		r := newAuditRig(t)
+		r.cfg.RotateBytes = 0
+		must.Eq(t, map[string]int{"write": 1}, auditErrors(t, func() {
+			must.NoError(t, r.f.Close())
+			must.Error(t, r.record())
+			must.NoError(t, r.record())
+		}))
+	})
+	t.Run("no file", func(t *testing.T) {
+		r := newAuditRig(t)
+		must.NoError(t, r.record())
+		r.renameHook = func(from, to string) error {
+			return errors.Join(os.Remove(from), os.Mkdir(from, 0o700), os.Mkdir(to, 0o700))
+		}
+		must.Eq(t, map[string]int{"rotate": 1, "write": 2}, auditErrors(t, func() {
+			must.Error(t, r.record())
+			must.Error(t, r.record())
+		}))
+	})
 }
