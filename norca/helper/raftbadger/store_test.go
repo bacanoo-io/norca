@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"math/rand/v2"
+	"runtime"
 	"testing"
 	"time"
 
@@ -164,10 +165,10 @@ func TestStore_DiskSize(t *testing.T) {
 	must.NoError(t, err)
 	must.Positive(t, empty)
 
-	// 100 entries of 64 KiB that do not compress: 6.4 MB.
+	// 320 entries of 64 KiB that do not compress: 20 MB.
 	rng := rand.New(rand.NewPCG(1, 2))
 	var logs []*raft.Log
-	for i := uint64(1); i <= 100; i++ {
+	for i := uint64(1); i <= 320; i++ {
 		data := make([]byte, 64<<10)
 		for j := range data {
 			data[j] = byte(rng.Uint32())
@@ -177,7 +178,11 @@ func TestStore_DiskSize(t *testing.T) {
 	must.NoError(t, s.StoreLogs(logs))
 	written, err := s.DiskSize()
 	must.NoError(t, err)
-	must.Greater(t, empty+5<<20, written)
+	// The space is reserved in steps of 4 MB, ahead of the entries. Windows has the
+	// files at their full length from the start.
+	if runtime.GOOS != "windows" {
+		must.Greater(t, empty+15<<20, written)
+	}
 	must.NoError(t, s.Close())
 
 	// Closed, the memtable is flushed into a table.
@@ -185,7 +190,7 @@ func TestStore_DiskSize(t *testing.T) {
 	defer s.Close()
 	reopened, err := s.DiskSize()
 	must.NoError(t, err)
-	must.Greater(t, int64(5<<20), reopened)
+	must.Greater(t, int64(15<<20), reopened)
 }
 
 func TestOptions_defaults(t *testing.T) {
@@ -196,4 +201,18 @@ func TestOptions_defaults(t *testing.T) {
 	// the stall threshold is always above the compaction threshold
 	o = Options{Path: "x", NumLevelZeroTables: 30, NumLevelZeroTablesStall: 10}.WithDefaults(ServerDefaults)
 	must.Eq(t, 31, o.NumLevelZeroTablesStall)
+}
+
+// Entries of every size around the value threshold are taken: a threshold above
+// what a memtable allows is lowered, not refused at some entry later.
+func TestStore_EntriesAroundTheThreshold(t *testing.T) {
+	s, err := Open(Options{Path: t.TempDir(), MemTableSizeMB: 4, ValueThresholdKB: 1024, BlockCacheSizeMB: 8, IndexCacheSizeMB: 4})
+	must.NoError(t, err)
+	defer s.Close()
+	for i, size := range []int{4<<20/8 - 100, 4<<20/8 + 100, 4 << 20 * 15 / 100, 629_045 - 60, 1 << 20, 3 << 20} {
+		must.NoError(t, s.StoreLog(entry(uint64(i+1), string(make([]byte, size)))), must.Sprintf("%d bytes", size))
+		var l raft.Log
+		must.NoError(t, s.GetLog(uint64(i+1), &l))
+		must.Len(t, size, l.Data)
+	}
 }

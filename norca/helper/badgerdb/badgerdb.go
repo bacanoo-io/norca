@@ -49,7 +49,7 @@ type Options struct {
 
 	// ValueThresholdKB is the size above which a value goes to the value
 	// log instead of the LSM tree; zero keeps values up to 1 MB in the
-	// tree. Badger allows at most 15% of a memtable.
+	// tree. At most an eighth of a memtable is used (valueThreshold).
 	ValueThresholdKB int
 
 	// Compression of the LSM tables: "snappy", "zstd" or "none"; empty
@@ -137,10 +137,11 @@ func (o Options) WithDefaults(d Options) Options {
 	return o
 }
 
-// valueThreshold is ValueThresholdKB, or 1 MB when unset; Badger allows at
-// most 15% of a memtable, so a small memtable lowers it.
+// valueThreshold is ValueThresholdKB, or 1 MB when unset. A small memtable lowers
+// it to an eighth of its size: Badger takes transactions of up to 15% of a
+// memtable, and a value just below that has no room beside its key.
 func (o Options) valueThreshold() int64 {
-	limit := int64(o.MemTableSizeMB) << 20 * 15 / 100
+	limit := int64(o.MemTableSizeMB) << 20 / 8
 	v := int64(1 << 20)
 	if o.ValueThresholdKB > 0 {
 		v = int64(o.ValueThresholdKB) << 10
@@ -189,6 +190,9 @@ type DB struct {
 	stop      chan struct{}
 	closeOnce sync.Once
 	done      sync.WaitGroup
+
+	// gcLock makes a collection wait for another one.
+	gcLock sync.Mutex
 }
 
 // Open opens or creates the database of the given kind in opts.Path; zero

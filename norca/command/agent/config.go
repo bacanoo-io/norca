@@ -920,6 +920,15 @@ func (b *BadgerConfig) Apply(o *badgerdb.Options, block string) error {
 	if err := o.Validate(); err != nil {
 		return fmt.Errorf("invalid %s badger block: %w", block, err)
 	}
+	// A value has to fit in a value log file. An entry of the raft log can have
+	// many megabytes; the client keeps values up to 1 MB in the tree.
+	minFile := 16
+	if block == "server" {
+		minFile = 64
+	}
+	if v := o.ValueLogFileSizeMB; v != 0 && v < minFile {
+		return fmt.Errorf("invalid %s badger block: value_log_file_size_mb must be at least %d, not %d", block, minFile, v)
+	}
 	return nil
 }
 

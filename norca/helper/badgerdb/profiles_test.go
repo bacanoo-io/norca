@@ -44,6 +44,8 @@ func TestProfiles_overrideAndValidate(t *testing.T) {
 	must.ErrorContains(t, Options{NumCompactors: 1}.Validate(), "num_compactors")
 	must.ErrorContains(t, Options{ValueLogFileSizeMB: 4096}.Validate(), "value_log_file_size_mb")
 	must.ErrorContains(t, Options{ValueThresholdKB: -1}.Validate(), "value_threshold_kb")
+	must.ErrorContains(t, Options{BaseTableSizeMB: -1}.Validate(), "base_table_size_mb")
+	must.ErrorContains(t, Options{BaseLevelSizeMB: -1}.Validate(), "base_level_size_mb")
 	must.NoError(t, Options{Profile: "large", Compression: "zstd"}.Validate())
 }
 
@@ -69,9 +71,9 @@ func TestOpen_profileAndOptions(t *testing.T) {
 }
 
 func TestValueThreshold_cappedByMemtable(t *testing.T) {
-	// 15% of a 4 MB memtable is below the 1 MB default
+	// an eighth of a 4 MB memtable is below the 1 MB default
 	o := Options{MemTableSizeMB: 4}
-	must.Eq(t, int64(4<<20*15/100), o.valueThreshold())
+	must.Eq(t, int64(4<<20/8), o.valueThreshold())
 	o.ValueThresholdKB = 4
 	must.Eq(t, int64(4<<10), o.valueThreshold())
 }

@@ -11,10 +11,12 @@
 //	s/<key>                         a stable store value
 //	c/commit                        the commit index (CommitTrackingLogStore)
 //	m/version                       the format version of the store
+//	x/                              written and dropped by reclaim
 //
 // Writes are durable (SyncWrites): StoreLogs writes its entries in one
 // transaction, so a batch costs one sync. The value log garbage collection
-// runs in a background loop, never in the write path.
+// runs in a background loop, never in the write path; appends wait only for the
+// short first part of reclaim.
 package raftbadger
 
 import (
@@ -63,6 +65,16 @@ type Store struct {
 	commitLock   sync.Mutex
 	stagedCommit uint64 // written with the next StoreLogs
 
+	// writeLock is held for reading by everything that writes, and for
+	// writing by reclaim, while Badger takes no writes.
+	writeLock sync.RWMutex
+
+	// deleted wakes the reclaim loop after a DeleteRange.
+	deleted     chan struct{}
+	stop        chan struct{}
+	closeOnce   sync.Once
+	reclaimDone chan struct{}
+
 	// partialDelete, set by tests, is called after each transaction of a
 	// DeleteRange but the last; an error stops the deletion there, as a
 	// crash would.
@@ -79,11 +91,24 @@ func Open(opts Options) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("raftbadger: %w", err)
 	}
-	return &Store{db: db}, nil
+	s := &Store{
+		db:          db,
+		deleted:     make(chan struct{}, 1),
+		stop:        make(chan struct{}),
+		reclaimDone: make(chan struct{}),
+	}
+	if opts.ReadOnly {
+		close(s.reclaimDone)
+	} else {
+		go s.reclaimLoop()
+	}
+	return s, nil
 }
 
 // Close stops the background loops and closes the database.
 func (s *Store) Close() error {
+	s.closeOnce.Do(func() { close(s.stop) })
+	<-s.reclaimDone
 	return s.db.Close()
 }
 
@@ -170,6 +195,9 @@ func (s *Store) StoreLogs(logs []*raft.Log) error {
 	start := time.Now()
 	defer func() { s.db.MeasureSince("store_logs", start) }()
 
+	s.writeLock.RLock()
+	defer s.writeLock.RUnlock()
+
 	s.commitLock.Lock()
 	commit := s.stagedCommit
 	s.commitLock.Unlock()
@@ -214,6 +242,9 @@ func (s *Store) StoreLogs(logs []*raft.Log) error {
 // past a hole, and raft failed on the hole at every append). Any other range
 // (compaction of the head after a snapshot) is deleted from its start, for
 // the same reason.
+//
+// Only the entries that exist are deleted: after a restore the log has a gap
+// that can be millions of indexes wide.
 func (s *Store) DeleteRange(min, max uint64) error {
 	start := time.Now()
 	defer func() { s.db.MeasureSince("delete_range", start) }()
@@ -225,22 +256,76 @@ func (s *Store) DeleteRange(min, max uint64) error {
 	if err != nil {
 		return err
 	}
-	if max >= last {
-		if last < min {
-			return nil
+	fromEnd := max >= last
+	for {
+		indexes, err := s.indexes(min, max, fromEnd)
+		if err != nil {
+			return err
 		}
-		return s.deleteKeys(last-min+1, func(n uint64) uint64 { return last - n })
+		if err := s.deleteIndexes(indexes); err != nil {
+			return err
+		}
+		if len(indexes) < deleteBatch {
+			break
+		}
+		edge := indexes[len(indexes)-1]
+		if edge == min && fromEnd || edge == max {
+			break
+		}
+		if fromEnd {
+			max = edge - 1
+		} else {
+			min = edge + 1
+		}
+		if s.partialDelete != nil {
+			if err := s.partialDelete(); err != nil {
+				return err
+			}
+		}
 	}
-	return s.deleteKeys(max-min+1, func(n uint64) uint64 { return min + n })
+	select {
+	case s.deleted <- struct{}{}:
+	default: // the loop is awake already
+	}
+	return nil
 }
 
-// deleteKeys deletes count entries, the nth at index(n), committing whenever
-// a transaction is full.
-func (s *Store) deleteKeys(count uint64, index func(n uint64) uint64) error {
+// deleteBatch is the number of entries that DeleteRange looks up at a time.
+const deleteBatch = 8192
+
+// indexes returns the first deleteBatch indexes from min to max that exist, or
+// the last ones in falling order.
+func (s *Store) indexes(min, max uint64, fromEnd bool) ([]uint64, error) {
+	var out []uint64
+	err := s.db.View(func(txn *badger.Txn) error {
+		it := txn.NewIterator(badger.IteratorOptions{PrefetchValues: false, Reverse: fromEnd, Prefix: prefixLog})
+		defer it.Close()
+		start := min
+		if fromEnd {
+			start = max
+		}
+		for it.Seek(logKey(start)); it.Valid() && len(out) < deleteBatch; it.Next() {
+			idx := binary.BigEndian.Uint64(it.Item().Key()[len(prefixLog):])
+			if idx < min || idx > max {
+				break
+			}
+			out = append(out, idx)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// deleteIndexes deletes entries in the order given, committing whenever a
+// transaction is full.
+func (s *Store) deleteIndexes(indexes []uint64) error {
+	s.writeLock.RLock()
+	defer s.writeLock.RUnlock()
+
 	txn := s.db.NewTransaction(true)
 	defer func() { txn.Discard() }()
-	for n := uint64(0); n < count; n++ {
-		key := logKey(index(n))
+	for _, idx := range indexes {
+		key := logKey(idx)
 		err := txn.Delete(key)
 		if errors.Is(err, badger.ErrTxnTooBig) {
 			if err := txn.Commit(); err != nil {
@@ -303,6 +388,8 @@ func (s *Store) GetCommitIndex() (uint64, error) {
 
 // Set stores a value of the stable store.
 func (s *Store) Set(key, val []byte) error {
+	s.writeLock.RLock()
+	defer s.writeLock.RUnlock()
 	return s.db.Update(func(txn *badger.Txn) error {
 		return txn.Set(append(append([]byte{}, prefixStable...), key...), val)
 	})

@@ -162,6 +162,8 @@ func (o Options) Validate() error {
 		{"num_level_zero_tables", o.NumLevelZeroTables},
 		{"num_level_zero_tables_stall", o.NumLevelZeroTablesStall},
 		{"num_compactors", o.NumCompactors},
+		{"base_table_size_mb", o.BaseTableSizeMB},
+		{"base_level_size_mb", o.BaseLevelSizeMB},
 		{"block_cache_size_mb", o.BlockCacheSizeMB},
 		{"index_cache_size_mb", o.IndexCacheSizeMB},
 		{"value_threshold_kb", o.ValueThresholdKB},

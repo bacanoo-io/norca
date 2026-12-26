@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/badgerdb"
 	"github.com/shoenig/test/must"
 )
 
@@ -85,6 +86,20 @@ client {
 	conf.Client.Badger.ValueLogGCInterval = "soon"
 	_, err = convertClientConfig(conf)
 	must.ErrorContains(t, err, "invalid client badger value_log_gc_interval")
+}
+
+// TestBadgerConfig_valueLogFileSize asserts that a value log file has room for the
+// largest values of its database.
+func TestBadgerConfig_valueLogFileSize(t *testing.T) {
+	ci.Parallel(t)
+	for block, least := range map[string]int{"server": 64, "client": 16} {
+		var o badgerdb.Options
+		must.NoError(t, (&BadgerConfig{ValueLogFileSizeMB: least}).Apply(&o, block))
+		must.Eq(t, least, o.ValueLogFileSizeMB)
+		must.NoError(t, (&BadgerConfig{Profile: "small"}).Apply(&o, block))
+		err := (&BadgerConfig{ValueLogFileSizeMB: least - 1}).Apply(&o, block)
+		must.ErrorContains(t, err, "value_log_file_size_mb must be at least")
+	}
 }
 
 // TestBadgerConfig_merge asserts a later file overrides the keys it sets.

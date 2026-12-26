@@ -16,7 +16,8 @@ import (
 // gcLoop runs the value log garbage collection once per interval: it
 // rewrites value log files while more than half of a file is garbage, and
 // stops at the first run that finds nothing to rewrite. With values up to
-// 1 MB kept in the LSM tree it rarely has work.
+// 1 MB kept in the LSM tree it rarely has work. The raft log collects after its
+// deletions as well (raftbadger).
 func (db *DB) gcLoop() {
 	defer db.done.Done()
 	if db.Opts.InMemory {
@@ -31,26 +32,33 @@ func (db *DB) gcLoop() {
 		case <-t.C:
 		}
 		start := time.Now()
-		files := 0
-		for {
-			select {
-			case <-db.stop:
-				return
-			default:
-			}
-			err := db.DB.RunValueLogGC(0.5)
-			if err != nil {
-				if !errors.Is(err, badger.ErrNoRewrite) && !errors.Is(err, badger.ErrRejected) {
-					db.Logger.Warn("value log garbage collection failed", "error", err)
-				}
-				break
-			}
-			files++
-		}
+		files := db.CollectValueLog()
 		db.MeasureSince("vlog_gc", start)
 		if files > 0 {
 			db.Logger.Debug("value log garbage collection", "rewritten_files", files, "duration", time.Since(start))
 		}
+	}
+}
+
+// CollectValueLog rewrites value log files while more than half of a file is
+// known to be garbage, and returns how many it was. It ends early when the
+// database is being closed.
+func (db *DB) CollectValueLog() (files int) {
+	db.gcLock.Lock()
+	defer db.gcLock.Unlock()
+	for {
+		select {
+		case <-db.stop:
+			return files
+		default:
+		}
+		if err := db.DB.RunValueLogGC(0.5); err != nil {
+			if !errors.Is(err, badger.ErrNoRewrite) && !errors.Is(err, badger.ErrRejected) {
+				db.Logger.Warn("value log garbage collection failed", "error", err)
+			}
+			return files
+		}
+		files++
 	}
 }
 
