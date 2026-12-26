@@ -4,7 +4,6 @@
 package norca
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -14,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +21,7 @@ import (
 
 	"github.com/dustin/go-humanize"
 
+	"github.com/bacanoo-io/norca/norca/helper/boundedproc"
 	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/cli/norcaapi"
 )
@@ -86,19 +85,6 @@ func riggerProcessDefaults(l RiggerProcessLimits) RiggerProcessLimits {
 	return l
 }
 
-// The bounds of the maximum stack of the process.
-const (
-	riggerStackMin = 8 << 20
-	riggerStackMax = 256 << 20
-)
-
-// riggerChildStack is the maximum stack of a process of memory bytes: an
-// eighth of it, at least 8 MiB and at most 256 MiB. Growing a stack copies
-// it, so a stack takes up to one and a half times its size.
-func riggerChildStack(memory int64) int {
-	return int(min(max(memory/8, riggerStackMin), riggerStackMax))
-}
-
 // RiggerChildCommand is the hidden command of the process of the
 // evaluations: norca rigger-evaluate -memory <bytes>.
 const RiggerChildCommand = "rigger-evaluate"
@@ -141,11 +127,6 @@ func riggerProcessStarter(limits RiggerProcessLimits) rigger.ProcessStarter {
 	}
 }
 
-// riggerStderrHead is what is kept of the error stream of the process: the
-// beginning, where the Go runtime says why it ended before the stacks of its
-// goroutines.
-const riggerStderrHead = 64 << 10
-
 // riggerCloseWait is how long a process that waits for a request gets to end
 // by itself when its requests are closed, before it is killed.
 const riggerCloseWait = 5 * time.Second
@@ -153,8 +134,8 @@ const riggerCloseWait = 5 * time.Second
 // The causes of the end of a process of the evaluations.
 var (
 	errRiggerChildTime   = errors.New("it was killed after the time limit")
-	errRiggerChildMemory = errors.New("out of memory")
-	errRiggerChildStack  = errors.New("a stack overflow")
+	errRiggerChildMemory = boundedproc.ErrMemory
+	errRiggerChildStack  = boundedproc.ErrStack
 )
 
 // riggerChild is a process of the evaluations (rigger.EvaluationProcess): it
@@ -165,7 +146,7 @@ type riggerChild struct {
 	cmd    *exec.Cmd
 	stdin  *os.File
 	stdout *os.File
-	stderr *headBuffer
+	stderr *boundedproc.Stderr
 	limits RiggerProcessLimits
 
 	// exited is closed when the process ended; waitErr is then how.
@@ -217,7 +198,7 @@ func startRiggerChild(exe string, args []string, limits RiggerProcessLimits) (_ 
 		cmd:    exec.Command(exe, args...), //nolint:gosec // G204: the binary of this server, run as its hidden command
 		stdin:  stdinW,
 		stdout: stdoutR,
-		stderr: &headBuffer{limit: riggerStderrHead},
+		stderr: &boundedproc.Stderr{},
 		limits: limits,
 		exited: make(chan struct{}),
 	}
@@ -339,82 +320,27 @@ func (c *riggerChild) Wait() error {
 	return c.cause
 }
 
-// riggerChildCause names why a process of the evaluations ended with err,
-// from what it wrote on its error stream: the Go runtime says "fatal error:
-// stack overflow" for a stack past its maximum, and "out of memory" or
-// "cannot allocate memory" for an allocation past the address space; a
-// thread it can't make is out of memory too, and so is the shadow memory of
-// a binary built with -race that the address space does not hold.
+// riggerChildCause names why a process of the evaluations ended with err, from
+// what it wrote on its error stream (boundedproc.Cause).
 func riggerChildCause(stderr string, err error, limits RiggerProcessLimits) error {
-	lines := strings.Split(stderr, "\n")
-
-	fatal := ""
-	if i := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "fatal error: ") }); i >= 0 {
-		fatal = strings.TrimSpace(lines[i])
-	}
-
-	stack := strings.Contains(stderr, "goroutine stack exceeds") || fatal == "fatal error: stack overflow"
-
-	memory := false
-	for _, s := range []string{
-		"out of memory", "cannot allocate memory", "failed to create new OS thread", "pthread_create failed",
-		"too many address space collisions for -race mode",
-	} {
-		memory = memory || strings.Contains(stderr, s)
-	}
+	kind, detail := boundedproc.Cause(stderr)
 
 	switch {
-	case stack:
+	case errors.Is(kind, errRiggerChildStack):
 		return fmt.Errorf("%w: the evaluation went deeper than a stack of %s", errRiggerChildStack,
-			humanize.IBytes(uint64(riggerChildStack(limits.Memory)))) //nolint:gosec // G115: a positive size
-	case memory && riggerMemoryLimited:
+			humanize.IBytes(uint64(boundedproc.MaxStack(limits.Memory)))) //nolint:gosec // G115: a positive size
+	case errors.Is(kind, errRiggerChildMemory) && boundedproc.MemoryLimited:
 		return fmt.Errorf("%w: the evaluation needed more than %s (%s)", errRiggerChildMemory,
 			humanize.IBytes(uint64(limits.Memory)), riggerMemorySetting) //nolint:gosec // G115: a positive size
-	case memory:
-		return fmt.Errorf("%w: %s", errRiggerChildMemory, cmp.Or(fatal, firstLine(lines)))
+	case errors.Is(kind, errRiggerChildMemory):
+		return fmt.Errorf("%w: %s", errRiggerChildMemory, detail)
 	}
 
-	if detail := cmp.Or(fatal, firstLine(lines)); detail != "" {
+	if detail != "" {
 		return fmt.Errorf("it ended with %v: %s", err, detail)
 	}
 
 	return fmt.Errorf("it ended with %v", err)
-}
-
-// firstLine is the first line of lines that is not empty.
-func firstLine(lines []string) string {
-	for _, l := range lines {
-		if l = strings.TrimSpace(l); l != "" {
-			return l
-		}
-	}
-
-	return ""
-}
-
-// headBuffer keeps the first limit bytes written to it and drops the rest.
-type headBuffer struct {
-	mu    sync.Mutex
-	limit int
-	buf   []byte
-}
-
-func (b *headBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	if room := b.limit - len(b.buf); room > 0 {
-		b.buf = append(b.buf, p[:min(room, len(p))]...)
-	}
-
-	return len(p), nil
-}
-
-func (b *headBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	return string(b.buf)
 }
 
 // riggerEvaluationOptions are the options of the evaluations of the engines
@@ -430,19 +356,10 @@ func riggerEvaluationOptions() []rigger.Option {
 	}
 }
 
-// limitRiggerChild sets the limits of this process as a process of the
-// evaluations of memory bytes: its maximum stack, and on Linux its address
-// space and the soft limit of its heap (limitRiggerMemory).
-func limitRiggerChild(memory int64) error {
-	debug.SetMaxStack(riggerChildStack(memory))
-
-	return limitRiggerMemory(memory)
-}
-
 // RunRiggerEvaluations is the hidden command rigger-evaluate: the process a
 // server evaluates the modules and stacks of an operation in. It takes the
 // memory it may take (-memory, in bytes), sets its limits before it reads a
-// request (limitRiggerChild), and answers the requests read from stdin on
+// request (boundedproc.Limit), and answers the requests read from stdin on
 // stdout until stdin ends. It returns the exit code: 0 when stdin ended, 1
 // for an error, which it writes to stderr.
 func RunRiggerEvaluations(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -501,7 +418,7 @@ func parseRiggerChildArgs(args []string, stderr io.Writer) (int64, bool) {
 // serveRiggerChild sets the limits of this process and serves, with the
 // options of the engines of the servers and then opts.
 func serveRiggerChild(ctx context.Context, memory int64, stdin io.Reader, stdout, stderr io.Writer, opts ...rigger.Option) int {
-	if err := limitRiggerChild(memory); err != nil {
+	if err := boundedproc.Limit(memory); err != nil {
 		fmt.Fprintf(stderr, "setting the limits of the evaluation process: %v\n", err)
 
 		return 1

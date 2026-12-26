@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/acl"
+	"github.com/bacanoo-io/norca/norca/helper/boundedproc"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	norcaversion "github.com/bacanoo-io/norca/norca/version"
 )
@@ -89,7 +90,7 @@ func (s *Server) riggerInfo() RiggerInfo {
 		Evaluation: RiggerEvaluationInfo{
 			Mode:           RiggerEvaluationProcess,
 			MaxMemory:      process.Memory,
-			MemoryEnforced: riggerMemoryLimited,
+			MemoryEnforced: boundedproc.MemoryLimited,
 			MaxTime:        process.Time,
 			EngineMaxTime:  engine.Duration,
 			MaxSteps:       engine.Steps,

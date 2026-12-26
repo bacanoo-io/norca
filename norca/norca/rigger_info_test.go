@@ -10,6 +10,7 @@ import (
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/boundedproc"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -35,7 +36,7 @@ func TestRigger_Info(t *testing.T) {
 			expected: RiggerInfo{
 				Version: norcaversion.NorcaVersion,
 				Evaluation: RiggerEvaluationInfo{
-					Mode: RiggerEvaluationProcess, MaxMemory: 1 << 30, MemoryEnforced: riggerMemoryLimited,
+					Mode: RiggerEvaluationProcess, MaxMemory: 1 << 30, MemoryEnforced: boundedproc.MemoryLimited,
 					MaxTime: time.Minute, EngineMaxTime: 30 * time.Second, MaxSteps: rigger.DefaultLimits().Steps,
 				},
 				Fetch: RiggerFetchInfo{
@@ -53,7 +54,7 @@ func TestRigger_Info(t *testing.T) {
 			expected: RiggerInfo{
 				Version: norcaversion.NorcaVersion,
 				Evaluation: RiggerEvaluationInfo{
-					Mode: RiggerEvaluationProcess, MaxMemory: 256 << 20, MemoryEnforced: riggerMemoryLimited,
+					Mode: RiggerEvaluationProcess, MaxMemory: 256 << 20, MemoryEnforced: boundedproc.MemoryLimited,
 					MaxTime: 90 * time.Second, EngineMaxTime: 30 * time.Second, MaxSteps: 5000,
 				},
 				Fetch: RiggerFetchInfo{TreeMaxBytes: 2 << 20, FileMaxBytes: 1 << 20, TreeMaxFiles: 50, MirrorMaxBytes: 4 << 20},

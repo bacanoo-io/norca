@@ -921,34 +921,39 @@ func (s *HTTPServer) wrap(handler func(resp http.ResponseWriter, req *http.Reque
 			return
 		}
 
-		prettyPrint := false
-		if v, ok := req.URL.Query()["pretty"]; ok {
-			if len(v) > 0 && (len(v[0]) == 0 || v[0] != "0") {
-				prettyPrint = true
-			}
-		}
-
 		// Write out the JSON object
 		if obj != nil {
-			var buf bytes.Buffer
-			if prettyPrint {
-				enc := codec.NewEncoder(&buf, structs.JsonHandlePretty)
-				err = enc.Encode(obj)
-				if err == nil {
-					buf.Write([]byte("\n"))
-				}
-			} else {
-				enc := codec.NewEncoder(&buf, structs.JsonHandleWithExtensions)
-				err = enc.Encode(obj)
-			}
-			if err != nil {
+			var buf []byte
+			if buf, err = encodeJSON(obj, wantsPretty(req)); err != nil {
 				goto HAS_ERR
 			}
 			resp.Header().Set("Content-Type", "application/json")
-			resp.Write(buf.Bytes())
+			resp.Write(buf)
 		}
 	}
 	return f
+}
+
+// wantsPretty is whether the client asks for an indented response.
+func wantsPretty(req *http.Request) bool {
+	v, ok := req.URL.Query()["pretty"]
+	return ok && len(v) > 0 && v[0] != "0"
+}
+
+// encodeJSON encodes the object of a response.
+func encodeJSON(obj any, pretty bool) ([]byte, error) {
+	handle := structs.JsonHandleWithExtensions
+	if pretty {
+		handle = structs.JsonHandlePretty
+	}
+	var buf bytes.Buffer
+	if err := codec.NewEncoder(&buf, handle).Encode(obj); err != nil {
+		return nil, err
+	}
+	if pretty {
+		buf.WriteByte('\n')
+	}
+	return buf.Bytes(), nil
 }
 
 // wrapNonJSON is used to wrap functions returning non JSON

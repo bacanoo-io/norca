@@ -78,8 +78,8 @@ func (s *HTTPServer) externalServiceFile(resp http.ResponseWriter, req *http.Req
 
 	if op == "format" {
 		var in api.ExternalServiceFormatRequest
-		if err := decodeBody(req, &in); err != nil {
-			return nil, CodedError(http.StatusBadRequest, err.Error())
+		if err := decodeSpecBody(resp, req, &in); err != nil {
+			return nil, err
 		}
 		items := make([]*externalspec.Item, 0, len(in.Items))
 		for _, it := range in.Items {
@@ -92,15 +92,21 @@ func (s *HTTPServer) externalServiceFile(resp http.ResponseWriter, req *http.Req
 	}
 
 	var in api.ExternalServiceParseRequest
-	if err := decodeBody(req, &in); err != nil {
-		return nil, CodedError(http.StatusBadRequest, err.Error())
+	if err := decodeSpecBody(resp, req, &in); err != nil {
+		return nil, err
 	}
+	return nil, parseSpec(resp, req, &specRequest{External: &in})
+}
+
+// parseExternalServices parses a file of external services, in the process of
+// the files.
+func parseExternalServices(in *api.ExternalServiceParseRequest) (*api.ExternalServiceParseResponse, error) {
 	out := &api.ExternalServiceParseResponse{}
 	items, err := externalspec.Parse("input", []byte(in.Text), in.JSON)
 	if err != nil {
 		var pe *externalspec.Error
 		if !errors.As(err, &pe) {
-			return nil, CodedError(http.StatusBadRequest, err.Error())
+			return nil, err
 		}
 		for _, p := range pe.Problems {
 			out.Problems = append(out.Problems, &api.ExternalServiceProblem{Message: p.Message, Line: p.Line})

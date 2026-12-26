@@ -5,6 +5,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -394,9 +395,10 @@ func TestHTTP_JobsParse(t *testing.T) {
 
 		obj, err := s.Server.JobsParseRequest(respW, req)
 		must.NoError(t, err)
-		must.NotNil(t, obj)
+		must.Nil(t, obj)
 
-		job := obj.(*api.Job)
+		var job *api.Job
+		must.NoError(t, json.Unmarshal(respW.Body.Bytes(), &job))
 		expected := mock.Job()
 		must.Eq(t, expected.Name, *job.Name)
 		must.Eq(t, expected.Datacenters[0], job.Datacenters[0])
@@ -418,9 +420,10 @@ func TestHTTP_JobsParse_HCLVar(t *testing.T) {
 
 		obj, err := s.Server.JobsParseRequest(respW, req)
 		must.NoError(t, err)
-		must.NotNil(t, obj)
+		must.Nil(t, obj)
 
-		job := obj.(*api.Job)
+		var job *api.Job
+		must.NoError(t, json.Unmarshal(respW.Body.Bytes(), &job))
 
 		must.Eq(t, "var-job", *job.Name)
 		must.Eq(t, map[string]any{
@@ -539,9 +542,10 @@ func TestHTTP_JobsParse_ACL(t *testing.T) {
 					require.Equal(t, structs.ErrPermissionDenied.Error(), err.Error())
 				} else {
 					require.NoError(t, err)
-					require.NotNil(t, obj)
+					require.Nil(t, obj)
 
-					job := obj.(*api.Job)
+					var job *api.Job
+					require.NoError(t, json.Unmarshal(respW.Body.Bytes(), &job))
 					expected := mock.Job()
 					require.Equal(t, expected.Name, *job.Name)
 					require.ElementsMatch(t, expected.Datacenters, job.Datacenters)

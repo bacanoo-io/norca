@@ -20,6 +20,7 @@ import (
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/boundedproc"
 )
 
 // TestMain runs the test binary as the process of the evaluations of a
@@ -73,7 +74,7 @@ func testRiggerChild(args []string) (int, bool) {
 
 	// The address space before the limits.
 	before := testAddressSpace()
-	if err := limitRiggerChild(memory); err != nil {
+	if err := boundedproc.Limit(memory); err != nil {
 		return 5, true
 	}
 
@@ -175,16 +176,6 @@ func TestRiggerProcessDefaults(t *testing.T) {
 	must.Eq(t, RiggerProcessLimits{Memory: 1 << 30, Time: time.Minute}, riggerProcessDefaults(RiggerProcessLimits{}))
 	must.Eq(t, RiggerProcessLimits{Memory: 1 << 30, Time: time.Minute}, riggerProcessDefaults(RiggerProcessLimits{Memory: -1, Time: -time.Second}))
 	must.Eq(t, RiggerProcessLimits{Memory: 64 << 20, Time: 5 * time.Second}, riggerProcessDefaults(RiggerProcessLimits{Memory: 64 << 20, Time: 5 * time.Second}))
-}
-
-// The maximum stack of the process is an eighth of its memory, at least 8
-// MiB and at most 256 MiB.
-func TestRiggerChildStack(t *testing.T) {
-	ci.Parallel(t)
-
-	must.Eq(t, 128<<20, riggerChildStack(1<<30))
-	must.Eq(t, 8<<20, riggerChildStack(1<<20))
-	must.Eq(t, 256<<20, riggerChildStack(8<<30))
 }
 
 // The hidden command refuses a command line without a positive memory

@@ -756,14 +756,19 @@ func (s *HTTPServer) JobsParseRequest(resp http.ResponseWriter, req *http.Reques
 	}
 
 	args := &api.JobsParseRequest{}
-	if err := decodeBody(req, &args); err != nil {
-		return nil, CodedError(400, err.Error())
+	if err := decodeSpecBody(resp, req, args); err != nil {
+		return nil, err
 	}
 	if args.JobHCL == "" {
 		return nil, CodedError(400, "Job spec is empty")
 	}
+	return nil, parseSpec(resp, req, &specRequest{Job: args})
+}
 
+// parseJobFile parses a job file, in the process of the files.
+func parseJobFile(args *api.JobsParseRequest) (*api.Job, error) {
 	var jobStruct *api.Job
+	var err error
 	if args.HCLv1 {
 		jobStruct, err = jobspec.Parse(strings.NewReader(args.JobHCL))
 	} else {
@@ -774,11 +779,11 @@ func (s *HTTPServer) JobsParseRequest(resp http.ResponseWriter, req *http.Reques
 			VarContent: args.Variables,
 		})
 		if err != nil {
-			return nil, CodedError(400, fmt.Sprintf("Failed to parse job: %v", err))
+			return nil, fmt.Errorf("Failed to parse job: %v", err)
 		}
 	}
 	if err != nil {
-		return nil, CodedError(400, err.Error())
+		return nil, err
 	}
 
 	if args.Canonicalize {
