@@ -11,6 +11,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -66,7 +67,9 @@ func New(logger hclog.Logger, r *raft.Raft) (*Snapshot, error) {
 			return
 		}
 
-		if err := os.Remove(archive.Name()); err != nil {
+		// Closed first: Windows does not remove an open file, and on Linux its
+		// space would stay taken until the garbage collection closes it.
+		if err := errors.Join(archive.Close(), os.Remove(archive.Name())); err != nil {
 			logger.Error("failed to clean up temp snapshot", "error", err)
 		}
 	}()
