@@ -230,3 +230,60 @@ func TestPathEscapesSandbox(t *testing.T) {
 		})
 	}
 }
+
+// A link counts as escaping wherever it leads outside of the directory, and not
+// only when it leads to a parent of it.
+func TestPathEscapesAllocDir_Links(t *testing.T) {
+	root := t.TempDir()
+	base, other := filepath.Join(root, "alloc"), filepath.Join(root, "other")
+	for _, dir := range []string{filepath.Join(base, "sub"), other} {
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+	}
+	write(t, filepath.Join(other, "f"), "x")
+	write(t, filepath.Join(base, "sub", "f"), "x")
+	write(t, filepath.Join(base, "..data"), "x")
+	for name, target := range map[string]string{
+		"sibling":     other,
+		"relative":    filepath.Join("..", "other"),
+		"file":        filepath.Join(other, "f"),
+		"parent":      root,
+		"self":        ".",
+		"inside":      "sub",
+		"insideAbs":   filepath.Join(base, "sub"),
+		"dotdot":      "..data",
+		"viaSiblings": filepath.Join("..", "other", "..", "alloc", "sub"),
+	} {
+		if err := os.Symlink(target, filepath.Join(base, name)); err != nil {
+			t.Skipf("no symbolic links here: %v", err)
+		}
+	}
+	// the operator may reach the base through a link
+	linked := filepath.Join(root, "linked")
+	require.NoError(t, os.Symlink(base, linked))
+
+	for _, dir := range []string{base, linked} {
+		for path, exp := range map[string]bool{
+			"sibling": true, "sibling/f": true, "sibling/missing": true, "relative/f": true,
+			"file": true, "parent": true, "parent/other/f": true,
+			"": false, "sub": false, "sub/f": false, "sub/missing": false, "..data": false,
+			"self": false, "self/sub/f": false, "inside/f": false, "insideAbs/f": false,
+			"dotdot": false, "viaSiblings/f": false, "missing/x": false,
+		} {
+			escapes, err := PathEscapesAllocDir(dir, "", path)
+			require.NoError(t, err, path)
+			require.Equal(t, exp, escapes, "%s in %s", path, dir)
+		}
+	}
+}
+
+// A name that starts with two dots is an ordinary name.
+func TestPathEscapes_DotDotName(t *testing.T) {
+	for path, exp := range map[string]bool{
+		"..data": false, "..data/x": false, "...": false, "..": true, "../x": true,
+	} {
+		escapes, err := PathEscapesAllocViaRelative("", path)
+		require.NoError(t, err)
+		require.Equal(t, exp, escapes, path)
+		require.Equal(t, exp, PathEscapesSandbox("/a", filepath.Join("/a", path)), path)
+	}
+}

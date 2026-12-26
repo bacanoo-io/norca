@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package escapingfs
@@ -39,29 +40,43 @@ func PathEscapesAllocViaRelative(prefix, path string) (bool, error) {
 		return false, err
 	}
 
-	return strings.HasPrefix(rel, ".."), nil
+	return leadsOut(rel), nil
+}
+
+// leadsOut returns whether the relative path rel, as filepath.Rel makes it, leads
+// out of the directory it starts from. A name that only starts with two dots, such
+// as ..data, doesn't (Norca).
+func leadsOut(rel string) bool {
+	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // pathEscapesBaseViaSymlink returns if path escapes dir, taking into account evaluation
 // of symlinks.
 //
+// Both paths are resolved (Norca): the base itself may be reached through a link, and
+// a link inside may lead to any place, not only to a parent of the base. When full does
+// not exist, the answer is that for the part of it that does, with the error of full.
+//
 // The base directory must be an absolute path.
 func pathEscapesBaseViaSymlink(base, full string) (bool, error) {
+	resolvedBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return false, err
+	}
 	resolveSym, err := filepath.EvalSymlinks(full)
+	if errors.Is(err, os.ErrNotExist) {
+		// The base exists, so this ends there at the latest.
+		if parent := filepath.Dir(full); full != base && parent != full {
+			escapes, _ := pathEscapesBaseViaSymlink(base, parent)
+			return escapes, err
+		}
+	}
 	if err != nil {
 		return false, err
 	}
 
-	rel, err := filepath.Rel(resolveSym, base)
-	if err != nil {
-		return true, nil
-	}
-
-	// note: this is not the same as !filesystem.IsAbs; we are asking if the relative
-	// path is descendent of the base path, indicating it does not escape.
-	isRelative := strings.HasPrefix(rel, "..") || rel == "."
-	escapes := !isRelative
-	return escapes, nil
+	rel, err := filepath.Rel(resolvedBase, resolveSym)
+	return err != nil || leadsOut(rel), nil
 }
 
 // PathEscapesAllocDir returns true if base/prefix/path escapes the given base directory.
@@ -87,6 +102,9 @@ func PathEscapesAllocDir(base, prefix, path string) (bool, error) {
 
 	// Check path does not escape the alloc dir using symlinks.
 	if escapes, err := pathEscapesBaseViaSymlink(base, full); err != nil {
+		if escapes {
+			return true, nil
+		}
 		if os.IsNotExist(err) {
 			// Treat non-existent files as non-errors; perhaps not ideal but we
 			// have existing features (log-follow) that depend on this. Still safe,
@@ -109,10 +127,7 @@ func PathEscapesSandbox(sandboxDir, path string) bool {
 	if err != nil {
 		return true
 	}
-	if strings.HasPrefix(rel, "..") {
-		return true
-	}
-	return false
+	return leadsOut(rel)
 }
 
 // EnsurePath is used to make sure a path exists
