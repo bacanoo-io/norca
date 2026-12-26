@@ -524,6 +524,8 @@ BUG FIXES:
 
 * autoscaler: A node group whose headroom or reserve is there exactly asks for no further node. By a rounding error one free node could read as a little less than one, so a node was added, and with a `scale_down` block removed again.
 
+* servers: A node whose heartbeat is missing is marked down also when the first try to write it fails, for example while the servers have no majority. The leader tries again every 10 to 20 seconds. Before, the node looked ready until the next change of the leader, and its allocations were not replaced.
+
 * autoscaler: A check of a node group on the capacity of the cluster (`cluster.cpu_allocated` and the other shares) counts the nodes that joined within its query window. The mean of the window did not show them yet, so the check asked for them once more when the cooldown was over just then.
 
 * autoscaler: `reserve_datacenter_loss` and `headroom_percent` are bought once, whatever time a node takes to join. A node that had just joined was not counted as on its way any more, and not in the free capacity yet, which is a mean of the last 2 minutes. When the cooldown of the group ended just then, as with nodes that take about 4 minutes or more to join, the same nodes were bought again.

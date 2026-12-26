@@ -194,6 +194,90 @@ func TestHeartbeat_InvalidateHeartbeat_ACL(t *testing.T) {
 	must.True(t, out.TerminalStatus())
 }
 
+// The write that marks a node can fail, for example while the servers have no majority. The node has
+// no timer then and sends nothing, so the leader has to try again: it looked ready for good.
+func TestHeartbeat_InvalidateHeartbeat_WriteFails(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, cleanupS1 := TestACLServer(t, nil)
+	defer cleanupS1()
+	testutil.WaitForLeader(t, s1.RPC)
+	store := s1.fsm.State()
+	s1.nodeHeartbeater.retryInterval = 100 * time.Millisecond
+
+	gone, back := mock.Node(), mock.Node()
+	alloc := mock.Alloc()
+	alloc.NodeID = gone.ID
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1000, gone))
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1001, back))
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 1002, nil, alloc.Job))
+	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 1003, []*structs.Allocation{alloc}))
+	must.NoError(t, s1.clearAllHeartbeatTimers())
+	must.NoError(t, s1.initializeHeartbeatTimers())
+	status := func(node *structs.Node) string {
+		t.Helper()
+		out, err := store.NodeByID(nil, node.ID)
+		must.NoError(t, err)
+		return out.Status
+	}
+
+	// Without its token the leader may not write.
+	token := s1.getLeaderAcl()
+	s1.setLeaderAcl("")
+	s1.invalidateHeartbeat(gone.ID)
+	s1.invalidateHeartbeat(back.ID)
+	must.Eq(t, structs.NodeStatusReady, status(gone))
+	must.Eq(t, 2, s1.activeHeartbeats())
+	must.True(t, s1.unheardNodes()(gone.ID)) // it looks ready and can be gone
+
+	// The heartbeat of a node takes the place of the next try.
+	_, err := s1.resetHeartbeatTimer(back.ID)
+	must.NoError(t, err)
+
+	time.Sleep(300 * time.Millisecond) // some tries that fail too
+	must.Eq(t, structs.NodeStatusReady, status(gone))
+	s1.setLeaderAcl(token)
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return status(gone) == structs.NodeStatusDown }),
+		wait.Timeout(10*time.Second), wait.Gap(10*time.Millisecond)))
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		evals, err := store.EvalsByJob(nil, alloc.Namespace, alloc.JobID)
+		return err == nil && len(evals) > 0
+	}), wait.Timeout(10*time.Second), wait.Gap(10*time.Millisecond)))
+	must.Eq(t, structs.NodeStatusReady, status(back))
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return s1.activeHeartbeats() == 1 }),
+		wait.Timeout(10*time.Second), wait.Gap(10*time.Millisecond)))
+	must.Nil(t, s1.unheardNodes())
+}
+
+// The status can be written and what comes after it fail. The next try makes the evaluations, and
+// does not tell of the missed heartbeat again.
+func TestHeartbeat_InvalidateHeartbeat_TryAgainWhenDown(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanupS1()
+	testutil.WaitForLeader(t, s1.RPC)
+	store := s1.fsm.State()
+
+	node, alloc := mock.Node(), mock.Alloc()
+	node.Status = structs.NodeStatusDown
+	alloc.NodeID = node.ID
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 1001, nil, alloc.Job))
+	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 1002, []*structs.Allocation{alloc}))
+	before, err := store.NodeByID(nil, node.ID)
+	must.NoError(t, err)
+
+	s1.invalidateHeartbeat(node.ID)
+	after, err := store.NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.NodeStatusDown, after.Status)
+	must.Len(t, len(before.Events), after.Events)
+	evals, err := store.EvalsByJob(nil, alloc.Namespace, alloc.JobID)
+	must.NoError(t, err)
+	must.Len(t, 1, evals)
+}
+
 func TestHeartbeat_ClearHeartbeatTimer(t *testing.T) {
 	ci.Parallel(t)
 

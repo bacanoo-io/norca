@@ -27,6 +27,9 @@ const (
 	// NodeHeartbeatEventMissed is the event used when the Nodes heartbeat is
 	// missed.
 	NodeHeartbeatEventMissed = "Node heartbeat missed"
+
+	// invalidateRetryInterval is the retryInterval of the servers.
+	invalidateRetryInterval = 10 * time.Second
 )
 
 var (
@@ -52,6 +55,10 @@ type nodeHeartbeater struct {
 	// it is empty after failoverTTL. It is nil until the timers are set up, and has the
 	// lock of the timers.
 	unheard map[string]struct{}
+
+	// retryInterval is how long the leader waits, and up to as long again, before it tries again to
+	// mark a node whose heartbeat is missing.
+	retryInterval time.Duration
 }
 
 // nodeTimer is the timer of the next heartbeat of a node (Norca).
@@ -69,8 +76,9 @@ type nodeTimer struct {
 // failed node heartbeats.
 func newNodeHeartbeater(s *Server) *nodeHeartbeater {
 	return &nodeHeartbeater{
-		srv:    s,
-		logger: s.logger.Named("heartbeat"),
+		srv:           s,
+		logger:        s.logger.Named("heartbeat"),
+		retryInterval: invalidateRetryInterval,
 	}
 }
 
@@ -235,6 +243,10 @@ func (h *nodeHeartbeater) expired(timer *nodeTimer) bool {
 
 // invalidateHeartbeat is invoked when a heartbeat TTL is reached and we
 // need to invalidate the heartbeat.
+//
+// When that fails it is tried again. The node sends nothing that would start a new timer, so it
+// would look ready until the next change of the leader, and its allocations would have no
+// replacement (Norca).
 func (h *nodeHeartbeater) invalidateHeartbeat(id string) {
 	defer metrics.MeasureSince([]string{"server", "heartbeat", "invalidate"}, time.Now())
 	// Clear the heartbeat timer
@@ -246,10 +258,18 @@ func (h *nodeHeartbeater) invalidateHeartbeat(id string) {
 	h.heartbeatTimersLock.Unlock()
 
 	// It looks ready until its new status is written below.
+	failed := false
 	defer func() {
 		h.heartbeatTimersLock.Lock()
 		defer h.heartbeatTimersLock.Unlock()
-		delete(h.unheard, id)
+		if !failed {
+			delete(h.unheard, id)
+			return
+		}
+		// A timer that is there is of a heartbeat that came meanwhile.
+		if _, ok := h.heartbeatTimers[id]; !ok && h.srv.IsLeader() {
+			h.resetHeartbeatTimerLocked(id, h.retryInterval+helper.RandomStagger(h.retryInterval))
+		}
 	}()
 
 	// Do not invalidate the node since we are not the leader. This check avoids
@@ -292,10 +312,15 @@ func (h *nodeHeartbeater) invalidateHeartbeat(id string) {
 	if canDisconnect && hasPendingReconnects {
 		req.Status = structs.NodeStatusDisconnected
 	}
+	if node.Status == structs.NodeStatusDown {
+		// The try before wrote the status, and something after it failed.
+		req.NodeEvent = nil
+	}
 	var resp structs.NodeUpdateResponse
 
 	if err := h.srv.RPC("Node.UpdateStatus", &req, &resp); err != nil {
-		h.logger.Error("update node status failed", "error", err)
+		h.logger.Error("update node status failed, it is tried again", "node_id", id, "error", err)
+		failed = true
 	}
 }
 
