@@ -70,3 +70,24 @@ func TestExecutor_Isolation_MakeExecutable_Chroot(t *testing.T) {
 		must.Eq(t, 0o600, fileMode(t, script))
 	}
 }
+
+// The directory of the allocations may itself be reached through a link of the
+// operator.
+func TestCopyChrootFile_LinkedAllocDir(t *testing.T) {
+	ci.Parallel(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	must.NoError(t, err)
+	host := filepath.Join(root, "script")
+	must.NoError(t, os.WriteFile(host, []byte("#!/bin/bash\n"), 0o600))
+	must.NoError(t, os.Mkdir(filepath.Join(root, "data"), 0o755))
+	must.NoError(t, os.Symlink("data", filepath.Join(root, "alloc_dir")))
+
+	taskDir := filepath.Join(root, "alloc_dir", "alloc", "web")
+	path := filepath.Join(taskDir, host)
+	must.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	must.NoError(t, os.Link(host, path))
+
+	must.NoError(t, copyChrootFile(taskDir, path))
+	must.Eq(t, 0o755, fileMode(t, path))
+	must.Eq(t, 0o600, fileMode(t, host))
+}

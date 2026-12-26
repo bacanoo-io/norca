@@ -993,7 +993,11 @@ func copyChrootFile(taskDir, path string) error {
 	if err != nil {
 		return err
 	}
-	return taskfs.WriteFile(filepath.Dir(taskDir), resolved, contents, fi.Mode().Perm()|0555)
+	allocDir, err := filepath.EvalSymlinks(filepath.Dir(taskDir))
+	if err != nil {
+		return err
+	}
+	return taskfs.WriteFile(allocDir, resolved, contents, fi.Mode().Perm()|0555)
 }
 
 // filepathIsRegular verifies that a filepath is a regular file (i.e. not a
