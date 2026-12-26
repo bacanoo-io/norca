@@ -48,7 +48,7 @@ type nodeHeartbeater struct {
 	// unheard are the nodes, by ID, that were not down when this server became the leader, and of
 	// which it has not heard since. They look ready in the state and can be gone all the same.
 	// A node leaves it with its first heartbeat, or once its timer expired and it was marked, so
-	// it is empty after FailoverHeartbeatTTL. It is nil until the timers are set up, and has the
+	// it is empty after the time that initializeHeartbeatTimers gives the nodes. It is nil until the timers are set up, and has the
 	// lock of the timers.
 	unheard map[string]struct{}
 }

@@ -43,7 +43,7 @@ const (
 // A server makes a few plans at a time. A few more requests wait for their turn, up to
 // 5 seconds, and the others are refused with 429. A plan ends after 10 seconds, and says
 // how many allocations it did not look at. Those that only a node would take of which a new
-// leader has not heard yet count as such too: the node can be gone.
+// leader has not heard yet count as such too (Unheard): the node can be gone.
 func (n *Node) DrainPlan(args *structs.NodeSpecificRequest, reply *structs.NodeDrainPlanResponse) error {
 	authErr := n.srv.Authenticate(n.ctx, args)
 	if done, err := n.srv.forward("Node.DrainPlan", args, args, reply); done {
@@ -102,6 +102,7 @@ func (n *Node) DrainPlan(args *structs.NodeSpecificRequest, reply *structs.NodeD
 	for _, s := range stuck {
 		if s.Kind == drainplan.Unheard {
 			plan.Unchecked++
+			plan.Unheard++
 			continue
 		}
 		if aclObj != nil && !aclObj.AllowNsOp(s.Alloc.Namespace, acl.NamespaceCapabilityReadJob) {

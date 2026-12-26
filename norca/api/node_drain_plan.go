@@ -31,6 +31,11 @@ type NodeDrainPlan struct {
 	// time for the answer was over, or have a place only on nodes of which a new
 	// leader has not heard yet. Only an answer with 0 is complete.
 	Unchecked int
+
+	// Unheard is how many of Unchecked have a place only on such nodes. It is 0
+	// once the wait of a new leader for the first heartbeats is over: failover_heartbeat_ttl,
+	// or longer with more than about 7,250 clients.
+	Unheard int
 }
 
 // NodeDrainPlanAlloc is an allocation without another place.

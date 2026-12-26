@@ -231,6 +231,7 @@ func TestNode_DrainPlan_NewLeader(t *testing.T) {
 	plan := ask()
 	must.Len(t, 2, plan.Unplaced) // the pinned ones, whoever is there
 	must.Eq(t, 1, plan.Unchecked)
+	must.Eq(t, 1, plan.Unheard)
 
 	iter, err := s.State().Nodes(nil)
 	must.NoError(t, err)
@@ -241,4 +242,5 @@ func TestNode_DrainPlan_NewLeader(t *testing.T) {
 	plan = ask()
 	must.Len(t, 2, plan.Unplaced)
 	must.Eq(t, 0, plan.Unchecked)
+	must.Eq(t, 0, plan.Unheard)
 }
