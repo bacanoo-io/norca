@@ -194,7 +194,7 @@ The findings of SR2, SR3, session 2 of SR5, SR7, SR9 and SR10. Their fixes are o
 | SR5-125 | low | An index above the count stays live when two lower ones whose clients are away are lost one after the other (found on the joined branch, older) | fixed for batch jobs; taken back for service jobs, as it stopped a running one for one that waits (2fa3ec1cb, 137cd5763) |
 | SR5-126 | low | Three more faults of the reconciler: a replaced allocation whose client is away migrates, a preempted index comes after one that gave up, a lost one above the count is replaced (found during the fixes) | fixed: b9e4c7da8, 601dc1221, 76387dd8c |
 | SR5-127 | low | The node of a disconnected client is purged and then the deployment ends: the plan is refused once, with `all_at_once` the end of the deployment is lost too (since 3601180af, final review) | fixed: 24487082b |
-| SR5-128 | low | Batch work that is reported in the moment in which its node is taken for lost is done again (older) | open |
+| SR5-128 | low | Batch work that is reported in the moment in which its node is taken for lost is done again (older) | fixed: 4094c2dd8 |
 | SR5-129 | low | With a paused or failed deployment one placement is made instead of two, when one lower index waits since a preemption, drain or loss and an allocation above the count is lost (final review; partly older) | fixed: 9fb1450e6 |
 | SR6-001 | medium | `job plan` shows 18446744073709551614 creates | fixed: 71b5dddd5 |
 | SR6-002 | high | An update without room stops the old system allocation | fixed: a0d91b0be |
@@ -322,7 +322,7 @@ The findings of SR2, SR3, session 2 of SR5, SR7, SR9 and SR10. Their fixes are o
 | SRF-002 | high | The same in the new form, also with sound machines of another sort | only on feat/node-scaling-model, open there |
 | SRF-003 | medium | After a new leader, work that every machine takes waits 24 hours for the trial of other work, group at 0 (new form) | only on feat/node-scaling-model, open there |
 | SRF-004 | low | The new form reads the live state beside its snapshot; one trial in each group of a pool at once | only on feat/node-scaling-model, open there |
-| SRF-006 | low | The node of an allocation that waits for its reschedule delay looks empty and can be removed (older) | open |
+| SRF-006 | low | The node of an allocation that waits for its reschedule delay looks empty and can be removed (older) | fixed: 81371ac12, and norca-platform (an empty node is asked for its waiting work too) |
 | SRF-010 | high | Work is stopped before the nodes bought for it join and started again 20 to 50 minutes later, the group is at 0: it gets no node until 24 hours after the first purchase (declared form) | only on feat/node-scaling-declared, which stays out of the package |
 | SRF-011 | medium | A group that declares nothing buys one node a day for work that its standing node of the same template refuses (declared form) | only on feat/node-scaling-declared, which stays out of the package |
 | SRF-012 | medium | A node that is gone showed no room beside a system job; the system job is made smaller or removed: the nodes come a day later (declared form) | only on feat/node-scaling-declared, which stays out of the package |
@@ -340,8 +340,8 @@ The findings of SR2, SR3, session 2 of SR5, SR7, SR9 and SR10. Their fixes are o
 | SRF-024 | medium | A static node stands by and one other driver of the working own node is not healthy: the group gets no node for any work (from the fix of SRF-022) | fixed: 387341e5e to 7fcffea7e |
 | SRF-025 | medium | One replacement that never joins keeps a group whose nodes are all dead down for ever (from the fix of SRF-020) | fixed: norca-platform 44f1ce3, further tries every `repair.retry_after`, 10 minutes to a day |
 | SRF-026 | medium | New machines need longer than `join.slow_after` to join: the same work buys again and again, up to the maximum of the group (4 to 16 for work that needs 8; older) | fixed: 387341e5e to 7fcffea7e |
-| SRINT-001 | low | With `max_parallel` = 1 and no room on 5 nodes, `job plan` of a system job says 5 updates, a service job says 1 | open: which number is meant has to be decided first |
-| SRINT-002 | low | A batch allocation that is done while its node is taken for disconnected gets no evaluation and runs twice (older, very rare) | open |
+| SRINT-001 | low | With `max_parallel` = 1 and no room on 5 nodes, `job plan` of a system job says 5 updates, a service job says 1 | fixed: 6fd1194d0, no more updates are named than one round makes |
+| SRINT-002 | low | A batch allocation that is done while its node is taken for disconnected gets no evaluation and runs twice (older, very rare) | fixed: 4094c2dd8 |
 | SRINT-003 | low | `job plan` of a system job searches each update in a list (95 ms at 5000 nodes; from this round) | fixed: a1c2454bc |
 | - | none | A system or sysbatch job that waits on a full node counts as demand for new nodes | not a defect: BlockedEvals.Evals leaves both types out before the demand is collected; the test that showed it went past that filter. Two tests guard it now |
 | REV2-3 | low | The node scaling uses the datacenter spread of the group or else of the job, the scheduler counts both (found in the review of the fixes of SR2) | fixed: 53b5d1106 |
@@ -361,6 +361,109 @@ The findings of SR2, SR3, session 2 of SR5, SR7, SR9 and SR10. Their fixes are o
 | SR10-014 | medium | A scale down during a deployment leaves it running until its progress deadline (found during the fixes) | fixed: 86d876da9 |
 | SR10-015 | low | A scale up, the loss of an old allocation and a scale down leave a deployment running until its progress deadline: 5 of 1800 random runs (found during the fixes) | fixed: f9cdac851 |
 
+### Third round (2026-12-25): open list, join retry, batch jobs
+
+The branches of this round: `fix/open-list`, `feat/join-retry-ui`, `feat/batch-jobs`. How batch jobs work now is in [batch-jobs.md](../batch-jobs.md).
+
+| Finding | Severity | Title | State |
+| --- | --- | --- | --- |
+| OL-001 | low to medium | With `scale_down.selector = "empty"` a node goes although a failed allocation on it waits for its delay and has no other place | fixed: norca-platform, see SRF-006 |
+| OL-002 | low | N-A14 reproduced: only in a canary phase, 8 versions later, when the running version was never marked stable | fixed: 28950a532, the versions that run are kept |
+| OL-003 | low | A node is held for a waiting allocation that it could not take any more itself; ends with the delay | fixed: aa03b95d4 |
+| OL-004 | info | N-A28: after 1 or 2 failures and a long run the series is `5s 10s 15s 25s` instead of `5s 5s 10s 15s` | fixed: 0d8877e68 |
+| OL-005 | info | 4094c2dd8 changes what an old log entry with this race becomes; counts only once there are releases | no change |
+| - | low | The end of a drain was told twice | fixed: 129867557 |
+| - | low | `job validate` and `job plan` did not refuse the `scaling` block of a system job | fixed: 66988f7d7 |
+| - | low | Fields without effect in system and sysbatch jobs, and a `count` of 0 in a system job, gave no warning | fixed: 25d32e606, aa5c9aa48 |
+| - | low | 14 modified files had no Norca copyright line | fixed: 6565c3e97 |
+| JR-001 | high | A stopped node group with a headroom climbs to its maximum, and buys all of it at the first join | fixed: dd73d031b |
+| JR-002 | medium | A stopped group takes an equal share of new work from a healthy one | fixed: dd73d031b |
+| JR-003 | medium | The work is gone, and the stopped group goes on buying | fixed: dd73d031b |
+| JR-004 to 006 | low | A lost status write, a try that was never listed, a clock that was ahead | fixed in norca-platform |
+| JR-007 | question | A rolling replacement that stopped does not go on by itself | decided: stays so |
+| JR-008 | low | Machines of the old template stop the new one (older) | fixed: norca-platform 99e1dbc, d2302b5: each machine says its template |
+| JR-009 | low | Documentation | fixed |
+| JR-010 | high | Of two stopped groups one is never tried again (from the fix of JR-001) | fixed: c5fb6cfc6, stopped groups take turns |
+| JR-011 | medium | `max_nodes` of a pool was counted in two ways | fixed: a37fa6d96 |
+| JR-012 | low | One decision without a stopped group differs, in a pool with `max_nodes` | intended, in the changelog |
+| JR-013 | high | A stopped group whose dead nodes are being replaced keeps the turn for good | fixed: fb56d6a01 |
+| JR-014 | low | The turn stays with a group whose operator is gone | fixed: ccaa40243, a turn ends after `join.deadline` + 5 minutes |
+| JR-015 | medium | A group over its quota breaks off the try of a stopped group when machines take more than about 10 minutes to join; no worse than before the round | fixed: b84af92e7 |
+| JR-016 | low | A group that never stopped holds work with nodes that its status calls joining, when its operator is gone (older) | fixed: da79eabda, 0f2c260de |
+| JR-017 | low | The oscillation protection also counts nodes that were asked for and never made. When work comes and goes three times within 10 minutes, a stopped group keeps its raised scale for up to 10 minutes longer. No machine is made for it: the next try is `join.retry_after` (at least 10 minutes) away (seen in the lab, about half a minute) | fixed: e30c45953 |
+| BJ-001 | high | With `interrupted = "fail"` work that failed by itself is held as interrupted | fixed: 6912d1776 |
+| BJ-002 | medium | With "fail" a change of only the count stops running work and starts it again | fixed: 3dbb1fd36, a99a77ec9 |
+| BJ-003 | high | With `kill_exit_done` a killed task whose exit is not known counts as done | fixed: 54a75deb1 |
+| BJ-004 | medium | With "fail" work that never started is held when the group has a poststop task | fixed: 841f3c79b |
+| BJ-005, BC-002 | low | A replacement that was not needed holds the work | fixed: 25af2a69e, 08e8d5ae7 |
+| BJ-006 | decision | With "fail" a new version runs work again that failed for good | decided: it does not; f503e6a2b |
+| BJ-007 | low | An allocation that its client lost track of; the text of `alloc move` | fixed: 8bca0fb30 |
+| BJ-008 | low | With "fail" work kept the older version when the new one came beside a stop | fixed: a99a77ec9 |
+| BJ-009 | medium | With "fail" running work was started a second time when a version came while its client was away | fixed: c3bf67b24, a99a77ec9 |
+| BC-001 | high | With "fail" stopped work starts a second time when its poststop task fails (from the fix of BJ-001) | fixed: 009317eb4, fdaa313b4 |
+| BC-003 | high | Finished work whose poststop task fails counts as stopped and runs again without a delay or a limit, also by default (from the fix of BC-001) | fixed: fdaa313b4, only `interrupted = "fail"` asks how the work ended, and by the order of the events |
+| BC-004 | low | The checker of the simulation could miss a replacement made too early beside a poststop task | fixed: b0d8dc5c6 |
+| BD-001 | medium | With "fail" work that its client stopped just before a restart counts as running: it is neither held nor done again, and the job stays "running" | fixed: 4cb420526, every state with every event is tested; 6be4cddb6 (simulation) |
+| - | medium | With "fail" the reason of a kill was forgotten when the task ran again before the signal: failed work was held as interrupted | fixed: 4cb420526 (found by that table) |
+| BD-002 | low | With "fail" the reason of a kill drops out of the 10 events that the client keeps, after 3 restarts within the `shutdown_delay` of the group: failed work is held | fixed: 2e801eecf, the first reason is kept |
+| BE-001 | low | With "fail" work that ended well in the `shutdown_delay` of its task is held when a poststop task fails then | fixed: 2e801eecf |
+| BS-001 | high | Garbage collection forgets the finished work of a stopped job | fixed: f90404f79 |
+| BS-002 | high | "Run again" on a launch of a periodic job takes its parent away | fixed: 4e7774e7c, 8dffab2b1 |
+| BS-003 to 010 | medium to low | What API, CLI and UI say of the work, and its cost | fixed: a0ed9f828, 2eaed0fc6, 8dffab2b1, 36b832348, 10293dda6; BS-007 documented |
+| BS-011 to 014 | low | Texts | fixed: 1c37681af and the documentation |
+
+### The rest of the open list (2026-12-26)
+
+The branches: `fix/rest-scheduler`, `fix/left-server-name`, `fix/rest-scaling`, `fix/failover-heartbeat`, `fix/stop-after-disconnect` (norca), `fix/rest-scaling`, `fix/operator-clocks` (norca-platform). RS, RV, PV: review of the scheduler fixes; RC, RZ: of the node scaling; RH, RA: of the heartbeats and of `stop_after_client_disconnect`; RL: of the renamed server.
+
+| Finding | Severity | Title | State |
+| --- | --- | --- | --- |
+| Seed 322171111569 | low | The plan applier refuses a node, and with it the stop of a failed allocation there; its desired status stayed `run` for good. No work was lost | fixed: 16bcd1891 |
+| - | medium | While canaries wait, a lost allocation was replaced with a version that was rejected at its gate | fixed: 28950a532 |
+| - | medium | A connection between two servers that had a streaming request (logs, exec, monitor, events, snapshot) counted as in use for good, and one with a broken session made streaming requests fail | fixed: b2c62ca80 |
+| - | low | A version without an `update` block was placed as part of the deployment of the version before, when that still ran | fixed: aff5edc00 |
+| - | low | A canary in a group that is scaled to 0 had the score minus infinity | fixed: ffb307652 |
+| RS-001 | medium | The version of the replaced allocation was looked up by its number, and the servers had deleted it | fixed: 776f4af22 |
+| RS-002 | medium | All deployments were walked for each group of each deployment | fixed: 3557377e2 |
+| RS-003 | medium, test tool | The check of the replacements in the simulation did not know the window of 1 s of the scheduler | fixed: 0ff0ae97a |
+| RS-004 | low | A canary that failed beside a refused stop was still counted as a canary | fixed: fb8e6ea39 |
+| RS-005 | low | That the place of an allocation is gone was read from its description | fixed: 9343f3d24, field `PlaceGone` |
+| RS-006 | medium | Which version a place gets was decided in several places, not always the same way | fixed: 6dd713a90, one rule `placeVersions.of` |
+| RV-001 | decision | A version without a canary whose rollout failed is given to lost and added places. Older than the round | decided: stays in this round, a branch of its own later |
+| RV-002 | medium | A place without room did not get the version that serves when the canaries failed | fixed: 9ea29c54a |
+| RV-003 | low | An update in place joined the deployment of an older version | fixed: 41f398037 |
+| RV-004 | low | The version that serves was compared anew for each group | fixed: 93c8fc1f7 |
+| PV-1 | info | A promoted canary and the older allocation beside it have one index as long as the group is short of nodes; the count is right. Older than the round | open, harmless |
+| RL | high | A server that comes back with its data and a new name was taken out of Raft by its old name | fixed: cc2e1e917 |
+| RL-001 | medium | A renamed server that failed was taken out past `cleanup_dead_servers = false` and `min_quorum` (from the fix) | fixed: 3dc8cf3bc |
+| JR-018 | medium | A new leader does not know that a node group was refused, and breaks off the try of another group | fixed: e2ca1e98b, `status.refusal` |
+| JR-019 | medium | Each new leader begins the waits of the node groups and of `settle_timeout` again; with leaders that change more often than a wait lasts nothing is lowered | fixed: b258dc769, `status.waits` |
+| JR-020 | low | The time to join is counted between the clock of the operator and that of the provider: 12 minutes ahead and no slow machine ever joins | fixed: norca-platform dc27b79, 64dbd59 |
+| - | low | The heartbeat of a provider and the age of a foreign node were judged between two clocks | fixed: norca-platform 1ce1c31, 19b238d |
+| RC-001 | medium | 100 or more nodes that stand by push the other waits of a group out | fixed: 95c7fcb60 |
+| RC-002, RC-003 | low | The time without a leader counted as time in which somebody could act | fixed: 0aef730df |
+| RC-004 | medium | A new leader lowers a group and counts on nodes that were lost together with the old one | fixed: 0aef730df, 08bf8bf1b |
+| RC-005 | low | A group with a wait that lasts writes its status 12 times an hour | fixed: 0aef730df |
+| RC-006 | low | A forced garbage collection ends the hold of `settle_timeout` after instances were lost | fixed: 6942b9cbc |
+| RC-007 | low | Machines of the new template do not count as failures when they were made for a request from before the change | fixed: norca-platform d2302b5 |
+| RC-008, RC-009 | low to medium | A node not heard of was still counted for the pool; `status.nodes[].seen` was also written for nodes that had joined | fixed: 4223ea3c5, 7babff91b, norca-platform ce881bb, ab12646 |
+| RZ-001 | medium | A node that the leader has not heard of made another group look too large, so a node in use went | fixed: d1ab9047b |
+| RZ-002 | low | A node stays ineligible when the provider names no request | fixed: norca-platform 237faa5; a copied first bootstrap of a request made again stays open |
+| - | high | With about 7500 clients or more a new leader could take sound nodes for lost: it waited 5 minutes, and clients were told to wait longer | fixed: d0e1e399c, it waits for twice the interval and the grace |
+| - | low | A write of a node that fails was answered as done | fixed: 7846a68c2 |
+| RH-001, RH-002 | low to medium | That wait does not count nodes that were removed, or settings that were changed, just before the change of the leader | documented |
+| RH-004 | high | `stop_after_client_disconnect` counted from the last heartbeat: when it is shorter than the time to the next one, the client stops sound allocations. Older than the round | fixed: 489a4271f |
+| RA-001 | high | The answer to a heartbeat is lost, and the servers find the node lost before the client counts to its end | fixed: 0323683af, a heartbeat never brings the end forward |
+| RA-002 | high | The stop on the client waited for servers that cannot be reached (services, leases) | fixed: 0323683af |
+| RA-003 | medium | A client that comes back for a moment after the loss counted anew | fixed: 0323683af, it asks for its allocations first |
+| - | high | The first setup of the secret store was four Raft entries. When the leader was lost in between, the store counted as initialized and no server could ever unseal it | fixed: 141fa1038, one entry |
+| RZ-003 | medium | A setup of the secret store that was held up, while its server lost the leadership and won it again, replaced the store that another call had set up | fixed: 4df55a094, the entry only creates |
+| RZ-004 | low | A setup beside a rekey of the shares seal was wrapped by the old shares only | fixed: 4df55a094, the entry names the seal configuration |
+| RZ-005 | medium | A rewrap to shares is stored, but its answer is lost with the leader: nobody has the shares. A new region refuses every further rewrap as "in progress". A region with a keyring completes it, and cannot be unsealed after a restart; a second rewrap before that heals it. Older than the round | open |
+| RZ-006 | low | A setup of the secret store that is refused because the seals changed meanwhile answers with a 503 whose text speaks of a check index; the next call works. One more try in `initSecretCore` would hide it | open |
+| - | low | `putSecretStoreBlob` writes without a condition: beside a restore it can leave a value of the store of before, and the store does not open, or a new one is refused. Found by reading | open |
+| RA-006, RA-007 | low | The count was stored after the last allocation, and a slow disk held it up | fixed: 0323683af |
+
 ## Decisions
 
 | Question | Decision |
@@ -376,6 +479,13 @@ The findings of SR2, SR3, session 2 of SR5, SR7, SR9 and SR10. Their fixes are o
 | SR3-006 `migrate.max_parallel` at a preemption | It counts over all nodes of an evaluation. The old behaviour and its defect are described under "Measurements", SR3. |
 | Few nodes report | A scale down needs reports of half of the allocations; the hold is recorded from time to time. |
 | Allocations that gave up, after a purge | They do not count for the new job. |
+| Finished batch work and a new version | It stays done when the tasks are the same, also over `job stop` and `job run`; `job run -rerun` does all again. |
+| Failed batch work under `interrupted = "fail"` | A new version does not start it. Changed tasks, `-rerun` or `job eval -force-reschedule` do. |
+| `count = 0` of a system job | A warning, no refusal. |
+| `max_failures` of a node group reached | One node is tried again every `join.retry_after`, 10 minutes to a day, 1 hour by default. |
+| A failed new version without a canary, for lost and added places (RV-001) | Stays in this round; changed later on a branch of its own. |
+| `stop_after_client_disconnect` beside a drain, a preemption or an update while the client is cut off (RA-009, RA-012) | Stays in this round, documented; changed later on a branch of its own. |
+| A rolling replacement that stopped, nodes that join but cannot run the work | No timed retry; the second is decided separately later. |
 
 ## Open
 
@@ -384,23 +494,42 @@ Found during the fixes and the reviews of the fixes. None is a loss against the 
 | ID | What |
 | --- | --- |
 | N-A12 | After a scale down a disconnected allocation keeps the place of one that is lost, until its time is over. **Fixed:** a512e3eed, 11132766e. |
-| N-A14 | Two allocations of one name after more than 6 versions during a canary phase or a gate: the servers keep 6 versions. |
+| N-A14 | Two allocations of one name after more than 6 versions during a canary phase or a gate: the servers keep 6 versions. **Fixed:** 28950a532. |
 | N-A15, N-A21 | At a gate one more than the count can run after several changes of the count while a client is away. **Fixed:** 976de9282, bc17e1f2d. |
-| N-A16 | After a scaling to a lower count and back, a lost allocation of the older version starts again at a gate. |
-| N-A17 | A missing index above the lowest free one is filled first; the count is right. |
+| N-A16 | After a scaling to a lower count and back, a lost allocation of the older version starts again at a gate. **Fixed:** 7fd280391; not for a count of 0 and back by versions before an evaluation. |
+| N-A17 | A missing index above the lowest free one is filled first; the count is right. **Fixed:** 43a8d6c3e; not with `per_alloc` volumes. |
 | N-A19 | After a change of the `reschedule` block the delays go on from those of the block before. **Fixed:** e21c2fca4. |
 | N-A20 | A deployment stays `running` after the count was raised while it ran, until the next evaluation. **Fixed:** d8d9bac67. |
-| N-A24, N-A25 | At a gate: a failed allocation of a group that was removed or set to 0 and back before an evaluation starts again; a lost one of a job that was stopped and started before an evaluation is not placed until the approval. **Fixed:** N-A24: 6608d9668; N-A25 stays open. |
+| N-A24, N-A25 | At a gate: a failed allocation of a group that was removed or set to 0 and back before an evaluation starts again; a lost one of a job that was stopped and started before an evaluation is not placed until the approval. **Fixed:** N-A24: 6608d9668; N-A25: 7fd280391, as N-A16. |
 | N-A26 | Batch: with a lower count a complete allocation counts, and one that works is stopped. **Fixed:** 37138060b. |
-| N-A27 | More than 50 `per_alloc` volumes that exist but cannot be used: one that fits may wait for the next evaluation. Before the fixes every one was tried, at a cost of seconds for each evaluation. **Fixed:** f13046b20; the limit stays for volumes out of reach. |
-| N-A28 | Fibonacci: after a long run while the delay is still the first value, the next one is one step too long, once. |
+| N-A27 | More than 50 `per_alloc` volumes that exist but cannot be used: one that fits may wait for the next evaluation. Before the fixes every one was tried, at a cost of seconds for each evaluation. **Fixed:** f13046b20; f68c8cefe: the limit stays for more than 50 volumes with different topologies, each reachable from more than 100 nodes. |
+| N-A28 | Fibonacci: after a long run while the delay is still the first value, the next one is one step too long, once. **Fixed:** 0d8877e68. |
 | N-A29 | A replacement that is stopped on a node that is down shows as running until the next evaluation of the job. **Fixed:** 944acff3e. |
-| N-M5 | A `per_alloc` CSI volume in use: its release does not wake the job when another volume of the group failed first. **Fixed:** a5c934cff; not when the first failure names no volume. |
+| N-M5 | A `per_alloc` CSI volume in use: its release does not wake the job when another volume of the group failed first. **Fixed:** a5c934cff; f68c8cefe. |
 | N-M7 | The autoscaler does not count a batch allocation that finished while its client was away, for the quota ceiling. **Fixed:** 1366e185d. |
 | N-B10 | `norca job restart -reschedule` of a system job stops an allocation before it finds that the token may not evaluate. **Fixed:** 3ace3e87b. |
 | N-C6 | Around a change of the leader the wake-ups for `colocate`, preemption and `memory_max` can be lost. **Fixed:** 62f17ce08, 6755aa8bb. |
 | SR1-012 | A score of NaN when all CPU or memory of a node is reserved; not reachable. **Fixed:** f98d9725f. |
 | N-A4 | The recorder of the simulation can shrink a finding to another cause. Test tool only. **Fixed:** 12a527c87. |
+| Seed 821917 | A failed deployment: the replacement shows the last good version, which differs only in the count, until the next evaluation. About 1 of 3000 seeds. **Fixed:** 28950a532. |
+| Seed 322171111569 | A finding of the simulation shape `batch`, the same on 701d19ca3; not looked into. **Fixed:** 16bcd1891. |
+| RV-001 | A new version without a canary whose rollout failed is given to allocations that are lost or added afterwards. Decided 2026-12-26: changed later, on a branch of its own. |
+| RA-004, RA-005 | `stop_after_client_disconnect`: a suspended machine, or a clock set back while the client is down, lengthens the count on the client. It needs the boot clock of each system. |
+| RA-008 | The node comes back, asks for its allocations and is cut off again before a plan from its down time is applied: two can run. Milliseconds, seconds for thousands of allocations. The place is the plan applier. |
+| RA-009, RA-012 | While the client is cut off and not yet found lost, a purge, `down` by hand, a drain, a preemption or a destructive update replaces the allocation without the wait: two can run. Older than the round, documented. Decided 2026-12-26: changed later, on a branch of its own. |
+| RA-011 | `stop_after_client_disconnect` is shortened while the client is cut off: the servers count the new time, the client the old one. Older than the round. |
+| RA-013 | `failoverTTL` does not count nodes that were purged just before a change of the leader. Matters from about 7500 nodes. |
+| RA-014 | After a restart of the client an allocation with one failed task is not counted any more while others still run. |
+| RZ-002 | A request that is made again after all its machines were lost has the same number and names, so a node with a copy of the first bootstrap is made eligible. |
+| Clocks | `-zone-ttl` (acme, dnsrecord) and `-class-ttl` (loadbalancer) compare the clocks of two machines. A node without `norca.request` is judged by the times of the provider. |
+| Drain simulation | The simulated drain of one allocation of a job with 50 groups and 2000 allocations takes 1.24 ms, 0.66 ms before the version rule (RS-006). |
+| Orphans | They stay when the leader of the operator changes more often than every 15 to 20 minutes. |
+| Heartbeat write | When the write that marks a node as down fails, the node looks ready for good. Seen by reading. |
+| Renamed server | With `cleanup_dead_servers = false`: a server that leaves on purpose under its new name while its old one is still failed (up to three days) stays a voter, until `server force-leave` of the old name or `operator raft remove-peer`. |
+| CDC reader | In the first second after the bus of a region starts a reader gets `no responders` and has to ask again. |
+| Quorum | `server force-leave` of several failed servers takes each out at once; only autopilot keeps `min_quorum`. |
+| Very large regions | With 10000 clients and a new leader every 6 minutes a lost node is never found, and with one every 5 minutes no group is lowered. Calculated. |
+| Tests | Under heavy load (TestSecretStore_LeadershipLoss, 50 of 60 runs, TestOperator_RaftRemovePeerByAddress_ACL and TestRPC_ConsistentRead are mended: `78c00b91c`, `265aff774`): TestWatcher_AutoPromoteDeployment, TestAutopilot_StandbyFailover. |
 
 Fixed after the merge: N-A23, a disconnected allocation that stayed `unknown` after its time was over (merged 2026-12-23, norca 87600dd9f).
 Merged 2026-12-23 too: N-A31, no evaluation waited for the end of `max_client_disconnect` of a system job (norca c5dcc8650); N-A30, the replacement of a disconnected allocation got an index above the count (norca f7535eb47); N-A32, a disconnected allocation was not replaced while a version with a lower count waited for its approval (norca dfc9ceb3d). A count of 0 while all clients are away waits for the approval only when a client is back; nothing is stopped before it.
@@ -1019,8 +1148,127 @@ norca 8fd1c943c and norca-platform 44f1ce3; scheduler, csi and drain-shutdown on
 | a replacement that never joins, `retry_after` 10m | the next one 10 min 5 s after the failure, the scale stays 2, at most 2 machines |
 | loss of a datacenter with a reserve | the work runs in the poll that saw the nodes down, no node bought |
 
+### Third round: open list, join retry, batch jobs (2026-12-25)
+
+| What | Before (701d19ca3) | After |
+| --- | --- | --- |
+| Updates named by `job plan` of a system job, 5 nodes without room, `max_parallel` 1 / 2 | 5 / 5 | 1 / 2 |
+| Work that ends beside the loss of its node, 64 cases | done twice in the red tests | done once in all |
+| 30 fleets, selector `empty`, the only allocation of a node waits for its delay: node gone, work not back | 30 | 0 |
+| `Job.Summary` after a report of a client, 10000 allocations | not computed (first form of this round 25 ms) | 0.86 ms |
+| 100 versions of a batch job with 100 instances, only the priority changes: placed / left | 10000 / 100 | 100 / 100 |
+| Work done twice in 5000 random batch histories, with `kill_exit_done` | 487 | 109 |
+| Work done twice in 5000 random batch histories, new versions | 621 | 284 |
+
+A node group whose nodes do not join for 2 days, on the fleet simulation with the real operator:
+
+| `join.retry_after` | Machines in vain | Time until the group grows after the repair |
+| --- | --- | --- |
+| none (before) | 3 | never |
+| 10m | 115 to 118 | 3 min at most |
+| 1h (default) | 41 | 40 min at most |
+| 24h | 4 to 5 | 23 h 52 min at most |
+
+The price of the turns: work that two stopped groups could take waits for one failed try (`join.deadline`, 15 minutes) of each group before the mended one: 17 min 30 s instead of 2 min in the worst case that was measured.
+
+### The rest of the open list (2026-12-26)
+
+Scheduler, before: norca fbd44b75a.
+
+| What | Before | After |
+| --- | --- | --- |
+| Failed allocation that is never stopped, random seeds, shape `interrupted` | 3 in 911 | 0 in 7670 (two shapes) |
+| The same, shape `batch-rules` | 2 in 1291 | 0 in 3568 |
+| Fibonacci 5 s, 1 or 2 failures, then a long run | `5s 10s 15s 25s` | `5s 5s 10s 15s` |
+| Placement, 1000 allocations, 1000 nodes, CSI volumes missing | 3.4 ms | 4.6 ms |
+| The same, host volumes missing | 3.8 ms | 3.0 ms |
+| The same, no node with the plugin | 6.6 ms | 7.3 ms |
+| The same, a full rack / a full zone for each volume | 7.7 / 7.9 ms | 10.1 / 10.9 ms |
+| Version of each place, 50 groups, 2000 allocations, 200 deployments | 2.9 ms (21.6 ms in between) | 2.5 ms |
+| Register a version with canaries, 20 groups, 500 deployments | 0.14 ms (165 ms in between) | 0.27 ms |
+| Register a job, 50 groups, 2000 allocations, 200 deployments | 0.31 ms (in between) | 0.50 ms |
+| Write a deployment, 20 groups | 0.02 ms (in between) | 0.06 ms |
+| Sessions between servers left open after the forwarding tests | 8 | 0 |
+
+"In between" is a state of the branch before its review.
+
+Servers and clients:
+
+| What | Before | After |
+| --- | --- | --- |
+| Server back under a new name: its peer in Raft | gone 32 ms after the join | stays |
+| TestSealHardening_RewrapServerDown, 200 runs | 14 failed | 0 failed |
+| Sound nodes marked as down in 4 changes of the leader, 10000 made-up clients | 2352 | 0 |
+| A lost node is found after a change of the leader, 10000 clients | 5m | 6m50s |
+| The same, up to 7250 clients | 5m | 5m |
+| Two of an allocation with `stop_after_client_disconnect` run: answer lost / a service, servers cut off / back for a moment | 13.7 s / 9.8 s / 31.7 s | 0; the tasks end 12 to 23 s before the next one starts |
+| Secret store that never opens after a change of the leader during its first use, 16 tests at once on 6 CPUs | 6 of 128 runs | 0 of 256 |
+| 200 random cases of lost answers, short returns and restarts, without the rule of RA-001 / of RA-003 | 32 / 53 with two running | 0 |
+
+Node scaling, virtual time, looks each 30 seconds, before: norca fbd44b75a, norca-platform 3a53ee6:
+
+| What | Input | Before | After |
+| --- | --- | --- | --- |
+| Time to the place, b has stopped, a is over its quota | machines of b join after 4 / 7 minutes | 12m30s / 18m30s | the same |
+| | 12 / 14 minutes | never in 36 h, 45 machines | 28m30s / 32m30s, 13 machines |
+| | 45 minutes, `join.deadline` 1h | never in 36 h, 43 machines | 1h32m, 11 machines |
+| | 14 minutes, a new leader each 5 minutes | never in 36 h, 45 machines | 32m30s, 13 machines |
+| The quota of a ends 3 / 10 / 14 minutes after b began to try a node that never joins | time to the place from then on | 10m30s / 3m30s / 1m | 16m30s / 9m30s / 5m30s |
+| The operator of a is gone for 3 hours while its nodes are to join | time to the place | 3h1m30s to 3h5m30s | 23m30s |
+| A group of 5 whose work is gone is lowered to 1 | one leader / one each 5 minutes | 55m30s / never in 5 h | 55m30s / 55m30s |
+| The own node goes when another one stands by | one leader / one each 5 minutes | 1h10m / not in 5 h | 1h10m / 1h10m |
+| The clock of the operator is 12 minutes ahead, machines join after 4 to 12 minutes | time to the place | never in 36 h, 29 machines in vain | 0.5 to 0.7 h |
+| The clock is 3 hours behind | time to the place | 0.2 to 0.4 h | 1.2 to 1.5 h: late machines are deleted now, so the group stops as any other |
+| Machines in vain in 2 days, one stopped group | `join.retry_after` 1h / 10m | 41 / 115 to 118 | the same |
+
+45 random fleets with the real operator:
+
+| New leader | Looks with waiting work | Longest wait, sum | Machines |
+| --- | --- | --- | --- |
+| never | 2825 -> 2786 | 878 -> 862 | 898 -> 893 |
+| each 5 minutes | 2967 -> 2855 | 1008 -> 900 | 866 -> 891 |
+| each 90 seconds | 18963 -> 18963 | 15944 -> 15944 | 783 -> 783 |
+
+With a leader every 90 seconds nothing with a wait happens, as before.
+
+### Lab, the branches of the third round (2026-12-25)
+
+norca fbd44b75a, norca-platform 3a53ee6; scheduler, placement and drain-shutdown on norca ae2d7ccc4 (before BD-001). Real VMs. All six cases are green in their last run. The first run of batch, nodescaler and nodescaler-work had 6, 1 and 2 red checks: each was a fault of its case; the look at the one of nodescaler also gave JR-017.
+
+| Case | Checks | Time |
+| --- | --- | --- |
+| batch (new) | 218 | 8 min |
+| nodescaler, with the join retry | 326 | 121 min |
+| nodescaler-work | 108 | 53 min |
+| scheduler | 109 | 9 min |
+| placement | 105 | 11 min |
+| drain-shutdown | 17 | 3 min |
+
+The simulation of the fleet with the real operator is green too (28 min, norca ae2d7ccc4).
+
+### Lab, the rest of the open list (2026-12-26)
+
+norca 5d62ac752, norca-platform 237faa5. Real VMs; real-operator and workbook-chaos are Go tests with the real operator. All eleven cases are green in their first run: 1017 checks, 0 failed. The fix of the secret store came after it, so batch, operator and servers ran again on the last commit, norca 265aff774: 284 checks, 0 failed.
+
+| Case | Checks | Time |
+| --- | --- | --- |
+| real-operator | Go test | 32 min |
+| batch | 218 | 9 min |
+| scheduler | 109 | 9 min |
+| placement | 105 | 11 min |
+| drain-shutdown | 17 | 3 min |
+| operator | 43 | 4 min |
+| loadbalancer | 68 | 3 min |
+| servers | 23 | 2 min |
+| workbook-chaos | Go test | 4 min |
+| nodescaler-work | 108 | 53 min |
+| nodescaler, the full case | 326 | 123 min |
+
 ## Checks
 
 - Scheduler, state, deployments, autoscaler, rebalancer, command, agent, client, api, Rigger and UI tests on the merged tree, and `./norca` and `./client` with the race detector too.
 - Random seeds of the simulation in five shapes, and random jobs against the reconciler in three modes.
 - The lab: a new case `scheduler` with 9 steps on 6 machines, and the cases `rebalance`, `appscaling` and `gate`.
+- Third round: the lab cases in "Lab, the branches of the third round".
+- The rest of the open list: the tests of all packages of the joined norca (race detector for the servers, clients, scheduler and state) and of norca-platform, and the lab cases in "Lab, the rest of the open list". After the fix of the secret store the whole `./norca` again (2359 tests), with `structs`, `state` and `secretstore`. Seven tests that failed now and then under load are mended; each was a fault of the test, but TestSeal_SecretCoreLeaderChange also showed the fault of the secret store.
+- Not run: the tests on Windows, `norca/e2e` (needs a cluster of its own), a real Consul or Vault, the compliance audit.
