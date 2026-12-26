@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/hashicorp/go-msgpack/codec"
@@ -79,7 +81,7 @@ func TestEventStream_Exact(t *testing.T) {
 
 	s1, cleanupS1 := TestServer(t, func(c *Config) {
 		c.EnableEventBroker = true
-		c.EventBufferSize = 5
+		c.EventBufferSize = 100
 	})
 	defer cleanupS1()
 	testutil.WaitForLeader(t, s1.RPC)
@@ -88,19 +90,28 @@ func TestEventStream_Exact(t *testing.T) {
 	must.NoError(t, err)
 
 	// Fill the small buffer with events far above any index the test
-	// server writes itself, so that early events are dropped. The state of
+	// server writes itself, so that early events are dropped. The server
+	// publishes events of its own while it starts, which can come after
+	// these: the buffer has room for them beside the last one. The state of
 	// the server is at the index before the last event, as it would be had
 	// the events come from Raft: an exact subscription needs the server to
 	// have reached the index before the requested one.
 	node := mock.Node()
-	const first, last = 1_000_001, 1_000_010
+	const first, last = 1_000_001, 1_000_200
 	must.NoError(t, s1.State().UpsertNamespaces(last-1, []*structs.Namespace{mock.Namespace()}))
 	for i := uint64(first); i <= last; i++ {
 		publisher.Publish(&structs.Events{Index: i, Events: []structs.Event{{Topic: "test", Index: i, Payload: node}}})
 	}
-	testutil.WaitForResult(func() (bool, error) {
-		return publisher.Len() == 5, nil
-	}, func(err error) { t.Fatalf("buffer not filled: %v", err) })
+	filled, err := publisher.Subscribe(&stream.SubscribeRequest{
+		Topics: map[structs.Topic][]string{"test": {"*"}}, Index: last, StartExactlyAtIndex: true,
+	})
+	must.NoError(t, err)
+	defer filled.Unsubscribe()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	events, err := filled.Next(ctx)
+	must.NoError(t, err, must.Sprint("buffer not filled"))
+	must.Eq(t, last, events.Index)
 
 	newReq := func(index int, exact bool) structs.EventStreamRequest {
 		return structs.EventStreamRequest{
