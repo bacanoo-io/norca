@@ -142,7 +142,14 @@ func TestSecretStore_LeadershipLoss(t *testing.T) {
 	ci.Parallel(t)
 	var servers []*Server
 	for i := 0; i < 3; i++ {
-		s, cleanup := TestServer(t, func(c *Config) { c.BootstrapExpect = 3 })
+		s, cleanup := TestServer(t, func(c *Config) {
+			c.BootstrapExpect = 3
+			// Only the test hands the leadership over: with the 50 ms of a test server a
+			// busy machine elects new leaders by itself.
+			c.RaftConfig.HeartbeatTimeout = 3 * time.Second
+			c.RaftConfig.ElectionTimeout = 3 * time.Second
+			c.RaftConfig.LeaderLeaseTimeout = 3 * time.Second
+		})
 		defer cleanup()
 		servers = append(servers, s)
 	}
@@ -191,10 +198,10 @@ func TestSecretStore_LeadershipLoss(t *testing.T) {
 	for _, s := range servers {
 		if s != leader {
 			waitForSecretStore(t, "standby follower core", cores[s].Standby)
-			info, err := cores[s].Leader(ctx)
-			must.NoError(t, err)
-			must.Eq(t, leader.config.NodeID, info.HolderID)
-			must.False(t, info.IsSelf)
+			waitForSecretStore(t, "the follower knows the leader", func() bool {
+				info, err := cores[s].Leader(ctx)
+				return err == nil && info.HolderID == leader.config.NodeID && !info.IsSelf
+			})
 		}
 	}
 	must.NoError(t, cores[leader].Barrier().Put(ctx, &storage.Entry{Key: "secret/app", Value: []byte("canary-1")}))
