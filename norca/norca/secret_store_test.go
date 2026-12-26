@@ -6,11 +6,15 @@ package norca
 import (
 	"bytes"
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/seal"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/secretstore"
 	"github.com/bacanoo-io/norca/norca/secretstore/ubix/export/barrier"
 	"github.com/bacanoo-io/norca/norca/secretstore/ubix/export/core"
 	"github.com/bacanoo-io/norca/norca/secretstore/ubix/export/kv"
@@ -18,6 +22,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
+	"golang.org/x/sync/errgroup"
 )
 
 // testSecretStoreCore returns a uBixVault core with HA over the server's
@@ -219,4 +224,84 @@ func TestSecretStore_LeadershipLoss(t *testing.T) {
 	for _, s := range servers {
 		assertSecretStoreCiphertext(t, s, "canary-")
 	}
+}
+
+// TestSecretStore_FirstUseIsOneWrite: the leader sets the store up with one Raft entry. With one for
+// each value a leader that is lost in between leaves a store that counts as initialized and that
+// nobody can unseal.
+func TestSecretStore_FirstUseIsOneWrite(t *testing.T) {
+	ci.Parallel(t)
+	s1, cleanup := TestServer(t, nil)
+	defer cleanup()
+	testutil.WaitForLeader(t, s1.RPC)
+	waitForSecretStore(t, "the first use", func() bool { _, err := s1.secretCore(); return err == nil })
+
+	iter, err := s1.State().SecretStoreBlobsByPrefix(nil, "")
+	must.NoError(t, err)
+	written := map[uint64][]string{}
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		blob := raw.(*structs.SecretStoreBlob)
+		written[blob.CreateIndex] = append(written[blob.CreateIndex], blob.Path)
+	}
+	must.MapLen(t, 1, written, must.Sprintf("the values by index: %v", written))
+}
+
+// TestSecretStore_FirstUseFails: a leader that is lost while it sets the store up leaves nothing
+// behind, and the next try, of several at once, sets it up a single time.
+func TestSecretStore_FirstUseFails(t *testing.T) {
+	ci.Parallel(t)
+	s1, cleanup := TestServer(t, nil)
+	defer cleanup()
+	testutil.WaitForLeader(t, s1.RPC)
+
+	var fail atomic.Bool
+	fail.Store(true)
+	store := secretstore.New(&secretstore.Deps{
+		State: s1.State,
+		Apply: func(msgType structs.MessageType, req any) (uint64, error) {
+			if fail.Load() {
+				return 0, errors.New("leadership lost while committing log")
+			}
+			_, index, err := s1.raftApply(msgType, req)
+			return index, err
+		},
+		ServersReady: func() bool { return true },
+		Leader:       func() (string, string) { return "", "" },
+		Term:         func() uint64 { return 1 },
+	})
+	store.SetLeader(true)
+	create := func() (bool, error) {
+		return createSecretCore(context.Background(), store, &seal.CoreSeal{Keyring: s1.seal}, "test")
+	}
+	waitForSecretStore(t, "the keyring", func() bool { ks, err := s1.encrypter.activeKeySet(); return err == nil && ks != nil })
+
+	_, err := create()
+	must.ErrorContains(t, err, "leadership lost")
+	iter, err := s1.State().SecretStoreBlobsByPrefix(nil, "")
+	must.NoError(t, err)
+	must.Nil(t, iter.Next())
+
+	fail.Store(false)
+	var created atomic.Int32
+	var g errgroup.Group
+	for range 8 {
+		g.Go(func() error {
+			ok, err := create()
+			if ok {
+				created.Add(1)
+			}
+			return err
+		})
+	}
+	must.NoError(t, g.Wait())
+	must.Eq(t, 1, created.Load())
+
+	// The core of the server opens what was written.
+	ctx := context.Background()
+	var c *core.Core
+	waitForSecretStore(t, "the core", func() bool { c, err = s1.secretCore(); return err == nil })
+	must.NoError(t, c.Barrier().Put(ctx, &storage.Entry{Key: "secret/app", Value: []byte("canary")}))
+	e, err := c.Barrier().Get(ctx, "secret/app")
+	must.NoError(t, err)
+	must.Eq(t, []byte("canary"), e.Value)
 }

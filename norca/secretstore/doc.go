@@ -53,9 +53,9 @@
 //     Every server unseals its own core as soon as its keyring seal is
 //     unsealed; only the leader's core becomes active, and
 //     [Backend.HALock] fences writes of a core that lost leadership with
-//     storage.ErrFenced. The leader initializes the core (core.Initialize,
-//     which takes the lock) the first time it is used; Norca drops the root
-//     token and recovery shares Initialize returns.
+//     storage.ErrFenced. The leader initializes the core (core.Initialize
+//     with a [Batch], under the lock) the first time it is used, with one Raft
+//     entry; Norca drops the root token and recovery shares Initialize returns.
 //
 //   - The store (phase 2) reaches the active core through
 //     nomad.Server.secretCore. Followers forward secret requests to the

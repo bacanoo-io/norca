@@ -5,6 +5,7 @@ package secretstore
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"sync"
 
@@ -133,6 +134,23 @@ func getBatched(ctx context.Context, key string) (*storage.Entry, bool) {
 		return nil, true
 	}
 	return &storage.Entry{Key: key, Value: v}, true
+}
+
+// WriteBatch writes the values of a batch with one Raft entry: all of them are
+// stored, or none. It is for a batch without metadata of its own, which only
+// adds values.
+func (b *Backend) WriteBatch(ctx context.Context, batch *Batch) error {
+	if deletes := batch.Deletes(); len(deletes) > 0 {
+		return fmt.Errorf("secret store: a batch that deletes %d values cannot be written at once", len(deletes))
+	}
+	if err := b.checkWrite(ctx); err != nil {
+		return err
+	}
+	req := &structs.SecretStoreBlobsUpsertRequest{Blobs: batch.Blobs()}
+	if _, err := b.deps.Apply(structs.SecretStoreBlobsUpsertRequestType|structs.IgnoreUnknownTypeFlag, req); err != nil {
+		return fmt.Errorf("secret store: write %d values: %w", len(req.Blobs), err)
+	}
+	return nil
 }
 
 // CheckWrite reports whether this backend may write now: every server of

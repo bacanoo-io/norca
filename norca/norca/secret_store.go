@@ -46,8 +46,9 @@ const secretCoreActiveTimeout = 5 * time.Second
 //     (runSecretCoreUnseal) as soon as its seal is available and the core is
 //     initialized.
 //   - The leader initializes the core the first time the store is used
-//     (secretCore). uBixVault's Initialize mints a root token and recovery
-//     shares; Norca uses neither and drops them.
+//     (secretCore), with one Raft entry (createSecretCore). uBixVault's
+//     Initialize mints a root token and recovery shares; Norca uses neither
+//     and drops them.
 func (s *Server) setupSecretStore() {
 	s.secretStore = secretstore.New(&secretstore.Deps{
 		Logger: s.logger.Named("secret_store"),
@@ -133,8 +134,9 @@ func (s *Server) secretCore() (*core.Core, error) {
 	return c, nil
 }
 
-// initSecretCore initializes the core on the leader if it is not, leaving it
-// unsealed. It is a no-op on an initialized core.
+// initSecretCore initializes the core on the leader if it is not. It is
+// unsealed a moment later (runSecretCoreUnseal). It is a no-op on an
+// initialized core.
 func (s *Server) initSecretCore(ctx context.Context) error {
 	c := s.secretStoreCore
 	ok, err := c.Initialized(ctx)
@@ -150,20 +152,51 @@ func (s *Server) initSecretCore(ctx context.Context) error {
 	if !ServersMeetMinimumNorcaVersion(s.Members(), s.Region(), false) {
 		return fmt.Errorf("%w: not initialized: %v", structs.ErrSecretStoreSealed, secretstore.ErrServersNotReady)
 	}
-	res, err := c.Initialize(ctx, core.InitConfig{})
-	if errors.Is(err, core.ErrAlreadyInitialized) {
-		return nil
-	}
+	created, err := createSecretCore(ctx, s.secretStore, &seal.CoreSeal{Keyring: s.seal}, string(s.config.RaftConfig.LocalID))
 	if err != nil {
 		return fmt.Errorf("%w: failed to initialize the secret store: %v", structs.ErrSecretStoreSealed, err)
+	}
+	if created {
+		s.logger.Named("secret_store").Info("initialized the secret store core")
+	}
+	return nil
+}
+
+// createSecretCore writes a new core to the store, and reports false when there is one already.
+//
+// All of it is one Raft entry. With an entry for each value a leader that is lost in between
+// leaves a keyring whose master key nobody has: the store counts as initialized, and no server can
+// ever unseal it. The core that makes the values is dropped then, so the core of the server never
+// works with a key that is not stored: it is unsealed from the state (runSecretCoreUnseal), on
+// this server as on the others.
+func createSecretCore(ctx context.Context, store *secretstore.Backend, coreSeal *seal.CoreSeal, holderID string) (bool, error) {
+	// The lock waits until the leadership is established, so the state has all that the leaders
+	// before wrote, and only one call at a time gets it.
+	lock := store.HALock("", holderID+"/init", "", storage.LockOptions{})
+	if _, err := lock.Acquire(ctx); err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Release(context.Background()) }()
+
+	c := core.New(store, core.WithSeal(coreSeal))
+	defer c.Seal()
+	batchCtx, batch := secretstore.WithBatch(ctx)
+	res, err := c.Initialize(batchCtx, core.InitConfig{})
+	if errors.Is(err, core.ErrAlreadyInitialized) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
 	}
 	// Norca authorizes with its own ACLs and never uses the core's root
 	// token or recovery shares.
 	for _, k := range res.RecoveryKeys {
 		clear(k)
 	}
-	s.logger.Named("secret_store").Info("initialized the secret store core")
-	return nil
+	if err := store.WriteBatch(ctx, batch); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // runSecretCoreUnseal unseals the core of this server whenever it is sealed,
@@ -207,7 +240,7 @@ func (s *Server) runSecretCoreUnseal(ctx context.Context) {
 			switch {
 			case !c.Barrier().Sealed():
 				if unsealedKeyring == nil && keyring != nil {
-					// unsealed by Initialize on this server
+					// unsealed by another way than this loop
 					unsealedKeyring = slices.Clone(keyring.Value)
 				}
 			case master == nil || keyring == nil || s.seal.sealed() || recovery:
