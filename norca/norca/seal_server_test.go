@@ -439,44 +439,71 @@ func TestSeal_SecretCoreLeaderChange(t *testing.T) {
 		}
 		return nil
 	}
-	var leader *Server
-	waitForSeal(t, "leader", func() bool { leader = leaderOf(); return leader != nil })
 
+	// Who leads is asked each time: on a busy machine the leader can change by itself.
+	var leader *Server
 	// Followers: not active, an error wrapping ErrSecretStoreSealed.
-	for _, s := range servers {
-		if s != leader {
-			_, err := s.secretCore()
-			must.ErrorIs(t, err, structs.ErrSecretStoreSealed)
+	followersRefuse := func() bool {
+		leader = leaderOf()
+		for _, s := range servers {
+			if s == leader {
+				continue
+			}
+			if _, err := s.secretCore(); !errors.Is(err, structs.ErrSecretStoreSealed) {
+				return false
+			}
 		}
+		return leader != nil
 	}
+	waitForSeal(t, "followers refuse", followersRefuse)
 
 	ctx := context.Background()
-	c, err := leader.secretCore()
-	must.NoError(t, err)
-	must.NoError(t, c.Barrier().Put(ctx, &storage.Entry{Key: "secret/app", Value: []byte("canary-1")}))
-	for _, s := range servers {
-		s := s
-		waitForSeal(t, "unsealed core", func() bool { return !s.secretStoreCore.Barrier().Sealed() })
-		if s != leader {
-			waitForSeal(t, "standby core", s.secretStoreCore.Standby)
+	put := func(value string) func() bool {
+		return func() bool {
+			s := leaderOf()
+			if s == nil {
+				return false
+			}
+			c, err := s.secretCore()
+			return err == nil && c.Barrier().Put(ctx, &storage.Entry{Key: "secret/app", Value: []byte(value)}) == nil
 		}
 	}
+	waitForSeal(t, "write on the leader", put("canary-1"))
+	// Each server unsealed, the leader active and the others standby.
+	settled := func() bool {
+		leader = leaderOf()
+		for _, s := range servers {
+			core := s.secretStoreCore
+			if core.Barrier().Sealed() || core.Active() != (s == leader) || core.Standby() == (s == leader) {
+				return false
+			}
+		}
+		return leader != nil
+	}
+	waitForSeal(t, "one active core and two standby", settled)
 
 	old := leader
-	must.NoError(t, old.raft.LeadershipTransfer().Error())
-	waitForSeal(t, "new leader", func() bool { leader = leaderOf(); return leader != nil && leader != old })
-
-	var c2 = leader.secretStoreCore
-	waitForSeal(t, "active core on the new leader", c2.Active)
-	c2, err = leader.secretCore()
-	must.NoError(t, err)
-	e, err := c2.Barrier().Get(ctx, "secret/app")
-	must.NoError(t, err)
-	must.Eq(t, []byte("canary-1"), e.Value)
-	must.NoError(t, c2.Barrier().Put(ctx, &storage.Entry{Key: "secret/app", Value: []byte("canary-2")}))
-	waitForSeal(t, "old leader standby", old.secretStoreCore.Standby)
-	_, err = old.secretCore()
-	must.ErrorIs(t, err, structs.ErrSecretStoreSealed)
+	waitForSeal(t, "active core on a new leader", func() bool {
+		if old.IsLeader() {
+			_ = old.raft.LeadershipTransfer().Error() // tried again when it is still the leader
+		}
+		return settled() && leader != old
+	})
+	waitForSeal(t, "followers refuse", followersRefuse)
+	waitForSeal(t, "read on the new leader", func() bool {
+		s := leaderOf()
+		if s == nil {
+			return false
+		}
+		c, err := s.secretCore()
+		if err != nil {
+			return false
+		}
+		e, err := c.Barrier().Get(ctx, "secret/app")
+		return err == nil && e != nil && string(e.Value) == "canary-1"
+	})
+	waitForSeal(t, "write on the new leader", put("canary-2"))
+	waitForSeal(t, "leader", func() bool { leader = leaderOf(); return leader != nil })
 
 	// Snapshots carry the wrapped core key: it is the aead envelope.
 	blob, err := leader.State().SecretStoreBlobByPath(nil, seal.CoreMasterKeyPath)
