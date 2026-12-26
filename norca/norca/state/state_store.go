@@ -429,6 +429,11 @@ func (s *StateStore) UpsertPlanResults(msgType structs.MessageType, index uint64
 		return err
 	}
 
+	// (Norca) The applier drops these; a client can still come back behind its check
+	if err := snapshot.refuseLostWithClientBack(allocsStopped); err != nil {
+		return err
+	}
+
 	allocsPreempted, err := snapshot.DenormalizeAllocationDiffSlice(results.AllocsPreempted)
 	if err != nil {
 		return err

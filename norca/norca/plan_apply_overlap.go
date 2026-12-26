@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	log "github.com/hashicorp/go-hclog"
@@ -179,5 +181,53 @@ func (v *planView) outdated(plan *structs.Plan, base uint64) (bool, error) {
 			return true, err
 		}
 	}
+	// A client that is back makes the loss of its allocations wrong
+	for nodeID, stops := range plan.NodeUpdate {
+		if !slices.ContainsFunc(stops, func(a *structs.Allocation) bool { return a.ClientStatus == structs.AllocClientStatusLost }) {
+			continue
+		}
+		if node, err := v.NodeByID(nil, nodeID); err != nil || node != nil && node.ModifyIndex > base {
+			return true, err
+		}
+	}
 	return false, nil
+}
+
+// hasDistinctProperty returns whether a placement of the job can rest on the loss of another of its
+// allocations: that one holds its value of a distinct_property when it is not lost. Colocate and
+// separate rules and quotas do too, which evaluatePlan checks for each part of a plan.
+func hasDistinctProperty(job *structs.Job) bool {
+	distinct := func(c *structs.Constraint) bool { return c.Operand == structs.ConstraintDistinctProperty }
+	return job != nil && (slices.ContainsFunc(job.Constraints, distinct) ||
+		slices.ContainsFunc(job.TaskGroups, func(tg *structs.TaskGroup) bool { return slices.ContainsFunc(tg.Constraints, distinct) }))
+}
+
+// withoutLostOfClientsBack returns the plan without the stops that mark an allocation lost whose
+// client is back (see LostWithClientBack), and how many those are. The plan stays as it is: the
+// scheduler still holds it.
+func withoutLostOfClientsBack(snap *state.StateSnapshot, plan *structs.Plan, logger log.Logger) (*structs.Plan, int, error) {
+	dropped := 0
+	for nodeID, stops := range plan.NodeUpdate {
+		ids, err := snap.LostWithClientBack(nodeID, stops)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		logger.Debug("allocations of a plan are not lost as their client is back", "node_id", nodeID, "allocs", ids)
+		if dropped == 0 {
+			reduced := *plan
+			reduced.NodeUpdate = maps.Clone(plan.NodeUpdate)
+			plan = &reduced
+		}
+		dropped += len(ids)
+		isBack := func(id string) bool { return slices.Contains(ids, id) }
+		kept := slices.DeleteFunc(slices.Clone(stops), func(a *structs.Allocation) bool { return isBack(a.ID) })
+		if plan.NodeUpdate[nodeID] = kept; len(kept) == 0 {
+			delete(plan.NodeUpdate, nodeID)
+		}
+		plan.PlacesGone = slices.DeleteFunc(slices.Clone(plan.PlacesGone), isBack)
+	}
+	return plan, dropped, nil
 }

@@ -610,6 +610,12 @@ func evaluatePlan(pool *EvaluatePool, snap *state.StateSnapshot, plan *structs.P
 // applied if any, looking for node over commitment. Returns if there should be
 // a plan application which may be partial or if there was an error
 func evaluatePlanPlacements(pool *EvaluatePool, snap *state.StateSnapshot, plan *structs.Plan, logger log.Logger) (*structs.PlanResult, error) {
+	// (Norca) The scheduler looks again at the allocations whose client is back
+	plan, clientsBack, err := withoutLostOfClientsBack(snap, plan, logger)
+	if err != nil {
+		return nil, err
+	}
+
 	// Create a result holder for the plan
 	result := &structs.PlanResult{
 		NodeUpdate:        make(map[string][]*structs.Allocation),
@@ -639,8 +645,22 @@ func evaluatePlanPlacements(pool *EvaluatePool, snap *state.StateSnapshot, plan 
 	// Setup a multierror to handle potentially getting many
 	// errors since we are processing in parallel.
 	var mErr multierror.Error
-	partialCommit := false
+	partialCommit := clientsBack > 0
 	rejectedNodes := make(map[string]struct{}, 0)
+
+	// (Norca) applyNothing empties the result of a plan that is for all or nothing
+	applyNothing := func() {
+		result.NodeUpdate = nil
+		result.NodeAllocation = nil
+		result.DeploymentUpdates = nil
+		result.Deployment = nil
+		result.NodePreemptions = nil
+		result.PlacesGone = nil
+	}
+	if partialCommit && (plan.AllAtOnce || hasDistinctProperty(plan.Job)) {
+		applyNothing()
+		nodeIDList = nil
+	}
 
 	// handleResult is used to process the result of evaluateNodePlan
 	handleResult := func(nodeID string, fit bool, reason string, err error) (cancel bool) {
@@ -672,12 +692,7 @@ func evaluatePlanPlacements(pool *EvaluatePool, snap *state.StateSnapshot, plan 
 			// If we require all-at-once scheduling, there is no point
 			// to continue the evaluation, as we've already failed.
 			if plan.AllAtOnce {
-				result.NodeUpdate = nil
-				result.NodeAllocation = nil
-				result.DeploymentUpdates = nil
-				result.Deployment = nil
-				result.NodePreemptions = nil
-				result.PlacesGone = nil
+				applyNothing()
 				return true
 			}
 
