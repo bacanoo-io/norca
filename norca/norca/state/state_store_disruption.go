@@ -235,7 +235,7 @@ func (s *StateStore) HealthEndsMove(alloc, update *structs.Allocation) (bool, er
 
 // RunningVersion returns the version of the job whose groups and counts hold now: job,
 // the current version, or the one before it while job waits for its approval or, for a
-// group, for the promotion of its canaries (structs.RunningVersion). allocs are the allocations of the job.
+// group, for the promotion of its canaries, or after its rollout failed (structs.RunningVersion). allocs are the allocations of the job.
 func (s *StateStore) RunningVersion(ws memdb.WatchSet, job *structs.Job, allocs []*structs.Allocation) (*structs.Job, error) {
 	return s.runningVersionTxn(s.db.ReadTxn(), ws, job, allocs)
 }

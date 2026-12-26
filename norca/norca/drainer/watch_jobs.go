@@ -374,8 +374,8 @@ func (r *jobResult) String() string {
 }
 
 // handleJob takes the state of a draining job and returns the desired actions.
-// While the job waits for its approval or for a promotion, the groups and the counts are
-// those of the version that runs (Norca).
+// While the job waits for its approval or for a promotion, or after its rollout failed, the
+// groups and the counts are those of the version that runs (Norca).
 func handleJob(snap *state.StateSnapshot, job *structs.Job, allocs []*structs.Allocation, lastHandledIndex uint64) (*jobResult, error) {
 	current := job
 	job, err := snap.RunningVersion(nil, job, allocs)
@@ -512,7 +512,7 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 
 	// Determine how many allocations can be drained
 	drainingNodes := make(map[string]bool, 4)
-	healthy := 0
+	healthy, places := 0, 0
 	remainingDrainingAlloc := false
 	var drainable, besides []*structs.Allocation
 
@@ -540,6 +540,10 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 			alloc.ModifyIndex > lastHandledIndex {
 			result.migrated = append(result.migrated, alloc)
 			continue
+		}
+
+		if alloc.TakesPlace() {
+			places++
 		}
 
 		// If the service alloc is running and has its deployment status set, it
@@ -594,8 +598,9 @@ func handleTaskGroup(snap *state.StateSnapshot, batch bool, tg *structs.TaskGrou
 		return nil
 	}
 
-	// Determine how many we can drain
-	thresholdCount := tg.Count - tg.Migrate.MaxParallel
+	// Determine how many we can drain. (Norca) After a failed rollout more can run than the
+	// count of the version that serves. They are no reserve: all of them could go at once.
+	thresholdCount := max(tg.Count, places) - tg.Migrate.MaxParallel
 	numToDrain := healthy - thresholdCount
 
 	// A disruption budget further limits which allocations can be drained;
@@ -728,7 +733,7 @@ func (w *drainingJobWatcher) getJobAllocsImpl(ws memdb.WatchSet, state *state.St
 }
 
 // disruptionBudgetIndex watches the job and, if the job has a disruption
-// budget, canaries or an approval gate, its latest deployment, and returns the highest
+// budget, an update block or an approval gate, its latest deployment, and returns the highest
 // modify index of the two so that changes to the budget or to the deployment
 // re-evaluate the drain. It returns 0 for the other jobs.
 func disruptionBudgetIndex(ws memdb.WatchSet, state *state.StateStore, jns structs.NamespacedID) (uint64, error) {

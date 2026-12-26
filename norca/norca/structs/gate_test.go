@@ -4,9 +4,11 @@
 package structs
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/shoenig/test/must"
 )
 
@@ -170,6 +172,103 @@ func TestRunningVersion(t *testing.T) {
 		})
 	}
 	must.Eq(t, 6, v0.TaskGroups[0].Count)
+}
+
+// After a failed rollout the counts are those of the version that serves, as the places are.
+func TestRunningVersion_FailedRollout(t *testing.T) {
+	ci.Parallel(t)
+	const create = 10
+	version := func(v uint64, count int) *Job {
+		return &Job{ID: "web", CreateIndex: create, Version: v, TaskGroups: []*TaskGroup{
+			{Name: "web", Count: count, Update: &UpdateStrategy{MaxParallel: 1}}, {Name: "other", Count: 9}}}
+	}
+	deployment := func(v uint64, status string, change ...func(*DeploymentState)) *Deployment {
+		s := &DeploymentState{}
+		for _, f := range change {
+			f(s)
+		}
+		return &Deployment{JobCreateIndex: create, JobVersion: v, CreateIndex: 100 + v, Status: status, TaskGroups: map[string]*DeploymentState{"web": s}}
+	}
+	promoted := func(s *DeploymentState) { s.DesiredCanaries, s.Promoted = 1, true }
+	const failed, successful = DeploymentStatusFailed, DeploymentStatusSuccessful
+	again := deployment(1, failed)
+	again.CreateIndex = 200
+	stable := version(1, 8)
+	stable.Stable = true
+
+	for _, c := range []struct {
+		name        string
+		job         *Job
+		before      []*Job
+		deployments []*Deployment
+		count       int
+	}{
+		{"failed", version(1, 8), []*Job{version(0, 4)}, []*Deployment{deployment(0, successful), deployment(1, failed)}, 4},
+		{"failed after the promotion", version(1, 8), []*Job{version(0, 4)}, []*Deployment{deployment(0, successful), deployment(1, failed, promoted)}, 4},
+		{"the deployment of the version before is gone", version(1, 8), []*Job{version(0, 4)}, []*Deployment{deployment(1, failed)}, 4},
+		{"the version before was replaced", version(1, 8), []*Job{version(0, 4)}, []*Deployment{deployment(0, DeploymentStatusCancelled), deployment(1, failed)}, 4},
+		{"two failed", version(2, 8), []*Job{version(1, 6), version(0, 4)}, []*Deployment{deployment(0, successful), deployment(1, failed), deployment(2, failed)}, 4},
+		{"scaled up since", version(1, 8), []*Job{version(0, 4)}, []*Deployment{deployment(1, failed, func(s *DeploymentState) { s.ScaleAdded = 1 })}, 5},
+		{"a lower count", version(1, 2), []*Job{version(0, 4)}, []*Deployment{deployment(1, failed)}, 2},
+		{"runs", version(1, 8), []*Job{version(0, 4)}, []*Deployment{deployment(1, DeploymentStatusRunning)}, 8},
+		{"cancelled", version(1, 8), []*Job{version(0, 4)}, []*Deployment{deployment(1, DeploymentStatusCancelled)}, 8},
+		{"served by a deployment before", version(1, 8), []*Job{version(0, 4)}, []*Deployment{deployment(1, successful), again}, 8},
+		{"served, and that deployment is gone", stable, []*Job{version(0, 4)}, []*Deployment{again}, 8},
+		{"the first version", version(0, 8), nil, []*Deployment{deployment(0, failed)}, 8},
+		{"no version is known to have served", version(1, 8), []*Job{version(0, 4)}, []*Deployment{deployment(0, failed), deployment(1, failed)}, 8},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := RunningVersion(c.job, append([]*Job{c.job}, c.before...), c.deployments, nil)
+			must.Eq(t, c.job.Version, got.Version)
+			must.Eq(t, c.count, got.TaskGroups[0].Count)
+			must.Eq(t, 9, got.TaskGroups[1].Count)
+			must.True(t, c.job.RunsOlderGroups())
+		})
+	}
+}
+
+// What the failed version added and what works counts too: the group has these places, and one of
+// them that is on its way elsewhere is missing.
+func TestRunningVersion_FailedRolloutPlaces(t *testing.T) {
+	ci.Parallel(t)
+	version := func(v uint64, count int) *Job {
+		return &Job{ID: "web", Version: v, TaskGroups: []*TaskGroup{{Name: "web", Count: count, Update: &UpdateStrategy{MaxParallel: 1}}}}
+	}
+	v0, v1 := version(0, 3), version(1, 10)
+	allocs := func(n int, job *Job, change func(*Allocation)) []*Allocation {
+		var out []*Allocation
+		for range n {
+			a := &Allocation{Job: job, TaskGroup: "web", DesiredStatus: AllocDesiredStatusRun, ClientStatus: AllocClientStatusRunning,
+				DeploymentStatus: &AllocDeploymentStatus{Healthy: pointer.Of(true)}}
+			change(a)
+			out = append(out, a)
+		}
+		return out
+	}
+	works := func(*Allocation) {}
+	unhealthy := func(a *Allocation) { a.DeploymentStatus.Healthy = pointer.Of(false) }
+	starts := func(a *Allocation) { a.DeploymentStatus = nil }
+	stopped := func(a *Allocation) { a.DesiredStatus = AllocDesiredStatusStop }
+	otherGroup := func(a *Allocation) { a.TaskGroup = "other" }
+	for _, c := range []struct {
+		name   string
+		allocs []*Allocation
+		count  int
+	}{
+		{"the new ones do not work", slices.Concat(allocs(3, v0, works), allocs(4, v1, unhealthy)), 3},
+		{"some of them work", slices.Concat(allocs(3, v0, works), allocs(4, v1, works), allocs(1, v1, unhealthy)), 7},
+		{"one starts elsewhere", slices.Concat(allocs(2, v0, works), allocs(1, v0, starts), allocs(4, v1, works)), 7},
+		{"an old one is unhealthy", slices.Concat(allocs(2, v0, works), allocs(1, v0, unhealthy), allocs(1, v1, works)), 4},
+		{"fewer than the version before", allocs(1, v0, works), 3},
+		{"stopped ones and another group", slices.Concat(allocs(3, v0, works), allocs(4, v1, stopped), allocs(4, v1, otherGroup)), 3},
+		{"all places", slices.Concat(allocs(3, v0, works), allocs(7, v1, works)), 10},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := &Deployment{JobVersion: 1, Status: DeploymentStatusFailed, TaskGroups: map[string]*DeploymentState{"web": {}}}
+			got := RunningVersion(v1, []*Job{v1, v0}, []*Deployment{d}, c.allocs)
+			must.Eq(t, c.count, got.TaskGroups[0].Count)
+		})
+	}
 }
 
 // What became of the version of a deployment in a group, also after it has ended.

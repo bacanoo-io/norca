@@ -340,6 +340,57 @@ func TestDrain_CanariesOfAnotherCount(t *testing.T) {
 	}
 }
 
+// TestDrain_FailedRollout drains the nodes of the version that serves after the rollout of one with
+// a higher count failed on its way. The places get the version before, up to its count, so one of
+// its 3 may go: with the count of the version that failed the drain waited for ever.
+func TestDrain_FailedRollout(t *testing.T) {
+	ci.Parallel(t)
+	for name, budget := range map[string]*structs.DisruptionBudget{"max_parallel": nil, "budget": {MaxUnavailable: "1"}} {
+		t.Run(name, func(t *testing.T) {
+			job := reviewJob(3)
+			job.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+			job.TaskGroups[0].Disruption = budget
+			cl := newReviewCluster(t, job)
+			for range 20 {
+				must.NoError(t, cl.h.State.UpsertNode(structs.MsgTypeTestSetup, cl.h.NextIndex(), mock.Node()))
+			}
+			next := cl.current().Copy()
+			next.Stable = false // as Job.Register does
+			next.TaskGroups[0].Count = 10
+			next.TaskGroups[0].Tasks[0].Env = map[string]string{"VERSION": "2"}
+			cl.register(next)
+			cl.schedule()
+
+			var old, failed []*structs.Allocation
+			for _, a := range cl.running() {
+				if a.Job.Version != cl.current().Version {
+					old = append(old, a)
+					continue
+				}
+				a = a.Copy()
+				a.ClientStatus = structs.AllocClientStatusRunning
+				a.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(false), Timestamp: time.Now()}
+				failed = append(failed, a)
+			}
+			must.Len(t, 3, old)
+			must.Positive(t, len(failed))
+			must.NoError(t, cl.h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, cl.h.NextIndex(), failed))
+			d, err := cl.h.State.LatestDeploymentByJobID(nil, job.Namespace, job.ID)
+			must.NoError(t, err)
+			must.NoError(t, cl.h.State.UpdateDeploymentStatus(structs.MsgTypeTestSetup, cl.h.NextIndex(), &structs.DeploymentStatusUpdateRequest{
+				DeploymentUpdate: &structs.DeploymentStatusUpdate{DeploymentID: d.ID, Status: structs.DeploymentStatusFailed}}))
+
+			if budget != nil {
+				status, _, err := cl.h.State.DisruptionStatusByJob(nil, job.Namespace, job.ID)
+				must.NoError(t, err)
+				test.Eq(t, 3, status["web"].DesiredCount)
+				test.Eq(t, 1, status["web"].DisruptionsAllowed)
+			}
+			test.Len(t, 1, cl.drainAll(old...))
+		})
+	}
+}
+
 // TestDrain_ScaledAfterFailedCanaries scales the group up after the deployment failed
 // before the promotion. What is added runs then, beside the 3 of the version before: 5.
 func TestDrain_ScaledAfterFailedCanaries(t *testing.T) {

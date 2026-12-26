@@ -287,70 +287,110 @@ func StableVersion(job *Job, versions []*Job, deployments []*Deployment, group s
 }
 
 // RunsOlderGroups returns whether the counts of an older version can hold while job is
-// the current one: it can wait for its approval, or for the promotion of its canaries.
+// the current one: it can wait for its approval, or for the promotion of its canaries, and
+// its rollout can fail.
 func (j *Job) RunsOlderGroups() bool {
-	return j.Gated || slices.ContainsFunc(j.TaskGroups, func(tg *TaskGroup) bool {
-		return !tg.Update.IsEmpty() && tg.Update.Canary > 0
-	})
+	return j.Gated || slices.ContainsFunc(j.TaskGroups, func(tg *TaskGroup) bool { return !tg.Update.IsEmpty() })
 }
 
 // withServingGroups returns job, a current version that does not wait for its approval,
-// with the groups that serve now. Before the promotion of its canaries only as many
-// allocations run as the version before has, and what job adds to the count is placed
-// after it, except what a scale up added. So such a group is that of the version before,
-// with the scale up.
+// with the groups that serve now. Before the promotion of its canaries, and after its rollout
+// failed, no more allocations are placed than the version that serves has (Deployment.Rollout),
+// except what a scale up added. So such a group is that of the version that serves, with the
+// scale up, and with the places that the current version has filled beyond that.
 func withServingGroups(job *Job, versions []*Job, deployments []*Deployment, allocs []*Allocation) *Job {
-	state := func(v *Job, group string) *DeploymentState {
-		var latest *Deployment
-		for _, d := range deployments {
-			if d.JobCreateIndex == v.CreateIndex && d.JobVersion == v.Version && (latest == nil || d.CreateIndex > latest.CreateIndex) {
-				latest = d
-			}
+	var latest *Deployment
+	for _, d := range deployments {
+		if d.JobCreateIndex == job.CreateIndex && d.JobVersion == job.Version && (latest == nil || d.CreateIndex > latest.CreateIndex) {
+			latest = d
 		}
-		if latest == nil {
-			return nil
-		}
-		return latest.TaskGroups[group]
 	}
-	waits := func(s *DeploymentState) bool { return s != nil && s.DesiredCanaries > 0 && !s.Promoted }
+	if latest == nil {
+		return job
+	}
 
 	serving := job
 	for i, tg := range job.TaskGroups {
-		current := state(job, tg.Name)
-		if !waits(current) {
+		switch latest.Rollout(tg.Name) {
+		case RolloutWaits:
+		case RolloutFailed:
+			// It served by a deployment before, which may be collected
+			if job.Stable || VersionRollout(job, deployments, job.Version, tg.Name) == RolloutServes {
+				continue
+			}
+		default:
 			continue
 		}
-		previous, before := VersionBeforeGate(job, versions, deployments, allocs)
-		if previous == nil {
-			break
+		old := servingGroupBefore(job, versions, deployments, allocs, tg.Name)
+		if old == nil {
+			continue
 		}
-		for _, v := range append([]*Job{previous}, before...) {
-			if waits(state(v, tg.Name)) {
-				continue // its canaries were not promoted either
-			}
-			old := v.LookupTaskGroup(tg.Name)
-			if old == nil || v.Stop || old.Count+current.ScaleAdded >= tg.Count {
-				break
-			}
-			if serving == job {
-				c := *job
-				c.TaskGroups = slices.Clone(job.TaskGroups)
-				serving = &c
-			}
-			group := *old
-			group.Count += current.ScaleAdded
-			serving.TaskGroups[i] = &group
-			break
+		count := old.Count
+		if state := latest.TaskGroups[tg.Name]; state != nil {
+			count += state.ScaleAdded
 		}
+		if count = max(count, filledPlaces(job, allocs, tg.Name)); count >= tg.Count {
+			continue
+		}
+		if serving == job {
+			c := *job
+			c.TaskGroups = slices.Clone(job.TaskGroups)
+			serving = &c
+		}
+		group := *old
+		group.Count = count
+		serving.TaskGroups[i] = &group
 	}
 	return serving
+}
+
+// servingGroupBefore returns the group in the newest version before job that served it, nil when
+// none is known or when that version was stopped.
+func servingGroupBefore(job *Job, versions []*Job, deployments []*Deployment, allocs []*Allocation, group string) *TaskGroup {
+	previous, before := VersionBeforeGate(job, versions, deployments, allocs)
+	if previous == nil {
+		return nil
+	}
+	for _, v := range append([]*Job{previous}, before...) {
+		switch VersionRollout(job, deployments, v.Version, group) {
+		case RolloutWaits, RolloutFailed:
+			continue
+		}
+		if v.Stop {
+			return nil
+		}
+		return v.LookupTaskGroup(group)
+	}
+	return nil
+}
+
+// filledPlaces returns how many places of the group have an allocation, without those that are
+// known not to work with job, the current version. One that starts elsewhere has its place.
+func filledPlaces(job *Job, allocs []*Allocation, group string) int {
+	filled := 0
+	for _, a := range allocs {
+		if a.TaskGroup != group || a.Job == nil || a.Job.CreateIndex != job.CreateIndex || !a.TakesPlace() ||
+			a.Job.Version == job.Version && a.DeploymentStatus.IsUnhealthy() {
+			continue
+		}
+		filled++
+	}
+	return filled
+}
+
+// TakesPlace returns whether the allocation takes one of the places of its group (Norca). A
+// canary is beside them until its promotion, and one whose client is disconnected has a
+// replacement.
+func (a *Allocation) TakesPlace() bool {
+	return !a.TerminalStatus() && !a.DeploymentStatus.IsCanary() && a.ClientStatus != AllocClientStatusUnknown
 }
 
 // RunningVersion returns the version of the job whose groups and counts hold now: job,
 // the current version, or the one before it while job waits for its approval. When that
 // is not stored any more, it is the newest one that an allocation that is not stopped has.
-// While canaries of job wait for their promotion, it is job with the group of the version
-// before, if that has a lower count. The parameters are those of VersionBeforeGate.
+// While canaries of job wait for their promotion, and after its rollout failed, it is job with
+// the group of the version that serves, if that has a lower count. The parameters are those of
+// VersionBeforeGate.
 func RunningVersion(job *Job, versions []*Job, deployments []*Deployment, allocs []*Allocation) *Job {
 	if !job.HeldAtGate(deployments, allocs) {
 		return withServingGroups(job, versions, deployments, allocs)
