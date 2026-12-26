@@ -562,6 +562,9 @@ func hclDecode(p *Policy, rules string) (err error) {
 		}
 	}()
 
+	if err = checkNesting(rules); err != nil {
+		return err
+	}
 	if err = hcl.Decode(p, rules); err != nil {
 		return err
 	}

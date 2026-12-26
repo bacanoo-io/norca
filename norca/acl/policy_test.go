@@ -1024,3 +1024,31 @@ host_volume "data" {
 		must.True(t, acl.AllowHostVolumeOperation("data", op), must.Sprint(op))
 	}
 }
+
+// Policies are nested a few levels. A deeper text is refused before it gets to
+// the parser, which calls itself for each level and would end the program.
+func TestParse_Nesting(t *testing.T) {
+	ci.Parallel(t)
+
+	deep := func(n int) string { return strings.Repeat("[", n) + strings.Repeat("]", n) }
+	for name, rules := range map[string]string{
+		"lists":          `x = ` + deep(5_000_000),
+		"blocks":         strings.Repeat("a { ", 3_000_000) + strings.Repeat("}", 3_000_000),
+		"json":           `{"x":` + deep(5_000_000) + `}`,
+		"hidden closers": `x = ` + strings.Repeat(`["]",`, 5_000_000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse(rules)
+			must.ErrorContains(t, err, "nested too deep")
+		})
+	}
+
+	// Any number of blocks beside each other is fine, and so is a bracket in a
+	// text.
+	var many strings.Builder
+	for i := range 500 {
+		fmt.Fprintf(&many, "namespace \"n%d-*\" {\n  policy = \"read\"\n  # [[[\n  variables {\n    path \"a/%s\" { capabilities = [\"read\"] }\n  }\n}\n", i, strings.Repeat("{", 200))
+	}
+	_, err := Parse(many.String())
+	must.NoError(t, err)
+}
