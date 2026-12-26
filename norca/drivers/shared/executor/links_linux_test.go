@@ -12,12 +12,14 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/testutil"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 )
 
 // The state of the container is not kept where a task can write.
 func TestExecutor_Isolation_StateDir(t *testing.T) {
 	ci.Parallel(t)
+	must.Error(t, structs.CheckTaskDirName(containerStateDir))
 	testutil.ExecCompatible(t)
 	host := t.TempDir()
 	testExecCmd := testExecutorCommandWithChroot(t)

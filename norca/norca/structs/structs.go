@@ -8503,6 +8503,19 @@ func (t *Task) GoString() string {
 	return fmt.Sprintf("*%#v", *t)
 }
 
+// CheckTaskDirName returns an error for the name of a task that can't be the name of
+// its directory in that of the allocation: "." and ".." lead to the directory of the
+// allocation and to that of all allocations, "alloc" is the shared directory, and
+// ".containers" has the state of the containers (Norca). Windows takes no notice of
+// the case, nor of dots and spaces at the end.
+func CheckTaskDirName(name string) error {
+	switch strings.ToLower(strings.TrimRight(name, ". ")) {
+	case "", "alloc", ".containers":
+		return fmt.Errorf("Task name %q is reserved", name)
+	}
+	return nil
+}
+
 // Validate is used to check a task for reasonable configuration
 func (t *Task) Validate(jobType string, tg *TaskGroup) error {
 	var mErr multierror.Error
@@ -8515,6 +8528,8 @@ func (t *Task) Validate(jobType string, tg *TaskGroup) error {
 		mErr.Errors = append(mErr.Errors, errors.New("Task name cannot include slashes"))
 	} else if strings.Contains(t.Name, "\000") {
 		mErr.Errors = append(mErr.Errors, errors.New("Task name cannot include null characters"))
+	} else if err := CheckTaskDirName(t.Name); t.Name != "" && err != nil {
+		mErr.Errors = append(mErr.Errors, err)
 	}
 	if t.Driver == "" {
 		mErr.Errors = append(mErr.Errors, errors.New("Missing task driver"))

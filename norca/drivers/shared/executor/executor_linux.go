@@ -94,7 +94,8 @@ var (
 )
 
 // containerStateDir is the name of the directory in that of the allocation with the
-// state of the containers of its tasks.
+// state of the containers of its tasks. No task can have the name
+// (structs.CheckTaskDirName).
 const containerStateDir = ".containers"
 
 // LibcontainerExecutor implements an Executor with the runc/libcontainer api

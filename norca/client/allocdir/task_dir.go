@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/bacanoo-io/norca/norca/helper/taskfs"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	hclog "github.com/hashicorp/go-hclog"
 )
 
@@ -53,6 +54,9 @@ type TaskDir struct {
 	skip map[string]struct{}
 
 	logger hclog.Logger
+
+	// name of the task
+	name string
 }
 
 // newTaskDir creates a TaskDir struct with paths set. Call Build() to
@@ -78,6 +82,7 @@ func newTaskDir(logger hclog.Logger, clientAllocDir, allocDir, taskName string) 
 		PrivateDir:     filepath.Join(taskDir, TaskPrivate),
 		skip:           skip,
 		logger:         logger,
+		name:           taskName,
 	}
 }
 
@@ -85,6 +90,10 @@ func newTaskDir(logger hclog.Logger, clientAllocDir, allocDir, taskName string) 
 // allows skipping chroot creation if the caller knows it has already been
 // done. client.alloc_dir will be skipped.
 func (t *TaskDir) Build(createChroot bool, chroot map[string]string) error {
+	if err := structs.CheckTaskDirName(t.name); err != nil {
+		return err
+	}
+
 	if err := os.MkdirAll(t.AllocDir, 0755); err != nil {
 		return err
 	}

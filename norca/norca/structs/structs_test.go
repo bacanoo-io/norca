@@ -2007,6 +2007,28 @@ func TestTask_Validate(t *testing.T) {
 	)
 }
 
+// The name of a task is the name of its directory in that of the allocation, so it
+// can't be one that leads elsewhere, or that the client uses itself.
+func TestTask_Validate_Name(t *testing.T) {
+	ci.Parallel(t)
+
+	validate := func(name string) error {
+		task := &Task{
+			Name:      name,
+			Driver:    "docker",
+			Resources: &Resources{CPU: 100, MemoryMB: 100},
+			LogConfig: DefaultLogConfig(),
+		}
+		return task.Validate(JobTypeBatch, &TaskGroup{EphemeralDisk: DefaultEphemeralDisk()})
+	}
+	for _, name := range []string{".", "..", "...", ". .", "alloc", "Alloc", "alloc.", "alloc ", ".containers"} {
+		must.ErrorContains(t, validate(name), "is reserved", must.Sprintf("name %q", name))
+	}
+	for _, name := range []string{"web", "web.1", ".web", "..web", "allocs", "my-alloc", "containers"} {
+		must.NoError(t, validate(name), must.Sprintf("name %q", name))
+	}
+}
+
 func TestTask_Validate_Resources(t *testing.T) {
 	ci.Parallel(t)
 

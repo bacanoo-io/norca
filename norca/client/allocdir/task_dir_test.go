@@ -11,6 +11,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
+	"github.com/shoenig/test/must"
 )
 
 // Test that building a chroot will skip nonexistent directories.
@@ -124,5 +125,30 @@ func TestTaskDir_NonRoot(t *testing.T) {
 	// ${TASK_DIR}/alloc should not exist!
 	if _, err := os.Stat(td.SharedTaskDir); !os.IsNotExist(err) {
 		t.Fatalf("Expected a NotExist error for shared alloc dir in task dir: %q", td.SharedTaskDir)
+	}
+}
+
+// The servers refuse such a name, but the client does not rely on it: the directory
+// of the task would be that of all allocations, or one that other tasks use.
+func TestTaskDir_Build_ReservedName(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, name := range []string{"..", ".", "alloc", ".containers"} {
+		root := t.TempDir()
+		d := NewAllocDir(testlog.HCLogger(t), root, "test")
+		must.NoError(t, d.Build())
+		before, err := os.Stat(d.AllocDir)
+		must.NoError(t, err)
+
+		must.ErrorContains(t, d.NewTaskDir(name).Build(false, nil), "is reserved", must.Sprintf("name %q", name))
+
+		after, err := os.Stat(d.AllocDir)
+		must.NoError(t, err)
+		must.Eq(t, before.Mode(), after.Mode())
+		for _, dir := range []string{root, d.AllocDir, d.SharedDir} {
+			_, err := os.Lstat(filepath.Join(dir, TaskSecrets))
+			must.ErrorIs(t, err, os.ErrNotExist)
+		}
+		must.NoError(t, d.Destroy())
 	}
 }
