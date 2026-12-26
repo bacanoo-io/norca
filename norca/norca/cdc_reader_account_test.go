@@ -78,6 +78,20 @@ func cdcTestBus(t *testing.T, s *Server) (jetstream.JetStream, jetstream.KeyValu
 	return js, kv
 }
 
+// waitReaderStream waits until a reader gets the information of the event stream. The Norca
+// servers answer it, and a server begins with that up to a second after JetStream is ready there.
+// While none does, a reader gets "no responders", as from a NATS server without JetStream, and
+// asks again.
+func waitReaderStream(t *testing.T, reader jetstream.JetStream) {
+	t.Helper()
+	waitBus(t, func() (bool, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		_, err := reader.Stream(ctx, bus.EventStreamName("global"))
+		return err == nil, err
+	})
+}
+
 // readJobEvents fetches from the consumer until it has a Job event of the
 // job, acknowledging what it reads.
 func readJobEvent(t *testing.T, cons jetstream.Consumer, jobID string) {
@@ -213,8 +227,7 @@ func TestCDC_ReaderAccount_CDCOnly(t *testing.T) {
 			defer cancel()
 			_, err = readerJS.AccountInfo(ctx)
 			must.NoError(t, err, must.Sprint(name))
-			_, err = readerJS.Stream(ctx, bus.EventStreamName("global"))
-			must.NoError(t, err, must.Sprint(name))
+			waitReaderStream(t, readerJS)
 			cons, err := readerJS.Consumer(ctx, bus.EventStreamName("global"), token.AccessorID)
 			must.NoError(t, err, must.Sprint(name))
 
@@ -419,8 +432,7 @@ func TestCDC_ReaderAccount_Cluster(t *testing.T) {
 		must.NoError(t, err)
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
-		_, err = readerJS.Stream(ctx, bus.EventStreamName("global"))
-		must.NoError(t, err, must.Sprintf("server %d", i))
+		waitReaderStream(t, readerJS)
 		cons, err := readerJS.Consumer(ctx, bus.EventStreamName("global"), reader.AccessorID)
 		must.NoError(t, err, must.Sprintf("server %d", i))
 
@@ -479,6 +491,9 @@ func TestCDC_ReaderStreamInfo(t *testing.T) {
 	nc, err := nats.Connect(busURL(s1), nats.Token(reader.SecretID))
 	must.NoError(t, err)
 	defer nc.Close()
+	readerJS, err := jetstream.New(nc)
+	must.NoError(t, err)
+	waitReaderStream(t, readerJS)
 	for _, request := range []string{`{"subjects_filter":">"}`, `{"subjects_filter":"norca.global.payroll.>"}`, `{"deleted_details":true}`, ``} {
 		msg, err := nc.Request("$JS.API.STREAM.INFO."+events, []byte(request), 10*time.Second)
 		must.NoError(t, err, must.Sprint(request))
@@ -488,8 +503,6 @@ func TestCDC_ReaderStreamInfo(t *testing.T) {
 	}
 
 	// The clients still get the stream: its configuration and its state.
-	readerJS, err := jetstream.New(nc)
-	must.NoError(t, err)
 	stream, err := readerJS.Stream(t.Context(), events)
 	must.NoError(t, err)
 	info, err := stream.Info(t.Context(), jetstream.WithSubjectFilter(">"))
