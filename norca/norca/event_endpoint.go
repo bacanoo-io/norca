@@ -236,7 +236,14 @@ const exactIndexWait = 3 * time.Second
 // ones the client has seen, and a subscription would skip them silently;
 // the error wraps stream.ErrIndexNotAvailable, answered 410 Gone, and the
 // client lists again.
+//
+// After a restore the log goes on above a hole, and the state stays below it until a
+// log changes something. The indexes of the hole count as reached.
 func (e *Event) waitForExactIndex(index uint64) error {
+	if broker, err := e.srv.State().EventBroker(); err == nil && index <= broker.BaseIndex() {
+		return nil
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), exactIndexWait)
 	defer cancel()
 	_, err := e.srv.State().SnapshotMinIndex(ctx, index)
@@ -331,7 +338,9 @@ func handleJsonResultError(err error, code *int64, encoder *codec.Encoder) {
 		return
 	}
 
-	encoder.Encode(&structs.EventStreamWrapper{
-		Error: structs.NewRpcError(err, code),
-	})
+	msg := &structs.EventStreamWrapper{Error: structs.NewRpcError(err, code)}
+	if gone := (*stream.IndexGoneError)(nil); errors.As(err, &gone) {
+		msg.MissingIndex = gone.Missing
+	}
+	encoder.Encode(msg)
 }

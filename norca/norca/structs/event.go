@@ -23,6 +23,11 @@ type EventStreamRequest struct {
 type EventStreamWrapper struct {
 	Error *RpcError
 	Event *EventJson
+
+	// MissingIndex comes with the 410 (Gone) error of a subscription from an exact
+	// index (Norca): the highest index at which its events may be missing. Zero
+	// when the server does not know one.
+	MissingIndex uint64
 }
 
 type Topic string

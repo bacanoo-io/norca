@@ -83,10 +83,12 @@ func TestEventStream_Exact(t *testing.T) {
 		t.Run("gone over HTTP", func(t *testing.T) {
 			req, err := http.NewRequest(http.MethodGet, "/v1/event/stream?topic=test&exact=true&index=1000001", nil)
 			must.NoError(t, err)
-			_, err = s.Server.EventStream(httptest.NewRecorder(), req)
+			resp := httptest.NewRecorder()
+			_, err = s.Server.EventStream(resp, req)
 			var codedErr HTTPCodedError
 			must.True(t, errors.As(err, &codedErr), must.Sprintf("%v", err))
 			must.Eq(t, http.StatusGone, codedErr.Code())
+			must.NotEq(t, "", resp.Header().Get("X-Norca-Index"))
 		})
 
 		t.Run("api client", func(t *testing.T) {
@@ -96,6 +98,16 @@ func TestEventStream_Exact(t *testing.T) {
 
 			_, err := s.Client().EventStream().StreamExact(ctx, topics, first, nil)
 			must.ErrorIs(t, err, api.ErrEventIndexGone)
+			var gone *api.EventIndexGoneError
+			must.True(t, errors.As(err, &gone))
+			must.Between(t, first, gone.MissingIndex, last-1)
+
+			// the events after the named index are all there
+			next, err := s.Client().EventStream().StreamExact(ctx, topics, gone.MissingIndex+1, nil)
+			must.NoError(t, err)
+			events := <-next
+			must.NoError(t, events.Err)
+			must.Eq(t, gone.MissingIndex+1, events.Index)
 
 			eventsCh, err := s.Client().EventStream().StreamExact(ctx, topics, last, nil)
 			must.NoError(t, err)

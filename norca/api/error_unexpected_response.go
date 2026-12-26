@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +24,9 @@ type UnexpectedResponseError struct {
 	body       string
 	err        error
 	additional error
+
+	// index is the X-Norca-Index of the response (Norca); zero without one.
+	index uint64
 }
 
 func (e UnexpectedResponseError) HasExpectedStatuses() bool { return len(e.expected) > 0 }
@@ -134,6 +138,7 @@ func fromHTTPResponse(resp *http.Response) unexpectedResponseErrorSource {
 			u.statusCode = resp.StatusCode
 			u.statusText = strings.TrimSpace(strings.TrimPrefix(resp.Status, fmt.Sprint(resp.StatusCode)))
 			u.body = body
+			u.index, _ = strconv.ParseUint(resp.Header.Get("X-Norca-Index"), 10, 64)
 		}
 		return u
 	}

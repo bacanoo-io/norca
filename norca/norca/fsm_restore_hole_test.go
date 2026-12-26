@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/hashicorp/raft"
@@ -13,6 +14,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/testutil"
 )
 
 // After a restore, the first log that skips indexes above the restored state
@@ -73,4 +75,38 @@ func TestFSM_RestoreHoleRaisesEventBase(t *testing.T) {
 		register(restored, 1500)
 		must.NoError(t, exact(restored, 1100))
 	})
+}
+
+// The first log after the hole may change no state. The state then stays below the
+// indexes that the subscriptions of the new history start from, and they are not
+// refused for that.
+func TestEvent_ExactAfterRestoreHole(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanup := TestServer(t, nil)
+	defer cleanup()
+	testutil.WaitForLeader(t, s1.RPC)
+
+	broker, err := s1.State().EventBroker()
+	must.NoError(t, err)
+	broker.RaiseBaseIndex(1_000_000)
+
+	node := mock.Node()
+	broker.Publish(&structs.Events{Index: 1_000_001, Events: []structs.Event{{Topic: "test", Index: 1_000_001, Payload: node}}})
+
+	open := func(index int) (*structs.RpcError, *structs.Events) {
+		return nextTestStreamEvents(t, openTestEventStream(t, s1, structs.EventStreamRequest{
+			Topics:              map[structs.Topic][]string{"test": {"*"}},
+			Index:               index,
+			StartExactlyAtIndex: true,
+			QueryOptions:        structs.QueryOptions{Region: s1.Region()},
+		}))
+	}
+	rpcErr, _ := open(1_000_000)
+	must.NotNil(t, rpcErr)
+	must.Eq(t, http.StatusGone, *rpcErr.Code)
+
+	rpcErr, events := open(1_000_001)
+	must.Nil(t, rpcErr, must.Sprintf("%v", rpcErr))
+	must.Eq(t, 1_000_001, events.Index)
 }

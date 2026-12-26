@@ -380,7 +380,7 @@ func (b *Backend) Stream(ctx context.Context, namespace string, topics map[api.T
 	}
 	if exact && index < b.oldest {
 		b.mu.Unlock()
-		return nil, fmt.Errorf("%w: requested %d, oldest %d", api.ErrEventIndexGone, index, b.oldest)
+		return nil, &api.EventIndexGoneError{MissingIndex: b.oldest - 1}
 	}
 	if exact && index > b.index+1 {
 		// Like a server that has not reached the index before the

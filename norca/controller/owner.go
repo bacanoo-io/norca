@@ -128,8 +128,7 @@ func (s *SourceContext) Watch(ctx context.Context, name string, topics map[api.T
 			s.EnqueueAll()
 			return index, nil
 		},
-		apply:            apply,
-		fromNowAfterGone: true,
+		apply: apply,
 	})
 }
 

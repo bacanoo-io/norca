@@ -71,6 +71,13 @@ func (w *indexWatermarks) raiseBase(index uint64) {
 	w.baseByTopic = nil
 }
 
+// baseIndex returns the base of the topics without an index of their own.
+func (w *indexWatermarks) baseIndex() uint64 {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.base
+}
+
 // recordDropped records the events of an item dropped from the buffer.
 func (w *indexWatermarks) recordDropped(item *bufferItem) {
 	if item == nil || item.Events == nil || len(item.Events.Events) == 0 {

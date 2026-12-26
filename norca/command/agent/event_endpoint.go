@@ -128,6 +128,9 @@ func (s *HTTPServer) EventStream(resp http.ResponseWriter, req *http.Request) (i
 
 			if err := res.Error; err != nil {
 				if err.Code != nil {
+					if res.MissingIndex != 0 {
+						resp.Header().Set("X-Norca-Index", strconv.FormatUint(res.MissingIndex, 10))
+					}
 					return CodedError(int(*err.Code), err.Error())
 				}
 			}

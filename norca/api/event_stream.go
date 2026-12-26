@@ -39,8 +39,30 @@ const (
 // ErrEventIndexGone is returned by StreamExact when the server can no longer
 // deliver every event from the requested index on (it answered 410 Gone).
 // The caller has to resynchronize: list the objects it watches again and
-// resume streaming from the index of that listing.
+// resume streaming after the index of that listing, or after
+// EventIndexGoneError.MissingIndex when that is higher.
 var ErrEventIndexGone = errors.New("requested event index is no longer available")
+
+// EventIndexGoneError is the error of StreamExact that wraps ErrEventIndexGone.
+type EventIndexGoneError struct {
+	// MissingIndex is the highest index at which events of the topics may be
+	// missing; zero when the server did not name one. A listing made after this
+	// error holds all changes up to it. The index of that listing can be lower, as
+	// it is the one of the last change of what is listed, and streaming from there
+	// would be refused again.
+	MissingIndex uint64
+
+	err error
+}
+
+func (e *EventIndexGoneError) Error() string {
+	if e.err == nil {
+		return ErrEventIndexGone.Error()
+	}
+	return fmt.Sprintf("%v: %v", ErrEventIndexGone, e.err)
+}
+
+func (e *EventIndexGoneError) Unwrap() []error { return []error{ErrEventIndexGone, e.err} }
 
 // Events is a set of events for a corresponding index. Events returned for the
 // index depend on which topics are subscribed to when a request is made.
@@ -272,11 +294,10 @@ func (e *EventStream) stream(ctx context.Context, topics map[Topic][]string, ind
 	}
 
 	_, resp, err := requireOK(e.client.doRequest(r))
-
 	if err != nil {
 		var respErr UnexpectedResponseError
 		if errors.As(err, &respErr) && respErr.StatusCode() == http.StatusGone {
-			return nil, fmt.Errorf("%w: %v", ErrEventIndexGone, err)
+			return nil, &EventIndexGoneError{MissingIndex: respErr.index, err: err}
 		}
 		return nil, err
 	}

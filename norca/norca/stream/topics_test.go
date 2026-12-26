@@ -279,6 +279,9 @@ func TestEventBroker_SubscribeExact(t *testing.T) {
 
 		_, err := publisher.Subscribe(exactReq(11, structs.TopicJob))
 		must.ErrorIs(t, err, ErrIndexNotAvailable)
+		var gone *IndexGoneError
+		must.True(t, errors.As(err, &gone))
+		must.Eq(t, IndexGoneError{Requested: 11, Missing: 11}, *gone)
 
 		// The default behavior is unchanged: start at the closest index.
 		sub, err := publisher.Subscribe(&SubscribeRequest{

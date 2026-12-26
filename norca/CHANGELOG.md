@@ -158,6 +158,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* controllers: A controller whose objects did not change for a while listed them and subscribed to the event stream without a pause, as fast as the servers answered, after a server started again, after a restore, or once the newer events of the topic had left the buffer. The `410 Gone` of `/v1/event/stream` with `exact=true` now names, in `X-Norca-Index`, the index up to which events may be missing. The controller lists once more and goes on after it, and waits longer and longer when it is refused again. In the Go client the error is an `EventIndexGoneError`. After a restore, the stream also takes an index above the gap in the log at once.
+
 * api: An escaped `/` (`%2F`) in the ID or the name of an object stays part of it in every request. Before, the agent read it as the end of the name, so a request for the release `web/rollback` or the volume `db/delete` was carried out as an action on `web` or `db`, and a job such as `db/services` could not be read or stopped. A job ID whose `/` is not escaped works as before.
 
 * rigger: `rigger stack plan` shows the warnings of the servers, the lines of what changes in a job, and which changes the servers would refuse or did not check, and it exits with 1 when they would refuse one. Before, the client dropped these fields and the plan looked good. The types of the `api` module now have every field that the servers send of a plan, a revision and a module.

@@ -35,13 +35,35 @@ var (
 	// at an index, but events at or after that index are no longer (or were
 	// never) in the buffer. The subscriber has to resynchronize its state,
 	// for example by listing the objects again, and subscribe from the index
-	// of that listing.
+	// of that listing, or from the one after IndexGoneError.Missing when that
+	// is higher.
 	ErrIndexNotAvailable = errors.New("requested index is no longer available in the event buffer")
 
 	// ErrExactIndexRequired is returned when a subscription asks to start
 	// exactly at an index without giving one.
 	ErrExactIndexRequired = errors.New("a non-zero index is required to start exactly at an index")
 )
+
+// IndexGoneError is the ErrIndexNotAvailable of a subscription whose events are not
+// in the buffer.
+type IndexGoneError struct {
+	// Requested is the index that the subscription asked for.
+	Requested uint64
+
+	// Missing is the highest index at which events of the topics may be missing.
+	// The state of the server had reached it before the subscription was refused,
+	// so a listing after that holds all changes up to it, and the buffer has all
+	// events after it. The index of the listing can be lower: it is that of the
+	// last change of what is listed.
+	Missing uint64
+}
+
+func (e *IndexGoneError) Error() string {
+	return fmt.Sprintf("%v: requested index %d, events may be missing up to index %d",
+		ErrIndexNotAvailable, e.Requested, e.Missing)
+}
+
+func (e *IndexGoneError) Unwrap() error { return ErrIndexNotAvailable }
 
 type EventBrokerCfg struct {
 	EventBufferSize int64
@@ -186,8 +208,7 @@ func (e *EventBroker) subscribe(req *SubscribeRequest, aclObj *acl.ACL) (*Subscr
 		// dropped after this point makes the subscription fail with a
 		// dropped-event error instead of skipping events silently.
 		if missing := e.eventBuf.watermarks.missingAt(req.Topics); req.Index <= missing {
-			return nil, fmt.Errorf("%w: requested index %d, events may be missing up to index %d",
-				ErrIndexNotAvailable, req.Index, missing)
+			return nil, &IndexGoneError{Requested: req.Index, Missing: missing}
 		}
 	} else if offset > 0 {
 		metrics.SetGauge([]string{"server", "event_broker", "subscription", "request_offset"}, float32(offset))
@@ -226,6 +247,12 @@ func (e *EventBroker) SetBaseIndexes(index uint64, byTopic map[structs.Topic]uin
 // (ErrIndexNotAvailable), so a watcher lists again instead of resuming.
 func (e *EventBroker) RaiseBaseIndex(index uint64) {
 	e.eventBuf.watermarks.raiseBase(index)
+}
+
+// BaseIndex returns the index up to which the state was restored without events,
+// or up to which the log had a hole (RaiseBaseIndex).
+func (e *EventBroker) BaseIndex() uint64 {
+	return e.eventBuf.watermarks.baseIndex()
 }
 
 // CloseAll closes all subscriptions

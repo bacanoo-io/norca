@@ -56,10 +56,6 @@ type watchConfig struct {
 	// resyncPeriod, if positive, forces a full listing periodically even
 	// if the stream works, as a safety net.
 	resyncPeriod time.Duration
-
-	// fromNowAfterGone makes the stream start from the newest events after
-	// a 410 Gone instead of from the listing index (see run).
-	fromNowAfterGone bool
 }
 
 // streamForbidden reports whether the event stream refused the token. Norca
@@ -121,9 +117,13 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 //
 // A listing index of 0 means that the listing does not cover the topics; the
 // stream then starts at the newest events ("from now") and continues with
-// exact resumption from the first event received. The same happens after a
-// 410 Gone if cfg.fromNowAfterGone is set: sources whose listing index does
-// not bound the indexes of all their topics would otherwise get 410 again.
+// exact resumption from the first event received.
+//
+// A 410 Gone names the index up to which events may be missing. The listing after
+// it holds the changes up to that index, but its own index can be lower: it is the
+// one of the last change of what is listed, and other events of the topics can be
+// newer. The stream therefore goes on after the higher of the two. A server that
+// answers 410 Gone again is asked less and less often.
 func (w *watcher) run(ctx context.Context, cfg watchConfig) {
 	logger := w.logger.With("watch", cfg.name)
 	polling := w.mode == WatchPoll && cfg.poll != nil
@@ -132,7 +132,8 @@ func (w *watcher) run(ctx context.Context, cfg watchConfig) {
 		next     uint64 // 0: from now
 		relist   = true
 		reason   = "start"
-		fromNow  bool
+		missing  uint64 // from the last 410 Gone
+		gones    int    // 410 Gone since the last subscription
 		failures int
 		listedAt time.Time
 	)
@@ -151,9 +152,13 @@ func (w *watcher) run(ctx context.Context, cfg watchConfig) {
 			w.metrics.Resync(w.controller, cfg.name, reason)
 			logger.Debug("listed", "index", index, "reason", reason)
 			next, relist, failures, listedAt = index+1, false, 0, time.Now()
-			if index == 0 || fromNow {
-				next, fromNow = 0, false
+			switch {
+			case missing > index:
+				next = missing + 1
+			case index == 0:
+				next = 0
 			}
+			missing = 0
 		}
 
 		if cfg.resyncPeriod > 0 && time.Since(listedAt) >= cfg.resyncPeriod {
@@ -198,7 +203,13 @@ func (w *watcher) run(ctx context.Context, cfg watchConfig) {
 			switch {
 			case errors.Is(err, api.ErrEventIndexGone):
 				logger.Info("event index no longer available, resynchronizing", "index", next)
-				relist, reason, fromNow = true, "gone", cfg.fromNowAfterGone
+				relist, reason = true, "gone"
+				if gone := (*api.EventIndexGoneError)(nil); errors.As(err, &gone) {
+					missing = gone.MissingIndex
+				}
+				if gones++; gones > 1 {
+					sleepCtx(ctx, w.backoff(gones-1))
+				}
 				continue
 			case streamForbidden(err) && cfg.poll != nil && w.mode == WatchAuto:
 				logger.Warn("event stream not permitted, falling back to polling with blocking queries", "error", err)
@@ -210,7 +221,7 @@ func (w *watcher) run(ctx context.Context, cfg watchConfig) {
 			sleepCtx(ctx, w.backoff(failures))
 			continue
 		}
-		failures = 0
+		failures, gones = 0, 0
 		logger.Debug("subscribed", "index", next)
 
 	stream:
