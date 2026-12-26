@@ -129,3 +129,27 @@ func TestSecrets_DotSegmentsRefused(t *testing.T) {
 	defer mu.Unlock()
 	must.SliceEmpty(t, got)
 }
+
+// The JSON encoder replaces bytes that are not UTF-8, and the server sees only
+// the result, so the client refuses such an item and sends nothing.
+func TestSecrets_BinaryItemsRefused(t *testing.T) {
+	testutil.Parallel(t)
+	c, requests := recordingServer(t, `{}`)
+
+	for _, items := range []map[string]string{
+		{"ok": "v", "keytab": "0\x82\xff\xfe\x00key"},
+		{"keytab\xff": "v"},
+	} {
+		w := &SecretWrite{Items: items}
+		_, _, err := c.Secrets().Write("prod/db", w, nil)
+		must.ErrorContains(t, err, `"keytab`)
+		must.ErrorContains(t, err, "not valid UTF-8")
+		_, _, err = c.Secrets().CheckedWrite("prod/db", 0, w, nil)
+		must.ErrorContains(t, err, "not valid UTF-8")
+	}
+	must.Len(t, 0, requests())
+
+	_, _, err := c.Secrets().Write("prod/db", &SecretWrite{Items: map[string]string{"k": "p\u00e4ss\x00"}}, nil)
+	must.NoError(t, err)
+	must.Len(t, 1, requests())
+}

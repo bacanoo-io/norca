@@ -33,3 +33,33 @@ func TestSecretMeta_ValidateRotate(t *testing.T) {
 	must.Eq(t, "rotate-db", ok.Rotate.Job)
 	must.Eq(t, "rotate-db", (&Secret{SecretMeta: *ok}).Stub().Rotate.Job)
 }
+
+// The value is stored as JSON, which has no place for bytes that are not
+// UTF-8: they would be replaced without an error.
+func TestSecretItems_Validate_Text(t *testing.T) {
+	ci.Parallel(t)
+
+	for name, value := range map[string]string{
+		"ascii":                 "pa$$word",
+		"unicode":               "p\u00e4ss \u4e16\u754c \U0001f511",
+		"control characters":    "a\x00b\r\n\t\x7f",
+		"replacement character": "a\ufffdb",
+		"empty":                 "",
+	} {
+		must.NoError(t, SecretItems{"k": value}.Validate(), must.Sprint(name))
+	}
+
+	for name, value := range map[string]string{
+		"der":           "0\x82\xff\xfe\x00key",
+		"latin 1":       "p\xe4ss",
+		"cut character": "a\xe4\xb8",
+		"surrogate":     "\xed\xa0\x80",
+	} {
+		err := SecretItems{"ok": "v", "keytab": value}.Validate()
+		must.ErrorContains(t, err, `item "keytab"`, must.Sprint(name))
+		must.ErrorContains(t, err, "base64", must.Sprint(name))
+		must.StrNotContains(t, err.Error(), value)
+	}
+
+	must.ErrorContains(t, SecretItems{"k\xff": "v"}.Validate(), `invalid item key "k\xff"`)
+}

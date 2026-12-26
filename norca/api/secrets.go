@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ErrSecretNotFound is returned when reading a secret that does not exist.
@@ -109,10 +110,28 @@ type SecretValue struct {
 
 // SecretWrite is the body of a write: the items of a new version (none for
 // a metadata-only update) and the metadata (nil keeps the existing metadata
-// of the secret).
+// of the secret). The names and values of the items are UTF-8 text; a write with
+// other bytes is refused, so encode binary data, for example as base64.
 type SecretWrite struct {
 	Items map[string]string `json:",omitempty"`
 	Meta  *SecretMeta       `json:",omitempty"`
+}
+
+// checkText refuses items that are not text. The JSON encoder would replace such
+// bytes without an error, and the server could not see it any more.
+func (w *SecretWrite) checkText() error {
+	if w == nil {
+		return nil
+	}
+	for k, v := range w.Items {
+		if !utf8.ValidString(k) {
+			return fmt.Errorf("the name of item %q is not valid UTF-8 text", k)
+		}
+		if !utf8.ValidString(v) {
+			return fmt.Errorf("item %q is not valid UTF-8 text: encode binary data as base64 before it is stored", k)
+		}
+	}
+	return nil
 }
 
 // secretWriteResult is the response of a write.
@@ -202,6 +221,9 @@ func (s *Secrets) CheckedWrite(path string, checkIndex uint64, w *SecretWrite, q
 func (s *Secrets) write(path, query string, w *SecretWrite, q *WriteOptions) (*Secret, *WriteMeta, error) {
 	endpoint, err := secretEndpoint(path)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := w.checkText(); err != nil {
 		return nil, nil, err
 	}
 	var out secretWriteResult

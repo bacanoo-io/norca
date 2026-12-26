@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	flaghelper "github.com/bacanoo-io/norca/norca/helper/flags"
@@ -47,6 +48,11 @@ Usage: norca secret put [options] <path> [<item>=<value> | <item>=@<file> | <ite
   process list; prefer @<file> or standard input. Without items, only the
   metadata of an existing secret is updated. The metadata flags change only
   the fields they set; the other fields are kept.
+
+  A value must be UTF-8 text. Encode binary data, such as a keytab or a
+  PKCS#12 file, as base64:
+
+    $ base64 <file> | norca secret put <path> <item>=-
 
   If ACLs are enabled, this command requires the 'write-secret' capability
   for the path.
@@ -242,6 +248,10 @@ func (c *SecretPutCommand) Run(args []string) int {
 	return 0
 }
 
+// secretBinaryHint tells what to do with a value that is not text.
+const secretBinaryHint = "encode binary data as base64 before it is stored, " +
+	"for example: base64 <file> | norca secret put <path> <item>=-"
+
 // parseItems parses the item arguments. plain reports values given as plain
 // arguments.
 func (c *SecretPutCommand) parseItems(args []string) (map[string]string, bool, error) {
@@ -265,6 +275,10 @@ func (c *SecretPutCommand) parseItems(args []string) (map[string]string, bool, e
 			data, err := readStdin()
 			if err != nil {
 				return nil, false, err
+			}
+			// The JSON decoder would replace other bytes without an error
+			if !utf8.Valid(data) {
+				return nil, false, errors.New("standard input is not valid UTF-8 text: " + secretBinaryHint)
 			}
 			var fromStdin map[string]string
 			if err := json.Unmarshal(data, &fromStdin); err != nil {
@@ -295,6 +309,10 @@ func (c *SecretPutCommand) parseItems(args []string) (map[string]string, bool, e
 		default:
 			items[key] = value
 			plain = true
+		}
+		// The value goes to the server in JSON, which cannot carry other bytes
+		if !utf8.ValidString(key) || !utf8.ValidString(items[key]) {
+			return nil, false, fmt.Errorf("item %q is not valid UTF-8 text: %s", key, secretBinaryHint)
 		}
 	}
 	return items, plain, nil

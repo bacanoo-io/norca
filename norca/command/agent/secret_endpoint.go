@@ -4,10 +4,13 @@
 package agent
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -126,6 +129,19 @@ type secretWriteBody struct {
 }
 
 func (s *HTTPServer) secretWrite(resp http.ResponseWriter, req *http.Request, path string) (interface{}, error) {
+	// The JSON decoder replaces bytes that are not UTF-8 without an error, so
+	// a binary value would be stored damaged. Look at the body before that.
+	raw, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, CodedError(http.StatusBadRequest, err.Error())
+	}
+	if !utf8.Valid(raw) {
+		return nil, CodedError(http.StatusBadRequest,
+			"the body is not valid UTF-8 text: encode binary data as base64 before it is stored")
+	}
+	if len(raw) > 0 {
+		req.Body = io.NopCloser(bytes.NewReader(raw))
+	}
 	var body secretWriteBody
 	if err := decodeBody(req, &body); err != nil {
 		return nil, CodedError(http.StatusBadRequest, err.Error())

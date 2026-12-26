@@ -207,3 +207,36 @@ func TestSecretPut_ParseExpiry(t *testing.T) {
 	_, err = parseSecretExpiry("tomorrow", now)
 	must.Error(t, err)
 }
+
+// TestSecretPut_BinaryRefused checks that a value that is not text is refused
+// before anything is sent, wherever it comes from.
+func TestSecretPut_BinaryRefused(t *testing.T) {
+	ci.Parallel(t)
+	const binary = "0\x82\xff\xfe\x00key"
+	file := filepath.Join(t.TempDir(), "keytab")
+	must.NoError(t, os.WriteFile(file, []byte(binary), 0o600))
+
+	for _, tc := range []struct {
+		name, stdin string
+		args        []string
+		want        string
+	}{
+		{"file", "", []string{"keytab=@" + file}, `item "keytab"`},
+		{"standard input", binary, []string{"ok=v", "keytab=-"}, `item "keytab"`},
+		{"argument", "", []string{"keytab=" + binary}, `item "keytab"`},
+		{"name", "", []string{"keytab\xff=v"}, `item "keytab\xff"`},
+		{"json", `{"keytab":"` + binary + `"}`, []string{"-"}, "standard input"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ui := cli.NewMockUi()
+			// Nothing listens there: a request would give another error
+			cmd := &SecretPutCommand{Meta: Meta{Ui: ui}, stdin: strings.NewReader(tc.stdin)}
+			must.One(t, cmd.Run(append([]string{"-address=http://127.0.0.1:1", "app/db"}, tc.args...)))
+			errOut := ui.ErrorWriter.String()
+			must.StrContains(t, errOut, tc.want)
+			must.StrContains(t, errOut, "not valid UTF-8 text")
+			must.StrContains(t, errOut, "base64")
+			must.StrNotContains(t, errOut, "key\n")
+		})
+	}
+}

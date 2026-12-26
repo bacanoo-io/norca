@@ -236,6 +236,13 @@ func TestSecretEndpoint_CRUD(t *testing.T) {
 	err = msgpackrpc.CallWithCodec(codec, structs.SecretUpsertRPCMethod,
 		secretWriteReq("big", "", structs.SecretItems{"k": strings.Repeat("x", structs.MaxSecretSize)}), &w)
 	must.ErrorContains(t, err, "limited to")
+	err = msgpackrpc.CallWithCodec(codec, structs.SecretUpsertRPCMethod,
+		secretWriteReq("binary", "", structs.SecretItems{"k": "0\x82\xff\xfe"}), &w)
+	must.ErrorContains(t, err, "400")
+	must.ErrorContains(t, err, "base64")
+	row, err = s.State().SecretByPath(nil, "default", "binary")
+	must.NoError(t, err)
+	must.Nil(t, row)
 }
 
 func TestSecretEndpoint_MaxVersions(t *testing.T) {

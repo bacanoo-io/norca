@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Secrets of the built-in secret store (norca-doc content/docs/design/secrets-plan.md, "The
@@ -171,7 +172,8 @@ func (si SecretItems) Copy() SecretItems {
 	return out
 }
 
-// Validate checks the items of a version.
+// Validate checks the items of a version. Every write of a value that comes from
+// a user goes through it; what is stored already is not checked again.
 func (si SecretItems) Validate() error {
 	if len(si) == 0 {
 		return errors.New("a secret needs at least one item")
@@ -179,9 +181,14 @@ func (si SecretItems) Validate() error {
 	if si.Size() > MaxSecretSize {
 		return fmt.Errorf("secrets are limited to %d bytes in total size", MaxSecretSize)
 	}
-	for k := range si {
+	for k, v := range si {
 		if !validSecretItemKey.MatchString(k) {
 			return fmt.Errorf("invalid item key %q", k)
+		}
+		// The store and the API keep a value as a JSON string, which would
+		// replace other bytes without an error
+		if !utf8.ValidString(v) {
+			return fmt.Errorf("item %q is not valid UTF-8 text: encode binary data as base64 before it is stored", k)
 		}
 	}
 	return nil

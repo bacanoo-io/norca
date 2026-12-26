@@ -136,6 +136,21 @@ func TestHTTP_Secrets(t *testing.T) {
 		must.NoError(t, err)
 		resp.Body.Close()
 		must.Eq(t, http.StatusBadRequest, resp.StatusCode)
+
+		// A client that puts raw bytes into its JSON: the decoder would
+		// replace them without an error.
+		req, err = http.NewRequest(http.MethodPut, s.HTTPAddr()+"/v1/secret/app/binary",
+			strings.NewReader("{\"Items\":{\"k\":\"0\x82\xff\xfe\"}}"))
+		must.NoError(t, err)
+		resp, err = http.DefaultClient.Do(req)
+		must.NoError(t, err)
+		body, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		must.Eq(t, http.StatusBadRequest, resp.StatusCode)
+		must.StrContains(t, string(body), "base64")
+		_, _, err = secrets.Info("app/binary", nil)
+		must.True(t, errors.Is(err, api.ErrSecretNotFound))
+
 		_, _, err = secrets.Write("app/empty", &api.SecretWrite{}, nil)
 		must.ErrorContains(t, err, "requires Items or Meta")
 	})
