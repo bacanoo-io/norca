@@ -112,6 +112,8 @@ type Autoscaler struct {
 	l      sync.Mutex
 	config *Config
 	leader bool
+	// began is when the current run was started, zero while there is none.
+	began time.Time
 
 	// cancel stops the current run; nil when not running.
 	cancel context.CancelFunc
@@ -291,6 +293,7 @@ func (a *Autoscaler) reconcileLocked(restart bool) {
 		a.cancel()
 		a.cancel = nil
 		a.doneCh = nil
+		a.began = time.Time{}
 	}
 
 	if shouldRun && a.cancel == nil {
@@ -298,6 +301,7 @@ func (a *Autoscaler) reconcileLocked(restart bool) {
 		doneCh := make(chan struct{})
 		a.cancel = cancel
 		a.doneCh = doneCh
+		a.began = a.now()
 		go a.run(ctx, a.config.Copy(), doneCh)
 	}
 }

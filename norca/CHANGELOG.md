@@ -10,6 +10,8 @@ BREAKING CHANGES:
 
 * autoscaler: A node group with several nodes too many waits for `unneeded_for` once. The wait goes on while a node is removed and through the cooldown after it, as long as the group has one too many, so the next node goes after the cooldown. Before, each node took the whole wait again.
 
+* deployments: `progress_deadline` does not end while allocations of the task group wait for a node that node scaling has on its way, for one hour at most, and an allocation that is placed later than the others has the whole time from its placement on. Before, a deployment failed because a machine took long. Neither holds once an allocation of the group has failed or become unhealthy in the deployment, and the replacement of a failed allocation gets no new time.
+
 * autoscaler: Work and headroom that got nodes for a node group ask for no others while nodes of the group take longer than `join.slow_after` to join. Before, the group grew by the same number again each few minutes, up to `max`, by nodes that did not come. New work still gets nodes of its own.
 
 * node scaling: `repair.retry_after` of a node group is the time from the replacement of a down node that failed to the next one, when half or more of the nodes are down: from `10m` to `24h`, 1 hour when it is left out.

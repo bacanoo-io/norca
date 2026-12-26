@@ -694,6 +694,7 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 
 	// Setup the built-in autoscaler.
 	s.setupAutoscaler()
+	s.deploymentWatcher.SetNodeIsComing(s.autoscaler.NodeIsComing)
 
 	// Setup the rebalancer.
 	if err := s.setupRebalancer(); err != nil {

@@ -7,6 +7,7 @@ package deploymentwatcher
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -109,14 +110,29 @@ type deploymentWatcher struct {
 
 	// now is the clock of the progress deadline, for the tests (Norca).
 	now func() time.Time
+
+	// nodeIsComing: see Watcher.nodeIsComing. nodeRecheck is how often it is asked again
+	// once the deadline is over (Norca).
+	nodeIsComing func(namespace, job, group string) bool
+	nodeRecheck  time.Duration
 }
+
+const (
+	// defaultNodeRecheck is how often a deployment whose deadline is over, and that waits
+	// for a node, is looked at.
+	defaultNodeRecheck = 10 * time.Second
+
+	// maxNodeWait is how long after its deadline a task group waits for a node at most. A
+	// node has 20 minutes to join by default, and another node group may be tried after that.
+	maxNodeWait = time.Hour
+)
 
 // newDeploymentWatcher returns a deployment watcher that is used to watch
 // deployments and trigger the scheduler as needed.
 func newDeploymentWatcher(parent context.Context, queryLimiter *rate.Limiter,
 	logger log.Logger, state *state.StateStore, d *structs.Deployment,
 	j *structs.Job, triggers deploymentTriggers,
-	autoRevertAnyStable bool) *deploymentWatcher {
+	autoRevertAnyStable bool, nodeIsComing func(namespace, job, group string) bool) *deploymentWatcher {
 
 	ctx, exitFn := context.WithCancel(parent)
 	w := &deploymentWatcher{
@@ -133,6 +149,8 @@ func newDeploymentWatcher(parent context.Context, queryLimiter *rate.Limiter,
 
 		autoRevertAnyStable: autoRevertAnyStable,
 		now:                 time.Now,
+		nodeIsComing:        nodeIsComing,
+		nodeRecheck:         defaultNodeRecheck,
 	}
 
 	// Start the long lived watcher that scans for allocation updates
@@ -655,20 +673,27 @@ FAIL:
 				w.logger.Debug("skipping deadline, the deployment is paused")
 				continue
 			}
-			deadlineHit = true
-			fail, rback, err := w.shouldFail()
+			res, err := w.checkDeadline()
 			if err != nil {
 				w.logger.Error("failed to determine whether to rollback job", "error", err)
 			}
-			if !fail {
+			// (Norca) The missing allocations wait for a node that is on its way.
+			if res.waits && !res.fail {
+				w.logger.Debug("the deadline waits for a node that is on its way")
+				currentDeadline = w.now().Add(w.nodeRecheck)
+				deadlineTimer.Reset(w.nodeRecheck)
+				continue
+			}
+			deadlineHit = true
+			if !res.fail {
 				w.logger.Debug("skipping deadline")
 				// (Norca) The next change sets the timer again if it is needed
 				currentDeadline = time.Time{}
 				continue
 			}
 
-			w.logger.Debug("deadline hit", "rollback", rback)
-			rollback = rback
+			w.logger.Debug("deadline hit", "rollback", res.rollback)
+			rollback = res.rollback
 			break FAIL
 		case <-w.deploymentUpdateCh:
 			// Get the updated deployment and check if we should change the
@@ -826,31 +851,30 @@ func (w *deploymentWatcher) handleAllocUpdate(allocs []*structs.AllocListStub) (
 	return res, nil
 }
 
-// shouldFail returns whether the job should be failed and whether it should
+// checkDeadline returns whether the job should be failed and whether it should
 // rolled back to an earlier stable version by examining the allocations in the
 // deployment.
-func (w *deploymentWatcher) shouldFail() (fail, rollback bool, err error) {
+func (w *deploymentWatcher) checkDeadline() (res deadlineResult, err error) {
 	snap, err := w.state.Snapshot()
 	if err != nil {
-		return false, false, err
+		return res, err
 	}
 
 	d, err := snap.DeploymentByID(nil, w.deploymentID)
 	if err != nil {
-		return false, false, err
+		return res, err
 	}
 	if d == nil {
 		// The deployment wasn't in the state store, possibly due to a system gc
-		return false, false, fmt.Errorf("deployment id not found: %q", w.deploymentID)
+		return res, fmt.Errorf("deployment id not found: %q", w.deploymentID)
 	}
 
 	progress, err := deploymentProgress(snap, d)
 	if err != nil {
-		return false, false, err
+		return res, err
 	}
 
-	fail = false
-	for tg := range d.TaskGroups {
+	for tg, dstate := range d.TaskGroups {
 		// If we are in a canary state we fail if there aren't enough healthy
 		// allocs to satisfy DesiredCanaries. (Norca) Only those that still run
 		// count. The deadline is the one of the state: an allocation may have
@@ -861,8 +885,14 @@ func (w *deploymentWatcher) shouldFail() (fail, rollback bool, err error) {
 			continue
 		}
 
+		// (Norca) The allocations that are missing have no node yet, and one is coming.
+		if !p.unhealthy && w.now().Before(dstate.RequireProgressBy.Add(maxNodeWait)) && w.waitsForNode(snap, d, tg) {
+			res.waits = true
+			continue
+		}
+
 		// We have failed this TG
-		fail = true
+		res.fail = true
 
 		// We don't need to autorevert this group
 		upd := w.j.LookupTaskGroup(tg).Update
@@ -871,10 +901,27 @@ func (w *deploymentWatcher) shouldFail() (fail, rollback bool, err error) {
 		}
 
 		// Unhealthy allocs and we need to autorevert
-		return fail, true, nil
+		res.rollback = true
+		return res, nil
 	}
 
-	return fail, false, nil
+	return res, nil
+}
+
+// waitsForNode reports whether allocations of the task group are blocked, and node scaling has a
+// node on its way for them (Norca).
+func (w *deploymentWatcher) waitsForNode(snap *state.StateSnapshot, d *structs.Deployment, tg string) bool {
+	if w.nodeIsComing == nil {
+		return false
+	}
+	evals, err := snap.EvalsByJob(nil, d.Namespace, d.JobID)
+	if err != nil {
+		w.logger.Error("failed to look up the evaluations of the deployment", "error", err)
+		return false
+	}
+	return slices.ContainsFunc(evals, func(e *structs.Evaluation) bool {
+		return e.Status == structs.EvalStatusBlocked && e.FailedTGAllocs[tg] != nil
+	}) && w.nodeIsComing(d.Namespace, d.JobID, tg)
 }
 
 // shouldFailEarly returns whether the deployment fails because of the allocation, before
@@ -943,6 +990,18 @@ type groupProgress struct {
 
 	// deadline is when the next allocation has to be healthy, zero for never.
 	deadline time.Time
+
+	// unhealthy is whether an allocation of the group failed or got unhealthy.
+	unhealthy bool
+}
+
+// deadlineResult is what the end of the progress deadline means (Norca).
+type deadlineResult struct {
+	// fail is whether the deployment fails, and rollback whether its job is reverted.
+	fail, rollback bool
+
+	// waits is whether a group whose deadline is over waits for a node.
+	waits bool
 }
 
 // deploymentProgress returns the progress of the groups of the deployment (Norca).
@@ -951,6 +1010,11 @@ type groupProgress struct {
 // lost, moved or stopped since. The group needs others in their place, and these have
 // the time of the progress deadline from then on. One whose client is disconnected
 // counts until it is lost or replaced: the group waits for it.
+//
+// An allocation that is placed later than the others, as it had to wait for a node, has the time
+// of the deadline from then on too. That is so once for each allocation of the group: one in the
+// place of another of the deployment gets none. Nor does a group with an unhealthy allocation:
+// what is wrong there is not the wait.
 func deploymentProgress(snap *state.StateSnapshot, d *structs.Deployment) (map[string]groupProgress, error) {
 	allocs, err := snap.AllocsByDeployment(nil, d.ID)
 	if err != nil {
@@ -958,7 +1022,19 @@ func deploymentProgress(snap *state.StateSnapshot, d *structs.Deployment) (map[s
 	}
 	healthy := make(map[string]int, len(d.TaskGroups))
 	gone := make(map[string]time.Time, len(d.TaskGroups))
+	placed := make(map[string]time.Time, len(d.TaskGroups))
+	unhealthy := make(map[string]bool, len(d.TaskGroups))
+	isOfDeployment := make(map[string]bool, len(allocs))
 	for _, a := range allocs {
+		isOfDeployment[a.ID] = true
+	}
+	for _, a := range allocs {
+		if a.DeploymentStatus.IsUnhealthy() || a.ClientStatus == structs.AllocClientStatusFailed {
+			unhealthy[a.TaskGroup] = true
+		}
+		if at := time.Unix(0, a.CreateTime); !isOfDeployment[a.PreviousAllocation] && at.After(placed[a.TaskGroup]) {
+			placed[a.TaskGroup] = at
+		}
 		if !a.DeploymentStatus.IsHealthy() {
 			continue
 		}
@@ -990,8 +1066,12 @@ func deploymentProgress(snap *state.StateSnapshot, d *structs.Deployment) (map[s
 			need = dstate.DesiredCanaries
 		}
 		p := groupProgress{
-			enough:   healthy[name] >= need,
-			deadline: dstate.RequireProgressBy,
+			enough:    healthy[name] >= need,
+			deadline:  dstate.RequireProgressBy,
+			unhealthy: unhealthy[name],
+		}
+		if since := placed[name].Add(dstate.ProgressDeadline); !p.deadline.IsZero() && !p.unhealthy && since.After(p.deadline) {
+			p.deadline = since
 		}
 		if at, ok := gone[name]; ok && !p.deadline.IsZero() {
 			if since := at.Add(dstate.ProgressDeadline); since.After(p.deadline) {

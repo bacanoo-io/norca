@@ -178,6 +178,7 @@ func (p *packing) isOpen(item *demandItem) bool {
 		// The nodes joined a moment ago: the scheduler is still to try
 		// the work on them. The group keeps them meanwhile.
 		waiting.demanded = true
+		d.comingFor[item.key()] = append(d.comingFor[item.key()], waiting)
 		return false
 	}
 	item.isClosed = false
@@ -234,6 +235,9 @@ func (p *packing) candidates(item *demandItem) (candidates []*demandGroup, given
 		}
 		// The nodes of a stopped group all count as pending, also the slow ones.
 		if rec := d.r.raisedFor[workOf(item.Unplaced)][g.name]; rec != nil && g.slow > 0 && !g.isStopped && (!rec.hasJoined || g.repair == "") {
+			if !p.isReport {
+				d.comingFor[item.key()] = append(d.comingFor[item.key()], g) // they may still join
+			}
 			rejected = append(rejected, g.name+": "+nodesAreSlow)
 			blocked["unhealthy/"+g.name] = nodesAreSlow
 			continue
@@ -402,6 +406,9 @@ func (p *packing) placeItem(item *demandItem, candidates []*demandGroup, givenUp
 		// Where the job wants the allocation comes before what the
 		// pool's expander would choose.
 		g := d.expand(item.pool, preferByJob(item, pick, added))
+		if groups := d.comingFor[item.key()]; !p.isReport && !slices.Contains(groups, g) {
+			d.comingFor[item.key()] = append(groups, g)
+		}
 		if g.place(unit) {
 			g.noteOpened(item)
 			if mayOpen[g] > 0 {

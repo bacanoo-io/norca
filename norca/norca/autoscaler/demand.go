@@ -697,6 +697,10 @@ type demandRun struct {
 	// by task group, with the reason (capacity.go).
 	unhelped map[targetKey]string
 
+	// comingFor are the groups that this look gave work to, or that have nodes on their way for
+	// it, by task group (coming.go).
+	comingFor map[targetKey][]*demandGroup
+
 	// poolTotal are the nodes that count against the maximum of each pool.
 	poolTotal map[string]int64
 
@@ -733,11 +737,7 @@ func (d *demandRun) poolIsFull(g *demandGroup, promised int64) bool {
 
 // noHelp notes that more nodes will not help the work of a task group.
 func (d *demandRun) noHelp(u Unplaced, reason string) {
-	ns := u.Namespace
-	if ns == "" {
-		ns = structs.DefaultNamespace
-	}
-	d.unhelped[targetKey{namespace: ns, job: u.Job, group: u.Group}] = reason
+	d.unhelped[u.key()] = reason
 }
 
 // expand picks the group that grows for one allocation of the work.
@@ -791,7 +791,7 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	d := &demandRun{r: r, now: now, groups: groups, cfg: r.cfg.NodeScaling, unhelped: map[targetKey]string{},
+	d := &demandRun{r: r, now: now, groups: groups, cfg: r.cfg.NodeScaling, unhelped: map[targetKey]string{}, comingFor: map[targetKey][]*demandGroup{},
 		index: index, empty: map[string]bool{}, poolTotal: map[string]int64{}}
 	for _, g := range groups {
 		d.poolTotal[g.pool] += d.cfg.pool(g.pool).counted(g)
@@ -823,6 +823,7 @@ func (r *runner) scaleForDemand(ctx context.Context) error {
 
 	d.pack(items, blocked)
 	d.apply(ctx, blocked)
+	d.noteComing()
 	d.withdraw()
 	d.forgetWork()
 	d.scaleDown()

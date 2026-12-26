@@ -100,6 +100,9 @@ type runner struct {
 	// more nodes will not help (capacity.go).
 	capacity *capacityBook
 
+	// coming is for which blocked work a node is on its way (coming.go).
+	coming *comingBook
+
 	// usage is the collector of the client pushed task group usage that
 	// serves the checks of the nomad-apm source. Nil in tests that use the
 	// plugin host's APMs only.
@@ -184,6 +187,7 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 		status: newStatusBook(cfg.HoldWarn, deps.PublishEvent).withAudit(deps.Audit),
 
 		capacity: newCapacityBook(),
+		coming:   newComingBook(now(), cfg.NodeScaling.interval()),
 		handles:  map[string]*policyHandle{},
 
 		lastDemand: map[string]int64{},

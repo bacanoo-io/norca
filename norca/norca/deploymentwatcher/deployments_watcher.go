@@ -91,6 +91,10 @@ type Watcher struct {
 	// latestStableJob). The server sets it; the zero value is "strict".
 	autoRevertAnyStable bool
 
+	// nodeIsComing says whether node scaling has a node on its way for blocked
+	// allocations of a task group, nil for never (Norca, SetNodeIsComing).
+	nodeIsComing func(namespace, job, group string) bool
+
 	// watchers is the set of active watchers, one per deployment
 	watchers map[string]*deploymentWatcher
 
@@ -129,6 +133,15 @@ func (w *Watcher) SetAutoRevertAnyStable(anyStable bool) {
 	w.l.Lock()
 	defer w.l.Unlock()
 	w.autoRevertAnyStable = anyStable
+}
+
+// SetNodeIsComing sets what says whether a node is on its way for blocked allocations of
+// a task group: the progress deadline does not end while they wait for it (Norca). It is to
+// be set before the watcher is enabled.
+func (w *Watcher) SetNodeIsComing(isComing func(namespace, job, group string) bool) {
+	w.l.Lock()
+	defer w.l.Unlock()
+	w.nodeIsComing = isComing
 }
 
 // SetEnabled is used to control if the watcher is enabled. The watcher
@@ -291,7 +304,7 @@ func (w *Watcher) addLocked(d *structs.Deployment) (*deploymentWatcher, error) {
 	}
 
 	watcher := newDeploymentWatcher(w.ctx, w.queryLimiter, w.logger, w.state, d, job,
-		w, w.autoRevertAnyStable)
+		w, w.autoRevertAnyStable, w.nodeIsComing)
 	w.watchers[d.ID] = watcher
 	return watcher, nil
 }
