@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -51,7 +53,7 @@ func (vars *Variables) Create(v *Variable, qo *WriteOptions) (*Variable, *WriteM
 	}
 	v.Path = cleanPathString(v.Path)
 	var out Variable
-	wm, err := vars.client.put("/v1/var/"+v.Path, v, &out, qo)
+	wm, err := vars.client.put(variableEndpoint(v.Path), v, &out, qo)
 	if err != nil {
 		return nil, wm, err
 	}
@@ -67,7 +69,7 @@ func (vars *Variables) CheckedCreate(v *Variable, qo *WriteOptions) (*Variable, 
 	}
 	v.Path = cleanPathString(v.Path)
 	var out Variable
-	wm, err := vars.writeChecked("/v1/var/"+v.Path+"?cas=0", v, &out, qo)
+	wm, err := vars.writeChecked(variableEndpoint(v.Path)+"?cas=0", v, &out, qo)
 	if err != nil {
 		return nil, wm, err
 	}
@@ -80,7 +82,7 @@ func (vars *Variables) CheckedCreate(v *Variable, qo *WriteOptions) (*Variable, 
 func (vars *Variables) Read(path string, qo *QueryOptions) (*Variable, *QueryMeta, error) {
 	path = cleanPathString(path)
 	var v = new(Variable)
-	qm, err := vars.readInternal("/v1/var/"+path, &v, qo, false)
+	qm, err := vars.readInternal(variableEndpoint(path), &v, qo, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -95,7 +97,7 @@ func (vars *Variables) Read(path string, qo *QueryOptions) (*Variable, *QueryMet
 func (vars *Variables) Peek(path string, qo *QueryOptions) (*Variable, *QueryMeta, error) {
 	path = cleanPathString(path)
 	var v = new(Variable)
-	qm, err := vars.readInternal("/v1/var/"+path, &v, qo, true)
+	qm, err := vars.readInternal(variableEndpoint(path), &v, qo, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -110,7 +112,7 @@ func (vars *Variables) Update(v *Variable, qo *WriteOptions) (*Variable, *WriteM
 	v.Path = cleanPathString(v.Path)
 	var out Variable
 
-	wm, err := vars.client.put("/v1/var/"+v.Path, v, &out, qo)
+	wm, err := vars.client.put(variableEndpoint(v.Path), v, &out, qo)
 	if err != nil {
 		return nil, wm, err
 	}
@@ -127,7 +129,7 @@ func (vars *Variables) CheckedUpdate(v *Variable, qo *WriteOptions) (*Variable, 
 	v.Path = cleanPathString(v.Path)
 	var out Variable
 
-	wm, err := vars.writeChecked("/v1/var/"+v.Path+"?cas="+fmt.Sprint(v.ModifyIndex), v, &out, qo)
+	wm, err := vars.writeChecked(variableEndpoint(v.Path)+"?cas="+fmt.Sprint(v.ModifyIndex), v, &out, qo)
 	if err != nil {
 		return nil, wm, err
 	}
@@ -193,7 +195,7 @@ func (vars *Variables) GetVariableItems(path string, qo *QueryOptions) (Variable
 	path = cleanPathString(path)
 	v := new(Variable)
 
-	qm, err := vars.readInternal("/v1/var/"+path, &v, qo, false)
+	qm, err := vars.readInternal(variableEndpoint(path), &v, qo, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -271,7 +273,7 @@ func (vars *Variables) readInternal(endpoint string, out **Variable, q *QueryOpt
 // the status code to be 200 (OK). The SV HTTP API returns a 204 (No Content)
 // on success.
 func (vars *Variables) deleteInternal(path string, q *WriteOptions) (*WriteMeta, error) {
-	r, err := vars.client.newRequest("DELETE", fmt.Sprintf("/v1/var/%s", path))
+	r, err := vars.client.newRequest("DELETE", variableEndpoint(path))
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +295,7 @@ func (vars *Variables) deleteInternal(path string, q *WriteOptions) (*WriteMeta,
 // the status code to be OK. The SV HTTP API returns a 204 (No Content) on
 // success and a 409 (Conflict) on a CAS error.
 func (vars *Variables) deleteChecked(path string, checkIndex uint64, q *WriteOptions) (*WriteMeta, error) {
-	r, err := vars.client.newRequest("DELETE", fmt.Sprintf("/v1/var/%s?cas=%v", path, checkIndex))
+	r, err := vars.client.newRequest("DELETE", variableEndpoint(path)+"?cas="+strconv.FormatUint(checkIndex, 10))
 	if err != nil {
 		return nil, err
 	}
@@ -460,6 +462,19 @@ func (v *Variable) IsZeroValue() bool {
 // standard HTTP router
 func cleanPathString(path string) string {
 	return strings.Trim(path, " /")
+}
+
+// variableEndpoint returns the path of the requests for a variable. Every
+// segment is escaped: a "#", "?" or "%" in it would end the path or change it,
+// and the request would reach another variable than the one the caller named.
+// The server refuses such a name. newRequest refuses ".", ".." and empty
+// segments.
+func variableEndpoint(path string) string {
+	segments := strings.Split(path, "/")
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
+	}
+	return "/v1/var/" + strings.Join(segments, "/")
 }
 
 // AsJSON returns the Variable as a JSON-formatted string

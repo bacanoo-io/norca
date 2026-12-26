@@ -152,6 +152,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* api: The path of a variable is escaped in every request, so a `#`, `?` or `%` in it stays part of the path. Before, the rest of the path was cut off or read as a parameter, and the call reached another variable. This is also true for `norca var`.
+
 * secrets: The leader sets the built-in secret store up with one Raft entry when it is used for the first time. Before, it wrote four, one after the other: when the leader was lost in between, the store counted as initialized, but no server could ever unseal it, and the region had no secret store.
 
 * keyring: A rewrap to `shares` begins when whoever asked for it confirms that the shares arrived; until then the seal of before stays in force, and the next rewrap replaces it. `norca operator keyring rewrap` confirms by itself once it has printed the shares. When it ends with an error or is stopped, run it again. Who calls the API sends the `RewrapID` of the answer to `PUT /v1/operator/keyring/rewrap/confirm`, with the same rights. `norca operator seal-status` shows a rewrap that waits, `Unconfirmed` in the API. Before, the rewrap could go on although nobody had got its shares, because the leader or the connection was lost: a new region answered `is in progress` to every further rewrap and never got a key, and a region with keys moved to the new shares and could not be unsealed any more once its servers restarted.
