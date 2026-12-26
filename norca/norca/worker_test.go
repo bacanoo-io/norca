@@ -86,9 +86,9 @@ func TestWorker_dequeueEvaluation(t *testing.T) {
 	eval1 := mock.Eval()
 	s1.evalBroker.Enqueue(eval1)
 
-	// Create a worker
+	// Create a worker that is not started: its own loop would dequeue the evaluation too
 	poolArgs := getSchedulerWorkerPoolArgsFromConfigLocked(s1.config).Copy()
-	w, _ := NewWorker(s1.shutdownCtx, s1, poolArgs)
+	w := newWorker(s1.shutdownCtx, s1, poolArgs)
 
 	// Attempt dequeue
 	eval, token, waitIndex, shutdown := w.dequeueEvaluation(10 * time.Millisecond)
