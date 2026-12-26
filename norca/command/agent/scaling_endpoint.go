@@ -50,20 +50,20 @@ func (s *HTTPServer) scalingPoliciesListRequest(resp http.ResponseWriter, req *h
 }
 
 func (s *HTTPServer) ScalingPolicySpecificRequest(resp http.ResponseWriter, req *http.Request) (interface{}, error) {
-	path := strings.TrimPrefix(req.URL.Path, "/v1/scaling/policy/")
+	path := escapedPath(req, "/v1/scaling/policy/")
 	return s.scalingPolicyCRUD(resp, req, path)
 }
 
 func (s *HTTPServer) scalingPolicyCRUD(resp http.ResponseWriter, req *http.Request,
-	policyID string) (interface{}, error) {
+	policyPath string) (interface{}, error) {
 	if req.Method != http.MethodGet {
 		return nil, CodedError(405, ErrInvalidMethod)
 	}
 	// /v1/scaling/policy/<id>/status is the last evaluation of the policy.
-	if id, ok := strings.CutSuffix(policyID, "/status"); ok {
-		return s.scalingPolicyStatusQuery(resp, req, id)
+	if id, ok := strings.CutSuffix(policyPath, "/status"); ok {
+		return s.scalingPolicyStatusQuery(resp, req, unescapePath(id))
 	}
-	return s.scalingPolicyQuery(resp, req, policyID)
+	return s.scalingPolicyQuery(resp, req, unescapePath(policyPath))
 }
 
 // scalingPolicyStatusQuery returns the last evaluation of a policy by the

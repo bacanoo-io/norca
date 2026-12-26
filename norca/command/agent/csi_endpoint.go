@@ -75,8 +75,7 @@ func (s *HTTPServer) CSIExternalVolumesRequest(resp http.ResponseWriter, req *ht
 // CSIVolumeSpecificRequest dispatches GET and PUT
 func (s *HTTPServer) CSIVolumeSpecificRequest(resp http.ResponseWriter, req *http.Request) (interface{}, error) {
 	// Tokenize the suffix of the path to get the volume id
-	reqSuffix := strings.TrimPrefix(req.URL.Path, "/v1/volume/csi/")
-	tokens := strings.Split(reqSuffix, "/")
+	tokens := pathParts(req, "/v1/volume/csi/")
 	if len(tokens) < 1 {
 		return nil, CodedError(404, resourceNotFoundErr)
 	}
@@ -374,8 +373,7 @@ func (s *HTTPServer) CSIPluginsRequest(resp http.ResponseWriter, req *http.Reque
 // CSIPluginSpecificRequest list the job with CSIInfo
 func (s *HTTPServer) CSIPluginSpecificRequest(resp http.ResponseWriter, req *http.Request) (interface{}, error) {
 	// Tokenize the suffix of the path to get the plugin id
-	reqSuffix := strings.TrimPrefix(req.URL.Path, "/v1/plugin/csi/")
-	tokens := strings.Split(reqSuffix, "/")
+	tokens := pathParts(req, "/v1/plugin/csi/")
 	if len(tokens) > 2 || len(tokens) < 1 {
 		return nil, CodedError(404, resourceNotFoundErr)
 	}

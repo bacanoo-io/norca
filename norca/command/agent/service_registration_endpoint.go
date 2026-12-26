@@ -6,7 +6,6 @@ package agent
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -48,19 +47,16 @@ func (s *HTTPServer) ServiceRegistrationListRequest(
 // handles service reads and individual service registration deletions.
 func (s *HTTPServer) ServiceRegistrationRequest(resp http.ResponseWriter, req *http.Request) (interface{}, error) {
 
-	// Grab the suffix of the request, so we can further understand it.
-	reqSuffix := strings.TrimPrefix(req.URL.Path, "/v1/service/")
+	// Split the request suffix in order to identify whether this is a lookup
+	// of a service, or whether this includes a service and service identifier.
+	suffixParts := pathParts(req, "/v1/service/")
 
 	// External services (Norca).
-	if rest, ok := strings.CutPrefix(reqSuffix, "external/"); ok {
-		if out, handled, err := s.externalServiceRequest(resp, req, rest); handled {
+	if len(suffixParts) > 1 && suffixParts[0] == "external" {
+		if out, handled, err := s.externalServiceRequest(resp, req, suffixParts[1:]); handled {
 			return out, err
 		}
 	}
-
-	// Split the request suffix in order to identify whether this is a lookup
-	// of a service, or whether this includes a service and service identifier.
-	suffixParts := strings.Split(reqSuffix, "/")
 
 	switch len(suffixParts) {
 	case 1:

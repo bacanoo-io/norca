@@ -64,58 +64,42 @@ func (s *HTTPServer) jobListRequest(resp http.ResponseWriter, req *http.Request)
 }
 
 func (s *HTTPServer) JobSpecificRequest(resp http.ResponseWriter, req *http.Request) (interface{}, error) {
-	path := strings.TrimPrefix(req.URL.Path, "/v1/job/")
-	switch {
-	case strings.HasSuffix(path, "/evaluate"):
-		jobID := strings.TrimSuffix(path, "/evaluate")
+	jobID, action := splitJobPath(escapedPath(req, "/v1/job/"))
+	switch action {
+	case "evaluate":
 		return s.jobForceEvaluate(resp, req, jobID)
-	case strings.HasSuffix(path, "/allocations"):
-		jobID := strings.TrimSuffix(path, "/allocations")
+	case "allocations":
 		return s.jobAllocations(resp, req, jobID)
-	case strings.HasSuffix(path, "/evaluations"):
-		jobID := strings.TrimSuffix(path, "/evaluations")
+	case "evaluations":
 		return s.jobEvaluations(resp, req, jobID)
-	case strings.HasSuffix(path, "/periodic/force"):
-		jobID := strings.TrimSuffix(path, "/periodic/force")
+	case "periodic/force":
 		return s.periodicForceRequest(resp, req, jobID)
-	case strings.HasSuffix(path, "/plan"):
-		jobID := strings.TrimSuffix(path, "/plan")
+	case "plan":
 		return s.jobPlan(resp, req, jobID)
-	case strings.HasSuffix(path, "/disruption"):
-		jobID := strings.TrimSuffix(path, "/disruption")
+	case "disruption":
 		return s.jobDisruptionRequest(resp, req, jobID)
-	case strings.HasSuffix(path, "/summary"):
-		jobID := strings.TrimSuffix(path, "/summary")
+	case "summary":
 		return s.jobSummaryRequest(resp, req, jobID)
-	case strings.HasSuffix(path, "/dispatch"):
-		jobID := strings.TrimSuffix(path, "/dispatch")
+	case "dispatch":
 		return s.jobDispatchRequest(resp, req, jobID)
-	case strings.HasSuffix(path, "/versions"):
-		jobID := strings.TrimSuffix(path, "/versions")
+	case "versions":
 		return s.jobVersions(resp, req, jobID)
-	case strings.HasSuffix(path, "/revert"):
-		jobID := strings.TrimSuffix(path, "/revert")
+	case "revert":
 		return s.jobRevert(resp, req, jobID)
-	case strings.HasSuffix(path, "/deployments"):
-		jobID := strings.TrimSuffix(path, "/deployments")
+	case "deployments":
 		return s.jobDeployments(resp, req, jobID)
-	case strings.HasSuffix(path, "/deployment"):
-		jobID := strings.TrimSuffix(path, "/deployment")
+	case "deployment":
 		return s.jobLatestDeployment(resp, req, jobID)
-	case strings.HasSuffix(path, "/stable"):
-		jobID := strings.TrimSuffix(path, "/stable")
+	case "stable":
 		return s.jobStable(resp, req, jobID)
-	case strings.HasSuffix(path, "/scale"):
-		jobID := strings.TrimSuffix(path, "/scale")
+	case "scale":
 		return s.jobScale(resp, req, jobID)
-	case strings.HasSuffix(path, "/services"):
-		jobID := strings.TrimSuffix(path, "/services")
+	case "services":
 		return s.jobServiceRegistrations(resp, req, jobID)
-	case strings.HasSuffix(path, "/submission"):
-		jobID := strings.TrimSuffix(path, "/submission")
+	case "submission":
 		return s.jobSubmissionCRUD(resp, req, jobID)
 	default:
-		return s.jobCRUD(resp, req, path)
+		return s.jobCRUD(resp, req, jobID)
 	}
 }
 

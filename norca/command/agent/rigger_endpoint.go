@@ -62,10 +62,11 @@ func riggerFailed(resp http.ResponseWriter, req *http.Request, err error) (any, 
 // same of a published stack). The registries themselves are objects of
 // the kind rigger.norca.io/Registry (/v1/object/rigger.norca.io/Registry/...).
 func (s *HTTPServer) RiggerRegistryRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
-	name, action, ok := strings.Cut(strings.TrimPrefix(req.URL.Path, "/v1/rigger/registry/"), "/")
-	if !ok || name == "" {
+	parts := pathParts(req, "/v1/rigger/registry/")
+	if len(parts) != 2 || parts[0] == "" {
 		return nil, CodedError(http.StatusNotFound, "unknown Rigger registry path")
 	}
+	name, action := parts[0], parts[1]
 
 	switch action {
 	case "sync":
@@ -300,10 +301,11 @@ func (s *HTTPServer) riggerStackCheck(resp http.ResponseWriter, req *http.Reques
 // limit, wait). The operations themselves are objects of the kind
 // rigger.norca.io/Operation (/v1/object/rigger.norca.io/Operation/...).
 func (s *HTTPServer) RiggerOperationRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
-	name, action, ok := strings.Cut(strings.TrimPrefix(req.URL.Path, "/v1/rigger/operation/"), "/")
-	if !ok || name == "" {
+	parts := pathParts(req, "/v1/rigger/operation/")
+	if len(parts) != 2 || parts[0] == "" {
 		return nil, CodedError(http.StatusNotFound, "unknown Rigger operation path")
 	}
+	name, action := parts[0], parts[1]
 
 	switch action {
 	case "cancel":

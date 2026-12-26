@@ -385,12 +385,9 @@ func (s *HTTPServer) ACLRoleRequest(resp http.ResponseWriter, req *http.Request)
 // handles read via both the role name and ID, updates, and deletions.
 func (s *HTTPServer) ACLRoleSpecificRequest(resp http.ResponseWriter, req *http.Request) (interface{}, error) {
 
-	// Grab the suffix of the request, so we can further understand it.
-	reqSuffix := strings.TrimPrefix(req.URL.Path, "/v1/acl/role/")
-
 	// Split the request suffix in order to identify whether this is a lookup
 	// of a service, or whether this includes a service and service identifier.
-	suffixParts := strings.Split(reqSuffix, "/")
+	suffixParts := pathParts(req, "/v1/acl/role/")
 
 	switch len(suffixParts) {
 	case 1:

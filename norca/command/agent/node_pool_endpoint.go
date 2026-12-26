@@ -24,16 +24,20 @@ func (s *HTTPServer) NodePoolsRequest(resp http.ResponseWriter, req *http.Reques
 }
 
 func (s *HTTPServer) NodePoolSpecificRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
-	path := strings.TrimPrefix(req.URL.Path, "/v1/node/pool/")
+	path := escapedPath(req, "/v1/node/pool/")
+	if path == "" && req.URL.Path != "/v1/node/pool/" {
+		// "/v1/node/pool%2Fx" is the node "pool/x", which there is not.
+		return nil, CodedError(http.StatusNotFound, "node not found")
+	}
 	switch {
 	case strings.HasSuffix(path, "/nodes"):
-		poolName := strings.TrimSuffix(path, "/nodes")
+		poolName := unescapePath(strings.TrimSuffix(path, "/nodes"))
 		return s.nodePoolNodesList(resp, req, poolName)
 	case strings.HasSuffix(path, "/jobs"):
-		poolName := strings.TrimSuffix(path, "/jobs")
+		poolName := unescapePath(strings.TrimSuffix(path, "/jobs"))
 		return s.nodePoolJobList(resp, req, poolName)
 	default:
-		return s.nodePoolCRUD(resp, req, path)
+		return s.nodePoolCRUD(resp, req, unescapePath(path))
 	}
 }
 

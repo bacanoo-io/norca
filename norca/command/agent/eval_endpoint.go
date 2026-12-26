@@ -89,13 +89,13 @@ func (s *HTTPServer) evalsDeleteRequest(resp http.ResponseWriter, req *http.Requ
 }
 
 func (s *HTTPServer) EvalSpecificRequest(resp http.ResponseWriter, req *http.Request) (interface{}, error) {
-	path := strings.TrimPrefix(req.URL.Path, "/v1/evaluation/")
+	path := escapedPath(req, "/v1/evaluation/")
 	switch {
 	case strings.HasSuffix(path, "/allocations"):
-		evalID := strings.TrimSuffix(path, "/allocations")
+		evalID := unescapePath(strings.TrimSuffix(path, "/allocations"))
 		return s.evalAllocations(resp, req, evalID)
 	default:
-		return s.evalQuery(resp, req, path)
+		return s.evalQuery(resp, req, unescapePath(path))
 	}
 }
 

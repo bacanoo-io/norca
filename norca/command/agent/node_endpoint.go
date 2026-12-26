@@ -44,28 +44,28 @@ func (s *HTTPServer) NodesRequest(resp http.ResponseWriter, req *http.Request) (
 }
 
 func (s *HTTPServer) NodeSpecificRequest(resp http.ResponseWriter, req *http.Request) (interface{}, error) {
-	path := strings.TrimPrefix(req.URL.Path, "/v1/node/")
+	path := escapedPath(req, "/v1/node/")
 	switch {
 	case strings.HasSuffix(path, "/evaluate"):
-		nodeName := strings.TrimSuffix(path, "/evaluate")
+		nodeName := unescapePath(strings.TrimSuffix(path, "/evaluate"))
 		return s.nodeForceEvaluate(resp, req, nodeName)
 	case strings.HasSuffix(path, "/allocations"):
-		nodeName := strings.TrimSuffix(path, "/allocations")
+		nodeName := unescapePath(strings.TrimSuffix(path, "/allocations"))
 		return s.nodeAllocations(resp, req, nodeName)
 	case strings.HasSuffix(path, "/drain/plan"):
-		nodeName := strings.TrimSuffix(path, "/drain/plan")
+		nodeName := unescapePath(strings.TrimSuffix(path, "/drain/plan"))
 		return s.nodeDrainPlan(resp, req, nodeName)
 	case strings.HasSuffix(path, "/drain"):
-		nodeName := strings.TrimSuffix(path, "/drain")
+		nodeName := unescapePath(strings.TrimSuffix(path, "/drain"))
 		return s.nodeToggleDrain(resp, req, nodeName)
 	case strings.HasSuffix(path, "/eligibility"):
-		nodeName := strings.TrimSuffix(path, "/eligibility")
+		nodeName := unescapePath(strings.TrimSuffix(path, "/eligibility"))
 		return s.nodeToggleEligibility(resp, req, nodeName)
 	case strings.HasSuffix(path, "/purge"):
-		nodeName := strings.TrimSuffix(path, "/purge")
+		nodeName := unescapePath(strings.TrimSuffix(path, "/purge"))
 		return s.nodePurge(resp, req, nodeName)
 	default:
-		return s.nodeQuery(resp, req, path)
+		return s.nodeQuery(resp, req, unescapePath(path))
 	}
 }
 

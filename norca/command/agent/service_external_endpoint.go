@@ -26,9 +26,8 @@ import (
 // handled is false for requests that are not for these endpoints, such as
 // the deletion of a registration of a service named "external".
 func (s *HTTPServer) externalServiceRequest(resp http.ResponseWriter, req *http.Request,
-	rest string) (out any, handled bool, err error) {
+	parts []string) (out any, handled bool, err error) {
 
-	parts := strings.Split(rest, "/")
 	switch {
 	case len(parts) == 1 && (parts[0] == "parse" || parts[0] == "format") && req.Method == http.MethodPost:
 		out, err := s.externalServiceFile(resp, req, parts[0])

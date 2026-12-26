@@ -31,7 +31,7 @@ func (s *HTTPServer) BackupsRequest(resp http.ResponseWriter, req *http.Request)
 // BackupSpecificRequest handles /v1/operator/backup/:id and its
 // sub-resources.
 func (s *HTTPServer) BackupSpecificRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
-	path := strings.TrimPrefix(req.URL.Path, "/v1/operator/backup/")
+	path := escapedPath(req, "/v1/operator/backup/")
 	if path == "" {
 		return nil, CodedError(http.StatusBadRequest, "missing backup ID")
 	}
@@ -48,6 +48,7 @@ func (s *HTTPServer) BackupSpecificRequest(resp http.ResponseWriter, req *http.R
 	}
 
 	id, sub, _ := strings.Cut(path, "/")
+	id = unescapePath(id)
 	switch sub {
 	case "":
 		switch req.Method {
@@ -284,6 +285,7 @@ func (s *HTTPServer) backupDownloadURL(resp http.ResponseWriter, req *http.Reque
 // its approve and reject actions.
 func (s *HTTPServer) backupRestoreRequest(resp http.ResponseWriter, req *http.Request, path string) (any, error) {
 	id, action, _ := strings.Cut(path, "/")
+	id = unescapePath(id)
 	if id == "" {
 		return nil, CodedError(http.StatusBadRequest, "missing restore ID")
 	}

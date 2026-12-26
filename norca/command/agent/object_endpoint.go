@@ -37,7 +37,7 @@ func (s *HTTPServer) ObjectKindsRequest(resp http.ResponseWriter, req *http.Requ
 
 // ObjectKindSpecificRequest handles /v1/object-kind/:group/:kind.
 func (s *HTTPServer) ObjectKindSpecificRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
-	parts := strings.Split(strings.TrimPrefix(req.URL.Path, "/v1/object-kind/"), "/")
+	parts := pathParts(req, "/v1/object-kind/")
 	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
 		return nil, CodedError(http.StatusBadRequest, "path must be /v1/object-kind/<group>/<kind>")
 	}
@@ -188,7 +188,7 @@ func (s *HTTPServer) ObjectsRequest(resp http.ResponseWriter, req *http.Request)
 	if req.Method != http.MethodGet {
 		return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
 	}
-	parts := strings.Split(strings.TrimPrefix(req.URL.Path, "/v1/objects/"), "/")
+	parts := pathParts(req, "/v1/objects/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return nil, CodedError(http.StatusBadRequest, "path must be /v1/objects/<group>/<kind>")
 	}
@@ -223,7 +223,7 @@ func (s *HTTPServer) ObjectsRequest(resp http.ResponseWriter, req *http.Request)
 // ObjectSpecificRequest handles /v1/object/:group/:kind/:name and its
 // subresources: status, finalizers, events and scale.
 func (s *HTTPServer) ObjectSpecificRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
-	parts := strings.Split(strings.TrimPrefix(req.URL.Path, "/v1/object/"), "/")
+	parts := pathParts(req, "/v1/object/")
 	if len(parts) == 4 && parts[0] != "" && parts[1] != "" && parts[2] != "" {
 		return s.objectSubresourceRequest(resp, req, parts[0], parts[1], parts[2], parts[3])
 	}

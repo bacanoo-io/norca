@@ -58,8 +58,9 @@ func (s *HTTPServer) QuotaUsagesRequest(resp http.ResponseWriter, req *http.Requ
 
 // QuotaSpecificRequest handles /v1/quota/:name and /v1/quota/usage/:name.
 func (s *HTTPServer) QuotaSpecificRequest(resp http.ResponseWriter, req *http.Request) (interface{}, error) {
-	path := strings.TrimPrefix(req.URL.Path, "/v1/quota/")
+	path := escapedPath(req, "/v1/quota/")
 	if name, ok := strings.CutPrefix(path, "usage/"); ok {
+		name = unescapePath(name)
 		if req.Method != http.MethodGet {
 			return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
 		}
@@ -69,7 +70,7 @@ func (s *HTTPServer) QuotaSpecificRequest(resp http.ResponseWriter, req *http.Re
 		return s.quotaUsageQuery(resp, req, name)
 	}
 
-	name := path
+	name := unescapePath(path)
 	if name == "" {
 		return nil, CodedError(http.StatusBadRequest, "Missing Quota Name")
 	}

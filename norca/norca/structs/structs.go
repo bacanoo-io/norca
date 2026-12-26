@@ -5113,6 +5113,40 @@ func SameWork(before, after *Job, group string) bool {
 	return !TasksUpdated(before, after, group).Modified
 }
 
+// JobPathActions are what a request for a job of the HTTP API ends in after the
+// ID of the job ("/v1/job/<id>/scale"). No new job has an ID that ends in one of
+// them after a "/": a client that does not escape the "/" would reach the job
+// "db" with a request for the job "db/scale".
+var JobPathActions = []string{
+	"evaluate",
+	"allocations",
+	"evaluations",
+	"periodic/force",
+	"plan",
+	"disruption",
+	"summary",
+	"dispatch",
+	"versions",
+	"revert",
+	"deployments",
+	"deployment",
+	"stable",
+	"scale",
+	"services",
+	"submission",
+}
+
+// JobPathAction returns which of the JobPathActions the path ends in after a
+// "/"; empty for none.
+func JobPathAction(path string) string {
+	for _, action := range JobPathActions {
+		if strings.HasSuffix(path, "/"+action) {
+			return action
+		}
+	}
+	return ""
+}
+
 // Validate is used to check a job for reasonable configuration
 func (j *Job) Validate() error {
 	var mErr multierror.Error
@@ -5126,6 +5160,8 @@ func (j *Job) Validate() error {
 		mErr.Errors = append(mErr.Errors, errors.New("Job ID contains a space"))
 	} else if strings.Contains(j.ID, "\000") {
 		mErr.Errors = append(mErr.Errors, errors.New("Job ID contains a null character"))
+	} else if action := JobPathAction(j.ID); action != "" {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("Job ID ends in %q, which is a request of the HTTP API for the job before it", "/"+action))
 	}
 	if j.Name == "" {
 		mErr.Errors = append(mErr.Errors, errors.New("Missing job name"))

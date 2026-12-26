@@ -5,7 +5,6 @@ package agent
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -89,10 +88,11 @@ func (s *HTTPServer) CertificateCRLRequest(resp http.ResponseWriter, req *http.R
 // CertificateSpecificRequest handles /v1/certificate/<name>/revoke. The
 // body, api.CertificateRevokeRequest, is optional.
 func (s *HTTPServer) CertificateSpecificRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
-	name, found := strings.CutSuffix(strings.TrimPrefix(req.URL.Path, "/v1/certificate/"), "/revoke")
-	if !found || name == "" || strings.Contains(name, "/") {
+	parts := pathParts(req, "/v1/certificate/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] != "revoke" {
 		return nil, CodedError(http.StatusNotFound, ErrInvalidMethod)
 	}
+	name := parts[0]
 	if req.Method != http.MethodPut && req.Method != http.MethodPost {
 		return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
 	}

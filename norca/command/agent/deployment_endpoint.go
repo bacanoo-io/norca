@@ -34,28 +34,28 @@ func (s *HTTPServer) DeploymentsRequest(resp http.ResponseWriter, req *http.Requ
 }
 
 func (s *HTTPServer) DeploymentSpecificRequest(resp http.ResponseWriter, req *http.Request) (interface{}, error) {
-	path := strings.TrimPrefix(req.URL.Path, "/v1/deployment/")
+	path := escapedPath(req, "/v1/deployment/")
 	switch {
 	case strings.HasPrefix(path, "allocations/"):
-		deploymentID := strings.TrimPrefix(path, "allocations/")
+		deploymentID := unescapePath(strings.TrimPrefix(path, "allocations/"))
 		return s.deploymentAllocations(resp, req, deploymentID)
 	case strings.HasPrefix(path, "fail/"):
-		deploymentID := strings.TrimPrefix(path, "fail/")
+		deploymentID := unescapePath(strings.TrimPrefix(path, "fail/"))
 		return s.deploymentFail(resp, req, deploymentID)
 	case strings.HasPrefix(path, "pause/"):
-		deploymentID := strings.TrimPrefix(path, "pause/")
+		deploymentID := unescapePath(strings.TrimPrefix(path, "pause/"))
 		return s.deploymentPause(resp, req, deploymentID)
 	case strings.HasPrefix(path, "promote/"):
-		deploymentID := strings.TrimPrefix(path, "promote/")
+		deploymentID := unescapePath(strings.TrimPrefix(path, "promote/"))
 		return s.deploymentPromote(resp, req, deploymentID)
 	case strings.HasPrefix(path, "allocation-health/"):
-		deploymentID := strings.TrimPrefix(path, "allocation-health/")
+		deploymentID := unescapePath(strings.TrimPrefix(path, "allocation-health/"))
 		return s.deploymentSetAllocHealth(resp, req, deploymentID)
 	case strings.HasPrefix(path, "run/"):
-		deploymentID := strings.TrimPrefix(path, "run/")
+		deploymentID := unescapePath(strings.TrimPrefix(path, "run/"))
 		return s.deploymentRun(resp, req, deploymentID)
 	default:
-		return s.deploymentQuery(resp, req, path)
+		return s.deploymentQuery(resp, req, unescapePath(path))
 	}
 }
 

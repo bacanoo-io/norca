@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
@@ -102,7 +101,7 @@ func (s *HTTPServer) ReleasesRequest(resp http.ResponseWriter, req *http.Request
 // ReleaseSpecificRequest handles /v1/release/:name and its sub-paths: plan,
 // history, revision/:n, rollback, test and drift.
 func (s *HTTPServer) ReleaseSpecificRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
-	parts := strings.Split(strings.TrimPrefix(req.URL.Path, "/v1/release/"), "/")
+	parts := pathParts(req, "/v1/release/")
 	name := parts[0]
 	if name == "" {
 		return nil, CodedError(http.StatusBadRequest, "missing release name")
