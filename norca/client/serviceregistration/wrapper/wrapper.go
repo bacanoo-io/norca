@@ -6,6 +6,7 @@ package wrapper
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration"
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration/checks/checkstore"
@@ -31,6 +32,45 @@ type HandlerWrapper struct {
 	// checkStore holds the results of the checks executed by the client. It
 	// is optional, see SetCheckStore.
 	checkStore checkstore.Shim
+
+	// through runs the calls, see Through. last has the end of the last call of each workload,
+	// under lastLock.
+	through  func(func() error) error
+	last     map[string]chan struct{}
+	lastLock *sync.Mutex
+}
+
+// Through returns a wrapper for one allocation, with the same providers, whose calls run in through.
+// That may return before a call has ended: the next one of the same workload then waits for it, so
+// that a removal never overtakes the registration before it (Norca).
+func (h *HandlerWrapper) Through(through func(func() error) error) *HandlerWrapper {
+	return &HandlerWrapper{
+		log:                   h.log,
+		consulServiceProvider: h.consulServiceProvider,
+		nomadServiceProvider:  h.nomadServiceProvider,
+		checkStore:            h.checkStore,
+		through:               through,
+		last:                  make(map[string]chan struct{}),
+		lastLock:              new(sync.Mutex),
+	}
+}
+
+func (h *HandlerWrapper) call(workload *serviceregistration.WorkloadServices, fn func() error) error {
+	if h.through == nil {
+		return fn()
+	}
+	name, ended := workload.Name(), make(chan struct{})
+	h.lastLock.Lock()
+	before := h.last[name]
+	h.last[name] = ended
+	h.lastLock.Unlock()
+	return h.through(func() error {
+		defer close(ended)
+		if before != nil {
+			<-before
+		}
+		return fn()
+	})
 }
 
 // NewHandlerWrapper configures and returns a HandlerWrapper for use within
@@ -57,6 +97,10 @@ func (h *HandlerWrapper) RegisterWorkload(workload *serviceregistration.Workload
 	if len(workload.Services) == 0 {
 		return nil
 	}
+	return h.call(workload, func() error { return h.registerWorkload(workload) })
+}
+
+func (h *HandlerWrapper) registerWorkload(workload *serviceregistration.WorkloadServices) error {
 
 	provider := workload.RegistrationProvider()
 
@@ -74,6 +118,13 @@ func (h *HandlerWrapper) RegisterWorkload(workload *serviceregistration.Workload
 // function. It determines which backend provider to call and passes the
 // workload unless the provider is unknown.
 func (h *HandlerWrapper) RemoveWorkload(services *serviceregistration.WorkloadServices) {
+	_ = h.call(services, func() error {
+		h.removeWorkload(services)
+		return nil
+	})
+}
+
+func (h *HandlerWrapper) removeWorkload(services *serviceregistration.WorkloadServices) {
 
 	var provider string
 
@@ -117,6 +168,10 @@ func (h *HandlerWrapper) UpdateWorkload(old, new *serviceregistration.WorkloadSe
 	if len(old.Services) == 0 && len(new.Services) == 0 {
 		return nil
 	}
+	return h.call(new, func() error { return h.updateWorkload(old, new) })
+}
+
+func (h *HandlerWrapper) updateWorkload(old, new *serviceregistration.WorkloadServices) error {
 
 	newProvider := new.RegistrationProvider()
 	oldProvider := old.RegistrationProvider()
@@ -139,13 +194,13 @@ func (h *HandlerWrapper) UpdateWorkload(old, new *serviceregistration.WorkloadSe
 	// process if needed, otherwise we may leave the task/group
 	// registration-less.
 	if len(new.Services) > 0 {
-		if err := h.RegisterWorkload(new); err != nil {
+		if err := h.registerWorkload(new); err != nil {
 			return err
 		}
 	}
 
 	if len(old.Services) > 0 {
-		h.RemoveWorkload(old)
+		h.removeWorkload(old)
 	}
 
 	return nil

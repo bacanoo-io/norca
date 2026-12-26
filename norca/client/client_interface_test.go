@@ -98,6 +98,8 @@ func (ar *emptyAllocRunner) Reconnect(update *structs.Allocation) error {
 func (ar *emptyAllocRunner) Shutdown() {}
 func (ar *emptyAllocRunner) Destroy()  {}
 
+func (ar *emptyAllocRunner) DestroyDisconnected() { ar.Destroy() }
+
 func (ar *emptyAllocRunner) IsDestroyed() bool { return false }
 func (ar *emptyAllocRunner) IsMigrating() bool { return false }
 func (ar *emptyAllocRunner) IsWaiting() bool   { return false }

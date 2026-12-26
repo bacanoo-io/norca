@@ -267,7 +267,7 @@ func TestHeartbeat_FailoverTTL(t *testing.T) {
 				tc.set(conf)
 			}
 			h := &nodeHeartbeater{srv: &Server{config: conf}}
-			got := h.failoverTTL(tc.nodes, tc.wentDown)
+			got, _ := h.failoverTTL(tc.nodes, tc.wentDown)
 			must.Between(t, tc.want-10*time.Second, got, tc.want) // the time of the test itself
 			if len(tc.wentDown) == 0 {
 				must.Eq(t, tc.want, got)

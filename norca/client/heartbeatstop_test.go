@@ -12,6 +12,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
+	cstate "github.com/bacanoo-io/norca/norca/client/allocrunner/state"
 	"github.com/bacanoo-io/norca/norca/client/state"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
@@ -64,8 +65,18 @@ func TestHeartbeatStop_allocHook(t *testing.T) {
 func (h *heartbeatStop) watching(allocID string) bool {
 	h.lock.RLock()
 	defer h.lock.RUnlock()
-	_, ok := h.allocInterval[allocID]
+	_, ok := h.allocs[allocID]
 	return ok
+}
+
+// stopAfter returns the time that the watch loop has for the allocation, 0 when it has none.
+func (h *heartbeatStop) stopAfter(allocID string) time.Duration {
+	h.lock.RLock()
+	defer h.lock.RUnlock()
+	if w := h.allocs[allocID]; w != nil {
+		return w.stopAfter
+	}
+	return 0
 }
 
 // destroyRecorder is an alloc runner that records its destruction.
@@ -74,7 +85,7 @@ type destroyRecorder struct {
 	destroyed func()
 }
 
-func (r *destroyRecorder) Destroy() { r.destroyed() }
+func (r *destroyRecorder) DestroyDisconnected() { r.destroyed() }
 
 // TestHeartbeatStop_StopsEveryDueAlloc checks that the watch loop stops all
 // the allocations that are due, more than one at once, also while other
@@ -88,7 +99,7 @@ func TestHeartbeatStop_StopsEveryDueAlloc(t *testing.T) {
 		if id == "gone" {
 			return nil, errors.New("alloc not found")
 		}
-		return &destroyRecorder{emptyAllocRunner: &emptyAllocRunner{}, destroyed: func() {
+		return &destroyRecorder{emptyAllocRunner: &emptyAllocRunner{allocState: &cstate.State{}}, destroyed: func() {
 			mu.Lock()
 			defer mu.Unlock()
 			destroyed[id] = true
@@ -96,7 +107,7 @@ func TestHeartbeatStop_StopsEveryDueAlloc(t *testing.T) {
 	}
 	shutdownCh := make(chan struct{})
 	defer close(shutdownCh)
-	h := newHeartbeatStop(getRunner, state.NoopDB{}, testlog.HCLogger(t), shutdownCh)
+	h := newHeartbeatStop(getRunner, nil, state.NoopDB{}, testlog.HCLogger(t), shutdownCh)
 	go h.watch()
 
 	alloc := func(id string, d time.Duration) *structs.Allocation {
@@ -150,7 +161,7 @@ func TestHeartbeatStop_allocHook_Shutdown(t *testing.T) {
 
 	shutdownCh := make(chan struct{})
 	close(shutdownCh)
-	h := newHeartbeatStop(nil, state.NoopDB{}, testlog.HCLogger(t), shutdownCh)
+	h := newHeartbeatStop(nil, nil, state.NoopDB{}, testlog.HCLogger(t), shutdownCh)
 	alloc := mock.Alloc()
 	alloc.Job.TaskGroups[0].StopAfterClientDisconnect = pointer.Of(time.Minute)
 
@@ -179,11 +190,7 @@ func TestHeartbeatStop_UpdateInPlace(t *testing.T) {
 	alloc.Job.TaskGroups[0].Services = nil
 	must.NoError(t, client.addAlloc(alloc, "", nil))
 
-	interval := func() time.Duration {
-		client.heartbeatStop.lock.RLock()
-		defer client.heartbeatStop.lock.RUnlock()
-		return client.heartbeatStop.allocInterval[alloc.ID]
-	}
+	interval := func() time.Duration { return client.heartbeatStop.stopAfter(alloc.ID) }
 	update := func(stopAfter *time.Duration, want time.Duration) {
 		t.Helper()
 		alloc = alloc.Copy()

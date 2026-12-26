@@ -403,7 +403,7 @@ func TestHeartbeat_InvalidateHeartbeat_GCedNode(t *testing.T) {
 
 // heartbeatTimerOf reads the heartbeat timer of a node under the lock of the
 // timers: the timer's own goroutine deletes it when it fires.
-func heartbeatTimerOf(s *Server, id string) (*time.Timer, bool) {
+func heartbeatTimerOf(s *Server, id string) (*nodeTimer, bool) {
 	s.heartbeatTimersLock.Lock()
 	defer s.heartbeatTimersLock.Unlock()
 	t, ok := s.heartbeatTimers[id]

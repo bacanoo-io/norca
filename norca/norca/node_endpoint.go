@@ -287,7 +287,7 @@ func (n *Node) Register(args *structs.NodeRegisterRequest, reply *structs.NodeUp
 			n.logger.Error("heartbeat reset failed", "error", err)
 			return err
 		}
-		reply.HeartbeatTTL = ttl
+		reply.HeartbeatTTL, reply.HeartbeatGrace = ttl, n.srv.config.HeartbeatGrace
 	}
 
 	// Set the reply index
@@ -892,7 +892,7 @@ func (n *Node) UpdateStatus(args *structs.NodeUpdateStatusRequest, reply *struct
 			n.logger.Error("heartbeat reset failed", "error", err)
 			return err
 		}
-		reply.HeartbeatTTL = ttl
+		reply.HeartbeatTTL, reply.HeartbeatGrace = ttl, n.srv.config.HeartbeatGrace
 	}
 
 	// Set the reply index and leader

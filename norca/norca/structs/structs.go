@@ -1750,7 +1750,12 @@ type JobValidateResponse struct {
 
 // NodeUpdateResponse is used to respond to a node update
 type NodeUpdateResponse struct {
-	HeartbeatTTL    time.Duration
+	HeartbeatTTL time.Duration
+
+	// HeartbeatGrace (Norca) is how much longer than HeartbeatTTL the servers wait for the next
+	// heartbeat, at least. The node is not lost before.
+	HeartbeatGrace time.Duration
+
 	EvalIDs         []string
 	EvalCreateIndex uint64
 	NodeModifyIndex uint64

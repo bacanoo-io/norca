@@ -17,6 +17,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
+	cstate "github.com/bacanoo-io/norca/norca/client/allocrunner/state"
 	"github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/client/state"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
@@ -170,10 +171,13 @@ func TestClient_StopAfterDisconnect_Restart(t *testing.T) {
 func stopWatch(t *testing.T, db state.StateDB, alloc *structs.Allocation, down chan struct{}) (*heartbeatStop, <-chan time.Time) {
 	t.Helper()
 	stopped := make(chan time.Time, 1)
+	runner := &emptyAllocRunner{alloc: alloc, allocState: &cstate.State{}}
 	h := newHeartbeatStop(func(string) (interfaces.AllocRunner, error) {
-		return &destroyRecorder{emptyAllocRunner: &emptyAllocRunner{}, destroyed: func() { stopped <- time.Now() }}, nil
+		return &destroyRecorder{emptyAllocRunner: runner, destroyed: func() { stopped <- time.Now() }}, nil
+	}, func() (map[string]uint64, error) {
+		return map[string]uint64{alloc.ID: alloc.AllocModifyIndex}, nil
 	}, db, testlog.HCLogger(t), down)
-	go h.watch()
+	h.run()
 	if h.shouldStop(alloc) { // as restoreState does
 		must.NoError(t, h.stopAlloc(alloc.ID))
 	} else {
@@ -214,14 +218,14 @@ func TestHeartbeatStop_BeforeTheReplacement(t *testing.T) {
 							for range 5 {
 								sent = time.Now()
 								time.Sleep(latency)
-								h.heartbeatOk(sent, ttl)
+								h.heartbeatOk(heartbeat{sent: sent, ttl: ttl, grace: 10 * time.Second})
 								time.Sleep(ttl) // the next is sent this long after the answer
 								must.Eq(t, 0, len(stopped), must.Sprint("a sound client stops its allocation"))
 							}
 							// one more, and then the network is gone
 							sent = time.Now()
 							time.Sleep(latency)
-							h.heartbeatOk(sent, ttl)
+							h.heartbeatOk(heartbeat{sent: sent, ttl: ttl, grace: 10 * time.Second})
 
 							started := sent
 							if restart != never {

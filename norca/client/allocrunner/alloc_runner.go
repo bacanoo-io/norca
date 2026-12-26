@@ -209,6 +209,10 @@ type allocRunner struct {
 	// own, which each task runner traces with its own phases (Norca).
 	taskRPCClient config.RPCer
 
+	// serversGone is between the runner, with its task runners, and all that
+	// is not on this node (Norca).
+	serversGone *serversGone
+
 	// phase is the phase span in progress, and restored whether the runner
 	// was restored, which gets no alloc.start trace (Norca,
 	// alloc_runner_tracing.go).
@@ -265,9 +269,7 @@ func NewAllocRunner(config *config.AllocRunnerConfig) (interfaces.AllocRunner, e
 		devicemanager:            config.DeviceManager,
 		driverManager:            config.DriverManager,
 		serversContactedCh:       config.ServersContactedCh,
-		rpcClient:                config.RPCClient,
-		taskRPCClient:            config.RPCClient,
-		serviceRegWrapper:        config.ServiceRegWrapper,
+		serversGone:              newServersGone(),
 		checkStore:               config.CheckStore,
 		getter:                   config.Getter,
 		hookResources:            cstructs.NewAllocHookResources(),
@@ -278,7 +280,11 @@ func NewAllocRunner(config *config.AllocRunnerConfig) (interfaces.AllocRunner, e
 
 	// The hooks' RPCs join the phase in progress (Norca)
 	if config.RPCClient != nil {
-		ar.rpcClient = ar.clientConfig.Tracing.TraceRPCs(config.RPCClient, ar.phase.Context)
+		ar.taskRPCClient = &serversGoneRPC{RPCer: config.RPCClient, gone: ar.serversGone}
+		ar.rpcClient = ar.clientConfig.Tracing.TraceRPCs(ar.taskRPCClient, ar.phase.Context)
+	}
+	if config.ServiceRegWrapper != nil {
+		ar.serviceRegWrapper = config.ServiceRegWrapper.Through(ar.serversGone.call)
 	}
 
 	// Create alloc broadcaster
@@ -334,6 +340,7 @@ func (ar *allocRunner) initTaskRunners(tasks []*structs.Task) error {
 			Getter:              ar.getter,
 			AllocHookResources:  ar.hookResources,
 			RPCClient:           ar.taskRPCClient,
+			ServersGoneCh:       ar.serversGone.gone,
 		}
 
 		if ar.cpusetManager != nil {
@@ -428,6 +435,7 @@ func (ar *allocRunner) Run() {
 
 	// Run the runners (blocks until they exit)
 	ar.runTasks()
+	close(ar.serversGone.ended)
 
 	if ar.isShuttingDown() {
 		return

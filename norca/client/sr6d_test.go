@@ -114,9 +114,7 @@ func TestHeartbeatStop_UpdateByReconnect(t *testing.T) {
 	update.Job.TaskGroups[0].StopAfterClientDisconnect = pointer.Of(time.Minute)
 	client.updateAlloc(update)
 	time.Sleep(200 * time.Millisecond)
-	client.heartbeatStop.lock.RLock()
-	defer client.heartbeatStop.lock.RUnlock()
-	must.Eq(t, time.Minute, client.heartbeatStop.allocInterval[alloc.ID])
+	must.Eq(t, time.Minute, client.heartbeatStop.stopAfter(alloc.ID))
 }
 
 // The client starts again after the time of an allocation is over. It stops the task, which

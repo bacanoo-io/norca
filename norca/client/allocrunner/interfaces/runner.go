@@ -25,6 +25,11 @@ type AllocRunner interface {
 	Shutdown()
 	Destroy()
 
+	// DestroyDisconnected destroys the runner while the client is disconnected
+	// from the servers: until the tasks have ended it waits for nothing that is
+	// not on this node (Norca).
+	DestroyDisconnected()
+
 	IsDestroyed() bool
 	IsMigrating() bool
 	IsWaiting() bool

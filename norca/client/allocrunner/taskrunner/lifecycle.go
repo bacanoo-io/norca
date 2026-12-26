@@ -200,6 +200,15 @@ func (tr *TaskRunner) Kill(ctx context.Context, event *structs.TaskEvent) (err e
 
 	select {
 	case <-tr.WaitCh():
+	case <-tr.serversGoneCh:
+		// The task has ended when its stop hooks begin. What they still ask
+		// others for does not hold back the kill of the next task (Norca).
+		select {
+		case <-tr.endedCh:
+		case <-tr.WaitCh():
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	case <-ctx.Done():
 		return ctx.Err()
 	}

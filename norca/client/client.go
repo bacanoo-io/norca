@@ -626,11 +626,11 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 
 	// create heartbeatStop. We go after the first attempt to connect to the server, so
 	// that our grace period for connection goes for the full time
-	c.heartbeatStop = newHeartbeatStop(c.getAllocRunner, c.stateDB, logger, c.shutdownCh)
+	c.heartbeatStop = newHeartbeatStop(c.getAllocRunner, c.listAllocs, c.stateDB, logger, c.shutdownCh)
 
 	// Watch for disconnection, and heartbeatStopAllocs configured to have a maximum
 	// lifetime when out of touch with the server
-	go c.heartbeatStop.watch()
+	c.heartbeatStop.run()
 
 	// Add the stats collector
 	statsCollector := stats.NewHostStatsCollector(c.logger, c.GetConfig().AllocDir, c.devicemanager.AllStats)
@@ -1983,6 +1983,18 @@ func (c *Client) registerAndHeartbeat() {
 	}
 }
 
+// listAllocs asks the servers for the allocations of the node, with the index at which they
+// changed each one last (Norca).
+func (c *Client) listAllocs() (map[string]uint64, error) {
+	var resp structs.NodeClientAllocsResponse
+	err := c.RPC("Node.GetClientAllocs", &structs.NodeSpecificRequest{
+		NodeID:       c.NodeID(),
+		SecretID:     c.secretNodeID(),
+		QueryOptions: structs.QueryOptions{Region: c.Region(), AuthToken: c.secretNodeID()},
+	}, &resp)
+	return resp.Allocs, err
+}
+
 func (c *Client) lastHeartbeat() time.Time {
 	return c.heartbeatStop.getLastOk()
 }
@@ -2397,10 +2409,7 @@ func (c *Client) registerNodeLocked(authToken string) error {
 	// that we don't block restoring running allocs when restarting while
 	// disconnected
 	c.registeredOnce.Do(func() {
-		err := c.stateDB.PutNodeRegistration(&cstructs.NodeRegistration{
-			HasRegistered: true,
-		})
-		if err != nil {
+		if err := c.heartbeatStop.save(); err != nil {
 			c.logger.Error("could not write node registration", "error", err)
 		}
 		close(c.registeredCh)
@@ -2423,7 +2432,7 @@ func (c *Client) registerNodeLocked(authToken string) error {
 
 	c.heartbeatLock.Lock()
 	defer c.heartbeatLock.Unlock()
-	c.heartbeatStop.heartbeatOk(start, resp.HeartbeatTTL)
+	c.heartbeatStop.heartbeatOk(heartbeat{sent: start, ttl: resp.HeartbeatTTL, grace: resp.HeartbeatGrace})
 	c.heartbeatTTL = resp.HeartbeatTTL
 
 	return nil
@@ -2473,7 +2482,7 @@ func (c *Client) updateNodeStatus() error {
 	last := c.lastHeartbeat()
 	oldTTL := c.heartbeatTTL
 	haveHeartbeated := c.haveHeartbeated
-	c.heartbeatStop.heartbeatOk(start, resp.HeartbeatTTL)
+	c.heartbeatStop.heartbeatOk(heartbeat{sent: start, ttl: resp.HeartbeatTTL, grace: resp.HeartbeatGrace})
 	c.heartbeatTTL = resp.HeartbeatTTL
 	c.haveHeartbeated = true
 	c.heartbeatLock.Unlock()

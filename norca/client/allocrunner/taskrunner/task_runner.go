@@ -207,6 +207,11 @@ type TaskRunner struct {
 	// allocHookResources captures the resources provided by the allocrunner hooks
 	allocHookResources *cstructs.AllocHookResources
 
+	// serversGoneCh is Config.ServersGoneCh, and endedCh is closed when the task
+	// will not run any more and its stop hooks begin (Norca).
+	serversGoneCh <-chan struct{}
+	endedCh       chan struct{}
+
 	// rpcClient is used by hooks that talk to the servers
 	rpcClient config.RPCer
 
@@ -398,6 +403,11 @@ type Config struct {
 	// RPCClient is used by hooks that talk to the servers (native mTLS).
 	RPCClient config.RPCer
 
+	// ServersGoneCh is closed when the allocation is stopped because the client is
+	// disconnected: a kill then waits for the end of the task, not for its stop
+	// hooks (Norca).
+	ServersGoneCh <-chan struct{}
+
 	// SecretProviders and SecretAuditor override the secret providers and
 	// the audit recorder of the secret hook (Norca); by default they are
 	// built from the client configuration and RPCClient.
@@ -461,6 +471,8 @@ func NewTaskRunner(config *Config) (*TaskRunner, error) {
 		triggerUpdateCh:        make(chan struct{}, triggerUpdateChCap),
 		restartCh:              make(chan struct{}, restartChCap),
 		waitCh:                 make(chan struct{}),
+		endedCh:                make(chan struct{}),
+		serversGoneCh:          config.ServersGoneCh,
 		csiManager:             config.CSIManager,
 		cpusetCgroupPathGetter: config.CpusetCgroupPathGetter,
 		devicemanager:          config.DeviceManager,
@@ -872,6 +884,7 @@ MAIN:
 	tr.stateLock.Unlock()
 
 	// Run the stop hooks
+	close(tr.endedCh)
 	if err := tr.stop(); err != nil {
 		tr.logger.Error("stop failed", "error", err)
 	}
