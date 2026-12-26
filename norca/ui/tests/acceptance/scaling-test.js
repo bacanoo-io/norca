@@ -133,6 +133,24 @@ module('Acceptance | scaling', function (hooks) {
     assert.dom(shown).hasText('ignore');
   });
 
+  test('a policy without cooldown_on_scale_up shows the default of the servers', async function (assert) {
+    seedScaling(server);
+    await visit('/scaling/policy-api-web?namespace=default');
+    assert
+      .dom('[data-test-policy-details]')
+      .includesText('2 min, at most the cooldown');
+
+    const policies = server.db.norcaScalingPolicies;
+    const { id } = policies.findBy({ ID: 'policy-api-web' });
+    policies.update(id, { CooldownOnScaleUp: 45e9 });
+    await visit('/scaling');
+    await visit('/scaling/policy-api-web?namespace=default');
+    assert.dom('[data-test-policy-details]').includesText('45 s');
+    assert
+      .dom('[data-test-policy-details]')
+      .doesNotIncludeText('at most the cooldown');
+  });
+
   test('the policy page draws the store series its checks read', async function (assert) {
     seedScaling(server);
     const policy = server.db.norcaScalingPolicies.findBy({

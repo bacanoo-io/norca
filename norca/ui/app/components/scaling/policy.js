@@ -124,7 +124,9 @@ export default class ScalingPolicy extends Component {
       { title: 'Cooldown', value: formatNs(p.Cooldown) },
       {
         title: 'Cooldown after scaling up',
-        value: p.CooldownOnScaleUp ? formatNs(p.CooldownOnScaleUp) : 'same',
+        value: p.CooldownOnScaleUp
+          ? formatNs(p.CooldownOnScaleUp)
+          : '2 min, at most the cooldown',
       },
       { title: 'On check error', value: p.OnCheckError || 'ignore' },
       {
