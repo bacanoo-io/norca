@@ -122,6 +122,7 @@ func checkWithinBoundsTrigger(config map[string]string, source string, isInstant
 // they are discovered from their source.
 type processor struct {
 	defaultCooldown           time.Duration
+	minCooldown               time.Duration
 	defaultEvaluationInterval time.Duration
 	minEvaluationInterval     time.Duration
 	nomadAPMs                 []string
@@ -182,6 +183,10 @@ func (pr *processor) applyPolicyDefaults(p *sdk.ScalingPolicy) {
 
 	if p.CooldownOnScaleUp == 0 {
 		p.CooldownOnScaleUp = p.Cooldown
+		// A node takes longer to join, and to be seen in the gauges.
+		if !strings.HasPrefix(p.ID, nodeGroupPolicyPrefix) {
+			p.CooldownOnScaleUp = min(p.Cooldown, max(DefaultCooldownOnScaleUp, pr.minCooldown))
+		}
 	}
 
 	if p.EvaluationInterval == 0 {

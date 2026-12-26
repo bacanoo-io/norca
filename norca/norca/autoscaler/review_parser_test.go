@@ -85,15 +85,16 @@ func TestReviewParser_Table(t *testing.T) {
 }
 
 // What a document leaves out, from the reference: cooldown 5m, evaluation
-// interval of the server, a window of 1 minute, no offset, the cooldown of a
-// scale up that of the policy.
+// interval of the server, a window of 1 minute, no offset, 2 minutes for the
+// cooldown of a scale up.
 func TestReviewParser_Defaults(t *testing.T) {
 	ci.Parallel(t)
 	p, err := reviewDoc([]byte(`{"cooldown": "7m", "check": [{"c": [{"metric": "norca.cpu", "strategy": "target-value", "target": 70}]}]}`))
 	must.NoError(t, err)
 	c, err := reviewCompiler(t).compile(p)
 	must.NoError(t, err)
-	must.Eq(t, 7*time.Minute, c.policy.CooldownOnScaleUp)
+	must.Eq(t, 7*time.Minute, c.policy.Cooldown)
+	must.Eq(t, 2*time.Minute, c.policy.CooldownOnScaleUp)
 	must.Eq(t, DefaultConfig().DefaultEvaluationInterval, c.policy.EvaluationInterval)
 	must.Eq(t, time.Minute, c.policy.Checks[0].QueryWindow)
 	must.Eq(t, 0, c.policy.Checks[0].QueryWindowOffset)

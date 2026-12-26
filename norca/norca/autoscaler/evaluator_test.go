@@ -1558,14 +1558,15 @@ func TestRunner_Evaluate_Simulation_Threshold(t *testing.T) {
 		{"cpu, short cooldown, slow start", cpu, 190, "70", 10 * time.Second, time.Minute, 0, 0, 4},
 		{"cpu, the new ones never start", cpu, 190, "70", cooldown5m, 0, 2, 0, 3},
 
-		// 0.8 on 4 is 0.2 s, below 0.25 s: the load needs 4. In one hour a
-		// cooldown of 5 minutes lets 12 changes through, so 2 become 14.
+		// 0.8 on 4 is 0.2 s, below 0.25 s: the load needs 4. In one hour the
+		// default cooldown after a scale up lets 30 changes through, so 2
+		// become as many as the policy allows.
 		{"latency per instance, defaults", latency, 0.8, "0.25", cooldown5m, 40 * time.Second, 0, 0, 4},
 		{"latency per instance, the new ones never start", latency, 0.8, "0.25", cooldown5m, 0, 2, 0, 4},
 		{"latency of the group, defaults", latencyOfGroup, 0.8, "0.25", cooldown5m, 40 * time.Second, 0, 0, 4},
 		{"latency of the group, one never starts", latencyOfGroup, 0.8, "0.25", cooldown5m, 40 * time.Second, 0, 1, 5},
 		{"latency of the group, short cooldown, slow start", latencyOfGroup, 0.8, "0.25", 10 * time.Second, time.Minute, 0, 0, 10},
-		{"latency of the group, the new ones never start", latencyOfGroup, 0.8, "0.25", cooldown5m, 0, 2, 0, 14},
+		{"latency of the group, the new ones never start", latencyOfGroup, 0.8, "0.25", cooldown5m, 0, 2, 0, maxCount},
 		{"latency of the group, short cooldown, never start", latencyOfGroup, 0.8, "0.25", 10 * time.Second, 0, 2, 0, maxCount},
 	}
 	for _, tt := range tests {
@@ -1605,7 +1606,7 @@ func TestRunner_Evaluate_Simulation_Threshold(t *testing.T) {
 					must.Eq(t, changes+3, counts[changes], must.Sprint("one more at a time"))
 					at := h.clock.Now().Sub(start)
 					if changes > 0 {
-						must.GreaterEq(t, tt.cooldown, at-last)
+						must.GreaterEq(t, min(tt.cooldown, DefaultCooldownOnScaleUp), at-last)
 					}
 					changes, last = len(counts), at
 				}

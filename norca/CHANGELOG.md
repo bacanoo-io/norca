@@ -4,6 +4,12 @@ BREAKING CHANGES:
 
 * autoscaler: A node group always has at least one node, which shows what its machines are. `min` is 1 when it is left out, and a `min` or `max` of 0, of the group or of a window of its `schedule`, is refused. A group that was stored with a 0 stays writable, and the 0 is read as 1. Blocked work buys nodes only in a group that has a ready node. A new group, or one whose nodes are all down, gets its minimum, and the nodes for the work once a node is ready; the event at the group and the reason at the job say so. Work adds no node beside nodes that are down while the operator of the group replaces them one after the other. When something is broken on every node of a group, one more is tried for the work, not all that it would need. Before, a group without a node bought for work on what its spec says, and could be given up for it without a node that shows why.
 
+* autoscaler: The default of `cooldown_on_scale_up` is 2 minutes, or `cooldown` when that is shorter. Before, it was `cooldown` (5 minutes), so a group followed a growing load slowly. A node group waits for its whole `cooldown` as before. A scale down after a scale up always waits for the whole `cooldown`, also when a policy sets a shorter `cooldown_on_scale_up`. Before, such a group could give its instances back after the short time.
+
+* autoscaler: The default of `settle_timeout` is 20 minutes. With 10 minutes a task group was scaled down while the node that it waits for was still to join, which may take `join.deadline` (15 minutes) and 5 minutes more.
+
+* autoscaler: A node group with several nodes too many waits for `unneeded_for` once. The wait goes on while a node is removed and through the cooldown after it, as long as the group has one too many, so the next node goes after the cooldown. Before, each node took the whole wait again.
+
 * autoscaler: Work and headroom that got nodes for a node group ask for no others while nodes of the group take longer than `join.slow_after` to join. Before, the group grew by the same number again each few minutes, up to `max`, by nodes that did not come. New work still gets nodes of its own.
 
 * node scaling: `repair.retry_after` of a node group is the time from the replacement of a down node that failed to the next one, when half or more of the nodes are down: from `10m` to `24h`, 1 hour when it is left out.

@@ -154,6 +154,9 @@ func (w *waits) hasLooked(key string, long time.Duration) bool {
 	return e != nil && w.now.Sub(e.seen) >= min(ownLook, long)
 }
 
+// isOn reports whether the wait was on at the last look.
+func (w *waits) isOn(key string) bool { return w.byKey[key] != nil }
+
 // stop ends the wait.
 func (w *waits) stop(key string) { delete(w.byKey, key) }
 

@@ -51,7 +51,17 @@ const (
 	// DefaultSettleTimeout is the longest time a target that does not run
 	// what was asked for (allocations starting, waiting for capacity,
 	// migrating or being replaced) is kept from being scaled down.
-	DefaultSettleTimeout = 10 * time.Minute
+	//
+	// It is as long as a node is on its way at most (wayTime): 15 minutes to join, and 5 for
+	// the provider and the operator. With less, a target was scaled down while the node
+	// that it asked for was still to join (Norca).
+	DefaultSettleTimeout = 20 * time.Minute
+
+	// DefaultCooldownOnScaleUp is the cooldown after a scale up of a policy that sets
+	// none, unless its cooldown is shorter (Norca). It is twice the default window of the
+	// metrics: with less, the values of before the new allocations ran ask for more again.
+	// A node group waits for its whole cooldown.
+	DefaultCooldownOnScaleUp = 2 * time.Minute
 
 	// DefaultMetricsWindow is how long the leader keeps the task group usage
 	// reported by clients (norca.cpu, norca.memory, ...).

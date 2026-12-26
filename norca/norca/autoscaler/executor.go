@@ -126,6 +126,22 @@ func (e *executor) blockedUntil(key targetKey, p *sdk.ScalingPolicy, t *targetSt
 	return until, reason
 }
 
+// lowersFrom returns the time from which on the target may be scaled down after its last scale
+// up, whoever made it: the whole cooldown, also when cooldown_on_scale_up is shorter (Norca).
+// Otherwise a load that comes and goes would be followed down as fast as up.
+func (e *executor) lowersFrom(key targetKey, p *sdk.ScalingPolicy, t *targetState) time.Time {
+	at := t.lastScaleUp()
+	e.l.Lock()
+	if last := e.cooldowns[key]; last.up && last.at.After(at) {
+		at = last.at
+	}
+	e.l.Unlock()
+	if at.IsZero() {
+		return time.Time{}
+	}
+	return at.Add(p.Cooldown)
+}
+
 // suspendedCount returns the number of targets this leader suspended for
 // oscillating whose suspension has not ended at now.
 func (e *executor) suspendedCount(now time.Time) int {

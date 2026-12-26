@@ -173,6 +173,7 @@ func newRunner(logger hclog.Logger, cfg *Config, deps *Deps, now func() time.Tim
 		host:   host,
 		proc: &processor{
 			defaultCooldown:           cfg.DefaultCooldown,
+			minCooldown:               cfg.MinCooldown,
 			defaultEvaluationInterval: cfg.DefaultEvaluationInterval,
 			minEvaluationInterval:     cfg.MinEvalInterval,
 			nomadAPMs:                 host.nomadAPMs,
@@ -550,6 +551,15 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 	if upOnly && action.Direction != sdk.ScaleDirectionUp {
 		logger.Debug("skipping scaling, only scaling up is allowed during the deployment")
 		eval.held(HoldDeployment, "only scaling up is allowed during the deployment")
+		return nil
+	}
+
+	// After a scale up the next one waits for the cooldown of a scale up only, but a
+	// scale down for the whole cooldown.
+	if until := r.exec.lowersFrom(c.key, c.policy, t); action.Direction == sdk.ScaleDirectionDown && now.Before(until) {
+		metrics.IncrCounter([]string{"autoscaler", "evaluate", "skipped"}, 1)
+		logger.Debug("skipping scale down in the cooldown after a scale up", "remaining", until.Sub(now))
+		eval.held(HoldCooldown, "no scale down until "+until.UTC().Format(time.RFC3339))
 		return nil
 	}
 

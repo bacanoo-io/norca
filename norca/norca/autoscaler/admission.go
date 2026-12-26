@@ -154,8 +154,8 @@ func validatePolicy(p *structs.ScalingPolicy, cfg *Config, admission bool) error
 	}
 
 	// A written 0 is lost in the typed policy, where it means not set: it would
-	// become the default of the server, and for cooldown_on_scale_up the cooldown
-	// of the policy.
+	// become the default of the server, and for cooldown_on_scale_up
+	// DefaultCooldownOnScaleUp or the cooldown of the policy.
 	if admission {
 		for _, b := range []struct {
 			key   string

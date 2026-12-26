@@ -72,7 +72,7 @@ type ScalingPolicy struct {
 	// CooldownOnScaleUp is the time period after a scaling up action
 	// is performed, during which no policy evaluations will be started. It is
 	// as a separate option to allow for more aggressive scale up in case of
-	// surges.
+	// surges. The target is scaled down only after the whole Cooldown (Norca).
 	CooldownOnScaleUp time.Duration
 
 	// EvaluationInterval indicates the frequency at which the policy is

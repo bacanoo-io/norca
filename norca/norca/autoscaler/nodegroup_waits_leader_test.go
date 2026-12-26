@@ -271,7 +271,8 @@ func TestWaits_Settle(t *testing.T) {
 				}
 				must.NoError(t, h.evaluate())
 				if len(h.scaler.requests()) > 0 {
-					must.Between(t, 10, minute, 12)
+					at := int(DefaultSettleTimeout / time.Minute)
+					must.Between(t, at, minute, at+2)
 					return
 				}
 				h.clock.Advance(time.Minute)
@@ -340,7 +341,7 @@ func TestWaits_OperatorCouldNotAnswer(t *testing.T) {
 // not end because there was no leader for longer than settle_timeout.
 func TestWaits_NobodyCouldReport(t *testing.T) {
 	ci.Parallel(t)
-	for _, gap := range []time.Duration{0, 5 * time.Minute, 20 * time.Minute} {
+	for _, gap := range []time.Duration{0, 5 * time.Minute, 2 * DefaultSettleTimeout} {
 		h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
 		h.submittedAt(h.clock.Now())
 		h.apm.value = 10
@@ -354,7 +355,7 @@ func TestWaits_NobodyCouldReport(t *testing.T) {
 			must.SliceEmpty(t, h.scaler.requests(), must.Sprint(gap))
 			h.clock.Advance(30 * time.Second)
 		}
-		h.clock.Advance(10 * time.Minute)
+		h.clock.Advance(DefaultSettleTimeout)
 		must.NoError(t, h.evaluate())
 		must.Len(t, 1, h.scaler.requests())
 	}

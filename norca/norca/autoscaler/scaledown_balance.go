@@ -43,14 +43,27 @@ func (d *demandRun) mayGo(g *demandGroup) (string, bool) {
 	case r.cooling(g):
 		return "in its cooldown", false
 	}
-	_, t, err := r.groupTarget(g)
+	c, t, err := r.groupTarget(g)
 	if err != nil {
 		return "", false
+	}
+	if now.Before(r.exec.lowersFrom(c.key, c.policy, t)) {
+		return "in its cooldown", false
 	}
 	if last := t.lastScaleUp(); !last.IsZero() && now.Sub(last) < g.down.delayAfterAdd {
 		return "raised less than delay_after_add ago", false
 	}
 	return "", true
+}
+
+// isBetweenNodes reports whether the group can't be lowered now because it just was: the node
+// is still to go, or the cooldown after it is not over.
+func (d *demandRun) isBetweenNodes(g *demandGroup) bool {
+	if !g.down.enabled || g.raised || g.demanded || g.pending > 0 || g.spec > g.ready || g.spec <= g.ownMin(g.steady) || g.vetoed(d.now) {
+		return false
+	}
+	_, t, err := d.r.groupTarget(g)
+	return err == nil && t.wasLowered() && (g.spec < g.ready || d.r.cooling(g))
 }
 
 // overShare returns the group of the pool that may go, keeps its headroom and its

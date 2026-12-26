@@ -110,10 +110,10 @@ func TestSettle_AfterGC(t *testing.T) {
 					must.NoError(t, h.store.DeleteEval(h.index, nil, lost, false))
 				}
 				h.newRunner()
-				for i := range 40 {
+				for i := range 60 {
 					must.NoError(t, h.evaluate())
 					if len(h.scaler.requests()) > 0 {
-						must.Eq(t, 20, i) // looks of 30 seconds
+						must.Eq(t, int(DefaultSettleTimeout/(30*time.Second)), i) // looks of 30 seconds
 						return
 					}
 					h.clock.Advance(30 * time.Second)
@@ -150,7 +150,8 @@ func TestSettle_Replaced(t *testing.T) {
 		}
 		must.NoError(t, h.evaluate())
 		if len(h.scaler.requests()) > 0 {
-			must.Between(t, 10, minute, 12)
+			at := int(DefaultSettleTimeout / time.Minute)
+			must.Between(t, at, minute, at+2)
 			return
 		}
 		h.clock.Advance(time.Minute)

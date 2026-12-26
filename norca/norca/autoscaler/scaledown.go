@@ -20,7 +20,8 @@ import (
 // it is ignored, see evaluate). The decision is a number, spec.replicas lowered
 // by one: which node goes is the operator's choice, among those that the
 // autoscaler found free to go. A group is lowered when, for unneeded_for
-// without a break:
+// without a break (that a node of it goes, and the cooldown after that, is none, as
+// long as the group still has one too many):
 //
 //   - no blocked work could use it, and none was given to it in this look;
 //   - it has all its nodes (none joining, none being removed) and is above min;
@@ -119,6 +120,17 @@ func (g *demandGroup) vetoed(now time.Time) bool {
 	return g.veto && (g.vetoUntil.IsZero() || now.Before(g.vetoUntil))
 }
 
+// wasLowered reports whether the last change of the scale of the target lowered it, whoever
+// made it.
+func (t *targetState) wasLowered() bool {
+	for _, e := range t.events {
+		if e.Count != nil && !e.Error && *e.Count != e.PreviousCount {
+			return *e.Count < e.PreviousCount
+		}
+	}
+	return false
+}
+
 // lastScaleUp returns the time of the last raise of the scale of the target,
 // whoever made it.
 func (t *targetState) lastScaleUp() time.Time {
@@ -139,7 +151,11 @@ func (d *demandRun) unneeded(g *demandGroup) (string, bool) {
 	if reason, ok := d.mayGo(g); !ok {
 		return reason, false
 	}
+	return d.hasSpare(g)
+}
 
+// hasSpare tells whether the group has a node too many by the use of its nodes, and why.
+func (d *demandRun) hasSpare(g *demandGroup) (string, bool) {
 	nodes, used, ok := d.usageOf(g)
 	if !ok || nodes < 1 {
 		return "the cluster gauges can't be read", false
@@ -250,6 +266,13 @@ func (d *demandRun) scaleDown() {
 		}
 		reason, ok := d.unneeded(g)
 		if !ok {
+			// The wait goes on over a node that goes and the cooldown after it, while the
+			// group still has one too many: each node would take the whole wait again.
+			if g.waits.isOn(waitUnneeded) && d.isBetweenNodes(g) {
+				if _, ok := d.hasSpare(g); ok {
+					g.waits.goOn(waitUnneeded)
+				}
+			}
 			delete(r.lastDown, g.name)
 			isNeeded[g] = true
 			continue
