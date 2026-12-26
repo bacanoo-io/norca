@@ -19,7 +19,7 @@ package telemetry
 //	autoscaler  the built-in autoscaler on the leader: norca.autoscaler.*
 //	rebalancer  the rebalancer on the leader: norca.rebalancer.*
 //	badger      the Badger databases of the Raft log and the client state: norca.badger.<db>.*
-//	agent       the agent itself: norca.agent.http.exceeded, norca.agent.otlp.export_errors, norca.agent.otlp.dropped
+//	agent       the agent itself: norca.agent.http.exceeded, norca.agent.otlp.export_errors, norca.agent.otlp.dropped, norca.agent.state_disk.free_bytes
 //	http        the HTTP API rate limit of the agent: norca.http.rate_limited
 //	runtime     the Go runtime, emitted by go-metrics: norca.runtime.*
 //	memberlist  the gossip of the servers: norca.memberlist.*

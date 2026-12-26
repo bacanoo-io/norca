@@ -105,8 +105,11 @@ type Agent struct {
 	// instances of the plugins.
 	pluginSingletonLoader loader.PluginCatalog
 
-	shutdown     bool
-	shutdownCh   chan struct{}
+	shutdown   bool
+	shutdownCh chan struct{}
+
+	// freeSpace watches the disks of the state directories.
+	freeSpace    *freeSpace
 	shutdownLock sync.Mutex
 
 	// builtinDialer dials the builtinListener. It is used for connecting
@@ -157,6 +160,8 @@ func NewAgent(config *Config, logger log.InterceptLogger, logOutput io.Writer, i
 	a.logger = logger
 	a.httpLogger = a.logger.ResetNamed("http")
 
+	a.freeSpace = newFreeSpace(a.logger)
+
 	// Global logger should match internal logger as much as possible
 	golog.SetFlags(golog.LstdFlags | golog.Lmicroseconds)
 
@@ -178,6 +183,7 @@ func NewAgent(config *Config, logger log.InterceptLogger, logOutput io.Writer, i
 	if a.client == nil && a.server == nil {
 		return nil, fmt.Errorf("must have at least client or server mode enabled")
 	}
+	go a.freeSpace.watch(a.shutdownCh)
 
 	return a, nil
 }
@@ -1050,6 +1056,11 @@ func (a *Agent) setupServer() error {
 	if err != nil {
 		return fmt.Errorf("server config setup failed: %s", err)
 	}
+	if !conf.DevMode {
+		if err := a.freeSpace.require("server", conf.DataDir); err != nil {
+			return err
+		}
+	}
 	a.warnUnusedStoreBlocks(true)
 	if cpus := runtime.NumCPU(); conf.NumSchedulers > cpus {
 		a.logger.Warn("num_schedulers is above the number of CPUs; the extra workers only compete for them",
@@ -1236,6 +1247,11 @@ func (a *Agent) setupClient() error {
 	conf, err := a.clientConfig()
 	if err != nil {
 		return fmt.Errorf("client setup failed: %v", err)
+	}
+	if !conf.DevMode {
+		if err := a.freeSpace.require("client", conf.StateDir); err != nil {
+			return err
+		}
 	}
 	a.warnUnusedStoreBlocks(false)
 
