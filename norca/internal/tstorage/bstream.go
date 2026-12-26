@@ -25,6 +25,9 @@
 // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Modified by Norca contributors: readBits returns io.EOF when fewer bits are
+// left than it is to read.
 
 package tstorage
 
@@ -159,7 +162,7 @@ func (b *bstreamReader) readBits(nbits uint8) (uint64, error) {
 	v := (b.buffer & bitmask) << nbits
 	b.valid = 0
 
-	if !b.loadNextBuffer(nbits) {
+	if !b.loadNextBuffer(nbits) || nbits > b.valid {
 		return 0, io.EOF
 	}
 

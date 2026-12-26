@@ -1,6 +1,7 @@
 package tstorage
 
 import (
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -45,4 +46,14 @@ func TestBstreamReader(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, uint64(v), actual, "v=%d", v)
 	}
+}
+
+// A stream that ends within the bits to read is at its end: the bits that are
+// left are no value.
+func TestBstreamReader_CutValue(t *testing.T) {
+	r := newBReader(make([]byte, 10))
+	_, err := r.readBits(60) // of the first 8 bytes, which are read at once
+	require.NoError(t, err)
+	_, err = r.readBits(64) // 20 bits are left
+	require.ErrorIs(t, err, io.EOF)
 }
