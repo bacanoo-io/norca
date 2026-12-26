@@ -449,3 +449,26 @@ func (p *versionCase) placed(before map[string]bool) string {
 	}
 	return strings.Join(out, " ")
 }
+
+// Version 1 has no update block, and so no deployment. It comes while that of version 0 still
+// runs: what is placed is not part of that one, which ends with the same plan.
+func TestServiceSched_NotInTheDeploymentBefore(t *testing.T) {
+	ci.Parallel(t)
+	p := newVersionCase(t, 0, true, false)
+	p.eval()
+	p.report()
+	before := p.deployment()
+	must.True(t, before.Active())
+	p.update = false
+	p.version("c", 0)
+	p.eval()
+	must.Eq(t, structs.DeploymentStatusCancelled, p.deployment().Status)
+	placed := 0
+	for _, a := range p.allocs() {
+		if a.Job.Version == p.job.Version {
+			placed++
+			must.Eq(t, "", a.DeploymentID)
+		}
+	}
+	must.Eq(t, 3, placed)
+}

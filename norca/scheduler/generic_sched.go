@@ -636,8 +636,9 @@ func waitsForFollowup(alloc, next *structs.Allocation) bool {
 // placeVersions tells the versions of the places of the job (Norca, place_version.go).
 func (s *GenericScheduler) placeVersions() *placeVersions {
 	v := &placeVersions{state: s.state, job: s.job, beforeGate: s.beforeGate}
-	if s.deployment != nil && s.deployment.Active() {
-		v.deployment = s.deployment
+	// That of an older version ends with this plan
+	if d := s.deployment; d != nil && d.Active() && isVersion(s.job, d.JobCreateIndex, d.JobVersion) {
+		v.deployment = d
 	}
 	return v
 }
