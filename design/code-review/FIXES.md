@@ -43,7 +43,7 @@ The state of every finding of SR0, SR1, SR4, SR5 and SR8 after the fixes of 2026
 | SR1-009 | medium | MHz per core divides by a core count of 0 | fixed, on main: da6326b17 |
 | SR1-010 | medium | The core check is skipped when the node side has no cores | fixed: 1089a9d4a |
 | SR1-011 | medium | The plan applier accepts an unhealthy or missing device | fixed: 0ef3b9306 |
-| SR1-012 | low | A score of NaN when all CPU or memory is reserved | open: not reachable through the ranker |
+| SR1-012 | low | A score of NaN when all CPU or memory is reserved | fixed: f98d9725f; was not reachable through the ranker |
 | SR1-013 | low | The random port search never offers the last port | fixed: 4c7ca7fe7 |
 | SR1-014 | low | A negative static port passes the validation | fixed: 49b757517 |
 | SR1-015 | low | The network index does not keep what its comments promise | fixed: 8aff4a215 |
@@ -429,7 +429,7 @@ The branches: `fix/rest-scheduler`, `fix/left-server-name`, `fix/rest-scaling`, 
 | RS-004 | low | A canary that failed beside a refused stop was still counted as a canary | fixed: fb8e6ea39 |
 | RS-005 | low | That the place of an allocation is gone was read from its description | fixed: 9343f3d24, field `PlaceGone` |
 | RS-006 | medium | Which version a place gets was decided in several places, not always the same way | fixed: 6dd713a90, one rule `placeVersions.of` |
-| RV-001 | decision | A version without a canary whose rollout failed is given to lost and added places. Older than the round | decided: stays in this round, a branch of its own later |
+| RV-001 | decision | A version without a canary whose rollout failed is given to lost and added places. Older than the round | fixed with `fix/failed-version-places`, merged 2026-12-26 (60cd039af, 74bc0d3ae) |
 | RV-002 | medium | A place without room did not get the version that serves when the canaries failed | fixed: 9ea29c54a |
 | RV-003 | low | An update in place joined the deployment of an older version | fixed: 41f398037 |
 | RV-004 | low | The version that serves was compared anew for each group | fixed: 93c8fc1f7 |
@@ -459,9 +459,11 @@ The branches: `fix/rest-scheduler`, `fix/left-server-name`, `fix/rest-scaling`, 
 | - | high | The first setup of the secret store was four Raft entries. When the leader was lost in between, the store counted as initialized and no server could ever unseal it | fixed: 141fa1038, one entry |
 | RZ-003 | medium | A setup of the secret store that was held up, while its server lost the leadership and won it again, replaced the store that another call had set up | fixed: 4df55a094, the entry only creates |
 | RZ-004 | low | A setup beside a rekey of the shares seal was wrapped by the old shares only | fixed: 4df55a094, the entry names the seal configuration |
-| RZ-005 | medium | A rewrap to shares is stored, but its answer is lost with the leader: nobody has the shares. A new region refuses every further rewrap as "in progress". A region with a keyring completes it, and cannot be unsealed after a restart; a second rewrap before that heals it. Older than the round | open |
+| RZ-005 | medium | A rewrap to shares is stored, but its answer is lost with the leader: nobody has the shares. A new region refuses every further rewrap as "in progress". A region with a keyring completes it, and cannot be unsealed after a restart; a second rewrap before that heals it. Older than the round | fixed with `fix/rewrap-shares-answer` and `fix/rewrap-shares-confirm`, merged 2026-12-26 (6d8a4e695, 41ff6de12): a rewrap to shares begins when whoever asked for it confirms that the shares arrived, so an answer lost anywhere changes nothing |
 | RZ-006 | low | A setup of the secret store that is refused because the seals changed meanwhile answers with a 503 whose text speaks of a check index; the next call works. One more try in `initSecretCore` would hide it | open |
 | - | low | `putSecretStoreBlob` writes without a condition: beside a restore it can leave a value of the store of before, and the store does not open, or a new one is refused. Found by reading | open |
+| - | low | A restore writes back the seal configuration that it read at its start. When a rewrap completes during the restore, the old seals come back while the keystores have only the new ones. Found by reading while RZ-005 was fixed; was so before | open |
+| - | low | The test `TestEncrypter_SignClaims_WaitsForKey` can end while its own goroutine still writes the key file ("TempDir RemoveAll: directory not empty"). A flake of the test only | fixed (ac9f74f38, merged 2026-12-26) |
 | RA-006, RA-007 | low | The count was stored after the last allocation, and a slow disk held it up | fixed: 0323683af |
 
 ## Decisions
@@ -513,18 +515,18 @@ Found during the fixes and the reviews of the fixes. None is a loss against the 
 | N-A4 | The recorder of the simulation can shrink a finding to another cause. Test tool only. **Fixed:** 12a527c87. |
 | Seed 821917 | A failed deployment: the replacement shows the last good version, which differs only in the count, until the next evaluation. About 1 of 3000 seeds. **Fixed:** 28950a532. |
 | Seed 322171111569 | A finding of the simulation shape `batch`, the same on 701d19ca3; not looked into. **Fixed:** 16bcd1891. |
-| RV-001 | A new version without a canary whose rollout failed is given to allocations that are lost or added afterwards. Decided 2026-12-26: changed later, on a branch of its own. |
-| RA-004, RA-005 | `stop_after_client_disconnect`: a suspended machine, or a clock set back while the client is down, lengthens the count on the client. It needs the boot clock of each system. |
+| RV-001 | A new version without a canary whose rollout failed is given to allocations that are lost or added afterwards. **Fixed** with `fix/failed-version-places`, merged 2026-12-26 (60cd039af, 74bc0d3ae): the places get the newest version that served, and the failed deployment of the current version is not collected. The counts of a drain and of a disruption budget follow that version too (`fix/drain-counts-failed-version`, merged 2026-12-26, 3426821d0): with the count of the failed version the budget allowed nothing for good. The places that are filled beyond it count as well, otherwise a drain with `max_parallel = 1` took 3 of 3 working allocations at once. |
+| RA-004, RA-005 | `stop_after_client_disconnect`: a suspended machine, or a clock set back while the client is down, lengthens the count on the client. RA-005 is **closed** 2026-12-26: the clocks of a cluster are synchronized (chrony or the like), that is a requirement, and it is documented. RA-004 is no matter of the clock sync: the count runs on the monotonic clock, which stands still while a machine is suspended. A pause shorter than `heartbeat_grace` is covered by it. |
 | RA-008 | The node comes back, asks for its allocations and is cut off again before a plan from its down time is applied: two can run. Milliseconds, seconds for thousands of allocations. The place is the plan applier. |
-| RA-009, RA-012 | While the client is cut off and not yet found lost, a purge, `down` by hand, a drain, a preemption or a destructive update replaces the allocation without the wait: two can run. Older than the round, documented. Decided 2026-12-26: changed later, on a branch of its own. |
+| RA-009, RA-012 | While the client is cut off and not yet found lost, a purge, `down` by hand, a drain, a preemption or a destructive update replaces the allocation without the wait: two can run. Older than the round, documented. **RA-012 fixed** (drain, move, preemption, update) with `fix/replace-while-cut-off`, merged 2026-12-26 (0049f5ccb): the place waits for the end that the client reports, and an update stops the old one only when the new version has a node. RA-009 (purge, `down` by hand) stays: the client counts from its next failed heartbeat, the servers from the change. Documented: stop the machine first. |
 | RA-011 | `stop_after_client_disconnect` is shortened while the client is cut off: the servers count the new time, the client the old one. Older than the round. |
 | RA-013 | `failoverTTL` does not count nodes that were purged just before a change of the leader. Matters from about 7500 nodes. |
-| RA-014 | After a restart of the client an allocation with one failed task is not counted any more while others still run. |
+| RA-014 | After a restart of the client an allocation with one failed task is not counted any more while others still run. **Fixed** with `fix/stop-after-partial-failure`, merged 2026-12-26 (6b6bdd45b): it has ended when no task runs or is still to start. |
 | RZ-002 | A request that is made again after all its machines were lost has the same number and names, so a node with a copy of the first bootstrap is made eligible. |
-| Clocks | `-zone-ttl` (acme, dnsrecord) and `-class-ttl` (loadbalancer) compare the clocks of two machines. A node without `norca.request` is judged by the times of the provider. |
+| Clocks | `-zone-ttl` (acme, dnsrecord) and `-class-ttl` (loadbalancer) compare the clocks of two machines: no issue with synchronized clocks, which are a requirement. A node without `norca.request` is judged by the times of the provider. |
 | Drain simulation | The simulated drain of one allocation of a job with 50 groups and 2000 allocations takes 1.24 ms, 0.66 ms before the version rule (RS-006). |
 | Orphans | They stay when the leader of the operator changes more often than every 15 to 20 minutes. |
-| Heartbeat write | When the write that marks a node as down fails, the node looks ready for good. Seen by reading. |
+| Heartbeat write | When the write that marks a node as down fails, the node looks ready for good. Seen by reading. **Fixed** with `fix/node-down-write`, merged 2026-12-26 (bf03f279b). |
 | Renamed server | With `cleanup_dead_servers = false`: a server that leaves on purpose under its new name while its old one is still failed (up to three days) stays a voter, until `server force-leave` of the old name or `operator raft remove-peer`. |
 | CDC reader | In the first second after the bus of a region starts a reader gets `no responders` and has to ask again. |
 | Quorum | `server force-leave` of several failed servers takes each out at once; only autopilot keeps `min_quorum`. |
@@ -1264,6 +1266,53 @@ norca 5d62ac752, norca-platform 237faa5. Real VMs; real-operator and workbook-ch
 | nodescaler-work | 108 | 53 min |
 | nodescaler, the full case | 326 | 123 min |
 
+### Default times, and nodes that just joined (2026-12-26)
+
+Simulations with the servers' own autoscaler, a look each 30 seconds. Before: 691809a91. After: 78a961faa.
+
+The default times (`cooldown_on_scale_up` 2 minutes for applications, `settle_timeout` 20 minutes, `unneeded_for` waited for once, `progress_deadline` waits for a node that is on its way):
+
+| Case | Before | After |
+| --- | --- | --- |
+| load from 2 to 20 instances in 10 minutes: time short of capacity | 14.2 min | 2.0 min |
+| load from 2 to 12 instances at once: time short of capacity | 10.5 min | 4.5 min |
+| node group from 10 to 2 nodes | 2 h 13 min | 54 min |
+| load of 20 minutes on, 25 minutes off, for 12 hours: work that waits | 48 allocation minutes | 122 allocation minutes |
+
+The last one is worse: the nodes go sooner between the waves, and come back for the next.
+
+Nodes that just joined were bought again when the cooldown (10 looks) was over just then, as the means of the last 2 minutes did not have them yet:
+
+| Case | Before | After |
+| --- | --- | --- |
+| `reserve_datacenter_loss`, 4 nodes needed; nodes join in 0.5 to 3 minutes | 4 | 4 |
+| the same, in 3.5 / 4 / 4.5 to 10 minutes | 5 / 6 / 7 | 4 / 4 / 4 |
+| `headroom_percent` 50, 8 nodes needed; nodes join in 3.5 to 10 minutes | 9 | 8 |
+| check on `cluster.cpu_allocated`, 6 nodes needed, 2 of them just joined; 0 / 1 / 2 / 3 of 4 samples have them | 9 / 9 / 8 / 7 | 6 |
+
+To repeat the second table: `go test ./norca -run TestFleet_ReserveIsBoughtOnce -v` and `go test ./norca/autoscaler -run TestNodeGroupCheck_NodesJustJoined -v`. The VM lab was not run with these changes.
+
+### The last four fixes: RA-012, RV-001, RZ-005 and the mark of a lost node (2026-12-26)
+
+"Before" is norca 78a961faa.
+
+| What | Before | After |
+| --- | --- | --- |
+| RA-012: two allocations at the same time, real client, network cut, then a drain; `stop_after_client_disconnect = "30s"` | 30 to 34 s | none, the replacement comes 15 s after the end of the old one |
+| RA-012: random seeds until the rule breaks, shapes `batch-rules` and `interrupted` | 11 and 31 | none in 15311 seeds of all shapes |
+| RV-001: random seeds of the shape `canary` that break the rule | 3 of 237 | none of 3180 |
+| RV-001: `BenchmarkPlaceVersions`, 50 groups, 2000 allocations, 200 versions with failed canaries | 2.7 to 3.0 ms | 2.7 to 2.9 ms |
+| RV-001: `BenchmarkPlacementSim_Drained`, the same job | 1.4 to 1.5 ms | 0.70 to 0.75 ms |
+| RV-001: registering a version of a job with 50 groups and 2000 allocations, `canary = 0` | 0.29 to 0.30 ms | 0.49 to 0.54 ms |
+
+- **Found by the simulation in the first form of the RA-012 fix:** what an update found room for was in the plan while the other
+  placements were looked for. A `colocate` rule took it for a neighbour, and the applier refused the plan in each try. Now these updates
+  come after all placements. The case is kept as `room-is-no-neighbour.json`.
+- **The mark of a lost node** (`fix/node-down-write`): when the write failed, the node stayed ready until the next change of the leader. It is
+  tried again after 10 to 20 s, until it is written or a heartbeat comes.
+- Two tests failed once each in a full run, for a reason of their own: they keep the first leader, and it lost the election right after
+  (`TestTracing_LeaderChangeRootEval`, `TestMetricsStoreSample_ScalingSeriesLeaderOnly`). Not changed.
+
 ## Checks
 
 - Scheduler, state, deployments, autoscaler, rebalancer, command, agent, client, api, Rigger and UI tests on the merged tree, and `./norca` and `./client` with the race detector too.
@@ -1271,4 +1320,4 @@ norca 5d62ac752, norca-platform 237faa5. Real VMs; real-operator and workbook-ch
 - The lab: a new case `scheduler` with 9 steps on 6 machines, and the cases `rebalance`, `appscaling` and `gate`.
 - Third round: the lab cases in "Lab, the branches of the third round".
 - The rest of the open list: the tests of all packages of the joined norca (race detector for the servers, clients, scheduler and state) and of norca-platform, and the lab cases in "Lab, the rest of the open list". After the fix of the secret store the whole `./norca` again (2359 tests), with `structs`, `state` and `secretstore`. Seven tests that failed now and then under load are mended; each was a fault of the test, but TestSeal_SecretCoreLeaderChange also showed the fault of the secret store.
-- Not run: the tests on Windows, `norca/e2e` (needs a cluster of its own), a real Consul or Vault, the compliance audit.
+- Not run: the tests on Windows, `norca/e2e` (needs a cluster of its own), a real Consul or Vault. The compliance audit ran on 2026-12-26: no candidate for BUSL code, and nothing new from this round (`clean-room-result`).

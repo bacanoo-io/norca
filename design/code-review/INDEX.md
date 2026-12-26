@@ -23,5 +23,8 @@ The state of each stage of [scheduler-review-plan.md](../scheduler-review-plan.m
 | [SRINT](SRINT.md) the joined branch of the fixes | scheduler review | reviewed | Claude Opus 5.6 | 1 | 0 | 0 | 0 | 3 | 3 | 2026-12-24 |
 | [SRFABLE](SRFABLE.md) node scaling, second opinion | scheduler review | reviewed | Claude Fable 5.2 | 1 | 0 | 3 | 11 | 8 | 22 | 2026-12-24 |
 | SR11 whole simulation, documentation, closing | scheduler review | reviewed | Claude Opus 5.6 | 1 | 0 | 0 | 0 | 0 | 0 | 2026-12-24 |
+| B01 core helpers and libraries | 1 | reviewed, the file follows with the fixes | Claude Opus 5.6, high effort | 1 | | | | | | 2026-12-26 |
+| B03 secret store core | 1 | reviewed, the file follows with the fixes | Claude Opus 5.6, high effort | 1 | | | | | | 2026-12-26 |
+| [B05](B05.md) build tools and generators | 1 | reviewed | Claude Opus 5.6, high effort | 1 | 0 | 0 | 8 | 11 | 19 | 2026-12-26 |
 
 The numbers count the findings in the files; notes are not counted. The fixes of both rounds are merged since 2026-12-24; "Open" is the number when the file of the stage was written. The state of each finding after the fixes, and what is still open of the fixes themselves, is in [FIXES.md](FIXES.md); the files of the stages describe the code before them. SR0-008 and SR5-019 are the same defect and are counted in both.
