@@ -34,6 +34,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/hashicorp/go-msgpack/codec"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1752,7 +1753,7 @@ func TestFS_streamFile_NoFile(t *testing.T) {
 	defer ad.Destroy()
 
 	frames := make(chan *sframer.StreamFrame, 32)
-	framer := sframer.NewStreamFramer(frames, streamHeartbeatRate, streamBatchWindow, streamFrameSize)
+	framer := sframer.NewStreamFramer(context.Background(), frames, streamHeartbeatRate, streamBatchWindow, streamFrameSize)
 	framer.Run()
 	defer framer.Destroy()
 
@@ -1811,7 +1812,7 @@ func TestFS_streamFile_Modify(t *testing.T) {
 		t.Fatalf("write failed: %v", err)
 	}
 
-	framer := sframer.NewStreamFramer(frames, streamHeartbeatRate, streamBatchWindow, streamFrameSize)
+	framer := sframer.NewStreamFramer(context.Background(), frames, streamHeartbeatRate, streamBatchWindow, streamFrameSize)
 	framer.Run()
 	defer framer.Destroy()
 
@@ -1891,7 +1892,7 @@ func TestFS_streamFile_Truncate(t *testing.T) {
 		t.Fatalf("write failed: %v", err)
 	}
 
-	framer := sframer.NewStreamFramer(frames, streamHeartbeatRate, streamBatchWindow, streamFrameSize)
+	framer := sframer.NewStreamFramer(context.Background(), frames, streamHeartbeatRate, streamBatchWindow, streamFrameSize)
 	framer.Run()
 	defer framer.Destroy()
 
@@ -2001,7 +2002,7 @@ func TestFS_streamImpl_Delete(t *testing.T) {
 		t.Fatalf("write failed: %v", err)
 	}
 
-	framer := sframer.NewStreamFramer(frames, streamHeartbeatRate, streamBatchWindow, streamFrameSize)
+	framer := sframer.NewStreamFramer(context.Background(), frames, streamHeartbeatRate, streamBatchWindow, streamFrameSize)
 	framer.Run()
 	defer framer.Destroy()
 
@@ -2199,5 +2200,126 @@ func TestFS_logsImpl_Follow(t *testing.T) {
 	case <-fullResultCh:
 	case <-time.After(10 * time.Duration(testutil.TestMultiplier()) * streamBatchWindow):
 		t.Fatalf("did not receive data: got %q", string(received))
+	}
+}
+
+// streamGoroutines returns the stacks of the goroutines that belong to the
+// streaming handlers of the client.
+func streamGoroutines() []string {
+	buf := make([]byte, 4<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	var out []string
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		if strings.Contains(g, "/streamframer.(*StreamFramer)") ||
+			strings.Contains(g, "/client.(*FileSystem)") ||
+			strings.Contains(g, "/client.(*Agent).monitor") ||
+			strings.Contains(g, "/client.blockUntilNextLog") {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// requireNoStreamGoroutines waits until the streaming handlers have left
+// nothing behind.
+func requireNoStreamGoroutines(t *testing.T) {
+	t.Helper()
+	must.Wait(t, wait.InitialSuccess(
+		wait.ErrorFunc(func() error {
+			if left := streamGoroutines(); len(left) > 0 {
+				return fmt.Errorf("%d goroutines left:\n%s", len(left), strings.Join(left, "\n\n"))
+			}
+			return nil
+		}),
+		wait.Timeout(time.Duration(testutil.TestMultiplier())*5*time.Second),
+		wait.Gap(20*time.Millisecond),
+	))
+}
+
+// TestFS_ReaderLeaves asserts that the handlers of the logs and of a file end
+// when the reader leaves in the middle of more data than the frames buffer.
+//
+// It looks at the goroutines of the whole process, so it is not parallel.
+func TestFS_ReaderLeaves(t *testing.T) {
+	s, cleanupS := norca.TestServer(t, nil)
+	defer cleanupS()
+	testutil.WaitForLeader(t, s.RPC)
+
+	c, cleanupC := TestClient(t, func(c *config.Config) {
+		c.Servers = []string{s.GetConfig().RPCAddr.String()}
+	})
+	defer cleanupC()
+
+	job := mock.BatchJob()
+	job.TaskGroups[0].Count = 1
+	job.TaskGroups[0].Tasks[0].Config = map[string]any{"run_for": "10m"}
+	alloc := testutil.WaitForRunning(t, s.RPC, job)[0]
+
+	fs, err := c.GetAllocFS(alloc.ID)
+	must.NoError(t, err)
+	logs := filepath.Join(fs.(*allocdir.AllocDir).SharedDir, allocdir.LogDirName)
+	must.NoError(t, os.WriteFile(filepath.Join(logs, "web.stdout.1"),
+		make([]byte, 3*streamFramesBuffer*streamFrameSize), 0o644))
+
+	query := structs.QueryOptions{Region: "global"}
+	cases := []struct {
+		name    string
+		handler string
+		req     any
+	}{
+		{"logs", "FileSystem.Logs", &cstructs.FsLogsRequest{
+			AllocID: alloc.ID, Task: "web", LogType: "stdout", QueryOptions: query}},
+		{"logs with follow", "FileSystem.Logs", &cstructs.FsLogsRequest{
+			AllocID: alloc.ID, Task: "web", LogType: "stdout", Follow: true, QueryOptions: query}},
+		{"file", "FileSystem.Stream", &cstructs.FsStreamRequest{
+			AllocID: alloc.ID, Path: "alloc/logs/web.stdout.1", QueryOptions: query}},
+		{"file with follow", "FileSystem.Stream", &cstructs.FsStreamRequest{
+			AllocID: alloc.ID, Path: "alloc/logs/web.stdout.1", Follow: true, QueryOptions: query}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requireNoStreamGoroutines(t)
+			handler, err := c.StreamingRpcHandler(tc.handler)
+			must.NoError(t, err)
+
+			reader, conn := net.Pipe()
+			defer reader.Close()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				handler(conn)
+			}()
+
+			must.NoError(t, codec.NewEncoder(reader, structs.MsgpackHandle).Encode(tc.req))
+			var msg cstructs.StreamErrWrapper
+			must.NoError(t, codec.NewDecoder(reader, structs.MsgpackHandle).Decode(&msg))
+			must.Nil(t, msg.Error)
+
+			// Read no more. The producer fills the buffer and waits in Send.
+			sends := func() bool {
+				for _, g := range streamGoroutines() {
+					if strings.Contains(g, "/streamframer.(*StreamFramer).Send") {
+						return true
+					}
+				}
+				return false
+			}
+			must.Wait(t, wait.ContinualSuccess(
+				wait.BoolFunc(func() bool {
+					time.Sleep(20 * time.Millisecond)
+					return sends()
+				}),
+				wait.Attempts(5),
+				wait.Gap(20*time.Millisecond),
+			))
+			must.NoError(t, reader.Close())
+
+			select {
+			case <-done:
+			case <-time.After(time.Duration(testutil.TestMultiplier()) * 3 * time.Second):
+				t.Errorf("the handler did not end")
+			}
+			requireNoStreamGoroutines(t)
+		})
 	}
 }

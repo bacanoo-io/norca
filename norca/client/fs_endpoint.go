@@ -254,16 +254,19 @@ func (f *FileSystem) stream(conn io.ReadWriteCloser) {
 	var buf bytes.Buffer
 	frameCodec := codec.NewEncoder(&buf, structs.JsonHandle)
 
+	ctx, cancel := context.WithCancel(context.Background())
+
 	// Create the framer
-	framer := sframer.NewStreamFramer(frames, streamHeartbeatRate, streamBatchWindow, streamFrameSize)
+	framer := sframer.NewStreamFramer(ctx, frames, streamHeartbeatRate, streamBatchWindow, streamFrameSize)
 	framer.Run()
 	defer framer.Destroy()
 
+	// Runs before Destroy and tells the framer that this handler no longer
+	// reads the frames (Norca)
+	defer cancel()
+
 	// If we aren't following end as soon as we hit EOF
 	cancelAfterFirstEof := !req.Follow
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	// Start streaming
 	go func() {
@@ -550,7 +553,7 @@ func (f *FileSystem) logsImpl(ctx context.Context, follow, plain bool, offset in
 	fs allocdir.AllocDirFS, frames chan<- *sframer.StreamFrame) error {
 
 	// Create the framer
-	framer := sframer.NewStreamFramer(frames, streamHeartbeatRate, streamBatchWindow, streamFrameSize)
+	framer := sframer.NewStreamFramer(ctx, frames, streamHeartbeatRate, streamBatchWindow, streamFrameSize)
 	framer.Run()
 	defer framer.Destroy()
 

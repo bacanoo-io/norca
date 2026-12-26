@@ -1,11 +1,13 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package framer
 
 import (
 	"bytes"
-	"fmt"
+	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -14,6 +16,11 @@ var (
 	// HeartbeatStreamFrame is the StreamFrame to send as a heartbeat, avoiding
 	// creating many instances of the empty StreamFrame
 	HeartbeatStreamFrame = &StreamFrame{}
+
+	// ErrReaderGone is returned by Send when nobody reads the frames any more
+	ErrReaderGone = errors.New("the reader of the stream has left")
+
+	errNotRunning = errors.New("StreamFramer not running")
 )
 
 // StreamFrame is used to frame data of a file when streaming
@@ -72,6 +79,11 @@ type StreamFramer struct {
 	// be sent.
 	out chan<- *StreamFrame
 
+	// readerGone is closed when nobody reads out any more. Every wait on out
+	// ends then: the lock is held during such a wait, and Destroy needs it
+	// (Norca)
+	readerGone <-chan struct{}
+
 	frameSize int
 
 	heartbeat *time.Ticker
@@ -101,7 +113,13 @@ type StreamFramer struct {
 
 // NewStreamFramer creates a new stream framer that will output StreamFrames to
 // the passed output channel.
-func NewStreamFramer(out chan<- *StreamFrame,
+//
+// The context stands for the reader of the output channel. As long as it is not
+// done, the framer waits for the reader, and the reader must read until the
+// channel is closed; it then gets every frame. Whoever stops reading before that
+// must cancel the context first, also before a call of Destroy. The framer then
+// stops, and the frames that are left are dropped (Norca).
+func NewStreamFramer(ctx context.Context, out chan<- *StreamFrame,
 	heartbeatRate, batchWindow time.Duration, frameSize int) *StreamFramer {
 
 	// Create the heartbeat and flush ticker
@@ -110,6 +128,7 @@ func NewStreamFramer(out chan<- *StreamFrame,
 
 	return &StreamFramer{
 		out:        out,
+		readerGone: ctx.Done(),
 		frameSize:  frameSize,
 		heartbeat:  heartbeat,
 		flusher:    flusher,
@@ -120,7 +139,8 @@ func NewStreamFramer(out chan<- *StreamFrame,
 	}
 }
 
-// Destroy is used to cleanup the StreamFramer and flush any pending frames
+// Destroy is used to cleanup the StreamFramer and flush any pending frames. It
+// waits until the reader has taken them or has left.
 func (s *StreamFramer) Destroy() {
 	s.l.Lock()
 
@@ -165,8 +185,8 @@ func (s *StreamFramer) ExitCh() <-chan struct{} {
 	return s.exitCh
 }
 
-// run is the internal run method. It exits if Destroy is called or an error
-// occurs, in which case the exit channel is closed.
+// run is the internal run method. It exits if Destroy is called or the reader
+// has left, in which case the exit channel is closed.
 func (s *StreamFramer) run() {
 	defer func() {
 		s.l.Lock()
@@ -180,6 +200,8 @@ OUTER:
 		select {
 		case <-s.shutdownCh:
 			break OUTER
+		case <-s.readerGone:
+			return
 		case <-s.flusher.C:
 			// Skip if there is nothing to flush
 			s.l.Lock()
@@ -188,14 +210,16 @@ OUTER:
 				continue
 			}
 
-			// Read the data for the frame, and send it
-			s.send()
+			// Read the data for the frame, and send it. An error says that
+			// the reader has left, which ends the loop.
+			_ = s.send()
 			s.l.Unlock()
 		case <-s.heartbeat.C:
 			// Send a heartbeat frame
 			select {
 			case s.out <- HeartbeatStreamFrame:
 			case <-s.shutdownCh:
+			case <-s.readerGone:
 			}
 		}
 	}
@@ -209,26 +233,32 @@ OUTER:
 		if len(s.f.Data) > 0 {
 			// Cannot select on shutdownCh as it's already closed
 			// Cannot select on exitCh as it's only closed after this exits
-			s.out <- s.f.Copy()
+			_ = s.write()
 		}
 	}
 	s.l.Unlock()
 }
 
-// send takes a StreamFrame, encodes and sends it
-func (s *StreamFramer) send() {
-	// Ensure s.out has not already been closd by Destroy
-	select {
-	case <-s.exitCh:
-		return
-	default:
-	}
-
+// send fills the current frame from the buffer, sends it and clears it. Must be
+// called with the lock held while the framer is running.
+func (s *StreamFramer) send() error {
 	s.f.Data = s.readData()
+	if err := s.write(); err != nil {
+		return err
+	}
+	s.f.Clear()
+	return nil
+}
+
+// write passes the current frame to the reader and waits until it is taken or
+// the reader has left. The lock is held and the framer runs, so Destroy has not
+// closed s.out yet: it does that after run has exited (Norca).
+func (s *StreamFramer) write() error {
 	select {
 	case s.out <- s.f.Copy():
-		s.f.Clear()
-	case <-s.exitCh:
+		return nil
+	case <-s.readerGone:
+		return ErrReaderGone
 	}
 }
 
@@ -249,21 +279,24 @@ func (s *StreamFramer) readData() []byte {
 }
 
 // Send creates and sends a StreamFrame based on the passed parameters. An error
-// is returned if the run routine hasn't run or encountered an error. Send is
-// asynchronous and does not block for the data to be transferred.
+// is returned if the run routine isn't running or the reader has left. Send does
+// not wait for the transfer of the data, but it waits while the output channel is
+// full.
 func (s *StreamFramer) Send(file, fileEvent string, data []byte, offset int64) error {
 	s.l.Lock()
 	defer s.l.Unlock()
 	// If we are not running, return the error that caused us to not run or
 	// indicated that it was never started.
 	if !s.running {
-		return fmt.Errorf("StreamFramer not running")
+		return errNotRunning
 	}
 
 	// Check if not mergeable
 	if !s.f.IsCleared() && (s.f.File != file || s.f.FileEvent != fileEvent) {
 		// Flush the old frame
-		s.send()
+		if err := s.send(); err != nil {
+			return err
+		}
 	}
 
 	// Store the new data as the current frame.
@@ -288,19 +321,10 @@ func (s *StreamFramer) Send(file, fileEvent string, data []byte, offset int64) e
 			force = false
 		}
 
-		// Ensure s.out has not already been closed by Destroy
-		select {
-		case <-s.exitCh:
-			return nil
-		default:
-		}
-
 		// Create a new frame to send it
 		s.f.Data = s.readData()
-		select {
-		case s.out <- s.f.Copy():
-		case <-s.exitCh:
-			return nil
+		if err := s.write(); err != nil {
+			return err
 		}
 
 		// Update the offset

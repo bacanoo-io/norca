@@ -5,11 +5,14 @@
 package norca
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -969,4 +972,96 @@ func TestAgentHost_ACLDebugRequired(t *testing.T) {
 
 	err := s.RPC("Agent.Host", &req, &resp)
 	require.Equal(t, "Permission denied", err.Error())
+}
+
+// brokenWriteConn is a connection that delivers one request. Its first write
+// waits until fail is closed; that write and all later ones then fail.
+type brokenWriteConn struct {
+	io.Reader
+	writing chan struct{} // closed when the first write waits
+	fail    chan struct{}
+	closed  chan struct{}
+
+	writeOnce, closeOnce sync.Once
+}
+
+func newBrokenWriteConn(t *testing.T, req any) *brokenWriteConn {
+	var buf bytes.Buffer
+	require.NoError(t, codec.NewEncoder(&buf, structs.MsgpackHandle).Encode(req))
+	return &brokenWriteConn{
+		Reader:  &buf,
+		writing: make(chan struct{}),
+		fail:    make(chan struct{}),
+		closed:  make(chan struct{}),
+	}
+}
+
+func (c *brokenWriteConn) Read(p []byte) (int, error) {
+	if len(p) > 0 {
+		if n, err := c.Reader.Read(p); err == nil {
+			return n, nil
+		}
+	}
+	<-c.closed
+	return 0, io.EOF
+}
+
+func (c *brokenWriteConn) Write([]byte) (int, error) {
+	c.writeOnce.Do(func() { close(c.writing) })
+	<-c.fail
+	return 0, errors.New("write failed")
+}
+
+func (c *brokenWriteConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return nil
+}
+
+// TestMonitor_WriteFails asserts that the monitor ends and leaves nothing
+// behind when the log can no longer be written to the connection.
+//
+// It looks at the goroutines of the whole process, so it is not parallel.
+func TestMonitor_WriteFails(t *testing.T) {
+	s, cleanupS := TestServer(t, nil)
+	defer cleanupS()
+	testutil.WaitForLeader(t, s.RPC)
+
+	handler, err := s.StreamingRpcHandler("Agent.Monitor")
+	require.NoError(t, err)
+
+	conn := newBrokenWriteConn(t, &cstructs.MonitorRequest{
+		LogLevel:     "debug",
+		QueryOptions: structs.QueryOptions{Region: "global"},
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler(conn)
+	}()
+
+	// While the first write waits, log more than the frames buffer
+	wait := time.Duration(testutil.TestMultiplier()) * 5 * time.Second
+	select {
+	case <-conn.writing:
+	case <-time.After(wait):
+		t.Fatal("the monitor wrote nothing")
+	}
+	line := strings.Repeat("x", 512)
+	for range 400 {
+		s.logger.Debug("more than the frames hold", "data", line)
+	}
+	time.Sleep(300 * time.Millisecond)
+	close(conn.fail)
+
+	select {
+	case <-done:
+	case <-time.After(wait):
+		t.Fatal("the monitor did not end")
+	}
+	require.Eventually(t, func() bool {
+		buf := make([]byte, 4<<20)
+		stacks := string(buf[:runtime.Stack(buf, true)])
+		return !strings.Contains(stacks, "/streamframer.(*StreamFramer)") &&
+			!strings.Contains(stacks, "/norca.(*Agent).monitor")
+	}, time.Duration(testutil.TestMultiplier())*5*time.Second, 20*time.Millisecond, "goroutines of the monitor are left")
 }

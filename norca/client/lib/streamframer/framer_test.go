@@ -6,7 +6,9 @@ package framer
 
 import (
 	"bytes"
+	"context"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -21,7 +23,7 @@ func TestStreamFramer_Flush(t *testing.T) {
 	// Create the stream framer
 	frames := make(chan *StreamFrame, 10)
 	hRate, bWindow := 100*time.Millisecond, 100*time.Millisecond
-	sf := NewStreamFramer(frames, hRate, bWindow, 100)
+	sf := NewStreamFramer(t.Context(), frames, hRate, bWindow, 100)
 	sf.Run()
 
 	f := "foo"
@@ -80,7 +82,7 @@ func TestStreamFramer_Batch(t *testing.T) {
 
 	// Create the stream framer
 	frames := make(chan *StreamFrame, 10)
-	sf := NewStreamFramer(frames, hRate, bWindow, 3)
+	sf := NewStreamFramer(t.Context(), frames, hRate, bWindow, 3)
 	sf.Run()
 
 	f := "foo"
@@ -146,7 +148,7 @@ func TestStreamFramer_Heartbeat(t *testing.T) {
 	// Create the stream framer
 	frames := make(chan *StreamFrame, 10)
 	hRate, bWindow := 100*time.Millisecond, 100*time.Millisecond
-	sf := NewStreamFramer(frames, hRate, bWindow, 100)
+	sf := NewStreamFramer(t.Context(), frames, hRate, bWindow, 100)
 	sf.Run()
 
 	// Start the reader
@@ -187,7 +189,7 @@ func TestStreamFramer_Order(t *testing.T) {
 	hRate, bWindow := 100*time.Millisecond, 10*time.Millisecond
 	// Create the stream framer
 	frames := make(chan *StreamFrame, 10)
-	sf := NewStreamFramer(frames, hRate, bWindow, 10)
+	sf := NewStreamFramer(t.Context(), frames, hRate, bWindow, 10)
 	sf.Run()
 
 	files := []string{"1", "2", "3", "4", "5"}
@@ -260,5 +262,134 @@ func TestStreamFramer_Order(t *testing.T) {
 
 	if _, ok := <-frames; ok {
 		t.Fatal("out channel should be closed")
+	}
+}
+
+// requireReturns fails the test if f does not come back.
+func requireReturns(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Duration(testutil.TestMultiplier()) * 3 * time.Second):
+		t.Fatalf("%s still blocks", what)
+	}
+}
+
+// A reader that leaves while the framer waits for room must block neither the
+// producer in Send nor Destroy.
+func TestStreamFramer_ReaderGone_BlockedSend(t *testing.T) {
+	ctx, readerLeaves := context.WithCancel(t.Context())
+	defer readerLeaves()
+
+	frames := make(chan *StreamFrame, 4)
+	sf := NewStreamFramer(ctx, frames, time.Hour, time.Hour, 1024)
+	sf.Run()
+
+	sendErr := make(chan error, 1)
+	go func() {
+		for {
+			if err := sf.Send("foo", "", make([]byte, 1024), 0); err != nil {
+				sendErr <- err
+				return
+			}
+		}
+	}()
+
+	// The buffer is full, so the producer waits in Send or is about to
+	for len(frames) < cap(frames) {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	readerLeaves()
+
+	requireReturns(t, "Destroy", sf.Destroy)
+	requireReturns(t, "Send", func() {
+		if err := <-sendErr; err == nil {
+			t.Error("Send should say that nobody reads")
+		}
+	})
+}
+
+// The producer learns that the reader has left without anybody calling
+// Destroy, since the producer is often the one that calls it.
+func TestStreamFramer_ReaderGone_SendFails(t *testing.T) {
+	ctx, readerLeaves := context.WithCancel(t.Context())
+	sf := NewStreamFramer(ctx, make(chan *StreamFrame), time.Hour, time.Hour, 4)
+	sf.Run()
+	defer sf.Destroy()
+	readerLeaves()
+
+	requireReturns(t, "Send", func() {
+		if err := sf.Send("foo", "", []byte("12345678"), 0); err == nil {
+			t.Error("Send should say that nobody reads")
+		}
+	})
+	requireReturns(t, "the run routine", func() { <-sf.ExitCh() })
+}
+
+// Destroy flushes the last frame, but not to a reader that has left.
+func TestStreamFramer_ReaderGone_PendingFrame(t *testing.T) {
+	ctx, readerLeaves := context.WithCancel(t.Context())
+	sf := NewStreamFramer(ctx, make(chan *StreamFrame), time.Hour, time.Hour, 1024)
+	sf.Run()
+	if err := sf.Send("foo", "", []byte("x"), 0); err != nil {
+		t.Fatalf("Send() failed %v", err)
+	}
+	readerLeaves()
+	requireReturns(t, "Destroy", sf.Destroy)
+}
+
+// A heartbeat or a flush that waits for a reader ends when the reader leaves.
+func TestStreamFramer_ReaderGone_BlockedTickers(t *testing.T) {
+	ctx, readerLeaves := context.WithCancel(t.Context())
+	sf := NewStreamFramer(ctx, make(chan *StreamFrame), 5*time.Millisecond, 5*time.Millisecond, 1024)
+	sf.Run()
+	if err := sf.Send("foo", "", []byte("x"), 0); err != nil {
+		t.Fatalf("Send() failed %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	readerLeaves()
+	requireReturns(t, "Destroy", sf.Destroy)
+}
+
+// A slow reader that stays gets every byte, the last short frame included,
+// and then the end of the channel.
+func TestStreamFramer_ReaderStays_GetsEverything(t *testing.T) {
+	want := bytes.Repeat([]byte("0123456789"), 1000)
+	frames := make(chan *StreamFrame)
+	sf := NewStreamFramer(t.Context(), frames, time.Hour, time.Hour, 64)
+	sf.Run()
+
+	sendErr := make(chan error, 1)
+	go func() {
+		defer sf.Destroy()
+		for chunk := range slices.Chunk(want, 77) {
+			if err := sf.Send("foo", "", chunk, 0); err != nil {
+				sendErr <- err
+				return
+			}
+		}
+		sendErr <- nil
+	}()
+
+	var got []byte
+	requireReturns(t, "the reader", func() {
+		for frame := range frames {
+			got = append(got, frame.Data...)
+			if len(got)%1024 < 64 {
+				time.Sleep(time.Millisecond)
+			}
+		}
+	})
+	if err := <-sendErr; err != nil {
+		t.Fatalf("Send() failed %v", err)
+	}
+	if !bytes.Equal(want, got) {
+		t.Fatalf("received %d bytes, want %d", len(got), len(want))
 	}
 }

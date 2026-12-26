@@ -117,7 +117,6 @@ func (a *Agent) monitor(conn io.ReadWriteCloser) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	monitor := monitor.New(512, a.c.logger, &log.LoggerOptions{
 		JSONFormat:      args.LogJSON,
@@ -130,10 +129,14 @@ func (a *Agent) monitor(conn io.ReadWriteCloser) {
 	var buf bytes.Buffer
 	frameCodec := codec.NewEncoder(&buf, structs.JsonHandle)
 
-	framer := sframer.NewStreamFramer(frames, 1*time.Second, 200*time.Millisecond, 1024)
+	framer := sframer.NewStreamFramer(ctx, frames, 1*time.Second, 200*time.Millisecond, 1024)
 	framer.Run()
 
 	defer framer.Destroy()
+
+	// Runs before Destroy and tells the framer that this handler no longer
+	// reads the frames (Norca)
+	defer cancel()
 
 	// goroutine to detect remote side closing
 	go func() {
@@ -155,7 +158,11 @@ func (a *Agent) monitor(conn io.ReadWriteCloser) {
 	LOOP:
 		for {
 			select {
-			case log := <-logCh:
+			case log, ok := <-logCh:
+				if !ok {
+					// The monitor was stopped
+					break LOOP
+				}
 				if err := framer.Send("", "log", log, initialOffset); err != nil {
 					select {
 					case errCh <- err:
