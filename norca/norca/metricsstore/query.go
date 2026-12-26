@@ -83,7 +83,7 @@ func (s *Store) query(metric string, labels []tstorage.Label, counter, single bo
 	if start == end {
 		end++
 	}
-	var avg, mx []*tstorage.DataPoint
+	var avg, mx []tstorage.DataPoint
 	var err error
 	if single {
 		avg, err = s.selectPoints(metric, labels, start, end)
@@ -218,7 +218,7 @@ func (s *Store) SummarizeByAllocs(key GroupKey, metric string, from, to time.Tim
 
 // summaryPoints returns the averages and the maxima of the intervals of a metric
 // that start in [from, to), stored or not written yet.
-func (s *Store) summaryPoints(key GroupKey, metric string, from, to time.Time) (avg, mx []*tstorage.DataPoint, err error) {
+func (s *Store) summaryPoints(key GroupKey, metric string, from, to time.Time) (avg, mx []tstorage.DataPoint, err error) {
 	if !isValueMetric(metric) {
 		if metricIndex(metric) < 0 {
 			return nil, nil, errUnknownMetric(metric)
@@ -239,7 +239,7 @@ func (s *Store) summaryPoints(key GroupKey, metric string, from, to time.Time) (
 
 // summaryOf returns the summary of the averages and the maxima of the intervals
 // of a series.
-func summaryOf(avg, mx []*tstorage.DataPoint) *Summary {
+func summaryOf(avg, mx []tstorage.DataPoint) *Summary {
 	out := &Summary{Samples: len(avg)}
 	if len(avg) > 0 {
 		var sum float64
@@ -264,7 +264,7 @@ func summaryOf(avg, mx []*tstorage.DataPoint) *Summary {
 
 // pendingPoints returns the average and the maximum of a metric of a task group
 // in the intervals not written yet that start in [start, end) (Unix seconds).
-func (s *Store) pendingPoints(key GroupKey, metric string, start, end int64) (avg, mx []*tstorage.DataPoint) {
+func (s *Store) pendingPoints(key GroupKey, metric string, start, end int64) (avg, mx []tstorage.DataPoint) {
 	value := func(w *window) (float64, float64, bool) { return w.value(metricIndex(metric)) }
 	if name, ok := appName(metric); ok {
 		value = func(w *window) (float64, float64, bool) { return w.appValue(name) }
@@ -279,8 +279,8 @@ func (s *Store) pendingPoints(key GroupKey, metric string, start, end int64) (av
 			continue
 		}
 		if a, m, ok := value(w); ok {
-			avg = append(avg, &tstorage.DataPoint{Timestamp: at, Value: a})
-			mx = append(mx, &tstorage.DataPoint{Timestamp: at, Value: m})
+			avg = append(avg, tstorage.DataPoint{Timestamp: at, Value: a})
+			mx = append(mx, tstorage.DataPoint{Timestamp: at, Value: m})
 		}
 	}
 	return avg, mx
@@ -288,10 +288,10 @@ func (s *Store) pendingPoints(key GroupKey, metric string, start, end int64) (av
 
 // addPoints returns the stored points of a series with those of pending whose
 // time has no stored point.
-func addPoints(stored, pending []*tstorage.DataPoint) []*tstorage.DataPoint {
+func addPoints(stored, pending []tstorage.DataPoint) []tstorage.DataPoint {
 	out := stored[:len(stored):len(stored)]
 	for _, p := range pending {
-		if !slices.ContainsFunc(stored, func(q *tstorage.DataPoint) bool { return q.Timestamp == p.Timestamp }) {
+		if !slices.ContainsFunc(stored, func(q tstorage.DataPoint) bool { return q.Timestamp == p.Timestamp }) {
 			out = append(out, p)
 		}
 	}
@@ -300,7 +300,7 @@ func addPoints(stored, pending []*tstorage.DataPoint) []*tstorage.DataPoint {
 
 // selectPoints reads a series from the database that keeps it; none is no
 // error.
-func (s *Store) selectPoints(metric string, labels []tstorage.Label, start, end int64) ([]*tstorage.DataPoint, error) {
+func (s *Store) selectPoints(metric string, labels []tstorage.Label, start, end int64) ([]tstorage.DataPoint, error) {
 	points, err := s.db(metric).db.Select(metric, labels, start, end)
 	if errors.Is(err, tstorage.ErrNoDataPoints) {
 		return nil, nil

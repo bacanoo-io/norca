@@ -128,6 +128,10 @@ FEATURES:
 
 IMPROVEMENTS:
 
+* metrics: The metrics store has a new storage layer. A point in memory takes about 18 bytes instead of 100, an interval of 50,000 series is written in 8 ms instead of 42 ms, and a query of one series over 14 days reads only this series from disk, in 1.5 ms instead of 176 ms. Metrics that were stored in the old format (the directories `p-*` and `wal` of `tsdb` and `tsdb-hosts`) are not read: they stay where they are, with a warning in the log, until you remove them.
+
+* metrics: `norca.server.metrics_store.wal_errors`, `flush_errors`, `damaged_files` and `remove_errors` count the errors of the metrics store that it goes on after, with the label `database` (`main` or `hosts`).
+
 * jobs: A `system` or `sysbatch` job gets a warning for what it accepts without effect: a `distinct_hosts` constraint, the fields of `update` that need a deployment (`canary`, `auto_promote`, `auto_revert`, the health fields) in a `system` job, and `reschedule` in a `sysbatch` job. A field with its default value gives none.
 
 * api: `GET /v1/node/:node_id/drain/plan` (`api.Nodes().DrainPlan`) answers which allocations of a node would have no other place if the node were drained, with the checks of the scheduler: `Unplaced` with the allocation, its job, the `Kind` (`no_place`, or `version_held` for a job that waits for a promotion or an approval) and the reason. A drain stops such allocations at its deadline all the same. The request changes nothing and reserves nothing. It needs `node:read`; an allocation is named only to a token with `read-job` in its namespace, the others are counted in `Hidden`. The work that is still on nodes that drain already, or that leave the load balancers for it, gets its places first, so nodes that go together are not promised the same ones. A server makes two of these answers at a time; a few more requests wait up to 5 seconds for their turn, and the others are refused with 429. One takes at most about 10 seconds, and `Unchecked` counts the allocations it did not get to.
@@ -163,6 +167,14 @@ IMPROVEMENTS:
 * audit: The record of a refused `norca alloc move` or `norca operator rebalancer move` has the kind of the refusal as `refused`, such as `refused=not_opted_in`. Its `result` stays `success`: the request was answered.
 
 BUG FIXES:
+
+* metrics: The metrics store loses no points when a server is killed or stopped, whatever it was writing. Before, points were lost after two crashes in a row and when a recovered partition was written to disk, and a crash between two steps of a write stored them twice. A power loss costs at most the points since the last stop that were not in a file of a partition yet.
+
+* metrics: The metrics store goes on when its disk is full or cannot be written: the points stay in memory and are written once there is room again. Before, it wrote nothing until the server was started again. At most two partitions wait in memory beside the two that take points.
+
+* metrics: A damaged or cut file of the metrics store no longer stops the server from starting. The file is renamed to `*.damaged`, with a warning, and the points in the other files are there.
+
+* metrics: A query of the metrics store while points were written could miss points or change stored ones, and each query of a series that does not exist took memory for good. A label of 128 bytes or more was not found any more once it was on disk.
 
 * servers: A heartbeat that reaches the leader in the moment in which it gives the node up gets an error, and the client sends another one after a second or two. Before, it could be answered with a new time while the node was marked `down`, so the node went on with its allocations for that time while they were replaced.
 

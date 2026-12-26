@@ -11,8 +11,6 @@ I little poked around a fast TSDB library that offers simple APIs but eventually
 To see how much `tstorage` has helped improve Ali's performance, see the release notes [here](https://github.com/nakabonne/ali/releases/tag/v0.7.0).
 
 ## Usage
-Currently, `tstorage` requires Go version 1.16 or greater
-
 By default, `tstorage.Storage` works as an in-memory database.
 The below example illustrates how to insert a row into the memory and immediately select it.
 
@@ -77,25 +75,6 @@ points, _ := storage.Select(metric, labels, 1600000000, 1600000001)
 
 For more examples see [the documentation](https://pkg.go.dev/github.com/nakabonne/tstorage#pkg-examples).
 
-## Benchmarks
-Benchmark tests were made using Intel(R) Core(TM) i7-8559U CPU @ 2.70GHz with 16GB of RAM on macOS 10.15.7
-
-```
-$ go version
-go version go1.16.2 darwin/amd64
-
-$ go test -benchtime=4s -benchmem -bench=. .
-goos: darwin
-goarch: amd64
-pkg: github.com/nakabonne/tstorage
-cpu: Intel(R) Core(TM) i7-8559U CPU @ 2.70GHz
-BenchmarkStorage_InsertRows-8                  	14135685	       305.9 ns/op	     174 B/op	       2 allocs/op
-BenchmarkStorage_SelectAmongThousandPoints-8   	20548806	       222.4 ns/op	      56 B/op	       2 allocs/op
-BenchmarkStorage_SelectAmongMillionPoints-8    	16185709	       292.2 ns/op	      56 B/op	       1 allocs/op
-PASS
-ok  	github.com/nakabonne/tstorage	16.501s
-```
-
 ## Internal
 Time-series database has specific characteristics in its workload.
 In terms of write operations, a time-series database has to ingest a tremendous amount of data points ordered by time.
@@ -112,84 +91,52 @@ Each partition acts as a fully independent database containing all data points f
 Read              Write
   │                 │
   │                 V
-  │      ┌───────────────────┐ max: 1600010800
-  ├─────>   Memory Partition
-  │      └───────────────────┘ min: 1600007201
+  │      ┌───────────────────┐
+  ├─────>   Memory Partition   [1600009200, 1600012800)
+  │      └───────────────────┘
+  │                 │
+  │                 V
+  │      ┌───────────────────┐
+  ├─────>   Memory Partition   [1600005600, 1600009200)
+  │      └───────────────────┘
   │
-  │      ┌───────────────────┐ max: 1600007200
-  ├─────>   Memory Partition
-  │      └───────────────────┘ min: 1600003601
-  │
-  │      ┌───────────────────┐ max: 1600003600
-  └─────>   Disk Partition
-         └───────────────────┘ min: 1600000000
+  │      ┌───────────────────┐
+  └─────>   Disk Partition     [1600002000, 1600005600)
+         └───────────────────┘
 ```
 
-Key benefits:
-- We can easily ignore all data outside of the partition time range when querying data points.
-- Most read operations work fast because recent data get cached in heap.
-- When a partition gets full, we can persist the data from our in-memory database by sequentially writing just a handful of larger files. We avoid any write-amplification and serve SSDs and HDDs equally well.
+A partition is a fixed window of the time: it starts at a multiple of the partition duration, so a point belongs to one partition whatever else is stored.
 
-### Memory partition
-The memory partition is writable and stores data points in heap. The head partition is always memory partition. Its next one is also memory partition to accept out-of-order data points.
-It stores data points in an ordered Slice, which offers excellent cache hit ratio compared to linked lists unless it gets updated way too often (like delete, add elements at random locations).
+This part of the package was written anew by the Norca contributors; the encoding of the points, the labels and the options are those of tstorage.
 
-All incoming data is written to a write-ahead log (WAL) right before inserting into a memory partition to prevent data loss.
+### Memory partitions
+The two newest partitions take rows and are in memory. An older row is dropped. The points are values in chunks, 16 bytes each. A point that comes out of order is sorted in when the series is read.
 
-### Disk partition
-The old memory partitions get compacted and persisted to the directory prefixed with `p-`, under the directory specified with the [WithDataPath](https://pkg.go.dev/github.com/nakabonne/tstorage#WithDataPath) option.
-Here is the macro layout of disk partitions:
+### Write-ahead log
+Each partition in memory has one segment of the write-ahead log, a file named after the partition. It holds records with a length and a CRC32C. A record is a batch of rows of one time; the name of a series is written once in a segment and gets a number.
+
+A record that is cut or damaged ends the reading of that segment, with a warning in the log. A write that fails does not stop the storage: the rows are in memory, and the next batch cuts the file to its last whole record and writes what is missing.
+
+The log is synced to the disk by `Close` only: a process that is killed loses at most what is in the buffer (`WithWALBufferedSize`), a power loss may lose more.
+
+### Disk partitions
+A partition that takes no rows any more is written to a file, and then its segment is removed:
 
 ```
-$ tree ./data
-./data
-├── p-1600000001-1600003600
-│   ├── data
-│   └── meta.json
-├── p-1600003601-1600007200
-│   ├── data
-│   └── meta.json
-└── p-1600007201-1600010800
-    ├── data
-    └── meta.json
+$ ls ./data
+1599998400_1600002000.window
+1600002000_1600005600.window
+1600005600_1600009200.wal
+1600009200_1600012800.wal
 ```
 
-As you can see each partition holds two files: `meta.json` and `data`.
-The `data` is compressed, read-only and is memory-mapped with [mmap(2)](https://en.wikipedia.org/wiki/Mmap) that maps a kernel address space to a user address space.
-Therefore, what it has to store in heap is only partition's metadata. Just looking at `meta.json` gives us a good picture of what it stores:
+The file is written under another name (`.tmp`), synced and renamed, so there is a whole file or none. When that fails, the partition stays in memory and in the log, and the storage tries again every minute.
 
-```json
-$ cat ./data/p-1600000001-1600003600/meta.json
-{
-  "minTimestamp": 1600000001,
-  "maxTimestamp": 1600003600,
-  "numDataPoints": 7200,
-  "metrics": {
-    "metric-1": {
-      "name": "metric-1",
-      "offset": 0,
-      "minTimestamp": 1600000001,
-      "maxTimestamp": 1600003600,
-      "numDataPoints": 3600
-    },
-    "metric-2": {
-      "name": "metric-2",
-      "offset": 36014,
-      "minTimestamp": 1600000001,
-      "maxTimestamp": 1600003600,
-      "numDataPoints": 3600
-    }
-  }
-}
-```
+A file has a block of compressed points for each series, an index sorted by the names, and a footer; each part has a CRC32C. Only the first name of every 64 series stays in memory. A read reads the page of the index and the block of its series.
 
-Each metric has its own file offset of the beginning.
-Data point slice for each metric is compressed separately, so all we have to do when reading is to seek, and read the points off.
+A file whose footer or index is damaged is renamed to `*.damaged`, with a warning; the storage opens without it. It is removed after the retention, or earlier for the disk cap.
 
-### Out-of-order data points
-What data points get out-of-order in real-world applications is not uncommon because of network latency or clock synchronization issues; `tstorage` basically doesn't discard them.
-If out-of-order data points are within the range of the head memory partition, they get temporarily buffered and merged at flush time.
-Sometimes we should handle data points that cross a partition boundary. That is the reason why `tstorage` keeps more than one partition writable.
+`Close` leaves the points of the memory partitions in the log. Without a log, or when it cannot be written, it writes them to files, and the next start reads the newest two back into memory. A file and a segment of one partition carry a generation, which tells whether the points of the segment are in the file already.
 
 ## More
 Want to know more details on tstorage internal? If so see the blog post: [Write a time-series database engine from scratch](https://nakabonne.dev/posts/write-tsdb-from-scratch).

@@ -25,6 +25,8 @@
 // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Modified by Norca contributors: the decoder reads the data in place.
 
 package tstorage
 
@@ -195,16 +197,12 @@ type seriesDecoder interface {
 	decodePoint(dst *DataPoint) error
 }
 
-// newSeriesDecoder decompress data from the given Reader, then holds the decompressed data
-func newSeriesDecoder(r io.Reader) (seriesDecoder, error) {
-	// TODO: Stop copying entire bytes, then make it possible to to make bstreamReader from io.Reader
-	b, err := io.ReadAll(r)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read all bytes: %w", err)
-	}
+// newSeriesDecoder decompresses the data that a seriesEncoder wrote for one
+// series. It reads b in place.
+func newSeriesDecoder(b []byte) seriesDecoder {
 	return &gorillaDecoder{
 		br: newBReader(b),
-	}, nil
+	}
 }
 
 type gorillaDecoder struct {

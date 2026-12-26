@@ -4,13 +4,16 @@
 package metricsstore
 
 import (
+	"bytes"
 	"math"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-hclog"
+	metrics "github.com/hashicorp/go-metrics"
 	"github.com/shoenig/test/must"
 )
 
@@ -444,6 +447,44 @@ func TestStore_Reopen(t *testing.T) {
 	must.NoError(t, err)
 	must.Less(t, 120, len(points))
 	must.Positive(t, len(points))
+}
+
+// TestStore_DamagedFile checks that a damaged file of a partition does not stop
+// the store: its points are missing, the others are there, and a counter and a
+// warning tell it.
+func TestStore_DamagedFile(t *testing.T) { // not parallel: it sets the global metrics
+	sink := metrics.NewInmemSink(time.Hour, time.Hour)
+	mcfg := metrics.DefaultConfig("norca")
+	mcfg.EnableHostname, mcfg.EnableRuntimeMetrics = false, false
+	_, err := metrics.NewGlobal(mcfg, sink)
+	must.NoError(t, err)
+	t.Cleanup(func() { _, _ = metrics.NewGlobal(mcfg, &metrics.BlackholeSink{}) })
+
+	cfg := testConfig(t.TempDir())
+	cfg.PartitionDuration = 5 * time.Minute
+	s := openTest(t, cfg)
+	base := time.Now().Add(-30 * time.Minute).Truncate(5 * time.Minute)
+	for i := range 40 {
+		at := base.Add(time.Duration(i) * 30 * time.Second)
+		s.Ingest(usage("api", 1, 5, 5), at)
+		must.NoError(t, s.flush(at.Add(30*time.Second)))
+	}
+	must.NoError(t, s.Close())
+	files := partitionFiles(t, cfg.Dir)
+	must.SliceNotEmpty(t, files)
+	must.NoError(t, os.Truncate(files[0], 40))
+
+	var log bytes.Buffer
+	s, err = Open(cfg, hclog.New(&hclog.LoggerOptions{Output: &log}))
+	must.NoError(t, err)
+	defer func() { must.NoError(t, s.Close()) }()
+	points, _, err := s.Query(web, MetricCPU, base, base.Add(20*time.Minute), 40)
+	must.NoError(t, err)
+	must.Len(t, 30, points)
+	must.StrContains(t, log.String(), "[WARN]  metrics_store: metrics storage: a file is damaged and set aside")
+	must.StrContains(t, log.String(), "database=main")
+	counters := sink.Data()[0].Counters
+	must.MapContainsKey(t, counters, "norca.server.metrics_store.damaged_files;database=main")
 }
 
 // TestConfig_Validate checks the limits of the configuration.

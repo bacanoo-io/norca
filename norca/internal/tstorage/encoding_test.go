@@ -81,8 +81,7 @@ func Test_gorillaEncoder_encodePoint_decodePoint(t *testing.T) {
 			assert.Equal(t, tt.wantEncodedByteSize, buf.Len())
 
 			// Decode
-			decoder, err := newSeriesDecoder(&buf)
-			require.NoError(t, err)
+			decoder := newSeriesDecoder(buf.Bytes())
 			got := make([]*DataPoint, 0, num)
 			for i := 0; i < num; i++ {
 				p := &DataPoint{}

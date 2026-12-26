@@ -1,39 +1,21 @@
-// Modified by Norca contributors: no cgroup package (the worker limit is
-// GOMAXPROCS); flushes are serialized; Close releases the mappings of the
-// disk partitions; Stats and RemoveOldestDiskPartition for the disk cap of
-// the metrics store; SetRetention changes the retention of the storage and of
-// its open disk partitions at run time, and the expiry sweep and
-// RemoveOldestDiskPartition are serialized.
+// Modified by Norca contributors: this file keeps the interface and the
+// options; what they do is in files of its own (engine.go, window.go,
+// segment.go, windowfile.go). Points are returned as values; Stats and
+// RemoveOldestDiskPartition for the disk cap of the metrics store;
+// SetRetention changes the retention at run time; the log takes warnings and
+// the errors are counted.
 
 package tstorage
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"io/fs"
-	"os"
-	"path/filepath"
-	"regexp"
-	"runtime"
-	"sort"
-	"sync"
-	"sync/atomic"
 	"time"
-
-	"github.com/bacanoo-io/norca/norca/internal/tstorage/internal/timerpool"
 )
 
 var (
 	ErrNoDataPoints = errors.New("no data points found")
 
-	// Limit the concurrency for data ingestion to GOMAXPROCS, since this operation
-	// is CPU bound, so there is no sense in running more than GOMAXPROCS concurrent
-	// goroutines on data ingestion path.
-	defaultWorkersLimit = runtime.GOMAXPROCS(0)
-
-	partitionDirRegex = regexp.MustCompile(`^p-.+`)
+	errClosed = errors.New("the storage is closed")
 )
 
 // TimestampPrecision represents precision of timestamps. See WithTimestampPrecision
@@ -48,13 +30,7 @@ const (
 	defaultPartitionDuration  = 1 * time.Hour
 	defaultRetention          = 336 * time.Hour
 	defaultTimestampPrecision = Nanoseconds
-	defaultWriteTimeout       = 30 * time.Second
 	defaultWALBufferedSize    = 4096
-
-	writablePartitionsNum = 2
-	checkExpiredInterval  = time.Hour
-
-	walDirName = "wal"
 )
 
 // Storage provides goroutine safe capabilities of insertion into and retrieval from the time-series storage.
@@ -63,13 +39,19 @@ type Storage interface {
 	// InsertRows ingests the given rows to the time-series storage.
 	// If the timestamp is empty, it uses the machine's local timestamp in UTC.
 	// The precision of timestamps is nanoseconds by default. It can be changed using WithTimestampPrecision.
+	//
+	// The newest two partitions take rows; a row older than them is dropped.
+	// The rows are in memory when it returns, also when the write-ahead log
+	// cannot be written: that is a warning in the log, not an error.
 	InsertRows(rows []Row) error
-	// Close gracefully shutdowns by flushing any unwritten data to the underlying disk partition.
+	// Close gracefully shutdowns: every row is on disk when it returns no error. The rows of the partitions that
+	// take rows are in the write-ahead log, which the next start reads.
 	Close() error
 	// Stats returns the partitions and the disk use of the storage.
 	Stats() Stats
 	// RemoveOldestDiskPartition removes the oldest disk partition and
-	// reports whether there was one.
+	// reports whether there was one. A damaged file, which was set aside,
+	// goes before the partitions.
 	RemoveOldestDiskPartition() (bool, error)
 	// SetRetention changes the retention of the storage and of every disk
 	// partition, and removes the partitions now past it. A longer retention
@@ -80,11 +62,11 @@ type Storage interface {
 
 // Stats are the partitions and the disk use of a storage.
 type Stats struct {
-	// Partitions counts every partition, DiskPartitions the flushed ones.
+	// Partitions counts every partition, DiskPartitions those on disk.
 	Partitions     int
 	DiskPartitions int
-	// DiskBytes is the size of the data files of the disk partitions and
-	// of the WAL.
+	// DiskBytes is the size of the files of the disk partitions and of the
+	// write-ahead log, and of the damaged files that were set aside.
 	DiskBytes int64
 	// MinTimestamp and MaxTimestamp are those of the stored points (0: none).
 	MinTimestamp int64
@@ -94,9 +76,10 @@ type Stats struct {
 // Reader provides reading access to time series data.
 type Reader interface {
 	// Select gives back a list of data points that matches a set of the given metric and
-	// labels within the given start-end range. Keep in mind that start is inclusive, end is exclusive,
-	// and both must be Unix timestamp. ErrNoDataPoints will be returned if no data points found.
-	Select(metric string, labels []Label, start, end int64) (points []*DataPoint, err error)
+	// labels within the given start-end range, in the order of their times. Keep in mind that start is
+	// inclusive, end is exclusive, and both must be Unix timestamp. ErrNoDataPoints will be returned if no
+	// data points found. The points are copies.
+	Select(metric string, labels []Label, start, end int64) (points []DataPoint, err error)
 }
 
 // Row includes a data point along with properties to identify a kind of metrics.
@@ -118,21 +101,45 @@ type DataPoint struct {
 	Timestamp int64
 }
 
+// Logger takes the warnings of the storage: a message and pairs of a name and
+// a value. An hclog.Logger is one.
+type Logger interface {
+	Warn(msg string, args ...any)
+}
+
+type nopLogger struct{}
+
+func (nopLogger) Warn(string, ...any) {}
+
+// ErrorKind is a kind of error that the storage goes on after.
+type ErrorKind string
+
+const (
+	// ErrorWAL is a write to the write-ahead log that failed.
+	ErrorWAL ErrorKind = "wal"
+	// ErrorFlush is a partition that could not be written to disk.
+	ErrorFlush ErrorKind = "flush"
+	// ErrorDamage is a file, or a part of one, that cannot be read.
+	ErrorDamage ErrorKind = "damage"
+	// ErrorRemove is a file that could not be removed.
+	ErrorRemove ErrorKind = "remove"
+)
+
 // Option is an optional setting for NewStorage.
 type Option func(*storage)
 
 // WithDataPath specifies the path to directory that stores time-series data.
-// Use this to make time-series data persistent on disk.
+// Use this to make time-series data persistent on disk. One storage at a time may use a directory.
 //
 // Defaults to empty string which means no data will get persisted.
 func WithDataPath(dataPath string) Option {
 	return func(s *storage) {
-		s.dataPath = dataPath
+		s.dir = dataPath
 	}
 }
 
-// WithPartitionDuration specifies the timestamp range of partitions.
-// Once it exceeds the given time range, the new partition gets inserted.
+// WithPartitionDuration specifies the timestamp range of partitions: a
+// partition starts at a multiple of it.
 //
 // A partition is a chunk of time-series data with the timestamp range.
 // It acts as a fully independent database containing all data
@@ -160,592 +167,34 @@ func WithRetention(retention time.Duration) Option {
 // Defaults to Nanoseconds
 func WithTimestampPrecision(precision TimestampPrecision) Option {
 	return func(s *storage) {
-		s.timestampPrecision = precision
+		s.precision = precision
 	}
 }
 
-// WithWriteTimeout specifies the timeout to wait when workers are busy.
-//
-// The storage limits the number of concurrent goroutines to prevent from out of memory
-// errors and CPU trashing even if too many goroutines attempt to write.
-//
-// Defaults to 30s.
-func WithWriteTimeout(timeout time.Duration) Option {
-	return func(s *storage) {
-		s.writeTimeout = timeout
-	}
-}
-
-// WithLogger specifies the logger to emit verbose output.
+// WithLogger specifies the logger that takes the warnings.
 //
 // Defaults to a logger implementation that does nothing.
 func WithLogger(logger Logger) Option {
 	return func(s *storage) {
-		s.logger = logger
+		s.errors.logger = logger
 	}
 }
 
-// WithWAL specifies the buffered byte size before flushing a WAL file.
+// WithErrorCount specifies a function that is called for every error that the storage goes on after.
+func WithErrorCount(count func(kind ErrorKind)) Option {
+	return func(s *storage) {
+		s.errors.count = count
+	}
+}
+
+// WithWALBufferedSize specifies the buffered byte size before flushing a WAL file.
 // The larger the size, the less frequently the file is written and more write performance at the expense of durability.
 // Giving 0 means it writes to a file whenever data point comes in.
-// Giving -1 disables using WAL.
+// Giving -1 disables using WAL: what is in memory is written to disk by Close, and lost without it.
 //
 // Defaults to 4096.
 func WithWALBufferedSize(size int) Option {
 	return func(s *storage) {
 		s.walBufferedSize = size
 	}
-}
-
-// NewStorage gives back a new storage, which stores time-series data in the process memory by default.
-//
-// Give the WithDataPath option for running as a on-disk storage. Specify a directory with data already exists,
-// then it will be read as the initial data.
-func NewStorage(opts ...Option) (Storage, error) {
-	s := &storage{
-		partitionList:      newPartitionList(),
-		workersLimitCh:     make(chan struct{}, defaultWorkersLimit),
-		partitionDuration:  defaultPartitionDuration,
-		timestampPrecision: defaultTimestampPrecision,
-		writeTimeout:       defaultWriteTimeout,
-		walBufferedSize:    defaultWALBufferedSize,
-		wal:                &nopWAL{},
-		logger:             &nopLogger{},
-		doneCh:             make(chan struct{}, 0),
-	}
-	s.retention.Store(int64(defaultRetention))
-	for _, opt := range opts {
-		opt(s)
-	}
-
-	if s.inMemoryMode() {
-		s.newPartition(nil, false)
-		return s, nil
-	}
-
-	if err := os.MkdirAll(s.dataPath, fs.ModePerm); err != nil {
-		return nil, fmt.Errorf("failed to make data directory %s: %w", s.dataPath, err)
-	}
-
-	walDir := filepath.Join(s.dataPath, walDirName)
-	if s.walBufferedSize >= 0 {
-		wal, err := newDiskWAL(walDir, s.walBufferedSize)
-		if err != nil {
-			return nil, err
-		}
-		s.wal = wal
-	}
-
-	// Read existent partitions from the disk.
-	dirs, err := os.ReadDir(s.dataPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open data directory: %w", err)
-	}
-	if len(dirs) == 0 {
-		s.newPartition(nil, false)
-		return s, nil
-	}
-	isPartitionDir := func(f fs.DirEntry) bool {
-		return f.IsDir() && partitionDirRegex.MatchString(f.Name())
-	}
-	partitions := make([]partition, 0, len(dirs))
-	for _, e := range dirs {
-		if !isPartitionDir(e) {
-			continue
-		}
-		path := filepath.Join(s.dataPath, e.Name())
-		part, err := openDiskPartition(path, s.getRetention())
-		if errors.Is(err, ErrNoDataPoints) {
-			continue
-		}
-		if errors.Is(err, errInvalidPartition) {
-			// It should be recovered by WAL
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("failed to open disk partition for %s: %w", path, err)
-		}
-		partitions = append(partitions, part)
-	}
-	sort.Slice(partitions, func(i, j int) bool {
-		return partitions[i].minTimestamp() < partitions[j].minTimestamp()
-	})
-	for _, p := range partitions {
-		s.newPartition(p, false)
-	}
-	// Start WAL recovery if there is.
-	if err := s.recoverWAL(walDir); err != nil {
-		return nil, fmt.Errorf("failed to recover WAL: %w", err)
-	}
-	s.newPartition(nil, false)
-
-	// periodically check and permanently remove expired partitions.
-	go func() {
-		ticker := time.NewTicker(checkExpiredInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-s.doneCh:
-				return
-			case <-ticker.C:
-				err := s.removeExpiredPartitions()
-				if err != nil {
-					s.logger.Printf("%v\n", err)
-				}
-			}
-		}
-	}()
-	return s, nil
-}
-
-type storage struct {
-	partitionList partitionList
-
-	walBufferedSize   int
-	wal               wal
-	partitionDuration time.Duration
-	// retention is in nanoseconds: SetRetention changes it while flushes
-	// read it.
-	retention          atomic.Int64
-	timestampPrecision TimestampPrecision
-	dataPath           string
-	writeTimeout       time.Duration
-
-	logger         Logger
-	workersLimitCh chan struct{}
-	// wg must be incremented to guarantee all writes are done gracefully.
-	wg sync.WaitGroup
-
-	// flushMu serializes the flushes of the memory partitions: one runs in
-	// the background after a new head partition, another one in Close.
-	flushMu sync.Mutex
-
-	// expiryMu serializes the removals of disk partitions: the expiry sweep,
-	// RemoveOldestDiskPartition and SetRetention.
-	expiryMu sync.Mutex
-
-	doneCh chan struct{}
-}
-
-func (s *storage) getRetention() time.Duration {
-	return time.Duration(s.retention.Load())
-}
-
-func (s *storage) SetRetention(retention time.Duration) error {
-	if retention <= 0 {
-		return fmt.Errorf("retention must be positive")
-	}
-	s.expiryMu.Lock()
-	defer s.expiryMu.Unlock()
-	s.retention.Store(int64(retention))
-
-	// A flush opens its disk partitions with the retention of the storage:
-	// wait for a running one, so that what it opened gets the new retention
-	// here.
-	s.flushMu.Lock()
-	iterator := s.partitionList.newIterator()
-	for iterator.next() {
-		if d, ok := iterator.value().(*diskPartition); ok {
-			d.setRetention(retention)
-		}
-	}
-	s.flushMu.Unlock()
-	return s.removeExpiredPartitionsLocked()
-}
-
-func (s *storage) InsertRows(rows []Row) error {
-	s.wg.Add(1)
-	defer s.wg.Done()
-
-	insert := func() error {
-		defer func() { <-s.workersLimitCh }()
-		if err := s.ensureActiveHead(); err != nil {
-			return err
-		}
-		iterator := s.partitionList.newIterator()
-		n := s.partitionList.size()
-		rowsToInsert := rows
-		// Starting at the head partition, try to insert rows, and loop to insert outdated rows
-		// into older partitions. Any rows more than `writablePartitionsNum` partitions out
-		// of date are dropped.
-		for i := 0; i < n && i < writablePartitionsNum; i++ {
-			if len(rowsToInsert) == 0 {
-				break
-			}
-			if !iterator.next() {
-				break
-			}
-			outdatedRows, err := iterator.value().insertRows(rowsToInsert)
-			if err != nil {
-				return fmt.Errorf("failed to insert rows: %w", err)
-			}
-			rowsToInsert = outdatedRows
-		}
-		return nil
-	}
-
-	// Limit the number of concurrent goroutines to prevent from out of memory
-	// errors and CPU trashing even if too many goroutines attempt to write.
-	select {
-	case s.workersLimitCh <- struct{}{}:
-		return insert()
-	default:
-	}
-
-	// Seems like all workers are busy; wait for up to writeTimeout
-
-	t := timerpool.Get(s.writeTimeout)
-	select {
-	case s.workersLimitCh <- struct{}{}:
-		timerpool.Put(t)
-		return insert()
-	case <-t.C:
-		timerpool.Put(t)
-		return fmt.Errorf("failed to write a data point in %s, since it is overloaded with %d concurrent writers",
-			s.writeTimeout, defaultWorkersLimit)
-	}
-}
-
-// ensureActiveHead ensures the head of partitionList is an active partition.
-// If none, it creates a new one.
-func (s *storage) ensureActiveHead() error {
-	head := s.partitionList.getHead()
-	if head != nil && head.active() {
-		return nil
-	}
-
-	// All partitions seems to be inactive so add a new partition to the list.
-	if err := s.newPartition(nil, true); err != nil {
-		return err
-	}
-	go func() {
-		if err := s.flushPartitions(); err != nil {
-			s.logger.Printf("failed to flush in-memory partitions: %v", err)
-		}
-	}()
-	return nil
-}
-
-func (s *storage) Select(metric string, labels []Label, start, end int64) ([]*DataPoint, error) {
-	if metric == "" {
-		return nil, fmt.Errorf("metric must be set")
-	}
-	if start >= end {
-		return nil, fmt.Errorf("the given start is greater than end")
-	}
-	points := make([]*DataPoint, 0)
-
-	// Iterate over all partitions from the newest one.
-	iterator := s.partitionList.newIterator()
-	for iterator.next() {
-		part := iterator.value()
-		if part == nil {
-			return nil, fmt.Errorf("unexpected empty partition found")
-		}
-		if part.minTimestamp() == 0 {
-			// Skip the partition that has no points.
-			continue
-		}
-		if part.maxTimestamp() < start {
-			// No need to keep going anymore
-			break
-		}
-		if part.minTimestamp() > end {
-			continue
-		}
-		ps, err := part.selectDataPoints(metric, labels, start, end)
-		if errors.Is(err, ErrNoDataPoints) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("failed to select data points: %w", err)
-		}
-		// in order to keep the order in ascending.
-		points = append(ps, points...)
-	}
-	if len(points) == 0 {
-		return nil, ErrNoDataPoints
-	}
-	return points, nil
-}
-
-func (s *storage) Close() error {
-	s.wg.Wait()
-	close(s.doneCh)
-	if err := s.wal.flush(); err != nil {
-		return fmt.Errorf("failed to flush buffered WAL: %w", err)
-	}
-
-	// TODO: Prevent from new goroutines calling InsertRows(), for graceful shutdown.
-
-	// Make all writable partitions read-only by inserting as same number of those.
-	for i := 0; i < writablePartitionsNum; i++ {
-		if err := s.newPartition(nil, true); err != nil {
-			return err
-		}
-	}
-	if err := s.flushPartitions(); err != nil {
-		return fmt.Errorf("failed to close storage: %w", err)
-	}
-	if err := s.removeExpiredPartitions(); err != nil {
-		return fmt.Errorf("failed to remove expired partitions: %w", err)
-	}
-	// All partitions have been flushed, so WAL isn't needed anymore.
-	if err := s.wal.removeAll(); err != nil {
-		return fmt.Errorf("failed to remove WAL: %w", err)
-	}
-	iterator := s.partitionList.newIterator()
-	for iterator.next() {
-		if d, ok := iterator.value().(*diskPartition); ok {
-			if err := d.release(); err != nil {
-				return fmt.Errorf("failed to unmap a disk partition: %w", err)
-			}
-		}
-	}
-	return nil
-}
-
-func (s *storage) Stats() Stats {
-	var st Stats
-	iterator := s.partitionList.newIterator()
-	for iterator.next() {
-		part := iterator.value()
-		st.Partitions++
-		if d, ok := part.(*diskPartition); ok {
-			st.DiskPartitions++
-			st.DiskBytes += d.diskBytes()
-		}
-		if min := part.minTimestamp(); min != 0 && (st.MinTimestamp == 0 || min < st.MinTimestamp) {
-			st.MinTimestamp = min
-		}
-		if max := part.maxTimestamp(); max > st.MaxTimestamp {
-			st.MaxTimestamp = max
-		}
-	}
-	if !s.inMemoryMode() {
-		_ = filepath.WalkDir(filepath.Join(s.dataPath, walDirName), func(_ string, e fs.DirEntry, err error) error {
-			if err == nil && !e.IsDir() {
-				if info, err := e.Info(); err == nil {
-					st.DiskBytes += info.Size()
-				}
-			}
-			return nil
-		})
-	}
-	return st
-}
-
-func (s *storage) RemoveOldestDiskPartition() (bool, error) {
-	s.expiryMu.Lock()
-	defer s.expiryMu.Unlock()
-	var oldest *diskPartition
-	iterator := s.partitionList.newIterator()
-	for iterator.next() {
-		if d, ok := iterator.value().(*diskPartition); ok {
-			oldest = d // the list runs from the newest to the oldest
-		}
-	}
-	if oldest == nil {
-		return false, nil
-	}
-	if err := s.partitionList.remove(oldest); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func (s *storage) newPartition(p partition, punctuateWal bool) error {
-	if p == nil {
-		p = newMemoryPartition(s.wal, s.partitionDuration, s.timestampPrecision)
-	}
-	s.partitionList.insert(p)
-	if punctuateWal {
-		return s.wal.punctuate()
-	}
-	return nil
-}
-
-// flushPartitions persists all in-memory partitions ready to persisted.
-// For the in-memory mode, just removes it from the partition list.
-func (s *storage) flushPartitions() error {
-	s.flushMu.Lock()
-	defer s.flushMu.Unlock()
-
-	// Keep the first two partitions as is even if they are inactive,
-	// to accept out-of-order data points.
-	i := 0
-	iterator := s.partitionList.newIterator()
-	for iterator.next() {
-		if i < writablePartitionsNum {
-			i++
-			continue
-		}
-		part := iterator.value()
-		if part == nil {
-			return fmt.Errorf("unexpected empty partition found")
-		}
-		memPart, ok := part.(*memoryPartition)
-		if !ok {
-			continue
-		}
-
-		if s.inMemoryMode() {
-			if err := s.partitionList.remove(part); err != nil {
-				return fmt.Errorf("failed to remove partition: %w", err)
-			}
-			continue
-		}
-
-		// Start swapping in-memory partition for disk one.
-		// The disk partition will place at where in-memory one existed.
-
-		dir := filepath.Join(s.dataPath, fmt.Sprintf("p-%d-%d", memPart.minTimestamp(), memPart.maxTimestamp()))
-		if err := s.flush(dir, memPart); err != nil {
-			return fmt.Errorf("failed to compact memory partition into %s: %w", dir, err)
-		}
-		newPart, err := openDiskPartition(dir, s.getRetention())
-		if errors.Is(err, ErrNoDataPoints) {
-			if err := s.partitionList.remove(part); err != nil {
-				return fmt.Errorf("failed to remove partition: %w", err)
-			}
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("failed to generate disk partition for %s: %w", dir, err)
-		}
-		if err := s.partitionList.swap(part, newPart); err != nil {
-			return fmt.Errorf("failed to swap partitions: %w", err)
-		}
-
-		if err := s.wal.removeOldest(); err != nil {
-			return fmt.Errorf("failed to remove oldest WAL segment: %w", err)
-		}
-	}
-	return nil
-}
-
-// flush compacts the data points in the given partition and flushes them to the given directory.
-func (s *storage) flush(dirPath string, m *memoryPartition) error {
-	if dirPath == "" {
-		return fmt.Errorf("dir path is required")
-	}
-
-	if err := os.MkdirAll(dirPath, fs.ModePerm); err != nil {
-		return fmt.Errorf("failed to make directory %q: %w", dirPath, err)
-	}
-
-	f, err := os.Create(filepath.Join(dirPath, dataFileName))
-	if err != nil {
-		return fmt.Errorf("failed to create file %q: %w", dirPath, err)
-	}
-	defer f.Close()
-	encoder := newSeriesEncoder(f)
-
-	metrics := map[string]diskMetric{}
-	m.metrics.Range(func(key, value interface{}) bool {
-		mt, ok := value.(*memoryMetric)
-		if !ok {
-			s.logger.Printf("unknown value found\n")
-			return false
-		}
-		offset, err := f.Seek(0, io.SeekCurrent)
-		if err != nil {
-			s.logger.Printf("failed to set file offset of metric %q: %v\n", mt.name, err)
-			return false
-		}
-
-		if err := mt.encodeAllPoints(encoder); err != nil {
-			s.logger.Printf("failed to encode a data point that metric is %q: %v\n", mt.name, err)
-			return false
-		}
-
-		if err := encoder.flush(); err != nil {
-			s.logger.Printf("failed to flush data points that metric is %q: %v\n", mt.name, err)
-			return false
-		}
-
-		totalNumPoints := mt.size + int64(len(mt.outOfOrderPoints))
-		metrics[mt.name] = diskMetric{
-			Name:          mt.name,
-			Offset:        offset,
-			MinTimestamp:  mt.minTimestamp,
-			MaxTimestamp:  mt.maxTimestamp,
-			NumDataPoints: totalNumPoints,
-		}
-		return true
-	})
-
-	b, err := json.Marshal(&meta{
-		MinTimestamp:  m.minTimestamp(),
-		MaxTimestamp:  m.maxTimestamp(),
-		NumDataPoints: m.size(),
-		Metrics:       metrics,
-		CreatedAt:     time.Now(),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to encode metadata: %w", err)
-	}
-
-	// It should write the meta file at last because what valid meta file exists proves the disk partition is valid.
-	metaPath := filepath.Join(dirPath, metaFileName)
-	if err := os.WriteFile(metaPath, b, fs.ModePerm); err != nil {
-		return fmt.Errorf("failed to write metadata to %s: %w", metaPath, err)
-	}
-	return nil
-}
-
-func (s *storage) removeExpiredPartitions() error {
-	s.expiryMu.Lock()
-	defer s.expiryMu.Unlock()
-	return s.removeExpiredPartitionsLocked()
-}
-
-// removeExpiredPartitionsLocked removes the expired partitions; s.expiryMu is
-// held.
-func (s *storage) removeExpiredPartitionsLocked() error {
-	expiredList := make([]partition, 0)
-	iterator := s.partitionList.newIterator()
-	for iterator.next() {
-		part := iterator.value()
-		if part == nil {
-			return fmt.Errorf("unexpected nil partition found")
-		}
-		if part.expired() {
-			expiredList = append(expiredList, part)
-		}
-	}
-
-	for i := range expiredList {
-		if err := s.partitionList.remove(expiredList[i]); err != nil {
-			return fmt.Errorf("failed to remove expired partition")
-		}
-	}
-	return nil
-}
-
-// recoverWAL inserts all records within the given wal, and then removes all WAL segment files.
-func (s *storage) recoverWAL(walDir string) error {
-	reader, err := newDiskWALReader(walDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-
-	if err := reader.readAll(); err != nil {
-		return fmt.Errorf("failed to read WAL: %w", err)
-	}
-
-	if len(reader.rowsToInsert) == 0 {
-		return nil
-	}
-	if err := s.InsertRows(reader.rowsToInsert); err != nil {
-		return fmt.Errorf("failed to insert rows recovered from WAL: %w", err)
-	}
-	return s.wal.refresh()
-}
-
-func (s *storage) inMemoryMode() bool {
-	return s.dataPath == ""
 }

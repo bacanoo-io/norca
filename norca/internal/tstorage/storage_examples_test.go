@@ -1,4 +1,5 @@
-// Modified by Norca contributors: example names valid for go vet.
+// Modified by Norca contributors: example names valid for go vet; points that
+// come out of order are read from memory, too.
 
 package tstorage_test
 
@@ -501,10 +502,9 @@ func ExampleStorage_selectFromMemoryOutOfOrder() {
 		fmt.Printf("Timestamp: %v, Value: %v\n", p.Timestamp, p.Value)
 	}
 
-	// Out-of-order data points are ignored because they will get merged when flushing.
-
 	// Output:
 	// Timestamp: 1600000000, Value: 0.1
+	// Timestamp: 1600000001, Value: 0.1
 	// Timestamp: 1600000002, Value: 0.1
 	// Timestamp: 1600000003, Value: 0.1
 }
@@ -590,7 +590,7 @@ func ExampleStorage_insertRowsOutdated() {
 		panic(err)
 	}
 
-	// Force two partitions with timestamps: (min: 1, max: 3), (min: 4, max: 5)
+	// Three partitions: a partition starts at a multiple of 3 seconds, here at 1599999999, 1600000002 and 1600000005.
 	err = storage.InsertRows([]tstorage.Row{
 		{DataPoint: tstorage.DataPoint{Timestamp: 1600000001, Value: 0.1}, Metric: "metric1"},
 		{DataPoint: tstorage.DataPoint{Timestamp: 1600000003, Value: 0.1}, Metric: "metric1"},
@@ -606,8 +606,8 @@ func ExampleStorage_insertRowsOutdated() {
 		panic(err)
 	}
 
-	// Insert a data point that doesn't belong to the head partition. This will be inserted
-	// into the next partition out of order.
+	// Insert a data point that doesn't belong to the newest partition. The partition before
+	// it takes rows, too.
 	err = storage.InsertRows([]tstorage.Row{
 		{DataPoint: tstorage.DataPoint{Timestamp: 1600000002, Value: 0.1}, Metric: "metric1"},
 	})
@@ -667,8 +667,8 @@ func ExampleStorage_insertRowsExpired() {
 		panic(err)
 	}
 
-	// Force three partitions with timestamps: (min: 1, max: 3), (min: 4, max: 6), (min: 7, max: 8).
-	// Inserting the third partition will force the first one to be flushed to disk and become unwritable.
+	// A partition starts at a multiple of 3 seconds, here at 1599999999, 1600000002, 1600000005 and 1600000008.
+	// Only the newest two take rows; the others are written to disk.
 	err = storage.InsertRows([]tstorage.Row{
 		{DataPoint: tstorage.DataPoint{Timestamp: 1600000001, Value: 0.1}, Metric: "metric1"},
 		{DataPoint: tstorage.DataPoint{Timestamp: 1600000003, Value: 0.1}, Metric: "metric1"},

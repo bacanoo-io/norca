@@ -4,11 +4,11 @@
 package metricsstore
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -138,52 +138,12 @@ func TestStore_HostStore(t *testing.T) {
 	must.Eq(t, 4, s.Status().Hosts.Series)
 }
 
-// agePartitions makes the disk partitions of a database older: tstorage
-// counts the retention of a partition from the time it was written to disk
-// (createdAt of its meta.json), not from the times of its points.
-func agePartitions(t *testing.T, dir string, by time.Duration) int {
+// partitionFiles returns the files of the disk partitions of a database.
+func partitionFiles(t *testing.T, dir string) []string {
 	t.Helper()
-	metas, err := filepath.Glob(filepath.Join(dir, "p-*", "meta.json"))
+	files, err := filepath.Glob(filepath.Join(dir, "*.window"))
 	must.NoError(t, err)
-	for _, path := range metas {
-		data, err := os.ReadFile(path)
-		must.NoError(t, err)
-		var meta map[string]any
-		must.NoError(t, json.Unmarshal(data, &meta))
-		created, err := time.Parse(time.RFC3339Nano, meta["createdAt"].(string))
-		must.NoError(t, err)
-		meta["createdAt"] = created.Add(-by).Format(time.RFC3339Nano)
-		data, err = json.Marshal(meta)
-		must.NoError(t, err)
-		must.NoError(t, os.WriteFile(path, data, 0o644))
-	}
-	return len(metas)
-}
-
-// partitionsWithPoints returns the disk partitions of a database that hold
-// points.
-func partitionsWithPoints(t *testing.T, dir string) []string {
-	t.Helper()
-	out := []string{}
-	for _, d := range partitionDirs(t, dir) {
-		data, err := os.ReadFile(filepath.Join(d, "meta.json"))
-		must.NoError(t, err)
-		var meta struct {
-			NumDataPoints int `json:"numDataPoints"`
-		}
-		must.NoError(t, json.Unmarshal(data, &meta))
-		if meta.NumDataPoints > 0 {
-			out = append(out, d)
-		}
-	}
-	return out
-}
-
-func partitionDirs(t *testing.T, dir string) []string {
-	t.Helper()
-	dirs, err := filepath.Glob(filepath.Join(dir, "p-*"))
-	must.NoError(t, err)
-	return dirs
+	return files
 }
 
 // TestStore_HostRetentionRemovesPartitions checks what a shorter
@@ -199,64 +159,65 @@ func TestStore_HostRetentionRemovesPartitions(t *testing.T) {
 	cfg := testConfig(mainDir)
 	cfg.PartitionDuration = time.Hour // not longer than the shortest retention below
 
-	// Points of both stores, written to disk by the close.
-	write := func() time.Time {
+	synctest.Test(t, func(t *testing.T) {
+		// Points of both stores in three partitions. The newest two take
+		// rows, so the first one is written to disk.
+		write := func(s *Store) time.Time {
+			base := time.Now().Add(-2 * time.Hour).Truncate(30 * time.Second)
+			for i := range 3 {
+				at := base.Add(time.Duration(i) * time.Hour)
+				hostGauges(s, at.Add(time.Second), 3)
+				must.NoError(t, s.flush(at.Add(30*time.Second)))
+			}
+			synctest.Wait()
+			return base
+		}
+		points := func(s *Store, metric string, labels map[string]string, base time.Time) int {
+			points, _, err := s.QueryGauge(metric, labels, base, base.Add(time.Minute), 0)
+			must.NoError(t, err)
+			return len(points)
+		}
+
 		s := openTest(t, cfg)
-		base := time.Now().Add(-10 * time.Minute).Truncate(30 * time.Second)
-		hostGauges(s, base.Add(time.Second), 3)
-		must.NoError(t, s.flush(base.Add(30*time.Second)))
+		base := write(s)
+		time.Sleep(3 * time.Hour)
+		must.Eq(t, 1, s.Status().Hosts.DiskPartitions)
+		must.Eq(t, 1, s.Status().DiskPartitions)
+		must.Eq(t, 1, points(s, MetricServerRaftCommitLag, nil, base))
+
+		// Longer than their age: nothing goes.
+		next := cfg.Copy()
+		next.HostRetention = 4 * time.Hour
+		must.NoError(t, s.Reload(next))
+		must.Eq(t, 1, s.Status().Hosts.DiskPartitions)
+
+		// One hour, with a partition three hours old: the hosts store has
+		// none on disk at once, the main store (24 hours) is as it was.
+		next.HostRetention = time.Hour
+		must.NoError(t, s.Reload(next))
+		must.Eq(t, 0, s.Status().Hosts.DiskPartitions)
+		must.SliceEmpty(t, partitionFiles(t, hostsDir))
+		must.Eq(t, 1, s.Status().DiskPartitions)
+		must.Len(t, 1, partitionFiles(t, mainDir))
+		must.Eq(t, 0, points(s, MetricServerRaftCommitLag, nil, base))
+		must.Eq(t, 1, points(s, MetricClusterNodesReady, readyLabels, base))
 		must.NoError(t, s.Close())
-		return base
-	}
-	base := write()
-	must.Positive(t, agePartitions(t, hostsDir, 3*time.Hour))
-	must.Positive(t, agePartitions(t, mainDir, 3*time.Hour))
 
-	s := openTest(t, cfg)
-	st := s.Status()
-	must.Positive(t, st.Hosts.DiskPartitions)
-	must.Positive(t, st.DiskPartitions)
-	mainPartitions := st.DiskPartitions
-	points, _, err := s.QueryGauge(MetricServerRaftCommitLag, nil, base, base.Add(time.Minute), 0)
-	must.NoError(t, err)
-	must.Len(t, 1, points)
-
-	// Longer than their age: nothing goes.
-	next := cfg.Copy()
-	next.HostRetention = 4 * time.Hour
-	must.NoError(t, s.Reload(next))
-	must.Eq(t, st.Hosts.DiskPartitions, s.Status().Hosts.DiskPartitions)
-
-	// One hour, with partitions three hours old: the hosts store is empty
-	// at once, the main store (24 hours) is as it was.
-	next.HostRetention = time.Hour
-	must.NoError(t, s.Reload(next))
-	st = s.Status()
-	must.Eq(t, 0, st.Hosts.DiskPartitions)
-	must.SliceEmpty(t, partitionDirs(t, hostsDir))
-	must.Eq(t, mainPartitions, st.DiskPartitions)
-	must.Len(t, mainPartitions, partitionDirs(t, mainDir))
-	points, _, err = s.QueryGauge(MetricServerRaftCommitLag, nil, base, base.Add(time.Minute), 0)
-	must.NoError(t, err)
-	must.SliceEmpty(t, points)
-	points, _, err = s.QueryGauge(MetricClusterNodesReady, readyLabels, base, base.Add(time.Minute), 0)
-	must.NoError(t, err)
-	must.Len(t, 1, points)
-	must.NoError(t, s.Close())
-
-	// The same through the configuration of a start: new partitions of the
-	// hosts store, made old, are gone once a store with host_retention of
-	// one hour has opened and closed.
-	write()
-	must.Positive(t, agePartitions(t, hostsDir, 3*time.Hour))
-	short := cfg.Copy()
-	short.HostRetention = time.Hour
-	s = openTest(t, short)
-	must.NoError(t, s.Close())
-	// A close writes its empty head partition too (p-0-0, no points, made
-	// now): what must be gone is every partition with points.
-	must.SliceEmpty(t, partitionsWithPoints(t, hostsDir))
-	must.SliceNotEmpty(t, partitionsWithPoints(t, mainDir))
+		// The same through the configuration of a start: partitions of the
+		// hosts store that got old are gone once a store with
+		// host_retention of one hour has opened.
+		s = openTest(t, cfg)
+		write(s)
+		must.NoError(t, s.Close())
+		must.SliceNotEmpty(t, partitionFiles(t, hostsDir))
+		time.Sleep(3 * time.Hour)
+		short := cfg.Copy()
+		short.HostRetention = time.Hour
+		s = openTest(t, short)
+		must.SliceEmpty(t, partitionFiles(t, hostsDir))
+		must.SliceNotEmpty(t, partitionFiles(t, mainDir))
+		must.NoError(t, s.Close())
+	})
 }
 
 // TestStore_HostForget checks that a host series is forgotten after

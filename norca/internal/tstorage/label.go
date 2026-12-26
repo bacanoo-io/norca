@@ -1,7 +1,11 @@
+// Modified by Norca contributors: a name is appended to a buffer, and the labels
+// of the caller are neither sorted nor cut in place.
+
 package tstorage
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/internal/tstorage/internal/encoding"
 )
@@ -27,47 +31,31 @@ type Label struct {
 
 // marshalMetricName builds a unique bytes by encoding labels.
 func marshalMetricName(metric string, labels []Label) string {
+	return string(appendMetricName(nil, metric, labels))
+}
+
+// appendMetricName appends what marshalMetricName returns to dst. It leaves
+// the labels of the caller as they are.
+func appendMetricName(dst []byte, metric string, labels []Label) []byte {
 	if len(labels) == 0 {
-		return metric
+		return append(dst, metric...)
 	}
-	invalid := func(name, value string) bool {
-		return name == "" || value == ""
-	}
+	var few [8]Label // no allocation for the usual number of labels
+	sorted := append(few[:0], labels...)
+	slices.SortFunc(sorted, func(a, b Label) int { return cmp.Compare(a.Name, b.Name) })
 
-	// Determine the bytes size in advance.
-	size := len(metric) + 2
-	sort.Slice(labels, func(i, j int) bool {
-		return labels[i].Name < labels[j].Name
-	})
-	for i := range labels {
-		label := &labels[i]
-		if invalid(label.Name, label.Value) {
-			continue
+	dst = encoding.MarshalUint16(dst, uint16(len(metric)))
+	dst = append(dst, metric...)
+	for _, label := range sorted {
+		if label.Name == "" || label.Value == "" {
+			continue // invalid
 		}
-		if len(label.Name) > maxLabelNameLen {
-			label.Name = label.Name[:maxLabelNameLen]
-		}
-		if len(label.Value) > maxLabelValueLen {
-			label.Value = label.Value[:maxLabelValueLen]
-		}
-		size += len(label.Name)
-		size += len(label.Value)
-		size += 4
+		name := label.Name[:min(len(label.Name), maxLabelNameLen)]
+		value := label.Value[:min(len(label.Value), maxLabelValueLen)]
+		dst = encoding.MarshalUint16(dst, uint16(len(name)))
+		dst = append(dst, name...)
+		dst = encoding.MarshalUint16(dst, uint16(len(value)))
+		dst = append(dst, value...)
 	}
-
-	// Start building the bytes.
-	out := make([]byte, 0, size)
-	out = encoding.MarshalUint16(out, uint16(len(metric)))
-	out = append(out, metric...)
-	for i := range labels {
-		label := &labels[i]
-		if invalid(label.Name, label.Value) {
-			continue
-		}
-		out = encoding.MarshalUint16(out, uint16(len(label.Name)))
-		out = append(out, label.Name...)
-		out = encoding.MarshalUint16(out, uint16(len(label.Value)))
-		out = append(out, label.Value...)
-	}
-	return string(out)
+	return dst
 }

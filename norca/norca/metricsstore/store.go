@@ -20,6 +20,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/internal/tstorage"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-hclog"
+	metrics "github.com/hashicorp/go-metrics"
 )
 
 const (
@@ -59,13 +60,16 @@ type database struct {
 	diskName      string
 }
 
-// openDatabase opens a database in dir (in memory when empty).
-func openDatabase(cfg *Config, dir string, retention time.Duration, maxDiskSize int64, retentionName, diskName string) (*database, error) {
+// openDatabase opens a database in dir (in memory when empty); name tells the
+// databases apart in the log and in the metrics.
+func openDatabase(cfg *Config, name, dir string, logger hclog.Logger, retention time.Duration, maxDiskSize int64, retentionName, diskName string) (*database, error) {
 	opts := []tstorage.Option{
 		tstorage.WithTimestampPrecision(tstorage.Seconds),
 		tstorage.WithPartitionDuration(cfg.PartitionDuration),
 		tstorage.WithRetention(retention),
 		tstorage.WithWALBufferedSize(cfg.WALBufferedSize),
+		tstorage.WithLogger(logger.With("database", name)),
+		tstorage.WithErrorCount(func(kind tstorage.ErrorKind) { countStorageError(name, kind) }),
 	}
 	if dir != "" {
 		opts = append(opts, tstorage.WithDataPath(dir))
@@ -78,6 +82,21 @@ func openDatabase(cfg *Config, dir string, retention time.Duration, maxDiskSize 
 	d.retention.Store(int64(retention))
 	d.maxDiskSize.Store(maxDiskSize)
 	return d, nil
+}
+
+// countStorageError counts an error that a database goes on after.
+func countStorageError(database string, kind tstorage.ErrorKind) {
+	labels := []metrics.Label{{Name: "database", Value: database}}
+	switch kind {
+	case tstorage.ErrorWAL:
+		metrics.IncrCounterWithLabels([]string{"server", "metrics_store", "wal_errors"}, 1, labels)
+	case tstorage.ErrorFlush:
+		metrics.IncrCounterWithLabels([]string{"server", "metrics_store", "flush_errors"}, 1, labels)
+	case tstorage.ErrorDamage:
+		metrics.IncrCounterWithLabels([]string{"server", "metrics_store", "damaged_files"}, 1, labels)
+	case tstorage.ErrorRemove:
+		metrics.IncrCounterWithLabels([]string{"server", "metrics_store", "remove_errors"}, 1, labels)
+	}
 }
 
 // insert writes rows sorted by time.
@@ -225,17 +244,18 @@ func Open(cfg *Config, logger hclog.Logger) (*Store, error) {
 	if cfg.HostDir == "" && cfg.Dir != "" {
 		cfg.HostDir = cfg.Dir + "-hosts"
 	}
-	main, err := openDatabase(cfg, cfg.Dir, cfg.Retention, cfg.MaxDiskSize, "retention", "max_disk_size")
+	logger = logger.Named("metrics_store")
+	main, err := openDatabase(cfg, "main", cfg.Dir, logger, cfg.Retention, cfg.MaxDiskSize, "retention", "max_disk_size")
 	if err != nil {
 		return nil, fmt.Errorf("opening the metrics store: %w", err)
 	}
-	hosts, err := openDatabase(cfg, cfg.HostDir, cfg.HostRetention, cfg.HostMaxDiskSize, "host_retention", "host_max_disk_size")
+	hosts, err := openDatabase(cfg, "hosts", cfg.HostDir, logger, cfg.HostRetention, cfg.HostMaxDiskSize, "host_retention", "host_max_disk_size")
 	if err != nil {
 		_ = main.db.Close()
 		return nil, fmt.Errorf("opening the hosts store of the metrics store: %w", err)
 	}
 	s := &Store{
-		logger:       logger.Named("metrics_store"),
+		logger:       logger,
 		cfg:          cfg,
 		main:         main,
 		hosts:        hosts,
@@ -600,7 +620,7 @@ func (s *Store) flush(until time.Time) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	// tstorage finds the points of a series in memory only in time order.
+	// A record of the write-ahead log has the rows of one time.
 	slices.SortStableFunc(rows, func(a, b tstorage.Row) int { return cmp.Compare(a.Timestamp, b.Timestamp) })
 	var mainRows, hostRows []tstorage.Row
 	for _, r := range rows {
