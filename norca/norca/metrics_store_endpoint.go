@@ -70,6 +70,17 @@ func (m *MetricsStore) local(method, serverID string, args metricsStoreRequest, 
 	return aclObj, false, nil
 }
 
+// metricsStoreUnavailable returns the error for a request when the metrics
+// store is enabled and could not be opened, nil when it is disabled. The reason
+// names files of the server: it is in the log and in the status only.
+func (s *Server) metricsStoreUnavailable() error {
+	if s.metricsStoreErr == nil {
+		return nil
+	}
+	return structs.NewErrRPCCodedf(http.StatusServiceUnavailable,
+		"the metrics store of the server %s is not available, the log of the server tells why", s.LocalMember().Name)
+}
+
 // allowGauge reports whether aclObj (nil: ACLs disabled) may read a series
 // of a gauge metric with the labels: node read for the cluster and the nodes
 // (by state, and the host statistics of each node), quota read for the
@@ -170,7 +181,7 @@ func (m *MetricsStore) History(args *structs.MetricsHistoryRequest, reply *struc
 	reply.Points = []*structs.MetricsPoint{}
 	store := m.srv.metricsStore
 	if store == nil {
-		return nil
+		return m.srv.metricsStoreUnavailable()
 	}
 	reply.Enabled = true
 	reply.Retention = store.RetentionOf(args.Metric)
@@ -212,7 +223,7 @@ func (m *MetricsStore) Series(args *structs.MetricsSeriesRequest, reply *structs
 	reply.Gauges = []*structs.MetricsGaugeSeries{}
 	store := m.srv.metricsStore
 	if store == nil {
-		return nil
+		return m.srv.metricsStoreUnavailable()
 	}
 	reply.Enabled = true
 	reply.Retention = store.Retention()
@@ -279,7 +290,7 @@ func (m *MetricsStore) Summary(args *structs.MetricsSummaryRequest, reply *struc
 
 	store := m.srv.metricsStore
 	if store == nil {
-		return nil
+		return m.srv.metricsStoreUnavailable()
 	}
 	reply.Enabled = true
 	now := time.Now()
@@ -329,6 +340,9 @@ func (op *Operator) MetricsStoreStatus(args *structs.MetricsStoreStatusRequest, 
 	reply.Status = status
 	store := op.srv.metricsStore
 	if store == nil {
+		if err := op.srv.metricsStoreErr; err != nil {
+			status.Error = err.Error()
+		}
 		return nil
 	}
 	st := store.Status()

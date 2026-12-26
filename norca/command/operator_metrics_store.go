@@ -153,6 +153,9 @@ func formatMetricsRetention(d time.Duration) string {
 }
 
 func formatMetricsStoreStatus(st *api.MetricsStoreStatus) string {
+	if st.Error != "" {
+		return fmt.Sprintf("The metrics store is not available on server %s: %s", st.Server, st.Error)
+	}
 	if !st.Enabled {
 		return fmt.Sprintf("The metrics store is disabled on server %s", st.Server)
 	}

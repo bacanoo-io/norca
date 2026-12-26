@@ -4,6 +4,7 @@
 package autoscaler
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"runtime"
@@ -882,6 +883,18 @@ func TestUsageAPM_History(t *testing.T) {
 	// No points in the store: the collector answers for its window.
 	samples = 0
 	ms, err = apm.Query(MetricCPU, sdk.TimeRange{From: now.Add(-time.Hour), To: now})
+	must.NoError(t, err)
+	must.Eq(t, 40.0, ms[0].Value)
+
+	// A store that is not available: the few minutes of the collector are not
+	// taken for the hour. Within its window the collector answers as before.
+	broken := errors.New("the store could not be opened")
+	apm.history = func(string, string, string, string, time.Time, time.Time) (float64, float64, int, error) {
+		return 0, 0, 0, broken
+	}
+	_, err = apm.Query(MetricCPU, sdk.TimeRange{From: now.Add(-time.Hour), To: now})
+	must.ErrorIs(t, err, broken)
+	ms, err = apm.Query(MetricCPU, sdk.TimeRange{From: now.Add(-time.Minute), To: now})
 	must.NoError(t, err)
 	must.Eq(t, 40.0, ms[0].Value)
 

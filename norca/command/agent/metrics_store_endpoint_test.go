@@ -4,12 +4,16 @@
 package agent
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 )
@@ -59,5 +63,35 @@ func TestHTTP_MetricsStore(t *testing.T) {
 		obj, err = s.Server.OperatorMetricsStoreStatus(httptest.NewRecorder(), req)
 		must.NoError(t, err)
 		must.False(t, obj.(*structs.MetricsStoreStatus).Enabled)
+	})
+}
+
+// TestHTTP_MetricsStore_Unavailable checks the routes of a server whose
+// metrics store cannot be opened: 503 for the values, and the reason in the
+// status.
+func TestHTTP_MetricsStore_Unavailable(t *testing.T) {
+	ci.Parallel(t)
+	// A file is where the directory of the store should be.
+	file := filepath.Join(t.TempDir(), "tsdb")
+	must.NoError(t, os.WriteFile(file, nil, 0o600))
+	httpTest(t, func(c *Config) {
+		c.Server.DataDir = filepath.Dir(file)
+		c.Server.Bus = &BusConfig{Enabled: pointer.Of(true)}
+		c.Server.MetricsStore = &MetricsStoreConfig{Enabled: pointer.Of(true)}
+	}, func(s *TestAgent) {
+		for _, path := range []string{"history?job=api&group=web", "series", "summary?job=api&group=web"} {
+			resp, err := http.Get(s.HTTPAddr() + "/v1/metrics/" + path)
+			must.NoError(t, err)
+			body, err := io.ReadAll(resp.Body)
+			must.NoError(t, err)
+			must.NoError(t, resp.Body.Close())
+			must.Eq(t, http.StatusServiceUnavailable, resp.StatusCode, must.Sprint(path))
+			must.StrContains(t, string(body), "is not available")
+		}
+
+		status, _, err := s.Client().Operator().MetricsStoreStatus("", nil)
+		must.NoError(t, err)
+		must.False(t, status.Enabled)
+		must.StrContains(t, status.Error, file)
 	})
 }

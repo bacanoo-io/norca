@@ -183,6 +183,10 @@ type MetricsStoreStatus struct {
 	Enabled bool
 	Server  string
 
+	// Error is why the server could not open its metrics store, which is
+	// enabled: the server runs without it. Enabled is false then.
+	Error string
+
 	Partitions     int
 	DiskPartitions int
 	DiskBytes      int64

@@ -40,4 +40,6 @@ func TestOperatorMetricsStoreStatus_Format(t *testing.T) {
 	must.StrContains(t, hosts, "Oldest Point = <none>")
 	must.Eq(t, "1h30m0s", formatMetricsRetention(90*time.Minute))
 	must.StrContains(t, formatMetricsStoreStatus(&api.MetricsStoreStatus{Server: "s1"}), "disabled")
+	must.Eq(t, "The metrics store is not available on server s1: no space left",
+		formatMetricsStoreStatus(&api.MetricsStoreStatus{Server: "s1", Error: "no space left"}))
 }

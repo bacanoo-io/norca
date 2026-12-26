@@ -198,10 +198,12 @@ func telemetryReadEnded(err error, lookup func() error) bool {
 }
 
 // autoscalerUsageHistory reads the usage of a task group for the built-in
-// autoscaler from the metrics store; without a store no intervals.
+// autoscaler from the metrics store: no intervals when the store is disabled. A
+// store that could not be opened is an error, so that a check with a long
+// window does not decide on the last minutes.
 func (s *Server) autoscalerUsageHistory(namespace, job, group, metric string, from, to time.Time) (float64, float64, int, error) {
 	if s.metricsStore == nil {
-		return 0, 0, 0, nil
+		return 0, 0, 0, s.metricsStoreErr
 	}
 	key := metricsstore.GroupKey{Namespace: namespace, Job: job, Group: group}
 	sum, err := s.metricsStore.SummarizeByAllocs(key, metric, from, to)
@@ -216,7 +218,7 @@ func (s *Server) autoscalerUsageHistory(namespace, job, group, metric string, fr
 // largest maximum.
 func (s *Server) autoscalerGaugeHistory(metric string, labels map[string]string, from, to time.Time) (float64, float64, int, error) {
 	if s.metricsStore == nil {
-		return 0, 0, 0, nil
+		return 0, 0, 0, s.metricsStoreErr
 	}
 	sum, err := s.metricsStore.SummarizeGauge(metric, labels, from, to)
 	if err != nil {
@@ -229,7 +231,7 @@ func (s *Server) autoscalerGaugeHistory(metric string, labels map[string]string,
 // start of the interval in Unix seconds.
 func (s *Server) autoscalerGaugePoints(metric string, labels map[string]string, from, to time.Time) (map[int64]float64, error) {
 	if s.metricsStore == nil {
-		return nil, nil
+		return nil, s.metricsStoreErr
 	}
 	return s.metricsStore.GaugeIntervals(metric, labels, from, to)
 }

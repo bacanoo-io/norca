@@ -86,17 +86,8 @@ func (s *Server) setupBus() error {
 	}
 	s.bus = b
 
-	if msCfg := s.config.MetricsStore.Copy(); msCfg != nil && msCfg.Enabled {
-		if msCfg.Dir == "" && s.config.DataDir != "" {
-			msCfg.Dir = filepath.Join(s.config.DataDir, "tsdb")
-			msCfg.HostDir = filepath.Join(s.config.DataDir, "tsdb-hosts")
-		}
-		store, err := metricsstore.Open(msCfg, s.logger)
-		if err != nil {
-			return err
-		}
-		// NewServer starts the sample loop once the server is set up.
-		s.metricsStore = store
+	if err := s.openMetricsStore(); err != nil {
+		return err
 	}
 
 	s.busRoutesCh = make(chan struct{}, 1)
@@ -105,6 +96,33 @@ func (s *Server) setupBus() error {
 	go s.busCarryOverLoop()
 	go s.busRetryLoop(s.shutdownCtx, "consuming the task group usage", s.consumeTelemetry)
 	go s.busRetryLoop(s.shutdownCtx, "answering the stream information requests of the readers", s.serveReaderStreamInfo)
+	return nil
+}
+
+// openMetricsStore opens the metrics store when it is enabled. A store that
+// cannot be opened does not stop the server, which has more to do than to keep
+// metrics: the server runs without the store until its next start. Only a wrong
+// configuration is an error.
+func (s *Server) openMetricsStore() error {
+	cfg := s.config.MetricsStore.Copy()
+	if cfg == nil || !cfg.Enabled {
+		return nil
+	}
+	if cfg.Dir == "" && s.config.DataDir != "" {
+		cfg.Dir = filepath.Join(s.config.DataDir, "tsdb")
+		cfg.HostDir = filepath.Join(s.config.DataDir, "tsdb-hosts")
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	store, err := metricsstore.Open(cfg, s.logger)
+	if err != nil {
+		s.metricsStoreErr = err
+		s.logger.Error("the metrics store could not be opened; this server runs without it until it is started again", "error", err)
+		return nil
+	}
+	// NewServer starts the sample loop once the server is set up.
+	s.metricsStore = store
 	return nil
 }
 
@@ -125,6 +143,12 @@ func (s *Server) raftServers() int {
 // restart.
 func (s *Server) reloadMetricsStore(cfg *metricsstore.Config) error {
 	if cfg == nil {
+		return nil
+	}
+	if s.metricsStoreErr != nil {
+		if cfg.Enabled {
+			s.logger.Warn("the metrics store could not be opened; its settings apply only after a restart")
+		}
 		return nil
 	}
 	if s.metricsStore == nil {

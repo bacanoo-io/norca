@@ -172,6 +172,8 @@ BUG FIXES:
 
 * metrics: The metrics store goes on when its disk is full or cannot be written: the points stay in memory and are written once there is room again. Before, it wrote nothing until the server was started again. At most two partitions wait in memory beside the two that take points.
 
+* metrics: A server whose metrics store cannot be opened starts without it, with an error in its log, and does its other work. Before, it did not start. Until the next start, `/v1/metrics/history`, `/v1/metrics/series` and `/v1/metrics/summary` answer with 503 on this server, and `norca operator metrics-store status` (`Error` in `/v1/operator/metrics-store`) names the reason. While such a server leads, a scaling check that needs the store (a `query_window` above `metrics_window`, or `source = "norca"`) fails and is handled by its `on_error`, instead of taking the last minutes for the whole window. A wrong `metrics_store` block still stops the start.
+
 * metrics: A damaged or cut file of the metrics store no longer stops the server from starting. The file is renamed to `*.damaged`, with a warning, and the points in the other files are there.
 
 * metrics: A query of the metrics store while points were written could miss points or change stored ones, and each query of a series that does not exist took memory for good. A label of 128 bytes or more was not found any more once it was on disk.

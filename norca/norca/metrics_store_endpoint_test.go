@@ -5,11 +5,16 @@ package norca
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
@@ -18,6 +23,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/testutil"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/shoenig/test/must"
 )
 
@@ -280,6 +286,105 @@ func TestMetricsStore_Disabled(t *testing.T) {
 	must.False(t, status.Status.Enabled)
 	must.NotEq(t, "", status.Status.Server)
 	must.Nil(t, status.Status.Hosts)
+}
+
+// reportMsg is a message of the bus without a stream.
+type reportMsg struct {
+	jetstream.Msg
+	subject string
+	data    []byte
+	acked   bool
+}
+
+func (m *reportMsg) Subject() string { return m.subject }
+func (m *reportMsg) Data() []byte    { return m.data }
+func (m *reportMsg) Ack() error      { m.acked = true; return nil }
+func (m *reportMsg) Metadata() (*jetstream.MsgMetadata, error) {
+	return nil, errors.New("no metadata")
+}
+
+// TestMetricsStore_Unavailable checks a server whose metrics store cannot be
+// opened: it starts and leads, its answers say that the store is not
+// available, and the built-in autoscaler gets an error instead of no samples.
+func TestMetricsStore_Unavailable(t *testing.T) {
+	ci.Parallel(t)
+
+	file := filepath.Join(t.TempDir(), "file")
+	must.NoError(t, os.WriteFile(file, nil, 0o600))
+	s, root, cleanup := TestACLServer(t, func(c *Config) {
+		enableMetricsStore(t)(c)
+		c.MetricsStore.Dir = file
+		c.Autoscaler = autoscaler.DefaultConfig()
+		c.Autoscaler.Enabled = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	codec := rpcClient(t, s)
+	must.Nil(t, s.metricsStore)
+	query := structs.QueryOptions{Region: "global", AuthToken: root.SecretID}
+
+	// The usage of the clients is read without the store: the autoscaler has it
+	// from the bus.
+	node := mock.Node()
+	must.NoError(t, s.fsm.State().UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+	alloc := mock.Alloc()
+	alloc.NodeID, alloc.JobID, alloc.TaskGroup = node.ID, "api", "web"
+	must.NoError(t, s.fsm.State().UpsertAllocs(structs.MsgTypeTestSetup, 1001, []*structs.Allocation{alloc}))
+	report, err := json.Marshal(&structs.TaskGroupUsageReport{NodeID: node.ID, Window: 10 * time.Second,
+		Groups: []*structs.TaskGroupUsage{{Namespace: "default", JobID: "api", TaskGroup: "web", Allocs: 1, Samples: 5}},
+		Host:   &structs.NodeHostUsage{Samples: 10}})
+	must.NoError(t, err)
+	msg := &reportMsg{subject: structs.BusTelemetrySubject("global", node.ID), data: report}
+	s.handleTelemetry(msg)
+	must.True(t, msg.acked)
+
+	const unavailable = "is not available, the log of the server tells why"
+	var history structs.MetricsHistoryResponse
+	err = msgpackrpc.CallWithCodec(codec, structs.MetricsStoreHistoryRPCMethod, &structs.MetricsHistoryRequest{
+		JobID: "api", Group: "web", QueryOptions: query}, &history)
+	must.ErrorContains(t, err, unavailable)
+	code, _, ok := structs.CodeFromRPCCodedErr(err)
+	must.True(t, ok)
+	must.Eq(t, http.StatusServiceUnavailable, code)
+	var series structs.MetricsSeriesResponse
+	must.ErrorContains(t, msgpackrpc.CallWithCodec(codec, structs.MetricsStoreSeriesRPCMethod, &structs.MetricsSeriesRequest{
+		QueryOptions: query}, &series), unavailable)
+	var summary structs.MetricsSummaryResponse
+	must.ErrorContains(t, msgpackrpc.CallWithCodec(codec, structs.MetricsStoreSummaryRPCMethod, &structs.MetricsSummaryRequest{
+		JobID: "api", Group: "web", QueryOptions: query}, &summary), unavailable)
+	// Without the right to read, nothing is told.
+	must.ErrorContains(t, msgpackrpc.CallWithCodec(codec, structs.MetricsStoreHistoryRPCMethod, &structs.MetricsHistoryRequest{
+		JobID: "api", Group: "web", QueryOptions: structs.QueryOptions{Region: "global"}}, &history), structs.ErrPermissionDenied.Error())
+
+	var status structs.MetricsStoreStatusResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.MetricsStoreStatusRPCMethod, &structs.MetricsStoreStatusRequest{
+		QueryOptions: query}, &status))
+	must.False(t, status.Status.Enabled)
+	must.StrContains(t, status.Status.Error, file)
+
+	now := time.Now()
+	_, _, _, err = s.autoscalerUsageHistory("default", "api", "web", metricsstore.MetricCPU, now.Add(-time.Hour), now)
+	must.Error(t, err)
+	_, _, _, err = s.autoscalerGaugeHistory(metricsstore.MetricClusterNodesReady, nil, now.Add(-time.Hour), now)
+	must.Error(t, err)
+	_, err = s.autoscalerGaugePoints(metricsstore.MetricClusterNodesReady, nil, now.Add(-time.Hour), now)
+	must.Error(t, err)
+
+	// A reload and a sample of the servers run without it.
+	cfg := s.GetConfig()
+	cfg.MetricsStore = cfg.MetricsStore.Copy()
+	cfg.MetricsStore.Retention = 7 * 24 * time.Hour
+	must.NoError(t, s.Reload(cfg))
+}
+
+// TestMetricsStore_WrongConfiguration checks that a server does not start with
+// a wrong configuration of the store.
+func TestMetricsStore_WrongConfiguration(t *testing.T) {
+	ci.Parallel(t)
+	s := &Server{config: &Config{MetricsStore: metricsstore.DefaultConfig()}, logger: testlog.HCLogger(t)}
+	s.config.MetricsStore.Dir = t.TempDir()
+	s.config.MetricsStore.Retention = time.Second
+	must.ErrorContains(t, s.openMetricsStore(), "retention")
 }
 
 // TestMetricsStore_SeedAutoscaler checks that a new leader fills the usage

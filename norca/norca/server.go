@@ -288,8 +288,10 @@ type Server struct {
 	busTelemetryForeignLogged atomic.Int64
 
 	// metricsStore keeps the history of the task group usage of the bus;
-	// nil when it or the bus is disabled.
-	metricsStore *metricsstore.Store
+	// nil when it or the bus is disabled, and when it could not be opened:
+	// metricsStoreErr is why (openMetricsStore).
+	metricsStore    *metricsstore.Store
+	metricsStoreErr error
 
 	// scaledGroups is what the scaling policies scale (scaledGroupsLoop);
 	// it is kept with or without the metrics store.
