@@ -49,7 +49,7 @@ func OpenFindings() []Finding {
 	return []Finding{
 		{
 			ID:    "PV-1",
-			What:  "a promoted canary and the allocation beside it keep one index when the group is short of nodes",
+			What:  "a promoted canary and the older allocation beside it have one index as long as the group is short of nodes",
 			Kinds: []string{"P9/names"}, Applies: besidePromotedCanary,
 		},
 	}

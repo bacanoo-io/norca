@@ -5,6 +5,7 @@ package scheduler
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -541,5 +542,59 @@ func TestServiceSched_EmptyPlaceAfterFailedCanary(t *testing.T) {
 			p.scale(count + 1)
 			must.Eq(t, map[string]int{"s": min(count, 3) + 1}, running())
 		})
+	}
+}
+
+// While nodes are short, a promoted canary and the older allocation beside it have one index,
+// and another index is missing. It ends when nodes have room: the missing ones are filled, and
+// the older allocation is replaced with one of them.
+func TestServiceSched_PromotedCanaryIndex(t *testing.T) {
+	ci.Parallel(t)
+	p := newVersionCase(t, 0, true, true)
+	p.scale(1)
+	p.serve("s")
+	p.version("c", 1, func(j *structs.Job) { // one node has room for it
+		j.TaskGroups[0].Count = 4
+		j.TaskGroups[0].Constraints = []*structs.Constraint{{LTarget: "${meta.new}", RTarget: "yes", Operand: "="}}
+	})
+	p.add(1)
+	p.eval()
+	p.report()
+	d := p.deployment()
+	d.TaskGroups["web"].Promoted = true
+	must.NoError(t, p.h.State.UpsertDeployment(p.h.NextIndex(), d))
+	up := p.alloc(true).Copy()
+	up.DeploymentStatus.Canary = false
+	must.NoError(t, p.h.State.UpsertAllocs(structs.MsgTypeTestSetup, p.h.NextIndex(), []*structs.Allocation{up}))
+
+	rollout := func() (indexes []uint) {
+		for range 4 {
+			p.eval()
+			p.report()
+			d := p.deployment()
+			var ids []string
+			indexes = nil
+			for _, a := range p.allocs() {
+				if a.TerminalStatus() {
+					continue
+				}
+				indexes = append(indexes, a.Index())
+				if a.DeploymentID == d.ID && !a.DeploymentStatus.HasHealth() {
+					ids = append(ids, a.ID)
+				}
+			}
+			if d.Active() && len(ids) > 0 {
+				replHealthy(t, p.h, d.ID, ids...)
+			}
+		}
+		slices.Sort(indexes)
+		return indexes
+	}
+	must.Eq(t, []uint{0, 0}, rollout())
+	p.add(4)
+	must.Eq(t, []uint{0, 1, 2, 3}, rollout())
+	must.Eq(t, structs.DeploymentStatusSuccessful, p.deployment().Status)
+	for _, a := range p.allocs() {
+		must.True(t, a.TerminalStatus() || a.Job.Version == p.job.Version)
 	}
 }
