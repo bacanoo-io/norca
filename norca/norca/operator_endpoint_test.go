@@ -142,10 +142,16 @@ func TestOperator_RaftGetConfiguration_ACL(t *testing.T) {
 	}
 }
 
+// keepUnknownPeers turns the cleanup of the autopilot off: it takes a Raft peer that is no member of
+// the region out by itself, now and then before the test does.
+func keepUnknownPeers(c *Config) {
+	c.AutopilotConfig.CleanupDeadServers = false
+}
+
 func TestOperator_RaftRemovePeerByAddress(t *testing.T) {
 	ci.Parallel(t)
 
-	s1, cleanupS1 := TestServer(t, nil)
+	s1, cleanupS1 := TestServer(t, keepUnknownPeers)
 	defer cleanupS1()
 	codec := rpcClient(t, s1)
 	testutil.WaitForLeader(t, s1.RPC)
@@ -204,7 +210,7 @@ func TestOperator_RaftRemovePeerByAddress(t *testing.T) {
 func TestOperator_RaftRemovePeerByAddress_ACL(t *testing.T) {
 	ci.Parallel(t)
 
-	s1, root, cleanupS1 := TestACLServer(t, nil)
+	s1, root, cleanupS1 := TestACLServer(t, keepUnknownPeers)
 
 	defer cleanupS1()
 	codec := rpcClient(t, s1)
@@ -257,6 +263,7 @@ func TestOperator_RaftRemovePeerByID(t *testing.T) {
 	ci.Parallel(t)
 
 	s1, cleanupS1 := TestServer(t, func(c *Config) {
+		keepUnknownPeers(c)
 		c.RaftConfig.ProtocolVersion = 3
 	})
 	defer cleanupS1()
@@ -318,6 +325,7 @@ func TestOperator_RaftRemovePeerByID_ACL(t *testing.T) {
 	ci.Parallel(t)
 
 	s1, root, cleanupS1 := TestACLServer(t, func(c *Config) {
+		keepUnknownPeers(c)
 		c.RaftConfig.ProtocolVersion = 3
 	})
 	defer cleanupS1()

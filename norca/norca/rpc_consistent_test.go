@@ -27,6 +27,11 @@ func TestRPC_ConsistentRead(t *testing.T) {
 		s, cleanup := TestServer(t, func(c *Config) {
 			c.BootstrapExpect = 3
 			c.RPCHoldTimeout = 100 * time.Millisecond
+			// The first leader stays: with the 50 ms of a test server a busy machine elects
+			// new ones by itself.
+			c.RaftConfig.HeartbeatTimeout = 3 * time.Second
+			c.RaftConfig.ElectionTimeout = 3 * time.Second
+			c.RaftConfig.LeaderLeaseTimeout = 3 * time.Second
 		})
 		t.Cleanup(cleanup)
 		servers[i] = s
@@ -47,6 +52,9 @@ func TestRPC_ConsistentRead(t *testing.T) {
 	}
 	must.NotNil(t, leader)
 	must.Len(t, 2, followers)
+	testutil.WaitForResult(func() (bool, error) {
+		return leader.isReadyForConsistentReads(), nil
+	}, func(error) { t.Fatal("the leader is not ready for consistent reads") })
 
 	// A job written through the leader is visible to a consistent read
 	// served for a follower's client.
