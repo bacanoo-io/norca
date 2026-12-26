@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -381,6 +382,7 @@ func runVariableLoad(t *testing.T, servers []*Server) (stop func() error) {
 	var wg sync.WaitGroup
 	var writes atomic.Int64
 	var loadErr atomic.Value
+	var confirmed sync.Map // the last write to each path
 	for i, s := range servers {
 		wg.Add(1)
 		go func(i int, s *Server) {
@@ -391,10 +393,12 @@ func runVariableLoad(t *testing.T, servers []*Server) (stop func() error) {
 					return
 				default:
 				}
-				if err := writeTestVariable(s, fmt.Sprintf("nomad/jobs/load%d", i), fmt.Sprint(n)); err != nil {
+				path := fmt.Sprintf("nomad/jobs/load%d", i)
+				if err := writeWithAnyLeader(s, path, fmt.Sprint(n)); err != nil {
 					loadErr.Store(fmt.Errorf("write on %s: %w", s.config.NodeName, err))
 					return
 				}
+				confirmed.Store(path, fmt.Sprint(n))
 				if _, err := readTestVariable(s, "nomad/jobs/base", true); err != nil {
 					loadErr.Store(fmt.Errorf("read on %s: %w", s.config.NodeName, err))
 					return
@@ -413,7 +417,35 @@ func runVariableLoad(t *testing.T, servers []*Server) (stop func() error) {
 		if writes.Load() == 0 {
 			return fmt.Errorf("no Variables were written")
 		}
-		return nil
+		// No write that was confirmed is lost, also when the leader changed
+		var lost error
+		confirmed.Range(func(path, want any) bool {
+			waitForSeal(t, "the last write", func() bool {
+				var got string
+				got, lost = readTestVariable(servers[0], path.(string), false)
+				if lost == nil && got != want {
+					lost = fmt.Errorf("%s is %q, but %q was written", path, got, want)
+					return true
+				}
+				return lost == nil
+			})
+			return lost == nil
+		})
+		return lost
+	}
+}
+
+// writeWithAnyLeader writes a Variable, again when the leader changes: with one of three
+// servers down, a leader that hears nothing from the other one for its lease, which is 50 ms in
+// these tests, steps down.
+func writeWithAnyLeader(s *Server, path, value string) error {
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		err := writeTestVariable(s, path, value)
+		if err == nil || time.Now().After(deadline) || !slices.ContainsFunc(
+			[]error{structs.ErrNoLeader, raft.ErrNotLeader, raft.ErrLeadershipLost, raft.ErrLeadershipTransferInProgress},
+			func(change error) bool { return strings.Contains(err.Error(), change.Error()) }) {
+			return err
+		}
 	}
 }
 

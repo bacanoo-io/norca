@@ -326,7 +326,7 @@ func TestSeal_RewrapOnline(t *testing.T) {
 					return
 				default:
 				}
-				if err := writeTestVariable(s, fmt.Sprintf("nomad/jobs/load%d", i), fmt.Sprint(n)); err != nil {
+				if err := writeWithAnyLeader(s, fmt.Sprintf("nomad/jobs/load%d", i), fmt.Sprint(n)); err != nil {
 					loadErr.Store(fmt.Errorf("write on %s: %w", s.config.NodeName, err))
 					return
 				}
