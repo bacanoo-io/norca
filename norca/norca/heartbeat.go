@@ -7,6 +7,7 @@ package norca
 import (
 	"errors"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -48,7 +49,7 @@ type nodeHeartbeater struct {
 	// unheard are the nodes, by ID, that were not down when this server became the leader, and of
 	// which it has not heard since. They look ready in the state and can be gone all the same.
 	// A node leaves it with its first heartbeat, or once its timer expired and it was marked, so
-	// it is empty after the time that initializeHeartbeatTimers gives the nodes. It is nil until the timers are set up, and has the
+	// it is empty after failoverTTL. It is nil until the timers are set up, and has the
 	// lock of the timers.
 	unheard map[string]struct{}
 }
@@ -83,23 +84,55 @@ func (h *nodeHeartbeater) initializeHeartbeatTimers() error {
 	defer h.heartbeatTimersLock.Unlock()
 	h.unheard = map[string]struct{}{}
 
-	// Handle each node
-	for {
-		raw := iter.Next()
-		if raw == nil {
-			break
-		}
+	var expected []string    // the nodes that are not down
+	var wentDown []time.Time // when the others went down
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
 		node := raw.(*structs.Node)
 		if node.TerminalStatus() {
+			// The stored time has no fraction of a second.
+			wentDown = append(wentDown, time.Unix(node.StatusUpdatedAt+1, 0))
 			continue
 		}
 		// One with a timer sent a heartbeat while the leader still began.
 		if _, isHeard := h.heartbeatTimers[node.ID]; !isHeard {
 			h.unheard[node.ID] = struct{}{}
 		}
-		h.resetHeartbeatTimerLocked(node.ID, h.srv.config.FailoverHeartbeatTTL)
+		expected = append(expected, node.ID)
+	}
+
+	ttl := h.failoverTTL(len(expected), wentDown)
+	if ttl > h.srv.config.FailoverHeartbeatTTL {
+		h.logger.Info("the nodes can have been told to wait longer than failover_heartbeat_ttl for their next heartbeat",
+			"nodes", len(expected), "ttl", ttl)
+	}
+	for _, id := range expected {
+		h.resetHeartbeatTimerLocked(id, ttl)
 	}
 	return nil
+}
+
+// heartbeatInterval returns the shortest time that a node is told to wait for its next heartbeat
+// when n nodes send them. The longest is twice as much.
+func (h *nodeHeartbeater) heartbeatInterval(n int) time.Duration {
+	return helper.RateScaledInterval(h.srv.config.MaxHeartbeatsPerSecond, h.srv.config.MinHeartbeatTTL, n)
+}
+
+// failoverTTL returns how long a new leader waits for the first heartbeat of a node, when it
+// expects those of n nodes and others went down at the given times. It does not know what the
+// previous leader told a node, so it waits as long as that can have been, and the grace, but not
+// less than FailoverHeartbeatTTL.
+func (h *nodeHeartbeater) failoverTTL(n int, wentDown []time.Time) time.Duration {
+	now := time.Now()
+	longest := 2 * h.heartbeatInterval(n)
+
+	// Before a node went down it counted too, and the others were told to wait longer. What is
+	// left of that wait matters when many went down just now.
+	slices.SortFunc(wentDown, func(a, b time.Time) int { return b.Compare(a) })
+	for i, at := range wentDown {
+		since := max(0, now.Sub(at)) // the clock of the previous leader can be ahead
+		longest = max(longest, 2*h.heartbeatInterval(n+i+1)-since)
+	}
+	return max(h.srv.config.FailoverHeartbeatTTL, longest+h.srv.config.HeartbeatGrace)
 }
 
 // resetHeartbeatTimer is used to reset the TTL of a heartbeat.
@@ -119,8 +152,7 @@ func (h *nodeHeartbeater) resetHeartbeatTimer(id string) (time.Duration, error) 
 	delete(h.unheard, id)
 
 	// Compute the target TTL value
-	n := len(h.heartbeatTimers)
-	ttl := helper.RateScaledInterval(h.srv.config.MaxHeartbeatsPerSecond, h.srv.config.MinHeartbeatTTL, n)
+	ttl := h.heartbeatInterval(len(h.heartbeatTimers))
 	ttl += helper.RandomStagger(ttl)
 
 	// Reset the TTL

@@ -34,6 +34,12 @@ func restoredNodeGoesDown(t *testing.T, srv *Server, nodeID string, restored tim
 	must.Greater(t, ttl-time.Second, time.Since(restored), must.Sprint("not before the failover TTL"))
 }
 
+// shortFailoverTTL lets a leader wait for ttl only: the clients of the server send their heartbeats
+// more often than that.
+func shortFailoverTTL(c *Config, ttl time.Duration) {
+	c.FailoverHeartbeatTTL, c.MinHeartbeatTTL, c.HeartbeatGrace = ttl, ttl/4, ttl/4
+}
+
 // registerSilentNode registers a ready node through Raft only: no heartbeat
 // timer is created for it, as for a node of a backup whose client is gone.
 func registerSilentNode(t *testing.T, srv *Server) *structs.Node {
@@ -70,7 +76,7 @@ func TestHeartbeat_RestoreBootstrapNodesGoDown(t *testing.T) {
 		c.DevMode = false
 		c.DataDir = t.TempDir()
 		c.NumSchedulers = 0
-		c.FailoverHeartbeatTTL = ttl
+		shortFailoverTTL(c, ttl)
 	})
 	defer cleanupDst()
 	testutil.WaitForLeader(t, dst.RPC)
@@ -87,7 +93,7 @@ func TestHeartbeat_FullRestoreNodesGoDown(t *testing.T) {
 	ci.Parallel(t)
 
 	const ttl = 3 * time.Second
-	ft, cleanup := newFullRestoreTest(t, 0, func(c *Config) { c.FailoverHeartbeatTTL = ttl })
+	ft, cleanup := newFullRestoreTest(t, 0, func(c *Config) { shortFailoverTTL(c, ttl) })
 	defer cleanup()
 	node := registerSilentNode(t, ft.srv)
 	record := ft.save()

@@ -613,7 +613,8 @@ type ServerConfig struct {
 
 	// FailoverHeartbeatTTL is the TTL applied to heartbeats after
 	// a new leader is elected, since we no longer know the status
-	// of all the heartbeats.
+	// of all the heartbeats. The leader waits longer when the nodes can
+	// have been told to send their next heartbeat later than that.
 	FailoverHeartbeatTTL    time.Duration
 	FailoverHeartbeatTTLHCL string `hcl:"failover_heartbeat_ttl" json:"-"`
 
