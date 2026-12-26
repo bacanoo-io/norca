@@ -544,8 +544,11 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	}
 
 	// Handle the in-place updates
+	// (Norca) The deployment can be one of an older version, which ends or has ended: the
+	// update does not make an allocation part of that.
+	older := s.job != nil && s.deployment != nil && !isVersion(s.job, s.deployment.JobCreateIndex, s.deployment.JobVersion)
 	for _, update := range results.inplaceUpdate {
-		if update.DeploymentID != s.deployment.GetID() {
+		if !older && update.DeploymentID != s.deployment.GetID() {
 			update.DeploymentID = s.deployment.GetID()
 			update.DeploymentStatus = nil
 		}

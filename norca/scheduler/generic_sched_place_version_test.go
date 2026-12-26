@@ -474,6 +474,42 @@ func TestServiceSched_NotInTheDeploymentBefore(t *testing.T) {
 	must.Eq(t, 3, placed)
 }
 
+// Version 1 has no update block either, and only changes in place. An allocation that scaling
+// added is no part of the deployment of version 0, and its update does not make it one.
+func TestServiceSched_InPlaceNotInTheDeploymentBefore(t *testing.T) {
+	ci.Parallel(t)
+	for _, status := range []string{structs.DeploymentStatusRunning, structs.DeploymentStatusSuccessful} {
+		t.Run(status, func(t *testing.T) {
+			p := newVersionCase(t, 0, true, false)
+			p.eval()
+			p.report()
+			p.add(1)
+			p.scale(4)
+			p.report()
+			p.status(status)
+			before := map[string]*structs.Allocation{}
+			for _, a := range p.allocs() {
+				before[a.ID] = a
+			}
+			must.MapLen(t, 4, before)
+			p.register(func(j *structs.Job) {
+				j.TaskGroups[0].Update, j.Update = nil, structs.UpdateStrategy{}
+				j.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 7, Interval: time.Hour, Delay: time.Minute, DelayFunction: "constant"}
+			})
+			p.eval()
+			must.Len(t, 4, p.allocs())
+			for _, a := range p.allocs() {
+				must.Eq(t, p.job.Version, a.Job.Version)
+				must.Eq(t, before[a.ID].DeploymentID, a.DeploymentID, must.Sprint(a.Name))
+				must.Eq(t, before[a.ID].DeploymentStatus, a.DeploymentStatus, must.Sprint(a.Name))
+			}
+			state := p.deployment().TaskGroups["web"]
+			must.Eq(t, 3, state.PlacedAllocs)
+			must.Eq(t, 3, state.DesiredTotal)
+		})
+	}
+}
+
 // The place that no node had room for when version s was rolled out stays empty while the
 // canaries of version c wait. When they have failed, it gets version s, as one that a scaling
 // adds. A place that only version c has does not: that one failed.

@@ -78,6 +78,13 @@ func TestVersions(t *testing.T) {
 			after.Allocs = append(slices.Clone(before.Allocs), a)
 			must.Eq(t, c.want, kinds(check.Versions(&before, &after, current)))
 			must.SliceEmpty(t, check.Versions(&after, &after, current))
+
+			// The same allocation was there, and comes into the deployment with an update
+			outside := *a
+			outside.DeploymentID = ""
+			before.Allocs = append(slices.Clone(before.Allocs), &outside)
+			want := slices.DeleteFunc(slices.Clone(c.want), func(kind string) bool { return kind != "version/deployment" })
+			must.Eq(t, want, kinds(check.Versions(&before, &after, current)))
 		})
 	}
 }

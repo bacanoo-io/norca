@@ -174,7 +174,7 @@ BUG FIXES:
 
 * scheduler: When the canaries of a version have failed, an allocation that had no room when the version before was rolled out is placed as soon as a node has room, with that version. Before, it stayed missing until the next version of the job was registered.
 
-* scheduler: A version without an `update` block is not placed as part of the deployment of the version before, when that still ran. That deployment is cancelled, as before.
+* scheduler: The allocations of a version without an `update` block do not become part of the deployment of the version before, neither new ones, when that still ran, nor those that are updated in place. That deployment is cancelled when it still runs, as before.
 
 * scheduler: The placement score of a canary in a group that was scaled to 0 is a number. Before, it was minus infinity on a node that ran an allocation of the group.
 

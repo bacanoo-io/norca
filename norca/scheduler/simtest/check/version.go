@@ -18,18 +18,20 @@ import (
 //     nobody promoted, and nobody gets one that was replaced already. The current one is
 //     right too when its tasks are the same.
 //   - Else each has the current version.
-//   - The deployment of an allocation is one of its version.
+//   - The deployment of an allocation is one of its version. One that is updated in place can
+//     stay in that of an older version, and does not come into one.
 func Versions(before, after *Cluster, job *structs.Job) []Violation {
 	if job == nil || perNode(job) {
 		return nil
 	}
-	known := make(map[string]bool, len(before.Allocs))
+	known := make(map[string]*structs.Allocation, len(before.Allocs))
 	for _, a := range before.Allocs {
-		known[a.ID] = true
+		known[a.ID] = a
 	}
 	var out []Violation
 	for _, a := range after.LiveOf(job.Namespace, job.ID, "") {
-		if known[a.ID] || a.Job.CreateIndex != job.CreateIndex {
+		old := known[a.ID]
+		if a.Job.CreateIndex != job.CreateIndex || old != nil && old.DeploymentID == a.DeploymentID {
 			continue
 		}
 		add := func(check, format string, args ...any) {
@@ -42,6 +44,9 @@ func Versions(before, after *Cluster, job *structs.Job) []Violation {
 					add("deployment", "it has version %d, and is part of a deployment of version %d", a.Job.Version, d.JobVersion)
 				}
 			}
+		}
+		if old != nil {
+			continue
 		}
 		if a.DeploymentStatus != nil && a.DeploymentStatus.Canary {
 			if a.Job.Version != job.Version {
