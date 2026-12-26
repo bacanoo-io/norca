@@ -5,10 +5,12 @@
 package allocdir
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	hclog "github.com/hashicorp/go-hclog"
 )
 
@@ -83,32 +85,23 @@ func newTaskDir(logger hclog.Logger, clientAllocDir, allocDir, taskName string) 
 // allows skipping chroot creation if the caller knows it has already been
 // done. client.alloc_dir will be skipped.
 func (t *TaskDir) Build(createChroot bool, chroot map[string]string) error {
-	if err := os.MkdirAll(t.Dir, 0777); err != nil {
+	if err := os.MkdirAll(t.AllocDir, 0755); err != nil {
 		return err
 	}
 
 	// Make the task directory have non-root permissions.
-	if err := dropDirPermissions(t.Dir, os.ModePerm); err != nil {
+	if err := t.makeDir(t.Dir, os.ModePerm); err != nil {
 		return err
 	}
 
 	// Create a local directory that each task can use.
-	if err := os.MkdirAll(t.LocalDir, 0777); err != nil {
-		return err
-	}
-
-	if err := dropDirPermissions(t.LocalDir, os.ModePerm); err != nil {
+	if err := t.makeDir(t.LocalDir, os.ModePerm); err != nil {
 		return err
 	}
 
 	// Create the directories that should be in every task.
 	for dir, perms := range TaskDirs {
-		absdir := filepath.Join(t.Dir, dir)
-		if err := os.MkdirAll(absdir, perms); err != nil {
-			return err
-		}
-
-		if err := dropDirPermissions(absdir, perms); err != nil {
+		if err := t.makeDir(filepath.Join(t.Dir, dir), perms); err != nil {
 			return err
 		}
 	}
@@ -118,12 +111,8 @@ func (t *TaskDir) Build(createChroot bool, chroot map[string]string) error {
 	// If there's no isolation the task will use the host path to the
 	// shared alloc dir.
 	if createChroot {
-		// If the path doesn't exist OR it exists and is empty, link it
-		empty, _ := pathEmpty(t.SharedTaskDir)
-		if !pathExists(t.SharedTaskDir) || empty {
-			if err := linkDir(t.SharedAllocDir, t.SharedTaskDir); err != nil {
-				return fmt.Errorf("Failed to mount shared directory for task: %v", err)
-			}
+		if err := t.linkSharedDir(); err != nil {
+			return err
 		}
 	}
 
@@ -132,7 +121,7 @@ func (t *TaskDir) Build(createChroot bool, chroot map[string]string) error {
 		return err
 	}
 
-	if err := dropDirPermissions(t.SecretsDir, os.ModePerm); err != nil {
+	if err := t.makeDir(t.SecretsDir, os.ModePerm); err != nil {
 		return err
 	}
 
@@ -141,7 +130,7 @@ func (t *TaskDir) Build(createChroot bool, chroot map[string]string) error {
 		return err
 	}
 
-	if err := dropDirPermissions(t.PrivateDir, os.ModePerm); err != nil {
+	if err := t.makeDir(t.PrivateDir, os.ModePerm); err != nil {
 		return err
 	}
 
@@ -155,6 +144,39 @@ func (t *TaskDir) Build(createChroot bool, chroot map[string]string) error {
 	return nil
 }
 
+// makeDir makes the directory path if it is missing, and gives it the permissions
+// of dropDirPermissions. The directory of the task may hold what a task has put
+// there, as with a data directory moved from an earlier allocation: a link there is
+// not followed (Norca).
+func (t *TaskDir) makeDir(path string, perm os.FileMode) error {
+	return makeDir(t.AllocDir, path, perm)
+}
+
+func makeDir(allocDir, path string, perm os.FileMode) error {
+	dir, err := taskfs.MkdirAll(allocDir, path, perm)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dropDirPermissions(dir, perm)
+}
+
+// linkSharedDir links the shared directory of the allocation into the directory of
+// the task, if it isn't yet.
+func (t *TaskDir) linkSharedDir() error {
+	// If the path doesn't exist OR it exists and is empty, link it
+	empty, err := pathEmpty(t.SharedTaskDir)
+	if errors.Is(err, taskfs.ErrWrongType) {
+		return fmt.Errorf("Failed to mount shared directory for task: %w", err)
+	}
+	if !pathExists(t.SharedTaskDir) || empty {
+		if err := linkDir(t.SharedAllocDir, t.SharedTaskDir); err != nil {
+			return fmt.Errorf("Failed to mount shared directory for task: %v", err)
+		}
+	}
+	return nil
+}
+
 // Remount mounts again what Build mounted in the task directory and is gone,
 // as after a restart of the host: the link of the shared alloc directory
 // for chroot isolation, and the tmpfs of the secrets and private
@@ -162,11 +184,8 @@ func (t *TaskDir) Build(createChroot bool, chroot map[string]string) error {
 // mounted anew: what was written to it before is lost.
 func (t *TaskDir) Remount(createChroot bool) (secretsLost bool, err error) {
 	if createChroot {
-		empty, _ := pathEmpty(t.SharedTaskDir)
-		if !pathExists(t.SharedTaskDir) || empty {
-			if err := linkDir(t.SharedAllocDir, t.SharedTaskDir); err != nil {
-				return false, fmt.Errorf("Failed to mount shared directory for task: %v", err)
-			}
+		if err := t.linkSharedDir(); err != nil {
+			return false, err
 		}
 	}
 
@@ -186,7 +205,7 @@ func mountLostSecretDirs(dirs ...string) (lost bool, err error) {
 		if err := createSecretDir(dir); err != nil {
 			return true, err
 		}
-		if err := dropDirPermissions(dir, os.ModePerm); err != nil {
+		if err := makeDir(taskfs.AllocDirOf(dir), dir, os.ModePerm); err != nil {
 			return true, err
 		}
 	}

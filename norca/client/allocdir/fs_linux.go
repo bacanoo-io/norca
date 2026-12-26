@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package allocdir
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"golang.org/x/sys/unix"
 )
 
@@ -24,18 +26,33 @@ const (
 // linkDir bind mounts src to dst as Linux doesn't support hardlinking
 // directories.
 func linkDir(src, dst string) error {
-	if err := os.MkdirAll(dst, 0777); err != nil {
+	// dst is in the directory of a task: no link is followed there, and the mount
+	// is on the opened directory (Norca).
+	base := taskfs.AllocDirOf(dst)
+	from, err := taskfs.OpenDir(base, src)
+	if err != nil {
 		return err
 	}
+	defer from.Close()
+	to, err := taskfs.MkdirAll(base, dst, 0777)
+	if err != nil {
+		return err
+	}
+	defer to.Close()
 
-	return syscall.Mount(src, dst, "", syscall.MS_BIND, "")
+	return from.WithPath(func(src string) error {
+		return to.WithPath(func(dst string) error {
+			return syscall.Mount(src, dst, "", syscall.MS_BIND, "")
+		})
+	})
 }
 
 // unlinkDir unmounts a bind mounted directory as Linux doesn't support
 // hardlinking directories. If the dir is already unmounted no error is
-// returned.
+// returned. A link in place of dir counts as unmounted: it may lead to a mount of
+// the host (Norca).
 func unlinkDir(dir string) error {
-	if err := syscall.Unmount(dir, 0); err != nil {
+	if err := unix.Unmount(dir, unix.UMOUNT_NOFOLLOW); err != nil {
 		if err != syscall.EINVAL {
 			return err
 		}
@@ -46,38 +63,43 @@ func unlinkDir(dir string) error {
 // createSecretDir creates the secrets dir folder at the given path using a
 // tmpfs
 func createSecretDir(dir string) error {
+	base := taskfs.AllocDirOf(dir)
+	opened, err := taskfs.MkdirAll(base, dir, 0777)
+	if err != nil {
+		return err
+	}
+	defer opened.Close()
+
 	// Only mount the tmpfs if we are root
-	if unix.Geteuid() == 0 {
-		if err := os.MkdirAll(dir, 0777); err != nil {
-			return err
-		}
-
-		// Check for marker file and skip mounting if it exists
-		marker := filepath.Join(dir, secretMarker)
-		if _, err := os.Stat(marker); err == nil {
-			return nil
-		}
-
-		flags := uintptr(syscall.MS_NOEXEC)
-		options := fmt.Sprintf("size=%dm", secretDirTmpfsSize)
-		if err := syscall.Mount("tmpfs", dir, "tmpfs", flags, options); err != nil {
-			return os.NewSyscallError("mount", err)
-		}
-
-		// Create the marker file so we don't try to mount more than once
-		f, err := os.OpenFile(marker, os.O_RDWR|os.O_CREATE, 0666)
-		if err != nil {
-			// Hard fail since if this fails something is really wrong
-			return err
-		}
-		f.Close()
+	if unix.Geteuid() != 0 {
 		return nil
 	}
 
-	return os.MkdirAll(dir, 0777)
+	// Check for marker file and skip mounting if it exists
+	if _, err := opened.Lstat(secretMarker); err == nil {
+		return nil
+	}
+
+	flags := uintptr(syscall.MS_NOEXEC)
+	options := fmt.Sprintf("size=%dm", secretDirTmpfsSize)
+	err = opened.WithPath(func(path string) error {
+		return syscall.Mount("tmpfs", path, "tmpfs", flags, options)
+	})
+	if err != nil {
+		return os.NewSyscallError("mount", err)
+	}
+
+	// Create the marker file so we don't try to mount more than once. The
+	// directory opened above is the one below the tmpfs.
+	f, err := taskfs.OpenAppend(base, filepath.Join(dir, secretMarker), 0666)
+	if err != nil {
+		// Hard fail since if this fails something is really wrong
+		return err
+	}
+	return f.Close()
 }
 
-// createSecretDir removes the secrets dir folder
+// removeSecretDir removes the secrets dir folder
 func removeSecretDir(dir string) error {
 	if unix.Geteuid() == 0 {
 		if err := unlinkDir(dir); err != nil {

@@ -4,9 +4,7 @@
 package allocdir
 
 import (
-	"os"
-	"path/filepath"
-
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"golang.org/x/sys/unix"
 )
 
@@ -18,6 +16,11 @@ func secretDirMounted(dir string) bool {
 	if unix.Geteuid() != 0 {
 		return true
 	}
-	_, err := os.Stat(filepath.Join(dir, secretMarker))
+	opened, err := taskfs.OpenDir(taskfs.AllocDirOf(dir), dir)
+	if err != nil {
+		return false
+	}
+	defer opened.Close()
+	_, err = opened.Lstat(secretMarker)
 	return err == nil
 }

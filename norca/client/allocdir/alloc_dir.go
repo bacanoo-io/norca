@@ -22,6 +22,7 @@ import (
 
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper/escapingfs"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	hclog "github.com/hashicorp/go-hclog"
 	multierror "github.com/hashicorp/go-multierror"
@@ -160,56 +161,10 @@ func (d *AllocDir) Snapshot(w io.Writer) error {
 	tw := tar.NewWriter(w)
 	defer tw.Close()
 
-	walkFn := func(path string, fileInfo os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-
-		// Include the path of the file name relative to the alloc dir
-		// so that we can put the files in the right directories
-		relPath, err := filepath.Rel(d.AllocDir, path)
-		if err != nil {
-			return err
-		}
-		link := ""
-		if fileInfo.Mode()&os.ModeSymlink != 0 {
-			target, err := os.Readlink(path)
-			if err != nil {
-				return fmt.Errorf("error reading symlink: %v", err)
-			}
-			link = target
-		}
-		hdr, err := tar.FileInfoHeader(fileInfo, link)
-		if err != nil {
-			return fmt.Errorf("error creating file header: %v", err)
-		}
-		hdr.Name = relPath
-		if err := tw.WriteHeader(hdr); err != nil {
-			return err
-		}
-
-		// If it's a directory or symlink we just write the header into the tar
-		if fileInfo.IsDir() || (fileInfo.Mode()&os.ModeSymlink != 0) {
-			return nil
-		}
-
-		// Write the file into the archive
-		file, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer file.Close()
-
-		if _, err := io.Copy(tw, file); err != nil {
-			return err
-		}
-		return nil
-	}
-
 	// Walk through all the top level directories and add the files and
 	// directories in the archive
 	for _, path := range rootPaths {
-		if err := filepath.Walk(path, walkFn); err != nil {
+		if err := d.snapshotPath(tw, path); err != nil {
 			allocID := filepath.Base(d.AllocDir)
 			if writeErr := writeError(tw, allocID, err); writeErr != nil {
 				// This could be bad; other side won't know
@@ -224,6 +179,80 @@ func (d *AllocDir) Snapshot(w io.Writer) error {
 	}
 
 	return nil
+}
+
+// snapshotPath writes the directory path of the allocation, and what is below it,
+// into the archive. The tasks may still write there: a link is archived as a link,
+// and nothing that takes the place of a file or a directory in the meantime is
+// followed (Norca).
+func (d *AllocDir) snapshotPath(tw *tar.Writer, path string) error {
+	parent, err := taskfs.OpenDir(d.AllocDir, filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	// Include the path of the file name relative to the alloc dir
+	// so that we can put the files in the right directories
+	relPath, err := filepath.Rel(d.AllocDir, path)
+	if err != nil {
+		return err
+	}
+	return snapshotEntry(tw, parent, filepath.Base(path), relPath)
+}
+
+func snapshotEntry(tw *tar.Writer, parent *taskfs.Dir, name, relPath string) error {
+	fileInfo, err := parent.Lstat(name)
+	if err != nil {
+		return err
+	}
+	link := ""
+	if fileInfo.Mode()&os.ModeSymlink != 0 {
+		target, err := parent.Readlink(name)
+		if err != nil {
+			return fmt.Errorf("error reading symlink: %v", err)
+		}
+		link = target
+	}
+	hdr, err := tar.FileInfoHeader(fileInfo, link)
+	if err != nil {
+		return fmt.Errorf("error creating file header: %v", err)
+	}
+	hdr.Name = relPath
+	if err := tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+
+	switch {
+	case fileInfo.Mode()&os.ModeSymlink != 0:
+		// The header has the target
+		return nil
+	case fileInfo.IsDir():
+		dir, err := parent.OpenDir(name)
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		entries, err := dir.ReadDir()
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if err := snapshotEntry(tw, dir, entry.Name(), filepath.Join(relPath, entry.Name())); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	// Write the file into the archive
+	file, err := parent.Open(name)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	_, err = io.Copy(tw, file)
+	return err
 }
 
 // Move other alloc directory's shared path and local dir to this alloc dir.
@@ -248,7 +277,7 @@ func (d *AllocDir) Move(other *AllocDir, tasks []*structs.Task) error {
 			return fmt.Errorf("error moving data dir: %q is not a directory", otherDataDir)
 		}
 		os.Remove(dataDir) // remove an empty data dir if it exists
-		if err := os.Rename(otherDataDir, dataDir); err != nil {
+		if err := moveDir(otherDataDir, dataDir); err != nil {
 			return fmt.Errorf("error moving data dir: %v", err)
 		}
 	}
@@ -270,12 +299,27 @@ func (d *AllocDir) Move(other *AllocDir, tasks []*structs.Task) error {
 			}
 			localDir := filepath.Join(newTaskDir, TaskLocal)
 			os.Remove(localDir) // remove an empty local dir if it exists
-			if err := os.Rename(otherTaskLocal, localDir); err != nil {
+			if err := moveDir(otherTaskLocal, localDir); err != nil {
 				return fmt.Errorf("error moving task %q local dir: %v", task.Name, err)
 			}
 		}
 	}
 
+	return nil
+}
+
+// moveDir renames the directory from, and checks that it was one: the task that
+// can write its parent may have replaced it since it was checked (Norca).
+func moveDir(from, to string) error {
+	if err := os.Rename(from, to); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(to); err != nil {
+		return err
+	} else if !fi.IsDir() {
+		_ = os.Remove(to)
+		return fmt.Errorf("%q is not a directory", from)
+	}
 	return nil
 }
 
@@ -347,22 +391,33 @@ func (d *AllocDir) Build() error {
 	}
 
 	// Make the shared directory and make it available to all user/groups.
-	if err := os.MkdirAll(d.SharedDir, 0777); err != nil {
+	shared, err := taskfs.MkdirAll(d.AllocDir, d.SharedDir, 0777)
+	if err != nil {
 		return err
 	}
+	defer shared.Close()
 
 	// Make the shared directory have non-root permissions.
-	if err := dropDirPermissions(d.SharedDir, os.ModePerm); err != nil {
+	if err := dropDirPermissions(shared, os.ModePerm); err != nil {
 		return err
 	}
 
 	// Create shared subdirs
-	for _, dir := range SharedAllocDirs {
-		p := filepath.Join(d.SharedDir, dir)
-		if err := os.MkdirAll(p, 0777); err != nil {
+	for _, name := range SharedAllocDirs {
+		dir, err := shared.Mkdir(name, 0777)
+		if errors.Is(err, taskfs.ErrWrongType) {
+			// Build runs again after a restart of the client, and a task may have
+			// replaced the directory. That is no reason to stop the other tasks: what
+			// is there stays as it is, and what needs the directory fails (Norca).
+			d.logger.Error("found something else in place of a shared directory", "error", err)
+			continue
+		}
+		if err != nil {
 			return err
 		}
-		if err := dropDirPermissions(p, os.ModePerm); err != nil {
+		err = dropDirPermissions(dir, os.ModePerm)
+		_ = dir.Close()
+		if err != nil {
 			return err
 		}
 	}
@@ -419,10 +474,7 @@ func (d *AllocDir) Stat(path string) (*cstructs.AllocFileInfo, error) {
 	}
 
 	p := filepath.Join(d.AllocDir, path)
-	if err := d.checkProtected(path, p); err != nil {
-		return nil, err
-	}
-	info, err := os.Stat(p)
+	info, err := d.statReadable(path, p)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +483,7 @@ func (d *AllocDir) Stat(path string) (*cstructs.AllocFileInfo, error) {
 
 	return &cstructs.AllocFileInfo{
 		Size:        info.Size(),
-		Name:        info.Name(),
+		Name:        filepath.Base(p),
 		IsDir:       info.IsDir(),
 		FileMode:    info.Mode().String(),
 		ModTime:     info.ModTime(),
@@ -531,31 +583,67 @@ func refuseProtected(path string, dirs []protectedDir, paths ...string) error {
 // such a link, but a sidecar that makes one in the shared alloc directory
 // would otherwise hand the secrets of the other tasks, their workload
 // identity tokens included, to any token with read-fs or read-logs.
-func (d *AllocDir) checkProtected(path, p string) error {
-	paths := []string{p}
+//
+// It returns p with its links resolved, or the error for a missing p.
+func (d *AllocDir) checkProtected(path, p string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(p)
-	switch {
-	case err == nil:
-		paths = append(paths, resolved)
-	case errors.Is(err, iofs.ErrNotExist):
-		// Nothing to resolve: opening it fails, and checkOpened checks
-		// what a later open finds.
-	default:
-		return fmt.Errorf("Failed to resolve path %s: %v", path, err)
+	if err != nil {
+		if refused := refuseProtected(path, d.protectedDirs(), p); refused != nil {
+			return "", refused
+		}
+		if errors.Is(err, iofs.ErrNotExist) {
+			return "", err
+		}
+		return "", fmt.Errorf("Failed to resolve path %s: %v", path, err)
 	}
-	return refuseProtected(path, d.protectedDirs(), paths...)
+	return resolved, refuseProtected(path, d.protectedDirs(), p, resolved)
 }
 
-// openReadable opens p for the file system API (path as in checkProtected).
-// The file it opened is checked again where the platform names the file of
-// a descriptor (Linux): the task may swap a link between the checks and the
-// open, so the opened file must still be within the allocation directory
-// and outside the secrets and private directories.
-func (d *AllocDir) openReadable(path, p string) (*os.File, error) {
-	if err := d.checkProtected(path, p); err != nil {
+// readableDir checks p as checkProtected and opens the directory of the file that it
+// leads to, which is returned with the name of the file there. No link is followed
+// after the check, so a link that the task makes in the meantime leads nowhere
+// (taskfs). The name is empty for the allocation directory itself.
+func (d *AllocDir) readableDir(path, p string) (dir *taskfs.Dir, name string, err error) {
+	resolved, err := d.checkProtected(path, p)
+	if err != nil {
+		return nil, "", err
+	}
+	base, err := filepath.EvalSymlinks(d.AllocDir)
+	if err != nil {
+		return nil, "", err
+	}
+	if resolved == base {
+		dir, err = taskfs.OpenDir(base, base)
+		return dir, "", err
+	}
+	dir, err = taskfs.OpenDir(base, filepath.Dir(resolved))
+	return dir, filepath.Base(resolved), err
+}
+
+// statReadable returns what p is, for the file system API.
+func (d *AllocDir) statReadable(path, p string) (os.FileInfo, error) {
+	dir, name, err := d.readableDir(path, p)
+	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(p)
+	defer dir.Close()
+	if name == "" {
+		return dir.Stat()
+	}
+	return dir.Lstat(name)
+}
+
+// openReadable opens the regular file or the directory p for the file system API
+// (path as in checkProtected). The file it opened is checked again where the platform
+// names the file of a descriptor (Linux): it must be within the allocation directory
+// and outside the secrets and private directories, whatever led to it.
+func (d *AllocDir) openReadable(path, p string) (*os.File, error) {
+	dir, name, err := d.readableDir(path, p)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	f, err := openEntry(dir, name)
 	if err != nil {
 		return nil, err
 	}
@@ -564,6 +652,23 @@ func (d *AllocDir) openReadable(path, p string) (*os.File, error) {
 		return nil, err
 	}
 	return f, nil
+}
+
+func openEntry(dir *taskfs.Dir, name string) (*os.File, error) {
+	if name == "" {
+		return dir.File()
+	}
+	if fi, err := dir.Lstat(name); err != nil {
+		return nil, err
+	} else if !fi.IsDir() {
+		return dir.Open(name)
+	}
+	sub, err := dir.OpenDir(name)
+	if err != nil {
+		return nil, err
+	}
+	defer sub.Close()
+	return sub.File()
 }
 
 // checkOpened checks the file f, opened for path, by the name the kernel
@@ -663,7 +768,7 @@ func fileCopy(src, dst string, uid, gid int, perm os.FileMode) error {
 	}
 	defer srcFile.Close()
 
-	dstFile, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE, perm)
+	dstFile, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return fmt.Errorf("Couldn't create destination file %v: %v", dst, err)
 	}
@@ -684,7 +789,8 @@ func fileCopy(src, dst string, uid, gid int, perm os.FileMode) error {
 
 // pathExists is a helper function to check if the path exists.
 func pathExists(path string) bool {
-	if _, err := os.Stat(path); err != nil {
+	// A link in place of the path exists, wherever it leads (Norca).
+	if _, err := os.Lstat(path); err != nil {
 		if os.IsNotExist(err) {
 			return false
 		}
@@ -693,18 +799,16 @@ func pathExists(path string) bool {
 }
 
 // pathEmpty returns true if a path exists, is listable, and is empty. If the
-// path does not exist or is not listable an error is returned.
+// path does not exist or is not listable an error is returned. The path is that
+// of a directory in the directory of a task, and not of a link there (Norca).
 func pathEmpty(path string) (bool, error) {
-	f, err := os.Open(path)
+	dir, err := taskfs.OpenDir(taskfs.AllocDirOf(path), path)
 	if err != nil {
 		return false, err
 	}
-	defer f.Close()
-	entries, err := f.Readdir(1)
-	if err != nil && err != io.EOF {
-		return false, err
-	}
-	return len(entries) == 0, nil
+	defer dir.Close()
+	entries, err := dir.ReadDir()
+	return err == nil && len(entries) == 0, err
 }
 
 // createDir creates a directory structure inside the basepath. This functions

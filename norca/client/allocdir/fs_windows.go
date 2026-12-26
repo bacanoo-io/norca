@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package allocdir
@@ -6,6 +7,8 @@ package allocdir
 import (
 	"os"
 	"path/filepath"
+
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 )
 
 var (
@@ -39,7 +42,7 @@ func unlinkDir(dir string) error {
 
 // createSecretDir creates the secrets dir folder at the given path
 func createSecretDir(dir string) error {
-	return os.MkdirAll(dir, 0777)
+	return makeDir(taskfs.AllocDirOf(dir), dir, 0777)
 }
 
 // removeSecretDir removes the secrets dir folder
@@ -48,7 +51,7 @@ func removeSecretDir(dir string) error {
 }
 
 // The windows version does nothing currently.
-func dropDirPermissions(path string, desired os.FileMode) error {
+func dropDirPermissions(dir *taskfs.Dir, desired os.FileMode) error {
 	return nil
 }
 

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"syscall"
 
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/helper/users"
 	"golang.org/x/sys/unix"
 )
@@ -34,9 +35,9 @@ var (
 
 // dropDirPermissions gives full access to a directory to all users and sets
 // the owner to nobody.
-func dropDirPermissions(path string, desired os.FileMode) error {
-	if err := os.Chmod(path, desired|0777); err != nil {
-		return fmt.Errorf("Chmod(%v) failed: %v", path, err)
+func dropDirPermissions(dir *taskfs.Dir, desired os.FileMode) error {
+	if err := dir.Chmod(desired | 0777); err != nil {
+		return fmt.Errorf("Chmod(%v) failed: %v", dir.Path(""), err)
 	}
 
 	// Can't change owner if not root.
@@ -59,8 +60,8 @@ func dropDirPermissions(path string, desired os.FileMode) error {
 		return err
 	}
 
-	if err := os.Chown(path, uid, gid); err != nil {
-		return fmt.Errorf("Couldn't change owner/group of %v to (uid: %v, gid: %v): %v", path, uid, gid, err)
+	if err := dir.Chown(uid, gid); err != nil {
+		return fmt.Errorf("Couldn't change owner/group of %v to (uid: %v, gid: %v): %v", dir.Path(""), uid, gid, err)
 	}
 
 	return nil
