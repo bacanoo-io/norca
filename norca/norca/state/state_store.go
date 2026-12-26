@@ -1004,9 +1004,8 @@ func (s *StateStore) UpsertNode(msgType structs.MessageType, index uint64, node 
 		}
 	}
 
-	err := upsertNodeTxn(txn, index, node, opts...)
-	if err != nil {
-		return nil
+	if err := upsertNodeTxn(txn, index, node, opts...); err != nil {
+		return err
 	}
 	return txn.Commit()
 }
@@ -1105,15 +1104,16 @@ func upsertNodeTxn(txn *txn, index uint64, node *structs.Node, opts ...NodeUpser
 	return nil
 }
 
-// DeleteNode deregisters a batch of nodes
+// DeleteNode deregisters a batch of nodes. A node that is gone already is no
+// error and does not keep the others: between the check of a request and this
+// write somebody else can have removed it.
 func (s *StateStore) DeleteNode(msgType structs.MessageType, index uint64, nodes []string) error {
 	// Norca: with its message type, so that the deletions are published.
 	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
 
-	err := deleteNodeTxn(txn, index, nodes)
-	if err != nil {
-		return nil
+	if err := deleteNodeTxn(txn, index, nodes); err != nil {
+		return err
 	}
 	return txn.Commit()
 }
@@ -1123,14 +1123,16 @@ func deleteNodeTxn(txn *txn, index uint64, nodes []string) error {
 		return fmt.Errorf("node ids missing")
 	}
 
+	deleted := false
 	for _, nodeID := range nodes {
 		existing, err := txn.First("nodes", "id", nodeID)
 		if err != nil {
 			return fmt.Errorf("node lookup failed: %s: %v", nodeID, err)
 		}
 		if existing == nil {
-			return fmt.Errorf("node not found: %s", nodeID)
+			continue
 		}
+		deleted = true
 
 		// Delete the node
 		if err := txn.Delete("nodes", existing); err != nil {
@@ -1141,6 +1143,9 @@ func deleteNodeTxn(txn *txn, index uint64, nodes []string) error {
 		if err := deleteNodeCSIPlugins(txn, node, index); err != nil {
 			return fmt.Errorf("csi plugin delete failed: %v", err)
 		}
+	}
+	if !deleted {
+		return nil
 	}
 
 	if err := txn.Insert("index", &IndexEntry{"nodes", index}); err != nil {
@@ -6911,7 +6916,9 @@ func (s *StateStore) SchedulerSetConfig(index uint64, config *structs.SchedulerC
 	tx := s.db.WriteTxnMsgT(structs.SchedulerConfigRequestType, index)
 	defer tx.Abort()
 
-	s.schedulerSetConfigTxn(index, tx, config)
+	if err := s.schedulerSetConfigTxn(index, tx, config); err != nil {
+		return err
+	}
 
 	return tx.Commit()
 }
@@ -6981,7 +6988,9 @@ func (s *StateStore) SchedulerCASConfig(index, cidx uint64, config *structs.Sche
 		return false, nil
 	}
 
-	s.schedulerSetConfigTxn(index, tx, config)
+	if err := s.schedulerSetConfigTxn(index, tx, config); err != nil {
+		return false, err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return false, err

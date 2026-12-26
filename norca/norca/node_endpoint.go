@@ -471,12 +471,14 @@ func (n *Node) Deregister(args *structs.NodeDeregisterRequest, reply *structs.No
 		WriteRequest: args.WriteRequest,
 	}
 
-	return n.deregister(repack, reply, func() (interface{}, uint64, error) {
+	return n.deregister(repack, reply, false, func([]string) (interface{}, uint64, error) {
 		return n.srv.raftApply(structs.NodeDeregisterRequestType, args)
 	})
 }
 
-// BatchDeregister is used to remove client nodes from the cluster.
+// BatchDeregister is used to remove client nodes from the cluster. Those that
+// are gone already do not keep the others: the garbage collection asks for the
+// nodes that it found a while ago.
 func (n *Node) BatchDeregister(args *structs.NodeBatchDeregisterRequest, reply *structs.NodeUpdateResponse) (retErr error) {
 	authErr := n.srv.Authenticate(n.ctx, args)
 	if done, err := n.srv.forward("Node.BatchDeregister", args, args, reply); done {
@@ -493,15 +495,18 @@ func (n *Node) BatchDeregister(args *structs.NodeBatchDeregisterRequest, reply *
 		return fmt.Errorf("missing node IDs for client deregistration")
 	}
 
-	return n.deregister(args, reply, func() (interface{}, uint64, error) {
-		return n.srv.raftApply(structs.NodeBatchDeregisterRequestType, args)
+	return n.deregister(args, reply, true, func(nodeIDs []string) (interface{}, uint64, error) {
+		return n.srv.raftApply(structs.NodeBatchDeregisterRequestType,
+			&structs.NodeBatchDeregisterRequest{NodeIDs: nodeIDs, WriteRequest: args.WriteRequest})
 	})
 }
 
-// deregister takes a raftMessage closure, to support both Deregister and BatchDeregister
+// deregister takes a raftMessage closure, to support both Deregister and BatchDeregister. The
+// closure gets the IDs of the nodes that exist. Without skipGone a node that does not is an error.
 func (n *Node) deregister(args *structs.NodeBatchDeregisterRequest,
 	reply *structs.NodeUpdateResponse,
-	raftApplyFn func() (interface{}, uint64, error),
+	skipGone bool,
+	raftApplyFn func(nodeIDs []string) (interface{}, uint64, error),
 ) error {
 	// Check request permissions
 	if aclObj, err := n.srv.ResolveACL(args); err != nil {
@@ -517,19 +522,28 @@ func (n *Node) deregister(args *structs.NodeBatchDeregisterRequest,
 	}
 
 	nodes := make([]*structs.Node, 0, len(args.NodeIDs))
+	nodeIDs := make([]string, 0, len(args.NodeIDs))
 	for _, nodeID := range args.NodeIDs {
 		node, err := snap.NodeByID(nil, nodeID)
 		if err != nil {
 			return err
 		}
 		if node == nil {
+			if skipGone {
+				continue
+			}
 			return fmt.Errorf("node not found")
 		}
 		nodes = append(nodes, node)
+		nodeIDs = append(nodeIDs, nodeID)
+	}
+	if len(nodes) == 0 {
+		reply.Index, err = snap.LatestIndex()
+		return err
 	}
 
 	// Commit this update via Raft
-	_, index, err := raftApplyFn()
+	_, index, err := raftApplyFn(nodeIDs)
 	if err != nil {
 		n.logger.Error("raft message failed", "error", err)
 		return err

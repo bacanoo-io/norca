@@ -226,6 +226,10 @@ BUG FIXES:
 
 * server: After a change of the leader no sound node is marked as down in a region with more than about 7,250 clients. Such clients can be told to send their next heartbeat later than `failover_heartbeat_ttl` (5 minutes), and with 10,000 clients about 8 % of them could be marked as `down` and their work placed anew. A new leader now waits as long as the previous one can have told a node to wait, and `heartbeat_grace`, but not less than `failover_heartbeat_ttl`: 5 minutes up to 7,250 clients, 6 minutes 50 seconds for 10,000 clients with the default settings. A `failover_heartbeat_ttl` below twice `min_heartbeat_ttl` plus `heartbeat_grace` has no effect
 
+* server: A registration of a node that the servers cannot store, such as one with a secret ID that is no UUID, is answered with an error. Before, the client was told that it was registered, and the node was missing
+
+* server: The garbage collection of nodes no longer stops when somebody purged one of them meanwhile. The other nodes are removed
+
 * autoscaler: The ceiling that a quota sets for a batch job no longer counts finished allocations with an index above the count, nor those that their client stopped.
 
 * scheduler: An allocation that its client stopped because `stop_after_client_disconnect` was over is placed again also when the client is back before the servers took its node for down. Before, a batch job lost the work without a message, and a service job ran one allocation less until something else happened to it.

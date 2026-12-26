@@ -1460,6 +1460,7 @@ func TestStateStore_UpsertNode_NodePool(t *testing.T) {
 			}
 
 			node.NodePool = tc.pool
+			node.Canonicalize() // as the state machine does before the write
 			opts := []NodeUpsertOption{}
 			if tc.createPool {
 				opts = append(opts, NodeUpsertWithNodePool)
