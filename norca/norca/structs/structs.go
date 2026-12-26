@@ -11650,6 +11650,11 @@ type Allocation struct {
 	// scheduler reads it: the desired status and its description say why it stopped.
 	PlaceGone bool `json:"-"`
 
+	// ClientStop has the longest times with which the client may still stop the allocation by itself,
+	// when an update in place made one of them shorter (Norca). It is nil once the client has said
+	// that it has the times of Job. Nobody changes what it points to.
+	ClientStop *ClientStopTimes `json:"-"`
+
 	// SignedIdentities is a map of task names to signed identity/capability
 	// claim tokens for those tasks. If needed, it is populated in the plan
 	// applier.
@@ -11664,6 +11669,9 @@ type Allocation struct {
 
 	// AllocModifyIndex is not updated when the client updates allocations. This
 	// lets the client pull only the allocs updated by the server.
+	//
+	// (Norca) In what a client reports it is the one of the update that all parts of the client
+	// have, when the allocation had a ClientStop, or 0.
 	AllocModifyIndex uint64
 
 	// CreateTime is the time the allocation has finished scheduling and been
@@ -11945,8 +11953,12 @@ func (a *Allocation) NextRescheduleTimeByTime(t time.Time) (time.Time, bool) {
 	return a.nextRescheduleTime(t, reschedulePolicy)
 }
 
-// ShouldClientStop tests an alloc for StopAfterClientDisconnect configuration
+// ShouldClientStop tests an alloc for StopAfterClientDisconnect configuration.
+// (Norca) Also for one that its client may still have.
 func (a *Allocation) ShouldClientStop() bool {
+	if a.ClientStop != nil {
+		return true
+	}
 	tg := a.Job.LookupTaskGroup(a.TaskGroup)
 	if tg == nil ||
 		tg.StopAfterClientDisconnect == nil ||
@@ -11960,8 +11972,6 @@ func (a *Allocation) ShouldClientStop() bool {
 // StopAfterClientDisconnect's block interval passes, and the client had the time to
 // stop the tasks
 func (a *Allocation) WaitClientStop() time.Time {
-	tg := a.Job.LookupTaskGroup(a.TaskGroup)
-
 	// (Norca) An alloc is lost again when its client came back and went away
 	// before it stopped the alloc, so use the last lost transition. A stopped
 	// alloc that is not lost now has a client that came back since.
@@ -11980,7 +11990,10 @@ func (a *Allocation) WaitClientStop() time.Time {
 		t = time.Now().UTC()
 	}
 
-	return t.Add(*tg.StopAfterClientDisconnect + max(DefaultKillTimeout, tg.stopTime()))
+	// (Norca) The client can have the times of an older version of the job
+	times, _ := a.clientStopTimes()
+	times = times.longer(a.ClientStop)
+	return t.Add(times.After + times.Stop)
 }
 
 // stopTime is how long a client may take to stop an allocation of the group, in

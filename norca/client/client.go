@@ -2713,6 +2713,7 @@ func (c *Client) AllocStateUpdated(alloc *structs.Allocation) {
 	stripped.ClientDescription = alloc.ClientDescription
 	stripped.DeploymentStatus = alloc.DeploymentStatus
 	stripped.NetworkStatus = alloc.NetworkStatus
+	stripped.AllocModifyIndex = alloc.AllocModifyIndex
 
 	c.pendingUpdates.add(stripped)
 }
@@ -2782,6 +2783,7 @@ func (c *Client) allocSync() {
 						DeploymentStatus:  update.DeploymentStatus,
 						TaskStates:        update.TaskStates,
 						NetworkStatus:     update.NetworkStatus,
+						AllocModifyIndex:  update.AllocModifyIndex,
 					})
 				}
 			}
@@ -3266,19 +3268,23 @@ func (c *Client) updateAlloc(update *structs.Allocation) {
 			c.logger.Error("error reconnecting alloc", "alloc_id", update.ID, "alloc_modify_index", update.AllocModifyIndex, "error", err)
 		}
 		// (Norca) The job can have changed while the client was away
-		c.heartbeatStop.updateHook(ar.Alloc(), update)
+		c.heartbeatStop.updateHook(update)
 		return
 	}
 
 	// Update local copy of alloc
 	if err := c.stateDB.PutAllocation(update); err != nil {
 		c.logger.Error("error persisting updated alloc locally", "error", err, "alloc_id", update.ID)
+
+		// (Norca) After a restart the client has the times of before: the runner does not say
+		// that it has the new ones.
+		update = update.CopySkipJob()
+		update.ClientStop = nil
 	}
 
-	// Update alloc runner
-	before := ar.Alloc()
+	// Update alloc runner. (Norca) It says when it has the update, so the watcher gets it first.
+	c.heartbeatStop.updateHook(update)
 	ar.Update(update)
-	c.heartbeatStop.updateHook(before, update)
 }
 
 // addAlloc is invoked when we should add an allocation. migrateToken and

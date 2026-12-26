@@ -191,12 +191,15 @@ func TestHeartbeatStop_UpdateInPlace(t *testing.T) {
 	must.NoError(t, client.addAlloc(alloc, "", nil))
 
 	interval := func() time.Duration { return client.heartbeatStop.stopAfter(alloc.ID) }
-	update := func(stopAfter *time.Duration, want time.Duration) {
-		t.Helper()
+	send := func(stopAfter *time.Duration) {
 		alloc = alloc.Copy()
 		alloc.Job = alloc.Job.Copy()
 		alloc.Job.TaskGroups[0].StopAfterClientDisconnect = stopAfter
 		client.updateAlloc(alloc)
+	}
+	update := func(stopAfter *time.Duration, want time.Duration) {
+		t.Helper()
+		send(stopAfter)
 		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return interval() == want }),
 			wait.Timeout(5*time.Second), wait.Gap(5*time.Millisecond)),
 			must.Sprintf("the client stops the allocation after %v, want %v", interval(), want))
@@ -205,4 +208,13 @@ func TestHeartbeatStop_UpdateInPlace(t *testing.T) {
 	update(pointer.Of(time.Hour), time.Hour)
 	update(pointer.Of(2*time.Hour), 2*time.Hour)
 	update(nil, 0)
+
+	// The runner may still have the update before the last one
+	for range 100 {
+		update(pointer.Of(time.Minute), time.Minute)
+		send(pointer.Of(time.Hour))
+		update(pointer.Of(time.Minute), time.Minute)
+		time.Sleep(time.Millisecond)
+		must.Eq(t, time.Minute, interval())
+	}
 }

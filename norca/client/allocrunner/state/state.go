@@ -28,6 +28,10 @@ type State struct {
 
 	// NetworkStatus captures network details not known until runtime
 	NetworkStatus *structs.AllocNetworkStatus
+
+	// AllocModifyIndex is the one that the client reports, only set in the state that the servers
+	// have (Norca, allocRunner.hasUpdate).
+	AllocModifyIndex uint64
 }
 
 // SetDeploymentStatus is a helper for updating the client-controlled
@@ -66,6 +70,7 @@ func (s *State) Copy() *State {
 		DeploymentStatus:  s.DeploymentStatus.Copy(),
 		TaskStates:        taskStates,
 		NetworkStatus:     s.NetworkStatus.Copy(),
+		AllocModifyIndex:  s.AllocModifyIndex,
 	}
 }
 

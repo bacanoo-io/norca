@@ -133,6 +133,10 @@ type allocRunner struct {
 	// acknowledged by the server (may lag behind ar.state)
 	lastAcknowledgedState *state.State
 
+	// hasUpdate is the AllocModifyIndex of the last update that the whole runner has, of those
+	// for which the servers wait (Norca, noteUpdate). 0 for none.
+	hasUpdate atomic.Uint64
+
 	stateDB cstate.StateDB
 
 	// allocDir is used to build the allocations directory structure.
@@ -370,6 +374,9 @@ func (ar *allocRunner) Run() {
 
 	// Start the task state update handler
 	go ar.handleTaskStateUpdates()
+
+	// The tasks begin with the times of the alloc (Norca)
+	ar.noteUpdate(ar.Alloc())
 
 	// Start the alloc update handler
 	go ar.handleAllocUpdates()
@@ -863,8 +870,9 @@ func (ar *allocRunner) clientAlloc(taskStates map[string]*structs.TaskState) *st
 // own copy.
 func (ar *allocRunner) clientAllocFrom(st *state.State, taskStates map[string]*structs.TaskState) *structs.Allocation {
 	a := &structs.Allocation{
-		ID:         ar.id,
-		TaskStates: taskStates,
+		ID:               ar.id,
+		TaskStates:       taskStates,
+		AllocModifyIndex: ar.hasUpdate.Load(),
 	}
 
 	if d := st.DeploymentStatus; d != nil {
@@ -1096,9 +1104,11 @@ func (ar *allocRunner) handleAllocUpdate(update *structs.Allocation) {
 	ar.setAlloc(update)
 
 	// Run update hooks if not stopping or dead
+	updated := !update.TerminalStatus()
 	if !update.TerminalStatus() {
 		if err := ar.update(update); err != nil {
 			ar.logger.Error("error running update hooks", "error", err)
+			updated = false
 		}
 
 	}
@@ -1106,6 +1116,9 @@ func (ar *allocRunner) handleAllocUpdate(update *structs.Allocation) {
 	// Update task runners
 	for _, tr := range ar.tasks {
 		tr.Update(update)
+	}
+	if updated {
+		ar.noteUpdate(update)
 	}
 
 	// If alloc is being terminated, kill all tasks, leader first, in the
@@ -1124,6 +1137,20 @@ func (ar *allocRunner) handleAllocUpdate(update *structs.Allocation) {
 		}
 	}
 
+}
+
+// noteUpdate lets the client report that the whole runner has the update, when the servers wait
+// for that: a stop from now on takes the times of the update (Norca). One that began before
+// goes on with the old times, and the servers wait for its end.
+func (ar *allocRunner) noteUpdate(update *structs.Allocation) {
+	ar.destroyedLock.Lock()
+	stopping := ar.destroyLaunched
+	ar.destroyedLock.Unlock()
+	if update.ClientStop == nil || stopping {
+		return
+	}
+	ar.hasUpdate.Store(update.AllocModifyIndex)
+	ar.TaskStateUpdated()
 }
 
 func (ar *allocRunner) Listener() *cstructs.AllocListener {
@@ -1613,6 +1640,9 @@ func (ar *allocRunner) GetUpdatePriority(a *structs.Allocation) cstructs.AllocUp
 		// on recovering from failure
 		return cstructs.AllocUpdatePriorityTypical
 	case !last.NetworkStatus.Equal(a.NetworkStatus):
+		return cstructs.AllocUpdatePriorityTypical
+	case last.AllocModifyIndex < a.AllocModifyIndex:
+		// (Norca) The servers wait for it
 		return cstructs.AllocUpdatePriorityTypical
 	}
 

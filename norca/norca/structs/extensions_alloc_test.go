@@ -6,6 +6,7 @@ package structs
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/go-msgpack/codec"
 	"github.com/shoenig/test/must"
@@ -21,6 +22,7 @@ func TestAllocation_JSON_HidesInternalFields(t *testing.T) {
 		ID:               "a",
 		AllocModifyIndex: 7,
 		PlaceGone:        true,
+		ClientStop:       &ClientStopTimes{After: time.Minute},
 		SignedIdentities: map[string]string{"web": "token"},
 	}
 	for name, v := range map[string]any{
@@ -35,7 +37,7 @@ func TestAllocation_JSON_HidesInternalFields(t *testing.T) {
 				must.NoError(t, codec.NewEncoder(&out, handle).Encode(v))
 				must.StrContains(t, out.String(), `"AllocModifyIndex"`)
 				must.StrContains(t, out.String(), `"ID"`)
-				for _, field := range []string{"PlaceGone", "SignedIdentities", "token"} {
+				for _, field := range []string{"PlaceGone", "ClientStop", "SignedIdentities", "token"} {
 					must.StrNotContains(t, out.String(), field)
 				}
 			}

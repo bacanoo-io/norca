@@ -15,7 +15,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/state"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper"
-	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -123,15 +122,13 @@ func (h *heartbeatStop) allocHook(alloc *structs.Allocation) {
 	}
 }
 
-// updateHook registers an allocation again when an update in place changed or removed the
-// stop_after_client_disconnect of its group (Norca).
-func (h *heartbeatStop) updateHook(before, update *structs.Allocation) {
-	was, now := allocTaskGroup(before), allocTaskGroup(update)
-	if was == nil || now == nil || update.TerminalStatus() ||
-		pointer.Eq(was.StopAfterClientDisconnect, now.StopAfterClientDisconnect) {
-		return
+// updateHook registers an allocation again after an update in place, which can have changed or
+// removed the stop_after_client_disconnect of its group (Norca). Its runner takes an update later,
+// so it does not tell what the watcher has.
+func (h *heartbeatStop) updateHook(update *structs.Allocation) {
+	if allocTaskGroup(update) != nil && !update.TerminalStatus() {
+		h.register(update)
 	}
-	h.register(update)
 }
 
 // register gives an allocation to watch, and waits until it is taken or the client shuts

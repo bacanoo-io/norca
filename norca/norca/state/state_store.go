@@ -4079,6 +4079,12 @@ func (s *StateStore) nestedUpdateAllocFromClient(txn *txn, index uint64, alloc *
 	copyAlloc.TaskStates = alloc.TaskStates
 	copyAlloc.NetworkStatus = alloc.NetworkStatus
 
+	// (Norca) It has the times of the last update. Not when the servers stopped the allocation
+	// since: it can be cut off again before it gets that.
+	if alloc.AllocModifyIndex == exist.AllocModifyIndex && !exist.ServerTerminalStatus() {
+		copyAlloc.ClientStop = nil
+	}
+
 	// The client can only set its deployment health and timestamp, so just take
 	// those
 	if copyAlloc.DeploymentStatus != nil && alloc.DeploymentStatus != nil {
@@ -4243,6 +4249,9 @@ func (s *StateStore) upsertAllocsImpl(index uint64, allocs []*structs.Allocation
 			// (below), once. The same plan may mark the allocation as unknown, in
 			// any order, and this update has the link of an earlier replacement.
 			alloc.NextAllocation = exist.NextAllocation
+
+			// (Norca) A plan can be older than what the client said of its times
+			alloc.ClientStop = exist.ClientStopAfter(alloc)
 		}
 
 		// OPTIMIZATION:

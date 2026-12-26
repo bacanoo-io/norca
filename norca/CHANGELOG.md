@@ -562,6 +562,8 @@ BUG FIXES:
 
 * server: An allocation with `stop_after_client_disconnect` is not marked lost when its client came back before the plan of the scheduler is applied. The client counts the time anew then, while the servers counted from the plan on: when the client was cut off again right away, the next allocation started before this one was stopped. The scheduler looks at the job again, and the rest of the plan is applied.
 
+* server: When an update in place makes `stop_after_client_disconnect`, `kill_timeout` or `shutdown_delay` shorter, or removes the first, the servers wait for the times of before until the client has said that it has the update. A client that is cut off stops the allocation with the times it knows. Before, the servers counted the new ones at once, and the next allocation started up to the difference too early.
+
 * scheduler: With `stop_after_client_disconnect` nothing takes the place of an allocation that the servers stop until its client reports the end, or until the node is lost and the time is over. Before, a drain, a move, a preemption or a destructive update placed the next one at once, and when the client was cut off and not found lost yet, two ran for up to that time. Such an update, drain or move now takes as long as the allocation needs to stop, and during it the group has one allocation less. An update stops an allocation only when the new version has a node. Canaries still run beside the others.
 
 * autoscaler: A check of a node group on the capacity of the cluster (`cluster.cpu_allocated` and the other shares) counts the nodes that joined within its query window. The mean of the window did not show them yet, so the check asked for them once more when the cooldown was over just then.
