@@ -16,6 +16,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	ti "github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/consul"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-hclog"
 )
@@ -150,7 +151,7 @@ func (h *sidsHook) earlyExit() bool {
 // writeToken writes token into the secrets directory for the task.
 func (h *sidsHook) writeToken(dir string, token string) error {
 	tokenPath := filepath.Join(dir, sidsTokenFile)
-	if err := os.WriteFile(tokenPath, []byte(token), sidsTokenFilePerms); err != nil {
+	if err := writeTaskFile(tokenPath, []byte(token), sidsTokenFilePerms); err != nil {
 		return fmt.Errorf("failed to write SI token: %w", err)
 	}
 	return nil
@@ -161,9 +162,15 @@ func (h *sidsHook) writeToken(dir string, token string) error {
 // is returned only for some other (e.g. disk IO) error.
 func (h *sidsHook) recoverToken(dir string) (string, error) {
 	tokenPath := filepath.Join(dir, sidsTokenFile)
-	token, err := os.ReadFile(tokenPath)
+	token, err := readTaskFile(tokenPath)
 	if err != nil {
-		if !os.IsNotExist(err) {
+		if errors.Is(err, taskfs.ErrWrongType) {
+			// The task replaced its token file. The hook gets a new token, and
+			// writes the file again (Norca).
+			h.logger.Error("found something else in place of the SI token file", "error", err)
+			return "", nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
 			h.logger.Error("failed to recover SI token", "error", err)
 			return "", fmt.Errorf("failed to recover SI token: %w", err)
 		}

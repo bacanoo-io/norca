@@ -9,13 +9,13 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sync"
 
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/config"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/helper/users"
 	"github.com/hashicorp/go-hclog"
 )
@@ -66,7 +66,11 @@ func (h *apiHook) Prestart(_ context.Context, req *interfaces.TaskPrestartReques
 	}
 
 	udsPath := apiSocketPath(req.TaskDir)
-	udsln, err := users.SocketFileFor(h.logger, udsPath, req.Task.User)
+	var udsln net.Listener
+	err := withTaskFile(udsPath, func(dir *taskfs.Dir, name string) (err error) {
+		udsln, err = users.SocketFileFor(h.logger, dir, name, req.Task.User)
+		return err
+	})
 	if err != nil {
 		// Soft-fail and let the task fail if it requires the task api.
 		h.logger.Warn("error creating task api socket", "path", udsPath, "error", err)
@@ -106,7 +110,9 @@ func (h *apiHook) Stop(ctx context.Context, req *interfaces.TaskStopRequest, res
 
 	// Best-effort at cleaining things up. Alloc dir cleanup will remove it if
 	// this fails for any reason.
-	_ = os.RemoveAll(apiSocketPath(req.TaskDir))
+	_ = withTaskFile(apiSocketPath(req.TaskDir), func(dir *taskfs.Dir, name string) error {
+		return dir.RemoveAll(name)
+	})
 
 	return nil
 }

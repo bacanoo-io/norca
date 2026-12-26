@@ -5,11 +5,11 @@
 package taskrunner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -23,6 +23,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/hashicorp/go-hclog"
@@ -290,13 +291,8 @@ func (h *envoyBootstrapHook) Prestart(ctx context.Context, req *ifs.TaskPrestart
 	bootstrapArgs := bootstrap.args()
 
 	// Write args to file for debugging
-	argsFile, err := os.Create(bootstrapCmdPath)
-	if err != nil {
+	if err := writeTaskFile(bootstrapCmdPath, []byte(strings.Join(bootstrapArgs, " ")+"\n"), 0o666); err != nil {
 		return fmt.Errorf("failed to write bootstrap command line: %w", err)
-	}
-	defer argsFile.Close()
-	if _, err := io.WriteString(argsFile, strings.Join(bootstrapArgs, " ")+"\n"); err != nil {
-		return fmt.Errorf("failed to encode bootstrap command line: %w", err)
 	}
 
 	// Create environment
@@ -305,15 +301,14 @@ func (h *envoyBootstrapHook) Prestart(ctx context.Context, req *ifs.TaskPrestart
 	bootstrapEnv = append(bootstrapEnv, h.groupEnv()...)
 
 	// Write env to file for debugging
-	envFile, err := os.Create(bootstrapEnvPath)
-	if err != nil {
-		return fmt.Errorf("failed to write bootstrap environment: %w", err)
-	}
-	defer envFile.Close()
-	envEnc := json.NewEncoder(envFile)
+	var envFile bytes.Buffer
+	envEnc := json.NewEncoder(&envFile)
 	envEnc.SetIndent("", "    ")
 	if err := envEnc.Encode(bootstrapEnv); err != nil {
 		return fmt.Errorf("failed to encode bootstrap environment: %w", err)
+	}
+	if err := writeTaskFile(bootstrapEnvPath, envFile.Bytes(), 0o666); err != nil {
+		return fmt.Errorf("failed to write bootstrap environment: %w", err)
 	}
 
 	// keep track of latest error returned from exec-ing consul envoy bootstrap
@@ -338,27 +333,27 @@ func (h *envoyBootstrapHook) Prestart(ctx context.Context, req *ifs.TaskPrestart
 		cmd := exec.CommandContext(ctx, "consul", bootstrapArgs...)
 		cmd.Env = bootstrapEnv
 
-		// Redirect stdout to secrets/envoy_bootstrap.json.
-		stdout, fileErr := os.Create(bootstrapFilePath)
-		if fileErr != nil {
-			return false, fmt.Errorf("failed to create secrets/envoy_bootstrap.json for envoy: %w", fileErr)
-		}
-		defer stdout.Close()
-		cmd.Stdout = stdout
-
-		// Redirect stderr into another file for later debugging.
-		stderr, fileErr := os.OpenFile(bootstrapStderrPath, os.O_RDWR|os.O_CREATE, 0644)
-		if fileErr != nil {
-			return false, fmt.Errorf("failed to create alloc/logs/envoy_bootstrap.stderr.0 for envoy: %w", fileErr)
-		}
-		defer stderr.Close()
-		cmd.Stderr = stderr
+		// The output goes to files in directories that the task can write, so
+		// consul gets no open file of them (Norca).
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
 
 		// Generate bootstrap
 		cmdErr = cmd.Run()
 
+		// Keep stderr for later debugging.
+		if err := writeTaskFile(bootstrapStderrPath, stderr.Bytes(), 0o644); err != nil {
+			cmdErr = fmt.Errorf("failed to create alloc/logs/envoy_bootstrap.stderr.0 for envoy: %w", err)
+			return false, cmdErr
+		}
+
 		// Command succeeded, exit.
 		if cmdErr == nil {
+			if err := writeTaskFile(bootstrapFilePath, stdout.Bytes(), 0o666); err != nil {
+				cmdErr = fmt.Errorf("failed to create secrets/envoy_bootstrap.json for envoy: %w", err)
+				return false, cmdErr
+			}
 			// Bootstrap written. Mark as done and move on.
 			resp.Done = true
 			return false, nil
@@ -366,12 +361,12 @@ func (h *envoyBootstrapHook) Prestart(ctx context.Context, req *ifs.TaskPrestart
 
 		// Command failed, prepare for retry
 		//
-		// Cleanup the bootstrap file. An errors here is not
-		// important as (a) we test to ensure the deletion
-		// occurs, and (b) the file will either be rewritten on
-		// retry or eventually garbage collected if the task
-		// fails.
-		_ = os.Remove(bootstrapFilePath)
+		// Cleanup the bootstrap file of an earlier run. An error here is not
+		// important as the file will either be rewritten on retry or
+		// eventually garbage collected if the task fails.
+		_ = withTaskFile(bootstrapFilePath, func(dir *taskfs.Dir, name string) error {
+			return dir.RemoveAll(name)
+		})
 
 		return true, cmdErr
 	}, backoffOpts)
@@ -448,14 +443,6 @@ func buildEnvoyBind(alloc *structs.Allocation, ifce, service, task string, taskE
 		}
 	}
 	return net.JoinHostPort(ifce, strconv.Itoa(port))
-}
-
-func (h *envoyBootstrapHook) writeConfig(filename, config string) error {
-	if err := os.WriteFile(filename, []byte(config), 0440); err != nil {
-		_ = os.Remove(filename)
-		return err
-	}
-	return nil
 }
 
 // grpcAddress determines the Consul gRPC endpoint address to use.
@@ -599,9 +586,9 @@ func (e envoyBootstrapArgs) env(env []string) []string {
 // Consul ACLs are enabled), it will be in place by the time we try to read it.
 func (h *envoyBootstrapHook) maybeLoadSIToken(task, dir string) (string, error) {
 	tokenPath := filepath.Join(dir, sidsTokenFile)
-	token, err := os.ReadFile(tokenPath)
+	token, err := readTaskFile(tokenPath)
 	if err != nil {
-		if !os.IsNotExist(err) {
+		if !errors.Is(err, os.ErrNotExist) {
 			h.logger.Error("failed to load SI token", "task", task, "error", err)
 			return "", fmt.Errorf("failed to load SI token for %s: %w", task, err)
 		}

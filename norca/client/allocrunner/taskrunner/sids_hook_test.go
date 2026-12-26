@@ -273,10 +273,9 @@ func TestTaskRunner_DeriveSIToken_UnWritableTokenFile(t *testing.T) {
 	defer cleanup()
 
 	// make the si_token file un-writable, triggering a failure after a
-	// successful token derivation
-	secrets := t.TempDir()
-	trConfig.TaskDir.SecretsDir = secrets
-	err := os.WriteFile(filepath.Join(secrets, sidsTokenFile), nil, 0400)
+	// successful token derivation: a file is replaced, a directory with
+	// something in it is not
+	err := os.MkdirAll(filepath.Join(trConfig.TaskDir.SecretsDir, sidsTokenFile, "dir"), 0755)
 	r.NoError(err)
 
 	// set a consul token for the nomad client, which is what triggers the
@@ -307,9 +306,10 @@ func TestTaskRunner_DeriveSIToken_UnWritableTokenFile(t *testing.T) {
 	r.True(finalState.Failed) // should have failed to write SI token
 	r.Contains(finalState.Events[2].DisplayMessage, "failed to write SI token")
 
-	// assert the token is *not* on disk, as secrets dir was un-writable
-	tokenPath := filepath.Join(trConfig.TaskDir.SecretsDir, sidsTokenFile)
-	token, err := os.ReadFile(tokenPath)
+	// assert the token is *not* on disk, not under a temporary name either
+	entries, err := os.ReadDir(trConfig.TaskDir.SecretsDir)
 	r.NoError(err)
-	r.Empty(token)
+	for _, entry := range entries {
+		r.False(entry.Type().IsRegular(), entry.Name())
+	}
 }

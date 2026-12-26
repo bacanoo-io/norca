@@ -17,6 +17,7 @@ import (
 
 	"github.com/hashicorp/go-hclog"
 
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/helper/users"
 )
 
@@ -71,6 +72,12 @@ type FileSetWriter struct {
 	// Dir is the directory, for example the mtls directory of a task.
 	Dir string
 
+	// AllocDir is the directory of the allocation, above Dir. The task can
+	// change everything below it, so no link there is followed (taskfs), but
+	// for the links of a set, which are read and checked. Empty means that Dir
+	// belongs to the client.
+	AllocDir string
+
 	// Logger logs the fallback to single files and failed clean-ups.
 	Logger hclog.Logger
 
@@ -78,7 +85,7 @@ type FileSetWriter struct {
 	direct     atomic.Bool
 	directOnce sync.Once
 
-	// symlink creates a symlink; nil means os.Symlink. Tests make it fail.
+	// symlink creates a symlink; nil means the one of the directory. Tests make it fail.
 	symlink func(oldname, newname string) error
 
 	// moved is called after each rename into Dir, with the name moved to.
@@ -104,8 +111,13 @@ func (w *FileSetWriter) Write(name, user string, files []File) error {
 	if !fileSetLinks {
 		w.fallBack("symlinks are not used on Windows", nil)
 	}
+	dir, err := openDir(w.AllocDir, w.Dir)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
 	if !w.direct.Load() {
-		err := w.writeLinked(name, user, files)
+		err := w.writeLinked(dir, name, user, files)
 		var linkErr *symlinkError
 		if !errors.As(err, &linkErr) {
 			return err
@@ -113,7 +125,7 @@ func (w *FileSetWriter) Write(name, user string, files []File) error {
 		w.fallBack("creating a symlink failed", linkErr.err)
 	}
 	for _, f := range files {
-		if err := w.WriteFile(f.Name, user, f.Contents); err != nil {
+		if err := w.writeFile(dir, f.Name, user, f.Contents); err != nil {
 			return err
 		}
 	}
@@ -136,35 +148,35 @@ func (w *FileSetWriter) fallBack(reason string, err error) {
 // writeLinked writes a version of the set and swaps it in, after turning
 // regular files of the set into links. A *symlinkError says that symlinks
 // can't be created.
-func (w *FileSetWriter) writeLinked(name, user string, files []File) error {
-	if !w.linked(name, files) {
-		current, ok := w.current(files)
+func (w *FileSetWriter) writeLinked(dir *taskfs.Dir, name, user string, files []File) error {
+	if !w.linked(dir, name, files) {
+		current, ok := w.current(dir, files)
 		if !ok {
 			// The first write, or a set with a file missing: there is no
 			// current set to keep.
-			if err := w.publish(name, user, files); err != nil {
+			if err := w.publish(dir, name, user, files); err != nil {
 				return err
 			}
-			return w.link(name, files)
+			return w.link(dir, name, files)
 		}
 		// Regular files of an older layout become links to a version with
 		// their current contents, one move each that keeps what a reader
 		// sees; then the new version is swapped in.
-		if err := w.publish(name, user, current); err != nil {
+		if err := w.publish(dir, name, user, current); err != nil {
 			return err
 		}
-		if err := w.link(name, files); err != nil {
+		if err := w.link(dir, name, files); err != nil {
 			return err
 		}
 	}
-	return w.publish(name, user, files)
+	return w.publish(dir, name, user, files)
 }
 
 // linked returns whether every file of the set is the link into the stable
 // link of the set.
-func (w *FileSetWriter) linked(name string, files []File) bool {
+func (w *FileSetWriter) linked(dir *taskfs.Dir, name string, files []File) bool {
 	for _, f := range files {
-		target, err := os.Readlink(filepath.Join(w.Dir, f.Name))
+		target, err := dir.Readlink(f.Name)
 		if err != nil || target != linkTarget(name, f.Name) {
 			return false
 		}
@@ -174,14 +186,14 @@ func (w *FileSetWriter) linked(name string, files []File) bool {
 
 // current returns the files of the set as they are now, and false if one of
 // them can't be read.
-func (w *FileSetWriter) current(files []File) ([]File, bool) {
+func (w *FileSetWriter) current(dir *taskfs.Dir, files []File) ([]File, bool) {
 	out := make([]File, 0, len(files))
 	for _, f := range files {
-		b, err := os.ReadFile(filepath.Join(w.Dir, f.Name))
+		b, err := readFileSet(dir, f.Name)
 		if err != nil {
 			return nil, false
 		}
-		out = append(out, File{Name: f.Name, Contents: b})
+		out = append(out, File{Name: f.Name, Contents: b[0]})
 	}
 	return out, true
 }
@@ -189,38 +201,38 @@ func (w *FileSetWriter) current(files []File) ([]File, bool) {
 // publish writes files into a new version directory of the set and renames
 // a link to it over the stable link of the set. The version the stable link
 // pointed to stays; older versions are removed.
-func (w *FileSetWriter) publish(name, user string, files []File) error {
-	vdir, err := os.MkdirTemp(w.Dir, versionPrefix(name)+"*")
+func (w *FileSetWriter) publish(dir *taskfs.Dir, name, user string, files []File) error {
+	vdir, version, err := dir.MkdirTemp(versionPrefix(name))
 	if err != nil {
 		return fmt.Errorf("failed to create a directory for %s: %w", name, err)
 	}
-	if err := w.fill(vdir, user, files); err != nil {
-		_ = os.RemoveAll(vdir)
+	defer vdir.Close()
+	if err := w.fill(dir, vdir, user, files); err != nil {
+		_ = dir.RemoveAll(version)
 		return err
 	}
-	stable := filepath.Join(w.Dir, stableName(name))
-	prev, _ := os.Readlink(stable)
-	if err := w.replaceLink(name, filepath.Base(vdir), stable); err != nil {
-		_ = os.RemoveAll(vdir)
+	prev, _ := dir.Readlink(stableName(name))
+	if err := w.replaceLink(dir, name, version, stableName(name)); err != nil {
+		_ = dir.RemoveAll(version)
 		return err
 	}
-	w.prune(name, filepath.Base(vdir), prev)
+	w.prune(dir, name, version, prev)
 	return nil
 }
 
 // fill writes the files of a version into its directory vdir, which gets
 // the permissions of Dir: the version directory doesn't widen the access to
 // a file, whose owner and mode are those of users.WriteFileFor.
-func (w *FileSetWriter) fill(vdir, user string, files []File) error {
-	info, err := os.Stat(w.Dir)
+func (w *FileSetWriter) fill(dir, vdir *taskfs.Dir, user string, files []File) error {
+	info, err := dir.Stat()
 	if err != nil {
 		return err
 	}
-	if err := os.Chmod(vdir, info.Mode().Perm()); err != nil {
+	if err := vdir.Chmod(info.Mode().Perm()); err != nil {
 		return err
 	}
 	for _, f := range files {
-		if err := users.WriteFileFor(filepath.Join(vdir, f.Name), f.Contents, user); err != nil {
+		if err := users.WriteFileFor(vdir, f.Name, f.Contents, user); err != nil {
 			return fmt.Errorf("failed to write %s: %w", f.Name, err)
 		}
 	}
@@ -230,44 +242,43 @@ func (w *FileSetWriter) fill(vdir, user string, files []File) error {
 // link makes each file of the set the link into the stable link of the
 // set, in the order of files. Each one is one move; a file that is already
 // the link stays.
-func (w *FileSetWriter) link(name string, files []File) error {
+func (w *FileSetWriter) link(dir *taskfs.Dir, name string, files []File) error {
 	for _, f := range files {
-		path := filepath.Join(w.Dir, f.Name)
 		target := linkTarget(name, f.Name)
-		if cur, err := os.Readlink(path); err == nil && cur == target {
+		if cur, err := dir.Readlink(f.Name); err == nil && cur == target {
 			continue
 		}
-		if err := w.replaceLink(name, target, path); err != nil {
+		if err := w.replaceLink(dir, name, target, f.Name); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// replaceLink creates a symlink to target next to path and renames it over
-// path.
-func (w *FileSetWriter) replaceLink(name, target, path string) error {
-	tmp := filepath.Join(w.Dir, fmt.Sprintf("%s%d", tmpPrefix(name), rand.Uint32()))
+// replaceLink creates a symlink to target next to entry and renames it over
+// entry.
+func (w *FileSetWriter) replaceLink(dir *taskfs.Dir, name, target, entry string) error {
+	tmp := fmt.Sprintf("%s%d", tmpPrefix(name), rand.Uint32())
 	symlink := w.symlink
 	if symlink == nil {
-		symlink = os.Symlink
+		symlink = dir.Symlink
 	}
 	if err := symlink(target, tmp); err != nil {
 		return &symlinkError{err: err}
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("failed to replace %s: %w", filepath.Base(path), err)
+	if err := dir.Rename(tmp, entry); err != nil {
+		_ = dir.Remove(tmp)
+		return fmt.Errorf("failed to replace %s: %w", entry, err)
 	}
-	w.afterMove(filepath.Base(path))
+	w.afterMove(entry)
 	return nil
 }
 
 // prune removes the version directories of the set but keep, and the
 // temporary links a crash left behind. A failure is logged: the new version
 // is in place.
-func (w *FileSetWriter) prune(name string, keep ...string) {
-	entries, err := os.ReadDir(w.Dir)
+func (w *FileSetWriter) prune(dir *taskfs.Dir, name string, keep ...string) {
+	entries, err := dir.ReadDir()
 	if err != nil {
 		w.logger().Warn("failed to list the old versions of a set of files", "dir", w.Dir, "set", name, "error", err)
 		return
@@ -277,7 +288,7 @@ func (w *FileSetWriter) prune(name string, keep ...string) {
 		if !isSetEntry(name, n) || n == stableName(name) || slices.Contains(keep, n) {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(w.Dir, n)); err != nil {
+		if err := dir.RemoveAll(n); err != nil {
 			w.logger().Warn("failed to remove an old version of a set of files", "dir", w.Dir, "entry", n, "error", err)
 		}
 	}
@@ -286,46 +297,43 @@ func (w *FileSetWriter) prune(name string, keep ...string) {
 // Remove removes the files of the set name, its stable link and its version
 // directories.
 func (w *FileSetWriter) Remove(name string, files ...string) error {
+	dir, err := openDir(w.AllocDir, w.Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
 	var errs []error
-	remove := func(path string, all bool) {
-		var err error
-		if all {
-			err = os.RemoveAll(path)
-		} else {
-			err = os.Remove(path)
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+	for _, f := range append(slices.Clone(files), stableName(name)) {
+		if err := dir.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}
 	}
-	for _, f := range files {
-		remove(filepath.Join(w.Dir, f), false)
-	}
-	remove(filepath.Join(w.Dir, stableName(name)), false)
-	entries, err := os.ReadDir(w.Dir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		errs = append(errs, err)
-	}
+	entries, err := dir.ReadDir()
+	errs = append(errs, err)
 	for _, e := range entries {
 		if isSetEntry(name, e.Name()) {
-			remove(filepath.Join(w.Dir, e.Name()), true)
+			errs = append(errs, dir.RemoveAll(e.Name()))
 		}
 	}
 	return errors.Join(errs...)
 }
 
 // WriteFile atomically replaces the single file name of Dir, owned by user
-// like users.WriteFileFor makes it: written next to it and renamed into
-// place, one move.
+// like users.WriteFileFor makes it, with one move.
 func (w *FileSetWriter) WriteFile(name, user string, contents []byte) error {
-	path := filepath.Join(w.Dir, name)
-	tmp := fmt.Sprintf("%s.tmp%d", path, rand.Uint32())
-	if err := users.WriteFileFor(tmp, contents, user); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("failed to write %s: %w", name, err)
+	dir, err := openDir(w.AllocDir, w.Dir)
+	if err != nil {
+		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	defer dir.Close()
+	return w.writeFile(dir, name, user, contents)
+}
+
+func (w *FileSetWriter) writeFile(dir *taskfs.Dir, name, user string, contents []byte) error {
+	if err := users.WriteFileFor(dir, name, contents, user); err != nil {
 		return fmt.Errorf("failed to write %s: %w", name, err)
 	}
 	w.afterMove(name)
@@ -346,21 +354,55 @@ func (w *FileSetWriter) logger() hclog.Logger {
 }
 
 // ReadFileSet reads files of dir that a FileSetWriter wrote as a set, all of
-// the same version: they are read from the directory the first one resolves
-// to, so a swap in the meantime doesn't mix two versions. Files written one
-// by one (without symlinks) are read from dir.
-func ReadFileSet(dir string, names ...string) ([][]byte, error) {
+// the same version: they are read from the directory the first one leads to, so a
+// swap in the meantime doesn't mix two versions. Files written one by one (without
+// symlinks) are read from dir. allocDir is that of FileSetWriter.
+func ReadFileSet(allocDir, dir string, names ...string) ([][]byte, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}
-	first, err := filepath.EvalSymlinks(filepath.Join(dir, names[0]))
+	d, err := openDir(allocDir, dir)
 	if err != nil {
 		return nil, err
 	}
-	from := filepath.Dir(first)
+	defer d.Close()
+	return readFileSet(d, names...)
+}
+
+// readFileSet doesn't follow the links of the set, which the task can replace: it
+// opens the version directory that they name, in dir itself.
+func readFileSet(dir *taskfs.Dir, names ...string) ([][]byte, error) {
+	from := dir
+	fi, err := dir.Lstat(names[0])
+	if err != nil {
+		return nil, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		target, err := dir.Readlink(names[0])
+		if err != nil {
+			return nil, err
+		}
+		stable, file := filepath.Split(target)
+		stable = filepath.Clean(stable)
+		set, ok := strings.CutPrefix(stable, "..")
+		if !ok || set == "" || file != names[0] {
+			return nil, fmt.Errorf("%s is no link of a set of files", dir.Path(names[0]))
+		}
+		version, err := dir.Readlink(stable)
+		if err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(version, versionPrefix(set)) {
+			return nil, fmt.Errorf("%s is no link of a set of files", dir.Path(stable))
+		}
+		if from, err = dir.OpenDir(version); err != nil {
+			return nil, err
+		}
+		defer from.Close()
+	}
 	out := make([][]byte, 0, len(names))
 	for _, name := range names {
-		b, err := os.ReadFile(filepath.Join(from, name))
+		b, err := from.ReadFile(name)
 		if err != nil {
 			return nil, err
 		}

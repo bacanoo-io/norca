@@ -6,6 +6,7 @@ package taskrunner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -22,6 +23,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/client/vaultclient"
 	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 )
@@ -155,9 +157,13 @@ func (h *vaultHook) Prestart(ctx context.Context, req *interfaces.TaskPrestartRe
 	// Handle upgrade path by searching for the previous token in all possible
 	// paths where the token may be.
 	for _, path := range []string{h.privateDirTokenPath, h.secretsDirTokenPath} {
-		data, err := os.ReadFile(path)
+		data, err := readTaskFile(path)
 		if err != nil {
-			if !os.IsNotExist(err) {
+			if errors.Is(err, taskfs.ErrWrongType) {
+				// The task replaced its token file. The task gets a new token,
+				// and a file again (Norca).
+				h.logger.Error("found something else in place of the vault token file", "error", err)
+			} else if !errors.Is(err, os.ErrNotExist) {
 				return fmt.Errorf("failed to recover vault token from %s: %v", path, err)
 			}
 
@@ -423,7 +429,7 @@ func (h *vaultHook) writeToken(token string) error {
 		if h.vaultBlock.DisableFile {
 			return nil
 		}
-		if err := os.WriteFile(h.secretsDirTokenPath, []byte(token), 0666); err != nil {
+		if err := writeTaskFile(h.secretsDirTokenPath, []byte(token), 0666); err != nil {
 			return fmt.Errorf("failed to write vault token to secrets dir: %v", err)
 		}
 		return nil
@@ -434,17 +440,17 @@ func (h *vaultHook) writeToken(token string) error {
 	// private directory was introduced, so keep using the secret directory to
 	// prevent unnecessary errors during task recovery.
 	if _, err := os.Stat(path.Dir(h.privateDirTokenPath)); os.IsNotExist(err) {
-		if err := os.WriteFile(h.secretsDirTokenPath, []byte(token), 0666); err != nil {
+		if err := writeTaskFile(h.secretsDirTokenPath, []byte(token), 0666); err != nil {
 			return fmt.Errorf("failed to write vault token to secrets dir: %v", err)
 		}
 		return nil
 	}
 
-	if err := os.WriteFile(h.privateDirTokenPath, []byte(token), 0600); err != nil {
+	if err := writeTaskFile(h.privateDirTokenPath, []byte(token), 0600); err != nil {
 		return fmt.Errorf("failed to write vault token: %v", err)
 	}
 	if !h.vaultBlock.DisableFile {
-		if err := os.WriteFile(h.secretsDirTokenPath, []byte(token), 0666); err != nil {
+		if err := writeTaskFile(h.secretsDirTokenPath, []byte(token), 0666); err != nil {
 			return fmt.Errorf("failed to write vault token to secrets dir: %v", err)
 		}
 	}

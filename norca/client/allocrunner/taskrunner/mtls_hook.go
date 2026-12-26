@@ -16,7 +16,6 @@ import (
 	"fmt"
 	mrand "math/rand"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -32,6 +31,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/client/mtlsproxy"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -337,9 +337,11 @@ func (h *mtlsHook) prestartCertificate(ctx context.Context, req *interfaces.Task
 	defer h.lock.Unlock()
 
 	h.dir = filepath.Join(req.TaskDir.SecretsDir, mtlsDir)
-	if err := os.MkdirAll(h.dir, 0o755); err != nil {
+	dir, err := taskfs.MkdirAll(mtlsAllocDir(h.dir), h.dir, 0o755)
+	if err != nil {
 		return fmt.Errorf("failed to create the mtls directory: %w", err)
 	}
+	_ = dir.Close()
 
 	// A task restored after a client restart is still running with the
 	// files it read when it started, so new files are a change for it.
@@ -485,7 +487,7 @@ func (h *mtlsHook) removeLinkFiles() {
 	if err := h.fileWriter().Remove(mtlsLinkSet, mtlsLinkCertFile, mtlsLinkKeyFile); err != nil {
 		h.logger.Warn("failed to remove the files of the former link certificate", "error", err)
 	}
-	if err := os.Remove(filepath.Join(h.dir, mtlsLinkCAFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := taskfs.RemoveAll(mtlsAllocDir(h.dir), filepath.Join(h.dir, mtlsLinkCAFile)); err != nil {
 		h.logger.Warn("failed to remove a file of the former link certificate", "file", mtlsLinkCAFile, "error", err)
 	}
 }
@@ -574,7 +576,7 @@ func (h *mtlsHook) newRBACWriter(dir string, services []mtlsproxy.RBACService) *
 		NodeSecret: func() string { return h.nodeKey },
 		Region:     h.region,
 		Namespace:  h.alloc.Namespace,
-		Writer:     &mtlsproxy.Writer{Dir: dir, User: h.user()},
+		Writer:     &mtlsproxy.Writer{Dir: dir, AllocDir: mtlsAllocDir(dir), User: h.user()},
 		Services:   services,
 	})
 }
@@ -1157,7 +1159,7 @@ func (h *mtlsHook) writeLinkBundle(roots *structs.MTLSRootsResponse) (bool, erro
 // returns whether the new bundle has a certificate the previous file didn't
 // have. The caller holds the lock.
 func (h *mtlsHook) replaceBundle(name string, bundle []byte) (bool, error) {
-	old, _ := os.ReadFile(filepath.Join(h.dir, name))
+	old, _ := h.readFile(name)
 	if bytes.Equal(old, bundle) {
 		return false, nil
 	}
@@ -1193,15 +1195,11 @@ func mtlsBundleAdded(prev, next []byte) bool {
 // uses: the files of the mtls directory, if the key matches the certificate
 // and a CA of the trust bundle signed it. The caller holds the lock.
 func (h *mtlsHook) loadCert(roots *structs.MTLSRootsResponse) *mtlsIssued {
-	certPEM, err := os.ReadFile(filepath.Join(h.dir, mtlsCertFile))
+	files, err := mtlsproxy.ReadFileSet(mtlsAllocDir(h.dir), h.dir, mtlsCertFile, mtlsKeyFile)
 	if err != nil {
 		return nil
 	}
-	keyPEM, err := os.ReadFile(filepath.Join(h.dir, mtlsKeyFile))
-	if err != nil {
-		return nil
-	}
-	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	pair, err := tls.X509KeyPair(files[0], files[1])
 	if err != nil {
 		return nil
 	}
@@ -1244,19 +1242,15 @@ func (h *mtlsHook) loadCert(roots *structs.MTLSRootsResponse) *mtlsIssued {
 // link bundle. The identity is the one the certificate holds. The caller
 // holds the lock.
 func (h *mtlsHook) loadLink() *mtlsIssued {
-	chainPEM, err := os.ReadFile(filepath.Join(h.dir, mtlsLinkCertFile))
+	files, err := mtlsproxy.ReadFileSet(mtlsAllocDir(h.dir), h.dir, mtlsLinkCertFile, mtlsLinkKeyFile)
 	if err != nil {
 		return nil
 	}
-	keyPEM, err := os.ReadFile(filepath.Join(h.dir, mtlsLinkKeyFile))
+	bundle, err := h.readFile(mtlsLinkCAFile)
 	if err != nil {
 		return nil
 	}
-	bundle, err := os.ReadFile(filepath.Join(h.dir, mtlsLinkCAFile))
-	if err != nil {
-		return nil
-	}
-	pair, err := tls.X509KeyPair(chainPEM, keyPEM)
+	pair, err := tls.X509KeyPair(files[0], files[1])
 	if err != nil {
 		return nil
 	}
@@ -1398,6 +1392,17 @@ func (h *mtlsHook) apply(ctx context.Context, changes mtlsChange, onCert, onBund
 	}
 }
 
+// mtlsAllocDir returns the directory of the allocation for its mtls directory
+// <task>/secrets/mtls: the task can change what is below it (taskfs).
+func mtlsAllocDir(dir string) string {
+	return taskfs.AllocDirOf(filepath.Dir(dir))
+}
+
+// readFile reads a single file of the mtls directory. The caller holds the lock.
+func (h *mtlsHook) readFile(name string) ([]byte, error) {
+	return taskfs.ReadFile(mtlsAllocDir(h.dir), filepath.Join(h.dir, name))
+}
+
 // writeFile atomically replaces a single file of the mtls directory, owned
 // by the task user like the workload identity token. The caller holds the
 // lock.
@@ -1421,7 +1426,7 @@ func (h *mtlsHook) writePair(set, keyName string, keyPEM []byte, certName string
 // caller holds the lock.
 func (h *mtlsHook) fileWriter() *mtlsproxy.FileSetWriter {
 	if h.files == nil || h.files.Dir != h.dir {
-		h.files = &mtlsproxy.FileSetWriter{Dir: h.dir, Logger: h.logger}
+		h.files = &mtlsproxy.FileSetWriter{Dir: h.dir, AllocDir: mtlsAllocDir(h.dir), Logger: h.logger}
 	}
 	return h.files
 }

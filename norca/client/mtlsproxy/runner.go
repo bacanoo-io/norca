@@ -8,8 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -71,6 +69,9 @@ type RunnerConfig struct {
 	// CertDir is the mtls directory of the task, with the workload
 	// certificate, its key and the trust bundle.
 	CertDir string
+
+	// AllocDir is the directory of the allocation, above CertDir, as in Writer.
+	AllocDir string
 
 	// Writer writes the configuration files. The runner owns its directory
 	// and sets PruneEndpoints.
@@ -307,14 +308,19 @@ func SelectEndpoints(regs []*structs.ServiceRegistration, d *structs.ServiceDisc
 // when it changed.
 func (r *Runner) readIdentity() (*Identity, error) {
 	var raw [3][]byte
+	dir, err := openDir(r.cfg.AllocDir, r.cfg.CertDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the workload certificate: %w", err)
+	}
+	defer dir.Close()
 	// The certificate and its key are one set of files: read from the same
 	// version, so a renewal between the reads doesn't mix two pairs.
-	pair, err := ReadFileSet(r.cfg.CertDir, certFile, keyFile)
+	pair, err := readFileSet(dir, certFile, keyFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the workload certificate: %w", err)
 	}
 	raw[0], raw[1] = pair[0], pair[1]
-	if raw[2], err = os.ReadFile(filepath.Join(r.cfg.CertDir, bundleFile)); err != nil {
+	if raw[2], err = dir.ReadFile(bundleFile); err != nil {
 		return nil, fmt.Errorf("failed to read the workload certificate: %w", err)
 	}
 	r.lock.Lock()

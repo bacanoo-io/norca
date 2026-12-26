@@ -13,6 +13,7 @@ import (
 	log "github.com/hashicorp/go-hclog"
 
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/helper/users"
 )
 
@@ -80,7 +81,10 @@ func (h *identityHook) setToken() error {
 // writeToken writes the given token to disk
 func (h *identityHook) writeToken(token string) error {
 	// Write token as owner readable only
-	if err := users.WriteFileFor(h.tokenPath, []byte(token), h.tr.taskUser()); err != nil {
+	err := withTaskFile(h.tokenPath, func(dir *taskfs.Dir, name string) error {
+		return users.WriteFileFor(dir, name, []byte(token), h.tr.taskUser())
+	})
+	if err != nil {
 		return fmt.Errorf("failed to write norca token: %w", err)
 	}
 

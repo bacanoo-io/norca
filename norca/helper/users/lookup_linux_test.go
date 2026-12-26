@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/shoenig/test/must"
 	"golang.org/x/sys/unix"
@@ -44,6 +45,15 @@ func TestLookup_Linux(t *testing.T) {
 	}
 }
 
+// openDir opens the directory of path.
+func openDir(t *testing.T, path string) *taskfs.Dir {
+	t.Helper()
+	d, err := taskfs.OpenDir(filepath.Dir(path), filepath.Dir(path))
+	must.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	return d
+}
+
 func TestWriteFileFor_Linux(t *testing.T) {
 	// This is really how you have to retrieve umask. See `man 2 umask`
 	umask := unix.Umask(0)
@@ -52,7 +62,7 @@ func TestWriteFileFor_Linux(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secret.txt")
 	contents := []byte("TOO MANY SECRETS")
 
-	must.NoError(t, WriteFileFor(path, contents, "nobody"))
+	must.NoError(t, WriteFileFor(openDir(t, path), filepath.Base(path), contents, "nobody"))
 
 	stat, err := os.Lstat(path)
 	must.NoError(t, err)
@@ -85,7 +95,7 @@ func TestSocketFileFor_Linux(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "api.sock")
 
 	logger := testlog.HCLogger(t)
-	ln, err := SocketFileFor(logger, path, "nobody")
+	ln, err := SocketFileFor(logger, openDir(t, path), filepath.Base(path), "nobody")
 	must.NoError(t, err)
 	must.NotNil(t, ln)
 	t.Cleanup(func() {
@@ -114,4 +124,56 @@ func TestSocketFileFor_Linux(t *testing.T) {
 		must.Eq(t, current.Uid, fmt.Sprintf("%d", linuxStat.Uid))
 		must.Eq(t, 0o666, int(stat.Mode().Perm()))
 	}
+}
+
+// The task can put a link at the name before the client writes. The file behind it
+// keeps its contents, its owner and its mode.
+func TestWriteFileFor_Links(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		link func(host, path string) error
+	}{
+		{"symbolic link", os.Symlink},
+		{"hard link", os.Link},
+	} {
+		for _, username := range []string{"nobody", "", "doesnotexist"} {
+			t.Run(tc.name+" for user "+username, func(t *testing.T) {
+				host := filepath.Join(t.TempDir(), "host")
+				must.NoError(t, os.WriteFile(host, []byte("host content"), 0o640))
+				before, err := os.Stat(host)
+				must.NoError(t, err)
+				dir := t.TempDir()
+				path := filepath.Join(dir, "norca_token")
+				must.NoError(t, tc.link(host, path))
+
+				must.NoError(t, WriteFileFor(openDir(t, path), "norca_token", []byte("token"), username))
+				b, err := os.ReadFile(path)
+				must.NoError(t, err)
+				must.Eq(t, "token", string(b))
+				fi, err := os.Lstat(path)
+				must.NoError(t, err)
+				must.True(t, fi.Mode().IsRegular())
+
+				b, err = os.ReadFile(host)
+				must.NoError(t, err)
+				must.Eq(t, "host content", string(b))
+				after, err := os.Stat(host)
+				must.NoError(t, err)
+				must.Eq(t, before.Mode(), after.Mode())
+				must.Eq(t, before.Sys().(*syscall.Stat_t).Uid, after.Sys().(*syscall.Stat_t).Uid)
+				entries, err := os.ReadDir(dir)
+				must.NoError(t, err)
+				must.Len(t, 1, entries)
+			})
+		}
+	}
+}
+
+// When neither way works, the error says why the first one failed too.
+func TestWriteFileFor_BothErrors(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secret.txt")
+	must.NoError(t, os.MkdirAll(filepath.Join(path, "sub"), 0o755))
+	err := WriteFileFor(openDir(t, path), "secret.txt", []byte("x"), "doesnotexist")
+	must.ErrorContains(t, err, "doesnotexist")
+	must.ErrorContains(t, err, "secret.txt")
 }

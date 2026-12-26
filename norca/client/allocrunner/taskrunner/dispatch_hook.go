@@ -6,10 +6,10 @@ package taskrunner
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/golang/snappy"
 	hclog "github.com/hashicorp/go-hclog"
@@ -68,9 +68,11 @@ func writeDispatchPayload(base, filename string, payload []byte) error {
 		return err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(renderTo), 0777); err != nil {
+	dir, err := taskfs.MkdirAll(taskfs.AllocDirOf(base), filepath.Dir(renderTo), 0777)
+	if err != nil {
 		return err
 	}
+	defer dir.Close()
 
-	return os.WriteFile(renderTo, decoded, 0777)
+	return dir.WriteFile(filepath.Base(renderTo), decoded, 0777, taskfs.NoOwner)
 }

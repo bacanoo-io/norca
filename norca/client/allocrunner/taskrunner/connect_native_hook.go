@@ -6,8 +6,8 @@ package taskrunner
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 
@@ -150,27 +150,13 @@ func (connectNativeHook) copyCertificate(source, dir, name string) error {
 		return nil
 	}
 
-	original, err := os.Open(source)
+	contents, err := os.ReadFile(source)
 	if err != nil {
 		return fmt.Errorf("failed to open consul TLS certificate: %w", err)
 	}
-	defer original.Close()
-
-	destination := filepath.Join(dir, name)
-	fd, err := os.Create(destination)
-	if err != nil {
+	if err := writeTaskFile(filepath.Join(dir, name), contents, 0o666); err != nil {
 		return fmt.Errorf("failed to create secrets/%s: %w", name, err)
 	}
-	defer fd.Close()
-
-	if _, err := io.Copy(fd, original); err != nil {
-		return fmt.Errorf("failed to copy certificate secrets/%s: %w", name, err)
-	}
-
-	if err := fd.Sync(); err != nil {
-		return fmt.Errorf("failed to write secrets/%s: %w", name, err)
-	}
-
 	return nil
 }
 
@@ -273,9 +259,9 @@ func (h *connectNativeHook) maybeSetSITokenEnv(dir, task string, env map[string]
 		return nil
 	}
 
-	token, err := os.ReadFile(filepath.Join(dir, sidsTokenFile))
+	token, err := readTaskFile(filepath.Join(dir, sidsTokenFile))
 	if err != nil {
-		if !os.IsNotExist(err) {
+		if !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("failed to load SI token for native task %s: %w", task, err)
 		}
 		h.logger.Trace("no SI token to load for native task", "task", task)

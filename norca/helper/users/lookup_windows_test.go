@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/shoenig/test/must"
 )
@@ -41,11 +42,20 @@ func TestLookup_Administrator(t *testing.T) {
 	must.StrHasSuffix(t, "Administrator", u.Username)
 }
 
+// openDir opens the directory of path.
+func openDir(t *testing.T, path string) *taskfs.Dir {
+	t.Helper()
+	d, err := taskfs.OpenDir(filepath.Dir(path), filepath.Dir(path))
+	must.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	return d
+}
+
 func TestWriteFileFor_Windows(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secret.txt")
 	contents := []byte("TOO MANY SECRETS")
 
-	must.NoError(t, WriteFileFor(path, contents, "Administrator"))
+	must.NoError(t, WriteFileFor(openDir(t, path), filepath.Base(path), contents, "Administrator"))
 	stat, err := os.Lstat(path)
 	must.NoError(t, err)
 	must.True(t, stat.Mode().IsRegular(),
@@ -60,7 +70,7 @@ func TestWriteFileFor_Windows(t *testing.T) {
 func TestSocketFileFor_Windows(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "api.sock")
 
-	ln, err := SocketFileFor(testlog.HCLogger(t), path, "Administrator")
+	ln, err := SocketFileFor(testlog.HCLogger(t), openDir(t, path), filepath.Base(path), "Administrator")
 	must.NoError(t, err)
 	must.NotNil(t, ln)
 	defer ln.Close()

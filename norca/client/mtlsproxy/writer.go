@@ -5,13 +5,12 @@ package mtlsproxy
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
-	"math"
-	"math/rand"
 	"os"
-	"path/filepath"
 	"sort"
 
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/helper/users"
 )
 
@@ -23,6 +22,11 @@ import (
 type Writer struct {
 	// Dir is the configuration directory on the client.
 	Dir string
+
+	// AllocDir is the directory of the allocation, above Dir. The task can
+	// change everything below it, so no link there is followed (taskfs).
+	// Empty means that Dir belongs to the client.
+	AllocDir string
 
 	// User owns the files, like the other files of the secrets directory.
 	User string
@@ -73,20 +77,26 @@ func (w *Writer) Write(files map[string][]byte) (bool, error) {
 		return names[i] < names[j]
 	})
 
+	dir, err := openDir(w.AllocDir, w.Dir)
+	if err != nil {
+		return false, err
+	}
+	defer dir.Close()
+
 	changed := false
 	for _, name := range names {
 		content := files[name]
 		prev, ok := w.written[name]
 		if !ok {
 			// after a client restart, compare with the file on disk
-			prev, _ = os.ReadFile(filepath.Join(w.Dir, name))
+			prev, _ = dir.ReadFile(name)
 		}
 		if prev != nil && bytes.Equal(prev, content) {
 			w.written[name] = prev
 			continue
 		}
-		if err := w.writeFile(name, content); err != nil {
-			return changed, err
+		if err := users.WriteFileFor(dir, name, content, w.User); err != nil {
+			return changed, fmt.Errorf("failed to write %s: %w", name, err)
 		}
 		w.written[name] = content
 		changed = true
@@ -96,7 +106,7 @@ func (w *Writer) Write(files map[string][]byte) (bool, error) {
 		return changed, nil
 	}
 	// remove the endpoints of clusters that are gone
-	entries, err := os.ReadDir(w.Dir)
+	entries, err := dir.ReadDir()
 	if err != nil {
 		return changed, err
 	}
@@ -105,7 +115,7 @@ func (w *Writer) Write(files map[string][]byte) (bool, error) {
 		if _, ok := files[name]; ok || !IsEndpointsFile(name) {
 			continue
 		}
-		if err := os.Remove(filepath.Join(w.Dir, name)); err != nil && !os.IsNotExist(err) {
+		if err := dir.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return changed, err
 		}
 		delete(w.written, name)
@@ -114,16 +124,11 @@ func (w *Writer) Write(files map[string][]byte) (bool, error) {
 	return changed, nil
 }
 
-func (w *Writer) writeFile(name string, content []byte) error {
-	path := filepath.Join(w.Dir, name)
-	tmp := filepath.Join(w.Dir, fmt.Sprintf(".%s.tmp%d", name, rand.Int63n(math.MaxInt32)))
-	if err := users.WriteFileFor(tmp, content, w.User); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("failed to write %s: %w", name, err)
+// openDir opens dir, a directory of a task below allocDir. Without allocDir it
+// is one that no task writes.
+func openDir(allocDir, dir string) (*taskfs.Dir, error) {
+	if allocDir == "" {
+		allocDir = dir
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("failed to write %s: %w", name, err)
-	}
-	return nil
+	return taskfs.OpenDir(allocDir, dir)
 }

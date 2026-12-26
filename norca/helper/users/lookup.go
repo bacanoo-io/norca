@@ -7,12 +7,12 @@ package users
 import (
 	"fmt"
 	"net"
-	"os"
 	"os/user"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-multierror"
 )
@@ -107,22 +107,26 @@ func UIDforUser(username string) (int, error) {
 	return uid, nil
 }
 
-// WriteFileFor is like os.WriteFile except if possible it chowns the file to
-// the specified user (possibly from Task.User) and sets the permissions to
+// WriteFileFor gives the name in dir a new file with these contents, if possible
+// owned by the specified user (possibly from Task.User) and with the permissions
 // 0o600.
 //
 // If chowning fails (either due to OS or Nomad being unprivileged), the file
 // will be left world readable (0o666).
 //
+// The task can write such a directory while the client works there with more
+// rights, so (Norca) what had the name is replaced and never written to:
+// see taskfs.Dir.WriteFile.
+//
 // On failure a multierror with both the original and fallback errors will be
 // returned.
 //
 // See SocketFileFor if writing a unix socket file.
-func WriteFileFor(path string, contents []byte, username string) error {
+func WriteFileFor(dir *taskfs.Dir, name string, contents []byte, username string) error {
 	// Don't even bother trying to chown to an empty username
 	var origErr error
 	if username != "" {
-		origErr := writeFileFor(path, contents, username)
+		origErr = writeFileFor(dir, name, contents, username)
 		if origErr == nil {
 			// Success!
 			return nil
@@ -130,7 +134,7 @@ func WriteFileFor(path string, contents []byte, username string) error {
 	}
 
 	// Fallback to world readable
-	if err := os.WriteFile(path, contents, 0o666); err != nil {
+	if err := dir.WriteFile(name, contents, 0o666, taskfs.NoOwner); err != nil {
 		if origErr != nil {
 			// Return both errors
 			return &multierror.Error{
@@ -144,44 +148,31 @@ func WriteFileFor(path string, contents []byte, username string) error {
 	return nil
 }
 
-func writeFileFor(path string, contents []byte, username string) error {
+func writeFileFor(dir *taskfs.Dir, name string, contents []byte, username string) error {
 	uid, err := UIDforUser(username)
 	if err != nil {
 		return err
 	}
-
-	if err := os.WriteFile(path, contents, 0o600); err != nil {
-		return err
-	}
-
-	if err := os.Chown(path, uid, -1); err != nil {
-		// Delete the file so that the fallback method properly resets
-		// permissions.
-		_ = os.Remove(path)
-		return err
-	}
-
-	return nil
+	return dir.WriteFile(name, contents, 0o600, uid)
 }
 
-// SocketFileFor creates a unix domain socket file on the specified path and,
-// if possible, makes it usable by only the specified user. Failing that it
-// will leave the socket open to all users. Non-fatal errors are logged.
+// SocketFileFor creates a unix domain socket file with the specified name in dir
+// and, if possible, makes it usable by only the specified user. Failing that it
+// will leave the socket open to all users. Non-fatal errors are logged. Closing the
+// listener removes the file.
 //
 // See WriteFileFor if writing a regular file.
-func SocketFileFor(logger hclog.Logger, path, username string) (net.Listener, error) {
-	if err := os.RemoveAll(path); err != nil {
-		logger.Warn("error removing socket", "path", path, "error", err)
-	}
-
-	udsln, err := net.Listen("unix", path)
+func SocketFileFor(logger hclog.Logger, dir *taskfs.Dir, name, username string) (net.Listener, error) {
+	path := dir.Path(name)
+	udsln, err := dir.Listen(name)
 	if err != nil {
 		return nil, err
 	}
 
 	if username != "" {
 		// Try to set perms on socket file to least privileges.
-		if err := setSocketOwner(path, username); err == nil {
+		err := setSocketOwner(udsln, username)
+		if err == nil {
 			// Success! Exit early
 			return udsln, nil
 		}
@@ -193,28 +184,24 @@ func SocketFileFor(logger hclog.Logger, path, username string) (net.Listener, er
 
 	// Opportunistic least privileges failed above, so make sure anyone can use
 	// the socket.
-	if err := os.Chmod(path, 0o666); err != nil {
+	if err := udsln.Chmod(0o666); err != nil {
 		logger.Warn("error setting socket permissions", "path", path, "error", err)
 	}
 
 	return udsln, nil
 }
 
-func setSocketOwner(path, username string) error {
+func setSocketOwner(udsln *taskfs.Listener, username string) error {
 	uid, err := UIDforUser(username)
 	if err != nil {
 		return err
 	}
 
-	if err := os.Chown(path, uid, -1); err != nil {
+	if err := udsln.Chown(uid, -1); err != nil {
 		return err
 	}
 
-	if err := os.Chmod(path, 0o600); err != nil {
-		// Awkward situation that is hopefully impossible to reach where we could
-		// chown the socket but not change its mode.
-		return err
-	}
-
-	return nil
+	// Awkward situation that is hopefully impossible to reach where we could
+	// chown the socket but not change its mode.
+	return udsln.Chmod(0o600)
 }

@@ -304,7 +304,7 @@ func TestReadFileSet(t *testing.T) {
 	dir := t.TempDir()
 	w := &FileSetWriter{Dir: dir}
 	must.NoError(t, w.Write("cert", "", testPair(1)))
-	got, err := ReadFileSet(dir, "cert.pem", "key.pem")
+	got, err := ReadFileSet("", dir, "cert.pem", "key.pem")
 	must.NoError(t, err)
 	must.Eq(t, []string{"cert-1", "key-1"}, []string{string(got[0]), string(got[1])})
 
@@ -317,7 +317,7 @@ func TestReadFileSet(t *testing.T) {
 		b, err := os.ReadFile(filepath.Join(filepath.Dir(first), "key.pem"))
 		must.NoError(t, err)
 		must.Eq(t, "key-1", string(b))
-		got, err = ReadFileSet(dir, "cert.pem", "key.pem")
+		got, err = ReadFileSet("", dir, "cert.pem", "key.pem")
 		must.NoError(t, err)
 		must.Eq(t, []string{"cert-2", "key-2"}, []string{string(got[0]), string(got[1])})
 	}
@@ -325,10 +325,83 @@ func TestReadFileSet(t *testing.T) {
 	plain := t.TempDir()
 	must.NoError(t, os.WriteFile(filepath.Join(plain, "cert.pem"), []byte("c"), 0o600))
 	must.NoError(t, os.WriteFile(filepath.Join(plain, "key.pem"), []byte("k"), 0o600))
-	got, err = ReadFileSet(plain, "cert.pem", "key.pem")
+	got, err = ReadFileSet("", plain, "cert.pem", "key.pem")
 	must.NoError(t, err)
 	must.Eq(t, []string{"c", "k"}, []string{string(got[0]), string(got[1])})
 
-	_, err = ReadFileSet(t.TempDir(), "cert.pem", "key.pem")
+	_, err = ReadFileSet("", t.TempDir(), "cert.pem", "key.pem")
 	must.ErrorIs(t, err, os.ErrNotExist)
+}
+
+// The task can write the directory. The writer writes to nothing that a link of
+// the task leads to, and only the links of a set are read.
+func TestFileSetWriter_PlantedLinks(t *testing.T) {
+	ci.Parallel(t)
+	if !fileSetLinks {
+		t.Skip("no symbolic links here")
+	}
+	for _, direct := range []bool{false, true} {
+		t.Run(fmt.Sprintf("direct=%v", direct), func(t *testing.T) {
+			top := t.TempDir()
+			alloc, host := filepath.Join(top, "id"), filepath.Join(top, "host")
+			dir := filepath.Join(alloc, "web", "secrets", "mtls")
+			must.NoError(t, os.MkdirAll(dir, 0o755))
+			must.NoError(t, os.MkdirAll(host, 0o700))
+			for _, name := range []string{"cert.pem", "key.pem"} {
+				must.NoError(t, os.WriteFile(filepath.Join(host, name), []byte("host"), 0o600))
+			}
+			unchanged := func() {
+				t.Helper()
+				entries, err := os.ReadDir(host)
+				must.NoError(t, err)
+				must.Len(t, 2, entries)
+				for _, e := range entries {
+					b, err := os.ReadFile(filepath.Join(host, e.Name()))
+					must.NoError(t, err)
+					must.Eq(t, "host", string(b))
+				}
+			}
+			w := &FileSetWriter{Dir: dir, AllocDir: alloc}
+			w.direct.Store(direct)
+			must.NoError(t, os.Symlink(filepath.Join(host, "cert.pem"), filepath.Join(dir, "cert.pem")))
+			must.NoError(t, os.Symlink(filepath.Join(host, "key.pem"), filepath.Join(dir, "key.pem")))
+			_, err := ReadFileSet(alloc, dir, "cert.pem", "key.pem")
+			must.Error(t, err)
+			must.NoError(t, w.Write("cert", "", testPair(1)))
+			got, err := ReadFileSet(alloc, dir, "cert.pem", "key.pem")
+			must.NoError(t, err)
+			must.Eq(t, []string{"cert-1", "key-1"}, []string{string(got[0]), string(got[1])})
+			unchanged()
+
+			// the link of the set, or its version, leads to the host
+			for _, name := range []string{"..cert", "..cert-1"} {
+				must.NoError(t, os.RemoveAll(filepath.Join(dir, "..cert")))
+				must.NoError(t, os.RemoveAll(filepath.Join(dir, "cert.pem")))
+				must.NoError(t, os.Symlink("../../../../host", filepath.Join(dir, name)))
+				if name != "..cert" {
+					must.NoError(t, os.Symlink(name, filepath.Join(dir, "..cert")))
+				}
+				must.NoError(t, os.Symlink("..cert/cert.pem", filepath.Join(dir, "cert.pem")))
+				_, err = ReadFileSet(alloc, dir, "cert.pem", "key.pem")
+				must.Error(t, err)
+				must.NoError(t, w.Write("cert", "", testPair(2)))
+				unchanged()
+				must.NoError(t, w.Remove("cert", "cert.pem", "key.pem"))
+				unchanged()
+			}
+
+			// the directory itself
+			must.NoError(t, os.RemoveAll(dir))
+			must.NoError(t, os.Symlink(host, dir))
+			must.Error(t, w.Write("cert", "", testPair(3)))
+			must.Error(t, w.WriteFile("cert.pem", "", []byte("x")))
+			must.Error(t, w.Remove("cert", "cert.pem"))
+			_, err = ReadFileSet(alloc, dir, "cert.pem", "key.pem")
+			must.Error(t, err)
+			files := &Writer{Dir: dir, AllocDir: alloc, PruneEndpoints: true}
+			_, err = files.Write(map[string][]byte{BootstrapFile: []byte("{}")})
+			must.Error(t, err)
+			unchanged()
+		})
+	}
 }

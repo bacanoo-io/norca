@@ -6,7 +6,6 @@ package taskrunner
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/client/mtlsproxy"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -124,9 +124,12 @@ func (h *mtlsEnvoyHook) newRunner(req *interfaces.TaskPrestartRequest) (*mtlspro
 	}
 
 	dir := filepath.Join(req.TaskDir.SecretsDir, mtlsEnvoyDir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	allocDir := taskfs.AllocDirOf(req.TaskDir.SecretsDir)
+	opened, err := taskfs.MkdirAll(allocDir, dir, 0o755)
+	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create the Envoy configuration directory: %w", err)
 	}
+	_ = opened.Close()
 	inTask := filepath.ToSlash(filepath.Join(req.TaskEnv.EnvMap[taskenv.SecretsDir], mtlsEnvoyDir))
 
 	cfg := mtlsproxy.RunnerConfig{
@@ -137,7 +140,8 @@ func (h *mtlsEnvoyHook) newRunner(req *interfaces.TaskPrestartRequest) (*mtlspro
 		Region:       h.region,
 		Datacenter:   h.datacenter,
 		CertDir:      filepath.Join(req.TaskDir.SecretsDir, mtlsDir),
-		Writer:       &mtlsproxy.Writer{Dir: dir, User: h.task.User},
+		AllocDir:     allocDir,
+		Writer:       &mtlsproxy.Writer{Dir: dir, AllocDir: allocDir, User: h.task.User},
 	}
 	if err := h.configure(&cfg, inTask); err != nil {
 		return nil, nil, structs.NewRecoverableError(err, false)
