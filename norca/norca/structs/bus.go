@@ -186,6 +186,11 @@ type ConsulKVRestoreEntry struct {
 	Path      string
 	Key       string
 	Value     []byte
+
+	// BusKey is the key as the bucket has it, for one that is not UTF-8 and
+	// that JSON would change (consulkv.BusKey). The namespace, the path and
+	// the key are read from it then.
+	BusKey string
 }
 
 // ConsulKVRestoreResponse is the result of a restore of the Consul KV.

@@ -122,6 +122,11 @@ type ConsulKVRestoreEntry struct {
 	Path      string
 	Key       string
 	Value     []byte
+
+	// BusKey is the key as the bucket has it, for one that is not UTF-8 and
+	// that JSON would change. The namespace, the path and the key are read
+	// from it then.
+	BusKey string `json:",omitempty"`
 }
 
 // ConsulKVRestore replaces the Consul KV bucket of the system bus with the

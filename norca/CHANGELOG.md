@@ -152,6 +152,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* backup: Keys of the Consul KV that are not UTF-8 are restored. Before, a backup changed them without a warning, and with one such key no key of the Consul KV could be restored. A backup that was made before this change still has the changed keys: make a new one.
+
 * consul_compat: A key of the Consul KV that is too long for a request to NATS, about 3800 bytes with its namespace, its path and three bytes for each escaped character, is refused with status 400. Before, NATS closed the connection, and the KV answered with errors until the agent was started again. A connection that NATS has closed is now replaced by the next request.
 
 * api: The path of a variable is escaped in every request, so a `#`, `?` or `%` in it stays part of the path. Before, the rest of the path was cut off or read as a parameter, and the call reached another variable. This is also true for `norca var`.

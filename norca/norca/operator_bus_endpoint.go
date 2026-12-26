@@ -76,7 +76,13 @@ func (op *Operator) ConsulKVRestore(args *structs.ConsulKVRestoreRequest, reply 
 		if e == nil || e.Key == "" {
 			return structs.NewErrRPCCodedf(400, "every entry of the Consul KV needs a key")
 		}
-		entries = append(entries, &consulkv.Entry{Namespace: e.Namespace, Path: e.Path, Key: e.Key, Value: e.Value})
+		entry := &consulkv.Entry{Namespace: e.Namespace, Path: e.Path, Key: e.Key, Value: e.Value}
+		if e.BusKey != "" {
+			if entry.Namespace, entry.Path, entry.Key, err = consulkv.SplitScopedKey(e.BusKey); err != nil {
+				return structs.NewErrRPCCoded(400, err.Error())
+			}
+		}
+		entries = append(entries, entry)
 	}
 
 	ctx, cancel := context.WithTimeout(op.srv.shutdownCtx, consulKVMigrateTimeout)

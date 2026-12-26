@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/api"
+	"github.com/bacanoo-io/norca/norca/helper/consulkv"
 	"github.com/bacanoo-io/norca/norca/norca/backup"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/posener/complete"
@@ -365,7 +366,8 @@ func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
 		entries := make([]*api.ConsulKVRestoreEntry, 0, len(consulKV.Entries))
 		for _, e := range consulKV.Entries {
 			entries = append(entries, &api.ConsulKVRestoreEntry{
-				Namespace: e.Namespace, Path: e.Path, Key: e.Key, Value: e.Value})
+				Namespace: e.Namespace, Path: e.Path, Key: e.Key, Value: e.Value,
+				BusKey: consulkv.BusKey(e.Namespace, e.Path, e.Key)})
 		}
 		if restored, _, err := client.Operator().ConsulKVRestore(entries, nil); err != nil {
 			c.Ui.Warn(fmt.Sprintf("The Consul KV was not restored: %s", err))
