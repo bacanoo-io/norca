@@ -172,6 +172,8 @@ BUG FIXES:
 
 * scheduler: A version without an `update` block is not placed as part of the deployment of the version before, when that still ran. That deployment is cancelled, as before.
 
+* scheduler: The placement score of a canary in a group that was scaled to 0 is a number. Before, it was minus infinity on a node that ran an allocation of the group.
+
 * scheduler: While canaries wait for their promotion, a lost allocation is no longer replaced with a version that was rejected at its approval gate, or that still waited there when the next one came.
 
 * scheduler: A failed allocation that has its replacement is stopped also when the servers refused that stop, because the plan had no room for something else on the same node. Before, it kept the desired status `run`: until the next evaluation after the end of the work in a batch job, for good in a service job.

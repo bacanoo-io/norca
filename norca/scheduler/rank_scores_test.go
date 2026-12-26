@@ -250,6 +250,7 @@ func TestJobAntiAffinity_Table(t *testing.T) {
 		{100, 1, -.02}, // -2/100
 		{2, 1, -1},     // -2/2
 		{1, 1, -2},     // -2/1: below -1, for the canary of a group of one
+		{0, 1, -2},     // the same for the canary of a group that was scaled to 0
 	} {
 		t.Run(fmt.Sprintf("count %d, %d on the node", tc.count, tc.own), func(t *testing.T) {
 			c := newScoreCluster(t, 1, 1, nil)

@@ -751,7 +751,8 @@ func (iter *JobAntiAffinityIterator) SetJob(job *structs.Job) {
 
 func (iter *JobAntiAffinityIterator) SetTaskGroup(tg *structs.TaskGroup) {
 	iter.taskGroup = tg.Name
-	iter.desiredCount = tg.Count
+	// (Norca) A canary is placed beside a count of 0 too
+	iter.desiredCount = max(tg.Count, 1)
 }
 
 func (iter *JobAntiAffinityIterator) Next() *RankedNode {
