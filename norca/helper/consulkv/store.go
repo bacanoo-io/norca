@@ -28,6 +28,37 @@ const Timeout = 10 * time.Second
 // scope is the beginning of the NATS keys: ScopePrefix in the bucket of the
 // system bus, "" in a bucket of its own.
 
+// ErrKeyTooLong is the error of a key that a request to NATS cannot carry.
+var ErrKeyTooLong = errors.New("the key is too long")
+
+// natsControlLine is the longest control line NATS takes by default: the
+// subject of a request, that of its answer and a few words.
+const natsControlLine = 4096
+
+// maxKeyLen returns the length of the longest NATS key a request to the bucket
+// can carry. The subjects of the requests hold the key and the name of the
+// bucket twice; the 256 bytes are for the rest of the line.
+func maxKeyLen(kv jetstream.KeyValue) int {
+	return natsControlLine - 256 - 2*len(kv.Bucket())
+}
+
+// NATSKey returns the NATS key of a Consul key under scope in the bucket, and
+// ErrKeyTooLong for one that does not fit in a request. Every key that comes
+// from a request has to go through it: NATS closes the connection of a client
+// that sends a longer line, and the client does not connect again after it.
+func NATSKey(kv jetstream.KeyValue, scope, key string) (string, error) {
+	return checkLen(kv, scope+EncodeKey(key))
+}
+
+// checkLen returns the NATS key or filter k when a request can carry it.
+func checkLen(kv jetstream.KeyValue, k string) (string, error) {
+	if limit := maxKeyLen(kv); len(k) > limit {
+		return "", fmt.Errorf("%w: %d bytes with its namespace, its path and its escaped characters, at most %d",
+			ErrKeyTooLong, len(k), limit)
+	}
+	return k, nil
+}
+
 // Get returns the live key, or the keys with the prefix key, and the
 // blocking index of the result. With index set it blocks until the blocking
 // index exceeds index or wait passes.
@@ -37,6 +68,10 @@ const Timeout = 10 * time.Second
 // that does not exist returns, unchanged, after any write to the bucket.
 // Consul's API allows such returns; the caller queries again.
 func Get(ctx context.Context, kv jetstream.KeyValue, scope, key string, prefix bool, index uint64, wait time.Duration) ([]*Entry, uint64, error) {
+	filter, err := checkLen(kv, scope+Filter(key, prefix))
+	if err != nil {
+		return nil, 0, err
+	}
 	// A watch delivers the last revision of every matching key (delete
 	// markers included), a nil entry, then the changes.
 	ctx, cancel := context.WithTimeout(ctx, wait+Timeout)
@@ -63,7 +98,7 @@ func Get(ctx context.Context, kv jetstream.KeyValue, scope, key string, prefix b
 	}
 	lastSeq := bs.StreamInfo().State.LastSeq
 
-	w, err := kv.Watch(ctx, scope+Filter(key, prefix))
+	w, err := kv.Watch(ctx, filter)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -140,9 +175,11 @@ func Put(ctx context.Context, kv jetstream.KeyValue, scope, key string, value []
 func PutRevision(ctx context.Context, kv jetstream.KeyValue, scope, key string, value []byte, cas *uint64) (uint64, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	k := scope + EncodeKey(key)
+	k, err := NATSKey(kv, scope, key)
+	if err != nil {
+		return 0, false, err
+	}
 	var revision uint64
-	var err error
 	switch {
 	case cas == nil:
 		revision, err = kv.Put(ctx, k, value)
@@ -181,7 +218,10 @@ func Delete(ctx context.Context, kv jetstream.KeyValue, scope, key string, cas *
 func DeleteRevision(ctx context.Context, kv jetstream.KeyValue, scope, key string, cas *uint64) (ok bool, revision uint64, err error) {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	k := scope + EncodeKey(key)
+	k, err := NATSKey(kv, scope, key)
+	if err != nil {
+		return false, 0, err
+	}
 	// The bucket takes the delete of a missing key like any other (it
 	// stores a marker), and answers a delete with a revision of a missing
 	// key like one with a stale revision, so the key is looked up first. A

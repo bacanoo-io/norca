@@ -676,7 +676,10 @@ func (r *backupRestorer) restoreConsulKV(item *structs.BackupRestoreItem, result
 	if kv == nil {
 		return fmt.Errorf("the system bus has no Consul KV bucket")
 	}
-	key := consulKVNATSKey(entry)
+	key, err := consulkv.NATSKey(kv, consulkv.ScopePrefix(entry.Namespace, entry.Path), entry.Key)
+	if err != nil {
+		return fmt.Errorf("Consul KV key %.100q: %w", item.ID, err)
+	}
 	// The value of the backup is sealed with a root key of its time: opened
 	// with the keyring of the backup or the one of the server, and sealed
 	// with the active key.

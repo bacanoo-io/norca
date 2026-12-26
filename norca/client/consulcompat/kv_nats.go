@@ -70,6 +70,11 @@ func dialNATS(c *structsc.ConsulCompatKVNATSConfig) (*nats.Conn, error) {
 func (n *natsKV) bucket() (jetstream.KeyValue, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.nc != nil && n.nc.IsClosed() {
+		// NATS closes a connection for good after some errors, and the client
+		// does not connect again then.
+		n.nc, n.kv = nil, nil
+	}
 	if n.kv != nil {
 		return n.kv, nil
 	}
@@ -130,7 +135,7 @@ func (n *natsKV) Get(r *request, key string, prefix bool) ([]*kvEntry, uint64, e
 	}
 	found, index, err := consulkv.Get(context.Background(), kv, "", key, prefix, r.index, r.wait)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, natsKVError(err)
 	}
 	// The keys obj may read.
 	entries := make([]*kvEntry, 0, len(found))
@@ -153,7 +158,8 @@ func (n *natsKV) Put(r *request, e *kvEntry, cas *uint64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return consulkv.Put(context.Background(), kv, "", e.Key, e.Value, cas)
+	ok, err := consulkv.Put(context.Background(), kv, "", e.Key, e.Value, cas)
+	return ok, natsKVError(err)
 }
 
 func (n *natsKV) Delete(r *request, key string, recurse bool, cas *uint64) (bool, error) {
@@ -166,7 +172,7 @@ func (n *natsKV) Delete(r *request, key string, recurse bool, cas *uint64) (bool
 			return false, err
 		}
 		ok, _, err := consulkv.Delete(context.Background(), kv, "", key, cas)
-		return ok, err
+		return ok, natsKVError(err)
 	}
 
 	// Not atomic: the keys are deleted one by one.
@@ -182,6 +188,14 @@ func (n *natsKV) Delete(r *request, key string, recurse bool, cas *uint64) (bool
 		}
 	}
 	return true, nil
+}
+
+// natsKVError makes a key that is too long a bad request.
+func natsKVError(err error) error {
+	if errors.Is(err, consulkv.ErrKeyTooLong) {
+		return badRequest("%v", err)
+	}
+	return err
 }
 
 func (n *natsKV) Close() {

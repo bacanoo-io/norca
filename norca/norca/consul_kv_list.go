@@ -214,7 +214,10 @@ func (s *Server) consulKVLookup(namespace, path, key string) (*consulKVBusEntry,
 	if err != nil {
 		return nil, err
 	}
-	natsKey := consulkv.ScopePrefix(namespace, path) + consulkv.EncodeKey(key)
+	natsKey, err := consulkv.NATSKey(kv, consulkv.ScopePrefix(namespace, path), key)
+	if err != nil {
+		return nil, consulKVError(err)
+	}
 	ctx, cancel := context.WithTimeout(s.shutdownCtx, consulkv.Timeout)
 	defer cancel()
 	e, err := kv.Get(ctx, natsKey)

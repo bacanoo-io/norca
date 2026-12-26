@@ -289,9 +289,11 @@ func consulKVUnavailable(err error) error {
 }
 
 // consulKVError maps the errors of the bus that a retry may resolve to
-// 503.
+// 503, and a key that is too long to 400.
 func consulKVError(err error) error {
 	switch {
+	case errors.Is(err, consulkv.ErrKeyTooLong):
+		return consulKVBadRequest(err.Error())
 	case errors.Is(err, nats.ErrNoResponders), errors.Is(err, nats.ErrTimeout),
 		errors.Is(err, nats.ErrConnectionClosed), errors.Is(err, nats.ErrConnectionReconnecting),
 		errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled),
@@ -310,7 +312,7 @@ func consulKVError(err error) error {
 
 // consulKVConn is the long-lived in-process connection of the ConsulKV
 // endpoint to the bucket of the Consul KV. It reconnects by itself when the
-// embedded NATS server restarts.
+// embedded NATS server restarts; one that is closed is replaced.
 type consulKVConn struct {
 	l  sync.Mutex
 	nc *nats.Conn
@@ -340,6 +342,11 @@ func (s *Server) consulKVHandle() (jetstream.KeyValue, error) {
 	c := &s.consulKV
 	c.l.Lock()
 	defer c.l.Unlock()
+	if c.nc != nil && c.nc.IsClosed() {
+		// NATS closes a connection for good after some errors, and the client
+		// does not connect again then.
+		c.nc, c.kv = nil, nil
+	}
 	if c.kv != nil {
 		return c.kv, nil
 	}

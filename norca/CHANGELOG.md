@@ -152,6 +152,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* consul_compat: A key of the Consul KV that is too long for a request to NATS, about 3800 bytes with its namespace, its path and three bytes for each escaped character, is refused with status 400. Before, NATS closed the connection, and the KV answered with errors until the agent was started again. A connection that NATS has closed is now replaced by the next request.
+
 * api: The path of a variable is escaped in every request, so a `#`, `?` or `%` in it stays part of the path. Before, the rest of the path was cut off or read as a parameter, and the call reached another variable. This is also true for `norca var`.
 
 * secrets: The leader sets the built-in secret store up with one Raft entry when it is used for the first time. Before, it wrote four, one after the other: when the leader was lost in between, the store counted as initialized, but no server could ever unseal it, and the region had no secret store.

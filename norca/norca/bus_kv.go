@@ -126,7 +126,10 @@ func (s *Server) importConsulKV(ctx context.Context, entries []*consulkv.Entry, 
 	}
 	sealed := make([][]byte, len(entries))
 	for i, e := range entries {
-		natsKey := consulKVNATSKey(e)
+		natsKey, err := consulkv.NATSKey(kv, consulkv.ScopePrefix(e.Namespace, e.Path), e.Key)
+		if err != nil {
+			return fmt.Errorf("key %.100q: %w", e.Key, err)
+		}
 		value, err := openConsulKVWith(natsKey, e.Value, s.encrypter)
 		if err != nil {
 			return fmt.Errorf("key %q: %w", e.Key, err)
@@ -246,7 +249,11 @@ func (s *Server) migrateConsulKV(ctx context.Context, aclObj *acl.ACL, namespace
 			continue
 		}
 
-		natsKey := consulkv.ScopePrefix(namespace, path) + consulkv.EncodeKey(key)
+		natsKey, err := consulkv.NATSKey(kv, consulkv.ScopePrefix(namespace, path), key)
+		if err != nil {
+			skip(key, err.Error())
+			continue
+		}
 		if !dryRun {
 			sealed, err := s.encrypter.sealConsulKV(natsKey, value)
 			if err != nil {

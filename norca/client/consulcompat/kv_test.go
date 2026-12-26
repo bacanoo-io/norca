@@ -23,11 +23,15 @@ import (
 
 // natsKVConfig starts a NATS server with JetStream and returns the kv block
 // of the nats backend.
-func natsKVConfig(t *testing.T) *structsc.ConsulCompatKVConfig {
+func natsKVConfig(t *testing.T, change ...func(*natsserver.Options)) *structsc.ConsulCompatKVConfig {
 	t.Helper()
-	srv, err := natsserver.NewServer(&natsserver.Options{
+	opts := &natsserver.Options{
 		Host: "127.0.0.1", Port: -1, NoLog: true, NoSigs: true, JetStream: true, StoreDir: t.TempDir(),
-	})
+	}
+	for _, f := range change {
+		f(opts)
+	}
+	srv, err := natsserver.NewServer(opts)
 	must.NoError(t, err)
 	go srv.Start()
 	must.True(t, srv.ReadyForConnections(10*time.Second))
@@ -49,7 +53,7 @@ type kvBackend struct {
 // bus falls back to Variables, with a bus it uses the bucket of the bus.
 var kvBackends = map[string]kvBackend{
 	"variables": {kv: func(*testing.T) *structsc.ConsulCompatKVConfig { return nil }},
-	"nats":      {kv: natsKVConfig},
+	"nats":      {kv: func(t *testing.T) *structsc.ConsulCompatKVConfig { return natsKVConfig(t) }},
 	"bus": {kv: func(*testing.T) *structsc.ConsulCompatKVConfig {
 		return &structsc.ConsulCompatKVConfig{Backend: structsc.ConsulCompatKVBus}
 	}, bus: true},
@@ -272,6 +276,47 @@ func TestConsulCompat_KVFlags(t *testing.T) {
 	n := newCluster(t, false, &structsc.ConsulCompatConfig{KV: natsKVConfig(t)})
 	_, err = n.consul.KV().Put(&consulapi.KVPair{Key: "f", Flags: 42, Value: []byte("x")}, nil)
 	must.ErrorContains(t, err, "flags are not supported")
+}
+
+// TestConsulCompat_KVKeyTooLong: a key that NATS cannot carry is refused, and
+// the KV goes on working. When the NATS of the user takes less than the default
+// and closes the connection, the next requests get a new one.
+func TestConsulCompat_KVKeyTooLong(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, name := range []string{"nats", "bus"} {
+		t.Run(name, func(t *testing.T) {
+			kv := kvBackends[name].cluster(t, false).consul.KV()
+			_, err := kv.Put(&consulapi.KVPair{Key: "app/db", Value: []byte("v")}, nil)
+			must.NoError(t, err)
+
+			long := strings.Repeat("k", 5000)
+			_, _, getErr := kv.Get(long, nil)
+			_, _, listErr := kv.List(long+"/", nil)
+			_, putErr := kv.Put(&consulapi.KVPair{Key: long, Value: []byte("v")}, nil)
+			_, deleteErr := kv.Delete(long, nil)
+			for _, err := range []error{getErr, listErr, putErr, deleteErr} {
+				must.ErrorContains(t, err, "400")
+				must.ErrorContains(t, err, "too long")
+			}
+			pair, _, err := kv.Get("app/db", nil)
+			must.NoError(t, err)
+			must.Eq(t, "v", string(pair.Value))
+		})
+	}
+
+	t.Run("nats with a shorter control line", func(t *testing.T) {
+		kv := newCluster(t, false, &structsc.ConsulCompatConfig{
+			KV: natsKVConfig(t, func(o *natsserver.Options) { o.MaxControlLine = 1024 }),
+		}).consul.KV()
+		_, err := kv.Put(&consulapi.KVPair{Key: "app/db", Value: []byte("v")}, nil)
+		must.NoError(t, err)
+		_, _, err = kv.Get(strings.Repeat("k", 2000), nil)
+		must.Error(t, err)
+		pair, _, err := kv.Get("app/db", nil)
+		must.NoError(t, err)
+		must.Eq(t, "v", string(pair.Value))
+	})
 }
 
 // TestConsulCompat_KVACL: both backends apply the Variables rules of the
