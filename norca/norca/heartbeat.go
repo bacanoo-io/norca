@@ -36,6 +36,9 @@ var (
 	// heartbeatNotLeaderErr is the error returned when the heartbeat request
 	// couldn't be completed since the server is not the leader.
 	heartbeatNotLeaderErr = errors.New(heartbeatNotLeader)
+
+	// errHeartbeatTooLate answers a heartbeat that came while the leader gave the node up.
+	errHeartbeatTooLate = errors.New("the heartbeat came too late, the node was given up in this moment; send another one")
 )
 
 // nodeHeartbeater is used to track expiration times of node heartbeats. If it
@@ -55,6 +58,10 @@ type nodeHeartbeater struct {
 	// it is empty after failoverTTL. It is nil until the timers are set up, and has the
 	// lock of the timers.
 	unheard map[string]struct{}
+
+	// losses are the nodes, by ID, that are being marked because their timer ran out. The
+	// channel is closed when that is done. It has the lock of the timers.
+	losses map[string]chan struct{}
 
 	// retryInterval is how long the leader waits, and up to as long again, before it tries again to
 	// mark a node whose heartbeat is missing.
@@ -163,7 +170,10 @@ func (h *nodeHeartbeater) failoverTTL(n int, wentDown []time.Time) (ttl, told ti
 func (h *nodeHeartbeater) resetHeartbeatTimer(id string) (time.Duration, error) {
 	h.heartbeatTimersLock.Lock()
 	defer h.heartbeatTimersLock.Unlock()
+	return h.resetHeartbeatTimerOfLeaderLocked(id)
+}
 
+func (h *nodeHeartbeater) resetHeartbeatTimerOfLeaderLocked(id string) (time.Duration, error) {
 	// Do not create a timer for the node since we are not the leader. This
 	// check avoids the race in which leadership is lost but a timer is created
 	// on this server since it was servicing an RPC during a leadership loss.
@@ -186,6 +196,59 @@ func (h *nodeHeartbeater) resetHeartbeatTimer(id string) (time.Duration, error) 
 	}
 	h.resetHeartbeatTimerLocked(id, told.Sub(now)+h.srv.config.HeartbeatGrace).told = told
 	return ttl, nil
+}
+
+// heartbeat starts the timer of a node that was heard, and returns the time that it is told.
+//
+// When the node is being marked in this moment, it waits for the end of that, and returns an
+// error if the node was given up. With a new time the node would go on with its allocations for
+// that time, while they are replaced. The client tries again after a second or two, and is taken
+// back then as a node that was down (Norca).
+func (h *nodeHeartbeater) heartbeat(id string) (time.Duration, error) {
+	for {
+		h.heartbeatTimersLock.Lock()
+		loss := h.losses[id]
+		if loss == nil {
+			defer h.heartbeatTimersLock.Unlock()
+			return h.resetHeartbeatTimerOfLeaderLocked(id)
+		}
+		h.heartbeatTimersLock.Unlock()
+
+		select {
+		case <-loss:
+		case <-h.srv.shutdownCh:
+			return 0, heartbeatNotLeaderErr
+		}
+		node, err := h.srv.State().NodeByID(nil, id)
+		if err != nil {
+			return 0, err
+		}
+		if node == nil || node.TerminalStatus() || node.Status == structs.NodeStatusDisconnected {
+			return 0, errHeartbeatTooLate
+		}
+	}
+}
+
+// beginLossLocked removes the timer of a node that ran out, and makes the heartbeats of the node
+// wait until endLossLocked. The lock of the timers is held.
+func (h *nodeHeartbeater) beginLossLocked(id string) {
+	if timer, ok := h.heartbeatTimers[id]; ok {
+		timer.Stop()
+		delete(h.heartbeatTimers, id)
+	}
+	if _, ok := h.losses[id]; !ok {
+		if h.losses == nil {
+			h.losses = map[string]chan struct{}{}
+		}
+		h.losses[id] = make(chan struct{})
+	}
+}
+
+func (h *nodeHeartbeater) endLossLocked(id string) {
+	if loss, ok := h.losses[id]; ok {
+		close(loss)
+		delete(h.losses, id)
+	}
 }
 
 // unheardNodes returns a function that reports whether the leader has not heard of the node since
@@ -225,7 +288,7 @@ func (h *nodeHeartbeater) resetHeartbeatTimerLocked(id string, ttl time.Duration
 	// Create a new timer to track expiration of this heartbeat
 	timer := &nodeTimer{end: end}
 	timer.Timer = time.AfterFunc(ttl, func() {
-		if h.expired(timer) {
+		if h.expired(id, timer) {
 			h.invalidateHeartbeat(id)
 		}
 	})
@@ -233,12 +296,16 @@ func (h *nodeHeartbeater) resetHeartbeatTimerLocked(id string, ttl time.Duration
 	return timer
 }
 
-// expired tells whether a timer that fired has run out. It has not when a heartbeat came in that
-// moment: its node was told to go on (Norca).
-func (h *nodeHeartbeater) expired(timer *nodeTimer) bool {
+// expired tells whether a timer that fired has run out, and begins the loss of its node. It has
+// not when a heartbeat came in that moment: its node was told to go on (Norca).
+func (h *nodeHeartbeater) expired(id string, timer *nodeTimer) bool {
 	h.heartbeatTimersLock.Lock()
 	defer h.heartbeatTimersLock.Unlock()
-	return !time.Now().Before(timer.end)
+	if time.Now().Before(timer.end) {
+		return false
+	}
+	h.beginLossLocked(id)
+	return true
 }
 
 // invalidateHeartbeat is invoked when a heartbeat TTL is reached and we
@@ -249,12 +316,8 @@ func (h *nodeHeartbeater) expired(timer *nodeTimer) bool {
 // replacement (Norca).
 func (h *nodeHeartbeater) invalidateHeartbeat(id string) {
 	defer metrics.MeasureSince([]string{"server", "heartbeat", "invalidate"}, time.Now())
-	// Clear the heartbeat timer
 	h.heartbeatTimersLock.Lock()
-	if timer, ok := h.heartbeatTimers[id]; ok {
-		timer.Stop()
-		delete(h.heartbeatTimers, id)
-	}
+	h.beginLossLocked(id)
 	h.heartbeatTimersLock.Unlock()
 
 	// It looks ready until its new status is written below.
@@ -262,6 +325,7 @@ func (h *nodeHeartbeater) invalidateHeartbeat(id string) {
 	defer func() {
 		h.heartbeatTimersLock.Lock()
 		defer h.heartbeatTimersLock.Unlock()
+		h.endLossLocked(id)
 		if !failed {
 			delete(h.unheard, id)
 			return

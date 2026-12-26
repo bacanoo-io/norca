@@ -282,7 +282,7 @@ func (n *Node) Register(args *structs.NodeRegisterRequest, reply *structs.NodeUp
 	// initializing (Norca): it needs one too, or it would stay initializing
 	// without a TTL if the client never sent another heartbeat.
 	if fullMark || !args.Node.TerminalStatus() {
-		ttl, err := n.srv.resetHeartbeatTimer(args.Node.ID)
+		ttl, err := n.srv.heartbeat(args.Node.ID)
 		if err != nil {
 			n.logger.Error("heartbeat reset failed", "error", err)
 			return err
@@ -887,7 +887,13 @@ func (n *Node) UpdateStatus(args *structs.NodeUpdateStatusRequest, reply *struct
 		}
 
 	default:
-		ttl, err := n.srv.resetHeartbeatTimer(args.NodeID)
+		// The leader itself marks a node as disconnected, and that is the loss a heartbeat
+		// waits for.
+		heard := n.srv.heartbeat
+		if args.Status == structs.NodeStatusDisconnected {
+			heard = n.srv.resetHeartbeatTimer
+		}
+		ttl, err := heard(args.NodeID)
 		if err != nil {
 			n.logger.Error("heartbeat reset failed", "error", err)
 			return err

@@ -164,6 +164,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* servers: A heartbeat that reaches the leader in the moment in which it gives the node up gets an error, and the client sends another one after a second or two. Before, it could be answered with a new time while the node was marked `down`, so the node went on with its allocations for that time while they were replaced.
+
 * controllers: A controller whose objects did not change for a while listed them and subscribed to the event stream without a pause, as fast as the servers answered, after a server started again, after a restore, or once the newer events of the topic had left the buffer. The `410 Gone` of `/v1/event/stream` with `exact=true` now names, in `X-Norca-Index`, the index up to which events may be missing. The controller lists once more and goes on after it, and waits longer and longer when it is refused again. In the Go client the error is an `EventIndexGoneError`. After a restore, the stream also takes an index above the gap in the log at once.
 
 * api: An escaped `/` (`%2F`) in the ID or the name of an object stays part of it in every request. Before, the agent read it as the end of the name, so a request for the release `web/rollback` or the volume `db/delete` was carried out as an action on `web` or `db`, and a job such as `db/services` could not be read or stopped. A job ID whose `/` is not escaped works as before.
