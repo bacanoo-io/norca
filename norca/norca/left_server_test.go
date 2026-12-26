@@ -170,6 +170,11 @@ func TestLeader_ServerComesBack(t *testing.T) {
 				if err := onlyVoters(servers); err != nil {
 					return err
 				}
+				// Autopilot can take out the old name just before the leader sees the new one,
+				// which it adds again then
+				if got := statusOf(leaderOf(servers), name); got != serf.StatusAlive {
+					return fmt.Errorf("%s is %s", name, got)
+				}
 				for _, s := range servers {
 					if err := knowsServers(s, servers); err != nil {
 						return err
@@ -177,7 +182,19 @@ func TestLeader_ServerComesBack(t *testing.T) {
 				}
 				return nil
 			}
-			waitForRegion(t, "three voters again", settled)
+			index, since := uint64(0), time.Now()
+			waitForRegion(t, "three voters again", func() error {
+				if err := settled(); err != nil {
+					return err
+				}
+				if now := leaderOf(servers).raft.GetConfiguration().Index(); now != index {
+					index, since = now, time.Now()
+				}
+				if time.Since(since) < 200*time.Millisecond {
+					return fmt.Errorf("the Raft configuration has just changed")
+				}
+				return nil
+			})
 
 			// check looks at the members in all orders.
 			check := func() {
