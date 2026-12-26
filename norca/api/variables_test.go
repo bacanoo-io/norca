@@ -309,3 +309,33 @@ func TestVariable_CreateReturnsContent(t *testing.T) {
 	must.NotNil(t, sv1n)
 	must.Eq(t, sv1.Items, sv1n.Items)
 }
+
+// The JSON encoder replaces bytes that are not UTF-8, and the server sees only
+// the result, so the client refuses such an item and sends nothing.
+func TestVariables_BinaryItemsRefused(t *testing.T) {
+	testutil.Parallel(t)
+	c, requests := recordingServer(t, `{}`)
+
+	write := map[string]func(v *Variable) error{
+		"create":         func(v *Variable) error { _, _, err := c.Variables().Create(v, nil); return err },
+		"checked create": func(v *Variable) error { _, _, err := c.Variables().CheckedCreate(v, nil); return err },
+		"update":         func(v *Variable) error { _, _, err := c.Variables().Update(v, nil); return err },
+		"checked update": func(v *Variable) error { _, _, err := c.Variables().CheckedUpdate(v, nil); return err },
+	}
+	for name, fn := range write {
+		for _, items := range []VariableItems{
+			{"ok": "v", "keytab": "0\x82\xff\xfe\x00key"},
+			{"keytab\xff": "v"},
+		} {
+			err := fn(&Variable{Path: "app/db", Items: items})
+			must.ErrorContains(t, err, `"keytab`, must.Sprint(name))
+			must.ErrorContains(t, err, "not valid UTF-8", must.Sprint(name))
+		}
+	}
+	must.Len(t, 0, requests())
+
+	for name, fn := range write {
+		must.NoError(t, fn(&Variable{Path: "app/db", Items: VariableItems{"k": "p\u00e4ss\x00"}}), must.Sprint(name))
+	}
+	must.Len(t, len(write), requests())
+}

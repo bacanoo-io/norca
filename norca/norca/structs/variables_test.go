@@ -72,3 +72,38 @@ func TestStructs_VariableDecrypted_Validate(t *testing.T) {
 		}
 	}
 }
+
+// The items are stored as JSON, which has no place for bytes that are not
+// UTF-8: they would be replaced without an error.
+func TestStructs_VariableDecrypted_Validate_Text(t *testing.T) {
+	ci.Parallel(t)
+	variable := func(k, v string) VariableDecrypted {
+		return VariableDecrypted{
+			VariableMetadata: VariableMetadata{Namespace: "a", Path: "app/db"},
+			Items:            VariableItems{"ok": "v", k: v},
+		}
+	}
+
+	for name, value := range map[string]string{
+		"ascii":                 "5432",
+		"unicode":               "p\u00e4ss \u4e16\u754c \U0001f511",
+		"control characters":    "a\x00b\r\n\t\x7f",
+		"replacement character": "a\ufffdb",
+		"empty":                 "",
+	} {
+		require.NoError(t, variable("k", value).Validate(), name)
+	}
+	require.NoError(t, variable("kulcs \u0151", "v").Validate())
+
+	for name, value := range map[string]string{
+		"der":           "0\x82\xff\xfe\x00key",
+		"latin 1":       "p\xe4ss",
+		"cut character": "a\xe4\xb8",
+	} {
+		err := variable("keytab", value).Validate()
+		require.ErrorContains(t, err, `item "keytab"`, name)
+		require.ErrorContains(t, err, "base64", name)
+		require.NotContains(t, err.Error(), value)
+	}
+	require.ErrorContains(t, variable("k\xff", "v").Validate(), `"k\xff"`)
+}

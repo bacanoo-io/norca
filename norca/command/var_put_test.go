@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -274,6 +275,47 @@ func TestVarPutCommand_KeyWarning(t *testing.T) {
 			for _, k := range tc.goodKeys {
 				must.StrNotContains(t, errOut, k) // good keys should not be emitted
 			}
+		})
+	}
+}
+
+// TestVarPutCommand_BinaryRefused checks that a value that is not text is
+// refused before anything is sent, wherever it comes from.
+func TestVarPutCommand_BinaryRefused(t *testing.T) {
+	ci.Parallel(t)
+	const binary = "0\x82\xff\xfe\x00key"
+	dir := t.TempDir()
+	file := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		must.NoError(t, os.WriteFile(p, []byte(content), 0o600))
+		return "@" + p
+	}
+	keytab := file("keytab", binary)
+	specJSON := file("spec.json", `{"Path":"app/db","Items":{"keytab":"`+binary+`"}}`)
+	specHCL := file("spec.hcl", "path = \"app/db\"\nitems {\n  keytab = \""+binary+"\"\n}\n")
+
+	for _, tc := range []struct {
+		name, stdin string
+		args        []string
+		want        string
+	}{
+		{"file", "", []string{"app/db", "keytab=" + keytab}, `Item "keytab"`},
+		{"standard input", binary, []string{"app/db", "ok=v", "keytab=-"}, `Item "keytab"`},
+		{"argument", "", []string{"app/db", "keytab=" + binary}, `Item "keytab"`},
+		{"name", "", []string{"app/db", "keytab\xff=v"}, `Item "keytab\xff"`},
+		{"json items", `{"keytab":"` + binary + `"}`, []string{"app/db", "ok=v", "-"}, "the input"},
+		{"json specification", "", []string{specJSON}, "the specification"},
+		{"hcl specification", "", []string{"app/db", specHCL}, "the specification"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ui := cli.NewMockUi()
+			// Nothing listens there: a request would give another error
+			cmd := &VarPutCommand{Meta: Meta{Ui: ui}, testStdin: strings.NewReader(tc.stdin)}
+			must.One(t, cmd.Run(append([]string{"-address=http://127.0.0.1:1"}, tc.args...)))
+			errOut := ui.ErrorWriter.String()
+			must.StrContains(t, errOut, tc.want)
+			must.StrContains(t, errOut, "not valid UTF-8 text")
+			must.StrContains(t, errOut, "base64")
 		})
 	}
 }

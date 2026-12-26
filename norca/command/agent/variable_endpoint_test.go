@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -104,6 +105,18 @@ func TestHTTP_Variables(t *testing.T) {
 		})
 		rpcResetSV(s)
 
+		t.Run("error_not_text", func(t *testing.T) {
+			// The JSON decoder would replace the bytes without an error
+			req, err := http.NewRequest(http.MethodPut, "/v1/var/app/binary",
+				strings.NewReader("{\"Items\":{\"k\":\"0\x82\xff\xfe\"}}"))
+			require.NoError(t, err)
+			obj, err := s.Server.VariableSpecificRequest(httptest.NewRecorder(), req)
+			require.ErrorContains(t, err, "base64")
+			require.Nil(t, obj)
+			coded, ok := err.(HTTPCodedError)
+			require.True(t, ok)
+			require.Equal(t, http.StatusBadRequest, coded.Code())
+		})
 		t.Run("error_badverb_query", func(t *testing.T) {
 			req, err := http.NewRequest("LOLWUT", "/v1/var/does/not/exist", nil)
 			require.NoError(t, err)

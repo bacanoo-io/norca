@@ -78,7 +78,7 @@ func (s *HTTPServer) variableUpsert(resp http.ResponseWriter, req *http.Request,
 	path string) (interface{}, error) {
 	// Parse the Variable
 	var Variable structs.VariableDecrypted
-	if err := decodeBody(req, &Variable); err != nil {
+	if err := decodeTextBody(req, &Variable); err != nil {
 		return nil, CodedError(http.StatusBadRequest, err.Error())
 	}
 	if len(Variable.Items) == 0 {

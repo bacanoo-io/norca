@@ -41,7 +41,14 @@ func (c *Client) Variables() *Variables {
 }
 
 // Create is used to create a variable.
+//
+// The names and values of the items are UTF-8 text, here and in every other
+// write: one with other bytes is refused, so encode binary data, for example as
+// base64.
 func (vars *Variables) Create(v *Variable, qo *WriteOptions) (*Variable, *WriteMeta, error) {
+	if err := checkTextItems(v.Items); err != nil {
+		return nil, nil, err
+	}
 	v.Path = cleanPathString(v.Path)
 	var out Variable
 	wm, err := vars.client.put("/v1/var/"+v.Path, v, &out, qo)
@@ -55,6 +62,9 @@ func (vars *Variables) Create(v *Variable, qo *WriteOptions) (*Variable, *WriteM
 // already. If it does, it will return a ErrCASConflict that can be unwrapped
 // for more details.
 func (vars *Variables) CheckedCreate(v *Variable, qo *WriteOptions) (*Variable, *WriteMeta, error) {
+	if err := checkTextItems(v.Items); err != nil {
+		return nil, nil, err
+	}
 	v.Path = cleanPathString(v.Path)
 	var out Variable
 	wm, err := vars.writeChecked("/v1/var/"+v.Path+"?cas=0", v, &out, qo)
@@ -94,6 +104,9 @@ func (vars *Variables) Peek(path string, qo *QueryOptions) (*Variable, *QueryMet
 
 // Update is used to update a variable.
 func (vars *Variables) Update(v *Variable, qo *WriteOptions) (*Variable, *WriteMeta, error) {
+	if err := checkTextItems(v.Items); err != nil {
+		return nil, nil, err
+	}
 	v.Path = cleanPathString(v.Path)
 	var out Variable
 
@@ -108,6 +121,9 @@ func (vars *Variables) Update(v *Variable, qo *WriteOptions) (*Variable, *WriteM
 // matches the one on the server.  If it does not, it will return an
 // ErrCASConflict that can be unwrapped for more details.
 func (vars *Variables) CheckedUpdate(v *Variable, qo *WriteOptions) (*Variable, *WriteMeta, error) {
+	if err := checkTextItems(v.Items); err != nil {
+		return nil, nil, err
+	}
 	v.Path = cleanPathString(v.Path)
 	var out Variable
 

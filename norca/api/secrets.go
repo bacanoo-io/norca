@@ -123,7 +123,12 @@ func (w *SecretWrite) checkText() error {
 	if w == nil {
 		return nil
 	}
-	for k, v := range w.Items {
+	return checkTextItems(w.Items)
+}
+
+// checkTextItems refuses item names and values that are not UTF-8.
+func checkTextItems(items map[string]string) error {
+	for k, v := range items {
 		if !utf8.ValidString(k) {
 			return fmt.Errorf("the name of item %q is not valid UTF-8 text", k)
 		}

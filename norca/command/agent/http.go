@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/pprof"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	assetfs "github.com/elazarl/go-bindata-assetfs"
 	"github.com/gorilla/handlers"
@@ -1003,6 +1005,23 @@ func decodeBody(req *http.Request, out interface{}) error {
 
 	dec := json.NewDecoder(req.Body)
 	return dec.Decode(&out)
+}
+
+// decodeTextBody is decodeBody for values that a user stores. The JSON decoder
+// replaces bytes that are not UTF-8 without an error, so a binary value would be
+// stored damaged. It looks at the body before that and refuses it.
+func decodeTextBody(req *http.Request, out interface{}) error {
+	if req.Body == http.NoBody {
+		return errors.New("Request body is empty")
+	}
+	raw, err := io.ReadAll(req.Body)
+	if err != nil {
+		return err
+	}
+	if !utf8.Valid(raw) {
+		return errors.New("the body is not valid UTF-8 text: encode binary data as base64 before it is stored")
+	}
+	return json.NewDecoder(bytes.NewReader(raw)).Decode(out)
 }
 
 // setIndex is used to set the index response header

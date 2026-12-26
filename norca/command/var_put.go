@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/helper"
@@ -62,6 +63,11 @@ norca var put [options] <path to store variable> [<variable spec file reference>
   stdin. Item values provided from file references or stdin are consumed as-is
   with no additional processing and do not require the input format to be
   specified.
+
+  A value must be UTF-8 text. Encode binary data, such as a keytab or a
+  PKCS#12 file, as base64:
+
+    $ base64 <file> | norca var put <path> <key>=-
 
   Values supplied as command line arguments supersede values provided in
   any variable specification piped into the command or loaded from file.
@@ -298,6 +304,11 @@ func (c *VarPutCommand) Run(args []string) int {
 		sort.Strings(keys)
 		for _, k := range keys {
 			vs := data[k].(string)
+			// The item goes to the server in JSON, which cannot carry other bytes
+			if !utf8.ValidString(k) || !utf8.ValidString(vs) {
+				c.Ui.Error(fmt.Sprintf("Item %q is not valid UTF-8 text: %s", k, varBinaryHint))
+				return 1
+			}
 			if vs == "" {
 				if _, ok := sv.Items[k]; ok {
 					verbose(fmt.Sprintf("Removed item %q", k))
@@ -376,6 +387,10 @@ func (c *VarPutCommand) Run(args []string) int {
 	return 0
 }
 
+// varBinaryHint tells what to do with a value that is not text.
+const varBinaryHint = "encode binary data as base64 before it is stored, " +
+	"for example: base64 <file> | norca var put <path> <key>=-"
+
 // makeVariable creates a variable based on whether or not there is data in
 // content and the format is set.
 func (c *VarPutCommand) makeVariable(path string) (*api.Variable, error) {
@@ -386,6 +401,10 @@ func (c *VarPutCommand) makeVariable(path string) (*api.Variable, error) {
 		out.Namespace = c.Meta.namespace
 		out.Items = make(map[string]string)
 		return out, nil
+	}
+	// The parsers would replace other bytes without an error
+	if !utf8.Valid(c.contents) {
+		return nil, errors.New("the specification is not valid UTF-8 text: " + varBinaryHint)
 	}
 	switch c.inFmt {
 	case "json":

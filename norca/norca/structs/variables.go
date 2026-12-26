@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -170,6 +171,16 @@ func (vd VariableDecrypted) Validate() error {
 	}
 	if vd.Items.Size() > maxVariableSize {
 		return errors.New("variables are limited to 64KiB in total size")
+	}
+	// The items are stored and sent as JSON, which would replace other bytes
+	// without an error
+	for k, v := range vd.Items {
+		if !utf8.ValidString(k) {
+			return fmt.Errorf("the name of item %q is not valid UTF-8 text", k)
+		}
+		if !utf8.ValidString(v) {
+			return fmt.Errorf("item %q is not valid UTF-8 text: encode binary data as base64 before it is stored", k)
+		}
 	}
 
 	if err := validatePath(vd.Path); err != nil {

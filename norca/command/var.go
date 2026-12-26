@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"text/template"
+	"unicode/utf8"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/api/contexts"
@@ -313,7 +314,16 @@ func (b *KVBuilder) addReader(r io.Reader) error {
 		return fmt.Errorf("'io.Reader' being decoded is nil")
 	}
 
-	dec := json.NewDecoder(r)
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	// The JSON decoder would replace other bytes without an error
+	if !utf8.Valid(data) {
+		return errors.New("the input is not valid UTF-8 text: " + varBinaryHint)
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(data))
 	// While decoding JSON values, interpret the integer values as
 	// `json.Number`s instead of `float64`.
 	dec.UseNumber()
