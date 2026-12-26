@@ -85,7 +85,7 @@ The list covers the Go modules linked into the binaries on every release platfor
 | [github.com/cyphar/filepath-securejoin](#go-github-com-cyphar-filepath-securejoin-v0-7-0) | v0.7.0 | BSD-3-Clause AND MPL-2.0 | norca |
 | [github.com/davecgh/go-spew](#go-github-com-davecgh-go-spew-v1-1-2-0-20180830191138-d8f796af33cc) | v1.1.2-0.20180830191138-d8f796af33cc | ISC | norca |
 | [github.com/denverdino/aliyungo](#go-github-com-denverdino-aliyungo-v0-0-0-20190125010748-a747050bb1ba) | v0.0.0-20190125010748-a747050bb1ba | Apache-2.0 | norca |
-| [github.com/dgraph-io/badger/v4](#go-github-com-dgraph-io-badger-v4-v4-9-6) | v4.9.6 | Apache-2.0 | norca |
+| [github.com/dgraph-io/badger/v4](#go-github-com-dgraph-io-badger-v4-v4-9-6) | v4.9.6 (replaced by github.com/bacanoo-io/badger/v4 v4.9.6-norca.1) | Apache-2.0 | norca |
 | [github.com/dgraph-io/ristretto/v2](#go-github-com-dgraph-io-ristretto-v2-v2-2-0) | v2.2.0 | Apache-2.0 AND MIT | norca |
 | [github.com/digitalocean/godo](#go-github-com-digitalocean-godo-v1-10-0) | v1.10.0 | BSD-3-Clause AND MIT | norca |
 | [github.com/dimchansky/utfbom](#go-github-com-dimchansky-utfbom-v1-1-0) | v1.1.0 | Apache-2.0 | norca |
@@ -1914,7 +1914,7 @@ This product includes software developed at CoreOS, Inc.
 
 <a id="go-github-com-dgraph-io-badger-v4-v4-9-6"></a>
 
-### github.com/dgraph-io/badger/v4 v4.9.6
+### github.com/dgraph-io/badger/v4 v4.9.6 (replaced by github.com/bacanoo-io/badger/v4 v4.9.6-norca.1)
 
 - License: Apache-2.0
 - Used in: norca

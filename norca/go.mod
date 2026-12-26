@@ -411,6 +411,10 @@ require (
 
 replace github.com/hashicorp/raft => github.com/bacanoo-io/raft v1.8.0-norca.1
 
+// The badger fork is v4.9.6 with the changes of its NORCA.md: a full disk gives an
+// error instead of the end of the process, and a sync reaches the disk on Windows.
+replace github.com/dgraph-io/badger/v4 => github.com/bacanoo-io/badger/v4 v4.9.6-norca.1
+
 // hcl and go-cty come from the forks of the organization. The hcl fork is
 // v2.25.0 with the patches the job decoder needs: EvalContext.UndefinedVariable
 // (runtime references such as ${node.class} are kept as text), the custom
