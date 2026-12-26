@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	"github.com/docker/docker/libnetwork/resolvconf"
 	"github.com/docker/docker/libnetwork/types"
@@ -58,12 +59,30 @@ func GenerateDNSMount(taskDir string, conf *drivers.DNSConfig) (*drivers.MountCo
 		dnsOptionsList = conf.Options
 	}
 
-	_, err = resolvconf.Build(path, dnsList, dnsSearchList, dnsOptionsList)
+	// Build writes to a path only, so it does not write to the directory of the task,
+	// where that could be a link (Norca).
+	tmp, err := os.CreateTemp(filepath.Dir(taskDir), ".resolv-conf-")
 	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+	file, err := resolvconf.Build(tmp.Name(), dnsList, dnsSearchList, dnsOptionsList)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeTaskFile(path, file.Content); err != nil {
 		return nil, err
 	}
 
 	return mount, nil
+}
+
+// writeTaskFile makes the file path in the directory of the task anew.
+func writeTaskFile(path string, content []byte) error {
+	return taskfs.WriteFile(filepath.Dir(filepath.Dir(path)), path, content, 0644)
 }
 
 func copySystemDNS(filePath string) error {
@@ -80,5 +99,5 @@ func copySystemDNS(filePath string) error {
 		return err
 	}
 
-	return os.WriteFile(filePath, content, 0644)
+	return writeTaskFile(filePath, content)
 }

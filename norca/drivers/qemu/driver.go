@@ -23,6 +23,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/drivers/shared/executor"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/hclutils"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/loader"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/plugins/base"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	"github.com/bacanoo-io/norca/norca/plugins/shared/hclspec"
@@ -344,6 +345,11 @@ func isAllowedImagePath(allowedPaths []string, allocDir, imagePath string) bool 
 	isParent := func(parent, path string) bool {
 		rel, err := filepath.Rel(parent, path)
 		return err == nil && !strings.HasPrefix(rel, "..")
+	}
+
+	// a link of a task must not lead to an image elsewhere (Norca)
+	if err := taskfs.CheckAllocPath(allocDir, imagePath, allowedPaths...); err != nil {
+		return false
 	}
 
 	// check if path is under alloc dir

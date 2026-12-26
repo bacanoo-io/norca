@@ -26,6 +26,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/drivers/shared/hostnames"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/resolvconf"
 	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	nstructs "github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/base"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
@@ -690,10 +691,9 @@ func (d *Driver) resolveRegistryAuthentication(driverConfig *TaskConfig, repo st
 // loadImage creates an image by loading it from the file system
 func (d *Driver) loadImage(task *drivers.TaskConfig, driverConfig *TaskConfig, client *docker.Client) (id string, err error) {
 
-	archive := filepath.Join(task.TaskDir().LocalDir, driverConfig.LoadImage)
-	d.logger.Debug("loading image from disk", "archive", archive)
+	d.logger.Debug("loading image from disk", "archive", filepath.Join(task.TaskDir().LocalDir, driverConfig.LoadImage))
 
-	f, err := os.Open(archive)
+	f, err := openArchive(task, driverConfig.LoadImage)
 	if err != nil {
 		return "", fmt.Errorf("unable to open image archive: %v", err)
 	}
@@ -711,6 +711,20 @@ func (d *Driver) loadImage(task *drivers.TaskConfig, driverConfig *TaskConfig, c
 
 	d.coordinator.IncrementImageReference(dockerImage.ID, driverConfig.Image, task.ID)
 	return dockerImage.ID, nil
+}
+
+// openArchive opens the image archive name, relative to the local directory of the
+// task. A link in the directory of the task, or in the shared one, is followed only
+// inside of it (Norca).
+func openArchive(task *drivers.TaskConfig, name string) (*os.File, error) {
+	taskDir := task.TaskDir()
+	archive := filepath.Join(taskDir.LocalDir, name)
+	for _, dir := range []string{taskDir.Dir, taskDir.SharedAllocDir} {
+		if isParentPath(dir, archive) {
+			return taskfs.OpenInside(dir, archive)
+		}
+	}
+	return os.Open(archive)
 }
 
 func (d *Driver) convertAllocPathsForWindowsLCOW(task *drivers.TaskConfig, image string) error {
@@ -772,6 +786,13 @@ func (d *Driver) containerBinds(task *drivers.TaskConfig, driverConfig *TaskConf
 
 		if !d.config.Volumes.Enabled && !isParentPath(task.AllocDir, src) {
 			return nil, fmt.Errorf("volumes are not enabled; cannot mount host paths: %+q", userbind)
+		}
+		// The job may name a host path when volumes are enabled, a link of the task
+		// may not (Norca).
+		if taskLocalBindVolume {
+			if err := taskfs.CheckAllocPath(task.AllocDir, src); err != nil {
+				return nil, fmt.Errorf("invalid docker volume %q: %w", userbind, err)
+			}
 		}
 
 		binds = append(binds, bindWithLabel(src+":"+dst, mode, selinuxLabel))
@@ -1439,6 +1460,9 @@ func (d *Driver) toDockerMount(m *DockerMount, task *drivers.TaskConfig) (*docke
 			return nil, fmt.Errorf(
 				"volumes are not enabled; cannot mount host path: %q %q",
 				hm.Source, task.AllocDir)
+		}
+		if err := taskfs.CheckAllocPath(task.AllocDir, hm.Source); err != nil {
+			return nil, fmt.Errorf("invalid mount source %q: %w", hm.Source, err)
 		}
 	case "tmpfs":
 		// no source, so no sandbox check required

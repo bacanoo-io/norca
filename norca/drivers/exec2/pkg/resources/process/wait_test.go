@@ -84,3 +84,24 @@ func TestPID_Wait_poll(t *testing.T) {
 	must.NoError(t, result.Err)
 	must.Eq(t, 7, result.ExitCode)
 }
+
+// The task can write the file of its exit status, so it is not read through a link,
+// and not more of it than a status is long.
+func TestPID_Wait_plantedStatus(t *testing.T) {
+	host := filepath.Join(t.TempDir(), "file")
+	must.NoError(t, os.WriteFile(host, []byte("7"), 0o600))
+	taskDir := writeStatus(t, 7, 0)
+	path := filepath.Join(taskDir, "local", exitStatusFile)
+
+	must.NoError(t, os.Remove(path))
+	must.NoError(t, os.Symlink(host, path))
+	result := <-WaitPID(1<<30, taskDir).Wait()
+	must.Eq(t, -1, result.ExitCode)
+	must.Error(t, result.Err)
+
+	must.NoError(t, os.Remove(path))
+	must.NoError(t, os.WriteFile(path, []byte("7"), 0o600))
+	must.NoError(t, os.Truncate(path, 1<<40))
+	_, err := getExitStatus(path)
+	must.ErrorContains(t, err, "too long")
+}

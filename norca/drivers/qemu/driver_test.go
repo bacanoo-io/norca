@@ -352,6 +352,30 @@ func TestIsAllowedImagePath(t *testing.T) {
 	}
 }
 
+func TestIsAllowedImagePath_Links(t *testing.T) {
+	ci.Parallel(t)
+	top := t.TempDir()
+	alloc, images, host := filepath.Join(top, "id"), filepath.Join(top, "images"), filepath.Join(top, "host")
+	local := filepath.Join(alloc, "vm", "local")
+	for _, dir := range []string{local, images, host, filepath.Join(alloc, "alloc"), filepath.Join(alloc, "db", "local")} {
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "disk"), nil, 0o600))
+	}
+	for name, dir := range map[string]string{"host": host, "db": filepath.Join(alloc, "db", "local"), "images": images, "shared": filepath.Join(alloc, "alloc")} {
+		if err := os.Symlink(filepath.Join(dir, "disk"), filepath.Join(local, name)); err != nil {
+			t.Skipf("no symbolic links here: %v", err)
+		}
+	}
+	allowed := func(name string) bool {
+		return isAllowedImagePath([]string{images}, alloc, filepath.Join("vm", "local", name))
+	}
+	require.True(t, allowed("disk"))
+	require.True(t, allowed("images"))
+	require.True(t, allowed("shared"))
+	require.False(t, allowed("host"))
+	require.False(t, allowed("db"))
+}
+
 func TestArgsAllowList(t *testing.T) {
 	ci.Parallel(t)
 

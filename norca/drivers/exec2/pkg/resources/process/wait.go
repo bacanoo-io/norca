@@ -8,11 +8,14 @@ package process
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"syscall"
 
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	"golang.org/x/sys/unix"
 )
@@ -158,10 +161,21 @@ func (w *pidWaiter) wait(ch chan<- *drivers.ExitResult) {
 	ch <- finished(source, "task process complete but status is missing")
 }
 
+// getExitStatus reads the file path in the local directory of the task. The task can
+// write it, so a link is not followed, and a long file is not read (Norca).
 func getExitStatus(path string) (int, error) {
-	b, err := os.ReadFile(path)
+	f, err := taskfs.Open(taskfs.AllocDirOf(filepath.Dir(path)), path)
 	if err != nil {
 		return -1, err
+	}
+	defer f.Close()
+	const maxLen = 16
+	b, err := io.ReadAll(io.LimitReader(f, maxLen+1))
+	if err != nil {
+		return -1, err
+	}
+	if len(b) > maxLen {
+		return -1, fmt.Errorf("%s is too long for an exit status", path)
 	}
 	code, err := strconv.Atoi(string(b))
 	if err != nil {

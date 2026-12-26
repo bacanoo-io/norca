@@ -22,6 +22,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/lib/resources"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper/stats"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	"github.com/creack/pty"
 	"github.com/hashicorp/consul-template/signals"
@@ -343,7 +344,7 @@ func (e *UniversalExecutor) Launch(command *ExecCommand) (*ProcessState, error) 
 		return nil, err
 	}
 
-	if err := makeExecutable(absPath); err != nil {
+	if err := makeExecutable(absPath, command.TaskDir); err != nil {
 		return nil, err
 	}
 
@@ -737,7 +738,11 @@ func lookupBin(taskDir string, bin string) (string, error) {
 }
 
 // makeExecutable makes the given file executable for root,group,others.
-func makeExecutable(binPath string) error {
+//
+// taskDirs are the directories in which a task can write. A file there that is not
+// executable yet is made so only if it is in that directory: not one that a link
+// leads to, nor one with another name, which could be a file of the host (Norca).
+func makeExecutable(binPath string, taskDirs ...string) error {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
@@ -754,7 +759,14 @@ func makeExecutable(binPath string) error {
 	perm := fi.Mode().Perm()
 	req := os.FileMode(0555)
 	if perm&req != req {
-		if err := os.Chmod(binPath, perm|req); err != nil {
+		chmod := func() error { return os.Chmod(binPath, perm|req) }
+		for _, dir := range taskDirs {
+			if rel, err := filepath.Rel(dir, binPath); err == nil && rel != "." && filepath.IsLocal(rel) {
+				chmod = func() error { return taskfs.AddModeInside(dir, binPath, req) }
+				break
+			}
+		}
+		if err := chmod(); err != nil {
 			return fmt.Errorf("error making %q executable: %s", binPath, err)
 		}
 	}

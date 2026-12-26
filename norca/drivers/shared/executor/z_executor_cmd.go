@@ -7,10 +7,12 @@ package executor
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 
 	hclog "github.com/hashicorp/go-hclog"
 	plugin "github.com/hashicorp/go-plugin"
 
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/plugins/base"
 )
 
@@ -32,7 +34,7 @@ func init() {
 			os.Exit(1)
 		}
 
-		f, err := os.OpenFile(executorConfig.LogFile, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0666)
+		f, err := openLogFile(executorConfig.LogFile)
 		if err != nil {
 			hclog.L().Error("failed to open the executor log file", "error", err)
 			os.Exit(1)
@@ -59,4 +61,13 @@ func init() {
 		})
 		os.Exit(0)
 	}
+}
+
+// openLogFile opens the log file of the executor. It is in the directory of the task,
+// which could have put a link in its place: then the task fails (Norca).
+func openLogFile(path string) (*os.File, error) {
+	if path == os.DevNull {
+		return os.OpenFile(path, os.O_RDWR, 0)
+	}
+	return taskfs.OpenAppend(filepath.Dir(filepath.Dir(path)), path, 0666)
 }

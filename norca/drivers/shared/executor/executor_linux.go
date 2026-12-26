@@ -13,7 +13,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -26,6 +25,7 @@ import (
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/capabilities"
 	"github.com/bacanoo-io/norca/norca/helper/stats"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
@@ -93,6 +93,10 @@ var (
 	ExecutorCgroupMeasuredCpuStats = []string{"System Mode", "User Mode", "Throttled Periods", "Throttled Time", "Percent"}
 )
 
+// containerStateDir is the name of the directory in that of the allocation with the
+// state of the containers of its tasks.
+const containerStateDir = ".containers"
+
 // LibcontainerExecutor implements an Executor with the runc/libcontainer api
 type LibcontainerExecutor struct {
 	id      string
@@ -143,10 +147,11 @@ func (l *LibcontainerExecutor) Launch(command *ExecCommand) (*ProcessState, erro
 		return nil, fmt.Errorf("failed to configure container(%s): %v", l.id, err)
 	}
 
-	// create the container, storing its state in the allocDir; libcontainer
+	// create the container, storing its state in the allocDir, but not in the shared
+	// directory there, where a task can put a link in its place (Norca); libcontainer
 	// re-executes this binary as "<os.Args[0]> init" to set up the container
 	// (see libcontainer_nsenter_linux.go)
-	container, err := libcontainer.Create(path.Join(command.TaskDir, "../alloc/container"), l.id, containerCfg)
+	container, err := libcontainer.Create(filepath.Join(filepath.Dir(command.TaskDir), containerStateDir), l.id, containerCfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create container(%s): %v", l.id, err)
 	}
@@ -157,7 +162,14 @@ func (l *LibcontainerExecutor) Launch(command *ExecCommand) (*ProcessState, erro
 	if err != nil {
 		return nil, err
 	}
-	if err := makeExecutable(hostPath); err != nil {
+	if err := copyChrootFile(command.TaskDir, hostPath); err != nil {
+		return nil, fmt.Errorf("error making %q executable: %w", hostPath, err)
+	}
+	taskDirs := []string{command.TaskDir}
+	for _, mount := range command.Mounts {
+		taskDirs = append(taskDirs, mount.HostPath)
+	}
+	if err := makeExecutable(hostPath, taskDirs...); err != nil {
 		return nil, err
 	}
 
@@ -948,6 +960,40 @@ func getPathInMount(mountHostPath, mountTaskPath, bin string) (string, string, e
 	// filepath.Rel. Prepending "/" will cause the path to be rooted in the
 	// chroot which is the desired behavior.
 	return filepath.Clean("/" + bin), hostPath, nil
+}
+
+// copyChrootFile puts a copy in place of the file path in the chroot, when that is a
+// hard link of the host file of the same name that is not executable, so that making
+// it executable changes nothing on the host (Norca).
+func copyChrootFile(taskDir, path string) error {
+	rel, err := filepath.Rel(taskDir, path)
+	if err != nil {
+		return err
+	}
+	f, err := taskfs.OpenInside(taskDir, path)
+	if err != nil {
+		return nil // not in the chroot: nothing to copy
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if fi.Mode().Perm()&0555 == 0555 {
+		return nil
+	}
+	if host, err := os.Stat("/" + rel); err != nil || !os.SameFile(fi, host) {
+		return nil
+	}
+	contents, err := io.ReadAll(f)
+	if err != nil {
+		return err
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	return taskfs.WriteFile(filepath.Dir(taskDir), resolved, contents, fi.Mode().Perm()|0555)
 }
 
 // filepathIsRegular verifies that a filepath is a regular file (i.e. not a
