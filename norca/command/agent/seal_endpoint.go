@@ -122,3 +122,20 @@ func (s *HTTPServer) keyringRewrapRequest(resp http.ResponseWriter, req *http.Re
 	setIndex(resp, out.Index)
 	return out, nil
 }
+
+// keyringConfirmRewrapRequest is POST /v1/operator/keyring/rewrap/confirm: the
+// shares of the rewrap with the ID in the body arrived, and it begins.
+func (s *HTTPServer) keyringConfirmRewrapRequest(resp http.ResponseWriter, req *http.Request) (interface{}, error) {
+	var args structs.KeyringRewrapConfirmRequest
+	if err := decodeBody(req, &args); err != nil {
+		return nil, CodedError(400, err.Error())
+	}
+	s.parseWriteRequest(req, &args.WriteRequest)
+
+	var out structs.GenericResponse
+	if err := s.agent.RPC("Keyring.ConfirmRewrap", &args, &out); err != nil {
+		return nil, err
+	}
+	setIndex(resp, out.Index)
+	return nil, nil
+}

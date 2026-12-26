@@ -53,7 +53,17 @@ func waitForSeal(t *testing.T, what string, cond func() bool) {
 	waitForSecretStore(t, what, cond)
 }
 
+// sealRewrap runs a rewrap as the command does: one with shares is confirmed.
 func sealRewrap(t *testing.T, s *Server, to string) *structs.KeyringRewrapResponse {
+	t.Helper()
+	resp := proposeRewrap(t, s, to)
+	if len(resp.Shares) > 0 {
+		must.NoError(t, confirmRewrap(s, resp.RewrapID))
+	}
+	return resp
+}
+
+func proposeRewrap(t *testing.T, s *Server, to string) *structs.KeyringRewrapResponse {
 	t.Helper()
 	var resp structs.KeyringRewrapResponse
 	must.NoError(t, s.RPC("Keyring.Rewrap", &structs.KeyringRewrapRequest{
@@ -61,6 +71,13 @@ func sealRewrap(t *testing.T, s *Server, to string) *structs.KeyringRewrapRespon
 		WriteRequest: structs.WriteRequest{Region: s.Region()},
 	}, &resp))
 	return &resp
+}
+
+func confirmRewrap(s *Server, rewrapID string) error {
+	return s.RPC("Keyring.ConfirmRewrap", &structs.KeyringRewrapConfirmRequest{
+		RewrapID:     rewrapID,
+		WriteRequest: structs.WriteRequest{Region: s.Region()},
+	}, new(structs.GenericResponse))
 }
 
 func sealUnseal(t *testing.T, s *Server, share string) *structs.ServerSealStatus {

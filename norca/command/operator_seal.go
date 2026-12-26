@@ -5,6 +5,7 @@ package command
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -122,10 +123,16 @@ func formatSealStatus(status *api.SealStatusResponse) string {
 	}
 	kv := []string{"Region seals|" + seals}
 	if cfg != nil && cfg.Rewrap != nil {
-		kv = append(kv,
-			"Rewrap|"+cfg.Rewrap.ID+" to "+formatSealInfos(cfg.Rewrap.To),
-			fmt.Sprintf("Rewrap started|%s", time.Unix(0, cfg.Rewrap.StartTime).UTC().Format(time.RFC3339)),
-			fmt.Sprintf("Servers done|%d (%s)", len(cfg.Rewrap.Done), strings.Join(cfg.Rewrap.Done, ", ")))
+		kv = append(kv, "Rewrap|"+cfg.Rewrap.ID+" to "+formatSealInfos(cfg.Rewrap.To))
+		start := time.Unix(0, cfg.Rewrap.StartTime).UTC().Format(time.RFC3339)
+		if cfg.Rewrap.Unconfirmed {
+			kv = append(kv, fmt.Sprintf("Rewrap waits|for its confirmation since %s: its shares are not in force; "+
+				"when the command that printed them has ended, run the rewrap again", start))
+		} else {
+			kv = append(kv,
+				"Rewrap started|"+start,
+				fmt.Sprintf("Servers done|%d (%s)", len(cfg.Rewrap.Done), strings.Join(cfg.Rewrap.Done, ", ")))
+		}
 		if len(cfg.Rewrap.Sealed) > 0 {
 			kv = append(kv, fmt.Sprintf("Servers sealed|%d (%s): unseal them with the new shares after the rewrap",
 				len(cfg.Rewrap.Sealed), strings.Join(cfg.Rewrap.Sealed, ", ")))
@@ -358,10 +365,20 @@ func (c *OperatorUnsealCommand) readShare() (string, error) {
 	return line, nil
 }
 
+// The confirmation of a rewrap is sent again when its result is not known. In
+// this time a region that lost its leader has another one.
+const (
+	rewrapConfirmAttempts = 6
+	rewrapConfirmWait     = 3 * time.Second
+)
+
 // OperatorKeyringRewrapCommand moves the keys of the region to another
 // seal.
 type OperatorKeyringRewrapCommand struct {
 	Meta
+
+	// testConfirmWait replaces rewrapConfirmWait in tests.
+	testConfirmWait time.Duration
 }
 
 func (c *OperatorKeyringRewrapCommand) Help() string {
@@ -384,9 +401,10 @@ Usage: norca operator keyring rewrap -to <seal> [options]
   configured with seal "shares", the first rewrap to shares initializes the
   keyring; unseal every other server with the new shares.
 
-  When a rewrap to "shares" ends with an error, or its output is lost, run it
-  again before any server restarts: the servers can only be unsealed with
-  shares that you have.
+  A rewrap to "shares" begins once this command has printed the shares and has
+  confirmed that to the leader. When the command ends with an error, or is
+  stopped before that, the seal of before stays in force: run it again, and it
+  prints other shares.
 
   A rewrap does not rotate the keys: after leaving the aead seal, rotate the
   root keys (norca operator root keyring rotate -full), since copies of the
@@ -463,13 +481,11 @@ func (c *OperatorKeyringRewrapCommand) Run(args []string) int {
 		return 1
 	}
 
-	c.Ui.Output(fmt.Sprintf("Rewrap %s to %q started", resp.RewrapID, to))
 	if len(resp.Shares) > 0 {
 		t := threshold
 		if resp.Config != nil && resp.Config.Rewrap != nil && len(resp.Config.Rewrap.To) > 0 {
 			t = resp.Config.Rewrap.To[0].Threshold
 		}
-		c.Ui.Output("")
 		for i, s := range resp.Shares {
 			c.Ui.Output(fmt.Sprintf("Unseal share %d: %s", i+1, s))
 		}
@@ -478,7 +494,37 @@ func (c *OperatorKeyringRewrapCommand) Run(args []string) int {
 			"server stays sealed until %d of them are entered with 'norca operator unseal'.\n"+
 			"Losing more than %d of the %d shares makes the keys unrecoverable.",
 			t, len(resp.Shares)-t, len(resp.Shares)))
+		if err := c.confirm(client, resp.RewrapID); err != nil {
+			c.Ui.Error(fmt.Sprintf("Error confirming the rewrap: %s", err))
+			c.Ui.Error(wrapAtLength(fmt.Sprintf("The unseal shares above are not in force yet: the seal of before still "+
+				"opens the region. Run this command again; it prints other shares. Keep those above until then: when it "+
+				"answers that rewrap %s is in progress, that one has started after all, and they are the right ones.",
+				resp.RewrapID)))
+			return 1
+		}
 	}
+	c.Ui.Output(fmt.Sprintf("Rewrap %s to %q started", resp.RewrapID, to))
 	c.Ui.Output("Follow the progress with 'norca operator seal-status'.")
 	return 0
+}
+
+// confirm tells the leader that the shares of a rewrap are printed. It tries
+// again while the answer does not say whether the rewrap has begun.
+func (c *OperatorKeyringRewrapCommand) confirm(client *api.Client, rewrapID string) error {
+	if err := c.outputErr(); err != nil {
+		return fmt.Errorf("the shares could not be printed: %w", err)
+	}
+	wait := rewrapConfirmWait
+	if c.testConfirmWait > 0 {
+		wait = c.testConfirmWait
+	}
+	for attempt := 1; ; attempt++ {
+		_, err := client.Keyring().ConfirmRewrap(rewrapID, nil)
+		var respErr api.UnexpectedResponseError
+		refused := errors.As(err, &respErr) && respErr.StatusCode() >= 400 && respErr.StatusCode() < 500
+		if err == nil || refused || attempt == rewrapConfirmAttempts {
+			return err
+		}
+		time.Sleep(wait)
+	}
 }

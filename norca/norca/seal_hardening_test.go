@@ -586,6 +586,9 @@ func newRestoreSealTest(t *testing.T) (*restoreSealTest, func()) {
 	must.NoError(t, ft.call("Keyring.Rewrap", &structs.KeyringRewrapRequest{
 		To: structs.SealTypeShares, WriteRequest: ft.write(root),
 	}, &resp))
+	must.NoError(t, ft.call("Keyring.ConfirmRewrap", &structs.KeyringRewrapConfirmRequest{
+		RewrapID: resp.RewrapID, WriteRequest: ft.write(root),
+	}, new(structs.GenericResponse)))
 	waitRewrapComplete(t, srv, structs.SealTypeShares)
 	waitForKeyring(t, srv)
 	waitForSecretCore(t, srv)
@@ -620,6 +623,9 @@ func (rt *restoreSealTest) rekey() []string {
 	must.NoError(rt.t, rt.call("Keyring.Rewrap", &structs.KeyringRewrapRequest{
 		To: structs.SealTypeShares, WriteRequest: rt.write(rt.root),
 	}, &resp))
+	must.NoError(rt.t, rt.call("Keyring.ConfirmRewrap", &structs.KeyringRewrapConfirmRequest{
+		RewrapID: resp.RewrapID, WriteRequest: rt.write(rt.root),
+	}, new(structs.GenericResponse)))
 	waitForSeal(rt.t, "rekey", func() bool {
 		cfg, err := rt.srv.State().SealConfig(nil)
 		return err == nil && cfg != nil && cfg.Rewrap == nil && cfg.LastRewrapID == resp.RewrapID

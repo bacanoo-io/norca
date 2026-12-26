@@ -135,16 +135,6 @@ func TestSealRewrapDone_Reporter(t *testing.T) {
 	follower.seal.lock.Unlock()
 	must.NoError(t, follower.RPC("Operator.SealRewrapDone", sealedReport, new(structs.GenericResponse)))
 
-	// That the shares of a rewrap were given out is the word of the server that gave them out.
-	answeredReport := report(followerID, rootToken.SecretID)
-	answeredReport.Answered = true
-	err = msgpackrpc.CallWithCodec(rpcClient(t, leader), "Operator.SealRewrapDone", answeredReport, new(structs.GenericResponse))
-	must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
-	follower.seal.lock.Lock()
-	follower.seal.answered = "no-such-rewrap"
-	follower.seal.lock.Unlock()
-	must.NoError(t, follower.RPC("Operator.SealRewrapDone", answeredReport, new(structs.GenericResponse)))
-
 	err = follower.RPC("Operator.SealRewrapDone", report(leaderID, ""), new(structs.GenericResponse))
 	must.ErrorContains(t, err, "for itself only")
 

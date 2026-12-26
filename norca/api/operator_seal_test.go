@@ -32,6 +32,17 @@ func TestOperator_SealRewrapUnseal(t *testing.T) {
 	must.Len(t, 3, resp.Shares)
 	must.NotEq(t, "", resp.RewrapID)
 
+	// Without the confirmation nothing begins.
+	status, _, err = c.Operator().SealStatus("", nil)
+	must.NoError(t, err)
+	must.True(t, status.Config.Rewrap.Unconfirmed)
+	must.Eq(t, SealTypeAEAD, status.Config.Seals[0].Type)
+	_, err = c.Keyring().ConfirmRewrap("another", nil)
+	must.ErrorContains(t, err, "409")
+	wm, err = c.Keyring().ConfirmRewrap(resp.RewrapID, nil)
+	must.NoError(t, err)
+	assertWriteMeta(t, wm)
+
 	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
 		status, _, err = c.Operator().SealStatus("", nil)
 		return err == nil && status.Config != nil && status.Config.Rewrap == nil &&

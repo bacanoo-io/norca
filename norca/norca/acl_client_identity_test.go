@@ -149,6 +149,9 @@ func TestNodeSecret_DeniedOnSecretSealKeyring(t *testing.T) {
 			var r structs.KeyringRewrapResponse
 			return s.RPC("Keyring.Rewrap", &structs.KeyringRewrapRequest{To: structs.SealTypeShares, WriteRequest: write}, &r)
 		},
+		"Keyring.ConfirmRewrap": func() error {
+			return s.RPC("Keyring.ConfirmRewrap", &structs.KeyringRewrapConfirmRequest{RewrapID: "rw1", WriteRequest: write}, new(structs.GenericResponse))
+		},
 		"Keyring.Rotate": func() error {
 			var r structs.KeyringRotateRootKeyResponse
 			return s.RPC("Keyring.Rotate", &structs.KeyringRotateRootKeyRequest{WriteRequest: write}, &r)

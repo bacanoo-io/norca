@@ -40,3 +40,32 @@ func TestHTTP_OperatorUnseal_OtherRegionRefused(t *testing.T) {
 		}
 	})
 }
+
+// A rewrap to shares is two requests: the answer of the first has the shares and the ID, which the
+// second one confirms.
+func TestHTTP_KeyringConfirmRewrap(t *testing.T) {
+	ci.Parallel(t)
+	httpTest(t, nil, func(s *TestAgent) {
+		request := func(method, path string, body any) (any, error) {
+			req, err := http.NewRequest(method, "/v1/operator/keyring/"+path, encodeReq(body))
+			must.NoError(t, err)
+			return s.Server.KeyringRequest(httptest.NewRecorder(), req)
+		}
+		out, err := request(http.MethodPost, "rewrap?to=shares", nil)
+		must.NoError(t, err)
+		resp := out.(structs.KeyringRewrapResponse)
+		must.True(t, resp.Config.Rewrap.Unconfirmed)
+
+		_, err = request(http.MethodGet, "rewrap/confirm", nil)
+		must.ErrorContains(t, err, ErrInvalidMethod)
+		for id, status := range map[string]int{"": http.StatusBadRequest, "another": http.StatusConflict} {
+			_, err = request(http.MethodPost, "rewrap/confirm", structs.KeyringRewrapConfirmRequest{RewrapID: id})
+			code, _ := errCodeFromHandler(err)
+			must.Eq(t, status, code)
+		}
+		for range 2 {
+			_, err = request(http.MethodPost, "rewrap/confirm", structs.KeyringRewrapConfirmRequest{RewrapID: resp.RewrapID})
+			must.NoError(t, err)
+		}
+	})
+}

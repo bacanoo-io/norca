@@ -22,13 +22,17 @@ type SealInfo struct {
 	Shares    int
 }
 
-// SealRewrap is a seal migration in progress.
+// SealRewrap is a seal migration in progress. Unconfirmed is set while a rewrap
+// to shares waits for the confirmation that its shares arrived; it has no effect
+// until then.
 type SealRewrap struct {
 	ID        string
 	To        []*SealInfo
 	Done      []string
 	Sealed    []string
 	StartTime int64
+
+	Unconfirmed bool
 }
 
 // SealConfig is the keyring seal configuration of the region. It is nil in
@@ -131,15 +135,18 @@ type KeyringRewrapRequest struct {
 	Threshold int
 }
 
-// KeyringRewrapResponse is the started rewrap. Shares are the unseal shares
-// of a new shares seal: they are returned once and stored nowhere.
+// KeyringRewrapResponse is the rewrap. Shares are the unseal shares of a new
+// shares seal: they are returned once and stored nowhere. A rewrap with shares
+// begins when it is confirmed with Keyring.ConfirmRewrap.
 type KeyringRewrapResponse struct {
 	RewrapID string
 	Shares   []string
 	Config   *SealConfig
 }
 
-// Rewrap starts a rewrap of the keys of the region to another seal.
+// Rewrap starts a rewrap of the keys of the region to another seal. When the
+// answer has shares, keep them and then call ConfirmRewrap: the rewrap has no
+// effect until then, and the next Rewrap replaces it.
 func (k *Keyring) Rewrap(req *KeyringRewrapRequest, w *WriteOptions) (*KeyringRewrapResponse, *WriteMeta, error) {
 	var resp KeyringRewrapResponse
 	wm, err := k.client.put("/v1/operator/keyring/rewrap", req, &resp, w)
@@ -147,6 +154,18 @@ func (k *Keyring) Rewrap(req *KeyringRewrapRequest, w *WriteOptions) (*KeyringRe
 		return nil, nil, err
 	}
 	return &resp, wm, nil
+}
+
+// KeyringRewrapConfirmRequest confirms that the shares of a rewrap arrived.
+type KeyringRewrapConfirmRequest struct {
+	RewrapID string
+}
+
+// ConfirmRewrap confirms that the shares of a rewrap arrived, which begins the
+// rewrap. It can be repeated when its answer is lost. An error with the status
+// 409 is final: the shares are void, and the rewrap has to be run again.
+func (k *Keyring) ConfirmRewrap(rewrapID string, w *WriteOptions) (*WriteMeta, error) {
+	return k.client.put("/v1/operator/keyring/rewrap/confirm", &KeyringRewrapConfirmRequest{RewrapID: rewrapID}, nil, w)
 }
 
 // SealRecoverRequest recovers the key of a restored secret store that is

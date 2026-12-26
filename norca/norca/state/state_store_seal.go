@@ -139,36 +139,6 @@ func (s *StateStore) SealRewrapReport(msgType structs.MessageType, index uint64,
 	return txn.Commit()
 }
 
-// SealRewrapAnswered records that the shares of the rewrap with the given ID
-// were given out: it is no proposal any more. An answer to another rewrap than
-// the one in the configuration is ignored.
-func (s *StateStore) SealRewrapAnswered(msgType structs.MessageType, index uint64, rewrapID string) error {
-	txn := s.db.WriteTxnMsgT(msgType, index)
-	defer txn.Abort()
-
-	raw, err := txn.First(TableSealConfig, indexID)
-	if err != nil {
-		return fmt.Errorf("seal config lookup failed: %w", err)
-	}
-	if raw == nil {
-		return nil
-	}
-	cfg := raw.(*structs.SealConfig)
-	if cfg.Rewrap == nil || cfg.Rewrap.ID != rewrapID || cfg.Rewrap.Answered {
-		return nil
-	}
-	cfg = cfg.Copy()
-	cfg.Rewrap.Answered = true
-	cfg.ModifyIndex = index
-	if err := txn.Insert(TableSealConfig, cfg); err != nil {
-		return fmt.Errorf("seal config insert failed: %w", err)
-	}
-	if err := txn.Insert(tableIndex, &IndexEntry{TableSealConfig, index}); err != nil {
-		return fmt.Errorf("index update failed: %w", err)
-	}
-	return txn.Commit()
-}
-
 // SealConfigRestore restores the seal configuration from a snapshot.
 func (r *StateRestore) SealConfigRestore(cfg *structs.SealConfig) error {
 	if err := r.txn.Insert(TableSealConfig, cfg); err != nil {

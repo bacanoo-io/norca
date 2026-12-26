@@ -137,6 +137,9 @@ var auditOperations = map[string]auditOperation{
 	"Keyring.Rewrap": {params: auditParams(func(a *structs.KeyringRewrapRequest) []any {
 		return []any{"to", a.To, "shares", a.Shares, "threshold", a.Threshold}
 	})},
+	"Keyring.ConfirmRewrap": {params: auditParams(func(a *structs.KeyringRewrapConfirmRequest) []any {
+		return []any{"rewrap_id", a.RewrapID}
+	})},
 
 	// Backups. The age identity of a restore never enters a record.
 	"Backup.Save": {params: auditParams(func(a *structs.BackupSaveRequest) []any {

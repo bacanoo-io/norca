@@ -52,13 +52,6 @@ func (n *nomadFSM) applySealRewrapDone(msgType structs.MessageType, buf []byte, 
 		panic(fmt.Errorf("failed to decode request: %v", err))
 	}
 
-	if req.Answered {
-		if err := n.state.SealRewrapAnswered(msgType, index, req.RewrapID); err != nil {
-			n.logger.Error("SealRewrapAnswered failed", "error", err)
-			return err
-		}
-		return nil
-	}
 	if err := n.state.SealRewrapReport(msgType, index, req.RewrapID, req.ServerID, req.Sealed); err != nil {
 		n.logger.Error("SealRewrapDone failed", "error", err)
 		return err

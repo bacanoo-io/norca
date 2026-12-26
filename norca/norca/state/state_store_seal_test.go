@@ -80,41 +80,28 @@ func TestStateStore_SealConfig(t *testing.T) {
 	must.Eq(t, uint64(20), index)
 }
 
-func TestStateStore_SealRewrapAnswered(t *testing.T) {
+func TestStateStore_CheckAndSetSealConfig(t *testing.T) {
 	ci.Parallel(t)
 	s := testStateStore(t)
-	must.NoError(t, s.SealRewrapAnswered(structs.SealRewrapDoneRequestType, 5, "rw1"))
-	propose := func(id string) *structs.SealConfig {
-		return &structs.SealConfig{
-			Seals:  []*structs.SealInfo{{Type: structs.SealTypeAEAD}},
-			Rewrap: &structs.SealRewrap{ID: id, To: []*structs.SealInfo{{Type: structs.SealTypeShares, KeyID: id}}},
-		}
+	write := func(index uint64, id string, checkIndex uint64) error {
+		return s.CheckAndSetSealConfig(structs.SealConfigUpsertRequestType, index, &structs.SealConfig{LastRewrapID: id}, checkIndex)
 	}
-	current := func() *structs.SealConfig {
-		cfg, err := s.SealConfig(nil)
+	current := func(ws memdb.WatchSet) *structs.SealConfig {
+		cfg, err := s.SealConfig(ws)
 		must.NoError(t, err)
 		return cfg
 	}
 
-	must.NoError(t, s.CheckAndSetSealConfig(structs.SealConfigUpsertRequestType, 10, propose("rw1"), 0))
-	must.ErrorIs(t, s.CheckAndSetSealConfig(structs.SealConfigUpsertRequestType, 11, propose("rw2"), 0), structs.ErrSealConfigChanged)
-	must.ErrorIs(t, s.CheckAndSetSealConfig(structs.SealConfigUpsertRequestType, 12, propose("rw2"), 9), structs.ErrSealConfigChanged)
-	must.Eq(t, uint64(10), current().ModifyIndex)
-	must.Eq(t, "rw1", current().Rewrap.ID)
-
-	// Another proposal takes the place of one, and an answer to the first is void.
-	must.NoError(t, s.CheckAndSetSealConfig(structs.SealConfigUpsertRequestType, 13, propose("rw2"), 10))
-	must.NoError(t, s.SealRewrapAnswered(structs.SealRewrapDoneRequestType, 14, "rw1"))
-	must.True(t, current().Rewrap.Proposed())
-	must.Eq(t, uint64(13), current().ModifyIndex)
-
+	must.NoError(t, write(10, "rw1", 0))
+	must.ErrorIs(t, write(11, "rw2", 0), structs.ErrSealConfigChanged)
+	must.ErrorIs(t, write(12, "rw2", 9), structs.ErrSealConfigChanged)
 	ws := memdb.NewWatchSet()
-	_, err := s.SealConfig(ws)
-	must.NoError(t, err)
-	must.NoError(t, s.SealRewrapAnswered(structs.SealRewrapDoneRequestType, 15, "rw2"))
+	must.Eq(t, uint64(10), current(ws).ModifyIndex)
+	must.Eq(t, "rw1", current(nil).LastRewrapID)
+
+	must.NoError(t, write(13, "rw2", 10))
 	must.True(t, watchFired(ws))
-	must.False(t, current().Rewrap.Proposed())
-	must.Eq(t, uint64(15), current().ModifyIndex)
-	must.NoError(t, s.SealRewrapAnswered(structs.SealRewrapDoneRequestType, 16, "rw2"))
-	must.Eq(t, uint64(15), current().ModifyIndex)
+	must.Eq(t, uint64(13), current(nil).ModifyIndex)
+	must.Eq(t, uint64(10), current(nil).CreateIndex)
+	must.Eq(t, "rw2", current(nil).LastRewrapID)
 }

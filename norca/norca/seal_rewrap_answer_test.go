@@ -20,7 +20,7 @@ import (
 	"github.com/shoenig/test/must"
 )
 
-// setApplyStart replaces what writes the Raft entries of startRewrap.
+// setApplyStart replaces what writes the Raft entries of startRewrap and confirmRewrap.
 func setApplyStart(s *Server, fn raftApplyFn) {
 	s.seal.rewrapLock.Lock()
 	defer s.seal.rewrapLock.Unlock()
@@ -31,6 +31,18 @@ func setApplyStart(s *Server, fn raftApplyFn) {
 // the leadership ends before the entry is known to be committed: the caller gets no shares.
 func loseRewrapAnswer(t *testing.T, s *Server, to string, afterEntry func()) {
 	t.Helper()
+	defer loseEntryAnswer(s, afterEntry)()
+	var resp structs.KeyringRewrapResponse
+	err := s.RPC("Keyring.Rewrap", &structs.KeyringRewrapRequest{
+		To: to, WriteRequest: structs.WriteRequest{Region: s.Region()},
+	}, &resp)
+	must.ErrorContains(t, err, raft.ErrLeadershipLost.Error())
+	must.Eq(t, 0, len(resp.Shares))
+}
+
+// loseEntryAnswer makes the entries of startRewrap and confirmRewrap be stored while the leader
+// gets an error, until the returned function is called.
+func loseEntryAnswer(s *Server, afterEntry func()) (restore func()) {
 	setApplyStart(s, func(msgType structs.MessageType, msg any) (any, uint64, error) {
 		if _, _, err := s.raftApply(msgType, msg); err != nil {
 			return nil, 0, err
@@ -40,13 +52,7 @@ func loseRewrapAnswer(t *testing.T, s *Server, to string, afterEntry func()) {
 		}
 		return nil, 0, raft.ErrLeadershipLost
 	})
-	defer setApplyStart(s, s.raftApply)
-	var resp structs.KeyringRewrapResponse
-	err := s.RPC("Keyring.Rewrap", &structs.KeyringRewrapRequest{
-		To: to, WriteRequest: structs.WriteRequest{Region: s.Region()},
-	}, &resp)
-	must.ErrorContains(t, err, raft.ErrLeadershipLost.Error())
-	must.Eq(t, 0, len(resp.Shares))
+	return func() { setApplyStart(s, s.raftApply) }
 }
 
 // sealsStay checks for a few seconds, in which a rewrap would be complete, that the region keeps
@@ -281,8 +287,8 @@ func finishRewrap(t *testing.T, c *sealTestCluster, resp *structs.KeyringRewrapR
 	}
 }
 
-// TestSealRewrap_TwoAtOnce: of the rewraps that are started at the same time, those that are
-// answered with an error change nothing, and the region ends with shares that somebody has.
+// TestSealRewrap_TwoAtOnce: rewraps that are started at the same time replace each other until one
+// is confirmed. Who is told that their rewrap has begun has the shares of the region.
 func TestSealRewrap_TwoAtOnce(t *testing.T) {
 	ci.Parallel(t)
 	c := &rewrapCanary{t: t, dir: filepath.Join(t.TempDir(), "seal1"), keyring: sharesSealConfig(2, 3)}
@@ -298,7 +304,7 @@ func TestSealRewrap_TwoAtOnce(t *testing.T) {
 			err := c.s.RPC("Keyring.Rewrap", &structs.KeyringRewrapRequest{
 				To: structs.SealTypeShares, WriteRequest: structs.WriteRequest{Region: c.s.Region()},
 			}, &resp)
-			if err != nil {
+			if err != nil || confirmRewrap(c.s, resp.RewrapID) != nil {
 				return
 			}
 			lock.Lock()
@@ -316,36 +322,6 @@ func TestSealRewrap_TwoAtOnce(t *testing.T) {
 	must.Eq(t, 3, len(shares), must.Sprint("nobody has the shares of the region"))
 	c.restart(shares)
 	c.read()
-}
-
-// TestSealRewrap_AnswerWithoutRecord: the leader answers with the shares, and loses the
-// leadership before it can record that. It goes on to report it, and the new leader begins the
-// rewrap: the shares that were given out are those of the region.
-func TestSealRewrap_AnswerWithoutRecord(t *testing.T) {
-	ci.Parallel(t)
-	c := newSealTestCluster(t, 3, sharesSealConfig(2, 3), nil)
-	c.waitStable()
-	old := c.leader()
-	setApplyStart(old, func(msgType structs.MessageType, msg any) (any, uint64, error) {
-		if _, ok := msg.(*structs.SealConfigUpsertRequest); ok {
-			return old.raftApply(msgType, msg)
-		}
-		cfg, err := old.State().SealConfig(nil)
-		must.NoError(t, err)
-		must.True(t, cfg.Rewrap.Proposed())
-		must.True(t, old.seal.sealed(), must.Sprint("the key of a proposal is used"))
-		moveLeadership(t, old)
-		return nil, 0, raft.ErrLeadershipLost
-	})
-	resp := sealRewrap(t, old, structs.SealTypeShares)
-	must.Eq(t, 3, len(resp.Shares))
-	for _, s := range c.servers {
-		waitForSeal(t, "the start of the rewrap on "+s.config.NodeName, func() bool {
-			cfg, _ := s.State().SealConfig(nil)
-			return cfg != nil && !cfg.Rewrap.Proposed()
-		})
-	}
-	finishRewrap(t, c, resp, true)
 }
 
 // TestSealRewrap_SealsChangedAtOnce: a rewrap starts from the seals that it has read. When others
@@ -411,7 +387,7 @@ func TestSealRewrap_LateCompletion(t *testing.T) {
 	cfg, err := c.s.State().SealConfig(nil)
 	must.NoError(t, err)
 	late := cfg.Copy()
-	late.Rewrap = &structs.SealRewrap{ID: first.RewrapID, To: cfg.Seals, Done: []string{c.s.seal.localID()}, Answered: true}
+	late.Rewrap = &structs.SealRewrap{ID: first.RewrapID, To: cfg.Seals, Done: []string{c.s.seal.localID()}}
 
 	second := sealRewrap(t, c.s, structs.SealTypeShares)
 	waitRewrapDone(t, c.s, second)

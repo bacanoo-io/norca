@@ -45,28 +45,15 @@ func TestSealConfig_StubAndRealSeal(t *testing.T) {
 	must.Eq(t, "s3", cfg.Rewrap.Sealed[0])
 }
 
-func TestSealRewrap_Proposed(t *testing.T) {
+func TestSealConfig_ActiveRewrap(t *testing.T) {
 	ci.Parallel(t)
-	shares := []*SealInfo{{Type: SealTypeShares, KeyID: "k2"}}
-	for _, tc := range []struct {
-		name     string
-		rewrap   *SealRewrap
-		proposed bool
-	}{
-		{"none", nil, false},
-		{"to aead, which has no shares", &SealRewrap{ID: "rw1", To: []*SealInfo{{Type: SealTypeAEAD}}}, false},
-		{"to shares", &SealRewrap{ID: "rw1", To: shares}, true},
-		{"to shares, answered", &SealRewrap{ID: "rw1", To: shares, Answered: true}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			must.Eq(t, tc.proposed, tc.rewrap.Proposed())
-			active := (&SealConfig{Rewrap: tc.rewrap}).ActiveRewrap()
-			must.Eq(t, tc.rewrap != nil && !tc.proposed, active != nil)
-			must.Eq(t, tc.rewrap, tc.rewrap.Copy())
-		})
-	}
 	must.Nil(t, (*SealConfig)(nil).ActiveRewrap())
+	must.Nil(t, (&SealConfig{}).ActiveRewrap())
 
-	// It is a matter of the servers, like the wrapped keys: no answer of the API has it.
-	must.False(t, (&SealConfig{Rewrap: &SealRewrap{To: shares, Answered: true}}).Stub().Rewrap.Answered)
+	cfg := &SealConfig{Rewrap: &SealRewrap{ID: "rw1", To: []*SealInfo{{Type: SealTypeShares, KeyID: "k2"}}}}
+	must.Eq(t, cfg.Rewrap, cfg.ActiveRewrap())
+	cfg.Rewrap.Unconfirmed = true
+	must.Nil(t, cfg.ActiveRewrap())
+	must.Eq(t, cfg, cfg.Copy())
+	must.True(t, cfg.Stub().Rewrap.Unconfirmed, must.Sprint("the API does not say that the rewrap waits"))
 }

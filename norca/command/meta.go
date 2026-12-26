@@ -7,9 +7,11 @@ package command
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/helper/clienv"
@@ -41,6 +43,9 @@ const (
 // Nomad command inherits.
 type Meta struct {
 	Ui cli.Ui
+
+	// stdout is the writer of Ui when SetupUi made it (Norca).
+	stdout *errWriter
 
 	// These are set by the command line flags.
 	flagAddress string
@@ -236,9 +241,10 @@ func (m *Meta) SetupUi(args []string) {
 		}
 	}
 
+	m.stdout = &errWriter{w: colorable.NewColorableStdout()}
 	m.Ui = &cli.BasicUi{
 		Reader:      os.Stdin,
-		Writer:      colorable.NewColorableStdout(),
+		Writer:      m.stdout,
 		ErrorWriter: colorable.NewColorableStderr(),
 	}
 
@@ -254,6 +260,34 @@ func (m *Meta) SetupUi(args []string) {
 			Ui:         m.Ui,
 		}
 	}
+}
+
+// errWriter keeps the first error of a writer, because cli.Ui drops it (Norca).
+type errWriter struct {
+	w    io.Writer
+	lock sync.Mutex
+	err  error
+}
+
+func (e *errWriter) Write(p []byte) (int, error) {
+	n, err := e.w.Write(p)
+	e.lock.Lock()
+	defer e.lock.Unlock()
+	if e.err == nil {
+		e.err = err
+	}
+	return n, err
+}
+
+// outputErr returns the first error of writing the output of the command, for
+// example of a redirection to a full disk (Norca).
+func (m *Meta) outputErr() error {
+	if m.stdout == nil {
+		return nil
+	}
+	m.stdout.lock.Lock()
+	defer m.stdout.lock.Unlock()
+	return m.stdout.err
 }
 
 // FormatWarnings returns a string with the warnings formatted for CLI output.

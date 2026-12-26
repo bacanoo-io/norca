@@ -42,23 +42,20 @@ func TestFSM_SealConfig(t *testing.T) {
 	must.Eq(t, cfg, got)
 }
 
-// A rewrap to shares is a proposal until the answer with its shares is recorded, also after a
-// restore of a snapshot, and an entry that expects other seals changes nothing.
-func TestFSM_SealRewrapAnswered(t *testing.T) {
+// A rewrap that waits for its confirmation does so after a restore of a snapshot too, and an
+// entry that expects another configuration changes nothing.
+func TestFSM_SealRewrapUnconfirmed(t *testing.T) {
 	ci.Parallel(t)
 	fsm := testFSM(t)
-	apply := func(msgType structs.MessageType, req any) any {
-		buf, err := structs.Encode(msgType|structs.IgnoreUnknownTypeFlag, req)
-		must.NoError(t, err)
-		return fsm.Apply(makeLog(buf))
-	}
-	start := func(id string, checkIndex uint64) any {
-		return apply(structs.SealConfigUpsertRequestType, structs.SealConfigUpsertRequest{
+	write := func(id string, unconfirmed bool, checkIndex uint64) any {
+		buf, err := structs.Encode(structs.SealConfigUpsertRequestType|structs.IgnoreUnknownTypeFlag, structs.SealConfigUpsertRequest{
 			Check: true, CheckIndex: checkIndex,
-			Config: &structs.SealConfig{Rewrap: &structs.SealRewrap{ID: id, To: []*structs.SealInfo{
+			Config: &structs.SealConfig{Rewrap: &structs.SealRewrap{ID: id, Unconfirmed: unconfirmed, To: []*structs.SealInfo{
 				{Type: structs.SealTypeShares, KeyID: "key-" + id, Threshold: 2, Shares: 3},
 			}}},
 		})
+		must.NoError(t, err)
+		return fsm.Apply(makeLog(buf))
 	}
 	config := func(fsm *nomadFSM) *structs.SealConfig {
 		cfg, err := fsm.State().SealConfig(nil)
@@ -66,15 +63,14 @@ func TestFSM_SealRewrapAnswered(t *testing.T) {
 		return cfg
 	}
 
-	must.Nil(t, start("rw1", 0))
-	err, _ := start("rw2", 0).(error)
+	must.Nil(t, write("rw1", true, 0))
+	err, _ := write("rw2", true, 0).(error)
 	must.ErrorIs(t, err, structs.ErrSealConfigChanged)
 	must.Eq(t, "rw1", config(fsm).Rewrap.ID)
-	must.True(t, config(fsm).Rewrap.Proposed())
-	must.True(t, config(testSnapshotRestore(t, fsm)).Rewrap.Proposed())
+	must.True(t, config(fsm).Rewrap.Unconfirmed)
+	must.Eq(t, config(fsm), config(testSnapshotRestore(t, fsm)))
 
-	must.Nil(t, apply(structs.SealRewrapDoneRequestType, structs.SealRewrapDoneRequest{RewrapID: "rw1", ServerID: "s1", Answered: true}))
-	must.False(t, config(fsm).Rewrap.Proposed())
-	must.SliceEmpty(t, config(fsm).Rewrap.Done, must.Sprint("the answer is no report of wrapped keys"))
-	must.False(t, config(testSnapshotRestore(t, fsm)).Rewrap.Proposed())
+	must.Nil(t, write("rw1", false, config(fsm).ModifyIndex))
+	must.False(t, config(fsm).Rewrap.Unconfirmed)
+	must.False(t, config(testSnapshotRestore(t, fsm)).Rewrap.Unconfirmed)
 }

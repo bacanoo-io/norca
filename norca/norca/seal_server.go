@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -71,11 +72,11 @@ type sealManager struct {
 	recovery     [][]byte
 	recoveryLock sync.Mutex
 
-	// rewrapLock serializes the start of rewraps on the leader. It guards
-	// applyStart.
+	// rewrapLock serializes the start and the confirmation of rewraps on the
+	// leader. It guards applyStart.
 	rewrapLock sync.Mutex
-	// applyStart writes the Raft entries of startRewrap: Server.raftApply,
-	// and in tests one that loses the answer.
+	// applyStart writes the Raft entries of startRewrap and confirmRewrap:
+	// Server.raftApply, and in tests one that loses the answer.
 	applyStart raftApplyFn
 
 	lock sync.Mutex
@@ -100,9 +101,6 @@ type sealManager struct {
 	// record is what servers reported; for itself a server trusts only what
 	// it did.
 	rewrapped string
-	// answered is the ID of the last rewrap this process answers with its
-	// shares; set before that is recorded.
-	answered string
 }
 
 func newSealManager(s *Server, cfg *config.KeyringConfig) *sealManager {
@@ -194,10 +192,10 @@ func (m *sealManager) clusterConfig() *structs.SealConfig {
 	return cfg
 }
 
-// current returns the seals of the region and the rewrap in progress, which a
-// proposed one (structs.SealRewrap.Proposed) is not. A region without a seal
-// configuration uses the aead seal, unless it is a new region of servers
-// configured with a shares seal (no seals: uninitialized).
+// current returns the seals of the region and the rewrap in progress, which one
+// that waits for its confirmation (structs.SealRewrap.Unconfirmed) is not. A
+// region without a seal configuration uses the aead seal, unless it is a new
+// region of servers configured with a shares seal (no seals: uninitialized).
 func (m *sealManager) current() ([]*structs.SealInfo, *structs.SealRewrap) {
 	if cfg := m.clusterConfig(); cfg != nil {
 		return cfg.Seals, cfg.ActiveRewrap()
@@ -501,9 +499,9 @@ func rewrapKeyAAD(sealType, keyID string) []byte {
 
 // startRewrap starts a rewrap of the region's keys to another seal on the
 // leader. A rewrap to shares generates the unseal key and its shares, which
-// are returned once; a rewrap from shares to shares replaces the unseal key
-// (a rekey). In a new region with a shares seal the first rewrap
-// initializes the seal.
+// are returned once, and begins when it is confirmed (confirmRewrap); a rewrap
+// from shares to shares replaces the unseal key (a rekey). In a new region with
+// a shares seal the first rewrap initializes the seal.
 //
 // The key of a new shares seal reaches the other servers only in the rewrap
 // record in Raft (structs.SealRewrap.Keys), wrapped by the active root key of
@@ -514,17 +512,10 @@ func rewrapKeyAAD(sealType, keyID string) []byte {
 // has rewritten the keystores.) A new region has no root key yet, so its
 // other servers are unsealed with the new shares.
 //
-// A rewrap to shares takes two entries. When the leadership ends while the
-// first one is written, it can be stored although the answer is an error, and
-// then nobody has the shares. So the first one only proposes the rewrap: no
-// server uses the new seal, and the next startRewrap replaces the proposal.
-// Once it is known to be stored, the answer has the shares whatever comes, and
-// the second entry records that and begins the rewrap. When that one fails,
-// the reconcile loop of this server reports it until the leader has it.
-//
-// What this server can't see is an answer that is lost after it left. The
-// servers hold the new key then, so the rewrap can be run again, but only
-// until they restart.
+// A rewrap to shares is stored as a proposal. An answer can be lost on every
+// step of its way, also when the leadership ends while the entry is written, and
+// then nobody has the shares. So no server uses the new seal before the
+// confirmation, and the next startRewrap replaces the proposal.
 func (m *sealManager) startRewrap(args *structs.KeyringRewrapRequest) (*structs.KeyringRewrapResponse, error) {
 	m.rewrapLock.Lock()
 	defer m.rewrapLock.Unlock()
@@ -607,6 +598,8 @@ func (m *sealManager) startRewrap(args *structs.KeyringRewrapRequest) (*structs.
 			To:        []*structs.SealInfo{target},
 			StartTime: time.Now().UnixNano(),
 			Keys:      keys,
+
+			Unconfirmed: len(parts) > 0,
 		},
 	}
 	req := &structs.SealConfigUpsertRequest{Config: cfg, Check: true}
@@ -621,54 +614,94 @@ func (m *sealManager) startRewrap(args *structs.KeyringRewrapRequest) (*structs.
 		}
 		return nil, err
 	}
-	if old != nil && old.Rewrap.Proposed() {
-		m.logger.Warn("replaced a keyring rewrap whose shares were not given out", "rewrap_id", old.Rewrap.ID)
+	if old != nil && old.Rewrap != nil {
+		m.logger.Warn("replaced a keyring rewrap that was not confirmed; its shares are void", "rewrap_id", old.Rewrap.ID)
+		for _, info := range old.Rewrap.To {
+			m.dropSharesKey(info.KeyID)
+		}
 	}
 
 	resp := &structs.KeyringRewrapResponse{RewrapID: cfg.Rewrap.ID, Config: cfg.Stub()}
 	resp.Index = index
-	if len(parts) > 0 {
+	if len(parts) == 0 {
+		m.logger.Info("keyring rewrap started", "rewrap_id", cfg.Rewrap.ID,
+			"from", structs.SealInfoTypes(seals), "to", args.To)
+		return resp, nil
+	}
+	if len(keys) == 0 {
+		// The record does not have the key, so this process keeps it: the
+		// leader need not be unsealed with the new shares then.
 		if err := m.addSharesKey(target, key); err != nil {
 			return nil, err
 		}
-		for _, p := range parts {
-			resp.Shares = append(resp.Shares, base64.StdEncoding.EncodeToString(p))
-		}
-		m.lock.Lock()
-		m.answered = cfg.Rewrap.ID
-		m.lock.Unlock()
-		// From here on the answer is no error.
-		_, index, err := m.applyStart(structs.SealRewrapDoneRequestType|structs.IgnoreUnknownTypeFlag, m.answeredReport(cfg.Rewrap.ID))
-		if err != nil {
-			m.logger.Warn("failed to record that the shares of the keyring rewrap were given out; retrying",
-				"rewrap_id", cfg.Rewrap.ID, "error", err)
-		} else {
-			resp.Index = index
-		}
 	}
-	m.notify()
-	m.logger.Info("keyring rewrap started", "rewrap_id", cfg.Rewrap.ID,
+	for _, p := range parts {
+		resp.Shares = append(resp.Shares, base64.StdEncoding.EncodeToString(p))
+	}
+	m.logger.Info("keyring rewrap waits for the confirmation that its shares arrived", "rewrap_id", cfg.Rewrap.ID,
 		"from", structs.SealInfoTypes(seals), "to", args.To)
 	return resp, nil
 }
 
-// answeredReport is the report that this server has given out the shares of a
-// rewrap that it started.
-func (m *sealManager) answeredReport(rewrapID string) *structs.SealRewrapDoneRequest {
-	return &structs.SealRewrapDoneRequest{
-		RewrapID:     rewrapID,
-		ServerID:     m.localID(),
-		Answered:     true,
-		WriteRequest: structs.WriteRequest{Region: m.srv.Region()},
-	}
-}
+// confirmRewrap begins a rewrap to shares on the leader, on the word of whoever
+// asked for it that the shares arrived. It returns the index of the seal
+// configuration with the rewrap. Repeated for a rewrap that has begun, or is the
+// last one that was completed, it changes nothing.
+//
+// The leader must be able to use the new seal, because a rewrap that has begun
+// can't be replaced and no other server completes it. It can't when the root key
+// that wraps the new key in the record is gone, or in a new region, whose record
+// has no key, when it is not the process that made the shares. The rewrap is run
+// again then.
+func (m *sealManager) confirmRewrap(ctx context.Context, rewrapID string) (uint64, error) {
+	m.rewrapLock.Lock()
+	defer m.rewrapLock.Unlock()
 
-// answeredRewrap reports whether this process answers the start of a rewrap
-// with its shares.
-func (m *sealManager) answeredRewrap(rewrapID string) bool {
-	m.lock.Lock()
-	defer m.lock.Unlock()
-	return m.answered == rewrapID
+	// The refusals below are final for the caller: they need the newest state.
+	if err := m.srv.verifyLeaderForRead(); err != nil {
+		return 0, err
+	}
+	cfg, err := m.srv.State().SealConfig(nil)
+	if err != nil {
+		return 0, err
+	}
+	if cfg != nil && cfg.LastRewrapID == rewrapID {
+		return cfg.ModifyIndex, nil
+	}
+	if cfg == nil || cfg.Rewrap == nil || cfg.Rewrap.ID != rewrapID {
+		return 0, structs.NewErrRPCCodedf(http.StatusConflict,
+			"no rewrap %s waits for a confirmation, or another one has taken its place: its shares are void", rewrapID)
+	}
+	if !cfg.Rewrap.Unconfirmed {
+		return cfg.ModifyIndex, nil
+	}
+	if len(cfg.Seals) > 0 && m.sealed() {
+		return 0, fmt.Errorf("%w: unseal the leader before the rewrap is confirmed", structs.ErrSealed)
+	}
+	for _, info := range cfg.Rewrap.To {
+		if m.available(info) {
+			continue
+		}
+		key, err := m.rewrapKeyFromRecord(ctx, cfg.Rewrap, info)
+		clear(key)
+		if err != nil {
+			return 0, structs.NewErrRPCCodedf(http.StatusConflict,
+				"the leader can't use the new seal of rewrap %s any more, so its shares stay without effect; run the rewrap again: %v",
+				rewrapID, err)
+		}
+	}
+
+	next := cfg.Copy()
+	next.Rewrap.Unconfirmed = false
+	next.Rewrap.StartTime = time.Now().UnixNano()
+	_, index, err := m.applyStart(structs.SealConfigUpsertRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.SealConfigUpsertRequest{Config: next, Check: true, CheckIndex: cfg.ModifyIndex})
+	if err != nil {
+		return 0, err
+	}
+	m.logger.Info("keyring rewrap confirmed and started", "rewrap_id", rewrapID,
+		"from", structs.SealInfoTypes(next.Seals), "to", structs.SealInfoTypes(next.Rewrap.To))
+	return index, nil
 }
 
 // runSeal reconciles the keystore and the secret store core of this server
@@ -726,13 +759,6 @@ func (m *sealManager) run(ctx context.Context) {
 // reconcile brings this server in line with a seal configuration.
 func (m *sealManager) reconcile(ctx context.Context, cfg *structs.SealConfig) error {
 	s := m.srv
-	if rw := cfg.Rewrap; rw.Proposed() && m.answeredRewrap(rw.ID) {
-		// The shares are given out, and the entry that says so is missing.
-		if err := s.RPC("Operator.SealRewrapDone", m.answeredReport(rw.ID), new(structs.GenericResponse)); err != nil {
-			return fmt.Errorf("failed to report the shares of the rewrap to the leader: %w", err)
-		}
-		return nil
-	}
 	if rw := cfg.ActiveRewrap(); rw != nil {
 		if !slices.Contains(rw.Done, m.localID()) || !m.rewrappedLocal(rw.ID) {
 			if err := m.rewrapLocal(ctx, rw); err != nil {

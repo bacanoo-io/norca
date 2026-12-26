@@ -45,6 +45,7 @@ var alwaysSampledRPC = setOf(
 	"Operator.SealUnseal", "Operator.SealRecover", "Operator.SealRewrapDone",
 	"Operator.SealRewrapConfirm", "Operator.ConsulKVMigrate", "Operator.ConsulKVRestore",
 	"Keyring.Rotate", "Keyring.Update", "Keyring.Delete", "Keyring.Restore", "Keyring.Rewrap",
+	"Keyring.ConfirmRewrap",
 	"Backup.Save", "Backup.Restore", "Backup.ApproveRestore", "Backup.RejectRestore",
 	"Backup.Update", "Backup.Delete", "Backup.TakeForLeader",
 	"System.GarbageCollect", "System.ReconcileJobSummaries",
