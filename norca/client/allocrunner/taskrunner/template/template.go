@@ -1098,7 +1098,7 @@ func loadTemplateEnv(tmpls []*structs.Template, taskEnv *taskenv.TaskEnv) (map[s
 
 		// we checked escape before we rendered the file
 		dest, _ := taskEnv.ClientPath(t.DestPath, true)
-		f, err := os.Open(dest)
+		f, err := taskEnv.OpenClientFile(dest)
 		if err != nil {
 			return nil, fmt.Errorf("error opening env template: %v", err)
 		}

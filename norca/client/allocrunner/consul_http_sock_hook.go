@@ -8,8 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -160,21 +158,9 @@ func (p *httpSocketProxy) run(alloc *structs.Allocation) error {
 	}
 
 	hostHTTPSockPath := filepath.Join(p.allocDir.AllocDir, allocdir.AllocHTTPSocket)
-	if err := maybeRemoveOldSocket(hostHTTPSockPath); err != nil {
-		return err
-	}
-
-	listener, err := net.Listen("unix", hostHTTPSockPath)
+	listener, err := listenForTasks(p.allocDir, hostHTTPSockPath)
 	if err != nil {
 		return fmt.Errorf("unable to create unix socket for Consul HTTP endpoint: %w", err)
-	}
-
-	// The Consul HTTP socket should be usable by all users in case a task is
-	// running as a non-privileged user. Unix does not allow setting domain
-	// socket permissions when creating the file, so we must manually call
-	// chmod afterwards.
-	if err := os.Chmod(hostHTTPSockPath, os.ModePerm); err != nil {
-		return fmt.Errorf("unable to set permissions on unix socket: %w", err)
 	}
 
 	go func() {
@@ -201,15 +187,5 @@ func (p *httpSocketProxy) stop() error {
 		return errSocketProxyTimeout
 	}
 
-	return nil
-}
-
-func maybeRemoveOldSocket(socketPath string) error {
-	_, err := os.Stat(socketPath)
-	if err == nil {
-		if err = os.Remove(socketPath); err != nil {
-			return fmt.Errorf("unable to remove existing unix socket: %w", err)
-		}
-	}
 	return nil
 }

@@ -4,11 +4,15 @@
 package template
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/bacanoo-io/norca/norca/client/taskenv"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	ctconf "github.com/hashicorp/consul-template/config"
 )
 
@@ -52,7 +56,8 @@ func secretTriggerPath(taskDir string) string {
 
 // usesNorcaSecret reports whether a template calls norcaSecret, or the Vault
 // secret function when the source serves it, from its embedded data or its
-// source file. A false positive only adds the trigger template.
+// source file. A false positive only adds the trigger template, so a source
+// that can't be read counts as one that calls it.
 func usesNorcaSecret(config *TaskTemplateManagerConfig) bool {
 	names := []string{strings.ToLower(secretTemplateFunc), strings.ToLower(secretTemplateFuncAlias)}
 	if config.Secrets.ServesVault() {
@@ -75,12 +80,23 @@ func usesNorcaSecret(config *TaskTemplateManagerConfig) bool {
 		}
 		if tmpl.SourcePath != "" {
 			src, _ := taskEnv.ClientPath(tmpl.SourcePath, false)
-			if b, err := os.ReadFile(src); err == nil && calls(string(b)) {
+			text, err := readSource(taskEnv, src)
+			if err != nil && !errors.Is(err, os.ErrNotExist) || calls(text) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func readSource(taskEnv *taskenv.TaskEnv, path string) (string, error) {
+	f, err := taskEnv.OpenClientFile(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	return string(b), err
 }
 
 // secretTriggerTemplate returns the internal template watching the trigger
@@ -90,11 +106,13 @@ func secretTriggerTemplate(config *TaskTemplateManagerConfig) (*ctconf.TemplateC
 		return nil, nil
 	}
 	trigger := secretTriggerPath(config.TaskDir)
-	if err := os.MkdirAll(filepath.Dir(trigger), 0o700); err != nil {
+	private, err := openTriggerDir(trigger)
+	if err != nil {
 		return nil, fmt.Errorf("failed to create the secret template trigger: %v", err)
 	}
-	if _, err := os.Stat(trigger); os.IsNotExist(err) {
-		if err := os.WriteFile(trigger, []byte("0"), 0o600); err != nil {
+	defer private.Close()
+	if fi, err := private.Lstat(secretTriggerFile); err != nil || !fi.Mode().IsRegular() {
+		if err := private.WriteFile(secretTriggerFile, []byte("0"), 0o600, taskfs.NoOwner); err != nil {
 			return nil, fmt.Errorf("failed to create the secret template trigger: %v", err)
 		}
 	}
@@ -138,10 +156,23 @@ func (tm *TaskTemplateManager) relaySecretChanges() {
 			return
 		case <-tm.config.Secrets.Changes():
 			n++
-			tmp := tm.secretTrigger + ".tmp"
-			if err := os.WriteFile(tmp, secretTriggerContent(n), 0o600); err == nil {
-				_ = os.Rename(tmp, tm.secretTrigger)
-			}
+			_ = tm.writeSecretTrigger(n)
 		}
 	}
+}
+
+func (tm *TaskTemplateManager) writeSecretTrigger(n uint64) error {
+	private, err := openTriggerDir(tm.secretTrigger)
+	if err != nil {
+		return err
+	}
+	defer private.Close()
+	return private.WriteFile(secretTriggerFile, secretTriggerContent(n), 0o600, taskfs.NoOwner)
+}
+
+// openTriggerDir opens the private directory of the task, <task>/private, for the
+// trigger file in it. The directory of the task is one that the task may write.
+func openTriggerDir(trigger string) (*taskfs.Dir, error) {
+	private := filepath.Dir(trigger)
+	return taskfs.MkdirAll(taskfs.AllocDirOf(private), private, 0o700)
 }

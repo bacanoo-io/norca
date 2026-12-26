@@ -18,6 +18,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/hashicorp/go-hclog"
@@ -204,29 +205,9 @@ func (p *grpcSocketProxy) run(alloc *structs.Allocation) error {
 
 	hostGRPCSocketPath := filepath.Join(p.allocDir.AllocDir, allocdir.AllocGRPCSocket)
 
-	// if the socket already exists we'll try to remove it, but if not then any
-	// other errors will bubble up to the caller here or when we try to listen
-	_, err := os.Stat(hostGRPCSocketPath)
-	if err == nil {
-		err := os.Remove(hostGRPCSocketPath)
-		if err != nil {
-			return fmt.Errorf(
-				"unable to remove existing unix socket for Consul gRPC endpoint: %v", err)
-		}
-	}
-
-	listener, err := net.Listen("unix", hostGRPCSocketPath)
+	listener, err := listenForTasks(p.allocDir, hostGRPCSocketPath)
 	if err != nil {
-		return fmt.Errorf("unable to create unix socket for Consul gRPC endpoint: %v", err)
-	}
-
-	// The gRPC socket should be usable by all users in case a task is
-	// running as an unprivileged user.  Unix does not allow setting domain
-	// socket permissions when creating the file, so we must manually call
-	// chmod afterwards.
-	// https://github.com/golang/go/issues/11822
-	if err := os.Chmod(hostGRPCSocketPath, os.ModePerm); err != nil {
-		return fmt.Errorf("unable to set permissions on unix socket for Consul gRPC endpoint: %v", err)
+		return fmt.Errorf("unable to create unix socket for Consul gRPC endpoint: %w", err)
 	}
 
 	go func() {
@@ -237,6 +218,32 @@ func (p *grpcSocketProxy) run(alloc *structs.Allocation) error {
 
 	p.runOnce = true
 	return nil
+}
+
+// listenForTasks listens on the unix socket path in the shared directory of the
+// allocation, for all its tasks. The tasks can write that directory: an existing
+// socket, or what is in its place, is removed, and no link followed (Norca).
+func listenForTasks(allocDir *allocdir.AllocDir, path string) (net.Listener, error) {
+	dir, err := taskfs.OpenDir(allocDir.AllocDir, filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	listener, err := dir.Listen(filepath.Base(path))
+	if err != nil {
+		return nil, err
+	}
+
+	// The socket should be usable by all users in case a task is
+	// running as an unprivileged user.  Unix does not allow setting domain
+	// socket permissions when creating the file, so we must manually call
+	// chmod afterwards.
+	// https://github.com/golang/go/issues/11822
+	if err := listener.Chmod(os.ModePerm); err != nil {
+		_ = listener.Close()
+		return nil, fmt.Errorf("unable to set permissions: %w", err)
+	}
+	return listener, nil
 }
 
 // stop the proxy and blocks until the proxy has stopped. Returns an error if

@@ -16,6 +16,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper"
 	hargs "github.com/bacanoo-io/norca/norca/helper/args"
 	"github.com/bacanoo-io/norca/norca/helper/escapingfs"
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/lib/cpuset"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
@@ -374,6 +375,23 @@ func (t *TaskEnv) ClientPath(rawPath string, joinEscape bool) (string, bool) {
 	path = filepath.Clean(path)
 	escapes := t.checkEscape(path)
 	return path, escapes
+}
+
+// OpenClientFile opens a file for reading by a path that ClientPath returned
+// (Norca). In the directory of the task and the shared directory, which the task
+// can write, a link is followed only while it stays in that directory, and only a
+// regular file is opened. A path outside of both, which the caller has to allow
+// first, is opened as it is.
+func (t *TaskEnv) OpenClientFile(path string) (*os.File, error) {
+	for _, dir := range []string{t.clientTaskDir, t.clientSharedAllocDir} {
+		if dir == "" {
+			continue
+		}
+		if rel, err := filepath.Rel(dir, path); err == nil && filepath.IsLocal(rel) {
+			return taskfs.OpenInside(dir, path)
+		}
+	}
+	return os.Open(path)
 }
 
 // Builder is used to build task environment's and is safe for concurrent use.
