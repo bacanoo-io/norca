@@ -241,17 +241,18 @@ func (d *demandRun) notNeeded(g *demandGroup) int64 {
 	}
 	made := g.ready + g.joining + g.late
 	unused := min(g.pendingFree(), g.spec-made)
+	h := d.heard(g)
 	if g.headNodes > 0 {
-		unused = min(unused, int64(len(d.standing(g, g.standby)))+g.pendingFree()-g.headNodes)
+		unused = min(unused, int64(len(d.standing(h, h.standby)))+g.pendingFree()-g.headNodes)
 	}
 	if g.keepsShare() {
 		if !g.freeKnown {
 			return 0
 		}
-		spare := g.free + float64(g.pendingFree()) - g.aheadWanted(g.freeNodes)
+		spare := h.free + float64(g.pendingFree()) - g.aheadWanted(h.freeNodes)
 		unused = min(unused, int64(math.Floor(spare+nodeRounding)))
 	}
-	return max(min(unused, g.spec-max(made, g.ownMin(g.standby), decisionBase(g))), 0)
+	return max(min(unused, g.spec-max(made, g.ownMin(h.standby), decisionBase(g))), 0)
 }
 
 // withdraw takes back what the refused groups ask for and nothing needs any more.

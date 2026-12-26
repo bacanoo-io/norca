@@ -58,12 +58,15 @@ func (d *demandRun) mayGo(g *demandGroup) (string, bool) {
 // its share of the pool's ready nodes, by at least one node and by more than
 // unneeded, the group that is unneeded; nil when unneeded is that group
 // itself or no group is. The shares are the weights of the groups, those of the dry runs
-// and of the others apart: the scale of a dry run does not follow its share.
+// and of the others apart: the scale of a dry run does not follow its share. The nodes of which
+// the leader has not heard do not count (heard).
 func (d *demandRun) overShare(pool string, unneeded *demandGroup) *demandGroup {
 	var ready, weights int64
+	heard := map[*demandGroup]*demandGroup{}
 	for _, g := range d.groups {
 		if g.pool == pool && g.isDryRun() == unneeded.isDryRun() {
-			ready += g.ready
+			heard[g] = d.heard(g)
+			ready += heard[g].ready
 			weights += g.weight
 		}
 	}
@@ -71,13 +74,14 @@ func (d *demandRun) overShare(pool string, unneeded *demandGroup) *demandGroup {
 		return nil
 	}
 	excess := func(g *demandGroup) float64 {
-		return float64(g.ready) - float64(ready)*float64(g.weight)/float64(weights)
+		return float64(heard[g].ready) - float64(ready)*float64(g.weight)/float64(weights)
 	}
 
 	var over *demandGroup
 	floor, most := excess(unneeded), 0.0
 	for _, g := range d.groups {
-		if g.pool != pool || g == unneeded || g.isDryRun() != unneeded.isDryRun() {
+		h := heard[g]
+		if h == nil || g == unneeded {
 			continue
 		}
 		e := excess(g)
@@ -85,11 +89,11 @@ func (d *demandRun) overShare(pool string, unneeded *demandGroup) *demandGroup {
 		if !isOver || (over != nil && e <= most) {
 			continue
 		}
-		if _, ok := d.mayGo(g); !ok {
+		if _, ok := d.mayGo(h); !ok {
 			continue
 		}
 		// A node of the headroom or the reserve would only be asked for again.
-		if nodes, share, ok := d.r.groupUsage(g.policy, d.now); !ok && g.keepsShare() || !d.canSpare(g, nodes, share*nodes) {
+		if nodes, used, ok := d.usageOf(h); !ok && g.keepsShare() || !d.canSpare(h, nodes, used) {
 			continue
 		}
 		over, most = g, e

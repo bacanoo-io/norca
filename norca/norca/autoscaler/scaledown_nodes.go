@@ -63,9 +63,9 @@ type stay struct {
 // for the next look.
 var errLookIsLate = errors.New("the check of another node group took too long")
 
-// errUnheard says that the work of a node may have another place only on nodes of which this
-// leader has not heard yet. The next look says more.
-var errUnheard = errors.New("the leader has not heard yet of the nodes that would take the work")
+// errUnheard says that a node may go, or its work have another place, only when nodes are there of
+// which this leader has not heard yet. The next look says more.
+var errUnheard = errors.New("the leader has not heard yet of the nodes that would go or take the work")
 
 // downCheck is what the checks of a group found, kept for the next ones.
 type downCheck struct {
@@ -77,9 +77,8 @@ type downCheck struct {
 	// checked is when the last check was, and until when the next one may be after no
 	// node was found.
 	checked, until time.Time
-	// late is when the last check was, if it took too long, else zero. missed is the last
-	// look that could not tell: it had no time left for the group, or has not heard of nodes.
-	late, missed time.Time
+	// late is when the last check was, if it took too long, else zero.
+	late time.Time
 	// held is why the group is not lowered, and told the reason of the last event.
 	// hasResult is false until a leader knows whether it is held.
 	held      *stay
@@ -122,14 +121,9 @@ func (d *demandRun) staysFor(g *demandGroup) bool {
 	if d.now.Before(c.until) {
 		return true
 	}
-	if !d.isHeard(g) {
-		c.missed = d.now
-		return true
-	}
 	wasLate := d.isLate()
 	letGo, held, err := d.mayLeave(g, c)
 	if errors.Is(err, errLookIsLate) || errors.Is(err, errUnheard) {
-		c.missed = d.now
 		return true
 	}
 	c.checked = d.now
@@ -185,9 +179,13 @@ func (d *demandRun) mayLeave(g *demandGroup, c *downCheck) ([]*structs.Node, *st
 	if err != nil {
 		return nil, nil, err
 	}
-	leavers, err := m.leavers(g)
+	h := d.heard(g)
+	leavers, err := m.leavers(h)
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(leavers) == 0 && len(h.missing) > 0 {
+		return nil, nil, errUnheard
 	}
 	if !g.followsList {
 		leavers = leavers[:min(1, len(leavers))]

@@ -4,6 +4,7 @@
 package autoscaler
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -285,15 +286,32 @@ func (c *raisedCluster) setUnheard(nodes ...*structs.Node) {
 	}
 }
 
-// A new leader has not heard of a node that looks ready. No group goes that counts on it: its own,
-// one that it stands by for, and one whose work has no other place. The group is lowered at the
-// next look after the leader heard of the node.
+// busy puts a small allocation on each of the nodes, which may run anywhere in the pool.
+func (c *raisedCluster) busy(nodes ...*structs.Node) {
+	c.t.Helper()
+	for _, node := range nodes {
+		alloc := mock.Alloc()
+		alloc.NodeID, alloc.ClientStatus = node.ID, structs.AllocClientStatusRunning
+		alloc.Job.Datacenters, alloc.Job.NodePool = []string{"*"}, node.NodePool
+		alloc.Job.TaskGroups[0].Networks, alloc.Job.TaskGroups[0].Tasks[0].Resources.Networks = nil, nil
+		c.objects.index++
+		must.NoError(c.t, c.h.store.UpsertJobSummary(c.objects.index, mock.JobSummary(alloc.JobID)))
+		c.objects.index++
+		must.NoError(c.t, c.h.store.UpsertAllocs(structs.MsgTypeTestSetup, c.objects.index, []*structs.Allocation{alloc}))
+	}
+}
+
+// A new leader has not heard of a node that looks ready. It counts as missing, so no group is
+// lowered that is unneeded, balanced or above its maximum only with it, that it stands by for, or
+// whose work has no other place. The group is lowered at the next look after the leader heard of
+// the node. One that does not need the node is lowered without a sign of it.
 func TestScaleDown_UnheardNodes(t *testing.T) {
 	ci.Parallel(t)
 	t.Run("its own node", func(t *testing.T) {
 		c := unneededCluster(t)
 		nodes, err := readGroupNodes(c.h.store)
 		must.NoError(t, err)
+		c.busy(nodes.marked["workers-a"]...) // 0.6 nodes: too much for one of two
 		c.setUnheard(nodes.marked["workers-a"][0])
 		c.lookEach(40, 0)
 		must.Eq(t, int64(3), c.scale("workers-a"))
@@ -303,9 +321,10 @@ func TestScaleDown_UnheardNodes(t *testing.T) {
 	})
 	t.Run("above the maximum of a window", func(t *testing.T) {
 		c := unneededCluster(t)
+		nodes, err := readGroupNodes(c.h.store)
+		must.NoError(t, err)
 		c.setSpec("workers-a", "max", float64(2))
-		node := c.standBy(1)[0]
-		c.setUnheard(node)
+		c.setUnheard(nodes.marked["workers-a"][0])
 		c.lookEach(4, 0)
 		must.Eq(t, int64(3), c.scale("workers-a"))
 		c.setUnheard()
@@ -324,6 +343,82 @@ func TestScaleDown_UnheardNodes(t *testing.T) {
 		c.setUnheard()
 		c.lookEach(1, 0)
 		must.Eq(t, int64(0), c.scale("workers-a"))
+	})
+	t.Run("a node of the headroom", func(t *testing.T) {
+		g := sizedDownGroup("workers-a", "dc-a", 4)
+		g.spec["headroom_nodes"] = float64(2)
+		h, objects, _ := demandHarness(t, []testGroup{g}, nil)
+		gauges(h, 4, 10)
+		c := &raisedCluster{t: t, h: h, objects: objects}
+		c.join(4)
+		nodes, err := readGroupNodes(h.store)
+		must.NoError(t, err)
+		c.busy(nodes.marked["workers-a"][0])
+		c.setUnheard(nodes.marked["workers-a"][1])
+		c.lookEach(60, 0)
+		must.Eq(t, int64(4), c.scale("workers-a"))
+		c.setUnheard()
+		c.lookEach(1, 0)
+		must.Eq(t, int64(3), c.scale("workers-a"))
+	})
+	t.Run("a node of the headroom, and nodes that were not made", func(t *testing.T) {
+		c := refusedCluster(t, "workers-a")
+		c.setSpec("workers-a", "headroom_nodes", float64(1))
+		c.looks(1)
+		must.Eq(t, int64(3), c.scale("workers-a")) // one for the work and one for the headroom
+		c.objects.setStatus("workers-a", map[string]any{"joining": float64(0), "conditions": provisioned("False", "Quota")})
+		c.setWork(nil)
+		c.setUnheard(c.standBy(1)...)
+		c.looks(10)
+		must.Eq(t, int64(2), c.scale("workers-a"))
+		c.setUnheard()
+		c.looks(1)
+		must.Eq(t, int64(1), c.scale("workers-a"))
+	})
+	t.Run("one of many", func(t *testing.T) {
+		h, objects, _ := demandHarness(t, []testGroup{sizedDownGroup("workers-a", "dc-a", 10)}, nil)
+		objects.setStatus("workers-a", map[string]any{supportsKey: []any{scaleDownNodesKey}})
+		gauges(h, 10, 20)
+		c := &raisedCluster{t: t, h: h, objects: objects}
+		c.join(10)
+		nodes, err := readGroupNodes(h.store)
+		must.NoError(t, err)
+		// The operator would take the oldest one first, which is not heard of.
+		oldest := slices.MinFunc(nodes.marked["workers-a"], func(a, b *structs.Node) int { return cmp.Compare(a.CreateIndex, b.CreateIndex) })
+		c.setUnheard(oldest)
+		c.lookEach(40, 0)
+		must.Eq(t, int64(9), c.scale("workers-a"))
+		_, obj := objects.object(structs.NodeScalingGroup, structs.NodeGroupKind, "", "workers-a")
+		list := fmt.Sprint(obj.Status[scaleDownNodesKey])
+		must.StrContains(t, list, "id:")
+		must.StrNotContains(t, list, oldest.ID)
+	})
+	t.Run("the unneeded nodes of another group of the pool", func(t *testing.T) {
+		// b is empty, so a is lowered for the balance: but not when the nodes of b may be gone.
+		h, objects, _ := demandHarness(t, []testGroup{sizedDownGroup("workers-a", "dc-a", 8), sizedDownGroup("workers-b", "dc-b", 5)}, nil)
+		gaugesByDC(h, map[string]dcUse{"dc-a": {ready: 8, allocated: 90}, "dc-b": {ready: 5, allocated: 0}})
+		c := &raisedCluster{t: t, h: h, objects: objects}
+		c.join(8)
+		nodes, err := readGroupNodes(h.store)
+		must.NoError(t, err)
+		c.busy(nodes.marked["workers-a"]...)
+		var other []*structs.Node
+		for range 5 {
+			node := mock.Node()
+			node.Datacenter, node.NodePool, node.NodeClass = "dc-b", "workers", ""
+			node.Meta = map[string]string{structs.NodeMetaNodeGroup: "workers-b"}
+			c.objects.index++
+			must.NoError(t, h.store.UpsertNode(structs.MsgTypeTestSetup, c.objects.index, node))
+			other = append(other, node)
+		}
+		c.setUnheard(other...)
+		c.lookEach(60, 0)
+		must.Eq(t, int64(8), c.scale("workers-a"))
+		must.Eq(t, int64(5), c.scale("workers-b"))
+		c.setUnheard()
+		c.lookEach(1, 0)
+		must.Eq(t, int64(7), c.scale("workers-a"))
+		must.Eq(t, int64(5), c.scale("workers-b"))
 	})
 	t.Run("the nodes that would take its work", func(t *testing.T) {
 		m, scaler, _ := heldCluster(t, 12, knowsList)

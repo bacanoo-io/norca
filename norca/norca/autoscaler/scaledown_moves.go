@@ -54,9 +54,9 @@ type mover struct {
 }
 
 // unheardNodes returns which nodes this leader has not heard of since it took over, nil for none.
-// They look ready until the servers take them for down, failover_heartbeat_ttl after that, though
-// they can have gone with the leader before, as when a datacenter is lost. A scale down counts on
-// the nodes that stay and on those that take the work, so it needs a sign of them first.
+// They look ready until the servers take them for down, at least failover_heartbeat_ttl after that, though
+// they can have gone with the leader before, as when a datacenter is lost. A scale down needs a
+// sign of the nodes that it counts on, see heard.
 func (d *demandRun) unheardNodes() func(nodeID string) bool {
 	if d.r.deps.UnheardNodes != nil && !d.isUnheardRead {
 		d.unheard, d.isUnheardRead = d.r.deps.UnheardNodes(), true
@@ -64,13 +64,38 @@ func (d *demandRun) unheardNodes() func(nodeID string) bool {
 	return d.unheard
 }
 
-// isHeard reports whether this leader has heard of all nodes that the group has or that stand
-// by for it, as far as they look ready.
-func (d *demandRun) isHeard(g *demandGroup) bool {
+// heard returns the group as each decision to lower sees it: a node that looks ready and of which
+// this leader has not heard yet counts as missing. It is not in the scale, it does not stand by,
+// it is no reserve, and it does not go. Its work stays, as it may need another place. The group
+// itself is returned when the leader has heard of all of its nodes. Only what lowers uses it: a
+// group is not raised for nodes that are likely to be there.
+func (d *demandRun) heard(g *demandGroup) *demandGroup {
 	unheard := d.unheardNodes()
-	return unheard == nil || !slices.ContainsFunc(slices.Concat(g.members, g.standby), func(node *structs.Node) bool {
-		return node.Status == structs.NodeStatusReady && unheard(node.ID)
-	})
+	if unheard == nil {
+		return g
+	}
+	isMissing := func(node *structs.Node) bool { return node.Status == structs.NodeStatusReady && unheard(node.ID) }
+	if !slices.ContainsFunc(slices.Concat(g.members, g.standby), isMissing) {
+		return g
+	}
+	h := *g
+	h.members, h.missing = nil, nil
+	for _, node := range g.members {
+		if isMissing(node) {
+			h.missing = append(h.missing, node)
+		} else {
+			h.members = append(h.members, node)
+		}
+	}
+	h.standby = slices.DeleteFunc(slices.Clone(g.standby), isMissing)
+	h.steady = slices.DeleteFunc(slices.Clone(g.steady), isMissing)
+	h.spec -= int64(len(h.missing))
+	h.ready -= int64(len(h.missing))
+	if g.keepsShare() {
+		h.freeNodes -= float64(len(h.missing))
+		h.free -= d.freeOn(g, h.missing) + d.freeOn(g, g.standby) - d.freeOn(g, h.standby)
+	}
+	return &h
 }
 
 // placeFinder returns the mover of this look.
@@ -83,6 +108,7 @@ func (d *demandRun) placeFinder() (*mover, error) {
 		d.mover = &mover{plan: drainplan.New(d.r.logger, snap), time: placesTime, keep: map[string]bool{}, unheard: d.unheardNodes()}
 		for _, g := range d.groups {
 			if g.headNodes > 0 {
+				g = d.heard(g)
 				standing := d.standing(g, g.standby)
 				for _, node := range standing[:min(len(standing), int(g.headNodes))] {
 					d.mover.keep[node.ID] = true
@@ -99,11 +125,15 @@ type leaver struct {
 	allocs []*structs.Allocation
 }
 
-// leavers returns the nodes of the group in the order in which the operator takes
-// them.
+// leavers returns the nodes of the group in the order in which the operator takes them, those
+// that count as missing too when it does not take one of the list: it can be one of them.
 func (m *mover) leavers(g *demandGroup) ([]leaver, error) {
+	nodes := g.members
+	if !g.followsList {
+		nodes = slices.Concat(nodes, g.missing)
+	}
 	var out []leaver
-	for _, node := range g.members {
+	for _, node := range nodes {
 		if node.Status != structs.NodeStatusReady || node.Meta[metaProtect] == "true" {
 			continue
 		}

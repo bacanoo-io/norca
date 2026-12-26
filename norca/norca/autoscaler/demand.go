@@ -255,6 +255,7 @@ type demandGroup struct {
 	// CreateIndex by the ID once they were asked for. deviceNode stands for the devices of a
 	// new node, and hasDevices says whether they are enough for a task group.
 	members    []*structs.Node
+	missing    []*structs.Node // those that heard took out of members
 	memberIDs  map[string]uint64
 	deviceNode *structs.Node
 	hasDevices map[*structs.TaskGroup]bool

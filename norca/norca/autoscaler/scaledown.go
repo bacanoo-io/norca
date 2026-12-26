@@ -35,8 +35,8 @@ import (
 //     its retryAfter;
 //   - the work of a node that may go has another place by the checks of the
 //     scheduler (scaledown_moves.go, scaledown_nodes.go);
-//   - the leader has heard of the nodes that it counts on since it took over: its
-//     own and those that take the work (unheardNodes).
+//   - all of it holds as well without the nodes of which the leader has not heard
+//     since it took over (heard).
 //
 // When the operator vetoes a scale down that was already decided (no node of
 // the group may go), the scale is set back to the nodes the group has, so the
@@ -136,16 +136,15 @@ func (t *targetState) lastScaleUp() time.Time {
 // unneeded tells whether one node of the group could go now, and why; the
 // reason says what failed when it can't.
 func (d *demandRun) unneeded(g *demandGroup) (string, bool) {
-	r, now := d.r, d.now
 	if reason, ok := d.mayGo(g); !ok {
 		return reason, false
 	}
 
-	nodes, share, ok := r.groupUsage(g.policy, now)
+	nodes, used, ok := d.usageOf(g)
 	if !ok || nodes < 1 {
 		return "the cluster gauges can't be read", false
 	}
-	used := share * nodes // in nodes
+	share := used / nodes
 	without := 100.0
 	switch {
 	case nodes > 1:
@@ -178,6 +177,13 @@ func (d *demandRun) unneeded(g *demandGroup) (string, bool) {
 	return reason, true
 }
 
+// usageOf returns how many nodes the group has, and the allocated part of them, in nodes. The work
+// of the missing ones counts, as it needs a place.
+func (d *demandRun) usageOf(g *demandGroup) (nodes, used float64, ok bool) {
+	nodes, share, ok := d.r.groupUsage(g.policy, d.now)
+	return nodes - float64(len(g.missing)), share * nodes, ok
+}
+
 // isWithoutWork reports whether nothing runs on the nodes of the group but what runs on
 // every node: system jobs, which need no node of their own. A sysbatch allocation that
 // runs is such work too, as the drain of its node waits for its end, up to the drain
@@ -186,7 +192,7 @@ func (d *demandRun) isWithoutWork(g *demandGroup) bool {
 	if len(g.members) == 0 || int64(len(g.members)) < g.ready {
 		return false // not all of its nodes are known
 	}
-	return !slices.ContainsFunc(g.members, func(node *structs.Node) bool {
+	return !slices.ContainsFunc(slices.Concat(g.members, g.missing), func(node *structs.Node) bool {
 		return d.hasWork(node.ID) || g.down.selector == selectorEmpty && d.runsSysbatch(node.ID)
 	})
 }
@@ -256,6 +262,13 @@ func (d *demandRun) scaleDown() {
 		if now.Before(r.downCheckOf(g).until) {
 			continue
 		}
+		// The wait goes on while the leader has not heard of some nodes, but the group has to be
+		// unneeded without them too.
+		if h := d.heard(g); h != g {
+			if reason, ok = d.unneeded(h); !ok {
+				continue
+			}
+		}
 		reasons[g] = fmt.Sprintf("%s for %s", reason, lasted.Round(time.Second))
 		t := turn{g.pool, g.isDryRun()}
 		byPool[t] = append(byPool[t], g)
@@ -302,7 +315,7 @@ type downTry struct {
 // lowerToMax lowers a group that is above the maximum of its window by one node.
 func (d *demandRun) lowerToMax(g *demandGroup) {
 	r := d.r
-	if g.pending > 0 || g.spec != g.ready || g.vetoed(d.now) {
+	if g.pending > 0 || g.spec != g.ready || g.vetoed(d.now) || d.heard(g).spec <= g.max {
 		return
 	}
 	desired := g.spec - 1
@@ -337,9 +350,6 @@ func (d *demandRun) lowerPool(pool string, isDryRun bool, list []*demandGroup, r
 	isForBalance := false
 	if d.cfg.pool(pool).balance() {
 		over := d.overShare(pool, g)
-		if over != nil && !d.isHeard(over) {
-			return // it is known at one of the next looks
-		}
 		if over != nil && isDryRun && r.toldOver[pool] == (overMark{over.name, over.spec - 1}) {
 			return
 		}
