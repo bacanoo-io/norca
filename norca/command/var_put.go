@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -303,7 +304,11 @@ func (c *VarPutCommand) Run(args []string) int {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			vs := data[k].(string)
+			vs, err := itemText(data[k])
+			if err != nil {
+				c.Ui.Error(fmt.Sprintf("Item %q %s", k, err))
+				return 1
+			}
 			// The item goes to the server in JSON, which cannot carry other bytes
 			if !utf8.ValidString(k) || !utf8.ValidString(vs) {
 				c.Ui.Error(fmt.Sprintf("Item %q is not valid UTF-8 text: %s", k, varBinaryHint))
@@ -385,6 +390,24 @@ func (c *VarPutCommand) Run(args []string) int {
 	verbose(successMsg)
 	c.Ui.Output(out)
 	return 0
+}
+
+// itemText returns the text of an item: a string, or a number or a boolean of a
+// JSON input as it is written there. An item is one value, and a key that is
+// given more than once arrives as a list. The error never holds the value.
+func itemText(v any) (string, error) {
+	switch v := v.(type) {
+	case string:
+		return v, nil
+	case json.Number:
+		return v.String(), nil
+	case bool:
+		return strconv.FormatBool(v), nil
+	case []any:
+		return "", errors.New("has more than one value: give each key once, with a single value")
+	default:
+		return "", errors.New("is not a string, a number or a boolean")
+	}
 }
 
 // varBinaryHint tells what to do with a value that is not text.

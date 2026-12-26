@@ -7,6 +7,8 @@ package command
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -316,6 +318,62 @@ func TestVarPutCommand_BinaryRefused(t *testing.T) {
 			must.StrContains(t, errOut, tc.want)
 			must.StrContains(t, errOut, "not valid UTF-8 text")
 			must.StrContains(t, errOut, "base64")
+		})
+	}
+}
+
+// TestVarPutCommand_ItemTypes checks the items that are not a single string: a
+// number and a boolean are stored as their text, anything else is refused.
+func TestVarPutCommand_ItemTypes(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name, stdin string
+		args        []string
+		want        map[string]string // the items that are sent
+		wantErr     string
+	}{
+		{name: "number", stdin: `{"port":5432}`, args: []string{"ok=v", "-"},
+			want: map[string]string{"ok": "v", "port": "5432"}},
+		{name: "number as written", stdin: `{"a":12345678901234567890,"b":1.50}`, args: []string{"ok=v", "-"},
+			want: map[string]string{"ok": "v", "a": "12345678901234567890", "b": "1.50"}},
+		{name: "boolean", stdin: `{"on":true,"off":false}`, args: []string{"ok=v", "-"},
+			want: map[string]string{"ok": "v", "on": "true", "off": "false"}},
+		{name: "repeated", args: []string{"k=topsecret", "k=b"}, wantErr: `Item "k" has more than one value`},
+		{name: "three times", args: []string{"k=topsecret", "k=b", "k=c"}, wantErr: `Item "k" has more than one value`},
+		{name: "input and argument", stdin: `{"k":"topsecret"}`, args: []string{"ok=v", "-", "k=b"},
+			wantErr: `Item "k" has more than one value`},
+		{name: "list", stdin: `{"k":["topsecret"]}`, args: []string{"ok=v", "-"}, wantErr: `Item "k" has more than one value`},
+		{name: "object", stdin: `{"k":{"a":"topsecret"}}`, args: []string{"ok=v", "-"}, wantErr: `Item "k" is not a string`},
+		{name: "null", stdin: `{"k":null}`, args: []string{"ok=v", "-"}, wantErr: `Item "k" is not a string`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent []api.Variable
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var v api.Variable
+				if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				sent = append(sent, v)
+				_ = json.NewEncoder(w).Encode(v)
+			}))
+			ui := cli.NewMockUi()
+			cmd := &VarPutCommand{Meta: Meta{Ui: ui}, testStdin: strings.NewReader(tc.stdin)}
+			code := cmd.Run(append([]string{"-address=" + srv.URL, "app/db"}, tc.args...))
+			srv.Close() // the handler is done after this
+
+			errOut := ui.ErrorWriter.String()
+			if tc.wantErr != "" {
+				must.One(t, code)
+				must.StrContains(t, errOut, tc.wantErr)
+				must.StrNotContains(t, errOut, "topsecret")
+				must.Len(t, 0, sent)
+				return
+			}
+			must.Zero(t, code, must.Sprint(errOut))
+			must.Len(t, 1, sent)
+			must.Eq(t, tc.want, map[string]string(sent[0].Items))
 		})
 	}
 }
