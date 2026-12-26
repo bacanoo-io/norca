@@ -165,3 +165,104 @@ func TestStateStore_JobVersions_KeepsTheOneWithoutDeployment(t *testing.T) {
 		must.Eq(t, version < 2, kept != nil, must.Sprintf("version %d", version))
 	}
 }
+
+// Deployments are written by the ways that the servers write them: a plan, a change of the
+// status, the decision at the gate, a promotion, a deletion and a restore. The index gives what a
+// walk over all of them gives, and has no entry of an earlier state of one.
+func TestStateStore_ServingDeployment_WaysToWrite(t *testing.T) {
+	ci.Parallel(t)
+	for seed := range int64(40) {
+		r := rand.New(rand.NewSource(seed))
+		store, index := testStateStore(t), uint64(100)
+		job := mock.Job()
+		job.Gated = true
+		must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, index, nil, job))
+		job, err := store.JobByID(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		all := func(s *StateStore) (out []*structs.Deployment) {
+			iter, err := s.Deployments(nil, SortDefault)
+			must.NoError(t, err)
+			for raw := iter.Next(); raw != nil; raw = iter.Next() {
+				out = append(out, raw.(*structs.Deployment))
+			}
+			return out
+		}
+		check := func(s *StateStore, step int, did string) {
+			var want *structs.Deployment
+			entries := 0
+			for _, d := range all(s) {
+				if d.Serves("web") {
+					entries++
+					if want == nil || d.JobVersion > want.JobVersion || d.JobVersion == want.JobVersion && d.CreateIndex > want.CreateIndex {
+						want = d
+					}
+				}
+			}
+			got, err := s.ServingDeployment(nil, job.Namespace, job.ID, job.CreateIndex, "web")
+			must.NoError(t, err)
+			must.Eq(t, want, got, must.Sprintf("seed %d, step %d, %s", seed, step, did))
+			iter, err := s.db.ReadTxn().Get("deployment", indexServing+"_prefix", job.Namespace, job.ID, job.CreateIndex, "web")
+			must.NoError(t, err)
+			for raw := iter.Next(); raw != nil; raw = iter.Next() {
+				entries--
+			}
+			must.Eq(t, 0, entries, must.Sprintf("seed %d, step %d, %s: entries", seed, step, did))
+		}
+		for step := range 80 {
+			index++
+			list, did := all(store), "plan"
+			var d *structs.Deployment
+			if len(list) > 0 {
+				d = list[r.Intn(len(list))]
+			}
+			switch what := r.Intn(6); {
+			case d == nil || what < 2:
+				d = structs.NewDeployment(job, 50)
+				d.JobVersion = uint64(r.Intn(6))
+				d.TaskGroups["web"] = &structs.DeploymentState{DesiredTotal: 2, DesiredCanaries: r.Intn(2)}
+				if r.Intn(2) == 0 {
+					d.Gate = &structs.DeploymentGate{}
+					d.Status = structs.DeploymentStatusPending
+				}
+				must.NoError(t, store.UpsertPlanResults(structs.MsgTypeTestSetup, index, &structs.ApplyPlanResultsRequest{
+					AllocUpdateRequest: structs.AllocUpdateRequest{Job: job}, Deployment: d}))
+			case what == 2:
+				did = "status"
+				u := &structs.DeploymentStatusUpdate{DeploymentID: d.ID, Status: structs.DeploymentStatusRunning}
+				if d.WaitsForApproval() {
+					did = "gate"
+					u.Gate = &structs.DeploymentGate{Decision: structs.DeploymentGateApproved}
+					if r.Intn(2) == 0 {
+						u.Status, u.Gate.Decision = structs.DeploymentStatusFailed, structs.DeploymentGateRejected
+					}
+				}
+				// One that ended is refused, after which nothing is written
+				_ = store.UpdateDeploymentStatus(structs.MsgTypeTestSetup, index, &structs.DeploymentStatusUpdateRequest{DeploymentUpdate: u})
+			case what == 3:
+				did = "promote"
+				_ = store.UpdateDeploymentPromotion(structs.MsgTypeTestSetup, index, &structs.ApplyDeploymentPromoteRequest{
+					DeploymentPromoteRequest: structs.DeploymentPromoteRequest{DeploymentID: d.ID, All: true}})
+				if d.TaskGroups["web"].DesiredCanaries > 0 && !d.TaskGroups["web"].Promoted && r.Intn(2) == 0 {
+					next := d.Copy()
+					next.TaskGroups["web"].Promoted = true
+					must.NoError(t, store.UpsertDeployment(index, next))
+				}
+			case what == 4:
+				did = "delete"
+				must.NoError(t, store.DeleteDeployment(index, []string{d.ID}))
+			default:
+				did = "restore"
+				other := testStateStore(t)
+				restore, err := other.Restore()
+				must.NoError(t, err)
+				must.NoError(t, restore.JobRestore(job.Copy()))
+				for _, d := range all(store) {
+					must.NoError(t, restore.DeploymentRestore(d.Copy()))
+				}
+				must.NoError(t, restore.Commit())
+				store = other
+			}
+			check(store, step, did)
+		}
+	}
+}

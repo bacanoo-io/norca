@@ -62,3 +62,48 @@ func TestPlanApply_PlacesGone(t *testing.T) {
 		must.StrNotContains(t, buf.String(), "PlaceGone")
 	}
 }
+
+// The note that a place is gone is in a snapshot of the state, and in a plan on its way to the
+// leader and in Raft.
+func TestPlanApply_PlacesGone_Stored(t *testing.T) {
+	ci.Parallel(t)
+	fsm := testFSM(t)
+	a := mock.Alloc()
+	a.PlaceGone = true
+	must.NoError(t, fsm.State().UpsertAllocs(structs.MsgTypeTestSetup, 1000, []*structs.Allocation{a}))
+	got, err := testSnapshotRestore(t, fsm).State().AllocByID(nil, a.ID)
+	must.NoError(t, err)
+	must.True(t, got.PlaceGone)
+
+	buf, err := structs.Encode(structs.ApplyPlanResultsRequestType, &structs.PlanRequest{Plan: &structs.Plan{PlacesGone: []string{a.ID}}})
+	must.NoError(t, err)
+	var req structs.PlanRequest
+	must.NoError(t, structs.Decode(buf[1:], &req))
+	must.Eq(t, []string{a.ID}, req.Plan.PlacesGone)
+}
+
+// A node refuses its part of the plan. The note of a place is applied with the rest, but not
+// when the plan is for all or nothing.
+func TestPlanApply_PlacesGone_PartialPlan(t *testing.T) {
+	ci.Parallel(t)
+	for _, allAtOnce := range []bool{false, true} {
+		store := testStateStore(t)
+		node := mock.Node()
+		must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+		gone, placed := mock.Alloc(), mock.Alloc()
+		must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 1001, []*structs.Allocation{gone}))
+		snap, err := store.Snapshot()
+		must.NoError(t, err)
+		placed.NodeID = node.ID
+		placed.AllocatedResources.Tasks["web"].Cpu.CpuShares = 1 << 30
+		plan := &structs.Plan{Job: gone.Job, AllAtOnce: allAtOnce, PlacesGone: []string{gone.ID},
+			NodeAllocation: map[string][]*structs.Allocation{node.ID: {placed}}}
+		pool := NewEvaluatePool(1, 1)
+		result, err := evaluatePlan(pool, snap, plan, testlog.HCLogger(t))
+		pool.Shutdown()
+		must.NoError(t, err)
+		must.MapEmpty(t, result.NodeAllocation)
+		must.Positive(t, result.RefreshIndex)
+		must.Eq(t, allAtOnce, len(result.PlacesGone) == 0)
+	}
+}
