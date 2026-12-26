@@ -95,7 +95,7 @@ func (s *Server) setupSecrets() error {
 	ss := &serverSecrets{}
 	devices := []audit.Device{&secretEventDevice{srv: s}}
 	if cfg := s.config.SecretsAudit; cfg != nil && cfg.Path != "" {
-		f, err := secretstore.NewAuditFile(*cfg)
+		f, err := secretstore.NewAuditFile(*cfg, s.logger)
 		if err != nil {
 			return err
 		}

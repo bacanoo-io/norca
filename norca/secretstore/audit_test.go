@@ -4,8 +4,11 @@
 package secretstore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,15 +16,17 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/secretstore/ubix/export/audit"
+	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
 )
 
 func TestAuditFile_Records(t *testing.T) {
 	ci.Parallel(t)
 	path := filepath.Join(t.TempDir(), "audit.log")
-	f, err := NewAuditFile(AuditFileConfig{Path: path})
+	f, err := NewAuditFile(AuditFileConfig{Path: path}, testlog.HCLogger(t))
 	must.NoError(t, err)
 	broker := audit.NewBroker(f)
 
@@ -68,7 +73,7 @@ func TestAuditFile_Rotation(t *testing.T) {
 	ci.Parallel(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "audit.log")
-	f, err := NewAuditFile(AuditFileConfig{Path: path, RotateBytes: 300, RotateMaxFiles: 2})
+	f, err := NewAuditFile(AuditFileConfig{Path: path, RotateBytes: 300, RotateMaxFiles: 2}, testlog.HCLogger(t))
 	must.NoError(t, err)
 	defer f.Close()
 	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
@@ -89,7 +94,7 @@ func TestAuditFile_Rotation(t *testing.T) {
 
 	// Time based rotation.
 	path2 := filepath.Join(dir, "timed.log")
-	g, err := NewAuditFile(AuditFileConfig{Path: path2, RotateDuration: time.Hour})
+	g, err := NewAuditFile(AuditFileConfig{Path: path2, RotateDuration: time.Hour}, testlog.HCLogger(t))
 	must.NoError(t, err)
 	defer g.Close()
 	clock := now
@@ -99,4 +104,234 @@ func TestAuditFile_Rotation(t *testing.T) {
 	clock = clock.Add(2 * time.Hour)
 	must.NoError(t, g.Log(ctx, &audit.Entry{Type: "response", Time: clock}))
 	must.Len(t, 1, g.Rotated())
+}
+
+// auditRig is an audit file that wants to rotate at every record, with a clock
+// and a rename that the test controls.
+type auditRig struct {
+	*AuditFile
+	t       *testing.T
+	path    string
+	clock   time.Time
+	written int
+	log     bytes.Buffer
+
+	// renames counts the calls; renameHook replaces os.Rename if set.
+	renames    int
+	renameHook func(from, to string) error
+}
+
+func newAuditRig(t *testing.T) *auditRig {
+	r := &auditRig{t: t, clock: time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)}
+	r.path = filepath.Join(t.TempDir(), "audit.log")
+	logger := hclog.New(&hclog.LoggerOptions{Output: &r.log, Level: hclog.Trace})
+	f, err := NewAuditFile(AuditFileConfig{Path: r.path, RotateBytes: 1}, logger)
+	must.NoError(t, err)
+	t.Cleanup(func() { _ = f.Close() })
+	f.now = func() time.Time { return r.clock }
+	f.rename = func(from, to string) error {
+		r.renames++
+		if r.renameHook != nil {
+			return r.renameHook(from, to)
+		}
+		return os.Rename(from, to)
+	}
+	r.AuditFile = f
+	return r
+}
+
+// record logs one record. Its path carries a number, which records reads back.
+func (r *auditRig) record() error {
+	err := r.Log(context.Background(), &audit.Entry{
+		Type: "request", Time: r.clock, Path: fmt.Sprintf("p%d", r.written)})
+	if err == nil {
+		r.written++
+	}
+	return err
+}
+
+// requireAll asserts that every accepted record is in one of the files, once
+// and in order.
+func (r *auditRig) requireAll() {
+	r.t.Helper()
+	var got, want []string
+	for _, p := range append(r.Rotated(), r.path) {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if line == "" {
+				continue
+			}
+			var rec auditLine
+			must.NoError(r.t, json.Unmarshal([]byte(line), &rec))
+			got = append(got, rec.Path)
+		}
+	}
+	for i := range r.written {
+		want = append(want, fmt.Sprintf("p%d", i))
+	}
+	must.Eq(r.t, want, got)
+}
+
+func (r *auditRig) warnings() int { return strings.Count(r.log.String(), "[WARN]") }
+
+func TestAuditFile_RenameFails(t *testing.T) {
+	ci.Parallel(t)
+	r := newAuditRig(t)
+	r.renameHook = func(string, string) error { return errors.New("no rename today") }
+
+	// The records go on into the current file for two minutes
+	for range 120 {
+		must.NoError(t, r.record())
+		r.clock = r.clock.Add(time.Second)
+	}
+	must.Len(t, 0, r.Rotated())
+	r.requireAll()
+
+	// The rotation is tried again after a pause, not at each record, and the
+	// log of the server says it about once a minute
+	must.Between(t, 4, r.renames, 30)
+	must.Between(t, 2, r.warnings(), 3)
+	must.StrContains(t, r.log.String(), "no rename today")
+
+	// It works again: the next try rotates
+	r.renameHook = nil
+	r.clock = r.clock.Add(auditRotateRetry)
+	must.NoError(t, r.record())
+	must.Len(t, 1, r.Rotated())
+	r.requireAll()
+}
+
+// A rotation by age that fails is tried again after the same short pause, not
+// after another whole period.
+func TestAuditFile_RenameFails_ByAge(t *testing.T) {
+	ci.Parallel(t)
+	r := newAuditRig(t)
+	r.cfg.RotateBytes, r.cfg.RotateDuration = 0, 24*time.Hour
+	r.opened = r.clock
+	must.NoError(t, r.record())
+	r.clock = r.clock.Add(25 * time.Hour)
+	r.renameHook = func(string, string) error { return errors.New("no rename today") }
+	must.NoError(t, r.record())
+	must.Len(t, 0, r.Rotated())
+
+	r.renameHook = nil
+	r.clock = r.clock.Add(auditRotateRetry)
+	must.NoError(t, r.record())
+	must.Len(t, 1, r.Rotated())
+
+	// The new file has its own age
+	r.clock = r.clock.Add(time.Hour)
+	must.NoError(t, r.record())
+	must.Len(t, 1, r.Rotated())
+	r.requireAll()
+}
+
+func TestAuditFile_CloseFails(t *testing.T) {
+	ci.Parallel(t)
+	r := newAuditRig(t)
+	must.NoError(t, r.record())
+	must.NoError(t, r.f.Close()) // so the close of the rotation fails
+
+	must.NoError(t, r.record())
+	must.Len(t, 1, r.Rotated())
+	must.Eq(t, 1, r.warnings())
+	r.requireAll()
+}
+
+// The rename works, but the new file cannot be created: the renamed file takes
+// the records until it can.
+func TestAuditFile_NewFileFails(t *testing.T) {
+	ci.Parallel(t)
+	r := newAuditRig(t)
+	must.NoError(t, r.record())
+	r.renameHook = func(from, to string) error {
+		if err := os.Rename(from, to); err != nil {
+			return err
+		}
+		return os.Mkdir(from, 0o700) // nobody can open a directory for writing
+	}
+	for range 5 {
+		must.NoError(t, r.record())
+	}
+	must.Len(t, 1, r.Rotated())
+	must.Eq(t, 1, r.renames)
+	must.Eq(t, 1, r.warnings())
+
+	must.NoError(t, os.Remove(r.path))
+	r.renameHook = nil
+	r.clock = r.clock.Add(auditRotateRetry)
+	must.NoError(t, r.record())
+	must.FileExists(t, r.path)
+	must.Len(t, 1, r.Rotated())
+	r.requireAll()
+}
+
+// Nothing can be written: the record is refused, and the next call finds the
+// file again as soon as it can be opened.
+func TestAuditFile_NoFileAtAll(t *testing.T) {
+	ci.Parallel(t)
+	r := newAuditRig(t)
+	must.NoError(t, r.record())
+	var rotated, saved string
+	r.renameHook = func(from, to string) error {
+		rotated, saved = to, filepath.Join(t.TempDir(), "saved")
+		return errors.Join(os.Rename(from, saved), os.Mkdir(from, 0o700), os.Mkdir(to, 0o700))
+	}
+	must.Error(t, r.record())
+	must.Error(t, r.record())
+
+	must.NoError(t, os.Remove(r.path))
+	must.NoError(t, os.Remove(rotated))
+	must.NoError(t, os.Rename(saved, rotated))
+	r.renameHook = nil
+	must.NoError(t, r.record())
+	r.requireAll()
+
+	// Closed on purpose is different: it stays closed
+	must.NoError(t, r.Close())
+	must.Error(t, r.record())
+	must.NoError(t, r.Close())
+}
+
+// A device that has lost its file and is then closed does not open it again.
+func TestAuditFile_CloseWithoutFile(t *testing.T) {
+	ci.Parallel(t)
+	r := newAuditRig(t)
+	must.NoError(t, r.record())
+	r.renameHook = func(from, to string) error {
+		return errors.Join(os.Remove(from), os.Mkdir(from, 0o700), os.Mkdir(to, 0o700))
+	}
+	must.Error(t, r.record())
+	must.NoError(t, r.Close())
+	must.NoError(t, os.Remove(r.path))
+	must.Error(t, r.record())
+	must.FileNotExists(t, r.path)
+}
+
+// The rotation by age stays due when the file is lost for a while in between.
+func TestAuditFile_NoFileAtAll_ByAge(t *testing.T) {
+	ci.Parallel(t)
+	r := newAuditRig(t)
+	r.cfg.RotateBytes, r.cfg.RotateDuration = 0, 24*time.Hour
+	r.opened = r.clock
+	must.NoError(t, r.record())
+	r.clock = r.clock.Add(25 * time.Hour)
+	saved := r.path + "-saved"
+	r.renameHook = func(from, _ string) error {
+		return errors.Join(errors.New("no rename today"), os.Rename(from, saved), os.Mkdir(from, 0o700))
+	}
+	must.Error(t, r.record())
+
+	must.NoError(t, os.Remove(r.path))
+	must.NoError(t, os.Rename(saved, r.path))
+	r.renameHook = nil
+	must.NoError(t, r.record())
+	must.Len(t, 0, r.Rotated())
+	r.clock = r.clock.Add(auditRotateRetry)
+	must.NoError(t, r.record())
+	must.Len(t, 1, r.Rotated())
+	r.requireAll()
 }

@@ -6,6 +6,7 @@ package secretstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/secretstore/ubix/export/audit"
+	"github.com/hashicorp/go-hclog"
 )
 
 // The audit trail of the secret store uses uBixVault's audit broker: every
@@ -57,46 +59,90 @@ type AuditFileConfig struct {
 	RotateMaxFiles int
 }
 
+const (
+	// auditRotateRetry is the pause before a failed rotation is tried again.
+	auditRotateRetry = 10 * time.Second
+
+	// auditReportInterval is the shortest time between two warnings about
+	// failed rotations.
+	auditReportInterval = time.Minute
+)
+
 // AuditFile is an audit device that appends one JSON line per record to a
 // file and rotates it by size and age. A rotated file is renamed to
 // "<path>.<UTC timestamp>". It never writes a secret value: the records do
 // not contain any.
+//
+// A record is refused only if it cannot be written. A rotation that fails is
+// not a reason: the device goes on with the file it has, reports the failure in
+// the log and tries again after a pause.
 type AuditFile struct {
-	cfg AuditFileConfig
-	now func() time.Time
+	cfg    AuditFileConfig
+	now    func() time.Time
+	rename func(from, to string) error
+	logger hclog.Logger
 
 	mu     sync.Mutex
+	closed bool
+
+	// f is the file the records go to. It is nil once the device is closed,
+	// and also while no file can be opened; the next record tries again then.
 	f      *os.File
 	size   int64
 	opened time.Time
+
+	// current is where the file with the latest records is: the configured
+	// path, or the name of the rotated file while no new one can be created.
+	current string
+
+	// retryAt is when a failed rotation may be tried again, reported is when
+	// a failure was last written to the log.
+	retryAt  time.Time
+	reported time.Time
 }
 
 var _ audit.Device = (*AuditFile)(nil)
 
-// NewAuditFile opens (or creates) the audit file for appending.
-func NewAuditFile(cfg AuditFileConfig) (*AuditFile, error) {
+// NewAuditFile opens (or creates) the audit file for appending. The logger gets
+// the failures that do not refuse a record.
+func NewAuditFile(cfg AuditFileConfig, logger hclog.Logger) (*AuditFile, error) {
 	if cfg.Path == "" {
 		return nil, fmt.Errorf("secret store audit: no file path")
 	}
-	d := &AuditFile{cfg: cfg, now: time.Now}
-	if err := d.open(); err != nil {
+	d := &AuditFile{cfg: cfg, now: time.Now, rename: os.Rename, logger: logger}
+	if err := d.open(cfg.Path); err != nil {
 		return nil, err
 	}
 	return d, nil
 }
 
-func (d *AuditFile) open() error {
+func (d *AuditFile) open(path string) error {
 	// The path is operator configuration, not request input.
-	f, err := os.OpenFile(d.cfg.Path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return fmt.Errorf("secret store audit: open %q: %w", d.cfg.Path, err)
+		return fmt.Errorf("secret store audit: open %q: %w", path, err)
 	}
 	info, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return fmt.Errorf("secret store audit: stat %q: %w", d.cfg.Path, err)
+		return fmt.Errorf("secret store audit: stat %q: %w", path, err)
 	}
-	d.f, d.size, d.opened = f, info.Size(), d.now()
+	d.f, d.size, d.opened, d.current = f, info.Size(), d.now(), path
+	return nil
+}
+
+// reopen opens a file for the records after the device has lost the one it had:
+// the configured path, else the file with the latest records.
+func (d *AuditFile) reopen() error {
+	opened := d.opened
+	err := d.open(d.cfg.Path)
+	if err != nil && (d.current == d.cfg.Path || d.open(d.current) != nil) {
+		return err
+	}
+	if d.size > 0 {
+		// Not a new file, so it keeps its age and the rotation stays due
+		d.opened = opened
+	}
 	return nil
 }
 
@@ -152,11 +198,14 @@ func (d *AuditFile) Log(ctx context.Context, e *audit.Entry) error {
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.f == nil {
+	if d.closed {
 		return fmt.Errorf("secret store audit: %q is closed", d.cfg.Path)
 	}
-	if d.needsRotation(int64(len(data))) {
-		if err := d.rotate(); err != nil {
+	if d.f != nil && d.needsRotation(int64(len(data))) {
+		d.rotate()
+	}
+	if d.f == nil {
+		if err := d.reopen(); err != nil {
 			return err
 		}
 	}
@@ -169,7 +218,7 @@ func (d *AuditFile) Log(ctx context.Context, e *audit.Entry) error {
 }
 
 func (d *AuditFile) needsRotation(next int64) bool {
-	if d.size == 0 {
+	if d.size == 0 || d.now().Before(d.retryAt) {
 		return false
 	}
 	if d.cfg.RotateBytes > 0 && d.size+next > d.cfg.RotateBytes {
@@ -179,25 +228,49 @@ func (d *AuditFile) needsRotation(next int64) bool {
 }
 
 // rotate renames the current file, opens a new one and removes the rotated
-// files beyond RotateMaxFiles. The caller holds d.mu.
-func (d *AuditFile) rotate() error {
-	if err := d.f.Close(); err != nil {
-		return fmt.Errorf("secret store audit: close: %w", err)
-	}
+// files beyond RotateMaxFiles. If that fails, it opens the file with the latest
+// records again; d.f is nil if that fails too. The caller holds d.mu.
+func (d *AuditFile) rotate() {
+	// The file is given back even if Close fails, so the rotation goes on
+	closeErr := d.f.Close()
 	d.f = nil
-	rotated := d.cfg.Path + "." + d.now().UTC().Format("20060102T150405.000000000Z")
-	if err := os.Rename(d.cfg.Path, rotated); err != nil {
-		// Keep appending to the current file rather than losing records.
-		if oerr := d.open(); oerr != nil {
-			return oerr
+
+	err := d.startNewFile()
+	if err == nil {
+		if closeErr != nil {
+			d.report("failed to close the rotated secret store audit file", closeErr)
 		}
-		return fmt.Errorf("secret store audit: rotate: %w", err)
+		d.prune()
+		return
 	}
-	if err := d.open(); err != nil {
-		return err
+	d.retryAt = d.now().Add(auditRotateRetry)
+	// Without a file here, Log tries once more and refuses the record
+	_ = d.reopen()
+	d.report("failed to rotate the secret store audit file, will try again", errors.Join(closeErr, err))
+}
+
+// startNewFile gives the file of the configured path its rotated name, unless an
+// earlier try did that already, and opens a new file.
+func (d *AuditFile) startNewFile() error {
+	if d.current == d.cfg.Path {
+		rotated := d.cfg.Path + "." + d.now().UTC().Format("20060102T150405.000000000Z")
+		if err := d.rename(d.cfg.Path, rotated); err != nil {
+			return err
+		}
+		d.current = rotated
 	}
-	d.prune()
-	return nil
+	return d.open(d.cfg.Path)
+}
+
+// report writes a failure to the log, but not more often than once in
+// auditReportInterval.
+func (d *AuditFile) report(msg string, err error) {
+	now := d.now()
+	if !d.reported.IsZero() && now.Sub(d.reported) < auditReportInterval {
+		return
+	}
+	d.reported = now
+	d.logger.Warn(msg, "path", d.cfg.Path, "current_file", d.current, "error", err)
 }
 
 // prune removes the oldest rotated files beyond RotateMaxFiles.
@@ -237,6 +310,7 @@ func (d *AuditFile) Rotated() []string {
 func (d *AuditFile) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.closed = true
 	if d.f == nil {
 		return nil
 	}
