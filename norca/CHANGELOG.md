@@ -60,6 +60,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* api: The JSON of an allocation, in the answers of the HTTP API and in the event stream, has only the fields that are meant for it, in the release builds too.
+
 * jobs: The agent parses a job file (`/v1/jobs/parse`) and a file of external services (`/v1/service/external/parse`) in a process of its own, with at most 512 MiB of memory and 10 seconds, and four at a time. Before, a small file could end the agent or take all its memory, and the right to read a namespace was enough to send one. A file that needs more is refused with status 400, a request of more than 8 MiB with status 413, and with status 429 one that waits too long for its turn. The limits are `parse_max_memory`, `parse_max_time`, `parse_max_concurrent` and `parse_max_request_size` in the `limits` block of the agent. On systems other than Linux a process may take more memory for a moment.
 
 * acl: A policy whose blocks and lists are nested deeper than 100 levels is refused. Before, a very deep one ended the server that read it, also in the plan of a release by a user who may not write policies.

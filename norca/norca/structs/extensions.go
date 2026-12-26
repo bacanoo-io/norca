@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package structs
@@ -11,10 +12,12 @@ var (
 	// extendedTypes is a mapping of extended types to their extension function
 	// TODO: the duplicates could be simplified by looking up the base type in the case of a pointer type in ConvertExt
 	extendedTypes = map[reflect.Type]extendFunc{
-		reflect.TypeOf(Node{}):       nodeExt,
-		reflect.TypeOf(&Node{}):      nodeExt,
-		reflect.TypeOf(CSIVolume{}):  csiVolumeExt,
-		reflect.TypeOf(&CSIVolume{}): csiVolumeExt,
+		reflect.TypeOf(Node{}):        nodeExt,
+		reflect.TypeOf(&Node{}):       nodeExt,
+		reflect.TypeOf(CSIVolume{}):   csiVolumeExt,
+		reflect.TypeOf(&CSIVolume{}):  csiVolumeExt,
+		reflect.TypeOf(Allocation{}):  allocExt,
+		reflect.TypeOf(&Allocation{}): allocExt,
 	}
 )
 
@@ -33,6 +36,14 @@ func nodeExt(v interface{}) interface{} {
 		EmbeddedNode: (*EmbeddedNode)(node),
 		Drain:        node != nil && node.DrainStrategy != nil,
 	}
+}
+
+// allocExt keeps the fields with the tag json:"-" out of the JSON (Norca). The generated codec of
+// the release builds does not know that tag. The distinct type has no generated methods, so its
+// fields are read with their tags.
+func allocExt(v interface{}) interface{} {
+	type EmbeddedAllocation Allocation
+	return (*EmbeddedAllocation)(v.(*Allocation))
 }
 
 func csiVolumeExt(v interface{}) interface{} {
