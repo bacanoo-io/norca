@@ -159,12 +159,6 @@ type GenericScheduler struct {
 	// when it does not wait (Norca).
 	beforeGate *structs.Job
 
-	// compared is the last answer of onlyCountsChanged, which many placements ask for.
-	compared struct {
-		current, older *structs.Job
-		same           bool
-	}
-
 	// updates holds the updates that are not in the plan (Norca).
 	updates updatesLeft
 
@@ -639,78 +633,13 @@ func waitsForFollowup(alloc, next *structs.Allocation) bool {
 	return alloc.ClientStatus == structs.AllocClientStatusFailed || alloc.ClientStatus == structs.AllocClientStatusUnknown
 }
 
-// downgradedJobForPlacement returns the job appropriate for non-canary placement replacement
-func (s *GenericScheduler) downgradedJobForPlacement(p placementResult) (string, *structs.Job, error) {
-	return stableJob(s.state, s.job, p.TaskGroup().Name, p.MinJob())
-}
-
-// stableJob returns the version of the job that is placed for a group while the canaries
-// of current, a later one, are not promoted, and its deployment. replaced is the job of the
-// allocation that is replaced. It returns no job when it finds none.
-func stableJob(state State, current *structs.Job, tgName string, replaced *structs.Job) (string, *structs.Job, error) {
-	// find deployments and use the latest promoted or canaried version
-	d, err := state.ServingDeployment(nil, current.Namespace, current.ID, current.CreateIndex, tgName)
-	if err != nil {
-		return "", nil, err
+// placeVersions tells the versions of the places of the job (Norca, place_version.go).
+func (s *GenericScheduler) placeVersions() *placeVersions {
+	v := &placeVersions{state: s.state, job: s.job, beforeGate: s.beforeGate}
+	if s.deployment != nil && s.deployment.Active() {
+		v.deployment = s.deployment
 	}
-	if d != nil {
-		job, err := state.JobByIDAndVersion(nil, current.Namespace, current.ID, d.JobVersion)
-		return d.ID, job, err
-	}
-
-	// check if the non-promoted version is a job without update block. This version should be the latest "stable" version,
-	// as all subsequent versions must be canaried deployments.  Otherwise, we would have found a deployment above,
-	// or the alloc would have been replaced already by a newer non-deployment job.
-	// (Norca) Or it runs beside a newer one without update block that has no room for it.
-	if replaced == nil || replaced.CreateIndex != current.CreateIndex || !replaced.Update.IsEmpty() {
-		return "", nil, nil
-	}
-	job, err := storedVersion(state, replaced)
-	return "", job, err
-}
-
-// storedVersion returns the version of an allocation, whose job is given, as the state has
-// it, which is with the counts of a later scaling. When the state does not have it any more
-// it is the job itself: the allocation carries its version (Norca).
-func storedVersion(state State, job *structs.Job) (*structs.Job, error) {
-	stored, err := state.JobByIDAndVersion(nil, job.Namespace, job.ID, job.Version)
-	if err != nil {
-		return nil, fmt.Errorf("failed to look up version %d of job %q: %w", job.Version, job.ID, err)
-	}
-	if stored == nil || stored.CreateIndex != job.CreateIndex {
-		return job, nil
-	}
-	return stored, nil
-}
-
-// onlyCountsChanged returns whether an older version of the job differs from the current one
-// in the counts only (Norca).
-func (s *GenericScheduler) onlyCountsChanged(older *structs.Job) bool {
-	if older.Version == s.job.Version {
-		return false
-	}
-	if s.compared.current != s.job || s.compared.older != older {
-		s.compared.current, s.compared.older = s.job, older
-		s.compared.same = older.OnlyCountsChanged(s.job)
-	}
-	return s.compared.same
-}
-
-// previousVersionForPlacement returns the job version of the allocation a
-// placement replaces (Norca, reconcile_gate.go): the stored version, else
-// the job the allocation carries. It is nil for a placement that replaces
-// nothing. When the version that runs was rolled out to the end, every place is one of
-// that version, also that of an allocation that was lost before.
-func (s *GenericScheduler) previousVersionForPlacement(p placementResult) (*structs.Job, error) {
-	prev := p.PreviousAllocation()
-	if prev == nil || prev.Job == nil {
-		return nil, nil
-	}
-	if runs := s.beforeGate; runs != nil && runs.Stable && runs.CreateIndex == prev.Job.CreateIndex &&
-		runs.Version > prev.Job.Version && runs.LookupTaskGroup(p.TaskGroup().Name) != nil {
-		return runs, nil
-	}
-	return storedVersion(s.state, prev.Job)
+	return v
 }
 
 // computePlacements computes placements for allocations. It is given the set of
@@ -723,10 +652,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 		return err
 	}
 
-	var deploymentID string
-	if s.deployment != nil && s.deployment.Active() {
-		deploymentID = s.deployment.ID
-	}
+	versions := s.placeVersions()
 
 	// Capture current time to use as the start time for any rescheduled allocations
 	now := time.Now()
@@ -766,56 +692,16 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 
 			var downgradedJob *structs.Job
 
-			// The deployment of this placement: a placement downgraded to an
-			// earlier version of the job takes the deployment of that
-			// version, without changing the one of the placements after it
-			// in this plan (Norca, review finding SCH-5).
-			placeDeploymentID := deploymentID
-
-			if missing.KeepPreviousVersion() {
-				// (Norca) The deployment waits for approval: the
-				// replacement keeps the version it replaces, outside the
-				// deployment (reconcile_gate.go).
-				job, err := s.previousVersionForPlacement(missing)
-				if err != nil {
-					return err
-				}
-				if job != nil && job.LookupTaskGroup(tg.Name) != nil {
-					tg = job.LookupTaskGroup(tg.Name)
-					downgradedJob = job
-				}
-				placeDeploymentID = ""
-			} else if missing.DowngradeNonCanary() {
-				jobDeploymentID, job, err := s.downgradedJobForPlacement(missing)
-				if err != nil {
-					return err
-				}
-
-				if job != nil && s.onlyCountsChanged(job) {
-					// (Norca) The next evaluation would raise it to the current version in
-					// place, and none comes when the deployment has failed
-				} else if job != nil && (missing.MinJob() == nil || job.Version >= missing.MinJob().Version) && job.LookupTaskGroup(tg.Name) != nil {
-					tg = job.LookupTaskGroup(tg.Name)
-					downgradedJob = job
-					// (Norca) A version can have two deployments: a promoted one, and one
-					// that a scale up began and that runs. The running one waits for what
-					// is not of its version yet, so the placement is its own.
-					prev := missing.PreviousAllocation()
-					own := deploymentID != "" && s.deployment.JobCreateIndex == job.CreateIndex && s.deployment.JobVersion == job.Version &&
-						(prev == nil || prev.Job.CreateIndex != job.CreateIndex || prev.Job.Version != job.Version)
-					if !own {
-						placeDeploymentID = jobDeploymentID
-					}
-				} else {
-					expected, found := -1, -1
-					if missing.MinJob() != nil {
-						expected = int(missing.MinJob().Version)
-					}
-					if job != nil {
-						found = int(job.Version)
-					}
-					s.logger.Debug("failed to find appropriate job; using the latest", "expected_version", expected, "found_version", found)
-				}
+			// The version of this placement, and its deployment: a placement
+			// downgraded to an earlier version of the job takes the deployment
+			// of that version, without changing the one of the placements
+			// after it in this plan (Norca, review finding SCH-5).
+			version, err := versions.of(tg.Name, holdOf(missing), missing.PreviousAllocation())
+			if err != nil {
+				return err
+			}
+			if version.job != s.job {
+				tg, downgradedJob = version.job.LookupTaskGroup(tg.Name), version.job
 			}
 
 			// The placement hint of the allocation this placement replaces
@@ -986,7 +872,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 					Metrics:            s.ctx.Metrics(),
 					NodeID:             option.Node.ID,
 					NodeName:           option.Node.Name,
-					DeploymentID:       placementDeploymentID(missing, placeDeploymentID),
+					DeploymentID:       placementDeploymentID(missing, version.deploymentID),
 					TaskResources:      resources.OldTaskResources(),
 					AllocatedResources: resources,
 					DesiredStatus:      structs.AllocDesiredStatusRun,

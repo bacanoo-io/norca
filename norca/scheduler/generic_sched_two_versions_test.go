@@ -88,3 +88,78 @@ func TestServiceSched_Canaries_OlderOfTwoVersions(t *testing.T) {
 		})
 	}
 }
+
+// The first version of a job without an update block has a place that no allocation ever had,
+// since no node had room. A version with a canary that nobody promotes comes, and then nodes with
+// room, or an allocation is lost too. No other allocation has the version that waits.
+func TestServiceSched_Canaries_EmptyPlace(t *testing.T) {
+	ci.Parallel(t)
+	for _, lose := range []bool{false, true} {
+		for _, removed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("lost %v, collected %v", lose, removed), func(t *testing.T) {
+				job := rvJob(3, func(tg *structs.TaskGroup) { tg.Tasks[0].Resources.CPU = 2500 })
+				job.Version = 0
+				g := &gatePrevious{t: t}
+				g.h, g.nodes, g.job = rvHarness(t, 2, job)
+				must.Eq(t, 0, g.job.Version)
+				g.eval()
+				g.runs(0, 1)
+				g.canaries(1)
+				if lose {
+					g.lose(0)
+				}
+				if removed {
+					allocs, err := g.h.State.AllocsByJob(nil, g.job.Namespace, g.job.ID, true)
+					must.NoError(t, err)
+					for _, a := range allocs {
+						if a.TerminalStatus() {
+							must.NoError(t, g.h.State.DeleteEval(g.h.NextIndex(), nil, []string{a.ID}, false))
+						}
+					}
+				}
+				for range 4 {
+					must.NoError(t, g.h.State.UpsertNode(structs.MsgTypeTestSetup, g.h.NextIndex(), mock.Node()))
+				}
+				g.eval()
+				g.eval()
+				t.Log(rvLive(t, g.h, g.job))
+				g.noneUnpromoted()
+			})
+		}
+	}
+}
+
+// A job without an update block runs. The canary of the next version fails its deployment, and
+// the group was scaled up meanwhile: the added place gets the version that runs, not the one
+// whose canary failed.
+func TestServiceSched_Canaries_ScaleUpAfterFailed(t *testing.T) {
+	ci.Parallel(t)
+	for _, first := range []uint64{0, 1} {
+		t.Run(fmt.Sprintf("version %d runs", first), func(t *testing.T) {
+			job := rvJob(2)
+			job.Version = first
+			g := &gatePrevious{t: t}
+			g.h, g.nodes, g.job = rvHarness(t, 5, job)
+			if first == 1 {
+				g.register(func(j *structs.Job) { destructiveChange(j) })
+			}
+			g.eval()
+			g.runs(0, 1)
+			g.canaries(1)
+			g.scale(3)
+			d, err := g.h.State.LatestDeploymentByJobID(nil, g.job.Namespace, g.job.ID)
+			must.NoError(t, err)
+			d = d.Copy()
+			d.Status = structs.DeploymentStatusFailed
+			must.NoError(t, g.h.State.UpsertDeployment(g.h.NextIndex(), d))
+			g.eval()
+			g.eval()
+			allocs, err := g.h.State.AllocsByJob(nil, g.job.Namespace, g.job.ID, true)
+			must.NoError(t, err)
+			for _, a := range allocs {
+				t.Log(a.Name, a.Job.Version, a.DesiredStatus, a.DeploymentStatus.IsCanary())
+			}
+			g.noneUnpromoted()
+		})
+	}
+}

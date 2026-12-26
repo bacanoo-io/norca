@@ -95,43 +95,47 @@ func (s *StateStore) servingVersions(txn *txn, versions []*structs.Job) (map[uin
 	if job.Stopped() || !job.RunsOlderGroups() {
 		return serving, nil
 	}
-	seen, unknown := make(map[string]bool), make(map[string]bool)
+	newest := make(map[string]uint64)
 	for _, version := range versions {
 		for _, tg := range version.TaskGroups {
-			if seen[tg.Name] {
+			if _, seen := newest[tg.Name]; seen {
 				continue
 			}
-			seen[tg.Name] = true
 			d, err := s.servingDeploymentTxn(nil, txn, job.Namespace, job.ID, job.CreateIndex, tg.Name)
 			if err != nil {
 				return nil, err
 			}
+			newest[tg.Name] = 0
 			if d != nil {
+				newest[tg.Name] = d.JobVersion
 				serving[d.JobVersion] = true
-			} else if version == job {
-				unknown[tg.Name] = true
 			}
 		}
 	}
-	if len(unknown) == 0 {
-		return serving, nil
-	}
 
-	// The deployment is collected, or there never was one. The allocations tell it.
-	newest := make(map[string]uint64, len(unknown))
+	// A version without an update block has no deployment, and another one is collected. The
+	// allocations tell it.
 	iter, err := txn.Get("allocs", "job", job.Namespace, job.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up the allocations of job %q: %w", job.ID, err)
 	}
+	var live []*structs.Allocation
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
-		alloc := raw.(*structs.Allocation)
-		if alloc.Job != nil && alloc.Job.CreateIndex == job.CreateIndex && !alloc.ServerTerminalStatus() &&
-			!alloc.DeploymentStatus.IsCanary() && unknown[alloc.TaskGroup] {
-			newest[alloc.TaskGroup] = max(newest[alloc.TaskGroup], alloc.Job.Version)
+		if alloc := raw.(*structs.Allocation); !alloc.ServerTerminalStatus() {
+			live = append(live, alloc)
 		}
 	}
-	for _, version := range newest {
-		serving[version] = true
+	if iter, err = txn.Get("deployment", "job", job.Namespace, job.ID); err != nil {
+		return nil, fmt.Errorf("failed to look up the deployments of job %q: %w", job.ID, err)
+	}
+	var deployments []*structs.Deployment
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		deployments = append(deployments, raw.(*structs.Deployment))
+	}
+	for group, placed := range structs.PlacedVersions(job, deployments, live) {
+		if placed.Version >= newest[group] {
+			serving[placed.Version] = true
+		}
 	}
 	return serving, nil
 }

@@ -178,7 +178,7 @@ func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates
 					desiredChanges.Stop++
 				}
 			}
-			p.previousAlloc, p.minJob = h.alloc, h.alloc.Job
+			p.previousAlloc = h.alloc
 		}
 		a.result.place = append(a.result.place, p)
 		desiredChanges.Place++

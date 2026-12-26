@@ -193,6 +193,50 @@ func (d *Deployment) Serves(group string) bool {
 		(d.Gate == nil || d.Gate.Decision == DeploymentGateApproved)
 }
 
+// PlacedVersions returns, for each group, the newest version older than job that an allocation
+// of the group has which is not a canary. A version that is known to wait does not count: one
+// whose canaries are not promoted, which has such an allocation when it was updated in place,
+// or one that was not approved. It tells the version that serves a group when no deployment
+// does (Deployment.Serves): it has no update block, or its deployment is collected.
+func PlacedVersions(job *Job, deployments []*Deployment, allocs []*Allocation) map[string]*Job {
+	waits := func(version uint64, group string) bool {
+		waits := false
+		for _, d := range deployments {
+			switch {
+			case d.JobCreateIndex != job.CreateIndex || d.JobVersion != version:
+			case d.Serves(group):
+				return false
+			case d.Gate != nil || d.TaskGroups[group] != nil:
+				waits = true
+			}
+		}
+		return waits
+	}
+
+	type key struct {
+		version uint64
+		group   string
+	}
+	known := make(map[key]bool)
+	newest := make(map[string]*Job, len(job.TaskGroups))
+	for _, a := range allocs {
+		if a.Job == nil || a.Job.CreateIndex != job.CreateIndex || a.Job.Version >= job.Version || a.DeploymentStatus.IsCanary() ||
+			newest[a.TaskGroup] != nil && newest[a.TaskGroup].Version >= a.Job.Version {
+			continue
+		}
+		k := key{a.Job.Version, a.TaskGroup}
+		held, ok := known[k]
+		if !ok {
+			held = waits(k.version, k.group)
+			known[k] = held
+		}
+		if !held {
+			newest[a.TaskGroup] = a.Job
+		}
+	}
+	return newest
+}
+
 // RunsOlderGroups returns whether the groups of an older version can hold while job is
 // the current one: it can wait for its approval, or for the promotion of its canaries.
 func (j *Job) RunsOlderGroups() bool {

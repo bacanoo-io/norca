@@ -6649,7 +6649,7 @@ func TestServiceSched_Migrate_CanaryStatus(t *testing.T) {
 	}
 }
 
-// TestDowngradedJobForPlacement_PicksTheLatest asserts that downgradedJobForPlacement
+// TestDowngradedJobForPlacement_PicksTheLatest asserts that placeVersions.of
 // picks the latest deployment that have either been marked as promoted or is considered
 // non-destructive so it doesn't use canaries.
 func TestDowngradedJobForPlacement_PicksTheLatest(t *testing.T) {
@@ -6657,7 +6657,7 @@ func TestDowngradedJobForPlacement_PicksTheLatest(t *testing.T) {
 
 	h := NewHarness(t)
 
-	// This test tests downgradedJobForPlacement directly to ease testing many different scenarios
+	// This test tests placeVersions.of directly to ease testing many different scenarios
 	// without invoking the full machinary of scheduling and updating deployment state tracking.
 	//
 	// It scafold the parts of scheduler and state stores so we can mimic the updates.
@@ -6756,15 +6756,12 @@ func TestDowngradedJobForPlacement_PicksTheLatest(t *testing.T) {
 
 			sched.job = nj
 			sched.deployment = deployment
-			placement := &allocPlaceResult{
-				taskGroup: nj.TaskGroups[0],
-			}
 
 			// Here, assert the downgraded job version
-			foundDeploymentID, foundJob, err := sched.downgradedJobForPlacement(placement)
+			found, err := sched.placeVersions().of("web", holdPromotion, nil)
 			require.NoError(t, err)
-			require.Equal(t, u.expectedVersion, foundJob.Version)
-			require.Equal(t, deploymentIDs[u.expectedVersion], foundDeploymentID)
+			require.Equal(t, u.expectedVersion, found.job.Version)
+			require.Equal(t, deploymentIDs[u.expectedVersion], found.deploymentID)
 		})
 	}
 }

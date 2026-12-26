@@ -1,0 +1,451 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package scheduler
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// versionCase is a job with several versions. The versions
+// have a letter each:
+//
+//	o  an older one that still has an allocation
+//	s  the one that serves: the newest one that was promoted, approved, or had nothing to wait for
+//	x  a later one that nobody promoted or approved
+//	c  the current one
+type versionCase struct {
+	*gatePrevious
+	update  bool // the versions that serve have an update block
+	empty   bool // one place of the group never had an allocation
+	names   map[uint64]string
+	acts    int // the index of the allocation that something happens to
+	content int
+}
+
+func newVersionCase(t *testing.T, first uint64, update, empty bool) *versionCase {
+	job := rvJob(3, func(tg *structs.TaskGroup) {
+		tg.Tasks[0].Resources.CPU = 2500
+		tg.MaxClientDisconnect = pointer.Of(time.Hour)
+		if update {
+			rvUpdate(3, 0)(tg)
+		}
+	})
+	if update {
+		job.Update = *job.TaskGroups[0].Update
+	}
+	job.Version = first
+	p := &versionCase{gatePrevious: &gatePrevious{t: t}, update: update, empty: empty, names: map[uint64]string{}, acts: 1}
+	nodes := 3
+	if empty {
+		nodes = 2
+	}
+	p.h, p.nodes, p.job = rvHarness(t, nodes, job)
+	return p
+}
+
+// add gives the cluster nodes, with room for one allocation each.
+func (p *versionCase) add(nodes int) {
+	for range nodes {
+		n := mock.Node()
+		n.Meta["new"] = "yes"
+		must.NoError(p.t, n.ComputeClass())
+		must.NoError(p.t, p.h.State.UpsertNode(structs.MsgTypeTestSetup, p.h.NextIndex(), n))
+		p.nodes = append(p.nodes, n)
+	}
+}
+
+// serve lets the current version run in all places.
+func (p *versionCase) serve(letter string) {
+	p.eval()
+	p.report()
+	p.names[p.job.Version] = letter
+	if d := p.deployment(); d != nil && d.JobVersion == p.job.Version && d.Status != structs.DeploymentStatusFailed {
+		d.Status = structs.DeploymentStatusSuccessful
+		must.NoError(p.t, p.h.State.UpsertDeployment(p.h.NextIndex(), d))
+	}
+}
+
+func (p *versionCase) deployment() *structs.Deployment {
+	d, err := p.h.State.LatestDeploymentByJobID(nil, p.job.Namespace, p.job.ID)
+	must.NoError(p.t, err)
+	return d.Copy()
+}
+
+func (p *versionCase) status(status string) {
+	d := p.deployment()
+	must.Eq(p.t, p.job.Version, d.JobVersion)
+	d.Status = status
+	must.NoError(p.t, p.h.State.UpsertDeployment(p.h.NextIndex(), d))
+}
+
+// version registers a version with other tasks.
+func (p *versionCase) version(letter string, canary int, change ...func(*structs.Job)) {
+	p.content++
+	p.register(func(j *structs.Job) {
+		tg := j.TaskGroups[0]
+		tg.Tasks[0].Env = map[string]string{"content": fmt.Sprint(p.content)}
+		tg.Update, tg.Constraints, j.Update = nil, nil, structs.UpdateStrategy{}
+		if p.update || canary > 0 {
+			rvUpdate(3, canary)(tg)
+			j.Update = *tg.Update
+		}
+		for _, c := range change {
+			c(j)
+		}
+	})
+	p.names[p.job.Version] = letter
+}
+
+func (p *versionCase) canaryWaits(letter string) {
+	p.version(letter, 1)
+	p.add(1)
+	p.eval()
+	p.report()
+	d := p.deployment()
+	must.Eq(p.t, p.job.Version, d.JobVersion)
+	must.Eq(p.t, 1, d.TaskGroups["web"].DesiredCanaries)
+}
+
+func (p *versionCase) allocs() []*structs.Allocation {
+	allocs, err := p.h.State.AllocsByJob(nil, p.job.Namespace, p.job.ID, true)
+	must.NoError(p.t, err)
+	return allocs
+}
+
+// alloc returns the running allocation that something happens to.
+func (p *versionCase) alloc(canary bool) *structs.Allocation {
+	var found []*structs.Allocation
+	for _, a := range p.allocs() {
+		if !a.TerminalStatus() && a.DeploymentStatus.IsCanary() == canary && (canary || int(a.Index()) == p.acts) {
+			found = append(found, a)
+		}
+	}
+	must.Len(p.t, 1, found)
+	return found[0]
+}
+
+// placeStates are what the versions of the job came to, and what the places get then: the
+// letter of the version, * for a canary, and after a slash that of the version whose deployment
+// the allocation is part of. The first one is for versions without an update block, the
+// second one for those that have one. "-" is a place that is not filled.
+var placeStates = []struct {
+	name  string
+	build func(*versionCase)
+
+	// scaled is for a place that a scaling adds, empty for one that never had an allocation,
+	// replaced for that of an allocation that the group lost, however that was, and canary
+	// for that of a canary.
+	scaled, empty, replaced, canary [2]string
+
+	// except has the kinds of replaced for which the second one is another.
+	except map[string]string
+}{
+	{"one version", func(p *versionCase) { p.serve("c") }, [2]string{"c", "c"}, [2]string{"c", "c"}, [2]string{"c", "c"}, [2]string{}, nil},
+	{"canary waits", func(p *versionCase) { p.serve("s"); p.canaryWaits("c") }, [2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"c*/c", "c*/c"}, nil},
+	{"canary paused", func(p *versionCase) {
+		p.serve("s")
+		p.canaryWaits("c")
+		p.status(structs.DeploymentStatusPaused)
+	}, [2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"-", "-"}, nil},
+	{"canary failed", func(p *versionCase) {
+		p.serve("s")
+		p.canaryWaits("c")
+		p.status(structs.DeploymentStatusFailed)
+	}, [2]string{"s", "s"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"-", "-"}, nil},
+	{"two canaries, waits", func(p *versionCase) { p.serve("s"); p.canaryWaits("x"); p.canaryWaits("c") }, [2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"c*/c", "c*/c"}, nil},
+	{"two canaries, failed", func(p *versionCase) {
+		p.serve("s")
+		p.canaryWaits("x")
+		p.status(structs.DeploymentStatusFailed)
+		p.canaryWaits("c")
+		p.status(structs.DeploymentStatusFailed)
+	}, [2]string{"s", "s"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"-", "-"}, nil},
+	{"older one too, waits", func(p *versionCase) { p.older(); p.canaryWaits("c") }, [2]string{"-", "-"}, [2]string{}, [2]string{"s", "s/s"}, [2]string{"c*/c", "c*/c"}, nil},
+	{"older one too, failed", func(p *versionCase) {
+		p.older()
+		p.canaryWaits("c")
+		p.status(structs.DeploymentStatusFailed)
+	}, [2]string{"s", "s"}, [2]string{}, [2]string{"s", "s/s"}, [2]string{"-", "-"}, nil},
+	{"block taken out, waits", func(p *versionCase) { p.blockOut(); p.canaryWaits("c") }, [2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s", "s"}, [2]string{"c*/c", "c*/c"}, nil},
+	{"block taken out, failed", func(p *versionCase) {
+		p.blockOut()
+		p.canaryWaits("c")
+		p.status(structs.DeploymentStatusFailed)
+	}, [2]string{"s", "s"}, [2]string{"-", "-"}, [2]string{"s", "s"}, [2]string{"-", "-"}, nil},
+	{"rollout after a promotion, waits", func(p *versionCase) { p.promoted(); p.canaryWaits("c") }, [2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s/s", "s/s"}, [2]string{"c*/c", "c*/c"}, nil},
+	{"rollout after a promotion, failed", func(p *versionCase) {
+		p.promoted()
+		p.canaryWaits("c")
+		p.status(structs.DeploymentStatusFailed)
+	}, [2]string{"s", "s"}, [2]string{"-", "-"}, [2]string{"s/s", "s/s"}, [2]string{"-", "-"}, nil},
+	{"deployment collected, waits", func(p *versionCase) { p.serve("s"); p.collect(); p.canaryWaits("c") }, [2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s", "s"}, [2]string{"c*/c", "c*/c"}, nil},
+	{"deployment collected, failed", func(p *versionCase) {
+		p.serve("s")
+		p.collect()
+		p.canaryWaits("c")
+		p.status(structs.DeploymentStatusFailed)
+	}, [2]string{"s", "s"}, [2]string{"-", "-"}, [2]string{"s", "s"}, [2]string{"-", "-"}, nil},
+	{"rejected, canary waits", func(p *versionCase) { p.serve("s"); p.rejected(); p.canaryWaits("c") }, [2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"c*/c", "c*/c"}, nil},
+	{"rejected, canary failed", func(p *versionCase) {
+		p.serve("s")
+		p.rejected()
+		p.canaryWaits("c")
+		p.status(structs.DeploymentStatusFailed)
+	}, [2]string{"s", "s"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"-", "-"}, nil},
+	{"stopped, started, waits", func(p *versionCase) {
+		p.serve("s")
+		p.register(func(j *structs.Job) { j.Stop = true })
+		p.names[p.job.Version] = "stop"
+		p.version("c", 1, func(j *structs.Job) { j.Stop = false })
+		p.add(1)
+		p.eval()
+		p.report()
+	}, [2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"c*/c", "c*/c"}, nil},
+	{"stopped, started, failed", func(p *versionCase) {
+		p.serve("s")
+		p.register(func(j *structs.Job) { j.Stop = true })
+		p.names[p.job.Version] = "stop"
+		p.version("c", 1, func(j *structs.Job) { j.Stop = false })
+		p.add(1)
+		p.eval()
+		p.report()
+		p.status(structs.DeploymentStatusFailed)
+	}, [2]string{"s", "s"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"-", "-"}, nil},
+	{"revert after a failed canary", func(p *versionCase) {
+		p.serve("s")
+		served, err := p.h.State.JobByIDAndVersion(nil, p.job.Namespace, p.job.ID, p.job.Version)
+		must.NoError(p.t, err)
+		p.canaryWaits("x")
+		p.status(structs.DeploymentStatusFailed)
+		p.register(func(j *structs.Job) { version := j.Version; *j = *served.Copy(); j.Version = version })
+		p.names[p.job.Version] = "c"
+		p.eval()
+	}, [2]string{"c", "c"}, [2]string{"-", "-"}, [2]string{"c", "c/c"}, [2]string{}, map[string]string{"failed": "-", "disconnected": "-"}},
+	{"gate waits", func(p *versionCase) { p.serve("s"); p.gate() }, [2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s", "s"}, [2]string{}, nil},
+	{"gate waits, canary before", func(p *versionCase) { p.serve("s"); p.canaryWaits("x"); p.gate() }, [2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s", "s"}, [2]string{}, nil},
+	{"gate waits, older one too", func(p *versionCase) { p.older(); p.gate() }, [2]string{"-", "-"}, [2]string{}, [2]string{"o", "o"}, [2]string{}, nil},
+	{"update without canary failed", func(p *versionCase) {
+		if !p.update {
+			p.t.Skip("it has no deployment")
+		}
+		p.older()
+		p.names = map[uint64]string{p.job.Version - 1: "s", p.job.Version: "c"}
+		p.status(structs.DeploymentStatusFailed)
+	}, [2]string{"", "c"}, [2]string{}, [2]string{"", "c"}, [2]string{}, nil},
+}
+
+func (p *versionCase) gate() {
+	p.version("c", 0, func(j *structs.Job) { j.Gated = true; rvUpdate(3, 0)(j.TaskGroups[0]) })
+	p.eval()
+	must.True(p.t, p.deployment().WaitsForApproval())
+}
+
+// older leaves the allocation with the index 1 in version o, and version s has the others.
+func (p *versionCase) older() {
+	p.serve("o")
+	for _, a := range p.allocs() {
+		if a.Index() == 1 {
+			continue
+		}
+		n, err := p.h.State.NodeByID(nil, a.NodeID)
+		must.NoError(p.t, err)
+		n = n.Copy()
+		n.Meta["new"] = "yes"
+		must.NoError(p.t, n.ComputeClass())
+		must.NoError(p.t, p.h.State.UpsertNode(structs.MsgTypeTestSetup, p.h.NextIndex(), n))
+	}
+	p.version("s", 0, func(j *structs.Job) {
+		j.TaskGroups[0].Constraints = []*structs.Constraint{{LTarget: "${meta.new}", RTarget: "yes", Operand: "="}}
+	})
+	p.eval()
+	p.report()
+}
+
+// promoted leaves the allocations in version o, but for a canary of version s that was promoted.
+func (p *versionCase) promoted() {
+	p.serve("o")
+	p.canaryWaits("s")
+	d := p.deployment()
+	d.TaskGroups["web"].Promoted = true
+	must.NoError(p.t, p.h.State.UpsertDeployment(p.h.NextIndex(), d))
+	up := p.alloc(true).Copy()
+	up.DeploymentStatus.Canary = false
+	must.NoError(p.t, p.h.State.UpsertAllocs(structs.MsgTypeTestSetup, p.h.NextIndex(), []*structs.Allocation{up}))
+}
+
+// collect deletes the deployments, as the garbage collection does.
+func (p *versionCase) collect() {
+	if d := p.deployment(); d != nil {
+		must.NoError(p.t, p.h.State.DeleteDeployment(p.h.NextIndex(), []string{d.ID}))
+	}
+}
+
+func (p *versionCase) blockOut() {
+	p.serve("o")
+	update := p.update
+	p.update = false
+	p.version("s", 0)
+	p.serve("s")
+	p.update = update
+}
+
+func (p *versionCase) rejected() {
+	served := p.job
+	p.gate()
+	p.names[p.job.Version] = "x"
+	d := p.deployment()
+	d.Status, d.Gate.Decision = structs.DeploymentStatusFailed, structs.DeploymentGateRejected
+	must.NoError(p.t, p.h.State.UpsertDeployment(p.h.NextIndex(), d))
+	p.register(func(j *structs.Job) { version := j.Version; *j = *served.Copy(); j.Version = version })
+	p.names[p.job.Version] = "s"
+	p.eval()
+	p.report()
+}
+
+// placeKinds are the ways to get a place that is to be filled.
+var placeKinds = []struct {
+	name string
+	do   func(*versionCase)
+}{
+	{"scaled up", func(p *versionCase) { p.add(1); p.scale(4) }},
+	{"never placed", func(p *versionCase) { p.add(1); p.eval() }},
+	{"lost", func(p *versionCase) { p.add(1); p.node(p.alloc(false).NodeID, structs.NodeStatusDown); p.eval() }},
+	{"lost, waited", func(p *versionCase) {
+		p.node(p.alloc(false).NodeID, structs.NodeStatusDown)
+		p.eval()
+		p.add(1)
+		p.eval()
+	}},
+	{"failed", func(p *versionCase) {
+		p.add(1)
+		up := p.alloc(false).Copy()
+		rvFailedAt(time.Now().Add(-time.Hour))(up)
+		must.NoError(p.t, p.h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, p.h.NextIndex(), []*structs.Allocation{up}))
+		p.eval()
+	}},
+	{"drained", func(p *versionCase) {
+		p.add(1)
+		a := p.alloc(false)
+		must.NoError(p.t, p.h.State.UpdateNodeEligibility(structs.MsgTypeTestSetup, p.h.NextIndex(), a.NodeID, structs.NodeSchedulingIneligible, 0, nil, false))
+		must.NoError(p.t, p.h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, p.h.NextIndex(),
+			map[string]*structs.DesiredTransition{a.ID: {Migrate: pointer.Of(true)}}, nil))
+		p.eval()
+	}},
+	{"preempted", func(p *versionCase) {
+		p.add(1)
+		up := p.alloc(false).Copy()
+		up.DesiredStatus, up.PreemptedByAllocation = structs.AllocDesiredStatusEvict, "other"
+		must.NoError(p.t, p.h.State.UpsertAllocs(structs.MsgTypeTestSetup, p.h.NextIndex(), []*structs.Allocation{up}))
+		p.eval()
+	}},
+	{"disconnected", func(p *versionCase) {
+		p.add(1)
+		a := p.alloc(false)
+		p.node(a.NodeID, structs.NodeStatusDisconnected)
+		p.eval()
+		a, err := p.h.State.AllocByID(nil, a.ID)
+		must.NoError(p.t, err)
+		if a.FollowupEvalID == "" {
+			return
+		}
+		due := &structs.Evaluation{
+			ID: a.FollowupEvalID, Namespace: p.job.Namespace, JobID: p.job.ID, Priority: p.job.Priority,
+			TriggeredBy: structs.EvalTriggerRetryFailedAlloc, Status: structs.EvalStatusPending, Type: p.job.Type,
+		}
+		must.NoError(p.t, p.h.State.UpsertEvals(structs.MsgTypeTestSetup, p.h.NextIndex(), []*structs.Evaluation{due}))
+		must.NoError(p.t, p.h.Process(NewServiceScheduler, due))
+	}},
+	{"the canary lost", func(p *versionCase) {
+		p.add(1)
+		p.node(p.alloc(true).NodeID, structs.NodeStatusDown)
+		p.eval()
+	}},
+}
+
+// Every kind of place in every state of the versions gets the version that the rule of
+// place_version.go says. A simulated drain says the same as a real one.
+func TestServiceSched_PlaceVersion(t *testing.T) {
+	ci.Parallel(t)
+	for _, state := range placeStates {
+		for _, kind := range placeKinds {
+			for i, update := range []bool{false, true} {
+				want := state.replaced[i]
+				switch kind.name {
+				case "scaled up":
+					want = state.scaled[i]
+				case "never placed":
+					want = state.empty[i]
+				case "the canary lost":
+					want = state.canary[i]
+				default:
+					if other := state.except[kind.name]; update && other != "" {
+						want = other
+					}
+				}
+				if want == "" {
+					continue // there is no such place
+				}
+				for _, first := range []uint64{0, 1} {
+					t.Run(fmt.Sprintf("%s/%s/update block %v/from version %d", state.name, kind.name, update, first), func(t *testing.T) {
+						p := newVersionCase(t, first, update, kind.name == "never placed")
+						state.build(p)
+						before := map[string]bool{}
+						for _, a := range p.allocs() {
+							before[a.ID] = true
+						}
+						if kind.name == "drained" && strings.HasSuffix(state.name, "failed") {
+							must.Eq(t, want[:1], p.names[p.simulated()])
+						}
+						kind.do(p)
+						must.Eq(t, want, p.placed(before))
+					})
+				}
+			}
+		}
+	}
+}
+
+// simulated returns the version that a simulated drain moves the allocation with.
+func (p *versionCase) simulated() uint64 {
+	snap, err := p.h.State.Snapshot()
+	must.NoError(p.t, err)
+	c, err := NewPlacementSim(testlog.HCLogger(p.t), snap).Drained(p.alloc(false))
+	must.NoError(p.t, err)
+	return c.job.Version
+}
+
+// placed tells what was placed since, as placeStates does.
+func (p *versionCase) placed(before map[string]bool) string {
+	var out []string
+	for _, a := range p.allocs() {
+		if before[a.ID] {
+			continue
+		}
+		letter := p.names[a.Job.Version]
+		if a.DeploymentStatus.IsCanary() {
+			letter += "*"
+		}
+		if a.DeploymentID != "" {
+			d, err := p.h.State.DeploymentByID(nil, a.DeploymentID)
+			must.NoError(p.t, err)
+			letter += "/" + p.names[d.JobVersion]
+		}
+		out = append(out, letter)
+	}
+	if len(out) == 0 {
+		return "-"
+	}
+	return strings.Join(out, " ")
+}

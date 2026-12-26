@@ -1076,7 +1076,6 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 			canary:        alloc.DeploymentStatus.IsCanary(),
 
 			downgradeNonCanary: isCanarying && !alloc.DeploymentStatus.IsCanary(),
-			minJob:             alloc.Job,
 			lost:               false,
 		})
 	}
@@ -1097,7 +1096,7 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 	count := groupCount - held
 	rescheduled := len(place)
 	behind := a.behindMissing(group, lost, nameIndex, count-existing)
-	var above []*structs.Allocation
+	above := 0
 	for _, alloc := range lost.nameOrder() {
 		if existing >= count {
 			// Reached desired count, do not replace remaining lost
@@ -1108,7 +1107,7 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 		// missing gets the place, and so does a lower one that is missing when there is no
 		// place for both. While the gate holds, only the number counts.
 		if _, ok := behind[alloc.ID]; ok || !a.gateHold && int(alloc.Index()) >= group.Count {
-			above = append(above, alloc)
+			above++
 			continue
 		}
 
@@ -1120,7 +1119,6 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 			reschedule:         false,
 			canary:             alloc.DeploymentStatus.IsCanary(),
 			downgradeNonCanary: isCanarying && !alloc.DeploymentStatus.IsCanary(),
-			minJob:             alloc.Job,
 			lost:               true,
 		})
 	}
@@ -1137,9 +1135,10 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 			// that of the allocation of unplaced with its name, or else it is there for one
 			// above the count that was lost.
 			if old := unplaced[name]; old != nil {
-				p.previousAlloc, p.minJob, p.unplaced = old, old.Job, true
-			} else if len(above) > 0 {
-				p.lost, p.minJob, above = true, above[0].Job, above[1:]
+				p.previousAlloc, p.unplaced = old, true
+			} else if above > 0 {
+				p.lost = true
+				above--
 			}
 			place = append(place, p)
 		}
@@ -1332,7 +1331,6 @@ func (a *allocReconciler) computeMigrations(desiredChanges *structs.DesiredUpdat
 			previousAlloc: alloc,
 
 			downgradeNonCanary: isCanarying && !alloc.DeploymentStatus.IsCanary(),
-			minJob:             alloc.Job,
 		})
 	}
 	if scaleFirst >= 0 {

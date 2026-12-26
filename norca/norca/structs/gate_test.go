@@ -171,3 +171,57 @@ func TestRunningVersion(t *testing.T) {
 	}
 	must.Eq(t, 6, v0.TaskGroups[0].Count)
 }
+
+// The newest version that an allocation has tells which one serves a group, but not that of a
+// canary, one that is known to wait, or one of a job that was registered again.
+func TestPlacedVersions(t *testing.T) {
+	ci.Parallel(t)
+	version := func(v uint64) *Job {
+		job := testJob()
+		job.ID, job.CreateIndex, job.Version = "job", 10, v
+		return job
+	}
+	alloc := func(group string, v uint64, change ...func(*Allocation)) *Allocation {
+		a := &Allocation{TaskGroup: group, Job: version(v)}
+		for _, c := range change {
+			c(a)
+		}
+		return a
+	}
+	canary := func(a *Allocation) { a.DeploymentStatus = &AllocDeploymentStatus{Canary: true} }
+	purged := func(a *Allocation) { a.Job.CreateIndex = 9 }
+	stopped := func(a *Allocation) { a.DesiredStatus, a.ClientStatus = AllocDesiredStatusStop, AllocClientStatusLost }
+	deployment := func(v uint64, state *DeploymentState, gate *DeploymentGate) *Deployment {
+		return &Deployment{JobCreateIndex: 10, JobVersion: v, Gate: gate, TaskGroups: map[string]*DeploymentState{"web": state}}
+	}
+	waits, promoted := &DeploymentState{DesiredCanaries: 1}, &DeploymentState{DesiredCanaries: 1, Promoted: true}
+
+	for _, tc := range []struct {
+		name        string
+		allocs      []*Allocation
+		deployments []*Deployment
+		want        map[string]uint64
+	}{
+		{"nothing ran", nil, nil, map[string]uint64{}},
+		{"the newest of each group", []*Allocation{alloc("web", 0), alloc("web", 2), alloc("web", 1), alloc("db", 1)}, nil, map[string]uint64{"web": 2, "db": 1}},
+		{"version 0", []*Allocation{alloc("web", 0)}, nil, map[string]uint64{"web": 0}},
+		{"one that was lost tells it too", []*Allocation{alloc("web", 1), alloc("web", 2, stopped)}, nil, map[string]uint64{"web": 2}},
+		{"not the current one", []*Allocation{alloc("web", 5), alloc("web", 1)}, nil, map[string]uint64{"web": 1}},
+		{"not a canary", []*Allocation{alloc("web", 3, canary), alloc("web", 1)}, nil, map[string]uint64{"web": 1}},
+		{"not of a purged job", []*Allocation{alloc("web", 3, purged)}, nil, map[string]uint64{}},
+		{"its canaries wait", []*Allocation{alloc("web", 3), alloc("web", 1)}, []*Deployment{deployment(3, waits, nil)}, map[string]uint64{"web": 1}},
+		{"its canaries are promoted", []*Allocation{alloc("web", 3), alloc("web", 1)}, []*Deployment{deployment(3, promoted, nil)}, map[string]uint64{"web": 3}},
+		{"promoted, and scaled since", []*Allocation{alloc("web", 3)}, []*Deployment{deployment(3, waits, nil), deployment(3, promoted, nil)}, map[string]uint64{"web": 3}},
+		{"its deployment does not have the group", []*Allocation{alloc("db", 3)}, []*Deployment{deployment(3, waits, nil)}, map[string]uint64{"db": 3}},
+		{"it was rejected", []*Allocation{alloc("db", 3), alloc("db", 1)}, []*Deployment{deployment(3, promoted, &DeploymentGate{Decision: DeploymentGateRejected})}, map[string]uint64{"db": 1}},
+		{"it was approved", []*Allocation{alloc("web", 3)}, []*Deployment{deployment(3, promoted, &DeploymentGate{Decision: DeploymentGateApproved})}, map[string]uint64{"web": 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := map[string]uint64{}
+			for group, job := range PlacedVersions(version(5), tc.deployments, tc.allocs) {
+				got[group] = job.Version
+			}
+			must.Eq(t, tc.want, got)
+		})
+	}
+}

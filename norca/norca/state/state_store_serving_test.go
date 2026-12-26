@@ -117,3 +117,51 @@ func TestStateStore_JobVersions_KeepsTheRemovedGroup(t *testing.T) {
 		must.Eq(t, version < 2, kept != nil, must.Sprintf("version %d", version))
 	}
 }
+
+// Version 0 has a deployment, and version 1, without an update block, none: its allocation
+// tells that it runs. Both stay stored while later ones wait for their promotion. A version that
+// updated an allocation in place while its own canaries wait does not run for good.
+func TestStateStore_JobVersions_KeepsTheOneWithoutDeployment(t *testing.T) {
+	ci.Parallel(t)
+	store, index := testStateStore(t), uint64(100)
+	register := func(job *structs.Job) *structs.Job {
+		index++
+		must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, index, nil, job))
+		stored, err := store.JobByID(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		return stored.Copy()
+	}
+	deployed := func(job *structs.Job, state *structs.DeploymentState) {
+		index++
+		d := structs.NewDeployment(job, 50)
+		d.TaskGroups["web"] = state
+		must.NoError(t, store.UpsertDeployment(index, d))
+	}
+	run := func(job *structs.Job) {
+		index++
+		alloc := mock.Alloc()
+		alloc.Job, alloc.JobID, alloc.DeploymentID = job.Copy(), job.ID, ""
+		must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, index, []*structs.Allocation{alloc}))
+	}
+	job := register(mock.Job())
+	deployed(job, &structs.DeploymentState{DesiredTotal: 1})
+	job.TaskGroups[0].Update = nil
+	job.TaskGroups[0].Tasks[0].Env = map[string]string{"i": "no block"}
+	job = register(job)
+	run(job)
+	for i := range 9 {
+		job.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+		job.TaskGroups[0].Update.Canary = 1
+		job.TaskGroups[0].Tasks[0].Env = map[string]string{"i": string(rune('a' + i))}
+		job = register(job)
+		deployed(job, &structs.DeploymentState{DesiredTotal: 1, DesiredCanaries: 1})
+		if i == 0 {
+			run(job)
+		}
+	}
+	for version := range uint64(3) {
+		kept, err := store.JobByIDAndVersion(nil, job.Namespace, job.ID, version)
+		must.NoError(t, err)
+		must.Eq(t, version < 2, kept != nil, must.Sprintf("version %d", version))
+	}
+}

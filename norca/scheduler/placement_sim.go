@@ -156,13 +156,12 @@ func (s *PlacementSim) Drained(alloc *structs.Allocation) (*PlacementCheck, erro
 	case alloc.DeploymentStatus.IsCanary():
 		return nil, ErrNoPlacement
 	}
-	_, stable, err := stableJob(s.base, job, tg.Name, alloc.Job)
+	version, err := (&placeVersions{state: s.base, job: job}).of(tg.Name, holdPromotion, alloc)
 	if err != nil {
 		return nil, err
 	}
-	// As the scheduler: without a version that fits it places the current one.
-	if stable != nil && stable.Version >= alloc.Job.Version && stable.LookupTaskGroup(tg.Name) != nil {
-		job = stable.Copy()
+	if version.job != job {
+		job = version.job.Copy()
 		tg = job.LookupTaskGroup(tg.Name)
 	}
 	return s.replacement(alloc, job, tg)

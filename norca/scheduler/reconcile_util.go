@@ -49,13 +49,10 @@ type placementResult interface {
 	// PreviousLost is true if the previous allocation was lost.
 	PreviousLost() bool
 
-	// DowngradeNonCanary indicates that placement should use the latest stable job
-	// with the version of MinJob, rather than the current deployment version
+	// DowngradeNonCanary indicates that the placement gets the version of the job that
+	// serves the group, and not the current one: canaries of that are not promoted
+	// (place_version.go).
 	DowngradeNonCanary() bool
-
-	// MinJob returns the job of the allocation whose place is taken, as that carries it,
-	// nil for a place that none had (Norca).
-	MinJob() *structs.Job
 
 	// OutsideDeployment (Norca) is true for an allocation that a scale up
 	// added to the group after its deployment started: it is placed without
@@ -91,7 +88,6 @@ type allocPlaceResult struct {
 	unplaced bool
 
 	downgradeNonCanary bool
-	minJob             *structs.Job
 
 	// outsideDeployment (Norca): added to the group by a scale up after its
 	// deployment started (reconcile_scale.go).
@@ -112,7 +108,6 @@ func (a allocPlaceResult) PreviousAllocation() *structs.Allocation { return a.pr
 func (a allocPlaceResult) IsRescheduling() bool                    { return a.reschedule }
 func (a allocPlaceResult) StopPreviousAlloc() (bool, string)       { return false, "" }
 func (a allocPlaceResult) DowngradeNonCanary() bool                { return a.downgradeNonCanary }
-func (a allocPlaceResult) MinJob() *structs.Job                    { return a.minJob }
 func (a allocPlaceResult) PreviousLost() bool {
 	return a.lost || a.unplaced && a.previousAlloc.ClientStatus == structs.AllocClientStatusLost
 }
@@ -136,7 +131,6 @@ func (a allocDestructiveResult) StopPreviousAlloc() (bool, string) {
 	return true, a.stopStatusDescription
 }
 func (a allocDestructiveResult) DowngradeNonCanary() bool { return false }
-func (a allocDestructiveResult) MinJob() *structs.Job     { return nil }
 func (a allocDestructiveResult) PreviousLost() bool       { return false }
 func (a allocDestructiveResult) OutsideDeployment() bool  { return false }
 func (a allocDestructiveResult) KeepPreviousVersion() bool {
