@@ -36,6 +36,10 @@ var handlers = map[Kind]Handler{
 	AllocFail:      ends(structs.AllocClientStatusFailed),
 	AllocFinish:    ends(structs.AllocClientStatusComplete),
 	AllocPreempt:   allocPreempt,
+	DeployPromote:  deployPromote,
+	DeployFail:     deployStatus(structs.DeploymentStatusFailed),
+	DeployPause:    deployStatus(structs.DeploymentStatusPaused),
+	DeployCollect:  deployCollect,
 	Pass:           func(_ *Sim, e Event) error { time.Sleep(e.Wait); return nil },
 }
 

@@ -59,7 +59,7 @@
 //
 // # What is not made yet
 //
-// Of the jobs: canaries, gates, auto_promote, auto_revert, progress deadlines
+// Of the jobs: gates, auto_promote, auto_revert, progress deadlines
 // that pass, an update block together with limited rescheduling, volumes and
 // CSI, networks of tasks, groups with a bridge network, more than one address
 // or host network on a node, constraints and affinities on devices, mixed
@@ -68,8 +68,9 @@
 // constraints, distinct_hosts and distinct_property on system jobs, periodic
 // and parameterized jobs.
 //
-// Of the events: deployments that are promoted, paused or failed; a change of a quota or of the
-// configuration of the scheduler while the cluster runs. Clients that disconnect
+// Of the events: a change of a quota or of the configuration of the scheduler while the
+// cluster runs. Canaries, and deployments that are promoted, paused, failed or collected, are
+// only in the runs of CanaryConfig. Clients that disconnect
 // and allocations that fail and finish are only in the runs of InterruptConfig and of those
 // made from it, a forced rescheduling and a new run of a batch job in those of
 // BatchRulesConfig.

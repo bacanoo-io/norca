@@ -4,6 +4,8 @@
 package simtest
 
 import (
+	"strings"
+
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/scheduler/simtest/check"
 )
@@ -39,12 +41,46 @@ func (f Finding) explains(s *Sim, v check.Violation) bool {
 	return false
 }
 
-// OpenFindings returns the known findings that are not fixed, none at present. Each has a
+// OpenFindings returns the known findings that are not fixed. Each has a
 // scenario in testdata that shows it. The commit that fixes one takes out its
 // entry here, and turns its scenario into a regression test: see the test of
 // the open findings in the server package.
 func OpenFindings() []Finding {
-	return nil
+	return []Finding{
+		{
+			ID:    "PV-1",
+			What:  "a promoted canary and the allocation beside it keep one index when the group is short of nodes",
+			Kinds: []string{"P9/names"}, Applies: besidePromotedCanary,
+		},
+	}
+}
+
+// besidePromotedCanary returns whether one of the live allocations with the name was a canary, or
+// came after one in its place.
+func besidePromotedCanary(s *Sim, v check.Violation) bool {
+	c := s.Cluster()
+	allocs, canaries := make(map[string]*structs.Allocation, len(c.Allocs)), map[string]bool{}
+	for _, a := range c.Allocs {
+		allocs[a.ID] = a
+	}
+	for _, d := range c.Deployments {
+		for _, state := range d.TaskGroups {
+			for _, id := range state.PlacedCanaries {
+				canaries[id] = true
+			}
+		}
+	}
+	for _, a := range c.LiveOf(v.Namespace, v.Job, v.Group) {
+		if !strings.HasPrefix(v.Detail, a.Name+" ") {
+			continue
+		}
+		for ; a != nil; a = allocs[a.PreviousAllocation] {
+			if canaries[a.ID] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func perNode(job *structs.Job) bool {

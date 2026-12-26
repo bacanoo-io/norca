@@ -41,7 +41,7 @@ func TestGenerate(t *testing.T) {
 		must.Between(t, cfg.Nodes[0], nodes, cfg.Nodes[1]+cfg.Events)
 		must.LessEq(t, cfg.Jobs[1], len(jobs))
 	}
-	for _, cfg := range []Config{InterruptConfig(), BatchRulesConfig()} {
+	for _, cfg := range []Config{InterruptConfig(), BatchRulesConfig(), CanaryConfig()} {
 		for seed := range uint64(100) {
 			for _, e := range Generate(seed, cfg).Events {
 				kinds[e.Kind]++
@@ -59,7 +59,7 @@ func TestGenerate(t *testing.T) {
 		"distinct_hosts", "distinct_property", "separate", "colocate", "preferred", "update", "reschedule", "pool", "quota",
 		"max_client_disconnect", "stop_after_client_disconnect", "update with a disconnect rule",
 		"service", "batch", "system", "sysbatch", "groups",
-		"interrupted = fail", "not preemptible", "kill_exit_done",
+		"interrupted = fail", "not preemptible", "kill_exit_done", "canary",
 	} {
 		must.Positive(t, features[name], must.Sprintf("no job with %s", name))
 	}
@@ -85,6 +85,7 @@ func countFeatures(n map[string]int, j *JobSpec) {
 		add("separate", len(g.Separate) > 0)
 		add("colocate", len(g.Colocate) > 0)
 		add("update", g.Update != nil)
+		add("canary", g.Update != nil && g.Update.Canary > 0)
 		add("reschedule", g.Reschedule != nil)
 		add("update with a disconnect rule", g.Update != nil && (g.MaxDisconnect != 0 || g.StopAfter != 0))
 		add("max_client_disconnect", g.MaxDisconnect != 0)

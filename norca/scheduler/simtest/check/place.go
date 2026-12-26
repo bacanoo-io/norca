@@ -383,8 +383,16 @@ func Placements(before, after *Cluster, steps []string) []Violation {
 		if why := offers(n, a.Job, tg); why != "" {
 			add("node", "%s", why)
 		}
-		self := ignored{a.ID: true}
-		if why := after.distinctRefusal(n, a.Job, tg, self); why != "" {
+		// While canaries wait, a plan can place two versions of a group. One that comes
+		// later need not have the constraints of this one.
+		self, beside := ignored{a.ID: true}, ignored{a.ID: true}
+		for _, o := range fresh {
+			if o.JobID == a.JobID && o.TaskGroup == a.TaskGroup && o.Job.Version != a.Job.Version &&
+				slices.Index(steps, o.ID) > slices.Index(steps, a.ID) {
+				beside[o.ID] = true
+			}
+		}
+		if why := after.distinctRefusal(n, a.Job, tg, beside); why != "" {
 			add("distinct", "%s", why)
 		}
 		// The rules hold when an allocation is placed, and only for the

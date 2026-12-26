@@ -333,7 +333,7 @@ func (c *Cluster) heldUntil(a *structs.Allocation) time.Time {
 // client that may still run a lost one are the count already. One that takes the place of
 // another in the same plan is no more than before. In a batch job each index is a piece of
 // work of its own: a new allocation has one below the count that is not done, that no other
-// one runs, and that is not held.
+// one runs, and that is not held. Canaries are passed over: they are beside the count.
 func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation {
 	if job == nil || job.Stop || perNode(job) {
 		return nil
@@ -352,7 +352,8 @@ func Places(before, after *Cluster, job *structs.Job, now time.Time) []Violation
 	count := func(c *Cluster, tg *structs.TaskGroup) (placed, running, held int) {
 		runs, waits := map[string]bool{}, map[string]bool{}
 		for _, a := range c.Allocs {
-			if a.Namespace != job.Namespace || a.JobID != job.ID || a.TaskGroup != tg.Name {
+			if a.Namespace != job.Namespace || a.JobID != job.ID || a.TaskGroup != tg.Name ||
+				a.DeploymentStatus != nil && a.DeploymentStatus.Canary {
 				continue
 			}
 			if !had[a.ID] {

@@ -1,0 +1,298 @@
+{
+  "Seed": 343272765147,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node1",
+        "DC": "",
+        "CPU": 500,
+        "MemoryMB": 218,
+        "DiskMB": 10
+      }
+    },
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node2",
+        "DC": "dc2",
+        "Pool": "default",
+        "Class": "small",
+        "Attr": {
+          "cpu.arch": "arm64"
+        },
+        "Meta": {
+          "rack": "r4"
+        },
+        "CPU": 3000,
+        "Cores": 3,
+        "MemoryMB": 6144,
+        "DiskMB": 10000,
+        "ReservedCPU": 100,
+        "ReservedMemoryMB": 128,
+        "ReservedDiskMB": 100,
+        "Devices": [
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "t4",
+            "Count": 3
+          },
+          {
+            "Vendor": "nvidia",
+            "Type": "gpu",
+            "Name": "a100",
+            "Count": 2
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Pool": "default",
+        "Spreads": [
+          {
+            "Attribute": "${node.datacenter}",
+            "Weight": 30
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 5,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 128
+              },
+              {
+                "Name": "side",
+                "Hook": "poststart",
+                "CPU": 400,
+                "MemoryMB": 64
+              }
+            ],
+            "DynamicPorts": 1,
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 30,
+                "Targets": [
+                  {
+                    "Value": "dc1",
+                    "Percent": 20
+                  },
+                  {
+                    "Value": "dc2",
+                    "Percent": 20
+                  },
+                  {
+                    "Value": "dc3",
+                    "Percent": 20
+                  }
+                ]
+              }
+            ],
+            "MaxDisconnect": 10000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Pool": "default",
+        "Spreads": [
+          {
+            "Attribute": "${node.datacenter}",
+            "Weight": 30
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 500,
+                "MemoryMB": 256
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "set_contains_any",
+                "R": "r4,r4"
+              },
+              {
+                "Op": "distinct_hosts",
+                "R": "true"
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 30,
+                "Targets": [
+                  {
+                    "Value": "dc1",
+                    "Percent": 50
+                  }
+                ]
+              }
+            ],
+            "Update": {
+              "MaxParallel": 1,
+              "Canary": 2
+            },
+            "MaxDisconnect": 3600000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Pool": "default",
+        "Spreads": [
+          {
+            "Attribute": "${node.datacenter}",
+            "Weight": 30
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 1,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 512
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "set_contains_any",
+                "R": "r4,r4"
+              },
+              {
+                "Op": "distinct_hosts",
+                "R": "true"
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 30,
+                "Targets": [
+                  {
+                    "Value": "dc1",
+                    "Percent": 50
+                  }
+                ]
+              }
+            ],
+            "Update": {
+              "MaxParallel": 1,
+              "Canary": 2
+            },
+            "MaxDisconnect": 3600000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "clients",
+      "Share": 100,
+      "Ends": 40,
+      "Fails": 60
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Type": "service",
+        "Priority": 50,
+        "App": "app1",
+        "Pool": "default",
+        "Spreads": [
+          {
+            "Attribute": "${node.datacenter}",
+            "Weight": 30
+          }
+        ],
+        "Groups": [
+          {
+            "Name": "g1",
+            "Count": 4,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 100,
+                "MemoryMB": 512
+              }
+            ],
+            "Constraints": [
+              {
+                "L": "${meta.rack}",
+                "Op": "set_contains_any",
+                "R": "r4,r4"
+              },
+              {
+                "Op": "distinct_hosts",
+                "R": "true"
+              }
+            ],
+            "Spreads": [
+              {
+                "Attribute": "${node.datacenter}",
+                "Weight": 30,
+                "Targets": [
+                  {
+                    "Value": "dc1",
+                    "Percent": 50
+                  }
+                ]
+              }
+            ],
+            "Update": {
+              "MaxParallel": 1,
+              "Canary": 1
+            },
+            "MaxDisconnect": 3600000000000
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "clients",
+      "Share": 60,
+      "Fails": 60,
+      "Hold": true,
+      "Workers": 2
+    },
+    {
+      "Kind": "deploy-promote",
+      "Name": "job0",
+      "Workers": 4
+    }
+  ]
+}

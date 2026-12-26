@@ -71,6 +71,7 @@ func simShapes() []simShape {
 		{"interrupted", 600, 20 * time.Second, simtest.InterruptConfig()},
 		{"batch", 400, 20 * time.Second, simtest.BatchConfig()},
 		{"batch-rules", 600, 25 * time.Second, simtest.BatchRulesConfig()},
+		{"canary", 600, 20 * time.Second, simtest.CanaryConfig()},
 	}
 }
 

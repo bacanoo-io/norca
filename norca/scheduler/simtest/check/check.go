@@ -54,6 +54,9 @@ const (
 	// RuleUpdate: a rolling update stays within max_parallel.
 	RuleUpdate = "update"
 
+	// RuleVersion: a new allocation has the version of the job that is due.
+	RuleVersion = "version"
+
 	// RuleReadOnly: a scheduler does not write to an object of the state.
 	RuleReadOnly = "read-only"
 

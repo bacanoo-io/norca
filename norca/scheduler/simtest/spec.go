@@ -214,6 +214,7 @@ type TaskSpec struct {
 // short, fixed times.
 type UpdateSpec struct {
 	MaxParallel int
+	Canary      int `json:",omitempty"`
 }
 
 // RescheduleSpec is the reschedule block. A zero Attempts means unlimited.
@@ -428,7 +429,7 @@ func (g GroupSpec) build(j *structs.Job, rev int) *structs.TaskGroup {
 	if g.Update != nil && (service || j.Type == structs.JobTypeSystem) {
 		tg.Update = structs.DefaultUpdateStrategy.Copy()
 		tg.Update.MaxParallel = g.Update.MaxParallel
-		tg.Update.Canary = 0
+		tg.Update.Canary = g.Update.Canary
 	}
 	if service || j.Type == structs.JobTypeBatch {
 		if service {

@@ -39,6 +39,9 @@ type Config struct {
 	// Preemption turns preemption on in every run, and not only in some.
 	Preemption bool
 
+	// Finish runs after the last event, before the cluster comes to rest, nil for nothing.
+	Finish func(*Sim) error
+
 	// Shape changes every job the generator made, nil for no change.
 	Shape func(*Gen, *JobSpec)
 }

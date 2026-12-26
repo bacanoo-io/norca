@@ -256,6 +256,13 @@ func (s *Sim) run() {
 		}
 	}
 	s.Report.Step = len(s.Scenario.Events)
+	if s.Config.Finish != nil {
+		s.tracef("the end")
+		s.must(s.Config.Finish(s))
+		if s.failed() {
+			return
+		}
+	}
 	s.settle()
 }
 
@@ -762,6 +769,7 @@ func (w *worker) SubmitPlan(plan *structs.Plan) (*structs.PlanResult, scheduler.
 		s.Add(check.QuotaGrowth(before, after)...)
 		s.Add(check.Placements(before, after, plan.Steps)...)
 		s.Add(check.Updates(before, after, plan.Job)...)
+		s.Add(check.Versions(before, after, plan.Job)...)
 		s.Add(check.Preempted(before, after)...)
 		if full {
 			// Else the new one may be there and the stop of the old one refused
