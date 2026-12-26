@@ -64,9 +64,11 @@ type placeVersions struct {
 	// beforeGate is the version that runs while the current one waits for its approval.
 	beforeGate *structs.Job
 
-	// serving has the answers of servingVersion, and placed is nil before the first one.
-	serving map[string]placedVersion
-	placed  map[string]*structs.Job
+	// serving has the answers of servingVersion, countsOnly those of onlyCountsChanged by
+	// version, and placed is nil before the first one.
+	serving    map[string]placedVersion
+	countsOnly map[uint64]bool
+	placed     map[string]*structs.Job
 }
 
 // of returns the version for a place of the group. replaced is the allocation that had the
@@ -155,7 +157,7 @@ func (v *placeVersions) servingVersion(group string) (serving placedVersion, err
 		}
 	}
 
-	if serving.job == nil || serving.job.Version != v.job.Version && serving.job.OnlyCountsChanged(v.job) {
+	if serving.job == nil || v.onlyCountsChanged(serving.job) {
 		serving = placedVersion{}
 	}
 	if v.serving == nil {
@@ -163,6 +165,23 @@ func (v *placeVersions) servingVersion(group string) (serving placedVersion, err
 	}
 	v.serving[group] = serving
 	return serving, nil
+}
+
+// onlyCountsChanged returns whether an older version differs from the current one in the
+// counts only. That compares the whole job, and many groups have the same version.
+func (v *placeVersions) onlyCountsChanged(older *structs.Job) bool {
+	if older.Version == v.job.Version {
+		return false
+	}
+	same, ok := v.countsOnly[older.Version]
+	if !ok {
+		same = older.OnlyCountsChanged(v.job)
+		if v.countsOnly == nil {
+			v.countsOnly = make(map[uint64]bool)
+		}
+		v.countsOnly[older.Version] = same
+	}
+	return same
 }
 
 // storedVersion returns the version of an allocation, whose job is given, as the state has
