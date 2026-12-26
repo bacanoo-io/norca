@@ -420,6 +420,38 @@ func TestScaleDown_UnheardNodes(t *testing.T) {
 		must.Eq(t, int64(7), c.scale("workers-a"))
 		must.Eq(t, int64(5), c.scale("workers-b"))
 	})
+	// All of a are in use and all of b are empty, five each. Without some nodes of b
+	// a looks too large, but no node of a goes for that.
+	for _, silent := range []int{0, 1, 2, 3, 5} {
+		t.Run(fmt.Sprintf("the balance with %d of 5 nodes of the empty group", silent), func(t *testing.T) {
+			h, objects, _ := demandHarness(t, []testGroup{sizedDownGroup("workers-a", "dc-a", 5), sizedDownGroup("workers-b", "dc-b", 5)}, nil)
+			gaugesByDC(h, map[string]dcUse{"dc-a": {ready: 5, allocated: 90}, "dc-b": {ready: 5, allocated: 0}})
+			c := &raisedCluster{t: t, h: h, objects: objects}
+			c.join(5)
+			nodes, err := readGroupNodes(h.store)
+			must.NoError(t, err)
+			c.busy(nodes.marked["workers-a"]...)
+			var other []*structs.Node
+			for range 5 {
+				node := mock.Node()
+				node.Datacenter, node.NodePool, node.NodeClass = "dc-b", "workers", ""
+				node.Meta = map[string]string{structs.NodeMetaNodeGroup: "workers-b"}
+				c.objects.index++
+				must.NoError(t, h.store.UpsertNode(structs.MsgTypeTestSetup, c.objects.index, node))
+				other = append(other, node)
+			}
+			c.setUnheard(other[:silent]...)
+			for look := 0; look < 60 && c.scale("workers-a")+c.scale("workers-b") == 10; look++ {
+				c.lookEach(1, 0)
+			}
+			must.Eq(t, int64(5), c.scale("workers-a"))
+			if silent == 5 {
+				must.Eq(t, int64(5), c.scale("workers-b"))
+			} else {
+				must.Eq(t, int64(4), c.scale("workers-b"))
+			}
+		})
+	}
 	t.Run("the nodes that would take its work", func(t *testing.T) {
 		m, scaler, _ := heldCluster(t, 12, knowsList)
 		c := &raisedCluster{t: t, h: m.h, objects: scaler.fakeObjectScaler}

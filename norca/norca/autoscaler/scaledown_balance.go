@@ -58,37 +58,36 @@ func (d *demandRun) mayGo(g *demandGroup) (string, bool) {
 // its share of the pool's ready nodes, by at least one node and by more than
 // unneeded, the group that is unneeded; nil when unneeded is that group
 // itself or no group is. The shares are the weights of the groups, those of the dry runs
-// and of the others apart: the scale of a dry run does not follow its share. The nodes of which
-// the leader has not heard do not count (heard).
+// and of the others apart: the scale of a dry run does not follow its share. All of it has to
+// hold with all nodes, and without those of which the leader has not heard (heard).
 func (d *demandRun) overShare(pool string, unneeded *demandGroup) *demandGroup {
-	var ready, weights int64
+	var groups []*demandGroup
+	var ready, readyHeard, weights int64
 	heard := map[*demandGroup]*demandGroup{}
 	for _, g := range d.groups {
 		if g.pool == pool && g.isDryRun() == unneeded.isDryRun() {
-			heard[g] = d.heard(g)
-			ready += heard[g].ready
-			weights += g.weight
+			groups, heard[g] = append(groups, g), d.heard(g)
+			ready, readyHeard, weights = ready+g.ready, readyHeard+heard[g].ready, weights+g.weight
 		}
 	}
 	if weights == 0 {
 		return nil
 	}
-	excess := func(g *demandGroup) float64 {
-		return float64(heard[g].ready) - float64(ready)*float64(g.weight)/float64(weights)
+	excess := func(g *demandGroup) (all, ofHeard float64) {
+		return float64(g.ready) - float64(ready)*float64(g.weight)/float64(weights),
+			float64(heard[g].ready) - float64(readyHeard)*float64(g.weight)/float64(weights)
 	}
 
 	var over *demandGroup
-	floor, most := excess(unneeded), 0.0
-	for _, g := range d.groups {
-		h := heard[g]
-		if h == nil || g == unneeded {
+	floor, floorHeard := excess(unneeded)
+	most := 0.0
+	for _, g := range groups {
+		all, ofHeard := excess(g)
+		e := min(all, ofHeard)
+		if g == unneeded || e < 1 || all <= floor || ofHeard <= floorHeard || over != nil && e <= most {
 			continue
 		}
-		e := excess(g)
-		isOver := e >= 1 && e > floor
-		if !isOver || (over != nil && e <= most) {
-			continue
-		}
+		h := heard[g] // what may go without the missing nodes may go with them
 		if _, ok := d.mayGo(h); !ok {
 			continue
 		}

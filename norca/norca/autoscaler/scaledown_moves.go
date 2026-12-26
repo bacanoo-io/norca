@@ -67,8 +67,12 @@ func (d *demandRun) unheardNodes() func(nodeID string) bool {
 // heard returns the group as each decision to lower sees it: a node that looks ready and of which
 // this leader has not heard yet counts as missing. It is not in the scale, it does not stand by,
 // it is no reserve, and it does not go. Its work stays, as it may need another place. The group
-// itself is returned when the leader has heard of all of its nodes. Only what lowers uses it: a
-// group is not raised for nodes that are likely to be there.
+// itself is returned when the leader has heard of all of its nodes.
+//
+// A decision to lower has to hold both for the groups as they are and as heard gives them. So a
+// node that was not heard of never makes a node go: not one of its own group, that would look
+// spare with it, and not one of another group, that would look too large without it. Only what
+// lowers uses it: a group is not raised for nodes that are likely to be there.
 func (d *demandRun) heard(g *demandGroup) *demandGroup {
 	unheard := d.unheardNodes()
 	if unheard == nil {
