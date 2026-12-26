@@ -16,10 +16,12 @@ import (
 // A server of another test may still end its connections while a simulation runs, and each
 // TLS record that it writes looks up the random source. The race detector shows a fault here.
 func TestReseed_BesideAServer(t *testing.T) {
-	stop, done := make(chan struct{}), make(chan struct{})
+	started, stop, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var source io.Reader
 	go func() {
 		defer close(done)
+		source = cryptorand.Reader
+		close(started)
 		for {
 			select {
 			case <-stop:
@@ -29,6 +31,7 @@ func TestReseed_BesideAServer(t *testing.T) {
 			}
 		}
 	}()
+	<-started // on a busy machine the simulation was over before the other read anything
 	t.Run("simulation", func(t *testing.T) {
 		defer random.reset()
 		s := &Sim{t: t}
