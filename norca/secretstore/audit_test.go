@@ -335,3 +335,51 @@ func TestAuditFile_NoFileAtAll_ByAge(t *testing.T) {
 	must.Len(t, 1, r.Rotated())
 	r.requireAll()
 }
+
+// A write that ended half way, in this run or in one before, does not damage the
+// next record: that begins on a line of its own.
+func TestAuditFile_HalfLine(t *testing.T) {
+	ci.Parallel(t)
+	entry := &audit.Entry{Type: "response", Path: "app/db", Operation: "read"}
+	for name, before := range map[string]func(t *testing.T, d *AuditFile) *AuditFile{
+		"write fails": func(t *testing.T, d *AuditFile) *AuditFile {
+			must.NoError(t, d.f.Close())
+			must.Error(t, d.Log(context.Background(), entry))
+			return d
+		},
+		"restart": func(t *testing.T, d *AuditFile) *AuditFile {
+			must.NoError(t, d.Close())
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := AuditFileConfig{Path: filepath.Join(t.TempDir(), "audit.log")}
+			d, err := NewAuditFile(cfg, hclog.NewNullLogger())
+			must.NoError(t, err)
+			must.NoError(t, d.Log(context.Background(), entry))
+
+			half, err := os.OpenFile(cfg.Path, os.O_WRONLY|os.O_APPEND, 0)
+			must.NoError(t, err)
+			_, err = half.WriteString(`{"time":"20`)
+			must.NoError(t, err)
+			must.NoError(t, half.Close())
+
+			if d = before(t, d); d == nil {
+				d, err = NewAuditFile(cfg, hclog.NewNullLogger())
+				must.NoError(t, err)
+			}
+			t.Cleanup(func() { _ = d.Close() })
+			must.NoError(t, d.Log(context.Background(), entry))
+			must.NoError(t, d.Log(context.Background(), entry))
+
+			data, err := os.ReadFile(cfg.Path)
+			must.NoError(t, err)
+			lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+			must.Len(t, 4, lines)
+			for i, line := range lines {
+				must.Eq(t, i != 1, json.Valid([]byte(line)), must.Sprintf("line %d: %s", i, line))
+			}
+			must.Eq(t, int64(len(data)), d.size)
+		})
+	}
+}

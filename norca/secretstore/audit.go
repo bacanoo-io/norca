@@ -91,6 +91,9 @@ type AuditFile struct {
 	size   int64
 	opened time.Time
 
+	// halfLine says that the last write into f ended in the middle of a line.
+	halfLine bool
+
 	// current is where the file with the latest records is: the configured
 	// path, or the name of the rotated file while no new one can be created.
 	current string
@@ -128,7 +131,26 @@ func (d *AuditFile) open(path string) error {
 		return fmt.Errorf("secret store audit: stat %q: %w", path, err)
 	}
 	d.f, d.size, d.opened, d.current = f, info.Size(), d.now(), path
+	d.halfLine = info.Mode().IsRegular() && endsInLine(path, info.Size())
 	return nil
+}
+
+// endsInLine reports whether the last byte of a file is not the end of a line. A
+// file that cannot be read counts as complete.
+func endsInLine(path string, size int64) bool {
+	if size == 0 {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	last := make([]byte, 1)
+	if _, err := f.ReadAt(last, size-1); err != nil {
+		return false
+	}
+	return last[0] != '\n'
 }
 
 // reopen opens a file for the records after the device has lost the one it had:
@@ -209,11 +231,18 @@ func (d *AuditFile) Log(ctx context.Context, e *audit.Entry) error {
 			return err
 		}
 	}
+	if d.halfLine {
+		data = append([]byte{'\n'}, data...)
+	}
 	n, err := d.f.Write(data)
 	d.size += int64(n)
 	if err != nil {
+		// The next record opens the file again and sees where it ends
+		_ = d.f.Close()
+		d.f = nil
 		return fmt.Errorf("secret store audit: write: %w", err)
 	}
+	d.halfLine = false
 	return nil
 }
 
