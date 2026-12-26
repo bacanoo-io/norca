@@ -119,10 +119,15 @@ func deployCollect(s *Sim, e Event) error {
 	if err != nil {
 		return err
 	}
+	runs := map[uint64]bool{}
+	for _, a := range s.Cluster().LiveOf(j.Namespace, j.ID, "") {
+		runs[a.Job.Version] = runs[a.Job.Version] || a.Job.CreateIndex == j.CreateIndex
+	}
 	var ended []string
 	for _, d := range all {
-		// That of the current version tells that its canaries wait
-		if !d.Active() && d.JobVersion != j.Version {
+		// That of the current version tells that its canaries wait, or that it failed. One that
+		// failed stays as long as an allocation of its version runs.
+		if !d.Active() && d.JobVersion != j.Version && (d.Status != structs.DeploymentStatusFailed || !runs[d.JobVersion]) {
 			ended = append(ended, d.ID)
 		}
 	}

@@ -93,9 +93,11 @@ type allocReconciler struct {
 	// beforePrevious holds the versions that ran before previous.
 	beforePrevious []*structs.Job
 
-	// servingCount (Norca) returns the count of a group in the version that serves it while
-	// the canaries of the current one are not promoted, 0 when none is known.
-	servingCount func(group string) int
+	// versions (Norca) tells the version that serves a group while the current one is held
+	// (place_version.go), nil when nobody asks which that is. versionErr is what the state
+	// answered instead.
+	versions   *placeVersions
+	versionErr error
 
 	// heldInplace counts the in-place updates held at the gate; they still
 	// make the version one that creates a deployment.
@@ -761,9 +763,16 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 
 	// Do inplace upgrades where possible and capture the set of upgrades that
 	// need to be done destructively.
-	ignoreUpdates, inplace, destructive := a.computeUpdates(tg, untainted)
+	//
+	// (Norca) After a rollout that failed, the allocations of older versions stay as they are:
+	// those that take the places of others now would get the failed version in place.
+	kept := make(allocSet)
+	if a.holdOf(groupName, dstate) == holdFailure {
+		kept = untainted.filterByOlder(a.job)
+	}
+	ignoreUpdates, inplace, destructive := a.computeUpdates(tg, untainted.difference(kept))
 
-	desiredChanges.Ignore += uint64(len(ignoreUpdates))
+	desiredChanges.Ignore += uint64(len(ignoreUpdates) + len(kept))
 	desiredChanges.InPlaceUpdate += uint64(len(inplace))
 
 	// (Norca) The allocations that migrate need the update as well: with it
@@ -806,7 +815,8 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	} else if len(untainted)+len(migrate)+len(rescheduleNow)+len(held) < count {
 		unplaced = all.filterByLostUnplaced(a.job)
 	}
-	place, heldPlaces := a.computePlacements(tg, count, nameIndex, untainted, migrate, rescheduleNow, lost.difference(replacedLost, waited), unplaced, isCanarying, len(held))
+	hold := a.holdOf(groupName, dstate)
+	place, heldPlaces := a.computePlacements(tg, count, nameIndex, untainted, migrate, rescheduleNow, lost.difference(replacedLost, waited), unplaced, hold, len(held))
 
 	if a.gateHold {
 		keepPreviousVersions(place)
@@ -838,7 +848,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// (Norca) A held place is an allocation that is down, and takes a place of
 	// max_parallel until its replacement is healthy.
 	underProvisionedBy = max(0, underProvisionedBy-heldPlaces)
-	underProvisionedBy = a.computeReplacements(deploymentPlaceReady, desiredChanges, place, rescheduleNow, underProvisionedBy)
+	underProvisionedBy = a.computeReplacements(tg, deploymentPlaceReady, desiredChanges, place, rescheduleNow, underProvisionedBy)
 
 	if deploymentPlaceReady {
 		updates := a.updatesInBudget(tg, all, untainted, migrate, destructive)
@@ -848,7 +858,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 		desiredChanges.Ignore += uint64(len(destructive))
 	}
 
-	a.computeMigrations(desiredChanges, migrate, tg, isCanarying, scaleFirst)
+	a.computeMigrations(desiredChanges, migrate, tg, hold, scaleFirst)
 	a.createDeployment(tg.Name, tg.Update, existingDeployment, dstate, all,
 		needCanaries.union(migrateInplace))
 
@@ -1068,27 +1078,20 @@ func (a *allocReconciler) computeUnderProvisionedBy(group *structs.TaskGroup, un
 // many of those are placed when that is over.
 func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount int,
 	nameIndex *allocNameIndex, untainted, migrate, reschedule, lost allocSet,
-	unplaced map[string]*structs.Allocation, isCanarying bool, held int) (place []allocPlaceResult, heldPlaces int) {
+	unplaced map[string]*structs.Allocation, hold versionHold, held int) (place []allocPlaceResult, heldPlaces int) {
 
 	// Add rescheduled placement results
 	for _, alloc := range reschedule.nameOrder() {
-		place = append(place, allocPlaceResult{
-			name:          alloc.Name,
-			taskGroup:     group,
-			previousAlloc: alloc,
-			reschedule:    true,
-			canary:        alloc.DeploymentStatus.IsCanary(),
-
-			downgradeNonCanary: isCanarying && !alloc.DeploymentStatus.IsCanary(),
-			lost:               false,
-		})
+		p := replacingPlace(alloc, group, hold)
+		p.reschedule = true
+		place = append(place, p)
 	}
 
 	// Add replacements for disconnected and lost allocs up to group.Count
 	// (Norca) without the canaries that are rescheduled: they are not part of
 	// the count before their promotion.
 	existing := len(untainted) + len(migrate) + len(reschedule)
-	if isCanarying {
+	if hold == holdPromotion {
 		for _, p := range place {
 			if p.canary {
 				existing--
@@ -1116,25 +1119,15 @@ func (a *allocReconciler) computePlacements(group *structs.TaskGroup, groupCount
 		}
 
 		existing++
-		place = append(place, allocPlaceResult{
-			name:               alloc.Name,
-			taskGroup:          group,
-			previousAlloc:      alloc,
-			reschedule:         false,
-			canary:             alloc.DeploymentStatus.IsCanary(),
-			downgradeNonCanary: isCanarying && !alloc.DeploymentStatus.IsCanary(),
-			lost:               true,
-		})
+		p := replacingPlace(alloc, group, hold)
+		p.lost = true
+		place = append(place, p)
 	}
 
 	// Add remaining placement results
 	if existing < count {
 		for _, name := range nameIndex.Next(uint(count - existing)) {
-			p := allocPlaceResult{
-				name:               name,
-				taskGroup:          group,
-				downgradeNonCanary: isCanarying,
-			}
+			p := allocPlaceResult{name: name, taskGroup: group, hold: hold}
 			// (Norca) An empty place waits for the deployment, a replacement does not. It is
 			// that of the allocation of unplaced with its name, or else it is there for one
 			// above the count that was lost.
@@ -1190,7 +1183,7 @@ func (a *allocReconciler) behindMissing(group *structs.TaskGroup, lost allocSet,
 // and if the placement is already rescheduling or part of a failed deployment.
 // The input deploymentPlaceReady is calculated as the deployment is not paused, failed, or canarying.
 // It returns the number of allocs still needed.
-func (a *allocReconciler) computeReplacements(deploymentPlaceReady bool, desiredChanges *structs.DesiredUpdates,
+func (a *allocReconciler) computeReplacements(tg *structs.TaskGroup, deploymentPlaceReady bool, desiredChanges *structs.DesiredUpdates,
 	place []allocPlaceResult, rescheduleNow allocSet, underProvisionedBy int) int {
 
 	// Disconnecting allocs are not failing, but are included in rescheduleNow.
@@ -1242,30 +1235,19 @@ func (a *allocReconciler) computeReplacements(deploymentPlaceReady bool, desired
 
 	// (Norca) A deployment that failed does not hold the allocations a scale
 	// up added to the group (reconcile_scale.go). The lost ones are placed
-	// above already.
+	// above already. Nor does it hold the places of the version that serves, which had no
+	// room when that was rolled out. What only the current version has is not placed: that
+	// one failed.
+	var serving *structs.TaskGroup
 	if a.deploymentFailed {
+		if slices.ContainsFunc(place, func(p allocPlaceResult) bool { return p.hold != holdNone }) {
+			serving = a.servingGroup(tg.Name)
+		}
+		if serving != nil {
+			a.markServed(place, serving.Count)
+		}
 		for _, p := range outsideDeployment(place, 0) {
 			if !p.lost && !p.unplaced {
-				desiredChanges.Place++
-				a.result.place = append(a.result.place, p)
-			}
-		}
-	}
-
-	// (Norca) Nor does one whose canaries failed hold the places of the version that serves,
-	// which had no room when that was rolled out. What only the current version has is not
-	// placed: that one failed.
-	if a.deploymentFailed && a.servingCount != nil {
-		count := -1
-		for _, p := range place {
-			if !p.downgradeNonCanary || p.lost || p.unplaced || p.reschedule || p.outsideDeployment {
-				continue
-			}
-			if count < 0 {
-				count = a.servingCount(p.taskGroup.Name)
-			}
-			if int(structs.AllocIndexFromName(p.name, a.jobID, p.taskGroup.Name)) < count {
-				p.outsideDeployment = true
 				desiredChanges.Place++
 				a.result.place = append(a.result.place, p)
 			}
@@ -1280,9 +1262,11 @@ func (a *allocReconciler) computeReplacements(deploymentPlaceReady bool, desired
 	// Handle rescheduling of failed allocations even if the deployment is failed.
 	// If the placement is rescheduling, and not part of a failed deployment, add
 	// to the place set. Add the previous alloc to the stop set unless it is disconnecting.
+	// (Norca) A replacement with the version that serves does not spread the one that failed.
 	for _, p := range place {
 		prev := p.PreviousAllocation()
-		partOfFailedDeployment := a.deploymentFailed && prev != nil && a.deployment.ID == prev.DeploymentID
+		partOfFailedDeployment := a.deploymentFailed && prev != nil && a.deployment.ID == prev.DeploymentID &&
+			(serving == nil || p.hold == holdNone)
 
 		if !partOfFailedDeployment && p.IsRescheduling() {
 			a.result.place = append(a.result.place, p)
@@ -1337,10 +1321,54 @@ func hasUnpromotedCanaries(dstate *structs.DeploymentState) bool {
 	return dstate != nil && dstate.DesiredCanaries != 0 && !dstate.Promoted
 }
 
+// holdOf returns what holds the current version of the job back from the places of the group,
+// whose state in the deployment is dstate (Norca, place_version.go): its canaries are not
+// promoted, or its rollout failed and another version is known to have served before. The gate is
+// left to its own code (reconcile_gate.go).
+func (a *allocReconciler) holdOf(group string, dstate *structs.DeploymentState) versionHold {
+	if hasUnpromotedCanaries(dstate) {
+		return holdPromotion
+	}
+	if a.versions == nil || !a.deploymentFailed || a.deployment.Rollout(group) != structs.RolloutFailed {
+		return holdNone
+	}
+	served, err := a.versions.servedBefore(group)
+	if err != nil {
+		a.versionErr = err
+	}
+	if served {
+		return holdFailure
+	}
+	return holdNone
+}
+
+// servingGroup returns the group in the version that serves it while the current one is held, nil
+// when none is known (Norca).
+func (a *allocReconciler) servingGroup(group string) *structs.TaskGroup {
+	if a.versions == nil {
+		return nil
+	}
+	serving, err := a.versions.servingGroup(group)
+	if err != nil {
+		a.versionErr = err
+	}
+	return serving
+}
+
+// replacingPlace returns the place of an allocation that is replaced (Norca). A canary is replaced
+// with one until the group has none any more: they were promoted before the rollout failed.
+func replacingPlace(alloc *structs.Allocation, group *structs.TaskGroup, hold versionHold) allocPlaceResult {
+	p := allocPlaceResult{name: alloc.Name, taskGroup: group, previousAlloc: alloc, hold: hold}
+	if alloc.DeploymentStatus.IsCanary() && hold != holdFailure {
+		p.canary, p.hold = true, holdNone
+	}
+	return p
+}
+
 // computeMigrations stops the allocations to migrate and places their
 // replacements. scaleFirst is the first index of the allocations a scale up
 // added to the group after its deployment started (Norca), -1 for none.
-func (a *allocReconciler) computeMigrations(desiredChanges *structs.DesiredUpdates, migrate allocSet, tg *structs.TaskGroup, isCanarying bool, scaleFirst int) {
+func (a *allocReconciler) computeMigrations(desiredChanges *structs.DesiredUpdates, migrate allocSet, tg *structs.TaskGroup, hold versionHold, scaleFirst int) {
 	desiredChanges.Migrate += uint64(len(migrate))
 	var places []allocPlaceResult
 	for _, alloc := range migrate.nameOrder() {
@@ -1348,14 +1376,7 @@ func (a *allocReconciler) computeMigrations(desiredChanges *structs.DesiredUpdat
 			alloc:             alloc,
 			statusDescription: allocMigrating,
 		})
-		places = append(places, allocPlaceResult{
-			name:          alloc.Name,
-			canary:        alloc.DeploymentStatus.IsCanary(),
-			taskGroup:     tg,
-			previousAlloc: alloc,
-
-			downgradeNonCanary: isCanarying && !alloc.DeploymentStatus.IsCanary(),
-		})
+		places = append(places, replacingPlace(alloc, tg, hold))
 	}
 	if scaleFirst >= 0 {
 		a.markOutsideDeployment(places, scaleFirst)

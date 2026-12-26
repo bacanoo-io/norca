@@ -184,35 +184,66 @@ func (j *Job) HeldAtGate(deployments []*Deployment, allocs []*Allocation) bool {
 	})
 }
 
-// Serves returns whether the version of the deployment runs the group for good: its canaries
-// are promoted, or it has none, and a version with an approval gate was approved. Any other one
-// waits, or was rejected and never ran.
-func (d *Deployment) Serves(group string) bool {
+// GroupRollout is what became of the version of a deployment in a task group. A later one
+// goes before an earlier one when a version had several deployments.
+type GroupRollout int
+
+const (
+	// RolloutNone: the deployment has nothing to do with the group.
+	RolloutNone GroupRollout = iota
+
+	// RolloutWaits: the version is not for all places of the group. Nobody promoted its
+	// canaries or approved it, also when the deployment has ended since.
+	RolloutWaits
+
+	// RolloutFailed: the version was for all places, and the deployment failed.
+	RolloutFailed
+
+	// RolloutServes: the version is for all places. Its canaries are promoted, or it has none,
+	// and the deployment did not fail.
+	RolloutServes
+)
+
+// Rollout returns what became of the version of the deployment in the group. It is the one
+// place that says which version serves a group: the newest one of RolloutServes. The places get
+// that one while the current version waits, or has failed.
+func (d *Deployment) Rollout(group string) GroupRollout {
 	state := d.TaskGroups[group]
-	return state != nil && (state.Promoted || state.DesiredCanaries <= 0) &&
-		(d.Gate == nil || d.Gate.Decision == DeploymentGateApproved)
+	switch {
+	case state == nil && d.Gate == nil:
+		return RolloutNone
+	case state == nil, d.Gate != nil && d.Gate.Decision != DeploymentGateApproved, state.DesiredCanaries > 0 && !state.Promoted:
+		return RolloutWaits
+	case d.Status == DeploymentStatusFailed:
+		return RolloutFailed
+	}
+	return RolloutServes
+}
+
+// Serves returns whether the version of the deployment runs the group for good.
+func (d *Deployment) Serves(group string) bool {
+	return d.Rollout(group) == RolloutServes
+}
+
+// VersionRollout returns what became of a version of job in the group, by all of its
+// deployments. It is RolloutNone for a version without one.
+func VersionRollout(job *Job, deployments []*Deployment, version uint64, group string) GroupRollout {
+	rollout := RolloutNone
+	for _, d := range deployments {
+		if d.JobCreateIndex == job.CreateIndex && d.JobVersion == version {
+			rollout = max(rollout, d.Rollout(group))
+		}
+	}
+	return rollout
 }
 
 // PlacedVersions returns, for each group, the newest version older than job that an allocation
-// of the group has which is not a canary. A version that is known to wait does not count: one
-// whose canaries are not promoted, which has such an allocation when it was updated in place,
-// or one that was not approved. It tells the version that serves a group when no deployment
-// does (Deployment.Serves): it has no update block, or its deployment is collected.
+// of the group has which is not a canary. A version that is known not to serve does not count:
+// one whose canaries are not promoted, which has such an allocation when it was updated in place,
+// one that was not approved, or one whose rollout failed. It tells the version that serves a
+// group when no deployment does (Deployment.Serves): it has no update block, or its deployment
+// is collected.
 func PlacedVersions(job *Job, deployments []*Deployment, allocs []*Allocation) map[string]*Job {
-	waits := func(version uint64, group string) bool {
-		waits := false
-		for _, d := range deployments {
-			switch {
-			case d.JobCreateIndex != job.CreateIndex || d.JobVersion != version:
-			case d.Serves(group):
-				return false
-			case d.Gate != nil || d.TaskGroups[group] != nil:
-				waits = true
-			}
-		}
-		return waits
-	}
-
 	type key struct {
 		version uint64
 		group   string
@@ -225,19 +256,37 @@ func PlacedVersions(job *Job, deployments []*Deployment, allocs []*Allocation) m
 			continue
 		}
 		k := key{a.Job.Version, a.TaskGroup}
-		held, ok := known[k]
+		served, ok := known[k]
 		if !ok {
-			held = waits(k.version, k.group)
-			known[k] = held
+			rollout := VersionRollout(job, deployments, k.version, k.group)
+			served = rollout == RolloutNone || rollout == RolloutServes
+			known[k] = served
 		}
-		if !held {
+		if served {
 			newest[a.TaskGroup] = a.Job
 		}
 	}
 	return newest
 }
 
-// RunsOlderGroups returns whether the groups of an older version can hold while job is
+// StableVersion returns the newest version older than job that is marked stable and has the group,
+// nil when there is none. A successful deployment makes the mark, so it tells the version that
+// served when neither the deployment nor an allocation is left. What a deployment says goes before
+// that: a version that a revert or a scaling made has the mark of the one before from its start.
+// versions are those of the job with the newest first.
+func StableVersion(job *Job, versions []*Job, deployments []*Deployment, group string) *Job {
+	for _, v := range versions {
+		if v.CreateIndex != job.CreateIndex || v.Version >= job.Version || !v.Stable || v.Stop || v.Gated || v.LookupTaskGroup(group) == nil {
+			continue
+		}
+		if rollout := VersionRollout(job, deployments, v.Version, group); rollout == RolloutNone || rollout == RolloutServes {
+			return v
+		}
+	}
+	return nil
+}
+
+// RunsOlderGroups returns whether the counts of an older version can hold while job is
 // the current one: it can wait for its approval, or for the promotion of its canaries.
 func (j *Job) RunsOlderGroups() bool {
 	return j.Gated || slices.ContainsFunc(j.TaskGroups, func(tg *TaskGroup) bool {

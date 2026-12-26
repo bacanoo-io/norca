@@ -456,8 +456,9 @@ func TestPlanAllocMove_Errors(t *testing.T) {
 }
 
 // TestPlanAllocMove_VersionChange checks an allocation that kept the old
-// version of its job after a rollout: a failed deployment lets the scheduler
-// replace it with the new version, which needs Force; an active one refuses.
+// version of its job after a rollout: a cancelled deployment lets the scheduler
+// replace it with the new version, which needs Force. An active one refuses, and a
+// failed one: the scheduler would not place the new version.
 func TestPlanAllocMove_VersionChange(t *testing.T) {
 	ci.Parallel(t)
 
@@ -465,7 +466,8 @@ func TestPlanAllocMove_VersionChange(t *testing.T) {
 		status string
 		kind   SkipKind
 	}{
-		{structs.DeploymentStatusFailed, KindVersionChange},
+		{structs.DeploymentStatusCancelled, KindVersionChange},
+		{structs.DeploymentStatusFailed, KindDeployment},
 		{structs.DeploymentStatusPaused, KindDeployment},
 	} {
 		t.Run(tc.status, func(t *testing.T) {

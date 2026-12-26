@@ -13,9 +13,9 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
-// largeCanaryJob returns a job with 2000 allocations in 50 groups, and 200 versions whose
-// canaries failed.
-func largeCanaryJob(tb testing.TB) (*Harness, *structs.Job, []*structs.Allocation) {
+// largeFailedJob returns a job with 2000 allocations in 50 groups, and 200 versions that failed,
+// with that many canaries.
+func largeFailedJob(tb testing.TB, canaries int) (*Harness, *structs.Job, []*structs.Allocation) {
 	h := NewHarness(tb)
 	job := rvJob(40)
 	tg := job.TaskGroups[0]
@@ -23,7 +23,7 @@ func largeCanaryJob(tb testing.TB) (*Harness, *structs.Job, []*structs.Allocatio
 	for i := range 50 {
 		g := tg.Copy()
 		g.Name = fmt.Sprintf("g%d", i)
-		rvUpdate(1, 1)(g)
+		rvUpdate(1, canaries)(g)
 		job.TaskGroups = append(job.TaskGroups, g)
 	}
 	must.NoError(tb, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
@@ -49,7 +49,7 @@ func largeCanaryJob(tb testing.TB) (*Harness, *structs.Job, []*structs.Allocatio
 		d := structs.NewDeployment(stored, 50)
 		d.Status = structs.DeploymentStatusFailed
 		for _, g := range stored.TaskGroups {
-			d.TaskGroups[g.Name] = &structs.DeploymentState{DesiredTotal: 40, DesiredCanaries: 1}
+			d.TaskGroups[g.Name] = &structs.DeploymentState{DesiredTotal: 40, DesiredCanaries: canaries}
 		}
 		must.NoError(tb, h.State.UpsertDeployment(h.NextIndex(), d))
 	}
@@ -60,23 +60,31 @@ func largeCanaryJob(tb testing.TB) (*Harness, *structs.Job, []*structs.Allocatio
 
 // The version of each place of all groups.
 func BenchmarkPlaceVersions(b *testing.B) {
-	h, job, allocs := largeCanaryJob(b)
-	snap, err := h.State.Snapshot()
-	must.NoError(b, err)
-	for b.Loop() {
-		v := &placeVersions{state: snap, job: job}
-		for _, tg := range job.TaskGroups {
-			for range tg.Count {
-				p, err := v.of(tg.Name, holdPromotion, nil)
-				must.NoError(b, err)
-				must.Eq(b, allocs[0].Job.Version, p.job.Version)
+	for name, hold := range map[string]versionHold{"canaries failed": holdPromotion, "rollouts failed": holdFailure} {
+		b.Run(name, func(b *testing.B) {
+			canaries := 0
+			if hold == holdPromotion {
+				canaries = 1
 			}
-		}
+			h, job, allocs := largeFailedJob(b, canaries)
+			snap, err := h.State.Snapshot()
+			must.NoError(b, err)
+			for b.Loop() {
+				v := &placeVersions{state: snap, job: job}
+				for _, tg := range job.TaskGroups {
+					for range tg.Count {
+						p, err := v.of(tg.Name, hold, nil)
+						must.NoError(b, err)
+						must.Eq(b, allocs[0].Job.Version, p.job.Version)
+					}
+				}
+			}
+		})
 	}
 }
 
 func BenchmarkPlacementSim_Drained(b *testing.B) {
-	h, _, allocs := largeCanaryJob(b)
+	h, _, allocs := largeFailedJob(b, 1)
 	snap, err := h.State.Snapshot()
 	must.NoError(b, err)
 	sim, i := NewPlacementSim(hclog.NewNullLogger(), snap), 0

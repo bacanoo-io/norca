@@ -15,8 +15,9 @@ import (
 )
 
 // The deployment that serves a group is the newest one that has the group, whose canaries are
-// promoted or that has none, and that no gate holds or refused. Deployments are written, changed
-// and deleted in any order, and the answer is the same as that of a walk over all of them.
+// promoted or that has none, that no gate holds or refused, and that did not fail. When there is
+// none, it is the newest of those that only failed. Deployments are written, changed and deleted
+// in any order, and the answer is the same as that of a walk over all of them.
 func TestStateStore_ServingDeployment(t *testing.T) {
 	ci.Parallel(t)
 	for seed := range int64(20) {
@@ -41,7 +42,10 @@ func TestStateStore_ServingDeployment(t *testing.T) {
 			if stored[d.ID] == nil {
 				d.JobID, d.JobCreateIndex, d.JobVersion = jobs[r.Intn(2)], uint64(1+r.Intn(2)), uint64(r.Intn(300))
 			}
-			d.TaskGroups, d.Gate = map[string]*structs.DeploymentState{}, nil
+			d.TaskGroups, d.Gate, d.Status = map[string]*structs.DeploymentState{}, nil, structs.DeploymentStatusRunning
+			if r.Intn(2) == 0 {
+				d.Status = structs.DeploymentStatusFailed
+			}
 			for _, group := range groups {
 				if r.Intn(3) > 0 {
 					d.TaskGroups[group] = &structs.DeploymentState{DesiredCanaries: r.Intn(2), Promoted: r.Intn(3) == 0}
@@ -63,7 +67,7 @@ func TestStateStore_ServingDeployment(t *testing.T) {
 							d.Gate != nil && d.Gate.Decision != structs.DeploymentGateApproved {
 							continue
 						}
-						if want == nil || d.JobVersion > want.JobVersion || d.JobVersion == want.JobVersion && d.CreateIndex > want.CreateIndex {
+						if goesBefore(d, want) {
 							want = d
 						}
 					}
@@ -74,6 +78,21 @@ func TestStateStore_ServingDeployment(t *testing.T) {
 			}
 		}
 	}
+}
+
+// goesBefore returns whether d serves a group rather than other, when neither waits.
+func goesBefore(d, other *structs.Deployment) bool {
+	if other == nil {
+		return true
+	}
+	failed, otherFailed := d.Status == structs.DeploymentStatusFailed, other.Status == structs.DeploymentStatusFailed
+	switch {
+	case failed != otherFailed:
+		return otherFailed
+	case d.JobVersion != other.JobVersion:
+		return d.JobVersion > other.JobVersion
+	}
+	return d.CreateIndex > other.CreateIndex
 }
 
 // The canaries of one of two groups are not promoted in version 1, so that version 0 runs that
@@ -191,9 +210,11 @@ func TestStateStore_ServingDeployment_WaysToWrite(t *testing.T) {
 			var want *structs.Deployment
 			entries := 0
 			for _, d := range all(s) {
-				if d.Serves("web") {
+				waits := d.TaskGroups["web"].DesiredCanaries > 0 && !d.TaskGroups["web"].Promoted ||
+					d.Gate != nil && d.Gate.Decision != structs.DeploymentGateApproved
+				if !waits {
 					entries++
-					if want == nil || d.JobVersion > want.JobVersion || d.JobVersion == want.JobVersion && d.CreateIndex > want.CreateIndex {
+					if goesBefore(d, want) {
 						want = d
 					}
 				}
@@ -229,6 +250,9 @@ func TestStateStore_ServingDeployment_WaysToWrite(t *testing.T) {
 			case what == 2:
 				did = "status"
 				u := &structs.DeploymentStatusUpdate{DeploymentID: d.ID, Status: structs.DeploymentStatusRunning}
+				if !d.WaitsForApproval() && r.Intn(2) == 0 {
+					u.Status = structs.DeploymentStatusFailed
+				}
 				if d.WaitsForApproval() {
 					did = "gate"
 					u.Gate = &structs.DeploymentGate{Decision: structs.DeploymentGateApproved}

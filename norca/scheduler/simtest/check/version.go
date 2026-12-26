@@ -13,11 +13,14 @@ import (
 //
 //   - A canary has the current version.
 //   - While the canaries of the current version are not promoted, whatever became of its
-//     deployment, every other allocation has the version that serves the group: the newest
-//     older one whose canaries were promoted, or that had none. Nobody gets a version that
-//     nobody promoted, and nobody gets one that was replaced already. The current one is
-//     right too when its tasks are the same.
+//     deployment, and after its deployment failed, every other allocation has the version that
+//     serves the group: the newest older one whose canaries were promoted, or that had none,
+//     and whose deployment did not fail. Nobody gets a version that nobody promoted or that
+//     failed, and nobody gets one that was replaced already. The current one is right too when
+//     its tasks are the same. When every version failed, it is the newest of them.
 //   - Else each has the current version.
+//   - The current version does not come to an older allocation in place after it failed, unless
+//     it changes the counts only.
 //   - The deployment of an allocation is one of its version. One that is updated in place can
 //     stay in that of an older version, and does not come into one.
 func Versions(before, after *Cluster, job *structs.Job) []Violation {
@@ -31,12 +34,21 @@ func Versions(before, after *Cluster, job *structs.Job) []Violation {
 	var out []Violation
 	for _, a := range after.LiveOf(job.Namespace, job.ID, "") {
 		old := known[a.ID]
-		if a.Job.CreateIndex != job.CreateIndex || old != nil && old.DeploymentID == a.DeploymentID {
+		if a.Job.CreateIndex != job.CreateIndex {
 			continue
 		}
 		add := func(check, format string, args ...any) {
 			out = append(out, Violation{Rule: RuleVersion, Check: check, Namespace: a.Namespace, Job: a.JobID, Group: a.TaskGroup,
 				Node: after.nodeName(a.NodeID), Alloc: a.Name, Detail: fmt.Sprintf(format, args...)})
+		}
+		if old != nil && old.Job.Version < a.Job.Version && a.Job.Version == job.Version && !old.Job.OnlyCountsChanged(job) {
+			serves, found := after.serves(before, job, a.TaskGroup)
+			if found && serves != job.Version && after.rollout(job, a.TaskGroup, job.Version) == rolloutFailed {
+				add("failed", "version %d came to it in place after its rollout failed, while version %d serves", job.Version, serves)
+			}
+		}
+		if old != nil && old.DeploymentID == a.DeploymentID {
+			continue
 		}
 		if a.DeploymentID != "" {
 			for _, d := range after.Deployments {
@@ -59,7 +71,11 @@ func Versions(before, after *Cluster, job *structs.Job) []Violation {
 		case !found || a.Job.Version == serves:
 		case serves != job.Version && a.Job.Version == job.Version:
 			if after.otherWork(job, a.TaskGroup, serves) {
-				add("unpromoted", "it has the current version %d, whose canaries nobody promoted, while version %d serves", a.Job.Version, serves)
+				if after.rollout(job, a.TaskGroup, job.Version) == rolloutFailed {
+					add("failed", "it has the current version %d, whose rollout failed, while version %d serves", a.Job.Version, serves)
+				} else {
+					add("unpromoted", "it has the current version %d, whose canaries nobody promoted, while version %d serves", a.Job.Version, serves)
+				}
 			}
 		default:
 			add("older", "it has version %d, while version %d serves", a.Job.Version, serves)
@@ -68,37 +84,52 @@ func Versions(before, after *Cluster, job *structs.Job) []Violation {
 	return out
 }
 
+// What became of a version in a group, by its deployments.
+type rollout int
+
+const (
+	rolloutUnknown rollout = iota // it has none
+	rolloutWaits                  // nobody promoted its canaries
+	rolloutFailed                 // it was for all places, and its deployment failed
+	rolloutRuns
+)
+
+func (c *Cluster) rollout(job *structs.Job, group string, version uint64) rollout {
+	is := rolloutUnknown
+	for _, d := range c.Deployments {
+		if d.Namespace != job.Namespace || d.JobID != job.ID || d.JobCreateIndex != job.CreateIndex || d.JobVersion != version {
+			continue
+		}
+		state := d.TaskGroups[group]
+		switch {
+		case state == nil:
+		case state.DesiredCanaries > 0 && !state.Promoted:
+			is = max(is, rolloutWaits)
+		case d.Status == structs.DeploymentStatusFailed:
+			is = max(is, rolloutFailed)
+		default:
+			is = rolloutRuns
+		}
+	}
+	return is
+}
+
 // serves returns the version that a new allocation of the group gets. It finds none when the
 // current one waits and no other is known to have run. The allocations are those before the
 // plan.
 func (c *Cluster) serves(before *Cluster, job *structs.Job, group string) (version uint64, found bool) {
-	const (
-		unknown = iota
-		waits
-		runs
-	)
-	status := func(version uint64) int {
-		is := unknown
-		for _, d := range c.Deployments {
-			if d.Namespace != job.Namespace || d.JobID != job.ID || d.JobCreateIndex != job.CreateIndex || d.JobVersion != version {
-				continue
-			}
-			state := d.TaskGroups[group]
-			switch {
-			case state == nil:
-			case state.DesiredCanaries == 0 || state.Promoted:
-				return runs
-			default:
-				is = waits
-			}
-		}
-		return is
-	}
-	if status(job.Version) != waits {
+	current := c.rollout(job, group, job.Version)
+	if current != rolloutWaits && current != rolloutFailed {
 		return job.Version, true
 	}
+	var newestFailed uint64
+	anyFailed := false
 	take := func(v uint64) {
-		if v < job.Version && status(v) != waits && (!found || v > version) {
+		switch is := c.rollout(job, group, v); {
+		case v > job.Version || is == rolloutWaits:
+		case is == rolloutFailed:
+			newestFailed, anyFailed = max(newestFailed, v), true
+		case v < job.Version && (!found || v > version):
 			version, found = v, true
 		}
 	}
@@ -112,6 +143,9 @@ func (c *Cluster) serves(before *Cluster, job *structs.Job, group string) (versi
 			(a.DeploymentStatus == nil || !a.DeploymentStatus.Canary) {
 			take(a.Job.Version)
 		}
+	}
+	if !found && anyFailed {
+		return newestFailed, true
 	}
 	return version, found
 }

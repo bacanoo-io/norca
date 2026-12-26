@@ -612,6 +612,22 @@ OUTER:
 			}
 		}
 
+		// (Norca) One that failed tells that its version did not serve, as long as an
+		// allocation has that version. Those that a scale up adds are not part of it.
+		if deploy.Status == structs.DeploymentStatusFailed {
+			allocs, err := c.snap.AllocsByJob(ws, deploy.Namespace, deploy.JobID, true)
+			if err != nil {
+				c.logger.Error("failed to get allocs for the job of a deployment",
+					"deployment_id", deploy.ID, "error", err)
+				continue
+			}
+			for _, alloc := range allocs {
+				if !alloc.TerminalStatus() && alloc.Job.CreateIndex == deploy.JobCreateIndex && alloc.Job.Version == deploy.JobVersion {
+					continue OUTER
+				}
+			}
+		}
+
 		// Deployment is eligible for garbage collection
 		gcDeployment = append(gcDeployment, deploy.ID)
 	}

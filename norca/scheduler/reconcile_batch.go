@@ -191,7 +191,7 @@ func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates
 	desiredChanges.Ignore += uint64(len(ignore))
 	desiredChanges.InPlaceUpdate += uint64(len(inplace))
 	a.computeDestructiveUpdates(destructive.nameOrder(), len(destructive), desiredChanges, tg)
-	a.computeMigrations(desiredChanges, migrate, tg, false, -1)
+	a.computeMigrations(desiredChanges, migrate, tg, holdNone, -1)
 
 	// Each placement has its index already: the scheduler gives it no other name.
 	a.result.taskGroupAllocNameIndexes[tg.Name] = newAllocNameIndex(a.jobID, tg.Name, tg.Count, nil)

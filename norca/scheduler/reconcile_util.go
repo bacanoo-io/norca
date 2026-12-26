@@ -49,20 +49,14 @@ type placementResult interface {
 	// PreviousLost is true if the previous allocation was lost.
 	PreviousLost() bool
 
-	// DowngradeNonCanary indicates that the placement gets the version of the job that
-	// serves the group, and not the current one: canaries of that are not promoted
-	// (place_version.go).
-	DowngradeNonCanary() bool
+	// Hold (Norca) says what holds the current version of the job back from the place, which
+	// then gets another one (place_version.go).
+	Hold() versionHold
 
 	// OutsideDeployment (Norca) is true for an allocation that a scale up
 	// added to the group after its deployment started: it is placed without
 	// the deployment (reconcile_scale.go).
 	OutsideDeployment() bool
-
-	// KeepPreviousVersion (Norca) is true for a replacement placed while
-	// the deployment of the job's version waits for approval: it gets the
-	// job version of the allocation it replaces, outside the deployment.
-	KeepPreviousVersion() bool
 }
 
 // allocStopResult contains the information required to stop a single allocation
@@ -87,18 +81,13 @@ type allocPlaceResult struct {
 	// migrated before, when no node had room for it.
 	unplaced bool
 
-	downgradeNonCanary bool
+	// hold (Norca): what holds the current version back from the place. A canary has none.
+	hold versionHold
 
 	// outsideDeployment (Norca): added to the group by a scale up after its
 	// deployment started (reconcile_scale.go).
 	outsideDeployment bool
-
-	// keepPreviousVersion (Norca): a replacement placed while the
-	// deployment waits for approval (reconcile_gate.go).
-	keepPreviousVersion bool
 }
-
-func (a allocPlaceResult) KeepPreviousVersion() bool { return a.keepPreviousVersion }
 
 func (a allocPlaceResult) OutsideDeployment() bool                 { return a.outsideDeployment }
 func (a allocPlaceResult) TaskGroup() *structs.TaskGroup           { return a.taskGroup }
@@ -107,7 +96,7 @@ func (a allocPlaceResult) Canary() bool                            { return a.ca
 func (a allocPlaceResult) PreviousAllocation() *structs.Allocation { return a.previousAlloc }
 func (a allocPlaceResult) IsRescheduling() bool                    { return a.reschedule }
 func (a allocPlaceResult) StopPreviousAlloc() (bool, string)       { return false, "" }
-func (a allocPlaceResult) DowngradeNonCanary() bool                { return a.downgradeNonCanary }
+func (a allocPlaceResult) Hold() versionHold                       { return a.hold }
 func (a allocPlaceResult) PreviousLost() bool {
 	return a.lost || a.unplaced && a.previousAlloc.ClientStatus == structs.AllocClientStatusLost
 }
@@ -130,12 +119,9 @@ func (a allocDestructiveResult) IsRescheduling() bool                    { retur
 func (a allocDestructiveResult) StopPreviousAlloc() (bool, string) {
 	return true, a.stopStatusDescription
 }
-func (a allocDestructiveResult) DowngradeNonCanary() bool { return false }
-func (a allocDestructiveResult) PreviousLost() bool       { return false }
-func (a allocDestructiveResult) OutsideDeployment() bool  { return false }
-func (a allocDestructiveResult) KeepPreviousVersion() bool {
-	return false
-}
+func (a allocDestructiveResult) Hold() versionHold       { return holdNone }
+func (a allocDestructiveResult) PreviousLost() bool      { return false }
+func (a allocDestructiveResult) OutsideDeployment() bool { return false }
 
 // allocMatrix is a mapping of task groups to their allocation set.
 type allocMatrix map[string]allocSet
@@ -374,6 +360,17 @@ func (a allocSet) filterByIndexBelow(limit int) allocSet {
 		}
 	}
 	return below
+}
+
+// filterByOlder returns the allocations of the set that have an older version than job (Norca).
+func (a allocSet) filterByOlder(job *structs.Job) allocSet {
+	older := make(allocSet)
+	for id, alloc := range a {
+		if alloc.Job.CreateIndex < job.CreateIndex || alloc.Job.Version < job.Version {
+			older[id] = alloc
+		}
+	}
+	return older
 }
 
 // placesBelow returns how many names with an index below limit the set has that no

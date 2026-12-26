@@ -260,7 +260,7 @@ func (m *allocMove) unplaceable(placeErr error) (Refusal, error) {
 		return Refusal{KindDeployment, fmt.Sprintf("deployment %s of job %s is %s", d.ID, m.jobName(), d.Status)}, nil
 	case notCurrent:
 		return Refusal{KindDeployment, fmt.Sprintf(
-			"job %s does not place its version %d yet: it has canaries that are not promoted, or waits for approval",
+			"job %s does not place its version %d yet: it has canaries that are not promoted, waits for approval, or its rollout failed",
 			m.jobName(), m.job.Version)}, nil
 	}
 

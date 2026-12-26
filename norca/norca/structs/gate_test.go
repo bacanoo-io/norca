@@ -172,8 +172,43 @@ func TestRunningVersion(t *testing.T) {
 	must.Eq(t, 6, v0.TaskGroups[0].Count)
 }
 
+// What became of the version of a deployment in a group, also after it has ended.
+func TestDeployment_Rollout(t *testing.T) {
+	ci.Parallel(t)
+	plain, waits, promoted := &DeploymentState{}, &DeploymentState{DesiredCanaries: 1}, &DeploymentState{DesiredCanaries: 1, Promoted: true}
+	gate := func(decision string) *DeploymentGate { return &DeploymentGate{Decision: decision} }
+	for _, tc := range []struct {
+		name                   string
+		state                  *DeploymentState
+		gate                   *DeploymentGate
+		runs, failed, canceled GroupRollout
+	}{
+		{"no group", nil, nil, RolloutNone, RolloutNone, RolloutNone},
+		{"no group, a gate", nil, gate(DeploymentGateApproved), RolloutWaits, RolloutWaits, RolloutWaits},
+		{"no canaries", plain, nil, RolloutServes, RolloutFailed, RolloutServes},
+		{"canaries", waits, nil, RolloutWaits, RolloutWaits, RolloutWaits},
+		{"promoted", promoted, nil, RolloutServes, RolloutFailed, RolloutServes},
+		{"gate waits", plain, gate(""), RolloutWaits, RolloutWaits, RolloutWaits},
+		{"rejected", plain, gate(DeploymentGateRejected), RolloutWaits, RolloutWaits, RolloutWaits},
+		{"approved", plain, gate(DeploymentGateApproved), RolloutServes, RolloutFailed, RolloutServes},
+		{"approved, canaries", waits, gate(DeploymentGateApproved), RolloutWaits, RolloutWaits, RolloutWaits},
+	} {
+		d := &Deployment{Gate: tc.gate, TaskGroups: map[string]*DeploymentState{}}
+		if tc.state != nil {
+			d.TaskGroups["web"] = tc.state
+		}
+		for status, want := range map[string]GroupRollout{
+			DeploymentStatusRunning: tc.runs, DeploymentStatusFailed: tc.failed, DeploymentStatusCancelled: tc.canceled,
+		} {
+			d.Status = status
+			must.Eq(t, want, d.Rollout("web"), must.Sprint(tc.name, status))
+			must.Eq(t, want == RolloutServes, d.Serves("web"), must.Sprint(tc.name, status))
+		}
+	}
+}
+
 // The newest version that an allocation has tells which one serves a group, but not that of a
-// canary, one that is known to wait, or one of a job that was registered again.
+// canary, one that is known to wait or to have failed, or one of a job that was registered again.
 func TestPlacedVersions(t *testing.T) {
 	ci.Parallel(t)
 	version := func(v uint64) *Job {
@@ -194,6 +229,10 @@ func TestPlacedVersions(t *testing.T) {
 	deployment := func(v uint64, state *DeploymentState, gate *DeploymentGate) *Deployment {
 		return &Deployment{JobCreateIndex: 10, JobVersion: v, Gate: gate, TaskGroups: map[string]*DeploymentState{"web": state}}
 	}
+	failed := func(d *Deployment) *Deployment {
+		d.Status = DeploymentStatusFailed
+		return d
+	}
 	waits, promoted := &DeploymentState{DesiredCanaries: 1}, &DeploymentState{DesiredCanaries: 1, Promoted: true}
 
 	for _, tc := range []struct {
@@ -213,6 +252,9 @@ func TestPlacedVersions(t *testing.T) {
 		{"its canaries are promoted", []*Allocation{alloc("web", 3), alloc("web", 1)}, []*Deployment{deployment(3, promoted, nil)}, map[string]uint64{"web": 3}},
 		{"promoted, and scaled since", []*Allocation{alloc("web", 3)}, []*Deployment{deployment(3, waits, nil), deployment(3, promoted, nil)}, map[string]uint64{"web": 3}},
 		{"its deployment does not have the group", []*Allocation{alloc("db", 3)}, []*Deployment{deployment(3, waits, nil)}, map[string]uint64{"db": 3}},
+		{"its rollout failed", []*Allocation{alloc("web", 3), alloc("web", 1)}, []*Deployment{failed(deployment(3, &DeploymentState{}, nil))}, map[string]uint64{"web": 1}},
+		{"promoted, then failed", []*Allocation{alloc("web", 3), alloc("web", 1)}, []*Deployment{failed(deployment(3, promoted, nil))}, map[string]uint64{"web": 1}},
+		{"a later deployment of it failed", []*Allocation{alloc("web", 3), alloc("web", 1)}, []*Deployment{deployment(3, promoted, nil), failed(deployment(3, promoted, nil))}, map[string]uint64{"web": 3}},
 		{"it was rejected", []*Allocation{alloc("db", 3), alloc("db", 1)}, []*Deployment{deployment(3, promoted, &DeploymentGate{Decision: DeploymentGateRejected})}, map[string]uint64{"db": 1}},
 		{"it was approved", []*Allocation{alloc("web", 3)}, []*Deployment{deployment(3, promoted, &DeploymentGate{Decision: DeploymentGateApproved})}, map[string]uint64{"web": 3}},
 	} {

@@ -12,12 +12,14 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
-// indexServing has an entry for each group that a deployment serves.
+// indexServing has an entry for each group that a deployment serves, and for each whose rollout
+// failed.
 const indexServing = "serving"
 
-// servingGroupIndexer indexes a deployment by the groups that its version runs for good
-// (Deployment.Serves). The entries of a group are in the order of the version and then of the
-// creation, so that the last one is the deployment of the version that runs now.
+// servingGroupIndexer indexes a deployment by the groups whose places were all to get its version
+// (Deployment.Rollout). The entries of a group are in the order of the version and then of the
+// creation, and those of failed rollouts come before all others. So the last one is the deployment
+// of the version that serves, or when none does, that of the newest one that failed.
 type servingGroupIndexer struct{}
 
 // FromObject implements memdb.MultiIndexer.
@@ -28,8 +30,9 @@ func (servingGroupIndexer) FromObject(obj any) (bool, [][]byte, error) {
 	}
 	keys := make([][]byte, 0, len(d.TaskGroups))
 	for group := range d.TaskGroups {
-		if d.Serves(group) {
+		if rollout := d.Rollout(group); rollout == structs.RolloutServes || rollout == structs.RolloutFailed {
 			key := servingGroupPrefix(d.Namespace, d.JobID, d.JobCreateIndex, group)
+			key = append(key, byte(rollout))
 			key = binary.BigEndian.AppendUint64(key, d.JobVersion)
 			key = binary.BigEndian.AppendUint64(key, d.CreateIndex)
 			keys = append(keys, key)
@@ -67,9 +70,9 @@ func servingGroupPrefix(namespace, jobID string, createIndex uint64, group strin
 	return append(append(key, group...), 0)
 }
 
-// ServingDeployment returns the deployment of the version of a group that is placed while the
-// canaries of a later one are not promoted: that of the newest version that the group runs for
-// good (Deployment.Serves). It is nil when there is none.
+// ServingDeployment returns the deployment of the version of a group that is placed while a later
+// one waits or has failed: that of the newest version that serves the group (Deployment.Serves).
+// When there is none, it is that of the newest one whose rollout failed, or nil.
 func (s *StateStore) ServingDeployment(ws memdb.WatchSet, namespace, jobID string, jobCreateIndex uint64, group string) (*structs.Deployment, error) {
 	return s.servingDeploymentTxn(ws, s.db.ReadTxn(), namespace, jobID, jobCreateIndex, group)
 }
@@ -86,13 +89,14 @@ func (s *StateStore) servingDeploymentTxn(ws memdb.WatchSet, txn *txn, namespace
 	return raw.(*structs.Deployment), nil
 }
 
-// servingVersions returns the versions of a job that run while its current one, the first
-// of versions, waits for its approval or for the promotion of its canaries. versions are all
-// that are stored. A group that the current version removes counts too: the version that it runs
-// is among them, since it is kept from the first later version on.
+// servingVersions returns the versions of a job that places get while its current one, the first
+// of versions, waits for its approval or for the promotion of its canaries, or once its rollout
+// has failed. versions are all that are stored. A group that the current version removes counts
+// too: the version that it runs is among them, since it is kept from the first later version on.
+// So does a job that is stopped: it may be started again.
 func (s *StateStore) servingVersions(txn *txn, versions []*structs.Job) (map[uint64]bool, error) {
 	job, serving := versions[0], make(map[uint64]bool)
-	if job.Stopped() || !job.RunsOlderGroups() {
+	if job.Type != structs.JobTypeService || !job.Gated && !job.HasUpdateStrategy() {
 		return serving, nil
 	}
 	newest := make(map[string]uint64)
@@ -101,20 +105,30 @@ func (s *StateStore) servingVersions(txn *txn, versions []*structs.Job) (map[uin
 			if _, seen := newest[tg.Name]; seen {
 				continue
 			}
-			d, err := s.servingDeploymentTxn(nil, txn, job.Namespace, job.ID, job.CreateIndex, tg.Name)
+			iter, err := txn.GetReverse("deployment", indexServing+"_prefix", job.Namespace, job.ID, job.CreateIndex, tg.Name)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("failed to look up the deployments that serve group %q of job %q: %w", tg.Name, job.ID, err)
 			}
 			newest[tg.Name] = 0
-			if d != nil {
-				newest[tg.Name] = d.JobVersion
+			// One that still runs can fail, and then the one before it serves
+			for i := range 2 {
+				d, _ := iter.Next().(*structs.Deployment)
+				if d == nil {
+					break
+				}
 				serving[d.JobVersion] = true
+				if !d.Active() || i > 0 {
+					if d.Serves(tg.Name) {
+						newest[tg.Name] = d.JobVersion
+					}
+					break
+				}
 			}
 		}
 	}
 
 	// A version without an update block has no deployment, and another one is collected. The
-	// allocations tell it.
+	// allocations tell it. The newest stable one is kept anyway.
 	iter, err := txn.Get("allocs", "job", job.Namespace, job.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up the allocations of job %q: %w", job.ID, err)

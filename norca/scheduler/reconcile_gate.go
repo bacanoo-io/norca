@@ -364,7 +364,7 @@ func allocUpdateFnKeep(*structs.Allocation, *structs.Job, *structs.TaskGroup) (i
 func keepPreviousVersions(places []allocPlaceResult) {
 	for i := range places {
 		if places[i].previousAlloc != nil {
-			places[i].keepPreviousVersion = true
+			places[i].hold = holdApproval
 		}
 	}
 }

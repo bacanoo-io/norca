@@ -27,8 +27,8 @@ const rvPropertySeed = 20261222
 func rvFingerprint(r *reconcileResults) string {
 	var lines []string
 	for _, p := range r.place {
-		lines = append(lines, fmt.Sprintf("place %s canary=%t reschedule=%t lost=%t downgrade=%t outside=%t",
-			p.name, p.canary, p.reschedule, p.lost, p.downgradeNonCanary, p.outsideDeployment))
+		lines = append(lines, fmt.Sprintf("place %s canary=%t reschedule=%t lost=%t hold=%d outside=%t",
+			p.name, p.canary, p.reschedule, p.lost, p.hold, p.outsideDeployment))
 	}
 	for _, d := range r.destructiveUpdate {
 		lines = append(lines, "destructive "+d.placeName)

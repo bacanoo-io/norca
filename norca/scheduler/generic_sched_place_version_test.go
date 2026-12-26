@@ -24,7 +24,7 @@ import (
 //
 //	o  an older one that still has an allocation
 //	s  the one that serves: the newest one that was promoted, approved, or had nothing to wait for
-//	x  a later one that nobody promoted or approved
+//	x  a later one that nobody promoted or approved, or whose rollout failed
 //	c  the current one
 type versionCase struct {
 	*gatePrevious
@@ -46,7 +46,7 @@ func newVersionCase(t *testing.T, first uint64, update, empty bool) *versionCase
 	if update {
 		job.Update = *job.TaskGroups[0].Update
 	}
-	job.Version = first
+	job.Version, job.Stable = first, false
 	p := &versionCase{gatePrevious: &gatePrevious{t: t}, update: update, empty: empty, names: map[uint64]string{}, acts: 1}
 	nodes := 3
 	if empty {
@@ -95,6 +95,7 @@ func (p *versionCase) status(status string) {
 func (p *versionCase) version(letter string, canary int, change ...func(*structs.Job)) {
 	p.content++
 	p.register(func(j *structs.Job) {
+		j.Stable = false
 		tg := j.TaskGroups[0]
 		tg.Tasks[0].Env = map[string]string{"content": fmt.Sprint(p.content)}
 		tg.Update, tg.Constraints, j.Update = nil, nil, structs.UpdateStrategy{}
@@ -238,14 +239,105 @@ var placeStates = []struct {
 	{"gate waits", func(p *versionCase) { p.serve("s"); p.gate() }, [2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s", "s"}, [2]string{}, nil},
 	{"gate waits, canary before", func(p *versionCase) { p.serve("s"); p.canaryWaits("x"); p.gate() }, [2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s", "s"}, [2]string{}, nil},
 	{"gate waits, older one too", func(p *versionCase) { p.older(); p.gate() }, [2]string{"-", "-"}, [2]string{}, [2]string{"o", "o"}, [2]string{}, nil},
-	{"update without canary failed", func(p *versionCase) {
-		if !p.update {
-			p.t.Skip("it has no deployment")
-		}
-		p.older()
-		p.names = map[uint64]string{p.job.Version - 1: "s", p.job.Version: "c"}
+	// The rollout of a version without canaries, or with promoted ones, failed. The allocation
+	// with the index 1 is still of the version before, the others are of the one that failed.
+	{"rollout failed", func(p *versionCase) { p.serve("s"); p.rolloutFails("c") },
+		[2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"s", "s/s"}, [2]string{}, nil},
+	{"its own allocation, rollout failed", func(p *versionCase) { p.serve("s"); p.rolloutFails("c"); p.acts = 0 },
+		[2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"s", "s/s"}, [2]string{}, nil},
+	{"promoted, rollout failed", func(p *versionCase) { p.serve("s"); p.promotedFails("c") },
+		[2]string{"s", "s"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{}, nil},
+	{"the promoted canary, rollout failed", func(p *versionCase) { p.serve("s"); p.promotedFails("c"); p.acts = 0 },
+		[2]string{"s", "s"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{}, nil},
+	{"two rollouts failed", func(p *versionCase) { p.serve("s"); p.rolloutFails("x"); p.rolloutFails("c"); p.acts = 0 },
+		[2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"s", "s/s"}, [2]string{}, nil},
+	{"block taken out, rollout failed", func(p *versionCase) { p.blockOut(); p.rolloutFails("c"); p.acts = 0 },
+		[2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{}, nil},
+	{"deployment collected, rollout failed", func(p *versionCase) { p.serve("s"); p.collect(); p.rolloutFails("c"); p.acts = 0 },
+		[2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{}, nil},
+	{"approved, rollout failed", func(p *versionCase) {
+		p.serve("s")
+		p.gate()
+		p.approve()
+		p.eval()
+		p.report()
 		p.status(structs.DeploymentStatusFailed)
-	}, [2]string{"", "c"}, [2]string{}, [2]string{"", "c"}, [2]string{}, nil},
+	}, [2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"s", "s/s"}, [2]string{}, nil},
+	{"stopped, started, rollout failed", func(p *versionCase) {
+		p.serve("s")
+		p.register(func(j *structs.Job) { j.Stop = true })
+		p.names[p.job.Version] = "stop"
+		p.rolloutFails("c", func(j *structs.Job) { j.Stop = false })
+		p.acts = 0
+	}, [2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"s", "s/s"}, [2]string{}, nil},
+	{"rollout failed before, canary waits", func(p *versionCase) { p.serve("s"); p.rolloutFails("x"); p.canaryWaits("c"); p.acts = 0 },
+		[2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s", "s/s"}, [2]string{"c*/c", "c*/c"}, nil},
+	{"rollout failed before, canary failed", func(p *versionCase) {
+		p.serve("s")
+		p.rolloutFails("x")
+		p.canaryWaits("c")
+		p.status(structs.DeploymentStatusFailed)
+		p.acts = 0
+	}, [2]string{"s", "s"}, [2]string{"s", "s"}, [2]string{"s", "s/s"}, [2]string{"-", "-"}, nil},
+	{"rollout failed before, gate waits", func(p *versionCase) { p.serve("s"); p.rolloutFails("x"); p.gate(); p.acts = 0 },
+		[2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"s", "s"}, [2]string{}, nil},
+
+	// No version served before: nothing changes
+	{"first rollout failed", func(p *versionCase) { p.firstFails("c") },
+		[2]string{"c", "c"}, [2]string{"-", "-"}, [2]string{"c", "c"}, [2]string{}, map[string]string{"failed": "-", "disconnected": "-"}},
+	{"first rollout failed, canary waits", func(p *versionCase) { p.firstFails("x"); p.canaryWaits("c") },
+		[2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"x/x", "x/x"}, [2]string{"c*/c", "c*/c"}, nil},
+	{"first rollout failed, canary failed", func(p *versionCase) {
+		p.firstFails("x")
+		p.canaryWaits("c")
+		p.status(structs.DeploymentStatusFailed)
+	}, [2]string{"x", "x"}, [2]string{"x", "x"}, [2]string{"x/x", "x/x"}, [2]string{"-", "-"}, nil},
+	{"first rollout failed, gate waits", func(p *versionCase) { p.firstFails("x"); p.gate() },
+		[2]string{"-", "-"}, [2]string{"-", "-"}, [2]string{"x", "x"}, [2]string{}, nil},
+}
+
+// withBlock registers versions that have an update block, whatever the case has.
+func (p *versionCase) withBlock(register func()) {
+	update := p.update
+	p.update = true
+	register()
+	p.update = update
+}
+
+// firstFails lets the rollout of the first version fail. All its allocations are healthy.
+func (p *versionCase) firstFails(letter string) {
+	if !p.update {
+		p.t.Skip("the first version has no deployment")
+	}
+	p.eval()
+	p.report()
+	p.names[p.job.Version] = letter
+	p.status(structs.DeploymentStatusFailed)
+}
+
+// rolloutFails registers a version without canaries. The allocation with the index 1 stays as
+// it is, since its node does not suit, then the deployment fails.
+func (p *versionCase) rolloutFails(letter string, change ...func(*structs.Job)) {
+	p.withBlock(func() { p.partly(letter, change...) })
+	p.status(structs.DeploymentStatusFailed)
+}
+
+// promotedFails registers a version with a canary, which is promoted before the deployment fails.
+func (p *versionCase) promotedFails(letter string) {
+	p.canaryWaits(letter)
+	p.promote()
+	p.status(structs.DeploymentStatusFailed)
+	p.eval()
+}
+
+func (p *versionCase) approve() {
+	must.NoError(p.t, p.h.State.UpdateDeploymentStatus(structs.MsgTypeTestSetup, p.h.NextIndex(), &structs.DeploymentStatusUpdateRequest{
+		DeploymentUpdate: &structs.DeploymentStatusUpdate{DeploymentID: p.deployment().ID, Status: structs.DeploymentStatusRunning,
+			Gate: &structs.DeploymentGate{Decision: structs.DeploymentGateApproved}},
+	}))
+	job, err := p.h.State.JobByID(nil, p.job.Namespace, p.job.ID)
+	must.NoError(p.t, err)
+	p.job = job
 }
 
 func (p *versionCase) gate() {
@@ -257,8 +349,14 @@ func (p *versionCase) gate() {
 // older leaves the allocation with the index 1 in version o, and version s has the others.
 func (p *versionCase) older() {
 	p.serve("o")
+	p.partly("s")
+}
+
+// partly registers a version that suits only the nodes of the other allocations, not that of the
+// index 1.
+func (p *versionCase) partly(letter string, change ...func(*structs.Job)) {
 	for _, a := range p.allocs() {
-		if a.Index() == 1 {
+		if a.Index() == 1 || a.TerminalStatus() {
 			continue
 		}
 		n, err := p.h.State.NodeByID(nil, a.NodeID)
@@ -268,9 +366,9 @@ func (p *versionCase) older() {
 		must.NoError(p.t, n.ComputeClass())
 		must.NoError(p.t, p.h.State.UpsertNode(structs.MsgTypeTestSetup, p.h.NextIndex(), n))
 	}
-	p.version("s", 0, func(j *structs.Job) {
+	p.version(letter, 0, append(change, func(j *structs.Job) {
 		j.TaskGroups[0].Constraints = []*structs.Constraint{{LTarget: "${meta.new}", RTarget: "yes", Operand: "="}}
-	})
+	})...)
 	p.eval()
 	p.report()
 }
@@ -279,6 +377,11 @@ func (p *versionCase) older() {
 func (p *versionCase) promoted() {
 	p.serve("o")
 	p.canaryWaits("s")
+	p.promote()
+}
+
+// promote does it with the canary of the current version.
+func (p *versionCase) promote() {
 	d := p.deployment()
 	d.TaskGroups["web"].Promoted = true
 	must.NoError(p.t, p.h.State.UpsertDeployment(p.h.NextIndex(), d))
@@ -512,37 +615,233 @@ func TestServiceSched_InPlaceNotInTheDeploymentBefore(t *testing.T) {
 }
 
 // The place that no node had room for when version s was rolled out stays empty while the
-// canaries of version c wait. When they have failed, it gets version s, as one that a scaling
-// adds. A place that only version c has does not: that one failed.
-func TestServiceSched_EmptyPlaceAfterFailedCanary(t *testing.T) {
+// canaries of version c wait, or while no node suits version c. When its deployment has failed,
+// the place gets version s, as one that a scaling adds. A place that only version c has does
+// not: that one failed.
+func TestServiceSched_EmptyPlaceAfterFailedDeployment(t *testing.T) {
 	ci.Parallel(t)
-	for _, count := range []int{2, 3, 5} {
-		t.Run(fmt.Sprintf("count %d in the version that failed", count), func(t *testing.T) {
-			p := newVersionCase(t, 0, true, true)
-			p.serve("s")
-			p.version("c", 1, func(j *structs.Job) { j.TaskGroups[0].Count = count })
-			p.add(1)
-			p.eval()
-			p.report()
-			p.add(4)
-			p.eval()
-			running := func() (of map[string]int) {
-				of = map[string]int{}
-				for _, a := range p.allocs() {
-					if !a.TerminalStatus() && !a.DeploymentStatus.IsCanary() {
-						of[p.names[a.Job.Version]]++
+	for _, canary := range []int{1, 0} {
+		for _, count := range []int{2, 3, 5} {
+			t.Run(fmt.Sprintf("%d canaries, count %d in the version that failed", canary, count), func(t *testing.T) {
+				p := newVersionCase(t, 0, true, true)
+				p.serve("s")
+				p.version("c", canary, func(j *structs.Job) {
+					j.TaskGroups[0].Count = count
+					if canary == 0 {
+						j.TaskGroups[0].Constraints = []*structs.Constraint{{LTarget: "${meta.none}", RTarget: "yes", Operand: "="}}
 					}
+				})
+				p.add(1)
+				p.eval()
+				p.report()
+				p.add(4)
+				p.eval()
+				running := func() (of map[string]int) {
+					of = map[string]int{}
+					for _, a := range p.allocs() {
+						if !a.TerminalStatus() && !a.DeploymentStatus.IsCanary() {
+							of[p.names[a.Job.Version]]++
+						}
+					}
+					return of
 				}
-				return of
-			}
-			must.Eq(t, map[string]int{"s": 2}, running(), must.Sprint("the canary waits"))
-			p.status(structs.DeploymentStatusFailed)
-			p.eval()
-			must.Eq(t, map[string]int{"s": min(count, 3)}, running())
-			p.scale(count + 1)
-			must.Eq(t, map[string]int{"s": min(count, 3) + 1}, running())
-		})
+				must.Eq(t, map[string]int{"s": 2}, running(), must.Sprint("the deployment runs"))
+				p.status(structs.DeploymentStatusFailed)
+				p.eval()
+				must.Eq(t, map[string]int{"s": min(count, 3)}, running())
+				p.scale(count + 1)
+				must.Eq(t, map[string]int{"s": min(count, 3) + 1}, running())
+			})
+		}
 	}
+}
+
+// runs counts the allocations that run by the letters of their versions.
+func (p *versionCase) runs() map[string]int {
+	of := map[string]int{}
+	for _, a := range p.allocs() {
+		if !a.TerminalStatus() {
+			of[p.names[a.Job.Version]]++
+		}
+	}
+	return of
+}
+
+// lose takes the node of the allocation with the index 0 down, and checks that the one that
+// replaces it has the same index.
+func (p *versionCase) lose() {
+	p.t.Helper()
+	p.acts = 0
+	lost := p.alloc(false)
+	p.node(lost.NodeID, structs.NodeStatusDown)
+	p.eval()
+	must.Eq(p.t, lost.ID, p.alloc(false).PreviousAllocation)
+}
+
+// After the rollout of version c failed, what runs is left alone, whatever happens to the count.
+// A version that is registered then goes to all places.
+func TestServiceSched_AfterFailedRollout(t *testing.T) {
+	ci.Parallel(t)
+	p := newVersionCase(t, 0, true, false)
+	p.serve("s")
+	p.rolloutFails("c")
+	must.Eq(t, map[string]int{"s": 1, "c": 2}, p.runs())
+	before := p.allocs()
+	p.eval() // as when the same job is registered again: it is no new version
+	must.Eq(t, before, p.allocs())
+
+	p.add(4)
+	p.scale(5)
+	must.Eq(t, map[string]int{"s": 3, "c": 2}, p.runs())
+	p.lose()
+	must.Eq(t, map[string]int{"s": 4, "c": 1}, p.runs())
+	p.eval()
+	must.Eq(t, map[string]int{"s": 4, "c": 1}, p.runs())
+	p.scale(0)
+	must.Eq(t, map[string]int{}, p.runs())
+	p.add(3)
+	p.scale(3)
+	must.Eq(t, map[string]int{"s": 3}, p.runs())
+
+	p.version("next", 0)
+	p.eval()
+	must.Eq(t, map[string]int{"next": 3}, p.runs())
+}
+
+// Version c only changes in place, so all allocations have it when its rollout fails. The one
+// that replaces a lost allocation gets version s, and the next evaluation does not raise it.
+func TestServiceSched_FailedRolloutInPlace(t *testing.T) {
+	ci.Parallel(t)
+	p := newVersionCase(t, 0, true, false)
+	p.serve("s")
+	p.register(func(j *structs.Job) {
+		j.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{Attempts: 7, Interval: time.Hour, Delay: time.Minute, DelayFunction: "constant"}
+	})
+	p.names[p.job.Version] = "c"
+	p.eval()
+	must.Eq(t, map[string]int{"c": 3}, p.runs())
+	p.status(structs.DeploymentStatusFailed)
+	p.add(1)
+	p.lose()
+	must.Eq(t, map[string]int{"s": 1, "c": 2}, p.runs())
+	p.eval()
+	must.Eq(t, map[string]int{"s": 1, "c": 2}, p.runs())
+}
+
+// An allocation of the deployment that failed, which fails too and has no attempt left, is not
+// replaced. When a user asks for it, it is, with version s.
+func TestServiceSched_ForceRescheduleAfterFailedRollout(t *testing.T) {
+	ci.Parallel(t)
+	p := newVersionCase(t, 0, true, false)
+	p.serve("s")
+	p.rolloutFails("c", func(j *structs.Job) {
+		j.TaskGroups[0].ReschedulePolicy = &structs.ReschedulePolicy{}
+	})
+	p.add(1)
+	p.acts = 0
+	failed := p.alloc(false).Copy()
+	rvFailedAt(time.Now().Add(-time.Hour))(failed)
+	must.NoError(t, p.h.State.UpdateAllocsFromClient(structs.MsgTypeTestSetup, p.h.NextIndex(), []*structs.Allocation{failed}))
+	p.eval()
+	must.Eq(t, map[string]int{"s": 1, "c": 1}, p.runs())
+
+	must.NoError(t, p.h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, p.h.NextIndex(),
+		map[string]*structs.DesiredTransition{failed.ID: {ForceReschedule: pointer.Of(true)}}, nil))
+	p.eval()
+	must.Eq(t, map[string]int{"s": 2, "c": 1}, p.runs())
+}
+
+func (p *versionCase) stable(is bool) {
+	must.NoError(p.t, p.h.State.UpdateJobStability(p.h.NextIndex(), p.job.Namespace, p.job.ID, p.job.Version, is))
+	p.stored()
+}
+
+// forget deletes the allocations that do not run and the deployments that have ended, as the
+// garbage collection does.
+func (p *versionCase) forget() {
+	var allocs, deployments []string
+	for _, a := range p.allocs() {
+		if a.TerminalStatus() {
+			allocs = append(allocs, a.ID)
+		}
+	}
+	all, err := p.h.State.DeploymentsByJobID(nil, p.job.Namespace, p.job.ID, true)
+	must.NoError(p.t, err)
+	for _, d := range all {
+		if !d.Active() {
+			deployments = append(deployments, d.ID)
+		}
+	}
+	must.NoError(p.t, p.h.State.DeleteEval(p.h.NextIndex(), nil, allocs, false))
+	must.NoError(p.t, p.h.State.DeleteDeployment(p.h.NextIndex(), deployments))
+}
+
+// Neither a deployment nor an allocation of the version that served is left. Its mark tells it.
+// Without the mark no version is known to have served, and the place gets the current one.
+func TestServiceSched_StableVersionAfterFailedRollout(t *testing.T) {
+	ci.Parallel(t)
+	for letter, isStable := range map[string]bool{"s": true, "c": false} {
+		p := newVersionCase(t, 0, true, false)
+		p.serve("s")
+		p.stable(isStable)
+		p.version("c", 0)
+		p.eval()
+		p.report()
+		must.Eq(t, map[string]int{"c": 3}, p.runs())
+		p.forget()
+		p.status(structs.DeploymentStatusFailed)
+		p.add(1)
+		p.lose()
+		want := map[string]int{"c": 2}
+		want[letter]++
+		must.Eq(t, want, p.runs())
+	}
+}
+
+// Version c served, and its deployment is collected. The count was 0 for a while, so what came
+// after that is part of another deployment of version c, and this one failed. No older version
+// comes back for it.
+func TestServiceSched_ServedBeforeFailedRollout(t *testing.T) {
+	ci.Parallel(t)
+	p := newVersionCase(t, 0, true, false)
+	p.serve("s")
+	p.stable(true)
+	p.version("c", 0)
+	p.serve("c")
+	p.stable(true)
+	p.scale(0)
+	p.report()
+	p.forget()
+	p.scale(3)
+	p.report()
+	must.Eq(t, map[string]int{"c": 3}, p.runs())
+	p.status(structs.DeploymentStatusFailed)
+	p.add(1)
+	p.lose()
+	must.Eq(t, map[string]int{"c": 3}, p.runs())
+}
+
+// A revert makes a new version, which has the mark of the one that it brings back from its
+// start. That does not say that the new one served.
+func TestServiceSched_FailedRevert(t *testing.T) {
+	ci.Parallel(t)
+	p := newVersionCase(t, 0, true, false)
+	p.serve("o")
+	p.stable(true)
+	older := p.job
+	p.version("s", 0)
+	p.serve("s")
+	p.stable(true)
+	p.register(func(j *structs.Job) { version := j.Version; *j = *older.Copy(); j.Version = version })
+	must.True(t, p.job.Stable)
+	p.names[p.job.Version] = "c"
+	p.eval()
+	p.report()
+	must.Eq(t, map[string]int{"c": 3}, p.runs())
+	p.status(structs.DeploymentStatusFailed)
+	p.add(1)
+	p.lose()
+	must.Eq(t, map[string]int{"s": 1, "c": 2}, p.runs())
 }
 
 // While nodes are short, a promoted canary and the older allocation beside it have one index,

@@ -524,7 +524,7 @@ func TestReconciler_Review_UnknownAtGateIsReplaced(t *testing.T) {
 				must.Len(t, 0, r.stop)
 				must.Eq(t, []int{3}, rvPlaced(r))
 				must.Eq(t, gone.ID, r.place[0].previousAlloc.ID)
-				must.True(t, r.place[0].keepPreviousVersion)
+				must.Eq(t, holdApproval, r.place[0].hold)
 
 				replacement := rvAlloc(v1, 3)
 				rvUnknownSince(since)(gone)
@@ -834,7 +834,7 @@ func TestReconciler_Review_CanaryWhenAllMigrate(t *testing.T) {
 	v2 := rvNext(v1)
 	r := rvCase{job: v2, allocs: []*structs.Allocation{rvAlloc(v1, 0, rvMigrating)}}.run(t)
 	for _, p := range r.place {
-		must.True(t, p.canary || p.downgradeNonCanary, must.Sprint("the new version is placed without a canary"))
+		must.True(t, p.canary || p.hold == holdPromotion, must.Sprint("the new version is placed without a canary"))
 	}
 }
 
@@ -983,7 +983,7 @@ func TestReconciler_Review_GateLostWithLowerCount(t *testing.T) {
 	r := rvCase{job: v2, deployment: rvWaiting(v2), allocs: allocs,
 		nodes: rvNodes(structs.NodeStatusDown, allocs[1])}.run(t)
 	must.Eq(t, []int{1}, rvPlaced(r))
-	must.True(t, r.place[0].keepPreviousVersion)
+	must.Eq(t, holdApproval, r.place[0].hold)
 }
 
 // The same for each index, when no node had room for the replacement at first.

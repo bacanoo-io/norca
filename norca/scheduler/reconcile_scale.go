@@ -24,7 +24,7 @@ import "github.com/bacanoo-io/norca/norca/norca/structs"
 //     for a group whose deployment failed (the version is not to spread),
 //     but the count that was asked for by scaling is: without it a group
 //     whose rollout failed could not be scaled up until a new version is
-//     registered.
+//     registered. They get the version that serves (place_version.go).
 //
 // A paused or pending deployment holds them like every other placement,
 // until it goes on.
@@ -55,6 +55,18 @@ func (a *allocReconciler) markOutsideDeployment(place []allocPlaceResult, first 
 			continue
 		}
 		if int(structs.AllocIndexFromName(p.name, a.jobID, p.taskGroup.Name)) >= first {
+			p.outsideDeployment = true
+		}
+	}
+}
+
+// markServed marks the empty places that the version which serves the group has as well, with an
+// index below its count, as outside the deployment of the current version. That one failed, and
+// they do not get it.
+func (a *allocReconciler) markServed(place []allocPlaceResult, count int) {
+	for i := range place {
+		if p := &place[i]; p.hold != holdNone && p.previousAlloc == nil && !p.lost &&
+			int(structs.AllocIndexFromName(p.name, a.jobID, p.taskGroup.Name)) < count {
 			p.outsideDeployment = true
 		}
 	}

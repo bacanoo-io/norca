@@ -32,6 +32,28 @@ func TestStateStore_JobVersions_KeepsWhatRuns(t *testing.T) {
 		{"canaries", byDeployment, unpromoted, true},
 		{"canaries, deployment collected", byAlloc, unpromoted, true},
 		{"canaries, nothing runs", none, unpromoted, false},
+		{"rollouts failed", byDeployment, failed, true},
+		{"rollouts failed, deployment collected", byAlloc, failed, true},
+		{"rollouts failed, nothing runs", none, failed, false},
+		{"promoted, rollouts failed", byDeployment, func(job *structs.Job, i int) *structs.Deployment {
+			d := unpromoted(job, i)
+			d.Status, d.TaskGroups["web"].Promoted = structs.DeploymentStatusFailed, true
+			return d
+		}, true},
+		{"the last one rolls out", byDeployment, func(job *structs.Job, i int) *structs.Deployment {
+			d := failed(job, i)
+			if i == 7 {
+				d.Status = structs.DeploymentStatusRunning
+			}
+			return d
+		}, true},
+		{"one served later", byDeployment, func(job *structs.Job, i int) *structs.Deployment {
+			d := failed(job, i)
+			if i == 2 {
+				d.Status = structs.DeploymentStatusSuccessful
+			}
+			return d
+		}, false},
 		{"gate", byDeployment, waiting, true},
 		{"gate, deployment collected", byAlloc, waiting, true},
 		{"rolls out", byDeployment, func(job *structs.Job, _ int) *structs.Deployment {
@@ -65,6 +87,7 @@ func TestStateStore_JobVersions_KeepsWhatRuns(t *testing.T) {
 				alloc.Job, alloc.JobID, alloc.DeploymentID = job, job.ID, ""
 				must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, next(), []*structs.Allocation{alloc}))
 			}
+			var last *structs.Deployment
 			for i := range 9 {
 				up := job.Copy()
 				up.TaskGroups[0].Tasks[0].Env = map[string]string{"i": string(rune('a' + i))}
@@ -73,15 +96,22 @@ func TestStateStore_JobVersions_KeepsWhatRuns(t *testing.T) {
 				up = register(up)
 				d.JobVersion, d.JobCreateIndex, d.JobModifyIndex = up.Version, up.CreateIndex, up.JobModifyIndex
 				must.NoError(t, store.UpsertDeployment(next(), d))
+				// The scheduler ends the one before
+				if last != nil && last.Active() {
+					last = last.Copy()
+					last.Status = structs.DeploymentStatusCancelled
+					must.NoError(t, store.UpsertDeployment(next(), last))
+				}
+				last = d
 			}
 
 			versions, err := store.JobVersionsByID(nil, job.Namespace, job.ID)
 			must.NoError(t, err)
 			must.Len(t, structs.JobDefaultTrackedVersions, versions)
 			must.Eq(t, 9, versions[0].Version)
-			first, err := store.JobByIDAndVersion(nil, job.Namespace, job.ID, 0)
+			kept, err := store.JobByIDAndVersion(nil, job.Namespace, job.ID, 0)
 			must.NoError(t, err)
-			must.Eq(t, tc.keeps, first != nil)
+			must.Eq(t, tc.keeps, kept != nil)
 		})
 	}
 }
@@ -90,6 +120,13 @@ func unpromoted(job *structs.Job, _ int) *structs.Deployment {
 	job.TaskGroups[0].Update.Canary = 1
 	d := structs.NewDeployment(job, 50)
 	d.TaskGroups["web"] = &structs.DeploymentState{DesiredCanaries: 1, DesiredTotal: 1}
+	return d
+}
+
+func failed(job *structs.Job, _ int) *structs.Deployment {
+	d := structs.NewDeployment(job, 50)
+	d.TaskGroups["web"] = &structs.DeploymentState{DesiredTotal: 1}
+	d.Status = structs.DeploymentStatusFailed
 	return d
 }
 

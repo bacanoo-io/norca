@@ -114,8 +114,8 @@ type State interface {
 	DeploymentsByJobID(ws memdb.WatchSet, namespace, jobID string, all bool) ([]*structs.Deployment, error)
 
 	// ServingDeployment returns the deployment of the version of a group that is
-	// placed while the canaries of a later one are not promoted, nil when there is
-	// none (Norca).
+	// placed while a later one waits or has failed (Norca). When none serves the
+	// group it is that of the newest one that failed, nil for none.
 	ServingDeployment(ws memdb.WatchSet, namespace, jobID string, jobCreateIndex uint64, group string) (*structs.Deployment, error)
 
 	// JobVersionsByID returns the stored versions of a job, the newest first

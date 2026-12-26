@@ -5,7 +5,6 @@
 package scheduler
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"runtime/debug"
@@ -473,12 +472,7 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	}
 	s.beforeGate = reconciler.previous
 
-	versions, countErr := &placeVersions{state: s.state, job: s.job}, error(nil)
-	reconciler.servingCount = func(group string) int {
-		count, err := versions.servingCount(group)
-		countErr = errors.Join(countErr, err)
-		return count
-	}
+	reconciler.versions = s.placeVersions()
 
 	// (Norca) The leader found the evaluation to be due. When the clock of this
 	// server is behind, the evaluation does its work all the same: no other one
@@ -488,8 +482,8 @@ func (s *GenericScheduler) computeJobAllocs() error {
 	}
 
 	results := reconciler.Compute()
-	if countErr != nil {
-		return countErr
+	if reconciler.versionErr != nil {
+		return reconciler.versionErr
 	}
 	s.logger.Debug("reconciled current state with desired state", "results", log.Fmt("%#v", results))
 
@@ -651,7 +645,7 @@ func waitsForFollowup(alloc, next *structs.Allocation) bool {
 func (s *GenericScheduler) placeVersions() *placeVersions {
 	v := &placeVersions{state: s.state, job: s.job, beforeGate: s.beforeGate}
 	// That of an older version ends with this plan
-	if d := s.deployment; d != nil && d.Active() && isVersion(s.job, d.JobCreateIndex, d.JobVersion) {
+	if d := s.deployment; s.job != nil && d != nil && d.Active() && isVersion(s.job, d.JobCreateIndex, d.JobVersion) {
 		v.deployment = d
 	}
 	return v
@@ -711,7 +705,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			// downgraded to an earlier version of the job takes the deployment
 			// of that version, without changing the one of the placements
 			// after it in this plan (Norca, review finding SCH-5).
-			version, err := versions.of(tg.Name, holdOf(missing), missing.PreviousAllocation())
+			version, err := versions.of(tg.Name, missing.Hold(), missing.PreviousAllocation())
 			if err != nil {
 				return err
 			}

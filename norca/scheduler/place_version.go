@@ -5,6 +5,7 @@ package scheduler
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -16,36 +17,32 @@ import (
 //   - Nothing holds the current version in the group: the place gets it. So does a canary,
 //     always.
 //   - The current version has canaries that are not promoted, whatever became of its
-//     deployment: the place gets the version that serves the group. That is the newest one
-//     that did not wait for anything: its canaries were promoted, or it had none, and its gate
-//     was approved. The deployments tell it, and the allocations for a version that has no
-//     deployment: it has no update block, or its deployment is collected. A place that none
-//     had waits for the promotion. When the canaries failed, it is filled up to the count of
-//     the version that serves (servingCount, computeReplacements).
+//     deployment, or its rollout failed: the place gets the version that serves the group. That
+//     is the newest one that did not wait for anything and did not fail: its canaries were
+//     promoted, or it had none, its gate was approved, and its deployment did not fail
+//     (structs.Deployment.Rollout). The deployments tell it, and the allocations for a version
+//     that has no deployment: it has no update block, or its deployment is collected. When these
+//     are gone too, the mark of a stable version does. A version that failed is only placed
+//     while a later one waits, or when its canaries failed, and no other one is known to have
+//     served.
+//     A place that none had waits for the promotion. When the current version has failed, it is
+//     filled up to the count of the version that serves (computeReplacements).
 //   - The current version waits for its approval: nothing changes until then. The place gets
 //     the version of the allocation that it replaces, or the one that runs when that was
-//     rolled out to the end. A place that replaces nothing is not filled at all
-//     (reconcile_gate.go).
+//     rolled out to the end, or the one that serves when the rollout of its own had failed. A
+//     place that replaces nothing is not filled at all (reconcile_gate.go).
+//
+// The allocations that run are left as they are.
 
 // versionHold says what holds the current version of the job in a group.
 type versionHold int
 
 const (
-	holdNone versionHold = iota
-	holdPromotion
-	holdApproval
+	holdNone      versionHold = iota
+	holdPromotion             // its canaries are not promoted
+	holdFailure               // its rollout failed, and an older one served
+	holdApproval              // its gate waits
 )
-
-// holdOf returns what the reconciler found for the place.
-func holdOf(p placementResult) versionHold {
-	switch {
-	case p.KeepPreviousVersion():
-		return holdApproval
-	case p.DowngradeNonCanary():
-		return holdPromotion
-	}
-	return holdNone
-}
 
 // placedVersion is the version of a place, and the deployment that the allocation is part
 // of, "" for none.
@@ -66,11 +63,23 @@ type placeVersions struct {
 	// beforeGate is the version that runs while the current one waits for its approval.
 	beforeGate *structs.Job
 
-	// serving has the answers of newestServing, countsOnly those of onlyCountsChanged by
-	// version, and placed is nil before the first one.
-	serving    map[string]placedVersion
+	// serving has the answers of newestServing, and countsOnly those of onlyCountsChanged by
+	// version.
+	serving    map[string]servingVersion
 	countsOnly map[uint64]bool
-	placed     map[string]*structs.Job
+
+	// The rest is nil before the first answer: the deployments and the versions of the job, and
+	// the version of each group that the allocations tell (structs.PlacedVersions).
+	deployments []*structs.Deployment
+	versions    []*structs.Job
+	placed      map[string]*structs.Job
+}
+
+// servingVersion is an answer of newestServing. failed says that no version served, and that it
+// is the newest one whose rollout failed.
+type servingVersion struct {
+	placedVersion
+	failed bool
 }
 
 // of returns the version for a place of the group. replaced is the allocation that had the
@@ -83,7 +92,7 @@ func (v *placeVersions) of(group string, hold versionHold, replaced *structs.All
 		}
 		job, err := v.versionAtGate(group, replaced.Job)
 		return placedVersion{job: job}, err
-	case holdPromotion:
+	case holdPromotion, holdFailure:
 		serving, err := v.newestServing(group)
 		// When only the counts differ, the next evaluation would raise the place to the
 		// current version, and none comes when the deployment has failed.
@@ -96,7 +105,7 @@ func (v *placeVersions) of(group string, hold versionHold, replaced *structs.All
 			(replaced == nil || !isVersion(replaced.Job, d.JobCreateIndex, d.JobVersion)) {
 			serving.deploymentID = d.ID
 		}
-		return serving, nil
+		return serving.placedVersion, nil
 	}
 	return v.current(), nil
 }
@@ -118,68 +127,121 @@ func (v *placeVersions) versionAtGate(group string, own *structs.Job) (*structs.
 		runs.Version > own.Version && runs.LookupTaskGroup(group) != nil {
 		return runs, nil
 	}
+	serving, err := v.newestServing(group)
+	if err != nil {
+		return nil, err
+	}
+	if serving.job != nil && !serving.failed && structs.VersionRollout(own, v.deployments, own.Version, group) == structs.RolloutFailed {
+		return serving.job, nil
+	}
 	return storedVersion(v.state, own)
 }
 
-// servingCount returns the count of the group in the version that serves it, 0 when none is
-// known.
-func (v *placeVersions) servingCount(group string) (int, error) {
+// servingGroup returns the group in the version that serves it, nil when that is the current one
+// or when none is known.
+func (v *placeVersions) servingGroup(group string) (*structs.TaskGroup, error) {
 	serving, err := v.newestServing(group)
-	if err != nil || serving.job == nil {
-		return 0, err
+	if err != nil || serving.job == nil || serving.job.Version == v.job.Version {
+		return nil, err
 	}
-	if tg := serving.job.LookupTaskGroup(group); tg != nil {
-		return tg.Count, nil
-	}
-	return 0, nil
+	return serving.job.LookupTaskGroup(group), nil
 }
 
-// newestServing returns the version that serves the group while the canaries of the current
-// one are not promoted. It has no job when no other one is known to have run.
-func (v *placeVersions) newestServing(group string) (serving placedVersion, err error) {
+// servedBefore returns whether another version served the group before the current one, whose
+// rollout failed. One that differs in the counts only is as good as the current one.
+func (v *placeVersions) servedBefore(group string) (bool, error) {
+	serving, err := v.newestServing(group)
+	if err != nil || serving.job == nil || serving.failed || serving.job.Version == v.job.Version {
+		return false, err
+	}
+	return !v.onlyCountsChanged(serving.job) && !v.isProven(), nil
+}
+
+// isProven returns whether the current version served by a deployment that is collected: it is
+// marked stable. A version that a revert made has the mark of the one that it brings back.
+func (v *placeVersions) isProven() bool {
+	return v.job.Stable && !slices.ContainsFunc(v.versions, func(older *structs.Job) bool {
+		return older.Stable && older.CreateIndex == v.job.CreateIndex && v.onlyCountsChanged(older)
+	})
+}
+
+// newestServing returns the version that serves the group while the current one is held. That is
+// the current one itself when it served by a deployment before this one. It has no job when none
+// is known.
+func (v *placeVersions) newestServing(group string) (serving servingVersion, err error) {
 	if known, ok := v.serving[group]; ok {
 		return known, nil
 	}
-	ns, id := v.job.Namespace, v.job.ID
-	d, err := v.state.ServingDeployment(nil, ns, id, v.job.CreateIndex, group)
+	if err := v.load(); err != nil {
+		return serving, err
+	}
+	d, err := v.state.ServingDeployment(nil, v.job.Namespace, v.job.ID, v.job.CreateIndex, group)
 	if err != nil {
 		return serving, err
 	}
-	if d != nil {
-		if serving.job, err = v.state.JobByIDAndVersion(nil, ns, id, d.JobVersion); err != nil {
-			return serving, fmt.Errorf("failed to look up version %d of job %q: %w", d.JobVersion, id, err)
-		}
-		serving.deploymentID = d.ID
-	}
 
-	if v.placed == nil {
-		allocs, err := v.state.AllocsByJob(nil, ns, id, false)
-		if err != nil {
-			return serving, fmt.Errorf("failed to look up the allocations of job %q: %w", id, err)
-		}
-		deployments, err := v.state.DeploymentsByJobID(nil, ns, id, false)
-		if err != nil {
-			return serving, fmt.Errorf("failed to look up the deployments of job %q: %w", id, err)
-		}
-		v.placed = structs.PlacedVersions(v.job, deployments, allocs)
+	// The newest of those that served, by what tells it. One that is not stored any more may
+	// have an allocation that carries it.
+	stable := structs.StableVersion(v.job, v.versions, v.deployments, group)
+	byDeployment := d != nil && d.Serves(group)
+	if byDeployment {
+		serving = servingVersion{placedVersion: placedVersion{job: v.version(d.JobVersion), deploymentID: d.ID}}
 	}
-	if placed := v.placed[group]; placed != nil && (serving.job == nil || placed.Version > serving.job.Version) {
-		if d == nil || d.JobVersion != placed.Version {
-			serving.deploymentID = ""
-		}
-		if serving.job, err = storedVersion(v.state, placed); err != nil {
-			return serving, err
+	for _, job := range []*structs.Job{v.placed[group], stable} {
+		if job != nil && (serving.job == nil || job.Version > serving.job.Version) {
+			serving = servingVersion{placedVersion: placedVersion{job: job}}
+			if byDeployment && d.JobVersion == job.Version {
+				serving.deploymentID = d.ID
+			}
 		}
 	}
-
-	if serving.job == nil {
-		serving = placedVersion{}
+	switch {
+	case serving.job == nil:
+		if d != nil && !byDeployment {
+			serving = servingVersion{placedVersion: placedVersion{job: v.version(d.JobVersion), deploymentID: d.ID}, failed: true}
+		}
+	case serving.job.Version == v.job.Version:
+		serving.job = v.job
+	default:
+		if stored := v.version(serving.job.Version); stored != nil {
+			serving.job = stored
+		}
 	}
 	if v.serving == nil {
-		v.serving = make(map[string]placedVersion)
+		v.serving = make(map[string]servingVersion)
 	}
 	v.serving[group] = serving
 	return serving, nil
+}
+
+// load reads what is asked for all groups.
+func (v *placeVersions) load() error {
+	if v.placed != nil {
+		return nil
+	}
+	ns, id := v.job.Namespace, v.job.ID
+	allocs, err := v.state.AllocsByJob(nil, ns, id, false)
+	if err != nil {
+		return fmt.Errorf("failed to look up the allocations of job %q: %w", id, err)
+	}
+	if v.deployments, err = v.state.DeploymentsByJobID(nil, ns, id, false); err != nil {
+		return fmt.Errorf("failed to look up the deployments of job %q: %w", id, err)
+	}
+	if v.versions, err = v.state.JobVersionsByID(nil, ns, id); err != nil {
+		return fmt.Errorf("failed to look up the versions of job %q: %w", id, err)
+	}
+	v.placed = structs.PlacedVersions(v.job, v.deployments, allocs)
+	return nil
+}
+
+// version returns a version of the job as it is stored, nil when it is not stored any more.
+func (v *placeVersions) version(version uint64) *structs.Job {
+	for _, job := range v.versions {
+		if job.Version == version && job.CreateIndex == v.job.CreateIndex {
+			return job
+		}
+	}
+	return nil
 }
 
 // onlyCountsChanged returns whether an older version differs from the current one in the

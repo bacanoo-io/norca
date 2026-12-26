@@ -1359,7 +1359,8 @@ func TestPlacementSim_CurrentVersion(t *testing.T) {
 			deployment: func(d *structs.Deployment, _ *structs.DeploymentState) {
 				d.Status = structs.DeploymentStatusFailed
 			},
-			version: 1,
+			version: 0,
+			drained: true,
 		},
 		{
 			name: "unpromoted canaries of an older version",

@@ -1837,6 +1837,62 @@ func TestCoreScheduler_DeploymentGC(t *testing.T) {
 	assert.NotNil(out3, "Terminal Deployment With Allocs")
 }
 
+// TestCoreScheduler_DeploymentGC_FailedVersionRuns tests that a failed deployment stays while an
+// allocation of its version runs, also one that is not part of it, as those that a scale up adds.
+// Without the deployment the version would look like one that served (structs.PlacedVersions).
+func TestCoreScheduler_DeploymentGC_FailedVersionRuns(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, nil)
+	defer cleanupS1()
+	testutil.WaitForLeader(t, s1.RPC)
+	resetTimeTable(s1.fsm.timetable, 1)
+	store := s1.fsm.State()
+
+	index := uint64(1000)
+	add := func(status string, change func(*structs.Allocation)) string {
+		job := mock.Job()
+		job.Version, job.CreateIndex = 3, 900
+		d := structs.NewDeployment(job, 50)
+		d.Status = status
+		alloc := mock.Alloc()
+		alloc.Job, alloc.JobID, alloc.Namespace = job, job.ID, job.Namespace
+		change(alloc)
+		must.NoError(t, store.UpsertDeployment(index, d))
+		must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, index+1, []*structs.Allocation{alloc}))
+		index += 2
+		return d.ID
+	}
+	runs := add(structs.DeploymentStatusFailed, func(*structs.Allocation) {})
+	gone := map[string]string{
+		"the allocation has ended": add(structs.DeploymentStatusFailed, func(a *structs.Allocation) {
+			a.DesiredStatus, a.ClientStatus = structs.AllocDesiredStatusStop, structs.AllocClientStatusComplete
+		}),
+		"another version runs": add(structs.DeploymentStatusFailed, func(a *structs.Allocation) {
+			a.Job = a.Job.Copy()
+			a.Job.Version = 2
+		}),
+		"another job of that name runs": add(structs.DeploymentStatusFailed, func(a *structs.Allocation) {
+			a.Job = a.Job.Copy()
+			a.Job.CreateIndex = 800
+		}),
+		"the deployment was successful": add(structs.DeploymentStatusSuccessful, func(*structs.Allocation) {}),
+	}
+
+	snap, err := store.Snapshot()
+	must.NoError(t, err)
+	must.NoError(t, NewCoreScheduler(s1, snap).Process(s1.coreJobEval(structs.CoreJobForceGC, 2000)))
+
+	d, err := store.DeploymentByID(nil, runs)
+	must.NoError(t, err)
+	must.NotNil(t, d)
+	for name, id := range gone {
+		d, err := store.DeploymentByID(nil, id)
+		must.NoError(t, err)
+		must.Nil(t, d, must.Sprint(name))
+	}
+}
+
 func TestCoreScheduler_DeploymentGC_Force(t *testing.T) {
 	ci.Parallel(t)
 	for _, withAcl := range []bool{false, true} {
