@@ -499,6 +499,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// their clients may still run: nothing takes their places yet, whatever
 	// evaluation runs and whatever version it is for.
 	stopping := all.filterByClientStop(a.taintedNodes, a.now, a.evalID)
+	told := all.filterByToldToStop(a.taintedNodes, a.now)
 
 	// (Norca) What failed before the job was purged and registered again has no place
 	// in the new job. It is stopped, or the garbage collection would keep it. While
@@ -526,6 +527,10 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	if a.batch {
 		settled, all = a.settleBatch(all, desiredChanges)
 		maps.DeleteFunc(stopping, func(_ string, alloc *structs.Allocation) bool {
+			_, isSettled := settled[alloc.Name]
+			return isSettled
+		})
+		maps.DeleteFunc(told, func(_ string, alloc *structs.Allocation) bool {
 			_, isSettled := settled[alloc.Name]
 			return isSettled
 		})
@@ -628,7 +633,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 	// (Norca) From here on a group of a batch job goes by index, not by numbers
 	if a.batch {
 		a.computeBatchGroup(tg, batchStates{settled: settled, here: untainted, migrate: migrate, due: rescheduleNow, later: rescheduleLater,
-			lost: lost, stopping: stopping, replaced: replacedLost, timeouts: timeoutLaterEvals}, desiredChanges)
+			lost: lost, stopping: stopping, told: told, ended: group.filterByEndedUnplaced(a.job), replaced: replacedLost, timeouts: timeoutLaterEvals}, desiredChanges)
 		a.sayAgain(tg, group, lost, desiredChanges)
 		return true
 	}
@@ -644,7 +649,7 @@ func (a *allocReconciler) computeTaskGroup(tg *structs.TaskGroup, all allocSet, 
 		held[later.allocID] = later.alloc
 	}
 	held = held.difference(replacedLost)
-	for id, alloc := range stopping {
+	for id, alloc := range stopping.union(told) {
 		switch {
 		case !alloc.DeploymentStatus.IsCanary():
 			held[id] = alloc
@@ -1307,6 +1312,17 @@ func (a *allocReconciler) computeDestructiveUpdates(destructive []*structs.Alloc
 			stopStatusDescription: allocUpdating,
 		})
 	}
+	// (Norca) Those that wait for the end of their allocations come last: they are tried after
+	// all placements of the plan (computePlacements)
+	slices.SortStableFunc(updates, func(x, y allocDestructiveResult) int {
+		switch {
+		case x.waitsForEnd() == y.waitsForEnd():
+			return 0
+		case x.waitsForEnd():
+			return 1
+		}
+		return -1
+	})
 	a.result.destructiveUpdate = append(a.result.destructiveUpdate, updates[:minimum]...)
 	if a.result.otherUpdates == nil {
 		a.result.otherUpdates = make(map[string][]allocDestructiveResult)
@@ -1376,6 +1392,9 @@ func (a *allocReconciler) computeMigrations(desiredChanges *structs.DesiredUpdat
 			alloc:             alloc,
 			statusDescription: allocMigrating,
 		})
+		if alloc.WaitsForClientEnd() {
+			continue // (Norca) an evaluation comes with the end that the client reports
+		}
 		places = append(places, replacingPlace(alloc, tg, hold))
 	}
 	if scaleFirst >= 0 {

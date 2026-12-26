@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -64,5 +65,59 @@ func TestServer_StopAfterClientDisconnect_LaterEvals(t *testing.T) {
 		allocs = allocsAfter(evaluated.EvalID)
 		must.Len(t, 1, allocs)
 		must.Eq(t, structs.AllocClientStatusLost, allocs[0].ClientStatus)
+	}
+}
+
+// A drain stops the allocation, and nothing takes its place until its client reports the end:
+// the client may be cut off, and its node not found lost yet.
+func TestServer_StopAfterClientDisconnect_DrainWaitsForTheEnd(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, func(c *Config) { c.MinHeartbeatTTL = time.Hour })
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	for range 2 {
+		must.NoError(t, s.RPC("Node.Register", &structs.NodeRegisterRequest{Node: mock.Node(),
+			WriteRequest: structs.WriteRequest{Region: "global"}}, new(structs.NodeUpdateResponse)))
+	}
+	job := mock.MinJob()
+	job.TaskGroups[0].StopAfterClientDisconnect = pointer.Of(time.Hour)
+	must.NoError(t, s.RPC("Job.Register", &structs.JobRegisterRequest{Job: job,
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, new(structs.JobRegisterResponse)))
+	allocs := func() []*structs.Allocation {
+		t.Helper()
+		allocs, err := s.State().AllocsByJob(nil, job.Namespace, job.ID, true)
+		must.NoError(t, err)
+		return allocs
+	}
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(ok), wait.Timeout(20*time.Second), wait.Gap(20*time.Millisecond)), must.Sprint(what))
+	}
+	until("placed", func() bool { return len(allocs()) == 1 })
+	first := allocs()[0]
+	node, err := s.State().NodeByID(nil, first.NodeID)
+	must.NoError(t, err)
+	report := func(status string) {
+		t.Helper()
+		update := &structs.Allocation{ID: first.ID, NodeID: first.NodeID, ClientStatus: status}
+		must.NoError(t, s.RPC("Node.UpdateAlloc", &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{update},
+			WriteRequest: structs.WriteRequest{Region: "global", AuthToken: node.SecretID}}, new(structs.GenericResponse)))
+	}
+	report(structs.AllocClientStatusRunning)
+
+	must.NoError(t, s.RPC("Node.UpdateDrain", &structs.NodeUpdateDrainRequest{NodeID: first.NodeID,
+		DrainStrategy: &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: -1}},
+		WriteRequest:  structs.WriteRequest{Region: "global"}}, new(structs.NodeDrainUpdateResponse)))
+	until("stopped", func() bool { return slices.ContainsFunc(allocs(), (*structs.Allocation).ServerTerminalStatus) })
+	time.Sleep(500 * time.Millisecond)
+	must.Len(t, 1, allocs())
+
+	report(structs.AllocClientStatusComplete)
+	until("replaced", func() bool { return len(allocs()) == 2 })
+	for _, a := range allocs() {
+		if a.ID != first.ID {
+			must.Eq(t, first.ID, a.PreviousAllocation)
+			must.NotEq(t, first.NodeID, a.NodeID)
+		}
 	}
 }

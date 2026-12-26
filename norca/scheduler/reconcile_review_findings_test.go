@@ -1762,3 +1762,23 @@ func TestServiceSched_Review_FailedAfterReturnWaitsItsDelay(t *testing.T) {
 		must.True(t, h.CreateEvals[created].WaitUntil.Equal(failed.Add(time.Minute)))
 	}
 }
+
+// The servers stopped web[1] for a drain, and its client did not say yet that it ended. The
+// canary with the same name stands beside it, so the place of web[1] waits all the same.
+func TestReconciler_Review_ToldToStopBesideCanary(t *testing.T) {
+	ci.Parallel(t)
+	v1 := rvJob(2, rvUpdate(1, 2), rvStopAfter(90*time.Second))
+	v2 := rvNext(v1)
+	for _, ended := range []bool{false, true} {
+		d := rvDeployment(v2, structs.DeploymentState{DesiredTotal: 2, DesiredCanaries: 2})
+		told := rvAlloc(v1, 1)
+		told.DesiredStatus, told.DesiredDescription = structs.AllocDesiredStatusStop, allocMigrating
+		placed := []int{}
+		if ended {
+			told.ClientStatus, placed = structs.AllocClientStatusComplete, []int{1}
+		}
+		r := rvCase{job: v2, now: time.Now(), deployment: d, allocs: []*structs.Allocation{rvAlloc(v1, 0), told,
+			rvAlloc(v2, 0, rvInDeployment(d, nil, true)), rvAlloc(v2, 1, rvInDeployment(d, nil, true))}}.run(t)
+		must.Eq(t, placed, rvPlaced(r))
+	}
+}

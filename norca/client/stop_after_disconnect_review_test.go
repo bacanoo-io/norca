@@ -152,3 +152,30 @@ func TestReview_StopAfterDisconnect_OneHeartbeatAfterTheLoss(t *testing.T) {
 	must.NoError(t, c.updateNodeStatus())
 	noTwoRunning(t, s, alloc, ar)
 }
+
+// The network goes, and the node is drained before the servers have found it
+// lost, as the node scaling does without a person. The client does not get the stop,
+// so what replaces the allocation waits until its time is over.
+func TestReview_StopAfterDisconnect_DrainWhileAway(t *testing.T) {
+	ci.Parallel(t)
+	s, _, cleanup := testServer(t, func(c *norca.Config) {
+		c.MinHeartbeatTTL, c.HeartbeatGrace = 10*time.Second, 10*time.Second
+	})
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, s.RPC)
+	net := &lossyRPC{}
+	c, alloc, ar := reviewClients(t, s, net, 30*time.Second, nil)
+
+	// the drain moves only what is healthy
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		now, err := s.State().AllocByID(nil, alloc.ID)
+		return err == nil && now.DeploymentStatus.IsHealthy()
+	}), wait.Timeout(time.Minute), wait.Gap(100*time.Millisecond)))
+	net.cut.Store(true)
+	must.NoError(t, s.RPC("Node.UpdateDrain", &structs.NodeUpdateDrainRequest{
+		NodeID:        c.NodeID(),
+		DrainStrategy: &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: 10 * time.Minute}},
+		WriteRequest:  structs.WriteRequest{Region: "global"},
+	}, &structs.NodeDrainUpdateResponse{}))
+	noTwoRunning(t, s, alloc, ar)
+}

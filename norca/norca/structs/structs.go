@@ -11966,6 +11966,14 @@ func (a *Allocation) WasLost() bool {
 	return false
 }
 
+// WaitsForClientEnd returns whether the servers stopped the allocation, or do so now, and its
+// place in the group waits until its client has said that it ended (Norca). A client that is cut
+// off gets no stop, and its node looks ready until the heartbeat is missed. A group with a
+// stop_after_client_disconnect never has two, so it can not count on the stop.
+func (a *Allocation) WaitsForClientEnd() bool {
+	return !a.ClientTerminalStatus() && a.NextAllocation == "" && a.Job != nil && a.ShouldClientStop()
+}
+
 // ClientMayStillRun returns whether the allocation was lost and its client may
 // run it at now, because the time of stop_after_client_disconnect is not over
 // (Norca). Nothing has its place in the group yet.
@@ -12296,7 +12304,8 @@ func (a *Allocation) StoppedStillDue(job *Job) bool {
 // itself. But the servers may have placed another allocation for a batch allocation that they
 // had stopped or taken for lost, and that did its work. What the client stopped before
 // its end, without the servers, is to run again. And so is work for which nothing was placed
-// because it might have been interrupted, when it was not.
+// because it might have been interrupted, when it was not. And with stop_after_client_disconnect
+// the place of the allocation may wait for its end.
 func (a *Allocation) EndNeedsEval(update *Allocation, job *Job) bool {
 	ended := *a
 	ended.ClientStatus, ended.TaskStates = update.ClientStatus, update.TaskStates
@@ -12305,6 +12314,11 @@ func (a *Allocation) EndNeedsEval(update *Allocation, job *Job) bool {
 	}
 	if ended.StoppedByClient(job) {
 		return !a.StoppedByClient(job)
+	}
+	if a.WaitsForClientEnd() && ended.ClientTerminalStatus() {
+		// Its place is free. The stop may be in a plan that is not stored yet: the
+		// evaluation runs after the one that made the plan.
+		return true
 	}
 	return a.ServerTerminalStatus() && !a.DidWork(job) && ended.DidWork(job) ||
 		a.Interrupted(job) && ended.StoppedStillDue(job)
@@ -14027,6 +14041,24 @@ func (p *Plan) WithdrawStoppedAlloc(alloc *Allocation, desiredDesc string) bool 
 		return true
 	}
 	return false
+}
+
+// WithdrawPlacedAlloc takes a new allocation, which AppendAlloc put into the plan, out of it
+// (Norca).
+func (p *Plan) WithdrawPlacedAlloc(alloc *Allocation) {
+	var kept []*Allocation
+	for _, a := range p.NodeAllocation[alloc.NodeID] {
+		if a.ID != alloc.ID {
+			kept = append(kept, a)
+		}
+	}
+	if len(kept) > 0 {
+		p.NodeAllocation[alloc.NodeID] = kept
+	} else {
+		delete(p.NodeAllocation, alloc.NodeID)
+	}
+	p.withdrawStep(alloc.ID)
+	p.countQuota(alloc.NodeID, alloc.ID)
 }
 
 // AppendAlloc appends the alloc to the plan allocations.

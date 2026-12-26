@@ -532,6 +532,8 @@ BUG FIXES:
 
 * servers: A node whose heartbeat is missing is marked down also when the first try to write it fails, for example while the servers have no majority. The leader tries again every 10 to 20 seconds. Before, the node looked ready until the next change of the leader, and its allocations were not replaced.
 
+* scheduler: With `stop_after_client_disconnect` nothing takes the place of an allocation that the servers stop until its client reports the end, or until the node is lost and the time is over. Before, a drain, a move, a preemption or a destructive update placed the next one at once, and when the client was cut off and not found lost yet, two ran for up to that time. Such an update, drain or move now takes as long as the allocation needs to stop, and during it the group has one allocation less. An update stops an allocation only when the new version has a node. Canaries still run beside the others.
+
 * autoscaler: A check of a node group on the capacity of the cluster (`cluster.cpu_allocated` and the other shares) counts the nodes that joined within its query window. The mean of the window did not show them yet, so the check asked for them once more when the cooldown was over just then.
 
 * autoscaler: `reserve_datacenter_loss` and `headroom_percent` are bought once, whatever time a node takes to join. A node that had just joined was not counted as on its way any more, and not in the free capacity yet, which is a mean of the last 2 minutes. When the cooldown of the group ended just then, as with nodes that take about 4 minutes or more to join, the same nodes were bought again.

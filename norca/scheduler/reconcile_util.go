@@ -111,6 +111,10 @@ type allocDestructiveResult struct {
 	stopStatusDescription string
 }
 
+// waitsForEnd returns whether the update only stops the allocation, when there is a node for what
+// replaces it (Norca). That is placed after the end that the client reports.
+func (a allocDestructiveResult) waitsForEnd() bool { return a.stopAlloc.WaitsForClientEnd() }
+
 func (a allocDestructiveResult) TaskGroup() *structs.TaskGroup           { return a.placeTaskGroup }
 func (a allocDestructiveResult) Name() string                            { return a.placeName }
 func (a allocDestructiveResult) Canary() bool                            { return false }
@@ -293,21 +297,45 @@ func (a allocSet) filterByUnplaced(job *structs.Job, stopping allocSet) map[stri
 			return false
 		}
 		return !alloc.ServerTerminalStatus() ||
-			!slices.Contains([]string{allocLost, allocMigrating, allocRescheduled}, alloc.DesiredDescription)
+			!slices.Contains([]string{allocLost, allocMigrating, allocRescheduled}, alloc.DesiredDescription) && !updatedAfterEnd(alloc)
 	})
 	return unplaced
 }
 
-// filterByLostUnplaced returns those of filterByUnplaced that were lost, so that a replacement
+// updatedAfterEnd returns whether the allocation was stopped for an update, and what replaces it
+// is placed after the end that its client reported (Norca).
+func updatedAfterEnd(alloc *structs.Allocation) bool {
+	return alloc.DesiredDescription == allocUpdating && alloc.ShouldClientStop()
+}
+
+// endedForReplacement returns whether the allocation was stopped to be replaced, and its client
+// had to report its end before that (Norca).
+func endedForReplacement(alloc *structs.Allocation) bool {
+	return alloc.ClientTerminalStatus() && alloc.ClientStatus != structs.AllocClientStatusLost && alloc.ShouldClientStop() &&
+		(alloc.DesiredStatus == structs.AllocDesiredStatusEvict || alloc.DesiredDescription == allocMigrating || updatedAfterEnd(alloc))
+}
+
+// filterByLostUnplaced returns those of filterByUnplaced that were lost, or whose replacement
+// waited for the end that their clients reported (filterByToldToStop), so that a replacement
 // placed later knows them as one placed at once does (Norca). One with a migrate hint is left
 // out: the hint is for the first try, and could hold the place for good. So is one whose job was
 // stopped since: what is placed when it starts again takes the place of nothing.
 func (a allocSet) filterByLostUnplaced(job *structs.Job) map[string]*structs.Allocation {
 	unplaced := a.filterByUnplaced(job, nil)
 	maps.DeleteFunc(unplaced, func(_ string, alloc *structs.Allocation) bool {
+		if endedForReplacement(alloc) {
+			return alloc.PlaceGone
+		}
 		_, hint := migrateHintFilter(alloc)
 		return alloc.DesiredDescription != allocLost || alloc.ClientStatus != structs.AllocClientStatusLost || hint != "" || alloc.PlaceGone
 	})
+	return unplaced
+}
+
+// filterByEndedUnplaced returns those of filterByLostUnplaced that were not lost (Norca).
+func (a allocSet) filterByEndedUnplaced(job *structs.Job) map[string]*structs.Allocation {
+	unplaced := a.filterByLostUnplaced(job)
+	maps.DeleteFunc(unplaced, func(_ string, alloc *structs.Allocation) bool { return !endedForReplacement(alloc) })
 	return unplaced
 }
 
@@ -840,6 +868,38 @@ func (a allocSet) filterByClientStop(tainted map[string]*structs.Node, now time.
 		}
 	}
 	return stopping
+}
+
+// filterByToldToStop returns the allocations of the set that were stopped before, and whose places
+// wait for the end that their clients report (Norca). No evaluation has to come at a time for them:
+// one comes with that end, or when the node is lost. A name that another one runs with is not
+// among them, like that of the allocation that a promoted canary replaced.
+func (a allocSet) filterByToldToStop(tainted map[string]*structs.Node, now time.Time) allocSet {
+	told := make(allocSet)
+	for id, alloc := range a {
+		if alloc.ServerTerminalStatus() && alloc.WaitsForClientEnd() && !stoppedGetsLost(alloc, tainted, now) {
+			told[id] = alloc
+		}
+	}
+	if len(told) == 0 {
+		return told
+	}
+	// A canary stands beside the others until its promotion
+	type place struct {
+		name   string
+		canary bool
+	}
+	taken := make(map[place]struct{})
+	for _, alloc := range a {
+		if !alloc.TerminalStatus() {
+			taken[place{alloc.Name, alloc.DeploymentStatus.IsCanary()}] = struct{}{}
+		}
+	}
+	maps.DeleteFunc(told, func(_ string, alloc *structs.Allocation) bool {
+		_, ok := taken[place{alloc.Name, alloc.DeploymentStatus.IsCanary()}]
+		return ok
+	})
+	return told
 }
 
 // filterByNoFollowup returns the allocations of the set that no evaluation comes

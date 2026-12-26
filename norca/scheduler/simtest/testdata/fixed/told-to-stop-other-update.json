@@ -1,0 +1,72 @@
+{
+  "Seed": 530144661042,
+  "Cluster": {},
+  "Events": [
+    {
+      "Kind": "node-join",
+      "Node": {
+        "Name": "node4",
+        "DC": "dc3",
+        "Attr": {
+          "cpu.arch": "amd64"
+        },
+        "Meta": {
+          "rack": "r2"
+        },
+        "CPU": 200,
+        "MemoryMB": 128,
+        "DiskMB": 10
+      }
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Groups": [
+          {
+            "Name": "g2",
+            "Count": 2,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 1,
+                "MemoryMB": 10
+              }
+            ],
+            "StopAfter": 1
+          }
+        ]
+      }
+    },
+    {
+      "Kind": "clients",
+      "Share": 38
+    },
+    {
+      "Kind": "alloc-fail",
+      "Share": 8
+    },
+    {
+      "Kind": "job-register",
+      "Job": {
+        "Name": "job0",
+        "Groups": [
+          {
+            "Name": "g2",
+            "Count": 3,
+            "Tasks": [
+              {
+                "Name": "main",
+                "CPU": 200,
+                "MemoryMB": 128
+              }
+            ],
+            "Update": {
+              "MaxParallel": 2
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

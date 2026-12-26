@@ -5,7 +5,6 @@ package scheduler
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/bacanoo-io/norca/norca/helper"
@@ -34,6 +33,10 @@ type batchStates struct {
 	later []*delayedRescheduleInfo
 	// lost are lost now, and stopping were before; their clients may still run some of them.
 	lost, stopping allocSet
+	// told were stopped before, and their clients did not report the end yet.
+	told allocSet
+	// ended were stopped to be replaced and have ended since, by name.
+	ended map[string]*structs.Allocation
 	// replaced are those of lost that have a replacement.
 	replaced allocSet
 	// timeouts are the evaluations at the end of max_client_disconnect.
@@ -144,6 +147,7 @@ func (a *allocReconciler) computeBatchGroup(tg *structs.TaskGroup, s batchStates
 			if _, settled := s.settled[p.name]; settled {
 				continue
 			}
+			p.previousAlloc = s.ended[p.name]
 		} else {
 			if holds && h.isInterruptedNow(a) {
 				desiredChanges.Interrupted++
@@ -277,7 +281,7 @@ func (a *allocReconciler) batchParts(s batchStates, lostLater []*delayedReschedu
 			parts = append(parts, batchHolder{alloc, part(alloc)})
 		}
 	}
-	held := maps.Clone(s.stopping)
+	held := s.stopping.union(s.told)
 	for _, later := range lostLater {
 		held[later.allocID] = later.alloc
 	}

@@ -6,6 +6,7 @@ package scheduler
 import (
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"math/rand"
 	"slices"
 
@@ -233,7 +234,8 @@ type updatesLeft struct {
 }
 
 // instead returns the update that is tried in place of p, which found no node or is tried
-// later. It returns nothing if p is no update, or no other one is left.
+// later. It returns nothing if p is no update, or no other one is left. One that waits for the
+// end of its allocation is not tried in place of one that does not (takeWaiting).
 func (u *updatesLeft) instead(p placementResult) []placementResult {
 	update, ok := p.(allocDestructiveResult)
 	if !ok {
@@ -241,7 +243,7 @@ func (u *updatesLeft) instead(p placementResult) []placementResult {
 	}
 	group := update.placeTaskGroup.Name
 	others := u.others[group]
-	if len(others) == 0 {
+	if len(others) == 0 || others[0].waitsForEnd() && !update.waitsForEnd() {
 		if u.places == nil {
 			u.places = make(map[string]int)
 		}
@@ -250,6 +252,32 @@ func (u *updatesLeft) instead(p placementResult) []placementResult {
 	}
 	u.others[group] = others[1:]
 	return []placementResult{others[0]}
+}
+
+// takeWaiting returns the updates that wait for the end of their allocations and take the places
+// that the others left. In the others of a group they come last (computeDestructiveUpdates).
+func (u *updatesLeft) takeWaiting() (waiting []placementResult) {
+	for _, group := range slices.Sorted(maps.Keys(u.places)) {
+		for u.places[group] > 0 && len(u.others[group]) > 0 {
+			waiting = append(waiting, u.others[group][0])
+			u.others[group] = u.others[group][1:]
+			u.places[group]--
+		}
+	}
+	return waiting
+}
+
+// splitWaiting returns the updates without those that wait for the end of their allocations, and
+// these.
+func splitWaiting(updates []placementResult) (others, waiting []placementResult) {
+	for _, p := range updates {
+		if update, ok := p.(allocDestructiveResult); ok && update.waitsForEnd() {
+			waiting = append(waiting, p)
+		} else {
+			others = append(others, p)
+		}
+	}
+	return others, waiting
 }
 
 // takePlace takes a place of max_parallel for p, if it is an update.

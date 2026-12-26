@@ -670,10 +670,19 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 	selects := newSelectSpans(s.computeTracer)
 	defer selects.end()
 
+	// (Norca) What an update found room for, and is placed only after the end of the
+	// allocation. These come last, so that no placement of the plan relies on one of them: a
+	// colocate rule could.
+	var reserved []*structs.Allocation
+	destructive, waiting := splitWaiting(destructive)
+
 	// Have to handle destructive changes first as we need to discount their
 	// resources. To understand this imagine the resources were reduced and the
 	// count was scaled up.
-	for _, results := range [][]placementResult{destructive, place} {
+	for round, results := range [][]placementResult{destructive, place, waiting} {
+		if round == 2 {
+			results = append(results, s.updates.takeWaiting()...)
+		}
 		// (Norca) The loop adds to the results: another update for one that finds no
 		// node, and at the end those that need a look at all nodes after a failure.
 		s.failures.retries, s.failures.volumeRetries = 0, 0
@@ -920,7 +929,13 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 					}
 				}
 
-				s.handlePreemptions(option, alloc, missing)
+				if update, ok := missing.(allocDestructiveResult); ok && update.waitsForEnd() {
+					// What it would preempt goes on until it is placed
+					reserved = append(reserved, alloc)
+					s.queuedAllocs[tg.Name]--
+				} else {
+					s.handlePreemptions(option, alloc, missing)
+				}
 
 				// Track the placement
 				s.plan.AppendAlloc(alloc, downgradedJob)
@@ -968,6 +983,9 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 		}
 	}
 
+	for _, alloc := range reserved {
+		s.plan.WithdrawPlacedAlloc(alloc)
+	}
 	return nil
 }
 

@@ -42,7 +42,8 @@ func migrateHintFilter(prev *structs.Allocation) (func(*structs.Node) bool, stri
 
 // migrateHintSoft reports whether prev has a placement hint that is dropped
 // when no node meets it: its replacement may then be placed on any node. It is
-// false for a nil prev and for a prev without a hint.
+// false for a nil prev and for a prev without a hint. When the move waited for the end of prev
+// (stop_after_client_disconnect), prev does not run any more, so any node is better than none.
 func migrateHintSoft(prev *structs.Allocation) bool {
 	if prev == nil {
 		return false
@@ -50,5 +51,5 @@ func migrateHintSoft(prev *structs.Allocation) bool {
 
 	dc, nodeID := prev.DesiredTransition.MigrateHint()
 	soft := prev.DesiredTransition.MigrateHintSoft
-	return (dc != "" || nodeID != "") && soft != nil && *soft
+	return (dc != "" || nodeID != "") && (soft != nil && *soft || endedForReplacement(prev))
 }

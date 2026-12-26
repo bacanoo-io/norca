@@ -367,3 +367,20 @@ func TestAllocation_EndNeedsEval(t *testing.T) {
 	must.Eq(t, running, stopped.ClientStatus)
 	must.Eq(t, TaskStateRunning, stopped.TaskStates["web"].State)
 }
+
+// The place of an allocation with stop_after_client_disconnect waits for its end. The stop can
+// be in a plan that is under way while the client reports the end, so each end needs one.
+func TestAllocation_EndNeedsEval_StopAfterClientDisconnect(t *testing.T) {
+	ci.Parallel(t)
+	for _, stopAfter := range []time.Duration{0, time.Minute} {
+		for _, desired := range []string{AllocDesiredStatusRun, AllocDesiredStatusStop, AllocDesiredStatusEvict} {
+			a := MockAlloc()
+			a.Job.Type, a.DesiredStatus, a.ClientStatus = JobTypeService, desired, AllocClientStatusRunning
+			a.Job.TaskGroups[0].StopAfterClientDisconnect = &stopAfter
+			for status, ends := range map[string]bool{AllocClientStatusRunning: false, AllocClientStatusComplete: true, AllocClientStatusFailed: true} {
+				update := &Allocation{ID: a.ID, ClientStatus: status}
+				must.Eq(t, ends && stopAfter > 0, a.EndNeedsEval(update, a.Job), must.Sprint(stopAfter, desired, status))
+			}
+		}
+	}
+}

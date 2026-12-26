@@ -315,9 +315,14 @@ func (c *Cluster) gaveUp(job *structs.Job, tg *structs.TaskGroup) map[string]boo
 
 // heldUntil returns until when no other allocation may take the place of a lost
 // one: its client may run it for the time of stop_after_client_disconnect, and
-// then has the kill timeout to end it.
+// then has the kill timeout to end it. One that was stopped has its place until its client
+// reports the end, since a client that is cut off does not get the stop.
 func (c *Cluster) heldUntil(a *structs.Allocation) time.Time {
 	tg, lost := groupOf(a.Job, a.TaskGroup), c.Lost[a.ID].Time
+	if tg != nil && tg.StopAfterClientDisconnect != nil && *tg.StopAfterClientDisconnect > 0 &&
+		a.DesiredStatus != "run" && (a.ClientStatus == "running" || a.ClientStatus == "pending") {
+		return time.Unix(1<<40, 0) // the client was told to stop it, and did not report the end
+	}
 	if a.ClientStatus != "lost" || lost.IsZero() || tg == nil || tg.StopAfterClientDisconnect == nil {
 		return time.Time{}
 	}
@@ -541,7 +546,10 @@ func Replacements(c *Cluster) []Violation {
 		if until := c.heldUntil(old); until.Sub(created) > c.Window && a.CreateIndex >= c.Lost[old.ID].Index {
 			add("held", "its lost predecessor is replaced %s before its client has stopped it", until.Sub(created))
 		}
-		if !c.sameWork(old, a.Job) {
+		// Of a job that was purged nobody knows any more which versions had other work
+		if !c.sameWork(old, a.Job) || !slices.ContainsFunc(c.Jobs, func(j *structs.Job) bool {
+			return j.Namespace == a.Namespace && j.ID == a.JobID && j.CreateIndex == a.Job.CreateIndex
+		}) {
 			continue
 		}
 		// Before its client reported the work nobody knew of it, and what was placed then is
