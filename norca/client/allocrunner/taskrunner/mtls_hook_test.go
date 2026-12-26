@@ -4,6 +4,7 @@
 package taskrunner
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -441,13 +442,20 @@ func TestMTLSHook_IssueRenewRotate(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, 1, rpc.signCount())
 
-	// Renewed after two thirds of the lifetime.
+	// Renewed after two thirds of the lifetime. The files follow a moment after the signing.
 	must.Wait(t, wait.InitialSuccess(
-		wait.BoolFunc(func() bool { return rpc.signCount() >= 2 }),
+		wait.ErrorFunc(func() error {
+			renewed, err := tls.LoadX509KeyPair(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"))
+			if err != nil {
+				return err
+			}
+			if bytes.Equal(pair.Certificate[0], renewed.Certificate[0]) {
+				return errors.New("the certificate is not renewed")
+			}
+			return nil
+		}),
 		wait.Timeout(10*time.Second), wait.Gap(100*time.Millisecond)))
-	renewed, err := tls.LoadX509KeyPair(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"))
-	must.NoError(t, err)
-	must.NotEq(t, string(pair.Certificate[0]), string(renewed.Certificate[0]))
+	must.GreaterEq(t, 2, rpc.signCount())
 
 	// A CA rotation rewrites the bundle and re-issues the certificate.
 	rpc.mu.Lock()
