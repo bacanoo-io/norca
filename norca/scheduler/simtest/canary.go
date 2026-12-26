@@ -125,8 +125,8 @@ func deployCollect(s *Sim, e Event) error {
 	}
 	var ended []string
 	for _, d := range all {
-		// That of the current version tells that its canaries wait, or that it failed. One that
-		// failed stays as long as an allocation of its version runs.
+		// Like the servers do (CoreScheduler.failedVersionInUse): one that failed stays as long
+		// as its version is the current one, or an allocation of it runs.
 		if !d.Active() && d.JobVersion != j.Version && (d.Status != structs.DeploymentStatusFailed || !runs[d.JobVersion]) {
 			ended = append(ended, d.ID)
 		}

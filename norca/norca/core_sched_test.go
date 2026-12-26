@@ -17,6 +17,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/scheduler"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	memdb "github.com/hashicorp/go-memdb"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
@@ -1890,6 +1891,82 @@ func TestCoreScheduler_DeploymentGC_FailedVersionRuns(t *testing.T) {
 		d, err := store.DeploymentByID(nil, id)
 		must.NoError(t, err)
 		must.Nil(t, d, must.Sprint(name))
+	}
+}
+
+// TestCoreScheduler_DeploymentGC_FailedCurrentVersion tests that the failed deployment of the
+// current version stays when all of its allocations are replaced with the version that served.
+// Without it the next evaluation would start the rollout that failed again.
+func TestCoreScheduler_DeploymentGC_FailedCurrentVersion(t *testing.T) {
+	ci.Parallel(t)
+	for _, canary := range []int{0, 1} {
+		t.Run(fmt.Sprintf("canary %d", canary), func(t *testing.T) {
+			ci.Parallel(t)
+			s1, cleanupS1 := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+			defer cleanupS1()
+			testutil.WaitForLeader(t, s1.RPC)
+			resetTimeTable(s1.fsm.timetable, 1)
+			store := s1.fsm.State()
+			index := uint64(1000)
+			next := func() uint64 { index++; return index }
+
+			job := mock.MinJob()
+			job.TaskGroups[0].Count = 3
+			job.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+			job.TaskGroups[0].Update.MaxParallel, job.TaskGroups[0].Update.Canary = 3, canary
+			register := func(change func(*structs.Job)) *structs.Job {
+				version := job.Copy()
+				change(version)
+				must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, next(), nil, version))
+				stored, err := store.JobByID(nil, job.Namespace, job.ID)
+				must.NoError(t, err)
+				return stored
+			}
+			env := func(value string) func(*structs.Job) {
+				return func(j *structs.Job) { j.TaskGroups[0].Tasks[0].Env = map[string]string{"version": value} }
+			}
+
+			// The first version serves all places, the rollout of the second one failed
+			served := register(env("served"))
+			var allocs []*structs.Allocation
+			for i := range 3 {
+				node := mock.Node()
+				must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, next(), node))
+				alloc := mock.AllocForNode(node)
+				alloc.Job, alloc.JobID, alloc.Namespace, alloc.TaskGroup = served, job.ID, job.Namespace, job.TaskGroups[0].Name
+				alloc.Name, alloc.DeploymentID = structs.AllocName(job.ID, alloc.TaskGroup, uint(i)), ""
+				alloc.ClientStatus = structs.AllocClientStatusRunning
+				allocs = append(allocs, alloc)
+			}
+			must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, next(), allocs))
+			d := structs.NewDeployment(register(env("failed")), 50)
+			d.Status = structs.DeploymentStatusFailed
+			d.TaskGroups[job.TaskGroups[0].Name] = &structs.DeploymentState{DesiredTotal: 3, DesiredCanaries: canary}
+			must.NoError(t, store.UpsertDeployment(next(), d))
+
+			collect := func() bool {
+				snap, err := store.Snapshot()
+				must.NoError(t, err)
+				must.NoError(t, NewCoreScheduler(s1, snap).Process(s1.coreJobEval(structs.CoreJobForceGC, next())))
+				left, err := store.DeploymentByID(nil, d.ID)
+				must.NoError(t, err)
+				return left == nil
+			}
+			must.False(t, collect(), must.Sprint("the deployment tells that the current version failed"))
+
+			// Another evaluation leaves what runs alone
+			h := scheduler.NewHarnessWithState(t, store)
+			must.NoError(t, h.Process(scheduler.NewServiceScheduler, &structs.Evaluation{
+				ID: uuid.Generate(), Namespace: job.Namespace, Priority: 50, Type: structs.JobTypeService,
+				TriggeredBy: structs.EvalTriggerNodeUpdate, JobID: job.ID, Status: structs.EvalStatusPending}))
+			for _, plan := range h.Plans {
+				must.MapEmpty(t, plan.NodeUpdate)
+				must.MapEmpty(t, plan.NodeAllocation)
+			}
+
+			register(env("next"))
+			must.True(t, collect(), must.Sprint("the next version ends it"))
+		})
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -612,19 +613,16 @@ OUTER:
 			}
 		}
 
-		// (Norca) One that failed tells that its version did not serve, as long as an
-		// allocation has that version. Those that a scale up adds are not part of it.
+		// (Norca) One that failed tells that its version did not serve
 		if deploy.Status == structs.DeploymentStatusFailed {
-			allocs, err := c.snap.AllocsByJob(ws, deploy.Namespace, deploy.JobID, true)
+			needed, err := c.failedVersionInUse(ws, deploy)
 			if err != nil {
-				c.logger.Error("failed to get allocs for the job of a deployment",
+				c.logger.Error("failed to look up the version of a deployment",
 					"deployment_id", deploy.ID, "error", err)
 				continue
 			}
-			for _, alloc := range allocs {
-				if !alloc.TerminalStatus() && alloc.Job.CreateIndex == deploy.JobCreateIndex && alloc.Job.Version == deploy.JobVersion {
-					continue OUTER
-				}
+			if needed {
+				continue
 			}
 		}
 
@@ -638,6 +636,27 @@ OUTER:
 	}
 	c.logger.Debug("deployment GC found eligible deployments", "deployments", len(gcDeployment))
 	return c.deploymentReap(gcDeployment)
+}
+
+// failedVersionInUse returns whether the version of a failed deployment is the current one of its
+// job, or an allocation has it (Norca). Without its deployment, the current version would be
+// rolled out again by the next evaluation, and one that an allocation has would look like one that
+// served. The allocations that a scale up adds are not part of the deployment.
+func (c *CoreScheduler) failedVersionInUse(ws memdb.WatchSet, d *structs.Deployment) (bool, error) {
+	job, err := c.snap.JobByID(ws, d.Namespace, d.JobID)
+	if err != nil {
+		return false, err
+	}
+	if job != nil && !job.Stopped() && job.CreateIndex == d.JobCreateIndex && job.Version == d.JobVersion {
+		return true, nil
+	}
+	allocs, err := c.snap.AllocsByJob(ws, d.Namespace, d.JobID, true)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(allocs, func(alloc *structs.Allocation) bool {
+		return !alloc.TerminalStatus() && alloc.Job.CreateIndex == d.JobCreateIndex && alloc.Job.Version == d.JobVersion
+	}), nil
 }
 
 // deploymentReap contacts the leader and issues a reap on the passed
