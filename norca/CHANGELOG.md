@@ -68,6 +68,7 @@ SECURITY:
 * logs: The user and the password of the URLs of the configuration are removed from error texts also when the password has an `@` that is not escaped. When a configured URL can't be parsed, the whole text is replaced by a short one.
 
 * jobs: Admission policies see every secret that an embedded template of a job reads, however the call is written: with the path in backquotes or parentheses, or from a pipeline. A call whose path is not a constant text, or a template that does not parse, has the new field `computed` set in `request.secrets`, with an empty `path`, `provider` and `effective_provider`, so a rule that asks for a path or a provider refuses the job. Before, only a path in double quotes right behind the function was seen.
+* acl: A client refuses an ACL token as soon as a server refuses it. Before, it could go on with what it had in its cache. While no server answers, a known token keeps the rights that it had at the last answer, without those of policies and roles that were deleted before.
 
 * csi: The capability `csi-write-volume` is needed in the namespace of each volume that is registered or created. Before, it was checked for the namespace of the request only, and a volume could name another one.
 

@@ -4,7 +4,6 @@
 package client
 
 import (
-	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,7 +25,7 @@ type rolesUnreachable struct {
 
 func (h *rolesUnreachable) RPC(method string, args, reply any) error {
 	if h.fail.Load() && method == structs.ACLGetRolesByIDRPCMethod {
-		return errors.New("no servers")
+		return noServersErr
 	}
 	return h.RPCHandler.RPC(method, args, reply)
 }
