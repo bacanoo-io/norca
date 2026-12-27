@@ -571,13 +571,27 @@ func (f *FileSystem) logsImpl(ctx context.Context, follow, plain bool, offset in
 		return invalidOrigin
 	}
 
+	// streamOne streams the file of an index. The wait for the next one ends with it.
+	streamOne := func(p string, idx, offset int64, last bool) error {
+		if last {
+			return f.streamFile(ctx, offset, p, 0, fs, framer, nil, true)
+		}
+		nextCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		next := blockUntilNextLog(nextCtx, fs, logPath, task, logType, idx+1)
+		return f.streamFile(ctx, offset, p, 0, fs, framer, next, false)
+	}
+
+	// started says that the files before nextIdx are done
+	started := false
 	for {
 		// Logic for picking next file is:
 		// 1) List log files
 		// 2) Pick log file closest to desired index
 		// 3) Open log file at correct offset
 		// 3a) No error, read contents
-		// 3b) If file doesn't exist, goto 1 as it may have been rotated out
+		// 3b) If file doesn't exist, go on with the next one, as it may have been
+		//     rotated out
 		entries, err := fs.List(logPath)
 		if err != nil {
 			return fmt.Errorf("failed to list entries: %v", err)
@@ -599,22 +613,25 @@ func (f *FileSystem) logsImpl(ctx context.Context, follow, plain bool, offset in
 			return err
 		}
 
-		var eofCancelCh chan error
-		cancelAfterFirstEof := false
-		exitAfter := false
+		if started && idx < nextIdx {
+			// Only files that are done are left: what looked like the next one was
+			// none, or is gone (Norca).
+			if !follow || !waitForLogs(ctx, framer) {
+				return nil
+			}
+			continue
+		}
 		if !follow && idx > maxIndex {
 			// Exceeded what was there initially so return
 			return nil
-		} else if !follow && idx == maxIndex {
-			// At the end
-			cancelAfterFirstEof = true
-			exitAfter = true
-		} else {
-			eofCancelCh = blockUntilNextLog(ctx, fs, logPath, task, logType, idx+1)
 		}
+		last := !follow && idx == maxIndex
 
 		p := filepath.Join(logPath, logEntry.Name)
-		err = f.streamFile(ctx, openOffset, p, 0, fs, framer, eofCancelCh, cancelAfterFirstEof)
+		err = streamOne(p, idx, openOffset, last)
+
+		// Whatever the result is, the next file is the one after this.
+		offset, nextIdx, started = 0, idx+1, true
 
 		// Check if the context is cancelled
 		select {
@@ -625,8 +642,12 @@ func (f *FileSystem) logsImpl(ctx context.Context, follow, plain bool, offset in
 
 		if err != nil {
 			// Check if there was an error where the file does not exist. That means
-			// it got rotated out from under us.
+			// it got rotated out from under us, or it is a link of the task that
+			// leads nowhere. A task can make many of them, hence the wait.
 			if os.IsNotExist(err) {
+				if last || !waitForLogs(ctx, framer) {
+					return nil
+				}
 				continue
 			}
 
@@ -638,7 +659,7 @@ func (f *FileSystem) logsImpl(ctx context.Context, follow, plain bool, offset in
 			return fmt.Errorf("failed to stream %q: %v", p, err)
 		}
 
-		if exitAfter {
+		if last {
 			return nil
 		}
 
@@ -650,10 +671,18 @@ func (f *FileSystem) logsImpl(ctx context.Context, follow, plain bool, offset in
 			return nil
 		default:
 		}
+	}
+}
 
-		// Since we successfully streamed, update the overall offset/idx.
-		offset = int64(0)
-		nextIdx = idx + 1
+// waitForLogs waits before the logs are listed again. It is false when the stream has ended.
+func waitForLogs(ctx context.Context, framer *sframer.StreamFramer) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-framer.ExitCh():
+		return false
+	case <-time.After(nextLogCheckRate):
+		return true
 	}
 }
 

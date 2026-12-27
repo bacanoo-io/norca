@@ -126,6 +126,8 @@ SECURITY:
 
 * csi: Every CSI volume has directories of its own below those of its namespace on a client, and every plugin below those of its type, whatever the ID is. A volume or a plugin whose ID has an empty, `.` or `..` element between its slashes, such as `a//b`, is refused when it is registered or created, and when the job of the plugin is registered. Other IDs with a `/` are allowed as before.
 
+* client: Reading the logs of an allocation (`norca alloc logs`) takes no more than its share of the client when a file with the name of a log can not be read. Such a file is left out and the follow goes on with the next one; without `-f` the command ends. Before, the client listed the directory without a pause, or sent a log again.
+
 FEATURES:
 
 * ui: the page of a batch job shows for each task group how much of its work is done, and the button "Run again" does all of its work again. The page of an allocation says why its work runs again, and a placement failure says when the room is held by allocations that may not be preempted. "Run again" keeps the counts that `job scale` has set. It is not there for a job that a periodic job launched or that was dispatched.
