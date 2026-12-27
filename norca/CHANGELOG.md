@@ -6,6 +6,8 @@ BREAKING CHANGES:
 
 * exec, java: `pid_mode = "host"` and `ipc_mode = "host"` of a job are refused, unless the operator allows them with the new options `allow_host_pid_mode` and `allow_host_ipc_mode` in the configuration of the plugin, or has set the default mode of the plugin to `host`. Before, the operator could not forbid it, and a task with such a mode sees the processes of the host.
 
+* qemu: Where the plugin has `image_paths`, a task needs the new option `format`, and only the formats `raw`, `vdi`, `vhdx` and `vpc` are allowed, as an image of another one can name further files, which `image_paths` does not see. Convert such an image, as with `qemu-img convert -O raw`. Without `image_paths` a task can set `format` too, and QEMU takes the image for that. It finds the format out by itself only when none is given, as before.
+
 * exec2: A task cannot run as `root`, unless the operator allows it: `exec2` is one of the default `user.checked_drivers`, as `exec`, `java` and `qemu` are.
 
 * exec, java: Script checks, and scripts of a `change_mode`, run with the user, the groups and the capabilities of the task. Before, they ran as root in its chroot.

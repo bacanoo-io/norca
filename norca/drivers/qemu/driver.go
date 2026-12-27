@@ -95,6 +95,7 @@ var (
 	taskConfigSpec = hclspec.NewObject(map[string]*hclspec.Spec{
 		"image_path":        hclspec.NewAttr("image_path", "string", true),
 		"drive_interface":   hclspec.NewAttr("drive_interface", "string", false),
+		"format":            hclspec.NewAttr("format", "string", false),
 		"accelerator":       hclspec.NewAttr("accelerator", "string", false),
 		"graceful_shutdown": hclspec.NewAttr("graceful_shutdown", "bool", false),
 		"guest_agent":       hclspec.NewAttr("guest_agent", "bool", false),
@@ -127,6 +128,7 @@ type TaskConfig struct {
 	GracefulShutdown bool               `codec:"graceful_shutdown"`
 	DriveInterface   string             `codec:"drive_interface"` // Use interface for image
 	GuestAgent       bool               `codec:"guest_agent"`
+	Format           string             `codec:"format"` // The format of the image, else QEMU guesses it
 }
 
 // TaskState is the state which is encoded in the handle returned in StartTask.
@@ -395,6 +397,33 @@ func isAllowedDriveInterface(driveInterface string) bool {
 	return false
 }
 
+// plainFormats are the formats whose image is all there is: it cannot name another file that
+// QEMU would open too, as a backing file, a data file or an extent.
+var plainFormats = []string{"raw", "vdi", "vhdx", "vpc"}
+
+// imageFormats are the formats of images that QEMU knows. Its other formats are no formats of
+// files, but ways to reach something else, as vvfat a directory of the host.
+var imageFormats = append([]string{
+	"bochs", "cloop", "dmg", "luks", "parallels", "qcow", "qcow2", "qed", "vmdk",
+}, plainFormats...)
+
+// checkFormat returns an error when the VM may not use an image of the format. When the operator
+// limits the images, the task has to tell the format: QEMU would find it out from the image,
+// which can be made by the job.
+func checkFormat(allowedPaths []string, format string) error {
+	switch {
+	case format != "" && !slices.Contains(imageFormats, format):
+		return fmt.Errorf("Unsupported format %q", format)
+	case len(allowedPaths) == 0 || slices.Contains(plainFormats, format):
+		return nil
+	case format == "":
+		return fmt.Errorf("the task needs a format, because image_paths is set on this node: one of %s",
+			strings.Join(plainFormats, ", "))
+	}
+	return fmt.Errorf("an image of the format %q can name other files, which image_paths on this node does not allow: "+
+		"convert it, as with qemu-img convert -O raw, and set format to one of %s", format, strings.Join(plainFormats, ", "))
+}
+
 // accelerators are those that QEMU knows.
 var accelerators = []string{"hax", "hvf", "kvm", "mshv", "nitro", "nvmm", "tcg", "whpx", "xen"}
 
@@ -505,6 +534,9 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	if !isAllowedImagePath(d.config.ImagePaths, cfg.AllocDir, vmPath) {
 		return nil, nil, fmt.Errorf("image_path is not in the allowed paths")
 	}
+	if err := checkFormat(d.config.ImagePaths, driverConfig.Format); err != nil {
+		return nil, nil, err
+	}
 
 	// Parse configuration arguments
 	// Create the base arguments
@@ -535,12 +567,17 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		return nil, nil, fmt.Errorf("Unsupported drive_interface")
 	}
 
+	drive := "file=" + optionValue(vmPath) + ",if=" + driveInterface
+	if driverConfig.Format != "" {
+		drive += ",format=" + driverConfig.Format
+	}
+
 	args := []string{
 		absPath,
 		"-machine", "type=pc,accel=" + accelerator,
 		"-name", optionValue(vmID),
 		"-m", mem,
-		"-drive", "file=" + optionValue(vmPath) + ",if=" + driveInterface,
+		"-drive", drive,
 		"-nographic",
 	}
 
