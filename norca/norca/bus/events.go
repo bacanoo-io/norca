@@ -665,7 +665,7 @@ func EnsureStream(ctx context.Context, js jetstream.JetStream, name, description
 		cfg.MaxMsgsPerSubject == before.MaxMsgsPerSubject &&
 		cfg.Discard == before.Discard && cfg.Compression == before.Compression &&
 		cfg.Retention == before.Retention && cfg.MaxConsumers == before.MaxConsumers &&
-		cfg.ConsumerLimits == before.ConsumerLimits &&
+		cfg.ConsumerLimits == before.ConsumerLimits && cfg.NoAck == before.NoAck &&
 		slices.Equal(cfg.Subjects, before.Subjects) {
 		return nil
 	}

@@ -42,3 +42,29 @@ func TestEnsureStream_ShortAge(t *testing.T) {
 		must.Eq(t, want, stream.CachedInfo().Config.Duplicates)
 	}
 }
+
+// A stream that exists stops to acknowledge when its settings say so, and keeps what it has.
+func TestEnsureStream_NoAck(t *testing.T) {
+	ci.Parallel(t)
+	s := startServer(t, testConfig(t, "s1"), newTestAuthz().authorize)
+	js := testJetStream(t, s)
+	set := StreamSettings{Storage: jetstream.FileStorage, Duplicates: time.Minute}
+	must.NoError(t, EnsureStream(t.Context(), js, "S", "", []string{"s.*"}, set))
+	_, err := js.Publish(t.Context(), "s.a", []byte("x"))
+	must.NoError(t, err)
+
+	set.NoAck = true
+	must.NoError(t, EnsureStream(t.Context(), js, "S", "", []string{"s.*"}, set))
+	stream, err := js.Stream(t.Context(), "S")
+	must.NoError(t, err)
+	must.True(t, stream.CachedInfo().Config.NoAck)
+	must.Eq(t, uint64(1), stream.CachedInfo().State.Msgs)
+
+	reply, err := js.Conn().Request("s.a", []byte("y"), time.Second)
+	if err == nil {
+		t.Fatalf("the stream answered %q", reply.Data)
+	}
+	info, err := stream.Info(t.Context())
+	must.NoError(t, err)
+	must.Eq(t, uint64(2), info.State.Msgs)
+}
