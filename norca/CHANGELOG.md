@@ -222,6 +222,8 @@ SECURITY:
 
 * server: What a client node sends is checked before it is stored, also when it holds a valid certificate. A node with empty entries in its resources, a host network without an address or a network that is not a single address is refused, and so are empty node events and allocation updates with empty entries. Before, such data could end the leader or keep the schedulers from placing work.
 
+* server: With ACLs enabled a client node writes only events of its own (`Node.EmitEvents`), and nobody else writes any.
+
 * server: A job with an empty entry in one of its lists is refused with the place of the entry when it comes over RPC. A panic while an RPC request is handled ends that request with an error, and the server logs it with its stack. Before, it ended the server.
 
 * bus: When a reload of the TLS configuration distrusts a CA, the connections of the system bus that were being made at that moment are closed too, and so are the routes to servers whose address came from another server. Before, such a connection with a certificate of the distrusted CA could stay open.

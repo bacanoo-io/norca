@@ -2709,6 +2709,10 @@ func (n *Node) EmitEvents(args *structs.EmitNodeEventsRequest, reply *structs.Em
 		return fmt.Errorf("no node events given")
 	}
 	for nodeID, events := range args.NodeEvents {
+		// A node says nothing about another one (Norca).
+		if !n.callerIsNode(args, nodeID) {
+			return structs.ErrPermissionDenied
+		}
 		if len(events) == 0 {
 			return fmt.Errorf("no node events given for node %q", nodeID)
 		}

@@ -4946,6 +4946,49 @@ func TestClientEndpoint_EmitEvents(t *testing.T) {
 	require.False(len(out.Events) < 2)
 }
 
+// With ACLs a node writes only its own events, and nobody else writes any.
+func TestClientEndpoint_EmitEvents_ACL(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root, cleanup := TestACLServer(t, nil)
+	defer cleanup()
+	codec := rpcClient(t, s)
+	testutil.WaitForLeader(t, s.RPC)
+	node, other := mock.Node(), mock.Node()
+	must.NoError(t, s.State().UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+	must.NoError(t, s.State().UpsertNode(structs.MsgTypeTestSetup, 1001, other))
+
+	emit := func(token string, nodeIDs ...string) error {
+		req := &structs.EmitNodeEventsRequest{
+			NodeEvents:   map[string][]*structs.NodeEvent{},
+			WriteRequest: structs.WriteRequest{Region: "global", AuthToken: token},
+		}
+		for _, id := range nodeIDs {
+			req.NodeEvents[id] = []*structs.NodeEvent{
+				structs.NewNodeEvent().SetSubsystem(structs.NodeEventSubsystemDriver).SetMessage("test"),
+			}
+		}
+		return msgpackrpc.CallWithCodec(codec, "Node.EmitEvents", req, &structs.EmitNodeEventsResponse{})
+	}
+	events := func(id string) int {
+		n, err := s.State().NodeByID(nil, id)
+		must.NoError(t, err)
+		return len(n.Events)
+	}
+	before, beforeOther := events(node.ID), events(other.ID)
+
+	denied := structs.ErrPermissionDenied.Error()
+	must.ErrorContains(t, emit("", node.ID), denied)
+	must.ErrorContains(t, emit(root.SecretID, node.ID), denied)
+	must.ErrorContains(t, emit(node.SecretID, other.ID), denied)
+	must.ErrorContains(t, emit(node.SecretID, node.ID, other.ID), denied)
+	must.Eq(t, before, events(node.ID))
+	must.Eq(t, beforeOther, events(other.ID))
+
+	must.NoError(t, emit(node.SecretID, node.ID))
+	must.Eq(t, before+1, events(node.ID))
+}
+
 func TestClientEndpoint_ShouldCreateNodeEval(t *testing.T) {
 	ci.Parallel(t)
 
