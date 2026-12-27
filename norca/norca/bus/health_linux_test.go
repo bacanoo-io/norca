@@ -71,16 +71,6 @@ func inState(s *Server, state string) func() error {
 	}
 }
 
-func testJetStream(t *testing.T, s *Server) jetstream.JetStream {
-	t.Helper()
-	nc, err := s.Connect()
-	must.NoError(t, err)
-	t.Cleanup(nc.Close)
-	js, err := jetstream.New(nc)
-	must.NoError(t, err)
-	return js
-}
-
 // A stream that stopped because the disk was full works again once there is
 // room, and the state of the bus says so meanwhile.
 func TestBus_FullDisk(t *testing.T) {

@@ -766,6 +766,8 @@ BUG FIXES:
 
 * bus: An event that is larger than `bus.max_payload` is published without its payload, with the header `Norca-Omitted` and the size of the event in its place, and the events after it follow. Before, it held up the export of all events, the admin events too, and events were lost.
 
+* bus: `bus.events.max_age` can be shorter than 2 minutes. A server with such an age started, and JetStream refused the streams, so no event was exported. An age below `100ms`, which JetStream never takes, is refused at the start.
+
 * exec, java: A task on cgroups v2 uses no swap above its memory limit, as on cgroups v1 and with the docker driver. Before, a machine with swap let it go on in swap without a limit.
 
 * artifact: git does not read `~/.gitconfig` and `~/.config/git/config` of the user who runs the client (git 2.32 and later). Before, every git artifact failed when there was such a file and the kernel has landlock. Credentials, a proxy and other settings of git for artifacts belong in `/etc/gitconfig`.

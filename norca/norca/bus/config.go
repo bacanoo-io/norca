@@ -51,6 +51,9 @@ const (
 	DefaultEventsMaxAge   = 72 * time.Hour
 	DefaultEventsMaxBytes = 1 << 30
 
+	// minStreamAge is the shortest age limit that JetStream takes.
+	minStreamAge = 100 * time.Millisecond
+
 	// DefaultEventsMaxConsumers bounds the consumers of each change data
 	// capture stream (events, admin events, Consul KV changes): every
 	// durable consumer holds memory, and a Raft group when clustered.
@@ -268,6 +271,9 @@ func (c *Config) Validate() error {
 		}
 		if c.Events.MaxAge < 0 || c.Events.MaxBytes < 0 {
 			errs = append(errs, fmt.Errorf("bus.events limits must not be negative"))
+		}
+		if c.Events.MaxAge > 0 && c.Events.MaxAge < minStreamAge {
+			errs = append(errs, fmt.Errorf("bus.events.max_age must be 0 (no limit) or at least %s", minStreamAge))
 		}
 		if c.Events.MaxConsumers <= 0 {
 			errs = append(errs, fmt.Errorf("bus.events.max_consumers must be positive"))

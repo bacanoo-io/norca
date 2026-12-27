@@ -615,6 +615,10 @@ func EnsureStream(ctx context.Context, js jetstream.JetStream, name, description
 			cfg.MaxMsgSize = -1
 		}
 		cfg.Duplicates = set.Duplicates
+		if set.MaxAge > 0 {
+			// JetStream refuses a window longer than the messages are kept
+			cfg.Duplicates = min(cfg.Duplicates, set.MaxAge)
+		}
 		cfg.MaxMsgsPerSubject = set.MaxMsgsPerSubject
 		if cfg.MaxMsgsPerSubject <= 0 {
 			cfg.MaxMsgsPerSubject = -1
