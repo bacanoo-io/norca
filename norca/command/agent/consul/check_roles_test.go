@@ -68,9 +68,9 @@ func TestConsul_CheckRoles_LivenessNotRegistered(t *testing.T) {
 
 	// the liveness check is followed under the ID of its client side result
 	must.Eq(t,
-		string(structs.NomadCheckID(ctx.Workload.AllocInfo.AllocID, "group", service.Checks[2])),
-		watchCheckID(serviceID, ctx.Workload, service.Checks[2]))
-	must.Eq(t, MakeCheckID(serviceID, service.Checks[1]), watchCheckID(serviceID, ctx.Workload, service.Checks[1]))
+		string(structs.NomadCheckID(ctx.Workload.AllocInfo.AllocID, "group", service, service.Checks[2])),
+		watchCheckID(serviceID, ctx.Workload, service, service.Checks[2]))
+	must.Eq(t, MakeCheckID(serviceID, service.Checks[1]), watchCheckID(serviceID, ctx.Workload, service, service.Checks[1]))
 
 	// removing the workload deregisters the consul checks
 	ctx.ServiceClient.RemoveWorkload(ctx.Workload)
@@ -90,7 +90,7 @@ func TestConsul_CheckRoles_LivenessRestart(t *testing.T) {
 		// fails on the client
 		ctx.FakeConsul.SetStatus(startupStatus)
 		ctx.ServiceClient.SetLocalCheckStatusGetter(staticStatuses{
-			string(structs.NomadCheckID(ctx.Workload.AllocInfo.AllocID, "group", service.Checks[2])): string(structs.CheckFailure),
+			string(structs.NomadCheckID(ctx.Workload.AllocInfo.AllocID, "group", service, service.Checks[2])): string(structs.CheckFailure),
 		})
 
 		runCtx, cancel := context.WithCancel(context.Background())
@@ -151,7 +151,7 @@ func TestConsul_CheckRoles_LivenessRestart_AfterUpdate(t *testing.T) {
 
 			ctx.FakeConsul.SetStatus("passing")
 			local := &switchStatuses{statuses: staticStatuses{
-				string(structs.NomadCheckID(ctx.Workload.AllocInfo.AllocID, "group", service.Checks[2])): string(structs.CheckFailure),
+				string(structs.NomadCheckID(ctx.Workload.AllocInfo.AllocID, "group", service, service.Checks[2])): string(structs.CheckFailure),
 			}}
 			ctx.ServiceClient.SetLocalCheckStatusGetter(local)
 
@@ -165,8 +165,8 @@ func TestConsul_CheckRoles_LivenessRestart_AfterUpdate(t *testing.T) {
 			updated := ctx.Workload.Copy()
 			change(updated.Services[0].Checks[2])
 			must.Eq(t,
-				watchCheckID("", ctx.Workload, service.Checks[2]),
-				watchCheckID("", updated, updated.Services[0].Checks[2]))
+				watchCheckID("", ctx.Workload, service, service.Checks[2]),
+				watchCheckID("", updated, updated.Services[0], updated.Services[0].Checks[2]))
 			must.NoError(t, ctx.ServiceClient.UpdateWorkload(ctx.Workload, updated))
 			must.NoError(t, ctx.syncOnce(syncNewOps))
 

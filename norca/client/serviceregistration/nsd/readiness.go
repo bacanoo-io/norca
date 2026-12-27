@@ -109,13 +109,13 @@ func newReadyEntry(workload *serviceregistration.WorkloadServices, service *stru
 	for _, s := range workload.Services {
 		for _, check := range s.Checks {
 			if check.HasRole(structs.CheckRoleStartup) {
-				e.startup = structs.NomadCheckID(allocID, group, check)
+				e.startup = structs.NomadCheckID(allocID, group, s, check)
 			}
 		}
 	}
 
 	for _, check := range service.Checks {
-		id := structs.NomadCheckID(allocID, group, check)
+		id := structs.NomadCheckID(allocID, group, service, check)
 		switch check.Role {
 		case structs.CheckRoleReadiness:
 			e.readiness = append(e.readiness, id)

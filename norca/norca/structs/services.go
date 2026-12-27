@@ -6,7 +6,6 @@ package structs
 
 import (
 	"crypto/sha1"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash"
@@ -219,6 +218,9 @@ func (sc *ServiceCheck) Equal(o *ServiceCheck) bool {
 }
 
 func (sc *ServiceCheck) Canonicalize(serviceName, taskName string) {
+	// The type is compared as it is written, here, in the client and by Consul.
+	sc.Type = strings.ToLower(sc.Type)
+
 	// Ensure empty maps/slices are treated as null to avoid scheduling
 	// issues when using DeepEquals.
 	if len(sc.Args) == 0 {
@@ -562,10 +564,6 @@ func hashIntIfNonZero(h hash.Hash, name string, i int) {
 	if i != 0 {
 		hashString(h, fmt.Sprintf("%s:%d", name, i))
 	}
-}
-
-func hashDuration(h hash.Hash, dur time.Duration) {
-	_ = binary.Write(h, binary.LittleEndian, dur)
 }
 
 func hashHeader(h hash.Hash, m map[string][]string) {

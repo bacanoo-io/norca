@@ -587,3 +587,32 @@ func TestChecker_Do_HTTPS_TLSSkipVerify(t *testing.T) {
 	result = c.Do(ctx, qc, query(false))
 	must.Eq(t, structs.CheckFailure, result.Status)
 }
+
+// A check of a type that the client does not know fails; it must not pass
+// because its port is open.
+func TestChecker_Do_UnknownType(t *testing.T) {
+	ci.Parallel(t)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+	addr, port := splitURL(ts.URL)
+
+	for _, checkType := range []string{"HTTP", "grpc", ""} {
+		t.Run(checkType, func(t *testing.T) {
+			result := New(testlog.HCLogger(t)).Do(context.Background(), &QueryContext{
+				ID:               "abc123",
+				CustomAddress:    addr,
+				ServicePortLabel: port,
+				NetworkStatus:    mock.NewNetworkStatus(addr),
+				Check:            "check",
+			}, &Query{Mode: structs.Healthiness, Type: checkType, Timeout: 5 * time.Second})
+			must.Eq(t, structs.CheckFailure, result.Status)
+			must.StrContains(t, result.Output, fmt.Sprintf("%q", checkType))
+			must.Eq(t, structs.CheckID("abc123"), result.ID)
+			must.Eq(t, structs.Healthiness, result.Mode)
+			must.Positive(t, result.Timestamp)
+		})
+	}
+}

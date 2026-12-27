@@ -1282,7 +1282,7 @@ func (c *ServiceClient) RegisterWorkload(workload *serviceregistration.WorkloadS
 	serviceregistration.ForEachCheck(workload.Services, func(service *structs.Service, check *structs.ServiceCheck) {
 		serviceID := serviceregistration.MakeAllocServiceID(workload.AllocInfo.AllocID, workload.Name(), service)
 		if check.TriggersRestarts() {
-			checkID := watchCheckID(serviceID, workload, check)
+			checkID := watchCheckID(serviceID, workload, service, check)
 			c.checkWatcher.Watch(workload.AllocInfo.AllocID, workload.Name(), checkID, check, workload.Restarter)
 		}
 	})
@@ -1317,7 +1317,7 @@ func (c *ServiceClient) UpdateWorkload(old, newWorkload *serviceregistration.Wor
 
 				// Unwatch watched checks
 				if check.TriggersRestarts() {
-					c.checkWatcher.Unwatch(watchCheckID(existingID, old, check))
+					c.checkWatcher.Unwatch(watchCheckID(existingID, old, existingSvc, check))
 				}
 			}
 			continue
@@ -1374,7 +1374,7 @@ func (c *ServiceClient) UpdateWorkload(old, newWorkload *serviceregistration.Wor
 
 			// Update all watched checks as CheckRestart fields aren't part of ID
 			if check.TriggersRestarts() {
-				watchID := watchCheckID(existingID, newWorkload, check)
+				watchID := watchCheckID(existingID, newWorkload, newSvc, check)
 				c.checkWatcher.Watch(newWorkload.AllocInfo.AllocID, newWorkload.Name(), watchID, check, newWorkload.Restarter)
 				watched[watchID] = struct{}{}
 			}
@@ -1387,7 +1387,7 @@ func (c *ServiceClient) UpdateWorkload(old, newWorkload *serviceregistration.Wor
 			// Unwatch checks, unless the updated check is watched under the
 			// same ID: the Unwatch would end the watch just started above.
 			if check.TriggersRestarts() {
-				watchID := watchCheckID(existingID, old, check)
+				watchID := watchCheckID(existingID, old, existingSvc, check)
 				if _, ok := watched[watchID]; !ok {
 					c.checkWatcher.Unwatch(watchID)
 				}
@@ -1415,7 +1415,7 @@ func (c *ServiceClient) UpdateWorkload(old, newWorkload *serviceregistration.Wor
 	for serviceID, service := range newIDs {
 		serviceregistration.ForEachCheck([]*structs.Service{service}, func(_ *structs.Service, check *structs.ServiceCheck) {
 			if check.TriggersRestarts() {
-				checkID := watchCheckID(serviceID, newWorkload, check)
+				checkID := watchCheckID(serviceID, newWorkload, service, check)
 				c.checkWatcher.Watch(newWorkload.AllocInfo.AllocID, newWorkload.Name(), checkID, check, newWorkload.Restarter)
 			}
 		})
@@ -1439,7 +1439,7 @@ func (c *ServiceClient) RemoveWorkload(workload *serviceregistration.WorkloadSer
 			ops.deregChecks = append(ops.deregChecks, cid)
 
 			if check.TriggersRestarts() {
-				c.checkWatcher.Unwatch(watchCheckID(id, workload, check))
+				c.checkWatcher.Unwatch(watchCheckID(id, workload, service, check))
 			}
 		}
 	}

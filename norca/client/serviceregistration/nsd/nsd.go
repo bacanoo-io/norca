@@ -142,9 +142,9 @@ func (s *ServiceRegistrationHandler) RegisterWorkload(workload *serviceregistrat
 	// Service registrations look ok; startup check watchers as specified. The
 	// astute observer may notice the services are not actually registered yet -
 	// this is the same as the Consul flow so hopefully things just work out.
-	serviceregistration.ForEachCheck(workload.Services, func(_ *structs.Service, check *structs.ServiceCheck) {
+	serviceregistration.ForEachCheck(workload.Services, func(service *structs.Service, check *structs.ServiceCheck) {
 		if check.TriggersRestarts() {
-			checkID := string(structs.NomadCheckID(workload.AllocInfo.AllocID, workload.AllocInfo.Group, check))
+			checkID := string(structs.NomadCheckID(workload.AllocInfo.AllocID, workload.AllocInfo.Group, service, check))
 			s.checkWatcher.Watch(workload.AllocInfo.AllocID, workload.Name(), checkID, check, workload.Restarter)
 		}
 	})
@@ -237,7 +237,7 @@ func (s *ServiceRegistrationHandler) removeWorkload(
 	// todo(shoenig) - shouldn't we only unwatch checks for the given serviceSpec ?
 	for _, service := range workload.Services {
 		for _, check := range service.Checks {
-			checkID := string(structs.NomadCheckID(workload.AllocInfo.AllocID, workload.AllocInfo.Group, check))
+			checkID := string(structs.NomadCheckID(workload.AllocInfo.AllocID, workload.AllocInfo.Group, service, check))
 			s.checkWatcher.Unwatch(checkID)
 		}
 	}

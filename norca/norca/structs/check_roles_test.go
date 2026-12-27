@@ -208,16 +208,16 @@ func TestServiceCheck_Role_TriggersRestarts(t *testing.T) {
 func TestServiceCheck_Role_IDStability(t *testing.T) {
 	ci.Parallel(t)
 
-	// checks without a role keep the IDs they had before check roles
+	// checks without a role keep the Consul IDs they had before check roles
 	c := roleCheck("")
 	must.Eq(t, "75830179f724241054a36a0d2bb448bd1443f3b8", c.Hash("svc"))
-	must.Eq(t, CheckID("f0acaae43c2da0debb104630e514ef06"), NomadCheckID("a", "g", c))
 
 	noRole := roleCheck("")
 	liveness := roleCheck(CheckRoleLiveness)
 	liveness.Name = noRole.Name
 	must.NotEq(t, noRole.Hash("svc"), liveness.Hash("svc"))
-	must.NotEq(t, NomadCheckID("a", "g", noRole), NomadCheckID("a", "g", liveness))
+	svc := &Service{Name: "svc"}
+	must.NotEq(t, NomadCheckID("a", "g", svc, noRole), NomadCheckID("a", "g", svc, liveness))
 
 	// startup_timeout does not change the consul check
 	s1 := roleCheck(CheckRoleStartup)

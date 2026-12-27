@@ -16,11 +16,11 @@ func isConsulCheck(check *structs.ServiceCheck) bool {
 }
 
 // watchCheckID returns the ID under which the check watcher follows check of
-// the service of serviceID: the Consul check ID, or for checks executed by the
-// Nomad client, the ID of their result in the client check store.
-func watchCheckID(serviceID string, workload *serviceregistration.WorkloadServices, check *structs.ServiceCheck) string {
+// service, whose ID is serviceID: the Consul check ID, or for checks executed
+// by the Nomad client, the ID of their result in the client check store.
+func watchCheckID(serviceID string, workload *serviceregistration.WorkloadServices, service *structs.Service, check *structs.ServiceCheck) string {
 	if !isConsulCheck(check) {
-		return string(structs.NomadCheckID(workload.AllocInfo.AllocID, workload.AllocInfo.Group, check))
+		return string(structs.NomadCheckID(workload.AllocInfo.AllocID, workload.AllocInfo.Group, service, check))
 	}
 	return MakeCheckID(serviceID, check)
 }

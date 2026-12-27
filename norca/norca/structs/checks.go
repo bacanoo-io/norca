@@ -77,27 +77,30 @@ const (
 	CheckPending CheckStatus = "pending"
 )
 
-// NomadCheckID returns an ID unique to the nomad service check.
+// NomadCheckID returns the ID of a check that the client executes. It is unique
+// in the group: checks of two services may have the same name and settings, and
+// run against the ports of their services.
 //
-// Checks of group-level services have no task.
-func NomadCheckID(allocID, group string, c *ServiceCheck) CheckID {
-	sum := md5.New()
-	hashString(sum, allocID)
-	hashString(sum, group)
-	hashString(sum, c.TaskName)
-	hashString(sum, c.Name)
-	hashString(sum, c.Type)
-	hashString(sum, c.PortLabel)
-	hashString(sum, c.OnUpdate)
-	hashString(sum, c.AddressMode)
-	hashDuration(sum, c.Interval)
-	hashDuration(sum, c.Timeout)
-	hashString(sum, c.Protocol)
-	hashString(sum, c.Path)
-	hashString(sum, c.Method)
-	// only include the role if set, so the IDs of checks without a role are
-	// stable across upgrades
-	hashStringIfNonEmptyNamed(sum, "role", c.Role)
-	h := sum.Sum(nil)
-	return CheckID(fmt.Sprintf("%x", h))
+// The service and the check must be interpolated. The settings that are not part
+// of the ID, such as the header, can change while the result of the check stays.
+func NomadCheckID(allocID, group string, s *Service, c *ServiceCheck) CheckID {
+	h := fieldHash{md5.New()}
+	h.text(allocID)
+	h.text(group)
+	h.text(s.TaskName)
+	h.text(s.Name)
+	h.text(s.PortLabel)
+	h.text(c.TaskName)
+	h.text(c.Name)
+	h.text(c.Type)
+	h.text(c.PortLabel)
+	h.text(c.OnUpdate)
+	h.text(c.AddressMode)
+	h.text(c.Interval.String())
+	h.text(c.Timeout.String())
+	h.text(c.Protocol)
+	h.text(c.Path)
+	h.text(c.Method)
+	h.text(c.Role)
+	return CheckID(fmt.Sprintf("%x", h.Sum(nil)))
 }

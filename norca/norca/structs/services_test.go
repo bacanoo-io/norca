@@ -175,6 +175,30 @@ func TestServiceCheck_Canonicalize(t *testing.T) {
 		sc.Canonicalize("MyService", "task1")
 		must.Eq(t, OnUpdateIgnore, sc.OnUpdate)
 	})
+
+	t.Run("type in capitals", func(t *testing.T) {
+		sc := &ServiceCheck{Type: "Http"}
+		sc.Canonicalize("MyService", "task1")
+		must.Eq(t, ServiceCheckHTTP, sc.Type)
+		must.True(t, sc.RequiresPort())
+	})
+}
+
+// The type of a check may be written in capitals. The check is validated in the
+// same way.
+func TestService_Validate_CheckTypeInCapitals(t *testing.T) {
+	ci.Parallel(t)
+
+	service := func(port, method string) *Service {
+		s := &Service{Name: "api", PortLabel: port, Provider: ServiceProviderNomad, Checks: []*ServiceCheck{{
+			Name: "alive", Type: "HTTP", Path: "/health", Method: method, Interval: time.Second, Timeout: time.Second,
+		}}}
+		s.Canonicalize("job", "group", "task", "default")
+		return s
+	}
+	must.NoError(t, service("http", "GET").Validate())
+	must.ErrorContains(t, service("", "GET").Validate(), "check requires a port")
+	must.ErrorContains(t, service("http", "NONSENSE").Validate(), `method type "NONSENSE" not supported`)
 }
 
 func TestServiceCheck_validate_PassingTypes(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-hclog"
+	"github.com/hashicorp/go-set"
 )
 
 const (
@@ -73,6 +74,11 @@ func (o *observer) start() {
 
 			query := checks.GetCheckQuery(o.check)
 			result := o.checker.Do(o.ctx, o.qc, query)
+			if o.ctx.Err() != nil {
+				// the check was interrupted, which says nothing about the
+				// service
+				return
+			}
 			result.Role = o.check.Role
 			o.thresholds.apply(result)
 
@@ -89,6 +95,14 @@ func (o *observer) start() {
 // stop checking our check - this will also interrupt an in-progress execution
 func (o *observer) stop() {
 	o.cancel()
+}
+
+// observes returns whether o runs check of service with the settings they have
+// now. The ID of a check does not have all of them.
+func (o *observer) observes(service *structs.Service, check *structs.ServiceCheck) bool {
+	return o.check.Equal(check) &&
+		o.qc.CustomAddress == service.Address &&
+		o.qc.ServiceAddressFamily == service.AddressFamily
 }
 
 // checksHook manages checks of Nomad service registrations, at both the group and
@@ -176,6 +190,7 @@ func (h *checksHook) observe(alloc *structs.Allocation, services []checkedServic
 	}
 
 	gates := startupGates(alloc, services, h.gates)
+	seen := set.New[structs.CheckID](len(h.observers))
 
 	for _, cs := range services {
 		service := cs.service
@@ -185,11 +200,20 @@ func (h *checksHook) observe(alloc *structs.Allocation, services []checkedServic
 			now := time.Now().UTC().Unix()
 
 			// create the deterministic check id for this check
-			id := structs.NomadCheckID(alloc.ID, alloc.TaskGroup, check)
+			id := structs.NomadCheckID(alloc.ID, alloc.TaskGroup, service, check)
 
-			// an observer for this check already exists
-			if _, exists := h.observers[id]; exists {
+			// of two checks with one ID, the first is observed
+			if !seen.Insert(id) {
 				continue
+			}
+
+			// an observer for this check already exists; it is replaced when
+			// the check was changed in place
+			if o, exists := h.observers[id]; exists {
+				if o.observes(service, check) {
+					continue
+				}
+				o.stop()
 			}
 
 			ctx, cancel := context.WithCancel(h.ctx)
@@ -219,7 +243,8 @@ func (h *checksHook) observe(alloc *structs.Allocation, services []checkedServic
 				thresholds: newCheckThresholds(check),
 			}
 
-			// insert a pending result into state store for each check
+			// insert a pending result into state store for each check; the
+			// store keeps the result it has of a check that was changed
 			result := checks.Stub(id, structs.GetCheckMode(check), now, alloc.Name, service.TaskName, service.Name, check.Name)
 			result.Role = check.Role
 			if err := h.shim.Set(h.allocID, result); err != nil {
@@ -295,6 +320,7 @@ func (h *checksHook) Update(request *interfaces.RunnerUpdateRequest) error {
 			next = append(next, structs.NomadCheckID(
 				request.Alloc.ID,
 				request.Alloc.TaskGroup,
+				cs.service,
 				check,
 			))
 		}
@@ -303,8 +329,11 @@ func (h *checksHook) Update(request *interfaces.RunnerUpdateRequest) error {
 	// stop the observers of the checks we are removing
 	remove := h.shim.Difference(request.Alloc.ID, next)
 	for _, id := range remove {
-		h.observers[id].stop()
-		delete(h.observers, id)
+		// a result restored from the disk may have no observer
+		if o, exists := h.observers[id]; exists {
+			o.stop()
+			delete(h.observers, id)
+		}
 	}
 
 	// remove checks that are no longer part of the allocation
@@ -315,7 +344,7 @@ func (h *checksHook) Update(request *interfaces.RunnerUpdateRequest) error {
 	// remember this new alloc
 	h.alloc = request.Alloc
 
-	// ensure we are observing new checks (idempotent)
+	// ensure we are observing new and changed checks (idempotent)
 	h.observe(request.Alloc, services)
 
 	return nil

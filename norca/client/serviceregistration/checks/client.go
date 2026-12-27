@@ -78,10 +78,17 @@ func (c *checker) Do(ctx context.Context, qc *QueryContext, q *Query) *structs.C
 	defer cancel()
 
 	switch q.Type {
-	case "http":
+	case structs.ServiceCheckHTTP:
 		qr = c.checkHTTP(timeout, qc, q)
-	default:
+	case structs.ServiceCheckTCP:
 		qr = c.checkTCP(timeout, qc, q)
+	default:
+		qr = &structs.CheckQueryResult{
+			Mode:      q.Mode,
+			Timestamp: c.now(),
+			Status:    structs.CheckFailure,
+			Output:    fmt.Sprintf("nomad: unsupported check type %q", q.Type),
+		}
 	}
 
 	qr.ID = qc.ID

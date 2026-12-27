@@ -106,7 +106,7 @@ func startupGates(alloc *structs.Allocation, services []checkedService, existing
 			if !check.HasRole(structs.CheckRoleStartup) {
 				continue
 			}
-			id := structs.NomadCheckID(alloc.ID, alloc.TaskGroup, check)
+			id := structs.NomadCheckID(alloc.ID, alloc.TaskGroup, cs.service, check)
 			if gate, exists := existing[cs.workload]; exists {
 				// the startup check may have changed in an update; existing
 				// observers keep using the same gate

@@ -29,9 +29,11 @@ func TestChecks_NomadCheckID(t *testing.T) {
 		OnUpdate:    OnUpdateIgnore,
 	}
 
+	service := &Service{Name: "api", PortLabel: "web", TaskName: "t1"}
+
 	different := func(a, b ServiceCheck) bool {
-		idA := NomadCheckID("id", "group", &a)
-		idB := NomadCheckID("id", "group", &b)
+		idA := NomadCheckID("id", "group", service, &a)
+		idB := NomadCheckID("id", "group", service, &b)
 		return idA != idB
 	}
 
@@ -105,4 +107,18 @@ func TestChecks_NomadCheckID(t *testing.T) {
 		c.OnUpdate = "checks"
 		must.True(t, different(orig, c))
 	})
+
+	// the check is the same in all of these
+	for name, other := range map[string]*Service{
+		"different service":              {Name: "admin", PortLabel: "web", TaskName: "t1"},
+		"different port of the service":  {Name: "api", PortLabel: "admin", TaskName: "t1"},
+		"service of another task":        {Name: "api", PortLabel: "web", TaskName: "t2"},
+		"same letters in another field":  {Name: "ap", PortLabel: "iweb", TaskName: "t1"},
+		"same letters, no port at all":   {Name: "apiweb", TaskName: "t1"},
+		"same letters in the task field": {Name: "pi", PortLabel: "web", TaskName: "t1a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			must.NotEq(t, NomadCheckID("id", "group", service, &orig), NomadCheckID("id", "group", other, &orig))
+		})
+	}
 }

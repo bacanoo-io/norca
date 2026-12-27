@@ -85,7 +85,7 @@ func (h *readinessHarness) set(name string, status structs.CheckStatus) {
 	for _, service := range h.workload.Services {
 		for _, check := range service.Checks {
 			if check.Name == name {
-				id := structs.NomadCheckID(h.workload.AllocInfo.AllocID, h.workload.AllocInfo.Group, check)
+				id := structs.NomadCheckID(h.workload.AllocInfo.AllocID, h.workload.AllocInfo.Group, service, check)
 				must.NoError(h.t, h.shim.Set(h.workload.AllocInfo.AllocID, &structs.CheckQueryResult{
 					ID:        id,
 					Status:    status,
@@ -172,6 +172,33 @@ func TestReadinessTracker_Lifecycle(t *testing.T) {
 	must.Nil(t, h.update())
 }
 
+// Two services with a check of the same name and settings: each has the health
+// of its own check.
+func TestReadinessTracker_SameCheckOfTwoServices(t *testing.T) {
+	ci.Parallel(t)
+
+	w := mockWorkload()
+	w.Services = nil
+	for _, name := range []string{"api", "admin"} {
+		w.Services = append(w.Services, &structs.Service{Name: name, PortLabel: name, Checks: []*structs.ServiceCheck{{
+			Name: "alive", Type: "http", Path: "/health", Interval: 5 * time.Second, Timeout: time.Second,
+		}}})
+	}
+	h := newReadinessHarness(t, w)
+	e := make([]*readyEntry, len(w.Services))
+	for i, service := range w.Services {
+		e[i] = newReadyEntry(w, service)
+		must.Len(t, 1, e[i].checks)
+	}
+	must.NoError(t, h.shim.Set(w.AllocInfo.AllocID, &structs.CheckQueryResult{ID: e[0].checks[0].id, Status: structs.CheckSuccess}))
+	must.NoError(t, h.shim.Set(w.AllocInfo.AllocID, &structs.CheckQueryResult{ID: e[1].checks[0].id, Status: structs.CheckFailure}))
+
+	regs := h.registrations()
+	h.tracker.track(w, regs)(nil)
+	must.Eq(t, structs.ServiceHealthPassing, regs[0].Health)
+	must.Eq(t, structs.ServiceHealthCritical, regs[1].Health)
+}
+
 func TestReadinessTracker_NoRoleChecks(t *testing.T) {
 	ci.Parallel(t)
 
@@ -236,7 +263,7 @@ func TestReadinessTracker_Health(t *testing.T) {
 	// ready
 	h.set("plain-check", structs.CheckFailure)
 	must.NoError(t, h.shim.Set(h.workload.AllocInfo.AllocID, &structs.CheckQueryResult{
-		ID:     structs.NomadCheckID(h.workload.AllocInfo.AllocID, h.workload.AllocInfo.Group, w.Services[1].Checks[1]),
+		ID:     structs.NomadCheckID(h.workload.AllocInfo.AllocID, h.workload.AllocInfo.Group, w.Services[1], w.Services[1].Checks[1]),
 		Status: structs.CheckFailure,
 		Output: "connection refused",
 	}))
@@ -249,7 +276,7 @@ func TestReadinessTracker_Health(t *testing.T) {
 
 	// output changes alone are not sent
 	must.NoError(t, h.shim.Set(h.workload.AllocInfo.AllocID, &structs.CheckQueryResult{
-		ID:     structs.NomadCheckID(h.workload.AllocInfo.AllocID, h.workload.AllocInfo.Group, w.Services[1].Checks[1]),
+		ID:     structs.NomadCheckID(h.workload.AllocInfo.AllocID, h.workload.AllocInfo.Group, w.Services[1], w.Services[1].Checks[1]),
 		Status: structs.CheckFailure,
 		Output: "timeout",
 	}))
@@ -257,7 +284,7 @@ func TestReadinessTracker_Health(t *testing.T) {
 
 	// an HTTP 429 is a warning
 	must.NoError(t, h.shim.Set(h.workload.AllocInfo.AllocID, &structs.CheckQueryResult{
-		ID:         structs.NomadCheckID(h.workload.AllocInfo.AllocID, h.workload.AllocInfo.Group, w.Services[1].Checks[1]),
+		ID:         structs.NomadCheckID(h.workload.AllocInfo.AllocID, h.workload.AllocInfo.Group, w.Services[1], w.Services[1].Checks[1]),
 		Status:     structs.CheckFailure,
 		StatusCode: 429,
 	}))

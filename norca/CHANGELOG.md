@@ -202,6 +202,14 @@ BUG FIXES:
 
 * scheduler: A job is not placed on a CSI volume that does not allow its `access_mode` and `attachment_mode`, and the plan and the evaluation name the reason. The servers refuse such a claim too. Before, the job was placed and could use the volume in a mode that it was not registered for. A writer is not placed on another node than the reader of a volume of one node either.
 
+* services: Two services of a group with a check of the same name and settings each have a check of their own. Before, only the check of the first one ran, and its result counted for both, in the deployment and in the catalog.
+
+* services: A change of a check that updates the allocation in place, such as a new `header`, `body`, `tls_skip_verify`, `success_before_passing` or `failures_before_critical`, or a new `address` of its service, is used by the client at once. Before, the check ran on with its old settings until the allocation was replaced or the agent was started again. The last result stays until the check has run with its new settings.
+
+* services: The `type` of a check may be written in capitals. Before, a check of the type `HTTP` was accepted and run as a TCP check, so it passed as soon as the port was open. A client fails a check whose type it does not know.
+
+* client: An update of an allocation no longer ends the client when a result of a check without a running check was restored from its disk.
+
 * agent: A write to the Raft log or to the client state on a full disk returns an error, and the agent goes on when there is space again. Before, it ended the agent, and the next start ended the same way. On Windows a write is on the disk when it is confirmed.
 
 * servers: The Raft log is cut quickly after a restore that left a large gap in its indexes. Before, this took minutes.

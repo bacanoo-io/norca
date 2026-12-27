@@ -49,7 +49,7 @@ func TestHandlerWrapper_RemoveWorkload_ResetsRoleChecks(t *testing.T) {
 			id := func(name string) structs.CheckID {
 				for _, c := range w.Services[0].Checks {
 					if c.Name == name {
-						return structs.NomadCheckID("alloc1", "group", c)
+						return structs.NomadCheckID("alloc1", "group", w.Services[0], c)
 					}
 				}
 				t.Fatalf("no check %q", name)

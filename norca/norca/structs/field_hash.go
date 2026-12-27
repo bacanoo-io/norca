@@ -1,0 +1,52 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package structs
+
+import (
+	"hash"
+	"io"
+	"sort"
+	"strconv"
+)
+
+// fieldHash writes the fields of an object to a hash whose value stands for
+// the object. Each text is written with its length and each list with its
+// count: without them a text that moves from the end of one field to the start
+// of the next, or two entries that become one, would give the same hash.
+type fieldHash struct {
+	hash.Hash
+}
+
+func (h fieldHash) text(s string) {
+	_, _ = io.WriteString(h, strconv.Itoa(len(s))+":"+s)
+}
+
+func (h fieldHash) number(n int) {
+	h.text(strconv.Itoa(n))
+}
+
+func (h fieldHash) flag(b bool) {
+	h.text(strconv.FormatBool(b))
+}
+
+func (h fieldHash) list(items []string) {
+	h.number(len(items))
+	for _, s := range items {
+		h.text(s)
+	}
+}
+
+// mapping writes m in the order of its keys.
+func (h fieldHash) mapping(m map[string]string) {
+	h.number(len(m))
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		h.text(k)
+		h.text(m[k])
+	}
+}

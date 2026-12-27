@@ -30,7 +30,7 @@ func (h *HandlerWrapper) resetRoleChecks(workload *serviceregistration.WorkloadS
 	for _, service := range workload.Services {
 		for _, check := range service.Checks {
 			if check.Role != "" && check.IsClientExecuted(service.Provider) {
-				ids = append(ids, structs.NomadCheckID(workload.AllocInfo.AllocID, workload.AllocInfo.Group, check))
+				ids = append(ids, structs.NomadCheckID(workload.AllocInfo.AllocID, workload.AllocInfo.Group, service, check))
 			}
 		}
 	}
