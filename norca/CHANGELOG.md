@@ -2014,6 +2014,8 @@ BUG FIXES:
 
 * docker: Tasks that wait for the same image at the same time have their own `image_pull_timeout` each. The pull goes on as long as one of them waits for it. Before, the limit of the first one ended it for all.
 
+* docker: A stopped container of the client that could not be removed with its task, for example because its file system was busy, is removed later by the removal of dangling containers (`gc.dangling_containers`). Before, it stayed for good. With `gc.container = false` stopped containers are kept as before.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

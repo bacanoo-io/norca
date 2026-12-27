@@ -920,7 +920,8 @@ func (d *Driver) recoverPauseContainers(ctx context.Context) error {
 	if d.pausesRecovered {
 		return nil
 	}
-	containers, err := d.listPauseContainers(ctx, false)
+	// One that does not run can belong to an allocation all the same
+	containers, err := d.listPauseContainers(ctx, true)
 	if err != nil {
 		return fmt.Errorf("failed to recover the pause containers: %w", err)
 	}
@@ -1706,6 +1707,7 @@ func (d *Driver) DestroyTask(taskID string, force bool) error {
 		}
 
 		if h.removeContainerOnExit {
+			// The removal of dangling containers tries it again
 			if err := dockerClient.RemoveContainer(removeOptions(h.containerID)); err != nil {
 				h.logger.Error("error removing container", "error", err)
 			}

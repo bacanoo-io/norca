@@ -75,7 +75,7 @@ func (d *Driver) CreateNetwork(allocID string, createSpec *drivers.NetworkCreate
 		return nil, false, err
 	}
 
-	// The reconciliation only looks at containers that run
+	// The reconciliation passes over a container that was never started
 	remove := func() {
 		opts := removeOptions(container.ID)
 		if err := dockerClient.RemoveContainer(opts); err != nil {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,6 +49,58 @@ func TestReconciler_OwnNodeOnly(t *testing.T) {
 	must.NoError(t, newReconciler(d).removeDanglingContainersIteration())
 	must.Eq(t, 1, daemon.count("DELETE /containers/own"))
 	must.Eq(t, 1, daemon.count("DELETE "))
+}
+
+// A stopped container that could not be removed with its task is removed later, unless
+// gc.container keeps the containers. One that waits for its start is no leftover, and a
+// pause container that is there at the start of the client can belong to an allocation.
+func TestReconciler_StoppedContainer(t *testing.T) {
+	ci.Parallel(t)
+	for _, remove := range []bool{true, false} {
+		t.Run(fmt.Sprintf("gc.container=%v", remove), func(t *testing.T) {
+			var refused atomic.Bool
+			daemon := newFakeDaemon(t, func(w http.ResponseWriter, r *http.Request, call string) {
+				switch call {
+				case "GET /containers/c1/json":
+					fmt.Fprint(w, `{"Id":"c1","State":{"Running":false}}`)
+				case "DELETE /containers/c1":
+					if refused.CompareAndSwap(false, true) {
+						http.Error(w, `{"message":"device or resource busy"}`, http.StatusInternalServerError)
+					}
+				case "GET /containers/json":
+					labels := map[string]string{dockerLabelAllocID: "a1", dockerLabelNodeID: "n1"}
+					containers := []docker.APIContainers{{ID: "run", State: "running", Labels: labels}}
+					if r.URL.Query().Get("all") == "1" {
+						containers = append(containers,
+							docker.APIContainers{ID: "c1", State: "exited", Labels: labels},
+							docker.APIContainers{ID: "new", State: "created", Labels: labels},
+							docker.APIContainers{ID: "pause", State: "exited", Labels: labels, Names: []string{"/" + pauseContainerName("a1")}},
+							docker.APIContainers{ID: "other", State: "exited"})
+					}
+					_ = json.NewEncoder(w).Encode(containers)
+				}
+			})
+			d := daemon.driver(t)
+			d.clientConfig = &base.ClientDriverConfig{NodeID: "n1"}
+			d.config.GC.Container = remove
+			h := fakeHandle(t, daemon)
+			h.removeContainerOnExit = remove
+			d.tasks.Set("t1", h)
+			r := newReconciler(d)
+			must.NoError(t, r.removeDanglingContainersIteration())
+			must.Eq(t, 0, daemon.count("DELETE /containers/c1")) // the task is there
+
+			must.NoError(t, d.DestroyTask("t1", false))
+			must.NoError(t, r.removeDanglingContainersIteration())
+			want := 0
+			if remove {
+				want = 2
+			}
+			must.Eq(t, want, daemon.count("DELETE /containers/c1"))
+			must.Eq(t, 2, daemon.count("DELETE /containers/run"))
+			must.Eq(t, want+2, daemon.count("DELETE "))
+		})
+	}
 }
 
 // Both kinds of containers carry the ID of the node, whatever the job says.
@@ -155,6 +208,7 @@ func TestDanglingContainerRemoval_normal(t *testing.T) {
 
 	// a full integration tests to assert that containers are removed
 	prestineDriver := dockerDriverHarness(t, nil).Impl().(*Driver)
+	prestineDriver.config.GC.Container = false // other tests have stopped containers
 	prestineDriver.config.GC.DanglingContainers = ContainerGCConfig{
 		Enabled:       true,
 		period:        1 * time.Second,
@@ -213,7 +267,8 @@ func TestDanglingContainerRemoval_network(t *testing.T) {
 }
 
 // TestDanglingContainerRemoval_Stopped asserts stopped containers without
-// corresponding tasks are not removed even if after creation grace period.
+// corresponding tasks are removed after the creation grace period, but not when
+// gc.container keeps the containers.
 func TestDanglingContainerRemoval_Stopped(t *testing.T) {
 	ci.Parallel(t)
 	testutil.DockerCompatible(t)
@@ -250,10 +305,15 @@ func TestDanglingContainerRemoval_Stopped(t *testing.T) {
 	dd := dockerDriverHarness(t, nil).Impl().(*Driver)
 	reconciler := newReconciler(dd)
 
-	// assert nomad container is tracked, and we ignore stopped one
 	tracked := reconciler.trackedContainers()
 	must.NotContains[string](t, container.ID, tracked)
+	untracked, err := reconciler.untrackedContainers(set.New[string](0), time.Now())
+	must.NoError(t, err)
+	must.Contains[string](t, container.ID, untracked)
 
+	// assert we ignore the stopped one
+	dd.config.GC.Container = false
+	reconciler = newReconciler(dd)
 	checkUntracked := func() error {
 		untracked, err := reconciler.untrackedContainers(set.New[string](0), time.Now())
 		must.NoError(t, err)
@@ -273,7 +333,7 @@ func TestDanglingContainerRemoval_Stopped(t *testing.T) {
 	// if we start container again, it'll be marked as untracked
 	must.NoError(t, dockerClient.StartContainer(container.ID, nil))
 
-	untracked, err := reconciler.untrackedContainers(set.New[string](0), time.Now())
+	untracked, err = reconciler.untrackedContainers(set.New[string](0), time.Now())
 	must.NoError(t, err)
 	must.Contains[string](t, container.ID, untracked)
 }

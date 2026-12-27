@@ -24,6 +24,7 @@ import (
 type containerReconciler struct {
 	ctx       context.Context
 	config    *ContainerGCConfig
+	stopped   bool // also remove containers that do not run
 	logger    hclog.Logger
 	getClient func() (*docker.Client, error)
 
@@ -39,6 +40,7 @@ func newReconciler(d *Driver) *containerReconciler {
 	return &containerReconciler{
 		ctx:       d.ctx,
 		config:    &d.config.GC.DanglingContainers,
+		stopped:   d.config.GC.Container, // else they are kept on purpose
 		getClient: d.getDockerClient,
 		logger:    d.logger,
 
@@ -154,7 +156,7 @@ func (r *containerReconciler) untrackedContainers(tracked *set.Set[string], cuto
 
 	cc, err := dockerClient.ListContainers(docker.ListContainersOptions{
 		Context: ctx,
-		All:     false, // only reconcile running containers
+		All:     r.stopped,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list containers: %v", err)
@@ -172,6 +174,11 @@ func (r *containerReconciler) untrackedContainers(tracked *set.Set[string], cuto
 		}
 
 		if !r.isOwnContainer(c) {
+			continue
+		}
+
+		// Its start can still be on the way, however long it takes
+		if c.State == "created" {
 			continue
 		}
 

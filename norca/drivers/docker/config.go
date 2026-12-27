@@ -641,7 +641,7 @@ type ContainerGCConfig struct {
 	// Enabled controls whether container reconciler is enabled
 	Enabled bool `codec:"enabled"`
 
-	// DryRun indicates that reconciler should log unexpectedly running containers
+	// DryRun indicates that reconciler should log unexpected containers
 	// if found without actually killing them
 	DryRun bool `codec:"dry_run"`
 
