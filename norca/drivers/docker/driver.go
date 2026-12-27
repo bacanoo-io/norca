@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -783,7 +784,39 @@ func (d *Driver) convertAllocPathsForWindowsLCOW(task *drivers.TaskConfig, image
 	return nil
 }
 
+// checkMountSource checks the path src of a job, which gets mounted into the
+// container; relative tells that the job named it relative to the directory of the
+// task. A job that may mount host paths may name one above the allocation, such as the
+// / of a monitoring agent, but it does so with the whole path (Norca).
+func checkMountSource(task *drivers.TaskConfig, src string, relative bool) error {
+	if relative && isParentPath(src, task.AllocDir) {
+		return fmt.Errorf("%s holds the directory of the allocation", src)
+	}
+	return taskfs.CheckMountSource(task.AllocDir, src)
+}
+
+// checkOwnMounts checks the directories of the allocation that the driver mounts into
+// each container: a link that took the place of one is not followed. Docker makes a
+// missing one (Norca).
+func checkOwnMounts(task *drivers.TaskConfig) error {
+	taskDir := task.TaskDir()
+	for _, path := range []string{taskDir.SharedAllocDir, taskDir.LocalDir, taskDir.SecretsDir} {
+		dir, err := taskfs.OpenDir(task.AllocDir, path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		_ = dir.Close()
+	}
+	return nil
+}
+
 func (d *Driver) containerBinds(task *drivers.TaskConfig, driverConfig *TaskConfig) ([]string, error) {
+	if err := checkOwnMounts(task); err != nil {
+		return nil, err
+	}
 	// SELinux Label is applied to each volume
 	selinuxLabel := d.config.Volumes.SelinuxLabel
 	allocDirBind := bindWithLabel(fmt.Sprintf("%s:%s", task.TaskDir().SharedAllocDir, task.Env[taskenv.AllocDir]), "", selinuxLabel)
@@ -811,6 +844,7 @@ func (d *Driver) containerBinds(task *drivers.TaskConfig, driverConfig *TaskConf
 		// volume-name:container-dest
 		// Otherwise, we assume we receive a relative path binding in the format
 		// relative/to/task:/also/in/container
+		relative := !filepath.IsAbs(src)
 		if taskLocalBindVolume {
 			src = expandPath(task.TaskDir().Dir, src)
 		} else {
@@ -821,10 +855,9 @@ func (d *Driver) containerBinds(task *drivers.TaskConfig, driverConfig *TaskConf
 		if !d.config.Volumes.Enabled && !isParentPath(task.AllocDir, src) {
 			return nil, fmt.Errorf("volumes are not enabled; cannot mount host paths: %+q", userbind)
 		}
-		// The job may name a host path when volumes are enabled, a link of the task
-		// may not (Norca).
-		if taskLocalBindVolume {
-			if err := taskfs.CheckAllocPath(task.AllocDir, src); err != nil {
+		// A volume driver gets the name of a volume, but the local one binds a path.
+		if taskLocalBindVolume || filepath.IsAbs(src) {
+			if err := checkMountSource(task, src, relative); err != nil {
 				return nil, fmt.Errorf("invalid docker volume %q: %w", userbind, err)
 			}
 		}
@@ -1486,6 +1519,7 @@ func (d *Driver) toDockerMount(m *DockerMount, task *drivers.TaskConfig) (*docke
 
 	switch hm.Type {
 	case "bind":
+		relative := !filepath.IsAbs(hm.Source)
 		hm.Source = expandPath(task.TaskDir().Dir, hm.Source)
 
 		// paths inside alloc dir are always allowed as they mount within
@@ -1495,7 +1529,7 @@ func (d *Driver) toDockerMount(m *DockerMount, task *drivers.TaskConfig) (*docke
 				"volumes are not enabled; cannot mount host path: %q %q",
 				hm.Source, task.AllocDir)
 		}
-		if err := taskfs.CheckAllocPath(task.AllocDir, hm.Source); err != nil {
+		if err := checkMountSource(task, hm.Source, relative); err != nil {
 			return nil, fmt.Errorf("invalid mount source %q: %w", hm.Source, err)
 		}
 	case "tmpfs":

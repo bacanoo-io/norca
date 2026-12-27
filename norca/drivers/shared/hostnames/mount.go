@@ -5,12 +5,14 @@
 package hostnames
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 )
 
@@ -62,12 +64,18 @@ ff02::3 ip6-allhosts
 	path := filepath.Join(taskDir, "hosts")
 
 	// tasks within an alloc should be able to share and modify the file, so
-	// only write to it if it doesn't exist
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		err := os.WriteFile(path, []byte(content.String()), 0644)
-		if err != nil {
+	// only write to it if it doesn't exist. A link in its place would lead the
+	// client and the mount to a file of the host (Norca).
+	f, err := taskfs.Open(taskDir, path)
+	switch {
+	case err == nil:
+		_ = f.Close()
+	case errors.Is(err, os.ErrNotExist):
+		if err := taskfs.WriteFile(taskDir, path, []byte(content.String()), 0o644); err != nil {
 			return nil, err
 		}
+	default:
+		return nil, err
 	}
 
 	// Note that we're not setting readonly. The file is in the task dir

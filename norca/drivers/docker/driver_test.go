@@ -2170,7 +2170,7 @@ func TestDockerDriver_VolumesDisabled(t *testing.T) {
 
 	// Relative paths should still be allowed
 	{
-		task, driver, _, fn, cleanup := setupDockerVolumes(t, cfg, ".")
+		task, driver, _, fn, cleanup := setupDockerVolumes(t, cfg, "local")
 		defer cleanup()
 
 		_, _, err := driver.StartTask(task)

@@ -118,3 +118,22 @@ func TestGenerateEtcHostsMount(t *testing.T) {
 		})
 	}
 }
+
+// The file is on the host, in a directory that tasks may have changed: a link there
+// is neither written through nor mounted.
+func TestGenerateEtcHostsMount_Link(t *testing.T) {
+	spec := &drivers.NetworkIsolationSpec{
+		Mode:        drivers.NetIsolationModeGroup,
+		HostsConfig: &drivers.HostsConfig{Address: "192.168.1.1", Hostname: "xyzzy"},
+	}
+	host := t.TempDir()
+	existing := filepath.Join(host, "existing")
+	require.NoError(t, os.WriteFile(existing, nil, 0o600))
+	for _, target := range []string{existing, filepath.Join(host, "new"), host} {
+		allocDir := t.TempDir()
+		require.NoError(t, os.Symlink(target, filepath.Join(allocDir, "hosts")))
+		_, err := GenerateEtcHostsMount(allocDir, spec, nil)
+		require.Error(t, err)
+	}
+	require.NoFileExists(t, filepath.Join(host, "new"))
+}

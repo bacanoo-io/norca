@@ -28,7 +28,7 @@ func TestDriver_MountSource_Links(t *testing.T) {
 	}
 	for name, target := range map[string]string{
 		"host": host, "db": "../../db/secrets", "gone": filepath.Join(host, "gone"),
-		"current": "v1", "data": filepath.Join(alloc, "alloc", "data"),
+		"current": "v1", "up": "..", "data": filepath.Join(alloc, "alloc", "data"),
 	} {
 		must.NoError(t, os.Symlink(target, filepath.Join(local, name)))
 	}
@@ -56,8 +56,44 @@ func TestDriver_MountSource_Links(t *testing.T) {
 			must.Eq(t, filepath.Join(alloc, "web", src)+":/x", bind)
 			must.Eq(t, filepath.Join(alloc, "web", src), source)
 		}
+		// The allocation, a whole directory of a task and what is above them hold the
+		// directories that the driver mounts itself: a task could put a link there.
+		for _, src := range []string{".", "local/..", "local/up", "..", "../", "../.", "../db", "../db/", "../new", "../..", "../../..", alloc, filepath.Join(alloc, "db"), alloc + "/./db/../"} {
+			_, _, err := mount(src)
+			must.Error(t, err, must.Sprintf("%s, volumes %v", src, enabled))
+		}
 		_, _, err := mount(host)
 		must.Eq(t, enabled, err == nil)
+		_, _, err = mount("/")
+		must.Eq(t, enabled, err == nil)
+
+		// The local driver of Docker mounts a host path as well.
+		for _, src := range []string{alloc, filepath.Join(alloc, "db"), filepath.Join(local, "host")} {
+			_, err := d.containerBinds(task, &TaskConfig{VolumeDriver: "local", Volumes: []string{src + ":/x"}})
+			must.Error(t, err)
+		}
+	}
+}
+
+// The directories that every container gets are not mounted through a link that took
+// the place of one.
+func TestDriver_OwnMounts_Links(t *testing.T) {
+	ci.Parallel(t)
+	for _, name := range []string{"alloc", "web/local", "web/secrets"} {
+		top := t.TempDir()
+		alloc, host := filepath.Join(top, "id"), filepath.Join(top, "host")
+		for _, dir := range []string{host, filepath.Join(alloc, "alloc"), filepath.Join(alloc, "web", "local"), filepath.Join(alloc, "web", "secrets")} {
+			must.NoError(t, os.MkdirAll(dir, 0o755))
+		}
+		task := &drivers.TaskConfig{Name: "web", AllocDir: alloc}
+		d := &Driver{logger: testlog.HCLogger(t), config: &DriverConfig{}}
+		_, err := d.containerBinds(task, &TaskConfig{})
+		must.NoError(t, err)
+
+		must.NoError(t, os.Remove(filepath.Join(alloc, name)))
+		must.NoError(t, os.Symlink(host, filepath.Join(alloc, name)))
+		_, err = d.containerBinds(task, &TaskConfig{})
+		must.ErrorContains(t, err, "symbolic link", must.Sprint(name))
 	}
 }
 

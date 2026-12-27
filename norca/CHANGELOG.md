@@ -58,6 +58,8 @@ BREAKING CHANGES:
 
 * scheduler: An enabled rebalancer with unchanged settings starts to drain nodes in larger pools. `min_improvement` (default `0.1`) is now by how much a drain makes the largest free block of CPU or of memory on one node larger, as a share of the drained node, whatever the number of nodes in the pool. Before, it was the drop of the fragmentation of the pool, which kept all but small pools from being drained. Look at the plans with `dry_run = true` before you let it drain, and set `min_improvement` anew when you changed it: the same value means something else. `Improvement` of the plans in the API has the new meaning too, and the events carry it as `ExpectedImprovement`.
 
+* docker: A job mounts neither the directory of the allocation nor the whole directory of a task, its own or another one, with `volumes` or `mount`: such a task is refused. `volumes = ["..:/x"]`, `volumes = [".:/x"]` and a new name next to the directories of the tasks, such as `../shared:/x`, are examples. Name a directory in it instead, such as `local`, `../alloc/shared` or `../<task>/local`. A relative path that leads above the allocation is refused as well; with `volumes.enabled = true` a job still mounts host paths, by their whole name.
+
 SECURITY:
 
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
@@ -121,6 +123,8 @@ SECURITY:
 * client: The tokens, certificates, sockets, log files and log pipes of a task, and the directories that the client makes for it, are read and written only where they belong: a link that a task puts in place of one leads neither to the host nor to another task any more. A log file or pipe that is something else is made again, with an error in the log of the client. The same holds for the files of a `template` block: its source, its destination, and what the function `file` reads. A mount or an image of a docker or qemu task that a link leads out of the directories of the task is refused. A task without isolation that runs as root (`raw_exec`) can do what root can, as before.
 
 * jobs: A task can't have the name of a directory that the client uses itself (`alloc`, `.containers`, `.templates`), nor a name of dots only. The servers refuse such a job, and the client such a task.
+
+* docker: The directories of an allocation that the driver mounts into each container (`alloc`, `local`, `secrets`) and the `/etc/hosts` that it makes for a group network are mounted only when they are what the client made: a link in the place of one fails the start of the task.
 
 FEATURES:
 

@@ -118,6 +118,39 @@ func CheckAllocPath(allocDir, path string, others ...string) error {
 // in allocdir, which imports this package.
 const sharedDirName = "alloc"
 
+// CheckMountSource is CheckAllocPath for a path of a job that is mounted into a
+// container. It also refuses the directory of the allocation and a whole directory of
+// a task, by any name and through any link: they hold the directories that the client
+// mounts into the containers itself, and a task that can write there could put a link
+// in the place of one. A name that is not there yet could become a task.
+func CheckMountSource(allocDir, path string) error {
+	rel, err := filepath.Rel(allocDir, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil
+	}
+	if err := CheckAllocPath(allocDir, path); err != nil {
+		return err
+	}
+	resolvedAlloc, err := resolveExisting(allocDir)
+	if err != nil {
+		return err
+	}
+	resolved, err := resolveExisting(path)
+	if err != nil {
+		return err
+	}
+	resolvedRel, err := filepath.Rel(resolvedAlloc, resolved)
+	if err != nil {
+		return err
+	}
+	for _, rel := range []string{rel, resolvedRel} {
+		if rel != sharedDirName && filepath.Dir(rel) == "." {
+			return fmt.Errorf("%s is the directory of the allocation, or the whole one of a task: use a directory in it, such as local", path)
+		}
+	}
+	return nil
+}
+
 func resolveExisting(path string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if !errors.Is(err, os.ErrNotExist) {

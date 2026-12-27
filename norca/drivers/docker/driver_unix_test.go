@@ -316,8 +316,8 @@ func TestDockerDriver_BindMountsHonorVolumesEnabledFlag(t *testing.T) {
 			name:            "relative outside task-dir default driver",
 			requiresVolumes: false,
 			volumeDriver:    "",
-			volumes:         []string{"../test-path:/tmp/taskpath"},
-			expectedVolumes: []string{"/tmp/nomad/alloc-dir/test-path:/tmp/taskpath"},
+			volumes:         []string{"../alloc/test-path:/tmp/taskpath"},
+			expectedVolumes: []string{"/tmp/nomad/alloc-dir/alloc/test-path:/tmp/taskpath"},
 		},
 		{
 			name:            "relative outside alloc-dir default driver",
