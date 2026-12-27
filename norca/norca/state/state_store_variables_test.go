@@ -734,3 +734,26 @@ func TestStateStore_Variables_DeleteCAS(t *testing.T) {
 		must.True(t, resp.IsOk())
 	})
 }
+
+// The names of namespaces keep their case: the variables of "Dev" are not counted
+// for "dev".
+func TestStateStore_VariablesQuota_NamespacesThatDifferInCase(t *testing.T) {
+	ci.Parallel(t)
+
+	s := testStateStore(t)
+	sizes := map[string]int64{"Dev": 100, "dev": 200}
+	index := uint64(10)
+	for namespace, size := range sizes {
+		sv := mock.VariableEncrypted()
+		sv.Namespace, sv.Data = namespace, make([]byte, size)
+		index++
+		must.NoError(t, s.VarSet(index, &structs.VarApplyStateRequest{Op: structs.VarOpSet, Var: sv}).Error)
+	}
+	for namespace, size := range sizes {
+		used, err := s.VariablesQuotaByNamespace(nil, namespace)
+		must.NoError(t, err)
+		must.NotNil(t, used)
+		must.Eq(t, namespace, used.Namespace)
+		must.Eq(t, size, used.Size)
+	}
+}

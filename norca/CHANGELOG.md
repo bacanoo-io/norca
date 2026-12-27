@@ -220,6 +220,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* jobs: Two jobs of a namespace whose IDs differ only in upper and lower case, such as `Web` and `web`, have versions, sources and evaluations of their own. Before, one overwrote the versions of the other, so a revert could take the wrong specification, and a finished evaluation of one cancelled the blocked evaluation of the other. In the same way, the variables of the namespaces `Dev` and `dev` are counted apart for their quotas.
+
 * evaluations: `norca eval delete -filter`, and `DELETE /v1/evaluations` with a filter, delete all evaluations that match and say how many are gone. Before, more than 728 of them were deleted in part, while the answer had the number of all. A reader that waits for a change of the evaluations learns of the deletion, and the jobs get their new status with it.
 
 * api: A list over all namespaces that is read in pages (`per_page`) has each element once and comes to an end, also when the name of one namespace is the name of another with `-` and more behind it, such as `dev` and `dev-eu`. Before, it could give the same pages again and again and leave out a namespace. Lists of jobs, volumes, variables, secrets, secret engines and network policies were affected.

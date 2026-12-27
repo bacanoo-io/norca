@@ -308,8 +308,7 @@ func jobVersionSchema() *memdb.TableSchema {
 						},
 
 						&memdb.StringFieldIndex{
-							Field:     "ID",
-							Lowercase: true,
+							Field: "ID",
 						},
 
 						&memdb.UintFieldIndex{
@@ -343,8 +342,7 @@ func jobSubmissionSchema() *memdb.TableSchema {
 						},
 
 						&memdb.StringFieldIndex{
-							Field:     "JobID",
-							Lowercase: true,
+							Field: "JobID",
 						},
 
 						&memdb.UintFieldIndex{
@@ -594,8 +592,7 @@ func evalTableSchema() *memdb.TableSchema {
 						},
 
 						&memdb.StringFieldIndex{
-							Field:     "JobID",
-							Lowercase: true,
+							Field: "JobID",
 						},
 
 						&memdb.StringFieldIndex{
@@ -1535,8 +1532,7 @@ func variablesQuotasTableSchema() *memdb.TableSchema {
 				AllowMissing: false,
 				Unique:       true,
 				Indexer: &memdb.StringFieldIndex{
-					Field:     "Namespace",
-					Lowercase: true,
+					Field: "Namespace",
 				},
 			},
 		},
