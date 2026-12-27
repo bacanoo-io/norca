@@ -521,8 +521,9 @@ func TestFSM_Apply_RaisesIndexOfTables(t *testing.T) {
 	ci.Parallel(t)
 
 	// The readers of these take the index of the object, or, for variables_quota,
-	// that of the variables
-	others := []string{"index", "autopilot-config", "cluster_meta", "job_submission", "scheduler_config", "variables_quota"}
+	// that of the variables. Nobody waits for the counts of the custom objects.
+	others := []string{"index", "autopilot-config", "cluster_meta", state.TableCustomObjectCounts, "job_submission",
+		"scheduler_config", "variables_quota"}
 	eachLogRequestRound(t, func(t *testing.T, seeded bool, entries []*raft.Log, names []string) {
 		fsm := logRequestFSM(t, seeded)
 		before := state.TestAllRows(t, fsm.State())

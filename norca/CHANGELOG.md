@@ -220,6 +220,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* objects: `max_objects_per_namespace` of an object kind holds for objects that are created at the same time. Each create counted the objects before the others were stored, so several could go past the limit together. The limit also no longer costs more time with the number of the objects that are there.
+
 * namespaces: Nothing new is written into a namespace that is deleted at the same moment. A custom object, a stack of Rigger, a secret, a secret engine, a network policy, an intention, a variable or an external service that was checked before the deletion and written after it was left in the namespace that was gone, and appeared again when a namespace of that name was created. Such a write is refused now, and the services of an allocation in a deleted namespace are left out. An object that is there can always be changed, so a controller can take away its finalizer.
 
 * event stream: When an external service loses the node that runs its checks, because the node is down or marked for a resync, the event has the type `ServiceRegistration`, since the service is still there. Before, it had `ServiceDeregistration` or `NodeResyncRequired`, and a consumer that keeps a catalog could drop an endpoint that works.

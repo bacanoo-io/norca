@@ -697,6 +697,7 @@ func (c *CustomObject) writeObject(w *objectWrite, reply *structs.CustomObjectWr
 		if !aclObj.AllowObjectOperation(objectACLNamespace(kind, namespace), kindRef, w.capability) {
 			return structs.ErrPermissionDenied
 		}
+
 		if attempt == 1 {
 			if err := c.srv.checkObjectWriteLimits(kind, w.args); err != nil {
 				return err
@@ -742,7 +743,7 @@ func (c *CustomObject) writeObject(w *objectWrite, reply *structs.CustomObjectWr
 			return err
 		}
 		if existing == nil && !w.dryRun {
-			if err := checkObjectCount(snap, kind, namespace); err != nil {
+			if err := snap.CheckObjectLimit(kind, namespace); err != nil {
 				return err
 			}
 		}

@@ -21,12 +21,16 @@ const (
 	// TableCustomObjects holds the custom objects.
 	TableCustomObjects = "custom_objects"
 
+	// TableCustomObjectCounts holds the number of the custom objects of each kind
+	// and namespace. It is made from the objects, so no snapshot has it.
+	TableCustomObjectCounts = "custom_object_counts"
+
 	// indexObjectLabels indexes custom objects by label key and value.
 	indexObjectLabels = "labels"
 )
 
 func init() {
-	RegisterSchemaFactories(objectKindsTableSchema, customObjectsTableSchema,
+	RegisterSchemaFactories(objectKindsTableSchema, customObjectsTableSchema, customObjectCountsTableSchema,
 		objectEventsTableSchema, objectTombstonesTableSchema)
 
 	// Every write that produces a CustomObject event updates one of these
@@ -90,6 +94,34 @@ func customObjectsTableSchema() *memdb.TableSchema {
 				AllowMissing: false,
 				Unique:       false,
 				Indexer:      &memdb.ConditionalIndex{Conditional: objectDeleting},
+			},
+		},
+	}
+}
+
+// customObjectCount is a row of TableCustomObjectCounts.
+type customObjectCount struct {
+	ID    string // see customObjectCountID
+	Count int
+}
+
+// customObjectCountID is one string, because a cluster-scoped kind has no namespace
+// and an index of two fields leaves out an empty one.
+func customObjectCountID(kindRef, namespace string) string {
+	return kindRef + "/" + namespace
+}
+
+// customObjectCountsTableSchema returns the MemDB schema of the table of the numbers
+// of custom objects.
+func customObjectCountsTableSchema() *memdb.TableSchema {
+	return &memdb.TableSchema{
+		Name: TableCustomObjectCounts,
+		Indexes: map[string]*memdb.IndexSchema{
+			indexID: {
+				Name:         indexID,
+				AllowMissing: false,
+				Unique:       true,
+				Indexer:      &memdb.StringFieldIndex{Field: "ID"},
 			},
 		},
 	}
@@ -378,6 +410,62 @@ func (s *StateStore) CustomObjectsByNamespace(ws memdb.WatchSet, namespace strin
 	return iter, nil
 }
 
+// countCustomObjectsTxn returns the number of the objects of a kind in a namespace ("" for
+// a cluster-scoped kind).
+func countCustomObjectsTxn(txn ReadTxn, kindRef, namespace string) (int, error) {
+	raw, err := txn.First(TableCustomObjectCounts, indexID, customObjectCountID(kindRef, namespace))
+	if err != nil {
+		return 0, fmt.Errorf("custom object count lookup failed: %w", err)
+	}
+	if raw == nil {
+		return 0, nil
+	}
+	return raw.(*customObjectCount).Count, nil
+}
+
+// addCustomObjectCountTxn changes the number of the objects of the kind and namespace
+// of obj. Who inserts or deletes an object calls it.
+func addCustomObjectCountTxn(txn WriteTxn, obj *structs.CustomObject, change int) error {
+	n, err := countCustomObjectsTxn(txn, obj.KindRef(), obj.Namespace)
+	if err != nil {
+		return err
+	}
+	row := &customObjectCount{ID: customObjectCountID(obj.KindRef(), obj.Namespace), Count: n + change}
+	if row.Count > 0 {
+		err = txn.Insert(TableCustomObjectCounts, row)
+	} else {
+		err = txn.Delete(TableCustomObjectCounts, row)
+	}
+	if err != nil {
+		return fmt.Errorf("custom object count update failed: %w", err)
+	}
+	return nil
+}
+
+// CheckObjectLimit returns an error if a namespace has as many objects of a kind as
+// the limit of the kind allows, so that no new one can be created.
+func (s *StateStore) CheckObjectLimit(kind *structs.ObjectKind, namespace string) error {
+	return checkObjectLimitTxn(s.db.ReadTxn(), kind, namespace)
+}
+
+func checkObjectLimitTxn(txn ReadTxn, kind *structs.ObjectKind, namespace string) error {
+	if kind.Limits == nil || kind.Limits.MaxObjectsPerNamespace <= 0 {
+		return nil
+	}
+	n, err := countCustomObjectsTxn(txn, kind.KindRef(), namespace)
+	if err != nil {
+		return err
+	}
+	if n < kind.Limits.MaxObjectsPerNamespace {
+		return nil
+	}
+	where := fmt.Sprintf("namespace %q", namespace)
+	if !kind.Namespaced {
+		where = "the cluster"
+	}
+	return structs.NewObjectLimitError("%s has %d objects of %s, the limit", where, n, kind.KindRef())
+}
+
 // CustomObjectByName returns the object or nil if it does not exist.
 func (s *StateStore) CustomObjectByName(ws memdb.WatchSet, group, kind, namespace, name string) (*structs.CustomObject, error) {
 	txn := s.db.ReadTxn()
@@ -447,6 +535,12 @@ func upsertCustomObjectTxn(txn *txn, index uint64, obj *structs.CustomObject, ex
 				return err
 			}
 		}
+		if err := checkObjectLimitTxn(txn, kind, obj.Namespace); err != nil {
+			return err
+		}
+		if err := addCustomObjectCountTxn(txn, obj, 1); err != nil {
+			return err
+		}
 		obj.CreateIndex = index
 	}
 	obj.ModifyIndex = index
@@ -504,6 +598,9 @@ func (s *StateStore) DeleteCustomObjectRequest(msgType structs.MessageType, inde
 
 	if err := txn.Delete(TableCustomObjects, existing); err != nil {
 		return fmt.Errorf("custom object deletion failed: %w", err)
+	}
+	if err := addCustomObjectCountTxn(txn, existing, -1); err != nil {
+		return err
 	}
 	if err := txn.Insert(tableIndex, &IndexEntry{TableCustomObjects, index}); err != nil {
 		return fmt.Errorf("index update failed: %w", err)
@@ -564,6 +661,9 @@ func deleteNamespaceObjectsTxn(txn *txn, index uint64, namespace string) error {
 		if err := txn.Delete(TableCustomObjects, obj); err != nil {
 			return fmt.Errorf("custom object deletion failed: %w", err)
 		}
+		if err := addCustomObjectCountTxn(txn, obj, -1); err != nil {
+			return err
+		}
 		if err := deleteObjectEventLogTxn(txn, index, structs.RiggerOperationKindRef, namespace, obj.Name, obj.ID); err != nil {
 			return err
 		}
@@ -589,7 +689,7 @@ func (r *StateRestore) CustomObjectRestore(obj *structs.CustomObject) error {
 	if err := r.txn.Insert(TableCustomObjects, obj); err != nil {
 		return fmt.Errorf("custom object insert failed: %w", err)
 	}
-	return nil
+	return addCustomObjectCountTxn(r.txn, obj, 1)
 }
 
 // objectEventFromChange returns the event stream event of a change in the

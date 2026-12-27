@@ -6,6 +6,7 @@ package norca
 import (
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -556,6 +557,45 @@ func TestObjectKindLimits(t *testing.T) {
 	must.NoError(t, err)
 	err = c.delete("default", "cb", nil, user.SecretID)
 	must.Eq(t, 429, errCode(t, err))
+}
+
+// Creates that run at the same time do not get past the limit together.
+func TestObjectKindLimits_ConcurrentCreates(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanupS := TestServer(t, nil)
+	defer cleanupS()
+	c := &objectClient{t: t, codec: rpcClient(t, s)}
+	testutil.WaitForLeader(t, s.RPC)
+
+	kind := testPGKind(true)
+	kind.Limits = &structs.ObjectKindLimits{MaxObjectsPerNamespace: 2}
+	_, err := c.upsertKind(kind, false, "")
+	must.NoError(t, err)
+
+	errs := make([]error, 16)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() {
+			var resp structs.CustomObjectWriteResponse
+			errs[i] = s.RPC("CustomObject.Apply", &structs.CustomObjectApplyRequest{
+				Object:       testPGObject("default", fmt.Sprintf("o%d", i), map[string]any{"version": "16"}),
+				WriteRequest: structs.WriteRequest{Region: "global", Namespace: "default"},
+			}, &resp)
+		})
+	}
+	wg.Wait()
+
+	created := 0
+	for _, err := range errs {
+		if err == nil {
+			created++
+			continue
+		}
+		must.Eq(t, 429, errCode(t, err))
+		must.ErrorContains(t, err, "2 objects")
+	}
+	must.Eq(t, 2, created)
 }
 
 func TestObjectKindLimits_Watches(t *testing.T) {

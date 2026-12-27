@@ -4,6 +4,7 @@
 package state
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -323,4 +324,126 @@ func TestStateStore_CustomObjectEvents(t *testing.T) {
 	must.Eq(t, uint64(2), events[3].Payload.(*structs.CustomObjectEvent).Object.Generation)
 	must.Eq(t, structs.TypeCustomObjectDeleted, events[4].Type)
 	must.Eq(t, structs.TypeObjectKindDeleted, events[5].Type)
+}
+
+// The limit of a kind is checked with the write itself: creates that run at the same
+// time all read a snapshot from before the others.
+func TestStateStore_CustomObjects_Limit(t *testing.T) {
+	ci.Parallel(t)
+
+	const group, kindName = "db.example.com", "Postgres"
+	store := testStateStore(t)
+	testNamespaces(t, store, "prod")
+	index := uint64(10)
+	next := func() uint64 { index++; return index }
+	upsertKind := func(limit int) {
+		kind := testObjectKind(group, kindName, true)
+		kind.Limits = &structs.ObjectKindLimits{MaxObjectsPerNamespace: limit}
+		must.NoError(t, store.UpsertObjectKind(structs.MsgTypeTestSetup, next(), kind))
+	}
+	create := func(namespace, name string) error {
+		return store.UpsertCustomObject(structs.MsgTypeTestSetup, next(), testCustomObject(group, kindName, namespace, name), 0)
+	}
+	// Each object and each count, also after a restore.
+	requireCounts := func(s *StateStore, want map[string]int) {
+		t.Helper()
+		for namespace, n := range want {
+			got, err := countCustomObjectsTxn(s.db.ReadTxn(), structs.ObjectKindRef(group, kindName), namespace)
+			must.NoError(t, err)
+			must.Eq(t, n, got)
+		}
+	}
+
+	upsertKind(2)
+	must.NoError(t, create("default", "a"))
+	must.NoError(t, create("default", "b"))
+	err := create("default", "c")
+	must.ErrorContains(t, err, `namespace "default" has 2 objects of db.example.com/Postgres, the limit`)
+	must.NoError(t, create("prod", "c"))
+	requireCounts(store, map[string]int{"default": 2, "prod": 1, "dev": 0})
+
+	// An object that is there can be changed at the limit.
+	a, err := store.CustomObjectByName(nil, group, kindName, "default", "a")
+	must.NoError(t, err)
+	must.NoError(t, store.UpsertCustomObject(structs.MsgTypeTestSetup, next(), a.Copy(), a.ModifyIndex))
+
+	// Below the number that is there, the limit only refuses new ones.
+	upsertKind(1)
+	must.ErrorContains(t, create("default", "c"), "the limit")
+	must.NoError(t, store.DeleteCustomObject(structs.MsgTypeTestSetup, next(), group, kindName, "default", "a", 0))
+	must.ErrorContains(t, create("default", "c"), "the limit")
+	must.NoError(t, store.DeleteCustomObject(structs.MsgTypeTestSetup, next(), group, kindName, "default", "b", 0))
+	requireCounts(store, map[string]int{"default": 0, "prod": 1})
+	must.NoError(t, create("default", "c"))
+
+	// A restored store counts what it was given.
+	restored := testStateStore(t)
+	restore, err := restored.Restore()
+	must.NoError(t, err)
+	must.NoError(t, restore.CustomObjectRestore(testCustomObject(group, kindName, "default", "a")))
+	must.NoError(t, restore.CustomObjectRestore(testCustomObject(group, kindName, "default", "b")))
+	must.NoError(t, restore.Commit())
+	requireCounts(restored, map[string]int{"default": 2, "prod": 0})
+}
+
+// The limit of a cluster-scoped kind is that of all its objects.
+func TestStateStore_CustomObjects_LimitOfClusterScopedKind(t *testing.T) {
+	ci.Parallel(t)
+
+	store := testStateStore(t)
+	kind := testObjectKind("db.example.com", "Class", false)
+	kind.Limits = &structs.ObjectKindLimits{MaxObjectsPerNamespace: 1}
+	must.NoError(t, store.UpsertObjectKind(structs.MsgTypeTestSetup, 10, kind))
+	create := func(index uint64, name string) error {
+		return store.UpsertCustomObject(structs.MsgTypeTestSetup, index, testCustomObject("db.example.com", "Class", "", name), 0)
+	}
+	must.NoError(t, create(11, "a"))
+	must.ErrorContains(t, create(12, "b"), "the cluster has 1 objects of db.example.com/Class, the limit")
+	must.NoError(t, store.DeleteCustomObject(structs.MsgTypeTestSetup, 13, "db.example.com", "Class", "", "a", 0))
+	must.NoError(t, create(14, "b"))
+}
+
+// The operations of Rigger that go with their namespace are not counted in a new one
+// of the same name.
+func TestStateStore_CustomObjects_CountAfterDeletedNamespace(t *testing.T) {
+	ci.Parallel(t)
+
+	store := testStateStore(t)
+	testNamespaces(t, store, "prod")
+	must.NoError(t, store.UpsertObjectKind(structs.MsgTypeTestSetup, 10,
+		testObjectKind(structs.RiggerObjectGroup, structs.RiggerOperationKind, true)))
+	must.NoError(t, store.UpsertCustomObject(structs.MsgTypeTestSetup, 11,
+		testCustomObject(structs.RiggerObjectGroup, structs.RiggerOperationKind, "prod", "one"), 0))
+	must.NoError(t, store.DeleteNamespaces(12, []string{"prod"}))
+
+	n, err := countCustomObjectsTxn(store.db.ReadTxn(), structs.RiggerOperationKindRef, "prod")
+	must.NoError(t, err)
+	must.Zero(t, n)
+}
+
+// A create must not cost more with the number of the objects that are there.
+func BenchmarkStateStore_UpsertCustomObject_Limit(b *testing.B) {
+	for _, n := range []int{100, 100_000} {
+		b.Run(fmt.Sprintf("objects=%d", n), func(b *testing.B) {
+			store := TestStateStore(b)
+			kind := testObjectKind("db.example.com", "Postgres", true)
+			must.NoError(b, store.UpsertObjectKind(structs.MsgTypeTestSetup, 1, kind))
+			index := uint64(1)
+			create := func() {
+				index++
+				obj := testCustomObject("db.example.com", "Postgres", "default", fmt.Sprintf("o%d", index))
+				must.NoError(b, store.UpsertCustomObject(structs.MsgTypeTestSetup, index, obj, 0))
+			}
+			for range n {
+				create()
+			}
+			limited := kind.Copy()
+			limited.Limits = &structs.ObjectKindLimits{MaxObjectsPerNamespace: 10_000_000}
+			index++
+			must.NoError(b, store.UpsertObjectKind(structs.MsgTypeTestSetup, index, limited))
+			for b.Loop() {
+				create()
+			}
+		})
+	}
 }
