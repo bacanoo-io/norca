@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -21,6 +22,10 @@ import (
 // freezer is the name of the cgroup subsystem used for stopping / starting
 // a group of processes
 const freezer = "freezer"
+
+// executorsCgroup is the name of the cgroup of v2, in the parent cgroup of the client, for
+// the executors whose task was stopped.
+const executorsCgroup = "executors"
 
 // thawed and frozen are the two states we put a cgroup in when trying to remove it
 var (
@@ -101,10 +106,14 @@ func (d *killer) v2(cgroup *cgroups.Cgroup) error {
 		return errors.New("missing cgroup")
 	}
 
-	// move executor (d.PID) into init.scope
-	editSelf := &editor{"init.scope"}
+	// Move the executor (d.pid) out of the cgroup, into one of our own beside it: a
+	// cgroup of the host, such as init.scope, is not on every host (Norca).
+	editSelf := &editor{filepath.Join(filepath.Dir(cgroup.Path), executorsCgroup)}
+	if err := os.MkdirAll(editSelf.path(""), 0o755); err != nil {
+		return fmt.Errorf("failed to create the cgroup of the executors: %w", err)
+	}
 	if err := editSelf.write("cgroup.procs", strconv.Itoa(d.pid)); err != nil {
-		return err
+		return fmt.Errorf("failed to move the executor out of the cgroup of the task: %w", err)
 	}
 
 	// write "1" to cgroup.kill

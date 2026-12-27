@@ -1518,6 +1518,8 @@ BUG FIXES:
 
 * client: The data of a previous allocation on another node (`ephemeral_disk { migrate = true }`) is moved also when it holds a Unix socket, a fifo or a device, which are left out, and when a task of the group never started. Before, the new allocation started without any of its data.
 
+* client: The children of a `raw_exec` or `qemu` task end with the task on a node with cgroups v2 and without systemd, such as Alpine Linux or an agent in a container. Before, only the main process ended, and the rest went on running after the allocation had stopped.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
