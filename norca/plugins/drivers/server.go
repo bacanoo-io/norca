@@ -6,6 +6,7 @@ package drivers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -137,6 +138,10 @@ func (b *driverPluginServer) StartTask(ctx context.Context, req *proto.StartTask
 		return nil, err
 	}
 
+	if handle == nil {
+		return nil, errors.New("the driver started the task but returned no handle for it")
+	}
+
 	var pbNet *proto.NetworkOverride
 	if net != nil {
 		pbNet = &proto.NetworkOverride{
@@ -166,13 +171,12 @@ func (b *driverPluginServer) WaitTask(ctx context.Context, req *proto.WaitTaskRe
 		return nil, err
 	}
 
-	var ok bool
 	var result *ExitResult
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case result, ok = <-ch:
-		if !ok {
+	case result = <-ch:
+		if result == nil {
 			return &proto.WaitTaskResponse{
 				Err: "channel closed",
 			}, nil
@@ -296,6 +300,9 @@ func (b *driverPluginServer) ExecTask(ctx context.Context, req *proto.ExecTaskRe
 	result, err := b.impl.ExecTask(req.TaskId, req.Command, timeout)
 	if err != nil {
 		return nil, taskErrToGrpc(err)
+	}
+	if result == nil {
+		return nil, errors.New("the driver ran the command but returned no result of it")
 	}
 	resp := &proto.ExecTaskResponse{
 		Stdout: result.Stdout,

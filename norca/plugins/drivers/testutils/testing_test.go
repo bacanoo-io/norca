@@ -358,3 +358,26 @@ func TestDriverPlugin_ErrTaskNotFound(t *testing.T) {
 		require.NotErrorIs(t, err, drivers.ErrTaskNotFound, name)
 	}
 }
+
+// An external driver that gives no result where it should fails the call, and
+// goes on.
+func TestDriverPlugin_NoResult(t *testing.T) {
+	harness := NewDriverHarness(t, &MockDriver{
+		StartTaskF: func(*drivers.TaskConfig) (*drivers.TaskHandle, *drivers.DriverNetwork, error) { return nil, nil, nil },
+		ExecTaskF:  func(string, []string, time.Duration) (*drivers.ExecTaskResult, error) { return nil, nil },
+		WaitTaskF: func(context.Context, string) (<-chan *drivers.ExitResult, error) {
+			ch := make(chan *drivers.ExitResult, 1)
+			ch <- nil
+			return ch, nil
+		},
+	})
+	defer harness.Kill()
+
+	_, _, err := harness.StartTask(&drivers.TaskConfig{ID: "t"})
+	require.ErrorContains(t, err, "no handle")
+	_, err = harness.ExecTask("t", nil, time.Second)
+	require.ErrorContains(t, err, "no result")
+	ch, err := harness.WaitTask(context.Background(), "t")
+	require.NoError(t, err)
+	require.Error(t, (<-ch).Err)
+}
