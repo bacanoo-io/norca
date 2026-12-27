@@ -71,3 +71,45 @@ func TestAPIClient_StopWithoutShutdownDelay(t *testing.T) {
 		must.SliceContains(t, events, "Skipping shutdown delay")
 	})
 }
+
+// The calls that collect garbage on a client node work through an agent.
+func TestAPIClient_CollectGarbage(t *testing.T) {
+	ci.Parallel(t)
+	ci.SkipWithoutMount(t) // the task must run
+
+	httpTest(t, nil, func(s *TestAgent) {
+		client := s.Client()
+		nodeID := s.client.NodeID()
+		for _, collect := range []struct {
+			name string
+			do   func(alloc *api.Allocation) error
+		}{
+			{name: "allocations-gc", do: func(a *api.Allocation) error { return client.Allocations().GC(a, nil) }},
+			{name: "nodes-gcalloc", do: func(a *api.Allocation) error { return client.Nodes().GcAlloc(a.ID, nil) }},
+			{name: "nodes-gc", do: func(a *api.Allocation) error { return client.Nodes().GC(nodeID, nil) }},
+		} {
+			job, _, task := lookupTestJob(collect.name, 1)
+			job.Type = pointer.Of("batch")
+			job.TaskGroups[0].ReschedulePolicy = nil
+			task.Config = map[string]any{"run_for": "1ms"}
+			_, _, err := client.Jobs().Register(job, nil)
+			must.NoError(t, err)
+			alloc := waitAllocStatus(t, client, firstAlloc(t, client, collect.name).ID, "complete", time.Minute)
+
+			_, _, err = client.AllocFS().Stat(alloc, "/", nil)
+			must.NoError(t, err)
+
+			must.NoError(t, collect.do(alloc), must.Sprint(collect.name))
+			must.Wait(t, wait.InitialSuccess(
+				wait.ErrorFunc(func() error {
+					if _, _, err := client.AllocFS().Stat(alloc, "/", nil); err == nil {
+						return fmt.Errorf("%s: the files of the allocation are still there", collect.name)
+					}
+					return nil
+				}),
+				wait.Timeout(time.Minute),
+				wait.Gap(100*time.Millisecond),
+			))
+		}
+	})
+}

@@ -192,6 +192,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* api: `Allocations.GC`, `Nodes.GC` and `Nodes.GcAlloc` of the Go client no longer return an error after a garbage collection that worked, and `Allocations.GC` uses its options (region, token, context).
+
 * api: `Allocations.Stop` of the Go client sends the parameters of its options. `alloc stop -no-shutdown-delay` and `job restart -no-shutdown-delay` waited for the `shutdown_delay` all the same.
 
 * api: The reader of a stream (`FrameReader`), which `alloc fs -f`, `alloc fs -tail`, `alloc logs` and `monitor` use, returns everything that was received before the stream ended, and then the error if there was one. Before, the end of a short file could be missing, and a broken stream could look like one that ended.

@@ -25,3 +25,22 @@ func TestAllocations_Stop_Options(t *testing.T) {
 		"PUT /v1/allocation/a/stop",
 	}, requests())
 }
+
+// The calls that collect garbage get an answer without a body, with their
+// options on the way.
+func TestClient_CollectGarbage(t *testing.T) {
+	testutil.Parallel(t)
+
+	for _, body := range []string{"", "null"} {
+		c, requests := recordingServer(t, body)
+		q := &QueryOptions{Region: "west"}
+		must.NoError(t, c.Allocations().GC(&Allocation{ID: "a"}, q))
+		must.NoError(t, c.Nodes().GcAlloc("a", q))
+		must.NoError(t, c.Nodes().GC("n", q))
+		must.Eq(t, []string{
+			"GET /v1/client/allocation/a/gc?region=west",
+			"GET /v1/client/allocation/a/gc?region=west",
+			"GET /v1/client/gc?node_id=n&region=west",
+		}, requests())
+	}
+}

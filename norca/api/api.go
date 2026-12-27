@@ -1189,16 +1189,15 @@ func parseWriteMeta(resp *http.Response, q *WriteMeta) error {
 
 // decodeBody is used to JSON decode a body
 func decodeBody(resp *http.Response, out interface{}) error {
-	switch resp.ContentLength {
-	case 0:
-		if out == nil {
-			return nil
-		}
-		return errors.New("Got 0 byte response with non-nil decode object")
-	default:
-		dec := json.NewDecoder(resp.Body)
-		return dec.Decode(out)
+	// The caller wants no answer. There can be a body all the same: an empty
+	// one that is compressed, for example.
+	if out == nil {
+		return nil
 	}
+	if resp.ContentLength == 0 {
+		return errors.New("Got 0 byte response with non-nil decode object")
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
 }
 
 // encodeBody prepares the reader to serve as the request body.
