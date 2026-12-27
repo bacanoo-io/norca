@@ -650,3 +650,12 @@ func TestChecker_Do_TCP_ClosesConnection(t *testing.T) {
 	_, err = conn.Read(make([]byte, 1))
 	must.ErrorIs(t, err, io.EOF)
 }
+
+// A check asks its service, whatever proxy the environment of the agent names.
+func TestChecker_Do_HTTP_NoProxy(t *testing.T) {
+	ci.Parallel(t)
+	c := New(testlog.HCLogger(t)).(*checker)
+	for _, client := range []*http.Client{c.httpClient, c.insecureHTTPClient} {
+		must.True(t, client.Transport.(*http.Transport).Proxy == nil)
+	}
+}

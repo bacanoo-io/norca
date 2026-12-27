@@ -254,6 +254,8 @@ BUG FIXES:
 
 * jobs: Constraints and affinities on attributes of devices compare numbers with units exactly, also very large ones and those of different units. A value that is not a number (`NaN`) is compared as a text, and a device plugin that reports one gets an error.
 
+* client: The checks of Norca services ask the service itself. With `HTTP_PROXY` or `HTTPS_PROXY` in the environment of the agent they went through the proxy, which got their headers, and whose answer decided whether a service was healthy.
+
 * client: A TCP check of a Norca service closes its connection. It stayed open until the garbage collector found it, on a quiet client for minutes, so checks with a short interval could use up the connections of a service.
 
 * client: The `/etc/hosts` file of an allocation gets the new address and hostname when its network is made again, for example after a restart of the machine. Before, the hostname of its containers resolved to the old address, which another allocation may have. Lines that tasks have added stay.

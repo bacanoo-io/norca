@@ -39,22 +39,31 @@ type Checker interface {
 
 // New creates a new Checker capable of executing HTTP and TCP checks.
 func New(log hclog.Logger) Checker {
-	httpClient := cleanhttp.DefaultPooledClient()
-	httpClient.Timeout = maxTimeoutHTTP
-
 	// The client of the checks with tls_skip_verify (Norca): a pool of its
 	// own, so no connection is shared with the verifying client.
-	insecure := cleanhttp.DefaultPooledTransport()
+	insecure := newTransport()
 	insecure.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // #nosec G402 -- asked for by tls_skip_verify
 	return &checker{
-		log:        log.Named("checks"),
-		httpClient: httpClient,
+		log: log.Named("checks"),
+		httpClient: &http.Client{
+			Transport: newTransport(),
+			Timeout:   maxTimeoutHTTP,
+		},
 		insecureHTTPClient: &http.Client{
 			Transport: insecure,
 			Timeout:   maxTimeoutHTTP,
 		},
 		clock: libtime.SystemClock(),
 	}
+}
+
+// newTransport returns a transport that goes to the service itself. The proxy
+// in the environment of the agent is there for downloads: it would answer in
+// place of the service, and get the headers of the check.
+func newTransport() *http.Transport {
+	transport := cleanhttp.DefaultPooledTransport()
+	transport.Proxy = nil
+	return transport
 }
 
 type checker struct {
