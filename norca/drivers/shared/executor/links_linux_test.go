@@ -27,6 +27,7 @@ func TestExecutor_Isolation_StateDir(t *testing.T) {
 	execCmd, allocDir := testExecCmd.command, testExecCmd.allocDir
 	defer allocDir.Destroy()
 	execCmd.Cmd = "/bin/echo"
+	execCmd.ResourceLimits = true // as the drivers do: a cgroup of its own
 	must.NoError(t, os.Symlink(host, filepath.Join(allocDir.SharedDir, "container")))
 
 	executor := NewExecutorWithIsolation(testlog.HCLogger(t), 0)
@@ -60,6 +61,7 @@ func TestExecutor_Isolation_MakeExecutable_Chroot(t *testing.T) {
 		defer allocDir.Destroy()
 		execCmd.Mounts = append(execCmd.Mounts, &drivers.MountConfig{TaskPath: host, HostPath: host, Readonly: true, Chroot: true})
 		execCmd.Cmd = filepath.Join(host, name)
+		execCmd.ResourceLimits = true // as the drivers do: a cgroup of its own
 
 		executor := NewExecutorWithIsolation(testlog.HCLogger(t), 0)
 		defer executor.Shutdown("SIGKILL", 0)
