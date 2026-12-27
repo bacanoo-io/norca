@@ -52,7 +52,8 @@ func TestConfig_Validate(t *testing.T) {
 		mutate func(c *Config)
 		want   string
 	}{
-		{"interval", func(c *Config) { c.Interval = 0 }, "rebalancer.interval must be greater than 0, not 0s"},
+		{"interval", func(c *Config) { c.Interval = 0 }, "rebalancer.interval must be at least 30s, not 0s"},
+		{"interval short", func(c *Config) { c.Interval = 30*time.Second - 1 }, "rebalancer.interval must be at least 30s, not 29.999999999s"},
 		{"max_concurrent_drains", func(c *Config) { c.MaxConcurrentDrains = 0 }, "rebalancer.max_concurrent_drains must be at least 1, not 0"},
 		{"drain_timeout", func(c *Config) { c.DrainTimeout = 0 }, "rebalancer.drain_timeout must be greater than 0, not 0s"},
 		{"fragmentation_threshold low", func(c *Config) { c.FragmentationThreshold = -0.1 }, "rebalancer.fragmentation_threshold must be between 0 and 1, not -0.1"},
@@ -85,6 +86,10 @@ func TestConfig_Validate(t *testing.T) {
 		})
 	}
 
+	shortest := DefaultConfig()
+	shortest.Interval = 30 * time.Second
+	must.NoError(t, shortest.Validate())
+
 	// It is no ratio.
 	for _, v := range []float64{0, 10} {
 		c := DefaultConfig()
@@ -112,7 +117,7 @@ func TestConfig_Validate(t *testing.T) {
 		c.NodeCooldown = -time.Second
 		c.Trigger = "always"
 		err := c.Validate()
-		must.EqError(t, err, "rebalancer.interval must be greater than 0, not 0s\n"+
+		must.EqError(t, err, "rebalancer.interval must be at least 30s, not 0s\n"+
 			"rebalancer.max_candidate_utilization must be less than rebalancer.max_target_utilization, not 0.85 >= 0.85\n"+
 			"rebalancer.max_score_loss must be a number of at least 0, not -1\n"+
 			"rebalancer.node_cooldown must not be negative, not -1s\n"+

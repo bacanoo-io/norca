@@ -13,6 +13,10 @@ import (
 	"time"
 )
 
+// minInterval is the shortest interval between two passes. A pass of a large region
+// can take that long, and a drain takes minutes.
+const minInterval = 30 * time.Second
+
 const (
 	// AfterDrainEligible leaves a drained node eligible for placements.
 	AfterDrainEligible = "eligible"
@@ -44,7 +48,7 @@ type Config struct {
 	// again.
 	DryRun bool
 
-	// Interval is how often the rebalancer looks at the pools.
+	// Interval is how often the rebalancer looks at the pools, at least minInterval.
 	Interval time.Duration
 
 	// MaxConcurrentDrains is the number of rebalance drains that may run at
@@ -143,8 +147,8 @@ func (c *Config) Copy() *Config {
 // the order of the settings table.
 func (c *Config) Validate() error {
 	var errs []error
-	if c.Interval <= 0 {
-		errs = append(errs, fmt.Errorf("rebalancer.interval must be greater than 0, not %s", c.Interval))
+	if c.Interval < minInterval {
+		errs = append(errs, fmt.Errorf("rebalancer.interval must be at least %s, not %s", minInterval, c.Interval))
 	}
 	if c.MaxConcurrentDrains < 1 {
 		errs = append(errs, fmt.Errorf("rebalancer.max_concurrent_drains must be at least 1, not %d", c.MaxConcurrentDrains))
