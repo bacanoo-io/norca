@@ -262,6 +262,103 @@ func TestManager_ConcurrentPlugins(t *testing.T) {
 	})
 }
 
+// A caller that waits for the first answer of a plugin does not wait for an instance that
+// is gone.
+func TestManager_ManagerForPlugin_InstanceGone(t *testing.T) {
+	ci.Parallel(t)
+	old := fakePlugin(0, dynamicplugins.PluginTypeCSINode) // it never answers
+
+	for _, tc := range []struct {
+		name string
+		end  func(pm *csiManager, ready *instanceManager)
+		err  string // empty: the volume manager of the ready instance
+	}{
+		{name: "replaced", end: func(pm *csiManager, ready *instanceManager) {
+			pm.instancesLock.Lock()
+			defer pm.instancesLock.Unlock()
+			pm.instances[old.Type][old.Name].shutdown()
+			pm.instances[old.Type][old.Name] = ready
+		}},
+		{name: "removed", err: "not found", end: func(pm *csiManager, _ *instanceManager) {
+			pm.handlePluginEvent(&dynamicplugins.PluginUpdateEvent{EventType: dynamicplugins.EventTypeDeregistered, Info: old})
+		}},
+		{name: "end of the client", err: "shut down", end: func(pm *csiManager, _ *instanceManager) {
+			pm.Shutdown()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ci.Parallel(t)
+			registry := setupRegistry(nil)
+			defer registry.Shutdown()
+			pm := testManager(t, registry, time.Hour)
+			pm.Run()
+			defer pm.shutdownCtxCancelFn()
+			must.NoError(t, registry.RegisterPlugin(old))
+			must.NoError(t, pm.WaitForPlugin(t.Context(), old.Type, old.Name))
+
+			ready := newInstanceManager(pm.logger, nil, nil, fakePlugin(1, old.Type))
+			ready.volumeManager = &volumeManager{}
+			close(ready.volumeManagerSetupCh)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			type result struct {
+				manager VolumeManager
+				err     error
+			}
+			done := make(chan result, 1)
+			go func() {
+				manager, err := pm.ManagerForPlugin(ctx, old.Name)
+				done <- result{manager, err}
+			}()
+			select {
+			case got := <-done:
+				t.Fatalf("it did not wait for the plugin: %+v", got)
+			case <-time.After(100 * time.Millisecond):
+			}
+			tc.end(pm, ready)
+			got := <-done
+			if tc.err != "" {
+				must.ErrorContains(t, got.err, tc.err)
+				return
+			}
+			must.NoError(t, got.err)
+			must.True(t, got.manager == VolumeManager(ready.volumeManager))
+		})
+	}
+}
+
+// The shutdown may meet a caller that makes an instance (run with -race), and no caller
+// makes one after it.
+func TestManager_Shutdown_WaitForPlugin(t *testing.T) {
+	ci.Parallel(t)
+	registry := setupRegistry(nil)
+	defer registry.Shutdown()
+	pm := testManager(t, registry, time.Hour)
+	const count = 20
+	for i := range count {
+		plugin := fakePlugin(i, dynamicplugins.PluginTypeCSINode)
+		plugin.Name = fmt.Sprint("plugin-", i)
+		must.NoError(t, registry.RegisterPlugin(plugin))
+	}
+	pm.Run()
+	var wg sync.WaitGroup
+	for i := range count {
+		wg.Go(func() {
+			_ = pm.WaitForPlugin(t.Context(), dynamicplugins.PluginTypeCSINode, fmt.Sprint("plugin-", i))
+		})
+	}
+	pm.Shutdown()
+	wg.Wait()
+	late := fakePlugin(count, dynamicplugins.PluginTypeCSINode)
+	late.Name = "late"
+	must.NoError(t, registry.RegisterPlugin(late))
+	must.ErrorContains(t, pm.WaitForPlugin(t.Context(), late.Type, late.Name), "shut down")
+	for _, instance := range pm.instances[dynamicplugins.PluginTypeCSINode] {
+		must.Error(t, instance.shutdownCtx.Err(), must.Sprint("an instance outlives the manager"))
+	}
+}
+
 // instanceManagerByTypeAndName is a test helper to get the instance
 // manager for the plugin, protected by the lock that the csiManager
 // will normally do internally

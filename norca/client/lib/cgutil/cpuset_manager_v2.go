@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/lib/cpuset"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-hclog"
@@ -210,8 +209,8 @@ func (c *cpusetManagerV2) CgroupPathFor(allocID, task string) CgroupPathGetter {
 	// The CgroupPathFor implementation must block until cgroup for allocID.task
 	// exists [and can accept a PID].
 	return func(ctx context.Context) (string, error) {
-		ticks, cancel := helper.NewSafeTimer(100 * time.Millisecond)
-		defer cancel()
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
 
 		for {
 			path := c.pathOf(makeID(allocID, task))
@@ -241,7 +240,7 @@ func (c *cpusetManagerV2) CgroupPathFor(allocID, task string) CgroupPathGetter {
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
-			case <-ticks.C:
+			case <-ticker.C:
 				continue
 			}
 		}
@@ -352,7 +351,11 @@ func (c *cpusetManagerV2) remove(path string) {
 	}
 
 	// get the list of pids managed by this scope (should be 0 or 1)
-	pids, _ := mgr.GetPids()
+	pids, err := mgr.GetPids()
+	if err != nil {
+		c.logger.Warn("failed to read the processes of a cgroup", "path", path, "error", err)
+		return
+	}
 
 	// do not destroy the scope if a PID is still present
 	// this is a normal condition when an agent restarts with running tasks
@@ -362,7 +365,7 @@ func (c *cpusetManagerV2) remove(path string) {
 	}
 
 	// remove the cgroup
-	if err3 := mgr.Destroy(); err3 != nil {
+	if err := mgr.Destroy(); err != nil {
 		c.logger.Warn("failed to cleanup cgroup", "path", path, "error", err)
 		return
 	}

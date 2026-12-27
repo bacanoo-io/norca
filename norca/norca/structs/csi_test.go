@@ -5,6 +5,7 @@
 package structs
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -322,6 +323,22 @@ func TestCSIVolume_Validate(t *testing.T) {
 	err := vol.Validate()
 	require.EqualError(t, err, "validation: missing namespace, only one of snapshot_id and clone_id is allowed, must include at least one capability block, required topology is missing segments field, required topology is missing segments field")
 
+}
+
+func TestCSIVolume_Validate_ID(t *testing.T) {
+	ci.Parallel(t)
+
+	validate := func(id string) error {
+		return (&CSIVolume{ID: id, Namespace: "default", PluginID: "p",
+			RequestedCapabilities: []*CSIVolumeCapability{{}}}).Validate()
+	}
+	for _, id := range []string{"data", "group/data", "a/b/c", "..data", "data[0]", "a/..b/...", "a b"} {
+		must.NoError(t, validate(id))
+	}
+	for _, id := range []string{".", "..", "/", "/data", "data/", "a//b", "../b/data", "a/../b", "a/./b", "a/.."} {
+		must.EqError(t, validate(id), fmt.Sprintf(
+			"validation: volume id %q must not have an empty, \".\" or \"..\" element between its slashes", id))
+	}
 }
 
 func TestCSIVolume_Merge(t *testing.T) {

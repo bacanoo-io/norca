@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/lib/cpuset"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-hclog"
@@ -165,30 +164,29 @@ func (c *cpusetManagerV1) CgroupPathFor(allocID, task string) CgroupPathGetter {
 			return "", fmt.Errorf("task %q not found", task)
 		}
 
-		timer, stop := helper.NewSafeTimer(0)
-		defer stop()
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
 
 		for {
-
-			if taskInfo.Error != nil {
-				break
-			}
-
-			if _, err := os.Stat(taskInfo.CgroupPath); os.IsNotExist(err) {
-				select {
-				case <-ctx.Done():
-					return taskInfo.CgroupPath, ctx.Err()
-				case <-timer.C:
-					timer.Reset(100 * time.Millisecond)
-					continue
+			// the lock is held while the cgroup is made, so it is complete here
+			c.mu.Lock()
+			err := taskInfo.Error
+			if err == nil {
+				_, err = os.Stat(taskInfo.CgroupPath)
+				if errors.Is(err, os.ErrNotExist) {
+					c.mu.Unlock()
+					select {
+					case <-ctx.Done():
+						return taskInfo.CgroupPath, ctx.Err()
+					case <-ticker.C:
+						continue
+					}
 				}
 			}
-			break
+			c.mu.Unlock()
+			return taskInfo.CgroupPath, err
 		}
-
-		return taskInfo.CgroupPath, taskInfo.Error
 	}
-
 }
 
 // task name -> task cgroup info
@@ -272,30 +270,28 @@ func (c *cpusetManagerV1) reconcileCpusets() {
 		c.logger.Error("could not write reserved cpuset.cpus", "path", c.reservedCpusetPath(), "cpuset_cpus", reservedCpuset.String(), "error", err)
 	}
 	for _, info := range taskCpusets {
-		if err := os.Mkdir(info.CgroupPath, 0755); err != nil && !os.IsExist(err) {
-			c.logger.Error("failed to create new cgroup path for task", "path", info.CgroupPath, "error", err)
-			info.Error = err
-			continue
-		}
-
-		// copy cpuset.mems from parent
-		_, parentMems, err := getCpusetSubsystemSettingsV1(filepath.Dir(info.CgroupPath))
-		if err != nil {
-			c.logger.Error("failed to read parent cgroup settings for task", "path", info.CgroupPath, "error", err)
-			info.Error = err
-			continue
-		}
-		if err := cgroups.WriteFile(info.CgroupPath, "cpuset.mems", parentMems); err != nil {
-			c.logger.Error("failed to write cgroup cpuset.mems setting for task", "path", info.CgroupPath, "mems", parentMems, "error", err)
-			info.Error = err
-			continue
-		}
-		if err := c.setCgroupCpusetCPUs(info.CgroupPath, info.Cpuset.String()); err != nil {
-			c.logger.Error("failed to write cgroup cpuset.cpus settings for task", "path", info.CgroupPath, "cpus", info.Cpuset.String(), "error", err)
-			info.Error = err
-			continue
+		// an error of an earlier round ends with a round that succeeds
+		info.Error = c.ensureTaskCgroup(info)
+		if info.Error != nil {
+			c.logger.Error("failed to set up the cgroup of a task", "path", info.CgroupPath, "cpus", info.Cpuset.String(), "error", info.Error)
 		}
 	}
+}
+
+// ensureTaskCgroup makes the cgroup of a task that reserves cores, with the memory nodes of
+// its parent.
+func (c *cpusetManagerV1) ensureTaskCgroup(info *TaskCgroupInfo) error {
+	if err := os.Mkdir(info.CgroupPath, 0755); err != nil && !os.IsExist(err) {
+		return err
+	}
+	_, parentMems, err := getCpusetSubsystemSettingsV1(filepath.Dir(info.CgroupPath))
+	if err != nil {
+		return fmt.Errorf("reading the settings of the parent: %w", err)
+	}
+	if err := cgroups.WriteFile(info.CgroupPath, "cpuset.mems", parentMems); err != nil {
+		return err
+	}
+	return c.setCgroupCpusetCPUs(info.CgroupPath, info.Cpuset.String())
 }
 
 // setCgroupCpusetCPUs will compare an existing cpuset.cpus value with an expected value, overwriting the existing if different

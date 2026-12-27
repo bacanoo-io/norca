@@ -208,6 +208,7 @@ func (c *ClientCSIControllerDetachVolumeRequest) ToCSIRequest() *csi.ControllerU
 	return &csi.ControllerUnpublishVolumeRequest{
 		ExternalID: c.VolumeID,
 		NodeID:     c.ClientCSINodeID,
+		Secrets:    c.Secrets,
 	}
 }
 

@@ -136,6 +136,12 @@ SECURITY:
 
 * jobs: A task can't have the name of a directory that the client uses itself (`alloc`, `.containers`, `.templates`), nor a name of dots only. The servers refuse such a job, and the client such a task.
 
+* client: Following a file or the logs of an allocation (`norca alloc fs -f`, `norca alloc logs -f`) ends when the file can no longer be reached. Before, some errors of the file system at that moment ended the client.
+
+* csi: Every CSI volume has directories of its own below those of its namespace on a client, and every plugin below those of its type, whatever the ID is. A volume or a plugin whose ID has an empty, `.` or `..` element between its slashes, such as `a//b`, is refused when it is registered or created, and when the job of the plugin is registered. Other IDs with a `/` are allowed as before.
+
+* client: Reading the logs of an allocation (`norca alloc logs`) takes no more than its share of the client when a file with the name of a log can not be read. Such a file is left out and the follow goes on with the next one; without `-f` the command ends. Before, the client listed the directory without a pause, or sent a log again.
+
 FEATURES:
 
 * ui: the page of a batch job shows for each task group how much of its work is done, and the button "Run again" does all of its work again. The page of an allocation says why its work runs again, and a placement failure says when the room is held by allocations that may not be preempted. "Run again" keeps the counts that `job scale` has set. It is not there for a job that a periodic job launched or that was dispatched.
@@ -1554,6 +1560,34 @@ BUG FIXES:
 * plugins: A driver or device plugin that does not answer no longer blocks the agent or a task for ever. The plugin has one minute to describe itself, and 5 minutes to take its configuration or to reserve devices; the error names the call. A stop of the task ends the wait for a reservation at once.
 
 * csi: A plugin that needs more than a second to say its name is no longer killed. It has the `health_timeout` of its task for that, as for its health check, and is asked again after an error.
+
+* csi: A volume is unstaged on a client only when no allocation there uses it any more. Before, the stop of one allocation could unstage it under another one, after a restart of the client, after an update of the node plugin, or when the allocations had `mount_options`. The statistics of a volume also go on after a restart of the client or an update of the plugin.
+
+* client: A task that empties its `secrets` directory, or its shared `alloc` directory, no longer makes the client mount the directory a second time at the next start of the client or the task. The secrets were hidden and reported as lost, and the directory of the allocation could not be removed. The file `.nomad-mount` is not in the `secrets` directory any more.
+
+* client: A file that was cut while it was copied into the chroot of a task, by a full disk or the end of the client, is copied again at the next start of the task. Before, the task ran with the part of the library or program that was there.
+
+* client: A source of `chroot_env` that the client cannot read, such as one on a network file system that is away, fails the start of the task with the reason. Before, it ended the client.
+
+* client: The data of a previous allocation on another node (`ephemeral_disk { migrate = true }`) is moved also when it holds a Unix socket, a fifo or a device, which are left out, and when a task of the group never started. Before, the new allocation started without any of its data.
+
+* client: The children of a `raw_exec` or `qemu` task end with the task on a node with cgroups v2 and without systemd, such as Alpine Linux or an agent in a container. Before, only the main process ended, and the rest went on running after the allocation had stopped.
+
+* client: On cgroups v2 the start of a task waits for its cgroup for as long as it takes. When the cgroup came later than 0.1 seconds, the start failed after its whole time limit.
+
+* client: On cgroups v1 a task with reserved cores starts again once the error of its cgroup is gone. Before, each later start failed with the old error.
+
+* client: Requests for the statistics of the host right after the start of the client, before the first collection, can no longer end the client or bring wrong first values.
+
+* csi: The controller plugin gets the `secrets` of a volume also when the volume is detached from a node. With a plugin that needs them, no detach worked, and the volume could not move to another node.
+
+* csi: Many starts or stops of plugin tasks at the same time can no longer block the registration of plugins and all mounts of volumes on a client until it is restarted.
+
+* csi: A mount no longer waits its whole time limit for a plugin whose allocation was replaced before it had answered; it goes on with the new one.
+
+* client: A new list of servers that arrives while the client looks for a server that answers is no longer replaced with the old one.
+
+* client: The CPU use of a node no longer counts the time of its virtual machines twice, and the time in which a CPU waits for a disk counts as idle.
 
 REMOVED:
 

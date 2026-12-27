@@ -76,8 +76,6 @@ func Init(configCpuTotalCompute uint64) error {
 			// compute ticks using only power core, until we add support for
 			// detecting little cores on non-apple platforms
 			detectedCpuTotalTicks = uint64(cpuPowerCoreCount) * cpuPowerCoreMHz
-
-			initErr = err
 		}
 
 		stats.SetCpuTotalTicks(detectedCpuTotalTicks)

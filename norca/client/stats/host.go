@@ -77,7 +77,7 @@ type HostStatsCollector struct {
 	numCores             int
 	statsCalculator      map[string]*HostCpuStatsCalculator
 	hostStats            *HostStats
-	hostStatsLock        sync.RWMutex
+	hostStatsLock        sync.Mutex // also held for a collection
 	allocDir             string
 	deviceStatsCollector DeviceStatsCollector
 
@@ -223,8 +223,8 @@ func (h *HostStatsCollector) collectDeviceGroupStats() []*DeviceGroupStats {
 
 // Stats returns the host stats that has been collected
 func (h *HostStatsCollector) Stats() *HostStats {
-	h.hostStatsLock.RLock()
-	defer h.hostStatsLock.RUnlock()
+	h.hostStatsLock.Lock()
+	defer h.hostStatsLock.Unlock()
 
 	if h.hostStats == nil {
 		if err := h.collectLocked(); err != nil {
@@ -275,11 +275,13 @@ func NewHostCpuStatsCalculator() *HostCpuStatsCalculator {
 
 // Calculate calculates the current cpu usage percentages
 func (h *HostCpuStatsCalculator) Calculate(times cpu.TimesStat) (idle float64, user float64, system float64, total float64) {
-	currentIdle := times.Idle
+	// The kernel counts the time of guests in user and nice as well, and a CPU that waits
+	// for a disk does no work (Norca).
+	currentIdle := times.Idle + times.Iowait
 	currentUser := times.User
 	currentSystem := times.System
-	currentBusy := times.User + times.System + times.Nice + times.Iowait + times.Irq +
-		times.Softirq + times.Steal + times.Guest + times.GuestNice
+	currentBusy := times.User + times.System + times.Nice + times.Irq +
+		times.Softirq + times.Steal
 	currentTotal := currentIdle + currentBusy
 
 	deltaTotal := currentTotal - h.prevTotal

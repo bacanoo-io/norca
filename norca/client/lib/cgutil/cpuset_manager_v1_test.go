@@ -244,3 +244,27 @@ func TestCpusetManager_V1_HostCores(t *testing.T) {
 	all.RemoveAlloc(alloc.ID)
 	all.reconcileCpusets()
 }
+
+// The start of a task fails with the error of its cgroup only as long as there is one.
+func TestCpusetManager_V1_CgroupPathFor_ErrorEnds(t *testing.T) {
+	testutil.CgroupsCompatibleV1(t)
+	manager, cleanup := tmpCpusetManagerV1(t)
+	defer cleanup()
+	alloc := mock.Alloc()
+	alloc.AllocatedResources.Tasks["web"].Cpu.ReservedCores = manager.parentCpuset.ToSlice()[:1]
+	task := alloc.AllocatedResources.Tasks["web"]
+	path, _ := manager.getCgroupPathsForTask(alloc.ID, "web")
+	info := &TaskCgroupInfo{CgroupPath: path, Cpuset: cpuset.New(task.Cpu.ReservedCores...)}
+	manager.cgroupInfo[alloc.ID] = allocTaskCgroupInfo{"web": info}
+
+	info.CgroupPath = filepath.Join(path, "missing", "parent")
+	manager.reconcileCpusets()
+	_, err := manager.CgroupPathFor(alloc.ID, "web")(t.Context())
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	info.CgroupPath = path
+	manager.reconcileCpusets()
+	got, err := manager.CgroupPathFor(alloc.ID, "web")(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, path, got)
+}

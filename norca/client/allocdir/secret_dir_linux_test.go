@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/shoenig/test/must"
 	"golang.org/x/sys/unix"
 )
@@ -49,7 +51,7 @@ func tmpfsSecretDirs(t *testing.T) map[string]string {
 }
 
 // onTmpfs reports whether dir is the root of a tmpfs that createSecretDir
-// mounted: the file system is a tmpfs and it holds the marker.
+// mounted: the file system is a tmpfs of its own.
 func onTmpfs(t *testing.T, dir string) bool {
 	t.Helper()
 	var st unix.Statfs_t
@@ -100,4 +102,76 @@ func TestMountLostSecretDirs(t *testing.T) {
 			must.False(t, lost, must.Sprint("lost reported again"))
 		})
 	}
+}
+
+func mountsBelow(t *testing.T, dir string) (n int) {
+	t.Helper()
+	b, err := os.ReadFile("/proc/self/mountinfo")
+	must.NoError(t, err)
+	for line := range strings.SplitSeq(string(b), "\n") {
+		if strings.Contains(line, dir) {
+			n++
+		}
+	}
+	return n
+}
+
+// What is mounted does not depend on what a task has left in its directories: nothing is
+// mounted twice, so nothing is hidden, and the allocation can be destroyed.
+func TestTaskDir_Remount_EmptyDirs(t *testing.T) {
+	ci.Parallel(t)
+	if unix.Geteuid() != 0 {
+		t.Skip("mounting a tmpfs needs root")
+	}
+	root := t.TempDir()
+	d := NewAllocDir(testlog.HCLogger(t), root, "test")
+	must.NoError(t, d.Build())
+	td := d.NewTaskDir(t1.Name)
+	must.NoError(t, td.Build(true, nil))
+	mounts := mountsBelow(t, root)
+	must.Eq(t, 3, mounts)
+	t.Cleanup(func() {
+		for _, dir := range []string{td.SecretsDir, td.PrivateDir, td.SharedTaskDir} {
+			for unix.Unmount(dir, unix.MNT_DETACH) == nil {
+			}
+		}
+	})
+
+	for _, dir := range []string{td.SecretsDir, td.PrivateDir, td.SharedTaskDir} {
+		entries, err := os.ReadDir(dir)
+		must.NoError(t, err)
+		for _, entry := range entries {
+			must.NoError(t, os.RemoveAll(filepath.Join(dir, entry.Name())))
+		}
+	}
+
+	lost, err := td.Remount(true)
+	must.NoError(t, err)
+	must.False(t, lost, must.Sprint("secrets reported as lost"))
+	must.Eq(t, mounts, mountsBelow(t, root))
+	must.NoError(t, td.Build(true, nil))
+	must.Eq(t, mounts, mountsBelow(t, root))
+
+	must.NoError(t, d.Destroy())
+	must.Eq(t, 0, mountsBelow(t, root))
+}
+
+// The shared directory is mounted again when it is gone, also over what is there then.
+func TestTaskDir_Remount_SharedDir(t *testing.T) {
+	ci.Parallel(t)
+	if unix.Geteuid() != 0 {
+		t.Skip("a bind mount needs root")
+	}
+	d := NewAllocDir(testlog.HCLogger(t), t.TempDir(), "test")
+	must.NoError(t, d.Build())
+	defer d.Destroy()
+	td := d.NewTaskDir(t1.Name)
+	must.NoError(t, td.Build(true, nil))
+
+	must.NoError(t, unix.Unmount(td.SharedTaskDir, 0))
+	must.NoError(t, os.WriteFile(filepath.Join(td.SharedTaskDir, "stray"), nil, 0o600))
+	_, err := td.Remount(true)
+	must.NoError(t, err)
+	_, err = os.Stat(filepath.Join(td.SharedTaskDir, SharedDataDir))
+	must.NoError(t, err)
 }

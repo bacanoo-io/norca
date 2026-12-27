@@ -876,12 +876,25 @@ func (v *CSIVolume) Equal(o *CSIVolume) bool {
 	return false
 }
 
+// validateCSIID checks the ID of a volume or a plugin. It may have slashes, but it must
+// not look like a path that leads elsewhere.
+func validateCSIID(id string) error {
+	for element := range strings.SplitSeq(id, "/") {
+		if element == "" || element == "." || element == ".." {
+			return fmt.Errorf(`%q must not have an empty, "." or ".." element between its slashes`, id)
+		}
+	}
+	return nil
+}
+
 // Validate validates the volume struct, returning all validation errors at once
 func (v *CSIVolume) Validate() error {
 	errs := []string{}
 
 	if v.ID == "" {
 		errs = append(errs, "missing volume id")
+	} else if err := validateCSIID(v.ID); err != nil {
+		errs = append(errs, "volume id "+err.Error())
 	}
 	if v.PluginID == "" {
 		errs = append(errs, "missing plugin id")

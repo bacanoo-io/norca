@@ -45,7 +45,7 @@ type volumeManager struct {
 	eventer TriggerNodeEvent
 	plugin  csi.CSIPlugin
 
-	usageTracker *volumeUsageTracker
+	claims volumeClaims
 
 	// locks serializes the node operations on each volume
 	locks *volumeLocks
@@ -76,7 +76,7 @@ func newVolumeManager(logger hclog.Logger, eventer TriggerNodeEvent, plugin csi.
 		mountRoot:           rootDir,
 		containerMountPoint: containerRootDir,
 		requiresStaging:     requiresStaging,
-		usageTracker:        newVolumeUsageTracker(),
+		claims:              volumeClaims{root: filepath.Join(rootDir, ClaimsDirName)},
 		locks:               newVolumeLocks(),
 		externalNodeID:      externalID,
 	}
@@ -290,24 +290,25 @@ func (v *volumeManager) mountVolume(ctx context.Context, vol *structs.CSIVolume,
 	logger := v.logger.With("volume_id", vol.ID, "namespace", vol.Namespace, "alloc_id", alloc.ID)
 	ctx = hclog.WithContext(ctx, logger)
 
-	unlock, err := v.locks.lock(ctx, NewVolumeID(vol.Namespace, vol.ID))
+	volID := NewVolumeID(vol.Namespace, vol.ID)
+	unlock, err := v.locks.lock(ctx, volID)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
 
-	if v.requiresStaging {
+	// The claim comes first and stays when the mount fails: the volume may be mounted
+	// all the same. The unmount that follows takes it back.
+	if err = v.claims.add(alloc.ID, volID, usage, vol.RemoteID()); err != nil {
+		err = fmt.Errorf("failed to record the use of volume (%s): %w", vol.ID, err)
+	}
+
+	if err == nil && v.requiresStaging {
 		err = v.stageVolume(ctx, vol, usage, publishContext)
 	}
 
 	if err == nil {
 		mountInfo, err = v.publishVolume(ctx, vol, alloc, usage, publishContext)
-	}
-
-	if err == nil {
-		volID := NewVolumeID(vol.Namespace, vol.ID)
-		v.usageTracker.Claim(alloc.ID, volID, usage)
-		v.usageTracker.setRef(volID, usage, volumeRef{namespace: vol.Namespace, remoteID: vol.RemoteID()})
 	}
 
 	event := structs.NewNodeEvent().
@@ -390,6 +391,17 @@ func (v *volumeManager) unpublishVolume(ctx context.Context, volID VolumeID, rem
 	return fmt.Errorf("%w: %v", structs.ErrCSIClientRPCIgnorable, rpcErr)
 }
 
+// removeAllocDirs removes the directories of an unpublished volume, and those of the
+// allocation with its last volume. A directory that is not empty is still in use.
+func (v *volumeManager) removeAllocDirs(volID VolumeID, allocID string) {
+	top := filepath.Join(v.mountRoot, AllocSpecificDirName)
+	for dir := v.allocDirForVolume(v.mountRoot, volID, allocID); dir != top; dir = filepath.Dir(dir) {
+		if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return
+		}
+	}
+}
+
 func (v *volumeManager) UnmountVolume(ctx context.Context, req *UnmountRequest) error {
 	_, err := untilDone(ctx, func() (struct{}, error) {
 		return struct{}{}, v.unmountVolume(ctx, req)
@@ -410,8 +422,12 @@ func (v *volumeManager) unmountVolume(ctx context.Context, req *UnmountRequest) 
 	err = v.unpublishVolume(ctx, req.Volume, req.RemoteID, req.AllocID, req.Usage)
 
 	if err == nil || errors.Is(err, structs.ErrCSIClientRPCIgnorable) {
-		canRelease := v.usageTracker.Free(req.AllocID, req.Volume, req.Usage)
-		if v.requiresStaging && canRelease {
+		v.removeAllocDirs(req.Volume, req.AllocID)
+		last, claimErr := v.claims.remove(req.AllocID, req.Volume, req.Usage)
+		switch {
+		case claimErr != nil:
+			err = fmt.Errorf("failed to see whether volume (%s) is still used: %w", req.Volume.ID, claimErr)
+		case last && v.requiresStaging:
 			err = v.unstageVolume(ctx, req.Volume, req.RemoteID, req.Usage)
 		}
 	}

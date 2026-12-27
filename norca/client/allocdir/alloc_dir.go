@@ -26,8 +26,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	hclog "github.com/hashicorp/go-hclog"
 	multierror "github.com/hashicorp/go-multierror"
-	"github.com/hpcloud/tail/watch"
-	tomb "gopkg.in/tomb.v1"
 )
 
 const (
@@ -115,7 +113,7 @@ type AllocDirFS interface {
 	ReadAt(path string, offset int64) (io.ReadCloser, error)
 	Snapshot(w io.Writer) error
 	BlockUntilExists(ctx context.Context, path string) (chan error, error)
-	ChangeEvents(ctx context.Context, path string, curOffset int64) (*watch.FileChanges, error)
+	ChangeEvents(ctx context.Context, path string, curOffset int64) (*FileChanges, error)
 }
 
 // NewAllocDir initializes the AllocDir struct with allocDir as base path for
@@ -143,7 +141,8 @@ func (d *AllocDir) NewTaskDir(name string) *TaskDir {
 }
 
 // Snapshot creates an archive of the files and directories in the data dir of
-// the allocation and the task local directories
+// the allocation and the task local directories. As for Move, a directory that is not
+// there is left out, such as that of a task that never started.
 //
 // Since a valid tar may have been written even when an error occurs, a special
 // file "NOMAD-${ALLOC_ID}-ERROR.log" will be appended to the tar with the
@@ -174,7 +173,7 @@ func (d *AllocDir) Snapshot(w io.Writer) error {
 				// anyway.
 				d.logger.Warn("snapshotting failed and unable to write error marker", "error", writeErr)
 			}
-			return fmt.Errorf("failed to snapshot %s: %v", path, err)
+			return fmt.Errorf("failed to snapshot %s: %w", path, err)
 		}
 	}
 
@@ -186,6 +185,14 @@ func (d *AllocDir) Snapshot(w io.Writer) error {
 // and nothing that takes the place of a file or a directory in the meantime is
 // followed (Norca).
 func (d *AllocDir) snapshotPath(tw *tar.Writer, path string) error {
+	// Without its own directory the allocation is gone, with all its data.
+	if _, err := os.Stat(d.AllocDir); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		d.logger.Debug("a missing directory is not in the snapshot", "path", path)
+		return nil
+	}
 	parent, err := taskfs.OpenDir(d.AllocDir, filepath.Dir(path))
 	if err != nil {
 		return err
@@ -197,13 +204,18 @@ func (d *AllocDir) snapshotPath(tw *tar.Writer, path string) error {
 	if err != nil {
 		return err
 	}
-	return snapshotEntry(tw, parent, filepath.Base(path), relPath)
+	return d.snapshotEntry(tw, parent, filepath.Base(path), relPath)
 }
 
-func snapshotEntry(tw *tar.Writer, parent *taskfs.Dir, name, relPath string) error {
+func (d *AllocDir) snapshotEntry(tw *tar.Writer, parent *taskfs.Dir, name, relPath string) error {
 	fileInfo, err := parent.Lstat(name)
 	if err != nil {
 		return err
+	}
+	if mode := fileInfo.Mode(); !mode.IsRegular() && !mode.IsDir() && mode&os.ModeSymlink == 0 {
+		// a socket, a fifo or a device has no content that could be moved
+		d.logger.Info("a special file is not in the snapshot", "path", relPath, "mode", mode)
+		return nil
 	}
 	link := ""
 	if fileInfo.Mode()&os.ModeSymlink != 0 {
@@ -237,7 +249,7 @@ func snapshotEntry(tw *tar.Writer, parent *taskfs.Dir, name, relPath string) err
 			return err
 		}
 		for _, entry := range entries {
-			if err := snapshotEntry(tw, dir, entry.Name(), filepath.Join(relPath, entry.Name())); err != nil {
+			if err := d.snapshotEntry(tw, dir, entry.Name(), filepath.Join(relPath, entry.Name())); err != nil {
 				return err
 			}
 		}
@@ -715,17 +727,9 @@ func (d *AllocDir) BlockUntilExists(ctx context.Context, path string) (chan erro
 		return nil, fmt.Errorf("Path escapes the alloc directory")
 	}
 
-	// Get the path relative to the alloc directory
-	p := filepath.Join(d.AllocDir, path)
-	watcher := getFileWatcher(p)
 	returnCh := make(chan error, 1)
-	t := &tomb.Tomb{}
 	go func() {
-		<-ctx.Done()
-		t.Kill(nil)
-	}()
-	go func() {
-		returnCh <- watcher.BlockUntilExists(t)
+		returnCh <- d.waitForFile(ctx, path)
 		close(returnCh)
 	}()
 	return returnCh, nil
@@ -734,56 +738,51 @@ func (d *AllocDir) BlockUntilExists(ctx context.Context, path string) (chan erro
 // ChangeEvents watches for changes to the passed path relative to the
 // allocation directory. The offset should be the last read offset. The context is
 // used to clean up the watch.
-func (d *AllocDir) ChangeEvents(ctx context.Context, path string, curOffset int64) (*watch.FileChanges, error) {
+func (d *AllocDir) ChangeEvents(ctx context.Context, path string, curOffset int64) (*FileChanges, error) {
 	if escapes, err := escapingfs.PathEscapesAllocDir(d.AllocDir, "", path); err != nil {
 		return nil, fmt.Errorf("Failed to check if path escapes alloc directory: %v", err)
 	} else if escapes {
 		return nil, fmt.Errorf("Path escapes the alloc directory")
 	}
 
-	t := &tomb.Tomb{}
-	go func() {
-		<-ctx.Done()
-		t.Kill(nil)
-	}()
-
-	// Get the path relative to the alloc directory
-	p := filepath.Join(d.AllocDir, path)
-	watcher := getFileWatcher(p)
-	return watcher.ChangeEvents(t, curOffset)
+	return d.watchFile(ctx, path, curOffset)
 }
 
-// getFileWatcher returns a FileWatcher for the given path.
-func getFileWatcher(path string) watch.FileWatcher {
-	return watch.NewPollingFileWatcher(path)
-}
+// copySuffix is the end of the name of a file that is being copied.
+const copySuffix = ".norca-copy"
 
 // fileCopy from src to dst setting the permissions and owner (if uid & gid are
-// both greater than 0)
+// both greater than 0). dst is there only when it is complete: a copy that ends in the
+// middle, for a full disk or the end of the client, leaves a file of another name, which
+// the next copy replaces (Norca).
 func fileCopy(src, dst string, uid, gid int, perm os.FileMode) error {
-	// Do a simple copy.
 	srcFile, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("Couldn't open src file %v: %v", src, err)
 	}
 	defer srcFile.Close()
 
-	dstFile, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	tmp := dst + copySuffix
+	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("Couldn't remove an earlier copy %v: %v", tmp, err)
+	}
+	dstFile, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return fmt.Errorf("Couldn't create destination file %v: %v", dst, err)
 	}
-	defer dstFile.Close()
-
-	if _, err := io.Copy(dstFile, srcFile); err != nil {
-		return fmt.Errorf("Couldn't copy %q to %q: %v", src, dst, err)
+	_, err = io.Copy(dstFile, srcFile)
+	if err == nil && uid != idUnsupported && gid != idUnsupported {
+		err = dstFile.Chown(uid, gid)
 	}
-
-	if uid != idUnsupported && gid != idUnsupported {
-		if err := dstFile.Chown(uid, gid); err != nil {
-			return fmt.Errorf("Couldn't copy %q to %q: %v", src, dst, err)
-		}
+	// a file system may tell only now that it has no room for the content
+	err = errors.Join(err, dstFile.Close())
+	if err == nil {
+		err = os.Rename(tmp, dst)
 	}
-
+	if err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("Couldn't copy %q to %q: %w", src, dst, err)
+	}
 	return nil
 }
 
@@ -796,19 +795,6 @@ func pathExists(path string) bool {
 		}
 	}
 	return true
-}
-
-// pathEmpty returns true if a path exists, is listable, and is empty. If the
-// path does not exist or is not listable an error is returned. The path is that
-// of a directory in the directory of a task, and not of a link there (Norca).
-func pathEmpty(path string) (bool, error) {
-	dir, err := taskfs.OpenDir(taskfs.AllocDirOf(path), path)
-	if err != nil {
-		return false, err
-	}
-	defer dir.Close()
-	entries, err := dir.ReadDir()
-	return err == nil && len(entries) == 0, err
 }
 
 // createDir creates a directory structure inside the basepath. This functions

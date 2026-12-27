@@ -2213,6 +2213,7 @@ func streamGoroutines() []string {
 		if strings.Contains(g, "/streamframer.(*StreamFramer)") ||
 			strings.Contains(g, "/client.(*FileSystem)") ||
 			strings.Contains(g, "/client.(*Agent).monitor") ||
+			strings.Contains(g, "/allocdir.(*AllocDir)") ||
 			strings.Contains(g, "/client.blockUntilNextLog") {
 			out = append(out, g)
 		}

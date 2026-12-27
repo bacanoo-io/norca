@@ -36,8 +36,7 @@ func TestVolumeManager_collectStats(t *testing.T) {
 		AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
 		AccessMode:     structs.CSIVolumeAccessModeSingleNodeWriter,
 	}
-	vm.usageTracker.Claim("alloc-1", NewVolumeID("prod", "vol-1"), usage)
-	vm.usageTracker.setRef(NewVolumeID("prod", "vol-1"), usage, volumeRef{namespace: "prod", remoteID: "ext-1"})
+	must.NoError(t, vm.claims.add("alloc-1", NewVolumeID("prod", "vol-1"), usage, "ext-1"))
 
 	fake.NextNodeGetVolumeStatsResponse = &csi.NodeGetVolumeStatsResponse{
 		Bytes:     &csi.VolumeUsage{Used: 10, Available: 90, Total: 100},
@@ -83,12 +82,13 @@ func TestVolumeManager_collectStats(t *testing.T) {
 	must.SliceEmpty(t, vm.collectStats(context.Background(), "plug", now))
 
 	// Freed: nothing to ask.
-	must.True(t, vm.usageTracker.Free("alloc-1", NewVolumeID("prod", "vol-1"), usage))
+	last, err := vm.claims.remove("alloc-1", NewVolumeID("prod", "vol-1"), usage)
+	must.NoError(t, err)
+	must.True(t, last)
 	fake.NextNodeGetVolumeStatsErr = nil
 	calls := fake.NodeGetVolumeStatsCallCount
 	must.SliceEmpty(t, vm.collectStats(context.Background(), "plug", now))
 	must.Eq(t, calls, fake.NodeGetVolumeStatsCallCount)
-	must.MapEmpty(t, vm.usageTracker.refs)
 }
 
 // TestVolumeManager_collectStats_OneEntryPerVolume checks that a volume
@@ -101,8 +101,7 @@ func TestVolumeManager_collectStats_OneEntryPerVolume(t *testing.T) {
 	rw := &UsageOptions{AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem, AccessMode: structs.CSIVolumeAccessModeMultiNodeMultiWriter}
 	ro := &UsageOptions{ReadOnly: true, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem, AccessMode: structs.CSIVolumeAccessModeMultiNodeMultiWriter}
 	for _, u := range []*UsageOptions{rw, ro} {
-		vm.usageTracker.Claim("alloc-"+u.ToFS(), NewVolumeID("default", "vol-1"), u)
-		vm.usageTracker.setRef(NewVolumeID("default", "vol-1"), u, volumeRef{namespace: "default", remoteID: "ext-1"})
+		must.NoError(t, vm.claims.add("alloc-"+u.ToFS(), NewVolumeID("default", "vol-1"), u, "ext-1"))
 	}
 
 	out := vm.collectStats(context.Background(), "plug", time.Now())

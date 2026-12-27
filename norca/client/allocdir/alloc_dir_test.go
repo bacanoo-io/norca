@@ -464,24 +464,6 @@ func TestPathFuncs(t *testing.T) {
 	if pathExists(missingDir) {
 		t.Errorf("%q does not exist", missingDir)
 	}
-
-	if empty, err := pathEmpty(dir); err != nil || !empty {
-		t.Errorf("%q is empty and exists. empty=%v error=%v", dir, empty, err)
-	}
-	if empty, err := pathEmpty(missingDir); err == nil || empty {
-		t.Errorf("%q is missing. empty=%v error=%v", missingDir, empty, err)
-	}
-
-	filename := filepath.Join(dir, "just-some-file")
-	f, err := os.Create(filename)
-	if err != nil {
-		t.Fatalf("could not create %q: %v", filename, err)
-	}
-	f.Close()
-
-	if empty, err := pathEmpty(dir); err != nil || empty {
-		t.Errorf("%q is not empty. empty=%v error=%v", dir, empty, err)
-	}
 }
 
 func TestAllocDir_DetectContentType(t *testing.T) {

@@ -98,3 +98,22 @@ func TestVolumeManager_SameIDInTwoNamespaces(t *testing.T) {
 	}))
 	must.Eq(t, plugin.staged, plugin.unstaged)
 }
+
+// The directories of a volume are its own, directly below its namespace, whatever its ID is.
+func TestVolumeManager_DirectoriesOfVolume(t *testing.T) {
+	ci.Parallel(t)
+	manager := newVolumeManager(testlog.HCLogger(t), func(*structs.NodeEvent) {}, &csifake.Client{},
+		"/root", "/local/csi", true, "i-example")
+	usage := &UsageOptions{}
+
+	seen := map[string]string{}
+	for _, id := range []string{"data", "group/data", "group", "../b/data", "..", ".", "../..", "/data", "data/", "group%2Fdata"} {
+		vol := NewVolumeID("a", id)
+		staging := manager.stagingDirForVolume("/root", vol, usage)
+		must.Eq(t, filepath.Join("/root", StagingDirName, "a"), filepath.Dir(filepath.Dir(staging)), must.Sprint(id))
+		target := manager.targetForVolume("/root", vol, "alloc", usage)
+		must.Eq(t, filepath.Join("/root", AllocSpecificDirName, "alloc", "a"), filepath.Dir(filepath.Dir(target)), must.Sprint(id))
+		must.Eq(t, "", seen[staging], must.Sprintf("%q has the directory of another volume", id))
+		seen[staging] = id
+	}
+}

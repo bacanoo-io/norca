@@ -10,6 +10,7 @@ package servers
 import (
 	"math/rand"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -215,7 +216,8 @@ func (m *Manager) SetServers(servers Servers) bool {
 	return !equal
 }
 
-// Method to check if the arg list of servers is equal to the one we already have
+// Method to check if the arg list of servers is equal to the one we already have.
+// It sorts the arg list.
 func (m *Manager) serversAreEqual(servers Servers) bool {
 	// We use a copy of the server list here because determining
 	// equality requires a sort step which modifies the order of the server list
@@ -311,7 +313,7 @@ func (m *Manager) RebalanceServers() {
 	// healthy server.  NOTE: Do not iterate on the list directly because
 	// this loop mutates the server list in-place.
 	var foundHealthyServer bool
-	for i := 0; i < len(m.servers); i++ {
+	for range servers {
 		// Always test the first server.  Failed servers are cycled
 		// while Serf detects the node has failed.
 		srv := servers[0]
@@ -331,10 +333,12 @@ func (m *Manager) RebalanceServers() {
 		return
 	}
 
-	// Save the servers
+	// Save the order, unless another list came during the pings: that one is newer.
 	m.Lock()
-	m.servers = servers
-	m.Unlock()
+	defer m.Unlock()
+	if m.serversAreEqual(slices.Clone(servers)) {
+		m.servers = servers
+	}
 }
 
 // refreshServerRebalanceTimer is only called once m.rebalanceTimer expires.

@@ -162,3 +162,34 @@ func TestManagerInternal_refreshServerRebalanceTimer(t *testing.T) {
 		}
 	}
 }
+
+// pingFunc is called for the ping of a server.
+type pingFunc func()
+
+func (f pingFunc) Ping(net.Addr) error { f(); return nil }
+
+// A list that comes while the servers are pinged is newer than the one that is pinged.
+func TestManager_RebalanceServers_NewList(t *testing.T) {
+	ci.Parallel(t)
+	old := func() Servers { return Servers{{Addr: &fauxAddr{"s1"}}, {Addr: &fauxAddr{"s2"}}} }
+	for _, tc := range []struct {
+		name         string
+		during, want Servers
+	}{
+		{name: "other servers", during: Servers{{Addr: &fauxAddr{"s3"}}}, want: Servers{{Addr: &fauxAddr{"s3"}}}},
+		{name: "the same servers", during: old(), want: old()},
+		{name: "none", during: Servers{}, want: Servers{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var m *Manager
+			m = New(testlog.HCLogger(t), make(chan struct{}), pingFunc(func() { m.SetServers(tc.during) }))
+			m.SetServers(old())
+			m.RebalanceServers()
+			got := m.GetServers()
+			got.Sort()
+			if !got.Equal(tc.want) {
+				t.Fatalf("got %s, want %s", got, tc.want)
+			}
+		})
+	}
+}

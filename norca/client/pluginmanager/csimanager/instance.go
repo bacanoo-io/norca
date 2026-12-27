@@ -6,6 +6,7 @@ package csimanager
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/client/dynamicplugins"
@@ -14,6 +15,9 @@ import (
 )
 
 const managerFingerprintInterval = 30 * time.Second
+
+// errInstanceShutdown says that the instance of a plugin is gone.
+var errInstanceShutdown = errors.New("the instance of the plugin is shut down")
 
 // instanceManager is used to manage the fingerprinting and supervision of a
 // single CSI Plugin.
@@ -114,11 +118,14 @@ func (i *instanceManager) setupVolumeManager() {
 
 // VolumeManager returns the volume manager that is configured for the given plugin
 // instance. If called before the volume manager has been setup, it will block until
-// the volume manager is ready or the context is closed.
+// the volume manager is ready, the context is closed, or the instance is shut down, which
+// is errInstanceShutdown.
 func (i *instanceManager) VolumeManager(ctx context.Context) (VolumeManager, error) {
 	select {
 	case <-i.volumeManagerSetupCh:
 		return i.volumeManager, nil
+	case <-i.shutdownCtx.Done():
+		return nil, errInstanceShutdown
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

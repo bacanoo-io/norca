@@ -96,7 +96,7 @@ func TestVolumeManager_ConcurrentMountUnmount(t *testing.T) {
 	allocA, allocB := mock.Alloc(), mock.Alloc()
 
 	// allocB has the volume; its first mount is done before the test
-	manager.usageTracker.Claim(allocB.ID, volID, usage)
+	must.NoError(t, manager.claims.add(allocB.ID, volID, usage, vol.RemoteID()))
 	plugin.staged = true
 
 	var wg sync.WaitGroup

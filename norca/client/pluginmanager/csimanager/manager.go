@@ -6,6 +6,7 @@ package csimanager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -57,6 +58,9 @@ func New(config *Config) Manager {
 	}
 }
 
+// errManagerShutdown is the error of a call after the shutdown of the manager.
+var errManagerShutdown = errors.New("the CSI manager is shut down")
+
 type csiManager struct {
 	// instances should only be accessed after locking with instancesLock.
 	// It is a map of PluginType : [PluginName : *instanceManager]
@@ -90,25 +94,38 @@ func (c *csiManager) WaitForPlugin(ctx context.Context, pType, pID string) error
 	}
 	c.instancesLock.Lock()
 	defer c.instancesLock.Unlock()
+	if c.shutdownCtx.Err() != nil {
+		return errManagerShutdown
+	}
 	c.ensureInstance(p)
 	return nil
 }
 
 func (c *csiManager) ManagerForPlugin(ctx context.Context, pluginID string) (VolumeManager, error) {
-	c.instancesLock.RLock()
-	nodePlugins, hasAnyNodePlugins := c.instances["csi-node"]
-	mgr, hasPlugin := nodePlugins[pluginID]
-	// The wait for the first answer of the plugin below must not hold up the
-	// registration of the others.
-	c.instancesLock.RUnlock()
-	if !hasAnyNodePlugins {
-		return nil, fmt.Errorf("no storage node plugins found")
-	}
-	if !hasPlugin {
-		return nil, fmt.Errorf("plugin %s for type csi-node not found", pluginID)
-	}
+	for {
+		c.instancesLock.RLock()
+		nodePlugins, hasAnyNodePlugins := c.instances["csi-node"]
+		mgr, hasPlugin := nodePlugins[pluginID]
+		// The wait for the first answer of the plugin below must not hold up the
+		// registration of the others.
+		c.instancesLock.RUnlock()
+		if c.shutdownCtx.Err() != nil {
+			return nil, errManagerShutdown
+		}
+		if !hasAnyNodePlugins {
+			return nil, fmt.Errorf("no storage node plugins found")
+		}
+		if !hasPlugin {
+			return nil, fmt.Errorf("plugin %s for type csi-node not found", pluginID)
+		}
 
-	return mgr.VolumeManager(ctx)
+		volumeManager, err := mgr.VolumeManager(ctx)
+		if !errors.Is(err, errInstanceShutdown) {
+			return volumeManager, err
+		}
+		// Another instance took its place, or none. The lock is held from the end of
+		// an instance until it is replaced, so this one is not found again.
+	}
 }
 
 // Run starts a plugin manager and should return early
@@ -253,15 +270,14 @@ func (c *csiManager) Shutdown() {
 	// doing a resync
 	<-c.shutdownCh
 
-	// Shutdown all the instance managers in parallel
+	// Shutdown all the instance managers in parallel. The lock is for WaitForPlugin,
+	// which may still make one.
+	c.instancesLock.Lock()
+	defer c.instancesLock.Unlock()
 	var wg sync.WaitGroup
 	for _, pluginMap := range c.instances {
 		for _, mgr := range pluginMap {
-			wg.Add(1)
-			go func(mgr *instanceManager) {
-				mgr.shutdown()
-				wg.Done()
-			}(mgr)
+			wg.Go(mgr.shutdown)
 		}
 	}
 	wg.Wait()

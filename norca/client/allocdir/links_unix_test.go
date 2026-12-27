@@ -142,8 +142,55 @@ func TestAllocDir_Fifo(t *testing.T) {
 		must.NoError(t, err)
 		_, err = d.ReadAt(path, 0)
 		must.Error(t, err)
-		must.Error(t, d.Snapshot(io.Discard))
+		must.NoError(t, d.Snapshot(io.Discard))
 	})
+}
+
+// What can't be moved to another node, and what is not there, is left out of the archive. The
+// rest is moved, as on the same node.
+func TestAllocDir_Snapshot_LeavesOut(t *testing.T) {
+	ci.Parallel(t)
+	d, td := newSecretsTestDir(t)
+	d.NewTaskDir(t2.Name) // never started
+	data := filepath.Join(d.SharedDir, SharedDataDir)
+	must.NoError(t, syscall.Mkfifo(filepath.Join(data, "fifo"), 0o600))
+	// the name of a socket is short, so it is bound in the working directory
+	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	must.NoError(t, err)
+	defer syscall.Close(fd)
+	dir, err := os.MkdirTemp("", "s")
+	must.NoError(t, err)
+	defer os.RemoveAll(dir)
+	must.NoError(t, syscall.Bind(fd, &syscall.SockaddrUnix{Name: filepath.Join(dir, "sock")}))
+	must.NoError(t, os.Rename(filepath.Join(dir, "sock"), filepath.Join(td.LocalDir, "a.sock")))
+	must.NoError(t, os.WriteFile(filepath.Join(data, "x"), []byte("data"), 0o600))
+
+	must.Eq(t, []string{"alloc/data||", "alloc/data/x||data", "web/local||", "web/local/plain||plain"}, snapshotOf(t, d))
+
+	must.NoError(t, os.RemoveAll(data))
+	must.Eq(t, []string{"web/local||", "web/local/plain||plain"}, snapshotOf(t, d))
+
+	// without the directory of the allocation nothing is known of its data
+	must.NoError(t, d.Destroy())
+	must.ErrorIs(t, d.Snapshot(io.Discard), os.ErrNotExist)
+}
+
+// snapshotOf returns the entries of the archive as name|target of the link|content.
+func snapshotOf(t *testing.T, d *AllocDir) (got []string) {
+	t.Helper()
+	var buf bytes.Buffer
+	must.NoError(t, d.Snapshot(&buf))
+	r := tar.NewReader(&buf)
+	for {
+		hdr, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			return got
+		}
+		must.NoError(t, err)
+		b, err := io.ReadAll(r)
+		must.NoError(t, err)
+		got = append(got, hdr.Name+"|"+hdr.Linkname+"|"+string(b))
+	}
 }
 
 // Build runs again when the client starts again. What a task put in place of a shared
@@ -197,20 +244,6 @@ func TestAllocDir_Snapshot_Links(t *testing.T) {
 	must.NoError(t, os.Remove(filepath.Join(d.SharedDir, SharedDataDir)))
 	must.NoError(t, os.Symlink(host, filepath.Join(d.SharedDir, SharedDataDir)))
 
-	var buf bytes.Buffer
-	must.NoError(t, d.Snapshot(&buf))
-	var got []string
-	r := tar.NewReader(&buf)
-	for {
-		hdr, err := r.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		must.NoError(t, err)
-		b, err := io.ReadAll(r)
-		must.NoError(t, err)
-		got = append(got, hdr.Name+"|"+hdr.Linkname+"|"+string(b))
-	}
 	must.Eq(t, []string{
 		"alloc/data|" + host + "|",
 		"web/local||",
@@ -219,6 +252,6 @@ func TestAllocDir_Snapshot_Links(t *testing.T) {
 		"web/local/b/c||",
 		"web/local/b/c/f||deep",
 		"web/local/plain||plain",
-	}, got)
+	}, snapshotOf(t, d))
 	unchanged()
 }
