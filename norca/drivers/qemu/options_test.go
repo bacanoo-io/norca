@@ -127,6 +127,34 @@ func TestQemuDriver_Options(t *testing.T) {
 	})
 }
 
+// Any argument can name another image, so with image_paths alone a task has none.
+func TestQemuDriver_ArgsWithImagePaths(t *testing.T) {
+	paths, list := []string{"/srv/images"}, []string{"-nodefaults"}
+	for _, tc := range []struct {
+		name    string
+		conf    Config
+		args    []string
+		allowed bool
+	}{
+		{"image_paths alone", Config{ImagePaths: paths}, []string{"-nodefaults"}, false},
+		{"image_paths alone, no args", Config{ImagePaths: paths}, nil, true},
+		{"image_paths alone, empty args", Config{ImagePaths: paths}, []string{}, true},
+		{"both", Config{ImagePaths: paths, ArgsAllowList: list}, []string{"-nodefaults"}, true},
+		{"args_allowlist alone", Config{ArgsAllowList: list}, []string{"-nodefaults"}, true},
+		{"empty image_paths", Config{ImagePaths: []string{}}, []string{"-nodefaults"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := startScript(t, tc.conf, &TaskConfig{ImagePath: "local/x.img", Format: "raw", Args: tc.args}, nil)
+			if tc.allowed {
+				must.NoError(t, err)
+				return
+			}
+			must.ErrorContains(t, err, "image_paths")
+			must.ErrorContains(t, err, "args_allowlist")
+		})
+	}
+}
+
 // Where the operator limits the images, QEMU opens only one of a format that names no other file,
 // and does not find the format out by itself.
 func TestQemuDriver_Format(t *testing.T) {

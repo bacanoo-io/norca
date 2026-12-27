@@ -8900,6 +8900,13 @@ func (t *Task) Warnings() error {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("task network resources are deprecated. Please configure networking via group network block."))
 	}
 
+	// Only the nodes know their users, so this is no error.
+	if (t.Driver == "exec" || t.Driver == "java") && users.NeedsGroup(t.User) {
+		name, _ := users.SplitSpec(t.User)
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("Task user %q has no group: a node that has no user with that ID refuses "+
+			"the task, unless it allows root. Name a group too, as %q.", t.User, name+":"+name))
+	}
+
 	for idx, tmpl := range t.Templates {
 		if err := tmpl.Warnings(); err != nil {
 			err = multierror.Prefix(err, fmt.Sprintf("Template[%d]", idx))

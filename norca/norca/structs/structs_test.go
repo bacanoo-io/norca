@@ -454,6 +454,24 @@ func TestJob_Warnings(t *testing.T) {
 			},
 		},
 		{
+			Name:     "ID of a user without a group",
+			Expected: []string{`user "123456"`, `as "123456:123456"`},
+			Job: &Job{
+				Type:       JobTypeService,
+				TaskGroups: []*TaskGroup{{Tasks: []*Task{{Name: "a", Driver: "exec", User: "123456"}}}},
+			},
+		},
+		{
+			Name: "ID of a user with a group, or for another driver",
+			Job: &Job{
+				Type: JobTypeService,
+				TaskGroups: []*TaskGroup{{Tasks: []*Task{
+					{Name: "a", Driver: "java", User: "123456:123456"}, {Name: "b", Driver: "java", User: "0"},
+					{Name: "c", Driver: "exec", User: "web"}, {Name: "d", Driver: "docker", User: "123456"}, {Name: "e", Driver: "exec"},
+				}}},
+			},
+		},
+		{
 			Name:     "AutoPromote mixed TaskGroups",
 			Expected: []string{"auto_promote must be true for all groups"},
 			Job: &Job{
@@ -553,6 +571,9 @@ func TestJob_Warnings(t *testing.T) {
 					return
 				}
 				t.Fatal("Got no warnings when they were expected")
+			}
+			if len(c.Expected) == 0 {
+				t.Fatalf("Got warnings %q when none were expected", warnings)
 			}
 
 			a := warnings.Error()

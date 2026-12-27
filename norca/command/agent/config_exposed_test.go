@@ -161,39 +161,36 @@ func TestConfigSecrets_AllSettings(t *testing.T) {
 func TestExposedSecrets(t *testing.T) {
 	ci.Parallel(t)
 	if runtime.GOOS == "windows" {
-		t.Skip("the mode of a file does not tell who can read it")
+		t.Skip("needs links")
 	}
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	must.NoError(t, err)
-	must.NoError(t, os.Chmod(filepath.Dir(dir), 0o755)) // that of the test, made for its owner
-	must.NoError(t, os.Chmod(dir, 0o755))
+	must.NoError(t, os.Mkdir(filepath.Join(dir, "own"), 0o755))
 	write := func(name, content string, mode os.FileMode) string {
 		path := filepath.Join(dir, name)
-		must.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-		must.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-		must.NoError(t, os.Chmod(path, mode))
+		must.NoError(t, os.WriteFile(path, []byte(content), mode))
 		return path
 	}
 	const secret = `consul { token = "very-secret", auth = "user:very-secret" }`
-	shared := func(d string) bool { return d == dir || d == filepath.Join(dir, "closed") }
+	shared := func(d string) bool { return d == dir }
 
-	open := write("open.hcl", secret, 0o644)
+	// Root in a task reads a file whatever its mode is.
+	open, closed := write("open.hcl", secret, 0o644), write("closed.hcl", secret, 0o600)
 	link := filepath.Join(dir, "own", "link.hcl")
-	files := []string{
+	msgs := exposedSecrets([]string{
 		open,
-		write("closed.hcl", secret, 0o640),
+		closed,
 		write("harmless.hcl", `region = "a"`, 0o644),
 		write("own/open.hcl", secret, 0o644), // hidden from tasks
-		write("closed/open.hcl", secret, 0o644),
 		filepath.Join(dir, "gone.hcl"),
+	}, shared)
+	must.Len(t, 2, msgs)
+	for i, file := range []string{open, closed} {
+		for _, part := range []string{file, "consul.auth, consul.token", "Move it to a directory of its own"} {
+			must.StrContains(t, msgs[i], part)
+		}
+		must.StrNotContains(t, msgs[i], "very-secret")
 	}
-	must.NoError(t, os.Chmod(filepath.Join(dir, "closed"), 0o750))
-	msgs := exposedSecrets(files, shared)
-	must.Len(t, 1, msgs)
-	for _, part := range []string{open, "consul.auth, consul.token", "chmod o-r"} {
-		must.StrContains(t, msgs[0], part)
-	}
-	must.StrNotContains(t, msgs[0], "very-secret")
 
 	// What counts is the file, and not a link to it.
 	must.NoError(t, os.Symlink("../open.hcl", link))

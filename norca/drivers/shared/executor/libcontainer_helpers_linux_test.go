@@ -91,6 +91,39 @@ func TestSetProcessUser(t *testing.T) {
 	})
 }
 
+// The files can be of the job. They give no user the group root that does not have it on the
+// node. The tests run where nobody has the ID and the group 65534.
+func TestSetProcessUser_RootGroup(t *testing.T) {
+	ci.Parallel(t)
+	const passwd, group = "root:x:0:0::/:\nnobody:x:65534:65534::/:\n", "root:x:0:\nnogroup:x:65534:\n"
+	for _, tc := range []struct {
+		name, passwd, group string
+		refused, allowed    []string
+	}{
+		{"by the main group", "nobody:x:65534:0::/:\nweb:x:123456:0::/:\n", group,
+			[]string{"nobody", "65534", "web", "123456", "nobody:"}, []string{"nobody:nogroup", "123456:123456"}},
+		{"by another group", passwd + "web:x:123456:123456::/:\n", "root:x:0:nobody,web\nnogroup:x:65534:\n",
+			[]string{"nobody", "65534", "web", "123456"}, []string{"nobody:nogroup"}},
+		{"without an entry for the user", "root:x:0:0::/:\n", group, []string{"65534"}, []string{"65534:65534", "65534:nogroup"}},
+		// The client has refused these already, unless it allows root.
+		{"with root allowed", passwd, group, nil, []string{"nobody:0", "123456", "123456:0", "root", "0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rootfs := t.TempDir()
+			must.NoError(t, os.MkdirAll(filepath.Join(rootfs, "etc"), 0o755))
+			must.NoError(t, os.WriteFile(filepath.Join(rootfs, "etc", "passwd"), []byte(tc.passwd), 0o644))
+			must.NoError(t, os.WriteFile(filepath.Join(rootfs, "etc", "group"), []byte(tc.group), 0o644))
+			for _, spec := range tc.refused {
+				err := setProcessUser(&libcontainer.Process{}, &ExecCommand{TaskDir: rootfs}, spec)
+				must.ErrorContains(t, err, "group of root", must.Sprint(spec))
+			}
+			for _, spec := range tc.allowed {
+				must.NoError(t, setProcessUser(&libcontainer.Process{}, &ExecCommand{TaskDir: rootfs}, spec), must.Sprint(spec))
+			}
+		})
+	}
+}
+
 func TestSetProcessUser_SymlinkStaysInRootfs(t *testing.T) {
 	ci.Parallel(t)
 

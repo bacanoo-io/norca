@@ -162,16 +162,27 @@ func CgroupResources(cfg *drivers.TaskConfig) *drivers.Resources {
 	return &drivers.Resources{LinuxResources: &drivers.LinuxResources{CpusetCgroupPath: path}}
 }
 
-// capSysAdmin is the capability that a mount needs.
-const capSysAdmin = "CAP_SYS_ADMIN"
+// nodeCaps are the capabilities with which root in a task reaches more of the node than the
+// task shows it, so root has them only when a job names them.
+var nodeCaps = []string{"CAP_DAC_READ_SEARCH", "CAP_SYS_ADMIN", "CAP_SYS_MODULE"}
+
+// missingNodeCaps returns those of nodeCaps that are not in caps.
+func missingNodeCaps(caps []string) []string {
+	return slices.DeleteFunc(slices.Clone(nodeCaps), func(name string) bool { return slices.Contains(caps, name) })
+}
 
 // LogCapabilities logs the capabilities that a task has by its cap_add. Root has most of the
-// others too, but no mount works without this one, which the log tells the operator.
+// others too, and the log tells the operator which it does not have, and what that means.
 func LogCapabilities(logger hclog.Logger, user string, caps []string) {
 	logger.Debug("task capabilities", "capabilities", caps)
-	if name, _ := users.SplitSpec(user); users.IsRootUser(name) && !slices.Contains(caps, capSysAdmin) {
-		logger.Info("the task runs as root without the capability sys_admin, so it cannot mount anything; "+
-			"where it has to, name it in cap_add of the task and in allow_caps of the plugin", "user", user)
+	missing := missingNodeCaps(caps)
+	if name, _ := users.SplitSpec(user); !users.IsRootUser(name) || len(missing) == 0 {
+		return
+	}
+	logger.Info("the task runs as root without some capabilities; where it needs one, name it in cap_add of the task and in allow_caps of the plugin",
+		"user", user, "missing", missing)
+	if slices.Contains(missing, "CAP_SYS_ADMIN") {
+		logger.Info("the task cannot mount anything: it runs as root without the capability sys_admin", "user", user)
 	}
 }
 

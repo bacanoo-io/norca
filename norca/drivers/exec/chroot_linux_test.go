@@ -207,6 +207,68 @@ exit 0`
 	})
 }
 
+// The capability to pass all checks for reading gives root in a task more than what it sees: it
+// has it only when the operator allows it and the job names it. The file is in one file system
+// with a volume of the task, as it often is on a node.
+func TestExecDriver_ChrootFileOfNode(t *testing.T) {
+	ctestutils.RequireCgroupsWritable(t)
+	self, err := os.Executable()
+	must.NoError(t, err)
+	all := capabilities.Supported().Slice(false)
+	for _, tc := range []struct {
+		name    string
+		allow   []string
+		add     []string
+		changed bool
+	}{
+		{name: "not named", allow: all},
+		{name: "another one named", allow: all, add: []string{"net_admin"}},
+		{name: "named", allow: []string{"dac_read_search"}, add: []string{"dac_read_search"}, changed: true},
+		{name: "all", allow: []string{"all"}, add: []string{"all"}, changed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := newTask(t, &Config{AllowCaps: tc.allow})
+			task.User = "root"
+			node := t.TempDir()
+			must.NoError(t, unix.Mount("tmpfs", node, "tmpfs", 0, ""))
+			t.Cleanup(func() { _ = unix.Unmount(node, unix.MNT_DETACH) })
+			host, volume := filepath.Join(node, "host"), filepath.Join(node, "volume")
+			must.NoError(t, os.Mkdir(host, 0o755))
+			must.NoError(t, os.Mkdir(volume, 0o755))
+			must.NoError(t, os.WriteFile(filepath.Join(host, "file"), []byte("host"), 0o644))
+			task.addHost(t, map[string]string{host: "/opt/host", "/usr": "/opt/usr", filepath.Dir(self): "/opt/test"})
+			task.Mounts = append(task.Mounts, &drivers.MountConfig{TaskPath: "/volume", HostPath: volume})
+
+			out := task.run(t, &TaskConfig{CapAdd: tc.add}, "export LD_LIBRARY_PATH=/opt/usr/lib/x86_64-linux-gnu "+helperEnv+"=1; "+
+				"/opt/test/"+filepath.Base(self)+" -test.run '^TestHelper_ChangeFileOfNode$' -test.v")
+			must.SliceContainsFunc(t, out, "--- PASS: TestHelper_ChangeFileOfNode", strings.Contains, must.Sprint(out))
+			b, err := os.ReadFile(filepath.Join(host, "file"))
+			must.NoError(t, err)
+			must.Eq(t, tc.changed, string(b) == "changed", must.Sprint(out))
+		})
+	}
+}
+
+const helperEnv = "NORCA_TEST_IN_TASK"
+
+// TestHelper_ChangeFileOfNode is what the task of TestExecDriver_ChrootFileOfNode runs.
+func TestHelper_ChangeFileOfNode(t *testing.T) {
+	if os.Getenv(helperEnv) == "" {
+		t.Skip("only in a task")
+	}
+	handle, _, err := unix.NameToHandleAt(unix.AT_FDCWD, "/opt/host/file", 0)
+	must.NoError(t, err)
+	volume, err := unix.Open("/volume", unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	must.NoError(t, err)
+	file, err := unix.OpenByHandleAt(volume, handle, unix.O_WRONLY|unix.O_TRUNC)
+	if err != nil {
+		must.ErrorIs(t, err, unix.EPERM)
+		return
+	}
+	_, err = unix.Write(file, []byte("changed"))
+	must.NoError(t, err)
+}
+
 // A program of the node with the rights of its owner gives a task none.
 func TestExecDriver_ChrootSetuid(t *testing.T) {
 	ctestutils.RequireCgroupsWritable(t)

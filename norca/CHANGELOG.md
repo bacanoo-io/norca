@@ -6,6 +6,8 @@ BREAKING CHANGES:
 
 * exec, java: `pid_mode = "host"` and `ipc_mode = "host"` of a job are refused, unless the operator allows them with the new options `allow_host_pid_mode` and `allow_host_ipc_mode` in the configuration of the plugin, or has set the default mode of the plugin to `host`. The nodes that allow it have the attributes `driver.exec.host_pid_mode.enabled` and `driver.exec.host_ipc_mode.enabled` (`driver.java...` for java), and the servers place such a task only there: its group gets a constraint, which `norca job plan` names when no node fits. Before, the operator could not forbid it, and a task with such a mode sees the processes of the host.
 
+* client: Where `root` is refused as the user of a task (`user.checked_drivers`, `user.denylist`), a `user` that is only a number needs a group too, as `user = "1234:1234"`, unless the node has a user with that ID. Before, `exec` and `java` ran such a task with the group of root. When the node has the user, but the passwd file that the task sees does not, those drivers refuse the task for the same reason. `norca job validate`, `plan` and `run` warn about such a user.
+
 * qemu: Where the plugin has `image_paths`, a task needs the new option `format`, and only the formats `raw`, `vdi`, `vhdx` and `vpc` are allowed, as an image of another one can name further files, which `image_paths` does not see. Convert such an image, as with `qemu-img convert -O raw`. Without `image_paths` a task can set `format` too, and QEMU takes the image for that. It finds the format out by itself only when none is given, as before.
 
 * exec2: A task cannot run as `root`, unless the operator allows it: `exec2` is one of the default `user.checked_drivers`, as `exec`, `java` and `qemu` are.
@@ -14,7 +16,9 @@ BREAKING CHANGES:
 
 * exec, java: A task that does not run as `root` has only the Linux capabilities that its `cap_add` names, and none without it. A task that opens a port below 1024 needs `cap_add = ["net_bind_service"]`.
 
-* exec, java: A task that the operator lets run as `root` has the capability `sys_admin` only when its `cap_add` names it, or `all`, and `allow_caps` of the plugin has it. Without it no mount works in the task. Before, each such task had it, and could mount the files of the node again to write to them. The log of the client says so when a task starts as root without it. The other capabilities of root are as before.
+* qemu: Where the plugin has `image_paths` but no `args_allowlist`, a task with `args` is refused, as an argument can name another image. Set `args_allowlist` to the options that jobs may use. An option on that list is allowed with every value, so one that opens files, as `-drive`, `-blockdev`, `-hda` or `-cdrom`, is a way past `image_paths` again.
+
+* exec, java: A task that the operator lets run as `root` has the capabilities `sys_admin`, `dac_read_search` and `sys_module` only when its `cap_add` names them, or `all`, and `allow_caps` of the plugin has them. Without `sys_admin` no mount works in the task. Before, each such task had them, and could reach and change files of the node that it sees read only or not at all. `dac_override`, with which root reads and writes the files of other users in the task, stays, and so do the other capabilities of root. The log of the client names the missing ones when a task starts as root without them.
 
 * exec, java: The files of the node that a task has by the `chroot_env` of the client are read only, and programs with the setuid or setgid bit give no other rights there. A file of the task itself below such a directory, as a template with the destination `etc/app.conf`, and a mount at a path there that the node does not have fail the task before its start: use a destination outside, as `local/app.conf`, or name another set of paths in `chroot_env`. A `command` of the node that is not executable is not made so.
 
@@ -146,7 +150,7 @@ SECURITY:
 
 * object kinds, releases, variables: The work of checking something against a JSON Schema has a limit: for a schema of an object kind when it is written, and for each object, release and `crd/` variable that is checked. Before, a small schema that refers to itself often could keep the leader busy without an end, or take all its memory. A schema that needs too much work is refused with `the schema is too complex`, and one nested deeper than 128 levels is refused too; ordinary schemas are far from both. An object kind that is stored with such a schema can still be read and replaced, and its objects can be read and deleted. Texts of errors that quote a schema or a document are cut.
 
-* exec, java: A task no longer sees the configuration of the agent, whatever `chroot_env` and the modes of the files are: the directories given with `-config`, and those of the files given with it, are empty for it. A directory that other programs use too, as `/etc` itself or `/etc/default`, is not hidden. The agent warns at its start when a file of its configuration in such a directory has a secret, as a token of Consul or Vault or the `encrypt` key, and everyone on the node can read it.
+* exec, java: A task no longer sees the configuration of the agent, whatever `chroot_env` and the modes of the files are: the directories given with `-config`, and those of the files given with it, are empty for it. A directory that other programs use too, as `/etc` itself or `/etc/default`, is not hidden. The agent warns at its start when a file of its configuration in such a directory has a secret, as a token of Consul or Vault or the `encrypt` key, whatever the mode of the file is: a task that runs as `root` can read it. Move such a file to a directory of its own, as `/etc/norca.d`.
 
 * qemu: The driver sends the shutdown only to a monitor that is a socket in the directory of the task, and no longer follows a link there.
 
@@ -164,7 +168,7 @@ SECURITY:
 
 * raw_exec, qemu: A task with a `user` has the groups of that user only. Before, it was in the group of root too. A task that could read or write something only by this group cannot do so any more.
 
-* client: Where `root` is refused as the user of a task (`user.checked_drivers`, `user.denylist`), a job cannot name its group either, as in `user = "nobody:root"` or `"nobody:0"`, nor another group that has the ID 0 on the node. A `user` without a name before the colon, as `":www"`, counts as `root`, which it is for the drivers. `exec` and `java` also refuse a group with the ID of root in a group file which the task brings. The groups that a user has on the node by itself stay as they are.
+* client: Where `root` is refused as the user of a task (`user.checked_drivers`, `user.denylist`), a job cannot name its group either, as in `user = "nobody:root"` or `"nobody:0"`, nor another group that has the ID 0 on the node. A `user` without a name before the colon, as `":www"`, counts as `root`, which it is for the drivers. `exec` and `java` also refuse a user or a group that has the group of root only by a passwd or group file which the task brings. The groups that a user has on the node by itself stay as they are.
 
 * client: A user of `user.denylist` is refused however a job writes it: by the name, the ID, or with a group, and each user with the ID 0 counts as `root`. Before, the text was compared, so another way to write it passed. The drivers `exec` and `java` also refuse a name that has the ID of root in a passwd file which the task brings.
 

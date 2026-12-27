@@ -6,6 +6,7 @@ package taskrunner
 
 import (
 	"os/user"
+	"runtime"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -61,26 +62,38 @@ func TestTaskRunner_Validate_UserSpelling(t *testing.T) {
 			require.ErrorContains(t, check(driver, user), "is disallowed", "%s %s", driver, user)
 		}
 		for _, user := range []string{
-			"", "nobody", "1000", "1000:1000", "nobody:nogroup", "no-such-user", "rooted", "nobody:", "nobody:no-such-group", "nobody:rooted",
+			"", "nobody", "123456:123456", "123456:nogroup", "nobody:nogroup", "no-such-user", "rooted", "nobody:", "nobody:no-such-group", "nobody:rooted",
 		} {
 			require.NoError(t, check(driver, user), "%s %s", driver, user)
 		}
 	}
 	require.ErrorContains(t, check("exec", "nobody:root"), `group "root"`)
+	// For an ID that the node does not know, the drivers take the group root.
+	for _, driver := range []string{"exec", "java", "qemu", "exec2"} {
+		if runtime.GOOS == "windows" {
+			break // a user has no such ID there
+		}
+		for _, user := range []string{"123456", "+123456", "123456:", "123456::x"} {
+			require.ErrorContains(t, check(driver, user), "name a group too", "%s %s", driver, user)
+		}
+		require.ErrorContains(t, check(driver, "123456"), `as "123456:123456"`)
+	}
 	require.NoError(t, check("raw_exec", "nobody:root"), "a driver that is not checked")
+	require.NoError(t, check("raw_exec", "123456"), "a driver that is not checked")
 
 	// A user of the list has an ID too, and may be written there by it
 	nobody, err := user.Lookup("nobody")
 	if err != nil {
 		t.Skipf("no user nobody here: %v", err)
 	}
+	require.NoError(t, check("exec", nobody.Uid), "the node knows its group")
 	for _, list := range []string{"nobody", nobody.Uid, "nobody,"} {
 		conf.Options = map[string]string{"user.denylist": list}
 		for _, user := range []string{"nobody", nobody.Uid, "nobody:0", nobody.Uid + ":0"} {
 			require.ErrorContains(t, check("exec", user), "is disallowed", "%s %s", list, user)
 		}
 		// root is allowed here, and so is its group
-		for _, user := range []string{"root", "daemon:root", "1000:0"} {
+		for _, user := range []string{"root", "daemon:root", "123456:0", "123456"} {
 			require.NoError(t, check("exec", user), "%s %s", list, user)
 		}
 	}
