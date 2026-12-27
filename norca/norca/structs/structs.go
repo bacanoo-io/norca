@@ -2544,6 +2544,8 @@ func (n *Node) Canonicalize() {
 		return
 	}
 
+	n.dropNilResources()
+
 	if n.NodePool == "" {
 		n.NodePool = NodePoolDefault
 	}

@@ -60,9 +60,13 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* jobs: The capability of the caller is checked before anything is done with the job when a job is registered, planned or validated (`submit-job`, for the validation `read-job`). A caller without it gets status 403 at once. Before, the servers mutated and validated the job first and answered with its errors, so anybody who reached the API could have them do that work.
+
 * jobs: The validation of `reschedule` takes the same time for every number of `attempts`. Before, a very large number kept a server busy or took all its memory.
 
 * jobs: A negative `attempts` or `delay` of a `restart` block is refused, for a group and for a task. Before, such a delay ended the client that ran the task when the task failed. A client that has a stored job with one restarts the task without a delay.
+
+* server: What a client node sends is checked before it is stored, also when it holds a valid certificate. A node with empty entries in its resources, a host network without an address or a network that is not a single address is refused, and so are empty node events and allocation updates with empty entries. Before, such data could end the leader or keep the schedulers from placing work.
 
 * server: A job with an empty entry in one of its lists is refused with the place of the entry when it comes over RPC. A panic while an RPC request is handled ends that request with an error, and the server logs it with its stack. Before, it ended the server.
 

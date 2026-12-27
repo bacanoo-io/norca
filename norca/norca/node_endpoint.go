@@ -162,6 +162,9 @@ func (n *Node) Register(args *structs.NodeRegisterRequest, reply *structs.NodeUp
 			return fmt.Errorf("node is not allowed to register in node pool %q", structs.NodePoolAll)
 		}
 	}
+	if err := args.Node.ValidateResources(); err != nil {
+		return fmt.Errorf("invalid node: %w", err)
+	}
 
 	// Default the status if none is given
 	if args.Node.Status == "" {
@@ -1638,6 +1641,16 @@ func (n *Node) UpdateAlloc(args *structs.AllocUpdateRequest, reply *structs.Gene
 	if len(args.Alloc) == 0 {
 		return fmt.Errorf("must update at least one allocation")
 	}
+	for i, alloc := range args.Alloc {
+		// The states of the tasks are what the servers store of a client. The
+		// rest can have nil entries: a task without a lifecycle has one.
+		if alloc == nil {
+			return fmt.Errorf("invalid allocation update: empty entry: [%d]", i)
+		}
+		if err := structs.CheckNilEntries(alloc.TaskStates); err != nil {
+			return fmt.Errorf("invalid allocation update: task states of %s: %w", alloc.ID, err)
+		}
+	}
 
 	// Ensure the node is allowed to update allocs.
 	// The node needs to successfully heartbeat before updating its allocs.
@@ -2654,6 +2667,9 @@ func (n *Node) EmitEvents(args *structs.EmitNodeEventsRequest, reply *structs.Em
 		if len(events) == 0 {
 			return fmt.Errorf("no node events given for node %q", nodeID)
 		}
+	}
+	if err := structs.CheckNilEntries(args.NodeEvents); err != nil {
+		return fmt.Errorf("invalid node events: %w", err)
 	}
 
 	_, index, err := n.srv.raftApply(structs.UpsertNodeEventsType, args)

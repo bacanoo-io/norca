@@ -173,6 +173,30 @@ func clearServerOwnedFields(args *structs.JobRegisterRequest, gate bool) {
 	}
 }
 
+// checkJobCaller refuses a caller without the capability in the namespace
+// (Norca). It comes before any work on the job: the admission chain
+// is work that anybody could ask for, and its errors are for those who may submit
+// or read jobs.
+func (j *Job) checkJobCaller(args structs.RequestWithIdentity, namespace, capability string) error {
+	aclObj, err := j.srv.ResolveACL(args)
+	if err != nil {
+		return err
+	}
+	if aclObj != nil && !aclObj.AllowNsOp(namespace, capability) {
+		return structs.ErrPermissionDenied
+	}
+	return nil
+}
+
+// checkJobEntries refuses a job with an empty entry in one of its lists
+// (Norca), before anything reads them.
+func checkJobEntries(job *structs.Job) error {
+	if err := structs.CheckNilEntries(job); err != nil {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "invalid job: %v", err)
+	}
+	return nil
+}
+
 // checkRerun refuses Rerun for a job that has no finished work of its own.
 func checkRerun(job *structs.Job, rerun bool) error {
 	switch {
@@ -199,9 +223,15 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 	clearServerOwnedFields(args, gate)
 
 	// The server that receives the job checks it first (Norca): an early
-	// rejection, and the dry run of the placements.
+	// rejection, and the dry run of the placements. Not for a caller that may
+	// not submit jobs, as this server knows it: its state may be behind, so the
+	// leader answers.
 	var capacity *structs.JobCapacityCheck
-	if authErr == nil && !args.IsForwarded() && args.RequestRegion() == j.srv.config.Region {
+	if authErr == nil && !args.IsForwarded() && args.RequestRegion() == j.srv.config.Region &&
+		j.checkJobCaller(args, args.RequestNamespace(), acl.NamespaceCapabilitySubmitJob) == nil {
+		if err := checkJobEntries(args.Job); err != nil {
+			return err
+		}
 		if j.srv.receivesForLeader(args) {
 			if err := j.edgeValidateRegister(args); err != nil {
 				return err
@@ -232,6 +262,15 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 	// defensive check; http layer and RPC requester should ensure namespaces are set consistently
 	if args.RequestNamespace() != args.Job.Namespace {
 		return fmt.Errorf("mismatched request namespace in request: %q, %q", args.RequestNamespace(), args.Job.Namespace)
+	}
+
+	// The rights that depend on the job are checked below, when it is
+	// complete.
+	if err := j.checkJobCaller(args, args.RequestNamespace(), acl.NamespaceCapabilitySubmitJob); err != nil {
+		return err
+	}
+	if err := checkJobEntries(args.Job); err != nil {
+		return err
 	}
 
 	if err := j.keepJobParent(args.RequestNamespace(), args.Job); err != nil {
@@ -713,9 +752,24 @@ func (j *Job) Validate(args *structs.JobValidateRequest, reply *structs.JobValid
 	}
 	defer metrics.MeasureSince([]string{"server", "job", "validate"}, time.Now())
 
+	if args.Job == nil {
+		return fmt.Errorf("missing job for validation")
+	}
+
 	// defensive check; http layer and RPC requester should ensure namespaces are set consistently
 	if args.RequestNamespace() != args.Job.Namespace {
 		return fmt.Errorf("mismatched request namespace in request: %q, %q", args.RequestNamespace(), args.Job.Namespace)
+	}
+
+	// Check for read-job permissions, before any work on the job
+	aclObj, err := j.srv.ResolveACL(args)
+	if err != nil {
+		return err
+	} else if aclObj != nil && !aclObj.AllowNsOp(args.RequestNamespace(), acl.NamespaceCapabilityReadJob) {
+		return structs.ErrPermissionDenied
+	}
+	if err := checkJobEntries(args.Job); err != nil {
+		return err
 	}
 
 	job, mutateWarnings, err := j.admissionMutators(args.Job, nil)
@@ -723,14 +777,6 @@ func (j *Job) Validate(args *structs.JobValidateRequest, reply *structs.JobValid
 		return err
 	}
 	args.Job = job
-
-	// Check for read-job permissions
-	aclObj, err := j.srv.ResolveACL(args)
-	if err != nil {
-		return err
-	} else if aclObj != nil && !aclObj.AllowNsOp(args.RequestNamespace(), acl.NamespaceCapabilityReadJob) {
-		return structs.ErrPermissionDenied
-	}
 
 	// Validate the job and capture any warnings. A scaling policy that the
 	// registration would refuse for the rights of the token in another
@@ -2099,6 +2145,19 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 	// be the same, as for a registration.
 	if args.RequestNamespace() != args.Job.Namespace {
 		return fmt.Errorf("mismatched request namespace in request: %q, %q", args.RequestNamespace(), args.Job.Namespace)
+	}
+
+	// The rights that depend on the job are checked below, when it is
+	// complete.
+	capability := acl.NamespaceCapabilitySubmitJob
+	if diffOnly {
+		capability = acl.NamespaceCapabilityReadJob
+	}
+	if err := j.checkJobCaller(args, args.RequestNamespace(), capability); err != nil {
+		return err
+	}
+	if err := checkJobEntries(args.Job); err != nil {
+		return err
 	}
 
 	if err := j.keepJobParent(args.RequestNamespace(), args.Job); err != nil {

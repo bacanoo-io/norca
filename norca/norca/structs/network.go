@@ -517,10 +517,14 @@ func (idx *NetworkIndex) yieldIP(cb func(net *NetworkResource, offerIP net.IP) b
 		if err != nil {
 			continue
 		}
-		for ip := ip.Mask(ipnet.Mask); ipnet.Contains(ip); incIP(ip) {
+		// The address after the last one of all is the first: Contains does
+		// not end the search in a network of all addresses.
+		tried := 0
+		for ip := ip.Mask(ipnet.Mask); ipnet.Contains(ip) && tried < maxNetworkAddresses; incIP(ip) {
 			if cb(n, ip) {
 				return
 			}
+			tried++
 		}
 	}
 }
@@ -855,7 +859,7 @@ func AllocatedPortsToNetworkResouce(ask *NetworkResource, ports AllocatedPorts, 
 	}
 	if len(node.NodeNetworks) > 0 {
 		for _, nw := range node.NodeNetworks {
-			if nw.Mode == "host" {
+			if nw.Mode == "host" && len(nw.Addresses) > 0 {
 				out.IP = nw.Addresses[0].Address
 				break
 			}
