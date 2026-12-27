@@ -1560,6 +1560,8 @@ BUG FIXES:
 
 * csi: A plugin that needs more than a second to say its name is no longer killed. It has the `health_timeout` of its task for that, as for its health check, and is asked again after an error.
 
+* client: The children of a `raw_exec` or `qemu` task end with the task on a node with cgroups v2 and without systemd, such as Alpine Linux or an agent in a container. Before, only the main process ended, and the rest went on running after the allocation had stopped.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
