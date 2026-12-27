@@ -352,6 +352,10 @@ func averageRunning(allocs []*structs.Allocation, from, to time.Time) (float64, 
 //   - One that ran and stopped ran from the first start of its tasks to their
 //     last finish; a lost allocation, whose tasks never reported a finish,
 //     until the server last changed it.
+//
+// The times of the tasks are by the clock of the client. They are kept to when
+// the allocation was made and last changed, by the clock of the servers
+// (believedStart, believedEnd).
 func runningInterval(alloc *structs.Allocation, from, to time.Time) (start, end time.Time, ok bool) {
 	if alloc.ClientStatus == structs.AllocClientStatusRunning {
 		for _, ts := range alloc.TaskStates {
@@ -366,9 +370,9 @@ func runningInterval(alloc *structs.Allocation, from, to time.Time) (start, end 
 			}
 		}
 		if start.IsZero() {
-			start = from
+			return from, to, true
 		}
-		return start, to, true
+		return believedStart(alloc, start), to, true
 	}
 
 	for _, ts := range alloc.TaskStates {
@@ -385,10 +389,40 @@ func runningInterval(alloc *structs.Allocation, from, to time.Time) (start, end 
 	if start.IsZero() {
 		return time.Time{}, time.Time{}, false
 	}
-	if end.IsZero() {
-		end = time.Unix(0, alloc.ModifyTime)
+	return believedStart(alloc, start), believedEnd(alloc, end), true
+}
+
+// maxClockSkew is how far the clock of a client may be ahead for its times to
+// be of use.
+const maxClockSkew = 10 * time.Second
+
+// believedStart returns a start of tasks that is not before the allocation was
+// made, nor after its last change, with which the client told the start. A
+// clock that is further ahead than maxClockSkew says nothing: the start is then
+// when the allocation was made, the longer interval.
+func believedStart(alloc *structs.Allocation, start time.Time) time.Time {
+	created, changed := time.Unix(0, alloc.CreateTime), time.Unix(0, alloc.ModifyTime)
+	switch {
+	case alloc.CreateTime != 0 && start.Before(created):
+		return created
+	case alloc.ModifyTime == 0 || !start.After(changed):
+		return start
+	case alloc.CreateTime != 0 && start.Sub(changed) > maxClockSkew:
+		return created
 	}
-	return start, end, true
+	return changed
+}
+
+// believedEnd returns an end of tasks that lies between the creation and the
+// last change of the allocation: the last change when it does not, or when there
+// is none.
+func believedEnd(alloc *structs.Allocation, end time.Time) time.Time {
+	changed := time.Unix(0, alloc.ModifyTime)
+	if end.IsZero() || (alloc.ModifyTime != 0 && end.After(changed)) ||
+		(alloc.CreateTime != 0 && end.Before(time.Unix(0, alloc.CreateTime))) {
+		return changed
+	}
+	return end
 }
 
 // holdEnd returns the end of a hold that began at a time of a scaling event and
