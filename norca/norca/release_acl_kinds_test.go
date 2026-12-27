@@ -222,6 +222,19 @@ func TestRelease_ACLKinds(t *testing.T) {
 	must.Eq(t, "v2", updatedRules[0].Description)
 	must.False(t, c.drift("default", "sso").Drifted)
 
+	// A pack without a description takes the one of the rule away.
+	for _, desc := range []string{"", "v2"} {
+		_, err = c.apply("default", "sso", &structs.ReleaseApplyRequest{
+			Pack: &structs.ReleasePack{Name: "sso"}, Resources: testACLPack(desc, testACLSelector),
+		})
+		must.NoError(t, err)
+		updatedRules = c.aclBindingRules("sso-jwt")
+		must.Len(t, 1, updatedRules)
+		must.Eq(t, desc, updatedRules[0].Description)
+		must.False(t, c.drift("default", "sso").Drifted)
+	}
+	updated = c.aclRole("sso-ops")
+
 	// Changed and deleted by hand: drift.
 	changed := updated.Copy()
 	changed.Description = "by hand"

@@ -202,6 +202,16 @@ BUG FIXES:
 
 * scheduler: A job is not placed on a CSI volume that does not allow its `access_mode` and `attachment_mode`, and the plan and the evaluation name the reason. The servers refuse such a claim too. Before, the job was placed and could use the volume in a mode that it was not registered for. A writer is not placed on another node than the reader of a volume of one node either.
 
+* acl: An update of a token that does not name its expiration time or TTL keeps it. Before, the token was valid for good after such an update.
+
+* acl: Every update of a role, an auth method or a binding rule is written. Before, an update was dropped, with a success as the answer, when the joined texts of its fields were the same as before. The `Hash` of ACL policies, tokens, roles, auth methods and binding rules has another value now.
+
+* acl: An update of a binding rule keeps the selector and the description that it does not name. Before, it cleared them, and a rule without a selector matches every login. `PUT /v1/acl/binding-rule/:id?replace=true` (`ACLBindingRules.Replace` in the Go client) writes the rule as it is sent, so an empty field is cleared.
+
+* acl: The type of a binding rule can be changed to `management`: the bind name of the old type is dropped. Before, the update was refused.
+
+* cli: `acl binding-rule update` uses a flag that is given with an empty value, so `-selector ""` and `-description ""` clear the field.
+
 * services: Two services of a group with a check of the same name and settings each have a check of their own. Before, only the check of the first one ran, and its result counted for both, in the deployment and in the catalog.
 
 * services: A change of a check that updates the allocation in place, such as a new `header`, `body`, `tls_skip_verify`, `success_before_passing` or `failures_before_critical`, or a new `address` of its service, is used by the client at once. Before, the check ran on with its old settings until the allocation was replaced or the agent was started again. The last result stays until the check has run with its new settings.

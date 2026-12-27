@@ -410,13 +410,25 @@ func (a *ACLBindingRules) Create(bindingRule *ACLBindingRule, w *WriteOptions) (
 	return &resp, wm, nil
 }
 
-// Update is used to update an existing ACL binding rule.
+// Update is used to update an existing ACL binding rule. The fields that are
+// empty in bindingRule keep their stored values; use Replace to clear one.
 func (a *ACLBindingRules) Update(bindingRule *ACLBindingRule, w *WriteOptions) (*ACLBindingRule, *WriteMeta, error) {
+	return a.update(bindingRule, "", w)
+}
+
+// Replace is used to write an existing ACL binding rule as it is given: a
+// field that is empty in bindingRule is cleared. A rule without a selector
+// matches every login of its auth method.
+func (a *ACLBindingRules) Replace(bindingRule *ACLBindingRule, w *WriteOptions) (*ACLBindingRule, *WriteMeta, error) {
+	return a.update(bindingRule, "?replace=true", w)
+}
+
+func (a *ACLBindingRules) update(bindingRule *ACLBindingRule, query string, w *WriteOptions) (*ACLBindingRule, *WriteMeta, error) {
 	if bindingRule.ID == "" {
 		return nil, nil, errMissingACLBindingRuleID
 	}
 	var resp ACLBindingRule
-	wm, err := a.client.put("/v1/acl/binding-rule/"+url.PathEscape(bindingRule.ID), bindingRule, &resp, w)
+	wm, err := a.client.put("/v1/acl/binding-rule/"+url.PathEscape(bindingRule.ID)+query, bindingRule, &resp, w)
 	if err != nil {
 		return nil, nil, err
 	}

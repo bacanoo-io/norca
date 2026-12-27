@@ -5,6 +5,7 @@
 package command
 
 import (
+	"flag"
 	"fmt"
 	"strings"
 
@@ -46,11 +47,12 @@ Update Options:
 
   -description
     A free form text description of the binding rule that must not exceed 256
-    characters.
+    characters. An empty value removes it.
 
   -selector
     Selector is an expression that matches against verified identity attributes
-    returned from the auth method during login.
+    returned from the auth method during login. An empty value (-selector "")
+    removes the selector: the rule then matches every login of its auth method.
 
   -bind-type
     Adjusts how this binding rule is applied at login time to internal
@@ -59,7 +61,7 @@ Update Options:
   -bind-name
     Specifies the target of the binding used on selector match. This can be
     lightly templated using HIL ${foo} syntax. If the bind type is set to
-    management, this should not be set.
+    management, this should not be set; the current one is removed.
 
   -json
     Output the ACL binding rule in a JSON format.
@@ -158,9 +160,14 @@ func (a *ACLBindingRuleUpdateCommand) Run(args []string) int {
 			BindName:    a.bindName,
 		}
 	default:
+		// A flag counts when it is given, also with an empty value: this is how
+		// a field is cleared.
+		given := make(map[string]bool)
+		flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
+
 		// Check that the operator specified at least one flag to update the ACL
 		// binding rule with.
-		if a.description == "" && a.selector == "" && a.bindType == "" && a.bindName == "" {
+		if !given["description"] && !given["selector"] && !given["bind-type"] && !given["bind-name"] {
 			a.Ui.Error("Please provide at least one update for the ACL binding rule")
 			a.Ui.Error(commandErrorText(a))
 			return 1
@@ -168,24 +175,26 @@ func (a *ACLBindingRuleUpdateCommand) Run(args []string) int {
 
 		updatedRule = *currentACLBindingRule
 
-		// If the operator specified a name or description, overwrite the
-		// existing value as these are simple strings.
-		if a.description != "" {
+		if given["description"] {
 			updatedRule.Description = a.description
 		}
-		if a.selector != "" {
+		if given["selector"] {
 			updatedRule.Selector = a.selector
 		}
-		if a.bindType != "" {
+		if given["bind-type"] {
 			updatedRule.BindType = a.bindType
 		}
-		if a.bindName != "" {
+
+		// A rule of the type management has no bind name, so the current one
+		// goes with the old type.
+		if given["bind-name"] || updatedRule.BindType == api.ACLBindingRuleBindTypeManagement {
 			updatedRule.BindName = a.bindName
 		}
 	}
 
-	// Update the ACL binding rule with the new information via the API.
-	updatedACLBindingRuleRead, _, err := client.ACLBindingRules().Update(&updatedRule, nil)
+	// Update the ACL binding rule with the new information via the API. The
+	// rule is complete, so a field that is empty here is to be cleared.
+	updatedACLBindingRuleRead, _, err := client.ACLBindingRules().Replace(&updatedRule, nil)
 	if err != nil {
 		a.Ui.Error(fmt.Sprintf("Error updating ACL binding rule: %s", err))
 		return 1

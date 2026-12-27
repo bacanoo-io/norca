@@ -830,8 +830,16 @@ func (s *HTTPServer) aclBindingRuleUpsertRequest(
 		return nil, CodedError(http.StatusBadRequest, "ACL binding rule ID does not match request path")
 	}
 
+	// An update keeps the fields that are empty in the payload, unless the
+	// request says that the rule is complete.
+	replace, err := parseBool(req, "replace")
+	if err != nil {
+		return nil, CodedError(http.StatusBadRequest, err.Error())
+	}
+
 	args := structs.ACLBindingRulesUpsertRequest{
 		ACLBindingRules: []*structs.ACLBindingRule{&aclBindingRule},
+		Replace:         replace != nil && *replace,
 	}
 	s.parseWriteRequest(req, &args.WriteRequest)
 

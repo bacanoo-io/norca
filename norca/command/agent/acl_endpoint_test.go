@@ -836,7 +836,11 @@ func TestHTTPServer_ACLRoleRequest(t *testing.T) {
 				obj, err := srv.Server.ACLRoleRequest(respW, req)
 				require.NoError(t, err)
 				require.NotNil(t, obj)
-				require.Equal(t, obj.(*structs.ACLRole).Hash, mockACLRole.Hash)
+				created := obj.(*structs.ACLRole)
+				require.NotEmpty(t, created.ID)
+				require.Equal(t, mockACLRole.Name, created.Name)
+				require.Equal(t, mockACLRole.Description, created.Description)
+				require.Equal(t, mockACLRole.Policies, created.Policies)
 			},
 		},
 	}
@@ -1657,6 +1661,33 @@ func TestHTTPServer_ACLBindingRuleSpecificRequest(t *testing.T) {
 				// Send the HTTP request.
 				_, err = srv.Server.ACLBindingRuleSpecificRequest(respW, req)
 				must.NoError(t, err)
+
+				// An update keeps the selector that it does not name; with
+				// ?replace=true the rule is the one of the request.
+				update := func(query string) (*structs.ACLBindingRule, error) {
+					body := &structs.ACLBindingRule{AuthMethod: result.AuthMethod, BindType: result.BindType, BindName: result.BindName}
+					req, err := http.NewRequest(http.MethodPost, url+query, encodeReq(body))
+					must.NoError(t, err)
+					setToken(req, srv.RootToken)
+					obj, err := srv.Server.ACLBindingRuleSpecificRequest(httptest.NewRecorder(), req)
+					if err != nil {
+						return nil, err
+					}
+					return obj.(*structs.ACLBindingRule), nil
+				}
+				got, err := update("")
+				must.NoError(t, err)
+				must.Eq(t, result.Selector, got.Selector)
+				must.Eq(t, "new description", got.Description)
+				got, err = update("?replace=true")
+				must.NoError(t, err)
+				must.Eq(t, "", got.Selector)
+				must.Eq(t, "", got.Description)
+				_, err = update("?replace=perhaps")
+				must.ErrorContains(t, err, "replace")
+				coded, ok := err.(HTTPCodedError)
+				must.True(t, ok)
+				must.Eq(t, http.StatusBadRequest, coded.Code())
 
 				// Delete the ACL binding rule.
 				req, err = http.NewRequest(http.MethodDelete, url, nil)

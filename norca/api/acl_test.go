@@ -719,6 +719,17 @@ func TestACLBindingRules(t *testing.T) {
 	must.Eq(t, bindingRule.BindType, aclBindingRuleUpdateResp.BindType)
 	must.Eq(t, bindingRule.BindName, aclBindingRuleUpdateResp.BindName)
 
+	// An update keeps the selector that it does not name, Replace clears it.
+	bindingRule.Selector = ""
+	aclBindingRuleUpdateResp, _, err = testClient.ACLBindingRules().Update(&bindingRule, nil)
+	must.NoError(t, err)
+	must.Eq(t, "nomad_engineering_team in list.groups", aclBindingRuleUpdateResp.Selector)
+	aclBindingRuleUpdateResp, writeMeta, err = testClient.ACLBindingRules().Replace(&bindingRule, nil)
+	must.NoError(t, err)
+	assertWriteMeta(t, writeMeta)
+	must.Eq(t, "", aclBindingRuleUpdateResp.Selector)
+	must.Eq(t, bindingRule.Description, aclBindingRuleUpdateResp.Description)
+
 	// Delete the role.
 	writeMeta, err = testClient.ACLBindingRules().Delete(bindingRuleID, nil)
 	must.NoError(t, err)

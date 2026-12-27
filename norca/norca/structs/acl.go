@@ -10,8 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"sort"
-	"strconv"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper"
@@ -491,27 +489,35 @@ type ACLRolePolicyLink struct {
 	Name string
 }
 
+// newACLHash returns the hash for the SetHash methods of the ACL objects. Every
+// field that a request can change has to be written: the state store skips an
+// update whose hash equals the stored one, so a field left out could never be
+// changed.
+func newACLHash() fieldHash {
+	h, err := blake2b.New256(nil)
+	if err != nil {
+		panic(err) // only for a key that is too long
+	}
+	return fieldHash{h}
+}
+
 // SetHash is used to compute and set the hash of the ACL role. This should be
 // called every and each time a user specified field on the role is changed
 // before updating the Nomad state store.
 func (a *ACLRole) SetHash() []byte {
 
-	// Initialize a 256bit Blake2 hash (32 bytes).
-	hash, err := blake2b.New256(nil)
-	if err != nil {
-		panic(err)
-	}
+	h := newACLHash()
+	h.text(a.ID)
+	h.text(a.Name)
+	h.text(a.Description)
 
-	// Write all the user set fields.
-	_, _ = hash.Write([]byte(a.Name))
-	_, _ = hash.Write([]byte(a.Description))
-
+	h.number(len(a.Policies))
 	for _, policyLink := range a.Policies {
-		_, _ = hash.Write([]byte(policyLink.Name))
+		h.text(policyLink.Name)
 	}
 
 	// Finalize the hash.
-	hashVal := hash.Sum(nil)
+	hashVal := h.Sum(nil)
 
 	// Set and return the hash.
 	a.Hash = hashVal
@@ -742,67 +748,35 @@ type ACLAuthMethod struct {
 // changed before updating the Nomad state store.
 func (a *ACLAuthMethod) SetHash() []byte {
 
-	// Initialize a 256bit Blake2 hash (32 bytes).
-	hash, err := blake2b.New256(nil)
-	if err != nil {
-		panic(err)
-	}
+	h := newACLHash()
+	h.text(a.Name)
+	h.text(a.Type)
+	h.text(a.MaxTokenTTL.String())
+	h.flag(a.Default)
 
-	_, _ = hash.Write([]byte(a.Name))
-	_, _ = hash.Write([]byte(a.Type))
-	_, _ = hash.Write([]byte(a.MaxTokenTTL.String()))
-	_, _ = hash.Write([]byte(strconv.FormatBool(a.Default)))
-
+	h.flag(a.Config != nil)
 	if c := a.Config; c != nil {
-		// Every field of the configuration counts: the state store skips an
-		// update whose hash equals the stored one, so a field left out here
-		// could never be changed. Each text is written with its length and
-		// each list with its count, so that a text split differently, or an
-		// item moved from one list to the next, is another configuration;
-		// the maps are written in the order of their keys.
-		text := func(s string) {
-			_, _ = hash.Write([]byte(strconv.Itoa(len(s)) + ":" + s))
-		}
-		list := func(items []string) {
-			text(strconv.Itoa(len(items)))
-			for _, s := range items {
-				text(s)
-			}
-		}
-		mapping := func(m map[string]string) {
-			text(strconv.Itoa(len(m)))
-			keys := make([]string, 0, len(m))
-			for k := range m {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			for _, k := range keys {
-				text(k)
-				text(m[k])
-			}
-		}
-
-		list(c.JWTValidationPubKeys)
-		text(c.JWKSURL)
-		text(c.OIDCDiscoveryURL)
-		text(c.OIDCClientID)
-		text(c.OIDCClientSecret)
-		list(c.OIDCScopes)
-		list(c.BoundAudiences)
-		list(c.BoundIssuer)
-		list(c.AllowedRedirectURIs)
-		list(c.DiscoveryCaPem)
-		text(c.JWKSCACert)
-		list(c.SigningAlgs)
-		text(c.ExpirationLeeway.String())
-		text(c.NotBeforeLeeway.String())
-		text(c.ClockSkewLeeway.String())
-		mapping(c.ClaimMappings)
-		mapping(c.ListClaimMappings)
+		h.list(c.JWTValidationPubKeys)
+		h.text(c.JWKSURL)
+		h.text(c.OIDCDiscoveryURL)
+		h.text(c.OIDCClientID)
+		h.text(c.OIDCClientSecret)
+		h.list(c.OIDCScopes)
+		h.list(c.BoundAudiences)
+		h.list(c.BoundIssuer)
+		h.list(c.AllowedRedirectURIs)
+		h.list(c.DiscoveryCaPem)
+		h.text(c.JWKSCACert)
+		h.list(c.SigningAlgs)
+		h.text(c.ExpirationLeeway.String())
+		h.text(c.NotBeforeLeeway.String())
+		h.text(c.ClockSkewLeeway.String())
+		h.mapping(c.ClaimMappings)
+		h.mapping(c.ListClaimMappings)
 	}
 
 	// Finalize the hash.
-	hashVal := hash.Sum(nil)
+	hashVal := h.Sum(nil)
 
 	// Set and return the hash.
 	a.Hash = hashVal
@@ -1306,12 +1280,20 @@ func (a *ACLBindingRule) Validate() error {
 	return mErr.ErrorOrNil()
 }
 
-// Merge merges binding rule a with b. It sets all required empty fields of rule
-// a to corresponding values of rule b, except for "ID" which must be provided.
+// Merge merges binding rule a with b. It sets all empty fields that the user
+// sets of rule a to corresponding values of rule b, except for "ID" which must
+// be provided.
 func (a *ACLBindingRule) Merge(b *ACLBindingRule) {
-	a.BindName = helper.Merge(a.BindName, b.BindName)
+	a.Description = helper.Merge(a.Description, b.Description)
+	a.Selector = helper.Merge(a.Selector, b.Selector)
 	a.BindType = helper.Merge(a.BindType, b.BindType)
 	a.AuthMethod = helper.Merge(a.AuthMethod, b.AuthMethod)
+
+	// A rule of this type has no bind name: the one of b belongs to its old
+	// type.
+	if a.BindType != ACLBindingRuleBindTypeManagement {
+		a.BindName = helper.Merge(a.BindName, b.BindName)
+	}
 }
 
 // SetHash is used to compute and set the hash of the ACL binding rule. This
@@ -1319,21 +1301,16 @@ func (a *ACLBindingRule) Merge(b *ACLBindingRule) {
 // changed before updating the Nomad state store.
 func (a *ACLBindingRule) SetHash() []byte {
 
-	// Initialize a 256bit Blake2 hash (32 bytes).
-	hash, err := blake2b.New256(nil)
-	if err != nil {
-		panic(err)
-	}
-
-	_, _ = hash.Write([]byte(a.ID))
-	_, _ = hash.Write([]byte(a.Description))
-	_, _ = hash.Write([]byte(a.AuthMethod))
-	_, _ = hash.Write([]byte(a.Selector))
-	_, _ = hash.Write([]byte(a.BindType))
-	_, _ = hash.Write([]byte(a.BindName))
+	h := newACLHash()
+	h.text(a.ID)
+	h.text(a.Description)
+	h.text(a.AuthMethod)
+	h.text(a.Selector)
+	h.text(a.BindType)
+	h.text(a.BindName)
 
 	// Finalize the hash.
-	hashVal := hash.Sum(nil)
+	hashVal := h.Sum(nil)
 
 	// Set and return the hash.
 	a.Hash = hashVal
@@ -1412,6 +1389,11 @@ type ACLBindingRuleListStub struct {
 // ACLBindingRulesUpsertRequest is used to upsert a set of ACL binding rules.
 type ACLBindingRulesUpsertRequest struct {
 	ACLBindingRules []*ACLBindingRule
+
+	// Replace writes the rules as they are: an empty field of an update
+	// clears the stored one. Without it, an update keeps the fields that it
+	// leaves empty, so a selector is not cleared because it was not named.
+	Replace bool
 
 	WriteRequest
 }

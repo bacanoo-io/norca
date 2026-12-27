@@ -16,6 +16,7 @@ import (
 	aclpolicy "github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -1503,6 +1504,60 @@ func TestACLEndpoint_Bootstrap_Reset(t *testing.T) {
 	}
 }
 
+// An update of a token that does not name the expiration keeps it.
+func TestACLEndpoint_UpsertTokens_KeepsExpiration(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, root, cleanup := TestACLServer(t, nil)
+	defer cleanup()
+	codec := rpcClient(t, srv)
+	testutil.WaitForLeader(t, srv.RPC)
+
+	upsert := func(token *structs.ACLToken) (*structs.ACLToken, error) {
+		var resp structs.ACLTokenUpsertResponse
+		err := msgpackrpc.CallWithCodec(codec, structs.ACLUpsertTokensRPCMethod, &structs.ACLTokenUpsertRequest{
+			Tokens:       []*structs.ACLToken{token},
+			WriteRequest: structs.WriteRequest{Region: "global", AuthToken: root.SecretID},
+		}, &resp)
+		if err != nil {
+			return nil, err
+		}
+		must.Len(t, 1, resp.Tokens)
+		return resp.Tokens[0], nil
+	}
+
+	byTime := &structs.ACLToken{Name: "by time", ExpirationTime: pointer.Of(time.Now().Add(time.Hour).UTC())}
+	byTTL := &structs.ACLToken{Name: "by ttl", ExpirationTTL: time.Hour}
+	for _, token := range []*structs.ACLToken{byTime, byTTL} {
+		t.Run(token.Name, func(t *testing.T) {
+			token.Type, token.Policies = structs.ACLClientToken, []string{"read"}
+			created, err := upsert(token)
+			must.NoError(t, err)
+			must.NotNil(t, created.ExpirationTime)
+
+			update := func() *structs.ACLToken {
+				return &structs.ACLToken{AccessorID: created.AccessorID, Name: "renamed", Type: created.Type, Policies: created.Policies}
+			}
+			got, err := upsert(update())
+			must.NoError(t, err)
+			must.Eq(t, "renamed", got.Name)
+			must.NotNil(t, got.ExpirationTime)
+			must.Eq(t, created.ExpirationTime.UTC(), got.ExpirationTime.UTC())
+			must.Eq(t, created.ExpirationTTL, got.ExpirationTTL)
+
+			// another time or TTL is refused
+			other := update()
+			other.ExpirationTime = pointer.Of(created.ExpirationTime.Add(time.Minute))
+			_, err = upsert(other)
+			must.ErrorContains(t, err, "cannot update expiration time")
+			other = update()
+			other.ExpirationTTL = 2 * time.Hour
+			_, err = upsert(other)
+			must.ErrorContains(t, err, "cannot update expiration TTL")
+		})
+	}
+}
+
 func TestACLEndpoint_UpsertTokens(t *testing.T) {
 	ci.Parallel(t)
 
@@ -2021,6 +2076,8 @@ func TestACL_UpsertRoles(t *testing.T) {
 	err = msgpackrpc.CallWithCodec(codec, structs.ACLUpsertRolesRPCMethod, aclRoleReq3, &aclRoleResp3)
 	require.NoError(t, err)
 	require.Len(t, aclRoleResp3.ACLRoles, 1)
+	aclRole1.ID = aclRoleResp3.ACLRoles[0].ID
+	aclRole1.SetHash()
 	require.True(t, aclRole1.Equal(aclRoleResp3.ACLRoles[0]))
 
 	// Perform an update of the ACL role by removing a policy and changing the
@@ -2064,7 +2121,7 @@ func TestACL_UpsertRoles(t *testing.T) {
 	// Try and create a role with a name that already exists within state.
 	aclRole3 := mock.ACLRole()
 	aclRole3.ID = ""
-	aclRole3.Name = aclRole1.Name
+	aclRole3.Name = aclRole1Copy.Name
 
 	aclRoleReq6 := &structs.ACLRolesUpsertRequest{
 		ACLRoles: []*structs.ACLRole{aclRole3},
@@ -2075,7 +2132,7 @@ func TestACL_UpsertRoles(t *testing.T) {
 	}
 	var aclRoleResp6 structs.ACLRolesUpsertResponse
 	err = msgpackrpc.CallWithCodec(codec, structs.ACLUpsertRolesRPCMethod, aclRoleReq6, &aclRoleResp6)
-	require.ErrorContains(t, err, fmt.Sprintf("role with name %s already exists", aclRole1.Name))
+	require.ErrorContains(t, err, fmt.Sprintf("role with name %s already exists", aclRole1Copy.Name))
 }
 
 func TestACL_DeleteRolesByID(t *testing.T) {
@@ -3008,6 +3065,96 @@ func TestACL_UpsertBindingRules(t *testing.T) {
 	err = msgpackrpc.CallWithCodec(codec, structs.ACLUpsertBindingRulesRPCMethod, aclBindingRuleReq5, &aclBindingRuleResp5)
 	must.Error(t, err)
 	must.StrContains(t, err.Error(), "bind type is missing")
+}
+
+// An update of a role is written, whatever the names of its policies are.
+func TestACL_UpsertRoles_PoliciesOfTheSameText(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, root, cleanup := TestACLServer(t, nil)
+	defer cleanup()
+	codec := rpcClient(t, srv)
+	testutil.WaitForLeader(t, srv.RPC)
+
+	upsert := func(role *structs.ACLRole) *structs.ACLRole {
+		t.Helper()
+		var resp structs.ACLRolesUpsertResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.ACLUpsertRolesRPCMethod, &structs.ACLRolesUpsertRequest{
+			ACLRoles:             []*structs.ACLRole{role},
+			AllowMissingPolicies: true,
+			WriteRequest:         structs.WriteRequest{Region: "global", AuthToken: root.SecretID},
+		}, &resp))
+		must.Len(t, 1, resp.ACLRoles)
+		return resp.ACLRoles[0]
+	}
+	role := upsert(&structs.ACLRole{Name: "ops", Policies: []*structs.ACLRolePolicyLink{{Name: "read"}, {Name: "write"}}})
+	want := []*structs.ACLRolePolicyLink{{Name: "readwrite"}}
+	must.Eq(t, want, upsert(&structs.ACLRole{ID: role.ID, Name: "ops", Policies: want}).Policies)
+}
+
+// An update of a binding rule keeps what it does not name.
+func TestACL_UpsertBindingRules_Update(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, root, cleanup := TestACLServer(t, nil)
+	defer cleanup()
+	codec := rpcClient(t, srv)
+	testutil.WaitForLeader(t, srv.RPC)
+
+	method := mock.ACLOIDCAuthMethod()
+	must.NoError(t, srv.fsm.State().UpsertACLAuthMethods(10, []*structs.ACLAuthMethod{method}))
+	send := func(replace bool, rule structs.ACLBindingRule) (*structs.ACLBindingRule, error) {
+		var resp structs.ACLBindingRulesUpsertResponse
+		err := msgpackrpc.CallWithCodec(codec, structs.ACLUpsertBindingRulesRPCMethod, &structs.ACLBindingRulesUpsertRequest{
+			ACLBindingRules: []*structs.ACLBindingRule{&rule},
+			Replace:         replace,
+			WriteRequest:    structs.WriteRequest{Region: "global", AuthToken: root.SecretID},
+		}, &resp)
+		if err != nil {
+			return nil, err
+		}
+		must.Len(t, 1, resp.ACLBindingRules)
+		return resp.ACLBindingRules[0], nil
+	}
+	upsert := func(rule structs.ACLBindingRule) (*structs.ACLBindingRule, error) { return send(false, rule) }
+
+	created, err := upsert(structs.ACLBindingRule{
+		Description: "admins", AuthMethod: method.Name, Selector: "admins in list.groups",
+		BindType: structs.ACLBindingRuleBindTypeRole, BindName: "site-admin",
+	})
+	must.NoError(t, err)
+
+	got, err := upsert(structs.ACLBindingRule{ID: created.ID, Description: "admins of the site"})
+	must.NoError(t, err)
+	must.Eq(t, "admins of the site", got.Description)
+	must.Eq(t, "admins in list.groups", got.Selector)
+	must.Eq(t, "site-admin", got.BindName)
+
+	got, err = upsert(structs.ACLBindingRule{ID: created.ID, BindType: structs.ACLBindingRuleBindTypeManagement})
+	must.NoError(t, err)
+	must.Eq(t, structs.ACLBindingRuleBindTypeManagement, got.BindType)
+	must.Eq(t, "", got.BindName)
+	must.Eq(t, "admins in list.groups", got.Selector)
+	must.Eq(t, "admins of the site", got.Description)
+
+	// With Replace, the rule is written as it is sent.
+	whole := structs.ACLBindingRule{ID: created.ID, AuthMethod: method.Name, BindType: structs.ACLBindingRuleBindTypeRole, BindName: "ops"}
+	got, err = send(true, whole)
+	must.NoError(t, err)
+	must.Eq(t, "", got.Selector)
+	must.Eq(t, "", got.Description)
+	must.Eq(t, "ops", got.BindName)
+	must.Eq(t, created.CreateIndex, got.CreateIndex)
+
+	// So what a rule needs has to be in it, and the auth method stays.
+	noType := whole
+	noType.BindType = ""
+	_, err = send(true, noType)
+	must.ErrorContains(t, err, "bind type is missing")
+	otherMethod := whole
+	otherMethod.AuthMethod = "other"
+	_, err = send(true, otherMethod)
+	must.ErrorContains(t, err, "cannot update auth method")
 }
 
 func TestACL_DeleteBindingRules(t *testing.T) {

@@ -371,59 +371,26 @@ func TestACLToken_HasRoles(t *testing.T) {
 }
 
 func TestACLRole_SetHash(t *testing.T) {
-	testCases := []struct {
-		name           string
-		inputACLRole   *ACLRole
-		expectedOutput []byte
-	}{
-		{
-			name: "no hash set",
-			inputACLRole: &ACLRole{
-				Name:        "acl-role",
-				Description: "mocked-test-acl-role",
-				Policies: []*ACLRolePolicyLink{
-					{Name: "mocked-test-policy-1"},
-					{Name: "mocked-test-policy-2"},
-				},
-				CreateIndex: 10,
-				ModifyIndex: 10,
-				Hash:        []byte{},
-			},
-			expectedOutput: []byte{
-				122, 193, 189, 171, 197, 13, 37, 81, 141, 213, 188, 212, 179, 223, 148, 160,
-				171, 141, 155, 136, 21, 128, 252, 100, 149, 195, 236, 148, 94, 70, 173, 102,
-			},
-		},
-		{
-			name: "hash set with change",
-			inputACLRole: &ACLRole{
-				Name:        "acl-role",
-				Description: "mocked-test-acl-role",
-				Policies: []*ACLRolePolicyLink{
-					{Name: "mocked-test-policy-1"},
-					{Name: "mocked-test-policy-2"},
-				},
-				CreateIndex: 10,
-				ModifyIndex: 10,
-				Hash: []byte{
-					137, 147, 2, 29, 53, 94, 78, 13, 45, 51, 127, 193, 21, 248, 230, 126, 34,
-					106, 216, 73, 248, 219, 209, 146, 204, 107, 185, 2, 89, 255, 198, 5,
-				},
-			},
-			expectedOutput: []byte{
-				122, 193, 189, 171, 197, 13, 37, 81, 141, 213, 188, 212, 179, 223, 148, 160,
-				171, 141, 155, 136, 21, 128, 252, 100, 149, 195, 236, 148, 94, 70, 173, 102,
-			},
-		},
-	}
+	ci.Parallel(t)
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			actualOutput := tc.inputACLRole.SetHash()
-			require.Equal(t, tc.expectedOutput, actualOutput)
-			require.Equal(t, tc.inputACLRole.Hash, actualOutput)
-		})
+	role := &ACLRole{
+		Name:        "acl-role",
+		Description: "mocked-test-acl-role",
+		Policies: []*ACLRolePolicyLink{
+			{Name: "mocked-test-policy-1"},
+			{Name: "mocked-test-policy-2"},
+		},
+		CreateIndex: 10,
+		ModifyIndex: 10,
 	}
+	want := role.SetHash()
+	must.Len(t, 32, want)
+	must.Eq(t, want, role.Hash)
+
+	// an old hash is replaced
+	role.Hash = []byte{1, 2, 3}
+	must.Eq(t, want, role.SetHash())
+	must.Eq(t, want, role.Hash)
 }
 
 func TestACLRole_Validate(t *testing.T) {
@@ -1409,6 +1376,33 @@ func TestACLBindingRule_Merge(t *testing.T) {
 	br_description_update.Merge(br)
 	must.Eq(t, br_description_update.Description, "new description")
 	must.Eq(t, br_description_update.BindType, "rule")
+
+	existing := &ACLBindingRule{
+		ID: id, Description: "admins of the site", AuthMethod: "sso", Selector: "admins in list.groups",
+		BindType: ACLBindingRuleBindTypeRole, BindName: "site-admin",
+	}
+	merged := func(update ACLBindingRule) *ACLBindingRule {
+		update.Merge(existing)
+		return &update
+	}
+
+	// what the update does not name stays
+	must.Eq(t, existing, merged(ACLBindingRule{ID: id}))
+
+	// what it names is taken
+	got := merged(ACLBindingRule{ID: id, Selector: "ops in list.groups"})
+	must.Eq(t, "ops in list.groups", got.Selector)
+	must.Eq(t, "admins of the site", got.Description)
+
+	// a rule of the type management has no bind name
+	got = merged(ACLBindingRule{ID: id, BindType: ACLBindingRuleBindTypeManagement})
+	must.Eq(t, "", got.BindName)
+	must.Eq(t, "admins in list.groups", got.Selector)
+	must.NoError(t, got.Validate())
+
+	// one that is sent is still refused
+	got = merged(ACLBindingRule{ID: id, BindType: ACLBindingRuleBindTypeManagement, BindName: "site-admin"})
+	must.ErrorContains(t, got.Validate(), "bind name should be empty")
 }
 
 func TestACLBindingRule_SetHash(t *testing.T) {

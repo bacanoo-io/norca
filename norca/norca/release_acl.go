@@ -77,7 +77,8 @@ func (op *releaseOp) applyACLAuthMethod(desired *structs.ACLAuthMethod) (*applyR
 
 // applyACLBindingRule writes a binding rule through its endpoint: as an
 // update of the rule of the same key when there is one, which changes only
-// its description, else as a new rule.
+// its description, else as a new rule. The rule of the pack is complete: an
+// empty description is one that was taken out.
 func (op *releaseOp) applyACLBindingRule(desired *structs.ACLBindingRule) (*applyResult, error) {
 	srv := op.m.srv
 	out := &applyResult{}
@@ -93,7 +94,7 @@ func (op *releaseOp) applyACLBindingRule(desired *structs.ACLBindingRule) (*appl
 	}
 	var reply structs.ACLBindingRulesUpsertResponse
 	err = srv.RPC(structs.ACLUpsertBindingRulesRPCMethod, &structs.ACLBindingRulesUpsertRequest{
-		ACLBindingRules: []*structs.ACLBindingRule{rule}, WriteRequest: op.writeRequest(""),
+		ACLBindingRules: []*structs.ACLBindingRule{rule}, Replace: true, WriteRequest: op.writeRequest(""),
 	}, &reply)
 	if err == nil && len(reply.ACLBindingRules) == 1 && reply.ACLBindingRules[0] != nil {
 		out.index = reply.ACLBindingRules[0].ModifyIndex

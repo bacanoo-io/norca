@@ -14391,26 +14391,21 @@ type JobACL struct {
 
 // SetHash is used to compute and set the hash of the ACL policy
 func (a *ACLPolicy) SetHash() []byte {
-	// Initialize a 256bit Blake2 hash (32 bytes)
-	hash, err := blake2b.New256(nil)
-	if err != nil {
-		panic(err)
-	}
+	h := newACLHash()
+	h.text(a.Name)
+	h.text(a.Description)
+	h.text(a.Rules)
 
-	// Write all the user set fields
-	_, _ = hash.Write([]byte(a.Name))
-	_, _ = hash.Write([]byte(a.Description))
-	_, _ = hash.Write([]byte(a.Rules))
-
+	h.flag(a.JobACL != nil)
 	if a.JobACL != nil {
-		_, _ = hash.Write([]byte(a.JobACL.Namespace))
-		_, _ = hash.Write([]byte(a.JobACL.JobID))
-		_, _ = hash.Write([]byte(a.JobACL.Group))
-		_, _ = hash.Write([]byte(a.JobACL.Task))
+		h.text(a.JobACL.Namespace)
+		h.text(a.JobACL.JobID)
+		h.text(a.JobACL.Group)
+		h.text(a.JobACL.Task)
 	}
 
 	// Finalize the hash
-	hashVal := hash.Sum(nil)
+	hashVal := h.Sum(nil)
 
 	// Set and return the hash
 	a.Hash = hashVal
@@ -14616,32 +14611,31 @@ type ACLTokenListStub struct {
 	ModifyIndex    uint64
 }
 
-// SetHash is used to compute and set the hash of the ACL token. It only hashes
-// fields which can be updated, and as such, does not hash fields such as
-// ExpirationTime.
+// SetHash is used to compute and set the hash of the ACL token. The secret is
+// not part of it: it never changes, and the hash is in the lists of tokens.
 func (a *ACLToken) SetHash() []byte {
-	// Initialize a 256bit Blake2 hash (32 bytes)
-	hash, err := blake2b.New256(nil)
-	if err != nil {
-		panic(err)
-	}
-
-	// Write all the user set fields
-	_, _ = hash.Write([]byte(a.Name))
-	_, _ = hash.Write([]byte(a.Type))
-	for _, policyName := range a.Policies {
-		_, _ = hash.Write([]byte(policyName))
-	}
+	h := newACLHash()
+	h.text(a.AccessorID)
+	h.text(a.Name)
+	h.text(a.Type)
+	h.list(a.Policies)
 
 	// Iterate the ACL role links and hash the ID. The ID is immutable and the
 	// canonical way to reference a role. The name can be modified by
 	// operators, but won't impact the ACL token resolution.
+	h.number(len(a.Roles))
 	for _, roleLink := range a.Roles {
-		_, _ = hash.Write([]byte(roleLink.ID))
+		h.text(roleLink.ID)
 	}
 
+	h.flag(a.ExpirationTime != nil)
+	if a.ExpirationTime != nil {
+		h.text(a.ExpirationTime.UTC().Format(time.RFC3339Nano))
+	}
+	h.text(a.ExpirationTTL.String())
+
 	// Finalize the hash
-	hashVal := hash.Sum(nil)
+	hashVal := h.Sum(nil)
 
 	// Set and return the hash
 	a.Hash = hashVal

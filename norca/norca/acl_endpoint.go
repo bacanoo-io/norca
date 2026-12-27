@@ -669,6 +669,15 @@ func (a *ACL) upsertTokens(
 				return structs.NewErrRPCCodedf(http.StatusBadRequest, "cannot find token %s", token.AccessorID)
 			}
 			existingToken = out
+
+			// An update that does not name the expiration keeps it, or the
+			// token would be valid for good.
+			if token.ExpirationTime == nil {
+				token.ExpirationTime = existingToken.ExpirationTime
+			}
+			if token.ExpirationTTL == 0 {
+				token.ExpirationTTL = existingToken.ExpirationTTL
+			}
 		}
 
 		// Canonicalize sets information needed by the validation function, so
@@ -2105,8 +2114,9 @@ func (a *ACL) UpsertBindingRules(
 					http.StatusBadRequest, "cannot find binding rule %s", bindingRule.ID)
 			}
 
-			// merge
-			bindingRule.Merge(existingBindingRule)
+			if !args.Replace {
+				bindingRule.Merge(existingBindingRule)
+			}
 
 			// Auth methods cannot be changed
 			if bindingRule.AuthMethod != existingBindingRule.AuthMethod {
@@ -2114,10 +2124,8 @@ func (a *ACL) UpsertBindingRules(
 					http.StatusBadRequest, "cannot update auth method for binding rule, create a new rule instead",
 				)
 			}
-			bindingRule.AuthMethod = existingBindingRule.AuthMethod
 		}
 
-		// Validate only if it's not an update
 		if err := bindingRule.Validate(); err != nil {
 			return structs.NewErrRPCCodedf(http.StatusBadRequest, "binding rule %d invalid: %v", idx, err)
 		}

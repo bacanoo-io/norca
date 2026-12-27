@@ -118,3 +118,47 @@ func TestACLBindingRuleUpdateCommand_Run(t *testing.T) {
 	ui.OutputWriter.Reset()
 	ui.ErrorWriter.Reset()
 }
+
+// Which flags are given counts, not whether they have a value.
+func TestACLBindingRuleUpdateCommand_ClearFields(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, _, url := testServer(t, false, func(c *agent.Config) { c.ACL.Enabled = true })
+	defer srv.Shutdown()
+	testutil.WaitForLeader(t, srv.Agent.RPC)
+	state := srv.Agent.Server().State()
+
+	method := &structs.ACLAuthMethod{Name: "sso", Type: "OIDC", MaxTokenTTL: time.Hour}
+	must.NoError(t, state.UpsertACLAuthMethods(10, []*structs.ACLAuthMethod{method}))
+	rule := &structs.ACLBindingRule{
+		ID: uuid.Generate(), Description: "admins", AuthMethod: "sso", Selector: "admins in list.groups",
+		BindType: "role", BindName: "site-admin",
+	}
+	must.NoError(t, state.UpsertACLBindingRules(20, []*structs.ACLBindingRule{rule}, false))
+
+	run := func(args ...string) *structs.ACLBindingRule {
+		t.Helper()
+		ui := cli.NewMockUi()
+		cmd := &ACLBindingRuleUpdateCommand{Meta: Meta{Ui: ui, flagAddress: url}}
+		args = append([]string{"-address=" + url, "-token=" + srv.RootToken.SecretID}, args...)
+		must.Eq(t, 0, cmd.Run(append(args, rule.ID)), must.Sprint(ui.ErrorWriter.String()))
+		got, err := state.GetACLBindingRule(nil, rule.ID)
+		must.NoError(t, err)
+		return got
+	}
+
+	got := run("-bind-type", "management")
+	must.Eq(t, "management", got.BindType)
+	must.Eq(t, "", got.BindName)
+	must.Eq(t, "admins in list.groups", got.Selector)
+	must.Eq(t, "admins", got.Description)
+
+	got = run("-selector", "")
+	must.Eq(t, "", got.Selector)
+	must.Eq(t, "admins", got.Description)
+
+	got = run("-description", "", "-selector", "ops in list.groups")
+	must.Eq(t, "", got.Description)
+	must.Eq(t, "ops in list.groups", got.Selector)
+	must.Eq(t, "management", got.BindType)
+}
