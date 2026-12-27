@@ -716,6 +716,8 @@ BUG FIXES:
 
 * controllers: An operator of dynamic secrets that uses the SDK (`controller/secrets`) writes the reason of a failed request to its log, with the default logger of `log/slog`. The answer to the servers says nothing, as before, and the reason was nowhere. An `Issue` that returns no credential and no error is a failure now. `secrets.Serve` leaves no goroutine behind when it cannot listen.
 
+* controllers: The client of a test agent (`envtest`) and the variables of `Agent.Env` take no settings from the environment of the developer, such as `NORCA_NAMESPACE` or `NORCA_CACERT`, which are for another cluster. `envtest.StartT` ends its agent before `go test` ends the test program for its time limit; the agent stayed behind before. A failed start leaves no directory behind, and its error has the end of the log.
+
 * controllers: A defaulting webhook of the SDK (`webhook.Defaulting`) sends a patch of the fields of the spec that it changed. Before, it replaced the whole spec, and an integer above 2^53 in a field that it did not touch lost digits. The function finds the numbers of the spec as `json.Number` instead of `float64`. A spec that the function leaves without a JSON form is a failure of the webhook, and no longer replaces the spec with nothing.
 
 * controllers: `AdoptJobs` keeps a change of a job that is made at the same time, such as a new count or a new version. Before, the job was registered as it was read, and the change was lost.

@@ -15,8 +15,10 @@
 //
 // The agent listens on loopback ports only, keeps its data and log in a
 // temporary directory that is removed when it stops, and is killed after
-// Options.MaxLifetime at the latest, so a test that hangs never leaves it
-// behind. With the controller SDK's fake backend (package fake) tests need
+// Options.MaxLifetime at the latest, with StartT also shortly before "go test"
+// ends the test for its -timeout, so a test that hangs does not leave it
+// behind. The test program does the killing: when it is itself killed, the
+// agent stays. With the controller SDK's fake backend (package fake) tests need
 // no agent at all; envtest is for the tests that need the real servers.
 package envtest
 
@@ -55,7 +57,8 @@ type Options struct {
 	// StartTimeout bounds the wait for an established leader (default 90s).
 	StartTimeout time.Duration
 
-	// MaxLifetime kills the agent after this time (default 30m).
+	// MaxLifetime kills the agent after this time (default 30m), StartT also
+	// shortly before the time limit of the test.
 	MaxLifetime time.Duration
 
 	// KeepLog keeps the log file after Stop (for debugging); its path is
@@ -85,6 +88,9 @@ type Agent struct {
 	stopped sync.Once
 	keepLog bool
 }
+
+// defaultLifetime is the default of Options.MaxLifetime.
+const defaultLifetime = 30 * time.Minute
 
 // ErrNoBinary is returned by FindBinary when no norca binary is found.
 var ErrNoBinary = errors.New("no norca binary: set NORCA_BINARY or put norca on the PATH")
@@ -139,8 +145,9 @@ func StartT(t testing.TB, opts Options) *Agent {
 	}
 	var agent *Agent
 	var err error
+	opts.KeepLog = true
+	opts.MaxLifetime = lifetime(t, opts.MaxLifetime)
 	for attempt := 1; attempt <= 3; attempt++ {
-		opts.KeepLog = true
 		agent, err = Start(context.Background(), opts)
 		if err == nil {
 			break
@@ -175,7 +182,7 @@ func Start(ctx context.Context, opts Options) (*Agent, error) {
 		opts.StartTimeout = 90 * time.Second
 	}
 	if opts.MaxLifetime <= 0 {
-		opts.MaxLifetime = 30 * time.Minute
+		opts.MaxLifetime = defaultLifetime
 	}
 
 	dir, err := os.MkdirTemp("", "norca-envtest-")
@@ -234,7 +241,6 @@ ports {
 		cmd:     cmd,
 		exited:  make(chan struct{}),
 		log:     logFile,
-		keepLog: opts.KeepLog,
 	}
 	go func() {
 		_ = cmd.Wait()
@@ -242,10 +248,7 @@ ports {
 	}()
 	a.killer = time.AfterFunc(opts.MaxLifetime, func() { _ = cmd.Process.Kill() })
 
-	conf := api.DefaultConfig()
-	conf.Address = a.Address
-	conf.SecretID = ""
-	if a.Client, err = api.NewClient(conf); err != nil {
+	if a.Client, err = newClient(a.Address); err != nil {
 		a.Stop()
 		return nil, err
 	}
@@ -253,6 +256,8 @@ ports {
 	deadline := time.Now().Add(opts.StartTimeout)
 	for {
 		if a.ready(opts.ACL) {
+			// Not before: nobody gets the path of the log of a failed start.
+			a.keepLog = opts.KeepLog
 			return a, nil
 		}
 		select {
@@ -266,10 +271,34 @@ ports {
 		case <-time.After(250 * time.Millisecond):
 		}
 		if time.Now().After(deadline) {
+			b, _ := os.ReadFile(a.LogFile)
 			a.Stop()
-			return nil, fmt.Errorf("no established leader within %s", opts.StartTimeout)
+			return nil, fmt.Errorf("no established leader within %s:\n%s", opts.StartTimeout, tail(b, 2000))
 		}
 	}
+}
+
+// newClient returns a client for the agent at the address, without the settings
+// that api.DefaultConfig takes from the environment: they are for the cluster of
+// the developer.
+func newClient(address string) (*api.Client, error) {
+	return api.NewClient(&api.Config{Address: address, TLSConfig: &api.TLSConfig{}})
+}
+
+// lifetime returns the longest life of the agent of a test. The timer that ends
+// the agent runs in the test program, which "go test" ends at the deadline of the
+// test, so it has to be faster.
+func lifetime(t testing.TB, limit time.Duration) time.Duration {
+	if limit <= 0 {
+		limit = defaultLifetime
+	}
+	// Only *testing.T has a deadline.
+	if d, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
+		if at, set := d.Deadline(); set {
+			limit = min(limit, time.Until(at)-2*time.Second)
+		}
+	}
+	return max(limit, time.Millisecond)
 }
 
 // ready reports whether the agent has a leader that has established its
@@ -322,12 +351,15 @@ func (a *Agent) Stop() {
 	})
 }
 
-// Env returns the environment variables that point the norca CLI at the
-// agent (NORCA_ADDR, and the token with Options.ACL).
+// Env returns the environment variables that point the norca CLI at the agent,
+// to be added to those of the test: NORCA_ADDR, and NORCA_TOKEN, which has a
+// value with Options.ACL. The other settings of the client are empty, as those of
+// the developer are for another cluster.
 func (a *Agent) Env() []string {
-	env := []string{"NORCA_ADDR=" + a.Address}
-	if a.Token != "" {
-		env = append(env, "NORCA_TOKEN="+a.Token)
+	env := []string{"NORCA_ADDR=" + a.Address, "NORCA_TOKEN=" + a.Token}
+	for _, name := range []string{"REGION", "NAMESPACE", "HTTP_AUTH", "CACERT", "CAPATH",
+		"CLIENT_CERT", "CLIENT_KEY", "TLS_SERVER_NAME", "SKIP_VERIFY"} {
+		env = append(env, api.EnvPrefix+name+"=")
 	}
 	return env
 }
