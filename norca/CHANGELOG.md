@@ -226,6 +226,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* admission webhooks: A job with a whole number in the `config` of a task gets no new version, evaluation and deployment any more each time it is registered without a change while a mutating webhook patches it. The patch can also no longer set fields that only the servers write, such as `Stable` and `Version`.
+
 * admission policies: Each policy has 2 seconds of its own, and all policies of a request 6 seconds together. Before, all shared the 2 seconds, so one slow policy, even one that only warns, let the `deny` policies after it refuse every job. When the time of all is over, the message names the policy that took the longest.
 
 * object kinds: The default values of a schema are filled in where the schema applies. The schema of `additionalProperties` no longer fills in properties that a pattern of `patternProperties` covers, nor that of `items` the first items, which `prefixItems` covers: a correct object could be refused after that. The defaults of `patternProperties` and `prefixItems` are filled in too, and so are those of properties beside a `$ref`, of a `$ref` to an `$anchor` or an `$id`, or with an escaped name such as `#/$defs/a%20b`, and those in deeply nested objects. Before, they were left out without a word. Filling in the defaults has a limit for its work as well.

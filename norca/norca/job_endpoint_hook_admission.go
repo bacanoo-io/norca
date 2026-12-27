@@ -379,6 +379,19 @@ func applyWebhookPatch(job *structs.Job, resp *admission.ReviewResponse) (*struc
 	// Secrets are never sent to webhooks; keep the submitted ones.
 	newJob.VaultToken = job.VaultToken
 	newJob.ConsulToken = job.ConsulToken
+
+	// What only the servers write is not for a webhook either.
+	newJob.Gated = job.Gated
+	newJob.WorkVersions = job.WorkVersions
+	newJob.NomadTokenID = job.NomadTokenID
+	newJob.Status = job.Status
+	newJob.StatusDescription = job.StatusDescription
+	newJob.Stable = job.Stable
+	newJob.Version = job.Version
+	newJob.SubmitTime = job.SubmitTime
+	newJob.CreateIndex = job.CreateIndex
+	newJob.ModifyIndex = job.ModifyIndex
+	newJob.JobModifyIndex = job.JobModifyIndex
 	return newJob, nil
 }
 
