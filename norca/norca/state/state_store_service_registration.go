@@ -243,6 +243,22 @@ func (s *StateStore) GetServiceRegistrationByName(
 	return iter, nil
 }
 
+// GetServiceRegistrationByNameIgnoreCase returns the registrations whose
+// namespace and name are the input parameters without regard to case.
+func (s *StateStore) GetServiceRegistrationByNameIgnoreCase(
+	ws memdb.WatchSet, namespace, name string) (memdb.ResultIterator, error) {
+
+	txn := s.db.ReadTxn()
+
+	iter, err := txn.Get(TableServiceRegistrations, indexServiceNameIgnoreCase, namespace, name)
+	if err != nil {
+		return nil, fmt.Errorf("service registration lookup failed: %v", err)
+	}
+	ws.Add(iter.WatchCh())
+
+	return iter, nil
+}
+
 // GetServiceRegistrationByID returns a single registration. The registration
 // will be nil, if no matching entry was found; it is the responsibility of the
 // caller to check for this.

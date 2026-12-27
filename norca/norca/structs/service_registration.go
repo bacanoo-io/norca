@@ -337,6 +337,11 @@ type ServiceRegistrationByNameRequest struct {
 	ServiceName string
 	Choose      string // stable selection of n services
 
+	// IgnoreCase finds the services whose name and namespace differ from
+	// those of the request only in case, all of them. Names in the DNS have
+	// no case.
+	IgnoreCase bool
+
 	// HealthyOnly limits the response to the instances that are healthy, or
 	// whose service publishes instances that are not ready.
 	HealthyOnly bool

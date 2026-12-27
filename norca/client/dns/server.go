@@ -30,6 +30,7 @@ import (
 	"math/rand"
 	"net"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,10 @@ const (
 
 	// recursorTimeout bounds a query forwarded to one recursor.
 	recursorTimeout = 2 * time.Second
+
+	// maxAnswers is the largest number of records in an answer. More of them
+	// may not fit into a message, and no client needs them.
+	maxAnswers = 1000
 
 	// consulDomain is the domain of the Consul-compatible names.
 	consulDomain = "consul"
@@ -83,7 +88,7 @@ type Config struct {
 
 	// Namespaces answered for; the first is the default. Entries after the
 	// first may be patterns (path.Match: *, ?, [...]), for example "team-*"
-	// or "*"; the first must be a namespace name.
+	// or "*"; the first must be a namespace name. Case makes no difference.
 	Namespaces []string
 }
 
@@ -146,6 +151,11 @@ func New(logger hclog.Logger, cfg Config, resolver Resolver) (*Server, error) {
 		return nil, err
 	}
 	cfg.Domain = strings.Trim(strings.ToLower(cfg.Domain), ".")
+	// Names in the DNS have no case. They are compared in small letters.
+	cfg.Namespaces = slices.Clone(cfg.Namespaces)
+	for i, namespace := range cfg.Namespaces {
+		cfg.Namespaces[i] = strings.ToLower(namespace)
+	}
 
 	s := &Server{
 		logger:   logger.Named("dns"),
@@ -165,14 +175,19 @@ func New(logger hclog.Logger, cfg Config, resolver Resolver) (*Server, error) {
 	s.tcpAddr = ln.Addr()
 
 	for _, srv := range []*dns.Server{s.udp, s.tcp} {
-		srv := srv
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
+		// Wait until it serves: one that does not yet cannot be stopped.
+		started, ended := make(chan struct{}), make(chan struct{})
+		srv.NotifyStartedFunc = func() { close(started) }
+		s.wg.Go(func() {
+			defer close(ended)
 			if err := srv.ActivateAndServe(); err != nil {
 				s.logger.Error("dns server stopped", "error", err)
 			}
-		}()
+		})
+		select {
+		case <-started:
+		case <-ended:
+		}
 	}
 
 	s.logger.Info("dns server started", "udp", s.udpAddr, "tcp", s.tcpAddr, "domain", cfg.Domain)
@@ -258,6 +273,9 @@ func (s *Server) handle(w dns.ResponseWriter, req *dns.Msg) {
 			m.SetRcode(req, dns.RcodeRefused)
 			break
 		}
+		if host, _, err := net.SplitHostPort(w.RemoteAddr().String()); err == nil {
+			lookup.query.Source = host
+		}
 		s.answerService(m, req, q, zone, lookup)
 	}
 
@@ -273,6 +291,9 @@ func (s *Server) write(w dns.ResponseWriter, req *dns.Msg, m *dns.Msg) {
 			m.SetEdns0(opt.UDPSize(), false)
 		}
 		m.Truncate(size)
+	} else {
+		m.Truncate(dns.MaxMsgSize)
+		m.Truncated = false // there is no other way to ask for the rest
 	}
 	if err := w.WriteMsg(m); err != nil {
 		s.logger.Debug("failed to write dns answer", "error", err)
@@ -317,7 +338,7 @@ func (s *Server) parseService(zone string, labels []string) (*serviceLookup, err
 		return nil, errors.New("not a service name")
 	}
 
-	lookup := &serviceLookup{query: discovery.Query{Namespace: s.cfg.Namespaces[0]}}
+	lookup := &serviceLookup{query: discovery.Query{Namespace: s.cfg.Namespaces[0], IgnoreCase: true}}
 	region := ""
 	front, rest := labels[:idx], labels[idx+1:]
 
@@ -424,6 +445,9 @@ func (s *Server) answerService(m *dns.Msg, req *dns.Msg, q dns.Question, zone st
 	cname := false
 
 	for _, inst := range instances {
+		if len(m.Answer) == maxAnswers {
+			break
+		}
 		ip := net.ParseIP(inst.Address)
 
 		switch q.Qtype {

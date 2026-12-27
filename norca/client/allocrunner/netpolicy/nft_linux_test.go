@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -159,22 +160,22 @@ func TestNft_EgressRules(t *testing.T) {
 		}},
 	}})
 	must.NoError(t, err)
-	must.NoError(t, Apply(a.path, rs))
+	must.NoError(t, applyNetNS(a.path, rs))
 
 	// The allowed destination works, the other one is dropped and counted.
 	must.True(t, dial(t, a, "10.99.0.2:8001"))
 	must.False(t, dial(t, a, "10.99.0.2:8002"))
-	counts, err := ReadCounters(a.path)
+	counts, err := readCounters(a.path, TableName, "")
 	must.NoError(t, err)
 	must.Positive(t, counts["egress_default"])
 
 	// Applying again replaces the rules atomically.
-	must.NoError(t, Apply(a.path, rs))
+	must.NoError(t, applyNetNS(a.path, rs))
 
 	// Removing the rule set restores the unrestricted behavior.
-	must.NoError(t, Apply(a.path, nil))
+	must.NoError(t, applyNetNS(a.path, nil))
 	must.True(t, dial(t, a, "10.99.0.2:8002"))
-	counts, err = ReadCounters(a.path)
+	counts, err = readCounters(a.path, TableName, "")
 	must.NoError(t, err)
 	must.MapEmpty(t, counts)
 }
@@ -206,11 +207,11 @@ func TestNft_IngressAdminDeny(t *testing.T) {
 		},
 	})
 	must.NoError(t, err)
-	must.NoError(t, Apply(b.path, rs))
+	must.NoError(t, applyNetNS(b.path, rs))
 
 	must.True(t, dial(t, a, "10.99.0.2:9001"))
 	must.False(t, dial(t, a, "10.99.0.2:9002"))
-	counts, err := ReadCounters(b.path)
+	counts, err := readCounters(b.path, TableName, "")
 	must.NoError(t, err)
 	must.Positive(t, counts["ingress_admin_0"])
 }
@@ -226,7 +227,120 @@ func TestNft_Gateways(t *testing.T) {
 	must.NoError(t, err)
 	must.NoError(t, ha.RouteAdd(&netlink.Route{LinkIndex: link.Attrs().Index, Gw: net.ParseIP("10.99.0.2")}))
 
-	gws, err := Gateways(a.path)
+	gws, err := gateways(a.path)
 	must.NoError(t, err)
 	must.Eq(t, []netip.Addr{netip.MustParseAddr("10.99.0.2")}, gws)
+}
+
+// egressRules returns the rules of a policy with one egress rule.
+func egressRules(ports int, peers ...*structs.NetworkPolicyPeer) *structs.NetworkPolicyAllocRules {
+	rule := &structs.NetworkPolicyRule{Peers: peers}
+	for i := range ports {
+		// not adjacent, or they are one range
+		rule.Ports = append(rule.Ports, fmt.Sprintf("%d/tcp", 8001+2*i))
+	}
+	return &structs.NetworkPolicyAllocRules{Policies: []*structs.NetworkPolicy{{
+		Name: "egress", Namespace: "default", Egress: []*structs.NetworkPolicyRule{rule},
+	}}}
+}
+
+// The largest policy that can be registered is applied.
+func TestNft_LargestPolicy(t *testing.T) {
+	requireRootNftTests(t)
+
+	a, b := newNSPair(t)
+	rules := func(first int) []*structs.NetworkPolicyRule {
+		out := make([]*structs.NetworkPolicyRule, 64)
+		for i := range out {
+			out[i] = &structs.NetworkPolicyRule{Peers: []*structs.NetworkPolicyPeer{{}}}
+			for j := range 128 {
+				out[i].Peers[0].CIDR = append(out[i].Peers[0].CIDR, fmt.Sprintf("fd00:%x:%x::/64", first+i, j))
+			}
+			for j := range 22 {
+				out[i].Ports = append(out[i].Ports, fmt.Sprintf("%d/tcp", 8001+2*j), fmt.Sprintf("%d/udp", 8001+2*j))
+			}
+		}
+		return out
+	}
+	p := &structs.NetworkPolicy{Name: "large", Namespace: "default", Ingress: rules(0), Egress: rules(64)}
+	p.Canonicalize()
+	must.NoError(t, p.Validate())
+	rs, err := Compile(&Input{Namespace: "default", Rules: &structs.NetworkPolicyAllocRules{Policies: []*structs.NetworkPolicy{p}}})
+	must.NoError(t, err)
+
+	fw := &Firewall{NodeNS: b.path}
+	alloc := Alloc{ID: "11111111-aaaa", NSPath: a.path, Addrs: []netip.Addr{netip.MustParseAddr("10.99.0.1")}}
+	for range 2 {
+		must.NoError(t, fw.Apply(alloc, rs))
+	}
+	must.NoError(t, fw.Remove(alloc))
+}
+
+// Peers and ports of a rule in any number are applied, and match at the edges
+// of their ranges.
+func TestNft_ManyPrefixesAndPorts(t *testing.T) {
+	requireRootNftTests(t)
+
+	a, b := newNSPair(t)
+	hb, err := netlink.NewHandleAt(b.handle)
+	must.NoError(t, err)
+	defer hb.Close()
+	link, err := hb.LinkByName("npb")
+	must.NoError(t, err)
+	for i := 3; i <= 7; i++ {
+		ip, err := netlink.ParseAddr(fmt.Sprintf("10.99.0.%d/24", i))
+		must.NoError(t, err)
+		must.NoError(t, hb.AddrAdd(link, ip))
+	}
+	listen(t, b, 8001, 8002, 8127)
+
+	many := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("11.%d.%d.0/25", i/250, i%250)
+		}
+		return out
+	}
+	many6 := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("fd00:%x::/64", i)
+		}
+		return out
+	}
+	hosts := []string{"10.99.0.3/32", "10.99.0.5/32", "10.99.0.6/32"}
+	cases := []struct {
+		name  string
+		rules *structs.NetworkPolicyAllocRules
+		open  []int // the last bytes of the addresses that can be reached
+	}{
+		{"all but some", egressRules(64, &structs.NetworkPolicyPeer{CIDR: []string{"0.0.0.0/0"},
+			Except: []string{"10.99.0.4/31", "172.16.0.0/12", "192.168.0.0/16", "169.254.169.254/32"}}), []int{2, 3, 6, 7}},
+		{"hosts", egressRules(64, &structs.NetworkPolicyPeer{CIDR: append(many(253), hosts...)}), []int{3, 5, 6}},
+		{"overlapping", egressRules(64, &structs.NetworkPolicyPeer{CIDR: []string{"10.99.0.2/31", "10.99.0.3/32", "10.99.0.4/32", "10.99.0.2/32"}}), []int{2, 3, 4}},
+		{"one address of IPv4", egressRules(64, &structs.NetworkPolicyPeer{CIDR: append(many6(255), "10.99.0.7/32")}), []int{7}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rs, err := Compile(&Input{Namespace: "default", Rules: tc.rules})
+			must.NoError(t, err)
+			must.NoError(t, applyNetNS(a.path, rs))
+			for i := 2; i <= 7; i++ {
+				must.Eq(t, slices.Contains(tc.open, i), dial(t, a, fmt.Sprintf("10.99.0.%d:8001", i)), must.Sprint(i))
+			}
+			first := fmt.Sprintf("10.99.0.%d:", tc.open[0])
+			must.False(t, dial(t, a, first+"8002"))
+			must.True(t, dial(t, a, first+"8127"))
+		})
+	}
+}
+
+// A node that cannot use nftables has no rules, so there are none to remove.
+func TestFirewall_NoRulesWithoutNftables(t *testing.T) {
+	if Supported() == nil {
+		t.Skip("nftables can be used here")
+	}
+	fw, alloc := &Firewall{}, Alloc{ID: "11111111-aaaa", NSPath: "/proc/self/ns/net"}
+	must.NoError(t, fw.Apply(alloc, nil))
+	must.NoError(t, fw.Remove(alloc))
 }

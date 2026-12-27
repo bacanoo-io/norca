@@ -74,6 +74,14 @@ SECURITY:
 
 * server: A request with an empty entry in a list, or without a part that it needs, is refused before it is written to the Raft log, and the error names the entry. The same holds for an evaluation whose status does not exist. An entry of this kind that is in the log already is answered with an error when it is applied. Before, some requests that only a caller of the RPC port can make were not checked, and one of them could end the servers of the region.
 
+* network policies: After a restart of a node that cannot reach the servers, its allocations start with the network policies that the client knew last. The client keeps them in its state. Before, an allocation that starts without the servers, such as one of a system job, ran without any rules until the servers answered. If the client does not know the policies of an allocation, the allocation waits for the servers.
+
+* network policies: The rules of an allocation follow its policies in three cases in which they did not. A new allocation waits for its policies before its tasks start, and fails after 5 minutes without them; it could start without rules while the servers did not answer or the server asked was behind. The rules of a policy that was deleted while the client was down are removed when it starts. Rules that could not be written are tried again until they are, each minute at the latest; before, the client waited for the next change of the policies.
+
+* dns: Lookups of names that no service has are limited in the DNS server of the client: 4096 different names at a time, and 1024 of one client address. Such a name keeps no query open at the servers any more. It is asked for again when it is looked up, after 1 second at first and after 30 seconds at most, so a service that is registered for the first time is found within that time. Over the limit, new names are answered with `SERVFAIL` until the others were not asked for during 5 seconds; services that are in use are answered as before.
+
+* network policies: The ingress rules of an allocation hold for the connections that its node forwards to it as well, such as those to its host ports. Before, some connections from other allocations of the same node were taken for traffic of the node itself, which is always allowed. An allocation that needs such a connection is allowed with a peer that selects it, as for a connection to the address of the allocation. The rules for forwarded connections are in the table `inet norca_client` of the network namespace of the node. Allocations that are running get them when their client is restarted with this version.
+
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
 
 * acl: A policy with a key that its block does not have, with a value given twice in one block, or with a block without its label is refused when it is written, with the name of the key and the block. A block in JSON that has nothing but blocks inside is refused too, because it can't be read as it is written: add `"capabilities": []` to it, or write the policy in HCL. Before, a misspelled key was passed over, and the policy granted something other than what it says. Policies that are stored already keep working; a policy of this kind is refused when it is written again, also when it is restored from a backup.
@@ -203,6 +211,7 @@ IMPROVEMENTS:
 * metrics: `norca.server.metrics_store.wal_errors`, `flush_errors`, `damaged_files` and `remove_errors` count the errors of the metrics store that it goes on after, with the label `database` (`main` or `hosts`).
 
 * jobs: A failed allocation of a `system` job is tried again on its node by itself: after 30 seconds the first time, and after twice the wait before each further time, up to an hour. Before, the node stayed without the job until something else evaluated it, such as `norca job eval` or a change of the node; both place the new allocation at once now as before, and so does a new version of the job. `norca alloc status` shows the time of the next try. A `sysbatch` job is not tried again.
+
 * jobs: A `system` or `sysbatch` job gets a warning for what it accepts without effect: a `distinct_hosts` constraint, the fields of `update` that need a deployment (`canary`, `auto_promote`, `auto_revert`, the health fields) in a `system` job, and `reschedule` in a `sysbatch` job. A field with its default value gives none.
 
 * api: `GET /v1/node/:node_id/drain/plan` (`api.Nodes().DrainPlan`) answers which allocations of a node would have no other place if the node were drained, with the checks of the scheduler: `Unplaced` with the allocation, its job, the `Kind` (`no_place`, or `version_held` for a job that waits for a promotion or an approval) and the reason. A drain stops such allocations at its deadline all the same. The request changes nothing and reserves nothing. It needs `node:read`; an allocation is named only to a token with `read-job` in its namespace, the others are counted in `Hidden`. The work that is still on nodes that drain already, or that leave the load balancers for it, gets its places first, so nodes that go together are not promised the same ones. A server makes two of these answers at a time; a few more requests wait up to 5 seconds for their turn, and the others are refused with 429. One takes at most about 10 seconds, and `Unchecked` counts the allocations it did not get to.
@@ -272,6 +281,20 @@ BUG FIXES:
 * api: A list over all namespaces that is read in pages (`per_page`) has each element once and comes to an end, also when the name of one namespace is the name of another with `-` and more behind it, such as `dev` and `dev-eu`. Before, it could give the same pages again and again and leave out a namespace. Lists of jobs, volumes, variables, secrets, secret engines and network policies were affected.
 
 * deployments: All servers store the same progress deadline for a deployment that is promoted or goes on after a pause: it counts from the time of the request. Before, each server counted from its own clock when it applied the change, again after a restart, so a new leader could let a deployment without progress run much longer than its `progress_deadline`. The event of a node that is marked as ineligible after rejected plans has the time of the plan now, for the same reason.
+
+* dns: Names have no case: `Web.service.norca` and `web.service.norca` find the service `Web`, and also `web` when both exist. The same holds for the namespace, a tag and a datacenter in a name, and for the entries of `namespaces` in the `dns` block. A service, namespace or tag with a capital letter could not be found before. The API, templates and the Consul-compatible API ask for the exact name as before.
+
+* network policies: An IPv4 prefix in the form of an IPv6 one, such as `::ffff:10.0.0.0/104`, is refused in `cidr` and `except`. It was accepted and matched nothing, also in a rule that denies.
+
+* external services: A client follows its external services after the servers were restored from a snapshot or built anew. It kept the services and checks from before until the servers had passed the index of that time, or the client was restarted.
+
+* dns: A service with thousands of instances is resolved. The answer over TCP was larger than a DNS message can be, and none was sent. An answer has 1000 records at most now, a random part of the instances, and fewer when the names are long.
+
+* client: A client whose DNS server starts and whose Consul-compatible API does not, such as for a port in use, exits with the error. It could hang without a message.
+
+* network policies: Rules with many address prefixes and ports are applied. The client wrote one nftables rule for each pair of a prefix and a port, and a policy with more than about 150 of them, such as `0.0.0.0/0` without four networks on three ports, failed with `no buffer space available` or `message too long`. Now each rule of a policy is one nftables rule for each address family and protocol, with sets for the addresses and ports. A policy may have 16384 address prefixes in all, `cidr` and `except` together; one with more is refused when it is written.
+
+* network policies: Health checks and other connections of the node to an address of its own, such as a check of a host port of an allocation in bridge mode, reach an allocation whose ingress is restricted, as documented. Before, only connections that came from the gateway of the allocation did, so the checks of its service failed.
 
 * api: Reading a network policy whose name ends in `/status` through the HTTP API answers that there is none; before, it answered with the status of the policy named by the rest.
 
@@ -1420,6 +1443,7 @@ BUG FIXES:
 * scaling: Submission of a job refuses a scaling policy of the built-in autoscaler with `evaluation_interval`, `cooldown` or `cooldown_on_scale_up` set to 0. It was accepted and meant the default, for `cooldown_on_scale_up` the `cooldown` of the policy. Leave the parameter out for that. `norca job revert` to a version with such a value is refused too. A policy that is registered already works as before.
 
 * quota: A job that waits for the quota of its namespace is tried again when an allocation of the quota ends on a node that the job cannot use. Before, it stayed blocked, although the quota had room.
+
 * quota: A job with one group that waits for the quota and another one that waits for room on a node is tried again when a node gets room. Before, it waited for the quota only.
 
 * metrics: The numbers of the blocked evaluations (`blocked_evals.total_blocked`, `total_quota_limit`, `job.cpu` and so on, and `norca.sched.blocked_quota_limit`) no longer grow each time a job that waits is evaluated again.
@@ -1439,6 +1463,7 @@ BUG FIXES:
 * metrics: The numbers of the blocked evaluations are right for system jobs too. They could fall below 0, and an evaluation of a system job whose work was placed could run once more for nothing.
 
 * csi: A job that waits for a volume is tried again when the claim that is in its way is released, also around a change of the leader. Before, it could wait until something unrelated happened on a node.
+
 * scheduler: Jobs that wait for room are tried again when preemption is switched on for their type, and jobs that wait for the `memory_max` of a quota when memory oversubscription is switched off, in the scheduler configuration or in a node pool.
 
 * rebalancer: `norca operator rebalancer status` shows the start of a drain, the end of its cooldown and the pass that started it in UTC. In the pass that started the drain they were in the local time of the server. So are the events of `norca operator rebalancer move`.
@@ -1530,9 +1555,11 @@ BUG FIXES:
 * scheduler: The replacement of an allocation of an older version, with a sticky ephemeral disk, is not placed on its node any more when only the new version of the job names the datacenter or the node pool of that node.
 
 * scheduler: A sysbatch job that is not finished runs also on a node that joins later, gets ready or eligible, or changes to a pool, a datacenter or attributes that fit. It is finished when at least one allocation existed, all have ended, and none waits for room on a node that can take it: its status is `dead`, and stays so until a new version is registered. A finished job does not run on a new node, whatever evaluates it, also `norca job eval` and `norca job run` with an unchanged job. Before, a new node was used only when something else evaluated the job, and then also by a finished one.
+
 * scheduler: A sysbatch job of which no node can take any group, because of the constraints or because its pool or datacenters have none, waits for a node with the status `pending`. Before, it was `dead` at once. Once one group ran, another group without a suitable node does not keep the job open.
 
 * scheduler: An evaluation of a system or sysbatch job names the blocked evaluation that waits for the rest, as one of a service job does: `norca job run` and `norca eval status` show it. A blocked evaluation of the job that is not needed any more is cancelled, also when a group fails because no node can take it.
+
 * core: The allocations of a sysbatch job are not collected before it is finished. Before, the job could run again on a node where it had ended. The same holds for a batch or sysbatch allocation that was updated in place and has ended.
 
 * scheduler: The new version of a sysbatch job that waits for room on a node still waits for it when the allocation of the older version is stopped there with `norca alloc stop`.

@@ -36,10 +36,11 @@ func TestNetworkHook_Prerun_ReportsNewNamespace(t *testing.T) {
 		created    bool
 		configured bool
 		want       int
+		wantNew    bool // the rules of an earlier one are not in it
 	}{
-		{name: "new namespace", created: true, want: 1},
+		{name: "new namespace", created: true, want: 1, wantNew: true},
 		{name: "namespace kept", configured: true, want: 0},
-		{name: "kept namespace configured again", configured: false, want: 0},
+		{name: "kept namespace configured again", configured: false, want: 0, wantNew: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -61,6 +62,7 @@ func TestNetworkHook_Prerun_ReportsNewNamespace(t *testing.T) {
 
 			must.NoError(t, hook.Prerun())
 			must.Eq(t, tc.want, reported)
+			must.Eq(t, tc.wantNew, hook.networkCreated())
 		})
 	}
 
@@ -235,6 +237,7 @@ func TestAllocRunner_RestartsReattachedTasksInNewNamespace(t *testing.T) {
 			ar2 := second.(*allocRunner)
 			must.NoError(t, ar2.Restore())
 			must.True(t, ar2.tasks[task.Name].HasDriverHandle(), must.Sprint("the task was not reattached"))
+			must.True(t, ar2.hasReattachedTask())
 			if created {
 				ar2.noteNamespaceCreated()
 			}

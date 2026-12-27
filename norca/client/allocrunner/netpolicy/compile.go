@@ -6,8 +6,7 @@
 // namespace of the allocation.
 //
 // Compile is a pure function, so the semantics of network policies can be
-// tested without root; only Apply and ReadCounters (Linux) touch the
-// kernel.
+// tested without root; only Firewall (Linux) touches the kernel.
 //
 // The rule set lives in the table "inet norca" of the allocation network
 // namespace and has one base chain per restricted direction (hook input for
@@ -28,6 +27,28 @@
 // deny counts and drops, pass returns to the base chain, which then
 // evaluates the namespace layer. The namespace chain accepts the traffic the
 // rules of the namespace policies allow and counts and drops the rest.
+//
+// The size of a policy decides the size of its sets, not the number of rules:
+// a rule of a policy is one nftables rule for each address family and protocol
+// that it names. Several address or port ranges are a named interval set
+// (<chain>_<number of the rule>_ipv4, _ipv6, _tcp, _udp or _sctp), a single one
+// is in the rule itself.
+//
+// The two layers of the ingress are also in the table "inet norca_client" of
+// the network namespace of the node, for the connections that the node forwards
+// to the allocation. The node may masquerade them after its forward hook, and then
+// they arrive with the address of the node, which the base chain accepts:
+//
+//	map ingress_v4 { type ipv4_addr : verdict; elements = { <address> : jump alloc_<id>_ingress } }
+//	chain forward {
+//	  type filter hook forward priority 0; policy accept;
+//	  ct state new ip daddr vmap @ingress_v4  # the same for IPv6
+//	}
+//	chain alloc_<id>_ingress {
+//	  ip saddr <address> accept                # the allocation itself
+//	  jump alloc_<id>_ingress_admin            # as above
+//	  jump alloc_<id>_ingress_ns
+//	}
 package netpolicy
 
 import (
@@ -43,6 +64,11 @@ import (
 const (
 	// TableName is the name of the inet table holding the rule set.
 	TableName = "norca"
+
+	// NodeTableName is the name of the inet table in the network namespace of
+	// the node. It is not TableName: norca-deployer loads the firewall of the
+	// node into a table "norca", which it replaces as a whole.
+	NodeTableName = "norca_client"
 
 	// Protocol numbers.
 	ProtoTCP    uint8 = 6
@@ -120,24 +146,17 @@ type Chain struct {
 }
 
 // Rule is a compiled rule. It matches traffic whose peer address is in one
-// of the prefixes (any address if Prefixes is nil) and whose destination
+// of the address ranges (any address if Addrs is nil) and whose destination
 // port is in one of the port ranges (any port and protocol if Ports is
-// nil).
+// nil). The ranges are sorted, and no two overlap or touch.
 type Rule struct {
-	Verdict  Verdict
-	Counter  string
-	Prefixes []netip.Prefix
-	Ports    []PortRange
+	Verdict Verdict
+	Counter string
+	Addrs   []AddrRange
+	Ports   []PortRange
 
 	// Origin describes the policy and rule the rule comes from.
 	Origin string
-}
-
-// PortRange is a destination port range of a protocol.
-type PortRange struct {
-	Proto uint8
-	From  uint16
-	To    uint16
 }
 
 // Counter is a named drop counter.
@@ -281,28 +300,28 @@ func compileRule(in *Input, policyNamespace, direction string, rule *structs.Net
 	out := &Rule{}
 
 	if len(rule.Peers) > 0 {
-		out.Prefixes = []netip.Prefix{}
+		out.Addrs = []AddrRange{}
 		for _, peer := range rule.Peers {
 			if peer == nil {
 				continue
 			}
 			if len(peer.CIDR) > 0 {
-				var blocks, excepts []netip.Prefix
+				var blocks, excepts []AddrRange
 				for _, cidr := range peer.CIDR {
 					prefix, err := netip.ParsePrefix(cidr)
 					if err != nil {
 						return nil, false, fmt.Errorf("invalid CIDR %q: %w", cidr, err)
 					}
-					blocks = append(blocks, prefix.Masked())
+					blocks = append(blocks, prefixRange(prefix))
 				}
 				for _, ex := range peer.Except {
 					prefix, err := netip.ParsePrefix(ex)
 					if err != nil {
 						return nil, false, fmt.Errorf("invalid except prefix %q: %w", ex, err)
 					}
-					excepts = append(excepts, prefix.Masked())
+					excepts = append(excepts, prefixRange(prefix))
 				}
-				out.Prefixes = append(out.Prefixes, subtractPrefixes(blocks, excepts)...)
+				out.Addrs = append(out.Addrs, subtractAddrs(mergeAddrs(blocks), mergeAddrs(excepts))...)
 				continue
 			}
 			for _, alloc := range in.Rules.Peers {
@@ -314,11 +333,11 @@ func compileRule(in *Input, policyNamespace, direction string, rule *structs.Net
 					continue
 				}
 				addr = addr.Unmap()
-				out.Prefixes = append(out.Prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+				out.Addrs = append(out.Addrs, AddrRange{From: addr, To: addr})
 			}
 		}
-		out.Prefixes = dedupPrefixes(out.Prefixes)
-		if len(out.Prefixes) == 0 {
+		out.Addrs = mergeAddrs(out.Addrs)
+		if len(out.Addrs) == 0 {
 			return nil, false, nil
 		}
 	}
@@ -348,7 +367,7 @@ func compileRule(in *Input, policyNamespace, direction string, rule *structs.Net
 				}
 			}
 		}
-		out.Ports = dedupPorts(out.Ports)
+		out.Ports = mergePorts(out.Ports)
 		if len(out.Ports) == 0 {
 			return nil, false, nil
 		}
@@ -376,78 +395,4 @@ func protoName(proto uint8) string {
 	default:
 		return "tcp"
 	}
-}
-
-// subtractPrefixes removes the except prefixes from the blocks and returns
-// the prefixes covering what is left. Blocks that no except prefix touches
-// stay as they are.
-func subtractPrefixes(blocks, excepts []netip.Prefix) []netip.Prefix {
-	out := blocks
-	for _, ex := range excepts {
-		next := make([]netip.Prefix, 0, len(out))
-		for _, b := range out {
-			next = append(next, subtractPrefix(b, ex)...)
-		}
-		out = next
-	}
-	return out
-}
-
-// subtractPrefix returns the prefixes covering block without ex.
-func subtractPrefix(block, ex netip.Prefix) []netip.Prefix {
-	if block.Addr().Is4() != ex.Addr().Is4() || !prefixesOverlap(block, ex) {
-		return []netip.Prefix{block}
-	}
-	if ex.Bits() <= block.Bits() {
-		// ex covers the whole block
-		return nil
-	}
-	// ex is strictly inside block: split the block in halves and continue
-	// with the half that holds ex; the other half stays whole.
-	bits := block.Bits() + 1
-	left := netip.PrefixFrom(block.Addr(), bits)
-	right := netip.PrefixFrom(setBit(block.Addr(), block.Bits()), bits)
-	if left.Contains(ex.Addr()) {
-		return append(subtractPrefix(left, ex), right)
-	}
-	return append([]netip.Prefix{left}, subtractPrefix(right, ex)...)
-}
-
-func prefixesOverlap(a, b netip.Prefix) bool {
-	if a.Bits() > b.Bits() {
-		a, b = b, a
-	}
-	return a.Contains(b.Addr())
-}
-
-// setBit returns addr with the bit at the position (0 is the most
-// significant) set to one.
-func setBit(addr netip.Addr, pos int) netip.Addr {
-	raw := addr.AsSlice()
-	raw[pos/8] |= 0x80 >> (pos % 8)
-	out, _ := netip.AddrFromSlice(raw)
-	return out
-}
-
-func dedupPrefixes(prefixes []netip.Prefix) []netip.Prefix {
-	sort.Slice(prefixes, func(i, j int) bool {
-		if c := prefixes[i].Addr().Compare(prefixes[j].Addr()); c != 0 {
-			return c < 0
-		}
-		return prefixes[i].Bits() < prefixes[j].Bits()
-	})
-	return slices.Compact(prefixes)
-}
-
-func dedupPorts(ports []PortRange) []PortRange {
-	sort.Slice(ports, func(i, j int) bool {
-		if ports[i].Proto != ports[j].Proto {
-			return ports[i].Proto < ports[j].Proto
-		}
-		if ports[i].From != ports[j].From {
-			return ports[i].From < ports[j].From
-		}
-		return ports[i].To < ports[j].To
-	})
-	return slices.Compact(ports)
 }

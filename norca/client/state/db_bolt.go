@@ -37,6 +37,7 @@ allocations/
    |--> alloc          -> allocEntry{*structs.Allocation}
 	 |--> deploy_status  -> deployStatusEntry{*structs.AllocDeploymentStatus}
 	 |--> network_status -> networkStatusEntry{*structs.AllocNetworkStatus}
+	 |--> network_policy_rules -> networkPolicyRulesEntry{*arstate.NetworkPolicyRules}
 	 |--> acknowledged_state -> acknowledgedStateEntry{*arstate.State}
 	 |--> alloc_volumes -> allocVolumeStatesEntry{arstate.AllocVolumes}
    |--> task-<name>/
@@ -92,6 +93,10 @@ var (
 	// allocNetworkStatusKey is the key *structs.AllocNetworkStatus is
 	// stored under
 	allocNetworkStatusKey = []byte("network_status")
+
+	// allocNetworkPolicyRulesKey is the key *arstate.NetworkPolicyRules is
+	// stored under
+	allocNetworkPolicyRulesKey = []byte("network_policy_rules")
 
 	// acknowledgedStateKey is the key *arstate.State is stored under
 	acknowledgedStateKey = []byte("acknowledged_state")
@@ -397,6 +402,44 @@ func (s *BoltStateDB) GetNetworkStatus(allocID string) (*structs.AllocNetworkSta
 	}
 
 	return entry.NetworkStatus, nil
+}
+
+// PutNetworkPolicyRules stores the last network policy rules of an allocation.
+func (s *BoltStateDB) PutNetworkPolicyRules(allocID string, rules *arstate.NetworkPolicyRules, opts ...WriteOption) error {
+	return s.updateWithOptions(opts, func(tx *boltdd.Tx) error {
+		allocBkt, err := getAllocationBucket(tx, allocID)
+		if err != nil {
+			return err
+		}
+		return allocBkt.Put(allocNetworkPolicyRulesKey, &networkPolicyRulesEntry{Rules: rules})
+	})
+}
+
+// GetNetworkPolicyRules retrieves the last network policy rules of an
+// allocation, nil if there are none.
+func (s *BoltStateDB) GetNetworkPolicyRules(allocID string) (*arstate.NetworkPolicyRules, error) {
+	var entry networkPolicyRulesEntry
+	found := false
+
+	err := s.db.View(func(tx *boltdd.Tx) error {
+		allAllocsBkt := tx.Bucket(allocationsBucketName)
+		if allAllocsBkt == nil {
+			return nil
+		}
+		allocBkt := allAllocsBkt.Bucket([]byte(allocID))
+		if allocBkt == nil {
+			return nil
+		}
+		found = true
+		return allocBkt.Get(allocNetworkPolicyRulesKey, &entry)
+	})
+	if boltdd.IsErrNotFound(err) || (err == nil && !found) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return usableNetworkPolicyRules(&entry)
 }
 
 // PutAcknowledgedState stores an allocation's last acknowledged state or

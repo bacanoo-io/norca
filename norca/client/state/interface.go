@@ -47,6 +47,15 @@ type StateDB interface {
 	// PutNetworkStatus puts the allocation's network status. It may be nil.
 	PutNetworkStatus(allocID string, ns *structs.AllocNetworkStatus, opts ...WriteOption) error
 
+	// GetNetworkPolicyRules gets the last network policy rules of the
+	// allocation. They are nil if none are stored; a damaged entry is an
+	// error.
+	GetNetworkPolicyRules(allocID string) (*arstate.NetworkPolicyRules, error)
+
+	// PutNetworkPolicyRules stores the last network policy rules of the
+	// allocation.
+	PutNetworkPolicyRules(allocID string, rules *arstate.NetworkPolicyRules, opts ...WriteOption) error
+
 	// PutAcknowledgedState stores an allocation's last acknowledged state or
 	// returns an error if it could not be stored.
 	PutAcknowledgedState(string, *arstate.State, ...WriteOption) error

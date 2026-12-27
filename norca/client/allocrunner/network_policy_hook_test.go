@@ -4,15 +4,21 @@
 package allocrunner
 
 import (
+	"cmp"
+	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/netpolicy"
+	arstate "github.com/bacanoo-io/norca/norca/client/allocrunner/state"
 	"github.com/bacanoo-io/norca/norca/client/config"
+	cstate "github.com/bacanoo-io/norca/norca/client/state"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -21,10 +27,21 @@ import (
 	"github.com/shoenig/test/wait"
 )
 
-type fakeNetSpec struct{ path string }
+type fakeNetSpec struct {
+	path    string
+	created bool
+	addr    string // instead of the IPv4 address
+}
+
+func (f fakeNetSpec) networkCreated() bool { return f.created }
 
 func (f fakeNetSpec) networkSpec() *drivers.NetworkIsolationSpec {
 	return &drivers.NetworkIsolationSpec{Mode: drivers.NetIsolationModeGroup, Path: f.path}
+}
+
+func (f fakeNetSpec) networkStatus() *structs.AllocNetworkStatus {
+	addr := cmp.Or(f.addr, "172.26.64.2")
+	return &structs.AllocNetworkStatus{Address: addr, AddressIPv4: addr, AddressIPv6: "fd00::2"}
 }
 
 // fakeNetPolicyRPC answers GetAllocRules from a queue; when the queue is
@@ -32,14 +49,30 @@ func (f fakeNetSpec) networkSpec() *drivers.NetworkIsolationSpec {
 type fakeNetPolicyRPC struct {
 	mu      sync.Mutex
 	queue   []*structs.NetworkPolicyAllocResponse
+	last    *structs.NetworkPolicyAllocRules
 	err     error
 	calls   int
 	pushed  chan struct{}
+	inFull  bool // a query without a change takes the time that it asks for
+	hang    time.Duration
 	lastReq structs.NetworkPolicyAllocRequest
 }
 
 func newFakeNetPolicyRPC() *fakeNetPolicyRPC {
 	return &fakeNetPolicyRPC{pushed: make(chan struct{}, 100)}
+}
+
+// lastIndex returns the index that the last query asked with.
+func (f *fakeNetPolicyRPC) lastIndex() uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastReq.MinQueryIndex
+}
+
+func (f *fakeNetPolicyRPC) setErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
 }
 
 func (f *fakeNetPolicyRPC) push(index uint64, rules *structs.NetworkPolicyAllocRules) {
@@ -60,6 +93,11 @@ func (f *fakeNetPolicyRPC) RPC(method string, args, reply interface{}) error {
 		f.mu.Lock()
 		f.calls++
 		f.lastReq = *req
+		if hang := f.hang; hang > 0 {
+			f.mu.Unlock()
+			time.Sleep(hang)
+			return errors.New("timeout")
+		}
 		if f.err != nil {
 			err := f.err
 			f.mu.Unlock()
@@ -68,17 +106,24 @@ func (f *fakeNetPolicyRPC) RPC(method string, args, reply interface{}) error {
 		if len(f.queue) > 0 {
 			resp := f.queue[0]
 			f.queue = f.queue[1:]
+			f.last = resp.Rules
 			f.mu.Unlock()
 			*reply.(*structs.NetworkPolicyAllocResponse) = *resp
 			return nil
 		}
+		wait := 200 * time.Millisecond
+		if f.inFull {
+			wait = req.MaxQueryTime
+		}
 		f.mu.Unlock()
 		select {
 		case <-f.pushed:
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(wait):
 			// Simulate the end of a blocking query.
 			r := reply.(*structs.NetworkPolicyAllocResponse)
-			r.Rules = nil
+			f.mu.Lock()
+			r.Rules = f.last
+			f.mu.Unlock()
 			r.Index = req.MinQueryIndex
 			return nil
 		}
@@ -90,25 +135,50 @@ type fakeNetPolicyBackend struct {
 	applied  []*netpolicy.Ruleset
 	applyErr error
 	counts   map[string]uint64
+
+	target  netpolicy.Alloc // of the last Apply
+	lost    bool            // the rules of the node are gone
+	removed []string        // IDs of allocations
+
+	nodeAddrsErr error
 }
 
-func (b *fakeNetPolicyBackend) Apply(_ string, rs *netpolicy.Ruleset) error {
+func (b *fakeNetPolicyBackend) Apply(target netpolicy.Alloc, rs *netpolicy.Ruleset) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.applyErr != nil {
 		return b.applyErr
 	}
 	b.applied = append(b.applied, rs)
+	b.target, b.lost = target, false
 	return nil
 }
 
-func (b *fakeNetPolicyBackend) ReadCounters(string) (map[string]uint64, error) {
+func (b *fakeNetPolicyBackend) Applied(netpolicy.Alloc, *netpolicy.Ruleset) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.lost, nil
+}
+
+func (b *fakeNetPolicyBackend) Remove(target netpolicy.Alloc) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.removed = append(b.removed, target.ID)
+	return nil
+}
+
+func (b *fakeNetPolicyBackend) ReadCounters(netpolicy.Alloc) (map[string]uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.counts, nil
 }
 
-func (b *fakeNetPolicyBackend) Gateways(string) ([]netip.Addr, error) {
+func (b *fakeNetPolicyBackend) NodeAddrs(netpolicy.Alloc) ([]netip.Addr, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.nodeAddrsErr != nil {
+		return nil, b.nodeAddrsErr
+	}
 	return []netip.Addr{netip.MustParseAddr("172.26.64.1")}, nil
 }
 
@@ -154,7 +224,9 @@ func testNetPolicyRules(enforcement string) *structs.NetworkPolicyAllocRules {
 func newTestNetPolicyHook(t *testing.T, alloc *structs.Allocation, rpc *fakeNetPolicyRPC) (*networkPolicyHook, *fakeNetPolicyBackend, *fakeTaskEvents) {
 	cfg := &config.Config{Region: "global", Node: mock.Node(), PublishAllocationMetrics: true}
 	events := &fakeTaskEvents{}
-	h := newNetworkPolicyHook(testlog.HCLogger(t), alloc, rpc, cfg, fakeNetSpec{path: "/var/run/netns/test"}, events)
+	no := func() bool { return false }
+	h := newNetworkPolicyHook(t.Context(), testlog.HCLogger(t), alloc, rpc, cfg, fakeNetSpec{path: "/var/run/netns/test", created: true},
+		events, cstate.NewMemDB(testlog.HCLogger(t)), no, no)
 	backend := &fakeNetPolicyBackend{}
 	h.backend = backend
 	t.Cleanup(h.stop)
@@ -172,7 +244,9 @@ func TestNetworkPolicyHook_HostModeIsNoop(t *testing.T) {
 	must.Len(t, 0, backend.appliedRulesets())
 }
 
-func TestNetworkPolicyHook_NoPoliciesNoRules(t *testing.T) {
+// Without policies the rules are removed once after each start: they may be
+// those of a policy that was deleted while the client was down.
+func TestNetworkPolicyHook_NoPolicies(t *testing.T) {
 	ci.Parallel(t)
 
 	rpc := newFakeNetPolicyRPC()
@@ -181,19 +255,415 @@ func TestNetworkPolicyHook_NoPoliciesNoRules(t *testing.T) {
 	must.NoError(t, h.Prerun())
 	time.Sleep(300 * time.Millisecond)
 	must.NoError(t, h.Postrun())
-	// Without policies nothing is written into the namespace.
-	must.Len(t, 0, backend.appliedRulesets())
+	must.Eq(t, []*netpolicy.Ruleset{nil}, backend.appliedRulesets())
 }
 
-func TestNetworkPolicyHook_OldServers(t *testing.T) {
-	ci.Parallel(t)
+// clientRestarted makes h the hook of an allocation whose tasks ran on while
+// the client was away.
+func clientRestarted(h *networkPolicyHook) {
+	yes := func() bool { return true }
+	h.restored, h.running, h.network = yes, yes, fakeNetSpec{path: "/var/run/netns/test"}
+}
 
-	rpc := newFakeNetPolicyRPC()
-	rpc.err = errors.New("rpc: can't find service NetworkPolicy.GetAllocRules")
-	h, backend, _ := newTestNetPolicyHook(t, testNetPolicyAlloc("bridge"), rpc)
-	must.NoError(t, h.Prerun())
-	must.NoError(t, h.Postrun())
-	must.Len(t, 0, backend.appliedRulesets())
+// nodeRebooted makes h the hook of an allocation whose node started anew: no
+// task runs, and its network has another address.
+func nodeRebooted(h *networkPolicyHook) {
+	h.restored = func() bool { return true }
+	h.network = fakeNetSpec{path: "/var/run/netns/test", created: true, addr: "172.26.64.9"}
+}
+
+// The rules of an allocation after the client starts again, with servers that
+// do not answer at first.
+func TestNetworkPolicyHook_KeptRules(t *testing.T) {
+	const required = structs.NetworkPolicyEnforcementRequired
+	other := func() *structs.NetworkPolicyAllocRules {
+		rules := testNetPolicyRules(required)
+		rules.Policies[0].Egress[0].Ports = []string{"80/tcp"}
+		return rules
+	}
+	ingress := testNetPolicyRules(required)
+	ingress.Policies[0].DefaultDeny = []string{structs.NetworkPolicyDirectionIngress}
+	none := &structs.NetworkPolicyAllocRules{}
+
+	type env struct {
+		rpc     *fakeNetPolicyRPC
+		h       *networkPolicyHook
+		backend *fakeNetPolicyBackend
+	}
+	// run calls f with the hook of an allocation for which kept is stored.
+	run := func(name string, kept *structs.NetworkPolicyAllocRules, f func(*testing.T, *env)) {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rpc := newFakeNetPolicyRPC()
+				rpc.inFull = true
+				rpc.setErr(errors.New("no servers"))
+				h, backend, _ := newTestNetPolicyHook(t, testNetPolicyAlloc("bridge"), rpc)
+				if kept != nil {
+					must.NoError(t, h.store.PutNetworkPolicyRules(h.alloc.ID, &arstate.NetworkPolicyRules{Rules: kept, Index: 50}))
+				}
+				nodeRebooted(h)
+				defer func() {
+					h.stop()
+					time.Sleep(time.Hour) // the last query ends
+				}()
+				f(t, &env{rpc, h, backend})
+			})
+		})
+	}
+	stored := func(t *testing.T, h *networkPolicyHook) *structs.NetworkPolicyAllocRules {
+		kept, err := h.store.GetNetworkPolicyRules(h.alloc.ID)
+		must.NoError(t, err)
+		must.NotNil(t, kept)
+		return kept.Rules
+	}
+
+	run("rules", ingress, func(t *testing.T, e *env) {
+		began := time.Now()
+		must.NoError(t, e.h.Prerun())
+		must.LessEq(t, networkPolicyAskWait, time.Since(began))
+		must.Len(t, 1, e.backend.appliedRulesets())
+		must.NotNil(t, e.backend.appliedRulesets()[0].Ingress)
+		// they go to the address that the allocation has now
+		must.Eq(t, netip.MustParseAddr("172.26.64.9"), e.backend.target.Addrs[0])
+
+		e.rpc.setErr(nil)
+		e.rpc.push(60, other())
+		time.Sleep(time.Minute)
+		must.Len(t, 2, e.backend.appliedRulesets())
+		must.Eq(t, other(), stored(t, e.h))
+	})
+	run("policy removed meanwhile", ingress, func(t *testing.T, e *env) {
+		must.NoError(t, e.h.Prerun())
+		e.rpc.setErr(nil)
+		e.rpc.push(60, none)
+		time.Sleep(time.Minute)
+		must.Len(t, 2, e.backend.appliedRulesets())
+		must.Nil(t, e.backend.appliedRulesets()[1])
+		must.True(t, stored(t, e.h).Empty())
+	})
+	run("no policy", none, func(t *testing.T, e *env) {
+		began := time.Now()
+		must.NoError(t, e.h.Prerun())
+		must.LessEq(t, networkPolicyAskWait, time.Since(began))
+	})
+	run("servers that do not answer at all", ingress, func(t *testing.T, e *env) {
+		e.rpc.setErr(nil)
+		e.rpc.mu.Lock()
+		e.rpc.hang = time.Minute
+		e.rpc.mu.Unlock()
+		began := time.Now()
+		must.NoError(t, e.h.Prerun())
+		must.LessEq(t, networkPolicyAskWait, time.Since(began))
+		must.Len(t, 1, e.backend.appliedRulesets())
+	})
+	run("servers that answer at once", ingress, func(t *testing.T, e *env) {
+		e.rpc.setErr(nil)
+		e.rpc.push(60, other())
+		must.NoError(t, e.h.Prerun())
+		must.Len(t, 2, e.backend.appliedRulesets()) // before the tasks start
+	})
+	// It has older rules than the kept ones.
+	run("a server that is behind", ingress, func(t *testing.T, e *env) {
+		e.rpc.setErr(nil)
+		e.rpc.push(40, none)
+		must.NoError(t, e.h.Prerun())
+		must.Len(t, 1, e.backend.appliedRulesets())
+		must.Eq(t, ingress, stored(t, e.h))
+		// Later queries wait for something newer.
+		time.Sleep(time.Second)
+		must.Eq(t, 50, e.rpc.lastIndex())
+	})
+	// It waits as its tasks would, however long that takes, and does not fail:
+	// nobody could replace it.
+	run("not known", nil, func(t *testing.T, e *env) {
+		done := make(chan error, 1)
+		go func() { done <- e.h.Prerun() }()
+		time.Sleep(24 * time.Hour)
+		must.Eq(t, 0, len(done))
+		e.rpc.setErr(nil)
+		e.rpc.push(60, ingress)
+		must.NoError(t, <-done)
+		must.Len(t, 1, e.backend.appliedRulesets())
+	})
+	run("damaged", nil, func(t *testing.T, e *env) {
+		e.h.store = &cstate.ErrDB{}
+		done := make(chan error, 1)
+		go func() { done <- e.h.Prerun() }()
+		time.Sleep(time.Hour)
+		must.Eq(t, 0, len(done))
+		e.rpc.setErr(nil)
+		e.rpc.push(60, ingress)
+		must.NoError(t, <-done) // that it cannot be stored either changes nothing
+		must.Len(t, 1, e.backend.appliedRulesets())
+	})
+	// Their rules are in the kernel, and stay.
+	run("tasks that run", ingress, func(t *testing.T, e *env) {
+		clientRestarted(e.h)
+		must.NoError(t, e.h.Prerun())
+		must.SliceEmpty(t, e.backend.appliedRulesets())
+	})
+	// They are restarted in the new network.
+	run("tasks that ran in a lost network", ingress, func(t *testing.T, e *env) {
+		e.h.running = func() bool { return true }
+		must.NoError(t, e.h.Prerun())
+		must.Len(t, 1, e.backend.appliedRulesets())
+	})
+	run("rules that cannot be enforced", ingress, func(t *testing.T, e *env) {
+		e.backend.applyErr = errors.New("no nftables")
+		must.ErrorContains(t, e.h.Prerun(), "no nftables")
+	})
+	run("best effort", testNetPolicyRules(structs.NetworkPolicyEnforcementBestEffort), func(t *testing.T, e *env) {
+		e.backend.applyErr = errors.New("no nftables")
+		must.NoError(t, e.h.Prerun())
+		must.Len(t, 1, e.h.events.(*fakeTaskEvents).events)
+	})
+}
+
+// The rules are kept when they change. A change of the peers alone, of which
+// a deployment has many, is kept once in a while.
+func TestNetworkPolicyHook_KeepsRules(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rpc := newFakeNetPolicyRPC()
+		rpc.inFull = true
+		h, _, _ := newTestNetPolicyHook(t, testNetPolicyAlloc("bridge"), rpc)
+		store := &countingPolicyStore{networkPolicyStore: h.store}
+		h.store = store
+		rules := func(port string, peers int) *structs.NetworkPolicyAllocRules {
+			rules := testNetPolicyRules(structs.NetworkPolicyEnforcementRequired)
+			rules.Policies[0].Egress[0].Ports = []string{port}
+			for i := range peers {
+				rules.Peers = append(rules.Peers, &structs.NetworkPolicyPeerAlloc{ID: fmt.Sprint(i), Address: fmt.Sprintf("172.26.64.%d", 10+i)})
+			}
+			return rules
+		}
+		index := uint64(10)
+		answer := func(r *structs.NetworkPolicyAllocRules) {
+			index++
+			rpc.push(index, r)
+			synctest.Wait()
+		}
+		kept := func() *arstate.NetworkPolicyRules {
+			kept, err := h.store.GetNetworkPolicyRules(h.alloc.ID)
+			must.NoError(t, err)
+			return kept
+		}
+
+		rpc.push(index, rules("443", 0))
+		must.NoError(t, h.Prerun())
+		must.Eq(t, 1, store.count())
+		answer(rules("443", 0))
+		must.Eq(t, 1, store.count()) // the same
+
+		for i := range 50 {
+			answer(rules("443", 1+i))
+		}
+		must.Eq(t, 1, store.count())
+		time.Sleep(networkPolicyKeepWait + time.Second)
+		must.Eq(t, 2, store.count())
+		must.Eq(t, &arstate.NetworkPolicyRules{Rules: rules("443", 50), Index: index}, kept())
+
+		answer(rules("443", 3))
+		must.Eq(t, 2, store.count())
+		answer(rules("80", 3)) // a changed policy
+		must.Eq(t, 3, store.count())
+		time.Sleep(networkPolicyKeepWait + time.Second)
+		must.Eq(t, 3, store.count())
+
+		// What could not be written is written with the next answer.
+		store.setFail(true)
+		answer(rules("81", 3))
+		must.Eq(t, rules("80", 3), kept().Rules)
+		store.setFail(false)
+		time.Sleep(networkPolicyQueryWait + time.Second)
+		must.Eq(t, rules("81", 3), kept().Rules)
+
+		// The client ends in order, and the machine perhaps with it.
+		answer(rules("81", 4))
+		must.Eq(t, rules("81", 3), kept().Rules)
+		h.Shutdown()
+		must.Eq(t, rules("81", 4), kept().Rules)
+		time.Sleep(time.Hour)
+	})
+	// An allocation that ended has no state any more.
+	synctest.Test(t, func(t *testing.T) {
+		rpc := newFakeNetPolicyRPC()
+		rpc.inFull = true
+		h, _, _ := newTestNetPolicyHook(t, testNetPolicyAlloc("bridge"), rpc)
+		store := &countingPolicyStore{networkPolicyStore: h.store}
+		h.store = store
+		rules := testNetPolicyRules(structs.NetworkPolicyEnforcementRequired)
+		rpc.push(10, rules)
+		must.NoError(t, h.Prerun())
+		withPeer := *rules
+		withPeer.Peers = []*structs.NetworkPolicyPeerAlloc{{ID: "a", Address: "172.26.64.3"}}
+		rpc.push(11, &withPeer)
+		time.Sleep(time.Millisecond)
+		must.NoError(t, h.Postrun())
+		time.Sleep(time.Hour)
+		must.Eq(t, 1, store.count())
+	})
+}
+
+type countingPolicyStore struct {
+	networkPolicyStore
+	lock   sync.Mutex
+	writes int
+	fail   bool
+}
+
+func (s *countingPolicyStore) count() int {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	return s.writes
+}
+
+func (s *countingPolicyStore) setFail(fail bool) {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	s.fail = fail
+}
+
+func (s *countingPolicyStore) PutNetworkPolicyRules(allocID string, rules *arstate.NetworkPolicyRules, opts ...cstate.WriteOption) error {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	if s.fail {
+		return errors.New("disk full")
+	}
+	s.writes++
+	return s.networkPolicyStore.PutNetworkPolicyRules(allocID, rules, opts...)
+}
+
+// A new allocation does not start before its policies are known. One that was
+// restored runs already, with the rules it had.
+func TestNetworkPolicyHook_UnknownPolicies(t *testing.T) {
+	unknown := func(rpc *fakeNetPolicyRPC, err error) {
+		rpc.mu.Lock()
+		defer rpc.mu.Unlock()
+		rpc.err = err
+	}
+	start := func(h *networkPolicyHook) chan error {
+		done := make(chan error, 1)
+		go func() { done <- h.Prerun() }()
+		return done
+	}
+	// run calls f with a hook whose first queries fail.
+	run := func(name string, f func(*testing.T, *fakeNetPolicyRPC, *networkPolicyHook, *fakeNetPolicyBackend)) {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rpc := newFakeNetPolicyRPC()
+				unknown(rpc, errors.New("no servers"))
+				h, backend, _ := newTestNetPolicyHook(t, testNetPolicyAlloc("bridge"), rpc)
+				f(t, rpc, h, backend)
+				h.stop()
+				time.Sleep(time.Minute) // the last query ends
+			})
+		})
+	}
+
+	run("new", func(t *testing.T, rpc *fakeNetPolicyRPC, h *networkPolicyHook, backend *fakeNetPolicyBackend) {
+		done := start(h)
+		time.Sleep(time.Minute)
+		must.Eq(t, 0, len(done))
+		must.SliceEmpty(t, backend.appliedRulesets())
+		rpc.push(10, testNetPolicyRules(structs.NetworkPolicyEnforcementRequired))
+		unknown(rpc, nil)
+		must.NoError(t, <-done)
+		must.Len(t, 1, backend.appliedRulesets())
+		must.Len(t, 1, h.events.(*fakeTaskEvents).events)
+	})
+	run("never known", func(t *testing.T, _ *fakeNetPolicyRPC, h *networkPolicyHook, _ *fakeNetPolicyBackend) {
+		began := time.Now()
+		must.ErrorContains(t, h.Prerun(), "no servers")
+		must.Between(t, 3*time.Minute, time.Since(began), 5*time.Minute)
+	})
+	run("stopped", func(t *testing.T, _ *fakeNetPolicyRPC, h *networkPolicyHook, _ *fakeNetPolicyBackend) {
+		done := start(h)
+		time.Sleep(time.Second)
+		h.PreKill()
+		must.ErrorIs(t, <-done, context.Canceled)
+	})
+	run("restored", func(t *testing.T, rpc *fakeNetPolicyRPC, h *networkPolicyHook, backend *fakeNetPolicyBackend) {
+		clientRestarted(h)
+		began := time.Now()
+		must.NoError(t, h.Prerun())
+		must.Eq(t, 0, time.Since(began))
+		rpc.push(10, testNetPolicyRules(structs.NetworkPolicyEnforcementRequired))
+		unknown(rpc, nil)
+		time.Sleep(time.Minute)
+		must.Len(t, 1, backend.appliedRulesets())
+	})
+	// A server that is behind does not know the allocation, and so not that it
+	// has policies.
+	run("server behind", func(t *testing.T, rpc *fakeNetPolicyRPC, h *networkPolicyHook, backend *fakeNetPolicyBackend) {
+		unknown(rpc, nil)
+		h.alloc.CreateIndex = 100
+		rpc.push(90, &structs.NetworkPolicyAllocRules{})
+		rpc.push(100, testNetPolicyRules(structs.NetworkPolicyEnforcementRequired))
+		must.NoError(t, h.Prerun())
+		must.Len(t, 1, backend.appliedRulesets())
+		must.NotNil(t, backend.appliedRulesets()[0])
+	})
+	// It must not cost a running allocation its rules.
+	run("restored, server behind", func(t *testing.T, rpc *fakeNetPolicyRPC, h *networkPolicyHook, backend *fakeNetPolicyBackend) {
+		clientRestarted(h)
+		unknown(rpc, nil)
+		h.alloc.CreateIndex = 100
+		rpc.push(1, &structs.NetworkPolicyAllocRules{})
+		must.NoError(t, h.Prerun())
+		must.SliceEmpty(t, backend.appliedRulesets())
+		rpc.push(100, testNetPolicyRules(structs.NetworkPolicyEnforcementRequired))
+		time.Sleep(time.Minute)
+		must.Len(t, 1, backend.appliedRulesets())
+		must.NotNil(t, backend.appliedRulesets()[0])
+	})
+}
+
+// Rules that could not be written are tried again, without a change of the
+// policies.
+func TestNetworkPolicyHook_TriesAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rpc := newFakeNetPolicyRPC()
+		rpc.inFull = true
+		rpc.push(10, testNetPolicyRules(structs.NetworkPolicyEnforcementRequired))
+		h, backend, events := newTestNetPolicyHook(t, testNetPolicyAlloc("bridge"), rpc)
+		must.NoError(t, h.Prerun())
+		must.Len(t, 1, backend.appliedRulesets())
+		fail := func(apply, nodeAddrs error) {
+			backend.mu.Lock()
+			defer backend.mu.Unlock()
+			backend.applyErr, backend.nodeAddrsErr = apply, nodeAddrs
+		}
+
+		for i, fails := range [][2]error{{errors.New("busy"), nil}, {nil, errors.New("busy")}} {
+			fail(fails[0], fails[1])
+			rules := testNetPolicyRules(structs.NetworkPolicyEnforcementRequired)
+			rules.Policies[0].Egress[0].Ports = []string{fmt.Sprint(444 + i)}
+			rpc.push(uint64(11+i), rules)
+			time.Sleep(time.Minute)
+			must.Len(t, 1+i, backend.appliedRulesets())
+			must.Len(t, 1+i, events.events)
+			fail(nil, nil)
+			time.Sleep(time.Minute)
+			must.Len(t, 2+i, backend.appliedRulesets())
+		}
+
+		// Also when the first try failed.
+		rpc = newFakeNetPolicyRPC()
+		rpc.inFull = true
+		rpc.push(10, testNetPolicyRules(structs.NetworkPolicyEnforcementBestEffort))
+		best, backend, _ := newTestNetPolicyHook(t, testNetPolicyAlloc("bridge"), rpc)
+		backend.applyErr = errors.New("busy")
+		must.NoError(t, best.Prerun())
+		backend.mu.Lock()
+		backend.applyErr = nil
+		backend.mu.Unlock()
+		time.Sleep(time.Minute)
+		must.Len(t, 1, backend.appliedRulesets())
+
+		h.stop()
+		best.stop()
+		time.Sleep(time.Hour) // the last queries end
+	})
 }
 
 func TestNetworkPolicyHook_ApplyAndFollow(t *testing.T) {
@@ -232,6 +702,39 @@ func TestNetworkPolicyHook_ApplyAndFollow(t *testing.T) {
 	must.NoError(t, h.Postrun())
 }
 
+// The part of the rules that is in the network namespace of the node goes by
+// the addresses of the allocation, comes back when it is lost, and goes with
+// the allocation.
+func TestNetworkPolicyHook_RulesOfTheNode(t *testing.T) {
+	ci.Parallel(t)
+
+	rules := testNetPolicyRules(structs.NetworkPolicyEnforcementRequired)
+	rules.Policies[0].DefaultDeny = []string{structs.NetworkPolicyDirectionIngress}
+	rpc := newFakeNetPolicyRPC()
+	rpc.push(10, rules)
+	alloc := testNetPolicyAlloc("bridge")
+	h, backend, _ := newTestNetPolicyHook(t, alloc, rpc)
+	must.NoError(t, h.Prerun())
+	must.Eq(t, netpolicy.Alloc{
+		ID:     alloc.ID,
+		NSPath: "/var/run/netns/test",
+		Addrs:  []netip.Addr{netip.MustParseAddr("172.26.64.2"), netip.MustParseAddr("fd00::2")},
+	}, backend.target)
+
+	backend.mu.Lock()
+	backend.lost = true
+	backend.mu.Unlock()
+	rpc.push(10, rules) // the end of a blocking query without a change
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		return len(backend.appliedRulesets()) == 2
+	}), wait.Timeout(5*time.Second), wait.Gap(20*time.Millisecond)))
+
+	h.Shutdown() // the client stops, the allocation runs on
+	must.SliceEmpty(t, backend.removed)
+	must.NoError(t, h.Destroy()) // also without Postrun
+	must.Eq(t, []string{alloc.ID}, backend.removed)
+}
+
 func TestNetworkPolicyHook_ApplyFailure(t *testing.T) {
 	ci.Parallel(t)
 
@@ -265,7 +768,7 @@ func TestNetworkPolicyHook_Counters(t *testing.T) {
 	backend.mu.Lock()
 	backend.counts = map[string]uint64{"egress_default": 7}
 	backend.mu.Unlock()
-	h.emitCounters("/var/run/netns/test")
+	h.emitCounters(h.target())
 	h.mu.Lock()
 	must.Eq(t, uint64(7), h.counts["egress_default"])
 	h.mu.Unlock()
@@ -306,8 +809,9 @@ func TestNetworkPolicyHook_StopDoesNotWaitForTheBlockingQuery(t *testing.T) {
 	t.Cleanup(func() { close(rpc.release) })
 
 	cfg := &config.Config{Region: "global", Node: mock.Node()}
-	h := newNetworkPolicyHook(testlog.HCLogger(t), testNetPolicyAlloc("bridge"), rpc, cfg,
-		fakeNetSpec{path: "/var/run/netns/test"}, &fakeTaskEvents{})
+	h := newNetworkPolicyHook(t.Context(), testlog.HCLogger(t), testNetPolicyAlloc("bridge"), rpc, cfg,
+		fakeNetSpec{path: "/var/run/netns/test"}, &fakeTaskEvents{}, cstate.NewMemDB(testlog.HCLogger(t)),
+		func() bool { return false }, func() bool { return false })
 	h.backend = &fakeNetPolicyBackend{}
 
 	// The first fetch of Prerun blocks too in this fake: run it in the

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -68,7 +69,11 @@ func (f *fakeCatalog) rpc(_ string, args, reply any) error {
 
 	f.asked[req.Region] = true
 	for _, reg := range f.regions[req.Region] {
-		if reg.ServiceName == req.ServiceName && reg.Namespace == req.Namespace {
+		same := reg.ServiceName == req.ServiceName && reg.Namespace == req.Namespace
+		if req.IgnoreCase {
+			same = strings.EqualFold(reg.ServiceName, req.ServiceName) && strings.EqualFold(reg.Namespace, req.Namespace)
+		}
+		if same {
 			resp.Services = append(resp.Services, reg.Copy())
 		}
 	}
@@ -119,7 +124,7 @@ type testServer struct {
 func newTestServer(t *testing.T, cfg Config, local structs.Topology) *testServer {
 	t.Helper()
 	catalog := newFakeCatalog()
-	cache := discovery.NewCache(testlog.HCLogger(t), catalog.rpc, func() string { return "" })
+	cache := discovery.NewOpenCache(testlog.HCLogger(t), catalog.rpc, func() string { return "" })
 	resolver := discovery.NewResolver(cache, func() structs.Topology { return local })
 
 	if cfg.Bind == "" {
@@ -428,4 +433,122 @@ func TestDNS_TopologyAcceptance(t *testing.T) {
 	s.catalog.set("eu", inst("a", "fsn1", "10.0.0.1", true), inst("b", "fsn1", "10.0.0.2", true))
 	eventually([]string{"10.0.0.1", "10.0.0.2"})
 
+}
+
+// Lookups of names that do not exist are answered until one client asked for
+// too many of them. That client still finds the services that are in use, and
+// the others are not affected.
+func TestDNS_ManyUnknownNames(t *testing.T) {
+	ci.Parallel(t)
+
+	s := newTestServer(t, Config{}, structs.Topology{Region: "eu", Datacenter: "dc1"})
+	s.catalog.set("eu",
+		instance("i1", "default", "api", "10.0.0.1", 80),
+		instance("i2", "default", "web", "10.0.0.2", 80))
+	must.Eq(t, []string{"10.0.0.1"}, answers(s.query(t, "api.service.norca", dns.TypeA)))
+
+	queryFrom := func(ip, name string) *dns.Msg {
+		m := new(dns.Msg)
+		m.SetQuestion(dns.Fqdn(name), dns.TypeA)
+		c := &dns.Client{Timeout: 5 * time.Second, Dialer: &net.Dialer{LocalAddr: &net.UDPAddr{IP: net.ParseIP(ip)}}}
+		resp, _, err := c.Exchange(m, s.Addr())
+		must.NoError(t, err)
+		return resp
+	}
+
+	refused := -1
+	for i := range 5000 {
+		rcode := queryFrom("127.0.0.1", fmt.Sprintf("n%d.service.norca", i)).Rcode
+		if rcode != dns.RcodeNameError {
+			must.Eq(t, dns.RcodeServerFailure, rcode)
+			refused = i
+			break
+		}
+	}
+	must.Greater(t, 500, refused)
+
+	must.Eq(t, []string{"10.0.0.1"}, answers(queryFrom("127.0.0.1", "api.service.norca")))
+	must.Eq(t, []string{"10.0.0.2"}, answers(queryFrom("127.0.0.2", "web.service.norca")))
+}
+
+// Names in the DNS have no case: that of a service, its namespace, a tag and a
+// datacenter make no difference.
+func TestDNS_CaseOfNames(t *testing.T) {
+	ci.Parallel(t)
+
+	s := newTestServer(t, Config{ConsulCompat: true, Namespaces: []string{"Default", "Prod", "Team-*"}},
+		structs.Topology{Region: "eu", Datacenter: "dc1"})
+	first, second := instance("i1", "default", "Web", "10.0.0.1", 80), instance("i2", "default", "web", "10.0.0.2", 80)
+	first.Tags, first.Datacenter = []string{"Blue"}, "DC1"
+	second.Tags = []string{"green"}
+	s.catalog.set("eu", first, second,
+		instance("i3", "Prod", "API", "10.0.0.3", 80),
+		instance("i4", "team-A", "api", "10.0.0.4", 80),
+		instance("i5", "other", "api", "10.0.0.5", 80))
+
+	for name, want := range map[string][]string{
+		"web.service.norca":             {"10.0.0.1", "10.0.0.2"},
+		"WEB.Service.Norca":             {"10.0.0.1", "10.0.0.2"},
+		"web.service.DEFAULT.norca":     {"10.0.0.1", "10.0.0.2"},
+		"blue.web.service.norca":        {"10.0.0.1"},
+		"_Web._GREEN.service.norca":     {"10.0.0.2"},
+		"web.service.dc1.consul":        {"10.0.0.1", "10.0.0.2"},
+		"api.service.prod.norca":        {"10.0.0.3"},
+		"Api.service.pRod.ns.consul":    {"10.0.0.3"},
+		"api.service.team-a.norca":      {"10.0.0.4"},
+		"api.service.TEAM-A.EU.norca":   {"10.0.0.4"},
+		"red.web.service.default.norca": nil,
+		"other.service.default.norca":   nil,
+	} {
+		must.Eq(t, want, answers(s.query(t, name, dns.TypeA)), must.Sprint(name))
+	}
+	must.Eq(t, dns.RcodeRefused, s.query(t, "api.service.other.norca", dns.TypeA).Rcode)
+}
+
+// A service with more instances than fit into a message is answered with a
+// random part of them.
+func TestDNS_ManyInstances(t *testing.T) {
+	ci.Parallel(t)
+
+	s := newTestServer(t, Config{}, structs.Topology{Region: "eu", Datacenter: "dc1"})
+	name := "a-name-that-takes-some-room-in-each-of-the-records-of-the-answer"
+	var regs []*structs.ServiceRegistration
+	for i := range 5000 {
+		regs = append(regs, instance(fmt.Sprint(i), "default", name[:63], fmt.Sprintf("10.0.%d.%d", i/250, i%250), 20000+i%1000))
+	}
+	s.catalog.set("eu", regs...)
+
+	question := name[:63] + ".service.norca"
+	for _, qtype := range []uint16{dns.TypeA, dns.TypeSRV} {
+		must.True(t, s.exchange(t, "udp", question, qtype).Truncated)
+
+		first := s.exchange(t, "tcp", question, qtype)
+		must.False(t, first.Truncated)
+		must.Greater(t, 500, len(first.Answer))
+		must.LessEq(t, maxAnswers, len(first.Answer))
+		must.NotEq(t, answers(first), answers(s.exchange(t, "tcp", question, qtype)))
+	}
+}
+
+// A server that has only just started stops too.
+func TestServer_ShutdownAtOnce(t *testing.T) {
+	ci.Parallel(t)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			s, err := New(testlog.HCLogger(t), Config{Bind: "127.0.0.1:0", Domain: "norca"}, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			s.Shutdown()
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the server does not stop")
+	}
 }

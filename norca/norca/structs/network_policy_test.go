@@ -4,6 +4,7 @@
 package structs
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -135,6 +136,63 @@ func TestAdminNetworkPolicy_Validate(t *testing.T) {
 	p.Egress[0].Action = NetworkPolicyActionPass
 	p.Priority = AdminNetworkPolicyMaxPriority + 1
 	must.ErrorContains(t, p.Validate(), "priority")
+}
+
+// The address prefixes of a policy are limited in all, not only for each peer.
+func TestNetworkPolicy_ValidatePrefixes(t *testing.T) {
+	ci.Parallel(t)
+
+	rules := func(prefixes int) []*NetworkPolicyRule {
+		rule := &NetworkPolicyRule{Action: NetworkPolicyActionAllow}
+		for i := range prefixes {
+			if i%200 == 0 {
+				rule.Peers = append(rule.Peers, &NetworkPolicyPeer{CIDR: []string{"10.0.0.0/8"}})
+				continue
+			}
+			peer := rule.Peers[len(rule.Peers)-1]
+			peer.Except = append(peer.Except, fmt.Sprintf("10.%d.%d.0/24", i/200, i%200))
+		}
+		return []*NetworkPolicyRule{rule}
+	}
+	for _, tc := range []struct {
+		ingress, egress int
+		ok              bool
+	}{
+		{10000, 6384, true},
+		{10000, 6385, false},
+	} {
+		p := &NetworkPolicy{Name: "p", Namespace: "default", Ingress: rules(tc.ingress), Egress: rules(tc.egress)}
+		p.Canonicalize()
+		a := &AdminNetworkPolicy{Name: "p", Ingress: p.Ingress, Egress: p.Egress}
+		a.Canonicalize()
+		for _, err := range []error{p.Validate(), a.Validate()} {
+			if tc.ok {
+				must.NoError(t, err)
+			} else {
+				must.ErrorContains(t, err, "at most 16384 address prefixes (cidr and except) are allowed in a policy, not 16385")
+			}
+		}
+	}
+}
+
+// IPv4 traffic never has an address in the IPv6 form, so such a prefix would
+// match nothing.
+func TestNetworkPolicy_ValidateMappedPrefix(t *testing.T) {
+	ci.Parallel(t)
+
+	validate := func(cidr string, except ...string) error {
+		p := &AdminNetworkPolicy{Name: "p", Egress: []*NetworkPolicyRule{{
+			Action: NetworkPolicyActionDeny,
+			Peers:  []*NetworkPolicyPeer{{CIDR: []string{cidr}, Except: except}},
+		}}}
+		p.Canonicalize()
+		return p.Validate()
+	}
+	must.ErrorContains(t, validate("::ffff:10.0.0.0/104"), `write the IPv4 prefix "::ffff:10.0.0.0/104" as "10.0.0.0/8"`)
+	must.ErrorContains(t, validate("::ffff:0:0/96"), `as "0.0.0.0/0"`)
+	must.ErrorContains(t, validate("::/0", "::ffff:10.1.2.3/128"), `as "10.1.2.3/32"`)
+	must.NoError(t, validate("::/0", "::/64"))
+	must.NoError(t, validate("10.0.0.0/8"))
 }
 
 func TestNetworkPolicy_Selects(t *testing.T) {

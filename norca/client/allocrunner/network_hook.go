@@ -93,6 +93,10 @@ type networkHook struct {
 	// client reattached to still run in the namespace that was lost.
 	namespaceCreated func()
 
+	// networkIsNew is set when Prerun configured the network: nothing that was
+	// in an earlier namespace of the alloc is in this one.
+	networkIsNew bool
+
 	logger hclog.Logger
 }
 
@@ -200,6 +204,7 @@ func (h *networkHook) Prerun() error {
 	}
 
 	if created {
+		h.networkIsNew = true
 		status, err := h.networkConfigurator.Setup(context.TODO(), h.alloc, spec)
 		if err != nil {
 			return fmt.Errorf("failed to configure networking for alloc: %v", err)

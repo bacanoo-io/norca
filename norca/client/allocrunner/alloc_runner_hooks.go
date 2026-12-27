@@ -128,7 +128,8 @@ func (ar *allocRunner) initRunnerHooks(config *clientconfig.Config) error {
 		newDiskMigrationHook(ar.prerunCtx, hookLogger, ar.prevAllocMigrator, ar.allocDir, allocTaskEvents{ar}),
 		newAllocHealthWatcherHook(hookLogger, alloc, newEnvBuilder, hs, ar.Listener(), ar.consulClient, ar.checkStore),
 		netHook,
-		newNetworkPolicyHook(hookLogger, alloc, ar.rpcClient, config, netHook, allocTaskEvents{ar}),
+		newNetworkPolicyHook(ar.prerunCtx, hookLogger, alloc, ar.rpcClient, config, netHook, allocTaskEvents{ar},
+			ar.stateDB, func() bool { return ar.restored }, ar.hasReattachedTask),
 		newGroupServiceHook(groupServiceHookConfig{
 			alloc:             alloc,
 			providerNamespace: alloc.ServiceProviderNamespace(),

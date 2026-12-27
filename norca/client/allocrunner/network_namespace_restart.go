@@ -33,6 +33,17 @@ func (ar *allocRunner) noteNamespaceCreated() {
 	ar.namespaceCreated.Store(true)
 }
 
+// hasReattachedTask reports whether the client found a task of the alloc
+// running after a restart. Called before the task runners run.
+func (ar *allocRunner) hasReattachedTask() bool {
+	for _, tr := range ar.tasks {
+		if tr.HasDriverHandle() {
+			return true
+		}
+	}
+	return false
+}
+
 // reattachedToLostNamespace returns the task runners that run a task the
 // client reattached to after a restart, when the network hook had to create
 // a new network namespace for the alloc: those tasks still run in the

@@ -6,6 +6,7 @@ package norca
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/acl"
@@ -1119,6 +1120,61 @@ func TestServiceRegistration_List(t *testing.T) {
 			server, aclToken, cleanup := tc.serverFn(t)
 			defer cleanup()
 			tc.testFn(t, server, aclToken)
+		})
+	}
+}
+
+// A lookup that ignores the case finds the services of all spellings, in the
+// namespaces that the caller may read.
+func TestServiceRegistration_GetServiceIgnoreCase(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root, cleanup := TestACLServer(t, nil)
+	defer cleanup()
+	codec := rpcClient(t, s)
+	testutil.WaitForLeader(t, s.RPC)
+
+	reg := func(id, namespace, name string) *structs.ServiceRegistration {
+		return &structs.ServiceRegistration{ID: id, Namespace: namespace, ServiceName: name, NodeID: "n", JobID: "j", AllocID: "a"}
+	}
+	must.NoError(t, s.State().UpsertNamespaces(9, []*structs.Namespace{{Name: "Prod"}, {Name: "prod"}, {Name: "dev"}}))
+	must.NoError(t, s.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, []*structs.ServiceRegistration{
+		reg("1", "Prod", "Web"), reg("2", "Prod", "web"), reg("3", "prod", "WEB"), reg("4", "dev", "web"),
+	}))
+	token := mock.CreatePolicyAndToken(t, s.State(), 20, "read-prod", mock.NamespacePolicy("Prod", "read", nil)).SecretID
+
+	for _, tc := range []struct {
+		name       string
+		token      string
+		namespace  string
+		service    string
+		ignoreCase bool
+		want       []string
+		denied     bool
+	}{
+		{"exact", root.SecretID, "Prod", "web", false, []string{"2"}, false},
+		{"all spellings", root.SecretID, "prod", "web", true, []string{"1", "2", "3"}, false},
+		{"readable ones", token, "prod", "web", true, []string{"1", "2"}, false},
+		{"none that is readable", token, "dev", "web", true, nil, true},
+		{"none there", token, "nothing", "web", true, nil, true},
+		{"none of a readable namespace", token, "Prod", "nothing", true, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := &structs.ServiceRegistrationByNameRequest{ServiceName: tc.service, IgnoreCase: tc.ignoreCase,
+				QueryOptions: structs.QueryOptions{Region: s.Region(), Namespace: tc.namespace, AuthToken: tc.token}}
+			var reply structs.ServiceRegistrationByNameResponse
+			err := msgpackrpc.CallWithCodec(codec, structs.ServiceRegistrationGetServiceRPCMethod, args, &reply)
+			if tc.denied {
+				must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
+				return
+			}
+			must.NoError(t, err)
+			var got []string
+			for _, reg := range reply.Services {
+				got = append(got, reg.ID)
+			}
+			slices.Sort(got)
+			must.Eq(t, tc.want, got)
 		})
 	}
 }

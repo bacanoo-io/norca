@@ -133,7 +133,7 @@ func (a *Agent) watch() {
 		index := a.index
 		a.lock.RUnlock()
 
-		_, err := a.list(index, true)
+		next, err := a.list(index, true)
 		if a.ctx.Err() != nil {
 			return
 		}
@@ -154,6 +154,15 @@ func (a *Agent) watch() {
 			continue
 		}
 		retry = 0
+		if next < index {
+			// The servers were restored: what they have now is older by
+			// its index, and is what counts.
+			a.lock.Lock()
+			if a.index == index {
+				a.index = 0
+			}
+			a.lock.Unlock()
+		}
 	}
 }
 

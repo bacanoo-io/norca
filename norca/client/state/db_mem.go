@@ -32,6 +32,9 @@ type MemDB struct {
 	networkStatus map[string]*structs.AllocNetworkStatus
 
 	// alloc_id -> value
+	policyRules map[string]*arstate.NetworkPolicyRules
+
+	// alloc_id -> value
 	acknowledgedState map[string]*arstate.State
 
 	// alloc_id -> value
@@ -74,6 +77,7 @@ func NewMemDB(logger hclog.Logger) *MemDB {
 		allocs:            make(map[string]*structs.Allocation),
 		deployStatus:      make(map[string]*structs.AllocDeploymentStatus),
 		networkStatus:     make(map[string]*structs.AllocNetworkStatus),
+		policyRules:       make(map[string]*arstate.NetworkPolicyRules),
 		acknowledgedState: make(map[string]*arstate.State),
 		allocVolumeStates: make(map[string]*arstate.AllocVolumes),
 		localTaskState:    make(map[string]map[string]*state.LocalState),
@@ -133,6 +137,19 @@ func (m *MemDB) PutNetworkStatus(allocID string, ns *structs.AllocNetworkStatus,
 	m.mu.Lock()
 	m.networkStatus[allocID] = ns
 	defer m.mu.Unlock()
+	return nil
+}
+
+func (m *MemDB) GetNetworkPolicyRules(allocID string) (*arstate.NetworkPolicyRules, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.policyRules[allocID], nil
+}
+
+func (m *MemDB) PutNetworkPolicyRules(allocID string, rules *arstate.NetworkPolicyRules, _ ...WriteOption) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.policyRules[allocID] = rules
 	return nil
 }
 
@@ -238,6 +255,7 @@ func (m *MemDB) DeleteAllocationBucket(allocID string, _ ...WriteOption) error {
 	delete(m.allocs, allocID)
 	delete(m.taskState, allocID)
 	delete(m.localTaskState, allocID)
+	delete(m.policyRules, allocID)
 
 	return nil
 }
@@ -402,6 +420,7 @@ func (m *MemDB) DeleteAllAllocations() error {
 	m.allocs = make(map[string]*structs.Allocation)
 	m.deployStatus = make(map[string]*structs.AllocDeploymentStatus)
 	m.networkStatus = make(map[string]*structs.AllocNetworkStatus)
+	m.policyRules = make(map[string]*arstate.NetworkPolicyRules)
 	m.acknowledgedState = make(map[string]*arstate.State)
 	m.allocVolumeStates = make(map[string]*arstate.AllocVolumes)
 	m.localTaskState = make(map[string]map[string]*state.LocalState)

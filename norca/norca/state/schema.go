@@ -43,6 +43,10 @@ const (
 	indexCSIVolume   = "csi_volume"
 )
 
+// indexServiceNameIgnoreCase is indexServiceName with the namespace and the
+// name in small letters.
+const indexServiceNameIgnoreCase = "service_name_ignore_case"
+
 var (
 	schemaFactories SchemaFactories
 	factoriesLock   sync.Mutex
@@ -1387,6 +1391,23 @@ func serviceRegistrationsTableSchema() *memdb.TableSchema {
 						},
 						&memdb.StringFieldIndex{
 							Field: "ServiceName",
+						},
+					},
+				},
+			},
+			indexServiceNameIgnoreCase: {
+				Name:         indexServiceNameIgnoreCase,
+				AllowMissing: false,
+				Unique:       false,
+				Indexer: &memdb.CompoundIndex{
+					Indexes: []memdb.Indexer{
+						&memdb.StringFieldIndex{
+							Field:     "Namespace",
+							Lowercase: true,
+						},
+						&memdb.StringFieldIndex{
+							Field:     "ServiceName",
+							Lowercase: true,
 						},
 					},
 				},
