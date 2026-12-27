@@ -34,6 +34,49 @@ limit {
 	must.Eq(t, 2000, *q.Limits[0].RegionLimit.CPU)
 }
 
+// A typing mistake in a namespace file is an error with the name of the key:
+// without it the namespace would lack a restriction, and nobody would know.
+func TestParseNamespace_Mistakes(t *testing.T) {
+	block := func(name, attribute string) string { return name + " {\n  " + attribute + "\n}\n" }
+	for source, message := range map[string]string{
+		`qouta = "small"`: "invalid key: qouta",
+		block("capabilites", `disabled_task_drivers = ["raw_exec"]`):  "invalid key: capabilites",
+		block("capabilities", `disable_task_drivers = ["raw_exec"]`):  "invalid key: disable_task_drivers",
+		block("node_pool_config", `alowed = ["a"]`):                   "invalid key: alowed",
+		block(`capabilities "x"`, `disabled_task_drivers = ["exec"]`): "takes no label",
+		`capabilities = ["raw_exec"]`:                                 "capabilities is not a block",
+		block("meta", "a = 1\n  a = 2"):                               "meta: a is written twice",
+		block("capabilities", `enabled_task_drivers = ["a"]`) +
+			block("capabilities", `disabled_task_drivers = ["b"]`): `only one "capabilities" block allowed`,
+	} {
+		_, err := ParseNamespace([]byte("name = \"n\"\n" + source))
+		must.ErrorContains(t, err, message, must.Sprint(source))
+	}
+
+	ns, err := ParseNamespace([]byte(`
+name        = "n"
+description = "d"
+quota       = "q"
+meta {
+  code = 0123
+}
+capabilities {
+  enabled_task_drivers  = ["docker"]
+  disabled_task_drivers = ["raw_exec"]
+}
+node_pool_config {
+  default = "a"
+  allowed = ["a", "b"]
+}
+`))
+	must.NoError(t, err)
+	must.Eq(t, &api.Namespace{
+		Name: "n", Description: "d", Quota: "q", Meta: map[string]string{"code": "0123"},
+		Capabilities:          &api.NamespaceCapabilities{EnabledTaskDrivers: []string{"docker"}, DisabledTaskDrivers: []string{"raw_exec"}},
+		NodePoolConfiguration: &api.NamespaceNodePoolConfiguration{Default: "a", Allowed: []string{"a", "b"}},
+	}, ns)
+}
+
 // The items of a variable file are stored as they are written, with or without
 // quotes, and none is dropped for another of the same name.
 func TestParseVariable_ItemsAsWritten(t *testing.T) {

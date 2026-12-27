@@ -42,8 +42,15 @@ func ParseNamespace(input []byte) (*api.Namespace, error) {
 	return &spec, nil
 }
 
-// parseNamespaceSpec parses the quota namespace taking as input the AST tree
+// parseNamespaceSpecImpl parses the namespace specification taking as input the
+// AST tree. An unknown key is an error: a restriction with a typing mistake in
+// its name would be missing without a word.
 func parseNamespaceSpecImpl(result *api.Namespace, list *ast.ObjectList) error {
+	valid := []string{"name", "description", "quota", "capabilities", "node_pool_config", "meta"}
+	if err := checkHCLKeys(list, valid); err != nil {
+		return err
+	}
+
 	// Decode the full thing into a map[string]interface for ease
 	var m map[string]interface{}
 	if err := hcl.DecodeObject(&m, list); err != nil {
@@ -59,51 +66,44 @@ func parseNamespaceSpecImpl(result *api.Namespace, list *ast.ObjectList) error {
 		return err
 	}
 
-	cObj := list.Filter("capabilities")
-	if len(cObj.Items) > 0 {
-		for _, o := range cObj.Elem().Items {
-			ot, ok := o.Val.(*ast.ObjectType)
-			if !ok {
-				break
-			}
-			var opts *api.NamespaceCapabilities
-			if err := hcl.DecodeObject(&opts, ot.List); err != nil {
-				return err
-			}
-			result.Capabilities = opts
-			break
-		}
+	if err := parseNamespaceBlock(&result.Capabilities, list, "capabilities",
+		"enabled_task_drivers", "disabled_task_drivers"); err != nil {
+		return err
+	}
+	if err := parseNamespaceBlock(&result.NodePoolConfiguration, list, "node_pool_config",
+		"default", "allowed", "denied"); err != nil {
+		return err
 	}
 
-	npObj := list.Filter("node_pool_config")
-	if len(npObj.Items) > 0 {
-		for _, o := range npObj.Elem().Items {
-			ot, ok := o.Val.(*ast.ObjectType)
-			if !ok {
-				break
-			}
-			var npConfig *api.NamespaceNodePoolConfiguration
-			if err := hcl.DecodeObject(&npConfig, ot.List); err != nil {
-				return err
-			}
-			result.NodePoolConfiguration = npConfig
-			break
-		}
+	meta, err := mergedStringMap("meta", list)
+	if err != nil {
+		return err
 	}
-
-	if metaO := list.Filter("meta"); len(metaO.Items) > 0 {
-		for _, o := range metaO.Elem().Items {
-			var m map[string]interface{}
-			if err := hcl.DecodeObject(&m, o.Val); err != nil {
-				return err
-			}
-			if err := mapstructure.WeakDecode(m, &result.Meta); err != nil {
-				return err
-			}
-		}
-	}
-
+	result.Meta = meta
 	return nil
+}
+
+// parseNamespaceBlock parses the block of a namespace specification that may
+// be there once, allowing only the given keys.
+func parseNamespaceBlock[T any](result **T, list *ast.ObjectList, name string, valid ...string) error {
+	items := list.Filter(name).Items
+	if len(items) == 0 {
+		return nil
+	}
+	if len(items) > 1 {
+		return fmt.Errorf("only one %q block allowed", name)
+	}
+	if len(items[0].Keys) > 0 {
+		return fmt.Errorf("the block %s takes no label", name)
+	}
+	obj, ok := items[0].Val.(*ast.ObjectType)
+	if !ok {
+		return fmt.Errorf("%s is not a block", name)
+	}
+	if err := checkHCLKeys(obj, valid); err != nil {
+		return multierror.Prefix(err, name+" ->")
+	}
+	return hcl.DecodeObject(result, obj.List)
 }
 
 // parseQuotaSpec is used to parse the quota specification from HCL

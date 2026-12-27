@@ -241,6 +241,8 @@ BUG FIXES:
 * secrets: A read of a secret while it is written returns one of its versions. Before, it could fail with a version that is not found.
 
 * releases: The resources of a release have at most 8 MiB before they are compressed. An apply with more is refused with the size and the limit, before anything is written. Before, a release above 64 MiB was applied, but no server could read its revision, so it could not be changed or removed. `norca release uninstall` removes a release with a revision that can't be read by the list of its resources, without its hooks, and warns of what may be left.
+* namespaces: A namespace file with an unknown key is refused, with the name of the key, and so are a second `capabilities` or `node_pool_config` block and one that is not a block. Before, a typing mistake such as `disable_task_drivers` was dropped, and the namespace had no such restriction.
+
 * jobspec: A value without quotes in `env`, `meta`, `canary_meta`, `tagged_addresses` and the `options` and `headers` of an `artifact` of an HCL 1 job file is the text that is written there. Before, `0123` became `83`, `1.10` became `1.1` and `true` became `1`. A key that is written twice in one block is an error.
 
 * variables: `norca var put` stores the items of an HCL file as they are written there, also without quotes: `0123` was stored as `83`, `1.10` as `1.1` and `true` as `1`. An item that is written twice, or that is not a string, a number or a bool, is an error.
