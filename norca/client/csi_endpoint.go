@@ -193,7 +193,8 @@ func (c *CSI) ControllerCreateVolume(req *structs.ClientCSIControllerCreateVolum
 		return fmt.Errorf("CSI.ControllerCreateVolume: %v", err)
 	}
 
-	if cresp == nil || cresp.Volume == nil {
+	// A volume without an ID could not be used, nor found again (Norca).
+	if cresp == nil || cresp.Volume == nil || cresp.Volume.ExternalVolumeID == "" {
 		c.c.logger.Warn("plugin did not return error or volume; this is a bug in the plugin and should be reported to the plugin author")
 		return fmt.Errorf("CSI.ControllerCreateVolume: plugin did not return error or volume")
 	}
@@ -205,7 +206,7 @@ func (c *CSI) ControllerCreateVolume(req *structs.ClientCSIControllerCreateVolum
 	// because it's just round-tripping the value set by the user in
 	// the server RPC call
 
-	resp.Topologies = make([]*nstructs.CSITopology, len(cresp.Volume.AccessibleTopology))
+	resp.Topologies = make([]*nstructs.CSITopology, 0, len(cresp.Volume.AccessibleTopology))
 	for _, topo := range cresp.Volume.AccessibleTopology {
 		resp.Topologies = append(resp.Topologies,
 			&nstructs.CSITopology{Segments: topo.Segments})
@@ -306,21 +307,25 @@ func (c *CSI) ControllerListVolumes(req *structs.ClientCSIControllerListVolumesR
 	resp.Entries = []*nstructs.CSIVolumeExternalStub{}
 
 	for _, entry := range cresp.Entries {
-		if entry.Volume == nil {
-			return fmt.Errorf("CSI.ControllerListVolumes: plugin returned an invalid entry")
+		if entry.Volume == nil || entry.Volume.ExternalVolumeID == "" {
+			// One bad entry must not hide the others (Norca).
+			c.c.logger.Warn("plugin listed a volume without an ID, which is left out; this is a bug in the plugin and should be reported to the plugin author", "plugin_id", req.PluginID)
+			continue
 		}
 		vol := &nstructs.CSIVolumeExternalStub{
 			ExternalID:    entry.Volume.ExternalVolumeID,
 			CapacityBytes: entry.Volume.CapacityBytes,
 			VolumeContext: entry.Volume.VolumeContext,
-			CloneID:       entry.Volume.ContentSource.CloneID,
-			SnapshotID:    entry.Volume.ContentSource.SnapshotID,
+		}
+		if source := entry.Volume.ContentSource; source != nil {
+			vol.CloneID = source.CloneID
+			vol.SnapshotID = source.SnapshotID
 		}
 		if entry.Status != nil {
 			vol.PublishedExternalNodeIDs = entry.Status.PublishedNodeIds
-			vol.IsAbnormal = entry.Status.VolumeCondition.Abnormal
-			if entry.Status.VolumeCondition != nil {
-				vol.Status = entry.Status.VolumeCondition.Message
+			if cond := entry.Status.VolumeCondition; cond != nil {
+				vol.IsAbnormal = cond.Abnormal
+				vol.Status = cond.Message
 			}
 		}
 		resp.Entries = append(resp.Entries, vol)
@@ -427,7 +432,7 @@ func (c *CSI) ControllerCreateSnapshot(req *structs.ClientCSIControllerCreateSna
 		return fmt.Errorf("CSI.ControllerCreateSnapshot: %v", err)
 	}
 
-	if cresp == nil || cresp.Snapshot == nil {
+	if cresp == nil || cresp.Snapshot == nil || cresp.Snapshot.ID == "" {
 		c.c.logger.Warn("plugin did not return error or snapshot; this is a bug in the plugin and should be reported to the plugin author")
 		return fmt.Errorf("CSI.ControllerCreateSnapshot: plugin did not return error or snapshot")
 	}
@@ -496,8 +501,9 @@ func (c *CSI) ControllerListSnapshots(req *structs.ClientCSIControllerListSnapsh
 	resp.Entries = []*nstructs.CSISnapshot{}
 
 	for _, entry := range cresp.Entries {
-		if entry.Snapshot == nil {
-			return fmt.Errorf("CSI.ControllerListSnapshot: plugin returned an invalid entry")
+		if entry.Snapshot == nil || entry.Snapshot.ID == "" {
+			c.c.logger.Warn("plugin listed a snapshot without an ID, which is left out; this is a bug in the plugin and should be reported to the plugin author", "plugin_id", req.PluginID)
+			continue
 		}
 		snap := &nstructs.CSISnapshot{
 			ID:                     entry.Snapshot.ID,

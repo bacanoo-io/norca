@@ -367,6 +367,17 @@ func TestCSIController_DetachVolume(t *testing.T) {
 	}
 }
 
+func createVolumeRequest() *structs.ClientCSIControllerCreateVolumeRequest {
+	return &structs.ClientCSIControllerCreateVolumeRequest{
+		CSIControllerQuery: structs.CSIControllerQuery{PluginID: fakePlugin.Name},
+		Name:               "1234-4321-1234-4321",
+		VolumeCapabilities: []*nstructs.CSIVolumeCapability{{
+			AccessMode:     nstructs.CSIVolumeAccessModeMultiNodeReader,
+			AttachmentMode: nstructs.CSIVolumeAttachmentModeFilesystem,
+		}},
+	}
+}
+
 func TestCSIController_CreateVolume(t *testing.T) {
 	ci.Parallel(t)
 
@@ -436,6 +447,42 @@ func TestCSIController_CreateVolume(t *testing.T) {
 				},
 			},
 			ExpectedErr: errors.New("CSI.ControllerCreateVolume: internal plugin error"),
+		},
+		{
+			Name: "refuses an answer without a volume",
+			ClientSetupFunc: func(fc *fake.Client) {
+				fc.NextControllerCreateVolumeResponse = &csi.ControllerCreateVolumeResponse{}
+			},
+			Request:     createVolumeRequest(),
+			ExpectedErr: errors.New("CSI.ControllerCreateVolume: plugin did not return error or volume"),
+		},
+		{
+			Name: "refuses a volume without an ID",
+			ClientSetupFunc: func(fc *fake.Client) {
+				fc.NextControllerCreateVolumeResponse = &csi.ControllerCreateVolumeResponse{
+					Volume: &csi.Volume{CapacityBytes: 1000},
+				}
+			},
+			Request:     createVolumeRequest(),
+			ExpectedErr: errors.New("CSI.ControllerCreateVolume: plugin did not return error or volume"),
+		},
+		{
+			Name: "returns the volume",
+			ClientSetupFunc: func(fc *fake.Client) {
+				fc.NextControllerCreateVolumeResponse = &csi.ControllerCreateVolumeResponse{
+					Volume: &csi.Volume{
+						ExternalVolumeID:   "vol-1",
+						CapacityBytes:      1000,
+						AccessibleTopology: []*csi.Topology{{Segments: map[string]string{"zone": "a"}}},
+					},
+				}
+			},
+			Request: createVolumeRequest(),
+			ExpectedResponse: &structs.ClientCSIControllerCreateVolumeResponse{
+				ExternalVolumeID: "vol-1",
+				CapacityBytes:    1000,
+				Topologies:       []*nstructs.CSITopology{{Segments: map[string]string{"zone": "a"}}},
+			},
 		},
 	}
 
@@ -674,6 +721,12 @@ func TestCSIController_ListVolumes(t *testing.T) {
 								},
 							},
 						},
+						{},
+						{Volume: &csi.Volume{CapacityBytes: 1000}},
+						{
+							Volume: &csi.Volume{ExternalVolumeID: "vol-2"},
+							Status: &csi.ListVolumesResponse_VolumeStatus{},
+						},
 					},
 					NextToken: "2",
 				}
@@ -695,6 +748,7 @@ func TestCSIController_ListVolumes(t *testing.T) {
 						PublishedExternalNodeIDs: []string{"i-1234", "i-5678"},
 						Status:                   "ok",
 					},
+					{ExternalID: "vol-2"},
 				},
 				NextToken: "2",
 			},
@@ -762,6 +816,20 @@ func TestCSIController_CreateSnapshot(t *testing.T) {
 				},
 			},
 			ExpectedErr: errors.New("CSI.ControllerCreateSnapshot: internal plugin error"),
+		},
+		{
+			Name: "refuses a snapshot without an ID",
+			ClientSetupFunc: func(fc *fake.Client) {
+				fc.NextControllerCreateSnapshotResponse = &csi.ControllerCreateSnapshotResponse{
+					Snapshot: &csi.Snapshot{SourceVolumeID: "vol-1"},
+				}
+			},
+			Request: &structs.ClientCSIControllerCreateSnapshotRequest{
+				ExternalSourceVolumeID: "vol-1",
+				Name:                   "1234-4321-1234-4321",
+				CSIControllerQuery:     structs.CSIControllerQuery{PluginID: fakePlugin.Name},
+			},
+			ExpectedErr: errors.New("CSI.ControllerCreateSnapshot: plugin did not return error or snapshot"),
 		},
 		{
 			Name: "returns snapshot on success",
@@ -931,6 +999,8 @@ func TestCSIController_ListSnapshots(t *testing.T) {
 								IsReady:        true,
 							},
 						},
+						{},
+						{Snapshot: &csi.Snapshot{SourceVolumeID: "vol-1"}},
 					},
 					NextToken: "2",
 				}

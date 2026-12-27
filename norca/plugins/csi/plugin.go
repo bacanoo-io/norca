@@ -652,7 +652,7 @@ func (tr *TopologyRequirement) ToCSIRepresentation() *csipbv1.TopologyRequiremen
 func newTopologies(src []*csipbv1.Topology) []*Topology {
 	t := []*Topology{}
 	for _, topo := range src {
-		t = append(t, &Topology{Segments: topo.Segments})
+		t = append(t, &Topology{Segments: topo.GetSegments()})
 	}
 	return t
 }
@@ -662,14 +662,36 @@ type ControllerCreateVolumeResponse struct {
 }
 
 func NewCreateVolumeResponse(resp *csipbv1.CreateVolumeResponse) *ControllerCreateVolumeResponse {
-	vol := resp.GetVolume()
-	return &ControllerCreateVolumeResponse{Volume: &Volume{
+	return &ControllerCreateVolumeResponse{Volume: newVolume(resp.GetVolume())}
+}
+
+// newVolume converts the volume of an answer. It is nil when the plugin sent
+// none, so that the caller can tell it from a volume (Norca).
+func newVolume(vol *csipbv1.Volume) *Volume {
+	if vol == nil {
+		return nil
+	}
+	return &Volume{
 		CapacityBytes:      vol.GetCapacityBytes(),
 		ExternalVolumeID:   vol.GetVolumeId(),
 		VolumeContext:      vol.GetVolumeContext(),
 		ContentSource:      newVolumeContentSource(vol.GetContentSource()),
 		AccessibleTopology: newTopologies(vol.GetAccessibleTopology()),
-	}}
+	}
+}
+
+// newSnapshot converts the snapshot of an answer, as newVolume does (Norca).
+func newSnapshot(snap *csipbv1.Snapshot) *Snapshot {
+	if snap == nil {
+		return nil
+	}
+	return &Snapshot{
+		ID:             snap.GetSnapshotId(),
+		SourceVolumeID: snap.GetSourceVolumeId(),
+		SizeBytes:      snap.GetSizeBytes(),
+		CreateTime:     snap.GetCreationTime().GetSeconds(),
+		IsReady:        snap.GetReadyToUse(),
+	}
 }
 
 type Volume struct {
@@ -782,16 +804,9 @@ func NewListVolumesResponse(resp *csipbv1.ListVolumesResponse) *ControllerListVo
 	entries := []*ListVolumesResponse_Entry{}
 	if resp.Entries != nil {
 		for _, entry := range resp.Entries {
-			vol := entry.GetVolume()
 			status := entry.GetStatus()
 			entries = append(entries, &ListVolumesResponse_Entry{
-				Volume: &Volume{
-					CapacityBytes:      vol.CapacityBytes,
-					ExternalVolumeID:   vol.VolumeId,
-					VolumeContext:      vol.VolumeContext,
-					ContentSource:      newVolumeContentSource(vol.ContentSource),
-					AccessibleTopology: newTopologies(vol.AccessibleTopology),
-				},
+				Volume: newVolume(entry.GetVolume()),
 				Status: &ListVolumesResponse_VolumeStatus{
 					PublishedNodeIds: status.GetPublishedNodeIds(),
 					VolumeCondition: &VolumeCondition{
@@ -908,16 +923,7 @@ func NewListSnapshotsResponse(resp *csipbv1.ListSnapshotsResponse) *ControllerLi
 	entries := []*ListSnapshotsResponse_Entry{}
 	if resp.Entries != nil {
 		for _, entry := range resp.Entries {
-			snap := entry.GetSnapshot()
-			entries = append(entries, &ListSnapshotsResponse_Entry{
-				Snapshot: &Snapshot{
-					SizeBytes:      snap.GetSizeBytes(),
-					ID:             snap.GetSnapshotId(),
-					SourceVolumeID: snap.GetSourceVolumeId(),
-					CreateTime:     snap.GetCreationTime().GetSeconds(),
-					IsReady:        snap.GetReadyToUse(),
-				},
-			})
+			entries = append(entries, &ListSnapshotsResponse_Entry{Snapshot: newSnapshot(entry.GetSnapshot())})
 		}
 	}
 	return &ControllerListSnapshotsResponse{

@@ -1418,6 +1418,8 @@ REMOVED:
 
 * logs: A file in the log directory whose name only begins like a log file, such as `web.stdout.x` or `web.stdout.07`, is not counted as one of the log files, and no longer puts an error into the log of the agent at each rotation.
 
+* csi: A plugin that lists a volume or a snapshot without its data no longer ends the client: the entry is left out, with a warning. A plugin that answers the creation of a volume or a snapshot without an ID gets an error. Before, a volume was stored that could not be used. The topologies of a created volume no longer begin with empty entries.
+
 ## 1.6.5 (December 13, 2023)
 
 BUG FIXES:

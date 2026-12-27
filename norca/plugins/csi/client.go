@@ -556,17 +556,7 @@ func (c *client) ControllerGetVolume(ctx context.Context, req *ControllerGetVolu
 		}
 		return nil, err
 	}
-	out := &ControllerGetVolumeResponse{}
-	if vol := resp.GetVolume(); vol != nil {
-		out.Volume = &Volume{
-			CapacityBytes:      vol.GetCapacityBytes(),
-			ExternalVolumeID:   vol.GetVolumeId(),
-			VolumeContext:      vol.GetVolumeContext(),
-			AccessibleTopology: newTopologies(vol.GetAccessibleTopology()),
-			// (Norca) It was dropped (review finding PLG-3).
-			ContentSource: newVolumeContentSource(vol.GetContentSource()),
-		}
-	}
+	out := &ControllerGetVolumeResponse{Volume: newVolume(resp.GetVolume())}
 	if st := resp.GetStatus(); st != nil {
 		out.PublishedNodeIDs = st.GetPublishedNodeIds()
 		if cond := st.GetVolumeCondition(); cond != nil {
@@ -759,16 +749,7 @@ func (c *client) ControllerCreateSnapshot(ctx context.Context, req *ControllerCr
 		return nil, err
 	}
 
-	snap := resp.GetSnapshot()
-	return &ControllerCreateSnapshotResponse{
-		Snapshot: &Snapshot{
-			ID:             snap.GetSnapshotId(),
-			SourceVolumeID: snap.GetSourceVolumeId(),
-			SizeBytes:      snap.GetSizeBytes(),
-			CreateTime:     snap.GetCreationTime().GetSeconds(),
-			IsReady:        snap.GetReadyToUse(),
-		},
-	}, nil
+	return &ControllerCreateSnapshotResponse{Snapshot: newSnapshot(resp.GetSnapshot())}, nil
 }
 
 func (c *client) ControllerDeleteSnapshot(ctx context.Context, req *ControllerDeleteSnapshotRequest, opts ...grpc.CallOption) error {
