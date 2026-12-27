@@ -11863,3 +11863,32 @@ func TestStateStore_JobSummary_ChildrenOfReplacedParent(t *testing.T) {
 		})
 	}
 }
+
+// An update of a plan whose deployment ended meanwhile does not take the others with it.
+func TestStateStore_UpsertPlanResults_DeploymentUpdateOfEndedDeployment(t *testing.T) {
+	ci.Parallel(t)
+
+	s := testStateStore(t)
+	job := mock.Job()
+	must.NoError(t, s.UpsertJob(structs.MsgTypeTestSetup, 10, nil, job))
+	ended, active := mock.Deployment(), mock.Deployment()
+	ended.JobID, active.JobID = job.ID, job.ID
+	ended.Status = structs.DeploymentStatusFailed
+	must.NoError(t, s.UpsertDeployment(11, ended))
+	must.NoError(t, s.UpsertDeployment(12, active))
+
+	update := func(id string) *structs.DeploymentStatusUpdate {
+		return &structs.DeploymentStatusUpdate{DeploymentID: id, Status: structs.DeploymentStatusCancelled}
+	}
+	must.NoError(t, s.UpsertPlanResults(structs.MsgTypeTestSetup, 13, &structs.ApplyPlanResultsRequest{
+		AllocUpdateRequest: structs.AllocUpdateRequest{Job: job},
+		DeploymentUpdates:  []*structs.DeploymentStatusUpdate{update(uuid.Generate()), update(ended.ID), update(active.ID)},
+	}))
+
+	out, err := s.DeploymentByID(nil, active.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.DeploymentStatusCancelled, out.Status)
+	out, err = s.DeploymentByID(nil, ended.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.DeploymentStatusFailed, out.Status)
+}

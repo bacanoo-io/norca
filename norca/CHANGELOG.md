@@ -220,6 +220,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* scheduler: A plan that updates several deployments updates all that are still active. When the first of them had ended or was deleted since the plan was made, the others were left as they were, without a word in the log.
+
 * jobs: The numbers of the children of a periodic or parameterized job do not get below 0. A job that was purged and registered again while a child ran counted the end of a child that it did not have.
 
 * event stream: The bootstrap of the ACL system publishes the event `ACLTokenUpserted` for the first management token, and for a new one after a reset of the bootstrap. The secret of the token is not in the event.

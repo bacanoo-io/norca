@@ -473,7 +473,9 @@ func (s *StateStore) UpsertPlanResults(msgType structs.MessageType, index uint64
 
 	// Update the status of deployments effected by the plan.
 	if len(results.DeploymentUpdates) != 0 {
-		s.upsertDeploymentUpdates(index, results.DeploymentUpdates, time.Unix(0, results.UpdatedAt), txn)
+		if err := s.upsertDeploymentUpdates(index, results.DeploymentUpdates, time.Unix(0, results.UpdatedAt), txn); err != nil {
+			return err
+		}
 	}
 
 	if results.EvalID != "" {
@@ -566,10 +568,21 @@ func addComputedAllocAttrs(allocs []*structs.Allocation, job *structs.Job) {
 	}
 }
 
-// upsertDeploymentUpdates updates the deployments given the passed status
+// upsertDeploymentUpdates updates the deployments of a plan given the passed status
 // updates.
 func (s *StateStore) upsertDeploymentUpdates(index uint64, updates []*structs.DeploymentStatusUpdate, at time.Time, txn *txn) error {
 	for _, u := range updates {
+		// (Norca) A deployment that is gone or has ended since the plan was made needs
+		// no update. The rest of the plan is still right.
+		deployment, err := s.deploymentByIDImpl(nil, u.DeploymentID, txn)
+		if err != nil {
+			return err
+		}
+		if deployment == nil || !deployment.Active() {
+			s.logger.Debug("left out the update of a plan for a deployment that has ended",
+				"deployment_id", u.DeploymentID, "status", u.Status)
+			continue
+		}
 		if err := s.updateDeploymentStatusImpl(index, u, at, txn); err != nil {
 			return err
 		}
