@@ -7,6 +7,9 @@ package taskrunner
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/config"
@@ -67,6 +70,42 @@ func validateJobUser(user string) error {
 	return nil
 }
 
+// userDenied returns whether the user of a job is one of the denied. The drivers take a user
+// also by its ID and with a group, so not the texts are compared but the users: each user
+// with the ID 0 is root. A user that the node does not know is compared by its name.
+func userDenied(user string, denied map[string]struct{}) bool {
+	if user == "" {
+		return false
+	}
+	names := userNames(user)
+	for d := range denied {
+		if slices.ContainsFunc(userNames(d), func(name string) bool { return slices.Contains(names, name) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// userNames returns the name of a user or of a user with a group, and the ID of the user,
+// if there is one.
+func userNames(user string) []string {
+	names := []string{user}
+	name, _, _ := strings.Cut(user, ":")
+	if name != user {
+		names = append(names, name)
+	}
+	if id, err := strconv.Atoi(name); err == nil {
+		return append(names, strconv.Itoa(id))
+	}
+	if name == "root" {
+		return append(names, "0") // also on a node that cannot look it up
+	}
+	if u, err := users.Lookup(name); err == nil {
+		names = append(names, u.Uid)
+	}
+	return names
+}
+
 func validateTask(task *structs.Task, taskEnv *taskenv.TaskEnv, conf *config.Config) error {
 	var mErr multierror.Error
 
@@ -78,7 +117,7 @@ func validateTask(task *structs.Task, taskEnv *taskenv.TaskEnv, conf *config.Con
 	)
 	checkDrivers := conf.ReadStringListToMapDefault("user.checked_drivers", config.DefaultUserCheckedDrivers)
 	if _, driverMatch := checkDrivers[task.Driver]; driverMatch {
-		if _, unallowed := unallowedUsers[task.User]; unallowed {
+		if userDenied(task.User, unallowedUsers) {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("running as user %q is disallowed", task.User))
 		}
 	}

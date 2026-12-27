@@ -61,6 +61,18 @@ func TestSetProcessUser(t *testing.T) {
 		p := &libcontainer.Process{}
 		must.Error(t, setProcessUser(p, &ExecCommand{TaskDir: rootfs}, "mallory"))
 	})
+
+	// The file can be of the job.
+	t.Run("another name of root", func(t *testing.T) {
+		passwd := filepath.Join(rootfs, "etc", "passwd")
+		must.NoError(t, os.WriteFile(passwd, []byte("root:x:0:0::/:\nnobody:x:0:65534::/:\n"), 0o644))
+		for _, spec := range []string{"nobody", "nobody:nogroup"} {
+			must.ErrorContains(t, setProcessUser(&libcontainer.Process{}, &ExecCommand{TaskDir: rootfs}, spec), "ID of root")
+		}
+		for _, spec := range []string{"root", "0", "0:0", "root:nogroup"} {
+			must.NoError(t, setProcessUser(&libcontainer.Process{}, &ExecCommand{TaskDir: rootfs}, spec))
+		}
+	})
 }
 
 func TestSetProcessUser_SymlinkStaysInRootfs(t *testing.T) {

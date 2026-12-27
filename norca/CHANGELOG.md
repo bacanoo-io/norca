@@ -70,6 +70,8 @@ SECURITY:
 
 * exec2: A task that the operator lets run as root has no Linux capabilities, and can open only the devices that each container has, as `/dev/null`.
 
+* client: A user of `user.denylist` is refused however a job writes it: by the name, the ID, or with a group, and each user with the ID 0 counts as `root`. Before, the text was compared, so another way to write it passed. The drivers `exec` and `java` also refuse a name that has the ID of root in a passwd file which the task brings.
+
 * exec, java: A task has no Linux capabilities that its job did not ask for. Before, each task had the whole default set of `allow_caps`, also with a user other than `root`.
 
 * exec, java: What a task sees of its node are read-only mounts in its own mount namespace. Before, they were hard links to the files of the node, or copies, in the directory of the task. With the default `chroot_env` a task starts faster, and takes no disk space for them.

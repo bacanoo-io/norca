@@ -5,6 +5,7 @@
 package taskrunner
 
 import (
+	"os/user"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -37,6 +38,38 @@ func TestTaskRunner_Validate_UserEnforcement(t *testing.T) {
 	task.Driver = "docker"
 	task.User = "root"
 	require.NoError(t, validateTask(task, taskEnv, conf))
+}
+
+// The user is what counts, and not how the job writes it.
+func TestTaskRunner_Validate_UserSpelling(t *testing.T) {
+	ci.Parallel(t)
+	taskEnv := taskenv.NewEmptyBuilder().Build()
+	conf := config.DefaultConfig()
+	check := func(driver, user string) error {
+		return validateTask(&structs.Task{Driver: driver, User: user}, taskEnv, conf)
+	}
+
+	for _, driver := range []string{"exec", "java", "qemu", "exec2"} {
+		for _, user := range []string{"root", "0", "00", "+0", "-0", "0:0", "root:root", "root:0", "0:1000", "root:"} {
+			require.ErrorContains(t, check(driver, user), "is disallowed", "%s %s", driver, user)
+		}
+		for _, user := range []string{"", "nobody", "1000", "1000:1000", "nobody:nogroup", "no-such-user", "rooted"} {
+			require.NoError(t, check(driver, user), "%s %s", driver, user)
+		}
+	}
+
+	// A user of the list has an ID too, and may be written there by it
+	nobody, err := user.Lookup("nobody")
+	if err != nil {
+		t.Skipf("no user nobody here: %v", err)
+	}
+	for _, list := range []string{"nobody", nobody.Uid} {
+		conf.Options = map[string]string{"user.denylist": list}
+		for _, user := range []string{"nobody", nobody.Uid, "nobody:0", nobody.Uid + ":0"} {
+			require.ErrorContains(t, check("exec", user), "is disallowed", "%s %s", list, user)
+		}
+		require.NoError(t, check("exec", "root"), list)
+	}
 }
 
 func TestTaskRunner_Validate_ServiceName(t *testing.T) {
