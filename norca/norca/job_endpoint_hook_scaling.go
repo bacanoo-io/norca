@@ -456,24 +456,36 @@ func scaleBlockedByDeployment(deployment *structs.Deployment, job *structs.Job,
 // with or without a policy (PreserveCounts).
 //
 // It runs after the validation, so a count that was stored before the largest
-// count of a group had a limit is brought within it here.
-func keepScaledCounts(existing, updated *structs.Job, preserveAll, reset bool) {
+// count of a group had a limit is brought within it here, and before the
+// admission policies and the validating webhooks, which decide on the job as it
+// will be stored. It returns the counts that it changed for them; not one that
+// the bounds of the new policy raised, for which the new version asks itself.
+func keepScaledCounts(existing, updated *structs.Job, preserveAll, reset bool) (kept keptCounts) {
 	if existing == nil || updated == nil {
-		return
+		return nil
 	}
 	for _, tg := range updated.TaskGroups {
 		old := existing.LookupTaskGroup(tg.Name)
 		if old == nil {
 			continue
 		}
+		fileCount, scaled := tg.Count, isScaledGroup(old) && isScaledGroup(tg)
 		switch {
 		case preserveAll:
 			tg.Count = int(min(max(int64(old.Count), 0), structs.MaxTaskGroupCount))
-		case !reset && isScaledGroup(old) && isScaledGroup(tg):
+		case !reset && scaled:
 			count := min(max(int64(old.Count), tg.Scaling.Min), tg.Scaling.Max)
 			tg.Count = int(count)
 		}
+		if tg.Count != fileCount && tg.Count <= old.Count {
+			kept = append(kept, keptCount{
+				group: tg.Name, count: tg.Count, fileCount: fileCount,
+				preserved: preserveAll, scaled: scaled, stopped: existing.Stopped(),
+				more: newAllocAsk(tg).moreThan(newAllocAsk(old)),
+			})
+		}
 	}
+	return kept
 }
 
 // isScaledGroup reports whether an enabled scaling policy scales the count

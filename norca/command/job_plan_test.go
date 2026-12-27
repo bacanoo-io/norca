@@ -388,6 +388,25 @@ func TestPlanCommand_RunHintRerun(t *testing.T) {
 	must.StrContains(t, ui.OutputWriter.String(), "norca job run -check-index 0 -rerun "+file)
 }
 
+// The run that the plan suggests keeps the counts like the plan did.
+func TestPlanCommand_PreserveCounts(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, _, addr := testServer(t, false, nil)
+	defer srv.Shutdown()
+
+	ui := cli.NewMockUi()
+	cmd := &JobPlanCommand{Meta: Meta{Ui: ui}}
+	code := cmd.Run([]string{"-preserve-counts", "-address", addr, "-json", "testdata/example-short.json"})
+	must.NotEq(t, 255, code, must.Sprint(ui.ErrorWriter.String()))
+	must.StrContains(t, ui.OutputWriter.String(), "norca job run -check-index 0 -preserve-counts testdata/example-short.json")
+
+	ui = cli.NewMockUi()
+	cmd = &JobPlanCommand{Meta: Meta{Ui: ui}}
+	must.Eq(t, 255, cmd.Run([]string{"-preserve-counts", "-reset-counts", "job.norca.hcl"}))
+	must.StrContains(t, ui.ErrorWriter.String(), "can't be used together")
+}
+
 // TestPlanCommand_RunHintResetCounts asserts that the "job run" command the
 // plan suggests carries -reset-counts when the plan was made with it: without
 // the flag the run keeps the scaled counts, which is not the planned job.

@@ -472,13 +472,22 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 	if err != nil {
 		return err
 	}
-	policyWarnings, err := j.enforceSubmitJob(structs.AdmissionOperationRegister, args.PolicyOverride, args.Job.Copy(), admissionUser(args), ns)
+	// They decide on the job as it will be stored: with the task group counts
+	// that are not the job file's to set, those of the groups an enabled
+	// scaling policy scales, or all if so requested.
+	kept, quotaWarning, err := j.keepJobCounts(existingJob, args.Job, args.PreserveCounts, args.ResetCounts)
 	if err != nil {
 		return err
 	}
-	if policyWarnings != nil {
-		warnings = append(warnings, policyWarnings)
-		reply.Warnings = helper.MergeMultierrorWarnings(warnings...)
+	policyWarnings, err := j.enforceSubmitJob(structs.AdmissionOperationRegister, args.PolicyOverride, args.Job.Copy(), admissionUser(args), ns, kept)
+	if err != nil {
+		return err
+	}
+	for _, w := range []error{quotaWarning, policyWarnings} {
+		if w != nil {
+			warnings = append(warnings, w)
+			reply.Warnings = helper.MergeMultierrorWarnings(warnings...)
+		}
 	}
 
 	// Create or Update Consul Configuration Entries defined in the job. For now
@@ -515,13 +524,6 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 	if err := checkRerun(args.Job, args.Rerun); err != nil {
 		return err
 	}
-
-	// Keep the task group counts that are not the job spec's to set: those
-	// of the groups an enabled scaling policy scales, or all if so requested.
-	if args.PreserveCounts && args.ResetCounts {
-		return structs.NewErrRPCCoded(http.StatusBadRequest, "PreserveCounts and ResetCounts can't both be set")
-	}
-	keepScaledCounts(existingJob, args.Job, args.PreserveCounts, args.ResetCounts)
 
 	// Create a new evaluation
 	now := time.Now().UnixNano()
@@ -1491,7 +1493,7 @@ func (j *Job) Scale(args *structs.JobScaleRequest, reply *structs.JobRegisterRes
 			// The new count is a change of the job like a registration
 			// of it: the admission policies, the validating webhooks
 			// and the quota decide on it too.
-			admissionWarnings, err := j.admitScaledJob(args, job, *args.Count > prevCount)
+			admissionWarnings, err := j.admitScaledJob(args, job, groupName, prevCount)
 			if err != nil {
 				return err
 			}
@@ -2216,18 +2218,9 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 		return err
 	}
 
-	// Enforce the admission policies; PolicyOverride is ignored
 	ns, err := snap.NamespaceByName(nil, args.RequestNamespace())
 	if err != nil {
 		return err
-	}
-	policyWarnings, err := j.enforceSubmitJob(structs.AdmissionOperationPlan, args.PolicyOverride, args.Job, admissionUser(args), ns)
-	if err != nil {
-		return err
-	}
-	if policyWarnings != nil {
-		warnings = append(warnings, policyWarnings)
-		reply.Warnings = helper.MergeMultierrorWarnings(warnings...)
 	}
 
 	// Get the original job
@@ -2237,14 +2230,29 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 		return err
 	}
 
+	// The counts as Job.Register would store them.
+	kept, quotaWarning, err := j.keepJobCounts(oldJob, args.Job, args.PreserveCounts, args.ResetCounts)
+	if err != nil {
+		return err
+	}
+
+	// Enforce the admission policies; PolicyOverride is ignored
+	policyWarnings, err := j.enforceSubmitJob(structs.AdmissionOperationPlan, args.PolicyOverride, args.Job, admissionUser(args), ns, kept)
+	if err != nil {
+		return err
+	}
+	for _, w := range []error{quotaWarning, policyWarnings} {
+		if w != nil {
+			warnings = append(warnings, w)
+			reply.Warnings = helper.MergeMultierrorWarnings(warnings...)
+		}
+	}
+
 	if err := checkRerun(args.Job, args.Rerun); err != nil {
 		return err
 	}
 
 	// Ensure that all scaling policies have an appropriate ID
-	// The counts as Job.Register would store them.
-	keepScaledCounts(oldJob, args.Job, false, args.ResetCounts)
-
 	if err := propagateScalingPolicyIDs(oldJob, args.Job); err != nil {
 		return err
 	}
@@ -2538,7 +2546,7 @@ func (j *Job) Dispatch(args *structs.JobDispatchRequest, reply *structs.JobDispa
 
 	// The child is a new job with the meta and the payload of the caller:
 	// the admission policies and the validating webhooks decide on it.
-	if _, err := j.enforceAdmission(structs.AdmissionOperationDispatch, dispatchJob, admissionUser(args)); err != nil {
+	if _, err := j.enforceAdmission(structs.AdmissionOperationDispatch, dispatchJob, admissionUser(args), nil, ""); err != nil {
 		return err
 	}
 

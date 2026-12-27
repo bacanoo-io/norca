@@ -62,6 +62,9 @@ type Violation struct {
 	// evalErr is the error of a rule that failed to evaluate. Its text can
 	// quote any value that the rule looked at.
 	evalErr error
+
+	// unmet is set for a rule that was evaluated and is not met.
+	unmet bool
 }
 
 // Error describes the violation to somebody who may see all that was evaluated.
@@ -71,6 +74,10 @@ func (v *Violation) Error() string {
 	}
 	return v.Message
 }
+
+// Failed reports whether the rule could not be evaluated, so that nobody knows if
+// it is met.
+func (v *Violation) Failed() bool { return !v.unmet }
 
 // failureReason says why a rule failed to evaluate, without the values that the
 // error can quote.
@@ -315,6 +322,7 @@ func (e *PolicyEngine) evaluatePolicy(ctx context.Context, policy *structs.Admis
 			msg = fmt.Sprintf("rule %d failed: %s", i, rule.Expression)
 		}
 		violation(": "+msg, nil)
+		violations[len(violations)-1].unmet = true
 	}
 	return violations
 }

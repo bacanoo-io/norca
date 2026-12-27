@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
@@ -219,13 +220,17 @@ func splitWarning(err error) (warning, failure error) {
 	return nil, err
 }
 
-// webhookDenied publishes the denial event and returns the rejection error.
+// webhookDenied publishes the denial event and returns the rejection error. note
+// is added to the reason of the webhook if it is not empty.
 func (s *Server) webhookDenied(w *admission.Webhook, op string, user *structs.AdmissionUser,
-	job *structs.Job, resp *admission.ReviewResponse) error {
+	job *structs.Job, resp *admission.ReviewResponse, note string) error {
 
 	msg := resp.Message
 	if msg == "" {
 		msg = "no reason given"
+	}
+	if note != "" {
+		msg += " (" + note + ")"
 	}
 	s.publishAdmissionDenied(&structs.JobAdmissionDeniedEvent{
 		Namespace:  job.Namespace,
@@ -290,7 +295,7 @@ func (m admissionWebhookMutator) MutateWithRequest(areq *admissionRequest, job *
 			continue
 		}
 		if !resp.Allowed {
-			return nil, nil, m.srv.webhookDenied(w, areq.operation, user, job, resp)
+			return nil, nil, m.srv.webhookDenied(w, areq.operation, user, job, resp, "")
 		}
 		for _, msg := range resp.Warnings {
 			warnings = append(warnings, fmt.Errorf("admission webhook %q: %s", w.Name(), msg))
@@ -399,7 +404,13 @@ func applyWebhookPatch(job *structs.Job, resp *admission.ReviewResponse) (*struc
 // admission webhooks against the final job. It runs in the slot of
 // enforceSubmitJob, after the submitter has been authorized. It returns the
 // warnings and the rejection error.
-func (j *Job) enforceAdmission(op string, job *structs.Job, user *structs.AdmissionUser) (error, error) {
+//
+// kept are the counts that the job keeps from the stored one: what a policy
+// refuses only because of them can be a warning (keptCounts). scaledDown says
+// how a group is scaled down, "" for anything else: a policy only warns then,
+// because less can't be what it wants to prevent. The webhooks decide
+// themselves in both cases.
+func (j *Job) enforceAdmission(op string, job *structs.Job, user *structs.AdmissionUser, kept keptCounts, scaledDown string) (error, error) {
 	d := j.srv.admission
 	if d == nil {
 		return nil, nil
@@ -422,14 +433,6 @@ func (j *Job) enforceAdmission(op string, job *structs.Job, user *structs.Admiss
 
 	// CEL admission policies.
 	if len(policies) > 0 {
-		raw, err := admission.EncodeJob(job)
-		if err != nil {
-			return nil, err
-		}
-		jobVal, err := admission.JobValue(raw)
-		if err != nil {
-			return nil, err
-		}
 		request := map[string]any{
 			"resource":  structs.AdmissionResourceJob,
 			"operation": op,
@@ -437,30 +440,70 @@ func (j *Job) enforceAdmission(op string, job *structs.Job, user *structs.Admiss
 			"user":      admissionUserValue(user),
 			"secrets":   admissionSecretRefsValue(job, j.srv.config.VaultConfig.IsEnabled()),
 		}
-
-		var denials *multierror.Error
-		var firstDenial *admission.Violation
-		for _, v := range d.policies.Evaluate(context.Background(), policies, jobVal, request) {
-			if v.Action == structs.AdmissionPolicyActionWarn {
-				warnings = multierror.Append(warnings, v)
-				continue
+		evaluate := func(policies []*structs.AdmissionPolicy, job *structs.Job) ([]*admission.Violation, error) {
+			raw, err := admission.EncodeJob(job)
+			if err != nil {
+				return nil, err
 			}
-			if firstDenial == nil {
-				firstDenial = v
+			jobVal, err := admission.JobValue(raw)
+			if err != nil {
+				return nil, err
 			}
-			denials = multierror.Append(denials, v)
+			return d.policies.Evaluate(context.Background(), policies, jobVal, request), nil
 		}
-		if firstDenial != nil {
+		violations, err := evaluate(policies, job)
+		if err != nil {
+			return nil, err
+		}
+
+		var denials []*admission.Violation
+		for _, v := range violations {
+			switch {
+			case v.Action == structs.AdmissionPolicyActionWarn:
+				warnings = multierror.Append(warnings, v)
+			case scaledDown != "":
+				warnings = multierror.Append(warnings, fmt.Errorf(
+					"%v: %s all the same, an admission policy does not refuse to scale down", v, scaledDown))
+			default:
+				denials = append(denials, v)
+			}
+		}
+
+		reason := ""
+		if len(denials) > 0 && len(kept) > 0 {
+			// What the same policies say to the counts of the job file.
+			denying := slices.DeleteFunc(slices.Clone(policies), func(p *structs.AdmissionPolicy) bool {
+				return !slices.ContainsFunc(denials, func(v *admission.Violation) bool { return v.Policy == p.Name })
+			})
+			byFile, err := evaluate(denying, kept.withFileCounts(job))
+			if err != nil {
+				return nil, err
+			}
+			var let []error
+			denials, let, reason = kept.judge(denials, byFile)
+			warnings = multierror.Append(warnings, let...)
+		}
+
+		if len(denials) > 0 {
+			var mErr *multierror.Error
+			for _, v := range denials {
+				mErr = multierror.Append(mErr, v)
+			}
+			answer, message := mErr.Error(), denials[0].Message
+			if reason != "" {
+				answer = strings.TrimSpace(answer) + "\n\n" + reason
+				message += ": " + reason
+			}
 			j.srv.publishAdmissionDenied(&structs.JobAdmissionDeniedEvent{
 				Namespace:  job.Namespace,
 				JobID:      job.ID,
 				Operation:  op,
 				User:       user,
 				Controller: admissionControllerPolicy,
-				Name:       firstDenial.Policy,
-				Message:    firstDenial.Message,
+				Name:       denials[0].Policy,
+				Message:    message,
 			})
-			return warnings.ErrorOrNil(), structs.NewErrRPCCoded(http.StatusForbidden, denials.Error())
+			return warnings.ErrorOrNil(), structs.NewErrRPCCoded(http.StatusForbidden, answer)
 		}
 	}
 
@@ -476,7 +519,7 @@ func (j *Job) enforceAdmission(op string, job *structs.Job, user *structs.Admiss
 			continue
 		}
 		if !resp.Allowed {
-			return warnings.ErrorOrNil(), j.srv.webhookDenied(w, op, user, job, resp)
+			return warnings.ErrorOrNil(), j.srv.webhookDenied(w, op, user, job, resp, kept.String())
 		}
 		for _, msg := range resp.Warnings {
 			warnings = multierror.Append(warnings, fmt.Errorf("admission webhook %q: %s", w.Name(), msg))
@@ -534,14 +577,18 @@ func matchingAdmissionPolicies(snap *state.StateSnapshot, engine *admission.Poli
 
 // admitScaledJob decides on a new count of a group of a stored job
 // (Job.Scale), which is written without a registration. The job is the
-// stored one with the new count. With a quota that is enforced at submission
-// a higher count is checked against the limit like the counts of a
-// registered job. The admission policies and the validating webhooks see the
-// job with request.operation "scale"; the mutating webhooks do not run, a
-// scale changes nothing else of the job. It returns the warnings and the
-// rejection error.
-func (j *Job) admitScaledJob(args *structs.JobScaleRequest, job *structs.Job, up bool) (error, error) {
-	if up {
+// stored one with the new count, prev is the old count. With a quota that is
+// enforced at submission a higher count is checked against the limit like the
+// counts of a registered job. The admission policies and the validating webhooks
+// see the job with request.operation "scale"; the mutating webhooks do not run,
+// a scale changes nothing else of the job. The policies don't refuse a lower
+// count, also not one that is still too high for them: it is on the way to what
+// they ask for. It returns the warnings and the rejection error.
+func (j *Job) admitScaledJob(args *structs.JobScaleRequest, job *structs.Job, group string, prev int64) (error, error) {
+	scaledDown := ""
+	if count := int64(job.LookupTaskGroup(group).Count); count < prev {
+		scaledDown = fmt.Sprintf("group %q is scaled down from %d to %d", group, prev, count)
+	} else {
 		spec, err := jobQuotaSpec(j.srv, job)
 		if err != nil {
 			return nil, err
@@ -550,5 +597,5 @@ func (j *Job) admitScaledJob(args *structs.JobScaleRequest, job *structs.Job, up
 			return nil, err
 		}
 	}
-	return j.enforceAdmission(structs.AdmissionOperationScale, job, admissionUser(args))
+	return j.enforceAdmission(structs.AdmissionOperationScale, job, admissionUser(args), nil, scaledDown)
 }

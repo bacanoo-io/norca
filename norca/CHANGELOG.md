@@ -226,6 +226,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* admission: A job that was scaled up can be updated after a policy or a quota was tightened, without scaling it down first. The admission policies, the validating webhooks and a quota that is enforced at submission see the counts that a job keeps (`-preserve-counts`, or an enabled scaling policy) and that will be stored; before, they saw those of the job file. What a policy or the quota refuses only because of a kept count is a warning, as long as an allocation asks for no more than in the running version. Otherwise the refusal says where the count comes from, what is asked for, and the ways out. No admission policy refuses to scale a group down; a rule that is not met gives a warning. Webhooks decide themselves in both cases. `norca job plan` has `-preserve-counts` and gives the same answers.
+
 * jobs: A job that says it was dispatched and has no `parameterized` block gets the error of the validation instead of an internal error.
 
 * object kinds: The dry run of a migration reports the objects whose migrated status the framework refuses, or that are too large after the migration. Before, the kind was accepted and the migration of these objects then failed, or stored an object that no later write accepted. `norca object-kind lint` checks the status and the size of its samples as the servers do, and no longer ends with a panic for an empty sample.
