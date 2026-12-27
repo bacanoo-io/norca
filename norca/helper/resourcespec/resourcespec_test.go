@@ -4,6 +4,7 @@
 package resourcespec
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/api"
@@ -174,5 +175,23 @@ spec { size = 2 }
 `), false)
 	must.NoError(t, err)
 	must.Eq(t, "w1", o.Name)
-	must.Eq[any](t, float64(2), o.Spec["size"])
+	must.Eq[any](t, json.Number("2"), o.Spec["size"])
+}
+
+// The integers of an object file keep all their digits.
+func TestParseCustomObject_Numbers(t *testing.T) {
+	for name, content := range map[string]string{
+		"o.hcl":  "kind = \"g.example.com/K\"\nname = \"o\"\nspec {\n id = 9007199254740993\n list = [-9007199254740993, 1.50]\n b { large = 18446744073709551615 }\n}",
+		"o.json": `{"Group":"g.example.com","Kind":"K","Name":"o","Spec":{"id":9007199254740993,"list":[-9007199254740993,1.50],"b":{"large":18446744073709551615}}}`,
+	} {
+		o, err := ParseCustomObject(name, []byte(content), false)
+		must.NoError(t, err)
+		must.Eq(t, map[string]any{
+			"id":   json.Number("9007199254740993"),
+			"list": []any{json.Number("-9007199254740993"), json.Number("1.5")},
+			"b":    map[string]any{"large": json.Number("18446744073709551615")},
+		}, o.Spec, must.Sprint(name))
+	}
+	_, err := ParseCustomObject("o.hcl", []byte("kind = \"g/K\"\nname = \"o\"\nspec { a = 1e999 }"), false)
+	must.ErrorContains(t, err, "out of range")
 }

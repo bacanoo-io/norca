@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-msgpack/codec"
@@ -64,6 +65,9 @@ func normalizeNumbers(v any) any {
 	case json.Number:
 		if i, err := t.Int64(); err == nil {
 			return i
+		}
+		if u, err := strconv.ParseUint(t.String(), 10, 64); err == nil {
+			return u
 		}
 		if f, err := t.Float64(); err == nil {
 			return f

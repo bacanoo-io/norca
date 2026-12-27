@@ -4,11 +4,14 @@
 package command
 
 import (
+	"context"
+	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -128,7 +131,7 @@ spec {
 	must.Eq(t, map[string]string{"team": "finance"}, obj.Labels)
 	must.Eq(t, map[string]any{
 		"version":  "16",
-		"replicas": float64(3),
+		"replicas": json.Number("3"),
 		"tags":     []any{"a", "b"},
 		"backup":   map[string]any{"schedule": "0 2 * * *"},
 		"user": map[string]any{
@@ -143,7 +146,7 @@ spec {
 name = "x"
 spec = { a = { b = 1 } }`), false)
 	must.NoError(t, err)
-	must.Eq(t, map[string]any{"a": map[string]any{"b": float64(1)}}, obj.Spec)
+	must.Eq(t, map[string]any{"a": map[string]any{"b": json.Number("1")}}, obj.Spec)
 
 	for _, bad := range []string{
 		`name = "x"`,
@@ -176,7 +179,7 @@ spec {}`), false)
 
 	obj, err = parseCustomObject("x.json", []byte(`{"Group": "g", "Kind": "X", "Name": "x", "Spec": {"a": 1}}`), false)
 	must.NoError(t, err)
-	must.Eq(t, map[string]any{"a": float64(1)}, obj.Spec)
+	must.Eq(t, map[string]any{"a": json.Number("1")}, obj.Spec)
 }
 
 func TestObjectCommands_Run(t *testing.T) {
@@ -325,6 +328,86 @@ spec {
 
 	ui = cli.NewMockUi()
 	must.Eq(t, 0, run(&ObjectKindDeleteCommand{Meta: Meta{Ui: ui}}, ui, "db.example.com/PostgresCluster"), must.Sprint(ui.ErrorWriter.String()))
+}
+
+// An integer above 2^53 is the same all the way: from the file through the CLI,
+// the agent and the state into the event, which a controller reads, from the
+// status that it writes back, and in the object that is read again.
+func TestObjectCommands_NumbersAllTheWay(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, _, url := testServer(t, false, nil)
+	defer srv.Shutdown()
+	client, err := api.NewClient(&api.Config{Address: url})
+	must.NoError(t, err)
+
+	const group, kindName, id, large = "ids.example.com", "Id", "9007199254740993", "18446744073709551615"
+	_, _, err = client.ObjectKinds().Register(&api.ObjectKind{
+		Group: group, Kind: kindName, Namespaced: true,
+		Schema: `{"properties": {"spec": {"properties": {"filled": {"type": "integer", "default": ` + id + `}, "size": {"type": "integer"}}}}}`,
+		Rules:  []*api.ObjectKindRule{{Expression: "self.spec.id == " + id, Message: "another id"}},
+		Scale:  &api.ObjectKindScale{SpecPath: "spec.size"},
+	}, nil, nil)
+	must.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events, err := client.EventStream().Stream(ctx, map[api.Topic][]string{api.TopicCustomObject: {group + "/" + kindName}}, 0, nil)
+	must.NoError(t, err)
+
+	path := filepath.Join(t.TempDir(), "o.hcl")
+	must.NoError(t, os.WriteFile(path, []byte("kind = \""+group+"/"+kindName+"\"\nname = \"o\"\nspec {\n  id = "+id+
+		"\n  large = "+large+"\n  size = 2\n  half = 0.5\n}\n"), 0o600))
+	ui := cli.NewMockUi()
+	must.Eq(t, 0, (&ObjectApplyCommand{Meta: Meta{Ui: ui}}).Run([]string{"-address", url, path}), must.Sprint(ui.ErrorWriter.String()))
+
+	expected := map[string]any{"id": json.Number(id), "large": json.Number(large), "size": json.Number("2"),
+		"half": json.Number("0.5"), "filled": json.Number(id)}
+	var read *api.CustomObject
+	for read == nil {
+		select {
+		case evs := <-events:
+			must.NoError(t, evs.Err)
+			for _, ev := range evs.Events {
+				if ev.Type == api.CustomObjectUpserted {
+					read, err = ev.CustomObject()
+					must.NoError(t, err)
+				}
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("no event of the object")
+		}
+	}
+	must.Eq(t, expected, read.Spec)
+
+	status := map[string]any{"observedGeneration": 1, "seen": read.Spec["id"], "large": uint64(1<<64 - 1)}
+	_, _, err = client.Objects().UpdateStatus(group, kindName, "o", status, nil, nil)
+	must.NoError(t, err)
+
+	got, _, err := client.Objects().Get(group, kindName, "o", nil)
+	must.NoError(t, err)
+	must.Eq(t, expected, got.Spec)
+	must.Eq(t, map[string]any{"observedGeneration": json.Number("1"), "seen": json.Number(id), "large": json.Number(large)}, got.Status)
+
+	// Written again as it was read, it is no change.
+	again, _, err := client.Objects().Apply(got, nil, nil)
+	must.NoError(t, err)
+	must.Eq(t, got.ModifyIndex, again.ModifyIndex)
+
+	scaled, _, err := client.Objects().SetScale(group, kindName, "o", 3, "", nil, nil)
+	must.NoError(t, err)
+	must.Eq(t, 3, scaled.Replicas)
+
+	ui = cli.NewMockUi()
+	must.Eq(t, 0, (&ObjectGetCommand{Meta: Meta{Ui: ui}}).Run([]string{"-address", url, "-json", group + "/" + kindName, "o"}))
+	out := ui.OutputWriter.String()
+	for _, text := range []string{`"id": ` + id, `"large": ` + large, `"size": 3`, `"seen": ` + id} {
+		must.StrContains(t, out, text)
+	}
+	ui = cli.NewMockUi()
+	must.Eq(t, 0, (&ObjectListCommand{Meta: Meta{Ui: ui}}).Run([]string{"-address", url,
+		"-t", `{{range .}}{{.Spec.id}} {{if gt .Spec.size 2.0}}more{{end}}{{end}}`, group + "/" + kindName}), must.Sprint(ui.ErrorWriter.String()))
+	must.Eq(t, id+" more\n", ui.OutputWriter.String())
 }
 
 // The view of a node group tells how many static nodes stand by for it, which its status

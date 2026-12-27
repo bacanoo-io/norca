@@ -249,8 +249,8 @@ func TestObjectFromCustomObject(t *testing.T) {
 	co := &api.CustomObject{
 		ID: "id", Group: "example.com", Kind: "Widget", Namespace: "prod", Name: "w.1",
 		Labels: map[string]string{"team": "x"}, ManagedBy: "gitops", Generation: 3,
-		Spec:        map[string]any{"size": float64(2)},
-		Status:      map[string]any{"observedGeneration": float64(3)},
+		Spec:        map[string]any{"size": json.Number("2")},
+		Status:      map[string]any{"observedGeneration": json.Number("3")},
 		CreateIndex: 10, ModifyIndex: 12,
 	}
 	obj, err := controller.ObjectFromCustomObject(widgetKind, co)

@@ -5,6 +5,7 @@ package admission
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -60,6 +61,39 @@ func TestMigrationEngine(t *testing.T) {
 	spec, _, err = p.Migrate(context.Background(), self, 1, nil, nil)
 	must.NoError(t, err)
 	must.Eq[any](t, "web", spec["name"])
+}
+
+// A migration keeps the digits of integers that a float64 does not hold.
+func TestMigrationEngine_Numbers(t *testing.T) {
+	e, err := NewMigrationEngine()
+	must.NoError(t, err)
+
+	self, err := ObjectValue(map[string]any{"spec": map[string]any{
+		"a": int64(1<<53 + 1), "b": uint64(math.MaxUint64), "c": []any{int64(-1<<53 - 1)}, "d": 1.5, "e": nil}})
+	must.NoError(t, err)
+	p, err := e.Prepare(&structs.ObjectKindMigration{
+		Spec: `self.spec.merge({"next": self.spec.a + 1, "u": 18446744073709551615u, "small": 2u, "at": timestamp("2026-01-02T03:04:05Z")})`,
+	}, 2)
+	must.NoError(t, err)
+	spec, _, err := p.Migrate(context.Background(), self, 1, nil, nil)
+	must.NoError(t, err)
+	must.Eq(t, map[string]any{
+		"a": int64(1<<53 + 1), "b": uint64(math.MaxUint64), "c": []any{int64(-1<<53 - 1)}, "d": 1.5, "e": nil,
+		"next": int64(1<<53 + 2), "u": uint64(math.MaxUint64), "small": float64(2), "at": "2026-01-02T03:04:05Z",
+	}, spec)
+
+	p, err = e.Prepare(&structs.ObjectKindMigration{Spec: `{"m": {1: "x"}}`}, 2)
+	must.NoError(t, err)
+	_, _, err = p.Migrate(context.Background(), self, 1, nil, nil)
+	must.ErrorContains(t, err, "not a string")
+
+	// A number that JSON does not have is an error, not a text.
+	for _, value := range []string{"0.0 / 0.0", "1.0 / 0.0", "-1.0 / 0.0"} {
+		p, err = e.Prepare(&structs.ObjectKindMigration{Spec: `{"ratio": ` + value + `}`}, 2)
+		must.NoError(t, err)
+		_, _, err = p.Migrate(context.Background(), self, 1, nil, nil)
+		must.ErrorContains(t, err, "not a finite number", must.Sprint(value))
+	}
 }
 
 func TestMigrationEngine_ForKind(t *testing.T) {

@@ -4,9 +4,11 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -142,6 +144,9 @@ type CustomObject struct {
 	// written or migrated at (0: version 1).
 	KindVersion uint64
 
+	// Spec and Status hold the numbers of an object that was read as
+	// json.Number, so that an integer keeps all its digits: a float64 has
+	// them up to 2^53 only. Numbers of any type may be written.
 	Spec   map[string]any
 	Status map[string]any
 
@@ -149,6 +154,81 @@ type CustomObject struct {
 	ModifyTime  int64
 	CreateIndex uint64
 	ModifyIndex uint64
+}
+
+// UnmarshalJSON decodes an object. The numbers of its spec and its status are
+// json.Number, see DecodeObjectValue.
+func (o *CustomObject) UnmarshalJSON(data []byte) error {
+	type plain CustomObject // without this method
+	p := plain(*o)
+	if err := decodeNumbers(data, &p); err != nil {
+		return err
+	}
+	for _, part := range []map[string]any{p.Spec, p.Status} {
+		if _, err := plainNumbers(part); err != nil {
+			return err
+		}
+	}
+	*o = CustomObject(p)
+	return nil
+}
+
+// DecodeObjectValue decodes a value of the spec or the status of an object. It
+// returns what encoding/json does, with json.Number for the numbers, as the
+// client gives them for the objects that it reads. A number has the text that
+// encoding/json writes for it: 1.0 is "1".
+func DecodeObjectValue(data []byte) (any, error) {
+	var v any
+	if err := decodeNumbers(data, &v); err != nil {
+		return nil, err
+	}
+	return plainNumbers(v)
+}
+
+// decodeNumbers is json.Unmarshal with json.Number for the numbers of values
+// of any type.
+func decodeNumbers(data []byte, out any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(out); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("unexpected data after the JSON value")
+	}
+	return nil
+}
+
+// plainNumbers gives the numbers in v, in place, the text that encoding/json
+// writes for them. The servers send a whole number as 1.0, which is none for a
+// field of an integer type.
+func plainNumbers(v any) (any, error) {
+	var err error
+	switch t := v.(type) {
+	case map[string]any:
+		for k, e := range t {
+			if t[k], err = plainNumbers(e); err != nil {
+				return nil, err
+			}
+		}
+	case []any:
+		for i, e := range t {
+			if t[i], err = plainNumbers(e); err != nil {
+				return nil, err
+			}
+		}
+	case json.Number:
+		f, err := t.Float64()
+		if err != nil {
+			return nil, fmt.Errorf("the number %.40s is out of range", t)
+		}
+		if !strings.ContainsAny(t.String(), ".eE") {
+			return t, nil
+		}
+		text, err := json.Marshal(f)
+		return json.Number(text), err
+	}
+	return v, nil
 }
 
 // ObjectOwnerReference references the owner of an object.
@@ -374,6 +454,11 @@ func formatPathScalar(v any) string {
 		return t
 	case float64:
 		return strconv.FormatFloat(t, 'f', -1, 64)
+	case json.Number:
+		if f, err := t.Float64(); err == nil && strings.ContainsAny(t.String(), "eE") {
+			return strconv.FormatFloat(f, 'f', -1, 64)
+		}
+		return t.String()
 	case bool:
 		return strconv.FormatBool(t)
 	default:

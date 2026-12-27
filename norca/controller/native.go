@@ -119,9 +119,13 @@ func decodeDocument(doc json.RawMessage) (map[string]any, error) {
 	if len(doc) == 0 {
 		return nil, nil
 	}
-	var m map[string]any
-	if err := json.Unmarshal(doc, &m); err != nil {
+	v, err := api.DecodeObjectValue(doc)
+	if err != nil {
 		return nil, err
+	}
+	m, ok := v.(map[string]any)
+	if !ok && v != nil {
+		return nil, errors.New("not a JSON object")
 	}
 	return m, nil
 }

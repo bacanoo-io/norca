@@ -273,16 +273,17 @@ func decodeSpec(r resource.Resource, target any) error {
 	// an engine without the decoder gives the value of the block, mapped
 	// below.
 	if slices.Contains(ResourceDecoder{}.Kinds(), r.Kind) {
-		dec := json.NewDecoder(bytes.NewReader(r.Spec))
-		dec.DisallowUnknownFields()
-
-		if err := dec.Decode(target); err == nil {
+		if err := decodeStrict(r.Spec, target); err == nil {
 			return nil
 		}
 	}
 
 	var value any
-	if err := json.Unmarshal(r.Spec, &value); err != nil {
+
+	dec := json.NewDecoder(bytes.NewReader(r.Spec))
+	dec.UseNumber()
+
+	if err := dec.Decode(&value); err != nil {
 		return err
 	}
 
@@ -302,8 +303,24 @@ func decodeSpec(r resource.Resource, target any) error {
 		return err
 	}
 
-	dec := json.NewDecoder(strings.NewReader(string(data)))
+	return decodeStrict(data, target)
+}
+
+// decodeStrict decodes data into the API type target and refuses a field that
+// the type does not have.
+func decodeStrict(data []byte, target any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
+
+	// An object decodes itself, out of the reach of the setting above: it is
+	// decoded as a type without the method, which keeps the numbers alike.
+	if obj, ok := target.(*api.CustomObject); ok {
+		type object api.CustomObject
+
+		dec.UseNumber()
+
+		target = (*object)(obj)
+	}
 
 	return dec.Decode(target)
 }

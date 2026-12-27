@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -313,10 +314,17 @@ func (s *HTTPServer) objectApply(resp http.ResponseWriter, req *http.Request, gr
 
 func (s *HTTPServer) objectStatusUpdate(resp http.ResponseWriter, req *http.Request, group, kind, name string) (any, error) {
 	var body struct {
-		Status map[string]any
+		Status json.RawMessage
 	}
 	if err := decodeBody(req, &body); err != nil {
 		return nil, CodedError(http.StatusBadRequest, err.Error())
+	}
+	var status map[string]any
+	if len(body.Status) > 0 {
+		var err error
+		if status, err = structs.DecodeObjectMap(body.Status); err != nil {
+			return nil, CodedError(http.StatusBadRequest, err.Error())
+		}
 	}
 	cas, dryRun, err := parseObjectWriteOptions(req)
 	if err != nil {
@@ -327,7 +335,7 @@ func (s *HTTPServer) objectStatusUpdate(resp http.ResponseWriter, req *http.Requ
 		Group:  group,
 		Kind:   kind,
 		Name:   name,
-		Status: body.Status,
+		Status: status,
 		CAS:    cas,
 		DryRun: dryRun,
 	}

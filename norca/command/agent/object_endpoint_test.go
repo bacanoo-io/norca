@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -91,7 +92,7 @@ func TestHTTP_Objects(t *testing.T) {
 
 		got, _, err := client.Objects().Get("db.example.com", "PostgresCluster", "billing", nil)
 		must.NoError(t, err)
-		must.Eq[any](t, float64(2), got.Spec["replicas"])
+		must.Eq[any](t, json.Number("2"), got.Spec["replicas"])
 		v, err := got.Field("spec.version")
 		must.NoError(t, err)
 		must.Eq[any](t, "16", v)

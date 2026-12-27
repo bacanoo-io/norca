@@ -350,6 +350,10 @@ func (c *ObjectListCommand) Run(args []string) int {
 	}
 
 	if jsonOut || tmpl != "" {
+		if err := plainObjectNumbers(objects...); err != nil {
+			c.Ui.Error(fmt.Sprintf("Error formatting output: %s", err))
+			return 1
+		}
 		out, err := Format(jsonOut, tmpl, objects)
 		if err != nil {
 			c.Ui.Error(fmt.Sprintf("Error formatting output: %s", err))
@@ -497,6 +501,10 @@ func (c *ObjectGetCommand) Run(args []string) int {
 	}
 
 	if jsonOut || tmpl != "" {
+		if err := plainObjectNumbers(obj); err != nil {
+			c.Ui.Error(fmt.Sprintf("Error formatting output: %s", err))
+			return 1
+		}
 		out, err := Format(jsonOut, tmpl, obj)
 		if err != nil {
 			c.Ui.Error(fmt.Sprintf("Error formatting output: %s", err))
@@ -517,6 +525,21 @@ func (c *ObjectGetCommand) Run(args []string) int {
 	}
 	c.Ui.Output(c.Colorize().Color(out))
 	return 0
+}
+
+// plainObjectNumbers replaces each json.Number of the objects with a number:
+// a json.Number is a string to a template, and to the encoder of -json.
+func plainObjectNumbers(objects ...*api.CustomObject) error {
+	for _, o := range objects {
+		var err error
+		if o.Spec, err = structs.NormalizeObjectMap(o.Spec); err != nil {
+			return err
+		}
+		if o.Status, err = structs.NormalizeObjectMap(o.Status); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // standbyNodes returns the line of a node group on the static nodes that stand by for it:

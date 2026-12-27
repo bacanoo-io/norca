@@ -446,8 +446,7 @@ func reviewObject(obj *structs.CustomObject) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out map[string]any
-	return out, json.Unmarshal(b, &out)
+	return structs.DecodeObjectMap(b)
 }
 
 // objectWebhookDenied returns the error of a write a webhook rejected.
@@ -516,8 +515,8 @@ func patchObjectSpec(obj *structs.CustomObject, resp *admission.ReviewResponse) 
 	if err != nil {
 		return nil, err
 	}
-	var after map[string]any
-	if err := json.Unmarshal(raw, &after); err != nil {
+	after, err := structs.DecodeObjectMap(raw)
+	if err != nil {
 		return nil, err
 	}
 	for k, v := range after {
@@ -537,7 +536,7 @@ func patchObjectSpec(obj *structs.CustomObject, resp *admission.ReviewResponse) 
 	if !ok {
 		return nil, fmt.Errorf("patched spec is not an object")
 	}
-	return structs.NormalizeObjectMap(spec)
+	return spec, nil
 }
 
 // runValidatingWebhooks calls the validating webhooks of the kind in order.

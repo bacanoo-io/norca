@@ -222,12 +222,7 @@ func objectMap(v any) (map[string]any, error) {
 		return nil, err
 	}
 
-	var out map[string]any
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, err
-	}
-
-	return out, nil
+	return structs.DecodeObjectMap(data)
 }
 
 // checkRiggerRegistryApply checks a Rigger registry that is written through

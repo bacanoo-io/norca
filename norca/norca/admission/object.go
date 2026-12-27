@@ -113,6 +113,10 @@ func quantityFunction() cel.EnvOption {
 			cel.UnaryBinding(func(v ref.Val) ref.Val {
 				return types.Double(float64(v.(types.Int)))
 			})),
+		cel.Overload("quantity_uint", []*cel.Type{cel.UintType}, cel.DoubleType,
+			cel.UnaryBinding(func(v ref.Val) ref.Val {
+				return types.Double(float64(v.(types.Uint)))
+			})),
 		cel.Overload("quantity_double", []*cel.Type{cel.DoubleType}, cel.DoubleType,
 			cel.UnaryBinding(func(v ref.Val) ref.Val {
 				return v

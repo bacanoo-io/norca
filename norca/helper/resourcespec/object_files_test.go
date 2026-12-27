@@ -4,6 +4,7 @@
 package resourcespec
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,7 +69,7 @@ spec {
 	must.Eq(t, `{"type":"object"}`, k.Schema)
 	o, err := ParseCustomObjectNoFiles("w1.object.hcl", object(`jsondecode("[1]")`), false)
 	must.NoError(t, err)
-	must.Eq(t, map[string]any{"v": []any{float64(1)}}, o.Spec)
+	must.Eq(t, map[string]any{"v": []any{json.Number("1")}}, o.Spec)
 
 	// The command line reads the files of its user, next to the
 	// specification.

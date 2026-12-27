@@ -341,6 +341,10 @@ func jsonEqual(a, b any) bool {
 		if an == bn {
 			return true
 		}
+		// As floats, integers above 2^53 that differ are equal.
+		if !strings.ContainsAny(an.String()+bn.String(), ".eE") {
+			return (an == "0" || an == "-0") && (bn == "0" || bn == "-0")
+		}
 		af, aerr := an.Float64()
 		bf, berr := bn.Float64()
 		return aerr == nil && berr == nil && af == bf

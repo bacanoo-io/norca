@@ -1296,11 +1296,7 @@ func releaseObjectMap(v any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var m map[string]any
-	if err := json.Unmarshal(b, &m); err != nil {
-		return nil, err
-	}
-	return m, nil
+	return DecodeObjectMap(b)
 }
 
 // releaseFromObjectMap converts the spec or status map of a custom object

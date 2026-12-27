@@ -83,6 +83,21 @@ func TestSchema_Defaults(t *testing.T) {
 	must.False(t, hasStatus)
 }
 
+// The numbers of a default value have the form of the ones that the servers
+// store.
+func TestSchema_DefaultNumbers(t *testing.T) {
+	s, err := Compile("g.example.com", "K", `{"properties": {"spec": {"properties": {
+		"id":   {"type": "integer", "default": 9007199254740993, "maximum": 9007199254740993},
+		"size": {"type": "integer", "default": 2}}}}}`)
+	must.NoError(t, err)
+
+	d := map[string]any{"spec": map[string]any{}}
+	must.NoError(t, s.ApplyDefaults(d))
+	must.Eq(t, map[string]any{"spec": map[string]any{"id": int64(1<<53 + 1), "size": float64(2)}}, d)
+	must.NoError(t, s.Validate(d))
+	must.Error(t, s.Validate(map[string]any{"spec": map[string]any{"id": int64(1<<53 + 2)}}))
+}
+
 func TestSchema_Validate(t *testing.T) {
 	s, err := Compile("db.example.com", "PostgresCluster", pgSchema)
 	must.NoError(t, err)

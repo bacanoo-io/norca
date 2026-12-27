@@ -63,6 +63,35 @@ func TestObjectRules_OldSelf(t *testing.T) {
 	must.StrContains(t, v[0].Message, "failed to evaluate")
 }
 
+// Rules see the integers of an object with all their digits.
+func TestObjectRules_Numbers(t *testing.T) {
+	ci.Parallel(t)
+
+	engine, err := NewObjectRuleEngine()
+	must.NoError(t, err)
+	kind := &structs.ObjectKind{Group: "g.example.com", Kind: "K", Rules: []*structs.ObjectKindRule{
+		{Expression: "self.spec.id == 9007199254740993"},
+		{Expression: "self.spec.large == 18446744073709551615u && self.spec.large != 18446744073709551614u && self.spec.large > 0"},
+		{Expression: "quantity(self.spec.large) > quantity(self.spec.id)"},
+	}}
+	self := objectValue(t, map[string]any{"id": int64(1<<53 + 1), "large": uint64(1<<64 - 1)})
+	must.SliceEmpty(t, engine.Evaluate(context.Background(), kind, self, nil, map[string]any{"operation": "create"}))
+}
+
+func TestApplyJSONPatch_TestOfNumbers(t *testing.T) {
+	ci.Parallel(t)
+
+	test := func(doc, value string) error {
+		_, err := ApplyJSONPatch([]byte(`{"a":`+doc+`}`), []byte(`[{"op":"test","path":"/a","value":`+value+`}]`))
+		return err
+	}
+	must.NoError(t, test("9007199254740993", "9007199254740993"))
+	must.Error(t, test("9007199254740993", "9007199254740992"))
+	must.NoError(t, test("1", "1.0"))
+	must.NoError(t, test("0", "-0"))
+	must.Error(t, test("1", "2"))
+}
+
 func TestObjectRules_CompileErrors(t *testing.T) {
 	ci.Parallel(t)
 

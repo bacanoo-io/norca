@@ -436,17 +436,14 @@ func ctyStringDiag(name string, val cty.Value) (string, hcl.Diagnostics) {
 	return s, nil
 }
 
-// ctyToGo converts an HCL value to the value encoding/json produces.
+// ctyToGo converts an HCL value to a value of a spec, whose numbers are
+// json.Number.
 func ctyToGo(val cty.Value) (any, error) {
 	b, err := ctyjson.Marshal(val, val.Type())
 	if err != nil {
 		return nil, err
 	}
-	var out any
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return api.DecodeObjectValue(b)
 }
 
 // hclBodyToMap converts a block body without a schema to a map.

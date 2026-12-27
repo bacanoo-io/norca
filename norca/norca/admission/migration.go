@@ -5,9 +5,9 @@ package admission
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"sync"
 
@@ -17,7 +17,6 @@ import (
 	"github.com/google/cel-go/common/types/ref"
 	"github.com/google/cel-go/common/types/traits"
 	"github.com/google/cel-go/ext"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -266,20 +265,57 @@ func celMapToGo(v ref.Val) (map[string]any, error) {
 	if _, ok := v.(traits.Mapper); !ok {
 		return nil, fmt.Errorf("result is a %s, not a map", v.Type().TypeName())
 	}
-	native, err := v.ConvertToNative(reflect.TypeOf(&structpb.Value{}))
+	out, err := celToGo(v)
 	if err != nil {
 		return nil, fmt.Errorf("result can't be converted to JSON: %v", err)
 	}
-	b, err := protojson.Marshal(native.(*structpb.Value))
+	return out.(map[string]any), nil
+}
+
+// celToGo converts a CEL value to the JSON-like Go form of objects. The JSON
+// form of CEL has a string for an integer that a float64 can't hold; an object
+// keeps the integer.
+func celToGo(v ref.Val) (any, error) {
+	switch t := v.(type) {
+	case types.Int:
+		return structs.ObjectNumber(int64(t)), nil
+	case types.Uint:
+		return structs.ObjectNumberUnsigned(uint64(t)), nil
+	case types.Double:
+		if f := float64(t); math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, fmt.Errorf("%v is not a finite number", f)
+		}
+		return float64(t), nil
+	case traits.Mapper:
+		out := map[string]any{}
+		for it := t.Iterator(); it.HasNext() == types.True; {
+			key := it.Next()
+			name, ok := key.(types.String)
+			if !ok {
+				return nil, fmt.Errorf("the key %v of a map is a %s, not a string", key.Value(), key.Type().TypeName())
+			}
+			e, err := celToGo(t.Get(key))
+			if err != nil {
+				return nil, err
+			}
+			out[string(name)] = e
+		}
+		return out, nil
+	case traits.Lister:
+		out := []any{}
+		for it := t.Iterator(); it.HasNext() == types.True; {
+			e, err := celToGo(it.Next())
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, e)
+		}
+		return out, nil
+	}
+
+	native, err := v.ConvertToNative(reflect.TypeFor[*structpb.Value]())
 	if err != nil {
 		return nil, err
 	}
-	var out map[string]any
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, err
-	}
-	if out == nil {
-		out = map[string]any{}
-	}
-	return out, nil
+	return native.(*structpb.Value).AsInterface(), nil
 }

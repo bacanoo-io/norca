@@ -658,7 +658,7 @@ func SetObjectPathValue(obj *CustomObject, path string, value any) error {
 func ObjectCount(v any) (int64, bool) {
 	switch n := v.(type) {
 	case float64:
-		if n < 0 || n != math.Trunc(n) || n > math.MaxInt64 {
+		if n < 0 || n != math.Trunc(n) || n >= math.MaxInt64 { // as a float64 2^63
 			return 0, false
 		}
 		return int64(n), true

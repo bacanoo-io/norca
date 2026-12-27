@@ -322,6 +322,44 @@ func checkExternal(t *testing.T, e *api.ExternalServiceItem, name string, withCh
 	}
 }
 
+// An object keeps the digits of its integers, and a field that the API type
+// does not have is refused.
+func TestReleaseResource_Object(t *testing.T) {
+	t.Parallel()
+
+	res, diags := mapped(t, "o.object.hcl", `object "o" {
+  kind = "g.example.com/K"
+  spec {
+    id   = 9007199254740993
+    list = [18446744073709551615, 2]
+  }
+}
+`)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	spec, err := json.Marshal(res.Object.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := string(spec), `{"id":9007199254740993,"list":[18446744073709551615,2]}`; got != want {
+		t.Errorf("spec = %s, want %s", got, want)
+	}
+
+	_, err = norcaapi.ApplyRequest(host.ApplyRequest{
+		Release: host.ReleaseRef{Namespace: install.Namespace, Name: install.Release},
+		Resources: []resource.Resource{{
+			Kind: resource.KindObject, Name: "o",
+			Spec: json.RawMessage(`{"Group":"g.example.com","Kind":"K","Name":"o","Sepc":{"id":1}}`),
+		}},
+	})
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "sepc") {
+		t.Errorf("an unknown field gave the error %v", err)
+	}
+}
+
 // The kinds that keep the value of their block read the format of Norca's
 // own files too: a namespace as norca namespace apply reads it (review
 // R21).

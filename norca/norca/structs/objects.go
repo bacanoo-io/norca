@@ -6,10 +6,14 @@ package structs
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/hashicorp/go-multierror"
@@ -527,9 +531,28 @@ func CopyObjectValue(v any) any {
 	}
 }
 
+// UnmarshalJSON decodes an object with its spec and status in the form in
+// which the servers hold them, see NormalizeObjectMap.
+func (o *CustomObject) UnmarshalJSON(data []byte) error {
+	type plain CustomObject // without this method
+	p := plain(*o)
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&p); err != nil {
+		return err
+	}
+	for _, part := range []map[string]any{p.Spec, p.Status} {
+		if _, err := serverNumbers(part); err != nil {
+			return err
+		}
+	}
+	*o = CustomObject(p)
+	return nil
+}
+
 // NormalizeObjectMap converts a JSON-like map to the canonical form stored
-// in the state store: the values encoding/json produces (numbers become
-// float64). It fails if the map can't be encoded as JSON.
+// in the state store: the values encoding/json produces, with the numbers of
+// ObjectNumber. It fails if the map can't be encoded as JSON.
 func NormalizeObjectMap(m map[string]any) (map[string]any, error) {
 	if m == nil {
 		return nil, nil
@@ -538,11 +561,80 @@ func NormalizeObjectMap(m map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return DecodeObjectMap(b)
+}
+
+// DecodeObjectMap decodes a JSON object into the canonical form of
+// NormalizeObjectMap. A null is a nil map.
+func DecodeObjectMap(data []byte) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
 	var out map[string]any
-	if err := json.Unmarshal(b, &out); err != nil {
+	if err := dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("unexpected data after the JSON object")
+	}
+	if _, err := serverNumbers(out); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// maxExactFloat is 2^53: up to it a float64 holds every integer.
+const maxExactFloat = 1 << 53
+
+// ObjectNumber returns an integer of a spec or a status in its canonical form:
+// a float64, as encoding/json gives it, where that is exact, or else the int64.
+func ObjectNumber(n int64) any {
+	if n < -maxExactFloat || n > maxExactFloat {
+		return n
+	}
+	return float64(n)
+}
+
+// ObjectNumberUnsigned is ObjectNumber for a uint64, which stays one above the
+// range of int64.
+func ObjectNumberUnsigned(n uint64) any {
+	if n > math.MaxInt64 {
+		return n
+	}
+	return ObjectNumber(int64(n))
+}
+
+// serverNumbers gives every json.Number in v, in place, its canonical form. An
+// integer that 64 bits do not hold is a float64, like a number with a fraction:
+// encoding/json writes large floats as integers too.
+func serverNumbers(v any) (any, error) {
+	var err error
+	switch t := v.(type) {
+	case map[string]any:
+		for k, e := range t {
+			if t[k], err = serverNumbers(e); err != nil {
+				return nil, err
+			}
+		}
+	case []any:
+		for i, e := range t {
+			if t[i], err = serverNumbers(e); err != nil {
+				return nil, err
+			}
+		}
+	case json.Number:
+		if n, err := strconv.ParseInt(t.String(), 10, 64); err == nil {
+			return ObjectNumber(n), nil
+		}
+		if n, err := strconv.ParseUint(t.String(), 10, 64); err == nil {
+			return n, nil
+		}
+		f, err := t.Float64()
+		if err != nil {
+			return nil, fmt.Errorf("the number %.40s is out of range", t)
+		}
+		return f, nil
+	}
+	return v, nil
 }
 
 // ObjectMapsEqual reports whether two JSON-like maps have the same JSON

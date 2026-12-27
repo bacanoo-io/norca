@@ -139,8 +139,14 @@ func (b *Backend) Index() uint64 {
 	return b.index
 }
 
+// toPayload returns the payload of an event as the client decodes it.
 func toPayload(name string, obj any) map[string]any {
 	raw, _ := json.Marshal(map[string]any{name: obj})
+	if _, ok := obj.(*api.CustomObject); ok {
+		v, _ := api.DecodeObjectValue(raw)
+		out, _ := v.(map[string]any)
+		return out
+	}
 	var out map[string]any
 	_ = json.Unmarshal(raw, &out)
 	return out

@@ -187,6 +187,36 @@ func TestObjectKindWebhooks(t *testing.T) {
 	must.StrContains(t, out.Warnings[0], "failed and was ignored")
 }
 
+// The patch of a defaulting webhook changes no number that it does not name,
+// and its own numbers keep their digits.
+func TestObjectKindWebhooks_Numbers(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanupS := TestServer(t, nil)
+	defer cleanupS()
+	c := &objectClient{t: t, codec: rpcClient(t, s)}
+	testutil.WaitForLeader(t, s.RPC)
+
+	ws := newTestWebhookServer(t, func(string, *admission.ReviewRequest) *admission.ReviewResponse {
+		return &admission.ReviewResponse{Allowed: true, Patch: []byte(`[{"op":"add","path":"/spec/patched","value":18446744073709551615}]`)}
+	})
+	kind := testPGKind(true)
+	kind.Webhooks = []*structs.ObjectKindWebhook{
+		{Name: "default", Mode: structs.ObjectWebhookModeDefault, URL: ws.URL, CACert: ws.caPEM()},
+	}
+	_, err := c.upsertKind(kind, false, "")
+	must.NoError(t, err)
+
+	out, err := c.apply(testPGObject("default", "billing", map[string]any{"version": "16", "id": int64(1<<53 + 1), "size": 2}), nil, false, "")
+	must.NoError(t, err)
+	must.Eq[any](t, int64(1<<53+1), out.Object.Spec["id"])
+	must.Eq[any](t, uint64(1<<64-1), out.Object.Spec["patched"])
+	must.Eq[any](t, float64(2), out.Object.Spec["size"])
+
+	_, err = c.status("default", "billing", map[string]any{"observedGeneration": int64(1<<53 + 1)}, nil, "")
+	must.ErrorContains(t, err, "is greater than the generation")
+}
+
 func TestObjectKindWebhooks_Approval(t *testing.T) {
 	ci.Parallel(t)
 

@@ -90,12 +90,14 @@ type Event struct {
 	Payload    map[string]interface{}
 
 	// raw is the payload as the server sent it. The numbers of Payload are
-	// float64 values, which cannot hold a time in nanoseconds.
+	// float64 values except for objects, and cannot hold a time in nanoseconds.
 	raw json.RawMessage
 }
 
+// UnmarshalJSON decodes an event. The payload of an object has json.Number for
+// its numbers, as the objects that the client reads.
 func (e *Event) UnmarshalJSON(data []byte) error {
-	type plain Event
+	type plain Event // without this method
 	aux := struct {
 		*plain
 		Payload json.RawMessage
@@ -107,7 +109,18 @@ func (e *Event) UnmarshalJSON(data []byte) error {
 	if e.raw == nil {
 		return nil
 	}
-	return json.Unmarshal(e.raw, &e.Payload)
+	if e.Topic != TopicCustomObject {
+		return json.Unmarshal(e.raw, &e.Payload)
+	}
+	payload, err := DecodeObjectValue(e.raw)
+	if err != nil {
+		return err
+	}
+	var ok bool
+	if e.Payload, ok = payload.(map[string]any); !ok && payload != nil {
+		return errors.New("the payload of the event is not an object")
+	}
+	return nil
 }
 
 // decodePayload decodes the payload into out, which has a field for each object

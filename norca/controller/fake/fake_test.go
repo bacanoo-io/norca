@@ -5,6 +5,7 @@ package fake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -23,6 +24,25 @@ func recv(t *testing.T, ch <-chan *api.Events) *api.Events {
 		t.Fatal("no events")
 		return nil
 	}
+}
+
+// The integers of an object keep their digits in the backend and in its events.
+func TestBackend_ObjectNumbers(t *testing.T) {
+	b := New()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	kind := controller.Kind{Group: "example.com", Kind: "Widget"}
+	events, err := b.Stream(ctx, "*", map[api.Topic][]string{api.TopicCustomObject: {"*"}}, 0, false)
+	must.NoError(t, err)
+
+	spec := map[string]any{"id": json.Number("9007199254740993"), "size": json.Number("2")}
+	obj, err := b.ApplyObject(ctx, &api.CustomObject{Group: kind.Group, Kind: kind.Kind, Namespace: "default", Name: "a",
+		Spec: map[string]any{"id": int64(9007199254740993), "size": 2.0}}, 0)
+	must.NoError(t, err)
+	must.Eq(t, spec, obj.Spec)
+	read, err := recv(t, events).Events[0].CustomObject()
+	must.NoError(t, err)
+	must.Eq(t, spec, read.Spec)
 }
 
 func TestBackend_StreamExact(t *testing.T) {

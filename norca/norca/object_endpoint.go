@@ -1251,8 +1251,8 @@ func (c *CustomObject) UpdateStatus(args *structs.CustomObjectStatusRequest, rep
 // the framework.
 func validateObjectStatus(obj *structs.CustomObject) error {
 	if raw, ok := obj.Status[structs.ObjectStatusObservedGeneration]; ok {
-		g, isNumber := raw.(float64)
-		if !isNumber || g < 0 || g != float64(uint64(g)) {
+		g, ok := structs.ObjectCount(raw)
+		if !ok {
 			return fmt.Errorf("%s must be a non-negative integer", structs.ObjectStatusObservedGeneration)
 		}
 		if uint64(g) > obj.Generation {

@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
@@ -57,8 +58,8 @@ var ErrDefaultsTooLarge = fmt.Errorf("the default values of the schema add more 
 type Schema struct {
 	compiled *jsonschema.Schema
 
-	// root is the schema document as encoding/json decodes it, used to
-	// find the default values.
+	// root is the schema document, used to find the default values, which
+	// are in the form of the objects that they are filled into.
 	root map[string]any
 }
 
@@ -84,8 +85,8 @@ func CompileDocument(name, doc string) (*Schema, error) {
 }
 
 func compile(loc, doc string) (*Schema, error) {
-	var root map[string]any
-	if err := json.Unmarshal([]byte(doc), &root); err != nil {
+	root, err := structs.DecodeObjectMap([]byte(doc))
+	if err != nil {
 		return nil, fmt.Errorf("schema is not a JSON object: %v", err)
 	}
 	if root == nil {

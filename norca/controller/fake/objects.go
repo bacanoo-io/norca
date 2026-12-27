@@ -37,8 +37,8 @@ func normalize(m map[string]any) map[string]any {
 		return nil
 	}
 	raw, _ := json.Marshal(m)
-	var out map[string]any
-	_ = json.Unmarshal(raw, &out)
+	v, _ := api.DecodeObjectValue(raw)
+	out, _ := v.(map[string]any)
 	return out
 }
 

@@ -851,7 +851,7 @@ func (c *CustomObject) Scale(args *structs.CustomObjectScaleRequest, reply *stru
 			scaleKind = kind
 			previous = structs.ScaleOf(kind, existing).Replicas
 			obj := existing.Copy()
-			if err := structs.SetObjectPathValue(obj, kind.Scale.SpecPath, float64(args.Replicas)); err != nil {
+			if err := structs.SetObjectPathValue(obj, kind.Scale.SpecPath, structs.ObjectNumber(args.Replicas)); err != nil {
 				return nil, "", structs.NewErrRPCCodedf(http.StatusBadRequest, "scale: %v", err)
 			}
 			if !structs.ObjectMapsEqual(existing.Spec, obj.Spec) {
