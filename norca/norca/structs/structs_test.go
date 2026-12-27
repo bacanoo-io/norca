@@ -2522,7 +2522,7 @@ func TestTask_Validate_Service_Check(t *testing.T) {
 	if err == nil {
 		t.Fatal("Expected an error")
 	}
-	if !strings.Contains(err.Error(), "relative http path") {
+	if !strings.Contains(err.Error(), "names a scheme or a host") {
 		t.Fatalf("err: %v", err)
 	}
 

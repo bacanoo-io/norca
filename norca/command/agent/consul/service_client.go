@@ -1751,7 +1751,8 @@ func createCheckReg(serviceID, checkID string, check *structs.ServiceCheck, host
 			Scheme: proto,
 			Host:   net.JoinHostPort(host, strconv.Itoa(port)),
 		}
-		relative, err := url.Parse(check.Path)
+		// an interpolated path may name another target only now
+		relative, err := structs.ParseCheckPath(check.Path)
 		if err != nil {
 			return nil, err
 		}

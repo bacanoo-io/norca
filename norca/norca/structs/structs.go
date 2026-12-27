@@ -7832,6 +7832,10 @@ func (tg *TaskGroup) validateServices() error {
 				}
 			}
 
+			if err := service.validateAddress(tg.HasHostNetwork()); err != nil {
+				mErr.Errors = append(mErr.Errors, err)
+			}
+
 			// Track that we have seen this service id
 			id := unique{service.Name, task.Name, service.PortLabel}
 			if !idSet.Insert(id) {
@@ -7845,6 +7849,9 @@ func (tg *TaskGroup) validateServices() error {
 	}
 
 	for i, service := range tg.Services {
+		if err := service.validateAddress(tg.HasHostNetwork()); err != nil {
+			mErr.Errors = append(mErr.Errors, err)
+		}
 
 		// Track that we have seen this service id
 		id := unique{service.Name, "group", service.PortLabel}

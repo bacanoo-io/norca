@@ -11,7 +11,6 @@ import (
 	"hash"
 	"io"
 	"net"
-	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -273,12 +272,8 @@ func (sc *ServiceCheck) validateCommon(allowableTypes []string) error {
 		if sc.Path == "" {
 			return fmt.Errorf("http type must have http path")
 		}
-		checkPath, pathErr := url.Parse(sc.Path)
-		if pathErr != nil {
-			return fmt.Errorf("http type must have valid http path")
-		}
-		if checkPath.IsAbs() {
-			return fmt.Errorf("http type must have relative http path")
+		if _, err := ParseCheckPath(sc.Path); err != nil {
+			return err
 		}
 	case ServiceCheckScript:
 		if sc.Command == "" {

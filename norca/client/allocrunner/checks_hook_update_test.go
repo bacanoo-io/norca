@@ -241,8 +241,10 @@ func TestChecksHook_Update_Observer(t *testing.T) {
 			must.Eq(t, tc.replaced, before.ctx.Err() != nil, must.Sprint("the old observer runs on or was stopped"))
 			must.NoError(t, after.ctx.Err())
 
-			want := next.Job.LookupTaskGroup(next.TaskGroup).Services[0]
+			group := next.Job.LookupTaskGroup(next.TaskGroup)
+			want := group.Services[0]
 			must.True(t, after.check.Equal(want.Checks[0]))
+			must.Eq(t, group.HasHostNetwork(), after.qc.HostNetwork)
 			must.Eq(t, want.Address, after.qc.CustomAddress)
 			must.Eq(t, want.AddressFamily, after.qc.ServiceAddressFamily)
 		})

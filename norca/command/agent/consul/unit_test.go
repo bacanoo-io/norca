@@ -1336,3 +1336,14 @@ func TestConsul_ChangeChecks_OnUpdate(t *testing.T) {
 		MakeCheckID(id, service.Checks[1]): structs.OnUpdateIgnore,
 	}, reg.Tasks[updated.Name()].Services[id].CheckOnUpdate)
 }
+
+// A path that names another target after its interpolation is not registered.
+func TestCreateCheckReg_HTTP_PathNamesTarget(t *testing.T) {
+	ci.Parallel(t)
+	for _, path := range []string{"//example.com/", "http://example.com/"} {
+		_, err := createCheckReg("service", "check", &structs.ServiceCheck{
+			Name: "alive", Type: structs.ServiceCheckHTTP, Path: path,
+		}, "10.0.0.1", 8080, "default")
+		must.ErrorContains(t, err, "names a scheme or a host")
+	}
+}
