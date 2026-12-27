@@ -227,6 +227,16 @@ type BackupRecord struct {
 	ModifyIndex uint64
 }
 
+// SnapshotHeader is the first entry of a snapshot of the Raft state: where and when the
+// state was taken. A backup is compared with it before it is restored.
+type SnapshotHeader struct {
+	Region       string
+	NorcaVersion string
+
+	// CreateTime is a Unix time in nanoseconds.
+	CreateTime int64
+}
+
 // BackupDestinationStatus is the state of a backup on one destination.
 type BackupDestinationStatus struct {
 	// Name of the destination in the server configuration.

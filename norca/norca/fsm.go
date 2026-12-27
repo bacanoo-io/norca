@@ -18,6 +18,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/telemetry"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/version"
 	"github.com/hashicorp/go-bexpr"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-memdb"
@@ -142,10 +143,7 @@ type nomadFSM struct {
 type nomadSnapshot struct {
 	snap      *state.StateSnapshot
 	timetable *TimeTable
-}
-
-// snapshotHeader is the first entry in our snapshot
-type snapshotHeader struct {
+	header    structs.SnapshotHeader
 }
 
 // FSMConfig is used to configure the FSM
@@ -1977,6 +1975,11 @@ func (n *nomadFSM) Snapshot() (raft.FSMSnapshot, error) {
 	ns := &nomadSnapshot{
 		snap:      snap,
 		timetable: n.timetable,
+		header: structs.SnapshotHeader{
+			Region:       n.config.Region,
+			NorcaVersion: version.NorcaVersion,
+			CreateTime:   time.Now().UnixNano(),
+		},
 	}
 	return ns, nil
 }
@@ -2021,7 +2024,7 @@ func (n *nomadFSM) restoreImpl(old io.ReadCloser, filter *FSMFilter) error {
 	dec := codec.NewDecoder(old, structs.MsgpackHandle)
 
 	// Read in the header
-	var header snapshotHeader
+	var header structs.SnapshotHeader
 	if err := dec.Decode(&header); err != nil {
 		return err
 	}
@@ -2842,8 +2845,7 @@ func (s *nomadSnapshot) Persist(sink raft.SnapshotSink) error {
 	encoder := codec.NewEncoder(sink, structs.MsgpackHandle)
 
 	// Write the header
-	header := snapshotHeader{}
-	if err := encoder.Encode(&header); err != nil {
+	if err := encoder.Encode(&s.header); err != nil {
 		sink.Cancel()
 		return err
 	}

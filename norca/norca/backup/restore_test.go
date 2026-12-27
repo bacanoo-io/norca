@@ -37,6 +37,14 @@ func TestCheckRestorable(t *testing.T) {
 	invalid := *record
 	invalid.NorcaVersion = "not a version"
 	must.ErrorContains(t, CheckRestorable(&invalid, "eu", false), "invalid Norca version")
+
+	noVersion := *record
+	noVersion.NorcaVersion = ""
+	must.ErrorContains(t, CheckRestorable(&noVersion, "eu", true), "does not say which Norca version")
+
+	noRegion := *record
+	noRegion.Region = ""
+	must.ErrorContains(t, CheckRestorable(&noRegion, "eu", true), "does not say of which region")
 }
 
 // A pre-release comes before its version: what a newer candidate, or the final

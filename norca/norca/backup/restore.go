@@ -19,7 +19,10 @@ import (
 // allowRegionChange is set; the region references of the jobs are not
 // rewritten), or it was taken by a newer Norca version than this one.
 func CheckRestorable(record *structs.BackupRecord, region string, allowRegionChange bool) error {
-	if record.Region != "" && record.Region != region && !allowRegionChange {
+	if record.Region == "" {
+		return fmt.Errorf("backup %s does not say of which region it is", record.ID)
+	}
+	if record.Region != region && !allowRegionChange {
 		return fmt.Errorf("backup %s is of region %q, not %q; the region references of its jobs are not rewritten",
 			record.ID, record.Region, region)
 	}
@@ -30,7 +33,7 @@ func CheckRestorable(record *structs.BackupRecord, region string, allowRegionCha
 // than server. A pre-release is older than its version.
 func checkBackupVersion(record *structs.BackupRecord, server string) error {
 	if record.NorcaVersion == "" {
-		return nil
+		return fmt.Errorf("backup %s does not say which Norca version took it", record.ID)
 	}
 	backupVersion, err := goversion.NewVersion(record.NorcaVersion)
 	if err != nil {
@@ -50,7 +53,7 @@ func checkBackupVersion(record *structs.BackupRecord, server string) error {
 // DownloadState decrypts the state object (the Raft snapshot archive) of a
 // backup into w. The checksum of the stored object is verified before it
 // returns, so a modified or truncated backup is an error, not a partial
-// archive.
+// archive. So is an archive of another state than the record says.
 func DownloadState(ctx context.Context, dest Destination, record *structs.BackupRecord,
 	st *structs.BackupDestinationStatus, ids Identities, w io.Writer) (int64, error) {
 
@@ -59,7 +62,11 @@ func DownloadState(ctx context.Context, dest Destination, record *structs.Backup
 		return 0, err
 	}
 	defer rc.Close()
-	n, err := io.Copy(w, rc)
+	check := newArchiveCheck(record, rc)
+	n, err := io.Copy(w, check)
+	if cerr := check.finish(); err == nil {
+		err = cerr
+	}
 	if err != nil {
 		return n, fmt.Errorf("failed to download the state of backup %s: %w", record.ID, err)
 	}

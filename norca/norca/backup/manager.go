@@ -681,7 +681,10 @@ func (m *Manager) TakeDelegated(ctx context.Context, req *DelegateRequest) (*str
 	}
 	// The ID has the index of the leader: what was written before the request is in the
 	// backup.
-	_, index, _ := ParseID(req.ID)
+	given, index, _ := ParseID(req.ID)
+	if d := time.Since(given).Abs(); d > archiveTimeTolerance {
+		return nil, refuse("its clock and the one of the leader are %s apart", d.Round(time.Second))
+	}
 	wctx, stop := context.WithTimeout(ctx, delegateWait)
 	_, err = m.deps.State().SnapshotMinIndex(wctx, index)
 	stop()

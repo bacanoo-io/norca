@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"sync"
@@ -106,7 +107,12 @@ func (m *Manager) Load(ctx context.Context, record *structs.BackupRecord, destNa
 		return nil, err
 	}
 
-	sum := sha256.Sum256([]byte(record.ID + "\x00" + dest.Name() + "\x00" + identity))
+	// The manifest of a backup that has no record can have changed since the last load.
+	objects, err := json.Marshal(st.Objects)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256([]byte(record.ID + "\x00" + dest.Name() + "\x00" + string(objects) + "\x00" + identity))
 	key := hex.EncodeToString(sum[:])
 
 	// clean room bugfix: the cache is checked under its own lock; only the
@@ -128,10 +134,14 @@ func (m *Manager) Load(ctx context.Context, record *structs.BackupRecord, destNa
 	if err != nil {
 		return nil, err
 	}
-	store, err := restore(rc)
+	check := newArchiveCheck(record, rc)
+	store, err := restore(check)
 	if err == nil {
 		// Make sure the whole object was read, so its checksum is verified.
-		_, err = io.Copy(io.Discard, rc)
+		_, err = io.Copy(io.Discard, check)
+	}
+	if cerr := check.finish(); err == nil {
+		err = cerr
 	}
 	rc.Close()
 	if err != nil {
