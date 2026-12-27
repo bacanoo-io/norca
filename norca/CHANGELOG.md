@@ -286,6 +286,8 @@ BUG FIXES:
 
 * backups: A server that runs a pre-release refuses to restore a backup that a later pre-release of its version, or the final version, took, as it does for a later version.
 
+* build: The container image has the CA certificates of Mozilla, so Norca reaches HTTPS servers with a public certificate from it, and the Linux binaries have the time zones, so a periodic job with a `time_zone` is accepted where the system has none, as in the image. Before, both failed in the image.
+
 * csi: A volume stays claimed until the client of the allocation that used it has unmounted it, or its node is down or removed. Before, the claim was released as soon as the allocation had to stop, or when the unmount failed, so another allocation could write to the volume while the first one still did.
 
 * csi: The controller plugin detaches a volume from a node only when no other allocation has it mounted there. Before, an allocation that was stopping or whose unmount had failed was not counted.

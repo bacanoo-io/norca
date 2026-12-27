@@ -88,10 +88,10 @@ var binaries = []binary{
 }
 
 var platforms = []platform{
-	{GOOS: "linux", GOARCH: "amd64", CGO: true},
-	{GOOS: "linux", GOARCH: "arm64", CGO: true},
-	{GOOS: "linux", GOARCH: "amd64", Libc: "musl", CGO: true},
-	{GOOS: "linux", GOARCH: "arm64", Libc: "musl", CGO: true},
+	{GOOS: "linux", GOARCH: "amd64", CGO: true, Tags: []string{"timetzdata"}},
+	{GOOS: "linux", GOARCH: "arm64", CGO: true, Tags: []string{"timetzdata"}},
+	{GOOS: "linux", GOARCH: "amd64", Libc: "musl", CGO: true, Tags: []string{"timetzdata"}},
+	{GOOS: "linux", GOARCH: "arm64", Libc: "musl", CGO: true, Tags: []string{"timetzdata"}},
 	{GOOS: "darwin", GOARCH: "arm64", CGO: true, Tags: []string{"netcgo"}},
 	{GOOS: "windows", GOARCH: "amd64", Tags: []string{"timetzdata"}},
 }

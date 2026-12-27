@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: MPL-2.0
 # SPDX-FileCopyrightText: 2026 Norca contributors
 
+# docker.io/library/alpine:3.22, as in .github/workflows/release.yml. Only its
+# CA bundle is used, the one of Mozilla (package ca-certificates-bundle): update
+# the digest for a newer one.
+FROM docker.io/library/alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS certificates
+
 # docker.io/library/busybox:1.36.0
 # When pinning use the multi-arch manifest list, `docker buildx imagetools inspect ...`
 FROM docker.io/library/busybox@sha256:9e2bbca079387d7965c3a9cee6d0c53f4f4e63ff7637877a83c4c05f2a666112 AS release
@@ -27,6 +32,9 @@ LABEL revision=${PRODUCT_REVISION}
 # (norca-doc content/docs/introduction/license.md, "Distribution"). The release workflow stages them in
 # dist/doc/ from the repository root.
 COPY dist/doc/LICENSE dist/doc/NOTICE dist/doc/THIRD_PARTY_NOTICES.md /usr/share/doc/norca/
+# busybox has no CA certificates: without them no HTTPS server with a public
+# certificate is trusted. The time zones are in the binary (timetzdata).
+COPY --from=certificates /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY dist/$TARGETOS/$TARGETARCH/norca /bin/
 COPY ./scripts/docker-entrypoint.sh /
 

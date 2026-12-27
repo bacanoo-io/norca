@@ -112,6 +112,9 @@ ifeq (Darwin,$(THIS_OS))
 pkg/linux_%/$(BINARY_NAME): CGO_ENABLED = 0
 endif
 
+# The time zones, for a host or an image without a zone database.
+pkg/linux_%/$(BINARY_NAME): GO_TAGS += timetzdata
+
 pkg/windows_%/$(BINARY_NAME): GO_OUT = $@.exe
 pkg/windows_%/$(BINARY_NAME): GO_TAGS += timetzdata
 
