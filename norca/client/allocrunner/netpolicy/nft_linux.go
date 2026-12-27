@@ -90,6 +90,9 @@ func (f *Firewall) Apply(alloc Alloc, rs *Ruleset) error {
 	if rs != nil {
 		ingress, counters = rs.Ingress, rs.Counters
 	}
+	if rs.Empty() && Supported() != nil {
+		return nil // there are none to remove
+	}
 	if err := f.applyNode(alloc, ingress, counters); err != nil {
 		return err
 	}
@@ -122,6 +125,17 @@ func applyNetNS(nsPath string, rs *Ruleset) error {
 		return err
 	}
 	defer release()
+
+	if rs.Empty() {
+		// Most allocations have none. Looking is faster than a transaction.
+		tables, err := conn.ListTablesOfFamily(nftables.TableFamilyINet)
+		if err != nil {
+			return fmt.Errorf("failed to list the nftables tables: %w", err)
+		}
+		if !slices.ContainsFunc(tables, func(t *nftables.Table) bool { return t.Name == TableName }) {
+			return nil
+		}
+	}
 
 	table := &nftables.Table{Name: TableName, Family: nftables.TableFamilyINet}
 	// Adding an existing table is a no-op, so the delete always succeeds;

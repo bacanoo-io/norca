@@ -334,3 +334,13 @@ func TestNft_ManyPrefixesAndPorts(t *testing.T) {
 		})
 	}
 }
+
+// A node that cannot use nftables has no rules, so there are none to remove.
+func TestFirewall_NoRulesWithoutNftables(t *testing.T) {
+	if Supported() == nil {
+		t.Skip("nftables can be used here")
+	}
+	fw, alloc := &Firewall{}, Alloc{ID: "11111111-aaaa", NSPath: "/proc/self/ns/net"}
+	must.NoError(t, fw.Apply(alloc, nil))
+	must.NoError(t, fw.Remove(alloc))
+}

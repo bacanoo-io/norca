@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +30,10 @@ const (
 	// networkPolicyQueryWait is the maximum wait of the blocking query of
 	// the effective rules.
 	networkPolicyQueryWait = 5 * time.Minute
+
+	// networkPolicyStartWait is how long a new allocation waits for its first
+	// rules before it fails.
+	networkPolicyStartWait = 5 * time.Minute
 
 	// networkPolicyCounterInterval is the interval of the drop counter
 	// metrics.
@@ -98,6 +101,10 @@ type networkPolicyHook struct {
 	events     taskEventEmitter
 	backend    networkPolicyBackend
 
+	// restored reports whether the allocation was there before the client
+	// started: its tasks may run, with the rules that they had.
+	restored func() bool
+
 	publishMetrics bool
 
 	mu    sync.Mutex
@@ -105,7 +112,10 @@ type networkPolicyHook struct {
 
 	// applied is the hash of the rendered rule set in the namespace, which may
 	// be large, counters its drop counters and counts their last read packet
-	// counts. It is zero while there is no rule set.
+	// counts. The hash is zero while there is no rule set. It is not known
+	// (synced is false) before the first rules are written, and after they
+	// could not be written.
+	synced   bool
 	applied  [sha256.Size]byte
 	counters []*netpolicy.Counter
 	counts   map[string]uint64
@@ -116,19 +126,22 @@ type networkPolicyHook struct {
 	wg     sync.WaitGroup
 }
 
-func newNetworkPolicyHook(logger hclog.Logger, alloc *structs.Allocation, rpc config.RPCer,
-	clientConfig *config.Config, network networkGetter, events taskEventEmitter) *networkPolicyHook {
-	ctx, cancel := context.WithCancel(context.Background())
+// newNetworkPolicyHook returns the hook. ctx ends when the allocation is
+// stopped or destroyed, or the client shuts down.
+func newNetworkPolicyHook(ctx context.Context, logger hclog.Logger, alloc *structs.Allocation, rpc config.RPCer,
+	clientConfig *config.Config, network networkGetter, events taskEventEmitter, restored func() bool) *networkPolicyHook {
+	ctx, cancel := context.WithCancel(ctx)
 	h := &networkPolicyHook{
-		logger:  logger.Named("network_policy"),
-		rpc:     rpc,
-		network: network,
-		events:  events,
-		backend: &netpolicy.Firewall{},
-		alloc:   alloc,
-		counts:  make(map[string]uint64),
-		ctx:     ctx,
-		cancel:  cancel,
+		logger:   logger.Named("network_policy"),
+		rpc:      rpc,
+		network:  network,
+		events:   events,
+		backend:  &netpolicy.Firewall{},
+		restored: restored,
+		alloc:    alloc,
+		counts:   make(map[string]uint64),
+		ctx:      ctx,
+		cancel:   cancel,
 	}
 	if clientConfig != nil {
 		h.region = clientConfig.Region
@@ -182,20 +195,27 @@ func (h *networkPolicyHook) Prerun() error {
 		return nil
 	}
 
-	rules, index, err := h.fetch(0)
-	if err != nil {
+	failed := false
+	rules, index, err := h.firstRules()
+	switch {
+	case err != nil && (h.ctx.Err() != nil || !h.restored()):
+		return fmt.Errorf("the network policies of the allocation are not known: %w", err)
+	case err != nil:
 		// The rules programmed before a client restart stay in the network
 		// namespace; keep them and retry in the background.
 		h.logger.Warn("failed to fetch network policies, retrying in the background", "error", err)
-	} else if err := h.sync(target, rules); err != nil {
-		if requiresEnforcement(rules) {
-			return fmt.Errorf("failed to enforce network policies: %w", err)
+	default:
+		if err := h.sync(target, rules); err != nil {
+			if requiresEnforcement(rules) {
+				return fmt.Errorf("failed to enforce network policies: %w", err)
+			}
+			h.logger.Warn("failed to enforce best effort network policies", "error", err)
+			failed = true
 		}
-		h.logger.Warn("failed to enforce best effort network policies", "error", err)
 	}
 
 	h.wg.Add(1)
-	go h.watch(target, index)
+	go h.watch(target, index, failed)
 	if h.publishMetrics {
 		h.wg.Add(1)
 		go h.collectCounters(target)
@@ -249,11 +269,49 @@ func (h *networkPolicyHook) Destroy() error {
 // running with its rules.
 func (h *networkPolicyHook) Shutdown() { h.stop() }
 
-// fetch queries the effective rules of the allocation. A server without
-// network policy support returns an empty rule set.
-func (h *networkPolicyHook) fetch(minIndex uint64) (*structs.NetworkPolicyAllocRules, uint64, error) {
+// firstRules returns the rules that the allocation starts with. A new one waits
+// for them, or its tasks would run without the policies for a time.
+func (h *networkPolicyHook) firstRules() (*structs.NetworkPolicyAllocRules, uint64, error) {
+	if h.restored() {
+		return h.fetch(0, networkPolicyQueryWait)
+	}
+	// The servers have the allocation; one that is behind has it soon.
 	h.mu.Lock()
-	allocID := h.alloc.ID
+	minIndex := max(h.alloc.CreateIndex, 1) - 1
+	h.mu.Unlock()
+	deadline := time.Now().Add(networkPolicyStartWait)
+	for retry := 1; ; retry++ {
+		rules, index, err := h.fetch(minIndex, networkPolicyRetryWait(retry))
+		if err == nil || h.ctx.Err() != nil {
+			return rules, index, err
+		}
+		backoff := networkPolicyRetryWait(retry)
+		if time.Now().Add(backoff).After(deadline) {
+			return nil, 0, err
+		}
+		h.logger.Warn("failed to fetch network policies, the allocation waits for them", "error", err, "retry_in", backoff)
+		if retry == 1 && h.events != nil {
+			h.events.EmitTaskEvents(structs.NewTaskEvent(structs.TaskSetup).
+				SetDisplayMessage(fmt.Sprintf("waiting for the network policies: %v", err)))
+		}
+		if !h.sleep(backoff) {
+			return nil, 0, h.ctx.Err()
+		}
+	}
+}
+
+// networkPolicyRetryWait returns the wait after a number of failures in a row.
+func networkPolicyRetryWait(failures int) time.Duration {
+	return min(time.Minute, time.Second<<min(failures, 6))
+}
+
+// fetch queries the effective rules of the allocation. A server that is behind
+// may not have the allocation yet, and then knows of no rules for it. That is
+// an error. One that has the index of the allocation also has the policies from
+// before it.
+func (h *networkPolicyHook) fetch(minIndex uint64, wait time.Duration) (*structs.NetworkPolicyAllocRules, uint64, error) {
+	h.mu.Lock()
+	allocID, createIndex := h.alloc.ID, h.alloc.CreateIndex
 	h.mu.Unlock()
 
 	req := structs.NetworkPolicyAllocRequest{
@@ -262,15 +320,15 @@ func (h *networkPolicyHook) fetch(minIndex uint64) (*structs.NetworkPolicyAllocR
 			Region:        h.region,
 			AllowStale:    true,
 			MinQueryIndex: minIndex,
-			MaxQueryTime:  networkPolicyQueryWait,
+			MaxQueryTime:  wait,
 			AuthToken:     h.nodeSecret,
 		},
 	}
 	// The blocking query cannot be cancelled (the RPC has no context) and lasts
-	// up to networkPolicyQueryWait. Stopping the hook is part of killing the
-	// allocation: PreKill runs before the tasks are killed. So the query runs
-	// on a goroutine of its own, and a stopped hook does not wait for it; the
-	// goroutine ends with the query, and nobody reads its result then.
+	// up to wait. Stopping the hook is part of killing the allocation: PreKill
+	// runs before the tasks are killed. So the query runs on a goroutine of its
+	// own, and a stopped hook does not wait for it; the goroutine ends with the
+	// query, and nobody reads its result then.
 	type result struct {
 		resp structs.NetworkPolicyAllocResponse
 		err  error
@@ -284,20 +342,15 @@ func (h *networkPolicyHook) fetch(minIndex uint64) (*structs.NetworkPolicyAllocR
 	select {
 	case r := <-done:
 		if r.err != nil {
-			if isUnknownRPCMethod(r.err) {
-				return &structs.NetworkPolicyAllocRules{}, minIndex, nil
-			}
 			return nil, minIndex, r.err
+		}
+		if r.resp.Index < createIndex {
+			return nil, minIndex, errors.New("the server does not have the allocation yet")
 		}
 		return r.resp.Rules, r.resp.Index, nil
 	case <-h.ctx.Done():
 		return nil, minIndex, h.ctx.Err()
 	}
-}
-
-func isUnknownRPCMethod(err error) bool {
-	msg := err.Error()
-	return strings.Contains(msg, "can't find service") || strings.Contains(msg, "can't find method")
 }
 
 func requiresEnforcement(rules *structs.NetworkPolicyAllocRules) bool {
@@ -317,8 +370,23 @@ func requiresEnforcement(rules *structs.NetworkPolicyAllocRules) bool {
 	return false
 }
 
-// sync compiles the rules and applies them if they changed.
+// sync compiles the rules and applies them if they changed. After a failure the
+// caller tries again.
 func (h *networkPolicyHook) sync(target netpolicy.Alloc, rules *structs.NetworkPolicyAllocRules) error {
+	err := h.trySync(target, rules)
+	h.mu.Lock()
+	h.synced = err == nil
+	if err == nil {
+		h.warned = ""
+	}
+	h.mu.Unlock()
+	if err != nil {
+		h.warn(fmt.Sprintf("network policies could not be enforced: %v", err))
+	}
+	return err
+}
+
+func (h *networkPolicyHook) trySync(target netpolicy.Alloc, rules *structs.NetworkPolicyAllocRules) error {
 	h.mu.Lock()
 	alloc := h.alloc
 	h.mu.Unlock()
@@ -332,7 +400,8 @@ func (h *networkPolicyHook) sync(target netpolicy.Alloc, rules *structs.NetworkP
 		var err error
 		nodeAddrs, err = h.backend.NodeAddrs(target)
 		if err != nil {
-			h.logger.Warn("failed to look up the node addresses of the allocation network", "error", err)
+			// Without them the checks of the client would be refused.
+			return fmt.Errorf("failed to look up the node addresses of the allocation network: %w", err)
 		}
 	}
 	rs, err := netpolicy.Compile(&netpolicy.Input{
@@ -355,7 +424,7 @@ func (h *networkPolicyHook) sync(target netpolicy.Alloc, rules *structs.NetworkP
 		hash = sha256.Sum256([]byte(rendered))
 	}
 	h.mu.Lock()
-	unchanged := hash == h.applied
+	unchanged := h.synced && hash == h.applied
 	h.mu.Unlock()
 	if unchanged {
 		if applied, err := h.backend.Applied(target, rs); err != nil || applied {
@@ -368,7 +437,6 @@ func (h *networkPolicyHook) sync(target netpolicy.Alloc, rules *structs.NetworkP
 	h.emitCounters(target)
 
 	if err := h.backend.Apply(target, rs); err != nil {
-		h.warn(fmt.Sprintf("network policies could not be enforced: %v", err))
 		return err
 	}
 
@@ -390,7 +458,7 @@ func (h *networkPolicyHook) sync(target netpolicy.Alloc, rules *structs.NetworkP
 	return nil
 }
 
-// warn emits a task event once per distinct message.
+// warn emits a task event, once while the message stays the same.
 func (h *networkPolicyHook) warn(msg string) {
 	h.mu.Lock()
 	if h.warned == msg {
@@ -404,22 +472,34 @@ func (h *networkPolicyHook) warn(msg string) {
 	}
 }
 
-// watch follows the effective rules with a blocking query.
-func (h *networkPolicyHook) watch(target netpolicy.Alloc, index uint64) {
+// watch follows the effective rules with a blocking query. failed is set if
+// those of the index could not be written.
+func (h *networkPolicyHook) watch(target netpolicy.Alloc, index uint64, failed bool) {
 	defer h.wg.Done()
 
 	retry := 0
+	failures := 0 // to write the rules, in a row
+	if failed {
+		failures = 1
+	}
 	for {
 		if h.ctx.Err() != nil {
 			return
 		}
-		rules, next, err := h.fetch(index)
+		// The query answers with the rules when its wait ends, also if they
+		// are the same. After a failure to write them it ends sooner, and
+		// they are tried again.
+		wait := networkPolicyQueryWait
+		if failures > 0 {
+			wait = networkPolicyRetryWait(failures)
+		}
+		rules, next, err := h.fetch(index, wait)
 		if h.ctx.Err() != nil {
 			return
 		}
 		if err != nil {
 			retry++
-			backoff := min(time.Minute, time.Second<<min(retry, 6))
+			backoff := networkPolicyRetryWait(retry)
 			h.logger.Warn("failed to fetch network policies", "error", err, "retry_in", backoff)
 			if !h.sleep(backoff) {
 				return
@@ -428,7 +508,10 @@ func (h *networkPolicyHook) watch(target netpolicy.Alloc, index uint64) {
 		}
 		retry = 0
 		if err := h.sync(target, rules); err != nil {
-			h.logger.Error("failed to apply network policies", "error", err)
+			failures++
+			h.logger.Error("failed to apply network policies", "error", err, "retry_in", networkPolicyRetryWait(failures))
+		} else {
+			failures = 0
 		}
 		if next <= index {
 			// The query timed out or the index went backwards (e.g. a
