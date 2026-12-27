@@ -220,6 +220,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* event stream: When an external service loses the node that runs its checks, because the node is down or marked for a resync, the event has the type `ServiceRegistration`, since the service is still there. Before, it had `ServiceDeregistration` or `NodeResyncRequired`, and a consumer that keeps a catalog could drop an endpoint that works.
+
 * jobs: Rebuilding the summaries of the jobs (`PUT /v1/system/reconcile/summaries`) counts for a periodic or parameterized job only its own children. Before, it counted those of a job with the same ID in another namespace too.
 
 * csi: The list of the volumes of a plugin (`GET /v1/volumes?type=csi&plugin_id=<id>`) wakes a reader that waits for a change, has only the volumes whose ID begins with the `prefix`, and works for all namespaces (`namespace=*`). Before, the reader waited until its time was over, volumes with another prefix were in the list, and the list of all namespaces was empty.

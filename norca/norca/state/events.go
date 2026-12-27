@@ -92,23 +92,15 @@ func eventsFromChanges(tx ReadTxn, changes Changes) *structs.Events {
 			// several kinds of modification (e.g. variable set and delete).
 			if event.Type == "" {
 				event.Type = eventType
-				// Norca: the restore reconcile deletes the service
-				// registrations of the allocations that no longer run.
-				if changes.MsgType == structs.RestoreReconcileRequestType && change.Deleted() &&
-					change.Table == TableServiceRegistrations {
-					event.Type = structs.TypeServiceDeregistration
-				}
 				// Norca: the node resync mark writes the node (the default
-				// type), the allocations marked lost, the evaluations of
-				// their jobs and the deleted service registrations of the node.
+				// type), the allocations marked lost and the evaluations of
+				// their jobs.
 				if changes.MsgType == structs.NodeResyncRequestType {
 					switch {
 					case change.Table == TableAllocs:
 						event.Type = structs.TypeAllocationUpdated
 					case change.Table == "evals":
 						event.Type = structs.TypeEvalUpdated
-					case change.Table == TableServiceRegistrations && change.Deleted():
-						event.Type = structs.TypeServiceDeregistration
 					}
 				}
 			}
@@ -258,6 +250,7 @@ func eventFromChange(change memdb.Change) (structs.Event, bool) {
 			before = before.Sanitize()
 			return structs.Event{
 				Topic: structs.TopicService,
+				Type:  structs.TypeServiceDeregistration,
 				Key:   before.ID,
 				FilterKeys: []string{
 					before.JobID,
@@ -456,8 +449,11 @@ func eventFromChange(change memdb.Change) (structs.Event, bool) {
 		}
 		// without the credentials of external checks
 		after = after.Sanitize()
+		// Norca: not the type of the request. An external service stays when it
+		// loses the node that runs its checks.
 		return structs.Event{
 			Topic: structs.TopicService,
+			Type:  structs.TypeServiceRegistration,
 			Key:   after.ID,
 			FilterKeys: []string{
 				after.JobID,
