@@ -1492,6 +1492,8 @@ BUG FIXES:
 
 * drivers: The client no longer keeps a goroutine for each ended stream of fingerprints, statistics and events of an external driver.
 
+* drivers: An external driver plugin that an agent left running, because it was killed or crashed, is started anew by the next agent, with the configuration and the file of today. Before, it was used on, so a changed `plugin` block or a newer version of the plugin had no effect until the agent was stopped in the usual way. The tasks are recovered as after each restart of the agent.
+
 * drivers: An external driver gets the ID of the parent job of a task. An external driver that returns no handle, no result or no CPU usage fails that call with an error. Before, its process ended with a panic, and all of its tasks lost their driver.
 
 * drivers: The client knows it when an external driver answers that it does not have a task. Before, it tried to kill a task that was gone again and again, and logged a warning at the cleanup.

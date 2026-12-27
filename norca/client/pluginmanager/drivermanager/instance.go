@@ -166,7 +166,7 @@ func (i *instanceManager) run() {
 }
 
 // dispense is used to dispense a plugin.
-func (i *instanceManager) dispense() (plugin drivers.DriverPlugin, err error) {
+func (i *instanceManager) dispense() (drivers.DriverPlugin, error) {
 	i.pluginLock.Lock()
 	defer i.pluginLock.Unlock()
 
@@ -180,35 +180,18 @@ func (i *instanceManager) dispense() (plugin drivers.DriverPlugin, err error) {
 		return i.driver, nil
 	}
 
-	var pluginInstance loader.PluginInstance
-	dispenseFn := func() (loader.PluginInstance, error) {
-		return i.loader.Dispense(i.id.Name, i.id.PluginType, i.pluginConfig, i.logger)
+	if i.plugin == nil {
+		i.endPreviousPlugin()
 	}
 
-	if reattach, ok := i.fetchReattach(); ok {
-		// Reattach to existing plugin
-		pluginInstance, err = i.loader.Reattach(i.id.Name, i.id.PluginType, reattach)
-
-		// If reattachment fails, get a new plugin instance
-		if err != nil {
-			i.logger.Warn("failed to reattach to plugin, starting new instance", "error", err)
-			pluginInstance, err = dispenseFn()
-		}
-	} else {
-		// Get an instance of the plugin
-		pluginInstance, err = dispenseFn()
-	}
-
-	if err != nil {
+	// Get an instance of the plugin
+	pluginInstance, err := i.loader.Dispense(i.id.Name, i.id.PluginType, i.pluginConfig, i.logger)
+	if err == singleton.SingletonPluginExited {
 		// Retry as the error just indicates the singleton has exited
-		if err == singleton.SingletonPluginExited {
-			pluginInstance, err = dispenseFn()
-		}
-
-		// If we still have an error there is a real problem
-		if err != nil {
-			return nil, fmt.Errorf("failed to start plugin: %w", err)
-		}
+		pluginInstance, err = i.loader.Dispense(i.id.Name, i.id.PluginType, i.pluginConfig, i.logger)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to start plugin: %w", err)
 	}
 
 	// Convert to a driver plugin
@@ -230,6 +213,26 @@ func (i *instanceManager) dispense() (plugin drivers.DriverPlugin, err error) {
 	}
 
 	return driver, nil
+}
+
+// endPreviousPlugin ends the plugin that an agent left running which ended without its
+// shutdown. It is not used on: it has the configuration of that agent, and can be of an
+// older version. Its tasks are recovered as after each restart of the agent.
+func (i *instanceManager) endPreviousPlugin() {
+	reattach, ok := i.fetchReattach()
+	if !ok {
+		return
+	}
+	previous, err := i.loader.Reattach(i.id.Name, i.id.PluginType, reattach)
+	if err != nil {
+		i.logger.Debug("the plugin of the previous agent does not run any more", "error", err)
+	} else {
+		i.logger.Info("ending the plugin of the previous agent")
+		previous.Kill()
+	}
+	if err := i.storeReattach(nil); err != nil {
+		i.logger.Warn("error clearing plugin reattach config from state store", "error", err)
+	}
 }
 
 // cleanup shutsdown the plugin

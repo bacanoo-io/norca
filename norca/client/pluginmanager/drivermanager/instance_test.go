@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/loader"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/singleton"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
@@ -16,6 +17,7 @@ import (
 	dtu "github.com/bacanoo-io/norca/norca/plugins/drivers/testutils"
 	log "github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-plugin"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -90,25 +92,9 @@ func TestInstanceManager_dispense(t *testing.T) {
 	cat.AssertNumberOfCalls(t, "Dispense", 2)
 	cat.AssertNumberOfCalls(t, "Reattach", 0)
 
-	// Test that when a reattach config exists it attempts plugin reattachment
-	// First case is when plugin reattachment is successful
+	// Finally test when the plugin of an earlier agent does not run any more. A new
+	// plugin should be dispensed
 	fetchRet = true
-	cat.resetMock()
-	i.plugin = nil
-	cat.On("Dispense", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
-	cat.On("Reattach", mock.Anything, mock.Anything, mock.Anything).Return(nil)
-	plug, err = i.dispense()
-	require.NoError(err)
-	cat.AssertNumberOfCalls(t, "Dispense", 0)
-	cat.AssertNumberOfCalls(t, "Reattach", 1)
-	// Dispensing a second time should not dispense a new plugin from the catalog
-	plug2, err = i.dispense()
-	require.NoError(err)
-	cat.AssertNumberOfCalls(t, "Dispense", 0)
-	cat.AssertNumberOfCalls(t, "Reattach", 1)
-	require.Same(plug, plug2)
-
-	// Finally test when reattachment fails. A new plugin should be dispensed
 	cat.resetMock()
 	i.plugin = nil
 	cat.On("Dispense", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
@@ -124,4 +110,56 @@ func TestInstanceManager_dispense(t *testing.T) {
 	cat.AssertNumberOfCalls(t, "Reattach", 1)
 	require.Same(plug, plug2)
 
+}
+
+// A plugin that an agent left running does not know the configuration of the agent of
+// today, and can be an older version: it is ended, and a new one started. The plugin of
+// this agent that ended is only started again.
+func TestInstanceManager_dispense_PluginOfEarlierAgent(t *testing.T) {
+	ci.Parallel(t)
+
+	var calls []string
+	var last *loader.MockInstance
+	instance := func(name string) *loader.MockInstance {
+		last = loader.MockBasicExternalPlugin(&dtu.MockDriver{}, "0.1.0")
+		kill := last.KillF
+		last.KillF = func() { calls = append(calls, "kill "+name); kill() }
+		return last
+	}
+	stored := &plugin.ReattachConfig{Pid: 1}
+	agentConfig := &base.AgentConfig{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	i := &instanceManager{
+		logger: testlog.HCLogger(t),
+		ctx:    ctx,
+		cancel: cancel,
+		loader: &loader.MockCatalog{
+			ReattachF: func(_, _ string, config *plugin.ReattachConfig) (loader.PluginInstance, error) {
+				must.Eq(t, 1, config.Pid)
+				calls = append(calls, "reattach")
+				return instance("old"), nil
+			},
+			DispenseF: func(_, _ string, config *base.AgentConfig, _ log.Logger) (loader.PluginInstance, error) {
+				must.EqOp(t, agentConfig, config)
+				calls = append(calls, "dispense")
+				return instance("new"), nil
+			},
+		},
+		storeReattach: func(c *plugin.ReattachConfig) error { stored = c; return nil },
+		fetchReattach: func() (*plugin.ReattachConfig, bool) { return stored, stored != nil },
+		pluginConfig:  agentConfig,
+		id:            &loader.PluginID{Name: "mock", PluginType: base.PluginTypeDriver},
+	}
+
+	_, err := i.dispense()
+	must.NoError(t, err)
+	must.Eq(t, []string{"reattach", "kill old", "dispense"}, calls)
+	must.Eq(t, 1000, stored.Pid) // the new one
+
+	last.Kill() // it ends by itself
+	calls = nil
+	_, err = i.dispense()
+	must.NoError(t, err)
+	must.Eq(t, []string{"dispense"}, calls)
 }
