@@ -181,7 +181,7 @@ func (h *harness) getJob(id string) *structs.Job {
 }
 
 func (h *harness) collect() bool {
-	pending, err := h.gc.Collect(memdb.NewWatchSet(), h.store)
+	pending, err := h.gc.Collect(h.t.Context(), memdb.NewWatchSet(), h.store)
 	must.NoError(h.t, err)
 	return pending
 }
@@ -317,7 +317,7 @@ func BenchmarkCollect(b *testing.B) {
 			must.NoError(b, h.removeApproved(owner, structs.ObjectPropagationBackground, nil))
 
 			for b.Loop() {
-				if _, err := h.gc.Collect(memdb.NewWatchSet(), h.store); err != nil {
+				if _, err := h.gc.Collect(h.t.Context(), memdb.NewWatchSet(), h.store); err != nil {
 					b.Fatal(err)
 				}
 			}

@@ -714,10 +714,10 @@ func TestSealHardening_RestoreWithOldShares(t *testing.T) {
 	coreKey, err := backup.ReadSecretStoreKey(context.Background(), dest, record, st, ids)
 	must.NoError(t, err)
 	must.Len(t, seal.KeySize, coreKey)
-	old := record.Copy()
-	delete(old.Destinations[0].Objects, structs.BackupObjectSecretStoreKey)
-	_, _, err = rt.srv.raftApply(structs.BackupUpsertRequestType|structs.IgnoreUnknownTypeFlag,
-		&structs.BackupUpsertRequest{Backups: []*structs.BackupRecord{old}})
+	_, err = rt.srv.backup.Update(record.ID, func(old *structs.BackupRecord) error {
+		delete(old.Destinations[0].Objects, structs.BackupObjectSecretStoreKey)
+		return nil
+	})
 	must.NoError(t, err)
 
 	shares2 := rt.rekey()

@@ -4,6 +4,8 @@
 package norca
 
 import (
+	"encoding/json"
+	"net/http"
 	"reflect"
 	"testing"
 	"time"
@@ -27,6 +29,7 @@ import (
 type fullRestoreTest struct {
 	t        *testing.T
 	srv      *Server
+	s3       *s3fake.Server
 	root     *structs.ACLToken
 	second   *structs.ACLToken
 	writer   *structs.ACLToken
@@ -65,7 +68,7 @@ func newFullRestoreTest(t *testing.T, followers int, configure ...func(*Config))
 
 	// Followers join the leader; the bootstrap token was written into the
 	// leader's state only, so it stays the leader's.
-	ft := &fullRestoreTest{t: t, srv: srv, root: root, identity: identity}
+	ft := &fullRestoreTest{t: t, srv: srv, s3: s3, root: root, identity: identity}
 	for range followers {
 		follower, cleanup := TestServer(t, func(c *Config) {
 			c.DevMode = false
@@ -381,6 +384,137 @@ func TestBackupEndpoint_FullRestoreRejectExpire(t *testing.T) {
 	records, err := ft.srv.fsm.State().BackupsList(nil)
 	must.NoError(t, err)
 	must.Len(t, 1, records)
+}
+
+// The oldest of as many backups as the retention keeps is restored. It is there until
+// the restore is done, and as long as the restore waits it is not deleted by hand either.
+func TestBackupEndpoint_FullRestoreOfTheOldest(t *testing.T) {
+	ci.Parallel(t)
+
+	ft, cleanup := newFullRestoreTest(t, 0)
+	defer cleanup()
+	var saved []string
+	for range backup.DefaultRetention().MinKeep {
+		ft.registerJob(mock.Job())
+		saved = append(saved, ft.save().ID)
+	}
+	deleteOldest := func() error {
+		return ft.call("Backup.Delete", &structs.BackupDeleteRequest{IDs: saved[:1], WriteRequest: ft.write(ft.root)}, &structs.GenericResponse{})
+	}
+
+	requested, err := ft.request(saved[0], ft.root, "global", false)
+	must.NoError(t, err)
+	// One more, so that min_keep does not protect it.
+	ft.save()
+	must.ErrorContains(t, deleteOldest(), requested.Restore.ID)
+
+	approved, err := ft.approve(requested.Restore.ID, ft.second, ft.identity.String())
+	must.NoError(t, err)
+	must.Eq(t, structs.BackupRestoreStatusComplete, approved.Restore.Status)
+	for _, id := range saved {
+		record, err := ft.srv.fsm.State().BackupByID(nil, id)
+		must.NoError(t, err)
+		must.NotNil(t, record)
+	}
+	must.NoError(t, deleteOldest())
+}
+
+// changeManifest changes the manifest of a backup in the store and returns the one of before.
+func (ft *fullRestoreTest) changeManifest(record *structs.BackupRecord, change func(*backup.Manifest)) []byte {
+	ft.t.Helper()
+	key := "norca/global/" + record.Path + "/" + backup.ManifestKey
+	before := ft.s3.Object("backups", key)
+	var manifest backup.Manifest
+	must.NoError(ft.t, json.Unmarshal(before, &manifest))
+	change(&manifest)
+	buf, err := json.Marshal(&manifest)
+	must.NoError(ft.t, err)
+	ft.s3.PutObject("backups", key, buf)
+	return before
+}
+
+// TestBackupEndpoint_FullRestoreOfAnotherBackup checks that the second administrator approves
+// the backup that the first one asked for, and not another one that took its place meanwhile.
+func TestBackupEndpoint_FullRestoreOfAnotherBackup(t *testing.T) {
+	ci.Parallel(t)
+
+	for name, withRecord := range map[string]bool{"with a record": true, "in the store only": false} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			ft, cleanup := newFullRestoreTest(t, 0)
+			defer cleanup()
+			saved := ft.save()
+			job := mock.Job()
+			ft.registerJob(job)
+			if !withRecord {
+				_, _, err := ft.srv.raftApply(structs.BackupDeleteRequestType, &structs.BackupDeleteRequest{IDs: []string{saved.ID}})
+				must.NoError(t, err)
+			}
+			requested, err := ft.request(saved.ID, ft.root, "global", false)
+			must.NoError(t, err)
+			must.NotEq(t, "", requested.Restore.ManifestChecksum)
+			backups, err := ft.srv.State().BackupsList(nil)
+			must.NoError(t, err)
+
+			original := ft.changeManifest(saved, func(m *backup.Manifest) { m.TakenBy = "another" })
+			_, err = ft.approve(requested.Restore.ID, ft.second, ft.identity.String())
+			must.ErrorContains(t, err, "is not the one that was requested")
+			must.ErrorContains(t, err, "make a new request")
+			code, _, ok := structs.CodeFromRPCCodedErr(err)
+			must.True(t, ok)
+			must.Eq(t, http.StatusConflict, code)
+
+			// Nothing was changed, and no backup taken for it.
+			pending := ft.restoreRecord(requested.Restore.ID)
+			must.Eq(t, structs.BackupRestoreStatusPending, pending.Status)
+			must.SliceEmpty(t, pending.Approvals)
+			after, err := ft.srv.State().BackupsList(nil)
+			must.NoError(t, err)
+			must.Len(t, len(backups), after)
+			got, err := ft.srv.State().JobByID(nil, "default", job.ID)
+			must.NoError(t, err)
+			must.NotNil(t, got)
+
+			// The labels and the pin say nothing about the content.
+			ft.s3.PutObject("backups", "norca/global/"+saved.Path+"/"+backup.ManifestKey, original)
+			pinned := true
+			if withRecord {
+				must.NoError(t, ft.call("Backup.Update", &structs.BackupUpdateRequest{ID: saved.ID, Pinned: &pinned,
+					Labels: map[string]string{"note": "keep"}, WriteRequest: ft.write(ft.root)}, &structs.BackupUpdateResponse{}))
+			} else {
+				ft.changeManifest(saved, func(m *backup.Manifest) {
+					m.Pinned, m.Labels = true, map[string]string{"note": "keep"}
+				})
+			}
+			approved, err := ft.approve(requested.Restore.ID, ft.second, ft.identity.String())
+			must.NoError(t, err)
+			must.Eq(t, structs.BackupRestoreStatusComplete, approved.Restore.Status, must.Sprint(approved.Restore.StatusDescription))
+			must.Eq(t, requested.Restore.ManifestChecksum, ft.restoreRecord(requested.Restore.ID).ManifestChecksum)
+			got, err = ft.srv.State().JobByID(nil, "default", job.ID)
+			must.NoError(t, err)
+			must.Nil(t, got)
+		})
+	}
+}
+
+// TestBackupEndpoint_FullRestoreRequestOfAnotherBackup checks that the backup of the request is
+// the one of its record: the approval could not tell afterwards.
+func TestBackupEndpoint_FullRestoreRequestOfAnotherBackup(t *testing.T) {
+	ci.Parallel(t)
+
+	ft, cleanup := newFullRestoreTest(t, 0)
+	defer cleanup()
+	saved := ft.save()
+	ft.changeManifest(saved, func(m *backup.Manifest) { m.TakenBy = "another" })
+
+	_, err := ft.request(saved.ID, ft.root, "global", false)
+	must.ErrorContains(t, err, "is not the one of its record")
+	code, _, ok := structs.CodeFromRPCCodedErr(err)
+	must.True(t, ok)
+	must.Eq(t, http.StatusConflict, code)
+	restores, err := ft.srv.State().BackupRestoresList(nil)
+	must.NoError(t, err)
+	must.SliceEmpty(t, restores)
 }
 
 func TestBackupEndpoint_FullRestoreNeedsACLs(t *testing.T) {

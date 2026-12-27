@@ -60,11 +60,13 @@ func (d *deadlineHeap) watch() {
 	defer timer.Stop()
 
 	var nextDeadline time.Time
+	isSet := false // the timer runs for nextDeadline
 	for {
 		select {
 		case <-d.ctx.Done():
 			return
 		case <-timer.C:
+			isSet = false
 			var batch []string
 
 			d.mu.Lock()
@@ -94,12 +96,13 @@ func (d *deadlineHeap) watch() {
 			continue
 		}
 
-		// If the deadline is zero, it is a force drain. Otherwise if the
-		// deadline is in the future, see if we already have a timer setup to
-		// handle it. If we don't create the timer.
-		if deadline.IsZero() || !deadline.Equal(nextDeadline) {
+		// If the deadline is zero, it is a force drain. See if we already have
+		// a timer setup to handle it. If we don't create the timer.
+		// (Norca) A deadline that is over can come again, with another node.
+		if !isSet || !deadline.Equal(nextDeadline) {
 			timer.Reset(time.Until(deadline))
 			nextDeadline = deadline
+			isSet = true
 		}
 	}
 }
@@ -114,21 +117,21 @@ func (d *deadlineHeap) calculateNextDeadline() (time.Time, bool) {
 		return time.Time{}, false
 	}
 
-	// Calculate the new timer value
+	// Calculate the new timer value. (Norca) The zero time is a deadline too, that
+	// of a forced drain.
 	var deadline time.Time
+	first := true
 	for _, v := range d.nodes {
-		if deadline.IsZero() || v.Before(deadline) {
-			deadline = v
+		if first || v.Before(deadline) {
+			deadline, first = v, false
 		}
 	}
 
-	var maxWithinWindow time.Time
+	maxWithinWindow := deadline
 	coalescedDeadline := deadline.Add(d.coalesceWindow)
 	for _, nodeDeadline := range d.nodes {
-		if nodeDeadline.Before(coalescedDeadline) {
-			if maxWithinWindow.IsZero() || nodeDeadline.After(maxWithinWindow) {
-				maxWithinWindow = nodeDeadline
-			}
+		if nodeDeadline.Before(coalescedDeadline) && nodeDeadline.After(maxWithinWindow) {
+			maxWithinWindow = nodeDeadline
 		}
 	}
 

@@ -90,7 +90,7 @@ func VerifyPackSignatures(digest string, sigs []*PackSignature, keys []*TrustedK
 			continue
 		}
 		for _, k := range keys {
-			if verifySignature(k.Key, s.Payload, raw) {
+			if VerifySignature(k.Key, s.Payload, raw) {
 				return k.ID
 			}
 		}
@@ -98,7 +98,9 @@ func VerifyPackSignatures(digest string, sigs []*PackSignature, keys []*TrustedK
 	return ""
 }
 
-func verifySignature(pub crypto.PublicKey, payload, sig []byte) bool {
+// VerifySignature reports whether sig is the signature of payload: of its
+// SHA-256, or for Ed25519 of the payload itself.
+func VerifySignature(pub crypto.PublicKey, payload, sig []byte) bool {
 	sum := sha256.Sum256(payload)
 	switch k := pub.(type) {
 	case *ecdsa.PublicKey:

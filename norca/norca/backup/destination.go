@@ -51,8 +51,12 @@ type Destination interface {
 
 	// AbortIncompleteUploads aborts the incomplete multipart uploads (S3) or
 	// removes the temporary files (directory) under a key prefix, for example
-	// after a leader change or a crash during a backup.
+	// after a leader change or a crash during a backup. An empty prefix stands
+	// for the folders of all backups.
 	AbortIncompleteUploads(ctx context.Context, prefix string) (int, error)
+
+	// BackupKeys returns the keys of the objects in the folders of all backups.
+	BackupKeys(ctx context.Context) ([]string, error)
 
 	// PresignGet returns a pre-signed download URL of an object; a
 	// directory destination returns ErrNoDownloadURL.
@@ -191,6 +195,16 @@ func (d *s3Destination) key(key string) string {
 	return path.Join(d.prefix, key)
 }
 
+// under returns the prefix that the names of all objects under a key prefix start with. That
+// of a folder ends in one slash, and that of the root of a bucket is empty.
+func (d *s3Destination) under(prefix string) string {
+	full := strings.Trim(d.prefix+"/"+strings.TrimPrefix(prefix, "/"), "/")
+	if full != "" && (prefix == "" || strings.HasSuffix(prefix, "/")) {
+		full += "/"
+	}
+	return full
+}
+
 func (d *s3Destination) Location(key string) string {
 	loc := "s3://" + d.bucket + "/" + d.key(key)
 	if strings.HasSuffix(key, "/") && !strings.HasSuffix(loc, "/") {
@@ -247,13 +261,12 @@ func (d *s3Destination) wrapErr(key string, err error) error {
 }
 
 func (d *s3Destination) DeletePrefix(ctx context.Context, prefix string) error {
+	full := d.under(prefix)
+	if full == "" {
+		return errors.New("refusing to delete a whole bucket")
+	}
 	if _, err := d.AbortIncompleteUploads(ctx, prefix); err != nil {
 		return err
-	}
-
-	full := d.key(prefix)
-	if strings.HasSuffix(prefix, "/") {
-		full += "/"
 	}
 	objects := d.client.ListObjects(ctx, d.bucket, minio.ListObjectsOptions{Prefix: full, Recursive: true})
 	for rerr := range d.client.RemoveObjects(ctx, d.bucket, objects, minio.RemoveObjectsOptions{}) {
@@ -265,14 +278,15 @@ func (d *s3Destination) DeletePrefix(ctx context.Context, prefix string) error {
 }
 
 func (d *s3Destination) AbortIncompleteUploads(ctx context.Context, prefix string) (int, error) {
-	full := d.key(prefix)
-	if strings.HasSuffix(prefix, "/") || prefix == "" {
-		full = strings.TrimSuffix(full, "/") + "/"
-	}
+	root := d.under("")
 	var aborted int
-	for upload := range d.client.ListIncompleteUploads(ctx, d.bucket, full, true) {
+	for upload := range d.client.ListIncompleteUploads(ctx, d.bucket, d.under(prefix), true) {
 		if upload.Err != nil {
 			return aborted, fmt.Errorf("failed to list incomplete uploads: %w", upload.Err)
+		}
+		// The bucket may have other users, and the root of it is a prefix too.
+		if prefix == "" && !isBackupKey(strings.TrimPrefix(upload.Key, root)) {
+			continue
 		}
 		if err := d.client.RemoveIncompleteUpload(ctx, d.bucket, upload.Key); err != nil {
 			return aborted, fmt.Errorf("failed to abort the upload of %s: %w", upload.Key, err)
@@ -280,6 +294,21 @@ func (d *s3Destination) AbortIncompleteUploads(ctx context.Context, prefix strin
 		aborted++
 	}
 	return aborted, nil
+}
+
+func (d *s3Destination) BackupKeys(ctx context.Context) ([]string, error) {
+	root := d.under("")
+	var keys []string
+	// The folder of a backup starts with its year.
+	for obj := range d.client.ListObjects(ctx, d.bucket, minio.ListObjectsOptions{Prefix: root + "20", Recursive: true}) {
+		if obj.Err != nil {
+			return nil, fmt.Errorf("failed to list %s: %w", d.Location(""), obj.Err)
+		}
+		if key := strings.TrimPrefix(obj.Key, root); isBackupKey(key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
 }
 
 func (d *s3Destination) PresignGet(ctx context.Context, key string, expiry time.Duration) (string, error) {

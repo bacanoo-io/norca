@@ -33,6 +33,10 @@ import (
 //	  encryption {
 //	    recipients = ["age1..."]
 //	  }
+//	  signing {
+//	    key_file     = "/etc/norca/backup.key"
+//	    trusted_keys = ["-----BEGIN PUBLIC KEY-----..."]
+//	  }
 //	}
 type BackupConfig struct {
 	// Enabled starts the scheduled backups on the leader.
@@ -80,6 +84,7 @@ type BackupConfig struct {
 	Destinations []*BackupDestinationConfig `hcl:"destination"`
 	Encryption   *BackupEncryptionConfig    `hcl:"encryption"`
 	Retention    *BackupRetentionConfig     `hcl:"retention"`
+	Signing      *BackupSigningConfig       `hcl:"signing"`
 
 	// ExtraKeysHCL is used by hcl to surface unexpected keys
 	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
@@ -140,6 +145,26 @@ type BackupRetentionConfig struct {
 	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
 }
 
+// BackupSigningConfig signs the backups, and checks who signed one that has no record.
+type BackupSigningConfig struct {
+	KeyFile     string   `hcl:"key_file"`
+	TrustedKeys []string `hcl:"trusted_keys"`
+
+	// ExtraKeysHCL is used by hcl to surface unexpected keys
+	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
+}
+
+// Copy returns a deep copy.
+func (s *BackupSigningConfig) Copy() *BackupSigningConfig {
+	if s == nil {
+		return nil
+	}
+	ns := *s
+	ns.TrustedKeys = slices.Clone(s.TrustedKeys)
+	ns.ExtraKeysHCL = slices.Clone(s.ExtraKeysHCL)
+	return &ns
+}
+
 // Copy returns a deep copy.
 func (e *BackupEncryptionConfig) Copy() *BackupEncryptionConfig {
 	if e == nil {
@@ -197,13 +222,14 @@ func (b *BackupConfig) Copy() *BackupConfig {
 	}
 	nb.Encryption = b.Encryption.Copy()
 	nb.Retention = b.Retention.Copy()
+	nb.Signing = b.Signing.Copy()
 	nb.ExtraKeysHCL = slices.Clone(b.ExtraKeysHCL)
 	return &nb
 }
 
 // Merge merges b into a copy of a. Destinations of b replace those of a with
-// the same name; the encryption and retention blocks of b replace those of
-// a field by field.
+// the same name; the encryption, retention and signing blocks of b replace
+// those of a field by field.
 func (a *BackupConfig) Merge(b *BackupConfig) *BackupConfig {
 	if a == nil {
 		return b.Copy()
@@ -298,6 +324,18 @@ func (a *BackupConfig) Merge(b *BackupConfig) *BackupConfig {
 			r.KeepMonthly = pointer.Merge(r.KeepMonthly, b.Retention.KeepMonthly)
 			r.MinKeep = pointer.Merge(r.MinKeep, b.Retention.MinKeep)
 			r.KeepFailed = pointer.Merge(r.KeepFailed, b.Retention.KeepFailed)
+		}
+	}
+	if b.Signing != nil {
+		if result.Signing == nil {
+			result.Signing = b.Signing.Copy()
+		} else {
+			if b.Signing.KeyFile != "" {
+				result.Signing.KeyFile = b.Signing.KeyFile
+			}
+			if b.Signing.TrustedKeys != nil {
+				result.Signing.TrustedKeys = slices.Clone(b.Signing.TrustedKeys)
+			}
 		}
 	}
 	return result
@@ -453,6 +491,10 @@ func (b *BackupConfig) toServerConfig() (*backup.Config, error) {
 		set(&cfg.Retention.KeepMonthly, r.KeepMonthly)
 		set(&cfg.Retention.MinKeep, r.MinKeep)
 		set(&cfg.Retention.KeepFailed, r.KeepFailed)
+	}
+
+	if s := b.Signing; s != nil {
+		cfg.Signing = &backup.SigningConfig{KeyFile: s.KeyFile, TrustedKeys: slices.Clone(s.TrustedKeys)}
 	}
 
 	if err := cfg.Validate(); err != nil {

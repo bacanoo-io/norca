@@ -556,6 +556,31 @@ func TestPlanApply_signAllocIdentities(t *testing.T) {
 	}
 }
 
+// The plan is of a version that waits for its approval, and replaces allocations of the
+// version that runs. The new version has other tasks, and not every group any more.
+func TestPlanApply_signAllocIdentities_OtherVersion(t *testing.T) {
+	ci.Parallel(t)
+	running := mock.Job()
+	removed := running.TaskGroups[0].Copy()
+	removed.Name, removed.Tasks[0].Name = "removed", "worker"
+	running.TaskGroups = append(running.TaskGroups, removed)
+	waiting := running.Copy()
+	waiting.Version++
+	waiting.TaskGroups = waiting.TaskGroups[:1]
+	waiting.TaskGroups[0].Tasks[0].Name = "frontend"
+
+	place := func(group string, job *structs.Job) *structs.Allocation {
+		alloc := mock.Alloc()
+		alloc.TaskGroup, alloc.Job, alloc.SignedIdentities = group, job, nil
+		return alloc
+	}
+	allocs := []*structs.Allocation{place("removed", running), place("web", running), place("web", nil)}
+	must.NoError(t, signAllocIdentities(&mockSigner{nextToken: "token", nextKeyID: "key"}, waiting, allocs))
+	for i, task := range []string{"worker", "web", "frontend"} {
+		must.Eq(t, map[string]string{task: "token"}, allocs[i].SignedIdentities)
+	}
+}
+
 func TestPlanApply_EvalPlan_Simple(t *testing.T) {
 	ci.Parallel(t)
 	state := testStateStore(t)

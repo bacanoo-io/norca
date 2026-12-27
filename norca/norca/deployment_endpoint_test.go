@@ -318,7 +318,7 @@ func TestDeploymentEndpoint_Fail_Rollback(t *testing.T) {
 	d := mock.Deployment()
 	d.TaskGroups["web"].AutoRevert = true
 	d.JobID = j2.ID
-	d.JobVersion = j2.Version
+	d.JobVersion = j.Version + 1 // which j2 gets when it is registered
 
 	a := mock.Alloc()
 	a.JobID = j.ID
@@ -825,7 +825,7 @@ func TestDeploymentEndpoint_SetAllocHealth_Rollback(t *testing.T) {
 	d := mock.Deployment()
 	d.TaskGroups["web"].AutoRevert = true
 	d.JobID = j2.ID
-	d.JobVersion = j2.Version
+	d.JobVersion = j.Version + 1 // which j2 gets when it is registered
 
 	a := mock.Alloc()
 	a.JobID = j.ID
@@ -914,7 +914,7 @@ func TestDeploymentEndpoint_SetAllocHealth_NoRollback(t *testing.T) {
 	d := mock.Deployment()
 	d.TaskGroups["web"].AutoRevert = true
 	d.JobID = j2.ID
-	d.JobVersion = j2.Version
+	d.JobVersion = j.Version + 1 // which j2 gets when it is registered
 
 	a := mock.Alloc()
 	a.JobID = j.ID

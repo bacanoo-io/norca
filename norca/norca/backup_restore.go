@@ -81,6 +81,8 @@ func (b *Backup) Restore(args *structs.BackupRestoreRequest, reply *structs.Back
 		return err
 	}
 
+	reply.Warnings = backup.RestoreWarnings(loaded.Record)
+
 	var keyring *Encrypter
 	if loaded.Keys != nil {
 		if keyring, err = newBackupKeyring(loaded.Keys); err != nil {

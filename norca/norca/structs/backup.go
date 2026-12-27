@@ -34,11 +34,16 @@ const (
 	BackupTriggerPreRestore = "pre-restore"
 
 	// BackupStatusComplete means the backup was verified on every
-	// destination, BackupStatusPartial on at least one of them, and
+	// destination, BackupStatusPartial on at least one of them, or that it
+	// lacks a key that the state needs (MissingKeys), and
 	// BackupStatusFailed on none.
 	BackupStatusComplete = "complete"
 	BackupStatusPartial  = "partial"
 	BackupStatusFailed   = "failed"
+
+	// BackupStatusDeleting is written before the objects of a backup are deleted: from
+	// then on it is no backup any more, and the deletion is finished when it was stopped.
+	BackupStatusDeleting = "deleting"
 
 	// Statuses of a backup on a single destination.
 	BackupDestinationStatusVerified = "verified"
@@ -176,7 +181,7 @@ type BackupRecord struct {
 	// Trigger is "schedule", "manual" or "pre-restore".
 	Trigger string
 
-	// Status is "complete", "partial" or "failed".
+	// Status is "complete", "partial", "failed" or "deleting".
 	Status            string
 	StatusDescription string
 
@@ -206,6 +211,10 @@ type BackupRecord struct {
 	// KeyIDs are the IDs of the root keys in the keyring object.
 	KeyIDs []string
 
+	// MissingKeys are the keys that the state of the backup needs and that are not in it: the
+	// server that took the backup did not have them.
+	MissingKeys []*BackupMissingKey
+
 	// Seals (Norca) are the keyring seals of the region when the backup
 	// was taken, without key checks. The key of the secret store in the
 	// state is wrapped by them: restoring it into a cluster requires one
@@ -219,8 +228,32 @@ type BackupRecord struct {
 	Labels map[string]string
 	Pinned bool
 
+	// SignedBy is the ID of the key that signed the manifests of the backup. For a backup
+	// that was read from a store it is set only when that was checked.
+	SignedBy string
+
 	CreateIndex uint64
 	ModifyIndex uint64
+}
+
+// BackupMissingKey is a key that a backup lacks.
+type BackupMissingKey struct {
+	// KeyID is the ID of a root key, or BackupObjectSecretStoreKey for the key of the secret
+	// store, which has no ID.
+	KeyID string
+
+	// NeededFor is what can't be read without the key.
+	NeededFor string
+}
+
+// SnapshotHeader is the first entry of a snapshot of the Raft state: where and when the
+// state was taken. A backup is compared with it before it is restored.
+type SnapshotHeader struct {
+	Region       string
+	NorcaVersion string
+
+	// CreateTime is a Unix time in nanoseconds.
+	CreateTime int64
 }
 
 // BackupDestinationStatus is the state of a backup on one destination.
@@ -260,6 +293,12 @@ type BackupObject struct {
 // Usable reports whether the backup can be browsed and restored.
 func (b *BackupRecord) Usable() bool {
 	return b != nil && (b.Status == BackupStatusComplete || b.Status == BackupStatusPartial)
+}
+
+// Whole reports whether the backup can be restored with all that is in it: it is usable and
+// lacks no key.
+func (b *BackupRecord) Whole() bool {
+	return b.Usable() && len(b.MissingKeys) == 0
 }
 
 // Destination returns the status of the named destination, or nil.
@@ -303,6 +342,11 @@ func (b *BackupRecord) Copy() *BackupRecord {
 		nb.Destinations = append(nb.Destinations, &nd)
 	}
 	nb.KeyIDs = slices.Clone(b.KeyIDs)
+	nb.MissingKeys = nil
+	for _, k := range b.MissingKeys {
+		nk := *k
+		nb.MissingKeys = append(nb.MissingKeys, &nk)
+	}
 	nb.Seals = copySealInfos(b.Seals)
 	if b.Summary != nil {
 		nb.Summary = make(map[string]int, len(b.Summary))
@@ -367,6 +411,18 @@ type BackupScheduleStatus struct {
 	// Overdue is set when the last successful backup is older than two
 	// intervals.
 	Overdue bool
+
+	// DatedAheadID is the newest scheduled backup whose time is still to come, as the
+	// clock of the server that took it was ahead. It does not count for the schedule.
+	DatedAheadID string
+
+	// SigningKeyMissing is set when this server has no key to sign backups, but others were
+	// signed lately, LastSignedID the last.
+	SigningKeyMissing bool
+	LastSignedID      string
+
+	// MissingKeys are the keys that the last backup lacks.
+	MissingKeys []*BackupMissingKey
 }
 
 // BackupUpsertRequest is the Raft request of creating or updating backup
@@ -692,6 +748,9 @@ type BackupRestoreResponse struct {
 
 	// Preview is the effect of a full restore on the current state.
 	Preview *BackupRestorePreview
+
+	// Warnings of a selective restore; those of a full one are in the preview.
+	Warnings []string
 	WriteMeta
 }
 
@@ -855,6 +914,10 @@ type BackupRestore struct {
 
 	// Destination the backup of a full restore is read from.
 	Destination string
+
+	// ManifestChecksum is the SHA-256 of the manifest that a full restore was requested
+	// for, without the labels and the pin. Another manifest is not approved.
+	ManifestChecksum string
 
 	// ExpiresAt is the end of the approval period of a full restore.
 	ExpiresAt time.Time

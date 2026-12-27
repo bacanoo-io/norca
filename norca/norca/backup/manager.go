@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/norca/admission"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/version"
@@ -26,6 +27,12 @@ import (
 	"github.com/hashicorp/go-memdb"
 	metrics "github.com/hashicorp/go-metrics"
 )
+
+// cleanupTimeout bounds the removal of what a failed backup uploaded.
+const cleanupTimeout = time.Minute
+
+// lookTimeout bounds a look whether a backup is there.
+const lookTimeout = 10 * time.Second
 
 // Snapshot is a Raft snapshot archive taken for a backup.
 type Snapshot interface {
@@ -119,6 +126,8 @@ type Manager struct {
 	cfg      *Config
 	dests    []Destination
 	destsErr error
+	signer   *signer
+	trusted  []*admission.TrustedKey
 	leader   bool
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -126,6 +135,14 @@ type Manager struct {
 
 	// runLock serializes backups and retention runs.
 	runLock sync.Mutex
+
+	// recordsLock is held from the look at the record of a backup until the write that
+	// follows from it: the deletion, a pin, labels, or a restore of the backup.
+	recordsLock sync.Mutex
+
+	// manifestLock is held while the objects of a backup are deleted, and while the
+	// manifest of one that is there is written again.
+	manifestLock sync.Mutex
 
 	// failures counts consecutive failures per destination.
 	failures map[string]int
@@ -190,10 +207,24 @@ func (m *Manager) SetConfig(cfg *Config) error {
 		}
 	}
 
+	var key *signer
+	var trusted []*admission.TrustedKey
+	if err == nil {
+		if key, trusted, err = cfg.Signing.load(); err != nil {
+			err = fmt.Errorf("signing: %w", err)
+			dests = nil
+		}
+	}
+	if key != nil && len(trusted) > 0 && !slices.ContainsFunc(trusted, func(k *admission.TrustedKey) bool { return k.ID == key.id }) {
+		m.logger.Warn("the trusted keys of the backups do not have the key that signs them: a restore will refuse the new ones", "key_id", key.id)
+	}
+
 	m.mu.Lock()
 	m.cfg = cfg
 	m.dests = dests
 	m.destsErr = err
+	m.signer = key
+	m.trusted = trusted
 	m.mu.Unlock()
 
 	select {
@@ -208,6 +239,22 @@ func (m *Manager) Config() *Config {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.cfg
+}
+
+// signingKeys returns the key that signs backups, if any, and the trusted ones.
+func (m *Manager) signingKeys() (*signer, []*admission.TrustedKey) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.signer, m.trusted
+}
+
+// fingerprint is that of the configuration and of the key that signs backups.
+func (m *Manager) fingerprint(cfg *Config) string {
+	key, _ := m.signingKeys()
+	if key == nil {
+		return cfg.Fingerprint()
+	}
+	return cfg.Fingerprint() + "/" + key.id
 }
 
 func (m *Manager) configAndDestinations() (*Config, []Destination, error) {
@@ -275,13 +322,14 @@ func (m *Manager) leaderContext() (context.Context, error) {
 func (m *Manager) run(ctx context.Context) {
 	cleaned := false
 	notReadyLogged := false
+	datedAheadLogged := ""
 	var checked *Config
 	for {
 		wait := 10 * time.Second
 		cfg := m.Config()
 
 		if checked != cfg && cfg.Configured() {
-			m.checkSharedStorage()
+			m.checkSharedStorage(ctx)
 			checked = cfg
 		}
 
@@ -299,7 +347,7 @@ func (m *Manager) run(ctx context.Context) {
 			wait = time.Second
 		default:
 			if !cleaned {
-				m.abortIncompleteUploads(ctx)
+				m.removeLeftovers(ctx, cfg)
 				cleaned = true
 			}
 			records, err := m.deps.State().BackupsList(nil)
@@ -310,6 +358,11 @@ func (m *Manager) run(ctx context.Context) {
 			now := time.Now()
 			m.emitAgeMetric(records, now)
 			st := cfg.schedule(records, m.deps.Region, now)
+			if st.datedAhead != nil && st.datedAhead.ID != datedAheadLogged {
+				datedAheadLogged = st.datedAhead.ID
+				m.logger.Warn("the time of a backup is still to come: the clock of this server or of the one that took it is wrong; "+
+					"the backup does not count for the schedule", "backup_id", st.datedAhead.ID, "taken_by", st.datedAhead.TakenBy)
+			}
 			if st.due.IsZero() {
 				// The schedule has no next time.
 				break
@@ -345,15 +398,17 @@ func (m *Manager) run(ctx context.Context) {
 	}
 }
 
-// abortIncompleteUploads aborts the multipart uploads a previous leader left
-// behind.
-func (m *Manager) abortIncompleteUploads(ctx context.Context) {
+// removeLeftovers removes what a leader that is gone left behind of a backup it did not
+// finish: incomplete uploads, and whole objects without a manifest and without a record.
+func (m *Manager) removeLeftovers(ctx context.Context, cfg *Config) {
 	_, dests, err := m.configAndDestinations()
 	if err != nil {
 		return
 	}
 	m.runLock.Lock()
 	defer m.runLock.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
 	for _, d := range dests {
 		n, err := d.AbortIncompleteUploads(ctx, "")
 		if err != nil {
@@ -363,14 +418,58 @@ func (m *Manager) abortIncompleteUploads(ctx context.Context) {
 		if n > 0 {
 			m.logger.Info("aborted incomplete backup uploads", "destination", d.Name(), "count", n)
 		}
+		if dcfg := cfg.Destination(d.Name()); dcfg == nil || !dcfg.Prune {
+			continue
+		}
+		if err := m.removeUnfinished(ctx, cfg, d); err != nil {
+			m.logger.Warn("failed to remove the objects of unfinished backups", "destination", d.Name(), "error", err)
+		}
 	}
+}
+
+// removeUnfinished deletes the folders of backups that have neither a manifest nor a
+// record, and are too old to be still written. One with a manifest is a whole backup and
+// stays: a restore can bring back a state that does not know it.
+func (m *Manager) removeUnfinished(ctx context.Context, cfg *Config, d Destination) error {
+	keys, err := d.BackupKeys(ctx)
+	if err != nil {
+		return err
+	}
+	whole := make(map[string]bool)
+	for _, key := range keys {
+		id, name, _ := splitKey(key)
+		whole[id] = whole[id] || name == ManifestKey
+	}
+	for id, ok := range whole {
+		started, _, err := ParseID(id)
+		if ok || err != nil || time.Since(started) < 2*cfg.Timeout {
+			continue
+		}
+		if record, err := m.deps.State().BackupByID(nil, id); err != nil {
+			return err
+		} else if record != nil {
+			continue
+		}
+		// The list can be incomplete, so the manifest is asked for as well.
+		folder, _ := PathFor(id)
+		if _, err := d.Size(ctx, path.Join(folder, ManifestKey)); !errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err := d.DeletePrefix(ctx, folder+"/"); err != nil {
+			return err
+		}
+		m.logger.Info("removed the objects of a backup that was not finished", "destination", d.Name(), "backup_id", id)
+	}
+	return nil
 }
 
 // checkSharedStorage warns when the newest backup that the records list on a
 // directory destination is missing there: the directory is not the same
 // storage on every server of the region, and the new leader can't read the
 // backups the previous one wrote.
-func (m *Manager) checkSharedStorage() {
+func (m *Manager) checkSharedStorage(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, lookTimeout)
+	defer cancel()
 	_, dests, err := m.configAndDestinations()
 	if err != nil {
 		return
@@ -397,7 +496,7 @@ func (m *Manager) checkSharedStorage() {
 		if newest == nil {
 			continue
 		}
-		if found, err := d.exists(newest.Path); err == nil && !found {
+		if found, err := d.exists(ctx, newest.Path); err == nil && !found {
 			m.logger.Warn("backup missing on a directory destination", "destination", d.name, "backup_id", newest.ID,
 				"error", sharedStorageHint(d, newest))
 		}
@@ -407,7 +506,7 @@ func (m *Manager) checkSharedStorage() {
 func (m *Manager) emitAgeMetric(records []*structs.BackupRecord, now time.Time) {
 	var last time.Time
 	for _, b := range records {
-		if b.Usable() && b.CompletedAt.After(last) {
+		if b.Whole() && !isDatedAhead(b, now) && b.CompletedAt.After(last) {
 			last = b.CompletedAt
 		}
 	}
@@ -430,6 +529,9 @@ func (m *Manager) Save(opts SaveOptions) (*structs.BackupRecord, error) {
 	}
 	return m.save(ctx, opts)
 }
+
+// delegateWait is how long an observer waits for the writes of before the request.
+const delegateWait = 5 * time.Second
 
 // ErrDelegateRefused is wrapped by the errors of a delegated backup that
 // nothing was started for.
@@ -485,8 +587,7 @@ func (m *Manager) noteReplacement(superseded, record *structs.BackupRecord) {
 	}
 	updated := superseded.Copy()
 	updated.StatusDescription += fmt.Sprintf("; the leader took backup %s instead (%s)", record.ID, record.Status)
-	if _, err := m.deps.Apply(structs.BackupUpsertRequestType|structs.IgnoreUnknownTypeFlag,
-		&structs.BackupUpsertRequest{Backups: []*structs.BackupRecord{updated}}); err != nil {
+	if _, err := m.upsert(updated); err != nil {
 		m.logger.Warn("failed to note the replacement of a backup", "backup_id", superseded.ID, "replacement", record.ID, "error", err)
 	}
 }
@@ -511,7 +612,7 @@ func (m *Manager) delegate(ctx context.Context, cfg *Config, dests []Destination
 		Trigger:     opts.Trigger,
 		Labels:      maps.Clone(opts.Labels),
 		Pin:         opts.Pin,
-		Fingerprint: cfg.Fingerprint(),
+		Fingerprint: m.fingerprint(cfg),
 	})
 	switch {
 	case errors.Is(err, ErrDelegateRefused):
@@ -599,8 +700,8 @@ func (m *Manager) TakeDelegated(ctx context.Context, req *DelegateRequest) (*str
 	if err != nil {
 		return nil, refuse("%v", err)
 	}
-	if fp := cfg.Fingerprint(); fp != req.Fingerprint {
-		return nil, refuse("its backup configuration differs from the leader's (destinations, encryption or keyring)")
+	if fp := m.fingerprint(cfg); fp != req.Fingerprint {
+		return nil, refuse("its backup configuration differs from the leader's (destinations, encryption, keyring or signing key)")
 	}
 	if expected, err := PathFor(req.ID); err != nil || expected == "" {
 		return nil, refuse("invalid backup ID %q", req.ID)
@@ -610,6 +711,28 @@ func (m *Manager) TakeDelegated(ctx context.Context, req *DelegateRequest) (*str
 	}
 	if cfg.IncludeKeyring && m.deps.KeyringReady != nil && !m.deps.KeyringReady() {
 		return nil, refuse("its keyring is not ready")
+	}
+	// The ID has the index of the leader: what was written before the request is in the
+	// backup.
+	given, index, _ := ParseID(req.ID)
+	if d := time.Since(given).Abs(); d > archiveTimeTolerance {
+		return nil, refuse("its clock and the one of the leader are %s apart", d.Round(time.Second))
+	}
+	wctx, stop := context.WithTimeout(ctx, delegateWait)
+	_, err = m.deps.State().SnapshotMinIndex(wctx, index)
+	stop()
+	if err != nil {
+		return nil, refuse("its state is older than the request: %v", err)
+	}
+	if cfg.IncludeKeyring {
+		// The leader may have a key that this server lacks.
+		_, _, missing, err := m.rootKeys()
+		if err != nil {
+			return nil, refuse("%v", err)
+		}
+		if len(missing) > 0 {
+			return nil, refuse("%s", describeMissingKeys(missing))
+		}
 	}
 	if !m.runLock.TryLock() {
 		return nil, refuse("it is taking another backup")
@@ -682,17 +805,9 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 
 	var keyring []byte
 	if cfg.IncludeKeyring {
-		keys, err := m.deps.Keyring()
-		if err == nil {
-			keyring, err = EncodeKeyring(keys)
+		if keyring, record.KeyIDs, record.MissingKeys, err = m.rootKeys(); err != nil {
+			return failed(err)
 		}
-		if err != nil {
-			return failed(fmt.Errorf("failed to read the keyring: %w", err))
-		}
-		for _, k := range keys {
-			record.KeyIDs = append(record.KeyIDs, k.Meta.KeyID)
-		}
-		slices.Sort(record.KeyIDs)
 	}
 	var coreKey []byte
 	if cfg.IncludeKeyring && m.deps.SecretStoreKey != nil {
@@ -705,6 +820,8 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 			// The backup stays usable; its secret store can be recovered
 			// with the shares of its seal.
 			m.logger.Warn("the backup does not include the key of the secret store", "backup_id", record.ID, "error", err)
+			record.MissingKeys = append(record.MissingKeys, &structs.BackupMissingKey{
+				KeyID: structs.BackupObjectSecretStoreKey, NeededFor: "the secret store"})
 		}
 	}
 
@@ -732,11 +849,20 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 	record.CompletedAt = time.Now().UTC()
 
 	// The manifest makes the backup visible in the store; write it last.
+	key, _ := m.signingKeys()
+	record.SignedBy = key.keyID()
 	for i, st := range statuses {
 		if st.Status != structs.BackupDestinationStatusVerified {
 			continue
 		}
-		if err := m.writeManifest(ctx, dests[i], record, st, true); err != nil {
+		var err error
+		if key != nil {
+			err = key.writeSignature(ctx, dests[i], record, NewManifest(record, st))
+		}
+		if err == nil {
+			err = m.writeManifest(ctx, dests[i], record, st, true)
+		}
+		if err != nil {
 			st.Status = structs.BackupDestinationStatusFailed
 			st.Error = err.Error()
 		}
@@ -750,26 +876,59 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 			continue
 		}
 		errs = append(errs, fmt.Sprintf("%s: %s", st.Name, st.Error))
-		// Remove what was uploaded; without a manifest it is not a backup.
-		if err := dests[i].DeletePrefix(ctx, record.Path+"/"); err != nil {
+		// Remove what was uploaded; without a manifest it is not a backup. ctx
+		// may have ended: with the leadership, or with the time of the backup.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		if err := dests[i].DeletePrefix(cctx, record.Path+"/"); err != nil {
 			m.logger.Warn("failed to clean up a failed backup", "destination", st.Name, "error", err)
 		}
+		cancel()
 	}
 
-	switch {
-	case verified == len(statuses):
-		record.Status = structs.BackupStatusComplete
-	case verified > 0:
-		record.Status = structs.BackupStatusPartial
-		record.StatusDescription = "failed destinations: " + joinErrors(errs)
-	default:
+	if verified == 0 {
 		return failed(errors.New(joinErrors(errs)))
+	}
+	record.Status = structs.BackupStatusComplete
+	var problems []string
+	if len(errs) > 0 {
+		problems = append(problems, "failed destinations: "+joinErrors(errs))
+	}
+	if len(record.MissingKeys) > 0 {
+		problems = append(problems, describeMissingKeys(record.MissingKeys))
+	}
+	if len(problems) > 0 {
+		record.Status = structs.BackupStatusPartial
+		record.StatusDescription = joinErrors(problems)
 	}
 	return record
 }
 
+// rootKeys returns the keyring object of a backup, the IDs of its keys, and the keys that
+// the state needs and this server does not have.
+func (m *Manager) rootKeys() ([]byte, []string, []*structs.BackupMissingKey, error) {
+	keys, err := m.deps.Keyring()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to read the keyring: %w", err)
+	}
+	keyring, err := EncodeKeyring(keys)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to read the keyring: %w", err)
+	}
+	ids := make([]string, 0, len(keys))
+	for _, k := range keys {
+		ids = append(ids, k.Meta.KeyID)
+	}
+	slices.Sort(ids)
+	missing, err := missingRootKeys(m.deps.State(), ids)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to look for missing keys: %w", err)
+	}
+	return keyring, ids, missing, nil
+}
+
 // finish writes the record of a backup to Raft, counts the outcome per
-// destination and applies the retention. A failed backup is recorded and
+// destination and applies the retention, but not for the backup before a
+// restore: that one must not cost any other. A failed backup is recorded and
 // returned with its error.
 func (m *Manager) finish(ctx context.Context, cfg *Config, dests []Destination, record *structs.BackupRecord) (*structs.BackupRecord, error) {
 	for _, st := range record.Destinations {
@@ -790,20 +949,41 @@ func (m *Manager) finish(ctx context.Context, cfg *Config, dests []Destination, 
 		}
 	}
 	if record.Status == structs.BackupStatusFailed {
-		return m.finishFailed(record, errors.New(record.StatusDescription))
+		_, err := m.finishFailed(record, errors.New(record.StatusDescription))
+		// While the stores are down only failed backups come.
+		pctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+		defer cancel()
+		if perr := m.prune(pctx, cfg, dests, true); perr != nil {
+			m.logger.Warn("retention of the failed backups failed", "error", perr)
+		}
+		return record, err
 	}
 
-	if _, err := m.deps.Apply(structs.BackupUpsertRequestType|structs.IgnoreUnknownTypeFlag,
-		&structs.BackupUpsertRequest{Backups: []*structs.BackupRecord{record}}); err != nil {
+	if record.SignedBy == "" {
+		if records, err := m.deps.State().BackupsList(nil); err == nil && signedLately(records, time.Now()) != nil {
+			m.logger.Warn("the backup is not signed, but others are: this server has no signing key", "backup_id", record.ID)
+		}
+	}
+	if _, err := m.upsert(record); err != nil {
 		return nil, fmt.Errorf("backup %s was uploaded but could not be recorded: %w", record.ID, err)
 	}
-	metrics.SetGauge([]string{"server", "backup", "last_success_age_seconds"}, 0)
+	if record.Whole() {
+		metrics.SetGauge([]string{"server", "backup", "last_success_age_seconds"}, 0)
+	} else {
+		metrics.IncrCounterWithLabels([]string{"server", "backup", "failures_total"}, 1,
+			[]metrics.Label{{Name: "destination", Value: "all"}})
+		m.logger.Error("a backup lacks keys that its state needs", "backup_id", record.ID, "taken_by", record.TakenBy,
+			"problem", describeMissingKeys(record.MissingKeys))
+	}
 	m.logger.Info("backup completed", "backup_id", record.ID, "status", record.Status, "taken_by", record.TakenBy,
 		"destinations", record.VerifiedDestinations(), "duration", record.CompletedAt.Sub(record.StartedAt))
 
+	if record.Trigger == structs.BackupTriggerPreRestore {
+		return record, nil
+	}
 	pctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
-	if err := m.prune(pctx, cfg, dests); err != nil {
+	if err := m.prune(pctx, cfg, dests, false); err != nil {
 		m.logger.Warn("backup retention failed", "error", err)
 	}
 	return record, nil
@@ -827,8 +1007,7 @@ func (m *Manager) finishFailed(record *structs.BackupRecord, err error) (*struct
 	record.CompletedAt = time.Now().UTC()
 	metrics.IncrCounterWithLabels([]string{"server", "backup", "failures_total"}, 1,
 		[]metrics.Label{{Name: "destination", Value: "all"}})
-	if _, aerr := m.deps.Apply(structs.BackupUpsertRequestType|structs.IgnoreUnknownTypeFlag,
-		&structs.BackupUpsertRequest{Backups: []*structs.BackupRecord{record}}); aerr != nil {
+	if _, aerr := m.upsert(record); aerr != nil {
 		m.logger.Error("failed to record a failed backup", "backup_id", record.ID, "error", aerr)
 	}
 	return record, fmt.Errorf("backup %s failed: %w", record.ID, err)
@@ -986,40 +1165,88 @@ func (m *Manager) writeManifest(ctx context.Context, dest Destination, record *s
 	return dest.Put(ctx, LatestKey, bytes.NewReader(buf), int64(len(buf)), "application/json")
 }
 
-// Update writes a changed backup record (pin, labels) to Raft and to the
-// manifests of the backup.
-func (m *Manager) Update(record *structs.BackupRecord) (uint64, error) {
+// ErrNoRecord is returned for a backup that has no record, or is being deleted.
+var ErrNoRecord = errors.New("backup not found")
+
+// recordToChange returns a copy of the current record of a backup that is not being
+// deleted. m.recordsLock must be held until the record is written.
+func (m *Manager) recordToChange(id string) (*structs.BackupRecord, error) {
+	record, err := m.deps.State().BackupByID(nil, id)
+	if err != nil {
+		return nil, err
+	}
+	if record == nil || record.Status == structs.BackupStatusDeleting {
+		return nil, fmt.Errorf("%w: %s", ErrNoRecord, id)
+	}
+	return record.Copy(), nil
+}
+
+// upsert writes the record of a backup to Raft.
+func (m *Manager) upsert(record *structs.BackupRecord) (uint64, error) {
+	return m.deps.Apply(structs.BackupUpsertRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.BackupUpsertRequest{Backups: []*structs.BackupRecord{record}})
+}
+
+// Update changes the record of a backup (pin, labels) in Raft, and the manifests of the
+// backup. change gets the current record.
+func (m *Manager) Update(id string, change func(*structs.BackupRecord) error) (*structs.BackupRecord, error) {
 	ctx, err := m.leaderContext()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	index, err := m.deps.Apply(structs.BackupUpsertRequestType|structs.IgnoreUnknownTypeFlag,
-		&structs.BackupUpsertRequest{Backups: []*structs.BackupRecord{record}})
+	record, err := m.updateRecord(id, change)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	for _, st := range record.Destinations {
+	m.manifestLock.Lock()
+	defer m.manifestLock.Unlock()
+	// A deletion that came first leaves no manifest, and another change its own.
+	current, err := m.deps.State().BackupByID(nil, id)
+	if err != nil || current == nil || current.Status == structs.BackupStatusDeleting {
+		return record, err
+	}
+	for _, st := range current.Destinations {
 		if st.Status != structs.BackupDestinationStatusVerified {
 			continue
 		}
 		dest, err := m.Destination(st.Name)
 		if err != nil {
-			m.logger.Warn("can't update the manifest of a backup", "backup_id", record.ID, "destination", st.Name, "error", err)
+			m.logger.Warn("can't update the manifest of a backup", "backup_id", id, "destination", st.Name, "error", err)
 			continue
 		}
-		if err := m.writeManifest(ctx, dest, record, st, false); err != nil {
-			m.logger.Warn("failed to update the manifest of a backup", "backup_id", record.ID, "destination", st.Name, "error", err)
+		if err := m.writeManifest(ctx, dest, current, st, false); err != nil {
+			m.logger.Warn("failed to update the manifest of a backup", "backup_id", id, "destination", st.Name, "error", err)
 		}
 	}
-	return index, nil
+	return record, nil
+}
+
+func (m *Manager) updateRecord(id string, change func(*structs.BackupRecord) error) (*structs.BackupRecord, error) {
+	m.recordsLock.Lock()
+	defer m.recordsLock.Unlock()
+	record, err := m.recordToChange(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := change(record); err != nil {
+		return nil, err
+	}
+	index, err := m.upsert(record)
+	if err != nil {
+		return nil, err
+	}
+	record.ModifyIndex = index
+	return record, nil
 }
 
 // Delete deletes the objects of a backup on the destinations that allow
-// pruning, then its record. The record stays if an object can't be deleted.
-func (m *Manager) Delete(record *structs.BackupRecord) (uint64, error) {
+// pruning, then its record. The record stays if an object can't be deleted,
+// and the retention tries it again. A backup that must stay is refused with a
+// ProtectedError or an InUseError.
+func (m *Manager) Delete(id string) (uint64, error) {
 	ctx, err := m.leaderContext()
 	if err != nil {
 		return 0, err
@@ -1030,52 +1257,28 @@ func (m *Manager) Delete(record *structs.BackupRecord) (uint64, error) {
 	}
 	m.runLock.Lock()
 	defer m.runLock.Unlock()
-	return m.deleteLocked(ctx, cfg, dests, record, true)
+	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+	return m.deleteLocked(ctx, cfg, dests, id, true)
 }
 
-// deleteLocked deletes a backup. A backup that its record lists on a
-// directory destination but that is missing there is not deleted by the
-// retention (the directory may not be shared by the servers, see
-// sharedStorageHint); a manual deletion removes its record with a warning.
-func (m *Manager) deleteLocked(ctx context.Context, cfg *Config, dests []Destination, record *structs.BackupRecord, manual bool) (uint64, error) {
-	// Never delete outside the backup's own folder.
-	expected, err := PathFor(record.ID)
-	if err != nil || record.Path != expected {
-		return 0, fmt.Errorf("backup %s has an unexpected path %q", record.ID, record.Path)
+// deleteLocked deletes a backup. First its record says so: from then on nobody uses the
+// backup, and when the deletion stops half way, the next one goes on with it.
+func (m *Manager) deleteLocked(ctx context.Context, cfg *Config, dests []Destination, id string, manual bool) (uint64, error) {
+	record, targets, err := m.startDeletion(ctx, cfg, dests, id, manual)
+	if err != nil {
+		return 0, err
 	}
-	// The destinations to delete from: those that allow pruning. A backup
-	// missing on a directory destination is checked before anything is
-	// deleted.
-	var targets []Destination
-	for _, st := range record.Destinations {
-		dcfg := cfg.Destination(st.Name)
-		if dcfg == nil || !dcfg.Prune {
-			continue
-		}
-		for _, d := range dests {
-			if d.Name() != st.Name {
-				continue
-			}
-			if dd, ok := d.(*dirDestination); ok && st.Status == structs.BackupDestinationStatusVerified {
-				found, err := dd.exists(record.Path)
-				if err != nil {
-					return 0, fmt.Errorf("failed to delete backup %s from %s: %w", record.ID, st.Name, err)
-				}
-				if !found {
-					if !manual {
-						return 0, fmt.Errorf("failed to delete backup %s from %s: %s", record.ID, st.Name,
-							sharedStorageHint(dd, record))
-					}
-					m.logger.Warn("deleting the record of a backup missing on a directory destination",
-						"backup_id", record.ID, "destination", st.Name, "error", sharedStorageHint(dd, record))
-					continue
-				}
-			}
-			targets = append(targets, d)
-		}
-	}
+	failed := record.Status == structs.BackupStatusFailed
+	m.manifestLock.Lock()
+	defer m.manifestLock.Unlock()
 	for _, d := range targets {
-		if err := d.DeletePrefix(ctx, record.Path+"/"); err != nil {
+		err := d.DeletePrefix(ctx, record.Path+"/")
+		if err != nil && failed {
+			// Its objects were removed when it failed. The next leader removes what was not
+			// (see removeUnfinished), and the records do not grow while the store is down.
+			m.logger.Warn("failed to delete the objects of a failed backup", "backup_id", record.ID, "destination", d.Name(), "error", err)
+		} else if err != nil {
 			return 0, fmt.Errorf("failed to delete backup %s from %s: %w", record.ID, d.Name(), err)
 		}
 	}
@@ -1083,37 +1286,118 @@ func (m *Manager) deleteLocked(ctx context.Context, cfg *Config, dests []Destina
 		&structs.BackupDeleteRequest{IDs: []string{record.ID}})
 }
 
-// prune deletes the backups the retention expires. Only the leader of the
-// region deletes, and only within its own prefix.
-func (m *Manager) prune(ctx context.Context, cfg *Config, dests []Destination) error {
+// startDeletion marks a backup as one that is being deleted, unless it must stay, and
+// returns the destinations to delete it from: those that allow pruning.
+func (m *Manager) startDeletion(ctx context.Context, cfg *Config, dests []Destination, id string, manual bool) (*structs.BackupRecord, []Destination, error) {
+	m.recordsLock.Lock()
+	defer m.recordsLock.Unlock()
+	records, err := m.deps.State().BackupsList(nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	i := slices.IndexFunc(records, func(r *structs.BackupRecord) bool { return r.ID == id })
+	if i < 0 {
+		return nil, nil, fmt.Errorf("%w: %s", ErrNoRecord, id)
+	}
+	record := records[i].Copy()
+
+	// Never delete outside the backup's own folder.
+	expected, err := PathFor(record.ID)
+	if err != nil || record.Path != expected {
+		return nil, nil, fmt.Errorf("backup %s has an unexpected path %q", record.ID, record.Path)
+	}
+	started := record.Status == structs.BackupStatusDeleting
+	if !started {
+		// The retention looked at older records: the pin can be new.
+		if manual || record.Pinned {
+			if err := CanDelete(record, records, cfg.Retention, time.Now()); err != nil {
+				return nil, nil, err
+			}
+		}
+		if err := m.checkUnused(record.ID); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	var targets []Destination
+	for _, st := range record.Destinations {
+		dcfg := cfg.Destination(st.Name)
+		i := slices.IndexFunc(dests, func(d Destination) bool { return d.Name() == st.Name })
+		if dcfg == nil || !dcfg.Prune || i < 0 {
+			continue
+		}
+		if !started && st.Status == structs.BackupDestinationStatusVerified {
+			if missing, err := m.missingOnShared(ctx, dests[i], record, manual); err != nil {
+				return nil, nil, fmt.Errorf("failed to delete backup %s from %s: %w", record.ID, st.Name, err)
+			} else if missing {
+				continue
+			}
+		}
+		targets = append(targets, dests[i])
+	}
+	// A failed one is no backup that anybody could use.
+	if record.Usable() {
+		record.Status = structs.BackupStatusDeleting
+		if _, err := m.upsert(record); err != nil {
+			return nil, nil, err
+		}
+	}
+	return record, targets, nil
+}
+
+// missingOnShared reports whether a backup that its record lists on a directory
+// destination is not there. That is an error for the retention (the directory may not be
+// shared by the servers, see sharedStorageHint); a manual deletion removes the record with
+// a warning.
+func (m *Manager) missingOnShared(ctx context.Context, dest Destination, record *structs.BackupRecord, manual bool) (bool, error) {
+	d, ok := dest.(*dirDestination)
+	if !ok {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, lookTimeout)
+	defer cancel()
+	found, err := d.exists(ctx, record.Path)
+	if err != nil || found {
+		return false, err
+	}
+	if !manual {
+		return true, errors.New(sharedStorageHint(d, record))
+	}
+	m.logger.Warn("deleting the record of a backup missing on a directory destination",
+		"backup_id", record.ID, "destination", d.name, "error", sharedStorageHint(d, record))
+	return true, nil
+}
+
+// prune deletes the backups the retention expires, and those whose deletion was stopped.
+// Only the leader of the region deletes, and only within its own prefix. With onlyFailed the
+// records of failed backups are deleted, and nothing else.
+func (m *Manager) prune(ctx context.Context, cfg *Config, dests []Destination, onlyFailed bool) error {
 	records, err := m.deps.State().BackupsList(nil)
 	if err != nil {
 		return err
 	}
-	retention := cfg.Retention
-	if retention == nil {
-		retention = DefaultRetention()
-	}
 	var errs []string
-	for _, record := range Expired(records, retention) {
-		if _, err := m.deleteLocked(ctx, cfg, dests, record, false); err != nil {
-			errs = append(errs, err.Error())
+	for _, record := range Expired(records, cfg.Retention, time.Now()) {
+		if onlyFailed && record.Status != structs.BackupStatusFailed {
 			continue
 		}
-		m.logger.Info("backup expired by retention", "backup_id", record.ID)
+		var inUse *InUseError
+		var protected *ProtectedError
+		_, err := m.deleteLocked(ctx, cfg, dests, record.ID, false)
+		switch {
+		case errors.Is(err, ErrNoRecord):
+		case errors.As(err, &inUse), errors.As(err, &protected):
+			m.logger.Info("backup kept by the retention", "backup_id", record.ID, "reason", err.Error())
+		case err != nil:
+			errs = append(errs, err.Error())
+		default:
+			m.logger.Info("backup expired by retention", "backup_id", record.ID)
+		}
 	}
 	if len(errs) > 0 {
 		return errors.New(joinErrors(errs))
 	}
 	return nil
-}
-
-// RetentionOrDefault returns the effective retention.
-func (c *Config) RetentionOrDefault() *RetentionConfig {
-	if c.Retention == nil {
-		return DefaultRetention()
-	}
-	return c.Retention
 }
 
 // ReadDestination picks the destination to read a backup from: the named
@@ -1148,35 +1432,36 @@ func (m *Manager) LoadRecord(ctx context.Context, id, destName string) (*structs
 	if err != nil {
 		return nil, err
 	}
+	_, trusted := m.signingKeys()
 	names := cfg.DestinationNames()
 	if destName != "" {
 		names = []string{destName}
 	}
-	var lastErr error
+	// A store that is down does not hide the backup on another one.
+	var errs []error
 	for _, name := range names {
 		dest, err := m.Destination(name)
 		if err != nil {
 			return nil, err
 		}
-		record, err := ReadRecord(ctx, dest, id)
-		if errors.Is(err, ErrNotFound) {
-			lastErr = err
-			continue
+		record, err := ReadRecord(ctx, dest, id, trusted)
+		if err == nil {
+			return record, nil
 		}
-		if err != nil {
-			return nil, err
+		if !errors.Is(err, ErrNotFound) {
+			errs = append(errs, fmt.Errorf("destination %q: %w", name, err))
 		}
-		return record, nil
 	}
-	if errors.Is(lastErr, ErrNotFound) {
-		return nil, fmt.Errorf("backup %s not found", id)
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
 	}
-	return nil, lastErr
+	return nil, fmt.Errorf("backup %s not found", id)
 }
 
 // ReadRecord reads the manifest of a backup from a destination and returns
-// the backup record it describes. A missing manifest is ErrNotFound.
-func ReadRecord(ctx context.Context, dest Destination, id string) (*structs.BackupRecord, error) {
+// the backup record it describes. A missing manifest is ErrNotFound. With
+// trusted keys, one of them must have signed the manifest.
+func ReadRecord(ctx context.Context, dest Destination, id string, trusted []*admission.TrustedKey) (*structs.BackupRecord, error) {
 	backupPath, err := PathFor(id)
 	if err != nil {
 		return nil, err
@@ -1191,10 +1476,16 @@ func ReadRecord(ctx context.Context, dest Destination, id string) (*structs.Back
 	if err != nil {
 		return nil, fmt.Errorf("invalid manifest of backup %s: %w", id, err)
 	}
-	if manifest.ID != id {
-		return nil, fmt.Errorf("manifest of backup %s has ID %q", id, manifest.ID)
+	if err := manifest.check(id); err != nil {
+		return nil, err
 	}
-	return manifest.Record(dest, backupPath), nil
+	record := manifest.Record(dest, backupPath)
+	if len(trusted) > 0 {
+		if record.SignedBy, err = checkSignature(ctx, dest, &manifest, trusted); err != nil {
+			return nil, err
+		}
+	}
+	return record, nil
 }
 
 // ReadLatest reads the latest.json pointer of a destination and returns
@@ -1238,7 +1529,7 @@ func OpenObject(ctx context.Context, dest Destination, record *structs.BackupRec
 	}
 	raw, err := dest.Get(ctx, path.Join(record.Path, obj.Key))
 	if err != nil {
-		return nil, missingError(dest, record, err)
+		return nil, missingError(ctx, dest, record, err)
 	}
 	hash := sha256.New()
 	counter := &countingWriter{}

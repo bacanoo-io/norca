@@ -19,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/backup"
 	"github.com/bacanoo-io/norca/norca/norca/backup/s3fake"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/bacanoo-io/norca/rigger/sign"
 	"github.com/mitchellh/cli"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
@@ -194,6 +195,7 @@ func TestOperatorBackup_RestoreBootstrap(t *testing.T) {
 	must.Zero(t, code, must.Sprint(errOut))
 	must.StrContains(t, out, saved.ID)
 	must.StrContains(t, out, "Restored 1 root keys (1 new)")
+	must.StrContains(t, errOut, "The origin of the backup was not checked")
 	must.StrContains(t, out, "Clients that survived the old servers resync by themselves (see 'norca node status').")
 
 	restored, _, err := newClient.Jobs().Info(*job.ID, nil)
@@ -217,6 +219,22 @@ func TestOperatorBackup_DirectoryRestoreBootstrap(t *testing.T) {
 	must.NoError(t, os.WriteFile(identityFile, []byte(identity.String()+"\n"), 0o600))
 	backupDir := filepath.Join(tmpDir, "backups")
 
+	// The old servers sign their backups.
+	newKey := func(name string) (private, public string) {
+		key, err := sign.GenerateKey()
+		must.NoError(t, err)
+		text, err := sign.MarshalPrivateKey(key, nil)
+		must.NoError(t, err)
+		private, public = filepath.Join(tmpDir, name+".key"), filepath.Join(tmpDir, name+".pub")
+		must.NoError(t, os.WriteFile(private, text, 0o600))
+		text, err = sign.MarshalPublicKey(&key.PublicKey)
+		must.NoError(t, err)
+		must.NoError(t, os.WriteFile(public, text, 0o600))
+		return private, public
+	}
+	signingKey, trustedKeys := newKey("backup")
+	_, otherKeys := newKey("other")
+
 	serverConfig := func(dir string, withBackup bool) func(c *agent.Config) {
 		return func(c *agent.Config) {
 			c.DevMode = false
@@ -230,6 +248,7 @@ func TestOperatorBackup_DirectoryRestoreBootstrap(t *testing.T) {
 						Name: "local", Type: "directory", Path: backupDir,
 					}},
 					Encryption: &agent.BackupEncryptionConfig{Recipients: []string{identity.Recipient().String()}},
+					Signing:    &agent.BackupSigningConfig{KeyFile: signingKey},
 				}
 			}
 		}
@@ -290,9 +309,17 @@ func TestOperatorBackup_DirectoryRestoreBootstrap(t *testing.T) {
 	}
 	ui = cli.NewMockUi()
 	cmd := &OperatorBackupRestoreBootstrapCommand{Meta: Meta{Ui: ui}}
-	code = cmd.Run([]string{"-address=" + newURL, "-age-identity", identityFile, "-from", from})
+	code = cmd.Run([]string{"-address=" + newURL, "-age-identity", identityFile, "-from", from, "-trusted-keys", otherKeys})
+	must.One(t, code)
+	must.StrContains(t, ui.ErrorWriter.String(), "no trusted key signed it")
+
+	ui = cli.NewMockUi()
+	cmd = &OperatorBackupRestoreBootstrapCommand{Meta: Meta{Ui: ui}}
+	code = cmd.Run([]string{"-address=" + newURL, "-age-identity", identityFile, "-from", from, "-trusted-keys", trustedKeys})
 	must.Zero(t, code, must.Sprint(ui.ErrorWriter.String()))
 	must.StrContains(t, ui.OutputWriter.String(), saved.ID)
+	must.StrContains(t, ui.OutputWriter.String(), "Signed by the trusted key "+saved.Backup.SignedBy)
+	must.StrNotContains(t, ui.ErrorWriter.String(), "was not checked")
 
 	restored, _, err := newClient.Jobs().Info(*job.ID, nil)
 	must.NoError(t, err)

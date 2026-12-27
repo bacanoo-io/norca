@@ -18,7 +18,10 @@ import (
 )
 
 // DrainingNodeWatcher is the interface for watching for draining nodes.
-type DrainingNodeWatcher interface{}
+type DrainingNodeWatcher interface {
+	// Done is closed when the watcher has ended after its context (Norca).
+	Done() <-chan struct{}
+}
 
 // TrackedNodes returns the set of tracked nodes
 func (n *NodeDrainer) TrackedNodes() map[string]*structs.Node {
@@ -52,15 +55,13 @@ func (n *NodeDrainer) Update(node *structs.Node) {
 	if node == nil {
 		return
 	}
-	if draining := n.track(node); draining != nil {
-		// Check if the node is done such that if an operator drains a node with
-		// nothing on it we unset drain
-		n.drainLeftover(nil, draining)
-	}
+	// Check if the node is done such that if an operator drains a node with
+	// nothing on it we unset drain
+	n.drainLeftover(nil, n.track(node))
 }
 
-// track tracks the draining node, or the change of its drain, and registers its jobs. It
-// returns nil when the jobs cannot be read.
+// track tracks the draining node, or the change of its drain, and registers its jobs. When
+// these cannot be read, watchLateAllocs registers them.
 func (n *NodeDrainer) track(node *structs.Node) *drainingNode {
 	n.l.Lock()
 	defer n.l.Unlock()
@@ -88,11 +89,12 @@ func (n *NodeDrainer) track(node *structs.Node) *drainingNode {
 	jobs, err := draining.DrainingJobs()
 	if draining.stop == nil {
 		draining.ctx, draining.stop = context.WithCancel(n.ctx)
-		go n.watchLateAllocs(draining.ctx, draining, n.jobWatcher)
+		jobWatcher := n.jobWatcher
+		n.work.Go(func() { n.watchLateAllocs(draining.ctx, draining, jobWatcher) })
 	}
 	if err != nil {
 		logger.Error("error retrieving draining jobs on node", "error", err)
-		return nil
+		return draining
 	}
 	logger.Trace("node has draining jobs on it", "num_jobs", len(jobs))
 	n.jobWatcher.RegisterJobs(jobs)
@@ -139,20 +141,29 @@ func (n *NodeDrainer) watchLateAllocs(ctx context.Context, draining *drainingNod
 	}
 }
 
-// watchClaims looks again at a drain that waits for claims on volumes, whenever one of the
-// volumes, the allocations of the node or the node itself changes, until the drain ends. It
-// tries again when a write failed.
-func (n *NodeDrainer) watchClaims(ctx context.Context, draining *drainingNode) {
+// follow looks again at a drain until it ends: at one that waits for claims on volumes,
+// whenever one of the volumes, the allocations of the node or the node itself changes, and
+// after a pause that grows when something failed. Nothing else may change on a node whose
+// allocations have ended.
+func (n *NodeDrainer) follow(ctx context.Context, draining *drainingNode) {
+	failed := uint64(0)
 	for {
+		wait := claimsInterval
 		ws := memdb.NewWatchSet()
-		if n.drainLeftover(ws, draining) && ws.WatchCtx(ctx) != nil {
-			return
+		if n.drainLeftover(ws, draining) {
+			failed = 0
+			if ws.WatchCtx(ctx) != nil {
+				return
+			}
+		} else {
+			wait = helper.Backoff(retryMin, retryMax, failed)
+			failed++
 		}
 
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(claimsInterval):
+		case <-time.After(wait):
 		}
 	}
 }
@@ -172,6 +183,14 @@ type nodeDrainWatcher struct {
 	// tracker is the object that is tracking the nodes and provides us with the
 	// needed callbacks
 	tracker NodeTracker
+
+	// done is closed at the end of watch
+	done chan struct{}
+}
+
+// Done is closed when the watcher has ended.
+func (w *nodeDrainWatcher) Done() <-chan struct{} {
+	return w.done
 }
 
 // NewNodeDrainWatcher returns a new node drain watcher.
@@ -182,6 +201,7 @@ func NewNodeDrainWatcher(ctx context.Context, limiter *rate.Limiter, state *stat
 		logger:  logger.Named("node_watcher"),
 		tracker: tracker,
 		state:   state,
+		done:    make(chan struct{}),
 	}
 
 	go w.watch()
@@ -190,6 +210,7 @@ func NewNodeDrainWatcher(ctx context.Context, limiter *rate.Limiter, state *stat
 
 // watch is the long lived watching routine that detects node changes.
 func (w *nodeDrainWatcher) watch() {
+	defer close(w.done)
 	timer, stop := helper.NewSafeTimer(stateReadErrorDelay)
 	defer stop()
 

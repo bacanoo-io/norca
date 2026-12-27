@@ -28,22 +28,20 @@ type AllocUpdateBatcher struct {
 }
 
 // NewAllocUpdateBatcher returns an AllocUpdateBatcher that uses the passed raft endpoints to
-// create the allocation desired transition updates and new evaluations and
-// exits the batcher when the passed exit channel is closed.
+// create the allocation desired transition updates and new evaluations. The
+// caller starts its batcher method, which ends with the context.
 func NewAllocUpdateBatcher(ctx context.Context, batchDuration time.Duration, raft DeploymentRaftEndpoints) *AllocUpdateBatcher {
-	b := &AllocUpdateBatcher{
+	return &AllocUpdateBatcher{
 		batch:  batchDuration,
 		raft:   raft,
 		ctx:    ctx,
 		workCh: make(chan *updateWrapper, 10),
 	}
-
-	go b.batcher()
-	return b
 }
 
 // CreateUpdate batches the allocation desired transition update and returns a
-// future that tracks the completion of the request.
+// future that tracks the completion of the request. When the context of the
+// batcher ends first, the future has its error (Norca).
 func (b *AllocUpdateBatcher) CreateUpdate(allocs map[string]*structs.DesiredTransition, eval *structs.Evaluation) *BatchFuture {
 	wrapper := &updateWrapper{
 		allocs: allocs,
@@ -51,8 +49,18 @@ func (b *AllocUpdateBatcher) CreateUpdate(allocs map[string]*structs.DesiredTran
 		f:      make(chan *BatchFuture, 1),
 	}
 
-	b.workCh <- wrapper
-	return <-wrapper.f
+	select {
+	case b.workCh <- wrapper:
+	case <-b.ctx.Done():
+	}
+	select {
+	case f := <-wrapper.f:
+		return f
+	case <-b.ctx.Done():
+		f := NewBatchFuture()
+		f.Set(0, b.ctx.Err())
+		return f
+	}
 }
 
 type updateWrapper struct {
@@ -70,6 +78,8 @@ func (b *AllocUpdateBatcher) batcher() {
 	for {
 		select {
 		case <-b.ctx.Done():
+			// (Norca) Nothing is written any more, and those that wait are told
+			future.Set(0, b.ctx.Err())
 			return
 		case w := <-b.workCh:
 			if timerCh == nil {
@@ -103,8 +113,7 @@ func (b *AllocUpdateBatcher) batcher() {
 				req.Evals = append(req.Evals, e)
 			}
 
-			// Upsert the evals in a go routine
-			go f.Set(b.raft.UpdateAllocDesiredTransition(req))
+			f.Set(b.raft.UpdateAllocDesiredTransition(req))
 
 			// Reset the evals list and timer
 			evals = make(map[string]*structs.Evaluation)

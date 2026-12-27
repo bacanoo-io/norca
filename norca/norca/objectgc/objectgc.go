@@ -28,7 +28,8 @@
 //
 // Dependents of a deleted owner are never collected while an object with the
 // owner's kind, namespace and name exists again (a re-created or restored
-// owner adopts them).
+// owner adopts them). A pass can take a while, one write for each dependent, so
+// the current state decides on every one of them, right before the write.
 //
 // The collector acts with the rights of the servers and has no caller. A
 // dependent whose deletion does more than remove the object (Deps.Guarded: it
@@ -112,7 +113,8 @@ type Deps struct {
 	// on its modify index, leaving a tombstone for the propagation mode.
 	RemoveObject func(obj *structs.CustomObject, propagation string) error
 
-	// StopJob stops (deregisters without purging) a job.
+	// StopJob stops (deregisters without purging) a job. It fails on a server
+	// that is not the leader any more.
 	StopJob func(namespace, id string) error
 
 	// KeepJob is told of a dependent job that is not stopped with its
@@ -168,7 +170,8 @@ func New(logger hclog.Logger, cfg *Config, deps *Deps) *Collector {
 	}
 }
 
-// SetEnabled starts the collector on the leader and stops it otherwise.
+// SetEnabled starts the collector on the leader and stops it otherwise. It
+// starts when the last pass of the term before has ended.
 func (c *Collector) SetEnabled(enabled bool) {
 	c.l.Lock()
 	defer c.l.Unlock()
@@ -177,8 +180,9 @@ func (c *Collector) SetEnabled(enabled bool) {
 	case enabled && c.cancel == nil:
 		ctx, cancel := context.WithCancel(context.Background())
 		c.cancel = cancel
+		before := c.doneCh
 		c.doneCh = make(chan struct{})
-		go c.run(ctx, c.doneCh)
+		go c.run(ctx, before, c.doneCh)
 	case !enabled && c.cancel != nil:
 		c.cancel()
 		c.cancel = nil
@@ -214,8 +218,11 @@ func (c *Collector) Kick() {
 	}
 }
 
-func (c *Collector) run(ctx context.Context, doneCh chan struct{}) {
+func (c *Collector) run(ctx context.Context, before <-chan struct{}, doneCh chan struct{}) {
 	defer close(doneCh)
+	if before != nil {
+		<-before
+	}
 
 	for c.deps.ServersReady != nil && !c.deps.ServersReady() {
 		select {
@@ -230,7 +237,10 @@ func (c *Collector) run(ctx context.Context, doneCh chan struct{}) {
 		ws := memdb.NewWatchSet()
 		ws.Add(store.AbandonCh())
 
-		pending, err := c.Collect(ws, store)
+		pending, err := c.Collect(ctx, ws, store)
+		if ctx.Err() != nil {
+			return
+		}
 		if err != nil {
 			c.logger.Error("object garbage collection failed", "error", err)
 			pending = true
@@ -262,6 +272,9 @@ func (c *Collector) run(ctx context.Context, doneCh chan struct{}) {
 type owner struct {
 	group, kind, namespace, name string
 	foreground                   bool
+
+	// id is the ID of an object that is being deleted.
+	id string
 
 	// tombstone is set for the tombstone of a deleted object, which waits
 	// for nothing that is under way already.
@@ -300,9 +313,29 @@ func (w *world) object(kindRef, namespace, name string) (*structs.CustomObject, 
 	return w.snap.CustomObjectByName(nil, group, kind, namespace, name)
 }
 
+// look returns the world as it is now, or nil when o is not the owner any more whose
+// dependents go: an object that is deleted exists again, or one that was being deleted is
+// gone or another one.
+func (c *Collector) look(w *world, o owner) (*world, error) {
+	snap, err := c.deps.State().Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	fresh := &world{snap: snap, keptJobs: w.keptJobs}
+	obj, err := fresh.object(structs.ObjectKindRef(o.group, o.kind), o.namespace, o.name)
+	if err != nil {
+		return nil, err
+	}
+	if o.tombstone && obj != nil || !o.tombstone && (obj == nil || obj.ID != o.id || !obj.Deleting()) {
+		return nil, nil
+	}
+	return fresh, nil
+}
+
 // Collect runs one pass of the collector. It returns whether work is still
-// pending. The watch set is notified when objects or tombstones change.
-func (c *Collector) Collect(ws memdb.WatchSet, store *state.StateStore) (bool, error) {
+// pending. The watch set is notified when objects or tombstones change. A pass
+// ends with ctx, that of the term of the leader.
+func (c *Collector) Collect(ctx context.Context, ws memdb.WatchSet, store *state.StateStore) (bool, error) {
 	snap, err := store.Snapshot()
 	if err != nil {
 		return true, err
@@ -347,12 +380,15 @@ func (c *Collector) Collect(ws memdb.WatchSet, store *state.StateStore) (bool, e
 	now := c.now()
 
 	for _, obj := range deleting {
-		o := owner{group: obj.Group, kind: obj.Kind, namespace: obj.Namespace, name: obj.Name,
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+		o := owner{group: obj.Group, kind: obj.Kind, namespace: obj.Namespace, name: obj.Name, id: obj.ID,
 			foreground: obj.DeletionPropagation == structs.ObjectPropagationForeground,
 			approved:   obj.DeletionApproved}
 		remaining, poll := 0, false
 		if o.foreground {
-			if remaining, poll, err = c.collectDependents(w, o); err != nil {
+			if remaining, poll, err = c.collectDependents(ctx, w, o); err != nil {
 				return true, err
 			}
 		}
@@ -394,7 +430,7 @@ func (c *Collector) Collect(ws memdb.WatchSet, store *state.StateStore) (bool, e
 			return true, err
 		}
 		if again == nil && t.Propagation != structs.ObjectPropagationOrphan {
-			if remaining, poll, err = c.collectDependents(w, o); err != nil {
+			if remaining, poll, err = c.collectDependents(ctx, w, o); err != nil {
 				return true, err
 			}
 		}
@@ -438,14 +474,28 @@ func (c *Collector) Collect(ws memdb.WatchSet, store *state.StateStore) (bool, e
 // or o waits for a job, and jobs are not watched. Waiting for a dependent
 // that a finalizer holds is not such a reason: the removal of the finalizer
 // and of the dependent are changes of the objects, which wake the collector.
-func (c *Collector) collectDependents(w *world, o owner) (remaining int, poll bool, err error) {
-	deps, err := w.snap.CustomObjectsByOwner(nil, structs.ObjectKindRef(o.group, o.kind), o.namespace, o.name)
+func (c *Collector) collectDependents(ctx context.Context, seen *world, o owner) (remaining int, poll bool, err error) {
+	deps, err := seen.snap.CustomObjectsByOwner(nil, structs.ObjectKindRef(o.group, o.kind), o.namespace, o.name)
 	if err != nil {
 		return 0, false, err
 	}
 	for raw := deps.Next(); raw != nil; raw = deps.Next() {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
+		w, err := c.look(seen, o)
+		if err != nil {
+			return 0, false, err
+		}
+		if w == nil {
+			return remaining + 1, true, nil // the next pass sees what the owner is now
+		}
 		dep := raw.(*structs.CustomObject)
-		if !structs.ObjectOwnedBy(dep, o.group, o.kind, o.namespace, o.name) {
+		dep, err = w.object(dep.KindRef(), dep.Namespace, dep.Name)
+		if err != nil {
+			return 0, false, err
+		}
+		if dep == nil || !structs.ObjectOwnedBy(dep, o.group, o.kind, o.namespace, o.name) {
 			continue
 		}
 		if gone, err := c.ownersGone(w, dep, o); err != nil {
@@ -499,13 +549,27 @@ func (c *Collector) collectDependents(w *world, o owner) (remaining int, poll bo
 		}
 	}
 
-	jobs, err := w.snap.JobsByOwner(nil, structs.ObjectOwnerMetaValue(o.group, o.kind, o.namespace, o.name))
+	jobs, err := seen.snap.JobsByOwner(nil, structs.ObjectOwnerMetaValue(o.group, o.kind, o.namespace, o.name))
 	if err != nil {
 		return 0, false, err
 	}
 	for raw := jobs.Next(); raw != nil; raw = jobs.Next() {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
+		w, err := c.look(seen, o)
+		if err != nil {
+			return 0, false, err
+		}
+		if w == nil {
+			return remaining + 1, true, nil
+		}
 		job := raw.(*structs.Job)
-		if !structs.JobOwnedBy(job.Meta, o.group, o.kind, o.namespace, o.name) {
+		job, err = w.snap.JobByID(nil, job.Namespace, job.ID)
+		if err != nil {
+			return 0, false, err
+		}
+		if job == nil || !structs.JobOwnedBy(job.Meta, o.group, o.kind, o.namespace, o.name) {
 			continue
 		}
 		if job.Stop {

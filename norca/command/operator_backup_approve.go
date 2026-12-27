@@ -207,7 +207,8 @@ Usage: norca operator backup approve [options] <restore_id>
 
   Approve a pending full restore of the region as the second administrator,
   and run it. Review the preview first with "norca operator backup restores
-  <restore_id>". The requester can't approve their own request.
+  <restore_id>". The requester can't approve their own request. A backup that
+  was changed in the store since the request is refused: it needs a new one.
 
   The restore takes an automatic, pinned backup of the current state first
   (shown as the pre-restore backup, to undo the restore), adds the keys of

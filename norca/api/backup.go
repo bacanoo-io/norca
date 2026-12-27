@@ -31,6 +31,9 @@ const (
 	BackupStatusPartial  = "partial"
 	BackupStatusFailed   = "failed"
 
+	// BackupStatusDeleting is the status of a backup whose objects are being deleted.
+	BackupStatusDeleting = "deleting"
+
 	// Content types of a backup.
 	BackupContentNamespaces  = "namespaces"
 	BackupContentJobs        = "jobs"
@@ -111,12 +114,29 @@ type Backup struct {
 	Path              string
 	Destinations      []*BackupDestinationStatus
 	KeyIDs            []string
-	Seals             []*SealInfo
-	Summary           map[string]int
-	Labels            map[string]string
-	Pinned            bool
-	CreateIndex       uint64
-	ModifyIndex       uint64
+
+	// MissingKeys are the keys that the state of the backup needs and that are not in it.
+	MissingKeys []*BackupMissingKey
+
+	Seals   []*SealInfo
+	Summary map[string]int
+	Labels  map[string]string
+	Pinned  bool
+
+	// SignedBy is the ID of the key that signed the manifests of the backup.
+	SignedBy string
+
+	CreateIndex uint64
+	ModifyIndex uint64
+}
+
+// BackupMissingKey is a key that a backup lacks.
+type BackupMissingKey struct {
+	// KeyID is the ID of a root key, or "secret_store_key" for the key of the secret store.
+	KeyID string
+
+	// NeededFor is what can't be read without the key.
+	NeededFor string
 }
 
 // BackupDestinationStatus is the state of a backup on a destination.
@@ -150,6 +170,18 @@ type BackupScheduleStatus struct {
 	LastError     string
 	NextDue       time.Time
 	Overdue       bool
+
+	// DatedAheadID is the newest scheduled backup whose time is still to come, as the
+	// clock of the server that took it was ahead. It does not count for the schedule.
+	DatedAheadID string
+
+	// SigningKeyMissing is set when this server has no key to sign backups, but others were
+	// signed lately, LastSignedID the last.
+	SigningKeyMissing bool
+	LastSignedID      string
+
+	// MissingKeys are the keys that the last backup lacks.
+	MissingKeys []*BackupMissingKey
 }
 
 // BackupList is the list of the backups of a region, newest first.
@@ -331,6 +363,9 @@ type BackupRestoreResponse struct {
 	Restore *BackupRestore
 	Results []*BackupRestoreItemResult
 	Preview *BackupRestorePreview
+
+	// Warnings of a selective restore; those of a full one are in the preview.
+	Warnings []string
 }
 
 // BackupRestorePreview summarizes what a full restore would change. Counts
@@ -406,6 +441,7 @@ type BackupRestore struct {
 	ApprovedAt         time.Time
 	RejectedBy         string
 	Destination        string
+	ManifestChecksum   string
 	ExpiresAt          time.Time
 	PreRestoreBackupID string
 	Preview            *BackupRestorePreview

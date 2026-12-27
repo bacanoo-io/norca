@@ -4,7 +4,10 @@
 package backup
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -20,18 +23,53 @@ import (
 // allowRegionChange is set; the region references of the jobs are not
 // rewritten), or it was taken by a newer Norca version than this one.
 func CheckRestorable(record *structs.BackupRecord, region string, allowRegionChange bool) error {
-	if record.Region != "" && record.Region != region && !allowRegionChange {
+	if record.Region == "" {
+		return fmt.Errorf("backup %s does not say of which region it is", record.ID)
+	}
+	if record.Region != region && !allowRegionChange {
 		return fmt.Errorf("backup %s is of region %q, not %q; the region references of its jobs are not rewritten",
 			record.ID, record.Region, region)
 	}
 	return checkBackupVersion(record, version.NorcaVersion)
 }
 
+// ErrOtherManifest is returned for a backup with a record whose manifest in the store says
+// something else than the record.
+var ErrOtherManifest = errors.New("the manifest in the store is not the one of its record")
+
+// ManifestChecksum returns the SHA-256 of the manifest of the backup that is restored from st,
+// a destination of record. The labels and the pin are not in it: they change afterwards and say
+// nothing about the content. The manifest of a backup that has a record in the region is read
+// from dest for it, and must say the same as the record; the record of any other one was made
+// from its manifest.
+func ManifestChecksum(ctx context.Context, dest Destination, record *structs.BackupRecord, st *structs.BackupDestinationStatus) (string, error) {
+	content, err := NewManifest(record, st).signedPart()
+	if err != nil {
+		return "", err
+	}
+	if record.ModifyIndex != 0 {
+		// The record tells its origin, so no signature is needed.
+		found, err := ReadRecord(ctx, dest, record.ID, nil)
+		if err != nil {
+			return "", fmt.Errorf("failed to read the manifest of backup %s from destination %q: %w", record.ID, dest.Name(), err)
+		}
+		inStore, err := NewManifest(found, found.Destinations[0]).signedPart()
+		if err != nil {
+			return "", err
+		}
+		if !bytes.Equal(inStore, content) {
+			return "", fmt.Errorf("backup %s, destination %q: %w", record.ID, dest.Name(), ErrOtherManifest)
+		}
+	}
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // checkBackupVersion returns an error if a backup was taken by a newer Norca
 // than server. A pre-release is older than its version.
 func checkBackupVersion(record *structs.BackupRecord, server string) error {
 	if record.NorcaVersion == "" {
-		return nil
+		return fmt.Errorf("backup %s does not say which Norca version took it", record.ID)
 	}
 	backupVersion, err := goversion.NewVersion(record.NorcaVersion)
 	if err != nil {
@@ -51,7 +89,7 @@ func checkBackupVersion(record *structs.BackupRecord, server string) error {
 // DownloadState decrypts the state object (the Raft snapshot archive) of a
 // backup into w. The checksum of the stored object is verified before it
 // returns, so a modified or truncated backup is an error, not a partial
-// archive.
+// archive. So is an archive of another state than the record says.
 func DownloadState(ctx context.Context, dest Destination, record *structs.BackupRecord,
 	st *structs.BackupDestinationStatus, ids Identities, w io.Writer) (int64, error) {
 
@@ -60,11 +98,31 @@ func DownloadState(ctx context.Context, dest Destination, record *structs.Backup
 		return 0, err
 	}
 	defer rc.Close()
-	n, err := io.Copy(w, rc)
+	check := newArchiveCheck(record, rc)
+	n, err := io.Copy(w, check)
+	if cerr := check.finish(); err == nil {
+		err = cerr
+	}
 	if err != nil {
 		return n, fmt.Errorf("failed to download the state of backup %s: %w", record.ID, err)
 	}
 	return n, nil
+}
+
+// openOptional opens an object that not every backup has. It returns nil and no error only
+// when the backup was taken without it: one that its record names, and that is not in the
+// store, is an error, because a restore without it would lose what the backup had.
+func openOptional(ctx context.Context, dest Destination, record *structs.BackupRecord,
+	st *structs.BackupDestinationStatus, object string, ids Identities) (io.ReadCloser, error) {
+
+	if st.Objects[object] == nil {
+		return nil, nil
+	}
+	rc, err := OpenObject(ctx, dest, record, st, object, ids)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the %s object of backup %s: %w", object, record.ID, err)
+	}
+	return rc, nil
 }
 
 // ReadKeys decrypts the keyring object of a backup. It returns nil keys
@@ -72,11 +130,8 @@ func DownloadState(ctx context.Context, dest Destination, record *structs.Backup
 func ReadKeys(ctx context.Context, dest Destination, record *structs.BackupRecord,
 	st *structs.BackupDestinationStatus, ids Identities) ([]*structs.RootKey, error) {
 
-	rc, err := OpenObject(ctx, dest, record, st, structs.BackupObjectKeyring, ids)
-	if errors.Is(err, ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
+	rc, err := openOptional(ctx, dest, record, st, structs.BackupObjectKeyring, ids)
+	if rc == nil || err != nil {
 		return nil, err
 	}
 	defer rc.Close()
@@ -97,11 +152,8 @@ func ReadKeys(ctx context.Context, dest Destination, record *structs.BackupRecor
 func ReadSecretStoreKey(ctx context.Context, dest Destination, record *structs.BackupRecord,
 	st *structs.BackupDestinationStatus, ids Identities) ([]byte, error) {
 
-	rc, err := OpenObject(ctx, dest, record, st, structs.BackupObjectSecretStoreKey, ids)
-	if errors.Is(err, ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
+	rc, err := openOptional(ctx, dest, record, st, structs.BackupObjectSecretStoreKey, ids)
+	if rc == nil || err != nil {
 		return nil, err
 	}
 	defer rc.Close()
@@ -117,11 +169,8 @@ func ReadSecretStoreKey(ctx context.Context, dest Destination, record *structs.B
 func ReadConsulKV(ctx context.Context, dest Destination, record *structs.BackupRecord,
 	st *structs.BackupDestinationStatus, ids Identities) (*consulkv.Export, error) {
 
-	rc, err := OpenObject(ctx, dest, record, st, structs.BackupObjectConsulKV, ids)
-	if errors.Is(err, ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
+	rc, err := openOptional(ctx, dest, record, st, structs.BackupObjectConsulKV, ids)
+	if rc == nil || err != nil {
 		return nil, err
 	}
 	defer rc.Close()

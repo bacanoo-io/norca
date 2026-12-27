@@ -7,8 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/backup"
@@ -209,38 +209,29 @@ func (b *Backup) Update(args *structs.BackupUpdateRequest, reply *structs.Backup
 		return err
 	}
 
-	existing, err := b.srv.State().BackupByID(nil, args.ID)
-	if err != nil {
-		return err
-	}
-	if existing == nil {
+	record, err := b.srv.backup.Update(args.ID, func(record *structs.BackupRecord) error {
+		if args.Pinned != nil {
+			record.Pinned = *args.Pinned
+		}
+		if args.Labels != nil {
+			record.Labels = maps.Clone(args.Labels)
+		}
+		for _, k := range args.RemoveLabels {
+			delete(record.Labels, k)
+		}
+		if err := structs.ValidateBackupLabels(record.Labels); err != nil {
+			return structs.NewErrRPCCodedf(http.StatusBadRequest, "invalid labels: %v", err)
+		}
+		return nil
+	})
+	if errors.Is(err, backup.ErrNoRecord) {
 		return structs.NewErrRPCCodedf(http.StatusNotFound, "backup %q not found", args.ID)
 	}
-
-	record := existing.Copy()
-	if args.Pinned != nil {
-		record.Pinned = *args.Pinned
-	}
-	if args.Labels != nil {
-		record.Labels = make(map[string]string, len(args.Labels))
-		for k, v := range args.Labels {
-			record.Labels[k] = v
-		}
-	}
-	for _, k := range args.RemoveLabels {
-		delete(record.Labels, k)
-	}
-	if err := structs.ValidateBackupLabels(record.Labels); err != nil {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest, "invalid labels: %v", err)
-	}
-
-	index, err := b.srv.backup.Update(record)
 	if err != nil {
 		return err
 	}
-	record.ModifyIndex = index
 	reply.Backup = record
-	reply.Index = index
+	reply.Index = record.ModifyIndex
 	return nil
 }
 
@@ -271,26 +262,21 @@ func (b *Backup) Delete(args *structs.BackupDeleteRequest, reply *structs.Generi
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "must specify at least one backup to delete")
 	}
 
-	records, err := b.srv.State().BackupsList(nil)
-	if err != nil {
-		return err
-	}
-	retention := b.srv.backup.Config().RetentionOrDefault()
 	for _, id := range args.IDs {
-		idx := slices.IndexFunc(records, func(r *structs.BackupRecord) bool { return r.ID == id })
-		if idx < 0 {
+		index, err := b.srv.backup.Delete(id)
+		var protected *backup.ProtectedError
+		var inUse *backup.InUseError
+		switch {
+		case errors.Is(err, backup.ErrNoRecord):
 			return structs.NewErrRPCCodedf(http.StatusNotFound, "backup %q not found", id)
-		}
-		record := records[idx]
-		if err := backup.CanDelete(record, records, retention); err != nil {
+		case errors.As(err, &protected):
 			return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
-		}
-		index, err := b.srv.backup.Delete(record)
-		if err != nil {
+		case errors.As(err, &inUse):
+			return structs.NewErrRPCCodedf(http.StatusConflict, "%v", err)
+		case err != nil:
 			return err
 		}
 		reply.Index = index
-		records = slices.Delete(records, idx, idx+1)
 	}
 	return nil
 }

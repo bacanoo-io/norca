@@ -4,6 +4,7 @@
 package backup
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -37,6 +38,14 @@ func TestCheckRestorable(t *testing.T) {
 	invalid := *record
 	invalid.NorcaVersion = "not a version"
 	must.ErrorContains(t, CheckRestorable(&invalid, "eu", false), "invalid Norca version")
+
+	noVersion := *record
+	noVersion.NorcaVersion = ""
+	must.ErrorContains(t, CheckRestorable(&noVersion, "eu", true), "does not say which Norca version")
+
+	noRegion := *record
+	noRegion.Region = ""
+	must.ErrorContains(t, CheckRestorable(&noRegion, "eu", true), "does not say of which region")
 }
 
 // A pre-release comes before its version: what a newer candidate, or the final
@@ -81,4 +90,71 @@ func TestConfig_Approval(t *testing.T) {
 	cfg = DefaultConfig()
 	cfg.ApprovalTTL = time.Second
 	must.ErrorContains(t, cfg.Validate(), "approval_ttl")
+}
+
+// The checksum is the same for the record and for the manifest in the store, and follows the
+// content only.
+func TestManifestChecksum(t *testing.T) {
+	ci.Parallel(t)
+	env := newTestEnv(t, 1024)
+	env.needKey(t, true) // more than a complete backup has in its manifest
+	m := lead(t, New(env.config("primary", "dr"), env.deps))
+	saved, err := m.Save(SaveOptions{Labels: map[string]string{"note": "first"}})
+	must.NoError(t, err)
+	must.SliceNotEmpty(t, saved.MissingKeys)
+	key := "norca/eu/" + saved.Path + "/" + ManifestKey
+	bucket := "bucket-primary"
+
+	checksum := func(record *structs.BackupRecord, destination string) (string, error) {
+		dest, st, err := m.ReadDestination(record, destination)
+		must.NoError(t, err)
+		return ManifestChecksum(t.Context(), dest, record, st)
+	}
+	inStore := func() string {
+		record, err := m.LoadRecord(t.Context(), saved.ID, "primary")
+		must.NoError(t, err)
+		sum, err := checksum(record, "primary")
+		must.NoError(t, err)
+		return sum
+	}
+	expected, err := checksum(env.record(t, saved.ID), "primary")
+	must.NoError(t, err)
+	must.Eq(t, expected, inStore())
+	other, err := checksum(env.record(t, saved.ID), "dr")
+	must.NoError(t, err)
+	must.NotEq(t, expected, other)
+
+	_, err = m.Update(saved.ID, func(r *structs.BackupRecord) error {
+		r.Pinned, r.Labels = true, map[string]string{"note": "second"}
+		return nil
+	})
+	must.NoError(t, err)
+	sum, err := checksum(env.record(t, saved.ID), "primary")
+	must.NoError(t, err)
+	must.Eq(t, expected, sum)
+	must.Eq(t, expected, inStore())
+
+	original := env.s3.Object(bucket, key)
+	for name, change := range map[string]func(*Manifest){
+		"checksum":     func(m *Manifest) { m.Objects[structs.BackupObjectState].SHA256 = "00" },
+		"no keyring":   func(m *Manifest) { delete(m.Objects, structs.BackupObjectKeyring) },
+		"missing keys": func(m *Manifest) { m.MissingKeys = nil },
+		"index":        func(m *Manifest) { m.RaftIndex++ },
+	} {
+		var manifest Manifest
+		must.NoError(t, json.Unmarshal(original, &manifest))
+		change(&manifest)
+		buf, err := json.Marshal(&manifest)
+		must.NoError(t, err)
+		env.s3.PutObject(bucket, key, buf)
+		must.NotEq(t, expected, inStore(), must.Sprint(name))
+		_, err = checksum(env.record(t, saved.ID), "primary")
+		must.ErrorIs(t, err, ErrOtherManifest, must.Sprint(name))
+	}
+
+	dest, err := m.Destination("primary")
+	must.NoError(t, err)
+	must.NoError(t, dest.DeletePrefix(t.Context(), saved.Path+"/"+ManifestKey))
+	_, err = checksum(env.record(t, saved.ID), "primary")
+	must.ErrorIs(t, err, ErrNotFound)
 }

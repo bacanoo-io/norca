@@ -7,7 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"io"
 	"sync"
@@ -41,6 +41,14 @@ type Loaded struct {
 	// ConsulKV is the Consul KV bucket of the system bus in the backup
 	// (Norca); nil if the backup has none (no bus, or no bucket yet).
 	ConsulKV *consulkv.Export
+}
+
+// with returns the backup with the record of the current request: the one of the request that
+// loaded it can be older, or have been checked with other keys.
+func (l *Loaded) with(record *structs.BackupRecord) *Loaded {
+	nl := *l
+	nl.Record = record
+	return &nl
 }
 
 // RestoreFunc restores a Raft snapshot archive into a new state store.
@@ -102,37 +110,46 @@ func (m *Manager) Load(ctx context.Context, record *structs.BackupRecord, destNa
 	if err != nil {
 		return nil, err
 	}
-	dest, _, err := m.ReadDestination(record, destName)
+	dest, st, err := m.ReadDestination(record, destName)
 	if err != nil {
 		return nil, err
 	}
 
-	sum := sha256.Sum256([]byte(record.ID + "\x00" + dest.Name() + "\x00" + identity))
+	// The manifest of a backup that has no record can have changed since the last load.
+	objects, err := json.Marshal(st.Objects)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256([]byte(record.ID + "\x00" + dest.Name() + "\x00" + string(objects) + "\x00" + identity))
 	key := hex.EncodeToString(sum[:])
 
 	// clean room bugfix: the cache is checked under its own lock; only the
 	// loads are serialized, so a cache hit no longer waits for the download
 	// and restore of another backup.
 	if loaded := m.cache.lookup(key); loaded != nil {
-		return loaded, nil
+		return loaded.with(record), nil
 	}
 	m.cache.loadMu.Lock()
 	defer m.cache.loadMu.Unlock()
 	// Loaded meanwhile by the request this one waited for.
 	if loaded := m.cache.lookup(key); loaded != nil {
-		return loaded, nil
+		return loaded.with(record), nil
 	}
 
 	loaded := &Loaded{Record: record, Destination: dest.Name()}
 
-	rc, err := m.Open(ctx, record, dest.Name(), structs.BackupObjectState, ids)
+	rc, err := OpenObject(ctx, dest, record, st, structs.BackupObjectState, ids)
 	if err != nil {
 		return nil, err
 	}
-	store, err := restore(rc)
+	check := newArchiveCheck(record, rc)
+	store, err := restore(check)
 	if err == nil {
 		// Make sure the whole object was read, so its checksum is verified.
-		_, err = io.Copy(io.Discard, rc)
+		_, err = io.Copy(io.Discard, check)
+	}
+	if cerr := check.finish(); err == nil {
+		err = cerr
 	}
 	rc.Close()
 	if err != nil {
@@ -140,51 +157,14 @@ func (m *Manager) Load(ctx context.Context, record *structs.BackupRecord, destNa
 	}
 	loaded.State = store
 
-	rc, err = m.Open(ctx, record, dest.Name(), structs.BackupObjectKeyring, ids)
-	switch {
-	case errors.Is(err, ErrNotFound):
-	case err != nil:
+	if loaded.Keys, err = ReadKeys(ctx, dest, record, st, ids); err != nil {
 		return nil, err
-	default:
-		loaded.Keys, err = DecodeKeyring(rc)
-		if err == nil {
-			_, err = io.Copy(io.Discard, rc)
-		}
-		rc.Close()
-		if err != nil {
-			return nil, fmt.Errorf("failed to load the keyring of backup %s: %w", record.ID, err)
-		}
 	}
-
-	rc, err = m.Open(ctx, record, dest.Name(), structs.BackupObjectSecretStoreKey, ids)
-	switch {
-	case errors.Is(err, ErrNotFound):
-	case err != nil:
+	if loaded.SecretStoreKey, err = ReadSecretStoreKey(ctx, dest, record, st, ids); err != nil {
 		return nil, err
-	default:
-		loaded.SecretStoreKey, err = DecodeSecretStoreKey(rc)
-		rc.Close()
-		if err != nil {
-			return nil, fmt.Errorf("failed to load the secret store key of backup %s: %w", record.ID, err)
-		}
 	}
-
-	rc, err = m.Open(ctx, record, dest.Name(), structs.BackupObjectConsulKV, ids)
-	switch {
-	case errors.Is(err, ErrNotFound):
-	case err != nil:
+	if loaded.ConsulKV, err = ReadConsulKV(ctx, dest, record, st, ids); err != nil {
 		return nil, err
-	default:
-		loaded.ConsulKV, err = consulkv.Decode(rc)
-		if err == nil {
-			// The decoder stops after the JSON value; the checksum is
-			// verified at the end of the object.
-			_, err = io.Copy(io.Discard, rc)
-		}
-		rc.Close()
-		if err != nil {
-			return nil, fmt.Errorf("failed to load the Consul KV of backup %s: %w", record.ID, err)
-		}
 	}
 
 	m.cache.mu.Lock()

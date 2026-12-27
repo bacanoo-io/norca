@@ -107,6 +107,54 @@ func TestAuditFile_Rotation(t *testing.T) {
 	must.Len(t, 1, g.Rotated())
 }
 
+// Only the files that the device has rotated itself count, and are deleted.
+func TestAuditFile_FilesOfOthers(t *testing.T) {
+	ci.Parallel(t)
+	path := filepath.Join(t.TempDir(), "audit.log")
+	others := []string{path + ".1.gz", path + ".20260101T000000.000000000Z.gz", path + ".README"}
+	for _, name := range others {
+		must.NoError(t, os.WriteFile(name, []byte("archive"), 0o600))
+	}
+	d, err := NewAuditFile(AuditFileConfig{Path: path, RotateBytes: 1, RotateMaxFiles: 2}, testlog.HCLogger(t))
+	must.NoError(t, err)
+	defer d.Close()
+	clock := time.Now()
+	d.now = func() time.Time { clock = clock.Add(time.Second); return clock }
+	for range 5 {
+		must.NoError(t, d.Log(t.Context(), &audit.Entry{Type: "request", Time: clock}))
+	}
+	must.Len(t, 2, d.Rotated())
+	for _, name := range others {
+		must.FileExists(t, name)
+	}
+}
+
+// A server that starts more often than the file is rotated by age.
+func TestAuditFile_AgeAfterRestart(t *testing.T) {
+	ci.Parallel(t)
+	before := time.Now().Add(-25 * time.Hour)
+	for _, tc := range []struct {
+		name    string
+		content string
+		rotated int
+	}{
+		{"old", `{"time":"` + before.Format(time.RFC3339Nano) + `"}` + "\n", 1},
+		{"young", `{"time":"` + time.Now().Add(-23*time.Hour).Format(time.RFC3339Nano) + `"}` + "\n", 0},
+		{"no time in it: that of the file", "other\n", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := AuditFileConfig{Path: filepath.Join(t.TempDir(), "audit.log"), RotateDuration: 24 * time.Hour}
+			must.NoError(t, os.WriteFile(cfg.Path, []byte(tc.content), 0o600))
+			must.NoError(t, os.Chtimes(cfg.Path, before, before))
+			d, err := NewAuditFile(cfg, testlog.HCLogger(t))
+			must.NoError(t, err)
+			defer d.Close()
+			must.NoError(t, d.Log(t.Context(), &audit.Entry{Type: "request", Time: time.Now()}))
+			must.Len(t, tc.rotated, d.Rotated())
+		})
+	}
+}
+
 // auditRig is an audit file that wants to rotate at every record, with a clock
 // and a rename that the test controls.
 type auditRig struct {

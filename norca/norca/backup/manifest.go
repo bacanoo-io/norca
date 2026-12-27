@@ -84,6 +84,20 @@ func PathFor(id string) (string, error) {
 	return path.Join(t.Format("2006/01/02"), id), nil
 }
 
+// splitKey returns the backup ID and the name of an object in the folder of a backup, from
+// its key on a destination.
+func splitKey(key string) (id, name string, ok bool) {
+	folder, name := path.Split(key)
+	id = path.Base(folder)
+	expected, err := PathFor(id)
+	return id, name, err == nil && folder == expected+"/" && name != ""
+}
+
+func isBackupKey(key string) bool {
+	_, _, ok := splitKey(key)
+	return ok
+}
+
 // Manifest is the unencrypted description of a backup on a destination. It
 // holds counts only, never names or content, so backups can be listed
 // without decrypting them.
@@ -105,9 +119,18 @@ type Manifest struct {
 	Labels       map[string]string          `json:"labels,omitempty"`
 	Pinned       bool                       `json:"pinned"`
 
+	// MissingKeys are the keys that the state needs and that are not in the backup.
+	MissingKeys []*ManifestMissingKey `json:"missing_keys,omitempty"`
+
 	// Seals are the keyring seals that wrapped the keys of the region when
 	// the backup was taken (Norca).
 	Seals []*ManifestSeal `json:"seals,omitempty"`
+}
+
+// ManifestMissingKey is a key that the backup lacks.
+type ManifestMissingKey struct {
+	KeyID     string `json:"key_id"`
+	NeededFor string `json:"needed_for"`
 }
 
 // ManifestSeal is a keyring seal of the region of a backup. It never holds
@@ -163,6 +186,9 @@ func NewManifest(b *structs.BackupRecord, d *structs.BackupDestinationStatus) *M
 		Labels:  maps.Clone(b.Labels),
 		Pinned:  b.Pinned,
 	}
+	for _, k := range b.MissingKeys {
+		m.MissingKeys = append(m.MissingKeys, &ManifestMissingKey{KeyID: k.KeyID, NeededFor: k.NeededFor})
+	}
 	for _, s := range b.Seals {
 		m.Seals = append(m.Seals, &ManifestSeal{Type: s.Type, KeyID: s.KeyID, Threshold: s.Threshold, Shares: s.Shares})
 	}
@@ -174,6 +200,27 @@ func NewManifest(b *structs.BackupRecord, d *structs.BackupDestinationStatus) *M
 		m.Objects[name] = mo
 	}
 	return m
+}
+
+// check returns an error if a manifest found in a store can't be of the backup id: every
+// object must be one that a backup has, under its own key in the folder of the backup.
+func (m *Manifest) check(id string) error {
+	if m.ID != id {
+		return fmt.Errorf("manifest of backup %s has ID %q", id, m.ID)
+	}
+	for name, o := range m.Objects {
+		key, err := ObjectKey(name)
+		if err != nil || name == structs.BackupObjectManifest || o == nil || o.Key != key {
+			return fmt.Errorf("manifest of backup %s has an invalid object %q", id, name)
+		}
+	}
+	if slices.Contains(m.Seals, nil) {
+		return fmt.Errorf("manifest of backup %s has an invalid seal", id)
+	}
+	if slices.Contains(m.MissingKeys, nil) {
+		return fmt.Errorf("manifest of backup %s has an invalid missing key", id)
+	}
+	return nil
 }
 
 // Record returns a backup record built from the manifest found on a
@@ -199,7 +246,7 @@ func (m *Manifest) Record(dest Destination, backupPath string) *structs.BackupRe
 	for _, s := range m.Seals {
 		seals = append(seals, &structs.SealInfo{Type: s.Type, KeyID: s.KeyID, Threshold: s.Threshold, Shares: s.Shares})
 	}
-	return &structs.BackupRecord{
+	record := &structs.BackupRecord{
 		Seals:        seals,
 		ID:           m.ID,
 		Region:       m.Region,
@@ -219,4 +266,12 @@ func (m *Manifest) Record(dest Destination, backupPath string) *structs.BackupRe
 		Labels:       maps.Clone(m.Labels),
 		Pinned:       m.Pinned,
 	}
+	for _, k := range m.MissingKeys {
+		record.MissingKeys = append(record.MissingKeys, &structs.BackupMissingKey{KeyID: k.KeyID, NeededFor: k.NeededFor})
+	}
+	if !record.Whole() {
+		record.Status = structs.BackupStatusPartial
+		record.StatusDescription = describeMissingKeys(record.MissingKeys)
+	}
+	return record
 }

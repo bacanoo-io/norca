@@ -43,6 +43,9 @@ type DrainingJobWatcher interface {
 	// Migrated is allocations for draining jobs that have transitioned to
 	// stop. There is no guarantee that duplicates won't be published.
 	Migrated() <-chan []*structs.Allocation
+
+	// Done is closed when the watcher has ended after its context (Norca).
+	Done() <-chan struct{}
 }
 
 // drainingJobWatcher is used to watch draining jobs and emit events when
@@ -72,6 +75,9 @@ type drainingJobWatcher struct {
 	drainCh    chan *DrainRequest
 	migratedCh chan []*structs.Allocation
 
+	// done is closed at the end of watch
+	done chan struct{}
+
 	l sync.RWMutex
 }
 
@@ -98,6 +104,7 @@ func newDrainingJobWatcher(ctx context.Context, limiter *rate.Limiter, state *st
 		jobs:        make(map[structs.NamespacedID]struct{}, 64),
 		drainCh:     make(chan *DrainRequest),
 		migratedCh:  make(chan []*structs.Allocation),
+		done:        make(chan struct{}),
 
 		markedCheckInterval: markedCheckInterval,
 	}
@@ -138,6 +145,11 @@ func (w *drainingJobWatcher) Migrated() <-chan []*structs.Allocation {
 	return w.migratedCh
 }
 
+// Done is closed when the watcher has ended.
+func (w *drainingJobWatcher) Done() <-chan struct{} {
+	return w.done
+}
+
 // deregisterJob removes the job from being watched. queryCtx is the query context of the
 // pass that found the job done. When jobs were registered since, the job stays, and the
 // next pass, which starts from the first index, decides again (Norca).
@@ -157,6 +169,7 @@ func (w *drainingJobWatcher) deregisterJob(queryCtx context.Context, jobID, name
 
 // watch is the long lived watching routine that detects job drain changes.
 func (w *drainingJobWatcher) watch() {
+	defer close(w.done)
 	timer, stop := helper.NewSafeTimer(stateReadErrorDelay)
 	defer stop()
 

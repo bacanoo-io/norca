@@ -87,3 +87,33 @@ func TestStateStore_BackupEvents(t *testing.T) {
 	must.Eq(t, structs.TypeBackupRestoreStarted, evs[0].Type)
 	must.Eq(t, []string{b.ID}, evs[0].FilterKeys)
 }
+
+// TestStateStore_BackupEvents_MissingKeys checks what a subscriber learns of a backup that lacks
+// a key: that it failed, as somebody who waits for failures has to act on it.
+func TestStateStore_BackupEvents_MissingKeys(t *testing.T) {
+	ci.Parallel(t)
+	s := TestStateStoreCfg(t, TestStateStorePublisher(t))
+	defer s.StopEventBroker()
+
+	lacksKey := &structs.BackupRecord{ID: "20261024T130000Z-10", Status: structs.BackupStatusPartial,
+		MissingKeys: []*structs.BackupMissingKey{{KeyID: "lost", NeededFor: "2 variables"}}}
+	oneStore := &structs.BackupRecord{ID: "20261024T140000Z-20", Status: structs.BackupStatusPartial,
+		Destinations: []*structs.BackupDestinationStatus{
+			{Name: "primary", Status: structs.BackupDestinationStatusVerified},
+			{Name: "offsite", Status: structs.BackupDestinationStatusFailed},
+		}}
+	must.NoError(t, s.UpsertBackups(structs.BackupUpsertRequestType, 100, []*structs.BackupRecord{lacksKey}))
+	must.NoError(t, s.UpsertBackups(structs.BackupUpsertRequestType, 101, []*structs.BackupRecord{oneStore}))
+
+	events := eventsFrom(t, s, "*", 100, 2)
+	must.Len(t, 2, events)
+	must.Eq(t, structs.TypeBackupFailed, events[0].Type)
+	must.Eq(t, lacksKey.ID, events[0].Key)
+	payload, ok := events[0].Payload.(*structs.BackupEvent)
+	must.True(t, ok)
+	must.Eq(t, structs.BackupStatusPartial, payload.Backup.Status)
+	must.Eq(t, lacksKey.MissingKeys, payload.Backup.MissingKeys)
+
+	must.Eq(t, structs.TypeBackupCompleted, events[1].Type)
+	must.Eq(t, oneStore.ID, events[1].Key)
+}

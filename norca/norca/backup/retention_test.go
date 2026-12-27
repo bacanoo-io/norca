@@ -42,7 +42,7 @@ func TestExpired_GFS(t *testing.T) {
 	// 60 days of hourly backups.
 	records := hourlyRecords(start, 60*24)
 
-	expired := Expired(records, &RetentionConfig{KeepHourly: 24, KeepDaily: 14, KeepWeekly: 8, KeepMonthly: 12, MinKeep: 3})
+	expired := Expired(records, &RetentionConfig{KeepHourly: 24, KeepDaily: 14, KeepWeekly: 8, KeepMonthly: 12, MinKeep: 3}, time.Now())
 	kept := len(records) - len(expired)
 	// 24 hourly; 14 daily of which the newest day is already kept;
 	// weekly and monthly add the last backup of older weeks and months.
@@ -75,7 +75,7 @@ func TestExpired_PinnedMinKeepFailed(t *testing.T) {
 		})
 	}
 
-	expired := Expired(records, &RetentionConfig{MinKeep: 2, KeepFailed: 1})
+	expired := Expired(records, &RetentionConfig{MinKeep: 2, KeepFailed: 1}, time.Now())
 	// Kept: the pinned one, the 2 newest, the newest failed one.
 	must.Len(t, 7+3, expired)
 	for _, r := range expired {
@@ -85,17 +85,17 @@ func TestExpired_PinnedMinKeepFailed(t *testing.T) {
 	}
 
 	// Nothing is deleted while fewer than min_keep exist, however old.
-	must.Len(t, 0, Expired(hourlyRecords(start, 3), &RetentionConfig{MinKeep: 3}))
+	must.Len(t, 0, Expired(hourlyRecords(start, 3), &RetentionConfig{MinKeep: 3}, time.Now()))
 }
 
 func TestCanDelete(t *testing.T) {
 	ci.Parallel(t)
 	records := hourlyRecords(time.Now().Add(-10*time.Hour), 5)
 	r := &RetentionConfig{MinKeep: 2}
-	must.NoError(t, CanDelete(records[0], records, r))
-	must.ErrorContains(t, CanDelete(records[4], records, r), "min_keep")
+	must.NoError(t, CanDelete(records[0], records, r, time.Now()))
+	must.ErrorContains(t, CanDelete(records[4], records, r, time.Now()), "min_keep")
 	records[0].Pinned = true
-	must.ErrorContains(t, CanDelete(records[0], records, r), "pinned")
+	must.ErrorContains(t, CanDelete(records[0], records, r, time.Now()), "pinned")
 }
 
 func TestSchedule(t *testing.T) {
@@ -168,4 +168,55 @@ func TestConfig_Validate(t *testing.T) {
 	cfg = DefaultConfig()
 	cfg.Schedule = "not a cron"
 	must.ErrorContains(t, cfg.Validate(), "invalid schedule")
+}
+
+// One leader had a clock that was ahead. Its backups neither hold up the schedule until
+// their time nor push out the new ones.
+func TestBackupsDatedAhead(t *testing.T) {
+	ci.Parallel(t)
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.Destinations = []*DestinationConfig{{Name: "a"}}
+	cfg.Jitter = 0
+	now := time.Date(2026, 10, 24, 14, 20, 0, 0, time.UTC)
+	normal := hourlyRecords(now.Add(-150*time.Minute), 3) // the last one at 13:50
+	ahead := hourlyRecords(now.AddDate(1, 0, 0), 30)
+	last := ahead[len(ahead)-1].ID
+
+	for _, tc := range []struct {
+		name    string
+		records []*structs.BackupRecord
+		due     time.Time
+		ahead   string
+	}{
+		{"with others", slices.Concat(normal, ahead), time.Date(2026, 10, 24, 14, 0, 0, 0, time.UTC), last},
+		{"alone", ahead, now, last},
+		{"the usual difference of two clocks", hourlyRecords(now.Add(30*time.Second), 1), time.Date(2026, 10, 24, 15, 0, 0, 0, time.UTC), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := cfg.ScheduleStatus(tc.records, "eu", now)
+			must.Eq(t, tc.due, status.NextDue)
+			must.Eq(t, tc.ahead, status.DatedAheadID)
+			must.StrNotContains(t, status.LastSuccessID, "2027")
+		})
+	}
+
+	t.Run("a failed one", func(t *testing.T) {
+		failed := hourlyRecords(now.AddDate(1, 0, 0), 1)
+		failed[0].Status = structs.BackupStatusFailed
+		must.Eq(t, now, cfg.schedule(failed, "eu", now).due)
+	})
+
+	t.Run("retention", func(t *testing.T) {
+		r := &RetentionConfig{MinKeep: 3, KeepHourly: 24}
+		expired := ids(Expired(slices.Concat(normal, ahead), r, now))
+		for _, b := range normal {
+			must.SliceNotContains(t, expired, b.ID)
+		}
+		must.Len(t, len(ahead)-24, expired)
+
+		r = &RetentionConfig{MinKeep: 2}
+		must.ErrorContains(t, CanDelete(normal[1], slices.Concat(normal, ahead), r, now), "min_keep")
+		must.NoError(t, CanDelete(normal[0], slices.Concat(normal, ahead), r, now))
+	})
 }

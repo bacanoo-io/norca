@@ -19,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/backup/s3fake"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/version"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
 )
@@ -37,7 +38,8 @@ type testEnv struct {
 	store    *state.StateStore
 	identity *age.X25519Identity
 	s3       *s3fake.Server
-	snapshot []byte
+	payload  []byte // of the state in every snapshot
+	snapshot []byte // the archive of the last one
 	keys     []*structs.RootKey
 	index    atomic.Uint64
 	deps     *Deps
@@ -52,10 +54,10 @@ func newTestEnv(t *testing.T, snapshotSize int) *testEnv {
 		store:    state.TestStateStore(t),
 		identity: identity,
 		s3:       s3fake.New(),
-		snapshot: make([]byte, snapshotSize),
+		payload:  make([]byte, snapshotSize),
 	}
 	t.Cleanup(env.s3.Close)
-	_, err = rand.Read(env.snapshot)
+	_, err = rand.Read(env.payload)
 	must.NoError(t, err)
 	env.index.Store(1000)
 
@@ -68,7 +70,10 @@ func newTestEnv(t *testing.T, snapshotSize int) *testEnv {
 		ServerName:   "srv-1",
 		ServersReady: func() bool { return true },
 		Snapshot: func() (Snapshot, error) {
-			return &memSnapshot{data: env.snapshot, index: env.index.Add(1)}, nil
+			index := env.index.Add(1)
+			env.snapshot = testArchive(t, index, &structs.SnapshotHeader{
+				Region: "eu", NorcaVersion: version.NorcaVersion, CreateTime: time.Now().UnixNano()}, env.payload)
+			return &memSnapshot{data: env.snapshot, index: index}, nil
 		},
 		Keyring: func() ([]*structs.RootKey, error) { return env.keys, nil },
 		State:   func() *state.StateStore { return env.store },
@@ -264,11 +269,13 @@ func TestManager_UpdateDelete(t *testing.T) {
 	must.NoError(t, err)
 
 	// Pin and label.
-	updated := first.Copy()
-	updated.Pinned = true
-	updated.Labels = map[string]string{"note": "keep"}
-	_, err = m.Update(updated)
+	updated, err := m.Update(first.ID, func(r *structs.BackupRecord) error {
+		r.Pinned = true
+		r.Labels = map[string]string{"note": "keep"}
+		return nil
+	})
 	must.NoError(t, err)
+	must.True(t, updated.Pinned)
 	var manifest Manifest
 	must.NoError(t, json.Unmarshal(env.s3.Object("bucket-primary", "norca/eu/"+first.Path+"/"+ManifestKey), &manifest))
 	must.True(t, manifest.Pinned)
@@ -301,11 +308,13 @@ func TestManager_UpdateDelete(t *testing.T) {
 	must.True(t, found)
 
 	// Manual deletion.
+	_, err = m.Delete(first.ID)
+	must.ErrorContains(t, err, "pinned")
+	_, err = m.Update(first.ID, func(r *structs.BackupRecord) error { r.Pinned = false; return nil })
+	must.NoError(t, err)
+	_, err = m.Delete(first.ID)
+	must.NoError(t, err)
 	stored, err := env.store.BackupByID(nil, first.ID)
-	must.NoError(t, err)
-	_, err = m.Delete(stored)
-	must.NoError(t, err)
-	stored, err = env.store.BackupByID(nil, first.ID)
 	must.NoError(t, err)
 	must.Nil(t, stored)
 }

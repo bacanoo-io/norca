@@ -384,13 +384,9 @@ func TestManager_Directory(t *testing.T) {
 	}
 
 	// Manual deletion.
-	unpinned := first.Copy()
-	unpinned.Pinned = false
-	_, err = m.Update(unpinned)
+	_, err = m.Update(first.ID, func(r *structs.BackupRecord) error { r.Pinned = false; return nil })
 	must.NoError(t, err)
-	rec, err := env.store.BackupByID(nil, first.ID)
-	must.NoError(t, err)
-	_, err = m.Delete(rec)
+	_, err = m.Delete(first.ID)
 	must.NoError(t, err)
 	must.StrNotContains(t, strings.Join(files(t, dir), "\n"), first.ID)
 }
@@ -423,7 +419,7 @@ func TestManager_DirectoryNotShared(t *testing.T) {
 	must.ErrorContains(t, err, "shared storage")
 	must.ErrorContains(t, err, `by server "srv-1"`)
 
-	m.checkSharedStorage()
+	m.checkSharedStorage(t.Context())
 	must.StrContains(t, logs.String(), "backup missing on a directory destination")
 	must.StrContains(t, logs.String(), "shared storage")
 
@@ -436,7 +432,7 @@ func TestManager_DirectoryNotShared(t *testing.T) {
 	must.NotNil(t, rec)
 
 	// A manual deletion removes the record with a warning.
-	_, err = m.Delete(rec)
+	_, err = m.Delete(rec.ID)
 	must.NoError(t, err)
 	rec, err = env.store.BackupByID(nil, first.ID)
 	must.NoError(t, err)
@@ -493,7 +489,7 @@ func TestManager_LoadCacheHitDoesNotWait(t *testing.T) {
 	}()
 	select {
 	case ld := <-hit:
-		must.True(t, ld == cached, must.Sprint("the cached backup is served"))
+		must.True(t, ld.State == cached.State, must.Sprint("the cached backup is served"))
 	case <-time.After(5 * time.Second):
 		t.Fatal("a cache hit waited for the load of another backup")
 	}

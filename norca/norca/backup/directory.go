@@ -12,7 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -41,6 +43,66 @@ type dirDestination struct {
 	// backup that its record lists on the destination but that is missing
 	// then points at the shared storage requirement.
 	server bool
+
+	// hanging is closed when the last call that was given up has returned; nil without
+	// one. See do.
+	mu      sync.Mutex
+	hanging <-chan struct{}
+}
+
+// hangTime is how long a call may go on after its context has ended, before it counts as
+// one that hangs.
+const hangTime = 5 * time.Second
+
+// do calls f, which uses the filesystem, and gives it up some time after the end of ctx: a
+// network mount whose server is gone does not return. The goroutine stays until it does.
+// There is never more than that: until then every other call is refused at once.
+func (d *dirDestination) do(ctx context.Context, f func() error) error {
+	d.mu.Lock()
+	hanging := d.hanging
+	d.mu.Unlock()
+	if hanging != nil {
+		select {
+		case <-hanging:
+		default:
+			return fmt.Errorf("%s does not answer", fileURL(d.root))
+		}
+	}
+
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		err = f()
+	}()
+	select {
+	case <-done:
+		return err
+	case <-ctx.Done():
+	}
+	timer := time.NewTimer(hangTime)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return err
+	case <-timer.C:
+	}
+	d.mu.Lock()
+	d.hanging = done
+	d.mu.Unlock()
+	return fmt.Errorf("%s does not answer: %w", fileURL(d.root), ctx.Err())
+}
+
+// value is do for a function with a result.
+func value[T any](ctx context.Context, d *dirDestination, f func() (T, error)) (T, error) {
+	var v, none T
+	if err := d.do(ctx, func() (err error) {
+		v, err = f()
+		return err
+	}); err != nil {
+		return none, err // f may still run and write v
+	}
+	return v, nil
 }
 
 // newDirDestination creates a directory destination. It does not touch the
@@ -133,6 +195,10 @@ func (c ctxReader) Read(p []byte) (int, error) {
 // the rename where the OS supports it. Files are created 0600, directories
 // 0700.
 func (d *dirDestination) Put(ctx context.Context, key string, r io.Reader, size int64, _ string) error {
+	return d.do(ctx, func() error { return d.put(ctx, key, r, size) })
+}
+
+func (d *dirDestination) put(ctx context.Context, key string, r io.Reader, size int64) error {
 	full, err := d.resolve(key)
 	if err != nil {
 		return err
@@ -164,6 +230,9 @@ func (d *dirDestination) Put(ctx context.Context, key string, r io.Reader, size 
 		err = cerr
 	}
 	if err == nil {
+		err = ctx.Err() // the caller may have given up
+	}
+	if err == nil {
 		err = os.Rename(tmp.Name(), full)
 	}
 	if err != nil {
@@ -193,7 +262,55 @@ func syncDir(dir string) error {
 	return err
 }
 
-func (d *dirDestination) Get(_ context.Context, key string) (io.ReadCloser, error) {
+// Get opens an object. As with an S3 store the reading ends with ctx.
+func (d *dirDestination) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	return value(ctx, d, func() (io.ReadCloser, error) {
+		f, err := d.open(key)
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil { // the caller may have given up
+			f.Close()
+			return nil, err
+		}
+		return readAhead(ctx, f), nil
+	})
+}
+
+// aheadReader reads a file in a goroutine, so that a read that hangs can be given up.
+type aheadReader struct {
+	*io.PipeReader
+	stop   func() bool
+	closed chan struct{}
+}
+
+func readAhead(ctx context.Context, f *os.File) *aheadReader {
+	pr, pw := io.Pipe()
+	r := &aheadReader{PipeReader: pr, closed: make(chan struct{})}
+	r.stop = context.AfterFunc(ctx, func() { pw.CloseWithError(ctx.Err()) })
+	go func() {
+		defer close(r.closed)
+		_, err := io.Copy(pw, f)
+		f.Close()
+		pw.CloseWithError(err)
+	}()
+	return r
+}
+
+// Close waits for the end of the file, but not when a read hangs.
+func (r *aheadReader) Close() error {
+	r.stop()
+	err := r.PipeReader.Close()
+	timer := time.NewTimer(hangTime)
+	defer timer.Stop()
+	select {
+	case <-r.closed:
+	case <-timer.C:
+	}
+	return err
+}
+
+func (d *dirDestination) open(key string) (*os.File, error) {
 	full, err := d.resolve(key)
 	if err != nil {
 		return nil, err
@@ -212,7 +329,11 @@ func (d *dirDestination) Get(_ context.Context, key string) (io.ReadCloser, erro
 	return f, nil
 }
 
-func (d *dirDestination) Size(_ context.Context, key string) (int64, error) {
+func (d *dirDestination) Size(ctx context.Context, key string) (int64, error) {
+	return value(ctx, d, func() (int64, error) { return d.size(key) })
+}
+
+func (d *dirDestination) size(key string) (int64, error) {
 	full, err := d.resolve(key)
 	if err != nil {
 		return 0, err
@@ -235,7 +356,11 @@ func (d *dirDestination) wrapErr(key string, err error) error {
 }
 
 // exists reports whether the folder or file of a key exists.
-func (d *dirDestination) exists(key string) (bool, error) {
+func (d *dirDestination) exists(ctx context.Context, key string) (bool, error) {
+	return value(ctx, d, func() (bool, error) { return d.lookup(key) })
+}
+
+func (d *dirDestination) lookup(key string) (bool, error) {
 	full, err := d.resolve(key)
 	if err != nil {
 		return false, err
@@ -254,7 +379,11 @@ func (d *dirDestination) exists(key string) (bool, error) {
 // DeletePrefix deletes the files under a key prefix, then the directories it
 // leaves empty, up to the root of the destination. A prefix ending in "/" is
 // a folder; the root itself is never removed.
-func (d *dirDestination) DeletePrefix(_ context.Context, prefix string) error {
+func (d *dirDestination) DeletePrefix(ctx context.Context, prefix string) error {
+	return d.do(ctx, func() error { return d.deletePrefix(prefix) })
+}
+
+func (d *dirDestination) deletePrefix(prefix string) error {
 	full, err := d.resolve(prefix)
 	if err != nil {
 		return err
@@ -312,7 +441,11 @@ func (d *dirDestination) removeEmptyParents(dir string) {
 
 // AbortIncompleteUploads removes the temporary files of interrupted writes
 // under a key prefix (a folder).
-func (d *dirDestination) AbortIncompleteUploads(_ context.Context, prefix string) (int, error) {
+func (d *dirDestination) AbortIncompleteUploads(ctx context.Context, prefix string) (int, error) {
+	return value(ctx, d, func() (int, error) { return d.removeTemporary(prefix) })
+}
+
+func (d *dirDestination) removeTemporary(prefix string) (int, error) {
 	full, err := d.resolve(prefix)
 	if err != nil {
 		return 0, err
@@ -340,6 +473,15 @@ func (d *dirDestination) AbortIncompleteUploads(_ context.Context, prefix string
 	return removed, nil
 }
 
+func (d *dirDestination) BackupKeys(ctx context.Context) ([]string, error) {
+	// The folder of a backup is <year>/<month>/<day>/<id>.
+	keys, err := value(ctx, d, func() ([]string, error) { return fs.Glob(os.DirFS(d.root), "20??/??/??/*/*") })
+	if err != nil {
+		return nil, fmt.Errorf("failed to list %s: %w", d.Location(""), err)
+	}
+	return slices.DeleteFunc(keys, func(key string) bool { return !isBackupKey(key) }), nil
+}
+
 func (d *dirDestination) PresignGet(_ context.Context, key string, _ time.Duration) (string, error) {
 	return "", fmt.Errorf("%w; the object is %s on the servers", ErrNoDownloadURL, d.Location(key))
 }
@@ -357,12 +499,12 @@ func sharedStorageHint(d *dirDestination, record *structs.BackupRecord) string {
 // missingError adds the shared storage requirement to a missing object of a
 // backup recorded on a directory destination of the server, when the whole
 // folder of the backup is missing.
-func missingError(dest Destination, record *structs.BackupRecord, err error) error {
+func missingError(ctx context.Context, dest Destination, record *structs.BackupRecord, err error) error {
 	d, ok := dest.(*dirDestination)
 	if !ok || !d.server || !errors.Is(err, ErrNotFound) {
 		return err
 	}
-	if found, ferr := d.exists(record.Path); ferr != nil || found {
+	if found, ferr := d.exists(ctx, record.Path); ferr != nil || found {
 		return err
 	}
 	return fmt.Errorf("%w; %s", err, sharedStorageHint(d, record))

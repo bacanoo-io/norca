@@ -280,7 +280,9 @@ func backupEventFromChange(change memdb.Change) (structs.Event, bool) {
 		eventType := structs.TypeBackupUpdated
 		if change.Created() {
 			eventType = structs.TypeBackupCompleted
-			if after.Status == structs.BackupStatusFailed {
+			// Without a key a restore can't bring everything back: whoever waits for
+			// failures has to learn of it.
+			if after.Status == structs.BackupStatusFailed || len(after.MissingKeys) > 0 {
 				eventType = structs.TypeBackupFailed
 			}
 		}

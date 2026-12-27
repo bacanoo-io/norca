@@ -82,6 +82,12 @@ SECURITY:
 
 * network policies: The ingress rules of an allocation hold for the connections that its node forwards to it as well, such as those to its host ports. Before, some connections from other allocations of the same node were taken for traffic of the node itself, which is always allowed. An allocation that needs such a connection is allowed with a peer that selects it, as for a connection to the address of the allocation. The rules for forwarded connections are in the table `inet norca_client` of the network namespace of the node. Allocations that are running get them when their client is restarted with this version.
 
+* backup: The new optional block `signing` in the `backup` block of the server configuration signs every backup with a private key (`key_file`). With `trusted_keys` a backup that has no record in the region is only read when one of these keys signed it and nothing was changed; `norca operator backup restore-bootstrap` has the option `-trusted-keys` for it. Without them, a restore from such a backup says that its origin was not checked. The status of the backups warns when a server has no signing key while others have one.
+
+* backup: The approval of a full restore is for the backup that was requested. The request keeps the checksum of the manifest of the backup (`ManifestChecksum`), without its labels and pin, and the approval reads the manifest again: when the backup in the store is another one, the approval is refused with the status 409 and nothing is changed. Reject the request and make a new one. A request is refused too when the manifest in the store is missing or is not the one of the record of the backup.
+
+* backup: Before a backup is browsed or restored, the region, the Norca version, the Raft index and the time in its manifest are compared with those in its state, and a difference is refused. So is a manifest that does not name a region or a version: the checks of both were left out then.
+
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
 
 * acl: A policy with a key that its block does not have, with a value given twice in one block, or with a block without its label is refused when it is written, with the name of the key and the block. A block in JSON that has nothing but blocks inside is refused too, because it can't be read as it is written: add `"capabilities": []` to it, or write the policy in HCL. Before, a misspelled key was passed over, and the policy granted something other than what it says. Policies that are stored already keep working; a policy of this kind is refused when it is written again, also when it is restored from a backup.
@@ -299,6 +305,40 @@ BUG FIXES:
 * network policies: Rules with many address prefixes and ports are applied. The client wrote one nftables rule for each pair of a prefix and a port, and a policy with more than about 150 of them, such as `0.0.0.0/0` without four networks on three ports, failed with `no buffer space available` or `message too long`. Now each rule of a policy is one nftables rule for each address family and protocol, with sets for the addresses and ports. A policy may have 16384 address prefixes in all, `cidr` and `except` together; one with more is refused when it is written.
 
 * network policies: Health checks and other connections of the node to an address of its own, such as a check of a host port of an allocation in bridge mode, reach an allocation whose ingress is restricted, as documented. Before, only connections that came from the gateway of the allocation did, so the checks of its service failed.
+
+* backup: A backup that lacks a root key that its state still needs, or the key of the secret store, has the status `partial` instead of `complete`. The backup and the status of the schedule name the IDs of the missing keys and what they are needed for, and so does a restore. Such a backup is no success for the status and the age metric, counts as a failure in the metrics, sends the event `BackupFailed` instead of `BackupCompleted`, and pushes no backup with all its keys out of the retention.
+
+* secrets: The rotation of the audit file only deletes files that it has rotated itself, not other files with a similar name beside it. The file is rotated by age also when the server starts more often than `audit_rotate_duration`.
+
+* backup: With `prefer_observer`, a backup contains everything that was written before it was requested: the observer waits until its state is as new as the request, or the leader takes the backup.
+
+* backup: A manifest in a store that lacks entries, or that names objects which are not those of its backup, is refused. Before, reading it could end the server.
+
+* backup: While every destination is down, the records of failed backups are limited to `keep_failed`. A backup that is not in the table of the region is looked for on the next destination when the first one can not be reached.
+
+* operator framework: The collector of the dependents of a deleted object looks at the current state before every deletion. Before, it could delete the dependents of an owner that was created again during a pass, stop a job that had no such owner any more, and go on after the server had lost the leadership.
+
+* backup: A restore stops before it changes anything when the store lacks an object that the backup had, such as its keyring. Before, it went on as if the backup had been taken without a keyring, and the restored Variables, secrets and workload identities could not be read.
+
+* backup: A directory destination that does not answer, such as a network mount whose server is gone, does not stop the backups and deletions on the other destinations any more. Its calls end with the time limit of the backup, and it counts as failed until it answers again.
+
+* backup: One leader with a clock that is ahead does not stop the scheduled backups any more until that time comes. A backup that is dated in the future counts neither for the schedule nor for the age metric nor against the newer backups in the retention, and `norca operator backup list` names it.
+
+* backup: What a backup uploaded is removed also when the leader changes or the time of the backup runs out. A new leader removes the objects of a backup that has neither a manifest nor a record, on the destinations that allow pruning; before, they stayed in the store for ever.
+
+* backup: Expired and deleted backups are removed from an S3 destination whose prefix is the root of the bucket (`prefix = "/"`), and incomplete uploads are aborted there; before, both did nothing and reported success. Uploads of other users of the bucket are left alone.
+
+* backup: A deletion that was stopped half way, by an error of a store or a change of the leader, is finished by the next run of the retention. Before, it could fail for ever when a directory was one of the destinations. While a backup is being deleted its status is `deleting`, and it can not be pinned, labeled or restored; before, a pin was confirmed for a backup that was then gone, or the record came back without the backup.
+
+* drain: The drain of a node ends at its deadline only when all allocations that are left are marked to stop, and the leader tries a write again that failed, after a pause that grows from one second to 30. Before, a node could be reported as drained while its allocations ran on, and the drain of an empty node could go on for ever when the write of its end failed once. A forced drain does not wait any more for the deadline of another node.
+
+* deployments: The leader tries again, after a pause that grows from one second to 30, when a write or a query for a deployment fails. Before, a deployment whose failure could not be written once was watched no longer: it stayed `running` after its `progress_deadline`, without `auto_revert`, until another server became the leader. An evaluation or an automatic promotion that could not be written was lost in the same way.
+
+* backup: A backup is not deleted while a restore of it waits for approval or runs, neither by the retention nor by `norca operator backup delete`, which names the restore. The backup that a full restore takes before it starts runs no retention. Before, the retention after that backup could delete the one that was being restored, and the restore failed.
+
+* deployments: The leader no longer crashes when an allocation of a task group is replaced that the version of the job which waits for its approval does not have. The allocations of the version that runs get the workload identities of the tasks of that version; before, they got those of the version that waits.
+
+* deployments: The leader no longer crashes when a job is registered without a task group, or with the group renamed, while a deployment of the version before is watched by a server that has just become the leader. The deployment is judged by the version of the job that it is for, also by the reschedule policy of that version.
 
 * api: Reading a network policy whose name ends in `/status` through the HTTP API answers that there is none; before, it answered with the status of the policy named by the rest.
 
