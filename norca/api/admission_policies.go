@@ -51,13 +51,7 @@ func (a *AdmissionPolicies) List(q *QueryOptions) ([]*AdmissionPolicy, *QueryMet
 
 // PrefixList is used to list admission policies whose name matches a prefix.
 func (a *AdmissionPolicies) PrefixList(prefix string, q *QueryOptions) ([]*AdmissionPolicy, *QueryMeta, error) {
-	// On a copy: the options of the caller stay as they are.
-	var qc QueryOptions
-	if q != nil {
-		qc = *q
-	}
-	qc.Prefix = prefix
-	return a.List(&qc)
+	return a.List(q.withPrefix(prefix))
 }
 
 // Info is used to fetch a specific admission policy.

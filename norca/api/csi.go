@@ -117,10 +117,7 @@ func (v *CSIVolumes) Delete(externalVolID string, w *WriteOptions) error {
 // provider's ID, so a volume that's already been deregistered can be
 // deleted.
 func (v *CSIVolumes) DeleteOpts(req *CSIVolumeDeleteRequest, w *WriteOptions) error {
-	if w == nil {
-		w = &WriteOptions{}
-	}
-	w.SetHeadersFromCSISecrets(req.Secrets)
+	w = w.withHeader(csiSecretsHeader, req.Secrets.header())
 	_, err := v.client.delete(fmt.Sprintf("/v1/volume/csi/%v/delete", url.PathEscape(req.ExternalVolumeID)), nil, nil, w)
 	return err
 }
@@ -138,10 +135,7 @@ func (v *CSIVolumes) CreateSnapshot(snap *CSISnapshot, w *WriteOptions) (*CSISna
 	req := &CSISnapshotCreateRequest{
 		Snapshots: []*CSISnapshot{snap},
 	}
-	if w == nil {
-		w = &WriteOptions{}
-	}
-	w.SetHeadersFromCSISecrets(snap.Secrets)
+	w = w.withHeader(csiSecretsHeader, snap.Secrets.header())
 	resp := &CSISnapshotCreateResponse{}
 	meta, err := v.client.put("/v1/volumes/snapshot", req, resp, w)
 	return resp, meta, err
@@ -152,10 +146,7 @@ func (v *CSIVolumes) DeleteSnapshot(snap *CSISnapshot, w *WriteOptions) error {
 	qp := url.Values{}
 	qp.Set("snapshot_id", snap.ID)
 	qp.Set("plugin_id", snap.PluginID)
-	if w == nil {
-		w = &WriteOptions{}
-	}
-	w.SetHeadersFromCSISecrets(snap.Secrets)
+	w = w.withHeader(csiSecretsHeader, snap.Secrets.header())
 	_, err := v.client.delete("/v1/volumes/snapshot?"+qp.Encode(), nil, nil, w)
 	return err
 }
@@ -174,9 +165,9 @@ func (v *CSIVolumes) ListSnapshotsOpts(req *CSISnapshotListRequest) (*CSISnapsho
 	if req.PerPage != 0 {
 		qp.Set("per_page", fmt.Sprint(req.PerPage))
 	}
-	req.QueryOptions.SetHeadersFromCSISecrets(req.Secrets)
+	q := req.QueryOptions.withHeader(csiSecretsHeader, req.Secrets.header())
 
-	qm, err := v.client.query("/v1/volumes/snapshot?"+qp.Encode(), &resp, &req.QueryOptions)
+	qm, err := v.client.query("/v1/volumes/snapshot?"+qp.Encode(), &resp, q)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -283,26 +274,28 @@ func (o *CSIMountOptions) Merge(p *CSIMountOptions) {
 // API or in Nomad's logs.
 type CSISecrets map[string]string
 
-func (q *QueryOptions) SetHeadersFromCSISecrets(secrets CSISecrets) {
+// csiSecretsHeader is the header that carries the CSISecrets of a request.
+const csiSecretsHeader = "X-Nomad-CSI-Secrets"
+
+// header returns the secrets as the value of csiSecretsHeader.
+func (s CSISecrets) header() string {
 	pairs := []string{}
-	for k, v := range secrets {
+	for k, v := range s {
 		pairs = append(pairs, fmt.Sprintf("%v=%v", k, v))
 	}
-	if q.Headers == nil {
-		q.Headers = map[string]string{}
-	}
-	q.Headers["X-Nomad-CSI-Secrets"] = strings.Join(pairs, ",")
+	return strings.Join(pairs, ",")
 }
 
+// SetHeadersFromCSISecrets sets the header with the secrets in the options.
+// Every request with these options sends it then.
+func (q *QueryOptions) SetHeadersFromCSISecrets(secrets CSISecrets) {
+	q.Headers = with(q.Headers, map[string]string{csiSecretsHeader: secrets.header()})
+}
+
+// SetHeadersFromCSISecrets sets the header with the secrets in the options.
+// Every request with these options sends it then.
 func (w *WriteOptions) SetHeadersFromCSISecrets(secrets CSISecrets) {
-	pairs := []string{}
-	for k, v := range secrets {
-		pairs = append(pairs, fmt.Sprintf("%v=%v", k, v))
-	}
-	if w.Headers == nil {
-		w.Headers = map[string]string{}
-	}
-	w.Headers["X-Nomad-CSI-Secrets"] = strings.Join(pairs, ",")
+	w.Headers = with(w.Headers, map[string]string{csiSecretsHeader: secrets.header()})
 }
 
 // CSIVolume is used for serialization, see also nomad/structs/csi.go

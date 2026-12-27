@@ -80,22 +80,16 @@ func (s *execSession) startConnection() (*websocket.Conn, error) {
 		return nil, NodeDownErr
 	}
 
-	q := s.q
-	if q == nil {
-		q = &QueryOptions{}
-	}
-	if q.Params == nil {
-		q.Params = make(map[string]string)
-	}
-
 	commandBytes, err := json.Marshal(s.command)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal command: %W", err)
 	}
 
-	q.Params["tty"] = strconv.FormatBool(s.tty)
-	q.Params["task"] = s.task
-	q.Params["command"] = string(commandBytes)
+	q := s.q.withParams(map[string]string{
+		"tty":     strconv.FormatBool(s.tty),
+		"task":    s.task,
+		"command": string(commandBytes),
+	})
 
 	reqPath := fmt.Sprintf("/v1/client/allocation/%s/exec", url.PathEscape(s.alloc.ID))
 

@@ -49,16 +49,8 @@ func (n *NodeMeta) Apply(meta *NodeMetaApplyRequest, qo *QueryOptions) (*NodeMet
 // If nodeID is empty then the metadata for the Node receiving the request is
 // returned.
 func (n *NodeMeta) Read(nodeID string, qo *QueryOptions) (*NodeMetaResponse, error) {
-	if qo == nil {
-		qo = &QueryOptions{}
-	}
-
-	if qo.Params == nil {
-		qo.Params = make(map[string]string)
-	}
-
 	if nodeID != "" {
-		qo.Params["node_id"] = nodeID
+		qo = qo.withParams(map[string]string{"node_id": nodeID})
 	}
 
 	var out NodeMetaResponse

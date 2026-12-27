@@ -6,7 +6,6 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"maps"
 )
 
 // RiggerDiagnostic is a diagnostic of a request of Rigger that the servers
@@ -43,37 +42,13 @@ const riggerAccept = "application/json"
 // riggerWriteOptions is w with the header that asks for the diagnostics of
 // an error; w itself is not changed.
 func riggerWriteOptions(w *WriteOptions) *WriteOptions {
-	var out WriteOptions
-	if w != nil {
-		out = *w
-	}
-
-	out.Headers = maps.Clone(out.Headers)
-	if out.Headers == nil {
-		out.Headers = map[string]string{}
-	}
-
-	out.Headers["Accept"] = riggerAccept
-
-	return &out
+	return w.withHeader("Accept", riggerAccept)
 }
 
 // riggerQueryOptions is q with the header that asks for the diagnostics of
 // an error; q itself is not changed.
 func riggerQueryOptions(q *QueryOptions) *QueryOptions {
-	var out QueryOptions
-	if q != nil {
-		out = *q
-	}
-
-	out.Headers = maps.Clone(out.Headers)
-	if out.Headers == nil {
-		out.Headers = map[string]string{}
-	}
-
-	out.Headers["Accept"] = riggerAccept
-
-	return &out
+	return q.withHeader("Accept", riggerAccept)
 }
 
 // riggerError is err of a Rigger request, a *RiggerError when the servers

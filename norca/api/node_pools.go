@@ -39,11 +39,7 @@ func (n *NodePools) List(q *QueryOptions) ([]*NodePool, *QueryMeta, error) {
 
 // PrefixList is used to list node pools that match a given prefix.
 func (n *NodePools) PrefixList(prefix string, q *QueryOptions) ([]*NodePool, *QueryMeta, error) {
-	if q == nil {
-		q = &QueryOptions{}
-	}
-	q.Prefix = prefix
-	return n.List(q)
+	return n.List(q.withPrefix(prefix))
 }
 
 // Info is used to fetch details of a specific node pool.

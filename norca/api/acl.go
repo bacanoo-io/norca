@@ -472,7 +472,7 @@ type ACLOIDC struct {
 //
 // Deprecated: c.ACLOIDC() is deprecated, use c.ACLAuth() instead.
 func (c *Client) ACLOIDC() *ACLOIDC {
-	return &ACLOIDC{client: c}
+	return &ACLOIDC{client: c, ACLAuth: ACLAuth{client: c}}
 }
 
 // ACLAuth is used to query the ACL auth endpoints.

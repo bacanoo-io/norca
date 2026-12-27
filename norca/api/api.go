@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -1203,6 +1204,36 @@ func (o *QueryOptions) WithContext(ctx context.Context) *QueryOptions {
 	return o2
 }
 
+// with returns a copy of m with the entries of add. m is not changed, as the
+// caller of the module may use it for another call, also at the same time.
+func with(m, add map[string]string) map[string]string {
+	out := make(map[string]string, len(m)+len(add))
+	maps.Copy(out, m)
+	maps.Copy(out, add)
+	return out
+}
+
+// withParams returns a copy of the options with params added to its Params.
+func (o *QueryOptions) withParams(params map[string]string) *QueryOptions {
+	o2 := o.WithContext(o.Context())
+	o2.Params = with(o2.Params, params)
+	return o2
+}
+
+// withPrefix returns a copy of the options with the prefix.
+func (o *QueryOptions) withPrefix(prefix string) *QueryOptions {
+	o2 := o.WithContext(o.Context())
+	o2.Prefix = prefix
+	return o2
+}
+
+// withHeader returns a copy of the options with the header set.
+func (o *QueryOptions) withHeader(name, value string) *QueryOptions {
+	o2 := o.WithContext(o.Context())
+	o2.Headers = with(o2.Headers, map[string]string{name: value})
+	return o2
+}
+
 // Context returns the context used for canceling HTTP requests related to this write
 func (o *WriteOptions) Context() context.Context {
 	if o != nil && o.ctx != nil {
@@ -1218,5 +1249,12 @@ func (o *WriteOptions) WithContext(ctx context.Context) *WriteOptions {
 		*o2 = *o
 	}
 	o2.ctx = ctx
+	return o2
+}
+
+// withHeader returns a copy of the options with the header set.
+func (o *WriteOptions) withHeader(name, value string) *WriteOptions {
+	o2 := o.WithContext(o.Context())
+	o2.Headers = with(o2.Headers, map[string]string{name: value})
 	return o2
 }

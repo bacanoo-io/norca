@@ -71,16 +71,9 @@ func (c *Client) AllocFS() *AllocFS {
 // Nomad clients, set api.ClientConnTimeout to a small value (ex 1ms) to avoid
 // long pauses on this API call.
 func (a *AllocFS) List(alloc *Allocation, path string, q *QueryOptions) ([]*AllocFileInfo, *QueryMeta, error) {
-	if q == nil {
-		q = &QueryOptions{}
-	}
-	if q.Params == nil {
-		q.Params = make(map[string]string)
-	}
-	q.Params["path"] = path
-
 	var resp []*AllocFileInfo
-	qm, err := a.client.query(fmt.Sprintf("/v1/client/fs/ls/%s", url.PathEscape(alloc.ID)), &resp, q)
+	qm, err := a.client.query(fmt.Sprintf("/v1/client/fs/ls/%s", url.PathEscape(alloc.ID)), &resp,
+		q.withParams(map[string]string{"path": path}))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -93,17 +86,9 @@ func (a *AllocFS) List(alloc *Allocation, path string, q *QueryOptions) ([]*Allo
 // Nomad clients, set api.ClientConnTimeout to a small value (ex 1ms) to avoid
 // long pauses on this API call.
 func (a *AllocFS) Stat(alloc *Allocation, path string, q *QueryOptions) (*AllocFileInfo, *QueryMeta, error) {
-	if q == nil {
-		q = &QueryOptions{}
-	}
-	if q.Params == nil {
-		q.Params = make(map[string]string)
-	}
-
-	q.Params["path"] = path
-
 	var resp AllocFileInfo
-	qm, err := a.client.query(fmt.Sprintf("/v1/client/fs/stat/%s", url.PathEscape(alloc.ID)), &resp, q)
+	qm, err := a.client.query(fmt.Sprintf("/v1/client/fs/stat/%s", url.PathEscape(alloc.ID)), &resp,
+		q.withParams(map[string]string{"path": path}))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -118,12 +103,11 @@ func (a *AllocFS) Stat(alloc *Allocation, path string, q *QueryOptions) (*AllocF
 func (a *AllocFS) ReadAt(alloc *Allocation, path string, offset int64, limit int64, q *QueryOptions) (io.ReadCloser, error) {
 	reqPath := fmt.Sprintf("/v1/client/fs/readat/%s", url.PathEscape(alloc.ID))
 
-	return queryClientNode(a.client, alloc, reqPath, q,
-		func(q *QueryOptions) {
-			q.Params["path"] = path
-			q.Params["offset"] = strconv.FormatInt(offset, 10)
-			q.Params["limit"] = strconv.FormatInt(limit, 10)
-		})
+	return queryClientNode(a.client, alloc, reqPath, q, map[string]string{
+		"path":   path,
+		"offset": strconv.FormatInt(offset, 10),
+		"limit":  strconv.FormatInt(limit, 10),
+	})
 }
 
 // Cat is used to read contents of a file at the given path in an allocation
@@ -133,10 +117,7 @@ func (a *AllocFS) ReadAt(alloc *Allocation, path string, offset int64, limit int
 // long pauses on this API call.
 func (a *AllocFS) Cat(alloc *Allocation, path string, q *QueryOptions) (io.ReadCloser, error) {
 	reqPath := fmt.Sprintf("/v1/client/fs/cat/%s", url.PathEscape(alloc.ID))
-	return queryClientNode(a.client, alloc, reqPath, q,
-		func(q *QueryOptions) {
-			q.Params["path"] = path
-		})
+	return queryClientNode(a.client, alloc, reqPath, q, map[string]string{"path": path})
 }
 
 // Stream streams the content of a file blocking on EOF.
@@ -157,12 +138,11 @@ func (a *AllocFS) Stream(alloc *Allocation, path, origin string, offset int64,
 	errCh := make(chan error, 1)
 
 	reqPath := fmt.Sprintf("/v1/client/fs/stream/%s", url.PathEscape(alloc.ID))
-	r, err := queryClientNode(a.client, alloc, reqPath, q,
-		func(q *QueryOptions) {
-			q.Params["path"] = path
-			q.Params["offset"] = strconv.FormatInt(offset, 10)
-			q.Params["origin"] = origin
-		})
+	r, err := queryClientNode(a.client, alloc, reqPath, q, map[string]string{
+		"path":   path,
+		"offset": strconv.FormatInt(offset, 10),
+		"origin": origin,
+	})
 	if err != nil {
 		errCh <- err
 		return nil, errCh
@@ -206,18 +186,11 @@ func (a *AllocFS) Stream(alloc *Allocation, path, origin string, offset int64,
 	return frames, errCh
 }
 
-func queryClientNode(c *Client, alloc *Allocation, reqPath string, q *QueryOptions, customizeQ func(*QueryOptions)) (io.ReadCloser, error) {
+// queryClientNode sends a request with q and params to the node of the
+// allocation, and through the servers when the node cannot be reached.
+func queryClientNode(c *Client, alloc *Allocation, reqPath string, q *QueryOptions, params map[string]string) (io.ReadCloser, error) {
 	nodeClient, _ := c.GetNodeClientWithTimeout(alloc.NodeID, ClientConnTimeout, q)
-
-	if q == nil {
-		q = &QueryOptions{}
-	}
-	if q.Params == nil {
-		q.Params = make(map[string]string)
-	}
-	if customizeQ != nil {
-		customizeQ(q)
-	}
+	q = q.withParams(params)
 
 	var r io.ReadCloser
 	var err error
@@ -265,14 +238,13 @@ func (a *AllocFS) Logs(alloc *Allocation, follow bool, task, logType, origin str
 	errCh := make(chan error, 1)
 
 	reqPath := fmt.Sprintf("/v1/client/fs/logs/%s", url.PathEscape(alloc.ID))
-	r, err := queryClientNode(a.client, alloc, reqPath, q,
-		func(q *QueryOptions) {
-			q.Params["follow"] = strconv.FormatBool(follow)
-			q.Params["task"] = task
-			q.Params["type"] = logType
-			q.Params["origin"] = origin
-			q.Params["offset"] = strconv.FormatInt(offset, 10)
-		})
+	r, err := queryClientNode(a.client, alloc, reqPath, q, map[string]string{
+		"follow": strconv.FormatBool(follow),
+		"task":   task,
+		"type":   logType,
+		"origin": origin,
+		"offset": strconv.FormatInt(offset, 10),
+	})
 	if err != nil {
 		errCh <- err
 		return nil, errCh

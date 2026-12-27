@@ -5,6 +5,7 @@ package api
 
 import (
 	"errors"
+	"maps"
 	"net/url"
 	"time"
 )
@@ -439,23 +440,11 @@ func backupPath(id string, sub string) string {
 	return p
 }
 
-// withParams returns a copy of the query options with extra parameters.
+// backupQueryParams returns a copy of the query options with those of params
+// that are not empty.
 func backupQueryParams(q *QueryOptions, params map[string]string) *QueryOptions {
-	var nq QueryOptions
-	if q != nil {
-		nq = *q
-	}
-	merged := make(map[string]string, len(nq.Params)+len(params))
-	for k, v := range nq.Params {
-		merged[k] = v
-	}
-	for k, v := range params {
-		if v != "" {
-			merged[k] = v
-		}
-	}
-	nq.Params = merged
-	return &nq
+	maps.DeleteFunc(params, func(_, v string) bool { return v == "" })
+	return q.withParams(params)
 }
 
 // List returns the backups of the region and the state of the schedule.

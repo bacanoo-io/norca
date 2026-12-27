@@ -56,12 +56,7 @@ func (n *Nodes) PrefixList(prefix string) ([]*NodeListStub, *QueryMeta, error) {
 }
 
 func (n *Nodes) PrefixListOpts(prefix string, opts *QueryOptions) ([]*NodeListStub, *QueryMeta, error) {
-	if opts == nil {
-		opts = &QueryOptions{Prefix: prefix}
-	} else {
-		opts.Prefix = prefix
-	}
-	return n.List(opts)
+	return n.List(opts.withPrefix(prefix))
 }
 
 // Info is used to query a specific node by its ID.

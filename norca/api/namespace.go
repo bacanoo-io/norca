@@ -33,13 +33,7 @@ func (n *Namespaces) List(q *QueryOptions) ([]*Namespace, *QueryMeta, error) {
 
 // PrefixList is used to do a PrefixList search over namespaces
 func (n *Namespaces) PrefixList(prefix string, q *QueryOptions) ([]*Namespace, *QueryMeta, error) {
-	if q == nil {
-		q = &QueryOptions{Prefix: prefix}
-	} else {
-		q.Prefix = prefix
-	}
-
-	return n.List(q)
+	return n.List(q.withPrefix(prefix))
 }
 
 // Info is used to query a single namespace by its name.

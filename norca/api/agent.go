@@ -276,23 +276,16 @@ func (a *Agent) Health() (*AgentHealthResponse, error) {
 
 // Host returns debugging context about the agent's host operating system
 func (a *Agent) Host(serverID, nodeID string, q *QueryOptions) (*HostDataResponse, error) {
-	if q == nil {
-		q = &QueryOptions{}
-	}
-	if q.Params == nil {
-		q.Params = make(map[string]string)
-	}
-
+	params := map[string]string{}
 	if serverID != "" {
-		q.Params["server_id"] = serverID
+		params["server_id"] = serverID
 	}
-
 	if nodeID != "" {
-		q.Params["node_id"] = nodeID
+		params["node_id"] = nodeID
 	}
 
 	var resp HostDataResponse
-	_, err := a.client.query("/v1/agent/host", &resp, q)
+	_, err := a.client.query("/v1/agent/host", &resp, q.withParams(params))
 	if err != nil {
 		return nil, err
 	}
@@ -405,18 +398,13 @@ func (a *Agent) Lookup(profile string, opts PprofOptions, q *QueryOptions) ([]by
 }
 
 func (a *Agent) pprofRequest(req string, opts PprofOptions, q *QueryOptions) ([]byte, error) {
-	if q == nil {
-		q = &QueryOptions{}
-	}
-	if q.Params == nil {
-		q.Params = make(map[string]string)
-	}
-
-	q.Params["seconds"] = strconv.Itoa(opts.Seconds)
-	q.Params["debug"] = strconv.Itoa(opts.Debug)
-	q.Params["gc"] = strconv.Itoa(opts.GC)
-	q.Params["node_id"] = opts.NodeID
-	q.Params["server_id"] = opts.ServerID
+	q = q.withParams(map[string]string{
+		"seconds":   strconv.Itoa(opts.Seconds),
+		"debug":     strconv.Itoa(opts.Debug),
+		"gc":        strconv.Itoa(opts.GC),
+		"node_id":   opts.NodeID,
+		"server_id": opts.ServerID,
+	})
 
 	body, err := a.client.rawQuery(fmt.Sprintf("/v1/agent/pprof/%s", url.PathEscape(req)), q)
 	if err != nil {

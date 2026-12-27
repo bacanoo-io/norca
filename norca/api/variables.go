@@ -171,12 +171,7 @@ func (vars *Variables) List(qo *QueryOptions) ([]*VariableMetadata, *QueryMeta, 
 
 // PrefixList is used to do a prefix List search over variables.
 func (vars *Variables) PrefixList(prefix string, qo *QueryOptions) ([]*VariableMetadata, *QueryMeta, error) {
-	if qo == nil {
-		qo = &QueryOptions{Prefix: prefix}
-	} else {
-		qo.Prefix = prefix
-	}
-	return vars.List(qo)
+	return vars.List(qo.withPrefix(prefix))
 }
 
 // GetItems returns the inner Items collection from a variable at a given path.

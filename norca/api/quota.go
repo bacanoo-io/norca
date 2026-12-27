@@ -33,13 +33,7 @@ func (q *Quotas) List(qo *QueryOptions) ([]*QuotaSpec, *QueryMeta, error) {
 
 // PrefixList is used to do a PrefixList search over quota specs
 func (q *Quotas) PrefixList(prefix string, qo *QueryOptions) ([]*QuotaSpec, *QueryMeta, error) {
-	if qo == nil {
-		qo = &QueryOptions{Prefix: prefix}
-	} else {
-		qo.Prefix = prefix
-	}
-
-	return q.List(qo)
+	return q.List(qo.withPrefix(prefix))
 }
 
 // ListUsage is used to dump all of the quota usages
@@ -55,13 +49,7 @@ func (q *Quotas) ListUsage(qo *QueryOptions) ([]*QuotaUsage, *QueryMeta, error) 
 
 // PrefixList is used to do a PrefixList search over quota usages
 func (q *Quotas) PrefixListUsage(prefix string, qo *QueryOptions) ([]*QuotaUsage, *QueryMeta, error) {
-	if qo == nil {
-		qo = &QueryOptions{Prefix: prefix}
-	} else {
-		qo.Prefix = prefix
-	}
-
-	return q.ListUsage(qo)
+	return q.ListUsage(qo.withPrefix(prefix))
 }
 
 // Info is used to query a single quota spec by its name.
