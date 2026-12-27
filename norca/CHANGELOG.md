@@ -60,6 +60,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* jobs, api, acl: The regular expressions that the servers compile have a limit: those of the constraints and affinities of a job, also of its devices, of `matches` in the `filter` of a request, and in the selector of an ACL binding rule. The size of one may be 10,000, about its letters with all repeats written out, and that of all of a job, a filter or a selector together 100,000. A large one could take much time and memory of a server. What is larger is refused with an error that names the size and the limit; a list of 100 host names of 15 letters has a size below 2,000. A constraint whose expression comes from the node (`${meta...}`, `${attr...}`) matches no node when that is too large, and a binding rule that is stored with such a selector matches no login.
+
 * admission policies: An event of a refused variable, and the answer to its writer, no longer have the text of the error when a rule fails to evaluate: it could quote a value of the variable, also of the stored one. They say which rule failed and what kind of error it was, for example `no such key`. The submitter of a job still gets the whole error; the event of a refused job has the short form.
 
 * admission webhooks: The copy operations in the patch of a mutating or defaulting webhook may copy at most 16 MiB together, the size limit of an answer. A short patch that copied a value into itself several times could use all memory of the leader.
@@ -225,6 +227,8 @@ IMPROVEMENTS:
 * audit: The record of a refused `norca alloc move` or `norca operator rebalancer move` has the kind of the refusal as `refused`, such as `refused=not_opted_in`. Its `result` stays `success`: the request was answered.
 
 BUG FIXES:
+
+* api: A filter that is not valid gives the status 400 instead of 500 when evaluations are counted or deleted. A `matches` in a filter or in the selector of an ACL binding rule whose regular expression does not compile is refused at once; before, a list without elements passed over it, and such a rule was stored.
 
 * admission: A job that was scaled up can be updated after a policy or a quota was tightened, without scaling it down first. The admission policies, the validating webhooks and a quota that is enforced at submission see the counts that a job keeps (`-preserve-counts`, or an enabled scaling policy) and that will be stored; before, they saw those of the job file. What a policy or the quota refuses only because of a kept count is a warning, if the running version does not meet it either and no group asks for more than in that version: no new group, no higher count, and no more for an allocation. Otherwise the job is refused, and the message says where the count comes from, what is asked for, whether the running version meets the limit, and the ways out; for `norca job revert`, it names those of a revert. No admission policy refuses to scale a group down; a rule that is not met gives a warning. Webhooks decide themselves in both cases. `norca job plan` has `-preserve-counts` and gives the same answers.
 

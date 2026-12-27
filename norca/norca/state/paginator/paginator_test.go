@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -201,4 +202,18 @@ func TestPaginator_CreateIndexTokens(t *testing.T) {
 		}
 	}
 	must.Eq(t, []string{"id-7", "id-8", "id-9", "id-10", "id-11", "id-12"}, seen)
+}
+
+func TestNewPaginator_FilterPattern(t *testing.T) {
+	ci.Parallel(t)
+
+	create := func(pattern string) error {
+		_, err := NewPaginator(newTestIterator(nil), testTokenizer{}, nil,
+			structs.QueryOptions{Filter: fmt.Sprintf("ID matches %q", pattern)}, nil)
+		return err
+	}
+	must.NoError(t, create(strings.Repeat("a", 10_000)))
+	err := create(strings.Repeat("a", 10_001))
+	must.ErrorContains(t, err, "10001")
+	must.ErrorContains(t, err, "10000")
 }

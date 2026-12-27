@@ -3628,6 +3628,8 @@ func (s *StateStore) DeleteEvalsByFilter(index uint64, filterExpr string, pageTo
 		return errors.New("eval broker is enabled; eval broker must be paused to delete evals")
 	}
 
+	// The endpoint has checked the size of the filter. What is in the log is
+	// applied as it is.
 	filter, err := bexpr.CreateEvaluator(filterExpr)
 	if err != nil {
 		return err

@@ -10,12 +10,12 @@ import (
 	"maps"
 	"math"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/helper/constraints/semver"
+	"github.com/bacanoo-io/norca/norca/helper/regexplimit"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	psstructs "github.com/bacanoo-io/norca/norca/plugins/shared/structs"
 	log "github.com/hashicorp/go-hclog"
@@ -1255,20 +1255,18 @@ func checkRegexpMatch(ctx Context, lVal, rVal interface{}) bool {
 
 	// Check the cache
 	cache := ctx.RegexpCache()
-	re := cache[regexpStr]
+	re, ok := cache[regexpStr]
 
-	// Parse the regexp
-	if re == nil {
-		var err error
-		re, err = regexp.Compile(regexpStr)
-		if err != nil {
-			return false
-		}
+	// Parse the regexp. One of a node was not checked with the job, so it can
+	// be too large or not compile: it is kept as nil, or each node would parse
+	// it again.
+	if !ok {
+		re, _ = regexplimit.Compile(regexpStr)
 		cache[regexpStr] = re
 	}
 
 	// Look for a match
-	return re.MatchString(lStr)
+	return re != nil && re.MatchString(lStr)
 }
 
 // checkSetContainsAll is used to see if the left hand side contains the

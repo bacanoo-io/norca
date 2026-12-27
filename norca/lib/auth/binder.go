@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/bacanoo-io/norca/norca/helper/regexplimit"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
-	"github.com/hashicorp/go-bexpr"
 	"github.com/hashicorp/go-memdb"
 	"github.com/hashicorp/hil"
 	"github.com/hashicorp/hil/ast"
@@ -158,7 +158,7 @@ func doesSelectorMatch(selector string, selectableVars interface{}) bool {
 		return true // catch-all
 	}
 
-	eval, err := bexpr.CreateEvaluator(selector)
+	eval, err := regexplimit.NewFilter(selector)
 	if err != nil {
 		return false // fails to match if selector is invalid
 	}

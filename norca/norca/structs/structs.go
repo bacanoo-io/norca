@@ -39,6 +39,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/constraints/semver"
 	"github.com/bacanoo-io/norca/norca/helper/escapingfs"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/regexplimit"
 	"github.com/bacanoo-io/norca/norca/helper/users"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/lib/cpuset"
@@ -5289,6 +5290,10 @@ func (j *Job) Validate() error {
 		mErr.Errors = append(mErr.Errors, err)
 	}
 
+	if err := j.validatePatterns(); err != nil {
+		mErr.Errors = append(mErr.Errors, err)
+	}
+
 	// Validate the secrets block (Norca)
 	if err := j.Secrets.Validate(); err != nil {
 		mErr.Errors = append(mErr.Errors, err)
@@ -10427,7 +10432,7 @@ func (c *Constraint) Validate() error {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("Set contains constraint requires an RTarget"))
 		}
 	case ConstraintRegex:
-		if _, err := regexp.Compile(c.RTarget); err != nil {
+		if _, err := regexplimit.Size(c.RTarget); err != nil {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("Regular expression failed to compile: %v", err))
 		}
 	case ConstraintVersion:
@@ -10472,6 +10477,45 @@ func (c *Constraint) Validate() error {
 	}
 
 	return mErr.ErrorOrNil()
+}
+
+// validatePatterns checks the size of all regular expressions of the job
+// together. One that is refused by itself is an error of its constraint or
+// affinity and does not count here.
+func (j *Job) validatePatterns() error {
+	var total int64
+	add := func(constraints []*Constraint, affinities []*Affinity) {
+		for _, c := range constraints {
+			if c.Operand == ConstraintRegex {
+				size, _ := regexplimit.Size(c.RTarget)
+				total += size
+			}
+		}
+		for _, a := range affinities {
+			if a.Operand == ConstraintRegex {
+				size, _ := regexplimit.Size(a.RTarget)
+				total += size
+			}
+		}
+	}
+
+	add(j.Constraints, j.Affinities)
+	for _, tg := range j.TaskGroups {
+		add(tg.Constraints, tg.Affinities)
+		for _, task := range tg.Tasks {
+			add(task.Constraints, task.Affinities)
+			if task.Resources == nil {
+				continue
+			}
+			for _, device := range task.Resources.Devices {
+				add(device.Constraints, device.Affinities)
+			}
+		}
+	}
+	if err := regexplimit.CheckTotal(total); err != nil {
+		return fmt.Errorf("Regular expressions of the job: %w", err)
+	}
+	return nil
 }
 
 // hasMainTask reports whether one of tasks has no lifecycle hook.
@@ -10597,7 +10641,7 @@ func (a *Affinity) Validate() error {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("Set contains operators require an RTarget"))
 		}
 	case ConstraintRegex:
-		if _, err := regexp.Compile(a.RTarget); err != nil {
+		if _, err := regexplimit.Size(a.RTarget); err != nil {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("Regular expression failed to compile: %v", err))
 		}
 	case ConstraintVersion:

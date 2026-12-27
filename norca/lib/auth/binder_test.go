@@ -5,6 +5,7 @@
 package auth
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/shoenig/test/must"
@@ -203,6 +204,24 @@ func Test_doesSelectorMatch(t *testing.T) {
 			"nomad_engineering_team in Groups",
 			map[string][]string{"Groups": {"nomad_sales_team", "nomad_engineering_team"}},
 			true,
+		},
+		{
+			"largest pattern",
+			"Name matches \"" + strings.Repeat("b", 9_998) + "|a\"",
+			map[string]string{"Name": "a"},
+			true,
+		},
+		{
+			"pattern that is too large",
+			"Name matches \"" + strings.Repeat("b", 9_999) + "|a\"",
+			map[string]string{"Name": "a"},
+			false,
+		},
+		{
+			"pattern that is too large and not matched",
+			"Name not matches \"" + strings.Repeat("b", 9_999) + "|a\"",
+			map[string]string{"Name": "c"},
+			false,
 		},
 	}
 	for _, tt := range tests {

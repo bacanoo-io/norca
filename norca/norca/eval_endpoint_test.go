@@ -6,6 +6,7 @@ package norca
 
 import (
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -1773,6 +1774,51 @@ func TestEvalEndpoint_Count(t *testing.T) {
 		})
 	}
 
+}
+
+// TestEvalEndpoint_Filter_Pattern: a filter that is refused is an error of the
+// request (400), and a deletion with it does not reach the log.
+func TestEvalEndpoint_Filter_Pattern(t *testing.T) {
+	ci.Parallel(t)
+	s1, cleanupS1 := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+	store := s1.fsm.State()
+
+	s1.evalBroker.SetEnabled(false)
+	must.NoError(t, store.SchedulerSetConfig(10, &structs.SchedulerConfiguration{PauseEvalBroker: true}))
+	eval := mock.Eval()
+	eval.JobID = strings.Repeat("a", 10_001)
+	must.NoError(t, store.UpsertEvals(structs.MsgTypeTestSetup, 100, []*structs.Evaluation{eval}))
+
+	for name, filter := range map[string]string{
+		"too large":        fmt.Sprintf("JobID matches %q", strings.Repeat("a", 10_001)),
+		"does not compile": `JobID matches "a("`,
+		"no filter":        `JobID ==`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			query := structs.QueryOptions{Region: "global", Namespace: structs.AllNamespacesSentinel, Filter: filter}
+			var list structs.EvalListResponse
+			var count structs.EvalCountResponse
+			var deleted structs.EvalDeleteResponse
+			for method, err := range map[string]error{
+				"Eval.List": msgpackrpc.CallWithCodec(codec, "Eval.List",
+					&structs.EvalListRequest{QueryOptions: query}, &list),
+				"Eval.Count": msgpackrpc.CallWithCodec(codec, "Eval.Count",
+					&structs.EvalCountRequest{QueryOptions: query}, &count),
+				"Eval.Delete": msgpackrpc.CallWithCodec(codec, structs.EvalDeleteRPCMethod,
+					&structs.EvalDeleteRequest{Filter: filter, WriteRequest: structs.WriteRequest{Region: "global"}}, &deleted),
+			} {
+				must.Error(t, err, must.Sprint(method))
+				code, _, _ := structs.CodeFromRPCCodedErr(err)
+				must.Eq(t, http.StatusBadRequest, code, must.Sprint(method, err))
+			}
+			kept, err := store.EvalByID(nil, eval.ID)
+			must.NoError(t, err)
+			must.NotNil(t, kept)
+		})
+	}
 }
 
 func TestEvalEndpoint_Allocations(t *testing.T) {
