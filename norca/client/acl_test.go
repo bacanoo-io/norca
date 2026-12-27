@@ -375,3 +375,141 @@ func TestClient_ACL_ResolveToken_InvalidClaims(t *testing.T) {
 	must.ErrorContains(t, err, "allocation is terminal")
 	must.Nil(t, aclObj)
 }
+
+// TestClient_ACL_RightEndsWithItsSource takes away what gives a token its rights
+// while the token lives. The right it gave must end, on the servers with the
+// next request and on a client when its cache runs out, and no other right.
+func TestClient_ACL_RightEndsWithItsSource(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, root, cleanupS1 := testACLServer(t, nil)
+	defer cleanupS1()
+	testutil.WaitForLeader(t, s1.RPC)
+
+	c1, cleanup := TestClient(t, func(c *config.Config) {
+		c.RPCHandler = s1
+		c.ACLEnabled = true
+	})
+	defer cleanup()
+
+	setCacheTime := func(ttl time.Duration) {
+		c1.UpdateConfig(func(c *config.Config) {
+			c.ACLTokenTTL, c.ACLPolicyTTL, c.ACLRoleTTL = ttl, ttl, ttl
+		})
+	}
+
+	// rights is what a caller with the token may do: read nodes, and read the
+	// jobs of a namespace.
+	type rights struct{ nodes, jobs bool }
+
+	onServer := func(t *testing.T, secret string) rights {
+		t.Helper()
+		allowed := func(err error) bool {
+			if err != nil {
+				must.EqError(t, err, structs.ErrPermissionDenied.Error())
+			}
+			return err == nil
+		}
+		query := structs.QueryOptions{Region: "global", Namespace: "default", AuthToken: secret}
+		return rights{
+			nodes: allowed(s1.RPC("Node.List",
+				&structs.NodeListRequest{QueryOptions: query}, &structs.NodeListResponse{})),
+			jobs: allowed(s1.RPC("Job.List",
+				&structs.JobListRequest{QueryOptions: query}, &structs.JobListResponse{})),
+		}
+	}
+	onClient := func(t *testing.T, secret string) rights {
+		t.Helper()
+		aclObj, err := c1.ResolveToken(secret)
+		must.NoError(t, err)
+		return rights{
+			nodes: aclObj.AllowNodeRead(),
+			jobs:  aclObj.AllowNsOp("default", acl.NamespaceCapabilityReadJob),
+		}
+	}
+
+	write := structs.WriteRequest{Region: "global", AuthToken: root.SecretID}
+	deletePolicy := func(t *testing.T, name string) {
+		t.Helper()
+		req := structs.ACLPolicyDeleteRequest{Names: []string{name}, WriteRequest: write}
+		must.NoError(t, s1.RPC("ACL.DeletePolicies", &req, &structs.GenericResponse{}))
+	}
+
+	cases := []struct {
+		name   string
+		remove func(t *testing.T, own *structs.ACLPolicy, role *structs.ACLRole)
+		left   rights
+	}{
+		{
+			name: "policy of the token",
+			remove: func(t *testing.T, own *structs.ACLPolicy, _ *structs.ACLRole) {
+				deletePolicy(t, own.Name)
+			},
+			left: rights{jobs: true},
+		},
+		{
+			name: "role of the token",
+			remove: func(t *testing.T, _ *structs.ACLPolicy, role *structs.ACLRole) {
+				req := structs.ACLRolesDeleteByIDRequest{ACLRoleIDs: []string{role.ID}, WriteRequest: write}
+				must.NoError(t, s1.RPC(structs.ACLDeleteRolesByIDRPCMethod, &req,
+					&structs.ACLRolesDeleteByIDResponse{}))
+			},
+			left: rights{nodes: true},
+		},
+		{
+			name: "policy of the role",
+			remove: func(t *testing.T, _ *structs.ACLPolicy, role *structs.ACLRole) {
+				deletePolicy(t, role.Policies[0].Name)
+			},
+			left: rights{nodes: true},
+		},
+		{
+			name: "role without the policy",
+			remove: func(t *testing.T, own *structs.ACLPolicy, role *structs.ACLRole) {
+				changed := role.Copy()
+				changed.Policies = []*structs.ACLRolePolicyLink{{Name: own.Name}}
+				req := structs.ACLRolesUpsertRequest{ACLRoles: []*structs.ACLRole{changed}, WriteRequest: write}
+				must.NoError(t, s1.RPC(structs.ACLUpsertRolesRPCMethod, &req, &structs.ACLRolesUpsertResponse{}))
+			},
+			left: rights{nodes: true},
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			own, ofRole := mock.ACLPolicy(), mock.ACLPolicy()
+			own.Rules = mock.NodePolicy(acl.PolicyRead)
+			own.SetHash()
+			ofRole.Rules = mock.NamespacePolicy("default", acl.PolicyRead, nil)
+			ofRole.SetHash()
+			role := mock.ACLRole()
+			role.Policies = []*structs.ACLRolePolicyLink{{Name: ofRole.Name}}
+			role.SetHash()
+			token := mock.ACLToken()
+			token.Policies = []string{own.Name}
+			token.Roles = []*structs.ACLTokenRoleLink{{ID: role.ID}}
+			token.SetHash()
+
+			index := uint64(100 + 10*i)
+			must.NoError(t, s1.State().UpsertACLPolicies(structs.MsgTypeTestSetup, index,
+				[]*structs.ACLPolicy{own, ofRole}))
+			must.NoError(t, s1.State().UpsertACLRoles(structs.MsgTypeTestSetup, index+1,
+				[]*structs.ACLRole{role}, false))
+			must.NoError(t, s1.State().UpsertACLTokens(structs.MsgTypeTestSetup, index+2,
+				[]*structs.ACLToken{token}))
+
+			setCacheTime(time.Hour)
+			must.Eq(t, rights{nodes: true, jobs: true}, onServer(t, token.SecretID))
+			must.Eq(t, rights{nodes: true, jobs: true}, onClient(t, token.SecretID))
+
+			tc.remove(t, own, role)
+			must.Eq(t, tc.left, onServer(t, token.SecretID))
+
+			// The client has the token, the role and the policies in its
+			// cache now. They count until their time is over, not longer.
+			must.Eq(t, rights{nodes: true, jobs: true}, onClient(t, token.SecretID))
+			setCacheTime(0)
+			must.Eq(t, tc.left, onClient(t, token.SecretID))
+		})
+	}
+}
