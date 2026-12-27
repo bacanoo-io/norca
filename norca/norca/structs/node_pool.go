@@ -7,11 +7,9 @@ package structs
 import (
 	"fmt"
 	"regexp"
-	"sort"
 
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/hashicorp/go-multierror"
-	"golang.org/x/crypto/blake2b"
 	"golang.org/x/exp/maps"
 )
 
@@ -137,46 +135,22 @@ func (n *NodePool) MemoryOversubscriptionEnabled(global *SchedulerConfiguration)
 
 // SetHash is used to compute and set the hash of node pool
 func (n *NodePool) SetHash() []byte {
-	// Initialize a 256bit Blake2 hash (32 bytes)
-	hash, err := blake2b.New256(nil)
-	if err != nil {
-		panic(err)
-	}
+	h := newFieldHash()
+	h.text(n.Name)
+	h.text(n.Description)
 
-	// Write all the user set fields
-	_, _ = hash.Write([]byte(n.Name))
-	_, _ = hash.Write([]byte(n.Description))
+	h.flag(n.SchedulerConfiguration != nil)
 	if n.SchedulerConfiguration != nil {
-		_, _ = hash.Write([]byte(n.SchedulerConfiguration.SchedulerAlgorithm))
-
-		memSub := n.SchedulerConfiguration.MemoryOversubscriptionEnabled
-		if memSub != nil {
-			if *memSub {
-				_, _ = hash.Write([]byte("memory_oversubscription_enabled"))
-			} else {
-				_, _ = hash.Write([]byte("memory_oversubscription_disabled"))
-			}
-		}
+		h.text(string(n.SchedulerConfiguration.SchedulerAlgorithm))
+		memory := n.SchedulerConfiguration.MemoryOversubscriptionEnabled
+		h.flag(memory != nil)
+		h.flag(memory != nil && *memory)
 	}
 
-	// sort keys to ensure hash stability when meta is stored later
-	var keys []string
-	for k := range n.Meta {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	h.mapping(n.Meta)
 
-	for _, k := range keys {
-		_, _ = hash.Write([]byte(k))
-		_, _ = hash.Write([]byte(n.Meta[k]))
-	}
-
-	// Finalize the hash
-	hashVal := hash.Sum(nil)
-
-	// Set and return the hash
-	n.Hash = hashVal
-	return hashVal
+	n.Hash = h.Sum(nil)
+	return n.Hash
 }
 
 // NodePoolSchedulerConfiguration is the scheduler confinguration applied to a

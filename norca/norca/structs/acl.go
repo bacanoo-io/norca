@@ -22,7 +22,6 @@ import (
 	"github.com/hashicorp/go-multierror"
 	"github.com/hashicorp/go-set"
 	lru "github.com/hashicorp/golang-lru/v2"
-	"golang.org/x/crypto/blake2b"
 	"oss.indeed.com/go/libtime"
 )
 
@@ -498,11 +497,7 @@ type ACLRolePolicyLink struct {
 // update whose hash equals the stored one, so a field left out could never be
 // changed.
 func newACLHash() fieldHash {
-	h, err := blake2b.New256(nil)
-	if err != nil {
-		panic(err) // only for a key that is too long
-	}
-	return fieldHash{h}
+	return newFieldHash()
 }
 
 // SetHash is used to compute and set the hash of the ACL role. This should be

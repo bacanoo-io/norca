@@ -72,9 +72,15 @@ func forEachChange(t *testing.T, v reflect.Value, path string, skip []string, do
 	}
 }
 
-// The state store does not write an object whose hash is the one it has. A
-// field that is not in the hash could never be changed.
-func TestACLHashes_EveryField(t *testing.T) {
+// hashedArtifact is an artifact whose hash is asked for as that of the other objects.
+type hashedArtifact struct{ TaskArtifact }
+
+func (a *hashedArtifact) SetHash() []byte { return []byte(a.Hash()) }
+
+// The state store does not write an ACL object whose hash is the one it has. A
+// field that is not in the hash could never be changed. A client does not
+// download an artifact whose hash it has seen in the task.
+func TestHashes_EveryField(t *testing.T) {
 	ci.Parallel(t)
 
 	stored := []string{"Hash", "CreateIndex", "ModifyIndex", "CreateTime", "ModifyTime"}
@@ -142,6 +148,32 @@ func TestACLHashes_EveryField(t *testing.T) {
 			},
 			skip: stored,
 		},
+		{
+			name: "namespace",
+			obj: &Namespace{
+				Name: "web", Description: "text", Quota: "small", Meta: map[string]string{"a": "1"},
+				Capabilities:          &NamespaceCapabilities{EnabledTaskDrivers: []string{"docker"}, DisabledTaskDrivers: []string{"exec"}},
+				NodePoolConfiguration: &NamespaceNodePoolConfiguration{Default: "all", Allowed: []string{"gpu"}, Denied: []string{"dev"}},
+			},
+			skip: stored,
+		},
+		{
+			name: "node pool",
+			obj: &NodePool{
+				Name: "gpu", Description: "text", Meta: map[string]string{"a": "1"},
+				SchedulerConfiguration: &NodePoolSchedulerConfiguration{
+					SchedulerAlgorithm: SchedulerAlgorithmSpread, MemoryOversubscriptionEnabled: pointer.Of(true),
+				},
+			},
+			skip: stored,
+		},
+		{
+			name: "artifact",
+			obj: &hashedArtifact{TaskArtifact{
+				GetterSource: "https://files.example.com/a", GetterOptions: map[string]string{"depth": "1"},
+				GetterHeaders: map[string]string{"X-Team": "ops"}, GetterMode: "file", RelativeDest: "local/a",
+			}},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -158,7 +190,7 @@ func TestACLHashes_EveryField(t *testing.T) {
 
 // Two objects whose fields give the same text one after the other are not the
 // same object.
-func TestACLHashes_SeparateFields(t *testing.T) {
+func TestHashes_SeparateFields(t *testing.T) {
 	ci.Parallel(t)
 
 	links := func(names ...string) (out []*ACLRolePolicyLink) {
@@ -184,10 +216,42 @@ func TestACLHashes_SeparateFields(t *testing.T) {
 		{"auth method, name and type", &ACLAuthMethod{Name: "sso", Type: "JWT"}, &ACLAuthMethod{Name: "ssoJWT"}},
 		{"binding rule, description and method", &ACLBindingRule{Description: "ops", AuthMethod: "so"}, &ACLBindingRule{Description: "op", AuthMethod: "sso"}},
 		{"binding rule, selector and type", &ACLBindingRule{Selector: "a", BindType: "role"}, &ACLBindingRule{Selector: "arole"}},
+		{"namespace, enabled and disabled driver", &Namespace{Capabilities: &NamespaceCapabilities{EnabledTaskDrivers: []string{"exec"}}}, &Namespace{Capabilities: &NamespaceCapabilities{DisabledTaskDrivers: []string{"exec"}}}},
+		{"namespace, allowed and denied pool", &Namespace{NodePoolConfiguration: &NamespaceNodePoolConfiguration{Allowed: []string{"gpu"}}}, &Namespace{NodePoolConfiguration: &NamespaceNodePoolConfiguration{Denied: []string{"gpu"}}}},
+		{"node pool, name and description", &NodePool{Name: "gp", Description: "u"}, &NodePool{Name: "gpu"}},
+		{"node pool, key and value", &NodePool{Meta: map[string]string{"a": "bc"}}, &NodePool{Meta: map[string]string{"ab": "c"}}},
+		{"artifact, option and header", &hashedArtifact{TaskArtifact{GetterOptions: map[string]string{"a": "b"}}}, &hashedArtifact{TaskArtifact{GetterHeaders: map[string]string{"a": "b"}}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			must.NotEq(t, tc.a.SetHash(), tc.b.SetHash())
 		})
 	}
+}
+
+func TestNetworkResource_Equal_EveryField(t *testing.T) {
+	ci.Parallel(t)
+
+	network := &NetworkResource{
+		Mode: "bridge", Device: "eth0", CIDR: "10.0.0.0/8", IP: "10.0.0.1", Hostname: "web", MBits: 50,
+		DNS:           &DNSConfig{Servers: []string{"10.0.0.2"}, Searches: []string{"example.com"}, Options: []string{"ndots:2"}},
+		ReservedPorts: []Port{{Label: "http", Value: 80, To: 8080, HostNetwork: "public"}},
+		DynamicPorts:  []Port{{Label: "admin", Value: 20000, To: 81, HostNetwork: "private"}},
+	}
+	other := network.Copy()
+	must.True(t, network.Equal(other))
+	forEachChange(t, reflect.ValueOf(network).Elem(), "", nil, func(path string) {
+		if network.Equal(other) || other.Equal(network) {
+			t.Errorf("a change of %s makes no other network", path)
+		}
+	})
+
+	// 80 to 8080 is not 808 to 080.
+	must.False(t, (&NetworkResource{ReservedPorts: []Port{{Label: "http", Value: 80, To: 8080}}}).Equal(
+		&NetworkResource{ReservedPorts: []Port{{Label: "http", Value: 808, To: 80}}}))
+	must.True(t, (&NetworkResource{ReservedPorts: []Port{}}).Equal(&NetworkResource{}))
+
+	must.True(t, (*NetworkResource)(nil).Equal(nil))
+	must.False(t, network.Equal(nil))
+	must.False(t, (*NetworkResource)(nil).Equal(network))
 }

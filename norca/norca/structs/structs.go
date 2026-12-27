@@ -16,8 +16,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
-	"hash/crc32"
 	"maps"
 	"math"
 	"net"
@@ -54,7 +52,6 @@ import (
 	"github.com/hashicorp/go-version"
 	"github.com/miekg/dns"
 	"github.com/ryanuber/go-glob"
-	"golang.org/x/crypto/blake2b"
 )
 
 var (
@@ -3305,23 +3302,19 @@ type NetworkResource struct {
 	DynamicPorts  []Port     // Host Dynamically assigned ports
 }
 
-func (n *NetworkResource) Hash() uint32 {
-	var data []byte
-	data = append(data, []byte(fmt.Sprintf("%s%s%s%s%s%d", n.Mode, n.Device, n.CIDR, n.IP, n.Hostname, n.MBits))...)
-
-	for i, port := range n.ReservedPorts {
-		data = append(data, []byte(fmt.Sprintf("r%d%s%d%d", i, port.Label, port.Value, port.To))...)
-	}
-
-	for i, port := range n.DynamicPorts {
-		data = append(data, []byte(fmt.Sprintf("d%d%s%d%d", i, port.Label, port.Value, port.To))...)
-	}
-
-	return crc32.ChecksumIEEE(data)
-}
-
 func (n *NetworkResource) Equal(other *NetworkResource) bool {
-	return n.Hash() == other.Hash()
+	if n == nil || other == nil {
+		return n == other
+	}
+	return n.Mode == other.Mode &&
+		n.Device == other.Device &&
+		n.CIDR == other.CIDR &&
+		n.IP == other.IP &&
+		n.Hostname == other.Hostname &&
+		n.MBits == other.MBits &&
+		n.DNS.Equal(other.DNS) &&
+		slices.Equal(n.ReservedPorts, other.ReservedPorts) &&
+		slices.Equal(n.DynamicPorts, other.DynamicPorts)
 }
 
 func (n *NetworkResource) Canonicalize() {
@@ -6065,52 +6058,28 @@ func (n *Namespace) Validate() error {
 
 // SetHash is used to compute and set the hash of the namespace
 func (n *Namespace) SetHash() []byte {
-	// Initialize a 256bit Blake2 hash (32 bytes)
-	hash, err := blake2b.New256(nil)
-	if err != nil {
-		panic(err)
-	}
+	h := newFieldHash()
+	h.text(n.Name)
+	h.text(n.Description)
+	h.text(n.Quota)
 
-	// Write all the user set fields
-	_, _ = hash.Write([]byte(n.Name))
-	_, _ = hash.Write([]byte(n.Description))
-	_, _ = hash.Write([]byte(n.Quota))
+	h.flag(n.Capabilities != nil)
 	if n.Capabilities != nil {
-		for _, driver := range n.Capabilities.EnabledTaskDrivers {
-			_, _ = hash.Write([]byte(driver))
-		}
-		for _, driver := range n.Capabilities.DisabledTaskDrivers {
-			_, _ = hash.Write([]byte(driver))
-		}
+		h.list(n.Capabilities.EnabledTaskDrivers)
+		h.list(n.Capabilities.DisabledTaskDrivers)
 	}
+
+	h.flag(n.NodePoolConfiguration != nil)
 	if n.NodePoolConfiguration != nil {
-		_, _ = hash.Write([]byte(n.NodePoolConfiguration.Default))
-		for _, pool := range n.NodePoolConfiguration.Allowed {
-			_, _ = hash.Write([]byte(pool))
-		}
-		for _, pool := range n.NodePoolConfiguration.Denied {
-			_, _ = hash.Write([]byte(pool))
-		}
+		h.text(n.NodePoolConfiguration.Default)
+		h.list(n.NodePoolConfiguration.Allowed)
+		h.list(n.NodePoolConfiguration.Denied)
 	}
 
-	// sort keys to ensure hash stability when meta is stored later
-	var keys []string
-	for k := range n.Meta {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	h.mapping(n.Meta)
 
-	for _, k := range keys {
-		_, _ = hash.Write([]byte(k))
-		_, _ = hash.Write([]byte(n.Meta[k]))
-	}
-
-	// Finalize the hash
-	hashVal := hash.Sum(nil)
-
-	// Set and return the hash
-	n.Hash = hashVal
-	return hashVal
+	n.Hash = h.Sum(nil)
+	return n.Hash
 }
 
 func (n *Namespace) Copy() *Namespace {
@@ -10337,34 +10306,15 @@ func (ta *TaskArtifact) DiffID() string {
 	return ta.RelativeDest
 }
 
-// hashStringMap appends a deterministic hash of m onto h.
-func hashStringMap(h hash.Hash, m map[string]string) {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		_, _ = h.Write([]byte(k))
-		_, _ = h.Write([]byte(m[k]))
-	}
-}
-
 // Hash creates a unique identifier for a TaskArtifact as the same GetterSource
 // may be specified multiple times with different destinations.
 func (ta *TaskArtifact) Hash() string {
-	h, err := blake2b.New256(nil)
-	if err != nil {
-		panic(err)
-	}
-
-	_, _ = h.Write([]byte(ta.GetterSource))
-
-	hashStringMap(h, ta.GetterOptions)
-	hashStringMap(h, ta.GetterHeaders)
-
-	_, _ = h.Write([]byte(ta.GetterMode))
-	_, _ = h.Write([]byte(ta.RelativeDest))
+	h := newFieldHash()
+	h.text(ta.GetterSource)
+	h.mapping(ta.GetterOptions)
+	h.mapping(ta.GetterHeaders)
+	h.text(ta.GetterMode)
+	h.text(ta.RelativeDest)
 	return base64.RawStdEncoding.EncodeToString(h.Sum(nil))
 }
 

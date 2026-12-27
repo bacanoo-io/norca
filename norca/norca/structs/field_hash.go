@@ -9,6 +9,8 @@ import (
 	"io"
 	"sort"
 	"strconv"
+
+	"golang.org/x/crypto/blake2b"
 )
 
 // fieldHash writes the fields of an object to a hash whose value stands for
@@ -17,6 +19,14 @@ import (
 // of the next, or two entries that become one, would give the same hash.
 type fieldHash struct {
 	hash.Hash
+}
+
+func newFieldHash() fieldHash {
+	h, err := blake2b.New256(nil)
+	if err != nil {
+		panic(err) // only for a key that is too long
+	}
+	return fieldHash{h}
 }
 
 func (h fieldHash) text(s string) {
