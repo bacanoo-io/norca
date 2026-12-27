@@ -5,6 +5,7 @@ package allocrunner
 
 import (
 	"errors"
+	"os"
 	"sync"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -15,13 +16,39 @@ import (
 // have it as started, or its directory is there already. What the servers know takes the place
 // of the lost state, as a restore would read it.
 func (ar *allocRunner) loseState() {
+	again := ar.prestartAgain()
 	states := make(map[string]*structs.TaskState, len(ar.tasks))
 	for name, tr := range ar.tasks {
-		tr.LoseState()
+		tr.LoseState(again && tr.Task().IsPrestart() && !tr.IsSidecarTask())
 		states[name] = tr.TaskState()
 	}
 	ar.state.DeploymentStatus = ar.alloc.DeploymentStatus.Copy()
 	ar.taskCoordinator.Restore(states)
+}
+
+// prestartAgain returns whether the prestart tasks that had ended have to run again: what they
+// made for the main tasks is gone with the directory of the allocation, and a main task is still
+// to start. When the allocation only comes to its end, they would run for nothing.
+func (ar *allocRunner) prestartAgain() bool {
+	if ar.alloc.TerminalStatus() {
+		return false
+	}
+	if _, err := os.Lstat(ar.allocDir.AllocDir); !os.IsNotExist(err) {
+		return false
+	}
+	mainStarts := false
+	for _, tr := range ar.tasks {
+		state := tr.TaskState()
+		dead := state.State == structs.TaskStateDead
+		switch {
+		case tr.IsPoststopTask():
+		case dead && (state.Failed || tr.IsLeader()):
+			return false // handleTaskStateUpdates kills the other tasks
+		case !dead && tr.Task().IsMain():
+			mainStarts = true
+		}
+	}
+	return mainStarts
 }
 
 // stopLost stops what is left of the tasks before anything else uses their directories, network

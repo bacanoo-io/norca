@@ -314,6 +314,9 @@ type TaskRunner struct {
 	// lostLeft says that a process of a task whose state is lost may still run
 	lostLeft bool
 
+	// lostAgain is set for such a task that had ended, and runs again as its results are lost
+	lostAgain bool
+
 	// lostEnded says why the end of the machine has ended such a task (EndedWithMachine)
 	lostEnded string
 

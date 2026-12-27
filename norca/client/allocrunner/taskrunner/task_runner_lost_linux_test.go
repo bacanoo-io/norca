@@ -47,7 +47,7 @@ func TestTaskRunner_LoseState_DynamicUser(t *testing.T) {
 				must.NoError(t, tc.make(tr.logmonHookConfig.stdoutFifo))
 				must.NoError(t, os.Chown(tr.logmonHookConfig.stdoutFifo, tc.owner, tc.owner))
 			}
-			tr.LoseState()
+			tr.LoseState(false)
 			must.Eq(t, tc.user, tr.taskUser())
 
 			next, err := pool.Acquire(other)

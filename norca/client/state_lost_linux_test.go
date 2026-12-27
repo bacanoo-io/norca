@@ -50,11 +50,14 @@ func removeAll(t *testing.T, c *Client, allocID string) {
 	must.NoError(t, os.RemoveAll(dir))
 }
 
-// tellServers lets the servers have the start of the task as an hour ago.
+// tellServers lets the servers have the start of the tasks as an hour ago.
 func tellServers(t *testing.T, c *Client, alloc *structs.Allocation) {
 	begin := time.Now().Add(-time.Hour)
-	states := map[string]*structs.TaskState{"t": {State: structs.TaskStateRunning, StartedAt: begin,
-		Events: []*structs.TaskEvent{{Type: structs.TaskStarted, Time: begin.UnixNano()}}}}
+	started := []*structs.TaskEvent{{Type: structs.TaskStarted, Time: begin.UnixNano()}}
+	states := map[string]*structs.TaskState{
+		"t":       {State: structs.TaskStateRunning, StartedAt: begin, Events: started},
+		"prepare": {State: structs.TaskStateDead, StartedAt: begin, FinishedAt: begin.Add(time.Second), Events: started},
+	}
 	args := structs.AllocUpdateRequest{
 		Alloc:        []*structs.Allocation{{ID: alloc.ID, NodeID: alloc.NodeID, ClientStatus: alloc.ClientStatus, TaskStates: states}},
 		WriteRequest: structs.WriteRequest{Region: c.Region(), AuthToken: c.secretNodeID()},
@@ -99,31 +102,32 @@ func TestClient_StateLost(t *testing.T) {
 		// start of the task as an hour ago then.
 		boot time.Duration
 
-		status string // of the allocation, in the end
-		event  string
+		prepared int    // how often the prestart task ran, in the end
+		status   string // of the allocation, in the end
+		event    string
 	}{
 		{name: "database removed", lose: removeState,
-			status: structs.AllocClientStatusRunning, event: "The process that was left is stopped, and the task starts again"},
+			prepared: 1, status: structs.AllocClientStatusRunning, event: "The process that was left is stopped, and the task starts again"},
 		{name: "database removed and job stopped", lose: removeState, stop: true,
-			status: structs.AllocClientStatusComplete, event: "The process that was left is stopped"},
+			prepared: 1, status: structs.AllocClientStatusComplete, event: "The process that was left is stopped"},
 		{name: "database removed, job stopped, and nothing left", lose: removeState, stop: true, kill: true,
-			status: structs.AllocClientStatusFailed},
+			prepared: 1, status: structs.AllocClientStatusFailed},
 		{name: "database removed, and no way to look", lose: removeState, kill: true,
-			status: structs.AllocClientStatusFailed, event: "is not known"},
+			prepared: 1, status: structs.AllocClientStatusFailed, event: "is not known"},
 		{name: "all removed, and the machine started since", lose: removeAll, kill: true, boot: time.Second,
-			status: structs.AllocClientStatusRunning, event: "this machine was started at"},
+			prepared: 2, status: structs.AllocClientStatusRunning, event: "this machine was started at"},
 		{name: "all removed, and the machine not started since", lose: removeAll, kill: true, boot: 2 * time.Hour,
-			status: structs.AllocClientStatusFailed, event: "is not known"},
+			prepared: 1, status: structs.AllocClientStatusFailed, event: "is not known"},
 		{name: "database removed, and the machine started since", lose: removeState, kill: true, boot: time.Second,
-			status: structs.AllocClientStatusFailed, event: "is not known"},
+			prepared: 1, status: structs.AllocClientStatusFailed, event: "is not known"},
 		{name: "all removed, and the task runs in spite of the clock", lose: removeAll, boot: time.Second,
-			status: structs.AllocClientStatusRunning, event: "The process that was left is stopped, and the task starts again"},
+			prepared: 2, status: structs.AllocClientStatusRunning, event: "The process that was left is stopped, and the task starts again"},
 		{name: "task state does not read", lose: damageState("t\x00t\x00local_state"),
-			status: structs.AllocClientStatusRunning, event: "starts again"},
+			prepared: 1, status: structs.AllocClientStatusRunning, event: "starts again"},
 		{name: "network status does not read", lose: damageState("network_status"),
-			status: structs.AllocClientStatusRunning, event: "starts again"},
+			prepared: 1, status: structs.AllocClientStatusRunning, event: "starts again"},
 		{name: "allocation does not read", lose: damageState("alloc"),
-			status: structs.AllocClientStatusRunning, event: "starts again"},
+			prepared: 1, status: structs.AllocClientStatusRunning, event: "starts again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ci.Parallel(t)
@@ -157,7 +161,11 @@ func TestClient_StateLost(t *testing.T) {
 			task := job.TaskGroups[0].Tasks[0]
 			task.Name, task.Driver = "t", "raw_exec"
 			task.RestartPolicy = nil // that of the group
-			task.Config = map[string]any{"command": "/bin/sleep", "args": []string{mark}}
+			prepare := task.Copy()
+			prepare.Name, prepare.Lifecycle = "prepare", &structs.TaskLifecycleConfig{Hook: structs.TaskLifecycleHookPrestart}
+			prepare.Config = map[string]any{"command": "/bin/sh", "args": []string{"-c", `echo made >> "$NORCA_ALLOC_DIR/made"`}}
+			job.TaskGroups[0].Tasks = append(job.TaskGroups[0].Tasks, prepare)
+			task.Config = map[string]any{"command": "/bin/sh", "args": []string{"-c", `[ "$(cat "$NORCA_ALLOC_DIR/made")" = made ] && exec sleep ` + mark}}
 			testutil.RegisterJob(t, server.RPC, job)
 			testutil.WaitForJobAllocStatus(t, server.RPC, job, map[string]int{structs.AllocClientStatusRunning: 1})
 			inState := func() *structs.Allocation {
@@ -167,7 +175,9 @@ func TestClient_StateLost(t *testing.T) {
 				return allocs[0]
 			}
 			id := inState().ID
-			must.Len(t, 1, processes())
+			must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+				return len(processes()) == 1 && inState().TaskStates["t"].State == structs.TaskStateRunning
+			}), wait.Timeout(20*time.Second), wait.Gap(20*time.Millisecond)))
 
 			must.NoError(t, first.Shutdown())
 			tc.lose(t, first, id)
@@ -211,6 +221,15 @@ func TestClient_StateLost(t *testing.T) {
 				return fmt.Sprintf("status %s, processes %v (before %v), events:\n%s", inState().ClientStatus, processes(), old, text())
 			}))
 			must.LessEq(t, 1, most, must.Sprint("the task ran twice at the same time"))
+
+			// What the prestart task made for the other one is made again only when it is gone
+			runs := 0
+			for _, event := range inState().TaskStates["prepare"].Events {
+				if event.Type == structs.TaskStarted {
+					runs++
+				}
+			}
+			must.Eq(t, tc.prepared, runs)
 			if tc.status != structs.AllocClientStatusRunning {
 				must.SliceEmpty(t, processes())
 				return
