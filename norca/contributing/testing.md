@@ -39,5 +39,5 @@ alias.
 
 # CI Plumbing
 
-See [ci/README.md] for details on how the [Core CI Tests](https://github.com/hashicorp/nomad/actions/workflows/test-core.yaml)
-Github Action works.
+See [ci/README.md] for the packages that `make test` and the workflow
+`.github/workflows/test.yml` run.

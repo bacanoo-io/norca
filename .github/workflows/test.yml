@@ -100,6 +100,9 @@ jobs:
             go -C "$m" vet ./...
             echo "::endgroup::"
           done
+      - name: Every package with tests is in a test group
+        # The groups of make test (norca/ci/README.md).
+        run: make -C norca missing
       - name: logcheck
         # The hclog calls of the norca module follow the log convention
         # (norca/tools/logcheck); for Linux and Windows, as the build job.
@@ -131,7 +134,8 @@ jobs:
             rigger/cli/go.sum
       - name: Build norca for the tests that start an agent
         # The api and controller tests start a dev agent from the
-        # norca binary on the PATH (they skip those tests without one).
+        # norca binary on the PATH (they skip those tests without one). Tests
+        # that reach helper/subproc end with a panic without it.
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           go -C norca build -o "$RUNNER_TEMP/bin/norca" .
@@ -144,12 +148,32 @@ jobs:
         working-directory: norca
         run: |
           go test -count=1 -p 4 \
+            . \
             ./acl/... \
+            ./ci/... \
             ./client/allocrunner/netpolicy \
+            ./client/appmetrics/... \
+            ./client/consulcompat/... \
+            ./client/discovery/... \
+            ./client/dns/... \
+            ./client/externalsvc/... \
             ./client/mtlsproxy \
+            ./client/secrets/... \
+            ./client/vaultclient/... \
+            ./client/vaultcompat/... \
             ./helper/... \
             ./jobspec/... \
             ./lib/... \
+            ./norca/admission/... \
+            ./norca/autoscaler/... \
+            ./norca/backup/... \
+            ./norca/bus/... \
+            ./norca/drainplan/... \
+            ./norca/metricsstore/... \
+            ./norca/objectgc/... \
+            ./norca/objectschema/... \
+            ./norca/rebalancer/... \
+            ./norca/seal/... \
             ./norca/state/... \
             ./norca/structs/... \
             ./scheduler/... \

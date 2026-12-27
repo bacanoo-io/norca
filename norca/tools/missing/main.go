@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -38,15 +39,9 @@ func (m Manifest) covers(pkg string) bool {
 	return false
 }
 
-const (
-	verify = 1
-	group  = 2
-)
-
 func run(args []string) error {
-	mode := len(args)
-	if !(mode == verify || mode == group) {
-		return errors.New("usage: [filename] <group>")
+	if len(args) == 0 {
+		return errors.New("usage: filename [group...]")
 	}
 
 	f, err := os.Open(args[0])
@@ -62,14 +57,10 @@ func run(args []string) error {
 		return err
 	}
 
-	switch mode {
-	case verify:
-		return runVerify(manifest)
-	case group:
-		return runGroups(manifest, args[1])
-	default:
-		panic("oops")
+	if groups := args[1:]; len(groups) > 0 {
+		return runGroups(os.Stdout, manifest, groups)
 	}
+	return runVerify(manifest)
 }
 
 func runVerify(manifest Manifest) error {
@@ -97,14 +88,26 @@ func runVerify(manifest Manifest) error {
 	return nil
 }
 
-func runGroups(manifest Manifest, group string) error {
-	list := manifest[group]
-	for i := 0; i < len(list); i++ {
-		list[i] = "./" + list[i]
+// runGroups prints the packages of the groups for the command line of go
+// test. A group without a package is an error: go test without a package
+// tests the one of the working directory, and passes.
+func runGroups(w io.Writer, manifest Manifest, names []string) error {
+	var list []string
+	for _, name := range names {
+		if len(manifest[name]) == 0 {
+			known := make([]string, 0, len(manifest))
+			for k := range manifest {
+				known = append(known, k)
+			}
+			sort.Strings(known)
+			return fmt.Errorf("no packages in the group %q; the groups are %s", name, strings.Join(known, ", "))
+		}
+		for _, p := range manifest[name] {
+			list = append(list, "./"+p)
+		}
 	}
-	s := strings.Join(list, " ")
-	fmt.Print(s)
-	return nil
+	_, err := fmt.Fprint(w, strings.Join(list, " "))
+	return err
 }
 
 // isCovered returns true if pkg is tested by directory in manifest.
@@ -121,17 +124,15 @@ func isCovered(coverage []string, pkg string) bool {
 //
 // p may be a complete path, or a prefix ending with recursive '...'
 func isCoveredOne(p string, pkg string) bool {
-	if p == pkg {
-		return true
+	if dir, ok := strings.CutSuffix(p, "/..."); ok {
+		return isBelow(dir, pkg)
 	}
+	return p == pkg
+}
 
-	if strings.HasSuffix(p, "/...") {
-		prefix := strings.TrimSuffix(p, "/...")
-		if strings.HasPrefix(pkg, prefix) {
-			return true
-		}
-	}
-	return false
+// isBelow returns true if pkg is dir or a directory below it.
+func isBelow(dir, pkg string) bool {
+	return pkg == dir || strings.HasPrefix(pkg, dir+"/")
 }
 
 func getManifest(r io.Reader) (Manifest, error) {
@@ -142,63 +143,42 @@ func getManifest(r io.Reader) (Manifest, error) {
 	return m, nil
 }
 
-// uninteresting lists remaining packages that contain Go code but still
-// do not need to be covered by test cases.
-var uninteresting = []string{
-	// module
-	"api",
-
-	// main
-	".",
-
-	// go embed assets
-	"command/asset",
-
-	// testing helpers
-	"ci",
-	"client/testutil",
-	"client/vaultclient",
-	"norca/mock",
-	"plugins/csi/fake",
-
-	// not core code
-	"demo",
-	"tools",
-	"version",
-}
-
-func skip(p string) bool {
-	for _, prefix := range uninteresting {
-		if strings.HasPrefix(p, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
+// inCode returns the packages of the module at root that have tests, as paths
+// relative to root with forward slashes. A directory with a go.mod is a module
+// of its own, which "go test" of this one does not reach.
 func inCode(root string) ([]string, error) {
 	pkgs := set.NewTreeSet[string, set.Compare[string]](set.Cmp[string])
 
-	err := filepath.Walk(root, func(path string, info fs.FileInfo, err error) error {
-		if info.IsDir() {
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+
+		if !d.IsDir() {
+			if strings.HasSuffix(d.Name(), "_test.go") {
+				pkgs.Insert(pathpkg.Dir(rel))
+			}
 			return nil
 		}
-
-		if skip(path) {
+		if rel == "." {
 			return nil
 		}
-
-		if ext := filepath.Ext(path); ext == ".go" {
-			pkgs.Insert(filepath.Dir(path))
+		if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+			return fs.SkipDir
 		}
-
+		if d.Name() == "testdata" || d.Name() == "node_modules" {
+			return fs.SkipDir
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-
-	pkgs.Remove(".") // main
 
 	return pkgs.Slice(), nil
 }

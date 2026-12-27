@@ -43,6 +43,11 @@ ifndef GOTEST_GROUP
 GOTEST_GROUP := norca client command drivers quick
 endif
 
+# The packages of the groups. The tool prints nothing for a group that it does
+# not know; go test without a package would test only the package of this
+# directory, and pass.
+GOTEST_PKGS = $(or $(shell go run -modfile=tools/go.mod tools/missing/main.go ci/test-core.json $(GOTEST_GROUP)),$(error no packages for the test groups "$(GOTEST_GROUP)"))
+
 # tag corresponding to latest release we maintain backward compatibility with
 PROTO_COMPARE_TAG ?= v1.0.3$(if $(findstring ent,$(GO_TAGS)),+ent,)
 
@@ -306,7 +311,6 @@ sbom: ## Build norca (release tags) and write a CycloneDX SBOM to pkg/sbom/
 	done
 
 .PHONY: test-nomad
-test-nomad: GOTEST_PKGS=$(foreach g,$(GOTEST_GROUP),$(shell go run -modfile=tools/go.mod tools/missing/main.go ci/test-core.json $(g)))
 test-nomad: # dev ## Run Nomad unit tests
 	@echo "==> Running Nomad unit tests $(GOTEST_GROUP)"
 	@echo "==> with packages $(GOTEST_PKGS)"
@@ -424,7 +428,6 @@ cl: ## Create a new Changelog entry
 	@go run -modfile tools/go.mod tools/cl-entry/main.go
 
 .PHONY: test
-test: GOTEST_PKGS := $(foreach g,$(GOTEST_GROUP),$(shell go run -modfile=tools/go.mod tools/missing/main.go ci/test-core.json $(g)))
 test: ## Use this target as a smoke test
 	@echo "==> Running Nomad smoke tests on groups: $(GOTEST_GROUP)"
 	@echo "==> with packages: $(GOTEST_PKGS)"

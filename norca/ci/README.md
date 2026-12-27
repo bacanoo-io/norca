@@ -1,34 +1,21 @@
 # CI (unit testing)
 
-This README describes how the Core CI Tests Github Actions works, which provides
-Nomad with continuous integration unit testing.
+`test-core.json` puts every package of the norca module that has tests into a
+group. `make test` and `make test-nomad` run the groups named in
+`GOTEST_GROUP`, by default all of them:
 
-## Steps
+```shell
+make test GOTEST_GROUP="quick client"
+```
 
-1. When a branch is pushed, GHA triggers `.github/workflows/test-core.yaml`.
+`tools/missing` translates the groups into packages. A name that is not a
+group ends the run with an error.
 
-2. The first job is `mods` which creates a pre-cache of Go modules.
-  - Only useful for the followup jobs on Linux runners
-  - Is keyed on `hash(go.sum)`, so a cache is re-used until deps are modified.
+A package that is in no group fails `make missing`, which the vet job of
+`.github/workflows/test.yml` runs. Add a new package to `quick`, unless its
+tests take minutes.
 
-3. The `checks`, `test-api`, `test-*` jobs are started.
-  - The checks job runs `make check`
-  - The test job runs groups of tests, see below
-
-3i. The check step also runs `make missing`
-  - Invokes `tools/missing` to scan `ci/test-cores.json` && nomad source.
-  - Fails the build if any packages in Nomad are not covered.
-
-4a. The `test-*` jobs are run.
-  - Configured as a matrix of "groups"; each group is a set of packages.
-  - The GHA invokes `test-nomad` with $GOTEST_GROUP for each group.
-  - The makefile uses `tools/missing` to translate the group into packages
-  - Package groups are configured in `ci/test-core.json`
-
-4b. The `test-api` job is run.
-  - Because `api` is a submodule, invokation of test command is special.
-  - The GHA invokes `test-nomad-module` with the name of the submodule.
-
-5. The `compile` jobs are run
-  - Waits on checks to complete first
-  - Runs on each of `linux`, `macos`, `windows`
+The unit job of `.github/workflows/test.yml` has a list of its own: the
+packages whose tests need neither root nor Docker, Consul or Vault, and that
+end within about two minutes. Add a new package there too if that is true
+for it. The other tests run only locally.
