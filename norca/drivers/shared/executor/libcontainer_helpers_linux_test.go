@@ -73,6 +73,22 @@ func TestSetProcessUser(t *testing.T) {
 			must.NoError(t, setProcessUser(&libcontainer.Process{}, &ExecCommand{TaskDir: rootfs}, spec))
 		}
 	})
+
+	t.Run("another name of the group root", func(t *testing.T) {
+		rootfs := t.TempDir()
+		must.NoError(t, os.MkdirAll(filepath.Join(rootfs, "etc"), 0o755))
+		must.NoError(t, os.WriteFile(filepath.Join(rootfs, "etc", "passwd"),
+			[]byte("root:x:0:0::/:\nnobody:x:65534:65534::/:\n"), 0o644))
+		must.NoError(t, os.WriteFile(filepath.Join(rootfs, "etc", "group"),
+			[]byte("root:x:0:\nof-the-job:x:0:\nnogroup:x:65534:\n"), 0o644))
+		for _, spec := range []string{"nobody:of-the-job", "1000:of-the-job", "nobody:of-the-job:x"} {
+			must.ErrorContains(t, setProcessUser(&libcontainer.Process{}, &ExecCommand{TaskDir: rootfs}, spec), "ID of root")
+		}
+		// The client has refused these already, unless it allows root.
+		for _, spec := range []string{"nobody:root", "nobody:0", "root:of-the-job", "nobody:nogroup", "nobody"} {
+			must.NoError(t, setProcessUser(&libcontainer.Process{}, &ExecCommand{TaskDir: rootfs}, spec), must.Sprint(spec))
+		}
+	})
 }
 
 func TestSetProcessUser_SymlinkStaysInRootfs(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/bacanoo-io/norca/norca/helper/users"
 	"github.com/moby/sys/user"
 	"github.com/opencontainers/runc/libcontainer"
 	"golang.org/x/sys/unix"
@@ -40,12 +41,17 @@ func setProcessUser(process *libcontainer.Process, command *ExecCommand, userSpe
 		return fmt.Errorf("failed to look up user %q: %w", userSpec, err)
 	}
 
-	// The files can be of the job, where the chroot does not have those of the host. Root is
-	// refused by its name and ID before the start, so another name must not lead to it.
-	if name, _, _ := strings.Cut(userSpec, ":"); execUser.Uid == 0 && name != "" && name != "root" {
+	// The files can be of the job, where the chroot does not have those of the host. Root and
+	// its group are refused by name and ID before the start, so another name must not lead to
+	// them.
+	name, group := users.SplitSpec(userSpec)
+	if execUser.Uid == 0 && name != "" && name != "root" {
 		if id, err := strconv.Atoi(name); err != nil || id != 0 {
 			return fmt.Errorf("user %q has the ID of root in the passwd file of the task", userSpec)
 		}
+	}
+	if execUser.Uid != 0 && execUser.Gid == 0 && group != "" && !users.IsRootGroup(group) {
+		return fmt.Errorf("group %q has the ID of root in the group file of the task", group)
 	}
 
 	process.UID = execUser.Uid
@@ -55,7 +61,6 @@ func setProcessUser(process *libcontainer.Process, command *ExecCommand, userSpe
 	// The environment of the task came from the agent, which runs as
 	// another user: USER, LOGNAME and HOME named that user.
 	if userSpec != "" {
-		name, _, _ := strings.Cut(userSpec, ":")
 		if entries, err := user.ParsePasswdFileFilter(passwdPath, func(u user.User) bool {
 			return u.Uid == execUser.Uid
 		}); err == nil && len(entries) > 0 {

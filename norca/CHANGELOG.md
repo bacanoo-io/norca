@@ -86,6 +86,8 @@ SECURITY:
 
 * raw_exec, qemu: A task with a `user` has the groups of that user only. Before, it was in the group of root too. A task that could read or write something only by this group cannot do so any more.
 
+* client: Where `root` is refused as the user of a task (`user.checked_drivers`, `user.denylist`), a job cannot name its group either, as in `user = "nobody:root"` or `"nobody:0"`, nor another group that has the ID 0 on the node. A `user` without a name before the colon, as `":www"`, counts as `root`, which it is for the drivers. `exec` and `java` also refuse a group with the ID of root in a group file which the task brings. The groups that a user has on the node by itself stay as they are.
+
 * client: A user of `user.denylist` is refused however a job writes it: by the name, the ID, or with a group, and each user with the ID 0 counts as `root`. Before, the text was compared, so another way to write it passed. The drivers `exec` and `java` also refuse a name that has the ID of root in a passwd file which the task brings.
 
 * exec, java: A task with a user other than `root` has no Linux capabilities that its job did not ask for. Before, it had the whole default set of `allow_caps`. `cap_drop` has no effect for such a task any more, as there is nothing to drop.
