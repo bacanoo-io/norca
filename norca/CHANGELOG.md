@@ -1530,6 +1530,10 @@ BUG FIXES:
 
 * docker: A container that the driver could not remove because the Docker daemon did not answer is removed later with the dangling containers. Before, the driver went on to count it as in use, and it ran until the client was restarted.
 
+* client: A driver or device plugin that fails is tried again, with a wait that grows from 5 seconds to 2 minutes, whatever failed: its start, a call, or one error that it reported. Before, a plugin that did not start at once, and a device plugin after its first error, were not used again until the client was restarted, a plugin that ended after each start was started again without a pause, and the client could panic at its shutdown.
+
+* client: A node does not wait up to 50 seconds any more for a driver or device plugin that does not start.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

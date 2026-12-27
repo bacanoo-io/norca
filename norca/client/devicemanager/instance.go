@@ -7,10 +7,11 @@ package devicemanager
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/client/pluginmanager"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/loader"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/singleton"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -19,16 +20,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/plugins/device"
 	log "github.com/hashicorp/go-hclog"
 	multierror "github.com/hashicorp/go-multierror"
-)
-
-const (
-	// statsBackoffBaseline is the baseline time for exponential backoff while
-	// collecting device stats.
-	statsBackoffBaseline = 5 * time.Second
-
-	// statsBackoffLimit is the limit of the exponential backoff for collecting
-	// device statistics.
-	statsBackoffLimit = 30 * time.Minute
 )
 
 // instanceManagerConfig configures a device instance manager
@@ -111,6 +102,10 @@ type instanceManager struct {
 	// fingerprinted once. It is used to gate launching the stats collection.
 	firstFingerprintCh chan struct{}
 	hasFingerprinted   bool
+
+	// triedCh is closed after the first try to fingerprint, whether it was good or not.
+	triedCh   chan struct{}
+	triedOnce sync.Once
 }
 
 // newInstanceManager returns a new device instance manager. It is expected that
@@ -130,6 +125,7 @@ func newInstanceManager(c *instanceManagerConfig) *instanceManager {
 		fingerprintOutCh:   c.FingerprintOutCh,
 		statsInterval:      c.StatsInterval,
 		firstFingerprintCh: make(chan struct{}),
+		triedCh:            make(chan struct{}),
 	}
 
 	go i.run()
@@ -224,25 +220,19 @@ func (i *instanceManager) Devices() []*device.DeviceGroup {
 	return i.devices
 }
 
-// WaitForFirstFingerprint waits until either the plugin fingerprints, the
+// WaitForFirstFingerprint waits until either the plugin fingerprints or fails to, the
 // passed context is done, or the plugin instance manager is shutdown.
 func (i *instanceManager) WaitForFirstFingerprint(ctx context.Context) {
 	select {
 	case <-i.ctx.Done():
 	case <-ctx.Done():
-	case <-i.firstFingerprintCh:
+	case <-i.triedCh:
 	}
 }
 
 // run is a long lived goroutine that starts the fingerprinting and stats
 // collection goroutine and then shutsdown the plugin on exit.
 func (i *instanceManager) run() {
-	// Dispense once to ensure we are given a valid plugin
-	if _, err := i.dispense(); err != nil {
-		i.logger.Error("dispensing initial plugin failed", "error", err)
-		return
-	}
-
 	// Create a waitgroup to block on shutdown for all created goroutines to
 	// exit
 	var wg sync.WaitGroup
@@ -279,6 +269,11 @@ func (i *instanceManager) dispense() (plugin device.DevicePlugin, err error) {
 	i.pluginLock.Lock()
 	defer i.pluginLock.Unlock()
 
+	// Nothing would end a plugin that is started after the cleanup
+	if i.ctx.Err() != nil {
+		return nil, bstructs.ErrPluginShutdown
+	}
+
 	// See if we already have a running instance
 	if i.plugin != nil && !i.plugin.Exited() {
 		return i.device, nil
@@ -294,7 +289,7 @@ func (i *instanceManager) dispense() (plugin device.DevicePlugin, err error) {
 
 		// If we still have an error there is a real problem
 		if err != nil {
-			return nil, fmt.Errorf("failed to start plugin: %v", err)
+			return nil, fmt.Errorf("failed to start plugin: %w", err)
 		}
 	}
 
@@ -332,87 +327,50 @@ func (i *instanceManager) cleanup() {
 
 // fingerprint is a long lived routine used to fingerprint the device
 func (i *instanceManager) fingerprint() {
-START:
-	// Get a device plugin
-	devicePlugin, err := i.dispense()
-	if err != nil {
-		i.logger.Error("dispensing plugin failed", "error", err)
-		i.cancel()
-		return
-	}
-
-	// Start fingerprinting
-	fingerprintCh, err := devicePlugin.Fingerprint(i.ctx)
-	if err == device.ErrPluginDisabled {
-		i.logger.Info("fingerprinting failed: plugin is not enabled")
-		i.handleFingerprintError()
-		return
-	} else if err != nil {
-		i.logger.Error("fingerprinting failed", "error", err)
-		i.handleFingerprintError()
-		return
-	}
-
-	var fresp *device.FingerprintResponse
-	var ok bool
-	for {
-		select {
-		case <-i.ctx.Done():
-			return
-		case fresp, ok = <-fingerprintCh:
+	pluginmanager.Follow(i.ctx, func(ctx context.Context) (<-chan *device.FingerprintResponse, error) {
+		devicePlugin, err := i.dispense()
+		if err != nil {
+			return nil, err
 		}
-
-		if !ok {
-			i.logger.Trace("exiting since fingerprinting gracefully shutdown")
-			i.handleFingerprintError()
-			return
-		}
-
+		return devicePlugin.Fingerprint(ctx)
+	}, func(fresp *device.FingerprintResponse) error {
 		// Guard against error by the plugin
 		if fresp == nil {
-			continue
+			return nil
 		}
-
-		// Handle any errors
 		if fresp.Error != nil {
-			if fresp.Error == bstructs.ErrPluginShutdown {
-				i.logger.Error("plugin exited unexpectedly")
-				goto START
-			}
-
-			i.logger.Error("fingerprinting returned an error", "error", fresp.Error)
-			i.handleFingerprintError()
-			return
+			return fresp.Error
 		}
+		return i.handleFingerprint(fresp)
+	}, func(err error, failures uint64) bool {
+		defer i.triedOnce.Do(func() { close(i.triedCh) })
+		i.clearDevices()
 
-		if err := i.handleFingerprint(fresp); err != nil {
-			// Cancel the context so we cleanup all goroutines
-			i.logger.Error("returned devices failed fingerprinting", "error", err)
-			i.handleFingerprintError()
+		// The error of an external plugin has only the text
+		if strings.Contains(err.Error(), device.ErrPluginDisabled.Error()) {
+			i.logger.Info("the plugin is not enabled")
+			i.cancel()
+			return false
 		}
-	}
+		i.logger.Error("fingerprinting failed, trying again", "error", err, "failures", failures)
+		return true
+	})
 }
 
-// handleFingerprintError exits the manager and shutsdown the plugin.
-func (i *instanceManager) handleFingerprintError() {
-	// Clear out the devices and trigger a node update
+// clearDevices takes the devices of the plugin from the node: nobody knows their state.
+func (i *instanceManager) clearDevices() {
 	i.deviceLock.Lock()
 	defer i.deviceLock.Unlock()
-
-	// If we have fingerprinted before clear it out
-	if i.hasFingerprinted {
-		// Store the new devices
-		i.devices = nil
-
-		// Trigger that the we have new devices
-		select {
-		case i.fingerprintOutCh <- struct{}{}:
-		default:
-		}
+	if i.devices == nil {
+		return
 	}
+	i.devices = nil
 
-	// Cancel the context so we cleanup all goroutines
-	i.cancel()
+	// Trigger that we have new devices
+	select {
+	case i.fingerprintOutCh <- struct{}{}:
+	default:
+	}
 }
 
 // handleFingerprint stores the new devices and triggers the fingerprint output
@@ -440,6 +398,7 @@ func (i *instanceManager) handleFingerprint(f *device.FingerprintResponse) error
 	if !i.hasFingerprinted {
 		close(i.firstFingerprintCh)
 		i.hasFingerprinted = true
+		i.triedOnce.Do(func() { close(i.triedCh) })
 	}
 
 	// Trigger that we have data to pull
@@ -451,70 +410,22 @@ func (i *instanceManager) handleFingerprint(f *device.FingerprintResponse) error
 	return nil
 }
 
-// collectStats is a long lived goroutine for collecting device statistics. It
-// handles errors by backing off exponentially and retrying.
+// collectStats is a long lived goroutine for collecting device statistics.
 func (i *instanceManager) collectStats() {
-	var attempt uint64
-	var backoff time.Duration
-
-START:
-	// Get a device plugin
-	devicePlugin, err := i.dispense()
-	if err != nil {
-		i.logger.Error("dispensing plugin failed", "error", err)
-		i.cancel()
-		return
-	}
-
-	// Start stats collection
-	statsCh, err := devicePlugin.Stats(i.ctx, i.statsInterval)
-	if err != nil {
-		i.logger.Error("stats collection failed", "error", err)
-		return
-	}
-
-	var sresp *device.StatsResponse
-	var ok bool
-	for {
-		select {
-		case <-i.ctx.Done():
-			return
-		case sresp, ok = <-statsCh:
+	pluginmanager.Follow(i.ctx, func(ctx context.Context) (<-chan *device.StatsResponse, error) {
+		devicePlugin, err := i.dispense()
+		if err != nil {
+			return nil, err
 		}
-
-		if !ok {
-			i.logger.Trace("exiting since stats gracefully shutdown")
-			return
-		}
-
+		return devicePlugin.Stats(ctx, i.statsInterval)
+	}, func(sresp *device.StatsResponse) error {
 		// Guard against error by the plugin
 		if sresp == nil {
-			continue
+			return nil
 		}
-
-		// Handle any errors
 		if sresp.Error != nil {
-			if sresp.Error == bstructs.ErrPluginShutdown {
-				i.logger.Error("plugin exited unexpectedly")
-				goto START
-			}
-
-			// Retry with an exponential backoff
-			backoff = helper.Backoff(statsBackoffBaseline, statsBackoffLimit, attempt)
-			attempt++
-
-			i.logger.Error("stats returned an error", "error", err, "retry", backoff)
-
-			select {
-			case <-i.ctx.Done():
-				return
-			case <-time.After(backoff):
-				goto START
-			}
+			return sresp.Error
 		}
-
-		// Reset the attempts since we got statistics
-		attempt = 0
 
 		// Store the new stats
 		if sresp.Groups != nil {
@@ -522,5 +433,9 @@ START:
 			i.deviceStats = sresp.Groups
 			i.deviceStatsLock.Unlock()
 		}
-	}
+		return nil
+	}, func(err error, failures uint64) bool {
+		i.logger.Warn("collecting the statistics of the devices failed, trying again", "error", err, "failures", failures)
+		return true
+	})
 }

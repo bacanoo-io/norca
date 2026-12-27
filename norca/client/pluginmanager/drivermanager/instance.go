@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/client/pluginmanager"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/loader"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/singleton"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -18,16 +18,6 @@ import (
 	bstructs "github.com/bacanoo-io/norca/norca/plugins/base/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	log "github.com/hashicorp/go-hclog"
-)
-
-const (
-	// driverFPBackoffBaseline is the baseline time for exponential backoff while
-	// fingerprinting a driver.
-	driverFPBackoffBaseline = 5 * time.Second
-
-	// driverFPBackoffLimit is the limit of the exponential backoff for fingerprinting
-	// a driver.
-	driverFPBackoffLimit = 2 * time.Minute
 )
 
 // instanceManagerConfig configures a driver instance manager
@@ -104,10 +94,11 @@ type instanceManager struct {
 	// eventHandlerFactory is used to fetch a handler for a task event
 	eventHandlerFactory TaskEventHandlerFactory
 
-	// firstFingerprintCh is used to trigger that we have successfully
-	// fingerprinted once. It is used to gate launching the stats collection.
-	firstFingerprintCh chan struct{}
-	hasFingerprinted   bool
+	// firstFingerprintCh is closed after the first try to fingerprint the driver,
+	// whether it was good or not.
+	firstFingerprintCh   chan struct{}
+	firstFingerprintOnce sync.Once
+	hasFingerprinted     bool
 
 	// lastHealthState is the last known health fingerprinted by the manager
 	lastHealthState   drivers.HealthState
@@ -138,7 +129,7 @@ func newInstanceManager(c *instanceManagerConfig) *instanceManager {
 	return i
 }
 
-// WaitForFirstFingerprint waits until either the plugin fingerprints, the
+// WaitForFirstFingerprint waits until either the plugin fingerprints or fails to, the
 // passed context is done, or the plugin instance manager is shutdown.
 func (i *instanceManager) WaitForFirstFingerprint(ctx context.Context) {
 	select {
@@ -151,12 +142,6 @@ func (i *instanceManager) WaitForFirstFingerprint(ctx context.Context) {
 // run is a long lived goroutine that starts the fingerprinting and stats
 // collection goroutine and then shutsdown the plugin on exit.
 func (i *instanceManager) run() {
-	// Dispense once to ensure we are given a valid plugin
-	if _, err := i.dispense(); err != nil {
-		i.logger.Error("dispensing initial plugin failed", "error", err)
-		return
-	}
-
 	// Create a waitgroup to block on shutdown for all created goroutines to
 	// exit
 	var wg sync.WaitGroup
@@ -184,6 +169,11 @@ func (i *instanceManager) run() {
 func (i *instanceManager) dispense() (plugin drivers.DriverPlugin, err error) {
 	i.pluginLock.Lock()
 	defer i.pluginLock.Unlock()
+
+	// Nothing would end a plugin that is started after the cleanup
+	if i.ctx.Err() != nil {
+		return nil, bstructs.ErrPluginShutdown
+	}
 
 	// See if we already have a running instance
 	if i.plugin != nil && !i.plugin.Exited() {
@@ -217,7 +207,7 @@ func (i *instanceManager) dispense() (plugin drivers.DriverPlugin, err error) {
 
 		// If we still have an error there is a real problem
 		if err != nil {
-			return nil, fmt.Errorf("failed to start plugin: %v", err)
+			return nil, fmt.Errorf("failed to start plugin: %w", err)
 		}
 	}
 
@@ -263,87 +253,25 @@ func (i *instanceManager) cleanup() {
 	i.cancel()
 }
 
-// dispenseFingerprintCh dispenses a driver and makes a Fingerprint RPC call
-// to the driver. The fingerprint chan is returned along with the cancel func
-// for the context used in the RPC. This cancel func should always be called
-// when the caller is finished with the channel.
-func (i *instanceManager) dispenseFingerprintCh() (<-chan *drivers.Fingerprint, context.CancelFunc, error) {
-	driver, err := i.dispense()
-	if err != nil {
-		return nil, nil, err
-	}
-
-	ctx, cancel := context.WithCancel(i.ctx)
-	fingerCh, err := driver.Fingerprint(ctx)
-	if err != nil {
-		cancel()
-		return nil, nil, err
-	}
-
-	return fingerCh, cancel, nil
-}
-
 // fingerprint is the main loop for fingerprinting.
 func (i *instanceManager) fingerprint() {
-	fpChan, cancel, err := i.dispenseFingerprintCh()
-	if err != nil {
-		i.logger.Error("failed to dispense driver plugin", "error", err)
-	}
-
-	// backoff and retry used if the RPC is closed by the other end
-	var backoff time.Duration
-	var retry uint64
-	for {
-		if backoff > 0 {
-			select {
-			case <-time.After(backoff):
-			case <-i.ctx.Done():
-				cancel()
-				return
-			}
+	pluginmanager.Follow(i.ctx, func(ctx context.Context) (<-chan *drivers.Fingerprint, error) {
+		driver, err := i.dispense()
+		if err != nil {
+			return nil, err
 		}
-
-		select {
-		case <-i.ctx.Done():
-			cancel()
-			return
-		case fp, ok := <-fpChan:
-			if ok {
-				if fp.Err == nil {
-					i.handleFingerprint(fp)
-				} else {
-					i.logger.Warn("received fingerprint error from driver", "error", fp.Err)
-					i.handleFingerprintError()
-				}
-				continue
-			}
-
-			// avoid fingerprinting again if ctx and fpChan both close
-			if i.ctx.Err() != nil {
-				cancel()
-				return
-			}
-
-			// if the channel is closed attempt to open a new one
-			newFpChan, newCancel, err := i.dispenseFingerprintCh()
-			if err != nil {
-				i.logger.Warn("error fingerprinting driver", "error", err, "retry", retry)
-				i.handleFingerprintError()
-
-				// Calculate the new backoff
-				backoff = helper.Backoff(driverFPBackoffBaseline, driverFPBackoffLimit, retry)
-				retry++
-				continue
-			}
-			cancel()
-			fpChan = newFpChan
-			cancel = newCancel
-
-			// Reset backoff
-			backoff = 0
-			retry = 0
+		return driver.Fingerprint(ctx)
+	}, func(fp *drivers.Fingerprint) error {
+		if fp.Err != nil {
+			return fp.Err
 		}
-	}
+		i.handleFingerprint(fp)
+		return nil
+	}, func(err error, failures uint64) bool {
+		i.logger.Warn("failed to fingerprint driver, trying again", "error", err, "failures", failures)
+		i.handleFingerprintError()
+		return true
+	})
 }
 
 // handleFingerprintError is called when an error occurred while fingerprinting
@@ -355,6 +283,7 @@ func (i *instanceManager) handleFingerprintError() {
 		UpdateTime:        time.Now(),
 	}
 	i.updateNodeFromDriver(i.id.Name, di)
+	i.firstFingerprintOnce.Do(func() { close(i.firstFingerprintCh) })
 }
 
 // handleFingerprint updates the node with the current fingerprint status
@@ -385,8 +314,8 @@ func (i *instanceManager) handleFingerprint(fp *drivers.Fingerprint) {
 	// if this is the first fingerprint, mark that we have received it
 	if !i.hasFingerprinted {
 		i.logger.Debug("initial driver fingerprint", "health", fp.Health, "description", fp.HealthDescription)
-		close(i.firstFingerprintCh)
 		i.hasFingerprinted = true
+		i.firstFingerprintOnce.Do(func() { close(i.firstFingerprintCh) })
 	}
 }
 
@@ -397,88 +326,33 @@ func (i *instanceManager) getLastHealth() drivers.HealthState {
 	return i.lastHealthState
 }
 
-// dispenseTaskEventsCh dispenses a driver plugin and makes a TaskEvents RPC.
-// The TaskEvent chan and cancel func for the RPC is return. The cancel func must
-// be called by the caller to properly cleanup the context
-func (i *instanceManager) dispenseTaskEventsCh() (<-chan *drivers.TaskEvent, context.CancelFunc, error) {
-	driver, err := i.dispense()
-	if err != nil {
-		return nil, nil, err
-	}
-
-	ctx, cancel := context.WithCancel(i.ctx)
-	eventsCh, err := driver.TaskEvents(ctx)
-	if err != nil {
-		cancel()
-		return nil, nil, err
-	}
-
-	return eventsCh, cancel, nil
-}
-
 // handleEvents is the main loop that receives task events from the driver
 func (i *instanceManager) handleEvents() {
-	eventsCh, cancel, err := i.dispenseTaskEventsCh()
-	if err != nil {
-		i.logger.Error("failed to dispense driver", "error", err)
-	}
-
-	var backoff time.Duration
-	var retry uint64
-	for {
-		if backoff > 0 {
-			select {
-			case <-time.After(backoff):
-			case <-i.ctx.Done():
-				cancel()
-				return
-			}
+	pluginmanager.Follow(i.ctx, func(ctx context.Context) (<-chan *drivers.TaskEvent, error) {
+		driver, err := i.dispense()
+		if err != nil {
+			return nil, err
 		}
-
-		select {
-		case <-i.ctx.Done():
-			cancel()
-			return
-		case ev, ok := <-eventsCh:
-			if ok {
-				i.handleEvent(ev)
-				continue
-			}
-
-			// if the channel is closed attempt to open a new one
-			newEventsChan, newCancel, err := i.dispenseTaskEventsCh()
-			if err != nil {
-				i.logger.Warn("failed to receive task events, retrying", "error", err, "retry", retry)
-
-				// Calculate the new backoff
-				backoff = helper.Backoff(driverFPBackoffBaseline, driverFPBackoffLimit, retry)
-				retry++
-				continue
-			}
-			cancel()
-			eventsCh = newEventsChan
-			cancel = newCancel
-
-			// Reset backoff
-			backoff = 0
-			retry = 0
+		return driver.TaskEvents(ctx)
+	}, func(ev *drivers.TaskEvent) error {
+		if ev.Err != nil {
+			return ev.Err
 		}
-	}
+		i.handleEvent(ev)
+		return nil
+	}, func(err error, failures uint64) bool {
+		i.logger.Warn("failed to receive task events, trying again", "error", err, "failures", failures)
+		return true
+	})
 }
 
 // handleEvent looks up the event handler(s) for the event and runs them
 func (i *instanceManager) handleEvent(ev *drivers.TaskEvent) {
-	// Do not emit that the plugin is shutdown
-	if ev.Err != nil && ev.Err == bstructs.ErrPluginShutdown {
-		return
-	}
-
 	if handler := i.eventHandlerFactory(ev.AllocID, ev.TaskName); handler != nil {
 		i.logger.Trace("task event received", "event", ev)
 		handler(ev)
 		return
 	}
 
-	i.logger.Warn("no handler registered for event", "event", ev, "error", ev.Err)
-
+	i.logger.Warn("no handler registered for event", "event", ev)
 }
