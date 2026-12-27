@@ -25,12 +25,13 @@ func (s *HTTPServer) NetworkPoliciesRequest(resp http.ResponseWriter, req *http.
 // NetworkPolicySpecificRequest handles /v1/network-policy/:name and
 // /v1/network-policy/:name/status.
 func (s *HTTPServer) NetworkPolicySpecificRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
-	name := strings.TrimPrefix(req.URL.Path, "/v1/network-policy/")
-	if status, ok := strings.CutSuffix(name, "/status"); ok {
+	path, isStatus := strings.CutSuffix(escapedPath(req, "/v1/network-policy/"), "/status")
+	name := unescapePath(path)
+	if isStatus {
 		if req.Method != http.MethodGet {
 			return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
 		}
-		return s.networkPolicyStatus(resp, req, status, false)
+		return s.networkPolicyStatus(resp, req, name, false)
 	}
 	if name == "" {
 		return nil, CodedError(http.StatusBadRequest, "missing network policy name")
@@ -63,12 +64,13 @@ func (s *HTTPServer) AdminNetworkPoliciesRequest(resp http.ResponseWriter, req *
 // AdminNetworkPolicySpecificRequest handles /v1/admin-network-policy/:name
 // and /v1/admin-network-policy/:name/status.
 func (s *HTTPServer) AdminNetworkPolicySpecificRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
-	name := strings.TrimPrefix(req.URL.Path, "/v1/admin-network-policy/")
-	if status, ok := strings.CutSuffix(name, "/status"); ok {
+	path, isStatus := strings.CutSuffix(escapedPath(req, "/v1/admin-network-policy/"), "/status")
+	name := unescapePath(path)
+	if isStatus {
 		if req.Method != http.MethodGet {
 			return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
 		}
-		return s.networkPolicyStatus(resp, req, status, true)
+		return s.networkPolicyStatus(resp, req, name, true)
 	}
 	if name == "" {
 		return nil, CodedError(http.StatusBadRequest, "missing admin network policy name")

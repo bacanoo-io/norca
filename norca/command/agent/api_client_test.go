@@ -113,3 +113,28 @@ func TestAPIClient_CollectGarbage(t *testing.T) {
 		}
 	})
 }
+
+// The word "status" after the name of a network policy is not a part of the
+// name, and one in the name is not that word.
+func TestAPIClient_NetworkPolicyNames(t *testing.T) {
+	ci.Parallel(t)
+
+	httpTest(t, nil, func(s *TestAgent) {
+		policies := s.Client().NetworkPolicies()
+		rules := []*api.NetworkPolicyRule{{Name: "r", Action: "allow", Peers: []*api.NetworkPolicyPeer{{CIDR: []string{"10.0.0.0/8"}}}}}
+		_, err := policies.Register(&api.NetworkPolicy{Name: "web", Ingress: rules}, nil)
+		must.NoError(t, err)
+		_, err = policies.AdminRegister(&api.AdminNetworkPolicy{Name: "web", Priority: 10, Ingress: rules}, nil)
+		must.NoError(t, err)
+
+		_, _, err = policies.Status("web", nil)
+		must.NoError(t, err)
+		_, _, err = policies.AdminStatus("web", nil)
+		must.NoError(t, err)
+
+		_, _, err = policies.Info("web/status", nil)
+		must.ErrorContains(t, err, "network policy not found")
+		_, _, err = policies.AdminInfo("web/status", nil)
+		must.ErrorContains(t, err, "network policy not found")
+	})
+}
