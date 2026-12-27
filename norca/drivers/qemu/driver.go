@@ -633,7 +633,8 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 			)
 		}
 	}
-	d.logger.Debug("starting QEMU VM command ", "args", strings.Join(args, " "))
+	// not the arguments, which may have secrets in them
+	d.logger.Debug("starting QEMU VM command", "image", driverConfig.ImagePath, "arg_count", len(args))
 
 	pluginLogFile := filepath.Join(cfg.TaskDir().Dir, fmt.Sprintf("%s-executor.out", cfg.Name))
 	executorConfig := &executor.ExecutorConfig{

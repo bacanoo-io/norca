@@ -256,11 +256,11 @@ func (p *Plugin) StartTask(config *drivers.TaskConfig) (*drivers.TaskHandle, *dr
 		AllowSwap:    p.config.AllowSwap,
 	}
 
-	// what is about to happen
+	// what is about to happen, without the arguments: they may have secrets in them
 	p.logger.Info(
 		"exec2 runner",
 		"cmd", opts.Command,
-		"args", opts.Arguments,
+		"arg_count", len(opts.Arguments),
 		"unveil_paths", opts.UnveilPaths,
 		"unveil_defaults", opts.UnveilDefaults,
 		"oom_score_adj", opts.OOMScoreAdj,

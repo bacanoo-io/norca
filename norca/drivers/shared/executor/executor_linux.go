@@ -132,7 +132,7 @@ func NewExecutorWithIsolation(logger hclog.Logger, cpuTotalTicks uint64) Executo
 
 // Launch creates a new container in libcontainer and starts a new process with it
 func (l *LibcontainerExecutor) Launch(command *ExecCommand) (*ProcessState, error) {
-	l.logger.Trace("preparing to launch command", "command", command.Cmd, "args", strings.Join(command.Args, " "))
+	l.logger.Trace("preparing to launch command", "command", command.Cmd, "arg_count", len(command.Args))
 
 	if command.Resources == nil {
 		command.Resources = &drivers.Resources{
@@ -195,7 +195,7 @@ func (l *LibcontainerExecutor) Launch(command *ExecCommand) (*ProcessState, erro
 	}
 	l.container = container
 
-	l.logger.Debug("launching", "command", command.Cmd, "args", strings.Join(command.Args, " "))
+	l.logger.Debug("launching", "command", command.Cmd, "arg_count", len(command.Args))
 
 	l.totalCpuStats = stats.NewCpuStats()
 	l.userCpuStats = stats.NewCpuStats()

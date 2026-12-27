@@ -52,6 +52,8 @@ are written for Norca from the requirements of the driver, not copied.
 - A start that fails late ends what it has started. `WaitTask`, `StopTask`,
   `DestroyTask`, `SignalTask` and `TaskStats` return an error for a task that
   the driver does not have. Each signal of the node can be sent.
+- `logs { disabled = true }` works, and the log has only the number of the
+  arguments.
 - The tests use the driver harness cgroup (`testing.slice`) instead of the
   upstream `cgroupslib`, and the Norca dynamic user names (`norca:<uid>`).
 

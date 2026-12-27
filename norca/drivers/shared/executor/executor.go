@@ -288,7 +288,7 @@ func (e *UniversalExecutor) Version() (*ExecutorVersion, error) {
 // Launch launches the main process and returns its state. It also
 // configures an applies isolation on certain platforms.
 func (e *UniversalExecutor) Launch(command *ExecCommand) (*ProcessState, error) {
-	e.logger.Trace("preparing to launch command", "command", command.Cmd, "args", strings.Join(command.Args, " "))
+	e.logger.Trace("preparing to launch command", "command", command.Cmd, "arg_count", len(command.Args))
 
 	e.commandCfg = command
 
@@ -355,7 +355,7 @@ func (e *UniversalExecutor) Launch(command *ExecCommand) (*ProcessState, error) 
 
 	// Start the process
 	if err = withNetworkIsolation(e.childCmd.Start, command.NetworkIsolation); err != nil {
-		return nil, fmt.Errorf("failed to start command path=%q --- args=%q: %v", path, e.childCmd.Args, err)
+		return nil, fmt.Errorf("failed to start command path=%q: %v", path, err)
 	}
 
 	// The task is not spared by the OOM killer like the agent it came from

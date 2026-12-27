@@ -59,3 +59,22 @@ func TestJavaDriver_Namespaces(t *testing.T) {
 		return &dtestutil.NamespaceTask{Harness: harness, ID: task.ID, Pid: state.Pid}
 	})
 }
+
+// The arguments of a task may have secrets in them, and so may the options of the JVM.
+func TestJavaDriver_ArgsNotLogged(t *testing.T) {
+	ci.Parallel(t)
+	javaCompatible(t)
+	ctestutil.RequireCgroupsWritable(t)
+
+	logger, log := dtestutil.NewLog()
+	harness := dtestutil.NewDriverHarness(t, NewDriver(t.Context(), logger))
+	task := basicTask(t, "demo-app", &TaskConfig{
+		Class: "Hello", Args: []string{"1", "password-of-the-task"}, JvmOpts: []string{"-Dkey=password-of-the-task"},
+	})
+	t.Cleanup(harness.MkAllocDir(task, false))
+	copyFile("./test-resources/Hello.class", filepath.Join(task.TaskDir().Dir, "Hello.class"), t)
+	_, _, err := harness.StartTask(task)
+	must.NoError(t, err)
+	t.Cleanup(func() { _ = harness.DestroyTask(task.ID, true) })
+	log.NotContains(t, task, "password-of-the-task")
+}

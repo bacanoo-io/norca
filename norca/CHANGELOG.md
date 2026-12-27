@@ -72,6 +72,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* exec, exec2, java, raw_exec, qemu: The log and the error of a failed start no longer have the arguments of a task, which may have secrets in them, but only their number.
+
 * raw_exec, qemu: The cgroup of a task comes from the client, and no longer from environment variables of the task, which a job could change.
 
 * qemu: `image_paths` and `args_allowlist` can no longer be passed by other values of a job. The `accelerator` is one that QEMU knows, a comma in a value does not begin another option, a relative `image_path` is checked where QEMU looks for it (the task directory), and it is always a file and never a protocol. With `args_allowlist` set, `args` cannot name a disk without an option, and QEMU gets no environment variables of the job.

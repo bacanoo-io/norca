@@ -368,7 +368,8 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		return nil, nil, fmt.Errorf("failed to decode driver config: %v", err)
 	}
 
-	d.logger.Info("starting task", "driver_cfg", hclog.Fmt("%+v", driverConfig))
+	// not the arguments, which may have secrets in them
+	d.logger.Info("starting task", "command", driverConfig.Command, "arg_count", len(driverConfig.Args))
 	handle := drivers.NewTaskHandle(taskHandleVersion)
 	handle.Config = cfg
 

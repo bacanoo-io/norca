@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
-	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
@@ -43,7 +42,8 @@ func startScript(t *testing.T, conf Config, tc *TaskConfig, change func(*drivers
 	must.NoError(t, os.WriteFile(filepath.Join(bin, "qemu-system-x86_64"), []byte(script), 0o755))
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 
-	d := NewQemuDriver(context.Background(), testlog.HCLogger(t)).(*Driver)
+	logger, log := dtestutil.NewLog()
+	d := NewQemuDriver(context.Background(), logger).(*Driver)
 	d.config = conf
 	h := dtestutil.NewDriverHarness(t, d)
 	task := &drivers.TaskConfig{
@@ -72,7 +72,9 @@ func startScript(t *testing.T, conf Config, tc *TaskConfig, change func(*drivers
 		must.NoError(t, err)
 		return strings.Split(strings.TrimSpace(string(b)), "\n")
 	}
-	return lines("args"), lines("env"), nil
+	args = lines("args")
+	log.NotContains(t, task, strings.Join(args, " ")) // they may have secrets in them
+	return args, lines("env"), nil
 }
 
 // A value of the job stays the value it is, and an image is the one that was checked.
