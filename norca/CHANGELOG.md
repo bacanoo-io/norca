@@ -220,6 +220,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* event stream: The bootstrap of the ACL system publishes the event `ACLTokenUpserted` for the first management token, and for a new one after a reset of the bootstrap. The secret of the token is not in the event.
+
 * jobs: The version of a job is counted by the servers only. A client of the RPC interface could send one with a registration, and a very high one was followed by version 0. The HTTP API never passed it on.
 
 * acl: One request can take the default from an auth method and give it to another one. Before, it was refused, because the old default was still there when the request was checked. A request with two new default methods is refused: both were stored, and which of them a login took depended on their names.

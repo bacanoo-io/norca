@@ -324,3 +324,19 @@ func TestEventsFromChanges_ExternalServiceWithoutItsNode(t *testing.T) {
 		})
 	}
 }
+
+// The first management token is an event like each other token.
+func TestEvents_BootstrapToken(t *testing.T) {
+	ci.Parallel(t)
+
+	s := TestStateStoreCfg(t, TestStateStorePublisher(t))
+	t.Cleanup(s.StopEventBroker)
+	token := mock.ACLManagementToken()
+	must.NoError(t, s.BootstrapACLTokens(structs.ACLTokenBootstrapRequestType, 10, 0, token))
+
+	events := eventsFrom(t, s, "", 10, 1)
+	must.Len(t, 1, events)
+	must.Eq(t, structs.TypeACLTokenUpserted, events[0].Type)
+	must.Eq(t, token.AccessorID, events[0].Key)
+	must.Eq(t, "", events[0].Payload.(*structs.ACLTokenEvent).ACLToken.SecretID)
+}
