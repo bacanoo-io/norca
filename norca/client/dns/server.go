@@ -165,14 +165,19 @@ func New(logger hclog.Logger, cfg Config, resolver Resolver) (*Server, error) {
 	s.tcpAddr = ln.Addr()
 
 	for _, srv := range []*dns.Server{s.udp, s.tcp} {
-		srv := srv
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
+		// Wait until it serves: one that does not yet cannot be stopped.
+		started, ended := make(chan struct{}), make(chan struct{})
+		srv.NotifyStartedFunc = func() { close(started) }
+		s.wg.Go(func() {
+			defer close(ended)
 			if err := srv.ActivateAndServe(); err != nil {
 				s.logger.Error("dns server stopped", "error", err)
 			}
-		}()
+		})
+		select {
+		case <-started:
+		case <-ended:
+		}
 	}
 
 	s.logger.Info("dns server started", "udp", s.udpAddr, "tcp", s.tcpAddr, "domain", cfg.Domain)

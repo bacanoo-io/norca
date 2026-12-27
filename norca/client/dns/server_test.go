@@ -465,3 +465,26 @@ func TestDNS_ManyUnknownNames(t *testing.T) {
 	must.Eq(t, []string{"10.0.0.1"}, answers(queryFrom("127.0.0.1", "api.service.norca")))
 	must.Eq(t, []string{"10.0.0.2"}, answers(queryFrom("127.0.0.2", "web.service.norca")))
 }
+
+// A server that has only just started stops too.
+func TestServer_ShutdownAtOnce(t *testing.T) {
+	ci.Parallel(t)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			s, err := New(testlog.HCLogger(t), Config{Bind: "127.0.0.1:0", Domain: "norca"}, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			s.Shutdown()
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the server does not stop")
+	}
+}

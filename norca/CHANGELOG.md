@@ -224,6 +224,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* client: A client whose DNS server starts and whose Consul-compatible API does not, such as for a port in use, exits with the error. It could hang without a message.
+
 * network policies: Rules with many address prefixes and ports are applied. The client wrote one nftables rule for each pair of a prefix and a port, and a policy with more than about 150 of them, such as `0.0.0.0/0` without four networks on three ports, failed with `no buffer space available` or `message too long`. Now each rule of a policy is one nftables rule for each address family and protocol, with sets for the addresses and ports. A policy may have 16384 address prefixes in all, `cidr` and `except` together; one with more is refused when it is written.
 
 * network policies: Health checks and other connections of the node to an address of its own, such as a check of a host port of an allocation in bridge mode, reach an allocation whose ingress is restricted, as documented. Before, only connections that came from the gateway of the allocation did, so the checks of its service failed.
