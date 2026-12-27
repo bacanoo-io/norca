@@ -242,6 +242,10 @@ BUG FIXES:
 
 * exec, java: A script check or a `change_script` that runs into its timeout no longer ends the supervision of its task. Before, the task counted as failed and was started again, while its first process went on.
 
+* exec2: `norca alloc signal` and `kill_signal` take each signal that the node has. An unknown one is an error of `alloc signal`, and a stop uses `SIGINT` instead and logs it. Before, nothing was sent. The exit code of a command that ends by a signal is 128 and the signal, and 127 of one that cannot be run.
+
+* exec2: After a restart of the client a task that ran is known by its process and the start of it, and one that has ended by an exit status of this very run, which the task cannot write. Before, another process with the same ID, as after a restart of the machine, could be taken for the task and stopped, and a task that had run before got the status of the earlier run while it went on. A task that has ended without a status is started again.
+
 * api: Reading a network policy whose name ends in `/status` through the HTTP API answers that there is none; before, it answered with the status of the policy named by the rest.
 
 * api: The methods of `Event` in the Go client that return the object of an event (`Job`, `Node`, `Allocation` and the others) return what a read of the object returns. Before, many fields were left empty without an error, the drain strategy of a node and most blocks of a job among them, times in nanoseconds were rounded, and `AutopilotConfig` always failed.

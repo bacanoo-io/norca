@@ -6,18 +6,19 @@
 package shim
 
 import (
-	"context"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
+	"github.com/bacanoo-io/norca/norca/drivers/exec2/pkg/resources/process"
 	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/shoenig/go-landlock"
@@ -73,7 +74,8 @@ func newTestTask(t *testing.T, command string, args ...string) *testTask {
 	return &testTask{
 		env: &Environment{
 			User: user, OutPipe: pipe, ErrPipe: pipe, TaskDir: dir,
-			Env: map[string]string{"PATH": "/usr/bin:/bin"},
+			StatusFile: filepath.Join(dir, "private", "status"),
+			Env:        map[string]string{"PATH": "/usr/bin:/bin"},
 		},
 		opts: &Options{Command: command, Arguments: args, UnveilPaths: unveil},
 		out:  out,
@@ -89,7 +91,10 @@ func (task *testTask) run(t *testing.T) (int, string) {
 	vars, err := environmentFile(e.environ(home))
 	must.NoError(t, err)
 	defer func() { _ = vars.Close() }()
-	cmd, err := e.prepare(context.Background(), vars, 0, uid, gid)
+	status, err := process.CreateStatus(e.env.StatusFile)
+	must.NoError(t, err)
+	defer func() { _ = status.Close() }()
+	cmd, err := e.prepare(vars, status, 0, uid, gid)
 	must.NoError(t, err)
 	cmd.SysProcAttr.UseCgroupFD = false
 	_ = cmd.Run()
@@ -114,7 +119,7 @@ func TestPrepare_Helpers(t *testing.T) {
 	vars, err := environmentFile(nil)
 	must.NoError(t, err)
 	defer func() { _ = vars.Close() }()
-	cmd, err := e.prepare(context.Background(), vars, 0, 80000, 80000)
+	cmd, err := e.prepare(vars, vars, 0, 80000, 80000)
 	must.NoError(t, err)
 
 	must.True(t, filepath.IsAbs(cmd.Path))
@@ -173,6 +178,43 @@ func TestStart_NoLogs(t *testing.T) {
 	task.opts.UnveilPaths = slices.DeleteFunc(task.opts.UnveilPaths, func(p string) bool { return p == "rw:/dev/null" })
 	code, _ := task.run(t)
 	must.Eq(t, 0, code)
+}
+
+// The exit status is left for a client that restarts, also of a command that did not start.
+func TestStart_ExitStatus(t *testing.T) {
+	for name, tc := range map[string]struct {
+		command string
+		args    []string
+		exp     int
+	}{
+		"exit":      {"sh", []string{"-c", "exit 7"}, 7},
+		"signal":    {"sh", []string{"-c", "kill -TERM $$"}, 143},
+		"missing":   {"no-such-program", nil, 127},
+		"no format": {"broken", nil, 127},
+	} {
+		t.Run(name, func(t *testing.T) {
+			task := newTestTask(t, tc.command, tc.args...)
+			local := filepath.Join(task.env.TaskDir, "local")
+			must.NoError(t, os.WriteFile(filepath.Join(local, "broken"), []byte("\x7fELF"), 0o755))
+			task.env.Env["PATH"] = local + ":/usr/bin:/bin"
+			code, out := task.run(t)
+			must.Eq(t, tc.exp, code, must.Sprint(out))
+			text, err := os.ReadFile(task.env.StatusFile)
+			must.NoError(t, err)
+			must.Eq(t, strconv.Itoa(tc.exp), string(text))
+		})
+	}
+}
+
+// The command, of the same user, reaches neither the memory nor the files of the shim, the first
+// process of the task, which writes the exit status.
+func TestStart_ShimIsProtected(t *testing.T) {
+	task := newTestTask(t, "sh", "-c", "cat /proc/$$/maps > /dev/null && echo own; cat /proc/1/maps || echo refused; echo 0 > /proc/1/fd/4 || exit 9")
+	task.opts.UnveilPaths = append(task.opts.UnveilPaths, "w:"+filepath.Dir(task.env.StatusFile))
+	code, out := task.run(t)
+	must.Eq(t, 9, code, must.Sprint(out))
+	must.StrContains(t, out, "own\n")
+	must.StrContains(t, out, "refused\n")
 }
 
 // An operator can allow root. It is held by the sandbox as any other user.

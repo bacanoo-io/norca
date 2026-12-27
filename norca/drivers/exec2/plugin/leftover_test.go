@@ -54,3 +54,45 @@ func TestPlugin_StopLeftover(t *testing.T) {
 	must.NoError(t, err)
 	must.False(t, found)
 }
+
+// A client that restarts knows a running task and how it ends, and no other process as the task.
+func TestPlugin_RecoverTask(t *testing.T) {
+	ci.Parallel(t)
+	ctests.RequireRoot(t)
+	allocID, name := uuid.Generate(), "recover_"+uuid.Short()
+	config := &drivers.TaskConfig{
+		User: "norca:80000", ID: uuid.Generate(), Name: name, AllocID: allocID, Resources: basicResources(allocID, name),
+	}
+	must.NoError(t, config.EncodeConcreteDriverConfig(&TaskConfig{Command: "sh", Args: []string{"-c", "sleep 2; exit 5"}}))
+	harness := newTestHarness(t, &Config{UnveilDefaults: true})
+	defer harness.MkAllocDir(config, true)()
+	handle, _, err := harness.StartTask(config)
+	must.NoError(t, err)
+	defer func() { _ = harness.DestroyTask(config.ID, true) }()
+
+	wait := func(p *Plugin) *drivers.ExitResult {
+		t.Helper()
+		ch, err := p.WaitTask(context.Background(), config.ID)
+		must.NoError(t, err)
+		select {
+		case result := <-ch:
+			return result
+		case <-time.After(10 * time.Second):
+			t.Fatal("the task does not end")
+			return nil
+		}
+	}
+	running := New(hclog.NewNullLogger()).(*Plugin)
+	must.NoError(t, running.RecoverTask(handle))
+	status, err := running.InspectTask(config.ID)
+	must.NoError(t, err)
+	must.Eq(t, drivers.TaskStateRunning, status.State)
+	must.Eq(t, &drivers.ExitResult{ExitCode: 5}, wait(running))
+	must.Eq(t, &drivers.ExitResult{ExitCode: 5}, wait(running), must.Sprint("each who waits is told"))
+
+	ended := New(hclog.NewNullLogger()).(*Plugin)
+	must.NoError(t, ended.RecoverTask(handle))
+	must.Eq(t, &drivers.ExitResult{ExitCode: 5}, wait(ended))
+	must.NoError(t, ended.StopTask(config.ID, time.Second, "SIGTERM"))
+	must.NoError(t, ended.DestroyTask(config.ID, true))
+}

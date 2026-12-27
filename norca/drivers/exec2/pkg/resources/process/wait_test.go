@@ -7,101 +7,142 @@
 package process
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	"github.com/shoenig/test/must"
 )
 
-// writeStatus will write the given status code to a .exit_status.txt file
-// and return the filepath to that file.
-//
-// if delay is 0, this function blocks until the file exists
-//
-// otherwise, this function is non-blocking and creates the file in a goroutine
-// after the delay has elapsed
-func writeStatus(t *testing.T, code int, delay time.Duration) string {
-	taskDir := t.TempDir()
-	path := filepath.Join(taskDir, "local", ".exit_status.txt")
+// newStatus makes the file for the exit status of a run, and returns its path and what writes it.
+func newStatus(t *testing.T) (string, func(string)) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "web", "private", "status")
 	must.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	switch delay {
-	case 0:
-		time.Sleep(delay)
-		must.NoError(t, os.WriteFile(path, []byte(strconv.FormatInt(int64(code), 10)), 0o644))
-	default:
-		go func() {
-			time.Sleep(delay)
-			must.NoError(t, os.WriteFile(path, []byte(strconv.FormatInt(int64(code), 10)), 0o644))
-		}()
+	f, err := CreateStatus(path)
+	must.NoError(t, err)
+	t.Cleanup(func() { _ = f.Close() })
+	return path, func(text string) {
+		_, err := f.WriteString(text)
+		must.NoError(t, err)
 	}
-	return taskDir
 }
 
-func TestPID_Wait_already_exited(t *testing.T) {
-	// in this case the child (shim) already exited and set a status code
-	// file for us to read back
-	taskDir := writeStatus(t, 7, 0)
-
-	pid := 1 // does not matter
-	waitCh := WaitPID(pid, taskDir).Wait()
-	result := <-waitCh
-
-	must.NoError(t, result.Err)
-	must.Eq(t, 7, result.ExitCode)
+func receive(t *testing.T, ch WaitCh) *drivers.ExitResult {
+	t.Helper()
+	select {
+	case result := <-ch:
+		return result
+	case <-time.After(10 * time.Second):
+		t.Fatal("no result")
+		return nil
+	}
 }
 
-func TestPID_Wait_poll(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	start := time.Now()
-
-	cmd := exec.CommandContext(ctx, "sleep", ".1s")
-	must.NoError(t, cmd.Start())
-
-	// when waiting via PID (the orphan case) we get the exit code from
-	// the .exit_status.txt file written by the shim upon task process exit
-	//
-	// since we aren't running in the context of the real shim here, just
-	// fudge an exit code status file ... but wait long enough for the Wait()
-	// below to actually start polling the process we started above
-	//
-	// please never use this test case as inspiration
-	taskDir := writeStatus(t, 7, 90*time.Millisecond)
-
-	waitCh := WaitPID(cmd.Process.Pid, taskDir).Wait()
-	result := <-waitCh
-
-	// ensure the pidfd_open + poll magic works; we actually wait for the
-	// process to die before the plugin asks about its exit status which
-	// we retrive from the .exit_status.txt file
-	must.Greater(t, 100*time.Millisecond, time.Since(start))
-	must.NoError(t, result.Err)
-	must.Eq(t, 7, result.ExitCode)
+func TestWaitProc(t *testing.T) {
+	for script, exp := range map[string]*drivers.ExitResult{
+		"exit 0":     {},
+		"exit 7":     {ExitCode: 7},
+		"kill -9 $$": {ExitCode: 137, Signal: 9},
+	} {
+		cmd := exec.Command("sh", "-c", script)
+		must.NoError(t, cmd.Start())
+		must.Eq(t, exp, receive(t, WaitProc(cmd.Process)))
+	}
 }
 
-// The task can write the file of its exit status, so it is not read through a link,
-// and not more of it than a status is long.
-func TestPID_Wait_plantedStatus(t *testing.T) {
+// The process has ended before the client came back.
+func TestWaitPID_Ended(t *testing.T) {
+	cmd, p := startSleep(t, "0")
+	_ = cmd.Wait()
+	path, write := newStatus(t)
+	_, err := WaitPID(p, path)
+	must.ErrorIs(t, err, ErrGone)
+
+	write("7")
+	ch, err := WaitPID(p, path)
+	must.NoError(t, err)
+	must.Eq(t, &drivers.ExitResult{ExitCode: 7}, receive(t, ch))
+}
+
+// Another process that has the PID of the task now is not the task.
+func TestWaitPID_OtherProcess(t *testing.T) {
+	_, p := startSleep(t, "60")
+	p.Started--
+	path, write := newStatus(t)
+	_, err := WaitPID(p, path)
+	must.ErrorIs(t, err, ErrGone)
+	write("0")
+	ch, err := WaitPID(p, path)
+	must.NoError(t, err)
+	must.Eq(t, &drivers.ExitResult{}, receive(t, ch))
+}
+
+func TestWaitPID_Running(t *testing.T) {
+	for text, exp := range map[string]int{"7": 7, "": drivers.ExitCodeUnknown} {
+		cmd, p := startSleep(t, "0.5")
+		path, write := newStatus(t)
+		ch, err := WaitPID(p, path)
+		must.NoError(t, err)
+		select {
+		case result := <-ch:
+			t.Fatalf("a result of a process that runs: %v", result)
+		case <-time.After(100 * time.Millisecond):
+		}
+		write(text)
+		_ = cmd.Wait()
+		result := receive(t, ch)
+		must.Eq(t, exp, result.ExitCode)
+		must.Eq(t, text == "", result.Err != nil)
+	}
+}
+
+// A new run of the task has no status of the run before.
+func TestCreateStatus(t *testing.T) {
+	path, write := newStatus(t)
+	write("7")
+	code, err := readStatus(path)
+	must.NoError(t, err)
+	must.Eq(t, 7, code)
+
+	f, err := CreateStatus(path)
+	must.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	must.NoError(t, err)
+	must.Eq(t, 0o600, fi.Mode().Perm())
+	_, err = readStatus(path)
+	must.ErrorContains(t, err, "no exit status")
+
+	write("8") // of the old run, which still ends
+	_, err = readStatus(path)
+	must.ErrorContains(t, err, "no exit status")
+}
+
+// Only the file that was made for the shim is one with a status.
+func TestReadStatus_Planted(t *testing.T) {
 	host := filepath.Join(t.TempDir(), "file")
 	must.NoError(t, os.WriteFile(host, []byte("7"), 0o600))
-	taskDir := writeStatus(t, 7, 0)
-	path := filepath.Join(taskDir, "local", exitStatusFile)
+	path, _ := newStatus(t)
 
 	must.NoError(t, os.Remove(path))
 	must.NoError(t, os.Symlink(host, path))
-	result := <-WaitPID(1<<30, taskDir).Wait()
-	must.Eq(t, -1, result.ExitCode)
-	must.Error(t, result.Err)
+	_, err := readStatus(path)
+	must.Error(t, err)
 
 	must.NoError(t, os.Remove(path))
 	must.NoError(t, os.WriteFile(path, []byte("7"), 0o600))
 	must.NoError(t, os.Truncate(path, 1<<40))
-	_, err := getExitStatus(path)
+	_, err = readStatus(path)
 	must.ErrorContains(t, err, "too long")
+
+	if os.Geteuid() == 0 {
+		must.NoError(t, os.WriteFile(path, []byte("7"), 0o600))
+		must.NoError(t, os.Chown(path, 80000, 80000))
+		_, err = readStatus(path)
+		must.ErrorContains(t, err, "belongs to the user 80000")
+	}
 }

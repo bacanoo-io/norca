@@ -8,7 +8,6 @@ package shim
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +27,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/lib/fifo"
 	"github.com/bacanoo-io/norca/norca/drivers/exec2/pkg/resources"
 	"github.com/bacanoo-io/norca/norca/drivers/exec2/pkg/resources/process"
+	"github.com/bacanoo-io/norca/norca/drivers/shared/leftover"
 	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
 	"github.com/hashicorp/go-set/v2"
 	"github.com/opencontainers/cgroups"
@@ -54,6 +54,7 @@ type Environment struct {
 	ErrPipe      string            // io pipe path for stderr
 	Env          map[string]string // environment variables of the command, not of what starts it
 	TaskDir      string            // task directory
+	StatusFile   string            // file that the shim leaves the exit status of the command in
 	Cgroup       string            // task cgroup path
 	Net          string            // allocation network namespace path
 	Memory       uint64            // memory in megabytes
@@ -66,14 +67,14 @@ type Environment struct {
 
 type ExecTwo interface {
 	// Start the Task process.
-	Start(context.Context) error
+	Start() error
 
-	// PID returns the process ID associated with exec.
+	// Process returns the process associated with exec.
 	//
 	// Must only be called after Start.
-	PID() int
+	Process() leftover.Process
 
-	// Wait on the process (until exit).
+	// WaitCh gets the result when the process has ended, once.
 	//
 	// Must only be called after Start.
 	WaitCh() process.WaitCh
@@ -86,12 +87,17 @@ type ExecTwo interface {
 	// Signal [kill()] the process.
 	//
 	// Must be called after Start.
-	Signal(string) error
+	Signal(syscall.Signal) error
 
 	// Stop the process.
 	//
 	// Must be called after Start.
-	Stop(string, time.Duration) error
+	Stop(syscall.Signal, time.Duration) error
+
+	// Kill all processes of the task at once.
+	//
+	// Must be called after Start.
+	Kill() error
 }
 
 // New an ExecTwo, an instantiation of the exec2 driver.
@@ -103,16 +109,22 @@ func New(env *Environment, opts *Options) ExecTwo {
 	}
 }
 
-// Recover an ExecTwo, an already running instance of the execc2 driver.
-func Recover(pid int, env *Environment) ExecTwo {
+// Recover an ExecTwo, an already running instance of the exec2 driver. The
+// error is process.ErrGone when the process has ended and has left no exit
+// status.
+func Recover(p leftover.Process, env *Environment) (ExecTwo, error) {
+	waiter, err := process.WaitPID(p, env.StatusFile)
+	if err != nil {
+		return nil, err
+	}
 	return &exe{
-		pid:     pid,
+		process: p,
 		env:     env,
 		opts:    nil, // already started, not used now
-		waiter:  process.WaitPID(pid, env.TaskDir).Wait(),
-		signals: process.Signals(pid),
+		waiter:  waiter,
+		signals: process.Signals(p),
 		cpu:     new(resources.TrackCPU),
-	}
+	}, nil
 }
 
 type exe struct {
@@ -121,13 +133,13 @@ type exe struct {
 	opts *Options
 
 	// comes from runtime
-	pid     int
+	process leftover.Process
 	cpu     *resources.TrackCPU
 	waiter  process.WaitCh
 	signals process.Signaler
 }
 
-func (e *exe) Start(ctx context.Context) error {
+func (e *exe) Start() error {
 	uid, gid, home, err := dynamic.LookupUser(e.env.User)
 	if err != nil {
 		return fmt.Errorf("failed to lookup user: %w", err)
@@ -165,13 +177,27 @@ func (e *exe) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to hand over the environment: %w", err)
 	}
 	defer func() { _ = vars.Close() }()
-	cmd, err := e.prepare(ctx, vars, fd, uid, gid)
+	status, err := process.CreateStatus(e.env.StatusFile)
+	if err != nil {
+		return fmt.Errorf("failed to make the file for the exit status: %w", err)
+	}
+	defer func() { _ = status.Close() }()
+	cmd, err := e.prepare(vars, status, fd, uid, gid)
 	if err != nil {
 		return err
 	}
 	if err = cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start command: %w", err)
 	}
+	started := false
+	defer func() {
+		// nobody knows the process of a start that has failed
+		if !started {
+			_ = e.writeCG("cgroup.kill", "1")
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
 
 	// set oom_score_adj
 	if e.env.OOMScoreAdj > 0 {
@@ -181,9 +207,12 @@ func (e *exe) Start(ctx context.Context) error {
 	}
 
 	// attach to the underlying unix process
-	e.pid = cmd.Process.Pid
-	e.signals = process.Signals(cmd.Process.Pid)
-	e.waiter = process.WaitProc(cmd.Process).Wait()
+	if e.process, err = leftover.Identify(cmd.Process.Pid); err != nil {
+		return fmt.Errorf("failed to read the start of the process: %w", err)
+	}
+	e.signals = process.Signals(e.process)
+	e.waiter = process.WaitProc(cmd.Process)
+	started = true
 
 	return nil
 }
@@ -208,26 +237,41 @@ func (e *exe) fixPipes(uid, gid int) error {
 	return nil
 }
 
-func (e *exe) PID() int {
-	return e.pid
+func (e *exe) Process() leftover.Process {
+	return e.process
 }
 
 func (e *exe) WaitCh() process.WaitCh {
 	return e.waiter
 }
 
-func (e *exe) Signal(s string) error {
+func (e *exe) Signal(s syscall.Signal) error {
 	return e.signals.Send(s)
 }
 
-func (e *exe) Stop(signal string, timeout time.Duration) error {
+func (e *exe) Stop(signal syscall.Signal, timeout time.Duration) error {
 	// politely ask the group to terminate via user specified signal
 	err := e.Signal(signal)
+	if errors.Is(err, os.ErrProcessDone) {
+		err = nil
+	}
 	if e.blockPIDs(timeout) {
 		// no more mr. nice guy, kill the whole cgroup
-		_ = e.writeCG("cgroup.kill", "1")
+		return errors.Join(err, e.Kill())
 	}
 	return err
+}
+
+func (e *exe) Kill() error {
+	err := e.writeCG("cgroup.kill", "1")
+	if err == nil {
+		return nil
+	}
+	// without its first process the rest of the PID namespace ends too
+	if killErr := e.signals.Send(syscall.SIGKILL); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+		return errors.Join(err, killErr)
+	}
+	return nil
 }
 
 func (e *exe) Stats() *resources.Utilization {
@@ -279,8 +323,9 @@ func (e *exe) writeCG(file, content string) error {
 	if err != nil {
 		return fmt.Errorf("failed to open cgroup file: %w", err)
 	}
-	if _, err = io.Copy(f, strings.NewReader(content)); err != nil {
-		return fmt.Errorf("failed to write pid to cgroup file: %w", err)
+	if _, err = f.WriteString(content); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("failed to write cgroup file: %w", err)
 	}
 
 	return f.Close()
@@ -421,16 +466,16 @@ func (e *exe) parameters(uid, gid int) ([]string, error) {
 }
 
 // create an exec.Cmd to run our process tree
-func (e *exe) prepare(ctx context.Context, vars *os.File, fd, uid, gid int) (*exec.Cmd, error) {
+func (e *exe) prepare(vars, status *os.File, fd, uid, gid int) (*exec.Cmd, error) {
 	params, err := e.parameters(uid, gid)
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, params[0], params[1:]...)
+	cmd := exec.Command(params[0], params[1:]...)
 	cmd.Stdout = nil // nsenter and unshare do not log
 	cmd.Stderr = nil // nsenter and unshare do not log
 	cmd.Env = helperEnv
-	cmd.ExtraFiles = []*os.File{vars} // environmentFD
+	cmd.ExtraFiles = []*os.File{vars, status} // environmentFD, statusFD
 	cmd.Dir = e.env.TaskDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		UseCgroupFD: true, // clone directly into cgroup

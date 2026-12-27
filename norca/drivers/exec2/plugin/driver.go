@@ -14,6 +14,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
@@ -31,6 +33,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/plugins/drivers/utils"
 	"github.com/bacanoo-io/norca/norca/plugins/shared/hclspec"
 	"github.com/bacanoo-io/norca/norca/plugins/shared/structs"
+	"github.com/hashicorp/consul-template/signals"
 	"github.com/hashicorp/go-hclog"
 	"oss.indeed.com/go/libtime"
 )
@@ -242,6 +245,7 @@ func (p *Plugin) StartTask(config *drivers.TaskConfig) (*drivers.TaskHandle, *dr
 		ErrPipe:      config.StderrPath,
 		Env:          config.Env,
 		TaskDir:      config.TaskDir().Dir,
+		StatusFile:   statusFile(config),
 		User:         config.User,
 		Cgroup:       cgroup,
 		Net:          netns(config),
@@ -267,27 +271,34 @@ func (p *Plugin) StartTask(config *drivers.TaskConfig) (*drivers.TaskHandle, *dr
 
 	// create the runner and start it
 	runner := shim.New(env, opts)
-	if err = runner.Start(p.ctx); err != nil {
+	if err = runner.Start(); err != nil {
 		return nil, nil, fmt.Errorf("failed to start task: %w", err)
 	}
 
 	// create and store a handle for the runner we just started
-	h, started := task.NewHandle(runner, config)
+	started := time.Now()
 	state := &task.State{
-		PID:        runner.PID(),
+		Process:    runner.Process(),
 		TaskConfig: config,
 		StartedAt:  started,
 	}
 	if err = handle.SetDriverState(state); err != nil {
-		return nil, nil, fmt.Errorf("failed to set driver state: %w", err)
+		return nil, nil, errors.Join(fmt.Errorf("failed to set driver state: %w", err), runner.Kill())
 	}
-	p.tasks.Set(config.ID, h)
+	p.tasks.Set(config.ID, task.NewHandle(runner, config, started))
 
 	return handle, nil, nil
 }
 
+// statusFile is where the shim leaves the exit status of the command for the
+// driver. The task does not reach the private directory.
+func statusFile(config *drivers.TaskConfig) string {
+	return filepath.Join(config.TaskDir().Dir, allocdir.TaskPrivate, "exec2_exit_status")
+}
+
 // RecoverTask will re-create the in-memory state of a task from a TaskHandle
-// coming from Nomad.
+// coming from Nomad. It fails for a task that has ended without an exit status,
+// as when the machine was restarted: the client starts it again.
 func (p *Plugin) RecoverTask(handle *drivers.TaskHandle) error {
 	if handle == nil {
 		return errors.New("failed to recover task, handle is nil")
@@ -311,18 +322,21 @@ func (p *Plugin) RecoverTask(handle *drivers.TaskHandle) error {
 
 	// re-create the environment for re-attachment
 	env := &shim.Environment{
-		OutPipe: handle.Config.StdoutPath,
-		ErrPipe: handle.Config.StderrPath,
-		Env:     handle.Config.Env,
-		TaskDir: handle.Config.TaskDir().Dir,
-		User:    handle.Config.User,
-		Cgroup:  cgroup,
+		OutPipe:    handle.Config.StdoutPath,
+		ErrPipe:    handle.Config.StderrPath,
+		Env:        handle.Config.Env,
+		TaskDir:    handle.Config.TaskDir().Dir,
+		StatusFile: statusFile(handle.Config),
+		User:       handle.Config.User,
+		Cgroup:     cgroup,
 	}
 
-	// re-establish task handle by locating the unix process of the PID
-	runner := shim.Recover(taskState.PID, env)
-	recHandle := task.RecreateHandle(runner, taskState.TaskConfig, taskState.StartedAt)
-	p.tasks.Set(taskState.TaskConfig.ID, recHandle)
+	// re-establish task handle by locating the unix process
+	runner, err := shim.Recover(taskState.Process, env)
+	if err != nil {
+		return fmt.Errorf("failed to recover task: %w", err)
+	}
+	p.tasks.Set(taskState.TaskConfig.ID, task.NewHandle(runner, taskState.TaskConfig, taskState.StartedAt))
 	return nil
 }
 
@@ -336,14 +350,18 @@ func (p *Plugin) WaitTask(ctx context.Context, taskID string) (<-chan *drivers.E
 
 	handle, exists := p.tasks.Get(taskID)
 	if !exists {
-		return nil, fmt.Errorf("task does not exist: %s", taskID)
+		return nil, drivers.ErrTaskNotFound
 	}
 
-	ch := make(chan *drivers.ExitResult)
+	ch := make(chan *drivers.ExitResult, 1)
 	go func() {
-		handle.Block()
-		result := handle.Status()
-		ch <- result.ExitResult
+		defer close(ch)
+		select {
+		case <-handle.Done():
+			ch <- handle.Status().ExitResult
+		case <-ctx.Done():
+		case <-p.ctx.Done():
+		}
 	}()
 	return ch, nil
 }
@@ -351,18 +369,31 @@ func (p *Plugin) WaitTask(ctx context.Context, taskID string) (<-chan *drivers.E
 // StopTask will issue the given signal to the task, followed by KILL if the
 // process does not exit within the given timeout.
 func (p *Plugin) StopTask(taskID string, timeout time.Duration, signal string) error {
-	if signal == "" {
-		// SIGINT is the value used for the original exec driver
-		signal = "sigint"
-	}
-
 	p.logger.Debug("stop task", "task_id", taskID, "timeout", timeout, "signal", signal)
 
 	h, exists := p.tasks.Get(taskID)
 	if !exists {
-		return nil
+		return drivers.ErrTaskNotFound
 	}
-	return h.Stop(signal, timeout)
+
+	// SIGINT is the value used for the original exec driver
+	sig := syscall.SIGINT
+	if signal != "" {
+		var err error
+		if sig, err = parseSignal(signal); err != nil {
+			p.logger.Warn("stopping the task with SIGINT", "task_id", taskID, "error", err)
+			sig = syscall.SIGINT
+		}
+	}
+	return h.Stop(sig, timeout)
+}
+
+// parseSignal returns the signal with the name.
+func parseSignal(name string) (syscall.Signal, error) {
+	if sig, ok := signals.SignalLookup[strings.ToUpper(name)].(syscall.Signal); ok {
+		return sig, nil
+	}
+	return 0, fmt.Errorf("unknown signal %q", name)
 }
 
 // StopLeftover stops what an interrupted start of a task has left running. The driver starts
@@ -385,21 +416,20 @@ func (p *Plugin) DestroyTask(taskID string, force bool) error {
 
 	h, exists := p.tasks.Get(taskID)
 	if !exists {
-		return nil
+		return drivers.ErrTaskNotFound
 	}
 
-	var err error
 	if h.IsRunning() {
-		switch force {
-		case false:
-			err = errors.New("cannot destroy running task")
-		case true:
-			err = h.Stop("sigabrt", 100*time.Millisecond)
+		if !force {
+			return errors.New("cannot destroy running task")
+		}
+		if err := h.Kill(); err != nil {
+			return fmt.Errorf("failed to kill the task: %w", err)
 		}
 	}
 
 	p.tasks.Del(taskID)
-	return err
+	return nil
 }
 
 // InspectTask returns status information for the task associated with the
@@ -417,7 +447,7 @@ func (p *Plugin) InspectTask(taskID string) (*drivers.TaskStatus, error) {
 func (p *Plugin) TaskStats(ctx context.Context, taskID string, interval time.Duration) (<-chan *drivers.TaskResourceUsage, error) {
 	h, exists := p.tasks.Get(taskID)
 	if !exists {
-		return nil, nil
+		return nil, drivers.ErrTaskNotFound
 	}
 	ch := make(chan *drivers.TaskResourceUsage)
 	go p.stats(ctx, ch, interval, h)
@@ -440,9 +470,13 @@ func (p *Plugin) SignalTask(taskID, signal string) error {
 	}
 	h, exists := p.tasks.Get(taskID)
 	if !exists {
-		return nil
+		return drivers.ErrTaskNotFound
 	}
-	return h.Signal(signal)
+	sig, err := parseSignal(signal)
+	if err != nil {
+		return err
+	}
+	return h.Signal(sig)
 }
 
 // ExecTask is not yet implemented.
@@ -493,7 +527,7 @@ func (p *Plugin) stats(ctx context.Context, ch chan<- *drivers.TaskResourceUsage
 
 		usage := h.Stats()
 
-		ch <- &drivers.TaskResourceUsage{
+		stats := &drivers.TaskResourceUsage{
 			ResourceUsage: &cstructs.ResourceUsage{
 				MemoryStats: &cstructs.MemoryStats{
 					Cache:    usage.Cache,
@@ -513,6 +547,15 @@ func (p *Plugin) stats(ctx context.Context, ch chan<- *drivers.TaskResourceUsage
 			},
 			Timestamp: time.Now().UTC().UnixNano(),
 			Pids:      nil,
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.ctx.Done():
+			return
+		case <-h.Done():
+			return
+		case ch <- stats:
 		}
 
 		// reset the ticker after doing the work of collecting stats

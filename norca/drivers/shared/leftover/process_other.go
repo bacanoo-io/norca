@@ -7,6 +7,9 @@ package leftover
 
 import "github.com/bacanoo-io/norca/norca/plugins/drivers"
 
+// bootID returns nothing: the start of a process is a time of the clock.
+func bootID() string { return "" }
+
 // TaskCgroup returns nothing: there are no cgroups.
 func TaskCgroup(*drivers.TaskStart) string { return "" }
 

@@ -10,6 +10,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// startOf returns the time at which the process with the PID started. One that has ended and
+// waits for its parent is not told from others.
+func startOf(pid int) (started int64, ended bool, err error) {
+	started, err = (&ps.Process{Pid: int32(pid)}).CreateTime()
+	return started, false, err
+}
+
 // list returns the processes that run.
 func list() ([]status, error) {
 	processes, err := ps.Processes()

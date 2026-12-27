@@ -8,106 +8,47 @@ package process
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
 	"syscall"
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/drivers/shared/leftover"
 	"github.com/shoenig/test/must"
 )
 
 func TestSignals_Send_error(t *testing.T) {
-	cases := []struct {
-		pid int
-		exp string
-	}{
-		{
-			pid: -1,
-			exp: "not a valid PID to signal: -1",
-		},
-		{
-			pid: 0,
-			exp: "not a valid PID to signal: 0",
-		},
-		{
-			pid: 1,
-			exp: "not a valid PID to signal: 1",
-		},
-	}
-
-	for _, tc := range cases {
-		name := fmt.Sprintf("pid(%d)", tc.pid)
-		t.Run(name, func(t *testing.T) {
-			s := &system{pid: tc.pid}
-			result := s.Send("none")
-			must.EqError(t, result, tc.exp)
+	for _, pid := range []int{-1, 0, 1} {
+		t.Run(fmt.Sprintf("pid(%d)", pid), func(t *testing.T) {
+			err := Signals(leftover.Process{PID: pid}).Send(syscall.SIGTERM)
+			must.EqError(t, err, fmt.Sprintf("not a valid PID to signal: %d", pid))
 		})
 	}
 }
 
-func TestSignals_parse(t *testing.T) {
-	cases := []struct {
-		name string
-		exp  syscall.Signal
-	}{
-		{
-			name: "sighup",
-			exp:  syscall.SIGHUP,
-		},
-		{
-			name: "SIGHUP",
-			exp:  syscall.SIGHUP,
-		},
-		{
-			name: "invalid",
-			exp:  syscall.Signal(0),
-		},
-		{
-			name: "sigint",
-			exp:  syscall.SIGINT,
-		},
-		{
-			name: "sigquit",
-			exp:  syscall.SIGQUIT,
-		},
-		{
-			name: "sigtrap",
-			exp:  syscall.SIGTRAP,
-		},
-		{
-			name: "sigabrt",
-			exp:  syscall.SIGABRT,
-		},
-		{
-			name: "sigkill",
-			exp:  syscall.SIGKILL,
-		},
-		{
-			name: "sigusr1",
-			exp:  syscall.SIGUSR1,
-		},
-		{
-			name: "sigusr2",
-			exp:  syscall.SIGUSR2,
-		},
-		{
-			name: "sigalrm",
-			exp:  syscall.SIGALRM,
-		},
-		{
-			name: "sigterm",
-			exp:  syscall.SIGTERM,
-		},
-		{
-			name: "sigstop",
-			exp:  syscall.SIGSTOP,
-		},
-		{
-			name: "sigpwr",
-			exp:  syscall.SIGPWR,
-		},
-	}
+// startSleep starts a process that leads its group, as each service of a host does.
+func startSleep(t *testing.T, seconds string) (*exec.Cmd, leftover.Process) {
+	t.Helper()
+	cmd := exec.Command("sleep", seconds)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	must.NoError(t, cmd.Start())
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	p, err := leftover.Identify(cmd.Process.Pid)
+	must.NoError(t, err)
+	return cmd, p
+}
 
-	for _, tc := range cases {
-		result := parse(tc.name)
-		must.Eq(t, tc.exp, result)
-	}
+// The PID of a task that has ended may be that of another process.
+func TestSignals_Send(t *testing.T) {
+	cmd, p := startSleep(t, "60")
+
+	other := p
+	other.Started--
+	must.ErrorIs(t, Signals(other).Send(syscall.SIGKILL), os.ErrProcessDone)
+	must.True(t, p.Running())
+
+	must.NoError(t, Signals(p).Send(syscall.SIGTERM))
+	_ = cmd.Wait()
+	must.Eq(t, syscall.SIGTERM, cmd.ProcessState.Sys().(syscall.WaitStatus).Signal())
+	must.ErrorIs(t, Signals(p).Send(syscall.SIGTERM), os.ErrProcessDone)
 }
