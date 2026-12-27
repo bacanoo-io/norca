@@ -262,6 +262,8 @@ BUG FIXES:
 
 * jobs: Constraints and affinities on attributes of devices compare numbers with units exactly, also very large ones and those of different units. A value that is not a number (`NaN`) is compared as a text, and a device plugin that reports one gets an error.
 
+* client: The log names both files when two files in `plugin_dir` have the same version of a plugin, and has a warning for a `plugin` block whose plugin does not exist.
+
 * client: While Consul can't be reached, the client logs one error for the checks that restart tasks, and no longer a warning for each of them every few seconds. The checks that the client runs itself go on to restart their tasks from the first moment of an outage.
 
 * client: The variables of an `env` block are interpolated with what the task has without the block, such as `PATH` and the `NORCA_` variables, and never with each other. Before, a reference to another variable of the same block worked or not from one start of the task to the next. The same holds for `meta`, and keys of `meta` that give one environment variable give the same value at each start. `job run`, `job plan` and `job validate` warn about both.

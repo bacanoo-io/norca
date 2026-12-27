@@ -7,6 +7,7 @@ package loader
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,6 +78,8 @@ func (l *PluginLoader) init(config *PluginLoaderConfig) error {
 		return fmt.Errorf("failed to fingerprint plugins: %v", err)
 	}
 
+	l.warnUnusedConfigs(configMap, config.InternalPlugins, plugins)
+
 	// Merge external and internal plugins
 	l.plugins = l.mergePlugins(internal, external)
 
@@ -86,6 +89,21 @@ func (l *PluginLoader) init(config *PluginLoaderConfig) error {
 	}
 
 	return nil
+}
+
+// warnUnusedConfigs warns about each configuration that is for no plugin, as
+// the plugin is missing or its name has a typing error.
+func (l *PluginLoader) warnUnusedConfigs(configs map[string]*config.PluginConfig, internal map[PluginID]*InternalPluginConfig, files []os.FileInfo) {
+	unused := maps.Clone(configs)
+	for id := range internal {
+		delete(unused, id.Name)
+	}
+	for _, file := range files {
+		delete(unused, cleanPluginExecutable(file.Name()))
+	}
+	for name := range unused {
+		l.logger.Warn("the configuration has a plugin block for a plugin that does not exist", "plugin", name)
+	}
 }
 
 // initInternal initializes internal plugins.
@@ -294,8 +312,14 @@ func (l *PluginLoader) fingerprintPlugins(plugins []os.FileInfo, configs map[str
 				selectedVersion = prev.version
 				skip = true
 			}
-			l.logger.Info("multiple versions of plugin detected",
-				"plugin", info.baseInfo.Name, "older_version", oldVersion, "selected_version", selectedVersion)
+			if prev.version.Equal(info.version) {
+				// nothing says which of the files is meant
+				l.logger.Warn("two files have the same version of a plugin",
+					"plugin", info.baseInfo.Name, "version", info.version, "selected", info.exePath, "ignored", prev.exePath)
+			} else {
+				l.logger.Info("multiple versions of plugin detected",
+					"plugin", info.baseInfo.Name, "older_version", oldVersion, "selected_version", selectedVersion)
+			}
 
 			if skip {
 				continue

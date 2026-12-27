@@ -5,6 +5,7 @@
 package loader
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"path/filepath"
@@ -1300,4 +1301,37 @@ func TestPluginLoader_ConvertVersions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Configuration that the loader does not use, or can choose no file for, is not
+// dropped in silence.
+func TestPluginLoader_Warnings(t *testing.T) {
+	ci.Parallel(t)
+
+	// The second file says that it is the plugin of the first.
+	files := []string{"mock-device", "mock-device-copy"}
+	h := newHarness(t, files)
+	args := []string{"-plugin", "-name", files[0], "-type", base.PluginTypeDevice,
+		"-version", "v0.0.1", "-api-version", device.ApiVersion010}
+
+	var out bytes.Buffer
+	_, err := NewPluginLoader(&PluginLoaderConfig{
+		Logger:            log.New(&log.LoggerOptions{Output: &out, Level: log.Warn}),
+		PluginDir:         h.pluginDir(),
+		SupportedVersions: supportedApiVersions,
+		Configs: []*config.PluginConfig{
+			{Name: files[0], Args: args},
+			{Name: files[1], Args: args},
+			{Name: "mock-devise", Args: args},
+		},
+	})
+	require.NoError(t, err)
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	require.Len(t, lines, 2, out.String())
+	require.Contains(t, lines[0], "two files have the same version of a plugin")
+	require.Contains(t, lines[0], filepath.Join(h.pluginDir(), files[0]))
+	require.Contains(t, lines[0], filepath.Join(h.pluginDir(), files[1]))
+	require.Contains(t, lines[1], "for a plugin that does not exist")
+	require.Contains(t, lines[1], "plugin=mock-devise")
 }
