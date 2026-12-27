@@ -92,6 +92,36 @@ func TestVolumeManager_UnstageAfterLastUser(t *testing.T) {
 	}
 }
 
+// Nothing is left on the node of an allocation whose volumes are unmounted.
+func TestVolumeManager_RemovesAllocDirs(t *testing.T) {
+	if !checkMountSupport() {
+		t.Skip("mount point detection not supported for this platform")
+	}
+	ci.Parallel(t)
+	root := t.TempDir()
+	manager := newVolumeManager(testlog.HCLogger(t), func(*structs.NodeEvent) {}, &csifake.Client{}, root, "/local/csi", false, "i-example")
+	alloc := structs.MockAlloc()
+	first := &structs.CSIVolume{ID: "group/data", Namespace: "default"}
+	second := &structs.CSIVolume{ID: "logs", Namespace: "default"}
+	for _, vol := range []*structs.CSIVolume{first, second} {
+		_, err := manager.MountVolume(t.Context(), vol, alloc, claimUsage(), nil)
+		must.NoError(t, err)
+	}
+	unmount := func(vol *structs.CSIVolume) {
+		must.NoError(t, manager.UnmountVolume(t.Context(), &UnmountRequest{
+			Volume: NewVolumeID(vol.Namespace, vol.ID), RemoteID: vol.ID, AllocID: alloc.ID, Usage: claimUsage(),
+		}))
+	}
+
+	unmount(first)
+	must.DirNotExists(t, manager.allocDirForVolume(root, NewVolumeID("default", first.ID), alloc.ID))
+	must.DirExists(t, manager.allocDirForVolume(root, NewVolumeID("default", second.ID), alloc.ID))
+	unmount(second)
+	must.DirNotExists(t, filepath.Join(root, AllocSpecificDirName, alloc.ID))
+	must.DirExists(t, root)
+	unmount(second)
+}
+
 // A volume may be in use when the claims can't be read, so it is not unstaged then.
 func TestVolumeManager_ClaimsUnknown(t *testing.T) {
 	if !checkMountSupport() {

@@ -391,6 +391,17 @@ func (v *volumeManager) unpublishVolume(ctx context.Context, volID VolumeID, rem
 	return fmt.Errorf("%w: %v", structs.ErrCSIClientRPCIgnorable, rpcErr)
 }
 
+// removeAllocDirs removes the directories of an unpublished volume, and those of the
+// allocation with its last volume. A directory that is not empty is still in use.
+func (v *volumeManager) removeAllocDirs(volID VolumeID, allocID string) {
+	top := filepath.Join(v.mountRoot, AllocSpecificDirName)
+	for dir := v.allocDirForVolume(v.mountRoot, volID, allocID); dir != top; dir = filepath.Dir(dir) {
+		if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return
+		}
+	}
+}
+
 func (v *volumeManager) UnmountVolume(ctx context.Context, req *UnmountRequest) error {
 	_, err := untilDone(ctx, func() (struct{}, error) {
 		return struct{}{}, v.unmountVolume(ctx, req)
@@ -411,6 +422,7 @@ func (v *volumeManager) unmountVolume(ctx context.Context, req *UnmountRequest) 
 	err = v.unpublishVolume(ctx, req.Volume, req.RemoteID, req.AllocID, req.Usage)
 
 	if err == nil || errors.Is(err, structs.ErrCSIClientRPCIgnorable) {
+		v.removeAllocDirs(req.Volume, req.AllocID)
 		last, claimErr := v.claims.remove(req.AllocID, req.Volume, req.Usage)
 		switch {
 		case claimErr != nil:
