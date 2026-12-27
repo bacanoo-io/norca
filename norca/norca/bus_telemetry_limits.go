@@ -50,6 +50,57 @@ func ranSince(alloc *structs.Allocation, since time.Time) bool {
 	return !alloc.ClientTerminalStatus() || alloc.ModifyTime >= since.Add(-allocEndedSlack).UnixNano()
 }
 
+// groupOnNode is what the state has of the allocations of a group on a node.
+type groupOnNode struct {
+	allocs int
+	// cpu and memory are the smallest asks of an allocation in MHz and MiB, 0
+	// when none asks for any, and tasks the largest number of tasks.
+	cpu, memory int64
+	tasks       int
+}
+
+// add counts an allocation.
+func (n *groupOnNode) add(alloc *structs.Allocation) {
+	n.allocs++
+	if alloc.AllocatedResources == nil {
+		return
+	}
+	smallest := func(a, b int64) int64 {
+		if a <= 0 || b <= 0 {
+			return max(a, b)
+		}
+		return min(a, b)
+	}
+	ask := alloc.AllocatedResources.Comparable().Flattened
+	n.cpu = smallest(n.cpu, ask.Cpu.CpuShares)
+	n.memory = smallest(n.memory, ask.Memory.MemoryMB)
+	n.tasks = max(n.tasks, len(alloc.AllocatedResources.Tasks))
+}
+
+// limitGroupValues limits the usage of an allocation of the group to all that
+// its node has: the values decide the count of the group, and one node could
+// raise it to the maximum with a number that it cannot have measured. The swap
+// is not limited, the servers do not know it.
+func limitGroupValues(g *structs.TaskGroupUsage, own *groupOnNode, node *structs.NodeResources) {
+	limit := func(v *structs.TaskGroupUsageValue, most float64) {
+		v.Avg, v.Max = min(v.Avg, most), min(v.Max, most)
+	}
+	percent := func(has, ask int64) float64 {
+		if ask <= 0 {
+			return 0 // the client has no share of nothing either
+		}
+		return float64(has) / float64(ask) * 100
+	}
+	cpu, memory := node.Cpu.CpuShares, node.Memory.MemoryMB
+	limit(&g.CPUMHz, float64(cpu))
+	limit(&g.CPUPercent, percent(cpu, own.cpu))
+	limit(&g.MemoryMB, float64(memory))
+	limit(&g.MemoryCacheMB, float64(memory))
+	limit(&g.MemoryPercent, percent(memory, own.memory))
+	// The times of the tasks add up, and those of the cores in a task.
+	limit(&g.CPUThrottledPercent, 100*float64(max(node.Cpu.TotalCpuCores, 1))*float64(own.tasks))
+}
+
 // limitGroupUsage limits the usage of a group to that of allocs allocations
 // with samples samples each, and takes out what cannot be a usage: a negative
 // value or one that is not a number. The values of the tasks share their

@@ -224,6 +224,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: The CPU and memory usage of a task group in the report of a client counts with at most what the node of the client has. Before, one node with a wrong value could raise every group that it ran an allocation of to the maximum of its policy.
+
 * autoscaler: The start and end times that a client tells of its tasks are used only within the time from the creation of the allocation to its last change, by the clock of the servers. Before, a client with a wrong clock changed how many instances were taken to have run, and a group could be lowered at full load or raised without one.
 
 * autoscaler: A scaling event that was written while the clock of the leader was ahead does not hold the group or the node group for longer than its cooldown or suspension. Before, nothing was scaled there until the time of the event had come, also under later leaders.

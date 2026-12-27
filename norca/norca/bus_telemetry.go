@@ -342,7 +342,8 @@ func (s *Server) recordNodeHost(report *structs.TaskGroupUsageReport, at time.Ti
 // keepOwnTaskGroups leaves in a report, published at the time published, only
 // the task groups that its node can have run in the window of the report, as
 // the state of this server has them, each once, with no more allocations and
-// samples than these allocations can have (limitGroupUsage). The node ID of a
+// samples than these allocations can have (limitGroupUsage), and with no more
+// CPU and memory than the node has (limitGroupValues). The node ID of a
 // report is checked against its subject; without this a node could still
 // report the usage of any job, move its autoscaler and fill the metrics store
 // with series of groups that do not exist. What is left out is counted
@@ -356,17 +357,27 @@ func (s *Server) keepOwnTaskGroups(report *structs.TaskGroupUsageReport, publish
 	if len(report.Groups) == 0 {
 		return
 	}
-	allocs, err := s.fsm.State().AllocsByNode(nil, report.NodeID)
+	store := s.fsm.State()
+	node, err := store.NodeByID(nil, report.NodeID)
+	if err != nil || node == nil || node.NodeResources == nil {
+		report.Groups = nil
+		return
+	}
+	allocs, err := store.AllocsByNode(nil, report.NodeID)
 	if err != nil {
 		report.Groups = nil
 		return
 	}
 	type groupKey struct{ namespace, job, group string }
-	own := make(map[groupKey]int, len(allocs))
+	own := make(map[groupKey]*groupOnNode, len(allocs))
 	since := published.Add(-window)
 	for _, alloc := range allocs {
 		if ranSince(alloc, since) {
-			own[groupKey{alloc.Namespace, alloc.JobID, alloc.TaskGroup}]++
+			key := groupKey{alloc.Namespace, alloc.JobID, alloc.TaskGroup}
+			if own[key] == nil {
+				own[key] = &groupOnNode{}
+			}
+			own[key].add(alloc)
 		}
 	}
 	kept := report.Groups[:0]
@@ -380,7 +391,8 @@ func (s *Server) keepOwnTaskGroups(report *structs.TaskGroupUsageReport, publish
 			continue
 		}
 		delete(own, key) // a client names a group once
-		limitGroupUsage(g, n, samples)
+		limitGroupUsage(g, n.allocs, samples)
+		limitGroupValues(g, n, node.NodeResources)
 		kept = append(kept, g)
 	}
 	foreign := len(report.Groups) - len(kept)

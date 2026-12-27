@@ -46,6 +46,7 @@ func TestBusTelemetry_OwnTaskGroups(t *testing.T) {
 	alloc("api", structs.AllocClientStatusFailed, time.Hour)
 	alloc("ended", structs.AllocClientStatusComplete, 5*time.Second)
 	alloc("long-ended", structs.AllocClientStatusComplete, time.Hour)
+	must.NoError(t, st.UpsertNode(structs.MsgTypeTestSetup, 999, node))
 	must.NoError(t, st.UpsertAllocs(structs.MsgTypeTestSetup, 1000, allocs))
 
 	groups := func(window time.Duration, groups ...*structs.TaskGroupUsage) []*structs.TaskGroupUsage {
@@ -93,6 +94,59 @@ func TestBusTelemetry_OwnTaskGroups(t *testing.T) {
 		must.Eq(t, 33, g.Samples)
 		must.Eq(t, 0, g.MemorySwapSamples)
 	}
+}
+
+// The CPU and the memory in a report are at most those of the node, in percent of
+// what the allocations of the group ask for.
+func TestBusTelemetry_UsageWithinTheNode(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, nil)
+	defer cleanup()
+	st := s.fsm.State()
+
+	node := mock.Node()
+	node.NodeResources.Cpu = structs.NodeCpuResources{CpuShares: 4000, TotalCpuCores: 4}
+	node.NodeResources.Memory.MemoryMB = 8192
+	must.NoError(t, st.UpsertNode(structs.MsgTypeTestSetup, 999, node))
+	var allocs []*structs.Allocation
+	for _, ask := range []struct{ cpu, memory int64 }{{500, 256}, {1000, 512}} { // two versions of the job
+		a := mock.Alloc()
+		a.NodeID, a.JobID, a.TaskGroup, a.ClientStatus = node.ID, "api", "web", structs.AllocClientStatusRunning
+		a.AllocatedResources = &structs.AllocatedResources{Tasks: map[string]*structs.AllocatedTaskResources{
+			"web": {Cpu: structs.AllocatedCpuResources{CpuShares: ask.cpu}, Memory: structs.AllocatedMemoryResources{MemoryMB: ask.memory}},
+		}}
+		allocs = append(allocs, a)
+	}
+	must.NoError(t, st.UpsertAllocs(structs.MsgTypeTestSetup, 1000, allocs))
+
+	send := func(nodeID string, value structs.TaskGroupUsageValue) []*structs.TaskGroupUsage {
+		report := &structs.TaskGroupUsageReport{NodeID: nodeID, Window: 10 * time.Second, Groups: []*structs.TaskGroupUsage{{
+			Namespace: "default", JobID: "api", TaskGroup: "web", Allocs: 2, Samples: 20,
+			CPUMHz: value, CPUPercent: value, MemoryMB: value, MemoryPercent: value, MemoryCacheMB: value, CPUThrottledPercent: value,
+		}}}
+		s.keepOwnTaskGroups(report, time.Now())
+		return report.Groups
+	}
+	same := func(v float64) structs.TaskGroupUsageValue { return structs.TaskGroupUsageValue{Avg: v, Max: v} }
+
+	got := send(node.ID, same(1e9))
+	must.Len(t, 1, got)
+	must.Eq(t, same(4000), got[0].CPUMHz)
+	must.Eq(t, same(800), got[0].CPUPercent)
+	must.Eq(t, same(8192), got[0].MemoryMB)
+	must.Eq(t, same(8192), got[0].MemoryCacheMB)
+	must.Eq(t, same(3200), got[0].MemoryPercent)
+	must.Eq(t, same(400), got[0].CPUThrottledPercent)
+
+	// What the node can have measured stays, more than the ask included.
+	can := structs.TaskGroupUsageValue{Avg: 90, Max: 390}
+	got = send(node.ID, can)
+	must.Eq(t, can, got[0].CPUPercent)
+	must.Eq(t, can, got[0].MemoryPercent)
+	must.Eq(t, can, got[0].CPUThrottledPercent)
+
+	// The usage of a node that is not in the state is not known.
+	must.SliceEmpty(t, send("gone", can))
 }
 
 // One node with one of ten allocations does not decide the average of the
