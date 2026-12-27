@@ -60,6 +60,12 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* csi: The capability `csi-write-volume` is needed in the namespace of each volume that is registered or created. Before, it was checked for the namespace of the request only, and a volume could name another one.
+
+* csi: A client node claims a volume only for an allocation of its own whose job asks for that volume in those modes, and releases only its own claims. It cannot read a volume with its node secret ID otherwise. Before, the servers took such requests for every allocation and volume, and the answer to a claim has the secrets of the volume.
+
+* csi: Only the fields that a user sets are taken from a volume that is registered or created, and one with empty entries is refused. Before, its claims and allocations were stored too, and some of them could end the leader.
+
 * jobs: The capability of the caller is checked before anything is done with the job when a job is registered, planned or validated (`submit-job`, for the validation `read-job`). A caller without it gets status 403 at once. Before, the servers mutated and validated the job first and answered with its errors, so anybody who reached the API could have them do that work.
 
 * jobs: The validation of `reschedule` takes the same time for every number of `attempts`. Before, a very large number kept a server busy or took all its memory.
@@ -183,6 +189,18 @@ IMPROVEMENTS:
 * audit: The record of a refused `norca alloc move` or `norca operator rebalancer move` has the kind of the refusal as `refused`, such as `refused=not_opted_in`. Its `result` stays `success`: the request was answered.
 
 BUG FIXES:
+
+* csi: A volume stays claimed until the client of the allocation that used it has unmounted it, or its node is down or removed. Before, the claim was released as soon as the allocation had to stop, or when the unmount failed, so another allocation could write to the volume while the first one still did.
+
+* csi: The controller plugin detaches a volume from a node only when no other allocation has it mounted there. Before, an allocation that was stopping or whose unmount had failed was not counted.
+
+* csi: The servers try a release that failed again by themselves, after one second at first and after one minute at most. Before, it waited for the next garbage collection of the volume claims.
+
+* csi: A client that stops while it tries to unmount a volume no longer reports the volume as unmounted.
+
+* csi: A volume that is registered again keeps its claims, also one that was made in the meantime.
+
+* scheduler: A job is not placed on a CSI volume that does not allow its `access_mode` and `attachment_mode`, and the plan and the evaluation name the reason. The servers refuse such a claim too. Before, the job was placed and could use the volume in a mode that it was not registered for. A writer is not placed on another node than the reader of a volume of one node either.
 
 * agent: A write to the Raft log or to the client state on a full disk returns an error, and the agent goes on when there is space again. Before, it ended the agent, and the next start ended the same way. On Windows a write is on the disk when it is confirmed.
 
