@@ -1520,6 +1520,8 @@ BUG FIXES:
 
 * client: The children of a `raw_exec` or `qemu` task end with the task on a node with cgroups v2 and without systemd, such as Alpine Linux or an agent in a container. Before, only the main process ended, and the rest went on running after the allocation had stopped.
 
+* client: On cgroups v2 the start of a task waits for its cgroup for as long as it takes. When the cgroup came later than 0.1 seconds, the start failed after its whole time limit.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

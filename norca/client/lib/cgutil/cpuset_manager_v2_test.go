@@ -143,6 +143,20 @@ func TestCpusetManager_V2_CgroupPathFor_Restores(t *testing.T) {
 
 // TestCpusetManager_V2_HostCores: the tasks get no core of the host, but what they
 // reserved: one that had a core before it was reserved for the host keeps it.
+// The wait for the cgroup of a task goes on until it is there.
+func TestCpusetManager_V2_CgroupPathFor_Waits(t *testing.T) {
+	dir := t.TempDir()
+	manager := &cpusetManagerV2{parentAbs: dir, logger: testlog.HCLogger(t)}
+	path := filepath.Join(dir, "a.web.scope")
+	time.AfterFunc(350*time.Millisecond, func() { _ = os.Mkdir(path, 0o755) })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	got, err := manager.CgroupPathFor("a", "web")(ctx)
+	require.NoError(t, err)
+	require.Equal(t, path, got)
+}
+
 func TestCpusetManager_V2_HostCores(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
