@@ -177,9 +177,12 @@ func TestTaskRunner_StartIsSavedBeforeTheDriver(t *testing.T) {
 	tr, err := NewTaskRunner(conf)
 	must.NoError(t, err)
 
+	var lock sync.Mutex // the driver starts the task again below
 	var saved []*state.LocalState
 	var starts []*drivers.TaskStart
 	tr.driver = &startDriver{DriverPlugin: tr.driver, start: func(cfg *drivers.TaskConfig) error {
+		lock.Lock()
+		defer lock.Unlock()
 		saved = append(saved, localState(t, conf.StateDB, alloc))
 		starts = append(starts, drivers.NewTaskStart(cfg))
 		if len(starts) == 1 {
@@ -200,14 +203,17 @@ func TestTaskRunner_StartIsSavedBeforeTheDriver(t *testing.T) {
 	must.Eq(t, conf.TaskDir.Dir, starts[0].TaskDir)
 	ls := localState(t, conf.StateDB, alloc)
 	must.Nil(t, ls.PendingStart)
-	must.Eq(t, starts[1].ID, ls.TaskHandle.Config.ID)
+	second := starts[1].ID
+	must.Eq(t, second, ls.TaskHandle.Config.ID)
 
 	// The next run of the task: the handle of the one before is no longer valid
 	must.NoError(t, tr.Restart(context.Background(), structs.NewTaskEvent(structs.TaskRestartSignal), false))
 	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
 		ls := localState(t, conf.StateDB, alloc)
-		return ls.TaskHandle != nil && ls.TaskHandle.Config.ID != starts[1].ID
+		return ls.TaskHandle != nil && ls.TaskHandle.Config.ID != second
 	}), wait.Timeout(20*time.Second), wait.Gap(5*time.Millisecond)))
+	lock.Lock()
+	defer lock.Unlock()
 	must.Len(t, 3, saved)
 	must.Nil(t, saved[2].TaskHandle)
 	must.Eq(t, starts[2], saved[2].PendingStart)
