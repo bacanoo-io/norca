@@ -1035,3 +1035,14 @@ func TestEnvironment_Interpolate_NodePool(t *testing.T) {
 	must.Eq(t, "gpu", env.Map()["POOL"])
 	must.Eq(t, "gpu", env.ReplaceEnv("${node.pool}"))
 }
+
+// The servers build the environment of a job before they check it: a job that says
+// it was dispatched may have no parameterized block.
+func TestEnvironment_DispatchedWithoutParameterized(t *testing.T) {
+	ci.Parallel(t)
+	a := mock.Alloc()
+	a.Job.Dispatched = true
+	a.Job.Meta = map[string]string{"owner": "web"}
+	env := NewBuilder(mock.Node(), a, a.Job.TaskGroups[0].Tasks[0], "global").Build()
+	must.Eq(t, "web", env.EnvMap[MetaPrefix+"owner"])
+}
