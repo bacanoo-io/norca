@@ -60,7 +60,6 @@ type Environment struct {
 	Memory       uint64            // memory in megabytes
 	MemoryMax    uint64            // memory_max in megabytes
 	CPUBandwidth uint64            // cpu / cores bandwidth
-	OOMScoreAdj  int               // oom_score_adj for the task
 	PidsLimit    int64             // pids.max; 0 means no limit
 	AllowSwap    bool              // leave memory.swap.max unset (swap allowed)
 }
@@ -198,13 +197,6 @@ func (e *exe) Start() error {
 			_ = cmd.Wait()
 		}
 	}()
-
-	// set oom_score_adj
-	if e.env.OOMScoreAdj > 0 {
-		if err = e.setOomScoreAdj(cmd.Process.Pid); err != nil {
-			return fmt.Errorf("failed to set oom score adj: %w", err)
-		}
-	}
 
 	// attach to the underlying unix process
 	if e.process, err = leftover.Identify(cmd.Process.Pid); err != nil {
@@ -452,6 +444,7 @@ func (e *exe) parameters(uid, gid int) ([]string, error) {
 	result = append(result, strconv.FormatBool(e.opts.UnveilDefaults))
 	result = append(result, e.env.OutPipe)
 	result = append(result, e.env.ErrPipe)
+	result = append(result, strconv.Itoa(max(0, e.opts.OOMScoreAdj)))
 	result = append(result, e.opts.UnveilPaths...)
 	result = append(result, "--")
 
@@ -527,14 +520,6 @@ func (e *exe) constrain() error {
 		}
 	}
 	return nil
-}
-
-func (e *exe) setOomScoreAdj(pid int) error {
-	return os.WriteFile(
-		fmt.Sprintf("/proc/%d/oom_score_adj", pid),
-		[]byte(strconv.Itoa(int(e.env.OOMScoreAdj))),
-		0644,
-	)
 }
 
 var (

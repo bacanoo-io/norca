@@ -256,6 +256,26 @@ func TestLimitDevices(t *testing.T) {
 	must.NoError(t, open("/dev/null"))
 }
 
+// A command never has the value of the agent, which is often protected.
+func TestStart_OOMScoreAdj(t *testing.T) {
+	const file = "/proc/self/oom_score_adj"
+	before, err := os.ReadFile(file)
+	must.NoError(t, err)
+	defer func() { _ = os.WriteFile(file, before, 0) }()
+	for _, tc := range []struct{ agent, task, exp int }{
+		{-1000, 0, 0}, {-1000, 500, 500}, {-500, -900, 0}, {300, 200, 300},
+	} {
+		if err := os.WriteFile(file, []byte(strconv.Itoa(tc.agent)), 0); err != nil {
+			t.Skipf("oom_score_adj cannot be lowered here: %v", err)
+		}
+		task := newTestTask(t, "cat", file)
+		task.opts.OOMScoreAdj = tc.task
+		code, out := task.run(t)
+		must.Eq(t, 0, code, must.Sprint(out))
+		must.Eq(t, strconv.Itoa(tc.exp)+"\n", out, must.Sprintf("%+v", tc))
+	}
+}
+
 func TestEnviron(t *testing.T) {
 	given := map[string]string{"A": "1", "EMPTY": "", "USER": "x", "NORCA_TASK_DIR": "/srv/local"}
 	e := &exe{env: &Environment{User: "norca:80001", TaskDir: "/alloc/web", Env: given}}

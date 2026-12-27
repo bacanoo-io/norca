@@ -44,6 +44,7 @@ are written for Norca from the requirements of the driver, not copied.
   is on.
 - A task that runs as root, which the client refuses by default, has no Linux
   capabilities and can open only the devices that each container has.
+- `oom_score_adj` is set for each task before its command runs, 0 without one.
 - A task is known by its PID, the start time of the process and the boot of the
   machine. Its exit status is in the private directory of the task, which the
   task cannot reach, and is made anew for each start. The code is 128 and the

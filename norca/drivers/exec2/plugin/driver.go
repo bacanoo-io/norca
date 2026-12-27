@@ -252,7 +252,6 @@ func (p *Plugin) StartTask(config *drivers.TaskConfig) (*drivers.TaskHandle, *dr
 		Memory:       memory,
 		MemoryMax:    memoryMax,
 		CPUBandwidth: bandwidth,
-		OOMScoreAdj:  opts.OOMScoreAdj,
 		PidsLimit:    opts.PidsLimit,
 		AllowSwap:    p.config.AllowSwap,
 	}

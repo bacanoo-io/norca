@@ -56,8 +56,9 @@ const (
 // 2. true/false       <- include default unveil paths
 // 3. <stdout path>    <- path to named pipe for standard output
 // 4. <stderr path>    <- path to named pipe for standard error
-// 5. [mode:path, ...] <- list of additional unveil paths
-// 6. --               <- sentinel between following commands
+// 5. <score>          <- oom_score_adj of the command
+// 6. [mode:path, ...] <- list of additional unveil paths
+// 7. --               <- sentinel between following commands
 //
 // The environment variables of the command come in an open file
 // (environmentFD). The shim itself has a fixed environment: none of them may
@@ -83,7 +84,7 @@ func run() int {
 		<-sigs // do nothing; say alive
 	}()
 
-	if n := len(os.Args); n <= 4 {
+	if n := len(os.Args); n <= 5 {
 		subproc.Print("failed to invoke e2e-shim with sufficient args: %d", n)
 		return ExitWrongArgs
 	}
@@ -96,7 +97,7 @@ func run() int {
 
 	// get the unveil paths and the rest of the command(s) to run
 	// from our command arguments
-	args := os.Args[5:] // chop off 'nomad exec2-shim <defaults>'
+	args := os.Args[6:] // chop off 'nomad exec2-shim <defaults> <stdout> <stderr> <score>'
 	defaults := os.Args[2] == "true"
 	outPipePath := os.Args[3]
 	errPipePath := os.Args[4]
@@ -116,6 +117,11 @@ func run() int {
 	// give ourselves a way to write to the stderr pipe for printing fatal errors
 	debug := func(format string, args ...any) {
 		_, _ = io.WriteString(stderr, fmt.Sprintf(format+"\n", args...))
+	}
+
+	if err := setOOMScoreAdj(os.Args[5]); err != nil {
+		debug("unable to set oom_score_adj: %v", err)
+		return subproc.ExitFailure
 	}
 
 	// use landlock to isolate this process and child processes to the
@@ -190,6 +196,24 @@ func dropCapabilities() error {
 	}
 	var none [2]unix.CapUserData
 	return unix.Capset(&unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}, &none[0])
+}
+
+// setOOMScoreAdj sets how likely the kernel ends the command when the node runs out of memory.
+// Without it the command would have the value of the agent, which is often protected. Lowering a
+// value takes a right that the command does not have: one that is higher than asked for stays.
+func setOOMScoreAdj(score string) error {
+	const file = "/proc/self/oom_score_adj"
+	err := os.WriteFile(file, []byte(score), 0)
+	if errors.Is(err, os.ErrPermission) {
+		if b, readErr := os.ReadFile(file); readErr == nil {
+			now, nowErr := strconv.Atoi(strings.TrimSpace(string(b)))
+			want, wantErr := strconv.Atoi(score)
+			if nowErr == nil && wantErr == nil && now >= want {
+				return nil
+			}
+		}
+	}
+	return err
 }
 
 // readEnvironment reads and closes the file with the environment variables of the command.
