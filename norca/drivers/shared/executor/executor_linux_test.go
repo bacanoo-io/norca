@@ -697,9 +697,9 @@ CapAmb: 00000000a80405fb`,
 			user: "root",
 			capsExpected: `
 CapInh: 0000000000000000
-CapPrm: 0000003fffdfffff
-CapEff: 0000003fffdfffff
-CapBnd: 0000003fffdfffff
+CapPrm: 0000003fffdefffb
+CapEff: 0000003fffdefffb
+CapBnd: 0000003fffdefffb
 CapAmb: 0000000000000000`,
 		},
 		{
