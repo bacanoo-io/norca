@@ -12,18 +12,13 @@
 package objectschema
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	neturl "net/url"
 	"sort"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
-	"github.com/santhosh-tekuri/jsonschema/v6"
-	"golang.org/x/text/language"
-	"golang.org/x/text/message"
 )
 
 const (
@@ -44,9 +39,6 @@ const (
 	// call: references in allOf can branch on every level without
 	// inserting anything.
 	maxDefaultSteps = 1 << 22
-
-	// maxErrors is the maximum number of validation errors reported.
-	maxErrors = 10
 )
 
 // ErrDefaultsTooLarge is returned by ApplyDefaults when the default values
@@ -56,35 +48,44 @@ var ErrDefaultsTooLarge = fmt.Errorf("the default values of the schema add more 
 
 // Schema is a compiled object kind schema.
 type Schema struct {
-	compiled *jsonschema.Schema
+	*Validator
 
 	// root is the schema document, used to find the default values, which
 	// are in the form of the objects that they are filled into.
 	root map[string]any
 }
 
-// noLoader refuses to load any document, so a schema can't make the server
-// read files or fetch URLs.
-type noLoader struct{}
-
-func (noLoader) Load(url string) (any, error) {
-	return nil, fmt.Errorf("loading %q is not allowed, schemas must be self-contained", url)
-}
-
 // Compile compiles the JSON Schema document of the kind identified by
 // group and kind.
 func Compile(group, kind, doc string) (*Schema, error) {
-	return compile(fmt.Sprintf("https://objectkinds.norca.invalid/%s/%s.json", group, kind), doc)
+	return compile(fmt.Sprintf("https://objectkinds.norca.invalid/%s/%s.json", group, kind), doc, newMeter())
 }
 
 // CompileDocument compiles a JSON Schema document that is not the schema of
 // an object kind, such as the variables schema of a pack. name identifies
 // the document in references.
 func CompileDocument(name, doc string) (*Schema, error) {
-	return compile("https://schemas.norca.invalid/"+neturl.PathEscape(name)+".json", doc)
+	return compile(documentLocation(name), doc, newMeter())
 }
 
-func compile(loc, doc string) (*Schema, error) {
+// Batch compiles schemas that belong together, such as those of one request.
+// All their documents and default values together get the work of a single one.
+type Batch struct {
+	meter *meter
+}
+
+func NewBatch() *Batch {
+	m := newMeter()
+	m.once = true
+	return &Batch{meter: m}
+}
+
+// CompileDocument compiles a schema like the function of the same name.
+func (b *Batch) CompileDocument(name, doc string) (*Schema, error) {
+	return compile(documentLocation(name), doc, b.meter)
+}
+
+func compile(loc, doc string, m *meter) (*Schema, error) {
 	root, err := structs.DecodeObjectMap([]byte(doc))
 	if err != nil {
 		return nil, fmt.Errorf("schema is not a JSON object: %v", err)
@@ -93,24 +94,12 @@ func compile(loc, doc string) (*Schema, error) {
 		return nil, errors.New("schema is not a JSON object")
 	}
 
-	parsed, err := jsonschema.UnmarshalJSON(bytes.NewReader([]byte(doc)))
+	v, err := compileValidator(loc, doc, m)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse schema: %v", err)
+		return nil, err
 	}
-
-	c := jsonschema.NewCompiler()
-	c.DefaultDraft(jsonschema.Draft2020)
-	c.UseLoader(noLoader{})
-	if err := c.AddResource(loc, parsed); err != nil {
-		return nil, fmt.Errorf("invalid schema: %v", err)
-	}
-	compiled, err := c.Compile(loc)
-	if err != nil {
-		return nil, fmt.Errorf("invalid schema: %v", err)
-	}
-
-	s := &Schema{compiled: compiled, root: root}
-	if err := s.checkDefaults(c, loc); err != nil {
+	s := &Schema{Validator: v, root: root}
+	if err := s.checkDefaults(); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -153,8 +142,10 @@ func jsonCost(v any) int {
 
 // checkDefaults validates every default value against the schema that
 // declares it, so a kind can't fill in values that its own schema rejects.
-func (s *Schema) checkDefaults(c *jsonschema.Compiler, loc string) error {
+func (s *Schema) checkDefaults() error {
 	var errs []string
+	// All the defaults together get the work of one document.
+	s.meter.start()
 	// The defaults filled into all default values together must stay in
 	// the limits of one filling: a default that (through references) fills
 	// in itself again grows without bound.
@@ -165,10 +156,10 @@ func (s *Schema) checkDefaults(c *jsonschema.Compiler, loc string) error {
 			return
 		}
 		if def, ok := schema["default"]; ok {
-			sub, err := c.Compile(loc + "#" + (&neturl.URL{Fragment: ptr}).EscapedFragment())
+			sub, err := s.compileAt(ptr)
 			if err != nil {
 				errs = append(errs, fmt.Sprintf("default at %s: %v", ptrOrRoot(ptr), err))
-			} else if err := describe(sub.Validate(copyJSON(def))); err != nil {
+			} else if err := s.validate(sub, def); err != nil {
 				errs = append(errs, fmt.Sprintf("default at %s: %v", ptrOrRoot(ptr), err))
 			}
 			if d.apply(schema, copyJSON(def), 0); d.exceeded {
@@ -223,7 +214,7 @@ func escapePointer(tok string) string {
 
 // Validate validates the object document {"spec": ..., "status": ...}.
 func (s *Schema) Validate(doc map[string]any) error {
-	return describe(s.compiled.Validate(any(doc)))
+	return s.Validator.Validate(doc)
 }
 
 // ValidateValue validates any value that has a JSON encoding. The value is
@@ -234,57 +225,11 @@ func (s *Schema) ValidateValue(v any) error {
 	if err != nil {
 		return fmt.Errorf("value has no JSON encoding: %v", err)
 	}
-	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(b))
+	doc, err := DecodeJSON(string(b))
 	if err != nil {
 		return err
 	}
-	return describe(s.compiled.Validate(doc))
-}
-
-// describe turns a validation error into a one-line error listing the
-// failing locations.
-func describe(err error) error {
-	if err == nil {
-		return nil
-	}
-	var verr *jsonschema.ValidationError
-	if !errors.As(err, &verr) {
-		return err
-	}
-
-	printer := message.NewPrinter(language.English)
-	var msgs []string
-	var walk func(e *jsonschema.ValidationError)
-	walk = func(e *jsonschema.ValidationError) {
-		if len(e.Causes) > 0 {
-			for _, c := range e.Causes {
-				walk(c)
-			}
-			return
-		}
-		loc := "/" + strings.Join(e.InstanceLocation, "/")
-		msgs = append(msgs, fmt.Sprintf("at %s: %s", loc, e.ErrorKind.LocalizedString(printer)))
-	}
-	walk(verr)
-	if len(msgs) == 0 {
-		return errors.New(verr.Error())
-	}
-	sort.Strings(msgs)
-	msgs = dedupe(msgs)
-	if len(msgs) > maxErrors {
-		msgs = append(msgs[:maxErrors], fmt.Sprintf("and %d more errors", len(msgs)-maxErrors))
-	}
-	return errors.New(strings.Join(msgs, "; "))
-}
-
-func dedupe(sorted []string) []string {
-	out := sorted[:0]
-	for i, s := range sorted {
-		if i == 0 || s != sorted[i-1] {
-			out = append(out, s)
-		}
-	}
-	return out
+	return s.Validator.Validate(doc)
 }
 
 // ApplyDefaults fills in the default values of the schema that are missing

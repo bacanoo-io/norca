@@ -4,15 +4,12 @@
 package admission
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"strings"
 	"sync"
 
-	"github.com/santhosh-tekuri/jsonschema/v6"
-	"golang.org/x/text/language"
-	"golang.org/x/text/message"
+	"github.com/bacanoo-io/norca/norca/norca/objectschema"
 )
 
 const (
@@ -37,10 +34,6 @@ const (
 
 	// maxCachedSchemas bounds the compiled schema cache.
 	maxCachedSchemas = 512
-
-	// schemaURL is the base URL compiled schemas are registered under. It is
-	// never fetched.
-	schemaURL = "https://schema.norca.invalid/crd-schema.json"
 )
 
 // VariableInput is a Variable as seen by the admission controllers.
@@ -125,17 +118,8 @@ func IsCRDSchemaPath(path string) bool {
 
 // VariableSchema is the compiled JSON Schema of a crd-schema Variable.
 type VariableSchema struct {
-	schema   *jsonschema.Schema
+	schema   *objectschema.Validator
 	encoding string
-}
-
-// noLoader refuses to load any schema resource, so that a schema can only
-// reference itself and the standard meta-schemas: never files of the server
-// or remote URLs.
-type noLoader struct{}
-
-func (noLoader) Load(url string) (any, error) {
-	return nil, fmt.Errorf("loading %q is not allowed", url)
 }
 
 // CompileVariableSchema compiles the schema held by the items of a
@@ -156,20 +140,9 @@ func CompileVariableSchema(items map[string]string) (*VariableSchema, error) {
 			SchemaEncodingItem, encoding, SchemaEncodingString, SchemaEncodingJSON)
 	}
 
-	doc, err := jsonschema.UnmarshalJSON(strings.NewReader(raw))
+	sch, err := objectschema.CompileValidator("crd-schema", raw)
 	if err != nil {
-		return nil, fmt.Errorf("invalid JSON in %q item: %v", SchemaItem, err)
-	}
-
-	c := jsonschema.NewCompiler()
-	c.UseLoader(noLoader{})
-	c.DefaultDraft(jsonschema.Draft2020)
-	if err := c.AddResource(schemaURL, doc); err != nil {
 		return nil, err
-	}
-	sch, err := c.Compile(schemaURL)
-	if err != nil {
-		return nil, fmt.Errorf("invalid JSON Schema: %v", err)
 	}
 	return &VariableSchema{schema: sch, encoding: encoding}, nil
 }
@@ -182,42 +155,14 @@ func (s *VariableSchema) Validate(items map[string]string) error {
 			instance[k] = v
 			continue
 		}
-		parsed, err := jsonschema.UnmarshalJSON(strings.NewReader(v))
+		parsed, err := objectschema.DecodeJSON(v)
 		if err != nil {
 			return fmt.Errorf("item %q is not valid JSON: %v", k, err)
 		}
 		instance[k] = parsed
 	}
 
-	err := s.schema.Validate(instance)
-	if err == nil {
-		return nil
-	}
-	var verr *jsonschema.ValidationError
-	if errors.As(err, &verr) {
-		return errors.New(formatValidationError(verr))
-	}
-	return err
-}
-
-// formatValidationError flattens the leaf causes of a validation error into
-// a single line.
-func formatValidationError(verr *jsonschema.ValidationError) string {
-	printer := message.NewPrinter(language.English)
-	var leaves []string
-	var walk func(e *jsonschema.ValidationError)
-	walk = func(e *jsonschema.ValidationError) {
-		if len(e.Causes) == 0 {
-			loc := "/" + strings.Join(e.InstanceLocation, "/")
-			leaves = append(leaves, fmt.Sprintf("at %q: %s", loc, e.ErrorKind.LocalizedString(printer)))
-			return
-		}
-		for _, c := range e.Causes {
-			walk(c)
-		}
-	}
-	walk(verr)
-	return strings.Join(leaves, "; ")
+	return s.schema.Validate(instance)
 }
 
 type cachedSchema struct {
