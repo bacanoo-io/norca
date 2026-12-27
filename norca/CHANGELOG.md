@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* secrets: The rotation of the audit file only deletes files that it has rotated itself, not other files with a similar name beside it. The file is rotated by age also when the server starts more often than `audit_rotate_duration`.
+
 * backup: With `prefer_observer`, a backup contains everything that was written before it was requested: the observer waits until its state is as new as the request, or the leader takes the backup.
 
 * backup: A manifest in a store that lacks entries, or that names objects which are not those of its backup, is refused. Before, reading it could end the server.

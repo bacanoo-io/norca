@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -61,6 +62,9 @@ type AuditFileConfig struct {
 }
 
 const (
+	// auditRotatedFormat is the time in the name of a rotated file.
+	auditRotatedFormat = "20060102T150405.000000000Z"
+
 	// auditRotateRetry is the pause before a failed rotation is tried again.
 	auditRotateRetry = 10 * time.Second
 
@@ -145,8 +149,30 @@ func (d *AuditFile) open(path string) error {
 		return fmt.Errorf("secret store audit: stat %q: %w", path, err)
 	}
 	d.f, d.size, d.opened, d.current = f, info.Size(), d.now(), path
-	d.halfLine = info.Mode().IsRegular() && endsInLine(path, info.Size())
+	if info.Mode().IsRegular() && info.Size() > 0 {
+		d.halfLine = endsInLine(path, info.Size())
+		// The file keeps its age over a restart of the server
+		if begin := firstRecord(path, info.ModTime()); begin.Before(d.opened) {
+			d.opened = begin
+		}
+	}
 	return nil
+}
+
+// firstRecord returns the time of the first record of a file, or other if it can't be read.
+func firstRecord(path string, other time.Time) time.Time {
+	f, err := os.Open(path)
+	if err != nil {
+		return other
+	}
+	defer f.Close()
+	var line struct {
+		Time time.Time `json:"time"`
+	}
+	if err := json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&line); err != nil || line.Time.IsZero() {
+		return other
+	}
+	return line.Time
 }
 
 // endsInLine reports whether the last byte of a file is not the end of a line. A
@@ -298,7 +324,7 @@ func (d *AuditFile) rotate() {
 // earlier try did that already, and opens a new file.
 func (d *AuditFile) startNewFile() error {
 	if d.current == d.cfg.Path {
-		rotated := d.cfg.Path + "." + d.now().UTC().Format("20060102T150405.000000000Z")
+		rotated := d.cfg.Path + "." + d.now().UTC().Format(auditRotatedFormat)
 		if err := d.rename(d.cfg.Path, rotated); err != nil {
 			return err
 		}
@@ -331,7 +357,8 @@ func (d *AuditFile) prune() {
 	}
 }
 
-// Rotated returns the paths of the rotated files, oldest first.
+// Rotated returns the paths of the rotated files, oldest first. Other files beside the
+// audit file, such as the archives of another program, are not among them.
 func (d *AuditFile) Rotated() []string {
 	dir, base := filepath.Split(d.cfg.Path)
 	if dir == "" {
@@ -343,7 +370,8 @@ func (d *AuditFile) Rotated() []string {
 	}
 	var out []string
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasPrefix(e.Name(), base+".") {
+		suffix, ok := strings.CutPrefix(e.Name(), base+".")
+		if _, err := time.Parse(auditRotatedFormat, suffix); ok && err == nil && !e.IsDir() {
 			out = append(out, filepath.Join(dir, e.Name()))
 		}
 	}
