@@ -1906,8 +1906,6 @@ BUG FIXES:
 
 * client: A task that empties its `secrets` directory, or its shared `alloc` directory, no longer makes the client mount the directory a second time at the next start of the client or the task. The secrets were hidden and reported as lost, and the directory of the allocation could not be removed. The file `.nomad-mount` is not in the `secrets` directory any more.
 
-* client: A file that was cut while it was copied into the chroot of a task, by a full disk or the end of the client, is copied again at the next start of the task. Before, the task ran with the part of the library or program that was there.
-
 * client: A source of `chroot_env` that the client cannot read, such as one on a network file system that is away, fails the start of the task with the reason. Before, it ended the client.
 
 * client: The data of a previous allocation on another node (`ephemeral_disk { migrate = true }`) is moved also when it holds a Unix socket, a fifo or a device, which are left out, and when a task of the group never started. Before, the new allocation started without any of its data.
