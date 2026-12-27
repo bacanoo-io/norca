@@ -224,6 +224,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* dns: Names have no case: `Web.service.norca` and `web.service.norca` find the service `Web`, and also `web` when both exist. The same holds for the namespace, a tag and a datacenter in a name, and for the entries of `namespaces` in the `dns` block. A service, namespace or tag with a capital letter could not be found before. The API, templates and the Consul-compatible API ask for the exact name as before.
+
 * network policies: An IPv4 prefix in the form of an IPv6 one, such as `::ffff:10.0.0.0/104`, is refused in `cidr` and `except`. It was accepted and matched nothing, also in a rule that denies.
 
 * external services: A client follows its external services after the servers were restored from a snapshot or built anew. It kept the services and checks from before until the servers had passed the index of that time, or the client was restarted.

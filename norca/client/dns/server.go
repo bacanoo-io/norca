@@ -30,6 +30,7 @@ import (
 	"math/rand"
 	"net"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -87,7 +88,7 @@ type Config struct {
 
 	// Namespaces answered for; the first is the default. Entries after the
 	// first may be patterns (path.Match: *, ?, [...]), for example "team-*"
-	// or "*"; the first must be a namespace name.
+	// or "*"; the first must be a namespace name. Case makes no difference.
 	Namespaces []string
 }
 
@@ -150,6 +151,11 @@ func New(logger hclog.Logger, cfg Config, resolver Resolver) (*Server, error) {
 		return nil, err
 	}
 	cfg.Domain = strings.Trim(strings.ToLower(cfg.Domain), ".")
+	// Names in the DNS have no case. They are compared in small letters.
+	cfg.Namespaces = slices.Clone(cfg.Namespaces)
+	for i, namespace := range cfg.Namespaces {
+		cfg.Namespaces[i] = strings.ToLower(namespace)
+	}
 
 	s := &Server{
 		logger:   logger.Named("dns"),
@@ -332,7 +338,7 @@ func (s *Server) parseService(zone string, labels []string) (*serviceLookup, err
 		return nil, errors.New("not a service name")
 	}
 
-	lookup := &serviceLookup{query: discovery.Query{Namespace: s.cfg.Namespaces[0]}}
+	lookup := &serviceLookup{query: discovery.Query{Namespace: s.cfg.Namespaces[0], IgnoreCase: true}}
 	region := ""
 	front, rest := labels[:idx], labels[idx+1:]
 

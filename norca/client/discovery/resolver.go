@@ -6,6 +6,7 @@ package discovery
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	glob "github.com/ryanuber/go-glob"
@@ -38,6 +39,11 @@ type Query struct {
 	// first) but leaves no tier out. A service lookup of a task needs all
 	// instances; the DNS and the mTLS proxy select.
 	OrderOnly bool
+
+	// IgnoreCase makes no difference between small and capital letters in
+	// Namespace, Name, Datacenter and Tag: the instances of all spellings
+	// are found. The caller gives Namespace and Name in small letters.
+	IgnoreCase bool
 
 	// Source is who asks, for the limits of an open cache; empty for the
 	// client itself.
@@ -72,7 +78,8 @@ func NewResolver(cache *Cache, local func() structs.Topology) *Resolver {
 // Resolve answers q.
 func (r *Resolver) Resolve(ctx context.Context, q Query) (*Result, error) {
 	local := r.local()
-	regs, discovery, err := r.cache.get(ctx, Key{Region: local.Region, Namespace: q.Namespace, Name: q.Name}, q.Source)
+	key := Key{Region: local.Region, Namespace: q.Namespace, Name: q.Name, IgnoreCase: q.IgnoreCase}
+	regs, discovery, err := r.cache.get(ctx, key, q.Source)
 	if err != nil {
 		return nil, err
 	}
@@ -113,15 +120,16 @@ func orderByTopology(instances []*structs.ServiceRegistration, near structs.Topo
 // the filters of q: its tag, its datacenter and datacenter patterns, and not
 // being registered by the allocation q excludes.
 func Eligible(regs []*structs.ServiceRegistration, q Query) []*structs.ServiceRegistration {
+	same := func(a, b string) bool { return a == b || q.IgnoreCase && strings.EqualFold(a, b) }
 	out := make([]*structs.ServiceRegistration, 0, len(regs))
 	for _, reg := range regs {
 		if !reg.Discoverable() {
 			continue
 		}
-		if q.Tag != "" && !slices.Contains(reg.Tags, q.Tag) {
+		if q.Tag != "" && !slices.ContainsFunc(reg.Tags, func(tag string) bool { return same(tag, q.Tag) }) {
 			continue
 		}
-		if q.Datacenter != "" && reg.Datacenter != q.Datacenter {
+		if q.Datacenter != "" && !same(reg.Datacenter, q.Datacenter) {
 			continue
 		}
 		if len(q.Datacenters) > 0 && !matchesAny(q.Datacenters, reg.Datacenter) {

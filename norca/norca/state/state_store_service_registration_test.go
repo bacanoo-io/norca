@@ -5,13 +5,16 @@
 package state
 
 import (
+	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-memdb"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -402,6 +405,39 @@ func TestStateStore_GetServiceRegistrationsByNamespace(t *testing.T) {
 		count3++
 	}
 	require.Equal(t, 0, count3)
+}
+
+// The names of services and namespaces may differ in case only. One that
+// changes or goes away is seen by whoever asked in another case.
+func TestStateStore_GetServiceRegistrationByNameIgnoreCase(t *testing.T) {
+	ci.Parallel(t)
+	store := testStateStore(t)
+
+	reg := func(id, namespace, name string) *structs.ServiceRegistration {
+		return &structs.ServiceRegistration{ID: id, Namespace: namespace, ServiceName: name, NodeID: "n", JobID: "j", AllocID: "a"}
+	}
+	must.NoError(t, store.UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, []*structs.ServiceRegistration{
+		reg("1", "default", "Web"), reg("2", "default", "web"), reg("3", "Default", "web"),
+		reg("4", "default", "web2"), reg("5", "default2", "web"),
+	}))
+	ws := memdb.NewWatchSet()
+	ids := func(namespace, name string) []string {
+		iter, err := store.GetServiceRegistrationByNameIgnoreCase(ws, namespace, name)
+		must.NoError(t, err)
+		var out []string
+		for raw := iter.Next(); raw != nil; raw = iter.Next() {
+			out = append(out, raw.(*structs.ServiceRegistration).ID)
+		}
+		slices.Sort(out)
+		return out
+	}
+	must.Eq(t, []string{"1", "2", "3"}, ids("default", "web"))
+	must.Eq(t, []string{"1", "2", "3"}, ids("DEFAULT", "WEB"))
+	must.SliceEmpty(t, ids("default", "we"))
+
+	must.NoError(t, store.DeleteServiceRegistrationByID(structs.MsgTypeTestSetup, 20, "default", "1"))
+	must.False(t, ws.Watch(time.After(time.Second)))
+	must.Eq(t, []string{"2", "3"}, ids("default", "web"))
 }
 
 func TestStateStore_GetServiceRegistrationByName(t *testing.T) {

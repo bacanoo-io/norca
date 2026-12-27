@@ -89,6 +89,9 @@ type Key struct {
 	Region    string
 	Namespace string
 	Name      string
+
+	// IgnoreCase takes the services of all spellings of Namespace and Name.
+	IgnoreCase bool
 }
 
 // unknownNames are the entries of an open cache that no blocking query keeps up
@@ -222,6 +225,7 @@ func (c *Cache) watch(e *entry) {
 
 		args := &structs.ServiceRegistrationByNameRequest{
 			ServiceName: e.key.Name,
+			IgnoreCase:  e.key.IgnoreCase,
 			QueryOptions: structs.QueryOptions{
 				Region:        e.key.Region,
 				Namespace:     e.key.Namespace,

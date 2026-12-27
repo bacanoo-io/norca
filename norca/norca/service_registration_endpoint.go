@@ -529,7 +529,8 @@ func (s *ServiceRegistration) GetService(
 	if err != nil {
 		return structs.ErrPermissionDenied
 	}
-	if !servicesReadable(args, aclObj, args.RequestNamespace()) {
+	readable := servicesReadable(args, aclObj, args.RequestNamespace())
+	if !readable && !args.IgnoreCase {
 		return structs.ErrPermissionDenied
 	}
 
@@ -540,7 +541,11 @@ func (s *ServiceRegistration) GetService(
 		run: func(ws memdb.WatchSet, stateStore *state.StateStore) error {
 
 			// Perform the state query to get an iterator.
-			iter, err := stateStore.GetServiceRegistrationByName(ws, args.RequestNamespace(), args.ServiceName)
+			byName := stateStore.GetServiceRegistrationByName
+			if args.IgnoreCase {
+				byName = stateStore.GetServiceRegistrationByNameIgnoreCase
+			}
+			iter, err := byName(ws, args.RequestNamespace(), args.ServiceName)
 			if err != nil {
 				return err
 			}
@@ -565,6 +570,13 @@ func (s *ServiceRegistration) GetService(
 			filters := []paginator.Filter{paginator.GenericFilter{
 				Allow: func(raw interface{}) (bool, error) {
 					reg := raw.(*structs.ServiceRegistration)
+					if args.IgnoreCase {
+						// The registrations may be of several namespaces.
+						if !servicesReadable(args, aclObj, reg.Namespace) {
+							return false, nil
+						}
+						readable = true
+					}
 					if reg.Discovery != nil {
 						discoveryRegs = append(discoveryRegs, reg)
 					}
@@ -588,6 +600,9 @@ func (s *ServiceRegistration) GetService(
 			if err != nil {
 				return structs.NewErrRPCCodedf(
 					http.StatusBadRequest, "failed to read result page: %v", err)
+			}
+			if !readable {
+				return structs.ErrPermissionDenied
 			}
 
 			// Select the instances by topology if requested.

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -68,7 +69,11 @@ func (f *fakeCatalog) rpc(_ string, args, reply any) error {
 
 	f.asked[req.Region] = true
 	for _, reg := range f.regions[req.Region] {
-		if reg.ServiceName == req.ServiceName && reg.Namespace == req.Namespace {
+		same := reg.ServiceName == req.ServiceName && reg.Namespace == req.Namespace
+		if req.IgnoreCase {
+			same = strings.EqualFold(reg.ServiceName, req.ServiceName) && strings.EqualFold(reg.Namespace, req.Namespace)
+		}
+		if same {
 			resp.Services = append(resp.Services, reg.Copy())
 		}
 	}
@@ -464,6 +469,40 @@ func TestDNS_ManyUnknownNames(t *testing.T) {
 
 	must.Eq(t, []string{"10.0.0.1"}, answers(queryFrom("127.0.0.1", "api.service.norca")))
 	must.Eq(t, []string{"10.0.0.2"}, answers(queryFrom("127.0.0.2", "web.service.norca")))
+}
+
+// Names in the DNS have no case: that of a service, its namespace, a tag and a
+// datacenter make no difference.
+func TestDNS_CaseOfNames(t *testing.T) {
+	ci.Parallel(t)
+
+	s := newTestServer(t, Config{ConsulCompat: true, Namespaces: []string{"Default", "Prod", "Team-*"}},
+		structs.Topology{Region: "eu", Datacenter: "dc1"})
+	first, second := instance("i1", "default", "Web", "10.0.0.1", 80), instance("i2", "default", "web", "10.0.0.2", 80)
+	first.Tags, first.Datacenter = []string{"Blue"}, "DC1"
+	second.Tags = []string{"green"}
+	s.catalog.set("eu", first, second,
+		instance("i3", "Prod", "API", "10.0.0.3", 80),
+		instance("i4", "team-A", "api", "10.0.0.4", 80),
+		instance("i5", "other", "api", "10.0.0.5", 80))
+
+	for name, want := range map[string][]string{
+		"web.service.norca":             {"10.0.0.1", "10.0.0.2"},
+		"WEB.Service.Norca":             {"10.0.0.1", "10.0.0.2"},
+		"web.service.DEFAULT.norca":     {"10.0.0.1", "10.0.0.2"},
+		"blue.web.service.norca":        {"10.0.0.1"},
+		"_Web._GREEN.service.norca":     {"10.0.0.2"},
+		"web.service.dc1.consul":        {"10.0.0.1", "10.0.0.2"},
+		"api.service.prod.norca":        {"10.0.0.3"},
+		"Api.service.pRod.ns.consul":    {"10.0.0.3"},
+		"api.service.team-a.norca":      {"10.0.0.4"},
+		"api.service.TEAM-A.EU.norca":   {"10.0.0.4"},
+		"red.web.service.default.norca": nil,
+		"other.service.default.norca":   nil,
+	} {
+		must.Eq(t, want, answers(s.query(t, name, dns.TypeA)), must.Sprint(name))
+	}
+	must.Eq(t, dns.RcodeRefused, s.query(t, "api.service.other.norca", dns.TypeA).Rcode)
 }
 
 // A service with more instances than fit into a message is answered with a
