@@ -106,33 +106,5 @@ func (l *RaftLayer) Addr() net.Addr {
 
 // Dial is used to create a new outgoing connection
 func (l *RaftLayer) Dial(address raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
-	conn, err := net.DialTimeout("tcp", string(address), timeout)
-	if err != nil {
-		return nil, err
-	}
-
-	tlsWrapper := l.getTLSWrapper()
-
-	// Check for tls mode
-	if tlsWrapper != nil {
-		// Switch the connection into TLS mode
-		if _, err := conn.Write([]byte{byte(pool.RpcTLS)}); err != nil {
-			conn.Close()
-			return nil, err
-		}
-
-		// Wrap the connection in a TLS client
-		conn, err = tlsWrapper(conn)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	// Write the Raft byte to set the mode
-	_, err = conn.Write([]byte{byte(pool.RpcRaft)})
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-	return conn, err
+	return pool.Dial(string(address), timeout, l.getTLSWrapper(), pool.RpcRaft, nil)
 }

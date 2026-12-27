@@ -373,38 +373,8 @@ func (a *dialAttempt) waiterError() error {
 
 // getNewConn is used to return a new connection
 func (p *ConnPool) getNewConn(region string, addr net.Addr) (*Conn, error) {
-	// Try to dial the conn
-	conn, err := net.DialTimeout("tcp", addr.String(), 10*time.Second)
+	conn, err := Dial(addr.String(), DialTimeout, tlsutil.RegionSpecificWrapper(region, p.tlsWrap), RpcMultiplexV2, nil)
 	if err != nil {
-		return nil, err
-	}
-
-	// Cast to TCPConn
-	if tcp, ok := conn.(*net.TCPConn); ok {
-		tcp.SetKeepAlive(true)
-		tcp.SetNoDelay(true)
-	}
-
-	// Check if TLS is enabled
-	if p.tlsWrap != nil {
-		// Switch the connection into TLS mode
-		if _, err := conn.Write([]byte{byte(RpcTLS)}); err != nil {
-			conn.Close()
-			return nil, err
-		}
-
-		// Wrap the connection in a TLS client
-		tlsConn, err := p.tlsWrap(region, conn)
-		if err != nil {
-			conn.Close()
-			return nil, err
-		}
-		conn = tlsConn
-	}
-
-	// Write the multiplex byte to set the mode
-	if _, err := conn.Write([]byte{byte(RpcMultiplexV2)}); err != nil {
-		conn.Close()
 		return nil, err
 	}
 

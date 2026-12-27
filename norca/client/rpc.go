@@ -17,6 +17,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper"
 	inmem "github.com/bacanoo-io/norca/norca/helper/codec"
 	"github.com/bacanoo-io/norca/norca/helper/pool"
+	"github.com/bacanoo-io/norca/norca/helper/tlsutil"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	metrics "github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/go-msgpack/codec"
@@ -269,69 +270,28 @@ func bridgedStreamingRpcHandler(sideA io.ReadWriteCloser) structs.StreamingRpcHa
 // streamingRpcConn is used to retrieve a connection to a server to conduct a
 // streaming RPC.
 func (c *Client) streamingRpcConn(server *servers.Server, method string) (net.Conn, error) {
-	// Dial the server
-	conn, err := net.DialTimeout("tcp", server.Addr.String(), 10*time.Second)
-	if err != nil {
-		return nil, err
-	}
-
-	// Cast to TCPConn
-	if tcp, ok := conn.(*net.TCPConn); ok {
-		tcp.SetKeepAlive(true)
-		tcp.SetNoDelay(true)
-	}
-
-	// Check if TLS is enabled
 	c.tlsWrapLock.RLock()
-	tlsWrap := c.tlsWrap
+	tlsWrap := tlsutil.RegionSpecificWrapper(c.Region(), c.tlsWrap)
 	c.tlsWrapLock.RUnlock()
 
-	if tlsWrap != nil {
-		// Switch the connection into TLS mode
-		if _, err := conn.Write([]byte{byte(pool.RpcTLS)}); err != nil {
-			conn.Close()
-			return nil, err
+	return pool.Dial(server.Addr.String(), pool.DialTimeout, tlsWrap, pool.RpcStreaming, func(conn net.Conn) error {
+		// Send the header
+		header := structs.StreamingRpcHeader{Method: method}
+		if err := codec.NewEncoder(conn, structs.MsgpackHandle).Encode(header); err != nil {
+			return err
 		}
 
-		// Wrap the connection in a TLS client
-		tlsConn, err := tlsWrap(c.Region(), conn)
-		if err != nil {
-			conn.Close()
-			return nil, err
+		// Wait for the acknowledgement. The server answers with it before the
+		// handler of the method runs, so it is quick for each method.
+		var ack structs.StreamingRpcAck
+		if err := codec.NewDecoder(conn, structs.MsgpackHandle).Decode(&ack); err != nil {
+			return err
 		}
-		conn = tlsConn
-	}
-
-	// Write the multiplex byte to set the mode
-	if _, err := conn.Write([]byte{byte(pool.RpcStreaming)}); err != nil {
-		conn.Close()
-		return nil, err
-	}
-
-	// Send the header
-	encoder := codec.NewEncoder(conn, structs.MsgpackHandle)
-	decoder := codec.NewDecoder(conn, structs.MsgpackHandle)
-	header := structs.StreamingRpcHeader{
-		Method: method,
-	}
-	if err := encoder.Encode(header); err != nil {
-		conn.Close()
-		return nil, err
-	}
-
-	// Wait for the acknowledgement
-	var ack structs.StreamingRpcAck
-	if err := decoder.Decode(&ack); err != nil {
-		conn.Close()
-		return nil, err
-	}
-
-	if ack.Error != "" {
-		conn.Close()
-		return nil, errors.New(ack.Error)
-	}
-
-	return conn, nil
+		if ack.Error != "" {
+			return errors.New(ack.Error)
+		}
+		return nil
+	})
 }
 
 // setupClientRpc is used to setup the Client's RPC endpoints

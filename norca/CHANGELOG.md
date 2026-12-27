@@ -389,6 +389,8 @@ BUG FIXES:
 
 * rpc: A connection between two servers is free again when a streaming request that went through it has ended, such as logs, `alloc exec`, `monitor`, events or a snapshot. Before, it counted as in use for good: it was not closed when it was idle, and could stay open until the server stopped. When the connection was broken, streaming requests failed on it until another request replaced it; now the next one gets a new connection.
 
+* rpc: A connection to a server that takes it and then stands still, such as a frozen process or a machine that swaps, fails after 10 seconds in the TLS handshake, as one that is not taken does. A client then starts with its other servers, a running one goes on with the next server, and the servers do so between each other, also for Raft. Before, the caller waited until that server went on: a client with it in its `servers` list did not start, and one that was connected to it stopped its heartbeats.
+
 * server: A node gets the event `Node drain complete` once at the end of its drain, and none after the drain was canceled. When the last allocations of two jobs ended shortly after each other, some nodes got it twice.
 
 * jobs: `norca job validate` and `norca job plan` refuse the `scaling` block of a `system` job, as `norca job run` does. So do the servers when a job is registered without the HTTP API.
