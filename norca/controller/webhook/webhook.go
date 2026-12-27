@@ -41,10 +41,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -291,18 +293,65 @@ func handler(fn func(ctx context.Context, req *Request) (*Response, error)) http
 	})
 }
 
+// reloadEvery is how often the files of the certificate are read again.
+const reloadEvery = time.Minute
+
+// certificate is a certificate whose files may be replaced while it is used.
+type certificate struct {
+	certFile, keyFile string
+	every             time.Duration
+
+	lock sync.Mutex
+	cert *tls.Certificate
+	read time.Time
+}
+
+// get returns the certificate, read again when the last time is long enough
+// ago. While the files can't be read, or do not fit together because they are
+// being replaced, the last certificate stays in use.
+func (c *certificate) get() (*tls.Certificate, error) {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	if c.cert != nil && time.Since(c.read) < c.every {
+		return c.cert, nil
+	}
+	cert, err := tls.LoadX509KeyPair(c.certFile, c.keyFile)
+	switch {
+	case err == nil:
+		c.cert = &cert
+	case c.cert == nil:
+		return nil, fmt.Errorf("failed to load the webhook certificate: %w", err)
+	default:
+		slog.Default().Warn("reading the webhook certificate again failed, the last one stays in use", "error", err)
+	}
+	c.read = time.Now()
+	return c.cert, nil
+}
+
+// config returns the TLS configuration of a server with the certificate.
+func (c *certificate) config() (*tls.Config, error) {
+	if _, err := c.get(); err != nil {
+		return nil, err
+	}
+	return &tls.Config{
+		MinVersion:     tls.VersionTLS12,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return c.get() },
+	}, nil
+}
+
 // ListenAndServeTLS serves the handler on addr with the certificate and key
-// files until ctx is done.
+// files until ctx is done. The files are read again every minute, so a renewed
+// certificate is used without a restart.
 func ListenAndServeTLS(ctx context.Context, addr, certFile, keyFile string, h http.Handler) error {
-	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	conf, err := (&certificate{certFile: certFile, keyFile: keyFile, every: reloadEvery}).config()
 	if err != nil {
-		return fmt.Errorf("failed to load the webhook certificate: %w", err)
+		return err
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	return Serve(ctx, tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}), h)
+	return Serve(ctx, tls.NewListener(ln, conf), h)
 }
 
 // Serve serves the handler on the listener until ctx is done. When ctx is

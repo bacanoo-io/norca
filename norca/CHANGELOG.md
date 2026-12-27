@@ -241,6 +241,8 @@ BUG FIXES:
 * secrets: A read of a secret while it is written returns one of its versions. Before, it could fail with a version that is not found.
 
 * releases: The resources of a release have at most 8 MiB before they are compressed. An apply with more is refused with the size and the limit, before anything is written. Before, a release above 64 MiB was applied, but no server could read its revision, so it could not be changed or removed. `norca release uninstall` removes a release with a revision that can't be read by the list of its resources, without its hooks, and warns of what may be left.
+* controllers: `webhook.ListenAndServeTLS` reads the files of its certificate again every minute, so a renewed certificate is used without a restart of the webhook. Before, the servers could not call the webhook any more once the certificate of its start had expired.
+
 * controllers: A defaulting webhook of the SDK (`webhook.Defaulting`) sends a patch of the fields of the spec that it changed. Before, it replaced the whole spec, and an integer above 2^53 in a field that it did not touch lost digits. The function finds the numbers of the spec as `json.Number` instead of `float64`. A spec that the function leaves without a JSON form is a failure of the webhook, and no longer replaces the spec with nothing.
 
 * controllers: `AdoptJobs` keeps a change of a job that is made at the same time, such as a new count or a new version. Before, the job was registered as it was read, and the change was lost.
