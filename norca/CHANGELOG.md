@@ -224,6 +224,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: A policy whose load asks for more than the quota of its namespace has publishes a `ScalingQuotaCapped` event when the ceiling changes and once an hour. Before, it published an event and wrote a log line at each evaluation.
+
 * autoscaler: The maximum of application values and reported values that are all negative is the largest of them. Before, it was 0.
 
 * autoscaler: Application values and reported values are taken again as soon as a clock of the leader that was ahead is set back. Before, they were left out until the wrong time had come, and scale downs were held for as long.

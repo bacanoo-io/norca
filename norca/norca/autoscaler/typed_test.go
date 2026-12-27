@@ -353,6 +353,30 @@ func TestAutoscaler_QuotaExhausted(t *testing.T) {
 	events := rec.list()
 	must.Len(t, 1, events)
 	must.Eq(t, structs.TypeScalingQuotaCapped, events[0].typ)
+
+	// It is not told at each evaluation, but when the ceiling changes and once
+	// an hour.
+	evaluate := func(during time.Duration) {
+		for end := h.clock.Now().Add(during); h.clock.Now().Before(end); h.clock.Advance(10 * time.Second) {
+			must.NoError(t, h.evaluate())
+		}
+	}
+	capped := func() (n int) {
+		for _, e := range rec.list() {
+			if e.typ == structs.TypeScalingQuotaCapped {
+				n++
+			}
+		}
+		return n
+	}
+	evaluate(50 * time.Minute)
+	must.Eq(t, 1, capped())
+	evaluate(50 * time.Minute)
+	must.Eq(t, 2, capped())
+	must.SliceEmpty(t, h.scaler.requests())
+	h.setQuota(3)
+	must.NoError(t, h.evaluate())
+	must.Eq(t, 3, capped())
 }
 
 func TestValidatePolicy(t *testing.T) {

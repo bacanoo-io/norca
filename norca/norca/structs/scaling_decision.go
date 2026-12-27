@@ -17,7 +17,8 @@ const (
 	TypeScalingDecision = "ScalingDecision"
 
 	// TypeScalingQuotaCapped is published when a scale up was limited by
-	// the quota of the job's namespace.
+	// the quota of the job's namespace: when the ceiling is another one than
+	// at the last event, and once an hour while it stays.
 	TypeScalingQuotaCapped = "ScalingQuotaCapped"
 
 	// TypeScalingHeld is published when a policy has been held for the same

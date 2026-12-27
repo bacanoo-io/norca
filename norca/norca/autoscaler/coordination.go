@@ -22,7 +22,8 @@ type EventPublisher func(eventType string, ev *structs.ScalingDecisionEvent)
 // the instances of the group that count in the quota already, up to the
 // desired count, plus the number of allocations of the group's size that still
 // fit into the quota. It returns false if the group can't grow at all. Both
-// cases publish a ScalingQuotaCapped event.
+// cases publish a ScalingQuotaCapped event, but not one at each evaluation
+// (tellsQuotaCap).
 func (r *runner) capAtQuota(store *state.StateStore, c *compiledPolicy, t *targetState,
 	action *sdk.ScalingAction, check string, now time.Time) (bool, error) {
 
@@ -75,8 +76,51 @@ func (r *runner) capAtQuota(store *state.StateStore, c *compiledPolicy, t *targe
 	}
 
 	metrics.IncrCounter([]string{"autoscaler", "scale", "quota_capped"}, 1)
+	if r.exec.tellsQuotaCap(c.key, remaining.Quota, ceiling, now) {
+		r.tellQuotaCap(c, t, action, check, remaining.Quota, ceiling, now)
+	}
+
+	if ceiling <= t.desired || ceiling < c.policy.Min {
+		return false, nil
+	}
+	action.Reason = fmt.Sprintf("%s (capped from %d to %d by quota %q)",
+		action.Reason, action.Count, ceiling, remaining.Quota)
+	action.Count = ceiling
+	return true, nil
+}
+
+// quotaCap is the ceiling of a target that was told last.
+type quotaCap struct {
+	quota   string
+	ceiling int64
+	at      time.Time
+}
+
+// quotaCapInterval is how often a ceiling that stays the same is told again: a
+// load that asks for more than the quota has can last for days, and the buffer
+// of the events is one for all topics.
+const quotaCapInterval = time.Hour
+
+// tellsQuotaCap reports whether the ceiling of a target is to be told: it is
+// another one than the last, or the last time is quotaCapInterval ago.
+func (e *executor) tellsQuotaCap(key targetKey, quota string, ceiling int64, now time.Time) bool {
+	e.l.Lock()
+	defer e.l.Unlock()
+	last, ok := e.quotaCaps[key]
+	if ok && last.quota == quota && last.ceiling == ceiling && now.Sub(last.at) < quotaCapInterval {
+		return false
+	}
+	e.quotaCaps[key] = quotaCap{quota: quota, ceiling: ceiling, at: now}
+	return true
+}
+
+// tellQuotaCap logs and publishes that a scale up is capped at the ceiling of a
+// quota.
+func (r *runner) tellQuotaCap(c *compiledPolicy, t *targetState, action *sdk.ScalingAction, check, quota string,
+	ceiling int64, now time.Time) {
+
 	r.logger.Info("scale up capped by the namespace quota", "policy_id", c.policy.ID,
-		"target", c.key.String(), "quota", remaining.Quota, "desired", action.Count, "ceiling", ceiling)
+		"target", c.key.String(), "quota", quota, "desired", action.Count, "ceiling", ceiling)
 
 	r.exec.publish(structs.TypeScalingQuotaCapped, &structs.ScalingDecisionEvent{
 		Namespace:     c.key.namespace,
@@ -89,17 +133,9 @@ func (r *runner) capAtQuota(store *state.StateStore, c *compiledPolicy, t *targe
 		Direction:     sdk.ScaleDirection(sdk.ScaleDirectionUp).String(),
 		Check:         check,
 		Reason:        action.Reason,
-		Quota:         remaining.Quota,
+		Quota:         quota,
 		Time:          now.UnixNano(),
 	})
-
-	if ceiling <= t.desired || ceiling < c.policy.Min {
-		return false, nil
-	}
-	action.Reason = fmt.Sprintf("%s (capped from %d to %d by quota %q)",
-		action.Reason, action.Count, ceiling, remaining.Quota)
-	action.Count = ceiling
-	return true, nil
 }
 
 // publish publishes an event of the Scaling topic, if a publisher is set.
