@@ -7,10 +7,12 @@ package logmon
 import (
 	"crypto/rand"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -409,3 +411,27 @@ func TestLogmon_Start_limits(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, "still here\n", string(content))
 }
+
+// A pipe that cannot be opened is over: Close waits for nothing, and nothing stays behind.
+func TestLogRotatorWrapper_OpenFails(t *testing.T) {
+	ci.Parallel(t)
+	synctest.Test(t, func(t *testing.T) { // fails when a goroutine is left
+		wrap := &logRotatorWrapper{
+			fifoPath:          filepath.Join(t.TempDir(), "none"),
+			rotatorWriter:     discardCloser{},
+			hasFinishedCopied: make(chan struct{}),
+			openCompleted:     make(chan struct{}),
+			logger:            testlog.HCLogger(t),
+		}
+		wrap.start(func() (io.ReadCloser, error) { return nil, os.ErrPermission })
+		synctest.Wait()
+		start := time.Now()
+		wrap.Close()
+		must.Zero(t, time.Since(start))
+	})
+}
+
+type discardCloser struct{}
+
+func (discardCloser) Write(p []byte) (int, error) { return len(p), nil }
+func (discardCloser) Close() error                { return nil }

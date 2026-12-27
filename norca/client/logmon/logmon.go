@@ -264,6 +264,7 @@ func (l *logRotatorWrapper) start(openFn func() (io.ReadCloser, error)) {
 		reader, err := openFn()
 		if err != nil {
 			l.logger.Warn("failed to open fifo", "error", err)
+			close(l.openCompleted)
 			return
 		}
 		l.processOutReader = reader

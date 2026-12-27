@@ -82,16 +82,22 @@ type dockerLogger struct {
 
 	stdout  io.WriteCloser
 	stderr  io.WriteCloser
-	stdLock sync.Mutex
+	stdLock sync.Mutex // guards the pipes and cancelCtx
 
-	cancelCtx context.CancelFunc
+	cancelCtx context.CancelFunc // set by Start
 	stopping  chan struct{} // closed by the first Stop
 	stopOnce  sync.Once
 	doneCh    chan interface{} // closed when no more output comes
 }
 
-// Start log monitoring
+// Start log monitoring. A logger is started once.
 func (d *dockerLogger) Start(opts *StartOpts) error {
+	d.stdLock.Lock()
+	defer d.stdLock.Unlock()
+	if d.cancelCtx != nil {
+		return errors.New("the docker logger has been started already")
+	}
+
 	client, err := d.getDockerClient(opts)
 	if err != nil {
 		return fmt.Errorf("failed to open docker client: %v", err)
@@ -267,14 +273,18 @@ func (d *dockerLogger) openStreams(ctx context.Context, opts *StartOpts) (stdout
 // Stop log monitoring. It is called when the container has ended, and waits a
 // short time for the rest of the output.
 func (d *dockerLogger) Stop() error {
-	if d.cancelCtx != nil {
+	d.stdLock.Lock()
+	cancel := d.cancelCtx
+	d.stdLock.Unlock()
+
+	if cancel != nil {
 		d.stopOnce.Do(func() { close(d.stopping) })
 		select {
 		case <-d.doneCh:
 		case <-time.After(drainTimeout):
 			d.logger.Warn("the last output of the container was not collected in time", "waited", drainTimeout)
 		}
-		d.cancelCtx()
+		cancel()
 	}
 
 	d.stdLock.Lock()

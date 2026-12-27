@@ -81,6 +81,9 @@ type FileRotator struct {
 // NewFileRotator returns a new file rotator
 func NewFileRotator(path string, baseFile string, maxFiles int,
 	fileSize int64, logger hclog.Logger) (*FileRotator, error) {
+	if fileSize < 1 {
+		return nil, fmt.Errorf("the size of a log file must be positive, not %d", fileSize)
+	}
 	logger = logger.Named("rotator")
 	rotator := &FileRotator{
 		path:         path,
@@ -107,10 +110,13 @@ func NewFileRotator(path string, baseFile string, maxFiles int,
 
 // SetLimits changes the number and the size of the files while the rotator is in use
 // (Norca). Files above the new number are removed at once. A file that is larger than the
-// new size stays, and the next write opens another one.
+// new size stays, and the next write opens another one. A size below 1 changes nothing:
+// no file could take a byte.
 func (f *FileRotator) SetLimits(maxFiles int, fileSize int64) {
 	f.maxFiles.Store(int64(maxFiles))
-	f.fileSize.Store(fileSize)
+	if fileSize > 0 {
+		f.fileSize.Store(fileSize)
+	}
 	f.requestPurge()
 }
 

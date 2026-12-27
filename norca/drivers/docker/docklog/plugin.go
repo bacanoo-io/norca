@@ -70,13 +70,16 @@ func ReattachDockerLogger(reattachCfg *plugin.ReattachConfig) (DockerLogger, *pl
 		},
 	})
 
+	// The caller starts another logger after an error: this one must not write beside it.
 	rpcClient, err := client.Client()
 	if err != nil {
+		client.Kill()
 		return nil, nil, err
 	}
 
 	raw, err := rpcClient.Dispense(PluginName)
 	if err != nil {
+		client.Kill()
 		return nil, nil, err
 	}
 

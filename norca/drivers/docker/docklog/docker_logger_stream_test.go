@@ -271,3 +271,13 @@ func TestDockerLogger_EndsWithContainer(t *testing.T) {
 		waitForEnd(t, d)
 	})
 }
+
+// A logger collects for one container: a second start is refused, and the first goes on.
+func TestDockerLogger_StartTwice(t *testing.T) {
+	d, out := startLogger(t, 0, func(w http.ResponseWriter, r *http.Request) {
+		sendOutput(w, "one\n")
+		<-r.Context().Done()
+	}, containerState(true))
+	waitForOutput(t, out, "one")
+	must.ErrorContains(t, d.Start(&StartOpts{Endpoint: "tcp://127.0.0.1:1", ContainerID: "c2"}), "already")
+}

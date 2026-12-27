@@ -15,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 )
@@ -397,4 +399,20 @@ func TestFileRotator_SetLimitsWhileWriting(t *testing.T) {
 		got += int(info.Size())
 	}
 	require.Equal(t, want, got)
+}
+
+// A file that takes nothing is never the one to write to: Write would try the next name
+// for ever.
+func TestFileRotator_NoSize(t *testing.T) {
+	ci.Parallel(t)
+
+	_, err := NewFileRotator(t.TempDir(), baseFileName, 10, 0, testlog.HCLogger(t))
+	must.ErrorContains(t, err, "size")
+
+	fr, err := NewFileRotator(t.TempDir(), baseFileName, 10, 10, testlog.HCLogger(t))
+	must.NoError(t, err)
+	defer fr.Close()
+	fr.SetLimits(5, 0)
+	must.Eq(t, 5, fr.maxFiles.Load())
+	must.Eq(t, 10, fr.fileSize.Load())
 }
