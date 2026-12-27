@@ -5,9 +5,10 @@
 # tests that need neither root nor Docker, Consul or Vault. Tests that start
 # an agent use a norca binary built in the job and put on the PATH. Rigger's
 # two modules are also tested with the race detector, tested on Windows and
-# linted with golangci-lint (rigger/.golangci.yml). The
-# integration suites (drivers, client, command, server) still run only
-# locally; see CONTRIBUTING.md.
+# linted with golangci-lint (rigger/.golangci.yml). The exec and raw_exec
+# drivers start real tasks, as root in a container with all rights. The
+# integration suites (the other drivers, client, command, server) still run
+# only locally; see CONTRIBUTING.md.
 #
 # Actions are pinned by commit (as in compliance.yml and release.yml):
 #   actions/checkout v7.0.1, actions/setup-go v7.0.0.
@@ -219,6 +220,33 @@ jobs:
       - name: Licenses of Rigger's dependencies
         # Refuses a dependency or a file under the Business Source License.
         run: make -C rigger check-licenses
+
+  drivers:
+    # The tests of exec and raw_exec start tasks: they need root, a cgroup tree
+    # they can write and an init process that takes in the processes whose
+    # parent is gone. The container gets all three, and the cgroup namespace of
+    # the machine: in one of its own, cgroups v2 gives the tasks no controllers.
+    name: exec and raw_exec drivers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # The multi-arch index; raise it with the toolchain of norca/go.mod.
+      GO_IMAGE: golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: go test ./drivers/exec ./drivers/rawexec
+        run: |
+          docker run --rm --init --privileged --cgroupns host \
+            -v "$GITHUB_WORKSPACE:/src:ro" -w /src/norca \
+            -e CI=1 -e GOFLAGS=-buildvcs=false -e GOTOOLCHAIN=local -e NORCA_TEST_LOG_LEVEL=OFF \
+            "$GO_IMAGE" go test -v -count=1 -timeout 15m ./drivers/exec ./drivers/rawexec 2>&1 | tee "$RUNNER_TEMP/drivers.txt"
+      - name: No test was skipped for its cgroups
+        # They skip where the cgroup tree is read-only. Here that would hide
+        # that nothing was tested.
+        run: |
+          if grep -F 'Test requires a writable cgroup tree' "$RUNNER_TEMP/drivers.txt"; then
+            exit 1
+          fi
 
   rigger-windows:
     # The rigger program is built for Windows and has code of its own there
