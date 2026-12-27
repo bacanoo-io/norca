@@ -764,8 +764,8 @@ github.com/aws/aws-sdk-go v1.25.41/go.mod h1:KmX6BPdI08NWTb3/sm4ZGu5ShLoqVDhKgpi
 github.com/aws/aws-sdk-go v1.44.122/go.mod h1:y4AeaBuwd2Lk+GepC1E9v0qOiTws0MIWAX4oIKwKHZo=
 github.com/aws/aws-sdk-go v1.44.184 h1:/MggyE66rOImXJKl1HqhLQITvWvqIV7w1Q4MaG6FHUo=
 github.com/aws/aws-sdk-go v1.44.184/go.mod h1:aVsgQcEevwlmQ7qHE9I3h+dtQgpqhFB+i8Phjh7fkwI=
-github.com/bacanoo-io/badger/v4 v4.9.6-norca.1 h1:IIxICDtXsz1/a3pkQ/0hrs3kG7Ff4BHEsp14omNBVSA=
-github.com/bacanoo-io/badger/v4 v4.9.6-norca.1/go.mod h1:Xa9dAupjbwAacupWFCpa6YEn9E1PjBXkfZYr2I/8aWg=
+github.com/bacanoo-io/badger/v4 v4.9.6-norca.2 h1:qpr/8ZPClzZfsFXJIYuurdAFxUgJrld9Vn+dPoy5jog=
+github.com/bacanoo-io/badger/v4 v4.9.6-norca.2/go.mod h1:Xa9dAupjbwAacupWFCpa6YEn9E1PjBXkfZYr2I/8aWg=
 github.com/bacanoo-io/go-bexpr v0.1.16-norca.1 h1:z+4E0XOcWqc3lN1kZGgRE2Bw/E2FTlGwpmCy2Z+jnBo=
 github.com/bacanoo-io/go-bexpr v0.1.16-norca.1/go.mod h1:WU6qoyA0Iuhl/lIppNzjPGETWlyq5uyhH8z8cQaOaTM=
 github.com/bacanoo-io/go-cty v1.20.0 h1:AJ6Dy8xpxTMU3YnXloceXPiMbXkhhO7o+mD0gfCYFcE=

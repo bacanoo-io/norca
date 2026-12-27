@@ -640,6 +640,8 @@ BUG FIXES:
 
 * client: When the client state cannot be opened, the error names the files and says what to do.
 
+* agent: A damaged file of the client state or of the Raft log gives an error that names it. Before, a cut table ended the agent, and a cut manifest could open an empty store, without an error.
+
 * client: A client with `state_store = "boltdb"` whose first start was interrupted no longer refuses its state file at every later start.
 
 * client: The state of allocations that the client has deleted no longer stays on the disk for ever. A value that was written after the deletion gave an error at each start of the client, and check results of such allocations were sent to the servers.
