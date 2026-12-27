@@ -34,6 +34,7 @@
 package webhook
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -42,7 +43,8 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"reflect"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -150,7 +152,9 @@ type Response struct {
 type ValidateFunc func(ctx context.Context, req *Request) (warnings []string, err error)
 
 // DefaultFunc changes the spec of a create or update in place. A non-nil
-// error denies the write.
+// error denies the write. The numbers of the spec are of the type json.Number,
+// so that integers of any size keep their digits; the function may set numbers
+// of every type.
 type DefaultFunc func(ctx context.Context, req *Request, spec map[string]any) (warnings []string, err error)
 
 // Validating returns the handler of a validating webhook.
@@ -165,7 +169,7 @@ func Validating(fn ValidateFunc) http.Handler {
 }
 
 // Defaulting returns the handler of a defaulting webhook. The change of the
-// spec is sent back as a JSON patch replacing /spec.
+// spec is sent back as a JSON patch of the fields of the spec that differ.
 func Defaulting(fn DefaultFunc) http.Handler {
 	return handler(func(ctx context.Context, req *Request) (*Response, error) {
 		if req.Object == nil {
@@ -173,42 +177,89 @@ func Defaulting(fn DefaultFunc) http.Handler {
 		}
 		var spec map[string]any
 		if len(req.Object.Spec) > 0 {
-			if err := json.Unmarshal(req.Object.Spec, &spec); err != nil {
+			dec := json.NewDecoder(bytes.NewReader(req.Object.Spec))
+			dec.UseNumber()
+			if err := dec.Decode(&spec); err != nil {
 				return nil, fmt.Errorf("invalid spec: %w", err)
 			}
 		}
-		if spec == nil {
+		missing := spec == nil
+		if missing {
 			spec = map[string]any{}
 		}
-		var before map[string]any
-		_ = json.Unmarshal(mustJSON(spec), &before)
+		before, err := encodeFields(spec)
+		if err != nil {
+			return nil, err
+		}
 
 		warnings, err := fn(ctx, req, spec)
 		if err != nil {
 			return &Response{Allowed: false, Message: err.Error(), Warnings: warnings}, nil
 		}
-		resp := &Response{Allowed: true, Warnings: warnings}
-		var after map[string]any
-		if err := json.Unmarshal(mustJSON(spec), &after); err != nil {
+		after, err := encodeFields(spec)
+		if err != nil {
 			return nil, err
 		}
-		if !reflect.DeepEqual(before, after) {
-			patch, err := json.Marshal([]map[string]any{{"op": "replace", "path": "/spec", "value": after}})
-			if err != nil {
-				return nil, err
-			}
-			resp.Patch = patch
+		patch, err := specPatch(before, after, missing)
+		if err != nil {
+			return nil, err
 		}
-		return resp, nil
+		return &Response{Allowed: true, Warnings: warnings, Patch: patch}, nil
 	})
 }
 
-func mustJSON(v any) []byte {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return []byte("null")
+// encodeFields returns the JSON of each field of a spec.
+func encodeFields(spec map[string]any) (map[string]json.RawMessage, error) {
+	out := make(map[string]json.RawMessage, len(spec))
+	for name, v := range spec {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, fmt.Errorf("the field %q of the spec can't be encoded: %w", name, err)
+		}
+		out[name] = b
 	}
-	return b
+	return out, nil
+}
+
+// patchOperation is an operation of a JSON patch (RFC 6902).
+type patchOperation struct {
+	Op    string `json:"op"`
+	Path  string `json:"path"`
+	Value any    `json:"value,omitempty"`
+}
+
+// specPatch returns the JSON patch of the fields that differ, or nil if none
+// does. An object without a spec has no place for a single field: the patch adds
+// the whole spec.
+func specPatch(before, after map[string]json.RawMessage, missing bool) (json.RawMessage, error) {
+	var ops []patchOperation
+	for name, v := range after {
+		old, ok := before[name]
+		switch {
+		case !ok:
+			ops = append(ops, patchOperation{Op: "add", Path: specPath(name), Value: v})
+		case !bytes.Equal(old, v):
+			ops = append(ops, patchOperation{Op: "replace", Path: specPath(name), Value: v})
+		}
+	}
+	for name := range before {
+		if _, ok := after[name]; !ok {
+			ops = append(ops, patchOperation{Op: "remove", Path: specPath(name)})
+		}
+	}
+	if len(ops) == 0 {
+		return nil, nil
+	}
+	if missing {
+		ops = []patchOperation{{Op: "add", Path: "/spec", Value: after}}
+	}
+	slices.SortFunc(ops, func(a, b patchOperation) int { return strings.Compare(a.Path, b.Path) })
+	return json.Marshal(ops)
+}
+
+// specPath returns the JSON pointer (RFC 6901) of a field of the spec.
+func specPath(name string) string {
+	return "/spec/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(name)
 }
 
 // handler decodes a review, runs fn and encodes its response. An error of

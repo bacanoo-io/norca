@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -97,7 +98,7 @@ func TestDefaulting(t *testing.T) {
 	must.True(t, out.Response.Allowed)
 	var patch []map[string]any
 	must.NoError(t, json.Unmarshal(out.Response.Patch, &patch))
-	must.Eq(t, []map[string]any{{"op": "replace", "path": "/spec", "value": map[string]any{"name": "x", "size": float64(1)}}}, patch)
+	must.Eq(t, []map[string]any{{"op": "add", "path": "/spec/size", "value": float64(1)}}, patch)
 
 	// No change, no patch.
 	_, out = post(t, srv.URL, reviewBody(t, &webhook.Request{UID: "b", Operation: "update",
@@ -111,6 +112,73 @@ func TestDefaulting(t *testing.T) {
 
 	// A review without an object is a failure of the webhook.
 	resp, _ := post(t, srv.URL, reviewBody(t, &webhook.Request{UID: "d", Operation: "create"}))
+	must.Eq(t, http.StatusInternalServerError, resp.StatusCode)
+}
+
+// The patch holds the fields that the function changed, and nothing else: the
+// others keep every digit.
+func TestDefaulting_PatchOfTheChangedFields(t *testing.T) {
+	for name, tc := range map[string]struct {
+		spec   string
+		change func(spec map[string]any)
+		patch  string
+	}{
+		"a new field beside a large integer": {
+			spec:   `{"id": 9007199254740993}`,
+			change: func(spec map[string]any) { spec["class"] = "x" },
+			patch:  `[{"op":"add","path":"/spec/class","value":"x"}]`,
+		},
+		"inside of a field with a large integer": {
+			spec:   `{"a": {"id": 9007199254740993, "b": 1}, "c": 1}`,
+			change: func(spec map[string]any) { spec["a"].(map[string]any)["b"] = 2 },
+			patch:  `[{"op":"replace","path":"/spec/a","value":{"b":2,"id":9007199254740993}}]`,
+		},
+		"added, changed and removed": {
+			spec: `{"a": 1, "b": 1, "c": 1}`,
+			change: func(spec map[string]any) {
+				spec["a"], spec["d"] = nil, []int{1}
+				delete(spec, "b")
+			},
+			patch: `[{"op":"replace","path":"/spec/a","value":null},{"op":"remove","path":"/spec/b"},{"op":"add","path":"/spec/d","value":[1]}]`,
+		},
+		"a name with the characters of a pointer": {
+			spec:   `{}`,
+			change: func(spec map[string]any) { spec["a/b~c"] = true },
+			patch:  `[{"op":"add","path":"/spec/a~1b~0c","value":true}]`,
+		},
+		"set to the same number": {
+			spec:   `{"size": 2}`,
+			change: func(spec map[string]any) { spec["size"] = 2 },
+		},
+		"no spec": {
+			spec:   `null`,
+			change: func(spec map[string]any) { spec["size"] = 1 },
+			patch:  `[{"op":"add","path":"/spec","value":{"size":1}}]`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(webhook.Defaulting(func(_ context.Context, _ *webhook.Request, spec map[string]any) ([]string, error) {
+				tc.change(spec)
+				return nil, nil
+			}))
+			defer srv.Close()
+			_, out := post(t, srv.URL, `{"request":{"uid":"u","operation":"create","object":{"spec":`+tc.spec+`}}}`)
+			must.True(t, out.Response.Allowed)
+			must.Eq(t, tc.patch, string(out.Response.Patch))
+		})
+	}
+}
+
+// A spec that has no JSON is a failure of the webhook. It must not replace the
+// spec of the user with something else.
+func TestDefaulting_SpecWithoutJSON(t *testing.T) {
+	srv := httptest.NewServer(webhook.Defaulting(func(_ context.Context, _ *webhook.Request, spec map[string]any) ([]string, error) {
+		spec["ratio"] = math.NaN()
+		return nil, nil
+	}))
+	defer srv.Close()
+	resp, _ := post(t, srv.URL, reviewBody(t, &webhook.Request{UID: "a", Operation: "create",
+		Object: &webhook.Object{Spec: json.RawMessage(`{"id": 1}`)}}))
 	must.Eq(t, http.StatusInternalServerError, resp.StatusCode)
 }
 
