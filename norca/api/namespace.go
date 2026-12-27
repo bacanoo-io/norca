@@ -57,7 +57,26 @@ func (n *Namespaces) Register(namespace *Namespace, q *WriteOptions) (*WriteMeta
 
 // Delete is used to delete a namespace
 func (n *Namespaces) Delete(namespace string, q *WriteOptions) (*WriteMeta, error) {
-	wm, err := n.client.delete(fmt.Sprintf("/v1/namespace/%s", url.PathEscape(namespace)), nil, nil, q)
+	return n.DeleteOpts(namespace, nil, q)
+}
+
+// NamespaceDeleteOptions are the options of Namespaces.DeleteOpts.
+type NamespaceDeleteOptions struct {
+	// PurgeSecrets deletes the secrets of the namespace, with all of their
+	// versions, and its secret engines, with their roles, together with it.
+	// Without it they keep the namespace. An engine whose leases are not
+	// revoked keeps it always.
+	PurgeSecrets bool
+}
+
+// DeleteOpts deletes a namespace with options, which may be nil. The error of a
+// namespace that something still keeps has the status 409 and says what is left.
+func (n *Namespaces) DeleteOpts(namespace string, opts *NamespaceDeleteOptions, q *WriteOptions) (*WriteMeta, error) {
+	path := fmt.Sprintf("/v1/namespace/%s", url.PathEscape(namespace))
+	if opts != nil && opts.PurgeSecrets {
+		path += "?purge_secrets=true"
+	}
+	wm, err := n.client.delete(path, nil, nil, q)
 	if err != nil {
 		return nil, err
 	}

@@ -1248,55 +1248,29 @@ func (o *tenantOperator) writeRemaining(p *tenantPass, obj *structs.CustomObject
 	o.writeStatus(p, obj, next, nil)
 }
 
-// namespaceContents says what keeps a namespace from being deleted, as far
-// as this region knows: its jobs, its CSI volumes, its variables and the
-// objects of namespaced kinds in it, which is what the deletion of a
-// namespace refuses (StateStore.DeleteNamespaces); "" when it has none.
-// The jobs of the namespace in other regions are not known here: the
-// deletion of the namespace asks them.
+// namespaceContents says what the tenant waits for before it deletes its
+// namespace, "" when there is nothing: what the deletion of a namespace refuses,
+// and the dead jobs, whose allocations may still stop.
 func namespaceContents(store *state.StateStore, ws memdb.WatchSet, namespace string) (string, error) {
-	count := func(iter memdb.ResultIterator, err error) (int, error) {
-		if err != nil {
-			return 0, err
-		}
-		n := 0
-		for raw := iter.Next(); raw != nil; raw = iter.Next() {
-			n++
-		}
-		return n, nil
+	c, err := store.NamespaceContents(ws, namespace)
+	if err != nil {
+		return "", err
 	}
 	var parts []string
-	add := func(what string, n int, err error) error {
-		if n > 0 {
-			parts = append(parts, fmt.Sprintf("%d %s", n, what))
-		}
-		return err
+	if held := c.String(); held != "" {
+		parts = append(parts, held)
 	}
-	jobs, err := count(store.JobsByNamespace(ws, namespace))
-	if err := add("job(s)", jobs, err); err != nil {
-		return "", err
-	}
-	vols, err := count(store.CSIVolumesByNamespace(ws, namespace, ""))
-	if err := add("volume(s)", vols, err); err != nil {
-		return "", err
-	}
-	vars, err := count(store.GetVariablesByNamespace(ws, namespace))
-	if err := add("variable(s)", vars, err); err != nil {
-		return "", err
-	}
-	objects, err := count(store.CustomObjectsByNamespace(ws, namespace))
-	if err := add("object(s)", objects, err); err != nil {
-		return "", err
+	if c.DeadJobs > 0 {
+		parts = append(parts, fmt.Sprintf("%d dead job(s)", c.DeadJobs))
 	}
 	return strings.Join(parts, ", "), nil
 }
 
 // tenantDeleteOrder is the order in which the resources of a tenant are
 // deleted: the namespace first, because its deletion can still be refused
-// (something written into it since the tenant looked, jobs in another
-// region) and a refused deletion must take nothing of the tenant with it;
-// then the network policy that isolated it (the deletion of a namespace
-// leaves its network policies, and they can be deleted without it); the
+// (something written into it since the tenant looked) and a refused deletion
+// must take nothing of the tenant with it; then the network policy that
+// isolated it, which is gone with the namespace when that was the tenant's; the
 // roles and the policies of its people only when the namespace is gone, so
 // that they can still empty it; the quota the namespace named last.
 var tenantDeleteOrder = map[string]int{

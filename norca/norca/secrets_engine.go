@@ -13,6 +13,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/secretengine"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -56,8 +57,8 @@ func (ss *serverSecrets) engineLock(namespace, name string) *sync.Mutex {
 
 // secretEngineRevocations returns the backend references of the revoked
 // leases of an engine whose credentials have not expired yet.
-func (s *Server) secretEngineRevocations(namespace, engine string, now time.Time) (map[string]time.Time, error) {
-	iter, err := s.State().SecretLeasesByEngine(nil, namespace, engine)
+func secretEngineRevocations(store *state.StateStore, namespace, engine string, now time.Time) (map[string]time.Time, error) {
+	iter, err := store.SecretLeasesByEngine(nil, namespace, engine)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +75,7 @@ func (s *Server) secretEngineRevocations(namespace, engine string, now time.Time
 // secretEngineSyncRequest builds the state an engine's backend is brought in
 // line with.
 func (s *Server) secretEngineSyncRequest(engine *structs.SecretEngine) (*secretengine.SyncRequest, error) {
-	revoked, err := s.secretEngineRevocations(engine.Namespace, engine.Name, time.Now())
+	revoked, err := secretEngineRevocations(s.State(), engine.Namespace, engine.Name, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -249,23 +250,13 @@ func (s *Server) secretEngineDeleteOnce(namespace, name string, checkIndex *uint
 	// now, and keep the engine if that fails. They are those of the
 	// snapshot (as secretEngineRevocations returns them): a lease revoked
 	// later refuses the purge.
-	if len(revoked) > 0 {
-		backend, err := secretengine.For(existing.Type)
-		if err != nil {
+	if err := s.secretEngineSendRevocations(existing, revoked); err != nil {
+		if !force {
 			return 0, err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), secretEngineTimeout)
-		defer cancel()
-		engine := existing.Copy()
-		if err := backend.Sync(ctx, &secretengine.SyncRequest{Engine: engine, Revoked: revoked,
-			Call: s.secretOperatorCall(engine)}); err != nil {
-			if !force {
-				return 0, secretBackendError(existing, "sending the revocations of its leases", err)
-			}
-			s.logger.Named("secrets").Warn("forced delete of a secret engine: the revocations of its leases could not be sent "+
-				"to the backend, their credentials may still be valid there",
-				"namespace", namespace, "engine", name, "leases", strings.Join(pending, ","), "error", err)
-		}
+		s.logger.Named("secrets").Warn("forced delete of a secret engine: the revocations of its leases could not be sent "+
+			"to the backend, their credentials may still be valid there",
+			"namespace", namespace, "engine", name, "leases", strings.Join(pending, ","), "error", err)
 	}
 	if len(neverRevoked) > 0 {
 		s.logger.Named("secrets").Warn("forced delete of a secret engine: leases that expired were never revoked, "+
@@ -282,6 +273,26 @@ func (s *Server) secretEngineDeleteOnce(namespace, name string, checkIndex *uint
 		return 0, err
 	}
 	return index, nil
+}
+
+// secretEngineSendRevocations sends the revocations of the leases of an engine to
+// its backend before the leases are removed.
+func (s *Server) secretEngineSendRevocations(engine *structs.SecretEngine, revoked map[string]time.Time) error {
+	if len(revoked) == 0 {
+		return nil
+	}
+	backend, err := secretengine.For(engine.Type)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), secretEngineTimeout)
+	defer cancel()
+	engine = engine.Copy()
+	if err := backend.Sync(ctx, &secretengine.SyncRequest{Engine: engine, Revoked: revoked,
+		Call: s.secretOperatorCall(engine)}); err != nil {
+		return secretBackendError(engine, "sending the revocations of its leases", err)
+	}
+	return nil
 }
 
 // secretLeaseCreate creates a credential of a role for the task of alloc and

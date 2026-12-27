@@ -54,8 +54,8 @@ var MsgTypeEvents = map[structs.MessageType]string{
 	structs.CustomObjectUpsertRequestType:                structs.TypeCustomObjectUpserted,
 	structs.CustomObjectDeleteRequestType:                structs.TypeCustomObjectDeleted,
 	// The deletion of a namespace publishes the objects deleted with it (the
-	// ended operations of Rigger) and the namespace, whose event sets its
-	// own type (events_norca.go).
+	// ended operations of Rigger). The events of the namespace and of the
+	// other rows that go with it set their own type.
 	structs.NamespaceDeleteRequestType:          structs.TypeCustomObjectDeleted,
 	structs.CustomObjectEventsRequestType:       structs.TypeCustomObjectEventRecorded,
 	structs.BackupUpsertRequestType:             structs.TypeBackupUpdated,
