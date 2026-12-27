@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper"
@@ -21,7 +23,6 @@ import (
 	"github.com/hashicorp/go-set"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"golang.org/x/crypto/blake2b"
-	"golang.org/x/exp/slices"
 	"oss.indeed.com/go/libtime"
 )
 
@@ -909,7 +910,29 @@ func (a *ACLAuthMethod) Validate(minTTL, maxTTL time.Duration) error {
 			a.MaxTokenTTL.String(), minTTL.String(), maxTTL.String()))
 	}
 
+	if a.Config != nil {
+		mErr.Errors = append(mErr.Errors, validateClaimMappings("ClaimMappings", a.Config.ClaimMappings)...)
+		mErr.Errors = append(mErr.Errors, validateClaimMappings("ListClaimMappings", a.Config.ListClaimMappings)...)
+	}
+
 	return mErr.ErrorOrNil()
+}
+
+// validateClaimMappings returns an error for each target that several claims
+// have. A login has one value for a target, and nothing says of which claim.
+func validateClaimMappings(field string, mappings map[string]string) []error {
+	claims := map[string][]string{}
+	for claim, target := range mappings {
+		claims[target] = append(claims[target], claim)
+	}
+	var errs []error
+	for _, target := range slices.Sorted(maps.Keys(claims)) {
+		if len(claims[target]) > 1 {
+			slices.Sort(claims[target])
+			errs = append(errs, fmt.Errorf("%s: the claims %q have the same target %q", field, claims[target], target))
+		}
+	}
+	return errs
 }
 
 // ACLAuthMethodConfig is used to store configuration of an auth method

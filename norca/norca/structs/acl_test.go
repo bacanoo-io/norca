@@ -1060,6 +1060,46 @@ func TestACLAuthMethod_Validate(t *testing.T) {
 		{"invalid name", &ACLAuthMethod{Name: "is this name invalid?"}, true, "invalid name"},
 		{"invalid type", &ACLAuthMethod{Type: "groovy"}, true, "invalid token type"},
 		{"invalid max ttl", &ACLAuthMethod{MaxTokenTTL: badTTL}, true, "invalid token type"},
+		{
+			"mappings with a target of each kind",
+			&ACLAuthMethod{
+				Name:        "mock-auth-method",
+				Type:        "JWT",
+				MaxTokenTTL: goodTTL,
+				Config: &ACLAuthMethodConfig{
+					ClaimMappings:     map[string]string{"email": "user", "team": "group"},
+					ListClaimMappings: map[string]string{"groups": "group"},
+				},
+			},
+			false,
+			"",
+		},
+		{
+			"mappings with one target",
+			&ACLAuthMethod{
+				Name:        "mock-auth-method",
+				Type:        "JWT",
+				MaxTokenTTL: goodTTL,
+				Config: &ACLAuthMethodConfig{
+					ClaimMappings: map[string]string{"nick": "user", "email": "user", "team": "group"},
+				},
+			},
+			true,
+			`ClaimMappings: the claims ["email" "nick"] have the same target "user"`,
+		},
+		{
+			"list mappings with one target",
+			&ACLAuthMethod{
+				Name:        "mock-auth-method",
+				Type:        "OIDC",
+				MaxTokenTTL: goodTTL,
+				Config: &ACLAuthMethodConfig{
+					ListClaimMappings: map[string]string{"roles": "group", "groups": "group"},
+				},
+			},
+			true,
+			`ListClaimMappings: the claims ["groups" "roles"] have the same target "group"`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

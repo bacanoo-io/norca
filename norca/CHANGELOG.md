@@ -337,6 +337,8 @@ BUG FIXES:
 
 * acl: Every update of a role, an auth method or a binding rule is written. Before, an update was dropped, with a success as the answer, when the joined texts of its fields were the same as before. The `Hash` of ACL policies, tokens, roles, auth methods and binding rules has another value now.
 
+* acl: An auth method with two claims that have the same target in `ClaimMappings`, or in `ListClaimMappings`, is refused when it is written, and the error names them. Before, each login took the value of one of them at random.
+
 * acl: An update of a binding rule keeps the selector and the description that it does not name. Before, it cleared them, and a rule without a selector matches every login. `PUT /v1/acl/binding-rule/:id?replace=true` (`ACLBindingRules.Replace` in the Go client) writes the rule as it is sent, so an empty field is cleared.
 
 * acl: The type of a binding rule can be changed to `management`: the bind name of the old type is dropped. Before, the update was refused.
