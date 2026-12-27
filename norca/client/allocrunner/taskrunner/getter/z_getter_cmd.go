@@ -41,6 +41,11 @@ func init() {
 			}
 		}
 
+		if env.present(ctx) {
+			subproc.Print("artifact is present with the right checksum")
+			return subproc.ExitSuccess
+		}
+
 		// create the go-getter client
 		// options were already transformed into url query parameters
 		// headers were already replaced and are usable now
@@ -48,7 +53,7 @@ func init() {
 
 		// run the go-getter client
 		if err := c.Get(); err != nil {
-			subproc.Print("failed to download artifact: %v", err)
+			subproc.Print("failed to download artifact: %s", env.message(err))
 			return subproc.ExitFailure
 		}
 

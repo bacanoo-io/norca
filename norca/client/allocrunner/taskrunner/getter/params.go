@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package getter
@@ -35,10 +36,15 @@ type parameters struct {
 	SetEnvironmentVariables     string        `json:"set_environment_variables"`
 
 	// Artifact
-	Mode        getter.ClientMode   `json:"artifact_mode"`
-	Source      string              `json:"artifact_source"`
-	Destination string              `json:"artifact_destination"`
-	Headers     map[string][]string `json:"artifact_headers"`
+	Mode        getter.ClientMode `json:"artifact_mode"`
+	Source      string            `json:"artifact_source"`
+	Destination string            `json:"artifact_destination"`
+
+	// Present is where the file of the artifact may be already (Norca). When it is
+	// there with the right checksum, nothing is written to Destination.
+	Present string `json:"artifact_present"`
+
+	Headers map[string][]string `json:"artifact_headers"`
 
 	// Task Filesystem
 	AllocDir string `json:"alloc_dir"`
@@ -105,6 +111,8 @@ func (p *parameters) Equal(o *parameters) bool {
 	case p.Source != o.Source:
 		return false
 	case p.Destination != o.Destination:
+		return false
+	case p.Present != o.Present:
 		return false
 	case p.TaskDir != o.TaskDir:
 		return false

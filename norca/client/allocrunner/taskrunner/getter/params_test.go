@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package getter
@@ -29,6 +30,7 @@ const paramsAsJSON = `
   "artifact_mode": 2,
   "artifact_source": "https://example.com/file.txt",
   "artifact_destination": "local/out.txt",
+  "artifact_present": "local/present.txt",
   "artifact_headers": {
     "X-Nomad-Artifact": ["hi"]
   },
@@ -50,6 +52,7 @@ var paramsAsStruct = &parameters{
 	Mode:        getter.ClientModeFile,
 	Source:      "https://example.com/file.txt",
 	Destination: "local/out.txt",
+	Present:     "local/present.txt",
 	AllocDir:    "/path/to/alloc",
 	TaskDir:     "/path/to/alloc/task",
 	Headers: map[string][]string{

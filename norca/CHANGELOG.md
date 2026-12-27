@@ -326,6 +326,12 @@ BUG FIXES:
 
 * metrics: The usage report of a node counts in the average of a task group, and for its scaling policy, with no more than the node can have measured of the allocations that it ran. Before, the number of measurements was taken as the node said it, and negative values were taken too, so one node could decide the average of a group. A value of the node itself that is not a finite number is left out.
 * bus: An event that is larger than `bus.max_payload` is published without its payload, with the header `Norca-Omitted` and the size of the event in its place, and the events after it follow. Before, it held up the export of all events, the admin events too, and events were lost.
+* artifact: A git repository without a `ref` can be downloaded into a directory that exists, such as the default destination `local/`. Before, the task failed with `empty string is not a valid pathspec`.
+
+* artifact: The files of an artifact are in its destination only once the download is complete. Before, a failed download left its files there, and the next try could fail because of them. What is in the destination stays, and a file of the same name is replaced, also when only a part of an archive or repository (`//<directory>`) or a directory of an S3 bucket is downloaded. Before, these removed all files in the destination.
+
+* artifact: The client writes an artifact through no link that leads out of the directories of the task, also on a kernel without landlock and with `disable_filesystem_isolation`. A link in the place of a file is replaced by the file.
+
 * raw_exec: On cgroups v2 a task runs in the cgroup of its own name. Before, a task whose name begins with certain letters, such as `API`, ran in a cgroup of another name, and one whose name has only such letters, such as `STORE`, did not start.
 
 * csi: A volume stays claimed until the client of the allocation that used it has unmounted it, or its node is down or removed. Before, the claim was released as soon as the allocation had to stop, or when the unmount failed, so another allocation could write to the volume while the first one still did.

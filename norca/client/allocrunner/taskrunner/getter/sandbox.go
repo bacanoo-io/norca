@@ -5,6 +5,8 @@
 package getter
 
 import (
+	"sync"
+
 	"github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/client/interfaces"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -23,6 +25,9 @@ func New(ac *config.ArtifactConfig, logger hclog.Logger) *Sandbox {
 type Sandbox struct {
 	logger hclog.Logger
 	ac     *config.ArtifactConfig
+
+	// staging has the names of the staging directories in use (Norca).
+	staging sync.Map
 }
 
 func (s *Sandbox) Get(env interfaces.EnvReplacer, artifact *structs.TaskArtifact) error {
@@ -66,8 +71,5 @@ func (s *Sandbox) Get(env interfaces.EnvReplacer, artifact *structs.TaskArtifact
 		TaskDir:  taskDir,
 	}
 
-	if err = s.runCmd(params); err != nil {
-		return err
-	}
-	return nil
+	return s.download(params)
 }
