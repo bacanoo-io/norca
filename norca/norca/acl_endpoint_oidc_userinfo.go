@@ -9,6 +9,8 @@ import (
 	"fmt"
 
 	capOIDC "github.com/hashicorp/cap/oidc"
+
+	"github.com/bacanoo-io/norca/norca/lib/auth"
 )
 
 // oidcUserInfoClaims returns the claims of the UserInfo endpoint of the
@@ -16,7 +18,7 @@ import (
 // optional: a provider that does not list it in its discovery document has
 // all its claims in the ID token, and asking it anyway failed every login.
 func oidcUserInfoClaims(ctx context.Context, provider *capOIDC.Provider, token *capOIDC.Tk,
-	idTokenClaims map[string]interface{}) (map[string]interface{}, error) {
+	idTokenClaims auth.Claims) (auth.Claims, error) {
 
 	userTokenSource := token.StaticTokenSource()
 	if userTokenSource == nil {
@@ -35,7 +37,7 @@ func oidcUserInfoClaims(ctx context.Context, provider *capOIDC.Provider, token *
 	if !ok {
 		return nil, errors.New("the ID token has no subject")
 	}
-	var userClaims map[string]interface{}
+	var userClaims auth.Claims
 	if err := provider.UserInfo(ctx, userTokenSource, subject, &userClaims); err != nil {
 		return nil, fmt.Errorf("failed to retrieve the user info claims: %v", err)
 	}

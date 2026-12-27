@@ -11,6 +11,7 @@ import (
 
 	gojwt "github.com/golang-jwt/jwt/v5"
 	"github.com/hashicorp/cap/jwt"
+	"github.com/hashicorp/cap/oidc"
 	"golang.org/x/exp/slices"
 
 	"github.com/bacanoo-io/norca/norca/helper"
@@ -95,9 +96,14 @@ func (v *Validator) validate(ctx context.Context, token string, method *structs.
 		return nil, err
 	}
 
-	claims, err := validator.Validate(ctx, token, expected)
-	if err != nil {
+	if _, err := validator.Validate(ctx, token, expected); err != nil {
 		return nil, fmt.Errorf("unable to verify signature of JWT token: %v", err)
+	}
+
+	// The library returns the claims with rounded numbers.
+	var claims auth.Claims
+	if err := oidc.UnmarshalClaims(token, &claims); err != nil {
+		return nil, fmt.Errorf("unable to read the claims of the token: %v", err)
 	}
 
 	// validate issuer manually, because we allow users to specify an array

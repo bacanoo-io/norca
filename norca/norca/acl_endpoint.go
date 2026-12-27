@@ -2532,7 +2532,7 @@ func (a *ACL) OIDCCompleteAuth(
 		return errors.New("exchanged token is not valid; potentially expired or empty")
 	}
 
-	var idTokenClaims map[string]interface{}
+	var idTokenClaims auth.Claims
 	if err := oidcToken.IDToken().Claims(&idTokenClaims); err != nil {
 		return fmt.Errorf("failed to retrieve the ID token claims: %v", err)
 	}

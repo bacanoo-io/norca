@@ -5,6 +5,7 @@
 package auth
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -14,6 +15,18 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
+
+// Claims are the claims of a login. Decoded from JSON, the numbers are of the
+// type json.Number, with all their digits: a float64 has room for about 16,
+// so two users with long numeric IDs could become one.
+type Claims map[string]any
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (c *Claims) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return dec.Decode((*map[string]any)(c))
+}
 
 // SelectorData returns the data for go-bexpr for selector evaluation.
 func SelectorData(
@@ -155,9 +168,9 @@ func getClaim(all map[string]interface{}, claim string) interface{} {
 //
 // - strings      => unchanged
 // - bool         => "true" / "false"
-// - json.Number  => String()
-// - float32/64   => truncated to int64 and then formatted as an ascii string
-// - intXX/uintXX => casted to int64 and then formatted as an ascii string
+// - json.Number  => as it was written, a whole number without its ".0"
+// - float32/64   => formatted with all digits it has, without an exponent
+// - intXX/uintXX => formatted as an ascii string
 //
 // If successful the string value and true are returned. otherwise an empty
 // string and false are returned.
@@ -168,17 +181,11 @@ func stringifyClaimValue(rawValue interface{}) (string, bool) {
 	case bool:
 		return strconv.FormatBool(v), true
 	case json.Number:
-		return v.String(), true
+		return numberText(v), true
 	case float64:
-		// The claims unmarshalled by go-oidc don't use UseNumber, so
-		// they'll come in as float64 instead of an integer or json.Number.
-		return strconv.FormatInt(int64(v), 10), true
-
-		// The numerical type cases following here are only here for the sake
-		// of numerical type completion. Everything is truncated to an integer
-		// before being stringified.
+		return strconv.FormatFloat(v, 'f', -1, 64), true
 	case float32:
-		return strconv.FormatInt(int64(v), 10), true
+		return strconv.FormatFloat(float64(v), 'f', -1, 32), true
 	case int8:
 		return strconv.FormatInt(int64(v), 10), true
 	case int16:
@@ -190,18 +197,28 @@ func stringifyClaimValue(rawValue interface{}) (string, bool) {
 	case int:
 		return strconv.FormatInt(int64(v), 10), true
 	case uint8:
-		return strconv.FormatInt(int64(v), 10), true
+		return strconv.FormatUint(uint64(v), 10), true
 	case uint16:
-		return strconv.FormatInt(int64(v), 10), true
+		return strconv.FormatUint(uint64(v), 10), true
 	case uint32:
-		return strconv.FormatInt(int64(v), 10), true
+		return strconv.FormatUint(uint64(v), 10), true
 	case uint64:
-		return strconv.FormatInt(int64(v), 10), true
+		return strconv.FormatUint(v, 10), true
 	case uint:
-		return strconv.FormatInt(int64(v), 10), true
+		return strconv.FormatUint(uint64(v), 10), true
 	default:
 		return "", false
 	}
+}
+
+// numberText returns the text of a number of a claim. Some providers write a
+// whole number as a fraction, such as 42.0: it is the same user as 42.
+func numberText(n json.Number) string {
+	whole, fraction, found := strings.Cut(n.String(), ".")
+	if found && strings.Trim(fraction, "0") == "" {
+		return whole
+	}
+	return n.String()
 }
 
 // normalizeList takes an item or a slice and returns a slice. This is useful

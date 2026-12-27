@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
 	"strconv"
 	"testing"
 	"time"
@@ -37,10 +38,10 @@ func TestValidate(t *testing.T) {
 	wantedClaims := map[string]any{
 		"foo":    "bar",
 		"issuer": "test suite",
-		"float":  3.14,
-		"iat":    float64(iat),
-		"nbf":    float64(nbf),
-		"exp":    float64(exp),
+		"float":  json.Number("3.14"),
+		"iat":    json.Number(strconv.FormatInt(iat, 10)),
+		"nbf":    json.Number(strconv.FormatInt(nbf, 10)),
+		"exp":    json.Number(strconv.FormatInt(exp, 10)),
 	}
 
 	// appended to JWKS test server URL
