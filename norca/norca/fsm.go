@@ -1044,7 +1044,14 @@ func (n *nomadFSM) handleJobDeregister(index uint64, jobID, namespace string, pu
 			stopped.SubmitTime = submitTime
 		}
 
-		if err := n.state.UpsertJobTxn(index, nil, stopped, tx); err != nil {
+		// The stopped version is the same job, so it keeps the source: the
+		// job is started again from it.
+		sub, err := n.state.JobSubmissionTxn(ws, namespace, jobID, current.Version, tx)
+		if err != nil {
+			return fmt.Errorf("JobSubmission lookup failed: %w", err)
+		}
+
+		if err := n.state.UpsertJobTxn(index, sub, stopped, tx); err != nil {
 			return fmt.Errorf("UpsertJob failed: %w", err)
 		}
 	}

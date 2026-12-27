@@ -1927,7 +1927,11 @@ func (s *StateStore) UpsertJobTxn(index uint64, sub *structs.JobSubmission, job 
 	return s.upsertJobImpl(index, sub, job, false, false, txn)
 }
 
-// upsertJobImpl is the implementation for registering a job or updating a job definition
+// upsertJobImpl is the implementation for registering a job or updating a job definition.
+//
+// sub is the source of the new version, nil when none is known. The caller
+// hands over that of an older version when it brings that one back: job.Version
+// does not tell, as a changed job that a client has read before has one too.
 func (s *StateStore) upsertJobImpl(index uint64, sub *structs.JobSubmission, job *structs.Job, keepVersion, rerun bool, txn *txn) error {
 	// Assert the namespace exists
 	if exists, err := s.namespaceExists(txn, job.Namespace); err != nil {
@@ -1967,11 +1971,6 @@ func (s *StateStore) upsertJobImpl(index uint64, sub *structs.JobSubmission, job
 		if !keepVersion {
 			job.JobModifyIndex = index
 			if job.Version <= existingJob.Version {
-				if sub == nil {
-					// in the reversion case we must set the submission to be
-					// that of the job version we are reverting to
-					sub, _ = s.jobSubmission(nil, job.Namespace, job.ID, job.Version, txn)
-				}
 				job.Version = existingJob.Version + 1
 			}
 			job.SetWorkVersions(existingJob, rerun)
@@ -2332,6 +2331,11 @@ func (s *StateStore) upsertJobVersion(index uint64, job *structs.Job, txn *txn) 
 // nil is returned with no error.
 func (s *StateStore) JobSubmission(ws memdb.WatchSet, namespace, jobName string, version uint64) (*structs.JobSubmission, error) {
 	txn := s.db.ReadTxn()
+	return s.jobSubmission(ws, namespace, jobName, version, txn)
+}
+
+// JobSubmissionTxn is JobSubmission in a transaction.
+func (s *StateStore) JobSubmissionTxn(ws memdb.WatchSet, namespace, jobName string, version uint64, txn Txn) (*structs.JobSubmission, error) {
 	return s.jobSubmission(ws, namespace, jobName, version, txn)
 }
 
@@ -5015,14 +5019,9 @@ func (s *StateStore) UpdateDeploymentStatusApplied(msgType structs.MessageType, 
 		applyJob = atVersion
 	}
 
-	// Upsert the job if necessary: the rollback of a deployment (Norca: it
-	// keeps the counts a scaling policy set, review finding ASC-4).
+	// Upsert the job if necessary: the rollback of a deployment
 	if applyJob {
-		job, err := rollbackKeepsScaledCounts(txn, req.Job)
-		if err != nil {
-			return false, err
-		}
-		if err := s.upsertJobImpl(index, nil, job, false, false, txn); err != nil {
+		if err := s.upsertRollbackJob(index, req.Job, txn); err != nil {
 			return false, err
 		}
 	}
@@ -5421,14 +5420,9 @@ func (s *StateStore) UpdateDeploymentAllocHealth(msgType structs.MessageType, in
 		}
 	}
 
-	// Upsert the job if necessary: the rollback of a deployment (Norca: it
-	// keeps the counts a scaling policy set, review finding ASC-4).
+	// Upsert the job if necessary: the rollback of a deployment
 	if req.Job != nil {
-		job, err := rollbackKeepsScaledCounts(txn, req.Job)
-		if err != nil {
-			return err
-		}
-		if err := s.upsertJobImpl(index, nil, job, false, false, txn); err != nil {
+		if err := s.upsertRollbackJob(index, req.Job, txn); err != nil {
 			return err
 		}
 	}

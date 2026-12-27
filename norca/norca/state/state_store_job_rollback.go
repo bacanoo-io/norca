@@ -7,6 +7,21 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
+// upsertRollbackJob makes a new version of the job from the older one that the
+// rollback of a deployment brings back. It keeps the counts that a scaling
+// policy set (review finding ASC-4), and has the source of the older version.
+func (s *StateStore) upsertRollbackJob(index uint64, job *structs.Job, txn *txn) error {
+	sub, err := s.jobSubmission(nil, job.Namespace, job.ID, job.Version, txn)
+	if err != nil {
+		return err
+	}
+	job, err = rollbackKeepsScaledCounts(txn, job)
+	if err != nil {
+		return err
+	}
+	return s.upsertJobImpl(index, sub, job, false, false, txn)
+}
+
 // rollbackKeepsScaledCounts returns the job a deployment rolls back to with the
 // counts of the stored job kept for the task groups that an enabled scaling
 // policy scales in both (review finding ASC-4).
