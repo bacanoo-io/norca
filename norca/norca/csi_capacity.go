@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/go-metrics"
 
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -202,7 +203,8 @@ func (s *Server) csiCapacityLoop(stopCh chan struct{}) {
 		case <-s.shutdownCtx.Done():
 			return
 		case now := <-tick.C:
-			if err := s.pollCSICapacity(now); err != nil {
+			err := panics.Pass(s.logger, "csi_capacity", func() error { return s.pollCSICapacity(now) })
+			if err != nil {
 				s.logger.Warn("CSI capacity: reading the plugins failed", "error", err)
 			}
 		}

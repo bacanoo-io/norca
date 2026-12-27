@@ -402,6 +402,10 @@ type Client struct {
 	registeredCh   chan struct{}
 	registeredOnce sync.Once
 
+	// startReported is set once the servers know from a registration that this
+	// client started (NodeRegisterRequest.ClientStarted). originLock guards it.
+	startReported bool
+
 	// selfDrainLock serializes the drain on shutdown (DrainSelf) and the
 	// restore of the eligibility after the previous one, which share the
 	// record in the state DB. selfDraining is set once DrainSelf started:
@@ -2444,8 +2448,9 @@ func (c *Client) registerNodeLocked(authToken string) error {
 	origin := c.stateOrigin()
 	sent := *origin
 	req := structs.NodeRegisterRequest{
-		Node:   c.Node(),
-		Origin: origin,
+		Node:          c.Node(),
+		Origin:        origin,
+		ClientStarted: !c.startReported && !c.drainsItself(),
 		WriteRequest: structs.WriteRequest{
 			Region:    c.Region(),
 			AuthToken: authToken,
@@ -2457,6 +2462,8 @@ func (c *Client) registerNodeLocked(authToken string) error {
 	if err := c.UnauthenticatedRPC("Node.Register", &req, &resp); err != nil {
 		return err
 	}
+
+	c.startReported = c.startReported || req.ClientStarted
 
 	// Signal that we've registered once so that RPCs sent from the client can
 	// send authenticated requests. Persist this information in the state so

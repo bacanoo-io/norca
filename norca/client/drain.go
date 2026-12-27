@@ -160,6 +160,13 @@ func (c *Client) startSelfDrain(now time.Time) *cstructs.SelfDrain {
 	return record
 }
 
+// drainsItself returns whether the client drains its node for its shutdown.
+func (c *Client) drainsItself() bool {
+	c.selfDrainLock.Lock()
+	defer c.selfDrainLock.Unlock()
+	return c.selfDraining
+}
+
 // selfDrainStart decides whether the shutdown drain that starts at now gets
 // a record, so that the restarted client may make the node eligible again.
 // It does only for a node that is eligible and not draining: a node that an
@@ -177,6 +184,9 @@ func selfDrainStart(previous *cstructs.SelfDrain, node *structs.Node, readErr er
 	case node.SchedulingEligibility != structs.NodeSchedulingEligible || node.DrainStrategy != nil:
 		if restore, _ := selfDrainRestore(previous, node); restore {
 			return previous, ""
+		}
+		if node.RebalanceRestores() {
+			return nil, "the rebalancer makes it eligible after the restart"
 		}
 		if node.DrainStrategy != nil {
 			return nil, "the node was draining when the shutdown drain started"
@@ -278,6 +288,10 @@ func selfDrainRestore(record *cstructs.SelfDrain, node *structs.Node) (restore b
 		return false, "the last drain of the node is not its shutdown drain"
 	case !node.LastDrainIsSelf():
 		return false, "someone else updated or canceled the shutdown drain of the node"
+	case node.RebalanceRestores():
+		// A rebalance drain started just before the shutdown drain. The
+		// client does not know what the servers do after it (after_drain).
+		return false, "the rebalancer makes the node eligible"
 	}
 	for _, event := range node.Events {
 		if event != nil &&

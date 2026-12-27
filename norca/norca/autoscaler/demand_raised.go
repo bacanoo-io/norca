@@ -128,7 +128,6 @@ func (d *demandRun) readRaised() {
 	r := d.r
 	for _, g := range d.groups {
 		if !r.raisedRead[g.name] {
-			r.raisedRead[g.name] = true
 			for work, facts := range parseRaisedFor(g.raisedDoc) {
 				rec := &raisedRecord{raisedFacts: facts, read: d.now}
 				if facts.unblocked > 0 {
@@ -137,6 +136,7 @@ func (d *demandRun) readRaised() {
 				d.setRaised(work, g.name, rec)
 			}
 			r.noPlaceFor[g.name] = parseNoPlaceFor(g.noPlaceDoc)
+			r.raisedRead[g.name] = true
 		}
 		for work, rec := range r.raisedIn(g.name) {
 			d.lookAt(g, work, rec)

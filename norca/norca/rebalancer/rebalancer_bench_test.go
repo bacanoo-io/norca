@@ -16,6 +16,9 @@ import (
 	"github.com/shoenig/test/must"
 )
 
+// crowdedTargets is the max_target_utilization of a region with crowded nodes.
+const crowdedTargets = 0.45
+
 // largeRegion returns a snapshot of a region with nodes nodes in units
 // datacenters of the same size. Each node runs 10 allocations and is used to
 // about 25 %. The groups have 10 allocations; with spread they have one on every
@@ -26,9 +29,13 @@ import (
 // node uses. The scheduler checks then refuse every candidate, and only after
 // all its allocations were checked on every target, so a pass uses its whole
 // budget.
-func largeRegion(b *testing.B, nodes, units int, refused, spread bool) StateReader {
+//
+// With crowded that allocation needs more CPU than a node has left at crowdedTargets.
+// The checks of CPU and memory refuse every candidate then, and only at its last
+// allocation.
+func largeRegion(b *testing.B, nodes, units int, refused, spread, crowded bool) StateReader {
 	b.Helper()
-	store, _ := largeRegionStore(b, nodes, units, refused, spread)
+	store, _ := largeRegionStore(b, nodes, units, refused, spread, crowded)
 	snap, err := store.Snapshot()
 	must.NoError(b, err)
 	return snap
@@ -36,7 +43,7 @@ func largeRegion(b *testing.B, nodes, units int, refused, spread bool) StateRead
 
 // largeRegionStore is largeRegion with the store, and what returns the next
 // index of a write.
-func largeRegionStore(b *testing.B, nodes, units int, refused, spread bool) (*state.StateStore, func() uint64) {
+func largeRegionStore(b *testing.B, nodes, units int, refused, spread, crowded bool) (*state.StateStore, func() uint64) {
 	b.Helper()
 	const perNode = 10
 
@@ -54,11 +61,11 @@ func largeRegionStore(b *testing.B, nodes, units int, refused, spread bool) (*st
 		must.NoError(b, err)
 		return stored
 	}
-	alloc := func(node *structs.Node, job *structs.Job, memory int64) *structs.Allocation {
+	alloc := func(node *structs.Node, job *structs.Job, cpu, memory int64) *structs.Allocation {
 		a := mock.Alloc()
 		a.NodeID, a.Job, a.JobID = node.ID, job, job.ID
 		a.Name = structs.AllocName(job.ID, a.TaskGroup, 0)
-		allocRes(100, memory)(a)
+		allocRes(cpu, memory)(a)
 		a.AllocatedResources.Tasks["web"].Networks = nil
 		return a
 	}
@@ -86,13 +93,17 @@ func largeRegionStore(b *testing.B, nodes, units int, refused, spread bool) (*st
 			node := mock.Node()
 			node.Name, node.Datacenter = fmt.Sprintf("%s-%d", dc, i), dc
 			must.NoError(b, store.UpsertNode(structs.MsgTypeTestSetup, next(), node))
-			smallest := alloc(node, onEveryNode, 100)
+			cpu := int64(100)
+			if crowded {
+				cpu = 500
+			}
+			smallest := alloc(node, onEveryNode, cpu, 100)
 			if refused {
 				smallest.AllocatedResources.Shared.Ports = structs.AllocatedPorts{{Label: "http", Value: 8080, HostIP: "192.168.0.100"}}
 			}
 			allocs := []*structs.Allocation{smallest}
 			for j := range perNode - 1 {
-				allocs = append(allocs, alloc(node, jobs[(i*(perNode-1)+j)%len(jobs)], 200))
+				allocs = append(allocs, alloc(node, jobs[(i*(perNode-1)+j)%len(jobs)], 100, 200))
 			}
 			must.NoError(b, store.UpsertAllocs(structs.MsgTypeTestSetup, next(), allocs))
 		}
@@ -156,7 +167,7 @@ func addWork(b *testing.B, store *state.StateStore, next func() uint64, n, cpu, 
 // 100000 stored evaluations, 100 of them blocked. Trigger "fragmentation" does
 // not read them, so the difference is what the read of the blocked work costs.
 func BenchmarkBuildView_Blocked(b *testing.B) {
-	store, next := largeRegionStore(b, 1000, 1, false, false)
+	store, next := largeRegionStore(b, 1000, 1, false, false, false)
 	const batch = 1000
 	for range (100_000 - 100) / batch {
 		evals := make([]*structs.Evaluation, batch)
@@ -191,7 +202,7 @@ func BenchmarkBuildView_Blocked(b *testing.B) {
 func BenchmarkReconcile_BlockedWork(b *testing.B) {
 	for _, outdated := range []int{0, 1000} {
 		b.Run(fmt.Sprintf("outdated=%d", outdated), func(b *testing.B) {
-			store, next := largeRegionStore(b, 1000, 1, false, false)
+			store, next := largeRegionStore(b, 1000, 1, false, false, false)
 			addWork(b, store, next, maxUnitWork, 5000, outdated)
 			snap, err := store.Snapshot()
 			must.NoError(b, err)
@@ -225,8 +236,9 @@ func BenchmarkReconcile_BlockedWork(b *testing.B) {
 // with the default settings: with a plan found for the first candidate of a unit,
 // and with the scheduler checks refusing every candidate, which is the longest a
 // pass takes. The metric is how many candidates the scheduler checked: the
-// budget of a pass ends before the last of 100 units. The build of the state is
-// not in the time. Run it with -benchtime=1x, as a pass takes seconds. The rows
+// budget of a pass ends before the last of 100 units. In a crowded region the checks
+// of CPU and memory refuse every candidate, so the scheduler checks none. The build
+// of the state is not in the time. Run it with -benchtime=1x, as a pass takes seconds. The rows
 // with more than 1000 nodes run only with NORCA_BENCHMARK_LARGE_REGION=1.
 func BenchmarkReconcile_LargeRegion(b *testing.B) {
 	for _, bc := range []struct {
@@ -242,16 +254,24 @@ func BenchmarkReconcile_LargeRegion(b *testing.B) {
 		{5000, 100, "found"},
 		{5000, 100, "refused"},
 		{5000, 5, "refused-spread"},
+		{10000, 1, "found"},
+		{10000, 1, "refused"},
+		{1000, 1, "crowded"},
+		{5000, 1, "crowded"},
+		{10000, 1, "crowded"},
 	} {
 		name := fmt.Sprintf("nodes=%d/units=%d/%s", bc.nodes, bc.units, bc.result)
 		b.Run(name, func(b *testing.B) {
 			if bc.nodes > 1000 && os.Getenv("NORCA_BENCHMARK_LARGE_REGION") == "" {
 				b.Skip("set NORCA_BENCHMARK_LARGE_REGION=1 to run it")
 			}
-			found := bc.result == "found"
-			snap := largeRegion(b, bc.nodes, bc.units, !found, bc.result == "refused-spread")
+			found, crowded := bc.result == "found", bc.result == "crowded"
+			snap := largeRegion(b, bc.nodes, bc.units, !found && !crowded, bc.result == "refused-spread", crowded)
 			cfg := DefaultConfig()
 			cfg.Enabled, cfg.DryRun = true, true
+			if crowded {
+				cfg.MaxTargetUtilization = crowdedTargets
+			}
 
 			var st *Status
 			simulated := 0 // the candidates checked by the scheduler
@@ -273,7 +293,7 @@ func BenchmarkReconcile_LargeRegion(b *testing.B) {
 			} else {
 				must.SliceEmpty(b, st.Plans)
 			}
-			must.Positive(b, simulated)
+			must.Eq(b, crowded, simulated == 0)
 			b.ReportMetric(float64(simulated), "simulated")
 		})
 	}

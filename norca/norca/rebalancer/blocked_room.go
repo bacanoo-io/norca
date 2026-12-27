@@ -43,7 +43,7 @@ func (b *viewBuilder) promisedRoom(w *BlockedWork, raw *structs.Node, draining b
 		return nil, fmt.Errorf("rebalancer: reading the allocations of node %s: %w", raw.ID, err)
 	}
 	restored := *raw
-	if draining || raw.RebalanceRestorePending() && raw.RebalanceRestoreBlock() == "" {
+	if draining || raw.RebalanceRestores() {
 		restored.DrainStrategy, restored.SchedulingEligibility = nil, structs.NodeSchedulingEligible
 	}
 	room := &promisedRoom{
@@ -78,7 +78,9 @@ func (r *promisedRoom) place(sim Simulation) (string, error) {
 	if !placement.Feasible {
 		return placement.Reason, nil
 	}
-	sim.Place(placement)
+	if err := sim.Place(placement); err != nil {
+		return "", fmt.Errorf("rebalancer: %w", err)
+	}
 	return "", nil
 }
 

@@ -304,8 +304,7 @@ func (p *Planner) place(sim *scheduler.PlacementSim, nodeID string, alloc *struc
 			continue
 		}
 		if place.Feasible {
-			sim.Place(check, place)
-			return nil, false, nil
+			return nil, false, sim.Place(check, place)
 		}
 		refusals[place.Reason]++
 		if isAlike && slices.Contains(roomReasons, place.Reason) {

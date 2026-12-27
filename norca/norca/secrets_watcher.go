@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/go-memdb"
 	metrics "github.com/hashicorp/go-metrics"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -168,7 +169,15 @@ func (w *secretsWatcher) run(stopCh <-chan struct{}) {
 
 	for {
 		ws := memdb.NewWatchSet()
-		next := w.evaluate(ws)
+		var next time.Time
+		err := panics.Pass(w.logger, "secrets", func() error {
+			next = w.evaluate(ws)
+			return nil
+		})
+		if err != nil {
+			// The next try is after the interval, not at the next change.
+			ws = memdb.NewWatchSet()
+		}
 
 		wait := w.interval
 		if !next.IsZero() {

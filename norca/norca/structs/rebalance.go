@@ -42,7 +42,7 @@ func (n *Node) LastDrainIsSelf() bool {
 	return n.LastDrain != nil && n.LastDrain.AccessorID == SelfDrainAccessor(n.ID)
 }
 
-// LastDrainBlockedWork returns the blocked work (rebalancer.BlockedWork.Key) that
+// LastDrainBlockedWork returns the blocked work (rebalancer.BlockedWork.ID) that
 // the rebalancer drained n for last, "" for none, and when that drain started. It
 // is that of the last drain, or, when that is the node's own, of the counted drain
 // before it.
@@ -58,13 +58,13 @@ func (n *Node) LastDrainBlockedWork() (string, time.Time) {
 
 // SelfDrainMarkApplies returns whether a drain update by n itself (with its
 // secret) gets the mark of its own drain: only while n does not drain, or
-// drains under its own mark. An update of the node on a drain of the
-// rebalancer or of an operator carries what it carried before the mark (the
-// bare node ID with ACLs on), so that drain keeps counting for the
-// cooldown. Node.UpdateDrain checks it on its snapshot, and the state store
-// again at the apply.
+// drains under its own mark or that of the rebalancer. An update of the node on
+// a drain of anyone else carries what it carried before the mark (the bare node
+// ID with ACLs on), so that drain keeps counting for the cooldown.
+// Node.UpdateDrain checks it on its snapshot, and the state store again at the
+// apply.
 func (n *Node) SelfDrainMarkApplies() bool {
-	return n.DrainStrategy == nil || n.LastDrainIsSelf()
+	return n.DrainStrategy == nil || n.LastDrainIsSelf() || n.RebalanceOwnsLastDrain()
 }
 
 // ErrRebalanceDrainChanged refuses a start or a cancel of a drain by the
@@ -101,8 +101,7 @@ func (n *Node) CheckRebalanceDrainUpdate(start bool) error {
 	return nil
 }
 
-// The messages of the node events of a drain that the rebalancer reads to
-// know whether the node events still reach back to the start of its drain.
+// The messages of the node events of a drain.
 const (
 	// NodeDrainEventDrainSet is the message of the node event of the start
 	// of a drain.
@@ -119,8 +118,8 @@ const NodeDrainEventWaiting = "Node drain waits for volumes to be released"
 
 // The reasons of RebalanceRestoreBlock.
 const (
-	RebalanceRestoreReasonOperator     = "not restored: the eligibility of the node changed since its rebalance drain started"
-	RebalanceRestoreReasonNoCompletion = "not restored: the node events no longer cover its rebalance drain from its start to its completion"
+	RebalanceRestoreReasonOperator   = "not restored: the eligibility of the node changed since its rebalance drain started"
+	RebalanceRestoreReasonClientAway = "not restored yet: the client of the node shut down and is not back"
 )
 
 // RebalanceOwnsLastDrain returns whether the last drain of n is the
@@ -130,41 +129,32 @@ func (n *Node) RebalanceOwnsLastDrain() bool {
 		n.LastDrain.Meta[DrainMetaRebalance] == "true"
 }
 
+// RebalanceRestores returns whether the rebalancer is to make n eligible, now
+// or when the drain is over and its client is back.
+func (n *Node) RebalanceRestores() bool {
+	return n.LastDrain != nil && n.LastDrain.RebalanceRestore
+}
+
 // RebalanceRestorePending returns whether n waits for the rebalancer to make
 // it eligible again: it does not drain, it is ineligible, and its last drain
-// is the rebalancer's and completed.
+// completed and is the rebalancer's, or the node's own that followed it.
 func (n *Node) RebalanceRestorePending() bool {
 	return n.DrainStrategy == nil && n.SchedulingEligibility == NodeSchedulingIneligible &&
-		n.RebalanceOwnsLastDrain() && n.LastDrain.Status == DrainStatusComplete
+		(n.RebalanceOwnsLastDrain() || n.RebalanceRestores()) && n.LastDrain.Status == DrainStatusComplete
 }
 
 // RebalanceRestoreBlock returns why the node of a completed rebalance drain
-// is not made eligible, "" when it is: the node events since the drain
-// started must hold its start, its completion and no change of eligibility.
-// The node keeps only its last events and drops the oldest first, so while
-// the start of the drain is kept, every later event is kept too: an
-// operator's change of eligibility during the drain cannot be dropped while
-// the completion stays. LastDrain.StartedAt is truncated to the second, so a
-// change in the second the drain started blocks the restore too.
+// is not made eligible, "" when it is. The state keeps the answer
+// (DrainMetadata.RebalanceRestore): neither the clocks of the servers nor the
+// node events, of which only the last are kept, can change it.
+//
+// After the node's own drain it waits for the client.
 func (n *Node) RebalanceRestoreBlock() string {
-	started := n.LastDrain.StartedAt
-	set, completed := false, false
-	for _, e := range n.Events {
-		if e == nil || e.Timestamp.Before(started) {
-			continue
-		}
-		switch {
-		case e.Subsystem == NodeEventSubsystemCluster &&
-			(e.Message == NodeEligibilityEventEligible || e.Message == NodeEligibilityEventIneligible):
-			return RebalanceRestoreReasonOperator
-		case e.Subsystem == NodeEventSubsystemDrain && e.Message == NodeDrainEventDrainSet:
-			set = true
-		case e.Subsystem == NodeEventSubsystemDrain && e.Message == NodeDrainEventComplete:
-			completed = true
-		}
-	}
-	if !set || !completed {
-		return RebalanceRestoreReasonNoCompletion
+	switch {
+	case !n.RebalanceRestores():
+		return RebalanceRestoreReasonOperator
+	case n.LastDrainIsSelf() && (n.LastDrain.ClientAway || n.Status != NodeStatusReady):
+		return RebalanceRestoreReasonClientAway
 	}
 	return ""
 }
@@ -215,8 +205,9 @@ const (
 	DrainMetaRebalanceRequestedBy = "norca.rebalance.requested_by"
 
 	// DrainMetaRebalanceBlockedWork is the blocked work the drain was started
-	// for: "<namespace>/<job>/<group>@<version>" (RebalancerPlan.BlockedWork).
-	// The rebalancer reads it to start no second drain for the same work.
+	// for: "<namespace>/<job>/<group>@<version>.<create index of the job>", with the
+	// names escaped as in the path of a URL (rebalancer.BlockedWork.ID). The
+	// rebalancer reads it to start no second drain for the same work.
 	DrainMetaRebalanceBlockedWork = "norca.rebalance.blocked_work"
 )
 

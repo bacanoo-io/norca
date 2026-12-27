@@ -91,6 +91,9 @@ func (r *Rebalancer) Move(ctx context.Context, req MoveRequest) (*structs.Rebala
 		return nil, fmt.Errorf("rebalancer: taking a state snapshot: %w", err)
 	}
 	now := r.deps.Now()
+	if err := r.settle(snap, now); err != nil {
+		return nil, err
+	}
 	nv, err := BuildNodeView(snap, cfg, now, req.NodeID)
 	if err != nil {
 		return nil, err
@@ -116,7 +119,7 @@ func (r *Rebalancer) Move(ctx context.Context, req MoveRequest) (*structs.Rebala
 
 	if req.DryRun {
 		r.logger.Info("dry run: planned a manual move", "node_id", plan.NodeID, "reason", planReason(plan), "requested_by", m.requester)
-		m.publish(structs.TypeRebalancePlanned, m.planEvent(plan))
+		r.publish(structs.TypeRebalancePlanned, m.planEvent(plan))
 		return m.res, nil
 	}
 
@@ -133,37 +136,38 @@ func (r *Rebalancer) Move(ctx context.Context, req MoveRequest) (*structs.Rebala
 	}
 	meta := startMeta(plan)
 	meta[structs.DrainMetaRebalanceRequestedBy] = m.requester
-	err = r.deps.Applier.StartDrain(plan.NodeID, meta)
+	planned, started := m.planEvent(plan), m.planEvent(plan)
+	err = r.write(&nodeWrite{
+		nodeID:  plan.NodeID,
+		call:    func() error { return r.deps.Applier.StartDrain(req.NodeID, meta) },
+		applied: startApplied(nv.Node),
+		report: func() {
+			metrics.IncrCounter([]string{"rebalancer", "drains_started"}, 1)
+			r.logger.Info("started a manual move", "node_id", req.NodeID, "reason", meta[structs.DrainMetaRebalanceReason], "requested_by", started.RequestedBy)
+			r.publish(structs.TypeRebalancePlanned, planned)
+			r.publish(structs.TypeRebalanceStarted, started)
+		},
+	})
 	if errors.Is(err, structs.ErrRebalanceDrainChanged) {
 		return m.refuse(KindStartChanged, reasonStartChanged), nil
 	}
+	// Also after an error: the outcome may be unknown, and a late drain is never
+	// left alone.
+	r.moveStarted()
 	if err != nil {
-		// The outcome may be unknown: the write may still apply, until
-		// Deps.WriteHold after now. Supervise as after a start, and hold
-		// the loop up until a pass read the state after that, so that a
-		// late drain is never left alone.
-		r.moveStarted(r.unknownOutcomeHold())
 		return nil, fmt.Errorf("rebalancer: starting the drain of node %s: %w", plan.NodeID, err)
 	}
-	metrics.IncrCounter([]string{"rebalancer", "drains_started"}, 1)
-	r.moveStarted(time.Time{})
-
-	r.logger.Info("started a manual move", "node_id", plan.NodeID, "reason", meta[structs.DrainMetaRebalanceReason], "requested_by", m.requester)
-	m.publish(structs.TypeRebalancePlanned, m.planEvent(plan))
-	m.publish(structs.TypeRebalanceStarted, m.planEvent(plan))
 	m.res.Started = true
 	return m.res, nil
 }
 
-// moveStarted wakes the loop to supervise the drain of a move that started,
-// or whose start may still apply until hold; a zero hold holds nothing.
-// pass must be held.
-func (r *Rebalancer) moveStarted(hold time.Time) {
+// moveStarted wakes the loop to supervise the drain of a move that started, or
+// may still start (Rebalancer.write holds the loop up). pass must be held.
+func (r *Rebalancer) moveStarted() {
 	r.l.Lock()
 	defer r.l.Unlock()
 	r.moves++
 	r.pending = true
-	r.holdLocked(hold)
 	// Never a loop to wait on: with restart false the loop stops only on the
 	// loss of leadership, which SetLeader(false) handles under l as a whole.
 	// Waiting here would deadlock anyway, as the pass of the loop needs pass.
@@ -218,7 +222,7 @@ func (m *move) refuse(kind SkipKind, reason string) *structs.RebalancerMoveResul
 	m.res.RefusalKind, m.res.Refusal = string(kind), reason
 	ev := m.event()
 	ev.Reason, ev.ReasonKind = reason, string(kind)
-	m.publish(structs.TypeRebalanceSkipped, ev)
+	m.r.publish(structs.TypeRebalanceSkipped, ev)
 	return m.res
 }
 
@@ -236,11 +240,4 @@ func (m *move) planEvent(plan *Plan) *structs.RebalanceEvent {
 	ev := m.event()
 	fillPlanEvent(ev, plan)
 	return ev
-}
-
-// publish publishes an event when Deps.Publish is set.
-func (m *move) publish(eventType string, ev *structs.RebalanceEvent) {
-	if m.r.deps.Publish != nil {
-		m.r.deps.Publish(eventType, ev)
-	}
 }

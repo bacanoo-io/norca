@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/go-memdb"
 	metrics "github.com/hashicorp/go-metrics"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/secretengine"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -143,7 +144,15 @@ func (w *secretLeaseWatcher) run(stopCh <-chan struct{}) {
 
 	for {
 		ws := memdb.NewWatchSet()
-		next := w.evaluate(ctx, ws)
+		var next time.Time
+		err := panics.Pass(w.logger, "secret_leases", func() error {
+			next = w.evaluate(ctx, ws)
+			return nil
+		})
+		if err != nil {
+			// The next try is after the interval, not at the next change.
+			ws = memdb.NewWatchSet()
+		}
 
 		wait := w.interval
 		if !next.IsZero() {
@@ -332,15 +341,7 @@ func (w *secretLeaseWatcher) engine(ctx context.Context, engine *structs.SecretE
 	}
 	st.running = true
 	w.pushes.Go(func() {
-		var fingerprint string
-		var err error
-		select {
-		case places <- struct{}{}:
-			fingerprint, err = w.push(ctx, key)
-			<-places
-		case <-ctx.Done():
-			err = ctx.Err()
-		}
+		fingerprint, err := w.pushInPlace(ctx, key, places)
 		w.pushEnded(st, key, fingerprint, err)
 		select {
 		case w.pushed <- struct{}{}:
@@ -348,6 +349,23 @@ func (w *secretLeaseWatcher) engine(ctx context.Context, engine *structs.SecretE
 		}
 	})
 	return time.Time{}
+}
+
+// pushInPlace pushes when one of the places is free.
+func (w *secretLeaseWatcher) pushInPlace(ctx context.Context, key secretEngineKey, places chan struct{}) (string, error) {
+	select {
+	case places <- struct{}{}:
+		defer func() { <-places }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	var fingerprint string
+	// A pass of the watcher does not catch a panic of this goroutine.
+	err := panics.Pass(w.logger, "secret_engine_push", func() (err error) {
+		fingerprint, err = w.push(ctx, key)
+		return err
+	})
+	return fingerprint, err
 }
 
 // push brings the backend of an engine in line, and returns the state that it

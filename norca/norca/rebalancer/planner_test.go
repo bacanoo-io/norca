@@ -82,7 +82,7 @@ func mustPlan(t *testing.T, p *Planner, u *Unit) (*Plan, []Skip) {
 // that comes with some refusals. It must have no error.
 func mustEvaluate(t *testing.T, p *Planner, u *Unit, candidate *Node) (*Plan, Refusal) {
 	t.Helper()
-	plan, refusal, err := p.evaluate(context.Background(), u, candidate, p.NewSimulation, nil, nil)
+	plan, refusal, err := p.evaluate(context.Background(), newWorkingUnit(u), candidate, p.NewSimulation, nil, nil)
 	must.NoError(t, err)
 	return plan, refusal
 }
@@ -173,9 +173,10 @@ func (f *fakeSimulation) On(target *Node) scheduler.Placement {
 	return scheduler.Placement{NodeID: target.ID, Feasible: true, Score: f.scores[target.ID], Parts: f.parts[target.ID]}
 }
 
-func (f *fakeSimulation) Place(p scheduler.Placement) {
+func (f *fakeSimulation) Place(p scheduler.Placement) error {
 	f.moved = true
 	f.placed = append(f.placed, Move{AllocID: f.alloc, TargetNodeID: p.NodeID})
+	return nil
 }
 
 func mustFrag(t *testing.T, want, got Frag) {
@@ -626,7 +627,7 @@ func TestPlan_ImprovementGrows(t *testing.T) {
 
 		plan, skips := mustPlan(t, p, u)
 		must.Nil(t, plan)
-		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name", Kind: KindWouldGrow, Reason: "the largest free block of CPU would shrink"})
+		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name", Kind: KindWouldGrow, Reason: "the largest free block of CPU would shrink", Simulated: true})
 
 		refused, refusal := mustEvaluate(t, p, u, u.Nodes[3])
 		must.Eq(t, Refusal{KindWouldGrow, "the largest free block of CPU would shrink"}, refusal)
@@ -645,7 +646,7 @@ func TestPlan_ImprovementGrows(t *testing.T) {
 		// the work of n4 takes from it, although the fragmentation falls.
 		plan, skips := mustPlan(t, p, u)
 		must.Nil(t, plan)
-		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name", Kind: KindWouldGrow, Reason: "the largest free block of CPU would shrink"})
+		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name", Kind: KindWouldGrow, Reason: "the largest free block of CPU would shrink", Simulated: true})
 
 		refused, refusal := mustEvaluate(t, p, u, u.Nodes[3])
 		must.Eq(t, Refusal{KindWouldGrow, "the largest free block of CPU would shrink"}, refusal)
@@ -711,7 +712,7 @@ func TestPlan_RespectsMaxTargetUtilization(t *testing.T) {
 	must.Nil(t, plan)
 	must.Eq(t, []Skip{
 		{NodePool: "default", Datacenter: "dc1", NodeID: "n2", NodeName: "n2-name", Kind: KindUtilization, Reason: "utilization 0.80 above max_candidate_utilization 0.40"},
-		{NodePool: "default", Datacenter: "dc1", NodeID: "n1", NodeName: "n1-name", Kind: KindNoFit, Reason: "allocation a1 fits no other node"},
+		{NodePool: "default", Datacenter: "dc1", NodeID: "n1", NodeName: "n1-name", Kind: KindNoFit, Reason: "allocation a1 fits no other node", Simulated: true},
 	}, skips)
 
 	// At 0.9 the same move fits.
@@ -1320,7 +1321,7 @@ func TestPlan_CheapFilterFirst(t *testing.T) {
 				node("n3", "dc1", 2000, 2000, staying("s3", 1600, 1600)),
 				node("n4", "dc1", 2000, 2000, movable("a4", 200, 200)),
 			),
-			want: Skip{Kind: KindNoFit, Reason: "allocation a4 fits no other node"},
+			want: Skip{Kind: KindNoFit, Reason: "allocation a4 fits no other node", Simulated: true},
 		},
 	}
 	for _, tc := range cases {
@@ -1383,7 +1384,7 @@ func TestPlan_LowImprovementBeforeSimulation(t *testing.T) {
 			must.Nil(t, plan)
 			must.Eq(t, Skip{
 				NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name",
-				Kind: tc.want.Kind, Reason: tc.want.Reason,
+				Kind: tc.want.Kind, Reason: tc.want.Reason, Simulated: tc.want.Kind == KindNoFit,
 			}, skips[len(skips)-1])
 		})
 	}
@@ -1423,7 +1424,8 @@ func TestPlan_SimulationLimit(t *testing.T) {
 		must.Len(t, 8, sim.checks, must.Sprint("the first candidate finishes"))
 		must.Eq(t, []Skip{refused, {
 			NodePool: "default", Datacenter: "dc1", NodeID: "n5", NodeName: "n5-name", Kind: KindSimulationLimit,
-			Reason: "not simulated: the unit reached its limit of scheduler checks",
+			Reason: "not simulated: the unit reached its limit of scheduler checks; a later pass simulates the node, " +
+				"and norca operator rebalancer move -dry-run does it now",
 		}}, skips[len(skips)-2:])
 	})
 
@@ -1458,7 +1460,7 @@ func TestPlan_SimulationLimit(t *testing.T) {
 	// The score of a1 on n4 is asked for once it has a target; a2 has none.
 	t.Run("the score on the node counts", func(t *testing.T) {
 		for budget, want := range map[int]Refusal{
-			308: {KindSimulationLimit, reasonUnitLimit},
+			308: {KindSimulationLimit, reasonUnitLimit + laterPass},
 			309: {KindNoFit, "allocation b2 fits no other node: 4 nodes checked, memory (4)"},
 		} {
 			sim := &fakeSimulation{refuse: func(allocID, _ string) string {
@@ -1490,6 +1492,21 @@ func TestPlan_SimulationLimit(t *testing.T) {
 		must.Eq(t, KindSimulationLimit, skips[len(skips)-1].Kind)
 	})
 
+	// c1 fits nowhere by CPU and memory alone.
+	t.Run("nothing is compared after it", func(t *testing.T) {
+		u := perDimensionUnit()
+		u.Nodes[3] = node("n4", "dc1", 8000, 2000, movable("c1", 2900, 100))
+		p := (&fakeSimulation{}).use(testPlanner(nil))
+		p.Budget = newBudget(0, 1)
+		p.Budget.spend(1)
+
+		_, skips := mustPlan(t, p, u)
+
+		last := skips[len(skips)-1]
+		must.Eq(t, "n4", last.NodeID)
+		must.Eq(t, Refusal{KindSimulationLimit, reasonPassLimit + laterPass}, Refusal{last.Kind, last.Reason})
+	})
+
 	t.Run("the units share the budget of the pass", func(t *testing.T) {
 		sim := &fakeSimulation{refuse: func(_, _ string) string { return "memory" }}
 		p := sim.use(testPlanner(nil))
@@ -1503,7 +1520,7 @@ func TestPlan_SimulationLimit(t *testing.T) {
 		must.Nil(t, plan)
 		must.Len(t, 8, sim.checks, must.Sprint("nothing is left"))
 		for _, s := range skips[len(skips)-2:] {
-			must.Eq(t, Refusal{KindSimulationLimit, reasonPassLimit}, Refusal{s.Kind, s.Reason})
+			must.Eq(t, Refusal{KindSimulationLimit, reasonPassLimit + laterPass}, Refusal{s.Kind, s.Reason})
 			must.False(t, s.Simulated)
 		}
 	})

@@ -77,7 +77,7 @@ func simMove(t testing.TB, sim *PlacementSim, alloc *structs.Allocation, node *s
 	check := simCheck(t, sim, alloc)
 	p := check.On(node)
 	must.True(t, p.Feasible, must.Sprint(p.Reason))
-	sim.Place(check, p)
+	must.NoError(t, sim.Place(check, p))
 }
 
 // mustFeasible asserts that the node is feasible.
@@ -1006,7 +1006,7 @@ func TestPlacementSim_Deterministic(t *testing.T) {
 			for _, node := range nodes {
 				out = append(out, check.On(node))
 			}
-			sim.Place(check, check.On(nodes[4]))
+			must.NoError(t, sim.Place(check, check.On(nodes[4])))
 		}
 		return out
 	}
@@ -1068,7 +1068,7 @@ func TestPlacementSim_ReadsOnly(t *testing.T) {
 		check.On(n1)
 		p := check.On(n2)
 		if p.Feasible {
-			sim.Place(check, p)
+			must.NoError(t, sim.Place(check, p))
 		}
 	}
 	must.Len(t, 1, sim.state.moved)
@@ -1140,13 +1140,16 @@ func TestPlacementSim_MovesOnce(t *testing.T) {
 	sim := newSim(t, h)
 	check := simCheck(t, sim, alloc)
 	p := mustFeasible(t, check, target)
-	sim.Place(check, Placement{NodeID: target.ID, Reason: "memory"})
+	err := sim.Place(check, Placement{NodeID: target.ID, Reason: "memory"})
+	must.ErrorContains(t, err, "is not possible: memory")
+	err = sim.Place(check, Placement{NodeID: uuid.Generate(), Feasible: true})
+	must.ErrorContains(t, err, "node not found")
 	must.SliceEmpty(t, sim.state.moved)
 
-	sim.Place(check, p)
-	sim.Place(check, p)
+	must.NoError(t, sim.Place(check, p))
+	must.ErrorContains(t, sim.Place(check, p), "older than the last simulated move")
 	must.Len(t, 1, sim.state.moved)
-	_, err := sim.Allocation(alloc)
+	_, err = sim.Allocation(alloc)
 	must.ErrorContains(t, err, "moved already")
 }
 
@@ -1273,7 +1276,7 @@ func TestPlacementSim_StaleCheck(t *testing.T) {
 	mustRefused(t, stale, target, "older than the last simulated move")
 	_, err := stale.Current()
 	must.ErrorContains(t, err, "older than the last simulated move")
-	sim.Place(stale, p)
+	must.ErrorContains(t, sim.Place(stale, p), "older than the last simulated move")
 	must.Len(t, 1, sim.state.moved)
 
 	simMove(t, sim, allocs[1], target)
@@ -1712,7 +1715,7 @@ func simGroup(t testing.TB, sim *PlacementSim, job *structs.Job) *PlacementCheck
 func simPlaceGroup(t testing.TB, sim *PlacementSim, job *structs.Job, node *structs.Node) {
 	t.Helper()
 	check := simGroup(t, sim, job)
-	sim.Place(check, mustFeasible(t, check, node))
+	must.NoError(t, sim.Place(check, mustFeasible(t, check, node)))
 }
 
 // simProcess runs the scheduler of the job, and returns the allocations it
@@ -2183,12 +2186,12 @@ func TestPlacementSim_GroupPlace(t *testing.T) {
 	check := simGroup(t, sim, job)
 	must.Eq(t, failed.ID, check.replaces.ID)
 	mustRefused(t, check, n2, "missing compatible host volumes")
-	sim.Place(check, mustFeasible(t, check, n1))
+	must.NoError(t, sim.Place(check, mustFeasible(t, check, n1)))
 
 	check = simGroup(t, sim, job)
 	must.Nil(t, check.replaces)
 	mustRefused(t, check, n1, "distinct_hosts")
-	sim.Place(check, mustFeasible(t, check, n2))
+	must.NoError(t, sim.Place(check, mustFeasible(t, check, n2)))
 
 	_, err := sim.Group(job.Namespace, job.ID, "web")
 	must.ErrorIs(t, err, ErrNoPlacement)

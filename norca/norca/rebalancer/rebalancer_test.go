@@ -430,6 +430,26 @@ func TestReconcile_DryRunWritesNothing(t *testing.T) {
 	must.StrContains(t, c.logs.String(), "dry run: would start a rebalance drain")
 }
 
+// TestSetLeader_StatusOfTheTerm checks that a new term of the leader does not show
+// the status of the one before, which may be weeks old.
+func TestSetLeader_StatusOfTheTerm(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.Interval = time.Hour
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	r := c.start()
+	r.SetLeader(true)
+	c.pass()
+	must.NotNil(t, r.Report("s1").LastPass)
+
+	r.SetLeader(false)
+	r.SetLeader(true)
+
+	must.Nil(t, r.Status())
+	must.Nil(t, r.Report("s1").LastPass)
+}
+
 var fragmentationMeta = regexp.MustCompile(`^\d\.\d{3}->\d\.\d{3}$`)
 
 func TestReconcile_StartsDrain(t *testing.T) {
@@ -1245,6 +1265,36 @@ func TestReconcile_RestoreAfterCompletion(t *testing.T) {
 		must.Len(t, 1, c.applier.CallsOf("MarkEligible"))
 	})
 
+	// The clock was a day ahead when the drain started, and was set right since.
+	t.Run("the clock was set back", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.start()
+		c.clock.Set(viewNow.Add(24 * time.Hour))
+		c.pass()
+		must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+		c.clock.Set(viewNow.Add(10 * time.Minute))
+		c.completeDrain("n-1")
+
+		c.pass()
+
+		must.Eq(t, structs.NodeSchedulingEligible, c.node("n-1").SchedulingEligibility)
+	})
+
+	// A node keeps only its last events.
+	t.Run("the events of the drain are gone", func(t *testing.T) {
+		c := setup(t, AfterDrainEligible)
+		for range structs.MaxRetainedNodeEvents {
+			must.NoError(t, c.store.UpsertNodeEvents(structs.MsgTypeTestSetup, c.next(), map[string][]*structs.NodeEvent{
+				uid("n-1"): {nodeEvent(structs.NodeEventSubsystemDriver, "driver healthy", c.clock.Now())},
+			}))
+		}
+
+		c.pass()
+
+		must.Eq(t, structs.NodeSchedulingEligible, c.node("n-1").SchedulingEligibility)
+	})
+
 	t.Run("ineligible", func(t *testing.T) {
 		c := setup(t, AfterDrainIneligible)
 		st := c.pass()
@@ -1286,24 +1336,9 @@ func TestReconcile_RestoreRespectsOperator(t *testing.T) {
 			reason: reasonRestoreOperator,
 		},
 		{
-			name: "completion event pushed out",
-			mutate: func(c *ctlHarness) {
-				c.advance(time.Minute)
-				c.completeDrain("n-1")
-				c.advance(time.Minute)
-				events := make([]*structs.NodeEvent, 0, structs.MaxRetainedNodeEvents)
-				for range structs.MaxRetainedNodeEvents {
-					events = append(events, nodeEvent(structs.NodeEventSubsystemDriver, "driver healthy", c.clock.Now()))
-				}
-				must.NoError(c.t, c.store.UpsertNodeEvents(structs.MsgTypeTestSetup, c.next(),
-					map[string][]*structs.NodeEvent{uid("n-1"): events}))
-			},
-			reason: reasonRestoreNoCompletion,
-		},
-		{
 			// The ineligible event of the operator is older than the
 			// completion, so nine later events prune it first and leave
-			// the completion: the start of the drain is gone too.
+			// the completion.
 			name: "operator event pushed out before the completion",
 			mutate: func(c *ctlHarness) {
 				c.advance(time.Minute)
@@ -1325,7 +1360,7 @@ func TestReconcile_RestoreRespectsOperator(t *testing.T) {
 					return e.Message == structs.NodeEligibilityEventIneligible
 				}), must.Sprint("the operator's event is gone"))
 			},
-			reason: reasonRestoreNoCompletion,
+			reason: reasonRestoreOperator,
 		},
 	}
 	for _, tc := range cases {
@@ -3424,7 +3459,7 @@ func TestPlan_SimulationLimitReachesEveryCandidate(t *testing.T) {
 	st := c.pass()
 	must.Eq(t, "c-1", simulated(t, st))
 	must.Eq(t, KindSimulationLimit, skipNode(st, "c-2").Kind)
-	must.Eq(t, reasonUnitLimit, skipNode(st, "c-3").Reason)
+	must.Eq(t, reasonUnitLimit+laterPass, skipNode(st, "c-3").Reason)
 	must.SliceEmpty(t, c.applier.Calls())
 
 	must.Eq(t, "c-2", simulated(t, c.pass()))
@@ -3434,6 +3469,51 @@ func TestPlan_SimulationLimitReachesEveryCandidate(t *testing.T) {
 	started := c.applier.CallsOf("StartDrain")
 	must.Len(t, 1, started)
 	must.Eq(t, uid("c-3"), started[0].NodeID)
+}
+
+// TestPlan_CrowdedUnitReachesEveryCandidate checks that the comparisons of CPU and
+// memory are limited too, in a unit in which they refuse almost every candidate, and
+// that all have their turn in the end.
+func TestPlan_CrowdedUnitReachesEveryCandidate(t *testing.T) {
+	ci.Parallel(t)
+
+	const nodes = 100
+	c := newCtlHarness(t)
+	c.cfg.MinImprovement, c.cfg.MaxTargetUtilization = 0, 0.6
+	job := c.addJob("app")
+	for i := 1; i <= nodes; i++ {
+		// The small allocations go first, and the last one of a node fits nowhere.
+		// Only what the most used node runs fits elsewhere.
+		name, small, last := fmt.Sprintf("n-%d", i), int64(10), int64(1400)
+		if i == nodes {
+			small, last = 155, 155
+		}
+		c.addNode(name, "default", "dc1")
+		for j := range 9 {
+			c.addAlloc(fmt.Sprintf("a-%d-%d", i, j), name, job, allocRes(small, 100))
+		}
+		c.addAlloc(fmt.Sprintf("a-%d-9", i), name, job, allocRes(last, 50))
+	}
+	c.start()
+	c.r.unitChecks = 40 * nodes * 10 / comparesPerCheck // 40 candidates
+
+	for pass := range 3 {
+		st := c.pass()
+
+		refused := 0
+		for _, s := range st.Skips {
+			if s.Kind == KindNoFit {
+				refused++
+			}
+		}
+		must.LessEq(t, 41, refused, must.Sprintf("pass %d", pass))
+		// The scheduler refuses the last one, for its score.
+		want := KindSimulationLimit
+		if pass == 2 {
+			want = KindScoreLoss
+		}
+		must.Eq(t, want, skipNode(st, fmt.Sprintf("n-%d", nodes)).Kind, must.Sprintf("pass %d", pass))
+	}
 }
 
 // TestReconcile_SimulationLimitTurns checks what the controller remembers of
@@ -3634,8 +3714,7 @@ func (c *ctlHarness) placeable(name string) {
 	c.updateJob(c.storedJob("job-"+name), func(j *structs.Job) { j.Constraints = nil })
 }
 
-// checkedNodes returns the names of the nodes the scheduler checks of a pass
-// refused, in the order of the skips.
+// checkedNodes returns the names of the nodes whose simulation a pass refused, in the order of the skips.
 func checkedNodes(st *Status) []string {
 	var names []string
 	for _, s := range st.Skips {
@@ -3664,7 +3743,7 @@ func TestReconcile_PassBudget(t *testing.T) {
 		for _, name := range []string{"dc2-c2", "dc2-c3", "dc3-c1", "dc4-c2", "dc5-c3"} {
 			skip := skipNode(st, name)
 			must.Eq(t, KindSimulationLimit, skip.Kind)
-			must.Eq(t, "not simulated: the scheduler checks of the pass are used up", skip.Reason)
+			must.Eq(t, reasonPassLimit+laterPass, skip.Reason)
 		}
 		must.Eq(t, KindUtilization, skipNode(st, "dc5-t1").Kind, must.Sprint("a refusal that needs no check"))
 	})
@@ -3677,9 +3756,9 @@ func TestReconcile_PassBudget(t *testing.T) {
 		st := c.pass()
 
 		must.Eq(t, []string{"dc1-c1", "dc2-c1"}, checkedNodes(st))
-		must.Eq(t, "not simulated: the unit reached its limit of scheduler checks", skipNode(st, "dc1-c2").Reason)
-		must.Eq(t, reasonUnitLimit, skipNode(st, "dc2-c2").Reason)
-		must.Eq(t, reasonPassLimit, skipNode(st, "dc3-c1").Reason)
+		must.Eq(t, reasonUnitLimit+laterPass, skipNode(st, "dc1-c2").Reason)
+		must.Eq(t, reasonUnitLimit+laterPass, skipNode(st, "dc2-c2").Reason)
+		must.Eq(t, reasonPassLimit+laterPass, skipNode(st, "dc3-c1").Reason)
 	})
 
 	t.Run("a plan uses it too", func(t *testing.T) {

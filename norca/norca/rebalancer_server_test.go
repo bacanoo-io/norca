@@ -433,7 +433,7 @@ func TestRebalancer_BlockedWork(t *testing.T) {
 	}
 	node, err := s.State().NodeByID(nil, nodes[0].ID)
 	must.NoError(t, err)
-	must.Eq(t, key, node.LastDrain.Meta[structs.DrainMetaRebalanceBlockedWork])
+	must.Eq(t, fmt.Sprintf("%s.%d", key, big.CreateIndex), node.LastDrain.Meta[structs.DrainMetaRebalanceBlockedWork])
 
 	resp, err := rebalancerStatus(t, s, "")
 	must.NoError(t, err)

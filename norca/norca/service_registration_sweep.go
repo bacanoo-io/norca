@@ -6,6 +6,7 @@ package norca
 import (
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -30,7 +31,10 @@ func (s *Server) sweepServiceRegistrations(stopCh chan struct{}) {
 		case <-stopCh:
 			return
 		case <-ticker.C:
-			s.sweepServiceRegistrationsOnce()
+			_ = panics.Pass(s.logger, "service_registration_sweep", func() error {
+				s.sweepServiceRegistrationsOnce()
+				return nil
+			})
 		}
 	}
 }

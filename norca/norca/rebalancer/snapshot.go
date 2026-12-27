@@ -88,7 +88,7 @@ type View struct {
 	Schedulable []*Node
 
 	// Blocked is the work that waits for room, first the one with the highest
-	// priority, then the one that waits longest, then by Key. It is read only
+	// priority, then the one that waits longest, then by ID. It is read only
 	// with TriggerBlocked, empty otherwise.
 	Blocked []*BlockedWork
 }
@@ -187,8 +187,8 @@ func BuildNodeView(s StateReader, cfg *Config, now time.Time, nodeID string) (*N
 
 // OwnWork returns whether the rebalancer has work left in s with the loop
 // off: a node drains under the rebalancer's drain, or, with after_drain =
-// "eligible" and dry_run off, a node waits for its restore and the restore
-// rule lets it. Under dry_run a restore never happens, so a pending restore
+// "eligible" and dry_run off, a node is to be restored, also one whose client
+// is still away. Under dry_run a restore never happens, so a pending restore
 // is no work. It reads only the nodes.
 func OwnWork(s StateReader, cfg *Config) (bool, error) {
 	nodes, err := (&viewBuilder{s: s}).readNodes()
@@ -205,7 +205,7 @@ func ownWork(nodes []*structs.Node, cfg *Config) bool {
 		if n.DrainStrategy != nil && ownDrain(n) {
 			return true
 		}
-		if restores && n.RebalanceRestorePending() && n.RebalanceRestoreBlock() == "" {
+		if restores && n.RebalanceRestores() {
 			return true
 		}
 	}

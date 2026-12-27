@@ -6,7 +6,6 @@ package rebalancer
 import (
 	"context"
 	"errors"
-	"fmt"
 )
 
 // maxPassStops is how often in a row manual moves may stop a pass of the loop.
@@ -14,21 +13,9 @@ import (
 // the rebalancer from planning.
 const maxPassStops = 2
 
-// errMoveWaiting is why a pass stopped planning: a manual move waits.
+// errMoveWaiting is why a pass stopped planning: a manual move waits. Such a pass
+// started no drain, and its decisions are void.
 var errMoveWaiting = errors.New("a manual move waits")
-
-// passStoppedError is the error of a pass that a waiting move stopped while it
-// planned. The pass started no drain, and its decisions are void.
-type passStoppedError struct {
-	// writes are the cancels and restores that failed before the stop.
-	writes []error
-}
-
-func (e *passStoppedError) Error() string {
-	return fmt.Sprintf("rebalancer: the pass stopped planning: %v", errMoveWaiting)
-}
-
-func (e *passStoppedError) Unwrap() error { return errMoveWaiting }
 
 // lockForMove takes pass for a manual move, unless ctx ends first, and returns
 // whether it took it. It stops a pass of the loop that plans, so that the

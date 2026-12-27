@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -1145,7 +1146,9 @@ func (r *runner) demandLoop(ctx context.Context) {
 	ticker := time.NewTicker(r.cfg.NodeScaling.interval())
 	defer ticker.Stop()
 	for {
-		if err := r.scaleForDemand(ctx); err != nil {
+		// What the looks note is whole at any time, so one that broke off is as one that failed.
+		err := panics.Pass(r.logger, "autoscaler_blocked_work", func() error { return r.scaleForDemand(ctx) })
+		if err != nil {
 			r.logger.Warn("looking at the blocked work failed", "error", err)
 		}
 		select {

@@ -721,6 +721,10 @@ type NodeRegisterRequest struct {
 	// completes the node's open resync mark.
 	ResyncCompleted bool
 
+	// ClientStarted (Norca) is set in the first registration of a client since
+	// it started. It clears DrainMetadata.ClientAway.
+	ClientStarted bool
+
 	WriteRequest
 }
 
@@ -2369,8 +2373,24 @@ type DrainMetadata struct {
 	// Meta includes the operator-submitted metadata about this drain operation
 	Meta map[string]string
 
+	// RebalanceRestore is set while the rebalancer may make the node eligible
+	// after this drain: from the start of a drain of the rebalancer on. A change
+	// of the drain or of the eligibility of the node by anyone else clears it,
+	// so that the node stays as they want it, and so does the restore. Only the
+	// node's own drain takes it over, from the drain before it or from the
+	// running one: the client that shuts down has nothing to say about the
+	// eligibility.
+	RebalanceRestore bool
+
+	// ClientAway is set by the node's own drain: its client shuts down. The
+	// first registration of the client after its restart clears it. The node is
+	// not restored before, as its status is ready until the heartbeats are
+	// missed.
+	ClientAway bool
+
 	// CountedStartedAt is the start of the last drain before the node's own
-	// drain that was not the node's own, zero for none. It is read only
+	// drain that was not the node's own, zero for none. A running drain of the
+	// rebalancer that the node's own took over is such a drain too. It is read only
 	// while the drain is the node's own; a takeover leaves a stale value.
 	// The state store carries it from drain to drain, so that a shutdown
 	// drain neither starts nor ends the cooldown of the rebalancer.

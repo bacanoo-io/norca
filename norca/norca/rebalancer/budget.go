@@ -21,12 +21,10 @@ const maxUnitChecks = 100000
 // the others from their turn.
 //
 // With 5000 nodes in 5 units a pass takes about 2 s when every unit has a plan,
-// about 8 s when the scheduler refuses every candidate, and about 32 s when the
-// groups have a spread over the 1000 nodes of their unit too. With 5000 nodes in
-// one unit, which stops at maxUnitChecks, it takes about 10 s with every candidate
-// refused: half the checks, but the checks of CPU and memory only do not count,
-// and their time grows with the square of the nodes of a unit
-// (BenchmarkReconcile_LargeRegion).
+// about 8 s when the scheduler refuses every candidate, and about 30 s when the
+// groups have a spread over the 1000 nodes of their unit too. With all nodes in
+// one unit, which stops at maxUnitChecks, it takes about 5 s with every candidate
+// refused, for 5000 nodes as for 10000 (BenchmarkReconcile_LargeRegion).
 //
 // The supervision of the running drains waits for the pass that long. A manual
 // move and a loss of leadership do not: they stop the planning (planContext has
@@ -61,6 +59,12 @@ const allocsPerCheck = 4
 // groupChecks is what the start of the checks of w counts as.
 func groupChecks(w *BlockedWork) int { return beginChecks + w.Allocs/allocsPerCheck }
 
+// comparesPerCheck is how many targets, looked at by CPU and memory only, count as
+// one check. Such a look takes about 5 ns, and in a crowded unit there is one for
+// each allocation and node: with 10000 nodes of 10 allocations, 100000 for a
+// candidate.
+const comparesPerCheck = 4000
+
 // The skips of a candidate that waits for a later pass, all with
 // KindSimulationLimit.
 const (
@@ -69,12 +73,16 @@ const (
 
 	// reasonTurnWaits is about Planner.HoldLast: checks may be left.
 	reasonTurnWaits = "not simulated again: the other units have their turn first"
+
+	// laterPass follows the first two in the skip of a node.
+	laterPass = "; a later pass simulates the node, and norca operator rebalancer move -dry-run does it now"
 )
 
 // Budget counts the scheduler checks of one pass against its two limits: that
 // of each unit and that of all units together. All checks a pass plans with
-// count here. A candidate starts only while neither limit is reached, and then
-// finishes, so a unit and a pass can go over by one candidate.
+// count here, and the looks at CPU and memory only by comparesPerCheck. A candidate
+// starts only while neither limit is reached, and then finishes, so a unit and a pass
+// can go over by one candidate.
 //
 // With TriggerBlocked a unit first checks which work waits for room: for each of
 // up to maxUnitWork works a groupChecks, and a check on every node of the unit with
@@ -106,6 +114,12 @@ func (b *Budget) startUnit() { b.unit = 0 }
 func (b *Budget) spend(checks int) {
 	b.unit += checks
 	b.pass += checks
+}
+
+// spendCompared counts the targets that u was compared with since the last call.
+func (b *Budget) spendCompared(u *workingUnit) {
+	b.spend(u.compared / comparesPerCheck)
+	u.compared %= comparesPerCheck
 }
 
 // unitReached returns whether the unit had all the checks a unit may have,

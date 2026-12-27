@@ -11,6 +11,7 @@ import (
 	"time"
 
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -265,7 +266,8 @@ func (s *Server) csiVolumeStateLoop(stopCh chan struct{}) {
 		case <-s.shutdownCtx.Done():
 			return
 		case now := <-tick.C:
-			if err := s.pollCSIVolumeStates(now); err != nil {
+			err := panics.Pass(s.logger, "csi_volume_state", func() error { return s.pollCSIVolumeStates(now) })
+			if err != nil {
 				s.logger.Warn("CSI volume state: reading the volumes failed", "error", err)
 			}
 		}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -489,7 +490,9 @@ func (s *Server) registerKinds(kinds []*structs.ObjectKind) error {
 // while this server is the leader, and tries again until it works.
 func (s *Server) nodeScalingKindsLoop(stopCh chan struct{}) {
 	for {
-		err := s.registerKinds(builtinNodeScalingKinds())
+		err := panics.Pass(s.logger, "node_scaling_kinds", func() error {
+			return s.registerKinds(builtinNodeScalingKinds())
+		})
 		if err == nil {
 			return
 		}
