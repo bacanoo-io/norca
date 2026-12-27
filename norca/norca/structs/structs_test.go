@@ -5,6 +5,7 @@
 package structs
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/rand"
@@ -6782,6 +6783,30 @@ func TestIsRecoverable(t *testing.T) {
 	if !IsRecoverable(NewRecoverableError(fmt.Errorf(""), true)) {
 		t.Errorf("Explicitly recoverable errors *should* be recoverable")
 	}
+}
+
+// The kind of an error is that of the first one below it that has a kind.
+func TestErrorKind_Wrapped(t *testing.T) {
+	ci.Parallel(t)
+
+	cause := errors.New("no space")
+	recoverable := NewRecoverableError(cause, true)
+	must.True(t, IsRecoverable(fmt.Errorf("start: %w", recoverable)))
+	must.False(t, IsRecoverable(fmt.Errorf("start: %w", NewRecoverableError(cause, false))))
+	must.False(t, IsRecoverable(NewRecoverableError(recoverable, false)))
+
+	wrapped := WrapRecoverable("start failed", recoverable)
+	must.EqError(t, wrapped, "start failed")
+	must.True(t, IsRecoverable(wrapped))
+	must.ErrorIs(t, wrapped, cause)
+	must.False(t, IsRecoverable(WrapRecoverable("start failed", cause)))
+
+	ofServer := NewWrappedServerError(recoverable)
+	must.True(t, IsServerSide(fmt.Errorf("token: %w", ofServer)))
+	must.True(t, IsRecoverable(ofServer))
+	must.ErrorIs(t, ofServer, cause)
+	must.False(t, IsServerSide(nil))
+	must.False(t, IsServerSide(cause))
 }
 
 func TestACLTokenSetHash(t *testing.T) {

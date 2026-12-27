@@ -14461,7 +14461,7 @@ func NewRecoverableError(e error, recoverable bool) error {
 // message. If the error was recoverable before the returned error is as well;
 // otherwise it is unrecoverable.
 func WrapRecoverable(msg string, err error) error {
-	return &RecoverableError{Err: msg, Recoverable: IsRecoverable(err)}
+	return &RecoverableError{Err: msg, Recoverable: IsRecoverable(err), wrapped: err}
 }
 
 func (r *RecoverableError) Error() string {
@@ -14487,10 +14487,10 @@ type Recoverable interface {
 	IsRecoverable() bool
 }
 
-// IsRecoverable returns true if error is a RecoverableError with
-// Recoverable=true. Otherwise false is returned.
+// IsRecoverable returns whether e, or the first error that it wraps and that knows, is
+// recoverable. Any other error is not.
 func IsRecoverable(e error) bool {
-	if re, ok := e.(Recoverable); ok {
+	if re := Recoverable(nil); errors.As(e, &re) {
 		return re.IsRecoverable()
 	}
 	return false
@@ -14517,6 +14517,10 @@ func (r *WrappedServerError) Error() string {
 	return r.Err.Error()
 }
 
+func (r *WrappedServerError) Unwrap() error {
+	return r.Err
+}
+
 func (r *WrappedServerError) IsServerSide() bool {
 	return true
 }
@@ -14528,10 +14532,9 @@ type ServerSideError interface {
 	IsServerSide() bool
 }
 
-// IsServerSide returns true if error is a wrapped
-// server side error
+// IsServerSide returns whether e is, or wraps, an error of a server.
 func IsServerSide(e error) bool {
-	if se, ok := e.(ServerSideError); ok {
+	if se := ServerSideError(nil); errors.As(e, &se) {
 		return se.IsServerSide()
 	}
 	return false
