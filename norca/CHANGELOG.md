@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* rebalancer: The running drains are supervised and the nodes restored first in a pass, and also when the state of the jobs cannot be read or the planning fails. Before, one failed read stopped a pass before its first cancel, so a drain could run past `drain_timeout`. The status names the errors of failed cancels and restores also when the pass ends early. A start, a cancel or a restore whose answer came too late has its event and counts in the metrics once the state shows that it applied; before, such a write never had an event.
+
 * rebalancer: A pass over a large node pool takes seconds, not a minute. With 10000 nodes in one pool and datacenter, of which the scheduler accepts none for a drain, it took 65 seconds and allocated 20 GB; now it takes 5 seconds and 1.5 GB. The candidates that are left when a pool has used up its scheduler checks are no longer compared with every other node, and the comparisons of CPU and memory count as checks too. Such a candidate always has the skip kind `simulation_limit` now, and the text says that a later pass simulates the node and that `norca operator rebalancer move -dry-run` does it at once.
 
 * rebalancer: A node whose client shuts down with `drain_on_shutdown` during its rebalance drain, or after it and before its restore, is eligible again after the restart, by `after_drain`. Before, neither the rebalancer nor the client restored it, and it stayed ineligible until an operator marked it eligible. The rebalancer waits until the client is back and the node is ready, and shows the node with the new skip kind `restore_client_away` until then. An operator who changes the drain or the eligibility meanwhile has the last word. `LastDrain` of the nodes API has `ClientAway`.

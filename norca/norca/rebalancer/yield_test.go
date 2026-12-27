@@ -204,7 +204,7 @@ func TestLoopPass_MoveDuringSupervision(t *testing.T) {
 			must.Len(t, tc.canceled, c.pub.Of(structs.TypeRebalanceCanceled))
 			must.Eq(t, tc.lastError, c.r.Status().LastError)
 			if tc.fails > 0 {
-				must.StrContains(t, c.logs.String(), "a write of the stopped rebalancer pass failed")
+				must.StrContains(t, c.logs.String(), "the stopped rebalancer pass had an error")
 				must.StrContains(t, c.logs.String(), "raft apply timed out")
 			}
 		})

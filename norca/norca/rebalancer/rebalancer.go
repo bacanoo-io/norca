@@ -27,15 +27,15 @@ const maxStatusSkips = 1000
 // The reasons of the skips the controller adds to those of the view and
 // the planner.
 const (
-	reasonMaxConcurrent       = "max_concurrent_drains reached"
-	reasonRestoreOperator     = structs.RebalanceRestoreReasonOperator
-	reasonRestoreClientAway   = structs.RebalanceRestoreReasonClientAway
-	reasonRestoreChanged      = "not restored: the node changed since the pass read it"
-	reasonDryRunRestore       = "not restored in dry_run"
-	reasonDryRunCancel        = "not canceled in dry_run: "
-	reasonStartChanged        = "not started: since the pass read it, the node started draining or is no candidate any more, or its allocations or their jobs changed"
-	reasonCancelChanged       = "not canceled: the drain completed or changed since the pass read it"
-	reasonProtectedCancel     = `node protected: ` + structs.NodeMetaRebalanceProtect + ` = "true"`
+	reasonMaxConcurrent     = "max_concurrent_drains reached"
+	reasonRestoreOperator   = structs.RebalanceRestoreReasonOperator
+	reasonRestoreClientAway = structs.RebalanceRestoreReasonClientAway
+	reasonRestoreChanged    = "not restored: the node changed since the pass read it"
+	reasonDryRunRestore     = "not restored in dry_run"
+	reasonDryRunCancel      = "not canceled in dry_run: "
+	reasonStartChanged      = "not started: since the pass read it, the node started draining or is no candidate any more, or its allocations or their jobs changed"
+	reasonCancelChanged     = "not canceled: the drain completed or changed since the pass read it"
+	reasonProtectedCancel   = `node protected: ` + structs.NodeMetaRebalanceProtect + ` = "true"`
 )
 
 // Applier writes the decisions of a pass to the region. It writes no
@@ -296,11 +296,14 @@ type Rebalancer struct {
 	movesWaiting map[chan struct{}]struct{}
 	stopPlanning context.CancelCauseFunc
 
-	// holdUntil is when the last start of a move or a pass with an unknown
-	// outcome can no longer apply (Deps.WriteHold after it failed, by
-	// Deps.Now; see unknownOutcomeHold). A loop that found no work stops
+	// holdUntil is when the last write of a move or a pass with an unknown
+	// outcome can no longer apply (nodeWrite.until). A loop that found no work stops
 	// itself only on a snapshot taken at or after it.
 	holdUntil time.Time
+
+	// unsettled are the writes with an unknown outcome, the last one of each node
+	// ID. See write and settle. The lock pass guards it.
+	unsettled map[string]*nodeWrite
 }
 
 // New returns the controller of cfg, not running: SetLeader starts it.
@@ -333,6 +336,7 @@ func New(logger hclog.Logger, cfg *Config, deps *Deps) (*Rebalancer, error) {
 		pass:   make(passLock, 1),
 
 		movesWaiting: map[chan struct{}]struct{}{},
+		unsettled:    map[string]*nodeWrite{},
 		newSimulation: func(s StateReader) Simulation {
 			return newPlacementSimulation(logger, s)
 		},
@@ -386,8 +390,10 @@ func (r *Rebalancer) SetLeader(leader bool) {
 	}
 	if !leader {
 		// A barrier: a move in flight holds pass until it ends. A move
-		// that sees leader false afterwards refuses.
+		// that sees leader false afterwards refuses. Another leader decides
+		// about the nodes from now on.
 		r.pass.Lock()
+		clear(r.unsettled)
 		r.pass.Unlock()
 	}
 }
@@ -510,22 +516,16 @@ func (r *Rebalancer) run(ctx context.Context, interval time.Duration, enabled bo
 // loopPass runs one pass of the loop. A manual move that waits stops the pass
 // while it plans: the move runs then, and the pass starts over at once on a
 // fresh snapshot, not only at the next tick. After maxPassStops stops the pass
-// plans to its end. The errors of cancels and restores before a stop are only
-// logged: the pass that follows makes every such write again that is still due,
-// so one that keeps failing is in the status of that pass.
+// plans to its end.
 //
 // It returns what tryPass returns of the last try.
 func (r *Rebalancer) loopPass(ctx context.Context) (bool, time.Time) {
 	for stops := 0; ; stops++ {
 		work, at, err := r.tryPass(ctx, stops < maxPassStops)
-		var stopped *passStoppedError
-		if !errors.As(err, &stopped) {
+		if !errors.Is(err, errMoveWaiting) {
 			return work, at
 		}
 		r.logger.Debug("a manual move stopped the pass while it planned", "stops", stops+1)
-		for _, err := range stopped.writes {
-			r.logger.Error("a write of the stopped rebalancer pass failed", "error", err)
-		}
 		r.letMovesIn(ctx)
 	}
 }
@@ -535,7 +535,7 @@ func (r *Rebalancer) loopPass(ctx context.Context) (bool, time.Time) {
 // (R7). It returns whether work of the rebalancer is left after the pass,
 // true when the pass did not find out, and the time by Deps.Now before the
 // snapshot was taken. A loop stopped while it waits for pass runs no pass. The
-// error is that of the pass; tryPass logs it, except a passStoppedError.
+// error is that of the pass; tryPass logs it, except errMoveWaiting.
 // stoppable is that of reconcilePass.
 func (r *Rebalancer) tryPass(ctx context.Context, stoppable bool) (bool, time.Time, error) {
 	if !r.pass.LockContext(ctx) {
@@ -590,20 +590,16 @@ func (r *Rebalancer) probe(ctx context.Context, done chan struct{}) bool {
 	r.l.Lock()
 	cfg := r.cfg.Copy()
 	r.l.Unlock()
-	work, err := OwnWork(snap, cfg)
+	err = r.settle(snap, at)
+	work := false
+	if err == nil {
+		work, err = OwnWork(snap, cfg)
+	}
 	if err != nil {
 		r.logger.Error("failed to look for drains of the rebalancer", "error", err)
 		return false
 	}
 	return !work && r.stopIdle(done, moves, at)
-}
-
-// unknownOutcomeHold returns until when a write that failed now, by
-// Deps.Now, may still apply when its outcome is unknown: Deps.WriteHold
-// after now. Every start of a move or a pass that fails, except with
-// structs.ErrRebalanceDrainChanged, holds the loop up until then.
-func (r *Rebalancer) unknownOutcomeHold() time.Time {
-	return r.deps.Now().Add(r.deps.WriteHold)
 }
 
 // holdLocked extends holdUntil to hold; an earlier hold changes nothing.
@@ -612,16 +608,6 @@ func (r *Rebalancer) holdLocked(hold time.Time) {
 	if hold.After(r.holdUntil) {
 		r.holdUntil = hold
 	}
-}
-
-// holdForPass holds the loop up after a start of a pass that failed with an
-// unknown outcome, by the rule of a move (unknownOutcomeHold): a reload into
-// disabled then keeps the loop up until the write can no longer apply.
-func (r *Rebalancer) holdForPass() {
-	hold := r.unknownOutcomeHold()
-	r.l.Lock()
-	defer r.l.Unlock()
-	r.holdLocked(hold)
 }
 
 // moveCount returns the count of the drains started by manual moves.
@@ -674,7 +660,8 @@ func (r *Rebalancer) setError(err error) {
 // then, publishes no more decisions and keeps the status of the last pass.
 // A write in flight when ctx is canceled still publishes its event when it
 // succeeds.
-// Errors of single writes do not stop the pass; they are returned joined.
+// Errors of single writes do not stop the pass; they are returned joined with the
+// error that ended it.
 // s should be a state snapshot (see Deps.Snapshot). After a cancel or a
 // restore that succeeded, the pass plans from a fresh Deps.Snapshot; when
 // that fails it plans nothing and returns the error. A waiting manual move
@@ -695,10 +682,12 @@ func (r *Rebalancer) Reconcile(ctx context.Context, s StateReader) (*Status, err
 // it is true with the rebalancer enabled and when the pass did not find
 // out.
 //
-// A stoppable pass ends with a passStoppedError when a manual move waits while
+// A stoppable pass ends with errMoveWaiting when a manual move waits while
 // it plans. As after a canceled ctx, the status, the events and what the next
 // pass remembers are then as if it had not planned; only its cancels and
-// restores, with their events, stay.
+// restores, with their events, stay. The errors of those are only logged: the pass
+// that follows makes every such write again that is still due, so one that keeps
+// failing is in the status of that pass.
 func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader, stoppable bool) (*Status, bool, error) {
 	wall := time.Now()
 	defer metrics.MeasureSince([]string{"rebalancer", "reconcile"}, wall)
@@ -713,11 +702,15 @@ func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader, stoppable
 		p.simulated, p.windows, p.turn = r.simulated, r.windows, r.turn
 	}
 	err := p.run()
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, true, ctxErr
+	stopped := ctx.Err()
+	if stopped == nil && errors.Is(err, errMoveWaiting) {
+		stopped = errMoveWaiting
 	}
-	if errors.Is(err, errMoveWaiting) {
-		return nil, true, &passStoppedError{writes: p.errs}
+	if stopped != nil {
+		for _, err := range p.errs {
+			r.logger.Error("the stopped rebalancer pass had an error", "error", err)
+		}
+		return nil, true, stopped
 	}
 
 	if p.complete {
@@ -930,9 +923,9 @@ type pass struct {
 	// turn and turnNext are Rebalancer.turn before and after the pass.
 	turn, turnNext unitTurn
 
-	// wrote counts the cancels and restores of the pass that succeeded.
-	// After one, the pass reads the state again before it plans.
-	wrote int
+	// wrote is set when the pass made a cancel or a restore that applied, or may
+	// have. Then it reads the state again before it plans.
+	wrote bool
 
 	frags  []UnitFragmentation
 	plans  []*Plan
@@ -960,7 +953,7 @@ type pass struct {
 	// started holds the node IDs of the drains this pass started.
 	started map[string]bool
 
-	// errs are the failed writes.
+	// errs are the failed writes, and the reads that failed for a single drain.
 	errs []error
 
 	// complete is set when the pass ran to its end.
@@ -971,18 +964,23 @@ type pass struct {
 	ownWork bool
 }
 
-// run runs the pass. It stops at the first read error, when the context
-// is canceled before a write, or when the snapshot after a cancel or a
-// restore fails; the errors of writes are joined. With the rebalancer
-// disabled it supervises and restores only, and sets ownWork from the state
-// after its writes.
+// run runs the pass and returns errs joined with the error that ended it.
 func (p *pass) run() error {
-	v, err := p.buildView(p.s)
-	if err != nil {
+	err := p.steps()
+	return errors.Join(append(slices.Clone(p.errs), err)...)
+}
+
+// steps supervises and restores first, with the nodes alone: a drain past its
+// timeout must not wait for the view of the jobs, which takes long in a large region
+// and may fail. It stops at a failed read, except those of single drains, when the
+// context is canceled before a write, or when the snapshot after a cancel or a
+// restore fails. With the rebalancer disabled it does nothing else, and sets ownWork
+// from the state after its writes.
+func (p *pass) steps() error {
+	p.started = map[string]bool{}
+	if err := p.readNodes(p.s); err != nil {
 		return err
 	}
-	p.setView(v, p.s)
-	p.started = map[string]bool{}
 
 	if err := p.supervise(); err != nil {
 		return err
@@ -993,29 +991,32 @@ func (p *pass) run() error {
 	if err := p.ctx.Err(); err != nil {
 		return err
 	}
-	if p.wrote > 0 {
+	if p.wrote {
 		// A cancel or a restore changed the nodes the pass would plan
 		// with: a node back in its pool changes the fragmentation, and a
 		// canceled drain frees its slot. Plan from the state after them.
 		snap, err := p.r.deps.Snapshot()
 		if err != nil {
-			p.errs = append(p.errs, fmt.Errorf("rebalancer: taking a state snapshot after the writes of the pass: %w", err))
-			return errors.Join(p.errs...)
+			return fmt.Errorf("rebalancer: taking a state snapshot after the writes of the pass: %w", err)
 		}
-		fresh, err := p.buildView(snap)
-		if err != nil {
+		if err := p.readNodes(snap); err != nil {
 			return err
 		}
-		p.setView(fresh, snap)
 	}
+	var err error
 	if p.changes, err = datacenterChanges(p.s, p.view.Nodes, p.now, datacenterChangeWindow(p.cfg.Interval)); err != nil {
 		return err
 	}
 	if !p.cfg.Enabled {
 		p.ownWork = ownWork(p.view.Nodes, p.cfg)
 		p.complete = true
-		return errors.Join(p.errs...)
+		return nil
 	}
+	v, err := BuildView(p.ctx, p.s, p.cfg, p.now)
+	if err != nil {
+		return err
+	}
+	p.setView(v, p.s)
 	p.skip(p.view.Skips...)
 	if err := p.planAndStart(); err != nil {
 		return err
@@ -1024,20 +1025,18 @@ func (p *pass) run() error {
 		return err
 	}
 	p.complete = true
-	return errors.Join(p.errs...)
+	return nil
 }
 
-// buildView builds the view of s the pass reads: the whole view with the
-// rebalancer enabled; disabled, only the nodes, as the pass plans nothing.
-func (p *pass) buildView(s StateReader) (*View, error) {
-	if p.cfg.Enabled {
-		return BuildView(p.ctx, s, p.cfg, p.now)
-	}
+// readNodes makes a view of the nodes of s alone the view of the pass, and settles
+// the writes with an unknown outcome.
+func (p *pass) readNodes(s StateReader) error {
 	nodes, err := (&viewBuilder{s: s}).readNodes()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return &View{Nodes: nodes}, nil
+	p.setView(&View{Nodes: nodes}, s)
+	return p.r.settle(s, p.now)
 }
 
 // setView makes v, read from s, the view the pass reads. The pass simulates on
@@ -1051,16 +1050,14 @@ func (p *pass) setView(v *View, s StateReader) {
 }
 
 // supervise cancels the rebalance drains whose node was protected, that met
-// a blocked evaluation of a moved job or ran past drain_timeout.
+// a blocked evaluation of a moved job or ran past drain_timeout. The error is that
+// of the context.
 func (p *pass) supervise() error {
 	for _, n := range p.view.Nodes {
 		if n.DrainStrategy == nil || !ownDrain(n) {
 			continue
 		}
-		kind, reason, err := p.cancelReason(n)
-		if err != nil {
-			return err
-		}
+		kind, reason := p.cancelReason(n)
 		if kind == "" {
 			p.drains = append(p.drains, drainStatus(n))
 			continue
@@ -1077,7 +1074,21 @@ func (p *pass) supervise() error {
 		}
 		meta := maps.Clone(n.LastDrain.Meta)
 		meta[structs.DrainMetaRebalanceCancelReason] = reason
-		err = p.r.deps.Applier.CancelDrain(n.ID, meta)
+		ev := p.event(n.NodePool, n.Datacenter, n.ID)
+		ev.Scope = meta[structs.DrainMetaRebalanceScope]
+		ev.Reason = reason
+		ev.ReasonKind = string(kind)
+		r := p.r
+		err := r.write(&nodeWrite{
+			nodeID:  n.ID,
+			call:    func() error { return r.deps.Applier.CancelDrain(n.ID, meta) },
+			applied: cancelApplied(n),
+			report: func() {
+				metrics.IncrCounter([]string{"rebalancer", "drains_canceled"}, 1)
+				r.logger.Info("canceled a rebalance drain", "node_id", n.ID, "reason", reason)
+				r.publish(structs.TypeRebalanceCanceled, ev)
+			},
+		})
 		if errors.Is(err, structs.ErrRebalanceDrainChanged) {
 			// The drain completed or was taken over since the snapshot:
 			// nothing was written, and it is no running drain of ours.
@@ -1085,19 +1096,11 @@ func (p *pass) supervise() error {
 			p.skip(nodeSkip(n, KindCancelChanged, reasonCancelChanged))
 			continue
 		}
+		p.wrote = true
 		if err != nil {
 			p.errs = append(p.errs, fmt.Errorf("rebalancer: canceling the drain of node %s: %w", n.ID, err))
 			p.drains = append(p.drains, drainStatus(n))
-			continue
 		}
-		p.wrote++
-		metrics.IncrCounter([]string{"rebalancer", "drains_canceled"}, 1)
-		p.r.logger.Info("canceled a rebalance drain", "node_id", n.ID, "reason", reason)
-		ev := p.event(n.NodePool, n.Datacenter, n.ID)
-		ev.Scope = meta[structs.DrainMetaRebalanceScope]
-		ev.Reason = reason
-		ev.ReasonKind = string(kind)
-		p.publish(structs.TypeRebalanceCanceled, ev)
 	}
 	return nil
 }
@@ -1105,25 +1108,26 @@ func (p *pass) supervise() error {
 // cancelReason returns the kind and the text of why the rebalance drain of n
 // is to be canceled, an empty kind when it may go on. The reasons are
 // checked in this order: the node is protected, a moved allocation has no place
-// (blockedJob), the drain ran past drain_timeout.
-func (p *pass) cancelReason(n *structs.Node) (SkipKind, string, error) {
+// (blockedJob), the drain ran past drain_timeout. A read that fails is recorded in
+// errs and leaves out only the second.
+func (p *pass) cancelReason(n *structs.Node) (SkipKind, string) {
 	if n.Meta[structs.NodeMetaRebalanceProtect] == "true" {
-		return KindProtected, reasonProtectedCancel, nil
+		return KindProtected, reasonProtectedCancel
 	}
 	started := n.DrainStrategy.StartedAt
 	if p.cfg.CancelOnBlockedEvals {
 		job, err := p.blockedJob(n.ID, started)
 		if err != nil {
-			return "", "", err
+			p.errs = append(p.errs, err)
 		}
 		if job != "" {
-			return KindBlockedEvaluation, "blocked evaluation of job " + job, nil
+			return KindBlockedEvaluation, "blocked evaluation of job " + job
 		}
 	}
 	if p.now.Sub(started) > p.cfg.DrainTimeout {
-		return KindDrainTimeout, fmt.Sprintf("drain_timeout %s exceeded", p.cfg.DrainTimeout), nil
+		return KindDrainTimeout, fmt.Sprintf("drain_timeout %s exceeded", p.cfg.DrainTimeout)
 	}
-	return "", "", nil
+	return "", ""
 }
 
 // blockedJob returns "<namespace>/<job>" of the first job, by namespace and
@@ -1251,7 +1255,19 @@ func (p *pass) restore() error {
 		if err := p.ctx.Err(); err != nil {
 			return err
 		}
-		err := p.r.deps.Applier.MarkEligible(n.ID)
+		ev := p.event(n.NodePool, n.Datacenter, n.ID)
+		ev.Scope = n.LastDrain.Meta[structs.DrainMetaRebalanceScope]
+		r := p.r
+		err := r.write(&nodeWrite{
+			nodeID:  n.ID,
+			call:    func() error { return r.deps.Applier.MarkEligible(n.ID) },
+			applied: restoreApplied(n),
+			report: func() {
+				metrics.IncrCounter([]string{"rebalancer", "drains_restored"}, 1)
+				r.logger.Info("made a rebalanced node eligible again", "node_id", n.ID)
+				r.publish(structs.TypeRebalanceRestored, ev)
+			},
+		})
 		if errors.Is(err, structs.ErrRebalanceDrainChanged) {
 			// An operator changed the node since the snapshot: nothing was
 			// written.
@@ -1259,16 +1275,10 @@ func (p *pass) restore() error {
 			p.skip(nodeSkip(n, KindRestoreChanged, reasonRestoreChanged))
 			continue
 		}
+		p.wrote = true
 		if err != nil {
 			p.errs = append(p.errs, fmt.Errorf("rebalancer: making node %s eligible: %w", n.ID, err))
-			continue
 		}
-		p.wrote++
-		metrics.IncrCounter([]string{"rebalancer", "drains_restored"}, 1)
-		p.r.logger.Info("made a rebalanced node eligible again", "node_id", n.ID)
-		ev := p.event(n.NodePool, n.Datacenter, n.ID)
-		ev.Scope = n.LastDrain.Meta[structs.DrainMetaRebalanceScope]
-		p.publish(structs.TypeRebalanceRestored, ev)
 	}
 	return nil
 }
@@ -1366,7 +1376,18 @@ func (p *pass) planAndStart() error {
 			return err
 		}
 		meta := startMeta(plan)
-		err = p.r.deps.Applier.StartDrain(plan.NodeID, meta)
+		ev := p.planEvent(plan)
+		r, nodeID := p.r, plan.NodeID
+		err = r.write(&nodeWrite{
+			nodeID:  nodeID,
+			call:    func() error { return r.deps.Applier.StartDrain(nodeID, meta) },
+			applied: startApplied(p.nodes[nodeID]),
+			report: func() {
+				metrics.IncrCounter([]string{"rebalancer", "drains_started"}, 1)
+				r.logger.Info("started a rebalance drain", "node_id", nodeID, "reason", meta[structs.DrainMetaRebalanceReason])
+				r.publish(structs.TypeRebalanceStarted, ev)
+			},
+		})
 		// A failed start keeps its slot: an ambiguous error of Raft or the
 		// RPC may still have started the drain, and a node that started
 		// draining since the check above drains now.
@@ -1380,10 +1401,6 @@ func (p *pass) planAndStart() error {
 			check.promised = append(check.promised, workDrain{work: plan.Work, nodeID: plan.NodeID})
 		}
 		if err != nil {
-			// The outcome may be unknown: the write may still apply. Should
-			// a reload turn the rebalancer off meanwhile, the loop stays up
-			// until a pass read the state after the write could apply.
-			p.r.holdForPass()
 			p.errs = append(p.errs, fmt.Errorf("rebalancer: starting the drain of node %s: %w", plan.NodeID, err))
 			p.outcomes[plan] = "the start of the drain failed: " + err.Error()
 			continue
@@ -1392,9 +1409,6 @@ func (p *pass) planAndStart() error {
 		// The unit begins with its first works again after the drain.
 		delete(p.windowsNext, unitKey{NodePool: plan.NodePool, Datacenter: plan.Datacenter})
 		p.outcomes[plan] = reasonWorkStarted
-		metrics.IncrCounter([]string{"rebalancer", "drains_started"}, 1)
-		p.r.logger.Info("started a rebalance drain", "node_id", plan.NodeID, "reason", meta[structs.DrainMetaRebalanceReason])
-		p.publish(structs.TypeRebalanceStarted, p.planEvent(plan))
 		p.drains = append(p.drains, DrainStatus{NodeID: plan.NodeID, NodeName: plan.NodeName, StartedAt: p.now, Meta: meta})
 	}
 	return nil
@@ -1630,22 +1644,14 @@ func fillPlanEvent(ev *structs.RebalanceEvent, plan *Plan) {
 	}
 }
 
-// publish publishes an event when Deps.Publish is set. A canceled pass
-// publishes no more decisions (RebalancePlanned, RebalanceSkipped) and no
-// RebalanceDatacenterChanged, but the event of a write that succeeded is always
-// published, also when the context was canceled while the write was in flight:
-// the state changed.
+// publish publishes a decision (RebalancePlanned, RebalanceSkipped) or a
+// RebalanceDatacenterChanged; a canceled pass publishes no more of them. The event
+// of a write that applied is always published (nodeWrite.report), also when the
+// context was canceled while the write was in flight: the state changed.
 func (p *pass) publish(eventType string, ev *structs.RebalanceEvent) {
-	if p.r.deps.Publish == nil {
-		return
+	if p.ctx.Err() == nil {
+		p.r.publish(eventType, ev)
 	}
-	switch eventType {
-	case structs.TypeRebalancePlanned, structs.TypeRebalanceSkipped, structs.TypeRebalanceDatacenterChanged:
-		if p.ctx.Err() != nil {
-			return
-		}
-	}
-	p.r.deps.Publish(eventType, ev)
 }
 
 // status returns the status of the pass.
