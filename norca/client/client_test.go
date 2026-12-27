@@ -2200,6 +2200,14 @@ func TestClient_ReconnectAllocs(t *testing.T) {
 
 	c1.runAllocs(updates)
 
+	// A client that ends now finds the whole allocation after its restart
+	storedAllocs, storedErrs, err := c1.stateDB.GetAllAllocations()
+	require.NoError(t, err)
+	require.Empty(t, storedErrs)
+	require.Len(t, storedAllocs, 1)
+	require.NotNil(t, storedAllocs[0].AllocatedResources)
+	require.Equal(t, unknownAlloc.AllocModifyIndex, storedAllocs[0].AllocModifyIndex)
+
 	invalid := false
 	var runner interfaces.AllocRunner
 	var finalAlloc *structs.Allocation

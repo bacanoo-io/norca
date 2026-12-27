@@ -2727,11 +2727,6 @@ func (c *Client) AllocStateUpdated(alloc *structs.Allocation) {
 	c.pendingUpdates.add(stripped)
 }
 
-// PutAllocation stores an allocation or returns an error if it could not be stored.
-func (c *Client) PutAllocation(alloc *structs.Allocation) error {
-	return c.stateDB.PutAllocation(alloc)
-}
-
 // allocSync is a long lived function that batches allocation updates to the
 // server.
 func (c *Client) allocSync() {

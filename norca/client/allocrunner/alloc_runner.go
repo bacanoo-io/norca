@@ -1540,7 +1540,7 @@ func (ar *allocRunner) Signal(taskName, signal string) error {
 }
 
 // Reconnect logs a reconnect event for each task in the allocation and syncs the current alloc state with the server.
-func (ar *allocRunner) Reconnect(update *structs.Allocation) (err error) {
+func (ar *allocRunner) Reconnect(update *structs.Allocation) error {
 	event := structs.NewTaskEvent(structs.TaskClientReconnected)
 	event.Time = time.Now().UnixNano()
 	for _, tr := range ar.tasks {
@@ -1560,19 +1560,16 @@ func (ar *allocRunner) Reconnect(update *structs.Allocation) (err error) {
 	// Build the client allocation
 	alloc := ar.clientAlloc(states)
 
-	// Update the client state store.
-	err = ar.stateUpdater.PutAllocation(alloc)
-	if err != nil {
-		return
-	}
+	// Update the client state store: with the allocation of the servers, as
+	// that for the servers has no job. The servers hear of the allocation also
+	// when the disk is full.
+	err := ar.PersistState()
 
 	// Update the server.
 	ar.stateUpdater.AllocStateUpdated(alloc)
 
 	// Broadcast client alloc to listeners.
-	err = ar.allocBroadcaster.Send(alloc)
-
-	return
+	return errors.Join(err, ar.allocBroadcaster.Send(alloc))
 }
 
 func (ar *allocRunner) GetTaskExecHandler(taskName string) drivermanager.TaskExecHandler {
