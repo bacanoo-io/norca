@@ -47,6 +47,7 @@ func TestMetricsStore_ControlPlaneGauges(t *testing.T) {
 		planQueueDepth: 5,
 		blocked:        &BlockedStats{TotalBlocked: 6, TotalEscaped: 1, TotalQuotaLimit: 2},
 		heartbeats:     7,
+		clocks:         clockGauges{nodesDiffering: 4, nodeMax: 90 * time.Second, serversDiffering: 1, serverMax: 1500 * time.Millisecond},
 		leasesActive:   8,
 		secretsExpire:  2,
 		secretsExpired: 1,
@@ -72,6 +73,10 @@ func TestMetricsStore_ControlPlaneGauges(t *testing.T) {
 		metricsstore.MetricSchedBlockedEscaped:               1,
 		metricsstore.MetricSchedBlockedQuotaLimit:            2,
 		metricsstore.MetricSchedHeartbeatsActive:             7,
+		metricsstore.MetricClockNodesDiffering:               4,
+		metricsstore.MetricClockNodeDifferenceMax:            90,
+		metricsstore.MetricClockServersDiffering:             1,
+		metricsstore.MetricClockServerDifferenceMax:          1.5,
 		metricsstore.MetricSecretsLeasesActive:               8,
 		metricsstore.MetricSecretsExpiring:                   2,
 		metricsstore.MetricSecretsExpired:                    1,
@@ -342,6 +347,7 @@ func TestMetricsStore_ControlPlaneACL(t *testing.T) {
 		return a
 	}
 	operator := aclFor(`operator { policy = "read" }`)
+	nodes := aclFor(`node { policy = "read" }`)
 	jobs := aclFor(`namespace "team" { policy = "read" }`)
 	backups := aclFor(`backup { policy = "read" }`)
 	objects := aclFor(`
@@ -368,6 +374,9 @@ namespace "web" { object "norca.io/LoadBalancer" { policy = "read" } }`)
 		{metricsstore.MetricNodeGroupCertExpiresMinHours, map[string]string{"group": "g"}, []*acl.ACL{objects}},
 		{metricsstore.MetricCertificateReady, map[string]string{"ns": "team", "name": "web-tls"}, []*acl.ACL{certificates}},
 		{metricsstore.MetricCertificateExpiresHours, map[string]string{"ns": "other", "name": "web-tls"}, nil},
+		{metricsstore.MetricClockNodesDiffering, nil, []*acl.ACL{nodes}},
+		{metricsstore.MetricClockServersDiffering, nil, []*acl.ACL{operator}},
+		{metricsstore.MetricClockServerDifferenceMax, nil, []*acl.ACL{operator}},
 		{metricsstore.MetricBusJetStreamBytes, nil, []*acl.ACL{operator}},
 		{metricsstore.MetricBusRoutes, nil, []*acl.ACL{operator}},
 		{metricsstore.MetricObjectsCount, map[string]string{"kind": "norca.io/NodeGroup"}, []*acl.ACL{operator}},
@@ -378,7 +387,7 @@ namespace "web" { object "norca.io/LoadBalancer" { policy = "read" } }`)
 		{metricsstore.MetricLBTargets, map[string]string{"ns": "web", "name": "lb"}, []*acl.ACL{objects}},
 		{metricsstore.MetricLBTargets, map[string]string{"ns": "other", "name": "lb"}, nil},
 	} {
-		for _, a := range []*acl.ACL{operator, jobs, backups, objects, certificates} {
+		for _, a := range []*acl.ACL{operator, nodes, jobs, backups, objects, certificates} {
 			want := false
 			for _, b := range tc.allow {
 				want = want || a == b

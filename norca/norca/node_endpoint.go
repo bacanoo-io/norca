@@ -710,10 +710,13 @@ func (n *Node) UpdateStatus(args *structs.NodeUpdateStatusRequest, reply *struct
 	// reached a leader that did not decide.
 	var origin *structs.StateOrigin
 	var resynced string
-	if n.callerIsNode(args, args.NodeID) {
+	isNode := n.callerIsNode(args, args.NodeID)
+	if isNode {
 		origin = args.Origin
 		resynced = args.Resynced
 	}
+	clock := args.Clock
+	args.Clock = nil // not for the Raft log
 	resyncCommitted, resyncCompletes, err := n.resyncDecision(node, origin, resynced, reply)
 	if err != nil {
 		n.logger.Error("resync decision failed", "node_id", args.NodeID, "error", err)
@@ -902,6 +905,12 @@ func (n *Node) UpdateStatus(args *structs.NodeUpdateStatusRequest, reply *struct
 			return err
 		}
 		reply.HeartbeatTTL, reply.HeartbeatGrace = ttl, n.srv.config.HeartbeatGrace
+
+		if isNode {
+			differs := node.ClockDiffers()
+			n.srv.observeClock(args.NodeID, clock, differs)
+			reply.Clock = &structs.ServerClock{Server: n.srv.config.NodeID, Time: time.Now().UnixNano(), Differs: differs}
+		}
 	}
 
 	// Set the reply index and leader
@@ -2706,6 +2715,14 @@ func (n *Node) EmitEvents(args *structs.EmitNodeEventsRequest, reply *structs.Em
 	}
 	if err := structs.CheckNilEntries(args.NodeEvents); err != nil {
 		return fmt.Errorf("invalid node events: %w", err)
+	}
+	for _, events := range args.NodeEvents {
+		for _, event := range events {
+			// The leader reads from them what it has told (Norca).
+			if event.Subsystem == structs.NodeEventSubsystemClock {
+				return fmt.Errorf("invalid node events: those of the subsystem %q are written by the servers only", event.Subsystem)
+			}
+		}
 	}
 
 	_, index, err := n.srv.raftApply(structs.UpsertNodeEventsType, args)

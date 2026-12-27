@@ -6,8 +6,10 @@ package norca
 
 import (
 	"context"
+	"maps"
 	"net"
 	"sync"
+	"time"
 
 	log "github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/raft"
@@ -30,6 +32,10 @@ type StatsFetcher struct {
 	region       string
 	inflight     map[raft.ServerID]struct{}
 	inflightLock sync.Mutex
+
+	// serverClocks are the clocks of the servers that are asked (Norca).
+	serverClocks     map[raft.ServerID]*clockState
+	serverClocksLock sync.Mutex
 }
 
 // NewStatsFetcher returns a stats fetcher.
@@ -39,7 +45,49 @@ func NewStatsFetcher(logger log.Logger, pool *pool.ConnPool, region string) *Sta
 		pool:     pool,
 		region:   region,
 		inflight: make(map[raft.ServerID]struct{}),
+
+		serverClocks: make(map[raft.ServerID]*clockState),
 	}
+}
+
+// observeClock compares the clock of a server, which answered with its time, with that of this
+// one, and logs when it begins to differ and when it agrees again (Norca).
+func (f *StatsFetcher) observeClock(server *autopilot.Server, sent, received, answered time.Time) {
+	f.serverClocksLock.Lock()
+	defer f.serverClocksLock.Unlock()
+	clock, ok := f.serverClocks[server.ID]
+	if !ok {
+		clock = &clockState{}
+		f.serverClocks[server.ID] = clock
+	}
+	differed := clock.differs()
+	ownAhead, roundTrip := structs.MeasureClock(sent, received, answered)
+	clock.observe(-ownAhead, roundTrip)
+	switch {
+	case clock.differs() && !differed:
+		f.logger.Warn("the clock of a server differs from that of this server",
+			"server", server.Name, "difference", structs.DescribeClock(clock.difference))
+	case !clock.differs() && differed:
+		f.logger.Info("the clock of a server agrees with that of this server again", "server", server.Name)
+	}
+}
+
+// clocks returns what is known about the clocks of the servers (Norca).
+func (f *StatsFetcher) clocks() map[raft.ServerID]clockState {
+	f.serverClocksLock.Lock()
+	defer f.serverClocksLock.Unlock()
+	clocks := make(map[raft.ServerID]clockState, len(f.serverClocks))
+	for id, clock := range f.serverClocks {
+		clocks[id] = *clock
+	}
+	return clocks
+}
+
+// forgetClocks is called at the end of a term of the leader (Norca).
+func (f *StatsFetcher) forgetClocks() {
+	f.serverClocksLock.Lock()
+	defer f.serverClocksLock.Unlock()
+	clear(f.serverClocks)
 }
 
 // fetch does the RPC to fetch the server stats from a single server. We don't
@@ -66,12 +114,15 @@ func (f *StatsFetcher) fetch(server *autopilot.Server, replyCh chan *autopilot.S
 		return
 	}
 
+	sent := time.Now()
 	err = f.pool.RPC(f.region, addr, "Status.RaftStats", &args, &reply)
+	received := time.Now()
 	if err != nil {
 		f.logger.Warn("error getting server health", "server", server.Name, "error", err)
 		return
 	}
 
+	f.observeClock(server, sent, received, time.Unix(0, reply.Time))
 	replyCh <- reply.ToAutopilotServerStats()
 }
 
@@ -81,6 +132,10 @@ func (f *StatsFetcher) Fetch(ctx context.Context, servers map[raft.ServerID]*aut
 		server  *autopilot.Server
 		replyCh chan *autopilot.ServerStats
 	}
+
+	f.serverClocksLock.Lock()
+	maps.DeleteFunc(f.serverClocks, func(id raft.ServerID, _ *clockState) bool { return servers[id] == nil })
+	f.serverClocksLock.Unlock()
 
 	// Skip any servers that have inflight requests.
 	var work []*workItem

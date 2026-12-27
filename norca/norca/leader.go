@@ -521,6 +521,9 @@ func (s *Server) establishLeadership(stopCh chan struct{}) error {
 		return err
 	}
 
+	// Tell when the clock of a node differs from that of this server.
+	go s.watchClocks(stopCh)
+
 	// Setup any enterprise systems required.
 	if err := s.establishEnterpriseLeadership(stopCh); err != nil {
 		return err
@@ -1269,6 +1272,7 @@ func (s *Server) revokeLeadership() error {
 
 	// Disable autopilot
 	s.autopilot.Stop()
+	s.statsFetcher.forgetClocks()
 
 	// Disable the plan queue, since we are no longer leader
 	s.planQueue.SetEnabled(false)

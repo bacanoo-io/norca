@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/hashicorp/go-hclog"
 
@@ -142,6 +143,7 @@ func (s *Status) RaftStats(args *structs.GenericRequest, reply *structs.RaftStat
 	if err != nil {
 		return fmt.Errorf("error parsing server's last_log_term value: %s", err)
 	}
+	reply.Time = time.Now().UnixNano()
 
 	return nil
 }

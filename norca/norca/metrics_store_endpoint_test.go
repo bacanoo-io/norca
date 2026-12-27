@@ -590,7 +590,15 @@ func TestMetricsStore_GaugesSeriesSummaryACL(t *testing.T) {
 	}
 	must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.MetricsStoreSeriesRPCMethod, &structs.MetricsSeriesRequest{QueryOptions: q(nodes)}, &series))
 	must.SliceEmpty(t, series.Groups)
-	must.Len(t, 1, series.Gauges)
+	// Node read shows the gauges of the cluster, but not what needs operator read.
+	var cluster []string
+	for _, g := range series.Gauges {
+		must.StrHasPrefix(t, "norca.cluster.", g.Metric)
+		must.StrNotHasPrefix(t, "norca.cluster.autopilot_", g.Metric)
+		must.StrNotHasPrefix(t, "norca.cluster.clock_server", g.Metric)
+		cluster = append(cluster, g.Metric)
+	}
+	must.SliceContains(t, cluster, metricsstore.MetricClusterCPUUsed)
 
 	// The summary needs read-job; the allocation of the group is that of
 	// the job (mock.Job: one task of 500 MHz, 256 MiB).

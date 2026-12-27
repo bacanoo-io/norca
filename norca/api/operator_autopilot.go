@@ -6,6 +6,8 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
 	"strconv"
 	"time"
 )
@@ -166,15 +168,23 @@ type ServerHealth struct {
 
 	// Role is the configured role of the server: voter, standby or observer.
 	Role string
+
+	// ClockAhead is by how much the clock of the server is ahead of that of the leader, negative
+	// when it is behind. ClockDiffers is set when it is more than one second. It does not count
+	// for Healthy.
+	ClockAhead   time.Duration
+	ClockDiffers bool
 }
 
 func (u *ServerHealth) MarshalJSON() ([]byte, error) {
 	type Alias ServerHealth
 	return json.Marshal(&struct {
 		LastContact string
+		ClockAhead  string
 		*Alias
 	}{
 		LastContact: u.LastContact.String(),
+		ClockAhead:  u.ClockAhead.String(),
 		Alias:       (*Alias)(u),
 	})
 }
@@ -183,6 +193,7 @@ func (u *ServerHealth) UnmarshalJSON(data []byte) error {
 	type Alias ServerHealth
 	aux := &struct {
 		LastContact string
+		ClockAhead  string
 		*Alias
 	}{
 		Alias: (*Alias)(u),
@@ -193,6 +204,11 @@ func (u *ServerHealth) UnmarshalJSON(data []byte) error {
 	var err error
 	if aux.LastContact != "" {
 		if u.LastContact, err = time.ParseDuration(aux.LastContact); err != nil {
+			return err
+		}
+	}
+	if aux.ClockAhead != "" {
+		if u.ClockAhead, err = time.ParseDuration(aux.ClockAhead); err != nil {
 			return err
 		}
 	}
@@ -246,11 +262,17 @@ func (op *Operator) AutopilotCASConfiguration(conf *AutopilotConfiguration, q *W
 }
 
 // AutopilotServerHealth is used to query Autopilot's top-level view of the health
-// of each Nomad server.
+// of each Nomad server. That a server is not healthy is no error: see Healthy of the reply.
 func (op *Operator) AutopilotServerHealth(q *QueryOptions) (*OperatorHealthReply, *QueryMeta, error) {
 	var out OperatorHealthReply
 	qm, err := op.c.query("/v1/operator/autopilot/health", &out, q)
 	if err != nil {
+		// The answer has the status 429 when a server is not healthy, with the same body.
+		var respErr UnexpectedResponseError
+		if errors.As(err, &respErr) && respErr.StatusCode() == http.StatusTooManyRequests &&
+			json.Unmarshal([]byte(respErr.Body()), &out) == nil {
+			return &out, &QueryMeta{}, nil
+		}
 		return nil, nil, err
 	}
 	return &out, qm, nil

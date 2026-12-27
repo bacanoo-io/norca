@@ -1607,11 +1607,32 @@ func appendNodeEvents(index uint64, node *structs.Node, events []*structs.NodeEv
 		node.Events = append(node.Events, e)
 	}
 
-	// Keep node events pruned to not exceed the max allowed
-	if l := len(node.Events); l > structs.MaxRetainedNodeEvents {
-		delta := l - structs.MaxRetainedNodeEvents
-		node.Events = node.Events[delta:]
+	// Keep node events pruned to not exceed the max allowed. Those about the clock count on their
+	// own: they push no other one out, and the leader reads from them what it has told (Norca).
+	clock := 0
+	for _, e := range node.Events {
+		if e.Subsystem == structs.NodeEventSubsystemClock {
+			clock++
+		}
 	}
+	dropClock := clock - structs.MaxRetainedClockEvents
+	dropOthers := len(node.Events) - clock - structs.MaxRetainedNodeEvents
+	if dropClock <= 0 && dropOthers <= 0 {
+		return
+	}
+	kept := make([]*structs.NodeEvent, 0, structs.MaxRetainedNodeEvents+structs.MaxRetainedClockEvents)
+	for _, e := range node.Events {
+		drop := &dropOthers
+		if e.Subsystem == structs.NodeEventSubsystemClock {
+			drop = &dropClock
+		}
+		if *drop > 0 {
+			*drop--
+			continue
+		}
+		kept = append(kept, e)
+	}
+	node.Events = kept
 }
 
 // upsertCSIPluginsForNode indexes csi plugins for volume retrieval, with health. It's called

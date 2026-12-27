@@ -286,6 +286,10 @@ const (
 	// retained for a single node
 	MaxRetainedNodeEvents = 10
 
+	// MaxRetainedClockEvents is the number of events about the clock of a node that are retained
+	// beside the others: when it began to differ, and when it agreed again (Norca).
+	MaxRetainedClockEvents = 2
+
 	// MaxRetainedNodeScores is the number of top scoring nodes for which we
 	// retain scoring metadata
 	MaxRetainedNodeScores = 5
@@ -782,6 +786,10 @@ type NodeUpdateStatusRequest struct {
 	// The leader completes an open mark of that history from it, as when the
 	// completing registration reached a leader that did not decide.
 	Resynced string
+
+	// Clock (Norca) is what the client found when it compared its clock with that of the leader
+	// at its last heartbeat, nil when it has nothing new.
+	Clock *ClockSample
 
 	// ResyncCompleted (Norca) is set by the leader only: the status update
 	// completes the node's open resync mark.
@@ -1802,6 +1810,9 @@ type NodeUpdateResponse struct {
 	Resync  *NodeResyncReply
 	Lineage string
 
+	// Clock (Norca) is the time of the leader, in the answer to a heartbeat of the node.
+	Clock *ServerClock
+
 	QueryMeta
 }
 
@@ -2144,6 +2155,7 @@ const (
 	NodeEventSubsystemCluster   = "Cluster"
 	NodeEventSubsystemScheduler = "Scheduler"
 	NodeEventSubsystemStorage   = "Storage"
+	NodeEventSubsystemClock     = "Clock"
 )
 
 const (
@@ -2507,7 +2519,8 @@ type Node struct {
 	StatusUpdatedAt int64
 
 	// Events is the most recent set of events generated for the node,
-	// retaining only MaxRetainedNodeEvents number at a time
+	// retaining only MaxRetainedNodeEvents number at a time, and
+	// MaxRetainedClockEvents about its clock
 	Events []*NodeEvent
 
 	// Drivers is a map of driver names to current driver information

@@ -65,6 +65,11 @@ type ServerHealth struct {
 
 	// Role is the configured role of the server: voter, standby or observer.
 	Role string
+
+	// ClockAhead is by how much the clock of the server is ahead of that of the leader, negative
+	// when it is behind. ClockDiffers says that it is too much.
+	ClockAhead   time.Duration
+	ClockDiffers bool
 }
 
 // RaftStats holds miscellaneous Raft metrics for a server, used by autopilot.
@@ -77,6 +82,9 @@ type RaftStats struct {
 
 	// LastIndex is the last log index this server has a record of in its Raft log.
 	LastIndex uint64
+
+	// Time is that of the clock of the server, in nanoseconds since the Unix epoch.
+	Time int64
 }
 
 func (s *RaftStats) ToAutopilotServerStats() *autopilot.ServerStats {

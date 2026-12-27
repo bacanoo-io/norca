@@ -115,7 +115,9 @@ func (s *Server) GetClusterHealth() *structs.OperatorHealthReply {
 		FailureTolerance: state.FailureTolerance,
 	}
 
+	clocks := s.statsFetcher.clocks()
 	for _, srv := range state.Servers {
+		clock := clocks[srv.Server.ID]
 		srvHealth := structs.ServerHealth{
 			ID:          string(srv.Server.ID),
 			Name:        srv.Server.Name,
@@ -129,6 +131,9 @@ func (s *Server) GetClusterHealth() *structs.OperatorHealthReply {
 			Healthy:     srv.Health.Healthy,
 			StableSince: srv.Health.StableSince,
 			Role:        string(serverRoleFromTag(srv.Server.Meta)),
+
+			ClockAhead:   clock.difference,
+			ClockDiffers: clock.differs(),
 		}
 
 		switch srv.Server.NodeStatus {
