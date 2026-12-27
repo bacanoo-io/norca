@@ -30,6 +30,8 @@ func (s *dockerLoggerServer) Start(ctx context.Context, req *proto.StartRequest)
 		TLSCert: req.TlsCert,
 		TLSKey:  req.TlsKey,
 		TLSCA:   req.TlsCa,
+
+		StartTime: req.StartTime,
 	}
 	err := s.impl.Start(opts)
 	if err != nil {

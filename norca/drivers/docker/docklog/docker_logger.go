@@ -5,12 +5,15 @@
 package docklog
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	docker "github.com/fsouza/go-dockerclient"
@@ -51,11 +54,25 @@ type StartOpts struct {
 	TLSCA   string
 }
 
+const (
+	// Overlap is by how much a logger that takes over begins before the last
+	// output that was collected: what was on its way then comes once more
+	// rather than not at all (Norca).
+	Overlap = 10 * time.Second
+
+	// drainTimeout is how long Stop waits for the output that Docker still has.
+	drainTimeout = 5 * time.Second
+
+	// inspectTimeout is how long the daemon has to say whether the container runs.
+	inspectTimeout = 30 * time.Second
+)
+
 // NewDockerLogger returns an implementation of the DockerLogger interface
 func NewDockerLogger(logger hclog.Logger) DockerLogger {
 	return &dockerLogger{
-		logger: logger,
-		doneCh: make(chan interface{}),
+		logger:   logger,
+		stopping: make(chan struct{}),
+		doneCh:   make(chan interface{}),
 	}
 }
 
@@ -68,7 +85,9 @@ type dockerLogger struct {
 	stdLock sync.Mutex
 
 	cancelCtx context.CancelFunc
-	doneCh    chan interface{}
+	stopping  chan struct{} // closed by the first Stop
+	stopOnce  sync.Once
+	doneCh    chan interface{} // closed when no more output comes
 }
 
 // Start log monitoring
@@ -89,60 +108,115 @@ func (d *dockerLogger) Start(opts *StartOpts) error {
 			d.logger.Error("log streaming ended with terminal error", "error", err)
 			return
 		}
-
-		sinceTime := time.Unix(opts.StartTime, 0)
-		backoff := 0.0
-
-		for {
-			logOpts := docker.LogsOptions{
-				Context:      ctx,
-				Container:    opts.ContainerID,
-				OutputStream: stdout,
-				ErrorStream:  stderr,
-				Since:        sinceTime.Unix(),
-				Follow:       true,
-				Stdout:       true,
-				Stderr:       true,
-
-				// When running in TTY, we must use a raw terminal.
-				// If not, we set RawTerminal to false to allow docker client
-				// to interpret special stdout/stderr messages
-				RawTerminal: opts.TTY,
-			}
-
-			err := client.Logs(logOpts)
-			if ctx.Err() != nil {
-				// If context is terminated then we can safely break the loop
-				return
-			} else if err == nil {
-				backoff = 0.0
-			} else if isLoggingTerminalError(err) {
-				d.logger.Error("log streaming ended with terminal error", "error", err)
-				return
-			} else if err != nil {
-				backoff = nextBackoff(backoff)
-				d.logger.Error("log streaming ended with error", "error", err, "retry_in", backoff)
-
-				time.Sleep(time.Duration(backoff) * time.Second)
-			}
-
-			sinceTime = time.Now()
-
-			container, err := client.InspectContainerWithOptions(docker.InspectContainerOptions{
-				ID: opts.ContainerID,
-			})
-			if err != nil {
-				_, notFoundOk := err.(*docker.NoSuchContainer)
-				if !notFoundOk {
-					return
-				}
-			} else if !container.State.Running {
-				return
-			}
-		}
+		d.collect(ctx, client, opts, stdout, stderr)
 	}()
 	return nil
 
+}
+
+// collect copies the output of the container until the container has ended and
+// all of its output is there, it does not exist any more, or the context ends.
+// After every other error it asks again, for the output since the last that it
+// got (Norca).
+func (d *dockerLogger) collect(ctx context.Context, client *docker.Client, opts *StartOpts, stdout, stderr io.Writer) {
+	var received atomic.Int64 // the time of the last output
+	note := func(w io.Writer) io.Writer { return &notingWriter{w: w, last: &received} }
+	since := opts.StartTime
+	backoff := 0.0
+	stopping := d.stopping
+
+	for {
+		before := received.Load()
+		err := client.Logs(docker.LogsOptions{
+			Context:      ctx,
+			Container:    opts.ContainerID,
+			OutputStream: note(stdout),
+			ErrorStream:  note(stderr),
+			Since:        since,
+			Follow:       true,
+			Stdout:       true,
+			Stderr:       true,
+
+			// When running in TTY, we must use a raw terminal.
+			// If not, we set RawTerminal to false to allow docker client
+			// to interpret special stdout/stderr messages
+			RawTerminal: opts.TTY,
+		})
+		if ctx.Err() != nil {
+			// If context is terminated then we can safely break the loop
+			return
+		}
+		if isLoggingTerminalError(err) {
+			d.logger.Error("log streaming ended with terminal error", "error", err)
+			return
+		}
+
+		running, inspectErr := isRunning(ctx, client, opts.ContainerID)
+		var gone *docker.NoSuchContainer
+		if errors.As(inspectErr, &gone) {
+			if err != nil {
+				d.logger.Warn("log streaming ended, the container does not exist any more", "error", err)
+			}
+			return
+		}
+		if err == nil && inspectErr == nil && !running {
+			return
+		}
+
+		if last := received.Load(); last != before {
+			backoff = 0.0
+			since = last
+			if err != nil {
+				// Output was cut off. A stream that ends well was
+				// read whole, and some logging drivers end each one.
+				since -= int64(Overlap / time.Second)
+			}
+			since = max(since, opts.StartTime)
+		}
+		backoff = nextBackoff(backoff)
+		wait := time.Duration(backoff * float64(time.Second))
+		if err := cmp.Or(err, inspectErr); err != nil {
+			d.logger.Error("log streaming ended with error", "error", err, "retry_in", wait)
+		}
+
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-stopping:
+			// The container has ended: one more try at once, as Stop
+			// does not wait for long. The next ones wait again.
+			stopping = nil
+		case <-ctx.Done():
+		}
+		timer.Stop()
+		if ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+// notingWriter notes the time of the last write, as Unix time.
+type notingWriter struct {
+	w    io.Writer
+	last *atomic.Int64
+}
+
+func (n *notingWriter) Write(p []byte) (int, error) {
+	written, err := n.w.Write(p)
+	if err == nil {
+		n.last.Store(time.Now().Unix())
+	}
+	return written, err
+}
+
+func isRunning(ctx context.Context, client *docker.Client, id string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, inspectTimeout)
+	defer cancel()
+	container, err := client.InspectContainerWithOptions(docker.InspectContainerOptions{Context: ctx, ID: id})
+	if err != nil {
+		return false, err
+	}
+	return container.State.Running, nil
 }
 
 // openStreams open logger stdout/stderr; should be called in a background goroutine to avoid locking up
@@ -190,9 +264,16 @@ func (d *dockerLogger) openStreams(ctx context.Context, opts *StartOpts) (stdout
 	return stdoutF, stderrF, nil
 }
 
-// Stop log monitoring
+// Stop log monitoring. It is called when the container has ended, and waits a
+// short time for the rest of the output.
 func (d *dockerLogger) Stop() error {
 	if d.cancelCtx != nil {
+		d.stopOnce.Do(func() { close(d.stopping) })
+		select {
+		case <-d.doneCh:
+		case <-time.After(drainTimeout):
+			d.logger.Warn("the last output of the container was not collected in time", "waited", drainTimeout)
+		}
 		d.cancelCtx()
 	}
 

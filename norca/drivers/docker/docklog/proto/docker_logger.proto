@@ -19,6 +19,7 @@ message StartRequest {
     string tls_key = 6;
     string tls_ca = 7;
     bool tty = 8;
+    int64 start_time = 9;
 }
 
 message StartResponse {

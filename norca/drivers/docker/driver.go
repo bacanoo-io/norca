@@ -262,7 +262,7 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 		if err != nil {
 			d.logger.Warn("failed to reattach to docker logger process", "error", err)
 
-			h.dlogger, h.dloggerPluginClient, err = d.setupNewDockerLogger(container, handle.Config, time.Now())
+			h.dlogger, h.dloggerPluginClient, err = d.setupNewDockerLogger(container, handle.Config, takeOverFrom(handle.Config))
 			if err != nil {
 				if err := dockerClient.StopContainer(handleState.ContainerID, 0); err != nil {
 					d.logger.Warn("failed to stop container during cleanup", "container_id", handleState.ContainerID, "error", err)
@@ -286,6 +286,39 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 	go h.run()
 
 	return nil
+}
+
+// takeOverFrom returns from when on a logger that takes the place of a lost one collects
+// the output of the task (Norca): a little before the last output that went into its log
+// files, or from the start when there is none.
+func takeOverFrom(cfg *drivers.TaskConfig) time.Time {
+	start := time.Unix(0, 0)
+	dir, err := taskfs.OpenDir(cfg.AllocDir, cfg.TaskDir().LogDir)
+	if err != nil {
+		return start
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir()
+	if err != nil {
+		return start
+	}
+
+	last := start
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), cfg.Name+".stdout.") && !strings.HasPrefix(entry.Name(), cfg.Name+".stderr.") {
+			continue
+		}
+		if fi, err := dir.Lstat(entry.Name()); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 && fi.ModTime().After(last) {
+			last = fi.ModTime()
+		}
+	}
+	if last.Equal(start) {
+		return start
+	}
+	if now := time.Now(); last.After(now) {
+		last = now
+	}
+	return last.Add(-docklog.Overlap)
 }
 
 func loggingIsEnabled(driverCfg *DriverConfig, taskCfg *drivers.TaskConfig) bool {
@@ -468,11 +501,12 @@ CREATE:
 
 	if err := handle.SetDriverState(h.buildState()); err != nil {
 		d.logger.Error("error encoding container occurred after startup, terminating container", "container_id", container.ID, "error", err)
+		dockerClient.RemoveContainer(docker.RemoveContainerOptions{ID: container.ID, Force: true})
 		if collectingLogs {
+			// after the container: the logger waits for the end of its output
 			dlogger.Stop()
 			pluginClient.Kill()
 		}
-		dockerClient.RemoveContainer(docker.RemoveContainerOptions{ID: container.ID, Force: true})
 		return nil, nil, err
 	}
 

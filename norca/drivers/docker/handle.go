@@ -256,8 +256,6 @@ func (h *taskHandle) shutdownLogger() {
 }
 
 func (h *taskHandle) run() {
-	defer h.shutdownLogger()
-
 	exitCode, werr := h.infinityClient.WaitContainer(h.containerID)
 	if werr != nil {
 		h.logger.Error("failed to wait for container; already terminated")
@@ -300,6 +298,10 @@ func (h *taskHandle) run() {
 			h.logger.Error("error stopping container", "error", err)
 		}
 	}
+
+	// The rest of the output, before the end of the task is known: what comes
+	// after it closes the log files and removes the container (Norca).
+	h.shutdownLogger()
 
 	// Set the result
 	h.exitResultLock.Lock()

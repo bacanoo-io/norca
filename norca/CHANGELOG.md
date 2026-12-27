@@ -1414,6 +1414,8 @@ REMOVED:
 
 * csi: A call to a plugin that is not ready yet, or does not answer in time, is made again, three times at most. Before, the client was meant to do that but gave up after the first error. The mount of a volume takes 5 minutes at most in all; then the start of the allocation fails with a reason that names the volume and the plugin. A stop of the allocation ends the mount and the wait for the claim at once. An unmount that hangs no longer holds up the stop for ever, and the volume stays claimed until it is unmounted.
 
+* docker: The last lines of a container are in its logs. Before, the collection was cut off as soon as the container had ended. Now the end of the task waits for them, for a few seconds at most. After a break of the stream of the logs, or a start of the agent that finds the logger process gone, the collection goes on from the last lines that it has, so some lines may be there twice. Before, the lines during a break were missing, and such a start collected the whole output again. An error of the Docker daemon no longer ends the collection for good.
+
 ## 1.6.5 (December 13, 2023)
 
 BUG FIXES:

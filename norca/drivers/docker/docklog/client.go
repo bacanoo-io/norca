@@ -27,6 +27,8 @@ func (c *dockerLoggerClient) Start(opts *StartOpts) error {
 		TlsCert: opts.TLSCert,
 		TlsKey:  opts.TLSKey,
 		TlsCa:   opts.TLSCA,
+
+		StartTime: opts.StartTime,
 	}
 	_, err := c.client.Start(context.Background(), req)
 	return err
