@@ -44,7 +44,7 @@ func (s *execSession) run(ctx context.Context) (exitCode int, err error) {
 	ctx, cancelFn := context.WithCancel(ctx)
 	defer cancelFn()
 
-	conn, err := s.startConnection()
+	conn, err := s.startConnection(ctx)
 	if err != nil {
 		return -2, err
 	}
@@ -72,20 +72,22 @@ func (s *execSession) run(ctx context.Context) (exitCode int, err error) {
 	}
 }
 
-func (s *execSession) startConnection() (*websocket.Conn, error) {
+func (s *execSession) startConnection(ctx context.Context) (*websocket.Conn, error) {
+	q := s.q.WithContext(ctx)
+
 	// First, attempt to connect to the node directly, but may fail due to network isolation
 	// and network errors.  Fallback to using server-side forwarding instead.
-	nodeClient, err := s.client.GetNodeClientWithTimeout(s.alloc.NodeID, ClientConnTimeout, s.q)
+	nodeClient, err := s.client.GetNodeClientWithTimeout(s.alloc.NodeID, ClientConnTimeout, q)
 	if err == NodeDownErr {
 		return nil, NodeDownErr
 	}
 
 	commandBytes, err := json.Marshal(s.command)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal command: %W", err)
+		return nil, fmt.Errorf("failed to marshal command: %w", err)
 	}
 
-	q := s.q.withParams(map[string]string{
+	q = q.withParams(map[string]string{
 		"tty":     strconv.FormatBool(s.tty),
 		"task":    s.task,
 		"command": string(commandBytes),

@@ -6,6 +6,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/tls"
@@ -541,10 +542,14 @@ type nodeLookup func(nodeID string, q *QueryOptions) (*Node, *QueryMeta, error)
 // client configured without a region. The region names the TLS certificate
 // of the nodes: assuming GlobalRegion failed every direct connection to a
 // node of another region. GlobalRegion stays the answer when the agent
-// cannot be asked, as a token without agent:read cannot.
-func (c *Client) agentRegion() string {
-	if region, err := c.Agent().Region(); err == nil && region != "" {
-		return region
+// cannot be asked, as a token without agent:read cannot. The token and the
+// context are those of q, the options of the call.
+func (c *Client) agentRegion(q *QueryOptions) string {
+	var self AgentSelf
+	if _, err := c.query("/v1/agent/self", &self, q); err == nil {
+		if region, _ := self.Config["Region"].(string); region != "" {
+			return region
+		}
 	}
 	return GlobalRegion
 }
@@ -573,7 +578,7 @@ func (c *Client) getNodeClientImpl(nodeID string, timeout time.Duration, q *Quer
 		// If the client is configured for a particular region use that
 		region = c.config.Region
 	default:
-		region = c.agentRegion()
+		region = c.agentRegion(q)
 	}
 
 	// Get an API client for the node
@@ -900,7 +905,13 @@ func (c *Client) rawQuery(endpoint string, q *QueryOptions) (io.ReadCloser, erro
 	return resp.Body, nil
 }
 
-// websocket makes a websocket request to the specific endpoint
+// websocketHandshakeTimeout is how long a websocket request waits for the
+// connection and the answer to its handshake, when the HTTP client has no
+// timeout.
+const websocketHandshakeTimeout = 45 * time.Second
+
+// websocket makes a websocket request to the specific endpoint. The context of
+// the options ends the wait for the connection, not the connection.
 func (c *Client) websocket(endpoint string, q *QueryOptions) (*websocket.Conn, *http.Response, error) {
 
 	transport, ok := c.httpClient.Transport.(*http.Transport)
@@ -910,11 +921,9 @@ func (c *Client) websocket(endpoint string, q *QueryOptions) (*websocket.Conn, *
 	dialer := websocket.Dialer{
 		ReadBufferSize:   4096,
 		WriteBufferSize:  4096,
-		HandshakeTimeout: c.httpClient.Timeout,
+		HandshakeTimeout: cmp.Or(c.httpClient.Timeout, websocketHandshakeTimeout),
 
 		// values to inherit from http client configuration
-		NetDial:         transport.Dial,
-		NetDialContext:  transport.DialContext,
 		Proxy:           transport.Proxy,
 		TLSClientConfig: transport.TLSClientConfig,
 	}
@@ -943,34 +952,53 @@ func (c *Client) websocket(endpoint string, q *QueryOptions) (*websocket.Conn, *
 	}
 	rhttp.URL.Scheme = wsScheme
 
-	conn, resp, err := dialer.Dial(rhttp.URL.String(), rhttp.Header)
+	// DialContext looks at the context only until the network connection is
+	// there, not while it waits for the answer to the handshake: closing the
+	// connection ends that wait.
+	ctx := rhttp.Context()
+	stop := func() bool { return true }
+	dialer.NetDialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialWith(dialCtx, transport, network, addr)
+		if err == nil {
+			stop = context.AfterFunc(ctx, func() { _ = conn.Close() })
+		}
+		return conn, err
+	}
+	conn, resp, err := dialer.DialContext(ctx, rhttp.URL.String(), rhttp.Header)
+	stop()
+	if ctx.Err() != nil {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return nil, nil, ctx.Err()
+	}
 
 	// check resp status code, as it's more informative than handshake error we get from ws library
 	if resp != nil && resp.StatusCode != http.StatusSwitchingProtocols {
-		var buf bytes.Buffer
-
-		if resp.Header.Get("Content-Encoding") == "gzip" {
-			greader, err := gzip.NewReader(resp.Body)
-			if err != nil {
-				return nil, nil, newUnexpectedResponseError(
-					fromStatusCode(resp.StatusCode),
-					withExpectedStatuses([]int{http.StatusSwitchingProtocols}),
-					withError(err))
-			}
-			io.Copy(&buf, greader)
-		} else {
-			io.Copy(&buf, resp.Body)
+		if err := c.autoUnzip(resp); err != nil {
+			return nil, nil, newUnexpectedResponseError(
+				fromStatusCode(resp.StatusCode),
+				withExpectedStatuses([]int{http.StatusSwitchingProtocols}),
+				withError(err))
 		}
-		resp.Body.Close()
-
 		return nil, nil, newUnexpectedResponseError(
-			fromStatusCode(resp.StatusCode),
-			withExpectedStatuses([]int{http.StatusSwitchingProtocols}),
-			withBody(fmt.Sprint(buf.Bytes())),
-		)
+			fromHTTPResponse(resp),
+			withExpectedStatuses([]int{http.StatusSwitchingProtocols}))
 	}
 
 	return conn, resp, err
+}
+
+// dialWith makes a connection as the transport does.
+func dialWith(ctx context.Context, transport *http.Transport, network, addr string) (net.Conn, error) {
+	switch {
+	case transport.DialContext != nil:
+		return transport.DialContext(ctx, network, addr)
+	case transport.Dial != nil:
+		return transport.Dial(network, addr)
+	default:
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
 }
 
 // query is used to do a GET request against an endpoint

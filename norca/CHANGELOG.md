@@ -192,6 +192,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* api: `Allocations.Exec` of the Go client ends with its context also while the connection is being set up, and it waits at most 45 seconds for a node or a server that accepts the connection and does not answer. The error of a refused `alloc exec` has the answer of the server as text; before, it was a list of numbers.
+
 * api: The Go client and the CLI expect the name `client.<region>.norca` in the certificate of a node that they connect to directly, as for `alloc fs`, `alloc logs` and `alloc exec`. Before, they expected the name of the agent (`tls_server_name`) or the address, so the connection failed and each of these calls went through the servers after a failed try.
 
 * api: A redirect that would turn a write into a read (status 301, 302 or 303, as from a proxy that sends `http` to `https`) is an error in the Go client and the CLI, and the error names the target. Before, a job that was stopped through such an address ran on, and the command reported success.
