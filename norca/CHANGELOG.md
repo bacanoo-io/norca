@@ -60,6 +60,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* dns: Lookups of names that no service has are limited in the DNS server of the client: 4096 different names at a time, and 1024 of one client address. Such a name keeps no query open at the servers any more. It is asked for again when it is looked up, after 1 second at first and after 30 seconds at most, so a service that is registered for the first time is found within that time. Over the limit, new names are answered with `SERVFAIL` until the others were not asked for during 5 seconds; services that are in use are answered as before.
+
 * network policies: The ingress rules of an allocation hold for the connections that its node forwards to it as well, such as those to its host ports. Before, some connections from other allocations of the same node were taken for traffic of the node itself, which is always allowed. An allocation that needs such a connection is allowed with a peer that selects it, as for a connection to the address of the allocation. The rules for forwarded connections are in the table `inet norca` of the network namespace of the node. Allocations that are running get them when their client is restarted with this version.
 
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.

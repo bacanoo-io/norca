@@ -119,7 +119,7 @@ type testServer struct {
 func newTestServer(t *testing.T, cfg Config, local structs.Topology) *testServer {
 	t.Helper()
 	catalog := newFakeCatalog()
-	cache := discovery.NewCache(testlog.HCLogger(t), catalog.rpc, func() string { return "" })
+	cache := discovery.NewOpenCache(testlog.HCLogger(t), catalog.rpc, func() string { return "" })
 	resolver := discovery.NewResolver(cache, func() structs.Topology { return local })
 
 	if cfg.Bind == "" {
@@ -428,4 +428,40 @@ func TestDNS_TopologyAcceptance(t *testing.T) {
 	s.catalog.set("eu", inst("a", "fsn1", "10.0.0.1", true), inst("b", "fsn1", "10.0.0.2", true))
 	eventually([]string{"10.0.0.1", "10.0.0.2"})
 
+}
+
+// Lookups of names that do not exist are answered until one client asked for
+// too many of them. That client still finds the services that are in use, and
+// the others are not affected.
+func TestDNS_ManyUnknownNames(t *testing.T) {
+	ci.Parallel(t)
+
+	s := newTestServer(t, Config{}, structs.Topology{Region: "eu", Datacenter: "dc1"})
+	s.catalog.set("eu",
+		instance("i1", "default", "api", "10.0.0.1", 80),
+		instance("i2", "default", "web", "10.0.0.2", 80))
+	must.Eq(t, []string{"10.0.0.1"}, answers(s.query(t, "api.service.norca", dns.TypeA)))
+
+	queryFrom := func(ip, name string) *dns.Msg {
+		m := new(dns.Msg)
+		m.SetQuestion(dns.Fqdn(name), dns.TypeA)
+		c := &dns.Client{Timeout: 5 * time.Second, Dialer: &net.Dialer{LocalAddr: &net.UDPAddr{IP: net.ParseIP(ip)}}}
+		resp, _, err := c.Exchange(m, s.Addr())
+		must.NoError(t, err)
+		return resp
+	}
+
+	refused := -1
+	for i := range 5000 {
+		rcode := queryFrom("127.0.0.1", fmt.Sprintf("n%d.service.norca", i)).Rcode
+		if rcode != dns.RcodeNameError {
+			must.Eq(t, dns.RcodeServerFailure, rcode)
+			refused = i
+			break
+		}
+	}
+	must.Greater(t, 500, refused)
+
+	must.Eq(t, []string{"10.0.0.1"}, answers(queryFrom("127.0.0.1", "api.service.norca")))
+	must.Eq(t, []string{"10.0.0.2"}, answers(queryFrom("127.0.0.2", "web.service.norca")))
 }

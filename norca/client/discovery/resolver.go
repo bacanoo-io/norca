@@ -38,6 +38,10 @@ type Query struct {
 	// first) but leaves no tier out. A service lookup of a task needs all
 	// instances; the DNS and the mTLS proxy select.
 	OrderOnly bool
+
+	// Source is who asks, for the limits of an open cache; empty for the
+	// client itself.
+	Source string
 }
 
 // Result is the answer to a lookup.
@@ -68,7 +72,7 @@ func NewResolver(cache *Cache, local func() structs.Topology) *Resolver {
 // Resolve answers q.
 func (r *Resolver) Resolve(ctx context.Context, q Query) (*Result, error) {
 	local := r.local()
-	regs, discovery, err := r.cache.Get(ctx, Key{Region: local.Region, Namespace: q.Namespace, Name: q.Name})
+	regs, discovery, err := r.cache.get(ctx, Key{Region: local.Region, Namespace: q.Namespace, Name: q.Name}, q.Source)
 	if err != nil {
 		return nil, err
 	}

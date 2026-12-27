@@ -258,6 +258,9 @@ func (s *Server) handle(w dns.ResponseWriter, req *dns.Msg) {
 			m.SetRcode(req, dns.RcodeRefused)
 			break
 		}
+		if host, _, err := net.SplitHostPort(w.RemoteAddr().String()); err == nil {
+			lookup.query.Source = host
+		}
 		s.answerService(m, req, q, zone, lookup)
 	}
 

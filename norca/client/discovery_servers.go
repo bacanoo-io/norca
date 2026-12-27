@@ -31,7 +31,7 @@ func (c *Client) setupDiscovery() error {
 	cfg := c.GetConfig()
 
 	if cfg.DNS.IsEnabled() {
-		cache := discovery.NewCache(c.logger, c.RPC, c.catalogToken)
+		cache := discovery.NewOpenCache(c.logger, c.RPC, c.catalogToken)
 		resolver := discovery.NewResolver(cache, c.Topology)
 
 		server, err := dns.New(c.logger, dns.Config{
