@@ -40,6 +40,10 @@ const (
 	BackupStatusPartial  = "partial"
 	BackupStatusFailed   = "failed"
 
+	// BackupStatusDeleting is written before the objects of a backup are deleted: from
+	// then on it is no backup any more, and the deletion is finished when it was stopped.
+	BackupStatusDeleting = "deleting"
+
 	// Statuses of a backup on a single destination.
 	BackupDestinationStatusVerified = "verified"
 	BackupDestinationStatusFailed   = "failed"
@@ -176,7 +180,7 @@ type BackupRecord struct {
 	// Trigger is "schedule", "manual" or "pre-restore".
 	Trigger string
 
-	// Status is "complete", "partial" or "failed".
+	// Status is "complete", "partial", "failed" or "deleting".
 	Status            string
 	StatusDescription string
 

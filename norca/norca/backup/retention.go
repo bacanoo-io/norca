@@ -16,17 +16,20 @@ import (
 // KeepHourly hours, KeepDaily days, KeepWeekly ISO weeks and KeepMonthly
 // months is kept (in UTC), as well as the MinKeep newest backups and every
 // pinned backup. Of the failed backups only the KeepFailed newest records
-// are kept.
+// are kept. A backup whose deletion was stopped comes first, whatever its age.
 func Expired(records []*structs.BackupRecord, r *RetentionConfig) []*structs.BackupRecord {
 	if r == nil {
 		r = DefaultRetention()
 	}
 
-	var usable, failed []*structs.BackupRecord
+	var expired, usable, failed []*structs.BackupRecord
 	for _, b := range records {
-		if b.Usable() {
+		switch {
+		case b.Status == structs.BackupStatusDeleting:
+			expired = append(expired, b)
+		case b.Usable():
 			usable = append(usable, b)
-		} else {
+		default:
 			failed = append(failed, b)
 		}
 	}
@@ -73,7 +76,6 @@ func Expired(records []*structs.BackupRecord, r *RetentionConfig) []*structs.Bac
 		}
 	}
 
-	var expired []*structs.BackupRecord
 	for _, b := range usable {
 		if _, ok := keep[b.ID]; !ok {
 			expired = append(expired, b)
@@ -87,11 +89,16 @@ func Expired(records []*structs.BackupRecord, r *RetentionConfig) []*structs.Bac
 	return expired
 }
 
-// CanDelete reports whether a backup may be deleted manually: pinned
+// ProtectedError refuses the deletion of a backup that is pinned, or kept by MinKeep.
+type ProtectedError struct{ reason string }
+
+func (e *ProtectedError) Error() string { return e.reason }
+
+// CanDelete returns a ProtectedError if a backup may not be deleted manually: pinned
 // backups and the MinKeep newest usable backups are protected.
 func CanDelete(b *structs.BackupRecord, records []*structs.BackupRecord, r *RetentionConfig) error {
 	if b.Pinned {
-		return fmt.Errorf("backup %s is pinned; unpin it first", b.ID)
+		return &ProtectedError{fmt.Sprintf("backup %s is pinned; unpin it first", b.ID)}
 	}
 	if !b.Usable() {
 		return nil
@@ -106,7 +113,7 @@ func CanDelete(b *structs.BackupRecord, records []*structs.BackupRecord, r *Rete
 		}
 	}
 	if newer < r.MinKeep {
-		return fmt.Errorf("backup %s is one of the %d newest backups kept by min_keep", b.ID, r.MinKeep)
+		return &ProtectedError{fmt.Sprintf("backup %s is one of the %d newest backups kept by min_keep", b.ID, r.MinKeep)}
 	}
 	return nil
 }

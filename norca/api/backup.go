@@ -31,6 +31,9 @@ const (
 	BackupStatusPartial  = "partial"
 	BackupStatusFailed   = "failed"
 
+	// BackupStatusDeleting is the status of a backup whose objects are being deleted.
+	BackupStatusDeleting = "deleting"
+
 	// Content types of a backup.
 	BackupContentNamespaces  = "namespaces"
 	BackupContentJobs        = "jobs"

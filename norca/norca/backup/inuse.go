@@ -62,13 +62,11 @@ func (m *Manager) checkUnused(backupID string) error {
 func (m *Manager) UseForRestore(record *structs.BackupRecord, write func() (uint64, error)) (uint64, error) {
 	m.recordsLock.Lock()
 	defer m.recordsLock.Unlock()
-	current, err := m.deps.State().BackupByID(nil, record.ID)
-	if err != nil {
-		return 0, err
-	}
 	// One that was found in a store only has no record.
-	if current == nil && record.ModifyIndex != 0 {
-		return 0, fmt.Errorf("backup %s was deleted", record.ID)
+	if record.ModifyIndex != 0 {
+		if _, err := m.recordToChange(record.ID); err != nil {
+			return 0, err
+		}
 	}
 	return write()
 }

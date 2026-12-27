@@ -70,7 +70,7 @@ func TestManager_BackupOfARestoreStays(t *testing.T) {
 			second, err := m.Save(SaveOptions{})
 			must.NoError(t, err)
 			if tc.stays {
-				_, err = m.Delete(first)
+				_, err = m.Delete(first.ID)
 				var inUse *InUseError
 				must.ErrorAs(t, err, &inUse)
 				must.ErrorContains(t, err, "restore-1")
@@ -117,10 +117,7 @@ func TestManager_UseForRestore(t *testing.T) {
 	defer m.SetLeader(false)
 	record, err := m.Save(SaveOptions{Pin: true})
 	must.NoError(t, err)
-	record.Pinned = false
-	_, err = m.Update(record)
-	must.NoError(t, err)
-	record, err = env.store.BackupByID(nil, record.ID)
+	record, err = m.Update(record.ID, func(r *structs.BackupRecord) error { r.Pinned = false; return nil })
 	must.NoError(t, err)
 
 	written := 0
@@ -129,10 +126,10 @@ func TestManager_UseForRestore(t *testing.T) {
 	must.NoError(t, err)
 	must.One(t, written)
 
-	_, err = m.Delete(record)
+	_, err = m.Delete(record.ID)
 	must.NoError(t, err)
 	_, err = m.UseForRestore(record, write)
-	must.ErrorContains(t, err, "was deleted")
+	must.ErrorIs(t, err, ErrNoRecord)
 	must.One(t, written)
 
 	// One that only a store has, as in another region after a disaster

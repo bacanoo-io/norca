@@ -384,13 +384,9 @@ func TestManager_Directory(t *testing.T) {
 	}
 
 	// Manual deletion.
-	unpinned := first.Copy()
-	unpinned.Pinned = false
-	_, err = m.Update(unpinned)
+	_, err = m.Update(first.ID, func(r *structs.BackupRecord) error { r.Pinned = false; return nil })
 	must.NoError(t, err)
-	rec, err := env.store.BackupByID(nil, first.ID)
-	must.NoError(t, err)
-	_, err = m.Delete(rec)
+	_, err = m.Delete(first.ID)
 	must.NoError(t, err)
 	must.StrNotContains(t, strings.Join(files(t, dir), "\n"), first.ID)
 }
@@ -436,7 +432,7 @@ func TestManager_DirectoryNotShared(t *testing.T) {
 	must.NotNil(t, rec)
 
 	// A manual deletion removes the record with a warning.
-	_, err = m.Delete(rec)
+	_, err = m.Delete(rec.ID)
 	must.NoError(t, err)
 	rec, err = env.store.BackupByID(nil, first.ID)
 	must.NoError(t, err)

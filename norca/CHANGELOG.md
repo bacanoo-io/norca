@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* backup: A deletion that was stopped half way, by an error of a store or a change of the leader, is finished by the next run of the retention. Before, it could fail for ever when a directory was one of the destinations. While a backup is being deleted its status is `deleting`, and it can not be pinned, labeled or restored; before, a pin was confirmed for a backup that was then gone, or the record came back without the backup.
+
 * drain: The drain of a node ends at its deadline only when all allocations that are left are marked to stop, and the leader tries a write again that failed, after a pause that grows from one second to 30. Before, a node could be reported as drained while its allocations ran on, and the drain of an empty node could go on for ever when the write of its end failed once. A forced drain does not wait any more for the deadline of another node.
 
 * deployments: The leader tries again, after a pause that grows from one second to 30, when a write or a query for a deployment fails. Before, a deployment whose failure could not be written once was watched no longer: it stayed `running` after its `progress_deadline`, without `auto_revert`, until another server became the leader. An evaluation or an automatic promotion that could not be written was lost in the same way.

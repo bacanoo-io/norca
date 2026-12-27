@@ -127,9 +127,13 @@ type Manager struct {
 	// runLock serializes backups and retention runs.
 	runLock sync.Mutex
 
-	// recordsLock is held from the look at the records that allows the deletion of a
-	// backup until it is gone, and while a restore of a backup is recorded.
+	// recordsLock is held from the look at the record of a backup until the write that
+	// follows from it: the deletion, a pin, labels, or a restore of the backup.
 	recordsLock sync.Mutex
+
+	// manifestLock is held while the objects of a backup are deleted, and while the
+	// manifest of one that is there is written again.
+	manifestLock sync.Mutex
 
 	// failures counts consecutive failures per destination.
 	failures map[string]int
@@ -489,8 +493,7 @@ func (m *Manager) noteReplacement(superseded, record *structs.BackupRecord) {
 	}
 	updated := superseded.Copy()
 	updated.StatusDescription += fmt.Sprintf("; the leader took backup %s instead (%s)", record.ID, record.Status)
-	if _, err := m.deps.Apply(structs.BackupUpsertRequestType|structs.IgnoreUnknownTypeFlag,
-		&structs.BackupUpsertRequest{Backups: []*structs.BackupRecord{updated}}); err != nil {
+	if _, err := m.upsert(updated); err != nil {
 		m.logger.Warn("failed to note the replacement of a backup", "backup_id", superseded.ID, "replacement", record.ID, "error", err)
 	}
 }
@@ -798,8 +801,7 @@ func (m *Manager) finish(ctx context.Context, cfg *Config, dests []Destination, 
 		return m.finishFailed(record, errors.New(record.StatusDescription))
 	}
 
-	if _, err := m.deps.Apply(structs.BackupUpsertRequestType|structs.IgnoreUnknownTypeFlag,
-		&structs.BackupUpsertRequest{Backups: []*structs.BackupRecord{record}}); err != nil {
+	if _, err := m.upsert(record); err != nil {
 		return nil, fmt.Errorf("backup %s was uploaded but could not be recorded: %w", record.ID, err)
 	}
 	metrics.SetGauge([]string{"server", "backup", "last_success_age_seconds"}, 0)
@@ -835,8 +837,7 @@ func (m *Manager) finishFailed(record *structs.BackupRecord, err error) (*struct
 	record.CompletedAt = time.Now().UTC()
 	metrics.IncrCounterWithLabels([]string{"server", "backup", "failures_total"}, 1,
 		[]metrics.Label{{Name: "destination", Value: "all"}})
-	if _, aerr := m.deps.Apply(structs.BackupUpsertRequestType|structs.IgnoreUnknownTypeFlag,
-		&structs.BackupUpsertRequest{Backups: []*structs.BackupRecord{record}}); aerr != nil {
+	if _, aerr := m.upsert(record); aerr != nil {
 		m.logger.Error("failed to record a failed backup", "backup_id", record.ID, "error", aerr)
 	}
 	return record, fmt.Errorf("backup %s failed: %w", record.ID, err)
@@ -994,41 +995,88 @@ func (m *Manager) writeManifest(ctx context.Context, dest Destination, record *s
 	return dest.Put(ctx, LatestKey, bytes.NewReader(buf), int64(len(buf)), "application/json")
 }
 
-// Update writes a changed backup record (pin, labels) to Raft and to the
-// manifests of the backup.
-func (m *Manager) Update(record *structs.BackupRecord) (uint64, error) {
+// ErrNoRecord is returned for a backup that has no record, or is being deleted.
+var ErrNoRecord = errors.New("backup not found")
+
+// recordToChange returns a copy of the current record of a backup that is not being
+// deleted. m.recordsLock must be held until the record is written.
+func (m *Manager) recordToChange(id string) (*structs.BackupRecord, error) {
+	record, err := m.deps.State().BackupByID(nil, id)
+	if err != nil {
+		return nil, err
+	}
+	if record == nil || record.Status == structs.BackupStatusDeleting {
+		return nil, fmt.Errorf("%w: %s", ErrNoRecord, id)
+	}
+	return record.Copy(), nil
+}
+
+// upsert writes the record of a backup to Raft.
+func (m *Manager) upsert(record *structs.BackupRecord) (uint64, error) {
+	return m.deps.Apply(structs.BackupUpsertRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.BackupUpsertRequest{Backups: []*structs.BackupRecord{record}})
+}
+
+// Update changes the record of a backup (pin, labels) in Raft, and the manifests of the
+// backup. change gets the current record.
+func (m *Manager) Update(id string, change func(*structs.BackupRecord) error) (*structs.BackupRecord, error) {
 	ctx, err := m.leaderContext()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	index, err := m.deps.Apply(structs.BackupUpsertRequestType|structs.IgnoreUnknownTypeFlag,
-		&structs.BackupUpsertRequest{Backups: []*structs.BackupRecord{record}})
+	record, err := m.updateRecord(id, change)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	for _, st := range record.Destinations {
+	m.manifestLock.Lock()
+	defer m.manifestLock.Unlock()
+	// A deletion that came first leaves no manifest, and another change its own.
+	current, err := m.deps.State().BackupByID(nil, id)
+	if err != nil || current == nil || current.Status == structs.BackupStatusDeleting {
+		return record, err
+	}
+	for _, st := range current.Destinations {
 		if st.Status != structs.BackupDestinationStatusVerified {
 			continue
 		}
 		dest, err := m.Destination(st.Name)
 		if err != nil {
-			m.logger.Warn("can't update the manifest of a backup", "backup_id", record.ID, "destination", st.Name, "error", err)
+			m.logger.Warn("can't update the manifest of a backup", "backup_id", id, "destination", st.Name, "error", err)
 			continue
 		}
-		if err := m.writeManifest(ctx, dest, record, st, false); err != nil {
-			m.logger.Warn("failed to update the manifest of a backup", "backup_id", record.ID, "destination", st.Name, "error", err)
+		if err := m.writeManifest(ctx, dest, current, st, false); err != nil {
+			m.logger.Warn("failed to update the manifest of a backup", "backup_id", id, "destination", st.Name, "error", err)
 		}
 	}
-	return index, nil
+	return record, nil
+}
+
+func (m *Manager) updateRecord(id string, change func(*structs.BackupRecord) error) (*structs.BackupRecord, error) {
+	m.recordsLock.Lock()
+	defer m.recordsLock.Unlock()
+	record, err := m.recordToChange(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := change(record); err != nil {
+		return nil, err
+	}
+	index, err := m.upsert(record)
+	if err != nil {
+		return nil, err
+	}
+	record.ModifyIndex = index
+	return record, nil
 }
 
 // Delete deletes the objects of a backup on the destinations that allow
-// pruning, then its record. The record stays if an object can't be deleted.
-// A backup that a restore needs is refused with an InUseError.
-func (m *Manager) Delete(record *structs.BackupRecord) (uint64, error) {
+// pruning, then its record. The record stays if an object can't be deleted,
+// and the retention tries it again. A backup that must stay is refused with a
+// ProtectedError or an InUseError.
+func (m *Manager) Delete(id string) (uint64, error) {
 	ctx, err := m.leaderContext()
 	if err != nil {
 		return 0, err
@@ -1039,55 +1087,18 @@ func (m *Manager) Delete(record *structs.BackupRecord) (uint64, error) {
 	}
 	m.runLock.Lock()
 	defer m.runLock.Unlock()
-	return m.deleteLocked(ctx, cfg, dests, record, true)
+	return m.deleteLocked(ctx, cfg, dests, id, true)
 }
 
-// deleteLocked deletes a backup. A backup that its record lists on a
-// directory destination but that is missing there is not deleted by the
-// retention (the directory may not be shared by the servers, see
-// sharedStorageHint); a manual deletion removes its record with a warning.
-func (m *Manager) deleteLocked(ctx context.Context, cfg *Config, dests []Destination, record *structs.BackupRecord, manual bool) (uint64, error) {
-	// Never delete outside the backup's own folder.
-	expected, err := PathFor(record.ID)
-	if err != nil || record.Path != expected {
-		return 0, fmt.Errorf("backup %s has an unexpected path %q", record.ID, record.Path)
-	}
-	m.recordsLock.Lock()
-	defer m.recordsLock.Unlock()
-	if err := m.checkUnused(record.ID); err != nil {
+// deleteLocked deletes a backup. First its record says so: from then on nobody uses the
+// backup, and when the deletion stops half way, the next one goes on with it.
+func (m *Manager) deleteLocked(ctx context.Context, cfg *Config, dests []Destination, id string, manual bool) (uint64, error) {
+	record, targets, err := m.startDeletion(cfg, dests, id, manual)
+	if err != nil {
 		return 0, err
 	}
-	// The destinations to delete from: those that allow pruning. A backup
-	// missing on a directory destination is checked before anything is
-	// deleted.
-	var targets []Destination
-	for _, st := range record.Destinations {
-		dcfg := cfg.Destination(st.Name)
-		if dcfg == nil || !dcfg.Prune {
-			continue
-		}
-		for _, d := range dests {
-			if d.Name() != st.Name {
-				continue
-			}
-			if dd, ok := d.(*dirDestination); ok && st.Status == structs.BackupDestinationStatusVerified {
-				found, err := dd.exists(record.Path)
-				if err != nil {
-					return 0, fmt.Errorf("failed to delete backup %s from %s: %w", record.ID, st.Name, err)
-				}
-				if !found {
-					if !manual {
-						return 0, fmt.Errorf("failed to delete backup %s from %s: %s", record.ID, st.Name,
-							sharedStorageHint(dd, record))
-					}
-					m.logger.Warn("deleting the record of a backup missing on a directory destination",
-						"backup_id", record.ID, "destination", st.Name, "error", sharedStorageHint(dd, record))
-					continue
-				}
-			}
-			targets = append(targets, d)
-		}
-	}
+	m.manifestLock.Lock()
+	defer m.manifestLock.Unlock()
 	for _, d := range targets {
 		if err := d.DeletePrefix(ctx, record.Path+"/"); err != nil {
 			return 0, fmt.Errorf("failed to delete backup %s from %s: %w", record.ID, d.Name(), err)
@@ -1097,41 +1108,111 @@ func (m *Manager) deleteLocked(ctx context.Context, cfg *Config, dests []Destina
 		&structs.BackupDeleteRequest{IDs: []string{record.ID}})
 }
 
-// prune deletes the backups the retention expires. Only the leader of the
-// region deletes, and only within its own prefix.
+// startDeletion marks a backup as one that is being deleted, unless it must stay, and
+// returns the destinations to delete it from: those that allow pruning.
+func (m *Manager) startDeletion(cfg *Config, dests []Destination, id string, manual bool) (*structs.BackupRecord, []Destination, error) {
+	m.recordsLock.Lock()
+	defer m.recordsLock.Unlock()
+	records, err := m.deps.State().BackupsList(nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	i := slices.IndexFunc(records, func(r *structs.BackupRecord) bool { return r.ID == id })
+	if i < 0 {
+		return nil, nil, fmt.Errorf("%w: %s", ErrNoRecord, id)
+	}
+	record := records[i].Copy()
+
+	// Never delete outside the backup's own folder.
+	expected, err := PathFor(record.ID)
+	if err != nil || record.Path != expected {
+		return nil, nil, fmt.Errorf("backup %s has an unexpected path %q", record.ID, record.Path)
+	}
+	started := record.Status == structs.BackupStatusDeleting
+	if !started {
+		// The retention looked at older records: the pin can be new.
+		if manual || record.Pinned {
+			if err := CanDelete(record, records, cfg.Retention); err != nil {
+				return nil, nil, err
+			}
+		}
+		if err := m.checkUnused(record.ID); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	var targets []Destination
+	for _, st := range record.Destinations {
+		dcfg := cfg.Destination(st.Name)
+		i := slices.IndexFunc(dests, func(d Destination) bool { return d.Name() == st.Name })
+		if dcfg == nil || !dcfg.Prune || i < 0 {
+			continue
+		}
+		if !started && st.Status == structs.BackupDestinationStatusVerified {
+			if missing, err := m.missingOnShared(dests[i], record, manual); err != nil {
+				return nil, nil, fmt.Errorf("failed to delete backup %s from %s: %w", record.ID, st.Name, err)
+			} else if missing {
+				continue
+			}
+		}
+		targets = append(targets, dests[i])
+	}
+	if !started {
+		record.Status = structs.BackupStatusDeleting
+		if _, err := m.upsert(record); err != nil {
+			return nil, nil, err
+		}
+	}
+	return record, targets, nil
+}
+
+// missingOnShared reports whether a backup that its record lists on a directory
+// destination is not there. That is an error for the retention (the directory may not be
+// shared by the servers, see sharedStorageHint); a manual deletion removes the record with
+// a warning.
+func (m *Manager) missingOnShared(dest Destination, record *structs.BackupRecord, manual bool) (bool, error) {
+	d, ok := dest.(*dirDestination)
+	if !ok {
+		return false, nil
+	}
+	found, err := d.exists(record.Path)
+	if err != nil || found {
+		return false, err
+	}
+	if !manual {
+		return true, errors.New(sharedStorageHint(d, record))
+	}
+	m.logger.Warn("deleting the record of a backup missing on a directory destination",
+		"backup_id", record.ID, "destination", d.name, "error", sharedStorageHint(d, record))
+	return true, nil
+}
+
+// prune deletes the backups the retention expires, and those whose deletion was stopped.
+// Only the leader of the region deletes, and only within its own prefix.
 func (m *Manager) prune(ctx context.Context, cfg *Config, dests []Destination) error {
 	records, err := m.deps.State().BackupsList(nil)
 	if err != nil {
 		return err
 	}
-	retention := cfg.Retention
-	if retention == nil {
-		retention = DefaultRetention()
-	}
 	var errs []string
-	for _, record := range Expired(records, retention) {
+	for _, record := range Expired(records, cfg.Retention) {
 		var inUse *InUseError
-		if _, err := m.deleteLocked(ctx, cfg, dests, record, false); errors.As(err, &inUse) {
+		var protected *ProtectedError
+		_, err := m.deleteLocked(ctx, cfg, dests, record.ID, false)
+		switch {
+		case errors.Is(err, ErrNoRecord):
+		case errors.As(err, &inUse), errors.As(err, &protected):
 			m.logger.Info("backup kept by the retention", "backup_id", record.ID, "reason", err.Error())
-			continue
-		} else if err != nil {
+		case err != nil:
 			errs = append(errs, err.Error())
-			continue
+		default:
+			m.logger.Info("backup expired by retention", "backup_id", record.ID)
 		}
-		m.logger.Info("backup expired by retention", "backup_id", record.ID)
 	}
 	if len(errs) > 0 {
 		return errors.New(joinErrors(errs))
 	}
 	return nil
-}
-
-// RetentionOrDefault returns the effective retention.
-func (c *Config) RetentionOrDefault() *RetentionConfig {
-	if c.Retention == nil {
-		return DefaultRetention()
-	}
-	return c.Retention
 }
 
 // ReadDestination picks the destination to read a backup from: the named

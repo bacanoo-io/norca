@@ -81,7 +81,7 @@ type scheduleState struct {
 func (c *Config) schedule(records []*structs.BackupRecord, region string, now time.Time) scheduleState {
 	var st scheduleState
 	for _, b := range records {
-		if b.Trigger != structs.BackupTriggerSchedule {
+		if b.Trigger != structs.BackupTriggerSchedule || b.Status == structs.BackupStatusDeleting {
 			continue
 		}
 		if b.Usable() {

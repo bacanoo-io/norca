@@ -264,11 +264,13 @@ func TestManager_UpdateDelete(t *testing.T) {
 	must.NoError(t, err)
 
 	// Pin and label.
-	updated := first.Copy()
-	updated.Pinned = true
-	updated.Labels = map[string]string{"note": "keep"}
-	_, err = m.Update(updated)
+	updated, err := m.Update(first.ID, func(r *structs.BackupRecord) error {
+		r.Pinned = true
+		r.Labels = map[string]string{"note": "keep"}
+		return nil
+	})
 	must.NoError(t, err)
+	must.True(t, updated.Pinned)
 	var manifest Manifest
 	must.NoError(t, json.Unmarshal(env.s3.Object("bucket-primary", "norca/eu/"+first.Path+"/"+ManifestKey), &manifest))
 	must.True(t, manifest.Pinned)
@@ -301,11 +303,13 @@ func TestManager_UpdateDelete(t *testing.T) {
 	must.True(t, found)
 
 	// Manual deletion.
+	_, err = m.Delete(first.ID)
+	must.ErrorContains(t, err, "pinned")
+	_, err = m.Update(first.ID, func(r *structs.BackupRecord) error { r.Pinned = false; return nil })
+	must.NoError(t, err)
+	_, err = m.Delete(first.ID)
+	must.NoError(t, err)
 	stored, err := env.store.BackupByID(nil, first.ID)
-	must.NoError(t, err)
-	_, err = m.Delete(stored)
-	must.NoError(t, err)
-	stored, err = env.store.BackupByID(nil, first.ID)
 	must.NoError(t, err)
 	must.Nil(t, stored)
 }
