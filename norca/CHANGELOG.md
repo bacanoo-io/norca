@@ -224,6 +224,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* autoscaler: The maximum of application values and reported values that are all negative is the largest of them. Before, it was 0.
+
 * autoscaler: Application values and reported values are taken again as soon as a clock of the leader that was ahead is set back. Before, they were left out until the wrong time had come, and scale downs were held for as long.
 
 * autoscaler: An evaluation does not scale any more after its run has ended, with the leadership or by a new configuration.

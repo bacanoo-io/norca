@@ -140,13 +140,11 @@ func (r *valueRing) add(slot, start int64, v structs.AppUsageValue) bool {
 		return false
 	}
 	if b.start != start {
-		*b = valueBucket{start: start}
+		*b = valueBucket{start: start, max: v.Max} // may be negative
 	}
 	b.weight += w
 	b.sum = sum
-	if v.Max > b.max {
-		b.max = v.Max
-	}
+	b.max = max(b.max, v.Max)
 	return true
 }
 
@@ -797,7 +795,8 @@ func (c *usageCollector) queryApp(now time.Time, key targetKey, name string, fro
 // buckets that overlap [fromNano, toNano] (Unix nanoseconds), each width
 // nanoseconds long; ok is false when none holds a value.
 func (r *valueRing) aggregate(fromNano, toNano, width int64) (agg usageAggregate, ok bool) {
-	var weight, sum, maxValue float64
+	var weight, sum float64
+	maxValue := math.Inf(-1) // the values may all be negative
 	for i := range r.buckets {
 		b := &r.buckets[i]
 		if b.start == 0 || b.weight == 0 || b.start+width <= fromNano || b.start > toNano {
@@ -805,9 +804,7 @@ func (r *valueRing) aggregate(fromNano, toNano, width int64) (agg usageAggregate
 		}
 		weight += b.weight
 		sum += b.sum
-		if b.max > maxValue {
-			maxValue = b.max
-		}
+		maxValue = max(maxValue, b.max)
 	}
 	if weight == 0 {
 		return usageAggregate{}, false

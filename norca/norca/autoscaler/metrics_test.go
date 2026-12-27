@@ -1036,3 +1036,17 @@ func TestUsageCollector_ClockSetBack(t *testing.T) {
 		must.Eq(t, 7.0, reported.max)
 	}
 }
+
+// The maximum of values that are all negative is the largest of them, not 0.
+func TestValueRing_NegativeMax(t *testing.T) {
+	ci.Parallel(t)
+	const width = int64(time.Second)
+	r := &valueRing{}
+	for i, v := range []float64{-5, -3, -4} {
+		slot := int64(i / 2) // two in the first bucket
+		must.True(t, r.add(slot, (slot+1)*width, structs.AppUsageValue{Avg: v, Max: v, Samples: 1}))
+	}
+	agg, ok := r.aggregate(0, 10*width, width)
+	must.True(t, ok)
+	must.Eq(t, usageAggregate{avg: -4, max: -3}, agg)
+}
