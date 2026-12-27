@@ -24,7 +24,7 @@ type RebalancerConfig struct {
 	// DryRun makes the rebalancer publish its decisions without draining.
 	DryRun *bool `hcl:"dry_run"`
 
-	// Interval is how often the pools are looked at.
+	// Interval is how often the pools are looked at, at least 30s.
 	Interval string `hcl:"interval"`
 
 	// MaxConcurrentDrains is the number of rebalance drains that may run

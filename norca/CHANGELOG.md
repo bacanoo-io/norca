@@ -2,6 +2,8 @@
 
 BREAKING CHANGES:
 
+* rebalancer: The `interval` of the `rebalancer` block must be at least `30s` (default `5m`), and an agent with a shorter one does not start. Before, every time above 0 was taken, and with a very short one the leader looked at the pools without a pause.
+
 * jobs: A job whose ID ends in a request of the HTTP API for a job, such as `db/scale` or `web/versions`, is refused when it is registered, planned, validated or reverted to: a client that sends the `/` of the ID as it is would reach the job before it. The endings are `/evaluate`, `/allocations`, `/evaluations`, `/periodic/force`, `/plan`, `/disruption`, `/summary`, `/dispatch`, `/versions`, `/revert`, `/deployments`, `/deployment`, `/stable`, `/scale`, `/services` and `/submission`. Such a job that is registered already goes on running, and can be read and stopped; register it under another ID to change it.
 
 * autoscaler: A node group always has at least one node, which shows what its machines are. `min` is 1 when it is left out, and a `min` or `max` of 0, of the group or of a window of its `schedule`, is refused. A group that was stored with a 0 stays writable, and the 0 is read as 1. Blocked work buys nodes only in a group that has a ready node. A new group, or one whose nodes are all down, gets its minimum, and the nodes for the work once a node is ready; the event at the group and the reason at the job say so. Work adds no node beside nodes that are down while the operator of the group replaces them one after the other. When something is broken on every node of a group, one more is tried for the work, not all that it would need. Before, a group without a node bought for work on what its spec says, and could be given up for it without a node that shows why.
