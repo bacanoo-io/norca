@@ -138,3 +138,89 @@ func TestConnPool_SilentServer(t *testing.T) {
 		}
 	}
 }
+
+// taggedConn tells which TLS settings made a connection.
+type taggedConn struct {
+	net.Conn
+	settings string
+}
+
+// blockingWrap is a TLS wrapper that stops in the middle of the first dial.
+func blockingWrap(settings string, made chan<- *taggedConn) (wrap tlsutil.RegionWrapper, dialing <-chan struct{}, goOn chan<- struct{}) {
+	in, out := make(chan struct{}), make(chan struct{})
+	return func(_ string, c net.Conn) (net.Conn, error) {
+		conn := &taggedConn{Conn: c, settings: settings}
+		made <- conn
+		close(in)
+		<-out
+		return conn, nil
+	}, in, out
+}
+
+// A connection that is being made while the TLS settings are replaced is made
+// again with the new ones.
+func TestConnPool_ReloadTLS_WhileDialing(t *testing.T) {
+	ci.Parallel(t)
+	addr := yamuxListener(t)
+	made := make(chan *taggedConn, 4)
+	oldWrap, dialing, goOn := blockingWrap("old", made)
+	p := NewPool(testlog.HCLogger(t), time.Minute, 2, oldWrap)
+	defer func() { _ = p.Shutdown() }()
+
+	acquired := make(chan error, 1)
+	go func() {
+		conn, err := p.acquire("global", addr)
+		if err == nil {
+			conn.releaseUse()
+		}
+		acquired <- err
+	}()
+	<-dialing
+	p.ReloadTLS(func(_ string, c net.Conn) (net.Conn, error) {
+		conn := &taggedConn{Conn: c, settings: "new"}
+		made <- conn
+		return conn, nil
+	})
+	close(goOn)
+	must.NoError(t, <-acquired)
+
+	first := <-made
+	must.Eq(t, "old", first.settings)
+	_, err := first.Write([]byte("x"))
+	must.ErrorIs(t, err, net.ErrClosed)
+	select {
+	case second := <-made:
+		must.Eq(t, "new", second.settings)
+	default:
+		t.Fatal("the pool has the connection with the old settings")
+	}
+	p.Lock()
+	defer p.Unlock()
+	must.MapLen(t, 1, p.pool)
+	must.False(t, p.pool[addr.String()].IsClosed())
+}
+
+// After its shutdown a pool has no connections, also none that was being made.
+func TestConnPool_Shutdown_WhileDialing(t *testing.T) {
+	ci.Parallel(t)
+	addr := yamuxListener(t)
+	made := make(chan *taggedConn, 1)
+	wrap, dialing, goOn := blockingWrap("", made)
+	p := NewPool(testlog.HCLogger(t), time.Minute, 2, wrap)
+
+	acquired := make(chan error, 1)
+	go func() {
+		_, err := p.acquire("global", addr)
+		acquired <- err
+	}()
+	<-dialing
+	must.NoError(t, p.Shutdown())
+	close(goOn)
+	must.ErrorIs(t, <-acquired, errShutdown)
+	_, err := (<-made).Write([]byte("x"))
+	must.ErrorIs(t, err, net.ErrClosed)
+
+	_, err = p.acquire("global", addr)
+	must.ErrorIs(t, err, errShutdown)
+	must.MapEmpty(t, p.pool)
+}

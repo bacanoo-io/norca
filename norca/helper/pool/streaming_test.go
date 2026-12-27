@@ -121,3 +121,51 @@ func TestConnPool_StreamingRPC_Reaped(t *testing.T) {
 		}),
 		wait.Timeout(10*time.Second), wait.Gap(50*time.Millisecond)))
 }
+
+// A stream that the other side opened may be closed twice as well: the handler
+// of a streaming RPC and its caller both do it. The connection stays in use as
+// long as another stream runs on it.
+func TestConn_AcceptStream_ClosedTwice(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	must.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+	sessions := make(chan *yamux.Session, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_, _ = io.ReadFull(conn, make([]byte, 1))
+		if session, err := yamux.Server(conn, nil); err == nil {
+			sessions <- session
+		}
+	}()
+
+	pool := newTestPool(t)
+	t.Cleanup(func() { _ = pool.Shutdown() })
+	conn, err := pool.acquire("test", ln.Addr())
+	must.NoError(t, err)
+	conn.releaseUse()
+	session := <-sessions
+	accept := func() net.Conn {
+		_, err := session.OpenStream()
+		must.NoError(t, err)
+		stream, err := conn.AcceptStream()
+		must.NoError(t, err)
+		return stream
+	}
+
+	first := accept()
+	must.NoError(t, first.Close())
+	_ = first.Close()
+	must.Eq(t, 0, atomic.LoadInt32(&conn.refCount))
+
+	second := accept()
+	must.Eq(t, 1, atomic.LoadInt32(&conn.refCount))
+
+	// Taken out of the pool, the connection is closed with its last stream.
+	pool.clearConn(conn)
+	must.False(t, conn.IsClosed())
+	must.NoError(t, second.Close())
+	must.True(t, conn.IsClosed())
+}

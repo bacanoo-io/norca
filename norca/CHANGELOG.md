@@ -385,6 +385,10 @@ BUG FIXES:
 
 * server: A server that comes back with its data directory under a new name, such as a container or VM with a new host name and its old volume, stays in the Raft configuration. Before, the leader took it out because its old name had left or failed, often within a second and again at each look at the members, once a minute and after a change of the leader. The region then ran with fewer servers than it seemed to, down to the leader alone. When the address stayed the same, other servers could also lose the way to it, and answered with `No cluster leader` when it was the leader. When it fails under its new name, it stays too, as any other failed server does, until autopilot removes it, within `min_quorum` and with `cleanup_dead_servers`, or `norca server force-leave` does. The names in `norca operator raft list-peers` are those of the live servers.
 
+* client: A session such as `alloc logs`, `alloc exec` or `alloc fs` no longer ends in the middle when the client talks to another server meanwhile and an earlier session went over the same connection: the client took the connection for an unused one and closed it after 5 minutes. A connection that failed is closed once its last session ends.
+
+* tls: After a reload of the TLS configuration, no connection to a server goes on with the old certificate, or without TLS, because it was being made at that moment.
+
 * jobs: `count = 0` in a group of a `system` job gets a warning, in the answers of the API too: it counts as 1, as before, and the job runs on every suitable node. Before, nothing said so.
 
 * rpc: A connection between two servers is free again when a streaming request that went through it has ended, such as logs, `alloc exec`, `monitor`, events or a snapshot. Before, it counted as in use for good: it was not closed when it was idle, and could stay open until the server stopped. When the connection was broken, streaming requests failed on it until another request replaced it; now the next one gets a new connection.

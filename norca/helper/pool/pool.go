@@ -24,6 +24,10 @@ import (
 	"github.com/hashicorp/yamux"
 )
 
+// errShutdown is the error of a call that needs a connection of a pool that
+// is shut down.
+var errShutdown = errors.New("rpc error: shutdown")
+
 // NewClientCodec returns a new rpc.ClientCodec to be used to make RPC calls.
 func NewClientCodec(conn io.ReadWriteCloser) rpc.ClientCodec {
 	return msgpackrpc.NewCodecFromHandle(true, true, conn, structs.MsgpackHandle)
@@ -147,26 +151,23 @@ func (c *Conn) AcceptStream() (net.Conn, error) {
 	}
 
 	c.markForUse()
-	return &incomingStream{
-		Stream: s,
-		parent: c,
-	}, nil
+	return &pooledStream{Stream: s, parent: c}, nil
 }
 
-// incomingStream wraps yamux.Stream but frees the underlying yamux.Session
-// when closed
-type incomingStream struct {
+// pooledStream is a stream for a streaming RPC or for the requests of the
+// other side. It owns one use of its connection, which it gives back when it
+// is closed for the first time: the handlers and their callers may both
+// close it.
+type pooledStream struct {
 	*yamux.Stream
 
-	parent *Conn
+	parent  *Conn
+	release sync.Once
 }
 
-func (s *incomingStream) Close() error {
+func (s *pooledStream) Close() error {
 	err := s.Stream.Close()
-
-	// always release parent even if error
-	s.parent.releaseUse()
-
+	s.release.Do(s.parent.releaseUse)
 	return err
 }
 
@@ -196,8 +197,11 @@ type ConnPool struct {
 	// wait on to close; the attempt keeps the error of the first thread.
 	limiter map[string]*dialAttempt
 
-	// TLS wrapper
-	tlsWrap tlsutil.RegionWrapper
+	// tlsWrap is the TLS wrapper of new connections. tlsGeneration goes up
+	// with each new one, so that a connection that was being made with an
+	// older wrapper is not taken into the pool.
+	tlsWrap       tlsutil.RegionWrapper
+	tlsGeneration uint64
 
 	// Used to indicate the pool is shutdown
 	shutdown   bool
@@ -253,7 +257,8 @@ func (p *ConnPool) Shutdown() error {
 	return nil
 }
 
-// ReloadTLS reloads TLS configuration on the fly
+// ReloadTLS reloads TLS configuration on the fly. The connections of the old
+// configuration are closed, those that are being made too.
 func (p *ConnPool) ReloadTLS(tlsWrap tlsutil.RegionWrapper) {
 	p.Lock()
 	defer p.Unlock()
@@ -264,6 +269,7 @@ func (p *ConnPool) ReloadTLS(tlsWrap tlsutil.RegionWrapper) {
 	}
 	p.pool = make(map[string]*Conn)
 	p.tlsWrap = tlsWrap
+	p.tlsGeneration++
 }
 
 // SetConnListener is used to listen to new connections being made. The
@@ -288,6 +294,10 @@ func (p *ConnPool) acquire(region string, addr net.Addr) (*Conn, error) {
 	// here since it should the vastly more common case than the rest
 	// of the code here.
 	p.Lock()
+	if p.shutdown {
+		p.Unlock()
+		return nil, errShutdown
+	}
 	c := p.pool[addr.String()]
 	if c != nil {
 		c.markForUse()
@@ -309,35 +319,14 @@ func (p *ConnPool) acquire(region string, addr net.Addr) (*Conn, error) {
 	// If we are the lead thread, make the new connection and then wake
 	// everybody else up to see if we got it.
 	if isLeadThread {
-		c, err := p.getNewConn(region, addr)
-		p.Lock()
-		delete(p.limiter, addr.String())
-		attempt.err = err
-		close(attempt.done)
-		if err != nil {
-			p.Unlock()
-			return nil, err
-		}
-
-		p.pool[addr.String()] = c
-
-		// If there is a connection listener, notify them of the new connection.
-		if p.connListener != nil {
-			select {
-			case p.connListener <- c:
-			default:
-			}
-		}
-
-		p.Unlock()
-		return c, nil
+		return p.connect(region, addr, attempt)
 	}
 
 	// Otherwise, wait for the lead thread to attempt the connection
 	// and use what's in the pool at that point.
 	select {
 	case <-p.shutdownCh:
-		return nil, fmt.Errorf("rpc error: shutdown")
+		return nil, errShutdown
 	case <-attempt.done:
 	}
 
@@ -351,6 +340,53 @@ func (p *ConnPool) acquire(region string, addr net.Addr) (*Conn, error) {
 
 	p.Unlock()
 	return nil, attempt.waiterError()
+}
+
+// connect makes the connection of the lead thread, puts it into the pool and
+// wakes the threads that wait for the attempt.
+func (p *ConnPool) connect(region string, addr net.Addr, attempt *dialAttempt) (*Conn, error) {
+	for {
+		p.Lock()
+		tlsWrap, generation := p.tlsWrap, p.tlsGeneration
+		p.Unlock()
+
+		c, err := p.getNewConn(region, addr, tlsWrap)
+
+		p.Lock()
+		if generation != p.tlsGeneration && !p.shutdown {
+			// The TLS settings were replaced meanwhile: neither this
+			// connection nor its error is one of the new settings.
+			p.Unlock()
+			if c != nil {
+				c.Close()
+			}
+			continue
+		}
+		if p.shutdown {
+			// Nobody would close the connection any more.
+			if c != nil {
+				c.Close()
+			}
+			c, err = nil, errShutdown
+		}
+
+		delete(p.limiter, addr.String())
+		attempt.err = err
+		close(attempt.done)
+		if err == nil {
+			p.pool[addr.String()] = c
+
+			// If there is a connection listener, notify them of the new connection.
+			if p.connListener != nil {
+				select {
+				case p.connListener <- c:
+				default:
+				}
+			}
+		}
+		p.Unlock()
+		return c, err
+	}
 }
 
 // dialAttempt is the connection attempt of the lead thread to an address,
@@ -372,8 +408,8 @@ func (a *dialAttempt) waiterError() error {
 }
 
 // getNewConn is used to return a new connection
-func (p *ConnPool) getNewConn(region string, addr net.Addr) (*Conn, error) {
-	conn, err := Dial(addr.String(), DialTimeout, tlsutil.RegionSpecificWrapper(region, p.tlsWrap), RpcMultiplexV2, nil)
+func (p *ConnPool) getNewConn(region string, addr net.Addr, tlsWrap tlsutil.RegionWrapper) (*Conn, error) {
+	conn, err := Dial(addr.String(), DialTimeout, tlsutil.RegionSpecificWrapper(region, tlsWrap), RpcMultiplexV2, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -465,28 +501,14 @@ func (p *ConnPool) StreamingRPC(region string, addr net.Addr) (net.Conn, error) 
 		return nil, fmt.Errorf("failed to open a streaming connection: %v", err)
 	}
 
-	if _, err := s.Write([]byte{byte(RpcStreaming)}); err != nil {
+	stream := &pooledStream{Stream: s, parent: conn}
+	if _, err := stream.Write([]byte{byte(RpcStreaming)}); err != nil {
 		p.clearConn(conn)
-		conn.releaseUse()
+		stream.Close()
 		return nil, err
 	}
 
-	return &outgoingStream{Stream: s, parent: conn}, nil
-}
-
-// outgoingStream is the stream of a streaming RPC. The connection is in use until it is
-// closed; the callers may close it more than once.
-type outgoingStream struct {
-	*yamux.Stream
-
-	parent  *Conn
-	release sync.Once
-}
-
-func (s *outgoingStream) Close() error {
-	err := s.Stream.Close()
-	s.release.Do(s.parent.releaseUse)
-	return err
+	return stream, nil
 }
 
 // RPC is used to make an RPC call to a remote host
