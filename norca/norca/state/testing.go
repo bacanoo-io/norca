@@ -63,6 +63,7 @@ func TestAllRows(t testing.TB, s *StateStore) map[string][]any {
 		if err != nil {
 			t.Fatalf("table %s: %v", table, err)
 		}
+		rows[table] = []any{}
 		for raw := iter.Next(); raw != nil; raw = iter.Next() {
 			rows[table] = append(rows[table], raw)
 		}

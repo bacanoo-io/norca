@@ -220,6 +220,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* csi: A reader that waits for a change of CSI plugins (`GET /v1/plugins` and `/v1/plugin/csi/<id>` with an `index`) learns that a plugin lost a node because an allocation ended, and that a plugin was deleted. Before, it slept on until its time was over.
+
 * jobs: Two jobs of a namespace whose IDs differ only in upper and lower case, such as `Web` and `web`, have versions, sources and evaluations of their own. Before, one overwrote the versions of the other, so a revert could take the wrong specification, and a finished evaluation of one cancelled the blocked evaluation of the other. In the same way, the variables of the namespaces `Dev` and `dev` are counted apart for their quotas.
 
 * evaluations: `norca eval delete -filter`, and `DELETE /v1/evaluations` with a filter, delete all evaluations that match and say how many are gone. Before, more than 728 of them were deleted in part, while the answer had the number of all. A reader that waits for a change of the evaluations learns of the deletion, and the jobs get their new status with it.

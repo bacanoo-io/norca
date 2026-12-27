@@ -1705,10 +1705,6 @@ func deleteNodeCSIPlugins(txn *txn, node *structs.Node, index uint64) error {
 		}
 	}
 
-	if err := txn.Insert("index", &IndexEntry{"csi_plugins", index}); err != nil {
-		return fmt.Errorf("index update failed: %v", err)
-	}
-
 	return nil
 }
 
@@ -1725,6 +1721,9 @@ func updateOrGCPlugin(index uint64, txn Txn, plug *structs.CSIPlugin) error {
 		if err != nil {
 			return fmt.Errorf("csi_plugins update error %s: %v", plug.ID, err)
 		}
+	}
+	if err := txn.Insert("index", &IndexEntry{"csi_plugins", index}); err != nil {
+		return fmt.Errorf("index update failed: %v", err)
 	}
 	return nil
 }
@@ -1754,6 +1753,9 @@ func (s *StateStore) deleteJobFromPlugins(index uint64, txn Txn, job *structs.Jo
 	// Find plugins for allocs that belong to this job
 	for _, a := range allocs {
 		tg := a.Job.LookupTaskGroup(a.TaskGroup)
+		if tg == nil {
+			continue
+		}
 		found[tg.Name] = struct{}{}
 		for _, t := range tg.Tasks {
 			if t.CSIPluginConfig == nil {
@@ -1816,12 +1818,6 @@ func (s *StateStore) deleteJobFromPlugins(index uint64, txn Txn, job *structs.Jo
 		err = updateOrGCPlugin(index, txn, plug)
 		if err != nil {
 			return err
-		}
-	}
-
-	if len(plugins) > 0 {
-		if err = txn.Insert("index", &IndexEntry{"csi_plugins", index}); err != nil {
-			return fmt.Errorf("index update failed: %v", err)
 		}
 	}
 
@@ -3353,9 +3349,8 @@ func (s *StateStore) DeleteCSIPlugin(index uint64, id string) error {
 		return fmt.Errorf("plugin in use")
 	}
 
-	err = txn.Delete("csi_plugins", plug)
-	if err != nil {
-		return fmt.Errorf("csi_plugins delete error: %v", err)
+	if err := updateOrGCPlugin(index, txn, plug); err != nil {
+		return err
 	}
 	return txn.Commit()
 }
@@ -6334,6 +6329,9 @@ func (s *StateStore) updatePluginForTerminalAlloc(index uint64, alloc *structs.A
 	txn *txn) error {
 
 	if !alloc.ServerTerminalStatus() {
+	if tg == nil {
+		return nil
+	}
 		return nil
 	}
 

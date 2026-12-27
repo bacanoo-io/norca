@@ -147,7 +147,7 @@ const logRequestID = "11111111-2222-3333-4444-555555555555"
 type requestFiller struct {
 	entries int
 	id      string
-	force   bool // leaves out the pointers and maps that ask for a check-and-set
+	force   bool // leaves out what asks for a check-and-set or a scaling
 	yes     bool
 	number  int64
 	op      structs.VarOp
@@ -177,7 +177,7 @@ func (r requestFiller) fill(v reflect.Value, above ...reflect.Type) {
 		for i := range v.NumField() {
 			field := v.Type().Field(i)
 			check := field.Type.Kind() == reflect.Pointer || field.Type.Kind() == reflect.Map
-			check = check && (field.Name == "CAS" || strings.HasPrefix(field.Name, "Expected"))
+			check = check && (field.Name == "CAS" || strings.HasPrefix(field.Name, "Expected")) || field.Name == "ScaleGroup"
 			if field.IsExported() && (!check || !r.force) {
 				r.fill(v.Field(i), append(slices.Clone(above), v.Type())...)
 			}
@@ -441,13 +441,22 @@ func TestServer_RaftApply_EmptyEntry(t *testing.T) {
 	must.NoError(t, s.RPC("Alloc.UpdateDesiredTransition", valid(), &structs.GenericResponse{}))
 }
 
-// Every server applies the same log, each at its own time and again after a
-// restart: the state must be the same. A clock, a random number or the order of a
-// map in the apply makes the states differ.
-func TestFSM_Apply_SameStateOnEachServer(t *testing.T) {
-	ci.Parallel(t)
+// eachLogRequestRound calls f for logs with other values in the requests, on an
+// empty store and on one with the objects that they name.
+func eachLogRequestRound(t *testing.T, f func(t *testing.T, seeded bool, entries []*raft.Log, names []string)) {
+	for round := range 8 {
+		for _, seeded := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/seeded=%v", round, seeded), func(t *testing.T) {
+				entries, names := logRequestEntries(t, round)
+				f(t, seeded, entries, names)
+			})
+		}
+	}
+}
 
-	// What deletes comes last, so that the others find what they refer to
+// logRequestEntries returns a log with an entry of each message type. What deletes
+// comes last, so that the others find what they refer to.
+func logRequestEntries(t *testing.T, round int) (entries []*raft.Log, names []string) {
 	deletes := regexp.MustCompile("Delete|Deregister|Purge|Reap")
 	var types, deleting []structs.MessageType
 	for _, msgType := range slices.Sorted(maps.Keys(logRequests)) {
@@ -457,50 +466,80 @@ func TestFSM_Apply_SameStateOnEachServer(t *testing.T) {
 			types = append(types, msgType)
 		}
 	}
-	types = append(types, deleting...)
 
-	type step struct {
-		entry *raft.Log
-		what  string
-		want  map[string][]any // the rows of the tables after it
+	add := func(msgType structs.MessageType, req any) {
+		buf, err := structs.Encode(msgType, req)
+		must.NoError(t, err)
+		entries = append(entries, &raft.Log{Index: uint64(100 + len(entries)), Data: buf})
+		names = append(names, strings.TrimPrefix(fmt.Sprintf("%T", req), "*"))
 	}
-	for n := range 8 {
-		t.Run(strconv.Itoa(n), func(t *testing.T) {
-			var steps []*step
-			add := func(msgType structs.MessageType, req any) {
-				buf, err := structs.Encode(msgType, req)
-				must.NoError(t, err)
-				steps = append(steps, &step{entry: &raft.Log{Index: uint64(100 + len(steps)), Data: buf}, what: fmt.Sprintf("%T", req)})
-			}
-			for _, status := range []string{structs.DeploymentStatusPaused, structs.DeploymentStatusRunning} {
-				add(structs.DeploymentStatusUpdateRequestType, structs.DeploymentStatusUpdateRequest{
-					DeploymentUpdate: &structs.DeploymentStatusUpdate{DeploymentID: logRequestID, Status: status}})
-			}
-			add(structs.DeploymentPromoteRequestType, structs.ApplyDeploymentPromoteRequest{
-				DeploymentPromoteRequest: structs.DeploymentPromoteRequest{DeploymentID: logRequestID, All: true}})
-			fill := requestFiller{entries: 1 + n/4, force: true, yes: n%2 == 1, number: int64(n / 2 % 2),
-				op: []structs.VarOp{structs.VarOpSet, structs.VarOpDelete, structs.VarOpCAS, structs.VarOpDeleteCAS}[n%4]}
-			for _, msgType := range types {
-				req := reflect.New(reflect.TypeOf(logRequests[msgType]))
-				fill.fill(req.Elem())
-				add(msgType, req.Interface())
-			}
+	for _, status := range []string{structs.DeploymentStatusPaused, structs.DeploymentStatusRunning} {
+		add(structs.DeploymentStatusUpdateRequestType, structs.DeploymentStatusUpdateRequest{
+			DeploymentUpdate: &structs.DeploymentStatusUpdate{DeploymentID: logRequestID, Status: status}})
+	}
+	add(structs.DeploymentPromoteRequestType, structs.ApplyDeploymentPromoteRequest{
+		DeploymentPromoteRequest: structs.DeploymentPromoteRequest{DeploymentID: logRequestID, All: true}})
+	fill := requestFiller{entries: 1 + round/4, force: true, yes: round%2 == 1, number: int64(round / 2 % 2),
+		op: []structs.VarOp{structs.VarOpSet, structs.VarOpDelete, structs.VarOpCAS, structs.VarOpDeleteCAS}[round%4]}
+	for _, msgType := range append(types, deleting...) {
+		req := reflect.New(reflect.TypeOf(logRequests[msgType]))
+		fill.fill(req.Elem())
+		add(msgType, req.Interface())
+	}
+	return entries, names
+}
 
-			first, second := logRequestFSM(t, true), logRequestFSM(t, true)
-			for _, s := range steps {
-				first.Apply(s.entry)
-				s.want = state.TestAllRows(t, first.State())
-			}
-			time.Sleep(1100 * time.Millisecond) // a time can be kept in seconds
-			for _, s := range steps {
-				second.Apply(s.entry)
-				got := state.TestAllRows(t, second.State())
-				for table, rows := range s.want {
-					if !reflect.DeepEqual(rows, got[table]) {
-						t.Fatalf("after %s the table %s differs:\n%s", s.what, table, strings.Join(pretty.Diff(rows, got[table]), "\n"))
-					}
+// Every server applies the same log, each at its own time and again after a
+// restart: the state must be the same. A clock, a random number or the order of a
+// map in the apply makes the states differ.
+func TestFSM_Apply_SameStateOnEachServer(t *testing.T) {
+	ci.Parallel(t)
+
+	eachLogRequestRound(t, func(t *testing.T, seeded bool, entries []*raft.Log, names []string) {
+		first, second := logRequestFSM(t, seeded), logRequestFSM(t, seeded)
+		var want []map[string][]any // the rows of the tables after each entry
+		for _, entry := range entries {
+			first.Apply(entry)
+			want = append(want, state.TestAllRows(t, first.State()))
+		}
+		time.Sleep(1100 * time.Millisecond) // a time can be kept in seconds
+		for i, entry := range entries {
+			second.Apply(entry)
+			got := state.TestAllRows(t, second.State())
+			for table, rows := range want[i] {
+				if !reflect.DeepEqual(rows, got[table]) {
+					t.Fatalf("after %s the table %s differs:\n%s", names[i], table, strings.Join(pretty.Diff(rows, got[table]), "\n"))
 				}
 			}
-		})
-	}
+		}
+	})
+}
+
+// A blocking query sleeps on until the index of the table is above the one that it
+// waits with: whoever changes a row has to raise it.
+func TestFSM_Apply_RaisesIndexOfTables(t *testing.T) {
+	ci.Parallel(t)
+
+	// The readers of these take the index of the object, or, for variables_quota,
+	// that of the variables
+	others := []string{"index", "autopilot-config", "cluster_meta", "job_submission", "scheduler_config", "variables_quota"}
+	eachLogRequestRound(t, func(t *testing.T, seeded bool, entries []*raft.Log, names []string) {
+		fsm := logRequestFSM(t, seeded)
+		before := state.TestAllRows(t, fsm.State())
+		for i, entry := range entries {
+			fsm.Apply(entry)
+			after := state.TestAllRows(t, fsm.State())
+			for table, rows := range after {
+				if slices.Contains(others, table) || slices.Equal(before[table], rows) {
+					continue
+				}
+				index, err := fsm.State().Index(table)
+				must.NoError(t, err)
+				if index != entry.Index {
+					t.Errorf("%s changes the table %s and leaves its index", names[i], table)
+				}
+			}
+			before = after
+		}
+	})
 }
