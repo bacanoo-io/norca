@@ -200,11 +200,17 @@ func (h *networkPolicyHook) Name() string {
 	return "network_policy"
 }
 
+// allocation returns the allocation, which an update replaces at any time, also
+// while Prerun waits for the first rules.
+func (h *networkPolicyHook) allocation() *structs.Allocation {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.alloc
+}
+
 // enforceable returns whether the network mode of the group can enforce rules.
 func (h *networkPolicyHook) enforceable() bool {
-	h.mu.Lock()
-	alloc := h.alloc
-	h.mu.Unlock()
+	alloc := h.allocation()
 	if alloc.Job == nil {
 		return false
 	}
@@ -215,7 +221,7 @@ func (h *networkPolicyHook) enforceable() bool {
 // target returns where the rules of the allocation go. It has no namespace if
 // the allocation has none or its network mode cannot enforce rules.
 func (h *networkPolicyHook) target() netpolicy.Alloc {
-	target := netpolicy.Alloc{ID: h.alloc.ID}
+	target := netpolicy.Alloc{ID: h.allocation().ID}
 	if !h.enforceable() || h.network == nil {
 		return target
 	}
@@ -314,7 +320,7 @@ func (h *networkPolicyHook) keptRules() *arstate.NetworkPolicyRules {
 	if !h.restored() {
 		return nil
 	}
-	kept, err := h.store.GetNetworkPolicyRules(h.alloc.ID)
+	kept, err := h.store.GetNetworkPolicyRules(h.allocation().ID)
 	if err != nil {
 		h.logger.Warn("failed to read the last network policies of the allocation from the client state", "error", err)
 		return nil
@@ -366,7 +372,7 @@ func (h *networkPolicyHook) writeUnkept() {
 	if h.unkept == nil {
 		return
 	}
-	if err := h.store.PutNetworkPolicyRules(h.alloc.ID, h.unkept); err != nil {
+	if err := h.store.PutNetworkPolicyRules(h.allocation().ID, h.unkept); err != nil {
 		// The next answer of the servers brings them again.
 		h.logger.Warn("failed to store the network policies of the allocation in the client state", "error", err)
 	} else {
@@ -394,7 +400,7 @@ func (h *networkPolicyHook) remove() {
 	if !h.enforceable() {
 		return
 	}
-	if err := h.backend.Remove(netpolicy.Alloc{ID: h.alloc.ID}); err != nil {
+	if err := h.backend.Remove(netpolicy.Alloc{ID: h.allocation().ID}); err != nil {
 		h.logger.Warn("failed to remove the network policy rules from the network namespace of the node", "error", err)
 	}
 }
@@ -446,9 +452,7 @@ func (h *networkPolicyHook) firstRules(known bool, keptIndex uint64) (*structs.N
 		return rules, index, err
 	}
 	// The servers have the allocation; one that is behind has it soon.
-	h.mu.Lock()
-	minIndex := max(h.alloc.CreateIndex, 1) - 1
-	h.mu.Unlock()
+	minIndex := max(h.allocation().CreateIndex, 1) - 1
 	restored, deadline := h.restored(), time.Now().Add(networkPolicyStartWait)
 	for retry := 1; ; retry++ {
 		rules, index, err := h.fetch(h.ctx, minIndex, networkPolicyRetryWait(retry))
@@ -480,9 +484,8 @@ func networkPolicyRetryWait(failures int) time.Duration {
 // an error. One that has the index of the allocation also has the policies from
 // before it.
 func (h *networkPolicyHook) fetch(ctx context.Context, minIndex uint64, wait time.Duration) (*structs.NetworkPolicyAllocRules, uint64, error) {
-	h.mu.Lock()
-	allocID, createIndex := h.alloc.ID, h.alloc.CreateIndex
-	h.mu.Unlock()
+	alloc := h.allocation()
+	allocID, createIndex := alloc.ID, alloc.CreateIndex
 
 	req := structs.NetworkPolicyAllocRequest{
 		AllocID: allocID,
@@ -559,9 +562,7 @@ func (h *networkPolicyHook) sync(target netpolicy.Alloc, rules *structs.NetworkP
 }
 
 func (h *networkPolicyHook) trySync(target netpolicy.Alloc, rules *structs.NetworkPolicyAllocRules) error {
-	h.mu.Lock()
-	alloc := h.alloc
-	h.mu.Unlock()
+	alloc := h.allocation()
 
 	var ports structs.AllocatedPorts
 	if alloc.AllocatedResources != nil {

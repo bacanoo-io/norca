@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/netpolicy"
 	arstate "github.com/bacanoo-io/norca/norca/client/allocrunner/state"
 	"github.com/bacanoo-io/norca/norca/client/config"
@@ -845,4 +846,29 @@ func TestNetworkPolicyHook_StopDoesNotWaitForTheBlockingQuery(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The allocation is updated at any time, also before its first rules are there
+// and while the hook ends. The race detector watches.
+func TestNetworkPolicyHook_UpdateMeanwhile(t *testing.T) {
+	ci.Parallel(t)
+	rpc := newFakeNetPolicyRPC()
+	rpc.push(10, testNetPolicyRules(structs.NetworkPolicyEnforcementRequired))
+	alloc := testNetPolicyAlloc("bridge")
+	h, _, _ := newTestNetPolicyHook(t, alloc, rpc)
+	h.restored = func() bool { return true }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for ctx.Err() == nil {
+			_ = h.Update(&interfaces.RunnerUpdateRequest{Alloc: alloc.Copy()})
+		}
+	})
+	defer wg.Wait()
+	defer cancel()
+
+	must.NoError(t, h.Prerun())
+	h.stop()
+	h.remove()
 }
