@@ -175,6 +175,10 @@ type TaskEnv struct {
 	// clientSharedAllocDir is the path to shared alloc directory on the host
 	// <alloc_dir>/alloc/
 	clientSharedAllocDir string
+
+	// refused are the variables that something of the job tried to set and that only the
+	// client sets.
+	refused []string
 }
 
 // NewTaskEnv creates a new task environment with the given environment, device
@@ -590,6 +594,8 @@ func (b *Builder) buildEnv(allocDir, localDir, secretsDir string,
 		envMap[Region] = b.region
 	}
 
+	client := clientVariablesOf(envMap)
+
 	// Build the network related env vars
 	buildNetworkEnv(envMap, b.networks, b.driverNetwork)
 
@@ -648,6 +654,8 @@ func (b *Builder) buildEnv(allocDir, localDir, secretsDir string,
 	// Copy interpolated task env vars second as they override host env vars
 	maps.Copy(envMap, interpolate(b.envvars))
 
+	client.restore(envMap)
+
 	// Copy hook env vars in the order the hooks were run
 	for _, h := range b.hookNames {
 		hookEnv := interpolate(b.hookEnvs[h])
@@ -661,6 +669,7 @@ func (b *Builder) buildEnv(allocDir, localDir, secretsDir string,
 	for k, v := range b.templateEnv {
 		envMap[k] = v
 	}
+	client.restore(envMap)
 
 	// Clean keys (see #2405)
 	return structs.CleanVariables(envMap, AddrPrefix, IpPrefix, PortPrefix, HostPortPrefix, MetaPrefix), deviceEnvs
@@ -689,7 +698,9 @@ func (b *Builder) Build() *TaskEnv {
 	envMap, deviceEnvs := b.buildEnv(b.allocDir, b.localDir, b.secretsDir, nodeAttrs)
 	envMapClient, _ := b.buildEnv(b.clientSharedAllocDir, b.clientTaskLocalDir, b.clientTaskSecretsDir, nodeAttrs)
 
-	return NewTaskEnv(envMap, envMapClient, deviceEnvs, nodeAttrs, b.clientTaskRoot, b.clientSharedAllocDir)
+	env := NewTaskEnv(envMap, envMapClient, deviceEnvs, nodeAttrs, b.clientTaskRoot, b.clientSharedAllocDir)
+	env.refused = b.refusedVariables()
+	return env
 }
 
 // UpdateTask updates the environment based on a new alloc and task.

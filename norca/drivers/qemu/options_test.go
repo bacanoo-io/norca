@@ -1,0 +1,128 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+//go:build !windows
+
+package qemu
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/plugins/drivers"
+	dtestutil "github.com/bacanoo-io/norca/norca/plugins/drivers/testutils"
+	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/shoenig/test/must"
+)
+
+func TestIsAllowedAccelerator(t *testing.T) {
+	ci.Parallel(t)
+	for _, name := range []string{"tcg", "kvm", "kvm:tcg", "hvf"} {
+		must.True(t, isAllowedAccelerator(name), must.Sprint(name))
+	}
+	for _, name := range []string{"", "tcg,usb=on", "tcg:", "tcg,,", " tcg", "other"} {
+		must.False(t, isAllowedAccelerator(name), must.Sprint(name))
+	}
+}
+
+// startScript starts a task with a script in the place of QEMU. It returns the arguments of the
+// script and its environment, or the error of the start.
+func startScript(t *testing.T, conf Config, tc *TaskConfig, change func(*drivers.TaskConfig)) (args, env []string, err error) {
+	t.Helper()
+	bin, out := t.TempDir(), t.TempDir()
+	script := "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done > " + out + "/args\nenv > " + out + "/env\n" +
+		"touch " + out + "/done\n"
+	must.NoError(t, os.WriteFile(filepath.Join(bin, "qemu-system-x86_64"), []byte(script), 0o755))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	logger, log := dtestutil.NewLog()
+	d := NewQemuDriver(context.Background(), logger).(*Driver)
+	d.config = conf
+	h := dtestutil.NewDriverHarness(t, d)
+	task := &drivers.TaskConfig{
+		AllocID: uuid.Generate(), ID: uuid.Generate(), Name: "vm",
+		Env: map[string]string{"NORCA_JOB_NAME": "vm", "LD_LIBRARY_PATH": "/none", "ANY": "thing"},
+		Resources: &drivers.Resources{NomadResources: &structs.AllocatedTaskResources{
+			Memory:   structs.AllocatedMemoryResources{MemoryMB: 512},
+			Networks: []*structs.NetworkResource{{}},
+		}},
+	}
+	must.NoError(t, task.EncodeConcreteDriverConfig(tc))
+	t.Cleanup(h.MkAllocDir(task, false))
+	if change != nil {
+		change(task)
+	}
+	if _, _, err = h.StartTask(task); err != nil {
+		return nil, nil, err
+	}
+	t.Cleanup(func() { _ = h.DestroyTask(task.ID, true) })
+	testutil.WaitForResult(func() (bool, error) {
+		_, err := os.Stat(filepath.Join(out, "done"))
+		return err == nil, err
+	}, func(err error) { must.NoError(t, err) })
+	lines := func(name string) []string {
+		b, err := os.ReadFile(filepath.Join(out, name))
+		must.NoError(t, err)
+		return strings.Split(strings.TrimSpace(string(b)), "\n")
+	}
+	args = lines("args")
+	log.NotContains(t, task, strings.Join(args, " ")) // they may have secrets in them
+	return args, lines("env"), nil
+}
+
+// A value of the job stays the value it is, and an image is the one that was checked.
+func TestQemuDriver_Options(t *testing.T) {
+	limits := Config{ImagePaths: []string{"/srv/images"}, ArgsAllowList: []string{"-nodefaults"}}
+
+	for name, tc := range map[string]*TaskConfig{
+		"property of the machine": {ImagePath: "local/x.img", Accelerator: "tcg,usb=on"},
+		"protocol":                {ImagePath: "fat:/etc", Args: []string{}},
+		"link of the task":        {ImagePath: "local/link.img"},
+		"out of the allocation":   {ImagePath: "../../x.img"},
+		"argument":                {ImagePath: "local/x.img", Args: []string{"/dev/sda"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			args, _, err := startScript(t, limits, tc, func(task *drivers.TaskConfig) {
+				must.NoError(t, os.Symlink("/etc/hostname", filepath.Join(task.TaskDir().LocalDir, "link.img")))
+			})
+			if name == "protocol" { // the name of a file in the task directory
+				must.NoError(t, err)
+				drive := args[slices.Index(args, "-drive")+1]
+				must.StrHasPrefix(t, "file=/", drive)
+				must.StrContains(t, drive, "/vm/fat:/etc,if=ide")
+				return
+			}
+			must.Error(t, err)
+		})
+	}
+
+	t.Run("commas", func(t *testing.T) {
+		var dir string
+		args, env, err := startScript(t, limits, &TaskConfig{ImagePath: "local/x.img,format=raw"}, func(task *drivers.TaskConfig) {
+			dir = task.TaskDir().LocalDir
+			task.DNS = &drivers.DNSConfig{Servers: []string{"127.0.0.1,a=b"}, Searches: []string{"x,c=d"}}
+		})
+		must.NoError(t, err)
+		after := func(option string) string { return args[slices.Index(args, option)+1] }
+		must.Eq(t, "file="+dir+"/x.img,,format=raw,if=ide", after("-drive"))
+		must.Eq(t, "x.img,,format=raw", after("-name"))
+		must.Eq(t, "user,id=user.0,dns=127.0.0.1,,a=b,dnssearch=x,,c=d", after("-netdev"))
+		must.SliceContains(t, env, "NORCA_JOB_NAME=vm")
+		must.SliceNotContains(t, env, "LD_LIBRARY_PATH=/none")
+		must.SliceNotContains(t, env, "ANY=thing")
+	})
+
+	t.Run("no limits", func(t *testing.T) {
+		args, env, err := startScript(t, Config{}, &TaskConfig{ImagePath: "local/x.img", Args: []string{"/dev/null"}}, nil)
+		must.NoError(t, err)
+		must.SliceContains(t, args, "/dev/null")
+		must.SliceContains(t, env, "ANY=thing")
+	})
+}

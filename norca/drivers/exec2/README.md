@@ -34,9 +34,26 @@ are written for Norca from the requirements of the driver, not copied.
 - Limits: `memory.oom.group` is always set; `memory.swap.max` is 0 unless the
   plugin option `allow_swap` is true; `pids_limit` (plugin and task) sets
   `pids.max`, a task may only lower the plugin limit.
-- The task environment variables are `NORCA_*` (the driver unveils
-  `NORCA_TASK_DIR`, `NORCA_ALLOC_DIR` and `NORCA_SECRETS_DIR`); the e2e tests
+- The task environment variables are `NORCA_*`; the e2e tests
   call the `norca` CLI and configure the driver as `plugin "exec2"`.
+- The directories that are unveiled by default come from the task
+  configuration, not from environment variables, which a job can set. The
+  programs that build the sandbox (`nsenter`, `unshare`, the shim) are run by
+  their full path with a fixed environment; the shim gets the environment of
+  the task in an open file and uses it only for the command, after the sandbox
+  is on.
+- A task that runs as root, which the client refuses by default, has no Linux
+  capabilities and can open only the devices that each container has.
+- `oom_score_adj` is set for each task before its command runs, 0 without one.
+- A task is known by its PID, the start time of the process and the boot of the
+  machine. Its exit status is in the private directory of the task, which the
+  task cannot reach, and is made anew for each start. The code is 128 and the
+  signal for a command that ends by one, and 127 for one that cannot be run.
+- A start that fails late ends what it has started. `WaitTask`, `StopTask`,
+  `DestroyTask`, `SignalTask` and `TaskStats` return an error for a task that
+  the driver does not have. Each signal of the node can be sent.
+- `logs { disabled = true }` works, and the log has only the number of the
+  arguments.
 - The tests use the driver harness cgroup (`testing.slice`) instead of the
   upstream `cgroupslib`, and the Norca dynamic user names (`norca:<uid>`).
 

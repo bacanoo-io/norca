@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"context"
 	"net"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -101,5 +102,48 @@ func TestQemuDriver_StopTask_GracefulShutdown(t *testing.T) {
 			defer exec.mu.Unlock()
 			must.Eq(t, tc.wantShutdowns, exec.shutdowns)
 		})
+	}
+}
+
+// A link in the directory of the task does not lead to the monitor of another VM.
+func TestSendQemuShutdown_Link(t *testing.T) {
+	ci.Parallel(t)
+	logger := testlog.HCLogger(t)
+	exited := make(chan struct{})
+	monitor := fakeMonitor(t, 0, exited)
+	link := filepath.Join(t.TempDir(), qemuMonitorSocketName)
+	must.NoError(t, os.Symlink(monitor, link))
+	must.ErrorContains(t, sendQemuShutdown(logger, link, 1), "not a socket")
+
+	// it still waits for its first command
+	must.NoError(t, sendQemuShutdown(logger, monitor, 1))
+	<-exited
+}
+
+// A program that hangs does not stop the fingerprint for good, and the end is told.
+func TestQemuDriver_FingerprintHangs(t *testing.T) {
+	bin := t.TempDir()
+	must.NoError(t, os.WriteFile(filepath.Join(bin, "qemu-system-x86_64"), []byte("#!/bin/sh\nsleep 20 & sleep 20\n"), 0o755))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	timeout := versionTimeout
+	defer func() { versionTimeout = timeout }()
+	versionTimeout = 100 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch, err := NewQemuDriver(ctx, testlog.HCLogger(t)).Fingerprint(ctx)
+	must.NoError(t, err)
+	select {
+	case fp := <-ch:
+		must.Eq(t, drivers.HealthStateUndetected, fp.Health)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the fingerprint waits for the program")
+	}
+	cancel()
+	select {
+	case _, open := <-ch:
+		must.False(t, open)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the end of the fingerprints is not told")
 	}
 }

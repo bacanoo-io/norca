@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 
+	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/executor/proto"
 	"github.com/bacanoo-io/norca/norca/helper/stats"
 	"github.com/bacanoo-io/norca/norca/plugins/base"
+	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	hclog "github.com/hashicorp/go-hclog"
 	plugin "github.com/hashicorp/go-plugin"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -140,6 +143,31 @@ func processStateFromProto(pb *proto.ProcessState) (*ProcessState, error) {
 		Signal:   int(pb.Signal),
 		Time:     timestamp,
 	}, nil
+}
+
+// CgroupResources returns the resources of a command for a task without limits, which name only
+// its cgroup. With cgroups v2 it is the one that the client made for the task. A development
+// agent may have none; then it is one of the same name below the default parent.
+func CgroupResources(cfg *drivers.TaskConfig) *drivers.Resources {
+	var path string
+	if cfg.Resources != nil && cfg.Resources.LinuxResources != nil {
+		path = cfg.Resources.LinuxResources.CpusetCgroupPath
+	}
+	if path == "" && cgutil.UseV2 {
+		path = filepath.Join(cgutil.CgroupRoot, cgutil.GetCgroupParent(""), cgutil.CgroupScope(cfg.AllocID, cfg.Name))
+	}
+	return &drivers.Resources{LinuxResources: &drivers.LinuxResources{CpusetCgroupPath: path}}
+}
+
+// CheckIsolationMode returns an error when a job asks for a namespace of the host, by the
+// option "pid_mode" or "ipc_mode", and the operator did not allow it. A default of the plugin
+// that is the host allows it too.
+func CheckIsolationMode(option, plugin, task string, allowed bool) error {
+	if task != IsolationModeHost || plugin == IsolationModeHost || allowed {
+		return nil
+	}
+	return fmt.Errorf("%s = %q shares a namespace of the host; the driver plugin allows it only with allow_host_%s = true",
+		option, task, option)
 }
 
 // IsolationMode returns the namespace isolation mode as determined from agent

@@ -28,12 +28,6 @@ import (
 	multierror "github.com/hashicorp/go-multierror"
 )
 
-const (
-	// idUnsupported is what the uid/gid will be set to on platforms (eg
-	// Windows) that don't support integer ownership identifiers.
-	idUnsupported = -1
-)
-
 var (
 	// SnapshotErrorTime is the sentinel time that will be used on the
 	// error file written by Snapshot when it encounters as error.
@@ -94,10 +88,6 @@ type AllocDir struct {
 	// TaskDirs is a mapping of task names to their non-shared directory.
 	TaskDirs map[string]*TaskDir
 
-	// clientAllocDir is the client agent's root alloc directory. It must
-	// be excluded from chroots and is configured via client.alloc_dir.
-	clientAllocDir string
-
 	// built is true if Build has successfully run
 	built bool
 
@@ -122,11 +112,10 @@ func NewAllocDir(logger hclog.Logger, clientAllocDir, allocID string) *AllocDir 
 	logger = logger.Named("alloc_dir")
 	allocDir := filepath.Join(clientAllocDir, allocID)
 	return &AllocDir{
-		clientAllocDir: clientAllocDir,
-		AllocDir:       allocDir,
-		SharedDir:      filepath.Join(allocDir, SharedAllocName),
-		TaskDirs:       make(map[string]*TaskDir),
-		logger:         logger,
+		AllocDir:  allocDir,
+		SharedDir: filepath.Join(allocDir, SharedAllocName),
+		TaskDirs:  make(map[string]*TaskDir),
+		logger:    logger,
 	}
 }
 
@@ -135,7 +124,7 @@ func (d *AllocDir) NewTaskDir(name string) *TaskDir {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	td := newTaskDir(d.logger, d.clientAllocDir, d.AllocDir, name)
+	td := newTaskDir(d.logger, d.AllocDir, name)
 	d.TaskDirs[name] = td
 	return td
 }
@@ -748,44 +737,6 @@ func (d *AllocDir) ChangeEvents(ctx context.Context, path string, curOffset int6
 	return d.watchFile(ctx, path, curOffset)
 }
 
-// copySuffix is the end of the name of a file that is being copied.
-const copySuffix = ".norca-copy"
-
-// fileCopy from src to dst setting the permissions and owner (if uid & gid are
-// both greater than 0). dst is there only when it is complete: a copy that ends in the
-// middle, for a full disk or the end of the client, leaves a file of another name, which
-// the next copy replaces (Norca).
-func fileCopy(src, dst string, uid, gid int, perm os.FileMode) error {
-	srcFile, err := os.Open(src)
-	if err != nil {
-		return fmt.Errorf("Couldn't open src file %v: %v", src, err)
-	}
-	defer srcFile.Close()
-
-	tmp := dst + copySuffix
-	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("Couldn't remove an earlier copy %v: %v", tmp, err)
-	}
-	dstFile, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
-	if err != nil {
-		return fmt.Errorf("Couldn't create destination file %v: %v", dst, err)
-	}
-	_, err = io.Copy(dstFile, srcFile)
-	if err == nil && uid != idUnsupported && gid != idUnsupported {
-		err = dstFile.Chown(uid, gid)
-	}
-	// a file system may tell only now that it has no room for the content
-	err = errors.Join(err, dstFile.Close())
-	if err == nil {
-		err = os.Rename(tmp, dst)
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("Couldn't copy %q to %q: %w", src, dst, err)
-	}
-	return nil
-}
-
 // pathExists is a helper function to check if the path exists.
 func pathExists(path string) bool {
 	// A link in place of the path exists, wherever it leads (Norca).
@@ -797,82 +748,17 @@ func pathExists(path string) bool {
 	return true
 }
 
-// createDir creates a directory structure inside the basepath. This functions
-// preserves the permissions of each of the subdirectories in the relative path
-// by looking up the permissions in the host.
-func createDir(basePath, relPath string) error {
-	filePerms, err := splitPath(relPath)
+// pathEmpty returns true if a path exists, is listable, and is empty. If the
+// path does not exist or is not listable an error is returned. The path is that
+// of a directory in the directory of a task, and not of a link there (Norca).
+func pathEmpty(path string) (bool, error) {
+	dir, err := taskfs.OpenDir(taskfs.AllocDirOf(path), path)
 	if err != nil {
-		return err
+		return false, err
 	}
-
-	// We are going backwards since we create the root of the directory first
-	// and then create the entire nested structure.
-	for i := len(filePerms) - 1; i >= 0; i-- {
-		fi := filePerms[i]
-		destDir := filepath.Join(basePath, fi.Name)
-		if err := os.MkdirAll(destDir, fi.Perm); err != nil {
-			return err
-		}
-
-		if fi.Uid != idUnsupported && fi.Gid != idUnsupported {
-			if err := os.Chown(destDir, fi.Uid, fi.Gid); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// fileInfo holds the path and the permissions of a file
-type fileInfo struct {
-	Name string
-	Perm os.FileMode
-
-	// Uid and Gid are unsupported on Windows
-	Uid int
-	Gid int
-}
-
-// splitPath stats each subdirectory of a path. The first element of the array
-// is the file passed to this function, and the last element is the root of the
-// path.
-func splitPath(path string) ([]fileInfo, error) {
-	var mode os.FileMode
-	fi, err := os.Stat(path)
-
-	// If the path is not present in the host then we respond with the most
-	// flexible permission.
-	uid, gid := idUnsupported, idUnsupported
-	if err != nil {
-		mode = os.ModePerm
-	} else {
-		uid, gid = getOwner(fi)
-		mode = fi.Mode()
-	}
-	var dirs []fileInfo
-	dirs = append(dirs, fileInfo{Name: path, Perm: mode, Uid: uid, Gid: gid})
-	currentDir := path
-	for {
-		dir := filepath.Dir(filepath.Clean(currentDir))
-		if dir == currentDir {
-			break
-		}
-
-		// We try to find the permission of the file in the host. If the path is not
-		// present in the host then we respond with the most flexible permission.
-		uid, gid := idUnsupported, idUnsupported
-		fi, err := os.Stat(dir)
-		if err != nil {
-			mode = os.ModePerm
-		} else {
-			uid, gid = getOwner(fi)
-			mode = fi.Mode()
-		}
-		dirs = append(dirs, fileInfo{Name: dir, Perm: mode, Uid: uid, Gid: gid})
-		currentDir = dir
-	}
-	return dirs, nil
+	defer dir.Close()
+	entries, err := dir.ReadDir()
+	return err == nil && len(entries) == 0, err
 }
 
 // SnapshotErrorFilename returns the filename which will exist if there was an

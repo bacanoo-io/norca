@@ -14,7 +14,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 )
 
@@ -44,11 +43,20 @@ func setTTYSize(w io.Writer, height, width int32) error {
 		return fmt.Errorf("attempted to resize a non-tty session")
 	}
 
-	return pty.Setsize(f, &pty.Winsize{
-		Rows: uint16(height),
-		Cols: uint16(width),
+	// The session may end and close the file meanwhile. The number of the file, as Fd returns it,
+	// could be that of another file by then.
+	conn, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var setErr error
+	err = conn.Control(func(fd uintptr) {
+		setErr = unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, &unix.Winsize{Row: uint16(height), Col: uint16(width)})
 	})
-
+	if err != nil {
+		return os.ErrClosed // the one reason why the function is not called
+	}
+	return setErr
 }
 
 func isUnixEIOErr(err error) bool {

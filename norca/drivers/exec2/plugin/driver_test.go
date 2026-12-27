@@ -313,21 +313,21 @@ func TestFunctional_cases(t *testing.T) {
 			user:           "norca:80000",
 			command:        "/usr/bin/env",
 			unveilDefaults: false,
-			exp:            &drivers.ExitResult{ExitCode: 2},
+			exp:            &drivers.ExitResult{ExitCode: 127},
 		},
 		{
 			name:           "run 'env' as nobody without default paths",
 			user:           "nobody",
 			command:        "/usr/bin/env",
 			unveilDefaults: false,
-			exp:            &drivers.ExitResult{ExitCode: 2},
+			exp:            &drivers.ExitResult{ExitCode: 127},
 		},
 		{
 			name:           "run 'env' as root without default paths",
 			user:           "root",
 			command:        "/usr/bin/env",
 			unveilDefaults: false,
-			exp:            &drivers.ExitResult{ExitCode: 2},
+			exp:            &drivers.ExitResult{ExitCode: 127},
 		},
 		// write to task directory
 		{
@@ -365,7 +365,7 @@ func TestFunctional_cases(t *testing.T) {
 			unveilDefaults: false,
 			unveilPaths:    []string{"r:/etc/hosts"},
 			args:           []string{"-c", "cp /etc/hosts ${NORCA_TASK_DIR}"},
-			exp:            &drivers.ExitResult{ExitCode: 2},
+			exp:            &drivers.ExitResult{ExitCode: 127},
 		},
 		{
 			name:           "write to alloc directory no defaults",
@@ -374,7 +374,7 @@ func TestFunctional_cases(t *testing.T) {
 			unveilDefaults: false,
 			unveilPaths:    []string{"r:/etc/hosts"},
 			args:           []string{"-c", "cp /etc/hosts ${NORCA_ALLOC_DIR}"},
-			exp:            &drivers.ExitResult{ExitCode: 2},
+			exp:            &drivers.ExitResult{ExitCode: 127},
 		},
 		{
 			name:           "write to secrets directory no defaults",
@@ -383,7 +383,7 @@ func TestFunctional_cases(t *testing.T) {
 			unveilDefaults: false,
 			unveilPaths:    []string{"r:/etc/hosts"},
 			args:           []string{"-c", "cp /etc/hosts ${NORCA_SECRETS_DIR}"},
-			exp:            &drivers.ExitResult{ExitCode: 2},
+			exp:            &drivers.ExitResult{ExitCode: 127},
 		},
 		// dyanmic id
 		{

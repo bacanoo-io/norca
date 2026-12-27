@@ -264,11 +264,6 @@ func TestTaskRunner_Stop_ExitCode(t *testing.T) {
 		"command": "/bin/sleep",
 		"args":    []string{"1000"},
 	}
-	task.Env = map[string]string{
-		"NORCA_PARENT_CGROUP": "nomad.slice",
-		"NORCA_ALLOC_ID":      alloc.ID,
-		"NORCA_TASK_NAME":     task.Name,
-	}
 
 	conf, cleanup := testTaskRunnerConfig(t, alloc, task.Name)
 	defer cleanup()
@@ -302,6 +297,32 @@ func TestTaskRunner_Stop_ExitCode(t *testing.T) {
 	require.Equal(t, 143, exitEvent.ExitCode)
 	require.Equal(t, 15, exitEvent.Signal)
 
+}
+
+// The task gets the variables of the client also from a job that sets them, which only a client
+// sees when a template does it, and an event says so.
+func TestTaskRunner_ClientVariables(t *testing.T) {
+	ci.Parallel(t)
+	alloc := mock.BatchAlloc()
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	task.Driver, task.Config = "mock_driver", map[string]any{"run_for": "60s"}
+	task.Templates = []*structs.Template{{
+		EmbeddedTmpl: "NORCA_SECRETS_DIR=/etc\nNORCA_ADDR=mine\n", DestPath: "local/env", Envvars: true,
+		ChangeMode: structs.TemplateChangeModeNoop,
+	}}
+	tr, _, cleanup := runTestTaskRunner(t, alloc, task.Name)
+	defer cleanup()
+	testWaitForTaskToStart(t, tr)
+
+	env := tr.envBuilder.Build().Map()
+	require.Equal(t, "mine", env["NORCA_ADDR"])
+	require.NotEqual(t, "/etc", env["NORCA_SECRETS_DIR"])
+	require.NotEmpty(t, env["NORCA_SECRETS_DIR"])
+	var messages []string
+	for _, event := range tr.TaskState().Events {
+		messages = append(messages, event.DisplayMessage)
+	}
+	require.Contains(t, messages, "Only the client sets NORCA_SECRETS_DIR: what the job gives for it has no effect")
 }
 
 // TestTaskRunner_Restore_Running asserts restoring a running task does not
@@ -450,11 +471,6 @@ func setupRestoreFailureTest(t *testing.T, alloc *structs.Allocation) (*TaskRunn
 		"command": "sleep",
 		"args":    []string{"30"},
 	}
-	task.Env = map[string]string{
-		"NORCA_PARENT_CGROUP": "nomad.slice",
-		"NORCA_ALLOC_ID":      alloc.ID,
-		"NORCA_TASK_NAME":     task.Name,
-	}
 	conf, cleanup1 := testTaskRunnerConfig(t, alloc, task.Name)
 	conf.StateDB = cstate.NewMemDB(conf.Logger) // "persist" state between runs
 
@@ -602,11 +618,6 @@ func TestTaskRunner_Restore_System(t *testing.T) {
 	task.Config = map[string]interface{}{
 		"command": "sleep",
 		"args":    []string{"30"},
-	}
-	task.Env = map[string]string{
-		"NORCA_PARENT_CGROUP": "nomad.slice",
-		"NORCA_ALLOC_ID":      alloc.ID,
-		"NORCA_TASK_NAME":     task.Name,
 	}
 	conf, cleanup := testTaskRunnerConfig(t, alloc, task.Name)
 	defer cleanup()
@@ -777,11 +788,6 @@ func TestTaskRunner_TaskEnv_None(t *testing.T) {
 			"echo $NORCA_SECRETS_DIR; " +
 			"echo $PATH",
 		},
-	}
-	task.Env = map[string]string{
-		"NORCA_PARENT_CGROUP": "nomad.slice",
-		"NORCA_ALLOC_ID":      alloc.ID,
-		"NORCA_TASK_NAME":     task.Name,
 	}
 	tr, conf, cleanup := runTestTaskRunner(t, alloc, task.Name)
 	defer cleanup()
@@ -1864,11 +1870,6 @@ func TestTaskRunner_Download_RawExec(t *testing.T) {
 	task.Driver = "raw_exec"
 	task.Config = map[string]interface{}{
 		"command": "noop.sh",
-	}
-	task.Env = map[string]string{
-		"NORCA_PARENT_CGROUP": "nomad.slice",
-		"NORCA_ALLOC_ID":      alloc.ID,
-		"NORCA_TASK_NAME":     task.Name,
 	}
 	task.Artifacts = []*structs.TaskArtifact{
 		{

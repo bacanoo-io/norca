@@ -9,6 +9,7 @@ package task
 import (
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/drivers/exec2/pkg/resources"
@@ -37,40 +38,51 @@ type Handle struct {
 	result    *drivers.ExitResult
 	clock     libtime.Clock
 	pid       int
+	done      chan struct{}
 	stats     latestStats
 }
 
-func NewHandle(runner shim.ExecTwo, config *drivers.TaskConfig) (*Handle, time.Time) {
-	clock := libtime.SystemClock()
-	now := clock.Now()
-	return &Handle{
-		pid:     runner.PID(),
+// NewHandle returns the handle of a task that runs since started, or has
+// ended while nobody waited for it.
+func NewHandle(runner shim.ExecTwo, config *drivers.TaskConfig, started time.Time) *Handle {
+	h := &Handle{
+		pid:     runner.Process().PID,
 		runner:  runner,
 		config:  config,
 		state:   drivers.TaskStateRunning,
-		clock:   clock,
-		started: now,
-		result:  nil,
-	}, now
-}
-
-func RecreateHandle(runner shim.ExecTwo, config *drivers.TaskConfig, started time.Time) *Handle {
-	return &Handle{
-		pid:     runner.PID(),
-		runner:  runner,
-		config:  config,
-		state:   drivers.TaskStateUnknown,
 		clock:   libtime.SystemClock(),
 		started: started,
-		result:  nil,
+		done:    make(chan struct{}),
 	}
+	go h.wait()
+	return h
+}
+
+// wait is the only one that gets the result of the runner.
+func (h *Handle) wait() {
+	result := <-h.runner.WaitCh()
+
+	h.lock.Lock()
+	defer h.lock.Unlock()
+	h.state = drivers.TaskStateExited
+	if result.Err != nil {
+		h.state = drivers.TaskStateUnknown
+	}
+	h.result = result
+	h.completed = h.clock.Now()
+	close(h.done)
+}
+
+// Done is closed when the task has ended; Status has the result then.
+func (h *Handle) Done() <-chan struct{} {
+	return h.done
 }
 
 func (h *Handle) Stats() *resources.Utilization {
 	const cacheTTL = 10 * time.Second
 
-	h.lock.RLock()
-	defer h.lock.RUnlock()
+	h.lock.Lock()
+	defer h.lock.Unlock()
 
 	elapsed := time.Since(h.stats.timestamp)
 	if h.stats.utilization == nil || elapsed > cacheTTL {
@@ -104,36 +116,14 @@ func (h *Handle) Status() *drivers.TaskStatus {
 	}
 }
 
-func (h *Handle) Block() {
-	ch := h.runner.WaitCh()
-	result := <-ch
-
-	h.lock.Lock()
-	defer h.lock.Unlock()
-
-	// a result has already been pushed through the channel and we just need to
-	// read the existing value
-	if h.result != nil {
-		return
-	}
-
-	h.state = drivers.TaskStateExited
-	h.result = result
-	h.completed = h.clock.Now()
-
-	if err := h.result.Err; err != nil {
-		h.state = drivers.TaskStateUnknown
-	}
-
-	// close the channel; we are done waiting on our process and we can allow
-	// other callers of Block to read the value we just set
-	close(ch)
-}
-
-func (h *Handle) Signal(s string) error {
+func (h *Handle) Signal(s syscall.Signal) error {
 	return h.runner.Signal(s)
 }
 
-func (h *Handle) Stop(signal string, timeout time.Duration) error {
+func (h *Handle) Kill() error {
+	return h.runner.Kill()
+}
+
+func (h *Handle) Stop(signal syscall.Signal, timeout time.Duration) error {
 	return h.runner.Stop(signal, timeout)
 }

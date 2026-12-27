@@ -2,6 +2,18 @@
 
 BREAKING CHANGES:
 
+* jobs: The `env` of a task cannot set the variables that tell a task which one it is and where its files are: `NORCA_ALLOC_DIR`, `NORCA_TASK_DIR`, `NORCA_SECRETS_DIR`, `NORCA_ALLOC_ID`, `NORCA_SHORT_ALLOC_ID`, `NORCA_ALLOC_NAME`, `NORCA_ALLOC_INDEX`, `NORCA_TASK_NAME`, `NORCA_GROUP_NAME`, `NORCA_JOB_ID`, `NORCA_JOB_NAME`, `NORCA_JOB_PARENT_ID` and `NORCA_PARENT_CGROUP`. The servers refuse such a job. Where they cannot see it, as in a template with `env = true`, the task has the value of the client and a task event names the variable. All other `NORCA_` variables can be set as before.
+
+* exec, java: `pid_mode = "host"` and `ipc_mode = "host"` of a job are refused, unless the operator allows them with the new options `allow_host_pid_mode` and `allow_host_ipc_mode` in the configuration of the plugin, or has set the default mode of the plugin to `host`. Before, the operator could not forbid it, and a task with such a mode sees the processes of the host.
+
+* exec2: A task cannot run as `root`, unless the operator allows it: `exec2` is one of the default `user.checked_drivers`, as `exec`, `java` and `qemu` are.
+
+* exec, java: Script checks, and scripts of a `change_mode`, run with the user, the groups and the capabilities of the task. Before, they ran as root in its chroot.
+
+* exec, java: A task that does not run as `root` has only the Linux capabilities that its `cap_add` names, and none without it. A task that opens a port below 1024 needs `cap_add = ["net_bind_service"]`.
+
+* exec, java: The files of the node that a task has by the `chroot_env` of the client are read only, and programs with the setuid or setgid bit give no other rights there. A file of the task itself below such a directory, as a template with the destination `etc/app.conf`, and a mount at a path there that the node does not have fail the task before its start: use a destination outside, as `local/app.conf`, or name another set of paths in `chroot_env`. A `command` of the node that is not executable is not made so.
+
 * jobs: A job whose ID ends in a request of the HTTP API for a job, such as `db/scale` or `web/versions`, is refused when it is registered, planned, validated or reverted to: a client that sends the `/` of the ID as it is would reach the job before it. The endings are `/evaluate`, `/allocations`, `/evaluations`, `/periodic/force`, `/plan`, `/disruption`, `/summary`, `/dispatch`, `/versions`, `/revert`, `/deployments`, `/deployment`, `/stable`, `/scale`, `/services` and `/submission`. Such a job that is registered already goes on running, and can be read and stopped; register it under another ID to change it.
 
 * autoscaler: A node group always has at least one node, which shows what its machines are. `min` is 1 when it is left out, and a `min` or `max` of 0, of the group or of a window of its `schedule`, is refused. A group that was stored with a 0 stays writable, and the 0 is read as 1. Blocked work buys nodes only in a group that has a ready node. A new group, or one whose nodes are all down, gets its minimum, and the nodes for the work once a node is ready; the event at the group and the reason at the job say so. Work adds no node beside nodes that are down while the operator of the group replaces them one after the other. When something is broken on every node of a group, one more is tried for the work, not all that it would need. Before, a group without a node bought for work on what its spec says, and could be given up for it without a node that shows why.
@@ -99,6 +111,28 @@ SECURITY:
 * admission policies: The limits of a CEL rule also hold for one single call, in admission policies and in the rules and migrations of object kinds. Functions such as `distinct`, `sort`, `replace`, `join`, `format`, `matches`, `lists.range` and `sets.contains`, and comparisons of whole lists and maps, could take any time and memory for large lists or strings, although a rule has a limit for its cost and 2 seconds. A call that is too much is now refused before it is made, with an error that names the function. No function was taken away, and rules on jobs of ordinary size work as before. `merge` and `omit` of migrations are fast for large maps, and the result of a migration may not be larger than an object.
 
 * object kinds, releases, variables: The work of checking something against a JSON Schema has a limit: for a schema of an object kind when it is written, and for each object, release and `crd/` variable that is checked. Before, a small schema that refers to itself often could keep the leader busy without an end, or take all its memory. A schema that needs too much work is refused with `the schema is too complex`, and one nested deeper than 128 levels is refused too; ordinary schemas are far from both. An object kind that is stored with such a schema can still be read and replaced, and its objects can be read and deleted. Texts of errors that quote a schema or a document are cut.
+
+* qemu: The driver sends the shutdown only to a monitor that is a socket in the directory of the task, and no longer follows a link there.
+
+* exec, exec2, java, raw_exec, qemu: The log and the error of a failed start no longer have the arguments of a task, which may have secrets in them, but only their number.
+
+* raw_exec, qemu: The cgroup of a task comes from the client, and no longer from environment variables of the task, which a job could change.
+
+* qemu: `image_paths` and `args_allowlist` can no longer be passed by other values of a job. The `accelerator` is one that QEMU knows, a comma in a value does not begin another option, a relative `image_path` is checked where QEMU looks for it (the task directory), and it is always a file and never a protocol. With `args_allowlist` set, `args` cannot name a disk without an option, and QEMU gets no environment variables of the job.
+
+* client: The files that the client makes for a task without a `user` of the `exec2` driver belong to the dynamic user of the task from its first start on. Before, the workload identity token (`identity { file = true }`) was readable by all users of the node after the first start, and the socket of the task API was open to all of them.
+
+* exec2: A task that the operator lets run as root has no Linux capabilities, and can open only the devices that each container has, as `/dev/null`.
+
+* raw_exec, qemu: A task with a `user` has the groups of that user only. Before, it was in the group of root too. A task that could read or write something only by this group cannot do so any more.
+
+* client: A user of `user.denylist` is refused however a job writes it: by the name, the ID, or with a group, and each user with the ID 0 counts as `root`. Before, the text was compared, so another way to write it passed. The drivers `exec` and `java` also refuse a name that has the ID of root in a passwd file which the task brings.
+
+* exec, java: A task with a user other than `root` has no Linux capabilities that its job did not ask for. Before, it had the whole default set of `allow_caps`. `cap_drop` has no effect for such a task any more, as there is nothing to drop.
+
+* exec, java: What a task sees of its node are read-only mounts in its own mount namespace. Before, they were hard links to the files of the node, or copies, in the directory of the task. With the default `chroot_env` a task starts faster, and takes no disk space for them.
+
+* exec2: The programs that build the sandbox of a task are found in the `PATH` of the agent and run with a fixed environment, and the directories that are unveiled for each task come from its configuration on the client. The environment of the task is used for its command only, once the sandbox is on. Before, variables in the `env` of a job had a part in both. A task with `logs { disabled = true }` starts, and an empty variable is set instead of missing.
 
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.
 
@@ -407,6 +441,28 @@ BUG FIXES:
 * admission policies: Each policy has 2 seconds of its own, and all policies of a request 6 seconds together. Before, all shared the 2 seconds, so one slow policy, even one that only warns, let the `deny` policies after it refuse every job. When the time of all is over, the message names the policy that took the longest.
 
 * object kinds: The default values of a schema are filled in where the schema applies. The schema of `additionalProperties` no longer fills in properties that a pattern of `patternProperties` covers, nor that of `items` the first items, which `prefixItems` covers: a correct object could be refused after that. The defaults of `patternProperties` and `prefixItems` are filled in too, and so are those of properties beside a `$ref`, of a `$ref` to an `$anchor` or an `$id`, or with an escaped name such as `#/$defs/a%20b`, and those in deeply nested objects. Before, they were left out without a word. Filling in the defaults has a limit for its work as well.
+
+* qemu, java: A program that hangs when it is asked for its version no longer stops the fingerprint for good.
+
+* java: The end of a task that took more memory than its limit is reported as an OOM kill, as with `exec`.
+
+* exec, java, raw_exec: `alloc exec` without a terminal gets the exit code when the command ends. Before, it came only after the next input or the end of the input.
+
+* raw_exec, qemu: With `logs { disabled = true }` the end of a task is seen when its main process ends. Before, the task counted as running until each process that it had started ended.
+
+* exec, java, raw_exec, qemu: When the executor of a task is gone, because it crashed or was killed, the processes of the task are stopped before the task starts again. Before, they went on beside the next run, and nothing stopped them any more.
+
+* raw_exec, exec, java: A script check or a `change_script` that runs into its timeout ends together with what it started, and is reported as timed out. Before, a check of `raw_exec` went on as long as a process that the script had started, and that process stayed.
+
+* exec, java: A script check or a `change_script` that runs into its timeout no longer ends the supervision of its task. Before, the task counted as failed and was started again, while its first process went on.
+
+* client: Two running tasks no longer get the same dynamic user after restarts of the client. Before, a task that had ended took its user back at each restart of the client and then freed it, also when another task was running with it. A user is also kept while processes of its task may be left, because they could not be stopped.
+
+* exec2: A task has the `oom_score_adj` of its configuration from its start, 0 by default. Before, a task without one had the value of the agent, so it was protected from the end by the kernel when the agent was, and one with a value got it after its command had started.
+
+* exec2: `norca alloc signal` and `kill_signal` take each signal that the node has. An unknown one is an error of `alloc signal`, and a stop uses `SIGINT` instead and logs it. Before, nothing was sent. The exit code of a command that ends by a signal is 128 and the signal, and 127 of one that cannot be run.
+
+* exec2: After a restart of the client a task that ran is known by its process and the start of it, and one that has ended by an exit status of this very run, which the task cannot write. Before, another process with the same ID, as after a restart of the machine, could be taken for the task and stopped, and a task that had run before got the status of the earlier run while it went on. A task that has ended without a status is started again.
 
 * api: Reading a network policy whose name ends in `/status` through the HTTP API answers that there is none; before, it answered with the status of the policy named by the rest.
 

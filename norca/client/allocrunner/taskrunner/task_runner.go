@@ -30,6 +30,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/dynamicplugins"
 	cinterfaces "github.com/bacanoo-io/norca/norca/client/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
+	"github.com/bacanoo-io/norca/norca/client/lib/chroot"
 	"github.com/bacanoo-io/norca/norca/client/pluginmanager/csimanager"
 	"github.com/bacanoo-io/norca/norca/client/pluginmanager/drivermanager"
 	"github.com/bacanoo-io/norca/norca/client/secrets"
@@ -1078,6 +1079,22 @@ func (tr *TaskRunner) runDriver() error {
 		return nil
 	}
 
+	if names := tr.envBuilder.Build().Refused(); len(names) > 0 {
+		tr.EmitEvent(structs.NewTaskEvent(structs.TaskSetup).SetMessage(fmt.Sprintf(
+			"Only the client sets %s: what the job gives for it has no effect", strings.Join(names, ", "))))
+	}
+
+	if tr.driverCapabilities.FSIsolation == drivers.FSIsolationChroot {
+		mounts, err := tr.chrootMounts()
+		if err != nil {
+			err = fmt.Errorf("failed to build the chroot: %w", err)
+			tr.EmitEvent(structs.NewTaskEvent(structs.TaskSetupFailure).SetSetupError(err))
+			return err
+		}
+		// What the job mounts may be below a directory of the node.
+		taskConfig.Mounts = append(mounts, taskConfig.Mounts...)
+	}
+
 	// A client that ends from here on until the handle is saved has to know of the start.
 	// Without that a process could be left that nobody stops, so the task does not start.
 	if err := tr.storePendingStart(taskConfig); err != nil {
@@ -1304,6 +1321,15 @@ func (tr *TaskRunner) persistLocalState() error {
 	defer tr.stateLock.RUnlock()
 
 	return tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState)
+}
+
+// chrootMounts returns the mounts of the files of the node that a task in a chroot has.
+func (tr *TaskRunner) chrootMounts() ([]*drivers.MountConfig, error) {
+	entries := tr.clientConfig.ChrootEnv
+	if len(entries) == 0 {
+		entries = config.DefaultChrootEnv
+	}
+	return chroot.Mounts(entries, tr.clientConfig.AllocDir)
 }
 
 // buildTaskConfig builds a drivers.TaskConfig with an unique ID for the task.

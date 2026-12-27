@@ -25,7 +25,7 @@ func newSecretsTestDir(t *testing.T) (*AllocDir, *TaskDir) {
 	must.NoError(t, d.Build())
 	t.Cleanup(func() { _ = d.Destroy() })
 	td := d.NewTaskDir(t1.Name)
-	must.NoError(t, td.Build(false, nil))
+	must.NoError(t, td.Build(false))
 
 	must.NoError(t, os.WriteFile(filepath.Join(td.SecretsDir, "norca_token"), []byte("jwt"), 0o600))
 	must.NoError(t, os.WriteFile(filepath.Join(td.PrivateDir, "key"), []byte("key"), 0o600))

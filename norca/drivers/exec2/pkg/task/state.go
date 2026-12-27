@@ -9,6 +9,7 @@ package task
 import (
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/drivers/shared/leftover"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 )
 
@@ -17,6 +18,8 @@ import (
 type State struct {
 	TaskConfig *drivers.TaskConfig
 	StartedAt  time.Time
-	PID        int
-	Cancel     func()
+
+	// Process is the one that the driver started. It has more than the PID:
+	// after the task has ended, the PID can be that of another process.
+	Process leftover.Process
 }

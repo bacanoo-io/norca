@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -25,7 +26,6 @@ import (
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/capabilities"
 	"github.com/bacanoo-io/norca/norca/helper/stats"
-	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
@@ -132,7 +132,7 @@ func NewExecutorWithIsolation(logger hclog.Logger, cpuTotalTicks uint64) Executo
 
 // Launch creates a new container in libcontainer and starts a new process with it
 func (l *LibcontainerExecutor) Launch(command *ExecCommand) (*ProcessState, error) {
-	l.logger.Trace("preparing to launch command", "command", command.Cmd, "args", strings.Join(command.Args, " "))
+	l.logger.Trace("preparing to launch command", "command", command.Cmd, "arg_count", len(command.Args))
 
 	if command.Resources == nil {
 		command.Resources = &drivers.Resources{
@@ -142,11 +142,48 @@ func (l *LibcontainerExecutor) Launch(command *ExecCommand) (*ProcessState, erro
 
 	l.command = command
 
+	if err := checkChroot(command); err != nil {
+		return nil, err
+	}
+
+	// Look up the binary path and make it executable. A file of the host is left as it is.
+	taskPath, hostPath, err := lookupTaskBin(command)
+	if err != nil {
+		return nil, err
+	}
+	taskDirs := []string{command.TaskDir}
+	for _, mount := range command.Mounts {
+		if !mount.Readonly {
+			taskDirs = append(taskDirs, mount.HostPath)
+		}
+	}
+	if err := makeExecutable(hostPath, taskDirs...); err != nil {
+		return nil, err
+	}
+
 	// A container groups processes under the same isolation enforcement
 	containerCfg, err := newLibcontainerConfig(command)
 	if err != nil {
 		return nil, fmt.Errorf("failed to configure container(%s): %v", l.id, err)
 	}
+
+	// the task process will be started by the container
+	process := &libcontainer.Process{
+		Args: append([]string{taskPath}, command.Args...),
+		Env:  command.Env,
+		Init: true,
+	}
+	if err := setProcessUser(process, command, command.User); err != nil {
+		return nil, err
+	}
+	if process.Stdout, err = command.Stdout(); err != nil {
+		return nil, err
+	}
+	if process.Stderr, err = command.Stderr(); err != nil {
+		return nil, err
+	}
+	configureCapabilities(containerCfg, process.UID, command.Capabilities)
+	l.userProc = process
 
 	// create the container, storing its state in the allocDir, but not in the shared
 	// directory there, where a task can put a link in its place (Norca); libcontainer
@@ -158,48 +195,7 @@ func (l *LibcontainerExecutor) Launch(command *ExecCommand) (*ProcessState, erro
 	}
 	l.container = container
 
-	// Look up the binary path and make it executable
-	taskPath, hostPath, err := lookupTaskBin(command)
-	if err != nil {
-		return nil, err
-	}
-	if err := copyChrootFile(command.TaskDir, hostPath); err != nil {
-		return nil, fmt.Errorf("error making %q executable: %w", hostPath, err)
-	}
-	taskDirs := []string{command.TaskDir}
-	for _, mount := range command.Mounts {
-		taskDirs = append(taskDirs, mount.HostPath)
-	}
-	if err := makeExecutable(hostPath, taskDirs...); err != nil {
-		return nil, err
-	}
-
-	combined := append([]string{taskPath}, command.Args...)
-	stdout, err := command.Stdout()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := command.Stderr()
-	if err != nil {
-		return nil, err
-	}
-
-	l.logger.Debug("launching", "command", command.Cmd, "args", strings.Join(command.Args, " "))
-
-	// the task process will be started by the container
-	process := &libcontainer.Process{
-		Args:   combined,
-		Env:    command.Env,
-		Stdout: stdout,
-		Stderr: stderr,
-		Init:   true,
-	}
-
-	if err := setProcessUser(process, command.TaskDir, command.User); err != nil {
-		container.Destroy()
-		return nil, err
-	}
-	l.userProc = process
+	l.logger.Debug("launching", "command", command.Cmd, "arg_count", len(command.Args))
 
 	l.totalCpuStats = stats.NewCpuStats()
 	l.userCpuStats = stats.NewCpuStats()
@@ -445,16 +441,16 @@ func (l *LibcontainerExecutor) Exec(deadline time.Time, cmd string, args []strin
 	// Capture output
 	buf, _ := circbuf.NewBuffer(int64(drivers.CheckBufSize))
 
+	// A script check or a change_script does what the job says, as the task does: it has
+	// the user and the rights of the task.
 	process := &libcontainer.Process{
-		Args:   combined,
-		Env:    l.command.Env,
-		Stdout: buf,
-		Stderr: buf,
-	}
-
-	// checks run as the container default user (root), as before
-	if err := setProcessUser(process, l.command.TaskDir, ""); err != nil {
-		return nil, 0, err
+		Args:             combined,
+		Env:              l.userProc.Env,
+		UID:              l.userProc.UID,
+		GID:              l.userProc.GID,
+		AdditionalGroups: l.userProc.AdditionalGroups,
+		Stdout:           buf,
+		Stderr:           buf,
 	}
 
 	err := l.container.Run(process)
@@ -462,8 +458,8 @@ func (l *LibcontainerExecutor) Exec(deadline time.Time, cmd string, args []strin
 		return nil, 0, err
 	}
 
-	waitCh := make(chan *waitResult)
-	defer close(waitCh)
+	// The end of the process may come after the deadline, when nobody waits for it any more
+	waitCh := make(chan *waitResult, 1)
 	go l.handleExecWait(waitCh, process)
 
 	select {
@@ -483,7 +479,11 @@ func (l *LibcontainerExecutor) Exec(deadline time.Time, cmd string, args []strin
 		return buf.Bytes(), exitCode, nil
 
 	case <-time.After(time.Until(deadline)):
-		process.Signal(os.Kill)
+		// The process leads a session of its own, with all that it started
+		if pid, err := process.Pid(); err == nil {
+			_ = unix.Kill(-pid, unix.SIGKILL)
+		}
+		_ = process.Signal(os.Kill)
 		return nil, 0, context.DeadlineExceeded
 	}
 
@@ -556,9 +556,10 @@ func (l *LibcontainerExecutor) handleExecWait(ch chan *waitResult, process *libc
 	ch <- &waitResult{ps, err}
 }
 
-func configureCapabilities(cfg *lconfigs.Config, command *ExecCommand) {
-	switch command.User {
-	case "root":
+// configureCapabilities sets the capabilities of all processes in the container, by the
+// user of the task.
+func configureCapabilities(cfg *lconfigs.Config, uid int, caps []string) {
+	if uid == 0 {
 		// when running as root, use the legacy set of system capabilities, so
 		// that we do not break existing nomad clusters using this "feature"
 		legacyCaps := capabilities.LegacySupported().Slice(true)
@@ -569,20 +570,21 @@ func configureCapabilities(cfg *lconfigs.Config, command *ExecCommand) {
 			Ambient:     nil,
 			Inheritable: nil,
 		}
-	default:
-		// otherwise apply the plugin + task capability configuration
-		//
-		// The capabilities must be set in the Ambient set as libcontainer
-		// performs `execve`` as an unprivileged user.  Ambient also requires
-		// that capabilities are Permitted and Inheritable.  Setting Effective
-		// is unnecessary, because we only need the capabilities to become
-		// effective _after_ execve, not before.
-		cfg.Capabilities = &lconfigs.Capabilities{
-			Bounding:    command.Capabilities,
-			Permitted:   command.Capabilities,
-			Inheritable: command.Capabilities,
-			Ambient:     command.Capabilities,
-		}
+		return
+	}
+
+	// Another user has what the task asked for, and nothing else.
+	//
+	// The capabilities must be set in the Ambient set as libcontainer
+	// performs `execve`` as an unprivileged user.  Ambient also requires
+	// that capabilities are Permitted and Inheritable.  Setting Effective
+	// is unnecessary, because we only need the capabilities to become
+	// effective _after_ execve, not before.
+	cfg.Capabilities = &lconfigs.Capabilities{
+		Bounding:    caps,
+		Permitted:   caps,
+		Inheritable: caps,
+		Ambient:     caps,
 	}
 }
 
@@ -647,7 +649,9 @@ func configureIsolation(cfg *lconfigs.Config, command *ExecCommand) error {
 		cfg.Cgroups.Resources.Devices = append(cfg.Cgroups.Resources.Devices, deviceAllowRules(devs)...)
 	}
 
-	cfg.Mounts = []*lconfigs.Mount{
+	// The files of the host come first: a source for the whole root can have a /proc or a
+	// /dev, which must not cover those of the container.
+	cfg.Mounts = append(chrootMounts(command.Mounts), []*lconfigs.Mount{
 		{
 			Source:      "tmpfs",
 			Destination: "/dev",
@@ -687,11 +691,9 @@ func configureIsolation(cfg *lconfigs.Config, command *ExecCommand) error {
 			Device:      "sysfs",
 			Flags:       defaultMountFlags | syscall.MS_RDONLY,
 		},
-	}
+	}...)
 
-	if len(command.Mounts) > 0 {
-		cfg.Mounts = append(cfg.Mounts, cmdMounts(command.Mounts)...)
-	}
+	cfg.Mounts = append(cfg.Mounts, cmdMounts(command.Mounts)...)
 
 	return nil
 }
@@ -782,8 +784,6 @@ func newLibcontainerConfig(command *ExecCommand) (*lconfigs.Config, error) {
 		cfg.Cgroups.Resources.Devices = append(cfg.Cgroups.Resources.Devices, &device.Rule)
 	}
 
-	configureCapabilities(cfg, command)
-
 	// children should not inherit Nomad agent oom_score_adj value
 	oomScoreAdj := 0
 	cfg.OomScoreAdj = &oomScoreAdj
@@ -839,27 +839,27 @@ var userMountToUnixMount = map[string]int{
 	structs.VolumeMountPropagationBidirectional: unix.MS_SHARED | unix.MS_REC, // rshared
 }
 
-// cmdMounts converts a list of driver.MountConfigs into excutor.Mounts.
+// cmdMounts converts a list of driver.MountConfigs into excutor.Mounts, without those of
+// the chroot (see chrootMounts).
 func cmdMounts(mounts []*drivers.MountConfig) []*lconfigs.Mount {
-	if len(mounts) == 0 {
-		return nil
-	}
+	var r []*lconfigs.Mount
 
-	r := make([]*lconfigs.Mount, len(mounts))
-
-	for i, m := range mounts {
+	for _, m := range mounts {
+		if m.Chroot {
+			continue
+		}
 		flags := unix.MS_BIND
 		if m.Readonly {
 			flags |= unix.MS_RDONLY
 		}
 
-		r[i] = &lconfigs.Mount{
+		r = append(r, &lconfigs.Mount{
 			Source:           m.HostPath,
 			Destination:      m.TaskPath,
 			Device:           "bind",
 			Flags:            flags,
 			PropagationFlags: []int{userMountToUnixMount[m.PropagationMode]},
-		}
+		})
 	}
 
 	return r
@@ -868,8 +868,9 @@ func cmdMounts(mounts []*drivers.MountConfig) []*lconfigs.Mount {
 // lookupTaskBin finds the file `bin`, searching in order:
 //   - taskDir/local
 //   - taskDir
-//   - each mount, in order listed in the jobspec
+//   - the mounts, where the last one that covers the path counts
 //   - a PATH-like search of usr/local/bin/, usr/bin/, and bin/ inside the taskDir
+//     and the mounts
 //
 // Returns an absolute path inside the container that will get passed as arg[0]
 // to the launched process, and the absolute path to that binary as seen by the
@@ -893,10 +894,9 @@ func lookupTaskBin(command *ExecCommand) (string, string, error) {
 		return taskPath, hostPath, nil
 	}
 
-	// Check in our mounts
-	for _, mount := range command.Mounts {
-		taskPath, hostPath, err = getPathInMount(mount.HostPath, mount.TaskPath, bin)
-		if err == nil {
+	// Check in our mounts. A name without a directory is looked for in the PATH below.
+	if strings.Contains(bin, "/") {
+		if taskPath, hostPath, err = getPathInMounts(command.Mounts, bin); err == nil {
 			return taskPath, hostPath, nil
 		}
 	}
@@ -923,6 +923,10 @@ func lookupTaskBin(command *ExecCommand) (string, string, error) {
 		if err == nil {
 			return taskPath, hostPath, nil
 		}
+		taskPath, hostPath, err = getPathInMounts(command.Mounts, filepath.Join(dir, bin))
+		if err == nil {
+			return taskPath, hostPath, nil
+		}
 	}
 
 	return "", "", fmt.Errorf("file %s not found under path", bin)
@@ -941,7 +945,7 @@ func getPathInTaskDir(taskDir, searchDir, bin string) (string, string, error) {
 
 	// Find the path relative to the task directory
 	rel, err := filepath.Rel(taskDir, hostPath)
-	if rel == "" || err != nil {
+	if err != nil || !filepath.IsLocal(rel) {
 		return "", "", fmt.Errorf(
 			"failed to determine relative path base=%q target=%q: %v",
 			taskDir, hostPath, err)
@@ -955,70 +959,26 @@ func getPathInTaskDir(taskDir, searchDir, bin string) (string, string, error) {
 	return filepath.Clean("/" + rel), hostPath, nil
 }
 
-// getPathInMount for the binary in the mount's host path, constructing the path
-// considering that the bin path is rooted in the mount's task path and not its
-// host path. It returns the absolute path rooted inside the container and the
-// absolute path on the host.
-func getPathInMount(mountHostPath, mountTaskPath, bin string) (string, string, error) {
-
-	// Find the path relative to the mount point in the task so that we can
-	// trim off any shared prefix when we search on the host path
-	mountRel, err := filepath.Rel(mountTaskPath, bin)
-	if mountRel == "" || err != nil {
-		return "", "", fmt.Errorf("path was not relative to the mount task path")
+// getPathInMounts searches for the binary in the mount that has its path in the task.
+// It returns the absolute path rooted inside the container and the absolute path on the
+// host.
+func getPathInMounts(mounts []*drivers.MountConfig, bin string) (string, string, error) {
+	path := filepath.Join("/", bin)
+	for _, mount := range slices.Backward(mounts) {
+		rel, err := filepath.Rel(filepath.Join("/", mount.TaskPath), path)
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		if mount.HostPath == "" {
+			break // it hides what is there
+		}
+		hostPath := filepath.Join(mount.HostPath, rel)
+		if err := filepathIsRegular(hostPath); err != nil {
+			return "", "", err
+		}
+		return path, hostPath, nil
 	}
-
-	hostPath := filepath.Join(mountHostPath, mountRel)
-
-	err = filepathIsRegular(hostPath)
-	if err != nil {
-		return "", "", err
-	}
-
-	// Turn relative-to-taskdir path into re-rooted absolute path to avoid
-	// libcontainer trying to resolve the binary using $PATH.
-	// Do *not* use filepath.Join as it will translate ".."s returned by
-	// filepath.Rel. Prepending "/" will cause the path to be rooted in the
-	// chroot which is the desired behavior.
-	return filepath.Clean("/" + bin), hostPath, nil
-}
-
-// copyChrootFile puts a copy in place of the file path in the chroot, when that is a
-// hard link of the host file of the same name that is not executable, so that making
-// it executable changes nothing on the host (Norca).
-func copyChrootFile(taskDir, path string) error {
-	rel, err := filepath.Rel(taskDir, path)
-	if err != nil {
-		return err
-	}
-	f, err := taskfs.OpenInside(taskDir, path)
-	if err != nil {
-		return nil // not in the chroot: nothing to copy
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if fi.Mode().Perm()&0555 == 0555 {
-		return nil
-	}
-	if host, err := os.Stat("/" + rel); err != nil || !os.SameFile(fi, host) {
-		return nil
-	}
-	contents, err := io.ReadAll(f)
-	if err != nil {
-		return err
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	allocDir, err := filepath.EvalSymlinks(filepath.Dir(taskDir))
-	if err != nil {
-		return err
-	}
-	return taskfs.WriteFile(allocDir, resolved, contents, fi.Mode().Perm()|0555)
+	return "", "", fmt.Errorf("no mount has %s", path)
 }
 
 // filepathIsRegular verifies that a filepath is a regular file (i.e. not a

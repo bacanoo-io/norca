@@ -6,6 +6,7 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -33,6 +34,39 @@ func StopLeftover(ctx context.Context, logger hclog.Logger, start *drivers.TaskS
 	}
 	stopped, err := removeContainers(logger, start.TaskDir)
 	return found || stopped, err
+}
+
+// StopOrphans stops what is left of a task whose executor is gone: it crashed, was killed or
+// cannot be reached any more. Else the processes would go on beside the next run of the task.
+// trace is empty for a task in a container, whose saved state leads to its processes. When the
+// executor ended in the right way, nothing is left.
+func StopOrphans(logger hclog.Logger, cfg *drivers.TaskConfig, trace leftover.Trace) error {
+	start := drivers.NewTaskStart(cfg)
+	// also the one that a task has when the client gave none
+	start.CgroupPath = CgroupResources(cfg).LinuxResources.CpusetCgroupPath
+	logger = logger.With("alloc_id", start.AllocID, "task", start.Name)
+	cgroup := leftover.TaskCgroup(start)
+	if cgroup == "" {
+		cgroup = trace.Cgroup
+	}
+	found, err := leftover.Search{
+		Owner:  func(args []string) bool { return isExecutorOf(args, start.TaskDir) },
+		Cgroup: cgroup,
+		Main:   trace.Main,
+	}.Stop(context.Background(), logger, 0, "")
+	if err == nil {
+		var stopped bool
+		stopped, err = removeContainers(logger, start.TaskDir)
+		found = found || stopped
+	}
+	if err != nil {
+		logger.Error("failed to stop the processes of a task whose executor is gone; some may be left", "error", err)
+		return fmt.Errorf("failed to stop the processes of a task whose executor is gone: %w", err)
+	}
+	if found {
+		logger.Warn("the executor of the task was gone; the processes that were left are stopped")
+	}
+	return nil
 }
 
 // isExecutorOf tells whether the arguments are those of CreateExecutor for the task that has

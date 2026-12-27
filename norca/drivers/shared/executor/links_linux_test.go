@@ -13,6 +13,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/testutil"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	"github.com/shoenig/test/must"
 )
 
@@ -26,6 +27,7 @@ func TestExecutor_Isolation_StateDir(t *testing.T) {
 	execCmd, allocDir := testExecCmd.command, testExecCmd.allocDir
 	defer allocDir.Destroy()
 	execCmd.Cmd = "/bin/echo"
+	execCmd.ResourceLimits = true // as the drivers do: a cgroup of its own
 	must.NoError(t, os.Symlink(host, filepath.Join(allocDir.SharedDir, "container")))
 
 	executor := NewExecutorWithIsolation(testlog.HCLogger(t), 0)
@@ -43,8 +45,8 @@ func TestExecutor_Isolation_StateDir(t *testing.T) {
 	must.Eq(t, os.ModeDir|0o700, fi.Mode())
 }
 
-// A file of the chroot is a hard link of the host file. When the command of the task
-// is not executable, the one on the host stays as it is.
+// The command of a task can be a file of the host. One that is not executable there is not
+// made so.
 func TestExecutor_Isolation_MakeExecutable_Chroot(t *testing.T) {
 	ci.Parallel(t)
 	testutil.ExecCompatible(t)
@@ -57,39 +59,14 @@ func TestExecutor_Isolation_MakeExecutable_Chroot(t *testing.T) {
 		testExecCmd := testExecutorCommandWithChroot(t)
 		execCmd, allocDir := testExecCmd.command, testExecCmd.allocDir
 		defer allocDir.Destroy()
-		must.NoError(t, allocDir.NewTaskDir("web").Build(true, map[string]string{host: host}))
+		execCmd.Mounts = append(execCmd.Mounts, &drivers.MountConfig{TaskPath: host, HostPath: host, Readonly: true, Chroot: true})
 		execCmd.Cmd = filepath.Join(host, name)
+		execCmd.ResourceLimits = true // as the drivers do: a cgroup of its own
 
 		executor := NewExecutorWithIsolation(testlog.HCLogger(t), 0)
 		defer executor.Shutdown("SIGKILL", 0)
 		_, err := executor.Launch(execCmd)
-		must.NoError(t, err)
-		state, err := executor.Wait(context.Background())
-		must.NoError(t, err)
-		testExecCmd.command.Close()
-		testExecCmd.outputCopyDone.Wait()
-		must.Eq(t, 7, state.ExitCode, must.Sprintf("%s: %s%s", name, testExecCmd.stdout, testExecCmd.stderr))
+		must.Error(t, err)
 		must.Eq(t, 0o600, fileMode(t, script))
 	}
-}
-
-// The directory of the allocations may itself be reached through a link of the
-// operator.
-func TestCopyChrootFile_LinkedAllocDir(t *testing.T) {
-	ci.Parallel(t)
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	must.NoError(t, err)
-	host := filepath.Join(root, "script")
-	must.NoError(t, os.WriteFile(host, []byte("#!/bin/bash\n"), 0o600))
-	must.NoError(t, os.Mkdir(filepath.Join(root, "data"), 0o755))
-	must.NoError(t, os.Symlink("data", filepath.Join(root, "alloc_dir")))
-
-	taskDir := filepath.Join(root, "alloc_dir", "alloc", "web")
-	path := filepath.Join(taskDir, host)
-	must.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	must.NoError(t, os.Link(host, path))
-
-	must.NoError(t, copyChrootFile(taskDir, path))
-	must.Eq(t, 0o755, fileMode(t, path))
-	must.Eq(t, 0o600, fileMode(t, host))
 }

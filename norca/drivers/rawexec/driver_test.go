@@ -23,6 +23,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/testtask"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	basePlug "github.com/bacanoo-io/norca/norca/plugins/base"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	dtestutil "github.com/bacanoo-io/norca/norca/plugins/drivers/testutils"
@@ -30,18 +31,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/stretchr/testify/require"
 )
-
-// defaultEnv creates the default environment for raw exec tasks
-func defaultEnv() map[string]string {
-	m := make(map[string]string)
-	if cgutil.UseV2 {
-		// normally the taskenv.Builder will set this automatically from the
-		// Node object which gets created via Client configuration, but none of
-		// that exists in the test harness so just set it here.
-		m["NORCA_PARENT_CGROUP"] = "nomad.slice"
-	}
-	return m
-}
 
 func TestMain(m *testing.M) {
 	if !testtask.Run() {
@@ -196,7 +185,6 @@ func TestRawExecDriver_StartWait(t *testing.T) {
 		AllocID: uuid.Generate(),
 		ID:      uuid.Generate(),
 		Name:    "test",
-		Env:     defaultEnv(),
 	}
 
 	tc := &TaskConfig{
@@ -248,7 +236,6 @@ func TestRawExecDriver_StartWaitRecoverWaitStop(t *testing.T) {
 		AllocID: uuid.Generate(),
 		ID:      uuid.Generate(),
 		Name:    "sleep",
-		Env:     defaultEnv(),
 	}
 	tc := &TaskConfig{
 		Command: testtask.Path(),
@@ -326,7 +313,6 @@ func TestRawExecDriver_Start_Wait_AllocDir(t *testing.T) {
 		AllocID: uuid.Generate(),
 		ID:      uuid.Generate(),
 		Name:    "sleep",
-		Env:     defaultEnv(),
 	}
 
 	cleanup := harness.MkAllocDir(task, false)
@@ -385,7 +371,6 @@ func TestRawExecDriver_Start_Kill_Wait_Cgroup(t *testing.T) {
 		ID:      uuid.Generate(),
 		Name:    "sleep",
 		User:    "root",
-		Env:     defaultEnv(),
 	}
 
 	cleanup := harness.MkAllocDir(task, false)
@@ -477,8 +462,12 @@ func TestRawExecDriver_ParentCgroup(t *testing.T) {
 		AllocID: uuid.Generate(),
 		ID:      uuid.Generate(),
 		Name:    "sleep",
-		Env: map[string]string{
-			"NORCA_PARENT_CGROUP": "custom.slice",
+		Env:     map[string]string{"NORCA_PARENT_CGROUP": "other.slice"},
+	}
+	task.Resources = &drivers.Resources{
+		NomadResources: &structs.AllocatedTaskResources{},
+		LinuxResources: &drivers.LinuxResources{
+			CpusetCgroupPath: filepath.Join(cgutil.CgroupRoot, "custom.slice", cgutil.CgroupScope(task.AllocID, task.Name)),
 		},
 	}
 
@@ -495,17 +484,11 @@ func TestRawExecDriver_ParentCgroup(t *testing.T) {
 	_, _, err := harness.StartTask(task)
 	require.NoError(t, err)
 
-	// inspect environment variable
-	res, execErr := harness.ExecTask(task.ID, []string{"/usr/bin/env"}, 1*time.Second)
+	// inspect /proc/self/cgroup
+	res, execErr := harness.ExecTask(task.ID, []string{"cat", "/proc/self/cgroup"}, 1*time.Second)
 	require.NoError(t, execErr)
 	require.True(t, res.ExitResult.Successful())
 	require.Contains(t, string(res.Stdout), "custom.slice")
-
-	// inspect /proc/self/cgroup
-	res2, execErr2 := harness.ExecTask(task.ID, []string{"cat", "/proc/self/cgroup"}, 1*time.Second)
-	require.NoError(t, execErr2)
-	require.True(t, res2.ExitResult.Successful())
-	require.Contains(t, string(res2.Stdout), "custom.slice")
 
 	// kill the sleep task
 	require.NoError(t, harness.DestroyTask(task.ID, true))
@@ -525,7 +508,6 @@ func TestRawExecDriver_Exec(t *testing.T) {
 		AllocID: uuid.Generate(),
 		ID:      uuid.Generate(),
 		Name:    "sleep",
-		Env:     defaultEnv(),
 	}
 
 	cleanup := harness.MkAllocDir(task, false)
@@ -603,7 +585,6 @@ func TestRawExecDriver_Disabled(t *testing.T) {
 		AllocID: uuid.Generate(),
 		ID:      uuid.Generate(),
 		Name:    "test",
-		Env:     defaultEnv(),
 	}
 
 	handle, _, err := harness.StartTask(task)

@@ -6,6 +6,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -126,10 +127,17 @@ func (e *execHelper) runNoTTY(ctx context.Context, stream drivers.ExecTaskStream
 		return stream.Send(v)
 	}
 
-	stdinPr, stdinPw := io.Pipe()
+	// The command gets the pipe itself: with a reader of this program the wait for the command
+	// would also wait for the next input, which may never come
+	stdinPr, stdinPw, err := os.Pipe()
+	if err != nil {
+		return fmt.Errorf("failed to create the pipe for the input: %v", err)
+	}
 	stdoutPr, stdoutPw := io.Pipe()
 	stderrPr, stderrPw := io.Pipe()
 
+	defer stdinPr.Close()
+	defer stdinPw.Close()
 	defer stdoutPw.Close()
 	defer stderrPw.Close()
 
@@ -140,6 +148,9 @@ func (e *execHelper) runNoTTY(ctx context.Context, stream drivers.ExecTaskStream
 	if err := e.processStart(); err != nil {
 		return fmt.Errorf("failed to start command: %v", err)
 	}
+
+	// only the command reads it, so that a write fails when the command has ended
+	stdinPr.Close()
 
 	var wg sync.WaitGroup
 	errCh := make(chan error, 3)
@@ -152,14 +163,14 @@ func (e *execHelper) runNoTTY(ctx context.Context, stream drivers.ExecTaskStream
 	result, err := e.wait(ctx)
 	if err != nil {
 		// the copying of the command's output and input ends here
-		stdinPw.CloseWithError(err)
+		stdinPw.Close()
 		stdoutPr.CloseWithError(err)
 		stderrPr.CloseWithError(err)
 		return err
 	}
 
 	// force close streams to close out the stream copying goroutines
-	stdinPr.Close()
+	stdinPw.Close()
 	stdoutPw.Close()
 	stderrPw.Close()
 
@@ -216,10 +227,9 @@ func handleStdin(logger hclog.Logger, stdin io.WriteCloser, stream drivers.ExecT
 
 		if m.Stdin != nil {
 			if len(m.Stdin.Data) != 0 {
-				_, err := stdin.Write(m.Stdin.Data)
-				if err != nil {
-					errCh <- err
-					return
+				if _, err := stdin.Write(m.Stdin.Data); err != nil {
+					// No fault of the session: a command need not read all of its input
+					logger.Debug("the command takes no more input", "error", err)
 				}
 			}
 			if m.Stdin.Close {
@@ -227,7 +237,7 @@ func handleStdin(logger hclog.Logger, stdin io.WriteCloser, stream drivers.ExecT
 			}
 		} else if m.TtySize != nil {
 			err := setTTYSize(stdin, m.TtySize.Height, m.TtySize.Width)
-			if err != nil {
+			if err != nil && !errors.Is(err, os.ErrClosed) {
 				errCh <- fmt.Errorf("failed to resize tty: %v", err)
 				return
 			}

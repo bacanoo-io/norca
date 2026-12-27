@@ -127,7 +127,7 @@ func TestTaskDir_Remount_EmptyDirs(t *testing.T) {
 	d := NewAllocDir(testlog.HCLogger(t), root, "test")
 	must.NoError(t, d.Build())
 	td := d.NewTaskDir(t1.Name)
-	must.NoError(t, td.Build(true, nil))
+	must.NoError(t, td.Build(true))
 	mounts := mountsBelow(t, root)
 	must.Eq(t, 3, mounts)
 	t.Cleanup(func() {
@@ -149,7 +149,7 @@ func TestTaskDir_Remount_EmptyDirs(t *testing.T) {
 	must.NoError(t, err)
 	must.False(t, lost, must.Sprint("secrets reported as lost"))
 	must.Eq(t, mounts, mountsBelow(t, root))
-	must.NoError(t, td.Build(true, nil))
+	must.NoError(t, td.Build(true))
 	must.Eq(t, mounts, mountsBelow(t, root))
 
 	must.NoError(t, d.Destroy())
@@ -166,7 +166,7 @@ func TestTaskDir_Remount_SharedDir(t *testing.T) {
 	must.NoError(t, d.Build())
 	defer d.Destroy()
 	td := d.NewTaskDir(t1.Name)
-	must.NoError(t, td.Build(true, nil))
+	must.NoError(t, td.Build(true))
 
 	must.NoError(t, unix.Unmount(td.SharedTaskDir, 0))
 	must.NoError(t, os.WriteFile(filepath.Join(td.SharedTaskDir, "stray"), nil, 0o600))

@@ -6,6 +6,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -159,7 +160,8 @@ type ExecCommand struct {
 	// ModeIPC is the IPC isolation mode (private or host).
 	ModeIPC string
 
-	// Capabilities are the linux capabilities to be enabled by the task driver.
+	// Capabilities are the linux capabilities that the task has when its user is not
+	// root.
 	Capabilities []string
 }
 
@@ -177,24 +179,24 @@ func (c *ExecCommand) GetWriters() (stdout io.WriteCloser, stderr io.WriteCloser
 	return c.stdout, c.stderr
 }
 
-type nopCloser struct {
-	io.Writer
+// openOutput opens the fifo for the output of a command, or the null device when nobody wants
+// it. That is a file too: with a writer of this program the wait for the command would go on
+// until each process that has its output has ended.
+func openOutput(path string) (io.WriteCloser, error) {
+	if path == "" || path == os.DevNull {
+		return os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	}
+	return fifo.OpenWriter(path)
 }
-
-func (nopCloser) Close() error { return nil }
 
 // Stdout returns a writer for the configured file descriptor
 func (c *ExecCommand) Stdout() (io.WriteCloser, error) {
 	if c.stdout == nil {
-		if c.StdoutPath != "" && c.StdoutPath != os.DevNull {
-			f, err := fifo.OpenWriter(c.StdoutPath)
-			if err != nil {
-				return nil, fmt.Errorf("failed to create stdout: %v", err)
-			}
-			c.stdout = f
-		} else {
-			c.stdout = nopCloser{io.Discard}
+		f, err := openOutput(c.StdoutPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create stdout: %v", err)
 		}
+		c.stdout = f
 	}
 	return c.stdout, nil
 }
@@ -202,15 +204,11 @@ func (c *ExecCommand) Stdout() (io.WriteCloser, error) {
 // Stderr returns a writer for the configured file descriptor
 func (c *ExecCommand) Stderr() (io.WriteCloser, error) {
 	if c.stderr == nil {
-		if c.StderrPath != "" && c.StderrPath != os.DevNull {
-			f, err := fifo.OpenWriter(c.StderrPath)
-			if err != nil {
-				return nil, fmt.Errorf("failed to create stderr: %v", err)
-			}
-			c.stderr = f
-		} else {
-			c.stderr = nopCloser{io.Discard}
+		f, err := openOutput(c.StderrPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create stderr: %v", err)
 		}
+		c.stderr = f
 	}
 	return c.stderr, nil
 }
@@ -290,7 +288,7 @@ func (e *UniversalExecutor) Version() (*ExecutorVersion, error) {
 // Launch launches the main process and returns its state. It also
 // configures an applies isolation on certain platforms.
 func (e *UniversalExecutor) Launch(command *ExecCommand) (*ProcessState, error) {
-	e.logger.Trace("preparing to launch command", "command", command.Cmd, "args", strings.Join(command.Args, " "))
+	e.logger.Trace("preparing to launch command", "command", command.Cmd, "arg_count", len(command.Args))
 
 	e.commandCfg = command
 
@@ -357,7 +355,7 @@ func (e *UniversalExecutor) Launch(command *ExecCommand) (*ProcessState, error) 
 
 	// Start the process
 	if err = withNetworkIsolation(e.childCmd.Start, command.NetworkIsolation); err != nil {
-		return nil, fmt.Errorf("failed to start command path=%q --- args=%q: %v", path, e.childCmd.Args, err)
+		return nil, fmt.Errorf("failed to start command path=%q: %v", path, err)
 	}
 
 	// The task is not spared by the OOM killer like the agent it came from
@@ -377,6 +375,9 @@ func (e *UniversalExecutor) Exec(deadline time.Time, name string, args []string)
 	return ExecScript(ctx, e.childCmd.Dir, e.commandCfg.Env, e.childCmd.SysProcAttr, e.commandCfg.NetworkIsolation, name, args)
 }
 
+// scriptOutputTimeout is how long the output of a script that has ended may stay open.
+const scriptOutputTimeout = time.Second
+
 // ExecScript executes cmd with args and returns the output, exit code, and
 // error. Output is truncated to drivers/shared/structs.CheckBufSize
 func ExecScript(ctx context.Context, dir string, env []string, attrs *syscall.SysProcAttr,
@@ -384,8 +385,13 @@ func ExecScript(ctx context.Context, dir string, env []string, attrs *syscall.Sy
 
 	cmd := exec.CommandContext(ctx, name, args...)
 
+	// A process that the script started can go on, and has its output open. It ends with a
+	// script that takes too long, and one that ended does not wait for it.
+	cmd.Cancel = func() error { return killScript(cmd.Process) }
+	cmd.WaitDelay = scriptOutputTimeout
+
 	// Copy runtime environment from the main command
-	cmd.SysProcAttr = attrs
+	cmd.SysProcAttr = scriptAttrs(attrs)
 	cmd.Dir = dir
 	cmd.Env = env
 
@@ -394,7 +400,11 @@ func ExecScript(ctx context.Context, dir string, env []string, attrs *syscall.Sy
 	cmd.Stdout = buf
 	cmd.Stderr = buf
 
-	if err := withNetworkIsolation(cmd.Run, netSpec); err != nil {
+	err := withNetworkIsolation(cmd.Run, netSpec)
+	if err != nil && ctx.Err() != nil {
+		return nil, 0, ctx.Err()
+	}
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		exitErr, ok := err.(*exec.ExitError)
 		if !ok {
 			// Non-exit error, return it and let the caller treat
@@ -556,12 +566,8 @@ func (e *UniversalExecutor) Shutdown(signal string, grace time.Duration) error {
 		return fmt.Errorf("executor failed to shutdown error: no process found")
 	}
 
-	proc, err := os.FindProcess(e.childCmd.Process.Pid)
-	if err != nil {
-		err = fmt.Errorf("executor failed to find process: %v", err)
-		e.logger.Warn("failed to shutdown due to inability to find process", "pid", e.childCmd.Process.Pid, "error", err)
-		return err
-	}
+	// Not one that is looked up by the PID: when the task has ended, that can be another process
+	proc := e.childCmd.Process
 
 	// If grace is 0 then skip shutdown logic
 	if grace > 0 {
@@ -572,7 +578,7 @@ func (e *UniversalExecutor) Shutdown(signal string, grace time.Duration) error {
 
 		sig, ok := signals.SignalLookup[signal]
 		if !ok {
-			err = fmt.Errorf("error unknown signal given for shutdown: %s", signal)
+			err := fmt.Errorf("error unknown signal given for shutdown: %s", signal)
 			e.logger.Warn("failed to shutdown", "error", err)
 			return err
 		}
@@ -628,7 +634,7 @@ func (e *UniversalExecutor) Shutdown(signal string, grace time.Duration) error {
 		e.logger.Warn("the rest of the task may end with the executor", "error", err)
 	}
 
-	if err = merr.ErrorOrNil(); err != nil {
+	if err := merr.ErrorOrNil(); err != nil {
 		e.logger.Warn("failed to shutdown due to some error", "error", err.Error())
 		return err
 	}
@@ -742,9 +748,10 @@ func lookupBin(taskDir string, bin string) (string, error) {
 
 // makeExecutable makes the given file executable for root,group,others.
 //
-// taskDirs are the directories in which a task can write. A file there that is not
-// executable yet is made so only if it is in that directory: not one that a link
-// leads to, nor one with another name, which could be a file of the host (Norca).
+// taskDirs are the directories in which a task can write. Only a file there is made
+// executable: not one that a link leads to, nor one with another name, which could be a
+// file of the host. A file anywhere else stays as the operator of the host has it
+// (Norca).
 func makeExecutable(binPath string, taskDirs ...string) error {
 	if runtime.GOOS == "windows" {
 		return nil
@@ -762,15 +769,14 @@ func makeExecutable(binPath string, taskDirs ...string) error {
 	perm := fi.Mode().Perm()
 	req := os.FileMode(0555)
 	if perm&req != req {
-		chmod := func() error { return os.Chmod(binPath, perm|req) }
 		for _, dir := range taskDirs {
-			if rel, err := filepath.Rel(dir, binPath); err == nil && rel != "." && filepath.IsLocal(rel) {
-				chmod = func() error { return taskfs.AddModeInside(dir, binPath, req) }
-				break
+			if rel, err := filepath.Rel(dir, binPath); err != nil || rel == "." || !filepath.IsLocal(rel) {
+				continue
 			}
-		}
-		if err := chmod(); err != nil {
-			return fmt.Errorf("error making %q executable: %s", binPath, err)
+			if err := taskfs.AddModeInside(dir, binPath, req); err != nil {
+				return fmt.Errorf("error making %q executable: %s", binPath, err)
+			}
+			return nil
 		}
 	}
 	return nil

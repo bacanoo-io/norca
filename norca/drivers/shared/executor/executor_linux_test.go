@@ -18,6 +18,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
+	"github.com/bacanoo-io/norca/norca/client/lib/chroot"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/client/testutil"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/capabilities"
@@ -76,14 +77,17 @@ func testExecutorCommandWithChroot(t *testing.T) *testExecCmd {
 	if err := allocDir.Build(); err != nil {
 		t.Fatalf("AllocDir.Build() failed: %v", err)
 	}
-	if err := allocDir.NewTaskDir(task.Name).Build(true, chrootEnv); err != nil {
+	if err := allocDir.NewTaskDir(task.Name).Build(true); err != nil {
 		allocDir.Destroy()
 		t.Fatalf("allocDir.NewTaskDir(%q) failed: %v", task.Name, err)
 	}
 	td := allocDir.TaskDirs[task.Name]
+	mounts, err := chroot.Mounts(chrootEnv, os.TempDir())
+	must.NoError(t, err)
 	cmd := &ExecCommand{
 		Env:     taskEnv.List(),
 		TaskDir: td.Dir,
+		Mounts:  mounts,
 		Resources: &drivers.Resources{
 			NomadResources: alloc.AllocatedResources.Tasks[task.Name],
 		},
@@ -427,12 +431,17 @@ func TestExecutor_LookupTaskBin(t *testing.T) {
 	// Create a temp dir
 	taskDir := t.TempDir()
 	mountDir := t.TempDir()
+	hostDir := t.TempDir()
 
 	// Create the command with mounts
 	cmd := &ExecCommand{
 		Env:     []string{"PATH=/bin"},
 		TaskDir: taskDir,
-		Mounts:  []*drivers.MountConfig{{TaskPath: "/srv", HostPath: mountDir}},
+		Mounts: []*drivers.MountConfig{
+			{TaskPath: "/usr", HostPath: hostDir, Readonly: true, Chroot: true},
+			{TaskPath: "/srv", HostPath: mountDir},
+			{TaskPath: "/usr/share", HostPath: mountDir},
+		},
 	}
 
 	// Make a /foo /local/foo and /usr/local/bin subdirs under task dir
@@ -441,6 +450,8 @@ func TestExecutor_LookupTaskBin(t *testing.T) {
 	must.NoError(t, os.MkdirAll(filepath.Join(taskDir, "local/foo"), 0700))
 	must.NoError(t, os.MkdirAll(filepath.Join(taskDir, "usr/local/bin"), 0700))
 	must.NoError(t, os.MkdirAll(filepath.Join(mountDir, "bar"), 0700))
+	must.NoError(t, os.MkdirAll(filepath.Join(hostDir, "bin"), 0700))
+	must.NoError(t, os.MkdirAll(filepath.Join(hostDir, "share"), 0700))
 
 	writeFile := func(paths ...string) {
 		t.Helper()
@@ -455,6 +466,8 @@ func TestExecutor_LookupTaskBin(t *testing.T) {
 	writeFile(taskDir, "local/foo", "tmp3.txt")     // under foo in task-local dir
 	writeFile(mountDir, "tmp4.txt")                 // under root of mount dir
 	writeFile(mountDir, "bar/tmp5.txt")             // under bar in mount dir
+	writeFile(hostDir, "bin/tmp6.txt")              // under /usr/bin of the chroot
+	writeFile(hostDir, "share/tmp7.txt")            // under /usr/share of the chroot
 
 	testCases := []struct {
 		name           string
@@ -509,6 +522,34 @@ func TestExecutor_LookupTaskBin(t *testing.T) {
 			cmd:            "/srv/tmp4.txt",
 			expectTaskPath: "/srv/tmp4.txt",
 			expectHostPath: filepath.Join(mountDir, "tmp4.txt"),
+		},
+		{
+			name:           "lookup in the chroot with file name",
+			cmd:            "tmp6.txt",
+			expectTaskPath: "/usr/bin/tmp6.txt",
+			expectHostPath: filepath.Join(hostDir, "bin/tmp6.txt"),
+		},
+		{
+			name:           "lookup in the chroot with absolute path",
+			cmd:            "/usr/bin/tmp6.txt",
+			expectTaskPath: "/usr/bin/tmp6.txt",
+			expectHostPath: filepath.Join(hostDir, "bin/tmp6.txt"),
+		},
+		{
+			name:           "lookup in the chroot with relative path",
+			cmd:            "usr/bin/tmp6.txt",
+			expectTaskPath: "/usr/bin/tmp6.txt",
+			expectHostPath: filepath.Join(hostDir, "bin/tmp6.txt"),
+		},
+		{
+			name:      "lookup outside of the task directory",
+			cmd:       "../../../../../../../../bin/sh",
+			expectErr: "file ../../../../../../../../bin/sh not found under path " + taskDir,
+		},
+		{
+			name:      "a mount covers the chroot",
+			cmd:       "/usr/share/tmp7.txt",
+			expectErr: "file /usr/share/tmp7.txt not found under path " + taskDir,
 		},
 		{
 			name:      "lookup file from mount with file name fails",

@@ -298,6 +298,7 @@ func MountFromProto(mount *proto.Mount) *MountConfig {
 		HostPath:        mount.HostPath,
 		Readonly:        mount.Readonly,
 		PropagationMode: mount.PropagationMode,
+		Chroot:          mount.Chroot,
 	}
 }
 
@@ -349,6 +350,7 @@ func MountToProto(mount *MountConfig) *proto.Mount {
 		HostPath:        mount.HostPath,
 		Readonly:        mount.Readonly,
 		PropagationMode: mount.PropagationMode,
+		Chroot:          mount.Chroot,
 	}
 }
 

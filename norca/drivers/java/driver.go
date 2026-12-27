@@ -6,6 +6,7 @@ package java
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/drivers/shared/eventer"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/executor"
+	"github.com/bacanoo-io/norca/norca/drivers/shared/leftover"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/resolvconf"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/loader"
 	"github.com/bacanoo-io/norca/norca/plugins/base"
@@ -82,6 +84,8 @@ var (
 			hclspec.NewAttr("allow_caps", "list(string)", false),
 			hclspec.NewLiteral(capabilities.HCLSpecLiteral),
 		),
+		"allow_host_pid_mode": hclspec.NewAttr("allow_host_pid_mode", "bool", false),
+		"allow_host_ipc_mode": hclspec.NewAttr("allow_host_ipc_mode", "bool", false),
 	})
 
 	// taskConfigSpec is the hcl specification for the driver config section of
@@ -137,6 +141,11 @@ type Config struct {
 	// AllowCaps configures which Linux Capabilities are enabled for tasks
 	// running on this node.
 	AllowCaps []string `codec:"allow_caps"`
+
+	// AllowHostModePID and AllowHostModeIPC let a job use the PID and the IPC
+	// namespace of the host. A default mode that is "host" allows it too.
+	AllowHostModePID bool `codec:"allow_host_pid_mode"`
+	AllowHostModeIPC bool `codec:"allow_host_ipc_mode"`
 }
 
 func (c *Config) validate() error {
@@ -190,6 +199,14 @@ type TaskConfig struct {
 
 	// CapDrop is a set of linux capabilities to disable.
 	CapDrop []string `codec:"cap_drop"`
+}
+
+// allows returns an error when the task asks for something that the operator does not allow.
+func (c *Config) allows(tc *TaskConfig) error {
+	if err := executor.CheckIsolationMode("pid_mode", c.DefaultModePID, tc.ModePID, c.AllowHostModePID); err != nil {
+		return err
+	}
+	return executor.CheckIsolationMode("ipc_mode", c.DefaultModeIPC, tc.ModeIPC, c.AllowHostModeIPC)
 }
 
 func (tc *TaskConfig) validate() error {
@@ -303,7 +320,8 @@ func (d *Driver) Fingerprint(ctx context.Context) (<-chan *drivers.Fingerprint, 
 	return ch, nil
 }
 
-func (d *Driver) handleFingerprint(ctx context.Context, ch chan *drivers.Fingerprint) {
+func (d *Driver) handleFingerprint(ctx context.Context, ch chan<- *drivers.Fingerprint) {
+	defer close(ch)
 	ticker := time.NewTimer(0)
 	for {
 		select {
@@ -400,19 +418,22 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 	plugRC, err := pstructs.ReattachConfigToGoPlugin(taskState.ReattachConfig)
 	if err != nil {
 		d.logger.Error("failed to build ReattachConfig from taskConfig state", "error", err, "task_id", handle.Config.ID)
-		return fmt.Errorf("failed to build ReattachConfig from taskConfig state: %v", err)
+		err = fmt.Errorf("failed to build ReattachConfig from taskConfig state: %w", err)
+		return errors.Join(err, executor.StopOrphans(d.logger, handle.Config, leftover.Trace{}))
 	}
 
 	execImpl, pluginClient, err := executor.ReattachToExecutor(plugRC,
 		d.logger.With("task", handle.Config.Name, "alloc_id", handle.Config.AllocID))
 	if err != nil {
 		d.logger.Error("failed to reattach to executor", "error", err, "task_id", handle.Config.ID)
-		return fmt.Errorf("failed to reattach to executor: %v", err)
+		err = fmt.Errorf("failed to reattach to executor: %w", err)
+		return errors.Join(err, executor.StopOrphans(d.logger, handle.Config, leftover.Trace{}))
 	}
 
 	h := &taskHandle{
 		exec:         execImpl,
 		pid:          taskState.Pid,
+		oomKills:     cgutil.WatchOOMKills(taskState.Pid),
 		pluginClient: pluginClient,
 		taskConfig:   taskState.TaskConfig,
 		procState:    drivers.TaskStateRunning,
@@ -440,6 +461,9 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	if err := driverConfig.validate(); err != nil {
 		return nil, nil, fmt.Errorf("failed driver config validation: %v", err)
 	}
+	if err := d.config.allows(&driverConfig); err != nil {
+		return nil, nil, fmt.Errorf("failed driver config validation: %v", err)
+	}
 
 	if driverConfig.Class == "" && driverConfig.JarPath == "" {
 		return nil, nil, fmt.Errorf("jar_path or class must be specified")
@@ -452,7 +476,8 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 
 	args := javaCmdArgs(driverConfig)
 
-	d.logger.Info("starting java task", "driver_cfg", hclog.Fmt("%+v", driverConfig), "args", args)
+	// not the arguments and the options of the JVM, which may have secrets in them
+	d.logger.Info("starting java task", "class", driverConfig.Class, "jar_path", driverConfig.JarPath, "arg_count", len(args))
 
 	handle := drivers.NewTaskHandle(taskHandleVersion)
 	handle.Config = cfg
@@ -479,8 +504,10 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		cfg.Mounts = append(cfg.Mounts, dnsMount)
 	}
 
+	// Without cap_add there is nothing: a task has the rights of its user, unless the job
+	// asks for more and allow_caps has it.
 	caps, err := capabilities.Calculate(
-		capabilities.NomadDefaults(), d.config.AllowCaps, driverConfig.CapAdd, driverConfig.CapDrop,
+		capabilities.New(nil), d.config.AllowCaps, driverConfig.CapAdd, driverConfig.CapDrop,
 	)
 	if err != nil {
 		return nil, nil, err
@@ -521,6 +548,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	h := &taskHandle{
 		exec:         exec,
 		pid:          ps.Pid,
+		oomKills:     cgutil.WatchOOMKills(ps.Pid),
 		pluginClient: pluginClient,
 		taskConfig:   cfg,
 		procState:    drivers.TaskStateRunning,
@@ -648,16 +676,22 @@ func (d *Driver) DestroyTask(taskID string, force bool) error {
 		return fmt.Errorf("cannot destroy running task")
 	}
 
-	if !handle.pluginClient.Exited() {
+	supervised := !handle.pluginClient.Exited()
+	if supervised {
 		if err := handle.exec.Shutdown("", 0); err != nil {
 			handle.logger.Error("destroying executor failed", "error", err)
+			supervised = false
 		}
 
 		handle.pluginClient.Kill()
 	}
+	var err error
+	if !supervised {
+		err = executor.StopOrphans(d.logger, handle.taskConfig, leftover.Trace{})
+	}
 
 	d.tasks.Delete(taskID)
-	return nil
+	return err
 }
 
 func (d *Driver) InspectTask(taskID string) (*drivers.TaskStatus, error) {

@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -176,4 +178,16 @@ func TestDriver_javaVersionInfo_JavaVersionFails(t *testing.T) {
 	require.Equal(t, "", version)
 	require.Equal(t, "", jdkJRE)
 	require.Equal(t, "", vm)
+}
+
+// A program that hangs does not stop the fingerprint for good.
+func TestJavaVersionInfo_Hangs(t *testing.T) {
+	command, timeout := javaVersionCommand, versionTimeout
+	defer func() { javaVersionCommand, versionTimeout = command, timeout }()
+	// the child has the output too
+	javaVersionCommand, versionTimeout = []string{"sh", "-c", "sleep 20 & sleep 20"}, 100*time.Millisecond
+	start := time.Now()
+	_, _, _, err := javaVersionInfo()
+	must.Error(t, err)
+	must.Less(t, 10*time.Second, time.Since(start))
 }

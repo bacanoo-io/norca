@@ -8,37 +8,44 @@ package executor
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
-	securejoin "github.com/cyphar/filepath-securejoin"
 	"github.com/moby/sys/user"
 	"github.com/opencontainers/runc/libcontainer"
 	"golang.org/x/sys/unix"
 )
 
 // setProcessUser resolves userSpec ("", "user", "uid", "user:group",
-// "uid:gid", ...) against the /etc/passwd and /etc/group files of the
-// container root filesystem and sets the numeric credentials on process.
+// "uid:gid", ...) against the /etc/passwd and /etc/group files that the
+// command sees and sets the numeric credentials on process.
 //
 // Older libcontainer releases accepted the user as a string and resolved it
 // inside the container during init; libcontainer now takes numeric IDs, so the
 // lookup happens here with the same defaults (uid 0, gid 0) and the same
 // supplementary group semantics (the groups listing the user as a member).
-func setProcessUser(process *libcontainer.Process, rootfs, userSpec string) error {
-	// resolve the files inside rootfs so symlinks cannot point outside of it
-	passwdPath, err := securejoin.SecureJoin(rootfs, "/etc/passwd")
+func setProcessUser(process *libcontainer.Process, command *ExecCommand, userSpec string) error {
+	passwdPath, err := chrootFile(command, "/etc/passwd")
 	if err != nil {
-		return fmt.Errorf("failed to resolve passwd file in %s: %w", rootfs, err)
+		return fmt.Errorf("failed to resolve passwd file in %s: %w", command.TaskDir, err)
 	}
-	groupPath, err := securejoin.SecureJoin(rootfs, "/etc/group")
+	groupPath, err := chrootFile(command, "/etc/group")
 	if err != nil {
-		return fmt.Errorf("failed to resolve group file in %s: %w", rootfs, err)
+		return fmt.Errorf("failed to resolve group file in %s: %w", command.TaskDir, err)
 	}
 
 	defaults := &user.ExecUser{Uid: 0, Gid: 0, Home: "/"}
 	execUser, err := user.GetExecUserPath(userSpec, defaults, passwdPath, groupPath)
 	if err != nil {
 		return fmt.Errorf("failed to look up user %q: %w", userSpec, err)
+	}
+
+	// The files can be of the job, where the chroot does not have those of the host. Root is
+	// refused by its name and ID before the start, so another name must not lead to it.
+	if name, _, _ := strings.Cut(userSpec, ":"); execUser.Uid == 0 && name != "" && name != "root" {
+		if id, err := strconv.Atoi(name); err != nil || id != 0 {
+			return fmt.Errorf("user %q has the ID of root in the passwd file of the task", userSpec)
+		}
 	}
 
 	process.UID = execUser.Uid

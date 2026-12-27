@@ -26,7 +26,7 @@ func TestRawExecDriver_CgroupOfTaskName(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			harness := dtestutil.NewDriverHarness(t, newEnabledRawExecDriver(t))
 			defer harness.Kill()
-			task := &drivers.TaskConfig{AllocID: uuid.Generate(), ID: uuid.Generate(), Name: name, Env: defaultEnv()}
+			task := &drivers.TaskConfig{AllocID: uuid.Generate(), ID: uuid.Generate(), Name: name}
 			defer harness.MkAllocDir(task, false)()
 			must.NoError(t, task.EncodeConcreteDriverConfig(&TaskConfig{Command: "/bin/sleep", Args: []string{"600"}}))
 			_, _, err := harness.StartTask(task)

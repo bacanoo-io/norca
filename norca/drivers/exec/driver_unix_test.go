@@ -31,6 +31,7 @@ import (
 func TestExecDriver_StartWaitStop(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -94,6 +95,7 @@ func TestExecDriver_StartWaitStop(t *testing.T) {
 func TestExec_ExecTaskStreaming(t *testing.T) {
 	ci.SkipTestWithoutRootAccess(t)
 	ci.Parallel(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -134,6 +136,7 @@ func TestExec_dnsConfig(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.RequireRoot(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -197,6 +200,7 @@ func TestExec_dnsConfig(t *testing.T) {
 func TestExecDriver_Capabilities(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	task := &drivers.TaskConfig{
 		ID:   uuid.Generate(),

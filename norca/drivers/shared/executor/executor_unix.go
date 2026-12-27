@@ -20,6 +20,25 @@ func (e *UniversalExecutor) setNewProcessGroup() error {
 	return nil
 }
 
+// scriptAttrs returns the attributes of a script: those of the task, and a process group of its
+// own.
+func scriptAttrs(task *syscall.SysProcAttr) *syscall.SysProcAttr {
+	attrs := &syscall.SysProcAttr{}
+	if task != nil {
+		*attrs = *task
+	}
+	attrs.Setpgid, attrs.Pgid = true, 0
+	return attrs
+}
+
+// killScript ends a script and the rest of its process group.
+func killScript(script *os.Process) error {
+	if err := syscall.Kill(-script.Pid, syscall.SIGKILL); err != nil {
+		return script.Kill()
+	}
+	return nil
+}
+
 // SIGKILL the process group starting at process.Pid
 func (e *UniversalExecutor) killProcessTree(process *os.Process) error {
 	pid := process.Pid

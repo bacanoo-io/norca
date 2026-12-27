@@ -6,6 +6,7 @@ package taskrunner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"sync"
 
@@ -60,9 +61,15 @@ func (tr *TaskRunner) taskUser() string {
 	return ""
 }
 
+// dynamicUserHolder names the task in the pool of dynamic users.
+func (tr *TaskRunner) dynamicUserHolder() dynamic.Holder {
+	return dynamic.Holder{AllocID: tr.allocID, Task: tr.taskName}
+}
+
 // restoreDynamicUser takes back the ID a task held before the client
 // restarted, so that the pool does not hand it out to another task while
-// this one may still be running. Called by Restore.
+// this one may still be running. A task that gave its ID back has none
+// saved. Called by Restore.
 func (tr *TaskRunner) restoreDynamicUser() {
 	hs := tr.hookState(dynamicUserHookName)
 	if hs == nil || hs.Data[dynamicUserStateKey] == "" {
@@ -75,7 +82,9 @@ func (tr *TaskRunner) restoreDynamicUser() {
 	}
 	id := dynamic.UGID(n)
 	if pool := tr.clientConfig.DynamicUserPool; pool != nil {
-		pool.Restore(id)
+		if !pool.Restore(tr.dynamicUserHolder(), id) {
+			tr.logger.Warn("the task keeps a dynamic user that is outside of the configured range", "ugid", id)
+		}
 	}
 	tr.dynamicUser.set(id)
 }
@@ -106,7 +115,7 @@ func (h *dynamicUserHook) Prestart(_ context.Context, req *interfaces.TaskPresta
 	id := h.tr.dynamicUser.get()
 	if id == 0 {
 		var err error
-		if id, err = h.pool.Acquire(); err != nil {
+		if id, err = h.pool.Acquire(h.tr.dynamicUserHolder()); err != nil {
 			return err
 		}
 		h.tr.dynamicUser.set(id)
@@ -118,16 +127,49 @@ func (h *dynamicUserHook) Prestart(_ context.Context, req *interfaces.TaskPresta
 	return nil
 }
 
+// Stop gives the ID back. It is taken out of the saved state first: a restarted client would
+// take it back for this task, when another one may run with it already.
 func (h *dynamicUserHook) Stop(context.Context, *interfaces.TaskStopRequest, *interfaces.TaskStopResponse) error {
 	id := h.tr.dynamicUser.get()
 	if id == 0 {
 		return nil
 	}
+	if h.tr.mayHaveProcesses() {
+		h.logger.Warn("keeping the dynamic user, because processes of the task may be left", "ugid", id)
+		return nil
+	}
+	if err := h.tr.forgetHookState(dynamicUserHookName); err != nil {
+		return fmt.Errorf("keeping the dynamic user %d, because its release cannot be saved: %w", id, err)
+	}
 	if h.pool != nil {
-		h.pool.Release(id)
+		h.pool.Release(h.tr.dynamicUserHolder(), id)
 	}
 	h.tr.dynamicUser.set(0)
 	h.logger.Debug("released dynamic user", "ugid", id)
+	return nil
+}
+
+// mayHaveProcesses returns whether the client could not stop the task, or what was left of a
+// start that it did not finish.
+func (tr *TaskRunner) mayHaveProcesses() bool {
+	tr.stateLock.RLock()
+	defer tr.stateLock.RUnlock()
+	return tr.localState.PendingStart != nil || tr.getKillErr() != nil
+}
+
+// forgetHookState removes what a hook has saved, also from the disk.
+func (tr *TaskRunner) forgetHookState(name string) error {
+	tr.stateLock.Lock()
+	defer tr.stateLock.Unlock()
+	saved, ok := tr.localState.Hooks[name]
+	if !ok {
+		return nil
+	}
+	delete(tr.localState.Hooks, name)
+	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {
+		tr.localState.Hooks[name] = saved
+		return err
+	}
 	return nil
 }
 

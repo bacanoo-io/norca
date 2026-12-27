@@ -68,17 +68,11 @@ func (h *taskDirHook) Prestart(ctx context.Context, req *interfaces.TaskPrestart
 		return nil
 	}
 
-	cc := h.runner.clientConfig
-	chroot := cconfig.DefaultChrootEnv
-	if len(cc.ChrootEnv) > 0 {
-		chroot = cc.ChrootEnv
-	}
-
 	// Emit the event that we are going to be building the task directory
 	h.runner.EmitEvent(structs.NewTaskEvent(structs.TaskSetup).SetMessage(structs.TaskBuildingTaskDir))
 
 	// Build the task directory structure
-	err := h.runner.taskDir.Build(fsi == drivers.FSIsolationChroot, chroot)
+	err := h.runner.taskDir.Build(fsi == drivers.FSIsolationChroot)
 	if err != nil {
 		return err
 	}

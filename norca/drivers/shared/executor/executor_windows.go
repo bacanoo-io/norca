@@ -21,6 +21,12 @@ func (e *UniversalExecutor) setNewProcessGroup() error {
 	return nil
 }
 
+// scriptAttrs returns the attributes of a script, which are those of the task.
+func scriptAttrs(task *syscall.SysProcAttr) *syscall.SysProcAttr { return task }
+
+// killScript ends a script. What it started goes with the task.
+func killScript(script *os.Process) error { return script.Kill() }
+
 // Cleanup any still hanging user processes
 func (e *UniversalExecutor) killProcessTree(proc *os.Process) error {
 	// We must first verify if the process is still running.

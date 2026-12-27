@@ -48,6 +48,23 @@ func list() ([]status, error) {
 	return running, nil
 }
 
+// startOf returns when the process with the PID started, in clock ticks since the start of the
+// system, and whether it has ended and waits for its parent.
+func startOf(pid int) (started int64, ended bool, err error) {
+	stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0, false, err
+	}
+	p, ended, err := parseStat(pid, string(stat))
+	return p.started, ended, err
+}
+
+// bootID returns the name of this run of the system.
+func bootID() string {
+	id, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	return strings.TrimSpace(string(id))
+}
+
 // parseStat reads the content of /proc/<pid>/stat.
 func parseStat(pid int, stat string) (p status, ended bool, err error) {
 	// The name of the command, in parentheses, may have spaces and parentheses in it. The

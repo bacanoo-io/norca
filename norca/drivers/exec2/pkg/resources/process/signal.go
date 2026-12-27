@@ -8,62 +8,35 @@ package process
 
 import (
 	"fmt"
-	"strings"
+	"os"
 	"syscall"
+
+	"github.com/bacanoo-io/norca/norca/drivers/shared/leftover"
 )
 
 // A Signaler is used to issue a signal to a process group.
 type Signaler interface {
-	// Send uses the kill syscall to issue a given signal.
-	Send(signal string) error
+	// Send uses the kill syscall to issue a given signal. The error is
+	// os.ErrProcessDone when the process has ended.
+	Send(syscall.Signal) error
 }
 
-func parse(s string) syscall.Signal {
-	switch strings.ToLower(s) {
-	case "sighup":
-		return syscall.SIGHUP
-	case "sigint":
-		return syscall.SIGINT
-	case "sigquit":
-		return syscall.SIGQUIT
-	case "sigtrap":
-		return syscall.SIGTRAP
-	case "sigabrt":
-		return syscall.SIGABRT
-	case "sigkill":
-		return syscall.SIGKILL
-	case "sigusr1":
-		return syscall.SIGUSR1
-	case "sigusr2":
-		return syscall.SIGUSR2
-	case "sigalrm":
-		return syscall.SIGALRM
-	case "sigterm":
-		return syscall.SIGTERM
-	case "sigstop":
-		return syscall.SIGSTOP
-	case "sigpwr":
-		return syscall.SIGPWR
-	default:
-		// not much else we can do
-		return syscall.Signal(0)
-	}
-}
-
-// Signals returns a Signaler that issues real os signals.
-func Signals(pid int) Signaler {
-	return &system{pid: pid}
+// Signals returns a Signaler for the process group that p leads. The group
+// ends with p, so its number is only used while p runs.
+func Signals(p leftover.Process) Signaler {
+	return &system{process: p}
 }
 
 type system struct {
-	pid int
+	process leftover.Process
 }
 
-func (s *system) Send(signal string) error {
-	if s.pid <= 1 {
-		return fmt.Errorf("not a valid PID to signal: %d", s.pid)
+func (s *system) Send(signal syscall.Signal) error {
+	if s.process.PID <= 1 {
+		return fmt.Errorf("not a valid PID to signal: %d", s.process.PID)
 	}
-	sig := parse(signal)
-	group := -s.pid // signal the process group
-	return syscall.Kill(group, sig)
+	if !s.process.Running() {
+		return os.ErrProcessDone
+	}
+	return syscall.Kill(-s.process.PID, signal)
 }

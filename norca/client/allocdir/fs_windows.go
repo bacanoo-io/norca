@@ -25,11 +25,6 @@ var (
 	TaskSecretsContainerPath = filepath.Join("c:\\", TaskSecrets)
 )
 
-// linkOrCopy is always copies dst to src on Windows.
-func linkOrCopy(src, dst string, uid, gid int, perm os.FileMode) error {
-	return fileCopy(src, dst, uid, gid, perm)
-}
-
 // The windows version does nothing currently.
 func linkDir(src, dst string) error {
 	return nil
@@ -59,9 +54,4 @@ func dropDirPermissions(dir *taskfs.Dir, desired os.FileMode) error {
 // task. It's a no-op on windows.
 func MountSpecialDirs(taskDir string) error {
 	return nil
-}
-
-// getOwner doesn't work on Windows as Windows doesn't use int user IDs
-func getOwner(os.FileInfo) (int, int) {
-	return idUnsupported, idUnsupported
 }

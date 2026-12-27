@@ -8520,6 +8520,9 @@ func (t *Task) Validate(jobType string, tg *TaskGroup) error {
 		// in the name. The clients refuse them too (validate hook).
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("Task user %q is reserved for the dynamic users of tasks without a user", t.User))
 	}
+	if err := t.validateEnv(); err != nil {
+		mErr.Errors = append(mErr.Errors, err)
+	}
 	if t.KillTimeout < 0 {
 		mErr.Errors = append(mErr.Errors, errors.New("KillTimeout must be a positive value"))
 	} else {

@@ -12,6 +12,8 @@ import (
 	"github.com/shoenig/test/must"
 )
 
+var web = Holder{AllocID: "one", Task: "web"}
+
 func TestStringParse(t *testing.T) {
 	name := String(80_042)
 	must.Eq(t, "norca:80042", name)
@@ -51,47 +53,67 @@ func TestPoolConfig_Validate(t *testing.T) {
 func TestPool_acquireRelease(t *testing.T) {
 	p := New(PoolConfig{Min: 10, Max: 12})
 
-	a, err := p.Acquire()
+	a, err := p.Acquire(web)
 	must.NoError(t, err)
-	b, err := p.Acquire()
+	b, err := p.Acquire(web)
 	must.NoError(t, err)
-	c, err := p.Acquire()
+	c, err := p.Acquire(web)
 	must.NoError(t, err)
 	must.Eq(t, []UGID{10, 11, 12}, []UGID{a, b, c})
 
-	_, err = p.Acquire()
+	_, err = p.Acquire(web)
 	must.True(t, errors.Is(err, ErrPoolExhausted))
 
-	p.Release(b)
-	p.Release(b) // releasing twice is harmless
-	got, err := p.Acquire()
+	p.Release(web, b)
+	p.Release(web, b) // releasing twice is harmless
+	got, err := p.Acquire(web)
 	must.NoError(t, err)
 	must.Eq(t, b, got)
 }
 
 func TestPool_roundRobin(t *testing.T) {
 	p := New(PoolConfig{Min: 10, Max: 12})
-	a, _ := p.Acquire()
-	p.Release(a)
+	a, _ := p.Acquire(web)
+	p.Release(web, a)
 
 	// the next ID comes after the last one handed out, not the freed one
-	b, err := p.Acquire()
+	b, err := p.Acquire(web)
 	must.NoError(t, err)
 	must.Eq(t, UGID(11), b)
 }
 
 func TestPool_restore(t *testing.T) {
 	p := New(PoolConfig{Min: 10, Max: 11})
-	p.Restore(10)
-	p.Restore(10)
-	p.Restore(99) // outside the range: ignored
+	must.True(t, p.Restore(web, 10))
+	must.True(t, p.Restore(web, 10))
+	must.False(t, p.Restore(web, 99)) // outside the range
+	p.Release(web, 99)
 
-	got, err := p.Acquire()
+	got, err := p.Acquire(web)
 	must.NoError(t, err)
 	must.Eq(t, UGID(11), got)
 
-	_, err = p.Acquire()
+	_, err = p.Acquire(web)
 	must.True(t, errors.Is(err, ErrPoolExhausted))
+}
+
+// An ID is free when nobody holds it any more, whoever else gives it back.
+func TestPool_holders(t *testing.T) {
+	p := New(PoolConfig{Min: 10, Max: 10})
+	other := Holder{AllocID: "two", Task: "web"}
+	must.True(t, p.Restore(web, 10))
+	must.True(t, p.Restore(other, 10))
+
+	for _, holder := range []Holder{web, web, {AllocID: "two", Task: "db"}, {AllocID: "three", Task: "web"}} {
+		p.Release(holder, 10)
+		_, err := p.Acquire(web)
+		must.ErrorIs(t, err, ErrPoolExhausted)
+	}
+
+	p.Release(other, 10)
+	id, err := p.Acquire(web)
+	must.NoError(t, err)
+	must.Eq(t, UGID(10), id)
 }
 
 func TestPool_concurrent(t *testing.T) {
@@ -105,7 +127,7 @@ func TestPool_concurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			id, err := p.Acquire()
+			id, err := p.Acquire(web)
 			must.NoError(t, err)
 			lock.Lock()
 			defer lock.Unlock()

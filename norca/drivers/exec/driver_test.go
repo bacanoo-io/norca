@@ -123,6 +123,7 @@ func TestExecDriver_Fingerprint(t *testing.T) {
 func TestExecDriver_StartWait(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -194,6 +195,7 @@ func TestExecDriver_StartFailureLeavesNoExecutor(t *testing.T) {
 func TestExecDriver_StartWaitStopKill(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -259,6 +261,7 @@ func TestExecDriver_StartWaitStopKill(t *testing.T) {
 func TestExecDriver_StartWaitRecover(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	dCtx, dCancel := context.WithCancel(context.Background())
 	defer dCancel()
@@ -335,6 +338,7 @@ func TestExecDriver_StartWaitRecover(t *testing.T) {
 func TestExecDriver_NoOrphans(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -456,6 +460,7 @@ func TestExecDriver_NoOrphans(t *testing.T) {
 func TestExecDriver_Stats(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	dctx, dcancel := context.WithCancel(context.Background())
 	defer dcancel()
@@ -504,6 +509,7 @@ func TestExecDriver_Stats(t *testing.T) {
 func TestExecDriver_Start_Wait_AllocDir(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -595,6 +601,7 @@ func TestExecDriver_User(t *testing.T) {
 func TestExecDriver_HandlerExec(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -653,6 +660,20 @@ func TestExecDriver_HandlerExec(t *testing.T) {
 		t.Fatalf("expected output to contain %q but found: %q", expected, res.Stdout)
 	}
 
+	// It has the user, groups and capabilities of the task, and not those of the agent
+	script := `while read -r key value; do
+	case $key in Uid:|Gid:|Groups:|CapPrm:|CapEff:|CapAmb:) echo $key $value;; esac
+done < /proc/self/status`
+	res, err = harness.ExecTask(task.ID, []string{"/bin/bash", "-c", script}, 5*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, `Uid: 65534 65534 65534 65534
+Gid: 65534 65534 65534 65534
+Groups:
+CapPrm: 0000000000000000
+CapEff: 0000000000000000
+CapAmb: 0000000000000000
+`, string(res.Stdout))
+
 	require.NoError(t, harness.DestroyTask(task.ID, true))
 }
 
@@ -686,6 +707,7 @@ func readFifo(t *testing.T, path string) func() string {
 func TestExecDriver_DevicesAndMounts(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	tmpDir := t.TempDir()
 
@@ -797,6 +819,7 @@ config {
 func TestExecDriver_NoPivotRoot(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)
+	ctestutils.RequireCgroupsWritable(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -876,6 +899,39 @@ func TestDriver_Config_validate(t *testing.T) {
 			}).validate())
 		}
 	})
+}
+
+// A job shares a namespace with the host only where the operator lets it.
+func TestDriver_Config_allows(t *testing.T) {
+	ci.Parallel(t)
+	private := Config{DefaultModePID: "private", DefaultModeIPC: "private"}
+	pid, ipc, host := private, private, private
+	pid.AllowHostModePID, ipc.AllowHostModeIPC = true, true
+	host.DefaultModePID, host.DefaultModeIPC = "host", "host"
+
+	for _, tc := range []struct {
+		name             string
+		conf             Config
+		pidMode, ipcMode string
+		option           string // the one that the error names
+	}{
+		{"nothing asked for", private, "", "", ""},
+		{"private", host, "private", "private", ""},
+		{"pid", private, "host", "", "allow_host_pid_mode"},
+		{"ipc", private, "", "host", "allow_host_ipc_mode"},
+		{"pid allowed", pid, "host", "", ""},
+		{"ipc allowed", ipc, "", "host", ""},
+		{"pid does not allow ipc", pid, "host", "host", "allow_host_ipc_mode"},
+		{"ipc does not allow pid", ipc, "host", "host", "allow_host_pid_mode"},
+		{"default of the plugin", host, "host", "host", ""},
+	} {
+		err := tc.conf.allows(&TaskConfig{ModePID: tc.pidMode, ModeIPC: tc.ipcMode})
+		if tc.option == "" {
+			require.NoError(t, err, tc.name)
+		} else {
+			require.ErrorContains(t, err, tc.option+" = true", tc.name)
+		}
+	}
 }
 
 func TestDriver_TaskConfig_validate(t *testing.T) {

@@ -36,8 +36,8 @@ func list() ([]status, error) {
 	started := make(map[int]int64)
 	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
 	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
-		created, err := startOf(entry.ProcessID)
-		if err != nil {
+		created, ended, err := startOf(int(entry.ProcessID))
+		if err != nil || ended {
 			continue // it has ended, or it is one of the system
 		}
 		pid := int(entry.ProcessID)
@@ -58,25 +58,23 @@ func list() ([]status, error) {
 	return running, nil
 }
 
-// startOf returns the time at which a process that runs has started.
-func startOf(pid uint32) (int64, error) {
-	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+// startOf returns the time at which the process with the PID started, and whether it has ended
+// and somebody still has a handle of it.
+func startOf(pid int) (started int64, ended bool, err error) {
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer func() { _ = windows.CloseHandle(handle) }()
 	var code uint32
 	if err := windows.GetExitCodeProcess(handle, &code); err != nil {
-		return 0, err
-	}
-	if code != uint32(windows.STATUS_PENDING) {
-		return 0, os.ErrProcessDone // somebody still has a handle of it
+		return 0, false, err
 	}
 	var created, exited, kernel, user windows.Filetime
 	if err := windows.GetProcessTimes(handle, &created, &exited, &kernel, &user); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return created.Nanoseconds(), nil
+	return created.Nanoseconds(), code != uint32(windows.STATUS_PENDING), nil
 }
 
 // suspend does nothing: the job object of the executor ends what the task starts meanwhile.

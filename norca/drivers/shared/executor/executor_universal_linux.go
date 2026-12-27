@@ -9,12 +9,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
 	"github.com/bacanoo-io/norca/norca/client/lib/resources"
-	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/helper/users"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	"github.com/containernetworking/plugins/pkg/ns"
@@ -37,7 +35,7 @@ func setCmdUser(cmd *exec.Cmd, userid string) error {
 		return fmt.Errorf("unable to lookup user's group membership: %v", err)
 	}
 
-	gids := make([]uint32, len(gidStrings))
+	gids := make([]uint32, 0, len(gidStrings))
 	for _, gidString := range gidStrings {
 		u, err := strconv.ParseUint(gidString, 10, 32)
 		if err != nil {
@@ -94,20 +92,15 @@ func (e *UniversalExecutor) configureResourceContainer(pid int) error {
 	if cgutil.UseV2 {
 		// in v2 we have the definitive cgroup; create and enter it
 
-		// use the task environment variables for determining the cgroup path -
-		// not ideal but plumbing the values directly requires grpc protobuf changes
-		parent := envValue(e.commandCfg.Env, taskenv.CgroupParent)
-		allocID := envValue(e.commandCfg.Env, taskenv.AllocID)
-		task := envValue(e.commandCfg.Env, taskenv.TaskName)
-		if parent == "" || allocID == "" || task == "" {
-			return fmt.Errorf(
-				"environment variables %s must be set",
-				strings.Join([]string{taskenv.CgroupParent, taskenv.AllocID, taskenv.TaskName}, ","),
-			)
+		var path string
+		if r := e.commandCfg.Resources; r != nil && r.LinuxResources != nil {
+			path = r.LinuxResources.CpusetCgroupPath
 		}
-		scope := cgutil.CgroupScope(allocID, task)
-		path := filepath.Join("/", cgutil.GetCgroupParent(parent), scope)
-		cfg.Cgroups.Path = path
+		rel, err := filepath.Rel(cgutil.CgroupRoot, path)
+		if err != nil || rel == "." || !filepath.IsLocal(rel) {
+			return fmt.Errorf("the client gave no cgroup for the task: %q", path)
+		}
+		cfg.Cgroups.Path = "/" + rel
 		e.containment = resources.Contain(e.logger, cfg.Cgroups)
 		return e.containment.Apply(pid)
 
@@ -128,17 +121,6 @@ func (e *UniversalExecutor) configureResourceContainer(pid int) error {
 		e.containment = resources.Contain(e.logger, cfg.Cgroups)
 		return e.containment.Apply(pid)
 	}
-}
-
-// envValue returns the value of the variable name in env, whose entries have the form
-// name=value. It is empty when the variable is not there.
-func envValue(env []string, name string) string {
-	for _, s := range env {
-		if value, ok := strings.CutPrefix(s, name+"="); ok {
-			return value
-		}
-	}
-	return ""
 }
 
 func (e *UniversalExecutor) getAllPids() (resources.PIDs, error) {
