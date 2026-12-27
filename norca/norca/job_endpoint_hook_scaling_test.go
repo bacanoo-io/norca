@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -682,10 +683,11 @@ func TestJobEndpoint_Revert_ScalingPolicyRefused(t *testing.T) {
 	}
 }
 
-// A job whose policy names a source that is not open to its namespace is
-// refused at plan and registration. The error names the group, the check and
-// the source. The source is open again with the next configuration.
-func TestJobEndpoint_ScalingSources(t *testing.T) {
+// A job whose policy names a source that is not open to its namespace, or has
+// too many checks, is refused at plan and registration. The error names the
+// group, the check and the source, or the number and the limit. The source is
+// open again with the next configuration.
+func TestJobEndpoint_ScalingSourcesAndChecks(t *testing.T) {
 	ci.Parallel(t)
 	source := func(namespace string) *autoscaler.Config {
 		cfg := autoscaler.DefaultConfig()
@@ -722,4 +724,15 @@ func TestJobEndpoint_ScalingSources(t *testing.T) {
 	plan, register = submit(job.Copy())
 	must.NoError(t, plan)
 	must.NoError(t, register)
+
+	doc := typedPolicyDocument(check)
+	checks := map[string]any{}
+	for i := range autoscaler.MaxChecks + 1 {
+		checks[fmt.Sprintf("c%d", i)] = []any{map[string]any{"metric": "norca.cpu", "strategy": "target-value", "target": 70}}
+	}
+	doc["check"] = []any{checks}
+	plan, register = submit(scalingJob(structs.ScalingPolicyEngineBuiltin, doc))
+	for _, err := range []error{plan, register} {
+		must.ErrorContains(t, err, `task group "web": scaling policy invalid: policy has 21 checks, at most 20 are allowed`)
+	}
 }

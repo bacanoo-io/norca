@@ -148,3 +148,20 @@ func TestRunner_SourceClosedToStoredPolicy(t *testing.T) {
 		})
 	}
 }
+
+// A policy has at most MaxChecks checks. A stored one with more goes on.
+func TestValidatePolicy_MaxChecks(t *testing.T) {
+	ci.Parallel(t)
+	policy := func(n int) *structs.ScalingPolicy {
+		p := &structs.ScalingPolicy{}
+		for i := range n {
+			p.Checks = append(p.Checks, &structs.ScalingCheck{
+				Name: fmt.Sprintf("c%d", i), Query: "avg_cpu", Strategy: "target-value", StrategyConfig: map[string]string{"target": "50"},
+			})
+		}
+		return p
+	}
+	must.NoError(t, ValidatePolicy(policy(20), DefaultConfig()))
+	must.ErrorContains(t, ValidatePolicy(policy(21), DefaultConfig()), "policy has 21 checks, at most 20 are allowed")
+	must.NoError(t, validatePolicy(policy(21), DefaultConfig(), false))
+}
