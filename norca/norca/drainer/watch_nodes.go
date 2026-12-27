@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	log "github.com/hashicorp/go-hclog"
 	memdb "github.com/hashicorp/go-memdb"
 
@@ -86,7 +87,11 @@ func (n *NodeDrainer) track(node *structs.Node) *drainingNode {
 	}
 
 	// Register interest in the draining jobs.
-	jobs, err := draining.DrainingJobs()
+	var jobs []structs.NamespacedID
+	err := panics.Pass(logger, "drainer", func() (err error) {
+		jobs, err = draining.DrainingJobs()
+		return err
+	})
 	if draining.stop == nil {
 		draining.ctx, draining.stop = context.WithCancel(n.ctx)
 		jobWatcher := n.jobWatcher
@@ -119,18 +124,23 @@ func (n *NodeDrainer) watchLateAllocs(ctx context.Context, draining *drainingNod
 	}
 
 	for index := uint64(1); ; {
-		allocs, next, err := draining.state.BlockingQuery(query, index, ctx)
-		switch {
-		case ctx.Err() != nil:
-			return
-		case err != nil:
-			n.logger.Error("error watching the allocations of a draining node", "node_id", nodeID, "error", err)
-		default:
-			index = next
+		err := panics.Pass(n.logger, "drainer_late_allocs", func() error {
+			allocs, next, err := draining.state.BlockingQuery(query, index, ctx)
+			if err != nil || ctx.Err() != nil {
+				return err
+			}
 			if jobs := draining.LateJobs(allocs.([]*structs.Allocation)); len(jobs) > 0 {
 				n.logger.Debug("allocations came to a draining node", "node_id", nodeID, "num_jobs", len(jobs))
 				jobWatcher.RegisterJobs(jobs)
 			}
+			index = next
+			return nil
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			n.logger.Error("error watching the allocations of a draining node", "node_id", nodeID, "error", err)
 		}
 
 		select {
@@ -218,7 +228,15 @@ func (w *nodeDrainWatcher) watch() {
 
 	for {
 		timer.Reset(stateReadErrorDelay)
-		nodes, index, err := w.getNodes(nindex)
+		err := panics.Pass(w.logger, "drainer_nodes", func() error {
+			nodes, index, err := w.getNodes(nindex)
+			if err != nil {
+				return err
+			}
+			w.trackNodes(nodes)
+			nindex = index
+			return nil
+		})
 		if err != nil {
 			if err == context.Canceled {
 				return
@@ -232,42 +250,42 @@ func (w *nodeDrainWatcher) watch() {
 				continue
 			}
 		}
+	}
+}
 
-		// update index for next run
-		nindex = index
+// trackNodes tells the tracker which nodes are draining now, and with which strategy.
+func (w *nodeDrainWatcher) trackNodes(nodes map[string]*structs.Node) {
+	tracked := w.tracker.TrackedNodes()
+	for nodeID, node := range nodes {
+		newDraining := node.DrainStrategy != nil
+		currentNode, tracked := tracked[nodeID]
 
-		tracked := w.tracker.TrackedNodes()
-		for nodeID, node := range nodes {
-			newDraining := node.DrainStrategy != nil
-			currentNode, tracked := tracked[nodeID]
+		switch {
 
-			switch {
+		case tracked && !newDraining:
+			// If the node is tracked but not draining, untrack
+			w.tracker.Remove(nodeID)
 
-			case tracked && !newDraining:
-				// If the node is tracked but not draining, untrack
-				w.tracker.Remove(nodeID)
+		case !tracked && newDraining:
+			// If the node is not being tracked but is draining, track
+			w.tracker.Update(node)
 
-			case !tracked && newDraining:
-				// If the node is not being tracked but is draining, track
-				w.tracker.Update(node)
+		case tracked && newDraining && !currentNode.DrainStrategy.Equal(node.DrainStrategy):
+			// If the node is being tracked but has changed, update
+			w.tracker.Update(node)
 
-			case tracked && newDraining && !currentNode.DrainStrategy.Equal(node.DrainStrategy):
-				// If the node is being tracked but has changed, update
-				w.tracker.Update(node)
-
-			default:
-				// note that down/disconnected nodes are handled the same as any
-				// other node here, because we don't want to stop draining a
-				// node that might heartbeat again. The job watcher will let us
-				// know if we can stop watching the node when all the allocs are
-				// evicted
-			}
+		default:
+			// note that down/disconnected nodes are handled the same as any
+			// other node here, because we don't want to stop draining a
+			// node that might heartbeat again. The job watcher will let us
+			// know if we can stop watching the node when all the allocs are
+			// evicted
 		}
+	}
 
-		for nodeID := range tracked {
-			if _, ok := nodes[nodeID]; !ok {
-				w.tracker.Remove(nodeID)
-			}
+	for nodeID := range tracked {
+		if _, ok := nodes[nodeID]; !ok {
+			w.tracker.Remove(nodeID)
 		}
 	}
 }

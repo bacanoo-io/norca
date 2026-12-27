@@ -15,17 +15,20 @@ import (
 	mocker "github.com/stretchr/testify/mock"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
-// failingRaft refuses the next writes, as many as fail says. A write waits for hold when
-// that is set.
+// failingRaft refuses the next writes, as many as fail says, or panics with panics. A write
+// waits for hold when that is set.
 type failingRaft struct {
 	*mockBackend
-	fail  atomic.Int32
-	tried atomic.Int32
+	panics bool
+	fail   atomic.Int32
+	tried  atomic.Int32
 
 	hold    chan struct{}
 	running atomic.Int32
@@ -39,6 +42,9 @@ func (r *failingRaft) refuse() error {
 		<-r.hold
 	}
 	if r.fail.Add(-1) >= 0 {
+		if r.panics {
+			panic("broken")
+		}
 		return errors.New("timed out enqueuing operation")
 	}
 	return nil
@@ -97,11 +103,16 @@ func (c *versionCase) ends() {
 // the watcher.
 func TestWatcher_FailedWriteIsTriedAgain(t *testing.T) {
 	ci.Parallel(t)
+	t.Run("error", func(t *testing.T) { ci.Parallel(t); testFailedWrite(t, false) })
+	t.Run("panic", func(t *testing.T) { ci.Parallel(t); testFailedWrite(t, true) })
+}
 
+func testFailedWrite(t *testing.T, isPanic bool) {
 	t.Run("the deadline is over", func(t *testing.T) {
 		ci.Parallel(t)
 		c := newVersionCase(t, 100*time.Millisecond, nil)
 		r := c.failingRaft(2)
+		r.panics = isPanic
 		c.w.SetEnabled(true, c.m.state)
 		c.waitFor("the deployment fails", func() bool { return c.status() == structs.DeploymentStatusFailed })
 		must.Eq(t, 3, r.tried.Load())
@@ -113,7 +124,7 @@ func TestWatcher_FailedWriteIsTriedAgain(t *testing.T) {
 	t.Run("an allocation is unhealthy", func(t *testing.T) {
 		ci.Parallel(t)
 		c := newVersionCase(t, 0, nil)
-		c.failingRaft(1)
+		c.failingRaft(1).panics = isPanic
 		c.upsert(pointer.Of(false))
 		c.w.SetEnabled(true, c.m.state)
 		c.waitFor("the deployment fails", func() bool { return c.status() == structs.DeploymentStatusFailed })
@@ -122,7 +133,7 @@ func TestWatcher_FailedWriteIsTriedAgain(t *testing.T) {
 	t.Run("an allocation may be replaced", func(t *testing.T) {
 		ci.Parallel(t)
 		c := newVersionCase(t, time.Hour, nil)
-		c.failingRaft(2)
+		c.failingRaft(2).panics = isPanic
 		c.upsert(pointer.Of(false))
 		c.w.SetEnabled(true, c.m.state)
 		c.waitFor("the allocation may be replaced", c.mayBeReplaced)
@@ -131,7 +142,7 @@ func TestWatcher_FailedWriteIsTriedAgain(t *testing.T) {
 	t.Run("the canary is promoted", func(t *testing.T) {
 		ci.Parallel(t)
 		c := newVersionCase(t, time.Hour, nil)
-		c.failingRaft(1)
+		c.failingRaft(1).panics = isPanic
 		c.upsertDeployment(func(s *structs.DeploymentState) {
 			s.AutoPromote, s.DesiredCanaries, s.PlacedCanaries = true, 1, []string{c.a.ID}
 		})
@@ -259,4 +270,34 @@ func TestWatcher_FailedQueryWaits(t *testing.T) {
 	want, err := c.m.state.Index("deployment")
 	must.NoError(t, err)
 	must.Eq(t, want, <-indexes)
+}
+
+// What cannot be read is looked at again, and does not end the server.
+func TestWatcher_PanicOfAQuery(t *testing.T) {
+	ci.Parallel(t)
+
+	t.Run("deployments", func(t *testing.T) {
+		ci.Parallel(t)
+		c := newVersionCase(t, 0, nil)
+		c.upsert(pointer.Of(false))
+		query, isBroken := c.w.queryDeploys, true
+		c.w.retryInterval = time.Millisecond
+		c.w.queryDeploys = func(ctx context.Context, minIndex uint64) ([]*structs.Deployment, uint64, error) {
+			if isBroken {
+				isBroken = false
+				panic("broken")
+			}
+			return query(ctx, minIndex)
+		}
+		c.w.SetEnabled(true, c.m.state)
+		c.waitFor("the deployment fails", func() bool { return c.status() == structs.DeploymentStatusFailed })
+	})
+
+	t.Run("allocations", func(t *testing.T) {
+		ci.Parallel(t)
+		var work sync.WaitGroup
+		w := &deploymentWatcher{logger: testlog.HCLogger(t), work: &work} // it has no state
+		updates := <-w.getAllocsCh(t.Context(), 1)
+		must.ErrorIs(t, updates.err, panics.ErrPass)
+	})
 }

@@ -8,12 +8,17 @@ import (
 	"context"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
+
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
 // AllocUpdateBatcher is used to batch the updates to the desired transitions
 // of allocations and the creation of evals.
 type AllocUpdateBatcher struct {
+	logger hclog.Logger
+
 	// batch is the batching duration
 	batch time.Duration
 
@@ -30,8 +35,9 @@ type AllocUpdateBatcher struct {
 // NewAllocUpdateBatcher returns an AllocUpdateBatcher that uses the passed raft endpoints to
 // create the allocation desired transition updates and new evaluations. The
 // caller starts its batcher method, which ends with the context.
-func NewAllocUpdateBatcher(ctx context.Context, batchDuration time.Duration, raft DeploymentRaftEndpoints) *AllocUpdateBatcher {
+func NewAllocUpdateBatcher(ctx context.Context, logger hclog.Logger, batchDuration time.Duration, raft DeploymentRaftEndpoints) *AllocUpdateBatcher {
 	return &AllocUpdateBatcher{
+		logger: logger,
 		batch:  batchDuration,
 		raft:   raft,
 		ctx:    ctx,
@@ -113,7 +119,12 @@ func (b *AllocUpdateBatcher) batcher() {
 				req.Evals = append(req.Evals, e)
 			}
 
-			f.Set(b.raft.UpdateAllocDesiredTransition(req))
+			var index uint64
+			err := panics.Pass(b.logger, "deployments_batch", func() (err error) {
+				index, err = b.raft.UpdateAllocDesiredTransition(req)
+				return err
+			})
+			f.Set(index, err)
 
 			// Reset the evals list and timer
 			evals = make(map[string]*structs.Evaluation)

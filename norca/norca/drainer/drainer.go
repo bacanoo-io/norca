@@ -18,6 +18,7 @@ import (
 	memdb "github.com/hashicorp/go-memdb"
 
 	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -296,20 +297,36 @@ func (n *NodeDrainer) run(ctx context.Context, deadlineNotifier DrainDeadlineNot
 // allocations are marked. The deadline of a node for which something failed comes
 // again.
 func (n *NodeDrainer) handleDeadlinedNodes(ctx context.Context, nodeIDs []string) {
-	// Retrieve the set of allocations that will be force stopped.
-	var forceStop []*structs.Allocation
-	var done []string
 	nodes := make(map[string]*drainingNode, len(nodeIDs))
 	n.l.RLock()
 	for _, node := range nodeIDs {
-		draining, ok := n.nodes[node]
-		if !ok {
+		if draining, ok := n.nodes[node]; ok {
+			nodes[node] = draining
+		} else {
 			n.logger.Debug("skipping untracked deadlined node", "node_id", node)
-			continue
 		}
-		nodes[node] = draining
+	}
+	n.l.RUnlock()
 
-		allocs, err := draining.RemainingAllocs()
+	_ = panics.Pass(n.logger, "drainer", func() error {
+		n.endDeadlined(ctx, nodes)
+		return nil
+	})
+	n.deadlineAgain(nodes)
+}
+
+// endDeadlined is the work of handleDeadlinedNodes. It removes the nodes whose drain ended
+// from nodes.
+func (n *NodeDrainer) endDeadlined(ctx context.Context, nodes map[string]*drainingNode) {
+	// Retrieve the set of allocations that will be force stopped.
+	var forceStop []*structs.Allocation
+	var done []string
+	for node, draining := range nodes {
+		var allocs []*structs.Allocation
+		err := panics.Pass(n.logger, "drainer", func() (err error) { // a pass for each: the others go on
+			allocs, err = draining.RemainingAllocs()
+			return err
+		})
 		if err != nil {
 			n.logger.Error("failed to retrieve allocs on deadlined node", "node_id", node, "error", err)
 			continue
@@ -319,7 +336,6 @@ func (n *NodeDrainer) handleDeadlinedNodes(ctx context.Context, nodeIDs []string
 		forceStop = append(forceStop, allocs...)
 		done = append(done, node)
 	}
-	n.l.RUnlock()
 
 	if len(forceStop) > 0 {
 		if _, err := n.batchDrainAllocs(ctx, nil, forceStop); err != nil {
@@ -345,7 +361,6 @@ func (n *NodeDrainer) handleDeadlinedNodes(ctx context.Context, nodeIDs []string
 			delete(nodes, id)
 		}
 	}
-	n.deadlineAgain(nodes)
 }
 
 // deadlineAgain lets the deadline of the nodes come again after a pause that grows, unless
@@ -398,13 +413,34 @@ func (n *NodeDrainer) handleMigratedAllocs(allocs []*structs.Allocation) {
 // false when something failed, which it logs. A drain that waits, or for which something
 // failed, is followed from then on (see follow). The caller must not hold n.l (Norca).
 func (n *NodeDrainer) drainLeftover(ws memdb.WatchSet, nodes ...*drainingNode) (ok bool) {
+	notDone := make(map[string]*drainingNode, len(nodes))
+	_ = panics.Pass(n.logger, "drainer", func() error {
+		ok = n.endDrains(ws, nodes, notDone)
+		return nil
+	})
+
+	// The one that follows looks at the node at once, so it comes last
+	for _, draining := range notDone {
+		if ctx := draining.takeFollow(); ctx != nil {
+			n.work.Go(func() { n.follow(ctx, draining) })
+		}
+	}
+	return ok
+}
+
+// endDrains is the work of drainLeftover. Those of the nodes whose drain waits, or for which
+// something failed, are in notDone afterwards.
+func (n *NodeDrainer) endDrains(ws memdb.WatchSet, nodes []*drainingNode, notDone map[string]*drainingNode) (ok bool) {
 	ok = true
 	var done []string
 	var remainingAllocs []*structs.Allocation
-	notDone := make(map[string]*drainingNode, len(nodes))
 	for _, draining := range nodes {
 		id := draining.GetNode().ID
-		left, err := draining.leftover(ws)
+		var left *leftover
+		err := panics.Pass(n.logger, "drainer", func() (err error) { // a pass for each: the others go on
+			left, err = draining.leftover(ws)
+			return err
+		})
 		if err != nil {
 			n.logger.Error("error checking if node is done draining", "node_id", id, "error", err)
 			ok = false
@@ -428,9 +464,7 @@ func (n *NodeDrainer) drainLeftover(ws memdb.WatchSet, nodes ...*drainingNode) (
 
 	// Stop any running system jobs on otherwise done nodes
 	if len(remainingAllocs) > 0 {
-		future := structs.NewBatchFuture()
-		n.drainAllocs(future, n.stateStore(), nil, remainingAllocs)
-		if err := future.Wait(); err != nil {
+		if _, err := n.drainAllocs(n.stateStore(), nil, remainingAllocs); err != nil {
 			n.logger.Error("failed to drain remaining allocs from done nodes", "num_allocs", len(remainingAllocs), "error", err)
 			ok = false
 			done = nil // their system jobs would run on
@@ -454,13 +488,6 @@ func (n *NodeDrainer) drainLeftover(ws memdb.WatchSet, nodes ...*drainingNode) (
 		n.logger.Info("nodes completed draining at index", "node_ids", nodes, "index", index)
 		for _, id := range nodes {
 			delete(notDone, id)
-		}
-	}
-
-	// The one that follows looks at the node at once, so it comes last
-	for _, draining := range notDone {
-		if ctx := draining.takeFollow(); ctx != nil {
-			n.work.Go(func() { n.follow(ctx, draining) })
 		}
 	}
 	return ok
@@ -538,7 +565,12 @@ func (n *NodeDrainer) batchDrainAllocs(ctx context.Context, allocs, forced []*st
 
 			// Perform the batch update. No caller of batchDrainAllocs holds
 			// n.l while it waits for the batch.
-			n.drainAllocs(future, n.stateStore(), updates, forced)
+			var index uint64
+			err := panics.Pass(n.logger, "drainer", func() (err error) {
+				index, err = n.drainAllocs(n.stateStore(), updates, forced)
+				return err
+			})
+			future.Respond(index, err)
 		})
 	}
 	n.batcher.Unlock()
@@ -561,7 +593,7 @@ func (n *NodeDrainer) stateStore() *state.StateStore {
 // the set of allocations. It will also create the necessary evaluations for the
 // affected jobs. store is read for the placement hint of a rebalance drain; a
 // nil store only drops the hint.
-func (n *NodeDrainer) drainAllocs(future *structs.BatchFuture, store *state.StateStore, allocs, forced []*structs.Allocation) {
+func (n *NodeDrainer) drainAllocs(store *state.StateStore, allocs, forced []*structs.Allocation) (uint64, error) {
 	if store == nil {
 		n.logger.Debug("no state store, migrating without placement hints", "num_allocs", len(allocs)+len(forced))
 	}
@@ -623,11 +655,10 @@ func (n *NodeDrainer) drainAllocs(future *structs.BatchFuture, store *state.Stat
 		err = apply(inBudget, evals, true)
 	}
 	if err != nil {
-		future.Respond(0, err)
-		return
+		return 0, err
 	}
 	n.logRefused(store, allocs, stop)
-	future.Respond(firstIndex, nil)
+	return firstIndex, nil
 }
 
 // logRefused logs those of allocs that the disruption budget kept from being marked. The

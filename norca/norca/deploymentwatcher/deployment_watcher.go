@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -601,7 +602,7 @@ func (w *deploymentWatcher) StopWatch() {
 func (w *deploymentWatcher) watch() {
 	for failed := uint64(0); ; failed++ {
 		started := time.Now()
-		err := w.run()
+		err := panics.Pass(w.logger, "deployment", w.run)
 		if err == nil || w.ctx.Err() != nil {
 			return
 		}
@@ -1230,7 +1231,10 @@ func (w *deploymentWatcher) sendBatch() {
 		w.l.Unlock()
 
 		// Create the eval
-		_, err := w.createUpdate(replacements, w.getEval())
+		err := panics.Pass(w.logger, "deployment", func() error {
+			_, err := w.createUpdate(replacements, w.getEval())
+			return err
+		})
 		if err == nil || w.ctx.Err() != nil {
 			return
 		}
@@ -1311,12 +1315,12 @@ type allocUpdates struct {
 func (w *deploymentWatcher) getAllocsCh(ctx context.Context, index uint64) <-chan *allocUpdates {
 	out := make(chan *allocUpdates, 1)
 	w.work.Go(func() {
-		allocs, index, err := w.getAllocs(ctx, index)
-		out <- &allocUpdates{
-			allocs: allocs,
-			index:  index,
-			err:    err,
-		}
+		updates := &allocUpdates{}
+		updates.err = panics.Pass(w.logger, "deployment", func() (err error) {
+			updates.allocs, updates.index, err = w.getAllocs(ctx, index)
+			return err
+		})
+		out <- updates
 	})
 
 	return out

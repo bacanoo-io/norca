@@ -16,6 +16,7 @@ import (
 	memdb "github.com/hashicorp/go-memdb"
 
 	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -192,7 +193,7 @@ func (w *Watcher) SetEnabled(enabled bool, state *state.StateStore) {
 	w.enabled = true
 	w.ctx, w.exitFn = context.WithCancel(context.Background())
 	w.watchers = make(map[string]*deploymentWatcher, 32)
-	w.allocUpdateBatcher = NewAllocUpdateBatcher(w.ctx, w.updateBatchDuration, w.raft)
+	w.allocUpdateBatcher = NewAllocUpdateBatcher(w.ctx, w.logger, w.updateBatchDuration, w.raft)
 	w.work.Go(w.allocUpdateBatcher.batcher)
 
 	ctx := w.ctx
@@ -221,7 +222,12 @@ func (w *Watcher) watchDeployments(ctx context.Context) {
 	dindex := uint64(1)
 	for {
 		// Block getting all deployments using the last deployment index.
-		deployments, idx, err := w.queryDeploys(ctx, dindex)
+		var deployments []*structs.Deployment
+		var idx uint64
+		err := panics.Pass(w.logger, "deployments", func() (err error) {
+			deployments, idx, err = w.queryDeploys(ctx, dindex)
+			return err
+		})
 		if ctx.Err() != nil {
 			return
 		}
@@ -242,7 +248,8 @@ func (w *Watcher) watchDeployments(ctx context.Context) {
 		// shouldn't be
 		for _, d := range deployments {
 			if d.Active() {
-				if err := w.add(d); err != nil {
+				// A pass for each deployment: the others go on when one panics
+				if err := panics.Pass(w.logger, "deployments", func() error { return w.add(d) }); err != nil {
 					w.logger.Error("failed to track deployment", "deployment_id", d.ID, "error", err)
 				}
 			} else {

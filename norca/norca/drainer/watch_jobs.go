@@ -15,6 +15,7 @@ import (
 	memdb "github.com/hashicorp/go-memdb"
 
 	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"golang.org/x/time/rate"
@@ -193,8 +194,12 @@ func (w *drainingJobWatcher) watch() {
 		lastQueryCtx = queryCtx
 
 		w.logger.Trace("getting job allocs at index", "index", waitIndex)
-		jobAllocs, index, err := w.nextJobAllocs(queryCtx, waitIndex, again)
-
+		var jobAllocs map[structs.NamespacedID][]*structs.Allocation
+		var index uint64
+		err := panics.Pass(w.logger, "drainer_jobs", func() (err error) {
+			jobAllocs, index, err = w.nextJobAllocs(queryCtx, waitIndex, again)
+			return err
+		})
 		if err != nil {
 			if err == context.Canceled {
 				// Determine if it is a cancel or a shutdown
@@ -232,6 +237,7 @@ func (w *drainingJobWatcher) watch() {
 		}
 
 		again = false
+		failed := false
 		currentJobs := w.drainingJobs()
 		var allDrain, allMigrated []*structs.Allocation
 		for jns, allocs := range jobAllocs {
@@ -243,61 +249,20 @@ func (w *drainingJobWatcher) watch() {
 				continue
 			}
 
-			logger.Trace("handling job")
-
-			// Lookup the job
-			job, err := snap.JobByID(nil, jns.Namespace, jns.ID)
-			if err != nil {
-				logger.Warn("failed to lookup job", "error", err)
-				continue
-			}
-
-			// A purged job: nothing is migrated for it any more, but its
-			// allocations still stop on the draining nodes. They are
-			// watched until they do, and reported as migrated, so the
-			// drainer checks their nodes again: without it a node whose
-			// last allocation stopped after its job was purged stayed
-			// draining until its deadline. Nor is anything migrated for a
-			// system job, and its own allocations hold up no drain.
-			if job == nil || job.Type == structs.JobTypeSystem {
-				result, err := handleLeftAllocs(snap, allocs, lastHandled)
-				if err != nil {
-					logger.Error("handling drain for purged job failed", "error", err)
-					continue
-				}
-				allMigrated = append(allMigrated, result.migrated...)
-				if result.done {
-					logger.Trace("purged job has no allocation left on a draining node")
-					w.deregisterJob(queryCtx, jns.ID, jns.Namespace)
-				}
-				continue
-			}
-
-			result, err := handleJob(snap, job, allocs, lastHandled)
+			// A pass for each job: the others go on when one panics
+			var result *jobDrain
+			err := panics.Pass(logger, "drainer_jobs", func() (err error) {
+				result, err = w.drainJob(logger, snap, queryCtx, jns, allocs, lastHandled)
+				return err
+			})
 			if err != nil {
 				logger.Error("handling drain for job failed", "error", err)
+				failed = true
 				continue
 			}
-
-			logger.Trace("received result for job", "result", result)
-
-			again = again || result.starting
+			again = again || result.again
 			allDrain = append(allDrain, result.drain...)
-			if result.marked != nil {
-				again = true
-				// A new mark brings an evaluation of the job with it, and so does
-				// the same mark again.
-				if len(result.drain) == 0 && !result.evaluated {
-					logger.Debug("no evaluation for an allocation marked to migrate, creating one", "alloc_id", result.marked.ID)
-					allDrain = append(allDrain, result.marked)
-				}
-			}
 			allMigrated = append(allMigrated, result.migrated...)
-
-			// Stop tracking this job
-			if result.done {
-				w.deregisterJob(queryCtx, job.ID, job.Namespace)
-			}
 		}
 
 		if len(allDrain) != 0 {
@@ -343,7 +308,82 @@ func (w *drainingJobWatcher) watch() {
 				return
 			}
 		}
+
+		// Nothing else may change on the job that failed. The next look starts where this
+		// one did, or the allocations that ended since then would not be reported (Norca).
+		if failed {
+			waitIndex = lastHandled
+			select {
+			case <-w.ctx.Done():
+				w.logger.Trace("shutting down")
+				return
+			case <-timer.C:
+			}
+		}
 	}
+}
+
+// jobDrain is what a look at a job gives: the allocations to mark and those that migrated,
+// and whether to look again without a change (Norca).
+type jobDrain struct {
+	drain, migrated []*structs.Allocation
+	again           bool
+}
+
+// drainJob looks at the allocations of a registered job, and ends the watch of the job when
+// none of them holds up a drain any more (Norca).
+func (w *drainingJobWatcher) drainJob(logger log.Logger, snap *state.StateSnapshot, queryCtx context.Context,
+	jns structs.NamespacedID, allocs []*structs.Allocation, lastHandled uint64) (*jobDrain, error) {
+	logger.Trace("handling job")
+
+	// Lookup the job
+	job, err := snap.JobByID(nil, jns.Namespace, jns.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to lookup job: %w", err)
+	}
+
+	// A purged job: nothing is migrated for it any more, but its
+	// allocations still stop on the draining nodes. They are
+	// watched until they do, and reported as migrated, so the
+	// drainer checks their nodes again: without it a node whose
+	// last allocation stopped after its job was purged stayed
+	// draining until its deadline. Nor is anything migrated for a
+	// system job, and its own allocations hold up no drain.
+	if job == nil || job.Type == structs.JobTypeSystem {
+		result, err := handleLeftAllocs(snap, allocs, lastHandled)
+		if err != nil {
+			return nil, err
+		}
+		if result.done {
+			logger.Trace("purged job has no allocation left on a draining node")
+			w.deregisterJob(queryCtx, jns.ID, jns.Namespace)
+		}
+		return &jobDrain{migrated: result.migrated}, nil
+	}
+
+	result, err := handleJob(snap, job, allocs, lastHandled)
+	if err != nil {
+		return nil, err
+	}
+
+	logger.Trace("received result for job", "result", result)
+
+	drain := &jobDrain{drain: result.drain, migrated: result.migrated, again: result.starting}
+	if result.marked != nil {
+		drain.again = true
+		// A new mark brings an evaluation of the job with it, and so does
+		// the same mark again.
+		if len(result.drain) == 0 && !result.evaluated {
+			logger.Debug("no evaluation for an allocation marked to migrate, creating one", "alloc_id", result.marked.ID)
+			drain.drain = append(drain.drain, result.marked)
+		}
+	}
+
+	// Stop tracking this job
+	if result.done {
+		w.deregisterJob(queryCtx, job.ID, job.Namespace)
+	}
+	return drain, nil
 }
 
 // jobResult is the set of actions to take for a draining job given its current

@@ -4,23 +4,28 @@
 package drainer
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
+	"golang.org/x/time/rate"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
 // failingApplier refuses the next marks, and the next ends of a drain, as many as the
-// counters say. A write waits for hold when that is set.
+// counters say, or panics with panics. A write waits for hold when that is set.
 type failingApplier struct {
 	*MockRaftApplierShim
+	panics              bool
 	failMarks, failEnds atomic.Int32
 	marks, ends         atomic.Int32
 
@@ -36,12 +41,19 @@ func (a *failingApplier) wait() {
 	}
 }
 
+func (a *failingApplier) fail() error {
+	if a.panics {
+		panic("broken")
+	}
+	return errors.New("timed out enqueuing operation")
+}
+
 func (a *failingApplier) AllocUpdateDesiredTransition(allocs map[string]*structs.DesiredTransition,
 	evals []*structs.Evaluation, inBudget bool) (uint64, error) {
 	a.marks.Add(1)
 	a.wait()
 	if a.failMarks.Add(-1) >= 0 {
-		return 0, errors.New("timed out enqueuing operation")
+		return 0, a.fail()
 	}
 	return a.MockRaftApplierShim.AllocUpdateDesiredTransition(allocs, evals, inBudget)
 }
@@ -50,14 +62,17 @@ func (a *failingApplier) NodesDrainComplete(nodes []string, event *structs.NodeE
 	a.ends.Add(1)
 	a.wait()
 	if a.failEnds.Add(-1) >= 0 {
-		return 0, errors.New("timed out enqueuing operation")
+		return 0, a.fail()
 	}
 	return a.MockRaftApplierShim.NodesDrainComplete(nodes, event)
 }
 
 func (c *claimNode) drainer(a RaftApplier, batch time.Duration) *NodeDrainer {
+	jobs := func(ctx context.Context, limiter *rate.Limiter, state *state.StateStore, logger hclog.Logger) DrainingJobWatcher {
+		return newDrainingJobWatcher(ctx, limiter, state, logger, time.Second)
+	}
 	d := NewNodeDrainer(&NodeDrainerConfig{
-		Logger: testlog.HCLogger(c.t), Raft: a, JobFactory: GetDrainingJobWatcher, NodeFactory: GetNodeWatcherFactory(),
+		Logger: testlog.HCLogger(c.t), Raft: a, JobFactory: jobs, NodeFactory: GetNodeWatcherFactory(),
 		DrainDeadlineFactory: GetDeadlineNotifier, StateQueriesPerSecond: 100, BatchUpdateInterval: batch,
 	})
 	c.t.Cleanup(func() { d.SetEnabled(false, nil) })
