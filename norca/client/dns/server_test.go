@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net"
 	"sort"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -85,6 +84,32 @@ func instance(id, ns, name, address string, port int) *structs.ServiceRegistrati
 	}
 }
 
+// The system picks a free UDP port; its number may be in use over TCP.
+func TestListen_SystemPort(t *testing.T) {
+	var held []net.Listener
+	t.Cleanup(func() {
+		for _, ln := range held {
+			ln.Close()
+		}
+	})
+	for range 1000 {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		must.NoError(t, err)
+		held = append(held, ln)
+	}
+	for range 300 {
+		pc, ln, err := listen("127.0.0.1:0")
+		must.NoError(t, err)
+		must.Eq(t, pc.LocalAddr().String(), ln.Addr().String())
+		pc.Close()
+		ln.Close()
+	}
+
+	// a port of the configuration is not replaced
+	_, _, err := listen(held[0].Addr().String())
+	must.ErrorContains(t, err, "failed to listen on tcp "+held[0].Addr().String())
+}
+
 type testServer struct {
 	*Server
 	catalog *fakeCatalog
@@ -109,15 +134,7 @@ func newTestServer(t *testing.T, cfg Config, local structs.Topology) *testServer
 	if cfg.Region == "" {
 		cfg.Region = local.Region
 	}
-	// New listens on the UDP port the system picked and then on the same
-	// TCP port, which another listener may hold already: try another port.
-	var srv *Server
-	var err error
-	for range 10 {
-		if srv, err = New(testlog.HCLogger(t), cfg, resolver); err == nil || !strings.HasPrefix(err.Error(), "failed to listen on tcp") {
-			break
-		}
-	}
+	srv, err := New(testlog.HCLogger(t), cfg, resolver)
 	must.NoError(t, err)
 	t.Cleanup(func() {
 		srv.Shutdown()

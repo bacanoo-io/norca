@@ -153,16 +153,9 @@ func New(logger hclog.Logger, cfg Config, resolver Resolver) (*Server, error) {
 		resolver: resolver,
 	}
 
-	pc, err := net.ListenPacket("udp", cfg.Bind)
+	pc, ln, err := listen(cfg.Bind)
 	if err != nil {
-		return nil, fmt.Errorf("failed to listen on udp %s: %w", cfg.Bind, err)
-	}
-	// listen on the same port over TCP, also when the port was chosen by the
-	// system
-	ln, err := net.Listen("tcp", pc.LocalAddr().String())
-	if err != nil {
-		pc.Close()
-		return nil, fmt.Errorf("failed to listen on tcp %s: %w", cfg.Bind, err)
+		return nil, err
 	}
 
 	handler := dns.HandlerFunc(s.handle)
@@ -184,6 +177,30 @@ func New(logger hclog.Logger, cfg Config, resolver Resolver) (*Server, error) {
 
 	s.logger.Info("dns server started", "udp", s.udpAddr, "tcp", s.tcpAddr, "domain", cfg.Domain)
 	return s, nil
+}
+
+// listen listens on the same port over UDP and TCP. When the system chooses it
+// (port 0), it is only free over UDP: another one is taken if it is in use over
+// TCP.
+func listen(bind string) (net.PacketConn, net.Listener, error) {
+	attempts := 1
+	if _, port, err := net.SplitHostPort(bind); err == nil && port == "0" {
+		attempts = 10
+	}
+	for {
+		pc, err := net.ListenPacket("udp", bind)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to listen on udp %s: %w", bind, err)
+		}
+		ln, err := net.Listen("tcp", pc.LocalAddr().String())
+		if err == nil {
+			return pc, ln, nil
+		}
+		pc.Close()
+		if attempts--; attempts == 0 {
+			return nil, nil, fmt.Errorf("failed to listen on tcp %s: %w", bind, err)
+		}
+	}
 }
 
 // Addr returns the UDP address the server listens on.
