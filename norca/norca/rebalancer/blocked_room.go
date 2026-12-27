@@ -78,7 +78,9 @@ func (r *promisedRoom) place(sim Simulation) (string, error) {
 	if !placement.Feasible {
 		return placement.Reason, nil
 	}
-	sim.Place(placement)
+	if err := sim.Place(placement); err != nil {
+		return "", fmt.Errorf("rebalancer: %w", err)
+	}
 	return "", nil
 }
 

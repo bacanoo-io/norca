@@ -430,6 +430,26 @@ func TestReconcile_DryRunWritesNothing(t *testing.T) {
 	must.StrContains(t, c.logs.String(), "dry run: would start a rebalance drain")
 }
 
+// TestSetLeader_StatusOfTheTerm checks that a new term of the leader does not show
+// the status of the one before, which may be weeks old.
+func TestSetLeader_StatusOfTheTerm(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.Interval = time.Hour
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	r := c.start()
+	r.SetLeader(true)
+	c.pass()
+	must.NotNil(t, r.Report("s1").LastPass)
+
+	r.SetLeader(false)
+	r.SetLeader(true)
+
+	must.Nil(t, r.Status())
+	must.Nil(t, r.Report("s1").LastPass)
+}
+
 var fragmentationMeta = regexp.MustCompile(`^\d\.\d{3}->\d\.\d{3}$`)
 
 func TestReconcile_StartsDrain(t *testing.T) {

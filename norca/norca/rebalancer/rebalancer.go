@@ -391,9 +391,13 @@ func (r *Rebalancer) SetLeader(leader bool) {
 	if !leader {
 		// A barrier: a move in flight holds pass until it ends. A move
 		// that sees leader false afterwards refuses. Another leader decides
-		// about the nodes from now on.
+		// about the nodes from now on, so nothing of this term is left for the
+		// next one of this server.
 		r.pass.Lock()
 		clear(r.unsettled)
+		r.l.Lock()
+		r.status = nil
+		r.l.Unlock()
 		r.pass.Unlock()
 	}
 }

@@ -389,32 +389,31 @@ func groupHold(reconciler *allocReconciler, group string) (versionHold, error) {
 // there: later checks see it there.
 //
 // p must be a feasible answer of c.On. For a refused node, and for a check that
-// is older than the last move, nothing is recorded and an error is logged.
-func (s *PlacementSim) Place(c *PlacementCheck, p Placement) {
+// is older than the last move, nothing is recorded and an error is returned: the
+// answers after it would be about a state without the move.
+func (s *PlacementSim) Place(c *PlacementCheck, p Placement) error {
+	impossible := func(reason string) error {
+		return fmt.Errorf("the simulated move of allocation %s to node %s is not possible: %s", c.alloc.ID, p.NodeID, reason)
+	}
 	if c.stale() {
-		s.logger.Error("simulated move that is not possible",
-			"alloc_id", c.alloc.ID, "node_id", p.NodeID, "reason", reasonStaleCheck)
-		return
+		return impossible(reasonStaleCheck)
 	}
 	if !p.Feasible {
-		s.logger.Error("simulated move that is not possible",
-			"alloc_id", c.alloc.ID, "node_id", p.NodeID, "reason", p.Reason)
-		return
+		return impossible(p.Reason)
 	}
 	node, err := s.base.NodeByID(nil, p.NodeID)
-	if err != nil || node == nil {
-		s.logger.Error("failed to look up the node of a simulated move",
-			"alloc_id", c.alloc.ID, "node_id", p.NodeID, "error", err)
-		return
+	if err != nil {
+		return impossible(err.Error())
+	}
+	if node == nil {
+		return impossible("node not found")
 	}
 
 	// Select again for the resources the replacement gets: its ports, cores
 	// and device instances are taken for the checks after it.
 	option := c.stack.selectNode(node)
 	if option == nil {
-		s.logger.Error("simulated move to a node that is not feasible",
-			"alloc_id", c.alloc.ID, "node_id", p.NodeID, "reason", c.stack.refusal())
-		return
+		return impossible(c.stack.refusal())
 	}
 
 	resources := &structs.AllocatedResources{
@@ -443,6 +442,7 @@ func (s *PlacementSim) Place(c *PlacementCheck, p Placement) {
 		DesiredStatus:      structs.AllocDesiredStatusRun,
 		ClientStatus:       structs.AllocClientStatusPending,
 	})
+	return nil
 }
 
 // PlacementCheck checks nodes for the replacement of one allocation, or for one

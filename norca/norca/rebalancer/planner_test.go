@@ -173,9 +173,10 @@ func (f *fakeSimulation) On(target *Node) scheduler.Placement {
 	return scheduler.Placement{NodeID: target.ID, Feasible: true, Score: f.scores[target.ID], Parts: f.parts[target.ID]}
 }
 
-func (f *fakeSimulation) Place(p scheduler.Placement) {
+func (f *fakeSimulation) Place(p scheduler.Placement) error {
 	f.moved = true
 	f.placed = append(f.placed, Move{AllocID: f.alloc, TargetNodeID: p.NodeID})
+	return nil
 }
 
 func mustFrag(t *testing.T, want, got Frag) {

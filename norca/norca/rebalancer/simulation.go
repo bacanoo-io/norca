@@ -70,6 +70,6 @@ func (s *placementSimulation) On(target *Node) scheduler.Placement {
 }
 
 // Place implements Simulation.
-func (s *placementSimulation) Place(p scheduler.Placement) {
-	s.sim.Place(s.check, p)
+func (s *placementSimulation) Place(p scheduler.Placement) error {
+	return s.sim.Place(s.check, p)
 }

@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* rebalancer: `norca operator rebalancer status` shows no pass from an earlier term of the leader. Before, a server that became the leader again showed its last pass from that time, which could be weeks old, until its next pass.
+
 * rebalancer: With `trigger = "blocked"` the drain for one work no longer counts for another one. Works whose job and group names gave the same text (job `etl/daily` group `web`, job `etl` group `daily/web`), and a job that was removed and registered again with the same ID, were taken for one. The meta `norca.rebalance.blocked_work` of a drain now has the names escaped as in a URL and the create index of the job behind the version: `default/etl%2Fdaily/web@0.1234`.
 
 * rebalancer: The running drains are supervised and the nodes restored first in a pass, and also when the state of the jobs cannot be read or the planning fails. Before, one failed read stopped a pass before its first cancel, so a drain could run past `drain_timeout`. The status names the errors of failed cancels and restores also when the pass ends early. A start, a cancel or a restore whose answer came too late has its event and counts in the metrics once the state shows that it applied; before, such a write never had an event.

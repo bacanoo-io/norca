@@ -124,7 +124,7 @@ type Simulation interface {
 
 	// Place moves the allocation of Begin to the node of p, a feasible
 	// answer of On.
-	Place(p scheduler.Placement)
+	Place(p scheduler.Placement) error
 
 	// BeginGroup starts the checks of one more allocation of the group of w,
 	// the one the scheduler would try first, on top of the placements so far.
@@ -728,7 +728,9 @@ func (p *Planner) simulate(ctx context.Context, u *workingUnit, candidate *Node,
 			if err != nil {
 				return simulatedDrain{}, Refusal{}, fmt.Errorf("rebalancer: scoring allocation %s on its node: %w", a.ID, err)
 			}
-			sim.Place(placement)
+			if err := sim.Place(placement); err != nil {
+				return simulatedDrain{}, Refusal{}, fmt.Errorf("rebalancer: %w", err)
+			}
 			if current.Feasible {
 				move.Scored = true
 				move.ScoreBefore, move.ScoreAfter = current.Preference(), placement.Preference()
