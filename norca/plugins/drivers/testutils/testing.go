@@ -148,7 +148,7 @@ func (h *DriverHarness) MkAllocDir(t *drivers.TaskConfig, enableLogs bool) func(
 		require.NoError(h.t, err)
 		// a test can use the config for more than one directory
 		ofTask := slices.DeleteFunc(t.Mounts, func(m *drivers.MountConfig) bool { return m.Chroot })
-		t.Mounts = append(mounts, ofTask...)
+		t.Mounts = slices.Concat(mounts, ofTask)
 	}
 
 	task := &structs.Task{
