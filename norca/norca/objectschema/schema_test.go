@@ -196,3 +196,77 @@ func TestSchema_DefaultsBounded(t *testing.T) {
 	d = map[string]any{"spec": map[string]any{"items": []any{map[string]any{}}}}
 	must.NoError(t, s.ApplyDefaults(d))
 }
+
+// Defaults are filled in where the schema applies, and only there.
+func TestSchema_DefaultsWhereTheSchemaApplies(t *testing.T) {
+	for _, tc := range []struct {
+		name, schema, doc, want string
+	}{
+		{"additionalProperties leave out what a pattern covers",
+			`{"patternProperties": {"^x": {"type": "object", "additionalProperties": false}},
+			  "additionalProperties": {"type": "object", "properties": {"d": {"default": 1}}}}`,
+			`{"x1": {}, "y1": {}}`, `{"x1": {}, "y1": {"d": 1}}`},
+		{"items leave out what prefixItems cover",
+			`{"properties": {"l": {"prefixItems": [{"type": "object", "additionalProperties": false}],
+			  "items": {"type": "object", "properties": {"d": {"default": 1}}}}}}`,
+			`{"l": [{}, {}]}`, `{"l": [{}, {"d": 1}]}`},
+		{"prefixItems have their own",
+			`{"properties": {"l": {"prefixItems": [{"properties": {"p": {"default": 2}}}]}}}`,
+			`{"l": [{}, {}]}`, `{"l": [{"p": 2}, {}]}`},
+		{"properties beside a reference",
+			`{"properties": {"a": {"$ref": "#/$defs/x", "properties": {"n": {"default": 1}}}},
+			  "$defs": {"x": {"type": "object", "properties": {"m": {"default": 2}}}}}`,
+			`{"a": {}}`, `{"a": {"n": 1, "m": 2}}`},
+		{"reference with an escaped name",
+			`{"properties": {"a": {"$ref": "#/$defs/a%20b"}}, "$defs": {"a b": {"default": 1}}}`, `{}`, `{"a": 1}`},
+		{"reference to an anchor",
+			`{"properties": {"a": {"$ref": "#foo"}}, "$defs": {"a": {"$anchor": "foo", "default": 1}}}`, `{}`, `{"a": 1}`},
+		{"reference to an ID",
+			`{"properties": {"a": {"$ref": "other"}}, "$defs": {"a": {"$id": "other", "default": 1}}}`, `{}`, `{"a": 1}`},
+		{"the nearest default of a chain",
+			`{"properties": {"a": {"$ref": "#/$defs/x"}, "b": {"$ref": "#/$defs/x", "default": 3}},
+			  "$defs": {"x": {"$ref": "#/$defs/y", "default": 2}, "y": {"default": 1}}}`, `{}`, `{"a": 2, "b": 3}`},
+		{"a default beside a reference in an older draft",
+			`{"$schema": "http://json-schema.org/draft-07/schema#",
+			  "properties": {"a": {"$ref": "#/definitions/x", "default": 3}}, "definitions": {"x": {"type": "integer"}}}`, `{}`, `{"a": 3}`},
+		{"names with special characters",
+			`{"properties": {"a/b~c %d": {"default": 1}}}`, `{}`, `{"a/b~c %d": 1}`},
+		{"deep documents",
+			`{"properties": {"a": {"$ref": "#"}, "d": {"default": 1}}}`,
+			strings.Repeat(`{"a": `, 100) + `{}` + strings.Repeat(`}`, 100),
+			strings.Repeat(`{"d": 1, "a": `, 100) + `{"d": 1}` + strings.Repeat(`}`, 100)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := CompileDocument("x", tc.schema)
+			must.NoError(t, err)
+			d := doc(t, tc.doc)
+			must.NoError(t, s.ApplyDefaults(d))
+			must.Eq(t, doc(t, tc.want), d)
+			must.NoError(t, s.Validate(d))
+		})
+	}
+}
+
+// The work of filling in default values is limited also when nothing is
+// filled in.
+func TestSchema_DefaultsWorkLimit(t *testing.T) {
+	names := joined(10000, `"p%d":{}`)
+	items := make([]any, 5000)
+	for i := range items {
+		items[i] = map[string]any{}
+	}
+	for _, tc := range []struct {
+		name, schema string
+		doc          map[string]any
+	}{
+		{"many properties", `{"properties":{"l":{"items":{"properties":{` + names + `}}}}}`, map[string]any{"l": items}},
+		{"doubling", `{"properties":{"a":{"allOf":[{"$ref":"#"},{"$ref":"#"}]}}}`, nested(60)},
+		{"references in a circle", `{"$ref":"#/$defs/a","$defs":{"a":{"$ref":"#/$defs/b"},"b":{"$ref":"#/$defs/a"}}}`, map[string]any{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := CompileDocument("x", tc.schema)
+			must.NoError(t, err)
+			must.ErrorIs(t, soon(t, func() error { return s.ApplyDefaults(tc.doc) }), ErrTooComplex)
+		})
+	}
+}

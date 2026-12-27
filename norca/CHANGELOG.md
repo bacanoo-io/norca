@@ -220,6 +220,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* object kinds: The default values of a schema are filled in where the schema applies. The schema of `additionalProperties` no longer fills in properties that a pattern of `patternProperties` covers, nor that of `items` the first items, which `prefixItems` covers: a correct object could be refused after that. The defaults of `patternProperties` and `prefixItems` are filled in too, and so are those of properties beside a `$ref`, of a `$ref` to an `$anchor` or an `$id`, or with an escaped name such as `#/$defs/a%20b`, and those in deeply nested objects. Before, they were left out without a word. Filling in the defaults has a limit for its work as well.
+
 * api: Reading a network policy whose name ends in `/status` through the HTTP API answers that there is none; before, it answered with the status of the policy named by the rest.
 
 * api: The methods of `Event` in the Go client that return the object of an event (`Job`, `Node`, `Allocation` and the others) return what a read of the object returns. Before, many fields were left empty without an error, the drain strategy of a node and most blocks of a job among them, times in nanoseconds were rounded, and `AutopilotConfig` always failed.

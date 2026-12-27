@@ -382,7 +382,12 @@ type meteredRegexp struct {
 }
 
 func (r *meteredRegexp) MatchString(s string) bool {
-	return r.meter.charge(1+int64(len(s))*(r.size+8)/256) && r.Regexp.MatchString(s)
+	return r.meter.charge(r.work(s)) && r.Regexp.MatchString(s)
+}
+
+// work returns the work of matching a string.
+func (r *meteredRegexp) work(s string) int64 {
+	return 1 + int64(len(s))*(r.size+8)/256
 }
 
 // compileRegexp compiles a pattern. A short one can compile to millions of

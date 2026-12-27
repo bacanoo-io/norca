@@ -34,10 +34,12 @@ const (
 // users, so the work of compiling and of validating is limited (see meter). It
 // is safe for concurrent use.
 type Validator struct {
-	compiler *jsonschema.Compiler
 	loc      string
 	compiled *jsonschema.Schema
 	meter    *meter
+
+	// compiler is dropped once the schema is compiled.
+	compiler *jsonschema.Compiler
 }
 
 // noLoader refuses to load any document, so a schema can't make the server
@@ -51,7 +53,12 @@ func (noLoader) Load(url string) (any, error) {
 // CompileValidator compiles a JSON Schema document. name identifies the
 // document in references. Without "$schema" it is JSON Schema draft 2020-12.
 func CompileValidator(name, doc string) (*Validator, error) {
-	return compileValidator(documentLocation(name), doc, newMeter())
+	v, err := compileValidator(documentLocation(name), doc, newMeter())
+	if err != nil {
+		return nil, err
+	}
+	v.compiler = nil
+	return v, nil
 }
 
 func documentLocation(name string) string {
