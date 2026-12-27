@@ -667,7 +667,6 @@ func (d *Driver) ExecTaskStreaming(ctx context.Context, taskID string, execOpts 
 		return nil, errors.New("no exec command is configured")
 	}
 
-	cancelCh := make(chan struct{})
 	exitTimer := make(chan time.Time)
 
 	cmd := *h.execCommand
@@ -682,7 +681,7 @@ func (d *Driver) ExecTaskStreaming(ctx context.Context, taskID string, execOpts 
 		}
 	}
 
-	return runCommand(cmd, execOpts.Stdout, execOpts.Stderr, cancelCh, exitTimer, d.logger), nil
+	return runCommand(cmd, execOpts.Stdout, execOpts.Stderr, ctx.Done(), exitTimer, d.logger), nil
 }
 
 // GetTaskConfig is unique to the mock driver and for testing purposes only. It

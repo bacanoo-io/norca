@@ -6,12 +6,18 @@ package docker
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	docker "github.com/fsouza/go-dockerclient"
 	"github.com/shoenig/test/must"
@@ -169,3 +175,71 @@ func TestDriver_DockerStatsCollector_EarlyTimer(t *testing.T) {
 		t.Fatal("no stats emitted after the timer fired early")
 	}
 }
+
+// An exec ends with its context, although the daemon keeps the connection of
+// a command that writes nothing.
+func TestDriver_ExecTaskStreaming_EndOfContext(t *testing.T) {
+	ci.Parallel(t)
+
+	started := make(chan struct{})
+	closed := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/start") {
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprint(w, `{"Id":"e1"}`)
+			return
+		}
+		conn, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		fmt.Fprint(conn, "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+		close(started)
+		// the command keeps running when its input has ended
+		_, _ = io.Copy(io.Discard, buf)
+		for { // it sees the end of the connection when it writes
+			if _, err := conn.Write([]byte{1, 0, 0, 0, 0, 0, 0, 0}); err != nil {
+				close(closed)
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}))
+	defer srv.Close()
+
+	d := NewDockerDriver(context.Background(), testlog.HCLogger(t)).(*Driver)
+	d.config.Endpoint = strings.Replace(srv.URL, "http://", "tcp://", 1)
+	d.tasks.Set("task", &taskHandle{containerID: "c1"})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stdin, _ := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.ExecTaskStreaming(ctx, "task", &drivers.ExecOptions{
+			Command: []string{"sh"},
+			Stdin:   stdin, Stdout: discard{}, Stderr: discard{},
+		})
+		done <- err
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		must.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the exec goes on after its context")
+	}
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the connection to the daemon is open")
+	}
+}
+
+type discard struct{}
+
+func (discard) Write(p []byte) (int, error) { return len(p), nil }
+func (discard) Close() error                { return nil }

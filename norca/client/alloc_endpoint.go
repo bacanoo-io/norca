@@ -176,12 +176,18 @@ func (a *Allocations) exec(conn io.ReadWriteCloser) {
 	code, err := a.execImpl(encoder, decoder, execID)
 	if err != nil {
 		a.c.logger.Info("task exec session ended with an error", "error", err, "code", code)
-		handleStreamResultError(err, code, encoder)
+		if !errors.Is(err, errExecUserGone) {
+			handleStreamResultError(err, code, encoder)
+		}
 		return
 	}
 
 	a.c.logger.Info("task exec session ended", "exec_id", execID)
 }
+
+// errExecUserGone is the end of an exec session whose connection has ended.
+// Nobody is there to be told, and output may be on its way to the connection.
+var errExecUserGone = errors.New("the user of the exec session is gone")
 
 func (a *Allocations) execImpl(encoder *codec.Encoder, decoder *codec.Decoder, execID string) (code *int64, err error) {
 
@@ -306,7 +312,10 @@ func (a *Allocations) execImpl(encoder *codec.Encoder, decoder *codec.Decoder, e
 		return pointer.Of(int64(404)), fmt.Errorf("task %q is not running.", req.Task)
 	}
 
-	err = h(ctx, req.Cmd, req.Tty, newExecStream(decoder, encoder))
+	err = h(ctx, req.Cmd, req.Tty, newExecStream(decoder, encoder, cancel))
+	if err != nil && ctx.Err() != nil {
+		return nil, errExecUserGone
+	}
 	if err != nil {
 		code := pointer.Of(int64(500))
 		return code, err
@@ -357,11 +366,13 @@ func (a *Allocations) checkExecBoundPolicies(alloc *nstructs.Allocation, bearerT
 	return nil, fmt.Errorf("exec needs the servers to check the ACL policies bound to the job of allocation %q, and they could not: %w", alloc.ID, err)
 }
 
-// newExecStream returns a new exec stream as expected by drivers that interpolate with RPC streaming format
-func newExecStream(decoder *codec.Decoder, encoder *codec.Encoder) drivers.ExecTaskStream {
+// newExecStream returns a new exec stream as expected by drivers that interpolate with RPC streaming format.
+// It calls gone when the connection of the user has ended.
+func newExecStream(decoder *codec.Decoder, encoder *codec.Encoder, gone func()) drivers.ExecTaskStream {
 	buf := new(bytes.Buffer)
 	return &execStream{
 		decoder: decoder,
+		gone:    gone,
 
 		buf:        buf,
 		encoder:    encoder,
@@ -371,6 +382,7 @@ func newExecStream(decoder *codec.Decoder, encoder *codec.Encoder) drivers.ExecT
 
 type execStream struct {
 	decoder *codec.Decoder
+	gone    func()
 
 	encoder    *codec.Encoder
 	buf        *bytes.Buffer
@@ -383,14 +395,25 @@ func (s *execStream) Send(m *drivers.ExecTaskStreamingResponseMsg) error {
 	s.frameCodec.Reset(s.buf)
 
 	s.frameCodec.MustEncode(m)
-	return s.encoder.Encode(cstructs.StreamErrWrapper{
+	err := s.encoder.Encode(cstructs.StreamErrWrapper{
 		Payload: s.buf.Bytes(),
 	})
+	if err != nil {
+		s.gone()
+	}
+	return err
 }
 
-// Recv returns next exec user input from the RPC to be passed to driver exec handler
+// Recv returns next exec user input from the RPC to be passed to driver exec handler.
+//
+// The end of the input is a message, so the end of the connection is always an
+// error here. It must not be an io.EOF, which the drivers take for the end of
+// the input only and let the command go on.
 func (s *execStream) Recv() (*drivers.ExecTaskStreamingRequestMsg, error) {
 	req := drivers.ExecTaskStreamingRequestMsg{}
-	err := s.decoder.Decode(&req)
-	return &req, err
+	if err := s.decoder.Decode(&req); err != nil {
+		s.gone()
+		return nil, fmt.Errorf("the connection of the exec session ended: %v", err)
+	}
+	return &req, nil
 }

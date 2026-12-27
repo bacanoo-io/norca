@@ -458,6 +458,10 @@ func (d *driverPluginClient) ExecTaskStreamingRaw(ctx context.Context,
 	tty bool,
 	execStream ExecTaskStream) error {
 
+	// The stream ends with this call, also when the plugin still sends.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	stream, err := d.client.ExecTaskStreaming(ctx)
 	if err != nil {
 		return grpcutils.HandleGrpcErr(err, d.doneCtx)
@@ -491,32 +495,33 @@ func (d *driverPluginClient) ExecTaskStreamingRaw(ctx context.Context,
 				}
 				return
 			} else if err != nil {
+				// The caller is gone. The command may write nothing for a
+				// long time, so do not wait for its next output.
 				errCh <- err
+				cancel()
 				return
 			}
 
 			if err := stream.Send(m); err != nil {
-				errCh <- err
-				return
+				return // Recv below has the reason
 			}
 
 		}
 	}()
 
 	for {
-		select {
-		case err := <-errCh:
-			return err
-		default:
-		}
-
 		m, err := stream.Recv()
 		if err == io.EOF {
 			// Once we get to the end of stream successfully, we can ignore errCh:
 			// e.g. input write failures after process terminates shouldn't cause method to fail
 			return nil
 		} else if err != nil {
-			return err
+			select {
+			case inputErr := <-errCh:
+				return inputErr
+			default:
+				return err
+			}
 		}
 
 		if err := execStream.Send(m); err != nil {

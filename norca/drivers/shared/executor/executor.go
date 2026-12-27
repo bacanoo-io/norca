@@ -422,7 +422,7 @@ func (e *UniversalExecutor) ExecStreaming(ctx context.Context, command []string,
 		return fmt.Errorf("command is required")
 	}
 
-	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
+	cmd := exec.Command(command[0], command[1:]...) // execHelper ends it with ctx
 
 	cmd.Dir = "/"
 	cmd.Env = e.childCmd.Env
@@ -447,6 +447,8 @@ func (e *UniversalExecutor) ExecStreaming(ctx context.Context, command []string,
 			return nil
 		},
 		setIO: func(stdin io.Reader, stdout, stderr io.Writer) error {
+			cmd.SysProcAttr = sessionCmdAttr(nil)
+
 			cmd.Stdin = stdin
 			cmd.Stdout = stdout
 			cmd.Stderr = stderr
@@ -465,6 +467,7 @@ func (e *UniversalExecutor) ExecStreaming(ctx context.Context, command []string,
 			err := cmd.Wait()
 			return cmd.ProcessState, err
 		},
+		processKill: func() error { return killSession(cmd.Process.Pid) },
 	}
 
 	return execHelper.run(ctx, tty, stream)

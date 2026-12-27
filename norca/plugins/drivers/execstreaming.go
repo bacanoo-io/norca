@@ -15,6 +15,9 @@ import (
 
 // StreamToExecOptions is a convenience method to convert exec stream into
 // ExecOptions object.
+//
+// The streams of the options end with ctx, so that a driver which reads or
+// writes one does not wait for a user who is gone.
 func StreamToExecOptions(
 	ctx context.Context,
 	command []string,
@@ -27,6 +30,12 @@ func StreamToExecOptions(
 	resize := make(chan TerminalSize, 2)
 
 	errCh := make(chan error, 3)
+
+	stop := context.AfterFunc(ctx, func() {
+		inWriter.CloseWithError(ctx.Err())
+		outReader.CloseWithError(ctx.Err())
+		errReader.CloseWithError(ctx.Err())
+	})
 
 	// handle input
 	go func() {
@@ -109,6 +118,8 @@ func StreamToExecOptions(
 		defer outWg.Done()
 
 		reader := outReader
+		// nobody takes the output after an error: a write must not wait
+		defer reader.Close()
 		bytes := make([]byte, 1024)
 		msg := &ExecTaskStreamingResponseMsg{Stdout: &proto.ExecTaskStreamingIOOperation{}}
 
@@ -146,6 +157,7 @@ func StreamToExecOptions(
 		defer outWg.Done()
 
 		reader := errReader
+		defer reader.Close()
 		bytes := make([]byte, 1024)
 		msg := &ExecTaskStreamingResponseMsg{Stderr: &proto.ExecTaskStreamingIOOperation{}}
 
@@ -182,6 +194,7 @@ func StreamToExecOptions(
 	doneCh := make(chan error, 1)
 	go func() {
 		outWg.Wait()
+		stop()
 
 		select {
 		case err := <-errCh:

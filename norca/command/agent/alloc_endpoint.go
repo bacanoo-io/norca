@@ -692,11 +692,11 @@ func (s *HTTPServer) execStreamImpl(ws *websocket.Conn, args *cstructs.AllocExec
 		}
 
 		go func() {
-			if tooBig := forwardExecInput(encoder, ws, errCh); tooBig {
-				// Norca: the client was refused, and the websocket reads
-				// no more input: the exec does not go on without it.
-				cancel()
-			}
+			// The end of the input is a message like the others. When the
+			// websocket can't be read any more, the user is gone, and the
+			// command must not go on without them.
+			defer cancel()
+			forwardExecInput(encoder, ws, errCh)
 		}()
 
 		for {
@@ -805,26 +805,26 @@ func isClosedError(err error) bool {
 // forwardExecInput forwards exec input (e.g. stdin) from websocket connection
 // to the streaming RPC connection to client
 //
-// It reports whether it stopped at an input frame over the read limit of ws
-// (limits exec_max_frame_bytes, Norca). The websocket has told the client
-// "message too big" (1009) in a close frame by then and reads nothing more,
-// so the caller has to end the session.
-func forwardExecInput(encoder *codec.Encoder, ws *websocket.Conn, errCh chan<- HTTPCodedError) (tooBig bool) {
+// It returns when no more input can be read or forwarded: the caller has to end
+// the session. That is also so after a frame over the read limit of ws (limits
+// exec_max_frame_bytes), which the websocket has answered with "message too
+// big" (1009) in a close frame by then.
+func forwardExecInput(encoder *codec.Encoder, ws *websocket.Conn, errCh chan<- HTTPCodedError) {
 	for {
 		sf := &drivers.ExecTaskStreamingRequestMsg{}
 		err := ws.ReadJSON(sf)
 		if err == io.EOF {
-			return false
+			return
 		}
 
 		if errors.Is(err, websocket.ErrReadLimit) {
 			errCh <- CodedError(http.StatusRequestEntityTooLarge,
 				fmt.Sprintf("exec input frame over the limit (limits exec_max_frame_bytes): %v", err))
-			return true
+			return
 		}
 		if err != nil {
 			errCh <- CodedError(500, err.Error())
-			return false
+			return
 		}
 
 		err = encoder.Encode(sf)
@@ -832,11 +832,11 @@ func forwardExecInput(encoder *codec.Encoder, ws *websocket.Conn, errCh chan<- H
 			// The stream has ended: the streaming goroutine reports how
 			// (normally, or with the error of the RPC, e.g. an unknown
 			// allocation), which this error must not replace.
-			return false
+			return
 		}
 		if err != nil {
 			errCh <- CodedError(500, err.Error())
-			return false
+			return
 		}
 	}
 }

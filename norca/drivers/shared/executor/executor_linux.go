@@ -532,6 +532,14 @@ func (l *LibcontainerExecutor) ExecStreaming(ctx context.Context, cmd []string, 
 		processWait: func() (*os.ProcessState, error) {
 			return process.Wait()
 		},
+		// a process that is added to a container leads a session of its own
+		processKill: func() error {
+			pid, err := process.Pid()
+			if err != nil {
+				return err
+			}
+			return killSession(pid)
+		},
 	}
 
 	return execHelper.run(ctx, tty, stream)

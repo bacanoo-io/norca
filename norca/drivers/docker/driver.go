@@ -1878,11 +1878,23 @@ func (d *Driver) ExecTaskStreaming(ctx context.Context, taskID string, opts *dri
 		ErrorStream:  opts.Stderr,
 		Context:      ctx,
 	}
-	if err := dockerClient.StartExec(exec.ID, startOpts); err != nil {
+	session, err := dockerClient.StartExecNonBlocking(exec.ID, startOpts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to start exec: %v", err)
+	}
+	// The connection to the daemon lasts until the command ends, also when
+	// nobody reads its output any more: close it when the user is gone.
+	stop := context.AfterFunc(ctx, func() { session.Close() })
+	err = session.Wait()
+	stop()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
 		return nil, fmt.Errorf("failed to start exec: %v", err)
 	}
 
-	// StartExec returns after process completes, but InspectExec seems to have a delay
+	// The session ends after process completes, but InspectExec seems to have a delay
 	// get in getting status code
 
 	const execTerminatingTimeout = 3 * time.Second

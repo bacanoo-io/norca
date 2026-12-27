@@ -240,6 +240,8 @@ BUG FIXES:
 
 * api: No call of the Go client changes the `QueryOptions` or `WriteOptions` that it gets, so a program can use one value for several calls, also at the same time. Before, the prefix, path or node of one call stayed in the options and went with the next ones, and the secrets of a CSI volume too. `Client.ACLOIDC()` returns a value that works.
 
+* exec: An exec session ends with the connection of its user, with and without a terminal. It went on in the agent, the client and the driver until the task ended, with the command that it had started. The end of the input alone still does not end the command.
+
 * jobs: A `restart` block of a task is validated as that of the group is: an unknown `mode`, an `interval` below 5 seconds, `mode = "delay"` with no `attempts`, and more attempts than fit into the interval are refused. Before, only a negative value was, and the task could be restarted without an end.
 
 * jobs: A group with more than one `network` block is refused; put all ports into one block. Before, the job was accepted, but only the first block was used, so the ports of the others did not exist.

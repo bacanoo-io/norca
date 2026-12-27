@@ -37,6 +37,27 @@ type execHelper struct {
 
 	// processWait blocks until command terminates and returns its final state
 	processWait func() (*os.ProcessState, error)
+
+	// processKill kills the command and the processes that it started
+	processKill func() error
+}
+
+// wait returns the message with the result of the command when it has ended.
+// When ctx ends first it kills the command and returns the error of ctx, without
+// waiting for processes that keep the output of the command open.
+func (e *execHelper) wait(ctx context.Context) (*drivers.ExecTaskStreamingResponseMsg, error) {
+	done := make(chan *drivers.ExecTaskStreamingResponseMsg, 1)
+	go func() { done <- cmdExitResult(e.processWait()) }()
+
+	select {
+	case result := <-done:
+		return result, nil
+	case <-ctx.Done():
+		if err := e.processKill(); err != nil {
+			e.logger.Warn("failed to kill the command of an exec session that ended", "error", err)
+		}
+		return nil, ctx.Err()
+	}
 }
 
 func (e *execHelper) run(ctx context.Context, tty bool, stream drivers.ExecTaskStream) error {
@@ -74,7 +95,10 @@ func (e *execHelper) runTTY(ctx context.Context, stream drivers.ExecTaskStream) 
 	// when tty is on, stdout and stderr point to the same pty so only read once
 	go handleStdout(e.logger, pty, &wg, stream.Send, errCh)
 
-	ps, err := e.processWait()
+	result, err := e.wait(ctx)
+	if err != nil {
+		return err
+	}
 
 	// force close streams to close out the stream copying goroutines
 	tty.Close()
@@ -83,7 +107,7 @@ func (e *execHelper) runTTY(ctx context.Context, stream drivers.ExecTaskStream) 
 	wg.Wait()
 
 	// wait to flush out output
-	stream.Send(cmdExitResult(ps, err))
+	stream.Send(result)
 
 	select {
 	case cerr := <-errCh:
@@ -125,7 +149,14 @@ func (e *execHelper) runNoTTY(ctx context.Context, stream drivers.ExecTaskStream
 	go handleStdout(e.logger, stdoutPr, &wg, send, errCh)
 	go handleStderr(e.logger, stderrPr, &wg, send, errCh)
 
-	ps, err := e.processWait()
+	result, err := e.wait(ctx)
+	if err != nil {
+		// the copying of the command's output and input ends here
+		stdinPw.CloseWithError(err)
+		stdoutPr.CloseWithError(err)
+		stderrPr.CloseWithError(err)
+		return err
+	}
 
 	// force close streams to close out the stream copying goroutines
 	stdinPr.Close()
@@ -136,7 +167,7 @@ func (e *execHelper) runNoTTY(ctx context.Context, stream drivers.ExecTaskStream
 	wg.Wait()
 
 	// wait to flush out output
-	stream.Send(cmdExitResult(ps, err))
+	stream.Send(result)
 
 	select {
 	case cerr := <-errCh:

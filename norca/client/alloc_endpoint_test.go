@@ -6,6 +6,7 @@ package client
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -26,6 +27,7 @@ import (
 	nstructs "github.com/bacanoo-io/norca/norca/norca/structs"
 	nconfig "github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
+	dproto "github.com/bacanoo-io/norca/norca/plugins/drivers/proto"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/hashicorp/go-msgpack/codec"
 	"github.com/shoenig/test/must"
@@ -1442,4 +1444,30 @@ func decodeFrames(t *testing.T, p1 net.Conn, frames chan<- *drivers.ExecTaskStre
 		t.Logf("received message: %#v", msg)
 		frames <- &frame
 	}
+}
+
+// The end of the connection of an exec session is told apart from the end of
+// its input, which is a message.
+func TestExecStream_EndOfConnection(t *testing.T) {
+	ci.Parallel(t)
+
+	user, conn := net.Pipe()
+	gone := false
+	stream := newExecStream(codec.NewDecoder(conn, nstructs.MsgpackHandle),
+		codec.NewEncoder(conn, nstructs.MsgpackHandle), func() { gone = true })
+
+	go func() {
+		_ = codec.NewEncoder(user, nstructs.MsgpackHandle).Encode(&drivers.ExecTaskStreamingRequestMsg{
+			Stdin: &dproto.ExecTaskStreamingIOOperation{Close: true}})
+		user.Close()
+	}()
+	msg, err := stream.Recv()
+	must.NoError(t, err)
+	must.True(t, msg.Stdin.Close)
+	must.False(t, gone, must.Sprint("the end of the input ended the session"))
+
+	_, err = stream.Recv()
+	must.Error(t, err)
+	must.False(t, errors.Is(err, io.EOF))
+	must.True(t, gone)
 }
