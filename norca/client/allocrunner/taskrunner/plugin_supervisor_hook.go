@@ -270,9 +270,11 @@ func (h *csiPluginSupervisorHook) ensureSupervisorLoop(ctx context.Context) {
 	// Poststart at this point: a plugin that does not become healthy in its
 	// health timeout is restarted under the restart policy of its task, and
 	// waited for again.
+	var info *pluginIdentity
 	for {
-		healthy, err := h.waitForReady(ctx, client)
-		if healthy {
+		var err error
+		info, err = h.waitForReady(ctx, client)
+		if info != nil {
 			break
 		}
 		if ctx.Err() != nil {
@@ -286,7 +288,7 @@ func (h *csiPluginSupervisorHook) ensureSupervisorLoop(ctx context.Context) {
 	t := time.NewTimer(0)
 
 	// Step 2: Register the plugin with the catalog.
-	deregisterPluginFn, err := h.registerPlugin(client, h.socketPath)
+	deregisterPluginFn, err := h.registerPlugin(info, h.socketPath)
 	if err != nil {
 		h.kill(ctx, fmt.Errorf("CSI plugin failed to register: %v", err))
 		return
@@ -347,25 +349,24 @@ func (h *csiPluginSupervisorHook) pluginStagePublishDir() string {
 	return h.task.CSIPluginConfig.StagePublishBaseDir
 }
 
-func (h *csiPluginSupervisorHook) registerPlugin(client csi.CSIPlugin, socketPath string) (func(), error) {
-	// At this point we know the plugin is ready and we can fingerprint it
-	// to get its vendor name and version
-	info, err := client.PluginInfo()
-	if err != nil {
-		return nil, fmt.Errorf("failed to probe plugin: %v", err)
-	}
+// pluginIdentity is what a plugin says about itself.
+type pluginIdentity struct {
+	name    string // of the vendor
+	version string
+}
 
+func (h *csiPluginSupervisorHook) registerPlugin(info *pluginIdentity, socketPath string) (func(), error) {
 	mkInfoFn := func(pluginType string) *dynamicplugins.PluginInfo {
 		return &dynamicplugins.PluginInfo{
 			Type:    pluginType,
 			Name:    h.task.CSIPluginConfig.ID,
-			Version: info.PluginVersion,
+			Version: info.version,
 			ConnectionInfo: &dynamicplugins.PluginConnectionInfo{
 				SocketPath: socketPath,
 			},
 			AllocID: h.alloc.ID,
 			Options: map[string]string{
-				"Provider":            info.Name, // vendor name
+				"Provider":            info.name, // vendor name
 				"MountPoint":          h.mountPoint,
 				"ContainerMountPoint": h.pluginStagePublishDir(),
 				"StatsInterval":       h.task.CSIPluginConfig.StatsInterval.String(),
@@ -444,9 +445,9 @@ func (h *csiPluginSupervisorHook) Stop(_ context.Context, req *interfaces.TaskSt
 	return nil
 }
 
-// waitForReady probes the plugin until it is healthy or its health timeout
-// passes, and returns the error of the last probe.
-func (h *csiPluginSupervisorHook) waitForReady(ctx context.Context, client csi.CSIPlugin) (bool, error) {
+// waitForReady asks the plugin until it is healthy and has said what it is, or
+// its health timeout passes, and returns the last error then.
+func (h *csiPluginSupervisorHook) waitForReady(ctx context.Context, client csi.CSIPlugin) (*pluginIdentity, error) {
 	startCtx, startCancelFn := context.WithTimeout(ctx, h.task.CSIPluginConfig.HealthTimeout)
 	defer startCancelFn()
 
@@ -457,10 +458,16 @@ func (h *csiPluginSupervisorHook) waitForReady(ctx context.Context, client csi.C
 	for {
 		select {
 		case <-startCtx.Done():
-			return false, err
+			return nil, err
 		case <-t.C:
 			var pluginHealthy bool
+			var info pluginIdentity
 			pluginHealthy, err = h.supervisorLoopOnce(startCtx, client)
+			if err == nil && pluginHealthy {
+				// A busy plugin may need some time for it: only the
+				// health timeout counts (Norca).
+				info.name, info.version, err = client.PluginGetInfo(startCtx)
+			}
 			if err != nil || !pluginHealthy {
 				h.logger.Debug("CSI plugin not ready", "error", err)
 				// Use only a short delay here to optimize for quickly
@@ -475,7 +482,7 @@ func (h *csiPluginSupervisorHook) waitForReady(ctx context.Context, client csi.C
 			event := structs.NewTaskEvent(structs.TaskPluginHealthy)
 			event.SetMessage(fmt.Sprintf("plugin: %s", h.task.CSIPluginConfig.ID))
 			h.eventEmitter.EmitEvent(event)
-			return true, nil
+			return &info, nil
 		}
 	}
 }
@@ -502,6 +509,7 @@ func (h *csiPluginSupervisorHook) restart(ctx context.Context, reason error) boo
 	return true
 }
 
+// kill ends the task of a plugin that cannot be registered.
 func (h *csiPluginSupervisorHook) kill(ctx context.Context, reason error) {
 	h.logger.Error("killing task because plugin failed", "error", reason)
 	event := structs.NewTaskEvent(structs.TaskPluginUnhealthy)
@@ -511,7 +519,7 @@ func (h *csiPluginSupervisorHook) kill(ctx context.Context, reason error) {
 	if err := h.lifecycle.Kill(ctx,
 		structs.NewTaskEvent(structs.TaskKilling).
 			SetFailsTask().
-			SetDisplayMessage(fmt.Sprintf("CSI plugin did not become healthy before configured %v health timeout", h.task.CSIPluginConfig.HealthTimeout.String())),
+			SetDisplayMessage(reason.Error()),
 	); err != nil {
 		h.logger.Error("failed to kill task", "kill_reason", reason.Error(), "error", err)
 	}

@@ -204,14 +204,10 @@ func newGrpcConn(addr string, logger hclog.Logger) (*grpc.ClientConn, error) {
 // PluginInfo describes the type and version of a plugin as required by the nomad
 // base.BasePlugin interface.
 func (c *client) PluginInfo() (*base.PluginInfoResponse, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	// It has no caller that could give a shorter time (Norca).
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := c.ensureConnected(ctx); err != nil {
-		return nil, err
-	}
 
-	// note: no grpc retries needed here, as this is called in
-	// fingerprinting and will get retried by the caller.
 	name, version, err := c.PluginGetInfo(ctx)
 	if err != nil {
 		return nil, err

@@ -1424,6 +1424,8 @@ REMOVED:
 
 * plugins: A driver or device plugin that does not answer no longer blocks the agent or a task for ever. The plugin has one minute to describe itself, and 5 minutes to take its configuration or to reserve devices; the error names the call. A stop of the task ends the wait for a reservation at once.
 
+* csi: A plugin that needs more than a second to say its name is no longer killed. It has the `health_timeout` of its task for that, as for its health check, and is asked again after an error.
+
 ## 1.6.5 (December 13, 2023)
 
 BUG FIXES:
