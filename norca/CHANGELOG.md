@@ -258,6 +258,8 @@ BUG FIXES:
 
 * jobs: Constraints and affinities on attributes of devices compare numbers with units exactly, also very large ones and those of different units. A value that is not a number (`NaN`) is compared as a text, and a device plugin that reports one gets an error.
 
+* client: The variables of an `env` block are interpolated with what the task has without the block, such as `PATH` and the `NORCA_` variables, and never with each other. Before, a reference to another variable of the same block worked or not from one start of the task to the next. The same holds for `meta`, and keys of `meta` that give one environment variable give the same value at each start. `job run`, `job plan` and `job validate` warn about both.
+
 * client: The checks of Norca services ask the service itself. With `HTTP_PROXY` or `HTTPS_PROXY` in the environment of the agent they went through the proxy, which got their headers, and whose answer decided whether a service was healthy.
 
 * client: A TCP check of a Norca service closes its connection. It stayed open until the garbage collector found it, on a quiet client for minutes, so checks with a short interval could use up the connections of a service.

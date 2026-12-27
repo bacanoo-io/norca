@@ -30,6 +30,15 @@ func ReplaceEnvWithPlaceHolder(arg string, placeholder string) string {
 	return envRe.ReplaceAllString(arg, placeholder)
 }
 
+// References returns the names of the environment variables that arg refers to.
+func References(arg string) []string {
+	references := envRe.FindAllString(arg, -1)
+	for i, reference := range references {
+		references[i] = reference[2 : len(reference)-1]
+	}
+	return references
+}
+
 // ContainsEnv takes an arg and returns true if if contains an environment variable reference
 func ContainsEnv(arg string) bool {
 	return envRe.MatchString(arg)
