@@ -310,6 +310,9 @@ type TaskRunner struct {
 	// servers know that it had started, and whether a process was left and is stopped
 	lostRun, lostStopped bool
 
+	// lostAgain is set for such a task that had ended, and runs again as its results are lost
+	lostAgain bool
+
 	// lostEnded says why the end of the machine has ended such a task (EndedWithMachine)
 	lostEnded string
 

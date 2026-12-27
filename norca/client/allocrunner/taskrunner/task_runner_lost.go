@@ -28,11 +28,17 @@ import (
 const lostCgroupTimeout = 10 * time.Second
 
 // LoseState makes this the runner of a task whose state is lost. The client has stored that
-// already (state.LocalState.StateLost). Called after NewTaskRunner and before Run.
-func (tr *TaskRunner) LoseState() {
+// already (state.LocalState.StateLost). A task that had ended runs again only with again, when
+// what it made is lost as well. Called after NewTaskRunner and before Run.
+func (tr *TaskRunner) LoseState(again bool) {
 	tr.localState.StateLost = true
 	if tr.state.State == structs.TaskStateDead {
-		return // the servers were told of its end
+		// The servers were told of its end
+		if again {
+			tr.lostAgain = true
+			tr.state.State, tr.state.FinishedAt = structs.TaskStatePending, time.Time{}
+		}
+		return
 	}
 	tr.lostRun = !tr.state.StartedAt.IsZero() || tr.state.State == structs.TaskStateRunning
 	tr.state.State = structs.TaskStatePending // it runs once this runner has started it
@@ -66,10 +72,30 @@ func (tr *TaskRunner) StopLost() (bool, error) {
 	if tr.TaskState().State == structs.TaskStateDead {
 		return false, nil
 	}
-	task := tr.Task()
+	found, err := tr.stopLostProcesses()
+	if tr.lostAgain && !found && errors.Is(err, drivers.ErrLeftoverUnknown) {
+		err = nil // the servers were told of its end, which is as good as the word of the driver
+	}
+	if err != nil {
+		return found, fmt.Errorf("driver %q: %w", tr.Task().Driver, err)
+	}
+	tr.lostStopped = found
+
+	// The process that collected the logs of the task waits for the next writer, and would
+	// take a part of the lines of the new run
+	if !tr.logmonHookConfig.disabled {
+		if err := logmon.StopLeftover(tr.shutdownCtx, tr.logger, tr.logmonHookConfig.logDir, tr.taskName); err != nil {
+			return found, fmt.Errorf("log collection: %w", err)
+		}
+	}
+	return found, nil
+}
+
+// stopLostProcesses has the driver stop the processes of the task.
+func (tr *TaskRunner) stopLostProcesses() (bool, error) {
 	stopper, ok := tr.driver.(drivers.LeftoverStopper)
 	if !ok {
-		return false, fmt.Errorf("driver %q: %w", task.Driver, drivers.ErrLeftoverUnknown)
+		return false, drivers.ErrLeftoverUnknown
 	}
 	start := &drivers.TaskStart{AllocID: tr.allocID, Name: tr.taskName, TaskDir: tr.taskDir.Dir, StateLost: true}
 	if tr.cpusetCgroupPathGetter != nil {
@@ -83,20 +109,7 @@ func (tr *TaskRunner) StopLost() (bool, error) {
 			start.CgroupPath = path
 		}
 	}
-	found, err := tr.tryStopLeftover(stopper, start, killFailureLimit, lostStateText)
-	if err != nil {
-		return found, fmt.Errorf("driver %q: %w", task.Driver, err)
-	}
-	tr.lostStopped = found
-
-	// The process that collected the logs of the task waits for the next writer, and would
-	// take a part of the lines of the new run
-	if !tr.logmonHookConfig.disabled {
-		if err := logmon.StopLeftover(tr.shutdownCtx, tr.logger, tr.logmonHookConfig.logDir, tr.taskName); err != nil {
-			return found, fmt.Errorf("log collection: %w", err)
-		}
-	}
-	return found, nil
+	return tr.tryStopLeftover(stopper, start, killFailureLimit, lostStateText)
 }
 
 // EndedWithMachine tells the runner, after StopLost could not tell whether something is left,
@@ -131,6 +144,11 @@ func (tr *TaskRunner) EndLost(blocked error, other string, startAgain bool) {
 			"Look on this node for processes that use %s, and stop them", lostStateText, reason, blocked, tr.taskDir.Dir))
 	case blocked != nil:
 		event.SetDisplayMessage(fmt.Sprintf("%s It does not start again, because of what may be left of task %q", lostStateText, other))
+	case tr.lostAgain && startAgain:
+		event.SetDisplayMessage(lostStateText + " The task had ended, but what it made is gone with the directory of the allocation. " +
+			"It runs again before the main task starts")
+	case tr.lostAgain:
+		event.SetDisplayMessage(lostStateText + " The task had ended, and does not run again")
 	case tr.lostStopped && startAgain:
 		event.SetDisplayMessage(lostStateText + " The process that was left is stopped, and the task starts again")
 	case tr.lostStopped:
@@ -155,12 +173,17 @@ func (tr *TaskRunner) EndLost(blocked error, other string, startAgain bool) {
 }
 
 // saveLost saves that nothing is to be stopped any more, and whether the end of the task is
-// unknown.
+// unknown. The state of the task is first: a client that ends in between looks for the processes
+// again, and one that ends later goes on with a task that is to run again.
 func (tr *TaskRunner) saveLost(endUnknown bool) {
 	tr.stateLock.Lock()
 	defer tr.stateLock.Unlock()
 	tr.localState.StateLost, tr.localState.EndUnknown = false, endUnknown
-	if err := tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState); err != nil {
+	err := tr.stateDB.PutTaskState(tr.allocID, tr.taskName, tr.state)
+	if err == nil {
+		err = tr.stateDB.PutTaskRunnerLocalState(tr.allocID, tr.taskName, tr.localState)
+	}
+	if err != nil {
 		// A restarted client looks for the processes again
 		tr.logger.Warn("error persisting what became of a task whose state was lost", "error", err)
 	}

@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +20,7 @@ import (
 	"github.com/shoenig/test/wait"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	trstate "github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/state"
 	"github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/client/pluginmanager/drivermanager"
 	cstate "github.com/bacanoo-io/norca/norca/client/state"
@@ -96,6 +99,7 @@ func lostAlloc() *structs.Allocation {
 	tg.Tasks[0].Driver, tg.Tasks[0].Config = "mock_driver", map[string]any{"run_for": "1h"}
 	init := tg.Tasks[0].Copy()
 	init.Name, init.Lifecycle = "init", &structs.TaskLifecycleConfig{Hook: structs.TaskLifecycleHookPrestart}
+	init.Config = map[string]any{"run_for": "50ms"}
 	tg.Tasks = append(tg.Tasks, init)
 	alloc.AllocatedResources.Tasks["init"] = alloc.AllocatedResources.Tasks["web"].Copy()
 	alloc.ClientStatus = structs.AllocClientStatusRunning
@@ -114,11 +118,23 @@ func lostRunner(t *testing.T, alloc *structs.Allocation, stop func(task string) 
 	t.Helper()
 	conf, cleanup := testAllocRunnerConfig(t, alloc)
 	t.Cleanup(cleanup)
+	ar, m := lostRunnerOf(t, conf, stop)
+	return ar, m, conf
+}
+
+func lostRunnerOf(t *testing.T, conf *config.AllocRunnerConfig, stop func(task string) (bool, error)) (*allocRunner, *lookingDrivers) {
+	t.Helper()
 	m := &lookingDrivers{Manager: conf.DriverManager, stop: stop}
 	conf.DriverManager, conf.StateDB, conf.StateLost = m, cstate.NewMemDB(conf.Logger), true
 	ar, err := NewAllocRunner(conf)
 	must.NoError(t, err)
-	return ar.(*allocRunner), m, conf
+	return ar.(*allocRunner), m
+}
+
+// makeDirectory makes the directory of the allocation, which was not lost with the state.
+func makeDirectory(t *testing.T, conf *config.AllocRunnerConfig) {
+	t.Helper()
+	must.NoError(t, os.MkdirAll(filepath.Join(conf.ClientConfig.AllocDir, conf.Alloc.ID), 0o755))
 }
 
 func waitForEnd(t *testing.T, ar *allocRunner) {
@@ -151,13 +167,16 @@ func restoreText(ar *allocRunner, task string) string {
 }
 
 // The processes of a task whose state is lost end before it starts again. Tasks that had ended
-// do not run again, as after a restart of the machine.
+// do not run again while their files are there, as after a restart of the machine.
 func TestAllocRunner_StateLost_RunsAgain(t *testing.T) {
 	ci.Parallel(t)
 	for _, found := range []bool{true, false} {
 		alloc := lostAlloc()
 		alloc.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true)}
-		ar, m, _ := lostRunner(t, alloc, func(string) (bool, error) {
+		conf, cleanup := testAllocRunnerConfig(t, alloc)
+		t.Cleanup(cleanup)
+		makeDirectory(t, conf)
+		ar, m := lostRunnerOf(t, conf, func(string) (bool, error) {
 			time.Sleep(50 * time.Millisecond)
 			return found, nil
 		})
@@ -285,7 +304,7 @@ func TestAllocRunner_StateLost_MachineStarted(t *testing.T) {
 			go ar.Run()
 			if tc.expected == structs.AllocClientStatusRunning {
 				WaitForClientState(t, ar, tc.expected)
-				must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return len(m.called("start")) == 2 }),
+				must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return len(m.called("start")) == 3 }),
 					wait.Timeout(20*time.Second), wait.Gap(5*time.Millisecond)))
 			} else {
 				waitForEnd(t, ar)
@@ -392,4 +411,231 @@ func TestAllocRunner_StateLost_Shutdown(t *testing.T) {
 	state, _, err := conf.StateDB.GetTaskRunnerState(alloc.ID, "web")
 	must.NoError(t, err)
 	must.True(t, state == nil || state.StateLost)
+}
+
+// addTask adds a copy of the task "web" to the allocation, with the state that the servers have.
+func addTask(alloc *structs.Allocation, name, hook string, state *structs.TaskState) *structs.Task {
+	tg := alloc.Job.TaskGroups[0]
+	task := tg.Tasks[0].Copy()
+	task.Name = name
+	if hook != "" {
+		task.Lifecycle = &structs.TaskLifecycleConfig{Hook: hook}
+	}
+	tg.Tasks = append(tg.Tasks, task)
+	alloc.AllocatedResources.Tasks[name] = alloc.AllocatedResources.Tasks["web"].Copy()
+	alloc.TaskStates[name] = state
+	return task
+}
+
+func waitForStarts(t *testing.T, m *lookingDrivers, expected ...string) {
+	t.Helper()
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return len(m.called("start")) >= len(expected) }),
+		wait.Timeout(20*time.Second), wait.Gap(5*time.Millisecond)), must.Func(func() string {
+		return fmt.Sprintf("calls %v", m.called(""))
+	}))
+	must.Eq(t, expected, m.called("start"))
+}
+
+// What a prestart task made for the main task is gone with the directory of the allocation. It
+// runs again when a main task is to start, and only then.
+func TestAllocRunner_StateLost_DirectoryLost(t *testing.T) {
+	ci.Parallel(t)
+	begin := time.Now().Add(-time.Hour)
+	ended := func() *structs.TaskState {
+		return &structs.TaskState{State: structs.TaskStateDead, StartedAt: begin, FinishedAt: begin.Add(time.Second),
+			Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskStarted), structs.NewTaskEvent(structs.TaskTerminated)}}
+	}
+	running := func() *structs.TaskState {
+		return &structs.TaskState{State: structs.TaskStateRunning, StartedAt: begin,
+			Events: []*structs.TaskEvent{structs.NewTaskEvent(structs.TaskStarted)}}
+	}
+	pending := func() *structs.TaskState { return &structs.TaskState{State: structs.TaskStatePending} }
+	const poststart, poststop = structs.TaskLifecycleHookPoststart, structs.TaskLifecycleHookPoststop
+
+	for name, tc := range map[string]struct {
+		alloc  func(alloc *structs.Allocation)
+		starts []string
+		status string // the allocation ends with it; empty when it runs on
+	}{
+		"main task runs": {alloc: func(*structs.Allocation) {}, starts: []string{"start init", "start web"}},
+		"one of two main tasks had ended": {starts: []string{"start init", "start web"}, alloc: func(alloc *structs.Allocation) {
+			alloc.Job.Type = structs.JobTypeBatch
+			addTask(alloc, "other", "", ended())
+		}},
+		"poststart task had ended": {starts: []string{"start init", "start web"}, alloc: func(alloc *structs.Allocation) {
+			addTask(alloc, "after", poststart, ended())
+		}},
+		"poststart task had not started": {starts: []string{"start init", "start web", "start after"}, alloc: func(alloc *structs.Allocation) {
+			addTask(alloc, "after", poststart, pending())
+		}},
+		"main task had ended, poststart task runs": {status: structs.AllocClientStatusComplete, starts: []string{"start after"},
+			alloc: func(alloc *structs.Allocation) {
+				alloc.Job.Type = structs.JobTypeBatch
+				alloc.TaskStates["web"] = ended()
+				addTask(alloc, "after", poststart, running()).Config = map[string]any{"run_for": "50ms"}
+			}},
+		"main task had ended, poststop task is left": {status: structs.AllocClientStatusComplete, starts: []string{"start stop"},
+			alloc: func(alloc *structs.Allocation) {
+				alloc.Job.Type = structs.JobTypeBatch
+				alloc.TaskStates["web"] = ended()
+				addTask(alloc, "stop", poststop, pending()).Config = map[string]any{"run_for": "50ms"}
+			}},
+		"leader had ended": {status: structs.AllocClientStatusComplete, starts: []string{}, alloc: func(alloc *structs.Allocation) {
+			alloc.Job.Type = structs.JobTypeBatch
+			addTask(alloc, "lead", "", ended()).Leader = true
+		}},
+		"prestart task had failed": {status: structs.AllocClientStatusFailed, starts: []string{}, alloc: func(alloc *structs.Allocation) {
+			alloc.TaskStates["init"].Failed = true
+		}},
+		"prestart task fails now": {status: structs.AllocClientStatusFailed, starts: []string{"start init", "start init"},
+			alloc: func(alloc *structs.Allocation) {
+				task := alloc.Job.TaskGroups[0].LookupTask("init")
+				task.Config = map[string]any{"run_for": "10ms", "exit_code": 1}
+				task.RestartPolicy = &structs.RestartPolicy{Attempts: 1, Interval: time.Hour, Delay: time.Millisecond,
+					Mode: structs.RestartPolicyModeFail}
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			alloc := lostAlloc()
+			tc.alloc(alloc)
+			// Whether something is left is not known of the task that had ended, and that is enough
+			ar, m, _ := lostRunner(t, alloc, func(task string) (bool, error) {
+				if task == "init" {
+					return false, drivers.ErrLeftoverUnknown
+				}
+				return true, nil
+			})
+			go ar.Run()
+			again := slices.Contains(tc.starts, "start init")
+			if tc.status != "" {
+				waitForEnd(t, ar)
+				must.Eq(t, tc.starts, m.called("start"))
+				must.Eq(t, tc.status, ar.AllocState().ClientStatus)
+				must.Eq(t, again, strings.Contains(restoreText(ar, "init"), "runs again"))
+				return
+			}
+			waitForStarts(t, m, tc.starts...)
+			state := ar.AllocState().TaskStates["init"]
+			must.True(t, state.Successful())
+			must.True(t, state.FinishedAt.After(state.StartedAt))
+			must.Eq(t, again, strings.Contains(restoreText(ar, "init"), "runs again"))
+			ar.Destroy()
+			<-ar.DestroyCh()
+		})
+	}
+}
+
+// A sidecar works beside the main task, and is not one that prepares its files.
+func TestAllocRunner_StateLost_DirectoryLost_Sidecar(t *testing.T) {
+	ci.Parallel(t)
+	for sidecar, expected := range map[bool]string{false: structs.TaskStatePending, true: structs.TaskStateDead} {
+		alloc := lostAlloc()
+		alloc.Job.TaskGroups[0].LookupTask("init").Lifecycle.Sidecar = sidecar
+		ar, _, _ := lostRunner(t, alloc, nil)
+		must.Eq(t, expected, ar.tasks["init"].TaskState().State)
+		ar.abandon()
+	}
+}
+
+// The restarts that were counted stay, and the restart policy begins again. An allocation of a
+// deployment gets healthy after the main task has started, and never unhealthy.
+func TestAllocRunner_StateLost_DirectoryLost_Health(t *testing.T) {
+	ci.Parallel(t)
+	alloc := lostAlloc()
+	alloc.DeploymentID = "deployment"
+	alloc.Job.TaskGroups[0].Update = &structs.UpdateStrategy{MaxParallel: 1, HealthCheck: structs.UpdateStrategyHealthCheck_TaskStates,
+		MinHealthyTime: 10 * time.Millisecond, HealthyDeadline: time.Minute}
+	alloc.TaskStates["init"].Restarts = 3
+	alloc.Job.TaskGroups[0].LookupTask("init").Config = map[string]any{"run_for": "300ms"}
+	ar, m, conf := lostRunner(t, alloc, func(string) (bool, error) { return true, nil })
+	t.Cleanup(func() {
+		ar.Destroy()
+		<-ar.DestroyCh()
+	})
+	go ar.Run()
+	updater := conf.StateUpdater.(*MockStateUpdater)
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		last := updater.Last()
+		return last != nil && last.DeploymentStatus.IsHealthy()
+	}), wait.Timeout(20*time.Second), wait.Gap(5*time.Millisecond)))
+	must.Eq(t, []string{"start init", "start web"}, m.called("start"))
+	must.Eq(t, 3, ar.AllocState().TaskStates["init"].Restarts)
+
+	updater.mu.Lock()
+	defer updater.mu.Unlock()
+	for _, update := range updater.Updates {
+		must.False(t, update.DeploymentStatus.IsUnhealthy())
+		must.False(t, update.ClientTerminalStatus())
+		if update.DeploymentStatus.IsHealthy() {
+			must.Eq(t, structs.TaskStateRunning, update.TaskStates["web"].State)
+		}
+	}
+}
+
+// pendingDB looks at what is stored when a task stops being one whose state is lost.
+type pendingDB struct {
+	cstate.StateDB
+	t *testing.T
+}
+
+func (db *pendingDB) PutTaskRunnerLocalState(allocID, task string, local *trstate.LocalState) error {
+	if !local.StateLost && !local.RunComplete {
+		_, state, err := db.GetTaskRunnerState(allocID, task)
+		test.NoError(db.t, err)
+		test.NotNil(db.t, state, test.Sprintf("the client could end now, and the next one would not know what became of %s", task))
+	}
+	return db.StateDB.PutTaskRunnerLocalState(allocID, task, local)
+}
+
+// The client ends before the prestart task has run again. The next one, which has the state,
+// goes on with it.
+func TestAllocRunner_StateLost_DirectoryLost_ClientRestart(t *testing.T) {
+	ci.Parallel(t)
+	for _, inRun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("while it runs %v", inRun), func(t *testing.T) {
+			ci.Parallel(t)
+			alloc := lostAlloc()
+			if inRun {
+				// The mock driver ends the run when the first client ends before the output is open
+				task := alloc.Job.TaskGroups[0].LookupTask("init")
+				task.Config = map[string]any{"run_for": "2s"}
+				task.RestartPolicy = &structs.RestartPolicy{Attempts: 3, Interval: time.Hour, Delay: time.Millisecond,
+					Mode: structs.RestartPolicyModeFail}
+			}
+			conf, cleanup := testAllocRunnerConfig(t, alloc)
+			t.Cleanup(cleanup)
+			m := &lookingDrivers{Manager: conf.DriverManager, stop: func(string) (bool, error) { return true, nil }}
+			conf.DriverManager, conf.StateDB, conf.StateLost = m, &pendingDB{StateDB: cstate.NewMemDB(conf.Logger), t: t}, true
+			must.NoError(t, conf.StateDB.PutAllocation(alloc))
+			first, err := NewAllocRunner(conf)
+			must.NoError(t, err)
+			if inRun {
+				go first.Run()
+				waitForStarts(t, m, "start init")
+				first.Shutdown()
+				<-first.ShutdownCh()
+			} else {
+				must.True(t, first.(*allocRunner).stopLost())
+				first.(*allocRunner).abandon()
+			}
+
+			next := *conf
+			next.StateLost = false
+			second, err := NewAllocRunner(&next)
+			must.NoError(t, err)
+			must.NoError(t, second.Restore())
+			go second.Run()
+			if inRun {
+				must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return slices.Contains(m.called("start"), "start web") }),
+					wait.Timeout(20*time.Second), wait.Gap(5*time.Millisecond)))
+				must.Eq(t, "start web", m.called("start")[len(m.called("start"))-1])
+			} else {
+				waitForStarts(t, m, "start init", "start web")
+			}
+			must.True(t, second.AllocState().TaskStates["init"].Successful())
+			second.Destroy()
+			<-second.DestroyCh()
+		})
+	}
 }
