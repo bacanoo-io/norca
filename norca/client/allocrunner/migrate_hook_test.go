@@ -284,8 +284,9 @@ func TestMigrateHook_RealErrorAtStopFailsTasks(t *testing.T) {
 	update.DesiredStatus = structs.AllocDesiredStatusStop
 	update.AllocModifyIndex++
 	ar.Update(update)
+	// The last states of the tasks are collected after the end of Run.
 	select {
-	case <-ar.WaitCh():
+	case <-ar.taskStateUpdateHandlerCh:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the runner did not end")
 	}
