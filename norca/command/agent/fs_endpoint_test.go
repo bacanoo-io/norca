@@ -362,6 +362,29 @@ func TestHTTP_FS_ReadAt_XSS(t *testing.T) {
 	})
 }
 
+// TestHTTP_FS_ErrorStatus asserts that an error of the endpoints that return
+// the content of a file arrives with its status, and not as the content.
+func TestHTTP_FS_ErrorStatus(t *testing.T) {
+	ci.Parallel(t)
+	httpTest(t, nil, func(s *TestAgent) {
+		srv := httptest.NewServer(s.Server.mux)
+		defer srv.Close()
+		alloc := uuid.Generate()
+		for path, status := range map[string]int{
+			"/v1/client/fs/cat/" + alloc + "?path=x":                     http.StatusNotFound,
+			"/v1/client/fs/cat/" + alloc:                                 http.StatusBadRequest,
+			"/v1/client/fs/readat/" + alloc + "?path=x&offset=0&limit=5": http.StatusNotFound,
+		} {
+			resp, err := http.Get(srv.URL + path)
+			must.NoError(t, err)
+			body, err := io.ReadAll(resp.Body)
+			must.NoError(t, err)
+			must.NoError(t, resp.Body.Close())
+			must.Eq(t, status, resp.StatusCode, must.Sprintf("%s: %s", path, body))
+		}
+	})
+}
+
 func TestHTTP_FS_Cat(t *testing.T) {
 	ci.Parallel(t)
 	ci.SkipWithoutMount(t) // its task must run

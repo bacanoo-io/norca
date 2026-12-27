@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 // Package noxssrw (No XSS ResponseWriter) behaves like the Go standard
@@ -169,10 +170,11 @@ func (w *NoXSSResponseWriter) Write(p []byte) (int, error) {
 }
 
 // Close and flush the writer. Necessary for responses that never reached 512
-// bytes.
+// bytes. When nothing was written the response is left alone, so that the
+// caller can still send the status of an error.
 func (w *NoXSSResponseWriter) Close() (int, error) {
-	// If the buffer was already flushed this is a noop
-	if w.flushed {
+	// If the buffer is empty or was already flushed this is a noop
+	if w.flushed || len(w.buf) == 0 {
 		return 0, nil
 	}
 
