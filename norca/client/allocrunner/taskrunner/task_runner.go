@@ -30,6 +30,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/dynamicplugins"
 	cinterfaces "github.com/bacanoo-io/norca/norca/client/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
+	"github.com/bacanoo-io/norca/norca/client/lib/chroot"
 	"github.com/bacanoo-io/norca/norca/client/pluginmanager/csimanager"
 	"github.com/bacanoo-io/norca/norca/client/pluginmanager/drivermanager"
 	"github.com/bacanoo-io/norca/norca/client/secrets"
@@ -1078,6 +1079,17 @@ func (tr *TaskRunner) runDriver() error {
 		return nil
 	}
 
+	if tr.driverCapabilities.FSIsolation == drivers.FSIsolationChroot {
+		mounts, err := tr.chrootMounts()
+		if err != nil {
+			err = fmt.Errorf("failed to build the chroot: %w", err)
+			tr.EmitEvent(structs.NewTaskEvent(structs.TaskSetupFailure).SetSetupError(err))
+			return err
+		}
+		// What the job mounts may be below a directory of the node.
+		taskConfig.Mounts = append(mounts, taskConfig.Mounts...)
+	}
+
 	// A client that ends from here on until the handle is saved has to know of the start.
 	// Without that a process could be left that nobody stops, so the task does not start.
 	if err := tr.storePendingStart(taskConfig); err != nil {
@@ -1309,6 +1321,15 @@ func (tr *TaskRunner) persistLocalState() error {
 // buildTaskConfig builds a drivers.TaskConfig with an unique ID for the task.
 // The ID is unique for every invocation, it is built from the alloc ID, task
 // name and 8 random characters.
+// chrootMounts returns the mounts of the files of the node that a task in a chroot has.
+func (tr *TaskRunner) chrootMounts() ([]*drivers.MountConfig, error) {
+	entries := tr.clientConfig.ChrootEnv
+	if len(entries) == 0 {
+		entries = config.DefaultChrootEnv
+	}
+	return chroot.Mounts(entries, tr.clientConfig.AllocDir)
+}
+
 func (tr *TaskRunner) buildTaskConfig() *drivers.TaskConfig {
 	task := tr.Task()
 	alloc := tr.Alloc()

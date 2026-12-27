@@ -139,7 +139,7 @@ func mkTestAllocDir(t *testing.T, h *dtestutil.DriverHarness, logger hclog.Logge
 	tc.AllocDir = allocDir.AllocDir
 
 	taskDir := allocDir.NewTaskDir(tc.Name)
-	must.NoError(t, taskDir.Build(false, ci.TinyChroot))
+	must.NoError(t, taskDir.Build(false))
 
 	task := &structs.Task{
 		Name: tc.Name,

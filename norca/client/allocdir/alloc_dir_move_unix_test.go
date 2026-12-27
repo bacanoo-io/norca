@@ -43,7 +43,7 @@ func TestAllocDir_MoveRefusesSymlinks(t *testing.T) {
 			name: "task local dir",
 			link: func(t *testing.T, prev, next *AllocDir, outside string) string {
 				td := prev.NewTaskDir(t1.Name)
-				require.NoError(t, td.Build(false, nil))
+				require.NoError(t, td.Build(false))
 				require.NoError(t, os.RemoveAll(td.LocalDir))
 				require.NoError(t, os.Symlink(outside, td.LocalDir))
 				return next.NewTaskDir(t1.Name).LocalDir

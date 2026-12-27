@@ -590,6 +590,12 @@ message Mount {
     // Propagation mode for the mount. Not exactly the same as the unix mount
     // propagation flags. See callsite usage for details.
     string propagation_mode = 4;
+
+    // Chroot is set for a mount of the client's chroot_env, which gives a task files of
+    // the host. It is read only, and programs there get no rights of their own (setuid)
+    // and devices cannot be opened. Without a host_path the mount hides what is at
+    // task_path.
+    bool chroot = 5;
 }
 
 message Device {

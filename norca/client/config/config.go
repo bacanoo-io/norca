@@ -57,8 +57,8 @@ var (
 		"java",
 	}, ",")
 
-	// DefaultChrootEnv is a mapping of directories on the host OS to attempt to embed inside each
-	// task's chroot.
+	// DefaultChrootEnv is a mapping of directories on the host OS to their place in the chroot
+	// of each task, which has them as read-only mounts. One that does not exist is left out.
 	DefaultChrootEnv = map[string]string{
 		"/bin":            "/bin",
 		"/etc":            "/etc",

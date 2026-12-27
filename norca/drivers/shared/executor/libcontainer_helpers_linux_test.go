@@ -50,7 +50,7 @@ func TestSetProcessUser(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &libcontainer.Process{}
-			must.NoError(t, setProcessUser(p, rootfs, tc.spec))
+			must.NoError(t, setProcessUser(p, &ExecCommand{TaskDir: rootfs}, tc.spec))
 			must.Eq(t, tc.uid, p.UID)
 			must.Eq(t, tc.gid, p.GID)
 			must.SliceContainsAll(t, tc.sgids, p.AdditionalGroups)
@@ -59,7 +59,7 @@ func TestSetProcessUser(t *testing.T) {
 
 	t.Run("unknown user", func(t *testing.T) {
 		p := &libcontainer.Process{}
-		must.Error(t, setProcessUser(p, rootfs, "mallory"))
+		must.Error(t, setProcessUser(p, &ExecCommand{TaskDir: rootfs}, "mallory"))
 	})
 }
 
@@ -76,7 +76,7 @@ func TestSetProcessUser_SymlinkStaysInRootfs(t *testing.T) {
 	must.NoError(t, os.Symlink(filepath.Join(outside, "passwd"), filepath.Join(rootfs, "etc", "passwd")))
 
 	p := &libcontainer.Process{}
-	must.Error(t, setProcessUser(p, rootfs, "evil"))
+	must.Error(t, setProcessUser(p, &ExecCommand{TaskDir: rootfs}, "evil"))
 }
 
 func TestRecvFile(t *testing.T) {
@@ -124,14 +124,14 @@ func TestSetProcessUser_Env(t *testing.T) {
 	for _, spec := range []string{"alice", "1001"} {
 		t.Run(spec, func(t *testing.T) {
 			p := &libcontainer.Process{Env: slices.Clone(agentEnv)}
-			must.NoError(t, setProcessUser(p, rootfs, spec))
+			must.NoError(t, setProcessUser(p, &ExecCommand{TaskDir: rootfs}, spec))
 			must.SliceContainsAll(t, []string{"PATH=/usr/bin", "USER=alice", "LOGNAME=alice", "HOME=/home/alice"}, p.Env)
 		})
 	}
 
 	t.Run("no user", func(t *testing.T) {
 		p := &libcontainer.Process{Env: slices.Clone(agentEnv)}
-		must.NoError(t, setProcessUser(p, rootfs, ""))
+		must.NoError(t, setProcessUser(p, &ExecCommand{TaskDir: rootfs}, ""))
 		must.Eq(t, agentEnv, p.Env)
 	})
 }

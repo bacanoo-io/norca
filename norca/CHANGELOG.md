@@ -2,6 +2,12 @@
 
 BREAKING CHANGES:
 
+* exec, java: Script checks, and scripts of a `change_mode`, run with the user, the groups and the capabilities of the task. Before, they ran as root in its chroot.
+
+* exec, java: A task that does not run as `root` has only the Linux capabilities that its `cap_add` names, and none without it. A task that opens a port below 1024 needs `cap_add = ["net_bind_service"]`.
+
+* exec, java: The files of the node that a task has by the `chroot_env` of the client are read only, and programs with the setuid or setgid bit give no other rights there. A file of the task itself below such a directory, as a template with the destination `etc/app.conf`, and a mount at a path there that the node does not have fail the task before its start: use a destination outside, as `local/app.conf`, or name another set of paths in `chroot_env`. A `command` of the node that is not executable is not made so.
+
 * jobs: A job whose ID ends in a request of the HTTP API for a job, such as `db/scale` or `web/versions`, is refused when it is registered, planned, validated or reverted to: a client that sends the `/` of the ID as it is would reach the job before it. The endings are `/evaluate`, `/allocations`, `/evaluations`, `/periodic/force`, `/plan`, `/disruption`, `/summary`, `/dispatch`, `/versions`, `/revert`, `/deployments`, `/deployment`, `/stable`, `/scale`, `/services` and `/submission`. Such a job that is registered already goes on running, and can be read and stopped; register it under another ID to change it.
 
 * autoscaler: A node group always has at least one node, which shows what its machines are. `min` is 1 when it is left out, and a `min` or `max` of 0, of the group or of a window of its `schedule`, is refused. A group that was stored with a 0 stays writable, and the 0 is read as 1. Blocked work buys nodes only in a group that has a ready node. A new group, or one whose nodes are all down, gets its minimum, and the nodes for the work once a node is ready; the event at the group and the reason at the job say so. Work adds no node beside nodes that are down while the operator of the group replaces them one after the other. When something is broken on every node of a group, one more is tried for the work, not all that it would need. Before, a group without a node bought for work on what its spec says, and could be given up for it without a node that shows why.
@@ -59,6 +65,10 @@ BREAKING CHANGES:
 * scheduler: An enabled rebalancer with unchanged settings starts to drain nodes in larger pools. `min_improvement` (default `0.1`) is now by how much a drain makes the largest free block of CPU or of memory on one node larger, as a share of the drained node, whatever the number of nodes in the pool. Before, it was the drop of the fragmentation of the pool, which kept all but small pools from being drained. Look at the plans with `dry_run = true` before you let it drain, and set `min_improvement` anew when you changed it: the same value means something else. `Improvement` of the plans in the API has the new meaning too, and the events carry it as `ExpectedImprovement`.
 
 SECURITY:
+
+* exec, java: A task has no Linux capabilities that its job did not ask for. Before, each task had the whole default set of `allow_caps`, also with a user other than `root`.
+
+* exec, java: What a task sees of its node are read-only mounts in its own mount namespace. Before, they were hard links to the files of the node, or copies, in the directory of the task. With the default `chroot_env` a task starts faster, and takes no disk space for them.
 
 * exec2: The programs that build the sandbox of a task are found in the `PATH` of the agent and run with a fixed environment, and the directories that are unveiled for each task come from its configuration on the client. The environment of the task is used for its command only, once the sandbox is on. Before, variables in the `env` of a job had a part in both. A task with `logs { disabled = true }` starts, and an empty variable is set instead of missing.
 

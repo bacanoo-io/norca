@@ -39,7 +39,7 @@ func TestTaskRunner_DispatchHook_NoPayload(t *testing.T) {
 	allocDir := allocdir.NewAllocDir(logger, "nomadtest_nopayload", alloc.ID)
 	defer allocDir.Destroy()
 	taskDir := allocDir.NewTaskDir(task.Name)
-	require.NoError(taskDir.Build(false, nil))
+	require.NoError(taskDir.Build(false))
 
 	h := newDispatchHook(alloc, logger)
 
@@ -85,7 +85,7 @@ func TestTaskRunner_DispatchHook_Ok(t *testing.T) {
 	allocDir := allocdir.NewAllocDir(logger, "nomadtest_dispatchok", alloc.ID)
 	defer allocDir.Destroy()
 	taskDir := allocDir.NewTaskDir(task.Name)
-	require.NoError(taskDir.Build(false, nil))
+	require.NoError(taskDir.Build(false))
 
 	h := newDispatchHook(alloc, logger)
 
@@ -130,7 +130,7 @@ func TestTaskRunner_DispatchHook_Error(t *testing.T) {
 	allocDir := allocdir.NewAllocDir(logger, "nomadtest_dispatcherr", alloc.ID)
 	defer allocDir.Destroy()
 	taskDir := allocDir.NewTaskDir(task.Name)
-	require.NoError(taskDir.Build(false, nil))
+	require.NoError(taskDir.Build(false))
 
 	h := newDispatchHook(alloc, logger)
 

@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -112,11 +111,11 @@ func TestAllocDir_MountSharedAlloc(t *testing.T) {
 
 	// Build 2 task dirs
 	td1 := d.NewTaskDir(t1.Name)
-	if err := td1.Build(true, nil); err != nil {
+	if err := td1.Build(true); err != nil {
 		t.Fatalf("error build task=%q dir: %v", t1.Name, err)
 	}
 	td2 := d.NewTaskDir(t2.Name)
-	if err := td2.Build(true, nil); err != nil {
+	if err := td2.Build(true); err != nil {
 		t.Fatalf("error build task=%q dir: %v", t2.Name, err)
 	}
 
@@ -155,11 +154,11 @@ func TestAllocDir_Snapshot(t *testing.T) {
 
 	// Build 2 task dirs
 	td1 := d.NewTaskDir(t1.Name)
-	if err := td1.Build(false, nil); err != nil {
+	if err := td1.Build(false); err != nil {
 		t.Fatalf("error build task=%q dir: %v", t1.Name, err)
 	}
 	td2 := d.NewTaskDir(t2.Name)
-	if err := td2.Build(false, nil); err != nil {
+	if err := td2.Build(false); err != nil {
 		t.Fatalf("error build task=%q dir: %v", t2.Name, err)
 	}
 
@@ -240,7 +239,7 @@ func TestAllocDir_Move(t *testing.T) {
 	defer d2.Destroy()
 
 	td1 := d1.NewTaskDir(t1.Name)
-	if err := td1.Build(false, nil); err != nil {
+	if err := td1.Build(false); err != nil {
 		t.Fatalf("TaskDir.Build() faild: %v", err)
 	}
 
@@ -332,7 +331,7 @@ func TestAllocDir_ReadAt_SecretDir(t *testing.T) {
 	}()
 
 	td := d.NewTaskDir(t1.Name)
-	err = td.Build(false, nil)
+	err = td.Build(false)
 	require.NoError(t, err)
 
 	// something to write and test reading
@@ -364,7 +363,7 @@ func TestAllocDir_ReadAt_SecretDirOtherCase(t *testing.T) {
 		_ = d.Destroy()
 	}()
 	td := d.NewTaskDir(t1.Name)
-	require.NoError(t, td.Build(false, nil))
+	require.NoError(t, td.Build(false))
 
 	full := filepath.Join(d.AllocDir, t1.Name, TaskSecrets, "test_file")
 	require.NoError(t, os.WriteFile(full, []byte("hi"), 0600))
@@ -392,62 +391,6 @@ func TestWithinDir(t *testing.T) {
 	}
 	for _, c := range cases {
 		require.Equal(t, c.want, withinDir(dir, c.path), c.path)
-	}
-}
-
-func TestAllocDir_SplitPath(t *testing.T) {
-	ci.Parallel(t)
-
-	dir := t.TempDir()
-
-	dest := filepath.Join(dir, "/foo/bar/baz")
-	if err := os.MkdirAll(dest, os.ModePerm); err != nil {
-		t.Fatalf("err: %v", err)
-	}
-
-	info, err := splitPath(dest)
-	if err != nil {
-		t.Fatalf("err: %v", err)
-	}
-	// Testing that is 6 or more rather than 6 because on osx, the temp dir is
-	// randomized.
-	if len(info) < 6 {
-		t.Fatalf("expected more than: %v, actual: %v", 6, len(info))
-	}
-}
-
-func TestAllocDir_CreateDir(t *testing.T) {
-	ci.Parallel(t)
-	if syscall.Geteuid() != 0 {
-		t.Skip("Must be root to run test")
-	}
-
-	dir := t.TempDir()
-
-	// create a subdir and a file
-	subdir := filepath.Join(dir, "subdir")
-	if err := os.MkdirAll(subdir, 0760); err != nil {
-		t.Fatalf("err: %v", err)
-	}
-	subdirMode, err := os.Stat(subdir)
-	if err != nil {
-		t.Fatalf("err: %v", err)
-	}
-
-	// Create the above hierarchy under another destination
-	dir1 := t.TempDir()
-
-	if err := createDir(dir1, subdir); err != nil {
-		t.Fatalf("err: %v", err)
-	}
-
-	// Ensure that the subdir had the right perm
-	fi, err := os.Stat(filepath.Join(dir1, dir, "subdir"))
-	if err != nil {
-		t.Fatalf("err: %v", err)
-	}
-	if fi.Mode() != subdirMode.Mode() {
-		t.Fatalf("wrong file mode: %v, expected: %v", fi.Mode(), subdirMode.Mode())
 	}
 }
 
@@ -513,58 +456,5 @@ func TestAllocDir_DetectContentType(t *testing.T) {
 		require.Nil(err)
 		res := detectContentType(fileInfo, file, func() (*os.File, error) { return os.Open(file) })
 		require.Equal(expectedEncodings[file], res, "unexpected output for %v", file)
-	}
-}
-
-// TestAllocDir_SkipAllocDir asserts that building a chroot which contains
-// itself will *not* infinitely recurse. AllocDirs should always skip embedding
-// themselves into chroots.
-//
-// Warning: If this test fails it may fill your disk before failing, so be
-// careful and/or confident.
-func TestAllocDir_SkipAllocDir(t *testing.T) {
-	ci.Parallel(t)
-	MountCompatible(t)
-
-	// Create root, alloc, and other dirs
-	rootDir := t.TempDir()
-
-	clientAllocDir := filepath.Join(rootDir, "nomad")
-	require.NoError(t, os.Mkdir(clientAllocDir, fs.ModeDir|0o777))
-
-	otherDir := filepath.Join(rootDir, "etc")
-	require.NoError(t, os.Mkdir(otherDir, fs.ModeDir|0o777))
-
-	// chroot contains client.alloc_dir! This could cause infinite
-	// recursion.
-	chroot := map[string]string{
-		rootDir: "/",
-	}
-
-	allocDir := NewAllocDir(testlog.HCLogger(t), clientAllocDir, "test")
-	taskDir := allocDir.NewTaskDir("testtask")
-
-	require.NoError(t, allocDir.Build())
-	defer allocDir.Destroy()
-
-	// Build chroot
-	err := taskDir.Build(true, chroot)
-	require.NoError(t, err)
-
-	// Assert other directory *was* embedded
-	embeddedOtherDir := filepath.Join(clientAllocDir, "test", "testtask", "etc")
-	if _, err := os.Stat(embeddedOtherDir); os.IsNotExist(err) {
-		t.Fatalf("expected other directory to exist at: %q", embeddedOtherDir)
-	}
-
-	// Assert client.alloc_dir was *not* embedded
-	embeddedChroot := filepath.Join(clientAllocDir, "test", "testtask", "nomad")
-	s, err := os.Stat(embeddedChroot)
-	if s != nil {
-		t.Logf("somehow you managed to embed the chroot without causing infinite recursion!")
-		t.Fatalf("expected chroot to not exist at: %q", embeddedChroot)
-	}
-	if !os.IsNotExist(err) {
-		t.Fatalf("expected chroot to not exist but error is: %v", err)
 	}
 }

@@ -74,7 +74,7 @@ func testExecutorCommand(t *testing.T) *testExecCmd {
 	if err := allocDir.Build(); err != nil {
 		t.Fatalf("AllocDir.Build() failed: %v", err)
 	}
-	if err := allocDir.NewTaskDir(task.Name).Build(false, nil); err != nil {
+	if err := allocDir.NewTaskDir(task.Name).Build(false); err != nil {
 		allocDir.Destroy()
 		t.Fatalf("allocDir.NewTaskDir(%q) failed: %v", task.Name, err)
 	}
@@ -389,17 +389,25 @@ func TestExecutor_Shutdown_Exit(t *testing.T) {
 func TestUniversalExecutor_MakeExecutable(t *testing.T) {
 	ci.Parallel(t)
 	// Create a temp file
-	f, err := os.CreateTemp("", "")
+	dir := t.TempDir()
+	f, err := os.CreateTemp(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	defer os.Remove(f.Name())
 
 	// Set its permissions to be non-executable
 	f.Chmod(os.FileMode(0610))
 
-	err = makeExecutable(f.Name())
+	// One of the host stays as it is
+	if err := makeExecutable(f.Name(), t.TempDir()); err != nil {
+		t.Fatalf("makeExecutable() failed: %v", err)
+	}
+	if stat, err := f.Stat(); err != nil || stat.Mode().Perm() != 0610 {
+		t.Fatalf("the mode of a file outside of the task was changed: %v, %v", stat, err)
+	}
+
+	err = makeExecutable(f.Name(), dir)
 	if err != nil {
 		t.Fatalf("makeExecutable() failed: %v", err)
 	}
@@ -610,29 +618,16 @@ func TestExecutor_Start_NonExecutableBinaries(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			require := require.New(t)
 
-			tmpDir := t.TempDir()
-
-			nonExecutablePath := filepath.Join(tmpDir, "nonexecutablefile")
-			os.WriteFile(nonExecutablePath,
-				[]byte("#!/bin/sh\necho hello world"),
-				0600)
-
 			testExecCmd := testExecutorCommand(t)
 			execCmd, allocDir := testExecCmd.command, testExecCmd.allocDir
-			execCmd.Cmd = nonExecutablePath
+			execCmd.Cmd = "nonexecutablefile"
+			require.NoError(os.WriteFile(filepath.Join(execCmd.TaskDir, "local", execCmd.Cmd),
+				[]byte("#!/bin/sh\necho hello world"),
+				0600))
 			factory.configureExecCmd(t, execCmd)
 
 			executor := factory.new(testlog.HCLogger(t), 0)
 			defer executor.Shutdown("", 0)
-
-			// need to configure path in chroot with that file if using isolation executor
-			if _, ok := executor.(*UniversalExecutor); !ok {
-				taskName := filepath.Base(testExecCmd.command.TaskDir)
-				err := allocDir.NewTaskDir(taskName).Build(true, map[string]string{
-					tmpDir: tmpDir,
-				})
-				require.NoError(err)
-			}
 
 			defer allocDir.Destroy()
 			ps, err := executor.Launch(execCmd)

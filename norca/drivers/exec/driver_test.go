@@ -653,6 +653,20 @@ func TestExecDriver_HandlerExec(t *testing.T) {
 		t.Fatalf("expected output to contain %q but found: %q", expected, res.Stdout)
 	}
 
+	// It has the user, groups and capabilities of the task, and not those of the agent
+	script := `while read -r key value; do
+	case $key in Uid:|Gid:|Groups:|CapPrm:|CapEff:|CapAmb:) echo $key $value;; esac
+done < /proc/self/status`
+	res, err = harness.ExecTask(task.ID, []string{"/bin/bash", "-c", script}, 5*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, `Uid: 65534 65534 65534 65534
+Gid: 65534 65534 65534 65534
+Groups:
+CapPrm: 0000000000000000
+CapEff: 0000000000000000
+CapAmb: 0000000000000000
+`, string(res.Stdout))
+
 	require.NoError(t, harness.DestroyTask(task.ID, true))
 }
 

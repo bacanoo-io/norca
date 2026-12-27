@@ -12,7 +12,6 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
-	"syscall"
 
 	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/helper/users"
@@ -85,29 +84,4 @@ func getGid(u *user.User) (int, error) {
 	}
 
 	return gid, nil
-}
-
-// linkOrCopy attempts to hardlink dst to src and fallsback to copying if the
-// hardlink fails.
-func linkOrCopy(src, dst string, uid, gid int, perm os.FileMode) error {
-	// Avoid link/copy if the file already exists in the chroot
-	// TODO 0.6 clean this up. This was needed because chroot creation fails
-	// when a process restarts.
-	if fileInfo, _ := os.Stat(dst); fileInfo != nil {
-		return nil
-	}
-	// Attempt to hardlink.
-	if err := os.Link(src, dst); err == nil {
-		return nil
-	}
-
-	return fileCopy(src, dst, uid, gid, perm)
-}
-
-func getOwner(fi os.FileInfo) (int, int) {
-	stat, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return -1, -1
-	}
-	return int(stat.Uid), int(stat.Gid)
 }

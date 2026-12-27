@@ -10,12 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
+	"github.com/bacanoo-io/norca/norca/client/lib/chroot"
 	"github.com/bacanoo-io/norca/norca/client/logmon"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
@@ -140,7 +142,14 @@ func (h *DriverHarness) MkAllocDir(t *drivers.TaskConfig, enableLogs bool) func(
 
 	fsi := caps.FSIsolation
 	h.logger.Trace("FS isolation", "fsi", fsi)
-	require.NoError(h.t, taskDir.Build(fsi == drivers.FSIsolationChroot, ci.TinyChroot))
+	require.NoError(h.t, taskDir.Build(fsi == drivers.FSIsolationChroot))
+	if fsi == drivers.FSIsolationChroot {
+		mounts, err := chroot.Mounts(ci.TinyChroot, dir)
+		require.NoError(h.t, err)
+		// a test can use the config for more than one directory
+		ofTask := slices.DeleteFunc(t.Mounts, func(m *drivers.MountConfig) bool { return m.Chroot })
+		t.Mounts = append(mounts, ofTask...)
+	}
 
 	task := &structs.Task{
 		Name: t.Name,

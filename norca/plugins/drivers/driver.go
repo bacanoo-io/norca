@@ -466,13 +466,20 @@ type MountConfig struct {
 	HostPath        string
 	Readonly        bool
 	PropagationMode string
+
+	// Chroot is set for a mount of the client's chroot_env, which gives a task files
+	// of the host. It is read only, and programs there get no rights of their own
+	// (setuid) and devices cannot be opened. Without a HostPath the mount hides what is
+	// at TaskPath.
+	Chroot bool
 }
 
 func (m *MountConfig) IsEqual(o *MountConfig) bool {
 	return m.TaskPath == o.TaskPath &&
 		m.HostPath == o.HostPath &&
 		m.Readonly == o.Readonly &&
-		m.PropagationMode == o.PropagationMode
+		m.PropagationMode == o.PropagationMode &&
+		m.Chroot == o.Chroot
 }
 
 func (m *MountConfig) Copy() *MountConfig {

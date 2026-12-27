@@ -159,7 +159,8 @@ type ExecCommand struct {
 	// ModeIPC is the IPC isolation mode (private or host).
 	ModeIPC string
 
-	// Capabilities are the linux capabilities to be enabled by the task driver.
+	// Capabilities are the linux capabilities that the task has when its user is not
+	// root.
 	Capabilities []string
 }
 
@@ -739,9 +740,10 @@ func lookupBin(taskDir string, bin string) (string, error) {
 
 // makeExecutable makes the given file executable for root,group,others.
 //
-// taskDirs are the directories in which a task can write. A file there that is not
-// executable yet is made so only if it is in that directory: not one that a link
-// leads to, nor one with another name, which could be a file of the host (Norca).
+// taskDirs are the directories in which a task can write. Only a file there is made
+// executable: not one that a link leads to, nor one with another name, which could be a
+// file of the host. A file anywhere else stays as the operator of the host has it
+// (Norca).
 func makeExecutable(binPath string, taskDirs ...string) error {
 	if runtime.GOOS == "windows" {
 		return nil
@@ -759,15 +761,14 @@ func makeExecutable(binPath string, taskDirs ...string) error {
 	perm := fi.Mode().Perm()
 	req := os.FileMode(0555)
 	if perm&req != req {
-		chmod := func() error { return os.Chmod(binPath, perm|req) }
 		for _, dir := range taskDirs {
-			if rel, err := filepath.Rel(dir, binPath); err == nil && rel != "." && filepath.IsLocal(rel) {
-				chmod = func() error { return taskfs.AddModeInside(dir, binPath, req) }
-				break
+			if rel, err := filepath.Rel(dir, binPath); err != nil || rel == "." || !filepath.IsLocal(rel) {
+				continue
 			}
-		}
-		if err := chmod(); err != nil {
-			return fmt.Errorf("error making %q executable: %s", binPath, err)
+			if err := taskfs.AddModeInside(dir, binPath, req); err != nil {
+				return fmt.Errorf("error making %q executable: %s", binPath, err)
+			}
+			return nil
 		}
 	}
 	return nil

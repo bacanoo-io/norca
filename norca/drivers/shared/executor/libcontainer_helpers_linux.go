@@ -10,29 +10,27 @@ import (
 	"os"
 	"strings"
 
-	securejoin "github.com/cyphar/filepath-securejoin"
 	"github.com/moby/sys/user"
 	"github.com/opencontainers/runc/libcontainer"
 	"golang.org/x/sys/unix"
 )
 
 // setProcessUser resolves userSpec ("", "user", "uid", "user:group",
-// "uid:gid", ...) against the /etc/passwd and /etc/group files of the
-// container root filesystem and sets the numeric credentials on process.
+// "uid:gid", ...) against the /etc/passwd and /etc/group files that the
+// command sees and sets the numeric credentials on process.
 //
 // Older libcontainer releases accepted the user as a string and resolved it
 // inside the container during init; libcontainer now takes numeric IDs, so the
 // lookup happens here with the same defaults (uid 0, gid 0) and the same
 // supplementary group semantics (the groups listing the user as a member).
-func setProcessUser(process *libcontainer.Process, rootfs, userSpec string) error {
-	// resolve the files inside rootfs so symlinks cannot point outside of it
-	passwdPath, err := securejoin.SecureJoin(rootfs, "/etc/passwd")
+func setProcessUser(process *libcontainer.Process, command *ExecCommand, userSpec string) error {
+	passwdPath, err := chrootFile(command, "/etc/passwd")
 	if err != nil {
-		return fmt.Errorf("failed to resolve passwd file in %s: %w", rootfs, err)
+		return fmt.Errorf("failed to resolve passwd file in %s: %w", command.TaskDir, err)
 	}
-	groupPath, err := securejoin.SecureJoin(rootfs, "/etc/group")
+	groupPath, err := chrootFile(command, "/etc/group")
 	if err != nil {
-		return fmt.Errorf("failed to resolve group file in %s: %w", rootfs, err)
+		return fmt.Errorf("failed to resolve group file in %s: %w", command.TaskDir, err)
 	}
 
 	defaults := &user.ExecUser{Uid: 0, Gid: 0, Home: "/"}
