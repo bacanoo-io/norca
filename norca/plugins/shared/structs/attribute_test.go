@@ -6,9 +6,11 @@ package structs
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -383,8 +385,63 @@ func TestAttribute_Compare_Int_With_Units(t *testing.T) {
 			},
 			Expected: 0,
 		},
+		{
+			A:        NewIntAttribute(1999, "mW"),
+			B:        NewIntAttribute(1, "W"),
+			Expected: 1,
+		},
+		{
+			A:        NewIntAttribute(-1, "mW"),
+			B:        NewIntAttribute(0, "W"),
+			Expected: -1,
+		},
+		{
+			A:        NewIntAttribute(16, "EiB"),
+			B:        NewIntAttribute(1, "MiB"),
+			Expected: 1,
+		},
+		{
+			A:        NewIntAttribute(10, "EB"),
+			B:        NewIntAttribute(1, "MB"),
+			Expected: 1,
+		},
+		{
+			A:        NewIntAttribute(math.MaxInt64, "EiB"),
+			B:        NewIntAttribute(math.MaxInt64-1, "EiB"),
+			Expected: 1,
+		},
+		{
+			A:        NewIntAttribute(3000, "mW"),
+			B:        NewFloatAttribute(3, "W"),
+			Expected: 0,
+		},
 	}
 	testComparison(t, cases)
+}
+
+// TestAttribute_NaN asserts that a value that is not a number is text when it
+// is written, is refused when a plugin reports it, and never compares as a
+// number.
+func TestAttribute_NaN(t *testing.T) {
+	for _, input := range []string{"nan", "NaN", "nanMB"} {
+		must.Eq(t, NewStringAttribute(input), ParseAttribute(input))
+	}
+
+	nan := NewFloatAttribute(math.NaN(), "MB")
+	must.ErrorContains(t, nan.Validate(), "not a number")
+	for _, other := range []*Attribute{NewIntAttribute(1, "MB"), NewFloatAttribute(1, "GB"), nan} {
+		_, ok := nan.Compare(other)
+		must.False(t, ok)
+		_, ok = other.Compare(nan)
+		must.False(t, ok)
+	}
+
+	// Infinity is a number.
+	inf := NewFloatAttribute(math.Inf(1), "MB")
+	must.NoError(t, inf.Validate())
+	res, ok := inf.Compare(NewIntAttribute(1, "EB"))
+	must.True(t, ok)
+	must.One(t, res)
 }
 
 func TestAttribute_Compare_Float_With_Units(t *testing.T) {

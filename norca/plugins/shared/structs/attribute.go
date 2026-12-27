@@ -5,7 +5,9 @@
 package structs
 
 import (
+	"cmp"
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -89,9 +91,9 @@ func ParseAttribute(input string) *Attribute {
 		return &Attribute{Int: pointer.Of(i), Unit: unit}
 	}
 
-	// Try to parse as a float
+	// Try to parse as a float. "nan" is text: it can't be compared as a number.
 	f, err := strconv.ParseFloat(numeric, 64)
-	if err == nil {
+	if err == nil && !math.IsNaN(f) {
 		return &Attribute{Float: pointer.Of(f), Unit: unit}
 	}
 
@@ -271,6 +273,10 @@ func (a *Attribute) Validate() error {
 		}
 	}
 
+	if a.Float != nil && math.IsNaN(*a.Float) {
+		return fmt.Errorf("the value is not a number")
+	}
+
 	// Assert only one of the attributes is set
 	set := 0
 	if a.Float != nil {
@@ -376,12 +382,13 @@ func (a *Attribute) stringComparator(b *Attribute) (int, bool) {
 // numberComparator compares two number attributes, having either Int or Float
 // set.
 func (a *Attribute) numberComparator(b *Attribute) (int, bool) {
-	// If they are both integers we do perfect precision comparisons
-	if a.Int != nil && b.Int != nil {
-		return a.intComparator(b)
+	// Integers of the same unit need no conversion
+	if a.Int != nil && b.Int != nil && a.Unit == b.Unit {
+		return cmp.Compare(*a.Int, *b.Int), true
 	}
 
-	// Push both into the float space
+	// Convert both to the base unit. The precision holds every integer in
+	// every unit, so nothing is rounded or overflows.
 	af := a.getBigFloat()
 	bf := b.getBigFloat()
 	if af == nil || bf == nil {
@@ -389,20 +396,6 @@ func (a *Attribute) numberComparator(b *Attribute) (int, bool) {
 	}
 
 	return af.Cmp(bf), true
-}
-
-// intComparator compares two integer attributes.
-func (a *Attribute) intComparator(b *Attribute) (int, bool) {
-	ai := a.getInt()
-	bi := b.getInt()
-
-	if ai == bi {
-		return 0, true
-	} else if ai < bi {
-		return -1, true
-	} else {
-		return 1, true
-	}
 }
 
 // nullComparator always returns false and is used when no comparison function
@@ -416,13 +409,14 @@ func nullComparator(*Attribute) (int, bool) {
 type compareFn func(b *Attribute) (int, bool)
 
 // getBigFloat returns a big.Float representation of the attribute, converting
-// the value to the base unit if a unit is specified.
+// the value to the base unit if a unit is specified. It returns nil for an
+// attribute without a number.
 func (a *Attribute) getBigFloat() *big.Float {
 	f := new(big.Float)
 	f.SetPrec(floatPrecision)
 	if a.Int != nil {
 		f.SetInt64(*a.Int)
-	} else if a.Float != nil {
+	} else if a.Float != nil && !math.IsNaN(*a.Float) {
 		f.SetFloat64(*a.Float)
 	} else {
 		return nil
@@ -441,39 +435,11 @@ func (a *Attribute) getBigFloat() *big.Float {
 	multiplier.SetPrec(floatPrecision)
 	multiplier.SetInt64(u.Multiplier)
 	if u.InverseMultiplier {
-		base := big.NewFloat(1.0)
-		base.SetPrec(floatPrecision)
-		multiplier = multiplier.Quo(base, multiplier)
+		// One division, as 1/1000 has no exact form: 1000 mW is 1 W.
+		return f.Quo(f, multiplier)
 	}
 
-	f.Mul(f, multiplier)
-	return f
-}
-
-// getInt returns an int representation of the attribute, converting
-// the value to the base unit if a unit is specified.
-func (a *Attribute) getInt() int64 {
-	if a.Int == nil {
-		return 0
-	}
-
-	i := *a.Int
-
-	// Get the unit
-	u := a.getTypedUnit()
-
-	// If there is no unit just return the int
-	if u == nil {
-		return i
-	}
-
-	if u.InverseMultiplier {
-		i /= u.Multiplier
-	} else {
-		i *= u.Multiplier
-	}
-
-	return i
+	return f.Mul(f, multiplier)
 }
 
 // getTypedUnit returns the Unit for the attribute or nil if no unit exists.
