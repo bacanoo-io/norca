@@ -761,10 +761,11 @@ func TestEvalBroker_Dequeue_Blocked(t *testing.T) {
 	// Start with a blocked dequeue
 	outCh := make(chan *structs.Evaluation)
 	errCh := make(chan error)
+	// Before the goroutine, which may run only after the wait below
+	start := time.Now()
 	go func() {
 		defer close(errCh)
 		defer close(outCh)
-		start := time.Now()
 		out, _, err := b.Dequeue(defaultSched, time.Second)
 		if err != nil {
 			errCh <- err

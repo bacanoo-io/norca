@@ -1110,9 +1110,10 @@ func TestAlloc_ExecStreaming(t *testing.T) {
 	})
 	defer cleanup()
 
-	// Wait for the client to connect
+	// Wait for the client to connect. It begins with the server of its
+	// configuration, and only chance decides if it calls the other one too.
 	testutil.WaitForResult(func() (bool, error) {
-		nodes := remoteServer.connectedNodes()
+		nodes := localServer.connectedNodes()
 		return len(nodes) == 1, nil
 	}, func(err error) {
 		require.NoError(t, err, "failed to have a client")
