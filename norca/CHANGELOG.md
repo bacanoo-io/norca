@@ -344,6 +344,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* cli: `norca job status -verbose` no longer crashes when an allocation waits to be rescheduled and its group is not in the current version of the job. It shows `<none>` as the policy.
+
 * event stream: The deletion of evaluations, allocations and deployments has events, `EvaluationDeleted`, `AllocationDeleted` and `DeploymentDeleted`, also when the garbage collection deletes them. A consumer that keeps a copy of them never learned that they are gone. The payload of the first two has only the fields that tell which object it was, since the garbage collection deletes thousands at once. The web UI does not show these events among the latest events and the notifications.
 
 * acl: A one-time token can be exchanged after the servers restarted. The tokens were missing in the snapshots, so a server that started from one and became the leader refused them.

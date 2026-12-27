@@ -655,8 +655,11 @@ func (c *JobStatusCommand) outputReschedulingEvals(client *api.Client, job *api.
 			if first {
 				delayedEvalInfos = append(delayedEvalInfos, "Task Group|Reschedule Policy|Eval ID|Eval Time")
 			}
-			rp := job.LookupTaskGroup(taskGroup).ReschedulePolicy
-			evalDetails = append(evalDetails, fmt.Sprintf("%s|%s|%s|%s", taskGroup, rp.String(), limit(evalID, uuidLength), evalTime))
+			policy := "<none>" // the current job may have no such group any more
+			if tg := job.LookupTaskGroup(taskGroup); tg != nil && tg.ReschedulePolicy != nil {
+				policy = tg.ReschedulePolicy.String()
+			}
+			evalDetails = append(evalDetails, fmt.Sprintf("%s|%s|%s|%s", taskGroup, policy, limit(evalID, uuidLength), evalTime))
 		} else {
 			if first {
 				delayedEvalInfos = append(delayedEvalInfos, "Task Group|Eval ID|Eval Time")

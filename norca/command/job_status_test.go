@@ -408,6 +408,14 @@ func TestJobStatusCommand_RescheduleEvals(t *testing.T) {
 	out := ui.OutputWriter.String()
 	require.Contains(out, "Future Rescheduling Attempts")
 	require.Contains(out, e.ID[:8])
+
+	// The job has no such group any more: its allocations are still listed
+	next := j.Copy()
+	next.TaskGroups[0].Name = "renamed"
+	require.Nil(state.UpsertJob(structs.MsgTypeTestSetup, 1001, nil, next))
+	ui.OutputWriter.Reset()
+	require.Zero(cmd.Run([]string{"-address=" + url, "-verbose", j.ID}))
+	require.Regexp(a.TaskGroup+` +<none> +`+e.ID, ui.OutputWriter.String())
 }
 
 func TestJobStatusCommand_ACL(t *testing.T) {
