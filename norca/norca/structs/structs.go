@@ -7688,6 +7688,11 @@ func (tg *TaskGroup) validateNetworks() error {
 	// host_network -> static port tracking
 	staticPortsIndex := make(map[string]map[int]string)
 
+	// Everything that places and runs an allocation uses the first one only.
+	if n := len(tg.Networks); n > 1 {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("A group can have only one network block, found %d: put all ports into one block", n))
+	}
+
 	for _, net := range tg.Networks {
 		if err := net.validateMBits(); err != nil {
 			mErr.Errors = append(mErr.Errors, err)

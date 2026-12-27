@@ -1704,6 +1704,16 @@ func TestTaskGroupNetwork_Validate(t *testing.T) {
 	}{
 		{
 			TG: &TaskGroup{
+				Name: "group-two-networks",
+				Networks: Networks{
+					{DynamicPorts: []Port{{Label: "http"}}},
+					{DynamicPorts: []Port{{Label: "admin"}}},
+				},
+			},
+			ErrContains: "only one network block, found 2: put all ports into one block",
+		},
+		{
+			TG: &TaskGroup{
 				Name: "group-static-value-ok",
 				Networks: Networks{
 					&NetworkResource{
