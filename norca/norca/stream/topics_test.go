@@ -108,7 +108,7 @@ func TestAuthorizeEvents_Variables(t *testing.T) {
 	copy(orig, events)
 
 	got := authorizeEvents(aclObj, events)
-	must.Eq(t, []structs.Event{jobEvent, events[1]}, got)
+	must.Eq(t, []structs.Event{events[1]}, got)
 	must.Eq(t, orig, events, must.Sprint("input slice must not be modified"))
 
 	// No ACL enforcement and management tokens see everything.

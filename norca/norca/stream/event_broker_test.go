@@ -512,12 +512,10 @@ func TestEventBroker_handleACLUpdates_policyUpdated(t *testing.T) {
 			publisher, err := NewEventBroker(ctx, aclDelegate, EventBrokerCfg{})
 			require.NoError(t, err)
 
-			var ns string
-			if tc.event.Namespace != "" {
-				ns = tc.event.Namespace
-			} else {
-				ns = structs.DefaultNamespace
+			if tc.event.Namespace == "" {
+				tc.event.Namespace = structs.DefaultNamespace
 			}
+			ns := tc.event.Namespace
 
 			sub, expiryTime, err := publisher.SubscribeWithACLCheck(&SubscribeRequest{
 				Topics: map[structs.Topic][]string{
@@ -813,9 +811,7 @@ func TestEventBroker_handleACLUpdates_roleUpdated(t *testing.T) {
 			require.NoError(t, err)
 
 			ns := structs.DefaultNamespace
-			if tc.event.Namespace != "" {
-				ns = tc.event.Namespace
-			}
+			tc.event.Namespace = ns
 
 			sub, expiryTime, err := publisher.SubscribeWithACLCheck(&SubscribeRequest{
 				Topics:    map[structs.Topic][]string{tc.event.Topic: {"*"}},

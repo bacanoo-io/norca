@@ -71,6 +71,8 @@ SECURITY:
 * acl: A client refuses an ACL token as soon as a server refuses it. Before, it could go on with what it had in its cache. While no server answers, a known token keeps the rights that it had at the last answer, without those of policies and roles that were deleted before.
 * bus: A connection to the system bus whose token is malformed is refused. Before, it could end the server. A panic in the authentication of a connection, of a client, a reader of the change streams or a leaf node, refuses that connection now, and the server logs it with its stack.
 
+* event stream: A subscription to all namespaces (`namespace=*`) gets the events of the namespaces that its token may read, and a `deny` rule of a namespace holds. The right is checked for each event of every topic. Before, it was checked for the subscription only.
+
 * csi: The capability `csi-write-volume` is needed in the namespace of each volume that is registered or created. Before, it was checked for the namespace of the request only, and a volume could name another one.
 
 * csi: A client node claims a volume only for an allocation of its own whose job asks for that volume in those modes, and releases only its own claims. It cannot read a volume with its node secret ID otherwise. Before, the servers took such requests for every allocation and volume, and the answer to a claim has the secrets of the volume.

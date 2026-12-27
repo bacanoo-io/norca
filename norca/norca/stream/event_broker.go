@@ -472,44 +472,17 @@ type ACLResolver func(token string) (*acl.ACL, *time.Time, error)
 
 func aclAllowsSubscription(aclObj *acl.ACL, subReq *SubscribeRequest) bool {
 	for topic, keys := range subReq.Topics {
-		if policy, ok := topicPolicies[topic]; ok && policy.allowSubscribe != nil {
-			if !policy.allowSubscribe(aclObj, subReq.Namespace, keys) {
+		policy, ok := topicPolicies[topic]
+		if !ok {
+			// All topics ("*"), or one of the topics that only a management
+			// token may see.
+			if !aclObj.IsManagement() {
 				return false
 			}
 			continue
 		}
-
-		switch topic {
-		case structs.TopicDeployment,
-			structs.TopicEvaluation,
-			structs.TopicAllocation,
-			structs.TopicJob,
-			structs.TopicService:
-			if ok := aclObj.AllowNsOp(subReq.Namespace, acl.NamespaceCapabilityReadJob); !ok {
-				return false
-			}
-		case structs.TopicNode:
-			if ok := aclObj.AllowNodeRead(); !ok {
-				return false
-			}
-		case structs.TopicNodePool:
-			// Require management token for node pools since we can't filter
-			// out node pools the token doesn't have access to.
-			if ok := aclObj.IsManagement(); !ok {
-				return false
-			}
-		case structs.TopicQuota:
-			if ok := aclObj.AllowQuotaRead(); !ok {
-				return false
-			}
-		case structs.TopicAdmissionPolicy:
-			if ok := aclObj.AllowAdmissionRead(); !ok {
-				return false
-			}
-		default:
-			if ok := aclObj.IsManagement(); !ok {
-				return false
-			}
+		if !policy.allowSubscribe(aclObj, subReq.Namespace, keys) {
+			return false
 		}
 	}
 
