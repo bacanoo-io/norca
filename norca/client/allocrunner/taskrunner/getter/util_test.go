@@ -162,6 +162,7 @@ func TestUtil_environment(t *testing.T) {
 		must.Eq(t, []string{
 			"GIT_CONFIG_GLOBAL=/dev/null",
 			"HOME=/test",
+			"NETRC=/dev/null",
 			"PATH=/usr/local/bin:/usr/bin:/bin",
 			"TMPDIR=/a/b/c/tmp",
 		}, result)
@@ -175,6 +176,7 @@ func TestUtil_environment(t *testing.T) {
 		must.Eq(t, []string{
 			"GIT_CONFIG_GLOBAL=/dev/null",
 			"HOME=/test",
+			"NETRC=/dev/null",
 			"ONE=1",
 			"PATH=/usr/local/bin:/usr/bin:/bin",
 			"TMPDIR=/a/b/c/tmp",
@@ -190,6 +192,7 @@ func TestUtil_environment(t *testing.T) {
 		must.Eq(t, []string{
 			"GIT_CONFIG_GLOBAL=/dev/null",
 			"HOME=/test",
+			"NETRC=/dev/null",
 			"PATH=/opt/bin",
 			"TMPDIR=/scratch",
 		}, result)
@@ -209,6 +212,7 @@ func TestUtil_environment(t *testing.T) {
 			"DOES_NOT_EXIST=",
 			"GIT_CONFIG_GLOBAL=/dev/null",
 			"HOME=/test",
+			"NETRC=/dev/null",
 			"PATH=/usr/local/bin:/usr/bin:/bin",
 			"TMPDIR=/a/b/c/tmp",
 		}, result)
@@ -228,6 +232,7 @@ func TestUtil_environment(t *testing.T) {
 		must.Eq(t, []string{
 			"GIT_CONFIG_GLOBAL=/dev/null",
 			fmt.Sprintf("HOME=%s", userHome),
+			"NETRC=/dev/null",
 			"PATH=/usr/local/bin:/usr/bin:/bin",
 			"TMPDIR=/a/b/c/tmp",
 		}, result)
@@ -249,6 +254,7 @@ func TestUtil_environment(t *testing.T) {
 		must.Eq(t, []string{
 			"GIT_CONFIG_GLOBAL=/dev/null",
 			fmt.Sprintf("HOME=%s", userHome),
+			"NETRC=/dev/null",
 			"PATH=/usr/local/bin:/usr/bin:/bin",
 			"TMPDIR=/a/b/c/tmp",
 		}, result)

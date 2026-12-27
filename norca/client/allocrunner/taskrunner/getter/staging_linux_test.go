@@ -111,6 +111,31 @@ func TestSandbox_Get_otherFileSystem(t *testing.T) {
 	must.SliceEmpty(t, beside)
 }
 
+// TestSandbox_Get_netrcOfUser checks that the credentials of the user who runs the client
+// are neither read nor sent: the isolation would let the download fail.
+func TestSandbox_Get_netrcOfUser(t *testing.T) {
+	// not parallel, for the environment
+	homedir.DisableCache = true
+	t.Cleanup(func() { homedir.DisableCache = false })
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	must.NoError(t, os.WriteFile(filepath.Join(home, ".netrc"), []byte("default login user password secret\n"), 0o600))
+
+	for _, isolated := range []bool{true, false} {
+		if isolated && !landlock.Available() {
+			t.Log("not tested with isolation: no landlock in the kernel")
+			continue
+		}
+		e := newStagingEnv(t)
+		e.sbox.ac.DisableFilesystemIsolation = !isolated
+		e.serve(t, "file.txt", "one")
+		must.NoError(t, e.get(&structs.TaskArtifact{GetterSource: e.url + "/file.txt", RelativeDest: "local/"}),
+			must.Sprintf("isolated: %t", isolated))
+		must.Eq(t, map[string]string{"local/file.txt": "one"}, e.files(t))
+		must.Zero(t, e.credentials)
+	}
+}
+
 // TestSandbox_Get_gitSettingsOfUser checks that git does not read the settings of the user
 // who runs the client: the isolation would let it stop with an error.
 func TestSandbox_Get_gitSettingsOfUser(t *testing.T) {

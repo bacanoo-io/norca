@@ -40,6 +40,8 @@ type stagingEnv struct {
 
 	lock     sync.Mutex
 	requests []string
+	// credentials counts the requests with an Authorization header.
+	credentials int
 	// onRequest is called for each request, while the download runs.
 	onRequest func()
 }
@@ -64,6 +66,9 @@ func newStagingEnv(t *testing.T) *stagingEnv {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.lock.Lock()
 		e.requests = append(e.requests, r.URL.Path)
+		if r.Header.Get("Authorization") != "" {
+			e.credentials++
+		}
 		e.lock.Unlock()
 		e.onRequest()
 		files.ServeHTTP(w, r)

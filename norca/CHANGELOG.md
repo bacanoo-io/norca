@@ -344,6 +344,8 @@ BUG FIXES:
 
 * artifact: git does not read `~/.gitconfig` and `~/.config/git/config` of the user who runs the client (git 2.32 and later). Before, every git artifact failed when there was such a file and the kernel has landlock. Credentials, a proxy and other settings of git for artifacts belong in `/etc/gitconfig`.
 
+* artifact: The download of an artifact over `http` or `https` does not read `~/.netrc` of the user who runs the client. Before, it failed when there was such a file and the kernel has landlock. Give the credentials in the `headers` of the artifact. With `set_environment_variables = "NETRC"` the file that the variable of the client names is read, when the isolation of the file system is off.
+
 * artifact: A git repository without a `ref` can be downloaded into a directory that exists, such as the default destination `local/`. Before, the task failed with `empty string is not a valid pathspec`.
 
 * artifact: The files of an artifact are in its destination only once the download is complete. Before, a failed download left its files there, and the next try could fail because of them. What is in the destination stays, and a file of the same name is replaced, also when only a part of an archive or repository (`//<directory>`) or a directory of an S3 bucket is downloaded. Before, these removed all files in the destination.

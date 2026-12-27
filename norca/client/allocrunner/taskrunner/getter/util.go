@@ -116,9 +116,10 @@ func environment(taskDir string, inherit string) []string {
 	}
 	env := defaultEnvironment(taskDir)
 	// The settings of the user who runs the client are not for the artifacts of jobs,
-	// and git stops with an error when landlock keeps it from reading them. /etc/gitconfig
-	// counts. HOME stays: curl finds .netrc with it (Norca).
+	// and a download stops with an error when landlock keeps it from reading them.
+	// /etc/gitconfig counts (Norca).
 	env["GIT_CONFIG_GLOBAL"] = os.DevNull
+	env["NETRC"] = os.DevNull
 	for _, name := range chomp(inherit) {
 		env[name] = os.Getenv(name)
 	}
