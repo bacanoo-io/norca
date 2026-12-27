@@ -88,6 +88,10 @@ type AllocDir struct {
 	// TaskDirs is a mapping of task names to their non-shared directory.
 	TaskDirs map[string]*TaskDir
 
+	// OwnerName returns the name of an owner of files in a snapshot whose number means nothing
+	// on another node, such as a dynamic user. It is empty for the others. May be nil.
+	OwnerName func(id int) string
+
 	// built is true if Build has successfully run
 	built bool
 
@@ -219,6 +223,7 @@ func (d *AllocDir) snapshotEntry(tw *tar.Writer, parent *taskfs.Dir, name, relPa
 		return fmt.Errorf("error creating file header: %v", err)
 	}
 	hdr.Name = relPath
+	hdr.Uname, hdr.Gname = d.ownerName(hdr.Uid), d.ownerName(hdr.Gid)
 	if err := tw.WriteHeader(hdr); err != nil {
 		return err
 	}
@@ -254,6 +259,15 @@ func (d *AllocDir) snapshotEntry(tw *tar.Writer, parent *taskfs.Dir, name, relPa
 
 	_, err = io.Copy(tw, file)
 	return err
+}
+
+// ownerName returns the name of the owner of a file in a snapshot. That of the user of this
+// node says nothing on another one.
+func (d *AllocDir) ownerName(id int) string {
+	if d.OwnerName == nil {
+		return ""
+	}
+	return d.OwnerName(id)
 }
 
 // Move other alloc directory's shared path and local dir to this alloc dir.

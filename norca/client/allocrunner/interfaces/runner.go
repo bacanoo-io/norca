@@ -35,6 +35,11 @@ type AllocRunner interface {
 	IsWaiting() bool
 
 	WaitCh() <-chan struct{}
+
+	// EndedCh is closed when all tasks have ended, the poststop tasks among them. It
+	// stays open when the runner ends because the client shuts down.
+	EndedCh() <-chan struct{}
+
 	DestroyCh() <-chan struct{}
 	ShutdownCh() <-chan struct{}
 

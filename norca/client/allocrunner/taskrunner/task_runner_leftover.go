@@ -71,6 +71,7 @@ func (tr *TaskRunner) stopLeftover() bool {
 		}
 		if err != nil {
 			tr.logger.Error("failed to stop what is left of an interrupted start; processes may be left", "error", err)
+			tr.processesLeft()
 			switch {
 			case dead:
 			case tr.killCtx.Err() != nil:

@@ -138,8 +138,14 @@ func newBlockingMigrator() *blockingMigrator {
 }
 
 func (m *blockingMigrator) Wait(context.Context) error { return nil }
-func (m *blockingMigrator) IsWaiting() bool            { return false }
-func (m *blockingMigrator) IsMigrating() bool          { return false }
+
+// blockingWatcher waits as a blockingMigrator migrates.
+type blockingWatcher struct{ *blockingMigrator }
+
+func (w blockingWatcher) Wait(ctx context.Context) error { return w.Migrate(ctx, nil) }
+
+func (m *blockingMigrator) IsWaiting() bool   { return false }
+func (m *blockingMigrator) IsMigrating() bool { return false }
 
 func (m *blockingMigrator) Migrate(ctx context.Context, _ *allocdir.AllocDir) error {
 	close(m.started)
@@ -154,7 +160,7 @@ func (m *blockingMigrator) Migrate(ctx context.Context, _ *allocdir.AllocDir) er
 }
 
 // A migration that waits (a busy old node may be asked again for many
-// minutes) ends when its allocation is stopped or destroyed, or when the
+// minutes), or the wait for the end of the previous allocation, ends when its allocation is stopped or destroyed, or when the
 // client shuts down: the runner does not wait for it. A stopped allocation
 // and a shut-down runner do not mark their tasks failed for it. A shut-down
 // runner leaves no state of its tasks, so that the restarted client finds no
@@ -164,8 +170,9 @@ func TestMigrateHook_RunnerEndsMigration(t *testing.T) {
 	ci.Parallel(t)
 
 	cases := []struct {
-		name string
-		end  func(ar *allocRunner, alloc *structs.Allocation) <-chan struct{}
+		name  string
+		waits bool // for the end of the previous allocation, before the migration
+		end   func(ar *allocRunner, alloc *structs.Allocation) <-chan struct{}
 	}{
 		{name: "stop", end: func(ar *allocRunner, alloc *structs.Allocation) <-chan struct{} {
 			update := alloc.Copy()
@@ -184,7 +191,12 @@ func TestMigrateHook_RunnerEndsMigration(t *testing.T) {
 		}},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+		waiting := tc
+		waiting.waits = true
+		cases = append(cases, waiting)
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%s waits=%v", tc.name, tc.waits), func(t *testing.T) {
 			alloc := mock.Alloc()
 			alloc.PreviousAllocation = "prev-alloc"
 			alloc.Job.TaskGroups[0].EphemeralDisk.Migrate = true
@@ -198,7 +210,11 @@ func TestMigrateHook_RunnerEndsMigration(t *testing.T) {
 			db := state.NewMemDB(conf.Logger)
 			conf.StateDB = db
 			migrator := newBlockingMigrator()
-			conf.PrevAllocMigrator = migrator
+			if tc.waits {
+				conf.PrevAllocWatcher = blockingWatcher{migrator}
+			} else {
+				conf.PrevAllocMigrator = migrator
+			}
 			arIface, err := NewAllocRunner(conf)
 			must.NoError(t, err)
 			ar := arIface.(*allocRunner)

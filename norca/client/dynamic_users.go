@@ -4,43 +4,122 @@
 package client
 
 import (
+	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
 	"github.com/bacanoo-io/norca/norca/helper/taskfs"
 	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
 )
 
-// taskFileDirs are the directories, in that of a task and in the shared one, that tasks and the
-// client put files of the task user into.
-var taskFileDirs = []string{
-	allocdir.TaskLocal, allocdir.TaskSecrets, allocdir.TmpDirName, allocdir.SharedDataDir, allocdir.LogDirName,
-}
-
-// avoidOldDynamicUsers tells the pool of dynamic users about the allocations on the disk that
-// the client could not restore. The saved state of the others names their users; for these only
-// the owners of their files do. It must run before a task starts.
-//
-// Not all files are looked at, as there may be very many: the first ones in the directories in
-// which tasks write are enough to find the user of a task.
-func (c *Client) avoidOldDynamicUsers() {
-	conf := c.GetConfig()
-	if conf.DynamicUserPool == nil {
-		return
+// restoreDynamicUsers finds out which allocation has which dynamic users. The record of an
+// allocation tells it. Where there is none, as the state of the client was lost or a record does
+// not read, the owners of the files do. It runs before a task starts.
+func (c *Client) restoreDynamicUsers() error {
+	records, err := c.stateDB.GetDynamicUsers()
+	if err != nil {
+		return fmt.Errorf("failed to read the dynamic users: %w", err)
 	}
-	runners := c.getAllocRunners()
+	conf := c.GetConfig()
+	ids, runners := conf.DynamicIDs, c.getAllocRunners()
+	ids.Load(records)
+	ids.Sweep(func(allocID string) bool {
+		return runners[allocID] != nil || c.hasAllocDir(allocID)
+	})
 	for _, allocID := range subdirs(conf.AllocDir, "") {
-		if _, restored := runners[allocID]; restored {
+		if ids.Has(allocID) {
 			continue
 		}
-		for _, name := range subdirs(conf.AllocDir, allocID) {
-			for _, dir := range taskFileDirs {
-				for _, id := range owners(conf.AllocDir, filepath.Join(allocID, name, dir)) {
-					conf.DynamicUserPool.Avoid(dynamic.UGID(id))
-				}
+		r := dynamicOwners(conf.AllocDir, allocID, ids.InRange)
+		if r == nil {
+			continue
+		}
+		c.logger.Info("the files of an allocation tell its dynamic users", "alloc_id", allocID, "tasks", r.Tasks, "others", r.Others)
+		if err := ids.Learn(allocID, r); err != nil {
+			c.logger.Warn("the dynamic users of an allocation are looked for again after the next start",
+				"alloc_id", allocID, "error", err)
+		}
+	}
+	return nil
+}
+
+// hasAllocDir returns whether the directory of the allocation is there, or may be.
+func (c *Client) hasAllocDir(allocID string) bool {
+	_, err := os.Lstat(filepath.Join(c.GetConfig().AllocDir, allocID))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
+var (
+	// ownDirs are the directories of a task with files of its user.
+	ownDirs = []string{allocdir.TaskSecrets, allocdir.TaskLocal, allocdir.TmpDirName}
+
+	// sharedDirs are those of the allocation that all its tasks write into.
+	sharedDirs = []string{allocdir.SharedDataDir, allocdir.TmpDirName, allocdir.LogDirName}
+)
+
+// dynamicOwners returns the dynamic users that files of the allocation belong to, or nil when
+// there are none.
+//
+// The driver has given the pipe of the output of a task to its user. When there is none, the
+// files in the directories of the task tell it. Tasks can put anything there, so it is not sure
+// which task has which ID, but no ID is lost or given to two tasks. Not all files are looked at,
+// as there may be very many: the first ones in the directories in which tasks write are enough.
+func dynamicOwners(allocDir, allocID string, inRange func(int) bool) *dynamic.Record {
+	r := &dynamic.Record{Tasks: make(map[string]dynamic.UGID)}
+	taken := make(map[int]bool)
+	give := func(task string, owners []int) {
+		for _, id := range owners {
+			if inRange(id) && !taken[id] && r.Tasks[task] == 0 {
+				r.Tasks[task] = dynamic.UGID(id)
+				taken[id] = true
 			}
 		}
 	}
+
+	tasks := slices.DeleteFunc(subdirs(allocDir, allocID), func(name string) bool { return name == allocdir.SharedAllocName })
+	logs := filepath.Join(allocID, allocdir.SharedAllocName, allocdir.LogDirName)
+	for _, task := range tasks {
+		give(task, pipeOwner(allocDir, logs, "."+task+".stdout.fifo"))
+	}
+	var all []int
+	for _, task := range tasks {
+		for _, dir := range ownDirs {
+			found := owners(allocDir, filepath.Join(allocID, task, dir))
+			give(task, found)
+			all = append(all, found...)
+		}
+	}
+	for _, dir := range sharedDirs {
+		all = append(all, owners(allocDir, filepath.Join(allocID, allocdir.SharedAllocName, dir))...)
+	}
+	for _, id := range all {
+		if inRange(id) && !taken[id] {
+			r.Others = append(r.Others, dynamic.UGID(id))
+			taken[id] = true
+		}
+	}
+	if len(taken) == 0 {
+		return nil
+	}
+	return r
+}
+
+// pipeOwner returns the owner of a pipe in a directory below base, if it is there.
+func pipeOwner(base, path, name string) []int {
+	dir, err := taskfs.OpenDir(base, filepath.Join(base, path))
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = dir.Close() }()
+	fi, err := dir.Lstat(name)
+	if err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
+		return nil
+	}
+	uid, _ := taskfs.Owner(fi)
+	return []int{uid}
 }
 
 // maxOwnedFiles is how many entries of a directory owners looks at.

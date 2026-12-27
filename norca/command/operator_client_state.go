@@ -13,6 +13,7 @@ import (
 
 	trstate "github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/state"
 	"github.com/bacanoo-io/norca/norca/client/state"
+	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
 	"github.com/hashicorp/go-hclog"
 	"github.com/posener/complete"
 )
@@ -113,8 +114,14 @@ func (c *OperatorClientStateCommand) Run(args []string) int {
 			Tasks:        tasks,
 		}
 	}
+	dynamicUsers, err := db.GetDynamicUsers()
+	if err != nil {
+		c.Ui.Error(fmt.Sprintf("failed to get dynamic users: %v", err))
+		return 1
+	}
 	output := debugOutput{
-		Allocations: data,
+		Allocations:  data,
+		DynamicUsers: dynamicUsers,
 	}
 	bytes, err := json.Marshal(output)
 	if err != nil {
@@ -128,6 +135,9 @@ func (c *OperatorClientStateCommand) Run(args []string) int {
 
 type debugOutput struct {
 	Allocations map[string]*clientStateAlloc
+
+	// DynamicUsers are the users of all allocations with a directory on the node, by their ID.
+	DynamicUsers map[string]*dynamic.Record
 }
 
 type clientStateAlloc struct {

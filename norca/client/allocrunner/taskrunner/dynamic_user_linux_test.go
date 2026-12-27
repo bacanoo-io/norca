@@ -10,9 +10,9 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
-	"github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/state"
 	cstate "github.com/bacanoo-io/norca/norca/client/state"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
@@ -37,11 +37,21 @@ func anonymousTask(t *testing.T, db cstate.StateDB) *Config {
 	return conf
 }
 
-// anonymousRunner returns the restored runner of the task, with a driver that runs it as a
-// dynamic user of the pool.
-func anonymousRunner(t *testing.T, conf *Config, pool dynamic.Pool) *TaskRunner {
+// newIDs returns the dynamic users as a client has them after its start.
+func newIDs(t *testing.T, db cstate.StateDB) *dynamic.IDs {
 	t.Helper()
-	conf.ClientConfig.DynamicUserPool = pool
+	ids := dynamic.NewIDs(dynamic.PoolConfig{Min: 80_000, Max: 80_000}, db, "boot", testlog.HCLogger(t))
+	records, err := db.GetDynamicUsers()
+	must.NoError(t, err)
+	ids.Load(records)
+	return ids
+}
+
+// anonymousRunner returns the restored runner of the task, with a driver that runs it as a
+// dynamic user.
+func anonymousRunner(t *testing.T, conf *Config, ids *dynamic.IDs) *TaskRunner {
+	t.Helper()
+	conf.ClientConfig.DynamicIDs = ids
 	tr, err := NewTaskRunner(conf)
 	must.NoError(t, err)
 	caps := *tr.driverCapabilities
@@ -56,9 +66,11 @@ func anonymousRunner(t *testing.T, conf *Config, pool dynamic.Pool) *TaskRunner 
 // and is closed to the others.
 func TestTaskRunner_DynamicUser_Files(t *testing.T) {
 	ci.Parallel(t)
-	conf := anonymousTask(t, cstate.NewMemDB(testlog.HCLogger(t)))
-	pool := dynamic.New(dynamic.PoolConfig{Min: 80_000, Max: 80_010})
-	tr := anonymousRunner(t, conf, pool)
+	db := cstate.NewMemDB(testlog.HCLogger(t))
+	conf := anonymousTask(t, db)
+	ids := newIDs(t, db)
+	must.NoError(t, ids.Assign(conf.Alloc.ID, conf.Task.Name))
+	tr := anonymousRunner(t, conf, ids)
 	check := func(tr *TaskRunner) {
 		t.Helper()
 		must.NoError(t, tr.prestart())
@@ -74,111 +86,61 @@ func TestTaskRunner_DynamicUser_Files(t *testing.T) {
 	check(tr) // a restart of the task
 
 	must.NoError(t, tr.stop())
+	must.Eq(t, "norca:80000", tr.taskUser(), must.Sprint("its files are still there"))
 }
 
-// A task that ended gives its ID back once. After restarts of the client it neither holds the
-// ID nor frees it for a third task, while the second one runs with it.
-func TestTaskRunner_DynamicUser_ClientRestarts(t *testing.T) {
+// While a process of the task may be left nobody else gets its ID, also when its directory is
+// gone, and after a restart of the client. The end of the task alone does not say that.
+func TestTaskRunner_DynamicUser_ProcessesLeft(t *testing.T) {
 	ci.Parallel(t)
-	db := cstate.NewMemDB(testlog.HCLogger(t))
-	newPool := func() dynamic.Pool { return dynamic.New(dynamic.PoolConfig{Min: 100, Max: 100}) }
-
-	ended := anonymousTask(t, db)
-	first := anonymousRunner(t, ended, newPool())
-	go first.Run()
-	testWaitForTaskToStart(t, first)
-	must.Eq(t, "norca:100", first.taskUser())
-	must.NoError(t, first.Kill(context.Background(), structs.NewTaskEvent(structs.TaskKilling)))
-	<-first.WaitCh()
-
-	// The client restarts, and the ID goes to the next task
-	pool := newPool()
-	first = anonymousRunner(t, ended, pool)
-	first.Run()
-	running := anonymousTask(t, db)
-	second := anonymousRunner(t, running, pool)
-	must.NoError(t, second.prestart())
-	must.Eq(t, "norca:100", second.taskUser())
-
-	// The client restarts again
-	pool = newPool()
-	first = anonymousRunner(t, ended, pool)
-	second = anonymousRunner(t, running, pool)
-	must.Eq(t, "", first.taskUser())
-	must.Eq(t, "norca:100", second.taskUser())
-	first.Run()
-	third := anonymousRunner(t, anonymousTask(t, db), pool)
-	must.ErrorContains(t, third.prestart(), dynamic.ErrPoolExhausted.Error())
-	must.NoError(t, second.stop())
-	must.NoError(t, third.prestart())
-	must.NoError(t, third.stop())
-}
-
-// The files of an ended task stay until its allocation is collected. After a start of the client
-// the next task does not get the ID that they belong to, while there is another one.
-func TestTaskRunner_DynamicUser_EndedTask(t *testing.T) {
-	ci.Parallel(t)
-	db := cstate.NewMemDB(testlog.HCLogger(t))
-	newPool := func() dynamic.Pool { return dynamic.New(dynamic.PoolConfig{Min: 100, Max: 101}) }
-
-	conf := anonymousTask(t, db)
-	ended := anonymousRunner(t, conf, newPool())
-	must.NoError(t, ended.prestart())
-	must.Eq(t, "norca:100", ended.taskUser())
-	must.NoError(t, ended.stop())
-
-	for range 2 { // the second start knows it too
-		pool := newPool()
-		must.Eq(t, "", anonymousRunner(t, conf, pool).taskUser())
-		id, err := pool.Acquire(other)
-		must.NoError(t, err)
-		must.Eq(t, dynamic.UGID(101), id)
-		id, err = pool.Acquire(other)
-		must.NoError(t, err, must.Sprint("no ID is reserved for good"))
-		must.Eq(t, dynamic.UGID(100), id)
+	unstoppable := func(tr *TaskRunner) {
+		tr.localState.PendingStart = &drivers.TaskStart{}
+		tr.driver = unstoppableDriver{tr.driver}
+		tr.leftoverBackoff = time.Millisecond
 	}
-}
-
-// While processes of the task may be left, or while the release is not saved, nobody else gets
-// the ID, also not after a restart of the client.
-func TestTaskRunner_DynamicUser_Kept(t *testing.T) {
-	ci.Parallel(t)
 	for name, tc := range map[string]struct {
-		keep func(tr *TaskRunner)
-		err  bool
+		end  func(tr *TaskRunner)
+		free bool
 	}{
-		"kill failed":           {keep: func(tr *TaskRunner) { tr.setKillErr(errors.New("no")) }},
-		"leftover not stopped":  {keep: func(tr *TaskRunner) { tr.localState.PendingStart = &drivers.TaskStart{} }},
-		"lost state":            {keep: func(tr *TaskRunner) { tr.EndLost(errors.New("no"), "", false) }},
-		"release is not saved":  {keep: func(tr *TaskRunner) { tr.stateDB = noLocalState{tr.stateDB} }, err: true},
-		"nothing speaks for it": {keep: func(tr *TaskRunner) {}},
+		"kill failed": {end: func(tr *TaskRunner) { tr.setKillErr(errors.New("no")) }},
+		"kill worked": {end: func(tr *TaskRunner) { tr.setKillErr(nil) }, free: true},
+		"leftover of a start is not stopped": {end: func(tr *TaskRunner) {
+			unstoppable(tr)
+			must.True(t, tr.stopLeftover())
+		}},
+		"leftover of a start of an ended task": {end: func(tr *TaskRunner) {
+			unstoppable(tr)
+			tr.state.State = structs.TaskStateDead
+			must.True(t, tr.stopLeftover())
+		}},
+		"lost state":                 {end: func(tr *TaskRunner) { tr.EndLost(errors.New("no"), "", false) }},
+		"lost state of another task": {end: func(tr *TaskRunner) { tr.EndLost(errors.New("no"), "db", false) }, free: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ci.Parallel(t)
 			db := cstate.NewMemDB(testlog.HCLogger(t))
 			conf := anonymousTask(t, db)
-			pool := dynamic.New(dynamic.PoolConfig{Min: 100, Max: 100})
-			tr := anonymousRunner(t, conf, pool)
-			must.NoError(t, tr.prestart())
-			tc.keep(tr)
-			must.Eq(t, tc.err, tr.stop() != nil)
+			ids := newIDs(t, db)
+			must.NoError(t, ids.Assign(conf.Alloc.ID, conf.Task.Name))
+			tr := anonymousRunner(t, conf, ids)
+			tc.end(tr)
+			must.NoError(t, tr.stop())
 
-			_, err := pool.Acquire(other)
-			if name == "nothing speaks for it" {
-				must.NoError(t, err)
-				must.Eq(t, "", tr.taskUser())
-				return
+			for range 2 { // before and after a restart of the client
+				must.Eq(t, tc.free, ids.Take(conf.Alloc.ID, "successor") == nil)
+				must.NoError(t, ids.Release("successor"))
+				must.NoError(t, ids.Release(conf.Alloc.ID))
+				must.Eq(t, tc.free, ids.Assign("other", "web") == nil)
+				must.NoError(t, ids.Release("other"))
+				ids = newIDs(t, db)
 			}
-			must.ErrorIs(t, err, dynamic.ErrPoolExhausted)
-			next := anonymousRunner(t, conf, dynamic.New(dynamic.PoolConfig{Min: 100, Max: 100}))
-			must.Eq(t, "norca:100", next.taskUser())
 		})
 	}
 }
 
-// noLocalState is a state store that cannot save.
-type noLocalState struct{ cstate.StateDB }
+// unstoppableDriver cannot stop what is left of a start.
+type unstoppableDriver struct{ drivers.DriverPlugin }
 
-func (noLocalState) PutTaskRunnerLocalState(string, string, *state.LocalState) error {
-	return errors.New("disk full")
+func (unstoppableDriver) StopLeftover(context.Context, *drivers.TaskStart, time.Duration, string) (bool, error) {
+	return true, errors.New("no")
 }

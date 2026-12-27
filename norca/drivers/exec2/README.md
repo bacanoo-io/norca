@@ -29,7 +29,7 @@ are written for Norca from the requirements of the driver, not copied.
 - Written for Norca: `plugins/drivers/fsisolation` (the `unveil` mode),
   `client/lib/cpustats` with `AgentConfig.Compute()` (the CPU fingerprint of
   the node, internal drivers only), `helper/users/dynamic` and the
-  `DynamicWorkloadUsers` capability with the client's `dynamic_user` task
+  `DynamicWorkloadUsers` capability with the client's `dynamic_users`
   hook, `subproc.ExitNotRunnable`.
 - Limits: `memory.oom.group` is always set; `memory.swap.max` is 0 unless the
   plugin option `allow_swap` is true; `pids_limit` (plugin and task) sets
@@ -61,10 +61,12 @@ are written for Norca from the requirements of the driver, not copied.
 
 A task without `user` runs as an anonymous user: the client hands out an ID
 from the range `client { dynamic_user_min, dynamic_user_max }` (default
-80000-89999) as UID and GID, passes it to the driver as `norca:<id>`, keeps it
-across client restarts and frees it when the task will not run again. The IDs
-are handed out in turn. After a start of the client they begin behind the
-highest ID that an allocation on the disk has, also an ended one, and an ID of
-an ended one is taken again only when no other is free. Files
-the client writes for the task (secrets, identity token, mTLS certificates,
-the task API socket) belong to that user.
+80000-89999) as UID and GID and passes it to the driver as `norca:<id>`. The
+allocation has the IDs of all its tasks before the first one starts, and keeps
+them until its directory is removed: also across client restarts and after the
+tasks have ended, as files belong to them. An allocation that takes over the
+data of another one on the node (`ephemeral_disk` with `sticky` or `migrate`)
+takes over the IDs too. From another node, the files of a task get the ID that
+the task has here. The IDs are handed out in turn. Files the client writes for
+the task (secrets, identity token, mTLS certificates, the task API socket)
+belong to that user.

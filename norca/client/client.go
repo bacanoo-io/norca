@@ -45,6 +45,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/vaultclient"
 	"github.com/bacanoo-io/norca/norca/client/vaultcompat"
 	"github.com/bacanoo-io/norca/norca/command/agent/consul"
+	"github.com/bacanoo-io/norca/norca/drivers/shared/leftover"
 	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/helper/envoy"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
@@ -466,13 +467,8 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 		cfg.StateDBFactory = state.GetStateDBFactory(cfg.DevMode, cfg.StateStore, cfg.StateBadger)
 	}
 
-	// The pool of dynamic users for drivers that run tasks without a user
-	// as anonymous users (exec2); shared by every task runner.
-	if cfg.DynamicUserPool == nil {
-		if err := cfg.DynamicUsers.Validate(); err != nil {
-			return nil, fmt.Errorf("invalid dynamic user range: %w", err)
-		}
-		cfg.DynamicUserPool = dynamic.New(cfg.DynamicUsers)
+	if err := cfg.DynamicUsers.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid dynamic user range: %w", err)
 	}
 
 	// Create the logger
@@ -801,6 +797,11 @@ func (c *Client) init() error {
 	}
 
 	c.stateDB = db
+
+	// The dynamic users for drivers that run tasks without a user as
+	// anonymous users (exec2); shared by all allocations.
+	ids := dynamic.NewIDs(conf.DynamicUsers, db, leftover.BootID(), c.logger)
+	conf = c.UpdateConfig(func(c *config.Config) { c.DynamicIDs = ids })
 
 	// Ensure the alloc dir exists if we have one
 	if conf.AllocDir != "" {
@@ -1512,7 +1513,9 @@ func (c *Client) restoreState() error {
 		c.heartbeatStop.allocHook(alloc)
 	}
 
-	c.avoidOldDynamicUsers()
+	if err := c.restoreDynamicUsers(); err != nil {
+		return err
+	}
 
 	// All allocs restored successfully, run them! The runners of a resumed
 	// resync run too: their destroy waits for Run.

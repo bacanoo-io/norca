@@ -14,12 +14,15 @@ import (
 // upstreamAllocsHook waits for a PrevAllocWatcher to exit before allowing
 // an allocation to be executed
 type upstreamAllocsHook struct {
+	// ctx ends when the allocation is stopped or destroyed, or the runner shuts down
+	ctx          context.Context
 	allocWatcher config.PrevAllocWatcher
 	logger       log.Logger
 }
 
-func newUpstreamAllocsHook(logger log.Logger, allocWatcher config.PrevAllocWatcher) *upstreamAllocsHook {
+func newUpstreamAllocsHook(ctx context.Context, logger log.Logger, allocWatcher config.PrevAllocWatcher) *upstreamAllocsHook {
 	h := &upstreamAllocsHook{
+		ctx:          ctx,
 		allocWatcher: allocWatcher,
 	}
 	h.logger = logger.Named(h.Name())
@@ -32,5 +35,5 @@ func (h *upstreamAllocsHook) Name() string {
 
 func (h *upstreamAllocsHook) Prerun() error {
 	// Wait for a previous alloc - if any - to terminate
-	return h.allocWatcher.Wait(context.Background())
+	return h.allocWatcher.Wait(h.ctx)
 }

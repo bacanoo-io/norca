@@ -20,6 +20,7 @@ import (
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper/badgerdb"
 	"github.com/bacanoo-io/norca/norca/helper/boltdd"
+	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	hclog "github.com/hashicorp/go-hclog"
 	"go.etcd.io/bbolt"
@@ -64,6 +65,9 @@ node/
 |--> resync_pending    -> *cstructs.ResyncPending
 |--> last_resync       -> *cstructs.LastResync
 |--> self_drain        -> *cstructs.SelfDrain
+
+dynamic_users/
+|--> <alloc-id> -> *dynamic.Record
 */
 
 var (
@@ -150,6 +154,10 @@ var (
 	resyncPendingKey  = []byte("resync_pending")
 	lastResyncKey     = []byte("last_resync")
 	selfDrainKey      = []byte("self_drain")
+
+	// dynamicUsersBucket is the bucket name in which the dynamic users of the
+	// allocations are stored.
+	dynamicUsersBucket = []byte("dynamic_users")
 )
 
 // taskBucketName returns the bucket name for the given task name.
@@ -1101,6 +1109,41 @@ func (s *BoltStateDB) GetSelfDrain() (*cstructs.SelfDrain, error) {
 		return nil, err
 	}
 	return &d, nil
+}
+
+// PutDynamicUsers stores the dynamic users of an allocation; nil deletes them.
+func (s *BoltStateDB) PutDynamicUsers(allocID string, r *dynamic.Record) error {
+	return s.db.Update(func(tx *boltdd.Tx) error {
+		b, err := tx.CreateBucketIfNotExists(dynamicUsersBucket)
+		if err != nil {
+			return err
+		}
+		if r == nil {
+			return b.Delete([]byte(allocID))
+		}
+		return b.Put([]byte(allocID), r)
+	})
+}
+
+// GetDynamicUsers returns the dynamic users of all allocations.
+func (s *BoltStateDB) GetDynamicUsers() (map[string]*dynamic.Record, error) {
+	all := make(map[string]*dynamic.Record)
+	err := s.db.View(func(tx *boltdd.Tx) error {
+		b := tx.Bucket(dynamicUsersBucket)
+		if b == nil {
+			return nil // nothing set yet
+		}
+		return b.BoltBucket().ForEach(func(key, _ []byte) error {
+			r := &dynamic.Record{}
+			if err := b.Get(key, r); err != nil {
+				s.logger.Error("the dynamic users of an allocation do not read", "alloc_id", string(key), "error", err)
+				r = nil
+			}
+			all[string(key)] = r
+			return nil
+		})
+	})
+	return all, err
 }
 
 func (s *BoltStateDB) PutLastResync(l *cstructs.LastResync) error {

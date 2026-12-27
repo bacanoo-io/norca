@@ -21,11 +21,14 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/badgerdb"
 	"github.com/bacanoo-io/norca/norca/helper/boltdd"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
+	"github.com/bacanoo-io/norca/norca/helper/users/dynamic"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/dgraph-io/badger/v4"
 	"github.com/kr/pretty"
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
+	"go.etcd.io/bbolt"
 )
 
 // assert each implementation satisfies StateDB interface
@@ -625,6 +628,64 @@ func TestStateDB_SelfDrain_NoopAndErr(t *testing.T) {
 	must.Error(t, errDB.PutSelfDrain(&cstructs.SelfDrain{ID: "drain-1"}))
 	_, err = errDB.GetSelfDrain()
 	must.Error(t, err)
+}
+
+func TestStateDB_DynamicUsers(t *testing.T) {
+	ci.Parallel(t)
+	testDB(t, func(t *testing.T, db StateDB) {
+		got, err := db.GetDynamicUsers()
+		must.NoError(t, err)
+		must.MapEmpty(t, got)
+
+		first := &dynamic.Record{Tasks: map[string]dynamic.UGID{"web": 80_000}}
+		must.NoError(t, db.PutDynamicUsers("a", first))
+		second := &dynamic.Record{Tasks: map[string]dynamic.UGID{"web": 80_000, "db": 80_002},
+			Others: []dynamic.UGID{80_001}, TakenBy: "c", LeftSince: "boot"}
+		must.NoError(t, db.PutDynamicUsers("b", first))
+		must.NoError(t, db.PutDynamicUsers("b", second))
+
+		// They stay as long as the directory of the allocation, not as its state
+		must.NoError(t, db.DeleteAllocationBucket("a"))
+		must.NoError(t, db.DeleteAllAllocations())
+		got, err = db.GetDynamicUsers()
+		must.NoError(t, err)
+		must.Eq(t, map[string]*dynamic.Record{"a": first, "b": second}, got)
+
+		must.NoError(t, db.PutDynamicUsers("b", nil))
+		must.NoError(t, db.PutDynamicUsers("unknown", nil))
+		got, err = db.GetDynamicUsers()
+		must.NoError(t, err)
+		must.Eq(t, map[string]*dynamic.Record{"a": first}, got)
+		must.NoError(t, db.PutDynamicUsers("b", second))
+		got, err = db.GetDynamicUsers()
+		must.NoError(t, err)
+		must.MapLen(t, 2, got)
+	})
+	must.NoError(t, NoopDB{}.PutDynamicUsers("a", nil))
+	must.Error(t, new(ErrDB).PutDynamicUsers("a", nil))
+}
+
+// A damaged entry is named, and does not hide the others.
+func TestStateDB_DynamicUsers_Damaged(t *testing.T) {
+	ci.Parallel(t)
+	badgerDB, boltDB := setupBadgerStateDB(t), setupBoltStateDB(t)
+	for _, db := range []StateDB{badgerDB, boltDB} {
+		for _, allocID := range []string{"a", "b"} {
+			must.NoError(t, db.PutDynamicUsers(allocID, &dynamic.Record{Others: []dynamic.UGID{1}}))
+		}
+	}
+	damaged := []byte{0xc1}
+	must.NoError(t, badgerDB.db.Update(func(txn *badger.Txn) error { return txn.Set(dynamicUsersKeyOf("a"), damaged) }))
+	must.NoError(t, boltDB.DB().BoltDB().Update(func(tx *bbolt.Tx) error {
+		return tx.Bucket(dynamicUsersBucket).Put([]byte("a"), damaged)
+	}))
+	for _, db := range []StateDB{badgerDB, boltDB} {
+		got, err := db.GetDynamicUsers()
+		must.NoError(t, err)
+		must.MapLen(t, 2, got)
+		must.Nil(t, got["a"])
+		must.Eq(t, []dynamic.UGID{1}, got["b"].Others)
+	}
 }
 
 // TestStateDB_DeleteAllAllocations asserts that DeleteAllAllocations drops

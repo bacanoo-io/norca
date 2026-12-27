@@ -180,9 +180,9 @@ type Config struct {
 	// user on drivers that support it (exec2).
 	DynamicUsers dynamic.PoolConfig
 
-	// DynamicUserPool hands out the IDs of DynamicUsers. The client creates
-	// it; copies of the config share it.
-	DynamicUserPool dynamic.Pool
+	// DynamicIDs hands out the IDs of DynamicUsers and knows which allocation
+	// has which. The client creates it; copies of the config share it.
+	DynamicIDs *dynamic.IDs
 
 	// Options provides arbitrary key-value configuration for nomad internals,
 	// like fingerprinters and drivers. The format is:

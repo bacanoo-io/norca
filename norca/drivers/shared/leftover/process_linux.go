@@ -59,8 +59,8 @@ func startOf(pid int) (started int64, ended bool, err error) {
 	return p.started, ended, err
 }
 
-// bootID returns the name of this run of the system.
-func bootID() string {
+// BootID returns the name of this run of the system.
+func BootID() string {
 	id, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	return strings.TrimSpace(string(id))
 }

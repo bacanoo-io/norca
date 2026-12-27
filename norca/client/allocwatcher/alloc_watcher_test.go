@@ -34,21 +34,20 @@ type fakeAllocRunner struct {
 	alloc       *structs.Allocation
 	AllocDir    *allocdir.AllocDir
 	Broadcaster *cstructs.AllocBroadcaster
+	ended       chan struct{}
 }
 
 // newFakeAllocRunner creates a new AllocRunnerMeta. Callers must call
 // AllocDir.Destroy() when finished.
 func newFakeAllocRunner(t *testing.T, logger hclog.Logger) *fakeAllocRunner {
 	alloc := mock.Alloc()
-	alloc.Job.TaskGroups[0].EphemeralDisk.Sticky = true
-	alloc.Job.TaskGroups[0].EphemeralDisk.Migrate = true
-
 	path := t.TempDir()
 
 	return &fakeAllocRunner{
 		alloc:       alloc,
 		AllocDir:    allocdir.NewAllocDir(logger, path, alloc.ID),
 		Broadcaster: cstructs.NewAllocBroadcaster(logger),
+		ended:       make(chan struct{}),
 	}
 }
 
@@ -64,6 +63,8 @@ func (f *fakeAllocRunner) Alloc() *structs.Allocation {
 	return f.alloc
 }
 
+func (f *fakeAllocRunner) EndedCh() <-chan struct{} { return f.ended }
+
 // newConfig returns a new Config and cleanup func
 func newConfig(t *testing.T) (Config, func()) {
 	logger := testlog.HCLogger(t)
@@ -72,8 +73,6 @@ func newConfig(t *testing.T) (Config, func()) {
 
 	alloc := mock.Alloc()
 	alloc.PreviousAllocation = prevAR.Alloc().ID
-	alloc.Job.TaskGroups[0].EphemeralDisk.Sticky = true
-	alloc.Job.TaskGroups[0].EphemeralDisk.Migrate = true
 	alloc.Job.TaskGroups[0].Tasks[0].Driver = "mock_driver"
 
 	config := Config{
@@ -206,6 +205,37 @@ func TestPrevAlloc_LocalPrevAlloc_Terminated(t *testing.T) {
 	// Since prev alloc is terminal, Wait should exit immediately with no
 	// context error
 	require.NoError(t, waiter.Wait(ctx))
+}
+
+// An allocation that takes the data of its predecessor waits until the tasks of that have ended,
+// whatever the status is: the servers set it to lost while the tasks are still to be stopped
+// here, and a poststop task runs after a failure.
+func TestPrevAlloc_LocalPrevAlloc_WaitsForTasks(t *testing.T) {
+	ci.Parallel(t)
+	for _, status := range []string{
+		structs.AllocClientStatusLost, structs.AllocClientStatusFailed, structs.AllocClientStatusComplete, structs.AllocClientStatusRunning,
+	} {
+		for _, disk := range []structs.EphemeralDisk{{Sticky: true}, {Migrate: true}} {
+			t.Run(fmt.Sprintf("%s sticky=%v", status, disk.Sticky), func(t *testing.T) {
+				ci.Parallel(t)
+				conf, cleanup := newConfig(t)
+				t.Cleanup(cleanup)
+				*conf.Alloc.Job.TaskGroups[0].EphemeralDisk = disk
+				prev := conf.PreviousRunner.(*fakeAllocRunner)
+				prev.alloc.ClientStatus = status
+				watcher, migrator := NewAllocWatcher(conf)
+
+				ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+				defer cancel()
+				must.ErrorIs(t, watcher.Wait(ctx), context.DeadlineExceeded)
+				must.ErrorIs(t, migrator.Wait(ctx), context.DeadlineExceeded)
+
+				close(prev.ended)
+				must.NoError(t, watcher.Wait(context.Background()))
+				must.NoError(t, migrator.Wait(context.Background()))
+			})
+		}
+	}
 }
 
 // TestPrevAlloc_StreamAllocDir_Error asserts that errors encountered while

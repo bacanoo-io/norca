@@ -136,8 +136,9 @@ func (ar *allocRunner) initRunnerHooks(config *clientconfig.Config) error {
 	ar.runnerHooks = []interfaces.RunnerHook{
 		newAllocDirHook(hookLogger, ar.allocDir),
 		newCgroupHook(ar.Alloc(), ar.cpusetManager),
-		newUpstreamAllocsHook(hookLogger, ar.prevAllocWatcher),
+		newUpstreamAllocsHook(ar.prerunCtx, hookLogger, ar.prevAllocWatcher),
 		newDiskMigrationHook(ar.prerunCtx, hookLogger, ar.prevAllocMigrator, ar.allocDir, allocTaskEvents{ar}),
+		&dynamicUsersHook{allocID: ar.id, allocDir: ar.allocDir.AllocDir, ids: config.DynamicIDs, tasks: ar.dynamicUserTasks},
 		newAllocHealthWatcherHook(hookLogger, alloc, newEnvBuilder, hs, ar.Listener(), ar.consulClient, ar.checkStore),
 		netHook,
 		newNetworkPolicyHook(ar.prerunCtx, hookLogger, alloc, ar.rpcClient, config, netHook, allocTaskEvents{ar},
