@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-hclog"
 	metrics "github.com/hashicorp/go-metrics"
@@ -547,19 +548,32 @@ func (r *Rebalancer) tryPass(ctx context.Context, stoppable bool) (bool, time.Ti
 	}
 	defer r.pass.Unlock()
 
-	at := r.deps.Now()
-	snap, err := r.deps.Snapshot()
-	if err != nil {
-		r.logger.Error("failed to take a state snapshot", "error", err)
-		err = fmt.Errorf("rebalancer: taking a state snapshot: %w", err)
-		r.setError(err)
-		return true, at, err
-	}
-	_, work, err := r.reconcilePass(ctx, snap, stoppable)
-	if err != nil && ctx.Err() == nil && !errors.Is(err, errMoveWaiting) {
-		r.logger.Error("the rebalancer pass failed", "error", err)
-	}
+	at, work := r.deps.Now(), true
+	err := r.guard(func() error {
+		snap, err := r.deps.Snapshot()
+		if err != nil {
+			r.logger.Error("failed to take a state snapshot", "error", err)
+			err = fmt.Errorf("rebalancer: taking a state snapshot: %w", err)
+			r.setError(err)
+			return err
+		}
+		_, work, err = r.reconcilePass(ctx, snap, stoppable)
+		if err != nil && ctx.Err() == nil && !errors.Is(err, errMoveWaiting) {
+			r.logger.Error("the rebalancer pass failed", "error", err)
+		}
+		return err
+	})
 	return work, at, err
+}
+
+// guard runs a pass, or the probe, and returns its error. After a panic the error is in
+// the status too, and the loop goes on at its next interval.
+func (r *Rebalancer) guard(pass func() error) error {
+	err := panics.Pass(r.logger, "rebalancer", pass)
+	if errors.Is(err, panics.ErrPass) {
+		r.setError(err)
+	}
+	return err
 }
 
 // probe looks for work of the rebalancer when the loop of a disabled
@@ -584,25 +598,26 @@ func (r *Rebalancer) probe(ctx context.Context, done chan struct{}) bool {
 	defer r.pass.Unlock()
 
 	moves := r.moveCount()
-	at := r.deps.Now()
-	snap, err := r.deps.Snapshot()
-	if err != nil {
-		r.logger.Error("failed to take a state snapshot", "error", err)
-		r.setError(fmt.Errorf("rebalancer: taking a state snapshot: %w", err))
-		return false
-	}
-	r.l.Lock()
-	cfg := r.cfg.Copy()
-	r.l.Unlock()
-	err = r.settle(snap, at)
-	work := false
-	if err == nil {
-		work, err = OwnWork(snap, cfg)
-	}
-	if err != nil {
-		r.logger.Error("failed to look for drains of the rebalancer", "error", err)
-		return false
-	}
+	at, work := r.deps.Now(), true
+	_ = r.guard(func() error {
+		snap, err := r.deps.Snapshot()
+		if err != nil {
+			r.logger.Error("failed to take a state snapshot", "error", err)
+			r.setError(fmt.Errorf("rebalancer: taking a state snapshot: %w", err))
+			return nil
+		}
+		r.l.Lock()
+		cfg := r.cfg.Copy()
+		r.l.Unlock()
+		if err = r.settle(snap, at); err == nil {
+			work, err = OwnWork(snap, cfg)
+		}
+		if err != nil {
+			work = true
+			r.logger.Error("failed to look for drains of the rebalancer", "error", err)
+		}
+		return nil
+	})
 	return !work && r.stopIdle(done, moves, at)
 }
 
@@ -705,16 +720,22 @@ func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader, stoppable
 	if epoch == r.prevEpoch {
 		p.simulated, p.windows, p.turn = r.simulated, r.windows, r.turn
 	}
-	err := p.run()
-	stopped := ctx.Err()
-	if stopped == nil && errors.Is(err, errMoveWaiting) {
-		stopped = errMoveWaiting
-	}
-	if stopped != nil {
+	// A pass that is stopped, or panics, tells the errors of its writes in no other way.
+	told := false
+	defer func() {
+		if told {
+			return
+		}
 		for _, err := range p.errs {
 			r.logger.Error("the stopped rebalancer pass had an error", "error", err)
 		}
+	}()
+	err := p.run()
+	if stopped := ctx.Err(); stopped != nil {
 		return nil, true, stopped
+	}
+	if errors.Is(err, errMoveWaiting) {
+		return nil, true, errMoveWaiting
 	}
 
 	if p.complete {
@@ -736,6 +757,7 @@ func (r *Rebalancer) reconcilePass(ctx context.Context, s StateReader, stoppable
 	r.l.Lock()
 	r.status = st.Copy()
 	r.l.Unlock()
+	told = true
 	return st, p.ownWork, err
 }
 

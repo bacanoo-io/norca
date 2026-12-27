@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/acl"
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/admission"
 	"github.com/bacanoo-io/norca/norca/norca/objectschema"
@@ -842,10 +843,14 @@ func (s *Server) objectMigrationLoop(stopCh chan struct{}) {
 			return
 		case <-timer.C:
 		}
-		if ServersMeetMinimumNorcaVersion(s.Members(), s.Region(), false) {
-			if err := s.migrateObjectsOnce(stopCh, failed); err != nil {
-				s.logger.Warn("object migration failed", "error", err)
+		err := panics.Pass(s.logger, "object_migration", func() error {
+			if !ServersMeetMinimumNorcaVersion(s.Members(), s.Region(), false) {
+				return nil
 			}
+			return s.migrateObjectsOnce(stopCh, failed)
+		})
+		if err != nil {
+			s.logger.Warn("object migration failed", "error", err)
 		}
 		timer.Reset(objectMigrationInterval)
 	}

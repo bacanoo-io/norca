@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
@@ -436,7 +437,7 @@ func (s *Server) runMTLSCA(stopCh <-chan struct{}) {
 	// lasting failure of one does not put the other into the retry.
 	var sched mtlsCASchedule
 	workload := func() error {
-		err := s.mtls.reconcile()
+		err := panics.Pass(s.mtls.logger, "mtls_ca", s.mtls.reconcile)
 		if err != nil {
 			if errors.Is(err, errMTLSNotReady) {
 				s.mtls.logger.Debug("certificate authority not ready", "error", err)
@@ -449,7 +450,7 @@ func (s *Server) runMTLSCA(stopCh <-chan struct{}) {
 	// The link CA of region links: the gauge and the warning of its
 	// expiry, and its keys after a rotation of the root key.
 	link := func() error {
-		err := s.mtls.maintainLinkCA(time.Now())
+		err := panics.Pass(s.mtls.logger, "mtls_link_ca", func() error { return s.mtls.maintainLinkCA(time.Now()) })
 		if err != nil {
 			s.mtls.logLinkMaintenanceError(err, time.Now())
 		}

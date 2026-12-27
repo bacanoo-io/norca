@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -60,7 +61,9 @@ func (s *Server) busEventsLeader(stopCh chan struct{}) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s.busRetryLoop(ctx, what, fn)
+			s.busRetryLoop(ctx, what, func(ctx context.Context, js jetstream.JetStream) error {
+				return panics.Pass(s.logger, "bus/"+what, func() error { return fn(ctx, js) })
+			})
 		}()
 	}
 	run("keeping the Consul KV bucket", s.keepConsulKVBucket)

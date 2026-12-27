@@ -49,10 +49,12 @@ package objectgc
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	hclog "github.com/hashicorp/go-hclog"
@@ -226,14 +228,21 @@ func (c *Collector) run(ctx context.Context, doneCh chan struct{}) {
 	}
 
 	for {
-		store := c.deps.State()
 		ws := memdb.NewWatchSet()
-		ws.Add(store.AbandonCh())
-
-		pending, err := c.Collect(ws, store)
+		var pending bool
+		err := panics.Pass(c.logger, "object_gc", func() (err error) {
+			store := c.deps.State()
+			ws.Add(store.AbandonCh())
+			pending, err = c.Collect(ws, store)
+			return err
+		})
 		if err != nil {
 			c.logger.Error("object garbage collection failed", "error", err)
 			pending = true
+		}
+		if errors.Is(err, panics.ErrPass) {
+			// The next try is after the interval, not at the next change.
+			ws = memdb.NewWatchSet()
 		}
 
 		cfg := c.config()

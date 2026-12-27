@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	log "github.com/hashicorp/go-hclog"
@@ -140,17 +141,25 @@ func (vw *volumeWatcher) watch() {
 			}
 		}
 
-		vol = vw.getVolume(vol)
-		if vol == nil {
+		isOther := false // another volume changed
+		err := panics.Pass(vw.logger, "volume", func() error {
+			if vol = vw.getVolume(vol); vol == nil {
+				return nil
+			}
+			if isOther = pause > 0 && !again && vol.ModifyIndex == failedAt; isOther {
+				return nil
+			}
+			return vw.volumeReap(vol)
+		})
+		switch {
+		case vol == nil:
 			if vw.removeFn() {
 				return
 			}
 			continue
-		}
-		if pause > 0 && !again && vol.ModifyIndex == failedAt {
-			continue // another volume changed
-		}
-		if err := vw.volumeReap(vol); err != nil {
+		case isOther:
+			continue
+		case err != nil:
 			pause, failedAt = min(max(2*pause, vw.releaseRetryMin), vw.releaseRetryMax), vol.ModifyIndex
 			timer.Reset(pause)
 			continue

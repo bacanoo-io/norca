@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -248,7 +249,10 @@ func (s *Server) releaseLeaderLoop(stopCh chan struct{}) {
 	if !m.waitEndedTerms(stopCh) {
 		return
 	}
-	m.failInterrupted()
+	_ = panics.Pass(m.logger, "release_interrupted", func() error {
+		m.failInterrupted()
+		return nil
+	})
 
 	// Spread the drift checks of several leaders.
 	timer := time.NewTimer(releaseDriftInterval/2 + rand.N(releaseDriftInterval/2))
@@ -259,7 +263,10 @@ func (s *Server) releaseLeaderLoop(stopCh chan struct{}) {
 			return
 		case <-timer.C:
 		}
-		m.checkAllDrift()
+		_ = panics.Pass(m.logger, "release_drift", func() error {
+			m.checkAllDrift()
+			return nil
+		})
 		timer.Reset(releaseDriftInterval)
 	}
 }

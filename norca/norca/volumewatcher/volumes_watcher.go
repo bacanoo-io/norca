@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	log "github.com/hashicorp/go-hclog"
@@ -142,7 +143,12 @@ const getVolumesRetryInterval = time.Second
 func (w *Watcher) watchVolumes(ctx context.Context, state *state.StateStore) {
 	vIndex := uint64(1)
 	for {
-		volumes, idx, err := w.queryVolumes(ctx, state, vIndex)
+		var volumes []*structs.CSIVolume
+		var idx uint64
+		err := panics.Pass(w.logger, "volumes", func() (err error) {
+			volumes, idx, err = w.queryVolumes(ctx, state, vIndex)
+			return err
+		})
 		if err != nil {
 			if err == context.Canceled {
 				return

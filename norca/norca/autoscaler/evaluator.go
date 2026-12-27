@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -346,7 +347,7 @@ func (r *runner) evaluate(ctx context.Context, c *compiledPolicy) error {
 	defer metrics.MeasureSince([]string{"autoscaler", "evaluate"}, time.Now())
 
 	eval := &Evaluation{Time: r.now()}
-	err := r.evaluatePolicy(ctx, c, eval)
+	err := panics.Pass(r.logger, "autoscaler", func() error { return r.evaluatePolicy(ctx, c, eval) })
 	switch {
 	case err != nil:
 		eval.Outcome, eval.Message = OutcomeError, err.Error()

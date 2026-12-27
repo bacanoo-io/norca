@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/acl"
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/helper/tlsutil"
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
@@ -311,7 +312,7 @@ func verifyBusPeer(cs tls.ConnectionState, pool *x509.CertPool, checks tlsutil.C
 func (s *Server) busAuthorize(c bus.Credentials) (grant *bus.Grant, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			logPanic(s.logger, "recovered a panic of the authentication of a bus connection", r, "leaf", c.Leaf)
+			panics.Log(s.logger, "recovered a panic of the authentication of a bus connection", r, "leaf", c.Leaf)
 			grant, err = nil, errBusAuthorizePanic
 		}
 	}()

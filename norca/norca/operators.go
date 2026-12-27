@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -175,7 +176,7 @@ func (m *operatorManager) registerKinds(stopCh chan struct{}) bool {
 			return false
 		default:
 		}
-		err := m.srv.registerKinds(kinds)
+		err := panics.Pass(m.logger, "operator_kinds", func() error { return m.srv.registerKinds(kinds) })
 		if err == nil {
 			return true
 		}
@@ -209,7 +210,11 @@ func (m *operatorManager) operatorLoop(op coreOperator, stopCh chan struct{}) {
 
 		ws := memdb.NewWatchSet()
 		now := time.Now()
-		wish, err := op.reconcile(ws)
+		var wish time.Time
+		err := panics.Pass(m.logger, "operator/"+name, func() (err error) {
+			wish, err = op.reconcile(ws)
+			return err
+		})
 		if err != nil {
 			m.logger.Warn("built-in operator failed, will retry", "operator", name, "error", err)
 			wish = now.Add(operatorsRetry)

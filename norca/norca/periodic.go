@@ -17,6 +17,7 @@ import (
 	log "github.com/hashicorp/go-hclog"
 	memdb "github.com/hashicorp/go-memdb"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -333,6 +334,9 @@ func (p *PeriodicDispatch) shouldRun() bool {
 	return p.enabled
 }
 
+// periodicPanicPause is the wait after a launch that panicked.
+const periodicPanicPause = time.Second
+
 // run is a long-lived function that waits till a job's periodic spec is met and
 // then creates an evaluation to run the job.
 func (p *PeriodicDispatch) run(ctx context.Context, updateCh <-chan struct{}) {
@@ -353,7 +357,19 @@ func (p *PeriodicDispatch) run(ctx context.Context, updateCh <-chan struct{}) {
 		case <-updateCh:
 			continue
 		case <-launchCh:
-			p.dispatch(job, launch)
+			err := panics.Pass(p.logger, "periodic", func() error {
+				p.dispatch(job, launch)
+				return nil
+			})
+			if err == nil {
+				continue
+			}
+			// The launch may still be the next one, and due.
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(periodicPanicPause):
+			}
 		}
 	}
 }
@@ -361,12 +377,28 @@ func (p *PeriodicDispatch) run(ctx context.Context, updateCh <-chan struct{}) {
 // dispatch creates an evaluation for the job and updates its next launchtime
 // based on the passed launch time.
 func (p *PeriodicDispatch) dispatch(job *structs.Job, launchTime time.Time) {
+	job, isSkipped := p.takeLaunch(job, launchTime)
+	switch {
+	case job == nil:
+	case isSkipped:
+		if err := p.dispatcher.SkipLaunch(job, launchTime); err != nil {
+			p.logger.Error("failed to note a skipped launch", "job_id", job.ID, "namespace", job.Namespace, "error", err)
+		}
+	default:
+		p.createEval(job, launchTime)
+	}
+}
+
+// takeLaunch sets the next launch of the job and returns the job as it is now, nil when
+// it is not to be launched, and whether this launch is skipped because an earlier one still
+// runs. The lock is free when it returns: the state machine takes it as well (Norca).
+func (p *PeriodicDispatch) takeLaunch(job *structs.Job, launchTime time.Time) (_ *structs.Job, isSkipped bool) {
 	p.l.Lock()
+	defer p.l.Unlock()
 
 	// (Norca) The job can have changed or stopped since the timer ended
 	if job = p.dueLocked(job, launchTime); job == nil {
-		p.l.Unlock()
-		return
+		return nil, false
 	}
 
 	nextLaunch, err := job.Periodic.Next(launchTime)
@@ -382,24 +414,17 @@ func (p *PeriodicDispatch) dispatch(job *structs.Job, launchTime time.Time) {
 		running, err := p.dispatcher.RunningChildren(job)
 		if err != nil {
 			p.logger.Error("failed to determine if periodic job has running children", "job_id", job.ID, "namespace", job.Namespace, "error", err)
-			p.l.Unlock()
-			return
+			return nil, false
 		}
 
 		if running {
 			p.logger.Debug("skipping launch of periodic job because job prohibits overlap", "job_id", job.ID, "namespace", job.Namespace)
-			// The state machine takes the lock as well
-			p.l.Unlock()
-			if err := p.dispatcher.SkipLaunch(job, launchTime); err != nil {
-				p.logger.Error("failed to note a skipped launch", "job_id", job.ID, "namespace", job.Namespace, "error", err)
-			}
-			return
+			return job, true
 		}
 	}
 
 	p.logger.Debug(" launching job", "job_id", job.ID, "namespace", job.Namespace, "launch_time", launchTime)
-	p.l.Unlock()
-	p.createEval(job, launchTime)
+	return job, false
 }
 
 // dueLocked returns the job as it is now, or nil when it is not to be launched at the time

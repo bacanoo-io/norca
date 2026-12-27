@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* server: A panic in a background loop of the leader ends one pass of that loop, not the server. Such a pass reads the state, so the next leader met the same panic, and one after the other the servers of the region stopped. The panic is in the log with its stack and without its value, counts in the metric `norca.server.leader.pass_panics` with the label `loop`, and is the error of the pass where a status shows one, as that of the rebalancer or of a scaling policy. The loop tries again after its interval. It holds for the rebalancer, the autoscaler, the periodic jobs, the volume watcher, the garbage collector of objects, the built-in operators, the certificate authority, the watchers of secrets, the drift checks of releases, the events on the system bus and the gauges of the leader. The process still ends when an entry of the Raft log or a plan of the scheduler cannot be applied.
+
 * rebalancer: `norca operator rebalancer status` shows no pass from an earlier term of the leader. Before, a server that became the leader again showed its last pass from that time, which could be weeks old, until its next pass.
 
 * rebalancer: With `trigger = "blocked"` the drain for one work no longer counts for another one. Works whose job and group names gave the same text (job `etl/daily` group `web`, job `etl` group `daily/web`), and a job that was removed and registered again with the same ID, were taken for one. The meta `norca.rebalance.blocked_work` of a drain now has the names escaped as in a URL and the create index of the job behind the version: `default/etl%2Fdaily/web@0.1234`.

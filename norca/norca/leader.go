@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-memdb"
@@ -1099,38 +1100,38 @@ func (s *Server) publishJobSummaryMetrics(stopCh chan struct{}) {
 			return
 		case <-timer.C:
 			timer.Reset(s.config.StatsCollectionInterval)
-			state, err := s.State().Snapshot()
-			if err != nil {
-				s.logger.Error("failed to get state", "error", err)
-				continue
-			}
-			ws := memdb.NewWatchSet()
-			iter, err := state.JobSummaries(ws)
-			if err != nil {
-				s.logger.Error("failed to get job summaries", "error", err)
-				continue
-			}
-
-			for {
-				raw := iter.Next()
-				if raw == nil {
-					break
-				}
-				summary := raw.(*structs.JobSummary)
-				if s.config.DisableDispatchedJobSummaryMetrics {
-					job, err := state.JobByID(ws, summary.Namespace, summary.JobID)
-					if err != nil {
-						s.logger.Error("error getting job for summary", "error", err)
-						continue
-					}
-					if job.Dispatched {
-						continue
-					}
-				}
-				s.iterateJobSummaryMetrics(summary)
+			if err := panics.Pass(s.logger, "job_summary_metrics", s.emitJobSummaryMetrics); err != nil {
+				s.logger.Error("failed to publish the job summary metrics", "error", err)
 			}
 		}
 	}
+}
+
+// emitJobSummaryMetrics sets the gauges of every job summary once.
+func (s *Server) emitJobSummaryMetrics() error {
+	state, err := s.State().Snapshot()
+	if err != nil {
+		return err
+	}
+	iter, err := state.JobSummaries(nil)
+	if err != nil {
+		return err
+	}
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		summary := raw.(*structs.JobSummary)
+		if s.config.DisableDispatchedJobSummaryMetrics {
+			job, err := state.JobByID(nil, summary.Namespace, summary.JobID)
+			if err != nil {
+				s.logger.Error("error getting job for summary", "error", err)
+				continue
+			}
+			if job.Dispatched {
+				continue
+			}
+		}
+		s.iterateJobSummaryMetrics(summary)
+	}
+	return nil
 }
 
 func (s *Server) iterateJobSummaryMetrics(summary *structs.JobSummary) {
@@ -1200,21 +1201,25 @@ func (s *Server) publishJobStatusMetrics(stopCh chan struct{}) {
 			return
 		case <-timer.C:
 			timer.Reset(s.config.StatsCollectionInterval)
-			state, err := s.State().Snapshot()
-			if err != nil {
-				s.logger.Error("failed to get state", "error", err)
-				continue
+			if err := panics.Pass(s.logger, "job_status_metrics", s.emitJobStatusMetrics); err != nil {
+				s.logger.Error("failed to publish the job status metrics", "error", err)
 			}
-			ws := memdb.NewWatchSet()
-			iter, err := state.Jobs(ws)
-			if err != nil {
-				s.logger.Error("failed to get job statuses", "error", err)
-				continue
-			}
-
-			s.iterateJobStatusMetrics(&iter)
 		}
 	}
+}
+
+// emitJobStatusMetrics sets the gauges of the job statuses once.
+func (s *Server) emitJobStatusMetrics() error {
+	state, err := s.State().Snapshot()
+	if err != nil {
+		return err
+	}
+	iter, err := state.Jobs(nil)
+	if err != nil {
+		return err
+	}
+	s.iterateJobStatusMetrics(&iter)
+	return nil
 }
 
 func (s *Server) iterateJobStatusMetrics(jobs *memdb.ResultIterator) {

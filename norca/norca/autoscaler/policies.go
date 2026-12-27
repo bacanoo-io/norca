@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -39,13 +40,16 @@ func (r *runner) watchPolicies(ctx context.Context, ch chan<- *policyList) {
 	var lastIndex uint64
 
 	for {
-		// Get the state store on every iteration: it is replaced when a
-		// snapshot is restored, and the old one is abandoned.
-		store := r.deps.State()
 		ws := memdb.NewWatchSet()
-		ws.Add(store.AbandonCh())
-
-		list, err := r.builtinPolicies(ws, store)
+		var list *policyList
+		err := panics.Pass(r.logger, "autoscaler_policies", func() (err error) {
+			// Get the state store on every iteration: it is replaced when a
+			// snapshot is restored, and the old one is abandoned.
+			store := r.deps.State()
+			ws.Add(store.AbandonCh())
+			list, err = r.builtinPolicies(ws, store)
+			return err
+		})
 		if err != nil {
 			r.logger.Error("failed to list scaling policies", "error", err)
 			select {
@@ -152,7 +156,12 @@ func (r *runner) reconcile(list *policyList, now time.Time) {
 			continue
 		}
 
-		c, err := r.compile(p)
+		// A policy that cannot be compiled must not end the loop for the others.
+		var c *compiledPolicy
+		err := panics.Pass(r.logger, "autoscaler_policies", func() (err error) {
+			c, err = r.compile(p)
+			return err
+		})
 		if err != nil {
 			metrics.IncrCounter([]string{"autoscaler", "policy", "invalid"}, 1)
 			if h != nil && h.compiled != nil {

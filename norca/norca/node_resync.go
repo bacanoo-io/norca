@@ -10,6 +10,7 @@ import (
 
 	"github.com/hashicorp/go-metrics"
 
+	"github.com/bacanoo-io/norca/norca/helper/panics"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -379,7 +380,10 @@ func (s *Server) publishNodeResyncMetrics(stopCh chan struct{}) {
 			return
 		case <-timer.C:
 			timer.Reset(s.config.StatsCollectionInterval)
-			s.emitNodeResyncMetrics()
+			_ = panics.Pass(s.logger, "node_resync_metrics", func() error {
+				s.emitNodeResyncMetrics()
+				return nil
+			})
 		}
 	}
 }
