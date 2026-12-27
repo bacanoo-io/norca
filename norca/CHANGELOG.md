@@ -1548,6 +1548,10 @@ BUG FIXES:
 
 * docker: A credential helper has one minute to answer. After that the start of the task fails and is tried again; before, a task waited for ever and could not be stopped. The user name `<token>` in the answer of a helper marks an identity token, as for the command line of Docker.
 
+* docker: A script check or a `change_script` that fails does not count as passed any more when Docker reports the end of its output before its exit code.
+
+* docker: A task with a `kill_signal` is stopped also when the signal could not be sent, for example because the Docker daemon is slow.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

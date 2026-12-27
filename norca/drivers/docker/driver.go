@@ -1884,23 +1884,13 @@ func (d *Driver) ExecTaskStreaming(ctx context.Context, taskID string, opts *dri
 	// get in getting status code
 
 	const execTerminatingTimeout = 3 * time.Second
-	start := time.Now()
-	var res *docker.ExecInspect
-	for (res == nil || res.Running) && time.Since(start) <= execTerminatingTimeout {
-		res, err = dockerClient.InspectExec(exec.ID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to inspect exec result: %v", err)
-		}
-		time.Sleep(50 * time.Millisecond)
+	resultCtx, cancel := context.WithTimeout(ctx, execTerminatingTimeout)
+	defer cancel()
+	exitCode, err := execResult(resultCtx, dockerClient, exec.ID)
+	if err != nil {
+		return nil, err
 	}
-
-	if res == nil || res.Running {
-		return nil, fmt.Errorf("failed to retrieve exec result")
-	}
-
-	return &drivers.ExitResult{
-		ExitCode: res.ExitCode,
-	}, nil
+	return &drivers.ExitResult{ExitCode: exitCode}, nil
 }
 
 func (d *Driver) getOrCreateClient(timeout time.Duration) (*docker.Client, error) {

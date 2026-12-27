@@ -106,7 +106,7 @@ func (h *taskHandle) Exec(ctx context.Context, cmd string, args []string) (*driv
 		return nil, err
 	}
 
-	execResult := &drivers.ExecTaskResult{ExitResult: &drivers.ExitResult{}}
+	result := &drivers.ExecTaskResult{ExitResult: &drivers.ExitResult{}}
 	stdout, _ := circbuf.NewBuffer(int64(drivers.CheckBufSize))
 	stderr, _ := circbuf.NewBuffer(int64(drivers.CheckBufSize))
 	startOpts := docker.StartExecOptions{
@@ -119,15 +119,29 @@ func (h *taskHandle) Exec(ctx context.Context, cmd string, args []string) (*driv
 	if err := h.dockerClient.StartExec(exec.ID, startOpts); err != nil {
 		return nil, err
 	}
-	execResult.Stdout = stdout.Bytes()
-	execResult.Stderr = stderr.Bytes()
-	res, err := h.dockerClient.InspectExec(exec.ID)
-	if err != nil {
-		return execResult, err
-	}
+	result.Stdout = stdout.Bytes()
+	result.Stderr = stderr.Bytes()
+	result.ExitResult.ExitCode, err = execResult(ctx, h.dockerClient, exec.ID)
+	return result, err
+}
 
-	execResult.ExitResult.ExitCode = res.ExitCode
-	return execResult, nil
+// execResult returns the exit code of a command in a container. Its output can end
+// before Docker has the exit code: until then it says that the command runs, with 0.
+func execResult(ctx context.Context, client *docker.Client, execID string) (int, error) {
+	for {
+		res, err := client.InspectExec(execID)
+		if err != nil {
+			return 0, fmt.Errorf("failed to inspect exec result: %w", err)
+		}
+		if !res.Running {
+			return res.ExitCode, nil
+		}
+		select {
+		case <-ctx.Done():
+			return 0, fmt.Errorf("failed to retrieve exec result: %w", ctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 func (h *taskHandle) Signal(ctx context.Context, s os.Signal) error {
@@ -193,15 +207,10 @@ func (h *taskHandle) Kill(killTimeout time.Duration, signal string) error {
 	// Signal is used to kill the container with the desired signal before
 	// calling StopContainer
 	if signal == "" {
-		// give the context timeout some wiggle room beyond the kill timeout
-		// docker will use, so we can happy path even in the force kill case
-		graciousTimeout := killTimeout + dockerTimeout
-		ctx, cancel := context.WithTimeout(context.Background(), graciousTimeout)
-		defer cancel()
-		apiTimeout := stopTimeoutSeconds(killTimeout)
-		err = h.infinityClient.StopContainerWithContext(h.containerID, apiTimeout, ctx)
+		err = h.stop(killTimeout)
 	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), killTimeout)
+		deadline := time.Now().Add(killTimeout)
+		ctx, cancel := context.WithDeadline(context.Background(), deadline)
 		defer cancel()
 
 		sig, parseErr := parseSignal(runtime.GOOS, signal)
@@ -221,18 +230,18 @@ func (h *taskHandle) Kill(killTimeout time.Duration, signal string) error {
 				return nil
 			}
 
+			// The task has to end all the same (Norca): Docker stops it in the time
+			// that is left.
 			h.logger.Error("failed to signal container while killing", "error", err)
-			return fmt.Errorf("Failed to signal container %q while killing: %v", h.containerID, err)
+		} else {
+			select {
+			case <-h.waitCh:
+				return nil
+			case <-ctx.Done():
+			}
 		}
 
-		select {
-		case <-h.waitCh:
-			return nil
-		case <-ctx.Done():
-		}
-
-		// Stop the container forcefully.
-		err = h.dockerClient.StopContainer(h.containerID, 0)
+		err = h.stop(time.Until(deadline))
 	}
 
 	if err != nil {
@@ -253,6 +262,15 @@ func (h *taskHandle) Kill(killTimeout time.Duration, signal string) error {
 
 	h.logger.Info("stopped container")
 	return nil
+}
+
+// stop lets Docker stop the container, by force after the time.
+func (h *taskHandle) stop(within time.Duration) error {
+	// give the context timeout some wiggle room beyond the kill timeout
+	// docker will use, so we can happy path even in the force kill case
+	ctx, cancel := context.WithTimeout(context.Background(), max(within, 0)+dockerTimeout)
+	defer cancel()
+	return h.infinityClient.StopContainerWithContext(h.containerID, stopTimeoutSeconds(within), ctx)
 }
 
 func (h *taskHandle) shutdownLogger() {
@@ -297,11 +315,9 @@ func (h *taskHandle) waitForEnd() (int, error) {
 			}
 			// The one who asked for the stop has given up when the daemon was away for long
 			if within := h.stopWithin.Load(); within != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), *within+dockerTimeout)
-				if err := h.infinityClient.StopContainerWithContext(h.containerID, stopTimeoutSeconds(*within), ctx); err != nil {
+				if err := h.stop(*within); err != nil {
 					h.logger.Warn("failed to stop container", "error", err)
 				}
-				cancel()
 			}
 		}
 
