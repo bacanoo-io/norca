@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/opencontainers/cgroups"
 	"github.com/shoenig/test/must"
 )
 
@@ -22,4 +23,21 @@ func TestEnvValue(t *testing.T) {
 	for _, name := range []string{"API", "STORE", "_", "TASK_NAME"} {
 		must.Eq(t, name, envValue([]string{"NORCA_TASK_NAME=" + name}, "NORCA_TASK_NAME"))
 	}
+}
+
+func TestDisableSwap(t *testing.T) {
+	ci.Parallel(t)
+
+	r := &cgroups.Resources{Memory: 48 << 20, MemoryReservation: 32 << 20}
+	disableSwap(r, true)
+	swap, err := cgroups.ConvertMemorySwapToCgroupV2Value(r.MemorySwap, r.Memory)
+	must.NoError(t, err)
+	must.Eq(t, 0, swap)
+	// The library takes a zero here for "not set", and sets no limit.
+	must.Positive(t, r.MemorySwap)
+
+	// Without swap accounting, v1 refuses the limit for memory and swap.
+	r = &cgroups.Resources{Memory: 48 << 20}
+	disableSwap(r, false)
+	must.Zero(t, r.MemorySwap)
 }

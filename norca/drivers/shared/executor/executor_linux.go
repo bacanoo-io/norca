@@ -727,8 +727,7 @@ func configureCgroups(cfg *lconfigs.Config, command *ExecCommand) error {
 		cfg.Cgroups.Resources.Memory = memHard * 1024 * 1024
 		cfg.Cgroups.Resources.MemoryReservation = memSoft * 1024 * 1024
 
-		// Disable swap if possible, to avoid issues on the machine
-		cfg.Cgroups.Resources.MemorySwappiness = cgutil.MaybeDisableMemorySwappiness()
+		disableSwap(cfg.Cgroups.Resources, cgutil.UseV2)
 	}
 
 	cpuShares := drivers.LinuxCPUShares(res.Cpu.CpuShares)
@@ -746,6 +745,19 @@ func configureCgroups(cfg *lconfigs.Config, command *ExecCommand) error {
 	}
 
 	return nil
+}
+
+// disableSwap keeps a task from using swap when it reaches its memory limit, to avoid
+// issues on the machine.
+func disableSwap(r *cgroups.Resources, v2 bool) {
+	if v2 {
+		// A cgroup has no swappiness but a limit for swap. MemorySwap is the limit for
+		// memory and swap together, so this leaves none for swap. The library accepts
+		// a kernel without swap accounting, which has no such limit (Norca).
+		r.MemorySwap = r.Memory
+		return
+	}
+	r.MemorySwappiness = cgutil.MaybeDisableMemorySwappiness()
 }
 
 func newLibcontainerConfig(command *ExecCommand) (*lconfigs.Config, error) {
