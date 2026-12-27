@@ -14,10 +14,12 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/connprefix"
 	"github.com/bacanoo-io/norca/norca/helper/pool"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 )
 
 // pipeListener hands out the server ends of in-memory connections.
@@ -54,8 +56,9 @@ func (c *remoteAddrConn) RemoteAddr() net.Addr { return c.remote }
 // rpcLimitTest runs the accept loop of an RPC handler with the connection
 // limit on a pipeListener.
 type rpcLimitTest struct {
-	t  *testing.T
-	ln *pipeListener
+	t       *testing.T
+	ln      *pipeListener
+	handler *rpcHandler
 }
 
 func newRPCLimitTest(t *testing.T, limit int) *rpcLimitTest {
@@ -77,7 +80,7 @@ func newRPCLimitTest(t *testing.T, limit int) *rpcLimitTest {
 		ln.Close()
 		<-s.listenerCh
 	})
-	return &rpcLimitTest{t: t, ln: ln}
+	return &rpcLimitTest{t: t, ln: ln, handler: r}
 }
 
 // dial opens a connection from ip, sends first if it is not zero, and
@@ -92,6 +95,19 @@ func (r *rpcLimitTest) dial(ip string, first pool.RPCType) net.Conn {
 		must.NoError(r.t, err)
 	}
 	return client
+}
+
+// waitStream waits until the server has counted a streaming connection from ip.
+// Each connection has a goroutine of its own, so the one that is opened first
+// is not always counted first.
+func (r *rpcLimitTest) waitStream(ip string) {
+	conn := &remoteAddrConn{remote: &net.TCPAddr{IP: net.ParseIP(ip), Port: 40000}}
+	addr := connprefix.ForLimit(conn).RemoteAddr()
+	must.Wait(r.t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return r.handler.streamLimiter.NumOpen(addr) == 1 }),
+		wait.Timeout(5*time.Second),
+		wait.Gap(time.Millisecond),
+	))
 }
 
 // closedByServer reports whether the server closed the connection within
@@ -139,6 +155,7 @@ func TestRPC_ConnLimit_IPv6Prefix(t *testing.T) {
 		r := newRPCLimitTest(t, config.LimitsNonStreamingConnsPerClient+1)
 
 		a := r.dial("2001:db8:1:2::1", pool.RpcStreaming)
+		r.waitStream("2001:db8:1:2::1")
 		b := r.dial("2001:db8:1:2::2", pool.RpcStreaming)
 		must.True(t, closedByServer(t, b, 5*time.Second))
 		c := r.dial("2001:db8:1:3::1", pool.RpcStreaming)
