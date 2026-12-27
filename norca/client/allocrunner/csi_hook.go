@@ -24,6 +24,17 @@ import (
 	multierror "github.com/hashicorp/go-multierror"
 )
 
+const (
+	// csiMountTimeout is how long the mount of one volume may take in all: the
+	// wait for the plugin and for other work on the volume, and every try.
+	csiMountTimeout = 5 * time.Minute
+
+	// csiUnmountTimeout is how long one attempt to unmount a volume may take,
+	// as long as one that the servers ask for. The stop of the allocation waits
+	// for the first attempt; the next ones run in the background.
+	csiUnmountTimeout = 2 * time.Minute
+)
+
 // csiHook will wait for remote csi volumes to be attached to the host before
 // continuing.
 //
@@ -42,9 +53,15 @@ type csiHook struct {
 	minBackoffInterval time.Duration
 	maxBackoffInterval time.Duration
 	maxBackoffDuration time.Duration
+	mountTimeout       time.Duration
+	unmountTimeout     time.Duration
 
 	volumeResultsLock sync.Mutex
 	volumeResults     map[string]*volumePublishResult // alias -> volumePublishResult
+
+	// prerunCtx ends when the allocation is stopped before its tasks run:
+	// Prerun gives up then, and returns an error that is context.Canceled.
+	prerunCtx context.Context
 
 	shutdownCtx      context.Context
 	shutdownCancelFn context.CancelFunc
@@ -57,7 +74,7 @@ type allocRunnerShim interface {
 	GetCSIVolumes() (map[string]*state.CSIVolumeStub, error)
 }
 
-func newCSIHook(alloc *structs.Allocation, logger hclog.Logger, csi csimanager.Manager, rpcClient config.RPCer, arShim allocRunnerShim, hookResources *cstructs.AllocHookResources, nodeSecret string) *csiHook {
+func newCSIHook(prerunCtx context.Context, alloc *structs.Allocation, logger hclog.Logger, csi csimanager.Manager, rpcClient config.RPCer, arShim allocRunnerShim, hookResources *cstructs.AllocHookResources, nodeSecret string) *csiHook {
 
 	shutdownCtx, shutdownCancelFn := context.WithCancel(context.Background())
 
@@ -73,6 +90,9 @@ func newCSIHook(alloc *structs.Allocation, logger hclog.Logger, csi csimanager.M
 		minBackoffInterval: time.Second,
 		maxBackoffInterval: time.Minute,
 		maxBackoffDuration: time.Hour * 24,
+		mountTimeout:       csiMountTimeout,
+		unmountTimeout:     csiUnmountTimeout,
+		prerunCtx:          prerunCtx,
 		shutdownCtx:        shutdownCtx,
 		shutdownCancelFn:   shutdownCancelFn,
 	}
@@ -267,17 +287,17 @@ func (c *csiHook) restoreMounts(results map[string]*volumePublishResult) error {
 			// make sure the plugin is ready or becomes so quickly.
 			plugin := result.stub.PluginID
 			pType := dynamicplugins.PluginTypeCSINode
-			if err := c.csimanager.WaitForPlugin(c.shutdownCtx, pType, plugin); err != nil {
+			if err := c.csimanager.WaitForPlugin(c.prerunCtx, pType, plugin); err != nil {
 				return err
 			}
 			c.logger.Debug("found CSI plugin", "plugin_type", pType, "plugin", plugin)
 
-			manager, err := c.csimanager.ManagerForPlugin(c.shutdownCtx, plugin)
+			manager, err := c.csimanager.ManagerForPlugin(c.prerunCtx, plugin)
 			if err != nil {
 				return err
 			}
 
-			isMounted, err := manager.HasMount(c.shutdownCtx, result.stub.MountInfo)
+			isMounted, err := manager.HasMount(c.prerunCtx, result.stub.MountInfo)
 			if err != nil {
 				return err
 			}
@@ -354,42 +374,63 @@ func (c *csiHook) mountVolumes(results map[string]*volumePublishResult) error {
 				result.request.Name) // should be unreachable
 		}
 
-		// make sure the plugin is ready or becomes so quickly.
-		plugin := result.volume.PluginID
-		pType := dynamicplugins.PluginTypeCSINode
-		if err := c.csimanager.WaitForPlugin(c.shutdownCtx, pType, plugin); err != nil {
+		if err := c.mountVolume(result); err != nil {
 			return err
 		}
-		c.logger.Debug("found CSI plugin", "plugin_type", pType, "plugin", plugin)
-
-		manager, err := c.csimanager.ManagerForPlugin(c.shutdownCtx, plugin)
-		if err != nil {
-			return err
-		}
-
-		usageOpts := &csimanager.UsageOptions{
-			ReadOnly:       result.request.ReadOnly,
-			AttachmentMode: result.request.AttachmentMode,
-			AccessMode:     result.request.AccessMode,
-			MountOptions:   result.request.MountOptions,
-		}
-
-		mountInfo, err := manager.MountVolume(
-			c.shutdownCtx, result.volume, c.alloc, usageOpts, result.publishContext)
-		if err != nil {
-			return err
-		}
-		result.stub.MountInfo = mountInfo
 	}
 
 	return nil
+}
+
+// mountVolume mounts one volume within the mountTimeout. The error names the
+// volume and the plugin, and is context.Canceled after a stop.
+func (c *csiHook) mountVolume(result *volumePublishResult) error {
+	ctx, cancel := context.WithTimeout(c.prerunCtx, c.mountTimeout)
+	defer cancel()
+	plugin := result.volume.PluginID
+
+	mountInfo, err := c.mountWithPlugin(ctx, plugin, result)
+	switch {
+	case err == nil:
+		result.stub.MountInfo = mountInfo
+		return nil
+	case c.prerunCtx.Err() != nil:
+		// the error of a call to the plugin is none of the context
+		return fmt.Errorf("volume %q with plugin %q: %w: %v", result.volume.ID, plugin, c.prerunCtx.Err(), err)
+	case ctx.Err() != nil:
+		return fmt.Errorf("volume %q with plugin %q was not mounted within %s: %w",
+			result.volume.ID, plugin, c.mountTimeout, err)
+	}
+	return fmt.Errorf("volume %q with plugin %q: %w", result.volume.ID, plugin, err)
+}
+
+func (c *csiHook) mountWithPlugin(ctx context.Context, plugin string, result *volumePublishResult) (*csimanager.MountInfo, error) {
+	// make sure the plugin is ready or becomes so quickly.
+	pType := dynamicplugins.PluginTypeCSINode
+	if err := c.csimanager.WaitForPlugin(ctx, pType, plugin); err != nil {
+		return nil, err
+	}
+	c.logger.Debug("found CSI plugin", "plugin_type", pType, "plugin", plugin)
+
+	manager, err := c.csimanager.ManagerForPlugin(ctx, plugin)
+	if err != nil {
+		return nil, err
+	}
+
+	usageOpts := &csimanager.UsageOptions{
+		ReadOnly:       result.request.ReadOnly,
+		AttachmentMode: result.request.AttachmentMode,
+		AccessMode:     result.request.AccessMode,
+		MountOptions:   result.request.MountOptions,
+	}
+	return manager.MountVolume(ctx, result.volume, c.alloc, usageOpts, result.publishContext)
 }
 
 // claimWithRetry tries to claim the volume on the server, retrying
 // with exponential backoff capped to a maximum interval
 func (c *csiHook) claimWithRetry(req *structs.CSIVolumeClaimRequest) (*structs.CSIVolumeClaimResponse, error) {
 
-	ctx, cancel := context.WithTimeout(c.shutdownCtx, c.maxBackoffDuration)
+	ctx, cancel := context.WithTimeout(c.prerunCtx, c.maxBackoffDuration)
 	defer cancel()
 
 	var resp structs.CSIVolumeClaimResponse
@@ -400,7 +441,10 @@ func (c *csiHook) claimWithRetry(req *structs.CSIVolumeClaimRequest) (*structs.C
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, err
+			if err == nil {
+				return nil, ctx.Err()
+			}
+			return nil, fmt.Errorf("%w; the last answer was: %v", ctx.Err(), err)
 		case <-t.C:
 		}
 
@@ -533,8 +577,10 @@ func (c *csiHook) unmountWithRetry(result *volumePublishResult) error {
 // unmount the volume. Each retry will write an "Unmount volume"
 // NodeEvent
 func (c *csiHook) unmountImpl(result *volumePublishResult) error {
+	ctx, cancel := context.WithTimeout(c.shutdownCtx, c.unmountTimeout)
+	defer cancel()
 
-	manager, err := c.csimanager.ManagerForPlugin(c.shutdownCtx, result.stub.PluginID)
+	manager, err := c.csimanager.ManagerForPlugin(ctx, result.stub.PluginID)
 	if err != nil {
 		return err
 	}
@@ -546,7 +592,7 @@ func (c *csiHook) unmountImpl(result *volumePublishResult) error {
 		MountOptions:   result.request.MountOptions,
 	}
 
-	return manager.UnmountVolume(c.shutdownCtx, &csimanager.UnmountRequest{
+	return manager.UnmountVolume(ctx, &csimanager.UnmountRequest{
 		// the volumes of an allocation are in the namespace of its job
 		Volume:   csimanager.NewVolumeID(c.alloc.Namespace, result.stub.VolumeID),
 		RemoteID: result.stub.VolumeExternalID,

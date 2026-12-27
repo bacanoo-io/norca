@@ -5,6 +5,7 @@
 package allocrunner
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -242,7 +243,7 @@ func TestCSIHook(t *testing.T) {
 				stubs: tc.startsWithStubs,
 			}
 
-			hook := newCSIHook(alloc, logger, mgr, rpcer, ar, ar.res, "secret")
+			hook := newCSIHook(context.Background(), alloc, logger, mgr, rpcer, ar, ar.res, "secret")
 			hook.minBackoffInterval = 1 * time.Millisecond
 			hook.maxBackoffInterval = 10 * time.Millisecond
 			hook.maxBackoffDuration = 500 * time.Millisecond
@@ -312,7 +313,7 @@ func TestCSIHook_Postrun_TellsWhatWasDone(t *testing.T) {
 				released: func(c *structs.CSIVolumeClaim) { releases <- *c }}
 			ar := mockAllocRunner{res: &cstructs.AllocHookResources{},
 				caps: &drivers.Capabilities{FSIsolation: drivers.FSIsolationChroot, MountConfigs: drivers.MountConfigSupportAll}}
-			hook := newCSIHook(alloc, testlog.HCLogger(t), mgr, rpcer, ar, ar.res, "secret")
+			hook := newCSIHook(context.Background(), alloc, testlog.HCLogger(t), mgr, rpcer, ar, ar.res, "secret")
 			hook.minBackoffInterval, hook.maxBackoffInterval, hook.maxBackoffDuration = time.Millisecond, 10*time.Millisecond, 5*time.Second
 
 			if err := hook.Prerun(); tc.claimFails {
@@ -346,7 +347,7 @@ func TestCSIHook_UnmountWithRetry_Shutdown(t *testing.T) {
 	ci.Parallel(t)
 	mgr := csimanager.NewFakeManager()
 	mgr.Volumes.FailNext("UnmountVolume", errors.New("the volume is busy")) // when it is tried once more
-	hook := newCSIHook(mock.Alloc(), testlog.HCLogger(t), mgr, mockRPCer{}, mockAllocRunner{}, &cstructs.AllocHookResources{}, "secret")
+	hook := newCSIHook(context.Background(), mock.Alloc(), testlog.HCLogger(t), mgr, mockRPCer{}, mockAllocRunner{}, &cstructs.AllocHookResources{}, "secret")
 	hook.minBackoffInterval = time.Minute
 	hook.Shutdown()
 	must.Error(t, hook.unmountWithRetry(&volumePublishResult{request: &structs.VolumeRequest{}, stub: &state.CSIVolumeStub{}}))
@@ -425,7 +426,7 @@ func TestCSIHook_Prerun_Validation(t *testing.T) {
 				capFunc: tc.capFunc,
 			}
 
-			hook := newCSIHook(alloc, logger, mgr, rpcer, ar, ar.res, "secret")
+			hook := newCSIHook(context.Background(), alloc, logger, mgr, rpcer, ar, ar.res, "secret")
 			require.NotNil(t, hook)
 
 			if tc.expectedErr != "" {

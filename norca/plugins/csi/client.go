@@ -171,7 +171,10 @@ func newGrpcConn(addr string, logger hclog.Logger) (*grpc.ClientConn, error) {
 		// passthrough: the address is a socket path, not a name to resolve
 		"passthrough:///"+addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithUnaryInterceptor(logging.UnaryClientInterceptor(logger)),
+		grpc.WithChainUnaryInterceptor(
+			retryInterceptor(tryTimeout, retryWait),
+			logging.UnaryClientInterceptor(logger), // each try
+		),
 		grpc.WithStreamInterceptor(logging.StreamClientInterceptor(logger)),
 		grpc.WithAuthority("localhost"),
 		grpc.WithContextDialer(func(ctx context.Context, target string) (net.Conn, error) {

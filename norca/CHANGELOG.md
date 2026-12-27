@@ -1412,6 +1412,8 @@ REMOVED:
 
 * logs: A task runs on when its log files cannot be written, as on a full disk. Its output is dropped until they can be written again, and the log of the agent says that it is, and how many bytes are missing. Before, the client stopped to read the output, so the task stopped at its next write, or got an error from it.
 
+* csi: A call to a plugin that is not ready yet, or does not answer in time, is made again, three times at most. Before, the client was meant to do that but gave up after the first error. The mount of a volume takes 5 minutes at most in all; then the start of the allocation fails with a reason that names the volume and the plugin. A stop of the allocation ends the mount and the wait for the claim at once. An unmount that hangs no longer holds up the stop for ever, and the volume stays claimed until it is unmounted.
+
 ## 1.6.5 (December 13, 2023)
 
 BUG FIXES:

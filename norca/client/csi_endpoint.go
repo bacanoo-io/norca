@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"time"
 
-	grpc_retry "github.com/grpc-ecosystem/go-grpc-middleware/retry"
 	metrics "github.com/hashicorp/go-metrics"
 
 	"github.com/bacanoo-io/norca/norca/client/dynamicplugins"
@@ -28,7 +27,8 @@ type CSI struct {
 
 const (
 	// CSIPluginRequestTimeout is the timeout that should be used when making reqs
-	// against CSI Plugins. It is copied from Kubernetes as an initial seed value.
+	// against CSI Plugins, for all tries of a call together. It is copied from
+	// Kubernetes as an initial seed value.
 	// https://github.com/kubernetes/kubernetes/blob/e680ad7156f263a6d8129cc0117fda58602e50ad/pkg/volume/csi/csi_plugin.go#L52
 	CSIPluginRequestTimeout = 2 * time.Minute
 )
@@ -68,12 +68,7 @@ func (c *CSI) ControllerValidateVolume(req *structs.ClientCSIControllerValidateV
 	ctx, cancelFn := c.requestContext()
 	defer cancelFn()
 
-	// CSI ValidateVolumeCapabilities errors for timeout, codes.Unavailable and
-	// codes.ResourceExhausted are retried; all other errors are fatal.
-	err = plugin.ControllerValidateCapabilities(ctx, csiReq,
-		grpc_retry.WithPerRetryTimeout(CSIPluginRequestTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)))
+	err = plugin.ControllerValidateCapabilities(ctx, csiReq)
 	if err != nil {
 		return fmt.Errorf("CSI.ControllerValidateVolume: %v", err)
 	}
@@ -120,12 +115,7 @@ func (c *CSI) ControllerAttachVolume(req *structs.ClientCSIControllerAttachVolum
 	// Submit the request for a volume to the CSI Plugin.
 	ctx, cancelFn := c.requestContext()
 	defer cancelFn()
-	// CSI ControllerPublishVolume errors for timeout, codes.Unavailable and
-	// codes.ResourceExhausted are retried; all other errors are fatal.
-	cresp, err := plugin.ControllerPublishVolume(ctx, csiReq,
-		grpc_retry.WithPerRetryTimeout(CSIPluginRequestTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)))
+	cresp, err := plugin.ControllerPublishVolume(ctx, csiReq)
 	if err != nil {
 		return fmt.Errorf("CSI.ControllerAttachVolume: %v", err)
 	}
@@ -165,12 +155,7 @@ func (c *CSI) ControllerDetachVolume(req *structs.ClientCSIControllerDetachVolum
 	// Submit the request for a volume to the CSI Plugin.
 	ctx, cancelFn := c.requestContext()
 	defer cancelFn()
-	// CSI ControllerUnpublishVolume errors for timeout, codes.Unavailable and
-	// codes.ResourceExhausted are retried; all other errors are fatal.
-	_, err = plugin.ControllerUnpublishVolume(ctx, csiReq,
-		grpc_retry.WithPerRetryTimeout(CSIPluginRequestTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)))
+	_, err = plugin.ControllerUnpublishVolume(ctx, csiReq)
 	if errors.Is(err, nstructs.ErrCSIClientRPCIgnorable) {
 		// if the controller detach previously happened but the server failed to
 		// checkpoint, we'll get an error from the plugin but can safely ignore it.
@@ -203,12 +188,7 @@ func (c *CSI) ControllerCreateVolume(req *structs.ClientCSIControllerCreateVolum
 	ctx, cancelFn := c.requestContext()
 	defer cancelFn()
 
-	// CSI ControllerCreateVolume errors for timeout, codes.Unavailable and
-	// codes.ResourceExhausted are retried; all other errors are fatal.
-	cresp, err := plugin.ControllerCreateVolume(ctx, csiReq,
-		grpc_retry.WithPerRetryTimeout(CSIPluginRequestTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)))
+	cresp, err := plugin.ControllerCreateVolume(ctx, csiReq)
 	if err != nil {
 		return fmt.Errorf("CSI.ControllerCreateVolume: %v", err)
 	}
@@ -251,12 +231,7 @@ func (c *CSI) ControllerExpandVolume(req *structs.ClientCSIControllerExpandVolum
 	ctx, cancelFn := c.requestContext()
 	defer cancelFn()
 
-	// CSI ControllerExpandVolume errors for timeout, codes.Unavailable and
-	// codes.ResourceExhausted are retried; all other errors are fatal.
-	cresp, err := plugin.ControllerExpandVolume(ctx, csiReq,
-		grpc_retry.WithPerRetryTimeout(CSIPluginRequestTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)))
+	cresp, err := plugin.ControllerExpandVolume(ctx, csiReq)
 	if errors.Is(err, nstructs.ErrCSIClientRPCIgnorable) {
 		// if the volume was deleted out-of-band, we'll get an error from
 		// the plugin but can safely ignore it
@@ -292,12 +267,7 @@ func (c *CSI) ControllerDeleteVolume(req *structs.ClientCSIControllerDeleteVolum
 	ctx, cancelFn := c.requestContext()
 	defer cancelFn()
 
-	// CSI ControllerDeleteVolume errors for timeout, codes.Unavailable and
-	// codes.ResourceExhausted are retried; all other errors are fatal.
-	err = plugin.ControllerDeleteVolume(ctx, csiReq,
-		grpc_retry.WithPerRetryTimeout(CSIPluginRequestTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)))
+	err = plugin.ControllerDeleteVolume(ctx, csiReq)
 	if errors.Is(err, nstructs.ErrCSIClientRPCIgnorable) {
 		// if the volume was deleted out-of-band, we'll get an error from
 		// the plugin but can safely ignore it
@@ -327,12 +297,7 @@ func (c *CSI) ControllerListVolumes(req *structs.ClientCSIControllerListVolumesR
 	ctx, cancelFn := c.requestContext()
 	defer cancelFn()
 
-	// CSI ControllerListVolumes errors for timeout, codes.Unavailable and
-	// codes.ResourceExhausted are retried; all other errors are fatal.
-	cresp, err := plugin.ControllerListVolumes(ctx, csiReq,
-		grpc_retry.WithPerRetryTimeout(CSIPluginRequestTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)))
+	cresp, err := plugin.ControllerListVolumes(ctx, csiReq)
 	if err != nil {
 		return fmt.Errorf("CSI.ControllerListVolumes: %v", err)
 	}
@@ -382,10 +347,7 @@ func (c *CSI) ControllerGetVolume(req *structs.ClientCSIControllerGetVolumeReque
 	ctx, cancelFn := c.requestContext()
 	defer cancelFn()
 
-	cresp, err := plugin.ControllerGetVolume(ctx, &csi.ControllerGetVolumeRequest{ExternalVolumeID: req.ExternalVolumeID},
-		grpc_retry.WithPerRetryTimeout(CSIPluginRequestTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)))
+	cresp, err := plugin.ControllerGetVolume(ctx, &csi.ControllerGetVolumeRequest{ExternalVolumeID: req.ExternalVolumeID})
 	if err != nil {
 		return fmt.Errorf("CSI.ControllerGetVolume: %v", err)
 	}
@@ -427,10 +389,7 @@ func (c *CSI) ControllerGetCapacity(req *structs.ClientCSIControllerGetCapacityR
 	ctx, cancelFn := c.requestContext()
 	defer cancelFn()
 
-	cresp, err := plugin.ControllerGetCapacity(ctx, csiReq,
-		grpc_retry.WithPerRetryTimeout(CSIPluginRequestTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)))
+	cresp, err := plugin.ControllerGetCapacity(ctx, csiReq)
 	if err != nil {
 		return fmt.Errorf("CSI.ControllerGetCapacity: %v", err)
 	}
@@ -463,12 +422,7 @@ func (c *CSI) ControllerCreateSnapshot(req *structs.ClientCSIControllerCreateSna
 	ctx, cancelFn := c.requestContext()
 	defer cancelFn()
 
-	// CSI ControllerCreateSnapshot errors for timeout, codes.Unavailable and
-	// codes.ResourceExhausted are retried; all other errors are fatal.
-	cresp, err := plugin.ControllerCreateSnapshot(ctx, csiReq,
-		grpc_retry.WithPerRetryTimeout(CSIPluginRequestTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)))
+	cresp, err := plugin.ControllerCreateSnapshot(ctx, csiReq)
 	if err != nil {
 		return fmt.Errorf("CSI.ControllerCreateSnapshot: %v", err)
 	}
@@ -503,12 +457,7 @@ func (c *CSI) ControllerDeleteSnapshot(req *structs.ClientCSIControllerDeleteSna
 	ctx, cancelFn := c.requestContext()
 	defer cancelFn()
 
-	// CSI ControllerDeleteSnapshot errors for timeout, codes.Unavailable and
-	// codes.ResourceExhausted are retried; all other errors are fatal.
-	err = plugin.ControllerDeleteSnapshot(ctx, csiReq,
-		grpc_retry.WithPerRetryTimeout(CSIPluginRequestTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)))
+	err = plugin.ControllerDeleteSnapshot(ctx, csiReq)
 	if errors.Is(err, nstructs.ErrCSIClientRPCIgnorable) {
 		// if the snapshot was deleted out-of-band, we'll get an error from
 		// the plugin but can safely ignore it
@@ -538,12 +487,7 @@ func (c *CSI) ControllerListSnapshots(req *structs.ClientCSIControllerListSnapsh
 	ctx, cancelFn := c.requestContext()
 	defer cancelFn()
 
-	// CSI ControllerListSnapshots errors for timeout, codes.Unavailable and
-	// codes.ResourceExhausted are retried; all other errors are fatal.
-	cresp, err := plugin.ControllerListSnapshots(ctx, csiReq,
-		grpc_retry.WithPerRetryTimeout(CSIPluginRequestTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)))
+	cresp, err := plugin.ControllerListSnapshots(ctx, csiReq)
 	if err != nil {
 		return fmt.Errorf("CSI.ControllerListSnapshots: %v", err)
 	}

@@ -16,17 +16,21 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/mount"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/csi"
-	grpc_retry "github.com/grpc-ecosystem/go-grpc-middleware/retry"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-multierror"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 var _ VolumeManager = &volumeManager{}
 
 const (
-	DefaultMountActionTimeout = 2 * time.Minute
-	StagingDirName            = "staging"
-	AllocSpecificDirName      = "per-alloc"
+	StagingDirName       = "staging"
+	AllocSpecificDirName = "per-alloc"
+
+	// abandonAfter is how long an operation whose context ended may take to
+	// return, see untilDone.
+	abandonAfter = 2 * time.Second
 )
 
 // volumeManager handles the state of attached volumes for a given CSI Plugin.
@@ -199,13 +203,7 @@ func (v *volumeManager) stageVolume(ctx context.Context, vol *structs.CSIVolume,
 		VolumeContext:     vol.Context,
 	}
 
-	// CSI NodeStageVolume errors for timeout, codes.Unavailable and
-	// codes.ResourceExhausted are retried; all other errors are fatal.
-	return v.plugin.NodeStageVolume(ctx, req,
-		grpc_retry.WithPerRetryTimeout(DefaultMountActionTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)),
-	)
+	return v.plugin.NodeStageVolume(ctx, req)
 }
 
 func (v *volumeManager) publishVolume(ctx context.Context, vol *structs.CSIVolume, alloc *structs.Allocation, usage *UsageOptions, publishContext map[string]string) (*MountInfo, error) {
@@ -232,8 +230,6 @@ func (v *volumeManager) publishVolume(ctx context.Context, vol *structs.CSIVolum
 		return nil, err
 	}
 
-	// CSI NodePublishVolume errors for timeout, codes.Unavailable and
-	// codes.ResourceExhausted are retried; all other errors are fatal.
 	err = v.plugin.NodePublishVolume(ctx, &csi.NodePublishVolumeRequest{
 		ExternalID:        vol.RemoteID(),
 		PublishContext:    publishContext,
@@ -243,13 +239,39 @@ func (v *volumeManager) publishVolume(ctx context.Context, vol *structs.CSIVolum
 		Readonly:          usage.ReadOnly,
 		Secrets:           vol.Secrets,
 		VolumeContext:     vol.Context,
-	},
-		grpc_retry.WithPerRetryTimeout(DefaultMountActionTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)),
-	)
+	})
 
 	return &MountInfo{Source: hostTargetPath}, err
+}
+
+// untilDone runs op and returns its result. A call to the plugin ends with the
+// context, but a system call on a mount whose storage is away can wait for as
+// long as the storage does: then untilDone returns shortly after the end of
+// the context, and op goes on alone. It keeps the lock of the volume, so
+// nothing else is done with the volume before op has ended.
+func untilDone[T any](ctx context.Context, op func() (T, error)) (T, error) {
+	type result struct {
+		value T
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		value, err := op()
+		done <- result{value, err}
+	}()
+
+	select {
+	case r := <-done:
+		return r.value, r.err
+	case <-ctx.Done():
+	}
+	select {
+	case r := <-done:
+		return r.value, r.err
+	case <-time.After(abandonAfter):
+		var none T
+		return none, fmt.Errorf("the file system of the volume does not answer: %w", ctx.Err())
+	}
 }
 
 // MountVolume performs the steps required for using a given volume
@@ -258,11 +280,20 @@ func (v *volumeManager) publishVolume(ctx context.Context, vol *structs.CSIVolum
 // modes from the CSI Hook.
 // It then uses this state to stage and publish the volume as required for use
 // by the given allocation.
-func (v *volumeManager) MountVolume(ctx context.Context, vol *structs.CSIVolume, alloc *structs.Allocation, usage *UsageOptions, publishContext map[string]string) (mountInfo *MountInfo, err error) {
+func (v *volumeManager) MountVolume(ctx context.Context, vol *structs.CSIVolume, alloc *structs.Allocation, usage *UsageOptions, publishContext map[string]string) (*MountInfo, error) {
+	return untilDone(ctx, func() (*MountInfo, error) {
+		return v.mountVolume(ctx, vol, alloc, usage, publishContext)
+	})
+}
+
+func (v *volumeManager) mountVolume(ctx context.Context, vol *structs.CSIVolume, alloc *structs.Allocation, usage *UsageOptions, publishContext map[string]string) (mountInfo *MountInfo, err error) {
 	logger := v.logger.With("volume_id", vol.ID, "namespace", vol.Namespace, "alloc_id", alloc.ID)
 	ctx = hclog.WithContext(ctx, logger)
 
-	unlock := v.locks.lock(NewVolumeID(vol.Namespace, vol.ID))
+	unlock, err := v.locks.lock(ctx, NewVolumeID(vol.Namespace, vol.ID))
+	if err != nil {
+		return nil, err
+	}
 	defer unlock()
 
 	if v.requiresStaging {
@@ -304,15 +335,9 @@ func (v *volumeManager) unstageVolume(ctx context.Context, volID VolumeID, remot
 	logger.Trace("unstaging volume")
 	stagingPath := v.stagingDirForVolume(v.containerMountPoint, volID, usage)
 
-	// CSI NodeUnstageVolume errors for timeout, codes.Unavailable and
-	// codes.ResourceExhausted are retried; all other errors are fatal.
 	return v.plugin.NodeUnstageVolume(ctx,
 		remoteID,
-		stagingPath,
-		grpc_retry.WithPerRetryTimeout(DefaultMountActionTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)),
-	)
+		stagingPath)
 }
 
 func combineErrors(maybeErrs ...error) error {
@@ -331,13 +356,14 @@ func combineErrors(maybeErrs ...error) error {
 func (v *volumeManager) unpublishVolume(ctx context.Context, volID VolumeID, remoteID, allocID string, usage *UsageOptions) error {
 	pluginTargetPath := v.targetForVolume(v.containerMountPoint, volID, allocID, usage)
 
-	// CSI NodeUnpublishVolume errors for timeout, codes.Unavailable and
-	// codes.ResourceExhausted are retried; all other errors are fatal.
-	rpcErr := v.plugin.NodeUnpublishVolume(ctx, remoteID, pluginTargetPath,
-		grpc_retry.WithPerRetryTimeout(DefaultMountActionTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)),
-	)
+	rpcErr := v.plugin.NodeUnpublishVolume(ctx, remoteID, pluginTargetPath)
+
+	switch status.Code(rpcErr) {
+	case codes.DeadlineExceeded, codes.Canceled:
+		// The plugin gave no answer and may still be at it, so the volume
+		// is in use whatever the path looks like.
+		return rpcErr
+	}
 
 	hostTargetPath := v.targetForVolume(v.mountRoot, volID, allocID, usage)
 	if _, err := os.Stat(hostTargetPath); os.IsNotExist(err) {
@@ -364,11 +390,21 @@ func (v *volumeManager) unpublishVolume(ctx context.Context, volID VolumeID, rem
 	return fmt.Errorf("%w: %v", structs.ErrCSIClientRPCIgnorable, rpcErr)
 }
 
-func (v *volumeManager) UnmountVolume(ctx context.Context, req *UnmountRequest) (err error) {
+func (v *volumeManager) UnmountVolume(ctx context.Context, req *UnmountRequest) error {
+	_, err := untilDone(ctx, func() (struct{}, error) {
+		return struct{}{}, v.unmountVolume(ctx, req)
+	})
+	return err
+}
+
+func (v *volumeManager) unmountVolume(ctx context.Context, req *UnmountRequest) (err error) {
 	logger := v.logger.With("volume_id", req.Volume.ID, "namespace", req.Volume.Namespace, "alloc_id", req.AllocID)
 	ctx = hclog.WithContext(ctx, logger)
 
-	unlock := v.locks.lock(req.Volume)
+	unlock, err := v.locks.lock(ctx, req.Volume)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 
 	err = v.unpublishVolume(ctx, req.Volume, req.RemoteID, req.AllocID, req.Usage)
@@ -403,7 +439,10 @@ func (v *volumeManager) UnmountVolume(ctx context.Context, req *UnmountRequest) 
 
 // ExpandVolume sends a NodeExpandVolume request to the node plugin
 func (v *volumeManager) ExpandVolume(ctx context.Context, req *ExpandRequest) (newCapacity int64, err error) {
-	unlock := v.locks.lock(req.Volume)
+	unlock, err := v.locks.lock(ctx, req.Volume)
+	if err != nil {
+		return 0, err
+	}
 	defer unlock()
 
 	usage := req.Usage
@@ -421,11 +460,7 @@ func (v *volumeManager) ExpandVolume(ctx context.Context, req *ExpandRequest) (n
 		TargetPath:       v.targetForVolume(v.containerMountPoint, req.Volume, req.AllocID, usage),
 		StagingPath:      v.stagingDirForVolume(v.containerMountPoint, req.Volume, usage),
 	}
-	resp, err := v.plugin.NodeExpandVolume(ctx, pluginReq,
-		grpc_retry.WithPerRetryTimeout(DefaultMountActionTimeout),
-		grpc_retry.WithMax(3),
-		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)),
-	)
+	resp, err := v.plugin.NodeExpandVolume(ctx, pluginReq)
 	if err != nil {
 		return 0, err
 	}
@@ -439,8 +474,10 @@ func (v *volumeManager) ExternalID() string {
 	return v.externalNodeID
 }
 
-func (v *volumeManager) HasMount(_ context.Context, mountInfo *MountInfo) (bool, error) {
-	m := mount.New()
-	isNotMount, err := m.IsNotAMountPoint(mountInfo.Source)
-	return !isNotMount, err
+func (v *volumeManager) HasMount(ctx context.Context, mountInfo *MountInfo) (bool, error) {
+	return untilDone(ctx, func() (bool, error) {
+		m := mount.New()
+		isNotMount, err := m.IsNotAMountPoint(mountInfo.Source)
+		return !isNotMount, err
+	})
 }

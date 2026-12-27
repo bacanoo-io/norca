@@ -96,13 +96,14 @@ func (c *csiManager) WaitForPlugin(ctx context.Context, pType, pID string) error
 
 func (c *csiManager) ManagerForPlugin(ctx context.Context, pluginID string) (VolumeManager, error) {
 	c.instancesLock.RLock()
-	defer c.instancesLock.RUnlock()
 	nodePlugins, hasAnyNodePlugins := c.instances["csi-node"]
+	mgr, hasPlugin := nodePlugins[pluginID]
+	// The wait for the first answer of the plugin below must not hold up the
+	// registration of the others.
+	c.instancesLock.RUnlock()
 	if !hasAnyNodePlugins {
 		return nil, fmt.Errorf("no storage node plugins found")
 	}
-
-	mgr, hasPlugin := nodePlugins[pluginID]
 	if !hasPlugin {
 		return nil, fmt.Errorf("plugin %s for type csi-node not found", pluginID)
 	}

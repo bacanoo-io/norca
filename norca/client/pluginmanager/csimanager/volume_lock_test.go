@@ -125,16 +125,31 @@ func TestVolumeLocks(t *testing.T) {
 	l := newVolumeLocks()
 	a, b := NewVolumeID("ns", "a"), NewVolumeID("ns", "b")
 
-	unlockA := l.lock(a)
+	ctx := context.Background()
+	unlockA, err := l.lock(ctx, a)
+	must.NoError(t, err)
 	// another volume is not held up
-	unlockB := l.lock(b)
+	unlockB, err := l.lock(ctx, b)
+	must.NoError(t, err)
 	unlockB()
+
+	// a caller waits no longer than its context lasts, and takes no lock after it
+	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	_, err = l.lock(short, a)
+	must.ErrorIs(t, err, context.DeadlineExceeded)
+	for range 50 {
+		_, err = l.lock(short, b)
+		must.ErrorIs(t, err, context.DeadlineExceeded)
+	}
 
 	locked := make(chan struct{})
 	go func() {
-		unlock := l.lock(a)
+		unlock, err := l.lock(ctx, a)
 		close(locked)
-		unlock()
+		if err == nil {
+			unlock()
+		}
 	}()
 	select {
 	case <-locked:
