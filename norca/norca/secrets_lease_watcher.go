@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
@@ -31,7 +32,9 @@ import (
 //     max_ttl), when the backend no longer needs to know them;
 //   - sends each engine's operator the revoked credentials whenever they
 //     changed, and again every secretLeaseResyncInterval. Failed calls are
-//     retried with a backoff.
+//     retried with a backoff. The calls run beside the watcher, one per
+//     engine at a time, so that an operator that does not answer holds up
+//     nothing else.
 //
 // Every revocation is an audit record (lease-revoke, accessor
 // "secret-engine") and a SecretLeaseRevoked event of the Secret topic.
@@ -49,6 +52,12 @@ const (
 	// the maximum.
 	secretSyncBackoffMin = 5 * time.Second
 	secretSyncBackoffMax = 5 * time.Minute
+
+	// secretSyncParallel is how many operators are called at the same time.
+	// Those that failed the last time have places of their own: many of them
+	// that do not answer must not take those of the others.
+	secretSyncParallel       = 16
+	secretSyncParallelFailed = 4
 )
 
 // secretEngineSyncState is the state of the pushes to an engine's backend.
@@ -59,10 +68,14 @@ type secretEngineSyncState struct {
 
 	failures int
 	next     time.Time
+
+	// running is set while a push runs.
+	running bool
 }
 
 // secretLeaseWatcher is the state of the lease watcher of one leadership
-// term. It is used by one goroutine only.
+// term. One goroutine evaluates the leases, and one for each push to a backend
+// uses only what is guarded by the lock.
 type secretLeaseWatcher struct {
 	srv    *Server
 	logger hclog.Logger
@@ -73,7 +86,16 @@ type secretLeaseWatcher struct {
 	// now is replaced in tests.
 	now func() time.Time
 
+	// lock guards synced and the states in it.
+	lock   sync.Mutex
 	synced map[secretEngineKey]*secretEngineSyncState
+
+	// pushes are the running pushes, places and placesFailed bound them, and
+	// pushed gets a value when one ends.
+	pushes       sync.WaitGroup
+	places       chan struct{}
+	placesFailed chan struct{}
+	pushed       chan struct{}
 
 	// gaugeTicket lets run write the gauge while its term is the newest
 	// (gaugeOwner).
@@ -88,6 +110,10 @@ func newSecretLeaseWatcher(s *Server) *secretLeaseWatcher {
 		resync:   secretLeaseResyncInterval,
 		now:      time.Now,
 		synced:   map[secretEngineKey]*secretEngineSyncState{},
+
+		places:       make(chan struct{}, secretSyncParallel),
+		placesFailed: make(chan struct{}, secretSyncParallelFailed),
+		pushed:       make(chan struct{}, 1),
 	}
 }
 
@@ -105,6 +131,7 @@ func (w *secretLeaseWatcher) run(stopCh <-chan struct{}) {
 	defer w.setGauge(0)
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer w.pushes.Wait()
 	defer cancel()
 	go func() {
 		select {
@@ -125,7 +152,10 @@ func (w *secretLeaseWatcher) run(stopCh <-chan struct{}) {
 			}
 		}
 		waitCtx, waitCancel := context.WithTimeout(ctx, wait)
-		_ = ws.WatchCtx(waitCtx)
+		select {
+		case <-ws.WatchCh(waitCtx):
+		case <-w.pushed:
+		}
 		waitCancel()
 		if ctx.Err() != nil {
 			return
@@ -133,9 +163,10 @@ func (w *secretLeaseWatcher) run(stopCh <-chan struct{}) {
 	}
 }
 
-// evaluate checks every lease and engine once and returns the next time
-// something is due (zero if nothing is known). ws watches the tables and
-// the allocations of the live leases.
+// evaluate checks every lease and engine once, and starts the pushes to the
+// backends that are due. It returns the next time something is due (zero if
+// nothing is known). ws watches the tables and the allocations of the live
+// leases.
 func (w *secretLeaseWatcher) evaluate(ctx context.Context, ws memdb.WatchSet) time.Time {
 	store := w.srv.State()
 	now := w.now()
@@ -212,6 +243,8 @@ func (w *secretLeaseWatcher) evaluate(ctx context.Context, ws memdb.WatchSet) ti
 			soon(t)
 		}
 	}
+	w.lock.Lock()
+	defer w.lock.Unlock()
 	for key := range w.synced {
 		if _, ok := seen[key]; !ok {
 			delete(w.synced, key)
@@ -262,46 +295,88 @@ func (w *secretLeaseWatcher) revoke(leases []*structs.SecretLease) error {
 	return nil
 }
 
-// engine brings the backend of an engine in line. It returns when to look again (zero
-// if nothing is due before the next resync).
+// engine starts a push to the backend of an engine if one is due and none runs. It
+// returns when to look again; zero while a push runs, whose end wakes the
+// watcher.
 func (w *secretLeaseWatcher) engine(ctx context.Context, engine *structs.SecretEngine, now time.Time) time.Time {
 	key := secretEngineKey{engine.Namespace, engine.Name}
+	w.lock.Lock()
+	defer w.lock.Unlock()
 	st := w.synced[key]
 	if st == nil {
 		st = &secretEngineSyncState{}
 		w.synced[key] = st
 	}
-	logger := w.logger.With("namespace", engine.Namespace, "engine", engine.Name)
-
+	if st.running {
+		return time.Time{}
+	}
 	if _, err := w.srv.secretCore(); err != nil {
-		logger.Debug("postponing the secret engine sync, the secret store is unavailable", "error", err)
+		w.logger.Debug("postponing the secret engine sync, the secret store is unavailable",
+			"namespace", engine.Namespace, "engine", engine.Name, "error", err)
 		return now.Add(w.interval)
 	}
 	if now.Before(st.next) {
 		return st.next
 	}
-
-	lock := w.srv.secrets.engineLock(engine.Namespace, engine.Name)
-	lock.Lock()
-	defer lock.Unlock()
-
-	// The engine may have changed while the lock was taken.
-	current, err := w.srv.State().SecretEngineByName(nil, engine.Namespace, engine.Name)
-	if err != nil || current == nil {
-		return time.Time{}
-	}
-	engine = current.Copy()
-
 	revoked, err := w.srv.secretEngineRevocations(engine.Namespace, engine.Name, now)
 	if err != nil {
 		return now.Add(secretSyncBackoffMin)
 	}
-	fingerprint := secretEngineFingerprint(w.srv, engine, revoked)
-	if fingerprint == st.fingerprint && now.Sub(st.at) < w.resync {
+	if secretEngineFingerprint(w.srv, engine, revoked) == st.fingerprint && now.Sub(st.at) < w.resync {
 		return st.at.Add(w.resync)
 	}
 
-	err = w.sync(ctx, engine, revoked)
+	places := w.places
+	if st.failures > 0 {
+		places = w.placesFailed
+	}
+	st.running = true
+	w.pushes.Go(func() {
+		var fingerprint string
+		var err error
+		select {
+		case places <- struct{}{}:
+			fingerprint, err = w.push(ctx, key)
+			<-places
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+		w.pushEnded(st, key, fingerprint, err)
+		select {
+		case w.pushed <- struct{}{}:
+		default:
+		}
+	})
+	return time.Time{}
+}
+
+// push brings the backend of an engine in line, and returns the state that it
+// has then.
+func (w *secretLeaseWatcher) push(ctx context.Context, key secretEngineKey) (string, error) {
+	lock := w.srv.secrets.engineLock(key.namespace, key.name)
+	lock.Lock()
+	defer lock.Unlock()
+
+	// The engine may have changed while the lock was taken.
+	current, err := w.srv.State().SecretEngineByName(nil, key.namespace, key.name)
+	if err != nil || current == nil {
+		return "", err
+	}
+	engine := current.Copy()
+	revoked, err := w.srv.secretEngineRevocations(engine.Namespace, engine.Name, w.now())
+	if err != nil {
+		return "", err
+	}
+	return secretEngineFingerprint(w.srv, engine, revoked), w.sync(ctx, engine, revoked)
+}
+
+// pushEnded records the outcome of a push.
+func (w *secretLeaseWatcher) pushEnded(st *secretEngineSyncState, key secretEngineKey, fingerprint string, err error) {
+	w.lock.Lock()
+	defer w.lock.Unlock()
+	st.running = false
+	now := w.now()
+	logger := w.logger.With("namespace", key.namespace, "engine", key.name)
 	if err != nil {
 		st.failures++
 		backoff := secretSyncBackoffMax
@@ -310,18 +385,17 @@ func (w *secretLeaseWatcher) engine(ctx context.Context, engine *structs.SecretE
 		}
 		st.next = now.Add(backoff)
 		metrics.IncrCounterWithLabels([]string{"server", "secrets", "engine", "sync_failed"}, 1,
-			[]metrics.Label{{Name: "engine", Value: engine.Name}})
+			[]metrics.Label{{Name: "engine", Value: key.name}})
 		logger.Warn("failed to bring the secret engine's backend in line with its leases",
 			"attempt", st.failures, "retry_in", backoff, "error", err)
-		return st.next
+		return
 	}
 	if st.failures > 0 {
 		logger.Info("brought the secret engine's backend in line with its leases again")
 	}
 	st.fingerprint, st.at, st.failures, st.next = fingerprint, now, 0, time.Time{}
 	metrics.IncrCounterWithLabels([]string{"server", "secrets", "engine", "synced"}, 1,
-		[]metrics.Label{{Name: "engine", Value: engine.Name}})
-	return now.Add(w.resync)
+		[]metrics.Label{{Name: "engine", Value: key.name}})
 }
 
 // sync brings the backend of an engine in line. The caller holds the

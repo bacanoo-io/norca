@@ -92,11 +92,20 @@ func (et *engineTest) lease(id string) *structs.SecretLease {
 	return l
 }
 
+// leaseWatcherTest is a lease watcher whose evaluation waits for the pushes to
+// the backends that it starts.
+type leaseWatcherTest struct{ *secretLeaseWatcher }
+
+func (w leaseWatcherTest) evaluate(ctx context.Context, ws memdb.WatchSet) {
+	w.secretLeaseWatcher.evaluate(ctx, ws)
+	w.pushes.Wait()
+}
+
 // testLeaseWatcher is a lease watcher with a settable clock.
-func testLeaseWatcher(s *Server, now func() time.Time) *secretLeaseWatcher {
+func testLeaseWatcher(s *Server, now func() time.Time) leaseWatcherTest {
 	w := newSecretLeaseWatcher(s)
 	w.now = now
-	return w
+	return leaseWatcherTest{w}
 }
 
 func TestSecretEngineEndpoint_CRUDAndACL(t *testing.T) {

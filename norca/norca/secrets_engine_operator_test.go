@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -12,6 +13,8 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,11 +26,13 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/secretengine"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	memdb "github.com/hashicorp/go-memdb"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 )
 
 // mockOperatorPassword is the password of the credentials of mockOperator.
@@ -618,4 +623,78 @@ func TestSecretEngine_OperatorRefuses(t *testing.T) {
 	code, _, ok := structs.CodeFromRPCCodedErr(err)
 	must.True(t, ok, must.Sprint(err))
 	must.Eq(t, http.StatusBadRequest, code)
+}
+
+// An operator that takes the revocations and does not answer holds up neither the
+// other engines nor the end of leases.
+func TestSecretEngine_OperatorHangs(t *testing.T) {
+	ci.Parallel(t)
+	et := newEngineTest(t, nil)
+	op := startMockOperator(t, et, "")
+	_, err := et.upsert(et.root.SecretID, operatorEngine())
+	must.NoError(t, err)
+	hanging := operatorEngine()
+	hanging.Name = "aa"
+	_, err = et.upsert(et.root.SecretID, hanging)
+	must.NoError(t, err)
+
+	_, token := et.alloc(true)
+	resp, err := et.create(token)
+	must.NoError(t, err)
+	lease := et.lease(resp.Lease.ID)
+	stuck := lease.Copy()
+	stuck.ID, stuck.Engine, stuck.BackendRef = uuid.Generate(), "aa", "stuck-credential"
+
+	called := make(chan struct{})
+	inner := op.srv.Config.Handler
+	op.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == secretengine.OperatorPathRevoke {
+			body, _ := io.ReadAll(r.Body)
+			if bytes.Contains(body, []byte("stuck-credential")) {
+				close(called)
+				<-r.Context().Done()
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		inner.ServeHTTP(w, r)
+	})
+
+	_, err = et.s.secretLeaseApply([]*structs.SecretLease{secretLeaseRevoked(stuck, structs.SecretLeaseRevokeOperator, time.Now())})
+	must.NoError(t, err)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		newSecretLeaseWatcher(et.s).run(stop)
+	}()
+	<-called
+
+	// The lease of the other engine ends now: its allocation is gone.
+	store := et.s.fsm.State()
+	index, err := store.LatestIndex()
+	must.NoError(t, err)
+	alloc, err := store.AllocByID(nil, lease.AllocID)
+	must.NoError(t, err)
+	alloc = alloc.Copy()
+	alloc.ClientStatus = structs.AllocClientStatusComplete
+	must.NoError(t, store.UpdateAllocsFromClient(structs.MsgTypeTestSetup, index+1, []*structs.Allocation{alloc}))
+	must.Wait(t, wait.InitialSuccess(
+		wait.ErrorFunc(func() error {
+			if !et.lease(lease.ID).Revoked {
+				return errors.New("the lease is not revoked")
+			}
+			if !op.isRevoked(lease.BackendRef) {
+				return errors.New("the operator does not know of the revocation")
+			}
+			return nil
+		}),
+		wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
+
+	// The end of the term ends the call too.
+	close(stop)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watcher still runs")
+	}
 }
