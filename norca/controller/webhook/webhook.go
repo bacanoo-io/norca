@@ -293,6 +293,14 @@ func handler(fn func(ctx context.Context, req *Request) (*Response, error)) http
 	})
 }
 
+// The time that a client has for the headers of a request, and for all of it.
+// Without a limit a client that sends nothing more keeps its connection for
+// ever. An idle connection is closed after requestTimeout too.
+const (
+	headerTimeout  = 10 * time.Second
+	requestTimeout = 2 * time.Minute
+)
+
 // reloadEvery is how often the files of the certificate are read again.
 const reloadEvery = time.Minute
 
@@ -357,7 +365,7 @@ func ListenAndServeTLS(ctx context.Context, addr, certFile, keyFile string, h ht
 // Serve serves the handler on the listener until ctx is done. When ctx is
 // done it waits (up to 5 seconds) for the requests in progress to finish.
 func Serve(ctx context.Context, ln net.Listener, h http.Handler) error {
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: headerTimeout, ReadTimeout: requestTimeout}
 	// clean room bugfix: the shutdown goroutine waited for ctx only, so it
 	// leaked when serving failed (until ctx was done, forever with a
 	// background context), and Serve returned as soon as the shutdown

@@ -284,6 +284,9 @@ func (s *OwnedJobsSource) apply(ev *api.Event, sc *SourceContext) {
 			if job.ModifyIndex != nil {
 				modifyIndex = *job.ModifyIndex
 			}
+			// A purged job stays in the index until the next listing: its
+			// allocations and evaluations go on after this event, and their
+			// changes reach the owner through the index.
 			s.owned[jobKey(ns, *job.ID)] = ownedJob{owner: owner, modifyIndex: modifyIndex}
 		} else if prev, had := s.owned[jobKey(ns, *job.ID)]; had {
 			// The owner reference was removed: the previous owner has

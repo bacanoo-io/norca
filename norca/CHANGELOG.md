@@ -712,6 +712,10 @@ BUG FIXES:
 
 * controllers: `webhook.ListenAndServeTLS` reads the files of its certificate again every minute, so a renewed certificate is used without a restart of the webhook. Before, the servers could not call the webhook any more once the certificate of its start had expired.
 
+* controllers: `webhook.Serve` and `ListenAndServeTLS` of the SDK close a connection whose request is not complete after 2 minutes, and one without a request after the same time. Before, only the headers had a limit, of 10 seconds, and a client that sent nothing more kept its connection for ever.
+
+* controllers: An operator of dynamic secrets that uses the SDK (`controller/secrets`) writes the reason of a failed request to its log, with the default logger of `log/slog`. The answer to the servers says nothing, as before, and the reason was nowhere. An `Issue` that returns no credential and no error is a failure now. `secrets.Serve` leaves no goroutine behind when it cannot listen.
+
 * controllers: A defaulting webhook of the SDK (`webhook.Defaulting`) sends a patch of the fields of the spec that it changed. Before, it replaced the whole spec, and an integer above 2^53 in a field that it did not touch lost digits. The function finds the numbers of the spec as `json.Number` instead of `float64`. A spec that the function leaves without a JSON form is a failure of the webhook, and no longer replaces the spec with nothing.
 
 * controllers: `AdoptJobs` keeps a change of a job that is made at the same time, such as a new count or a new version. Before, the job was registered as it was read, and the change was lost.

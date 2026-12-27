@@ -34,7 +34,9 @@
 //     with each change and periodically. It must be idempotent and accept
 //     unknown references. A reference is the lease ID when the issue did not
 //     finish, so keep the lease ID with what you create.
-//   - The items are never logged by this package. Don't log them either.
+//   - The items are never logged by this package. Don't log them either, and
+//     keep them out of your errors: an error is logged with the default logger
+//     of log/slog.
 //   - Keep no state the leader needs: after a failure, the leases of the
 //     leader are the truth.
 package secrets
@@ -45,6 +47,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -146,14 +149,19 @@ type Invalid struct{ Reason string }
 func (e *Invalid) Error() string { return e.Reason }
 
 // Handler serves a backend. Failures answer with a status only: the leader
-// doesn't pass a body on, and it can't hold a credential by accident.
+// doesn't pass a body on, and it can't hold a credential by accident. The
+// reason goes to the log of the operator.
 func Handler(b Backend) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("POST "+PathIssue, call(func(ctx context.Context, req *IssueRequest) (*Credential, error) {
 		if req.LeaseID == "" {
 			return nil, &Invalid{Reason: "a lease ID is required"}
 		}
-		return b.Issue(ctx, req)
+		cred, err := b.Issue(ctx, req)
+		if err == nil && cred == nil {
+			return nil, errors.New("the backend returned no credential")
+		}
+		return cred, err
 	}))
 	mux.Handle("POST "+PathRenew, call(func(ctx context.Context, req *RenewRequest) (*Renewal, error) {
 		return b.Renew(ctx, req)
@@ -176,6 +184,9 @@ func call[Req, Resp any](fn func(context.Context, *Req) (*Resp, error)) http.Han
 			return
 		}
 		resp, err := fn(r.Context(), &req)
+		if err != nil {
+			slog.WarnContext(r.Context(), "a request of the secret operator failed", "path", r.URL.Path, "error", err)
+		}
 		var invalid *Invalid
 		switch {
 		case errors.As(err, &invalid):
@@ -187,6 +198,7 @@ func call[Req, Resp any](fn func(context.Context, *Req) (*Resp, error)) http.Han
 		}
 		data, err := json.Marshal(resp)
 		if err != nil {
+			slog.ErrorContext(r.Context(), "an answer of the secret operator can't be encoded", "path", r.URL.Path, "error", err)
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
@@ -202,6 +214,9 @@ func Serve(ctx context.Context, addr string, certs *TLS, b Backend) error {
 	if err != nil {
 		return err
 	}
+	// It ends the goroutine below also when serving fails.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	srv := &http.Server{Addr: addr, Handler: Handler(b), TLSConfig: config, ReadHeaderTimeout: 10 * time.Second}
 	stopped := make(chan struct{})
 	go func() {
@@ -211,9 +226,11 @@ func Serve(ctx context.Context, addr string, certs *TLS, b Backend) error {
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
 	}()
-	if err := srv.ListenAndServeTLS("", ""); !errors.Is(err, http.ErrServerClosed) {
+	err = srv.ListenAndServeTLS("", "")
+	cancel()
+	<-stopped
+	if !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serving the operator: %w", err)
 	}
-	<-stopped
 	return nil
 }

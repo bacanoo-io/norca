@@ -15,12 +15,15 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -246,5 +249,57 @@ func TestServe_Stops(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not stop")
+	}
+}
+
+// The answer of a failed call says nothing, so the operator finds the cause in
+// its log.
+func TestHandler_FailureIsLogged(t *testing.T) {
+	var out bytes.Buffer
+	last := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
+	t.Cleanup(func() { slog.SetDefault(last) })
+
+	for _, err := range []error{errors.New("the database is down"), &Invalid{Reason: "the param cn is unknown"}} {
+		out.Reset()
+		rec := post(t, Handler(&fakeBackend{err: err}), PathIssue, `{"LeaseID":"l1"}`)
+		if rec.Body.Len() != 0 {
+			t.Errorf("the answer has a body: %s", rec.Body)
+		}
+		if got := out.String(); !strings.Contains(got, err.Error()) || !strings.Contains(got, PathIssue) {
+			t.Errorf("the log does not name the call and %q: %s", err, got)
+		}
+	}
+}
+
+// noCredential is a backend that forgets the credential.
+type noCredential struct{ fakeBackend }
+
+func (*noCredential) Issue(context.Context, *IssueRequest) (*Credential, error) { return nil, nil }
+
+func TestHandler_NoCredential(t *testing.T) {
+	rec := post(t, Handler(&noCredential{}), PathIssue, `{"LeaseID":"l1"}`)
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("no credential was answered with %d: %s", rec.Code, rec.Body)
+	}
+}
+
+// A caller that tries again after Serve could not listen collects no
+// goroutines.
+func TestServe_NoGoroutineLeftAfterFailure(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	certs := writeWorkload(t, newTestCA(t))
+	for range 5 {
+		if err := Serve(t.Context(), ln.Addr().String(), certs, &fakeBackend{}); err == nil {
+			t.Fatal("the port is in use")
+		}
+	}
+	buf := make([]byte, 1<<20)
+	if stacks := string(buf[:runtime.Stack(buf, true)]); strings.Contains(stacks, "secrets.Serve.func") {
+		t.Errorf("goroutines of Serve are left:\n%s", stacks)
 	}
 }
