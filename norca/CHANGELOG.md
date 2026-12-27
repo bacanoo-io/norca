@@ -220,6 +220,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* csi: The list of the volumes of a plugin (`GET /v1/volumes?type=csi&plugin_id=<id>`) wakes a reader that waits for a change, has only the volumes whose ID begins with the `prefix`, and works for all namespaces (`namespace=*`). Before, the reader waited until its time was over, volumes with another prefix were in the list, and the list of all namespaces was empty.
+
 * csi: A reader that waits for a change of CSI plugins (`GET /v1/plugins` and `/v1/plugin/csi/<id>` with an `index`) learns that a plugin lost a node because an allocation ended, and that a plugin was deleted. Before, it slept on until its time was over.
 
 * jobs: Two jobs of a namespace whose IDs differ only in upper and lower case, such as `Web` and `web`, have versions, sources and evaluations of their own. Before, one overwrote the versions of the other, so a revert could take the wrong specification, and a finished evaluation of one cancelled the blocked evaluation of the other. In the same way, the variables of the namespaces `Dev` and `dev` are counted apart for their quotas.

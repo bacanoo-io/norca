@@ -2767,14 +2767,13 @@ func (s *StateStore) CSIVolumesByPluginID(ws memdb.WatchSet, namespace, prefix, 
 	if err != nil {
 		return nil, fmt.Errorf("volume lookup failed: %v", err)
 	}
+	ws.Add(iter.WatchCh())
 
 	// Filter the iterator by namespace
 	f := func(raw interface{}) bool {
-		v, ok := raw.(*structs.CSIVolume)
-		if !ok {
-			return false
-		}
-		return v.Namespace != namespace && strings.HasPrefix(v.ID, prefix)
+		v := raw.(*structs.CSIVolume)
+		return namespace != structs.AllNamespacesSentinel && v.Namespace != namespace ||
+			!strings.HasPrefix(v.ID, prefix)
 	}
 
 	wrap := memdb.NewFilterIterator(iter, f)
