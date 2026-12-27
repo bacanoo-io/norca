@@ -6,7 +6,9 @@ package fingerprint
 
 import (
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -28,6 +30,11 @@ func NewCNIFingerprint(logger hclog.Logger) Fingerprint {
 func (f *CNIFingerprint) Fingerprint(req *FingerprintRequest, resp *FingerprintResponse) error {
 	confDir := req.Config.CNIConfigDir
 	networks := map[string]struct{}{}
+
+	// This runs again when the agent reloads its configuration, and networks may
+	// be gone then. A response with an error is not used.
+	resp.AllCNINetworks = true
+
 	if _, err := os.Stat(confDir); os.IsNotExist(err) {
 		f.logger.Debug("CNI config dir is not set or does not exist, skipping", "cni_config_dir", confDir)
 		resp.Detected = false
@@ -71,7 +78,7 @@ func (f *CNIFingerprint) Fingerprint(req *FingerprintRequest, resp *FingerprintR
 	var nodeNetworks structs.Networks
 	var newNodeNetworks []*structs.NodeNetworkResource
 
-	for name := range networks {
+	for _, name := range slices.Sorted(maps.Keys(networks)) {
 		mode := fmt.Sprintf("cni/%s", name)
 		nodeNetworks = append(nodeNetworks, &structs.NetworkResource{
 			Mode: mode,

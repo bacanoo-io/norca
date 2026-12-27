@@ -25,6 +25,7 @@ import (
 	"path"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,7 +55,6 @@ import (
 	"github.com/ryanuber/go-glob"
 	"golang.org/x/crypto/blake2b"
 	"golang.org/x/exp/maps"
-	"golang.org/x/exp/slices"
 )
 
 var (
@@ -3078,6 +3078,12 @@ type NodeNetworkResource struct {
 	Addresses []NodeNetworkAddress // not valid for cni, for bridge there will only be 1 ip
 }
 
+// sameNetwork returns whether both describe one network of the node. A CNI
+// network has no device; its mode has the name.
+func (n *NodeNetworkResource) sameNetwork(o *NodeNetworkResource) bool {
+	return n.Device == o.Device && (n.Device != "" || n.Mode == o.Mode)
+}
+
 func (n *NodeNetworkResource) Equal(o *NodeNetworkResource) bool {
 	return reflect.DeepEqual(n, o)
 }
@@ -3588,6 +3594,13 @@ func (n *NodeResources) Comparable() *ComparableResources {
 	return c
 }
 
+// RemoveCNINetworks removes the CNI networks.
+func (n *NodeResources) RemoveCNINetworks() {
+	isCNI := func(mode string) bool { return strings.HasPrefix(mode, "cni/") }
+	n.Networks = slices.DeleteFunc(n.Networks, func(nw *NetworkResource) bool { return isCNI(nw.Mode) })
+	n.NodeNetworks = slices.DeleteFunc(n.NodeNetworks, func(nw *NodeNetworkResource) bool { return isCNI(nw.Mode) })
+}
+
 func (n *NodeResources) Merge(o *NodeResources) {
 	if o == nil {
 		return
@@ -3607,22 +3620,14 @@ func (n *NodeResources) Merge(o *NodeResources) {
 
 	if len(o.NodeNetworks) != 0 {
 		for _, nw := range o.NodeNetworks {
-			if i, nnw := lookupNetworkByDevice(n.NodeNetworks, nw.Device); nnw != nil {
+			i := slices.IndexFunc(n.NodeNetworks, nw.sameNetwork)
+			if i >= 0 {
 				n.NodeNetworks[i] = nw
 			} else {
 				n.NodeNetworks = append(n.NodeNetworks, nw)
 			}
 		}
 	}
-}
-
-func lookupNetworkByDevice(nets []*NodeNetworkResource, name string) (int, *NodeNetworkResource) {
-	for i, nw := range nets {
-		if nw.Device == name {
-			return i, nw
-		}
-	}
-	return 0, nil
 }
 
 func (n *NodeResources) Equal(o *NodeResources) bool {
@@ -3667,19 +3672,7 @@ func (ns *Networks) Equal(o *Networks) bool {
 	if ns == nil || o == nil {
 		return false
 	}
-	if len(*ns) != len(*o) {
-		return false
-	}
-SETEQUALS:
-	for _, ne := range *ns {
-		for _, oe := range *o {
-			if ne.Equal(oe) {
-				continue SETEQUALS
-			}
-		}
-		return false
-	}
-	return true
+	return helper.ElementsEqual(*ns, *o)
 }
 
 // DevicesEquals returns true if the two device arrays are set equal
@@ -3701,22 +3694,7 @@ func DevicesEquals(d1, d2 []*NodeDeviceResource) bool {
 }
 
 func NodeNetworksEquals(n1, n2 []*NodeNetworkResource) bool {
-	if len(n1) != len(n2) {
-		return false
-	}
-
-	netMap := make(map[string]*NodeNetworkResource, len(n1))
-	for _, n := range n1 {
-		netMap[n.Device] = n
-	}
-	for _, otherN := range n2 {
-		if n, ok := netMap[otherN.Device]; !ok || !n.Equal(otherN) {
-			return false
-		}
-	}
-
-	return true
-
+	return helper.ElementsEqual(n1, n2)
 }
 
 // NodeCpuResources captures the CPU resources of the node.

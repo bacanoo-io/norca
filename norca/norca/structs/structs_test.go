@@ -7457,6 +7457,49 @@ func TestNodeResources_Merge(t *testing.T) {
 	}, res)
 }
 
+func TestNodeResources_MergeCNINetworks(t *testing.T) {
+	ci.Parallel(t)
+
+	cni := func(names ...string) *NodeResources {
+		n := &NodeResources{}
+		for _, name := range names {
+			n.Networks = append(n.Networks, &NetworkResource{Mode: "cni/" + name})
+			n.NodeNetworks = append(n.NodeNetworks, &NodeNetworkResource{Mode: "cni/" + name})
+		}
+		return n
+	}
+	host := func() *NodeResources {
+		return &NodeResources{
+			// one for each address of the interface
+			Networks: Networks{
+				{Mode: "host", Device: "eth0", IP: "10.0.0.1"},
+				{Mode: "host", Device: "eth0", IP: "fd00::1"},
+			},
+			NodeNetworks: []*NodeNetworkResource{{Mode: "host", Device: "eth0"}},
+		}
+	}
+
+	node := host()
+	node.Merge(cni("a", "b"))
+	must.Len(t, 4, node.Networks)
+	must.Len(t, 3, node.NodeNetworks)
+	must.True(t, node.Equal(node.Copy()))
+
+	// Another network of the same number is a change.
+	other := host()
+	other.Merge(cni("a", "c"))
+	must.False(t, node.Equal(other))
+	must.False(t, other.Equal(node))
+
+	// The order is none.
+	other = host()
+	other.Merge(cni("b", "a"))
+	must.True(t, node.Equal(other))
+
+	node.RemoveCNINetworks()
+	must.Eq(t, host(), node)
+}
+
 func TestAllocatedPortMapping_Equal(t *testing.T) {
 	ci.Parallel(t)
 

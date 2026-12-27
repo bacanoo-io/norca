@@ -24,6 +24,10 @@ type FingerprintResponse struct {
 	Resources     *structs.Resources // COMPAT(0.10): Remove in 0.10
 	NodeResources *structs.NodeResources
 
+	// AllCNINetworks is set when the networks of NodeResources are all CNI
+	// networks of the node: any other is removed from it.
+	AllCNINetworks bool
+
 	// Detected is a boolean indicating whether the fingerprinter detected
 	// if the resource was available
 	Detected bool

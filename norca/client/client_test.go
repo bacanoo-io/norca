@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -1486,6 +1487,75 @@ func TestClient_UpdateNodeFromDevicesAccumulates(t *testing.T) {
 
 	assert.EqualValues(t, expectedResources2, conf.Node.NodeResources)
 
+}
+
+// TestClient_ReloadCNINetworks asserts that the node has the CNI networks of
+// the configuration directory after each reload: none twice, and none whose
+// file is gone.
+func TestClient_ReloadCNINetworks(t *testing.T) {
+	ci.Parallel(t)
+
+	dir := t.TempDir()
+	write := func(name string) {
+		conf := fmt.Sprintf(`{"cniVersion": "0.4.0", "name": %q, "type": "bridge"}`, name)
+		must.NoError(t, os.WriteFile(filepath.Join(dir, name+".conf"), []byte(conf), 0o644))
+	}
+	write("a")
+	write("b")
+	client, cleanup := TestClient(t, func(c *config.Config) {
+		c.CNIConfigDir = dir
+		c.Node.NodeResources = nil // as an agent starts, so that the client sets the ports too
+	})
+	defer cleanup()
+
+	networks := func() (modes, nodeModes []string) {
+		resources := client.GetConfig().Node.NodeResources
+		for _, nw := range resources.Networks {
+			if strings.HasPrefix(nw.Mode, "cni/") {
+				modes = append(modes, nw.Mode)
+			}
+		}
+		for _, nw := range resources.NodeNetworks {
+			if strings.HasPrefix(nw.Mode, "cni/") {
+				nodeModes = append(nodeModes, nw.Mode)
+			}
+		}
+		return modes, nodeModes
+	}
+	assertNetworks := func(want ...string) {
+		t.Helper()
+		modes, nodeModes := networks()
+		must.SliceContainsAll(t, want, modes)
+		must.SliceContainsAll(t, want, nodeModes)
+	}
+	assertNetworks("cni/a", "cni/b")
+
+	// Nothing changed, so the servers get no update of the node: the client
+	// replaces its configuration only for one. Another one of its fingerprints
+	// may have a change at the same time, so there is more than one try.
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			before := client.GetConfig()
+			client.fingerprintManager.Reload()
+			return before == client.GetConfig()
+		}),
+		wait.Timeout(10*time.Second), wait.Gap(100*time.Millisecond),
+	))
+	assertNetworks("cni/a", "cni/b")
+
+	must.NoError(t, os.Remove(filepath.Join(dir, "a.conf")))
+	write("c")
+	client.fingerprintManager.Reload()
+	assertNetworks("cni/b", "cni/c")
+
+	// A file that can't be read leaves the networks as they are.
+	must.NoError(t, os.WriteFile(filepath.Join(dir, "d.conf"), []byte("{"), 0o644))
+	client.fingerprintManager.Reload()
+	assertNetworks("cni/b", "cni/c")
+
+	must.NoError(t, os.RemoveAll(dir))
+	client.fingerprintManager.Reload()
+	assertNetworks()
 }
 
 // TestClient_ReservedCoresTakeCPU: the node reports the MHz of its reserved cores as

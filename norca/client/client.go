@@ -1824,6 +1824,10 @@ func (c *Client) updateNodeFromFingerprint(response *fingerprint.FingerprintResp
 		}
 	}
 
+	if response.AllCNINetworks {
+		newConfig.Node.NodeResources.RemoveCNINetworks()
+	}
+
 	// update the response networks with the config
 	// if we still have node changes, merge them
 	if response.NodeResources != nil {
@@ -1832,7 +1836,6 @@ func (c *Client) updateNodeFromFingerprint(response *fingerprint.FingerprintResp
 			newConfig)
 		if !newConfig.Node.NodeResources.Equal(response.NodeResources) {
 			newConfig.Node.NodeResources.Merge(response.NodeResources)
-			nodeHasChanged = true
 		}
 
 		response.NodeResources.MinDynamicPort = newConfig.MinDynamicPort
@@ -1857,6 +1860,12 @@ func (c *Client) updateNodeFromFingerprint(response *fingerprint.FingerprintResp
 				nodeHasChanged = true
 			}
 		}
+	}
+
+	// A response has a part of the resources only, so what the node had and what
+	// it has now are compared.
+	if !newConfig.Node.NodeResources.Equal(c.config.Node.NodeResources) {
+		nodeHasChanged = true
 	}
 
 	if nodeHasChanged {
