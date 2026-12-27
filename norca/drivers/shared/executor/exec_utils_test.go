@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -125,4 +126,28 @@ func TestUniversalExecutor_NoLogs(t *testing.T) {
 			must.Eq(t, 3, state.ExitCode)
 		})
 	}
+}
+
+// The size of a terminal is changed while the session ends: the file is closed then, and its
+// number may belong to another file.
+func TestSetTTYSize(t *testing.T) {
+	ci.Parallel(t)
+	ptm, tty, err := pty.Open()
+	must.NoError(t, err)
+	defer tty.Close()
+	must.NoError(t, setTTYSize(ptm, 33, 44))
+	rows, cols, err := pty.Getsize(tty)
+	must.NoError(t, err)
+	must.Eq(t, []int{33, 44}, []int{rows, cols})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for setTTYSize(ptm, 33, 44) == nil {
+		}
+	}()
+	time.Sleep(10 * time.Millisecond)
+	must.NoError(t, ptm.Close())
+	<-done
+	must.ErrorIs(t, setTTYSize(ptm, 33, 44), os.ErrClosed)
 }

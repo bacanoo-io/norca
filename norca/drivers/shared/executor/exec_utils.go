@@ -6,6 +6,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -205,7 +206,7 @@ func handleStdin(logger hclog.Logger, stdin io.WriteCloser, stream drivers.ExecT
 			}
 		} else if m.TtySize != nil {
 			err := setTTYSize(stdin, m.TtySize.Height, m.TtySize.Width)
-			if err != nil {
+			if err != nil && !errors.Is(err, os.ErrClosed) {
 				errCh <- fmt.Errorf("failed to resize tty: %v", err)
 				return
 			}
