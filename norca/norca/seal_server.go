@@ -56,6 +56,10 @@ type sealManager struct {
 	// they reconstruct the unseal key, the key moves to shares.
 	unsealer *seal.Shares
 
+	// unsealLock serializes the shares entered, from the check whether the
+	// server is sealed until its key is in shares.
+	unsealLock sync.Mutex
+
 	// sealedShares stands for a shares seal whose key this server does not
 	// hold: it is never available, so unwrapping with it reports sealed.
 	sealedShares *seal.Shares
@@ -390,12 +394,25 @@ func (m *sealManager) sharesInfo() *structs.SealInfo {
 // unseal enters one unseal share. Once the threshold is reached and the key
 // is verified, the keystore is unwrapped and the secret store core unseals.
 func (m *sealManager) unseal(share []byte) error {
+	unsealed, err := m.enterShare(share)
+	if err != nil || !unsealed {
+		return err
+	}
+	m.onKeyAdded()
+	return nil
+}
+
+// enterShare adds a share to the unsealer, and reports whether it unsealed the
+// server.
+func (m *sealManager) enterShare(share []byte) (bool, error) {
+	m.unsealLock.Lock()
+	defer m.unsealLock.Unlock()
 	info := m.sharesInfo()
 	if info == nil {
-		return errors.New("the region has no shares seal to unseal")
+		return false, errors.New("the region has no shares seal to unseal")
 	}
 	if m.available(info) {
-		return nil
+		return false, nil
 	}
 	threshold := info.Threshold
 	if threshold == 0 {
@@ -414,22 +431,18 @@ func (m *sealManager) unseal(share []byte) error {
 		}
 		return seal.ErrUnsealFailed
 	})
-	if err != nil {
-		return err
-	}
-	if !unsealed {
-		return nil
+	if err != nil || !unsealed {
+		return false, err
 	}
 	_, key := m.unsealer.Key()
 	m.unsealer.Clear()
 	err = m.addSharesKey(info, key)
 	clear(key)
 	if err != nil {
-		return err
+		return false, err
 	}
 	m.logger.Info("server unsealed", "key_id", info.KeyID)
-	m.onKeyAdded()
-	return nil
+	return true, nil
 }
 
 // onKeyAdded unwraps the keys of the keystore that were sealed and wakes

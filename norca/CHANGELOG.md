@@ -226,6 +226,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* seal: Two unseal shares that arrive at the same time no longer give an error for a server that they unsealed, and none of them stays behind for the next unseal.
+
 * seal: The recovery of a restored secret store with old shares works also if one or two of the shares entered belong to another key. Before, one wrong share made the recovery impossible, and nothing said so. `norca operator unseal -recover` says what to do when all old shares are entered and do not fit.
 
 * secrets: An operator of a secret engine that takes a call and does not answer no longer holds up the revocations of the other engines, nor the end of leases. The leader calls the operators beside each other, and those that failed before have places of their own.
