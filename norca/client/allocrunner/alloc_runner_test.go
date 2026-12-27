@@ -2060,7 +2060,7 @@ func TestAllocRunner_TaskFailed_KillTG(t *testing.T) {
 
 		found := false
 		for _, e := range state1.Events {
-			if e.Type != structs.TaskSiblingFailed {
+			if e.Type == structs.TaskSiblingFailed {
 				found = true
 			}
 		}

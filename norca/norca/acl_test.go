@@ -394,8 +394,8 @@ func TestResolveACLToken(t *testing.T) {
 
 				// Perform the function call which should result in finding the
 				// token has expired.
-				aclResp, err := testServer.ResolveToken(uuid.Generate())
-				require.Equal(t, structs.ErrTokenNotFound, err)
+				aclResp, err := testServer.ResolveToken(token.SecretID)
+				require.Equal(t, structs.ErrTokenExpired, err)
 				require.Nil(t, aclResp)
 			},
 		},
@@ -668,8 +668,8 @@ func TestResolveSecretToken(t *testing.T) {
 
 				// Perform the function call which should result in finding the
 				// token has expired.
-				tokenResp, err := testServer.ResolveSecretToken(uuid.Generate())
-				require.Equal(t, structs.ErrTokenNotFound, err)
+				tokenResp, err := testServer.ResolveSecretToken(token.SecretID)
+				require.Equal(t, structs.ErrTokenExpired, err)
 				require.Nil(t, tokenResp)
 			},
 		},
