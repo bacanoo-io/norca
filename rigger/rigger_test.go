@@ -49,6 +49,10 @@ func (fakeReleases) Plan(context.Context, host.ApplyRequest) (host.Plan, error) 
 	return host.Plan{}, nil
 }
 
+func (fakeReleases) PlanUninstall(context.Context, host.ReleaseRef) (host.Plan, error) {
+	return host.Plan{}, nil
+}
+
 func (fakeReleases) Drift(context.Context, host.ReleaseRef) (host.Drift, error) {
 	return host.Drift{}, nil
 }
@@ -61,7 +65,9 @@ func (fakeReleases) Rollback(context.Context, host.ReleaseRef, uint64) (host.Rev
 	return host.Revision{}, nil
 }
 
-func (fakeReleases) Uninstall(context.Context, host.ReleaseRef) error { return nil }
+func (fakeReleases) Uninstall(context.Context, host.ReleaseRef, host.UninstallOptions) error {
+	return nil
+}
 
 type fakeSecrets struct{ id int }
 

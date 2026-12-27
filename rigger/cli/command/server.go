@@ -83,7 +83,7 @@ func valuesHCL(values rigger.Values) string {
 // else of --region or NORCA_REGION, else of none: the agent of NORCA_ADDR
 // answers for its own region, whose servers then take the stack as theirs.
 func serverStack(ctx context.Context, logger *slog.Logger, stderr io.Writer, f *stackFlags) (*api.Client, *api.RiggerStackRequest, error) {
-	req := &api.RiggerStackRequest{Source: f.address, Version: f.version, Prune: f.prune, Adopt: f.adopt}
+	req := &api.RiggerStackRequest{Source: f.address, Version: f.version, Prune: f.prune, Adopt: f.adopt, PurgeSecrets: f.purgeSecrets}
 	namespace, region := f.namespace, f.region
 
 	// The variables of a published stack are known to the servers only: its
@@ -700,7 +700,9 @@ func serverInstallFiles(ctx context.Context, logger *slog.Logger, stderr io.Writ
 		return nil, nil, err
 	}
 
-	return &api.RiggerInstallRequest{Release: f.name, Files: files, Adopt: f.adopt, Timeout: f.timeout}, values, nil
+	return &api.RiggerInstallRequest{
+		Release: f.name, Files: files, Adopt: f.adopt, PurgeSecrets: f.purgeSecrets, Timeout: f.timeout,
+	}, values, nil
 }
 
 // serverInstallFetched is the request of an install of a module the

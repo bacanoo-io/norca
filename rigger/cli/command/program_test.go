@@ -415,7 +415,6 @@ const (
 	// have.
 	optServerFlag = "--server"
 	shopDir       = "./shop"
-	cmdUninstall  = "uninstall"
 	cmdCache      = "cache"
 	operationName = "op1"
 )

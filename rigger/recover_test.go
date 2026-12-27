@@ -183,7 +183,7 @@ func clusterOperations(t *testing.T, job *rigger.Module, st *rigger.Stack, plan 
 			return err
 		}},
 		{name: "destroy stack", run: func(e *rigger.Engine) error {
-			_, err := e.DestroyStack(t.Context(), st)
+			_, err := e.DestroyStack(t.Context(), st, rigger.DestroyOptions{})
 
 			return err
 		}},

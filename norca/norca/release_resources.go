@@ -792,7 +792,7 @@ func (op *releaseOp) deleteResourceAt(ref *structs.ReleaseResourceRef, index *ui
 		return nil
 	case structs.ReleaseResourceNamespace:
 		err = srv.RPC("Namespace.DeleteNamespaces", &structs.NamespaceDeleteRequest{
-			Namespaces: []string{ref.Name}, WriteRequest: op.writeRequest(""),
+			Namespaces: []string{ref.Name}, PurgeSecrets: op.purgeSecrets, WriteRequest: op.writeRequest(""),
 		}, &generic)
 	case structs.ReleaseResourceQuota:
 		err = srv.RPC("Quota.DeleteQuotaSpecs", &structs.QuotaSpecDeleteRequest{

@@ -33,6 +33,10 @@ type RiggerStackRequest struct {
 	ValuesJSON json.RawMessage `json:",omitempty"`
 	Prune      bool
 	Adopt      bool
+	// PurgeSecrets deletes the secrets and the secret engines of the
+	// namespaces that the releases delete with them (RiggerChange.Purge). An
+	// apply or a destroy that would do so without it starts nothing.
+	PurgeSecrets bool `json:",omitempty"`
 	// Origin is where the files of the stack came from; only with Files.
 	Origin *RiggerStackOrigin `json:",omitempty"`
 }
@@ -166,10 +170,13 @@ type RiggerOperationSpec struct {
 	Version     string `json:"version,omitempty"`
 	FilesDigest string `json:"filesDigest,omitempty"`
 	// Origin is where the sender of a local stack fetched it from.
-	Origin      *RiggerStackOrigin `json:"origin,omitempty"`
-	Prune       bool               `json:"prune,omitempty"`
-	Adopt       bool               `json:"adopt,omitempty"`
-	RequestedBy string             `json:"requestedBy,omitempty"`
+	Origin *RiggerStackOrigin `json:"origin,omitempty"`
+	Prune  bool               `json:"prune,omitempty"`
+	Adopt  bool               `json:"adopt,omitempty"`
+	// PurgeSecrets reports that the request agreed to the deletion of the
+	// secrets of the namespaces the operation deletes.
+	PurgeSecrets bool   `json:"purgeSecrets,omitempty"`
+	RequestedBy  string `json:"requestedBy,omitempty"`
 	// Sources are the modules and parts of the stack as the servers checked
 	// them when they loaded its package.
 	Sources []RiggerCheckedSource `json:"sources,omitempty"`

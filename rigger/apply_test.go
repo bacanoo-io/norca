@@ -299,14 +299,14 @@ func (c *cancelDuringWrite) Apply(ctx context.Context, req host.ApplyRequest) (h
 	return c.fakeCluster.Apply(ctx, req)
 }
 
-func (c *cancelDuringWrite) Uninstall(ctx context.Context, ref host.ReleaseRef) error {
+func (c *cancelDuringWrite) Uninstall(ctx context.Context, ref host.ReleaseRef, opts host.UninstallOptions) error {
 	c.cancel()
 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	return c.fakeCluster.Uninstall(ctx, ref)
+	return c.fakeCluster.Uninstall(ctx, ref, opts)
 }
 
 // A cancel during an apply, a prune or a destroy takes effect between two
@@ -372,7 +372,7 @@ func cancelledPruneAndDestroy(t *testing.T, e *rigger.Engine, c *cancelDuringWri
 		t.Fatal(diags)
 	}
 
-	removed, err := e.DestroyStack(ctx, s)
+	removed, err := e.DestroyStack(ctx, s, rigger.DestroyOptions{})
 	if !errors.Is(err, context.Canceled) || len(removed) != 1 || len(f.removed) != 2 {
 		t.Fatalf("DestroyStack() = %v, %v, removed %v; want the first release removed and the rest stopped", removed, err, f.removed)
 	}
@@ -382,8 +382,8 @@ func cancelledPruneAndDestroy(t *testing.T, e *rigger.Engine, c *cancelDuringWri
 // right before this one does: its uninstall finds none.
 type goneMeanwhile struct{ *fakeCluster }
 
-func (c goneMeanwhile) Uninstall(ctx context.Context, ref host.ReleaseRef) error {
-	if err := c.fakeCluster.Uninstall(ctx, ref); err != nil {
+func (c goneMeanwhile) Uninstall(ctx context.Context, ref host.ReleaseRef, opts host.UninstallOptions) error {
+	if err := c.fakeCluster.Uninstall(ctx, ref, opts); err != nil {
 		return err
 	}
 
@@ -422,7 +422,7 @@ func TestApplyStack_UninstallOfAReleaseGone(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	if removed, err := e.DestroyStack(t.Context(), s); err != nil || len(removed) != 2 {
+	if removed, err := e.DestroyStack(t.Context(), s, rigger.DestroyOptions{}); err != nil || len(removed) != 2 {
 		t.Errorf("destroy of releases gone meanwhile = %v, %v; want both done", removed, err)
 	}
 }
@@ -478,7 +478,7 @@ func TestStack_StatusAndDestroyOfARecordWithoutRevision(t *testing.T) {
 		t.Errorf("releases of the status = %q, want app and db", names)
 	}
 
-	removed, err := e.DestroyStack(t.Context(), s)
+	removed, err := e.DestroyStack(t.Context(), s, rigger.DestroyOptions{})
 	if err != nil {
 		t.Fatalf("destroy of a stack with a record without its revision: %v", err)
 	}

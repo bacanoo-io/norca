@@ -311,8 +311,8 @@ type ReleasePlan struct {
 	// unchanged and that drifted is planned as an upgrade, which applies it
 	// again (design 9.3).
 	Drift []host.DriftEntry `json:"drift,omitempty"`
-	// Changes are the server's changes per resource of an install or an
-	// upgrade, from its dry run.
+	// Changes are the server's changes per resource of an install, an
+	// upgrade or a remove, from its dry run.
 	Changes []host.Change `json:"changes,omitempty"`
 	// Warnings are what the server's dry run said of the release.
 	Warnings  []string `json:"warnings,omitempty"`
@@ -689,8 +689,13 @@ func (e *Engine) planReleases(ctx context.Context, plan *StackPlan, res *eval.St
 
 	for _, rev := range owned {
 		if !inStack[rev.Release] {
+			changes, err := e.planUninstall(ctx, rev.Release)
+			if err != nil {
+				return nil, fmt.Errorf("release %s: %w", rev.Release.Name, err)
+			}
+
 			plan.Releases = append(plan.Releases, ReleasePlan{
-				Release: rev.Release, Action: ActionRemove, Module: rev.Module, Revision: rev.Number,
+				Release: rev.Release, Action: ActionRemove, Module: rev.Module, Revision: rev.Number, Changes: changes,
 			})
 		}
 	}
@@ -898,10 +903,11 @@ func (e *Engine) planNewRelease(ctx context.Context, rp ReleasePlan) (ReleasePla
 // serverPlan adds the servers' plan of the request of rp to it. A plan
 // writes nothing: it asks as a take-over would, of the release (Adopt) and
 // of the resources other releases own (TakeOwnership), to show what that
-// would change; the apply of it needs ApplyOptions.Adopt (CheckAdopt).
+// would change; the apply of it needs ApplyOptions.Adopt (CheckAdopt). So for
+// the secrets that go with a namespace (CheckPurge).
 func (e *Engine) serverPlan(ctx context.Context, rp ReleasePlan) (ReleasePlan, error) {
 	preview := rp.request
-	preview.Adopt, preview.TakeOwnership = true, true
+	preview.Adopt, preview.TakeOwnership, preview.PurgeSecrets = true, true, true
 
 	server, err := e.releases.Plan(ctx, preview)
 	if err != nil {

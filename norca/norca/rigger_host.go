@@ -396,6 +396,22 @@ func (r riggerReleases) Plan(ctx context.Context, req host.ApplyRequest) (host.P
 	return norcaapi.PlanOf(req.Release, aresp), nil
 }
 
+func (r riggerReleases) PlanUninstall(ctx context.Context, ref host.ReleaseRef) (host.Plan, error) {
+	var resp structs.ReleaseDeleteResponse
+	if err := r.h.srv.RPC("Release.Delete", &structs.ReleaseDeleteRequest{
+		Name: ref.Name, Propagation: structs.ReleasePropagationBackground, DryRun: true, PurgeSecrets: true, WriteRequest: r.h.write(ref.Namespace),
+	}, &resp); err != nil {
+		return host.Plan{}, notFoundErr(err)
+	}
+
+	changes, err := asAPI[[]*api.ReleaseResourceChange](resp.Changes)
+	if err != nil {
+		return host.Plan{}, err
+	}
+
+	return norcaapi.PlanOf(ref, &api.ReleaseApplyResponse{Changes: *changes}), nil
+}
+
 func (r riggerReleases) Drift(ctx context.Context, ref host.ReleaseRef) (host.Drift, error) {
 	var resp structs.ReleaseDriftResponse
 	if err := r.h.srv.RPC("Release.Drift", &structs.ReleaseDriftRequest{Name: ref.Name, WriteRequest: r.h.write(ref.Namespace)}, &resp); err != nil {
@@ -448,11 +464,11 @@ func (r riggerReleases) Rollback(ctx context.Context, ref host.ReleaseRef, numbe
 	return r.revision(ref, resp.Revision)
 }
 
-func (r riggerReleases) Uninstall(ctx context.Context, ref host.ReleaseRef) error {
+func (r riggerReleases) Uninstall(ctx context.Context, ref host.ReleaseRef, opts host.UninstallOptions) error {
 	var resp structs.ReleaseDeleteResponse
 
 	return notFoundErr(r.h.srv.RPC("Release.Delete", &structs.ReleaseDeleteRequest{
-		Name: ref.Name, Propagation: structs.ReleasePropagationBackground, WriteRequest: r.h.write(ref.Namespace),
+		Name: ref.Name, Propagation: structs.ReleasePropagationBackground, PurgeSecrets: opts.PurgeSecrets, WriteRequest: r.h.write(ref.Namespace),
 	}, &resp))
 }
 

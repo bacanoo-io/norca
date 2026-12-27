@@ -42,8 +42,10 @@ type stackFlags struct {
 	json    bool
 	prune   bool
 	adopt   bool
-	upgrade bool
-	region  string
+	// purgeSecrets is --purge-secrets.
+	purgeSecrets bool
+	upgrade      bool
+	region       string
 	// namespace is the namespace of a published stack on the servers (a
 	// stack in a directory names its own).
 	namespace string
@@ -71,7 +73,11 @@ const (
 	keyFlag       = "key"
 	pruneFlag     = "prune"
 	timeoutFlag   = "timeout"
+
+	purgeSecretsFlag = "purge-secrets"
 )
+
+const purgeSecretsUsage = "delete the secrets and the secret engines of a namespace that is deleted with it; without it nothing is changed when there are any"
 
 // stackDoc is the help of a stack command and the flags it shows; it
 // parses the others too, hidden, as each command took them all before.
@@ -155,7 +161,7 @@ The values of regions/<region>.vars.hcl of the stack go under those of
 --values and --var; the plan names the file (Region values:).`,
 		example: `  norca rigger stack plan --values values/prod.vars.hcl
   norca rigger stack plan acme/data-platform --version "~> 1.2" --values my.vars.hcl --json`,
-		flags: []string{valuesFlag, varFlag, jsonFlag, pruneFlag, adoptFlag, regionFlag, versionFlag, namespaceFlag},
+		flags: []string{valuesFlag, varFlag, jsonFlag, pruneFlag, adoptFlag, purgeSecretsFlag, regionFlag, versionFlag, namespaceFlag},
 	},
 	{
 		use:   "apply [dir|source]",
@@ -166,11 +172,13 @@ Ctrl-C cancels the operation before its next release; a second Ctrl-C
 leaves it running (norca rigger operation follow). A stack in a directory is
 packed with every source it uses. --prune uninstalls the releases the stack
 owns and no longer has; --adopt takes over releases another package manager
-applied or another stack owns.`,
+applied or another stack owns. An apply that deletes a namespace with secrets
+in it changes nothing without --purge-secrets, which deletes them too: they
+can't be restored, also not by a rollback.`,
 		example: `  norca rigger stack apply --values values/prod.vars.hcl
   norca rigger stack apply stacks/platform -f values/prod.vars.hcl --var replicas=3 --prune
   norca rigger stack apply acme/data-platform --version "~> 1.2" --namespace data`,
-		flags: []string{valuesFlag, varFlag, jsonFlag, pruneFlag, adoptFlag, regionFlag, versionFlag, namespaceFlag},
+		flags: []string{valuesFlag, varFlag, jsonFlag, pruneFlag, adoptFlag, purgeSecretsFlag, regionFlag, versionFlag, namespaceFlag},
 	},
 	{
 		use:   "status [dir|source]",
@@ -186,10 +194,12 @@ their resources drifted from what was applied.`,
 		use:   "destroy [dir|source]",
 		short: "Uninstall the releases of a stack",
 		long: `Uninstall the releases the stack owns in its cluster: its servers do it, as
-an operation whose log the command follows.`,
+an operation whose log the command follows. When it would delete a namespace
+with secrets in it, nothing is uninstalled without --purge-secrets, which
+deletes them too: they can't be restored.`,
 		example: `  norca rigger stack destroy
   norca rigger stack destroy acme/data-platform --namespace data`,
-		flags: []string{regionFlag, versionFlag, namespaceFlag},
+		flags: []string{purgeSecretsFlag, regionFlag, versionFlag, namespaceFlag},
 	},
 	{
 		use:   "publish [dir]",
@@ -267,6 +277,7 @@ func (a *app) newStackSubcommand(doc stackDoc) *cobra.Command {
 	flags.BoolVar(&f.json, jsonFlag, false, "write the plan or the status as JSON; apply: one document with the plan and the outcomes")
 	flags.BoolVar(&f.prune, pruneFlag, false, "uninstall the releases the stack owns and no longer has")
 	flags.BoolVar(&f.adopt, adoptFlag, false, "take over releases another package manager applied or another stack owns")
+	flags.BoolVar(&f.purgeSecrets, purgeSecretsFlag, false, purgeSecretsUsage)
 	flags.StringVar(&f.region, regionFlag, "", "the region to talk to, for a stack that names none (default: NORCA_REGION, else the region of the agent)")
 	flags.BoolVar(&f.upgrade, "upgrade", false, "take the newest version that meets each constraint, not the locked one")
 	flags.StringVar(&f.version, versionFlag, "", `a published stack: the version `+"`constraint`"+` ("~> 1.2"); none takes the newest`)
@@ -555,8 +566,9 @@ var planSigns = map[rigger.ReleaseAction]string{
 
 // writeChanges writes the warnings of the servers on a release and its
 // changes per resource: the namespace of a resource outside that of the
-// release, the action, the release it is taken from, why the servers would
-// refuse it or did not check it, and the lines of a job's diff.
+// release, the action, the release it is taken from, the secrets that go with
+// a namespace, why the servers would refuse it or did not check it, and the
+// lines of a job's diff.
 func writeChanges(w io.Writer, r rigger.ReleasePlan) {
 	for _, s := range r.Warnings {
 		_, _ = fmt.Fprintf(w, "      warning: %s\t\t\t\n", s)
@@ -576,6 +588,10 @@ func writeChanges(w io.Writer, r rigger.ReleasePlan) {
 			action += " (exists and no release owns it: taken over with --adopt)"
 		default:
 			action += " (taken over from release " + c.Owner + ", with --adopt)"
+		}
+
+		if c.Purge != "" {
+			action += " (deletes its secrets too: " + c.Purge + ", with --" + purgeSecretsFlag + ")"
 		}
 
 		_, _ = fmt.Fprintf(w, "      %s %s: %s\t\t\t\n", c.Kind, name, action)

@@ -66,7 +66,9 @@ test of the release. --timeout bounds the wait (by default the servers').`,
 	},
 	{
 		"uninstall <name>", "Uninstall a release",
-		`Uninstall a release of the namespace.`,
+		`Uninstall a release of the namespace. When it would delete a namespace with
+secrets in it, nothing is uninstalled without --purge-secrets, which deletes
+them too: they can't be restored.`,
 		`  norca rigger release uninstall web --namespace apps`,
 	},
 }
@@ -94,11 +96,13 @@ type releaseOptions struct {
 	adopt bool
 	// timeout is --timeout of test.
 	timeout time.Duration
+	// purgeSecrets is --purge-secrets of uninstall.
+	purgeSecrets bool
 }
 
 // newReleaseSubcommand is one command of rigger release. Each parses the
 // flags they all took before; --adopt shows for rollback only, --timeout
-// for test only.
+// for test only, --purge-secrets for uninstall only.
 func (a *app) newReleaseSubcommand(doc [4]string) *cobra.Command {
 	var (
 		namespace, region string
@@ -125,12 +129,15 @@ func (a *app) newReleaseSubcommand(doc [4]string) *cobra.Command {
 	flags.StringVar(&region, regionFlag, "", "the region to talk to")
 	flags.BoolVar(&opts.adopt, adoptFlag, false, "restore a revision of another manager or stack")
 	flags.DurationVar(&opts.timeout, timeoutFlag, 0, "how long to wait for the tests (default: the servers')")
+	flags.BoolVar(&opts.purgeSecrets, purgeSecretsFlag, false, purgeSecretsUsage)
 
 	switch name {
 	case "rollback":
 		showOnly(cmd, namespaceFlag, regionFlag, adoptFlag)
 	case cmdTest:
 		showOnly(cmd, namespaceFlag, regionFlag, timeoutFlag)
+	case cmdUninstall:
+		showOnly(cmd, namespaceFlag, regionFlag, purgeSecretsFlag)
 	default:
 		showOnly(cmd, namespaceFlag, regionFlag)
 	}
@@ -168,8 +175,8 @@ func releaseCommand(ctx context.Context, w io.Writer, releases *norcaapi.Release
 		return releaseRollback(ctx, w, releases, ref, args[1:], opts.adopt)
 	case cmdTest:
 		return releaseTest(ctx, w, releases, ref, opts.timeout)
-	case "uninstall":
-		if err := releases.Uninstall(ctx, ref); err != nil {
+	case cmdUninstall:
+		if err := releases.Uninstall(ctx, ref, host.UninstallOptions{PurgeSecrets: opts.purgeSecrets}); err != nil {
 			return err
 		}
 

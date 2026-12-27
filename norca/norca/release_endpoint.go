@@ -156,6 +156,7 @@ func (r *Release) applyInternal(args *structs.ReleaseApplyRequest, reply *struct
 		return err
 	}
 	defer cancel()
+	op.purgeSecrets = args.PurgeSecrets
 	in := &applyInput{
 		pack:           args.Pack,
 		description:    args.Description,
@@ -376,11 +377,17 @@ func (r *Release) Delete(args *structs.ReleaseDeleteRequest, reply *structs.Rele
 	}
 	defer metrics.MeasureSince([]string{"server", "release", "delete"}, time.Now())
 
+	// A dry run writes nothing, so reading releases is enough, as for one of
+	// Apply.
 	namespace := args.RequestNamespace()
-	if _, err := r.authorize(args, namespace, acl.ObjectCapabilityWrite); err != nil {
+	capability := acl.ObjectCapabilityWrite
+	if args.DryRun {
+		capability = acl.ObjectCapabilityRead
+	}
+	if _, err := r.authorize(args, namespace, capability); err != nil {
 		return err
 	}
-	if err := r.prepareWrite(args.Name, false); err != nil {
+	if err := r.prepareWrite(args.Name, args.DryRun); err != nil {
 		return err
 	}
 	if err := validateTimeout(args.Timeout); err != nil {
@@ -395,11 +402,13 @@ func (r *Release) Delete(args *structs.ReleaseDeleteRequest, reply *structs.Rele
 	orphan := args.Propagation == structs.ReleasePropagationOrphan
 
 	m := r.srv.releases
-	release, err := m.acquire(namespace, args.Name)
-	if err != nil {
-		return err
+	if !args.DryRun {
+		release, err := m.acquire(namespace, args.Name)
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
-	defer release()
 
 	snap, err := r.srv.State().Snapshot()
 	if err != nil {
@@ -433,6 +442,30 @@ func (r *Release) Delete(args *structs.ReleaseDeleteRequest, reply *structs.Rele
 		return err
 	}
 	defer cancel()
+	op.purgeSecrets = args.PurgeSecrets
+	aclObj, err := op.resolveACL()
+	if err != nil {
+		return err
+	}
+	var refs []*structs.ReleaseResourceRef
+	if !orphan {
+		for _, ref := range rel.Status.Resources {
+			if ref != nil {
+				refs = append(refs, ref)
+			}
+		}
+		sortRefsForDeletion(refs)
+	}
+	if args.DryRun {
+		if reply.Changes, err = op.planDeletions(snap, aclObj, structs.ReleaseActionUninstall, refs); err != nil {
+			return err
+		}
+		reply.Release = rel
+		return nil
+	}
+	if err := op.checkPurge(snap, aclObj, structs.ReleaseActionUninstall, refs); err != nil {
+		return err
+	}
 	// The uninstall claims each resource right before it deletes it
 	// (stillReleases), so that no other release operation or tenant pass
 	// writes it meanwhile.
@@ -441,6 +474,7 @@ func (r *Release) Delete(args *structs.ReleaseDeleteRequest, reply *structs.Rele
 	rel.Status.Phase = structs.ReleasePhaseUninstalling
 	rel.Status.LastOperation = &structs.ReleaseOperation{
 		ID: op.id, Action: structs.ReleaseActionUninstall, Revision: rel.Status.Revision, User: op.user, StartTime: nowRFC3339(),
+		PurgeSecrets: op.purgeSecrets,
 	}
 	if op.leadershipEnded() {
 		return op.interruptedError()
@@ -479,12 +513,6 @@ func (r *Release) Delete(args *structs.ReleaseDeleteRequest, reply *structs.Rele
 		}
 	}
 	if !orphan {
-		refs := make([]*structs.ReleaseResourceRef, 0, len(rel.Status.Resources))
-		for _, ref := range rel.Status.Resources {
-			if ref != nil {
-				refs = append(refs, ref)
-			}
-		}
 		// Hook jobs kept by their deletion policy go with the release: those
 		// of every kept revision. Hook jobs are not among the resources of
 		// the release, so nothing reserves their IDs: only a live job that
