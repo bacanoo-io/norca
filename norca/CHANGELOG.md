@@ -1530,6 +1530,8 @@ BUG FIXES:
 
 * csi: Many starts or stops of plugin tasks at the same time can no longer block the registration of plugins and all mounts of volumes on a client until it is restarted.
 
+* csi: A mount no longer waits its whole time limit for a plugin whose allocation was replaced before it had answered; it goes on with the new one.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
