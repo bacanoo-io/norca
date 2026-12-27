@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -71,7 +72,10 @@ type EventBrokerCfg struct {
 }
 
 type EventBroker struct {
-	// mu protects subscriptions
+	// mu protects subscriptions. It is held from the moment the rights of a new
+	// subscription are read until it is registered, and while the rights of the
+	// registered ones are read again: a change of the rights in between can not
+	// be missed.
 	mu            sync.Mutex
 	subscriptions *subscriptions
 
@@ -85,8 +89,6 @@ type EventBroker struct {
 
 	aclDelegate ACLDelegate
 	aclCache    *structs.ACLCache[*acl.ACL]
-
-	aclCh chan structs.Event
 
 	logger hclog.Logger
 }
@@ -110,7 +112,6 @@ func NewEventBroker(ctx context.Context, aclDelegate ACLDelegate, cfg EventBroke
 		logger:      cfg.Logger.Named("event_broker"),
 		eventBuf:    buffer,
 		publishCh:   make(chan *structs.Events, 64),
-		aclCh:       make(chan structs.Event, 10),
 		aclDelegate: aclDelegate,
 		aclCache:    structs.NewACLCache[*acl.ACL](aclCacheSize),
 		subscriptions: &subscriptions{
@@ -119,7 +120,6 @@ func NewEventBroker(ctx context.Context, aclDelegate ACLDelegate, cfg EventBroke
 	}
 
 	go e.handleUpdates(ctx)
-	go e.handleACLUpdates(ctx)
 
 	return e, nil
 }
@@ -129,28 +129,25 @@ func (e *EventBroker) Len() int {
 	return e.eventBuf.Len()
 }
 
-// Publish events to all subscribers of the event Topic.
+// Publish events to all subscribers of the event Topic. The changes that the
+// events are about must be in the state already.
 func (e *EventBroker) Publish(events *structs.Events) {
 	if len(events.Events) == 0 {
 		return
-	}
-
-	// Notify the broker to check running subscriptions against potentially
-	// updated ACL Token or Policy
-	for _, event := range events.Events {
-		if event.Topic == structs.TopicACLToken || event.Topic == structs.TopicACLPolicy {
-			e.aclCh <- event
-		}
 	}
 
 	e.publishCh <- events
 }
 
 // SubscribeWithACLCheck validates the SubscribeRequest's token and requested
-// topics to ensure that the tokens privileges are sufficient. It will also
-// return the token expiry time, if any. It is the callers responsibility to
-// check this before publishing events to the caller.
+// topics to ensure that the tokens privileges are sufficient. The subscription
+// follows the rights of the token from then on: it gets only the events the token
+// may see at the time of the event, and ends when the token may not subscribe any
+// more or expires. The time of that is returned too, if there is one.
 func (e *EventBroker) SubscribeWithACLCheck(req *SubscribeRequest) (*Subscription, *time.Time, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
 	aclObj, expiryTime, err := e.resolveACL(req.ResolveACL, req.Token)
 	if err != nil || aclObj == nil {
 		return nil, nil, structs.ErrPermissionDenied
@@ -160,7 +157,7 @@ func (e *EventBroker) SubscribeWithACLCheck(req *SubscribeRequest) (*Subscriptio
 		return nil, nil, structs.ErrPermissionDenied
 	}
 
-	sub, err := e.subscribe(req, aclObj)
+	sub, err := e.subscribeLocked(req, aclObj, expiryTime)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -183,15 +180,15 @@ func (e *EventBroker) SubscribeWithACLCheck(req *SubscribeRequest) (*Subscriptio
 // When a caller is finished with the subscription it must call Subscription.Unsubscribe
 // to free ACL tracking resources.
 func (e *EventBroker) Subscribe(req *SubscribeRequest) (*Subscription, error) {
-	return e.subscribe(req, nil)
-}
-
-// subscribe creates the subscription. A non-nil aclObj is used to authorize
-// each event of topics that require per-event checks.
-func (e *EventBroker) subscribe(req *SubscribeRequest, aclObj *acl.ACL) (*Subscription, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.subscribeLocked(req, nil, nil)
+}
 
+// subscribeLocked creates and registers the subscription. A non-nil aclObj is
+// used to authorize each event, until expires if that is set. The caller holds
+// e.mu.
+func (e *EventBroker) subscribeLocked(req *SubscribeRequest, aclObj *acl.ACL, expires *time.Time) (*Subscription, error) {
 	if req.StartExactlyAtIndex && req.Index == 0 {
 		return nil, ErrExactIndexRequired
 	}
@@ -223,6 +220,7 @@ func (e *EventBroker) subscribe(req *SubscribeRequest, aclObj *acl.ACL) (*Subscr
 	sub := newSubscription(req, start, e.subscriptions.unsubscribeFn(req))
 	if aclObj != nil {
 		sub.aclObj.Store(aclObj)
+		sub.expires = expires
 	}
 
 	e.subscriptions.add(req, sub)
@@ -260,6 +258,9 @@ func (e *EventBroker) CloseAll() {
 	e.subscriptions.closeAll()
 }
 
+// handleUpdates appends the published events to the buffer. The changes of ACL
+// objects among them take effect on the subscriptions first, so that no
+// subscription gets these events or later ones with the rights from before.
 func (e *EventBroker) handleUpdates(ctx context.Context) {
 	for {
 		select {
@@ -267,111 +268,60 @@ func (e *EventBroker) handleUpdates(ctx context.Context) {
 			e.subscriptions.closeAll()
 			return
 		case update := <-e.publishCh:
+			e.handleACLChanges(update.Events)
 			e.eventBuf.Append(update)
 		}
 	}
 }
 
-func (e *EventBroker) handleACLUpdates(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case update := <-e.aclCh:
-			switch payload := update.Payload.(type) {
-			case *structs.ACLTokenEvent:
-				tokenSecretID := payload.SecretID()
-
-				// Token was deleted
-				if update.Type == structs.TypeACLTokenDeleted {
-					e.subscriptions.closeSubscriptionsForTokens([]string{tokenSecretID})
-					continue
-				}
-
-				resolve, ok := e.subscriptions.resolverFor(tokenSecretID)
-				if !ok {
-					// No subscriptions use the token.
-					continue
-				}
-
-				// If broker cannot fetch state there is nothing more to do
-				if resolve == nil && e.aclDelegate == nil {
-					continue
-				}
-
-				aclObj, expiryTime, err := e.resolveACL(resolve, tokenSecretID)
-				if err != nil || aclObj == nil {
-					e.logger.Error("failed resolving ACL for secretID, closing subscriptions", "error", err)
-					e.subscriptions.closeSubscriptionsForTokens([]string{tokenSecretID})
-					continue
-				}
-
-				if expiryTime != nil && expiryTime.Before(time.Now().UTC()) {
-					e.logger.Info("ACL token is expired, closing subscriptions")
-					e.subscriptions.closeSubscriptionsForTokens([]string{tokenSecretID})
-					continue
-				}
-
-				e.subscriptions.closeSubscriptionFunc(tokenSecretID, func(sub *Subscription) bool {
-					return !sub.refreshACL(aclObj)
-				})
-
-			case *structs.ACLPolicyEvent, *structs.ACLRoleStreamEvent:
-				// Re-evaluate each subscription permission since a policy or
-				// role change may alter the permissions of the token being
-				// used for the subscription.
-				e.checkSubscriptionsAgainstACLChange()
+// handleACLChanges checks the subscriptions whose rights may differ after the
+// events: those of a changed token, and all of them when a policy or a role
+// changed. The other ACL objects, the auth methods and the binding rules, give
+// their rights to a token once, when it is made at a login.
+func (e *EventBroker) handleACLChanges(events []structs.Event) {
+	all := false
+	var changed, deleted []string
+	for _, event := range events {
+		switch payload := event.Payload.(type) {
+		case *structs.ACLTokenEvent:
+			if event.Type == structs.TypeACLTokenDeleted {
+				deleted = append(deleted, payload.SecretID())
+			} else {
+				changed = append(changed, payload.SecretID())
 			}
+		case *structs.ACLPolicyEvent, *structs.ACLRoleStreamEvent:
+			all = true
+		}
+	}
+	if !all && len(changed) == 0 && len(deleted) == 0 {
+		return
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, token := range deleted {
+		e.subscriptions.closeSubscriptionsForToken(token)
+	}
+	for token, subs := range e.subscriptions.withACL() {
+		if all || slices.Contains(changed, token) {
+			e.refreshSubscriptions(token, subs)
 		}
 	}
 }
 
-// checkSubscriptionsAgainstACLChange iterates over the brokers subscriptions
-// and evaluates whether the token used for the subscription is still valid. A
-// token may become invalid is the assigned policies or roles have been updated
-// which removed the required permission. If the token is no long valid, the
-// subscription is closed.
-func (e *EventBroker) checkSubscriptionsAgainstACLChange() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	var aclSnapshot ACLTokenProvider
-	for tokenSecretID, resolve := range e.subscriptions.resolvers() {
-		// if tokenSecretID is empty ACLs were disabled at time of subscribing
-		if tokenSecretID == "" {
-			continue
+// refreshSubscriptions reads the rights of a token again for its subscriptions,
+// and closes those that the token may not have any more. The caller holds e.mu.
+func (e *EventBroker) refreshSubscriptions(token string, subs []*Subscription) {
+	// All subscriptions of a token are created by the same server, so their
+	// resolvers are equivalent.
+	aclObj, _, err := e.resolveACL(subs[0].req.ResolveACL, token)
+	if err != nil || aclObj == nil {
+		e.logger.Info("closing the subscriptions of a token that is not valid any more", "subscriptions", len(subs), "error", err)
+	}
+	for _, sub := range subs {
+		if err != nil || aclObj == nil || !sub.refreshACL(aclObj) {
+			sub.forceClose()
 		}
-
-		var aclObj *acl.ACL
-		var expiryTime *time.Time
-		var err error
-		switch {
-		case resolve != nil:
-			aclObj, expiryTime, err = resolve(tokenSecretID)
-		case e.aclDelegate == nil:
-			// If broker cannot fetch state there is nothing more to do
-			continue
-		default:
-			if aclSnapshot == nil {
-				aclSnapshot = e.aclDelegate.TokenProvider()
-			}
-			aclObj, expiryTime, err = aclObjFromSnapshotForTokenSecretID(aclSnapshot, e.aclCache, tokenSecretID)
-		}
-		if err != nil || aclObj == nil {
-			e.logger.Debug("failed resolving ACL for secretID, closing subscriptions", "error", err)
-			e.subscriptions.closeSubscriptionsForTokens([]string{tokenSecretID})
-			continue
-		}
-
-		if expiryTime != nil && expiryTime.Before(time.Now().UTC()) {
-			e.logger.Info("ACL token is expired, closing subscriptions")
-			e.subscriptions.closeSubscriptionsForTokens([]string{tokenSecretID})
-			continue
-		}
-
-		e.subscriptions.closeSubscriptionFunc(tokenSecretID, func(sub *Subscription) bool {
-			return !sub.refreshACL(aclObj)
-		})
 	}
 }
 
@@ -520,55 +470,29 @@ func (s *subscriptions) add(req *SubscribeRequest, sub *Subscription) {
 	subsByToken[req] = sub
 }
 
-// resolverFor returns the ACL resolver of the subscriptions of a token, and
-// false if no subscription uses the token. All subscriptions of a token are
-// created by the same server, so their resolvers are equivalent.
-func (s *subscriptions) resolverFor(token string) (ACLResolver, bool) {
+// withACL returns the subscriptions that were created with an ACL check, by
+// their token. The empty token is there too, for the anonymous one.
+func (s *subscriptions) withACL() map[string][]*Subscription {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	for req := range s.byToken[token] {
-		return req.ResolveACL, true
-	}
-	return nil, false
-}
-
-// resolvers returns the ACL resolver of each token used by subscriptions.
-func (s *subscriptions) resolvers() map[string]ACLResolver {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	result := make(map[string]ACLResolver, len(s.byToken))
+	result := make(map[string][]*Subscription, len(s.byToken))
 	for token, subs := range s.byToken {
-		for req := range subs {
-			result[token] = req.ResolveACL
-			break
+		for _, sub := range subs {
+			if sub.aclObj.Load() != nil {
+				result[token] = append(result[token], sub)
+			}
 		}
 	}
 	return result
 }
 
-func (s *subscriptions) closeSubscriptionsForTokens(tokenSecretIDs []string) {
+func (s *subscriptions) closeSubscriptionsForToken(token string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	for _, secretID := range tokenSecretIDs {
-		if subs, ok := s.byToken[secretID]; ok {
-			for _, sub := range subs {
-				sub.forceClose()
-			}
-		}
-	}
-}
-
-func (s *subscriptions) closeSubscriptionFunc(tokenSecretID string, fn func(*Subscription) bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	for _, sub := range s.byToken[tokenSecretID] {
-		if fn(sub) {
-			sub.forceClose()
-		}
+	for _, sub := range s.byToken[token] {
+		sub.forceClose()
 	}
 }
 

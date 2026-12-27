@@ -28,8 +28,8 @@ type Changes struct {
 }
 
 // changeTrackerDB is a thin wrapper around memdb.DB which enables TrackChanges on
-// all write transactions. When the transaction is committed the changes are
-// sent to the EventBroker which will create and emit change events.
+// all write transactions. When the transaction is committed the events of the
+// changes are sent to the EventBroker.
 type changeTrackerDB struct {
 	memdb          *memdb.MemDB
 	publisher      *stream.EventBroker
@@ -71,7 +71,7 @@ func (c *changeTrackerDB) WriteTxn(idx uint64) *txn {
 	t := &txn{
 		Txn:     c.memdb.Txn(true),
 		Index:   idx,
-		publish: c.publish,
+		tracker: c,
 		msgType: structs.IgnoreUnknownTypeFlag, // The zero value of structs.MessageType is noderegistration.
 	}
 	t.Txn.TrackChanges()
@@ -83,22 +83,19 @@ func (c *changeTrackerDB) WriteTxnMsgT(msgType structs.MessageType, idx uint64) 
 		msgType: msgType,
 		Txn:     c.memdb.Txn(true),
 		Index:   idx,
-		publish: c.publish,
+		tracker: c,
 	}
 	t.Txn.TrackChanges()
 	return t
 }
 
-func (c *changeTrackerDB) publish(changes Changes) (*structs.Events, error) {
+// eventsOf returns the events of the changes of a transaction that is not
+// committed yet, nil for none. The state they are made from is the one before
+// the transaction.
+func (c *changeTrackerDB) eventsOf(changes Changes) *structs.Events {
 	readOnlyTx := c.memdb.Txn(false)
 	defer readOnlyTx.Abort()
-
-	events := c.processChanges(readOnlyTx, changes)
-	if events != nil {
-		c.publisher.Publish(events)
-	}
-
-	return events, nil
+	return c.processChanges(readOnlyTx, changes)
 }
 
 // WriteTxnRestore returns a wrapped RW transaction that does NOT have change
@@ -115,11 +112,6 @@ func (c *changeTrackerDB) WriteTxnRestore() *txn {
 }
 
 // txn wraps a memdb.Txn to capture changes and send them to the EventBroker.
-//
-// This can not be done with txn.Defer because the callback passed to Defer is
-// invoked after commit completes, and because the callback can not return an
-// error. Any errors from the callback would be lost,  which would result in a
-// missing change event, even though the state store had changed.
 type txn struct {
 	// msgType is used to inform event sourcing which type of event to create
 	msgType structs.MessageType
@@ -129,33 +121,38 @@ type txn struct {
 	// read-only, or WriteTxnRestore transaction.
 	// Index is stored so that it may be passed along to any subscribers as part
 	// of a change event.
-	Index   uint64
-	publish func(changes Changes) (*structs.Events, error)
+	Index uint64
+	// tracker publishes the events of the changes. It is nil for a read-only
+	// or WriteTxnRestore transaction, which has none.
+	tracker *changeTrackerDB
 }
 
-// Commit first pushes changes to EventBroker, then calls Commit on the
-// underlying transaction.
+// Commit commits the underlying transaction and then publishes the events of its
+// changes. In this order whoever handles an event finds a state of at least the
+// index of the event: the EventBroker reads the new rights of the tokens from it
+// when an ACL object changed.
+//
+// The entries of the Raft log are applied one after the other, so the events
+// keep their order.
 //
 // Note that this function, unlike memdb.Txn, returns an error which must be checked
 // by the caller. A non-nil error indicates that a commit failed and was not
 // applied.
 func (tx *txn) Commit() error {
-	// publish may be nil if this is a read-only or WriteTxnRestore transaction.
-	// In those cases changes should also be empty, and there will be nothing
-	// to publish.
-	if tx.publish != nil {
-		changes := Changes{
+	var events *structs.Events
+	if tx.tracker != nil {
+		events = tx.tracker.eventsOf(Changes{
 			Index:   tx.Index,
 			Changes: tx.Txn.Changes(),
 			MsgType: tx.MsgType(),
-		}
-		_, err := tx.publish(changes)
-		if err != nil {
-			return err
-		}
+		})
 	}
 
 	tx.Txn.Commit()
+
+	if events != nil {
+		tx.tracker.publisher.Publish(events)
+	}
 	return nil
 }
 

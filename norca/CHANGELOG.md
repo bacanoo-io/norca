@@ -75,6 +75,8 @@ SECURITY:
 
 * api: The prefix search and the list of the CSI volumes show for all namespaces (`namespace=*`) only what lies in the namespaces that the token may read, and so does the fuzzy search for evaluations, deployments and volumes. Before, the answer could name objects of other namespaces.
 
+* event stream: An open event stream follows the rights of its token. It ends when the token loses the right to its topics, whether by a change of a policy, of a role or of the token itself, and no event after the change is sent with the rights from before. Before, a change could be missed. A stream also ends at the moment its token expires, not with the next event.
+
 * csi: The capability `csi-write-volume` is needed in the namespace of each volume that is registered or created. Before, it was checked for the namespace of the request only, and a volume could name another one.
 
 * csi: A client node claims a volume only for an allocation of its own whose job asks for that volume in those modes, and releases only its own claims. It cannot read a volume with its node secret ID otherwise. Before, the servers took such requests for every allocation and volume, and the answer to a claim has the secrets of the volume.

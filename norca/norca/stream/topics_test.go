@@ -221,7 +221,10 @@ namespace "default" {
 }`}
 	narrowed.SetHash()
 	tokenProvider.policy = narrowed
-	publisher.checkSubscriptionsAgainstACLChange()
+	publisher.Publish(&structs.Events{Index: 3, Events: []structs.Event{{
+		Topic: structs.TopicACLPolicy, Type: structs.TypeACLPolicyUpserted,
+		Payload: &structs.ACLPolicyEvent{ACLPolicy: narrowed},
+	}}})
 
 	publisher.Publish(&structs.Events{Index: 3, Events: []structs.Event{
 		variableEvent("default", "crd/example/Widget/b", 3),

@@ -107,9 +107,6 @@ func (e *Event) stream(conn io.ReadWriteCloser) {
 	var subscription *stream.Subscription
 	var subErr error
 
-	// Track whether the ACL token being used has an expiry time.
-	var expiryTime *time.Time
-
 	// A workload identity is valid only while its allocation is not
 	// terminal (see Server.VerifyClaim).
 	var identityAllocID string
@@ -120,7 +117,7 @@ func (e *Event) stream(conn io.ReadWriteCloser) {
 			identityAllocID = claims.AllocationID
 		}
 		subReq.ResolveACL = e.resolveSubscriptionACL
-		subscription, expiryTime, subErr = publisher.SubscribeWithACLCheck(subReq)
+		subscription, _, subErr = publisher.SubscribeWithACLCheck(subReq)
 	} else {
 		subscription, subErr = publisher.Subscribe(subReq)
 	}
@@ -152,15 +149,8 @@ func (e *Event) stream(conn io.ReadWriteCloser) {
 				return
 			}
 
-			// Ensure the token being used is not expired before we any events
-			// to subscribers.
-			if expiryTime != nil && expiryTime.Before(time.Now().UTC()) {
-				select {
-				case errCh <- structs.ErrTokenExpired:
-				case <-ctx.Done():
-				}
-				return
-			}
+			// The end of an allocation is no ACL change that the broker looks
+			// at. The state has at least the index of the events here.
 			if identityAllocID != "" && !e.allocAlive(identityAllocID) {
 				select {
 				case errCh <- structs.ErrTokenExpired:

@@ -629,9 +629,9 @@ func TestEventBroker_handleACLUpdates_roleUpdated(t *testing.T) {
 				Payload: structs.DeploymentEvent{Deployment: &structs.Deployment{}},
 			},
 			policyEvent: structs.Event{
-				Topic:   structs.TopicACLToken,
-				Type:    structs.TypeACLTokenUpserted,
-				Payload: structs.NewACLTokenEvent(&structs.ACLToken{SecretID: tokenSecretID}),
+				Topic:   structs.TopicACLRole,
+				Type:    structs.TypeACLRoleUpserted,
+				Payload: &structs.ACLRoleStreamEvent{ACLRole: &structs.ACLRole{ID: roleID}},
 			},
 		},
 		{
@@ -651,9 +651,9 @@ func TestEventBroker_handleACLUpdates_roleUpdated(t *testing.T) {
 				Payload: structs.EvaluationEvent{Evaluation: &structs.Evaluation{}},
 			},
 			policyEvent: structs.Event{
-				Topic:   structs.TopicACLToken,
-				Type:    structs.TypeACLTokenUpserted,
-				Payload: structs.NewACLTokenEvent(&structs.ACLToken{SecretID: tokenSecretID}),
+				Topic:   structs.TopicACLRole,
+				Type:    structs.TypeACLRoleUpserted,
+				Payload: &structs.ACLRoleStreamEvent{ACLRole: &structs.ACLRole{ID: roleID}},
 			},
 		},
 		{
@@ -673,9 +673,9 @@ func TestEventBroker_handleACLUpdates_roleUpdated(t *testing.T) {
 				Payload: structs.AllocationEvent{Allocation: &structs.Allocation{}},
 			},
 			policyEvent: structs.Event{
-				Topic:   structs.TopicACLToken,
-				Type:    structs.TypeACLTokenUpserted,
-				Payload: structs.NewACLTokenEvent(&structs.ACLToken{SecretID: tokenSecretID}),
+				Topic:   structs.TopicACLRole,
+				Type:    structs.TypeACLRoleUpserted,
+				Payload: &structs.ACLRoleStreamEvent{ACLRole: &structs.ACLRole{ID: roleID}},
 			},
 		},
 		{
@@ -693,9 +693,9 @@ func TestEventBroker_handleACLUpdates_roleUpdated(t *testing.T) {
 				Payload: structs.NodeStreamEvent{Node: &structs.Node{}},
 			},
 			policyEvent: structs.Event{
-				Topic:   structs.TopicACLToken,
-				Type:    structs.TypeACLTokenUpserted,
-				Payload: structs.NewACLTokenEvent(&structs.ACLToken{SecretID: tokenSecretID}),
+				Topic:   structs.TopicACLRole,
+				Type:    structs.TypeACLRoleUpserted,
+				Payload: &structs.ACLRoleStreamEvent{ACLRole: &structs.ACLRole{ID: roleID}},
 			},
 		},
 		{
@@ -715,9 +715,9 @@ func TestEventBroker_handleACLUpdates_roleUpdated(t *testing.T) {
 				Payload: structs.DeploymentEvent{Deployment: &structs.Deployment{}},
 			},
 			policyEvent: structs.Event{
-				Topic:   structs.TopicACLToken,
-				Type:    structs.TypeACLTokenUpserted,
-				Payload: structs.NewACLTokenEvent(&structs.ACLToken{SecretID: tokenSecretID}),
+				Topic:   structs.TopicACLRole,
+				Type:    structs.TypeACLRoleUpserted,
+				Payload: &structs.ACLRoleStreamEvent{ACLRole: &structs.ACLRole{ID: roleID}},
 			},
 		},
 		{
@@ -737,9 +737,9 @@ func TestEventBroker_handleACLUpdates_roleUpdated(t *testing.T) {
 				Payload: structs.EvaluationEvent{Evaluation: &structs.Evaluation{}},
 			},
 			policyEvent: structs.Event{
-				Topic:   structs.TopicACLToken,
-				Type:    structs.TypeACLTokenUpserted,
-				Payload: structs.NewACLTokenEvent(&structs.ACLToken{SecretID: tokenSecretID}),
+				Topic:   structs.TopicACLRole,
+				Type:    structs.TypeACLRoleUpserted,
+				Payload: &structs.ACLRoleStreamEvent{ACLRole: &structs.ACLRole{ID: roleID}},
 			},
 		},
 		{
@@ -759,9 +759,9 @@ func TestEventBroker_handleACLUpdates_roleUpdated(t *testing.T) {
 				Payload: structs.AllocationEvent{Allocation: &structs.Allocation{}},
 			},
 			policyEvent: structs.Event{
-				Topic:   structs.TopicACLToken,
-				Type:    structs.TypeACLTokenUpserted,
-				Payload: structs.NewACLTokenEvent(&structs.ACLToken{SecretID: tokenSecretID}),
+				Topic:   structs.TopicACLRole,
+				Type:    structs.TypeACLRoleUpserted,
+				Payload: &structs.ACLRoleStreamEvent{ACLRole: &structs.ACLRole{ID: roleID}},
 			},
 		},
 		{
@@ -779,9 +779,9 @@ func TestEventBroker_handleACLUpdates_roleUpdated(t *testing.T) {
 				Payload: structs.NodeStreamEvent{Node: &structs.Node{}},
 			},
 			policyEvent: structs.Event{
-				Topic:   structs.TopicACLToken,
-				Type:    structs.TypeACLTokenUpserted,
-				Payload: structs.NewACLTokenEvent(&structs.ACLToken{SecretID: tokenSecretID}),
+				Topic:   structs.TopicACLRole,
+				Type:    structs.TypeACLRoleUpserted,
+				Payload: &structs.ACLRoleStreamEvent{ACLRole: &structs.ACLRole{ID: roleID}},
 			},
 		},
 	}

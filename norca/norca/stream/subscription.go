@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"sync/atomic"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -50,10 +51,13 @@ type Subscription struct {
 	unsub func()
 
 	// aclObj is the resolved ACL of the subscription token, used to authorize
-	// individual events of topics that need it (see topicPolicies). It is nil
+	// the individual events (see topicPolicies). It is nil
 	// when the subscription was created without an ACL check, and is replaced
 	// by the EventBroker when the token, its policies or roles change.
 	aclObj atomic.Pointer[acl.ACL]
+
+	// expires is when the token of the subscription expires, nil for never.
+	expires *time.Time
 }
 
 type SubscribeRequest struct {
@@ -86,17 +90,30 @@ func newSubscription(req *SubscribeRequest, item *bufferItem, unsub func()) *Sub
 	}
 }
 
+// Next returns the next events of the subscription and waits for them if there
+// are none. It returns ErrSubscriptionClosed when the broker closed the
+// subscription, and structs.ErrTokenExpired once its token has expired.
 func (s *Subscription) Next(ctx context.Context) (structs.Events, error) {
-	if atomic.LoadUint32(&s.state) == subscriptionStateClosed {
-		return structs.Events{}, ErrSubscriptionClosed
+	if s.expires != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadlineCause(ctx, *s.expires, structs.ErrTokenExpired)
+		defer cancel()
+	}
+	if err := s.ended(); err != nil {
+		return structs.Events{}, err
 	}
 
 	for {
 		next, err := s.currentItem.Next(ctx, s.forceClosed)
-		switch {
-		case err != nil && atomic.LoadUint32(&s.state) == subscriptionStateClosed:
-			return structs.Events{}, ErrSubscriptionClosed
-		case err != nil:
+		// Also after a success: the item may have been there when the
+		// subscription ended.
+		if ended := s.ended(); ended != nil {
+			return structs.Events{}, ended
+		}
+		if err != nil {
+			if errors.Is(context.Cause(ctx), structs.ErrTokenExpired) {
+				err = structs.ErrTokenExpired
+			}
 			return structs.Events{}, err
 		}
 		s.currentItem = next
@@ -109,13 +126,23 @@ func (s *Subscription) Next(ctx context.Context) (structs.Events, error) {
 	}
 }
 
-func (s *Subscription) NextNoBlock() ([]structs.Event, error) {
+// ended returns why the subscription gets no more events, nil while it does.
+func (s *Subscription) ended() error {
 	if atomic.LoadUint32(&s.state) == subscriptionStateClosed {
-		return nil, ErrSubscriptionClosed
+		return ErrSubscriptionClosed
 	}
+	if s.expires != nil && !time.Now().Before(*s.expires) {
+		return structs.ErrTokenExpired
+	}
+	return nil
+}
 
+func (s *Subscription) NextNoBlock() ([]structs.Event, error) {
 	for {
 		next := s.currentItem.NextNoBlock()
+		if err := s.ended(); err != nil {
+			return nil, err
+		}
 		if next == nil {
 			return nil, nil
 		}
@@ -143,18 +170,15 @@ func (s *Subscription) filter(item *bufferItem) []structs.Event {
 	return authorizeEvents(s.aclObj.Load(), filter(s.req, item.Events.Events))
 }
 
-// refreshACL re-evaluates the subscription against a newly resolved ACL
-// object of its token. It returns false if the subscription is no longer
-// allowed and must be closed. Otherwise per-event authorization continues
-// with the new ACL object.
+// refreshACL re-evaluates the subscription, which was created with an ACL check,
+// against a newly resolved ACL object of its token. It returns false if the
+// subscription is no longer allowed and must be closed. Otherwise the events are
+// authorized with the new ACL object from now on.
 func (s *Subscription) refreshACL(aclObj *acl.ACL) bool {
 	if !aclAllowsSubscription(aclObj, s.req) {
 		return false
 	}
-	// Subscriptions created without an ACL check stay unfiltered.
-	if s.aclObj.Load() != nil {
-		s.aclObj.Store(aclObj)
-	}
+	s.aclObj.Store(aclObj)
 	return true
 }
 
