@@ -124,6 +124,8 @@ SECURITY:
 
 * client: Following a file or the logs of an allocation (`norca alloc fs -f`, `norca alloc logs -f`) ends when the file can no longer be reached. Before, some errors of the file system at that moment ended the client.
 
+* csi: Every CSI volume has directories of its own below those of its namespace on a client, and every plugin below those of its type, whatever the ID is. A volume or a plugin whose ID has an empty, `.` or `..` element between its slashes, such as `a//b`, is refused when it is registered or created, and when the job of the plugin is registered. Other IDs with a `/` are allowed as before.
+
 FEATURES:
 
 * ui: the page of a batch job shows for each task group how much of its work is done, and the button "Run again" does all of its work again. The page of an allocation says why its work runs again, and a placement failure says when the room is held by allocations that may not be preempted. "Run again" keeps the counts that `job scale` has set. It is not there for a job that a periodic job launched or that was dispatched.

@@ -35,3 +35,17 @@ func TestCSIPluginSupervisorHook_StagePublishDir(t *testing.T) {
 		must.Eq(t, want, h.pluginStagePublishDir(), must.Sprintf("mode %s", mode))
 	}
 }
+
+// The directory of a plugin is directly below the one of its type, whatever its ID is.
+func TestCSIPluginSupervisorHook_PluginRoot(t *testing.T) {
+	ci.Parallel(t)
+
+	for id, want := range map[string]string{
+		"ceph":        "/data/csi/node/ceph",
+		"org/ceph":    "/data/csi/node/org%2Fceph",
+		"../../other": "/data/csi/node/..%2F..%2Fother",
+		"..":          "/data/csi/node/%2E%2E",
+	} {
+		must.Eq(t, want, csiPluginRoot("/data", &structs.TaskCSIPluginConfig{ID: id, Type: structs.CSIPluginTypeNode}))
+	}
+}

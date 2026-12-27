@@ -8631,6 +8631,8 @@ func (t *Task) Validate(jobType string, tg *TaskGroup) error {
 	if t.CSIPluginConfig != nil {
 		if t.CSIPluginConfig.ID == "" {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("CSIPluginConfig must have a non-empty PluginID"))
+		} else if err := validateCSIID(t.CSIPluginConfig.ID); err != nil {
+			mErr.Errors = append(mErr.Errors, fmt.Errorf("CSIPluginConfig PluginID %w", err))
 		}
 
 		if !CSIPluginTypeIsValid(t.CSIPluginConfig.Type) {

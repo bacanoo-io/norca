@@ -3,7 +3,11 @@
 
 package csimanager
 
-import "path/filepath"
+import (
+	"path/filepath"
+
+	"github.com/bacanoo-io/norca/norca/helper/escapingfs"
+)
 
 // VolumeID names a CSI volume on a client. A volume ID is unique only within
 // its namespace: two namespaces may each have a volume of the same ID, and
@@ -25,7 +29,9 @@ func (v VolumeID) String() string {
 }
 
 // pathSegments returns the path elements of the volume under the staging or
-// the per-allocation directory: <namespace>/<volume ID>.
+// the per-allocation directory: <namespace>/<volume ID>. They are always two
+// elements, also for an ID with slashes, so that no volume has the directory
+// of another one, nor one inside or outside of it.
 func (v VolumeID) pathSegments() string {
-	return filepath.Join(v.Namespace, v.ID)
+	return filepath.Join(escapingfs.PathElement(v.Namespace), escapingfs.PathElement(v.ID))
 }

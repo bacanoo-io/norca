@@ -15,6 +15,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	ti "github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/dynamicplugins"
+	"github.com/bacanoo-io/norca/norca/helper/escapingfs"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/csi"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
@@ -97,12 +98,18 @@ var _ interfaces.TaskStopHook = &csiPluginSupervisorHook{}
 //       {alloc-id}/{namespace}/{volume-id}/{usage-mode}/
 //          Mount point bound from the staging directory into tasks that use
 //          the mounted volumes
+//
+// The IDs are chosen by users. Each is one directory, see escapingfs.PathElement.
+
+// csiPluginRoot returns the directory of a plugin on the host.
+func csiPluginRoot(stateDir string, plugin *structs.TaskCSIPluginConfig) string {
+	return filepath.Join(stateDir, "csi", string(plugin.Type), escapingfs.PathElement(plugin.ID))
+}
 
 func newCSIPluginSupervisorHook(config *csiPluginSupervisorHookConfig) *csiPluginSupervisorHook {
 	task := config.runner.Task()
 
-	pluginRoot := filepath.Join(config.clientStateDirPath, "csi",
-		string(task.CSIPluginConfig.Type), task.CSIPluginConfig.ID)
+	pluginRoot := csiPluginRoot(config.clientStateDirPath, task.CSIPluginConfig)
 
 	socketMountPoint := filepath.Join(config.clientStateDirPath, "csi",
 		"plugins", config.runner.Alloc().ID)

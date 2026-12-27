@@ -6,6 +6,7 @@ package escapingfs
 
 import (
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,4 +137,24 @@ func EnsurePath(path string, dir bool) error {
 		path = filepath.Dir(path)
 	}
 	return os.MkdirAll(path, 0755)
+}
+
+var escapePathElement = strings.NewReplacer("%", "%25", "/", "%2F", `\`, "%5C")
+
+// PathElement returns name as one element of a path, for a name that a user chose. An
+// element is never one of the names that lead elsewhere, and different names have
+// different elements. FromPathElement turns it back.
+func PathElement(name string) string {
+	switch name {
+	case ".":
+		return "%2E"
+	case "..":
+		return "%2E%2E"
+	}
+	return escapePathElement.Replace(name)
+}
+
+// FromPathElement returns the name that PathElement made element from.
+func FromPathElement(element string) (string, error) {
+	return url.PathUnescape(element)
 }

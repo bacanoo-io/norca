@@ -287,3 +287,21 @@ func TestPathEscapes_DotDotName(t *testing.T) {
 		require.Equal(t, exp, PathEscapesSandbox("/a", filepath.Join("/a", path)), path)
 	}
 }
+
+// Every name gives one element of its own, and the names of the same element come back.
+func TestPathElement(t *testing.T) {
+	for name, exp := range map[string]string{
+		"data": "data", "vol[0]": "vol[0]", "..data": "..data", "a b": "a b",
+		"group/data": "group%2Fdata", "/data/": "%2Fdata%2F", `a\b`: "a%5Cb",
+		"100%": "100%25", "group%2Fdata": "group%252Fdata",
+		".": "%2E", "..": "%2E%2E", "../b/data": "..%2Fb%2Fdata",
+	} {
+		element := PathElement(name)
+		require.Equal(t, exp, element)
+		require.Equal(t, filepath.Join("base", element), filepath.Join("base", "x", "..", element))
+		require.Equal(t, "base", filepath.Dir(filepath.Join("base", element)))
+		back, err := FromPathElement(element)
+		require.NoError(t, err)
+		require.Equal(t, name, back)
+	}
+}

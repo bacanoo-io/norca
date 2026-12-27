@@ -3005,6 +3005,16 @@ func TestTask_Validate_CSIPluginConfig(t *testing.T) {
 			expectedErr: "CSIPluginConfig must have a non-empty PluginID",
 		},
 		{
+			name:          "plugin id with a slash",
+			pc:            &TaskCSIPluginConfig{ID: "org/ceph", Type: "node"},
+			unexpectedErr: "PluginID",
+		},
+		{
+			name:        "plugin id that leads out of its directory",
+			pc:          &TaskCSIPluginConfig{ID: "../../ceph", Type: "node"},
+			expectedErr: "CSIPluginConfig PluginID \"../../ceph\" must not have an empty, \".\" or \"..\" element between its slashes",
+		},
+		{
 			name: "requires valid plugin type",
 			pc: &TaskCSIPluginConfig{
 				ID:   "com.hashicorp.csi",
