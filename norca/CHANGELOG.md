@@ -702,6 +702,8 @@ BUG FIXES:
 
 * jobspec: The `weight` of an `affinity` must be a whole number from -100 to 100, and in HCL 1 the `weight` and `percent` of a `spread` must be whole numbers that fit too. Before, another number was cut to fit: a weight of 200 was stored as -56, so the job avoided the nodes that it should prefer.
 
+* jobspec: The `locals` of a job file can refer to each other in any order and number. A file with more than about 100 that build on each other failed by chance with `This object does not have an attribute named ...`, and `try(local.a, "x")` was by chance `x` although `local.a` had a value. Locals that need each other in a circle are an error that names the circle.
+
 * jobspec: An empty list as the `config` of a Connect proxy in an HCL 1 job file is an error. Before, the parser crashed.
 
 * jobspec: A mistake in one `volume` block of an HCL 1 job file is an error. Before, the group lost all its volumes without a word.

@@ -6,7 +6,9 @@ package jobspec2
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/api"
@@ -188,44 +190,130 @@ func duplicateBlock(b, previous *hcl.Block) *hcl.Diagnostic {
 	}
 }
 
+// evaluateLocalVariables evaluates the locals, each one after those that it
+// refers to. The order counts also where nothing fails: try(local.a, "x") is "x"
+// when local.a is not there yet.
 func (c *jobConfig) evaluateLocalVariables(locals []*LocalBlock) hcl.Diagnostics {
-	var diags hcl.Diagnostics
-
 	if len(locals) > 0 && c.LocalVariables == nil {
 		c.LocalVariables = Variables{}
 	}
 
-	var retry, previousL int
-	for len(locals) > 0 {
-		local := locals[0]
-		moreDiags := c.evaluateLocalVariable(local)
-		if moreDiags.HasErrors() {
-			if len(locals) == 1 {
-				// If this is the only local left there's no need
-				// to try evaluating again
-				return append(diags, moreDiags...)
-			}
-			if previousL == len(locals) {
-				if retry == 100 {
-					// To get to this point, locals must have a circle dependency
-					return append(diags, moreDiags...)
-				}
-				retry++
-			}
-			previousL = len(locals)
-
-			// If local uses another local that has not been evaluated yet this could be the reason of errors
-			// Push local to the end of slice to be evaluated later
-			locals = append(locals, local)
-		} else {
-			retry = 0
-			diags = append(diags, moreDiags...)
-		}
-		// Remove local from slice
-		locals = append(locals[:0], locals[1:]...)
+	// They come out of a map.
+	slices.SortFunc(locals, func(a, b *LocalBlock) int {
+		x, y := a.Expr.Range(), b.Expr.Range()
+		return cmp.Or(cmp.Compare(x.Filename, y.Filename), cmp.Compare(x.Start.Byte, y.Start.Byte))
+	})
+	pending := make(map[string]*localReferences, len(locals))
+	for _, local := range locals {
+		pending[local.Name] = newLocalReferences(local)
 	}
 
-	return diags
+	for len(locals) > 0 {
+		rest, diags := c.evaluateReadyLocals(locals, pending, false)
+		if diags.HasErrors() {
+			return diags
+		}
+		if len(rest) == len(locals) {
+			// Only a local that takes "local" as a whole can go on now. Which
+			// others it needs is known when it has them.
+			rest, diags = c.evaluateReadyLocals(locals, pending, true)
+			if len(rest) == len(locals) {
+				if diags.HasErrors() {
+					return diags
+				}
+				return hcl.Diagnostics{circularLocals(locals[0], pending)}
+			}
+		}
+		locals = rest
+	}
+	return nil
+}
+
+// evaluateReadyLocals evaluates the locals that refer to no pending one, and
+// returns the others. Those that take "local" as a whole are only tried with
+// whole set.
+func (c *jobConfig) evaluateReadyLocals(locals []*LocalBlock, pending map[string]*localReferences, whole bool) ([]*LocalBlock, hcl.Diagnostics) {
+	var rest []*LocalBlock
+	var diags hcl.Diagnostics
+	for _, local := range locals {
+		refs := pending[local.Name]
+		if refs.nextPending(pending) != "" || refs.whole && !whole {
+			rest = append(rest, local)
+			continue
+		}
+		moreDiags := c.evaluateLocalVariable(local)
+		diags = append(diags, moreDiags...)
+		if moreDiags.HasErrors() {
+			rest = append(rest, local)
+			continue
+		}
+		delete(pending, local.Name)
+	}
+	return rest, diags
+}
+
+// localReferences are the references of a local to other ones.
+type localReferences struct {
+	names []string
+
+	// whole is set when the expression has "local" without a name that is known
+	// before it is evaluated, as in local[var.name].
+	whole bool
+}
+
+func newLocalReferences(local *LocalBlock) *localReferences {
+	refs := &localReferences{}
+	for _, t := range local.Expr.Variables() {
+		if t.RootName() != localsAccessor {
+			continue
+		}
+		name := ""
+		if len(t) > 1 {
+			switch step := t[1].(type) {
+			case hcl.TraverseAttr:
+				name = step.Name
+			case hcl.TraverseIndex:
+				if step.Key.Type() == cty.String {
+					name = step.Key.AsString()
+				}
+			}
+		}
+		if name == "" {
+			refs.whole = true
+			continue
+		}
+		refs.names = append(refs.names, name)
+	}
+	return refs
+}
+
+// nextPending returns the first name that is still pending, or "".
+func (r *localReferences) nextPending(pending map[string]*localReferences) string {
+	for _, name := range r.names {
+		if _, ok := pending[name]; ok {
+			return name
+		}
+	}
+	return ""
+}
+
+// circularLocals returns the error of locals that wait for each other. Each
+// pending local waits for another one, so the way from any of them ends in a
+// circle.
+func circularLocals(local *LocalBlock, pending map[string]*localReferences) *hcl.Diagnostic {
+	var way []string
+	name := local.Name
+	for !slices.Contains(way, name) {
+		way = append(way, name)
+		name = pending[name].nextPending(pending)
+	}
+	way = append(way[slices.Index(way, name):], name)
+	return &hcl.Diagnostic{
+		Severity: hcl.DiagError,
+		Summary:  "Circular reference in " + localsLabel,
+		Detail:   localsAccessor + "." + strings.Join(way, " -> "+localsAccessor+"."),
+		Subject:  local.Expr.Range().Ptr(),
+	}
 }
 
 func (c *jobConfig) evaluateLocalVariable(local *LocalBlock) hcl.Diagnostics {

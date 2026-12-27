@@ -6,6 +6,7 @@ package jobspec2
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -1330,4 +1331,58 @@ func TestParse_MigrateRebalance(t *testing.T) {
 	must.Eq(t, "cache", *cache.Name)
 	must.False(t, *cache.Migrate.Rebalance)
 	must.Nil(t, cache.Migrate.RebalanceScope)
+}
+
+// The locals of a file are evaluated in the order in which they need each
+// other, however many there are and wherever they stand.
+func TestParse_LocalsInAnyOrder(t *testing.T) {
+	t.Parallel()
+	parse := func(locals string) (*api.Job, error) {
+		return ParseWithConfig(&ParseConfig{Path: "input.hcl", Strict: true,
+			Body: []byte("variable \"key\" {\n  default = \"b\"\n}\nlocals {\n" + locals + "}\njob \"j\" {\n  region = local.last\n}\n")})
+	}
+
+	t.Run("a long chain", func(t *testing.T) {
+		var up, down strings.Builder
+		for i := range 300 {
+			fmt.Fprintf(&up, "l%d = local.l%d\n", i+1, i)
+			fmt.Fprintf(&down, "l%d = local.l%d\n", 300-i, 299-i)
+		}
+		for _, chain := range []string{up.String(), down.String()} {
+			job, err := parse(chain + "last = local.l300\nl0 = \"x\"\n")
+			require.NoError(t, err)
+			require.Equal(t, "x", *job.Region)
+		}
+	})
+
+	t.Run("a fallback is for a value that is wrong, not for one that is late", func(t *testing.T) {
+		for range 50 {
+			job, err := parse("last = try(local.a, \"fallback\")\na = \"value\"\n")
+			require.NoError(t, err)
+			require.Equal(t, "value", *job.Region)
+		}
+	})
+
+	t.Run("a name that is computed", func(t *testing.T) {
+		for range 50 {
+			job, err := parse("last = \"${local.found}!\"\nfound = local[var.key]\nb = local.c\nc = \"x\"\n")
+			require.NoError(t, err)
+			require.Equal(t, "x!", *job.Region)
+		}
+	})
+
+	t.Run("a circle", func(t *testing.T) {
+		for range 50 {
+			_, err := parse("last = local.a\na = local.b\nb = upper(local.c)\nc = \"${local.a}\"\n")
+			require.ErrorContains(t, err, "local.a -> local.b -> local.c -> local.a")
+		}
+	})
+
+	t.Run("the error is that of the cause", func(t *testing.T) {
+		for range 50 {
+			_, err := parse("last = local.a\na = local.b\nb = local.missing\n")
+			require.ErrorContains(t, err, `"missing"`)
+			require.NotContains(t, err.Error(), `"b"`)
+		}
+	})
 }
