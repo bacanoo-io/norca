@@ -236,6 +236,10 @@ func (m *MemDB) DeleteAllocationBucket(allocID string, _ ...WriteOption) error {
 	defer m.mu.Unlock()
 
 	delete(m.allocs, allocID)
+	delete(m.deployStatus, allocID)
+	delete(m.networkStatus, allocID)
+	delete(m.acknowledgedState, allocID)
+	delete(m.allocVolumeStates, allocID)
 	delete(m.taskState, allocID)
 	delete(m.localTaskState, allocID)
 

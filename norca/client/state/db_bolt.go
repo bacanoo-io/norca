@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -38,12 +37,13 @@ allocations/
 	 |--> deploy_status  -> deployStatusEntry{*structs.AllocDeploymentStatus}
 	 |--> network_status -> networkStatusEntry{*structs.AllocNetworkStatus}
 	 |--> acknowledged_state -> acknowledgedStateEntry{*arstate.State}
-	 |--> alloc_volumes -> allocVolumeStatesEntry{arstate.AllocVolumes}
+	 |--> alloc_volume -> allocVolumeStatesEntry{arstate.AllocVolumes}
    |--> task-<name>/
       |--> local_state -> *trstate.LocalState # Local-only state
       |--> task_state  -> *structs.TaskState  # Syncs to servers
-   |--> checks/
-      |--> check-<id> -> *structs.CheckState # Syncs to servers
+
+check_results/
+|--> <alloc-id>_<check-id> -> *structs.CheckQueryResult
 
 devicemanager/
 |--> plugin_state -> *dmstate.PluginState
@@ -170,13 +170,6 @@ func NewBoltStateDB(logger hclog.Logger, stateDir string) (StateDB, error) {
 	}
 	fn := filepath.Join(stateDir, "state.db")
 
-	// Check to see if the DB already exists
-	fi, err := os.Stat(fn)
-	if err != nil && !os.IsNotExist(err) {
-		return nil, err
-	}
-	firstRun := fi == nil
-
 	// Timeout to force failure when accessing a data dir that is already in use
 	timeout := &bbolt.Options{Timeout: 5 * time.Second}
 
@@ -185,7 +178,7 @@ func NewBoltStateDB(logger hclog.Logger, stateDir string) (StateDB, error) {
 	if err == bbolt.ErrTimeout {
 		return nil, fmt.Errorf("timed out while opening database, is another norca agent using this data_dir %s?", stateDir)
 	} else if err != nil {
-		return nil, fmt.Errorf("failed to create state database: %v", err)
+		return nil, unreadable(fn, err)
 	}
 
 	sdb := &BoltStateDB{
@@ -194,11 +187,20 @@ func NewBoltStateDB(logger hclog.Logger, stateDir string) (StateDB, error) {
 		logger:   logger,
 	}
 
-	// If db did not already exist, initialize metadata fields
-	if firstRun {
-		if err := sdb.init(); err != nil {
-			return nil, err
-		}
+	// A database without a bucket is a new one, also when the client that made
+	// it ended before it wrote more (Norca)
+	empty := true
+	err = db.BoltDB().View(func(tx *bbolt.Tx) error {
+		name, _ := tx.Cursor().First()
+		empty = name == nil
+		return nil
+	})
+	if err == nil && empty {
+		err = sdb.init()
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("failed to initialize the client state %s: %w", fn, err)
 	}
 
 	return sdb, nil
@@ -253,12 +255,15 @@ func (s *BoltStateDB) getAllAllocations(tx *boltdd.Tx) ([]*structs.Allocation, m
 		}
 
 		var ae allocEntry
-		if err := allocBkt.Get(allocKey, &ae); err != nil {
+		if err := allocBkt.Get(allocKey, &ae); boltdd.IsErrNotFound(err) {
+			errs[allocID] = ErrNoAllocation
+			continue
+		} else if err != nil {
 			errs[allocID] = fmt.Errorf("failed to decode alloc: %v", err)
 			continue
 		}
 
-		alloc, err := usableAllocEntry(&ae)
+		alloc, err := usableAllocEntry(allocID, &ae)
 		if err != nil {
 			errs[allocID] = err
 			continue

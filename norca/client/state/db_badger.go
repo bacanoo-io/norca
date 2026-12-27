@@ -189,7 +189,7 @@ func OpenBadgerStateDB(logger hclog.Logger, stateDir string, opts badgerdb.Optio
 		if msg := err.Error(); strings.Contains(msg, "Cannot acquire directory lock") || strings.Contains(msg, "Another process is using this Badger database") {
 			return nil, fmt.Errorf("client state in %s is in use, is another norca agent using this data_dir? %w", stateDir, err)
 		}
-		return nil, fmt.Errorf("failed to open client state: %w", err)
+		return nil, unreadable(opts.Path, err)
 	}
 	if err := db.CheckVersion(keyStateVersion, stateFormatVersion, "client state"); err != nil {
 		_ = db.Close()
@@ -254,6 +254,9 @@ func (s *BadgerStateDB) put(key []byte, v any) error {
 	if ok && last == sum {
 		return nil
 	}
+	// The hash never is that of a value which may not be stored: after an error
+	// that is not known (Norca)
+	s.forgetHashes(key)
 	if err := s.db.Update(func(txn *badger.Txn) error { return txn.Set(key, data) }); err != nil {
 		return err
 	}
@@ -299,6 +302,9 @@ func (s *BadgerStateDB) deleteKeys(keys [][]byte, prefixes ...[]byte) error {
 		return err
 	}
 
+	// Before the first transaction, as a later one may fail (Norca)
+	s.forgetHashes(keys...)
+
 	txn := s.db.NewTransaction(true)
 	defer func() { txn.Discard() }()
 	for _, k := range keys {
@@ -314,16 +320,16 @@ func (s *BadgerStateDB) deleteKeys(keys [][]byte, prefixes ...[]byte) error {
 			return err
 		}
 	}
-	if err := txn.Commit(); err != nil {
-		return err
-	}
+	return txn.Commit()
+}
 
+// forgetHashes makes the next put of each key write its value.
+func (s *BadgerStateDB) forgetHashes(keys ...[]byte) {
 	s.hashLock.Lock()
+	defer s.hashLock.Unlock()
 	for _, k := range keys {
 		delete(s.hashes, string(k))
 	}
-	s.hashLock.Unlock()
-	return nil
 }
 
 // --- allocations -----------------------------------------------------------------------
@@ -398,7 +404,7 @@ func (s *BadgerStateDB) GetAllAllocations() ([]*structs.Allocation, map[string]e
 				errs[allocID] = fmt.Errorf("failed to decode alloc: %v", err)
 				continue
 			}
-			alloc, err := usableAllocEntry(&ae)
+			alloc, err := usableAllocEntry(allocID, &ae)
 			if err != nil {
 				errs[allocID] = err
 				continue
@@ -412,7 +418,7 @@ func (s *BadgerStateDB) GetAllAllocations() ([]*structs.Allocation, map[string]e
 	}
 	for id, hasAlloc := range seen {
 		if !hasAlloc {
-			errs[id] = fmt.Errorf("failed to decode alloc: key not found: %s", allocNameAlloc)
+			errs[id] = ErrNoAllocation
 		}
 	}
 	return allocs, errs, nil

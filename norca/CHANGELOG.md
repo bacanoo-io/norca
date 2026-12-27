@@ -270,6 +270,12 @@ BUG FIXES:
 
 * deployments: An update that the servers sent before they knew that a task runs no longer makes the client forget that it does, which could make a healthy allocation unhealthy at its `healthy_deadline`. The health of an allocation is stored together with its deployment, so a client that restarts in the middle of an update does not take over the health of the deployment before.
 
+* client: When the client state cannot be opened, the error names the files and says what to do.
+
+* client: A client with `state_store = "boltdb"` whose first start was interrupted no longer refuses its state file at every later start.
+
+* client: The state of allocations that the client has deleted no longer stays on the disk for ever. A value that was written after the deletion gave an error at each start of the client, and check results of such allocations were sent to the servers.
+
 * client: The tasks of an allocation whose state the client has lost, or cannot read, no longer run twice. Such a client stops what is left of the old processes first, and then starts the allocation again on the same node with its data, as after a restart of the machine. When the driver cannot be sure that nothing is left, the allocation is reported as failed, and an event of the task names the directory to look for. An allocation of which nobody saw the end is never reported as complete, also when its job was stopped in the meantime. Before, the client started a second process beside the first, which nobody stopped any more. The drivers `docker` and `exec2`, and `exec`, `java`, `raw_exec` and `qemu` on Linux with cgroups v2, can always tell. The last four can on Linux with cgroups v1 only while the process that runs the task, or its saved container, is there. Drivers in a plugin of their own cannot.
 
 * client: When a part of the stored state of an allocation cannot be read at a start of the client, the log names the allocation and the part, and the state stays as it is. Before, the client deleted the state of such an allocation, with what it needs to find its running tasks again, or kept goroutines that waited for ever.

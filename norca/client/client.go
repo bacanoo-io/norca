@@ -1336,6 +1336,28 @@ func (c *Client) setServersImpl(in []string, force bool) (int, error) {
 	return len(endpoints), nil
 }
 
+// purgeCheckResults removes the check results of allocations that the client
+// does not have any more (Norca): a check that ended while its allocation was
+// deleted may have left one. unreadable are the allocations that are stored and
+// do not read; their state stays as it is.
+func (c *Client) purgeCheckResults(allocs []*structs.Allocation, unreadable map[string]error) {
+	results, err := c.stateDB.GetCheckResults()
+	if err != nil {
+		return // the check store has said so
+	}
+	for _, alloc := range allocs {
+		delete(results, alloc.ID)
+	}
+	for allocID := range results {
+		if _, ok := unreadable[allocID]; ok {
+			continue
+		}
+		if err := c.checkStore.Purge(allocID); err != nil {
+			c.logger.Error("failed to remove the check results of an alloc that is gone", "alloc_id", allocID, "error", err)
+		}
+	}
+}
+
 // restoreState is used to restore our state from the data dir
 // If there are errors restoring a specific allocation it is marked
 // as failed whenever possible.
@@ -1366,11 +1388,21 @@ func (c *Client) restoreState() error {
 		return err
 	}
 	for allocID, err := range allocErrs {
+		if errors.Is(err, state.ErrNoAllocation) {
+			c.logger.Info("removing what was stored of an alloc after it was deleted", "alloc_id", allocID)
+			if err := c.stateDB.DeleteAllocationBucket(allocID); err != nil {
+				c.logger.Error("failed to remove the rest of a deleted alloc", "alloc_id", allocID, "error", err)
+			}
+			delete(allocErrs, allocID)
+			continue
+		}
 		// The stored values don't exist or didn't decode correctly. The state
 		// store is corrupt or there was a backwards incompatibility. Either way
 		// log it so we can debug it with operator client-state command.
 		c.logger.Error("error restoring alloc", "error", err, "alloc_id", allocID)
 	}
+
+	c.purgeCheckResults(allocs, allocErrs)
 
 	// Load each alloc back
 	for _, alloc := range allocs {
@@ -1384,6 +1416,7 @@ func (c *Client) restoreState() error {
 				"found an alloc without any local state, deleting from client state db",
 				"alloc_id", alloc.ID)
 			c.stateDB.DeleteAllocationBucket(alloc.ID, state.WithBatchMode())
+			_ = c.checkStore.Purge(alloc.ID) // or at the next start
 			c.neverStarted[alloc.ID] = struct{}{}
 			continue
 		}
