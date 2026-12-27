@@ -140,11 +140,7 @@ func parseTask(item *ast.ObjectItem, keys []string) (*api.Task, error) {
 	// If we have env, then parse them
 	if o := listVal.Filter("env"); len(o.Items) > 0 {
 		for _, o := range o.Elem().Items {
-			var m map[string]interface{}
-			if err := hcl.DecodeObject(&m, o.Val); err != nil {
-				return nil, err
-			}
-			if err := mapstructure.WeakDecode(m, &t.Env); err != nil {
+			if err := decodeStrings(&t.Env, "env", o.Val); err != nil {
 				return nil, err
 			}
 		}
@@ -218,11 +214,7 @@ func parseTask(item *ast.ObjectItem, keys []string) (*api.Task, error) {
 	// to iterate over them and merge them.
 	if metaO := listVal.Filter("meta"); len(metaO.Items) > 0 {
 		for _, o := range metaO.Elem().Items {
-			var m map[string]interface{}
-			if err := hcl.DecodeObject(&m, o.Val); err != nil {
-				return nil, err
-			}
-			if err := mapstructure.WeakDecode(m, &t.Meta); err != nil {
+			if err := decodeStrings(&t.Meta, "meta", o.Val); err != nil {
 				return nil, err
 			}
 		}
@@ -404,6 +396,7 @@ func parseArtifacts(result *[]*api.TaskArtifact, list *ast.ObjectList) error {
 		}
 
 		delete(m, "options")
+		delete(m, "headers")
 
 		var ta api.TaskArtifact
 		if err := mapstructure.WeakDecode(m, &ta); err != nil {
@@ -420,9 +413,15 @@ func parseArtifacts(result *[]*api.TaskArtifact, list *ast.ObjectList) error {
 		if oo := optionList.Filter("options"); len(oo.Items) > 0 {
 			options := make(map[string]string)
 			if err := parseArtifactOption(options, oo); err != nil {
-				return multierror.Prefix(err, "options: ")
+				return err
 			}
 			ta.GetterOptions = options
+		}
+
+		for _, o := range optionList.Filter("headers").Elem().Items {
+			if err := decodeStrings(&ta.GetterHeaders, "headers", o.Val); err != nil {
+				return err
+			}
 		}
 
 		*result = append(*result, &ta)
@@ -437,19 +436,7 @@ func parseArtifactOption(result map[string]string, list *ast.ObjectList) error {
 		return fmt.Errorf("only one 'options' block allowed per artifact")
 	}
 
-	// Get our resource object
-	o := list.Items[0]
-
-	var m map[string]interface{}
-	if err := hcl.DecodeObject(&m, o.Val); err != nil {
-		return err
-	}
-
-	if err := mapstructure.WeakDecode(m, &result); err != nil {
-		return err
-	}
-
-	return nil
+	return decodeStrings(&result, "options", list.Items[0].Val)
 }
 
 func parseTemplates(result *[]*api.Template, list *ast.ObjectList) error {

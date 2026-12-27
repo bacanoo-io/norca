@@ -241,6 +241,10 @@ BUG FIXES:
 * secrets: A read of a secret while it is written returns one of its versions. Before, it could fail with a version that is not found.
 
 * releases: The resources of a release have at most 8 MiB before they are compressed. An apply with more is refused with the size and the limit, before anything is written. Before, a release above 64 MiB was applied, but no server could read its revision, so it could not be changed or removed. `norca release uninstall` removes a release with a revision that can't be read by the list of its resources, without its hooks, and warns of what may be left.
+* jobspec: A value without quotes in `env`, `meta`, `canary_meta`, `tagged_addresses` and the `options` and `headers` of an `artifact` of an HCL 1 job file is the text that is written there. Before, `0123` became `83`, `1.10` became `1.1` and `true` became `1`. A key that is written twice in one block is an error.
+
+* variables: `norca var put` stores the items of an HCL file as they are written there, also without quotes: `0123` was stored as `83`, `1.10` as `1.1` and `true` as `1`. An item that is written twice, or that is not a string, a number or a bool, is an error.
+
 * jobspec: A mistake in the `vault` block of a task group, and a second one, is an error. Before, an argument with a typing mistake was dropped, and the group ran without what it asked for.
 
 * jobspec: The `weight` of an `affinity` must be a whole number from -100 to 100, and in HCL 1 the `weight` and `percent` of a `spread` must be whole numbers that fit too. Before, another number was cut to fit: a weight of 200 was stored as -56, so the job avoided the nodes that it should prefer.

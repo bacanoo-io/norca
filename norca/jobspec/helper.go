@@ -16,6 +16,7 @@ import (
 
 	multierror "github.com/hashicorp/go-multierror"
 	"github.com/hashicorp/hcl/hcl/ast"
+	"github.com/hashicorp/hcl/hcl/token"
 	"github.com/mitchellh/mapstructure"
 )
 
@@ -60,6 +61,52 @@ func checkHCLKeys(node ast.Node, valid []string) error {
 	}
 
 	return result
+}
+
+// decodeStrings adds the values of the block of strings with the name, such as
+// env or meta, to out. A number or a bool is the text that is written there.
+func decodeStrings(out *map[string]string, name string, node ast.Node) error {
+	var list *ast.ObjectList
+	switch n := node.(type) {
+	case *ast.ObjectType:
+		list = n.List
+	case *ast.ListType:
+		for _, item := range n.List {
+			if err := decodeStrings(out, name, item); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("%s should be a block", name)
+	}
+
+	if *out == nil {
+		*out = make(map[string]string, len(list.Items))
+	}
+	seen := make(map[string]bool, len(list.Items))
+	for _, item := range list.Items {
+		key := item.Keys[0].Token.Value().(string)
+		lit, ok := item.Val.(*ast.LiteralType)
+		if !ok || len(item.Keys) > 1 {
+			return fmt.Errorf("%s: the value of %s is not a string", name, key)
+		}
+		if seen[key] {
+			return fmt.Errorf("%s: %s is defined more than once", name, key)
+		}
+		seen[key] = true
+
+		switch lit.Token.Type {
+		case token.NUMBER, token.FLOAT, token.BOOL:
+			(*out)[key] = lit.Token.Text
+		default:
+			(*out)[key], ok = lit.Token.Value().(string)
+			if !ok {
+				return fmt.Errorf("%s: the value of %s is not a string", name, key)
+			}
+		}
+	}
+	return nil
 }
 
 // decodeExact decodes m into result like mapstructure.WeakDecode, and refuses a

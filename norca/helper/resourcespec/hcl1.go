@@ -344,10 +344,18 @@ func parseVariableSpecImpl(result *api.Variable, list *ast.ObjectList) error {
 		}
 	}
 
+	// The values of the items are secrets: each is stored as it is written.
+	delete(m, "items")
+	items, err := mergedStringMap("items", list)
+	if err != nil {
+		return err
+	}
+
 	// Decode the rest
 	if err := mapstructure.WeakDecode(m, result); err != nil {
 		return err
 	}
+	result.Items = items
 
 	return nil
 }

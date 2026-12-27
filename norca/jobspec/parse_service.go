@@ -165,11 +165,7 @@ func parseService(o *ast.ObjectItem) (*api.Service, error) {
 	// to iterate over them and merge them.
 	if metaO := listVal.Filter("meta"); len(metaO.Items) > 0 {
 		for _, o := range metaO.Elem().Items {
-			var m map[string]interface{}
-			if err := hcl.DecodeObject(&m, o.Val); err != nil {
-				return nil, err
-			}
-			if err := mapstructure.WeakDecode(m, &service.Meta); err != nil {
+			if err := decodeStrings(&service.Meta, "meta", o.Val); err != nil {
 				return nil, err
 			}
 		}
@@ -179,11 +175,7 @@ func parseService(o *ast.ObjectItem) (*api.Service, error) {
 	// to iterate over them and merge them.
 	if metaO := listVal.Filter("canary_meta"); len(metaO.Items) > 0 {
 		for _, o := range metaO.Elem().Items {
-			var m map[string]interface{}
-			if err := hcl.DecodeObject(&m, o.Val); err != nil {
-				return nil, err
-			}
-			if err := mapstructure.WeakDecode(m, &service.CanaryMeta); err != nil {
+			if err := decodeStrings(&service.CanaryMeta, "canary_meta", o.Val); err != nil {
 				return nil, err
 			}
 		}
@@ -193,11 +185,7 @@ func parseService(o *ast.ObjectItem) (*api.Service, error) {
 	// to iterate over them and merge them.
 	if taO := listVal.Filter("tagged_addresses"); len(taO.Items) > 0 {
 		for _, o := range taO.Elem().Items {
-			var m map[string]interface{}
-			if err := hcl.DecodeObject(&m, o.Val); err != nil {
-				return nil, err
-			}
-			if err := mapstructure.WeakDecode(m, &service.TaggedAddresses); err != nil {
+			if err := decodeStrings(&service.TaggedAddresses, "tagged_addresses", o.Val); err != nil {
 				return nil, err
 			}
 		}

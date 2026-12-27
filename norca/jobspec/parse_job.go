@@ -158,11 +158,7 @@ func parseJob(result *api.Job, list *ast.ObjectList) error {
 	// to iterate over them and merge them.
 	if metaO := listVal.Filter("meta"); len(metaO.Items) > 0 {
 		for _, o := range metaO.Elem().Items {
-			var m map[string]interface{}
-			if err := hcl.DecodeObject(&m, o.Val); err != nil {
-				return err
-			}
-			if err := mapstructure.WeakDecode(m, &result.Meta); err != nil {
+			if err := decodeStrings(&result.Meta, "meta", o.Val); err != nil {
 				return err
 			}
 		}

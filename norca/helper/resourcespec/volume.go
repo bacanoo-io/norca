@@ -187,19 +187,49 @@ func stringMap(name string, node ast.Node) (map[string]string, error) {
 		return nil, err
 	}
 	out := make(map[string]string, len(obj.List.Items))
-	for _, item := range obj.List.Items {
-		key, err := itemKey(item)
+	return out, addStrings(out, name, obj)
+}
+
+// mergedStringMap returns the map of the blocks of string attributes with the
+// name in list, or nil if there is none.
+func mergedStringMap(name string, list *ast.ObjectList) (map[string]string, error) {
+	var out map[string]string
+	for _, item := range list.Filter(name).Items {
+		if len(item.Keys) > 0 {
+			return nil, fmt.Errorf("the block %s takes no label", name)
+		}
+		objs, err := objects(name, item.Val)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
-		}
-		if _, dup := out[key]; dup {
-			return nil, fmt.Errorf("%s: %s is written twice", name, key)
-		}
-		if out[key], err = literalString(name+"."+key, item.Val); err != nil {
 			return nil, err
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		for _, obj := range objs {
+			if err := addStrings(out, name, obj); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return out, nil
+}
+
+// addStrings adds the attributes of the object with the name to out, each with
+// the text that is written there.
+func addStrings(out map[string]string, name string, obj *ast.ObjectType) error {
+	for _, item := range obj.List.Items {
+		key, err := itemKey(item)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if _, dup := out[key]; dup {
+			return fmt.Errorf("%s: %s is written twice", name, key)
+		}
+		if out[key], err = literalString(name+"."+key, item.Val); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // attributes returns the string attributes of a block, refusing the names

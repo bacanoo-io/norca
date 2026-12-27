@@ -6,6 +6,7 @@ package resourcespec
 import (
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/shoenig/test/must"
 )
 
@@ -31,6 +32,36 @@ limit {
 	must.NoError(t, err)
 	must.Eq(t, "team-quota", q.Name)
 	must.Eq(t, 2000, *q.Limits[0].RegionLimit.CPU)
+}
+
+// The items of a variable file are stored as they are written, with or without
+// quotes, and none is dropped for another of the same name.
+func TestParseVariable_ItemsAsWritten(t *testing.T) {
+	v, err := ParseVariable([]byte(`
+path = "p"
+items {
+  pin     = 0123
+  version = 1.10
+  size    = 1e3
+  enabled = true
+  text    = "a\nb"
+}
+items = {
+  more = 0x10
+}
+`))
+	must.NoError(t, err)
+	must.Eq(t, api.VariableItems{"pin": "0123", "version": "1.10", "size": "1e3", "enabled": "true", "text": "a\nb", "more": "0x10"}, v.Items)
+
+	for source, message := range map[string]string{
+		"items {\n  a = \"1\"\n  a = \"2\"\n}":         "items: a is written twice",
+		"items {\n  a = \"1\"\n}\nitems {\n  a = 2\n}": "items: a is written twice",
+		"items {\n  a = [\"1\"]\n}":                    "items.a is not a string",
+		"items = \"a\"":                                "items is not a block",
+	} {
+		_, err := ParseVariable([]byte("path = \"p\"\n" + source))
+		must.ErrorContains(t, err, message, must.Sprint(source))
+	}
 }
 
 func TestParseVariableWithSecrets(t *testing.T) {

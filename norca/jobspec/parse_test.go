@@ -2025,6 +2025,81 @@ job "web" {
 	require.Contains(t, err.Error(), "multiregion")
 }
 
+// TestPortParsing validates that the removal of the mapstructure tags on the
+// Port struct don't cause issues with HCL 1 parsing.
+//
+// TODO: in the future, see if we need `mapstructure` tags on any of the API
+// A value of a block of strings that is written without quotes is the text that
+// is there, not the number or the bool that it can be read as.
+func TestParse_StringsWithoutQuotes(t *testing.T) {
+	ci.Parallel(t)
+
+	block := func(name string) string {
+		return name + ` {
+      a = 0123
+      b = 1.10
+      c = 1e3
+      d = true
+      e = "x"
+      f = <<EOF
+line
+EOF
+      g = -5
+    }`
+	}
+	expected := map[string]string{"a": "0123", "b": "1.10", "c": "1e3", "d": "true", "e": "x", "f": "line\n", "g": "-5"}
+
+	job, err := Parse(strings.NewReader(`
+job "j" {
+  ` + block("meta") + `
+  group "g" {
+    ` + block("meta") + `
+    service {
+      name = "s"
+      ` + block("meta") + `
+      ` + block("canary_meta") + `
+    }
+    task "t" {
+      driver = "docker"
+      ` + block("meta") + `
+      ` + block("env") + `
+      env {
+        e = "of the second block"
+      }
+      artifact {
+        source = "https://example.com/a"
+        ` + block("options") + `
+        ` + block("headers") + `
+      }
+    }
+  }
+}`))
+	require.NoError(t, err)
+	group := job.TaskGroups[0]
+	require.Equal(t, expected, job.Meta)
+	require.Equal(t, expected, group.Meta)
+	require.Equal(t, expected, group.Services[0].Meta)
+	require.Equal(t, expected, group.Services[0].CanaryMeta)
+	require.Equal(t, expected, group.Tasks[0].Meta)
+	require.Equal(t, expected, group.Tasks[0].Artifacts[0].GetterOptions)
+	require.Equal(t, expected, group.Tasks[0].Artifacts[0].GetterHeaders)
+	expected["e"] = "of the second block"
+	require.Equal(t, expected, group.Tasks[0].Env)
+
+	for source, message := range map[string]string{
+		"env {\n a = 1\n a = 2\n}":       "env: a is defined more than once",
+		"env {\n a = [\"x\"]\n}":         "env: the value of a is not a string",
+		"env {\n a {\n b = \"x\"\n }\n}": "env: the value of a is not a string",
+		"env {\n \"a\" \"b\" {\n }\n}":   "env: the value of a is not a string",
+		"env = \"x\"":                    "env should be a block",
+		"meta {\n a = 1\n a = 1\n}":      "meta: a is defined more than once",
+		"env = [{ a = 1 }, \"x\"]":       "env should be a block",
+	} {
+		_, err := Parse(strings.NewReader("job \"j\" {\n group \"g\" {\n task \"t\" {\n" + source + "\n}\n}\n}"))
+		require.ErrorContains(t, err, message, source)
+	}
+}
+
 // A weight or a percentage that does not fit is an error: cut to fit, it would
 // be a valid one that means something else.
 func TestParse_WeightsThatDoNotFit(t *testing.T) {
