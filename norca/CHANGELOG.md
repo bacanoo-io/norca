@@ -1522,6 +1522,8 @@ BUG FIXES:
 
 * client: On cgroups v2 the start of a task waits for its cgroup for as long as it takes. When the cgroup came later than 0.1 seconds, the start failed after its whole time limit.
 
+* client: On cgroups v1 a task with reserved cores starts again once the error of its cgroup is gone. Before, each later start failed with the old error.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
