@@ -34,13 +34,18 @@ func (l *Log) Write(p []byte) (int, error) {
 	return l.text.Write(p)
 }
 
+// String returns what was logged until now.
+func (l *Log) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
+
 // NotContains checks that neither the log nor that of the executor of the task has the text,
 // and that the log has something.
 func (l *Log) NotContains(t *testing.T, task *drivers.TaskConfig, text string) {
 	t.Helper()
-	l.mu.Lock()
-	logged := l.text.String()
-	l.mu.Unlock()
+	logged := l.String()
 	must.NotEq(t, "", logged)
 	files, err := filepath.Glob(filepath.Join(task.TaskDir().Dir, "*executor.out"))
 	must.NoError(t, err)

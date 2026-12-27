@@ -81,12 +81,12 @@ func startScript(t *testing.T, conf Config, tc *TaskConfig, change func(*drivers
 func TestQemuDriver_Options(t *testing.T) {
 	limits := Config{ImagePaths: []string{"/srv/images"}, ArgsAllowList: []string{"-nodefaults"}}
 
-	for name, tc := range map[string]*TaskConfig{
-		"property of the machine": {ImagePath: "local/x.img", Accelerator: "tcg,usb=on"},
-		"protocol":                {ImagePath: "fat:/etc", Args: []string{}},
-		"link of the task":        {ImagePath: "local/link.img"},
-		"out of the allocation":   {ImagePath: "../../x.img"},
-		"argument":                {ImagePath: "local/x.img", Args: []string{"/dev/sda"}},
+	for name, tc := range map[string]*TaskConfig{ // each has a format, so that is not what is refused
+		"property of the machine": {ImagePath: "local/x.img", Accelerator: "tcg,usb=on", Format: "raw"},
+		"protocol":                {ImagePath: "fat:/etc", Args: []string{}, Format: "raw"},
+		"link of the task":        {ImagePath: "local/link.img", Format: "raw"},
+		"out of the allocation":   {ImagePath: "../../x.img", Format: "raw"},
+		"argument":                {ImagePath: "local/x.img", Args: []string{"/dev/sda"}, Format: "raw"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			args, _, err := startScript(t, limits, tc, func(task *drivers.TaskConfig) {
@@ -96,7 +96,7 @@ func TestQemuDriver_Options(t *testing.T) {
 				must.NoError(t, err)
 				drive := args[slices.Index(args, "-drive")+1]
 				must.StrHasPrefix(t, "file=/", drive)
-				must.StrContains(t, drive, "/vm/fat:/etc,if=ide")
+				must.StrContains(t, drive, "/vm/fat:/etc,if=ide,format=raw")
 				return
 			}
 			must.Error(t, err)
@@ -105,14 +105,14 @@ func TestQemuDriver_Options(t *testing.T) {
 
 	t.Run("commas", func(t *testing.T) {
 		var dir string
-		args, env, err := startScript(t, limits, &TaskConfig{ImagePath: "local/x.img,format=raw"}, func(task *drivers.TaskConfig) {
+		args, env, err := startScript(t, limits, &TaskConfig{ImagePath: "local/x.img,format=qcow2", Format: "raw"}, func(task *drivers.TaskConfig) {
 			dir = task.TaskDir().LocalDir
 			task.DNS = &drivers.DNSConfig{Servers: []string{"127.0.0.1,a=b"}, Searches: []string{"x,c=d"}}
 		})
 		must.NoError(t, err)
 		after := func(option string) string { return args[slices.Index(args, option)+1] }
-		must.Eq(t, "file="+dir+"/x.img,,format=raw,if=ide", after("-drive"))
-		must.Eq(t, "x.img,,format=raw", after("-name"))
+		must.Eq(t, "file="+dir+"/x.img,,format=qcow2,if=ide,format=raw", after("-drive"))
+		must.Eq(t, "x.img,,format=qcow2", after("-name"))
 		must.Eq(t, "user,id=user.0,dns=127.0.0.1,,a=b,dnssearch=x,,c=d", after("-netdev"))
 		must.SliceContains(t, env, "NORCA_JOB_NAME=vm")
 		must.SliceNotContains(t, env, "LD_LIBRARY_PATH=/none")
@@ -125,4 +125,42 @@ func TestQemuDriver_Options(t *testing.T) {
 		must.SliceContains(t, args, "/dev/null")
 		must.SliceContains(t, env, "ANY=thing")
 	})
+}
+
+// Where the operator limits the images, QEMU opens only one of a format that names no other file,
+// and does not find the format out by itself.
+func TestQemuDriver_Format(t *testing.T) {
+	limits := Config{ImagePaths: []string{"/srv/images"}}
+	for _, tc := range []struct {
+		name, format string
+		conf         Config
+		drive, err   string // the end of the option, or a part of the error
+	}{
+		{"raw", "raw", limits, ",if=ide,format=raw", ""},
+		{"vdi", "vdi", limits, ",if=ide,format=vdi", ""},
+		{"vhdx", "vhdx", limits, ",if=ide,format=vhdx", ""},
+		{"vpc", "vpc", limits, ",if=ide,format=vpc", ""},
+		{"backing file or data file", "qcow2", limits, "", "qemu-img convert"},
+		{"backing file, qcow", "qcow", limits, "", "qemu-img convert"},
+		{"backing file, qed", "qed", limits, "", "qemu-img convert"},
+		{"descriptor", "vmdk", limits, "", "qemu-img convert"},
+		{"directory of the host", "vvfat", limits, "", "Unsupported format"},
+		{"other spelling", "RAW", limits, "", "Unsupported format"},
+		{"not given", "", limits, "", "needs a format"},
+
+		{"no limits, not given", "", Config{}, ",if=ide", ""},
+		{"no limits, given", "qcow2", Config{}, ",if=ide,format=qcow2", ""},
+		{"no limits, no image format", "vvfat", Config{}, "", "Unsupported format"},
+		{"no limits, more than a format", "raw,readonly=on", Config{}, "", "Unsupported format"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args, _, err := startScript(t, tc.conf, &TaskConfig{ImagePath: "local/x.img", Format: tc.format}, nil)
+			if tc.err != "" {
+				must.ErrorContains(t, err, tc.err)
+				return
+			}
+			must.NoError(t, err)
+			must.StrHasSuffix(t, "/local/x.img"+tc.drive, args[slices.Index(args, "-drive")+1])
+		})
+	}
 }

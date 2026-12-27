@@ -24,7 +24,7 @@ func TestMounts_OthersNotTouched(t *testing.T) {
 		touched = append(touched, path)
 		return os.Stat(path)
 	}
-	below, err := mountsBelow([]*drivers.MountConfig{mount("/etc", filepath.Join(root, "etc"))}, filepath.Join(root, "alloc"), stat)
+	below, err := mountsBelow([]*drivers.MountConfig{mount("/etc", filepath.Join(root, "etc"))}, filepath.Join(root, "alloc"), nil, stat)
 	must.NoError(t, err)
 	must.SliceEmpty(t, below)
 	must.SliceEmpty(t, touched)
@@ -34,9 +34,10 @@ func TestMounts_OthersNotTouched(t *testing.T) {
 func TestMounts_MountedBelow(t *testing.T) {
 	ci.Parallel(t)
 	ctestutil.MountCompatible(t)
-	root := host(t, "usr/local/", "usr/share/", "usr/proc/", "data/alloc/a/secrets/", "opt/share/")
+	root := host(t, "usr/local/", "usr/share/", "usr/proc/", "data/alloc/a/secrets/", "opt/share/",
+		"etc/agent/a.hcl", "etc/agent/tls/", "tree/agent.hcl", "tree/root/data/")
 	for dir, fstype := range map[string]string{
-		"/usr/local": "tmpfs", "/usr/share": "tmpfs", "/usr/proc": "proc", "/data/alloc/a/secrets": "tmpfs",
+		"/etc/agent/tls": "tmpfs", "/tree/root/data": "tmpfs", "/usr/local": "tmpfs", "/usr/share": "tmpfs", "/usr/proc": "proc", "/data/alloc/a/secrets": "tmpfs",
 	} {
 		must.NoError(t, unix.Mount(fstype, root+dir, fstype, 0, ""))
 		t.Cleanup(func() { _ = unix.Unmount(root+dir, unix.MNT_DETACH) })
@@ -46,11 +47,17 @@ func TestMounts_MountedBelow(t *testing.T) {
 		root + "/usr":       "/usr",
 		root + "/opt/share": "/usr/share",
 		root + "/data":      "/data",
-	}, root+"/data/alloc")
+		root + "/etc":       "/etc",
+		root + "/tree/root": "/root",
+	}, root+"/data/alloc", []string{root + "/etc/agent/a.hcl", root + "/tree/agent.hcl"})
 	must.NoError(t, err)
 	must.Eq(t, []*drivers.MountConfig{
 		mount("/data", root+"/data"),
 		mount("/data/alloc", ""),
+		mount("/etc", root+"/etc"),
+		mount("/etc/agent", ""),
+		mount("/root", root+"/tree/root"),
+		mount("/root/data", root+"/tree/root/data"),
 		mount("/usr", root+"/usr"),
 		mount("/usr/local", root+"/usr/local"),
 		mount("/usr/share", root+"/opt/share"),

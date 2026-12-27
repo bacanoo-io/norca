@@ -53,22 +53,36 @@ func TestTaskRunner_Validate_UserSpelling(t *testing.T) {
 		for _, user := range []string{"root", "0", "00", "+0", "-0", "0:0", "root:root", "root:0", "0:1000", "root:"} {
 			require.ErrorContains(t, check(driver, user), "is disallowed", "%s %s", driver, user)
 		}
-		for _, user := range []string{"", "nobody", "1000", "1000:1000", "nobody:nogroup", "no-such-user", "rooted"} {
+		// The group root is refused too. Without a user before the colon the drivers take root.
+		for _, user := range []string{
+			"nobody:root", "nobody:0", "nobody:00", "nobody:+0", "nobody:-0", "1000:0", "1000:root", "nobody:root:x",
+			":1000", ":nogroup", ":", ":root",
+		} {
+			require.ErrorContains(t, check(driver, user), "is disallowed", "%s %s", driver, user)
+		}
+		for _, user := range []string{
+			"", "nobody", "1000", "1000:1000", "nobody:nogroup", "no-such-user", "rooted", "nobody:", "nobody:no-such-group", "nobody:rooted",
+		} {
 			require.NoError(t, check(driver, user), "%s %s", driver, user)
 		}
 	}
+	require.ErrorContains(t, check("exec", "nobody:root"), `group "root"`)
+	require.NoError(t, check("raw_exec", "nobody:root"), "a driver that is not checked")
 
 	// A user of the list has an ID too, and may be written there by it
 	nobody, err := user.Lookup("nobody")
 	if err != nil {
 		t.Skipf("no user nobody here: %v", err)
 	}
-	for _, list := range []string{"nobody", nobody.Uid} {
+	for _, list := range []string{"nobody", nobody.Uid, "nobody,"} {
 		conf.Options = map[string]string{"user.denylist": list}
 		for _, user := range []string{"nobody", nobody.Uid, "nobody:0", nobody.Uid + ":0"} {
 			require.ErrorContains(t, check("exec", user), "is disallowed", "%s %s", list, user)
 		}
-		require.NoError(t, check("exec", "root"), list)
+		// root is allowed here, and so is its group
+		for _, user := range []string{"root", "daemon:root", "1000:0"} {
+			require.NoError(t, check("exec", user), "%s %s", list, user)
+		}
 	}
 }
 

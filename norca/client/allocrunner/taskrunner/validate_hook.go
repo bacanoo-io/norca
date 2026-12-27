@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/config"
@@ -90,7 +89,10 @@ func userDenied(user string, denied map[string]struct{}) bool {
 // if there is one.
 func userNames(user string) []string {
 	names := []string{user}
-	name, _, _ := strings.Cut(user, ":")
+	name, _ := users.SplitSpec(user)
+	if name == "" && user != "" {
+		name = "root" // the drivers take root for a group without a user
+	}
 	if name != user {
 		names = append(names, name)
 	}
@@ -119,6 +121,9 @@ func validateTask(task *structs.Task, taskEnv *taskenv.TaskEnv, conf *config.Con
 	if _, driverMatch := checkDrivers[task.Driver]; driverMatch {
 		if userDenied(task.User, unallowedUsers) {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("running as user %q is disallowed", task.User))
+		} else if _, group := users.SplitSpec(task.User); users.IsRootGroup(group) && userDenied("root", unallowedUsers) {
+			// The files of root are often open to its group.
+			mErr.Errors = append(mErr.Errors, fmt.Errorf("running with the group %q is disallowed: it is the group of root", group))
 		}
 	}
 

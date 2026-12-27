@@ -281,6 +281,7 @@ func TestConfig_ParseAllHCL(t *testing.T) {
 config {
   image_path = "/tmp/image_path"
   drive_interface = "virtio"
+  format = "raw"
   accelerator = "kvm"
   args = ["arg1", "arg2"]
   port_map {
@@ -293,6 +294,7 @@ config {
 	expected := &TaskConfig{
 		ImagePath:      "/tmp/image_path",
 		DriveInterface: "virtio",
+		Format:         "raw",
 		Accelerator:    "kvm",
 		Args:           []string{"arg1", "arg2"},
 		PortMap: map[string]int{

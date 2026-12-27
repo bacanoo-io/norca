@@ -10,11 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/executor/proto"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils"
 	"github.com/bacanoo-io/norca/norca/helper/stats"
+	"github.com/bacanoo-io/norca/norca/helper/users"
 	"github.com/bacanoo-io/norca/norca/plugins/base"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	hclog "github.com/hashicorp/go-hclog"
@@ -160,11 +162,29 @@ func CgroupResources(cfg *drivers.TaskConfig) *drivers.Resources {
 	return &drivers.Resources{LinuxResources: &drivers.LinuxResources{CpusetCgroupPath: path}}
 }
 
+// capSysAdmin is the capability that a mount needs.
+const capSysAdmin = "CAP_SYS_ADMIN"
+
+// LogCapabilities logs the capabilities that a task has by its cap_add. Root has most of the
+// others too, but no mount works without this one, which the log tells the operator.
+func LogCapabilities(logger hclog.Logger, user string, caps []string) {
+	logger.Debug("task capabilities", "capabilities", caps)
+	if name, _ := users.SplitSpec(user); users.IsRootUser(name) && !slices.Contains(caps, capSysAdmin) {
+		logger.Info("the task runs as root without the capability sys_admin, so it cannot mount anything; "+
+			"where it has to, name it in cap_add of the task and in allow_caps of the plugin", "user", user)
+	}
+}
+
+// HostModeAllowed returns whether a job may ask for a namespace of the host: the operator allows
+// it, or has set the default of the plugin to it.
+func HostModeAllowed(plugin string, allowed bool) bool {
+	return allowed || plugin == IsolationModeHost
+}
+
 // CheckIsolationMode returns an error when a job asks for a namespace of the host, by the
-// option "pid_mode" or "ipc_mode", and the operator did not allow it. A default of the plugin
-// that is the host allows it too.
+// option "pid_mode" or "ipc_mode", and the operator did not allow it.
 func CheckIsolationMode(option, plugin, task string, allowed bool) error {
-	if task != IsolationModeHost || plugin == IsolationModeHost || allowed {
+	if task != IsolationModeHost || HostModeAllowed(plugin, allowed) {
 		return nil
 	}
 	return fmt.Errorf("%s = %q shares a namespace of the host; the driver plugin allows it only with allow_host_%s = true",

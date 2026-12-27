@@ -62,6 +62,9 @@ are written for Norca from the requirements of the driver, not copied.
 A task without `user` runs as an anonymous user: the client hands out an ID
 from the range `client { dynamic_user_min, dynamic_user_max }` (default
 80000-89999) as UID and GID, passes it to the driver as `norca:<id>`, keeps it
-across client restarts and frees it when the task will not run again. Files
+across client restarts and frees it when the task will not run again. The IDs
+are handed out in turn. After a start of the client they begin behind the
+highest ID that an allocation on the disk has, also an ended one, and an ID of
+an ended one is taken again only when no other is free. Files
 the client writes for the task (secrets, identity token, mTLS certificates,
 the task API socket) belong to that user.

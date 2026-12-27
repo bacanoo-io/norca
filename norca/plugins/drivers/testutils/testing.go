@@ -144,7 +144,7 @@ func (h *DriverHarness) MkAllocDir(t *drivers.TaskConfig, enableLogs bool) func(
 	h.logger.Trace("FS isolation", "fsi", fsi)
 	require.NoError(h.t, taskDir.Build(fsi == drivers.FSIsolationChroot))
 	if fsi == drivers.FSIsolationChroot {
-		mounts, err := chroot.Mounts(ci.TinyChroot, dir)
+		mounts, err := chroot.Mounts(ci.TinyChroot, dir, nil)
 		require.NoError(h.t, err)
 		// a test can use the config for more than one directory
 		ofTask := slices.DeleteFunc(t.Mounts, func(m *drivers.MountConfig) bool { return m.Chroot })

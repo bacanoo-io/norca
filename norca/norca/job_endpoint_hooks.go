@@ -186,9 +186,12 @@ func (c jobImpliedConstraints) Mutate(j *structs.Job) (*structs.Job, []error, er
 	// Identify which task groups are utilising Consul service discovery.
 	consulServiceDisco := j.RequiredConsulServiceDiscovery()
 
+	// Get the namespaces of the host that tasks ask for (Norca).
+	hostNamespaces := requiredHostNamespaces(j)
+
 	// Hot path
 	if len(signals) == 0 && len(vaultBlocks) == 0 &&
-		nativeServiceDisco.Empty() && len(consulServiceDisco) == 0 {
+		nativeServiceDisco.Empty() && len(consulServiceDisco) == 0 && len(hostNamespaces) == 0 {
 		return j, nil, nil
 	}
 
@@ -231,9 +234,39 @@ func (c jobImpliedConstraints) Mutate(j *structs.Job) (*structs.Job, []error, er
 		if ok := consulServiceDisco[tg.Name]; ok {
 			mutateConstraint(constraintMatcherLeft, tg, consulServiceDiscoveryConstraint)
 		}
+
+		// If tasks ask for a namespace of the host, run the mutator.
+		for _, c := range hostNamespaces[tg.Name] {
+			mutateConstraint(constraintMatcherFull, tg, c)
+		}
 	}
 
 	return j, nil, nil
+}
+
+// requiredHostNamespaces returns by task group the constraints of the tasks that ask for the PID
+// or the IPC namespace of the host. Their drivers publish an attribute on the nodes on which the
+// operator allows it. A mode with a variable of the node in it is known only there, where the
+// driver checks it.
+func requiredHostNamespaces(j *structs.Job) map[string][]*structs.Constraint {
+	required := make(map[string][]*structs.Constraint)
+	for _, tg := range j.TaskGroups {
+		for _, task := range tg.Tasks {
+			if task.Driver != "exec" && task.Driver != "java" {
+				continue
+			}
+			for _, option := range []string{"pid_mode", "ipc_mode"} {
+				if task.Config[option] == "host" {
+					required[tg.Name] = append(required[tg.Name], &structs.Constraint{
+						LTarget: fmt.Sprintf("${attr.driver.%s.host_%s.enabled}", task.Driver, option),
+						RTarget: "true",
+						Operand: "=",
+					})
+				}
+			}
+		}
+	}
+	return required
 }
 
 // constraintMatcher is a custom type which helps control how constraints are

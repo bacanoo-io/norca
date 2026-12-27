@@ -1352,7 +1352,7 @@ func (tr *TaskRunner) chrootMounts() ([]*drivers.MountConfig, error) {
 	if len(entries) == 0 {
 		entries = config.DefaultChrootEnv
 	}
-	return chroot.Mounts(entries, tr.clientConfig.AllocDir)
+	return chroot.Mounts(entries, tr.clientConfig.AllocDir, tr.clientConfig.AgentConfigPaths)
 }
 
 // buildTaskConfig builds a drivers.TaskConfig with an unique ID for the task.

@@ -172,6 +172,10 @@ type Config struct {
 	// task's chroot.
 	ChrootEnv map[string]string
 
+	// AgentConfigPaths are the files and directories with the configuration of the agent.
+	// No chroot of a task has them, as they can have secrets.
+	AgentConfigPaths []string
+
 	// DynamicUsers is the range of user IDs handed out to tasks without a
 	// user on drivers that support it (exec2).
 	DynamicUsers dynamic.PoolConfig
@@ -894,6 +898,7 @@ func (c *Config) Copy() *Config {
 	nc.Node = nc.Node.Copy()
 	nc.Servers = slices.Clone(nc.Servers)
 	nc.Options = maps.Clone(nc.Options)
+	nc.AgentConfigPaths = slices.Clone(nc.AgentConfigPaths)
 	nc.HostVolumes = structs.CopyMapStringClientHostVolumeConfig(nc.HostVolumes)
 	nc.ConsulConfig = c.ConsulConfig.Copy()
 	nc.VaultConfig = c.VaultConfig.Copy()

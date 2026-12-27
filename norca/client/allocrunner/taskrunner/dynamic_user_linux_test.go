@@ -81,7 +81,7 @@ func TestTaskRunner_DynamicUser_Files(t *testing.T) {
 func TestTaskRunner_DynamicUser_ClientRestarts(t *testing.T) {
 	ci.Parallel(t)
 	db := cstate.NewMemDB(testlog.HCLogger(t))
-	newPool := func() dynamic.Pool { return dynamic.New(dynamic.PoolConfig{Min: 100, Max: 101}) }
+	newPool := func() dynamic.Pool { return dynamic.New(dynamic.PoolConfig{Min: 100, Max: 100}) }
 
 	ended := anonymousTask(t, db)
 	first := anonymousRunner(t, ended, newPool())
@@ -108,10 +108,35 @@ func TestTaskRunner_DynamicUser_ClientRestarts(t *testing.T) {
 	must.Eq(t, "norca:100", second.taskUser())
 	first.Run()
 	third := anonymousRunner(t, anonymousTask(t, db), pool)
-	must.NoError(t, third.prestart())
-	must.Eq(t, "norca:101", third.taskUser())
-	must.NoError(t, third.stop())
+	must.ErrorContains(t, third.prestart(), dynamic.ErrPoolExhausted.Error())
 	must.NoError(t, second.stop())
+	must.NoError(t, third.prestart())
+	must.NoError(t, third.stop())
+}
+
+// The files of an ended task stay until its allocation is collected. After a start of the client
+// the next task does not get the ID that they belong to, while there is another one.
+func TestTaskRunner_DynamicUser_EndedTask(t *testing.T) {
+	ci.Parallel(t)
+	db := cstate.NewMemDB(testlog.HCLogger(t))
+	newPool := func() dynamic.Pool { return dynamic.New(dynamic.PoolConfig{Min: 100, Max: 101}) }
+
+	conf := anonymousTask(t, db)
+	ended := anonymousRunner(t, conf, newPool())
+	must.NoError(t, ended.prestart())
+	must.Eq(t, "norca:100", ended.taskUser())
+	must.NoError(t, ended.stop())
+
+	for range 2 { // the second start knows it too
+		pool := newPool()
+		must.Eq(t, "", anonymousRunner(t, conf, pool).taskUser())
+		id, err := pool.Acquire(other)
+		must.NoError(t, err)
+		must.Eq(t, dynamic.UGID(101), id)
+		id, err = pool.Acquire(other)
+		must.NoError(t, err, must.Sprint("no ID is reserved for good"))
+		must.Eq(t, dynamic.UGID(100), id)
+	}
 }
 
 // While processes of the task may be left, or while the release is not saved, nobody else gets

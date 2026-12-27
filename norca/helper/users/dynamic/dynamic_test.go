@@ -116,6 +116,45 @@ func TestPool_holders(t *testing.T) {
 	must.Eq(t, UGID(10), id)
 }
 
+// After a start of the client the IDs begin behind the highest one that the allocations on the
+// disk have. One that files may belong to is taken again only when there is no other.
+func TestPool_Avoid(t *testing.T) {
+	acquire := func(p Pool, n int) (ids []UGID) {
+		for range n {
+			id, err := p.Acquire(web)
+			must.NoError(t, err)
+			ids = append(ids, id)
+		}
+		return ids
+	}
+
+	p := New(PoolConfig{Min: 10, Max: 15})
+	p.Avoid(13)
+	must.True(t, p.Restore(Holder{AllocID: "two", Task: "web"}, 12))
+	p.Avoid(11)
+	p.Avoid(9) // outside of the range
+	p.Avoid(99)
+	must.Eq(t, []UGID{14, 15, 10, 11, 13}, acquire(p, 5))
+	_, err := p.Acquire(web)
+	must.ErrorIs(t, err, ErrPoolExhausted)
+
+	// It was taken again, so it is one as all others now.
+	p.Release(web, 11)
+	p.Release(web, 14)
+	must.Eq(t, []UGID{14, 11}, acquire(p, 2))
+
+	// The one behind the highest is the first of the range.
+	p = New(PoolConfig{Min: 10, Max: 13})
+	p.Avoid(13)
+	p.Avoid(10)
+	must.Eq(t, []UGID{11, 12, 13, 10}, acquire(p, 4))
+
+	// Also the ID of a task that goes on moves the begin.
+	p = New(PoolConfig{Min: 10, Max: 13})
+	must.True(t, p.Restore(web, 11))
+	must.Eq(t, []UGID{12, 13, 10}, acquire(p, 3))
+}
+
 func TestPool_concurrent(t *testing.T) {
 	p := New(PoolConfig{Min: 1, Max: 200})
 	var (
