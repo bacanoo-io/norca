@@ -128,6 +128,8 @@ func (a *AllocFS) Cat(alloc *Allocation, path string, q *QueryOptions) (io.ReadC
 // * cancel: A channel that when closed, streaming will end.
 //
 // The return value is a channel that will emit StreamFrames as they are read.
+// It is nil when the stream could not be started, and the reason is on the error
+// chan then.
 //
 // Note: for cluster topologies where API consumers don't have network access to
 // Nomad clients, set api.ClientConnTimeout to a small value (ex 1ms) to avoid
@@ -135,55 +137,14 @@ func (a *AllocFS) Cat(alloc *Allocation, path string, q *QueryOptions) (io.ReadC
 func (a *AllocFS) Stream(alloc *Allocation, path, origin string, offset int64,
 	cancel <-chan struct{}, q *QueryOptions) (<-chan *StreamFrame, <-chan error) {
 
-	errCh := make(chan error, 1)
-
-	reqPath := fmt.Sprintf("/v1/client/fs/stream/%s", url.PathEscape(alloc.ID))
-	r, err := queryClientNode(a.client, alloc, reqPath, q, map[string]string{
-		"path":   path,
-		"offset": strconv.FormatInt(offset, 10),
-		"origin": origin,
-	})
-	if err != nil {
-		errCh <- err
-		return nil, errCh
-	}
-
-	// Create the output channel
-	frames := make(chan *StreamFrame, 10)
-
-	go func() {
-		// Close the body
-		defer r.Close()
-
-		// Create a decoder
-		dec := json.NewDecoder(r)
-
-		for {
-			// Check if we have been cancelled
-			select {
-			case <-cancel:
-				return
-			default:
-			}
-
-			// Decode the next frame
-			var frame StreamFrame
-			if err := dec.Decode(&frame); err != nil {
-				errCh <- err
-				close(frames)
-				return
-			}
-
-			// Discard heartbeat frames
-			if frame.IsHeartbeat() {
-				continue
-			}
-
-			frames <- &frame
-		}
-	}()
-
-	return frames, errCh
+	return streamFrames(q, cancel, func(q *QueryOptions) (io.ReadCloser, error) {
+		reqPath := fmt.Sprintf("/v1/client/fs/stream/%s", url.PathEscape(alloc.ID))
+		return queryClientNode(a.client, alloc, reqPath, q, map[string]string{
+			"path":   path,
+			"offset": strconv.FormatInt(offset, 10),
+			"origin": origin,
+		})
+	}, func(err error, _ *json.Decoder) error { return err })
 }
 
 // queryClientNode sends a request with q and params to the node of the
@@ -224,6 +185,8 @@ func queryClientNode(c *Client, alloc *Allocation, reqPath string, q *QueryOptio
 // * cancel: A channel that when closed, streaming will end.
 //
 // The return value is a channel that will emit StreamFrames as they are read.
+// It is nil when the stream could not be started, and the reason is on the error
+// chan then.
 // The chan will be closed when follow=false and the end of the file is
 // reached.
 //
@@ -235,66 +198,26 @@ func queryClientNode(c *Client, alloc *Allocation, reqPath string, q *QueryOptio
 func (a *AllocFS) Logs(alloc *Allocation, follow bool, task, logType, origin string,
 	offset int64, cancel <-chan struct{}, q *QueryOptions) (<-chan *StreamFrame, <-chan error) {
 
-	errCh := make(chan error, 1)
-
-	reqPath := fmt.Sprintf("/v1/client/fs/logs/%s", url.PathEscape(alloc.ID))
-	r, err := queryClientNode(a.client, alloc, reqPath, q, map[string]string{
-		"follow": strconv.FormatBool(follow),
-		"task":   task,
-		"type":   logType,
-		"origin": origin,
-		"offset": strconv.FormatInt(offset, 10),
-	})
-	if err != nil {
-		errCh <- err
-		return nil, errCh
-	}
-
-	// Create the output channel
-	frames := make(chan *StreamFrame, 10)
-
-	go func() {
-		// Close the body
-		defer r.Close()
-
-		// Create a decoder
-		dec := json.NewDecoder(r)
-
-		for {
-			// Check if we have been cancelled
-			select {
-			case <-cancel:
-				close(frames)
-				return
-			default:
-			}
-
-			// Decode the next frame
-			var frame StreamFrame
-			if err := dec.Decode(&frame); err != nil {
-				if err == io.EOF || err == io.ErrClosedPipe {
-					close(frames)
-				} else {
-					buf, err2 := io.ReadAll(dec.Buffered())
-					if err2 != nil {
-						errCh <- fmt.Errorf("failed to decode and failed to read buffered data: %w", multierror.Append(err, err2))
-					} else {
-						errCh <- fmt.Errorf("failed to decode log endpoint response as JSON: %q", buf)
-					}
-				}
-				return
-			}
-
-			// Discard heartbeat frames
-			if frame.IsHeartbeat() {
-				continue
-			}
-
-			frames <- &frame
+	return streamFrames(q, cancel, func(q *QueryOptions) (io.ReadCloser, error) {
+		reqPath := fmt.Sprintf("/v1/client/fs/logs/%s", url.PathEscape(alloc.ID))
+		return queryClientNode(a.client, alloc, reqPath, q, map[string]string{
+			"follow": strconv.FormatBool(follow),
+			"task":   task,
+			"type":   logType,
+			"origin": origin,
+			"offset": strconv.FormatInt(offset, 10),
+		})
+	}, func(err error, dec *json.Decoder) error {
+		if err == io.EOF || err == io.ErrClosedPipe {
+			return nil
 		}
-	}()
-
-	return frames, errCh
+		// The answer can hold the reason as a text.
+		text, readErr := io.ReadAll(dec.Buffered())
+		if readErr != nil {
+			return fmt.Errorf("failed to decode and failed to read buffered data: %w", multierror.Append(err, readErr))
+		}
+		return fmt.Errorf("failed to decode log endpoint response as JSON: %w: %q", err, text)
+	})
 }
 
 // FrameReader is used to convert a stream of frames into a read closer.
@@ -307,6 +230,9 @@ type FrameReader struct {
 	closed     bool
 
 	unblockTime time.Duration
+
+	// err is the end of the stream, once it is known.
+	err error
 
 	frame       *StreamFrame
 	frameOffset int
@@ -346,27 +272,14 @@ func (f *FrameReader) Read(p []byte) (n int, err error) {
 	}
 
 	if f.frame == nil {
-		var unblock <-chan time.Time
-		if f.unblockTime.Nanoseconds() > 0 {
-			unblock = time.After(f.unblockTime)
-		}
-
-		select {
-		case frame, ok := <-f.frames:
-			if !ok {
-				return 0, io.EOF
-			}
-			f.frame = frame
-
-			// Store the total offset into the file
-			f.byteOffset = int(f.frame.Offset)
-		case <-unblock:
-			return 0, nil
-		case err := <-f.errCh:
+		frame, err := f.nextFrame()
+		if frame == nil {
 			return 0, err
-		case <-f.cancelCh:
-			return 0, io.EOF
 		}
+		f.frame = frame
+
+		// Store the total offset into the file
+		f.byteOffset = int(f.frame.Offset)
 	}
 
 	// Copy the data out of the frame and update our offset
@@ -380,6 +293,45 @@ func (f *FrameReader) Read(p []byte) (n int, err error) {
 	}
 
 	return n, nil
+}
+
+// nextFrame returns the next frame, or none and the reason: the unblock time is
+// over (no error), or the stream has ended.
+func (f *FrameReader) nextFrame() (*StreamFrame, error) {
+	if f.err == nil {
+		var unblock <-chan time.Time
+		if f.unblockTime.Nanoseconds() > 0 {
+			unblock = time.After(f.unblockTime)
+		}
+
+		select {
+		case frame, ok := <-f.frames:
+			if ok {
+				return frame, nil
+			}
+			select {
+			case f.err = <-f.errCh:
+			default:
+				f.err = io.EOF
+			}
+		case f.err = <-f.errCh:
+		case <-unblock:
+			return nil, nil
+		case <-f.cancelCh:
+			return nil, io.EOF
+		}
+	}
+
+	// The stream has ended. The frames sent before that still wait in the
+	// channel, and select takes them and the error in any order.
+	select {
+	case frame, ok := <-f.frames:
+		if ok {
+			return frame, nil
+		}
+	default:
+	}
+	return nil, f.err
 }
 
 // Close cancels the stream of frames

@@ -192,6 +192,10 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* api: The reader of a stream (`FrameReader`), which `alloc fs -f`, `alloc fs -tail`, `alloc logs` and `monitor` use, returns everything that was received before the stream ended, and then the error if there was one. Before, the end of a short file could be missing, and a broken stream could look like one that ended.
+
+* api: `AllocFS.Stream`, `AllocFS.Logs` and `Agent.Monitor` of the Go client end when the caller stops them or ends their context, also while nobody reads them or no data comes, and close their channel then. Before, a goroutine and a connection stayed for each such call. The error of a log stream that breaks wraps the cause.
+
 * api: `Allocations.Exec` of the Go client ends with its context also while the connection is being set up, and it waits at most 45 seconds for a node or a server that accepts the connection and does not answer. The error of a refused `alloc exec` has the answer of the server as text; before, it was a list of numbers.
 
 * api: The Go client and the CLI expect the name `client.<region>.norca` in the certificate of a node that they connect to directly, as for `alloc fs`, `alloc logs` and `alloc exec`. Before, they expected the name of the agent (`tls_server_name`) or the address, so the connection failed and each of these calls went through the servers after a failed try.
