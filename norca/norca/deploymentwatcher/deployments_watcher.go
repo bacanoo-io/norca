@@ -448,6 +448,7 @@ func (w *Watcher) upsertDeploymentStatusUpdate(
 		DeploymentUpdate: u,
 		Eval:             e,
 		Job:              j,
+		Timestamp:        time.Now(),
 	})
 }
 
@@ -460,11 +461,13 @@ func (w *Watcher) rejectDeploymentWrite(u *structs.DeploymentStatusUpdate, e *st
 		DeploymentUpdate: u,
 		Eval:             e,
 		Job:              j,
+		Timestamp:        time.Now(),
 	})
 }
 
 // upsertDeploymentPromotion commits the given deployment promotion to Raft
 func (w *Watcher) upsertDeploymentPromotion(req *structs.ApplyDeploymentPromoteRequest) (uint64, error) {
+	req.Timestamp = time.Now()
 	return w.raft.UpdateDeploymentPromotion(req)
 }
 

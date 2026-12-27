@@ -220,6 +220,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* deployments: All servers store the same progress deadline for a deployment that is promoted or goes on after a pause: it counts from the time of the request. Before, each server counted from its own clock when it applied the change, again after a restart, so a new leader could let a deployment without progress run much longer than its `progress_deadline`. The event of a node that is marked as ineligible after rejected plans has the time of the plan now, for the same reason.
+
 * api: Reading a network policy whose name ends in `/status` through the HTTP API answers that there is none; before, it answered with the status of the policy named by the rest.
 
 * api: The methods of `Event` in the Go client that return the object of an event (`Job`, `Node`, `Allocation` and the others) return what a read of the object returns. Before, many fields were left empty without an error, the drain strategy of a node and most blocks of a job among them, times in nanoseconds were rounded, and `AutopilotConfig` always failed.

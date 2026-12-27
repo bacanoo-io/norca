@@ -1539,6 +1539,10 @@ type DeploymentStatusUpdateRequest struct {
 	// allocation health results in a deployment failure and the deployment
 	// auto-reverts to the latest stable job.
 	Job *Job
+
+	// Timestamp is the time of the request at the leader. The progress deadlines of
+	// a deployment that resumes count from it (Norca).
+	Timestamp time.Time
 }
 
 // DeploymentAllocHealthRequest is used to set the health of a set of
@@ -1594,6 +1598,10 @@ type ApplyDeploymentPromoteRequest struct {
 
 	// An optional evaluation to create after promoting the canaries
 	Eval *Evaluation
+
+	// Timestamp is the time of the request at the leader. The progress deadlines of
+	// the promoted groups count from it (Norca).
+	Timestamp time.Time
 }
 
 // DeploymentPauseRequest is used to pause a deployment

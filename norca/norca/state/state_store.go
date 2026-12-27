@@ -454,7 +454,8 @@ func (s *StateStore) UpsertPlanResults(msgType structs.MessageType, index uint64
 
 		nodeEvent := structs.NewNodeEvent().
 			SetSubsystem(structs.NodeEventSubsystemScheduler).
-			SetMessage(NodeEligibilityEventPlanRejectThreshold)
+			SetMessage(NodeEligibilityEventPlanRejectThreshold).
+			SetTimestamp(time.Unix(0, results.UpdatedAt))
 
 		err := s.updateNodeEligibilityImpl(index, nodeID,
 			structs.NodeSchedulingIneligible, results.UpdatedAt, nodeEvent, false, txn)
@@ -472,7 +473,7 @@ func (s *StateStore) UpsertPlanResults(msgType structs.MessageType, index uint64
 
 	// Update the status of deployments effected by the plan.
 	if len(results.DeploymentUpdates) != 0 {
-		s.upsertDeploymentUpdates(index, results.DeploymentUpdates, txn)
+		s.upsertDeploymentUpdates(index, results.DeploymentUpdates, time.Unix(0, results.UpdatedAt), txn)
 	}
 
 	if results.EvalID != "" {
@@ -567,9 +568,9 @@ func addComputedAllocAttrs(allocs []*structs.Allocation, job *structs.Job) {
 
 // upsertDeploymentUpdates updates the deployments given the passed status
 // updates.
-func (s *StateStore) upsertDeploymentUpdates(index uint64, updates []*structs.DeploymentStatusUpdate, txn *txn) error {
+func (s *StateStore) upsertDeploymentUpdates(index uint64, updates []*structs.DeploymentStatusUpdate, at time.Time, txn *txn) error {
 	for _, u := range updates {
-		if err := s.updateDeploymentStatusImpl(index, u, txn); err != nil {
+		if err := s.updateDeploymentStatusImpl(index, u, at, txn); err != nil {
 			return err
 		}
 	}
@@ -5007,7 +5008,7 @@ func (s *StateStore) UpdateDeploymentStatusApplied(msgType structs.MessageType, 
 	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
 
-	if err := s.updateDeploymentStatusImpl(index, req.DeploymentUpdate, txn); err != nil {
+	if err := s.updateDeploymentStatusImpl(index, req.DeploymentUpdate, req.Timestamp, txn); err != nil {
 		return false, err
 	}
 
@@ -5041,8 +5042,9 @@ func (s *StateStore) UpdateDeploymentStatusApplied(msgType structs.MessageType, 
 	return applyJob, txn.Commit()
 }
 
-// updateDeploymentStatusImpl is used to make deployment status updates
-func (s *StateStore) updateDeploymentStatusImpl(index uint64, u *structs.DeploymentStatusUpdate, txn *txn) error {
+// updateDeploymentStatusImpl is used to make deployment status updates. at is
+// the time of the request.
+func (s *StateStore) updateDeploymentStatusImpl(index uint64, u *structs.DeploymentStatusUpdate, at time.Time, txn *txn) error {
 	// Retrieve deployment
 	ws := memdb.NewWatchSet()
 	deployment, err := s.deploymentByIDImpl(ws, u.DeploymentID, txn)
@@ -5075,9 +5077,7 @@ func (s *StateStore) updateDeploymentStatusImpl(index uint64, u *structs.Deploym
 	// it the same way).
 	if deployment.Status == structs.DeploymentStatusPaused && u.Status == structs.DeploymentStatusRunning {
 		for _, status := range copy.TaskGroups {
-			if status.ProgressDeadline > 0 && !status.RequireProgressBy.IsZero() {
-				status.RequireProgressBy = time.Now().Add(status.ProgressDeadline)
-			}
+			resetProgressDeadline(status, at)
 		}
 	}
 
@@ -5108,6 +5108,16 @@ func (s *StateStore) updateDeploymentStatusImpl(index uint64, u *structs.Deploym
 	}
 
 	return nil
+}
+
+// resetProgressDeadline gives a task group its whole progress deadline again, from
+// the time of the request on. The clock of the server that applies the request must
+// not be used: each one would store another deadline, and another one again after a
+// restart (Norca).
+func resetProgressDeadline(status *structs.DeploymentState, at time.Time) {
+	if status.ProgressDeadline > 0 && !status.RequireProgressBy.IsZero() {
+		status.RequireProgressBy = at.Add(status.ProgressDeadline)
+	}
 }
 
 // jobAtDeploymentVersion reports whether the stored job is at the version
@@ -5303,9 +5313,7 @@ func (s *StateStore) UpdateDeploymentPromotion(msgType structs.MessageType, inde
 		}
 
 		// reset the progress deadline
-		if status.ProgressDeadline > 0 && !status.RequireProgressBy.IsZero() {
-			status.RequireProgressBy = time.Now().Add(status.ProgressDeadline)
-		}
+		resetProgressDeadline(status, req.Timestamp)
 		status.Promoted = true
 	}
 
@@ -5420,7 +5428,7 @@ func (s *StateStore) UpdateDeploymentAllocHealth(msgType structs.MessageType, in
 
 	// Update the deployment status as needed.
 	if req.DeploymentUpdate != nil {
-		if err := s.updateDeploymentStatusImpl(index, req.DeploymentUpdate, txn); err != nil {
+		if err := s.updateDeploymentStatusImpl(index, req.DeploymentUpdate, req.Timestamp, txn); err != nil {
 			return err
 		}
 	}

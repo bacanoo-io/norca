@@ -52,6 +52,24 @@ func TestStateStoreCfg(t testing.TB, cfg *StateStoreConfig) *StateStore {
 	return state
 }
 
+// TestAllRows returns the rows of all tables of the store, in the order of their
+// index "id", to compare two stores.
+func TestAllRows(t testing.TB, s *StateStore) map[string][]any {
+	txn := s.db.ReadTxn()
+	defer txn.Abort()
+	rows := make(map[string][]any)
+	for table := range stateStoreSchema().Tables {
+		iter, err := txn.Get(table, "id")
+		if err != nil {
+			t.Fatalf("table %s: %v", table, err)
+		}
+		for raw := iter.Next(); raw != nil; raw = iter.Next() {
+			rows[table] = append(rows[table], raw)
+		}
+	}
+	return rows
+}
+
 // CreateTestCSIPlugin is a helper that generates the node + fingerprint results necessary
 // to create a CSIPlugin by directly inserting into the state store. The plugin requires a
 // controller.

@@ -4,8 +4,11 @@
 package norca
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"reflect"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -15,12 +18,14 @@ import (
 
 	hclog "github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/raft"
+	"github.com/kr/pretty"
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 )
@@ -136,12 +141,24 @@ var logRequests = map[structs.MessageType]any{
 // registration, and so on.
 const logRequestID = "11111111-2222-3333-4444-555555555555"
 
-// requestFiller fills a request: one entry in each list and map, and the same
-// value in all fields of a kind.
+// requestFiller fills a request: the same value in all fields of a kind, and
+// entries in each list and map, one when it is 0. The strings of the second entry
+// and of all below it are another ID.
 type requestFiller struct {
-	yes    bool
-	number int64
-	op     structs.VarOp
+	entries int
+	id      string
+	force   bool // leaves out the pointers and maps that ask for a check-and-set
+	yes     bool
+	number  int64
+	op      structs.VarOp
+}
+
+// ofEntry returns the filler of the entry i of a list or a map.
+func (r requestFiller) ofEntry(i int) requestFiller {
+	if i > 0 {
+		r.id = fmt.Sprintf("%.35s%d", logRequestID, i)
+	}
+	return r
 }
 
 func (r requestFiller) fill(v reflect.Value, above ...reflect.Type) {
@@ -158,7 +175,10 @@ func (r requestFiller) fill(v reflect.Value, above ...reflect.Type) {
 			return
 		}
 		for i := range v.NumField() {
-			if v.Type().Field(i).IsExported() {
+			field := v.Type().Field(i)
+			check := field.Type.Kind() == reflect.Pointer || field.Type.Kind() == reflect.Map
+			check = check && (field.Name == "CAS" || strings.HasPrefix(field.Name, "Expected"))
+			if field.IsExported() && (!check || !r.force) {
 				r.fill(v.Field(i), append(slices.Clone(above), v.Type())...)
 			}
 		}
@@ -166,20 +186,25 @@ func (r requestFiller) fill(v reflect.Value, above ...reflect.Type) {
 			eval.Status = structs.EvalStatusPending
 		}
 	case reflect.Slice:
-		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
-		r.fill(v.Index(0), above...)
+		n := max(1, r.entries)
+		v.Set(reflect.MakeSlice(v.Type(), n, n))
+		for i := range n {
+			r.ofEntry(i).fill(v.Index(i), above...)
+		}
 	case reflect.Array:
 		for i := range v.Len() {
 			r.fill(v.Index(i), above...)
 		}
 	case reflect.Map:
-		key, elem := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
-		r.fill(key, above...)
-		r.fill(elem, above...)
 		v.Set(reflect.MakeMap(v.Type()))
-		v.SetMapIndex(key, elem)
+		for i := range max(1, r.entries) {
+			key, elem := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
+			r.ofEntry(i).fill(key, above...)
+			r.ofEntry(i).fill(elem, above...)
+			v.SetMapIndex(key, elem)
+		}
 	case reflect.String:
-		v.SetString(logRequestID)
+		v.SetString(cmp.Or(r.id, logRequestID))
 		if v.Type() == reflect.TypeFor[structs.VarOp]() {
 			v.SetString(string(r.op))
 		}
@@ -300,6 +325,9 @@ func logRequestFSM(t *testing.T, seeded bool) *nomadFSM {
 	must.NoError(t, fsm.State().UpsertEvals(structs.MsgTypeTestSetup, 19, []*structs.Evaluation{&eval}))
 	fill.fill(reflect.ValueOf(&deployment).Elem())
 	deployment.Status = structs.DeploymentStatusRunning
+	for _, group := range deployment.TaskGroups {
+		group.ProgressDeadline = time.Minute
+	}
 	must.NoError(t, fsm.State().UpsertDeployment(20, &deployment))
 	fill.fill(reflect.ValueOf(&alloc).Elem())
 	must.NoError(t, fsm.State().UpsertAllocs(structs.MsgTypeTestSetup, 21, []*structs.Allocation{&alloc}))
@@ -411,4 +439,68 @@ func TestServer_RaftApply_EmptyEntry(t *testing.T) {
 		})
 	}
 	must.NoError(t, s.RPC("Alloc.UpdateDesiredTransition", valid(), &structs.GenericResponse{}))
+}
+
+// Every server applies the same log, each at its own time and again after a
+// restart: the state must be the same. A clock, a random number or the order of a
+// map in the apply makes the states differ.
+func TestFSM_Apply_SameStateOnEachServer(t *testing.T) {
+	ci.Parallel(t)
+
+	// What deletes comes last, so that the others find what they refer to
+	deletes := regexp.MustCompile("Delete|Deregister|Purge|Reap")
+	var types, deleting []structs.MessageType
+	for _, msgType := range slices.Sorted(maps.Keys(logRequests)) {
+		if deletes.MatchString(fmt.Sprintf("%T", logRequests[msgType])) {
+			deleting = append(deleting, msgType)
+		} else {
+			types = append(types, msgType)
+		}
+	}
+	types = append(types, deleting...)
+
+	type step struct {
+		entry *raft.Log
+		what  string
+		want  map[string][]any // the rows of the tables after it
+	}
+	for n := range 8 {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			var steps []*step
+			add := func(msgType structs.MessageType, req any) {
+				buf, err := structs.Encode(msgType, req)
+				must.NoError(t, err)
+				steps = append(steps, &step{entry: &raft.Log{Index: uint64(100 + len(steps)), Data: buf}, what: fmt.Sprintf("%T", req)})
+			}
+			for _, status := range []string{structs.DeploymentStatusPaused, structs.DeploymentStatusRunning} {
+				add(structs.DeploymentStatusUpdateRequestType, structs.DeploymentStatusUpdateRequest{
+					DeploymentUpdate: &structs.DeploymentStatusUpdate{DeploymentID: logRequestID, Status: status}})
+			}
+			add(structs.DeploymentPromoteRequestType, structs.ApplyDeploymentPromoteRequest{
+				DeploymentPromoteRequest: structs.DeploymentPromoteRequest{DeploymentID: logRequestID, All: true}})
+			fill := requestFiller{entries: 1 + n/4, force: true, yes: n%2 == 1, number: int64(n / 2 % 2),
+				op: []structs.VarOp{structs.VarOpSet, structs.VarOpDelete, structs.VarOpCAS, structs.VarOpDeleteCAS}[n%4]}
+			for _, msgType := range types {
+				req := reflect.New(reflect.TypeOf(logRequests[msgType]))
+				fill.fill(req.Elem())
+				add(msgType, req.Interface())
+			}
+
+			first, second := logRequestFSM(t, true), logRequestFSM(t, true)
+			for _, s := range steps {
+				first.Apply(s.entry)
+				s.want = state.TestAllRows(t, first.State())
+			}
+			time.Sleep(1100 * time.Millisecond) // a time can be kept in seconds
+			for _, s := range steps {
+				second.Apply(s.entry)
+				got := state.TestAllRows(t, second.State())
+				for table, rows := range s.want {
+					if !reflect.DeepEqual(rows, got[table]) {
+						t.Fatalf("after %s the table %s differs:\n%s", s.what, table, strings.Join(pretty.Diff(rows, got[table]), "\n"))
+					}
+				}
+			}
+		})
+	}
 }

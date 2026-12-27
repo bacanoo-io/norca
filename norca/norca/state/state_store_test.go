@@ -11793,19 +11793,20 @@ func TestStateStore_UpsertDeploymentStatusUpdate_ResumeResetsDeadline(t *testing
 	}
 	must.NoError(t, state.UpsertDeployment(1, d))
 
-	before := time.Now()
+	resumed := time.Now().Add(-time.Minute) // applied later, as after a restart
 	must.NoError(t, state.UpdateDeploymentStatus(structs.MsgTypeTestSetup, 2, &structs.DeploymentStatusUpdateRequest{
 		DeploymentUpdate: &structs.DeploymentStatusUpdate{
 			DeploymentID:      d.ID,
 			Status:            structs.DeploymentStatusRunning,
 			StatusDescription: structs.DeploymentStatusDescriptionRunning,
 		},
+		Timestamp: resumed,
 	}))
 
 	out, err := state.DeploymentByID(nil, d.ID)
 	must.NoError(t, err)
 	for name, tg := range out.TaskGroups {
-		must.True(t, !tg.RequireProgressBy.Before(before.Add(10*time.Minute)),
+		must.True(t, tg.RequireProgressBy.Equal(resumed.Add(10*time.Minute)),
 			must.Sprintf("group %s: progress deadline %v not reset", name, tg.RequireProgressBy))
 	}
 }
