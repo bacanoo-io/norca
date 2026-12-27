@@ -87,7 +87,8 @@ type deploymentWatcher struct {
 	// d is the deployment being watched
 	d *structs.Deployment
 
-	// j is the job the deployment is for
+	// j is the version of the job the deployment is for. When it was not kept, it is the
+	// current one, which may not have the groups of the deployment (Norca).
 	j *structs.Job
 
 	// outstandingBatch marks whether an outstanding function exists to create
@@ -895,8 +896,7 @@ func (w *deploymentWatcher) checkDeadline() (res deadlineResult, err error) {
 		res.fail = true
 
 		// We don't need to autorevert this group
-		upd := w.j.LookupTaskGroup(tg).Update
-		if upd == nil || !upd.AutoRevert {
+		if !dstate.AutoRevert {
 			continue
 		}
 
@@ -943,9 +943,10 @@ func (w *deploymentWatcher) shouldFailEarly(deployment *structs.Deployment, allo
 		return true
 	}
 
-	if deployment.Active() {
-		reschedulePolicy := w.j.LookupTaskGroup(alloc.TaskGroup).ReschedulePolicy
-		isRescheduleEligible := alloc.RescheduleEligible(reschedulePolicy, time.Now())
+	// (Norca) Without the group, its policy is not known, and the deadline decides.
+	tg := w.j.LookupTaskGroup(alloc.TaskGroup)
+	if deployment.Active() && tg != nil {
+		isRescheduleEligible := alloc.RescheduleEligible(tg.ReschedulePolicy, time.Now())
 		if !isRescheduleEligible {
 			// We have run out of reschedule attempts: do not wait for the progress deadline to expire because
 			// we know that we will not be able to try to get another allocation healthy

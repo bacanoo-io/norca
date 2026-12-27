@@ -289,13 +289,18 @@ func (w *Watcher) addLocked(d *structs.Deployment) (*deploymentWatcher, error) {
 		return nil, nil
 	}
 
-	// Get the job the deployment is referencing
+	// (Norca) The version of the job that the deployment is about: a newer one can have
+	// other groups, or another policy for them. When it is no longer kept, the current one
+	// has what is not of a group.
 	snap, err := w.state.Snapshot()
 	if err != nil {
 		return nil, err
 	}
 
-	job, err := snap.JobByID(nil, d.Namespace, d.JobID)
+	job, err := snap.JobByIDAndVersion(nil, d.Namespace, d.JobID, d.JobVersion)
+	if err == nil && job == nil {
+		job, err = snap.JobByID(nil, d.Namespace, d.JobID)
+	}
 	if err != nil {
 		return nil, err
 	}
