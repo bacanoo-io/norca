@@ -11892,3 +11892,24 @@ func TestStateStore_UpsertPlanResults_DeploymentUpdateOfEndedDeployment(t *testi
 	must.NoError(t, err)
 	must.Eq(t, structs.DeploymentStatusFailed, out.Status)
 }
+
+// Of two exchanges of a one-time token that ran at the same time, the second deletes
+// nothing and has to be refused. It must not delete a newer token of the same ACL token.
+func TestStateStore_DeleteOneTimeToken_Twice(t *testing.T) {
+	ci.Parallel(t)
+
+	s := testStateStore(t)
+	accessor := uuid.Generate()
+	token := func() *structs.OneTimeToken {
+		return &structs.OneTimeToken{OneTimeSecretID: uuid.Generate(), AccessorID: accessor, ExpiresAt: time.Now().Add(time.Minute)}
+	}
+	first, newer := token(), token()
+	must.NoError(t, s.UpsertOneTimeToken(structs.MsgTypeTestSetup, 10, first))
+	must.NoError(t, s.DeleteOneTimeToken(structs.MsgTypeTestSetup, 11, first.OneTimeSecretID))
+	must.NoError(t, s.UpsertOneTimeToken(structs.MsgTypeTestSetup, 12, newer))
+	must.ErrorIs(t, s.DeleteOneTimeToken(structs.MsgTypeTestSetup, 13, first.OneTimeSecretID), structs.ErrPermissionDenied)
+
+	out, err := s.OneTimeTokenBySecret(nil, newer.OneTimeSecretID)
+	must.NoError(t, err)
+	must.NotNil(t, out)
+}

@@ -6788,24 +6788,21 @@ func (s *StateStore) UpsertOneTimeToken(msgType structs.MessageType, index uint6
 	return txn.Commit()
 }
 
-// DeleteOneTimeTokens deletes the tokens with the given ACLToken Accessor IDs
-func (s *StateStore) DeleteOneTimeTokens(msgType structs.MessageType, index uint64, ids []string) error {
+// DeleteOneTimeToken deletes a one-time token that was exchanged. A token that is gone
+// was exchanged by somebody else: the caller must not get the ACL token for it.
+func (s *StateStore) DeleteOneTimeToken(msgType structs.MessageType, index uint64, secretID string) error {
 	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
 
-	var deleted int
-	for _, id := range ids {
-		d, err := txn.DeleteAll("one_time_token", "id", id)
-		if err != nil {
-			return fmt.Errorf("deleting one-time token failed: %v", err)
-		}
-		deleted += d
+	deleted, err := txn.DeleteAll("one_time_token", "secret", secretID)
+	if err != nil {
+		return fmt.Errorf("deleting one-time token failed: %v", err)
 	}
-
-	if deleted > 0 {
-		if err := txn.Insert("index", &IndexEntry{"one_time_token", index}); err != nil {
-			return fmt.Errorf("index update failed: %v", err)
-		}
+	if deleted == 0 {
+		return structs.ErrPermissionDenied
+	}
+	if err := txn.Insert("index", &IndexEntry{"one_time_token", index}); err != nil {
+		return fmt.Errorf("index update failed: %v", err)
 	}
 	return txn.Commit()
 }

@@ -14753,9 +14753,10 @@ type OneTimeTokenExchangeResponse struct {
 	WriteMeta
 }
 
-// OneTimeTokenDeleteRequest is a request to delete a group of one-time tokens
+// OneTimeTokenDeleteRequest is a request to delete a one-time token that was
+// exchanged for its ACL token
 type OneTimeTokenDeleteRequest struct {
-	AccessorIDs []string
+	OneTimeSecretID string
 	WriteRequest
 }
 

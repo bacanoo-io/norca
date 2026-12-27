@@ -1129,10 +1129,11 @@ func (a *ACL) ExchangeOneTimeToken(args *structs.OneTimeTokenExchangeRequest, re
 	}
 
 	// Expire token via raft; because this is the only write in the RPC the
-	// caller can safely retry with the same token if the raft write fails
+	// caller can safely retry with the same token if the raft write fails.
+	// It is denied if another exchange was faster.
 	_, index, err := a.srv.raftApply(structs.OneTimeTokenDeleteRequestType,
 		&structs.OneTimeTokenDeleteRequest{
-			AccessorIDs: []string{ott.AccessorID},
+			OneTimeSecretID: args.OneTimeSecretID,
 		})
 	if err != nil {
 		return err

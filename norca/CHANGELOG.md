@@ -60,6 +60,8 @@ BREAKING CHANGES:
 
 SECURITY:
 
+* acl: A one-time token can be exchanged once, also when two requests for it come at the same time. Both got the ACL token before.
+
 * server: A request with an empty entry in a list, or without a part that it needs, is refused before it is written to the Raft log, and the error names the entry. The same holds for an evaluation whose status does not exist. An entry of this kind that is in the log already is answered with an error when it is applied. Before, some requests that only a caller of the RPC port can make were not checked, and one of them could end the servers of the region.
 
 * api: The Go client and the CLI do not follow a redirect to another host, or from `https` to `http`, with a request that has a token or another secret in its headers. The error names the target, which is the address to use then.

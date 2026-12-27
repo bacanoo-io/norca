@@ -459091,28 +459091,28 @@ func (x *OneTimeTokenDeleteRequest) CodecEncodeSelf(e *codec1978.Encoder) {
 			}
 			if yyr2 || yy2arr2 {
 				r.WriteArrayElem()
-				if x.AccessorIDs == nil {
-					r.EncodeNil()
+				if false {
 				} else {
-					if false {
+					if z.EncBasicHandle().StringToRaw {
+						r.EncodeStringBytesRaw(z.BytesView(string(x.OneTimeSecretID)))
 					} else {
-						z.F.EncSliceStringV(x.AccessorIDs, e)
+						r.EncodeStringEnc(codecSelferCcUTF8100, string(x.OneTimeSecretID))
 					}
 				}
 			} else {
 				r.WriteMapElemKey()
 				if z.IsJSONHandle() {
-					z.WriteStr("\"AccessorIDs\"")
+					z.WriteStr("\"OneTimeSecretID\"")
 				} else {
-					r.EncodeStringEnc(codecSelferCcUTF8100, `AccessorIDs`)
+					r.EncodeStringEnc(codecSelferCcUTF8100, `OneTimeSecretID`)
 				}
 				r.WriteMapElemValue()
-				if x.AccessorIDs == nil {
-					r.EncodeNil()
+				if false {
 				} else {
-					if false {
+					if z.EncBasicHandle().StringToRaw {
+						r.EncodeStringBytesRaw(z.BytesView(string(x.OneTimeSecretID)))
 					} else {
-						z.F.EncSliceStringV(x.AccessorIDs, e)
+						r.EncodeStringEnc(codecSelferCcUTF8100, string(x.OneTimeSecretID))
 					}
 				}
 			}
@@ -459327,14 +459327,11 @@ func (x *OneTimeTokenDeleteRequest) codecDecodeSelfFromMap(l int, d *codec1978.D
 		yys3 := z.StringView(r.DecodeStringAsBytes())
 		r.ReadMapElemValue()
 		switch yys3 {
-		case "AccessorIDs":
+		case "OneTimeSecretID":
 			if r.TryDecodeAsNil() {
-				x.AccessorIDs = nil
+				x.OneTimeSecretID = ""
 			} else {
-				if false {
-				} else {
-					z.F.DecSliceStringX(&x.AccessorIDs, d)
-				}
+				x.OneTimeSecretID = (string)(r.DecodeString())
 			}
 		case "Region":
 			if r.TryDecodeAsNil() {
@@ -459383,35 +459380,32 @@ func (x *OneTimeTokenDeleteRequest) codecDecodeSelfFromArray(l int, d *codec1978
 	var h codecSelfer100
 	z, r := codec1978.GenHelperDecoder(d)
 	_, _, _ = h, z, r
-	var yyj12 int
-	var yyb12 bool
-	var yyhl12 bool = l >= 0
-	yyj12++
-	if yyhl12 {
-		yyb12 = yyj12 > l
+	var yyj11 int
+	var yyb11 bool
+	var yyhl11 bool = l >= 0
+	yyj11++
+	if yyhl11 {
+		yyb11 = yyj11 > l
 	} else {
-		yyb12 = r.CheckBreak()
+		yyb11 = r.CheckBreak()
 	}
-	if yyb12 {
+	if yyb11 {
 		r.ReadArrayEnd()
 		return
 	}
 	r.ReadArrayElem()
 	if r.TryDecodeAsNil() {
-		x.AccessorIDs = nil
+		x.OneTimeSecretID = ""
 	} else {
-		if false {
-		} else {
-			z.F.DecSliceStringX(&x.AccessorIDs, d)
-		}
+		x.OneTimeSecretID = (string)(r.DecodeString())
 	}
-	yyj12++
-	if yyhl12 {
-		yyb12 = yyj12 > l
+	yyj11++
+	if yyhl11 {
+		yyb11 = yyj11 > l
 	} else {
-		yyb12 = r.CheckBreak()
+		yyb11 = r.CheckBreak()
 	}
-	if yyb12 {
+	if yyb11 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -459421,13 +459415,13 @@ func (x *OneTimeTokenDeleteRequest) codecDecodeSelfFromArray(l int, d *codec1978
 	} else {
 		x.Region = (string)(r.DecodeString())
 	}
-	yyj12++
-	if yyhl12 {
-		yyb12 = yyj12 > l
+	yyj11++
+	if yyhl11 {
+		yyb11 = yyj11 > l
 	} else {
-		yyb12 = r.CheckBreak()
+		yyb11 = r.CheckBreak()
 	}
-	if yyb12 {
+	if yyb11 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -459437,13 +459431,13 @@ func (x *OneTimeTokenDeleteRequest) codecDecodeSelfFromArray(l int, d *codec1978
 	} else {
 		x.Namespace = (string)(r.DecodeString())
 	}
-	yyj12++
-	if yyhl12 {
-		yyb12 = yyj12 > l
+	yyj11++
+	if yyhl11 {
+		yyb11 = yyj11 > l
 	} else {
-		yyb12 = r.CheckBreak()
+		yyb11 = r.CheckBreak()
 	}
-	if yyb12 {
+	if yyb11 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -459453,13 +459447,13 @@ func (x *OneTimeTokenDeleteRequest) codecDecodeSelfFromArray(l int, d *codec1978
 	} else {
 		x.AuthToken = (string)(r.DecodeString())
 	}
-	yyj12++
-	if yyhl12 {
-		yyb12 = yyj12 > l
+	yyj11++
+	if yyhl11 {
+		yyb11 = yyj11 > l
 	} else {
-		yyb12 = r.CheckBreak()
+		yyb11 = r.CheckBreak()
 	}
-	if yyb12 {
+	if yyb11 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -459469,13 +459463,13 @@ func (x *OneTimeTokenDeleteRequest) codecDecodeSelfFromArray(l int, d *codec1978
 	} else {
 		x.IdempotencyToken = (string)(r.DecodeString())
 	}
-	yyj12++
-	if yyhl12 {
-		yyb12 = yyj12 > l
+	yyj11++
+	if yyhl11 {
+		yyb11 = yyj11 > l
 	} else {
-		yyb12 = r.CheckBreak()
+		yyb11 = r.CheckBreak()
 	}
-	if yyb12 {
+	if yyb11 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -459485,13 +459479,13 @@ func (x *OneTimeTokenDeleteRequest) codecDecodeSelfFromArray(l int, d *codec1978
 	} else {
 		x.Forwarded = (bool)(r.DecodeBool())
 	}
-	yyj12++
-	if yyhl12 {
-		yyb12 = yyj12 > l
+	yyj11++
+	if yyhl11 {
+		yyb11 = yyj11 > l
 	} else {
-		yyb12 = r.CheckBreak()
+		yyb11 = r.CheckBreak()
 	}
-	if yyb12 {
+	if yyb11 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -459502,17 +459496,17 @@ func (x *OneTimeTokenDeleteRequest) codecDecodeSelfFromArray(l int, d *codec1978
 		x.TraceParent = (string)(r.DecodeString())
 	}
 	for {
-		yyj12++
-		if yyhl12 {
-			yyb12 = yyj12 > l
+		yyj11++
+		if yyhl11 {
+			yyb11 = yyj11 > l
 		} else {
-			yyb12 = r.CheckBreak()
+			yyb11 = r.CheckBreak()
 		}
-		if yyb12 {
+		if yyb11 {
 			break
 		}
 		r.ReadArrayElem()
-		z.DecStructFieldNotFound(yyj12-1, "")
+		z.DecStructFieldNotFound(yyj11-1, "")
 	}
 	r.ReadArrayEnd()
 }

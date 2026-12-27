@@ -1654,7 +1654,7 @@ func (n *nomadFSM) applyOneTimeTokenUpsert(msgType structs.MessageType, buf []by
 	return nil
 }
 
-// applyOneTimeTokenDelete is used to delete a set of one-time tokens
+// applyOneTimeTokenDelete is used to delete a one-time token that was exchanged
 func (n *nomadFSM) applyOneTimeTokenDelete(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_one_time_token_delete"}, time.Now())
 	var req structs.OneTimeTokenDeleteRequest
@@ -1662,8 +1662,8 @@ func (n *nomadFSM) applyOneTimeTokenDelete(msgType structs.MessageType, buf []by
 		return err
 	}
 
-	if err := n.state.DeleteOneTimeTokens(msgType, index, req.AccessorIDs); err != nil {
-		n.logger.Error("DeleteOneTimeTokens failed", "error", err)
+	if err := n.state.DeleteOneTimeToken(msgType, index, req.OneTimeSecretID); err != nil {
+		n.logger.Error("DeleteOneTimeToken failed", "error", err)
 		return err
 	}
 	return nil
