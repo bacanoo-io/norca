@@ -152,3 +152,28 @@ func TestManager_FailedRecordsWhileTheStoreIsDown(t *testing.T) {
 	must.Len(t, 3, env.backupIDs(t))
 	must.Eq(t, structs.BackupStatusComplete, env.record(t, good.ID).Status) // only failed ones go
 }
+
+// An observer waits until it has what was written before the request, and refuses when that
+// does not come.
+func TestManager_TakeDelegated_StateIsOlder(t *testing.T) {
+	ci.Parallel(t)
+	env := newTestEnv(t, 16)
+	cfg := env.config("primary")
+	obs := observerManager(env, cfg)
+	request := func(index uint64) *DelegateRequest {
+		return &DelegateRequest{ID: NewID(time.Now(), index), Trigger: structs.BackupTriggerManual, Fingerprint: cfg.Fingerprint()}
+	}
+
+	_, err := obs.TakeDelegated(t.Context(), request(1_000_000))
+	must.ErrorIs(t, err, ErrDelegateRefused)
+	must.ErrorContains(t, err, "older than the request")
+
+	index := env.index.Add(1)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		_ = env.store.UpsertBackups(structs.MsgTypeTestSetup, index, nil)
+	}()
+	record, err := obs.TakeDelegated(t.Context(), request(index))
+	must.NoError(t, err)
+	must.Eq(t, structs.BackupStatusComplete, record.Status)
+}

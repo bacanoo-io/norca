@@ -497,6 +497,9 @@ func (m *Manager) Save(opts SaveOptions) (*structs.BackupRecord, error) {
 	return m.save(ctx, opts)
 }
 
+// delegateWait is how long an observer waits for the writes of before the request.
+const delegateWait = 5 * time.Second
+
 // ErrDelegateRefused is wrapped by the errors of a delegated backup that
 // nothing was started for.
 var ErrDelegateRefused = errors.New("the observer refused the backup")
@@ -675,6 +678,15 @@ func (m *Manager) TakeDelegated(ctx context.Context, req *DelegateRequest) (*str
 	}
 	if cfg.IncludeKeyring && m.deps.KeyringReady != nil && !m.deps.KeyringReady() {
 		return nil, refuse("its keyring is not ready")
+	}
+	// The ID has the index of the leader: what was written before the request is in the
+	// backup.
+	_, index, _ := ParseID(req.ID)
+	wctx, stop := context.WithTimeout(ctx, delegateWait)
+	_, err = m.deps.State().SnapshotMinIndex(wctx, index)
+	stop()
+	if err != nil {
+		return nil, refuse("its state is older than the request: %v", err)
 	}
 	if !m.runLock.TryLock() {
 		return nil, refuse("it is taking another backup")

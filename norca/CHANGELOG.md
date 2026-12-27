@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* backup: With `prefer_observer`, a backup contains everything that was written before it was requested: the observer waits until its state is as new as the request, or the leader takes the backup.
+
 * backup: A manifest in a store that lacks entries, or that names objects which are not those of its backup, is refused. Before, reading it could end the server.
 
 * backup: While every destination is down, the records of failed backups are limited to `keep_failed`. A backup that is not in the table of the region is looked for on the next destination when the first one can not be reached.
