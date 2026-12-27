@@ -190,6 +190,24 @@ func NewManifest(b *structs.BackupRecord, d *structs.BackupDestinationStatus) *M
 	return m
 }
 
+// check returns an error if a manifest found in a store can't be of the backup id: every
+// object must be one that a backup has, under its own key in the folder of the backup.
+func (m *Manifest) check(id string) error {
+	if m.ID != id {
+		return fmt.Errorf("manifest of backup %s has ID %q", id, m.ID)
+	}
+	for name, o := range m.Objects {
+		key, err := ObjectKey(name)
+		if err != nil || name == structs.BackupObjectManifest || o == nil || o.Key != key {
+			return fmt.Errorf("manifest of backup %s has an invalid object %q", id, name)
+		}
+	}
+	if slices.Contains(m.Seals, nil) {
+		return fmt.Errorf("manifest of backup %s has an invalid seal", id)
+	}
+	return nil
+}
+
 // Record returns a backup record built from the manifest found on a
 // destination, for backups that are not (or no longer) in the
 // backup_status table.

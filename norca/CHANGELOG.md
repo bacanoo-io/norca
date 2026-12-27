@@ -218,6 +218,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* backup: A manifest in a store that lacks entries, or that names objects which are not those of its backup, is refused. Before, reading it could end the server.
+
 * backup: While every destination is down, the records of failed backups are limited to `keep_failed`. A backup that is not in the table of the region is looked for on the next destination when the first one can not be reached.
 
 * operator framework: The collector of the dependents of a deleted object looks at the current state before every deletion. Before, it could delete the dependents of an owner that was created again during a pass, stop a job that had no such owner any more, and go on after the server had lost the leadership.

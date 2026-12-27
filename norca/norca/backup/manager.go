@@ -1372,8 +1372,8 @@ func ReadRecord(ctx context.Context, dest Destination, id string) (*structs.Back
 	if err != nil {
 		return nil, fmt.Errorf("invalid manifest of backup %s: %w", id, err)
 	}
-	if manifest.ID != id {
-		return nil, fmt.Errorf("manifest of backup %s has ID %q", id, manifest.ID)
+	if err := manifest.check(id); err != nil {
+		return nil, err
 	}
 	return manifest.Record(dest, backupPath), nil
 }

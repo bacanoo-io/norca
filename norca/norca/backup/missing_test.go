@@ -5,6 +5,7 @@ package backup
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"testing"
 	"time"
@@ -68,6 +69,42 @@ func TestReadObjects_Missing(t *testing.T) {
 			must.NoError(t, read())
 			_, err = m.Load(t.Context(), record, "", env.identity.String(), restore)
 			must.NoError(t, err)
+		})
+	}
+}
+
+// Whoever can write to the store can write any manifest.
+func TestReadRecord_InvalidManifest(t *testing.T) {
+	ci.Parallel(t)
+	env := newTestEnv(t, 1024)
+	m := lead(t, New(env.config("primary"), env.deps))
+	record, err := m.Save(SaveOptions{})
+	must.NoError(t, err)
+	key := "norca/eu/" + record.Path + "/" + ManifestKey
+	original := env.s3.Object("bucket-primary", key)
+	_, err = m.LoadRecord(t.Context(), record.ID, "")
+	must.NoError(t, err)
+
+	for name, change := range map[string]func(*Manifest){
+		"no object":      func(m *Manifest) { m.Objects[structs.BackupObjectState] = nil },
+		"no seal":        func(m *Manifest) { m.Seals = []*ManifestSeal{nil} },
+		"unknown object": func(m *Manifest) { m.Objects["other"] = &ManifestObject{Key: "other"} },
+		"key of another object": func(m *Manifest) {
+			m.Objects[structs.BackupObjectState].Key = KeyringKey
+		},
+		"key outside of the backup": func(m *Manifest) {
+			m.Objects[structs.BackupObjectState].Key = "../20260101T000000Z-1/" + StateKey
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var manifest Manifest
+			must.NoError(t, json.Unmarshal(original, &manifest))
+			change(&manifest)
+			buf, err := json.Marshal(&manifest)
+			must.NoError(t, err)
+			env.s3.PutObject("bucket-primary", key, buf)
+			_, err = m.LoadRecord(t.Context(), record.ID, "")
+			must.ErrorContains(t, err, "has an invalid")
 		})
 	}
 }
