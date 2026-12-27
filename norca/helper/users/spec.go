@@ -17,6 +17,13 @@ func SplitSpec(spec string) (name, group string) {
 	return name, group
 }
 
+// IsRootUser returns whether the user of a SplitSpec is root, by the name or the ID. Without a
+// name the drivers take root.
+func IsRootUser(name string) bool {
+	id, err := strconv.Atoi(name)
+	return name == "" || name == "root" || err == nil && id == 0
+}
+
 // IsRootGroup returns whether a job that names this group, by its name or ID, gets the group
 // with the ID 0 on this node.
 func IsRootGroup(group string) bool {

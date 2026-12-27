@@ -505,7 +505,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	if err != nil {
 		return nil, nil, err
 	}
-	d.logger.Debug("task capabilities", "capabilities", caps)
+	executor.LogCapabilities(d.logger.With("task", cfg.Name, "alloc_id", cfg.AllocID), user, caps)
 
 	exec, pluginClient, err := executor.CreateExecutor(
 		d.logger.With("task", handle.Config.Name, "alloc_id", handle.Config.AllocID),

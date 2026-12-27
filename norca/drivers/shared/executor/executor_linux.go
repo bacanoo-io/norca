@@ -554,7 +554,12 @@ func configureCapabilities(cfg *lconfigs.Config, uid int, caps []string) {
 	if uid == 0 {
 		// when running as root, use the legacy set of system capabilities, so
 		// that we do not break existing nomad clusters using this "feature"
-		legacyCaps := capabilities.LegacySupported().Slice(true)
+		legacy := capabilities.LegacySupported()
+		if !slices.Contains(caps, capSysAdmin) {
+			// With it root mounts the files of the host again and writes to them.
+			legacy.Remove([]string{capSysAdmin})
+		}
+		legacyCaps := legacy.Slice(true)
 		cfg.Capabilities = &lconfigs.Capabilities{
 			Bounding:    legacyCaps,
 			Permitted:   legacyCaps,

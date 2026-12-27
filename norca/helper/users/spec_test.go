@@ -25,6 +25,15 @@ func TestSplitSpec(t *testing.T) {
 	}
 }
 
+func TestIsRootUser(t *testing.T) {
+	for _, name := range []string{"", "root", "0", "00", "+0", "-0"} {
+		must.True(t, IsRootUser(name), must.Sprint(name))
+	}
+	for _, name := range []string{"rooted", "1", "0x0", "nobody", " root"} {
+		must.False(t, IsRootUser(name), must.Sprint(name))
+	}
+}
+
 func TestIsRootGroup(t *testing.T) {
 	lookup := func(name string) (*user.Group, error) {
 		switch name {

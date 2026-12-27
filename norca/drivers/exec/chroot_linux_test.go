@@ -18,7 +18,6 @@ import (
 	ctestutils "github.com/bacanoo-io/norca/norca/client/testutil"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/capabilities"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/executor"
-	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	basePlug "github.com/bacanoo-io/norca/norca/plugins/base"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
@@ -31,6 +30,7 @@ import (
 type testTask struct {
 	*drivers.TaskConfig
 	harness *dtestutil.DriverHarness
+	log     *dtestutil.Log // of the driver
 }
 
 func newTask(t *testing.T, config *Config) *testTask {
@@ -38,7 +38,8 @@ func newTask(t *testing.T, config *Config) *testTask {
 	ctestutils.ExecCompatible(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	harness := dtestutil.NewDriverHarness(t, NewExecDriver(ctx, testlog.HCLogger(t)))
+	logger, log := dtestutil.NewLog()
+	harness := dtestutil.NewDriverHarness(t, NewExecDriver(ctx, logger))
 	if config == nil {
 		config = &Config{}
 	}
@@ -58,7 +59,7 @@ func newTask(t *testing.T, config *Config) *testTask {
 	allocID := uuid.Generate()
 	task := &drivers.TaskConfig{AllocID: allocID, ID: uuid.Generate(), Name: "web", Resources: testResources(allocID, "web")}
 	t.Cleanup(harness.MkAllocDir(task, false))
-	return &testTask{TaskConfig: task, harness: harness}
+	return &testTask{TaskConfig: task, harness: harness, log: log}
 }
 
 // start starts the script in the task.
@@ -129,6 +130,51 @@ exit 0`)
 			must.Eq(t, "tool", string(b))
 		})
 	}
+}
+
+// Root in a task can mount the files of the node again, to write to them, only with a capability
+// that the operator allows and the job names.
+func TestExecDriver_ChrootMountAgain(t *testing.T) {
+	ctestutils.RequireCgroupsWritable(t)
+	const script = `export PATH=/opt/usr/bin LD_LIBRARY_PATH=/opt/usr/lib/x86_64-linux-gnu
+mount -o remount,bind,rw /opt/host
+unshare -m mount -o remount,bind,rw /opt/host
+unshare -Um --map-root-user mount -o remount,bind,rw /opt/host
+(echo changed > /opt/host/file) 2>/dev/null
+exit 0`
+	const reason = "cannot mount anything"
+	all := capabilities.Supported().Slice(false)
+	for _, tc := range []struct {
+		name    string
+		allow   []string
+		add     []string
+		changed bool
+	}{
+		{name: "not named", allow: all},
+		{name: "another one named", allow: all, add: []string{"net_admin"}},
+		{name: "named", allow: []string{"sys_admin"}, add: []string{"CAP_SYS_ADMIN"}, changed: true},
+		{name: "all", allow: []string{"all"}, add: []string{"all"}, changed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := newTask(t, &Config{AllowCaps: tc.allow})
+			task.User = "root"
+			host := t.TempDir()
+			must.NoError(t, os.WriteFile(filepath.Join(host, "file"), []byte("host\n"), 0o666))
+			task.addHost(t, map[string]string{host: "/opt/host", "/usr": "/opt/usr"})
+			out := task.run(t, &TaskConfig{CapAdd: tc.add}, script)
+			must.SliceNotContainsFunc(t, out, "not found", strings.Contains)
+			b, err := os.ReadFile(filepath.Join(host, "file"))
+			must.NoError(t, err)
+			must.Eq(t, tc.changed, string(b) == "changed\n", must.Sprint(out))
+			must.Eq(t, !tc.changed, strings.Contains(task.log.String(), reason))
+		})
+	}
+
+	t.Run("not root", func(t *testing.T) {
+		task := newTask(t, nil)
+		task.run(t, &TaskConfig{}, "exit 0")
+		must.StrNotContains(t, task.log.String(), reason)
+	})
 }
 
 // A program of the node with the rights of its owner gives a task none.

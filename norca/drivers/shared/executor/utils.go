@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/executor/proto"
 	"github.com/bacanoo-io/norca/norca/helper/stats"
+	"github.com/bacanoo-io/norca/norca/helper/users"
 	"github.com/bacanoo-io/norca/norca/plugins/base"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	hclog "github.com/hashicorp/go-hclog"
@@ -157,6 +159,19 @@ func CgroupResources(cfg *drivers.TaskConfig) *drivers.Resources {
 		path = filepath.Join(cgutil.CgroupRoot, cgutil.GetCgroupParent(""), cgutil.CgroupScope(cfg.AllocID, cfg.Name))
 	}
 	return &drivers.Resources{LinuxResources: &drivers.LinuxResources{CpusetCgroupPath: path}}
+}
+
+// capSysAdmin is the capability that a mount needs.
+const capSysAdmin = "CAP_SYS_ADMIN"
+
+// LogCapabilities logs the capabilities that a task has by its cap_add. Root has most of the
+// others too, but no mount works without this one, which the log tells the operator.
+func LogCapabilities(logger hclog.Logger, user string, caps []string) {
+	logger.Debug("task capabilities", "capabilities", caps)
+	if name, _ := users.SplitSpec(user); users.IsRootUser(name) && !slices.Contains(caps, capSysAdmin) {
+		logger.Info("the task runs as root without the capability sys_admin, so it cannot mount anything; "+
+			"where it has to, name it in cap_add of the task and in allow_caps of the plugin", "user", user)
+	}
 }
 
 // HostModeAllowed returns whether a job may ask for a namespace of the host: the operator allows

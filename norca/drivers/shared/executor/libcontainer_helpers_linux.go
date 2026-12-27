@@ -8,7 +8,6 @@ package executor
 import (
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/helper/users"
@@ -45,10 +44,8 @@ func setProcessUser(process *libcontainer.Process, command *ExecCommand, userSpe
 	// its group are refused by name and ID before the start, so another name must not lead to
 	// them.
 	name, group := users.SplitSpec(userSpec)
-	if execUser.Uid == 0 && name != "" && name != "root" {
-		if id, err := strconv.Atoi(name); err != nil || id != 0 {
-			return fmt.Errorf("user %q has the ID of root in the passwd file of the task", userSpec)
-		}
+	if execUser.Uid == 0 && !users.IsRootUser(name) {
+		return fmt.Errorf("user %q has the ID of root in the passwd file of the task", userSpec)
 	}
 	if execUser.Uid != 0 && execUser.Gid == 0 && group != "" && !users.IsRootGroup(group) {
 		return fmt.Errorf("group %q has the ID of root in the group file of the task", group)
