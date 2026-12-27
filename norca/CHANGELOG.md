@@ -1534,6 +1534,8 @@ BUG FIXES:
 
 * client: A new list of servers that arrives while the client looks for a server that answers is no longer replaced with the old one.
 
+* client: The CPU use of a node no longer counts the time of its virtual machines twice, and the time in which a CPU waits for a disk counts as idle.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

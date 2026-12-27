@@ -275,11 +275,13 @@ func NewHostCpuStatsCalculator() *HostCpuStatsCalculator {
 
 // Calculate calculates the current cpu usage percentages
 func (h *HostCpuStatsCalculator) Calculate(times cpu.TimesStat) (idle float64, user float64, system float64, total float64) {
-	currentIdle := times.Idle
+	// The kernel counts the time of guests in user and nice as well, and a CPU that waits
+	// for a disk does no work (Norca).
+	currentIdle := times.Idle + times.Iowait
 	currentUser := times.User
 	currentSystem := times.System
-	currentBusy := times.User + times.System + times.Nice + times.Iowait + times.Irq +
-		times.Softirq + times.Steal + times.Guest + times.GuestNice
+	currentBusy := times.User + times.System + times.Nice + times.Irq +
+		times.Softirq + times.Steal
 	currentTotal := currentIdle + currentBusy
 
 	deltaTotal := currentTotal - h.prevTotal

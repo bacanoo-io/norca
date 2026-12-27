@@ -69,3 +69,25 @@ func TestHostStatsCollector_Stats_First(t *testing.T) {
 		must.True(t, stats == got[0], must.Sprint("the statistics were collected more than once"))
 	}
 }
+
+// The time of a guest is part of that of the user, and nothing works while a disk is
+// waited for.
+func TestHostCpuStatsCalculator_GuestAndIOWait(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		times       cpu.TimesStat
+		idle, total float64
+	}{
+		{name: "guest", times: cpu.TimesStat{User: 50, Guest: 50, Idle: 50}, idle: 50, total: 50},
+		{name: "niced guest", times: cpu.TimesStat{Nice: 50, GuestNice: 50, Idle: 50}, idle: 50, total: 50},
+		{name: "wait for the disk", times: cpu.TimesStat{User: 25, Iowait: 50, Idle: 25}, idle: 75, total: 25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calculator := NewHostCpuStatsCalculator()
+			calculator.Calculate(cpu.TimesStat{})
+			idle, _, _, total := calculator.Calculate(tc.times)
+			must.Eq(t, tc.idle, idle)
+			must.Eq(t, tc.total, total)
+		})
+	}
+}
