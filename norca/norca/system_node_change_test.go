@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -185,6 +186,60 @@ func TestSystemJob_StoppedAllocIsReplaced(t *testing.T) {
 			must.NoError(t, w.s.RPC("Node.UpdateAlloc", &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{ended},
 				WriteRequest: structs.WriteRequest{Region: "global", AuthToken: w.node.SecretID}}, &structs.GenericResponse{}))
 			w.placed(job)
+		})
+	}
+}
+
+// An allocation of a system job fails on its node. The failure by itself brings no
+// evaluation, so nothing runs there until the job is evaluated for another reason.
+func TestSystemJob_FailedAllocWaitsForNextEval(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name string
+		next func(w *waitServer, job *structs.Job)
+	}{
+		{name: "the node changes", next: func(w *waitServer, _ *structs.Job) {
+			n, err := w.s.State().NodeByID(nil, w.node.ID)
+			must.NoError(w.t, err)
+			n = n.Copy()
+			n.Meta["role"] = "web"
+			testRegisterNode(w.t, w.s, n)
+		}},
+		{name: "norca job eval", next: func(w *waitServer, job *structs.Job) {
+			must.NoError(w.t, w.s.RPC("Job.Evaluate", &structs.JobEvaluateRequest{JobID: job.ID,
+				WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, &structs.JobRegisterResponse{}))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWaitServer(t)
+			job := sr6SystemJob()
+			w.register(job)
+			w.placed(job)
+			w.settled(job)
+			evals := func() int {
+				evals, err := w.s.State().EvalsByJob(nil, job.Namespace, job.ID)
+				must.NoError(t, err)
+				return len(evals)
+			}
+			before := evals()
+
+			failed := affLiveAllocs(t, w.s, job)[0].Copy()
+			failed.ClientStatus = structs.AllocClientStatusFailed
+			failed.TaskStates = map[string]*structs.TaskState{
+				job.TaskGroups[0].Tasks[0].Name: {State: structs.TaskStateDead, Failed: true, FinishedAt: time.Now()},
+			}
+			must.NoError(t, w.s.RPC("Node.UpdateAlloc", &structs.AllocUpdateRequest{Alloc: []*structs.Allocation{failed},
+				WriteRequest: structs.WriteRequest{Region: "global", AuthToken: w.node.SecretID}}, &structs.GenericResponse{}))
+			must.Wait(t, wait.ContinualSuccess(wait.ErrorFunc(func() error {
+				if live, now := len(affLiveAllocs(t, w.s, job)), evals(); live != 0 || now != before {
+					return fmt.Errorf("%d allocations live, %d evaluations after the failure", live, now-before)
+				}
+				return nil
+			}), wait.Timeout(500*time.Millisecond), wait.Gap(20*time.Millisecond)))
+
+			tc.next(w, job)
+			w.placed(job)
+			must.NotEq(t, failed.ID, affLiveAllocs(t, w.s, job)[0].ID)
 		})
 	}
 }
