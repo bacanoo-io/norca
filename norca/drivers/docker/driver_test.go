@@ -1090,6 +1090,7 @@ func TestDockerDriver_CreateContainerConfig_GPURuntimeWithoutGPU(t *testing.T) {
 		gpuRuntime string
 		runtime    string
 		device     map[string]string // the environment from the device plugin
+		permitted  bool              // by the operator, with allow_privileged
 		err        string
 	}{
 		{name: "no GPU", gpuRuntime: "nvidia", runtime: "nvidia", err: "no GPU"},
@@ -1100,6 +1101,7 @@ func TestDockerDriver_CreateContainerConfig_GPURuntimeWithoutGPU(t *testing.T) {
 		{name: "other runtime", gpuRuntime: "nvidia", runtime: "runc"},
 		{name: "no runtime", gpuRuntime: "nvidia"},
 		{name: "no GPU runtime in the plugin"},
+		{name: "no GPU, permitted", gpuRuntime: "nvidia", runtime: "nvidia", permitted: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			task, cfg, _ := dockerTask(t)
@@ -1107,7 +1109,7 @@ func TestDockerDriver_CreateContainerConfig_GPURuntimeWithoutGPU(t *testing.T) {
 			cfg.Runtime = c.runtime
 			driver := dockerDriverHarness(t, map[string]any{
 				"allow_runtimes": []string{"runc", "nvidia", "gpu"},
-				"nvidia_runtime": c.gpuRuntime,
+				"nvidia_runtime": c.gpuRuntime, "allow_privileged": c.permitted,
 			}).Impl().(*Driver)
 			driver.gpuRuntime.Store(true)
 

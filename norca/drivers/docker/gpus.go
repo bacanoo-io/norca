@@ -9,8 +9,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-
-	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 )
 
 // The NVIDIA runtime gives a container the GPUs that this variable names. The device plugin
@@ -20,15 +18,14 @@ const nvidiaVisibleDevices = "NVIDIA_VISIBLE_DEVICES"
 // The NVIDIA runtime can also be set to take the GPUs from the mounts below this directory.
 const nvidiaDeviceMounts = "/var/run/nvidia-container-devices"
 
-// containerEnv returns the environment of the container. The GPUs in it are those that the
-// scheduler gave the task. It is set for each container, since the runtime for GPUs can be
-// the default one of Docker, and an image can have the variable too. "void" is no GPU.
-func containerEnv(task *drivers.TaskConfig) []string {
-	env := slices.DeleteFunc(task.EnvList(), func(entry string) bool {
+// setVisibleGPUs puts the GPUs that the scheduler gave the task into the environment of its
+// container. A task without one gets "void", which is no GPU: the runtime for GPUs can be the
+// default one of Docker, and an image can have the variable too.
+func setVisibleGPUs(env []string, gpus string) []string {
+	env = slices.DeleteFunc(env, func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
 		return strings.EqualFold(name, nvidiaVisibleDevices) // Windows does not know the case
 	})
-	gpus := task.DeviceEnv[nvidiaVisibleDevices]
 	if gpus == "" {
 		gpus = "void"
 	}

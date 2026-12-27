@@ -60,6 +60,41 @@ func TestDriver_VisibleGPUs(t *testing.T) {
 	}
 }
 
+// TestDriver_VisibleGPUs_exporter checks that with the permission of the operator a task that
+// names the GPU runtime and has no GPU, such as an exporter of metrics, chooses the GPUs.
+func TestDriver_VisibleGPUs_exporter(t *testing.T) {
+	ci.Parallel(t)
+	const all = nvidiaVisibleDevices + "=all"
+	for _, c := range []struct {
+		name    string
+		device  map[string]string
+		env     string
+		runtime string
+		want    []string
+	}{
+		{name: "exporter", env: "all", runtime: "nvidia", want: []string{all}},
+		{name: "exporter with the variable of its image", runtime: "nvidia"},
+		{name: "no runtime", env: "all", want: []string{nvidiaVisibleDevices + "=void"}},
+		{name: "other runtime", env: "all", runtime: "runc", want: []string{nvidiaVisibleDevices + "=void"}},
+		{name: "GPU", device: map[string]string{nvidiaVisibleDevices: "GPU-1"}, env: "all", runtime: "nvidia", want: []string{nvidiaVisibleDevices + "=GPU-1"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			task, cfg, _ := dockerTask(t)
+			task.DeviceEnv, cfg.Runtime = c.device, c.runtime
+			if c.env != "" {
+				task.Env[nvidiaVisibleDevices] = c.env
+			}
+			driver := dockerDriverHarness(t, map[string]any{"allow_privileged": true}).Impl().(*Driver)
+			driver.gpuRuntime.Store(true)
+
+			got, err := driver.createContainerConfig(task, cfg, "org/repo:0.1")
+			must.NoError(t, err)
+			must.False(t, got.HostConfig.Privileged)
+			must.Eq(t, c.want, gpuVariables(got.Config.Env))
+		})
+	}
+}
+
 // TestDriver_VisibleGPUs_mounts checks that a job does not name GPUs with a mount either.
 func TestDriver_VisibleGPUs_mounts(t *testing.T) {
 	ci.Parallel(t)

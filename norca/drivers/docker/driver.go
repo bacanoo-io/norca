@@ -1014,7 +1014,12 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 	}
 
 	containerRuntime := driverConfig.Runtime
-	if _, ok := task.DeviceEnv[nvidiaVisibleDevices]; ok {
+	_, hasGPU := task.DeviceEnv[nvidiaVisibleDevices]
+	gpuRuntimeOnly := !hasGPU && containerRuntime != "" && containerRuntime == d.config.GPURuntimeName
+	// The operator can permit a task such as an exporter of the metrics of all GPUs, which
+	// says itself which GPUs it sees and takes none from the scheduler (Norca)
+	choosesGPUs := gpuRuntimeOnly && d.config.AllowPrivileged
+	if hasGPU {
 		if !d.gpuRuntime.Load() {
 			return c, fmt.Errorf("requested docker runtime %q was not found", d.config.GPURuntimeName)
 		}
@@ -1022,15 +1027,17 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 			return c, fmt.Errorf("conflicting runtime requests: gpu runtime %q conflicts with task runtime %q", d.config.GPURuntimeName, containerRuntime)
 		}
 		containerRuntime = d.config.GPURuntimeName
-	} else if containerRuntime != "" && containerRuntime == d.config.GPURuntimeName {
+	} else if gpuRuntimeOnly && !choosesGPUs {
 		// The scheduler counts who has which GPU, and this runtime does not know that (Norca)
-		return c, fmt.Errorf("runtime %q gives a container the GPUs of the node, and the scheduler gave this task no GPU: ask for one with a device block in the resources of the task", containerRuntime)
+		return c, fmt.Errorf("runtime %q gives a container the GPUs of the node, and the scheduler gave this task no GPU: ask for one with a device block in the resources of the task. A task that watches all GPUs needs allow_privileged = true in the docker plugin", containerRuntime)
 	}
 	if _, ok := d.config.allowRuntimes[containerRuntime]; !ok && containerRuntime != "" {
 		return c, fmt.Errorf("requested runtime %q is not allowed", containerRuntime)
 	}
-	if err := checkGPUMounts(driverConfig); err != nil {
-		return c, err
+	if !choosesGPUs {
+		if err := checkGPUMounts(driverConfig); err != nil {
+			return c, err
+		}
 	}
 
 	// Only windows supports alternative isolations modes
@@ -1413,7 +1420,10 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 	config.Labels = labels
 	logger.Debug("applied labels on the container", "labels", config.Labels)
 
-	config.Env = containerEnv(task)
+	config.Env = task.EnvList()
+	if !choosesGPUs {
+		config.Env = setVisibleGPUs(config.Env, task.DeviceEnv[nvidiaVisibleDevices])
+	}
 
 	name := containerName(task.Name, task.AllocID)
 	logger.Debug("setting container name", "container_name", name)
