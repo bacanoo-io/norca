@@ -34,6 +34,8 @@ const (
 	FilterConstraintCSIVolumeNoWriteTemplate       = "CSI volume %s is unschedulable or is read-only"
 	FilterConstraintCSIVolumeInUseTemplate         = "CSI volume %s has exhausted its available writer claims"
 	FilterConstraintCSIVolumeOtherNodeTemplate     = "CSI volume %s is single-node-multi-writer and claimed on another node"
+	FilterConstraintCSIVolumeReaderElsewhere       = "CSI volume %s has a reader on another node"
+	FilterConstraintCSIVolumeModesTemplate         = "CSI volume %s does not allow access mode %s with attachment mode %s"
 	FilterConstraintCSIPluginAccessModeTemplate    = "CSI plugin %s on client %s does not support access mode %s (SINGLE_NODE_MULTI_WRITER)"
 	FilterConstraintCSIPluginMountGroupTemplate    = "CSI plugin %s on client %s does not support mount_group (VOLUME_MOUNT_GROUP)"
 	FilterConstraintCSIVolumeGCdAllocationTemplate = "CSI volume %s has exhausted its available writer claims and is claimed by a garbage collected allocation %s; waiting for claim to be released"
@@ -369,6 +371,9 @@ func (c *CSIVolumeChecker) isFeasible(n *structs.Node) (bool, string) {
 		if reason := csiVolumeReason(c.ctx.State(), vol, req, c.namespace, c.jobID); reason != "" {
 			return false, reason
 		}
+		if !req.ReadOnly && vol.ReadOnOtherNode(n.ID) && !ownClaims(c.ctx.State(), vol.ReadAllocs, c.namespace, c.jobID) {
+			return false, fmt.Sprintf(FilterConstraintCSIVolumeReaderElsewhere, vol.ID)
+		}
 	}
 
 	return c.withinMaxVolumes(n, asked)
@@ -435,6 +440,8 @@ var volumeReasons = []string{
 	FilterConstraintCSIVolumeInUseTemplate,
 	FilterConstraintCSIVolumeGCdAllocationTemplate,
 	FilterConstraintCSIVolumeOtherNodeTemplate,
+	FilterConstraintCSIVolumeReaderElsewhere,
+	FilterConstraintCSIVolumeModesTemplate,   // it can be registered with others
 	FilterConstraintCSIVolumeNoWriteTemplate, // a claim as a reader
 	FilterConstraintCSIVolumeNoReadTemplate,  // the one claim of a single-node volume
 }
@@ -467,6 +474,9 @@ func nameInReason(reason, template string) (name string, ok bool) {
 // the node: it takes no work, or its claims are in the way. It returns "" when it does
 // (Norca).
 func csiVolumeReason(state State, vol *structs.CSIVolume, req *structs.VolumeRequest, namespace, jobID string) string {
+	if !vol.AllowsModes(req.AccessMode, req.AttachmentMode) {
+		return fmt.Sprintf(FilterConstraintCSIVolumeModesTemplate, vol.ID, req.AccessMode, req.AttachmentMode)
+	}
 	if req.ReadOnly {
 		if !vol.ReadSchedulable() {
 			return fmt.Sprintf(FilterConstraintCSIVolumeNoReadTemplate, vol.ID)
