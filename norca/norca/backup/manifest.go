@@ -84,6 +84,20 @@ func PathFor(id string) (string, error) {
 	return path.Join(t.Format("2006/01/02"), id), nil
 }
 
+// splitKey returns the backup ID and the name of an object in the folder of a backup, from
+// its key on a destination.
+func splitKey(key string) (id, name string, ok bool) {
+	folder, name := path.Split(key)
+	id = path.Base(folder)
+	expected, err := PathFor(id)
+	return id, name, err == nil && folder == expected+"/" && name != ""
+}
+
+func isBackupKey(key string) bool {
+	_, _, ok := splitKey(key)
+	return ok
+}
+
 // Manifest is the unencrypted description of a backup on a destination. It
 // holds counts only, never names or content, so backups can be listed
 // without decrypting them.

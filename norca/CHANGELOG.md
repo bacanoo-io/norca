@@ -218,6 +218,10 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* backup: What a backup uploaded is removed also when the leader changes or the time of the backup runs out. A new leader removes the objects of a backup that has neither a manifest nor a record, on the destinations that allow pruning; before, they stayed in the store for ever.
+
+* backup: Expired and deleted backups are removed from an S3 destination whose prefix is the root of the bucket (`prefix = "/"`), and incomplete uploads are aborted there; before, both did nothing and reported success. Uploads of other users of the bucket are left alone.
+
 * backup: A deletion that was stopped half way, by an error of a store or a change of the leader, is finished by the next run of the retention. Before, it could fail for ever when a directory was one of the destinations. While a backup is being deleted its status is `deleting`, and it can not be pinned, labeled or restored; before, a pin was confirmed for a backup that was then gone, or the record came back without the backup.
 
 * drain: The drain of a node ends at its deadline only when all allocations that are left are marked to stop, and the leader tries a write again that failed, after a pause that grows from one second to 30. Before, a node could be reported as drained while its allocations ran on, and the drain of an empty node could go on for ever when the write of its end failed once. A forced drain does not wait any more for the deadline of another node.

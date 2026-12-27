@@ -27,6 +27,9 @@ import (
 	metrics "github.com/hashicorp/go-metrics"
 )
 
+// cleanupTimeout bounds the removal of what a failed backup uploaded.
+const cleanupTimeout = time.Minute
+
 // Snapshot is a Raft snapshot archive taken for a backup.
 type Snapshot interface {
 	Index() uint64
@@ -307,7 +310,7 @@ func (m *Manager) run(ctx context.Context) {
 			wait = time.Second
 		default:
 			if !cleaned {
-				m.abortIncompleteUploads(ctx)
+				m.removeLeftovers(ctx, cfg)
 				cleaned = true
 			}
 			records, err := m.deps.State().BackupsList(nil)
@@ -353,15 +356,17 @@ func (m *Manager) run(ctx context.Context) {
 	}
 }
 
-// abortIncompleteUploads aborts the multipart uploads a previous leader left
-// behind.
-func (m *Manager) abortIncompleteUploads(ctx context.Context) {
+// removeLeftovers removes what a leader that is gone left behind of a backup it did not
+// finish: incomplete uploads, and whole objects without a manifest and without a record.
+func (m *Manager) removeLeftovers(ctx context.Context, cfg *Config) {
 	_, dests, err := m.configAndDestinations()
 	if err != nil {
 		return
 	}
 	m.runLock.Lock()
 	defer m.runLock.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
 	for _, d := range dests {
 		n, err := d.AbortIncompleteUploads(ctx, "")
 		if err != nil {
@@ -371,7 +376,49 @@ func (m *Manager) abortIncompleteUploads(ctx context.Context) {
 		if n > 0 {
 			m.logger.Info("aborted incomplete backup uploads", "destination", d.Name(), "count", n)
 		}
+		if dcfg := cfg.Destination(d.Name()); dcfg == nil || !dcfg.Prune {
+			continue
+		}
+		if err := m.removeUnfinished(ctx, cfg, d); err != nil {
+			m.logger.Warn("failed to remove the objects of unfinished backups", "destination", d.Name(), "error", err)
+		}
 	}
+}
+
+// removeUnfinished deletes the folders of backups that have neither a manifest nor a
+// record, and are too old to be still written. One with a manifest is a whole backup and
+// stays: a restore can bring back a state that does not know it.
+func (m *Manager) removeUnfinished(ctx context.Context, cfg *Config, d Destination) error {
+	keys, err := d.BackupKeys(ctx)
+	if err != nil {
+		return err
+	}
+	whole := make(map[string]bool)
+	for _, key := range keys {
+		id, name, _ := splitKey(key)
+		whole[id] = whole[id] || name == ManifestKey
+	}
+	for id, ok := range whole {
+		started, _, err := ParseID(id)
+		if ok || err != nil || time.Since(started) < 2*cfg.Timeout {
+			continue
+		}
+		if record, err := m.deps.State().BackupByID(nil, id); err != nil {
+			return err
+		} else if record != nil {
+			continue
+		}
+		// The list can be incomplete, so the manifest is asked for as well.
+		folder, _ := PathFor(id)
+		if _, err := d.Size(ctx, path.Join(folder, ManifestKey)); !errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err := d.DeletePrefix(ctx, folder+"/"); err != nil {
+			return err
+		}
+		m.logger.Info("removed the objects of a backup that was not finished", "destination", d.Name(), "backup_id", id)
+	}
+	return nil
 }
 
 // checkSharedStorage warns when the newest backup that the records list on a
@@ -757,10 +804,13 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 			continue
 		}
 		errs = append(errs, fmt.Sprintf("%s: %s", st.Name, st.Error))
-		// Remove what was uploaded; without a manifest it is not a backup.
-		if err := dests[i].DeletePrefix(ctx, record.Path+"/"); err != nil {
+		// Remove what was uploaded; without a manifest it is not a backup. ctx
+		// may have ended: with the leadership, or with the time of the backup.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+		if err := dests[i].DeletePrefix(cctx, record.Path+"/"); err != nil {
 			m.logger.Warn("failed to clean up a failed backup", "destination", st.Name, "error", err)
 		}
+		cancel()
 	}
 
 	switch {

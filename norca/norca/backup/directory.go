@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -338,6 +339,15 @@ func (d *dirDestination) AbortIncompleteUploads(_ context.Context, prefix string
 		return removed, fmt.Errorf("failed to remove incomplete files under %s: %w", d.Location(prefix), err)
 	}
 	return removed, nil
+}
+
+func (d *dirDestination) BackupKeys(_ context.Context) ([]string, error) {
+	// The folder of a backup is <year>/<month>/<day>/<id>.
+	keys, err := fs.Glob(os.DirFS(d.root), "20??/??/??/*/*")
+	if err != nil {
+		return nil, fmt.Errorf("failed to list %s: %w", d.Location(""), err)
+	}
+	return slices.DeleteFunc(keys, func(key string) bool { return !isBackupKey(key) }), nil
 }
 
 func (d *dirDestination) PresignGet(_ context.Context, key string, _ time.Duration) (string, error) {
