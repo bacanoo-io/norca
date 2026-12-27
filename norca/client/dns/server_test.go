@@ -466,6 +466,31 @@ func TestDNS_ManyUnknownNames(t *testing.T) {
 	must.Eq(t, []string{"10.0.0.2"}, answers(queryFrom("127.0.0.2", "web.service.norca")))
 }
 
+// A service with more instances than fit into a message is answered with a
+// random part of them.
+func TestDNS_ManyInstances(t *testing.T) {
+	ci.Parallel(t)
+
+	s := newTestServer(t, Config{}, structs.Topology{Region: "eu", Datacenter: "dc1"})
+	name := "a-name-that-takes-some-room-in-each-of-the-records-of-the-answer"
+	var regs []*structs.ServiceRegistration
+	for i := range 5000 {
+		regs = append(regs, instance(fmt.Sprint(i), "default", name[:63], fmt.Sprintf("10.0.%d.%d", i/250, i%250), 20000+i%1000))
+	}
+	s.catalog.set("eu", regs...)
+
+	question := name[:63] + ".service.norca"
+	for _, qtype := range []uint16{dns.TypeA, dns.TypeSRV} {
+		must.True(t, s.exchange(t, "udp", question, qtype).Truncated)
+
+		first := s.exchange(t, "tcp", question, qtype)
+		must.False(t, first.Truncated)
+		must.Greater(t, 500, len(first.Answer))
+		must.LessEq(t, maxAnswers, len(first.Answer))
+		must.NotEq(t, answers(first), answers(s.exchange(t, "tcp", question, qtype)))
+	}
+}
+
 // A server that has only just started stops too.
 func TestServer_ShutdownAtOnce(t *testing.T) {
 	ci.Parallel(t)

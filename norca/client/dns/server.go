@@ -47,6 +47,10 @@ const (
 	// recursorTimeout bounds a query forwarded to one recursor.
 	recursorTimeout = 2 * time.Second
 
+	// maxAnswers is the largest number of records in an answer. More of them
+	// may not fit into a message, and no client needs them.
+	maxAnswers = 1000
+
 	// consulDomain is the domain of the Consul-compatible names.
 	consulDomain = "consul"
 )
@@ -281,6 +285,9 @@ func (s *Server) write(w dns.ResponseWriter, req *dns.Msg, m *dns.Msg) {
 			m.SetEdns0(opt.UDPSize(), false)
 		}
 		m.Truncate(size)
+	} else {
+		m.Truncate(dns.MaxMsgSize)
+		m.Truncated = false // there is no other way to ask for the rest
 	}
 	if err := w.WriteMsg(m); err != nil {
 		s.logger.Debug("failed to write dns answer", "error", err)
@@ -432,6 +439,9 @@ func (s *Server) answerService(m *dns.Msg, req *dns.Msg, q dns.Question, zone st
 	cname := false
 
 	for _, inst := range instances {
+		if len(m.Answer) == maxAnswers {
+			break
+		}
 		ip := net.ParseIP(inst.Address)
 
 		switch q.Qtype {
